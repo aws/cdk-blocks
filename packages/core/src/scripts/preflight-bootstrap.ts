@@ -88,7 +88,10 @@ export interface CdkBootstrapCheckOptions extends BootstrapTarget {
  * the app in `cdk.json` to find environments: the command names the environment.
  * It passes the profile the deploy used too, so that it runs in the same account
  * from a shell that does not export it. Run in the project directory, CDK still
- * reads the bootstrap qualifier from `cdk.json`.
+ * reads the bootstrap qualifier from `cdk.json`. It also passes `--express`, which creates the
+ * `CDKToolkit` stack in CloudFormation Express mode: CloudFormation reports each
+ * resource complete without waiting for it to stabilize, so the create finishes
+ * sooner. CDK CLI versions before 2.1129.0 ignore the flag and bootstrap as usual.
  */
 export async function cdkBootstrapFailure({
 	invocation,
@@ -114,7 +117,7 @@ export async function cdkBootstrapFailure({
 		`CDK is not bootstrapped in Region ${regionArg} of account ${accountArg}, so \`${invocation}\` cannot deploy there ` +
 			`(SSM parameter ${parameterName} not found).`,
 		'  Bootstrap once per account and Region. From this project directory, run:',
-		`    npx cdk bootstrap aws://${accountArg}/${regionArg} --app=${profile ? ` --profile ${profileArg(profile)}` : ''}`,
+		`    npx cdk bootstrap aws://${accountArg}/${regionArg} --app=${profile ? ` --profile ${profileArg(profile)}` : ''} --express`,
 		'  This creates the CDKToolkit CloudFormation stack: the S3 bucket, ECR repository and IAM roles that CDK deploys with.',
 		...(qualifier === DEFAULT_BOOTSTRAP_QUALIFIER
 			? [
