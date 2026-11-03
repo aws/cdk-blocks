@@ -628,11 +628,16 @@ jobs:
 
   e2e-templates:
     name: E2E Templates
-    needs: [build-and-test-local, detect-changes]
+    # No build-and-test-local edge, as in the AWS E2E jobs (see pr-e2e.yml):
+    # the only local output it uses is the dist-registry artifact, which Local
+    # Build and Checks uploads, so it doesn't wait for the unit test shards
+    # and Local E2E.
+    needs: [local-build, detect-changes]
     # Required check: see "Check that Detect Changes succeeded" below. Only
     # that branch uses always(); the run branch keeps success(), so the job
-    # still skips when Build, Unit Tests, E2E Local did not pass (that check is
-    # required itself) or when the run is cancelled.
+    # still skips when Local Build and Checks did not pass (Build, Unit Tests,
+    # E2E Local, a required check itself, then fails) or when the run is
+    # cancelled.
     if: >-
       github.event.pull_request.head.repo.full_name == github.repository &&
       ((always() && needs.detect-changes.result != 'success') ||
@@ -691,11 +696,13 @@ jobs:
   # real Windows deploy smoke stays in windows-e2e.yml (scheduled).
   e2e-templates-windows:
     name: E2E Templates (Windows)
-    needs: [build-and-test-local, detect-changes]
+    # Needs local-build, not build-and-test-local, as e2e-templates does.
+    needs: [local-build, detect-changes]
     # Required check: see "Check that Detect Changes succeeded" below. Only
     # that branch uses always(); the run branch keeps success(), so the job
-    # still skips when Build, Unit Tests, E2E Local did not pass (that check is
-    # required itself) or when the run is cancelled.
+    # still skips when Local Build and Checks did not pass (Build, Unit Tests,
+    # E2E Local, a required check itself, then fails) or when the run is
+    # cancelled.
     if: >-
       github.event.pull_request.head.repo.full_name == github.repository &&
       ((always() && needs.detect-changes.result != 'success') ||
