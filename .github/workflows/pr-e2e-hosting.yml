@@ -205,7 +205,7 @@ jobs:
       # usage metrics).
       - uses: ./.github/actions/seed-telemetry-id
 
-      - run: npm ci
+      - run: npm ci --prefer-offline --no-audit --no-fund
       - run: npm run build:e2e
 
       # This leg's account: the PR's, moved by the leg's account-offset.

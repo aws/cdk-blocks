@@ -122,7 +122,7 @@ jobs:
           node-version-file: '.nvmrc'
           cache: npm
 
-      - run: npm ci
+      - run: npm ci --prefer-offline --no-audit --no-fund
 
       - name: Sync block docs (prebuild step)
         run: node scripts/gen-block-docs.mjs
@@ -243,7 +243,7 @@ jobs:
       # usage metrics).
       - uses: ./.github/actions/seed-telemetry-id
 
-      - run: npm ci
+      - run: npm ci --prefer-offline --no-audit --no-fund
 
       - name: Lint (advisory — annotations only, non-blocking)
         run: npm run lint
@@ -480,7 +480,7 @@ jobs:
       # usage metrics).
       - uses: ./.github/actions/seed-telemetry-id
 
-      - run: npm ci
+      - run: npm ci --prefer-offline --no-audit --no-fund
 
       - name: Build
         run: npm run build
@@ -582,7 +582,7 @@ jobs:
       # usage metrics).
       - uses: ./.github/actions/seed-telemetry-id
 
-      - run: npm ci
+      - run: npm ci --prefer-offline --no-audit --no-fund
 
       - name: Build
         run: npm run build

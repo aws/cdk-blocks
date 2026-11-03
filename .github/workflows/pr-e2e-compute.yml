@@ -163,7 +163,7 @@ jobs:
       # usage metrics).
       - uses: ./.github/actions/seed-telemetry-id
 
-      - run: npm ci
+      - run: npm ci --prefer-offline --no-audit --no-fund
       - run: npm run build:e2e
 
       - name: Configure AWS credentials
