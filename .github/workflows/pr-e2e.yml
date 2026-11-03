@@ -134,17 +134,14 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version-file: '.nvmrc'
-          cache: npm
-
       # Pin a fixed CDK Blocks CLI telemetry installation ID for CI e2e runs so this
       # traffic is consistent and identifiable (and can be excluded from product
       # usage metrics).
       - uses: ./.github/actions/seed-telemetry-id
 
-      - run: npm ci --prefer-offline --no-audit --no-fund
+      # node_modules from main's cache for this lockfile, or npm ci on a miss
+      # (.github/actions/npm-install).
+      - uses: ./.github/actions/npm-install
       # build:e2e leaves out the scaffolders and the admin UI, which no deploy
       # uses. The AWS E2E jobs below build the same way, except Telemetry E2E,
       # which runs the scaffolder.
@@ -238,17 +235,14 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version-file: '.nvmrc'
-          cache: npm
-
       # Pin a fixed CDK Blocks CLI telemetry installation ID for CI e2e runs so this
       # traffic is consistent and identifiable (and can be excluded from product
       # usage metrics).
       - uses: ./.github/actions/seed-telemetry-id
 
-      - run: npm ci --prefer-offline --no-audit --no-fund
+      # node_modules from main's cache for this lockfile, or npm ci on a miss
+      # (.github/actions/npm-install).
+      - uses: ./.github/actions/npm-install
       - run: npm run build:e2e
 
       - name: Configure AWS credentials
@@ -321,17 +315,14 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version-file: '.nvmrc'
-          cache: npm
-
       # Pin a fixed CDK Blocks CLI telemetry installation ID for CI e2e runs so this
       # traffic is consistent and identifiable (and can be excluded from product
       # usage metrics).
       - uses: ./.github/actions/seed-telemetry-id
 
-      - run: npm ci --prefer-offline --no-audit --no-fund
+      # node_modules from main's cache for this lockfile, or npm ci on a miss
+      # (.github/actions/npm-install).
+      - uses: ./.github/actions/npm-install
       - run: npm run build:e2e
 
       - name: Configure AWS credentials
@@ -409,17 +400,14 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version-file: '.nvmrc'
-          cache: npm
-
       # Pin a fixed CDK Blocks CLI telemetry installation ID for CI e2e runs so this
       # traffic is consistent and identifiable (and can be excluded from product
       # usage metrics).
       - uses: ./.github/actions/seed-telemetry-id
 
-      - run: npm ci --prefer-offline --no-audit --no-fund
+      # node_modules from main's cache for this lockfile, or npm ci on a miss
+      # (.github/actions/npm-install).
+      - uses: ./.github/actions/npm-install
       - run: npm run build:e2e
 
       - name: Install pg_dump 18 (for the run-all baseline E2E)
@@ -488,12 +476,9 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version-file: '.nvmrc'
-          cache: npm
-
-      - run: npm ci --prefer-offline --no-audit --no-fund
+      # node_modules from main's cache for this lockfile, or npm ci on a miss
+      # (.github/actions/npm-install).
+      - uses: ./.github/actions/npm-install
 
       - run: npm run build
 
