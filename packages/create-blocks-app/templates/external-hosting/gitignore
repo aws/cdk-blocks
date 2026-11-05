@@ -1,0 +1,23 @@
+# Lines the external-hosting overlay appends to the app's .gitignore (any already present are skipped).
+node_modules/
+.cdk-blocks-sandbox
+.cdk-blocks/local/
+cdk.out/
+cdk-blocks/client.js
+cdk-blocks/blocks.spec.json
+.bb-data/
+
+# Secrets and key material, never commit
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+# A `credentials` file at any depth; a `credentials/` directory (app code) is not ignored
+credentials
+!credentials/
+.aws/
+
+# Logs (for example `npm run dev > dev.log 2>&1 &`)
+*.log
