@@ -6,7 +6,7 @@
 
 import type { ChildLogger } from '@aws-cdk-blocks/bb-logger';
 import { FileBucket } from '@aws-cdk-blocks/bb-file-bucket';
-import { RealtimeChannel } from '@aws-cdk-blocks/bb-realtime';
+import type { RealtimeChannel } from '@aws-cdk-blocks/bb-realtime';
 import { Scope } from '@aws-cdk-blocks/core';
 import type { ScopeParent } from '@aws-cdk-blocks/core';
 import type { SnapshotStorage } from '@strands-agents/sdk';
@@ -21,7 +21,8 @@ export class Agent<TContext = DefaultToolContext> extends AgentBase<TContext> {
 
 // @public
 export class AgentBase<TContext = DefaultToolContext> extends Scope {
-    constructor(scope: ScopeParent, id: string, config: AgentConfig<TContext>, modelConfig: ModelConfig | ModelConfig[] | undefined, createSnapshotStorage: (bucket: FileBucket, log: ChildLogger) => SnapshotStorage);
+    // Warning: (ae-forgotten-export) The symbol "TurnOutcomeStore" needs to be exported by the entry point index.aws.d.ts
+    constructor(scope: ScopeParent, id: string, config: AgentConfig<TContext>, modelConfig: ModelConfig | ModelConfig[] | undefined, createSnapshotStorage: (bucket: FileBucket, log: ChildLogger) => SnapshotStorage, createTurnOutcomes?: (bucket: FileBucket, log: ChildLogger) => TurnOutcomeStore);
     createConversationId(userId: string): Promise<string>;
     deleteConversation(id: string, userId: string): Promise<void>;
     // @internal
@@ -109,6 +110,7 @@ export interface AgentResult {
 
 // @public (undocumented)
 export interface AgentStreamChunk {
+    dispatchId?: string;
     error?: string;
     errorName?: string;
     // (undocumented)
@@ -152,6 +154,7 @@ export interface AgentTurnPayload<TContext = DefaultToolContext> {
     channelId: string;
     context?: TContext;
     conversationId?: string;
+    dispatchId?: string;
     interruptResponses?: Array<{
         interruptId: string;
         response: string;
