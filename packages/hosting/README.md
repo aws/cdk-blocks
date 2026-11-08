@@ -889,7 +889,7 @@ const blocksStack = await BlocksStack.create(app, stackName, {
 - Without `env`, synth fails with `EdgeComputeRequiresRegionError`.
 - Outside `us-east-1`, an Edge route adds a separate `us-east-1` support stack
   for the Lambda@Edge function, so bootstrap `us-east-1` too
-  (`npx cdk bootstrap aws://<account>/us-east-1`).
+  (`npx cdk bootstrap aws://<account-id>/us-east-1 --app=`, from the project directory).
 - The support stack's name comes from CDK: `edge-lambda-stack-<hash>`, where
   the hash is derived from the app stack's construct path, so the name says
   nothing about the app it belongs to. To give it one, set `edgeStackId` on

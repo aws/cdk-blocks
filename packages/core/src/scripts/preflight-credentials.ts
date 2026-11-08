@@ -176,6 +176,11 @@ export interface AssertAwsCredentialsOptions extends DeploymentTargetOptions {
 	 * The check runs only when the probe returns the account it verified.
 	 */
 	checkBootstrap?: boolean;
+	/**
+	 * Print the `cdk bootstrap` command with `--express` and a recovery line (see
+	 * {@link cdkBootstrapFailure}). Default `false`; the sandbox commands turn it on.
+	 */
+	expressBootstrap?: boolean;
 	/** Reads the CDK bootstrap version parameter. Override in tests. */
 	readBootstrapVersion?: BootstrapVersionReader;
 	/**
@@ -325,6 +330,7 @@ export async function assertAwsCredentials({
 	checkBootstrap = false,
 	requireRegion = false,
 	offerSignUp = false,
+	expressBootstrap = false,
 	readBootstrapVersion,
 	...options
 }: AssertAwsCredentialsOptions): Promise<VerifiedDeploymentTarget | undefined> {
@@ -439,6 +445,7 @@ export async function assertAwsCredentials({
 					profile: environmentKeys ? undefined : profile || env.AWS_PROFILE,
 					credentials: verified.credentials,
 					qualifier: bootstrapQualifier,
+					express: expressBootstrap,
 					read: readBootstrapVersion,
 				}
 			: undefined;
