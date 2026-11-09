@@ -17,10 +17,10 @@ interface GeneratedPackageJson {
 const generate = (...args: Parameters<typeof generatePackageJson>) => generatePackageJson(...args) as GeneratedPackageJson;
 
 const bbData = {
-  name: '@aws-blocks/bb-data',
+  name: '@aws-cdk-blocks/bb-database',
   version: '0.4.0',
   type: 'module',
-  bin: { 'bb-data': './dist/cli.js' },
+  bin: { 'bb-database': './dist/cli.js' },
   exports: { '.': { cdk: { types: './dist/index.cdk.d.ts', default: './dist/index.cdk.js' }, default: './dist/index.mock.js' } },
   dependencies: { pg: '^8.23.1' },
   peerDependencies: { 'aws-cdk-lib': '^2.257.0' },
@@ -29,11 +29,11 @@ const bbData = {
 
 describe('vendorBins', () => {
   test('maps dist/ bins onto a shim that runs the src/ entry', () => {
-    assert.deepStrictEqual(vendorBins(bbData), [{ name: 'bb-data', shim: './bin/bb-data.js', entry: './src/cli.ts' }]);
+    assert.deepStrictEqual(vendorBins(bbData), [{ name: 'bb-database', shim: './bin/bb-database.js', entry: './src/cli.ts' }]);
   });
 
   test('names a string bin after the unscoped package name', () => {
-    assert.deepStrictEqual(vendorBins({ name: '@aws-blocks/bb-x', bin: 'dist/cli.js' }), [
+    assert.deepStrictEqual(vendorBins({ name: '@aws-cdk-blocks/bb-x', bin: 'dist/cli.js' }), [
       { name: 'bb-x', shim: './bin/bb-x.js', entry: './src/cli.ts' },
     ]);
   });
@@ -42,20 +42,39 @@ describe('vendorBins', () => {
     assert.deepStrictEqual(vendorBins({ name: 'x', bin: { x: './scripts/x.mjs' } }), []);
     assert.deepStrictEqual(vendorBins({ name: 'x' }), []);
   });
+
+  test('names each bin by the base name of its key, as npm links it', () => {
+    assert.deepStrictEqual(vendorBins({ name: 'x', bin: { '../../evil': './dist/cli.js', '..': './dist/cli.js' } }), [
+      { name: 'evil', shim: './bin/evil.js', entry: './src/cli.ts' },
+    ]);
+  });
 });
 
 describe('generatePackageJson', () => {
   test('points bins at their shims and adds tsx at the given range', () => {
     const pkg = generate(bbData, vendorBins(bbData), '^4.23.15');
-    assert.deepStrictEqual(pkg.bin, { 'bb-data': './bin/bb-data.js' });
+    assert.deepStrictEqual(pkg.bin, { 'bb-database': './bin/bb-database.js' });
     assert.deepStrictEqual(pkg.dependencies, { pg: '^8.23.1', tsx: '^4.23.15' });
   });
 
-  test('uses the default tsx range when none is given, and keeps a declared tsx', () => {
+  test('uses the default tsx range when none is given, and keeps a declared tsx of 4.9.0 or later', () => {
     const bins = vendorBins(bbData);
+    assert.strictEqual(DEFAULT_TSX_RANGE, '^4.9.0');
     assert.strictEqual(generate(bbData, bins).dependencies?.tsx, DEFAULT_TSX_RANGE);
-    const withTsx = { ...bbData, dependencies: { tsx: '^4.1.0' } };
-    assert.strictEqual(generate(withTsx, bins, '^4.23.15').dependencies?.tsx, '^4.1.0');
+    const withTsx = { ...bbData, dependencies: { tsx: '^4.10.0' } };
+    assert.strictEqual(generate(withTsx, bins, '^4.23.15').dependencies?.tsx, '^4.10.0');
+  });
+
+  test('raises a tsx range that allows a version without tsx/esm/api to the default', () => {
+    const bins = vendorBins(bbData);
+    for (const range of ['^4.7.0', '~4.8.1', '>=4.0.0', '4.8.0', '^3.14.0', '*', 'latest', '^4.7.0 || ^4.9.0']) {
+      assert.strictEqual(generate(bbData, bins, range).dependencies?.tsx, DEFAULT_TSX_RANGE, range);
+    }
+    const withOldTsx = { ...bbData, dependencies: { tsx: '^4.1.0' } };
+    assert.strictEqual(generate(withOldTsx, bins, '^4.23.15').dependencies?.tsx, DEFAULT_TSX_RANGE);
+    for (const range of ['^4.9.0', '~4.20.3', '>=4.9.0', '4.19.2', '^5.0.0']) {
+      assert.strictEqual(generate(bbData, bins, range).dependencies?.tsx, range, range);
+    }
   });
 
   test('keeps only the @types/* devDependencies', () => {
@@ -81,9 +100,14 @@ describe('generatePackageJson', () => {
 
 describe('generateBinShim', () => {
   test('registers tsx before importing the src/ entry', () => {
-    const shim = generateBinShim({ name: 'bb-data', shim: './bin/bb-data.js', entry: './src/cli.ts' });
+    const shim = generateBinShim({ name: 'bb-database', shim: './bin/bb-database.js', entry: './src/cli.ts' });
     assert.ok(shim.startsWith('#!/usr/bin/env node\n'));
-    assert.ok(shim.indexOf('register();') < shim.indexOf("await import('../src/cli.ts');"));
+    assert.ok(shim.indexOf('register();') < shim.indexOf('await import("../src/cli.ts");'));
     assert.match(shim, /import \{ register \} from 'tsx\/esm\/api';/);
+  });
+
+  test('quotes the entry as a JavaScript string', () => {
+    const shim = generateBinShim({ name: 'x', shim: './bin/x.js', entry: "./src/it's.ts" });
+    assert.ok(shim.includes(`await import("../src/it's.ts");`));
   });
 });
