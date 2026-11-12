@@ -58,6 +58,7 @@
     "defu": "^6.1.7"
   },
   "devDependencies": {
+    "@smithy/core": "^3.39.0",
     "@types/node": "^20.19.43",
     "esbuild": "^0.28.2",
     "typescript": "^5.9.3",
