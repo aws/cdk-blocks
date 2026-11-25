@@ -730,6 +730,16 @@ The alarm is created locally in all three cases, and the synthesized template do
 
 The zero-subscriber notice that the same principle produced (`@aws-cdk-blocks/hosting:MonitoringAlarmTopicHasNoSubscribers`) is an info for the reason D-033 gives.
 
+### Amendment (2026-11-25): the scaffolded stack passes the CDK CLI's environment
+
+The templates of `create-blocks-app` now pass `env: { account: process.env.CDK_DEFAULT_ACCOUNT, region: process.env.CDK_DEFAULT_REGION }` to `BlocksStack.create()`. The stack of a new app is no longer environment-agnostic under the CDK CLI, so outside us-east-1 the alarm goes to the us-east-1 support stack and works, and the unresolved-region case above remains for apps that set no `env` (apps scaffolded earlier, and hand-written ones).
+
+This was held back in D-033 because it adds a second stack to every app deployed outside us-east-1. The lifecycle commands handle that stack since #1803: `npm run deploy` checks the CDK bootstrap of every Region in the assembly before it deploys, `npm run destroy` deletes the app stack and its monitoring stack, and a `Pipeline` gives the app file the stage's environment in place of the CLI's.
+
+- Without credentials the CLI resolves a region and no account. The stack is then region-only: in us-east-1 the alarm is local, and elsewhere only the CloudFront alarm is skipped, with the `CloudFrontAlarmSkippedNoAccount` warning (the decision's warn-and-skip case). A deploy always has an account.
+- With both resolved, CDK looks up context for constructs that ask for it (the availability zones of a VPC) and records it in `cdk.context.json`, as in any CDK app with an `env`.
+- An existing app is not changed by an upgrade: `index.cdk.ts` belongs to the app. `docs/guides/upgrading-older-apps.md` describes adding the line.
+
 ## D-017: `--telemetry-file` appends every event from the run that created the file
 
 **Date**: 2026-10-05
@@ -1643,7 +1653,7 @@ The loud failures exist because the quiet ones are worse. An unwritable project 
 ### Decision
 1. **A warning is about this app.** Something its own configuration or its deploy target makes wrong or risky, which the developer removes by changing the app. It is emitted with `addWarningV2` and a stable id, so it can be acknowledged.
 2. **A default's tradeoff is an info.** When the state comes from a preset or a block's defaults, and only the developer can decide what to do about it, the block says so with `addInfoV2` and a stable id. `cdk synth` and `cdk deploy` print an info, it never fails `--strict`, and it is acknowledged with `acknowledgeInfo`.
-3. **An app scaffolded from a template and left unchanged synthesizes with no warning**, in production, sandbox and preview mode. The exception is a warning about something the template itself ships and the developer must act on, such as a placeholder sender address. Each exception is listed with its reason in `EXPECTED_TEMPLATE_WARNINGS` (`scripts/ci/template-synth-warnings.mjs`), and a template never acknowledges an annotation.
+3. **An app scaffolded from a template and left unchanged synthesizes with no warning**, in production, sandbox and preview mode, and in a production deploy outside us-east-1. The exception is a warning about something the template itself ships and the developer must act on, such as a placeholder sender address. Each exception is listed with its reason in `EXPECTED_TEMPLATE_WARNINGS` (`scripts/ci/template-synth-warnings.mjs`), and a template never acknowledges an annotation.
 4. **CI checks it.** The per-PR template suite (`scripts/ci/templates-e2e.mjs`) and the daily canary synthesize every scaffolded template in each mode and fail on an error annotation, on a warning that is not listed, and on a listed warning that no longer fires. A scaffold installs the newest aws-cdk-lib its range allows, so the daily run also reports a new aws-cdk-lib release that adds a warning.
 
 Applied to the five, without changing a synthesized template:
@@ -1663,9 +1673,9 @@ Applied to the five, without changing a synthesized template:
 ### Consequences
 - An app that acknowledged the access-logging or CloudFront alarm annotation with `acknowledgeWarning` sees it again as an info, until it calls `acknowledgeInfo`.
 - The `deploy` and `sandbox` tasks hide routine CDK annotations at the default log level; use `--verbose` to see them. That is unchanged.
-- An unchanged Hosting app whose CDK CLI region is not us-east-1 still gets one warning: its CloudFront 5xx alarm will never fire. That is a real fault in that deployment, and `env` on the stack fixes it.
+- A Hosting app whose stack sets no `env` and whose CDK CLI region is not us-east-1 gets a warning: its CloudFront 5xx alarm will never fire. That is a real fault in that deployment, and `env` on the stack fixes it. The templates set it (D-016, amendment of 2026-11-25), so an unchanged new app does not get the warning.
 - A new default that needs the developer's attention is an info, and a new warning has to be one an unchanged scaffold does not trigger. Otherwise the template check fails.
-- The check runs `cdk synth --region us-east-1`, because the level of `CloudFrontAlarmRegionUnresolved` follows `CDK_DEFAULT_REGION`.
+- The check passes `--region` to every synth, because the templates give the CLI's region to their stack. It is us-east-1, and eu-west-1 for a second production synth of the templates with `Hosting`, which must also put the CloudFront 5xx alarm in a us-east-1 stack.
 
 ### Alternatives Considered
 - **Acknowledge the warnings in the templates.** Rejected. It hides each gap from exactly the developers who never changed the default, leaves existing apps warning, and makes every scaffold start with a list of `acknowledgeWarning` calls.

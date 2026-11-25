@@ -17,4 +17,6 @@ export const blocksStack: BlocksStack = await BlocksStack.create(app, stackName,
   backendHandlerPath: join(__dirname, 'index.handler.ts'),
   backendCDKPath: join(__dirname, 'index.ts'),
   defaults: sandboxMode ? BlocksPresets.sandbox : BlocksPresets.production,
+  // The account and region the CDK CLI deploys to.
+  env: { account: process.env.CDK_DEFAULT_ACCOUNT, region: process.env.CDK_DEFAULT_REGION },
 });
