@@ -39,7 +39,10 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const pkgDir = join(dirname(fileURLToPath(import.meta.url)), '..');
-const readme = readFileSync(join(pkgDir, 'README.md'), 'utf8');
+// A Windows checkout gives README.md CRLF line endings. The snippets are read with LF
+// line endings on every platform, here and in the generated test, so both see the
+// same snippets and the same digest.
+const readme = readFileSync(join(pkgDir, 'README.md'), 'utf8').replace(/\r\n/g, '\n');
 
 /** The fewest blocks and compile-error claims the README has had; fewer means the extraction broke. */
 const MIN_BLOCKS = 15;
@@ -176,7 +179,7 @@ const output = [
 	'});',
 	'',
 	"test('the snippets compiled here are the snippets of README.md as it is now', () => {",
-	"\tconst readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');",
+	"\tconst readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8').replace(/\\r\\n/g, '\\n');",
 	'\tconst blocks = [...readme.matchAll(/^```typescript\\n([\\s\\S]*?)^```$/gm)].map((match) => match[1]);',
 	"\tconst stale = 'README.md changed after the build. Build the package again to compile its snippets.';",
 	`\tassert.strictEqual(blocks.length, ${blocks.length}, stale);`,
