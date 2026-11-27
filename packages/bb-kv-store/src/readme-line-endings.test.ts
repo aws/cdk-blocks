@@ -65,8 +65,8 @@ test('the README staleness check passes when README.md has CRLF line endings', (
 		writeFileSync(join(dir, 'README.md'), crlfReadme());
 
 		// The file runs directly, not under `--test`, which would read its path as a glob.
-		// NODE_TEST_CONTEXT, which this runner sets, is left out: a child that inherits it
-		// reports its results to this runner and exits 0 even when a test fails.
+		// NODE_TEST_CONTEXT, which this runner sets, is left out, so the child prints readable
+		// TAP for the failure message instead of the serialized reports a runner child sends.
 		const { NODE_TEST_CONTEXT: _, ...env } = process.env;
 		const result = spawnSync(process.execPath, [join(dir, 'dist', 'readme.generated.test.js')], {
 			encoding: 'utf8',
