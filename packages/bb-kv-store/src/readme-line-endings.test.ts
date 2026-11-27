@@ -30,7 +30,10 @@ test('the build extracts the same README snippets when README.md has CRLF line e
 		// The script finds README.md and src/ next to its own scripts/ folder.
 		mkdirSync(join(dir, 'scripts'));
 		mkdirSync(join(dir, 'src'));
-		copyFileSync(join(pkgDir, 'scripts', 'generate-readme-test.mjs'), join(dir, 'scripts', 'generate-readme-test.mjs'));
+		copyFileSync(
+			join(pkgDir, 'scripts', 'generate-readme-test.mjs'),
+			join(dir, 'scripts', 'generate-readme-test.mjs'),
+		);
 		for (const file of ['index.mock.ts', 'types.ts']) {
 			copyFileSync(join(pkgDir, 'src', file), join(dir, 'src', file));
 		}
