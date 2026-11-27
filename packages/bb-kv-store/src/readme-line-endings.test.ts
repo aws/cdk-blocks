@@ -46,10 +46,11 @@ test('the build extracts the same README snippets when README.md has CRLF line e
 		assert.equal(
 			readFileSync(join(dir, 'src', 'readme.generated.test.ts'), 'utf8'),
 			readFileSync(join(pkgDir, 'src', 'readme.generated.test.ts'), 'utf8'),
-			'the snippets read from the CRLF README differ from the ones the build compiled',
+			'the snippets read from the CRLF README differ from the ones the build compiled (if README.md changed, build the package again)',
 		);
 	} finally {
-		rmSync(dir, { recursive: true, force: true });
+		// Retries: on Windows a scanner can hold a just-written file open for a moment.
+		rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 	}
 });
 
@@ -63,15 +64,17 @@ test('the README staleness check passes when README.md has CRLF line endings', (
 		});
 		writeFileSync(join(dir, 'README.md'), crlfReadme());
 
-		// Without NODE_TEST_CONTEXT, which this runner sets: a child that inherits it
+		// The file runs directly, not under `--test`, which would read its path as a glob.
+		// NODE_TEST_CONTEXT, which this runner sets, is left out: a child that inherits it
 		// reports its results to this runner and exits 0 even when a test fails.
 		const { NODE_TEST_CONTEXT: _, ...env } = process.env;
-		const result = spawnSync(process.execPath, ['--test', join(dir, 'dist', 'readme.generated.test.js')], {
+		const result = spawnSync(process.execPath, [join(dir, 'dist', 'readme.generated.test.js')], {
 			encoding: 'utf8',
 			env,
 		});
 		assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
 	} finally {
-		rmSync(dir, { recursive: true, force: true });
+		// Retries: on Windows a scanner can hold a just-written file open for a moment.
+		rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 	}
 });
