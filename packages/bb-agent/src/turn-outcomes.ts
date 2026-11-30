@@ -7,12 +7,11 @@
  * subscription existed. Realtime pub/sub is not durable: a chunk published while nobody is
  * subscribed is dropped. Internal: not in the package's export map.
  *
- * There are two stores, chosen by where the turn runs relative to the caller of `complete()`:
- * - {@link InProcessTurnOutcomes} (local/mock): the turn runs in the caller's process, so a
- *   bounded in-memory map is enough.
- * - {@link BucketTurnOutcomes} (AWS): the turn runs on the AgentCore Runtime and `complete()` in
- *   the Lambda, so the outcome is a small object in the agent's session bucket. S3 reads are
- *   strongly consistent after a write, so a read issued after the write completed sees it.
+ * The record is a small object in the agent's session bucket, in every layer: the mock FileBucket
+ * locally and S3 on AWS, where the turn runs on the AgentCore Runtime and `complete()` in the
+ * Lambda. S3 reads are strongly consistent after a write, so a read issued after the write
+ * completed sees it. On AWS a lifecycle rule expires the objects (index.cdk.ts); the mock has no
+ * lifecycle rules, so locally they stay in `.bb-data` until it is deleted.
  */
 
 import type { FileBucket } from '@aws-cdk-blocks/bb-file-bucket';
@@ -29,9 +28,6 @@ export const TURN_OUTCOME_PREFIX = 'bb-agent-turn-outcomes/';
  */
 export const TURN_OUTCOME_EXPIRATION_DAYS = 1;
 
-/** Outcomes the in-process store keeps for turns whose `complete()` is never called. */
-const MAX_IN_PROCESS_OUTCOMES = 1000;
-
 /**
  * How long a turn waits for its outcome write before publishing the terminal chunk anyway.
  * An S3 PutObject takes tens of milliseconds; the bound only keeps a degraded S3 from holding
@@ -42,50 +38,15 @@ const OUTCOME_WRITE_TIMEOUT_MS = 3000;
 /** `stream()`/`resume()` mint dispatch ids with `crypto.randomUUID()`; anything else is never used as a key. */
 const DISPATCH_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-/** The outcome store a turn writes to and `complete()` reads from. */
-export interface TurnOutcomeStore {
-	/** Record `chunk` as the outcome of dispatch `dispatchId`. Never rejects: a lost record only loses the fallback. */
-	record(dispatchId: string, chunk: AgentStreamChunk): Promise<void>;
-	/** The recorded outcome, or null when the turn hasn't ended (or its outcome wasn't recorded). */
-	read(dispatchId: string): Promise<AgentStreamChunk | null>;
-	/** `complete()` has settled on this dispatch's outcome, so the record is no longer needed. */
-	release(dispatchId: string): void;
-}
-
-/** Outcomes of turns that run in this process (the local/mock dispatch). */
-export class InProcessTurnOutcomes implements TurnOutcomeStore {
-	private readonly outcomes = new Map<string, AgentStreamChunk>();
-
-	constructor(private readonly max = MAX_IN_PROCESS_OUTCOMES) {}
-
-	async record(dispatchId: string, chunk: AgentStreamChunk): Promise<void> {
-		this.outcomes.set(dispatchId, chunk);
-		// Most turns are consumed by a browser and never by complete(), so their records are never
-		// released. Drop the oldest beyond the bound; complete() on an evicted turn falls back to the
-		// live chunk, as it did before outcomes were recorded.
-		if (this.outcomes.size > this.max) {
-			const oldest = this.outcomes.keys().next();
-			if (!oldest.done) this.outcomes.delete(oldest.value);
-		}
-	}
-
-	async read(dispatchId: string): Promise<AgentStreamChunk | null> {
-		return this.outcomes.get(dispatchId) ?? null;
-	}
-
-	release(dispatchId: string): void {
-		this.outcomes.delete(dispatchId);
-	}
-}
-
-/** Outcomes of turns that run on the AgentCore Runtime, kept in the agent's session bucket. */
-export class BucketTurnOutcomes implements TurnOutcomeStore {
+/** The outcomes of an agent's turns, kept in its session bucket. A turn writes one and `complete()` reads it. */
+export class TurnOutcomes {
 	constructor(
 		private readonly bucket: FileBucket,
 		private readonly log: ChildLogger,
 		private readonly writeTimeoutMs = OUTCOME_WRITE_TIMEOUT_MS,
 	) {}
 
+	/** Record `chunk` as the outcome of dispatch `dispatchId`. Never rejects: a lost record only loses the fallback. */
 	async record(dispatchId: string, chunk: AgentStreamChunk): Promise<void> {
 		if (!DISPATCH_ID.test(dispatchId)) return;
 		const write = this.bucket.put(outcomeKey(dispatchId), JSON.stringify(chunk), {
@@ -112,6 +73,7 @@ export class BucketTurnOutcomes implements TurnOutcomeStore {
 		}
 	}
 
+	/** The recorded outcome, or null when the turn hasn't ended (or its outcome wasn't recorded). */
 	async read(dispatchId: string): Promise<AgentStreamChunk | null> {
 		if (!DISPATCH_ID.test(dispatchId)) return null;
 		const file = await this.bucket.get(outcomeKey(dispatchId));
@@ -119,9 +81,6 @@ export class BucketTurnOutcomes implements TurnOutcomeStore {
 		const parsed = agentStreamChunkSchema.safeParse(JSON.parse(file.body.toString()));
 		return parsed.success ? parsed.data : null;
 	}
-
-	/** No-op: the session bucket's lifecycle rule expires outcome objects (see TURN_OUTCOME_EXPIRATION_DAYS). */
-	release(): void {}
 }
 
 function outcomeKey(dispatchId: string): string {

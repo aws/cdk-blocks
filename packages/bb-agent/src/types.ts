@@ -486,15 +486,14 @@ export interface AgentStreamResult {
 	 * Rejects on an `error` chunk (`AgentErrors.StreamFailed`, or the error the server classified,
 	 * e.g. `AgentErrors.ModelUnavailable`) and with an `InterruptError` on an `interrupt` chunk.
 	 * It doesn't have to be called before the turn ends: the turn records its final chunk before
-	 * publishing it, so this settles even if the turn already finished. The record is kept for a
-	 * day on AWS and for the most recent 1,000 turns locally. Calling it again returns the same
-	 * outcome; after `resume()` on the same channel it waits for the resumed turn, ignoring the
-	 * earlier turn's final chunk (see {@link AgentStreamChunk.dispatchId}).
+	 * publishing it, and this reads that record as well as listening on the channel, so it settles
+	 * even if the turn already finished. On AWS the record can be read for a day; locally it stays
+	 * in `.bb-data`. Once the turn ended with `done` or an error, calling it again returns the same
+	 * outcome. After an `InterruptError`, calling it again waits for the turn that resumes this one,
+	 * ignoring the paused turn's final chunk (see {@link AgentStreamChunk.dispatchId}).
 	 *
 	 * There is no timeout, since a turn can run for hours. Inside an API method, bound the wait
-	 * yourself: API Gateway ends a request after about 29 seconds. It rejects when the channel can't
-	 * be subscribed and the turn hasn't recorded its outcome yet; a later call subscribes again
-	 * with fresh channel credentials.
+	 * yourself: API Gateway ends a request after about 29 seconds.
 	 */
 	complete: () => Promise<AgentStreamChunk>;
 	/** Only `{ channelId, channel: null }` is serialized when this object crosses the RPC boundary. */

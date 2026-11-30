@@ -5,7 +5,6 @@ import { Scope, registerSdkIdentifiers, getSdkIdentifiers, isWireSafeError } fro
 import type { ScopeParent } from '@aws-cdk-blocks/core';
 import { KVStore } from '@aws-cdk-blocks/bb-kv-store';
 import { Realtime } from '@aws-cdk-blocks/bb-realtime';
-import type { RealtimeChannel, RealtimeSubscription } from '@aws-cdk-blocks/bb-realtime';
 import { FileBucket } from '@aws-cdk-blocks/bb-file-bucket';
 import { Logger } from '@aws-cdk-blocks/bb-logger';
 import type { ChildLogger } from '@aws-cdk-blocks/bb-logger';
@@ -18,7 +17,7 @@ import { type messageSchema, type conversationSchema, agentStreamChunkSchema, co
 import type { AgentConfig, AgentStreamChunk, AgentStreamResult, StreamOptions, Message, Conversation, TokenUsage, ConversationManagerConfig, ModelConfig, JSONValue, InterruptResponse, DefaultToolContext, AgentTool, ToolDefinition, ToolHandlerArgs, CannedToolHints } from './types.js';
 import { AgentErrors, agentErrorFromChunk, blocksAgentError, brandedModelUnavailableMessage, classifyModelAccessError, InterruptError, walkCauseChain } from './errors.js';
 import { createUntrustedNonce, untrustedDataInstructions, wrapUntrustedToolError, wrapUntrustedToolOutput } from './untrusted.js';
-import { InProcessTurnOutcomes, type TurnOutcomeStore } from './turn-outcomes.js';
+import { TurnOutcomes } from './turn-outcomes.js';
 import { BB_NAME, BB_VERSION } from './version.js';
 import { ulid } from 'ulid';
 import { createHash } from 'node:crypto';
@@ -83,6 +82,17 @@ const TURN_ID_KEY = '__bbAgentCapTurnId';
  * One entry per channel resumed in this process; the oldest goes first beyond the bound.
  */
 const MAX_TRACKED_RESUMES = 1000;
+
+/**
+ * How often complete() reads a dispatch's recorded outcome: after 250 ms, then doubling up to
+ * every 5 s. A live terminal chunk normally settles the wait first; the reads cover a chunk the
+ * subscription missed.
+ */
+const OUTCOME_POLL_INITIAL_MS = 250;
+const OUTCOME_POLL_MAX_MS = 5000;
+
+/** A turn runs for at most the 8-hour AgentCore session, so no outcome is recorded later than that. */
+const OUTCOME_POLL_GIVE_UP_MS = 8 * 60 * 60 * 1000;
 
 /**
  * Validate a runaway-protection cap: a positive integer, `false` to disable, or
@@ -246,7 +256,7 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 	/** Internal FileBucket for session storage. */
 	private sessionBucket: FileBucket;
 	/** Where a turn records its terminal chunk before publishing it, for complete() (see turn-outcomes.ts). */
-	private turnOutcomes: TurnOutcomeStore;
+	private turnOutcomes: TurnOutcomes;
 	/** Order of this instance's dispatches, so complete() can tell whether a resume() came after its own turn. */
 	private dispatchSeq = 0;
 	/**
@@ -264,11 +274,8 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 	 * @param config - developer-facing agent configuration
 	 * @param modelConfig - which model to use, picked by subclass (model.local or model.deployed)
 	 * @param createSnapshotStorage - factory that receives the internal FileBucket and the agent's logger and returns the appropriate SnapshotStorage
-	 * @param createTurnOutcomes - factory for the store turns record their terminal chunk in for complete(), given the
-	 *   same bucket and logger. Defaults to an in-memory store, which only works when turns run in this process (the
-	 *   base dispatchTurn); a subclass that dispatches elsewhere must pass a store both processes reach.
 	 */
-	constructor(scope: ScopeParent, id: string, config: AgentConfig<TContext>, modelConfig: ModelConfig | ModelConfig[] | undefined, createSnapshotStorage: (bucket: FileBucket, log: ChildLogger) => SnapshotStorage, createTurnOutcomes: (bucket: FileBucket, log: ChildLogger) => TurnOutcomeStore = () => new InProcessTurnOutcomes()) {
+	constructor(scope: ScopeParent, id: string, config: AgentConfig<TContext>, modelConfig: ModelConfig | ModelConfig[] | undefined, createSnapshotStorage: (bucket: FileBucket, log: ChildLogger) => SnapshotStorage) {
 		super(id, { parent: scope, bbName: BB_NAME, bbVersion: BB_VERSION });
 		this.log = config?.logger ?? new Logger(this, 'logger', { level: 'error' });
 		this.config = config;
@@ -292,7 +299,7 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 		// IDs shortened to keep S3 bucket names within the 63-char limit
 		this.sessionBucket = new FileBucket(this, 'sn');
 		this.snapshotStorage = createSnapshotStorage(this.sessionBucket, this.log);
-		this.turnOutcomes = createTurnOutcomes(this.sessionBucket, this.log);
+		this.turnOutcomes = new TurnOutcomes(this.sessionBucket, this.log);
 
 		if (!config.inferenceOnly) {
 			this.conversations = new KVStore(this, 'convos', conversationsTableOptions);
@@ -409,11 +416,11 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 
 	/**
 	 * Publish a turn's terminal chunk (`done`, `error` or `interrupt`), recording it under the
-	 * dispatch id first. The order matters: complete() subscribes, waits until the subscription is
-	 * established, and only then reads the record. So either this publish finds that subscription,
-	 * or the publish started before it was in place, in which case the record was already written
-	 * and complete()'s read sees it. Without a dispatch id (a payload from an older caller) nothing
-	 * is recorded and complete() relies on the live chunk alone.
+	 * dispatch id first. complete() reads that record until it finds it (see waitForOutcome), so it
+	 * settles even when no subscription of its own saw this publish: the chunk went out before
+	 * complete() was called, before publish() could find its subscription, or after its socket
+	 * dropped. Without a dispatch id (a payload from an older caller) nothing is recorded and
+	 * complete() relies on the live chunk alone.
 	 *
 	 * The chunk carries the dispatch id, so a complete() waiting for one dispatch ignores another's
 	 * final chunk on the same channel. That matters because the record is readable before the
@@ -836,14 +843,13 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 	 * Bedrock/AWS SDK text never reaches the client. The original error is logged server-side.
 	 *
 	 * `complete()` doesn't have to be called before the turn ends. The turn records its final chunk
-	 * before publishing it, so `complete()` settles even when the turn finished before `complete()`
-	 * was called or before its subscription was in place. The record is kept for a day on AWS and
-	 * for the most recent 1,000 turns locally; if recording fails, `complete()` relies on the live
-	 * chunk alone. It waits with no timeout, since a turn can run for hours: bound it yourself where
-	 * a deadline applies, e.g. inside an API method (API Gateway ends a request after about 29
-	 * seconds). It rejects when the channel can't be subscribed and the turn hasn't recorded its
-	 * outcome yet; calling it again then subscribes again, with fresh channel credentials. After
-	 * `resume()` on the same channel, `complete()` waits for the resumed turn.
+	 * before publishing it, and `complete()` reads that record as well as listening on the channel,
+	 * so it settles even when the chunk went out before `complete()` was called or while its
+	 * subscription wasn't in place. On AWS the record can be read for a day; locally it stays in
+	 * `.bb-data`. If recording fails, `complete()` relies on the live chunk alone. It waits with no
+	 * timeout, since a turn can run for hours: bound it yourself where a deadline applies, e.g.
+	 * inside an API method (API Gateway ends a request after about 29 seconds). After an
+	 * `InterruptError`, calling `complete()` again waits for the turn that resumes this one.
 	 *
 	 * @throws ConversationNotFound when `options.conversationId` was not created by
 	 *   createConversationId(options.userId) (a missing and a foreign conversation look the same).
@@ -871,8 +877,10 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 		const channel = this.rt.getChannel('chunks', rtChannel, { scope: 'exact' });
 		// Most callers never await `channel`; don't let a rejection go unhandled.
 		channel.catch(() => {});
-		// The wait complete() returned last, shared by repeated and concurrent calls for the same dispatch.
-		let waiting: { dispatchId: string; outcome: Promise<AgentStreamChunk> } | undefined;
+		// The wait complete() returned last, shared by concurrent calls. `ended` is set once it
+		// settles: 'final' on done or error, which stay this result's outcome, and 'paused' on an
+		// interrupt, after which the next call waits for the turn that resumes it.
+		let waiting: { dispatchId: string; outcome: Promise<AgentStreamChunk>; ended?: 'final' | 'paused' } | undefined;
 		return {
 			channelId,
 			/** Realtime channel handle — subscribe to streaming chunks or return to client as Transferable. */
@@ -880,18 +888,23 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 			/**
 			 * Wait for the complete response (server-side). Resolves on done, rejects on error.
 			 *
-			 * Rejects with InterruptError on an interrupt. Waits for this turn, or for a later resume()
-			 * of it on the same channel; calling it again returns the same outcome.
+			 * Rejects with InterruptError on an interrupt; called again after that, it waits for the turn
+			 * that resumes this one. After done or error, calling it again returns the same outcome.
 			 */
 			complete: () => {
+				if (waiting?.ended === 'final') return waiting.outcome;
 				const target = this.awaitedDispatch(rtChannel, dispatched);
-				if (waiting?.dispatchId !== target) {
-					const outcome = this.waitForOutcome(rtChannel, target, () => {
-						if (waiting?.outcome === outcome) waiting = undefined;
-					});
-					waiting = { dispatchId: target, outcome };
-				}
-				return waiting.outcome;
+				// `target` already paused and this process hasn't resumed it since: the resume() comes from
+				// another process, so its dispatch id isn't known here.
+				const resumedElsewhere = waiting?.ended === 'paused' && waiting.dispatchId === target;
+				if (waiting?.dispatchId === target && !resumedElsewhere) return waiting.outcome;
+				const wait: NonNullable<typeof waiting> = { dispatchId: target, outcome: this.waitForOutcome(rtChannel, target, resumedElsewhere) };
+				wait.outcome.then(
+					() => { wait.ended = 'final'; },
+					(err: unknown) => { wait.ended = err instanceof InterruptError ? 'paused' : 'final'; },
+				);
+				waiting = wait;
+				return wait.outcome;
 			},
 			toJSON() { return { channelId, channel: null }; },
 		};
@@ -901,67 +914,57 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 	 * Settle with the terminal chunk of dispatch `dispatchId`: resolve on `done`, reject on `error`
 	 * (StreamFailed unless the server classified it) or `interrupt` (InterruptError).
 	 *
-	 * Subscribes first and reads the recorded outcome only once the subscription is established;
-	 * {@link publishTerminal} explains why that order can't miss the chunk. On AWS this relies on
-	 * `established` meaning that publish() can already find the subscription. No timeout: a turn
-	 * can legitimately run for hours.
-	 *
-	 * Each wait gets its own channel handle rather than reusing the one stream() returned: on AWS a
-	 * handle carries credentials signed when it was created (the channel token lasts an hour), and a
-	 * wait can start much later, e.g. after an approval that took longer than that.
+	 * The outcome the turn recorded (see {@link publishTerminal}) is the source of truth: it is read
+	 * at once, which settles a turn that already ended, and then every OUTCOME_POLL_INITIAL_MS to
+	 * OUTCOME_POLL_MAX_MS. The Realtime subscription only makes the common case faster, and delivers
+	 * the outcome of a turn that recorded none (an older agent runtime, a failed write). So the wait
+	 * doesn't depend on when the subscription became visible to publish(), on its credentials, or on
+	 * its socket staying open. No timeout: a turn can legitimately run for hours.
 	 *
 	 * A live terminal chunk stamped with another dispatch's id (see publishTerminal) is ignored. One
 	 * without an id, published by an agent runtime that predates the stamp (e.g. mid-deploy), is
 	 * accepted as before, since it can't be attributed.
 	 *
-	 * When the channel can't be subscribed and no outcome is recorded, nothing can deliver the
-	 * outcome, so this rejects with the subscription error and calls `onUnobservable`, letting the
-	 * next complete() subscribe again instead of returning the same failure.
+	 * With `nextDispatch`, `dispatchId` is a dispatch that already paused, and the wait is for the
+	 * dispatch that ends next on the channel: a resume() another process dispatched, whose id isn't
+	 * known here. No record can be read for it, so only a live chunk settles this wait, as before
+	 * outcomes were recorded.
 	 */
-	private waitForOutcome(rtChannel: string, dispatchId: string, onUnobservable: () => void): Promise<AgentStreamChunk> {
+	private waitForOutcome(rtChannel: string, dispatchId: string, nextDispatch = false): Promise<AgentStreamChunk> {
 		return new Promise<AgentStreamChunk>((resolve, reject) => {
 			let settled = false;
-			let sub: RealtimeSubscription | undefined;
+			let unsubscribe = (): void => {};
+			let timer: NodeJS.Timeout | undefined;
 			const settle = (chunk: AgentStreamChunk): void => {
 				if (settled || (chunk.type !== 'done' && chunk.type !== 'error' && chunk.type !== 'interrupt')) return;
-				if (chunk.dispatchId !== undefined && chunk.dispatchId !== dispatchId) return;
+				if (nextDispatch ? chunk.dispatchId === dispatchId : chunk.dispatchId !== undefined && chunk.dispatchId !== dispatchId) return;
 				settled = true;
-				sub?.unsubscribe();
-				this.turnOutcomes.release(dispatchId);
+				unsubscribe();
+				clearTimeout(timer);
 				if (chunk.type === 'done') resolve(chunk);
 				// StreamFailed unless the server classified the failure (e.g. ModelUnavailable).
 				else if (chunk.type === 'error') reject(agentErrorFromChunk(chunk));
 				else reject(new InterruptError('Agent requires approval to continue', chunk.interrupts ?? []));
 			};
-			const fail = (err: unknown): void => {
-				if (settled) return;
-				settled = true;
-				sub?.unsubscribe();
-				onUnobservable();
-				reject(err);
+			unsubscribe = this.rt.subscribe('chunks', rtChannel, (data) => settle(data as AgentStreamChunk));
+			if (nextDispatch) return;
+			const giveUpAt = Date.now() + OUTCOME_POLL_GIVE_UP_MS;
+			let readFailureLogged = false;
+			const readRecorded = async (nextDelayMs: number): Promise<void> => {
+				try {
+					const recorded = await this.turnOutcomes.read(dispatchId);
+					if (recorded) settle(recorded);
+				} catch (err) {
+					// The live subscription can still deliver the outcome. Logged once per wait, not per read.
+					if (!readFailureLogged) this.log.warn('Failed to read turn outcome', { dispatchId, error: err instanceof Error ? err.message : String(err) });
+					readFailureLogged = true;
+				}
+				if (settled || Date.now() >= giveUpAt) return;
+				timer = setTimeout(() => void readRecorded(Math.min(nextDelayMs * 2, OUTCOME_POLL_MAX_MS)), nextDelayMs);
+				// A wait nobody is awaiting any more must not keep the process alive.
+				timer.unref();
 			};
-			void (async () => {
-				let subscribeFailed = false;
-				let subscribeError: unknown;
-				try {
-					const channel: RealtimeChannel<AgentStreamChunk> = await this.rt.getChannel('chunks', rtChannel, { scope: 'exact' });
-					sub = channel.subscribe(settle);
-					await sub.established;
-				} catch (err) {
-					subscribeFailed = true;
-					subscribeError = err;
-				}
-				if (settled) return;
-				let recorded: AgentStreamChunk | null = null;
-				try {
-					recorded = await this.turnOutcomes.read(dispatchId);
-				} catch (err) {
-					// The live subscription can still deliver the outcome; only the fallback is lost.
-					this.log.warn('Failed to read turn outcome', { dispatchId, error: err instanceof Error ? err.message : String(err) });
-				}
-				if (recorded) settle(recorded);
-				else if (subscribeFailed) fail(subscribeError);
-			})().catch(fail);
+			void readRecorded(OUTCOME_POLL_INITIAL_MS);
 		});
 	}
 
@@ -986,8 +989,9 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 	 * Resume an interrupted agent with user's responses.
 	 * Dispatches a new turn that loads the session and continues from the interrupt point.
 	 * Chunks are published to the same channelId — use the existing subscription or call complete() again to wait for the result.
-	 * `complete()` on the result of the `stream()` that paused waits for this resumed turn when called after this
-	 * resolves, in the same process, and settles even if the resumed turn has already finished.
+	 * `complete()` on the result of the `stream()` that paused waits for this resumed turn. Called in
+	 * the process that dispatched this `resume()`, it settles even if the resumed turn has already
+	 * finished; in another process it only sees a final chunk published after it was called.
 	 *
 	 * Like `stream()`, errors surface on two paths: loop failures arrive as an `error` chunk on the
 	 * channel once the turn is dispatched, while a failure to *dispatch* (e.g. on AWS when the AgentCore

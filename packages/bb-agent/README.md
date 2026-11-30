@@ -534,7 +534,7 @@ tools: (tool) => ({
 
 The Agent BB works without a frontend — for scripts, background jobs, or server-to-server flows. Skip the channel subscription and await `result.complete()` for the full response. For UI-based flows, see [Client API — createChat](#client-api--createchat-recommended).
 
-You don't have to call `complete()` before the turn ends. The turn records its final chunk before publishing it, so `complete()` still settles if the turn finished first. The record is kept for a day on AWS, and locally for the most recent 1,000 turns of each agent. If recording fails, `complete()` falls back to the live chunk alone. Calling it again returns the same result, and after `resume()` it waits for the resumed turn. It has no timeout, because a turn can run for hours. Inside an API method, bound the wait yourself: API Gateway ends a request after about 29 seconds. If `complete()` can't subscribe to the channel and the turn hasn't finished yet, it rejects, and calling it again subscribes again with fresh channel credentials.
+You don't have to call `complete()` before the turn ends. The turn records its final chunk in the agent's session bucket before publishing it, and `complete()` reads that record as well as listening on the channel, so it still settles if the turn finished first or its subscription missed the chunk. On AWS `complete()` can read the record for a day; locally it stays in `.bb-data`. If recording fails, `complete()` falls back to the live chunk alone. Once the turn has ended with `done` or an error, calling `complete()` again returns the same result. After an `InterruptError`, calling it again waits for the turn that resumes this one. It has no timeout, because a turn can run for hours. Inside an API method, bound the wait yourself: API Gateway ends a request after about 29 seconds.
 
 ### With tool approval
 
@@ -582,7 +582,7 @@ while (true) {
 
 ## Inference-Only (No Persistence)
 
-Set `inferenceOnly: true` for stateless tasks that don't need conversation history — classification, extraction, summarization. The conversation and message tables are not created. The agent's S3 session bucket is still created; it holds session snapshots for turns that pass a `conversationId`.
+Set `inferenceOnly: true` for stateless tasks that don't need conversation history — classification, extraction, summarization. The conversation and message tables are not created. The agent's S3 session bucket is still created. It holds session snapshots for turns that pass a `conversationId`, and the final chunk of every turn (the full response text), which `complete()` reads. A lifecycle rule expires each final chunk after a day; the bucket is versioned, so S3 keeps the expired object as a noncurrent version until the bucket's noncurrent-version retention removes it (90 days by default).
 
 ```typescript
 const classifier = new Agent(scope, 'classifier', {
@@ -914,7 +914,7 @@ Like `createChat`, `useChat` is a factory, not a React hook (call it once), subs
 
 | BB | AWS Resource | Purpose |
 |----|-------------|---------|
-| `FileBucket` | S3 | Session snapshot storage (Strands agent state between turns) |
+| `FileBucket` | S3 | Session snapshot storage (Strands agent state between turns), and each turn's final chunk for `complete()` (expired after a day) |
 | `KVStore` × 2 | DynamoDB | Conversations table + messages table |
 | `Realtime` | API Gateway WebSocket | Streaming chunks to connected clients |
 

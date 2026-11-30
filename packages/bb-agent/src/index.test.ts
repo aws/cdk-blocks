@@ -353,7 +353,7 @@ describe('AgentStreamResult.toJSON()', () => {
 	});
 });
 
-import { BucketTurnOutcomes, InProcessTurnOutcomes, TURN_OUTCOME_PREFIX } from './turn-outcomes.js';
+import { TurnOutcomes, TURN_OUTCOME_PREFIX } from './turn-outcomes.js';
 
 // ── complete() after the turn already ended ─────────────────────────────────
 
@@ -453,11 +453,57 @@ describe('complete() after the turn already ended', () => {
 		assert.deepStrictEqual(later, first);
 	});
 
-	type Subscription = { unsubscribe(): void; established: Promise<void> };
-	type ChannelHandle = { subscribe(handler: (chunk: AgentStreamChunk) => void): Subscription };
+	test('a result that ended keeps its outcome after a later turn of the conversation is resumed', TIMEOUT, async () => {
+		// Every turn of a conversation shares one channel, so the resume() of a later turn must not
+		// redirect complete() on an earlier result that already ended.
+		const agent = new FinishBeforeReturnAgent(new Scope('test-complete-keeps-outcome'), 'cko', {
+			systemPrompt: 'test',
+			model: canned,
+			tools: (tool) => ({ getWeather: tool({ description: 'weather', parameters: z.object({ city: z.string() }), needsApproval: true, handler: async () => ({ temp: 22 }) }) }),
+		});
+		const conversationId = await agent.createConversationId(userId);
+		const first = await agent.stream('hello', { conversationId, userId });
+		const firstDone = await first.complete();
+		const second = await agent.stream('what is the weather?', { conversationId, userId });
+		const paused = await second.complete().then(() => undefined, (e: unknown) => e);
+		assert.ok(paused instanceof InterruptError);
+		await agent.resume(second.channelId, paused.interrupts.map(i => ({ interruptId: i.id, approved: true })), { conversationId, userId });
+		const secondDone = await second.complete();
+		assert.notStrictEqual(secondDone.dispatchId, firstDone.dispatchId);
+		assert.deepStrictEqual(await first.complete(), firstDone);
+	});
+
+	test('after an interrupt, complete() waits for a resume() that another process dispatched', TIMEOUT, async () => {
+		// On AWS the approval usually arrives in another Lambda invocation, so this instance never
+		// sees that resume() and doesn't know its dispatch id.
+		const agent = new Agent(new Scope('test-complete-resumed-elsewhere'), 'cre', {
+			systemPrompt: 'test',
+			model: canned,
+			tools: (tool) => ({ getWeather: tool({ description: 'weather', parameters: z.object({ city: z.string() }), needsApproval: true, handler: async () => ({ temp: 22 }) }) }),
+		});
+		const conversationId = await agent.createConversationId(userId);
+		const result = await agent.stream('what is the weather?', { conversationId, userId });
+		const paused = await result.complete().then(() => undefined, (e: unknown) => e);
+		assert.ok(paused instanceof InterruptError);
+		const resumed = result.complete();
+		// Test plumbing: run the resumed turn without this instance's resume() dispatching it.
+		await agent.invokeTurn({
+			message: '',
+			conversationId,
+			channelId: result.channelId,
+			userId,
+			interruptResponses: paused.interrupts.map(i => ({ interruptId: i.id, response: 'yes' })),
+			dispatchId: crypto.randomUUID(),
+		});
+		assert.strictEqual((await resumed).type, 'done');
+	});
+
+	type ChunkHandler = (chunk: AgentStreamChunk) => void;
+	type ServerSubscribe = (namespace: string, channelKey: string, handler: ChunkHandler) => () => void;
 	interface Internals {
 		rt: {
-			getChannel(namespace: string, channelKey: string): Promise<ChannelHandle>;
+			getChannel(namespace: string, channelKey: string): Promise<unknown>;
+			subscribe: ServerSubscribe;
 			publish(namespace: string, channelKey: string, chunk: AgentStreamChunk): Promise<void>;
 		};
 		turnOutcomes: { read(dispatchId: string): Promise<AgentStreamChunk | null> };
@@ -467,32 +513,22 @@ describe('complete() after the turn already ended', () => {
 		return agent as unknown as Internals;
 	}
 
-	/** Replaces subscribe() on every channel the agent gets from Realtime from now on (complete() gets one per wait). */
-	function interceptSubscribe(agent: Agent, subscribe: (handler: (chunk: AgentStreamChunk) => void, original: ChannelHandle['subscribe']) => Subscription): void {
+	/** Replaces the server-side subscribe() complete() uses from now on. */
+	function interceptSubscribe(agent: Agent, subscribe: (original: ServerSubscribe) => ServerSubscribe): void {
 		const rt = internalsOf(agent).rt;
-		const getChannel = rt.getChannel.bind(rt);
-		rt.getChannel = async (namespace, channelKey) => {
-			const channel = await getChannel(namespace, channelKey);
-			const original = channel.subscribe.bind(channel);
-			channel.subscribe = (handler) => subscribe(handler, original);
-			return channel;
-		};
+		rt.subscribe = subscribe(rt.subscribe.bind(rt));
 	}
 
-	/** A subscription the server refused, the way a bad or expired channel token is refused on AWS. */
-	function refusedSubscription(err: Error): Subscription {
-		const established = Promise.reject(err);
-		established.catch(() => {});
-		return { unsubscribe() {}, established };
-	}
+	/** A subscription that never delivers a chunk: refused by the server, or opened too late to see it. */
+	const deafSubscription: ServerSubscribe = () => () => {};
 
 	/** Counts the subscriptions complete() opens and how many it releases. */
 	function countSubscriptions(agent: Agent) {
 		const counts = { subscribed: 0, unsubscribed: 0 };
-		interceptSubscribe(agent, (handler, original) => {
+		interceptSubscribe(agent, (original) => (namespace, channelKey, handler) => {
 			counts.subscribed++;
-			const sub = original(handler);
-			return { established: sub.established, unsubscribe() { counts.unsubscribed++; sub.unsubscribe(); } };
+			const unsubscribe = original(namespace, channelKey, handler);
+			return () => { counts.unsubscribed++; unsubscribe(); };
 		});
 		return counts;
 	}
@@ -512,7 +548,7 @@ describe('complete() after the turn already ended', () => {
 		assert.deepStrictEqual(recordedCounts, { subscribed: 1, unsubscribed: 1 });
 	});
 
-	test('a failed dispatch opens no channel, and a failed resume() leaves complete() on the paused turn', TIMEOUT, async () => {
+	test('a failed dispatch opens no channel, and after a failed resume() complete() waits for the one that succeeds', TIMEOUT, async () => {
 		class FlakyDispatchAgent extends FinishBeforeReturnAgent {
 			failDispatch = false;
 			protected override async dispatchTurn(payload: AgentTurnPayload): Promise<void> {
@@ -541,28 +577,32 @@ describe('complete() after the turn already ended', () => {
 		assert.ok(paused instanceof InterruptError);
 		agent.failDispatch = true;
 		await assert.rejects(() => agent.resume(result.channelId, paused.interrupts.map(i => ({ interruptId: i.id, approved: true })), { conversationId, userId }), /dispatch failed/);
-		// The resume never ran, so complete() must not wait for it: it still reports the pause.
-		assert.strictEqual(await result.complete().then(() => undefined, (e: unknown) => e), paused);
+		// The resume never ran, so the turn is still paused: complete() waits for the resume() that works.
+		const resumed = result.complete();
+		agent.failDispatch = false;
+		await agent.resume(result.channelId, paused.interrupts.map(i => ({ interruptId: i.id, approved: true })), { conversationId, userId });
+		assert.strictEqual((await resumed).type, 'done');
 	});
 
-	test('rejects when the channel cannot be subscribed and nothing is recorded, and subscribes again on the next call', TIMEOUT, async () => {
-		class NeverRunsAgent extends Agent {
-			protected override async dispatchTurn(): Promise<void> {}
-		}
-		const agent = new NeverRunsAgent(new Scope('test-complete-unsubscribable'), 'cu', { systemPrompt: 'test', inferenceOnly: true, model: canned });
+	test('settles from the record when the turn ends after complete() started and its subscription never delivers the chunk', TIMEOUT, async () => {
+		// The subscription can miss the final chunk for the whole wait: on AWS publish() may not see
+		// it yet when `established` resolves, and API Gateway closes an idle socket after 10 minutes
+		// and any socket after 2 hours. complete() keeps reading the record, so it still settles.
+		const agent = new ControlledDispatchAgent(new Scope('test-complete-deaf-late'), 'cdl', { systemPrompt: 'test', inferenceOnly: true, model: canned });
+		agent.deferDispatch = true;
 		const result = await agent.stream('hello', { userId });
-		const refused = new Error('Subscription rejected');
-		let attempts = 0;
-		interceptSubscribe(agent, () => { attempts++; return refusedSubscription(refused); });
-		await assert.rejects(() => result.complete(), (err: unknown) => err === refused);
-		await assert.rejects(() => result.complete(), (err: unknown) => err === refused);
-		assert.strictEqual(attempts, 2, 'a failed subscription is not cached as the outcome');
+		interceptSubscribe(agent, () => deafSubscription);
+		const read = nextOutcomeRead(agent);
+		const completed = result.complete();
+		await read; // the first read found nothing: the turn hasn't run yet
+		await agent.invokeTurn(agent.deferred[0]);
+		assert.strictEqual((await completed).type, 'done');
 	});
 
 	test('settles from the recorded outcome even when the channel cannot be subscribed', TIMEOUT, async () => {
 		const agent = new FinishBeforeReturnAgent(new Scope('test-complete-recorded-unsub'), 'cru', { systemPrompt: 'test', inferenceOnly: true, model: canned });
 		const result = await agent.stream('hello', { userId });
-		interceptSubscribe(agent, () => refusedSubscription(new Error('Subscription rejected')));
+		interceptSubscribe(agent, () => deafSubscription);
 		assert.strictEqual((await result.complete()).type, 'done');
 	});
 
@@ -608,7 +648,7 @@ describe('complete() after the turn already ended', () => {
 		}
 	}
 
-	/** Resolves once complete()'s next read of a recorded outcome has returned. complete() reads only after it has subscribed. */
+	/** Resolves once complete()'s next read of a recorded outcome has returned. complete() subscribes before its first read. */
 	function nextOutcomeRead(agent: Agent): Promise<void> {
 		const store = internalsOf(agent).turnOutcomes;
 		const read = store.read.bind(store);
@@ -621,43 +661,6 @@ describe('complete() after the turn already ended', () => {
 			};
 		});
 	}
-
-	test('each new wait signs fresh channel credentials, so a resumed turn is observable after the token TTL', TIMEOUT, async () => {
-		const agent = new ControlledDispatchAgent(new Scope('test-complete-fresh-creds'), 'cfc', {
-			systemPrompt: 'test',
-			model: canned,
-			tools: (tool) => ({ getWeather: tool({ description: 'weather', parameters: z.object({ city: z.string() }), needsApproval: true, handler: async () => ({ temp: 22 }) }) }),
-		});
-		// Test plumbing: model AWS channel credentials, which getChannel() signs once and the
-		// $default handler refuses once their TTL (an hour for the channel token) has passed.
-		const TOKEN_TTL_MS = 3_600_000;
-		let clock = 0;
-		const rt = internalsOf(agent).rt;
-		const getChannel = rt.getChannel.bind(rt);
-		rt.getChannel = async (namespace, channelKey) => {
-			const channel = await getChannel(namespace, channelKey);
-			const signedAt = clock;
-			const subscribe = channel.subscribe.bind(channel);
-			channel.subscribe = (handler) => {
-				return clock - signedAt <= TOKEN_TTL_MS ? subscribe(handler) : refusedSubscription(new Error('Unauthorized: invalid or expired token'));
-			};
-			return channel;
-		};
-
-		const conversationId = await agent.createConversationId(userId);
-		const result = await agent.stream('what is the weather?', { conversationId, userId });
-		const paused = await result.complete().then(() => undefined, (e: unknown) => e);
-		assert.ok(paused instanceof InterruptError);
-		await agent.running[0];
-		clock += TOKEN_TTL_MS + 1; // the approval took longer than a channel token lives
-		agent.deferDispatch = true;
-		await agent.resume(result.channelId, paused.interrupts.map(i => ({ interruptId: i.id, approved: true })), { conversationId, userId });
-		const read = nextOutcomeRead(agent);
-		const resumed = result.complete();
-		await read; // nothing is recorded yet: only the live subscription can see the resumed turn
-		await agent.invokeTurn(agent.deferred[0]);
-		assert.strictEqual((await resumed).type, 'done');
-	});
 
 	test("a resumed turn's completion ignores the paused turn's interrupt arriving late on the channel", TIMEOUT, async () => {
 		const agent = new ControlledDispatchAgent(new Scope('test-complete-late-interrupt'), 'cli', {
@@ -724,7 +727,7 @@ describe('complete() after the turn already ended', () => {
 	});
 });
 
-describe('turn outcome stores', () => {
+describe('turn outcome store', () => {
 	const chunk: AgentStreamChunk = { type: 'done', text: 'hi' };
 	function recordingLog() {
 		const warnings: Array<{ message: string; fields: { error?: string } }> = [];
@@ -733,20 +736,9 @@ describe('turn outcome stores', () => {
 		return { log, warnings };
 	}
 
-	test('the in-process store drops the oldest outcome beyond its bound, and release() forgets one', async () => {
-		const store = new InProcessTurnOutcomes(2);
-		await store.record('a', chunk);
-		await store.record('b', chunk);
-		await store.record('c', chunk);
-		assert.strictEqual(await store.read('a'), null);
-		assert.deepStrictEqual(await store.read('c'), chunk);
-		store.release('c');
-		assert.strictEqual(await store.read('c'), null);
-	});
-
-	test('the bucket store ignores ids stream()/resume() never mint', async () => {
+	test('ignores ids stream()/resume() never mint', async () => {
 		const bucket = new FileBucket(new Scope('test-outcome-ids'), 'b');
-		const store = new BucketTurnOutcomes(bucket, recordingLog().log);
+		const store = new TurnOutcomes(bucket, recordingLog().log);
 		await store.record('../escape', chunk);
 		const written: string[] = [];
 		for await (const file of bucket.scan({})) written.push(file.path);
@@ -754,19 +746,19 @@ describe('turn outcome stores', () => {
 		assert.strictEqual(await store.read('../escape'), null);
 	});
 
-	test('the bucket store gives up on a write that hangs, without throwing', async () => {
+	test('gives up on a write that hangs, without throwing', async () => {
 		const { log, warnings } = recordingLog();
 		// Test plumbing: a bucket whose put() never settles; record() only calls put().
 		const hanging = { put: () => new Promise<void>(() => {}) } as unknown as FileBucket;
-		const store = new BucketTurnOutcomes(hanging, log, 20);
+		const store = new TurnOutcomes(hanging, log, 20);
 		await store.record(crypto.randomUUID(), chunk);
 		assert.strictEqual(warnings.length, 1);
 		assert.match(warnings[0].fields.error ?? '', /timed out/);
 	});
 
-	test('the bucket store reads a malformed record as no outcome', async () => {
+	test('reads a malformed record as no outcome', async () => {
 		const bucket = new FileBucket(new Scope('test-outcome-malformed'), 'b');
-		const store = new BucketTurnOutcomes(bucket, recordingLog().log);
+		const store = new TurnOutcomes(bucket, recordingLog().log);
 		const id = crypto.randomUUID();
 		await bucket.put(`${TURN_OUTCOME_PREFIX}${id}.json`, JSON.stringify({ type: 'nonsense' }));
 		assert.strictEqual(await store.read(id), null);
