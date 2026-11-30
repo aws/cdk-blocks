@@ -169,7 +169,8 @@ function backupRetentionDays(owner: BuildingBlockScope, options: ResolvedAuroraC
  *
  * The cluster is a taggable L1, so the template carries the tags of its scopes, and it needs one of them. The
  * service fails the create of an express-configuration cluster with a status 500 when the request has no tag
- * besides CloudFormation's own `aws:cloudformation:*` ones, and only `cdk deploy` adds the stack's tags to it.
+ * besides CloudFormation's own `aws:cloudformation:*` ones. Stack tags reach the request too, but only a deploy
+ * that sets them (`cdk deploy` does) supplies any, so the template has to carry a tag itself.
  */
 function auroraCluster(
 	owner: BuildingBlockScope,
