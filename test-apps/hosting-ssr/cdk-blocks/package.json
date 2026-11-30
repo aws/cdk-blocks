@@ -16,6 +16,9 @@
     }
   },
   "dependencies": {
+    "@opennextjs/aws": "^4.2.1",
+    "@playwright/test": "^1.65.1",
+    "@types/react": "^19.3.3",
     "next": "^16.4.6"
   }
 }
