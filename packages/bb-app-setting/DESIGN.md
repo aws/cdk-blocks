@@ -56,7 +56,9 @@ CloudFormation cannot natively create SSM SecureString parameters. The CDK imple
 
 ## Serialization & Validation
 
-`put()` validates the JSON representation produced by `JSON.stringify()`. The AWS runtime sends that JSON to SSM, and the mock writes it as the setting's value in `settings.json`. This avoids calling the original `toJSON(key)` again under the setting ID. The mock keeps the existing JSON values verbatim when writing another setting, so numeric literals such as `-0` and deeply nested values survive the write. The file remains a map of setting IDs to JSON values. See [PR #1821](https://github.com/aws/cdk-blocks/pull/1821).
+When configured, the schema validates the original value before serialization. `put()` then checks that the value can be encoded as JSON and applies the size limit where applicable. The AWS runtime sends that JSON to SSM, and the AppSetting mock writes it under the setting ID without calling the original `toJSON(key)` again.
+
+AppSetting writes preserve the JSON of other entries, including numeric literals such as `-0` and deeply nested values. New or updated entries can use compact JSON, but `settings.json` is still an object keyed by setting ID. This preservation does not extend to writes by the Secret mock or the Admin UI, which still re-encode the file. See [PR #1821](https://github.com/aws/cdk-blocks/pull/1821) and [issue #1825](https://github.com/aws/cdk-blocks/issues/1825).
 
 The table below shows the AWS runtime (SSM) representation:
 

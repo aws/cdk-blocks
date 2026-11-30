@@ -435,7 +435,10 @@ describe('Disk persistence', () => {
 		const deep = new AppSetting<unknown>(scope, 'deep', { value: null });
 		const numbers = new AppSetting(scope, 'numbers', { value: { negativeZero: 0 } });
 		const path = join('.cdk-blocks/local/data', 'settings.json');
-		writeFileSync(path, `{${JSON.stringify(deep.fullId)}:${deepJson},${JSON.stringify(numbers.fullId)}:{"negativeZero":-0}}`);
+		writeFileSync(
+			path,
+			`{${JSON.stringify(deep.fullId)}:${deepJson},${JSON.stringify(numbers.fullId)}:{"negativeZero":-0}}`,
+		);
 
 		const assertPreserved = async () => {
 			assert.strictEqual(JSON.stringify(await deep.get()), deepJson);
