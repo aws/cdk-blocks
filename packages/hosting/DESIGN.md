@@ -97,10 +97,15 @@ Per request:
    event's (`requestContext.identity.sourceIp` on REST,
    `requestContext.http.sourceIp` on payload 2.0); an ALB event has none, so
    it is the last `x-forwarded-for` hop, the one the ALB appended (earlier
-   hops are the client's to write). Any other event (a scheduled warmup) goes to the
+   hops are the client's to write). That holds with the ALB's default
+   `routing.http.xff_header_processing.mode` (`append`) and the ALB as the
+   first hop; see CUSTOM-FRONT-DOOR.md for the other cases. Any other event (a scheduled warmup) goes to the
    native server handler unchanged.
-2. **Redirects**, first match.
-3. **API paths** → the forwarder.
+2. **API paths** → the forwarder. They come before the redirects, as on every
+   other door (the ALB door's API rules have priorities 1–99 and its redirect
+   rules start at 100; API Gateway and CloudFront give the API its own routes
+   and behaviors), so a catch-all redirect never takes the API.
+3. **Redirects**, first match.
 4. **assetPrefix** mapped into the basePath form, then a path outside the
    basePath → 308 into it (query kept), as the CloudFront router does.
 5. **The route table**, first match (`/about/` also matches `/about`);
@@ -119,7 +124,8 @@ Per request:
    keeps its JSON body.
 7. **Answer in the event's shape.** ALB: `statusDescription`, and
    `multiValueHeaders` when the event had them (the target group enables
-   multi-value headers), else single `headers` (the last value). REST:
+   multi-value headers), else single `headers` (the last value; the router
+   logs one warning per instance the first time that drops a `Set-Cookie`). REST:
    `headers` and `multiValueHeaders`. Payload 2.0: `headers` and `cookies`. A
    text body that round-trips goes back as UTF-8 rather than base64, so the
    ALB's 1 MB limit isn't cut by a third.
