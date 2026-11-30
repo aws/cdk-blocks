@@ -2711,28 +2711,15 @@ export class HostingConstruct extends Construct {
     }
 
     // ---- 12b-bis. No upload before the bucket can be emptied ----
-    // Every upload waits for the resource that empties the bucket when
-    // CloudFormation deletes it (see `StorageConstruct.bucketAutoDelete`), so
-    // a deploy that fails after the uploads can roll back.
+    // Every upload waits for the resource that empties the bucket (see
+    // `StorageConstruct.bucketAutoDelete`), so a failed deploy can roll back.
     //
-    // On the CloudFront door it is the upload handler's role that waits (and
-    // with it its policy, the handler and every upload), for the reverse order
-    // on a rollback. CloudFormation skips the uploads at once (they are
-    // retained, see below), but an upload whose create was cancelled keeps
-    // running, and refills a bucket that is emptied right away (seen on a live
-    // stack: `ROLLBACK_FAILED`). With the role in between, CloudFormation first
-    // deletes the handler, its policy and its role, which takes about 20
-    // seconds, and only then empties the bucket. Most uploads have ended by
-    // then; S3 took a running upload's writes for some more seconds after its
-    // role was reported deleted, so one that runs much longer can still leave
-    // objects behind.
-    //
-    // Only there, because the handler's role, policy and function are then
-    // created after that resource instead of alongside it, and the uploads
-    // start about 40 seconds later on a first deploy. Next to a distribution,
-    // which takes minutes, that costs nothing. On the other doors the cutover,
-    // and with it the end of the deploy, waits for the uploads: there it made
-    // a first deploy that much longer.
+    // On the CloudFront door the upload handler's role waits instead. A
+    // cancelled upload keeps running, so on a rollback CloudFormation deletes
+    // the handler and its role (about 20 seconds) before it empties the
+    // bucket. An upload that runs much longer can still leave objects behind.
+    // Only there: it delays the uploads of a first deploy by about 40 seconds,
+    // which only a distribution hides.
     if (storage.bucketAutoDelete) {
       for (const upload of buildAssetDeployments) {
         (cdn ? upload.handlerRole : upload).node.addDependency(storage.bucketAutoDelete);

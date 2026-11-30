@@ -14,25 +14,10 @@ import { defineFrontDoor } from './front_door.js';
 import { HostingConstruct, type HostingConstructProps } from './hosting_construct.js';
 import type { DeployManifest } from '../manifest/types.js';
 
-// ============================================================================
-// Rollback of a failed first deploy: the assets bucket can be deleted
-// ============================================================================
-//
-// CloudFormation deletes a bucket only when it is empty, and on a rollback it
-// deletes only what it created. The assets bucket is versioned and filled by
-// the asset uploads early in the create. aws-cdk-lib's auto-delete resource
-// (`autoDeleteObjects`) waits for the bucket policy, and the policy names the
-// CloudFront distribution, so that resource is created minutes later, after
-// the distribution and everything the distribution waits for. A stack that
-// failed in between rolled back with a full bucket and nothing to empty it:
-// `ROLLBACK_FAILED`, "The bucket you tried to delete is not empty", and the
-// same on a later delete.
-//
-// These tests assert the synthesized CloudFormation ordering: the resource
-// that empties the bucket needs only the bucket, and exists before any upload
-// handler can write to it. It is still the one resource a deployed stack
-// already has: a new one would be created by the next deploy of that stack and
-// deleted again if that deploy rolled back, which empties a live bucket.
+// The auto-delete resource of the assets bucket must exist before any upload
+// writes to it, or a first deploy that fails after the uploads cannot roll
+// back ("The bucket you tried to delete is not empty"). These tests assert
+// that order in the synthesized template.
 
 type CfnResource = {
   Type: string;
@@ -158,20 +143,18 @@ const handlerRoleId = (tpl: CfnTemplate, customResourceId: string): string => {
   return role;
 };
 
-/** The one resource that empties the assets bucket, checked to be the one deployed stacks have. */
+/** The one resource that empties the assets bucket, under aws-cdk-lib's logical id. */
 const emptierId = (tpl: CfnTemplate): string => {
   const all = emptiers(tpl, assetsBucketId(tpl));
   assert.strictEqual(all.length, 1, `one resource empties the assets bucket, found: ${all.join(', ')}`);
-  // aws-cdk-lib's logical id: <bucket path>AutoDeleteObjectsCustomResource<hash>.
   assert.match(all[0], /HostingBucketAutoDeleteObjectsCustomResource[0-9A-F]{8}$/);
   return all[0];
 };
 
 /**
- * The emptier needs neither the bucket policy nor a distribution, and every
- * upload is created after it. With `roleWaits`, so is the role its handler
- * runs as (and that role's policy), which CloudFormation then deletes before
- * it empties the bucket; without it the role is created alongside.
+ * The emptier waits for neither the bucket policy nor a distribution, and
+ * every upload is created after it. With `roleWaits`, so are the upload
+ * handler's role and policy.
  */
 const assertBucketIsEmptiedOnRollback = (tpl: CfnTemplate, { roleWaits }: { roleWaits: boolean }): void => {
   const emptier = emptierId(tpl);
@@ -215,8 +198,7 @@ void describe('Rollback of a failed first deploy - the assets bucket is emptied'
   });
 
   void it('a door whose distribution waits for the uploads: the same order, without a dependency cycle', () => {
-    // As the stacked door's edge does: the distribution serves the build's
-    // prefix, so it waits for the uploads, and the bucket policy names it.
+    // As on the stacked door's edge.
     const door = defineFrontDoor({
       service: 'edge',
       build(scope, { origins }) {
@@ -230,9 +212,8 @@ void describe('Rollback of a failed first deploy - the assets bucket is emptied'
     for (const upload of idsOfType(tpl, 'Custom::CDKBucketDeployment')) {
       assert.ok(before.has(upload), `the distribution waits for upload ${upload}`);
     }
-    // Not the built-in CloudFront door: only the uploads wait.
     assertBucketIsEmptiedOnRollback(tpl, { roleWaits: false });
-    // CloudFormation rejects a template with a circular dependency; aws-cdk-lib does not.
+    // aws-cdk-lib does not reject a circular dependency; CloudFormation does.
     for (const id of Object.keys(tpl.Resources)) {
       assert.ok(!createdBefore(tpl, id).has(id), `${id} waits for itself`);
     }
@@ -251,8 +232,7 @@ void describe('Rollback of a failed first deploy - the assets bucket is emptied'
     const providerRole = handlerRoleId(tpl, emptier);
     const access = idsOfType(tpl, 'AWS::IAM::Policy').filter((id) => rolesOf(tpl, id).has(providerRole));
     assert.strictEqual(access.length, 1, 'one policy on the role of the auto-delete provider');
-    // A resource of its own, which the emptier waits for: when Hosting is taken
-    // out of a stack, CloudFormation deletes the emptier before this policy.
+    // The emptier waits for it, so it outlives the emptier on a delete.
     assert.deepStrictEqual([tpl.Resources[emptier].DependsOn ?? []].flat(), access);
     const document = tpl.Resources[access[0]].Properties?.PolicyDocument as
       | { Statement: Array<{ Effect: string; Action: string[]; Resource: unknown }> }
@@ -263,8 +243,7 @@ void describe('Rollback of a failed first deploy - the assets bucket is emptied'
       statements.filter((s) => s.Effect === 'Allow' && s.Action.includes(action)).map((s) => s.Resource);
     const bucketArn = { 'Fn::GetAtt': [bucket, 'Arn'] };
     const objectsArn = { 'Fn::Join': ['', [bucketArn, '/*']] };
-    // What aws-cdk-lib's handler calls on a delete: the bucket's tags (its
-    // opt-in), the versions, and their deletion.
+    // What aws-cdk-lib's handler calls on a delete.
     assert.deepStrictEqual(allowedOn('s3:GetBucketTagging'), [bucketArn]);
     assert.deepStrictEqual(allowedOn('s3:ListBucketVersions'), [bucketArn]);
     assert.deepStrictEqual(allowedOn('s3:DeleteObject'), [objectsArn]);
@@ -272,7 +251,6 @@ void describe('Rollback of a failed first deploy - the assets bucket is emptied'
   });
 
   void it('the bucket policy is deleted before the bucket is emptied, never at the same time', () => {
-    // The handler rewrites the bucket policy (to deny uploads) while it can read it.
     const tpl = synth();
     const bucket = assetsBucketId(tpl);
     const [policy] = idsOfType(tpl, 'AWS::S3::BucketPolicy').filter((id) => refId(tpl.Resources[id].Properties?.Bucket) === bucket);

@@ -101,11 +101,9 @@ export type StorageConstructProps = {
 export class StorageConstruct extends Construct {
   readonly bucket: Bucket;
   /**
-   * aws-cdk-lib's resource that empties the hosting bucket when CloudFormation
-   * deletes it, here made to need only the bucket, so that it exists before
-   * anything writes to the bucket (see the constructor). `HostingConstruct`
-   * makes the asset uploads wait for it. Unset with `retainOnDelete`, which
-   * keeps the bucket.
+   * The resource that empties the hosting bucket when CloudFormation deletes
+   * it. It needs only the bucket, so uploads can wait for it. Unset with
+   * `retainOnDelete`.
    */
   readonly bucketAutoDelete?: IConstruct;
   readonly accessLogBucket?: Bucket;
@@ -218,34 +216,22 @@ export class StorageConstruct extends Construct {
       ],
     });
 
-    // CloudFormation deletes a bucket only when it is empty, and on a rollback
-    // it deletes only what it had created. aws-cdk-lib's auto-delete resource
-    // (`autoDeleteObjects` above) waits for the bucket policy, which carries
-    // its permissions. On this bucket the policy names the CloudFront
-    // distribution, so that resource was created after the distribution and
-    // everything the distribution waits for, minutes after the asset uploads
-    // filled the bucket. A deploy that failed in between rolled back with
-    // objects in the bucket and nothing to delete them: `ROLLBACK_FAILED`
-    // ("The bucket you tried to delete is not empty"), and the same on a
-    // later delete of the stack.
+    // aws-cdk-lib's auto-delete resource waits for the bucket policy, which
+    // here names the CloudFront distribution, so it would be created long
+    // after the uploads fill the bucket and a rollback in between could not
+    // empty it. Give it its permissions through a policy on its provider's
+    // role and make it wait for that policy instead.
     //
-    // So that resource gets its permissions from a policy on its provider's
-    // role, which needs only the bucket, and waits for that policy instead of
-    // the bucket policy. It stays the one resource that empties the bucket,
-    // under the logical id it has in deployed stacks: a second one would be
-    // created by the next deploy of such a stack, and deleted again if that
-    // deploy rolled back, which empties the bucket of a live site.
-    //
-    // The resource and its provider are found by the ids aws-cdk-lib gives
-    // them, as `HostingConstruct` finds the access log bucket's resource.
+    // Keep this one resource and its logical id: deleting a resource of this
+    // type empties the bucket, so adding a second one is unsafe on a stack
+    // whose update rolls back.
     const autoDelete = this.bucket.node.tryFindChild('AutoDeleteObjectsCustomResource');
     const autoDeleteResource = autoDelete?.node.defaultChild;
     const provider: Partial<CustomResourceProviderBase> | undefined = Stack.of(this).node.tryFindChild(
       `${AUTO_DELETE_OBJECTS_TYPE}CustomResourceProvider`,
     );
     if (autoDelete && CfnResource.isCfnResource(autoDeleteResource) && provider?.roleArn) {
-      // What the provider's handler calls on a delete: the bucket's tags (it
-      // empties only a bucket tagged for it), its versions, and their deletion.
+      // What the handler calls on a delete.
       const access = new Policy(this, 'HostingBucketAutoDeleteAccess', {
         roles: [Role.fromRoleArn(this, 'AutoDeleteRole', provider.roleArn)],
         statements: [
@@ -259,15 +245,12 @@ export class StorageConstruct extends Construct {
           }),
         ],
       });
-      // An override: aws-cdk-lib's own dependency on the bucket policy cannot be removed.
+      // aws-cdk-lib's dependency on the bucket policy can only be overridden.
       const accessResource = access.node.defaultChild;
       if (CfnResource.isCfnResource(accessResource)) {
         autoDeleteResource.addOverride('DependsOn', [Stack.of(this).getLogicalId(accessResource)]);
       }
-      // The bucket policy now waits for the resource, so on a delete it is gone
-      // before the bucket is emptied. Without an order between the two, the
-      // handler, which rewrites the bucket policy (to deny uploads) while it
-      // can read it, could do so while CloudFormation deletes that policy.
+      // Delete the bucket policy first: the handler rewrites it while it exists.
       const bucketPolicyResource = this.bucket.policy?.node.defaultChild;
       if (CfnResource.isCfnResource(bucketPolicyResource)) bucketPolicyResource.addDependency(autoDeleteResource);
       this.bucketAutoDelete = autoDelete;
