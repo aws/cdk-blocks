@@ -534,6 +534,34 @@ describe('complete() after the turn already ended', () => {
 		assert.strictEqual((await result.complete()).type, 'done');
 	});
 
+	test("a resume() of another user's session with the same conversation and interrupt id is not followed", TIMEOUT, async () => {
+		// An inferenceOnly agent scopes sessions to the user (the default), so two users can use the
+		// same conversationId, and an interrupt id is only unique within a session.
+		const agent = new FinishBeforeReturnAgent(new Scope('test-complete-other-user-resume'), 'cou', {
+			systemPrompt: 'test',
+			inferenceOnly: true,
+			model: canned,
+			tools: (tool) => ({ getWeather: tool({ description: 'weather', parameters: z.object({ city: z.string() }), needsApproval: true, handler: async () => ({ temp: 22 }) }) }),
+		});
+		const conversationId = 'support';
+		const result = await agent.stream('what is the weather?', { conversationId, userId: 'user-a' });
+		const paused = await result.complete().then(() => undefined, (e: unknown) => e);
+		assert.ok(paused instanceof InterruptError);
+		const responses = paused.interrupts.map(i => ({ interruptId: i.id, approved: true }));
+
+		// Another user answers an interrupt with the same id in their own session of that name.
+		const otherChannelId = crypto.randomUUID();
+		const otherEnded = turnEnded(await agent.getChannel(otherChannelId, { userId: 'user-b' }));
+		await agent.resume(otherChannelId, responses, { conversationId, userId: 'user-b' });
+		const otherOutcome = await otherEnded;
+
+		const resumed = result.complete();
+		await agent.resume(result.channelId, responses, { conversationId, userId: 'user-a' });
+		const done = await resumed;
+		assert.strictEqual(done.type, 'done');
+		assert.notStrictEqual(done.dispatchId, otherOutcome.dispatchId, "user-a's own resumed turn, not user-b's");
+	});
+
 	test('after an interrupt, complete() waits for a resume() that another process dispatched', TIMEOUT, async () => {
 		// On AWS the approval usually arrives in another Lambda invocation, so this instance never
 		// sees that resume() and doesn't know its dispatch id.

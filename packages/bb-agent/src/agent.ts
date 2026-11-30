@@ -258,12 +258,16 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 	/** Where a turn records its terminal chunk before publishing it, for complete() (see turn-outcomes.ts). */
 	private turnOutcomes: TurnOutcomes;
 	/**
-	 * The resume() this instance dispatched for each interrupt it answered: conversation and
-	 * interrupt id (see {@link interruptKey}) to the resumed dispatch's id. complete() on a result
-	 * that paused on an interrupt waits for that dispatch (the README's headless approval loop calls
+	 * The resume() this instance dispatched for each interrupt it answered: session and interrupt
+	 * id (see {@link interruptKey}) to the resumed dispatch's id. complete() on a result that
+	 * paused on an interrupt waits for that dispatch (the README's headless approval loop calls
 	 * complete() again after resume()). The interrupt is what ties a resume() to the turn it
 	 * continues: neither the channel, which two conversations can share, nor the order of the
-	 * conversation's stream() calls does. Bounded by MAX_TRACKED_RESUMES.
+	 * conversation's stream() calls does. The key holds the session id, not the conversationId: an
+	 * interrupt id is only unique within its session, and on an `inferenceOnly` agent two users can
+	 * use the same conversationId for their own sessions (see {@link sessionIdFor}), so a
+	 * conversation-wide key would let one user's resume() redirect another user's complete() to
+	 * the outcome it recorded. Bounded by MAX_TRACKED_RESUMES.
 	 */
 	private resumedInterrupts = new Map<string, string>();
 	/** @internal Logger for internal operations. Defaults to error-level when not provided. */
@@ -873,6 +877,8 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 		const context = this.resolveContext(options?.context);
 		const dispatchId = crypto.randomUUID();
 		await this.dispatchTurn({ message, conversationId, channelId, userId, context, dispatchId });
+		// Only a turn with a conversation has a session, which is what can pause and be resumed.
+		const sessionId = conversationId ? this.sessionIdFor(conversationId, userId) : undefined;
 		// Exact scope: the handle may reach the client, and must not open sub-channels of this one.
 		const channel = this.rt.getChannel('chunks', rtChannel, { scope: 'exact' });
 		// Most callers never await `channel`; don't let a rejection go unhandled.
@@ -889,7 +895,7 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 		const wait = (target: string, nextDispatch = false): Promise<AgentStreamChunk> =>
 			this.waitForOutcome(rtChannel, target, nextDispatch).catch((err: unknown) => {
 				if (!(err instanceof InterruptError)) throw err;
-				const resumedId = this.resumedDispatch(conversationId, err);
+				const resumedId = this.resumedDispatch(sessionId, err);
 				if (resumedId && resumedId !== target) return wait(resumedId);
 				paused = { dispatchId: target, error: err };
 				throw err;
@@ -910,7 +916,7 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 					paused = undefined;
 					// Resumed by this process: its dispatch id is known, so its record can be read. Otherwise
 					// the resume() comes from another process: take the next dispatch to end on the channel.
-					const resumedId = this.resumedDispatch(conversationId, error);
+					const resumedId = this.resumedDispatch(sessionId, error);
 					waiting = resumedId && resumedId !== pausedId ? wait(resumedId) : wait(pausedId, true);
 				}
 				waiting ??= wait(dispatchId);
@@ -979,15 +985,15 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 	}
 
 	/** Key of {@link resumedInterrupts}. JSON keeps the two ids apart whatever they contain. */
-	private interruptKey(conversationId: string, interruptId: string): string {
-		return JSON.stringify([conversationId, interruptId]);
+	private interruptKey(sessionId: string, interruptId: string): string {
+		return JSON.stringify([sessionId, interruptId]);
 	}
 
-	/** The dispatch of the resume() this process sent for the interrupts `paused` reports, if any. */
-	private resumedDispatch(conversationId: string | undefined, paused: InterruptError): string | undefined {
-		if (!conversationId) return undefined;
+	/** The dispatch of the resume() this process sent, in session `sessionId`, for the interrupts `paused` reports, if any. */
+	private resumedDispatch(sessionId: string | undefined, paused: InterruptError): string | undefined {
+		if (!sessionId) return undefined;
 		for (const interrupt of paused.interrupts) {
-			const resumedId = this.resumedInterrupts.get(this.interruptKey(conversationId, interrupt.id));
+			const resumedId = this.resumedInterrupts.get(this.interruptKey(sessionId, interrupt.id));
 			if (resumedId) return resumedId;
 		}
 		return undefined;
@@ -1069,8 +1075,9 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 		}));
 		const dispatchId = crypto.randomUUID();
 		await this.dispatchTurn({ message: '', conversationId, channelId, userId, interruptResponses: translated, context, dispatchId });
+		const sessionId = this.sessionIdFor(conversationId, userId);
 		for (const response of responses) {
-			this.resumedInterrupts.set(this.interruptKey(conversationId, response.interruptId), dispatchId);
+			this.resumedInterrupts.set(this.interruptKey(sessionId, response.interruptId), dispatchId);
 		}
 		// The Map keeps insertion order, so the bound drops the interrupts resumed longest ago.
 		for (const oldest of this.resumedInterrupts.keys()) {
