@@ -15,6 +15,11 @@
  * it fails that test, so the tests never pass on snippets that were not
  * compiled.
  *
+ * The build and that test find the snippets with one function, `snippetsOf`,
+ * which the generated file holds a copy of. It reads CRLF line endings, which a
+ * Windows checkout gives README.md, as LF. The third test checks that a CRLF
+ * copy of README.md gives the same snippets.
+ *
  * What the generator does to a block, and nothing else:
  * - `import { a, b } from 'module'` lines move to the top of the file. The
  *   package's own name resolves to the mock entry. `@aws-cdk-blocks/bb-auth`
@@ -39,10 +44,16 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const pkgDir = join(dirname(fileURLToPath(import.meta.url)), '..');
-// A Windows checkout gives README.md CRLF line endings. The snippets are read with LF
-// line endings on every platform, here and in the generated test, so both see the
-// same snippets and the same digest.
-const readme = readFileSync(join(pkgDir, 'README.md'), 'utf8').replace(/\r\n/g, '\n');
+const readme = readFileSync(join(pkgDir, 'README.md'), 'utf8');
+
+/**
+ * The fenced `typescript` blocks of a README, in order. CRLF line endings, which a
+ * Windows checkout gives README.md, read as LF. The generated test holds a copy of
+ * this function, so the build and the test read the same snippets.
+ */
+function snippetsOf(readme = '') {
+	return [...readme.replace(/\r\n/g, '\n').matchAll(/^```typescript\n([\s\S]*?)^```$/gm)].map((match) => match[1]);
+}
 
 /** The fewest blocks and compile-error claims the README has had; fewer means the extraction broke. */
 const MIN_BLOCKS = 15;
@@ -96,7 +107,7 @@ function fail(message) {
 	process.exit(1);
 }
 
-const blocks = [...readme.matchAll(/^```typescript\n([\s\S]*?)^```$/gm)].map((match) => match[1]);
+const blocks = snippetsOf(readme);
 if (blocks.length < MIN_BLOCKS) {
 	fail(`found ${blocks.length} \`typescript\` blocks in README.md, expected at least ${MIN_BLOCKS}`);
 }
@@ -178,12 +189,20 @@ const output = [
 	"\tassert.strictEqual(typeof _readme, 'function');",
 	'});',
 	'',
+	snippetsOf.toString(),
+	'',
 	"test('the snippets compiled here are the snippets of README.md as it is now', () => {",
-	"\tconst readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8').replace(/\\r\\n/g, '\\n');",
-	'\tconst blocks = [...readme.matchAll(/^```typescript\\n([\\s\\S]*?)^```$/gm)].map((match) => match[1]);',
+	"\tconst blocks = snippetsOf(readFileSync(new URL('../README.md', import.meta.url), 'utf8'));",
 	"\tconst stale = 'README.md changed after the build. Build the package again to compile its snippets.';",
 	`\tassert.strictEqual(blocks.length, ${blocks.length}, stale);`,
 	`\tassert.strictEqual(createHash('sha256').update(blocks.join('\\n')).digest('hex'), '${digest}', stale);`,
+	'});',
+	'',
+	"test('README.md gives the same snippets with the CRLF line endings of a Windows checkout', () => {",
+	"\tconst readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');",
+	"\tconst crlf = snippetsOf(readme.replace(/\\r?\\n/g, '\\r\\n'));",
+	`\tassert.strictEqual(crlf.length, ${blocks.length});`,
+	'\tassert.deepStrictEqual(crlf, snippetsOf(readme));',
 	'});',
 	'',
 ].join('\n');
