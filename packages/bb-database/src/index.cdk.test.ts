@@ -368,7 +368,7 @@ describe('DatabaseCluster type aurora (CDK)', () => {
 		template.hasResourceProperties('AWS::CloudFormation::CustomResource', { clusterEndpoint: Match.anyValue() });
 	});
 
-	test('the cluster carries Tags.of() tags in the template, under its existing logical id', () => {
+	test('the cluster carries Tags.of() tags in the template and keeps its logical id', () => {
 		// CloudFormation's create of an express-configuration cluster fails with "(Service: Rds, Status Code: 500)"
 		// when the cluster has no tag of its own and the stack has none. `cdk deploy` tags the stack; a stack
 		// created from the synthesized template does not, so the tags have to be in the template.

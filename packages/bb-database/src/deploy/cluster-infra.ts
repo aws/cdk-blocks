@@ -167,10 +167,9 @@ function backupRetentionDays(owner: BuildingBlockScope, options: ResolvedAuroraC
  * configuration does not support storage encryption. `rds-db:connect` on `dbuser:<resource id>/<role>` is
  * what lets a principal get a token for that role.
  *
- * The cluster carries the tags of its scopes in the template (the typed L1 is taggable; a raw `CfnResource` is
- * not). The service fails the create of an express-configuration cluster with a status 500 when the request has
- * no tag besides CloudFormation's own `aws:cloudformation:*` ones. `cdk deploy` also tags the stack, which hides
- * that; a stack created from the synthesized template any other way has only the tags in the template.
+ * The cluster is a taggable L1, so the template carries the tags of its scopes, and it needs one of them. The
+ * service fails the create of an express-configuration cluster with a status 500 when the request has no tag
+ * besides CloudFormation's own `aws:cloudformation:*` ones, and only `cdk deploy` adds the stack's tags to it.
  */
 function auroraCluster(
 	owner: BuildingBlockScope,
@@ -179,7 +178,6 @@ function auroraCluster(
 	dbRole: string,
 	options: ResolvedAuroraClusterOptions,
 ): ClusterResource {
-	// Same construct id as the raw `CfnResource` it replaced, so the logical id, and the cluster, stay the same.
 	const resource = new CfnDBCluster(owner, 'AuroraCluster', {
 		dbClusterIdentifier: auroraClusterIdentifier(fullId),
 		engine: 'aurora-postgresql',
