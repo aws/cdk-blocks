@@ -9,10 +9,11 @@
  * (`DoorInput.origins.entry`) and this handler runs the app's route table on
  * every request, with the same code the regional doors already ship:
  *
- * 1. the app's redirects (first match, wildcard tail spliced — `proxy_rules.ts`);
- * 2. an API path (`origins.api.paths`: `/cdk-blocks/*`, its legacy `/aws-blocks/*` alias, plus the backend's raw
+ * 1. an API path (`origins.api.paths`: `/cdk-blocks/*`, its legacy `/aws-blocks/*` alias, plus the backend's raw
  *    routes) → forwarded to the backend by the ALB door's API forwarder
- *    (`alb_api_proxy.ts`, run unchanged inside its own scope);
+ *    (`alb_api_proxy.ts`, run unchanged inside its own scope), before the
+ *    redirects, as on every other door (a catch-all redirect never takes the API);
+ * 2. the app's redirects (first match, wildcard tail spliced — `proxy_rules.ts`);
  * 3. the basePath (308 to it, as the CloudFront router does) and the Next.js
  *    `assetPrefix` (mapped into the basePath form);
  * 4. the route table (`plan/route-table.ts`, most-specific first, `/about/`
@@ -510,6 +511,7 @@ function routerSecure(res) {
 }
 
 // The router's response in the shape the event came in.
+let routerWarnedSingleCookie = false;
 function routerRespond(req, res) {
   let body = res.body;
   let isBase64Encoded = res.isBase64Encoded;
@@ -526,7 +528,15 @@ function routerRespond(req, res) {
   if (req.shape === 'alb') {
     const out = { statusCode: res.statusCode, statusDescription: (res.statusCode + ' ' + (STATUS_CODES[res.statusCode] || '')).trim(), isBase64Encoded, body };
     if (req.multi) out.multiValueHeaders = res.headers;
-    else out.headers = last;
+    else {
+      // A target group without multi-value headers keeps one value per header:
+      // say so once, rather than drop cookies silently.
+      if (!routerWarnedSingleCookie && (res.headers['set-cookie'] || []).length > 1) {
+        routerWarnedSingleCookie = true;
+        console.warn('app router: the ALB target group does not enable multi-value headers, so only the last Set-Cookie of a response reaches the client; set multiValueHeadersEnabled: true on the target group');
+      }
+      out.headers = last;
+    }
     return out;
   }
   if (req.shape === 'v1') {
@@ -565,11 +575,13 @@ function routerRedirect(statusCode, location) {
 
 async function routerRoute(req, context) {
   let uri = req.path;
-  // 1. The app's redirects.
+  // 1. The same-origin API, before the redirects, as on every other door (the
+  // ALB's API rules come before its redirect rules; API Gateway and CloudFront
+  // give the API its own routes), so a catch-all redirect never takes it.
+  if (ROUTER_API_PATHS.length > 0 && routerMatches(uri, ROUTER_API_PATHS)) return routerSecure(await routerForwardApi(req));
+  // 2. The app's redirects.
   const redirect = blocksRedirect(uri);
   if (redirect) return routerRedirect(redirect.statusCode, redirect.location);
-  // 2. The same-origin API.
-  if (ROUTER_API_PATHS.length > 0 && routerMatches(uri, ROUTER_API_PATHS)) return routerSecure(await routerForwardApi(req));
   // 3. The assetPrefix (into the basePath form), then the basePath.
   if (ROUTER_ASSET_PREFIX && (uri === ROUTER_ASSET_PREFIX || uri.indexOf(ROUTER_ASSET_PREFIX + '/') === 0)) {
     uri = uri.substring(ROUTER_ASSET_PREFIX.length) || '/';

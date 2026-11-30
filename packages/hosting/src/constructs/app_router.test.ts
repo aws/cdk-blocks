@@ -277,6 +277,21 @@ describe('app router — event shapes in, matching shapes out', () => {
 		assert.equal(res.headers?.['content-type'], 'text/javascript');
 	});
 
+	it('ALB without multi-value headers: warns once when it can keep only the last of several Set-Cookie values', async (t) => {
+		const warn = t.mock.method(console, 'warn', () => undefined);
+		const { handler } = load(ssr(), { dir });
+		const first = await handler(albEvent('/page', {}, false));
+		assert.equal(first.headers?.['set-cookie'], 'b=2; Path=/');
+		await handler(albEvent('/page', {}, false));
+		assert.equal(warn.mock.callCount(), 1);
+		assert.match(String(warn.mock.calls[0].arguments[0]), /multiValueHeadersEnabled/);
+		// With multi-value headers, or a single cookie, there is nothing to warn about.
+		const multi = load(ssr(), { dir });
+		await multi.handler(albEvent('/page'));
+		await multi.handler(albEvent('/missing', {}, false));
+		assert.equal(warn.mock.callCount(), 1);
+	});
+
 	it('API Gateway REST (payload 1.0): answers headers and multiValueHeaders', async () => {
 		const { handler } = load(spa);
 		const res = await handler(v1Event('/assets/app.js'));
@@ -311,6 +326,20 @@ describe('app router — dispatch', () => {
 		assert.equal(res.statusCode, 308);
 		assert.deepEqual(res.multiValueHeaders?.location, ['/new/a/b']);
 		assert.equal(calls.s3.length, 0);
+	});
+
+	it('forwards API paths before the redirects, as every other door does (a catch-all redirect leaves the API alone)', async () => {
+		const { handler, calls } = load({
+			...spa,
+			redirects: [{ source: '/*', destination: 'https://new.example.com/*', statusCode: 308 }],
+		});
+		const api = await handler(albEvent('/aws-blocks/api/rpc', { method: 'POST', body: '{}' }));
+		assert.equal(api.statusCode, 200);
+		assert.equal(calls.api.length, 1);
+		assert.equal(calls.api[0].path, '/prod/aws-blocks/api/rpc');
+		const page = await handler(albEvent('/about'));
+		assert.equal(page.statusCode, 308);
+		assert.deepEqual(page.multiValueHeaders?.location, ['https://new.example.com/about']);
 	});
 
 	it('forwards API paths to the backend through the ALB door forwarder (query as delivered, cookies relayed)', async () => {
