@@ -12,7 +12,7 @@ Design document for KnowledgeBase. For usage, see [README.md](./README.md).
 
 **Decision:** Use S3 Vectors (`AWS::S3Vectors::VectorBucket` + `CfnIndex`) as the vector store instead of OpenSearch Serverless or Aurora pgvector.
 
-**Rationale:** S3 Vectors is fully serverless with no minimum cost, no cluster management, and pay-per-query pricing. OpenSearch Serverless has a ~$700/month baseline (2 OCUs minimum). Aurora pgvector requires a provisioned database. For a Building Block that should "just work" from zero scale, S3 Vectors is the only option that matches the Blocks philosophy of no idle cost.
+**Rationale:** S3 Vectors is fully serverless with no minimum cost, no cluster management, and pay-per-query pricing. OpenSearch Serverless has a ~$700/month baseline (2 OCUs minimum). Aurora pgvector requires a provisioned database. For a Building Block that should "just work" from zero scale, S3 Vectors is the only option that matches the AWS CDK Blocks philosophy of no idle cost.
 
 ### D-KB-2: Fire-and-forget ingestion via AwsCustomResource
 
@@ -42,7 +42,7 @@ Design document for KnowledgeBase. For usage, see [README.md](./README.md).
 
 **Decision:** KnowledgeBase exposes only `retrieve()` (vector search), not `retrieveAndGenerate()` (search + LLM answer).
 
-**Rationale:** Blocks already has a separate Agent Building Block that handles RAG orchestration (retrieve + generate). Baking generation into KnowledgeBase would create overlapping responsibilities. `retrieve()` is the primitive — it returns ranked chunks that the Agent or application code can feed into any LLM. This keeps KnowledgeBase single-purpose and composable.
+**Rationale:** CDK Blocks already has a separate Agent Building Block that handles RAG orchestration (retrieve + generate). Baking generation into KnowledgeBase would create overlapping responsibilities. `retrieve()` is the primitive — it returns ranked chunks that the Agent or application code can feed into any LLM. This keeps KnowledgeBase single-purpose and composable.
 
 ### D-KB-5a: `asAgentTool()` returns a plain tool shape, and its filter is required
 
@@ -128,7 +128,7 @@ Creates the following resources:
 - Relevance scoring via TF-IDF (term frequency–inverse document frequency) — not real embeddings. Algorithm: tokenize → normalized TF → smoothed IDF (`log((N+1)/(df+1)) + 1`) → scores normalized to [0, 1].
 - Chunks cached to `.cdk-blocks/local/data/{fullId}/chunks.json` via `getMockDataDir()` from core. Data persists across dev server restarts. Wipe with `rm -rf .cdk-blocks/local/data .bb-data`.
 - Folder metadata derived from directory structure (top-level subfolder name). Customer-provided `.metadata.json` sidecar files take precedence.
-- Metadata filtering via in-memory equality check with AND semantics.
+- Metadata filtering via in-memory equality check with AND semantics. A chunk that lacks a filtered key never matches. The filter's shape is checked first by `validateRetrieveFilter()` in `src/validation.ts`, which the AWS entry and `asAgentTool()` share, so a malformed filter fails with `KnowledgeBaseValidationError` on both runtimes.
 - Supported formats: `.md`, `.txt`, `.html`, `.htm`, `.csv`, `.json`.
 - S3 URI sources throw `InvalidSourceConfigException` — they require AWS infrastructure not available locally.
 
@@ -140,6 +140,7 @@ Creates the following resources:
 | No PDF/DOCX support in mock | Documents in binary formats are skipped locally | Document the gap; these formats work on AWS where Bedrock handles parsing |
 | Paragraph chunking vs Bedrock strategies | Chunk boundaries differ between mock and production | Partial — the mock honors `'fixed'` (word windows from `chunkSize`/`chunkOverlap`) and `'none'`, but approximates `'semantic'` and `'hierarchical'` with blank-line paragraph splitting (`breakpointPercentile` is ignored) |
 | No ingestion pipeline | Documents are indexed synchronously on first `retrieve()` | No mitigation — the mock doesn't need async ingestion. First call may be slower due to indexing |
+| Result `source` format | Locally `source` is the path relative to the source folder; on AWS it is the `s3://<bucket>/<key>` URI by default | Set `sourceFormat: 'relative'` to get the relative key on AWS too (bucket and `s3://` prefix path dropped), the same value the mock returns |
 | No IAM enforcement | Permission errors only surface in AWS | No mitigation — IAM is handled by CDK grants automatically |
 | Immediate consistency | New documents appear instantly vs async ingestion in AWS | No mitigation — eventual consistency in AWS is inherent to the Bedrock ingestion pipeline |
 | Unconditional mock sync | `isSynced()` always returns `true` (and `waitUntilSynced()` resolves immediately) — even for an `s3://` source that `retrieve()` rejects with `InvalidSourceConfigException`. Local sync state is therefore NOT a proxy for a working local `retrieve()` on `s3://` sources — the inverse of the production contract, where `isSynced() === true` implies `retrieve()` is queryable | No mitigation — local has no async ingestion to wait on, so sync is a no-op. `s3://` sources require AWS infrastructure; validate them in sandbox/production where sync state genuinely reflects queryability |

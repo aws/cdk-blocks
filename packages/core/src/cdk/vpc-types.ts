@@ -43,7 +43,7 @@ export interface BlocksVpcOptions {
 	network: ec2.IVpc;
 
 	/**
-	 * Subnet selection for Lambda and Blocks-managed compute placement.
+	 * Subnet selection for Lambda and CDK Blocks-managed compute placement.
 	 *
 	 * Any subnets you select must belong to {@link network}. This is not
 	 * validated at synth — CDK can't check it for an imported subnet (which
@@ -61,6 +61,35 @@ export interface BlocksVpcOptions {
 	 * @default true
 	 */
 	provisionEndpoints?: boolean;
+
+	/**
+	 * Derive the construct ids (and so the CloudFormation logical ids) of the
+	 * Blocks-provisioned VPC endpoints from each service's short name, for example
+	 * `VpcGws3` and `VpcIflogs`.
+	 *
+	 * When `false`, an endpoint's id is built from the service's full name, which
+	 * embeds CDK token sequence numbers. Those numbers shift when code that loads
+	 * or runs before the endpoint services are created makes more or fewer tokens
+	 * (an upgrade of aws-cdk-lib or another library, or an unrelated change), and
+	 * a shifted id makes CloudFormation replace the endpoint. With `true`, the ids change only when the set of endpoints changes.
+	 *
+	 * Recommended for new apps.
+	 *
+	 * **Leave it off for an existing stack that already has Blocks-provisioned
+	 * endpoints.** Turning it on changes each endpoint's logical id once, so
+	 * CloudFormation creates the new endpoints before it deletes the old ones, and
+	 * the two can't coexist: the S3 gateway endpoint fails with "route table ...
+	 * already has a route", the CloudWatch Logs interface endpoint fails with a
+	 * conflicting DNS domain, and the update rolls back. To adopt it on an
+	 * existing stack, remove the Blocks-provisioned endpoints first (a deploy with
+	 * `provisionEndpoints: false`), then deploy with this option on. The compute
+	 * in the VPC can't reach those services between the two deploys.
+	 *
+	 * Has no effect when `provisionEndpoints` is `false`.
+	 *
+	 * @default false
+	 */
+	stableEndpointIds?: boolean;
 }
 
 /**
@@ -90,7 +119,7 @@ export interface VpcRequirements {
 	 */
 	requiresVpc?: boolean;
 	/**
-	 * Whether the BB's **parent runtime** — the shared Blocks handler Lambda (or,
+	 * Whether the BB's **parent runtime** — the shared CDK Blocks handler Lambda (or,
 	 * in future, a container) that executes this BB's operations — must be able to
 	 * reach the internet (outbound egress) for the BB to work at runtime.
 	 *
@@ -116,9 +145,9 @@ export interface VpcRequirements {
 	requiresEgress?: boolean;
 	/**
 	 * Security groups of compute the BB provisions **itself** (not the shared
-	 * Blocks runtime) that must reach the Blocks-managed interface endpoints —
+	 * CDK Blocks runtime) that must reach the CDK Blocks-managed interface endpoints —
 	 * e.g. a Lambda the BB places in the shared VPC. The endpoint
-	 * security group admits only the Blocks Lambda SG by default (see
+	 * security group admits only the CDK Blocks Lambda SG by default (see
 	 * `finalizeVpc`), so without this registration such compute cannot reach the
 	 * endpoints and fails at runtime. Each listed security group gets a 443
 	 * ingress rule on the endpoint security group; when `provisionEndpoints` is
@@ -183,7 +212,7 @@ export interface VpcContext {
 	 * - `'provided'` — the customer passed it via `defaults.vpc.network`. An
 	 *   explicit choice, so **stateful** Building Blocks (e.g. `Database`) place
 	 *   their resources in it, exactly as before.
-	 * - `'derived'` — Blocks created it automatically because some block required
+	 * - `'derived'` — CDK Blocks created it automatically because some block required
 	 *   a VPC (today: a container compute). Stateless compute (Lambda, the
 	 *   container) shares it, but a stateful block must **not** auto-join a derived
 	 *   VPC: doing so would move an existing cluster into a new VPC on a routine

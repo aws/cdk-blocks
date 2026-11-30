@@ -22,7 +22,8 @@ import {
 import { externalEngine } from '../external/engine.js';
 import { localConnectionSetting } from '../external/local-store.js';
 import { readSsmConnectionString } from '../external/ssm-store.js';
-import { buildMigrationPlan } from '../migrations/plan.js';
+import { sortMigrationNames } from '../migrations/order.js';
+import { buildMigrationPlan, connectionRole } from '../migrations/plan.js';
 import {
 	ledgerStatus,
 	listMigrationFiles,
@@ -349,7 +350,7 @@ export async function migrate(flags: MigrateFlags): Promise<MigrateResult> {
 				throw usageError('Nothing was applied.');
 			}
 		}
-		const plan = buildMigrationPlan(files, 'external');
+		const plan = buildMigrationPlan(files, 'external', await connectionRole(engine));
 		const { applied } = await runMigrationPlan(engine, plan, { schemaName: flags.schema, log: note });
 		const result: MigrateResult = { ok: true, host: connection.host, applied };
 		if (flags.types !== false)
@@ -379,7 +380,7 @@ export interface MarkAppliedResult {
 export async function markApplied(flags: MarkAppliedFlags): Promise<MarkAppliedResult> {
 	checkName(flags.name);
 	const known = listMigrationFiles(migrationsDir(flags.dir));
-	const files = [...new Set(flags.files)].sort();
+	const files = sortMigrationNames(new Set(flags.files));
 	const unknown = files.filter((file) => !known.includes(file));
 	if (unknown.length > 0) {
 		throw usageError(

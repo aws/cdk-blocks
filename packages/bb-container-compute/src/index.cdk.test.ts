@@ -3,7 +3,7 @@
 
 import assert from 'node:assert';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 /**
@@ -18,6 +18,7 @@ import { after, before, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { LambdaCompute } from '@aws-cdk-blocks/bb-lambda-compute';
 import { BlocksPresets, BlocksStack } from '@aws-cdk-blocks/core/cdk';
+import { assertEveryRoleBoundedAndReported, GUARD_BOUNDARY } from '@aws-cdk-blocks/core/cdk/internal';
 import * as cdk from 'aws-cdk-lib';
 import { Annotations, Match, Template } from 'aws-cdk-lib/assertions';
 import { containerMainEntry } from './bundle.js';
@@ -334,7 +335,7 @@ describe('ContainerCompute — default image is pinned by digest', () => {
 		assert.match(DEFAULT_CONTAINER_IMAGE, DIGEST_PINNED_DEFAULT);
 	});
 
-	test('a custom digest-pinned image is used verbatim, not re-pinned by Blocks', async () => {
+	test('a custom digest-pinned image is used verbatim, not re-pinned by CDK Blocks', async () => {
 		// The tagged case is covered by 'a custom image is used verbatim' above.
 		const pinned = `public.ecr.aws/example/custom-node@sha256:${'a'.repeat(64)}`;
 		assert.deepStrictEqual(await synthImages('ContainerCustomDigestStack', pinned), [pinned]);
@@ -390,8 +391,8 @@ describe('ContainerCompute — the default image runs as a non-root user', () =>
 
 	test('a custom image keeps its own user, working directory and the /app boot directory', async () => {
 		const container = await synthContainer('ContainerNonRootCustomStack', 'public.ecr.aws/example/custom-node:24');
-		assert.strictEqual(container.User, undefined, 'Blocks must not override the user of a custom image');
-		assert.strictEqual(container.WorkingDirectory, undefined, 'Blocks must not override the WORKDIR of a custom image');
+		assert.strictEqual(container.User, undefined, 'AWS CDK Blocks must not override the user of a custom image');
+		assert.strictEqual(container.WorkingDirectory, undefined, 'AWS CDK Blocks must not override the WORKDIR of a custom image');
 		assert.strictEqual(envOf(container, 'BLOCKS_APP_DIR'), '/app');
 		assert.match(container.Command?.[0] ?? '', /"\/app\/bootstrap\.mjs"/);
 	});
@@ -996,58 +997,6 @@ describe('ContainerCompute — ecs-tasks trust on the shared role', () => {
 // Every AWS::IAM::Role in every synthesized template (custom-resource provider
 // roles and any other stack or helper stack's roles included) must carry the
 // configured boundary and be listed in the synth-time IAM report.
-//
-// Keep in sync: the same helper is copied in the bb-auth (`boundary.cdk.test.ts`), bb-compute, bb-cron-job and bb-dashboard
-// cdk test files, and mirrors core's `assertEveryRoleBounded` in
-// `packages/core/src/cdk/permissions-boundary.test.ts`. A fix to one copy
-// belongs in all of them.
-
-const GUARD_BOUNDARY = 'blocks-guard-boundary';
-const GUARD_EXPECTED = {
-	'Fn::Join': [
-		'',
-		['arn:', { Ref: 'AWS::Partition' }, ':iam::', { Ref: 'AWS::AccountId' }, `:policy/${GUARD_BOUNDARY}`],
-	],
-};
-
-/**
- * Read every top-level template and the IAM report in `outdir`; fail on a role
- * without the boundary or missing from the report. Returns the checked roles as
- * `<artifact>/<logicalId>` (for asserting a block's own roles were reached).
- *
- * Only the top level of the cloud assembly is read: templates from a CDK `Stage`
- * (written under `assembly-*` folders) are not. No block tested here creates a Stage.
- */
-function assertEveryRoleBoundedAndReported(outdir: string, reportFile: string): string[] {
-	const report = JSON.parse(readFileSync(join(outdir, reportFile), 'utf8')) as {
-		roles: { stack: string; logicalId: string; permissionsBoundary: unknown }[];
-	};
-	const reported = new Set(report.roles.map((r) => `${r.stack}/${r.logicalId}`));
-	const checked: string[] = [];
-	const problems: string[] = [];
-	for (const file of readdirSync(outdir).filter((f) => f.endsWith('.template.json'))) {
-		const artifact = file.slice(0, -'.template.json'.length);
-		const { Resources = {} } = JSON.parse(readFileSync(join(outdir, file), 'utf8')) as {
-			Resources?: Record<string, { Type: string; Properties?: { PermissionsBoundary?: unknown } }>;
-		};
-		for (const [id, r] of Object.entries(Resources)) {
-			if (r.Type !== 'AWS::IAM::Role') continue;
-			const key = `${artifact}/${id}`;
-			checked.push(key);
-			if (JSON.stringify(r.Properties?.PermissionsBoundary) !== JSON.stringify(GUARD_EXPECTED)) {
-				problems.push(`${key}: boundary ${JSON.stringify(r.Properties?.PermissionsBoundary ?? 'NONE')}`);
-			}
-			if (!reported.has(key)) problems.push(`${key}: missing from ${reportFile}`);
-		}
-	}
-	assert.ok(checked.length > 0, 'synth should produce at least one role');
-	assert.deepStrictEqual(
-		problems,
-		[],
-		`roles not covered by defaults.permissionsBoundary:\n  ${problems.join('\n  ')}`,
-	);
-	return checked;
-}
 
 describe('ContainerCompute under defaults.permissionsBoundary', () => {
 	test('every role it creates (the task execution role) carries the boundary and is in blocks-iam.json', async () => {

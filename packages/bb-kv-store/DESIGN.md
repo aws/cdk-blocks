@@ -6,7 +6,7 @@ Design document for KVStore. For usage, see [README.md](./README.md).
 **Type:** Primitive (new infrastructure)
 **AWS Service:** DynamoDB (one table per store: a partition key, an optional sort key, optional global secondary indexes)
 
-KVStore is the one NoSQL block of AWS Blocks. It is one package, one class, and one error constant. A store has three forms that differ only in their options. The forms share one table layout, so a store moves between the first two forms with no new table. The block replaces the earlier `KVStore` and the former `DistributedTable` block. The [design decisions](#design-decisions) record what came from each.
+KVStore is the one NoSQL block of AWS CDK Blocks. It is one package, one class, and one error constant. A store has three forms that differ only in their options. The forms share one table layout, so a store moves between the first two forms with no new table. The block replaces the earlier `KVStore` and the former `DistributedTable` block. The [design decisions](#design-decisions) record what came from each.
 
 | Form | Options | Key of the store | Table key schema |
 |---|---|---|---|
@@ -40,7 +40,7 @@ The runtime resolves a `KeyModel` from the options once, in the constructor. The
 
 `normalizeKey` checks the key a caller passes against the model before any I/O. A string store takes a string. A declared-key store takes an object with exactly the key fields, no more and no fewer. A wrong shape is `InvalidQueryException`. An empty string in a key field is `ValidationFailedException`. The compiler enforces the same rules for TypeScript callers. The runtime check is for JavaScript callers and casts.
 
-`checkKeyValue` is the one check for a key value: a non-empty string for a string field, a finite number for a number field. Four kinds of value pass through it: a key, the partition value of a `query`, each operand of a sort condition, and each key value inside a cursor. The type of the field comes from `probeKeyType`, for index fields too. A wrong type or `NaN` is `InvalidQueryException`. An empty string is `ValidationFailedException`. Inside a cursor, both are the `InvalidQueryException` of a bad cursor. A sort condition must be one known condition: `between` takes two values, and `beginsWith` needs a string field.
+`checkKeyValue` is the one check for a key value: a non-empty string for a string field, a finite number for a number field. Four kinds of value pass through it: a key, the partition value of a `query`, each operand of a sort condition, and each key value inside a cursor. The type of the field comes from `probeKeyType`, for index fields too. A wrong type or `NaN` is `InvalidQueryException`. An empty string, or a number outside `Number.MIN_SAFE_INTEGER` to `Number.MAX_SAFE_INTEGER` (which the DocumentClient refuses to send), is `ValidationFailedException`. Inside a cursor, both are the `InvalidQueryException` of a bad cursor. A sort condition must be one known condition: `between` takes two values, and `beginsWith` needs a string field.
 
 The DynamoDB attribute type of a key field or an index field comes from one function, `probeKeyType` in `src/item.ts`, which the CDK layer and both runtimes call (D-KV-17). The field is a number if the schema accepts one of the samples `0`, `1`, `-1` as its value: `validate({ [field]: sample })` reports no issue at the path of the field. In all other cases the field is a string. The CDK layer provisions the attribute with that type, and the runtime rejects a key value of the other type with `InvalidQueryException` before DynamoDB would. There is no third result. A schema that accepts every value, a pass-through validator, makes its key fields numbers in every layer. So a block that wraps the store states the field types in its schema, as `AsyncJob` and `Realtime` do. A schema that validates asynchronously cannot be probed, and its fields count as numbers.
 
@@ -54,13 +54,25 @@ The value check is `ifFieldEquals` for an object value, or `ifValueEquals` for a
 
 Both runtimes derive the expression and the `retriable` flag from `putCondition` and `deleteCondition` in `src/item.ts`. A failed condition is an `ApiError` with status 409 and the name `ConditionalCheckFailedException`. `retriable` is `true` when a value check took part in a failed `put`, and for a failed `delete` that had a value check and no `ifExists`. It is `false` for an existence check alone. D-KV-9 has the reasons. DynamoDB reports every failed condition as one exception with no reason, so the AWS runtime decides `retriable` from the conditions that the call set. The mock decides it the same way. The mock lets a condition see an expired item until it is deleted, as DynamoDB does.
 
+## Increment
+
+`increment(key, field, { by, ifExists })` is one `UpdateItem`: `ADD #field :by`, with `ReturnValues: 'UPDATED_NEW'`, so DynamoDB applies the change atomically and returns the new value. `planIncrement` in `src/item.ts` checks the call and builds the expressions for both runtimes. The key goes through `normalizeKey`. The field must be a top-level name that is not a key field, has no `_bkv_` prefix, and is not `__proto__`, and it must hold a number: an index field when `probeKeyType` makes it a number, any other field when the schema accepts a number sample in it (a store with no schema accepts any field that no index names). `by` must be a safe integer, so the mock's JavaScript sum and DynamoDB's decimal sum agree. Each of these is `InvalidQueryException`, before any I/O.
+
+The condition expression is `(attribute_not_exists(#field) OR attribute_type(#field, :number))`, plus `attribute_not_exists(#value)` on a store with no declared key, so a scalar value in `_bkv_value` is never mixed with fields. When the schema refuses the key fields and the field alone as a value, or with `ifExists`, the condition starts with `attribute_exists(#pk)`: an `increment` does not create an item that a `put` would refuse. A failed condition returns the old item (`ReturnValuesOnConditionCheckFailure: 'ALL_OLD'`), and `incrementFailure` names the cause from it: no item is the 409 `ConditionalCheckFailedException`, which is not retriable, and a stored value that is not an object or a field that is not a number is `ValidationFailedException`. The mock calls `incrementFailure` on its own item, so both name the same cause for the same item.
+
+## Append to a list
+
+`appendToList(key, field, items)` is one DynamoDB `UpdateItem`: `SET #f = list_append(if_not_exists(#f, :empty), :items)` with the condition `attribute_exists(#pk) AND attribute_not_exists(#v)`, where `#v` is `_bkv_value`. The condition requires a stored object value. `ReturnValuesOnConditionCheckFailure: 'ALL_OLD'` tells the two failures apart: with the item returned, the value is not an object (`ValidationFailed`); with no item, the key has no value (a 409 `ConditionalCheckFailed`, not retriable). DynamoDB's `ValidationException` for an operand of the wrong type means the field is not a list, and maps to `ValidationFailed`. `ReturnValues: 'UPDATED_NEW'` returns the new list.
+
+The checks, the update, and the error mapping are in `src/append-to-list.ts`, shared by both runtimes. The call is checked before any read or write: the key, the field (not a key field, an indexed field, the `ttl` field, a `_bkv_` field, or `__proto__`), the items (an array, with `undefined` elements left out as the document client leaves them out, no `__proto__` field at any depth, no lists or maps nested more than 32 levels deep once in the list, and no data the DocumentClient marshaller refuses, checked by `assertStorable` as `put` does), and the schema of the field. The schema validates an object with the key fields and the field set to the items, and only an issue at the path of the field fails the call. The mock applies the same change to its stored item with no `await` between the read and the write, round-trips the new item through the DocumentClient marshaller as every mock write does (the items already passed `assertStorable`, so both runtimes refuse a `Set` or a `Date` with the same `ValidationFailed` before any call), runs its 400 KB check on the marshalled item, and returns a copy of the list. D-KV-22 has the reasons.
+
 ## Reads
 
 `get` is a strongly consistent `GetItem` by default (`ConsistentRead: true`). The block holds session, job, and conversation state, where a stale read gives a wrong result with no error. A consistent read costs twice the read capacity, and `consistentRead: false` opts out. `getBatch`, `scan`, and `query` are eventually consistent, and a `query` on an index always is. The mock is always strongly consistent.
 
 Every read hides an item whose TTL attribute has passed, in both runtimes, because DynamoDB deletes an expired item asynchronously (typically within 48 hours). `scan({ includeExpired: true })` is the one way to see such an item, for a cleanup sweep. TTL is always on for a table the block creates, on `_bkv_ttl` or on the `ttl` field.
 
-A store with a `schema` checks each item that it reads against the schema. The `readValidation` option sets how, and it defaults to `'coerce'`. [D-015](../../docs/DECISIONS.md#d-015-kvstore-reads-default-to-readvalidation-coerce-not-off) records why.
+A store with a `schema` checks each item that it reads against the schema. The `readValidation` option sets how, and it defaults to `'coerce'`. [D-015](https://github.com/aws/cdk-blocks/blob/main/docs/DECISIONS.md#d-015-kvstore-reads-default-to-readvalidation-coerce-not-off) records why.
 
 - `'coerce'` merges the output of the schema over the stored item. Defaults fill in. Stored fields that the schema does not declare stay, so a read followed by a `put` does not delete them. An item that fails validation is returned as stored, with a warning.
 - `'strict'` throws `ValidationFailedException` for an item that fails validation.
@@ -72,11 +84,12 @@ The merge replaces an array as a whole. `defu` concatenates arrays by default, a
 
 `query` reads one partition of the declared key, or of an index, with at most one sort condition. `scan` reads the table. Both check their options when called, before any I/O, and both return a `Results` object: an `AsyncIterable` of `{ key, value, expiresAt? }` entries with a `cursor` property.
 
-The cursor marks the position after the last entry the iterator returned. It encodes the DynamoDB `LastEvaluatedKey` of that position as base64url JSON: `{ v: 1, index: 'byEmail' | null, key: { ... } }`. The key holds the table key attributes, plus the index key attributes for an index query. The cursor is `undefined` when the read reached the end, and `undefined` before iteration starts. A consumer that stops early still gets the position after the last entry it saw. The cursor holds key values in a readable encoding. It is not a secret and not a permission, so an API method must check authorization on every page.
+The cursor marks the position after the last entry the iterator returned. It encodes the DynamoDB `LastEvaluatedKey` of that position as base64url JSON: `{ v: 1, store: '…', index: 'byEmail' | null, key: { ... } }`. `store` is the first 16 base64url characters of the SHA-256 of the store's `fullId`, so the cursor names its store without showing the table name. The key holds the table key attributes, plus the index key attributes for an index query. The cursor is `undefined` when the read reached the end, and `undefined` before iteration starts. A consumer that stops early still gets the position after the last entry it saw. The cursor holds key values in a readable encoding. It is not a secret and not a permission, so an API method must check authorization on every page.
 
-The block decodes a cursor and checks it against the key schema of the store before the cursor drives a read. The cursor must pass four checks:
+The block decodes a cursor and checks it against the key schema of the store before the cursor drives a read. The cursor must pass five checks:
 
 - It decodes.
+- Its `store` tag is that of this store. A cursor with no tag, as 1.0.0 issued, skips this check, so a cursor held across an upgrade still reads on. `LegacyKVStore` issues untagged cursors.
 - It names the same index as the call.
 - It holds exactly the key attributes of that table or index, each a non-empty string or a finite number.
 - For a `query`, its partition value matches `where`.
@@ -135,6 +148,10 @@ A stack delete never reaches `GetTemplate`, so a `GetTemplate` failure cannot bl
 | `dynamodb:CreateTable` | no | yes |
 | `dynamodb:Scan` | no | yes |
 | `dynamodb:BatchWriteItem` | no | yes |
+| `dynamodb:ListTagsOfResource`, `dynamodb:TagResource` | no | yes |
+| `dynamodb:DescribeTimeToLive`, `dynamodb:UpdateTimeToLive` | no | yes |
+| `dynamodb:DescribeContinuousBackups`, `dynamodb:UpdateContinuousBackups` | no | yes |
+| `kms:DescribeKey`, `kms:CreateGrant`, `kms:Decrypt`, `kms:Encrypt`, `kms:ReEncrypt*`, `kms:GenerateDataKey*` (the customer key of a store only, through DynamoDB only: `kms:ViaService`) | no | only for a store with a customer-managed key |
 | `cloudformation:DescribeStacks`, `cloudformation:GetTemplate` (own stack only, `onEvent` role only) | yes | yes |
 
 A production deployment can add and remove GSIs only through `UpdateTable`. The GSI manager Lambda function cannot drop or recreate the table, scan its data, or batch-write items. So a misconfigured custom resource cannot delete production data.
@@ -143,16 +160,26 @@ A production deployment can add and remove GSIs only through `UpdateTable`. The 
 
 A sandbox deployment drops the table and creates it again. This fast path avoids the limit of one GSI change at a time:
 
-1. Scan all items of the existing table into memory.
-2. Delete the table.
-3. Wait until the deletion is complete.
-4. Create a new table with all desired GSIs. DynamoDB accepts several GSIs when it creates a table.
-5. Wait until the table and all GSIs are ACTIVE.
-6. Write all items back with `BatchWriteItem`.
+1. Read the settings of the existing table: server-side encryption, user tags, TTL, point-in-time recovery, the stream and the table class. If a read fails, the handler stops before it deletes anything.
+2. Scan all items of the existing table into memory.
+3. Delete the table.
+4. Wait until the deletion is complete.
+5. Create a new table with all desired GSIs, with the same encryption, tags, stream and table class. DynamoDB accepts several GSIs when it creates a table.
+6. Wait until the table and all GSIs are ACTIVE.
+7. Turn TTL (on the same attribute) and point-in-time recovery (with the same recovery period) back on, if they were on. DynamoDB sets both only on an ACTIVE table, and refuses point-in-time recovery for a short time after the table is created, so the handler retries it. A failure in this step is reported after step 8, so it does not cost the items.
+8. Write all items back with `BatchWriteItem`, 25 at a time. A new on-demand table throttles a fast restore of large items; `BatchWriteItem` then succeeds and returns the items it did not write. The handler sends those again, with a wait that doubles from 0.1 s to 5 s, up to 12 attempts for a batch.
+
+So the new table has the settings that the CDK layer gave the old one: the AWS-managed key or the customer key of `encryption`, TTL on `_bkv_ttl` or the `ttl` field, the stack tags, and point-in-time recovery when it is on. DescribeTable reports a key ARN for the AWS-managed key too, so the CDK layer passes the ARN of a customer key in the `EncryptionKeyArn` property of the custom resource (sandbox only). Tags whose key starts with `aws:`, such as `aws:cloudformation:stack-name`, cannot be set by a caller, so the new table does not have them. A new table also has a new stream ARN, so a consumer of the old stream must subscribe again.
+
+The handler copies the settings of the live table, so a table that has lost them would stay without them. `1.0.0-rc.0` recreated tables with only their keys and indexes, and left such tables behind. In sandbox the CDK layer therefore also passes what it declares in the `DeclaredSettings` property: the TTL attribute, and point-in-time recovery with its recovery period. A live table that lacks one of them, or has no KMS encryption (the CDK layer always sets the AWS-managed key or a customer key), gets it on the new table. The handler checks this also when the indexes already match, and then runs the fast path for the settings alone. If it cannot read the settings in that case, it leaves the table as it is.
+
+The GSI manager role uses a customer key through DynamoDB to create the table and to copy its items. A key from `KVStore.fromKmsKey()` must allow that role in its key policy, either by name or by a statement that delegates to account IAM. With a key policy that does not allow the role at all, the scan of step 2 is denied: nothing is deleted, and the index change does not deploy.
+
+A table with deletion protection (`protection: 'locked'`) is never deleted. Its GSIs change one at a time through `UpdateTable`, as in production.
 
 The fast path takes seconds where one change at a time takes minutes to hours, but it **destroys the table and creates it again**. The handler uses it only when `SandboxMode` is `true`. The CDK layer sets `SandboxMode` from the `sandboxMode` context variable, which it reads with `isSandboxContext()` from core. The IAM policy of a production deployment does not grant the permissions that the fast path needs. So the fast path cannot run in production, even with `SandboxMode` set by mistake.
 
-**Data loss risk in sandbox:** Data can be lost in two cases. The Lambda function times out during the scan of step 1 on a very large table, or the restore of step 6 fails partway. A sandbox is a short-lived development environment, so the risk is acceptable there. It is the reason that production never uses the fast path.
+**Data loss risk in sandbox:** Data can be lost in three cases. The Lambda function times out after the delete of step 3 on a very large table, CreateTable in step 5 fails, or the restore of step 8 fails partway: a write is refused, or a batch still has unprocessed items after its last attempt, in which case the handler fails and reports how many items were not written back. A sandbox is a short-lived development environment, so the risk is acceptable there. It is the reason that production never uses the fast path.
 
 ## Infrastructure (CDK)
 
@@ -173,7 +200,7 @@ A store fixes its key when the table is created. A changed `key` option on a dep
 
 ### Durability and encryption
 
-Point-in-Time Recovery comes from the option of the block first, and then from the stack-wide `defaults.pointInTimeRecovery`. `BlocksPresets` turns it on under `production` and off under `sandbox`. Server-side encryption does **not** come from a preset. `BlocksDefaults` has no encryption field, so SSE defaults to the AWS-managed `aws/dynamodb` key under every preset, and only the `encryption` option of a store changes it. `resolveDynamoDbProtection` in `@aws-cdk-blocks/core/cdk/internal` resolves both, for every DynamoDB table that AWS Blocks provisions.
+Point-in-Time Recovery comes from the option of the block first, and then from the stack-wide `defaults.pointInTimeRecovery`. `BlocksPresets` turns it on under `production` and off under `sandbox`. Server-side encryption does **not** come from a preset. `BlocksDefaults` has no encryption field, so SSE defaults to the AWS-managed `aws/dynamodb` key under every preset, and only the `encryption` option of a store changes it. `resolveDynamoDbProtection` in `@aws-cdk-blocks/core/cdk/internal` resolves both, for every DynamoDB table that CDK Blocks provisions.
 
 - **`pointInTimeRecovery?: boolean | { retentionDays: number }`:** `true` turns on continuous backups with the default 35-day window of DynamoDB. `{ retentionDays: n }` turns on PITR and sets the window to `n` days, from 1 to 35. A value outside that range gives a warning at synth, and the default window applies. `false` turns PITR off. When the option is omitted, `defaults.pointInTimeRecovery` applies. The template has a `PointInTimeRecoverySpecification` only when PITR is on.
 - **`encryption?: 'aws-managed' | 'customer-managed' | ExternalKmsKeyRef`:** `'aws-managed'`, the default, uses the `aws/dynamodb` key. `'customer-managed'` provisions a dedicated CMK for each table. `KVStore.fromKmsKey(arn)` uses a CMK that you own, so several tables can share one key. An unrecognized value fails the synth with an error that lists the valid values. It never falls back to `'aws-managed'`, so a request for a customer-managed key cannot be downgraded with no error.
@@ -206,10 +233,11 @@ If the app ran once on this release with the old line unchanged, the mock of `KV
 - Data persists across dev server restarts. Customers can delete it with `rm -rf .cdk-blocks/local/data .bb-data`.
 - The mock drops an item whose expiry has passed when it loads its file, so the file does not grow with expired items. This takes the place of the background deletion that DynamoDB does.
 - `scan` sorts the items by base key once and reuses that order until the next write.
-- Every write stores a copy of the item made with `marshall` then `unmarshall` from `@aws-sdk/util-dynamodb`, with the options the AWS runtime passes to its DocumentClient (`MARSHALL_OPTIONS` in `src/item.ts`). A value that DynamoDB cannot store (an empty Set, a `Date`, `NaN`, a class instance, an integer above `Number.MAX_SAFE_INTEGER`) fails locally with the marshaller's error. A value that the marshaller converts reads back converted: a `Map` as an object, `-0` as `0`, a `bigint` as a number, and `undefined` dropped at any depth. Every read returns a copy, so changing an object after `put` or changing a returned value never changes the stored item.
+- Every write stores a copy of the item made with `marshall` then `unmarshall` from `@aws-sdk/util-dynamodb`, with the options the AWS runtime passes to its DocumentClient (`MARSHALL_OPTIONS` in `src/item.ts`). A value that DynamoDB cannot store (an empty Set, a `Date`, `NaN`, a class instance, an integer above `Number.MAX_SAFE_INTEGER`) fails before this copy, in both runtimes: `prepareItem` calls `assertStorable` in `src/item.ts`, which runs `marshall` and turns its plain `Error` or `TypeError` into `ValidationFailedException` with the path of the field. Without it, the AWS runtime would throw the marshaller's error from inside the DocumentClient, and a client would see a 500 with no error name. Condition operands get the same check in `planValueCheck`. A value that the marshaller converts reads back converted: a `Map` as an object, `-0` as `0`, a `bigint` as a number, and `undefined` dropped at any depth. Every read returns a copy, so changing an object after `put` or changing a returned value never changes the stored item.
 - The mock applies the same checks as the AWS runtime, through the shared code in `src/item.ts` and `src/errors.ts`:
   - the schema, the key checks, the reserved-field check, and the indexed-field check
   - the conditions, with the same OR and AND composition and the same `retriable` rule
+  - the checks and the failures of `increment` (`planIncrement`, `incrementFailure`). The mock reads, checks, and writes the item with no `await` in between, so concurrent calls in one process lose no update
   - the 400 KB item size limit (`ItemTooLargeException`), measured the way DynamoDB measures an item (`src/item-size.ts`)
   - DynamoDB's key and nesting limits: a partition key value of at most 2,048 bytes, a sort key value of at most 1,024 bytes (both for the table and for an index), and lists or maps nested at most 32 levels deep (`ValidationFailedException`)
   - a `between` whose bounds are reversed, and a batch that repeats a key within one DynamoDB request of 25 writes or 100 reads (`InvalidQueryException`). A key repeated in a later request is allowed, and the later write wins, as on AWS
@@ -296,7 +324,7 @@ The `D-DT-*` decisions of the former `DistributedTable` block that still apply a
 
 ### D-KV-10: `readValidation` is `off`, `coerce`, or `strict`, and defaults to `coerce`
 
-The default choice (`'coerce'` over `'off'`) is recorded as a cross-cutting decision in [`docs/DECISIONS.md` D-015](../../docs/DECISIONS.md#d-015-kvstore-reads-default-to-readvalidation-coerce-not-off). Writes always validate. A read of a store with a schema checks each stored item against the schema, as the mode says. `'coerce'` returns the output of the schema merged over the raw item, so defaults fill in, types narrow, and undeclared stored keys stay. For an item that fails validation, it returns the raw item with a warning. `'strict'` throws `ValidationFailedException`. `'off'` returns the raw item. Coercion depends on the validator. A validator that only checks returns its input unchanged. Both runtimes call the same `applyReadValidation` in `errors.ts`. A store with no schema returns the raw value.
+The default choice (`'coerce'` over `'off'`) is recorded as a cross-cutting decision in [`docs/DECISIONS.md` D-015](https://github.com/aws/cdk-blocks/blob/main/docs/DECISIONS.md#d-015-kvstore-reads-default-to-readvalidation-coerce-not-off). Writes always validate. A read of a store with a schema checks each stored item against the schema, as the mode says. `'coerce'` returns the output of the schema merged over the raw item, so defaults fill in, types narrow, and undeclared stored keys stay. For an item that fails validation, it returns the raw item with a warning. `'strict'` throws `ValidationFailedException`. `'off'` returns the raw item. Coercion depends on the validator. A validator that only checks returns its input unchanged. Both runtimes call the same `applyReadValidation` in `errors.ts`. A store with no schema returns the raw value.
 
 ### D-KV-11: Secure-by-default durability and encryption, from the stack `BlocksDefaults`, with one `protection` option
 
@@ -387,3 +415,17 @@ The value checks are excluded because they guard a write. `get` returns `null` f
 **Rationale:** The table cannot become a table of this release (its key cannot change), so the items must move to a second table. Three places can do the move. `KVStore` can keep the old layout for such a store. That gives the block two layouts for as long as it lives, and a store in the old layout has no index and no condition on a field. The deploy can copy, which ties the copy to the order, the limits, and the rollback of a CloudFormation update, at a moment that the app does not choose. Or the app can copy. A copy in app code runs when the app chooses, can stop and go on, and works on any compute. The block then only has to keep the old table usable, which is a small class beside `KVStore` that can go when the upgrades from those releases end. `KVStore` keeps one layout.
 
 **The cost:** the app writes the copy, and until the copy is done its data is in two stores. A read by key can fall back to the old store. A `scan` or a `query` of the new store cannot. A delete can lose a race with a copy that holds the item at that moment. A value that the app writes to the old store after the copy passed its key stays in the old store. The block does not prescribe the migration. The README section "Upgrade from release 0.4.0 or earlier" has steps that are suitable for some migrations, and these limits.
+
+### D-KV-21: `increment` is one `UpdateItem` with `ADD`, and creates an item only when the schema accepts it
+
+**Decision:** `increment(key, field, options?)` adds a safe integer `by` (default `1`) to one top-level number field and returns the new value. It creates an absent item with the key and the field alone when the schema accepts that value, or when the store has no schema. It only updates an item that exists when the schema needs more fields, or with `ifExists: true`.
+
+**Rationale:** A counter written as a `get` and a `put` loses the increments of concurrent callers. DynamoDB `ADD` is atomic for the item and needs no read. Creating the item on first use is what a counter needs, and it is what `ADD` does. A schema that needs more fields would then hold an item that a `put` refuses, so for that store the call requires the item instead. The method takes no general update expression: `put` stays the one way to write a value that the schema validates as a whole, and `increment` covers the one change that needs atomicity. `by` is an integer because the mock adds JavaScript numbers and DynamoDB adds decimals, and the two agree only on integers.
+
+**Rejected:** `SET #field = if_not_exists(#field, :zero) + :by` does the same as `ADD` with one more value. `by` is an option and not a positional argument, as the API guidelines ask for an optional parameter. An increment of the whole value of a store of numbers would need a different signature, and a store of `{ count: number }` covers it.
+
+### D-KV-22: `appendToList` updates a stored object value and does not create one
+
+**Decision:** `appendToList(key, field, items)` appends to one top-level list field in one atomic step, and returns the new list. The key must hold an object value. A key with no value throws a 409 `ConditionalCheckFailed` that is not retriable. The items are checked against the schema of the field on their own, before the call.
+
+**Rationale:** A `get` and a `put` of the whole value lose an append when two callers write at the same time, and a `put` with `ifFieldEquals` on a version field turns the race into retries. DynamoDB has an atomic `list_append`, so the block exposes it. An `UpdateItem` on an absent key creates an item with the key and the one field. In a store with a schema, that item fails the schema, which a `put` never stores, so the call requires the value to exist. The schema is checked only at the field, because the AWS runtime does not read the stored value, and a check of the whole value would fail for every schema with another required field. A rule on the whole list (a maximum length) then applies to the items, not to the list that results. The method returns the new list and not the whole value: `UPDATED_NEW` gives the list, and a whole value would need `readValidation` and the expiry rules of a read, for a value that the caller did not ask to read. A general `update` with an expression language, and an upsert that creates a partial value, were considered and not chosen: the first leaks DynamoDB expressions into the API, and the second stores values that fail the schema.

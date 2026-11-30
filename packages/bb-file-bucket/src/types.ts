@@ -33,6 +33,15 @@ export interface FileBucketOptions {
 	 * Ignored when `bucket` wraps an existing bucket — configure CORS on that
 	 * bucket itself.
 	 *
+	 * Each `allowedOrigins` entry is written in lower case, as a browser sends
+	 * the scheme and host in its `Origin` header (S3 matches them
+	 * case-sensitively): an ALB door's `HostingUrl`, which keeps the capitals of
+	 * the load balancer's DNS name, matches as copied. An entry that is an
+	 * unresolved CDK token (such as the ALB door's `url`, built from the load
+	 * balancer's DNS name at deploy time) is written unchanged, because
+	 * CloudFormation can't change its case: copy the deployed `HostingUrl` into
+	 * the list as a string, or lower-case the value yourself.
+	 *
 	 * @example
 	 * ```ts
 	 * new FileBucket(scope, 'uploads', {
@@ -78,7 +87,7 @@ export interface FileBucketOptions {
 	 * - a {@link ExternalKmsKeyRef} from {@link FileBucket.fromKmsKey}: SSE-KMS
 	 *   with an **existing** CMK you own, so several buckets (or tables) can share
 	 *   one key. The key policy must let the account's IAM principals use it —
-	 *   Blocks grants the runtime role `kms:Decrypt` / `kms:GenerateDataKey*` on
+	 *   CDK Blocks grants the runtime role `kms:Decrypt` / `kms:GenerateDataKey*` on
 	 *   it, which only takes effect when the key policy delegates to IAM.
 	 *
 	 * Presigned `getUrl()` / `putUrl()` URLs keep working under SSE-KMS: they are

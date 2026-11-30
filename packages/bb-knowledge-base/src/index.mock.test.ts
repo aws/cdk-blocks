@@ -63,6 +63,28 @@ beforeEach(() => {
 	setupTestFixtures();
 });
 
+// ── sourceFormat ───────────────────────────────────────────────────────────
+
+describe('sourceFormat', () => {
+	test("'relative' returns the same document path the default does (the mock never has a bucket)", async () => {
+		const plain = new KnowledgeBase({ id: 'test' }, 'kb', { source: 'test-knowledge-tmp' });
+		const relative = new KnowledgeBase({ id: 'test' }, 'kbrel', { source: 'test-knowledge-tmp', sourceFormat: 'relative' });
+		const a = (await plain.retrieve('password reset')).map((r) => r.source);
+		const b = (await relative.retrieve('password reset')).map((r) => r.source);
+		assert.ok(b.length > 0);
+		assert.deepStrictEqual(b, a);
+		for (const s of b) assert.ok(!s.startsWith('s3://') && !s.startsWith('/'), `expected a relative path, got ${s}`);
+	});
+
+	test('an unknown sourceFormat is rejected at construction, as on AWS', () => {
+		assert.throws(
+			// @ts-expect-error -- exercising a value outside the declared union
+			() => new KnowledgeBase({ id: 'test' }, 'kbbad', { source: 'test-knowledge-tmp', sourceFormat: 'key' }),
+			(err: unknown) => isBlocksError(err, KnowledgeBaseErrors.ValidationError),
+		);
+	});
+});
+
 // ── Basic retrieve ─────────────────────────────────────────────────────────
 
 test('retrieve returns results matching query terms', async () => {
@@ -193,6 +215,50 @@ test('non-existent filter value returns empty array', async () => {
 	});
 
 	assert.strictEqual(results.length, 0);
+});
+
+test('a filter on a key no document has matches nothing', async () => {
+	const kb = new KnowledgeBase({ id: 'test' }, 'kb', { source: 'test-knowledge-tmp' });
+	const results = await kb.retrieve('password billing guide deployment', {
+		filter: { nokey: { equals: 'x' } },
+	});
+
+	assert.strictEqual(results.length, 0);
+});
+
+test('an omitted or undefined filter runs an unfiltered search', async () => {
+	const kb = new KnowledgeBase({ id: 'test' }, 'kb', { source: 'test-knowledge-tmp' });
+	const unfiltered = await kb.retrieve('password billing guide deployment', { maxResults: 100 });
+	const withUndefined = await kb.retrieve('password billing guide deployment', { maxResults: 100, filter: undefined });
+
+	assert.ok(unfiltered.length > 0);
+	assert.deepStrictEqual(withUndefined, unfiltered);
+});
+
+// `null`, `{}` and conditions without a usable `equals` would otherwise widen the
+// search (an unfiltered search, or a match on every document that lacks the key).
+test('a null, empty or malformed filter is rejected with ValidationError instead of widening the search', async () => {
+	const kb = new KnowledgeBase({ id: 'test' }, 'kb', { source: 'test-knowledge-tmp' });
+	const bad: unknown[] = [
+		null,
+		{},
+		[],
+		{ folder: {} },
+		{ nokey: {} },
+		{ folder: { equals: undefined } },
+		{ folder: { equals: '' } },
+		{ folder: { contains: 'faq' } },
+		{ folder: { equals: 'faq', notEquals: 'guides' } },
+		{ folder: 'faq' },
+		{ folder: null },
+	];
+	for (const filter of bad) {
+		await assert.rejects(
+			kb.retrieve('password billing guide deployment', { filter: filter as never }),
+			(err: unknown) => isBlocksError(err, KnowledgeBaseErrors.ValidationError),
+			`expected a ValidationError for ${JSON.stringify(filter)}`,
+		);
+	}
 });
 
 // ── RetrieveResult shape ───────────────────────────────────────────────────

@@ -33,8 +33,8 @@ function testScope() {
  * recorded so the test can assert its shape. `input(i)` strips `TableName`
  * (the store's fullId, unique per test) so expectations can be literal.
  */
-function awsStore(id: string, options?: any, respond: (command: any) => any = () => ({})) {
-	const store = new AwsKVStore(testScope(), id, options as never) as any;
+function awsStore(id: string, options?: any, respond: (command: any) => any = () => ({}), scope = testScope()) {
+	const store = new AwsKVStore(scope, id, options as never) as any;
 	const sent: any[] = [];
 	store.docClient = {
 		send: async (command: any) => {
@@ -52,8 +52,8 @@ function awsStore(id: string, options?: any, respond: (command: any) => any = ()
 }
 
 /** A mock store with loosely typed options, for the parity cases driven by plain JavaScript values. */
-function mockStore(id: string, options?: any): any {
-	return new KVStore(testScope(), id, options as never);
+function mockStore(id: string, options?: any, scope = testScope()): any {
+	return new KVStore(scope, id, options as never);
 }
 
 /** The one table a batch command addresses, and its requests. */
@@ -437,9 +437,11 @@ describe('AWS query', () => {
 		assert.equal(input().Limit, 2);
 		assert.deepEqual(JSON.parse(Buffer.from(first.cursor, 'base64url').toString()), {
 			v: 1,
+			store: store.model.cursorTag,
 			index: null,
 			key: { pk: 'p', sk: 2 },
 		});
+		assert.match(store.model.cursorTag, /^[A-Za-z0-9_-]{16}$/);
 		await Array.fromAsync(store.query({ where: { pk: { equals: 'p' } }, cursor: first.cursor }));
 		assert.deepEqual(input(1).ExclusiveStartKey, { pk: 'p', sk: 2 });
 		// An index cursor carries the index key and the table key.
@@ -453,17 +455,26 @@ describe('AWS query', () => {
 	});
 
 	test('the mock and AWS produce the same cursor for the same item', async () => {
-		const mock = mockStore('t', options);
+		// One scope for both, as in an app: the same store has the same fullId, and so the same cursor tag.
+		const scope = testScope();
+		const mock = mockStore('t', options, scope);
 		await mock.put({ pk: 'p', sk: 1 }, { n: 'a' });
 		const m = mock.query({ where: { pk: { equals: 'p' } }, limit: 1 });
 		await Array.fromAsync(m);
-		const { store } = awsStore('t', options, () => ({
-			Items: [{ pk: 'p', sk: 1, n: 'a' }],
-			LastEvaluatedKey: { pk: 'p', sk: 1 },
-		}));
+		const { store } = awsStore(
+			't',
+			options,
+			() => ({
+				Items: [{ pk: 'p', sk: 1, n: 'a' }],
+				LastEvaluatedKey: { pk: 'p', sk: 1 },
+			}),
+			scope,
+		);
 		const a = store.query({ where: { pk: { equals: 'p' } }, limit: 1 });
 		await Array.fromAsync(a);
 		assert.equal(a.cursor, m.cursor);
+		// A cursor of the mock reads on in the AWS runtime of the same store.
+		await Array.fromAsync(store.query({ where: { pk: { equals: 'p' } }, limit: 1, cursor: m.cursor }));
 	});
 
 	test('both runtimes reject a partition value, a sort operand and a cursor key value that fail the key check, with the same error', async () => {
@@ -509,6 +520,48 @@ describe('AWS query', () => {
 			);
 			await rejects(() => s.scan({ cursor: 'garbage' }), KVStoreErrors.InvalidQuery);
 		}
+	});
+
+	test('both runtimes reject a cursor of another store with the same key shape, and accept an untagged cursor', async () => {
+		// Two stores with the same key shape: before cursors named their store,
+		// a cursor of one read on in the other.
+		const other = mockStore('t-other', options);
+		await other.put({ pk: 'p', sk: 1 }, { n: 'a' });
+		await other.put({ pk: 'p', sk: 2 }, { n: 'b' });
+		const page = other.query({ where: { pk: { equals: 'p' } }, limit: 1 });
+		await Array.fromAsync(page);
+		const scanPage = other.scan({ limit: 1 });
+		await Array.fromAsync(scanPage);
+		assert.ok(page.cursor && scanPage.cursor);
+
+		const mock = mockStore('t', options);
+		const { store: aws, sent } = awsStore('t', options);
+		const fromMock = await rejects(
+			() => mock.query({ where: { pk: { equals: 'p' } }, cursor: page.cursor }),
+			KVStoreErrors.InvalidQuery,
+		);
+		const fromAws = await rejects(
+			() => aws.query({ where: { pk: { equals: 'p' } }, cursor: page.cursor }),
+			KVStoreErrors.InvalidQuery,
+		);
+		assert.equal(fromAws.message, fromMock.message);
+		await rejects(() => mock.scan({ cursor: scanPage.cursor }), KVStoreErrors.InvalidQuery);
+		await rejects(() => aws.scan({ cursor: scanPage.cursor }), KVStoreErrors.InvalidQuery);
+		assert.equal(sent.length, 0, 'a foreign cursor is rejected before a DynamoDB call');
+
+		// A cursor of 1.0.0 has no store tag and still reads on, on both runtimes.
+		const untagged = Buffer.from(JSON.stringify({ v: 1, index: null, key: { pk: 'p', sk: 1 } })).toString(
+			'base64url',
+		);
+		await mock.put({ pk: 'p', sk: 1 }, { n: 'a' });
+		await mock.put({ pk: 'p', sk: 2 }, { n: 'b' });
+		const rest = await Array.fromAsync(mock.query({ where: { pk: { equals: 'p' } }, cursor: untagged }));
+		assert.deepEqual(
+			rest.map((e: any) => e.key),
+			[{ pk: 'p', sk: 2 }],
+		);
+		await Array.fromAsync(aws.query({ where: { pk: { equals: 'p' } }, cursor: untagged }));
+		assert.deepEqual(sent.at(-1).input.ExclusiveStartKey, { pk: 'p', sk: 1 });
 	});
 });
 
@@ -829,8 +882,8 @@ describe('the mock stores and returns copies that went through the DocumentClien
 			Number.MAX_SAFE_INTEGER + 1,
 		];
 		for (const data of rejected) {
-			await assert.rejects(store.put(key, { ...key, data }), `put ${String(data)}`);
-			await assert.rejects(store.putBatch([{ key, value: { ...key, data } }]), `putBatch ${String(data)}`);
+			await rejects(store.put(key, { ...key, data }), KVStoreErrors.ValidationFailed);
+			await rejects(store.putBatch([{ key, value: { ...key, data } }]), KVStoreErrors.ValidationFailed);
 		}
 		assert.equal(await store.get(key), null);
 	});
@@ -1072,6 +1125,149 @@ describe('inputs DynamoDB rejects fail the same way on the mock and the AWS runt
 		const above = store.query({ where: { pk: { equals: 'u' }, sk: { greaterThan: '\uFFFD' } } });
 		assert.deepEqual(sortKeys(await Array.fromAsync(above)), ['\u{1F600}', '\u{1F601}']);
 	});
+
+	test('a value the DocumentClient cannot marshal is a named ValidationFailed error, with the field path', async () => {
+		class Point {
+			x = 1;
+		}
+		class Tags extends Set<string> {}
+		class Fields extends Map<string, number> {}
+		const cases: [string, unknown, RegExp][] = [
+			['nan', Number.NaN, /: value field 'data' holds NaN, which DynamoDB cannot store$/],
+			['inf', Number.NEGATIVE_INFINITY, /: value field 'data' holds -Infinity, which/],
+			['date', new Date(0), /: value field 'data' holds a Date, which/],
+			['symbol', Symbol('s'), /: value field 'data' holds a symbol, which/],
+			['class', new Point(), /: value field 'data' holds an instance of Point, which/],
+			['empty-set', new Set(), /: value field 'data' holds an empty Set, which/],
+			['set-nan', new Set([1, Number.NaN]), /: value field 'data' holds NaN, which/],
+			['unsafe', 2 ** 53 + 2, /: value field 'data' holds the number 9007199254740994, outside Number\.MIN_SAFE/],
+			['1e21', 1e21, /: value field 'data' holds the number 1e\+21, outside/],
+			['neg-1e21', -1e21, /: value field 'data' holds the number -1e\+21, outside/],
+			['nested', { list: [1, { at: Number.NaN }] }, /: value field 'data\.list\[1\]\.at' holds NaN, which/],
+			['map', new Map([['m', new Date(0)]]), /: value field 'data\.m' holds a Date, which/],
+			[
+				'constructor-field',
+				{ constructor: 'Toyota' },
+				/: value field 'data' holds an object with a field named 'constructor', which/,
+			],
+			['set-of-booleans', new Set([true]), /: value field 'data' holds a Set of boolean values, which/],
+			['set-of-objects', new Set([{}]), /: value field 'data' holds a Set of objects, which/],
+			['set-of-undefined', new Set([undefined]), /: value field 'data' holds an empty Set, which/],
+			['set-subclass', new Tags(['a']), /: value field 'data' holds an instance of Tags, which/],
+			['map-subclass', new Fields([['a', 1]]), /: value field 'data' holds an instance of Fields, which/],
+			['boxed-nan', new Number(Number.NaN), /: value field 'data' holds NaN, which/],
+		];
+		for (const [id, data, message] of cases) {
+			const error = await rejects(
+				mockStore(`unmarshallable-cause-${id}`, options).put(key('a'), { data }),
+				KVStoreErrors.ValidationFailed,
+			);
+			assert.ok(error.cause instanceof Error, `${id}: the marshaller's error is kept as cause`);
+			assert.ok(!Object.keys(error).includes('cause'), `${id}: cause is not enumerable`);
+			assert.match(
+				await failsOnBoth(`unmarshallable-${id}`, KVStoreErrors.ValidationFailed, (store) =>
+					store.put(key('a'), { data }),
+				),
+				message,
+			);
+			await failsOnBoth(`unmarshallable-batch-${id}`, KVStoreErrors.ValidationFailed, (store) =>
+				store.putBatch([{ key: key('a'), value: { data } }]),
+			);
+		}
+	});
+
+	test('a non-object value the DocumentClient cannot marshal is rejected on a string store too', async () => {
+		for (const [i, value] of [Number.NaN, Number.POSITIVE_INFINITY, new Date(0), Symbol('s'), 1e21].entries()) {
+			const aws = awsStore(`unmarshallable-top-${i}`);
+			const messages: string[] = [];
+			for (const store of [mockStore(`unmarshallable-top-${i}`), aws.store]) {
+				messages.push((await rejects(() => store.put('k', value), KVStoreErrors.ValidationFailed)).message);
+			}
+			assert.equal(messages[0], messages[1]);
+			assert.match(messages[0], /: value is .+, which DynamoDB cannot store$/);
+			assert.equal(aws.sent.length, 0);
+		}
+	});
+
+	test('a bigint is stored as a number on both runtimes, so a safe one reads back as a number', async () => {
+		const aws = awsStore('bigint', options);
+		await aws.store.put(key('a'), { n: 10n });
+		assert.equal(aws.input().Item.n, 10n, 'the AWS runtime sends the bigint, which DynamoDB stores as a number');
+		const store = mockStore('bigint', options);
+		await store.put(key('a'), { n: 10n });
+		assert.equal((await store.get(key('a'))).n, 10);
+	});
+
+	test('a number key, query operand or cursor value outside the safe integer range is rejected', async () => {
+		const numeric = {
+			schema: z.object({ pk: z.string(), sk: z.number() }),
+			key: { partitionKey: 'pk', sortKey: 'sk' },
+		};
+		async function bothReject(id: string, call: (store: any) => unknown): Promise<string> {
+			const aws = awsStore(id, numeric);
+			const messages: string[] = [];
+			for (const store of [mockStore(id, numeric), aws.store]) {
+				messages.push((await rejects(() => call(store), KVStoreErrors.ValidationFailed)).message);
+			}
+			assert.equal(messages[0], messages[1]);
+			assert.equal(aws.sent.length, 0);
+			return messages[0];
+		}
+		assert.match(
+			await bothReject('num-key-put', (store) => store.put({ pk: 'p', sk: 1e21 }, {})),
+			/: key field 'sk' is 1e\+21; a number key must be between Number\.MIN_SAFE_INTEGER and Number\.MAX_SAFE_INTEGER$/,
+		);
+		await bothReject('num-key-get', (store) => store.get({ pk: 'p', sk: -(2 ** 53) - 2 }));
+		await bothReject('num-key-query', (store) =>
+			Array.fromAsync(store.query({ where: { pk: { equals: 'p' }, sk: { greaterThan: 1e21 } } })),
+		);
+		await bothReject('num-key-get-batch', (store) => store.getBatch([{ pk: 'p', sk: 1e21 }]));
+		await bothReject('num-key-delete-batch', (store) => store.deleteBatch([{ pk: 'p', sk: 1e21 }]));
+		// A cursor's key values pass the same check, and a cursor reports a failure as a bad cursor.
+		const unsafeCursor = Buffer.from(JSON.stringify({ v: 1, index: null, key: { pk: 'p', sk: 1e21 } })).toString(
+			'base64url',
+		);
+		const aws = awsStore('num-key-cursor', numeric);
+		for (const s of [mockStore('num-key-cursor', numeric), aws.store]) {
+			await rejects(
+				() => Array.fromAsync(s.query({ where: { pk: { equals: 'p' } }, cursor: unsafeCursor })),
+				KVStoreErrors.InvalidQuery,
+			);
+		}
+		assert.equal(aws.sent.length, 0);
+		const store = mockStore('num-key-safe', numeric);
+		await store.put({ pk: 'p', sk: Number.MAX_SAFE_INTEGER }, {});
+		await store.put({ pk: 'p', sk: 1.5 }, {});
+		assert.equal((await Array.fromAsync(store.query({ where: { pk: { equals: 'p' } } }))).length, 2);
+	});
+
+	test('a ttlSeconds whose expiry overflows the safe integer range is rejected', async () => {
+		assert.match(
+			await failsOnBoth('ttl-overflow', KVStoreErrors.ValidationFailed, (store) =>
+				store.put(key('a'), {}, { ttlSeconds: 1e16 }),
+			),
+			/: put: `ttlSeconds` is too large: the expiry it gives is above Number\.MAX_SAFE_INTEGER seconds \(received 10000000000000000\)$/,
+		);
+		await failsOnBoth('expires-at-underflow', KVStoreErrors.ValidationFailed, (store) =>
+			store.put(key('a'), {}, { expiresAt: -1e300 }),
+		);
+		await mockStore('ttl-large-ok', options).put(key('a'), {}, { ttlSeconds: 1e9 });
+	});
+
+	test('a condition operand the DocumentClient cannot marshal is rejected before any request', async () => {
+		assert.match(
+			await failsOnBoth('cond-value-nan', KVStoreErrors.ValidationFailed, (store) =>
+				store.put(key('a'), { n: 1 }, { ifValueEquals: Number.NaN }),
+			),
+			/: ifValueEquals is NaN, which DynamoDB cannot store$/,
+		);
+		assert.match(
+			await failsOnBoth('cond-fields-date', KVStoreErrors.ValidationFailed, (store) =>
+				store.delete(key('a'), { ifFieldEquals: { at: new Date(0) } }),
+			),
+			/: ifFieldEquals field 'at' holds a Date, which DynamoDB cannot store$/,
+		);
+	});
 });
 
 describe('the mock measures item size the way DynamoDB does', () => {
@@ -1098,5 +1294,381 @@ describe('the mock measures item size the way DynamoDB does', () => {
 		const store = mockStore('size-undefined', options);
 		// 7 bytes of names and key value, plus 'meta' (4) and an empty map's overhead (3).
 		await store.put({ id: '1' }, { blob: 'x'.repeat(409_600 - 7 - 7), note: undefined, meta: { tag: undefined } });
+	});
+});
+
+// ── Increment ───────────────────────────────────────────────────────────────
+
+describe('increment', () => {
+	const counters = { schema: z.object({ id: z.string(), count: z.number() }), key: { partitionKey: 'id' } };
+	const orders = {
+		schema: z.object({ id: z.string(), title: z.string(), stock: z.number().int(), score: z.number().optional() }),
+		key: { partitionKey: 'id' },
+		indexes: { byScore: { partitionKey: 'title', sortKey: 'score' } },
+	};
+
+	test('AWS sends one UpdateItem with ADD under the field-type condition, and returns the new value', async () => {
+		const { store, input } = awsStore('kv', undefined, () => ({ Attributes: { count: 6 } }));
+		assert.equal(await store.increment('views', 'count', { by: 5 }), 6);
+		assert.deepEqual(input(), {
+			Key: { _bkv_pk: 'views' },
+			UpdateExpression: 'ADD #field :by',
+			ConditionExpression:
+				'(attribute_not_exists(#field) OR attribute_type(#field, :number)) AND attribute_not_exists(#value)',
+			ExpressionAttributeNames: { '#field': 'count', '#value': '_bkv_value' },
+			ExpressionAttributeValues: { ':by': 5, ':number': 'N' },
+			ReturnValues: 'UPDATED_NEW',
+			ReturnValuesOnConditionCheckFailure: 'ALL_OLD',
+		});
+	});
+
+	test('a declared key sends its key, and no _bkv_value check; by defaults to 1', async () => {
+		const { store, input } = awsStore('c', counters, () => ({ Attributes: { count: 1 } }));
+		assert.equal(await store.increment({ id: 'a' }, 'count'), 1);
+		assert.deepEqual(input(), {
+			Key: { id: 'a' },
+			UpdateExpression: 'ADD #field :by',
+			ConditionExpression: '(attribute_not_exists(#field) OR attribute_type(#field, :number))',
+			ExpressionAttributeNames: { '#field': 'count' },
+			ExpressionAttributeValues: { ':by': 1, ':number': 'N' },
+			ReturnValues: 'UPDATED_NEW',
+			ReturnValuesOnConditionCheckFailure: 'ALL_OLD',
+		});
+	});
+
+	test('ifExists, or a schema that needs more fields, requires the item on AWS', async () => {
+		const plain = awsStore('kv', undefined, () => ({ Attributes: { count: 1 } }));
+		await plain.store.increment('views', 'count', { ifExists: true });
+		assert.match(plain.input().ConditionExpression, /^attribute_exists\(#pk\) AND /);
+		assert.equal(plain.input().ExpressionAttributeNames['#pk'], '_bkv_pk');
+
+		const typed = awsStore('o', orders, () => ({ Attributes: { stock: 4 } }));
+		await typed.store.increment({ id: 'a' }, 'stock', { by: -1 });
+		assert.match(typed.input().ConditionExpression, /^attribute_exists\(#pk\) AND /);
+		assert.equal(typed.input().ExpressionAttributeNames['#pk'], 'id');
+
+		const creatable = awsStore('c', counters, () => ({ Attributes: { count: 1 } }));
+		await creatable.store.increment({ id: 'a' }, 'count');
+		assert.doesNotMatch(creatable.input().ConditionExpression, /attribute_exists\(#pk\)/);
+	});
+
+	test('the mock creates an absent item, adds to it, and keeps its other fields', async () => {
+		const views = mockStore('kv');
+		assert.equal(await views.increment('views', 'count'), 1);
+		assert.equal(await views.increment('views', 'count', { by: 5 }), 6);
+		assert.equal(await views.increment('views', 'count', { by: -2 }), 4);
+		assert.deepEqual(await views.get('views'), { count: 4 });
+
+		await views.put('page', { title: 'Home', count: 10 });
+		assert.equal(await views.increment('page', 'count'), 11);
+		assert.equal(await views.increment('page', 'other'), 1);
+		assert.deepEqual(await views.get('page'), { title: 'Home', count: 11, other: 1 });
+
+		const typed = mockStore('c', counters);
+		assert.equal(await typed.increment({ id: 'a' }, 'count', { by: 3 }), 3);
+		assert.deepEqual(await typed.get({ id: 'a' }), { id: 'a', count: 3 });
+	});
+
+	test('concurrent increments on the mock lose no update, and survive a reload', async () => {
+		const scope = testScope();
+		const store = new KVStore<{ count: number }>(scope, 'kv');
+		const results = await Promise.all(Array.from({ length: 50 }, () => store.increment('hits', 'count')));
+		assert.deepEqual(
+			[...results].sort((a, b) => a - b),
+			Array.from({ length: 50 }, (_, i) => i + 1),
+		);
+		assert.deepEqual(await new KVStore<{ count: number }>(scope, 'kv').get('hits'), { count: 50 });
+	});
+
+	test('an indexed number field can be incremented, and the index reads the new value', async () => {
+		const store = mockStore('o', orders);
+		await store.put({ id: 'a' }, { title: 't', stock: 1, score: 10 });
+		assert.equal(await store.increment({ id: 'a' }, 'score', { by: 5 }), 15);
+		const [entry] = await Array.fromAsync(
+			store.query({ index: 'byScore', where: { title: { equals: 't' }, score: { equals: 15 } } }),
+		);
+		assert.deepEqual((entry as any).value, { id: 'a', title: 't', stock: 1, score: 15 });
+	});
+
+	test('both runtimes reject a bad field or by with the same error and message, before any call', async () => {
+		const cases: [options: any, call: (s: any) => Promise<unknown>][] = [
+			[orders, (s) => s.increment({ id: 'a' }, 'id')],
+			[orders, (s) => s.increment({ id: 'a' }, 'title')],
+			[orders, (s) => s.increment({ id: 'a' }, '_bkv_ttl')],
+			[orders, (s) => s.increment({ id: 'a' }, '__proto__')],
+			[orders, (s) => s.increment({ id: 'a' }, '')],
+			[orders, (s) => s.increment({ id: 'a' }, 7)],
+			[orders, (s) => s.increment({ id: 'a' }, 'stock', { by: 1.5 })],
+			[orders, (s) => s.increment({ id: 'a' }, 'stock', { by: Number.NaN })],
+			[orders, (s) => s.increment({ id: 'a' }, 'stock', { by: Number.POSITIVE_INFINITY })],
+			[orders, (s) => s.increment({ id: 'a' }, 'stock', { by: '1' })],
+			[orders, (s) => s.increment({ id: 'a' }, 'stock', { by: 2 ** 53 })],
+			[orders, (s) => s.increment('a', 'stock')],
+			[undefined, (s) => s.increment({ id: 'a' }, 'count')],
+			[{ ...orders, indexes: { byTitle: { partitionKey: 'title' } } }, (s) => s.increment({ id: 'a' }, 'title')],
+		];
+		for (const [options, call] of cases) {
+			const aws = awsStore('t', options);
+			const messages: string[] = [];
+			for (const s of [mockStore('t', options), aws.store]) {
+				messages.push((await rejects(call(s), KVStoreErrors.InvalidQuery)).message);
+			}
+			assert.equal(messages[0], messages[1]);
+			assert.equal(aws.sent.length, 0, `${messages[0]}: no DynamoDB call`);
+		}
+	});
+
+	test('a null by counts as absent, and an empty key field is a ValidationFailed', async () => {
+		const aws = awsStore('kv', undefined, () => ({ Attributes: { count: 1 } }));
+		await aws.store.increment('views', 'count', { by: null, ifExists: null });
+		assert.equal(aws.input().ExpressionAttributeValues[':by'], 1);
+		assert.equal(await mockStore('kv').increment('views', 'count', { by: null }), 1);
+		for (const s of [mockStore('kv'), awsStore('kv').store]) {
+			await rejects(s.increment('', 'count'), KVStoreErrors.ValidationFailed);
+		}
+	});
+
+	test('an absent item that may not be created is a 409 that is not retriable, on both', async () => {
+		const aws = awsStore('o', orders, () => ddbError('ConditionalCheckFailedException'));
+		for (const [s, call] of [
+			[mockStore('o', orders), (x: any) => x.increment({ id: 'a' }, 'stock')],
+			[aws.store, (x: any) => x.increment({ id: 'a' }, 'stock')],
+			[mockStore('kv'), (x: any) => x.increment('a', 'count', { ifExists: true })],
+		] as const) {
+			const e = await rejects(call(s), KVStoreErrors.ConditionalCheckFailed);
+			assert.ok(e instanceof ApiError);
+			assert.equal(e.status, 409);
+			assert.equal(e.retriable, false);
+		}
+		assert.equal(await mockStore('o', orders).get({ id: 'a' }), null);
+	});
+
+	test('a stored field that is not a number, or a stored value that is not an object, fails the same way on both', async () => {
+		const failWith = (item: Record<string, unknown>) => () => {
+			const e: any = ddbError('ConditionalCheckFailedException');
+			e.Item = item;
+			return e;
+		};
+		const mock = mockStore('kv');
+		await mock.put('text', { count: 'x' });
+		await mock.put('scalar', 'hello');
+		const pairs: [Promise<unknown>, Promise<unknown>][] = [
+			[
+				mock.increment('text', 'count'),
+				awsStore('kv', undefined, failWith({ _bkv_pk: { S: 'text' }, count: { S: 'x' } })).store.increment(
+					'text',
+					'count',
+				),
+			],
+			[
+				mock.increment('scalar', 'count'),
+				awsStore(
+					'kv',
+					undefined,
+					failWith({ _bkv_pk: { S: 'scalar' }, _bkv_value: { S: 'hello' } }),
+				).store.increment('scalar', 'count'),
+			],
+		];
+		for (const [fromMock, fromAws] of pairs) {
+			const a = await rejects(fromMock, KVStoreErrors.ValidationFailed);
+			const b = await rejects(fromAws, KVStoreErrors.ValidationFailed);
+			assert.equal(a.message, b.message);
+		}
+		assert.deepEqual(await mock.get('text'), { count: 'x' });
+		assert.equal(await mock.get('scalar'), 'hello');
+	});
+
+	test("AWS re-maps an UpdateItem's oversized ValidationException to ItemTooLarge", async () => {
+		const { store } = awsStore('kv', undefined, () =>
+			ddbError('ValidationException', 'Item size to update has exceeded the maximum allowed size'),
+		);
+		await rejects(store.increment('a', 'count'), KVStoreErrors.ItemTooLarge);
+	});
+});
+
+// ── appendToList ────────────────────────────────────────────────────────────
+
+describe('appendToList', () => {
+	const options = {
+		schema: z.object({
+			userId: z.string(),
+			postId: z.string(),
+			title: z.string(),
+			status: z.string().optional(),
+			expiresAt: z.number().optional(),
+			tags: z.array(z.string().min(1)).optional(),
+			counts: z.number().optional(),
+		}),
+		key: { partitionKey: 'userId', sortKey: 'postId' },
+		indexes: { byStatus: { partitionKey: 'status' } },
+		ttl: 'expiresAt',
+	};
+	const key = { userId: 'u1', postId: 'p1' };
+
+	test('the mock appends atomically, starts an absent list, and returns the new list', async () => {
+		const scope = testScope();
+		const mock = new KVStore(scope, 'append-mock', options as never) as any;
+		await mock.put(key, { title: 'T' });
+		assert.deepEqual(await mock.appendToList(key, 'tags', ['a']), ['a']);
+		assert.deepEqual(await mock.appendToList(key, 'tags', ['b', 'c']), ['a', 'b', 'c']);
+		assert.deepEqual(await mock.get(key), { userId: 'u1', postId: 'p1', title: 'T', tags: ['a', 'b', 'c'] });
+
+		// Concurrent appends from one process all land, with no lost update.
+		await Promise.all(['d', 'e', 'f', 'g'].map((tag) => mock.appendToList(key, 'tags', [tag])));
+		const tags = (await mock.get(key)).tags;
+		assert.deepEqual([...tags].sort(), ['a', 'b', 'c', 'd', 'e', 'f', 'g']);
+
+		// The append survives a reload from disk.
+		const reloaded = new KVStore(scope, 'append-mock', options as never) as any;
+		assert.equal((await reloaded.get(key)).tags.length, 7);
+	});
+
+	test('the AWS runtime sends one UpdateItem with list_append and returns the new list', async () => {
+		const { store, input, sent } = awsStore('append-aws', options, () => ({ Attributes: { tags: ['a', 'b'] } }));
+		assert.deepEqual(await store.appendToList(key, 'tags', ['b', undefined]), ['a', 'b']);
+		assert.equal(sent.length, 1);
+		assert.equal(sent[0].constructor.name, 'UpdateCommand');
+		assert.deepEqual(input(), {
+			Key: { userId: 'u1', postId: 'p1' },
+			UpdateExpression: 'SET #f = list_append(if_not_exists(#f, :empty), :items)',
+			ConditionExpression: 'attribute_exists(#pk) AND attribute_not_exists(#v)',
+			ExpressionAttributeNames: { '#f': 'tags', '#pk': 'userId', '#v': '_bkv_value' },
+			ExpressionAttributeValues: { ':empty': [], ':items': ['b'] },
+			ReturnValues: 'UPDATED_NEW',
+			ReturnValuesOnConditionCheckFailure: 'ALL_OLD',
+		});
+	});
+
+	test('both runtimes reject the same bad calls with the same error and message, before any call', async () => {
+		const mock = mockStore('append-bad', options);
+		await mock.put(key, { title: 'T' });
+		const aws = awsStore('append-bad', options);
+		const cases: [unknown, unknown, unknown, string][] = [
+			['u1', 'tags', ['a'], KVStoreErrors.InvalidQuery],
+			[key, '', ['a'], KVStoreErrors.InvalidQuery],
+			[key, 42, ['a'], KVStoreErrors.InvalidQuery],
+			[key, 'userId', ['a'], KVStoreErrors.InvalidQuery],
+			[key, 'postId', ['a'], KVStoreErrors.InvalidQuery],
+			[key, 'status', ['a'], KVStoreErrors.InvalidQuery],
+			[key, 'expiresAt', ['a'], KVStoreErrors.InvalidQuery],
+			[key, 'tags', 'a', KVStoreErrors.InvalidQuery],
+			[key, '_bkv_x', ['a'], KVStoreErrors.ValidationFailed],
+			[key, '__proto__', ['a'], KVStoreErrors.ValidationFailed],
+			[key, 'tags', [JSON.parse('{"__proto__":1}')], KVStoreErrors.ValidationFailed],
+			[key, 'tags', [''], KVStoreErrors.ValidationFailed],
+			[key, 'tags', [1], KVStoreErrors.ValidationFailed],
+			[{ userId: '', postId: 'p1' }, 'tags', ['a'], KVStoreErrors.ValidationFailed],
+		];
+		for (const [k, field, items, name] of cases) {
+			const messages: string[] = [];
+			for (const store of [mock, aws.store]) {
+				messages.push((await rejects(store.appendToList(k, field, items), name)).message);
+			}
+			assert.equal(messages[0], messages[1], `same message for ${JSON.stringify([k, field, items])}`);
+		}
+		assert.equal(aws.sent.length, 0, 'every rejection happens before a DynamoDB call');
+		assert.deepEqual(await mock.get(key), { userId: 'u1', postId: 'p1', title: 'T' });
+	});
+
+	test('a missing key is a 409 ConditionalCheckFailed that is not retriable, in both runtimes', async () => {
+		const mock = mockStore('append-absent', options);
+		const aws = awsStore('append-absent', options, () =>
+			ddbError('ConditionalCheckFailedException', 'The conditional request failed'),
+		);
+		for (const store of [mock, aws.store]) {
+			const error = await rejects(store.appendToList(key, 'tags', ['a']), KVStoreErrors.ConditionalCheckFailed);
+			assert.ok(error instanceof ApiError);
+			assert.equal(error.status, 409);
+			assert.equal(error.retriable, false);
+		}
+		assert.equal(await mock.get(key), null, 'the mock creates no item');
+	});
+
+	test('a value that is not an object, and a field that is not a list, fail the same way in both runtimes', async () => {
+		const mock = mockStore('append-shape');
+		await mock.put('s', 'a string');
+		await mock.put('o', { tags: 'not a list' });
+		const awsString = awsStore('append-shape', undefined, () => {
+			const e: any = ddbError('ConditionalCheckFailedException', 'The conditional request failed');
+			e.Item = { _bkv_pk: { S: 's' }, _bkv_value: { S: 'a string' } };
+			return e;
+		});
+		const awsNotList = awsStore('append-shape', undefined, () =>
+			ddbError('ValidationException', 'An operand in the update expression has an incorrect data type'),
+		);
+		const notObject = [
+			(await rejects(mock.appendToList('s', 'tags', ['a']), KVStoreErrors.ValidationFailed)).message,
+			(await rejects(awsString.store.appendToList('s', 'tags', ['a']), KVStoreErrors.ValidationFailed)).message,
+		];
+		assert.equal(notObject[0], notObject[1]);
+		const notList = [
+			(await rejects(mock.appendToList('o', 'tags', ['a']), KVStoreErrors.ValidationFailed)).message,
+			(await rejects(awsNotList.store.appendToList('o', 'tags', ['a']), KVStoreErrors.ValidationFailed)).message,
+		];
+		assert.equal(notList[0], notList[1]);
+		assert.match(notList[0], /'tags' holds a value that is not a list/);
+		assert.equal(await mock.get('s'), 'a string');
+	});
+
+	test('an item that grows past 400 KB is ItemTooLarge in both runtimes', async () => {
+		const mock = mockStore('append-size');
+		await mock.put('k', { blob: [] });
+		const aws = awsStore('append-size', undefined, () =>
+			ddbError('ValidationException', 'Item size to update has exceeded the maximum allowed size'),
+		);
+		const big = ['x'.repeat(410 * 1024)];
+		for (const store of [mock, aws.store]) {
+			await rejects(store.appendToList('k', 'blob', big), KVStoreErrors.ItemTooLarge);
+		}
+		assert.deepEqual(await mock.get('k'), { blob: [] });
+	});
+
+	test('the mock stores a marshalled copy of the appended items and returns a copy of the list', async () => {
+		const mock = mockStore('append-copy');
+		await mock.put('k', { list: [] });
+		const item = { n: 1 };
+		const returned = await mock.appendToList('k', 'list', [item]);
+		item.n = 2;
+		returned.push('changed');
+		returned[0].n = 3;
+		assert.deepEqual(await mock.get('k'), { list: [{ n: 1 }] });
+	});
+
+	test('both runtimes reject items the marshaller rejects with the same named error, before any call', async () => {
+		const mock = mockStore('append-marshal');
+		await mock.put('k', { list: ['x'] });
+		const aws = awsStore('append-marshal');
+		for (const bad of [new Set(), new Date(0), Number.NaN, Number.MAX_SAFE_INTEGER + 1]) {
+			const messages: string[] = [];
+			for (const store of [mock, aws.store]) {
+				messages.push(
+					(await rejects(store.appendToList('k', 'list', ['ok', bad]), KVStoreErrors.ValidationFailed))
+						.message,
+				);
+			}
+			assert.equal(messages[0], messages[1], `same message for ${String(bad)}`);
+			assert.match(messages[0], /: value field 'list\[1\]' holds .*, which DynamoDB cannot store$/);
+		}
+		assert.equal(aws.sent.length, 0, 'every rejection happens before a DynamoDB call');
+		assert.deepEqual(await mock.get('k'), { list: ['x'] });
+	});
+
+	test('items that would nest lists or maps more than 32 levels deep fail the same way in both runtimes', async () => {
+		const mock = mockStore('append-nest');
+		await mock.put('k', { list: [] });
+		const aws = awsStore('append-nest');
+		let tooDeep: unknown = [];
+		for (let i = 2; i < 32; i++) tooDeep = [tooDeep];
+		const messages: string[] = [];
+		for (const store of [mock, aws.store]) {
+			messages.push(
+				(await rejects(store.appendToList('k', 'list', [tooDeep]), KVStoreErrors.ValidationFailed)).message,
+			);
+		}
+		assert.equal(messages[0], messages[1]);
+		assert.equal(aws.sent.length, 0, 'the AWS runtime rejects before calling DynamoDB');
+		let deepest: unknown = [];
+		for (let i = 2; i < 31; i++) deepest = [deepest];
+		assert.equal((await mock.appendToList('k', 'list', [deepest])).length, 1);
 	});
 });

@@ -76,6 +76,15 @@ export interface GetOptions {
 }
 
 // @public
+export type IncrementField<In, Out, K> = Exclude<NumberField<In, Out>, FieldsOf<K>>;
+
+// @public
+export interface IncrementOptions {
+    by?: number;
+    ifExists?: boolean;
+}
+
+// @public
 export interface IndexConfig<In, Out> {
     partitionKey: IndexField<In, Out>;
     sortKey?: IndexField<In, Out>;
@@ -108,6 +117,7 @@ export type KeyOf<T, K> = [K] extends [undefined] ? string : {
 // @public
 export class KVStore<In = string, Out = In, K extends KeyConfig<In, Out> | undefined = undefined, I extends Record<string, IndexConfig<In, Out>> = {}> extends Scope {
     constructor(scope: ScopeParent, id: string, options?: KVStoreOptions<In, Out, K, I>);
+    appendToList<F extends ListField<In, Out>>(key: KeyOf<Out, K>, field: F, items: ListItemOf<In, F>[]): Promise<ListOf<Out, F>>;
     // (undocumented)
     readonly bbName = "KVStore";
     delete(key: KeyOf<Out, K>, conditions?: ConditionalDeleteOptions<Out>): Promise<void>;
@@ -116,6 +126,7 @@ export class KVStore<In = string, Out = In, K extends KeyConfig<In, Out> | undef
     static fromKmsKey(keyArn: string): ExternalKmsKeyRef;
     get(key: KeyOf<Out, K>, options?: GetOptions): Promise<Out | null>;
     getBatch(keys: KeyOf<Out, K>[]): Promise<(Out | null)[]>;
+    increment(key: KeyOf<Out, K>, field: IncrementField<In, Out, K>, options?: IncrementOptions): Promise<number>;
     // @internal
     protected log: ChildLogger;
     put(key: KeyOf<Out, K>, value: ValueOf<In, K>, options?: PutOptions<Out>): Promise<void>;
@@ -178,6 +189,17 @@ export type LegacyKVStorePutOptions<T = unknown> = Expiry & {
     ifNotExists?: boolean;
     ifValueEquals?: T;
 };
+
+// @public
+export type ListField<In, Out> = IsRecord<Out> extends true ? {
+    [P in SharedField<In, Out>]-?: [NonNullable<Out[P]> | NonNullable<In[P]>] extends [readonly unknown[]] ? P : never;
+}[SharedField<In, Out>] : never;
+
+// @public
+export type ListItemOf<T, F> = F extends keyof T ? (NonNullable<T[F]> extends readonly (infer E)[] ? E : never) : never;
+
+// @public
+export type ListOf<T, F> = F extends keyof T ? NonNullable<T[F]> : never;
 
 // @public
 export type NumberField<In, Out> = IsRecord<Out> extends true ? {

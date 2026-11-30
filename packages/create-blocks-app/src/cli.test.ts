@@ -8,12 +8,12 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { tmpdir } from 'node:os';
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
 import assert from 'node:assert';
-import { generateStackId, SAFE_TO_SCAFFOLD_ENTRIES, SAFE_TO_SCAFFOLD_PATTERN, TEMPLATE_ALIASES } from './index.js';
+import { detectProjectFramework, fitHostingSource, generateStackId, SAFE_TO_SCAFFOLD_ENTRIES, SAFE_TO_SCAFFOLD_PATTERN, TEMPLATE_ALIASES } from './index.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const CLI_PATH = join(__dirname, '../dist/index.js');
 
-const task = (args: string) => `node --input-type=module -e "import 'aws-cdk-blocks/run'" -- ${args}`;
+const task = (args: string) => `cdk-blocks ${args}`;
 
 // Tasks available both in a standalone app and alongside an Amplify-owned backend.
 const discoveryTasks = {
@@ -52,12 +52,13 @@ async function resolvedDevConfig(
   return resolveDevConfig(root, flags);
 }
 
-function run(args: string[], cwd?: string, env?: Record<string, string>): { stdout: string; stderr: string; exitCode: number } {
+function run(args: string[], cwd?: string, env?: Record<string, string>, input?: string): { stdout: string; stderr: string; exitCode: number } {
   try {
     const stdout = execFileSync('node', [CLI_PATH, ...args], {
       encoding: 'utf-8',
       timeout: 30000,
       cwd,
+      input,
       // Every run spawns the real CLI, which calls trackCommand. Opt out, and point the
       // endpoint at a dead port so a regression cannot reach the production collector.
       env: {
@@ -234,7 +235,7 @@ describe('create-blocks-app template metadata', () => {
     assert.deepStrictEqual(missing, [], `Deployable templates missing "build": ${missing.join(', ')}`);
   });
 
-  it('every standalone template wires its npm tasks to the installed package runner', () => {
+  it('every standalone template wires its npm tasks to the cdk-blocks bin of the installed package', () => {
     const templatesDir = join(__dirname, '..', 'templates');
     const checked: string[] = [];
     for (const entry of readdirSync(templatesDir, { withFileTypes: true })) {
@@ -249,15 +250,8 @@ describe('create-blocks-app template metadata', () => {
         assertTasks(scripts, { 'dev:server': 'dev', 'sandbox:preview': 'sandbox preview' }, entry.name);
       }
       for (const [name, value] of Object.entries(scripts)) {
-        // Anchored so the legacy binary name is matched standalone: a `\b` alone matches
-        // inside `aws-cdk-blocks` (the `-` is a word boundary) and rejects the package.
-        // `(?!\/)` keeps the scaffolded `cdk-blocks/` folder legitimate; the second arm
-        // still bans the generated wrapper directory.
-        assert.doesNotMatch(
-          value,
-          /(?<![\w.-])cdk-blocks\b(?!\/)|(?<![\w.-])cdk-blocks\/scripts\//,
-          `${entry.name}: ${name}`,
-        );
+        // New apps get the short form, not the 1.0.0 `node -e` entry, and no generated wrapper directory.
+        assert.doesNotMatch(value, /aws-cdk-blocks\/run|(?<![\w.-])cdk-blocks\/scripts\//, `${entry.name}: ${name}`);
       }
       assert.ok(!existsSync(join(templatesDir, entry.name, 'cdk-blocks', 'scripts')), entry.name);
       checked.push(entry.name);
@@ -506,6 +500,65 @@ describe('create-blocks-app auto-detection', () => {
     }
   });
 
+  it('adds typescript to an existing project, and keeps the version it already has', () => {
+    for (const [label, devDependencies, expected] of [
+      ['no typescript', {}, '^5.9.3'],
+      ['own typescript', { typescript: '~5.4.0' }, '~5.4.0'],
+    ] as const) {
+      const tmpDir = join(__dirname, `../.test-existing-typescript-${label.replace(' ', '-')}`);
+      mkdirSync(tmpDir, { recursive: true });
+      writeFileSync(join(tmpDir, 'package.json'), JSON.stringify({ name: 'my-nuxt-app', version: '1.0.0', devDependencies }));
+      try {
+        const result = run(['-y', '--skip-install'], tmpDir);
+        assert.strictEqual(result.exitCode, 0, result.stderr);
+        const pkg = JSON.parse(readFileSync(join(tmpDir, 'package.json'), 'utf-8'));
+        assert.strictEqual(pkg.devDependencies?.typescript, expected, label);
+      } finally {
+        rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+      }
+    }
+  });
+
+  for (const amplify of [false, true]) {
+    it(`without a terminal and without --yes, fails instead of reading end of input as "no" (${amplify ? 'Amplify' : 'existing project'})`, () => {
+      const tmpDir = join(__dirname, `../.test-autodetect-no-tty-${amplify ? 'amplify' : 'existing'}`);
+      mkdirSync(tmpDir, { recursive: true });
+      writeFileSync(join(tmpDir, 'package.json'), JSON.stringify({ name: 'no-tty-project', version: '1.0.0' }));
+      if (amplify) {
+        mkdirSync(join(tmpDir, 'amplify'), { recursive: true });
+        writeFileSync(join(tmpDir, 'amplify', 'backend.ts'), 'export {};\n');
+      }
+      try {
+        // execFileSync gives the CLI a pipe, not a terminal, as CI and scripts do.
+        const result = run(['.', '--skip-install'], tmpDir);
+        assert.notStrictEqual(result.exitCode, 0, 'a confirmation nobody can answer is a failure');
+        assert.match(result.stderr, /--yes/);
+        assert.ok(!existsSync(join(tmpDir, 'cdk-blocks')), 'nothing is written');
+      } finally {
+        rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+      }
+    });
+  }
+
+  for (const [label, input, proceeds] of [
+    ['piped "y"', 'y\n', true],
+    ['piped "n"', 'n\n', false],
+  ] as const) {
+    it(`without a terminal, reads a ${label} from stdin as the answer`, () => {
+      const tmpDir = join(__dirname, `../.test-autodetect-piped-${proceeds ? 'yes' : 'no'}`);
+      mkdirSync(tmpDir, { recursive: true });
+      writeFileSync(join(tmpDir, 'package.json'), JSON.stringify({ name: 'piped-answer-project', version: '1.0.0' }));
+      try {
+        const result = run(['.', '--skip-install'], tmpDir, undefined, input);
+        assert.strictEqual(result.exitCode, 0, result.stderr);
+        assert.strictEqual(existsSync(join(tmpDir, 'cdk-blocks')), proceeds, label);
+        if (!proceeds) assert.match(result.stdout, /Aborted\./);
+      } finally {
+        rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+      }
+    });
+  }
+
   it('deployable templates declare a floating CDK CLI dependency', () => {
     const templatesDir = join(__dirname, '..', 'templates');
     const missingOrPinned: string[] = [];
@@ -546,7 +599,7 @@ describe('create-blocks-app auto-detection', () => {
     }
   });
 
-  it('detects Amplify Gen 2 project over plain project, and keeps its Blocks dev server backend-only', async () => {
+  it('detects Amplify Gen 2 project over plain project, and keeps its CDK Blocks dev server backend-only', async () => {
     const tmpDir = join(__dirname, '../.test-autodetect-amplify');
     mkdirSync(join(tmpDir, 'amplify'), { recursive: true });
     // An Amplify app usually has its own frontend dependency, which the dev task would otherwise start.
@@ -572,9 +625,9 @@ describe('create-blocks-app auto-detection', () => {
       assert.strictEqual(packageJson.scripts['generate-client'], packageJson.scripts['blocks:generate-client']);
       for (const command of Object.values<string>(packageJson.scripts)) {
         // In particular, an alias or prebuild must not replace the Cognito-aware client.
-        assert.doesNotMatch(command, /aws-cdk-blocks\/run.* -- (?:sandbox|deploy|destroy|generate client)(?: |$)/);
+        assert.doesNotMatch(command, /(?<![\w.-])cdk-blocks (?:sandbox|deploy|destroy|generate client)(?: |$)/);
       }
-      // The Blocks dev server stays backend-only on :3001, as the removed server.ts set it,
+      // The CDK Blocks dev server stays backend-only on :3001, as the removed server.ts set it,
       // even with vite and next installed: the Amplify app runs its own frontend.
       // generateClient: false keeps the overlay's own cdk-blocks/client.js (Cognito token,
       // amplify_outputs.json API URL) instead of the dev server's generic one.
@@ -594,10 +647,12 @@ describe('create-blocks-app auto-detection', () => {
       assert.match(result.stdout, /leave your Next\.js tsconfig\.json as it is/);
       assert.match(result.stdout, /npm run sandbox\b/);
       assert.match(result.stdout, /npm run blocks:dev\b/);
+      // The one script value the steps print: what to put in the sandbox script to run it through AWS CDK Blocks.
+      const sandboxScript = `script with:\n   ${task('sandbox')}\n   Then use \`npm run sandbox\`.`;
+      assert.ok(result.stdout.includes(sandboxScript), result.stdout);
       // The CLI name as a command, not the `.cdk-blocks*` directories or the `/cdk-blocks/` URL path the rebrand
       // introduced: a next step must say `npm run <task>`, never invoke the binary.
-      assert.doesNotMatch(result.stdout, /(?<![\w.-])cdk-blocks\b(?![-/])/);
-      assert.ok(result.stdout.includes(task('sandbox')), result.stdout);
+      assert.doesNotMatch(result.stdout.replace(sandboxScript, ''), /(?<![\w.-])cdk-blocks\b(?![-/])/);
     } finally {
       rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
     }
@@ -674,7 +729,7 @@ describe('create-blocks-app auto-detection', () => {
     try {
       const result = run([tmpDir, '-y', '--skip-install']);
       assert.strictEqual(result.exitCode, 0);
-      // A fresh Blocks app was scaffolded into the directory.
+      // A fresh CDK Blocks app was scaffolded into the directory.
       assert.ok(existsSync(join(tmpDir, 'cdk-blocks')), 'expected cdk-blocks/ to be scaffolded');
       assert.ok(existsSync(join(tmpDir, 'package.json')), 'expected root package.json to be created');
       // The original seed file is preserved.
@@ -839,7 +894,7 @@ describe('create-blocks-app auto-detection', () => {
     }
   });
 
-  it('routes scaffolded docs tasks through a hoisted Blocks package and returns JSON', () => {
+  it('routes scaffolded docs tasks through a hoisted CDK Blocks package and returns JSON', () => {
     const root = mkdtempSync(join(tmpdir(), 'blocks-hoisted-docs-'));
     const app = join(root, 'apps', 'web');
     try {
@@ -847,8 +902,16 @@ describe('create-blocks-app auto-detection', () => {
       assert.strictEqual(result.exitCode, 0, result.stderr);
       // The umbrella is unscoped, so a hoisted copy sits directly in node_modules.
       const hoisted = join(root, 'node_modules');
-      mkdirSync(hoisted, { recursive: true });
+      mkdirSync(join(hoisted, '.bin'), { recursive: true });
       symlinkSync(join(__dirname, '../../blocks'), join(hoisted, 'aws-cdk-blocks'), 'junction');
+      // And its cdk-blocks bin in node_modules/.bin, where `npm run` in the app finds it. npm links it at
+      // install time; a shim does the same here without depending on the file mode of the build.
+      const bin = join(hoisted, 'aws-cdk-blocks', 'dist', 'cli', 'bin.js');
+      if (process.platform === 'win32') {
+        writeFileSync(join(hoisted, '.bin', 'cdk-blocks.cmd'), `@"${process.execPath}" "${bin}" %*\r\n`);
+      } else {
+        writeFileSync(join(hoisted, '.bin', 'cdk-blocks'), `#!/bin/sh\nexec "${process.execPath}" "${bin}" "$@"\n`, { mode: 0o755 });
+      }
       const docs = (command: string) => JSON.parse(execSync(command, {
         cwd: app, encoding: 'utf-8', timeout: 30_000,
         // Same guard as run(): the scaffolded task calls trackCommand, so opt out and
@@ -1044,6 +1107,48 @@ describe('create-blocks-app auto-detection', () => {
     }
   });
 
+  it('refuses an existing SvelteKit 3 project before it writes anything', () => {
+    // Hosting deploys SvelteKit 2 only; `npx sv create` scaffolds SvelteKit 3.
+    const tmpDir = mkdtempSync(join(tmpdir(), 'create-blocks-app-kit3-'));
+    const pkg = JSON.stringify({ name: 'my-svelte-app', version: '0.0.1', devDependencies: { '@sveltejs/kit': '^3.2.0', vite: '^8.0.0' } });
+    writeFileSync(join(tmpDir, 'package.json'), pkg);
+    try {
+      const result = run(['.', '-y', '--skip-install'], tmpDir);
+      assert.strictEqual(result.exitCode, 1, result.stdout);
+      assert.match(result.stderr, /SvelteKit 3 is not supported yet/);
+      assert.ok(result.stderr.includes('@sveltejs/kit@^2 @sveltejs/adapter-node@^5 @sveltejs/vite-plugin-svelte@^5 vite@^6'), result.stderr);
+      assert.match(result.stderr, /^SvelteKit 3 support is tracked in https:\/\/github\.com\/aws\/cdk-blocks\/issues\/984\. /m, result.stderr);
+      assert.match(result.stderr, /Nothing was written/);
+      assert.strictEqual(readFileSync(join(tmpDir, 'package.json'), 'utf-8'), pkg);
+      assert.deepStrictEqual(readdirSync(tmpDir), ['package.json'], 'nothing is written');
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    }
+  });
+
+  it('reads the installed SvelteKit version over the package.json range', () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), 'create-blocks-app-kit-installed-'));
+    const kitDir = join(tmpDir, 'node_modules', '@sveltejs', 'kit');
+    mkdirSync(kitDir, { recursive: true });
+    try {
+      // A non-semver range: the installed 3.x decides.
+      writeFileSync(join(tmpDir, 'package.json'), JSON.stringify({ name: 'kit-latest', devDependencies: { '@sveltejs/kit': 'latest' } }));
+      writeFileSync(join(kitDir, 'package.json'), JSON.stringify({ name: '@sveltejs/kit', version: '3.3.1' }));
+      const refused = run(['.', '-y', '--skip-install'], tmpDir);
+      assert.strictEqual(refused.exitCode, 1, refused.stdout);
+      assert.match(refused.stderr, /SvelteKit 3 is not supported yet \(installed: 3\.3\.1\)/);
+      assert.ok(!existsSync(join(tmpDir, 'cdk-blocks')));
+
+      // SvelteKit 2 installed: the backend is added as usual.
+      writeFileSync(join(kitDir, 'package.json'), JSON.stringify({ name: '@sveltejs/kit', version: '2.70.3' }));
+      const added = run(['.', '-y', '--skip-install'], tmpDir);
+      assert.strictEqual(added.exitCode, 0, added.stderr);
+      assert.ok(existsSync(join(tmpDir, 'cdk-blocks', 'index.ts')));
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    }
+  });
+
   it('gives an Amplify app without Next.js the default template\'s backend tsconfig', () => {
     const tmpDir = join(__dirname, '../.test-amplify-tsconfig');
     mkdirSync(join(tmpDir, 'amplify'), { recursive: true });
@@ -1076,6 +1181,105 @@ describe('create-blocks-app auto-detection', () => {
       assertTasks(pkg.scripts, { ...standaloneTasks, 'dev:server': 'dev' }, 'existing project');
     } finally {
       rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    }
+  });
+
+  // The frameworks whose Hosting adapter builds the app itself: the backend added to
+  // such a project lets the adapter build it (no buildCommand, no Vite `dist`).
+  const SELF_BUILDING_PROJECTS = [
+    { framework: 'astro', dependencies: { astro: '^7.4.0' } },
+    { framework: 'nitro', dependencies: { nuxt: '^4.6.0' } },
+    { framework: 'sveltekit', devDependencies: { '@sveltejs/kit': '^2.70.0' } },
+    { framework: 'nextjs', dependencies: { next: '^16.4.0', react: '^19.0.0' } },
+  ] as const;
+
+  for (const { framework, ...deps } of SELF_BUILDING_PROJECTS) {
+    it(`lets Hosting's ${framework} adapter build an existing ${framework} project`, () => {
+      const tmpDir = mkdtempSync(join(tmpdir(), `cba-existing-${framework}-`));
+      writeFileSync(join(tmpDir, 'package.json'), JSON.stringify({ name: `my-${framework}-app`, version: '1.0.0', ...deps }));
+      try {
+        const result = run(['.', '-y', '--skip-install'], tmpDir);
+        assert.strictEqual(result.exitCode, 0, result.stderr);
+        const cdk = readFileSync(join(tmpDir, 'cdk-blocks', 'index.cdk.ts'), 'utf-8');
+        assert.match(cdk, new RegExp(`\\n    framework: '${framework}',\\n`));
+        assert.doesNotMatch(cdk, /buildCommand|buildOutputDir/);
+      } finally {
+        rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+      }
+    });
+  }
+
+  it('keeps the Vite build command and output dir for an existing SPA project', () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), 'cba-existing-spa-'));
+    writeFileSync(join(tmpDir, 'package.json'), JSON.stringify({ name: 'my-vite-app', version: '1.0.0', devDependencies: { vite: '^6.4.0' } }));
+    try {
+      const result = run(['.', '-y', '--skip-install'], tmpDir);
+      assert.strictEqual(result.exitCode, 0, result.stderr);
+      assert.strictEqual(
+        readFileSync(join(tmpDir, 'cdk-blocks', 'index.cdk.ts'), 'utf-8'),
+        readFileSync(join(__dirname, '..', 'templates', 'default', 'cdk-blocks', 'index.cdk.ts'), 'utf-8'),
+      );
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    }
+  });
+
+  it('fits the Hosting build settings of every template that has a Hosting', () => {
+    const templatesDir = join(__dirname, '..', 'templates');
+    const withHosting = readdirSync(templatesDir)
+      .map(name => join(templatesDir, name, 'cdk-blocks', 'index.cdk.ts'))
+      .filter(file => existsSync(file) && readFileSync(file, 'utf-8').includes('new Hosting('));
+    assert.ok(withHosting.length > 1, 'expected several templates with a Hosting');
+    for (const file of withHosting) {
+      const source = readFileSync(file, 'utf-8');
+      for (const eol of ['\n', '\r\n']) {
+        const fitted = fitHostingSource(source.replace(/\r?\n/g, eol), 'astro');
+        assert.ok(fitted !== null, `${file} (${JSON.stringify(eol)} line endings): Hosting build settings not matched`);
+        assert.ok(fitted.includes(`${eol}    framework: 'astro',${eol}`), file);
+        assert.doesNotMatch(fitted, /buildCommand|buildOutputDir/, file);
+        if (eol === '\r\n') assert.doesNotMatch(fitted, /[^\r]\n/, `${file}: mixed line endings`);
+      }
+    }
+  });
+
+  it('finds no build settings to fit in a Hosting without the template\'s, and no Hosting to warn about in a backend-only template', () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), 'cba-existing-unmatched-'));
+    writeFileSync(join(tmpDir, 'package.json'), JSON.stringify({ name: 'my-astro-app', version: '1.0.0', dependencies: { astro: '^7.4.0' } }));
+    try {
+      // The backend-only templates have no Hosting: nothing to fit, nothing to warn about.
+      const result = run(['.', '-y', '--skip-install', '--template', 'api-only'], tmpDir);
+      assert.strictEqual(result.exitCode, 0, result.stderr);
+      assert.doesNotMatch(result.stdout + result.stderr, /Could not set the astro build settings/);
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    }
+    assert.strictEqual(fitHostingSource("new Hosting(s, 'H', {\n  buildCommand: 'make',\n});\n", 'astro'), null);
+  });
+
+  it('detects a project\'s framework as Hosting does', async () => {
+    // Imported by a computed specifier: this package's moduleResolution can't read Hosting's exports map.
+    const hostingAdapters = '@aws-cdk-blocks/hosting/adapters';
+    const { detectFramework } = (await import(hostingAdapters)) as { detectFramework: (projectDir: string) => string };
+    const tmpDir = mkdtempSync(join(tmpdir(), 'cba-detect-'));
+    try {
+      const projects: Record<string, unknown>[] = [
+        ...SELF_BUILDING_PROJECTS.map(({ framework: _framework, ...deps }) => deps),
+        { dependencies: { nitropack: '*' } },
+        { dependencies: { '@solidjs/start': '*' } },
+        { dependencies: { '@analogjs/platform-server': '*' } },
+        { dependencies: { '@tanstack/start': '*' } },
+        { dependencies: { astro: '*', nuxt: '*' } },
+        { dependencies: { next: '*', astro: '*' } },
+        { peerDependencies: { astro: '*' } },
+        { dependencies: { svelte: '*', vite: '*' } },
+        {},
+      ];
+      for (const deps of projects) {
+        writeFileSync(join(tmpDir, 'package.json'), JSON.stringify({ name: 'p', ...deps }));
+        assert.strictEqual(detectProjectFramework(deps), detectFramework(tmpDir), JSON.stringify(deps));
+      }
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 
@@ -1193,7 +1397,7 @@ describe('create-blocks-app auto-detection', () => {
         NPM_CONFIG_REGISTRY: 'http://127.0.0.1:9',
       });
       assert.strictEqual(result.exitCode, 0);
-      assert.match(result.stdout, /AWS CDK Blocks app created/);
+      assert.match(result.stdout, /✓ CDK Blocks app created!/);
       assert.doesNotMatch(result.stdout, /Installing dependencies/);
       assert.match(result.stdout, /\n  npm install\n/);
       assert.strictEqual(existsSync(join(targetDir, 'node_modules')), false);
@@ -1251,7 +1455,7 @@ describe('create-blocks-app auto-detection', () => {
       const result = run([join(tmpDir, 'app'), '-y'], undefined, { PATH: `${bin}:${process.env.PATH}` });
       assert.strictEqual(result.exitCode, 1, result.stdout);
       assert.match(result.stderr, /Error: Command failed: npm install/);
-      assert.doesNotMatch(result.stdout, /AWS CDK Blocks app created/);
+      assert.doesNotMatch(result.stdout, /✓ CDK Blocks app created!/);
     } finally {
       rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
     }
