@@ -316,14 +316,24 @@ The app code doesn't change. The entry function:
 - is the app's server function when it has one: its handler is wrapped by the
   router, and no function is added. Otherwise (a static site or SPA) AWS CDK
   Blocks creates one router function, the only new resource;
-- applies the app's redirects, forwards `/cdk-blocks/*` (and its legacy `/aws-blocks/*` alias) and the raw routes to
-  the backend (same origin), serves static routes from the assets bucket (SPA
+- forwards `/cdk-blocks/*` (and its legacy `/aws-blocks/*` alias) and the raw routes to
+  the backend (same origin) before it applies the app's redirects, as every other door does, so a
+  catch-all redirect never takes the API; serves static routes from the assets bucket (SPA
   fallback, directory index, gzip, `304`s, error pages, security headers),
   calls the image function (or, without one, serves the source image), and
   hands server routes to the framework;
 - accepts the events of an ALB Lambda target, an API Gateway REST or HTTP API,
   and a Lambda Function URL, and answers in the matching shape (with
-  `multiValueHeaders` when the target group enables them, as above);
+  `multiValueHeaders` when the target group enables them, as above). A target
+  group without them keeps one value per header, so a response's last
+  `Set-Cookie` only; the router logs a warning the first time that happens;
+- passes the backend and the server the client address: the event's own on
+  API Gateway and Function URLs, and on an ALB the last `x-forwarded-for` hop.
+  That is the client only with the ALB's default
+  `routing.http.xff_header_processing.mode` (`append`) and nothing in front of
+  the ALB. With `preserve` the hop is client-written, with `remove` it is
+  empty, and with a CloudFront distribution in front of the ALB it is a
+  CloudFront address;
 - answers buffered: `origins.entry.streaming` is `false`, `serverResponse`
   is `'buffered'`, and a door that sets `serverResponse: 'streaming'` fails
   synth. `origins.entry.url` is created on first read (IAM auth, `BUFFERED`);
