@@ -52,12 +52,13 @@ async function resolvedDevConfig(
   return resolveDevConfig(root, flags);
 }
 
-function run(args: string[], cwd?: string, env?: Record<string, string>): { stdout: string; stderr: string; exitCode: number } {
+function run(args: string[], cwd?: string, env?: Record<string, string>, input?: string): { stdout: string; stderr: string; exitCode: number } {
   try {
     const stdout = execFileSync('node', [CLI_PATH, ...args], {
       encoding: 'utf-8',
       timeout: 30000,
       cwd,
+      input,
       // Every run spawns the real CLI, which calls trackCommand. Opt out, and point the
       // endpoint at a dead port so a regression cannot reach the production collector.
       env: {
@@ -533,6 +534,25 @@ describe('create-blocks-app auto-detection', () => {
         assert.notStrictEqual(result.exitCode, 0, 'a confirmation nobody can answer is a failure');
         assert.match(result.stderr, /--yes/);
         assert.ok(!existsSync(join(tmpDir, 'cdk-blocks')), 'nothing is written');
+      } finally {
+        rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+      }
+    });
+  }
+
+  for (const [label, input, proceeds] of [
+    ['piped "y"', 'y\n', true],
+    ['piped "n"', 'n\n', false],
+  ] as const) {
+    it(`without a terminal, reads a ${label} from stdin as the answer`, () => {
+      const tmpDir = join(__dirname, `../.test-autodetect-piped-${proceeds ? 'yes' : 'no'}`);
+      mkdirSync(tmpDir, { recursive: true });
+      writeFileSync(join(tmpDir, 'package.json'), JSON.stringify({ name: 'piped-answer-project', version: '1.0.0' }));
+      try {
+        const result = run(['.', '--skip-install'], tmpDir, undefined, input);
+        assert.strictEqual(result.exitCode, 0, result.stderr);
+        assert.strictEqual(existsSync(join(tmpDir, 'cdk-blocks')), proceeds, label);
+        if (!proceeds) assert.match(result.stdout, /Aborted\./);
       } finally {
         rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
       }
