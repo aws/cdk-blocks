@@ -453,24 +453,29 @@ describe('complete() after the turn already ended', () => {
 		assert.deepStrictEqual(later, first);
 	});
 
-	test('a result that ended keeps its outcome after a later turn of the conversation is resumed', TIMEOUT, async () => {
+	test('a result keeps its own outcome after a later turn of the conversation is resumed', TIMEOUT, async () => {
 		// Every turn of a conversation shares one channel, so the resume() of a later turn must not
-		// redirect complete() on an earlier result that already ended.
+		// redirect complete() on an earlier result: neither one that already returned its outcome,
+		// nor one whose complete() is first called after that resume().
 		const agent = new FinishBeforeReturnAgent(new Scope('test-complete-keeps-outcome'), 'cko', {
 			systemPrompt: 'test',
 			model: canned,
 			tools: (tool) => ({ getWeather: tool({ description: 'weather', parameters: z.object({ city: z.string() }), needsApproval: true, handler: async () => ({ temp: 22 }) }) }),
 		});
 		const conversationId = await agent.createConversationId(userId);
-		const first = await agent.stream('hello', { conversationId, userId });
-		const firstDone = await first.complete();
-		const second = await agent.stream('what is the weather?', { conversationId, userId });
-		const paused = await second.complete().then(() => undefined, (e: unknown) => e);
+		const awaited = await agent.stream('hello', { conversationId, userId });
+		const awaitedDone = await awaited.complete();
+		const notYetAwaited = await agent.stream('hello', { conversationId, userId });
+		const later = await agent.stream('what is the weather?', { conversationId, userId });
+		const paused = await later.complete().then(() => undefined, (e: unknown) => e);
 		assert.ok(paused instanceof InterruptError);
-		await agent.resume(second.channelId, paused.interrupts.map(i => ({ interruptId: i.id, approved: true })), { conversationId, userId });
-		const secondDone = await second.complete();
-		assert.notStrictEqual(secondDone.dispatchId, firstDone.dispatchId);
-		assert.deepStrictEqual(await first.complete(), firstDone);
+		await agent.resume(later.channelId, paused.interrupts.map(i => ({ interruptId: i.id, approved: true })), { conversationId, userId });
+		const laterDone = await later.complete();
+		assert.deepStrictEqual(await awaited.complete(), awaitedDone);
+		const firstCall = await notYetAwaited.complete();
+		assert.strictEqual(firstCall.type, 'done');
+		assert.notStrictEqual(firstCall.dispatchId, laterDone.dispatchId, "its own turn's outcome, not the resumed turn's");
+		assert.notStrictEqual(firstCall.dispatchId, awaitedDone.dispatchId);
 	});
 
 	test('after an interrupt, complete() waits for a resume() that another process dispatched', TIMEOUT, async () => {
