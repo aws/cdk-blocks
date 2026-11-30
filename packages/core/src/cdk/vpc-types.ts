@@ -68,10 +68,10 @@ export interface BlocksVpcOptions {
 	 * `VpcGws3` and `VpcIflogs`.
 	 *
 	 * When `false`, an endpoint's id is built from the service's full name, which
-	 * embeds CDK token sequence numbers. Those numbers shift when code that runs
-	 * earlier in the synth creates more or fewer tokens (an unrelated change, or a
-	 * framework upgrade), and a shifted id makes CloudFormation replace the
-	 * endpoint. With `true`, the ids change only when the set of endpoints changes.
+	 * embeds CDK token sequence numbers. Those numbers shift when code that loads
+	 * or runs before the endpoint services are created makes more or fewer tokens
+	 * (an upgrade of aws-cdk-lib or another library, or an unrelated change), and
+	 * a shifted id makes CloudFormation replace the endpoint. With `true`, the ids change only when the set of endpoints changes.
 	 *
 	 * Recommended for new apps.
 	 *

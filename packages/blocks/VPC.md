@@ -131,9 +131,10 @@ here.
 
 By default, a Blocks-provisioned endpoint's logical id is built from the
 service's full name, which embeds CDK token sequence numbers (for example
-`VpcGwcomamazonawsTokenAWSRegion13s3`). Those numbers shift when code that runs
-earlier in the synth creates more or fewer tokens, such as an unrelated change
-or a framework upgrade. A shifted id makes CloudFormation replace the endpoint,
+`VpcGwcomamazonawsTokenAWSRegion13s3`). Those numbers shift when code that
+loads or runs before the endpoint services are created makes more or fewer
+tokens (an upgrade of aws-cdk-lib or another library, or an unrelated change).
+A shifted id makes CloudFormation replace the endpoint,
 and the update fails as described below.
 
 Set `stableEndpointIds: true` to derive the ids from each service's short name
