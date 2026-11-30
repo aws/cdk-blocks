@@ -202,8 +202,32 @@ describe('Hosting', () => {
       });
     }
 
-    it('accepts a pattern under a directory, which cannot reach the root index.html', () => {
+    it('accepts a pattern under a directory that holds no HTML page', () => {
       assert.deepStrictEqual(validateImmutablePaths(['static/*', '**/*.js', ' chunk-*.js ']), ['static/*', '**/*.js', 'chunk-*.js']);
+    });
+
+    it('fails synth for a directory pattern that covers a nested HTML page in the build output', () => {
+      createSpaBuildOutput(tmpDir);
+      fs.mkdirSync(path.join(tmpDir, 'dist', 'docs', 'a'), { recursive: true });
+      fs.writeFileSync(path.join(tmpDir, 'dist', 'docs', 'a', 'index.html'), '<!DOCTYPE html>');
+      fs.writeFileSync(path.join(tmpDir, 'dist', 'docs', 'app-1a2b3c4d.js'), '');
+      const stack = new Stack(new App(), 'NestedHtmlImmutablePathStack');
+      assert.throws(
+        () => new Hosting(stack, 'Hosting', { root: tmpDir, api: MOCK_API, immutablePaths: ['docs/*'] }),
+        (e: Error) => e.name === 'InvalidImmutablePathError' && e.message.includes('docs/a/index.html'),
+      );
+    });
+
+    it('matches patterns the way the asset upload does: `*` and `?` also match `/`', () => {
+      assert.throws(
+        () => validateImmutablePaths(['docs/*'], ['docs/a/index.html']),
+        (e: Error) => e.name === 'InvalidImmutablePathError',
+      );
+      assert.throws(
+        () => validateImmutablePaths(['d?????/x*'], ['docs/a/x.html']),
+        (e: Error) => e.name === 'InvalidImmutablePathError',
+      );
+      assert.deepStrictEqual(validateImmutablePaths(['static/*'], ['docs/a/index.html', 'index.html']), ['static/*']);
     });
   });
 

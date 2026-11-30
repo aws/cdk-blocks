@@ -633,7 +633,7 @@ new Hosting(blocksStack, 'Hosting', {
 });
 ```
 
-List only files whose name changes when their content does: a browser keeps an `immutable` file for a year without asking again. A pattern that is absolute, contains `..`, or matches HTML (`*`, `**`, `*.html`, `index.html`) fails synth with `InvalidImmutablePathError`.
+List only files whose name changes when their content does: a browser keeps an `immutable` file for a year without asking again. A pattern fails synth with `InvalidImmutablePathError` when it is absolute, contains `..`, ends in `.html`, or matches the root `index.html` (`*`, `**`, `**/*`) or an HTML file in the build output. As in the upload, `*` and `?` also match `/`, so `docs/*` fails when the build writes `docs/a/index.html`.
 
 `buildRetentionDays` (default 30) is how many days superseded builds are kept for rollback. It maps to the hosting construct's `storage.buildRetentionDays` and must be ≥ `skewProtection.maxAge` in days. The [`@aws-cdk-blocks/hosting` README](../hosting/README.md) has the retention and cleanup rules.
 
