@@ -16,6 +16,7 @@ import * as path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import * as zlib from 'node:zlib';
 import { type AppRouterOptions, generateAppRouterCode } from './app_router.js';
+import { ALB_LAMBDA_RESPONSE_LIMIT, maxRangeBytes } from './proxy_limits.js';
 
 const PREFIX = 'builds/b1';
 
@@ -593,5 +594,19 @@ http.createServer((req, res) => {
 		assert.equal(seen.headers['x-forwarded-host'], 'app.example.com');
 		assert.equal(seen.headers['x-blocks-origin-verify'], undefined);
 		assert.deepEqual(res.multiValueHeaders?.['set-cookie'], ['one=1', 'two=2']);
+	});
+});
+
+describe('app router — ranged responses', () => {
+	const rangeCap = (code: string): number => Number(/const MAX_RANGE_BYTES = (\d+);/.exec(code)?.[1]);
+
+	it('caps a 206 at what fits the ALB response limit, the smaller of the doors it can sit behind', () => {
+		const code = generateAppRouterCode({ routes: [{ pattern: '/*', kind: 'static' }] });
+		assert.equal(rangeCap(code), maxRangeBytes(ALB_LAMBDA_RESPONSE_LIMIT));
+	});
+
+	it('keeps an explicit maxRangeBytes', () => {
+		const code = generateAppRouterCode({ routes: [{ pattern: '/*', kind: 'static' }], maxRangeBytes: 65536 });
+		assert.equal(rangeCap(code), 65536);
 	});
 });
