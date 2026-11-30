@@ -801,6 +801,7 @@ const HOSTING_PROP_KEYS = {
   incrementalRegeneration: true,
   edgeRoutes: true,
   buildId: true,
+  immutablePaths: true,
 } as const satisfies Record<keyof HostingProps, true>;
 
 /**
