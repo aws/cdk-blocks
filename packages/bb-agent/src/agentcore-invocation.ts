@@ -15,7 +15,7 @@ export const requestSchema = z.object({
 	prompt: z.string().default(''),
 	/** Realtime channel the client subscribes to for this turn's chunks. */
 	channelId: z.string(),
-	/** Conversation to persist to / restore the session from. Absent means no persistence (as in the mock). */
+	/** Conversation to persist to / restore the session from. Absent means no history and no session (as in the mock); the turn's final chunk is still recorded under `dispatchId`. */
 	conversationId: z.string().optional(),
 	/** Owner of the conversation. Required when persistence is enabled (not inferenceOnly), and for an inferenceOnly agent with `sessionScope: 'user'` (the default). */
 	userId: z.string().optional(),

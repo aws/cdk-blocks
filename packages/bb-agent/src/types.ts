@@ -94,8 +94,14 @@ export type DefaultToolContext = Record<string, any>;
 
 export interface AgentConfig<TContext = DefaultToolContext> {
 	/**
-	 * When true, disables all persistence (no KVStore, no SessionManager).
-	 * The agent does inference + tools only — no conversation history.
+	 * When true, the agent keeps no conversation history: the conversation and message tables
+	 * (KVStore) are not created. The agent does inference + tools only.
+	 *
+	 * It doesn't disable all storage. The agent's session bucket is still created: a turn that
+	 * passes a `conversationId` keeps its session snapshot there, and every turn records its final
+	 * chunk (the full response text) there for `complete()`. On AWS a lifecycle rule expires that
+	 * record after a day, and the versioned bucket keeps it as a noncurrent version until its
+	 * noncurrent-version retention removes it (90 days by default).
 	 */
 	inferenceOnly?: boolean;
 	/**

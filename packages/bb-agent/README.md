@@ -74,7 +74,7 @@ const channel = await agent.getChannel(conversationId, { userId }); // too late!
 | `model` | `{ deployed?, local? }` | `BedrockModels.BALANCED` deployed, canned provider locally | Model configuration. See [Model Configuration](#model-configuration). |
 | `tools` | `(tool) => Record<string, AgentTool>` | — | Tools the agent can call during reasoning. See [Tools](#tools). |
 | `toolContextSchema` | `z.ZodType` | — | Schema for per-call tool context. When set, `context` is required and typed. |
-| `inferenceOnly` | `boolean` | `false` | Skip persistence infra. See [Inference-Only](#inference-only-no-persistence). |
+| `inferenceOnly` | `boolean` | `false` | Keep no conversation history: the conversation and message tables are not created. See [Inference-Only](#inference-only-no-conversation-history). |
 | `sessionScope` | `'shared' \| 'user'` | `'user'` | How an `inferenceOnly` agent keys the session a `conversationId` selects: by the `userId` plus the id, with user-scoped channels (`'user'`), or by the id alone (`'shared'`, only safe when callers can't choose the `conversationId` or `channelId`; `resume()` is refused). Ignored with persistence. See [Authorization](#authorization). |
 | `conversation` | `ConversationManagerConfig` | sliding window | How the agent trims message history. See [Conversation Management](#conversation-management). |
 | `streamingMode` | `'token' \| 'block'` | `'block'` | How text is published to the client. `'block'` buffers text and publishes when a full content block completes. `'token'` publishes every text delta as it arrives; use it for typewriter-style UIs. |
@@ -580,9 +580,13 @@ while (true) {
 }
 ```
 
-## Inference-Only (No Persistence)
+<a id="inference-only-no-persistence"></a>
 
-Set `inferenceOnly: true` for stateless tasks that don't need conversation history — classification, extraction, summarization. The conversation and message tables are not created. The agent's S3 session bucket is still created. It holds session snapshots for turns that pass a `conversationId`, and the final chunk of every turn (the full response text), which `complete()` reads. A lifecycle rule expires each final chunk after a day; the bucket is versioned, so S3 keeps the expired object as a noncurrent version until the bucket's noncurrent-version retention removes it (90 days by default).
+## Inference-Only (No Conversation History)
+
+Set `inferenceOnly: true` for stateless tasks that don't need conversation history — classification, extraction, summarization. The conversation and message tables are not created.
+
+The flag skips conversation history, not all storage. The agent's S3 session bucket is still created. It holds session snapshots for turns that pass a `conversationId`, and the final chunk of every turn (the full response text), which `complete()` reads. A lifecycle rule expires each final chunk after a day; the bucket is versioned, so S3 keeps the expired object as a noncurrent version until the bucket's noncurrent-version retention removes it (90 days by default).
 
 ```typescript
 const classifier = new Agent(scope, 'classifier', {

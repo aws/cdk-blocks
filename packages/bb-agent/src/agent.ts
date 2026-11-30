@@ -479,7 +479,7 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 	 * Flow: invokeTurn() → runAgent() → Strands agent.stream() → publishes chunks to Realtime BB
 	 *
 	 * @param message - the user message that starts the turn (ignored on the resume path)
-	 * @param conversationId - conversation to load/persist history for; undefined means no persistence
+	 * @param conversationId - conversation to load/persist history for; undefined means no history and no session are kept (the turn's final chunk is still recorded, see {@link publishTerminal})
 	 * @param channelId - Realtime channel the stream chunks are published to (already user-scoped by invokeTurn)
 	 * @param userId - owner of the conversation, stored on every persisted message
 	 * @param interruptResponses - approval responses when resuming a turn paused on a HITL interrupt
