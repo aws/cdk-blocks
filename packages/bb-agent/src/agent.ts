@@ -78,10 +78,10 @@ const COUNTED_TOOL_USE_IDS_KEY = '__bbAgentCountedToolUseIds';
 const TURN_ID_KEY = '__bbAgentCapTurnId';
 
 /**
- * Channels whose latest turn an Agent instance remembers (see AgentBase.channelTurns). One entry
- * per channel a stream() was dispatched on in this process; the oldest goes first beyond the bound.
+ * Interrupts whose resume() an Agent instance remembers (see AgentBase.resumedInterrupts). One
+ * entry per interrupt a resume() answered in this process; the oldest goes first beyond the bound.
  */
-const MAX_TRACKED_TURNS = 1000;
+const MAX_TRACKED_RESUMES = 1000;
 
 /**
  * How often complete() reads a dispatch's recorded outcome: after 250 ms, then doubling up to
@@ -258,13 +258,14 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 	/** Where a turn records its terminal chunk before publishing it, for complete() (see turn-outcomes.ts). */
 	private turnOutcomes: TurnOutcomes;
 	/**
-	 * The latest stream() this instance dispatched on each Realtime channel, and the resume() that
-	 * continued it, by dispatch id. complete() on that stream()'s result waits for the resume (the
-	 * README's headless approval loop calls complete() again after resume()). A resume() continues
-	 * the latest turn of its channel, so the result of an earlier turn never follows it. Bounded by
-	 * MAX_TRACKED_TURNS.
+	 * The resume() this instance dispatched for each interrupt it answered: conversation and
+	 * interrupt id (see {@link interruptKey}) to the resumed dispatch's id. complete() on a result
+	 * that paused on an interrupt waits for that dispatch (the README's headless approval loop calls
+	 * complete() again after resume()). The interrupt is what ties a resume() to the turn it
+	 * continues: neither the channel, which two conversations can share, nor the order of the
+	 * conversation's stream() calls does. Bounded by MAX_TRACKED_RESUMES.
 	 */
-	private channelTurns = new Map<string, { streamId: string; resumedId?: string }>();
+	private resumedInterrupts = new Map<string, string>();
 	/** @internal Logger for internal operations. Defaults to error-level when not provided. */
 	protected log: ChildLogger;
 
@@ -872,15 +873,27 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 		const context = this.resolveContext(options?.context);
 		const dispatchId = crypto.randomUUID();
 		await this.dispatchTurn({ message, conversationId, channelId, userId, context, dispatchId });
-		this.noteTurn(rtChannel, { streamId: dispatchId });
 		// Exact scope: the handle may reach the client, and must not open sub-channels of this one.
 		const channel = this.rt.getChannel('chunks', rtChannel, { scope: 'exact' });
 		// Most callers never await `channel`; don't let a rejection go unhandled.
 		channel.catch(() => {});
-		// The wait complete() returned last, shared by concurrent calls. `ended` is set once it
-		// settles: 'final' on done or error, which stay this result's outcome, and 'paused' on an
-		// interrupt, after which the next call waits for the turn that resumes it.
-		let waiting: { dispatchId: string; outcome: Promise<AgentStreamChunk>; ended?: 'final' | 'paused' } | undefined;
+		// The wait complete() returned last, shared by repeated and concurrent calls: still pending, or
+		// settled for good on done or error.
+		let waiting: Promise<AgentStreamChunk> | undefined;
+		// Set while the last wait ended on an interrupt this process hadn't resumed: the dispatch that
+		// paused and the error it reported. The next complete() waits for the turn that resumes it.
+		let paused: { dispatchId: string; error: InterruptError } | undefined;
+		// The outcome of `target`. An interrupt this process already resumed isn't the outcome: the
+		// wait goes on to the resumed dispatch (never back to `target` itself, should that dispatch
+		// report the interrupt it answered once more).
+		const wait = (target: string, nextDispatch = false): Promise<AgentStreamChunk> =>
+			this.waitForOutcome(rtChannel, target, nextDispatch).catch((err: unknown) => {
+				if (!(err instanceof InterruptError)) throw err;
+				const resumedId = this.resumedDispatch(conversationId, err);
+				if (resumedId && resumedId !== target) return wait(resumedId);
+				paused = { dispatchId: target, error: err };
+				throw err;
+			});
 		return {
 			channelId,
 			/** Realtime channel handle — subscribe to streaming chunks or return to client as Transferable. */
@@ -892,22 +905,16 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 			 * that resumes this one. After done or error, calling it again returns the same outcome.
 			 */
 			complete: () => {
-				if (waiting?.ended === 'final') return waiting.outcome;
-				// The resume() this process dispatched for this result's turn, if any; otherwise stay on
-				// the dispatch last waited for. A resume() of a later turn on the channel isn't this turn's.
-				const turn = this.channelTurns.get(rtChannel);
-				const target = (turn?.streamId === dispatchId ? turn.resumedId : undefined) ?? waiting?.dispatchId ?? dispatchId;
-				// `target` already paused and this process hasn't resumed it since: the resume() comes from
-				// another process, so its dispatch id isn't known here.
-				const resumedElsewhere = waiting?.ended === 'paused' && waiting.dispatchId === target;
-				if (waiting?.dispatchId === target && !resumedElsewhere) return waiting.outcome;
-				const wait: NonNullable<typeof waiting> = { dispatchId: target, outcome: this.waitForOutcome(rtChannel, target, resumedElsewhere) };
-				wait.outcome.then(
-					() => { wait.ended = 'final'; },
-					(err: unknown) => { wait.ended = err instanceof InterruptError ? 'paused' : 'final'; },
-				);
-				waiting = wait;
-				return wait.outcome;
+				if (paused) {
+					const { dispatchId: pausedId, error } = paused;
+					paused = undefined;
+					// Resumed by this process: its dispatch id is known, so its record can be read. Otherwise
+					// the resume() comes from another process: take the next dispatch to end on the channel.
+					const resumedId = this.resumedDispatch(conversationId, error);
+					waiting = resumedId && resumedId !== pausedId ? wait(resumedId) : wait(pausedId, true);
+				}
+				waiting ??= wait(dispatchId);
+				return waiting;
 			},
 			toJSON() { return { channelId, channel: null }; },
 		};
@@ -971,15 +978,19 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 		});
 	}
 
-	/** Remember `turn` as the latest on `rtChannel` (see channelTurns). */
-	private noteTurn(rtChannel: string, turn: { streamId: string; resumedId?: string }): void {
-		// Re-insert so the Map's insertion order is recency order and the bound drops the stalest channel.
-		this.channelTurns.delete(rtChannel);
-		this.channelTurns.set(rtChannel, turn);
-		if (this.channelTurns.size > MAX_TRACKED_TURNS) {
-			const oldest = this.channelTurns.keys().next();
-			if (!oldest.done) this.channelTurns.delete(oldest.value);
+	/** Key of {@link resumedInterrupts}. JSON keeps the two ids apart whatever they contain. */
+	private interruptKey(conversationId: string, interruptId: string): string {
+		return JSON.stringify([conversationId, interruptId]);
+	}
+
+	/** The dispatch of the resume() this process sent for the interrupts `paused` reports, if any. */
+	private resumedDispatch(conversationId: string | undefined, paused: InterruptError): string | undefined {
+		if (!conversationId) return undefined;
+		for (const interrupt of paused.interrupts) {
+			const resumedId = this.resumedInterrupts.get(this.interruptKey(conversationId, interrupt.id));
+			if (resumedId) return resumedId;
 		}
+		return undefined;
 	}
 
 	/**
@@ -1058,10 +1069,14 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 		}));
 		const dispatchId = crypto.randomUUID();
 		await this.dispatchTurn({ message: '', conversationId, channelId, userId, interruptResponses: translated, context, dispatchId });
-		// A resume() whose stream() ran in another process, or was dropped by the bound, has no turn
-		// to continue here. complete() then follows it through the live channel (see waitForOutcome).
-		const turn = this.channelTurns.get(rtChannel);
-		if (turn) this.noteTurn(rtChannel, { streamId: turn.streamId, resumedId: dispatchId });
+		for (const response of responses) {
+			this.resumedInterrupts.set(this.interruptKey(conversationId, response.interruptId), dispatchId);
+		}
+		// The Map keeps insertion order, so the bound drops the interrupts resumed longest ago.
+		for (const oldest of this.resumedInterrupts.keys()) {
+			if (this.resumedInterrupts.size <= MAX_TRACKED_RESUMES) break;
+			this.resumedInterrupts.delete(oldest);
+		}
 	}
 
 	/**

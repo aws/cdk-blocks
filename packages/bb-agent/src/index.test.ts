@@ -478,6 +478,62 @@ describe('complete() after the turn already ended', () => {
 		assert.notStrictEqual(firstCall.dispatchId, awaitedDone.dispatchId);
 	});
 
+	test('a resume() is followed by its own conversation, not by another one on the same channel', TIMEOUT, async () => {
+		// `channelId` is the caller's choice, so two conversations can share a channel. A resume() of
+		// one must not be taken for the continuation of the other's latest turn.
+		const agent = new FinishBeforeReturnAgent(new Scope('test-complete-shared-channel'), 'csc', {
+			systemPrompt: 'test',
+			model: canned,
+			tools: (tool) => ({ getWeather: tool({ description: 'weather', parameters: z.object({ city: z.string() }), needsApproval: true, handler: async () => ({ temp: 22 }) }) }),
+		});
+		const channelId = crypto.randomUUID();
+		const pausedConversation = await agent.createConversationId(userId);
+		const otherConversation = await agent.createConversationId(userId);
+		const pausedTurn = await agent.stream('what is the weather?', { conversationId: pausedConversation, channelId, userId });
+		const paused = await pausedTurn.complete().then(() => undefined, (e: unknown) => e);
+		assert.ok(paused instanceof InterruptError);
+		const otherTurn = await agent.stream('hello', { conversationId: otherConversation, channelId, userId });
+		await agent.resume(channelId, paused.interrupts.map(i => ({ interruptId: i.id, approved: true })), { conversationId: pausedConversation, userId });
+		const [resumedDone, otherDone] = await Promise.all([pausedTurn.complete(), otherTurn.complete()]);
+		assert.strictEqual(resumedDone.type, 'done');
+		assert.strictEqual(otherDone.type, 'done');
+		assert.notStrictEqual(otherDone.dispatchId, resumedDone.dispatchId, "each result settles on its own conversation's turn");
+	});
+
+	test('a resume() is followed by the turn that paused, not by a later message sent into the paused conversation', TIMEOUT, async () => {
+		// A message sent while the conversation waits for an approval fails ("interrupted state"). It
+		// is the conversation's latest stream(), but the resume() answers the paused turn's interrupts.
+		const agent = new FinishBeforeReturnAgent(new Scope('test-complete-message-while-paused'), 'cmp', {
+			systemPrompt: 'test',
+			model: canned,
+			tools: (tool) => ({ getWeather: tool({ description: 'weather', parameters: z.object({ city: z.string() }), needsApproval: true, handler: async () => ({ temp: 22 }) }) }),
+		});
+		const conversationId = await agent.createConversationId(userId);
+		const pausedTurn = await agent.stream('what is the weather?', { conversationId, userId });
+		const paused = await pausedTurn.complete().then(() => undefined, (e: unknown) => e);
+		assert.ok(paused instanceof InterruptError);
+		const refusedTurn = await agent.stream('hello', { conversationId, userId });
+		await agent.resume(pausedTurn.channelId, paused.interrupts.map(i => ({ interruptId: i.id, approved: true })), { conversationId, userId });
+		assert.strictEqual((await pausedTurn.complete()).type, 'done');
+		await assert.rejects(() => refusedTurn.complete(), (err: unknown) => isBlocksError(err, AgentErrors.StreamFailed));
+	});
+
+	test('complete() first called after resume() settles on the resumed turn, not on the interrupt it answered', TIMEOUT, async () => {
+		// The caller learned of the pause another way (the conversation's pending interrupts), so
+		// complete() never reported it. The interrupt is already answered: it isn't the outcome.
+		const agent = new FinishBeforeReturnAgent(new Scope('test-complete-first-after-resume'), 'cfr', {
+			systemPrompt: 'test',
+			model: canned,
+			tools: (tool) => ({ getWeather: tool({ description: 'weather', parameters: z.object({ city: z.string() }), needsApproval: true, handler: async () => ({ temp: 22 }) }) }),
+		});
+		const conversationId = await agent.createConversationId(userId);
+		const result = await agent.stream('what is the weather?', { conversationId, userId });
+		const pending = await agent.getPendingInterrupts(conversationId, { userId });
+		assert.ok(pending.length > 0, 'sanity: the turn paused');
+		await agent.resume(result.channelId, pending.map(i => ({ interruptId: i.id, approved: true })), { conversationId, userId });
+		assert.strictEqual((await result.complete()).type, 'done');
+	});
+
 	test('after an interrupt, complete() waits for a resume() that another process dispatched', TIMEOUT, async () => {
 		// On AWS the approval usually arrives in another Lambda invocation, so this instance never
 		// sees that resume() and doesn't know its dispatch id.
