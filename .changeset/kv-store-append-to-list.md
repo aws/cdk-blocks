@@ -1,5 +1,6 @@
 ---
 '@aws-cdk-blocks/bb-kv-store': minor
+'aws-cdk-blocks': patch
 ---
 
 Add `appendToList(key, field, items)` to `KVStore`. It appends items to a list field of a stored object value in one atomic step and returns the new list, so two callers that append at the same time no longer lose an append to a `get` and `put` of the whole value. On AWS it is one DynamoDB `UpdateItem` with `list_append`; the local mock applies the same change with no `await` between its read and its write.
