@@ -117,10 +117,8 @@ export function errorCauseShape(error: unknown): { name?: string; httpStatusCode
  * ones that never create an agent (see issue #153). Deferring the import to first
  * agent execution keeps those packages off the load path for non-agent apps.
  *
- * This defers evaluation only. A bundler still resolves the `import()` below and
- * everything Strands imports, in every app whose backend imports the umbrella, so
- * Strands' required peers stay in this package's `dependencies`
- * (see peer-dependencies.test.ts).
+ * A bundler still resolves this import in every app, so Strands' required peers
+ * are `dependencies` of this package.
  */
 let strandsModulePromise: Promise<typeof import('@strands-agents/sdk')> | undefined;
 function loadStrands(): Promise<typeof import('@strands-agents/sdk')> {

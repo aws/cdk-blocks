@@ -173,9 +173,7 @@ All providers are Strands model implementations, mapped from CDK Blocks' `ModelC
 
 ### Strands and its peer dependencies
 
-`agent.ts` and `model-factory.ts` load the `@strands-agents/sdk` main entry with `import()` on the first agent turn, so an app that creates no `Agent` never evaluates it. A bundler still resolves that `import()`: the `aws-cdk-blocks` umbrella re-exports `Agent`, so esbuild reads Strands, and every package Strands imports, while it bundles the backend of any app, and only then drops the unused code.
-
-Strands' required peer dependencies (`@modelcontextprotocol/client`, `@opentelemetry/api` and `zod`) are therefore `dependencies` of this package. The app declares only the umbrella, so a package manager that does not install peers automatically (pnpm with `autoInstallPeers: false`, npm with `legacy-peer-deps`) would otherwise leave them out, and the backend bundle would fail with `Could not resolve`. `peer-dependencies.test.ts` compares this package's manifest with the installed Strands manifest, because Strands has renamed a required peer between minor versions.
+Strands is loaded with `import()` on the first agent turn, but a bundler still resolves it in every app, because the `aws-cdk-blocks` umbrella re-exports `Agent`. Its required peer dependencies (`@modelcontextprotocol/client`, `@opentelemetry/api` and `zod`) are therefore `dependencies` of this package: the app declares only the umbrella, and pnpm with `autoInstallPeers: false` or npm with `legacy-peer-deps` would otherwise not install them.
 
 ## CannedProvider
 
