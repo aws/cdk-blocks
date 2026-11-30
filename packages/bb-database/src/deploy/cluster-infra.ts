@@ -13,6 +13,7 @@ import * as iam from 'aws-cdk-lib/aws-iam';
 import { CfnFunction } from 'aws-cdk-lib/aws-lambda';
 import * as lambda from 'aws-cdk-lib/aws-lambda-nodejs';
 import { LogGroup } from 'aws-cdk-lib/aws-logs';
+import { CfnDBCluster } from 'aws-cdk-lib/aws-rds';
 import { Asset } from 'aws-cdk-lib/aws-s3-assets';
 import * as cr from 'aws-cdk-lib/custom-resources';
 import type { Construct, IConstruct } from 'constructs';
@@ -165,6 +166,11 @@ function backupRetentionDays(owner: BuildingBlockScope, options: ResolvedAuroraC
  * IAM authentication is the only authentication: the master user has no password, and the express
  * configuration does not support storage encryption. `rds-db:connect` on `dbuser:<resource id>/<role>` is
  * what lets a principal get a token for that role.
+ *
+ * The cluster carries the tags of its scopes in the template (the typed L1 is taggable; a raw `CfnResource` is
+ * not). The service fails the create of an express-configuration cluster with a status 500 when the request has
+ * no tag besides CloudFormation's own `aws:cloudformation:*` ones. `cdk deploy` also tags the stack, which hides
+ * that; a stack created from the synthesized template any other way has only the tags in the template.
  */
 function auroraCluster(
 	owner: BuildingBlockScope,
@@ -173,21 +179,20 @@ function auroraCluster(
 	dbRole: string,
 	options: ResolvedAuroraClusterOptions,
 ): ClusterResource {
-	const resource = new cdk.CfnResource(owner, 'AuroraCluster', {
-		type: 'AWS::RDS::DBCluster',
-		properties: {
-			DBClusterIdentifier: auroraClusterIdentifier(fullId),
-			Engine: 'aurora-postgresql',
-			WithExpressConfiguration: true,
-			// No EnableIAMDatabaseAuthentication or MasterUserAuthenticationType: express sets both, and naming them
-			// makes the CloudFormation handler modify the cluster after the create, which takes minutes.
-			MasterUsername: AURORA_MASTER_USER,
-			ServerlessV2ScalingConfiguration: { MinCapacity: options.minCapacity, MaxCapacity: options.maxCapacity },
-			DeletionProtection: owner.defaults.deletionProtection,
-			BackupRetentionPeriod: backupRetentionDays(owner, options),
-			CopyTagsToSnapshot: true,
-		},
+	// Same construct id as the raw `CfnResource` it replaced, so the logical id, and the cluster, stay the same.
+	const resource = new CfnDBCluster(owner, 'AuroraCluster', {
+		dbClusterIdentifier: auroraClusterIdentifier(fullId),
+		engine: 'aurora-postgresql',
+		// No enableIamDatabaseAuthentication or masterUserAuthenticationType: express sets both, and naming them
+		// makes the CloudFormation handler modify the cluster after the create, which takes minutes.
+		masterUsername: AURORA_MASTER_USER,
+		serverlessV2ScalingConfiguration: { minCapacity: options.minCapacity, maxCapacity: options.maxCapacity },
+		deletionProtection: owner.defaults.deletionProtection,
+		backupRetentionPeriod: backupRetentionDays(owner, options),
+		copyTagsToSnapshot: true,
 	});
+	// The L1 of the oldest supported aws-cdk-lib has no `withExpressConfiguration`.
+	resource.addPropertyOverride('WithExpressConfiguration', true);
 	// `arn:aws:rds-db:<region>:<account>:dbuser:<resource id>/<user>`: a colon before the resource id, a slash
 	// before the user. With the default slash the policy never matches and every token is refused.
 	const connect = (user: string): iam.PolicyStatement =>
