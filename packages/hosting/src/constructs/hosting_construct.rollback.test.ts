@@ -3,16 +3,16 @@
 
 import { describe, it, afterEach } from 'node:test';
 import assert from 'node:assert';
-import * as fs from 'fs';
-import * as path from 'path';
-import * as os from 'os';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import * as os from 'node:os';
 import { App, Stack } from 'aws-cdk-lib';
 import { Template } from 'aws-cdk-lib/assertions';
 import { Distribution } from 'aws-cdk-lib/aws-cloudfront';
 import { cf } from './cf_helpers.js';
 import { defineFrontDoor } from './front_door.js';
 import { HostingConstruct, type HostingConstructProps } from './hosting_construct.js';
-import { DeployManifest } from '../manifest/types.js';
+import type { DeployManifest } from '../manifest/types.js';
 
 // ============================================================================
 // Rollback of a failed first deploy: the assets bucket can be deleted
@@ -254,11 +254,11 @@ void describe('Rollback of a failed first deploy - the assets bucket is emptied'
     // A resource of its own, which the emptier waits for: when Hosting is taken
     // out of a stack, CloudFormation deletes the emptier before this policy.
     assert.deepStrictEqual([tpl.Resources[emptier].DependsOn ?? []].flat(), access);
-    const statements = (tpl.Resources[access[0]].Properties?.PolicyDocument as { Statement: unknown[] }).Statement as Array<{
-      Effect: string;
-      Action: string[];
-      Resource: unknown;
-    }>;
+    const document = tpl.Resources[access[0]].Properties?.PolicyDocument as
+      | { Statement: Array<{ Effect: string; Action: string[]; Resource: unknown }> }
+      | undefined;
+    assert.ok(document, `${access[0]} has a policy document`);
+    const statements = document.Statement;
     const allowedOn = (action: string): unknown[] =>
       statements.filter((s) => s.Effect === 'Allow' && s.Action.includes(action)).map((s) => s.Resource);
     const bucketArn = { 'Fn::GetAtt': [bucket, 'Arn'] };
