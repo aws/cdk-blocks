@@ -49,7 +49,9 @@ const readme = readFileSync(join(pkgDir, 'README.md'), 'utf8');
 /**
  * The fenced `typescript` blocks of a README, in order. CRLF line endings, which a
  * Windows checkout gives README.md, read as LF. The generated test holds a copy of
- * this function, so the build and the test read the same snippets.
+ * this function, so the build and the test read the same snippets. The copy is its
+ * source text, so the function must stay self-contained (no names from this script),
+ * and the `''` default is what types its parameter in the TypeScript copy.
  */
 function snippetsOf(readme = '') {
 	return [...readme.replace(/\r\n/g, '\n').matchAll(/^```typescript\n([\s\S]*?)^```$/gm)].map((match) => match[1]);
@@ -201,7 +203,7 @@ const output = [
 	"test('README.md gives the same snippets with the CRLF line endings of a Windows checkout', () => {",
 	"\tconst readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8');",
 	"\tconst crlf = snippetsOf(readme.replace(/\\r?\\n/g, '\\r\\n'));",
-	`\tassert.strictEqual(crlf.length, ${blocks.length});`,
+	`\tassert.strictEqual(crlf.length, ${blocks.length}, 'A CRLF copy of README.md gave other snippets (or README.md changed after the build).');`,
 	'\tassert.deepStrictEqual(crlf, snippetsOf(readme));',
 	'});',
 	'',
