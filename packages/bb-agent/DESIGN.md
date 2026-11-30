@@ -117,7 +117,7 @@ Two storage backends, same FileBucket BB:
 
 **Fix: each turn records its outcome before publishing it, and `complete()` reads that record.** `stream()` and `resume()` give each dispatch a `dispatchId` (a UUID, carried in `AgentTurnPayload` and the `InvokeAgentRuntime` body). Each of the turn's terminal publishes goes through `publishTerminal`, which records the chunk under that id first. The record is the source of truth for `complete()`: it reads it at once, which settles a turn that already ended, and then again after 250 ms, doubling up to every 5 s, until it finds it (it stops reading after 8 hours, the longest a turn can run). It also subscribes to the channel, so a live final chunk settles the wait without waiting for the next read. The subscription only makes the common case faster, and covers a turn that recorded nothing (see mixed-version deploys below). The wait therefore doesn't depend on the subscription seeing the chunk.
 
-**One store in every layer: the session bucket (`turn-outcomes.ts`).** The turn writes `bb-agent-turn-outcomes/<dispatchId>.json` to the agent's session bucket and `complete()` reads it back. Locally that is the mock FileBucket; on AWS the turn writes from the AgentCore Runtime and `complete()` reads in the Lambda (both run as the shared execution role, which already has the bucket grant). S3 reads are strongly consistent after a write. Nothing deletes these objects, because most turns are read by a browser and never by `complete()`:
+**One store in every layer: the session bucket (`turn-outcomes.ts`).** The turn writes `bb-agent.turn-outcomes/<dispatchId>.json` to the agent's session bucket and `complete()` reads it back. Locally that is the mock FileBucket; on AWS the turn writes from the AgentCore Runtime and `complete()` reads in the Lambda (both run as the shared execution role, which already has the bucket grant). S3 reads are strongly consistent after a write. The dot in the prefix keeps it apart from the session snapshots, which share the bucket under `<sessionId>/`: Strands accepts only `[a-z0-9_-]` in a session id, and an `inferenceOnly` agent with `sessionScope: 'shared'` uses the caller's `conversationId` as the session id, so without the dot a conversation named like the prefix would expire with the outcomes. Nothing deletes these objects, because most turns are read by a browser and never by `complete()`:
 
 - **AWS:** the CDK layer adds a lifecycle rule that expires the prefix after 1 day. The bucket is versioned, so an expired object stays as a noncurrent version for the bucket's noncurrent-version retention (90 days by default).
 - **Local/mock:** the mock FileBucket applies no lifecycle rules, so the records stay in `.bb-data` until it is deleted, as the session snapshots do.
@@ -163,7 +163,7 @@ A tool call cancelled by the tool cap still gets an `AfterToolCallEvent` (Strand
 ## Infrastructure (CDK)
 
 The CDK class provisions:
-- **FileBucket:** `${id}-sn` — session snapshot storage, plus the turn outcomes `complete()` reads (`bb-agent-turn-outcomes/`, expired after 1 day)
+- **FileBucket:** `${id}-sn` — session snapshot storage, plus the turn outcomes `complete()` reads (`bb-agent.turn-outcomes/`, expired after 1 day)
 - **KVStore:** `${id}-convos` / `${id}-messages` — conversation metadata + history (only when `inferenceOnly: false`)
 - **Realtime:** `${id}-rt` — streaming namespace `chunks`
 - **AgentCore Runtime** (`${id}-runtime`, via `AgentCoreRuntime`) — the co-bundled backend + `serve()`

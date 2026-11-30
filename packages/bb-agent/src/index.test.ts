@@ -628,7 +628,7 @@ describe('complete() after the turn already ended', () => {
 		const result = await agent.stream('hello', { userId });
 		const records = (await outcomePaths(bucket)).filter(path => !before.has(path));
 		assert.strictEqual(records.length, 1, 'the turn recorded its outcome before publishing it');
-		assert.match(records[0], /^bb-agent-turn-outcomes\/[0-9a-f-]{36}\.json$/);
+		assert.match(records[0], /^bb-agent\.turn-outcomes\/[0-9a-f-]{36}\.json$/);
 		const done = await result.complete();
 		assert.strictEqual(done.type, 'done');
 		const stored = await bucket.get(records[0]);
@@ -767,6 +767,14 @@ describe('turn outcome store', () => {
 		const id = crypto.randomUUID();
 		await bucket.put(`${TURN_OUTCOME_PREFIX}${id}.json`, JSON.stringify({ type: 'nonsense' }));
 		assert.strictEqual(await store.read(id), null);
+	});
+
+	test('no session can be stored under the outcome prefix, which the lifecycle rule expires', () => {
+		// Session snapshots live in the same bucket under `<sessionId>/`, and an inferenceOnly agent
+		// with sessionScope: 'shared' uses the caller's conversationId as the session id. A
+		// conversation named like the prefix would lose its snapshots to the one-day expiry.
+		const asSessionId = TURN_OUTCOME_PREFIX.slice(0, -1);
+		assert.throws(() => new SessionManager({ sessionId: asSessionId }), /can only contain/);
 	});
 });
 

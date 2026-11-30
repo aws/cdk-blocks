@@ -19,8 +19,15 @@ import type { ChildLogger } from '@aws-cdk-blocks/bb-logger';
 import { agentStreamChunkSchema } from './schemas.js';
 import type { AgentStreamChunk } from './types.js';
 
-/** Key prefix of the outcome objects in the session bucket. The CDK layer expires it (index.cdk.ts). */
-export const TURN_OUTCOME_PREFIX = 'bb-agent-turn-outcomes/';
+/**
+ * Key prefix of the outcome objects in the session bucket. The CDK layer expires it (index.cdk.ts).
+ *
+ * Session snapshots share the bucket under `<sessionId>/`, and a session id can be a caller's
+ * conversationId (an `inferenceOnly` agent with `sessionScope: 'shared'`). The dot keeps the two
+ * apart: Strands accepts only `[a-z0-9_-]` in a session id, so no session can be stored under this
+ * prefix and expire with the outcomes.
+ */
+export const TURN_OUTCOME_PREFIX = 'bb-agent.turn-outcomes/';
 
 /**
  * Days before S3 expires an outcome object. `complete()` reads an outcome when it subscribes,
