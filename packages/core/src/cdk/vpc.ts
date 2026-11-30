@@ -307,13 +307,16 @@ export function finalizeVpc(scope: Construct, options: BlocksVpcOptions): void {
 
 	// The dedup key and construct id of each endpoint. By default both come from
 	// `service.name`, exactly as they always have, so an existing stack keeps its
-	// logical ids. With `stableEndpointIds` they come from the service short name,
-	// which carries no CDK token numbers (see endpointServiceKey).
+	// logical ids. With `stableEndpointIds` the dedup key is the service name with
+	// its CDK tokens removed, and the construct id comes from the service short
+	// name, so neither carries token numbers (see endpointServiceKey). Two
+	// different services whose short names normalize to the same id then fail
+	// loudly with a duplicate construct id instead of one being skipped.
 	const stable = options.stableEndpointIds === true;
-	const endpointKey = (service: ec2.GatewayVpcEndpointAwsService | ec2.InterfaceVpcEndpointAwsService): string =>
-		stable ? endpointServiceKey(service) : service.name;
-	const endpointId = (prefix: string, key: string): string =>
-		stable ? `${prefix}${key}` : `${prefix}${key.replace(/[^a-zA-Z0-9]/g, '')}`;
+	type EndpointService = ec2.GatewayVpcEndpointAwsService | ec2.InterfaceVpcEndpointAwsService;
+	const endpointKey = (service: EndpointService): string => (stable ? withoutTokens(service.name) : service.name);
+	const endpointId = (prefix: string, service: EndpointService): string =>
+		stable ? `${prefix}${endpointServiceKey(service)}` : `${prefix}${service.name.replace(/[^a-zA-Z0-9]/g, '')}`;
 
 	// Provision gateway endpoints (deduplicated). Gateway endpoints attach to
 	// route tables, not ENIs, so they have no security-group layer.
@@ -324,7 +327,7 @@ export function finalizeVpc(scope: Construct, options: BlocksVpcOptions): void {
 		if (provisionedGateway.has(key)) continue;
 		provisionedGateway.add(key);
 
-		const constructId = endpointId('VpcGw', key);
+		const constructId = endpointId('VpcGw', service);
 		new ec2.GatewayVpcEndpoint(scope, constructId, { vpc, service });
 	}
 
@@ -389,7 +392,7 @@ export function finalizeVpc(scope: Construct, options: BlocksVpcOptions): void {
 		if (provisionedInterface.has(key)) continue;
 		provisionedInterface.add(key);
 
-		const constructId = endpointId('VpcIf', key);
+		const constructId = endpointId('VpcIf', service);
 		const endpoint = new ec2.InterfaceVpcEndpoint(scope, constructId, {
 			vpc,
 			service,
@@ -409,30 +412,40 @@ export function finalizeVpc(scope: Construct, options: BlocksVpcOptions): void {
 }
 
 /**
- * The stable key of a VPC endpoint service: its short name (`s3`, `dynamodb`,
- * `logs`, `secretsmanager`, ...) with non-alphanumerics removed. It is both the
- * dedup key and the suffix of the endpoint's construct id, so it must not depend
- * on `service.name`: that string embeds CDK token sequence numbers
- * (`com.amazonaws.${Token[AWS.Region.13]}.s3`), which shift whenever code that
- * runs earlier creates more or fewer tokens, and a shifted construct id changes
- * the logical id and makes CloudFormation replace the endpoint.
+ * The stable construct-id suffix of a VPC endpoint service: its short name
+ * (`s3`, `dynamodb`, `logs`, `secretsmanager`, ...) with non-alphanumerics
+ * removed. It must not depend on the token text in `service.name`: that string
+ * embeds CDK token sequence numbers (`com.amazonaws.${Token[AWS.Region.13]}.s3`),
+ * which shift whenever code that loads or runs before the endpoint services are
+ * created makes more or fewer tokens, and a shifted construct id changes the
+ * logical id and makes CloudFormation replace the endpoint.
  *
  * Interface services carry `shortName`. Gateway services don't, so the short
- * name is the last dot-separated segment of `name` after its last token (a
- * token's own text contains dots, e.g. `AWS.Region.13`). Plain string scanning,
- * not a regex, so a hostile service name can't make it slow.
+ * name is the last dot-separated segment of `name` once its tokens are removed
+ * (a token's own text contains dots, e.g. `AWS.Region.13`).
  */
 function endpointServiceKey(service: ec2.GatewayVpcEndpointAwsService | ec2.InterfaceVpcEndpointAwsService): string {
-	const shortName =
-		'shortName' in service
-			? service.shortName
-			: (service.name
-					.slice(service.name.lastIndexOf('}') + 1)
-					.split('.')
-					.pop() ?? '');
+	const shortName = 'shortName' in service ? service.shortName : (withoutTokens(service.name).split('.').pop() ?? '');
 	const key = shortName.replace(/[^a-zA-Z0-9]/g, '');
 	if (!key) throw new Error(`Cannot derive a stable construct id for VPC endpoint service '${service.name}'.`);
 	return key;
+}
+
+/**
+ * `name` with every stringified CDK token (`${Token[...]}`) removed, so the
+ * result doesn't depend on token sequence numbers. Plain string scanning, so it
+ * stays linear in the length of the name.
+ */
+function withoutTokens(name: string): string {
+	let out = '';
+	let from = 0;
+	for (;;) {
+		const start = name.indexOf('${Token[', from);
+		const end = start < 0 ? -1 : name.indexOf(']}', start);
+		if (end < 0) return out + name.slice(from);
+		out += name.slice(from, start);
+		from = end + 2;
+	}
 }
 
 /**

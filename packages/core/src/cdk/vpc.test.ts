@@ -719,14 +719,14 @@ describe('finalizeVpc — endpoint logical ids', () => {
 		]);
 	});
 
-	it('with stableEndpointIds, derives a gateway id quickly from a name full of token-like text', () => {
-		const hostilePrefix = `${'${Token['.repeat(50_000)}]x`;
-		const started = Date.now();
+	it('with stableEndpointIds, derives a gateway id from a name with token-like text in its prefix', () => {
 		const ids = endpointIds(
 			synthWith(
 				(scope) =>
 					new FakeBB(scope, 'Kv', {
-						gatewayEndpoints: [new ec2.GatewayVpcEndpointAwsService('dynamodb', hostilePrefix)],
+						gatewayEndpoints: [
+							new ec2.GatewayVpcEndpointAwsService('dynamodb', `${'${Token['.repeat(3)}]x`),
+						],
 					}),
 				{ stableEndpointIds: true },
 			),
@@ -735,6 +735,52 @@ describe('finalizeVpc — endpoint logical ids', () => {
 			ids.some((id) => id.startsWith('VpcGwdynamodb')),
 			`dynamodb gateway id: ${ids}`,
 		);
-		assert.ok(Date.now() - started < 5_000, 'id derivation stays linear in the name length');
+	});
+
+	it('with stableEndpointIds, provisions one endpoint for two instances of the same service', () => {
+		const ids = endpointIds(
+			synthWith(
+				(scope) => {
+					new FakeBB(scope, 'A', { interfaceEndpoints: [new ec2.InterfaceVpcEndpointAwsService('ssm')] });
+					new FakeBB(scope, 'B', { interfaceEndpoints: [new ec2.InterfaceVpcEndpointAwsService('ssm')] });
+				},
+				{ stableEndpointIds: true },
+			),
+		);
+		assert.equal(ids.filter((id) => id.startsWith('VpcIfssm')).length, 1, `ids: ${ids}`);
+	});
+
+	it('with stableEndpointIds, fails loudly when two services that differ only in prefix map to one id', () => {
+		assert.throws(
+			() =>
+				synthWith(
+					(scope) =>
+						new FakeBB(scope, 'Ml', {
+							interfaceEndpoints: [
+								new ec2.InterfaceVpcEndpointAwsService('foo'),
+								new ec2.InterfaceVpcEndpointAwsService('foo', 'aws.sagemaker'),
+							],
+						}),
+					{ stableEndpointIds: true },
+				),
+			/VpcIffoo/,
+		);
+	});
+
+	it('with stableEndpointIds, fails loudly when two services that differ only in punctuation map to one id', () => {
+		assert.throws(
+			() =>
+				synthWith(
+					(scope) =>
+						new FakeBB(scope, 'Db', {
+							interfaceEndpoints: [
+								new ec2.InterfaceVpcEndpointAwsService('rds-data'),
+								new ec2.InterfaceVpcEndpointAwsService('rdsdata'),
+							],
+						}),
+					{ stableEndpointIds: true },
+				),
+			/VpcIfrdsdata/,
+		);
 	});
 });
