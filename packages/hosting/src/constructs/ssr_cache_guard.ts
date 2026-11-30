@@ -22,11 +22,19 @@
  *     `private` or `no-store`;
  *   - on a shared-cacheable response to a request that carries
  *     `Authorization` (unless `authorization` is a configured cache-key
- *     header) or a cookie whose name is not in the cache key.
+ *     header) or a cookie whose name is not in the cache key;
+ *   - behind a door whose shared cache the guard knows (see
+ *     {@link SsrCacheGuardConfig.varyKeyedHeaders}), on a shared-cacheable
+ *     response whose `Vary` names a request header that cache does not key
+ *     on, or is `*`: CloudFront would store one copy and serve it for every
+ *     value of that header. `Accept-Encoding` is always keyed (CloudFront
+ *     normalizes it into the key). The response keeps its `Vary` header for
+ *     the browser, and the guard logs once per header name why it rewrote it.
  *
  * Responses already `private`/`no-store`, or `no-cache` without `s-maxage`,
- * are left as they are. Adding the credential to `cacheKeyCookies` /
- * `cacheKeyHeaders` puts it in the key, so those responses stay cacheable.
+ * are left as they are. Adding the credential (or the `Vary` header) to
+ * `cacheKeyCookies` / `cacheKeyHeaders` puts it in the key, so those responses
+ * stay cacheable.
  *
  * Where it runs (every SSR server shape the hosting construct builds, so it
  * does not depend on the framework or on how the server is invoked):
@@ -49,6 +57,12 @@
  * The cache-key names are baked into the generated module, so nothing is read
  * from the environment at runtime.
  *
+ * The module also carries the forwarded-headers rewrite (see
+ * `forwarded_headers.ts`): behind a built-in door, each request's `Host`,
+ * `x-forwarded-host`, `X-Forwarded-For` and `x-forwarded-proto` are set to the
+ * values the door set before the server sees it, in the same two places (a
+ * Node HTTP server's `request` event, and the handler wrapper's event).
+ *
  * @module
  * @internal Framework-only.
  */
@@ -59,6 +73,7 @@ import { Token, type Duration } from 'aws-cdk-lib';
 import { HostingError } from '../hosting_error.js';
 import type { ComputeResource } from '../manifest/types.js';
 import { resolveHandlerModule } from './handler_module.js';
+import { type ForwardedHeadersTrust, generateForwardedHeadersCode } from './forwarded_headers.js';
 
 /** The guard module's file name in the server bundle. */
 export const SSR_CACHE_GUARD_FILE = 'blocks_cache_guard.mjs';
@@ -109,7 +124,9 @@ export interface SsrCacheGuardConfig {
    * Whether the door's server-route cache key holds every cookie (as the
    * CloudFront-over-ALB door's does): no cookie then makes a response depend
    * on credentials outside the key, and only `Authorization` (unless a
-   * cache-key header) and `Set-Cookie` lead to a rewrite. @default false
+   * cache-key header), `Set-Cookie` and a `Vary` header outside the key (see
+   * {@link varyKeyedHeaders}; `Vary: Cookie` is not one) lead to a rewrite.
+   * @default false
    */
   readonly allCookiesKeyed?: boolean;
   /**
@@ -117,7 +134,51 @@ export interface SsrCacheGuardConfig {
    * `Cache-Control` is edge-cached. @default false
    */
   readonly defaultTtlPositive?: boolean;
+  /**
+   * The request headers the door's server-route cache key holds, compared
+   * with a shared-cacheable response's `Vary` (lower-cased; `Accept-Encoding`
+   * is always keyed and need not be listed). A response that varies on any
+   * other header, or on `*`, is rewritten to `private, no-store`. `Vary:
+   * Cookie` never leads to a rewrite by itself: cookies are judged by the
+   * cookie rule, which rewrites when the request carries a cookie outside the
+   * key (and never when {@link allCookiesKeyed} is set). Unset when
+   * the guard knows of no shared cache in front of the server that ignores
+   * `Vary` (the ALB, API Gateway, custom and no-door cases): `Vary` is then
+   * not read. @default undefined
+   */
+  readonly varyKeyedHeaders?: readonly string[];
+  /**
+   * What the log line written when `Vary` leads to a rewrite tells the
+   * developer to do. @default a hint to send `Cache-Control: private`
+   */
+  readonly varyHint?: string;
+  /**
+   * Which forwarded headers the door in front of the server sets (see
+   * `forwarded_headers.ts`). With it, the module also rewrites each request's
+   * `Host`, `x-forwarded-host`, `X-Forwarded-For` and `x-forwarded-proto` to
+   * the values the door set, before the server sees it. @default no rewrite
+   */
+  readonly forwarded?: ForwardedHeadersTrust;
 }
+
+/**
+ * The Next.js router headers the CloudFront door's SSR cache policy keys on.
+ * Kept in step with that policy's header allowlist (checked by the hosting
+ * construct tests). Behind the stacked door they are keyed through the query
+ * string instead, which carries Next.js's `_rsc` parameter derived from them
+ * (that door's policy is pinned in the CloudFront edge door tests).
+ */
+export const SSR_CACHE_GUARD_ROUTER_HEADERS: readonly string[] = [
+  'rsc',
+  'next-router-prefetch',
+  'next-router-state-tree',
+  'next-router-segment-prefetch',
+  'next-action',
+];
+
+/** The default {@link SsrCacheGuardConfig.varyHint}. */
+export const SSR_CACHE_GUARD_VARY_HINT =
+  'Send `Cache-Control: private` for a response that depends on that header, or render the same response for every value.';
 
 /**
  * Whether `ssrDefaultTtl` makes a response without `Cache-Control` cacheable.
@@ -169,6 +230,12 @@ export const generateSsrCacheGuardModule = (config: SsrCacheGuardConfig): string
     ...new Set([...SSR_CACHE_GUARD_RESERVED_COOKIES, ...(config.cacheKeyCookies ?? []), ...(config.ignoredCookies ?? [])]),
   ];
   const headers = [...new Set((config.cacheKeyHeaders ?? []).map((h) => h.toLowerCase()))];
+  const varyKeyed =
+    config.varyKeyedHeaders === undefined
+      ? undefined
+      : // `Cookie` is left to the cookie rule below, which knows which cookies
+        // the key holds (all of them behind the stacked door).
+        [...new Set(['accept-encoding', 'cookie', ...config.varyKeyedHeaders.map((h) => h.toLowerCase())])];
   return `// Generated by @aws-cdk-blocks/hosting: keeps credential-bearing and cookie-setting SSR responses out of shared caches.
 import * as http from 'node:http';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -180,12 +247,21 @@ const KEY_COOKIES = new Set(${JSON.stringify(cookies)});
 const KEY_HEADERS = new Set(${JSON.stringify(headers)});
 const DEFAULT_TTL_POSITIVE = ${config.defaultTtlPositive === true};
 const ALL_COOKIES_KEYED = ${config.allCookiesKeyed === true};
+// The request headers the door's shared cache keys on, compared with a
+// response's Vary; null when the guard knows of no shared cache in front of
+// the server that ignores Vary, so Vary is not read.
+const VARY_KEYED = ${varyKeyed === undefined ? 'null' : `new Set(${JSON.stringify(varyKeyed)})`};
+const VARY_HINT = ${JSON.stringify(config.varyHint ?? SSR_CACHE_GUARD_VARY_HINT)};
 const PRIVATE = ${JSON.stringify(SSR_CACHE_GUARD_PRIVATE)};
 const PRELUDE_TYPE = 'application/vnd.awslambda.http-integration-response';
 const INSTALLED = Symbol.for('aws-blocks.hosting.ssr-cache-guard');
 // The error statuses CloudFront caches from the origin for the error caching
 // minimum TTL even when the response has no caching headers.
 const ERROR_STATUSES_CACHED = new Set([404, 414, 500, 501, 502, 503, 504]);
+// The error statuses whose private, no-store and no-cache CloudFront ignores:
+// it caches them for the greater of the error caching minimum TTL and the
+// response's own max-age, s-maxage or Expires.
+const ERROR_STATUSES_IGNORING_PRIVATE = new Set([500, 502, 503, 504]);
 
 function cookieNames(value) {
   const names = [];
@@ -207,6 +283,22 @@ function expiresInFuture(expires) {
   return !Number.isNaN(at) && at > Date.now();
 }
 
+// Whether CloudFront keeps this error response for a TTL of its own even when
+// it is private, no-store or no-cache: a 500 / 502 / 503 / 504 with a
+// positive max-age or s-maxage, or a future Expires.
+function errorHeldByTtl(cacheControl, expires, statusCode) {
+  if (!ERROR_STATUSES_IGNORING_PRIVATE.has(Number(statusCode))) return false;
+  if (expiresInFuture(expires)) return true;
+  for (const part of String(cacheControl ?? '').split(',')) {
+    const [name, value] = part.split('=');
+    const directive = name.trim().toLowerCase();
+    if ((directive === 'max-age' || directive === 's-maxage') && Number.parseInt(String(value ?? '').trim().replace(/^"|"$/g, ''), 10) > 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
 // Whether a response with this Cache-Control (and Expires) can be stored by a
 // shared cache. private/no-store are never stored; s-maxage gives a shared TTL
 // even next to no-cache; no-cache alone means revalidate on every request (not
@@ -220,6 +312,7 @@ function expiresInFuture(expires) {
 // (e.g. no-cache="a, b"); a split there can only add directive names such as
 // private or no-store, so a mis-split errs toward not-cacheable.
 function sharedCacheable(cacheControl, expires, statusCode) {
+  if (errorHeldByTtl(cacheControl, expires, statusCode)) return true;
   const fallback = expiresInFuture(expires) || DEFAULT_TTL_POSITIVE || ERROR_STATUSES_CACHED.has(Number(statusCode));
   if (cacheControl == null || String(cacheControl).trim() === '') return fallback;
   const directives = new Set();
@@ -234,18 +327,59 @@ function sharedCacheable(cacheControl, expires, statusCode) {
   return fallback;
 }
 
+// The names in a Vary value that the shared cache does not key on (lower-cased,
+// '*' included), or none when Vary is not read.
+function unkeyedVary(vary) {
+  if (VARY_KEYED == null || vary == null) return [];
+  const names = new Set();
+  for (const part of String(vary).split(',')) {
+    const name = part.trim().toLowerCase();
+    if (name && !VARY_KEYED.has(name)) names.add(name);
+  }
+  return [...names];
+}
+
+// Say once per header name why a response was made private, so the developer
+// can find it in the server's logs.
+const varyWarned = new Set();
+function warnVary(names) {
+  const fresh = names.filter((name) => !varyWarned.has(name));
+  if (!fresh.length) return;
+  for (const name of fresh) varyWarned.add(name);
+  try {
+    console.warn(
+      '[@aws-cdk-blocks/hosting] SSR cache guard: a shared-cacheable response varies on ' +
+        fresh.map((n) => (n === '*' ? '*' : "'" + n + "'")).join(', ') +
+        ', which the CDN cache key does not hold (CloudFront ignores Vary), so it is sent as ' +
+        "'" + PRIVATE + "' instead of being served to every visitor. " + VARY_HINT,
+    );
+  } catch {
+    // Never fail a response because of the guard.
+  }
+}
+
 /**
  * The Cache-Control to send instead, or null to leave the response as is.
  * request: { authorization: boolean, cookies: string[] } (cookie names).
- * response: { cacheControl: string | undefined, expires?: string, setCookie: boolean, statusCode?: number }.
+ * response: { cacheControl: string | undefined, expires?: string, setCookie: boolean, statusCode?: number, vary?: string }.
  */
 export function guardCacheControl(request, response) {
   // A response that sets cookies is never stored by a shared cache: it is
   // left alone when it is already private or no-store (keeping its browser
-  // caching), else made private, no-store.
+  // caching), else made private, no-store. A 500 / 502 / 503 / 504 with a TTL
+  // is made private, no-store either way, since CloudFront ignores private
+  // and no-store on those statuses.
   if (response.setCookie) {
+    if (errorHeldByTtl(response.cacheControl, response.expires, response.statusCode)) return PRIVATE;
     const names = String(response.cacheControl ?? '').split(',').map((d) => d.split('=')[0].trim().toLowerCase());
     return names.includes('private') || names.includes('no-store') ? null : PRIVATE;
+  }
+  // A shared-cacheable response that varies on a header outside the cache key
+  // (or on '*') would be stored once and served for every value of it.
+  const unkeyed = unkeyedVary(response.vary);
+  if (unkeyed.length && sharedCacheable(response.cacheControl, response.expires, response.statusCode)) {
+    warnVary(unkeyed);
+    return PRIVATE;
   }
   if (!request) return null;
   const credentialed =
@@ -278,8 +412,13 @@ export function requestInfoFromEvent(event) {
   return { authorization, cookies: [...new Set(cookies)] };
 }
 
-function setHeader(map, name, value, multi) {
+function removeHeader(map, name) {
+  if (!map) return;
   for (const key of Object.keys(map)) if (key.toLowerCase() === name) delete map[key];
+}
+
+function setHeader(map, name, value, multi) {
+  removeHeader(map, name);
   map[name] = multi ? [value] : value;
 }
 
@@ -290,6 +429,7 @@ function guardHeaders(target, request) {
   const inMulti = headerValues(target.multiValueHeaders, 'cache-control');
   const cacheControl = [...inHeaders, ...inMulti];
   const expires = [...headerValues(target.headers, 'expires'), ...headerValues(target.multiValueHeaders, 'expires')][0];
+  const vary = [...headerValues(target.headers, 'vary'), ...headerValues(target.multiValueHeaders, 'vary')];
   const setCookie =
     headerValues(target.headers, 'set-cookie').some((v) => v !== '') ||
     headerValues(target.multiValueHeaders, 'set-cookie').some((v) => v !== '') ||
@@ -299,8 +439,12 @@ function guardHeaders(target, request) {
     expires,
     setCookie,
     statusCode: target.statusCode,
+    vary: vary.length ? vary.join(', ') : undefined,
   });
   if (next == null) return target;
+  // Expires is dropped with the rewrite: CloudFront would keep a 5xx for it.
+  removeHeader(target.headers, 'expires');
+  removeHeader(target.multiValueHeaders, 'expires');
   // Replace Cache-Control in each map that held it. With none to replace, add
   // it to multiValueHeaders when present (else headers), so it is sent once.
   if (inMulti.length || (!inHeaders.length && target.multiValueHeaders)) {
@@ -539,12 +683,18 @@ function installHttpServerGuard() {
     try {
       const req = this.req;
       if (req && req.headers && !this.headersSent) {
-        // writeHead(status, [statusMessage], [headers])
-        const index = typeof args[0] === 'string' ? 1 : 0;
+        // writeHead(status, [statusMessage], [headers]). As in Node, the
+        // headers are the third argument unless the second is a status message
+        // and the third is missing (writeHead(status, undefined, headers) and
+        // writeHead(status, null, headers) send the third).
+        const index = typeof args[0] === 'string' || args[1] != null ? 1 : 0;
         let extra = args[index];
+        // An array of [name, value] tuples, which Node accepts only while no
+        // header has been set.
+        const tuples = Array.isArray(extra) && extra.length > 0 && Array.isArray(extra[0]);
         const pairs = [];
         if (Array.isArray(extra)) {
-          if (extra.length && Array.isArray(extra[0])) for (const [k, v] of extra) pairs.push([String(k), v]);
+          if (tuples) for (const [k, v] of extra) pairs.push([String(k), v]);
           else for (let i = 0; i + 1 < extra.length; i += 2) pairs.push([String(extra[i]), extra[i + 1]]);
         } else if (extra && typeof extra === 'object') {
           for (const k of Object.keys(extra)) pairs.push([k, extra[k]]);
@@ -562,19 +712,27 @@ function installHttpServerGuard() {
         const setCookie =
           fromArgs('set-cookie').some((v) => v !== '') ||
           (currentSetCookie != null && [].concat(currentSetCookie).some((v) => String(v) !== ''));
+        // Node sends a Vary passed to writeHead instead of one set earlier.
+        const argVary = fromArgs('vary');
+        const currentVary = this.getHeader('vary');
+        const vary = argVary.length ? argVary.join(', ') : currentVary == null ? undefined : [].concat(currentVary).map(String).join(', ');
         const request = {
           authorization: req.headers.authorization != null,
           cookies: [...new Set(cookieNames(req.headers.cookie))],
         };
-        const next = guardCacheControl(request, { cacheControl, expires, setCookie, statusCode });
+        const next = guardCacheControl(request, { cacheControl, expires, setCookie, statusCode, vary });
         if (next != null) {
           this.setHeader('cache-control', next);
+          // Expires is dropped with the rewrite: CloudFront would keep a 5xx for it.
+          this.removeHeader('expires');
           // Headers passed to writeHead are merged over setHeader values, so
-          // replace any Cache-Control among them too.
-          if (argCacheControl.length) {
-            const kept = pairs.filter(([k]) => k.toLowerCase() !== 'cache-control');
+          // replace any Cache-Control (and drop any Expires) among them too.
+          // Once a header is set, Node rejects an array of tuples, so pass
+          // those on as a flat array.
+          if (argCacheControl.length || argExpires.length || tuples) {
+            const kept = pairs.filter(([k]) => k.toLowerCase() !== 'cache-control' && k.toLowerCase() !== 'expires');
             if (Array.isArray(extra)) {
-              extra = extra.length && Array.isArray(extra[0]) ? kept : kept.flat();
+              extra = kept.flat();
             } else {
               extra = Object.fromEntries(kept);
             }
@@ -607,7 +765,7 @@ function installResponseStreamGuard() {
 
 installHttpServerGuard();
 installResponseStreamGuard();
-`;
+${generateForwardedHeadersCode(config.forwarded)}`;
 };
 
 /**
@@ -621,7 +779,7 @@ installResponseStreamGuard();
  */
 export const generateSsrCacheGuardHandlerCode = (innerModule: string, innerExport = 'handler'): string =>
   `// Generated by @aws-cdk-blocks/hosting: SSR cache guard in front of a Lambda handler.
-import { guardResult, guardStream, requestInfoFromEvent, runWithRequest } from './${SSR_CACHE_GUARD_FILE}';
+import { guardResult, guardStream, normalizeForwardedEvent, requestInfoFromEvent, runWithRequest } from './${SSR_CACHE_GUARD_FILE}';
 import * as inner from ${JSON.stringify(innerModule)};
 
 const run = inner[${JSON.stringify(innerExport)}] || (inner.default && inner.default[${JSON.stringify(innerExport)}]);
@@ -634,6 +792,7 @@ export const handler = typeof run !== 'function'
   ? run
   : run[STREAMING]
   ? function (event, responseStream, ...rest) {
+      normalizeForwardedEvent(event);
       const request = requestInfoFromEvent(event);
       return runWithRequest(request, () => run.call(this, event, guardStream(responseStream, request), ...rest));
     }
@@ -642,6 +801,7 @@ export const handler = typeof run !== 'function'
     // through the callback, so the wrapper guards it there. It keeps the
     // handler's arity and return value, so the runtime invokes it the same way.
     function (event, context, callback, ...rest) {
+      normalizeForwardedEvent(event);
       const request = requestInfoFromEvent(event);
       const done =
         typeof callback === 'function' ? (err, res) => callback(err, err ? res : guardResult(res, request)) : callback;
@@ -649,6 +809,7 @@ export const handler = typeof run !== 'function'
       return out && typeof out.then === 'function' ? out.then((res) => guardResult(res, request)) : out;
     }
   : async function (event, ...rest) {
+      normalizeForwardedEvent(event);
       const request = requestInfoFromEvent(event);
       return guardResult(await run.call(this, event, ...rest), request);
     };

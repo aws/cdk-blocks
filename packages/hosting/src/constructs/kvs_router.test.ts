@@ -51,6 +51,7 @@ async function runRequestFn(
   code: string,
   entries: Record<string, string>,
   request: Record<string, unknown>,
+  viewer?: { ip: string },
 ): Promise<{ output: any; selectedOrigin: string | null }> {
   let selectedOrigin: string | null = null;
   const cf = {
@@ -74,7 +75,7 @@ async function runRequestFn(
     `${body}\nreturn handler;`,
   );
   const handler = factory(cf, { createHash });
-  const output = await handler({ request });
+  const output = await handler(viewer ? { request, viewer } : { request });
   return { output, selectedOrigin };
 }
 
@@ -1325,6 +1326,15 @@ void describe('request fn — G6 compute origin sets x-forwarded-host', () => {
     assert.equal(output.uri, '/api/users'); // unchanged, no build-id prefix
     assert.equal(output.headers['x-forwarded-host'].value, 'example.com');
   });
+  void it('sets the viewer address over a client-sent x-blocks-viewer-ip', async () => {
+    const { output } = await runRequestFn(
+      reqCode,
+      entries,
+      { ...req('/api/users'), headers: { host: { value: 'example.com' }, 'x-blocks-viewer-ip': { value: '6.6.6.6' } } },
+      { ip: '203.0.113.10' },
+    );
+    assert.equal(output.headers['x-blocks-viewer-ip'].value, '203.0.113.10');
+  });
 });
 
 void describe('request fn — G7 SPA fallback (spa=1)', () => {
@@ -1480,6 +1490,32 @@ void describe('response fn — G12/G13 skew cookie set semantics', () => {
       { statusCode: 500, headers: { 'content-type': { value: 'text/html' } }, cookies: {} },
     );
     assert.ok(!out.cookies['__dpl'], 'no cookie on 5xx');
+  });
+
+  // HTML is stored by the browser and CloudFront (`max-age=0, must-revalidate`),
+  // so a repeat load revalidates and gets a 304, which carries no
+  // Content-Type. The cookie must still move to the current build, or a
+  // visitor whose HTML did not change stays pinned to the old build's assets.
+  void it('sets __dpl=buildId on a 304 for an HTML document (no content-type)', async () => {
+    const out = await runResponseFn(
+      generateKvsRouterResponseCode(86400),
+      entries,
+      { uri: '/builds/build-XYZ/about/index.html', headers: { 'x-blocks-viewer-uri': { value: '/about' } } },
+      { statusCode: 304, headers: {}, cookies: {} },
+    );
+    assert.ok(out.cookies.__dpl, '__dpl cookie should be set on an HTML 304');
+    assert.equal(out.cookies.__dpl.value, 'build-XYZ');
+    assert.match(out.cookies.__dpl.attributes, /Max-Age=86400/);
+  });
+
+  void it('does NOT set __dpl on a 304 for a non-HTML asset', async () => {
+    const out = await runResponseFn(
+      generateKvsRouterResponseCode(86400),
+      entries,
+      { uri: '/builds/build-XYZ/data.json', headers: { 'x-blocks-viewer-uri': { value: '/data.json' } } },
+      { statusCode: 304, headers: {}, cookies: {} },
+    );
+    assert.ok(!out.cookies.__dpl, 'no cookie on a non-HTML 304');
   });
 
   void it('NEVER sets __dpl when skew disabled (maxAge=0), even on 200 HTML', async () => {

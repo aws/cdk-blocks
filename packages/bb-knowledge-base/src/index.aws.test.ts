@@ -174,6 +174,62 @@ describe('retrieve validation', () => {
 // ── retrieve() — mapResultItem tested indirectly via SDK mock ──────────────
 
 describe('retrieve (SDK-mocked)', () => {
+	test("sourceFormat: 'relative' returns the object key without the bucket name", async () => {
+		const cleanup = setKbEnv('TEST', 'RELF');
+		mockRuntimeSend(() => ({
+			retrievalResults: [
+				{ content: { text: 'a' }, score: 0.9, location: { s3Location: { uri: 's3://stack-kbdata-1a2b3c/faq/returns.md' }, type: 'S3' } },
+				{ content: { text: 'b' }, score: 0.8, location: { type: 'S3' } },
+			],
+		}));
+		try {
+			const kb = new KnowledgeBase({ id: 'test' }, 'relf', { source: './knowledge', sourceFormat: 'relative' });
+			const results = await kb.retrieve('returns');
+			assert.deepStrictEqual(results.map((r) => r.source), ['faq/returns.md', '']);
+		} finally {
+			cleanup();
+		}
+	});
+
+	test("sourceFormat: 'relative' strips the configured prefix of an s3:// source", async () => {
+		const cleanup = setKbEnv('TEST', 'RELS');
+		mockRuntimeSend(() => ({
+			retrievalResults: [
+				{ content: { text: 'a' }, score: 0.9, location: { s3Location: { uri: 's3://acme-prod-docs/kb/guides/start.md' }, type: 'S3' } },
+			],
+		}));
+		try {
+			const kb = new KnowledgeBase({ id: 'test' }, 'rels', { source: 's3://acme-prod-docs/kb/', sourceFormat: 'relative' });
+			const results = await kb.retrieve('start');
+			assert.strictEqual(results[0].source, 'guides/start.md');
+		} finally {
+			cleanup();
+		}
+	});
+
+	test("sourceFormat: 'relative' also applies to asAgentTool() results", async () => {
+		const cleanup = setKbEnv('TEST', 'RELT');
+		mockRuntimeSend(() => ({
+			retrievalResults: [{ content: { text: 'a' }, score: 0.9, location: { s3Location: { uri: 's3://b/docs/a.md' } } }],
+		}));
+		try {
+			const kb = new KnowledgeBase({ id: 'test' }, 'relt', { source: 's3://b/docs/', sourceFormat: 'relative' });
+			const tool = kb.asAgentTool<undefined>({ filter: () => undefined });
+			const hits = await tool.handler({ input: { query: 'a' }, context: undefined });
+			assert.strictEqual(hits[0].source, 'a.md');
+		} finally {
+			cleanup();
+		}
+	});
+
+	test('an unknown sourceFormat is rejected at construction', () => {
+		assert.throws(
+			// @ts-expect-error -- exercising a value outside the declared union
+			() => new KnowledgeBase({ id: 'test' }, 'badf', { source: './knowledge', sourceFormat: 'key' }),
+			(err: unknown) => isBlocksError(err, KnowledgeBaseErrors.ValidationError),
+		);
+	});
+
 	test('maps text, score, source, metadata correctly', async () => {
 		const cleanup = setKbEnv('TEST', 'R1');
 		mockRuntimeSend(() => ({
@@ -397,6 +453,50 @@ describe('retrieve (SDK-mocked)', () => {
 			const kb = new KnowledgeBase({ id: 'test' }, 'r11', { source: './knowledge' });
 			const results = await kb.retrieve('query');
 			assert.deepStrictEqual(results, []);
+		} finally {
+			cleanup();
+		}
+	});
+
+	// Before validation, `null` and `{}` were sent as an unfiltered search and a
+	// condition without `equals` reached Bedrock as `{ value: undefined }`.
+	test('rejects a null, empty or malformed filter with ValidationError before calling Bedrock', async () => {
+		const cleanup = setKbEnv('TEST', 'R12');
+		let sent = 0;
+		mockRuntimeSend(() => {
+			sent++;
+			return { retrievalResults: [] };
+		});
+
+		try {
+			const kb = new KnowledgeBase({ id: 'test' }, 'r12', { source: './knowledge' });
+			const bad: unknown[] = [null, {}, { folder: {} }, { folder: { equals: undefined } }, { folder: { contains: 'x' } }];
+			for (const filter of bad) {
+				await assert.rejects(
+					() => kb.retrieve('query', { filter: filter as never }),
+					(err: unknown) => isBlocksError(err, KnowledgeBaseErrors.ValidationError),
+					`expected a ValidationError for ${JSON.stringify(filter)}`,
+				);
+			}
+			assert.strictEqual(sent, 0, 'no RetrieveCommand should be sent for an invalid filter');
+		} finally {
+			cleanup();
+		}
+	});
+
+	test('an undefined filter sends no filter to Bedrock', async () => {
+		const cleanup = setKbEnv('TEST', 'R13');
+		let config: { filter?: unknown } | undefined;
+		mockRuntimeSend((cmd: any) => {
+			config = cmd.input.retrievalConfiguration.vectorSearchConfiguration;
+			return { retrievalResults: [] };
+		});
+
+		try {
+			const kb = new KnowledgeBase({ id: 'test' }, 'r13', { source: './knowledge' });
+			await kb.retrieve('query', { filter: undefined });
+			assert.ok(config, 'RetrieveCommand should be sent');
+			assert.strictEqual('filter' in config, false);
 		} finally {
 			cleanup();
 		}

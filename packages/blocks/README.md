@@ -163,27 +163,27 @@ Run `npm run docs` in the app to list the Building Blocks shipped with its insta
 <!-- BEGIN:block-catalog -->
 | Block | What it does | Keywords |
 |-------|--------------|----------|
-| auth-common | Shared interfaces and UI components for CDK Blocks authentication: the `BlocksAuth` contract that `Auth` implements, the `AuthErrors` vocabulary, and the provider-agnostic sign-in UI. | — |
-| bb-agent | AI agent with streaming, tool calling, and conversation persistence. | — |
-| bb-app-setting | A single application configuration value backed by SSM Parameter Store. | — |
-| bb-async-job | Background job processing backed by SQS, run on Lambda or a container. | queue, job, background, async, worker, submit, batch, retry, status, transitions, SQS |
-| bb-auth | `Auth` is the single authentication Building Block for CDK Blocks: one import and one options object for email + password, social sign-in, generic OIDC and SAML. | — |
-| bb-compute | The `Compute` Building Block selects where a workload runs: `type: 'serverless'` (AWS Lambda) or `type: 'container'` (AWS Fargate). | — |
-| bb-cron-job | Scheduled task execution backed by EventBridge Scheduler and Lambda, or a container compute for long-running jobs. | cron, schedule, timer, periodic, recurring, rate, EventBridge, background, interval |
-| bb-dashboard | Auto-generated CloudWatch Dashboard for application observability. | — |
-| bb-database | `Database` is a PostgreSQL schema on a cluster: Aurora DSQL by default, or Aurora PostgreSQL Serverless v2 created with the express configuration. | — |
-| bb-email-client | Transactional email sending via Amazon SES. | — |
-| bb-file-bucket | File storage backed by Amazon S3. | — |
-| bb-knowledge-base | Semantic document retrieval backed by Amazon Bedrock Knowledge Bases. | — |
-| bb-kv-store | Key-value and document storage backed by DynamoDB, with optional secondary indexes. | — |
-| bb-logger | Structured logging with consistent JSON format, log levels, and contextual metadata. | — |
-| bb-metrics | Custom application metrics backed by Amazon CloudWatch (via Embedded Metric Format). | — |
-| bb-realtime | Real-time pub/sub messaging backed by API Gateway WebSocket + DynamoDB. | — |
-| bb-secret | A single application secret backed by AWS Secrets Manager. | — |
-| bb-tracer | Distributed tracing backed by AWS X-Ray. | — |
-| core | Core primitives for building full-stack applications with CDK Blocks. | — |
-| hosting | Low-level CDK L3 constructs for deploying web applications on AWS | — |
-| pipeline | CDK Pipelines-based CI/CD construct for CDK Blocks applications. | — |
+| auth-common | Shared interfaces and UI components for CDK Blocks authentication: the `BlocksAuth` contract that `Auth` implements, the `AuthErrors` vocabulary, and the provider-agnostic sign-in UI. | authentication, auth-ui |
+| bb-agent | AI agent with streaming, tool calling, and conversation persistence. | ai, agent, llm, bedrock, chatbot |
+| bb-app-setting | A single application configuration value backed by SSM Parameter Store. | configuration, ssm, parameter-store, secrets |
+| bb-async-job | Background job processing backed by SQS, run on Lambda or a container. | background-jobs, queue, sqs, lambda, job, background, async, worker, submit, batch, retry, status, transitions |
+| bb-auth | `Auth` is the single authentication Building Block for CDK Blocks: one import and one options object for email + password, social sign-in, generic OIDC and SAML. | authentication, auth, cognito, oidc |
+| bb-compute | The `Compute` Building Block selects where a workload runs: `type: 'serverless'` (AWS Lambda) or `type: 'container'` (AWS Fargate). | compute, serverless, container, fargate |
+| bb-cron-job | Scheduled task execution backed by EventBridge Scheduler and Lambda, or a container compute for long-running jobs. | cron, scheduler, eventbridge, lambda, schedule, timer, periodic, recurring, rate, background, interval |
+| bb-dashboard | Auto-generated CloudWatch Dashboard for application observability. | cloudwatch, dashboard, observability |
+| bb-database | `Database` is a PostgreSQL schema on a cluster: Aurora DSQL by default, or Aurora PostgreSQL Serverless v2 created with the express configuration. | database, postgresql, sql, aurora, dsql, serverless |
+| bb-email-client | Transactional email sending via Amazon SES. | email, ses, transactional-email |
+| bb-file-bucket | File storage backed by Amazon S3. | storage, s3, file-upload |
+| bb-knowledge-base | Semantic document retrieval backed by Amazon Bedrock Knowledge Bases. | knowledge-base, bedrock, semantic-search |
+| bb-kv-store | Key-value and document storage backed by DynamoDB, with optional secondary indexes. | key-value, document, dynamodb, nosql, storage |
+| bb-logger | Structured logging with consistent JSON format, log levels, and contextual metadata. | logging, structured-logging, observability |
+| bb-metrics | Custom application metrics backed by Amazon CloudWatch (via Embedded Metric Format). | metrics, cloudwatch, observability, emf |
+| bb-realtime | Real-time pub/sub messaging backed by API Gateway WebSocket + DynamoDB. | realtime, websocket, pubsub, api-gateway |
+| bb-secret | A single application secret backed by AWS Secrets Manager. | secret, secrets-manager, credentials |
+| bb-tracer | Distributed tracing backed by AWS X-Ray. | tracing, distributed-tracing, xray, observability |
+| core | Core primitives for building full-stack applications with CDK Blocks. | framework, typescript, backend, primitives |
+| hosting | Low-level CDK L3 constructs for deploying web applications on AWS | hosting, cloudfront, s3, static-site, ssr |
+| pipeline | CDK Pipelines-based CI/CD construct for CDK Blocks applications. | ci-cd, pipelines, deployment, codepipeline |
 <!-- END:block-catalog -->
 
 ## Testing
@@ -210,7 +210,7 @@ Test helpers come from `aws-cdk-blocks/utils`. The entry is Node only: tests and
 
 | Helper | Use |
 |---|---|
-| `installCookieJar(): () => void` | Keeps `Set-Cookie` across `fetch` calls, so a signed-in session persists between API calls. Call it once before `await import('cdk-blocks')`. It returns a function that restores `fetch`. |
+| `installCookieJar(): () => void` | Keeps `Set-Cookie` across `fetch` calls, so a signed-in session persists between API calls. Call it once before `await import('cdk-blocks')`. It returns a function that restores `fetch`. A request that sets its own `Cookie` header is sent with that header unchanged. |
 | `createTestClient(clients)` | Returns the same typed clients bound to a cookie jar of their own, for several signed-in users in one test. |
 | `getLastAuthCode(username, options?): Promise<string>` | Reads the verification code the local `Auth` pool last sent (local only). |
 | `totpCodeFor(sharedSecret, time?): string` | Computes an authenticator-app (TOTP) code. |
@@ -295,6 +295,7 @@ Before they deploy, `npm run sandbox` and `npm run deploy` print the deployment 
 
 - With verified credentials, `npm run sandbox`, `npm run sandbox:deploy` and `npm run deploy` check that CDK is bootstrapped in the account and Region. They read the SSM parameter `/cdk-bootstrap/<qualifier>/version`, where the qualifier is `@aws-cdk/core:bootstrapQualifier` from the `cdk.json` context, or CDK's default.
 - When the parameter does not exist, deploy stops before synthesizing. Copy the bootstrap command it prints, including `--profile` if present, and run it from the project directory. `--app=` keeps CDK from synthesizing the app first.
+- `npm run deploy` then synthesizes the app and runs the same check for every other Region that a stack of the app deploys to, before it deploys anything. `Hosting` on CloudFront in an app outside `us-east-1` adds a stack in `us-east-1` for the CloudFront alarm, so that Region needs a bootstrap as well.
 - Bootstrapping is needed once per account and Region. It creates the `CDKToolkit` CloudFormation stack, including IAM roles that CDK deploys with, so the commands never bootstrap for you.
 - Any other result of the read, such as a denied read or a timeout, does not stop the deploy.
 
@@ -434,6 +435,8 @@ npm run -s whoami -- --query stacks.production
 Errors print as `Error: <what failed>`, then where it failed and a `Try:` line with the next step. A command in the `Try:` line, or in the "re-run" guidance of a deploy, uses the app's package scripts so it can be run from the app directory. An unknown command or option suggests the closest name. Colour is used only on a terminal, and never when `NO_COLOR` is set.
 
 `npm run destroy` prints the stack it deletes, then asks for confirmation in a terminal. Without a terminal (no TTY, `--no-input`, or `CI` set) it needs `--yes`, and exits 2 otherwise: `npm run destroy -- --yes`. `npm run sandbox:destroy` asks only in a terminal; `npm run sandbox:destroy -- --yes` skips the question.
+
+Together with the production stack, `npm run destroy` deletes the `us-east-1` stack that `Hosting` adds for its CloudFront alarm (`<stack>-CfMonitoring-<hash>`), and prints both before it deletes them. It deletes no other stack of the CDK app: it lists the stacks the production stack depended on that are still deployed, and stops, before deleting anything, when another stack depends on the production stack.
 
 ### Per-app configuration
 

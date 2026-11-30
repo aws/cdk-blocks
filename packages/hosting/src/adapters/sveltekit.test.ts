@@ -126,6 +126,13 @@ void describe('sveltekitAdapter — manifest from build/ (skipBuild)', () => {
     );
   });
 
+  void it('reads getClientAddress() from the right-most X-Forwarded-For entry, not the socket', () => {
+    scaffoldBuild(tmp);
+    const c = sveltekitAdapter({ projectDir: tmp, skipBuild: true }).compute.default;
+    assert.equal(c.environment?.ADDRESS_HEADER, 'x-forwarded-for');
+    assert.equal(c.environment?.XFF_DEPTH, '1');
+  });
+
   void it('writes a run.sh wrapper into build/ that execs node index.js', () => {
     scaffoldBuild(tmp);
     sveltekitAdapter({ projectDir: tmp, skipBuild: true });
@@ -234,6 +241,25 @@ void describe('sveltekitAdapter — manifest from build/ (skipBuild)', () => {
     assert.throws(
       () => sveltekitAdapter({ projectDir: tmp, skipBuild: true }),
       /UnsupportedSvelteKitVersionError/,
+    );
+  });
+
+  void it('tells a SvelteKit 3 user which versions to pin', () => {
+    scaffoldBuild(tmp, { kitVersion: '3.3.1' });
+    assert.throws(
+      () => sveltekitAdapter({ projectDir: tmp, skipBuild: true }),
+      (error: Error & { resolution?: string }) => {
+        assert.strictEqual(error.name, 'UnsupportedSvelteKitVersionError');
+        assert.match(error.message, /SvelteKit 3\.3\.1 is not supported yet/);
+        const resolution = error.resolution ?? '';
+        assert.match(resolution, /@sveltejs\/kit@\^2/);
+        assert.match(resolution, /@sveltejs\/adapter-node@\^5/);
+        assert.match(resolution, /@sveltejs\/vite-plugin-svelte@\^5/);
+        assert.match(resolution, /vite@\^6/);
+        assert.match(resolution, /svelte\.config\.js/);
+        assert.match(resolution, /github\.com\/aws\/cdk-blocks\/issues\/984/);
+        return true;
+      },
     );
   });
 

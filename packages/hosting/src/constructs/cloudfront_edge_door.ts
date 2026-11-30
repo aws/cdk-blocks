@@ -49,6 +49,11 @@
  *
  * The router still sees `x-forwarded-proto: http` on the edge → router hop
  * when that hop is plain HTTP (the ALB sets the header from its listener).
+ * The server doesn't: every router behavior redirects HTTP to HTTPS, so
+ * Hosting sets it to `https`, and sets `X-Forwarded-For` to the viewer's
+ * address the edge function put in `x-blocks-viewer-ip` (never an entry the
+ * client sent), before the server sees the request (see
+ * `forwarded_headers.ts`).
  */
 import { Annotations, Duration } from 'aws-cdk-lib';
 import { AWS_DEFAULT_QUOTAS } from './quota_budget.js';
@@ -78,6 +83,7 @@ import { ASSET_BEHAVIOR_OPTIONS, assetsS3Origin, cf, inlineFunction, trimSlashes
 import { customErrorResponses, withServerErrorsNotCached } from './error_responses.js';
 import { type DoorInput, type DoorUpstream, defineFrontDoor, type FrontDoorResult } from './front_door.js';
 import { proxyRulesJs } from './proxy_rules.js';
+import { VIEWER_IP_JS } from './forwarded_headers.js';
 import { defaultSecurityHeadersPolicy } from './security_headers.js';
 
 /** The edge's input: the {@link DoorInput} plus the router it fronts (`upstream`) and internal-only edge settings. */
@@ -461,8 +467,11 @@ const mayOverlap = (apiPattern: string, s3Pattern: string): boolean => {
  * nothing). Over {@link MAX_EDGE_BEHAVIORS}, the default becomes the router
  * (which serves everything correctly); the API behaviors no kept S3 pattern
  * can shadow are dropped first (the router default reaches them, and without
- * a `Cache-Control` it does not cache them), then the list is cut to a prefix
- * — still correct, since the edge evaluates it in the router's order.
+ * a `Cache-Control` it does not cache them), then single-file S3 routes
+ * (`/robots.txt`), last first, so a prefix serving many files (`/_astro/*`)
+ * keeps its S3 behavior; then the list is cut to a prefix — still correct,
+ * since the edge evaluates it in the router's order and the router serves
+ * whatever a dropped behavior would have.
  */
 const planEdgeBehaviors = (
   input: DoorInput,
@@ -483,8 +492,14 @@ const planEdgeBehaviors = (
     wanted.push([pattern, target]);
   };
   for (const path of origins.api?.paths ?? []) add(path, 'api');
+  // The custom error responses point at these paths, and only S3 serves them
+  // (the router has no route for `/builds/<id>/…`), so they never give way.
+  const errorPagePaths = new Set<string>();
   for (const r of customErrorResponses(app.errorPages, { pathPrefix: buildPrefix(input), hasCompute: Boolean(origins.server), pageKeys: true })) {
-    if (r.responsePagePath) add(r.responsePagePath, 's3');
+    if (r.responsePagePath) {
+      errorPagePaths.add(r.responsePagePath);
+      add(r.responsePagePath, 's3');
+    }
   }
   // The catch-all is implicit in the route table: the server when there is
   // one, else the static assets (the router's default target, too).
@@ -504,9 +519,25 @@ const planEdgeBehaviors = (
   if (behaviors.length > MAX_EDGE_BEHAVIORS) {
     truncated = true;
     defaultTarget = 'router';
-    const s3Patterns = wanted.filter(([, t]) => t === 's3').map(([p]) => p);
-    const kept = wanted.filter(([p, t]) => t !== 'api' || s3Patterns.some((s) => mayOverlap(p, s)));
-    behaviors = trim(trim(kept, 'router').slice(0, MAX_EDGE_BEHAVIORS), 'router');
+    // The API behaviors no kept S3 pattern can shadow are dropped (the router default reaches them).
+    const fit = (list: Array<[string, EdgeTarget]>) => {
+      const s3Patterns = list.filter(([, t]) => t === 's3').map(([p]) => p);
+      return trim(list.filter(([p, t]) => t !== 'api' || s3Patterns.some((s) => mayOverlap(p, s))), 'router');
+    };
+    // Still over: single-file S3 routes (`/robots.txt`) give way first, last
+    // first, so a prefix serving many files (`/_astro/*`) keeps its S3
+    // behavior. Dropping an S3 behavior is always safe: its requests reach a
+    // later behavior or the router default, and the router serves the file.
+    // The error pages are the exception (the router can't serve them), so they stay.
+    let list = [...wanted];
+    let kept = fit(list);
+    for (let i = list.length - 1; i >= 0 && kept.length > MAX_EDGE_BEHAVIORS; i--) {
+      const [p, t] = list[i];
+      if (t !== 's3' || p.includes('*') || errorPagePaths.has(p)) continue;
+      list = [...list.slice(0, i), ...list.slice(i + 1)];
+      kept = fit(list);
+    }
+    behaviors = trim(kept.slice(0, MAX_EDGE_BEHAVIORS), 'router');
   }
   const usesS3 = defaultTarget === 's3' || behaviors.some(([, t]) => t === 's3');
   return { behaviors, defaultTarget, usesS3, truncated, wanted: trim(wanted, catchAll).length };
@@ -515,12 +546,14 @@ const planEdgeBehaviors = (
 /**
  * The viewer-request function of the router behaviors (CloudFront Functions,
  * JS 2.0): the viewer's `Host` as `x-forwarded-host` (the origin request
- * carries the router's host).
+ * carries the router's host), and the viewer's address as
+ * `x-blocks-viewer-ip` (see `forwarded_headers.ts`).
  */
 const FORWARDED_HOST_CODE = `function handler(event) {
   var request = event.request;
   var host = request.headers.host && request.headers.host.value;
   if (host) { request.headers['x-forwarded-host'] = { value: host }; }
+  ${VIEWER_IP_JS}
   return request;
 }`;
 
