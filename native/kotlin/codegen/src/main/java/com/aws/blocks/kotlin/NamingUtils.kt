@@ -46,16 +46,17 @@ object NamingUtils {
 
     /**
      * Whether [codePoint] can appear in a DEX SimpleName before version 040: an allowlist, since
-     * DEX admits only letters, digits, `$`, `-` and `_` from ASCII, plus these Unicode ranges. It
-     * leaves out the spaces (U+00A0, U+2000–U+200A, U+202F, which DEX 040 admits), the
-     * zero-width and direction marks (U+200B–U+200F), the line and paragraph separators
-     * (U+2028–U+2029), the bidi controls (U+202A–U+202E) and U+FFF0–U+FFFF. `d8` enforces exactly
-     * these ranges — see
+     * DEX admits no ASCII punctuation but `$`, `-` and `_`, plus these Unicode ranges. It leaves
+     * out the spaces (U+00A0, U+1680, U+2000–U+200A, U+202F, U+205F, U+3000, which DEX 040
+     * admits), the zero-width and direction marks (U+200B–U+200F), the line and paragraph
+     * separators (U+2028–U+2029), the bidi controls (U+202A–U+202E), the byte order mark U+FEFF
+     * and U+FFF0–U+FFFF — see
      * [SimpleName](https://source.android.com/docs/core/runtime/dex-format#simplename).
      */
     fun isDexNameChar(codePoint: Int): Boolean = when (codePoint) {
         in 'a'.code..'z'.code, in 'A'.code..'Z'.code, in '0'.code..'9'.code -> true
         '$'.code, '-'.code, '_'.code -> true
+        0x1680, 0x205f, 0x3000, 0xfeff -> false
         in 0x00a1..0x1fff, in 0x2010..0x2027, in 0x2030..0xd7ff, in 0xe000..0xffef -> true
         in 0x10000..0x10ffff -> true
         else -> false
@@ -111,11 +112,15 @@ object NamingUtils {
      * ([isDeclarableTypeName]: `Back\slash`, `A.b`, `Cre"ate`, an empty name) is built from [name]'s words instead (`BackSlash`, `AB`),
      * or is `Unnamed` when [name] has none.
      */
-    fun toPascalCase(name: String): String {
-        val pascal = pascalCase(name.split(Regex("[_\\-]")))
-        if (isDeclarableTypeName(pascal)) return pascal
-        return pascalCase(words(name)).ifEmpty { "Unnamed" }
-    }
+    fun toPascalCase(name: String): String =
+        declarablePascalCase(name) ?: pascalCase(words(name)).ifEmpty { "Unnamed" }
+
+    /**
+     * [name] in PascalCase split only at `_` and `-` (`in-progress` -> `InProgress`), or null when
+     * that isn't declarable and [toPascalCase] would rebuild it from its words.
+     */
+    fun declarablePascalCase(name: String): String? =
+        pascalCase(name.split(Regex("[_\\-]"))).takeIf { isDeclarableTypeName(it) }
 
     private fun pascalCase(segments: List<String>): String =
         segments

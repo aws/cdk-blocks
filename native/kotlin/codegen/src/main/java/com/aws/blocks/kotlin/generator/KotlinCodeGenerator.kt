@@ -1047,8 +1047,9 @@ class KotlinCodeGenerator(
         fun key(name: String) = if (ignoreCase) name.lowercase() else name
         val constants = mutableListOf<Pair<String, String>>()
         for (literal in values.distinct()) {
-            val pascal = toPascalCase(literal)
-            var base = if (canNameConstant(pascal)) pascal else synthesizeConstantName(literal)
+            // A value toPascalCase would rebuild from its words goes through
+            // synthesizeConstantName, which keeps a leading digit unbackticked (`1 week` -> `_1Week`).
+            var base = NamingUtils.declarablePascalCase(literal) ?: synthesizeConstantName(literal)
             if (owner != null && key(base) == key(owner)) base = "${base}Value"
             var name = base
             var attempt = 2
@@ -1060,12 +1061,6 @@ class KotlinCodeGenerator(
         }
         return constants
     }
-
-    /**
-     * Whether [name] can name a constant, as itself or backticked: [NamingUtils.isDeclarable],
-     * whose DEX allowlist is what rules out `c#` and `sign in`.
-     */
-    private fun canNameConstant(name: String): Boolean = NamingUtils.isDeclarable(name)
 
     private fun synthesizeConstantName(literal: String): String {
         val segments = literal.split(NON_IDENTIFIER_RUN)

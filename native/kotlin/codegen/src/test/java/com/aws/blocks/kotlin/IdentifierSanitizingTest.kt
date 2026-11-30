@@ -63,8 +63,8 @@ private fun generate(methods: List<String>, schemas: Map<String, String> = empty
  * method name. A sanitized name never takes a name the spec already uses in that scope (it gets
  * `_2`). Every name Kotlin can declare is unchanged, backticks included.
  *
- * So is a name Kotlin can declare but Android can't load: `d8` rejects a DEX name holding a space,
- * `'`, `#` or most other ASCII punctuation before DEX version 040 (`minSdk` 23), so `a b` -> `aB`.
+ * So is a name Kotlin can declare but Android can't load: `d8` rejects a DEX name holding `'`, `#`
+ * or most other ASCII punctuation, and below DEX version 040 (`minSdk` 23) a space, so `a b` -> `aB`.
  */
 class IdentifierSanitizingTest : FunSpec({
 
@@ -155,6 +155,7 @@ class IdentifierSanitizingTest : FunSpec({
                 "Weird" to obj(
                     "a b" to STRING, "it's" to STRING, "c#" to STRING, "x+y" to STRING, "p,q" to STRING,
                     "e\u00a0f" to STRING, "zero\u200bwidth" to STRING, "line\u2028sep" to STRING,
+                    "g\u1680h" to STRING, "i\u205fj" to STRING, "k\u3000l" to STRING, "m\ufeffn" to STRING,
                 ),
             ),
         ).getValue("Types")
@@ -165,6 +166,10 @@ class IdentifierSanitizingTest : FunSpec({
         types shouldContain "@SerialName(\"p,q\")\n  public val pQ: String,"
         types shouldContain "public val eF: String,"
         types shouldContain "public val zeroWidth: String,"
+        types shouldContain "public val gH: String,"
+        types shouldContain "public val iJ: String,"
+        types shouldContain "public val kL: String,"
+        types shouldContain "public val mN: String,"
         types shouldContain "public val lineSep: String,"
         types shouldNotContain "`"
     }
