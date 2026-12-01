@@ -48,11 +48,12 @@ exports.handler = async (event) => {
   // both — the response shape below ({statusCode, headers, isBase64Encoded, body})
   // is valid for a v1 and a v2 proxy integration alike.
   const uri = event.rawPath || (event.requestContext && event.requestContext.http && event.requestContext.http.path) || event.path || '/';
+  const isHead = (event.requestContext?.http?.method ?? event.httpMethod) === 'HEAD';
   const image = blocksImageSource(uri, event.queryStringParameters);
   if (image && image.redirect) {
     return secure({ statusCode: 302, headers: { location: image.redirect, 'cache-control': 'no-cache' }, body: '', isBase64Encoded: false });
   }
-  if (image && image.status) return secure(await errorResponse(image.status));
-  return blocksServe(image ? image.uri : uri, event.headers);
+  if (image && image.status) return secure(await errorResponse(image.status, isHead));
+  return blocksServe(image ? image.uri : uri, event.headers, isHead);
 };
 `;

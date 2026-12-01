@@ -444,6 +444,10 @@ asset proxy also:
   client that accepts it (`Vary: accept-encoding`);
 - returns `ETag` and `Last-Modified`, and answers a matching `If-None-Match` /
   `If-Modified-Since` with a body-less 304;
+- answers `HEAD` using S3 object metadata without downloading the file or
+  returning a body. It honors conditional headers and ignores `Range` on
+  `HEAD`. When the matching GET would be gzipped, it keeps the encoding and
+  weak ETag but omits the length rather than reporting the uncompressed size;
 - answers a single byte range (`Range: bytes=0-9`, `bytes=500-`, `bytes=-500`)
   with a 206 and `Content-Range`, read from S3 as that range and never gzipped.
   A range longer than the door's response limit allows, including a browser's
@@ -555,7 +559,7 @@ routes (`@aws-cdk-blocks/hosting:NoEdgeCache`). It can't see a `Cache-Control`
 the server sets at run time. For edge caching, use the CloudFront door or the
 stacked door.
 
-**Size and time limits.** The asset proxy returns each file base64-encoded (a
+**Size and time limits.** For GET, the asset proxy returns the file base64-encoded (a
 third larger; gzipped first when compressible) in its Lambda response, so a
 file is capped by that response's limit:
 
