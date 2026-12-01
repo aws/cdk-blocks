@@ -95,9 +95,11 @@ import type { ScopeParent } from './common/index.js';
 
 /**
  * Symbol under which an `ApiNamespace` exposes a resolver for the compute that
- * hosts it. Outside CDK synth it returns `undefined` for a namespace without its
- * own `compute` (the mock/runtime `Scope` has no `compute`), else that compute's
- * inert backing; nothing reads it there.
+ * hosts it. Outside CDK synth it returns that compute's inert backing (the
+ * namespace's own `compute`, else the nearest one assigned up the runtime
+ * `Scope` chain), or `undefined` for a namespace on the default compute. The
+ * local dev server reads its `type` there to apply the deployed compute's
+ * request-body limit (see `rpcPathComputeType` in `rpc-dispatch.ts`).
  *
  * The shared API gateway routes each exported namespace to its compute. It calls
  * the resolver at synth, after the backend module has been imported — not at
@@ -156,69 +158,10 @@ export const API_NAMESPACE_DISCOVER = Symbol.for('blocks:ApiNamespaceDiscover');
 export const API_NAMESPACE_HTTP_ERROR_STATUS = Symbol.for('blocks:ApiNamespaceHttpErrorStatus');
 
 /**
- * Symbol under which an `ApiNamespace` exposes a resolver for the **type** of
- * compute it runs on (`'serverless'` or `'container'`), outside CDK synth. The
- * local dev server calls it per request to apply that compute's request-body
- * limit (see `exceedsLambdaInvokeLimit` in `rpc.ts`). Same precedence as
- * {@link API_NAMESPACE_COMPUTE}, read from the runtime `Scope` chain, which has
- * no `compute` getter (see {@link SCOPE_COMPUTE_OPTION}).
- *
- * @internal
+ * Structural view of a scope that may resolve a compute: the CDK `Scope` (the
+ * nearest assigned, else the default) and the runtime `Scope` (the nearest
+ * assigned, else `undefined`).
  */
-export const API_NAMESPACE_COMPUTE_TYPE = Symbol.for('blocks:ApiNamespaceComputeType');
-
-/**
- * Symbol under which the runtime/mock `Scope` keeps the `compute` option it was
- * created with (non-enumerable). The CDK `Scope` resolves its compute itself;
- * the runtime one provisions nothing and only keeps the option for
- * {@link API_NAMESPACE_COMPUTE_TYPE}. A global-registry key, so duplicate
- * `@aws-cdk-blocks/core` copies agree on it.
- *
- * @internal
- */
-export const SCOPE_COMPUTE_OPTION = Symbol.for('blocks:ScopeComputeOption');
-
-/** The kind of compute an API namespace runs on, as its request limit depends on it. @internal */
-export type ApiComputeType = 'serverless' | 'container';
-
-/**
- * The type of `compute` (a `Compute` block, or anything with a `type` or a
- * `resolve()` yielding one): `'container'` only when it says so. Anything else
- * (no `type`, a `resolve()` that throws) counts as serverless, whose request
- * limit is the lower one, so local dev errs on refusing a body.
- */
-function computeTypeOf(compute: object): ApiComputeType {
-  let resolved: unknown = compute;
-  const resolve = Reflect.get(compute, 'resolve');
-  if (typeof resolve === 'function') {
-    try {
-      resolved = resolve.call(compute);
-    } catch {
-      return 'serverless';
-    }
-  }
-  const type = typeof resolved === 'object' && resolved !== null ? Reflect.get(resolved, 'type') : undefined;
-  return type === 'container' ? 'container' : 'serverless';
-}
-
-/**
- * The compute type a namespace runs on outside CDK synth, by the precedence
- * synth routes it with: its own `compute` option, else the nearest scope up the
- * parent chain created with one, else the default compute (always a Lambda).
- */
-function localComputeType(scope: unknown, own: unknown): ApiComputeType {
-  if (typeof own === 'object' && own !== null) return computeTypeOf(own);
-  // Bounded walk: a scope chain is shallow and `new Scope` can't make a cycle.
-  let current: unknown = scope;
-  for (let depth = 0; depth < 1000 && typeof current === 'object' && current !== null; depth++) {
-    const assigned = Reflect.get(current, SCOPE_COMPUTE_OPTION);
-    if (typeof assigned === 'object' && assigned !== null) return computeTypeOf(assigned);
-    current = Reflect.get(current, 'parent');
-  }
-  return 'serverless';
-}
-
-/** Structural view of a scope that may resolve a compute (only the CDK `Scope` does). */
 type ComputeResolvingScope = { compute?: unknown };
 
 /**
@@ -522,9 +465,6 @@ export const ApiNamespace: ApiNamespaceConstructor = class ApiNamespace {
           ? (scope as ComputeResolvingScope).compute
           : undefined;
     if (compute) handler[API_NAMESPACE_EXPLICIT_COMPUTE] = true;
-    // The local counterpart, read by the dev server: resolved when called,
-    // never here, like the synth resolver above.
-    handler[API_NAMESPACE_COMPUTE_TYPE] = () => localComputeType(scope, compute);
     if (options?.httpErrorStatus === true) handler[API_NAMESPACE_HTTP_ERROR_STATUS] = true;
     // biome-ignore lint/correctness/noConstructorReturn: the export IS the tagged handler — dispatch, codegen and routing read it directly.
     return handler;

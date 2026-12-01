@@ -34,8 +34,8 @@ import {
   lambdaPayloadTooLargeResponse,
   payloadTooLargeResponse,
 } from '../rpc.js';
-import { rpcPathComputeType } from '../rpc-dispatch.js';
-import type { ApiComputeType } from '../api.js';
+import { type ApiComputeType, rpcPathComputeType } from '../rpc-dispatch.js';
+
 import { redactToJson } from '../redact.js';
 import { isIpLiteral, isLoopbackHost, isWildcardHost } from '../common/loopback.js';
 import { buildAndSendEvent } from '../telemetry/client.js';

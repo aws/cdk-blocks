@@ -9,7 +9,6 @@ import { OFFICIAL_BB_NAMES } from './official-bb-names.generated.js';
 export { OFFICIAL_BB_NAMES } from './official-bb-names.generated.js';
 import { duplicateLambdaEventHandlerError, lambdaEventHandlerKey } from './lambda-event-handlers.js';
 import { claimScopeFullId, type ScopeFullIdClaims } from './scope-fullid-claims.js';
-import { SCOPE_COMPUTE_OPTION } from '../api.js';
 
 /** Postgres caps `application_name` at `NAMEDATALEN - 1` bytes. */
 const PG_APPLICATION_NAME_MAX_BYTES = 63;
@@ -217,6 +216,25 @@ export class Scope {
   /** Framework read from the synth sink for the process's telemetry event. */
   private static _framework: string | undefined;
 
+  /** The compute assigned on this scope by its `compute` option, resolved. */
+  #compute: { readonly type: 'serverless' | 'container' } | undefined;
+
+  /**
+   * The compute this scope's blocks run on outside CDK synth: the nearest
+   * `compute` assigned on this scope or an ancestor, else `undefined` (the app's
+   * default compute, a Lambda). The CDK `Scope` resolves the same chain and
+   * returns its default compute instead of `undefined`.
+   *
+   * Local dev reads its `type` (through an `ApiNamespace`'s compute resolver)
+   * to apply the deployed compute's JSON-RPC request-body limit.
+   *
+   * @internal
+   */
+  get compute(): { readonly type: 'serverless' | 'container' } | undefined {
+    if (this.#compute) return this.#compute;
+    return this.parent instanceof Scope ? this.parent.compute : undefined;
+  }
+
   /**
    * Logs a warning (`console.warn`) when a different scope path already
    * resolves to the same `fullId` in this process: ids are joined with `-`, so
@@ -244,10 +262,15 @@ export class Scope {
     // computeScopeFullId, not this.fullId: a subclass getter may read fields it has not set yet.
     const collision = claimScopeFullId(fullIdClaims, this, computeScopeFullId(this));
     if (collision) console.warn(`[AWS CDK Blocks] ${collision}`);
-    // Remembered so the dev server can apply the deployed compute's request
-    // limit to the namespaces under this scope (see SCOPE_COMPUTE_OPTION).
-    // Non-enumerable, so it never shows up in a scope's keys or JSON.
-    if (options?.compute) Object.defineProperty(this, SCOPE_COMPUTE_OPTION, { value: options.compute });
+    // A scope-level compute, resolved to its concrete (inert) compute as the
+    // CDK `Scope` does, so `compute` below follows the same precedence. Guarded:
+    // the runtime scope ignored this option before, so a compute without
+    // `resolve()` must not start failing at module load in a deployed Lambda.
+    const compute = options?.compute;
+    if (compute) {
+      this.#compute =
+        typeof compute.resolve === 'function' ? compute.resolve() : (compute as unknown as Scope['compute']);
+    }
 
     if (options?.bbName) {
       this.bbName = options.bbName;
