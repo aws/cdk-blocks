@@ -9,6 +9,7 @@ import { OFFICIAL_BB_NAMES } from './official-bb-names.generated.js';
 export { OFFICIAL_BB_NAMES } from './official-bb-names.generated.js';
 import { duplicateLambdaEventHandlerError, lambdaEventHandlerKey } from './lambda-event-handlers.js';
 import { claimScopeFullId, type ScopeFullIdClaims } from './scope-fullid-claims.js';
+import { SCOPE_COMPUTE_OPTION } from '../api.js';
 
 /** Postgres caps `application_name` at `NAMEDATALEN - 1` bytes. */
 const PG_APPLICATION_NAME_MAX_BYTES = 63;
@@ -50,10 +51,11 @@ export interface ScopeOptions {
    * - `Realtime` and `RawRoute` always run on the default compute, inside such
    *   a scope too.
    *
-   * Only the CDK build reads it; local dev runs every block in the one dev
-   * server process. Typed structurally — anything whose `resolve()` yields a
-   * compute, which is what a `Compute` block is — so this entry carries no CDK
-   * types.
+   * Only the CDK build places blocks by it; local dev runs every block in the
+   * one dev server process, and reads it only to apply the deployed compute's
+   * JSON-RPC request-body limit to the namespaces under this scope. Typed
+   * structurally — anything whose `resolve()` yields a compute, which is what a
+   * `Compute` block is — so this entry carries no CDK types.
    */
   compute?: { resolve(): { readonly type: 'serverless' | 'container' } };
 }
@@ -242,6 +244,10 @@ export class Scope {
     // computeScopeFullId, not this.fullId: a subclass getter may read fields it has not set yet.
     const collision = claimScopeFullId(fullIdClaims, this, computeScopeFullId(this));
     if (collision) console.warn(`[AWS CDK Blocks] ${collision}`);
+    // Remembered so the dev server can apply the deployed compute's request
+    // limit to the namespaces under this scope (see SCOPE_COMPUTE_OPTION).
+    // Non-enumerable, so it never shows up in a scope's keys or JSON.
+    if (options?.compute) Object.defineProperty(this, SCOPE_COMPUTE_OPTION, { value: options.compute });
 
     if (options?.bbName) {
       this.bbName = options.bbName;
