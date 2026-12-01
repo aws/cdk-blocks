@@ -249,7 +249,7 @@ const OUT_OF_BUDGET = Symbol('out of budget');
 
 /**
  * Settle with `work`'s outcome, or with {@link OUT_OF_BUDGET} once `deadline` (epoch ms) passes.
- * `work` is not cancelled at the deadline (DistributedTable queries take no abort signal): it runs
+ * `work` is not cancelled at the deadline (KVStore queries take no abort signal): it runs
  * to completion on its own and its outcome, including a rejection, is ignored.
  */
 async function beforeDeadline<T>(work: Promise<T>, deadline: number): Promise<T | typeof OUT_OF_BUDGET> {
