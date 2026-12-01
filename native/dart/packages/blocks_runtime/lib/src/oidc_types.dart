@@ -1,3 +1,6 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 import 'dart:convert';
 
 import 'oidc_exception.dart';
@@ -42,7 +45,7 @@ class AuthorizeParamsResponse {
 
 /// Decoded payload of the signed `state` envelope.
 ///
-/// Wire format (see `packages/bb-auth-oidc/src/state.ts`):
+/// Wire format (see `packages/bb-auth/src/state-envelope.ts`):
 /// `base64url(JSON(payload)) + '.' + base64url(hmac-sha256(body))`, no padding.
 ///
 /// The client only decodes and reads the payload portion to verify [csrf]; it
@@ -96,8 +99,9 @@ class StatePayload {
       return StatePayload.fromJson(decoded);
     } on OidcCallbackException {
       rethrow;
-    } catch (e) {
-      throw OidcCallbackException('Failed to decode state envelope: $e');
+    } catch (_) {
+      // A fixed message: the decode error would quote part of the input.
+      throw OidcCallbackException('Undecodable state envelope');
     }
   }
 }

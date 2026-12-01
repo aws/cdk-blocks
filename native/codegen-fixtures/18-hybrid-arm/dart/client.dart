@@ -1,10 +1,21 @@
 // GENERATED CODE — DO NOT MODIFY BY HAND
 // Generator: blocks-codegen
 // Source: test v1.0.0
+// Requires blocks_runtime 1.0.0 or later.
 // ignore_for_file: constant_identifier_names
+// dart format width=80
 
 import 'package:blocks_runtime/blocks_runtime.dart';
-export 'package:blocks_runtime/blocks_runtime.dart' show BlocksClient, BlocksRpcException, SessionStore, InMemorySessionStore;
+export 'package:blocks_runtime/blocks_runtime.dart'
+    show
+        ApiException,
+        BlocksClient,
+        BlocksException,
+        ClientClosedException,
+        InMemorySessionStore,
+        SessionStore,
+        TransportException,
+        isBlocksError;
 
 // --- Models ---
 
@@ -59,40 +70,81 @@ class Todo {
           createdAt == other.createdAt;
 
   @override
-  int get hashCode => Object.hash(userId, todoId, title, completed, priority, createdAt);
+  int get hashCode =>
+      Object.hash(userId, todoId, title, completed, priority, createdAt);
 
   @override
-  String toString() => 'Todo(userId: $userId, todoId: $todoId, title: $title, completed: $completed, priority: $priority, createdAt: $createdAt)';
+  String toString() =>
+      'Todo(userId: $userId, todoId: $todoId, title: $title, completed: $completed, priority: $priority, createdAt: $createdAt)';
 }
 
+sealed class AuthStateState {
+  static const signedOut = AuthStateStateKnown.signedOut;
+  static const signedIn = AuthStateStateKnown.signedIn;
+  static const confirmingSignUp = AuthStateStateKnown.confirmingSignUp;
+  static const confirmingSignIn = AuthStateStateKnown.confirmingSignIn;
+  static const confirmingMfa = AuthStateStateKnown.confirmingMfa;
+  static const confirmingPasswordReset =
+      AuthStateStateKnown.confirmingPasswordReset;
+  static const values = AuthStateStateKnown.values;
+  static final Map<String, AuthStateStateKnown> _byJson = AuthStateStateKnown
+      .values
+      .asNameMap();
 
-enum AuthStateState {
+  String toJson();
+  static AuthStateState fromJson(String json) =>
+      _byJson[json] ?? AuthStateStateUnknown(json);
+}
+
+enum AuthStateStateKnown implements AuthStateState {
   signedOut,
   signedIn,
   confirmingSignUp,
   confirmingSignIn,
   confirmingMfa,
-  confirmingPasswordReset
-;
+  confirmingPasswordReset;
 
+  @override
   String toJson() => name;
-  static AuthStateState fromJson(String json) => values.byName(json);
 }
 
+final class AuthStateStateUnknown implements AuthStateState {
+  final String value;
+
+  const AuthStateStateUnknown(this.value);
+
+  @override
+  String toJson() => value;
+
+  @override
+  bool operator ==(Object other) =>
+      other is AuthStateStateUnknown && value == other.value;
+
+  @override
+  int get hashCode => value.hashCode;
+
+  @override
+  String toString() =>
+      'AuthStateStateUnknown'
+      '($value)';
+}
 
 class AuthUser {
   final String userId;
   final String username;
+  final String? displayName;
 
   const AuthUser({
     required this.userId,
     required this.username,
+    this.displayName,
   });
 
   factory AuthUser.fromJson(Map<String, dynamic> json) {
     return AuthUser(
       userId: json['userId'] as String,
       username: json['username'] as String,
+      displayName: json['displayName'] as String?,
     );
   }
 
@@ -100,6 +152,7 @@ class AuthUser {
     return {
       'userId': userId,
       'username': username,
+      if (displayName != null) 'displayName': displayName,
     };
   }
 
@@ -108,25 +161,105 @@ class AuthUser {
       identical(this, other) ||
       other is AuthUser &&
           userId == other.userId &&
-          username == other.username;
+          username == other.username &&
+          displayName == other.displayName;
 
   @override
-  int get hashCode => Object.hash(userId, username);
+  int get hashCode => Object.hash(userId, username, displayName);
 
   @override
-  String toString() => 'AuthUser(userId: $userId, username: $username)';
+  String toString() =>
+      'AuthUser(userId: $userId, username: $username, displayName: $displayName)';
 }
 
+sealed class AuthActionMethod {
+  static const GET = AuthActionMethodKnown.GET;
+  static const POST = AuthActionMethodKnown.POST;
+  static const values = AuthActionMethodKnown.values;
+  static final Map<String, AuthActionMethodKnown> _byJson =
+      AuthActionMethodKnown.values.asNameMap();
 
-enum AuthActionMethod {
+  String toJson();
+  static AuthActionMethod fromJson(String json) =>
+      _byJson[json] ?? AuthActionMethodUnknown(json);
+}
+
+enum AuthActionMethodKnown implements AuthActionMethod {
   GET,
-  POST
-;
+  POST;
 
+  @override
   String toJson() => name;
-  static AuthActionMethod fromJson(String json) => values.byName(json);
 }
 
+final class AuthActionMethodUnknown implements AuthActionMethod {
+  final String value;
+
+  const AuthActionMethodUnknown(this.value);
+
+  @override
+  String toJson() => value;
+
+  @override
+  bool operator ==(Object other) =>
+      other is AuthActionMethodUnknown && value == other.value;
+
+  @override
+  int get hashCode => value.hashCode;
+
+  @override
+  String toString() =>
+      'AuthActionMethodUnknown'
+      '($value)';
+}
+
+sealed class AuthActionCapability {
+  static const webauthnGet = AuthActionCapabilityKnown.webauthnGet;
+  static const webauthnCreate = AuthActionCapabilityKnown.webauthnCreate;
+  static const values = AuthActionCapabilityKnown.values;
+
+  String toJson();
+  static AuthActionCapability fromJson(String json) =>
+      AuthActionCapabilityKnown._jsonMap[json] ??
+      AuthActionCapabilityUnknown(json);
+}
+
+enum AuthActionCapabilityKnown implements AuthActionCapability {
+  webauthnGet,
+  webauthnCreate;
+
+  static const _jsonMap = <String, AuthActionCapabilityKnown>{
+    'webauthn-get': webauthnGet,
+    'webauthn-create': webauthnCreate,
+  };
+  static const _toJsonMap = <AuthActionCapabilityKnown, String>{
+    webauthnGet: 'webauthn-get',
+    webauthnCreate: 'webauthn-create',
+  };
+  @override
+  String toJson() => _toJsonMap[this]!;
+}
+
+final class AuthActionCapabilityUnknown implements AuthActionCapability {
+  final String value;
+
+  const AuthActionCapabilityUnknown(this.value);
+
+  @override
+  String toJson() => value;
+
+  @override
+  bool operator ==(Object other) =>
+      other is AuthActionCapabilityUnknown && value == other.value;
+
+  @override
+  int get hashCode => value.hashCode;
+
+  @override
+  String toString() =>
+      'AuthActionCapabilityUnknown'
+      '($value)';
+}
 
 class AuthAction {
   final String name;
@@ -134,6 +267,8 @@ class AuthAction {
   final List<AuthField> fields;
   final String? url;
   final AuthActionMethod? method;
+  final AuthActionCapability? capability;
+  final String? unavailable;
 
   const AuthAction({
     required this.name,
@@ -141,15 +276,25 @@ class AuthAction {
     required this.fields,
     this.url,
     this.method,
+    this.capability,
+    this.unavailable,
   });
 
   factory AuthAction.fromJson(Map<String, dynamic> json) {
     return AuthAction(
       name: json['name'] as String,
       label: json['label'] as String,
-      fields: (json['fields'] as List<dynamic>).map((e) => AuthField.fromJson(e as Map<String, dynamic>)).toList(),
+      fields: (json['fields'] as List<dynamic>)
+          .map((e) => AuthField.fromJson(e as Map<String, dynamic>))
+          .toList(),
       url: json['url'] as String?,
-      method: json['method'] != null ? AuthActionMethod.fromJson(json['method'] as String) : null,
+      method: json['method'] != null
+          ? AuthActionMethod.fromJson(json['method'] as String)
+          : null,
+      capability: json['capability'] != null
+          ? AuthActionCapability.fromJson(json['capability'] as String)
+          : null,
+      unavailable: json['unavailable'] as String?,
     );
   }
 
@@ -160,6 +305,8 @@ class AuthAction {
       'fields': fields.map((e) => e.toJson()).toList(),
       if (url != null) 'url': url,
       if (method != null) 'method': method?.toJson(),
+      if (capability != null) 'capability': capability?.toJson(),
+      if (unavailable != null) 'unavailable': unavailable,
     };
   }
 
@@ -169,31 +316,77 @@ class AuthAction {
       other is AuthAction &&
           name == other.name &&
           label == other.label &&
-          fields == other.fields &&
+          blocksDeepEquals(fields, other.fields) &&
           url == other.url &&
-          method == other.method;
+          method == other.method &&
+          capability == other.capability &&
+          unavailable == other.unavailable;
 
   @override
-  int get hashCode => Object.hash(name, label, fields, url, method);
+  int get hashCode => Object.hash(
+    name,
+    label,
+    blocksDeepHash(fields),
+    url,
+    method,
+    capability,
+    unavailable,
+  );
 
   @override
-  String toString() => 'AuthAction(name: $name, label: $label, fields: $fields, url: $url, method: $method)';
+  String toString() =>
+      'AuthAction(name: $name, label: $label, fields: $fields, url: $url, method: $method, capability: $capability, unavailable: $unavailable)';
 }
 
+sealed class AuthFieldType {
+  static const number = AuthFieldTypeKnown.number;
+  static const password = AuthFieldTypeKnown.password;
+  static const email = AuthFieldTypeKnown.email;
+  static const text = AuthFieldTypeKnown.text;
+  static const tel = AuthFieldTypeKnown.tel;
+  static const hidden = AuthFieldTypeKnown.hidden;
+  static const values = AuthFieldTypeKnown.values;
+  static final Map<String, AuthFieldTypeKnown> _byJson = AuthFieldTypeKnown
+      .values
+      .asNameMap();
 
-enum AuthFieldType {
+  String toJson();
+  static AuthFieldType fromJson(String json) =>
+      _byJson[json] ?? AuthFieldTypeUnknown(json);
+}
+
+enum AuthFieldTypeKnown implements AuthFieldType {
   number,
+  password,
   email,
   text,
-  password,
   tel,
-  hidden
-;
+  hidden;
 
+  @override
   String toJson() => name;
-  static AuthFieldType fromJson(String json) => values.byName(json);
 }
 
+final class AuthFieldTypeUnknown implements AuthFieldType {
+  final String value;
+
+  const AuthFieldTypeUnknown(this.value);
+
+  @override
+  String toJson() => value;
+
+  @override
+  bool operator ==(Object other) =>
+      other is AuthFieldTypeUnknown && value == other.value;
+
+  @override
+  int get hashCode => value.hashCode;
+
+  @override
+  String toString() =>
+      'AuthFieldTypeUnknown'
+      '($value)';
+}
 
 class AuthField {
   final String name;
@@ -244,23 +437,33 @@ class AuthField {
   int get hashCode => Object.hash(name, label, type, required$, defaultValue);
 
   @override
-  String toString() => 'AuthField(name: $name, label: $label, type: $type, required\$: ${required$}, defaultValue: $defaultValue)';
+  String toString() =>
+      'AuthField(name: $name, label: $label, type: $type, required\$: ${required$}, defaultValue: $defaultValue)';
 }
-
 
 sealed class ConfirmSignInInputChallenge {
   const ConfirmSignInInputChallenge();
   Map<String, dynamic> toJson();
   static ConfirmSignInInputChallenge fromJson(Map<String, dynamic> json) {
     switch (json['challenge'] as String) {
-      case 'code': return CodeConfirmSignInInputChallenge.fromJson(json);
-      case 'mfaType': return MfaTypeConfirmSignInInputChallenge.fromJson(json);
-      case 'newPassword': return NewPasswordConfirmSignInInputChallenge.fromJson(json);
-      case 'totpSetup': return TotpSetupConfirmSignInInputChallenge.fromJson(json);
-      case 'email': return EmailConfirmSignInInputChallenge.fromJson(json);
-      case 'password': return PasswordConfirmSignInInputChallenge.fromJson(json);
-      case 'firstFactor': return FirstFactorConfirmSignInInputChallenge.fromJson(json);
-      default: throw ArgumentError('Unknown challenge: ${json['challenge']}');
+      case 'code':
+        return CodeConfirmSignInInputChallenge.fromJson(json);
+      case 'mfaType':
+        return MfaTypeConfirmSignInInputChallenge.fromJson(json);
+      case 'newPassword':
+        return NewPasswordConfirmSignInInputChallenge.fromJson(json);
+      case 'totpSetup':
+        return TotpSetupConfirmSignInInputChallenge.fromJson(json);
+      case 'email':
+        return EmailConfirmSignInInputChallenge.fromJson(json);
+      case 'password':
+        return PasswordConfirmSignInInputChallenge.fromJson(json);
+      case 'firstFactor':
+        return FirstFactorConfirmSignInInputChallenge.fromJson(json);
+      case 'webauthn':
+        return WebauthnConfirmSignInInputChallenge.fromJson(json);
+      default:
+        throw ArgumentError('Unknown challenge: ${json['challenge']}');
     }
   }
 }
@@ -268,29 +471,21 @@ sealed class ConfirmSignInInputChallenge {
 class CodeConfirmSignInInputChallenge extends ConfirmSignInInputChallenge {
   final String code;
 
-  const CodeConfirmSignInInputChallenge({
-    required this.code,
-  });
+  const CodeConfirmSignInInputChallenge({required this.code});
 
   factory CodeConfirmSignInInputChallenge.fromJson(Map<String, dynamic> json) {
-    return CodeConfirmSignInInputChallenge(
-      code: json['code'] as String,
-    );
+    return CodeConfirmSignInInputChallenge(code: json['code'] as String);
   }
 
   @override
   Map<String, dynamic> toJson() {
-    return {
-      'challenge': 'code',
-      'code': code,
-    };
+    return {'challenge': 'code', 'code': code};
   }
 
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
-      other is CodeConfirmSignInInputChallenge &&
-          code == other.code;
+      other is CodeConfirmSignInInputChallenge && code == other.code;
 
   @override
   int get hashCode => code.hashCode;
@@ -302,11 +497,11 @@ class CodeConfirmSignInInputChallenge extends ConfirmSignInInputChallenge {
 class MfaTypeConfirmSignInInputChallenge extends ConfirmSignInInputChallenge {
   final String mfaType;
 
-  const MfaTypeConfirmSignInInputChallenge({
-    required this.mfaType,
-  });
+  const MfaTypeConfirmSignInInputChallenge({required this.mfaType});
 
-  factory MfaTypeConfirmSignInInputChallenge.fromJson(Map<String, dynamic> json) {
+  factory MfaTypeConfirmSignInInputChallenge.fromJson(
+    Map<String, dynamic> json,
+  ) {
     return MfaTypeConfirmSignInInputChallenge(
       mfaType: json['mfaType'] as String,
     );
@@ -314,17 +509,13 @@ class MfaTypeConfirmSignInInputChallenge extends ConfirmSignInInputChallenge {
 
   @override
   Map<String, dynamic> toJson() {
-    return {
-      'challenge': 'mfaType',
-      'mfaType': mfaType,
-    };
+    return {'challenge': 'mfaType', 'mfaType': mfaType};
   }
 
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
-      other is MfaTypeConfirmSignInInputChallenge &&
-          mfaType == other.mfaType;
+      other is MfaTypeConfirmSignInInputChallenge && mfaType == other.mfaType;
 
   @override
   int get hashCode => mfaType.hashCode;
@@ -333,14 +524,15 @@ class MfaTypeConfirmSignInInputChallenge extends ConfirmSignInInputChallenge {
   String toString() => 'MfaTypeConfirmSignInInputChallenge(mfaType: $mfaType)';
 }
 
-class NewPasswordConfirmSignInInputChallenge extends ConfirmSignInInputChallenge {
+class NewPasswordConfirmSignInInputChallenge
+    extends ConfirmSignInInputChallenge {
   final String newPassword;
 
-  const NewPasswordConfirmSignInInputChallenge({
-    required this.newPassword,
-  });
+  const NewPasswordConfirmSignInInputChallenge({required this.newPassword});
 
-  factory NewPasswordConfirmSignInInputChallenge.fromJson(Map<String, dynamic> json) {
+  factory NewPasswordConfirmSignInInputChallenge.fromJson(
+    Map<String, dynamic> json,
+  ) {
     return NewPasswordConfirmSignInInputChallenge(
       newPassword: json['newPassword'] as String,
     );
@@ -348,10 +540,7 @@ class NewPasswordConfirmSignInInputChallenge extends ConfirmSignInInputChallenge
 
   @override
   Map<String, dynamic> toJson() {
-    return {
-      'challenge': 'newPassword',
-      'newPassword': newPassword,
-    };
+    return {'challenge': 'newPassword', 'newPassword': newPassword};
   }
 
   @override
@@ -364,7 +553,8 @@ class NewPasswordConfirmSignInInputChallenge extends ConfirmSignInInputChallenge
   int get hashCode => newPassword.hashCode;
 
   @override
-  String toString() => 'NewPasswordConfirmSignInInputChallenge(newPassword: $newPassword)';
+  String toString() =>
+      'NewPasswordConfirmSignInInputChallenge(newPassword: $newPassword)';
 }
 
 class TotpSetupConfirmSignInInputChallenge extends ConfirmSignInInputChallenge {
@@ -376,7 +566,9 @@ class TotpSetupConfirmSignInInputChallenge extends ConfirmSignInInputChallenge {
     required this.code,
   });
 
-  factory TotpSetupConfirmSignInInputChallenge.fromJson(Map<String, dynamic> json) {
+  factory TotpSetupConfirmSignInInputChallenge.fromJson(
+    Map<String, dynamic> json,
+  ) {
     return TotpSetupConfirmSignInInputChallenge(
       sharedSecret: json['sharedSecret'] as String,
       code: json['code'] as String,
@@ -403,35 +595,28 @@ class TotpSetupConfirmSignInInputChallenge extends ConfirmSignInInputChallenge {
   int get hashCode => Object.hash(sharedSecret, code);
 
   @override
-  String toString() => 'TotpSetupConfirmSignInInputChallenge(sharedSecret: $sharedSecret, code: $code)';
+  String toString() =>
+      'TotpSetupConfirmSignInInputChallenge(sharedSecret: $sharedSecret, code: $code)';
 }
 
 class EmailConfirmSignInInputChallenge extends ConfirmSignInInputChallenge {
   final String email;
 
-  const EmailConfirmSignInInputChallenge({
-    required this.email,
-  });
+  const EmailConfirmSignInInputChallenge({required this.email});
 
   factory EmailConfirmSignInInputChallenge.fromJson(Map<String, dynamic> json) {
-    return EmailConfirmSignInInputChallenge(
-      email: json['email'] as String,
-    );
+    return EmailConfirmSignInInputChallenge(email: json['email'] as String);
   }
 
   @override
   Map<String, dynamic> toJson() {
-    return {
-      'challenge': 'email',
-      'email': email,
-    };
+    return {'challenge': 'email', 'email': email};
   }
 
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
-      other is EmailConfirmSignInInputChallenge &&
-          email == other.email;
+      other is EmailConfirmSignInInputChallenge && email == other.email;
 
   @override
   int get hashCode => email.hashCode;
@@ -443,11 +628,11 @@ class EmailConfirmSignInInputChallenge extends ConfirmSignInInputChallenge {
 class PasswordConfirmSignInInputChallenge extends ConfirmSignInInputChallenge {
   final String password;
 
-  const PasswordConfirmSignInInputChallenge({
-    required this.password,
-  });
+  const PasswordConfirmSignInInputChallenge({required this.password});
 
-  factory PasswordConfirmSignInInputChallenge.fromJson(Map<String, dynamic> json) {
+  factory PasswordConfirmSignInInputChallenge.fromJson(
+    Map<String, dynamic> json,
+  ) {
     return PasswordConfirmSignInInputChallenge(
       password: json['password'] as String,
     );
@@ -455,10 +640,7 @@ class PasswordConfirmSignInInputChallenge extends ConfirmSignInInputChallenge {
 
   @override
   Map<String, dynamic> toJson() {
-    return {
-      'challenge': 'password',
-      'password': password,
-    };
+    return {'challenge': 'password', 'password': password};
   }
 
   @override
@@ -471,17 +653,19 @@ class PasswordConfirmSignInInputChallenge extends ConfirmSignInInputChallenge {
   int get hashCode => password.hashCode;
 
   @override
-  String toString() => 'PasswordConfirmSignInInputChallenge(password: $password)';
+  String toString() =>
+      'PasswordConfirmSignInInputChallenge(password: $password)';
 }
 
-class FirstFactorConfirmSignInInputChallenge extends ConfirmSignInInputChallenge {
+class FirstFactorConfirmSignInInputChallenge
+    extends ConfirmSignInInputChallenge {
   final String firstFactor;
 
-  const FirstFactorConfirmSignInInputChallenge({
-    required this.firstFactor,
-  });
+  const FirstFactorConfirmSignInInputChallenge({required this.firstFactor});
 
-  factory FirstFactorConfirmSignInInputChallenge.fromJson(Map<String, dynamic> json) {
+  factory FirstFactorConfirmSignInInputChallenge.fromJson(
+    Map<String, dynamic> json,
+  ) {
     return FirstFactorConfirmSignInInputChallenge(
       firstFactor: json['firstFactor'] as String,
     );
@@ -489,10 +673,7 @@ class FirstFactorConfirmSignInInputChallenge extends ConfirmSignInInputChallenge
 
   @override
   Map<String, dynamic> toJson() {
-    return {
-      'challenge': 'firstFactor',
-      'firstFactor': firstFactor,
-    };
+    return {'challenge': 'firstFactor', 'firstFactor': firstFactor};
   }
 
   @override
@@ -505,10 +686,77 @@ class FirstFactorConfirmSignInInputChallenge extends ConfirmSignInInputChallenge
   int get hashCode => firstFactor.hashCode;
 
   @override
-  String toString() => 'FirstFactorConfirmSignInInputChallenge(firstFactor: $firstFactor)';
+  String toString() =>
+      'FirstFactorConfirmSignInInputChallenge(firstFactor: $firstFactor)';
 }
 
+class WebauthnConfirmSignInInputChallenge extends ConfirmSignInInputChallenge {
+  final String credential;
 
+  const WebauthnConfirmSignInInputChallenge({required this.credential});
+
+  factory WebauthnConfirmSignInInputChallenge.fromJson(
+    Map<String, dynamic> json,
+  ) {
+    return WebauthnConfirmSignInInputChallenge(
+      credential: json['credential'] as String,
+    );
+  }
+
+  @override
+  Map<String, dynamic> toJson() {
+    return {'challenge': 'webauthn', 'credential': credential};
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is WebauthnConfirmSignInInputChallenge &&
+          credential == other.credential;
+
+  @override
+  int get hashCode => credential.hashCode;
+
+  @override
+  String toString() =>
+      'WebauthnConfirmSignInInputChallenge(credential: $credential)';
+}
+
+enum UpdateMfaPreferenceInputSms {
+  ENABLED,
+  DISABLED,
+  PREFERRED,
+  NOT_PREFERRED;
+
+  String toJson() => name;
+  static UpdateMfaPreferenceInputSms fromJson(String json) =>
+      values.byName(json);
+}
+
+enum UpdateMfaPreferenceInputTotp {
+  ENABLED,
+  DISABLED,
+  PREFERRED,
+  NOT_PREFERRED;
+
+  String toJson() => name;
+  static UpdateMfaPreferenceInputTotp fromJson(String json) =>
+      values.byName(json);
+}
+
+enum UpdateMfaPreferenceInputEmail {
+  ENABLED,
+  DISABLED,
+  PREFERRED,
+  NOT_PREFERRED;
+
+  String toJson() => name;
+  static UpdateMfaPreferenceInputEmail fromJson(String json) =>
+      values.byName(json);
+}
+
+@Deprecated('Use AuthActionInput')
+typedef AuthApiSetAuthStateInput = AuthActionInput;
 
 // --- API Namespaces ---
 
@@ -517,6 +765,7 @@ class AuthState {
   final AuthUser? user;
   final List<AuthAction> actions;
   final String? error;
+  final String? errorName;
   final bool? retriable;
 
   const AuthState({
@@ -524,15 +773,21 @@ class AuthState {
     this.user,
     required this.actions,
     this.error,
+    this.errorName,
     this.retriable,
   });
 
   factory AuthState.fromJson(Map<String, dynamic> json) {
     return AuthState(
       state: AuthStateState.fromJson(json['state'] as String),
-      user: json['user'] != null ? AuthUser.fromJson(json['user'] as Map<String, dynamic>) : null,
-      actions: (json['actions'] as List<dynamic>).map((e) => AuthAction.fromJson(e as Map<String, dynamic>)).toList(),
+      user: json['user'] != null
+          ? AuthUser.fromJson(json['user'] as Map<String, dynamic>)
+          : null,
+      actions: (json['actions'] as List<dynamic>)
+          .map((e) => AuthAction.fromJson(e as Map<String, dynamic>))
+          .toList(),
       error: json['error'] as String?,
+      errorName: json['errorName'] as String?,
       retriable: json['retriable'] as bool?,
     );
   }
@@ -543,6 +798,7 @@ class AuthState {
       if (user != null) 'user': user?.toJson(),
       'actions': actions.map((e) => e.toJson()).toList(),
       if (error != null) 'error': error,
+      if (errorName != null) 'errorName': errorName,
       if (retriable != null) 'retriable': retriable,
     };
   }
@@ -553,45 +809,157 @@ class AuthState {
       other is AuthState &&
           state == other.state &&
           user == other.user &&
-          actions == other.actions &&
+          blocksDeepEquals(actions, other.actions) &&
           error == other.error &&
+          errorName == other.errorName &&
           retriable == other.retriable;
 
   @override
-  int get hashCode => Object.hash(state, user, actions, error, retriable);
+  int get hashCode => Object.hash(
+    state,
+    user,
+    blocksDeepHash(actions),
+    error,
+    errorName,
+    retriable,
+  );
 
   @override
-  String toString() => 'AuthState(state: $state, user: $user, actions: $actions, error: $error, retriable: $retriable)';
+  String toString() =>
+      'AuthState(state: $state, user: $user, actions: $actions, error: $error, errorName: $errorName, retriable: $retriable)';
 }
 
-
-sealed class AuthApiSetAuthStateInput {
-  const AuthApiSetAuthStateInput();
+sealed class AuthActionInput {
+  const AuthActionInput();
   Map<String, dynamic> toJson();
-  static AuthApiSetAuthStateInput fromJson(Map<String, dynamic> json) {
+  static AuthActionInput fromJson(Map<String, dynamic> json) {
     switch (json['action'] as String) {
-      case 'signIn': return SignInInput.fromJson(json);
-      case 'signUp': return SignUpInput.fromJson(json);
-      case 'confirmSignUp': return ConfirmSignUpInput.fromJson(json);
-      case 'resendSignUpCode': return ResendSignUpCodeInput.fromJson(json);
-      case 'signOut': return SignOutInput.fromJson(json);
-      case 'resetPassword': return ResetPasswordInput.fromJson(json);
-      case 'confirmResetPassword': return ConfirmResetPasswordInput.fromJson(json);
-      case 'autoSignIn': return AutoSignInInput.fromJson(json);
-      case 'confirmSignIn': return ConfirmSignInInput.fromJson(json);
-      default: throw ArgumentError('Unknown action: ${json['action']}');
+      case 'signUp':
+        return SignUpInput.fromJson(json);
+      case 'resetPassword':
+        return ResetPasswordInput.fromJson(json);
+      case 'signIn':
+        return SignInInput.fromJson(json);
+      case 'signInWithPasskey':
+        return SignInWithPasskeyInput.fromJson(json);
+      case 'confirmSignUp':
+        return ConfirmSignUpInput.fromJson(json);
+      case 'resendSignUpCode':
+        return ResendSignUpCodeInput.fromJson(json);
+      case 'signOut':
+        return SignOutInput.fromJson(json);
+      case 'confirmResetPassword':
+        return ConfirmResetPasswordInput.fromJson(json);
+      case 'autoSignIn':
+        return AutoSignInInput.fromJson(json);
+      case 'confirmSignIn':
+        return ConfirmSignInInput.fromJson(json);
+      case 'startPasskeyRegistration':
+        return StartPasskeyRegistrationInput.fromJson(json);
+      case 'completePasskeyRegistration':
+        return CompletePasskeyRegistrationInput.fromJson(json);
+      case 'listPasskeys':
+        return ListPasskeysInput.fromJson(json);
+      case 'deletePasskey':
+        return DeletePasskeyInput.fromJson(json);
+      case 'setUpTotp':
+        return SetUpTotpInput.fromJson(json);
+      case 'verifyTotpSetup':
+        return VerifyTotpSetupInput.fromJson(json);
+      case 'getMfaPreference':
+        return GetMfaPreferenceInput.fromJson(json);
+      case 'updateMfaPreference':
+        return UpdateMfaPreferenceInput.fromJson(json);
+      default:
+        throw ArgumentError('Unknown action: ${json['action']}');
     }
   }
 }
 
-class SignInInput extends AuthApiSetAuthStateInput {
+class SignUpInput extends AuthActionInput {
+  final String username;
+  final String password;
+  final Map<String, String> additionalProperties;
+
+  const SignUpInput({
+    required this.username,
+    required this.password,
+    this.additionalProperties = const {},
+  });
+
+  factory SignUpInput.fromJson(Map<String, dynamic> json) {
+    const knownKeys = {'action', 'username', 'password'};
+    return SignUpInput(
+      username: json['username'] as String,
+      password: json['password'] as String,
+      additionalProperties: Map.fromEntries(
+        json.entries
+            .where((e) => !knownKeys.contains(e.key))
+            .map((e) => MapEntry(e.key, e.value as String)),
+      ),
+    );
+  }
+
+  @override
+  Map<String, dynamic> toJson() {
+    return {
+      'action': 'signUp',
+      'username': username,
+      'password': password,
+      for (final e in additionalProperties.entries)
+        if (!const {'action', 'username', 'password'}.contains(e.key))
+          e.key: e.value,
+    };
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SignUpInput &&
+          username == other.username &&
+          password == other.password &&
+          blocksDeepEquals(additionalProperties, other.additionalProperties);
+
+  @override
+  int get hashCode =>
+      Object.hash(username, password, blocksDeepHash(additionalProperties));
+
+  @override
+  String toString() =>
+      'SignUpInput(username: $username, password: $password, additionalProperties: $additionalProperties)';
+}
+
+class ResetPasswordInput extends AuthActionInput {
+  final String username;
+
+  const ResetPasswordInput({required this.username});
+
+  factory ResetPasswordInput.fromJson(Map<String, dynamic> json) {
+    return ResetPasswordInput(username: json['username'] as String);
+  }
+
+  @override
+  Map<String, dynamic> toJson() {
+    return {'action': 'resetPassword', 'username': username};
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ResetPasswordInput && username == other.username;
+
+  @override
+  int get hashCode => username.hashCode;
+
+  @override
+  String toString() => 'ResetPasswordInput(username: $username)';
+}
+
+class SignInInput extends AuthActionInput {
   final String username;
   final String password;
 
-  const SignInInput({
-    required this.username,
-    required this.password,
-  });
+  const SignInInput({required this.username, required this.password});
 
   factory SignInInput.fromJson(Map<String, dynamic> json) {
     return SignInInput(
@@ -602,11 +970,7 @@ class SignInInput extends AuthApiSetAuthStateInput {
 
   @override
   Map<String, dynamic> toJson() {
-    return {
-      'action': 'signIn',
-      'username': username,
-      'password': password,
-    };
+    return {'action': 'signIn', 'username': username, 'password': password};
   }
 
   @override
@@ -623,46 +987,33 @@ class SignInInput extends AuthApiSetAuthStateInput {
   String toString() => 'SignInInput(username: $username, password: $password)';
 }
 
-class SignUpInput extends AuthApiSetAuthStateInput {
+class SignInWithPasskeyInput extends AuthActionInput {
   final String username;
-  final String password;
 
-  const SignUpInput({
-    required this.username,
-    required this.password,
-  });
+  const SignInWithPasskeyInput({required this.username});
 
-  factory SignUpInput.fromJson(Map<String, dynamic> json) {
-    return SignUpInput(
-      username: json['username'] as String,
-      password: json['password'] as String,
-    );
+  factory SignInWithPasskeyInput.fromJson(Map<String, dynamic> json) {
+    return SignInWithPasskeyInput(username: json['username'] as String);
   }
 
   @override
   Map<String, dynamic> toJson() {
-    return {
-      'action': 'signUp',
-      'username': username,
-      'password': password,
-    };
+    return {'action': 'signInWithPasskey', 'username': username};
   }
 
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
-      other is SignUpInput &&
-          username == other.username &&
-          password == other.password;
+      other is SignInWithPasskeyInput && username == other.username;
 
   @override
-  int get hashCode => Object.hash(username, password);
+  int get hashCode => username.hashCode;
 
   @override
-  String toString() => 'SignUpInput(username: $username, password: $password)';
+  String toString() => 'SignInWithPasskeyInput(username: $username)';
 }
 
-class ConfirmSignUpInput extends AuthApiSetAuthStateInput {
+class ConfirmSignUpInput extends AuthActionInput {
   final String username;
   final String code;
   final String? password;
@@ -703,35 +1054,28 @@ class ConfirmSignUpInput extends AuthApiSetAuthStateInput {
   int get hashCode => Object.hash(username, code, password);
 
   @override
-  String toString() => 'ConfirmSignUpInput(username: $username, code: $code, password: $password)';
+  String toString() =>
+      'ConfirmSignUpInput(username: $username, code: $code, password: $password)';
 }
 
-class ResendSignUpCodeInput extends AuthApiSetAuthStateInput {
+class ResendSignUpCodeInput extends AuthActionInput {
   final String username;
 
-  const ResendSignUpCodeInput({
-    required this.username,
-  });
+  const ResendSignUpCodeInput({required this.username});
 
   factory ResendSignUpCodeInput.fromJson(Map<String, dynamic> json) {
-    return ResendSignUpCodeInput(
-      username: json['username'] as String,
-    );
+    return ResendSignUpCodeInput(username: json['username'] as String);
   }
 
   @override
   Map<String, dynamic> toJson() {
-    return {
-      'action': 'resendSignUpCode',
-      'username': username,
-    };
+    return {'action': 'resendSignUpCode', 'username': username};
   }
 
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
-      other is ResendSignUpCodeInput &&
-          username == other.username;
+      other is ResendSignUpCodeInput && username == other.username;
 
   @override
   int get hashCode => username.hashCode;
@@ -740,26 +1084,21 @@ class ResendSignUpCodeInput extends AuthApiSetAuthStateInput {
   String toString() => 'ResendSignUpCodeInput(username: $username)';
 }
 
-class SignOutInput extends AuthApiSetAuthStateInput {
-
+class SignOutInput extends AuthActionInput {
   const SignOutInput();
 
   factory SignOutInput.fromJson(Map<String, dynamic> json) {
-    return SignOutInput(
-    );
+    return SignOutInput();
   }
 
   @override
   Map<String, dynamic> toJson() {
-    return {
-      'action': 'signOut',
-    };
+    return {'action': 'signOut'};
   }
 
   @override
   bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is SignOutInput;
+      identical(this, other) || other is SignOutInput;
 
   @override
   int get hashCode => runtimeType.hashCode;
@@ -768,41 +1107,7 @@ class SignOutInput extends AuthApiSetAuthStateInput {
   String toString() => 'SignOutInput()';
 }
 
-class ResetPasswordInput extends AuthApiSetAuthStateInput {
-  final String username;
-
-  const ResetPasswordInput({
-    required this.username,
-  });
-
-  factory ResetPasswordInput.fromJson(Map<String, dynamic> json) {
-    return ResetPasswordInput(
-      username: json['username'] as String,
-    );
-  }
-
-  @override
-  Map<String, dynamic> toJson() {
-    return {
-      'action': 'resetPassword',
-      'username': username,
-    };
-  }
-
-  @override
-  bool operator ==(Object other) =>
-      identical(this, other) ||
-      other is ResetPasswordInput &&
-          username == other.username;
-
-  @override
-  int get hashCode => username.hashCode;
-
-  @override
-  String toString() => 'ResetPasswordInput(username: $username)';
-}
-
-class ConfirmResetPasswordInput extends AuthApiSetAuthStateInput {
+class ConfirmResetPasswordInput extends AuthActionInput {
   final String username;
   final String code;
   final String newPassword;
@@ -843,35 +1148,28 @@ class ConfirmResetPasswordInput extends AuthApiSetAuthStateInput {
   int get hashCode => Object.hash(username, code, newPassword);
 
   @override
-  String toString() => 'ConfirmResetPasswordInput(username: $username, code: $code, newPassword: $newPassword)';
+  String toString() =>
+      'ConfirmResetPasswordInput(username: $username, code: $code, newPassword: $newPassword)';
 }
 
-class AutoSignInInput extends AuthApiSetAuthStateInput {
+class AutoSignInInput extends AuthActionInput {
   final String username;
 
-  const AutoSignInInput({
-    required this.username,
-  });
+  const AutoSignInInput({required this.username});
 
   factory AutoSignInInput.fromJson(Map<String, dynamic> json) {
-    return AutoSignInInput(
-      username: json['username'] as String,
-    );
+    return AutoSignInInput(username: json['username'] as String);
   }
 
   @override
   Map<String, dynamic> toJson() {
-    return {
-      'action': 'autoSignIn',
-      'username': username,
-    };
+    return {'action': 'autoSignIn', 'username': username};
   }
 
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
-      other is AutoSignInInput &&
-          username == other.username;
+      other is AutoSignInInput && username == other.username;
 
   @override
   int get hashCode => username.hashCode;
@@ -880,16 +1178,11 @@ class AutoSignInInput extends AuthApiSetAuthStateInput {
   String toString() => 'AutoSignInInput(username: $username)';
 }
 
-
-
-class ConfirmSignInInput extends AuthApiSetAuthStateInput {
+class ConfirmSignInInput extends AuthActionInput {
   final String session;
   final ConfirmSignInInputChallenge challenge;
 
-  const ConfirmSignInInput({
-    required this.session,
-    required this.challenge,
-  });
+  const ConfirmSignInInput({required this.session, required this.challenge});
 
   factory ConfirmSignInInput.fromJson(Map<String, dynamic> json) {
     return ConfirmSignInInput(
@@ -918,33 +1211,256 @@ class ConfirmSignInInput extends AuthApiSetAuthStateInput {
   int get hashCode => Object.hash(session, challenge);
 
   @override
-  String toString() => 'ConfirmSignInInput(session: $session, challenge: $challenge)';
+  String toString() =>
+      'ConfirmSignInInput(session: $session, challenge: $challenge)';
 }
 
+class StartPasskeyRegistrationInput extends AuthActionInput {
+  const StartPasskeyRegistrationInput();
 
+  factory StartPasskeyRegistrationInput.fromJson(Map<String, dynamic> json) {
+    return StartPasskeyRegistrationInput();
+  }
 
-class AuthApiApi {
-  final BlocksClient _client;
-  AuthApiApi(this._client);
+  @override
+  Map<String, dynamic> toJson() {
+    return {'action': 'startPasskeyRegistration'};
+  }
 
-  Future<AuthState> setAuthState({required AuthApiSetAuthStateInput input}) async {
-    final params = <String, dynamic>{
-      'input': input.toJson(),
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) || other is StartPasskeyRegistrationInput;
+
+  @override
+  int get hashCode => runtimeType.hashCode;
+
+  @override
+  String toString() => 'StartPasskeyRegistrationInput()';
+}
+
+class CompletePasskeyRegistrationInput extends AuthActionInput {
+  final String credential;
+
+  const CompletePasskeyRegistrationInput({required this.credential});
+
+  factory CompletePasskeyRegistrationInput.fromJson(Map<String, dynamic> json) {
+    return CompletePasskeyRegistrationInput(
+      credential: json['credential'] as String,
+    );
+  }
+
+  @override
+  Map<String, dynamic> toJson() {
+    return {'action': 'completePasskeyRegistration', 'credential': credential};
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CompletePasskeyRegistrationInput &&
+          credential == other.credential;
+
+  @override
+  int get hashCode => credential.hashCode;
+
+  @override
+  String toString() =>
+      'CompletePasskeyRegistrationInput(credential: $credential)';
+}
+
+class ListPasskeysInput extends AuthActionInput {
+  const ListPasskeysInput();
+
+  factory ListPasskeysInput.fromJson(Map<String, dynamic> json) {
+    return ListPasskeysInput();
+  }
+
+  @override
+  Map<String, dynamic> toJson() {
+    return {'action': 'listPasskeys'};
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) || other is ListPasskeysInput;
+
+  @override
+  int get hashCode => runtimeType.hashCode;
+
+  @override
+  String toString() => 'ListPasskeysInput()';
+}
+
+class DeletePasskeyInput extends AuthActionInput {
+  final String credentialId;
+
+  const DeletePasskeyInput({required this.credentialId});
+
+  factory DeletePasskeyInput.fromJson(Map<String, dynamic> json) {
+    return DeletePasskeyInput(credentialId: json['credentialId'] as String);
+  }
+
+  @override
+  Map<String, dynamic> toJson() {
+    return {'action': 'deletePasskey', 'credentialId': credentialId};
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is DeletePasskeyInput && credentialId == other.credentialId;
+
+  @override
+  int get hashCode => credentialId.hashCode;
+
+  @override
+  String toString() => 'DeletePasskeyInput(credentialId: $credentialId)';
+}
+
+class SetUpTotpInput extends AuthActionInput {
+  const SetUpTotpInput();
+
+  factory SetUpTotpInput.fromJson(Map<String, dynamic> json) {
+    return SetUpTotpInput();
+  }
+
+  @override
+  Map<String, dynamic> toJson() {
+    return {'action': 'setUpTotp'};
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) || other is SetUpTotpInput;
+
+  @override
+  int get hashCode => runtimeType.hashCode;
+
+  @override
+  String toString() => 'SetUpTotpInput()';
+}
+
+class VerifyTotpSetupInput extends AuthActionInput {
+  final String code;
+
+  const VerifyTotpSetupInput({required this.code});
+
+  factory VerifyTotpSetupInput.fromJson(Map<String, dynamic> json) {
+    return VerifyTotpSetupInput(code: json['code'] as String);
+  }
+
+  @override
+  Map<String, dynamic> toJson() {
+    return {'action': 'verifyTotpSetup', 'code': code};
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is VerifyTotpSetupInput && code == other.code;
+
+  @override
+  int get hashCode => code.hashCode;
+
+  @override
+  String toString() => 'VerifyTotpSetupInput(code: $code)';
+}
+
+class GetMfaPreferenceInput extends AuthActionInput {
+  const GetMfaPreferenceInput();
+
+  factory GetMfaPreferenceInput.fromJson(Map<String, dynamic> json) {
+    return GetMfaPreferenceInput();
+  }
+
+  @override
+  Map<String, dynamic> toJson() {
+    return {'action': 'getMfaPreference'};
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) || other is GetMfaPreferenceInput;
+
+  @override
+  int get hashCode => runtimeType.hashCode;
+
+  @override
+  String toString() => 'GetMfaPreferenceInput()';
+}
+
+class UpdateMfaPreferenceInput extends AuthActionInput {
+  final UpdateMfaPreferenceInputSms? sms;
+  final UpdateMfaPreferenceInputTotp? totp;
+  final UpdateMfaPreferenceInputEmail? email;
+
+  const UpdateMfaPreferenceInput({this.sms, this.totp, this.email});
+
+  factory UpdateMfaPreferenceInput.fromJson(Map<String, dynamic> json) {
+    return UpdateMfaPreferenceInput(
+      sms: json['sms'] != null
+          ? UpdateMfaPreferenceInputSms.fromJson(json['sms'] as String)
+          : null,
+      totp: json['totp'] != null
+          ? UpdateMfaPreferenceInputTotp.fromJson(json['totp'] as String)
+          : null,
+      email: json['email'] != null
+          ? UpdateMfaPreferenceInputEmail.fromJson(json['email'] as String)
+          : null,
+    );
+  }
+
+  @override
+  Map<String, dynamic> toJson() {
+    return {
+      'action': 'updateMfaPreference',
+      if (sms != null) 'sms': sms?.toJson(),
+      if (totp != null) 'totp': totp?.toJson(),
+      if (email != null) 'email': email?.toJson(),
     };
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UpdateMfaPreferenceInput &&
+          sms == other.sms &&
+          totp == other.totp &&
+          email == other.email;
+
+  @override
+  int get hashCode => Object.hash(sms, totp, email);
+
+  @override
+  String toString() =>
+      'UpdateMfaPreferenceInput(sms: $sms, totp: $totp, email: $email)';
+}
+
+class AuthApi {
+  final BlocksClient _client;
+  AuthApi(this._client);
+
+  Future<AuthState> setAuthState({required AuthActionInput input}) async {
+    final params = <dynamic>[input.toJson()];
     final result = await _client.call('authApi.setAuthState', params);
     return AuthState.fromJson(result as Map<String, dynamic>);
   }
 }
 
-
-// --- Blocks Client ---
+// --- CDK Blocks Client ---
 
 class Blocks {
-  late final AuthApiApi authApi;
+  late final AuthApi authApi;
+  late final BlocksClient _client;
 
   Blocks({required String baseUrl, SessionStore? sessionStore}) {
     final client = BlocksClient(baseUrl: baseUrl, sessionStore: sessionStore);
-    authApi = AuthApiApi(client);
+    _client = client;
+    authApi = AuthApi(client);
   }
-}
 
+  /// Closes the client. A call after this throws a [ClientClosedException],
+  /// and so does an `OidcClient` one of its calls returned. Closing twice
+  /// does nothing more.
+  void close() => _client.close();
+}

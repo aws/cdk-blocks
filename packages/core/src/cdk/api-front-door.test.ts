@@ -21,8 +21,8 @@ import {
 	scheduleApiFrontDoor,
 } from './api-front-door.js';
 
-/** A shared gateway URL has the shape `https://{host}/{stage}/aws-blocks/api`. */
-const GATEWAY_URL = 'https://abc123.execute-api.us-east-1.amazonaws.com/prod/aws-blocks/api';
+/** A shared gateway URL has the shape `https://{host}/{stage}/cdk-blocks/api`. */
+const GATEWAY_URL = 'https://abc123.execute-api.us-east-1.amazonaws.com/prod/cdk-blocks/api';
 
 function distributionWith(stack: cdk.Stack, origin: IOrigin): Distribution {
 	return new Distribution(stack, 'D', { defaultBehavior: { origin, ...API_BEHAVIOR_OPTIONS } });
@@ -42,7 +42,7 @@ function soleDistributionConfig(stack: cdk.Stack): {
 describe('httpOriginFromEndpoint', () => {
 	test('takes the host as the domain and the /{stage} segment as the OriginPath', () => {
 		// The REST API URL embeds its stage. Without it as `originPath`, a viewer
-		// request for /aws-blocks/api would reach the gateway without a stage and
+		// request for /cdk-blocks/api would reach the gateway without a stage and
 		// 403 — invisible until deploy.
 		const stack = new cdk.Stack(new cdk.App(), 'S');
 		distributionWith(stack, httpOriginFromEndpoint(GATEWAY_URL));
@@ -60,7 +60,7 @@ describe('httpOriginFromEndpoint', () => {
 		const stack = new cdk.Stack(new cdk.App(), 'S');
 		const api = new cdk.aws_apigateway.RestApi(stack, 'Api');
 		api.root.addMethod('ANY');
-		const gatewayUrl = `${api.url}aws-blocks/api`;
+		const gatewayUrl = `${api.url}cdk-blocks/api`;
 		distributionWith(stack, httpOriginFromEndpoint(gatewayUrl));
 
 		const origin = soleDistributionConfig(stack).Origins[0];
@@ -197,5 +197,51 @@ describe('resolveApiFrontDoor', () => {
 				new RegExp(`apiFrontDoor must be 'apigateway' or 'cloudfront' \\(got "${value}"\\)`),
 			);
 		}
+	});
+});
+
+// A handler behind the gateway gets the gateway's own `Host` from CloudFront, so
+// the distribution stamps the viewer's host, and the backend's config lists the
+// hosts a handler may take from that stamp.
+describe('cloudfront: the viewer host reaches handlers behind the gateway', () => {
+	/** The parts of the synthesized template these tests read. */
+	type Association = { EventType: string; FunctionARN: { 'Fn::GetAtt': [string, string] } };
+	type Resources = Record<
+		string,
+		{
+			Type: string;
+			Properties: { FunctionCode?: string; DistributionConfig?: { DefaultCacheBehavior: { FunctionAssociations?: Association[] } } };
+		}
+	>;
+	type ViewerRequest = (event: unknown) => { headers: Record<string, { value: string } | undefined> };
+
+	const synth = () => {
+		const stack = new cdk.Stack(new cdk.App(), 'S');
+		scheduleApiFrontDoor(stack, true, GATEWAY_URL);
+		const resources = Template.fromStack(stack).toJSON().Resources as Resources;
+		const [, distribution] = Object.entries(resources).find(([, r]) => r.Type === 'AWS::CloudFront::Distribution') ?? [];
+		const config = distribution?.Properties.DistributionConfig;
+		assert.ok(config, 'one distribution');
+		return { resources, config };
+	};
+
+	test('the gateway behavior stamps the viewer host over a client copy, and keeps the dev-server X-Forwarded-Host', () => {
+		const { resources, config } = synth();
+		const associations = config.DefaultCacheBehavior.FunctionAssociations;
+		assert.strictEqual(associations?.length, 1, 'one viewer-request function');
+		assert.strictEqual(associations[0].EventType, 'viewer-request');
+		const code = String(resources[associations[0].FunctionARN['Fn::GetAtt'][0]]?.Properties.FunctionCode);
+		const viewerRequest = new Function(`${code}\nreturn handler;`)() as ViewerRequest;
+		const forwarded = viewerRequest({
+			request: {
+				headers: {
+					host: { value: 'd111.cloudfront.net' },
+					'x-blocks-public-host': { value: 'attacker.example' },
+					'x-forwarded-host': { value: 'localhost:3000' },
+				},
+			},
+		});
+		assert.strictEqual(forwarded.headers['x-blocks-public-host']?.value, 'd111.cloudfront.net');
+		assert.strictEqual(forwarded.headers['x-forwarded-host']?.value, 'localhost:3000', 'the sandbox dev server names its origin');
 	});
 });

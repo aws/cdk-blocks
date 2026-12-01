@@ -10,6 +10,7 @@ import { randomUUID } from 'node:crypto';
 import * as http from 'node:http';
 import * as net from 'node:net';
 import type { AddressInfo } from 'node:net';
+import { apiNamespaceFilterFromEnv } from './api-placement.js';
 import { registerBuiltinRoutes } from './builtin-routes.js';
 import {
   CLIENT_USER_AGENT_HEADER,
@@ -18,12 +19,13 @@ import {
   FORWARDED_HOST_HEADER,
   FORWARDED_STAGE_HEADER,
   isRpcPath,
+  PUBLIC_HOST_HEADER,
 } from './constants.js';
 import { buildCorsHeaders } from './cors.js';
 import { createDispatcher, rpcResponseHeaders } from './dispatch.js';
 import type { Dispatcher, DispatchRequest, DispatchResponse } from './dispatch.js';
 import { lockRouteRegistry } from './raw-route.js';
-import { isLoopbackForwardedHost } from './request-context.js';
+import { isLoopbackForwardedHost, trustedPublicHost } from './request-context.js';
 import { MAX_RPC_BODY_BYTES, payloadTooLargeResponse } from './rpc.js';
 
 /** @internal */
@@ -135,7 +137,7 @@ interface RequestEnv {
 }
 
 /**
- * Serve a backend module (the app's `aws-blocks/index.ts`) over HTTP.
+ * Serve a backend module (the app's `cdk-blocks/index.ts`) over HTTP.
  *
  * Call after config is loaded and the backend is imported. Registers the
  * built-in routes and locks the route registry, as the Lambda handler does on
@@ -149,26 +151,30 @@ export async function serveHttp(backend: unknown, options: ServeHttpOptions = {}
   const healthPort =
     options.healthPort === undefined ? DEFAULT_HEALTH_PORT : validPortOption('healthPort', options.healthPort);
   if (port !== 0 && port === healthPort) {
-    throw new Error(`[Blocks] The request port and healthPort must differ, both are ${port}`);
+    throw new Error(`[AWS CDK Blocks] The request port and healthPort must differ, both are ${port}`);
   }
   const drainTimeoutMs = options.drainTimeoutMs ?? DEFAULT_DRAIN_TIMEOUT_MS;
   if (!Number.isFinite(drainTimeoutMs) || drainTimeoutMs < 0 || drainTimeoutMs > MAX_TIMER_DELAY_MS) {
     throw new Error(
-      `[Blocks] drainTimeoutMs must be a number from 0 to ${MAX_TIMER_DELAY_MS}, got ${String(drainTimeoutMs)}`,
+      `[AWS CDK Blocks] drainTimeoutMs must be a number from 0 to ${MAX_TIMER_DELAY_MS}, got ${String(drainTimeoutMs)}`,
     );
   }
   const maxBodyBytes = options.maxBodyBytes ?? MAX_RPC_BODY_BYTES;
   // A non-integer limit (NaN in particular) would fail every size comparison and
   // so disable the limit altogether.
   if (!Number.isSafeInteger(maxBodyBytes) || maxBodyBytes < 0) {
-    throw new Error(`[Blocks] maxBodyBytes must be a non-negative integer, got ${String(maxBodyBytes)}`);
+    throw new Error(`[AWS CDK Blocks] maxBodyBytes must be a non-negative integer, got ${String(maxBodyBytes)}`);
   }
   const publicOrigin = options.publicOrigin ?? process.env.BLOCKS_PUBLIC_ORIGIN;
   if (publicOrigin && !URL.canParse(publicOrigin)) {
-    throw new Error(`[Blocks] The public origin must be an absolute URL, got "${publicOrigin}"`);
+    throw new Error(`[AWS CDK Blocks] The public origin must be an absolute URL, got "${publicOrigin}"`);
   }
   const env: RequestEnv = {
-    dispatch: createDispatcher(backend, { rpcErrorLabel: 'HTTP Server RPC Error:' }),
+    // With `defaults.strictNamespacePlacement`, serve only the API namespaces placed on this compute.
+    dispatch: createDispatcher(backend, {
+      rpcErrorLabel: 'HTTP Server RPC Error:',
+      servesNamespace: apiNamespaceFilterFromEnv(),
+    }),
     maxBodyBytes,
     publicOrigin,
     trustForwardedHeaders: options.trustForwardedHeaders ?? false,
@@ -299,7 +305,7 @@ function portFromEnv(): number {
   if (raw === undefined || raw === '') return DEFAULT_PORT;
   const port = Number(raw);
   if (!Number.isInteger(port) || port < 1 || port > 65_535) {
-    throw new Error(`[Blocks] PORT must be an integer from 1 to 65535, got "${raw}"`);
+    throw new Error(`[AWS CDK Blocks] PORT must be an integer from 1 to 65535, got "${raw}"`);
   }
   return port;
 }
@@ -307,7 +313,7 @@ function portFromEnv(): number {
 /** A port option: an integer from 0 (any free port) to 65535. An invalid value fails fast. */
 function validPortOption(name: 'port' | 'healthPort', value: number): number {
   if (!Number.isInteger(value) || value < 0 || value > 65_535) {
-    throw new Error(`[Blocks] ${name} must be an integer from 0 to 65535, got ${String(value)}`);
+    throw new Error(`[AWS CDK Blocks] ${name} must be an integer from 0 to 65535, got ${String(value)}`);
   }
   return value;
 }
@@ -583,18 +589,37 @@ export function readBody(req: http.IncomingMessage, limit: number): Promise<Buff
 }
 
 /**
- * The origin a request arrived at, and the API Gateway stage prefix of that
- * origin's external URLs (`''` when there is none), in the order of
- * {@link buildRequestUrl}.
+ * Where a request arrived, in the order of {@link buildRequestUrl}: the origin and
+ * API Gateway stage prefix (`''` when there is none) of the base URL the backend is
+ * reachable at, and the origin the client called, which `ctx.request.url` reports.
+ * A loopback forwarded host contributes only its host: its own query, fragment or
+ * userinfo (`localhost:3000?a=b#c`) never rides along, as in the Lambda handler.
+ * Behind a CDK Blocks CloudFront front door the client called the door's host (a
+ * trusted `x-blocks-public-host`), while the base URL stays the one the door
+ * stamped, as on Lambda.
  */
 function resolveRequestOrigin(
   req: http.IncomingMessage,
   publicOrigin: string | undefined,
   trustForwardedHeaders: boolean,
-): { origin: URL; stagePrefix: string } {
+): { origin: URL; stagePrefix: string; viewerOrigin: URL } {
   const forwardedHost = header(req, 'x-forwarded-host');
+  if (isLoopbackForwardedHost(forwardedHost)) {
+    const origin = new URL(new URL(`http://${forwardedHost}`).origin);
+    return { origin, stagePrefix: '', viewerOrigin: origin };
+  }
+  const base = resolveBaseOrigin(req, publicOrigin, trustForwardedHeaders);
+  const publicHost = trustedPublicHost(header(req, PUBLIC_HOST_HEADER));
+  return { ...base, viewerOrigin: publicHost ? new URL(`https://${publicHost}`) : base.origin };
+}
+
+/** The base origin and stage of a request with no loopback forwarded host (see {@link resolveRequestOrigin}). */
+function resolveBaseOrigin(
+  req: http.IncomingMessage,
+  publicOrigin: string | undefined,
+  trustForwardedHeaders: boolean,
+): { origin: URL; stagePrefix: string } {
   const stampedHost = trustForwardedHeaders ? header(req, FORWARDED_HOST_HEADER) : undefined;
-  if (isLoopbackForwardedHost(forwardedHost)) return { origin: new URL(`http://${forwardedHost}`), stagePrefix: '' };
   if (stampedHost) {
     const stamped = header(req, FORWARDED_STAGE_HEADER);
     const stagePrefix = stamped && STAGE_PATTERN.test(stamped) ? `/${stamped}` : '';
@@ -612,11 +637,17 @@ function resolveRequestOrigin(
  *    `http://<that host><path>`, no stage. Applies with or without
  *    `trustForwardedHeaders`, as in the Lambda handler; only a loopback host is
  *    taken, so it never yields anything but a loopback `http://` URL.
- * 2. With `trustForwardedHeaders`, a front-door-stamped {@link FORWARDED_HOST_HEADER}:
+ * 2. A front-door host in `x-blocks-public-host` that is one of the backend's own
+ *    CloudFront front-door hosts (see {@link trustedPublicHost}):
+ *    `https://<host><path>` — exactly what the Lambda handler reports behind the
+ *    same door, whether the door reached this container straight or through the
+ *    gateway. Several values (a client copy under another letter case) are never
+ *    one of those hosts, so they fall through.
+ * 3. With `trustForwardedHeaders`, a front-door-stamped {@link FORWARDED_HOST_HEADER}:
  *    `https://<host><path>`. The path is the route path, with no stage, as on
  *    Lambda; a stamped {@link FORWARDED_STAGE_HEADER} goes to {@link buildRequestBaseUrl}.
- * 3. The configured public origin (`BLOCKS_PUBLIC_ORIGIN`).
- * 4. The request's own `Host`, over plain HTTP (local `docker run`).
+ * 4. The configured public origin (`BLOCKS_PUBLIC_ORIGIN`).
+ * 5. The request's own `Host`, over plain HTTP (local `docker run`).
  *
  * The request target only ever supplies the path and query: a `//host/...` or
  * absolute-form target can never move the URL to another host.
@@ -625,7 +656,7 @@ function resolveRequestOrigin(
  */
 export function buildRequestUrl(req: http.IncomingMessage, publicOrigin?: string, trustForwardedHeaders = false): URL {
   const { pathname, search } = splitTarget(req.url ?? '/');
-  const url = resolveRequestOrigin(req, publicOrigin, trustForwardedHeaders).origin;
+  const url = new URL(resolveRequestOrigin(req, publicOrigin, trustForwardedHeaders).viewerOrigin);
   // Assign the path rather than resolving the target against the origin.
   url.pathname = pathname;
   // Re-serialize the query the way the Lambda handler does (it rebuilds it from
@@ -636,9 +667,10 @@ export function buildRequestUrl(req: http.IncomingMessage, publicOrigin?: string
 
 /**
  * The externally reachable base URL of a request (`getRequestBaseUrl()`): the
- * origin of {@link buildRequestUrl} plus the stamped API Gateway stage
+ * origin the front door stamped plus the stamped API Gateway stage
  * (`https://<host>/prod`), with no trailing slash, as the Lambda handler reports
- * it for the same request.
+ * it for the same request. Behind a CDK Blocks CloudFront front door it stays that
+ * stamped origin, while {@link buildRequestUrl} reports the host the client called.
  *
  * @internal Exported for testing only.
  */

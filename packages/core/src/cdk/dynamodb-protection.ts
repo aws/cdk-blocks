@@ -10,7 +10,7 @@ import { type KmsBlockIdentity, type KmsEncryptionOption, resolveKmsEncryption }
 
 export type { ExternalKmsKeyRef } from './kms-encryption.js';
 
-/** The per-block durability/encryption options every Blocks DynamoDB table reads. */
+/** The per-block durability/encryption options every CDK Blocks DynamoDB table reads. */
 export interface DynamoDbProtectionOptions {
 	readonly encryption?: KmsEncryptionOption;
 	readonly pointInTimeRecovery?: boolean | { retentionDays: number };
@@ -43,9 +43,9 @@ export interface ResolvedDynamoDbProtection {
 
 /**
  * Resolve the shared DynamoDB protection knobs — point-in-time recovery and
- * encryption — that `bb-kv-store` and `bb-distributed-table` both expose. These
- * are the only two Blocks-provisioned DynamoDB tables; sharing one resolver
- * keeps their behaviour (and its warnings) from drifting apart.
+ * encryption — that `bb-kv-store` exposes. It is the only CDK Blocks-provisioned
+ * DynamoDB table (every form of `KVStore` shares it); keeping the resolver here
+ * rather than in the block keeps the behaviour (and its warnings) in one place.
  *
  * Durability (`removalPolicy` / `deletionProtection`) is intentionally NOT
  * resolved here: the two blocks surface it through different options
@@ -66,7 +66,7 @@ export function resolveDynamoDbProtection(
 	const { warningPrefix } = identity;
 	// `encryption` accepts two string literals or an ExternalKmsKeyRef
 	// (a `{ __brand: 'ExternalKmsKeyRef', keyArn }` from `fromKmsKey`). The
-	// shared resolver warns on anything else and falls back to 'aws-managed'.
+	// shared resolver fails the synth on anything else (it never falls back to 'aws-managed').
 	const kms = resolveKmsEncryption(scope, options?.encryption, identity);
 
 	// PITR is one knob (`boolean | { retentionDays }`) resolved from the

@@ -17,7 +17,7 @@ public final nonisolated class Api: Sendable {
     public func search(query: Search.Query) async throws -> Search.Result {
         let request = BlocksRequest(method: "api.search", params: [query], id: BlocksRequest.nextId())
         let result = try await client.execute(request)
-        guard let result else { throw RPCError(message: "Unexpected null result for api.search") }
+        guard let result else { throw TransportError(message: "Unexpected null result for api.search") }
         return try JSONDecoder().decode(Search.Result.self, from: result)
     }
 
@@ -31,7 +31,7 @@ public final nonisolated class Api: Sendable {
 
     public enum Search {
 
-        public struct Query_Variant1: Codable {
+        public struct Query_Variant1: Codable, Sendable {
             public let fuzzy: Bool?
             public let text: String
 
@@ -45,34 +45,49 @@ public final nonisolated class Api: Sendable {
                 try c.encodeIfPresent(self.fuzzy, forKey: .fuzzy)
                 try c.encode(self.text, forKey: .text)
             }
+
+            public init(fuzzy: Bool? = nil, text: String) {
+                self.fuzzy = fuzzy
+                self.text = text
+            }
         }
 
-        public enum Query: Codable {
-            case query_Variant0
+        public enum Query: Codable, Sendable {
+            case query_Variant0(String)
             case query_Variant1(Query_Variant1)
 
             public func encode(to encoder: Encoder) throws {
                 switch self {
-                case .query_Variant0:
-                    _ = encoder.container(keyedBy: EmptyKey.self)
+                case .query_Variant0(let payload):
+                    var container = encoder.singleValueContainer()
+                    try container.encode(payload)
                 case .query_Variant1(let payload):
                     try payload.encode(to: encoder)
                 }
             }
 
             public init(from decoder: Decoder) throws {
-                if let value = try? Query_Variant1(from: decoder) {
-                    self = .query_Variant1(value)
+                var lastError: Error?
+                do {
+                    self = .query_Variant0(try decoder.singleValueContainer().decode(String.self))
                     return
-                }
-                self = .query_Variant0
+                } catch { lastError = error }
+                do {
+                    self = .query_Variant1(try Query_Variant1(from: decoder))
+                    return
+                } catch { lastError = error }
+                throw lastError ?? DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "No Query variant matched"))
             }
 
             private enum EmptyKey: CodingKey {}
         }
 
-        public struct Result: Codable {
+        public struct Result: Codable, Sendable {
             public let count: Int
+
+            public init(count: Int) {
+                self.count = count
+            }
         }
     }
 }
@@ -110,5 +125,5 @@ public final nonisolated class Blocks: Sendable {
 // MARK: - Servers
 
 public nonisolated enum Servers {
-    public static let local = BlocksServer(name: "local", url: "http://localhost:3001/aws-blocks/api")
+    public static let local = BlocksServer(name: "local", url: "http://localhost:3001/cdk-blocks/api")
 }

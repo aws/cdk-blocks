@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * @aws-blocks/bb-realtime — Local dev (mock) entry point.
+ * @aws-cdk-blocks/bb-realtime — Local dev (mock) entry point.
  *
  * Provides the `Realtime` class for typed real-time pub/sub channels.
  * In local dev, uses EventEmitter for in-process pub/sub and a WebSocket
@@ -11,11 +11,12 @@
  * Resolved via the `default` condition in package.json.
  */
 
-import { Scope, registerSdkIdentifiers } from '@aws-blocks/core';
-import type { ScopeParent } from '@aws-blocks/core';
+import { Scope, registerSdkIdentifiers } from '@aws-cdk-blocks/core';
+import type { ScopeParent } from '@aws-cdk-blocks/core';
 import type { StandardSchemaV1 } from '@standard-schema/spec';
 import { EventEmitter } from 'events';
 import type {
+	GetChannelOptions,
 	NamespaceConfig,
 	NamespaceDefs,
 	RealtimeChannel,
@@ -25,18 +26,19 @@ import type {
 	SubscribeOptions,
 } from './types.js';
 import { RealtimeErrors } from './errors.js';
-import { blocksError, validateSchema, mintChannelToken, mintConnectToken, validateChannelPath, validatePublishSize } from './utils.js';
-import { getBroadcastBus, LOCAL_TOKEN_SECRET } from './local-dev.js';
-import { Logger } from '@aws-blocks/bb-logger';
-import type { ChildLogger } from '@aws-blocks/bb-logger';
+import { blocksError, emitCopies, validateSchema, mintChannelToken, mintConnectToken, validateChannelPath, validateChannelName, resolveChannelTokenScope, validatePublishSize, validatePrincipal, validateRevokePrincipal } from './utils.js';
+import { getBroadcastBus, LOCAL_TOKEN_SECRET, revokePrincipal } from './local-dev.js';
+import { Logger } from '@aws-cdk-blocks/bb-logger';
+import type { ChildLogger } from '@aws-cdk-blocks/bb-logger';
 import { BB_NAME, BB_VERSION } from './version.js';
-import { assertNotMockInDeployedEnv } from '@aws-blocks/core/bb-utils';
+import { assertNotMockInDeployedEnv } from '@aws-cdk-blocks/core/bb-utils';
 
 // Fail closed if this mock entry loads in a deployed env — see assertNotMockInDeployedEnv.
 assertNotMockInDeployedEnv('bb-realtime');
 
 export { RealtimeErrors } from './errors.js';
 export type {
+	GetChannelOptions,
 	NamespaceConfig,
 	NamespaceDefs,
 	RealtimeChannel,
@@ -46,6 +48,7 @@ export type {
 	RealtimeOptions,
 	SubscribeOptions,
 	DisconnectReason,
+	InferMessage,
 } from './types.js';
 
 // ── Broadcast bus for WebSocket bridge ──────────────────────────────────────
@@ -69,6 +72,8 @@ globalEmitter.setMaxListeners(1000);
  * **Best practices:**
  * - Use descriptive namespace names (`cursors`, `chat`, `notifications`)
  * - Use channels for dynamic scoping (`room-123`, `user-456`)
+ * - A channel handle also opens the channel's `/`-separated sub-channels by default;
+ *   pass `{ scope: 'exact' }` to `getChannel()` when a sub-channel can belong to someone else
  * - Keep message payloads small — large payloads increase latency and cost
  * - Return channel handles from API methods for seamless client hydration
  *
@@ -78,7 +83,7 @@ globalEmitter.setMaxListeners(1000);
  *
  * @example
  * ```typescript
- * import { Realtime } from '@aws-blocks/bb-realtime';
+ * import { Realtime } from '@aws-cdk-blocks/bb-realtime';
  * import { z } from 'zod';
  *
  * const cursorSchema = z.object({ userId: z.string(), x: z.number(), y: z.number() });
@@ -111,8 +116,8 @@ export const Realtime: {
 		super(id, { parent: scope, bbName: BB_NAME, bbVersion: BB_VERSION });
 		this.log = options?.logger ?? new Logger(this, 'logger', { level: 'error' });
 
-		this.registerClientMiddleware('@aws-blocks/bb-realtime/mock-middleware');
-		this.registerDevAttachment('@aws-blocks/bb-realtime/ws-server');
+		this.registerClientMiddleware('@aws-cdk-blocks/bb-realtime/mock-middleware');
+		this.registerDevAttachment('@aws-cdk-blocks/bb-realtime/ws-server');
 
 		this._namespaces = new Map();
 		for (const [name, config] of Object.entries(options.namespaces)) {
@@ -129,11 +134,13 @@ export const Realtime: {
 
 	async publish(namespace: string, channel: string, data: unknown): Promise<void> {
 		const ns = this._ns(namespace);
+		validateChannelName(channel);
 		await validateSchema(ns.schema, data);
 		const fullChannel = `${ns.prefix}/${channel}`;
 		validateChannelPath(fullChannel);
 		validatePublishSize(fullChannel, data);
-		globalEmitter.emit(fullChannel, data);
+		// Each subscriber gets its own JSON copy, as it would from the WebSocket on AWS.
+		emitCopies(globalEmitter, fullChannel, data);
 		if (getBroadcastBus()) {
 			getBroadcastBus()!.emit('broadcast', { channel: fullChannel, data });
 		}
@@ -141,18 +148,23 @@ export const Realtime: {
 
 	subscribe(namespace: string, channel: string, handler: (message: unknown) => void): () => void {
 		const ns = this._ns(namespace);
+		validateChannelName(channel);
 		const fullChannel = `${ns.prefix}/${channel}`;
 		validateChannelPath(fullChannel);
 		globalEmitter.on(fullChannel, handler);
 		return () => { globalEmitter.off(fullChannel, handler); };
 	}
 
-	async getChannel(namespace: string, channel: string): Promise<RealtimeChannel<unknown>> {
+	async getChannel(namespace: string, channel: string, options?: GetChannelOptions): Promise<RealtimeChannel<unknown>> {
 		const ns = this._ns(namespace);
+		const tokenScope = resolveChannelTokenScope(options);
+		const principal = options?.principal;
+		validatePrincipal(principal);
+		validateChannelName(channel);
 		const fullChannel = `${ns.prefix}/${channel}`;
 		validateChannelPath(fullChannel);
-		const token = mintChannelToken(fullChannel, LOCAL_TOKEN_SECRET);
-		const connectToken = mintConnectToken(this.fullId, LOCAL_TOKEN_SECRET);
+		const token = mintChannelToken(fullChannel, LOCAL_TOKEN_SECRET, undefined, tokenScope, principal);
+		const connectToken = mintConnectToken(this.fullId, LOCAL_TOKEN_SECRET, undefined, principal);
 		return {
 			subscribe(handlerOrOptions: ((message: unknown) => void) | SubscribeOptions, _options?: never): RealtimeSubscription {
 				const handler = typeof handlerOrOptions === 'function' ? handlerOrOptions : handlerOrOptions.onMessage;
@@ -172,6 +184,11 @@ export const Realtime: {
 				};
 			},
 		};
+	}
+
+	async revokeAccess(principal: string): Promise<void> {
+		validateRevokePrincipal(principal);
+		revokePrincipal(principal);
 	}
 
 	static namespace<M>(schema: StandardSchemaV1<M>): NamespaceConfig<M> {

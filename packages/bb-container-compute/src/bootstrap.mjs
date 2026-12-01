@@ -7,11 +7,13 @@
  * WHY THIS EXISTS
  * ---------------
  * The container compute deploys with NO local Docker build: it runs a stock
- * public Node image (`public.ecr.aws/docker/library/node:24-slim` by default, or
- * the customer's `image`) verbatim, and the application code (`main.js` +
- * `worker.js`) is shipped separately as an S3 asset. A task command override runs
- * this script at boot; it downloads both bundles to `/app` and execs
- * `node /app/main.js`.
+ * public Node image (by default `public.ecr.aws/docker/library/node:24-slim`,
+ * pinned by digest; or the customer's `image`) verbatim, and the application
+ * code (`main.js` + `worker.js`) is shipped separately as an S3 asset. A task
+ * command override runs this script at boot; it downloads both bundles to
+ * `BLOCKS_APP_DIR` (`/app` when unset) and execs `node <dir>/main.js`. The
+ * default image runs as its unprivileged `node` user and boots from
+ * `/home/node/app`, a directory that user owns; a custom image boots from `/app`.
  *
  * HARD CONSTRAINT: this file runs BEFORE the app bundles exist on disk, on a
  * stock Node image that has no AWS CLI, no curl, and no `@aws-sdk/*`. So it must
@@ -32,6 +34,7 @@
  *   BLOCKS_CODE_MAIN_KEY     S3 key of main.js (the parent bundle)
  *   BLOCKS_CODE_WORKER_KEY   S3 key of worker.js (the per-job worker bundle)
  *   BLOCKS_CODE_PKG_KEY      S3 key of package.json ({"type":"commonjs"})
+ *   BLOCKS_APP_DIR           directory to write the bundles to (default `/app`)
  *   AWS_REGION               region of the bucket (set by ECS)
  *   AWS_CONTAINER_CREDENTIALS_RELATIVE_URI   task-role creds endpoint (set by ECS)
  */
@@ -41,7 +44,7 @@ import { get as httpGet } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { spawn } from 'node:child_process';
 
-const APP_DIR = '/app';
+const APP_DIR = process.env.BLOCKS_APP_DIR || '/app';
 const CREDS_HOST = '169.254.170.2'; // ECS task metadata/credentials link-local address
 
 /** Minimal GET over http (used only for the link-local credentials endpoint). */
@@ -71,7 +74,7 @@ async function getTaskCredentials() {
 	const full = process.env.AWS_CONTAINER_CREDENTIALS_FULL_URI;
 	if (!rel && !full) {
 		throw new Error(
-			'[Blocks bootstrap] no ECS container credentials endpoint — AWS_CONTAINER_CREDENTIALS_RELATIVE_URI/FULL_URI unset. ' +
+			'no ECS container credentials endpoint — AWS_CONTAINER_CREDENTIALS_RELATIVE_URI/FULL_URI unset. ' +
 				'This script expects to run as an ECS task with a task role.',
 		);
 	}
@@ -177,22 +180,24 @@ async function main() {
 	];
 	if (!bucket || !region || files.some((f) => !f.key)) {
 		throw new Error(
-			`[Blocks bootstrap] missing config: BLOCKS_CODE_BUCKET=${bucket} AWS_REGION=${region} ` +
+			`missing config: BLOCKS_CODE_BUCKET=${bucket} AWS_REGION=${region} ` +
 				`MAIN_KEY=${files[0].key} WORKER_KEY=${files[1].key} PKG_KEY=${files[2].key}`,
 		);
 	}
 
-	const creds = await getTaskCredentials();
+	// Create the boot dir first, so a dir the container user can't write fails
+	// before any credentials are fetched.
 	mkdirSync(APP_DIR, { recursive: true });
+	const creds = await getTaskCredentials();
 
-	// Fetch each bundle by its exact S3 key and write it under /app with the name
-	// main.js runtime expects (BLOCKS_JOB_WORKER_ENTRY points at /app/worker.js).
+	// Fetch each bundle by its exact S3 key and write it under APP_DIR with the name
+	// main.js runtime expects (BLOCKS_JOB_WORKER_ENTRY points at <APP_DIR>/worker.js).
 	for (const { name, key } of files) {
 		const body = await s3Get(bucket, key, region, creds);
 		writeFileSync(`${APP_DIR}/${name}`, body);
 	}
 
-	console.log('[Blocks bootstrap] app bundles fetched; starting parent process');
+	console.log('[AWS CDK Blocks bootstrap] app bundles fetched; starting parent process');
 
 	// Exec the parent. Inherit stdio so container logs flow to the awslogs driver,
 	// and forward signals so ECS task stop drains gracefully.
@@ -207,6 +212,6 @@ async function main() {
 }
 
 main().catch((err) => {
-	console.error('[Blocks bootstrap] fatal:', err);
+	console.error('[AWS CDK Blocks bootstrap] fatal:', err);
 	process.exit(1);
 });

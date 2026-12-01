@@ -9,6 +9,7 @@
 // guard and how its payload format carries `Set-Cookie`, the container's
 // body-size limit.
 
+import type { ServesApiNamespace } from './api-placement.js';
 import { requestBaseUrl } from './common/request-base-url.js';
 import { CLIENT_USER_AGENT_HEADER, isRpcPath } from './constants.js';
 import { buildCorsHeaders, CORS_MAX_AGE, corsRejection, getCorsPatterns, isOriginAllowed } from './cors.js';
@@ -23,7 +24,7 @@ import {
   sanitizeCaughtError,
   successResponse,
 } from './rpc.js';
-import { isDispatchableExport, resolveApiMethod, resolveApiNamespace } from './rpc-dispatch.js';
+import { isDispatchableExport, resolveApiMethod, resolveApiNamespace, rpcErrorHttpStatus } from './rpc-dispatch.js';
 import type { RpcErrorInfo } from './rpc-error-metric.js';
 import { validateClientUserAgentToken } from './server/client-user-agent.js';
 import { errorResponseSetCookies } from './set-cookie.js';
@@ -113,6 +114,21 @@ export interface DispatcherOptions {
    * Default `false`.
    */
   listApisWhenNotFound?: boolean;
+  /**
+   * Runs each RPC method call and RawRoute handler, labelled `namespace.method`
+   * or `METHOD /path`. The local dev server uses it to trace an unhandled
+   * rejection back to its request. Default: calls `fn` directly.
+   */
+  runHandler?: <T>(label: string, fn: () => T | Promise<T>) => Promise<T>;
+  /**
+   * Which API namespaces (by export name) this compute serves. A call to any
+   * other namespace gets the same "not found" error as an unknown one, whichever
+   * RPC path it arrived on — so the bare `/cdk-blocks/api` endpoint can't run a
+   * namespace placed on another compute. Default: every namespace is served.
+   * The Lambda handler and the container HTTP server build it from the placement
+   * map in the compute's environment (see `apiNamespaceFilterFromEnv`).
+   */
+  servesNamespace?: ServesApiNamespace;
 }
 
 /**
@@ -121,10 +137,14 @@ export interface DispatcherOptions {
  * @internal
  */
 export interface DispatchCorsPolicy {
-  /** Whether a request carrying `Origin: origin` is refused with a 403. Called only for a non-empty origin. */
-  rejects(origin: string): boolean;
-  /** The CORS headers for a response to a request from `origin` (`''` when absent). */
-  headers(origin: string): Record<string, string>;
+  /**
+   * Whether a request carrying `Origin: origin` is refused with a 403. Called only for a non-empty origin.
+   * `request` is the request itself, for a policy that also depends on its method or `Host` (the local
+   * dev server refuses only state-changing requests from a foreign origin).
+   */
+  rejects(origin: string, request: DispatchRequest): boolean;
+  /** The CORS headers for a response to `request`, from `origin` (`''` when absent). */
+  headers(origin: string, request: DispatchRequest): Record<string, string>;
 }
 
 /**
@@ -154,7 +174,7 @@ export interface DispatchRpcTrace {
 /** The deployed CORS policy: the configured allowlist, when there is one. */
 const ALLOWLIST_CORS_POLICY: DispatchCorsPolicy = {
   rejects: (origin) => getCorsPatterns() !== null && !isOriginAllowed(origin),
-  headers: buildCorsHeaders,
+  headers: (origin) => buildCorsHeaders(origin),
 };
 
 /**
@@ -203,11 +223,11 @@ export function rpcResponseHeaders(corsHeaders: Record<string, string>): Record<
 }
 
 /**
- * Create the dispatcher for a backend module (the app's `aws-blocks/index.ts`).
+ * Create the dispatcher for a backend module (the app's `cdk-blocks/index.ts`).
  *
  * Handles, in order: cross-origin rejection, `OPTIONS` preflight, RawRoute
- * dispatch for any path outside `/aws-blocks/api`, and JSON-RPC for the
- * `/aws-blocks/api` subtree. Request cookies and the validated client user agent
+ * dispatch for any path outside `/cdk-blocks/api`, and JSON-RPC for the
+ * `/cdk-blocks/api` subtree. Request cookies and the validated client user agent
  * are available to handlers through {@link requestCookies} /
  * {@link requestClientUserAgent} for the duration of the call, and the request's
  * {@link DispatchRequest.baseUrl} through `getRequestBaseUrl()` ({@link requestBaseUrl}).
@@ -225,16 +245,18 @@ export function createDispatcher(backend: unknown, options: DispatcherOptions = 
   };
   const cors = options.cors ?? ALLOWLIST_CORS_POLICY;
   const trace = options.rpcTrace;
+  const runHandler = options.runHandler ?? (async <T>(_label: string, fn: () => T | Promise<T>): Promise<T> => fn());
+  const servesNamespace = options.servesNamespace;
   const logHandlerError = (failure: DispatchHandlerFailure, request: DispatchRequest, label: string): void => {
     if (options.logHandlerError) options.logHandlerError(failure);
     else logRequestError(request, label, failure.error);
   };
   return async (request) => {
     const { origin, method: httpMethod } = request;
-    const corsHeaders = cors.headers(origin);
+    const corsHeaders = cors.headers(origin, request);
 
     // Reject cross-origin requests from disallowed origins
-    if (origin && cors.rejects(origin)) {
+    if (origin && cors.rejects(origin, request)) {
       const rejection = corsRejection();
       return { kind: 'cors-rejected', status: rejection.statusCode, headers: rejection.headers, cookies: [], body: rejection.body };
     }
@@ -259,24 +281,25 @@ export function createDispatcher(backend: unknown, options: DispatcherOptions = 
     // agent stores (see below).
     const dispatchWithinStores = async (): Promise<DispatchResponse> => {
       // RawRoute dispatch — check path-based routes before falling through to RPC.
-      // The whole `/aws-blocks/api` subtree (the bare path and every per-namespace
-      // `/aws-blocks/api/{ns}` path) is RPC: dispatch takes the namespace from the
+      // The whole `/cdk-blocks/api` subtree (the bare path and every per-namespace
+      // `/cdk-blocks/api/{ns}` path) is RPC: dispatch takes the namespace from the
       // JSON-RPC body, and a per-namespace path must name the same one (see
       // parseRpcRequest), so skip RawRoute matching for it and fall through to RPC
-      // handling below.
+      // handling below. Both match a legacy `/aws-blocks/...` path as its
+      // `/cdk-blocks/...` twin.
       const requestPath = request.path;
       if (!isRpcPath(requestPath)) {
         const matched = matchRoute(httpMethod, requestPath);
         if (matched) {
-          return dispatchRawRoute(request, matched.route, matched.params, corsHeaders, logHandlerError);
+          return dispatchRawRoute(request, matched.route, matched.params, corsHeaders, logHandlerError, runHandler);
         }
         // No RawRoute matched and the path is not under the RPC endpoint — 404.
         // Log it: an unmatched route used to be entirely silent, which is what
-        // made a split route registry (duplicate @aws-blocks/core copies)
+        // made a split route registry (duplicate @aws-cdk-blocks/core copies)
         // undiagnosable from CloudWatch alone. The path is already in the front
         // door's access logs, so this adds no new category of data.
         const copies = getLoadedCoreCopies();
-        const copiesNote = copies > 1 ? ` — ${copies} copies of @aws-blocks/core are loaded` : '';
+        const copiesNote = copies > 1 ? ` — ${copies} copies of @aws-cdk-blocks/core are loaded` : '';
         const requestNote = request.requestId === undefined ? '' : ` [request ${request.requestId}]`;
         console.error(
           `No RawRoute matched ${httpMethod} ${requestPath} (${getRegisteredRoutes().length} routes registered)${copiesNote}${requestNote}`,
@@ -312,6 +335,9 @@ export function createDispatcher(backend: unknown, options: DispatcherOptions = 
       // Declared outside the try so the error path can still deliver cookies the
       // method set before throwing (e.g. clearing a dead session on a 401).
       let responseHeaders: Headers | undefined;
+      // Also outside the try: an `httpErrorStatus` namespace answers a 4xx error
+      // with that HTTP status (see rpcErrorHttpStatus).
+      let apiHandler: unknown;
 
       try {
         const headers = request.headers();
@@ -340,7 +366,8 @@ export function createDispatcher(backend: unknown, options: DispatcherOptions = 
 
         // Get the API by export name. resolveApiNamespace refuses exported Building
         // Block instances and `_`-private exports, so only an API surface is callable.
-        const apiHandler = resolveApiNamespace(backend, apiNamespace);
+        // A namespace placed on another compute is refused exactly like an unknown one.
+        apiHandler = servesNamespace && !servesNamespace(apiNamespace) ? undefined : resolveApiNamespace(backend, apiNamespace);
         if (!apiHandler) {
           reportRpcError({ status: 404, namespace: apiNamespace, method });
           const available = options.listApisWhenNotFound ? `. Available: ${dispatchableExportNames(backend).join(', ')}` : '';
@@ -359,8 +386,10 @@ export function createDispatcher(backend: unknown, options: DispatcherOptions = 
           return rpcEnvelope(methodNotFoundResponse(`'${method}' on API '${apiNamespace}'`, rpcId));
         }
 
-        const result = await apiMethod(...args);
-        const value = responseBody ?? result;
+        const result = await runHandler(`${apiNamespace}.${method}`, () => apiMethod(...args));
+        // JSON.stringify drops an `undefined` result, and a JSON-RPC 2.0 success
+        // response must carry `result`, so a `Promise<void>` method answers `null`.
+        const value = responseBody ?? result ?? null;
         trace?.result?.(apiNamespace, method, value);
 
         return {
@@ -384,14 +413,18 @@ export function createDispatcher(backend: unknown, options: DispatcherOptions = 
         // never hand out a live session. The method's other headers are dropped,
         // as before, so the JSON-RPC error envelope keeps its standard headers.
         // The body is unchanged (message/name only — never SDK metadata).
-        return { ...rpcEnvelope(errorResponseFromCatch(error, rpcId)), cookies: errorResponseSetCookies(responseHeaders) };
+        return {
+          ...rpcEnvelope(errorResponseFromCatch(error, rpcId)),
+          status: rpcErrorHttpStatus(apiHandler, error),
+          cookies: errorResponseSetCookies(responseHeaders),
+        };
       }
     };
 
     // Store the inbound request cookies in AsyncLocalStorage so downstream code
-    // (e.g. the Blocks client making server-side API calls during SSR) can forward
+    // (e.g. the CDK Blocks client making server-side API calls during SSR) can forward
     // them automatically. Wraps both RawRoute and RPC handling so any handler that
-    // calls Blocks APIs server-side gets forwarded cookies.
+    // calls CDK Blocks APIs server-side gets forwarded cookies.
     //
     // Validate the attacker-controlled user-agent header before storing, so
     // malformed input never reaches the AWS user agent.
@@ -412,6 +445,7 @@ async function dispatchRawRoute(
   params: Record<string, string>,
   corsHeaders: Record<string, string>,
   logHandlerError: (failure: DispatchHandlerFailure, request: DispatchRequest, label: string) => void,
+  runHandler: <T>(label: string, fn: () => T | Promise<T>) => Promise<T>,
 ): Promise<DispatchResponse> {
   const headers = request.headers();
   const { text: bodyText, stream: bodyStream } = request.body();
@@ -443,7 +477,7 @@ async function dispatchRawRoute(
   };
 
   try {
-    await route.handler(context);
+    await runHandler(`${request.method} ${request.path}`, () => route.handler(context));
 
     return {
       kind: 'raw-route',

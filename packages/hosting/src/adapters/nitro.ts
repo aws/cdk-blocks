@@ -1,3 +1,6 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 /**
  * Nitro adapter — works for any framework that builds with Nitro.
  *
@@ -15,6 +18,7 @@
  * only sees compute resources, route patterns, and a static-assets dir.
  */
 import { spawn } from './spawn.js';
+import { appBuildEnv } from './shared/app_build_env.js';
 import { validateCacheControl } from './shared/cache_control.js';
 import {
   warnIfVercelCron,
@@ -53,8 +57,11 @@ export type NitroAdapterOptions = {
    * Defaults to `'aws-lambda'` which produces an AWS Lambda handler.
    * To enable response streaming, set `nitro.awsLambda.streaming: true`
    * in the user's `nuxt.config.ts` (the adapter reads this from
-   * `.output/nitro.json`). `'node-server'` produces a plain Node HTTP
-   * server (run via the Lambda Web Adapter).
+   * `.output/nitro.json`). The CloudFront door and the API Gateway REST door
+   * invoke the handler to match: with response streaming when it is on, with
+   * a plain (buffered) invoke when it is off, which sends the response whole
+   * and limits it to 6 MB. `'node-server'` produces a
+   * plain Node HTTP server (run via the Lambda Web Adapter).
    *
    * When the run targets Lambda Web Functions (`compute.type:
    * 'web-function'`, see `withComputeTarget`) the default is
@@ -234,6 +241,73 @@ const warnNitroUnsupportedFeatures = (info: NitroBuildInfo): void => {
   if (hasScheduledTasks) {
     warnUnschedulableCron('Nitro `scheduledTasks` are declared');
   }
+};
+
+/**
+ * Whether route-rule pattern `broader` matches every path that rule key
+ * `route` names, in Nitro's (rou3) pattern syntax: `**` matches any rest of
+ * the path (including none, so `/blog/**` covers `/blog`), `*` and `:name`
+ * match one segment. A wildcard in `route` is compared as text, which is
+ * enough to tell that `/**` covers `/blog/**`.
+ */
+const rulePatternCovers = (broader: string, route: string): boolean => {
+  // Compared segment by segment rather than compiled to a RegExp, so no
+  // character of a rule key is ever read as a regex metacharacter.
+  const toSegments = (path: string): string[] => (path.length > 1 ? path.replace(/\/+$/, '') : path).split('/');
+  const pattern = toSegments(broader);
+  const target = toSegments(route);
+  const matchFrom = (p: number, t: number): boolean => {
+    if (p === pattern.length) return t === target.length;
+    const segment = pattern[p];
+    if (segment === '**') {
+      for (let next = t; next <= target.length; next++) {
+        if (matchFrom(p + 1, next)) return true;
+      }
+      return false;
+    }
+    if (t === target.length) return false;
+    if (segment === '*' || segment.startsWith(':')) return target[t] !== '' && matchFrom(p + 1, t + 1);
+    return segment === target[t] && matchFrom(p + 1, t + 1);
+  };
+  return matchFrom(0, 0);
+};
+
+/**
+ * Warn about each route rule that sets `isr` and nothing that caches. Nitro
+ * implements `isr` only in its Vercel, Netlify and Zeabur presets; the
+ * `aws-lambda` and `node-server` presets that Hosting builds leave it out, so
+ * `isr` does not cache such a route. `swr` (and `cache`) work on these
+ * presets: the server sends `s-maxage` + `stale-while-revalidate`, which the
+ * edge honors. A warning rather than an error, because the route still serves
+ * correctly, only uncached.
+ *
+ * Not named, because `isr` is not what decides how they are served:
+ *   - a rule that also sets `prerender: true` (the route is served from S3);
+ *   - a `<route>/_payload.json` rule whose `<route>` has a rule of its own
+ *     (Nuxt mirrors each `isr` rule onto its payload path);
+ *   - a route that a broader rule with `cache` or `swr` also matches (Nitro
+ *     merges every matching rule, so the route inherits that cache).
+ */
+const warnIgnoredIsrRules = (routeRules: Record<string, NitroRouteRule>): void => {
+  const entries = Object.entries(routeRules);
+  const caches = (rule: NitroRouteRule): boolean =>
+    Boolean(rule.cache) || Boolean((rule as Record<string, unknown>).swr);
+  const ignored = entries
+    .filter(([route, rule]) => {
+      if (!(rule as Record<string, unknown>).isr || caches(rule) || rule.prerender) return false;
+      if (route.endsWith('/_payload.json')) {
+        const parent = route.slice(0, -'/_payload.json'.length) || '/';
+        if (parent in routeRules) return false;
+      }
+      return !entries.some(([other, otherRule]) => other !== route && caches(otherRule) && rulePatternCovers(other, route));
+    })
+    .map(([route]) => route);
+  if (ignored.length === 0) return;
+  process.stderr.write(
+    `⚠️  The \`isr\` route rule does not cache on AWS for these routes: ${ignored.join(', ')}. ` +
+      'Nitro implements `isr` only in its Vercel, Netlify and Zeabur presets. Use `swr: <seconds>` instead ' +
+      '(for example `routeRules: { \'/isr\': { swr: 60 } }`): it caches the page at the edge and revalidates it in the background.\n',
+  );
 };
 
 type NitroRouteRule = {
@@ -425,9 +499,14 @@ export const nitroAdapter = (options: NitroAdapterOptions): DeployManifest => {
   };
 
   const resolvedPreset = nitroInfo.preset ?? effectivePreset;
-  const awsLambdaStreaming = nitroInfo.config?.awsLambda?.streaming === true;
+  // A build that reports the `aws-lambda-streaming` preset (accepted by
+  // `validateNitroPreset`) is a streaming handler too. The door integrates the
+  // server by this flag, so it must not say buffered for a handler that streams.
+  const awsLambdaStreaming =
+    nitroInfo.config?.awsLambda?.streaming === true || resolvedPreset === 'aws-lambda-streaming';
   validateNitroPreset(resolvedPreset);
   warnNitroUnsupportedFeatures(nitroInfo);
+  warnIgnoredIsrRules(mergedRouteRules);
   // Nuxt/Nitro projects can also carry a vercel.json with crons (e.g. set up
   // for a Vercel preview) — warn for parity with the Next/Astro path.
   warnIfVercelCron(projectDir);
@@ -512,6 +591,8 @@ const cleanNitroBuildCaches = (projectDir: string): void => {
  * TanStack Start, and standalone Nitro apps because each one wires its
  * own `build` script. We pass NITRO_PRESET via env so any Nitro-backed
  * framework targets the right runtime without per-framework branching.
+ * The build runs without the synth's `cdk` export condition (see
+ * `appBuildEnv`).
  */
 const runNitroBuild = (
   projectDir: string,
@@ -530,7 +611,7 @@ const runNitroBuild = (
     spawn.sync(bin!, args, {
       cwd: projectDir,
       stdio: 'inherit',
-      env: { ...process.env, NITRO_PRESET: preset },
+      env: appBuildEnv({ NITRO_PRESET: preset }),
     });
   } catch (error) {
     throw new HostingError(
@@ -1507,6 +1588,13 @@ const presetToCompute = (
   };
 };
 
+/** `url` without its trailing slashes: a linear scan, so a long run of `/` costs no regex backtracking. */
+const withoutTrailingSlashes = (url: string): string => {
+  let end = url.length;
+  while (end > 0 && url[end - 1] === '/') end--;
+  return url.slice(0, end);
+};
+
 /**
  * Walk `.output/public/` and emit static routes for prerendered output,
  * then append a catch-all `/* → default` for SSR.
@@ -1539,7 +1627,7 @@ const buildRoutes = (
   // compute resource (it's a reserved target).
   if (hasImageOptimization) {
     addRoute({
-      pattern: `${ipxBaseURL.replace(/\/+$/, '')}/*`,
+      pattern: `${withoutTrailingSlashes(ipxBaseURL)}/*`,
       target: 'image-optimization',
     });
   }
@@ -1763,6 +1851,21 @@ const buildRewrites = (
 
 /**
  * Translate `redirect` route rules into manifest Redirects.
+ *
+ * The doors match a redirect at the edge and splice the request's tail (the
+ * part after the source's trailing `*`) into a destination that ends in `*`.
+ * Nitro's own semantics, which the edge row must reproduce:
+ *   - A destination ending in `/**` gets the request path appended. Under a
+ *     source ending in `/**`, that's the path after the source's base, so
+ *     `'/blog/**': { redirect: '/posts/**' }` sends `/blog/a/b` to
+ *     `/posts/a/b`: the row is `/blog/*` → `/posts/*`. Under an exact source
+ *     it's the whole path (`'/old'` → `'/new/**'` sends `/new/old`).
+ *   - Any other destination is sent as written (`'/blog/**'` → `'/posts'`
+ *     redirects every post to `/posts`).
+ *   - The status defaults to 307.
+ * A rule the edge can't reproduce (a destination ending in a single `*`,
+ * which Nitro sends literally; a `/**` destination under a source with a
+ * wildcard elsewhere) gets no row and is answered by the Nitro server.
  */
 const buildRedirects = (
   routeRules: Record<string, NitroRouteRule>,
@@ -1770,19 +1873,45 @@ const buildRedirects = (
   const out: NonNullable<DeployManifest['redirects']> = [];
   for (const [source, rule] of Object.entries(routeRules)) {
     if (!rule.redirect) continue;
-    const dest =
+    const to =
       typeof rule.redirect === 'string' ? rule.redirect : rule.redirect.to;
     const statusCode =
       typeof rule.redirect === 'object' && rule.redirect.statusCode
         ? rule.redirect.statusCode
-        : 302;
+        : 307;
+    const destination = edgeRedirectDestination(source, to);
+    if (destination === undefined) continue;
     out.push({
       source: normalizeRulePattern(source),
-      destination: dest,
+      destination,
       statusCode,
     });
   }
   return out;
+};
+
+/**
+ * The destination of a Nitro redirect rule in the form the doors' redirect
+ * matchers expect (see {@link buildRedirects}), or `undefined` when the edge
+ * can't reproduce what Nitro sends.
+ */
+const edgeRedirectDestination = (
+  source: string,
+  to: string,
+): string | undefined => {
+  if (to.endsWith('/**')) {
+    const base = to.slice(0, -3);
+    // Path after the source's `/**` base: splice the edge tail into `base/*`.
+    if (source.endsWith('/**') && !source.slice(0, -3).includes('*')) {
+      return `${base}/*`;
+    }
+    // Exact source: Nitro appends the whole (known) path.
+    if (!source.includes('*')) return `${base}${source}`;
+    return undefined;
+  }
+  // Nitro sends a single trailing `*` literally; the doors would splice into it.
+  if (to.endsWith('*')) return undefined;
+  return to;
 };
 
 /**

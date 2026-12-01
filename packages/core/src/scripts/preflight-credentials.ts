@@ -20,7 +20,7 @@ import {
 	resolveDeploymentTarget,
 } from './deployment-target.js';
 import { log } from './log.js';
-import { type BootstrapVersionReader, cdkBootstrapFailure } from './preflight-bootstrap.js';
+import { type BootstrapVersionReader, type CdkBootstrapCheckOptions, cdkBootstrapFailure } from './preflight-bootstrap.js';
 
 /**
  * Pre-deploy AWS credential check.
@@ -88,6 +88,21 @@ export interface VerifiedCredentials {
 	account?: string;
 }
 
+/** What {@link assertAwsCredentials} verified with STS, for the steps that follow it. */
+export interface VerifiedDeploymentTarget {
+	/**
+	 * The account ID from STS GetCallerIdentity: the account of the credentials CDK
+	 * deploys with, and so the account of every environment-agnostic stack.
+	 */
+	account: string;
+	/**
+	 * With `checkBootstrap`: the bootstrap check that ran and passed in the configured
+	 * Region, so that a caller can run the same check with the same credentials in the
+	 * other Regions of its stacks (see `assemblyBootstrapFailure`).
+	 */
+	bootstrapCheck?: CdkBootstrapCheckOptions;
+}
+
 /**
  * Default probe: STS GetCallerIdentity via the SDK's standard credential chain
  * (env vars, shared config/credentials, SSO, container/instance roles).
@@ -135,7 +150,7 @@ const stsProbe: CredentialProbe = async (region, profile, environmentKeys) => {
 export interface AssertAwsCredentialsOptions extends DeploymentTargetOptions {
 	/** The npm script name, used in the messages (e.g. `sandbox`, `deploy`). */
 	command: string;
-	/** How the user runs the command, in the messages (for example `cdk-blocks deploy`). Default: `npm run <command>`. */
+	/** How the user runs the command, in the messages. Default: `npm run <command>`. */
 	invocation?: string;
 	/** Credential probe; defaults to STS GetCallerIdentity. Override in tests. */
 	probe?: CredentialProbe;
@@ -158,6 +173,12 @@ export interface AssertAwsCredentialsOptions extends DeploymentTargetOptions {
 	checkBootstrap?: boolean;
 	/** Reads the CDK bootstrap version parameter. Override in tests. */
 	readBootstrapVersion?: BootstrapVersionReader;
+	/**
+	 * Stop when no Region is set, instead of warning and skipping the probe.
+	 * Default `false`. The destroy commands turn it on: a destroy without a Region
+	 * can't find the stack it deletes, and its failure would only be retried.
+	 */
+	requireRegion?: boolean;
 }
 
 const BILLING_URL = 'https://settings.aws.com/billing';
@@ -252,8 +273,8 @@ function targetSummary(credentials: CredentialsLabel, region: string | null, met
  *
  * The check uses the Region and the profile from {@link resolveDeploymentTarget},
  * and the access keys from the environment when CDK deploys with them.
- * If no Region is set, the check shows a warning and does not send a request.
- * Network and service errors are not fatal; see the module doc. The AWS CLI
+ * If no Region is set, the check shows a warning and does not send a request;
+ * with `requireRegion`, it stops instead. Network and service errors are not fatal; see the module doc. The AWS CLI
  * version is checked only after a credential failure, so it never blocks valid
  * credentials.
  *
@@ -269,9 +290,13 @@ function targetSummary(credentials: CredentialsLabel, region: string | null, met
  * deployment target, it stops the deploy only when that parameter does not exist,
  * with the `cdk bootstrap` command for the account and Region.
  *
+ * @returns The account that STS verified, and the bootstrap check that passed; `undefined`
+ * when the account could not be verified (no Region, or a probe that failed without
+ * proving the credentials invalid).
+ *
  * @throws {Error} With actionable guidance when the probe reports a credential error,
- * when `checkBootstrap` finds that CDK is not bootstrapped, or when the CDK
- * configuration cannot be read.
+ * when `requireRegion` is set and no Region is set, when `checkBootstrap` finds that
+ * CDK is not bootstrapped, or when the CDK configuration cannot be read.
  */
 export async function assertAwsCredentials({
 	command,
@@ -282,9 +307,10 @@ export async function assertAwsCredentials({
 	metadataTimeoutMs,
 	accountDetails = true,
 	checkBootstrap = false,
+	requireRegion = false,
 	readBootstrapVersion,
 	...options
-}: AssertAwsCredentialsOptions): Promise<void> {
+}: AssertAwsCredentialsOptions): Promise<VerifiedDeploymentTarget | undefined> {
 	const env = options.env ?? process.env;
 	const { region, profile, bootstrapQualifier } = await resolveDeploymentTarget(options);
 	// CDK deploys with access keys from the environment unless cdk.json selects a profile;
@@ -292,18 +318,28 @@ export async function assertAwsCredentials({
 	const environmentKeys = profile ? undefined : environmentAccessKeys(env);
 	const target = await credentialsLabel(env, profile, environmentKeys);
 	if (!region) {
+		const loginAdvice = target.profile
+			? [
+					"   For `aws login`: before you run `aws login`, set the profile Region to your project's Region " +
+						`(listed at ${PROJECTS_URL}):`,
+					`     aws configure set region <region> --profile ${profileArg(target.profile)}`,
+					'   If you change the profile Region after you sign in, run `aws login` again.',
+				]
+			: [];
+		if (requireRegion) {
+			throw new Error(
+				[
+					`No AWS Region is set, so \`${invocation}\` can't find the stack to delete. ` +
+						`Set AWS_REGION, or set region in your AWS profile, to the Region you deployed to, then re-run \`${invocation}\`.`,
+					...loginAdvice,
+				].join('\n'),
+			);
+		}
 		log.warn(
 			[
 				`⚠️  Skipping the AWS credential pre-check for \`${invocation}\`: no Region is set. ` +
 					'Set AWS_REGION, or set region in your AWS profile. The deploy will surface any credential error itself.',
-				...(target.profile
-					? [
-							"   For `aws login`: before you run `aws login`, set the profile Region to your project's Region " +
-								`(listed at ${PROJECTS_URL}):`,
-							`     aws configure set region <region> --profile ${profileArg(target.profile)}`,
-							'   If you change the profile Region after you sign in, run `aws login` again.',
-						]
-					: []),
+				...loginAdvice,
 			].join('\n'),
 		);
 		console.log(targetSummary(target, null, accountDetails ? NO_METADATA : null));
@@ -326,7 +362,7 @@ export async function assertAwsCredentials({
 		if (denial) {
 			log.warn(
 				[
-					`⚠️  AWS denied access while checking credentials for \`npm run ${command}\` (${label}); ` +
+					`⚠️  AWS denied access while checking credentials for \`${invocation}\` (${label}); ` +
 						'continuing — the deploy will report the error if it is denied too.',
 					...denialGuidance(denial).map((line) => `  ${line}`),
 				].join('\n'),
@@ -359,19 +395,22 @@ export async function assertAwsCredentials({
 		}
 	}
 
-	// Runs alongside the metadata reads; it never rejects.
-	const bootstrapFailure =
+	const bootstrapCheck: CdkBootstrapCheckOptions | undefined =
 		checkBootstrap && verified?.account
-			? cdkBootstrapFailure({
+			? {
 					invocation,
 					account: verified.account,
 					region,
-					profile,
+					// The profile CDK deploys with, AWS_PROFILE included (`--profile` sets it for this
+					// process): resolveDeploymentTarget's `profile` is only cdk.json's or AWS_DEFAULT_PROFILE.
+					profile: environmentKeys ? undefined : profile || env.AWS_PROFILE,
 					credentials: verified.credentials,
 					qualifier: bootstrapQualifier,
 					read: readBootstrapVersion,
-				})
+				}
 			: undefined;
+	// Runs alongside the metadata reads; it never rejects.
+	const bootstrapFailure = bootstrapCheck ? cdkBootstrapFailure(bootstrapCheck) : undefined;
 	const metadata = !accountDetails
 		? null
 		: verified
@@ -383,6 +422,7 @@ export async function assertAwsCredentials({
 	console.log(targetSummary(target, region, metadata));
 	const failure = await bootstrapFailure;
 	if (failure) throw new Error(failure);
+	return verified?.account ? { account: verified.account, bootstrapCheck } : undefined;
 }
 
 /**
@@ -417,7 +457,7 @@ export interface AwsIdentity {
 
 /** Options for {@link readAwsIdentity}. */
 export interface ReadAwsIdentityOptions extends DeploymentTargetOptions {
-	/** How the user runs the command, used in the failure guidance (for example `cdk-blocks whoami`). */
+	/** How the user runs the command, used in the failure guidance (for example `npm run whoami`). */
 	invocation: string;
 	/** Credential probe; defaults to STS GetCallerIdentity. Override in tests. */
 	probe?: CredentialProbe;

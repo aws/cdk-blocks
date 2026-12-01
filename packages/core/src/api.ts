@@ -29,9 +29,16 @@ export type BlocksContext = {
      * of the path the app routes on. To sub-route under a wildcard, use
      * `params['*']`.
      *
-     * Behind a front door (e.g. `Hosting`'s CloudFront distribution), `url.origin`
-     * is the API Gateway host the backend received, not the browser's. Build public
-     * links from the app's own configured origin, not from this URL.
+     * Behind a CDK Blocks CloudFront front door (the `apiFrontDoor: 'cloudfront'`
+     * distribution, or `Hosting`'s CloudFront door), Lambda and container handlers
+     * alike see the URL the client called: the distribution's domain or the custom
+     * domain it was called at (`https://app.example.com/cdk-blocks/api/orders`).
+     * The door stamps the viewer's host, and a handler takes it only when it is one
+     * of the backend's own front-door hosts. Behind `Hosting`'s other doors (ALB,
+     * API Gateway, stacked, bring-your-own), and for a request sent to the
+     * `execute-api` URL directly, `url.origin` is the API Gateway host the backend
+     * received, not the browser's: build public links from the app's own
+     * configured origin there, not from this URL.
      */
     url: URL;
     /**
@@ -63,10 +70,19 @@ export type BlocksContext = {
   };
 };
 
-export type ApiHandler<T extends Record<string, (...args: any[]) => any>> = (context: BlocksContext) => T;
+/**
+ * The shape an `ApiNamespace` handler returns: an object whose public members are all
+ * methods. Either a plain object literal or a class instance works, since the RPC
+ * dispatcher calls methods a class defines on its prototype. Written as a mapped type
+ * over `keyof T` rather than `Record<string, …>` because a class instance has no
+ * string index signature, so it is not assignable to a `Record`.
+ */
+export type ApiMethodMap<T> = { [K in keyof T]: (...args: any[]) => any };
 
-// Map all methods to return Promises
-type AsyncAPI<T extends Record<string, (...args: any[]) => any>> = {
+export type ApiHandler<T extends ApiMethodMap<T>> = (context: BlocksContext) => T;
+
+/** The type of an `ApiNamespace` instance: each method of `T`, returning a `Promise` of its result. */
+export type AsyncAPI<T extends ApiMethodMap<T>> = {
   [K in keyof T]: T[K] extends (...args: infer Args) => infer R
     ? (...args: Args) => Promise<Awaited<R>>
     : never;
@@ -110,6 +126,35 @@ export const API_NAMESPACE_COMPUTE = Symbol.for('blocks:ApiNamespaceCompute');
  */
 export const API_NAMESPACE_EXPLICIT_COMPUTE = Symbol.for('blocks:ApiNamespaceExplicitCompute');
 
+/**
+ * Symbol under which a namespace may expose a **discovery** handler: called by
+ * the OpenRPC spec generator (`blocks-generate-spec`) with a stub context, in
+ * place of the namespace's own handler, to list every method. Never called to
+ * serve a request.
+ *
+ * It is for a namespace whose handler can't list all its methods before a
+ * request is authorized — `auth.protect(...)` builds its protected methods only
+ * after the session check — so the spec still describes every method. A
+ * namespace without one is discovered through its handler, as before.
+ *
+ * A symbol key, like {@link API_NAMESPACE_MARKER}, so no RPC method name can
+ * reach it.
+ *
+ * @internal
+ */
+export const API_NAMESPACE_DISCOVER = Symbol.for('blocks:ApiNamespaceDiscover');
+
+/**
+ * Symbol under which an `ApiNamespace` records `true` when it was created with
+ * {@link ApiNamespaceOptions.httpErrorStatus}. The Lambda handler and the local
+ * dev server read it (through `rpcErrorHttpStatus` in `rpc-dispatch.ts`) to pick
+ * the HTTP status of a failed call. A symbol key, so client and spec generators
+ * never see it.
+ *
+ * @internal
+ */
+export const API_NAMESPACE_HTTP_ERROR_STATUS = Symbol.for('blocks:ApiNamespaceHttpErrorStatus');
+
 /** Structural view of a scope that may resolve a compute (only the CDK `Scope` does). */
 type ComputeResolvingScope = { compute?: unknown };
 
@@ -121,7 +166,7 @@ export interface ApiNamespaceOptions {
    * The compute this namespace's methods run on. Omit to run on the app's
    * default compute, like every namespace before.
    *
-   * Pass a `Compute` block (from `@aws-blocks/blocks`) to give a namespace its
+   * Pass a `Compute` block (from `aws-cdk-blocks`) to give a namespace its
    * own function — for example more memory (and CPU) than the rest of the API,
    * or its own scaling separate from the other namespaces:
    *
@@ -131,9 +176,9 @@ export interface ApiNamespaceOptions {
    * ```
    *
    * The TypeScript, Swift, Kotlin and Dart clients call the namespace exactly as
-   * before: the shared API gateway routes `/aws-blocks/api/<export name>` to the
+   * before: the shared API gateway routes `/cdk-blocks/api/<export name>` to the
    * namespace's compute, on every `apiFrontDoor` tier and behind `Hosting`. A
-   * call to the bare `/aws-blocks/api` endpoint — a raw HTTP call, or one from a
+   * call to the bare `/cdk-blocks/api` endpoint — a raw HTTP call, or one from a
    * native client released before per-namespace paths — still runs on the
    * default compute. API calls stay capped at ~29 seconds by
    * the gateway whatever the compute's `maxTimeoutSeconds` (except a container
@@ -163,6 +208,68 @@ export interface ApiNamespaceOptions {
    * what a `Compute` block is — so this entry carries no CDK types.
    */
   compute?: { resolve(): { readonly type: 'serverless' | 'container' } };
+
+  /**
+   * Send a failed call with the HTTP status of its error instead of `200`.
+   *
+   * By default every JSON-RPC response is HTTP `200`, and a failure is the
+   * `error` member of the body: `requireAuth()`'s `401` arrives as a `200`
+   * whose body says `401`. Anything that only sees status codes — API Gateway
+   * and CloudFront metrics, access logs, WAF rate rules, an alarm on 4xx — then
+   * cannot tell a rejected call from a successful one.
+   *
+   * With `httpErrorStatus: true`, a call that throws an `ApiError` with a
+   * `4xx` status (`401`, `403`, `404`, `409`, `429`, …) is answered with that
+   * HTTP status. The body is the same JSON-RPC error either way, and the
+   * TypeScript client reads the body whatever the status, so `isBlocksError()`
+   * and `error.status` behave exactly as without the option. Every other
+   * failure (a `5xx`, an uncaught exception, a malformed request) stays a
+   * `200`, as before. Applies on AWS and in the local dev server alike.
+   *
+   * ```ts
+   * export const api = new ApiNamespace(scope, 'api', (context) => ({
+   *   async getNote() {
+   *     const user = await auth.requireAuth(context); // HTTP 401 when signed out
+   *     return notes.get(user.userId);
+   *   },
+   * }), { httpErrorStatus: true });
+   * ```
+   *
+   * Before turning it on, check every client of the namespace reads the body
+   * of a non-2xx response: a hand-written `fetch` that throws on `!response.ok`,
+   * or a native client that treats a 4xx as a transport failure, would see a
+   * different error. Behind `Hosting`, a configured `errorPages.notFound` page
+   * replaces any `404` response — including this one — at CloudFront.
+   *
+   * Clients and front doors to plan for:
+   * - **Native clients.** The Swift and Kotlin clients (Kotlin from the release
+   *   that ships this option) decode the JSON-RPC error the same way on a 4xx.
+   *   The **Dart** client, when it has an `authProvider` (bearer tokens), treats
+   *   *any* HTTP 401 as an expired token: it calls `onAuthFailure()` (a refresh)
+   *   and runs the method **once more**. Without this option an `ApiError` 401
+   *   arrives as HTTP 200 and is not retried; with it, a method that throws 401
+   *   after a side effect runs twice for such a client. Put the guard first —
+   *   `await auth.requireAuth(context)` as the method's first statement, or
+   *   wrap the method with `auth.protect` (`Auth`), which runs the guard before
+   *   any of the method's code — so a rejected call has done nothing; and keep
+   *   methods that can still fail with 401 later idempotent.
+   * - **`Hosting` error pages.** CloudFront custom error responses apply to the
+   *   whole distribution, the proxied `/cdk-blocks/*` paths included. When the
+   *   distribution maps 403 or 404 to a page — `errorPages.notFound`, a static
+   *   build's own `404.html`, or the default not-found page of a static
+   *   multi-page site (no server, no SPA fallback, no 404 page of its own) — a
+   *   403 / 404 from this namespace reaches the browser as that HTML page, and
+   *   the typed client rejects with a bare `ApiError` carrying only the HTTP
+   *   status (message `HTTP 404`) instead of the namespace's error name and
+   *   message. `Hosting` fails synth for that combination with a
+   *   `HostingError` named `HttpErrorStatusErrorPagesError`: CloudFront
+   *   cannot scope error responses away from `/cdk-blocks/*`. Remove the 4xx
+   *   error pages, or leave this option off for the namespace. A 401, a 409 or
+   *   a 429 is not mapped and is unaffected.
+   *
+   * @default false
+   */
+  httpErrorStatus?: boolean;
 }
 
 /**
@@ -170,7 +277,7 @@ export interface ApiNamespaceOptions {
  * 
  * ## Usage
  * 
- * Define your API in the backend (`aws-blocks/index.ts`):
+ * Define your API in the backend (`cdk-blocks/index.ts`):
  * 
  * ```typescript
  * const scope = new Scope('my-app');
@@ -191,7 +298,7 @@ export interface ApiNamespaceOptions {
  * Import and call from the frontend with full type safety:
  * 
  * ```typescript
- * import { api } from 'aws-blocks';
+ * import { api } from 'cdk-blocks';
  * 
  * const result = await api.greet('World'); // Fully typed
  * ```
@@ -239,7 +346,28 @@ export interface ApiNamespaceOptions {
  * 
  * The local mock applies no auth either, so an ungated method passes every
  * local check and still ships callable by anyone. See the `Auth` README
- * (`@aws-blocks/bb-auth`) for `requireAuth` / `requireRole`.
+ * (`@aws-cdk-blocks/bb-auth`) for `requireAuth` / `requireRole`.
+ *
+ * A guard protects only when awaited: `auth.requireRole(context, 'admins')`
+ * without `await` lets the method return before the check fails. To make a
+ * whole namespace deny by default, define it with `auth.protect(...)` instead:
+ * its `methods` run only after the session check, with the signed-in user, and
+ * only its `public` methods are callable without one:
+ *
+ * ```typescript
+ * export const posts = auth.protect(scope, 'posts', {
+ *   public: (context) => ({
+ *     async listPublicPosts() {
+ *       return db.posts.findPublished();
+ *     },
+ *   }),
+ *   methods: (context, user) => ({
+ *     async createPost(input: NewPost) {
+ *       return db.posts.create({ ...input, authorId: user.userId });
+ *     },
+ *   }),
+ * });
+ * ```
  *
  * The functions on the handler's returned object are callable: its own
  * enumerable properties (including spread-in ones) and, for a class instance,
@@ -287,7 +415,7 @@ export interface ApiNamespaceOptions {
  * - Use async/await for all I/O operations
  * - Return serializable data (JSON-compatible types)
  * - Handle errors explicitly - they'll be sent to the client
- * - Use Building Blocks (KVStore, DistributedTable) for state
+ * - Use Building Blocks (KVStore, Database) for state
  */
 export interface ApiNamespaceConstructor {
   /**
@@ -295,10 +423,13 @@ export interface ApiNamespaceConstructor {
    *   namespace by the name it is exported under from the backend module, so
    *   `export const api = new ApiNamespace(scope, 'todos', handler)` is called as `api.list()`.
    */
-  new <T extends Record<string, (...args: any[]) => any>>(
+  new <T extends ApiMethodMap<T>>(
     scope: ScopeParent,
     label: string,
-    handler: ApiHandler<T>,
+    // `ThisType` keeps `this` inside an object-literal method typed as it was under the
+    // old `Record<string, …>` constraint; without it, a method calling `this.other()`
+    // stops type-checking because `this` would be the unresolved `ApiMethodMap<T>`.
+    handler: (context: BlocksContext) => T & ThisType<Record<string, (...args: any[]) => any>>,
     options?: ApiNamespaceOptions,
   ): AsyncAPI<T>;
 }
@@ -319,6 +450,7 @@ export const ApiNamespace: ApiNamespaceConstructor = class ApiNamespace {
           ? (scope as ComputeResolvingScope).compute
           : undefined;
     if (compute) handler[API_NAMESPACE_EXPLICIT_COMPUTE] = true;
+    if (options?.httpErrorStatus === true) handler[API_NAMESPACE_HTTP_ERROR_STATUS] = true;
     // biome-ignore lint/correctness/noConstructorReturn: the export IS the tagged handler — dispatch, codegen and routing read it directly.
     return handler;
   }

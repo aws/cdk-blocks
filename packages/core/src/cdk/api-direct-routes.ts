@@ -8,13 +8,18 @@ import * as ec2 from 'aws-cdk-lib/aws-ec2';
 import type * as elbv2 from 'aws-cdk-lib/aws-elasticloadbalancingv2';
 import * as cr from 'aws-cdk-lib/custom-resources';
 import type { Construct } from 'constructs';
-import { BLOCKS_RPC_PREFIX, FORWARDED_HOST_HEADER, FORWARDED_STAGE_HEADER } from '../constants.js';
+import {
+	BLOCKS_RPC_PREFIX,
+	FORWARDED_HOST_HEADER,
+	FORWARDED_STAGE_HEADER,
+	PUBLIC_HOST_HEADER,
+} from '../constants.js';
 import { API_LISTENER_PORTS, type LoadBalancerIngress } from './api-vpc-link.js';
 
 /**
  * An API path a CloudFront front door can route straight to a load-balanced
  * compute (a container) instead of through the shared API gateway: an
- * `/aws-blocks/api/{namespace}` path and the listener that serves it.
+ * `/cdk-blocks/api/{namespace}` path and the listener that serves it.
  *
  * @internal
  */
@@ -70,13 +75,16 @@ export interface DirectRouteBehaviorQuota {
  * them (see `serveHttp`'s `trustForwardedHeaders`). It also drops the client's
  * `X-Forwarded-Host`: the container takes a loopback value of it ahead of the
  * stamped host (the local-dev path), and nothing between the edge and the
- * container sets one. The viewer host is read here,
+ * container sets one. It stamps the same host as `PUBLIC_HOST_HEADER` as well,
+ * as the door's gateway behaviors do, overwriting a client copy that could name
+ * another of the app's front-door hosts. The viewer host is read here,
  * at the edge: the `Host` CloudFront forwards to a VPC origin carries the origin
  * port (`<domain>:10000`).
  */
 const FORWARDED_HOST_FUNCTION = `function handler(event) {
   var request = event.request;
   request.headers['${FORWARDED_HOST_HEADER}'] = { value: request.headers.host.value };
+  request.headers['${PUBLIC_HOST_HEADER}'] = { value: request.headers.host.value };
   delete request.headers['${FORWARDED_STAGE_HEADER}'];
   delete request.headers['x-forwarded-host'];
   return request;
@@ -85,7 +93,7 @@ const FORWARDED_HOST_FUNCTION = `function handler(event) {
 /** Construct id, under the load balancer, of the prefix-list lookup that admits CloudFront. */
 const PREFIX_LIST_LOOKUP_ID = 'CloudFrontOriginFacingPrefixList';
 
-/** The namespace name of a direct route (`/aws-blocks/api/{name}` → `name`). */
+/** The namespace name of a direct route (`/cdk-blocks/api/{name}` → `name`). */
 function namespaceOf(route: ApiDirectRoute): string {
 	return route.path.slice(BLOCKS_RPC_PREFIX.length + 1);
 }
@@ -126,7 +134,7 @@ export function cloudFrontReachableRoutes(
  * {@link DIRECT_ORIGIN_READ_TIMEOUT}) and one hop fewer. Every other API path
  * keeps reaching the gateway through the distribution's other behaviors.
  *
- * Call before adding the `/aws-blocks/api/*` behavior: CloudFront matches
+ * Call before adding the `/cdk-blocks/api/*` behavior: CloudFront matches
  * behaviors in the order they were added, and each direct path is an exact path
  * under that prefix.
  *
@@ -165,7 +173,7 @@ export function addDirectApiBehaviors(
 	const forwardedHost = new cloudfront.Function(distribution, 'ApiForwardedHost', {
 		code: cloudfront.FunctionCode.fromInline(FORWARDED_HOST_FUNCTION),
 		runtime: cloudfront.FunctionRuntime.JS_2_0,
-		comment: 'Blocks: stamp the viewer host for container API origins',
+		comment: 'AWS CDK Blocks: stamp the viewer host for container API origins',
 	});
 	// One VPC origin per listener, shared by the namespaces it serves.
 	const originsByListener = new Map<string, cloudfront.IOrigin>();

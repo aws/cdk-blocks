@@ -8,9 +8,9 @@ import * as lambda from 'aws-cdk-lib/aws-lambda';
 import { LogGroup, type RetentionDays } from 'aws-cdk-lib/aws-logs';
 import * as cr from 'aws-cdk-lib/custom-resources';
 import * as ec2 from 'aws-cdk-lib/aws-ec2';
-import { BuildingBlockScope, DEFAULT_NODE_RUNTIME, synthGuard } from '@aws-blocks/core/cdk';
-import { registerSharedConfig } from '@aws-blocks/core/cdk/internal';
-import type { ScopeParent } from '@aws-blocks/core';
+import { BuildingBlockScope, DEFAULT_NODE_RUNTIME, synthGuard } from '@aws-cdk-blocks/core/cdk';
+import { markAddedChildrenBlocksOwned, registerSharedConfig } from '@aws-cdk-blocks/core/cdk/internal';
+import type { ScopeParent } from '@aws-cdk-blocks/core';
 import type { AppSettingOptions, InternalAppSettingOptions } from './types.js';
 import { validateAppSettingOptions } from './validation.js';
 
@@ -34,8 +34,34 @@ import { BB_NAME } from './version.js';
  */
 export class AppSetting<T = string> extends BuildingBlockScope {
 	/**
+	 * The SSM parameter name this setting reads and writes, resolved at synth:
+	 * the explicit `name` when one is given (always the case for
+	 * {@link AppSetting.fromExisting}), else the derived default `/${fullId}`.
+	 * The same name the runtime resolves, so another Building Block's CDK layer
+	 * can grant on or reference this exact parameter (e.g. `Auth` registering an
+	 * identity provider whose client secret is this setting).
+	 *
+	 * CDK layer only (synth time) — not on the local or Lambda runtime class.
+	 *
+	 * @example
+	 * new AppSetting(scope, 'apiKey', { secret: true }).parameterName;          // '/<fullId>'
+	 * new AppSetting(scope, 'url', { name: '/my-app/url', value: 'x' }).parameterName; // '/my-app/url'
+	 */
+	public readonly parameterName: string;
+
+	/**
+	 * `true` when the parameter is an SSM SecureString (`secret: true`), for a
+	 * stack-managed setting and for {@link AppSetting.fromExisting} alike. Lets
+	 * another Building Block's CDK layer refuse a plaintext `String` parameter
+	 * where it needs a secret.
+	 *
+	 * CDK layer only (synth time) — not on the local or Lambda runtime class.
+	 */
+	public readonly secret: boolean;
+
+	/**
 	 * Reference an SSM parameter that is created and owned **outside this stack**
-	 * (e.g. a connection string seeded by `ensureSecrets` before deploy). The
+	 * (e.g. a connection string stored by `npm run db -- connect --stage`). The
 	 * construct does not create, seed, tag, or delete it — it only grants the app
 	 * **read-only** access (`ssm:GetParameter`, plus `kms:Decrypt` when `secret`)
 	 * and registers the name for config resolution.
@@ -70,6 +96,8 @@ export class AppSetting<T = string> extends BuildingBlockScope {
 		validateAppSettingOptions(id, internalOptions);
 
 		const parameterName = options.name ?? `/${this.fullId}`;
+		this.parameterName = parameterName;
+		this.secret = options.secret ?? false;
 
 		// Always JSON.stringify
 		// For secrets without a value, the Custom Resource Lambda generates a random string
@@ -85,8 +113,8 @@ export class AppSetting<T = string> extends BuildingBlockScope {
 
 		if (options.secret) {
 			// ── SecureString ────────────────────────────────────────────────
-			// Externally-owned secrets (e.g. the connection string seeded by
-			// ensureSecrets) are NOT enrolled in the bulk-init: it would
+			// Externally-owned secrets (e.g. a connection string stored before
+			// the deploy) are NOT enrolled in the bulk-init: it would
 			// PutParameter a random placeholder over a parameter we don't own and
 			// then fail tagging it (AddTagsToResource needs ssm:GetParameters).
 			// We only need runtime read access, granted below.
@@ -138,16 +166,15 @@ export class AppSetting<T = string> extends BuildingBlockScope {
 		}));
 
 		// Pass the parameter name to the runtime via config registry. The key is
-		// built from the block's local `id`, not its `fullId` (db-pull's generated
-		// code reads `BLOCKS_SSM_PARAM_DB_URL`, and the key is part of existing
-		// deployed config), so two settings with one local id under different scopes
+		// built from the block's local `id`, not its `fullId` (the key is part of
+		// existing deployed config), so two settings with one local id under different scopes
 		// share it; the AppSetting runtime itself resolves its parameter by `fullId`.
 		// It therefore keeps last-one-wins instead of registerConfig's conflict check.
 		const envKey = `BLOCKS_SSM_PARAM_${id.toUpperCase().replace(/[^A-Z0-9]/g, '_')}`;
 		registerSharedConfig(this, envKey, parameterName);
 	}
 
-	// Runtime-only methods throw during synth (see `synthGuard` in `@aws-blocks/core/cdk`).
+	// Runtime-only methods throw during synth (see `synthGuard` in `@aws-cdk-blocks/core/cdk`).
 	get(..._args: unknown[]): never { return synthGuard('AppSetting', 'get'); }
 	put(..._args: unknown[]): never { return synthGuard('AppSetting', 'put'); }
 }
@@ -182,6 +209,8 @@ function registerSecret(stack: cdk.Stack, parameterName: string, logRetention: R
 	// First secret in this stack — create all shared infrastructure
 	state = { params: [{ name: parameterName, keyId }] };
 	(stack as any)[SECRET_BULK_KEY] = state;
+	// Everything added to the stack below is CDK Blocks' own (marked at the end).
+	const stackChildrenBefore = new Set(stack.node.children);
 
 	const secretInitFn = new lambda.Function(stack, 'BlocksSecretInitFn', {
 		runtime: DEFAULT_NODE_RUNTIME,
@@ -307,4 +336,8 @@ function registerSecret(stack: cdk.Stack, parameterName: string, logRetention: R
 			StackName: (() => { let s = stack; while (s.nestedStackParent) s = s.nestedStackParent; return s.stackName; })(),
 		},
 	});
+	// The shared secret-init function, provider and custom resource sit at stack
+	// scope but belong to the block, so the service-principal trust check treats
+	// their roles as CDK Blocks roles rather than the app's.
+	markAddedChildrenBlocksOwned(stack, stackChildrenBefore);
 }

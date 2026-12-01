@@ -13,25 +13,32 @@ import {
 	GetIngestionJobCommand,
 	type IngestionJobSummary,
 } from '@aws-sdk/client-bedrock-agent';
-import { Scope, registerSdkIdentifiers, getSdkIdentifiers, installClientUserAgent } from '@aws-blocks/core';
-import type { ScopeParent } from '@aws-blocks/core';
+import { Scope, registerSdkIdentifiers, getSdkIdentifiers, installClientUserAgent } from '@aws-cdk-blocks/core';
+import type { ScopeParent } from '@aws-cdk-blocks/core';
 import type {
 	KnowledgeBaseOptions,
+	SourceFormat,
 	RetrieveOptions,
 	RetrieveResult,
 	MetadataFilter,
 	WaitUntilSyncedOptions,
 	IngestionFailureCause,
+	KnowledgeBaseAgentToolOptions,
+	KnowledgeBaseAgentTool,
+	KnowledgeBaseAgentToolResult,
 } from './types.js';
 import { blocksError, KnowledgeBaseErrors } from './errors.js';
-import { normalizeMaxResults } from './normalize.js';
+import { createAgentTool } from './agent-tool.js';
+import { normalizeMaxResults, normalizeSourceFormat, relativeSourceKey } from './normalize.js';
+import { validateRetrieveFilter } from './validation.js';
 import { BB_NAME, BB_VERSION } from './version.js';
-import { Logger } from '@aws-blocks/bb-logger';
-import type { ChildLogger } from '@aws-blocks/bb-logger';
+import { Logger } from '@aws-cdk-blocks/bb-logger';
+import type { ChildLogger } from '@aws-cdk-blocks/bb-logger';
 
 export type {
 	KnowledgeBaseOptions,
 	SourceConfig,
+	SourceFormat,
 	ChunkingConfig,
 	ChunkingStrategy,
 	RetrieveOptions,
@@ -39,6 +46,9 @@ export type {
 	MetadataFilter,
 	WaitUntilSyncedOptions,
 	IngestionFailureCause,
+	KnowledgeBaseAgentToolOptions,
+	KnowledgeBaseAgentTool,
+	KnowledgeBaseAgentToolResult,
 } from './types.js';
 export { KnowledgeBaseErrors } from './errors.js';
 
@@ -244,7 +254,7 @@ function buildFilter(filter?: MetadataFilter): RetrievalFilter | undefined {
  *
  * **When NOT to use:** If you need structured key-value lookups, use `KVStore`.
  * If you need relational queries, use `Database`. If you need full-text keyword
- * search with DynamoDB indexes, use `DistributedTable`.
+ * search with DynamoDB indexes, use `KVStore` with a `schema` and `indexes`.
  *
  * **Best practices:**
  * - Organize documents in subfolders to auto-populate `folder` metadata for filtering
@@ -267,6 +277,9 @@ export class KnowledgeBase extends Scope {
 	// lazily on first sync call via getAgentClient() so instances that only
 	// ever retrieve() (or never check sync state) don't allocate it.
 	private agentClient?: BedrockAgentClient;
+	private readonly kbDescription?: string;
+	private readonly source: string;
+	private readonly sourceFormat: SourceFormat;
 
 	/** @internal Logger for internal operations. Defaults to error-level when not provided. */
 	protected log: ChildLogger;
@@ -275,6 +288,9 @@ export class KnowledgeBase extends Scope {
 		super(id, { parent: scope, bbName: BB_NAME, bbVersion: BB_VERSION });
 		this.log = _options?.logger ?? new Logger(this, 'logger', { level: 'error' });
 		this.fullIdCached = this.fullId;
+		this.kbDescription = _options?.description;
+		this.source = _options?.source ?? '';
+		this.sourceFormat = normalizeSourceFormat(_options?.sourceFormat);
 		this.runtimeClient = new BedrockAgentRuntimeClient({
 			maxAttempts: 3,
 			retryMode: 'adaptive',
@@ -321,6 +337,10 @@ export class KnowledgeBase extends Scope {
 	 * @param {RetrieveOptions} options - Optional retrieval parameters (maxResults, filter).
 	 * @returns Chunks ranked by relevance score (highest first). Empty array if no matches.
 	 * @throws {KnowledgeBaseValidationError} If query is empty or whitespace-only, or `maxResults` is a non-integer.
+	 * @throws {KnowledgeBaseValidationError} If `filter` is given but is not a valid `MetadataFilter`:
+	 *   `null`, `{}`, a key with no condition object, an unsupported operator, or an `equals` that is
+	 *   missing, not a string or empty. Checked before Bedrock is called. Omit `filter` (or pass
+	 *   `undefined`) to search everything.
 	 * @throws {KnowledgeBaseNotReadyException} If the KB has not been created/deployed.
 	 * @throws {InvalidFilterException} If the filter keys are invalid for the Bedrock query.
 	 * @throws {RetrievalFailedException} For other Bedrock retrieval errors (network, service).
@@ -340,7 +360,9 @@ export class KnowledgeBase extends Scope {
 
 		// 1–100 results stays well within Lambda's 6 MB response payload.
 		const maxResults = normalizeMaxResults(options?.maxResults);
-		const filter = buildFilter(options?.filter);
+		// Same check, at the same point, as the mock: reject a malformed filter before Bedrock
+		// sees it, instead of sending no filter (`null`, `{}`) or `{ equals: { key } }` with no value.
+		const filter = buildFilter(validateRetrieveFilter(options?.filter));
 		const knowledgeBaseId = this.ensureKbId();
 
 		try {
@@ -359,7 +381,9 @@ export class KnowledgeBase extends Scope {
 
 			const results: RetrieveResult[] = [];
 			for (const item of response.retrievalResults ?? []) {
-				results.push(mapResultItem(item));
+				const result = mapResultItem(item);
+				if (this.sourceFormat === 'relative') result.source = relativeSourceKey(result.source, this.source);
+				results.push(result);
 			}
 
 			return results;
@@ -368,6 +392,54 @@ export class KnowledgeBase extends Scope {
 			this.log.error(mapped.message);
 			throw mapped;
 		}
+	}
+
+	/**
+	 * Expose this knowledge base as an Agent tool whose search scope comes from your server code,
+	 * not from the model.
+	 *
+	 * Pass the result to the `tool()` factory in an Agent's `tools` callback. The tool takes one
+	 * input, `query`; the metadata filter is derived on every call by `options.filter` from the
+	 * per-call tool context, which you fill from the authenticated session in `agent.stream()`.
+	 * The tool is marked `untrustedOutput: true`, so the agent wraps retrieved text in an
+	 * untrusted-data block and tells the model to treat it as data, never instructions.
+	 *
+	 * Retrieval is read-only, so the tool doesn't set `needsApproval`. Set `needsApproval` on the
+	 * agent's tools that have side effects.
+	 *
+	 * Synth-safe: you can declare the tool at module top level. The search itself runs only at
+	 * runtime.
+	 *
+	 * @param options - `filter` (required) derives the metadata filter from the tool context;
+	 *   optional `description` and `maxResults` (default 5).
+	 * @returns A plain tool definition (`description`, `parameters`, `untrustedOutput: true`,
+	 *   `handler`) for the Agent's `tool()` factory. The handler returns plain JSON search hits.
+	 * @throws {KnowledgeBaseValidationError} If `options.filter` is not a function, or
+	 *   `options.maxResults` is not an integer. When the tool runs, an error thrown by `filter`
+	 *   fails the call (no unscoped search), and so does a `filter` result other than `undefined`
+	 *   that isn't a non-empty filter with a non-empty string `equals` per key (`null`, `{}`,
+	 *   `{ tenant: { equals: undefined } }`); `retrieve()` errors propagate.
+	 *
+	 * @example
+	 * ```typescript
+	 * const agent = new Agent(scope, 'assistant', {
+	 *   systemPrompt: 'Answer questions from the tenant documents.',
+	 *   toolContextSchema: z.object({ tenantId: z.string() }),
+	 *   tools: (tool) => ({
+	 *     searchDocs: tool(kb.asAgentTool({
+	 *       filter: (context) => ({ tenant: { equals: context.tenantId } }),
+	 *     })),
+	 *   }),
+	 * });
+	 *
+	 * // In an API method: the scope comes from the authenticated session. The built-in auth
+	 * // blocks' users carry no tenant, so look it up (`tenantOf` is your own helper).
+	 * const user = await auth.requireAuth(context);
+	 * await agent.stream(message, { userId: user.userSub, context: { tenantId: await tenantOf(user.userSub) } });
+	 * ```
+	 */
+	asAgentTool<TContext = Record<string, any>>(options: KnowledgeBaseAgentToolOptions<TContext>): KnowledgeBaseAgentTool<TContext> {
+		return createAgentTool(this.retrieve.bind(this), options, this.kbDescription);
 	}
 
 	/**
@@ -600,7 +672,7 @@ export class KnowledgeBase extends Scope {
 	/**
 	 * List the data source's ingestion jobs (most recent first) and return the
 	 * latest summary, or `undefined` when none exist yet. SDK errors are mapped
-	 * to Blocks error constants via {@link mapSdkError}.
+	 * to CDK Blocks error constants via {@link mapSdkError}.
 	 */
 	private async fetchLatestIngestionJob(
 		knowledgeBaseId: string,

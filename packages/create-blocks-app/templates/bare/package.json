@@ -8,10 +8,10 @@
     "node": ">=22.0.0"
   },
   "workspaces": [
-    "aws-blocks"
+    "cdk-blocks"
   ],
   "scripts": {
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc -b --force",
     "spec": "cdk-blocks generate spec",
     "dev:server": "cdk-blocks dev",
     "dev": "cdk-blocks dev",
@@ -23,14 +23,22 @@
     "sandbox:console": "cdk-blocks sandbox console",
     "cleanup": "cdk-blocks dev stop --all",
     "prebuild": "cdk-blocks generate client",
-    "build": "tsc && vite build",
+    "build": "tsc -b --force && vite build",
     "preview": "vite preview",
     "deploy": "cdk-blocks deploy",
     "secret": "cdk-blocks secret",
     "config": "cdk-blocks config",
     "typegen": "cdk-blocks generate types",
     "destroy": "cdk-blocks destroy",
-    "test:e2e": "tsx -C browser --test-force-exit test/e2e.test.ts",
+    "test:e2e": "tsx --tsconfig tsconfig.node.json -C browser --test-force-exit test/e2e.test.ts",
+    "docs": "cdk-blocks docs",
+    "docs:search": "cdk-blocks docs --search",
+    "docs:api": "cdk-blocks docs --api",
+    "db": "cdk-blocks db",
+    "whoami": "cdk-blocks whoami",
+    "migrate": "cdk-blocks migrate",
+    "help": "cdk-blocks --help",
+    "generate-client": "cdk-blocks generate client",
     "vendorize": "cdk-blocks vendorize"
   },
   "blocks": {
@@ -39,13 +47,13 @@
     }
   },
   "dependencies": {
-    "@aws-blocks/blocks": "*",
-    "@aws-blocks/hosting": "*",
+    "aws-cdk-blocks": "*",
+    "@aws-cdk-blocks/hosting": "*",
     "lit-html": "^3.3.3",
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@types/node": "^20.19.43",
+    "@types/node": "^22.12.0",
     "typescript": "^5.9.3",
     "vite": "^6.4.5",
     "tsx": "^4.23.15",
