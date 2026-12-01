@@ -116,7 +116,7 @@ class EnumConstantNamingTest : FunSpec({
     test("a rebuilt value that opens with a digit keeps its underscore") {
         // `1-week` is declarable as `1Week` (backticked); `1 week` isn't, so it's synthesized as
         // `_1Week` rather than taking `1Week` and pushing `1-week` to `1Week2`.
-        val source = generate(enumParamSpec("1 week", "30 days", "4K HDR", "18+", "1-week"))
+        val source = generate(enumParamSpec("1 week", "30 days", "4K HDR", "18+", "1-week", "1.0", "16:9", "10"))
 
         source shouldContain "@SerialName(\"1 week\")\n      _1Week"
         source shouldContain "@SerialName(\"30 days\")\n      _30Days"
@@ -124,6 +124,10 @@ class EnumConstantNamingTest : FunSpec({
         source shouldContain "@SerialName(\"18+\")\n      _18"
         source shouldContain "@SerialName(\"1-week\")\n      `1Week`"
         source shouldNotContain "1Week2"
+        // `1.0` and `16:9` aren't declarable in Kotlin at all, so they take their words, as on main.
+        source shouldContain "@SerialName(\"1.0\")\n      `10`"
+        source shouldContain "@SerialName(\"16:9\")\n      `169`"
+        source shouldContain "@SerialName(\"10\")\n      `102`"
     }
 
     test("a value keeps the name the spec wrote when an identifier can hold it") {

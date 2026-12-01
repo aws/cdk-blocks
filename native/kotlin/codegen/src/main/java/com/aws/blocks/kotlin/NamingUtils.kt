@@ -112,15 +112,36 @@ object NamingUtils {
      * ([isDeclarableTypeName]: `Back\slash`, `A.b`, `Cre"ate`, an empty name) is built from [name]'s words instead (`BackSlash`, `AB`),
      * or is `Unnamed` when [name] has none.
      */
-    fun toPascalCase(name: String): String =
-        declarablePascalCase(name) ?: pascalCase(words(name)).ifEmpty { "Unnamed" }
+    fun toPascalCase(name: String): String {
+        val pascal = separatorPascalCase(name)
+        if (isDeclarableTypeName(pascal)) return pascal
+        return pascalCase(words(name)).ifEmpty { "Unnamed" }
+    }
 
     /**
-     * [name] in PascalCase split only at `_` and `-` (`in-progress` -> `InProgress`), or null when
-     * that isn't declarable and [toPascalCase] would rebuild it from its words.
+     * Whether [toPascalCase] rebuilds [name] from its words only because Android can't load its
+     * `_`/`-` PascalCase form, which Kotlin alone could declare: `1 week` (`1 week` holds a space),
+     * `18+` or `c#`, but not `1.0`, `16:9` or `a"b`, which Kotlin can't declare either. An enum
+     * constant synthesizes a name for such a value instead, as it did before Android's names were
+     * checked here, so each value keeps its constant.
      */
-    fun declarablePascalCase(name: String): String? =
-        pascalCase(name.split(Regex("[_\\-]"))).takeIf { isDeclarableTypeName(it) }
+    fun isRebuiltForDex(name: String): Boolean {
+        val pascal = separatorPascalCase(name)
+        return !isDeclarableTypeName(pascal) && isKotlinTypeName(pascal)
+    }
+
+    /** [name] in PascalCase split only at `_` and `-` (`in-progress` -> `InProgress`). */
+    private fun separatorPascalCase(name: String): String = pascalCase(name.split(Regex("[_\\-]")))
+
+    /**
+     * Whether Kotlin, ignoring Android, can declare a type named [name]: no character from
+     * [UNESCAPABLE_CHARACTERS], no control character, none Windows rejects in a file name
+     * (`"`, `*`, `?`, `|`) and no trailing space, which Windows drops.
+     */
+    private fun isKotlinTypeName(name: String): Boolean =
+        name.isNotEmpty() &&
+            name.none { it in UNESCAPABLE_CHARACTERS || it.isISOControl() || it in "\"*?|" } &&
+            !name.endsWith(' ')
 
     private fun pascalCase(segments: List<String>): String =
         segments

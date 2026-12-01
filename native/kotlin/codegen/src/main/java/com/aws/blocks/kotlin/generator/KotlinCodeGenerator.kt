@@ -1047,9 +1047,10 @@ class KotlinCodeGenerator(
         fun key(name: String) = if (ignoreCase) name.lowercase() else name
         val constants = mutableListOf<Pair<String, String>>()
         for (literal in values.distinct()) {
-            // A value toPascalCase would rebuild from its words goes through
-            // synthesizeConstantName, which keeps a leading digit unbackticked (`1 week` -> `_1Week`).
-            var base = NamingUtils.declarablePascalCase(literal) ?: synthesizeConstantName(literal)
+            // A value Kotlin could name but Android can't goes through synthesizeConstantName, which
+            // keeps a leading digit unbackticked (`1 week` -> `_1Week`); the rest take toPascalCase,
+            // so `1.0` stays `10` and no name moves to another value.
+            var base = if (NamingUtils.isRebuiltForDex(literal)) synthesizeConstantName(literal) else toPascalCase(literal)
             if (owner != null && key(base) == key(owner)) base = "${base}Value"
             var name = base
             var attempt = 2
