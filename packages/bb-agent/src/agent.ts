@@ -979,8 +979,8 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 				}
 				if (settled || Date.now() >= giveUpAt) return;
 				timer = setTimeout(() => void readRecorded(Math.min(nextDelayMs * 2, OUTCOME_POLL_MAX_MS)), nextDelayMs);
-				// A wait nobody is awaiting any more must not keep the process alive.
-				timer.unref();
+				// Referenced on purpose: a script awaiting complete() whose subscription delivers
+				// nothing has no other handle open, and must not exit before the next read.
 			};
 			void readRecorded(OUTCOME_POLL_INITIAL_MS);
 		});
