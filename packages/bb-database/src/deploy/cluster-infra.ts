@@ -167,10 +167,8 @@ function backupRetentionDays(owner: BuildingBlockScope, options: ResolvedAuroraC
  * configuration does not support storage encryption. `rds-db:connect` on `dbuser:<resource id>/<role>` is
  * what lets a principal get a token for that role.
  *
- * The cluster is a taggable L1, so the template carries the tags of its scopes, and it needs one of them. The
- * service fails the create of an express-configuration cluster with a status 500 when the request has no tag
- * besides CloudFormation's own `aws:cloudformation:*` ones. Stack tags reach the request too, but only a deploy
- * that sets them (`cdk deploy` does) supplies any, so the template has to carry a tag itself.
+ * A taggable L1, so the template carries the tags of its scopes: the service fails the create with a status
+ * 500 when the cluster has no tag besides CloudFormation's own.
  */
 function auroraCluster(
 	owner: BuildingBlockScope,
@@ -190,7 +188,7 @@ function auroraCluster(
 		backupRetentionPeriod: backupRetentionDays(owner, options),
 		copyTagsToSnapshot: true,
 	});
-	// The L1 of the oldest supported aws-cdk-lib has no `withExpressConfiguration`.
+	// Not in the L1 of the oldest supported aws-cdk-lib.
 	resource.addPropertyOverride('WithExpressConfiguration', true);
 	// `arn:aws:rds-db:<region>:<account>:dbuser:<resource id>/<user>`: a colon before the resource id, a slash
 	// before the user. With the default slash the policy never matches and every token is refused.
