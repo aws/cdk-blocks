@@ -24,6 +24,12 @@ const SYNTH_DIR = join(APP_ROOT, 'cdk.out');
 
 let template: any;
 
+/** A template resource, as far as the config bucket deployment's markers go. */
+interface TemplateResource {
+  Type: string;
+  Properties?: { SourceMarkers?: Record<string, string | { 'Fn::Join': [string, unknown[]] }>[] };
+}
+
 /**
  * The keys `registerConfig()` stages for the handler. They are not Lambda env
  * vars: synth writes them to `blocks-config.json`, uploaded by the
@@ -33,12 +39,13 @@ let template: any;
  * with deploy-time values as CloudFormation references.
  */
 function stagedConfigKeys(): string[] {
-  const deployment = Object.values(template.Resources).find(
-    r => r.Type === 'Custom::CDKBucketDeployment' && r.Properties?.SourceMarkers
-  );
-  assert.ok(deployment, 'could not find the config bucket deployment');
-  const [content] = Object.values(deployment.Properties.SourceMarkers[0]);
-  const parts: unknown[] = typeof content === 'string' ? [content] : content['Fn::Join'][1];
+  const resources: TemplateResource[] = Object.values(template.Resources);
+  const markers = resources.find(r => r.Type === 'Custom::CDKBucketDeployment' && r.Properties?.SourceMarkers)
+    ?.Properties?.SourceMarkers?.[0];
+  assert.ok(markers, 'could not find the config bucket deployment');
+  const [content] = Object.values(markers);
+  assert.ok(content !== undefined, 'the config bucket deployment has no source marker');
+  const parts = typeof content === 'string' ? [content] : content['Fn::Join'][1];
   const json = parts.map(part => (typeof part === 'string' ? part : 'deploy-time-value')).join('');
   return Object.keys(JSON.parse(json));
 }
