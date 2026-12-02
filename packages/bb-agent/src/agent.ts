@@ -627,16 +627,18 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 							await this.rt.publish('chunks', channelId, { type: 'text-delta', text: blockBuffer });
 							blockBuffer = '';
 						}
-						// Publish interrupt chunk with pending approvals
 						const pendingInterrupts = event.result.interrupts.map(i => ({ id: i.id, name: i.name, reason: i.reason }));
+						// Persist the interrupt (reload/audit) before its outcome can be seen: a caller that
+						// resumes as soon as complete() rejects must find the row already written, or
+						// getPendingInterrupts() could see the approvals without the interrupt they answer.
+						if (conversationId && this.messages) {
+							await this.saveMessage({ conversationId, messageId: ulid(), role: 'interrupt' as const, content: '', contentType: 'text' as const, userId, createdAt: Date.now(), metadata: JSON.stringify({ interrupts: pendingInterrupts }) });
+						}
+						// Publish interrupt chunk with pending approvals
 						await this.publishTerminal(channelId, dispatchId, {
 							type: 'interrupt',
 							interrupts: pendingInterrupts,
 						});
-						// Persist interrupt to DynamoDB for reload/audit
-						if (conversationId && this.messages) {
-							await this.saveMessage({ conversationId, messageId: ulid(), role: 'interrupt' as const, content: '', contentType: 'text' as const, userId, createdAt: Date.now(), metadata: JSON.stringify({ interrupts: pendingInterrupts }) });
-						}
 					}
 				}
 			}

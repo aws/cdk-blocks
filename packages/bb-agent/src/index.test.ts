@@ -534,6 +534,28 @@ describe('complete() after the turn already ended', () => {
 		assert.strictEqual((await result.complete()).type, 'done');
 	});
 
+	test('the interrupt row is persisted before the interrupt outcome can be read', TIMEOUT, async () => {
+		// Regression: the outcome was recorded and published first, so a caller resuming as soon as
+		// complete() rejected could write its approval rows before the interrupt row existed.
+		const agent = new Agent(new Scope('test-interrupt-row-first'), 'irf', {
+			systemPrompt: 'test',
+			model: canned,
+			tools: (tool) => ({ getWeather: tool({ description: 'weather', parameters: z.object({ city: z.string() }), needsApproval: true, handler: async () => ({ temp: 22 }) }) }),
+		});
+		const conversationId = await agent.createConversationId(userId);
+		const store = internalsOf(agent).turnOutcomes;
+		const record = store.record.bind(store);
+		let pendingWhenRecorded: number | undefined;
+		store.record = async (dispatchId, chunk) => {
+			if (chunk.type === 'interrupt') pendingWhenRecorded = (await agent.getPendingInterrupts(conversationId, { userId })).length;
+			await record(dispatchId, chunk);
+		};
+		const result = await agent.stream('what is the weather?', { conversationId, userId });
+		const paused = await result.complete().then(() => undefined, (err: unknown) => err);
+		assert.ok(paused instanceof InterruptError, 'sanity: the turn paused');
+		assert.strictEqual(pendingWhenRecorded, paused.interrupts.length);
+	});
+
 	test("a resume() of another user's session with the same conversation and interrupt id is not followed", TIMEOUT, async () => {
 		// An inferenceOnly agent scopes sessions to the user (the default), so two users can use the
 		// same conversationId, and an interrupt id is only unique within a session.
@@ -595,7 +617,10 @@ describe('complete() after the turn already ended', () => {
 			subscribe: ServerSubscribe;
 			publish(namespace: string, channelKey: string, chunk: AgentStreamChunk): Promise<void>;
 		};
-		turnOutcomes: { read(dispatchId: string): Promise<AgentStreamChunk | null> };
+		turnOutcomes: {
+			read(dispatchId: string): Promise<AgentStreamChunk | null>;
+			record(dispatchId: string, chunk: AgentStreamChunk): Promise<void>;
+		};
 	}
 	/** Test plumbing: the private Realtime client and outcome store the tests intercept. */
 	function internalsOf(agent: Agent): Internals {
