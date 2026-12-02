@@ -6,6 +6,7 @@ import type { ModelConfig } from './types.js';
 const BALANCED_MODEL_ID = 'global.anthropic.claude-sonnet-4-6';
 const SMART_MODEL_ID = 'global.anthropic.claude-opus-4-8';
 const FAST_MODEL_ID = 'global.anthropic.claude-haiku-4-5-20251001-v1:0';
+const ERGO_MODEL_ID = 'global.amazon.ergo-1.0';
 
 /**
  * Pre-configured Bedrock model presets using global inference profiles.
@@ -16,7 +17,7 @@ const FAST_MODEL_ID = 'global.anthropic.claude-haiku-4-5-20251001-v1:0';
  * region-scoped inference profile explicitly.
  * @see https://docs.aws.amazon.com/bedrock/latest/userguide/cross-region-inference.html
  *
- * **Note:** All presets are Anthropic models. Anthropic requires first-time customers to submit
+ * **Note:** `BALANCED`, `SMART` and `FAST` are Anthropic models. Anthropic requires first-time customers to submit
  * use case details once per AWS account (from the model catalog in the Amazon Bedrock console, or
  * with the `PutUseCaseForModelAccess` API) before the model can be invoked; until then invocation
  * fails and the agent reports `AgentErrors.ModelUnavailable`. Models from other providers do not
@@ -43,6 +44,17 @@ export const BedrockModels = {
 	FAST: {
 		provider: 'bedrock',
 		modelId: FAST_MODEL_ID,
+	},
+	/**
+	 * Open-weight model built for agentic work. Currently: Amazon Ergo-1.0.
+	 *
+	 * Amazon Bedrock offers it only through cross-Region inference profiles: there is no in-Region
+	 * model ID, and the global profile is not offered from every source Region.
+	 * @see https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-ergo-1-0.html
+	 */
+	ERGO: {
+		provider: 'bedrock',
+		modelId: ERGO_MODEL_ID,
 	},
 
 	/** @deprecated Use `BedrockModels.BALANCED` instead. */

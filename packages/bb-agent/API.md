@@ -181,6 +181,10 @@ export const BedrockModels: {
         readonly provider: "bedrock";
         readonly modelId: "global.anthropic.claude-haiku-4-5-20251001-v1:0";
     };
+    readonly ERGO: {
+        readonly provider: "bedrock";
+        readonly modelId: "global.amazon.ergo-1.0";
+    };
     readonly DEFAULT: {
         readonly provider: "bedrock";
         readonly modelId: "global.anthropic.claude-sonnet-4-6";

@@ -8,13 +8,14 @@ A preset names a capability; the model behind it can change between releases. Se
 
 The presets use [global inference profiles](https://docs.aws.amazon.com/bedrock/latest/userguide/cross-region-inference.html): a request can be routed to any supported AWS Region. If your workload has data residency requirements, set a region-scoped inference profile as `modelId` instead of a preset.
 
-All the presets are Anthropic models. Before first use in an AWS account, submit Anthropic's one-time use case details form and activate the model's one-time AWS Marketplace subscription: see [Bedrock model access](#bedrock-model-access).
+`BALANCED`, `SMART` and `FAST` are Anthropic models. Before first use in an AWS account, submit Anthropic's one-time use case details form and activate the model's one-time AWS Marketplace subscription: see [Bedrock model access](#bedrock-model-access).
 
 | Preset | Current Model | Notes |
 |--------|---------------|-------|
 | `BedrockModels.BALANCED` | `global.anthropic.claude-sonnet-4-6` | Default when `model.deployed` is omitted. |
 | `BedrockModels.SMART` | `global.anthropic.claude-opus-4-8` | Highest capability. |
 | `BedrockModels.FAST` | `global.anthropic.claude-haiku-4-5-20251001-v1:0` | Lowest latency. |
+| `BedrockModels.ERGO` | `global.amazon.ergo-1.0` | Open-weight [Amazon Ergo-1.0](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-ergo-1-0.html). Cross-Region inference only: no in-Region model ID, and the global profile is not offered from every source Region. |
 
 Deprecated aliases: `DEFAULT` (use `BALANCED`), `BUDGET` and `MICRO` (use `FAST`).
 
@@ -124,7 +125,7 @@ The deployed agent's runtime role grants the Bedrock invoke permissions (`bedroc
 
 Access to most serverless models in Amazon Bedrock is enabled for every account, provided the AWS Marketplace permissions described below are in place for models sold through AWS Marketplace (see [Access Amazon Bedrock foundation models](https://docs.aws.amazon.com/bedrock/latest/userguide/model-access.html)).
 
-The [Bedrock presets](#bedrock-presets) are Anthropic models, which need two one-time steps per AWS account: the use case details form and the AWS Marketplace subscription.
+The `BALANCED`, `SMART` and `FAST` [Bedrock presets](#bedrock-presets) are Anthropic models, which need two one-time steps per AWS account: the use case details form and the AWS Marketplace subscription.
 
 Until a step is done, the agent's health check still passes (the inference profile exists) and invoking the model fails.
 

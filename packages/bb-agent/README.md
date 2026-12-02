@@ -250,7 +250,7 @@ model: {
 Before you deploy:
 
 - The Bedrock presets use [global inference profiles](https://docs.aws.amazon.com/bedrock/latest/userguide/cross-region-inference.html): a request can be routed to any supported AWS Region. If your workload has data residency requirements, set a region-scoped inference profile as `modelId` instead of a preset.
-- All the presets are Anthropic models. Before first use in an AWS account, submit Anthropic's one-time use case details form and activate the model's one-time AWS Marketplace subscription. Until then the health check passes and invoking the model fails: see [Bedrock model access](./MODELS.md#bedrock-model-access).
+- The `BALANCED`, `SMART` and `FAST` presets are Anthropic models. Before first use in an AWS account, submit Anthropic's one-time use case details form and activate the model's one-time AWS Marketplace subscription. Until then the health check passes and invoking the model fails: see [Bedrock model access](./MODELS.md#bedrock-model-access).
 
 ## Conversation history
 
