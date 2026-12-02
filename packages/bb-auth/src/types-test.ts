@@ -11,17 +11,9 @@
  * exact resolutions and fail the build with TS2344 if a gate resolves to the
  * wrong tuple.
  *
- * A directive covers the line below it, so a rejected call needs one line it
- * is always reported on. An options literal without `store` does not have
- * one by default: the compiler explains it against a single arm of
- * `AuthMockOptions`. Both arms declare every option, so they tie on matching
- * keys, and the tie goes to the arm the compiler created last. That follows
- * the order the files are checked in, which an incremental build changes.
- * Against the Cognito arm the error is on the offending property; against the
- * `'builtin'` arm it can be on the whole argument ("Property 'store' is
- * missing") or on another property. So a case the arms explain differently
- * keeps the whole call on the line below its directive, or sets only options
- * both arms type alike.
+ * If the options do not include `store`, the line of the error can change
+ * between a full build and an incremental build. For such a case, put the
+ * full call on one line, or use only options that the two stores accept.
  *
  * What the compiler *says* when a gate rejects a call (the rest parameter's
  * name, which carries the error message) is asserted separately, by
@@ -917,8 +909,7 @@ function wrongStoreOptions() {
 	// @ts-expect-error — OAuth2Provider is not a CognitoProvider ("oauth2" is not "oidc").
 	new Auth(scope, 'c-custom', { providers: { custom } });
 
-	// The replaced keys: alone, and next to a valid option (one every store accepts, so the
-	// replaced key is the only error whichever arm it is reported against).
+	// The replaced keys: alone, and next to an option that the two stores accept.
 	// @ts-expect-error — ERROR_replaced_by_providers
 	new Auth(scope, 'old-alone', { oidcProviders: { okta: { issuer: 'https://dev-12345.okta.com', clientId: 'o' } } });
 	new Auth(scope, 'old-with-valid', {
