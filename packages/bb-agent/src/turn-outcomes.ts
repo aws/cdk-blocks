@@ -11,7 +11,7 @@
  * locally and S3 on AWS, where the turn runs on the AgentCore Runtime and `complete()` in the
  * Lambda. S3 reads are strongly consistent after a write, so a read issued after the write
  * completed sees it. On AWS a lifecycle rule expires the objects (index.cdk.ts); the mock has no
- * lifecycle rules, so locally they stay in `.bb-data` until it is deleted.
+ * lifecycle rules, so locally they stay in `.cdk-blocks/local/data` until it is deleted.
  */
 
 import type { FileBucket } from '@aws-cdk-blocks/bb-file-bucket';

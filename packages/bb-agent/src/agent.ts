@@ -851,7 +851,7 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 	 * before publishing it, and `complete()` reads that record as well as listening on the channel,
 	 * so it settles even when the chunk went out before `complete()` was called or while its
 	 * subscription wasn't in place. On AWS the record can be read for a day; locally it stays in
-	 * `.bb-data`. If recording fails, `complete()` relies on the live chunk alone. It waits with no
+	 * `.cdk-blocks/local/data`. If recording fails, `complete()` relies on the live chunk alone. It waits with no
 	 * timeout, since a turn can run for hours: bound it yourself where a deadline applies, e.g.
 	 * inside an API method (API Gateway ends a request after about 29 seconds). After an
 	 * `InterruptError`, calling `complete()` again waits for the turn that resumes this one.

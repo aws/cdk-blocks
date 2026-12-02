@@ -494,7 +494,7 @@ export interface AgentStreamResult {
 	 * It doesn't have to be called before the turn ends: the turn records its final chunk before
 	 * publishing it, and this reads that record as well as listening on the channel, so it settles
 	 * even if the turn already finished. On AWS the record can be read for a day; locally it stays
-	 * in `.bb-data`. Once the turn ended with `done` or an error, calling it again returns the same
+	 * in `.cdk-blocks/local/data`. Once the turn ended with `done` or an error, calling it again returns the same
 	 * outcome. After an `InterruptError`, calling it again waits for the turn that resumes this one,
 	 * ignoring the paused turn's final chunk (see {@link AgentStreamChunk.dispatchId}).
 	 *
