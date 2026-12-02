@@ -27,6 +27,10 @@ import {
 
 const ALLOWLIST = [
 	{
+		at: 'packages/create-blocks-app/templates/external-hosting/cdk-blocks/scripts/platform-deploy.ts', in: '(top level)', site: 'new RegExp(`^arn:aws[a-z-]*:(?:${ARN_SERVICES.join(\'|\')}):[^:]*:[^:]*:(?:app|project)/[^/]+/environment/([^/]+)/alias/[^/]+$`)',
+		reason: 'Joins ARN_SERVICES, a constant array of lowercase ARN service names in platform-constants.mjs (no metacharacters).',
+	},
+	{
 		at: 'packages/blocks/src/cli/config.ts', in: 'frontendPortWarning', site: 'new RegExp(`(^|\\\\D)${port}(\\\\D|$)`)',
 		reason: '`port` is a number (frontendPort ?? DEFAULT_FRONTEND_PORT), so the pattern holds digits only.',
 	},
