@@ -11,6 +11,18 @@
  * exact resolutions and fail the build with TS2344 if a gate resolves to the
  * wrong tuple.
  *
+ * A directive covers the line below it, so a rejected call needs one line it
+ * is always reported on. An options literal without `store` does not have
+ * one by default: the compiler explains it against a single arm of
+ * `AuthMockOptions`. Both arms declare every option, so they tie on matching
+ * keys, and the tie goes to the arm the compiler created last. That follows
+ * the order the files are checked in, which an incremental build changes.
+ * Against the Cognito arm the error is on the offending property; against the
+ * `'builtin'` arm it can be on the whole argument ("Property 'store' is
+ * missing") or on another property. So a case the arms explain differently
+ * keeps the whole call on the line below its directive, or sets only options
+ * both arms type alike.
+ *
  * What the compiler *says* when a gate rejects a call (the rest parameter's
  * name, which carries the error message) is asserted separately, by
  * `gate-diagnostics.test.ts`, because `@ts-expect-error` cannot check message
@@ -229,10 +241,8 @@ async function providerIdNarrowing() {
 	// Through Cognito an OIDC provider needs a client secret (Cognito is a
 	// confidential client); verified by the backend it does not (public /
 	// PKCE-only clients are fine).
-	new Auth(scope, 'ids-2', {
-		// @ts-expect-error — clientSecret is required on the default (Cognito) store.
-		providers: { okta: { type: 'oidc', issuer: 'https://dev-12345.okta.com', clientId: '0oa-okta' } },
-	});
+	// @ts-expect-error — clientSecret is required on the default (Cognito) store.
+	new Auth(scope, 'ids-2', { providers: { okta } });
 	new Auth(scope, 'ids-3', {
 		store: 'builtin',
 		providers: { okta: { type: 'oidc', issuer: 'https://dev-12345.okta.com', clientId: '0oa-okta' } },
@@ -892,29 +902,27 @@ function wrongStoreOptions() {
 	new Auth(scope, 'c-stub', { providers: { local: stubIdp() } });
 	// @ts-expect-error — OAuth2Provider is not a CognitoProvider ("oauth2" is not "oidc").
 	new Auth(scope, 'c-github', { providers: { gh: github({ clientId: 'Iv1.abc', clientSecret: googleSecret }) } });
-	new Auth(scope, 'c-custom', {
-		providers: {
-			// @ts-expect-error — OAuth2Provider is not a CognitoProvider ("oauth2" is not "oidc").
-			custom: customOauth2({
-				name: 'custom',
-				clientId: 'c',
-				clientSecret: googleSecret,
-				scopes: ['read'],
-				endpoints: {
-					authorization: 'https://x.example/a',
-					token: 'https://x.example/t',
-					userInfo: 'https://x.example/u',
-				},
-				mapClaims: () => ({ providerSub: '1', email: null, name: null }),
-			}),
+	const custom = customOauth2({
+		name: 'custom',
+		clientId: 'c',
+		clientSecret: googleSecret,
+		scopes: ['read'],
+		endpoints: {
+			authorization: 'https://x.example/a',
+			token: 'https://x.example/t',
+			userInfo: 'https://x.example/u',
 		},
+		mapClaims: () => ({ providerSub: '1', email: null, name: null }),
 	});
+	// @ts-expect-error — OAuth2Provider is not a CognitoProvider ("oauth2" is not "oidc").
+	new Auth(scope, 'c-custom', { providers: { custom } });
 
-	// The replaced keys: alone, and next to a valid option.
+	// The replaced keys: alone, and next to a valid option (one every store accepts, so the
+	// replaced key is the only error whichever arm it is reported against).
 	// @ts-expect-error — ERROR_replaced_by_providers
 	new Auth(scope, 'old-alone', { oidcProviders: { okta: { issuer: 'https://dev-12345.okta.com', clientId: 'o' } } });
-	new Auth(scope, 'old-with-pw', {
-		emailPassword: {},
+	new Auth(scope, 'old-with-valid', {
+		audit: true,
 		// @ts-expect-error — ERROR_replaced_by_providers
 		socialProviders: { google: { clientId: 'g', clientSecret: googleSecret } },
 	});
