@@ -315,8 +315,14 @@ export async function resolveTarget({ repo, api, release }) {
 	}
 	const owner = repo.split('/')[0];
 	const query = new URLSearchParams({ head: `${owner}:${VERSION_BRANCH}`, base: BASE_BRANCH, state: 'all', sort: 'updated', direction: 'desc', per_page: '10' });
-	const pulls = await api(`/repos/${repo}/pulls?${query}`);
-	const pr = pulls.find((p) => p.head?.ref === VERSION_BRANCH && p.head?.repo?.full_name === repo && p.base?.ref === BASE_BRANCH);
+	const pulls = (await api(`/repos/${repo}/pulls?${query}`)).filter(
+		(p) => p.head?.ref === VERSION_BRANCH && p.head?.repo?.full_name === repo && p.base?.ref === BASE_BRANCH,
+	);
+	// The open PR first: an old merged one can be "updated" later (a lock, a
+	// comment) and sort above it. Otherwise the most recently merged one.
+	const pr =
+		pulls.find((p) => p.state === 'open') ??
+		pulls.filter((p) => p.merged_at).sort((a, b) => Date.parse(b.merged_at) - Date.parse(a.merged_at))[0];
 	if (!pr) return null;
 	if (pr.state === 'open') return { sha: pr.head.sha, reason: `the head of open Version Packages PR #${pr.number}` };
 	if (pr.merged_at && Date.parse(pr.merged_at) >= Date.parse(createdAt)) {
@@ -395,6 +401,7 @@ async function main() {
 			console.log('No Version Packages commit to test.');
 			return 0;
 		}
+		if (!SHA.test(target.sha)) throw new Error(`not a commit SHA: "${target.sha}"`);
 		console.log(`Testing ${target.sha}: ${target.reason}.`);
 		if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `sha=${target.sha}\n`);
 		return 0;

@@ -453,6 +453,12 @@ describe('resolveTarget', () => {
 		assert.equal(await resolveTarget({ repo: REPO, api: early.api, release: release() }), null);
 	});
 
+	it('prefers the open PR over a merged one updated later', async () => {
+		const old = openPr({ number: 6, state: 'closed', merged_at: '2026-11-01T00:00:00Z', head: { ref: 'changeset-release/main', sha: OTHER, repo: { full_name: REPO } } });
+		const { api } = fakeApi({ pulls: [], versionPulls: [old, openPr()] });
+		assert.equal((await resolveTarget({ repo: REPO, api, release: release() }))?.sha, HEAD);
+	});
+
 	it('ignores a fork PR from a branch of the same name, and tests nothing without a PR', async () => {
 		const fork = openPr({ head: { ref: 'changeset-release/main', sha: OTHER, repo: { full_name: 'fork/repo' } } });
 		const { api } = fakeApi({ pulls: [], versionPulls: [fork] });
