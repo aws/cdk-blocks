@@ -213,6 +213,61 @@ test('every site that mints a BB error name brands it at that site', () => {
 	);
 });
 
+// ── Tier 3: error names come from a `*Errors` constant ───────────────────────
+// A string literal passed to `blocksError()` is a name no `*Errors` constant
+// carries: the browser entry cannot re-export it, the docs error tables omit it,
+// and a caller has to match it with a copied string.
+
+const LITERAL_ERROR_NAME = /\b(?:blocksError|coreBlocksError)\(\s*(['"`])([^'"`\n]*)\1/g;
+
+/** `<package>/<relative src path>:<literal>` sites that keep a literal name, each with a reason. */
+const LITERAL_NAME_ALLOWLIST: Record<string, string> = {
+	'bb-realtime/src/index.aws.ts:InvalidNamespace':
+		'No RealtimeErrors key has this value; the README documents the name, so adding a key is a public API change.',
+	'bb-realtime/src/index.ts:InvalidNamespace':
+		'No RealtimeErrors key has this value; the README documents the name, so adding a key is a public API change.',
+	'bb-database/src/errors.ts:DatabaseConfigurationError':
+		'No DatabaseErrors key has this value; a configuration mistake thrown at construction, documented by name in @throws.',
+	'bb-file-bucket/src/bucket-name.ts:ValidationFailed':
+		'No FileBucketErrors key has this value; a synth-time bucket-name check whose tests match the name, so adding a key is a public API change.',
+};
+
+test('blocksError() is never called with a string-literal error name', () => {
+	const offenders: string[] = [];
+	const used = new Set<string>();
+	for (const { pkg, srcDir } of discoverBBSrcDirs()) {
+		for (const file of collectSources(srcDir)) {
+			const key = rel(pkg, file);
+			const text = readFileSync(file, 'utf-8');
+			for (const m of text.matchAll(LITERAL_ERROR_NAME)) {
+				const lineStart = text.lastIndexOf('\n', m.index) + 1;
+				if (/^\s*(?:\/\/|\*|\/\*)/.test(text.slice(lineStart, m.index))) continue;
+				const siteKey = `${key}:${m[2]}`;
+				if (siteKey in LITERAL_NAME_ALLOWLIST) {
+					used.add(siteKey);
+					continue;
+				}
+				const line = text.slice(0, m.index).split('\n').length;
+				offenders.push(`packages/${key}:${line}  ${m[0].replace(/\s+/g, '')}, …)`);
+			}
+		}
+	}
+	assert.deepStrictEqual(
+		offenders.sort(),
+		[],
+		`These calls pass a string literal as the error name:\n  ${offenders.join('\n  ')}\n\n` +
+		`Pass the package's \`<Class>Errors.<Key>\` constant instead. If no key has that value, add one to the ` +
+		`\`*Errors\` constant in the package's src/errors.ts (key without the Exception suffix, value with it).`,
+	);
+	const stale = Object.keys(LITERAL_NAME_ALLOWLIST).filter(k => !used.has(k));
+	assert.deepStrictEqual(
+		stale,
+		[],
+		`LITERAL_NAME_ALLOWLIST in packages/blocks/src/brand-coverage.test.ts lists sites that no longer pass that ` +
+		`literal: ${stale.join(', ')}. Remove those entries.`,
+	);
+});
+
 test('brand-coverage discovery sanity check', () => {
 	const found = discoverBBSrcDirs().map(d => d.pkg);
 	assert.ok(found.length >= 8, `Expected ≥8 BB packages, found ${found.length}`);

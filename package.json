@@ -128,10 +128,14 @@
     "check:packed-links": "npx tsx scripts/check-packed-links.ts",
     "check:headers": "node scripts/check-license-headers.mjs",
     "check:test-scripts": "node scripts/check-test-scripts.mjs",
+    "check:doc-paths": "node scripts/check-doc-paths.mjs",
+    "check:casts": "node scripts/check-casts.mjs",
+    "check:jsdoc": "node scripts/check-jsdoc-kept.mjs",
+    "check:pr": "node scripts/check-pr.mjs",
     "lint": "biome lint --skip=correctness/noUndeclaredDependencies --reporter=github --changed --since=origin/main --no-errors-on-unmatched packages/",
     "lint:deps": "npx tsx scripts/lint-deps.ts",
     "update:api": "bash scripts/update-api-reports.sh",
-    "check:api": "bash scripts/update-api-reports.sh && npx tsx scripts/check-api-reports.ts"
+    "check:api": "node scripts/check-api-fresh.mjs"
   },
   "devDependencies": {
     "@biomejs/biome": "2.5.15",

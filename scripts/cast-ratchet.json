@@ -1,0 +1,11 @@
+{
+	"test-apps/comprehensive/cdk-blocks/index.ts": 24,
+	"test-apps/comprehensive/test/agent.test.ts": 25,
+	"test-apps/comprehensive/test/auth-cognito-sandbox.test.ts": 1,
+	"test-apps/comprehensive/test/e2e.test.ts": 1,
+	"test-apps/comprehensive/test/knowledge-base.test.ts": 5,
+	"test-apps/comprehensive/test/oidc-auth.test.ts": 29,
+	"test-apps/comprehensive/test/realtime.test.ts": 2,
+	"test-apps/comprehensive/test/sandbox-admin-e2e.ts": 18,
+	"test-apps/comprehensive/test/upgrade-legacy-kv-store.ts": 1
+}
