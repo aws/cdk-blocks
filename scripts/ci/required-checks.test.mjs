@@ -36,9 +36,20 @@ const E2E = [
 	'templates-windows',
 ];
 
-// The outputs of the PR workflows' Detect Changes job when it selects no job
-// and every job.
+// The outputs of the PR workflows' Detect Changes job when it selects no job,
+// every job, only `job` (path-aware selection starts any subset), and when
+// the E2E trailer leaves out `job`, which the changes call for.
+const detection = (e2e, blocked) => ({
+	'detect-changes': {
+		'e2e-index': '0',
+		e2e: JSON.stringify(e2e),
+		'e2e-blocked': JSON.stringify(blocked),
+		'e2e-run': JSON.stringify([...e2e, ...blocked]),
+	},
+});
 const PR_DETECTION = {
+	only: (job) => detection([job], []),
+	blocked: (job) => detection([], [job]),
 	nothing: { 'detect-changes': { 'e2e-index': '0', e2e: '[]', 'e2e-blocked': '[]', 'e2e-run': '[]' } },
 	everything: {
 		'detect-changes': {
@@ -52,13 +63,20 @@ const PR_DETECTION = {
 
 // The required checks of the main branch ruleset, by workflow. `nothing` and
 // `everything` are the outputs of a successful detection job that selects no
-// job and every job.
+// job and every job; `only(job)` and `blocked(job)`, where given, when it
+// selects that one job and when the E2E trailer leaves it out. `e2eName` maps
+// a required E2E check to its job name in the detection outputs.
 const REQUIRED = {
 	'pr-checks.yml': {
 		checks: ['Build, Unit Tests, E2E Local', 'E2E Templates', 'E2E Templates (Windows)'],
 		...PR_DETECTION,
+		e2eName: { 'E2E Templates': 'templates', 'E2E Templates (Windows)': 'templates-windows' },
 	},
-	'pr-e2e.yml': { checks: ['E2E Production', 'E2E Sandbox'], ...PR_DETECTION },
+	'pr-e2e.yml': {
+		checks: ['E2E Production', 'E2E Sandbox'],
+		...PR_DETECTION,
+		e2eName: { 'E2E Production': 'production', 'E2E Sandbox': 'sandbox' },
+	},
 	'e2e-amplify-interop.yml': {
 		checks: ['E2E Amplify Interop (Required)'],
 		nothing: { 'detect-changes': { 'e2e-index': '0', 'source-changed': 'false' } },
@@ -324,6 +342,27 @@ for (const [file, spec] of Object.entries(REQUIRED)) {
 			it(`${name}: runs when detection selects everything`, () => {
 				assert.equal(simulate(jobs, { outputs: spec.everything, required: requiredIds })[id].result, 'success');
 			});
+
+			// Path-aware selection starts any subset of the E2E jobs. A required
+			// E2E check runs when it is selected, also alone; skips when only
+			// others are; and fails when the E2E trailer leaves it out.
+			const e2e = spec.e2eName?.[name];
+			if (e2e) {
+				it(`${name}: runs when detection selects only it`, () => {
+					const { result } = simulate(jobs, { outputs: spec.only(e2e), required: requiredIds })[id];
+					assert.equal(result, 'success');
+				});
+				for (const other of E2E.filter((job) => job !== e2e)) {
+					it(`${name}: skips when detection selects only ${other}`, () => {
+						const { result } = simulate(jobs, { outputs: spec.only(other), required: requiredIds })[id];
+						assert.equal(result, 'skipped');
+					});
+				}
+				it(`${name}: fails when the E2E trailer leaves it out`, () => {
+					const { result } = simulate(jobs, { outputs: spec.blocked(e2e), required: requiredIds })[id];
+					assert.equal(result, 'failure');
+				});
+			}
 
 			// A job that does real work (a `uses:` step) must stop when the run is
 			// cancelled, e.g. by a new push: GitHub keeps a job whose `if:` is

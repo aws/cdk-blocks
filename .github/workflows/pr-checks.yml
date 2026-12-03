@@ -50,9 +50,15 @@ env:
   NODE_OPTIONS: '--test-reporter=spec'
 
 jobs:
-  # Picks the E2E jobs to run. By default that is every E2E job when the PR
-  # changes packages/ or test-apps/, and none otherwise. An E2E trailer on the
-  # PR's head commit overrides it, so a PR that only changes CI (this workflow,
+  # Picks the E2E jobs to run. By default that is the jobs whose test apps use
+  # what the PR changes (scripts/ci/e2e-paths.mjs): a change to a package
+  # starts the jobs whose apps depend on it, which for most packages is every
+  # job; a change to one test app starts the jobs that run it; the root config
+  # and the lockfile start every job. Docs, changesets, version-only bumps,
+  # unit tests, repo checks, native/ and CI code (.github/, scripts/ci/) start
+  # none.
+  # A job that is not selected is skipped. An E2E trailer on the PR's head
+  # commit overrides the default, so a PR that only changes CI (this workflow,
   # .github/actions/) or one E2E suite can run just the jobs it affects:
   #
   #   git commit --trailer 'E2E: all'               every E2E job

@@ -1,9 +1,10 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-// Unit tests for scripts/ci/e2e-selection.sh, run against throwaway git repos,
-// plus a check that every E2E job in the PR workflows (_pr-workflows.mjs) is
-// wired to its output.
+// Unit tests for scripts/ci/e2e-selection.sh and the file-to-job mapping it
+// calls (scripts/ci/e2e-paths.mjs), run against throwaway git repos, plus a
+// check that every E2E job in the PR workflows (_pr-workflows.mjs) is wired to
+// its output.
 //
 // Run: node --test scripts/ci/e2e-selection.test.mjs
 
@@ -16,6 +17,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 import { PR_WORKFLOWS } from './_pr-workflows.mjs';
+
+import { graphFor, JOB_ROOTS, jobClosures, readWorkspaces } from './e2e-paths.mjs';
 
 const SCRIPT = fileURLToPath(new URL('./e2e-selection.sh', import.meta.url));
 const WORKFLOWS = fileURLToPath(new URL('../../.github/workflows/', import.meta.url));
@@ -52,14 +55,18 @@ function git(cwd, ...args) {
 
 /**
  * A repo whose origin/main has one commit, with a PR head commit on top that
- * adds `files` and has the commit message `message`. `base` maps more paths to
- * their contents in the origin/main commit.
+ * adds `files` and has the commit message `message`. origin/main holds a
+ * small monorepo (MONOREPO), and `base` maps more paths to their contents
+ * there. `head` maps paths to their contents in the head commit, for changes
+ * to files that already exist, and the head commit deletes `remove`.
+ * `mainAfter` maps paths to their contents in a commit that origin/main gets
+ * after the PR branched.
  */
-function repo(files, message = 'change', base = {}) {
+function repo(files, message = 'change', base = {}, head = {}, remove = [], mainAfter = {}) {
 	const dir = mkdtempSync(join(tmpdir(), 'e2e-selection-'));
 	git(dir, 'init', '-q', '-b', 'main');
 	writeFileSync(join(dir, 'README.md'), 'base\n');
-	for (const [file, content] of Object.entries(base)) {
+	for (const [file, content] of Object.entries({ ...MONOREPO, ...base })) {
 		mkdirSync(join(dir, file, '..'), { recursive: true });
 		writeFileSync(join(dir, file), content);
 	}
@@ -70,16 +77,32 @@ function repo(files, message = 'change', base = {}) {
 		mkdirSync(join(dir, file, '..'), { recursive: true });
 		writeFileSync(join(dir, file), `${file}\n`);
 	}
+	for (const [file, content] of Object.entries(head)) {
+		mkdirSync(join(dir, file, '..'), { recursive: true });
+		writeFileSync(join(dir, file), content);
+	}
+	for (const file of remove) git(dir, 'rm', '-q', '--', file);
 	writeFileSync(join(dir, '.msg'), message);
-	git(dir, 'add', '--', ...files);
+	git(dir, 'add', '-A', '--', ':!.msg');
 	git(dir, 'commit', '-q', '-F', '.msg');
+	if (Object.keys(mainAfter).length) {
+		git(dir, 'checkout', '-q', '--detach', 'refs/remotes/origin/main');
+		for (const [file, content] of Object.entries(mainAfter)) {
+			mkdirSync(join(dir, file, '..'), { recursive: true });
+			writeFileSync(join(dir, file), content);
+		}
+		git(dir, 'add', '-A', '--', ':!.msg');
+		git(dir, 'commit', '-q', '-m', 'later on main');
+		git(dir, 'update-ref', 'refs/remotes/origin/main', 'HEAD');
+		git(dir, 'checkout', '-q', 'main');
+	}
 	return dir;
 }
 
-function select(dir) {
+function select(dir, script = SCRIPT) {
 	const output = join(dir, '.output');
 	writeFileSync(output, '');
-	const r = spawnSync('bash', [SCRIPT, 'origin/main'], {
+	const r = spawnSync('bash', [script, 'origin/main'], {
 		cwd: dir,
 		env: { ...GIT_ENV, GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: join(dir, '.summary'), E2E_ACCOUNT: '1' },
 		encoding: 'utf8',
@@ -95,7 +118,7 @@ function select(dir) {
 	);
 	const summaryFile = join(dir, '.summary');
 	const summary = existsSync(summaryFile) ? readFileSync(summaryFile, 'utf8') : '';
-	return { status: r.status, stdout: r.stdout, summary, ...out };
+	return { status: r.status, stdout: r.stdout, stderr: r.stderr, summary, ...out };
 }
 
 /**
@@ -166,10 +189,76 @@ const CI_ONLY = ['.github/workflows/x.yml'];
 /** The root and test-apps/vpc-smoke package.json files, with the app's sandbox script. */
 function vpcSmoke(sandboxScript, rootScript = 'cd test-apps/vpc-smoke && npm run test:e2e:sandbox') {
 	return {
-		'package.json': JSON.stringify({ scripts: { 'test:e2e:sandbox:vpc': rootScript } }),
-		'test-apps/vpc-smoke/package.json': JSON.stringify({ scripts: { 'test:e2e:sandbox': sandboxScript } }),
+		'package.json': JSON.stringify({
+			...JSON.parse(MONOREPO['package.json']),
+			scripts: { 'test:e2e:sandbox:vpc': rootScript },
+		}),
+		'test-apps/vpc-smoke/package.json': JSON.stringify({
+			...JSON.parse(MONOREPO['test-apps/vpc-smoke/package.json']),
+			scripts: { 'test:e2e:sandbox': sandboxScript },
+		}),
 	};
 }
+/**
+ * The files of a small monorepo shaped like this one: a root package.json
+ * with workspaces, and a package.json per workspace. `deps` maps a workspace
+ * directory to the names it depends on.
+ */
+function monorepo(deps) {
+	const nameOf = (dir) =>
+		dir === 'packages/blocks'
+			? 'aws-cdk-blocks'
+			: dir.startsWith('packages/')
+				? `@aws-cdk-blocks/${dir.split('/')[1]}`
+				: dir.replaceAll('/', '-');
+	const json = (value) => `${JSON.stringify(value, null, '\t')}\n`;
+	const files = { 'package.json': json({ name: 'root', private: true, workspaces: Object.keys(deps) }) };
+	for (const [dir, list] of Object.entries(deps)) {
+		files[`${dir}/package.json`] = json({
+			name: nameOf(dir),
+			version: '1.0.0',
+			dependencies: Object.fromEntries(list.map((dep) => [dep, '^1.0.0'])),
+		});
+	}
+	return files;
+}
+
+const BB = (name) => `@aws-cdk-blocks/${name}`;
+const HOSTING_APPS = [
+	'hosting-spa',
+	'hosting-ssr',
+	'hosting-ssr-nuxt',
+	'hosting-ssr-astro',
+	'hosting-ssr-astro-default404',
+	'hosting-ssr-sveltekit',
+	'hosting-preview',
+];
+const MONOREPO_DEPS = {
+	'packages/hosting': [],
+	'packages/pipeline': [BB('hosting')],
+	'packages/core': [BB('hosting'), BB('pipeline')],
+	'packages/bb-logger': [BB('core')],
+	'packages/bb-kv-store': [BB('bb-logger'), BB('core')],
+	'packages/bb-database': [BB('bb-logger'), BB('core')],
+	'packages/blocks': [BB('core'), BB('hosting'), BB('bb-logger'), BB('bb-kv-store'), BB('bb-database')],
+	'packages/create-blocks-app': ['aws-cdk-blocks', BB('hosting')],
+	'packages/admin-ui': [BB('bb-kv-store')],
+	'test-apps/comprehensive': ['aws-cdk-blocks', BB('bb-kv-store')],
+	'test-apps/comprehensive/cdk-blocks': ['aws-cdk-blocks'],
+	'test-apps/compute-smoke': [],
+	'test-apps/compute-smoke/cdk-blocks': ['aws-cdk-blocks'],
+	'test-apps/vpc-smoke': ['aws-cdk-blocks'],
+	...Object.fromEntries(
+		HOSTING_APPS.flatMap((app) => [
+			[`test-apps/${app}`, ['aws-cdk-blocks']],
+			[`test-apps/${app}/cdk-blocks`, ['aws-cdk-blocks']],
+		]),
+	),
+	'test-apps/telemetry': ['aws-cdk-blocks'],
+	'test-apps/native-bindings': ['aws-cdk-blocks'],
+};
+const MONOREPO = monorepo(MONOREPO_DEPS);
+
 const VPC_OFF = vpcSmoke("echo 'No VPC-dependent BBs on main yet \u2014 skipping' && exit 0");
 const WITHOUT_VPC = ALL.filter((job) => job !== 'sandbox-vpc');
 
@@ -182,7 +271,7 @@ describe('e2e-selection.sh', () => {
 		assert.deepEqual(r.run, ALL);
 	});
 
-	it('counts test-apps/ as a source change', () => {
+	it('runs every job for a directory under test-apps/ that is no workspace', () => {
 		assert.deepEqual(select(repo(['test-apps/x/a.ts'])).e2e, ALL);
 	});
 
@@ -317,6 +406,7 @@ describe('e2e-selection.sh', () => {
 			{
 				...VPC_OFF,
 				'test-apps/vpc-smoke/package.json': JSON.stringify({
+					...JSON.parse(MONOREPO['test-apps/vpc-smoke/package.json']),
 					scripts: { 'test:e2e:sandbox': "echo 'skipping' && exit 0", 'posttest:e2e:sandbox': 'tsx t.ts' },
 				}),
 			},
@@ -326,6 +416,7 @@ describe('e2e-selection.sh', () => {
 			{
 				...VPC_OFF,
 				'package.json': JSON.stringify({
+					...JSON.parse(MONOREPO['package.json']),
 					scripts: {
 						'pretest:e2e:sandbox:vpc': 'tsx t.ts',
 						'test:e2e:sandbox:vpc': 'cd test-apps/vpc-smoke && npm run test:e2e:sandbox',
@@ -341,6 +432,266 @@ describe('e2e-selection.sh', () => {
 			assert.doesNotMatch(r.stdout, /E2E VPC Smoke is left out/);
 		});
 	}
+
+	describe('in a monorepo', () => {
+		it('runs nothing for a README-only change under packages/', () => {
+			const r = select(repo(['packages/bb-kv-store/README.md'], 'docs'));
+			assert.equal(r.status, 0);
+			assert.deepEqual([r.e2e, r.blocked, r.run], [[], [], []]);
+		});
+
+		const KV = JSON.parse(MONOREPO['packages/bb-kv-store/package.json']);
+		const UMBRELLA = JSON.parse(MONOREPO['packages/blocks/package.json']);
+		const json = (value) => `${JSON.stringify(value, null, '\t')}\n`;
+		const lock = (extra = {}, version = '1.0.0') =>
+			json({
+				name: 'root',
+				lockfileVersion: 3,
+				requires: true,
+				packages: {
+					'': { name: 'root', workspaces: Object.keys(MONOREPO_DEPS) },
+					'node_modules/@aws-cdk-blocks/bb-kv-store': { resolved: 'packages/bb-kv-store', link: true },
+					'packages/bb-kv-store': { name: KV.name, version, dependencies: KV.dependencies },
+					'packages/blocks': {
+						name: 'aws-cdk-blocks',
+						version,
+						dependencies: { ...UMBRELLA.dependencies, [KV.name]: `^${version}` },
+					},
+					...extra,
+				},
+			});
+		const LOCK = { 'package-lock.json': lock() };
+		const APP = ['sandbox', 'production'];
+		const TEMPLATES = ['telemetry', 'templates', 'templates-windows'];
+		const ALL_BUT_SUPABASE = ALL.filter((job) => job !== 'supabase');
+
+		// [what, changed files, jobs, base files, head files]
+		for (const [what, files, jobs, base = {}, head = {}] of [
+			['docs at the root and in docs/', ['AGENTS.md', 'docs/guides/x.md', 'tasks/t.md'], []],
+			['a package CHANGELOG', ['packages/core/CHANGELOG.md'], []],
+			['a changeset and the changeset config', ['.changeset/x.md', '.changeset/config.json'], []],
+			['the native SDKs', ['native/swift/Sources/x.swift', 'native/kotlin/x.kt'], []],
+			['CI code', ['.github/actions/x/action.yml', 'scripts/ci/x.mjs'], []],
+			['a build or publish script', ['scripts/publish/x.ts'], ALL],
+			['a build script', ['scripts/generate-version.mjs'], ALL],
+			[
+				'repo checks',
+				['scripts/sink-guards/sinks.mjs', 'scripts/check-test-scripts.mjs', 'scripts/dot-folder-guard.ts', 'scripts/lint-deps.ts', 'scripts/chmod-bins.test.mjs'],
+				[],
+			],
+			['package unit tests', ['packages/core/src/a.test.ts', 'packages/bb-kv-store/test/b.test.mjs'], []],
+			['bb-database E2E tests', ['packages/bb-database/src/e2e/a.test.ts'], ALL],
+			['a template test', ['packages/create-blocks-app/templates/x/test/a.test.ts'], TEMPLATES],
+			['a test in another package\'s templates', ['packages/admin-ui/templates/x/a.test.ts'], ALL],
+			['an app test', ['test-apps/hosting-spa/test/a.test.ts'], ['hosting']],
+			['a package test helper', ['packages/core/src/test-utils.ts'], ALL],
+			[
+				'a version-only bump of a package and of a range on it',
+				[],
+				[],
+				{},
+				{
+					'packages/bb-kv-store/package.json': json({ ...KV, version: '1.0.1' }),
+					'packages/blocks/package.json': json({
+						...UMBRELLA,
+						version: '1.0.1',
+						dependencies: { ...UMBRELLA.dependencies, [KV.name]: '^1.0.1' },
+					}),
+				},
+			],
+			['a version-only lockfile bump', [], [], LOCK, { 'package-lock.json': lock({}, '1.0.1') }],
+			[
+				'a lockfile that adds a package',
+				[],
+				ALL,
+				LOCK,
+				{ 'package-lock.json': lock({ 'node_modules/left-pad': { version: '1.3.0' } }) },
+			],
+			['a lockfile that is no JSON', [], ALL, LOCK, { 'package-lock.json': '{' }],
+			[
+				'a lockfile that bumps a dependency from the registry',
+				[],
+				ALL,
+				{ 'package-lock.json': lock({ 'node_modules/left-pad': { version: '1.3.0' } }) },
+				{ 'package-lock.json': lock({ 'node_modules/left-pad': { version: '1.3.1' } }) },
+			],
+			[
+				'a range on a workspace package that is no longer a version',
+				[],
+				TEMPLATES,
+				{},
+				{
+					'packages/create-blocks-app/package.json': json({
+						...JSON.parse(MONOREPO['packages/create-blocks-app/package.json']),
+						dependencies: { 'aws-cdk-blocks': '*', [BB('hosting')]: '^1.0.0' },
+					}),
+				},
+			],
+			[
+				'a range on a workspace package with another operator',
+				[],
+				TEMPLATES,
+				{},
+				{
+					'packages/create-blocks-app/package.json': json({
+						...JSON.parse(MONOREPO['packages/create-blocks-app/package.json']),
+						dependencies: { 'aws-cdk-blocks': '~1.0.0', [BB('hosting')]: '^1.0.0' },
+					}),
+				},
+			],
+			[
+				'a package.json that adds a dependency',
+				[],
+				ALL_BUT_SUPABASE,
+				{},
+				{ 'packages/bb-kv-store/package.json': json({ ...KV, dependencies: { ...KV.dependencies, x: '1' } }) },
+			],
+			['the root config', ['tsconfig.base.json', 'biome.json', '.nvmrc'], ALL],
+			['a package with dependents in every app', ['packages/core/src/a.ts'], ALL],
+			['a package bb-database does not use', ['packages/bb-kv-store/src/a.ts'], ALL_BUT_SUPABASE],
+			['a package only the templates and telemetry use', ['packages/create-blocks-app/src/a.ts'], TEMPLATES],
+			['a template README', ['packages/create-blocks-app/templates/x/README.md'], TEMPLATES],
+			['a package fixture *.md', ['packages/bb-database/test-fixtures/x.md'], ['supabase', ...ALL_BUT_SUPABASE]],
+			['the comprehensive app', ['test-apps/comprehensive/test/a.ts', 'test-apps/comprehensive/cdk-blocks/b.ts'], APP],
+			['a knowledge base document in a test app', ['test-apps/comprehensive/cdk-blocks/knowledge/x.md'], APP],
+			['a hosting app', ['test-apps/hosting-ssr/app/page.tsx'], ['hosting']],
+			['the compute app', ['test-apps/compute-smoke/test/a.ts'], ['compute-smoke']],
+			['the telemetry app', ['test-apps/telemetry/test/a.ts'], ['telemetry']],
+			['a workspace no job uses', ['packages/admin-ui/src/a.ts'], ALL],
+			['a directory under packages/ that is no workspace', ['packages/foundations/src/a.ts'], ALL],
+			['a docs change and an app change', ['packages/core/README.md', 'test-apps/hosting-spa/a.ts'], ['hosting']],
+			[
+				'a package an app imports without declaring it',
+				['packages/create-blocks-app/src/a.ts'],
+				[...APP, ...TEMPLATES],
+				{ 'test-apps/comprehensive/test/x.ts': "import { main } from '@aws-cdk-blocks/create-blocks-app/cli';\n" },
+			],
+			[
+				'a package an app names only in a comment',
+				['packages/create-blocks-app/src/a.ts'],
+				TEMPLATES,
+				{ 'test-apps/comprehensive/test/x.ts': "// see '@aws-cdk-blocks/create-blocks-app'\n" },
+			],
+		]) {
+			it(`selects ${jobs.length === ALL.length ? 'every job' : jobs.length ? [...jobs].sort().join(', ') : 'nothing'} for ${what}`, () => {
+				const r = select(repo(files, 'change', base, head));
+				assert.equal(r.status, 0, r.stdout);
+				assert.deepEqual(r.e2e, [...jobs].sort());
+				assert.deepEqual(r.blocked, []);
+			});
+		}
+
+		it('counts both sides of a rename', () => {
+			const r = select(repo([], 'move', { 'packages/core/src/a.ts': 'x\n' }, { 'docs/a.md': 'x\n' }, ['packages/core/src/a.ts']));
+			assert.deepEqual(r.e2e, ALL);
+		});
+
+		it('counts a deleted file for its workspace', () => {
+			const r = select(repo([], 'delete', { 'test-apps/hosting-ssr/a.ts': 'x\n' }, {}, ['test-apps/hosting-ssr/a.ts']));
+			assert.deepEqual(r.e2e, ['hosting']);
+		});
+
+		it('logs why each file selects what it does', () => {
+			const r = select(repo(['packages/core/README.md', 'test-apps/hosting-spa/a.ts']));
+			assert.match(r.stderr, /^"packages\/core\/README\.md": docs or release notes, no E2E job$/m);
+			assert.match(r.stderr, /^"test-apps\/hosting-spa\/a\.ts": in "test-apps-hosting-spa", which hosting runs$/m);
+		});
+
+		it('blocks the path-selected jobs a trailer leaves out', () => {
+			const r = select(repo(['test-apps/hosting-ssr/a.ts'], 'app\n\nE2E: sandbox\n'));
+			assert.deepEqual(r.e2e, ['sandbox']);
+			assert.deepEqual(r.blocked, ['hosting']);
+			assert.deepEqual(r.run, ['hosting', 'sandbox']);
+		});
+
+		for (const name of ['docs/a\n::error::x.md', '::stop-commands::t.md']) {
+			it(`quotes the file name ${JSON.stringify(name)} in the log, so it cannot start a workflow command`, () => {
+				const r = select(repo([name]));
+				assert.deepEqual(r.e2e, []);
+				assert.doesNotMatch(r.stderr, /^\s*::/m);
+				assert.ok(r.stderr.includes(`${JSON.stringify(name)}: docs`), r.stderr);
+			});
+		}
+
+		it('counts every workspace for a job whose apps name no dependency', () => {
+			const bare = JSON.stringify({ name: 'test-apps-vpc-smoke' });
+			const r = select(repo(['packages/bb-kv-store/src/a.ts'], 'change', { 'test-apps/vpc-smoke/package.json': bare }));
+			assert.ok(r.e2e.includes('sandbox-vpc'), JSON.stringify(r.e2e));
+		});
+
+		it('counts a unit test file that other code imports for its workspace', () => {
+			const base = { 'packages/bb-kv-store/src/index.ts': "export { helper } from './shared.test.js';\n" };
+			const r = select(repo(['packages/bb-kv-store/src/shared.test.ts'], 'change', base));
+			assert.deepEqual(r.e2e, ALL_BUT_SUPABASE);
+		});
+
+		// The E2E jobs test the PR merged into origin/main, so dependencies
+		// main gained after the PR branched count too.
+		const CBA = 'packages/create-blocks-app/src/a.ts';
+		const COMPREHENSIVE = JSON.parse(MONOREPO['test-apps/comprehensive/package.json']);
+		for (const [what, files, jobs, mainAfter] of [
+			[
+				'an import main added',
+				[CBA],
+				[...APP, ...TEMPLATES],
+				{ 'test-apps/comprehensive/test/x.ts': "import '@aws-cdk-blocks/create-blocks-app';\n" },
+			],
+			[
+				'a dependency main added',
+				[CBA],
+				[...APP, ...TEMPLATES],
+				{
+					'test-apps/comprehensive/package.json': json({
+						...COMPREHENSIVE,
+						dependencies: { ...COMPREHENSIVE.dependencies, [BB('create-blocks-app')]: '^1.0.0' },
+					}),
+				},
+			],
+			[
+				'a test import main added',
+				['packages/bb-kv-store/src/shared.test.ts'],
+				ALL_BUT_SUPABASE,
+				{ 'packages/bb-kv-store/src/index.ts': "export { helper } from './shared.test.js';\n" },
+			],
+		]) {
+			it(`counts ${what} after the PR branched`, () => {
+				assert.deepEqual(select(repo(files, 'change', {}, {}, [], mainAfter)).e2e, [...jobs].sort());
+			});
+		}
+
+		it('counts a unit test file only for the module that is imported, not one of the same name', () => {
+			const base = { 'test-apps/comprehensive/test/run.ts': "await import('./shared.test.js');\n" };
+			const r = select(repo(['packages/bb-kv-store/src/shared.test.ts'], 'change', base));
+			assert.deepEqual(r.e2e, []);
+		});
+
+		it('quotes package names and errors in the log', () => {
+			const evil = JSON.stringify({ name: 'x\n::error::y' });
+			const r = select(repo(['test-apps/hosting-spa/a.ts'], 'change', {}, { 'test-apps/hosting-spa/package.json': evil }));
+			assert.doesNotMatch(r.stderr, /^\s*::/m);
+			const bad = select(repo(['test-apps/hosting-spa/a.ts'], 'change', {}, { 'package.json': '{"a":\n::error::p' }));
+			assert.deepEqual(bad.e2e, ALL);
+			assert.doesNotMatch(bad.stderr, /^\s*::/m);
+		});
+
+		it('runs every job, with a warning, when the mapping prints no jobs line', () => {
+			const dir = repo(['test-apps/hosting-ssr/a.ts']);
+			// A stand-in mapper that exits 0 without printing anything.
+			const fake = mkdtempSync(join(tmpdir(), 'e2e-selection-script-'));
+			writeFileSync(join(fake, 'e2e-selection.sh'), readFileSync(SCRIPT, 'utf8'));
+			writeFileSync(join(fake, 'e2e-paths.mjs'), '');
+			const r = select(dir, join(fake, 'e2e-selection.sh'));
+			assert.deepEqual(r.e2e, ALL);
+			assert.match(r.stdout, /^::warning::Couldn't map this PR's changed files to E2E jobs/m);
+		});
+
+		it('runs every job, with a warning, when the files cannot be mapped', () => {
+			const r = select(repo(['test-apps/hosting-ssr/a.ts'], 'change', {}, { 'package.json': '{' }));
+			assert.equal(r.status, 0);
+			assert.deepEqual(r.e2e, ALL);
+			assert.match(r.stdout, /^::warning::Couldn't map this PR's changed files to E2E jobs/m);
+		});
+	});
 
 	// A large diff once made `git diff | grep -q` die of SIGPIPE under
 	// pipefail, which read as "no source change".
@@ -361,6 +712,40 @@ describe('PR workflows', () => {
 	// the jobs that several files repeat are not E2E jobs.
 	const parsed = Object.assign({}, ...files.map((f) => f.parsed));
 	const jobs = Object.assign({}, ...files.map((f) => f.jobs));
+
+	it('maps changed files to exactly the jobs the script knows', () => {
+		const script = readFileSync(SCRIPT, 'utf8').match(/^all='([^']*)'$/m)[1].split(' ').sort();
+		assert.deepEqual(script, ALL);
+		assert.deepEqual(Object.keys(JOB_ROOTS).sort(), ALL);
+	});
+
+	it('names only workspaces of this repo as the jobs\' test apps and packages', () => {
+		const root = fileURLToPath(new URL('../../', import.meta.url));
+		const read = (path) => (existsSync(join(root, path)) ? readFileSync(join(root, path), 'utf8') : null);
+		const workspaces = readWorkspaces(read('package.json'), read, () => []);
+		for (const [job, roots] of Object.entries(JOB_ROOTS))
+			for (const dir of roots) assert.ok(workspaces.has(dir), `${dir} (E2E job ${job}) is not a workspace`);
+	});
+
+	// Most test apps declare few or none of the packages they use, so their
+	// jobs are found through imports. If that stops working, a job's apps
+	// reach only themselves and the mapper counts them as using everything
+	// (see jobClosures); this checks it still finds the framework for real.
+	it('finds the framework in every E2E job of this repo through its imports and dependencies', () => {
+		const head = spawnSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
+		const { workspaces, imports } = graphFor(head, head);
+		const closures = jobClosures(workspaces, imports);
+		for (const [job, closure] of Object.entries(closures)) {
+			assert.ok(closure.has('packages/core'), `E2E job ${job} doesn't reach packages/core`);
+			assert.ok(closure.size < workspaces.size, `E2E job ${job} only reaches its own apps`);
+		}
+	});
+
+	it('lists every E2E Hosting app as a hosting test app', () => {
+		const dirs = parsed['e2e-hosting'].strategy.matrix.include.map((leg) => leg['app-dir']);
+		assert.ok(dirs.length > 0);
+		assert.deepEqual([...new Set(dirs)].sort(), JOB_ROOTS.hosting.filter((dir) => !dir.endsWith('/cdk-blocks')).sort());
+	});
 
 	it('has one E2E job per name the script knows', () => {
 		const e2eJobs = files
@@ -400,11 +785,16 @@ describe('PR workflows', () => {
 	// deploys endpoints into BlocksTestVpc again, so it must then share one
 	// concurrency group with every other job that deploys that VPC.
 	it('runs the VPC smoke tests only through npm run test:e2e:sandbox:vpc while they are off, and in the shared VPC group once on', () => {
-		// Ask the script, with this repo's package.json files.
+		// Ask the script, with the scripts of this repo's package.json files
+		// (in the fixture's workspaces, so the change selects every job).
 		const real = {};
 		for (const file of ['package.json', 'test-apps/vpc-smoke/package.json']) {
 			const path = fileURLToPath(new URL(`../../${file}`, import.meta.url));
-			if (existsSync(path)) real[file] = readFileSync(path, 'utf8');
+			if (existsSync(path))
+				real[file] = JSON.stringify({
+					...JSON.parse(MONOREPO[file]),
+					scripts: JSON.parse(readFileSync(path, 'utf8')).scripts,
+				});
 		}
 		if (select(repo(SOURCE, 'src', real)).e2e.includes('sandbox-vpc')) {
 			assertOneTestVpcGroup(testVpcDeployers(WORKFLOWS));
