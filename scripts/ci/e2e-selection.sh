@@ -19,9 +19,9 @@
 # (see below).
 #
 # An unknown job name blocks every job the changes call for. It only fails
-# this script when the changes call for none: a failure here fails E2E Sandbox
-# and E2E Production (the required ones) and skips the other E2E jobs, whereas
-# blocking fails each of them.
+# this script when the changes call for none: a failure here fails the
+# required E2E jobs (E2E Sandbox, E2E Production, E2E Templates, E2E Templates
+# (Windows)) and skips the other E2E jobs, whereas blocking fails each of them.
 #
 # Tests: node --test scripts/ci/e2e-selection.test.mjs
 
@@ -33,8 +33,9 @@ base=$1
 all='templates templates-windows sandbox sandbox-vpc compute-smoke production supabase hosting telemetry'
 
 # The jobs the changed files call for: e2e-paths.mjs maps each file to the
-# jobs whose test apps depend on it (see there). Docs, changesets and
-# version-only bumps call for none; shared and unmapped paths for all. An
+# jobs whose test apps depend on it (see there). Docs outside packages/ and
+# test-apps/, changesets and version-only bumps call for none; shared and
+# unmapped paths for all. An
 # error counts as a change to everything.
 if mapped=$(node "$(dirname "$0")/e2e-paths.mjs" "$base" HEAD) && [[ $mapped =~ ^jobs:([a-z -]*)$ ]]; then
 	changed=${BASH_REMATCH[1]}

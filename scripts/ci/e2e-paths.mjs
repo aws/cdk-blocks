@@ -13,9 +13,16 @@
 //
 // Each changed file falls in one class, checked in this order:
 //
-//   none        Docs and release metadata: *.md files (except under test-apps/
-//               and below a package's top level, where they are content, such
-//               as template files and knowledge base fixtures), anything in
+//   templates   A package's top-level *.md files (README.md, API.md,
+//               CHANGELOG.md, ...): scripts/gen-block-docs.mjs ships them in the
+//               docs the docs CLI reads, and E2E Templates and E2E Templates
+//               (Windows) run that CLI on a scaffolded app. They start those two.
+//               packages/blocks' also start Telemetry E2E, which runs the bare
+//               `docs` listing (it reads the catalog in packages/blocks/README.md).
+//   none        Docs and release metadata: other *.md files outside packages/
+//               and test-apps/ (there they are content, such as template files
+//               and knowledge base fixtures, or the package docs above),
+//               anything in
 //               .changeset/, and a root or workspace package.json or
 //               package-lock.json whose diff changes only versions (a package's
 //               own version, and the ranges it gives the workspace packages).
@@ -257,12 +264,17 @@ function isUnitTest(path) {
 	);
 }
 
-/** True for a *.md file that only documents: not under test-apps/, nor below a package's top level. */
+/** True for a *.md file at a package's top level, which ships in the docs the docs CLI reads. */
+const isPackageDoc = (path) => /^packages\/[^/]+\/[^/]+\.md$/i.test(path);
+
+/** The jobs that run the docs CLI on the shipped docs of `path`, a package doc. */
+const docsJobs = (path) =>
+	path.startsWith('packages/blocks/') ? ['templates', 'templates-windows', 'telemetry'] : ['templates', 'templates-windows'];
+
+/** True for a *.md file that only documents: not under test-apps/ or packages/. */
 function isDoc(path) {
 	if (!path.toLowerCase().endsWith('.md')) return false;
-	if (path.startsWith('test-apps/')) return false;
-	if (path.startsWith('packages/') && path.split('/').length > 3) return false;
-	return true;
+	return !path.startsWith('test-apps/') && !path.startsWith('packages/');
 }
 
 /** `path` for a log line, quoted, so no file name can start a line with a workflow command. */
@@ -291,7 +303,11 @@ export function selectJobs(files, { workspaces, imports = [], testImports = [], 
 	for (const path of files) {
 		const ws = workspaceOf(path, workspaces);
 		const manifest = path === 'package-lock.json' || path === 'package.json' || (ws && path === `${ws}/package.json`);
-		if (isDoc(path) || path.startsWith('.changeset/')) {
+		if (isPackageDoc(path)) {
+			const docs = docsJobs(path);
+			reasons.push(`${shown(path)}: package docs, which the docs CLI reads, so ${docs.join(', ')}`);
+			for (const job of docs) jobs.add(job);
+		} else if (isDoc(path) || path.startsWith('.changeset/')) {
 			reasons.push(`${shown(path)}: docs or release notes, no E2E job`);
 		} else if (isUnitTest(path) && !imported.has(testStem(path))) {
 			reasons.push(`${shown(path)}: unit test, run by Build, Unit Tests, E2E Local, no E2E job`);

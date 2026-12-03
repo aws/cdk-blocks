@@ -434,11 +434,15 @@ describe('e2e-selection.sh', () => {
 	}
 
 	describe('in a monorepo', () => {
-		it('runs nothing for a README-only change under packages/', () => {
-			const r = select(repo(['packages/bb-kv-store/README.md'], 'docs'));
-			assert.equal(r.status, 0);
-			assert.deepEqual([r.e2e, r.blocked, r.run], [[], [], []]);
-		});
+		// A package's top-level *.md files ship in the docs the docs CLI reads
+		// (scripts/gen-block-docs.mjs), and E2E Templates runs that CLI.
+		for (const file of ['README.md', 'API.md', 'IMPORTS.md', 'DESIGN.md', 'CHANGELOG.md']) {
+			it(`runs only the template jobs for a ${file}-only change under packages/`, () => {
+				const r = select(repo([`packages/bb-kv-store/${file}`], 'docs'));
+				assert.equal(r.status, 0);
+				assert.deepEqual([r.e2e, r.blocked, r.run], [TEMPLATE_JOBS, [], TEMPLATE_JOBS]);
+			});
+		}
 
 		const KV = JSON.parse(MONOREPO['packages/bb-kv-store/package.json']);
 		const UMBRELLA = JSON.parse(MONOREPO['packages/blocks/package.json']);
@@ -463,12 +467,15 @@ describe('e2e-selection.sh', () => {
 		const LOCK = { 'package-lock.json': lock() };
 		const APP = ['sandbox', 'production'];
 		const TEMPLATES = ['telemetry', 'templates', 'templates-windows'];
+		const TEMPLATE_JOBS = ['templates', 'templates-windows'];
 		const ALL_BUT_SUPABASE = ALL.filter((job) => job !== 'supabase');
 
 		// [what, changed files, jobs, base files, head files]
 		for (const [what, files, jobs, base = {}, head = {}] of [
 			['docs at the root and in docs/', ['AGENTS.md', 'docs/guides/x.md', 'tasks/t.md'], []],
-			['a package CHANGELOG', ['packages/core/CHANGELOG.md'], []],
+			['a package CHANGELOG', ['packages/core/CHANGELOG.md'], TEMPLATE_JOBS],
+			['the umbrella README, whose catalog the bare docs listing reads', ['packages/blocks/README.md'], TEMPLATES],
+			['repo-level docs and a changeset', ['README.md', 'docs/a.md', '.changeset/b.md'], []],
 			['a changeset and the changeset config', ['.changeset/x.md', '.changeset/config.json'], []],
 			['the native SDKs', ['native/swift/Sources/x.swift', 'native/kotlin/x.kt'], []],
 			['CI code', ['.github/actions/x/action.yml', 'scripts/ci/x.mjs'], []],
@@ -559,7 +566,11 @@ describe('e2e-selection.sh', () => {
 			['the telemetry app', ['test-apps/telemetry/test/a.ts'], ['telemetry']],
 			['a workspace no job uses', ['packages/admin-ui/src/a.ts'], ALL],
 			['a directory under packages/ that is no workspace', ['packages/foundations/src/a.ts'], ALL],
-			['a docs change and an app change', ['packages/core/README.md', 'test-apps/hosting-spa/a.ts'], ['hosting']],
+			[
+				'a package docs change and an app change',
+				['packages/core/README.md', 'test-apps/hosting-spa/a.ts'],
+				['hosting', ...TEMPLATE_JOBS],
+			],
 			[
 				'a package an app imports without declaring it',
 				['packages/create-blocks-app/src/a.ts'],
@@ -593,7 +604,7 @@ describe('e2e-selection.sh', () => {
 
 		it('logs why each file selects what it does', () => {
 			const r = select(repo(['packages/core/README.md', 'test-apps/hosting-spa/a.ts']));
-			assert.match(r.stderr, /^"packages\/core\/README\.md": docs or release notes, no E2E job$/m);
+			assert.match(r.stderr, /^"packages\/core\/README\.md": package docs, which the docs CLI reads, so templates, templates-windows$/m);
 			assert.match(r.stderr, /^"test-apps\/hosting-spa\/a\.ts": in "test-apps-hosting-spa", which hosting runs$/m);
 		});
 
