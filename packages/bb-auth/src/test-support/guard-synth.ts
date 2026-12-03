@@ -38,7 +38,7 @@ export interface GuardSynthOptions {
 	appDir?: string;
 	/** Extra environment for the child (e.g. `BLOCKS_AUTH_REBASELINE`). */
 	env?: Record<string, string>;
-	/** Working directory of the child. @default the package's `dist/` */
+	/** Working directory of the child. @default the test process's working directory */
 	cwd?: string;
 }
 
@@ -99,7 +99,7 @@ console.log('__GUARD_SYNTH__' + JSON.stringify({ template, infos, warnings }));
 		const result = spawnSync(process.execPath, ['--conditions=cdk', probe], {
 			encoding: 'utf8',
 			maxBuffer: 64 * 1024 * 1024,
-			cwd: options.cwd ?? DIST_DIR,
+			cwd: options.cwd,
 			env: { ...process.env, BLOCKS_AUTH_REBASELINE: '', ...options.env },
 		});
 		const marker = result.stdout.split('__GUARD_SYNTH__')[1];

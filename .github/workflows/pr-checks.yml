@@ -433,9 +433,8 @@ jobs:
       - name: Test the orphaned log group sweep
         run: node --test scripts/ci/sweep-log-groups.test.mjs
 
-      # Tests the splitter the local-unit jobs use.
-      - name: Test the unit test sharding
-        run: node --test scripts/ci/unit-test-shard.test.mjs
+      - name: Test the unit test runner and sharding
+        run: node --test scripts/test-unit.test.mjs scripts/ci/unit-test-shard.test.mjs
 
       - name: Pack for local registry
         run: npm run publish:local
@@ -501,6 +500,8 @@ jobs:
 
       - name: Unit Tests
         env:
+          # Only bytecode is shared, only within this hosted runner; no test result is cached.
+          NODE_COMPILE_CACHE: ${{ runner.temp }}/unit-module-cache
           # The real-CDK stream-routing probe in packages/core guards the issue #222
           # root cause (`--ci` is what moves CloudFormation progress off stderr).
           # Require it here so a runner that cannot resolve the CDK CLI fails

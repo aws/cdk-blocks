@@ -115,7 +115,6 @@ console.log('__BLOCKS_APP_SYNTH__' + JSON.stringify({ template, infos }));
 		const result = spawnSync(process.execPath, ['--conditions=cdk', probe], {
 			encoding: 'utf8',
 			maxBuffer: 64 * 1024 * 1024,
-			cwd: DIST_DIR,
 			env: { ...process.env, BLOCKS_AUTH_REBASELINE: '', ...options.env },
 		});
 		const marker = result.stdout.split('__BLOCKS_APP_SYNTH__')[1];
