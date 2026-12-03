@@ -169,6 +169,18 @@ function iotDeclarations(genericArity: number): IotDeclarations {
 }
 
 describe('generateSpec — native catalogs', () => {
+	// These assertions inspect the same generic result. Generate both documents from
+	// one backend so adding a binding is the only difference between them.
+	const generateGenericPair = () =>
+		withBackend('generic', AST_BACKEND, async (foundationPath) => {
+			const loader = stubTransferableLoader();
+			const bare = await generateSpec(foundationPath, loader);
+			const bound = await generateSpec(foundationPath, loader, { nativeDeclarations: iotDeclarations(1) });
+			return { bare, bound };
+		});
+	let pair: ReturnType<typeof generateGenericPair> | undefined;
+	const genericPair = () => (pair ??= generateGenericPair());
+
 	it('omits both extensions when no block declares anything', async () => {
 		await withJsBackend('none', async (foundationPath) => {
 			const doc = await generateSpec(foundationPath);
@@ -213,28 +225,20 @@ describe('generateSpec — native catalogs', () => {
 	});
 
 	it('leaves method results untouched — they join a binding only by tag', async () => {
-		await withBackend('join', AST_BACKEND, async (foundationPath) => {
-			const loader = stubTransferableLoader();
-			const bare = await generateSpec(foundationPath, loader);
-			const bound = await generateSpec(foundationPath, loader, { nativeDeclarations: iotDeclarations(1) });
-			assert.deepStrictEqual(bound.methods, bare.methods, 'a binding must not rewrite the method');
+		const { bare, bound } = await genericPair();
+		assert.deepStrictEqual(bound.methods, bare.methods, 'a binding must not rewrite the method');
 
-			const schema = bound.methods[0].result.schema as Record<string, unknown>;
-			assert.strictEqual(schema['x-blocks-transferable'], TAG);
-			assert.strictEqual((schema['x-blocks-type-args'] as unknown[]).length, 1);
-		});
+		const schema = bound.methods[0].result.schema as Record<string, unknown>;
+		assert.strictEqual(schema['x-blocks-transferable'], TAG);
+		assert.strictEqual((schema['x-blocks-type-args'] as unknown[]).length, 1);
 	});
 
 	it('accepts arity 1 against a real generic transferable result', async () => {
-		await withBackend('arity-ok', AST_BACKEND, async (foundationPath) => {
-			const doc = await generateSpec(foundationPath, stubTransferableLoader(), {
-				nativeDeclarations: iotDeclarations(1),
-			});
-			const bindings = (doc as Record<string, any>)[NATIVE_BINDINGS_EXTENSION];
-			assert.strictEqual(bindings.bindings[0].genericArity, 1);
-			const schema = doc.methods[0].result.schema as Record<string, unknown>;
-			assert.strictEqual((schema['x-blocks-type-args'] as unknown[]).length, 1);
-		});
+		const { bound } = await genericPair();
+		const bindings = (bound as Record<string, any>)[NATIVE_BINDINGS_EXTENSION];
+		assert.strictEqual(bindings.bindings[0].genericArity, 1);
+		const schema = bound.methods[0].result.schema as Record<string, unknown>;
+		assert.strictEqual((schema['x-blocks-type-args'] as unknown[]).length, 1);
 	});
 
 	it('accepts arity 1 when the namespace is typed from a declared interface', async () => {
@@ -271,14 +275,9 @@ describe('generateSpec — native catalogs', () => {
 		// Both deviations abort generation before the assertion runs — an absent key
 		// on the arity count, a non-array on its own branch — so the assertion records
 		// the emitted shape and `generateSpec` is what fails the test.
-		await withBackend('type-args-array', AST_BACKEND, async (foundationPath) => {
-			const doc = await generateSpec(foundationPath, stubTransferableLoader(), {
-				nativeDeclarations: iotDeclarations(1),
-			});
-
-			const schema = doc.methods[0].result.schema as Record<string, unknown>;
-			assert.ok(Array.isArray(schema['x-blocks-type-args']));
-		});
+		const { bound } = await genericPair();
+		const schema = bound.methods[0].result.schema as Record<string, unknown>;
+		assert.ok(Array.isArray(schema['x-blocks-type-args']));
 	});
 
 	it('throws a NativeCatalogError carrying every error', async () => {

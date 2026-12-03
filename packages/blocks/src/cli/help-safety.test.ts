@@ -19,7 +19,7 @@ import { after, before, beforeEach, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import * as realCore from '@aws-cdk-blocks/core/scripts';
 import type { SpawnSpec } from './context.js';
-import { type FakeRun, fixtureApp, runCli } from './test-helpers.js';
+import { fixtureApp, runCli } from './test-helpers.js';
 
 let server: Server;
 let requests: string[] = [];
@@ -89,6 +89,19 @@ beforeEach(() => {
 /** The real secret and config CLIs, instead of the test helpers' throwing fakes. */
 const REAL_VALUE_CLIS = { runSecretCli: realCore.runSecretCli, runConfigCli: realCore.runConfigCli };
 
+/** Capture the delegated CLI's console output, not process.stdout (also used by the Node test protocol). */
+async function runValueCommand(argv: string[]) {
+	const lines: string[] = [];
+	const log = console.log;
+	console.log = (...args: unknown[]) => lines.push(args.join(' '));
+	try {
+		const run = await runCli(argv, { cwd: fixtureApp(), core: REAL_VALUE_CLIS });
+		return { ...run, valueOutput: lines.join('\n') };
+	} finally {
+		console.log = log;
+	}
+}
+
 /** Run each spawned child for real, collecting its output. */
 function realSpawn(outputs: string[]): (spec: SpawnSpec) => { code: number | null } {
 	return (spec) => {
@@ -100,8 +113,9 @@ function realSpawn(outputs: string[]): (spec: SpawnSpec) => { code: number | nul
 
 describe('help never runs a passthrough tool with the user arguments', () => {
 	it('the harness sees a real side effect: "config remove KEY" reaches the store', async () => {
-		const run = await runCli(['config', 'remove', 'FLAG'], { cwd: fixtureApp(), core: REAL_VALUE_CLIS });
+		const run = await runValueCommand(['config', 'remove', 'FLAG']);
 		assert.strictEqual(run.code, 0, run.stderr);
+		assert.match(run.valueOutput, /config 'FLAG' removed/);
 		assert.deepStrictEqual(requests, ['AmazonSSM.DeleteParameter']);
 	});
 
@@ -114,17 +128,9 @@ describe('help never runs a passthrough tool with the user arguments', () => {
 		['secret', 'set', 'API_KEY', '--value-stdin', '--help'],
 	]) {
 		it(`${argv.join(' ')}: exit 0, usage, no store request`, async () => {
-			const stdout: string[] = [];
-			const log = console.log;
-			console.log = (...args: unknown[]) => stdout.push(args.join(' '));
-			let run: FakeRun;
-			try {
-				run = await runCli(argv, { cwd: fixtureApp(), core: REAL_VALUE_CLIS });
-			} finally {
-				console.log = log;
-			}
+			const run = await runValueCommand(argv);
 			assert.strictEqual(run.code, 0, run.stderr);
-			assert.match(stdout.join('\n'), /^Usage: npm run (secret|config) -- (remove|set) /);
+			assert.match(run.valueOutput, /^Usage: npm run (secret|config) -- (remove|set) /);
 			assert.deepStrictEqual(requests, []);
 		});
 	}
@@ -223,8 +229,9 @@ describe('delegated commands: input, confirmations and usage errors', () => {
 			['secret', 'remove', 'API_KEY', '--force', '--yes'],
 		]) {
 			requests = [];
-			const run = await runCli(argv, { cwd: fixtureApp(), core: REAL_VALUE_CLIS });
+			const run = await runValueCommand(argv);
 			assert.strictEqual(run.code, 0, `${argv.join(' ')}: ${run.stderr}`);
+			assert.match(run.valueOutput, /secret 'API_KEY' permanently removed \(no recovery\)/);
 			// A forced delete first checks that the secret exists.
 			assert.deepStrictEqual(
 				requests,
