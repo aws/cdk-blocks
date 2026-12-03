@@ -44,6 +44,7 @@ on:
       - scripts/ci/release-wiring.mjs
       - scripts/ci/release-wiring.test.mjs
       - scripts/ci/_template-allow-failure.mjs
+      - scripts/ci/templates-e2e.mjs
       - scripts/ci/_template-allow-failure.test.mjs
 
 # A new commit cancels a PR's older run. Every workflow_run run is its own

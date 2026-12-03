@@ -142,6 +142,11 @@ function assertLocalRegistry(dir, name) {
 }
 
 async function main() {
+	// Before any slow step, so a stale --allow-failure fails at once.
+	const templates = discoverTemplates();
+	if (templates.length === 0) throw new Error(`no scaffoldable templates found under ${TEMPLATES_DIR}`);
+	const allowFailure = parseAllowFailure(process.argv.slice(2), templates);
+
 	// ── Step 1: publish to the local registry (unless reusing dist-registry) ──
 	if (skipPublish && existsSync(join(ROOT, 'dist-registry'))) {
 		console.log('=== Step 1: Skipping publish (using existing dist-registry) ===');
@@ -192,9 +197,6 @@ async function main() {
 	const createBin = join(work, 'node_modules', '.bin', isWin ? 'create-blocks-app.cmd' : 'create-blocks-app');
 
 	// ── Step 4: per-template loop (scaffold → test:e2e → synth warnings → vendorize) ──
-	const templates = discoverTemplates();
-	if (templates.length === 0) throw new Error(`no scaffoldable templates found under ${TEMPLATES_DIR}`);
-	const allowFailure = parseAllowFailure(process.argv.slice(2), templates);
 	console.log(`\nTemplates under e2e: ${templates.join(' ')}`);
 	if (allowFailure.size > 0) console.log(`Failure allowed (warning only): ${[...allowFailure].join(' ')}`);
 
