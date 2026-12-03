@@ -7,6 +7,15 @@ name: Release
 #
 # NOTE: The Version Packages PR does not start its PR checks automatically.
 # Approve the workflow runs at the bottom of the PR. Then merge the PR.
+#
+# Publish gate: each completed run of this workflow starts Release Checks
+# (release-checks.yml) on the Version Packages PR's head, with no approval.
+# changesets/action publishes through `npm run release:gated`, which runs
+# scripts/ci/release-gate.mjs first: on the merge of the Version Packages PR it
+# publishes only after a Release Checks run on the merged head passed (it waits
+# for one still running), and on any other push only when nothing new is
+# waiting to be published. Otherwise the job fails with the reason and the way
+# to go on.
 
 on:
   push:
@@ -76,11 +85,14 @@ jobs:
           fi
           node --experimental-strip-types scripts/generate-dependency-changeset.ts "$LAST_RELEASE" automated
 
+      # publish-script runs only when the action publishes; the gate in
+      # release:gated reads the Release Checks runs with GITHUB_TOKEN (a public
+      # repository's runs need no `actions` permission).
       - uses: changesets/action@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
         id: changesets
         with:
           version-script: npm run version
-          publish-script: npm run release
+          publish-script: npm run release:gated
           commit-message: 'chore: version packages'
           pr-title: 'chore: version packages'
         env:
@@ -94,6 +106,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_NUM: ${{ steps.changesets.outputs.pr-number }}
+          RELEASE_CHECKS_URL: ${{ github.server_url }}/${{ github.repository }}/actions/workflows/release-checks.yml
         run: |
           CURRENT_BODY=$(gh pr view "$PR_NUM" --json body --jq .body)
           INSTRUCTIONS="## Release Instructions
@@ -105,7 +118,7 @@ jobs:
           > 4. Wait until all checks pass.
           > 5. Merge the PR.
           >
-          > The merge starts the npm publish.
+          > The merge starts the npm publish. It publishes only after the [Release Checks](${RELEASE_CHECKS_URL}) run on this PR's head passed; that run starts on its own, with no approval.
 
           ---
 
