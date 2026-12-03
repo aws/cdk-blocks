@@ -5,7 +5,7 @@
 // the user, and nothing else does.
 import assert from 'node:assert';
 import { describe, test } from 'node:test';
-import { ApiError, isBlocksError } from '@aws-cdk-blocks/core';
+import { ApiError, isBlocksError, Scope } from '@aws-cdk-blocks/core';
 import { type Generated, Kysely, sql as ksql } from 'kysely';
 import { APP_ROLE_PLACEHOLDER, CLAIMS_SETTING } from './constants.js';
 import { Database, DatabaseCluster, DatabaseErrors, sql } from './index.mock.js';
@@ -14,7 +14,7 @@ import { DatabaseCore } from './runtime/index.js';
 import { internalAccess, registerInternalAccess } from './runtime/internal.js';
 import { scopedDatabase } from './runtime/scoped.js';
 import { migrations, ROLE_TODOS } from './test-support/fixtures.js';
-import { freshScope, installLocalTestHooks } from './test-support/lifecycle.js';
+import { freshScope, installLocalTestHooks, scopeId } from './test-support/lifecycle.js';
 import { RecordingEngine } from './test-support/recording-engine.js';
 import { simulateConflict } from './testing.js';
 
@@ -34,10 +34,15 @@ const SCHEMA = [
 	"INSERT INTO notes (owner_id, body) VALUES ('alice', 'a1'), ('alice', 'a2'), ('bob', 'b1');",
 ].join('\n');
 
-function setup() {
-	const scope = freshScope('bbuser');
+// The policies, rows and sequence are schema-local. Reuse the engine but run the
+// migration in a new schema per case. The fresh-session case supplies its own scope.
+let nextSchema = 0;
+function setup(scope = new Scope(scopeId('bbuser', 'claims'))) {
 	const cluster = new DatabaseCluster(scope, 'main', { type: 'aurora' });
-	const db = new Database(scope, 'app', { cluster, migrationsPath: migrations({ '001.sql': SCHEMA }) });
+	const db = new Database(scope, `notes${++nextSchema}`, {
+		cluster,
+		migrationsPath: migrations({ '001.sql': SCHEMA }),
+	});
 	return { db, alice: db.asUser({ userId: 'alice' }), bob: db.asUser({ userId: 'bob' }) };
 }
 
@@ -52,7 +57,7 @@ const denied = (e: unknown) =>
 
 describe('Database.asUser()', () => {
 	test('every exit of a scoped database returns the user’s rows only; the block itself has no user', async () => {
-		const { db, alice, bob } = setup();
+		const { db, alice, bob } = setup(freshScope('bbuser'));
 		assert.deepStrictEqual(await db.query<Note>(notes), [], 'a statement with no user, on a fresh session');
 
 		assert.deepStrictEqual(bodies(await alice.query<Note>(notes)), ['a1', 'a2']);
@@ -200,6 +205,7 @@ describe('Database.asRole() on a cluster the block provisions', () => {
 	const titles = sql`SELECT title FROM todos ORDER BY id`;
 
 	function block(files: Record<string, string>) {
+		// Role membership is cluster-wide. The no-grant case must not inherit the other case's grant.
 		const scope = freshScope('bbuser');
 		const cluster = new DatabaseCluster(scope, 'main', { type: 'aurora' });
 		return new Database(scope, 'app', { cluster, migrationsPath: migrations(files) });
