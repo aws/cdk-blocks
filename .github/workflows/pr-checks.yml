@@ -246,6 +246,14 @@ jobs:
       - name: Lint deps (blocking)
         run: npm run lint:deps
 
+      # A hand-kept file list in `scripts.test` can miss a test file, and `sh`
+      # expands an unquoted `dist/**` glob one directory deep only.
+      - name: Test the test-script guard
+        run: node --test scripts/check-test-scripts.test.mjs
+
+      - name: Check every test file is run
+        run: npm run check:test-scripts
+
       # Every tracked source file under packages/, native/ and scripts/ carries
       # the Apache-2.0 license header (exclusions listed in the script). The
       # checker's header detection, insertion and exclusions are tested first.
@@ -284,6 +292,11 @@ jobs:
       # and passes its unit tests, so the guard is unit-tested first and then run.
       - name: Test the hidden-folder guard
         run: node --test scripts/dot-folder-guard.test.mjs
+
+      # `tsc` writes a bin target without the execute permission, and npm sets it
+      # only at install time. The root build makes each built bin executable.
+      - name: Test the bin permission step of the build
+        run: node --test scripts/chmod-bins.test.mjs
 
       - name: Check no reference to the old hidden folder remains
         run: npm run check:dot-folder

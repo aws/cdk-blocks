@@ -70,7 +70,7 @@ left to Astro as well, since Astro serves those pages before the redirect.
 |---|---|---|---|
 | `manifest` | `DeployManifest` | required | The adapter's output. |
 | `frontDoor` | `'cloudfront'`, `'none'` or `{ kind?, features?, … }` | `'cloudfront'` | The public entry point and its settings. See [Front doors](#front-doors). |
-| `compute` | object | | Overrides for the compute: `type` (`'lambda'` or `'web-function'`, default `'lambda'`), `webFunction`, `memorySize`, `timeout` (a `Duration` or seconds), `reservedConcurrency`, `provisionedConcurrency`, `imageOptimization.reservedConcurrency`, `logRetention`, `environment`, `warmup: { rate }`, `tracing: { otelEndpoint, otelHeaders?, serviceName? }`. |
+| `compute` | object | | Overrides for the compute: `type` (`'lambda'` or `'web-function'`, default `'lambda'`), `webFunction`, `memorySize`, `timeout` (a `Duration` or seconds), `reservedConcurrency`, `provisionedConcurrency`, `imageOptimization.reservedConcurrency`, `revalidation.reservedConcurrency`, `logRetention`, `environment`, `warmup: { rate }`, `tracing: { otelEndpoint, otelHeaders?, serviceName? }`. |
 | `environment` | `Record<string, string \| ManagedValue \| ISecret \| IParameter>` | | Environment variables for all compute functions. See [Secrets & config](#secrets--config). |
 | `secretStore`, `configStore` | `KindStoreOptions` | | Prefix, stage and cache settings. Before deploying, check the [region, prefix and stage limits](#region-prefix-and-stage-limits). |
 | `storage` | object | | `encryption` (`'S3_MANAGED'` or `'KMS'`), `encryptionKey`, `retainOnDelete`, `buildRetentionDays` (default 30), `deployIntervalDays`, `inventory: { enabled }`, `deployment: { memoryLimit, ephemeralStorageMiB }` (the asset-upload Lambda, default 1024 MiB each). |
@@ -205,8 +205,19 @@ over plain HTTP.
 - `compute: { type: 'web-function' }` (AWS Lambda Web Functions) works with the
   CloudFront door only. Every other door routes to Lambda functions, so synth
   fails with `UnsupportedComputeFrontDoorError`.
-- Next.js middleware (`middleware.ts`) runs only on the CloudFront door.
-  Behind any other door synth fails with `MiddlewareNeedsCloudFrontDoorError`.
+- Next.js middleware (`middleware.ts`) runs inside the server function by
+  default: OpenNext bundles it there, so it runs for the requests the server
+  function handles, behind every door, the API Gateway HTTP API door (and
+  `HostingPresets.preview`) included. Routes with `export const runtime =
+  'edge'` are built as separate functions that don't include the middleware,
+  so it doesn't run for them (with `edgeRoutes: 'regional'`, as in
+  `HostingPresets.preview`, the door routes those paths straight to their
+  function). Gate those routes inside the route handlers. Only a hand-written
+  `open-next.config.ts` with `middleware: { external: true }` builds the
+  middleware as a separate Lambda@Edge function, which only the CloudFront
+  door runs. Behind any other door synth then fails with
+  `MiddlewareNeedsCloudFrontDoorError` rather than deploying the app with its
+  middleware (and any route gating it does) skipped.
 - A Lambda@Edge compute behind any other door fails synth with
   `EdgeRouteNeedsCloudFrontDoorError`.
 
@@ -240,6 +251,35 @@ both (`HttpErrorStatusErrorPagesError`, naming the namespaces and the mapped
 codes). Remove the 4xx error pages (`errorPages.notFound`, a build's own 404
 page), or leave `httpErrorStatus` off for those namespaces.
 
+For an app with a server, the CloudFront door maps only 502 and 504 to the
+built-in page; every other 5xx reaches the client as CloudFront receives or
+generates it. CloudFront error responses apply to every path, the API
+included. Per status:
+
+| Status | Response |
+|---|---|
+| 500 | Usually the server's own response (an API route's JSON error, the framework's error page). A 500 that API Gateway answers in front of the server passes through as well: when Lambda rejects the invocation (for example because the function is throttled), the client gets the gateway's `{"message": "Internal server error"}` JSON. With `errorPages.serverError`, that page instead, on every path |
+| 501, 503 | The server's own response. A 503 that CloudFront generates itself (a CloudFront Function or Lambda@Edge execution error or limit, on the router, the middleware or a `runtime: 'edge'` route) carries CloudFront's default error body |
+| 502, 504 | The built-in "Service Temporarily Unavailable" page, which CloudFront also uses when the server function fails, returns an invalid response or times out. A 502 or 504 body that the server or the backend sends itself is replaced too, for example the backend's `HandlerTimeoutError` RPC response, which then reaches the client without its name |
+
+The error caching minimum TTL is 0 for all of these statuses, so a response
+without caching headers is not cached. A response that sets `max-age`,
+`s-maxage` or `Expires` is cached for that time (see the error caching note
+under [SSR caching & cache-key credentials](#ssr-caching--cache-key-credentials)).
+An app without a server maps 500, 502, 503 and 504 to `errorPages.serverError`
+when it sets one.
+
+Through `Hosting` (`@aws-cdk-blocks/core`), `errorPages` is not used when the
+framework build ships error pages of its own (for example an Astro or
+SvelteKit build with a prerendered `404.html`): the build's pages apply
+instead. On the CloudFront door, an app with a server then maps no 500, and a
+static app maps 500 only to the build's own `500.html`.
+
+The stacked door, and a bring-your-own door that uses `cf.errorPages`, map
+every 500 to the app's page instead: `errorPages.serverError`, else a
+`500.html` the framework build ships. A server's 500 body, an API route's
+JSON error included, then reaches the client as that page.
+
 ### Settings per door kind
 
 Each door kind takes its settings as `features`, typed for that kind: a
@@ -253,15 +293,34 @@ frontDoor: { kind: 'apiGateway', api: 'rest', features: { domain: { domainName: 
 frontDoor: { kind: 'alb', features: { geoRestriction: { type: 'allowlist', countries: ['US'] } } } // ✗ type error
 ```
 
+`waf` takes `{ enabled: true }` (and an optional `rateLimit`) for a
+rate-limited web ACL built for you, or `{ webAclArn }` for a web ACL of your
+own; with `webAclArn`, `enabled` is not needed. The CloudFront and ALB doors
+attach your web ACL and build none, whatever `enabled` says; a custom door
+receives `enabled` as written (`false` when omitted). An empty `webAclArn`
+without `enabled` fails synth.
+
 | Setting | CloudFront | ALB | API Gateway | Custom (BYO) |
 |---|---|---|---|---|
 | `domain` | ✓ (certificate in us-east-1, aliases, Route 53 records, `wwwRedirect`) | ✓ (regional certificate, HTTPS listener, :80 → :443 redirect, Route 53 alias records; no `wwwRedirect`) | ✓ (regional; no `wwwRedirect`) | ✓ |
-| `waf` | ✓ (CLOUDFRONT-scoped web ACL) | ✓ (REGIONAL web ACL) | – | ✓ |
+| `waf` | ✓ (CLOUDFRONT-scoped web ACL; `enabled` fails synth in a known region outside us-east-1, `webAclArn` works from any region) | ✓ (REGIONAL web ACL) | – | ✓ |
 | `logging` | ✓ | ✓ (the ALB's own logs: off unless set) | – | ✓ |
 | `monitoring` | ✓ | ✓ (`enabled` only: ALB 5xx and latency alarms, on unless `enabled: false`, no topic or subscriptions) | – | ✓ |
 | `skewProtection` | ✓ | – | – | ✓ |
 | `geoRestriction` | ✓ | – | – | ✓ |
 | `priceClass`, `contentSecurityPolicy`, `ssrDefaultTtl`, `cacheKeyCookies`, `cacheKeyHeaders`, `responseHeadersPolicy`, `quotas`, `serverOrigin` | ✓ | – | – | – |
+
+AWS WAF creates CLOUDFRONT-scoped web ACLs only in us-east-1, so on the
+CloudFront door `waf: { enabled: true }` deploys only to us-east-1. Synth
+fails with `WafRegionError` when the stack's region is known (an explicit
+`env.region`) and outside us-east-1, and region validation isn't skipped. A
+stack without an `env` region (the scaffolded templates create one) skips the
+check: it synthesizes in any region, and outside us-east-1 the failure comes at
+deploy instead.
+For a stack in another region, create the web ACL in a us-east-1 stack of your
+own (with `crossRegionReferences: true` on both stacks, or by passing the ARN as
+a string) and pass its ARN as `waf: { enabled: true, webAclArn }`: an ARN is
+attached as is, from any region.
 
 - `geoRestriction.type` is `'allowlist'` or `'denylist'`. The legacy
   `'whitelist'` / `'blacklist'` mean the same. Any other value fails synth
@@ -306,15 +365,56 @@ on the backend's `apiFrontDoor`:
 | `'cloudfront'` | ALB, API Gateway or bring-your-own | The backend's own distribution. |
 | `'apigateway'` (default) | Any | The backend's own API Gateway URL. |
 
-**The host the server sees.** The CloudFront door and the stacked door's edge
-set `x-forwarded-host` from the viewer's `Host`. Behind the ALB and API Gateway
-doors nothing sets it:
+**The host the server sees.** Behind every built-in door, Hosting rewrites
+each request before the server sees it, from the headers the door itself sets
+or appends: `Host` and `x-forwarded-host` both name the public host,
+`X-Forwarded-For` holds only the client's address, and `x-forwarded-proto` is
+the viewer's scheme. Behind the CloudFront and stacked doors, a Lambda event's
+`requestContext.identity.sourceIp` (REST) or `requestContext.http.sourceIp`
+(HTTP API) is the client's address too; behind API Gateway it already is.
+What each door is trusted for:
 
-- Next.js (OpenNext), Nitro's `aws-lambda` preset and SvelteKit are given the
-  viewer's `Host` instead.
-- Any other Lambda Web Adapter server (Astro's Node adapter, Nitro's
-  `node-server`) receives the request's headers as sent, so don't configure
-  it to trust `x-forwarded-host` behind these doors.
+| Door | Public host from | Client address from | Scheme from |
+|---|---|---|---|
+| CloudFront | `x-forwarded-host`, which the router sets from the viewer's `Host` over any value the client sent | `x-blocks-viewer-ip`, which the router sets from the viewer's address over any value the client sent | always `https` (every server route redirects HTTP to HTTPS) |
+| Stacked | `x-forwarded-host`, which the edge sets the same way | `x-blocks-viewer-ip`, which the edge sets the same way | always `https`, also when the edge → router hop is plain HTTP |
+| ALB | `Host` | the right-most `X-Forwarded-For` entry (the ALB appends its peer) | `x-forwarded-proto` (the ALB's listener) |
+| API Gateway | `Host` (the API's domain or the custom domain) | the event's `sourceIp`, API Gateway's own peer (a Lambda Web Adapter server reads it from the adapter's `x-amzn-request-context` header) | `x-forwarded-proto` |
+
+Values a client sends in `X-Forwarded-For` (or `x-blocks-viewer-ip`) are never
+used, and `x-blocks-viewer-ip` never reaches the server. A client-sent
+`x-forwarded-host` never reaches the server behind the ALB and API Gateway
+doors. Each server origin admits only its door (the CloudFront door's
+origin-verify header and origin access control, the stacked router's edge
+header), so a request that skips the door can't supply these values. When a
+request carries no value from the door (the Lambda Web Adapter's readiness
+check, for one), `X-Forwarded-For` is the address the server itself saw.
+Behind a bring-your-own door, with `frontDoor: 'none'`, and for a server the
+SSR cache guard can't be installed in front of (the
+`SsrCacheGuardNotInstalled` warning), requests reach the server as the door
+sent them.
+
+Per framework:
+
+- Next.js (OpenNext) and SvelteKit read the public host and scheme as they are.
+  SvelteKit's `getClientAddress()` reads `X-Forwarded-For` (`ADDRESS_HEADER`,
+  `XFF_DEPTH=1`), on Lambda and on Web Functions. Where requests aren't
+  rewritten (a bring-your-own door, `'none'`, or the guard not installed),
+  Hosting drops those two variables, so `getClientAddress()` reads the socket
+  as before (adapter-node would otherwise throw on a request without
+  `X-Forwarded-For`).
+- Nitro (Nuxt) reads the public host from `Host`, so `useRequestURL()` is the
+  public URL. For the client's address, use
+  `getRequestIP(event, { xForwardedFor: true })`.
+- Astro trusts none of these headers until `security.allowedDomains` names the
+  host: until then, `Astro.url` is `http://localhost:<port>/…` and
+  `Astro.clientAddress` the local proxy's. Add your domain (and, for the
+  default URL, the door's: `{ hostname: '**.cloudfront.net', protocol: 'https' }`,
+  `{ hostname: '**.execute-api.<region>.amazonaws.com', protocol: 'https' }` or
+  `{ hostname: '**.elb.amazonaws.com' }`). Astro then reads the address from
+  `X-Forwarded-For`, which holds only the client's.
+- Any other Node.js HTTP server (Lambda Web Adapter or Web Function) sees the
+  rewritten headers.
 
 Behind the ALB, multi-value headers are on, so several `Set-Cookie` headers
 survive.
@@ -344,6 +444,15 @@ asset proxy also:
   client that accepts it (`Vary: accept-encoding`);
 - returns `ETag` and `Last-Modified`, and answers a matching `If-None-Match` /
   `If-Modified-Since` with a body-less 304;
+- answers a single byte range (`Range: bytes=0-9`, `bytes=500-`, `bytes=-500`)
+  with a 206 and `Content-Range`, read from S3 as that range and never gzipped.
+  A range longer than the door's response limit allows, including a browser's
+  first media request `bytes=0-`, is shortened to what fits and the client asks
+  for the rest, so media seeking and resumable downloads work for files of any
+  size (see **Size and time limits** below).
+  A range no byte of the file satisfies (past the end, `bytes=-0`) is a 416.
+  Several ranges, a malformed range, or an `If-Range` naming another version of
+  the file get the whole file (200). File responses carry `Accept-Ranges: bytes`;
 - adds `Strict-Transport-Security`, `X-Content-Type-Options`, `X-Frame-Options`
   and `Referrer-Policy` to every response (an app header rule of the same name
   wins). Server and API responses don't pass the proxy and don't get them.
@@ -455,7 +564,10 @@ file is capped by that response's limit:
 | ALB (Lambda target) | 1 MB | 750 KB (a compressible file: 750 KB gzipped) |
 | API Gateway (Lambda proxy integration) | 6 MB (Lambda's response limit, below API Gateway's 10 MB payload limit) | 4.5 MB |
 
-Synth lists every build asset over the limit
+The limit applies to the bytes a response carries. A byte range is shortened
+to what fits (about 704 KiB on ALB, 4.4 MiB on API Gateway), so media and
+ranged downloads of a larger file work; a request for the whole file still
+fails. Synth lists every build asset over the limit
 (`@aws-cdk-blocks/hosting:AssetExceedsProxyLimit`). Serve large files from the
 CloudFront door or the stacked door (static files come straight from S3), or
 from a file bucket. The same limits bind everything else these doors carry:
@@ -480,6 +592,17 @@ the domain as the app's URL. Without `certificate`, `domain.certificate` is
 used, else a DNS-validated regional certificate (needs `hostedZone` /
 `hostedZoneId`). Without a hosted zone, point your DNS at the ALB (the
 `AlbDnsName` output).
+
+**ALB URL case.** Without a domain, the app's URL (`HostingUrl`) is the ALB's
+DNS name, which keeps the capitals of the load balancer's generated name
+(`http://my-app-Hosti-AbCd-123.us-west-2.elb.amazonaws.com`); CloudFormation
+can't change the case of that value. A browser sends the host in lower case in
+its `Origin` header. The backend's CORS check compares the origin
+case-insensitively, and `FileBucket` writes its `corsRules` origins in lower
+case, so the URL works as copied in both. `FileBucket` writes a token origin
+unchanged, so pass the copied `HostingUrl` string there, not the door's `url`
+token, which resolves to the DNS name with its capitals. Lower-case it yourself
+anywhere else that compares origins exactly.
 
 **Internal ALB.** `internal: true` with the default VPC places the ALB in
 isolated private subnets (the VPC still has no NAT gateway). With your own VPC,
@@ -544,6 +667,17 @@ its chunks gets a 404 (the website's error document) and needs a reload. The pag
 API is cross-site, so an auth Building Block needs `crossDomain: true`; its
 session cookie is then set by the API's own HTTPS response.
 
+The bucket policy that makes the bucket public read needs S3 Block Public
+Access to allow public bucket policies, at the account level and on the bucket
+(`'none'` turns the bucket's own `BlockPublicPolicy` and `RestrictPublicBuckets`
+off). New AWS accounts block public bucket policies at the account level, and
+many organizations enforce it. Where it is on, the deploy fails at the bucket
+policy (`AWS::S3::BucketPolicy` … `public policies are prevented by the
+BlockPublicPolicy setting in S3 Block Public Access`) and rolls back. Check
+with `aws s3control get-public-access-block --account-id <account>`; if your
+account must keep blocking public policies, use the CloudFront door, which
+serves a private bucket.
+
 The website endpoint takes no certificate, so `'none'` always warns at synth
 (`@aws-cdk-blocks/hosting:PlainHttpFrontDoor`), with or without a backend API: the
 HTML and scripts travel unencrypted and can be altered in transit, even when
@@ -590,6 +724,16 @@ Annotations.of(stack).acknowledgeWarning('@aws-cdk-blocks/hosting:PlainHttpFront
     (`manifest.invalidationPaths`, else `/*`), after the new build and server
     are live.
   - The router sees the public host in `x-forwarded-host`.
+- **Security headers.** The edge's security headers are the CloudFront door's.
+  - By default, AWS's managed `SecurityHeadersPolicy`. It adds
+    `Strict-Transport-Security`, `X-Frame-Options`, `X-XSS-Protection` and
+    `Referrer-Policy` only when the response has none, so a header the server
+    sets itself (say `X-Frame-Options: DENY` from middleware) reaches the
+    browser unchanged. It always sets `X-Content-Type-Options: nosniff` and
+    sets no `Content-Security-Policy`.
+  - With `features.edge.contentSecurityPolicy`, the edge gets the same custom
+    policy as the CloudFront door with `contentSecurityPolicy`: that CSP and
+    fixed values for the other security headers, which replace the server's.
 - **Behavior budget.** A distribution allows 25 behaviors, the default
   included. Over that, the router becomes the default, API paths no static
   route can shadow are left to it first, and the rest goes through the ALB
@@ -973,6 +1117,56 @@ new HostingConstruct(stack, 'Hosting', {
     Synth reminds you to include the removal in a policy of your own, because
     Hosting can't inspect or extend it.
 
+### Reserved concurrency
+
+No hosting Lambda reserves concurrency by default. Each one scales up to the
+account's unreserved concurrency pool. To cap a function, opt in per function:
+
+```ts
+new HostingConstruct(stack, 'Hosting', {
+  manifest,
+  compute: {
+    reservedConcurrency: 50,                       // every SSR compute function
+    imageOptimization: { reservedConcurrency: 10 }, // the image-optimization Lambda
+    revalidation: { reservedConcurrency: 2 },       // the ISR revalidation worker
+  },
+});
+```
+
+The same `compute` options apply to `Hosting` from `@aws-cdk-blocks/core`.
+
+A reservation is a trade-off, so set it only once you know your traffic:
+
+- **It caps the function.** Requests beyond the reservation are throttled.
+  The SSR and image-optimization Lambdas then return errors (429 or 5xx)
+  through the front door. For the revalidation worker, Hosting also sets the
+  SQS event source's maximum concurrency to the reservation (SQS accepts 2 to
+  1000), so messages beyond it wait in the queue instead of being throttled.
+  With a reservation of 0 or 1 the event source isn't capped: throttled
+  messages go back to the queue and land in its dead-letter queue after 3
+  receives, which trips the `RevalidationDlqDepth` alarm, and those pages stay
+  stale until they're revalidated again.
+- **It takes from the account pool.** The reserved executions are removed from
+  the concurrency that every other function in the account and Region shares,
+  even while this function is idle.
+- **Fresh accounts can't reserve.** A new account's concurrency limit can be as
+  low as 10. Lambda keeps at least 100 executions unreserved, so any
+  reservation there fails the deploy with a 400. Request a quota increase first.
+
+Reservations aren't applied to:
+
+- **Lambda@Edge functions** (middleware and Next.js `runtime = 'edge'` routes).
+  Hosting doesn't reserve concurrency for them. CloudFront runs them as
+  replicas in the Regions it serves from, and each replica draws on that
+  Region's account concurrency.
+- **Web Functions** (`compute.type: 'web-function'`). Only the top-level
+  `reservedConcurrency` is ignored, with a synth warning; cap scale with
+  `webFunction.maxEnvironments`. Only the SSR server moves to a Web Function,
+  so `imageOptimization.reservedConcurrency` and
+  `revalidation.reservedConcurrency` still apply to those Lambdas.
+- **Helper functions**: the asset and API proxies of the ALB and API Gateway
+  doors, and deploy-time custom resources. They aren't app compute.
+
 ### The server origin's REST API (`compute.type: 'lambda'`)
 
 CloudFront reaches the SSR Lambda through a regional API Gateway REST API. Its
@@ -1247,6 +1441,13 @@ new HostingConstruct(stack, 'Hosting', {
 });
 ```
 
+Of Nuxt's caching `routeRules`, `swr` and `cache` work: the server sends
+`s-maxage` with `stale-while-revalidate`, and the edge caches the page.
+`isr` does not cache on AWS: Nitro implements it only in its Vercel, Netlify
+and Zeabur presets, not in the `aws-lambda` and `node-server` presets that
+`Hosting` builds. A route whose only caching rule is `isr` is not cached, and
+the build prints a warning naming it. Use `swr: <seconds>` instead.
+
 Synth checks only `ssrDefaultTtl`. It does not see routes the origin makes
 cacheable (`s-maxage`, Next.js `revalidate`, Nuxt `routeRules`, Astro SSR).
 For those, the construct installs a runtime cache guard in front of the SSR
@@ -1287,10 +1488,17 @@ are cached as its `Cache-Control` says. The guard sends
   door). The response keeps its `Vary`
   header for the browser, and the server logs once per header name why the
   guard rewrote it. The ALB, API Gateway and custom doors put no CloudFront
-  cache the guard knows in front of the server, so `Vary` is not read there.
+  cache the guard knows in front of the server, so `Vary` is not read there; or
+- the request is credentialed as above, or the response sets cookies, and the
+  response is a 500, 502, 503 or 504 with a positive `max-age` or `s-maxage`,
+  or a future `Expires`, even when it is `private`, `no-store` or `no-cache`.
+  CloudFront ignores those three directives on these statuses and caches the
+  response for its own TTL.
 
-Responses that are already `private`/`no-store`, or `no-cache` without
-`s-maxage`, are left as they are. To keep a credentialed route cacheable, list
+When the guard rewrites `Cache-Control`, it also removes `Expires`.
+
+Otherwise, responses that are already `private`/`no-store`, or `no-cache`
+without `s-maxage`, are left as they are. To keep a credentialed route cacheable, list
 its credential in `cacheKeyCookies`/`cacheKeyHeaders` so the cache is keyed per
 credential. Any route that otherwise varies per user should still emit
 `Cache-Control: private`.
@@ -1328,7 +1536,10 @@ CloudFront caches the 500, 501, 502, 503 and 504 responses of an origin for the
 error caching minimum TTL and, except for 501, does so whatever their
 `Cache-Control` says. A distribution with a server (the CloudFront door and the
 stacked door) therefore sets that TTL to 0 for those statuses,
-keeping any error page configured for them.
+keeping any error page configured for them. The minimum TTL is a floor: a
+response that sets `max-age`, `s-maxage` or `Expires` is cached for the greater
+of that time and the minimum, and for 500, 502, 503 and 504 CloudFront ignores
+`private`, `no-store` and `no-cache` when it does.
 
 The guard models CloudFront's own caching inputs only: `CDN-Cache-Control` and
 `Surrogate-Control` are not CloudFront TTL inputs, so the guard does not read
@@ -1338,7 +1549,8 @@ values of a header outside the key (above); it never adds a header to the key.
 CloudFront uses `max-age` as its edge TTL when `s-maxage` is absent, so a bare
 `max-age` is cached at the edge and counts as shared-cacheable. A credentialed
 route that should still be cached by the browser should send
-`Cache-Control: private, max-age=…`, which the guard leaves unchanged.
+`Cache-Control: private, max-age=…`, which the guard leaves unchanged, except
+on a 500, 502, 503 or 504 (above).
 
 The SSR cache policy caps edge TTLs at 1 day, whatever `s-maxage` the origin
 sends. The cache-key limits in the table above are defaults, not hard caps.
@@ -1793,7 +2005,7 @@ synth. `error.name` and `error.code` hold the name in the table, and
 | `InvalidSkewProtectionMaxAgeError` | `skewProtection.maxAge` is outside 0 to 2592000 seconds (30 days), or exceeds `storage.buildRetentionDays`. |
 | `InvalidWebFunctionOptionError` | `maxConcurrencyPerEnvironment` is not an integer in 1–128, `maxEnvironments` is not an integer in 2–10000, or `rateLimit` is not 0, 100–1000 in steps of 100, or 2000–10000 in steps of 1000. |
 | `LoggingV2RegionError` | `logging.version: 'v2'` in a stack outside us-east-1. |
-| `MiddlewareNeedsCloudFrontDoorError` | The app has Next.js middleware and the door is not CloudFront. |
+| `MiddlewareNeedsCloudFrontDoorError` | The app's Next.js middleware is built as a separate Lambda@Edge function (`middleware: { external: true }` in a hand-written `open-next.config.ts`) and the door is not CloudFront. Middleware bundled into the server function (the default) works behind every door. |
 | `MissingCertificateError` | A `domain` has no `hostedZone`, no `hostedZoneId` and no `certificate`. |
 | `MissingFrontDoorUrlError` | A custom door's `build` returns no `url`. |
 | `OriginSecretOverPlainHttpError` | Production synth of a `stacked` door whose edge → router hop is plain HTTP to an internet-facing router, without `allowPlainHttp: true`. |

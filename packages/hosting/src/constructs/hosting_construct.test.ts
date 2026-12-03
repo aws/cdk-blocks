@@ -9,8 +9,9 @@ import * as os from 'os';
 import { App, CfnResource, Duration, Stack } from 'aws-cdk-lib';
 import { Annotations, Match, Template } from 'aws-cdk-lib/assertions';
 import { Certificate } from 'aws-cdk-lib/aws-certificatemanager';
+import type { CfnFunction } from 'aws-cdk-lib/aws-lambda';
 import * as subs from 'aws-cdk-lib/aws-sns-subscriptions';
-import { HostingConstruct } from './hosting_construct.js';
+import { HostingConstruct, type HostingConstructProps } from './hosting_construct.js';
 import type { DeployManifest } from '../manifest/types.js';
 import { HostingError } from '../hosting_error.js';
 import { generateKvsRouterRequestCode } from './kvs_router.js';
@@ -242,6 +243,7 @@ void describe('HostingConstruct — SSR mode', () => {
             port: 3000,
             placement: 'regional',
             runtime: 'nodejs24.x',
+            environment: { ADDRESS_HEADER: 'x-forwarded-for', XFF_DEPTH: '1' },
           },
         },
         staticAssets: { directory: staticDir },
@@ -257,6 +259,9 @@ void describe('HostingConstruct — SSR mode', () => {
       Environment: {
         Variables: Match.objectLike({
           NODE_OPTIONS: `${SSR_CACHE_GUARD_NODE_OPTION} --enable-source-maps`,
+          // Behind the default door the guard rewrites X-Forwarded-For, so these stay.
+          ADDRESS_HEADER: 'x-forwarded-for',
+          XFF_DEPTH: '1',
         }),
       },
     });
@@ -280,6 +285,8 @@ void describe('HostingConstruct — SSR mode', () => {
             port: 3000,
             placement: 'regional',
             runtime: 'nodejs24.x',
+            // As SvelteKit's adapter sets them, for the rewritten X-Forwarded-For.
+            environment: { ADDRESS_HEADER: 'x-forwarded-for', XFF_DEPTH: '1', ORIGIN_KEEP: 'yes' },
           },
         },
         staticAssets: { directory: staticDir },
@@ -294,6 +301,18 @@ void describe('HostingConstruct — SSR mode', () => {
       '*',
       Match.stringLikeRegexp("SSR cache guard is not installed in front of compute 'default'.*does not start a Node\\.js server"),
     );
+    // Nor are the forwarded headers rewritten, and the warning says so.
+    Annotations.fromStack(stack).hasWarning(
+      '*',
+      Match.stringLikeRegexp("compute 'default'.*forwarded headers are not rewritten"),
+    );
+    // Without the rewrite, getClientAddress() keeps reading the socket.
+    const vars = Object.values(Template.fromStack(stack).findResources('AWS::Lambda::Function'))
+      .map((r) => r.Properties.Environment?.Variables as Record<string, unknown> | undefined)
+      .find((v) => v?.ORIGIN_KEEP === 'yes');
+    assert.ok(vars, 'the server keeps its own environment');
+    assert.equal(vars.ADDRESS_HEADER, undefined);
+    assert.equal(vars.XFF_DEPTH, undefined);
     // The guard is not loaded, so NODE_OPTIONS stays as given.
     Template.fromStack(stack).hasResourceProperties('AWS::Lambda::Function', {
       Handler: 'run.sh',
@@ -359,6 +378,26 @@ void describe('HostingConstruct — SSR mode', () => {
 
     // No CloudFront cache in front of the server: Vary is not read.
     assert.equal(guardFor({ kind: 'alb' }).keyed, null);
+  });
+
+  void it('bakes the forwarded headers each door sets into the server bundle', () => {
+    const forwardedFor = (frontDoor: ConstructorParameters<typeof HostingConstruct>[2]['frontDoor']): unknown => {
+      const staticDir = createStaticDir();
+      const bundleDir = createBundleDir();
+      const manifest = ssrManifest(staticDir, bundleDir);
+      manifest.compute.default = { ...manifest.compute.default, streaming: false };
+      new HostingConstruct(createStack(), 'Hosting', { manifest, frontDoor, skipRegionValidation: true });
+      const guard = fs.readFileSync(path.join(bundleDir, SSR_CACHE_GUARD_FILE), 'utf-8');
+      const line = /^const FORWARDED = (.*);$/m.exec(guard);
+      assert.ok(line?.[1], 'the guard module carries the forwarded-headers trust');
+      return JSON.parse(line[1]);
+    };
+    const cloudFront = { clientHeader: 'x-blocks-viewer-ip', hostHeader: 'x-forwarded-host', proto: 'https' };
+    assert.deepStrictEqual(forwardedFor(undefined), cloudFront);
+    assert.deepStrictEqual(forwardedFor('cloudfront'), cloudFront);
+    assert.deepStrictEqual(forwardedFor({ kind: 'stackedRouter' }), cloudFront);
+    assert.deepStrictEqual(forwardedFor({ kind: 'alb' }), { clientHop: 1, hostHeader: 'host' });
+    assert.deepStrictEqual(forwardedFor({ kind: 'apiGateway' }), { clientHop: 1, hostHeader: 'host' });
   });
 
   void it('bakes cdn.cacheGuardIgnoredCookies into the SSR cache guard, and keeps them out of the cache key', () => {
@@ -656,33 +695,6 @@ void describe('HostingConstruct — Cache/ISR', () => {
     template.resourceCountIs('AWS::SQS::Queue', 2); // Revalidation + DLQ
   });
 
-  void it('provisions S3 cache bucket when cache is configured', () => {
-    const staticDir = createStaticDir();
-    const bundleDir = createBundleDir();
-    const stack = createStack();
-
-    const manifest: DeployManifest = {
-      ...ssrManifest(staticDir, bundleDir),
-      cache: {
-        computeResource: 'default',
-        tagRevalidation: true,
-        revalidationQueue: true,
-      },
-    };
-
-    const construct = new HostingConstruct(stack, 'Hosting', {
-      manifest,
-      skipRegionValidation: true,
-    });
-
-    assert.ok(construct.cacheBucket, 'Should provision cache bucket');
-    assert.ok(construct.cacheTable, 'Should provision cache table');
-    assert.ok(
-      construct.revalidationQueue,
-      'Should provision revalidation queue',
-    );
-  });
-
   void it('does not provision cache resources when no cache in manifest', () => {
     const staticDir = createStaticDir();
     const bundleDir = createBundleDir();
@@ -843,6 +855,93 @@ void describe('HostingConstruct — Cache/ISR', () => {
     template.hasResourceProperties('AWS::Logs::LogGroup', {
       RetentionInDays: 14,
     });
+  });
+
+  void it('reserves concurrency on the revalidation worker only when compute.revalidation.reservedConcurrency is set', () => {
+    const staticDir = createStaticDir();
+    const bundleDir = createBundleDir();
+    const revalDir = path.join(tmpDir, 'revalidation-fn');
+    fs.mkdirSync(revalDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(revalDir, 'index.mjs'),
+      'export const handler = async () => {};',
+    );
+    const manifest: DeployManifest = {
+      ...ssrManifest(staticDir, bundleDir),
+      cache: {
+        computeResource: 'default',
+        tagRevalidation: true,
+        revalidationQueue: true,
+        revalidationFunction: {
+          bundle: revalDir,
+          handler: 'index.handler',
+        },
+      },
+    };
+    const revalidationReservation = (compute: HostingConstructProps['compute']): unknown => {
+      const stack = createStack();
+      const construct = new HostingConstruct(stack, 'Hosting', {
+        manifest,
+        skipRegionValidation: true,
+        compute,
+      });
+      const fn = construct.computeFunctions.get('revalidation');
+      assert.ok(fn, 'revalidation worker should be deployed');
+      const logicalId = stack.getLogicalId(fn.node.defaultChild as CfnFunction);
+      const resource = Template.fromStack(stack).toJSON().Resources[logicalId];
+      return resource.Properties.ReservedConcurrentExecutions;
+    };
+
+    // Default: no reservation, so the worker takes nothing from the account pool.
+    assert.equal(revalidationReservation(undefined), undefined);
+    // The SSR reservation stays on the SSR function; it doesn't leak to the worker.
+    assert.equal(revalidationReservation({ reservedConcurrency: 7 }), undefined);
+    // Opt-in caps the worker.
+    assert.equal(revalidationReservation({ revalidation: { reservedConcurrency: 2 } }), 2);
+  });
+
+  void it('caps the revalidation event source at the reservation so excess messages wait instead of being dead-lettered', () => {
+    const staticDir = createStaticDir();
+    const bundleDir = createBundleDir();
+    const revalDir = path.join(tmpDir, 'revalidation-fn');
+    fs.mkdirSync(revalDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(revalDir, 'index.mjs'),
+      'export const handler = async () => {};',
+    );
+    const manifest: DeployManifest = {
+      ...ssrManifest(staticDir, bundleDir),
+      cache: {
+        computeResource: 'default',
+        tagRevalidation: true,
+        revalidationQueue: true,
+        revalidationFunction: {
+          bundle: revalDir,
+          handler: 'index.handler',
+        },
+      },
+    };
+    const eventSourceScaling = (compute: HostingConstructProps['compute']): unknown => {
+      const stack = createStack();
+      new HostingConstruct(stack, 'Hosting', {
+        manifest,
+        skipRegionValidation: true,
+        compute,
+      });
+      const mappings = Template.fromStack(stack).findResources('AWS::Lambda::EventSourceMapping');
+      const values = Object.values(mappings);
+      assert.equal(values.length, 1, 'one SQS event source mapping for the revalidation worker');
+      return values[0].Properties.ScalingConfig;
+    };
+
+    // No reservation: the poller isn't capped.
+    assert.equal(eventSourceScaling(undefined), undefined);
+    // A reservation caps the poller at the same value.
+    assert.deepEqual(eventSourceScaling({ revalidation: { reservedConcurrency: 5 } }), { MaximumConcurrency: 5 });
+    // SQS maximum concurrency starts at 2, so a reservation below 2 leaves the poller uncapped.
+    assert.equal(eventSourceScaling({ revalidation: { reservedConcurrency: 1 } }), undefined);
+    // SQS maximum concurrency tops out at 1000, so a larger reservation caps the poller there.
+    assert.deepEqual(eventSourceScaling({ revalidation: { reservedConcurrency: 1500 } }), { MaximumConcurrency: 1000 });
   });
 
   void it('does not deploy revalidation worker when revalidationFunction is not configured', () => {
@@ -1730,21 +1829,6 @@ void describe('HostingConstruct — Error paths', () => {
       VisibilityTimeout: 30,
     });
   });
-
-  void it('does not create cache infrastructure when manifest.cache is absent', () => {
-    const staticDir = createStaticDir();
-    const bundleDir = createBundleDir();
-    const stack = createStack();
-
-    const construct = new HostingConstruct(stack, 'Hosting', {
-      manifest: ssrManifest(staticDir, bundleDir),
-      skipRegionValidation: true,
-    });
-
-    assert.strictEqual(construct.cacheBucket, undefined);
-    assert.strictEqual(construct.cacheTable, undefined);
-    assert.strictEqual(construct.revalidationQueue, undefined);
-  });
 });
 
 // ================================================================
@@ -1933,7 +2017,6 @@ void describe('HostingConstruct — CDN edge cases', () => {
       DistributionConfig: Match.objectLike({
         CustomErrorResponses: Match.arrayWith([
           Match.objectLike({ ErrorCode: 502 }),
-          Match.objectLike({ ErrorCode: 503 }),
           Match.objectLike({ ErrorCode: 504 }),
         ]),
       }),
@@ -2791,18 +2874,12 @@ void describe('HostingConstruct — custom error pages (M5)', () => {
     });
 
     const template = Template.fromStack(stack);
-    // Default SSR behavior: 502/503/504 error responses pointing to _error.html
+    // Default SSR behavior: 502/504 error responses pointing to _error.html
     template.hasResourceProperties('AWS::CloudFront::Distribution', {
       DistributionConfig: {
         CustomErrorResponses: Match.arrayWith([
           Match.objectLike({
             ErrorCode: 502,
-            ResponsePagePath: Match.stringLikeRegexp(
-              '/builds/.*/_error\\.html',
-            ),
-          }),
-          Match.objectLike({
-            ErrorCode: 503,
             ResponsePagePath: Match.stringLikeRegexp(
               '/builds/.*/_error\\.html',
             ),
@@ -2830,6 +2907,14 @@ void describe('HostingConstruct — custom error pages (M5)', () => {
     const errorResponses = (distProperties?.CustomErrorResponses ??
       []) as Array<Record<string, unknown>>;
     const has404 = errorResponses.some((r) => r.ErrorCode === 404);
+    // The server's own 500 / 503 bodies pass through (TTL-only entries).
+    for (const code of [500, 503]) {
+      assert.deepStrictEqual(
+        errorResponses.filter((r) => r.ErrorCode === code),
+        [{ ErrorCode: code, ErrorCachingMinTTL: 0 }],
+        `SSR mode should not replace the server's ${code} body`,
+      );
+    }
     assert.strictEqual(
       has404,
       false,

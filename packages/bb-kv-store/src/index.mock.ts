@@ -7,6 +7,7 @@ import type { ScopeParent } from '@aws-cdk-blocks/core';
 import { registerSdkIdentifiers, Scope } from '@aws-cdk-blocks/core';
 import { assertNotMockInDeployedEnv, getMockDataDir } from '@aws-cdk-blocks/core/bb-utils';
 import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
+import { appendToStoredItem, planAppendToList } from './append-to-list.js';
 import { blocksError, conditionalCheckFailed, KVStoreErrors, KVStoreMessages } from './errors.js';
 import {
 	assertNoDuplicateKeys,
@@ -17,6 +18,7 @@ import {
 	createReader,
 	decodeCursor,
 	deleteCondition,
+	incrementFailure,
 	type Item,
 	type KeyModel,
 	type KeyValue,
@@ -25,6 +27,7 @@ import {
 	normalizeKey,
 	normalizeLimit,
 	orderedResults,
+	planIncrement,
 	planQuery,
 	prepareItem,
 	presentOptions,
@@ -44,10 +47,15 @@ import type {
 	ExternalKmsKeyRef,
 	ExternalTableRef,
 	GetOptions,
+	IncrementField,
+	IncrementOptions,
 	IndexConfig,
 	KeyConfig,
 	KeyOf,
 	KVStoreOptions,
+	ListField,
+	ListItemOf,
+	ListOf,
 	PutBatchEntry,
 	PutOptions,
 	QueryOptions,
@@ -304,6 +312,140 @@ export class KVStore<
 		}
 		this.data.delete(keyStr);
 		this.flushToDisk();
+	}
+
+	/**
+	 * Add a number to one field of a value, atomically, and return the new value
+	 * of the field. Concurrent calls never lose an update, so `increment` is the
+	 * way to keep a counter: a `get` followed by a `put` can lose the increments
+	 * of other callers in between.
+	 *
+	 * The field is a top-level number field of an object value, other than a
+	 * field of the declared key. An absent field counts as `0`. An indexed field
+	 * can be incremented when the index types it as a number, and the index then
+	 * reads the new value.
+	 *
+	 * When the key is absent, `increment` creates the item with the key fields and
+	 * the field alone (`by`), if the schema accepts that as a value. A store with
+	 * no schema always creates the item. When the schema needs more fields, or
+	 * with `{ ifExists: true }`, `increment` only updates an item that exists.
+	 *
+	 * The schema checks that the field holds a number. It does not validate the
+	 * whole value after the change, so a refinement such as a maximum is not
+	 * enforced: a read reconciles the value with the schema (`readValidation`).
+	 * The expiry of the item stays as it is. An item whose expiry has passed is
+	 * updated where it is stored, and reads still hide it.
+	 *
+	 * @param key - The key of the item.
+	 * @param field - The number field to change.
+	 * @param options - `by` (default `1`, a safe integer, negative to subtract)
+	 *   and `ifExists`.
+	 * @returns The value of the field after the change.
+	 * @throws {KVStoreErrors.InvalidQuery} If the key has the wrong shape, the field
+	 *   is a key field, starts with `_bkv_`, is named `__proto__`, or does not hold
+	 *   a number in the schema or in an index, or if `by` is not a safe integer.
+	 * @throws {KVStoreErrors.ValidationFailed} If the stored field is not a number,
+	 *   or the stored value is not an object.
+	 * @throws {KVStoreErrors.ConditionalCheckFailed} If the key is absent and the
+	 *   item may not be created (`ifExists`, or a schema that needs more fields).
+	 *   Serializes to HTTP 409 (Conflict). Not retriable.
+	 * @throws {KVStoreErrors.ItemTooLarge} If the item would exceed 400 KB.
+	 *
+	 * @example
+	 * ```typescript
+	 * const views = new KVStore<{ count: number }>(scope, 'views');
+	 * const count = await views.increment('page:home', 'count'); // 1, then 2, ...
+	 *
+	 * // Subtract from a field of a record that exists.
+	 * await stock.increment({ sku: 'A-1' }, 'available', { by: -1, ifExists: true });
+	 * ```
+	 */
+	async increment(
+		key: KeyOf<Out, K>,
+		field: IncrementField<In, Out, K>,
+		options?: IncrementOptions,
+	): Promise<number> {
+		const plan = await planIncrement(this.model, key, field, presentOptions(options));
+		// No await from here on: the read, the check and the write are one step, so
+		// concurrent calls in this process cannot interleave and lose an update.
+		const keyStr = serializeKey(this.model, plan.keyAttrs);
+		const existing = this.data.get(keyStr);
+		const failure = incrementFailure(plan, existing);
+		if (failure) throw failure;
+		const current = existing?.[plan.field];
+		const value = (typeof current === 'number' ? current : 0) + plan.by;
+		const item: Item = { ...(existing ?? plan.keyAttrs), [plan.field]: value };
+		const bytes = Buffer.byteLength(JSON.stringify(item), 'utf8');
+		if (bytes > MAX_ITEM_BYTES) {
+			throw blocksError(KVStoreErrors.ItemTooLarge, KVStoreMessages.itemTooLarge(bytes));
+		}
+		this.data.set(keyStr, item);
+		this.flushToDisk();
+		return value;
+	}
+
+	/**
+	 * Append items to the end of a list field of a stored object value, in one
+	 * atomic step, and return the new list. Use it in place of a `get` and a `put`
+	 * of the whole value, where two callers that append at the same time would lose
+	 * one of the appends.
+	 *
+	 * The key must hold an object value: `appendToList` changes a stored value and
+	 * does not create one, so the stored value keeps passing the schema. A field
+	 * that is absent starts as an empty list. The field is a top-level field, and
+	 * cannot be a key field, an indexed field, or the `ttl` field. With a `schema`,
+	 * the items are checked against the schema of the field before the call, as a
+	 * list of their own: a rule on the whole list, such as a maximum length, applies
+	 * to the items and not to the list that results. The expiry of the value does
+	 * not change. `undefined` items are left out.
+	 *
+	 * The local mock reads and writes the item with no `await` in between, so no
+	 * other request runs between them.
+	 *
+	 * @param key - The key of the stored value.
+	 * @param field - The list field to append to.
+	 * @param items - The items to append, in order.
+	 * @returns The list after the append.
+	 * @throws {KVStoreErrors.ConditionalCheckFailed} If the key has no value.
+	 *   Serializes to HTTP 409 (Conflict). Not retriable: create the value with `put`
+	 *   first.
+	 * @throws {KVStoreErrors.InvalidQuery} If the key has the wrong shape, the field
+	 *   is not a non-empty string or is a key field, an indexed field, or the `ttl`
+	 *   field, or the items are not an array.
+	 * @throws {KVStoreErrors.ValidationFailed} If the items fail the schema of the
+	 *   field, an item has a field named `__proto__` at any depth, the field starts
+	 *   with `_bkv_` or is `__proto__`, the field holds a value that is not a list,
+	 *   or the stored value is not an object. Also if an item holds data the AWS SDK
+	 *   cannot send to DynamoDB (`NaN`, an infinite number, a number outside the
+	 *   safe integer range, a `Date`, a symbol, a class instance, an empty Set).
+	 * @throws {KVStoreErrors.ItemTooLarge} If the item would exceed 400 KB.
+	 *
+	 * @example
+	 * ```typescript
+	 * await posts.put({ userId: 'alice', postId: 'p1' }, { title: 'Hello' });
+	 * const tags = await posts.appendToList({ userId: 'alice', postId: 'p1' }, 'tags', ['news']);
+	 * // ['news']
+	 * ```
+	 */
+	async appendToList<F extends ListField<In, Out>>(
+		key: KeyOf<Out, K>,
+		field: F,
+		items: ListItemOf<In, F>[],
+	): Promise<ListOf<Out, F>> {
+		const plan = await planAppendToList(this.model, key, field, items);
+		// From here to the write there is no `await`, so the append is atomic for the item.
+		const keyStr = serializeKey(this.model, plan.keyAttrs);
+		const appended = appendToStoredItem(this.data.get(keyStr), plan);
+		// No value at the key: an existence precondition, as `ifExists` on delete, so not retriable.
+		if (!appended) throw conditionalCheckFailed(false);
+		const stored = marshalledCopy(appended.item);
+		const bytes = dynamoItemSize(stored);
+		if (bytes > MAX_ITEM_BYTES) {
+			throw blocksError(KVStoreErrors.ItemTooLarge, KVStoreMessages.itemTooLarge(bytes));
+		}
+		this.data.set(keyStr, stored);
+		this.flushToDisk();
+		return structuredClone(stored[plan.field]) as ListOf<Out, F>;
 	}
 
 	/**
