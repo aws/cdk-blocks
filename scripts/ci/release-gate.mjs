@@ -150,7 +150,9 @@ export async function pendingVersions({ packages, isPublished }) {
 export function npmPublished({ fetchImpl = fetch, registry = 'https://registry.npmjs.org', sleep } = {}) {
 	const wait = sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
 	return async (name, version) => {
-		const url = `${registry}/${name.replace('/', '%2f')}/${encodeURIComponent(version)}`;
+		// Encode the whole name (a scoped name's slash becomes %2F), keeping the
+		// leading @ the registry expects.
+		const url = `${registry}/${encodeURIComponent(name).replace(/^%40/, '@')}/${encodeURIComponent(version)}`;
 		for (let attempt = 1; ; attempt++) {
 			const res = await fetchImpl(url, { headers: { Accept: 'application/json' } });
 			if (res.status === 200) return true;

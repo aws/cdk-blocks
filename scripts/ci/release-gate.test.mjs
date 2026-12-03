@@ -411,11 +411,11 @@ describe('npmPublished', () => {
 		return { check, urls };
 	};
 
-	it('is true on 200 and false on 404, with the scope slash encoded', async () => {
+	it('is true on 200 and false on 404, with the name encoded', async () => {
 		const { check, urls } = answer([200, 404]);
 		assert.equal(await check('@scope/a', '1.0.0'), true);
 		assert.equal(await check('b', '2.0.0'), false);
-		assert.deepEqual(urls, ['https://npm.example/@scope%2fa/1.0.0', 'https://npm.example/b/2.0.0']);
+		assert.deepEqual(urls, ['https://npm.example/@scope%2Fa/1.0.0', 'https://npm.example/b/2.0.0']);
 	});
 
 	it('retries a server error and throws when it persists', async () => {
