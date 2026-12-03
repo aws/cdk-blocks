@@ -17,7 +17,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
-import { checksVerdict, findVersionPr, pendingVersions, runGate } from './release-gate.mjs';
+import { checksVerdict, findVersionPr, githubApi, pendingVersions, runGate } from './release-gate.mjs';
 
 const REPO = 'example/repo';
 const MERGE = 'a'.repeat(40);
@@ -61,7 +61,7 @@ const run = ({ sha = HEAD, status = 'completed', conclusion = 'success', jobConc
 });
 
 /** A fake GitHub API: GET paths to JSON. Unknown paths throw, like a 404. */
-function fakeApi({ pulls = [versionPr()], runs = [], headTree = TREE, mergeTree = TREE } = {}) {
+function fakeApi({ pulls = [versionPr()], runs = [], headTree = TREE, mergeTree = TREE, noWorkflow = false } = {}) {
 	const calls = [];
 	// The jobs of a run come from the run list the last runs call returned.
 	let listed = [];
@@ -73,6 +73,7 @@ function fakeApi({ pulls = [versionPr()], runs = [], headTree = TREE, mergeTree 
 			return { commit: { tree: { sha: headTree }, committer: { date: '2026-12-01T09:00:00Z' } } };
 		}
 		if (path.startsWith(`/repos/${REPO}/actions/workflows/release-checks.yml/runs?`)) {
+			if (noWorkflow) throw Object.assign(new Error('HTTP 404'), { status: 404 });
 			listed = typeof runs === 'function' ? runs() : runs;
 			return { total_count: listed.length, workflow_runs: listed.map((r) => r.run) };
 		}
@@ -124,6 +125,20 @@ describe('runGate on a Version Packages merge', () => {
 		assert.match(result.message, new RegExp(HEAD));
 	});
 
+	it('blocks when the Release Checks workflow does not exist on main', async () => {
+		const { api } = fakeApi({ noWorkflow: true });
+		const result = await gate({ api });
+		assert.equal(result.ok, false);
+		assert.match(result.message, /no Release Checks run/i);
+	});
+
+	it('stops the publish when a lookup fails', async () => {
+		const api = async () => {
+			throw Object.assign(new Error('HTTP 403'), { status: 403 });
+		};
+		await assert.rejects(gate({ api }), /HTTP 403/);
+	});
+
 	it('blocks when the only run tested another head', async () => {
 		const { api } = fakeApi({ runs: [run({ sha: OTHER })] });
 		const result = await gate({ api });
@@ -149,6 +164,12 @@ describe('runGate on a Version Packages merge', () => {
 		const { api } = fakeApi({ runs: [run({ conclusion: 'failure', jobConclusion: 'success' })] });
 		const result = await gate({ api });
 		assert.equal(result.ok, false);
+	});
+
+	it('passes when the Release Checks run on the merge commit succeeded', async () => {
+		const { api } = fakeApi({ runs: [run({ sha: HEAD, conclusion: 'failure' }), run({ sha: MERGE })] });
+		const result = await gate({ api });
+		assert.equal(result.ok, true, result.message);
 	});
 
 	it('passes when a re-run passed after an earlier run failed', async () => {
@@ -212,7 +233,13 @@ describe('runGate on a Version Packages merge', () => {
 		const { api } = fakeApi({ runs: [run()], mergeTree: 'e'.repeat(40) });
 		const result = await gate({ api });
 		assert.equal(result.ok, false);
-		assert.match(result.message, /tree/i);
+		assert.match(result.message, /tree differs/i);
+	});
+
+	it('passes a merged tree that differs from the head once the merge commit itself passed', async () => {
+		const { api } = fakeApi({ runs: [run(), run({ sha: MERGE })], mergeTree: 'e'.repeat(40) });
+		const result = await gate({ api });
+		assert.equal(result.ok, true, result.message);
 	});
 
 	it('does not wait in a dry run', async () => {
@@ -259,21 +286,21 @@ describe('findVersionPr', () => {
 
 describe('checksVerdict', () => {
 	it('is missing with no runs', () => {
-		assert.equal(checksVerdict([], { repo: REPO, sha: HEAD }).status, 'missing');
+		assert.equal(checksVerdict([], { repo: REPO, shas: [HEAD] }).status, 'missing');
 	});
 
 	it('is pending for a queued run with no jobs yet', () => {
 		const queued = run({ status: 'queued', jobs: [] });
-		assert.equal(checksVerdict([queued], { repo: REPO, sha: HEAD }).status, 'pending');
+		assert.equal(checksVerdict([queued], { repo: REPO, shas: [HEAD] }).status, 'pending');
 	});
 
 	it('is missing for a finished run that tested another head', () => {
-		assert.equal(checksVerdict([run({ sha: OTHER })], { repo: REPO, sha: HEAD }).status, 'missing');
+		assert.equal(checksVerdict([run({ sha: OTHER })], { repo: REPO, shas: [HEAD] }).status, 'missing');
 	});
 
 	it('is missing for an unfinished run whose checks job tests another head', () => {
 		const other = run({ sha: OTHER, status: 'in_progress' });
-		assert.equal(checksVerdict([other], { repo: REPO, sha: HEAD }).status, 'missing');
+		assert.equal(checksVerdict([other], { repo: REPO, shas: [HEAD] }).status, 'missing');
 	});
 });
 
@@ -323,5 +350,46 @@ describe('the Release workflow', () => {
 
 	it('gives the gate the token it reads the checks with', () => {
 		assert.equal(changesets.env.GITHUB_TOKEN, '${{ secrets.GITHUB_TOKEN }}');
+	});
+});
+
+describe('githubApi', () => {
+	const response = (status, body) => ({ ok: status < 300, status, json: async () => body, text: async () => JSON.stringify(body) });
+	const client = (answers) => {
+		const seen = [];
+		const api = githubApi({
+			token: 't',
+			baseUrl: 'https://api.example',
+			fetchImpl: async (url, init) => {
+				seen.push({ url, auth: init.headers.Authorization });
+				return answers.shift();
+			},
+			sleep: async () => {},
+		});
+		return { api, seen };
+	};
+
+	it('sends the token and returns the JSON body', async () => {
+		const { api, seen } = client([response(200, { a: 1 })]);
+		assert.deepEqual(await api('/x'), { a: 1 });
+		assert.deepEqual(seen, [{ url: 'https://api.example/x', auth: 'Bearer t' }]);
+	});
+
+	it('retries a 5xx and a rate limit, then succeeds', async () => {
+		const { api, seen } = client([response(502, {}), response(403, { message: 'API rate limit exceeded' }), response(200, { ok: true })]);
+		assert.deepEqual(await api('/x'), { ok: true });
+		assert.equal(seen.length, 3);
+	});
+
+	it('fails at once on a permission error', async () => {
+		const { api, seen } = client([response(403, { message: 'Resource not accessible by integration' })]);
+		await assert.rejects(api('/x'), /HTTP 403/);
+		assert.equal(seen.length, 1);
+	});
+
+	it('gives up after four transient failures', async () => {
+		const { api, seen } = client([response(500, {}), response(500, {}), response(500, {}), response(500, {})]);
+		await assert.rejects(api('/x'), /HTTP 500/);
+		assert.equal(seen.length, 4);
 	});
 });

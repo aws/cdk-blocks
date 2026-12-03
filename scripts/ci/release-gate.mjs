@@ -7,18 +7,22 @@
 // 1 to stop it:
 //
 //   - On the merge of a Version Packages PR, it publishes only when a Release
-//     Checks run (release-checks.yml, started by the Release run that last
-//     updated the PR) tested the PR's head and passed, and the merged tree is
-//     the tested head's tree. A run still in progress is waited for, up to
-//     RELEASE_GATE_TIMEOUT_MINUTES (default 45). A missing, failed or cancelled
-//     run, or one still running at the timeout, stops the publish.
+//     Checks run (release-checks.yml) passed on the PR's head (started by the
+//     Release run that last updated the PR) or on the merge commit itself
+//     (started when the merge's own Release run failed, see below). A run on
+//     the head counts only when the merged tree is the head's tree. A run still in progress is
+//     waited for, up to RELEASE_GATE_TIMEOUT_MINUTES (default 45). A missing,
+//     failed or cancelled run, or one still running at the timeout, stops the
+//     publish.
 //   - On any other push (changesets/action also calls the publish script when no
 //     changeset is pending), it passes only when every public workspace package
 //     version already has its release tag, so there is nothing new to publish.
 //     A version without a tag would otherwise reach npm without the checks.
 //
-// To publish after a stop: wait for (or re-run) the Release Checks run on the
-// PR head, then re-run the failed Release job of the merge commit.
+// To publish after a stop: the stopped Release run fails, and since the merge
+// deleted the version branch, that failure starts Release Checks on the merge
+// commit. Once that run passes (re-run its failed jobs if it flaked), re-run
+// the failed Release job of the merge commit.
 //
 // Reading runs, jobs, commits and pull requests of a public repository needs no
 // `actions` permission, so the Release job keeps the permissions it has.
@@ -72,21 +76,22 @@ function isGateRun(run, repo) {
 }
 
 /**
- * The verdict on `sha` from Release Checks runs, each `{ run, jobs }`:
- *   pass     a finished run passed and its checks job tested `sha`
- *   fail     every finished run that tested `sha` did not pass, and none is left
- *   pending  a run that tests (or may yet test) `sha` has not finished
- *   missing  no run tested `sha`, and none still could
+ * The verdict from Release Checks runs, each `{ run, jobs }`, on the commits
+ * `shas` (all with the same tree):
+ *   pass     a finished run passed and its checks job tested one of `shas`
+ *   fail     every finished run that tested one did not pass, and none is left
+ *   pending  a run that tests (or may yet test) one of them has not finished
+ *   missing  no run tested one, and none still could
  */
-export function checksVerdict(entries, { repo, sha }) {
-	const name = checksJobName(sha);
+export function checksVerdict(entries, { repo, shas }) {
+	const names = new Set(shas.map(checksJobName));
 	const failed = [];
 	let pending = null;
 	for (const { run, jobs } of entries) {
 		if (!isGateRun(run, repo)) continue;
 		const checksJob = jobs.find((job) => String(job.name).startsWith(CHECKS_JOB_PREFIX) && !job.name.includes('${{'));
 		const done = run.status === 'completed';
-		if (checksJob && checksJob.name !== name) continue; // tested another head
+		if (checksJob && !names.has(checksJob.name)) continue; // tested another commit
 		if (!checksJob) {
 			// Still resolving the head (or never ran the checks): only an unfinished
 			// run may still turn out to test `sha`.
@@ -125,7 +130,14 @@ export function pendingVersions({ root, tags }) {
 
 async function listChecksRuns(api, repo, since) {
 	const query = new URLSearchParams({ event: 'workflow_run', per_page: '100', created: `>=${since}` });
-	const { workflow_runs: runs = [] } = await api(`/repos/${repo}/actions/workflows/${CHECKS_WORKFLOW}/runs?${query}`);
+	let runs;
+	try {
+		({ workflow_runs: runs = [] } = await api(`/repos/${repo}/actions/workflows/${CHECKS_WORKFLOW}/runs?${query}`));
+	} catch (err) {
+		// 404: GitHub has no such workflow on the default branch, so no run exists.
+		if (err.status === 404) return [];
+		throw err;
+	}
 	const entries = [];
 	for (const run of runs) {
 		if (!isGateRun(run, repo)) continue;
@@ -173,26 +185,28 @@ export async function runGate({
 		api(`/repos/${repo}/commits/${mergeSha}`),
 		api(`/repos/${repo}/commits/${head}`),
 	]);
-	if (merged.commit.tree.sha !== tested.commit.tree.sha) {
-		return {
-			ok: false,
-			message: `The merged tree of ${mergeSha} differs from the tree of the PR head ${head} that the Release Checks test (main moved before the merge). Let the Release run update the Version Packages PR, wait for its Release Checks, then merge it again.`,
-		};
-	}
+	// The squash commit has the head's tree unless main moved before the merge;
+	// then only a run on the merge commit itself tested what would be published.
+	const sameTree = merged.commit.tree.sha === tested.commit.tree.sha;
+	const shas = sameTree ? [head, mergeSha] : [mergeSha];
+	const target = sameTree
+		? `${head} (the head of Version Packages PR #${pr.number}) or the merge commit ${mergeSha}`
+		: `the merge commit ${mergeSha} (main moved before the merge, so its tree differs from the PR head ${head} and a run on the head does not count)`;
+	if (!sameTree) log(`The merged tree differs from the PR head's; only a Release Checks run on ${mergeSha} counts.`);
 
 	const since = tested.commit.committer.date;
 	const start = now();
 	for (;;) {
-		const verdict = checksVerdict(await listChecksRuns(api, repo, since), { repo, sha: head });
+		const verdict = checksVerdict(await listChecksRuns(api, repo, since), { repo, shas });
 		const waited = now() - start;
 		if (verdict.status === 'pass') {
-			return { ok: true, message: `Release Checks passed on ${head}: ${verdict.run.html_url}` };
+			return { ok: true, message: `Release Checks passed on ${target}: ${verdict.run.html_url}` };
 		}
 		if (verdict.status === 'fail') {
 			const runs = verdict.runs.map((run) => `${run.html_url} (${run.conclusion})`).join(', ');
 			return {
 				ok: false,
-				message: `The Release Checks on ${head} did not pass: ${runs}. Fix the cause or re-run the failed jobs, then re-run this Release job.`,
+				message: `The Release Checks on ${target} did not pass: ${runs}. If it flaked, re-run its failed jobs and then this Release job; otherwise fix the cause in a PR with a changeset, which opens a new Version Packages PR.`,
 			};
 		}
 		const limit = verdict.status === 'pending' ? timeoutMs : missingGraceMs;
@@ -200,20 +214,20 @@ export async function runGate({
 			if (verdict.status === 'pending') {
 				return {
 					ok: false,
-					message: `The Release Checks on ${head} are still running (${verdict.run.html_url}). Re-run this Release job once they pass.`,
+					message: `The Release Checks on ${target} are still running (${verdict.run.html_url}). Re-run this Release job once they pass.`,
 				};
 			}
 			return {
 				ok: false,
-				message: `No Release Checks run tested ${head}, the head of Version Packages PR #${pr.number}. Re-run the Release Checks run of the last Release run before the merge (it tests the PR head), wait for it to pass, then re-run this Release job.`,
+				message: `No Release Checks run tested ${target}. When this Release run ends, Release Checks start on the merge commit on their own; once they pass, re-run this Release job.`,
 			};
 		}
-		log(`Release Checks on ${head}: ${verdict.status}; checking again in ${Math.round(pollMs / 1000)}s.`);
+		log(`Release Checks on ${shas.join(' or ')}: ${verdict.status}; checking again in ${Math.round(pollMs / 1000)}s.`);
 		await sleep(pollMs);
 	}
 }
 
-/** A GitHub REST GET with the job token; retries a 5xx or 429 a few times. */
+/** A GitHub REST GET with the job token; retries a 5xx or a rate limit a few times. */
 export function githubApi({ token, baseUrl = 'https://api.github.com', fetchImpl = fetch, sleep } = {}) {
 	const wait = sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
 	return async (path) => {
@@ -226,10 +240,11 @@ export function githubApi({ token, baseUrl = 'https://api.github.com', fetchImpl
 				},
 			});
 			if (res.ok) return res.json();
-			const transient = res.status >= 500 || res.status === 429;
+			const body = (await res.text()).slice(0, 300);
+			// A rate limit answers 429, or 403 with "rate limit" in the message.
+			const transient = res.status >= 500 || res.status === 429 || (res.status === 403 && /rate limit/i.test(body));
 			if (!transient || attempt >= 4) {
-				const body = (await res.text()).slice(0, 300);
-				throw new Error(`GET ${path} failed: HTTP ${res.status} ${body}`);
+				throw Object.assign(new Error(`GET ${path} failed: HTTP ${res.status} ${body}`), { status: res.status });
 			}
 			await wait(2 ** attempt * 1000 + Math.floor(Math.random() * 1000));
 		}

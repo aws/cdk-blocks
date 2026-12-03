@@ -12,10 +12,10 @@ name: Release
 # (release-checks.yml) on the Version Packages PR's head, with no approval.
 # changesets/action publishes through `npm run release:gated`, which runs
 # scripts/ci/release-gate.mjs first: on the merge of the Version Packages PR it
-# publishes only after a Release Checks run on the merged head passed (it waits
-# for one still running), and on any other push only when nothing new is
-# waiting to be published. Otherwise the job fails with the reason and the way
-# to go on.
+# publishes only after a Release Checks run on the merged head (or on the
+# merge commit) passed, waiting for one still running; on any other push, only
+# when nothing new is waiting to be published. Otherwise the job fails with the
+# reason and the way to go on.
 
 on:
   push:
