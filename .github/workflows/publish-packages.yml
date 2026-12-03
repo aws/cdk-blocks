@@ -118,7 +118,7 @@ jobs:
           > 4. Wait until all checks pass.
           > 5. Merge the PR.
           >
-          > The merge starts the npm publish. It publishes only after the [Release Checks](${RELEASE_CHECKS_URL}) run on this PR's head passed; that run starts on its own, with no approval.
+          > The merge starts the npm publish. It publishes only after a [Release Checks](${RELEASE_CHECKS_URL}) run on this PR's head passed. Each Release run that updates this PR starts one, with no approval; a commit pushed to this branch by hand does not.
 
           ---
 

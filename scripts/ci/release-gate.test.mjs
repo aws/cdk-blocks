@@ -17,7 +17,16 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
-import { checksVerdict, findVersionPr, githubApi, pendingVersions, runGate } from './release-gate.mjs';
+import {
+	checksVerdict,
+	findVersionPr,
+	githubApi,
+	npmPublished,
+	pendingVersions,
+	publicPackages,
+	resolveTarget,
+	runGate,
+} from './release-gate.mjs';
 
 const REPO = 'example/repo';
 const MERGE = 'a'.repeat(40);
@@ -61,14 +70,23 @@ const run = ({ sha = HEAD, status = 'completed', conclusion = 'success', jobConc
 });
 
 /** A fake GitHub API: GET paths to JSON. Unknown paths throw, like a 404. */
-function fakeApi({ pulls = [versionPr()], runs = [], headTree = TREE, mergeTree = TREE, noWorkflow = false } = {}) {
+function fakeApi({
+	pulls = [versionPr()],
+	runs = [],
+	headTree = TREE,
+	mergeTree = TREE,
+	noWorkflow = false,
+	mergeMessage = 'chore: version packages (#7)',
+	versionPulls = [],
+} = {}) {
 	const calls = [];
 	// The jobs of a run come from the run list the last runs call returned.
 	let listed = [];
 	const api = async (path) => {
 		calls.push(path);
-		if (path === `/repos/${REPO}/commits/${MERGE}/pulls`) return pulls;
-		if (path === `/repos/${REPO}/commits/${MERGE}`) return { commit: { tree: { sha: mergeTree } } };
+		if (path === `/repos/${REPO}/commits/${MERGE}/pulls`) return typeof pulls === 'function' ? pulls() : pulls;
+		if (path === `/repos/${REPO}/commits/${MERGE}`) return { commit: { tree: { sha: mergeTree }, message: mergeMessage } };
+		if (path.startsWith(`/repos/${REPO}/pulls?`)) return versionPulls;
 		if (path === `/repos/${REPO}/commits/${HEAD}`) {
 			return { commit: { tree: { sha: headTree }, committer: { date: '2026-12-01T09:00:00Z' } } };
 		}
@@ -88,7 +106,7 @@ function fakeApi({ pulls = [versionPr()], runs = [], headTree = TREE, mergeTree 
 }
 
 /** Runs the gate with a fake clock: sleeping advances it instead of waiting. */
-async function gate({ api, pending = () => [], timeoutMs = 60_000, missingGraceMs = 10_000, dryRun = false }) {
+async function gate({ api, pending = async () => [], newer = () => [], timeoutMs = 60_000, missingGraceMs = 10_000, dryRun = false }) {
 	let now = 0;
 	const lines = [];
 	const result = await runGate({
@@ -96,6 +114,7 @@ async function gate({ api, pending = () => [], timeoutMs = 60_000, missingGraceM
 		mergeSha: MERGE,
 		api,
 		pendingVersions: pending,
+		newerVersionMerges: newer,
 		dryRun,
 		timeoutMs,
 		missingGraceMs,
@@ -229,11 +248,52 @@ describe('runGate on a Version Packages merge', () => {
 		assert.equal(result.ok, true, result.message);
 	});
 
-	it('blocks when the merged tree differs from the tested head', async () => {
+	it('blocks at once when the merged tree differs from the tested head', async () => {
 		const { api } = fakeApi({ runs: [run()], mergeTree: 'e'.repeat(40) });
 		const result = await gate({ api });
 		assert.equal(result.ok, false);
 		assert.match(result.message, /tree differs/i);
+		assert.equal(result.waitedMs, 0);
+	});
+
+	it('blocks when a newer Version Packages merge is on main', async () => {
+		const { api } = fakeApi({ runs: [run()] });
+		const result = await gate({ api, newer: () => [OTHER] });
+		assert.equal(result.ok, false);
+		assert.match(result.message, /newer Version Packages merge/);
+	});
+
+	it('pages through the runs and finds a pass past the first page', async () => {
+		const others = Array.from({ length: 100 }, () => run({ sha: OTHER }));
+		const pass = run();
+		const { api, calls } = fakeApi({ runs: [...others, pass] });
+		const paged = async (path) => {
+			const result = await api(path);
+			if (path.includes('/workflows/release-checks.yml/runs?')) {
+				const page = Number(new URLSearchParams(path.split('?')[1]).get('page'));
+				return { workflow_runs: result.workflow_runs.slice((page - 1) * 100, page * 100) };
+			}
+			return result;
+		};
+		const result = await gate({ api: paged });
+		assert.equal(result.ok, true, result.message);
+		assert.equal(calls.filter((c) => c.includes('/workflows/release-checks.yml/runs?')).length, 2);
+	});
+
+	it('reads the jobs of a finished run once across polls', async () => {
+		let polls = 0;
+		const done = run({ sha: OTHER });
+		const { api, calls } = fakeApi({ runs: () => (polls++ < 3 ? [done, run({ status: 'in_progress' })] : [done, run()]) });
+		const result = await gate({ api });
+		assert.equal(result.ok, true, result.message);
+		assert.equal(calls.filter((c) => c.includes(`/runs/${done.run.id}/jobs`)).length, 1);
+	});
+
+	it('asks again when a Version Packages merge has no linked PR yet', async () => {
+		let lookups = 0;
+		const { api } = fakeApi({ pulls: () => (lookups++ < 2 ? [] : [versionPr()]), runs: [run()] });
+		const result = await gate({ api, pending: async () => ['@scope/pkg@1.2.3'] });
+		assert.equal(result.ok, true, result.message);
 	});
 
 	it('passes a merged tree that differs from the head once the merge commit itself passed', async () => {
@@ -251,16 +311,16 @@ describe('runGate on a Version Packages merge', () => {
 });
 
 describe('runGate on a push that is not a Version Packages merge', () => {
-	it('passes when every package version already has its release tag', async () => {
-		const { api } = fakeApi({ pulls: [] });
-		const result = await gate({ api, pending: () => [] });
+	it('passes when npm already has every package version', async () => {
+		const { api } = fakeApi({ pulls: [], mergeMessage: 'fix: something (#9)' });
+		const result = await gate({ api, pending: async () => [] });
 		assert.equal(result.ok, true, result.message);
 		assert.match(result.message, /nothing/i);
 	});
 
-	it('blocks when a package version has no release tag yet', async () => {
-		const { api } = fakeApi({ pulls: [] });
-		const result = await gate({ api, pending: () => ['@scope/pkg@1.2.3'] });
+	it('blocks when npm does not have a package version yet', async () => {
+		const { api } = fakeApi({ pulls: [], mergeMessage: 'fix: something (#9)' });
+		const result = await gate({ api, pending: async () => ['@scope/pkg@1.2.3'] });
 		assert.equal(result.ok, false);
 		assert.match(result.message, /@scope\/pkg@1\.2\.3/);
 	});
@@ -305,7 +365,7 @@ describe('checksVerdict', () => {
 });
 
 describe('pendingVersions', () => {
-	it('lists the public workspace packages whose version has no release tag', () => {
+	it('lists the public workspace packages npm does not have', async () => {
 		const root = mkdtempSync(join(tmpdir(), 'release-gate-'));
 		try {
 			const write = (dir, pkg) => {
@@ -317,8 +377,10 @@ describe('pendingVersions', () => {
 			write('packages/b', { name: 'b', version: '2.0.0' });
 			write('packages/c', { name: '@scope/c', version: '1.1.0' });
 			write('apps/x', { name: 'x', version: '0.1.0', private: true });
-			const tags = ['@scope/a@1.0.0', 'b@1.9.0', '@scope/c@1.1.0'];
-			assert.deepEqual(pendingVersions({ root, tags }), ['b@2.0.0']);
+			const onNpm = new Set(['@scope/a@1.0.0', 'b@1.9.0', '@scope/c@1.1.0']);
+			const packages = publicPackages(root);
+			assert.equal(packages.length, 3);
+			assert.deepEqual(await pendingVersions({ packages, isPublished: async (n, v) => onNpm.has(`${n}@${v}`) }), ['b@2.0.0']);
 		} finally {
 			rmSync(root, { recursive: true, force: true });
 		}
@@ -328,10 +390,78 @@ describe('pendingVersions', () => {
 		const root = mkdtempSync(join(tmpdir(), 'release-gate-'));
 		try {
 			writeFileSync(join(root, 'package.json'), JSON.stringify({ workspaces: ['packages/*'] }));
-			assert.throws(() => pendingVersions({ root, tags: [] }), /glob/);
+			assert.throws(() => publicPackages(root), /glob/);
 		} finally {
 			rmSync(root, { recursive: true, force: true });
 		}
+	});
+});
+
+describe('npmPublished', () => {
+	const answer = (statuses) => {
+		const urls = [];
+		const check = npmPublished({
+			registry: 'https://npm.example',
+			fetchImpl: async (url) => {
+				urls.push(url);
+				return { status: statuses.shift() };
+			},
+			sleep: async () => {},
+		});
+		return { check, urls };
+	};
+
+	it('is true on 200 and false on 404, with the scope slash encoded', async () => {
+		const { check, urls } = answer([200, 404]);
+		assert.equal(await check('@scope/a', '1.0.0'), true);
+		assert.equal(await check('b', '2.0.0'), false);
+		assert.deepEqual(urls, ['https://npm.example/@scope%2fa/1.0.0', 'https://npm.example/b/2.0.0']);
+	});
+
+	it('retries a server error and throws when it persists', async () => {
+		assert.equal(await answer([503, 200]).check('a', '1.0.0'), true);
+		await assert.rejects(answer([500, 500, 500, 500]).check('a', '1.0.0'), /HTTP 500/);
+	});
+});
+
+describe('resolveTarget', () => {
+	const openPr = (over = {}) => ({ number: 8, state: 'open', merged_at: null, base: { ref: 'main' }, head: { ref: 'changeset-release/main', sha: HEAD, repo: { full_name: REPO } }, ...over });
+	const release = (over = {}) => ({ headSha: MERGE, conclusion: 'success', createdAt: '2026-12-01T10:00:00Z', ...over });
+
+	it('tests the merge commit of a Version Packages merge whose Release run did not succeed', async () => {
+		for (const conclusion of ['failure', 'cancelled', 'timed_out']) {
+			const { api } = fakeApi({ versionPulls: [openPr()] });
+			assert.equal((await resolveTarget({ repo: REPO, api, release: release({ conclusion }) }))?.sha, MERGE, conclusion);
+		}
+	});
+
+	it('tests nothing after a Version Packages merge that published', async () => {
+		const { api } = fakeApi({ versionPulls: [openPr()] });
+		assert.equal(await resolveTarget({ repo: REPO, api, release: release() }), null);
+	});
+
+	it('tests the head of the open Version Packages PR after any other Release run', async () => {
+		const { api } = fakeApi({ pulls: [], versionPulls: [openPr()] });
+		assert.equal((await resolveTarget({ repo: REPO, api, release: release({ conclusion: 'failure' }) }))?.sha, HEAD);
+	});
+
+	it('tests the head of a PR merged after the Release run started, not of one merged before', async () => {
+		const merged = (at) => openPr({ state: 'closed', merged_at: at });
+		const late = fakeApi({ pulls: [], versionPulls: [merged('2026-12-01T10:02:00Z')] });
+		assert.equal((await resolveTarget({ repo: REPO, api: late.api, release: release() }))?.sha, HEAD);
+		const early = fakeApi({ pulls: [], versionPulls: [merged('2026-12-01T09:00:00Z')] });
+		assert.equal(await resolveTarget({ repo: REPO, api: early.api, release: release() }), null);
+	});
+
+	it('ignores a fork PR from a branch of the same name, and tests nothing without a PR', async () => {
+		const fork = openPr({ head: { ref: 'changeset-release/main', sha: OTHER, repo: { full_name: 'fork/repo' } } });
+		const { api } = fakeApi({ pulls: [], versionPulls: [fork] });
+		assert.equal(await resolveTarget({ repo: REPO, api, release: release() }), null);
+	});
+
+	it('refuses a Release run head that is not a SHA', async () => {
+		const { api } = fakeApi();
+		await assert.rejects(resolveTarget({ repo: REPO, api, release: release({ headSha: 'main' }) }), /not a commit SHA/);
 	});
 });
 
@@ -350,6 +480,23 @@ describe('the Release workflow', () => {
 
 	it('gives the gate the token it reads the checks with', () => {
 		assert.equal(changesets.env.GITHUB_TOKEN, '${{ secrets.GITHUB_TOKEN }}');
+	});
+
+	it('checks out with full history, so the gate sees origin/main', () => {
+		const checkout = steps.find((step) => String(step.uses ?? '').startsWith('actions/checkout@'));
+		assert.equal(checkout.with['fetch-depth'], 0);
+	});
+
+	it('is the workflow whose runs start Release Checks', () => {
+		const checks = parse(readFileSync(join(ROOT, '.github/workflows/release-checks.yml'), 'utf8'));
+		assert.deepEqual(checks.on.workflow_run.workflows, [workflow.name]);
+		assert.ok(checks.on.pull_request.paths.includes('.github/workflows/publish-packages.yml'));
+		assert.ok(checks.on.pull_request.paths.includes('package.json'));
+	});
+
+	it('names the checks job the way the gate looks for it', () => {
+		const checks = parse(readFileSync(join(ROOT, '.github/workflows/release-checks.yml'), 'utf8'));
+		assert.equal(checks.jobs.checks.name, 'Release Checks (${{ needs.resolve.outputs.sha }})');
 	});
 });
 

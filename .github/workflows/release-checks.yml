@@ -17,12 +17,14 @@ name: Release Checks
 # SHA (or the merge commit's) in its name, among workflow_run runs of this
 # file only.
 #
-# The merge deletes the version branch. When a Release run fails with no
-# version branch left (the gate stopped the publish of a merge, say), this
-# workflow tests that Release run's own commit instead: the gate also accepts
-# a pass on the merge commit, whose tree it checks is the tested head's. So a
-# stopped publish goes on by re-running the failed Release job once this run
-# passed. A flaky run can be re-run from the Actions tab ("Re-run failed jobs").
+# Which commit a run tests (resolveTarget in scripts/ci/release-gate.mjs):
+#   - after a Version Packages merge whose Release run did not succeed (the
+#     gate stopped the publish, or the run was cancelled), the merge commit;
+#     the gate accepts a pass there, so the stopped publish goes on by
+#     re-running the failed Release job once this run passed;
+#   - otherwise the head of the open Version Packages PR, or of one merged
+#     after the Release run started (merged before its head was tested).
+# A flaky run can be re-run from the Actions tab ("Re-run failed jobs").
 #
 # The pull_request trigger tests a change to this workflow or its scripts on
 # the PR that makes it; the gate ignores those runs.
@@ -35,6 +37,8 @@ on:
     branches: [main]
     paths:
       - .github/workflows/release-checks.yml
+      - .github/workflows/publish-packages.yml
+      - package.json
       - scripts/ci/release-gate.mjs
       - scripts/ci/release-gate.test.mjs
       - scripts/ci/release-wiring.mjs
@@ -67,44 +71,29 @@ jobs:
     outputs:
       sha: ${{ steps.head.outputs.sha }}
     steps:
+      # The default branch: its picker decides, whatever the Release run was.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/ci
+
       - name: Resolve the commit to test
         id: head
         env:
           EVENT: ${{ github.event_name }}
           PR_SHA: ${{ github.sha }}
+          GITHUB_TOKEN: ${{ github.token }}
           RELEASE_SHA: ${{ github.event.workflow_run.head_sha }}
           RELEASE_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
-          REPO_URL: ${{ github.server_url }}/${{ github.repository }}.git
+          RELEASE_CREATED_AT: ${{ github.event.workflow_run.created_at }}
         run: |
           set -euo pipefail
           if [ "$EVENT" = pull_request ]; then
-            sha="$PR_SHA"
+            echo "Testing this PR's merge commit $PR_SHA."
+            echo "sha=$PR_SHA" >> "$GITHUB_OUTPUT"
           else
-            # Exit 2: no version branch (no release pending, or the PR was
-            # just merged and its branch deleted).
-            set +e
-            line="$(git ls-remote --exit-code "$REPO_URL" refs/heads/changeset-release/main)"
-            status=$?
-            set -e
-            if [ "$status" -eq 0 ]; then
-              sha="${line%%[[:space:]]*}"
-            elif [ "$status" -eq 2 ] && [ "$RELEASE_CONCLUSION" = failure ]; then
-              echo "No version branch, and the Release run of $RELEASE_SHA failed: testing that commit."
-              sha="$RELEASE_SHA"
-            elif [ "$status" -eq 2 ]; then
-              echo "No changeset-release/main branch: no Version Packages PR to test."
-              exit 0
-            else
-              echo "::error::git ls-remote failed with exit code $status."
-              exit 1
-            fi
+            node scripts/ci/release-gate.mjs --resolve
           fi
-          if ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "::error::Not a commit SHA: '$sha'."
-            exit 1
-          fi
-          echo "Testing $sha."
-          echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
   checks:
     # The publish gate matches this name; keep it in sync with checksJobName()
@@ -135,7 +124,12 @@ jobs:
       # usage metrics).
       - uses: ./.github/actions/seed-telemetry-id
 
-      # The same install as the Release job (publish-packages.yml).
+      # The same npm and install as the Release job (publish-packages.yml).
+      - name: Install npm 11 (as the Release job)
+        run: |
+          npm install -g npm@11.21.3
+          npm --version
+
       - run: npm ci --ignore-scripts
 
       - name: Test the publish gate and the wiring check
@@ -154,8 +148,9 @@ jobs:
         run: node scripts/ci/templates-e2e.mjs --skip-publish
 
       # On a PR that changes the gate: run it read-only against the last
-      # Version Packages merge with this job's token (contents: read only), so
-      # a lookup that needs another permission fails here, not at a release.
+      # Version Packages merge with this job's token (contents: read only). The
+      # dry run also reads each endpoint the gate and the picker use, so a
+      # lookup that needs another permission fails here, not at a release.
       - name: Dry-run the publish gate against the last Version Packages merge
         if: github.event_name == 'pull_request'
         env:
