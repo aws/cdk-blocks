@@ -139,18 +139,6 @@ jobs:
       - name: Test the publish gate and the wiring check
         run: node --test scripts/ci/release-gate.test.mjs scripts/ci/release-wiring.test.mjs
 
-      - name: Build
-        run: npm run build
-
-      - name: Pack every package into the local registry
-        run: npm run publish:local
-
-      - name: Check internal dependency ranges and template pins
-        run: node scripts/ci/release-wiring.mjs
-
-      - name: Template E2E against the packed packages
-        run: node scripts/ci/templates-e2e.mjs --skip-publish
-
       # On a PR that changes the gate: run it read-only against the last
       # Version Packages merge with this job's token (contents: read only). The
       # dry run also reads each endpoint the gate and the picker use, so a
@@ -167,3 +155,15 @@ jobs:
             exit 1
           fi
           node scripts/ci/release-gate.mjs --dry-run --merge-sha "$merge"
+
+      - name: Build
+        run: npm run build
+
+      - name: Pack every package into the local registry
+        run: npm run publish:local
+
+      - name: Check internal dependency ranges and template pins
+        run: node scripts/ci/release-wiring.mjs
+
+      - name: Template E2E against the packed packages
+        run: node scripts/ci/templates-e2e.mjs --skip-publish
