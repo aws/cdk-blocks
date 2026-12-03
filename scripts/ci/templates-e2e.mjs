@@ -17,15 +17,19 @@
 // identically on every OS — the OS fork is confined to spawn/kill/path
 // mechanics here, instead of two separate harnesses that drift apart.
 //
-// Usage:  node scripts/ci/templates-e2e.mjs [--skip-publish]
+// Usage:  node scripts/ci/templates-e2e.mjs [--skip-publish] [--allow-failure <template>]...
 //   --skip-publish   reuse an existing dist-registry (CI packs it in an
 //                    earlier job and downloads it as an artifact).
+//   --allow-failure  run <template> but report its failure as a warning (see
+//                    _template-allow-failure.mjs); for a known-broken template
+//                    in a non-required lane only.
 
 import { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync, readdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { killTree, runBool, startRegistry, isWin } from './_proc.mjs';
+import { parseAllowFailure, splitFailures } from './_template-allow-failure.mjs';
 import { checkTemplateSynthWarnings } from './template-synth-warnings.mjs';
 import { checkDevLifecycle } from './windows-dev-lifecycle.mjs';
 
@@ -190,7 +194,9 @@ async function main() {
 	// ── Step 4: per-template loop (scaffold → test:e2e → synth warnings → vendorize) ──
 	const templates = discoverTemplates();
 	if (templates.length === 0) throw new Error(`no scaffoldable templates found under ${TEMPLATES_DIR}`);
+	const allowFailure = parseAllowFailure(process.argv.slice(2), templates);
 	console.log(`\nTemplates under e2e: ${templates.join(' ')}`);
+	if (allowFailure.size > 0) console.log(`Failure allowed (warning only): ${[...allowFailure].join(' ')}`);
 
 	const failed = [];
 	for (const template of templates) {
@@ -286,10 +292,13 @@ async function main() {
 	}
 
 	console.log(`\n============================================`);
-	if (failed.length === 0) {
-		console.log(`✅ All template e2e tests passed on ${process.platform}!`);
+	const { blocking, allowedFailures, passedButAllowed } = splitFailures(failed, allowFailure);
+	for (const entry of allowedFailures) console.log(`::warning::template e2e failed on ${process.platform}: ${entry}; allowed by --allow-failure`);
+	for (const name of passedButAllowed) console.log(`::warning::template ${name} passed; drop its --allow-failure`);
+	if (blocking.length === 0) {
+		console.log(failed.length === 0 ? `✅ All template e2e tests passed on ${process.platform}!` : `✅ Every template without --allow-failure passed on ${process.platform}.`);
 	} else {
-		throw new Error(`template e2e failed on ${process.platform}: ${failed.join(', ')}`);
+		throw new Error(`template e2e failed on ${process.platform}: ${blocking.join(', ')}`);
 	}
 }
 

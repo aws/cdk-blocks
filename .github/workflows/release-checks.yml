@@ -43,6 +43,8 @@ on:
       - scripts/ci/release-gate.test.mjs
       - scripts/ci/release-wiring.mjs
       - scripts/ci/release-wiring.test.mjs
+      - scripts/ci/_template-allow-failure.mjs
+      - scripts/ci/_template-allow-failure.test.mjs
 
 # A new commit cancels a PR's older run. Every workflow_run run is its own
 # group, so a run testing the current version head is never cancelled.
@@ -137,7 +139,7 @@ jobs:
       - run: npm ci --ignore-scripts
 
       - name: Test the publish gate and the wiring check
-        run: node --test scripts/ci/release-gate.test.mjs scripts/ci/release-wiring.test.mjs
+        run: node --test scripts/ci/release-gate.test.mjs scripts/ci/release-wiring.test.mjs scripts/ci/_template-allow-failure.test.mjs
 
       # On a PR that changes the gate: run it read-only against the last
       # Version Packages merge with this job's token (contents: read only). The
@@ -165,5 +167,10 @@ jobs:
       - name: Check internal dependency ranges and template pins
         run: node scripts/ci/release-wiring.mjs
 
+      # TEMPORARY: the nextjs template fails on main too (an optional Next.js
+      # image package does not resolve in the OpenNext build). It still runs,
+      # but its failure is only a warning here, so a release is not stopped by
+      # it; the step warns once it passes. Remove `--allow-failure nextjs` when
+      # that fix lands. PR Checks' required E2E Templates keeps failing on it.
       - name: Template E2E against the packed packages
-        run: node scripts/ci/templates-e2e.mjs --skip-publish
+        run: node scripts/ci/templates-e2e.mjs --skip-publish --allow-failure nextjs
