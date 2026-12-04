@@ -34,7 +34,7 @@
 import assert from 'node:assert';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { before, describe, test } from 'node:test';
+import { describe, test } from 'node:test';
 import { PASSWORD_RESET_IAM_ACTIONS } from './cdk/mappers.js';
 import { PAIRS } from './test-support/authcognito-pairs.js';
 import { type CfnResourceJson, type CfnTemplateJson, hasExplicitCdkOutput } from './test-support/cdk-synth.js';
@@ -358,21 +358,6 @@ const scenarios: Scenario[] = [
 const cache: Record<string, SynthesizedAuth> = {};
 // Omit the production preset so the harness tests the stack's actual fallback.
 const harnessPreset = (preset: Preset) => (preset === 'production' ? undefined : preset);
-// A filtered run builds just what its tests request. Explicit CDK outputs
-// retain one writer per synth, exactly as in the single-case harness.
-before(() => {
-	if (
-		process.execArgv.some((arg) => /^--test-(?:name-pattern|skip-pattern|only)/.test(arg)) ||
-		hasExplicitCdkOutput()
-	)
-		return;
-	const results = synthIdentities(
-		scenarios.map(({ construct, preset }) => ({ construct, preset: harnessPreset(preset) })),
-	);
-	scenarios.forEach(({ construct, preset }, i) => {
-		cache[`${preset}|${construct}`] = results[i];
-	});
-});
 
 function synth(construct: string, preset: Preset = 'production'): SynthesizedAuth {
 	const key = `${preset}|${construct}`;
@@ -456,6 +441,20 @@ function assertSame(expected: unknown, actual: unknown, what: string): void {
 }
 
 describe('Auth — property-level snapshot vs AuthCognito', () => {
+	// node:test forwards CLI filters to file workers. Filters from NODE_OPTIONS or a programmatic
+	// runner need not appear in execArgv; a missed filter costs synth time, not coverage.
+	const filtered = process.execArgv.some((arg) => /^--test-(?:name-pattern|skip-pattern|only)/.test(arg));
+	// A test, not a before hook: if the batch fails it stays red, and the comparisons below
+	// still call synth() independently with an empty cache.
+	test('the snapshot scenarios synthesize together', { skip: filtered || hasExplicitCdkOutput() }, () => {
+		const results = synthIdentities(
+			scenarios.map(({ construct, preset }) => ({ construct, preset: harnessPreset(preset) })),
+		);
+		scenarios.forEach(({ construct, preset }, i) => {
+			cache[`${preset}|${construct}`] = results[i];
+		});
+	});
+
 	test('the frozen AuthCognito side covers exactly these pairs, under both presets', (t) => {
 		for (const preset of PRESETS) {
 			assert.deepStrictEqual(Object.keys(FROZEN.presets[preset]).sort(), Object.keys(PAIRS).sort(), preset);

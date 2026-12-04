@@ -100,6 +100,7 @@ export interface CdkSynthOptions {
 /** The harness's default API URL (a literal, so resolved callback URLs are readable). */
 export const HARNESS_API_URL = 'https://abc123.execute-api.us-east-1.amazonaws.com/prod/cdk-blocks/api';
 
+/** Match the CDK output paths that select serial mode in `test/run-unit.cjs`. */
 export function hasExplicitCdkOutput(): boolean {
 	return Boolean(process.env.CDK_OUTDIR || process.env.CDK_PERF_COUNTERS_FILE);
 }
@@ -149,7 +150,11 @@ ${builds}
 	assert.strictEqual(result.status, 0, `real-CDK probe failed (build dist first: npm run build)\n${result.stderr}`);
 	const marker = '__CDK_SYNTH__';
 	const reports = result.stdout.split('\n').filter((line) => line.startsWith(marker));
-	assert.strictEqual(reports.length, cases.length, `missing synth report\n${result.stderr}`);
+	assert.strictEqual(
+		reports.length,
+		cases.length,
+		`missing synth report\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`,
+	);
 	return reports.map((line) => JSON.parse(line.slice(marker.length)) as CdkSynthResult);
 }
 
