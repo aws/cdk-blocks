@@ -58,14 +58,14 @@ function secrets(file: string): string[] {
   return allEvents(file).filter((e) => e.startsWith('secret '));
 }
 
-/** Run one fixture project with Playwright; return its exit status and output. */
+/** Run one fixture project with Playwright; keep its event log path, exit status, and output together. */
 function playwright(fixture: string, file: string, env: Record<string, string> = {}) {
   const out = spawnSync(
     'npx',
     ['playwright', 'test', '--config', join(fixtures, fixture, 'playwright.config.ts'), '--output', join(dirname(file), 'results')],
     { cwd: join(fixtures, fixture), encoding: 'utf-8', env: { ...process.env, ...env, LIFECYCLE_EVENTS: file } },
   );
-  return { status: out.status, output: `${out.stdout}${out.stderr}` };
+  return { file, status: out.status, output: `${out.stdout}${out.stderr}` };
 }
 
 test('deploying in beforeAll: the hook times out and every retry redeploys', () => {
@@ -76,17 +76,14 @@ test('deploying in beforeAll: the hook times out and every retry redeploys', () 
   assert.deepStrictEqual(events(file), ['deploy', 'destroy', 'deploy', 'destroy']);
 });
 
-// Observe both the lifecycle and secret handoff of the same successful local run.
-// Start it on first use so either assertion can run alone via --test-name-pattern.
-let localEvents: string | undefined;
+// The lifecycle and generated-secret checks only read the same local fixture's log.
+// These top-level tests run sequentially by default. Whichever runs first (including
+// with --test-name-pattern) waits for spawnSync and saves the outcome, even on failure.
+let localRun: ReturnType<typeof playwright> | undefined;
 function successfulLocalRun(): string {
-  if (localEvents === undefined) {
-    const file = eventsFile();
-    const run = playwright('global-deploy', file, { BLOCKS_TEST_SUPPORT_SECRET: '' });
-    assert.strictEqual(run.status, 0, run.output);
-    localEvents = file;
-  }
-  return localEvents;
+  localRun ??= playwright('global-deploy', eventsFile(), { BLOCKS_TEST_SUPPORT_SECRET: '' });
+  assert.strictEqual(localRun.status, 0, localRun.output);
+  return localRun.file;
 }
 
 test('deploying in globalSetup: one deploy, the retry reuses it, one teardown', () => {
