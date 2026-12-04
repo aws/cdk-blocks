@@ -472,9 +472,9 @@ describe('e2e-stack-wait.mjs --handover', () => {
 		});
 	}
 	it("with --pr-stacks, refuses a hand-over of another PR or a stack outside the prefix, before any AWS call", () => {
-		const otherPr = run(['--pr-stacks', 'blocks-hosting-', '9'], { handover: [`${ID}@pr-77-spa\n`] });
+		const otherPr = run(['--pr-stacks', 'blocks-hosting-', '9'], { handover: [`${ID}@pr-91-spa\n`] });
 		assert.equal(otherPr.status, 2, otherPr.out);
-		assert.match(otherPr.out, /is not a hand-over of PR 9: suffix 'pr-77-spa'/);
+		assert.match(otherPr.out, /is not a hand-over of PR 9: suffix 'pr-91-spa'/);
 		const noSuffix = run(['--pr-stacks', 'blocks-hosting-', '9'], { handover: [`${ID}@\n`] });
 		assert.equal(noSuffix.status, 2, noSuffix.out);
 		const outside = run(['--pr-stacks', 'blocks-hosting-', '9'], { handover: [`${ID}@pr-9-spa bb-test-${ID}-pr-9-spa\n`] });

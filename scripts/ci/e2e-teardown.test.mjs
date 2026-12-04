@@ -905,7 +905,9 @@ describe('PR workflows', () => {
 			assert.equal(parsedWait.env.HANDOVER_DIR, parsedJob.steps[0].with.path);
 			assert.equal(parsedWait.env.PR, '${{ github.event.pull_request.number || github.run_id }}');
 			assert.equal(parsedJob['continue-on-error'], undefined, 'Verify must fail on a leftover');
+			assert.deepEqual(Object.keys(parsedJob.strategy.matrix), ['index'], 'no include or exclude');
 			for (const st of parsedJob.steps) {
+				assert.equal(st.if, undefined, `${st.name ?? st.uses}: no step is conditional`);
 				assert.equal(st['continue-on-error'], undefined, `${st.name ?? st.uses}: continue-on-error`);
 				assert.equal(st.shell, undefined, `${st.name ?? st.uses}: shell`);
 			}
