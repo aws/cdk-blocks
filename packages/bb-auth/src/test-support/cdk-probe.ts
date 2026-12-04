@@ -18,7 +18,8 @@ export function runCdkProbe(path: string, source: string, options: Pick<SpawnSyn
 	try {
 		writeFileSync(path, source);
 		return spawnSync(process.execPath, ['--conditions=cdk', path], {
-			...options,
+			cwd: options.cwd,
+			env: options.env,
 			encoding: 'utf8',
 			maxBuffer: 64 * 1024 * 1024,
 		});
