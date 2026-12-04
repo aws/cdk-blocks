@@ -374,12 +374,13 @@ describe('e2e-stack-wait.mjs --handover', () => {
 					failed: [
 						['DefaultComputeAPI5E5CE44A', 'AWS::ApiGateway::RestApi', 'Too Many Requests (Service: ApiGateway, Status Code: 429)'],
 						['Fn', 'AWS::Lambda::Function', 'TooManyRequestsException (Service: Lambda, Status Code: 429)'],
+						['HttpApi', 'AWS::ApiGatewayV2::Api', 'Too Many Requests (Service: ApiGatewayV2, Status Code: 429)'],
 					],
 				},
 			},
 		});
 		assert.equal(r.status, 1, r.out);
-		assert.match(r.out, /API Gateway 429s on resource deletes: 1 in 1 stacks\./);
+		assert.match(r.out, /API Gateway 429s on resource deletes: 2 in 1 stacks\./);
 	});
 
 	it('reads the hand-overs of its account index from a directory, also when there is only one', () => {
@@ -429,18 +430,27 @@ describe('e2e-stack-wait.mjs --handover', () => {
 
 	it("with --pr-stacks, waits for the PR's hosting stacks no hand-over names, and only those", () => {
 		const LOST = 'blocks-hosting-ssr-nuxt-runner-aa1bb2-pr-9-nuxt';
+		// Live stacks Verify must leave alone: other PRs' Hosting stacks (19, 91),
+		// a name without a leg after the PR, and this PR's stacks of other E2E
+		// jobs, which run in parallel in pr-e2e.yml.
+		const others = [
+			'blocks-hosting-spa-runner-cc3dd4-pr-19-spa',
+			'blocks-hosting-spa-runner-cc3dd4-pr-91-spa',
+			'blocks-hosting-spa-runner-cc3dd4-pr-9',
+			'bb-test-runner-k3x9q2-pr-9-1',
+			'blocks-test-runner-k3x9q2-pr-9-1',
+			'CDKToolkit',
+		];
 		const r = run(['--pr-stacks', 'blocks-hosting-', '9'], {
-			stacks: { [LOST]: { statuses: ['DELETE_FAILED'], afterDelete: [['gone']] } },
-			list: listed(
-				LOST,
-				'blocks-hosting-spa-runner-cc3dd4-pr-19-spa',
-				'blocks-hosting-spa-runner-cc3dd4-pr-9',
-				'bb-test-runner-k3x9q2-pr-9-1',
-				'CDKToolkit',
-			),
+			stacks: {
+				[LOST]: { statuses: ['DELETE_FAILED'], afterDelete: [['gone']] },
+				...Object.fromEntries(others.map((name) => [name, { statuses: ['CREATE_COMPLETE'] }])),
+			},
+			list: listed(LOST, ...others),
 		});
 		assert.equal(r.status, 0, r.out);
 		assert.deepEqual(deletes(r.calls), [LOST]);
+		for (const name of others) assert.ok(!r.calls.some((c) => c.includes(name)), `called AWS about ${name}`);
 		assert.match(r.out, new RegExp(`::warning title=E2E teardown verify::${LOST} is a stack of PR 9 that no hand-over names`));
 	});
 

@@ -893,6 +893,24 @@ describe('PR workflows', () => {
 				command,
 			);
 			assert.match(wait, /^ {10}ACCOUNTS: \$\{\{ strategy\.job-total \}\}$/m);
+			// From the parsed YAML: the exact command, in the leg's own account, on
+			// the directory the download wrote, and nothing that lets a leftover pass.
+			const parsedJob = parse(yml).jobs['teardown-verify-hosting'];
+			const parsedWait = parsedJob.steps.at(-1);
+			assert.equal(
+				parsedWait.run,
+				'node scripts/ci/e2e-stack-wait.mjs --handover-dir "$HANDOVER_DIR" --account-index "$INDEX" --accounts "$ACCOUNTS" --pr-stacks blocks-hosting- "$PR"',
+			);
+			assert.equal(parsedWait.env.INDEX, '${{ matrix.index }}');
+			assert.equal(parsedWait.env.HANDOVER_DIR, parsedJob.steps[0].with.path);
+			assert.equal(parsedWait.env.PR, '${{ github.event.pull_request.number || github.run_id }}');
+			assert.equal(parsedJob['continue-on-error'], undefined, 'Verify must fail on a leftover');
+			for (const st of parsedJob.steps) {
+				assert.equal(st['continue-on-error'], undefined, `${st.name ?? st.uses}: continue-on-error`);
+				assert.equal(st.shell, undefined, `${st.name ?? st.uses}: shell`);
+			}
+			assert.equal(parse(yml).defaults?.run?.shell, undefined);
+			assert.equal(parsedJob.defaults?.run?.shell, undefined);
 			// Nothing may skip the wait: the PR's stacks are listed even without a hand-over.
 			assert.ok(steps.every((st) => !/^ {8}if: /m.test(st)), 'no step is conditional');
 		});

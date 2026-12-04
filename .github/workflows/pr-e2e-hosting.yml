@@ -276,8 +276,9 @@ jobs:
       # the product destroy on every run: the destroy synth with Hosting in it
       # (reusing the build, by OpenNext's marker for Next.js), the
       # throttle-aware retries on its two REST APIs, and bucket emptying
-      # before a retry. Not the preview leg: its app builds Hosting only in
-      # production or preview mode, so its sandbox stack has none. A failed
+      # before a retry. Not the preview leg: its app adds Hosting only in
+      # production or preview mode, and the product's destroy synth runs in
+      # neither, so its destroy covers no hosting code. A failed
       # destroy, or one that leaves the stack (E2E_TEARDOWN_STRICT below),
       # fails the leg. The teardown below still runs after it and hands over
       # whatever is left. The timeout covers the product destroy's own worst
@@ -347,6 +348,9 @@ jobs:
   # stack no teardown handed over, or a leg whose hand-over never arrived, is
   # caught too), and fails on a stack not gone within the budget or left
   # DELETE_FAILED after the retries. Not a required check; no job needs it.
+  # It is part of this workflow's run, so "Re-run failed jobs" on a Hosting
+  # leg is offered once Verify has also finished (usually within minutes of
+  # the last leg; up to its 50-minute timeout).
   teardown-verify-hosting:
     name: E2E Teardown Verify (hosting, account index ${{ matrix.index }})
     permissions:
