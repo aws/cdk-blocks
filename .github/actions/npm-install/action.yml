@@ -9,8 +9,11 @@ description: >-
   package.json, or before main has saved one) falls back to npm ci with
   setup-node's npm download cache, which setup-node still saves for that PR
   when its own key misses. Linux and macOS only (the cache holds the
-  workspace symlinks). scripts/ci/npm-install-cache.test.mjs checks that the
-  key and paths cover every workspace.
+  workspace symlinks). A restored tree is not re-verified against the
+  lockfile's integrity hashes, and jobs that hold AWS credentials restore it,
+  so only main's node-modules-cache.yml may save it.
+  scripts/ci/npm-install-cache.test.mjs checks that, and that the key and
+  paths cover every workspace.
 inputs:
   save:
     description: >-

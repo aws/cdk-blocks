@@ -661,7 +661,9 @@ jobs:
 
       # Local Build and Checks is not a required check, so without this step a
       # failed or cancelled local-build would skip this job, and a skipped
-      # required check counts as passing.
+      # required check counts as passing. Build, Unit Tests, E2E Local would
+      # still block the merge; this keeps each required check failing on its
+      # own.
       - name: Check that Local Build and Checks succeeded
         if: always() && needs.local-build.result != 'success'
         env:
@@ -737,7 +739,9 @@ jobs:
 
       # Local Build and Checks is not a required check, so without this step a
       # failed or cancelled local-build would skip this job, and a skipped
-      # required check counts as passing.
+      # required check counts as passing. Build, Unit Tests, E2E Local would
+      # still block the merge; this keeps each required check failing on its
+      # own.
       - name: Check that Local Build and Checks succeeded
         if: always() && needs.local-build.result != 'success'
         # $RESULT is a shell variable only in bash; the runner defaults to PowerShell.

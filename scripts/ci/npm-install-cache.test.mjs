@@ -10,7 +10,7 @@
 // Run: node --test scripts/ci/npm-install-cache.test.mjs
 
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
@@ -71,6 +71,24 @@ describe('npm-install node_modules cache', () => {
 	it('caches every node_modules directory npm ci creates', () => {
 		const missing = nodeModulesDirs.filter((dir) => !covered(paths, dir));
 		assert.deepEqual(missing, [], 'add these directories to both path lists');
+	});
+
+	it('keys on the runner OS, CPU and the resolved Node version', () => {
+		for (const part of ['runner.os', 'runner.arch', 'steps.node.outputs.node-version'])
+			assert.ok(restore.with.key.includes(part), `the key has no ${part}`);
+	});
+
+	// PR runs read entries main saved, and the jobs that restore them hold AWS
+	// credentials, so only the push-to-main workflow may save.
+	it('is saved only by node-modules-cache.yml', () => {
+		const dir = `${ROOT}.github/workflows/`;
+		const savers = readdirSync(dir)
+			.filter((file) => /\.ya?ml$/.test(file))
+			.filter((file) => {
+				const steps = Object.values(parse(readFileSync(dir + file, 'utf8')).jobs ?? {}).flatMap((job) => job.steps ?? []);
+				return steps.some((step) => String(step.uses).includes('actions/npm-install') && String(step.with?.save) === 'true');
+			});
+		assert.deepEqual(savers, ['node-modules-cache.yml']);
 	});
 
 	it('saves the same paths it restores', () => {
