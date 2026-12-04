@@ -28,6 +28,7 @@ import {
   outOfAccountWarning,
   runDestroyWithRetries,
   snapshotStackEvents,
+  stackEventsKey,
   topLevelStackNodes,
 } from './sandbox.js';
 import { acquireSynthLock } from './synth-lock.js';
@@ -72,6 +73,155 @@ export async function stackExists(
     const { name, message } = error instanceof Error ? error : { name: '', message: String(error) };
     return name === 'ValidationError' && /does not exist/.test(message) ? false : undefined;
   }
+}
+
+/** A resource a destroy left in the account because its removal policy is RETAIN. */
+export interface RetainedResource {
+  type: string;
+  logicalId: string;
+  /** The name or id of the resource in the account. */
+  physicalId?: string;
+}
+
+/** Pages of stack events read by {@link retainedByDestroy} (100 events each). */
+const RETAINED_EVENT_PAGES = 30;
+
+/**
+ * The id (ARN) of the stack named `stackName`, or `undefined` when the lookup
+ * fails. CloudFormation answers `DescribeStackEvents` for a deleted stack only
+ * by id, so the id has to be read before the destroy.
+ */
+export async function findStackId(cfn: DescribeStacksClient, stackName: string): Promise<string | undefined> {
+  try {
+    const { DescribeStacksCommand } = await import('@aws-sdk/client-cloudformation');
+    const res = (await cfn.send(new DescribeStacksCommand({ StackName: stackName }))) as {
+      Stacks?: Array<{ StackId?: string }>;
+    };
+    return res.Stacks?.[0]?.StackId;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The resources CloudFormation skipped when it deleted the stack with id
+ * `stackId`: those with a `DELETE_SKIPPED` event, which a RETAIN removal policy
+ * causes. Only the stack's events newer than `newestEventBefore` are read: the
+ * newest event id from before this destroy attempt (see `snapshotStackEvents`).
+ * Events from earlier deploys and updates, where a RETAIN resource can also be
+ * skipped, are not this destroy's and are not listed. Each resource is listed
+ * once. Throws when the events can't be read, or when `newestEventBefore` is not
+ * found: an unknown boundary lists nothing.
+ */
+export async function retainedByDestroy(
+  cfn: DescribeStacksClient,
+  stackId: string,
+  newestEventBefore: string,
+): Promise<RetainedResource[]> {
+  const { DescribeStackEventsCommand } = await import('@aws-sdk/client-cloudformation');
+  type Event = {
+    EventId?: string;
+    ResourceStatus?: string;
+    ResourceType?: string;
+    LogicalResourceId?: string;
+    PhysicalResourceId?: string;
+  };
+  const found = new Map<string, RetainedResource>();
+  let nextToken: string | undefined;
+  for (let page = 0; page < RETAINED_EVENT_PAGES; page++) {
+    const res = (await cfn.send(new DescribeStackEventsCommand({ StackName: stackId, NextToken: nextToken }))) as {
+      StackEvents?: Event[];
+      NextToken?: string;
+    };
+    for (const ev of res.StackEvents ?? []) {
+      // Events come newest first: everything before this marker belongs to this destroy.
+      if (ev.EventId === newestEventBefore) return [...found.values()];
+      if (ev.ResourceStatus !== 'DELETE_SKIPPED' || !ev.LogicalResourceId || ev.ResourceType === 'AWS::CloudFormation::Stack') continue;
+      found.set(ev.LogicalResourceId, {
+        type: ev.ResourceType ?? 'unknown type',
+        logicalId: ev.LogicalResourceId,
+        physicalId: ev.PhysicalResourceId,
+      });
+    }
+    nextToken = res.NextToken;
+    if (!nextToken) break;
+  }
+  throw new Error(`the event before the destroy (${newestEventBefore}) was not found in the stack's events`);
+}
+
+/**
+ * What to tell the user after a destroy left `resources` behind, or `undefined`
+ * when it left none: each resource by type and name, and how to delete the
+ * kinds that can't be deleted directly.
+ */
+export function retainedResourcesNote(resources: readonly RetainedResource[]): string | undefined {
+  if (resources.length === 0) return undefined;
+  const lines = resources.map((r) => `   - ${r.type}  ${r.physicalId ?? r.logicalId}`);
+  const hints: string[] = [];
+  if (resources.some((r) => r.type === 'AWS::DynamoDB::Table')) {
+    hints.push(
+      '   A DynamoDB table with deletion protection: aws dynamodb update-table --table-name <name> ' +
+        '--no-deletion-protection-enabled, then aws dynamodb delete-table --table-name <name>.',
+    );
+  }
+  if (resources.some((r) => r.type === 'AWS::S3::Bucket')) {
+    hints.push(
+      '   An S3 bucket: empty it in the S3 console (Empty bucket also removes the old versions of a versioned bucket), ' +
+        'or with aws s3 rm s3://<name> --recursive for an unversioned one; then aws s3 rb s3://<name>.',
+    );
+  }
+  return [
+    `\n⚠️  The stack is gone, but ${resources.length} ${resources.length === 1 ? 'resource was' : 'resources were'} kept ` +
+      'because of a RETAIN removal policy. They still exist in your account, and may still hold data and cost money:',
+    ...lines,
+    '   Delete them yourself once you no longer need the data.',
+    ...hints,
+  ].join('\n');
+}
+
+/**
+ * The id of each of `stacks` before a destroy, keyed like `snapshotStackEvents`.
+ * A stack whose id can't be read has no entry. Never rejects.
+ */
+export async function stackIdsBeforeDestroy(
+  stacks: AssemblyStack[],
+  cfnFor: (region: string | undefined) => DescribeStacksClient,
+): Promise<Map<string, string>> {
+  const ids = new Map<string, string>();
+  for (const stack of stacks) {
+    const id = await findStackId(cfnFor(stack.region), stack.stackName);
+    if (id) ids.set(stackEventsKey(stack), id);
+  }
+  return ids;
+}
+
+/**
+ * Prints what the production destroy of `stacks` kept, after the successful
+ * delete. `eventsBefore` and `stackIds` are read before the attempt. A stack
+ * without an id is warned about and not listed; a stack that had events before
+ * the attempt but no marker is an error, so the listing is skipped
+ * (`runDestroyWithRetries` warns).
+ */
+export async function reportRetainedResources(
+  stacks: AssemblyStack[],
+  cfnFor: (region: string | undefined) => DescribeStacksClient,
+  eventsBefore: ReadonlyMap<string, string>,
+  stackIds: ReadonlyMap<string, string>,
+): Promise<void> {
+  const resources: RetainedResource[] = [];
+  for (const stack of stacks) {
+    const key = stackEventsKey(stack);
+    const stackId = stackIds.get(key);
+    if (!stackId) {
+      log.warn(`  ⚠️  could not read the id of ${stack.stackName} before the destroy: resources it kept are not listed`);
+      continue;
+    }
+    const marker = eventsBefore.get(key);
+    if (!marker) throw new Error(`no event marker for ${stack.stackName}`);
+    resources.push(...(await retainedByDestroy(cfnFor(stack.region), stackId, marker)));
+  }
+  const note = retainedResourcesNote(resources);
+  if (note) console.log(note);
 }
 
 export interface DeployedStackOptions extends DeploymentTargetOptions {
@@ -433,10 +583,14 @@ export function productionDestroyDeps(
       .filter((stack) => inVerifiedAccount(stack, selected.account))
       .map(({ stackName, region }) => ({ stackName, region }));
   let eventsBefore: ReadonlyMap<string, string> = new Map();
+  let stackIdsBefore: ReadonlyMap<string, string> = new Map();
   return {
     beforeAttempt: async () => {
       eventsBefore = await snapshotStackEvents(listStacks(), clients.cfnFor);
+      stackIdsBefore = await stackIdsBeforeDestroy(listStacks(), clients.cfnFor);
     },
+    // What the stacks kept after a successful attempt: only events newer than the marker read before it.
+    afterDestroy: () => reportRetainedResources(listStacks(), clients.cfnFor, eventsBefore, stackIdsBefore),
     runDestroy: () => cdkOutput.run('npx', cdkArgs, { cwd: options.projectRoot, env: cdkEnv, deferSignals: true }),
     printRetainedOutput: () => cdkOutput.printRetained(),
     attemptOutput: () => cdkOutput.lastRunOutput(),

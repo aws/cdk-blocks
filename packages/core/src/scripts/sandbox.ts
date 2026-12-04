@@ -1428,7 +1428,7 @@ export async function stackDeleteThrottled(
 const BUCKET_NOT_EMPTY_REASON = /\bBucketNotEmpty\b|bucket you tried to delete is not empty/i;
 
 /** A stack in {@link snapshotStackEvents}: stacks of one name can exist in two Regions. */
-const stackEventsKey = ({ stackName, region }: AssemblyStack): string => `${region ?? ''}/${stackName}`;
+export const stackEventsKey = ({ stackName, region }: AssemblyStack): string => `${region ?? ''}/${stackName}`;
 
 /**
  * The id of the newest CloudFormation event of each of `stacks`, read before a
@@ -1734,6 +1734,13 @@ export interface DestroyRetryDeps {
 	 * of backing off. Default: every failure might be transient.
 	 */
 	deterministicFailure?: () => string | undefined;
+	/**
+	 * Runs once after a destroy attempt succeeded, for a note about what the
+	 * destroy left behind (see `retainedResourcesNote` in `./destroy.ts`). A
+	 * rejection is logged as a warning: the stack is already deleted, so it
+	 * never fails the destroy. Default: nothing.
+	 */
+	afterDestroy?: () => Promise<void>;
 }
 
 /**
@@ -1793,6 +1800,12 @@ export async function runDestroyWithRetries(deps: DestroyRetryDeps): Promise<voi
 			await deps.beforeAttempt?.();
 			await deps.runDestroy();
 			console.log(attempt === 0 ? `\n✅ ${label} destroyed!` : `\n✅ ${label} destroyed on retry!`);
+			try {
+				await deps.afterDestroy?.();
+			} catch (e) {
+				log.warn(`  ⚠️  could not check for resources the destroy left behind: ${(e as Error).message}`);
+				log.debugError(e);
+			}
 			return;
 		} catch (error) {
 			// An operator stopped the destroy (a second SIGTERM, Ctrl-C): no retry.
