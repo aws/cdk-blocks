@@ -392,8 +392,12 @@ describe('each service-immutable property is refused by both layers', () => {
 
 			test('layer 1: the baseline is left untouched by the failed synth', () => {
 				const { result, baselineFile, pristine } = synthFailing();
-				assert.strictEqual(result.ok, false, 'synth must fail without modifying the baseline');
-				assert.strictEqual(readFileSync(baselineFile, 'utf8'), pristine);
+				assert.strictEqual(result.ok, false, 'synth must fail');
+				assert.strictEqual(
+					readFileSync(baselineFile, 'utf8'),
+					pristine,
+					`failed synth must leave the baseline unchanged: ${baselineFile}`,
+				);
 			});
 
 			test('escape hatch: BLOCKS_AUTH_REBASELINE=<fullId> passes and rewrites the baseline', () => {
