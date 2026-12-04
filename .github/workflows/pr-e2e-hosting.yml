@@ -82,14 +82,16 @@ jobs:
   # (.github/actions/restore-build) instead of each running build:e2e (about
   # 45 s per leg). It only starts when the legs run. When it fails, the legs
   # skip and this job's own failure is the signal; none of them is a required
-  # check. The required E2E jobs (pr-e2e.yml, pr-checks.yml) keep building in
-  # place: waiting for a build job would end them later.
+  # check. The trade: each leg ends about a minute later (it waits for this
+  # job's install, build and upload), for about 8 runner-min saved per run.
+  # The required E2E jobs (pr-e2e.yml, pr-checks.yml) keep building in place,
+  # because waiting would end them later too.
   build:
     name: Build (Hosting)
     needs: [detect-changes]
-    if: >-
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      (contains(fromJSON(needs.detect-changes.outputs.e2e-run), 'hosting'))
+    # The legs' if:, so this job starts exactly when they do
+    # (e2e-selection.test.mjs checks).
+    if: contains(fromJSON(needs.detect-changes.outputs.e2e-run), 'hosting') && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

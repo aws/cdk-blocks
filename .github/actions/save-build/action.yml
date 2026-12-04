@@ -26,7 +26,11 @@ runs:
           exit 1
         fi
         list="$RUNNER_TEMP/build-output.lst"
-        git ls-files -z --others --directory | grep -zv -e '^node_modules/' -e '/node_modules/' > "$list"
+        git ls-files -z --others --directory | { grep -zv -e '^node_modules/' -e '/node_modules/' || true; } > "$list"
+        if [ ! -s "$list" ]; then
+          echo "::error::The build left no untracked files outside node_modules, so there is nothing to ship."
+          exit 1
+        fi
         echo "$(tr -cd '\0' < "$list" | wc -c) untracked paths outside node_modules"
         tar --null -T "$list" --exclude=node_modules -cf - | zstd -T0 -3 -q -o "$RUNNER_TEMP/build-output.tar.zst"
         ls -l "$RUNNER_TEMP/build-output.tar.zst"

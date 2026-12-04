@@ -274,12 +274,15 @@ jobs:
       # Build (Hosting) in pr-e2e-hosting.yml ships only untracked files and
       # fails when the build rewrote a tracked one (a generated source committed
       # stale). This catches it on every PR, fork PRs included, in the PR that
-      # causes it.
+      # causes it. The two files next build rewrites in the admin UI are left
+      # out: build:e2e, which Build (Hosting) runs, does not build the admin UI,
+      # and a Next.js bump that changes them should not fail this check.
       - name: Check the build changed no tracked file
         run: |
-          if ! git diff --quiet; then
+          paths=(. ':!packages/admin-ui/next-env.d.ts' ':!packages/admin-ui/tsconfig.json')
+          if ! git diff --quiet -- "${paths[@]}"; then
             echo "::error::The build changed tracked files; commit the regenerated files:"
-            git diff --name-only
+            git diff --name-only -- "${paths[@]}"
             exit 1
           fi
 
