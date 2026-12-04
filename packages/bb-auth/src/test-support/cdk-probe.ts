@@ -8,6 +8,11 @@ import { fileURLToPath } from 'node:url';
 
 export const DIST_DIR = join(dirname(fileURLToPath(import.meta.url)), '..');
 
+/** Baseline-writing probes use the file's isolated project, or dist in a standalone/serial run. */
+export function baselineProbeCwd(override?: string): string {
+	return override ?? process.env.BB_AUTH_UNIT_FILE_DIR ?? DIST_DIR;
+}
+
 let counter = 0;
 export function nextProbeId(): string {
 	return `${process.pid}.${counter++}`;

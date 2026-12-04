@@ -17,7 +17,7 @@
 
 import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { DIST_DIR, nextProbeId, runCdkProbe } from './cdk-probe.js';
+import { baselineProbeCwd, DIST_DIR, nextProbeId, runCdkProbe } from './cdk-probe.js';
 import type { CfnTemplateJson } from './cdk-synth.js';
 
 export interface BlocksAppSynthOptions {
@@ -106,7 +106,7 @@ const infos = Annotations.fromStack(stack).findInfo('*', Match.anyValue()).map((
 console.log('__BLOCKS_APP_SYNTH__' + JSON.stringify({ template, infos }));
 `,
 			{
-				cwd: process.env.BB_AUTH_UNIT_FILE_DIR ?? DIST_DIR,
+				cwd: baselineProbeCwd(),
 				env: { ...process.env, BLOCKS_AUTH_REBASELINE: '', ...options.env },
 			},
 		);
