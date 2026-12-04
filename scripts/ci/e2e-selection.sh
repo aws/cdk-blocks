@@ -4,7 +4,8 @@
 
 # Picks the E2E jobs the PR workflows run (the detect-changes job in
 # .github/workflows/pr-checks.yml, which documents the E2E trailer, and its
-# copies in pr-e2e.yml, pr-e2e-hosting.yml and pr-e2e-compute.yml).
+# copies in pr-e2e.yml, pr-e2e-hosting.yml and pr-e2e-compute.yml). The
+# default, without a trailer, comes from scripts/ci/e2e-paths.mjs.
 #
 # Usage: e2e-selection.sh <base-ref>, run in a checkout of the PR head.
 #
@@ -18,9 +19,9 @@
 # (see below).
 #
 # An unknown job name blocks every job the changes call for. It only fails
-# this script when the changes call for none: a failure here fails E2E Sandbox
-# and E2E Production (the required ones) and skips the other E2E jobs, whereas
-# blocking fails each of them.
+# this script when the changes call for none: a failure here fails the
+# required E2E jobs (E2E Sandbox, E2E Production, E2E Templates, E2E Templates
+# (Windows)) and skips the other E2E jobs, whereas blocking fails each of them.
 #
 # Tests: node --test scripts/ci/e2e-selection.test.mjs
 
@@ -31,12 +32,15 @@ set -f
 base=$1
 all='templates templates-windows sandbox sandbox-vpc compute-smoke production supabase hosting telemetry'
 
-# Exit code 1 means a difference and >1 an error, so an error counts as a
-# change. No pipe into `grep -q`: under pipefail, its early exit makes a large
-# `git diff` die of SIGPIPE, which would read as "no change".
-if git diff --quiet "$base...HEAD" -- packages test-apps; then
-	changed=''
+# The jobs the changed files call for: e2e-paths.mjs maps each file to the
+# jobs whose test apps depend on it (see there). Docs outside packages/ and
+# test-apps/, changesets and version-only bumps call for none; shared and
+# unmapped paths for all. An
+# error counts as a change to everything.
+if mapped=$(node "$(dirname "$0")/e2e-paths.mjs" "$base" HEAD) && [[ $mapped =~ ^jobs:([a-z -]*)$ ]]; then
+	changed=${BASH_REMATCH[1]}
 else
+	echo "::warning::Couldn't map this PR's changed files to E2E jobs, so every E2E job runs."
 	changed=$all
 fi
 
