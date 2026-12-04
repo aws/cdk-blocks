@@ -2,14 +2,15 @@ name: Install dependencies
 description: >-
   Sets up Node and installs the workspace's dependencies. Restores node_modules
   from the cache that node-modules-cache.yml saves on main for this Node
-  version, OS, CPU, lockfile and package.json files, and runs npm ci only on a
-  miss. A cache saved on the default branch is readable from every PR, whereas
-  one a PR saves is readable only from that PR, so PR runs never save
-  node_modules: a miss (a PR that changes the lockfile or a package.json, or
-  before main has saved one) falls back to npm ci with setup-node's npm
-  download cache, which setup-node still saves for that PR when its own key
-  misses. Linux and macOS only (the cache holds the workspace symlinks;
-  Windows jobs keep npm ci).
+  version, OS, CPU, lockfile, .npmrc and package.json files, and runs npm ci
+  only on a miss. A cache saved on the default branch is readable from every
+  PR, whereas one a PR saves is readable only from that PR, so PR runs never
+  save node_modules: a miss (a PR that changes the lockfile, .npmrc or a
+  package.json, or before main has saved one) falls back to npm ci with
+  setup-node's npm download cache, which setup-node still saves for that PR
+  when its own key misses. Linux and macOS only (the cache holds the
+  workspace symlinks). scripts/ci/npm-install-cache.test.mjs checks that the
+  key and paths cover every workspace.
 inputs:
   save:
     description: >-

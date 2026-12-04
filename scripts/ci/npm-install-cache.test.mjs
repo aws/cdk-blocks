@@ -1,0 +1,81 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+// Checks the node_modules cache in .github/actions/npm-install against the
+// lockfile. A workspace whose package.json is not in the key gets a cache hit
+// after its manifest changes, which skips the manifest check npm ci makes; a
+// node_modules directory not in the paths is missing after a hit. Both stay
+// green in CI until a job needs that workspace.
+//
+// Run: node --test scripts/ci/npm-install-cache.test.mjs
+
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { parse } from 'yaml';
+
+const ROOT = fileURLToPath(new URL('../../', import.meta.url));
+const action = parse(readFileSync(`${ROOT}.github/actions/npm-install/action.yml`, 'utf8'));
+const lock = JSON.parse(readFileSync(`${ROOT}package-lock.json`, 'utf8'));
+
+const restore = action.runs.steps.find((step) => step.id === 'restore');
+const save = action.runs.steps.find((step) => String(step.uses).startsWith('actions/cache/save@'));
+const lines = (text) =>
+	String(text)
+		.split('\n')
+		.map((line) => line.trim())
+		.filter(Boolean);
+const hashed = [...restore.with.key.matchAll(/hashFiles\(([^)]*)\)/g)].flatMap((m) =>
+	[...m[1].matchAll(/'([^']+)'/g)].map((q) => q[1]),
+);
+const paths = lines(restore.with.path);
+
+// `*` matches one path segment, as in hashFiles and actions/cache.
+function matches(glob, path) {
+	const source = glob
+		.split('*')
+		.map((part) => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&'))
+		.join('[^/]+');
+	return new RegExp(`^${source}$`).test(path);
+}
+const covered = (globs, path) => globs.some((glob) => matches(glob, path));
+
+// Workspace directories: lockfile entries outside node_modules, the root excluded.
+const workspaces = Object.keys(lock.packages).filter((key) => key !== '' && !key.includes('node_modules/'));
+// Every directory npm ci creates a node_modules in: the part of a lockfile
+// entry before its first node_modules/.
+const nodeModulesDirs = [
+	...new Set(
+		Object.keys(lock.packages)
+			.filter((key) => key.includes('node_modules/'))
+			.map((key) => `${key.slice(0, key.indexOf('node_modules/'))}node_modules`),
+	),
+];
+
+describe('npm-install node_modules cache', () => {
+	it('finds the workspaces and node_modules directories', () => {
+		assert.ok(workspaces.length > 10, `only ${workspaces.length} workspaces in the lockfile`);
+		assert.ok(nodeModulesDirs.includes('node_modules'));
+	});
+
+	it('hashes the lockfile, the npm config and the root manifest', () => {
+		for (const file of ['package-lock.json', '.npmrc', 'package.json']) assert.ok(hashed.includes(file), file);
+	});
+
+	it("hashes every workspace's package.json", () => {
+		const missing = workspaces.filter((dir) => !covered(hashed, `${dir}/package.json`));
+		assert.deepEqual(missing, [], 'add these workspaces to the hashFiles patterns of the key');
+	});
+
+	it('caches every node_modules directory npm ci creates', () => {
+		const missing = nodeModulesDirs.filter((dir) => !covered(paths, dir));
+		assert.deepEqual(missing, [], 'add these directories to both path lists');
+	});
+
+	it('saves the same paths it restores', () => {
+		assert.ok(save, 'no actions/cache/save step');
+		assert.deepEqual(lines(save.with.path), paths);
+		assert.equal(save.with.key, '${{ steps.restore.outputs.cache-primary-key }}');
+	});
+});
