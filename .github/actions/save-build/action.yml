@@ -10,6 +10,7 @@ description: >-
 runs:
   using: composite
   steps:
+    # scripts/ci/save-build.test.mjs runs this step's script.
     # `--directory` lists a wholly untracked directory (a dist/, a .next/) as
     # one entry, which tar packs recursively; node_modules entries are left out
     # of the list, and tar skips any node_modules inside a listed directory.
@@ -26,13 +27,15 @@ runs:
           exit 1
         fi
         list="$RUNNER_TEMP/build-output.lst"
-        git ls-files -z --others --directory | { grep -zv -e '^node_modules/' -e '/node_modules/' || true; } > "$list"
+        # grep exits 1 when it selects nothing (checked below), 2 on an error.
+        git ls-files -z --others --directory | { grep -zv -e '^node_modules/' -e '/node_modules/' || [ $? -eq 1 ]; } > "$list"
         if [ ! -s "$list" ]; then
           echo "::error::The build left no untracked files outside node_modules, so there is nothing to ship."
           exit 1
         fi
         echo "$(tr -cd '\0' < "$list" | wc -c) untracked paths outside node_modules"
-        tar --null -T "$list" --exclude=node_modules -cf - | zstd -T0 -3 -q -o "$RUNNER_TEMP/build-output.tar.zst"
+        # --exclude before -T: GNU tar 1.35 refuses it after the file list.
+        tar --null --exclude=node_modules -T "$list" -cf - | zstd -T0 -3 -q -o "$RUNNER_TEMP/build-output.tar.zst"
         ls -l "$RUNNER_TEMP/build-output.tar.zst"
 
     # Already compressed. upload-artifact follows symlinks, but this is one
@@ -45,4 +48,6 @@ runs:
         # A week, so "Re-run failed jobs" on a deploy job still finds it.
         retention-days: 7
         compression-level: 0
+        # Re-run all jobs uploads it again under the same name.
+        overwrite: true
         if-no-files-found: error

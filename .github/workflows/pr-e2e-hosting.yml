@@ -83,7 +83,7 @@ jobs:
   # 45 s per leg). It only starts when the legs run. When it fails, the legs
   # skip and this job's own failure is the signal; none of them is a required
   # check. The trade: each leg ends about a minute later (it waits for this
-  # job's install, build and upload), for about 8 runner-min saved per run.
+  # job's install, build and upload), for about 5 runner-min saved per run.
   # The required E2E jobs (pr-e2e.yml, pr-checks.yml) keep building in place,
   # because waiting would end them later too.
   build:

@@ -549,6 +549,8 @@ describe('PR workflows', () => {
 			for (const need of [job.needs ?? []].flat().filter((n) => n !== 'detect-changes')) {
 				it(`${file}: ${need}, which ${id} needs, starts exactly when ${id} does`, () => {
 					assert.equal(fileJobs[need]?.if, job.if);
+					// Its own needs could skip it while its if: matches.
+					assert.deepEqual([fileJobs[need]?.needs ?? []].flat(), ['detect-changes']);
 				});
 			}
 		}

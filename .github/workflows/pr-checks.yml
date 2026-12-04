@@ -461,6 +461,10 @@ jobs:
       - name: Test the node_modules cache key and paths
         run: node --test scripts/ci/npm-install-cache.test.mjs
 
+      # Runs save-build's pack step with this runner's GNU tar.
+      - name: Test the build output pack
+        run: node --test scripts/ci/save-build.test.mjs
+
       - name: Pack for local registry
         run: npm run publish:local
 
