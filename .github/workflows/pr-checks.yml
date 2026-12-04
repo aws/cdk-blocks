@@ -517,8 +517,8 @@ jobs:
           BLOCKS_REQUIRE_POSTGRES_TESTS: '1'
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ strategy.job-total }}
-        # npm run test:unit is npm run test --workspaces; this runs the same
-        # script in this shard's workspaces.
+        # Each shard runs its workspaces' npm test scripts directly, without the
+        # root test:unit wrapper, and uses the shard-local compile cache set above.
         run: |
           set -euo pipefail
           workspaces=$(node scripts/ci/unit-test-shard.mjs "$SHARD" "$SHARDS")
