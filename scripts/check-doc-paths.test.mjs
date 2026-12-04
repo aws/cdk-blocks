@@ -19,7 +19,7 @@ describe('isScanned', () => {
 			'AGENTS.md',
 			'CONTRIBUTING.md',
 			'docs/DECISIONS.md',
-			'docs/design/API-DESIGN.md',
+			'docs/design/compute-selection-api.md',
 			'native/AGENTS.md',
 			'native/kotlin/AGENTS.md',
 			'packages/core/DESIGN.md',
