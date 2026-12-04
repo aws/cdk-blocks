@@ -653,6 +653,12 @@ jobs:
           echo "::error::Detect Changes ended $RESULT, so this run can't tell which E2E jobs this PR needs. Re-run the failed jobs."
           exit 1
 
+      - name: Check the E2E trailer
+        if: contains(fromJSON(needs.detect-changes.outputs.e2e-blocked), 'templates')
+        run: |
+          echo "::error::The head commit's E2E trailer leaves out this job, but this PR's changes call for it. Push a commit without the trailer before merging."
+          exit 1
+
       # Local Build and Checks is not a required check, so without this step a
       # failed or cancelled local-build would skip this job, and a skipped
       # required check counts as passing.
@@ -662,12 +668,6 @@ jobs:
           RESULT: ${{ needs.local-build.result }}
         run: |
           echo "::error::Local Build and Checks ended $RESULT, so there is no dist-registry artifact to test. Re-run the failed jobs."
-          exit 1
-
-      - name: Check the E2E trailer
-        if: contains(fromJSON(needs.detect-changes.outputs.e2e-blocked), 'templates')
-        run: |
-          echo "::error::The head commit's E2E trailer leaves out this job, but this PR's changes call for it. Push a commit without the trailer before merging."
           exit 1
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -729,6 +729,12 @@ jobs:
           echo "::error::Detect Changes ended $RESULT, so this run can't tell which E2E jobs this PR needs. Re-run the failed jobs."
           exit 1
 
+      - name: Check the E2E trailer
+        if: contains(fromJSON(needs.detect-changes.outputs.e2e-blocked), 'templates-windows')
+        run: |
+          echo "::error::The head commit's E2E trailer leaves out this job, but this PR's changes call for it. Push a commit without the trailer before merging."
+          exit 1
+
       # Local Build and Checks is not a required check, so without this step a
       # failed or cancelled local-build would skip this job, and a skipped
       # required check counts as passing.
@@ -740,12 +746,6 @@ jobs:
           RESULT: ${{ needs.local-build.result }}
         run: |
           echo "::error::Local Build and Checks ended $RESULT, so there is no dist-registry artifact to test. Re-run the failed jobs."
-          exit 1
-
-      - name: Check the E2E trailer
-        if: contains(fromJSON(needs.detect-changes.outputs.e2e-blocked), 'templates-windows')
-        run: |
-          echo "::error::The head commit's E2E trailer leaves out this job, but this PR's changes call for it. Push a commit without the trailer before merging."
           exit 1
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
