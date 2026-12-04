@@ -271,6 +271,18 @@ jobs:
       - name: Build
         run: npm run build
 
+      # Build (Hosting) in pr-e2e-hosting.yml ships only untracked files and
+      # fails when the build rewrote a tracked one (a generated source committed
+      # stale). This catches it on every PR, fork PRs included, in the PR that
+      # causes it.
+      - name: Check the build changed no tracked file
+        run: |
+          if ! git diff --quiet; then
+            echo "::error::The build changed tracked files; commit the regenerated files:"
+            git diff --name-only
+            exit 1
+          fi
+
       - name: Check aws-blocks exports consistency
         run: npm run check:exports-consistency
 
