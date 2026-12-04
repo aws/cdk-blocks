@@ -111,11 +111,16 @@ describe('Kysely through DatabaseDialect', () => {
 		assert.strictEqual(iso.rows[0]?.iso, 'serializable');
 
 		const trx = await kysely.startTransaction().execute();
-		await trx.updateTable('acct').set({ balance: 1 }).where('email', '=', 'a@x').execute();
-		const sp = await trx.savepoint('sp').execute();
-		await sp.updateTable('acct').set({ balance: 2 }).where('email', '=', 'b@x').execute();
-		await sp.rollbackToSavepoint('sp').execute();
-		await trx.commit().execute();
+		try {
+			await trx.updateTable('acct').set({ balance: 1 }).where('email', '=', 'a@x').execute();
+			const sp = await trx.savepoint('sp').execute();
+			await sp.updateTable('acct').set({ balance: 2 }).where('email', '=', 'b@x').execute();
+			await sp.rollbackToSavepoint('sp').execute();
+			await trx.commit().execute();
+		} catch (error) {
+			await trx.rollback().execute();
+			throw error;
+		}
 		assert.deepStrictEqual(await balances(kysely), [1, 0]);
 	});
 
