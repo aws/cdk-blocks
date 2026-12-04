@@ -123,7 +123,7 @@ export function resolveStampedVersions(cliPkg: { devDependencies?: Record<string
     if (typeof range !== 'string' || range === '' || range === '*') {
       throw new Error(
         `Internal error: create-blocks-app lists ${name} with the range "${range}", which pins nothing. ` +
-        'This is a bug, please report it at https://github.com/aws-devtools-labs/aws-blocks/issues',
+        'This is a bug, please report it at https://github.com/aws/cdk-blocks/issues',
       );
     }
     versions[name] = range;
@@ -131,7 +131,7 @@ export function resolveStampedVersions(cliPkg: { devDependencies?: Record<string
   if (Object.keys(versions).length === 0) {
     throw new Error(
       `Internal error: create-blocks-app lists no ${UMBRELLA_PKG} or @aws-cdk-blocks/* devDependencies, so it cannot pin the versions it scaffolds. ` +
-      'This is a bug, please report it at https://github.com/aws-devtools-labs/aws-blocks/issues',
+      'This is a bug, please report it at https://github.com/aws/cdk-blocks/issues',
     );
   }
   return versions;
@@ -155,7 +155,7 @@ export function stampBlocksVersions(deps: Record<string, string> | undefined, ve
     if (!stamp) {
       throw new Error(
         `Internal error: create-blocks-app has no version to pin ${name} to. ` +
-        'This is a bug, please report it at https://github.com/aws-devtools-labs/aws-blocks/issues',
+        'This is a bug, please report it at https://github.com/aws/cdk-blocks/issues',
       );
     }
     deps[name] = stamp;
@@ -180,10 +180,25 @@ async function isLocalMonorepo(): Promise<boolean> {
   return exists(join(MONOREPO_PACKAGES_DIR, 'core', 'package.json'));
 }
 
+/**
+ * Ask `message` as a yes/no question, reading the answer from stdin. A piped answer
+ * (`echo y | …`) works as at a terminal. When stdin ends before an answer arrives
+ * (CI, a script, an agent, `</dev/null`), nobody can answer it: exit with status 1 and
+ * name `--yes`, rather than read the end of input as "no" and exit 0 as if the project
+ * had been changed.
+ */
 async function confirm(message: string): Promise<boolean> {
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   return new Promise((resolve) => {
+    let answered = false;
+    rl.on('close', () => {
+      if (answered) return;
+      console.error(`\n✗ Can't ask "${message}": stdin ended before an answer. Nothing was changed.`);
+      console.error('  Re-run with --yes (or -y) to proceed without the prompt.');
+      process.exit(1);
+    });
     rl.question(`${message} (y/N) `, (answer) => {
+      answered = true;
       rl.close();
       resolve(answer.toLowerCase() === 'y' || answer.toLowerCase() === 'yes');
     });
@@ -1177,6 +1192,7 @@ async function integrateWithExistingProject(targetDir: string, templateName = 'd
   await cp(awsBlocksSrc, awsBlocksDest, { recursive: true });
   const existingPkg = JSON.parse(await readFile(join(targetDir, 'package.json'), 'utf-8'));
   await writeBackendTsconfig(awsBlocksDest, existingPkg);
+  await fitHostingToFramework(join(awsBlocksDest, 'index.cdk.ts'), detectProjectFramework(existingPkg));
 
   // Generate blocks/config.json with a unique stackId
   const baseName = (existingPkg.name || basename(resolve(targetDir)));
@@ -1210,6 +1226,10 @@ async function integrateWithExistingProject(targetDir: string, templateName = 'd
       'aws-cdk': tplDevDeps['aws-cdk'] || '^2.1147.0',
       'constructs': tplDevDeps['constructs'] || '^10.6.0',
       'tsx': tplDevDeps['tsx'] || '^4.7.0',
+      // `@aws-cdk-blocks/core` reads the API's types with it for the OpenRPC spec, and the
+      // steps printed below typecheck with `tsc -b`. A peer of core, but listed here too
+      // for installs that skip peers (Yarn Berry, `--legacy-peer-deps`).
+      'typescript': tplDevDeps['typescript'] || '^5.9.3',
       'esbuild': tplDevDeps['esbuild'] || '^0.27.1',
       '@types/node': tplDevDeps['@types/node'] || '^22.12.0',
     },
@@ -1237,7 +1257,7 @@ async function integrateWithExistingProject(targetDir: string, templateName = 'd
 
 /** The guide section with the TypeScript steps below, also for apps scaffolded before templates split their tsconfig. */
 const TYPESCRIPT_STEPS_URL =
-  'https://github.com/aws-devtools-labs/aws-blocks/blob/main/docs/guides/upgrading-older-apps.md#keep-node-types-out-of-the-frontend';
+  'https://github.com/aws/cdk-blocks/blob/main/docs/guides/upgrading-older-apps.md#keep-node-types-out-of-the-frontend';
 
 /** The dependencies of a project's package.json. */
 interface PackageDeps {
@@ -1248,6 +1268,71 @@ interface PackageDeps {
 /** Whether the project builds with Next.js, whose `next build` ignores project references when it type-checks. */
 function usesNext(pkg: PackageDeps): boolean {
   return Boolean(pkg.dependencies?.next || pkg.devDependencies?.next);
+}
+
+/** The frameworks `Hosting` detects from a project's package.json (`detectFramework` in `@aws-cdk-blocks/hosting/adapters`). */
+export type ProjectFramework = 'nextjs' | 'nitro' | 'astro' | 'sveltekit' | 'spa';
+
+/** The packages that make a project a Nitro app (Nuxt and the other Nitro frameworks), in the order Hosting checks them. */
+const NITRO_PACKAGES = ['nuxt', 'nitropack', '@solidjs/start', '@analogjs/platform-server', '@tanstack/start'];
+
+/**
+ * The framework `Hosting` detects for a project from its package.json, by the rules of
+ * `detectFramework` in `@aws-cdk-blocks/hosting/adapters` (which this CLI doesn't load: the
+ * project may not have installed it yet). A test checks that the two agree.
+ */
+export function detectProjectFramework(pkg: PackageDeps & { peerDependencies?: Record<string, unknown> }): ProjectFramework {
+  const deps = { ...pkg.dependencies, ...pkg.devDependencies, ...pkg.peerDependencies };
+  if ('next' in deps) return 'nextjs';
+  if (NITRO_PACKAGES.some(name => name in deps)) return 'nitro';
+  if ('astro' in deps) return 'astro';
+  if ('@sveltejs/kit' in deps) return 'sveltekit';
+  return 'spa';
+}
+
+/**
+ * The template's build settings in its `Hosting` props: Vite's (`npm run build` into
+ * `dist/`), or the Next.js template's. Matches LF or CRLF line endings (a Windows
+ * checkout of the templates) and captures the ending so the edit keeps it.
+ */
+const TEMPLATE_BUILD_SETTINGS = /(\r?\n) {4}buildCommand: 'npm run build',\r?\n {4}(?:buildOutputDir: 'dist'|framework: 'nextjs'),\r?\n/;
+
+/**
+ * The template's `index.cdk.ts` source with its `Hosting` build settings replaced by
+ * `framework: '<framework>'`, or `null` when the source has no build settings to
+ * replace (see TEMPLATE_BUILD_SETTINGS). Exported for the test that checks every
+ * template's `Hosting` matches.
+ */
+export function fitHostingSource(source: string, framework: Exclude<ProjectFramework, 'spa'>): string | null {
+  const match = TEMPLATE_BUILD_SETTINGS.exec(source);
+  if (!match) return null;
+  const eol = match[1];
+  return source.replace(TEMPLATE_BUILD_SETTINGS, `${eol}    framework: '${framework}',${eol}`);
+}
+
+/**
+ * Fits the `Hosting` props in the copied backend's `index.cdk.ts` to the project's
+ * framework. The template's are a Vite app's: `npm run build`, then deploy `dist/`.
+ * The Next.js, Nuxt (Nitro), Astro and SvelteKit adapters build the app themselves,
+ * with what their deploy needs (OpenNext; Astro's and SvelteKit's Node adapter,
+ * which an app may not have installed), and read their own output dir. For such a
+ * project the props name the framework and leave the build to the adapter:
+ * running `npm run build` first fails an Astro app without a server adapter, and
+ * `dist` is not where Nuxt, SvelteKit or Next.js write their build. When the
+ * template's `Hosting` doesn't have the expected build settings, it prints the edit
+ * to make by hand rather than leaving the Vite settings in silently.
+ */
+async function fitHostingToFramework(indexCdk: string, framework: ProjectFramework): Promise<void> {
+  if (framework === 'spa' || !(await exists(indexCdk))) return;
+  const source = await readFile(indexCdk, 'utf-8');
+  const updated = fitHostingSource(source, framework);
+  if (updated !== null) {
+    await writeFile(indexCdk, updated);
+  } else if (source.includes('new Hosting(')) {
+    console.warn(`  ⚠ Could not set the ${framework} build settings in ${indexCdk}.`);
+    console.warn(`    In its \`new Hosting(...)\` props, set \`framework: '${framework}'\` and remove \`buildCommand\` and \`buildOutputDir\`:`);
+    console.warn(`    the ${framework} adapter builds the app and reads its own output dir.`);
+  }
 }
 
 /**

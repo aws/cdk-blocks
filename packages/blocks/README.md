@@ -275,8 +275,11 @@ See [VPC.md](./VPC.md) for usage, configuration options, cost details, and guida
 `npm run dev` needs no AWS credentials. `npm run sandbox` and `npm run deploy` create AWS resources and need them.
 
 - Configure credentials with `aws login` (AWS CLI 2.32.0 or later), `aws configure sso` + `aws sso login`, or `aws configure`. Verify them with `aws sts get-caller-identity`.
+- New to AWS? With AWS CLI 2.41.0 or later, `aws signup` opens the sign-up page in your browser, then saves credentials for your new project to your profile and sets the profile Region to the Region of that project. See [Sign up using the AWS CLI](https://docs.aws.amazon.com/accounts/latest/reference/sign-in-new.html#sign-up-cli).
 - Use least-privilege credentials scoped to the services your app deploys, not broad `Administrator` access.
 - If the credentials are missing or expired, both commands stop before synthesizing and print the sign-in or refresh command for the profile they use, with that profile and the deployment Region.
+- If no credentials are configured, they also print `aws signup --profile <name>` when your AWS CLI has that command, and the sign-up page otherwise. They print it; they never run it.
+- If no Region is set, both commands skip the credentials check with a warning and continue. When no credentials are configured either, the warning has the same sign-up line.
 - When the fix is `aws login` and the profile has no Region or another one, they first print `aws configure set region <region> --profile <name>`, so that you sign in to the Region you deploy to. After a later Region change, sign in again.
 - When `AWS_REGION` or `AWS_DEFAULT_REGION` names another Region, the printed `aws login` includes `--region <region>`.
 - If AWS denies the credentials check, for example because an AWS Organizations policy explicitly denies it, they warn and continue, and the deploy reports any error.
@@ -295,6 +298,7 @@ Before they deploy, `npm run sandbox` and `npm run deploy` print the deployment 
 
 - With verified credentials, `npm run sandbox`, `npm run sandbox:deploy` and `npm run deploy` check that CDK is bootstrapped in the account and Region. They read the SSM parameter `/cdk-bootstrap/<qualifier>/version`, where the qualifier is `@aws-cdk/core:bootstrapQualifier` from the `cdk.json` context, or CDK's default.
 - When the parameter does not exist, deploy stops before synthesizing. Copy the bootstrap command it prints, including `--profile` if present, and run it from the project directory. `--app=` keeps CDK from synthesizing the app first.
+- `npm run deploy` then synthesizes the app and runs the same check for every other Region that a stack of the app deploys to, before it deploys anything. `Hosting` on CloudFront in an app outside `us-east-1` adds a stack in `us-east-1` for the CloudFront alarm, so that Region needs a bootstrap as well.
 - Bootstrapping is needed once per account and Region. It creates the `CDKToolkit` CloudFormation stack, including IAM roles that CDK deploys with, so the commands never bootstrap for you.
 - Any other result of the read, such as a denied read or a timeout, does not stop the deploy.
 
@@ -434,6 +438,8 @@ npm run -s whoami -- --query stacks.production
 Errors print as `Error: <what failed>`, then where it failed and a `Try:` line with the next step. A command in the `Try:` line, or in the "re-run" guidance of a deploy, uses the app's package scripts so it can be run from the app directory. An unknown command or option suggests the closest name. Colour is used only on a terminal, and never when `NO_COLOR` is set.
 
 `npm run destroy` prints the stack it deletes, then asks for confirmation in a terminal. Without a terminal (no TTY, `--no-input`, or `CI` set) it needs `--yes`, and exits 2 otherwise: `npm run destroy -- --yes`. `npm run sandbox:destroy` asks only in a terminal; `npm run sandbox:destroy -- --yes` skips the question.
+
+Together with the production stack, `npm run destroy` deletes the `us-east-1` stack that `Hosting` adds for its CloudFront alarm (`<stack>-CfMonitoring-<hash>`), and prints both before it deletes them. It deletes no other stack of the CDK app: it lists the stacks the production stack depended on that are still deployed, and stops, before deleting anything, when another stack depends on the production stack.
 
 ### Per-app configuration
 

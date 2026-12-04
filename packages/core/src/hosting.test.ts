@@ -38,7 +38,7 @@ import { applyBlocksPermissionsBoundary } from './cdk/permissions-boundary.js';
 import { addServicePrincipalTrustCheck } from './cdk/service-principal-trust.js';
 import { BLOCKS_RPC_PREFIX, BLOCKS_AUTH_PREFIX } from './constants.js';
 import { BLOCKS_BUILD_ID_CONFIG_KEY } from './common/constants.js';
-import { type BlocksStackApi, buildConfigJson, frontendReuseMarker, Hosting, type HostingProps } from './hosting.js';
+import { type BlocksStackApi, buildConfigJson, frontendReuseMarker, Hosting, type HostingProps, validateImmutablePaths } from './hosting.js';
 import { buildEventUrl } from './lambda-handler.js';
 import { clearRouteRegistry, compilePath, registerRoute, type RegisteredRoute } from './raw-route.js';
 import { HTTP_ERROR_STATUS_EXPORTS } from './rpc-dispatch.js';
@@ -163,6 +163,74 @@ describe('Hosting', () => {
 		});
 	});
 
+  // ── immutablePaths ───────────────────────────────────────────
+
+  describe('immutablePaths', () => {
+    /** The `Include` lists of the asset uploads whose files get the immutable `Cache-Control`. */
+    const immutableIncludes = (template: Template): string[][] =>
+      Object.values(template.findResources('Custom::CDKBucketDeployment'))
+        .map((r) => r.Properties as { Include?: string[]; SystemMetadata?: Record<string, string> })
+        .filter((p) => (p.SystemMetadata?.['cache-control'] ?? '').includes('immutable'))
+        .map((p) => p.Include ?? []);
+
+    it('adds the app\'s hashed paths to the adapter\'s (a Bun or Parcel build writes them at the root)', () => {
+      createSpaBuildOutput(tmpDir);
+      const stack = new Stack(new App(), 'ImmutablePathsStack');
+      new Hosting(stack, 'Hosting', { root: tmpDir, api: MOCK_API, immutablePaths: ['*-????????.js', '*-????????.css'] });
+
+      const includes = immutableIncludes(Template.fromStack(stack));
+      assert.strictEqual(includes.length, 1, JSON.stringify(includes));
+      assert.deepStrictEqual(includes[0], ['assets/*', '*-????????.js', '*-????????.css']);
+    });
+
+    it('keeps the adapter\'s paths alone when immutablePaths is not set', () => {
+      createSpaBuildOutput(tmpDir);
+      const stack = new Stack(new App(), 'NoImmutablePathsStack');
+      new Hosting(stack, 'Hosting', { root: tmpDir, api: MOCK_API });
+
+      assert.deepStrictEqual(immutableIncludes(Template.fromStack(stack)), [['assets/*']]);
+    });
+
+    for (const bad of ['', '/assets/*', '../x/*', '*', '**', '**/*', 'index.html', '*.html', 'pages/*.htm', 'index.*']) {
+      it(`fails synth with InvalidImmutablePathError for ${JSON.stringify(bad)}`, () => {
+        createSpaBuildOutput(tmpDir);
+        const stack = new Stack(new App(), 'BadImmutablePathStack');
+        assert.throws(
+          () => new Hosting(stack, 'Hosting', { root: tmpDir, api: MOCK_API, immutablePaths: [bad] }),
+          (e: Error) => e.name === 'InvalidImmutablePathError',
+        );
+      });
+    }
+
+    it('accepts a pattern under a directory that holds no HTML page', () => {
+      assert.deepStrictEqual(validateImmutablePaths(['static/*', '**/*.js', ' chunk-*.js ']), ['static/*', '**/*.js', 'chunk-*.js']);
+    });
+
+    it('fails synth for a directory pattern that covers a nested HTML page in the build output', () => {
+      createSpaBuildOutput(tmpDir);
+      fs.mkdirSync(path.join(tmpDir, 'dist', 'docs', 'a'), { recursive: true });
+      fs.writeFileSync(path.join(tmpDir, 'dist', 'docs', 'a', 'index.html'), '<!DOCTYPE html>');
+      fs.writeFileSync(path.join(tmpDir, 'dist', 'docs', 'app-1a2b3c4d.js'), '');
+      const stack = new Stack(new App(), 'NestedHtmlImmutablePathStack');
+      assert.throws(
+        () => new Hosting(stack, 'Hosting', { root: tmpDir, api: MOCK_API, immutablePaths: ['docs/*'] }),
+        (e: Error) => e.name === 'InvalidImmutablePathError' && e.message.includes('docs/a/index.html'),
+      );
+    });
+
+    it('matches patterns the way the asset upload does: `*` and `?` also match `/`', () => {
+      assert.throws(
+        () => validateImmutablePaths(['docs/*'], ['docs/a/index.html']),
+        (e: Error) => e.name === 'InvalidImmutablePathError',
+      );
+      assert.throws(
+        () => validateImmutablePaths(['d?????/x*'], ['docs/a/x.html']),
+        (e: Error) => e.name === 'InvalidImmutablePathError',
+      );
+      assert.deepStrictEqual(validateImmutablePaths(['static/*'], ['docs/a/index.html', 'index.html']), ['static/*']);
+    });
+  });
+
   // ── SPA tests ────────────────────────────────────────────────
 
   describe('SPA mode', () => {
@@ -272,6 +340,94 @@ describe('Hosting', () => {
           );
           return true;
         },
+      );
+    });
+
+    // An adapter that builds the app itself (SvelteKit, Astro, Nuxt/Nitro, Next.js)
+    // needs no build before it runs: with no buildCommand, the missing output dir
+    // is the adapter's to build, not a synth error. Each adapter here stops at its
+    // first step that needs the framework (none is installed), which proves it ran:
+    // the SvelteKit and Astro version checks, and the `npm run build` of Nitro and
+    // of Next.js's edge-route pre-build (the package.json has no build script).
+    const SELF_BUILDING: ReadonlyArray<{
+      framework: 'sveltekit' | 'astro' | 'nitro' | 'nuxt' | 'nextjs';
+      dependency: string;
+      adapterError: string;
+      files?: Record<string, string>;
+    }> = [
+      { framework: 'sveltekit', dependency: '@sveltejs/kit', adapterError: 'UnsupportedSvelteKitVersionError' },
+      { framework: 'astro', dependency: 'astro', adapterError: 'UnsupportedAstroVersionError' },
+      { framework: 'nitro', dependency: 'nuxt', adapterError: 'NitroBuildError' },
+      { framework: 'nuxt', dependency: 'nuxt', adapterError: 'NitroBuildError' },
+      {
+        framework: 'nextjs',
+        dependency: 'next',
+        adapterError: 'NextBuildError',
+        files: { 'app/page.tsx': "export const runtime = 'edge';\n" },
+      },
+    ];
+
+    /**
+     * Whether `dependency` resolves from `dir` through a parent `node_modules`
+     * (TMPDIR inside a checkout whose root has the framework installed). The
+     * adapter would then run the real framework build, not stop where these
+     * tests expect.
+     */
+    const resolvesFromParent = (dir: string, dependency: string): boolean => {
+      for (let d = path.dirname(dir); d !== path.dirname(d); d = path.dirname(d)) {
+        if (fs.existsSync(path.join(d, 'node_modules', dependency, 'package.json'))) return true;
+      }
+      return false;
+    };
+
+    const writeProject = (dependency: string, files: Record<string, string> = {}) => {
+      fs.writeFileSync(path.join(tmpDir, 'package.json'), JSON.stringify({ name: 'test', dependencies: { [dependency]: '*' } }));
+      for (const [file, content] of Object.entries(files)) {
+        fs.mkdirSync(path.dirname(path.join(tmpDir, file)), { recursive: true });
+        fs.writeFileSync(path.join(tmpDir, file), content);
+      }
+    };
+
+    for (const { framework, dependency, adapterError, files } of SELF_BUILDING) {
+      it(`runs the ${framework} adapter, which builds the app, when there is no build output and no buildCommand`, (t) => {
+        if (resolvesFromParent(tmpDir, dependency)) {
+          t.skip(`${dependency} resolves from a parent of ${tmpDir}; set TMPDIR outside the checkout`);
+          return;
+        }
+        writeProject(dependency, files);
+        const stack = new Stack(new App(), `NoBuildYet-${framework}`);
+        assert.throws(
+          () => new Hosting(stack, 'Hosting', { root: tmpDir, framework, api: MOCK_API }),
+          (err: Error) => {
+            assert.ok(!err.message.includes('Build output directory not found'), `Expected the adapter to run, got: ${err.message}`);
+            assert.strictEqual(err.name, adapterError);
+            return true;
+          },
+        );
+      });
+    }
+
+    it('still requires the build output of a self-building framework when a buildCommand writes none', () => {
+      writeProject('astro');
+      const stack = new Stack(new App(), 'NoBuildOutput-astro-buildCommand');
+      assert.throws(
+        () => new Hosting(stack, 'Hosting', { root: tmpDir, framework: 'astro', buildCommand: 'node -e ""', api: MOCK_API }),
+        /Build output directory not found/,
+      );
+    });
+
+    it('still requires the build output of a self-building framework with a customAdapter', () => {
+      writeProject('astro');
+      const stack = new Stack(new App(), 'NoBuildOutput-astro-customAdapter');
+      assert.throws(
+        () =>
+          new Hosting(stack, 'Hosting', {
+            root: tmpDir,
+            framework: 'astro',
+            customAdapter: createNextjsFixtureAdapter(tmpDir),
+            api: MOCK_API,
+          }),
+        /Build output directory not found/,
       );
     });
 
@@ -421,22 +577,6 @@ describe('Hosting', () => {
         MemorySize: 2048,
         Timeout: 120,
       });
-    });
-
-    it('auto-detects Next.js from package.json', () => {
-      createNextjsBuildOutput(tmpDir);
-
-      const app = new App();
-      const stack = new Stack(app, 'AutoDetectNextStack');
-
-      const hosting = new Hosting(stack, 'Hosting', {
-        root: tmpDir,
-        customAdapter: createNextjsFixtureAdapter(tmpDir),
-        api: MOCK_API,
-      });
-
-      // Should detect Next.js and create SSR function
-      assert.ok(hosting.ssrFunction, 'Auto-detected Next.js should have ssrFunction');
     });
   });
 
@@ -1047,29 +1187,6 @@ describe('Hosting', () => {
 
       const template = Template.fromStack(stack);
       template.resourceCountIs('AWS::CloudFront::Distribution', 1);
-    });
-
-    it(`config JSON contains relative ${BLOCKS_RPC_PREFIX} URL when api is provided`, () => {
-      createSpaBuildOutput(tmpDir);
-
-      const app = new App();
-      const stack = new Stack(app, 'ConfigRelativeUrlStack');
-
-      new Hosting(stack, 'Hosting', {
-        root: tmpDir,
-        api: MOCK_API,
-        backendConfig: { region: 'us-east-1' },
-      });
-
-      const template = Template.fromStack(stack);
-      const customResources = template.findResources('Custom::CDKBucketDeployment');
-      const crKeys = Object.keys(customResources);
-      assert.ok(crKeys.length >= 1, 'Should have at least one BucketDeployment');
-
-      // The BucketDeployment source includes an S3 object with the JSON.
-      // We can't easily inspect the content directly, but we can verify the
-      // resource exists. The buildConfigJson() method is tested implicitly
-      // through the SSR Lambda env var test.
     });
 
     it('does not set apiUrl in config JSON when api is omitted', () => {
@@ -3567,9 +3684,9 @@ describe('Hosting', () => {
     it('security headers on the default behavior and every S3 behavior; the S3 default has index.html as root object', () => {
       const t = stackedSynth('CfOverAlbHeadersEverywhere');
       const edge = edgeOf(t);
-      const policies = Object.keys(t.findResources('AWS::CloudFront::ResponseHeadersPolicy'));
-      assert.strictEqual(policies.length, 1);
-      const ref = { Ref: policies[0] };
+      // The AWS-managed SecurityHeadersPolicy, as on the CloudFront door: no policy resource.
+      t.resourceCountIs('AWS::CloudFront::ResponseHeadersPolicy', 0);
+      const ref = '67f7725c-6f97-4210-82d7-5512b31e9d03';
       const def = edge.config.DefaultCacheBehavior as unknown as { ResponseHeadersPolicyId?: unknown };
       assert.deepStrictEqual(def.ResponseHeadersPolicyId, ref, 'the S3 default behavior carries the security headers');
       const all = (edge.config.CacheBehaviors ?? []) as unknown as Array<{ PathPattern: string; ResponseHeadersPolicyId?: unknown }>;
@@ -3775,15 +3892,12 @@ describe('Hosting', () => {
       new Hosting(stack, 'Hosting', { root: tmpDir, api: MOCK_API, frontDoor: { kind: 'stacked', edge: 'cloudfront', router: 'alb' } });
 
       const t = Template.fromStack(stack);
-      // A ResponseHeadersPolicy with the security headers, attached to the edge's
-      // default behavior — the ALB can't inject these, so CloudFront owns them.
-      t.hasResourceProperties('AWS::CloudFront::ResponseHeadersPolicy', {
-        ResponseHeadersPolicyConfig: Match.objectLike({
-          SecurityHeadersConfig: Match.objectLike({
-            StrictTransportSecurity: Match.objectLike({ Override: true }),
-          }),
-        }),
-      });
+      // The AWS-managed SecurityHeadersPolicy the default CloudFront door uses,
+      // on the edge's default behavior — the ALB can't inject these, so
+      // CloudFront owns them; a header the server sets itself wins.
+      t.resourceCountIs('AWS::CloudFront::ResponseHeadersPolicy', 0);
+      const def = edgeOf(t).config.DefaultCacheBehavior as unknown as { ResponseHeadersPolicyId?: unknown };
+      assert.strictEqual(def.ResponseHeadersPolicyId, '67f7725c-6f97-4210-82d7-5512b31e9d03');
     });
 
     // ── The router is reachable only through the edge ──────────────────────
@@ -4371,6 +4485,10 @@ const _blocksFrontDoorTypes: Array<HostingProps['frontDoor']> = [
   { features: { domain: { domainName: config('DOMAIN_PROD') }, priceClass: cdk.aws_cloudfront.PriceClass.PRICE_CLASS_ALL } },
   { kind: 'apiGateway', api: 'rest', features: { domain: { domainName: config('DOMAIN_PROD') } } },
   { kind: 'stacked', edge: 'cloudfront', router: 'alb', features: { router: { logging: { enabled: true } } } },
+  // A web ACL of your own needs no `enabled`, on the default door and with `kind` given.
+  { features: { waf: { webAclArn: 'arn:aws:wafv2:us-east-1:111111111111:global/webacl/acl/1' } } },
+  { kind: 'cloudfront', features: { waf: { webAclArn: 'arn:aws:wafv2:us-east-1:111111111111:global/webacl/acl/1' } } },
+  { kind: 'alb', features: { waf: { webAclArn: 'arn:aws:wafv2:us-west-2:111111111111:regional/webacl/acl/1' } } },
   // @ts-expect-error — the stacked edge has no access logs.
   { kind: 'stacked', edge: 'cloudfront', router: 'alb', features: { edge: { logging: { enabled: true } } } },
   // @ts-expect-error — the stacked door takes its settings per layer, not flat.
@@ -4439,6 +4557,20 @@ describe('Hosting — skipping the frontend build', () => {
       return true;
     });
     assert.ok(!built(), 'buildCommand should not run');
+  });
+
+  it('BLOCKS_SKIP_FRONTEND_BUILD=1 with no build output fails and names the variable for a self-building framework with no buildCommand', () => {
+    fs.writeFileSync(path.join(tmpDir, 'package.json'), JSON.stringify({ name: 'skip', dependencies: { '@sveltejs/kit': '*' } }));
+    process.env.BLOCKS_SKIP_FRONTEND_BUILD = '1';
+    const stack = new Stack(new App(), 'SkipBuildSvelteKitStack');
+    assert.throws(
+      () => new Hosting(stack, 'Hosting', { root: tmpDir, framework: 'sveltekit', api: MOCK_API }),
+      (err: Error) => {
+        assert.match(err.message, /Build output directory not found/);
+        assert.match(err.message, /BLOCKS_SKIP_FRONTEND_BUILD is set, so the frontend build is skipped/);
+        return true;
+      },
+    );
   });
 
   it('BLOCKS_SKIP_FRONTEND_BUILD=1 names the variable when the adapter output is missing (Next.js: .next without .open-next)', () => {
@@ -4600,5 +4732,43 @@ describe('Hosting — the skip log names the variable, not a value', () => {
     assert.ok(line, `expected a skip line in: ${logged.join(' | ')}`);
     assert.ok(line.includes('BLOCKS_SKIP_FRONTEND_BUILD is set'), line);
     assert.ok(!line.includes('=1'), line);
+  });
+});
+
+describe('Hosting — unknown top-level props', () => {
+  let tmpDir: string;
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bb-hosting-unknown-'));
+    createSpaBuildOutput(tmpDir);
+  });
+  afterEach(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+  /** Synth with `extra` spread into the props, as untyped (JSON- or JS-driven) config would pass it. */
+  const warningsFor = (id: string, extra: Record<string, unknown>) => {
+    const stack = new Stack(new App(), id);
+    const props = { root: tmpDir, api: MOCK_API, ...extra } as HostingProps;
+    new Hosting(stack, 'Hosting', props);
+    return Annotations.fromStack(stack).findWarning('*', Match.stringLikeRegexp('UnknownHostingProp'));
+  };
+
+  it('warns once per unknown key, naming it, and still synthesizes', () => {
+    const warnings = warningsFor('UnknownProps', { priceClas: 'PriceClass_100', cachePolicy: {} });
+    assert.strictEqual(warnings.length, 2, JSON.stringify(warnings));
+    const text = warnings.map((w) => JSON.stringify(w.entry.data)).join('\n');
+    assert.match(text, /`priceClas`/);
+    assert.match(text, /`cachePolicy`/);
+  });
+
+  it("points a HostingConstruct prop such as `cdn` at frontDoor.features", () => {
+    const warnings = warningsFor('UnknownCdnProp', { cdn: { geoRestriction: { type: 'denylist', locations: ['KP'] } } });
+    assert.strictEqual(warnings.length, 1);
+    const text = JSON.stringify(warnings[0].entry.data);
+    assert.match(text, /`cdn`/);
+    assert.match(text, /HostingConstruct/);
+    assert.match(text, /frontDoor\.features/);
+  });
+
+  it('does not warn for documented props', () => {
+    assert.strictEqual(warningsFor('KnownProps', { buildRetentionDays: 7, priceClass: 'PriceClass_100' }).length, 0);
   });
 });

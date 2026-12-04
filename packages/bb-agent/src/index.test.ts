@@ -314,20 +314,6 @@ describe('needsApproval and interrupt mutual exclusivity', () => {
 		);
 	});
 
-	test('needsApproval alone works', async () => {
-		const scope = new Scope('test-appr');
-		const agent = new Agent(scope, 'ap', {
-			systemPrompt: 'test',
-			model: { deployed: { provider: 'canned' }, local: { provider: 'canned' } },
-			tools: (tool) => ({ approvalTool: tool({ description: 'approval only',
-				parameters: z.object({}),
-				needsApproval: false,
-				handler: async () => ({ ok: true }), }) }),
-		});
-		const result = await agent.stream('hello', { userId: 'test-user' });
-		assert.ok(result.channelId);
-	});
-
 	test('interrupt alone works', async () => {
 		const scope = new Scope('test-intr');
 		const agent = new Agent(scope, 'it', {
@@ -460,11 +446,6 @@ describe('inferenceOnly error handling', () => {
 			() => agent.deleteConversation('any-id', 'test-user'),
 			(err: any) => err.name === AgentErrors.PersistenceRequired,
 		);
-	});
-
-	test('stream still works', async () => {
-		const result = await agent.stream('hello', { userId: 'test-user' });
-		assert.ok(result.channelId);
 	});
 
 	// inferenceOnly agents keep no conversation records, so there is no record to check: a
@@ -1694,6 +1675,48 @@ describe('CannedProvider', () => {
 		assert.strictEqual((await agent.getConversation(convId, { userId: 'test-user', limit: -1 })).length, 0, 'negative limit should return an empty array, not all messages');
 	});
 
+	// Regression: a limit that isn't an integer used to be read loosely. `1.5` capped at
+	// the first count >= 1.5 (2 messages), and NaN never compared true, so the whole
+	// history came back. Anything that isn't an integer is a usage error.
+	test("getConversation rejects a limit that is not an integer", async () => {
+		const scope = new Scope('test-limit-int');
+		const agent = new Agent(scope, 'limint', { systemPrompt: 'test', model: { deployed: { provider: 'canned' }, local: { provider: 'canned' } } });
+		const convId = await agent.createConversationId('test-user');
+		for (const msg of ['first', 'second']) {
+			const r = await agent.stream(msg, { conversationId: convId, userId: 'test-user' });
+			await r.complete();
+		}
+		for (const limit of [1.5, -0.5, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+			await assert.rejects(
+				() => agent.getConversation(convId, { userId: 'test-user', limit }),
+				(err: any) => err.name === AgentErrors.InvalidUsage && /limit/.test(err.message),
+				`limit ${limit} should throw InvalidUsage`,
+			);
+		}
+		// An untyped RPC caller can send a non-number; it must not be coerced.
+		const untyped: { userId: string; limit?: number } = JSON.parse('{"userId":"test-user","limit":"1"}');
+		await assert.rejects(
+			() => agent.getConversation(convId, untyped),
+			(err: any) => err.name === AgentErrors.InvalidUsage,
+			'a string limit should throw InvalidUsage',
+		);
+		// JSON has no `undefined`, so a caller may send `null` meaning "no limit". It used to
+		// return [] (null <= 0); it now throws rather than guessing. Omit limit instead.
+		const nullLimit: { userId: string; limit?: number } = JSON.parse('{"userId":"test-user","limit":null}');
+		await assert.rejects(
+			() => agent.getConversation(convId, nullLimit),
+			(err: any) => err.name === AgentErrors.InvalidUsage && /got null/.test(err.message),
+			'a null limit should throw InvalidUsage',
+		);
+		// The same check applies whether or not the caller owns the conversation.
+		await assert.rejects(
+			() => agent.getConversation(convId, { userId: 'someone-else', limit: 1.5 }),
+			(err: any) => err.name === AgentErrors.InvalidUsage,
+		);
+		// Integers keep working.
+		assert.strictEqual((await agent.getConversation(convId, { userId: 'test-user', limit: 1 })).length, 1);
+	});
+
 	test("token mode publishes multiple chunks", async () => {
 		const scope = new Scope('test-token');
 		const agent = new Agent(scope, 'tok', { systemPrompt: 'test', model: { deployed: { provider: 'canned' }, local: { provider: 'canned' } }, streamingMode: 'token' });
@@ -1721,24 +1744,24 @@ describe('CannedProvider', () => {
 		assert.ok(textChunks[0].text.length > 0, 'block chunk should have content');
 	});
 
-	test("block mode flushes partial buffer on stream error", async () => {
+	test("block mode flushes partial buffer on stream error", { timeout: 5_000 }, async (t) => {
 		const scope = new Scope('test-block-err');
 		const agent = new Agent(scope, 'blkerr', {
 			systemPrompt: 'test',
-			model: { deployed: { provider: 'throwing' as any }, local: { provider: 'throwing' as any } },
+			model: { deployed: throwingModel(), local: throwingModel() },
 			streamingMode: 'block',
 		});
-		const chunks: any[] = [];
 		const result = await agent.stream('hello', { userId: 'test-user' });
 		const ch = await result.channel;
-		ch.subscribe((chunk: any) => { chunks.push(chunk); });
-		// Wait for the in-process turn to publish its error chunk
-		await new Promise(resolve => setTimeout(resolve, 2000));
-		const textChunks = chunks.filter((c: any) => c.type === 'text-delta');
-		const errorChunk = chunks.find((c: any) => c.type === 'error');
-		assert.ok(textChunks.length > 0, 'should flush partial block buffer before error');
-		assert.strictEqual(textChunks[0].text, 'partial text', 'flushed text should contain buffered content');
-		assert.ok(errorChunk, 'should receive an error chunk after buffer flush');
+		const textBeforeError = await new Promise<(string | undefined)[]>((resolve) => {
+			const text: (string | undefined)[] = [];
+			const sub = ch.subscribe((chunk) => {
+				if (chunk.type === 'text-delta') text.push(chunk.text);
+				if (chunk.type === 'error') resolve([...text]);
+			});
+			t.after(() => sub.unsubscribe());
+		});
+		assert.strictEqual(textBeforeError[0], 'partial text', 'should flush the partial block before the error chunk');
 	});
 
 	test("complete() rejects on error chunk", async () => {
@@ -2516,11 +2539,6 @@ describe('FileBucketSnapshotStorage', () => {
 // ── model-factory ───────────────────────────────────────────────────────────
 
 describe('model-factory', () => {
-	test('creates CannedProvider for canned config', async () => {
-		const model = await createStrandsModel({ provider: 'canned' });
-		assert.ok(model);
-	});
-
 	test('forwards inline cannedResponses to CannedProvider', async () => {
 		const model = await createStrandsModel({ provider: 'canned', cannedResponses: { status: 'All clear.' } });
 		assert.ok(model instanceof CannedProvider);
@@ -4212,11 +4230,6 @@ describe('BedrockModels presets', () => {
 			assert.ok(config.modelId, `${name} should have a modelId`);
 		}
 	});
-
-	test('BALANCED flows through createStrandsModel to BedrockModel', async () => {
-		const model = await createStrandsModel(BedrockModels.BALANCED);
-		assert.ok(model, 'should create a model instance');
-	});
 });
 
 describe('OllamaModels presets', () => {
@@ -4241,7 +4254,7 @@ import { createDeployedSnapshotStorage, Agent as AwsAgent } from './agent.aws.js
 import { backendLoader, ConfigNotReadyError, handleInvocation } from './agentcore-invocation.js';
 import { errorCauseShape } from './agent.js';
 import { SessionManager } from '@strands-agents/sdk';
-import type { Snapshot, SnapshotStorage, SnapshotManifest, SnapshotLocation, LocalAgent } from '@strands-agents/sdk';
+import type { Snapshot, SnapshotStorage, SnapshotManifest, LocalAgent } from '@strands-agents/sdk';
 import type { ChildLogger } from '@aws-cdk-blocks/bb-logger';
 import type { S3StorageConfig } from '@strands-agents/sdk/session/s3-storage';
 

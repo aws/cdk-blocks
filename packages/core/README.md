@@ -74,7 +74,7 @@ An id is checked at `cdk synth`, not when the scope is constructed:
 
 ## ApiNamespace
 
-`new ApiNamespace<T>(scope: ScopeParent, label: string, handler: ApiHandler<T>, options?: ApiNamespaceOptions): AsyncAPI<T>`, where `handler` is `(context: BlocksContext) => T`. Each method of the returned object becomes an RPC endpoint and a method of the typed client. Clients call the namespace by the name it is exported under, not by `label`.
+`new ApiNamespace<T extends ApiMethodMap<T>>(scope: ScopeParent, label: string, handler: (context: BlocksContext) => T, options?: ApiNamespaceOptions): AsyncAPI<T>`, where `T` is a plain object or a class instance whose public members are all methods. Each method of the returned object becomes an RPC endpoint and a method of the typed client. Clients call the namespace by the name it is exported under, not by `label`.
 
 ```typescript
 import { ApiNamespace } from '@aws-cdk-blocks/core';
@@ -416,7 +416,7 @@ new ApiError(
 | Argument | Required | What it does |
 |---|---|---|
 | `message` | yes | Human-facing text. Crosses the wire, so don't put internals in it. |
-| `status` | yes | HTTP status code. Any number; nothing validates it against a known status. |
+| `status` | yes | HTTP status code, an integer from 200 to 599. A reserved JSON-RPC code (-32768 to -32000, such as `-32601`) is also kept. Any other value (`100`, `600`, `404.5`) is stored and sent as `500`. |
 | `options.name` | no | The structured error name `isBlocksError` / `hasAuthError` match on (e.g. `'ItemNotFoundException'`). Defaults to `'ApiError'`, which carries no meaning, so treat it as "unnamed". |
 | `options.cause` | no | Underlying error. **Stays server-side**, never serialized. |
 | `options.retriable` | no | `true` when the caller can retry the same action without restarting the flow (wrong MFA code, wrong password on re-prompt). Defaults to `false`. |
@@ -437,8 +437,8 @@ How `status` reaches the client over JSON-RPC: an uncaught error inside an RPC m
 
 The client rejects with an `ApiError`:
 
-- A JSON-RPC error with a positive code decodes to the same `status`, `name` and `retriable`.
-- Reserved JSON-RPC codes (`-32600`, `-32700`, …) decode to `status: 500`.
+- A JSON-RPC error with a code from 200 to 599 decodes to the same `status`, `name` and `retriable`.
+- Reserved JSON-RPC codes (`-32600`, `-32700`, …), and any other code, decode to `status: 500`.
 - A response that is not a JSON-RPC envelope, such as a gateway's own `429 {"message":"Too Many Requests"}` or an HTML error page: `status` is the HTTP status (`502` if that status was 2xx) and `message` is the body's `message` when present, else `HTTP <status>`.
 
 ### `isBlocksError(e, name)`
@@ -609,16 +609,66 @@ new Hosting(stack, 'Web', {
 });
 ```
 
-The `framework` option selects the frontend type: `'spa' | 'static' | 'nextjs'`. When omitted, it is detected from your app's own `package.json` (not `node_modules`): a `next` dependency → `nextjs`; otherwise `spa`; and `static` when there is no `package.json`. Set `framework: 'spa'` to override the detection, for example when a stray `next` dependency would trigger a Next.js/OpenNext build.
+The `framework` option selects the frontend type: `'nextjs' | 'nitro' | 'nuxt' | 'astro' | 'sveltekit' | 'spa' | 'static'` (`nuxt` is an alias of `nitro`). When omitted, it is detected from your app's own `package.json` (its `dependencies`, `devDependencies` and `peerDependencies`, not `node_modules`), and the first match wins: a `next` dependency → `nextjs`; then `nuxt`, `nitropack`, `@solidjs/start`, `@analogjs/platform-server` or `@tanstack/start` → `nitro`; then `astro` → `astro`; then `@sveltejs/kit` → `sveltekit`; otherwise (including when there is no `package.json`) `spa`. `static` is never detected, so set it explicitly. Set `framework: 'spa'` to override the detection, for example when a stray `next` dependency would trigger a Next.js/OpenNext build.
 
-`buildCommand` runs during synth, with `BLOCKS_API_URL` set to the backend the frontend talks to, and then the framework adapter runs its own build (OpenNext, Nitro, Astro, SvelteKit). Before `buildCommand` runs, `Hosting` refuses a framework version its adapter doesn't support, so a deploy doesn't wait for a build that is then rejected: SvelteKit 3 fails with `UnsupportedSvelteKitVersionError` (Hosting supports SvelteKit 2; see the `@aws-cdk-blocks/hosting` README). Two synths skip both:
+`buildCommand` runs during synth, with `BLOCKS_API_URL` set to the backend the frontend talks to, and then the framework adapter runs its own build (OpenNext, Nitro, Astro, SvelteKit). Before `buildCommand` runs, `Hosting` refuses a framework version its adapter doesn't support, so a deploy doesn't wait for a build that is then rejected: SvelteKit 3 fails with `UnsupportedSvelteKitVersionError` (Hosting supports SvelteKit 2; see the `@aws-cdk-blocks/hosting` README).
+
+The Next.js, Nuxt (Nitro), Astro and SvelteKit adapters build the app themselves, so their apps can leave `buildCommand` out: `Hosting` then runs the adapter even when no build output exists yet, and the adapter's build adds what the deploy needs (OpenNext, Astro's and SvelteKit's Node server adapter). An Astro app without a server adapter needs this, because its own `npm run build` fails before the adapter can add one. With a `buildCommand`, with a `customAdapter`, on a deploy with `BLOCKS_SKIP_FRONTEND_BUILD=1`, or for `spa` and `static`, the build output dir (`buildOutputDir`, else `dist`, `.next` for Next.js, `.output` for Nitro, `build` for SvelteKit) has to exist when the build has run. Only the `spa` and `static` adapters deploy from `buildOutputDir`; the other adapters read their own output dir.
+
+Two synths skip both builds:
 
 - **Destroy.** `npm run destroy` and `npm run sandbox:destroy` reuse the build output already on disk and build only when there is none, for example on a fresh clone. Each framework adapter checks the output it deploys: a Next.js destroy reuses the `.open-next/` output of an earlier deploy, and with only `.next/` (after a plain `next build`) OpenNext still builds. An exported `BLOCKS_SKIP_FRONTEND_BUILD=1` doesn't apply to a destroy.
 - **A deploy with `BLOCKS_SKIP_FRONTEND_BUILD=1`**, for example `BLOCKS_SKIP_FRONTEND_BUILD=1 npm run deploy`, deploys what is already in the build output directory. A missing build output (the output directory, or the output the framework adapter deploys, such as Next.js's `.open-next/`) fails the synth with a message naming the variable. The build bakes in `BLOCKS_API_URL`, so only reuse a build made for the same backend; a deploy never reuses one on its own.
 
+Files whose name carries a content hash are uploaded with `Cache-Control: public, max-age=31536000, immutable`, and everything else is revalidated on each load. The framework adapter names the hashed paths: `assets/*` for a Vite SPA, `_next/static/*`, `_nuxt/*` and `_astro/*` for Next.js, Nuxt and Astro. A bundler that writes hashed files elsewhere, such as Bun (`bun build ./index.html`) or Parcel at the build root (`index-a1b2c3d4.js`), needs them listed in `immutablePaths`, as globs relative to the build output directory:
+
+```ts
+new Hosting(blocksStack, 'Hosting', {
+  root: join(__dirname, '..'),
+  framework: 'spa',
+  buildCommand: 'bun run build',
+  buildOutputDir: 'dist',
+  immutablePaths: ['*-????????.js', '*-????????.css'],
+  api: blocksStack,
+});
+```
+
+List only files whose name changes when their content does: a browser keeps an `immutable` file for a year without asking again. A pattern fails synth with `InvalidImmutablePathError` when it is absolute, contains `..`, ends in `.html`, or matches the root `index.html` (`*`, `**`, `**/*`) or an HTML file in the build output. As in the upload, `*` and `?` also match `/`, so `docs/*` fails when the build writes `docs/a/index.html`.
+
 `buildRetentionDays` (default 30) is how many days superseded builds are kept for rollback. It maps to the hosting construct's `storage.buildRetentionDays` and must be ≥ `skewProtection.maxAge` in days. The [`@aws-cdk-blocks/hosting` README](../hosting/README.md) has the retention and cleanup rules.
 
-**The Lambda@Edge stack.** An app with Lambda@Edge functions (a Next.js `runtime: 'edge'` route, or middleware built as Lambda@Edge) in a stack outside `us-east-1` gets a second stack in `us-east-1` that holds them. CDK names it `edge-lambda-stack-<hash>`, a name that doesn't say which app it belongs to; with `defaults.appIdentity` set, `Hosting` names it `<id>-edge` (see [Running many apps in one AWS account](#running-many-apps-in-one-aws-account-a-shared-platform)). `NODE_OPTIONS="--conditions=cdk" npx cdk ls` lists it with the app's stacks, and `npm run sandbox:destroy` deletes it with the sandbox. `npm run destroy` doesn't select stacks, so delete a production app's stacks by name, the app stack first; the `@aws-cdk-blocks/hosting` README's "Edge routes" section has the steps.
+**The Lambda@Edge stack.** An app with Lambda@Edge functions (a Next.js `runtime: 'edge'` route, or middleware built as Lambda@Edge) in a stack outside `us-east-1` gets a second stack in `us-east-1` that holds them. CDK names it `edge-lambda-stack-<hash>`, a name that doesn't say which app it belongs to; with `defaults.appIdentity` set, `Hosting` names it `<id>-edge` (see [Running many apps in one AWS account](#running-many-apps-in-one-aws-account-a-shared-platform)). `NODE_OPTIONS="--conditions=cdk" npx cdk ls` lists it with the app's stacks, and `npm run sandbox:destroy` deletes it with the sandbox. `npm run destroy` leaves it: the app stack depends on it, so it is not the app stack's to delete. After the app stack is gone, the command names the stack, its Region and the `cdk destroy` command that deletes it; the `@aws-cdk-blocks/hosting` README's "Edge routes" section has the steps.
+
+**What `npm run destroy` deletes.** The production stack (`<stackId>-prod`) and the stack `Hosting` adds for it in `us-east-1` for the CloudFront 5xx alarm, `<stackId>-prod-CfMonitoring-<hash>`, when the app's Region is not `us-east-1`. It deletes the monitoring stack first, and looks each stack up in its own Region, so a destroy that stopped halfway finishes when you run it again. It never deletes another stack of the CDK app:
+
+- A stack the production stack depends on (the Lambda@Edge stack, a VPC lookup stack, a stack you share between apps) stays, and the command lists the ones still deployed.
+- A stack of your own that depends on the production stack stops the destroy before anything is deleted. Delete that stack first, then run `npm run destroy` again.
+
+**What a destroy empties when it retries.** A stack delete can fail on a bucket that still holds objects, so both destroy commands empty buckets before they try again, in the account that the credential check verified and nowhere else:
+
+- `npm run destroy` empties only a bucket that S3 refused to delete because it still holds objects: CloudFormation reported, in the attempt that just failed, a `DELETE_FAILED` event of that `AWS::S3::Bucket` with the reason `BucketNotEmpty`. A bucket the stack keeps (`RemovalPolicy.RETAIN`, such as the data buckets of an app with production defaults) is never emptied, also when the delete failed on something else, such as a throttle. When the attempt's events can't be told apart from earlier ones or can't be read, nothing is emptied and the destroy is retried as it is.
+- `npm run sandbox:destroy` empties every bucket of the sandbox's stacks, as before: a sandbox is disposable.
+
+**Stacks in a second Region and CDK bootstrap.** `npm run deploy` synthesizes the app, then checks that CDK is bootstrapped in every Region its stacks deploy to, before it deploys anything. An app outside `us-east-1` with `Hosting` on CloudFront and a resolved `env` deploys the monitoring stack to `us-east-1`, so that Region needs a bootstrap too; the deploy stops with the `npx cdk bootstrap aws://<account>/us-east-1` command when it has none.
+
+**A first deploy that fails.** With production defaults, the resources that hold data have the removal policy `RETAIN` and deletion protection, so that a destroy keeps the data. CloudFormation applies the policy to a rollback as well. When the first `npm run deploy` of an app fails after it started to create such a resource, the rollback does not delete the resource (`DELETE_SKIPPED`), and the resource stays in the account. The next deploy creates the stack again, and fails on each of those resources whose name the app fixes, such as the Aurora cluster of a `Database`, a DynamoDB table or a `FileBucket` bucket:
+
+```text
+Resource of type 'AWS::RDS::DBCluster' with identifier '<stack>-<scope>-<id>' already exists.
+```
+
+After a first deploy that fails and rolls back, `npm run deploy` therefore names the resources that stop the next deploy:
+
+- The resources that this deploy started to create and the rollback did not delete.
+- The resources that the deploy could not create because the name is taken. CloudFormation reports the name, not what the resource belongs to: it can be left from an earlier deploy that failed, kept with its data when a production stack was destroyed, or part of something else.
+
+For each one it prints an AWS CLI command that shows the resource (for example when it was created, or the stack that its `aws:cloudformation:*` tags name), so that you can tell which case it is. It prints no command that changes or deletes a resource, and it deletes nothing. Before you delete one yourself, make sure that nothing needs what it holds: a `Database` runs its migrations during the deploy, and a resource of a destroyed stack holds that stack's data. Back it up first if in doubt, and turn off its deletion protection.
+
+The list comes from the stack's CloudFormation events, which the deploy reads with its own credentials, in the account they were verified for. When it can't read them (for example, credentials that may only assume the CDK roles), the deploy fails as before, without the list. A failed update of a deployed stack prints no list.
+
+**Where the deploy synthesizes.** Each `npm run deploy` synthesizes into a directory of its own, `.cdk-blocks-sandbox/deploy-<random>/`, checks that assembly and deploys it, so a second deploy of the same checkout can't put another assembly in its place. When the deploy ends, successfully or not, it copies the assembly into the CDK output directory (`cdk.out`, or `output` in `cdk.json`) and removes its own directory. The copy replaces the files of the same name and leaves every other file there, as a `cdk synth` into that directory does. It holds the CDK CLI's lock on that directory (`synth.lock`) while it copies, and is skipped with a warning while another process writes there or a CDK command reads the assembly there. So `cdk.out/<stack>.blocks-iam.json` is the report of the last deploy that copied, although the `IAM report` line printed during the synth names the temporary directory.
+
+**One synth of a checkout at a time.** Generating the client and synthesizing write files that every command of the checkout shares: `cdk-blocks/client.js`, the frontend build, and the `.hosting` directory. `npm run deploy`, `npm run destroy`, `npm run sandbox`, `npm run sandbox:deploy` and `npm run sandbox:preview` therefore hold a lock, `.cdk-blocks-sandbox/synth.pid`, from before they generate the client until their synth has finished. A command that finds it held by a running command stops at once, before it generates or builds anything, and names that command and its pid: wait for its synth, then run the command again. The deploy of the synthesized assembly runs without the lock, so a second deploy can start as soon as the first one has synthesized. A deploy also reads its stack outputs from a document of its own, and replaces `.cdk-blocks-sandbox/outputs.production.json` only when it has succeeded.
 
 ### Front door and its settings
 
@@ -705,6 +755,8 @@ if (!sandboxMode || previewMode) {
 
 Tear a preview sandbox down with `npm run sandbox:destroy`.
 
+A top-level prop that `Hosting` doesn't read, such as a misspelled setting or a prop of `@aws-cdk-blocks/hosting`'s `HostingConstruct` like `cdn`, gets a synth warning, `@aws-cdk-blocks/core:UnknownHostingProp`, naming the key. It has no effect. TypeScript already rejects such a key in an object literal; the warning covers config written in JavaScript, read from JSON or spread from another object. Set the door's settings in `frontDoor.features` (or the top-level `Hosting` settings) instead.
+
 ## Building Blocks
 
 `npm run docs` lists every Building Block, and `npm run docs <Block>` prints one block's README. The `Pipeline` CI/CD construct is documented in the [`@aws-cdk-blocks/pipeline` README](../pipeline/README.md).
@@ -754,13 +806,15 @@ At startup the dev server regenerates `cdk-blocks/client.js` from your backend. 
 
 ## Script output (`BLOCKS_LOG_LEVEL`)
 
-The lifecycle scripts in `@aws-cdk-blocks/core/scripts` (`deploy`, `destroy`, `startSandbox`, `destroySandbox`, `startDevServer`, which the generated `npm run deploy` / `sandbox` / `sandbox:destroy` / `destroy` / `dev` scripts call) read the `BLOCKS_LOG_LEVEL` environment variable to decide how much to print:
+The lifecycle scripts in `@aws-cdk-blocks/core/scripts` (`deploy`, `destroy`, `startSandbox`, `destroySandbox`, `startDevServer`, which the generated `npm run deploy` / `sandbox` / `sandbox:destroy` / `destroy` / `dev` scripts call) read the `BLOCKS_LOG_LEVEL` environment variable to decide how much to print.
+
+The generated scripts run these through the `aws-cdk-blocks` task runner, which sets `BLOCKS_LOG_LEVEL` for them: `normal` by default, `quiet` with `--quiet`, `verbose` with `--verbose`, `debug` with `--debug`, or the value you set yourself (`BLOCKS_LOG_LEVEL=verbose npm run deploy`). So `normal` is what `npm run deploy` prints unless you choose another level. The "unset" row applies when your own code calls the scripts directly.
 
 | `BLOCKS_LOG_LEVEL` | What prints |
 |---|---|
 | unset (or any other value) | Everything: every progress step and the raw CDK output, as at `verbose`, plus the dev server's RPC error stack traces. |
-| `quiet` | Errors and final results only. CDK output is hidden while it runs. |
-| `normal` | Short progress steps and results. CDK output is condensed into a few lines (`Synthesizing app...`, a resource count); failure and rollback lines still print as they happen. |
+| `quiet` | Errors and final results only. CDK output, synth warnings included, is hidden while it runs. |
+| `normal` | Short progress steps and results. CDK output is condensed into a few lines (`Synthesizing app...`, a resource count); failure and rollback lines still print as they happen, and so does every synth warning (a CDK warning annotation, such as `@aws-cdk-blocks/hosting:PlainHttpFrontDoor`), once, with its construct path and how to acknowledge it. |
 | `verbose` | The same lines as unset: every progress step plus the raw CDK output (the dev server leaves out RPC error stack traces, see below). |
 | `debug` | `verbose` plus stack traces for errors the scripts catch and report as warnings. |
 

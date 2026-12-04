@@ -544,7 +544,8 @@ const itemSchema = z.object({
   sk: z.string(),
   data: z.string(),
   timestamp: z.number(),
-  optional: z.string().optional()
+  optional: z.string().optional(),
+  tags: z.array(z.string().min(1)).optional(),
 });
 
 type Item = z.infer<typeof itemSchema>;
@@ -1364,6 +1365,10 @@ export const api = new ApiNamespace(scope, 'api', (context) => ({
     return { success: true };
   },
 
+  async kvObjIncrement(...args: Parameters<typeof objStore.increment>) {
+    return await objStore.increment(...args);
+  },
+
   // ------------------------------------------------------------------------
   // KVStore with schema validation
   // ------------------------------------------------------------------------
@@ -1408,6 +1413,14 @@ export const api = new ApiNamespace(scope, 'api', (context) => ({
   async tableDelete(...args: Parameters<typeof table.delete>) {
     await table.delete(...args);
     return { success: true };
+  },
+
+  async tableIncrement(...args: Parameters<typeof table.increment>) {
+    return await table.increment(...args);
+  },
+
+  async tableAppendTags(key: Parameters<typeof table.get>[0], tags: string[]) {
+    return await table.appendToList(key, 'tags', tags);
   },
 
   async tableQuery(...args: Parameters<typeof table.query>) {

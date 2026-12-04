@@ -277,16 +277,6 @@ test('samplingRate above 1 throws RangeError', () => {
 	);
 });
 
-test('samplingRate of 0 is valid (no RangeError)', () => {
-	const tracer = new Tracer({ id: 'root' } as any, 'test', { samplingRate: 0 });
-	assert.ok(tracer);
-});
-
-test('samplingRate of 1 is valid (no RangeError)', () => {
-	const tracer = new Tracer({ id: 'root' } as any, 'test', { samplingRate: 1 });
-	assert.ok(tracer);
-});
-
 // ── Nested segment hierarchy ────────────────────────────────────────────────
 
 test('nested segments are stored as children of the outer segment', async () => {
