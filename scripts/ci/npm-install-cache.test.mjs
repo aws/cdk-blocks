@@ -76,19 +76,41 @@ describe('npm-install node_modules cache', () => {
 	it('keys on the runner OS, CPU and the resolved Node version', () => {
 		for (const part of ['runner.os', 'runner.arch', 'steps.node.outputs.node-version'])
 			assert.ok(restore.with.key.includes(part), `the key has no ${part}`);
+		// steps.node is setup-node, and it runs first: otherwise the expression is
+		// empty and the key silently drops the Node version.
+		const steps = action.runs.steps;
+		const node = steps.findIndex((s) => s.id === 'node' && String(s.uses).startsWith('actions/setup-node@'));
+		assert.ok(node >= 0 && node < steps.indexOf(restore), 'setup-node (id: node) must run before the restore');
 	});
 
 	// PR runs read entries main saved, and the jobs that restore them hold AWS
-	// credentials, so only the push-to-main workflow may save.
+	// credentials, so only the workflow that saves on main may pass `save`, with
+	// any value (an expression or 'TRUE' would still save), from any workflow or
+	// composite action.
 	it('is saved only by node-modules-cache.yml', () => {
-		const dir = `${ROOT}.github/workflows/`;
-		const savers = readdirSync(dir)
-			.filter((file) => /\.ya?ml$/.test(file))
-			.filter((file) => {
-				const steps = Object.values(parse(readFileSync(dir + file, 'utf8')).jobs ?? {}).flatMap((job) => job.steps ?? []);
-				return steps.some((step) => String(step.uses).includes('actions/npm-install') && String(step.with?.save) === 'true');
-			});
-		assert.deepEqual(savers, ['node-modules-cache.yml']);
+		const files = [
+			...readdirSync(`${ROOT}.github/workflows/`)
+				.filter((file) => /\.ya?ml$/.test(file))
+				.map((file) => `.github/workflows/${file}`),
+			...readdirSync(`${ROOT}.github/actions/`)
+				.filter((dir) => dir !== 'npm-install')
+				.map((dir) => `.github/actions/${dir}/action.yml`),
+		];
+		const savers = files.filter((file) => {
+			const doc = parse(readFileSync(ROOT + file, 'utf8'));
+			const jobSteps = Object.values(doc.jobs ?? {}).flatMap((job) => job.steps ?? []);
+			const steps = [...jobSteps, ...(doc.runs?.steps ?? [])];
+			const saves = (step) => String(step.uses).includes('actions/npm-install') && step.with?.save !== undefined;
+			return steps.some(saves);
+		});
+		assert.deepEqual(savers, ['.github/workflows/node-modules-cache.yml']);
+	});
+
+	it('is saved only on main', () => {
+		const doc = parse(readFileSync(`${ROOT}.github/workflows/node-modules-cache.yml`, 'utf8'));
+		assert.deepEqual(Object.keys(doc.on).sort(), ['push', 'schedule', 'workflow_dispatch']);
+		assert.deepEqual(doc.on.push.branches, ['main']);
+		for (const job of Object.values(doc.jobs)) assert.equal(job.if, "github.ref == 'refs/heads/main'");
 	});
 
 	it('saves the same paths it restores', () => {

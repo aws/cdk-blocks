@@ -26,6 +26,8 @@ concurrency:
 jobs:
   save:
     name: Save node_modules
+    # A dispatch on another branch would save an entry that branch's PRs read.
+    if: github.ref == 'refs/heads/main'
     # The runner PR Checks restores it on (the key includes the OS and CPU).
     runs-on: ubuntu-latest
     timeout-minutes: 20
