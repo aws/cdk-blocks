@@ -1,214 +1,39 @@
 # AWS CDK Blocks Kotlin – Agent Guide
 
-Context for AI coding agents working in this repository.
+Rules for this directory that no build file, test or CI check states. Paths are relative to `native/kotlin/`.
 
-## Project Overview
+CI runs the jobs in `.github/workflows/native-kotlin-analysis.yml` and the Kotlin legs of `.github/workflows/native-sdk-e2e.yml`. `./run-e2e.sh --target jvm|ios|android` runs the e2e leg locally.
 
-A Gradle plugin + runtime that generates type-safe Kotlin client code from OpenRPC specifications. Three modules:
+## Module dependencies
 
-- **codegen** — pure JVM: parser → model builder → Kotlin code generator
-- **plugin** — Gradle plugin wiring codegen into Android/KMP build variants
-- **runtime** — Kotlin Multiplatform library (Android, iOS, JVM, Desktop): HTTP client, WebSocket, file handles, OIDC auth
+No check enforces these edges, so an added dependency passes CI:
 
-Plus **fixture-goldens**, a check-only module (not published) that compiles every codegen fixture's Kotlin golden against the runtime, and runs round-trip tests that decode and encode real wire JSON through the goldens of the fixtures that have them (`fixture-goldens/round-trips/<fixture>/`, each compiled against that fixture's golden only).
+- `codegen` does not depend on `runtime`. They ship independently and `codegen` runs at build time only.
+- `runtime` does not depend on `codegen` or `plugin`. It is the only module shipped inside apps.
+- `plugin` depends on `codegen` only, never on `runtime`.
 
-## Key File Paths
+A change that needs a new edge has the wrong approach. Reconsider it.
 
-### Codegen Module
+## Checks CI does not run
 
-| Purpose | Path |
-|---------|------|
-| OpenRPC parser | `codegen/src/main/java/com/aws/blocks/kotlin/parser/OpenRpcParser.kt` |
-| Model builder (3-pass pipeline) | `codegen/src/main/java/com/aws/blocks/kotlin/builder/CodegenModelBuilder.kt` |
-| Kotlin code generator | `codegen/src/main/java/com/aws/blocks/kotlin/generator/KotlinCodeGenerator.kt` |
-| Transferable serializer generator | `codegen/src/main/java/com/aws/blocks/kotlin/generator/TransferableSerializerGenerator.kt` |
-| Naming utilities | `codegen/src/main/java/com/aws/blocks/kotlin/generator/Names.kt` |
-| RpcModel (parser output) | `codegen/src/main/java/com/aws/blocks/kotlin/model/RpcModel.kt` |
-| CodegenModel + ResolvedType | `codegen/src/main/java/com/aws/blocks/kotlin/model/CodegenModel.kt` |
-| Constraints | `codegen/src/main/java/com/aws/blocks/kotlin/model/Constraints.kt` |
+- CI does not build `example/android` or `example/kmp`. Each is its own Gradle build and reads a gitignored spec emitted from `example/typescript`. After a change to the plugin DSL or to the generated API surface, run `cd example/android && ./gradlew :app:assembleDebug` and fix the app code that no longer compiles.
+- After a parser or model-builder change, run `cd example/android && ./gradlew :app:cdkBlocksDumpModel` and read the dumped types, namespaces and relationships. Tests assert on chosen cases; the dump shows the whole model for a real spec.
+- After a generator change, read the regenerated goldens in `../codegen-fixtures/*/kotlin/`. The golden tests prove the output is stable and compiles, not that the API is the one you intended.
 
-### Plugin Module
+## Android credential store
 
-| Purpose | Path |
-|---------|------|
-| Plugin entry point | `plugin/src/main/kotlin/com/aws/blocks/plugin/CdkBlocksCodegenPlugin.kt` |
-| Extension DSL | `plugin/src/main/kotlin/com/aws/blocks/plugin/CdkBlocksExtension.kt` |
-| Codegen Gradle task | `plugin/src/main/kotlin/com/aws/blocks/plugin/CdkBlocksCodegenTask.kt` |
-| Dump model task | `plugin/src/main/kotlin/com/aws/blocks/plugin/CdkBlocksDumpModelTask.kt` |
+The e2e sign-in tests cover the normal reads and writes of `KeyValueStore.android.kt` and `LegacyPrefsFile.android.kt`. They do not cover the upgrade path, because a fresh install has no legacy file. Before a release that changes either file, check on an emulator:
 
-### Runtime Module (Kotlin Multiplatform)
+- Install a 0.2.0 build, sign in, then upgrade. `shared_prefs/cookies.xml` is deleted and the `_androidx_security_master_key_` alias is kept.
+- A plain `cookies.xml` that the application wrote itself is left alone.
+- On API 24+, a legacy file written by an earlier process and never opened in this one is deleted. `deleteSharedPreferences` is reported to return false for this case on some builds.
+- On API 33+, a `KeyStoreException` is classified as the intended fault.
 
-| Purpose | Path |
-|---------|------|
-| HTTP client | `runtime/src/commonMain/kotlin/com/aws/blocks/kotlin/BlocksClient.kt` |
-| Server configuration | `runtime/src/commonMain/kotlin/com/aws/blocks/kotlin/BlocksServer.kt` |
-| Request envelope | `runtime/src/commonMain/kotlin/com/aws/blocks/kotlin/BlocksRequest.kt` |
-| HTTP client factory | `runtime/src/commonMain/kotlin/com/aws/blocks/kotlin/HttpClientFactory.kt` |
-| Cookie storage | `runtime/src/commonMain/kotlin/com/aws/blocks/kotlin/PersistentCookiesStorage.kt` |
-| WebSocket channel | `runtime/src/commonMain/kotlin/com/aws/blocks/kotlin/realtime/RealtimeChannel.kt` |
-| Connection pool | `runtime/src/commonMain/kotlin/com/aws/blocks/kotlin/realtime/WebSocketPool.kt` |
-| File download handle | `runtime/src/commonMain/kotlin/com/aws/blocks/kotlin/filebucket/FileDownloadHandle.kt` |
-| File upload handle | `runtime/src/commonMain/kotlin/com/aws/blocks/kotlin/filebucket/FileUploadHandle.kt` |
-| OIDC auth client | `runtime/src/commonMain/kotlin/com/aws/blocks/kotlin/oidc/OidcClient.kt` |
-| Exception hierarchy | `runtime/src/commonMain/kotlin/com/aws/blocks/kotlin/exceptions/` |
-| JSON utilities | `runtime/src/commonMain/kotlin/com/aws/blocks/kotlin/json/BlocksJson.kt` |
+The runtime reads nothing from the legacy `EncryptedSharedPreferences` file. Do not add `androidx.security:security-crypto` back to read it.
 
-### Example Apps & Spec
+## Changeset bump type
 
-| Purpose | Path |
-|---------|------|
-| Example spec file | `example/typescript/cdk-blocks/blocks.spec.json` |
-| Android example app | `example/android/app/` |
-| Android app build config | `example/android/app/build.gradle.kts` |
-| Android: MainActivity | `example/android/app/src/main/java/com/aws/blocks/example/MainActivity.kt` |
-| Android: CursorTracker | `example/android/app/src/main/java/com/aws/blocks/example/CursorTracker.kt` |
-| Android: FileTransfer | `example/android/app/src/main/java/com/aws/blocks/example/FileTransfer.kt` |
-| KMP example app | `example/kmp/composeApp/` |
-| KMP app build config | `example/kmp/composeApp/build.gradle.kts` |
-| KMP: App (shared UI) | `example/kmp/composeApp/src/commonMain/kotlin/com/aws/blocks/example/App.kt` |
-
-## Build and Test Commands
-
-```bash
-# Build all modules (codegen, plugin, runtime)
-./gradlew build
-
-# Run codegen tests only
-./gradlew :codegen:test
-
-# Run plugin tests only
-./gradlew :plugin:test
-
-# Compile every codegen fixture's Kotlin golden (../codegen-fixtures/*/kotlin/), one compilation per fixture
-bash scripts/compile-fixture-goldens.sh
-
-# Round-trip wire JSON through the goldens of fixtures with tests in fixture-goldens/round-trips/<fixture>/ (JVM)
-./gradlew :fixture-goldens:roundTripFixtureGoldens
-
-# Clean everything (useful after spec changes)
-./gradlew clean
-```
-
-The e2e suite (`e2e/`) is also its own Gradle build, driven by `run-e2e.sh`, which generates the
-spec from `test-apps/native-bindings`, runs codegen, starts the dev server and runs one target's
-tests. One `commonTest` suite runs on all three targets.
-
-```bash
-# E2E on the JVM (default), the iOS simulator, or an Android emulator
-./run-e2e.sh --target jvm
-./run-e2e.sh --target ios
-./run-e2e.sh --target android   # boot an emulator first; the script does not
-
-# Against an already-running endpoint, skipping the local dev server
-./run-e2e.sh --target android --blocks-url https://example.com/cdk-blocks/api
-```
-
-The Android target runs as an instrumented test APK (`connectedAndroidDeviceTest`), which is the
-only way to exercise the runtime's Android source set: the Android Keystore-backed credential store,
-the cookie jar built on it, the `androidx.startup` context wiring. `BLOCKS_URL` and `RUN_OIDC` reach
-the device as instrumentation arguments, and `run-e2e.sh` forwards the device's port 3001 to the
-host with `adb reverse` so one `BLOCKS_URL` works on every target.
-
-Each example app is its own Gradle build that composes this one in, so its tasks are not in the
-root build and are run from the app's own directory. Both read a `blocks.spec.json` emitted from
-`example/typescript`, which is gitignored, so a fresh checkout has no spec to generate from until
-one exists.
-
-```bash
-# Generate code for the Android example app (debug variant)
-cd example/android && ./gradlew :app:cdkBlocksCodegenDebug
-
-# Build the Android example app (triggers codegen automatically)
-cd example/android && ./gradlew :app:assembleDebug
-
-# Build the KMP example app (desktop target)
-cd example/kmp && ./gradlew :composeApp:desktopJar
-
-# Dump the intermediate model (useful for debugging spec interpretation)
-cd example/android && ./gradlew :app:cdkBlocksDumpModel
-
-# Check generated output location (Android)
-find example/android/app/build/generated/source/cdk/blocks/debug -name "*.kt"
-
-# Check generated output location (KMP)
-find example/kmp/composeApp/build/generated/source/cdk/blocks/commonMain -name "*.kt"
-```
-
-## Module Dependency Rules
-
-These constraints must be maintained:
-
-| Rule | Reason |
-|------|--------|
-| `codegen` must NOT import Android APIs | It's a pure JVM library; must run on CI without Android SDK |
-| `codegen` must NOT depend on `runtime` | They ship independently; codegen runs at build time only |
-| `runtime` must NOT depend on `codegen` or `plugin` | It's a runtime-only KMP library |
-| `plugin` depends on `codegen` only | Plugin invokes codegen; must not depend on runtime |
-| Generated code depends on `runtime` only | Generated .kt files import from `com.aws.blocks.kotlin.*` |
-
-If you find yourself needing to break one of these rules, something is wrong with the approach — reconsider.
-
-## Common Workflows
-
-### After changing the parser (`OpenRpcParser`)
-
-1. Run `./gradlew :codegen:test` to verify parsing still works
-2. Run `cd example/android && ./gradlew :app:cdkBlocksDumpModel` to verify the model looks correct
-3. Run `cd example/android && ./gradlew :app:assembleDebug` to verify generated code compiles
-
-### After changing the model builder (`CodegenModelBuilder`)
-
-1. Run `./gradlew :codegen:test`
-2. Run `cd example/android && ./gradlew :app:cdkBlocksDumpModel` — inspect type definitions, namespaces, relationships
-3. Run `cd example/android && ./gradlew :app:assembleDebug` to verify end-to-end
-
-### After changing the generator (`KotlinCodeGenerator`)
-
-1. Run `./gradlew :codegen:test`
-2. If the output changed: regenerate the goldens (`../codegen-fixtures/regenerate-all.sh`), then run `bash scripts/compile-fixture-goldens.sh` — the golden tests only compare text, this compiles them — and `./gradlew :fixture-goldens:roundTripFixtureGoldens`, which checks the compiled goldens read and write the wire format (CI runs both in the `fixture-goldens` job of `.github/workflows/native-kotlin-analysis.yml`)
-3. Run `cd example/android && ./gradlew clean :app:assembleDebug` — clean build ensures no stale output
-4. Inspect generated files: `find example/android/app/build/generated/source/cdk/blocks/debug -name "*.kt"`
-5. Verify the example app still compiles and the generated API surface matches expectations
-
-### After changing the runtime
-
-1. Run `./gradlew :runtime:build`
-2. Run `cd example/android && ./gradlew :app:assembleDebug` to verify the Android example app still links correctly
-3. If you changed `BlocksClient` or transferable hydration, verify the example app runs on an emulator
-4. If you changed an Android-only source (storage, cookies, context wiring), run `./run-e2e.sh --target android` against a booted emulator — the host JVM has no equivalent of those paths
-5. If you changed the Android credential store (`KeyValueStore.android.kt`,
-   `LegacyPrefsFile.android.kt`), the step above covers its normal reads and writes: the e2e
-   sign-in tests reach the real Keystore through the cookie jar. What they do not reach is the
-   deletion of an `EncryptedSharedPreferences` file left by 0.2.0 or earlier, since a fresh install
-   has none, and the API 33+ `KeyStoreException` fault classification. Exercise those on an emulator
-   before release: install a 0.2.0 build and sign in, upgrade, and check that
-   `shared_prefs/cookies.xml` is gone while the `_androidx_security_master_key_` alias is kept; check
-   that a plain `cookies.xml` the application wrote itself is left alone; and, on API 24+, check the
-   deletion of a file written by an earlier process and never opened in this one, which is where
-   `deleteSharedPreferences` is reported to return false on some builds. The runtime no longer
-   depends on `androidx.security:security-crypto`, so it reads nothing from that file: never add the
-   library back to read it.
-
-### After changing the plugin DSL
-
-1. Run `./gradlew :plugin:test`
-2. Verify the example app's `build.gradle.kts` still configures correctly
-3. Run `cd example/android && ./gradlew :app:assembleDebug`
-
-### After updating the spec file
-
-1. Run `cd example/android && ./gradlew :app:cdkBlocksDumpModel` to verify parsing
-2. Run `cd example/android && ./gradlew clean :app:assembleDebug`
-3. Fix any compilation errors in the example app from changed API signatures
-
-## Changesets
-
-Changes to this package need a changeset in `native/kotlin/.changeset/`, keyed
-`"aws-cdk-blocks-kotlin"`. The version in `package.json` is the source of truth and
-`gradle.properties` follows it, so run `scripts/sync-version.sh` after any bump.
-
-Pick the bump type by what the change does to a caller. From 1.0.0 the package follows
-semantic versioning, so these are not interchangeable:
+Nothing checks that the bump type matches the API change. Pick it by what the change does to a caller:
 
 | Bump | Use for |
 |------|---------|
@@ -216,15 +41,8 @@ semantic versioning, so these are not interchangeable:
 | `minor` | New public API that existing code keeps compiling against |
 | `patch` | Fixes and internal changes with no public API change |
 
-Before 1.0.0 every breaking change was filed as `minor`, because a `minor` bump on a
-`0.x` version is already breaking under semver. That is no longer true: a `minor`
-release off 1.x reads as safe to tools that resolve ranges, such as Dependabot,
-Renovate, or a `1.+` Gradle constraint, and they will pull it in without review. A
-source-breaking change filed as `minor` now ships to those callers as a silent break.
+Before 1.0.0 every breaking change was filed as `minor`. From 1.0.0 that is wrong: Dependabot, Renovate and a `1.+` Gradle constraint pull a `minor` release in without review, so a source-breaking change filed as `minor` ships to those callers as a silent break.
 
-The changeset text becomes the public changelog entry, so keep it terse and about
-consumers only: write the minimum a reader needs to judge how the change affects their
-app. Leave out implementation details such as class names, file names, internal
-mechanisms, and how the change was tested; those belong in the PR description. For
-example, write "Drop the `androidx.security:security-crypto` dependency from the
-Android runtime." rather than explaining how the old credential file is now cleaned up.
+## Changeset text
+
+The changeset text becomes the public changelog entry. Write the minimum a consumer needs to judge how the change affects their app. Leave out class names, file names, internal mechanisms and how the change was tested; those belong in the PR description. Write "Drop the `androidx.security:security-crypto` dependency from the Android runtime." rather than an account of how the old credential file is cleaned up.
