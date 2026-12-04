@@ -14,7 +14,7 @@
  * Inside the trust boundary: errors are mapped **without** enumeration masking,
  * so an unknown user is `UserNotFoundException` (404) and an unknown group
  * `ResourceNotFoundException` (404) — the only surface where those names
- * appear. `getUser` returns `null` instead (G3).
+ * appear. `getUser` returns `null` instead: a read that finds nothing does not throw.
  *
  * Internal — not exported from any package entry.
  *

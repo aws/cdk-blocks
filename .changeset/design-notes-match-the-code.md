@@ -9,6 +9,7 @@
 '@aws-cdk-blocks/bb-dashboard': patch
 '@aws-cdk-blocks/bb-database': patch
 '@aws-cdk-blocks/bb-file-bucket': patch
+'@aws-cdk-blocks/bb-kv-store': patch
 '@aws-cdk-blocks/bb-lambda-compute': patch
 '@aws-cdk-blocks/bb-logger': patch
 '@aws-cdk-blocks/bb-realtime': patch
@@ -19,4 +20,4 @@
 'aws-cdk-blocks': patch
 ---
 
-The design notes that ship with these packages (`DESIGN.md`, and `VPC-DESIGN.md` in `aws-cdk-blocks`) were corrected where they no longer matched the code. Four API doc comments that an earlier change had separated from their declarations are back: `mintChannelToken` and `LOCAL_TOKEN_SECRET` in `@aws-cdk-blocks/bb-realtime`, `assetProxyCoreJs` in `@aws-cdk-blocks/hosting`, and `setupBlocksInfra` in `@aws-cdk-blocks/core`. No behaviour changes.
+The design notes that ship with these packages (`DESIGN.md`, and `VPC-DESIGN.md` in `aws-cdk-blocks`) were corrected where they no longer matched the code. Four API doc comments that an earlier change had separated from their declarations are back: `mintChannelToken` and `LOCAL_TOKEN_SECRET` in `@aws-cdk-blocks/bb-realtime`, `assetProxyCoreJs` in `@aws-cdk-blocks/hosting`, and `setupBlocksInfra` in `@aws-cdk-blocks/core`. Doc comments in `@aws-cdk-blocks/bb-auth`, `@aws-cdk-blocks/bb-logger` and `@aws-cdk-blocks/auth-common` state their naming and `null`-return rules in words instead of citing a guideline number from a document that is no longer in the repository. No behaviour changes.
