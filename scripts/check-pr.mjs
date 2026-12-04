@@ -145,6 +145,34 @@ function tail(text, lines) {
 	return text.trimEnd().split('\n').slice(-lines).join('\n');
 }
 
+/**
+ * What to print for a failed step. A test run ends with a summary and the npm
+ * error, hundreds of lines after the test that failed, so its failures are
+ * pulled out by name: each failing leaf test of the TAP or spec output with the
+ * lines that follow it, then the end of the output.
+ *
+ * @param output combined stdout and stderr of the step
+ * @param tailLines how many closing lines to keep
+ * @returns the text to show, unindented
+ */
+export function failureReport(output, tailLines) {
+	const lines = output.trimEnd().split('\n');
+	const failing = [];
+	lines.forEach((line, i) => {
+		if (!/^\s*(not ok \d+ - |✖ )/.test(line)) return;
+		const indent = line.match(/^\s*/)[0].length;
+		// A suite fails because a test inside it failed; keep the innermost ones.
+		const hasFailingChild = lines
+			.slice(Math.max(0, i - 400), i)
+			.some((before) => /^\s*(not ok \d+ - |✖ )/.test(before) && before.match(/^\s*/)[0].length > indent);
+		if (!hasFailingChild) failing.push(lines.slice(i, i + 25).join('\n'));
+	});
+	if (failing.length === 0) return tail(output, tailLines);
+	const shown = failing.slice(0, 5);
+	const more = failing.length > shown.length ? `\n… and ${failing.length - shown.length} more failing test(s)` : '';
+	return `${shown.join('\n…\n')}${more}\n…\n${tail(output, 12)}`;
+}
+
 function main(argv) {
 	const { values } = parseArgs({
 		args: argv,
@@ -164,7 +192,7 @@ function main(argv) {
 		const mark = ok ? '✓' : step.advisory ? '!' : '✗';
 		console.log(`${mark} ${step.name} (${seconds}s)`);
 		if (ok) continue;
-		console.log(tail(output, step.advisory ? 15 : 60).replace(/^/gm, '    '));
+		console.log(failureReport(output, step.advisory ? 15 : 60).replace(/^/gm, '    '));
 		if (FIXES[step.name]) console.log(`    fix: ${FIXES[step.name]}`);
 		if (step.advisory) continue;
 		failed.push(step.name);

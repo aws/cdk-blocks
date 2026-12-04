@@ -14,6 +14,7 @@ import {
 	CI_ONLY,
 	INVARIANTS_WORKSPACE,
 	STATIC_CHECKS,
+	failureReport,
 	plan,
 	workspaceOf,
 } from './check-pr.mjs';
@@ -101,5 +102,42 @@ describe('plan', () => {
 	it('adds the local end-to-end suite only on request', () => {
 		assert.ok(!names(plan([], workspaces)).includes('test:e2e:local'));
 		assert.equal(names(plan([], workspaces, { e2e: true })).at(-1), 'test:e2e:local');
+	});
+});
+
+describe('failureReport', () => {
+	const filler = Array.from({ length: 200 }, (_, i) => `    ok ${i} - passing test ${i}`).join('\n');
+	const tap = [
+		'# Subtest: npm run spec output streams',
+		'    # Subtest: unset: the legacy output is unchanged',
+		'    not ok 1 - unset: the legacy output is unchanged',
+		'      ---',
+		"      error: 'Expected values to be strictly equal'",
+		'      ...',
+		'not ok 68 - npm run spec output streams',
+		filler,
+		'# tests 789',
+		'# fail 1',
+		'npm error Lifecycle script `test` failed with error:',
+	].join('\n');
+
+	it('names the failing test although it sits hundreds of lines above the end', () => {
+		const report = failureReport(tap, 60);
+		assert.match(report, /not ok 1 - unset: the legacy output is unchanged/);
+		assert.match(report, /Expected values to be strictly equal/);
+		assert.match(report, /# fail 1/);
+	});
+
+	it('shows the failing leaf once, not the suites that contain it', () => {
+		const report = failureReport(tap, 60);
+		assert.equal(report.split('not ok 68 - npm run spec output streams').length - 1, 1);
+		assert.equal(report.split('…\n').length - 1, 1);
+	});
+
+	it('falls back to the end of the output when no test is named', () => {
+		const build = `${filler}\nsrc/index.ts(3,1): error TS2322: Type 'string' is not assignable to type 'number'.`;
+		const report = failureReport(build, 3);
+		assert.equal(report.split('\n').length, 3);
+		assert.match(report, /TS2322/);
 	});
 });
