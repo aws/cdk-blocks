@@ -45,6 +45,14 @@
  *                   versioning-policy question, separate from the publish
  *                   failure this guard exists to prevent.
  *
+ *   block-commit-prefix  Exit non-zero if a native changeset this PR adds or
+ *                   changes (native/<x>/.changeset/*.md) has a summary that
+ *                   starts with a commit-style prefix such as `fix:` or
+ *                   `feat(swift):`. The summary becomes the entry in the native
+ *                   SDK's public CHANGELOG.md. Only added or changed files are
+ *                   read, so existing changesets and the release PR (which
+ *                   deletes them) are unaffected.
+ *
  * Guards fail loudly. When one cannot read what it asserts against (a missing
  * or malformed package.json, say) it exits non-zero with the reason instead of
  * printing a green line it did not earn.
@@ -59,6 +67,7 @@
  *   node --experimental-strip-types scripts/changeset-guard.ts block-major
  *   node --experimental-strip-types scripts/changeset-guard.ts validate-structure
  *   node --experimental-strip-types scripts/changeset-guard.ts verify-umbrella
+ *   node --experimental-strip-types scripts/changeset-guard.ts block-commit-prefix
  */
 
 import { execFileSync } from "node:child_process";
@@ -443,6 +452,63 @@ function blockMajor(): number {
 	return 1;
 }
 
+/**
+ * A Conventional Commits type prefix (`fix:`, `feat(swift):`, `chore!:`) at the
+ * start of a line. Case-insensitive, since `Fix:` leaks into the notes just the same.
+ */
+const COMMIT_PREFIX = /^(feat|fix|chore|ci|docs|refactor|perf|test|build|style|revert)(\([^)]*\))?!?:/i;
+
+/**
+ * The body of a changeset: everything after its frontmatter. The first line of
+ * the body becomes the entry in the native SDK's public CHANGELOG.md.
+ */
+function changesetBody(content: string): string {
+	const frontmatterMatch = content.match(/^---\n[\s\S]*?\n---\n?/);
+	return frontmatterMatch ? content.slice(frontmatterMatch[0].length) : content;
+}
+
+/** native/<x>/.changeset/*.md files this PR adds or modifies (vs origin/main). Deletions are excluded. */
+function getAddedOrModifiedNativeChangesets(): string[] {
+	return execFileSync("git", ["diff", "--name-only", "--diff-filter=AM", getMergeBase()], {
+		cwd: ROOT,
+		encoding: "utf-8",
+	})
+		.trim()
+		.split("\n")
+		.filter((file) => /^native\/[^/]+\/\.changeset\/[^/]+\.md$/.test(file) && !file.endsWith("/README.md"));
+}
+
+function blockCommitPrefix(): number {
+	const files = getAddedOrModifiedNativeChangesets();
+	const offenders: { file: string; line: string }[] = [];
+
+	for (const file of files) {
+		const body = changesetBody(readFileSync(join(ROOT, file), "utf-8"));
+		const firstLine = body.split("\n").find((line) => line.trim() !== "")?.trim() ?? "";
+		if (COMMIT_PREFIX.test(firstLine)) offenders.push({ file, line: firstLine });
+	}
+
+	if (offenders.length === 0) {
+		console.log(
+			files.length === 0
+				? "✓ No native changesets added or changed."
+				: `✓ ${files.length} native changeset(s) read as release notes, not commit messages.`,
+		);
+		return 0;
+	}
+
+	console.error("\n❌ Native changeset summaries must not start with a commit-style prefix:\n");
+	for (const { file, line } of offenders) {
+		console.error(`   • ${file}: "${line}"`);
+	}
+	console.error(
+		"\nThe summary becomes the line in the SDK's public CHANGELOG.md, so write it for\n" +
+		"the people who use the SDK: say what changed for them, without `fix:`, `feat(swift):`\n" +
+		"or other commit prefixes. The PR title keeps its prefix; the changeset does not.\n",
+	);
+	return 1;
+}
+
 /** Every package name declared across the npm workspaces (the set a changeset
  *  may legitimately reference). Workspace entries here are explicit paths. */
 function getWorkspacePackageNames(): Set<string> {
@@ -610,11 +676,13 @@ function main(): number {
 			return validateStructure();
 		case "verify-umbrella":
 			return verifyUmbrella();
+		case "block-commit-prefix":
+			return blockCommitPrefix();
 		default:
 			console.error(
 				`Unknown command: ${command ?? "(none)"}\n` +
 				"Usage: node --experimental-strip-types scripts/changeset-guard.ts " +
-				"<verify-coverage|block-major|validate-structure|verify-umbrella>",
+				"<verify-coverage|block-major|validate-structure|verify-umbrella|block-commit-prefix>",
 			);
 			return 2;
 	}
