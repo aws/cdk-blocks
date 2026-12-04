@@ -633,14 +633,12 @@ jobs:
     # Build and Checks uploads, so it doesn't wait for the unit test shards
     # and Local E2E.
     needs: [local-build, detect-changes]
-    # Required check: see "Check that Detect Changes succeeded" below. Only
-    # that branch uses always(); the run branch keeps success(), so the job
-    # still skips when Local Build and Checks did not pass (Build, Unit Tests,
-    # E2E Local, a required check itself, then fails) or when the run is
-    # cancelled.
+    # Required check: see the two "Check that ... succeeded" steps below. Only
+    # that branch uses always(); the run branch keeps success(), so a cancelled
+    # run still cancels the suite.
     if: >-
       github.event.pull_request.head.repo.full_name == github.repository &&
-      ((always() && needs.detect-changes.result != 'success') ||
+      ((always() && (needs.detect-changes.result != 'success' || needs.local-build.result != 'success')) ||
        (success() && contains(fromJSON(needs.detect-changes.outputs.e2e-run), 'templates')))
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -655,6 +653,17 @@ jobs:
           RESULT: ${{ needs.detect-changes.result }}
         run: |
           echo "::error::Detect Changes ended $RESULT, so this run can't tell which E2E jobs this PR needs. Re-run the failed jobs."
+          exit 1
+
+      # Local Build and Checks is not a required check, so without this step a
+      # failed or cancelled local-build would skip this job, and a skipped
+      # required check counts as passing.
+      - name: Check that Local Build and Checks succeeded
+        if: always() && needs.local-build.result != 'success'
+        env:
+          RESULT: ${{ needs.local-build.result }}
+        run: |
+          echo "::error::Local Build and Checks ended $RESULT, so there is no dist-registry artifact to test. Re-run the failed jobs."
           exit 1
 
       - name: Check the E2E trailer
@@ -698,14 +707,12 @@ jobs:
     name: E2E Templates (Windows)
     # Needs local-build, not build-and-test-local, as e2e-templates does.
     needs: [local-build, detect-changes]
-    # Required check: see "Check that Detect Changes succeeded" below. Only
-    # that branch uses always(); the run branch keeps success(), so the job
-    # still skips when Local Build and Checks did not pass (Build, Unit Tests,
-    # E2E Local, a required check itself, then fails) or when the run is
-    # cancelled.
+    # Required check: see the two "Check that ... succeeded" steps below. Only
+    # that branch uses always(); the run branch keeps success(), so a cancelled
+    # run still cancels the suite.
     if: >-
       github.event.pull_request.head.repo.full_name == github.repository &&
-      ((always() && needs.detect-changes.result != 'success') ||
+      ((always() && (needs.detect-changes.result != 'success' || needs.local-build.result != 'success')) ||
        (success() && contains(fromJSON(needs.detect-changes.outputs.e2e-run), 'templates-windows')))
     runs-on: windows-latest
     timeout-minutes: 60
@@ -722,6 +729,19 @@ jobs:
           RESULT: ${{ needs.detect-changes.result }}
         run: |
           echo "::error::Detect Changes ended $RESULT, so this run can't tell which E2E jobs this PR needs. Re-run the failed jobs."
+          exit 1
+
+      # Local Build and Checks is not a required check, so without this step a
+      # failed or cancelled local-build would skip this job, and a skipped
+      # required check counts as passing.
+      - name: Check that Local Build and Checks succeeded
+        if: always() && needs.local-build.result != 'success'
+        # $RESULT is a shell variable only in bash; the runner defaults to PowerShell.
+        shell: bash
+        env:
+          RESULT: ${{ needs.local-build.result }}
+        run: |
+          echo "::error::Local Build and Checks ended $RESULT, so there is no dist-registry artifact to test. Re-run the failed jobs."
           exit 1
 
       - name: Check the E2E trailer
