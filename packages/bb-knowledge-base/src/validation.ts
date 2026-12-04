@@ -4,8 +4,8 @@
 /**
  * Caller-input checks shared by the mock (`index.mock.ts`), the AWS runtime
  * (`index.aws.ts`) and `asAgentTool()` (`agent-tool.ts`), so a filter is accepted
- * or rejected the same way on every path. See "Mock and AWS validation parity"
- * in `docs/reference/building-block-structure.md`.
+ * or rejected the same way on every path. `packages/blocks/src/mock-aws-parity.test.ts`
+ * fails when one entry stops importing this module.
  */
 import { blocksError, KnowledgeBaseErrors } from './errors.js';
 import type { MetadataFilter } from './types.js';

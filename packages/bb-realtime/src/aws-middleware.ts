@@ -17,6 +17,7 @@ import { registerMiddleware } from '@aws-cdk-blocks/core/client';
 import { blocksError, brandBlocksError } from '@aws-cdk-blocks/core';
 import type { RealtimeChannelDescriptor, RealtimeSubscription, SubscribeOptions, DisconnectReason } from './types.js';
 import { poolKey, principalOfToken } from './pool-key.js';
+import { RealtimeErrors } from './errors.js';
 
 /** Callback for receiving realtime messages. */
 export type MessageHandler<T = unknown> = (message: T) => void;
@@ -230,7 +231,7 @@ function withRefreshTimeout(refreshing: Promise<RealtimeChannelDescriptor>): Pro
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const timeout = new Promise<RealtimeChannelDescriptor>((_resolve, reject) => {
 		timer = setTimeout(() => {
-			reject(blocksError('ConnectionFailedException', `channel refresh timed out after ${REFRESH_TIMEOUT_MS}ms`));
+			reject(blocksError(RealtimeErrors.ConnectionFailed, `channel refresh timed out after ${REFRESH_TIMEOUT_MS}ms`));
 		}, REFRESH_TIMEOUT_MS);
 	});
 	return Promise.race([refreshing, timeout]).finally(() => { if (timer) { clearTimeout(timer); } });
