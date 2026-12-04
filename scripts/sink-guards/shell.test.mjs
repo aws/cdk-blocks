@@ -36,7 +36,26 @@ const CI_WINDOWS =
 const APP_COMMAND =
 	"Runs the app's own configured command (the developer's package.json / defineHosting() config) by design; it has the trust of the app's own code.";
 
+const PLATFORM_CMD_SHIM =
+	"create-blocks-app's external-hosting overlay: a shell only on Windows, to start an npx or aws .cmd shim; each argument is a constant or passes cmdQuote()/quote(), which refuse the characters cmd.exe expands inside quotes.";
+
 const ALLOWLIST = [
+	{
+		at: 'packages/create-blocks-app/src/greenfield.ts', in: 'createNextApp', site: 'execFileSync(c.command, c.args, { cwd: parent, stdio: \'inherit\', env, shell: c.shell })',
+		reason: `npx create-next-app through npxCommand(). ${PLATFORM_CMD_SHIM}`,
+	},
+	{
+		at: 'packages/create-blocks-app/templates/external-hosting/cdk-blocks/aws-region.mjs', in: 'profileRegion', site: 'spawnSync(\'aws configure get region\', { shell: true, env, encoding: \'utf-8\', stdio: [\'ignore\', \'pipe\', \'pipe\'], timeout: 15_000, windowsHide: true })',
+		reason: 'A constant command line (`aws configure get region`), through a shell only on Windows for the aws.cmd shim; no value reaches it.',
+	},
+	{
+		at: 'packages/create-blocks-app/templates/external-hosting/cdk-blocks/scripts/deploy.ts', in: 'deployPlatformSandbox', site: 'spawn(c.command, c.args, { cwd: projectRoot, shell: c.shell, stdio: \'inherit\', env: { ...env, NODE_OPTIONS: \'--conditions=cdk\', BLOCKS_STAGE: \'sandbox\' }, })',
+		reason: `npx cdk deploy through commandFor(). ${PLATFORM_CMD_SHIM}`,
+	},
+	{
+		at: 'packages/create-blocks-app/templates/external-hosting/cdk-blocks/scripts/platform-deploy.ts', in: 'spawnCli', site: 'spawnSync(c.command, c.args, { cwd, shell: c.shell, encoding: \'utf-8\', stdio: [\'ignore\', \'pipe\', \'pipe\'], timeout: timeoutMs, killSignal: \'SIGKILL\', windowsHide: true, env: { ...process.env, AWS_PAGER: \'\', ...opts.env }, })',
+		reason: `The platform CLI through commandFor(). ${PLATFORM_CMD_SHIM}`,
+	},
 	{ at: 'native/kotlin/example/typescript/cdk-blocks/scripts/cleanup.ts', in: '(top level)', site: "execSync(`lsof -ti:${port}`, { encoding: 'utf-8' })", reason: LSOF_CLEANUP },
 	{ at: 'native/kotlin/example/typescript/cdk-blocks/scripts/cleanup.ts', in: '(top level)', site: 'execSync(`kill ${pid}`)', reason: LSOF_CLEANUP },
 	{ at: 'native/swift/Demo/typescript-demo/cdk-blocks/scripts/cleanup.ts', in: '(top level)', site: "execSync(`lsof -ti:${port}`, { encoding: 'utf-8' })", reason: LSOF_CLEANUP },
