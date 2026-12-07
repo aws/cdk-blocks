@@ -245,9 +245,8 @@ jobs:
 
       - run: npm ci
 
-      - name: Lint (advisory — annotations only, non-blocking)
+      - name: Lint (changed files — complexity, types, style)
         run: npm run lint
-        continue-on-error: true
 
       - name: Lint deps (blocking)
         run: npm run lint:deps
@@ -430,6 +429,12 @@ jobs:
       # leaking retained resources (it runs on a schedule, not on PRs).
       - name: Test the Windows E2E scaffold teardown helper
         run: node --test scripts/ci/_scaffold-teardown.test.mjs
+
+      - name: Test AWS Blocks static rules guard
+        run: node --test scripts/check-blocks-rules.test.mjs
+
+      - name: Check AWS Blocks static rules (changed files)
+        run: npm run check:blocks-rules
 
       - name: Check API backward compatibility
         run: npm run check:api

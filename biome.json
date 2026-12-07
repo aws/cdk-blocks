@@ -7,6 +7,7 @@
   "files": {
     "includes": [
       "packages/**/*.ts",
+      "test-apps/comprehensive/test/**/*.ts",
       "!packages/create-block/templates/**"
     ]
   },
@@ -25,7 +26,21 @@
         "useFlatMap": "error",
         "noUselessEmptyExport": "error",
         "noUselessEscapeInRegex": "error",
-        "noUselessUndefinedInitialization": "error"
+        "noUselessUndefinedInitialization": "error",
+        "noExcessiveCognitiveComplexity": {
+          "level": "error",
+          "options": {
+            "maxAllowedComplexity": 15
+          }
+        },
+        "noExcessiveLinesPerFunction": {
+          "level": "error",
+          "options": {
+            "maxLines": 80,
+            "skipBlankLines": true,
+            "skipIifes": true
+          }
+        }
       },
       "style": {
         "useImportType": "error",
@@ -37,7 +52,7 @@
         "useExponentiationOperator": "error"
       },
       "suspicious": {
-        "noExplicitAny": "off",
+        "noExplicitAny": "error",
         "noConsole": "off",
         "noDoubleEquals": "error",
         "noTsIgnore": "error"
@@ -54,7 +69,14 @@
         }
       },
       "nursery": {
-        "useAwaitThenable": "warn"
+        "useAwaitThenable": "warn",
+        "noExcessiveLinesPerFile": {
+          "level": "error",
+          "options": {
+            "maxLines": 400,
+            "skipBlankLines": true
+          }
+        }
       }
     }
   },
@@ -77,12 +99,32 @@
       "includes": ["**/*.test.ts", "**/*.spec.ts"],
       "linter": {
         "rules": {
+          "complexity": {
+            "noExcessiveCognitiveComplexity": "off",
+            "noExcessiveLinesPerFunction": "off"
+          },
+          "nursery": {
+            "noExcessiveLinesPerFile": "off"
+          },
+          "suspicious": {
+            "noExplicitAny": "off"
+          },
           "style": {
             "noParameterAssign": "off"
           },
           "correctness": {
             "noUnusedFunctionParameters": "off",
             "noUndeclaredDependencies": "off"
+          }
+        }
+      }
+    },
+    {
+      "includes": ["test-apps/comprehensive/test/**/*.ts"],
+      "linter": {
+        "rules": {
+          "suspicious": {
+            "noExplicitAny": "error"
           }
         }
       }
