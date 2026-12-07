@@ -1,6 +1,6 @@
 ---
-"@aws-blocks/bb-auth": minor
-"@aws-blocks/blocks": patch
+"@aws-cdk-blocks/bb-auth": minor
+"aws-cdk-blocks": patch
 ---
 
 `Auth` can export Cognito's own user-activity log. With `featurePlan: 'plus'` and `activityLog: true`, the user pool runs threat protection in audit-only mode and delivers its scored sign-in, sign-out and password events to a log group the stack owns, exposed on the CDK `Auth` as `activityLogGroup`. This covers what the `audit` records can't see, such as attempts on the managed login page. Sign-in behaves as before: audit-only mode never blocks or challenges a user.
