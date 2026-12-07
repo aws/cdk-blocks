@@ -213,7 +213,7 @@ It does not run on AWS. The lint is a separate call, `lintMigrationFiles`. The l
 
 **The binary.** `@aws/dsql-lint` installs a native binary per platform as an optional dependency: macOS, Linux and Windows on x64, and macOS and Linux on arm64. The migration function does not ship it.
 
-**Fixable findings.** dsql-lint marks some findings as fixable: `serial_type`, `index_async`, `foreign_key_not_valid`, `check_not_valid`, `sequence_cache_missing` and `alter_add_unique_collapse`. The block treats them like every other finding. The file stops with the linter's message and suggestion, and the author makes the change (section 5.2). For the identity and sequence rules, the block adds the cache trade-off to the suggestion, which recommends `CACHE 1`.
+**Fixable findings.** dsql-lint marks some findings as fixable: `serial_type`, `index_async`, `foreign_key_not_valid`, `check_not_valid` and `sequence_cache_missing`. The block treats them like every other finding. The file stops with the linter's message and suggestion, and the author makes the change (section 5.2). For the identity and sequence rules, the block adds the cache trade-off to the suggestion, which recommends `CACHE 1`.
 
 **The block's own rule.** The block rejects `GRANT … ON SCHEMA public`. dsql-lint 0.2.20 and PGlite both accept it, and DSQL rejects it at run time, because `public` is a system schema that custom roles use without a grant.
 
@@ -287,6 +287,8 @@ The bound is fixed. It is not the invocation's remaining time, so a second long 
 The role exists before the first file runs because a file may grant to it: `GRANT authenticated TO ${app_role}` makes `asRole('authenticated')` work (section 7). In `1.0.0-rc.0` the handler created the role after the plan, so on the first deploy of a cluster such a file failed with `role … does not exist`. The schema grants still come last, because they cover the tables that the files create. Both halves are idempotent. The first runs on every invocation: the `isComplete` polls of a DSQL job, a deploy after a failed file, and the deploy of every other block on the cluster. It finds the role in place and repeats the IAM mapping, as every deploy already did. The privileges are the same as before; only their order changed.
 
 **The admin connection.** The functions connect as the cluster admin. On DSQL that is `admin` with an admin token. On Aurora it is the master user `postgres`, which the express configuration creates with IAM authentication and no password. The template does not name `EnableIAMDatabaseAuthentication` or `MasterUserAuthenticationType`. Express sets both, and naming them makes CloudFormation modify the cluster after the create.
+
+**The cluster's tags.** Both cluster resources are typed L1 constructs, so the template gives them the tags of their scopes: tags added with `Tags.of()`, the `blocks:deployment-type` tag of every stack, and the `app` tag of `defaults.appIdentity`. An `aurora` cluster needs one to be created. The service fails the create of an express-configuration cluster with `(Service: Rds, Status Code: 500)` when the cluster has no tag besides CloudFormation's own `aws:cloudformation:*` tags. Stack tags count too, but only a deploy that sets them, as `cdk deploy` does, supplies any.
 
 **Migrations run before handler code.** A CDK aspect runs at synth, after all constructs exist. It makes every Lambda function that assumes the stack's execution role depend on each block's custom resource. A deploy therefore applies a block's migrations before any new handler code runs.
 
