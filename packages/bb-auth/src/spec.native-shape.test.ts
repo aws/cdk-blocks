@@ -27,8 +27,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { ApiNamespace, Scope } from '@aws-blocks/core';
-import { generateSpec } from '@aws-blocks/core/scripts';
+import { ApiNamespace, Scope } from '@aws-cdk-blocks/core';
+import { generateSpec } from '@aws-cdk-blocks/core/scripts';
 import { Auth } from './index.mock.js';
 import type { AuthOptions } from './types.js';
 
@@ -38,8 +38,8 @@ const oktaSecret = `{ fullId: 'okta-secret', get: async () => 's' }`;
 const passkeys = { relyingPartyId: 'example.com', origins: ['https://example.com'] };
 /** The second block with a provider mounts its routes apart from the first's. */
 const mixedRedirects = {
-	callbackPath: '/aws-blocks/auth/mixed/callback',
-	signOutPath: '/aws-blocks/auth/mixed/signout',
+	callbackPath: '/cdk-blocks/auth/mixed/callback',
+	signOutPath: '/cdk-blocks/auth/mixed/signout',
 };
 
 /** Each block's options, as the backend source spells them. */
@@ -49,7 +49,7 @@ const BLOCKS = {
 	sms: `{ mfa: { mode: 'optional', types: ['SMS'] } }`,
 	passkey: `{ users: { authFlow: 'USER_AUTH' }, passkeys: ${JSON.stringify(passkeys)}, featurePlan: 'essentials' }`,
 	federated: `{ store: 'builtin', providers: { okta: { type: 'oidc', ...${JSON.stringify(okta)} } } }`,
-	mixed: `{ providers: { okta: { type: 'oidc', ...${JSON.stringify(okta)}, clientSecret: ${oktaSecret} } }, redirects: ${JSON.stringify(mixedRedirects)} }`,
+	mixed: `{ providers: { entra: { type: 'oidc', ...${JSON.stringify(okta)}, clientSecret: ${oktaSecret} } }, redirects: ${JSON.stringify(mixedRedirects)} }`,
 	attributes: `{ users: { groups: ['admins'], attributes: [{ name: 'department' }] } }`,
 } as const;
 type Block = keyof typeof BLOCKS;
@@ -67,15 +67,15 @@ const OPTIONS: Record<Block, AuthOptions> = {
 	passkey: { users: { authFlow: 'USER_AUTH' }, passkeys, featurePlan: 'essentials' },
 	federated: { store: 'builtin', providers: { okta: { type: 'oidc', ...okta } } },
 	mixed: {
-		providers: { okta: { type: 'oidc', ...okta, clientSecret: { fullId: 'okta-secret', get: async () => 's' } } },
+		providers: { entra: { type: 'oidc', ...okta, clientSecret: { fullId: 'okta-secret', get: async () => 's' } } },
 		redirects: mixedRedirects,
 	},
 	attributes: { users: { groups: ['admins'], attributes: [{ name: 'department' }] } },
 };
 
 const BACKEND = `
-import { ApiNamespace, Scope } from '@aws-blocks/core';
-import { Auth, type MfaPreferenceInput } from '@aws-blocks/bb-auth';
+import { ApiNamespace, Scope } from '@aws-cdk-blocks/core';
+import { Auth, type MfaPreferenceInput } from '@aws-cdk-blocks/bb-auth';
 
 const scope = new Scope('shape');
 ${NAMES.map((b) => `const ${b}Options = ${BLOCKS[b]} as const;\nconst ${b} = new Auth(scope, '${b}', ${b}Options);`).join('\n')}
@@ -115,7 +115,7 @@ function inProcessBackend(): Record<string, unknown> {
 	return backend;
 }
 
-// Inside the package, so `@aws-blocks/*` resolve through the workspace's node_modules.
+// Inside the package, so `@aws-cdk-blocks/*` resolve through the workspace's node_modules.
 const packageRoot = join(dirname(fileURLToPath(import.meta.url)), '..');
 const dir = mkdtempSync(join(packageRoot, '.spec-native-shape-'));
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -174,14 +174,15 @@ describe('the OpenRPC spec of differently configured Auth blocks', () => {
 	});
 
 	test("createOidcApi().getClient() is the oidc/client transferable, typed by each block's own provider ids", () => {
-		// What the native generators read: Swift/Kotlin turn the enum into `<Namespace>.GetClient.Provider`.
-		const typed = {
+		// What the native generators read: Swift/Kotlin turn the enum into `<Namespace>.GetClient.Provider`, Dart into `<Api class>GetClientProvider`.
+		const typed = (id: string) => ({
 			'x-blocks-transferable': 'oidc/client',
-			'x-blocks-type-args': [{ type: 'string', enum: ['okta'] }],
-		};
-		assert.deepStrictEqual(method('federatedOidcApi.getClient').result.schema, typed);
-		assert.deepStrictEqual(method('mixedOidcApi.getClient').result.schema, typed);
-		// No provider: no enum, so the native client is the untyped one (`OidcClient<AnyProvider>`, `OIDCClient<String>`).
+			'x-blocks-type-args': [{ type: 'string', enum: [id] }],
+		});
+		// The two blocks configure different provider ids, so each namespace's enum is its own block's.
+		assert.deepStrictEqual(method('federatedOidcApi.getClient').result.schema, typed('okta'));
+		assert.deepStrictEqual(method('mixedOidcApi.getClient').result.schema, typed('entra'));
+		// No provider: no enum, so the native client is the untyped one (`OidcClient<AnyProvider>`, `OIDCClient<String>`, Dart's `OidcClient`).
 		assert.deepStrictEqual(method('passwordOidcApi.getClient').result.schema, {
 			'x-blocks-transferable': 'oidc/client',
 		});
@@ -222,7 +223,7 @@ describe('the OpenRPC spec of differently configured Auth blocks', () => {
 		const providers = (b: Block) => [...(user(b).properties?.signInProvider?.enum ?? [])].sort();
 		for (const b of shared) assert.deepStrictEqual(providers(b), ['password'], b);
 		assert.deepStrictEqual(providers('federated'), ['okta'], "a `store: 'builtin'` block has no password users");
-		assert.deepStrictEqual(providers('mixed'), ['okta', 'password']);
+		assert.deepStrictEqual(providers('mixed'), ['entra', 'password']);
 		const groups = user('attributes').properties?.groups as { items?: Schema } | undefined;
 		assert.deepStrictEqual(groups?.items?.enum, ['admins']);
 	});

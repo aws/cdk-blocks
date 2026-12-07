@@ -1,3 +1,6 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 package com.aws.blocks.plugin
 
 import io.kotest.core.spec.style.FunSpec
@@ -43,7 +46,7 @@ class CodegenWarningLogTest : FunSpec({
         val result = GradleRunner.create()
             .withProjectDir(root)
             .withPluginClasspath(injectedClasspath())
-            .withArguments("blocksCodegen", "--offline")
+            .withArguments("cdkBlocksCodegen", "--offline")
             .build()
 
         // The `w: ` prefix is the task's own forwarding, so this pins the log hop too.

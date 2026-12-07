@@ -1,10 +1,13 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 import { z } from 'zod';
 import { BUILD_ID_PATTERN } from '../defaults.js';
 
 /**
  * Zod schema for a ComputeResource.
  */
-export const computeResourceSchema = z
+const computeResourceSchema = z
   .object({
     type: z.enum(['handler', 'http-server', 'edge']),
     bundle: z.string().min(1, 'Bundle path must not be empty'),
@@ -47,7 +50,7 @@ export const computeResourceSchema = z
 /**
  * Zod schema for a RouteBehavior.
  */
-export const routeBehaviorSchema = z.object({
+const routeBehaviorSchema = z.object({
   pattern: z.string().min(1, 'Route pattern must not be empty'),
   target: z.string().min(1, 'Route target must not be empty'),
   fallback: z.string().optional(),
@@ -57,10 +60,11 @@ export const routeBehaviorSchema = z.object({
 /**
  * Zod schema for CacheConfig.
  */
-export const cacheConfigSchema = z.object({
+const cacheConfigSchema = z.object({
   computeResource: z.string().min(1),
   driver: z.enum(['opennext', 'nitro-s3']).optional(),
   tagRevalidation: z.boolean().optional(),
+  cdnInvalidation: z.boolean().optional(),
   revalidationQueue: z.boolean().optional(),
   revalidationFunction: z
     .object({
@@ -80,14 +84,14 @@ export const cacheConfigSchema = z.object({
 /**
  * Zod schema for ImageConfig.
  */
-export const remotePatternSchema = z.object({
+const remotePatternSchema = z.object({
   protocol: z.enum(['http', 'https']).optional(),
   hostname: z.string().min(1),
   port: z.string().optional(),
   pathname: z.string().optional(),
 });
 
-export const imageConfigSchema = z.object({
+const imageConfigSchema = z.object({
   bundle: z.string().min(1),
   handler: z.string().min(1),
   formats: z.array(z.string()),
@@ -106,7 +110,7 @@ export const imageConfigSchema = z.object({
 /**
  * Zod schema for MiddlewareConfig.
  */
-export const middlewareConfigSchema = z.object({
+const middlewareConfigSchema = z.object({
   bundle: z.string().min(1),
   handler: z.string().min(1),
   matchers: z.array(z.string()),
@@ -115,7 +119,7 @@ export const middlewareConfigSchema = z.object({
 /**
  * Zod schema for Redirect.
  */
-export const redirectSchema = z.object({
+const redirectSchema = z.object({
   source: z.string().min(1),
   destination: z.string().min(1),
   statusCode: z.union([
@@ -129,7 +133,7 @@ export const redirectSchema = z.object({
 /**
  * Zod schema for Rewrite.
  */
-export const rewriteSchema = z.object({
+const rewriteSchema = z.object({
   source: z.string().min(1),
   destination: z.string().min(1),
 });
@@ -137,7 +141,7 @@ export const rewriteSchema = z.object({
 /**
  * Zod schema for CustomHeader.
  */
-export const customHeaderSchema = z.object({
+const customHeaderSchema = z.object({
   source: z.string().min(1),
   headers: z.record(z.string(), z.string()),
 });

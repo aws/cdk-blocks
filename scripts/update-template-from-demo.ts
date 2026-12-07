@@ -3,7 +3,7 @@
 
 
 import { cp, readFile, writeFile, rename, rm, mkdir } from 'fs/promises';
-import { join, resolve, dirname, basename } from 'path';
+import { join, resolve, dirname } from 'path';
 import { existsSync } from 'fs';
 import { fileURLToPath } from 'url';
 
@@ -51,7 +51,7 @@ async function main() {
       recursive: true,
       filter: (src) => {
         const rel = src.replace(appDir, '');
-        return !rel.match(/^(\/node_modules|\/\.blocks-sandbox|\/cdk\.out|\/dist|\/build|\/package-lock\.json)/);
+        return !rel.match(/^(\/node_modules|\/\.cdk-blocks-sandbox|\/cdk\.out|\/dist|\/build|\/package-lock\.json)/);
       }
     });
     

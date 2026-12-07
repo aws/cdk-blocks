@@ -4,14 +4,14 @@
 /**
  * JSON-RPC 2.0 wire format — single source of truth.
  *
- * All encoding/decoding of the Blocks RPC protocol lives here so that the
+ * All encoding/decoding of the CDK Blocks RPC protocol lives here so that the
  * client, Lambda handler, and dev server never deal with the spec directly.
  *
  * @see https://www.jsonrpc.org/specification
  */
 
-import { BLOCKS_RPC_PREFIX, rpcNamespaceFromPath } from './constants.js';
-import { ApiError, DEFAULT_API_ERROR_NAME, isApiErrorLike, isWireSafeError } from './errors.js';
+import { BLOCKS_RPC_PREFIX, canonicalBlocksPath, rpcNamespaceFromPath } from './constants.js';
+import { ApiError, DEFAULT_API_ERROR_NAME, isApiErrorLike, isWireSafeError, toApiErrorStatus, toHttpErrorStatus } from './errors.js';
 
 /**
  * The `.name` a plain `new Error(...)` carries. A throw whose name is still this
@@ -41,9 +41,10 @@ export type RpcParseResult =
 export interface RpcParseOptions {
   /**
    * The request path, without query string. When it is a per-namespace RPC path
-   * it must be exactly `/aws-blocks/api/{namespace}` (an optional trailing slash
-   * aside), and the namespace it names must match the body's `namespace.method`
-   * prefix, or the request is rejected as invalid.
+   * it must be exactly `/cdk-blocks/api/{namespace}` or its legacy
+   * `/aws-blocks/api/{namespace}` twin (an optional trailing slash aside), and
+   * the namespace it names must match the body's `namespace.method` prefix, or
+   * the request is rejected as invalid.
    */
   pathname?: string;
 }
@@ -140,8 +141,10 @@ export function decodeRpcResponse(body: unknown, httpStatus?: number): unknown {
   if (rpc.error) {
     const { code, message, data } = rpc.error;
     // Application error codes use the HTTP status directly (e.g. 409).
-    // Reserved JSON-RPC codes (-32xxx) map to 500.
-    const status = code > 0 ? code : 500;
+    // Reserved JSON-RPC codes (-32xxx), and any code outside 200-599, map to 500.
+    // This is the only place that maps reserved codes: the ApiError constructor
+    // keeps them, so it cannot do this step for the decoder.
+    const status = toHttpErrorStatus(code);
     throw new ApiError(
       message,
       status,
@@ -191,8 +194,8 @@ export function parseRpcRequest(bodyText: string, options: RpcParseOptions = {})
   // for the limit and its rationale.
   if (Buffer.byteLength(bodyText, 'utf8') > MAX_RPC_BODY_BYTES) {
     // Emit the real HTTP status (413) as the error code, not a reserved -32xxx:
-    // `decodeRpcResponse` maps a positive code straight to `ApiError.status`
-    // (reserved codes collapse to 500), mirroring the 504 handler-timeout path,
+    // `decodeRpcResponse` maps a code from 200 to 599 straight to `ApiError.status`
+    // (reserved codes and anything else collapse to 500), mirroring the 504 handler-timeout path,
     // so a caller's `e.status === 413` works. `name` (which crosses the wire,
     // not the code) lets callers match with `isBlocksError(e, 'PayloadTooLarge')`.
     return { ok: false, response: payloadTooLargeResponse() };
@@ -335,11 +338,14 @@ export interface SanitizedError {
 export function sanitizeCaughtError(error: unknown): SanitizedError {
   // Branch 1 matches an ApiError by SHAPE (`isApiErrorLike`), not a bare
   // `instanceof ApiError`, so an ApiError built by a separately bundled copy of
-  // core (a duplicated `@aws-blocks/core` under a dependency) is still recognized
+  // core (a duplicated `@aws-cdk-blocks/core` under a dependency) is still recognized
   // and its HTTP status / name / retriable survive — a plain `instanceof` would
   // miss it and collapse a deliberate 409 into a nameless 500 (branch 3).
   if (isApiErrorLike(error)) {
-    const safe: SanitizedError = { status: error.status, message: error.message };
+    // Range-check again: a foreign-copy ApiError or a branded error with a
+    // hand-set `status` never ran this copy's constructor. Reserved JSON-RPC
+    // codes (Auth.protect()'s -32601) stay as they are for the RPC body.
+    const safe: SanitizedError = { status: toApiErrorStatus(error.status), message: error.message };
     if (error.name && error.name !== DEFAULT_API_ERROR_NAME) safe.name = error.name;
     if (error.retriable) safe.retriable = true;
     return safe;
@@ -374,7 +380,9 @@ export function rawRouteErrorFromCatch(error: unknown): { status: number; body: 
   const safe = sanitizeCaughtError(error);
   const body: { error: string; name?: string } = { error: safe.message };
   if (safe.name) body.name = safe.name;
-  return { status: safe.status, body: JSON.stringify(body) };
+  // This is a real HTTP response status, so a reserved JSON-RPC code (which
+  // sanitizeCaughtError keeps for the RPC body) becomes 500 here.
+  return { status: toHttpErrorStatus(safe.status), body: JSON.stringify(body) };
 }
 
 /** Encode a "method not found" error. */
@@ -392,15 +400,16 @@ function clipName(name: string): string {
 }
 
 /**
- * Why `pathname` can't carry a call into `bodyNamespace`, or `undefined` when it
+ * Why `requestPath` can't carry a call into `bodyNamespace`, or `undefined` when it
  * can. The bare endpoint carries any namespace (which compute serves which
  * namespace is the dispatcher's `servesNamespace` check). A per-namespace path must be
- * exactly `/aws-blocks/api/{namespace}` — one segment, so a deeper path is
+ * exactly `/cdk-blocks/api/{namespace}` (or its legacy `/aws-blocks/` twin) — one segment, so a deeper path is
  * rejected the same way whichever compute serves it — and must name the body's
  * namespace exactly (export names are case-sensitive). Names are clipped before
  * they are echoed, so the error stays small whatever the caller sent.
  */
-function rpcPathProblem(pathname: string, bodyNamespace: string): string | undefined {
+function rpcPathProblem(requestPath: string, bodyNamespace: string): string | undefined {
+  const pathname = canonicalBlocksPath(requestPath);
   if (!pathname.startsWith(`${BLOCKS_RPC_PREFIX}/`)) return undefined;
   const rest = pathname.slice(BLOCKS_RPC_PREFIX.length + 1).replace(/\/$/, '');
   if (rest.includes('/')) {

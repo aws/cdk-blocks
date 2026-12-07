@@ -2,11 +2,11 @@
 
 The dashboard has two axes.
 
-**Operations** (shipped): deployments and failure root-cause, logs search and Live Tail, resource
+**Operations**: deployments and failure root-cause, logs search and Live Tail, resource
 inventory, environments, cost. Every pillar reads AWS — CloudFormation, CloudWatch, Cost Explorer —
 and answers *what is deployed and how is it behaving*.
 
-**Developer** (this document): blocks declared in source, the data inside them, records edited behind
+**Developer**: blocks declared in source, the data inside them, records edited behind
 a lock, and a JSON-RPC playground. These read the project first and AWS second, and answer *what did
 I declare, what is in it, and does it work*.
 
@@ -19,11 +19,11 @@ deliberately do not inherit.
 
 ## Capability map
 
-| Console capability | Here today | Verdict |
+| Console capability | Here before the developer axis | Verdict |
 | --- | --- | --- |
-| Block discovery by parsing `aws-blocks/**/*.ts` | absent | **Adopt**, with a generated type list |
+| Block discovery by parsing `cdk-blocks/**/*.ts` | absent | **Adopt**, with a generated type list |
 | Blocks grouped by category in the nav | absent | **Adopt** |
-| Local `.bb-data` browsing | absent | **Adopt** |
+| Local `.cdk-blocks/local/data` browsing | absent | **Adopt** |
 | Cloud DynamoDB browsing, key names from `DescribeTable` | absent | **Adopt**, with real pagination |
 | Cognito user pool browsing | absent | **Adopt**, with redaction applied |
 | Record create / edit / delete | absent (read-only) | **Adopt** behind the unlock |
@@ -34,7 +34,7 @@ deliberately do not inherit.
 | Resources grouped by causing block | partial (CDK path, unlabelled) | **Keep ours**, add block labels |
 | Per-resource AWS console deep links | absent (stack link only) | **Adopt** the type→URL map |
 | `doctor` — report detection, change nothing | absent | **Adopt** |
-| Project discovery walking up to `aws-blocks/index.ts` | absent (explicit root) | **Adopt** |
+| Project discovery walking up to `cdk-blocks/index.ts` | absent (explicit root) | **Adopt** |
 | Monorepo multi-candidate reporting | absent | **Adopt**, extended to ancestors |
 | First-free port from 4400 | absent (fixed 4400) | **Adopt**, fail loudly when exhausted |
 | `--profile` / `--region` | region only, display-only profile | **Adopt** real profile plumbing |
@@ -145,8 +145,10 @@ generator rather than silently becoming `unknown`. Anything block-shaped but unr
 reported as `UnknownConstruct`, and `BlockCategory` carries `'unknown'` so it renders as a gap.
 
 **D3 — Discovery never claims a resource exists.** `BlocksResponse` describes declarations only.
-Anything about what shipped comes from `/api/v1/resources`, and the join is one-way:
-`DiscoveredBlock.resourceGroupIds` is empty for an undeployed stage.
+Anything about what shipped comes from `/api/v1/resources`, and the join is one-way: the client makes
+it from `ResourceGroup.blockFullId`, which keeps `/api/v1/blocks` a credential-free source scan the
+doctor can rely on offline. `DiscoveredBlock` has no `resourceGroupIds` field, and a test asserts the
+property is absent.
 
 **D4 — One redaction choke point.** Every record leaving any provider passes through it. Adding a
 read path that bypasses it must be impossible by construction, not by convention — their ADR 0003 is
@@ -159,7 +161,7 @@ is real. Never pay for a full scan to render a number.
 **D6 — Cloud writes read `DescribeTable` for every key, on every path.** No hardcoded `pk`/`sk`, and
 delete and put share one key-resolution helper.
 
-**D7 — The unlock gates cloud writes only.** `.bb-data` is dev fixture data inside the user's own
+**D7 — The unlock gates cloud writes only.** `.cdk-blocks/local/data` is dev fixture data inside the user's own
 git tree; requiring a production-grade unlock to edit it is friction without a matching blast radius.
 Local writes still need the session token, and are still refused while the dev server runs. Stated
 plainly because the console's equivalent gap (defect 6) is a hole only because it has no token.
@@ -182,9 +184,9 @@ surfaced separately as `rpcError`.
 report is identical whether a human or a script asks. It separates "no credentials" from "nothing
 deployed" — both leave cloud mode unavailable, only one is worth fixing.
 
-**D12 — Real `--profile` plumbing.** Today `AWS_PROFILE` is read for display only and no client ever
-receives credentials, so a `--profile` flag would silently do nothing. Clients get an explicit
-`fromIni` provider, and `awsContext.profile` starts meaning what it says.
+**D12 — Real `--profile` plumbing.** Before this, `AWS_PROFILE` was read for display only and no client
+ever received credentials, so a `--profile` flag would silently have done nothing. Clients get an explicit
+`fromIni` provider, and `awsContext.profile` means what it says.
 
 **D13 — A flattened record's key is a field name, and redaction has to know that.** Found by running
 the data browser against a real AuthBasic `state.json`, not by any unit test. The browser turns an
@@ -205,7 +207,7 @@ map that the store's file was before it had a version, and it often names the va
 so the masking that applied to that store still applies. The declared key fields of a `KVStore` are
 user data and do not qualify.
 
-**D14 — The key schema travels from discovery to the reader.** A `.bb-data` pair store writes its key
+**D14 — The key schema travels from discovery to the reader.** A `.cdk-blocks/local/data` pair store writes its key
 as `JSON.stringify([pk, sk])`, so the field names exist only in the block's source. Discovery already
 resolves them, so `readData` passes the discovered `keySchema` through and the reader maps
 `'["u1","t9"]'` onto `{ userId: 'u1', todoId: 't9' }`. Without it the key column has no labels and
@@ -248,7 +250,10 @@ shape, so that widening is named there as `ObservedRefusalCode` instead.
 **D18 — `STORE_NOT_FOUND` and `UNSUPPORTED_STORE` are their own refusals.** Folding either into
 `NOT_FOUND` would tell the user a *record* is missing when the *store* is, and the remedies are
 opposite: one offers "create it", the other means there is nothing to create it in. A store shape with
-no key model cannot address a record at all, so it has no neighbouring code and gets its own.
+no key model cannot address a record at all, so it has no neighbouring code and gets its own. A cloud
+write that fails for an environmental reason (`ACCESS_DENIED`, `CREDENTIALS_EXPIRED`, a dropped table)
+carries `WriteResponse.errorCode` instead, kept distinct from `refusalCode` on purpose: a refusal means
+change the request, an error means fix the environment.
 
 **D19 — One module owns the pair-key format.** The field order, the encoder and the decoder now live
 together in `pair-key.ts`. Encode and decode are inverses, and that is a stronger reason to keep them
@@ -273,7 +278,7 @@ to DynamoDB attribute types JSON cannot round-trip, and mangling them silently w
 the user only meant to look at.
 
 **D22 — The wire codec is reimplemented, not imported, and the drift is guarded.** `packages/core/src/rpc.ts`
-is the source of truth for the JSON-RPC format, but `admin-ui` does not depend on `@aws-blocks/core`
+is the source of truth for the JSON-RPC format, but `admin-ui` does not depend on `@aws-cdk-blocks/core`
 and should not start: the dashboard installs into a *user's* project, so a core dependency would have
 to match whichever core version that app pins, and a mismatch would be a silently wrong codec rather
 than an install error. The ~30 lines are duplicated deliberately and the cost is paid explicitly —
@@ -283,8 +288,8 @@ a counter rather than the reference's `Date.now()`, which repeats within a milli
 
 **D23 — The endpoint is derived server-side and never accepted from a request.** Resolution takes a
 stage and a mode; the URL comes from the app's own server script (local) or the deployed stack's
-`ApiUrl` output (cloud), with the stage's `.blocks-sandbox/config.<stage>.json` only as a fallback because
-that file can be stale from a previous deploy. (`.blocks-sandbox/config.json` holds a dev server's local
+`ApiUrl` output (cloud), with the stage's `.cdk-blocks-sandbox/config.<stage>.json` only as a fallback because
+that file can be stale from a previous deploy. (`.cdk-blocks-sandbox/config.json` holds a dev server's local
 URL and is never read for a deployed stage.) The dashboard is an authenticated server running on the developer's
 machine with their AWS credentials, so a caller-supplied endpoint would make it a request forger. The
 reference console takes `endpoint` as a parameter and validates nothing, which is survivable only
@@ -366,23 +371,6 @@ whether the cloud-write unlock should cover a user-pool mutation (D24's reasonin
 automatically: this bypasses the app's own logic the way a DynamoDB write does, so it probably should be
 gated) plus a confirmation flow. That is a design question, so the code stays inert until it is
 answered rather than being connected on the strength of existing.
-
-### Corrections found by the Stage 7 audits
-
-**D3 is amended.** It described `DiscoveredBlock.resourceGroupIds` as the deployed-vs-declared join.
-Nothing ever wrote or read that field; the join is made client-side from `ResourceGroup.blockFullId`,
-which is what keeps `/api/v1/blocks` a credential-free source scan the doctor can rely on offline. The
-field has been removed under D17's own standard — a contract that advertises a value the server never
-sends is a lie in the type — and a test now asserts the property is absent rather than merely undefined.
-
-**D18 is amended.** It said `STORE_NOT_FOUND` is its own refusal, which was true on the local path
-only. The cloud writer classified its failures into `CloudWriteResult.errorCode` and the provider then
-discarded that classification for want of a contract field, so `ACCESS_DENIED`, `CREDENTIALS_EXPIRED`
-and a dropped table all reached the browser as an indistinguishable `{ ok: false, message }` — while the
-identical causes on the local path arrived properly coded, and the client's own wording for a missing
-store was unreachable in cloud mode. `WriteResponse` now carries `errorCode` alongside `refusalCode`,
-and the two are kept distinct on purpose: a refusal means change the request, an error means fix the
-environment.
 
 ## Theming
 
@@ -526,6 +514,8 @@ falls back to the default preference; the media-query read falls back to dark, m
 server-rendered default so an unreadable signal causes no visible flip. Verified with the read throwing:
 the app renders, and `system` still follows the OS.
 
+## Navigation
+
 **D46 — A block's description is the one its own package README already publishes.** The nav cards need a
 sentence saying what each block type does, and the dashboard writes none of it. `scripts/sync-catalog.mjs`
 already extracts a one-line blurb from every block package's README to render the catalog table in
@@ -541,7 +531,7 @@ generated to avoid.
 
 **D47 — No description at all beats one describing the wrong thing.** A package README describes the
 PACKAGE. That coincides with the class wherever a package exports one block, which today every vendorized
-package does — but `@aws-blocks/core` exports both `ApiNamespace` and `RawRoute`, and "Core primitives for
+package does — but `@aws-cdk-blocks/core` exports both `ApiNamespace` and `RawRoute`, and "Core primitives for
 building full-stack applications" describes neither. Handing one sentence to two different blocks is worse
 than handing them none: a wrong description is read and believed, while a missing one visibly falls back to
 the block's own facts (method count, key schema, resource count), which are true by construction. So the
@@ -752,6 +742,8 @@ full-height rail, which on a long page meant scrolling to the end of the documen
 expands the navigation again. The rail's contents now sit in a sticky column of `calc(100vh - 3rem)`, so the
 toggle is on screen at the top of the page, scrolled to the bottom, and everywhere between.
 
+## Environments
+
 **D74 — `local` is an environment in the selector, not a stage on the wire.** The provider's stage list is
 `['sandbox', 'production']` and every stage-to-stack path is closed over exactly those two: `resolveStackName`
 returns `undefined` for any other name and `rpc-endpoint`'s `stackNameForStage` turns one into `NO_ENDPOINT`.
@@ -775,13 +767,13 @@ wholesale. The dev server imports the backend in-process, so those writes land o
 a separate process the dashboard neither starts nor holds a handle to (`dashboard.ts` boots only the admin-ui
 server). What a deployed stage reads is that same stdout after Lambda ships it to CloudWatch, which is exactly
 the step local has no equivalent of. A live tail has no local data source whatsoever. One near-miss worth
-recording so it is not mistaken for an opening: `bb-tracer` *does* persist to `.bb-data/<fullId>/traces.json`,
+recording so it is not mistaken for an opening: `bb-tracer` *does* persist to `.cdk-blocks/local/data/<fullId>/traces.json`,
 so a local file mechanism exists — for traces, which no dashboard page reads.
 
 **D77 — A local run is not a deployment.** Read from the writer rather than the reader:
 `createDeployRecorder` / `appendDeployHistoryRecord` (`core/src/scripts/deploy-history.ts`) is called from
 exactly two places, `deploy.ts` (`'production'`) and `sandbox.ts` (`'sandbox'`). `dev-server.ts` never imports
-it. So `.blocks/deploy-history.jsonl` cannot contain a local record, and the CloudFormation backfill needs a
+it. So `.cdk-blocks/deploy-history.jsonl` cannot contain a local record, and the CloudFormation backfill needs a
 resolvable stack name — which local has by definition not got.
 
 **D78 — A cloud-only pillar does not fire its request under `local`.** Logs search is a CloudWatch Logs
@@ -811,8 +803,8 @@ built and are not in the code: an optional `local` member on `EnvironmentsRespon
 (`listEnvironments` maps only the two real stages and probes nothing). The intent — do not reuse the
 CloudFormation vocabulary for local — did land, by the client-side union above. The liveness feature does
 not exist at all: the local card states what local READS, never that a dev server is currently up, and a
-missing dev server or an absent `.bb-data` store stays a per-block fact the data pages report. The
-observation that killed the config-file approach: when this was decided, `.blocks-sandbox/config.json` was
+missing dev server or an absent `.cdk-blocks/local/data` store stays a per-block fact the data pages report. The
+observation that killed the config-file approach: when this was decided, `.cdk-blocks-sandbox/config.json` was
 written by `dev-server.ts` *and* by `deploy.ts`/`sandbox.ts`, so its presence could not tell a local run
 from a deployed one. (A deploy now records its URL in `config.<stage>.json`; only a dev server writes
 `config.json`.)
@@ -893,13 +885,9 @@ including `cloudBlockedReason`, the mode `useState` and the `useEffect` that for
 availability and its derived `{ mode, stage }` live in a module with unit tests, and the component maps that to
 markup and nothing else.
 
-**D82 — `sandbox` stays the default; the axis does not inherit the per-page `local` default.** The two
-selectors disagreed: the header defaulted to `sandbox` while both data switches defaulted to `local`. Under one
-value they must agree, and the ops pillars are what the dashboard is for — defaulting to `local` would open
-five of seven pages on "not applicable here". The consequence is deliberate and bounded: a block page now reads
-the deployed table rather than `.bb-data` on first load, which is a read; nothing is invoked or written without
-an explicit action, cloud writes stay behind the unlock gate, and an RPC call still names its target before it
-runs.
+**D82 — Fresh tabs start in `local`.** Browsing the local app requires neither AWS credentials nor a prior
+deployment. Read project metadata to offer the available stage names, but do not probe CloudFormation until
+the user selects a cloud stage. A saved stage is still respected when the tab reloads.
 
 **D83 — `unread` is a state of its own, beside `unknown`.** "We have not looked yet" and "we looked and could
 not tell" are different statements, and collapsing them makes a page mid-load indistinguishable from one whose
@@ -1041,29 +1029,8 @@ exists to prevent.
 Every route keeps the existing envelope (`apiVersion`, a `<pillar>Source`/`<pillar>Error`/
 `<pillar>ErrorCode` triple, optional `awsContext`) and the bearer-token gate.
 
-| Method | Path | Response |
-| --- | --- | --- |
-| GET | `/api/v1/blocks` | `BlocksResponse` |
-| GET | `/api/v1/doctor` | `DoctorResponse` |
-| GET | `/api/v1/data/[fullId]?stage=&mode=&store=&cursor=&limit=` | `DataPageResponse` |
-| POST | `/api/v1/data/[fullId]/records` | `WriteResponse` — body `RecordWriteRequest` |
-| DELETE | `/api/v1/data/[fullId]/records` | `WriteResponse` — body `RecordDeleteRequest` |
-| GET | `/api/v1/writes/unlock` | `UnlockResponse` |
-| POST | `/api/v1/writes/unlock` | `UnlockResponse` — body `{ unlock: boolean }` |
-| GET | `/api/v1/rpc/methods` | `RpcMethodsResponse` |
-| POST | `/api/v1/rpc` | `RpcInvokeResponse` — body `RpcInvokeRequest` |
-
-Provider methods to be added alongside them, landing with the stage that implements each:
-
-```ts
-listBlocks(): Promise<BlocksResult>;
-readData(params: DataPageParams): Promise<DataPageResult>;
-writeRecord(params: RecordWriteParams): Promise<WriteResult>;
-deleteRecord(params: RecordDeleteParams): Promise<WriteResult>;
-listRpcMethods(): Promise<RpcMethodsResult>;
-invokeRpc(params: RpcInvokeParams): Promise<RpcInvokeResult>;
-diagnose(): Promise<DoctorResult>;
-```
+The routes are the directories under `app/api/v1/`, and the provider methods are declared on
+`DataProvider` in `src/server/data-provider.ts`.
 
 `ResourceInfo` gains `typeLabel`, `consoleUrl`, `directLink`; `ResourceGroup` gains `blockFullId`
 and `blockType`; `ApiError.code` gains `LOCKED` and `CONFLICT`. All optional, all additive.
@@ -1079,7 +1046,7 @@ and `blockType`; `ApiError.code` gains `LOCKED` and `CONFLICT`. All optional, al
 - **DynamoDB types JSON cannot express.** Sets (`SS`/`NS`/`BS`), binary and `BigInt` are rejected at
   validation rather than silently mangled. An item already containing a set cannot be round-tripped
   through the editor, and the editor says so instead of corrupting it.
-- **A second local-mode source of truth.** `.bb-data` is read as the dev server's format; we do not
+- **A second local-mode source of truth.** `.cdk-blocks/local/data` is read as the dev server's format; we do not
   re-derive or migrate it.
 - **Serverless or multi-worker hosting of the dashboard server.** The unlock state and the project
   root are process-scoped by design. It stays a long-lived loopback process.

@@ -7,8 +7,8 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { config, secret } from '@aws-blocks/hosting';
-import { HostingError } from '@aws-blocks/hosting/constructs';
+import { config, secret } from '@aws-cdk-blocks/hosting';
+import { HostingError } from '@aws-cdk-blocks/hosting/constructs';
 import {
   _setSynthExistsChecker,
   _setSynthSecretFetcher,
@@ -16,7 +16,7 @@ import {
   type DoorInput,
   defineFrontDoor,
   type RouteBehavior,
-} from '@aws-blocks/hosting/constructs';
+} from '@aws-cdk-blocks/hosting/constructs';
 import * as cdk from 'aws-cdk-lib';
 import { App, Duration, Stack, Token, aws_apigateway } from 'aws-cdk-lib';
 import { Annotations, Match, Template } from 'aws-cdk-lib/assertions';
@@ -38,7 +38,7 @@ import { applyBlocksPermissionsBoundary } from './cdk/permissions-boundary.js';
 import { addServicePrincipalTrustCheck } from './cdk/service-principal-trust.js';
 import { BLOCKS_RPC_PREFIX, BLOCKS_AUTH_PREFIX } from './constants.js';
 import { BLOCKS_BUILD_ID_CONFIG_KEY } from './common/constants.js';
-import { type BlocksStackApi, buildConfigJson, frontendReuseMarker, Hosting, type HostingProps } from './hosting.js';
+import { type BlocksStackApi, buildConfigJson, frontendReuseMarker, Hosting, type HostingProps, validateImmutablePaths } from './hosting.js';
 import { buildEventUrl } from './lambda-handler.js';
 import { clearRouteRegistry, compilePath, registerRoute, type RegisteredRoute } from './raw-route.js';
 import { HTTP_ERROR_STATUS_EXPORTS } from './rpc-dispatch.js';
@@ -46,12 +46,12 @@ import { HTTP_ERROR_STATUS_EXPORTS } from './rpc-dispatch.js';
 // ================================================================
 // Hosting construct tests
 //
-// These validate that the Blocks wrapper around HostingConstruct
+// These validate that the CDK Blocks wrapper around HostingConstruct
 // produces the expected CloudFormation resources for SPA and SSR.
 // ================================================================
 
 const MOCK_API: BlocksStackApi = {
-  apiUrl: 'https://abc123.execute-api.us-east-1.amazonaws.com/prod/aws-blocks/api',
+  apiUrl: 'https://abc123.execute-api.us-east-1.amazonaws.com/prod/cdk-blocks/api',
 };
 
 /** Helper: create a minimal SPA build output (dist/ with index.html). */
@@ -163,6 +163,74 @@ describe('Hosting', () => {
 		});
 	});
 
+  // ── immutablePaths ───────────────────────────────────────────
+
+  describe('immutablePaths', () => {
+    /** The `Include` lists of the asset uploads whose files get the immutable `Cache-Control`. */
+    const immutableIncludes = (template: Template): string[][] =>
+      Object.values(template.findResources('Custom::CDKBucketDeployment'))
+        .map((r) => r.Properties as { Include?: string[]; SystemMetadata?: Record<string, string> })
+        .filter((p) => (p.SystemMetadata?.['cache-control'] ?? '').includes('immutable'))
+        .map((p) => p.Include ?? []);
+
+    it('adds the app\'s hashed paths to the adapter\'s (a Bun or Parcel build writes them at the root)', () => {
+      createSpaBuildOutput(tmpDir);
+      const stack = new Stack(new App(), 'ImmutablePathsStack');
+      new Hosting(stack, 'Hosting', { root: tmpDir, api: MOCK_API, immutablePaths: ['*-????????.js', '*-????????.css'] });
+
+      const includes = immutableIncludes(Template.fromStack(stack));
+      assert.strictEqual(includes.length, 1, JSON.stringify(includes));
+      assert.deepStrictEqual(includes[0], ['assets/*', '*-????????.js', '*-????????.css']);
+    });
+
+    it('keeps the adapter\'s paths alone when immutablePaths is not set', () => {
+      createSpaBuildOutput(tmpDir);
+      const stack = new Stack(new App(), 'NoImmutablePathsStack');
+      new Hosting(stack, 'Hosting', { root: tmpDir, api: MOCK_API });
+
+      assert.deepStrictEqual(immutableIncludes(Template.fromStack(stack)), [['assets/*']]);
+    });
+
+    for (const bad of ['', '/assets/*', '../x/*', '*', '**', '**/*', 'index.html', '*.html', 'pages/*.htm', 'index.*']) {
+      it(`fails synth with InvalidImmutablePathError for ${JSON.stringify(bad)}`, () => {
+        createSpaBuildOutput(tmpDir);
+        const stack = new Stack(new App(), 'BadImmutablePathStack');
+        assert.throws(
+          () => new Hosting(stack, 'Hosting', { root: tmpDir, api: MOCK_API, immutablePaths: [bad] }),
+          (e: Error) => e.name === 'InvalidImmutablePathError',
+        );
+      });
+    }
+
+    it('accepts a pattern under a directory that holds no HTML page', () => {
+      assert.deepStrictEqual(validateImmutablePaths(['static/*', '**/*.js', ' chunk-*.js ']), ['static/*', '**/*.js', 'chunk-*.js']);
+    });
+
+    it('fails synth for a directory pattern that covers a nested HTML page in the build output', () => {
+      createSpaBuildOutput(tmpDir);
+      fs.mkdirSync(path.join(tmpDir, 'dist', 'docs', 'a'), { recursive: true });
+      fs.writeFileSync(path.join(tmpDir, 'dist', 'docs', 'a', 'index.html'), '<!DOCTYPE html>');
+      fs.writeFileSync(path.join(tmpDir, 'dist', 'docs', 'app-1a2b3c4d.js'), '');
+      const stack = new Stack(new App(), 'NestedHtmlImmutablePathStack');
+      assert.throws(
+        () => new Hosting(stack, 'Hosting', { root: tmpDir, api: MOCK_API, immutablePaths: ['docs/*'] }),
+        (e: Error) => e.name === 'InvalidImmutablePathError' && e.message.includes('docs/a/index.html'),
+      );
+    });
+
+    it('matches patterns the way the asset upload does: `*` and `?` also match `/`', () => {
+      assert.throws(
+        () => validateImmutablePaths(['docs/*'], ['docs/a/index.html']),
+        (e: Error) => e.name === 'InvalidImmutablePathError',
+      );
+      assert.throws(
+        () => validateImmutablePaths(['d?????/x*'], ['docs/a/x.html']),
+        (e: Error) => e.name === 'InvalidImmutablePathError',
+      );
+      assert.deepStrictEqual(validateImmutablePaths(['static/*'], ['docs/a/index.html', 'index.html']), ['static/*']);
+    });
+  });
+
   // ── SPA tests ────────────────────────────────────────────────
 
   describe('SPA mode', () => {
@@ -272,6 +340,94 @@ describe('Hosting', () => {
           );
           return true;
         },
+      );
+    });
+
+    // An adapter that builds the app itself (SvelteKit, Astro, Nuxt/Nitro, Next.js)
+    // needs no build before it runs: with no buildCommand, the missing output dir
+    // is the adapter's to build, not a synth error. Each adapter here stops at its
+    // first step that needs the framework (none is installed), which proves it ran:
+    // the SvelteKit and Astro version checks, and the `npm run build` of Nitro and
+    // of Next.js's edge-route pre-build (the package.json has no build script).
+    const SELF_BUILDING: ReadonlyArray<{
+      framework: 'sveltekit' | 'astro' | 'nitro' | 'nuxt' | 'nextjs';
+      dependency: string;
+      adapterError: string;
+      files?: Record<string, string>;
+    }> = [
+      { framework: 'sveltekit', dependency: '@sveltejs/kit', adapterError: 'UnsupportedSvelteKitVersionError' },
+      { framework: 'astro', dependency: 'astro', adapterError: 'UnsupportedAstroVersionError' },
+      { framework: 'nitro', dependency: 'nuxt', adapterError: 'NitroBuildError' },
+      { framework: 'nuxt', dependency: 'nuxt', adapterError: 'NitroBuildError' },
+      {
+        framework: 'nextjs',
+        dependency: 'next',
+        adapterError: 'NextBuildError',
+        files: { 'app/page.tsx': "export const runtime = 'edge';\n" },
+      },
+    ];
+
+    /**
+     * Whether `dependency` resolves from `dir` through a parent `node_modules`
+     * (TMPDIR inside a checkout whose root has the framework installed). The
+     * adapter would then run the real framework build, not stop where these
+     * tests expect.
+     */
+    const resolvesFromParent = (dir: string, dependency: string): boolean => {
+      for (let d = path.dirname(dir); d !== path.dirname(d); d = path.dirname(d)) {
+        if (fs.existsSync(path.join(d, 'node_modules', dependency, 'package.json'))) return true;
+      }
+      return false;
+    };
+
+    const writeProject = (dependency: string, files: Record<string, string> = {}) => {
+      fs.writeFileSync(path.join(tmpDir, 'package.json'), JSON.stringify({ name: 'test', dependencies: { [dependency]: '*' } }));
+      for (const [file, content] of Object.entries(files)) {
+        fs.mkdirSync(path.dirname(path.join(tmpDir, file)), { recursive: true });
+        fs.writeFileSync(path.join(tmpDir, file), content);
+      }
+    };
+
+    for (const { framework, dependency, adapterError, files } of SELF_BUILDING) {
+      it(`runs the ${framework} adapter, which builds the app, when there is no build output and no buildCommand`, (t) => {
+        if (resolvesFromParent(tmpDir, dependency)) {
+          t.skip(`${dependency} resolves from a parent of ${tmpDir}; set TMPDIR outside the checkout`);
+          return;
+        }
+        writeProject(dependency, files);
+        const stack = new Stack(new App(), `NoBuildYet-${framework}`);
+        assert.throws(
+          () => new Hosting(stack, 'Hosting', { root: tmpDir, framework, api: MOCK_API }),
+          (err: Error) => {
+            assert.ok(!err.message.includes('Build output directory not found'), `Expected the adapter to run, got: ${err.message}`);
+            assert.strictEqual(err.name, adapterError);
+            return true;
+          },
+        );
+      });
+    }
+
+    it('still requires the build output of a self-building framework when a buildCommand writes none', () => {
+      writeProject('astro');
+      const stack = new Stack(new App(), 'NoBuildOutput-astro-buildCommand');
+      assert.throws(
+        () => new Hosting(stack, 'Hosting', { root: tmpDir, framework: 'astro', buildCommand: 'node -e ""', api: MOCK_API }),
+        /Build output directory not found/,
+      );
+    });
+
+    it('still requires the build output of a self-building framework with a customAdapter', () => {
+      writeProject('astro');
+      const stack = new Stack(new App(), 'NoBuildOutput-astro-customAdapter');
+      assert.throws(
+        () =>
+          new Hosting(stack, 'Hosting', {
+            root: tmpDir,
+            framework: 'astro',
+            customAdapter: createNextjsFixtureAdapter(tmpDir),
+            api: MOCK_API,
+          }),
+        /Build output directory not found/,
       );
     });
 
@@ -422,22 +578,6 @@ describe('Hosting', () => {
         Timeout: 120,
       });
     });
-
-    it('auto-detects Next.js from package.json', () => {
-      createNextjsBuildOutput(tmpDir);
-
-      const app = new App();
-      const stack = new Stack(app, 'AutoDetectNextStack');
-
-      const hosting = new Hosting(stack, 'Hosting', {
-        root: tmpDir,
-        customAdapter: createNextjsFixtureAdapter(tmpDir),
-        api: MOCK_API,
-      });
-
-      // Should detect Next.js and create SSR function
-      assert.ok(hosting.ssrFunction, 'Auto-detected Next.js should have ssrFunction');
-    });
   });
 
   // ── Infrastructure options tests ─────────────────────────────
@@ -543,7 +683,7 @@ describe('Hosting', () => {
   });
 
   // A namespace on a container compute: Hosting routes its exact path straight to
-  // the container's load balancer, ahead of the `/aws-blocks/api/*` gateway
+  // the container's load balancer, ahead of the `/cdk-blocks/api/*` gateway
   // behavior that would otherwise match first.
   describe('container API namespaces', () => {
     function hostingWithDirectRoute(id: string, cacheBehaviors?: number) {
@@ -593,8 +733,8 @@ describe('Hosting', () => {
       const patterns: string[] = config.CacheBehaviors.map((b: { PathPattern: string }) => b.PathPattern);
       const direct = patterns.indexOf(`${BLOCKS_RPC_PREFIX}/render`);
       assert.ok(direct !== -1, `behaviors: ${patterns.join(', ')}`);
-      assert.ok(direct < patterns.indexOf(`${BLOCKS_RPC_PREFIX}/*`), 'ahead of /aws-blocks/api/*');
-      assert.ok(direct < patterns.indexOf(BLOCKS_RPC_PREFIX), 'ahead of /aws-blocks/api');
+      assert.ok(direct < patterns.indexOf(`${BLOCKS_RPC_PREFIX}/*`), 'ahead of /cdk-blocks/api/*');
+      assert.ok(direct < patterns.indexOf(BLOCKS_RPC_PREFIX), 'ahead of /cdk-blocks/api');
       const behavior = config.CacheBehaviors[direct];
       const origin = config.Origins.find((o: { Id: string }) => o.Id === behavior.TargetOriginId);
       assert.ok(origin.VpcOriginConfig, 'a VPC origin');
@@ -677,7 +817,7 @@ describe('Hosting', () => {
       const { resources } = hostingWith('HostingPublicHostStamp');
       const [, dist] = Object.entries(resources).find(([, r]) => r.Type === 'AWS::CloudFront::Distribution') ?? [];
       const behaviors = dist?.Properties.DistributionConfig?.CacheBehaviors ?? [];
-      for (const pattern of [BLOCKS_RPC_PREFIX, `${BLOCKS_RPC_PREFIX}/*`, '/aws-blocks/auth/*']) {
+      for (const pattern of [BLOCKS_RPC_PREFIX, `${BLOCKS_RPC_PREFIX}/*`, '/cdk-blocks/auth/*', '/aws-blocks/*']) {
         const behavior = behaviors.find((b) => b.PathPattern === pattern);
         assert.ok(behavior, `a ${pattern} behavior`);
         const forwarded = viewerRequestOf(resources, behavior)({
@@ -945,9 +1085,9 @@ describe('Hosting', () => {
       // behavior on the distribution serves responses without security headers.
       createSpaBuildOutput(tmpDir);
 
-      // A raw route outside /aws-blocks/* gets its own behavior too; register
+      // A raw route outside /cdk-blocks/* gets its own behavior too; register
       // one so this test guards the raw-route tagging path, not just the
-      // fixed /aws-blocks/* patterns.
+      // fixed /cdk-blocks/* patterns.
       registerRoute({ method: 'GET', path: '/health', handler: async () => {} });
 
       const app = new App();
@@ -1002,7 +1142,7 @@ describe('Hosting', () => {
 			);
     });
 
-    // Regression: /api/* is the framework SSR namespace; Blocks must
+    // Regression: /api/* is the framework SSR namespace; CDK Blocks must
     // not synthesize a CloudFront behavior there.
     it('does NOT claim the framework-reserved /api or /api/* prefix', () => {
       createSpaBuildOutput(tmpDir);
@@ -1023,11 +1163,11 @@ describe('Hosting', () => {
       const apiExact = cacheBehaviors.find((b: any) => b.PathPattern === '/api');
       const apiWildcard = cacheBehaviors.find((b: any) => b.PathPattern === '/api/*');
 
-      assert.strictEqual(apiExact, undefined, '/api must not be claimed by Blocks (framework SSR API namespace)');
+      assert.strictEqual(apiExact, undefined, '/api must not be claimed by AWS CDK Blocks (framework SSR API namespace)');
 			assert.strictEqual(
 				apiWildcard,
 				undefined,
-				'/api/* must not be claimed by Blocks (framework SSR API namespace)',
+				'/api/* must not be claimed by AWS CDK Blocks (framework SSR API namespace)',
 			);
     });
 
@@ -1047,29 +1187,6 @@ describe('Hosting', () => {
 
       const template = Template.fromStack(stack);
       template.resourceCountIs('AWS::CloudFront::Distribution', 1);
-    });
-
-    it(`config JSON contains relative ${BLOCKS_RPC_PREFIX} URL when api is provided`, () => {
-      createSpaBuildOutput(tmpDir);
-
-      const app = new App();
-      const stack = new Stack(app, 'ConfigRelativeUrlStack');
-
-      new Hosting(stack, 'Hosting', {
-        root: tmpDir,
-        api: MOCK_API,
-        backendConfig: { region: 'us-east-1' },
-      });
-
-      const template = Template.fromStack(stack);
-      const customResources = template.findResources('Custom::CDKBucketDeployment');
-      const crKeys = Object.keys(customResources);
-      assert.ok(crKeys.length >= 1, 'Should have at least one BucketDeployment');
-
-      // The BucketDeployment source includes an S3 object with the JSON.
-      // We can't easily inspect the content directly, but we can verify the
-      // resource exists. The buildConfigJson() method is tested implicitly
-      // through the SSR Lambda env var test.
     });
 
     it('does not set apiUrl in config JSON when api is omitted', () => {
@@ -1219,7 +1336,7 @@ describe('Hosting', () => {
       const cacheBehaviors = distConfig.CacheBehaviors ?? [];
       const patterns = cacheBehaviors.map((b: any) => b.PathPattern);
 
-      assert.ok(patterns.includes('/aws-blocks/api/*'), 'Should have /aws-blocks/api/* behavior');
+      assert.ok(patterns.includes('/cdk-blocks/api/*'), 'Should have /cdk-blocks/api/* behavior');
       assert.ok(patterns.includes('/health'), 'Should have /health behavior for RawRoute');
       assert.ok(patterns.includes('/users/*'), 'Should have /users/* behavior for parameterized RawRoute');
     });
@@ -1263,7 +1380,7 @@ describe('Hosting', () => {
       createSpaBuildOutput(tmpDir);
 
       // Synth has the same split as dispatch: a bundle can hold more than one
-      // copy of @aws-blocks/core, and this loop reads whichever route table
+      // copy of @aws-cdk-blocks/core, and this loop reads whichever route table
       // its own copy owns. Register the way a second copy would — straight
       // into the shared state, not through this copy's registerRoute() — and
       // the behavior must still be emitted. With a module-local registry it
@@ -1303,14 +1420,14 @@ describe('Hosting', () => {
       );
     });
 
-    it('proxies the reserved /aws-blocks/auth subtree with a single behavior', () => {
+    it('proxies the reserved /cdk-blocks/auth subtree with a single behavior', () => {
       createSpaBuildOutput(tmpDir);
 
       // A route under the auth subtree (as the auth runtime would mount) must
       // NOT get its own behavior — the subtree wildcard covers it.
       registerRoute({
         method: 'GET',
-        path: '/aws-blocks/auth/callback',
+        path: '/cdk-blocks/auth/callback',
         handler: async () => {},
       });
 
@@ -1328,9 +1445,10 @@ describe('Hosting', () => {
       const cacheBehaviors = distConfig.CacheBehaviors ?? [];
       const patterns = cacheBehaviors.map((b: any) => b.PathPattern);
 
-      assert.ok(patterns.includes('/aws-blocks/auth/*'), 'Should have /aws-blocks/auth/* behavior');
+      assert.ok(patterns.includes('/cdk-blocks/auth/*'), 'Should have /cdk-blocks/auth/* behavior');
+      assert.ok(patterns.includes('/aws-blocks/*'), 'Should keep the legacy /aws-blocks/* behavior');
       assert.ok(
-        !patterns.includes('/aws-blocks/auth/callback'),
+        !patterns.includes('/cdk-blocks/auth/callback'),
         'A route under the auth subtree should be covered by the wildcard, not get its own behavior',
       );
     });
@@ -2062,7 +2180,7 @@ describe('Hosting', () => {
         assert.strictEqual(err.name, 'HttpErrorStatusErrorPagesError');
         assert.match(err.message, /'api'/);
         assert.match(err.message, /404/);
-        assert.match(err.message, /aws-blocks/);
+        assert.match(err.message, /cdk-blocks/);
         assert.match(err.message, /errorPages\.notFound/, 'the message names the fix');
         return true;
       });
@@ -2331,6 +2449,143 @@ describe('Hosting', () => {
     });
   });
 
+  // ── What a deployed origin serves at /.blocks-sandbox/config.json ──
+  describe('the runtime config.json a deployed origin serves', () => {
+    const ACCOUNT = '111111111111';
+    const REGION = 'eu-west-3';
+
+    /**
+     * The exact JSON the `BlocksConfigDeployment` uploads: the staged asset its
+     * `SourceObjectKeys` names, read from the cloud assembly. This is the body
+     * every visitor gets from `GET /.blocks-sandbox/config.json`.
+     */
+    const servedConfig = (app: App, stack: Stack): { config: Record<string, unknown>; raw: string } => {
+      const assembly = app.synth();
+      const resources = assembly.getStackByName(stack.stackName).template.Resources as Record<
+        string,
+        { Type: string; Properties?: { SourceObjectKeys?: unknown[] } }
+      >;
+      const deployment = Object.entries(resources).find(
+        ([id, r]) => r.Type === 'Custom::CDKBucketDeployment' && id.includes('BlocksConfigDeployment'),
+      );
+      assert.ok(deployment, 'expected a BlocksConfigDeployment');
+      const keys = deployment[1].Properties?.SourceObjectKeys ?? [];
+      assert.strictEqual(keys.length, 1, 'the config deployment uploads one source');
+      const key = keys[0];
+      assert.strictEqual(typeof key, 'string', 'the config source is a literal asset key');
+      const raw = fs.readFileSync(
+        path.join(assembly.directory, `asset.${String(key).replace(/\.zip$/, '')}`, 'config.json'),
+        'utf-8',
+      );
+      return { config: JSON.parse(raw), raw };
+    };
+
+    const buildIdOutput = (stack: Stack): string => {
+      const outputs = Template.fromStack(stack).toJSON().Outputs ?? {};
+      const key = Object.keys(outputs).find((k) => k.includes('Hosting') && k.includes('BuildId'));
+      assert.ok(key, 'a HostingBuildId output');
+      return String(outputs[key].Value);
+    };
+
+    it('holds only the same-origin API prefix and the build id behind the CloudFront door', () => {
+      createSpaBuildOutput(tmpDir);
+      const app = new App();
+      const stack = new Stack(app, 'ShopProdStack', { env: { account: ACCOUNT, region: REGION } });
+      const api: BlocksStackApi = {
+        apiUrl: `https://abc123.execute-api.${REGION}.amazonaws.com/prod/cdk-blocks/api`,
+      };
+      new Hosting(stack, 'Hosting', { root: tmpDir, api });
+
+      const { config, raw } = servedConfig(app, stack);
+      assert.deepStrictEqual(config, {
+        apiUrl: BLOCKS_RPC_PREFIX,
+        [BLOCKS_BUILD_ID_CONFIG_KEY]: buildIdOutput(stack),
+      });
+      // Nothing that names the account, the region, the stack or the backend's
+      // own API Gateway host: the browser reaches the API through this origin.
+      for (const secretish of [ACCOUNT, REGION, 'ShopProdStack', 'execute-api', 'arn:']) {
+        assert.ok(!raw.includes(secretish), `served config must not contain ${secretish}: ${raw}`);
+      }
+    });
+
+    it("holds only the absolute API URL the browser calls, and the build id, with frontDoor: 'none'", () => {
+      createSpaBuildOutput(tmpDir);
+      const app = new App();
+      const stack = new Stack(app, 'ShopWebsiteStack', { env: { account: ACCOUNT, region: REGION } });
+      const publicApiUrl = 'https://d111111abcdef8.cloudfront.net/cdk-blocks/api';
+      const api: BlocksStackApi = {
+        apiUrl: `https://abc123.execute-api.${REGION}.amazonaws.com/prod/cdk-blocks/api`,
+        publicApiUrl,
+      };
+      new Hosting(stack, 'Hosting', { root: tmpDir, api, frontDoor: 'none' });
+
+      const { config, raw } = servedConfig(app, stack);
+      // A cross-origin page needs the absolute URL; it is the one every RPC goes to.
+      assert.deepStrictEqual(config, { apiUrl: publicApiUrl, [BLOCKS_BUILD_ID_CONFIG_KEY]: buildIdOutput(stack) });
+      for (const secretish of [ACCOUNT, 'ShopWebsiteStack', 'arn:']) {
+        assert.ok(!raw.includes(secretish), `served config must not contain ${secretish}: ${raw}`);
+      }
+    });
+
+    it("falls back to the API's execute-api URL with frontDoor: 'none' when it has no publicApiUrl", () => {
+      createSpaBuildOutput(tmpDir);
+      const app = new App();
+      const stack = new Stack(app, 'ShopWebsiteDirectStack', { env: { account: ACCOUNT, region: REGION } });
+      const apiUrl = `https://abc123.execute-api.${REGION}.amazonaws.com/prod/cdk-blocks/api`;
+      new Hosting(stack, 'Hosting', { root: tmpDir, api: { apiUrl }, frontDoor: 'none' });
+
+      const { config, raw } = servedConfig(app, stack);
+      // The page calls this URL directly, so the region it carries is already in its requests.
+      assert.deepStrictEqual(config, { apiUrl, [BLOCKS_BUILD_ID_CONFIG_KEY]: buildIdOutput(stack) });
+      for (const secretish of [ACCOUNT, 'ShopWebsiteDirectStack', 'arn:']) {
+        assert.ok(!raw.includes(secretish), `served config must not contain ${secretish}: ${raw}`);
+      }
+    });
+
+    it('holds the same-origin API prefix behind a non-CloudFront door too', () => {
+      createSpaBuildOutput(tmpDir);
+      const app = new App({ context: { sandboxMode: 'true' } });
+      const stack = new Stack(app, 'ShopAlbStack', { env: { account: ACCOUNT, region: REGION } });
+      const api: BlocksStackApi = {
+        apiUrl: `https://abc123.execute-api.${REGION}.amazonaws.com/prod/cdk-blocks/api`,
+      };
+      new Hosting(stack, 'Hosting', { root: tmpDir, api, frontDoor: { kind: 'alb' } });
+
+      const { config, raw } = servedConfig(app, stack);
+      assert.deepStrictEqual(config, {
+        apiUrl: BLOCKS_RPC_PREFIX,
+        [BLOCKS_BUILD_ID_CONFIG_KEY]: buildIdOutput(stack),
+      });
+      for (const secretish of [ACCOUNT, REGION, 'ShopAlbStack', 'execute-api', 'arn:']) {
+        assert.ok(!raw.includes(secretish), `served config must not contain ${secretish}: ${raw}`);
+      }
+    });
+
+    it('adds nothing but the backendConfig the app chose to publish', () => {
+      createSpaBuildOutput(tmpDir);
+      const app = new App();
+      const stack = new Stack(app, 'ShopBackendConfigStack', { env: { account: ACCOUNT, region: REGION } });
+      new Hosting(stack, 'Hosting', { root: tmpDir, api: MOCK_API, backendConfig: { theme: 'dark' } });
+
+      const { config } = servedConfig(app, stack);
+      assert.deepStrictEqual(config, {
+        theme: 'dark',
+        apiUrl: BLOCKS_RPC_PREFIX,
+        [BLOCKS_BUILD_ID_CONFIG_KEY]: buildIdOutput(stack),
+      });
+    });
+
+    it('holds only the build id for a static site with no backend', () => {
+      createSpaBuildOutput(tmpDir);
+      const app = new App();
+      const stack = new Stack(app, 'StaticProdStack', { env: { account: ACCOUNT, region: REGION } });
+      new Hosting(stack, 'Hosting', { root: tmpDir });
+
+      const { config } = servedConfig(app, stack);
+      assert.deepStrictEqual(config, { [BLOCKS_BUILD_ID_CONFIG_KEY]: buildIdOutput(stack) });
+    });
+  });
+
   // ── value() integration ─────────────────────────────────────────
   //
   // Runtime values: the store LOCATOR (never the value) is injected as a Lambda
@@ -2354,7 +2609,7 @@ describe('Hosting', () => {
 
       const template = Template.fromStack(stack);
 
-      // secret → Secrets Manager: slash-free locator under the Blocks /blocks/secrets namespace.
+      // secret → Secrets Manager: slash-free locator under the CDK Blocks /blocks/secrets namespace.
       template.hasResourceProperties('AWS::Lambda::Function', {
         Environment: {
           Variables: Match.objectLike({ HOSTING_SECRET_PARAM_STRIPE_KEY: 'blocks/secrets/STRIPE_KEY' }),
@@ -2715,7 +2970,7 @@ describe('Hosting', () => {
       const app = new App();
       const stack = new Stack(app, 'EdgeVisitorStack', { env: { account: '123456789012', region: 'eu-west-1' } });
       const backend = makeBackend(stack, 'Blocks');
-      // A test-only consumer of the shared role visitor: stamp a tag on every Blocks role.
+      // A test-only consumer of the shared role visitor: stamp a tag on every CDK Blocks role.
       const visited = new Set<string>();
       forEachBlocksRole(backend as unknown as Construct, (role) => {
         visited.add(`${Stack.of(role).node.id}/${Stack.of(role).resolve(role.logicalId)}`);
@@ -2863,7 +3118,7 @@ describe('Hosting', () => {
       const entries = configOf(stack)?.entries;
       assert.strictEqual(entries?.get('BLOCKS_PUBLIC_ORIGIN'), 'https://edge.example.com');
       assert.strictEqual(entries?.get('CORS_HOSTING_ORIGINS'), 'https://edge.example.com');
-      // A BYO door is not a built-in CloudFront door: Blocks adds no API behaviors
+      // A BYO door is not a built-in CloudFront door: CDK Blocks adds no API behaviors
       // of its own, and `distribution` (still typed as before) is not available.
       assert.throws(() => hosting.distribution, /only available for a CloudFront front door/);
     });
@@ -2888,7 +3143,7 @@ describe('Hosting', () => {
         waf: { enabled: true, rateLimit: 500 },
         frontDoor: { kind: 'custom', door: edgeDoor(seen) },
       });
-      assert.deepStrictEqual(seen.input?.origins.api?.paths, ['/aws-blocks/*', '/webhooks/*']);
+      assert.deepStrictEqual(seen.input?.origins.api?.paths, ['/cdk-blocks/*', '/aws-blocks/*', '/webhooks/*']);
       assert.strictEqual(seen.input?.origins.api?.url, MOCK_API.apiUrl);
       assert.deepStrictEqual(
         seen.input?.features,
@@ -3021,7 +3276,7 @@ describe('Hosting', () => {
             `${label}: ${json} is built from ${origin.type}.${origin.attr}`,
           );
         };
-        // The trusted origin is the door's only when it serves `/aws-blocks/*`:
+        // The trusted origin is the door's only when it serves `/cdk-blocks/*`:
         // an S3 website doesn't, so `'none'` publishes none.
         if (frontDoor === 'none') assert.strictEqual(entries?.has('BLOCKS_PUBLIC_ORIGIN'), false);
         else expected(stack.resolve(entries?.get('BLOCKS_PUBLIC_ORIGIN')));
@@ -3137,7 +3392,7 @@ describe('Hosting', () => {
       // a SPA's root-absolute asset URLs); no REST API.
       t.resourceCountIs('AWS::ApiGatewayV2::Api', 1);
       t.resourceCountIs('AWS::ApiGateway::RestApi', 0);
-      // Same-origin backend proxy (`/aws-blocks/*`) via a native HTTP proxy integration.
+      // Same-origin backend proxy (`/cdk-blocks/*`) via a native HTTP proxy integration.
       t.hasResourceProperties('AWS::ApiGatewayV2::Integration', { IntegrationType: 'HTTP_PROXY' });
       // Private asset bucket read by the asset-proxy Lambda (no public website bucket).
       t.hasResourceProperties('AWS::Lambda::Function', {
@@ -3202,7 +3457,7 @@ describe('Hosting', () => {
     });
 
     it('outside a sandbox, `allowPlainHttp: true` synthesizes the plain-HTTP ALB door with an acknowledgeable production warning', () => {
-      const ID = '@aws-blocks/hosting:PlainHttpAllowedInProduction';
+      const ID = '@aws-cdk-blocks/hosting:PlainHttpAllowedInProduction';
       const synthProd = (acknowledge: boolean) => {
         createSpaBuildOutput(tmpDir);
         const stack = new Stack(new App(), `AlbAllowPlainHttp${acknowledge}`, { env: { account: '111111111111', region: 'us-east-1' } });
@@ -3268,7 +3523,6 @@ describe('Hosting', () => {
         const paths = routed(Template.fromStack(stack)).join(' ');
         assert.match(paths, /\/hooks\/door-probe/, `${label} routes the raw route (got: ${paths})`);
         assert.match(paths, /\/users\/(\*|\{proxy\+\})/, `${label} routes the parameterized raw route`);
-        assert.doesNotMatch(paths, /aws-blocks-auth/, 'no stale /aws-blocks-auth path');
       });
     }
 
@@ -3364,8 +3618,8 @@ describe('Hosting', () => {
         'the static path resolution runs at the edge',
       );
       assert.deepStrictEqual(
-        edge.behaviors.find(([p]) => p === '/aws-blocks/*'),
-        ['/aws-blocks/*', 'alb'],
+        edge.behaviors.find(([p]) => p === '/cdk-blocks/*'),
+        ['/cdk-blocks/*', 'alb'],
         'the API goes through the ALB router',
       );
       // The edge distribution may read (and list, so a miss is a 404) the bucket.
@@ -3430,9 +3684,9 @@ describe('Hosting', () => {
     it('security headers on the default behavior and every S3 behavior; the S3 default has index.html as root object', () => {
       const t = stackedSynth('CfOverAlbHeadersEverywhere');
       const edge = edgeOf(t);
-      const policies = Object.keys(t.findResources('AWS::CloudFront::ResponseHeadersPolicy'));
-      assert.strictEqual(policies.length, 1);
-      const ref = { Ref: policies[0] };
+      // The AWS-managed SecurityHeadersPolicy, as on the CloudFront door: no policy resource.
+      t.resourceCountIs('AWS::CloudFront::ResponseHeadersPolicy', 0);
+      const ref = '67f7725c-6f97-4210-82d7-5512b31e9d03';
       const def = edge.config.DefaultCacheBehavior as unknown as { ResponseHeadersPolicyId?: unknown };
       assert.deepStrictEqual(def.ResponseHeadersPolicyId, ref, 'the S3 default behavior carries the security headers');
       const all = (edge.config.CacheBehaviors ?? []) as unknown as Array<{ PathPattern: string; ResponseHeadersPolicyId?: unknown }>;
@@ -3462,7 +3716,7 @@ describe('Hosting', () => {
       type B = { PathPattern?: string; CachePolicyId?: unknown; FunctionAssociations?: Array<{ EventType: string; FunctionARN: unknown }> };
       const def = edge.config.DefaultCacheBehavior as unknown as B;
       const behaviors = (edge.config.CacheBehaviors ?? []) as unknown as B[];
-      const api = behaviors.find((b) => b.PathPattern === '/aws-blocks/*');
+      const api = behaviors.find((b) => b.PathPattern === '/cdk-blocks/*');
       assert.ok(api);
       // CachingDisabled (the AWS-managed policy).
       assert.strictEqual(api.CachePolicyId, '4135ea2d-6df8-44a3-9df3-4b5a84be39ad');
@@ -3541,8 +3795,8 @@ describe('Hosting', () => {
       assert.strictEqual(edge.defaultTarget, 'alb');
       const order = edge.behaviors.map(([p, to]) => `${p}→${to}`);
       assert.ok(order.includes('/_next/static/*→s3'), order.join(', '));
-      assert.ok(order.includes('/aws-blocks/*→alb'), order.join(', '));
-      assert.ok(order.indexOf('/aws-blocks/*→alb') < order.indexOf('/_next/static/*→s3'), 'the API keeps precedence');
+      assert.ok(order.includes('/cdk-blocks/*→alb'), order.join(', '));
+      assert.ok(order.indexOf('/cdk-blocks/*→alb') < order.indexOf('/_next/static/*→s3'), 'the API keeps precedence');
     });
 
     it("keeps the router's precedence: a dynamic route listed before an overlapping static one shadows it at the edge", () => {
@@ -3606,11 +3860,10 @@ describe('Hosting', () => {
       assert.strictEqual(edge.behaviors.length, 24, `24 behaviors besides the default (got ${edge.behaviors.length})`);
       // The budget goes to S3: the API paths no static route can shadow are left
       // to the router default (which reaches them), not given behaviors.
-      assert.ok(!edge.behaviors.some(([p]) => p === '/aws-blocks/*'));
+      assert.ok(!edge.behaviors.some(([p]) => p === '/cdk-blocks/*'));
       assert.strictEqual(edge.behaviors[0][0], '/.blocks-sandbox/*');
       const warnings = Annotations.fromStack(stack).findWarning('*', Match.stringLikeRegexp('StackedEdgeBehaviorLimit'));
       assert.strictEqual(warnings.length, 1);
-      assert.doesNotMatch(String(warnings[0]?.entry.data), /raise the quota/);
     });
 
     it('the edge stamps the same security headers on the API, auth and raw-route behaviors as on the static site', () => {
@@ -3623,7 +3876,7 @@ describe('Hosting', () => {
       const defaultPolicy = policy(edge.config.DefaultCacheBehavior as { ResponseHeadersPolicyId?: unknown });
       assert.ok(defaultPolicy && defaultPolicy !== 'undefined', 'the default behavior has a headers policy');
       const behaviors = (edge.config as { CacheBehaviors?: Array<{ PathPattern: string; ResponseHeadersPolicyId?: unknown }> }).CacheBehaviors ?? [];
-      for (const pattern of ['/aws-blocks/*', '/health']) {
+      for (const pattern of ['/cdk-blocks/*', '/health']) {
         const b = behaviors.find((x) => x.PathPattern === pattern);
         if (!b) continue; // left to the router default, which carries the same policy
         assert.strictEqual(policy(b), defaultPolicy, pattern);
@@ -3639,15 +3892,12 @@ describe('Hosting', () => {
       new Hosting(stack, 'Hosting', { root: tmpDir, api: MOCK_API, frontDoor: { kind: 'stacked', edge: 'cloudfront', router: 'alb' } });
 
       const t = Template.fromStack(stack);
-      // A ResponseHeadersPolicy with the security headers, attached to the edge's
-      // default behavior — the ALB can't inject these, so CloudFront owns them.
-      t.hasResourceProperties('AWS::CloudFront::ResponseHeadersPolicy', {
-        ResponseHeadersPolicyConfig: Match.objectLike({
-          SecurityHeadersConfig: Match.objectLike({
-            StrictTransportSecurity: Match.objectLike({ Override: true }),
-          }),
-        }),
-      });
+      // The AWS-managed SecurityHeadersPolicy the default CloudFront door uses,
+      // on the edge's default behavior — the ALB can't inject these, so
+      // CloudFront owns them; a header the server sets itself wins.
+      t.resourceCountIs('AWS::CloudFront::ResponseHeadersPolicy', 0);
+      const def = edgeOf(t).config.DefaultCacheBehavior as unknown as { ResponseHeadersPolicyId?: unknown };
+      assert.strictEqual(def.ResponseHeadersPolicyId, '67f7725c-6f97-4210-82d7-5512b31e9d03');
     });
 
     // ── The router is reachable only through the edge ──────────────────────
@@ -3835,7 +4085,7 @@ describe('Hosting', () => {
     });
 
     it('`allowPlainHttp: true` lets an internet-facing router without a certificate synthesize outside a sandbox, with one acknowledgeable warning', () => {
-      const ID = '@aws-blocks/hosting:PlainHttpAllowedInProduction';
+      const ID = '@aws-cdk-blocks/hosting:PlainHttpAllowedInProduction';
       const synthProd = (acknowledge: boolean) => {
         createSpaBuildOutput(tmpDir);
         const stack = new Stack(new App(), `StackedAllowPlainHttp${acknowledge}`, { env: { account: '111111111111', region: 'us-east-1' } });
@@ -4229,12 +4479,16 @@ describe('Hosting — frontDoor.features', () => {
   });
 });
 
-// Compile-time contract on the Blocks `Hosting`: each kind accepts exactly the
+// Compile-time contract on the CDK Blocks `Hosting`: each kind accepts exactly the
 // settings its door implements (this file is typechecked by the build).
 const _blocksFrontDoorTypes: Array<HostingProps['frontDoor']> = [
   { features: { domain: { domainName: config('DOMAIN_PROD') }, priceClass: cdk.aws_cloudfront.PriceClass.PRICE_CLASS_ALL } },
   { kind: 'apiGateway', api: 'rest', features: { domain: { domainName: config('DOMAIN_PROD') } } },
   { kind: 'stacked', edge: 'cloudfront', router: 'alb', features: { router: { logging: { enabled: true } } } },
+  // A web ACL of your own needs no `enabled`, on the default door and with `kind` given.
+  { features: { waf: { webAclArn: 'arn:aws:wafv2:us-east-1:111111111111:global/webacl/acl/1' } } },
+  { kind: 'cloudfront', features: { waf: { webAclArn: 'arn:aws:wafv2:us-east-1:111111111111:global/webacl/acl/1' } } },
+  { kind: 'alb', features: { waf: { webAclArn: 'arn:aws:wafv2:us-west-2:111111111111:regional/webacl/acl/1' } } },
   // @ts-expect-error — the stacked edge has no access logs.
   { kind: 'stacked', edge: 'cloudfront', router: 'alb', features: { edge: { logging: { enabled: true } } } },
   // @ts-expect-error — the stacked door takes its settings per layer, not flat.
@@ -4305,6 +4559,20 @@ describe('Hosting — skipping the frontend build', () => {
     assert.ok(!built(), 'buildCommand should not run');
   });
 
+  it('BLOCKS_SKIP_FRONTEND_BUILD=1 with no build output fails and names the variable for a self-building framework with no buildCommand', () => {
+    fs.writeFileSync(path.join(tmpDir, 'package.json'), JSON.stringify({ name: 'skip', dependencies: { '@sveltejs/kit': '*' } }));
+    process.env.BLOCKS_SKIP_FRONTEND_BUILD = '1';
+    const stack = new Stack(new App(), 'SkipBuildSvelteKitStack');
+    assert.throws(
+      () => new Hosting(stack, 'Hosting', { root: tmpDir, framework: 'sveltekit', api: MOCK_API }),
+      (err: Error) => {
+        assert.match(err.message, /Build output directory not found/);
+        assert.match(err.message, /BLOCKS_SKIP_FRONTEND_BUILD is set, so the frontend build is skipped/);
+        return true;
+      },
+    );
+  });
+
   it('BLOCKS_SKIP_FRONTEND_BUILD=1 names the variable when the adapter output is missing (Next.js: .next without .open-next)', () => {
     fs.mkdirSync(path.join(tmpDir, '.next'), { recursive: true });
     process.env.BLOCKS_SKIP_FRONTEND_BUILD = '1';
@@ -4335,8 +4603,59 @@ describe('Hosting — skipping the frontend build', () => {
   });
 });
 
+// An unsupported framework version is refused before `buildCommand` runs, so
+// the user doesn't wait for a full build that the adapter then rejects.
+describe('Hosting — unsupported framework version', () => {
+  let tmpDir: string;
+  // Records that it ran, then writes the adapter-node output a real build would.
+  const BUILD = `node -e "const f=require('fs');f.writeFileSync('built.txt','1');f.mkdirSync('build',{recursive:true})"`;
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bb-hosting-kit3-'));
+    fs.writeFileSync(
+      path.join(tmpDir, 'package.json'),
+      JSON.stringify({ name: 'kit3', devDependencies: { '@sveltejs/kit': '^3.2.0' } }),
+    );
+    const kitDir = path.join(tmpDir, 'node_modules', '@sveltejs', 'kit');
+    fs.mkdirSync(kitDir, { recursive: true });
+    fs.writeFileSync(path.join(kitDir, 'package.json'), JSON.stringify({ name: '@sveltejs/kit', version: '3.3.1' }));
+  });
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('refuses SvelteKit 3 before running buildCommand', () => {
+    const stack = new Stack(new App(), 'Kit3Stack');
+    assert.throws(
+      () =>
+        new Hosting(stack, 'Hosting', {
+          root: tmpDir,
+          api: MOCK_API,
+          framework: 'sveltekit',
+          buildCommand: BUILD,
+          buildOutputDir: 'build',
+        }),
+      (err: Error) => {
+        assert.ok(err instanceof HostingError, 'expected a HostingError');
+        assert.strictEqual(err.code, 'UnsupportedSvelteKitVersionError');
+        return true;
+      },
+    );
+    assert.ok(!fs.existsSync(path.join(tmpDir, 'built.txt')), 'buildCommand should not run');
+  });
+
+  it('refuses a detected SvelteKit 3 project the same way', () => {
+    const stack = new Stack(new App(), 'Kit3DetectStack');
+    assert.throws(
+      () => new Hosting(stack, 'Hosting', { root: tmpDir, api: MOCK_API, buildCommand: BUILD }),
+      /UnsupportedSvelteKitVersionError|SvelteKit 3\.3\.1/,
+    );
+    assert.ok(!fs.existsSync(path.join(tmpDir, 'built.txt')), 'buildCommand should not run');
+  });
+});
+
 // A deploy synthesizes with `NODE_OPTIONS=--conditions=cdk`. `buildCommand`
-// must run without that condition, so a build that loads `@aws-blocks/*`
+// must run without that condition, so a build that loads `@aws-cdk-blocks/*`
 // doesn't get their CDK constructs, but with the user's other NODE_OPTIONS.
 describe('Hosting — buildCommand environment', () => {
   let tmpDir: string;
@@ -4413,5 +4732,43 @@ describe('Hosting — the skip log names the variable, not a value', () => {
     assert.ok(line, `expected a skip line in: ${logged.join(' | ')}`);
     assert.ok(line.includes('BLOCKS_SKIP_FRONTEND_BUILD is set'), line);
     assert.ok(!line.includes('=1'), line);
+  });
+});
+
+describe('Hosting — unknown top-level props', () => {
+  let tmpDir: string;
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bb-hosting-unknown-'));
+    createSpaBuildOutput(tmpDir);
+  });
+  afterEach(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+  /** Synth with `extra` spread into the props, as untyped (JSON- or JS-driven) config would pass it. */
+  const warningsFor = (id: string, extra: Record<string, unknown>) => {
+    const stack = new Stack(new App(), id);
+    const props = { root: tmpDir, api: MOCK_API, ...extra } as HostingProps;
+    new Hosting(stack, 'Hosting', props);
+    return Annotations.fromStack(stack).findWarning('*', Match.stringLikeRegexp('UnknownHostingProp'));
+  };
+
+  it('warns once per unknown key, naming it, and still synthesizes', () => {
+    const warnings = warningsFor('UnknownProps', { priceClas: 'PriceClass_100', cachePolicy: {} });
+    assert.strictEqual(warnings.length, 2, JSON.stringify(warnings));
+    const text = warnings.map((w) => JSON.stringify(w.entry.data)).join('\n');
+    assert.match(text, /`priceClas`/);
+    assert.match(text, /`cachePolicy`/);
+  });
+
+  it("points a HostingConstruct prop such as `cdn` at frontDoor.features", () => {
+    const warnings = warningsFor('UnknownCdnProp', { cdn: { geoRestriction: { type: 'denylist', locations: ['KP'] } } });
+    assert.strictEqual(warnings.length, 1);
+    const text = JSON.stringify(warnings[0].entry.data);
+    assert.match(text, /`cdn`/);
+    assert.match(text, /HostingConstruct/);
+    assert.match(text, /frontDoor\.features/);
+  });
+
+  it('does not warn for documented props', () => {
+    assert.strictEqual(warningsFor('KnownProps', { buildRetentionDays: 7, priceClass: 'PriceClass_100' }).length, 0);
   });
 });

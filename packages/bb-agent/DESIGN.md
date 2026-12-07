@@ -2,7 +2,7 @@
 
 Design document for the Agent Building Block. For usage, see [README.md](./README.md).
 
-**Package:** `@aws-blocks/bb-agent`
+**Package:** `@aws-cdk-blocks/bb-agent`
 **Type:** Composite (uses KVStore, Realtime, FileBucket internally) + an AgentCore Runtime
 **AWS Services:** Bedrock AgentCore Runtime, Bedrock, DynamoDB, S3, API Gateway (WebSocket)
 **Agent Framework:** [Strands Agents SDK](https://strandsagents.com/)
@@ -10,7 +10,7 @@ Design document for the Agent Building Block. For usage, see [README.md](./READM
 ## Architecture
 
 The streaming agent loop runs on a **Bedrock AgentCore Runtime** (sessions up to 8h, warm,
-managed) — not the shared Blocks request handler — and streams chunks to the browser over the
+managed) — not the shared AWS CDK Blocks request handler — and streams chunks to the browser over the
 **Realtime** BB. The Agent BB composes these internal BBs plus the runtime:
 
 | Internal BB / resource | Purpose | Created when |
@@ -49,16 +49,16 @@ compute abstraction (should one land) without touching call sites.
 
 The **client-facing** streaming surface is deliberately independent of *where*
 the agent loop runs. The runtime shows up at exactly one seam — the **transport**
-— so the same client code works over Lambda + Realtime today and other runtimes
+— so the same client code works over AgentCore + Realtime today and other runtimes
 later. (The backend methods below are *not* part of this abstraction — they are
 the current Realtime runtime's implementation, which a different runtime would
 replace, not reuse.)
 
 ```
   CLIENT (browser) — compute-agnostic          BACKEND (Agent BB) — current runtime
-  createChat({ transport, api })               stream() → submit job → { channelId }
+  createChat({ transport, api })               stream() → dispatch turn → { channelId }
     └─ sendMessage(msg)                         getChannel() → Realtime channel handle
-         fuses subscribe + run                  resume() → submit resume job
+         fuses subscribe + run                  resume() → dispatch resume turn
          (no subscribe-before-send race)        runAgent() (private) → publishes chunks
   transport = the ONE runtime-specific piece
 ```
@@ -69,11 +69,11 @@ replace, not reuse.)
   observer-only, decoupled produce/consume) drop to the primitives. This
   interface is the seam a future runtime implements — the app above it is
   unchanged.
-- `realtimeTransport(io)` is the Lambda + Realtime implementation of that seam. It
+- `realtimeTransport(io)` is the AgentCore + Realtime implementation of that seam. It
   bridges the callback-based Realtime channel (`subscribe(handler)` +
   `established`) into the `AsyncIterable` `ChunkStream` via a small
   single-consumer push queue (`ChunkQueue`), and maps `run` onto the app's
-  `stream`/`resume` RPCs (which submit the AsyncJob). A new runtime supplies a
+  `stream`/`resume` RPCs (which dispatch the turn to the AgentCore Runtime). A new runtime supplies a
   different transport here; nothing else on the client changes.
 
 The server methods (`stream()`/`getChannel()`/`resume()` and the private
@@ -102,7 +102,7 @@ Two storage backends, same FileBucket BB:
 - **AWS:** Strands' native `S3Storage` → FileBucket-provisioned S3 bucket
 - **Local:** Custom `FileBucketSnapshotStorage` → FileBucket mock (mirrors S3Storage key layout exactly)
 
-**Missing-snapshot parity (D-002/D-008).** A genuinely missing first-turn snapshot already comes back as `NoSuchKey`/`NoSuchBucket` → `null` (and a missing manifest as an empty one) from `S3Storage` itself, which Strands' `SessionManager` treats as "start fresh" — the same contract the local `FileBucketSnapshotStorage` honours (it returns `null` when `bucket.get` is falsy). So the deployed read paths are delegated to `S3Storage` **unchanged**: no wrapper is needed to start a true first turn fresh. A read that fails for any **other** reason — `AccessDenied`, a 5xx, a corrupt object — means the snapshot may exist and simply was not read, so it **rethrows and surfaces**. It must NOT degrade to a fresh start: `SessionManager` overwrites `snapshot_latest.json` after a fresh start, so swallowing a transient fault on turn N would silently overwrite an established conversation's saved history with a blank one (a single 503 on turn N erases turns 1..N-1). A read fault cannot be distinguished from a genuine first turn, which is exactly why it must not be treated as one. The diagnostic value is kept where it belongs: a rethrown restore error propagates into `runAgent`'s catch, which logs the deepest cause's `name`, `httpStatusCode` and `requestId` (flattened out of the non-enumerable `.cause` by `errorCauseShape`) at **`error`** level — above the deployed agent's default `error` log level, so the concrete production error shape is captured without a data-loss fallback. See the `createDeployedSnapshotStorage` JSDoc in `src/agent.aws.ts`, the `errorCauseShape` guard, and the rethrow regression tests plus the parity tripwire (`SessionManager does not read the manifest on a fresh-session restore`) in `index.test.ts`.
+**Missing-snapshot parity.** A genuinely missing first-turn snapshot already comes back as `NoSuchKey`/`NoSuchBucket` → `null` (and a missing manifest as an empty one) from `S3Storage` itself, which Strands' `SessionManager` treats as "start fresh" — the same contract the local `FileBucketSnapshotStorage` honours (it returns `null` when `bucket.get` is falsy). So the deployed read paths are delegated to `S3Storage` **unchanged**: no wrapper is needed to start a true first turn fresh. A read that fails for any **other** reason — `AccessDenied`, a 5xx, a corrupt object — means the snapshot may exist and simply was not read, so it **rethrows and surfaces**. It must NOT degrade to a fresh start: `SessionManager` overwrites `snapshot_latest.json` after a fresh start, so swallowing a transient fault on turn N would silently overwrite an established conversation's saved history with a blank one (a single 503 on turn N erases turns 1..N-1). A read fault cannot be distinguished from a genuine first turn, which is exactly why it must not be treated as one. The diagnostic value is kept where it belongs: a rethrown restore error propagates into `runAgent`'s catch, which logs the deepest cause's `name`, `httpStatusCode` and `requestId` (flattened out of the non-enumerable `.cause` by `errorCauseShape`) at **`error`** level — above the deployed agent's default `error` log level, so the concrete production error shape is captured without a data-loss fallback. See the `createDeployedSnapshotStorage` JSDoc in `src/agent.aws.ts`, the `errorCauseShape` guard, and the rethrow regression tests plus the parity tripwire (`SessionManager does not read the manifest on a fresh-session restore`) in `index.test.ts`.
 
 ## Untrusted tool output
 
@@ -130,7 +130,7 @@ The CDK class provisions:
 - **KVStore:** `${id}-convos` / `${id}-messages` — conversation metadata + history (only when `inferenceOnly: false`)
 - **Realtime:** `${id}-rt` — streaming namespace `chunks`
 - **AgentCore Runtime** (`${id}-runtime`, via `AgentCoreRuntime`) — the co-bundled backend + `serve()`
-  harness. It runs **as the shared Blocks execution role** (`Scope.executionRole` / `BlocksRole`) —
+  harness. It runs **as the shared CDK Blocks execution role** (`Scope.executionRole` / `BlocksRole`) —
   the same role the Lambda handler runs as — so it **inherits every Building Block's grants**, including
   **Realtime publish** (`execute-api:ManageConnections` + the connections table, granted to the handler
   by the `${id}-rt` Realtime child), other BBs an agent's *tools* touch (KVStore, tables, etc.), and
@@ -153,17 +153,27 @@ handler does**, which is how the loop gets `BLOCKS_RT_CALLBACK_URL` (registered 
 every other `registerConfig()` value a tool's Building Block may read. IAM to read the blob is inherited
 from the shared execution role.
 
+The config blob is uploaded by a deployment that is not ordered before the Runtime, so the container can
+start before the blob is readable. The entry (`serveBackend()`) starts the harness at once and imports the
+backend only after a config load finds the blob; until then each invocation loads the config again and
+fails, so the caller's `stream()` rejects instead of running a turn that cannot publish to Realtime. This
+is the same rule the Lambda handler follows for its cold start.
+
 > **Note:** The runtime (`agent.ts`) and CDK (`index.cdk.ts`) layers both create the internal BBs on the Agent scope (`this`) with the **same child ids** (`sn`, `convos`, `messages`, `rt`). Same id → same `fullId` → same derived physical name, so the deployed loop resolves the exact resources CDK provisioned. A derived name is not always the `fullId` itself (FileBucket shortens a `fullId` over S3's 63 characters), so the runtime always addresses a child by the identifier it registered (`getSdkIdentifiers(child)`), never by its raw `fullId`. The two `KVStore` children also take their options from one place in both layers: `conversationsTableOptions` and `messagesTableOptions` in `schemas.ts`.
 
 ## Model Providers
 
-All providers are Strands model implementations, mapped from Blocks's `ModelConfig` via `model-factory.ts`:
+All providers are Strands model implementations, mapped from CDK Blocks' `ModelConfig` via `model-factory.ts`:
 
 | Provider | Strands Class | Use Case |
 |----------|--------------|----------|
 | `canned` | `CannedProvider` (custom) | Local dev — keyword-based responses with tool call support |
 | `bedrock` | `BedrockModel` | AWS — Amazon Bedrock models |
 | `openai-api` | `OpenAIModel` | Any OpenAI-compatible endpoint (OpenAI, Ollama, vLLM, Bedrock Mantle). A Mantle endpoint without `apiKey` authenticates with short-term Bedrock API keys minted from the agent's AWS credentials |
+
+### Strands and its peer dependencies
+
+Strands is loaded with `import()` on the first agent turn, but a bundler still resolves it in every app, because the `aws-cdk-blocks` umbrella re-exports `Agent`. Its required peer dependencies (`@modelcontextprotocol/client`, `@opentelemetry/api` and `zod`) are therefore `dependencies` of this package: the app declares only the umbrella, and pnpm with `autoInstallPeers: false` or npm with `legacy-peer-deps` would otherwise not install them.
 
 ## CannedProvider
 
@@ -173,7 +183,7 @@ Custom Strands model provider for local development. No network, no API keys, no
 - Streams word by word, matching the same `ModelStreamEvent` protocol as Bedrock/OpenAI
 - Triggers tool calls when the prompt mentions a tool name (or a `cannedTriggers` keyword) — splits camelCase names into words (e.g., "weather" matches `getWeather`) and emits Strands `toolUse` events. Matching is on word boundaries, not substrings, so "category" does not fire `getCat`.
 - Derives tool input from, in order of preference: the tool's `cannedExamples`, the schema `default` (from Zod `.default()`), the first `enum` value (for enum fields), then a generic placeholder by type (`'sample'` / `1` / `true` / `[]`)
-- After Strands executes the tool and sends the result back, returns a fixed acknowledgment (`"I called the tool and got a result."`)
+- After Strands executes the tool and sends the result back, returns an acknowledgment that carries the tool's output (`I called the tool. Output: <result> [canned tool response]`)
 - Token usage reports zeros (no real model call)
 
 `ModelConfig.cannedResponses` is forwarded to the lazily imported provider as `responses`. Inline dictionaries and JSON-file dictionaries replace only the built-in text lookup; tool-result summaries and tool selection still take priority, and the generic unmatched fallback remains. Inline phrase patterns use the existing phrase cache; file-backed phrases do not add cache entries. Selected custom text is streamed verbatim; default text keeps the existing word-by-word emission.
@@ -206,6 +216,15 @@ options object to the overloaded `channel.subscribe`; `useChat` wires it through
   (ignore a read that resolves after a live terminal chunk already resolved the turn) and
   `extendsStream` (refuse to overwrite the live bubble with a prior-turn row). A re-sync failure is
   surfaced through `reportError` so the once-per-turn `onError` contract holds.
+- **A completed row read before anything streamed** (`rowContinuesTurn`). The in-flight turn's user
+  row is written after `stream()` returns, so an early read can end at the previous turn's answer.
+  The read is behind when it holds fewer user rows than the client shows, and only then is a row
+  equal to the previous answer treated as that turn's: the client keeps waiting. A current read is
+  adopted even when its answer repeats the previous one. The counts drift when a send failed before
+  its row was written (an extra bubble); an identical answer whose `done` was lost then ends on the
+  failsafe's `Timed out` error. Rows carry no turn id, so two stale reads still slip through: one two
+  or more turns behind, and one ending at a previous turn that ended on the failsafe with less text
+  than it saved.
 - **A turn that failed during the gap** is recovered from the row the backend saves for it: an
   assistant row with a string `metadata.error` (`persistedTurnError`). Its `content` is empty when the
   turn threw, and holds the partial text when a runaway cap (`maxLlmCalls` / `maxToolIterations`)

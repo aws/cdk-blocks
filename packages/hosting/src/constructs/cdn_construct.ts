@@ -1,3 +1,6 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 import { Construct, type IDependable } from 'constructs';
 import { Annotations, CfnOutput, Duration, Fn, RemovalPolicy, Stack, Token } from 'aws-cdk-lib';
 import { LogGroup } from 'aws-cdk-lib/aws-logs';
@@ -62,6 +65,7 @@ import { assertCacheGuardIgnoredCookies } from './ssr_cache_guard.js';
 import type { SkewProtectionConfig } from './skew_protection.js';
 import { QuotaBudget, type QuotaOverrides } from './quota_budget.js';
 import {
+  IMAGE_ACCEPT_CACHE_KEY_HEADER,
   ORIGIN_ID,
   generateKvsRouterRequestCode,
   generateKvsRouterResponseCode,
@@ -271,7 +275,7 @@ export type CdnConstructProps = {
    */
   serverOrigin?: HostingServerOriginConfig;
   /**
-   * Rate limit of the distribution's Blocks-managed web ACL (requests per
+   * Rate limit of the distribution's CDK Blocks-managed web ACL (requests per
    * 5-minute window per IP). When set, each server-origin REST API stage gets
    * a REGIONAL web ACL with the same rules and this limit, with its logs in
    * CloudWatch Logs. `HostingConstruct` sets it when `waf.enabled` builds a
@@ -433,25 +437,6 @@ export class CdnConstruct extends Construct {
     // Function redirect table or 100-entry cap anymore.
 
     // ---- Build ID rewrite function ----
-    // SPA fallback: when true, navigation requests (no file extension) are
-    // rewritten to /index.html so a client-side router can deep-link any
-    // path. When false, each path resolves to its own <path>/index.html
-    // (directory-index) — correct for multi-page static sites. Asset
-    // requests (.js, .css) pass through unchanged either way so missing
-    // assets correctly 403/404 instead of serving HTML.
-    //
-    // Prefer the adapter's explicit `staticAssets.spaFallback` signal (the
-    // adapter is the only layer that knows the framework's routing model).
-    // Fall back to the legacy heuristic — static-only AND no errorPages —
-    // for adapters that don't yet declare it. This coupling of "has error
-    // pages" to "is a SPA" was the original misclassification: a multi-page
-    // static site with no custom 404 was wrongly treated as a SPA.
-    const isSpaFallback =
-      manifest.staticAssets.spaFallback ??
-      (!hasCompute &&
-        (manifest.errorPages === undefined ||
-          Object.keys(manifest.errorPages).length === 0));
-
     // Multi-page static site (not SPA) that emitted no 404.html of its
     // own AND whose user supplied no custom notFound page → fill the gap
     // with a built-in default 404 so missing paths render a branded page
@@ -471,7 +456,7 @@ export class CdnConstruct extends Construct {
     // handled by the single KVS edge router (see the "KVS edge routing"
     // section below). The legacy per-behavior CloudFront Functions
     // (createViewerRequestFunction / createViewerResponseFunction /
-    // forwardedHostFunction) are no longer created. `isSpaFallback`,
+    // forwardedHostFunction) are no longer created.
     // `manifestRedirects`, `skewEnabled`, `skewMaxAge`, and `wwwRedirect`
     // flow into the router's KVS data instead.
 
@@ -535,7 +520,7 @@ export class CdnConstruct extends Construct {
     const acceptLegacy = serverOriginOpts.acceptLegacyVerifyHeader === true;
     if (acceptLegacy) {
       Annotations.of(this).addWarningV2(
-        '@aws-blocks/hosting:AcceptLegacyVerifyHeader',
+        '@aws-cdk-blocks/hosting:AcceptLegacyVerifyHeader',
         'Remove frontDoor.features.serverOrigin.acceptLegacyVerifyHeader after this deploy. While it is set, the ' +
           'server origin also accepts the origin-verify value derived from the stack name and construct path, and ' +
           'the SSR REST API stage gets no web ACL until the next deploy.',
@@ -570,7 +555,7 @@ export class CdnConstruct extends Construct {
       };
     };
     // A REGIONAL web ACL on each server-origin stage, mirroring the
-    // distribution's Blocks-managed web ACL (set only when it has one).
+    // distribution's CDK Blocks-managed web ACL (set only when it has one).
     let originWaf: ServerOriginWaf | undefined;
     const protectStage = (api: RestApi, deferWaf: boolean): void => {
       if (serverOriginOpts.accessLogging) {
@@ -814,6 +799,19 @@ export class CdnConstruct extends Construct {
       'next-router-segment-prefetch',
       'next-action',
     ];
+    // With an image origin, the router writes a digest of the Accept value it
+    // sends the image origin into IMAGE_ACCEPT_CACHE_KEY_HEADER on image routes
+    // (and drops that header on all others). Image requests reach the image origin through the default
+    // behavior, so this cache policy is their cache key: without the header the
+    // first viewer's format would be served to every later one (CloudFront
+    // ignores `Vary: Accept`). `accept` itself stays out of the key, so pages
+    // keep one cache entry whatever `Accept` a browser sends.
+    // It takes a cache-key header slot only when one is free: an app already at
+    // the cap with its own cacheKeyHeaders keeps synthesizing as before, with a
+    // warning that the image format isn't in the key. Without an image origin
+    // the router leaves the header alone, so a caller-defined cacheKeyHeaders
+    // entry of the same name keeps working.
+    const hasImageOrigin = computeOrigins.has('image-optimization');
     const RESERVED_SSR_CACHE_COOKIES = [
       '__prerender_bypass',
       '__next_preview_data',
@@ -837,6 +835,27 @@ export class CdnConstruct extends Construct {
     const extraCacheKeyCookies = [
       ...new Set(props.cacheKeyCookies ?? []),
     ].filter((c) => !ROUTER_RESERVED_COOKIES.includes(c));
+    if (hasImageOrigin && extraCacheKeyHeaders.includes(IMAGE_ACCEPT_CACHE_KEY_HEADER)) {
+      throw new HostingError('ReservedCacheKeyHeaderError', {
+        message:
+          `cdn.cacheKeyHeaders includes '${IMAGE_ACCEPT_CACHE_KEY_HEADER}', which the edge router reserves for ` +
+          'the image cache key when the app has an image optimizer: it replaces the value on image routes and ' +
+          'drops it on every other route, so pages could not vary by it.',
+        resolution: 'Send that value in a header with another name and list that name in cacheKeyHeaders.',
+      });
+    }
+    const keyImageAccept =
+      hasImageOrigin &&
+      extraCacheKeyHeaders.length + RESERVED_SSR_CACHE_HEADERS.length < CLOUDFRONT_CACHE_KEY_HEADER_CAP;
+    if (hasImageOrigin && !keyImageAccept) {
+      Annotations.of(this).addWarningV2(
+        '@aws-cdk-blocks/hosting:ImageAcceptNotInCacheKey',
+        `cdn.cacheKeyHeaders uses every cache-key header slot, so ${IMAGE_ACCEPT_CACHE_KEY_HEADER} is not in the ` +
+          'cache key: CloudFront serves one cached image format per image URL, whatever the viewer accepts. ' +
+          `Free a slot (at most ${CLOUDFRONT_CACHE_KEY_HEADER_CAP - RESERVED_SSR_CACHE_HEADERS.length - 1} cacheKeyHeaders), ` +
+          'or raise quotas.cacheKeyHeaders if AWS granted your account a higher limit.',
+      );
+    }
     const hasCacheKeyCredentials =
       extraCacheKeyHeaders.length > 0 || extraCacheKeyCookies.length > 0;
     // ssrDefaultTtl may be an unresolved CDK token. Same-unit conversion
@@ -974,6 +993,9 @@ export class CdnConstruct extends Construct {
             // cache key for correctness.
             // See: node_modules/@opennextjs/aws/dist/core/routing/cacheInterceptor.js
             'next-action',
+            // The viewer's Accept, on image routes (see
+            // RESERVED_SSR_CACHE_HEADERS above).
+            ...(keyImageAccept ? [IMAGE_ACCEPT_CACHE_KEY_HEADER] : []),
             // Caller-supplied credential-bearing headers (e.g. 'authorization')
             // so authenticated SSR responses vary per credential in the key.
             ...extraCacheKeyHeaders,
@@ -1037,7 +1059,7 @@ export class CdnConstruct extends Construct {
     // distribution would burn that scarce account-wide limit (and fails to
     // deploy once the account is at the cap). `CACHING_OPTIMIZED` honors the
     // origin `Cache-Control` (immutable assets cache up to 1y); its `minTtl: 1s`
-    // can briefly edge-cache the `no-cache` HTML, but that is SAFE across
+    // can briefly edge-cache the `max-age=0, must-revalidate` HTML, but that is SAFE across
     // deploys: every static request — HTML included — is rewritten to
     // `/builds/<buildId>/...` BEFORE the cache lookup, so the cache key is
     // build-scoped and a redeploy (new buildId) yields a new key rather than
@@ -1116,7 +1138,7 @@ export class CdnConstruct extends Construct {
 
     // ---- Router functions (build-independent; routing data lives in KVS) ----
     const routerRequestFn = new CloudFrontFunction(this, 'KvsRouterRequest', {
-      code: FunctionCode.fromInline(generateKvsRouterRequestCode()),
+      code: FunctionCode.fromInline(generateKvsRouterRequestCode({ imageAcceptKey: keyImageAccept })),
       runtime: CLOUDFRONT_FUNCTION_RUNTIME,
       keyValueStore: routeStore,
       comment: 'KVS edge router: origin selection + build-id rewrite',
@@ -1365,7 +1387,8 @@ export class CdnConstruct extends Construct {
 
     // ---- Error responses ----
     // Four modes:
-    //  1. Compute origin → 502/503/504 → custom error page (preserves status).
+    //  1. Compute origin → 502/504 (CloudFront's when the server fails) →
+    //     custom error page (preserves status); 500/503 pass through.
     //  2. Static deploy WITH `manifest.errorPages` (Next.js `output: 'export'`,
     //     Astro static, etc.) → 403/404 → /404.html with status 404. S3
     //     with OAC returns 403 (not 404) for missing keys, so both must
@@ -1442,25 +1465,29 @@ export class CdnConstruct extends Construct {
         : []),
       ...(hasCompute
         ? [
-            // 500: Don't cache Lambda 500s — they're likely transient.
-            // Image-opt Lambda returns 500 for missing images; caching
-            // that error would serve stale errors to all users.
-            // 502/503/504: not cached either (see withServerErrorsNotCached).
-            {
-              httpStatus: 500,
-              responseHttpStatus: 500,
-              responsePagePath: `/builds/${buildId}/${ERROR_PAGE_KEY}`,
-              ttl: Duration.seconds(0),
-            },
+            // 502 / 504 only: CloudFront generates these when the server
+            // function crashes, returns an invalid response or times out, and
+            // their body is CloudFront's own, so the static page replaces it.
+            // A 502 / 504 the server or the backend sends itself (e.g. the
+            // RPC's HandlerTimeoutError) is replaced too: CloudFront error
+            // responses apply to every path. 500 and 503 are left alone: the
+            // server usually answers them itself (an API route's JSON error,
+            // the framework's own error page, a maintenance response), and
+            // mapping them would replace those bodies on `/api/*` and the
+            // proxied RPC (`/cdk-blocks/*`) too. A 500 that API Gateway
+            // answers (Lambda rejected the invocation, e.g. throttled) and a
+            // 503 that CloudFront generates (a function or Lambda@Edge error)
+            // then pass through with their own bodies. An app that wants a
+            // page for a 500 sets `errorPages.serverError`.
+            // The error caching minimum TTL is 0 for all of them (see
+            // withServerErrorsNotCached, which adds TTL-only entries for 500,
+            // 501 and 503). A response that sets max-age, s-maxage or
+            // Expires is still cached for that time; the SSR cache guard
+            // rewrites a credentialed or cookie-setting one to
+            // private, no-store.
             {
               httpStatus: 502,
               responseHttpStatus: 502,
-              responsePagePath: `/builds/${buildId}/${ERROR_PAGE_KEY}`,
-              ttl: Duration.seconds(0),
-            },
-            {
-              httpStatus: 503,
-              responseHttpStatus: 503,
               responsePagePath: `/builds/${buildId}/${ERROR_PAGE_KEY}`,
               ttl: Duration.seconds(0),
             },
@@ -1476,8 +1503,8 @@ export class CdnConstruct extends Construct {
 
     // ---- Custom error pages (user-provided) ----
     // Shared with `cf.errorPages` (a bring-your-own door): see error_responses.ts.
-    // For compute (SSR) stacks, the default 502/503/504 error pages are
-    // already wired above; only 500 gets the custom page.
+    // For compute (SSR) stacks, the default 502/504 error pages are
+    // already wired above; only 500 gets the custom page (503 passes through).
     errorResponses.push(...customErrorResponses(props.customErrorPages, { pathPrefix: `/builds/${buildId}`, hasCompute }));
     // A server's 5xx is never cached: the error caching minimum TTL is 0 for
     // 500-504, keeping each response's page (see withServerErrorsNotCached).
@@ -1493,13 +1520,18 @@ export class CdnConstruct extends Construct {
           : undefined,
       httpVersion: HttpVersion.HTTP2_AND_3,
       priceClass: props.priceClass ?? PriceClass.PRICE_CLASS_100,
-      minimumProtocolVersion: SecurityPolicyProtocol.TLS_V1_2_2021,
+      // `minimumProtocolVersion` is part of the viewer certificate, so it is set
+      // only with a custom certificate. Without one the distribution uses the
+      // CloudFront default certificate, whose security policy is fixed at
+      // TLSv1: aws-cdk-lib ignores the setting and warns
+      // (`@aws-cdk/aws-cloudfront:minimumProtocolVersionWithoutCertificate`).
       ...(props.certificate && props.domainName
         ? {
             domainNames: Array.isArray(props.domainName)
               ? props.domainName
               : [props.domainName],
             certificate: props.certificate,
+            minimumProtocolVersion: SecurityPolicyProtocol.TLS_V1_2_2021,
           }
         : {}),
       ...(props.webAclArn
@@ -1673,7 +1705,8 @@ export class CdnConstruct extends Construct {
     // build's hashed assets → 403. This is not Next-specific — it also hits
     // Nuxt `routeRules` swr/isr and Astro SSR (see the field doc in
     // manifest/types.ts). Pure-static deploys (no compute) serve HTML from S3
-    // with `no-cache`, so they need no invalidation and get none.
+    // with `max-age=0, must-revalidate` under the build's own key, so they
+    // need no invalidation and get none.
     //
     // Default: `['/*']` for any deploy with compute; nothing for pure-static.
     // `manifest.invalidationPaths` OVERRIDES the default — set explicit

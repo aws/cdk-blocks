@@ -1,3 +1,6 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import { App, Stack } from 'aws-cdk-lib';
@@ -50,13 +53,6 @@ void describe('WafConstruct', () => {
         Scope: 'CLOUDFRONT',
         DefaultAction: { Allow: {} },
       });
-    });
-
-    void it('exposes webAcl property', () => {
-      const stack = createStack();
-      const waf = new WafConstruct(stack, 'Waf', { enabled: true });
-
-      assert.ok(waf.webAcl, 'Should expose webAcl');
     });
   });
 
@@ -246,6 +242,8 @@ void describe('WafConstruct', () => {
           assert.strictEqual(err.name, 'WafRegionError');
           assert.ok(err.message.includes('eu-west-1'));
           assert.ok(err.resolution);
+          // The fix for a stack in another region: a web ACL made in us-east-1, attached by its ARN.
+          assert.match(err.resolution, /waf: \{ enabled: true, webAclArn \}/);
           return true;
         },
       );

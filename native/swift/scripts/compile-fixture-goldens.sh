@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 # Compiles every codegen fixture's Swift golden as its own module against the
 # in-repo BlocksRuntime, and fails if any doesn't compile. The goldens are what
 # the Swift generator emits for each spec, so an error here is an error in a
@@ -8,6 +11,9 @@
 # Usage: compile-fixture-goldens.sh [FIXTURES_DIR]
 #   FIXTURES_DIR  defaults to native/codegen-fixtures. Each `*/swift/` under it
 #                 holding `Api.swift` (and usually `Models.swift`) is compiled.
+#                 A fixture whose Swift golden is `swift/codegen-error.txt` (a
+#                 spec the generator refuses) has nothing to compile and is
+#                 skipped; one with both that file and `Api.swift` fails the run.
 #   SWIFTC        the compiler command (default: `xcrun swiftc`). macOS only:
 #                 BlocksRuntime uses Apple frameworks (CryptoKit, Security, os).
 #
@@ -50,6 +56,16 @@ if ! "${SWIFTC_CMD[@]}" "${COMMON[@]}" -module-name BlocksRuntime -emit-library 
   echo "error: BlocksRuntime didn't compile" >&2
   exit 1
 fi
+
+refused=0
+for error_golden in "$FIXTURES_DIR"/*/swift/codegen-error.txt; do
+  [ -f "$error_golden" ] || continue
+  if [ -f "$(dirname "$error_golden")/Api.swift" ]; then
+    echo "error: $(dirname "$error_golden") has both Api.swift and codegen-error.txt" >&2
+    exit 1
+  fi
+  refused=$((refused + 1))
+done
 
 count=0
 warnings=0
@@ -104,3 +120,6 @@ if [ "${#failed[@]}" -gt 0 ]; then
 fi
 
 echo "OK: $count Swift fixture golden(s) compile as their own module against BlocksRuntime ($warnings warning(s), advisory)"
+if [ "$refused" -gt 0 ]; then
+  echo "Skipped $refused fixture(s) whose Swift golden is an expected codegen-error.txt"
+fi

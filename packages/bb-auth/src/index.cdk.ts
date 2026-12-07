@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * `@aws-blocks/bb-auth` — `cdk` entry (synth).
+ * `@aws-cdk-blocks/bb-auth` — `cdk` entry (synth).
  *
  * Provisions the user pool, the app client, the groups and the session secret
  * of `AuthCognito` under the same construct ids, so an existing `AuthCognito`
@@ -32,9 +32,9 @@
  * `TypeError`.
  */
 
-import { KVStore } from '@aws-blocks/bb-kv-store';
-import { frameworkKey } from '@aws-blocks/bb-secret/internal';
-import type { ScopeParent } from '@aws-blocks/core';
+import { KVStore } from '@aws-cdk-blocks/bb-kv-store';
+import { frameworkKey } from '@aws-cdk-blocks/bb-secret/internal';
+import type { ScopeParent } from '@aws-cdk-blocks/core';
 import {
 	ApiNamespace,
 	BuildingBlockScope,
@@ -43,7 +43,7 @@ import {
 	isSandboxContext,
 	registerConfig,
 	synthGuard,
-} from '@aws-blocks/core/cdk';
+} from '@aws-cdk-blocks/core/cdk';
 import * as cdk from 'aws-cdk-lib';
 import * as cognito from 'aws-cdk-lib/aws-cognito';
 import * as ec2 from 'aws-cdk-lib/aws-ec2';
@@ -51,6 +51,7 @@ import * as iam from 'aws-cdk-lib/aws-iam';
 import type * as logs from 'aws-cdk-lib/aws-logs';
 import { assertActivityLog, mapThreatProtection, provisionActivityLog } from './cdk/activity-log.js';
 import { lazyBackendApiUrl } from './cdk/api-url.js';
+import { authRoutes, stubProviders } from './cdk/auth-routes.js';
 import {
 	AUTH_ROUTE_PREFIX,
 	assertBearerClientIds,
@@ -59,7 +60,6 @@ import {
 	cognitoConfigKeys,
 	cognitoFederatedProviderIds,
 	emailPasswordEnabled,
-	federationRedirectPaths,
 	ownsPreSignUpTrigger,
 	preSignUpTriggerConfigKey,
 	requiresUserPool,
@@ -87,7 +87,7 @@ import {
 import { provisionPreSignUpTrigger } from './cdk/pre-sign-up.js';
 import { scopeSmsRoleTrust } from './cdk/sms-role.js';
 import { clientLifetimes, setsClientLifetimes } from './cdk/token-settings.js';
-import { stubIssuerPath } from './engines/stub-idp-routes.js';
+import { STUB_ROOT, stubIssuerPath } from './engines/stub-idp-routes.js';
 import { makeExternalUserPoolRef } from './external-pool.js';
 import { assertKnownAuthOptions } from './option-validation.js';
 import { apiNamespaceOptionsOf } from './protect.js';
@@ -100,7 +100,6 @@ import type {
 	ProtectedApi,
 	ProtectHandlers,
 	ProtectOptions,
-	StubUser,
 } from './types.js';
 import { BB_NAME } from './version.js';
 
@@ -112,8 +111,8 @@ export { relayOrigin } from './relay.js';
 export type * from './types.js';
 
 /**
- * The unified auth Building Block (CDK layer), published as `@aws-blocks/bb-auth`
- * and exported from `@aws-blocks/blocks`. See the package README.
+ * The unified auth Building Block (CDK layer), published as `@aws-cdk-blocks/bb-auth`
+ * and exported from `aws-cdk-blocks`. See the package README.
  *
  * Creates, when the configuration needs a user pool (see {@link AuthOptions}):
  * - `cognito.UserPool` (`pool`), named `fullId` — or `UserPool.fromUserPoolId`
@@ -422,7 +421,7 @@ export class Auth<const O extends AuthOptions = AuthOptions> extends BuildingBlo
 					? users.map((u) => `'${u.email}'`).join(', ')
 					: `its built-in default user ('${providerId}-user@stub.invalid')`;
 			cdk.Annotations.of(this).addWarningV2(
-				'@aws-blocks/bb-auth:StubIdpDeployed',
+				'@aws-cdk-blocks/bb-auth:StubIdpDeployed',
 				`Auth '${this.fullId}': providers.${providerId} is a stubIdp() provider, served by this sandbox ` +
 					'deployment. The stub IdP signs users in WITHOUT CREDENTIALS: anyone who can reach ' +
 					`this sandbox can sign in as the stub's users (${who}), with every claim and group they carry. ` +
@@ -501,7 +500,7 @@ export class Auth<const O extends AuthOptions = AuthOptions> extends BuildingBlo
 		// made directly against Cognito, or a federated first sign-in, is not seen.
 		if (opts.userPool && opts.validateUser !== undefined) {
 			cdk.Annotations.of(this).addWarningV2(
-				'@aws-blocks/bb-auth:ValidateUserExternalPool',
+				'@aws-cdk-blocks/bb-auth:ValidateUserExternalPool',
 				`Auth '${this.fullId}': \`validateUser\` is set on a pool wrapped with \`userPool\`, so no PreSignUp ` +
 					'trigger is attached (the pool and its triggers belong to its owner). It runs in-process on ' +
 					'`signUp`, `admin.createUser` and every sign-in, but users created directly in Cognito — a `SignUp` ' +
@@ -510,15 +509,22 @@ export class Auth<const O extends AuthOptions = AuthOptions> extends BuildingBlo
 			);
 		}
 
-		// An unset `removalPolicy` on a pool we own is legal (the stack default
-		// applies) but deserves a nudge: the pool holds every user.
-		if (this.userPool && !opts.userPool && opts.removalPolicy === undefined) {
-			const resolved = this.defaults.removalPolicy === cdk.RemovalPolicy.RETAIN ? 'retain' : 'destroy';
+		// Unset means "follow the stack default", which is how one
+		// `cdk-blocks/index.ts` retains the pool in production and destroys it in a
+		// sandbox. Warn only where that deletes users outside a sandbox.
+		if (
+			this.userPool &&
+			!opts.userPool &&
+			opts.removalPolicy === undefined &&
+			this.defaults.removalPolicy === cdk.RemovalPolicy.DESTROY &&
+			!isSandboxContext(this)
+		) {
 			cdk.Annotations.of(this).addWarningV2(
-				'@aws-blocks/bb-auth:RemovalPolicyUnset',
+				'@aws-cdk-blocks/bb-auth:RemovalPolicyUnset',
 				`Auth '${this.fullId}': \`removalPolicy\` is not set, so the user pool follows the stack default ` +
-					`('${resolved}'). Set \`removalPolicy: 'retain'\` explicitly for any pool that holds real users — ` +
-					'deleting the pool deletes every user in it, and they cannot be recovered.',
+					"('destroy'), and this deployment is not a sandbox: deleting the stack deletes the pool and " +
+					'every user in it, and they cannot be recovered. ' +
+					"Set `removalPolicy: 'retain'` for a pool that holds real users.",
 			);
 		}
 	}
@@ -690,69 +696,76 @@ export class Auth<const O extends AuthOptions = AuthOptions> extends BuildingBlo
 	}
 }
 
-/** A provider's `stubIdp` settings object, read structurally (the declared union does not list it). */
-function stubSettingsOf(provider: object): object | undefined {
-	const settings: unknown = Reflect.get(provider, 'stubIdp');
-	return typeof settings === 'object' && settings !== null ? settings : undefined;
-}
-
-/** The configured `stubIdp()` providers, with their inline users. */
-function stubProviders(opts: ResolvedAuthOptions): Array<{ id: string; users: readonly StubUser[] }> {
-	const out: Array<{ id: string; users: readonly StubUser[] }> = [];
-	for (const [id, provider] of Object.entries(opts.oidcProviders ?? {})) {
-		const settings = provider ? stubSettingsOf(provider) : undefined;
-		if (!settings) continue;
-		const users: unknown = Reflect.get(settings, 'users');
-		out.push({
-			id,
-			users: Array.isArray(users)
-				? users.filter((u): u is StubUser => typeof u === 'object' && u !== null && typeof u.email === 'string')
-				: [],
-		});
-	}
-	return out;
-}
-
-/** The route claims of every `Auth` block on one backend root (one Lambda): `'<METHOD> <path>'` → the claiming block. */
+/**
+ * The route claims of every `Auth` block on one backend root (one Lambda): `'<METHOD> <path>'` → the claiming block,
+ * and whether the route is one of its stub IdP's.
+ */
 const AUTH_ROUTE_CLAIMS = Symbol.for('blocks:AuthRouteClaims');
 
 /**
- * Claim, on the block's backend root, one route of each set the runtime mounts for it, so two blocks that would
- * collide when the backend loads (`DuplicateRouteException`) fail synth instead, with the fix. Scoped like the
- * runtime's route table: per backend, so the same paths in two stacks are fine. A route of each set is enough:
- * the sign-in routes (`exchange`, `session`, …) live beside `callbackPath`, the sign-out route is `signOutPath`, and
- * a stub IdP's routes are keyed by its provider key alone.
+ * Claim, on the block's backend root, every route the runtime mounts for it (`'<METHOD> <path>'`, as
+ * `federationRoutePaths` and `mountStubIdpRoutes` derive them), so two blocks that would collide when the backend
+ * loads (`DuplicateRouteException`) fail synth instead, with the fix. Scoped like the runtime's route table: per
+ * backend, so the same paths in two stacks are fine. A block's sign-in routes (`exchange`, `session`, …) live beside
+ * `callbackPath`, its sign-out routes are `signOutPath`, and a stub IdP's routes are keyed by its provider key alone,
+ * so one block's `signOutPath` can still land on another block's sign-in route (`/cdk-blocks/auth/session`). A block
+ * whose own `redirects` put two of its routes on one path (`signOutPath: '/cdk-blocks/auth/session'`) fails too.
  */
 function claimAuthRoutes(block: Auth, id: string, opts: ResolvedAuthOptions): void {
-	const claims = getOrCreateOnRoot(block, AUTH_ROUTE_CLAIMS, () => new Map<string, string>());
-	const normalise = (path: string) => path.replace(/\/+/g, '/').replace(/\/$/, '');
-	const { callbackPath, signOutPath } = federationRedirectPaths(opts);
-	const base = callbackPath.slice(0, callbackPath.lastIndexOf('/'));
-	const routes = [
-		{ route: `POST ${normalise(`${base}/exchange`)}`, what: `its sign-in routes (${base}/…) are` },
-		{ route: `GET ${normalise(signOutPath)}`, what: `its sign-out route (${signOutPath}) is` },
+	const claims = getOrCreateOnRoot(
+		block,
+		AUTH_ROUTE_CLAIMS,
+		() => new Map<string, { owner: string; stub: boolean }>(),
+	);
+	const { callbackPath, signOutPath, base, signIn, signOut, stubs } = authRoutes(
+		opts,
+		stubProviders(opts).map((st) => st.id),
+	);
+	const groups = [
+		{ routes: signIn, what: `its sign-in routes (${base}/…) are` },
+		{ routes: signOut, what: `its sign-out route (${signOutPath}) is` },
 	];
+	const own = new Set<string>();
+	for (const r of [...groups.flatMap((g) => g.routes), ...stubs.flatMap((st) => st.routes)]) {
+		if (own.has(r)) {
+			throw new Error(
+				`Auth '${block.fullId}': it would mount ${r} twice. Its redirects.callbackPath (${callbackPath}) or ` +
+					`redirects.signOutPath (${signOutPath}) lands on another of its own routes (${base}/exchange, ` +
+					`${base}/session, ${base}/signin/<id>, ${base}/authorize-params/<id>, ${STUB_ROOT}/<id>/…): move it.`,
+			);
+		}
+		own.add(r);
+	}
+	const claimedBy = (routes: readonly string[]) =>
+		routes.map((r) => claims.get(r)).find((c) => c !== undefined && c.owner !== block.fullId);
 	const redirectsFix =
 		'Each Auth block with `providers` needs its own `redirects.callbackPath` and `redirects.signOutPath`, e.g. ' +
 		`\`redirects: { callbackPath: '${AUTH_ROUTE_PREFIX}/${id}/callback', signOutPath: '${AUTH_ROUTE_PREFIX}/${id}/signout' }\`.`;
-	for (const { route, what } of routes) {
-		const other = claims.get(route);
-		if (other !== undefined && other !== block.fullId) {
-			throw new Error(`Auth '${block.fullId}': ${what} already mounted by Auth '${other}'. ${redirectsFix}`);
+	for (const { routes, what } of groups) {
+		const other = claimedBy(routes);
+		if (other !== undefined) {
+			throw new Error(
+				`Auth '${block.fullId}': ${what} already mounted by Auth '${other.owner}'. ${redirectsFix}`,
+			);
 		}
 	}
-	for (const { id: key } of stubProviders(opts)) {
-		const route = `GET ${normalise(`${stubIssuerPath(key)}/jwks.json`)}`;
-		const other = claims.get(route);
-		if (other !== undefined && other !== block.fullId) {
+	for (const { key, routes } of stubs) {
+		const other = claimedBy(routes);
+		if (other?.stub) {
 			throw new Error(
-				`Auth '${block.fullId}': providers.${key} is a stubIdp() provider, but Auth '${other}' already serves a stub IdP ` +
+				`Auth '${block.fullId}': providers.${key} is a stubIdp() provider, but Auth '${other.owner}' already serves a stub IdP ` +
 					`under that key (${stubIssuerPath(key)}/…). Stub IdP routes are keyed by provider key alone: give each block's stub a different key.`,
 			);
 		}
-		claims.set(route, block.fullId);
+		if (other !== undefined) {
+			throw new Error(
+				`Auth '${block.fullId}': the stub IdP routes of providers.${key} (${stubIssuerPath(key)}/…) are already mounted by ` +
+					`Auth '${other.owner}' as its redirects.callbackPath or redirects.signOutPath. Move that block's redirects out of ${STUB_ROOT}/.`,
+			);
+		}
 	}
-	for (const { route } of routes) claims.set(route, block.fullId);
+	for (const { routes } of stubs) for (const r of routes) claims.set(r, { owner: block.fullId, stub: true });
+	for (const { routes } of groups) for (const r of routes) claims.set(r, { owner: block.fullId, stub: false });
 }
 
 /** Per-block `'destroy' | 'retain'` wins; unset falls back to the stack default. */

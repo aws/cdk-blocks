@@ -1,3 +1,6 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 package com.aws.blocks.plugin
 
 import com.android.build.api.variant.AndroidComponentsExtension
@@ -27,7 +30,8 @@ import org.jetbrains.kotlin.konan.target.KonanTarget
  * Usage in `build.gradle.kts`:
  * ```
  * plugins {
- *     id("com.aws.blocks.kotlin")
+ *     id("org.jetbrains.kotlin.plugin.serialization") version "<kotlin version>"
+ *     id("com.aws.blocks.kotlin") version "<version>"
  * }
  *
  * cdkBlocks {
@@ -51,13 +55,13 @@ class CdkBlocksCodegenPlugin : Plugin<Project> {
         project.afterEvaluate {
             if (!project.plugins.hasPlugin("org.jetbrains.kotlin.plugin.serialization")) {
                 throw GradleException(
-                    "The AWS Blocks codegen plugin requires the kotlinx.serialization plugin. " +
+                    "The AWS CDK Blocks codegen plugin requires the kotlinx.serialization plugin. " +
                         "Add `id(\"org.jetbrains.kotlin.plugin.serialization\")` to your module's plugins block.",
                 )
             }
         }
 
-        project.tasks.register("blocksDumpModel", CdkBlocksDumpModelTask::class.java) {
+        project.tasks.register("cdkBlocksDumpModel", CdkBlocksDumpModelTask::class.java) {
             it.apiSpecFile.set(extension.apiSpec)
         }
 
@@ -115,7 +119,7 @@ class CdkBlocksCodegenPlugin : Plugin<Project> {
     private fun configureKmp(project: Project, extension: CdkBlocksExtension) {
         val outputDir = project.layout.buildDirectory.dir("generated/source/cdk/blocks/commonMain")
 
-        val task = project.tasks.register("blocksCodegen", CdkBlocksCodegenTask::class.java)
+        val task = project.tasks.register("cdkBlocksCodegen", CdkBlocksCodegenTask::class.java)
         task.configure { configureCodegenTask(it, extension, outputDir, RelayToRequirement.NotNeeded) }
 
         val kmpExtension = project.extensions.getByType(KotlinMultiplatformExtension::class.java)
@@ -161,7 +165,7 @@ class CdkBlocksCodegenPlugin : Plugin<Project> {
 
         androidComponents.onVariants { variant ->
             val variantName = variant.name
-            val taskName = "blocksCodegen${variantName.replaceFirstChar { it.uppercaseChar() }}"
+            val taskName = "cdkBlocksCodegen${variantName.replaceFirstChar { it.uppercaseChar() }}"
 
             val outputDir = project.layout.buildDirectory.dir(
                 "generated/source/cdk/blocks/$variantName",
@@ -177,7 +181,7 @@ class CdkBlocksCodegenPlugin : Plugin<Project> {
     private fun configureJvm(project: Project, extension: CdkBlocksExtension) {
         val outputDir = project.layout.buildDirectory.dir("generated/source/cdk/blocks/main")
 
-        val task = project.tasks.register("blocksCodegen", CdkBlocksCodegenTask::class.java)
+        val task = project.tasks.register("cdkBlocksCodegen", CdkBlocksCodegenTask::class.java)
         task.configure { configureCodegenTask(it, extension, outputDir, RelayToRequirement.NotNeeded) }
 
         project.extensions.getByType(JavaPluginExtension::class.java)
@@ -194,7 +198,7 @@ class CdkBlocksCodegenPlugin : Plugin<Project> {
         val androidComponents = project.extensions.findByType(AndroidComponentsExtension::class.java)
         if (androidComponents == null) {
             project.logger.warn(
-                "AWS Blocks: this module's Android plugin does not expose AndroidComponentsExtension, " +
+                "AWS CDK Blocks: this module's Android plugin does not expose AndroidComponentsExtension, " +
                     "so the OIDC manifest placeholders were not set. Building an instrumented test APK " +
                     "here fails its manifest merge on `oidcRedirectScheme`/`oidcActivityExported`. " +
                     "Android Gradle Plugin 8.11 or newer exposes it.",

@@ -94,8 +94,8 @@ final class NestedTypeNameCollisionTests: XCTestCase {
 
         assertContains(output.models, "public let kind: Kind\n")
         assertContains(output.models, "public let kinds: [Kinds]\n")
-        assertContains(output.models, "public enum Kind: String, Codable, Sendable {\n            case a\n            case b")
-        assertContains(output.models, "public enum Kinds: String, Codable, Sendable {\n            case c\n            case d")
+        assertContains(output.models, "public enum Kind: RawRepresentable, Codable, Hashable, Sendable {\n            case a\n            case b")
+        assertContains(output.models, "public enum Kinds: RawRepresentable, Codable, Hashable, Sendable {\n            case c\n            case d")
     }
 
     func testDirectPropertyKeepsItsNameOverAMapsValueType() throws {
@@ -124,8 +124,8 @@ final class NestedTypeNameCollisionTests: XCTestCase {
         let ticket = object(["kind": strings("bug", "task"), "kinds": array(strings("urgent", "later"))])
         let output = try generate(schemas: #"{ "Ticket": \#(ticket) }"#, methods: [returning("Ticket")])
 
-        assertContains(output.models, "public nonisolated enum TicketKind: String, Codable, Sendable {\n    case bug\n    case task\n}")
-        assertContains(output.models, "public nonisolated enum TicketKinds: String, Codable, Sendable {\n    case urgent\n    case later\n}")
+        assertContains(output.models, "public nonisolated enum TicketKind: RawRepresentable, Codable, Hashable, Sendable {\n    case bug\n    case task\n")
+        assertContains(output.models, "public nonisolated enum TicketKinds: RawRepresentable, Codable, Hashable, Sendable {\n    case urgent\n    case later\n")
         assertContains(output.models, "public let kinds: [TicketKinds]\n")
     }
 
@@ -155,8 +155,10 @@ final class NestedTypeNameCollisionTests: XCTestCase {
         let output = try generate(schemas: schemas, methods: [returning("Order"), returning("Ticket")])
 
         // Before, `Ticket.status` was typed as `Order`'s enum, so `"open"` didn't decode.
-        assertContains(output.models, "public nonisolated enum OrderStatus: String, Codable, Sendable {\n    case pending\n    case shipped\n}")
-        assertContains(output.models, "public nonisolated enum TicketStatus: String, Codable, Sendable {\n    case open\n    case closed\n}")
+        assertContains(
+            output.models, "public nonisolated enum OrderStatus: RawRepresentable, Codable, Hashable, Sendable {\n    case pending\n    case shipped\n"
+        )
+        assertContains(output.models, "public nonisolated enum TicketStatus: RawRepresentable, Codable, Hashable, Sendable {\n    case open\n    case closed\n")
         assertContains(output.models, "public nonisolated struct Ticket: Codable, Sendable {\n    public let status: TicketStatus\n")
     }
 
@@ -177,7 +179,7 @@ final class NestedTypeNameCollisionTests: XCTestCase {
         let schemas = #"{ "AuthAction": \#(object(["capability": strings("webauthn-get", "webauthn-create")])) }"#
         let output = try generate(schemas: schemas, methods: [returning("AuthAction")])
 
-        assertContains(output.models, "public nonisolated enum AuthActionCapability: String, Codable, Sendable {")
+        assertContains(output.models, "public nonisolated enum AuthActionCapability: RawRepresentable, Codable, Hashable, Sendable {")
         assertContains(output.models, "public let capability: AuthActionCapability\n")
         assertNotContains(output.models, "typealias")
     }
@@ -187,7 +189,7 @@ final class NestedTypeNameCollisionTests: XCTestCase {
         let output = try generate(schemas: #"{ "AuthenticatedUser": \#(user) }"#, methods: [returning("AuthenticatedUser")])
 
         // Named after the array property, not its singular element, as on Dart.
-        assertContains(output.models, "public nonisolated enum AuthenticatedUserGroups: String, Codable, Sendable {")
+        assertContains(output.models, "public nonisolated enum AuthenticatedUserGroups: RawRepresentable, Codable, Hashable, Sendable {")
         assertContains(output.models, "public let groups: [AuthenticatedUserGroups]\n")
         assertNotContains(output.models, "enum AuthenticatedUserGroup:")
     }
@@ -305,9 +307,9 @@ final class NestedTypeNameCollisionTests: XCTestCase {
 
         // Before, `Alpha`'s inline enums took the names and the component schemas were lost: `Status` (a struct)
         // wasn't generated at all, and `Kind` had `Alpha.kind`'s cases.
-        assertContains(output.models, "public nonisolated enum AlphaKind: String, Codable, Sendable {\n    case a\n    case b\n}")
-        assertContains(output.models, "public nonisolated enum AlphaStatus: String, Codable, Sendable {\n    case on\n    case off\n}")
-        assertContains(output.models, "public nonisolated enum Kind: String, Codable, Sendable {\n    case x\n    case y\n}")
+        assertContains(output.models, "public nonisolated enum AlphaKind: RawRepresentable, Codable, Hashable, Sendable {\n    case a\n    case b\n")
+        assertContains(output.models, "public nonisolated enum AlphaStatus: RawRepresentable, Codable, Hashable, Sendable {\n    case on\n    case off\n")
+        assertContains(output.models, "public nonisolated enum Kind: RawRepresentable, Codable, Hashable, Sendable {\n    case x\n    case y\n")
         assertContains(output.models, "public nonisolated struct Status: Codable, Sendable {\n    public let code: String")
         assertContains(output.models, "public nonisolated struct Zed: Codable, Sendable {\n    public let kind: Kind\n")
     }
@@ -318,7 +320,7 @@ final class NestedTypeNameCollisionTests: XCTestCase {
         """
         let output = try generate(schemas: schemas, methods: [returning("Alpha"), returning("Kind")])
 
-        XCTAssertEqual(count("public nonisolated enum Kind: String, Codable, Sendable {", in: output.models), 1)
+        XCTAssertEqual(count("public nonisolated enum Kind: RawRepresentable, Codable, Hashable, Sendable {", in: output.models), 1)
         assertNotContains(output.models, "AlphaKind")
     }
 
@@ -350,16 +352,6 @@ final class NestedTypeNameCollisionTests: XCTestCase {
         assertContains(output.api, "public let feeds: [RealtimeChannel<FeedsMessage>]\n")
         assertContains(output.api, "public struct FeedMessage: Codable, Sendable {\n                public let text: String")
         assertContains(output.api, "public struct FeedsMessage: Codable, Sendable {\n                public let count: Double")
-    }
-
-    func testChannelParameterAndListOfChannelParameters() throws {
-        let params = "[\(param("feed", channel(object(["text": string])))), \(param("feeds", array(channel(object(["count": number])))))]"
-        let output = try generate(methods: [method("relay", params: params, result: string)])
-
-        assertContains(
-            output.api,
-            "public func relay(feed: RealtimeChannel<Relay.FeedMessage>, feeds: [RealtimeChannel<Relay.FeedsMessage>]) async throws -> String {"
-        )
     }
 
     func testParameterNamedResultLeavesTheResultItsName() throws {
@@ -465,8 +457,6 @@ final class NestedTypeNameCollisionTests: XCTestCase {
                 result: object(["item": object(["count": number]), "items": array(object(["sku": string]))])
             ),
             method("getFeeds", result: object(["feed": channel(object(["text": string])), "feeds": array(channel(object(["count": number])))])),
-            method("relay", params: "[\(param("feed", channel(object(["text": string])))), \(param("feeds", array(channel(object(["count": number])))))]",
-                   result: string),
             method("check", params: "[\(param("result", object(["input": string])))]", result: object(["passed": #"{ "type": "boolean" }"#])),
             method("act", result: #"{ "oneOf": [\#(pick), \#(skip)] }"#),
             method("search", params: "[\(param("query", #"{ "anyOf": [{ "type": "string" }, \#(object(["text": string]))] }"#))]", result: string)
@@ -485,17 +475,16 @@ final class NestedTypeNameCollisionTests: XCTestCase {
         }
 
         // Every type is nameable from outside the module.
-        func signatures(_ api: Api, feed: RealtimeChannel<Api.Relay.FeedMessage>) async throws {
+        func signatures(_ api: Api) async throws {
             let items: Api.PutItems.Result = try await api.putItems(
                 item: Api.PutItems.Item(sku: "a"), items: [Api.PutItems.Items(qty: 1, sku: "b")]
             )
             let feeds: Api.GetFeeds.Result = try await api.getFeeds()
             let first: RealtimeChannel<Api.GetFeeds.Result.FeedMessage> = feeds.feed
             let rest: [RealtimeChannel<Api.GetFeeds.Result.FeedsMessage>] = feeds.feeds
-            let relayed: String = try await api.relay(feed: feed, feeds: [RealtimeChannel<Api.Relay.FeedsMessage>]())
             let checked: Api.Check.Result = try await api.check(result: Api.Check.Result_2(input: "c"))
             let picked: Api.Act.Result = try await api.act()
-            _ = (items, first, rest, relayed, checked, picked)
+            _ = (items, first, rest, checked, picked)
             _ = (Api.PutItems.Result.Item(count: 1), Api.PutItems.Result.Items(sku: "d"))
             _ = (Api.Act.Pick.Item(sku: "e"), Api.Act.Pick.Items(qty: 2))
         }

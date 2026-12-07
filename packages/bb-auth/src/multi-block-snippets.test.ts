@@ -15,7 +15,7 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, describe, test } from 'node:test';
 import ts from 'typescript';
-import { PACKAGE_DIR, REPO_ROOT, removeScratch, scratchDir, typecheck, writeFiles } from './test-support/typecheck.js';
+import { createSnippetChecker, PACKAGE_DIR, REPO_ROOT, removeScratch, scratchDir, writeFiles } from './test-support/typecheck.js';
 
 /** The docs that show an app with two `Auth` blocks; pending changesets are scanned too (they are consumed on release). */
 const DOCS = [
@@ -72,14 +72,16 @@ function asModule(code: string): string {
 	const needed = new Set(
 		UMBRELLA_NAMES.filter((n) => !imported.has(n) && (uses(n) || setup.some((l) => l.includes(`new ${n}(`)))),
 	);
-	const header = needed.size > 0 ? [`import { ${[...needed].join(', ')} } from '@aws-blocks/blocks';`] : [];
+	const header = needed.size > 0 ? [`import { ${[...needed].join(', ')} } from 'aws-cdk-blocks';`] : [];
 	// Imports are hoisted, so the setup may precede the snippet's own imports.
 	return [...header, ...setup, body, 'export {};', ''].join('\n');
 }
 
 describe('two-block snippets load in the mock runtime', () => {
+	const { check: typecheck, dispose } = createSnippetChecker();
 	const dirs: string[] = [];
 	after(() => {
+		dispose();
 		for (const d of dirs) removeScratch(d);
 	});
 

@@ -49,7 +49,7 @@ describe('defaults.appIdentity: every Building Block stays inside the app', () =
       execFileSync(
         'npx',
         [
-          'cdk', 'synth', '--app', 'npx tsx -C cdk aws-blocks/index.cdk.ts', '--output', outdir, '--quiet',
+          'cdk', 'synth', '--app', 'npx tsx -C cdk cdk-blocks/index.cdk.ts', '--output', outdir, '--quiet',
           '--context', 'sandboxMode=true', '--context', 'blocksPermissionsBoundary=apps-boundary',
           '--context', `blocksAppId=${APP_ID}`, '--context', 'blocksAppStrict=true',
           // On a shared platform each app's bootstrap qualifier is its app id.
@@ -119,6 +119,54 @@ describe('defaults.appIdentity: every Building Block stays inside the app', () =
       .filter(({ props }) => props.PermissionsBoundary === undefined || props.PermissionsBoundary === null)
       .map(({ where }) => where);
     assert.deepStrictEqual(unbounded, [], `roles without a permissions boundary:\n  ${unbounded.join('\n  ')}`);
+  });
+
+  /**
+   * The resource types the platform's policies match by the `app` tag (core's
+   * `SHARED-ACCOUNT.md`), and the property each keeps tags in.
+   * An untagged one fails the deploy under the shared execution policy, or can't
+   * be told apart from another app's.
+   */
+  const TAG_SCOPED: Record<string, string> = {
+    'AWS::SecretsManager::Secret': 'Tags',
+    'AWS::KMS::Key': 'Tags',
+    'AWS::Cognito::UserPool': 'UserPoolTags',
+    'AWS::StepFunctions::StateMachine': 'Tags',
+    'AWS::ApiGateway::RestApi': 'Tags',
+    'AWS::ApiGatewayV2::Api': 'Tags',
+    'AWS::CloudFront::Distribution': 'Tags',
+    'AWS::ECS::Cluster': 'Tags',
+    'AWS::ECS::Service': 'Tags',
+    'AWS::ECS::TaskDefinition': 'Tags',
+    'AWS::Bedrock::KnowledgeBase': 'Tags',
+    'AWS::BedrockAgentCore::Runtime': 'Tags',
+    'AWS::EC2::VPC': 'Tags',
+    'AWS::EC2::Subnet': 'Tags',
+    'AWS::EC2::SecurityGroup': 'Tags',
+    'AWS::DSQL::Cluster': 'Tags',
+  };
+
+  test('every tag-scoped resource in every template carries app=<id>', () => {
+    const appTag = (tags: unknown): unknown =>
+      Array.isArray(tags)
+        ? (tags as { Key?: string; Value?: unknown }[]).find((t) => t.Key === 'app')?.Value
+        : tags && typeof tags === 'object'
+          ? (tags as Record<string, unknown>).app
+          : undefined;
+    const checked: string[] = [];
+    const missing: string[] = [];
+    for (const { file, template } of templates()) {
+      for (const [id, r] of Object.entries(template.Resources ?? {})) {
+        const key = TAG_SCOPED[r.Type];
+        if (!key) continue;
+        checked.push(r.Type);
+        const tag = appTag((r.Properties as Record<string, unknown> | undefined)?.[key]);
+        if (tag !== APP_ID) missing.push(`${file}: ${id} (${r.Type}) → ${JSON.stringify(tag ?? 'NONE')}`);
+      }
+    }
+    assert.ok(checked.length >= 5, `expected the app's tag-scoped resources, found only ${checked.length}: ${checked}`);
+    assert.ok(checked.includes('AWS::DSQL::Cluster'), 'expected the Database block\'s DSQL cluster among them');
+    assert.deepStrictEqual(missing, [], `tag-scoped resources without app=${APP_ID}:\n  ${missing.join('\n  ')}`);
   });
 
   test("every stack and every AWS::IAM::Role is named under the app's prefix", () => {

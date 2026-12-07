@@ -55,8 +55,8 @@ export function customErrorResponses(
     });
   }
   if (pages?.serverError) {
-    // For compute (SSR) stacks, the default 502/503/504 error pages are
-    // already wired by the door; only add 500 with the custom page.
+    // For compute (SSR) stacks, only add 500 with the custom page: the
+    // built-in door wires its own 502/504 page, and a 503 is the server's.
     // For static/SPA stacks, add all server error statuses.
     const serverErrorStatuses = options.hasCompute ? [500] : [500, 502, 503, 504];
     for (const status of serverErrorStatuses) {
@@ -80,7 +80,7 @@ export function customErrorResponses(
  * `Cache-Control` (as do 404 and 414, which the SSR cache guard covers) and is
  * listed so that no server 5xx is cached.
  */
-export const SERVER_ERROR_STATUSES_NOT_CACHED: readonly number[] = [500, 501, 502, 503, 504];
+const SERVER_ERROR_STATUSES_NOT_CACHED: readonly number[] = [500, 501, 502, 503, 504];
 
 /**
  * The error responses of a distribution that fronts a server, with an error
