@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from 'node:assert';
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, test } from 'node:test';
 import { isBlocksError, Scope } from '@aws-cdk-blocks/core';
@@ -381,5 +381,21 @@ describe('Secret (mock)', () => {
 			const secret = new Secret(freshScope(), 'signing-key');
 			assert.deepStrictEqual(await secret.listVersions(), []);
 		});
+	});
+});
+
+describe('Secret (mock) – shared settings file', () => {
+	test('put() leaves the text of other entries unchanged', async () => {
+		mkdirSync(BB_DATA, { recursive: true });
+		const file = join(BB_DATA, 'settings.json');
+		const others = '  "offset": -0,\n  "exponent": 1e400,\n  "precise": 9007199254740993';
+		writeFileSync(file, `{\n${others}\n}`);
+
+		const secret = writable(freshScope(), 'token');
+		await secret.put('synthetic-test-value');
+
+		const text = readFileSync(file, 'utf8');
+		assert.ok(text.includes(others), text);
+		assert.strictEqual(await secret.get(), 'synthetic-test-value');
 	});
 });
