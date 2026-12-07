@@ -97,6 +97,14 @@ describe('check-blocks-rules', () => {
 			`,
 		});
 		assert.equal(good.exitCode, 0);
+		const goodCdkHelper = runGuardOnFixture({
+			'packages/bb-demo/src/cdk/federation.ts': `
+				export function failSynth() {
+					throw new Error('synth-time config error');
+				}
+			`,
+		});
+		assert.equal(goodCdkHelper.exitCode, 0);
 	});
 
 	it('BB003: flags enumerable Error.cause', () => {

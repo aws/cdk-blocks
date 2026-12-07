@@ -157,6 +157,7 @@ export function checkFileRules(relPath: string, content: string): Diagnostic[] {
 		relPath.startsWith('packages/bb-') &&
 		relPath.includes('/src/') &&
 		!relPath.endsWith('.cdk.ts') &&
+		!relPath.includes('/src/cdk/') &&
 		!relPath.endsWith('/errors.ts');
 	const isCdkOrInfra = relPath.startsWith('packages/') && !relPath.startsWith('packages/core/') && !relPath.startsWith('packages/hosting/');
 	const isAppEntry =
