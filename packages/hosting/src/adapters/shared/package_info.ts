@@ -10,14 +10,18 @@
  * In a workspace or monorepo whose app pins a different version than the one
  * hoisted to the root (e.g. the app's `next@15.5.7` under a root
  * `next@16.4.2`), the adapters then read the root's version and pick the wrong
- * patches or skip a warning. Resolving from `<projectDir>/package.json` starts
- * the lookup in the app's directory, as Node does for the app itself.
+ * patches or skip a warning. Resolving from the directory URL, which ends in a
+ * separator, starts the lookup in the app's directory, as Node does for the app
+ * itself. (A path ending in `package.json` also starts there, but when the
+ * package is missing the resolver then tries to open `package.json/package.json`
+ * and prints an `ENOTDIR` stack trace.)
  */
 import * as path from 'path';
+import { pathToFileURL } from 'url';
 import { getPackageInfoSync, isPackageExists } from 'local-pkg';
 
 const fromProjectDir = (projectDir: string): { paths: string[] } => ({
-  paths: [path.join(projectDir, 'package.json')],
+  paths: [pathToFileURL(path.resolve(projectDir) + path.sep).href],
 });
 
 /** `getPackageInfoSync`, resolved from the app's directory. */

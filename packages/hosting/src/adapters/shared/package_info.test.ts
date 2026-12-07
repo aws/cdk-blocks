@@ -48,6 +48,26 @@ void describe('getProjectPackageInfo', () => {
     );
   });
 
+  void it('returns undefined quietly when the package is not installed anywhere', () => {
+    const errors: string[] = [];
+    const original = console.error;
+    const originalWrite = process.stderr.write.bind(process.stderr);
+    console.error = (...args: unknown[]): void => {
+      errors.push(args.map(String).join(' '));
+    };
+    process.stderr.write = ((chunk: string | Uint8Array): boolean => {
+      errors.push(String(chunk));
+      return true;
+    }) as typeof process.stderr.write;
+    try {
+      assert.strictEqual(getProjectPackageInfo('@opennextjs/aws', app), undefined);
+    } finally {
+      console.error = original;
+      process.stderr.write = originalWrite;
+    }
+    assert.deepStrictEqual(errors, []);
+  });
+
   void it('projectHasPackage sees a package only the app installs', () => {
     writePkg(app, '@nuxt/image', '1.0.0');
     assert.strictEqual(projectHasPackage('@nuxt/image', app), true);
