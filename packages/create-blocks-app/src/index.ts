@@ -8,9 +8,46 @@ import { join, dirname, basename, resolve, relative, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execSync } from 'node:child_process';
 import { createInterface } from 'node:readline';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { minimatch } from 'minimatch';
 import { trackCommand } from './telemetry.js';
+import { BLOCKS_PACKAGE, CORE_PACKAGE, syncCoreRange } from './core-range.js';
+import { JsoncError, parseJsonc, stringifyLike } from './jsonc.js';
+import {
+  GreenfieldError,
+  checkAppName,
+  checkTargetDir,
+  createNextApp,
+  printGreenfieldNextSteps,
+  writePlatformConfig,
+} from './greenfield.js';
+import { OVERLAY_TEMPLATE, PLATFORM_BACKEND_KEY, PLATFORM_BUILD_OUTPUT_DIR, PLATFORM_CONFIG_FILES, PLATFORM_HOST, PLATFORM_NAME, PLATFORM_REGIONS, PLATFORM_UNSUPPORTED_CONFIG_FILE, printPlatformDeploy, withExistingApp } from './hosting-platform.js';
+import { resolveAwsRegion } from './aws-region.js';
+
+/**
+ * The AWS Region the app goes in: the AWS CLI's (AWS_REGION,
+ * AWS_DEFAULT_REGION, then the profile's), recorded in cdk.json so every
+ * deploy reaches the same stack and Amplify app. Exits before anything is
+ * written when none is set.
+ */
+async function resolvePlatformRegion(): Promise<string> {
+  let resolved: { region: string; source: string } | undefined;
+  try {
+    resolved = resolveAwsRegion();
+  } catch (err) {
+    console.error(`  ✗ ${(err as Error).message} Nothing was written.`);
+    process.exit(1);
+  }
+  if (!resolved) {
+    console.error(`  ✗ No AWS Region is set for the AWS CLI, and the ${PLATFORM_NAME} app and its backend are created in that Region.`);
+    console.error('    Set one with `aws configure set region <region>` (or AWS_REGION), then re-run. Nothing was written.');
+    process.exit(1);
+  }
+  if (!(PLATFORM_REGIONS as readonly string[]).includes(resolved.region)) {
+    console.log(`  ⚠️  ${resolved.region} (from ${resolved.source}) is not one of the Regions ${PLATFORM_NAME} lists (${PLATFORM_REGIONS.join(', ')}). Continuing.`);
+  }
+  return resolved.region;
+}
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -233,6 +270,41 @@ async function isEmptyDir(dir: string): Promise<boolean> {
 
 async function isAmplifyGen2Project(dir: string): Promise<boolean> {
   return exists(join(dir, 'amplify', 'backend.ts'));
+}
+
+// ─── platform ──────────────────────────────────────────────────────────
+// Platform strings (config file names, CLI, region, domain) live in
+// ./hosting-platform.ts; detection and the printed help read them there.
+const PLATFORM_MARKER_FILE = PLATFORM_CONFIG_FILES[0];
+
+async function findPlatformMarker(dir: string): Promise<string | undefined> {
+  for (const marker of PLATFORM_CONFIG_FILES) {
+    if (await exists(join(dir, marker))) return marker;
+  }
+  return undefined;
+}
+
+async function isPlatformProject(dir: string): Promise<boolean> {
+  return (await findPlatformMarker(dir)) !== undefined;
+}
+
+/**
+ * True when the project looks like a Next.js app: `next` in dependencies or
+ * devDependencies, or a next.config.* file at the root. The platform overlay is
+ * Next.js-specific (it wraps next.config and spawns `next dev`), so other
+ * frameworks fall back to the generic integration.
+ */
+async function isNextJsProject(dir: string): Promise<boolean> {
+  try {
+    const pkg = JSON.parse(await readFile(join(dir, 'package.json'), 'utf-8'));
+    if (pkg.dependencies?.next || pkg.devDependencies?.next) return true;
+  } catch {
+    // No / unreadable package.json: fall through to config file check.
+  }
+  for (const config of ['next.config.ts', 'next.config.mjs', 'next.config.js']) {
+    if (await exists(join(dir, config))) return true;
+  }
+  return false;
 }
 
 /**
@@ -459,7 +531,8 @@ async function addBlocksWorkspace(targetDir: string, options: {
 
   // Modify package.json
   const pkgPath = join(targetDir, 'package.json');
-  const pkg = JSON.parse(await readFile(pkgPath, 'utf-8'));
+  const pkgSrc = await readFile(pkgPath, 'utf-8');
+  const pkg = JSON.parse(pkgSrc);
 
   // Add workspaces — handle Yarn Classic object format.
   // Note: converting { packages: [...], nohoist: [...] } to a bare array drops sibling keys
@@ -529,7 +602,7 @@ async function addBlocksWorkspace(targetDir: string, options: {
     }
   }
 
-  await writeFile(pkgPath, JSON.stringify(pkg, null, 2));
+  await writeFile(pkgPath, stringifyLike(pkgSrc, pkg));
   console.log('  ✓ Modified package.json');
   if (keptBlocks) {
     console.log(`  ⚠ package.json already depends on aws-cdk-blocks@${keptBlocks}, and that range is kept.`);
@@ -646,7 +719,7 @@ type TemplateInfo = {
   overlayOnly: boolean;
 };
 
-const TEMPLATE_DISPLAY_ORDER = ['default', 'bare', 'react', 'backend', 'api-only', 'sql', 'nextjs', 'auth', 'auth-oidc', 'agent', 'cron', 'observability', 'amplify', 'demo'];
+const TEMPLATE_DISPLAY_ORDER = ['default', 'bare', 'react', 'backend', 'api-only', 'sql', 'nextjs', 'auth', 'auth-oidc', 'agent', 'cron', 'observability', 'amplify', OVERLAY_TEMPLATE, 'demo'];
 
 // Former template names that still resolve to a template, so existing
 // `--template <old name>` invocations (docs, scripts, CI) keep working after a
@@ -1094,6 +1167,383 @@ frontend:
   }
 }
 
+// ─── the platform integration ───────────────────────────────────────────────────────
+
+/**
+ * Config filenames in the order NEXT.JS resolves them (it loads the first
+ * match, verified against `CONFIG_FILES` in next/dist/shared/lib/constants).
+ * Wrapping must target the file Next will actually load, not our preference.
+ */
+const NEXT_CONFIG_FILES = ['next.config.js', 'next.config.mjs', 'next.config.ts'];
+
+async function findNextConfigs(targetDir: string): Promise<string[]> {
+  const configs: string[] = [];
+  for (const candidate of NEXT_CONFIG_FILES) {
+    if (await exists(join(targetDir, candidate))) configs.push(candidate);
+  }
+  return configs;
+}
+
+/**
+ * Non-comment lines of an overlay template's `gitignore`, in order, minus the
+ * ones addBlocksWorkspace() adds on its own (node_modules and the secret patterns).
+ */
+async function overlayGitignoreEntries(templateDir: string): Promise<string[]> {
+  const text = await readFile(join(templateDir, 'gitignore'), 'utf-8');
+  const own = new Set(['node_modules', 'node_modules/', ...SECRET_GITIGNORE_ENTRIES, ...SECRET_GITIGNORE_EXCEPTIONS]);
+  return text.split('\n').map((line) => line.trim()).filter((line) => line && !line.startsWith('#') && !own.has(line));
+}
+
+/**
+ * Wraps the project's next.config default export with withBlocks().
+ *
+ * Conservative on purpose: only the untouched create-next-app shape
+ * (`export default someIdent;`) is rewritten automatically. Anything else
+ * (already wrapped, HOF exports, CJS exports, conditional exports) gets
+ * printed instructions instead of a risky edit.
+ */
+async function wrapNextConfig(targetDir: string): Promise<void> {
+  const configs = await findNextConfigs(targetDir);
+  // "Already wrapped" needs evidence of the actual wiring (an import of
+  // `cdk-blocks/next` or a wrapped export), not just the token `withBlocks(`
+  // anywhere in the file (which a comment would false-positive).
+  const WRAPPED = /from ['"]cdk-blocks\/next['"]|require\(['"]cdk-blocks\/next['"]\)|(?:export default|module\.exports\s*=)\s*withBlocks\s*\(/;
+  const importLine = `import { withBlocks } from 'cdk-blocks/next';\n`;
+
+  if (configs.length === 0) {
+    await writeFile(join(targetDir, 'next.config.ts'), `${importLine}\nexport default withBlocks({});\n`);
+    console.log('  ✓ Created next.config.ts with withBlocks()');
+    return;
+  }
+
+  // Next loads only the first match; warn when others would shadow silently.
+  const configFile = configs[0];
+  if (configs.length > 1) {
+    console.log(`  ⚠️  Multiple Next.js configs found (${configs.join(', ')}). Next.js loads ${configFile}; wrapping that one.`);
+  }
+
+  const configPath = join(targetDir, configFile);
+  const src = await readFile(configPath, 'utf-8');
+  if (WRAPPED.test(src)) {
+    console.log(`  ✓ ${configFile} already wrapped with withBlocks(), skipping`);
+    return;
+  }
+
+  const defaultExport = src.match(/export default (\w+);?\s*$/m);
+  if (defaultExport) {
+    const wrapped = importLine + src.replace(defaultExport[0], `export default withBlocks(${defaultExport[1]});\n`);
+    await writeFile(configPath, wrapped);
+    console.log(`  ✓ Modified ${configFile} (wrapped default export with withBlocks())`);
+  } else {
+    // Print instructions in the module system the config actually uses.
+    const isCjs = /module\.exports\s*=/.test(src);
+    console.log(`  ⚠️  ${configFile} has a custom shape. Wrap it yourself:`);
+    if (isCjs) {
+      console.log(`     const { withBlocks } = require('cdk-blocks/next');`);
+      console.log(`     module.exports = withBlocks(yourConfig);`);
+    } else {
+      console.log(`     import { withBlocks } from 'cdk-blocks/next';`);
+      console.log(`     export default withBlocks(yourConfig);`);
+    }
+  }
+}
+
+/**
+ * The warning for a platform config that declares the platform's own backend
+ * (its database, sign-in and data API), or undefined. CDK Blocks is added
+ * either way; the warning is about running two sign-in systems in one app.
+ */
+export function platformBackendWarning(config: unknown, file: string): string[] | undefined {
+  const backend = (config as Record<string, unknown> | null)?.[PLATFORM_BACKEND_KEY];
+  if (backend === undefined || backend === null) return undefined;
+  return [
+    `  ⚠️  ${file} declares a \`${PLATFORM_BACKEND_KEY}\` block: ${PLATFORM_NAME}'s own database, sign-in and data API.`,
+    `     CDK Blocks adds a second backend with its own users. Use one of them for sign-in, or`,
+    `     users will have two accounts and two sessions. Continuing.`,
+  ];
+}
+
+async function integrateWithPlatform(targetDir: string, skipConfirm = false, skipInstall = false, opts: { quiet?: boolean; region?: string; newApp?: boolean } = {}) {
+  const marker = (await findPlatformMarker(targetDir)) ?? PLATFORM_MARKER_FILE;
+  console.log(`\n🔍 Detected ${PLATFORM_NAME} project (${marker} found)\n`);
+  const appRegion = opts.region ?? await resolvePlatformRegion();
+
+  // Validate BEFORE mutating anything: a malformed package.json must fail
+  // cleanly here, not crash mid-integration with cdk-blocks/ half-copied.
+  let existingPkg: any;
+  try {
+    existingPkg = JSON.parse(await readFile(join(targetDir, 'package.json'), 'utf-8'));
+  } catch {
+    console.error('  ✗ Could not parse package.json. Fix it and re-run.');
+    process.exit(1);
+  }
+  const blocksDest = join(targetDir, 'cdk-blocks');
+  if (await exists(blocksDest)) {
+    console.error('  ✗ cdk-blocks/ already exists. Aborting to avoid overwriting.');
+    process.exit(1);
+  }
+
+  // The platform config is only read, never written: the app name for the
+  // printed steps, and whether it declares the platform's own backend. A
+  // config that isn't valid JSONC fails here, before anything is written.
+  let appName: string | undefined;
+  let platformConfig: unknown;
+  try {
+    platformConfig = parseJsonc(await readFile(join(targetDir, marker), 'utf-8')).value;
+    const name = (platformConfig as { name?: unknown } | null)?.name;
+    appName = typeof name === 'string' && name ? name : undefined;
+  } catch (err) {
+    if (err instanceof JsoncError) {
+      console.error(`  ✗ ${marker} is not valid JSONC (${err.message}). Fix it and re-run.`);
+      process.exit(1);
+    }
+    throw err;
+  }
+
+  // cdk.json carries the stack region for the CDK Blocks tasks (destroy,
+  // secret), next to .cdk-blocks/config.json. A cdk.json that runs another CDK
+  // app is the project's own: it is never edited (adding a region would move
+  // that app's stacks), so the CLI stops before anything is written. One that
+  // runs this backend gets the region added when it has none; one with another
+  // region is refused, so a region the developer set is never changed.
+  const cdkJsonDest = join(targetDir, 'cdk.json');
+  let existingCdkJson: { src: string; value: Record<string, unknown> } | undefined;
+  if (await exists(cdkJsonDest)) {
+    const src = await readFile(cdkJsonDest, 'utf-8');
+    let value: unknown;
+    try {
+      value = JSON.parse(src);
+    } catch {
+      value = undefined;
+    }
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+      console.error('  ✗ Could not read cdk.json as a JSON object. Fix it and re-run. Nothing was written.');
+      process.exit(1);
+    }
+    const ours = JSON.parse(await readFile(join(__dirname, '../templates', OVERLAY_TEMPLATE, 'cdk.json'), 'utf-8')).app;
+    const { app, region } = value as { app?: unknown; region?: unknown };
+    // No `app` runs nothing (an empty or context-only file): ours is added.
+    if (app !== undefined && app !== ours) {
+      console.error(`  ✗ cdk.json runs another CDK app (${JSON.stringify(app)}), and the CDK Blocks backend needs cdk.json for its own.`);
+      console.error(`    Move your CDK app's settings out of cdk.json (for example into a subfolder), then re-run. Nothing was written.`);
+      process.exit(1);
+    }
+    if (region !== undefined && region !== appRegion) {
+      console.error(`  ✗ cdk.json sets "region": ${JSON.stringify(region)}, but the AWS CLI's Region, where the ${PLATFORM_NAME} app and its backend go, is ${appRegion}.`);
+      console.error(`    The CLI leaves a region you set alone. Nothing was written. Use the same Region for both (change one of them) and re-run.`);
+      process.exit(1);
+    }
+    existingCdkJson = { src, value: value as Record<string, unknown> };
+  }
+  const cdkPlanLine = !existingCdkJson
+    ? '  CREATE  cdk.json              (CDK configuration)'
+    : existingCdkJson.value.app === undefined
+      ? `  MODIFY  cdk.json              (adds the CDK Blocks app and "region": "${appRegion}")`
+      : existingCdkJson.value.region === undefined
+      ? `  MODIFY  cdk.json              (adds "region": "${appRegion}")`
+      : '  KEEP    cdk.json              (already in the stack region)';
+
+  const existingConfigs = await findNextConfigs(targetDir);
+  const configPlanLine = existingConfigs.length === 0
+    ? '  CREATE  next.config.ts        (with withBlocks())'
+    : `  MODIFY  ${existingConfigs[0].padEnd(20)}(wraps config with withBlocks())`;
+
+  console.log(`This will add an AWS CDK Blocks backend to your ${PLATFORM_NAME} Next.js app:`);
+  console.log('');
+  console.log('  CREATE  cdk-blocks/           (CDK Blocks backend workspace)');
+  console.log(cdkPlanLine);
+  console.log(configPlanLine);
+  console.log('  MODIFY  package.json          (adds workspace, deps, scripts; points `dev` at the CDK Blocks dev loop)');
+  console.log('  MODIFY  .gitignore            (adds CDK Blocks entries)');
+  console.log(`  KEEP    ${marker.padEnd(22)}(unchanged: ${PLATFORM_NAME} builds and hosts the site as before)`);
+  console.log('');
+  if (!appName) {
+    console.log(`  ⚠️  ${marker} has no "name". Add one before \`npm run deploy\`: it names the ${PLATFORM_NAME} app from it.`);
+    console.log('');
+  }
+  const backendWarning = platformBackendWarning(platformConfig, marker);
+  if (backendWarning) {
+    for (const line of backendWarning) console.log(line);
+    console.log('');
+  }
+  console.log('No changes will be committed. Review the diff before committing.');
+  console.log('');
+
+  const proceed = skipConfirm || await confirm('Proceed?');
+  if (!proceed) {
+    console.log('Aborted.');
+    process.exit(0);
+  }
+
+  console.log('\n📦 Adding CDK Blocks backend...\n');
+
+  // From the published CLI, check the `aws-cdk-blocks` placeholder below has a
+  // range before anything is written (addBlocksWorkspace stamps it later).
+  const blocksDeps = { 'aws-cdk-blocks': '*' };
+  if (!(await isLocalMonorepo())) stampBlocksVersions({ ...blocksDeps }, await loadStampedVersions());
+
+  // 1. Copy cdk-blocks/ from the external-hosting overlay template: minimal hello()
+  // backend, the CDK stack with AmplifyHosting (which deploys the site to
+  // Amplify), and the withBlocks() plugin exported as `cdk-blocks/next`. An
+  // app that exists already gets `existingApp: true`: the stack then uses the
+  // app as it is, rather than create one with the same name.
+  const templateDir = join(__dirname, '../templates', OVERLAY_TEMPLATE);
+  await cp(join(templateDir, 'cdk-blocks'), blocksDest, { recursive: true });
+  if (!opts.newApp) {
+    const cdkApp = join(blocksDest, 'index.cdk.ts');
+    await writeFile(cdkApp, withExistingApp(await readFile(cdkApp, 'utf-8')));
+  }
+  console.log('  ✓ Created cdk-blocks/');
+
+  // Generate .cdk-blocks/config.json with a unique stackId.
+  // telemetry.projectId is written now because core writes one on the first
+  // deploy or dev run when it is missing, which would leave the committed file
+  // modified after every fresh checkout's first `npm run deploy`.
+  const stackId = generateStackId(existingPkg.name || basename(resolve(targetDir)));
+  await mkdir(join(targetDir, '.cdk-blocks'), { recursive: true });
+  const blocksConfig = { stackId, telemetry: { projectId: randomUUID() } };
+  await writeFile(join(targetDir, '.cdk-blocks', 'config.json'), JSON.stringify(blocksConfig, null, 2) + '\n');
+
+  // 2. Copy cdk.json, with the stack region: the CDK Blocks deploy, destroy and
+  // secret checks read `region` there before the AWS profile's, so they reach
+  // the stack in the platform's region from any machine.
+  if (!existingCdkJson) {
+    const cdkJson = JSON.parse(await readFile(join(templateDir, 'cdk.json'), 'utf-8'));
+    await writeFile(cdkJsonDest, JSON.stringify({ ...cdkJson, region: appRegion }, null, 2) + '\n');
+    console.log('  ✓ Created cdk.json');
+  } else if (existingCdkJson.value.app === undefined || existingCdkJson.value.region === undefined) {
+    const template = JSON.parse(await readFile(join(templateDir, 'cdk.json'), 'utf-8'));
+    const value = existingCdkJson.value.app === undefined
+      ? { ...template, ...existingCdkJson.value, app: template.app, region: appRegion }
+      : { ...existingCdkJson.value, region: appRegion };
+    await writeFile(cdkJsonDest, stringifyLike(existingCdkJson.src, value));
+    console.log(`  ✓ Modified cdk.json (${existingCdkJson.value.app === undefined ? 'added the CDK Blocks app and' : 'added'} "region": "${appRegion}")`);
+  }
+
+  // 3. Wrap next.config with withBlocks(). It inlines BLOCKS_API_URL into the
+  // bundles (required on the platform, where the CDK Blocks Hosting construct
+  // isn't in play), serves the API on the site's origin, and pins the Turbopack root.
+  await wrapNextConfig(targetDir);
+
+  // 4. Point `dev` at the CDK Blocks dev loop. addBlocksWorkspace() never
+  // overwrites an existing script, but here the overwrite is the point: the
+  // CDK Blocks dev server becomes the front door (it serves the API in-process
+  // and spawns/proxies `next dev` itself). The original script is preserved
+  // as `dev:next` so nothing is lost. This runs BEFORE addBlocksWorkspace so
+  // every local file edit lands before `npm install`: an install failure
+  // then leaves the project consistent, just uninstalled.
+  // The overlay's scripts (templates/external-hosting/package.json): `prebuild`
+  // regenerates the gitignored cdk-blocks/client.js before `next build` on the
+  // platform's build, and the rest are the usual CDK Blocks tasks.
+  const templatePkg = JSON.parse(await readFile(join(templateDir, 'package.json'), 'utf-8'));
+  const overlayScripts: Record<string, string> = templatePkg.scripts;
+  const devScript = overlayScripts.dev;
+  const pkgPath = join(targetDir, 'package.json');
+  const pkgSrc = await readFile(pkgPath, 'utf-8');
+  const pkg = JSON.parse(pkgSrc);
+  if (!pkg.scripts) pkg.scripts = {};
+  if (pkg.scripts.dev !== devScript) {
+    if (pkg.scripts.dev && !pkg.scripts['dev:next']) {
+      pkg.scripts['dev:next'] = pkg.scripts.dev;
+    }
+    pkg.scripts.dev = devScript;
+    await writeFile(pkgPath, stringifyLike(pkgSrc, pkg));
+    console.log('  ✓ Pointed `npm run dev` at the CDK Blocks dev loop (previous dev script kept as `dev:next`)');
+  }
+
+  // 5. Add the CDK Blocks workspace (package.json, .gitignore, deps, install, last).
+  // Source devDeps versions from the template's package.json (single source of truth).
+  const tplDevDeps = templatePkg.devDependencies || {};
+  const workspaceRoot = await enclosingWorkspaceRoot(targetDir);
+  const scripts = await addBlocksWorkspace(targetDir, {
+    // `*` is a placeholder: addBlocksWorkspace stamps it with the CLI's range.
+    deps: blocksDeps,
+    devDeps: {
+      'aws-cdk-lib': tplDevDeps['aws-cdk-lib'] || '2.257.0',
+      'aws-cdk': tplDevDeps['aws-cdk'] || '^2.1147.0',
+      'constructs': tplDevDeps['constructs'] || '^10.6.0',
+      'tsx': tplDevDeps['tsx'] || '^4.7.0',
+      'esbuild': tplDevDeps['esbuild'] || '^0.27.1',
+      '@types/node': tplDevDeps['@types/node'] || '^22.12.0',
+    },
+    scripts: overlayScripts,
+    // templates/external-hosting/gitignore: the CDK Blocks build artifacts, the platform's build
+    // output and the same secret patterns every standalone template ignores.
+    gitignoreEntries: [...await overlayGitignoreEntries(templateDir), `${PLATFORM_BUILD_OUTPUT_DIR}/`],
+    skipInstall,
+    workspaceRoot,
+  });
+  // 6. A root @aws-cdk-blocks/core at the range aws-cdk-blocks declares, so npm
+  // keeps one copy (see ./core-range.ts). Needs the installed tree to read the range.
+  const core = syncCoreRange(targetDir);
+  if (core.status === 'added' || core.status === 'updated') {
+    console.log(`  ✓ Added ${CORE_PACKAGE}@${core.range} as a root dependency (the range ${BLOCKS_PACKAGE} declares; keeps one copy of core)`);
+    if (!skipInstall) installDependencies(targetDir, workspaceRoot);
+  } else if (core.status === 'unknown') {
+    console.log(`  ⚠️  After \`npm install\`, add a root ${CORE_PACKAGE} at the range node_modules/${BLOCKS_PACKAGE}/package.json declares,`);
+    console.log(`     e.g. \`npm install ${CORE_PACKAGE}@<that range>\`. Without it npm can install several copies of core.`);
+  }
+  if (scripts.prebuild !== 'prebuild') {
+    console.log(`  ⚠️  package.json already has a prebuild script, so the client generation went to \`${scripts.prebuild}\`.`);
+    console.log(`     ${PLATFORM_NAME} builds run \`npm run build\`; add \`npm run ${scripts.prebuild}\` to your prebuild, or the build has no cdk-blocks/client.js.`);
+  }
+  if (scripts.deploy !== 'deploy') {
+    console.log(`  ⚠️  package.json already has a deploy script, so the CDK Blocks deploy is \`npm run ${scripts.deploy}\`.`);
+  }
+
+  console.log(`\n✓ CDK Blocks backend added to your ${PLATFORM_NAME} app!\n`);
+  // The greenfield path prints its own next steps after this.
+  if (opts.quiet) return;
+  console.log('Next steps:');
+  console.log('  npm run dev             # Local dev loop: API + frontend, no AWS needed');
+  console.log(`  npm run ${scripts.sandbox.padEnd(15)} # Deploy the CDK Blocks backend to your AWS sandbox`);
+  printTaskNames(scripts);
+  printPlatformDeploy(appName, appRegion, { script: scripts.deploy, existingApp: true });
+  console.log('Import your API in frontend code:');
+  console.log('  import { api } from \'cdk-blocks\'');
+  console.log('');
+}
+
+// ─── New app hosted on the platform (--host) ─────────────────────────────────
+
+/**
+ * `create-blocks-app <dir> --host <platform>`: the same app a developer gets by
+ * running create-next-app, the platform's `create`, then this CLI.
+ * Everything is checked before anything is created.
+ */
+async function createHostedApp(targetDir: string, opts: { skipInstall: boolean }) {
+  const appName = basename(targetDir);
+  try {
+    checkTargetDir(targetDir);
+    checkAppName(appName);
+  } catch (err) {
+    if (err instanceof GreenfieldError) {
+      console.error(`Error: ${err.message}`);
+      process.exit(1);
+    }
+    throw err;
+  }
+
+  // Before anything is created: the Region the app goes in.
+  const region = await resolvePlatformRegion();
+  let step = 'create the Next.js app';
+  try {
+    createNextApp(targetDir, { skipInstall: opts.skipInstall });
+    step = `write ${PLATFORM_CONFIG_FILES[0]}`;
+    const config = await writePlatformConfig(targetDir, appName);
+    console.log(`  ✓ Created ${config} (app ${appName}; the stock ${PLATFORM_NAME} build for a Next.js app)`);
+
+    // Same function as an existing app with a platform config file.
+    step = 'add the CDK Blocks backend';
+    await integrateWithPlatform(targetDir, true, opts.skipInstall, { quiet: true, region, newApp: true });
+  } catch (err) {
+    console.error(`\n✗ Could not ${step}: ${(err as Error).message.split('\n')[0]}`);
+    console.error(`  ${targetDir} may be partly created. Fix the cause, delete the directory, and run the command again.`);
+    process.exit(1);
+  }
+  printGreenfieldNextSteps(targetDir, appName, opts.skipInstall, region);
+}
+
 // ─── Init into existing project ─────────────────────────────────────────────
 
 /**
@@ -1150,10 +1600,22 @@ async function refuseUnsupportedSvelteKit(targetDir: string): Promise<void> {
 }
 
 async function integrateWithExistingProject(targetDir: string, templateName = 'default', skipConfirm = false, skipInstall = false) {
-  if (templateName === 'amplify') {
-    throw new Error('The amplify template requires an existing Amplify Gen 2 project (amplify/backend.ts).');
-  }
   await refuseUnsupportedSvelteKit(targetDir);
+  // Overlay templates (amplify, external-hosting) ship only overlay snippets keyed to a
+  // detected project type. Applying one to an arbitrary existing project
+  // half-integrates a broken hybrid (and previously crashed partway for
+  // amplify). Same catalog-flag guard as createFreshProject.
+  const overlayEntry = (await loadTemplateCatalog()).find(t => t.name === templateName);
+  if (overlayEntry?.overlayOnly) {
+    console.error(`Error: The \`${templateName}\` template is an overlay that's auto-selected`);
+    console.error('when the CLI detects a compatible existing project. It cannot be');
+    console.error('applied to other projects with --template.');
+    console.error('');
+    console.error('To add CDK Blocks to this project, pick a non-overlay template:');
+    console.error('  npx @aws-cdk-blocks/create-blocks-app . --template default');
+    process.exit(1);
+  }
+
   const workspaceRoot = await enclosingWorkspaceRoot(targetDir);
   console.log('\n🔍 Detected existing project (package.json found)\n');
   console.log('This will add an AWS CDK Blocks backend to your project:');
@@ -1396,11 +1858,17 @@ The mode is auto-detected based on the target directory:
   1. Amplify project detected (amplify/backend.ts exists):
      Integrates CDK Blocks into your Amplify Gen 2 backend.
 
-  2. Existing project detected (package.json exists, no Amplify):
+  2. ${PLATFORM_NAME} project detected (${PLATFORM_MARKER_FILE} exists, Next.js app):
+     Injects a CDK Blocks backend into your ${PLATFORM_NAME} app: cdk-blocks/ workspace,
+     withBlocks() next.config wrap, and the Blocks local dev loop. ${PLATFORM_MARKER_FILE}
+     is left as is. \`npm run deploy\` deploys the backend, then the site to the
+     existing ${PLATFORM_NAME} app.
+
+  3. Existing project detected (package.json exists, no Amplify Gen 2 or ${PLATFORM_NAME}):
      Adds the cdk-blocks/ backend workspace to your project.
      Works with any framework — Vite, Next.js, SvelteKit, Astro, etc.
 
-  3. Empty or new directory:
+  4. Empty or new directory:
      Creates a standalone CDK Blocks starter app from a template. A directory
      that contains only benign metadata (e.g. .git, editor config) or an
      INSTRUCTIONS.md is still treated as empty; any other pre-existing file
@@ -1422,6 +1890,9 @@ ${templateList}
                          Former names (still accepted): ${aliasList}
 
   --skip-install         Skip installing dependencies
+  --host ${PLATFORM_HOST.padEnd(15)} Create a new Next.js app hosted on ${PLATFORM_NAME}, with a CDK Blocks
+                         backend: the same app you get by adding CDK Blocks to an
+                         existing ${PLATFORM_NAME} Next.js app. The directory must be new or empty.
   -y, --yes              Skip confirmation prompts
   -h, --help             Show this help message
 
@@ -1430,6 +1901,7 @@ Examples:
   npx @aws-cdk-blocks/create-blocks-app .                          Add CDK Blocks to current project
   npx @aws-cdk-blocks/create-blocks-app my-app                     Create a standalone CDK Blocks starter app
   npx @aws-cdk-blocks/create-blocks-app . --yes --template nextjs  Non-interactive scaffold with the Next.js template
+  npx @aws-cdk-blocks/create-blocks-app my-app --host ${PLATFORM_HOST}       New Next.js app on ${PLATFORM_NAME} with a CDK Blocks backend
 `);
 }
 
@@ -1439,6 +1911,8 @@ async function create() {
   let templateName = 'default';
   let skipConfirm = false;
   let skipInstall = false;
+  let host: string | undefined;
+  let templateGiven = false;
 
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--help' || args[i] === '-h') {
@@ -1452,6 +1926,15 @@ async function create() {
         process.exit(1);
       }
       templateName = value;
+      templateGiven = true;
+    } else if (args[i] === '--host') {
+      const value = args[i + 1];
+      if (!value || value.startsWith('-')) {
+        console.error(`Error: Missing value for ${args[i]}.`);
+        process.exit(1);
+      }
+      host = value;
+      i++;
     } else if (args[i] === '--yes' || args[i] === '-y') {
       skipConfirm = true;
     } else if (args[i] === '--skip-install') {
@@ -1472,6 +1955,25 @@ async function create() {
     }
   }
 
+  if (host) {
+    if (host !== PLATFORM_HOST) {
+      console.error(`Error: --host ${host} is not supported. Supported: ${PLATFORM_HOST}.`);
+      process.exit(1);
+    }
+    if (templateGiven) {
+      console.error(`Error: --host creates a new ${PLATFORM_NAME}-hosted Next.js app; it can't be combined with --template.`);
+      process.exit(1);
+    }
+    if (!targetDir) {
+      console.error(`Error: --host needs the new app directory, e.g. \`create-blocks-app my-app --host ${PLATFORM_HOST}\`.`);
+      process.exit(1);
+    }
+    const dir = resolve(targetDir);
+    return trackCommand('create-blocks-app', () => createHostedApp(dir, { skipInstall }), {
+      template: `${OVERLAY_TEMPLATE}-host`,
+    });
+  }
+
   templateName = resolveTemplateAlias(templateName);
   await validateTemplateName(templateName);
 
@@ -1488,14 +1990,37 @@ async function create() {
       return;
     }
 
-    // Mode 2: Existing project (package.json, no Amplify) — triggered when the
+    // An app config under a name the platform doesn't document: stop, rather
+    // than give it the standard integration (with CDK Blocks Hosting).
+    if (!(await isPlatformProject(resolvedDir)) && await exists(join(resolvedDir, PLATFORM_UNSUPPORTED_CONFIG_FILE))) {
+      console.error(`\n✗ Found ${PLATFORM_UNSUPPORTED_CONFIG_FILE}, but ${PLATFORM_NAME}'s app config file is ${PLATFORM_MARKER_FILE}. Nothing was changed.`);
+      console.error(`  Rename it to ${PLATFORM_MARKER_FILE}, then run create-blocks-app again.`);
+      process.exit(1);
+    }
+
+    // Mode 2: platform project detected (its config file). The overlay is
+    // Next.js-specific. For other frameworks fall through to the generic
+    // integration with a note.
+    if (await isPlatformProject(resolvedDir) && await exists(join(resolvedDir, 'package.json'))) {
+      if (await isNextJsProject(resolvedDir)) {
+        if (templateName !== 'default' && templateName !== OVERLAY_TEMPLATE) {
+          console.log(`\nℹ️  ${PLATFORM_NAME} project detected, so the external-hosting overlay is auto-selected and --template ${templateName} is ignored.`);
+        }
+        await integrateWithPlatform(resolvedDir, skipConfirm, skipInstall);
+        return;
+      }
+      console.log(`\nℹ️  ${(await findPlatformMarker(resolvedDir)) ?? PLATFORM_MARKER_FILE} found, but this doesn't look like a Next.js app.`);
+      console.log(`   ${PLATFORM_NAME} integration currently supports Next.js only, so using the standard integration instead.`);
+    }
+
+    // Mode 3: Existing project (package.json, no Amplify), triggered when the
     // resolved directory contains a package.json (covers no-arg, ".", or named dir)
     if (await exists(join(resolvedDir, 'package.json'))) {
       await integrateWithExistingProject(resolvedDir, templateName, skipConfirm, skipInstall);
       return;
     }
 
-    // Mode 3: Create fresh project (empty/non-existent dir)
+    // Mode 4: Create fresh project (empty/non-existent dir)
     if (await isEmptyDir(resolvedDir)) {
       if (!targetDir) {
         const tplDir = join(__dirname, '../templates', templateName);

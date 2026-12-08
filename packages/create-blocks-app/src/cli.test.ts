@@ -9,6 +9,10 @@ import { tmpdir } from 'node:os';
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
 import assert from 'node:assert';
 import { detectProjectFramework, fitHostingSource, generateStackId, SAFE_TO_SCAFFOLD_ENTRIES, SAFE_TO_SCAFFOLD_PATTERN, TEMPLATE_ALIASES } from './index.js';
+import { OVERLAY_TEMPLATE, PLATFORM_BACKEND_KEY, PLATFORM_BUILD_OUTPUT_DIR, PLATFORM_CONFIG_FILES, PLATFORM_HOST, PLATFORM_NAME, PLATFORM_NEXT_ADAPTER_PACKAGE, PLATFORM_UNSUPPORTED_CONFIG_FILE } from './hosting-platform.js';
+const CONFIG_FILE = PLATFORM_CONFIG_FILES[0];
+/** `s` escaped for use inside a regular expression. */
+const re = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const CLI_PATH = join(__dirname, '../dist/index.js');
@@ -65,6 +69,8 @@ function run(args: string[], cwd?: string, env?: Record<string, string>, input?:
         ...process.env,
         CDK_DISABLE_CLI_TELEMETRY: '1',
         BLOCKS_TELEMETRY_ENDPOINT: 'http://127.0.0.1:1/noop',
+        // The platform overlay creates the app in the AWS CLI's Region; fix it here.
+        AWS_REGION: 'us-east-2',
         ...env,
       },
     });
@@ -84,7 +90,7 @@ describe('create-blocks-app CLI argument parsing', () => {
     assert.strictEqual(result.exitCode, 0);
     assert.match(result.stdout, /Usage: create-blocks-app/);
     assert.match(result.stdout, /--template/);
-    assert.match(result.stdout, /Available templates: default, bare, react, backend, api-only, sql, nextjs, auth, auth-oidc, agent, cron, observability, amplify, demo/);
+    assert.match(result.stdout, new RegExp(`Available templates: default, bare, react, backend, api-only, sql, nextjs, auth, auth-oidc, agent, cron, observability, amplify, ${OVERLAY_TEMPLATE}, demo`));
     assert.match(result.stdout, /Former names \(still accepted\): auth-cognito → auth/);
     assert.match(result.stdout, /--skip-install/);
     assert.match(result.stdout, /--help/);
@@ -226,7 +232,10 @@ describe('create-blocks-app template metadata', () => {
     for (const name of templates) {
       const pkgPath = join(templatesDir, name, 'package.json');
       if (!existsSync(pkgPath)) continue;
-      const scripts = JSON.parse(readFileSync(pkgPath, 'utf-8')).scripts ?? {};
+      const pkg = JSON.parse(readFileSync(pkgPath, 'utf-8'));
+      // An overlay adds tasks to an app that has its own build.
+      if (pkg.blocksTemplateOverlayOnly) continue;
+      const scripts = pkg.scripts ?? {};
       // A template with a sandbox lifecycle is deployable and must expose build.
       if (scripts.sandbox && (typeof scripts.build !== 'string' || scripts.build.length === 0)) {
         missing.push(name);
@@ -287,7 +296,7 @@ describe('create-blocks-app template metadata', () => {
       const pkgPath = join(templatesDir, entry.name, 'package.json');
       if (!existsSync(pkgPath)) continue;
       const pkg = JSON.parse(readFileSync(pkgPath, 'utf-8'));
-      if (pkg.scripts?.sandbox) actual[entry.name] = pkg.blocks?.dev;
+      if (pkg.scripts?.sandbox && !pkg.blocksTemplateOverlayOnly) actual[entry.name] = pkg.blocks?.dev;
     }
     assert.deepStrictEqual(actual, expected);
   });
@@ -1637,6 +1646,505 @@ describe('create-blocks-app bin-symlink invocation', () => {
       // The guard let create() run through the symlink, so the scaffold happened.
       assert.ok(existsSync(join(targetDir, 'cdk-blocks')), 'expected cdk-blocks/ to be scaffolded via the bin symlink');
       assert.ok(existsSync(join(targetDir, 'package.json')), 'expected package.json to be created via the bin symlink');
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    }
+  });
+});
+
+describe('create-blocks-app platform integration', () => {
+  const platformConfig = '// platform project config\n{\n  "name": "my-site"\n}\n';
+  const nextPkg = (name: string) => JSON.stringify({
+    name,
+    version: '0.1.0',
+    scripts: { dev: 'next dev', build: 'next build', start: 'next start' },
+    dependencies: { next: '^16.0.0', react: '^19.0.0', 'react-dom': '^19.0.0' },
+  });
+
+  it('refuses an app whose config has the undocumented name, writing nothing, unless the documented one is there too', () => {
+    for (const [label, pkg] of [['next', nextPkg('json-config-next')], ['vite', JSON.stringify({ name: 'json-config-vite', version: '0.1.0', dependencies: { vite: '^7.0.0' } })]] as const) {
+      const tmpDir = join(__dirname, `../.test-platform-unsupported-config-${label}`);
+      rmSync(tmpDir, { recursive: true, force: true });
+      mkdirSync(tmpDir, { recursive: true });
+      try {
+        writeFileSync(join(tmpDir, 'package.json'), pkg);
+        writeFileSync(join(tmpDir, PLATFORM_UNSUPPORTED_CONFIG_FILE), '{ "name": "my-site" }\n');
+        const before = readdirSync(tmpDir).sort();
+        const result = run(['.', '-y', '--skip-install'], tmpDir);
+        assert.strictEqual(result.exitCode, 1, result.stdout + result.stderr);
+        assert.ok(result.stderr.includes(`Found ${PLATFORM_UNSUPPORTED_CONFIG_FILE}, but ${PLATFORM_NAME}'s app config file is ${CONFIG_FILE}. Nothing was changed.`), result.stderr);
+        assert.ok(result.stderr.includes(`Rename it to ${CONFIG_FILE}`), result.stderr);
+        assert.deepStrictEqual(readdirSync(tmpDir).sort(), before, `${label}: nothing written`);
+        assert.strictEqual(readFileSync(join(tmpDir, 'package.json'), 'utf-8'), pkg);
+
+        // With the documented file too, the documented one wins.
+        writeFileSync(join(tmpDir, CONFIG_FILE), platformConfig);
+        const both = run(['.', '-y', '--skip-install'], tmpDir);
+        assert.strictEqual(both.exitCode, 0, both.stdout + both.stderr);
+        assert.ok(!both.stderr.includes(`Found ${PLATFORM_UNSUPPORTED_CONFIG_FILE}`), both.stderr);
+      } finally {
+        rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+      }
+    }
+  });
+
+  it('detects a platform Next.js project and injects the CDK Blocks backend', () => {
+    const tmpDir = join(__dirname, '../.test-platform-detect');
+    mkdirSync(tmpDir, { recursive: true });
+    writeFileSync(join(tmpDir, 'package.json'), nextPkg('platform-next-app'));
+    writeFileSync(join(tmpDir, CONFIG_FILE), platformConfig);
+    writeFileSync(join(tmpDir, 'next.config.ts'), [
+      `import type { NextConfig } from 'next';`,
+      '',
+      'const nextConfig: NextConfig = {};',
+      '',
+      'export default nextConfig;',
+      '',
+    ].join('\n'));
+    try {
+      const result = run(['-y', '--skip-install'], tmpDir);
+      assert.strictEqual(result.exitCode, 0);
+      assert.match(result.stdout, new RegExp(String.raw`Detected ${PLATFORM_NAME} project`));
+      assert.match(result.stdout, /Created cdk-blocks/);
+
+      // Minimal backend: a single hello() method, nothing else.
+      const backend = readFileSync(join(tmpDir, 'cdk-blocks', 'index.ts'), 'utf-8');
+      assert.match(backend, /async hello\(\)/, 'backend should expose the minimal hello() method');
+      assert.strictEqual(
+        (backend.match(/async \w+\(/g) ?? []).length,
+        1,
+        'backend must stay minimal; the backend is the developer\'s code to write',
+      );
+
+      // The stack hosts the site on Amplify with AmplifyHosting, not CDK Blocks Hosting.
+      const cdkContent = readFileSync(join(tmpDir, 'cdk-blocks', 'index.cdk.ts'), 'utf-8');
+      assert.doesNotMatch(cdkContent, /new Hosting\(/, 'platform overlay must not add the CDK Blocks Hosting construct');
+      assert.match(cdkContent, /new AmplifyHosting\(blocksStack, 'Hosting', \{\n {4}root: join\(__dirname, '\.\.'\),\n {4}api: blocksStack,/);
+      assert.match(cdkContent, /if \(!sandboxMode\) \{\n {2}new AmplifyHosting/, 'a sandbox is backend-only');
+      assert.match(cdkContent, /getStackName/);
+
+      // next.config wrapped with withBlocks().
+      const nextConfig = readFileSync(join(tmpDir, 'next.config.ts'), 'utf-8');
+      assert.match(nextConfig, /import \{ withBlocks \} from 'cdk-blocks\/next'/);
+      assert.match(nextConfig, /export default withBlocks\(nextConfig\);/);
+
+      // dev points at the CDK Blocks dev loop; the original is preserved.
+      const pkg = JSON.parse(readFileSync(join(tmpDir, 'package.json'), 'utf-8'));
+      assert.strictEqual(pkg.scripts.dev, 'cdk-blocks dev');
+      assert.strictEqual(pkg.scripts['dev:next'], 'next dev');
+      assert.strictEqual(pkg.scripts.prebuild, 'cdk-blocks generate client', 'clean builds must regenerate the gitignored client.js');
+      assert.ok(pkg.workspaces.includes('cdk-blocks'));
+      assert.strictEqual(pkg.type, undefined, 'must not add "type": "module" to the root package.json');
+      // Run from the monorepo, every CDK Blocks dep is a file: path.
+      assert.ok(pkg.dependencies['aws-cdk-blocks'], 'depends on the aws-cdk-blocks umbrella');
+      assert.match(pkg.devDependencies['@types/node'], /^\^22\./, '@types/node ^22 lets npm keep one copy of core');
+
+      // withBlocks() is exported from the cdk-blocks workspace package.
+      const wsPkg = JSON.parse(readFileSync(join(tmpDir, 'cdk-blocks', 'package.json'), 'utf-8'));
+      assert.ok(wsPkg.exports['./next'], 'cdk-blocks workspace should export ./next for withBlocks()');
+      assert.doesNotMatch(backend, /crossDomain/, 'same-origin rewrite: the session cookie is first-party, no crossDomain');
+      assert.match(backend, /BLOCKS_PUBLIC_ORIGIN/, 'backend comments say where federated sign-in returns');
+      assert.ok(existsSync(join(tmpDir, 'cdk-blocks', 'with-blocks.mjs')));
+
+      // .gitignore covers generated artifacts.
+      const gitignore = readFileSync(join(tmpDir, '.gitignore'), 'utf-8');
+      for (const entry of ['.cdk-blocks-sandbox', 'cdk-blocks/client.js', '.cdk-blocks/local/', '.bb-data/', '.env.*', '*.pem', `${PLATFORM_BUILD_OUTPUT_DIR}/`, '*.log']) {
+        assert.ok(gitignore.includes(entry), `.gitignore should include ${entry}`);
+      }
+
+      // stackId config generated as in the other modes.
+      const configSrc = readFileSync(join(tmpDir, '.cdk-blocks', 'config.json'), 'utf-8');
+      assert.ok(configSrc.endsWith('}\n'), 'config ends with a newline');
+      const config = JSON.parse(configSrc);
+      assert.ok(config.stackId);
+      assert.strictEqual(config.region, undefined, 'the Region is recorded in cdk.json only');
+      assert.strictEqual(JSON.parse(readFileSync(join(tmpDir, 'cdk.json'), 'utf-8')).region, 'us-east-2');
+      assert.match(config.telemetry?.projectId ?? '', /^[0-9a-f-]{36}$/, 'projectId is written at scaffold time so a deploy does not modify the committed config');
+      assert.match(cdkContent, /env: \{ region: readStackRegion\(projectRoot\) \}/);
+      assert.doesNotMatch(cdkContent, /account:/);
+      for (const gone of ['platform.ts', 'scripts', 'backend-hash.mjs', 'aws-region.mjs']) {
+        assert.ok(!existsSync(join(tmpDir, 'cdk-blocks', gone)), `${gone}: the stack does what it did`);
+      }
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    }
+  });
+
+  it(`detects a platform project by ${CONFIG_FILE}`, () => {
+    const tmpDir = join(__dirname, '../.test-platform-current-config');
+    mkdirSync(tmpDir, { recursive: true });
+    writeFileSync(join(tmpDir, 'package.json'), nextPkg('platform-current-config'));
+    writeFileSync(join(tmpDir, CONFIG_FILE), platformConfig);
+    try {
+      const result = run(['-y', '--skip-install'], tmpDir);
+      assert.strictEqual(result.exitCode, 0);
+      assert.match(result.stdout, new RegExp(String.raw`Detected ${PLATFORM_NAME} project \(${re(CONFIG_FILE)} found\)`));
+      assert.ok(existsSync(join(tmpDir, 'cdk-blocks', 'with-blocks.mjs')));
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    }
+  });
+
+  it(`leaves ${CONFIG_FILE} untouched, installs no build adapter, uses the existing app, and prints the one deploy command`, () => {
+    const tmpDir = join(__dirname, '../.test-platform-two-step');
+    mkdirSync(tmpDir, { recursive: true });
+    const config = '{\n  // as platform wrote it\n  "name": "my-site",\n  "deploy": {\n    "install": "npm ci",\n' +
+      `    "build": "npx ${PLATFORM_NEXT_ADAPTER_PACKAGE}",\n    "output_directory": "${PLATFORM_BUILD_OUTPUT_DIR}"\n  }\n}\n`;
+    writeFileSync(join(tmpDir, 'package.json'), nextPkg('platform-two-step'));
+    writeFileSync(join(tmpDir, CONFIG_FILE), config);
+    try {
+      const result = run(['-y', '--skip-install'], tmpDir);
+      assert.strictEqual(result.exitCode, 0, result.stderr);
+      assert.strictEqual(readFileSync(join(tmpDir, CONFIG_FILE), 'utf-8'), config, `${CONFIG_FILE} byte for byte`);
+      assert.match(result.stdout, new RegExp(String.raw`KEEP {4}${re(CONFIG_FILE)} +\(unchanged: ${PLATFORM_NAME} builds and hosts the site as before\)`));
+      assert.doesNotMatch(result.stdout, /adapter \(|build adapter/i);
+      const pkg = JSON.parse(readFileSync(join(tmpDir, 'package.json'), 'utf-8'));
+      assert.deepStrictEqual(Object.keys(pkg.devDependencies).filter((d) => d.includes(PLATFORM_HOST)), [], 'no CDK Blocks build adapter');
+      assert.ok(!existsSync(join(tmpDir, 'vendor')), 'nothing vendored');
+      assert.strictEqual(pkg.scripts.deploy, 'cdk-blocks deploy', 'the normal CDK Blocks deploy');
+      assert.ok(!existsSync(join(tmpDir, 'cdk-blocks', 'scripts')));
+      assert.match(readFileSync(join(tmpDir, 'cdk-blocks', 'index.cdk.ts'), 'utf-8'), /new AmplifyHosting\(blocksStack, 'Hosting', \{[^}]*existingApp: true,/, 'the stack uses the app, rather than create one');
+      assert.match(result.stdout, new RegExp(String.raw`npm run deploy +# the backend, then the site on ${PLATFORM_NAME}\n`));
+      assert.match(result.stdout, new RegExp(String.raw`deploys the site to your ${PLATFORM_NAME} app "my-site", replacing what is live, and stops if the app isn't in us-east-2`));
+      assert.match(result.stdout, /Preview: BLOCKS_AMPLIFY_ENV=preview npm run deploy/);
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    }
+  });
+
+  it('creates next.config.ts with withBlocks() when the project has none', () => {
+    const tmpDir = join(__dirname, '../.test-platform-no-config');
+    mkdirSync(tmpDir, { recursive: true });
+    writeFileSync(join(tmpDir, 'package.json'), nextPkg('platform-no-config'));
+    writeFileSync(join(tmpDir, CONFIG_FILE), platformConfig);
+    try {
+      const result = run(['-y', '--skip-install'], tmpDir);
+      assert.strictEqual(result.exitCode, 0);
+      assert.match(result.stdout, /Created next\.config\.ts/);
+      const nextConfig = readFileSync(join(tmpDir, 'next.config.ts'), 'utf-8');
+      assert.match(nextConfig, /export default withBlocks\(\{\}\);/);
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    }
+  });
+
+  it('leaves a custom-shaped next.config untouched and prints manual instructions', () => {
+    const tmpDir = join(__dirname, '../.test-platform-custom-config');
+    mkdirSync(tmpDir, { recursive: true });
+    writeFileSync(join(tmpDir, 'package.json'), nextPkg('platform-custom-config'));
+    writeFileSync(join(tmpDir, CONFIG_FILE), platformConfig);
+    const customConfig = `export default function config() {\n  return { reactStrictMode: true };\n}\n`;
+    writeFileSync(join(tmpDir, 'next.config.mjs'), customConfig);
+    try {
+      const result = run(['-y', '--skip-install'], tmpDir);
+      assert.strictEqual(result.exitCode, 0);
+      assert.match(result.stdout, /custom shape. Wrap it yourself/);
+      assert.strictEqual(readFileSync(join(tmpDir, 'next.config.mjs'), 'utf-8'), customConfig);
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    }
+  });
+
+  it('skips an already-wrapped next.config', () => {
+    const tmpDir = join(__dirname, '../.test-platform-already-wrapped');
+    mkdirSync(tmpDir, { recursive: true });
+    writeFileSync(join(tmpDir, 'package.json'), nextPkg('platform-wrapped'));
+    writeFileSync(join(tmpDir, CONFIG_FILE), platformConfig);
+    const wrapped = `import { withBlocks } from 'cdk-blocks/next';\n\nexport default withBlocks({});\n`;
+    writeFileSync(join(tmpDir, 'next.config.ts'), wrapped);
+    try {
+      const result = run(['-y', '--skip-install'], tmpDir);
+      assert.strictEqual(result.exitCode, 0);
+      assert.match(result.stdout, /already wrapped/);
+      assert.strictEqual(readFileSync(join(tmpDir, 'next.config.ts'), 'utf-8'), wrapped);
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    }
+  });
+
+  it(`warns, and continues, when ${CONFIG_FILE} declares the platform's own backend`, () => {
+    const tmpDir = join(__dirname, '../.test-platform-own-backend');
+    mkdirSync(tmpDir, { recursive: true });
+    writeFileSync(join(tmpDir, 'package.json'), nextPkg('platform-own-backend'));
+    const config = `{\n  "name": "my-site",\n  "${PLATFORM_BACKEND_KEY}": { "auth": {} }\n}\n`;
+    writeFileSync(join(tmpDir, CONFIG_FILE), config);
+    try {
+      const result = run(['-y', '--skip-install'], tmpDir);
+      assert.strictEqual(result.exitCode, 0, result.stderr);
+      assert.match(result.stdout, new RegExp(`declares a \`${PLATFORM_BACKEND_KEY}\` block.*two accounts and two sessions\\. Continuing\\.`, 's'));
+      assert.ok(existsSync(join(tmpDir, 'cdk-blocks', 'index.ts')), 'still added');
+      assert.strictEqual(readFileSync(join(tmpDir, CONFIG_FILE), 'utf-8'), config);
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    }
+  });
+
+  it(`says to add a name when ${CONFIG_FILE} has none, instead of naming the app after the folder`, () => {
+    const tmpDir = join(__dirname, '../.test-platform-no-name');
+    mkdirSync(tmpDir, { recursive: true });
+    writeFileSync(join(tmpDir, 'package.json'), nextPkg('platform-no-name'));
+    writeFileSync(join(tmpDir, CONFIG_FILE), '{ "deploy": {} }\n');
+    try {
+      const result = run(['-y', '--skip-install'], tmpDir);
+      assert.strictEqual(result.exitCode, 0, result.stderr);
+      assert.match(result.stdout, /has no "name"\. Add one before `npm run deploy`/);
+      assert.doesNotMatch(result.stdout, /app ".test-platform-no-name"/);
+      assert.match(result.stdout, /app named in your config's "name"/);
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    }
+  });
+
+  it("records the stack region in cdk.json, and never edits a cdk.json for another CDK app or a region the developer set", () => {
+    const tmpDir = join(__dirname, '../.test-platform-cdk-region');
+    const ours = JSON.parse(readFileSync(join(__dirname, '../templates', OVERLAY_TEMPLATE, 'cdk.json'), 'utf-8')).app;
+    const fresh = (cdkJson?: string) => {
+      rmSync(tmpDir, { recursive: true, force: true });
+      mkdirSync(tmpDir, { recursive: true });
+      writeFileSync(join(tmpDir, 'package.json'), nextPkg('platform-cdk-region'));
+      writeFileSync(join(tmpDir, CONFIG_FILE), platformConfig);
+      if (cdkJson !== undefined) writeFileSync(join(tmpDir, 'cdk.json'), cdkJson);
+    };
+    const refusedUntouched = (cdkJson: string, message: RegExp) => {
+      fresh(cdkJson);
+      const r = run(['-y', '--skip-install'], tmpDir);
+      assert.strictEqual(r.exitCode, 1, cdkJson);
+      assert.match(r.stderr, message, cdkJson);
+      assert.match(r.stderr, /Nothing was written/);
+      assert.strictEqual(readFileSync(join(tmpDir, 'cdk.json'), 'utf-8'), cdkJson, 'cdk.json untouched');
+      assert.ok(!existsSync(join(tmpDir, 'cdk-blocks')), 'nothing copied');
+    };
+    try {
+      fresh();
+      assert.strictEqual(run(['-y', '--skip-install'], tmpDir).exitCode, 0);
+      assert.strictEqual(JSON.parse(readFileSync(join(tmpDir, 'cdk.json'), 'utf-8')).region, 'us-east-2');
+
+      // This backend's cdk.json from an earlier run, without a region: the region is added.
+      fresh(`{\n    "app": ${JSON.stringify(ours)}\n}\n`);
+      const added = run(['-y', '--skip-install'], tmpDir);
+      assert.match(added.stdout, /MODIFY {2}cdk\.json +\(adds "region": "us-east-2"\)/);
+      assert.deepStrictEqual(JSON.parse(readFileSync(join(tmpDir, 'cdk.json'), 'utf-8')), { app: ours, region: 'us-east-2' });
+      assert.match(readFileSync(join(tmpDir, 'cdk.json'), 'utf-8'), /^\{\n {4}"app"/, 'keeps the file format');
+
+      // The same, already in the region: kept as is.
+      fresh(`{ "app": ${JSON.stringify(ours)}, "region": "us-east-2" }\n`);
+      const kept = run(['-y', '--skip-install'], tmpDir);
+      assert.match(kept.stdout, /KEEP {4}cdk\.json/);
+
+      refusedUntouched('{\n    "app": "npx tsx mine.ts"\n}\n', /cdk\.json runs another CDK app \("npx tsx mine\.ts"\)/);
+      refusedUntouched('{ "app": "npx tsx mine.ts", "region": "eu-west-1" }\n', /runs another CDK app/);
+      refusedUntouched(`{ "app": ${JSON.stringify(ours)}, "region": "us-west-2" }\n`, /cdk\.json sets "region": "us-west-2".*leaves a region you set alone/s);
+      for (const bad of ['null\n', '[]\n', '{ nope\n']) refusedUntouched(bad, /Could not read cdk\.json as a JSON object/);
+
+      // No "app" runs nothing: ours is added, with the region, and the existing keys stay.
+      fresh('{ "context": { "my:flag": true } }\n');
+      const filled = run(['-y', '--skip-install'], tmpDir);
+      assert.strictEqual(filled.exitCode, 0, filled.stderr);
+      assert.match(filled.stdout, /MODIFY {2}cdk\.json +\(adds the CDK Blocks app and "region": "us-east-2"\)/);
+      const merged = JSON.parse(readFileSync(join(tmpDir, 'cdk.json'), 'utf-8'));
+      assert.strictEqual(merged.app, ours);
+      assert.strictEqual(merged.region, 'us-east-2');
+      assert.deepStrictEqual(merged.context, { 'my:flag': true });
+      assert.doesNotMatch(filled.stderr + filled.stdout, /undefined/);
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    }
+  });
+
+  it("creates the app in the AWS CLI's Region: writes it, warns outside the listed Regions, and stops when none is set", () => {
+    const tmpDir = join(__dirname, '../.test-platform-aws-region');
+    const fresh = () => {
+      rmSync(tmpDir, { recursive: true, force: true });
+      mkdirSync(tmpDir, { recursive: true });
+      writeFileSync(join(tmpDir, 'package.json'), nextPkg('platform-aws-region'));
+      writeFileSync(join(tmpDir, CONFIG_FILE), platformConfig);
+    };
+    const noProfile = { AWS_DEFAULT_REGION: '', AWS_PROFILE: '', AWS_CONFIG_FILE: join(tmpDir, 'no-aws-config'), AWS_SHARED_CREDENTIALS_FILE: join(tmpDir, 'no-aws-creds') };
+    try {
+      fresh();
+      const eu = run(['-y', '--skip-install'], tmpDir, { ...noProfile, AWS_REGION: 'eu-west-1' });
+      assert.strictEqual(eu.exitCode, 0, eu.stderr);
+      assert.strictEqual(JSON.parse(readFileSync(join(tmpDir, '.cdk-blocks', 'config.json'), 'utf-8')).region, undefined);
+      assert.strictEqual(JSON.parse(readFileSync(join(tmpDir, 'cdk.json'), 'utf-8')).region, 'eu-west-1');
+      assert.match(eu.stdout, /the app is in eu-west-1/);
+      assert.doesNotMatch(eu.stdout, /us-east-2|is not one of the Regions/);
+
+      fresh();
+      const other = run(['-y', '--skip-install'], tmpDir, { ...noProfile, AWS_REGION: 'ca-central-1' });
+      assert.strictEqual(other.exitCode, 0, other.stderr);
+      assert.match(other.stdout, /ca-central-1 \(from AWS_REGION\) is not one of the Regions .* Continuing\./);
+
+      fresh();
+      writeFileSync(join(tmpDir, 'cdk.json'), `{ "app": ${JSON.stringify(JSON.parse(readFileSync(join(__dirname, '../templates', OVERLAY_TEMPLATE, 'cdk.json'), 'utf-8')).app)}, "region": "eu-west-1" }\n`);
+      const kept = run(['-y', '--skip-install'], tmpDir, { ...noProfile, AWS_REGION: 'eu-west-1' });
+      assert.strictEqual(kept.exitCode, 0, kept.stderr);
+      assert.match(kept.stdout, /KEEP {4}cdk\.json/);
+
+      fresh();
+      const none = run(['-y', '--skip-install'], tmpDir, { ...noProfile, AWS_REGION: '', PATH: tmpDir + ':' + dirname(process.execPath) });
+      assert.strictEqual(none.exitCode, 1);
+      assert.match(none.stderr, /No AWS Region is set for the AWS CLI.*aws configure set region <region>.*Nothing was written/s);
+      assert.ok(!existsSync(join(tmpDir, 'cdk-blocks')) && !existsSync(join(tmpDir, 'cdk.json')), 'nothing written');
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    }
+  });
+
+  it('falls back to the generic integration for a non-Next.js platform project', () => {
+    const tmpDir = join(__dirname, '../.test-platform-non-next');
+    mkdirSync(tmpDir, { recursive: true });
+    writeFileSync(join(tmpDir, 'package.json'), JSON.stringify({
+      name: 'platform-astro-app',
+      version: '0.1.0',
+      dependencies: { astro: '^5.0.0' },
+    }));
+    writeFileSync(join(tmpDir, CONFIG_FILE), platformConfig);
+    try {
+      const result = run(['-y', '--skip-install'], tmpDir);
+      assert.strictEqual(result.exitCode, 0);
+      assert.match(result.stdout, new RegExp(String.raw`${PLATFORM_NAME} integration currently supports Next\.js only`));
+      assert.match(result.stdout, /Detected existing project/);
+      assert.strictEqual(existsSync(join(tmpDir, 'next.config.ts')), false, 'must not create a next.config for a non-Next app');
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    }
+  });
+
+  it('Amplify detection takes precedence over platform', () => {
+    const tmpDir = join(__dirname, '../.test-platform-amplify-precedence');
+    mkdirSync(join(tmpDir, 'amplify'), { recursive: true });
+    writeFileSync(join(tmpDir, 'package.json'), nextPkg('both-app'));
+    writeFileSync(join(tmpDir, CONFIG_FILE), platformConfig);
+    writeFileSync(join(tmpDir, 'amplify', 'backend.ts'), 'export const backend = defineBackend({});');
+    try {
+      const result = run(['-y', '--skip-install'], tmpDir);
+      assert.strictEqual(result.exitCode, 0);
+      assert.match(result.stdout, /Detected Amplify Gen 2 project/);
+      assert.doesNotMatch(result.stdout, new RegExp(String.raw`Detected ${PLATFORM_NAME} project`));
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    }
+  });
+
+  it('--template <overlay> on a fresh dir exits 1 with a helpful message (overlay-only)', () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), 'create-blocks-app-platform-fresh-'));
+    try {
+      const result = run([tmpDir, '--template', OVERLAY_TEMPLATE, '--skip-install', '-y']);
+      assert.strictEqual(result.exitCode, 1);
+      assert.match(result.stderr, new RegExp(`${OVERLAY_TEMPLATE}.*auto-selected`, 'i'));
+      assert.match(result.stderr, /--template default/);
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('aborts when cdk-blocks/ already exists in the platform project', () => {
+    const tmpDir = join(__dirname, '../.test-platform-existing-blocks');
+    mkdirSync(join(tmpDir, 'cdk-blocks'), { recursive: true });
+    writeFileSync(join(tmpDir, 'package.json'), nextPkg('platform-existing'));
+    writeFileSync(join(tmpDir, CONFIG_FILE), platformConfig);
+    try {
+      const result = run(['-y', '--skip-install'], tmpDir);
+      assert.strictEqual(result.exitCode, 1);
+      assert.match(result.stdout + result.stderr, /cdk-blocks\/ already exists/);
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    }
+  });
+
+  it('wraps the config Next.js actually loads when multiple config files exist', () => {
+    // Next resolves next.config.js before .mjs before .ts (CONFIG_FILES order),
+    // so with both present the .js must be the one wrapped. Wrapping the .ts
+    // would report success while Next loads the untouched .js.
+    const tmpDir = join(__dirname, '../.test-platform-multi-config');
+    mkdirSync(tmpDir, { recursive: true });
+    writeFileSync(join(tmpDir, 'package.json'), nextPkg('platform-multi-config'));
+    writeFileSync(join(tmpDir, CONFIG_FILE), platformConfig);
+    writeFileSync(join(tmpDir, 'next.config.js'), 'const nextConfig = {};\n\nexport default nextConfig;\n');
+    const tsConfig = 'const nextConfig = {};\n\nexport default nextConfig;\n';
+    writeFileSync(join(tmpDir, 'next.config.ts'), tsConfig);
+    try {
+      const result = run(['-y', '--skip-install'], tmpDir);
+      assert.strictEqual(result.exitCode, 0);
+      assert.match(result.stdout, /Multiple Next\.js configs found/);
+      assert.match(readFileSync(join(tmpDir, 'next.config.js'), 'utf-8'), /withBlocks\(nextConfig\)/, 'next.config.js (the file Next loads) must be wrapped');
+      assert.strictEqual(readFileSync(join(tmpDir, 'next.config.ts'), 'utf-8'), tsConfig, 'the shadowed next.config.ts must be untouched');
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    }
+  });
+
+  it('a withBlocks mention in a comment does not count as already wrapped', () => {
+    const tmpDir = join(__dirname, '../.test-platform-comment-mention');
+    mkdirSync(tmpDir, { recursive: true });
+    writeFileSync(join(tmpDir, 'package.json'), nextPkg('platform-comment'));
+    writeFileSync(join(tmpDir, CONFIG_FILE), platformConfig);
+    writeFileSync(join(tmpDir, 'next.config.ts'), [
+      '// TODO: consider withBlocks() here someday',
+      'const nextConfig = {};',
+      '',
+      'export default nextConfig;',
+      '',
+    ].join('\n'));
+    try {
+      const result = run(['-y', '--skip-install'], tmpDir);
+      assert.strictEqual(result.exitCode, 0);
+      assert.doesNotMatch(result.stdout, /already wrapped/);
+      assert.match(readFileSync(join(tmpDir, 'next.config.ts'), 'utf-8'), /export default withBlocks\(nextConfig\);/);
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    }
+  });
+
+  it('prints CJS instructions for a module.exports config instead of ESM syntax', () => {
+    const tmpDir = join(__dirname, '../.test-platform-cjs-config');
+    mkdirSync(tmpDir, { recursive: true });
+    writeFileSync(join(tmpDir, 'package.json'), nextPkg('platform-cjs'));
+    writeFileSync(join(tmpDir, CONFIG_FILE), platformConfig);
+    const cjsConfig = 'const nextConfig = { reactStrictMode: true };\n\nmodule.exports = nextConfig;\n';
+    writeFileSync(join(tmpDir, 'next.config.js'), cjsConfig);
+    try {
+      const result = run(['-y', '--skip-install'], tmpDir);
+      assert.strictEqual(result.exitCode, 0);
+      assert.match(result.stdout, /custom shape. Wrap it yourself/);
+      assert.match(result.stdout, /require\('cdk-blocks\/next'\)/, 'CJS config should get require() instructions');
+      assert.doesNotMatch(result.stdout, /^\s*import \{ withBlocks \}/m, 'CJS config should not get import syntax');
+      assert.strictEqual(readFileSync(join(tmpDir, 'next.config.js'), 'utf-8'), cjsConfig);
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    }
+  });
+
+  it('fails cleanly on a malformed package.json without leaving partial state', () => {
+    const tmpDir = join(__dirname, '../.test-platform-malformed-pkg');
+    mkdirSync(tmpDir, { recursive: true });
+    writeFileSync(join(tmpDir, 'package.json'), '{ this is not json');
+    writeFileSync(join(tmpDir, CONFIG_FILE), platformConfig);
+    // isNextJsProject tolerates the malformed package.json and detects Next
+    // via the config file. This is exactly the path that used to crash
+    // mid-integration with cdk-blocks/ half-copied and exit code 0.
+    writeFileSync(join(tmpDir, 'next.config.ts'), 'const c = {};\n\nexport default c;\n');
+    try {
+      const result = run(['-y', '--skip-install'], tmpDir);
+      assert.strictEqual(result.exitCode, 1);
+      assert.match(result.stderr, /Could not parse package\.json/);
+      assert.strictEqual(existsSync(join(tmpDir, 'cdk-blocks')), false, 'nothing may be copied before validation passes');
+      assert.strictEqual(existsSync(join(tmpDir, '.cdk-blocks')), false);
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    }
+  });
+
+  it('--template <overlay> on an existing non-platform project is rejected (overlay-only)', () => {
+    const tmpDir = join(__dirname, '../.test-platform-existing-project-flag');
+    mkdirSync(tmpDir, { recursive: true });
+    writeFileSync(join(tmpDir, 'package.json'), JSON.stringify({ name: 'plain-vite-app', version: '1.0.0' }));
+    try {
+      const result = run(['.', '--template', OVERLAY_TEMPLATE, '-y', '--skip-install'], tmpDir);
+      assert.strictEqual(result.exitCode, 1);
+      assert.match(result.stderr, /overlay/i);
+      assert.match(result.stderr, /--template default/);
+      assert.strictEqual(existsSync(join(tmpDir, 'cdk-blocks')), false, 'must not half-integrate the overlay');
     } finally {
       rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
     }

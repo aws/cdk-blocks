@@ -118,6 +118,7 @@ export {
 	type HostingPreset,
 	HostingPresets,
 } from './hosting.js';
+export { AmplifyHosting, type AmplifyHostingProps, type AmplifyPrescribedEnvironment } from './amplify-hosting.js';
 export { EventSourceMapping } from './lambda-handler.js';
 export {
 	__PIPELINE_STAGE_SCOPE__,

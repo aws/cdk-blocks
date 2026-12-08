@@ -41,6 +41,15 @@ const handlers = [
     outfile: join(pkgRoot, 'dist', 'constructs', 'web_function_policy_handler_bundle.mjs'),
   },
   {
+    // `@aws-sdk/client-amplifygen3` is not in the Lambda runtime baseline.
+    entry: join(pkgRoot, 'src', 'constructs', 'amplify_site_deploy_lambda.ts'),
+    outfile: join(pkgRoot, 'dist', 'constructs', 'amplify_site_deploy_bundle.mjs'),
+  },
+  {
+    entry: join(pkgRoot, 'src', 'constructs', 'amplify_bucket_cors_lambda.ts'),
+    outfile: join(pkgRoot, 'dist', 'constructs', 'amplify_bucket_cors_bundle.mjs'),
+  },
+  {
     // Not a Lambda handler: the Next.js server's `cdnInvalidation` override. The
     // Next.js adapter copies it into the OpenNext server bundle, which loads it
     // at run time with no `node_modules` of its own (OpenNext keeps every import
