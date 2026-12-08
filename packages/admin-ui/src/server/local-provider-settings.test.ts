@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from 'node:assert/strict';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, it } from 'node:test';
@@ -361,7 +361,9 @@ describe('LocalDataProvider.writeSetting', () => {
 		],
 	};
 
-	function writer(options: { values?: Map<string, StoredParameter>; putError?: Error } = {}) {
+	function writer(
+		options: { values?: Map<string, StoredParameter>; putError?: Error; realLocalWriter?: boolean } = {},
+	) {
 		const calls = { put: [] as Array<[string, string, boolean]>, local: [] as Array<[string, unknown]>, list: 0 };
 		const provider = new LocalDataProvider(
 			makeProject(),
@@ -397,9 +399,13 @@ describe('LocalDataProvider.writeSetting', () => {
 				if (options.putError) throw options.putError;
 				return 9;
 			},
-			(_root, fullId, value) => {
-				calls.local.push([fullId, value]);
-			},
+			// `realLocalWriter` keeps the default writeLocalSetting, so a test can
+			// exercise the real file on disk instead of recording the call.
+			options.realLocalWriter
+				? undefined
+				: (_root, fullId, value) => {
+						calls.local.push([fullId, value]);
+					},
 		);
 		return { provider, calls };
 	}
@@ -610,5 +616,30 @@ describe('LocalDataProvider.writeSetting', () => {
 		assert.equal(calls.put.length, 0);
 		// Stored DECODED, which is what the mock does: the file is the JSON.
 		assert.deepEqual(calls.local, [['shop-limits', { retries: 3 }]]);
+	});
+
+	/**
+	 * The file holds every setting and secret, so a corrupt one must come back as
+	 * a refused write the dashboard can show, not an unhandled error, and must
+	 * not be overwritten with the one key being saved.
+	 */
+	it('refuses a local write over a corrupt settings file and leaves it unchanged', async () => {
+		const { provider } = writer({ realLocalWriter: true });
+		const settingsPath = join(tmpDir, '.cdk-blocks/local/data/settings.json');
+		mkdirSync(join(tmpDir, '.cdk-blocks/local/data'), { recursive: true });
+		writeFileSync(settingsPath, '{"shop-other": "keep-me"');
+
+		const result = await provider.writeSetting({
+			stage: 'local',
+			mode: 'local',
+			fullId: 'shop-limits',
+			input: '{"retries":3}',
+			kind: 'json',
+		});
+
+		assert.equal(result.ok, false);
+		assert.equal(result.refusalCode, 'unreachable');
+		assert.match(result.message, /not a valid JSON object/);
+		assert.equal(readFileSync(settingsPath, 'utf8'), '{"shop-other": "keep-me"');
 	});
 });

@@ -1503,7 +1503,13 @@ export class LocalDataProvider implements DataProvider {
 
 		if (mode === 'local') {
 			// Stored decoded, which is what the mock does: the file IS the JSON.
-			this.writeLocalSettingImpl(this.projectRoot, fullId, encoded.value);
+			try {
+				this.writeLocalSettingImpl(this.projectRoot, fullId, encoded.value);
+			} catch (error) {
+				// A corrupt settings file is refused rather than overwritten (see
+				// writeLocalSetting); report why instead of failing the request.
+				return refuse('unreachable', error instanceof Error ? error.message : String(error));
+			}
 			return {
 				fullId,
 				stage,
