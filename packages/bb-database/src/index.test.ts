@@ -101,6 +101,7 @@ describe('Database (owned DSQL cluster)', () => {
 			);
 			// B queues behind A; give it the chance to run while A is open before A ends.
 			await new Promise((resolve) => setTimeout(resolve, 100));
+			assert.strictEqual(await Promise.race([b, Promise.resolve('pending')]), 'pending', 'B waits for A');
 			release();
 			assert.deepStrictEqual(await Promise.all([a, b]), [
 				aFails ? 'rejected' : 'committed',
