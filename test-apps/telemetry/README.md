@@ -106,8 +106,6 @@ random ID, and asserts it was created correctly.
   environment variables, but can still find credentials through other providers.
 - **Network resilience**: broken endpoint is invisible to users, visible with
   NODE_DEBUG, and does not crash or delay the command.
-- **Collector delivery**: the telemetry endpoint answers an event with
-  `status=200`; the case sends up to three events before it fails.
 - **Schema forward-compatibility**: payload is JSON-serializable with all
   required fields.
 - **Environment metadata**: nodeVersion, os, ci fields validated.
@@ -120,13 +118,16 @@ random ID, and asserts it was created correctly.
 Tests exercise real CLI commands.
 
 The `--telemetry-file` flag captures the event payload to disk for structure
-assertions, while `NODE_DEBUG=blocks-telemetry` stderr output shows the send.
-Each command case asserts that the CLI sent its event (`sending event to …`),
-that the send worker finished, and that the endpoint did not reject it (any
-`sent (status=…)` is 200). A `timed out` or network `error:` passes there: the
-worker stops waiting for an answer after 500 ms, even when the endpoint already
-has the event, and in CI about one send in 500 gets no answer in that time. The
-"collector delivery" case requires `sent (status=200)` instead.
+assertions, while `NODE_DEBUG=blocks-telemetry` stderr output verifies actual
+delivery to the telemetry endpoint. Each command case requires
+`sent (status=200)` from the send worker. A `timed out`, a network `error:` or
+any other status fails the case. The worker waits up to 3 seconds for an answer,
+and that time also covers the DNS lookup and the TCP and TLS handshakes, so a
+timeout can mean the event never reached the endpoint.
+
+Each opt-out case requires that nothing was sent: the CLI logs no
+`sending event to …` line, and no send worker logs an outcome (`sent`,
+`timed out` or `error:`).
 
 The commands send to `BLOCKS_TELEMETRY_ENDPOINT` when it is set, so a local run
 can point them at a local HTTP server instead of the real endpoint.

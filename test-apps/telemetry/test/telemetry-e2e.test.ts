@@ -6,8 +6,7 @@
  *
  * Tests telemetry end-to-end by invoking REAL CLI scripts and verifying:
  * 1. Event payload correctness via --telemetry-file
- * 2. That each command sends its event, via NODE_DEBUG stderr output
- * 3. That the telemetry endpoint accepts an event (the "collector delivery" case)
+ * 2. Actual delivery to the telemetry endpoint via NODE_DEBUG stderr output
  *
  * Requirements:
  * - Valid AWS credentials (for sandbox/deploy/destroy SUCCESS paths)
@@ -58,17 +57,6 @@ const SENT_REGEX = /BLOCKS-TELEMETRY: sent \(status=200\)/;
 const SEND_ATTEMPT_REGEX = /BLOCKS-TELEMETRY \d+: sending event to \S+ \(\d+ bytes\)/;
 /** The send worker finished: the collector answered, the request timed out, or it failed. */
 const SEND_OUTCOME_REGEX = /BLOCKS-TELEMETRY: (?:sent \(status=\d+\)|timed out|error: [^\n]*)/;
-/** The collector answered with something other than 200, i.e. it rejected the event. */
-const REJECTED_REGEX = /BLOCKS-TELEMETRY: sent \(status=(?!200\))\d+\)/;
-
-/**
- * How many times the "collector delivery" case sends an event before it fails,
- * and how long it waits between sends. The send worker gives up on an answer
- * after 500 ms (TIMEOUT_MS in core's telemetry-send-worker.ts), and in CI about
- * one send in 500 gets no answer in that time.
- */
-const DELIVERY_ATTEMPTS = 3;
-const DELIVERY_RETRY_DELAY_MS = 5_000;
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -304,20 +292,15 @@ function readTelemetryFile(filePath: string): TelemetryPayload {
 }
 
 /**
- * Assert that the command sent its event: it logged the send, the send worker
- * finished, and the collector, if it answered, accepted the event.
+ * Assert that the event was delivered to the real endpoint: the send worker
+ * logged `sent (status=200)`.
  *
- * A send that timed out or failed on the network passes. The worker stops
- * waiting for an answer after 500 ms (TIMEOUT_MS in core's
- * telemetry-send-worker.ts), even when the collector already has the whole
- * event, so a timeout does not show that the event was lost. The "collector
- * delivery" case checks that the collector accepts an event.
+ * A `timed out` fails here. The worker's socket timeout (TIMEOUT_MS in core's
+ * telemetry-send-worker.ts) also covers the DNS lookup and the TCP and TLS
+ * handshakes, so a timeout can mean nothing reached the endpoint at all.
  */
-function assertSendAttempted(stderr: string, description = ''): void {
-  const context = `${description}\nstderr: ${stderr.slice(-500)}`;
-  assert.match(stderr, SEND_ATTEMPT_REGEX, `Telemetry should be sent to the endpoint. ${context}`);
-  assert.match(stderr, SEND_OUTCOME_REGEX, `The telemetry send worker should finish and log its outcome. ${context}`);
-  assert.doesNotMatch(stderr, REJECTED_REGEX, `The telemetry endpoint should accept the event. ${context}`);
+function assertDelivered(stderr: string, description = ''): void {
+  assert.match(stderr, SENT_REGEX, `Telemetry should be delivered to endpoint. ${description}\nstderr: ${stderr.slice(-500)}`);
 }
 
 /** Assert that the command sent nothing: it logged no send, and no send worker ran. */
@@ -660,9 +643,9 @@ function localCommandSuites(): void {
       assert.match(body.product.blocksVersion, /^\d+\.\d+\.\d+/);
       assert.deepStrictEqual(body.product.template, { name: 'telemetry-e2e', version: '1.2.3' });
 
-      // Sent
+      // Delivery
       await sleep(5000);
-      assertSendAttempted(result.output.stderr, 'dev SUCCESS');
+      assertDelivered(result.output.stderr, 'dev SUCCESS');
     });
 
     test('official BBs appear with version, custom BBs are excluded but counted', async () => {
@@ -797,7 +780,7 @@ function localCommandSuites(): void {
       assert.strictEqual(body.event.state, 'SUCCESS');
 
       await sleep(5000);
-      assertSendAttempted(result.output.stderr, 'dev SUCCESS');
+      assertDelivered(result.output.stderr, 'dev SUCCESS');
     });
 
     test('FAIL: dev server fails to bind and emits dev/FAIL', async () => {
@@ -822,36 +805,7 @@ function localCommandSuites(): void {
       const body = readTelemetryFile(telemetryFile);
       assert.strictEqual(body.event.command, 'dev');
       assert.strictEqual(body.event.state, 'FAIL');
-      assertSendAttempted(result.stderr, 'dev FAIL');
-    });
-  });
-
-  // ── 3b. Delivery to the collector ──────────────────────────────────────────
-  //
-  // The other cases check that a command sends its event (assertSendAttempted).
-  // This one checks that the telemetry endpoint answers and accepts it.
-
-  describe('collector delivery', () => {
-    let tmpHome: string;
-    afterEach(() => { if (tmpHome) rmSync(tmpHome, { recursive: true, force: true }); });
-
-    test('the telemetry endpoint accepts an event (status=200)', async () => {
-      tmpHome = createTmpDir('collector-delivery');
-      const outcomes: string[] = [];
-
-      for (let attempt = 1; attempt <= DELIVERY_ATTEMPTS; attempt++) {
-        // dev/FAIL (see "FAIL: dev server fails to bind"): the command exits on its own.
-        const result = await runCommand('npx', ['tsx', 'cdk-blocks/scripts/server.ts'], {
-          telemetryFile: uniqueTelemetryFile(tmpHome), env: { PORT: '80' }, timeoutMs: 30_000,
-        });
-        // Fails at once if the endpoint rejected the event: resending would not help.
-        assertSendAttempted(result.stderr, `collector delivery, attempt ${attempt}`);
-        if (SENT_REGEX.test(result.stderr)) return;
-
-        outcomes.push(`attempt ${attempt}: ${result.stderr.match(SEND_OUTCOME_REGEX)?.[0]}`);
-        if (attempt < DELIVERY_ATTEMPTS) await sleep(DELIVERY_RETRY_DELAY_MS);
-      }
-      assert.fail(`The telemetry endpoint accepted none of ${DELIVERY_ATTEMPTS} events:\n${outcomes.join('\n')}`);
+      assertDelivered(result.stderr, 'dev FAIL');
     });
   });
 
@@ -878,7 +832,7 @@ function localCommandSuites(): void {
       const body = readTelemetryFile(telemetryFile);
       assert.strictEqual(body.event.command, 'create-blocks-app');
       assert.strictEqual(body.event.state, 'SUCCESS');
-      assertSendAttempted(result.stderr, 'create-blocks-app SUCCESS');
+      assertDelivered(result.stderr, 'create-blocks-app SUCCESS');
     });
 
     test('FAIL: missing args emits create-blocks-app/FAIL', async () => {
@@ -1007,7 +961,7 @@ function localCommandSuites(): void {
 
       assert.ok(await waitForFile(telemetryFile, 15_000), 'telemetry should still fire with =0');
       await sleep(5000);
-      assertSendAttempted(result.output.stderr, 'telemetry should be sent when DISABLE=0');
+      assertDelivered(result.output.stderr, 'telemetry should be delivered when DISABLE=0');
     });
 
   });
@@ -1342,7 +1296,7 @@ function cliCommandSuites(): void {
         assert.strictEqual(body.event.command, c.command);
         assert.strictEqual(body.event.state, c.state, `error=${JSON.stringify(body.event.error)}`);
         if (c.state === 'FAIL') assert.ok(body.event.error, 'FAIL should carry error info');
-        assertSendAttempted(result.stderr, `${c.command} ${c.state}`);
+        assertDelivered(result.stderr, `${c.command} ${c.state}`);
       });
     }
   });
@@ -1400,7 +1354,7 @@ function sandboxLifecycleSuites(): void {
       assert.strictEqual(body.event.command, 'sandbox:deploy');
       assert.strictEqual(body.event.state, 'FAIL');
       assert.ok(body.event.error, 'FAIL should carry error info');
-      assertSendAttempted(result.stderr, 'sandbox FAIL');
+      assertDelivered(result.stderr, 'sandbox FAIL');
     });
 
     test('SUCCESS: sandbox deploys and emits sandbox:deploy/SUCCESS', async () => {
@@ -1437,7 +1391,7 @@ function sandboxLifecycleSuites(): void {
       assert.strictEqual(body.event.command, 'sandbox:deploy');
       assert.strictEqual(body.event.state, 'SUCCESS', `Expected SUCCESS but got ${body.event.state}. error=${JSON.stringify(body.event.error)}\nstdout(last 2000): ${result.stdout.slice(-2000)}\nstderr(last 2000): ${result.stderr.slice(-2000)}`);
       assert.strictEqual(body.event.error, undefined);
-      assertSendAttempted(result.stderr, 'sandbox SUCCESS');
+      assertDelivered(result.stderr, 'sandbox SUCCESS');
 
       // Cleanup: destroy the sandbox stack
       await spaceRestApiCall('delete');
@@ -1464,7 +1418,7 @@ function sandboxLifecycleSuites(): void {
       const body = readTelemetryFile(telemetryFile);
       assert.strictEqual(body.event.command, 'sandbox:destroy');
       assert.strictEqual(body.event.state, 'FAIL');
-      assertSendAttempted(result.stderr, 'sandbox:destroy FAIL');
+      assertDelivered(result.stderr, 'sandbox:destroy FAIL');
     });
 
     test('SUCCESS: sandbox:destroy after deploy emits sandbox:destroy/SUCCESS', async () => {
@@ -1488,7 +1442,7 @@ function sandboxLifecycleSuites(): void {
       const body = readTelemetryFile(telemetryFile);
       assert.strictEqual(body.event.command, 'sandbox:destroy');
       assert.strictEqual(body.event.state, 'SUCCESS');
-      assertSendAttempted(result.stderr, 'sandbox:destroy SUCCESS');
+      assertDelivered(result.stderr, 'sandbox:destroy SUCCESS');
     });
   });
 
@@ -1517,7 +1471,7 @@ function sandboxLifecycleSuites(): void {
       const body = readTelemetryFile(telemetryFile);
       assert.strictEqual(body.event.command, 'console');
       assert.strictEqual(body.event.state, 'SUCCESS', `Expected SUCCESS but got ${body.event.state}. error=${JSON.stringify(body.event.error)}\nstdout(last 1000): ${result.stdout.slice(-1000)}\nstderr(last 1000): ${result.stderr.slice(-1000)}`);
-      assertSendAttempted(result.stderr, 'console SUCCESS');
+      assertDelivered(result.stderr, 'console SUCCESS');
 
       // Cleanup: destroy the sandbox
       await spaceRestApiCall('delete');
@@ -1553,7 +1507,7 @@ function productionLifecycleSuites(): void {
       assert.strictEqual(body.event.command, 'deploy');
       assert.strictEqual(body.event.state, 'FAIL');
       assert.ok(body.event.error);
-      assertSendAttempted(result.stderr, 'deploy FAIL');
+      assertDelivered(result.stderr, 'deploy FAIL');
     });
 
     test('SUCCESS: deploy with creds emits deploy/SUCCESS', async () => {
@@ -1575,7 +1529,7 @@ function productionLifecycleSuites(): void {
       const body = readTelemetryFile(telemetryFile);
       assert.strictEqual(body.event.command, 'deploy');
       assert.strictEqual(body.event.state, 'SUCCESS', `Expected SUCCESS but got ${body.event.state}. error=${JSON.stringify(body.event.error)}\nstdout(last 1000): ${result.stdout.slice(-1000)}\nstderr(last 1000): ${result.stderr.slice(-1000)}`);
-      assertSendAttempted(result.stderr, 'deploy SUCCESS');
+      assertDelivered(result.stderr, 'deploy SUCCESS');
 
       // Cleanup: destroy the production stack
       await spaceRestApiCall('delete');
@@ -1602,7 +1556,7 @@ function productionLifecycleSuites(): void {
       const body = readTelemetryFile(telemetryFile);
       assert.strictEqual(body.event.command, 'destroy');
       assert.strictEqual(body.event.state, 'FAIL');
-      assertSendAttempted(result.stderr, 'destroy FAIL');
+      assertDelivered(result.stderr, 'destroy FAIL');
     });
 
     test('SUCCESS: destroy with creds emits destroy/SUCCESS', async () => {
@@ -1625,7 +1579,7 @@ function productionLifecycleSuites(): void {
       const body = readTelemetryFile(telemetryFile);
       assert.strictEqual(body.event.command, 'destroy');
       assert.strictEqual(body.event.state, 'SUCCESS');
-      assertSendAttempted(result.stderr, 'destroy SUCCESS');
+      assertDelivered(result.stderr, 'destroy SUCCESS');
     });
   });
 }
