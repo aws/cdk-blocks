@@ -9,9 +9,11 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
-import { secret, config, isManagedValue as hostingIsManagedValue } from '@aws-blocks/hosting';
+import { secret, config, isManagedValue as hostingIsManagedValue } from '@aws-cdk-blocks/hosting';
 import { ApiNamespace } from './api.js';
-import { isApiNamespace, isDispatchableExport, isScopeLike, resolveApiNamespace, resolveApiMethod } from './rpc-dispatch.js';
+import { isApiNamespace, isDispatchableExport, isScopeLike, markServerOnlyFunction, resolveApiNamespace, resolveApiMethod, rpcErrorHttpStatus, httpErrorStatusExports, rpcPathComputeType } from './rpc-dispatch.js';
+import { Scope } from './common/index.js';
+import { ApiError, blocksError } from './errors.js';
 
 const scope = { id: 'app' };
 
@@ -96,6 +98,17 @@ describe('resolveApiMethod', () => {
     class Block { readonly id = 'notes'; readonly fullId = 'app-notes'; async get() { return 'stored'; } }
     assert.strictEqual(resolveApiMethod(new Block(), 'get'), undefined);
   });
+
+  it('refuses a server-only function wherever it was copied to', () => {
+    const serverOnly = async () => 'admin';
+    markServerOnlyFunction(serverOnly);
+    const source = { serverOnly };
+    assert.strictEqual(resolveApiMethod({ ...source }, 'serverOnly'), undefined);
+    assert.strictEqual(resolveApiMethod(Object.assign({}, source), 'serverOnly'), undefined);
+    assert.strictEqual(resolveApiMethod({ renamed: serverOnly }, 'renamed'), undefined);
+    assert.strictEqual(isDispatchableExport('serverOnly', serverOnly), false);
+    assert.ok(resolveApiMethod({ async plain() { return 1; } }, 'plain'));
+  });
 });
 
 describe('isApiNamespace / isScopeLike (shared with generate-client)', () => {
@@ -109,5 +122,85 @@ describe('isApiNamespace / isScopeLike (shared with generate-client)', () => {
     assert.strictEqual(isScopeLike({ id: 'todos', fullId: 'app-todos' }), true);
     assert.strictEqual(isScopeLike({ id: 'todos' }), false);
     assert.strictEqual(isScopeLike('todos'), false);
+  });
+});
+
+describe('rpcErrorHttpStatus', () => {
+  const on = new ApiNamespace({ id: 'app' }, 'on', () => ({}), { httpErrorStatus: true });
+  const off = new ApiNamespace({ id: 'app' }, 'off', () => ({}));
+
+  it('is 200 for a namespace without httpErrorStatus, whatever the error', () => {
+    assert.strictEqual(rpcErrorHttpStatus(off, new ApiError('x', 401)), 200);
+    assert.strictEqual(rpcErrorHttpStatus(off, new ApiError('x', 403)), 200);
+    assert.strictEqual(rpcErrorHttpStatus(undefined, new ApiError('x', 401)), 200);
+    assert.strictEqual(rpcErrorHttpStatus({}, new ApiError('x', 401)), 200);
+  });
+
+  it('is the ApiError status for a 4xx when httpErrorStatus is on', () => {
+    for (const status of [400, 401, 403, 404, 409, 413, 429, 499]) {
+      assert.strictEqual(rpcErrorHttpStatus(on, new ApiError('x', status)), status);
+    }
+  });
+
+  it('stays 200 for a 5xx, an unbranded error, a branded BB error and a non-error', () => {
+    assert.strictEqual(rpcErrorHttpStatus(on, new ApiError('x', 500)), 200);
+    assert.strictEqual(rpcErrorHttpStatus(on, new ApiError('x', 503)), 200);
+    assert.strictEqual(rpcErrorHttpStatus(on, new Error('raw')), 200);
+    assert.strictEqual(rpcErrorHttpStatus(on, blocksError('KVStore.Conflict', 'x')), 200);
+    assert.strictEqual(rpcErrorHttpStatus(on, 'thrown string'), 200);
+  });
+});
+
+describe('httpErrorStatusExports', () => {
+  it('lists the dispatchable exports created with httpErrorStatus: true', () => {
+    const backend = {
+      strict: new ApiNamespace({ id: 'app' }, 'strict', () => ({}), { httpErrorStatus: true }),
+      plain: new ApiNamespace({ id: 'app' }, 'plain', () => ({})),
+      _hidden: new ApiNamespace({ id: 'app' }, 'hidden', () => ({}), { httpErrorStatus: true }),
+      value: 42,
+    };
+    assert.deepStrictEqual(httpErrorStatusExports(backend), ['strict']);
+  });
+});
+
+describe('rpcPathComputeType', () => {
+  // Shaped like the runtime `Compute` block: resolve() yields the concrete compute.
+  const container = { resolve: () => ({ type: 'container' as const }) };
+  const serverless = { resolve: () => ({ type: 'serverless' as const }) };
+  const workers = new Scope('workers', { parent: { id: 'app' }, compute: container });
+  const nested = new Scope('nested', { parent: workers });
+  const backend = {
+    plain: new ApiNamespace({ id: 'app' }, 'plain', () => ({})),
+    own: new ApiNamespace({ id: 'app' }, 'own', () => ({}), { compute: container }),
+    scoped: new ApiNamespace(nested, 'scoped', () => ({})),
+    ownWins: new ApiNamespace(workers, 'ownWins', () => ({}), { compute: serverless }),
+    legacy: { async m() { return 1; } },
+  };
+
+  it('routes a namespace without a compute, the bare endpoint and unknown names to the default (serverless)', () => {
+    assert.strictEqual(rpcPathComputeType(backend, '/cdk-blocks/api/plain'), 'serverless');
+    assert.strictEqual(rpcPathComputeType(backend, '/cdk-blocks/api'), 'serverless');
+    // The bare endpoint reaches the default compute whatever namespace the body names.
+    assert.strictEqual(rpcPathComputeType(backend, '/cdk-blocks/api/'), 'serverless');
+    assert.strictEqual(rpcPathComputeType(backend, '/cdk-blocks/api/missing'), 'serverless');
+    assert.strictEqual(rpcPathComputeType(backend, '/cdk-blocks/api/legacy'), 'serverless');
+  });
+
+  it('follows the namespace\'s own compute, else the nearest scope\'s, as synth routes it', () => {
+    assert.strictEqual(rpcPathComputeType(backend, '/cdk-blocks/api/own'), 'container');
+    assert.strictEqual(rpcPathComputeType(backend, '/aws-blocks/api/own'), 'container');
+    assert.strictEqual(rpcPathComputeType(backend, '/cdk-blocks/api/scoped'), 'container');
+    assert.strictEqual(rpcPathComputeType(backend, '/cdk-blocks/api/ownWins'), 'serverless');
+  });
+
+  it('counts a compute that names no type, or fails to resolve, as serverless', () => {
+    const odd = {
+      untyped: new ApiNamespace({ id: 'app' }, 'untyped', () => ({}), { compute: { resolve: () => ({}) } as never }),
+      throws: new ApiNamespace({ id: 'app' }, 'throws', () => ({}), {
+        compute: { resolve: () => { throw new Error('no'); } } as never,
+      }),
+    };
+    assert.strictEqual(rpcPathComputeType(odd, '/cdk-blocks/api/untyped'), 'serverless');
+    assert.strictEqual(rpcPathComputeType(odd, '/cdk-blocks/api/throws'), 'serverless');
   });
 });

@@ -22,7 +22,9 @@
  *
  * The router admits only this edge: it hands over (in its `originHandle`) the
  * origin-verify header every request must carry, which the edge sets as the
- * origin's custom headers, and — for an internal ALB — the balancer itself,
+ * origin's custom headers (never over a plain-HTTP hop to an internet-facing
+ * router outside a sandbox: that fails synth, see `assertSecretHopEncrypted`),
+ * and — for an internal ALB — the balancer itself,
  * which the edge reaches through a CloudFront VPC origin and admits into the
  * balancer's security group (the VPC origin's `CloudFront-VPCOrigins-Service-SG`,
  * looked up after the distribution, since CloudFormation doesn't return it).
@@ -47,10 +49,17 @@
  *
  * The router still sees `x-forwarded-proto: http` on the edge → router hop
  * when that hop is plain HTTP (the ALB sets the header from its listener).
+ * The server doesn't: every router behavior redirects HTTP to HTTPS, so
+ * Hosting sets it to `https`, and sets `X-Forwarded-For` to the viewer's
+ * address the edge function put in `x-blocks-viewer-ip` (never an entry the
+ * client sent), before the server sees the request (see
+ * `forwarded_headers.ts`).
  */
 import { Annotations, Duration } from 'aws-cdk-lib';
 import { AWS_DEFAULT_QUOTAS } from './quota_budget.js';
 import { ALB_LAMBDA_RESPONSE_LIMIT, warnOversizedProxyAssets } from './proxy_limits.js';
+import { HostingError } from '../hosting_error.js';
+import { isSandboxDeploy, PLAIN_HTTP_ALLOWED_IN_PRODUCTION_WARNING_ID } from './deploy_stage.js';
 import {
   AllowedMethods,
   type BehaviorOptions,
@@ -71,10 +80,11 @@ import type { IApplicationLoadBalancer } from 'aws-cdk-lib/aws-elasticloadbalanc
 import { AwsCustomResource, AwsCustomResourcePolicy, PhysicalResourceId } from 'aws-cdk-lib/custom-resources';
 import type { Construct } from 'constructs';
 import { ASSET_BEHAVIOR_OPTIONS, assetsS3Origin, cf, inlineFunction, trimSlashes } from './cf_helpers.js';
-import { customErrorResponses } from './error_responses.js';
+import { customErrorResponses, withServerErrorsNotCached } from './error_responses.js';
 import { type DoorInput, type DoorUpstream, defineFrontDoor, type FrontDoorResult } from './front_door.js';
 import { proxyRulesJs } from './proxy_rules.js';
-import { createSecurityHeadersPolicy } from './security_headers.js';
+import { VIEWER_IP_JS } from './forwarded_headers.js';
+import { defaultSecurityHeadersPolicy } from './security_headers.js';
 
 /** The edge's input: the {@link DoorInput} plus the router it fronts (`upstream`) and internal-only edge settings. */
 export type CloudFrontEdgeDoorInput = DoorInput & {
@@ -84,6 +94,15 @@ export type CloudFrontEdgeDoorInput = DoorInput & {
   contentSecurityPolicy?: string;
   /** BYO CLOUDFRONT-scoped web ACL ARN for the edge. */
   webAclArn?: string;
+  /**
+   * The stacked door's `allowPlainHttp`: outside a sandbox, send the router's
+   * required headers (its origin-verify secret) over a plain-HTTP hop to an
+   * internet-facing router instead of failing synth
+   * (`OriginSecretOverPlainHttpError`), with the
+   * `@aws-cdk-blocks/hosting:PlainHttpAllowedInProduction` warning. Only for a
+   * trusted network path. @default false
+   */
+  allowPlainHttp?: boolean;
 };
 
 /** The edge's result: the {@link FrontDoorResult} plus the distribution it built. */
@@ -98,23 +117,86 @@ export type CloudFrontEdgeDoorResult = FrontDoorResult & {
   staticFunction?: CloudFrontFunction;
 };
 
+/**
+ * Require an HTTPS hop, or a CloudFront VPC origin (an internal router, on the
+ * AWS network), before attaching the router's required headers (its
+ * origin-verify secret) to the edge → router origin.
+ *
+ * A production deploy fails synth, so the secret is never sent. A sandbox
+ * deploy (`sandboxMode` context) synthesizes with a warning
+ * (`@aws-cdk-blocks/hosting:OriginSecretOverPlainHttp`): it is disposable, and the
+ * router rejects every request without the header, so dropping it would
+ * leave the sandbox unreachable.
+ *
+ * With the stacked door's `allowPlainHttp: true`, a production deploy sends
+ * the headers anyway and warns
+ * (`@aws-cdk-blocks/hosting:PlainHttpAllowedInProduction`, acknowledgeable): the
+ * explicit opt-out for a trusted network path between the edge and the router.
+ *
+ * @throws HostingError('OriginSecretOverPlainHttpError') for that hop outside a sandbox, without `allowPlainHttp`.
+ */
+const assertSecretHopEncrypted = (scope: Construct, handle: DoorUpstream['originHandle'], allowPlainHttp: boolean): void => {
+  if (handle.protocol === 'https' || handle.privateLoadBalancer) return;
+  const headers = Object.keys(handle.customHeaders ?? {}).join(', ');
+  const message =
+    `The stacked door's CloudFront edge would send the router's required headers (${headers}) over plain HTTP ` +
+    "to the internet-facing router's public addresses, unencrypted.";
+  const resolution =
+    'Give the router a `certificate` and `features.router.domain` so the edge → router hop is HTTPS :443, or set ' +
+    '`internal: true` so the edge reaches the router through a CloudFront VPC origin on the AWS network.';
+  const sandbox = isSandboxDeploy(scope);
+  if (!sandbox && allowPlainHttp) {
+    Annotations.of(scope).addWarningV2(
+      PLAIN_HTTP_ALLOWED_IN_PRODUCTION_WARNING_ID,
+      `${message} \`allowPlainHttp: true\` lets this production deploy send them anyway: the origin secret crosses the ` +
+        'edge → router hop in cleartext, so anyone who reads it on that path can reach the router directly, past the edge ' +
+        "(and its web ACL), and the requests on that hop (sign-in, cookies, every RPC) can be read or altered. Keep it only " +
+        'when that path is trusted. ' +
+        `${resolution} If the plain-HTTP hop is intended, acknowledge it with ` +
+        `\`Annotations.of(stack).acknowledgeWarning('${PLAIN_HTTP_ALLOWED_IN_PRODUCTION_WARNING_ID}')\`.`,
+    );
+    return;
+  }
+  if (!sandbox) {
+    throw new HostingError('OriginSecretOverPlainHttpError', {
+      message: `${message} A production deploy refuses to send it.`,
+      resolution:
+        `${resolution} A sandbox deploy (\`sandboxMode\` context) only warns. Only if the path between the edge and ` +
+        'the router is trusted, set `allowPlainHttp: true` on the stacked door to send it anyway.',
+    });
+  }
+  Annotations.of(scope).addWarningV2(
+    '@aws-cdk-blocks/hosting:OriginSecretOverPlainHttp',
+    `${message} This is allowed in a sandbox only; a production deploy fails synth. ${resolution}`,
+  );
+};
+
 /** The built-in CloudFront edge of the stacked door. */
 export const cloudFrontEdgeDoor = defineFrontDoor<CloudFrontEdgeDoorInput, CloudFrontEdgeDoorResult>({
   service: 'cloudfront-edge',
 
-  /** @throws Error when there is no `upstream` door to front. */
+  /**
+   * @throws Error when there is no `upstream` door to front.
+   * @throws HostingError('OriginSecretOverPlainHttpError') when the router requires headers (its origin-verify
+   *   secret) over a plain-HTTP hop to an internet-facing router, outside a sandbox deploy (unless
+   *   `allowPlainHttp: true`, which warns instead).
+   */
   build(scope, input) {
     const router = input.upstream;
     if (!router) {
       throw new Error('cloudfront-edge door: the stacked edge needs the router door it fronts as `upstream`.');
     }
     const handle = router.originHandle;
-    // The headers the router requires on every request (its origin-verify secret).
-    const customHeaders = handle.customHeaders ? { ...handle.customHeaders } : undefined;
     // The edge → router hop uses the router listener's protocol and port: HTTP
     // :80, or HTTPS :443 when the router has a certificate. (For HTTPS, the
     // certificate must cover the name CloudFront connects to.)
     const https = handle.protocol === 'https';
+    // The headers the router requires on every request (its origin-verify
+    // secret). Over plain HTTP to an internet-facing router they would cross
+    // the internet in cleartext, so that hop fails synth (see
+    // `assertSecretHopEncrypted`). A router that requires none has nothing to protect.
+    if (Object.keys(handle.customHeaders ?? {}).length > 0) assertSecretHopEncrypted(scope, handle, input.allowPlainHttp === true);
+    const customHeaders = handle.customHeaders ? { ...handle.customHeaders } : undefined;
     const protocolPolicy = https ? OriginProtocolPolicy.HTTPS_ONLY : OriginProtocolPolicy.HTTP_ONLY;
     const routerPort = https ? 443 : 80;
     const origin = handle.privateLoadBalancer
@@ -128,17 +210,23 @@ export const cloudFrontEdgeDoor = defineFrontDoor<CloudFrontEdgeDoorInput, Cloud
           protocolPolicy,
           customHeaders,
         });
+    // Server routes: the origin's TTLs, clamped to a day (as the SSR cache
+    // policy behind the CloudFront door), so a long origin `s-maxage` on a
+    // rendered page can't pin it at the edge for longer.
     const cachePolicy = new CachePolicy(scope, 'CfAlbCache', {
       defaultTtl: Duration.seconds(0),
       minTtl: Duration.seconds(0),
-      maxTtl: Duration.days(365),
+      maxTtl: Duration.days(1),
       cookieBehavior: CacheCookieBehavior.all(),
       headerBehavior: CacheHeaderBehavior.none(),
       queryStringBehavior: CacheQueryStringBehavior.all(),
       enableAcceptEncodingGzip: true,
       enableAcceptEncodingBrotli: true,
     });
-    const securityHeaders = createSecurityHeadersPolicy(scope, 'CfOverAlbSecurityHeaders', {
+    // The CloudFront door's security headers: the AWS-managed policy (no CSP,
+    // and a header the server sets itself, such as `X-Frame-Options`, wins),
+    // or the custom policy when the edge has a `contentSecurityPolicy`.
+    const securityHeaders = defaultSecurityHeadersPolicy(scope, 'CfOverAlbSecurityHeaders', {
       contentSecurityPolicy: input.contentSecurityPolicy,
     });
     const { app, origins } = input;
@@ -203,12 +291,12 @@ export const cloudFrontEdgeDoor = defineFrontDoor<CloudFrontEdgeDoorInput, Cloud
     };
     if (plan.truncated) {
       Annotations.of(scope).addWarningV2(
-        '@aws-blocks/hosting:StackedEdgeBehaviorLimit',
+        '@aws-cdk-blocks/hosting:StackedEdgeBehaviorLimit',
         `The stacked door's edge needs ${plan.wanted} cache behaviors to serve every static route from S3; ` +
           `a CloudFront distribution allows ${MAX_EDGE_BEHAVIORS} besides its default by default. The edge keeps ` +
           `${plan.behaviors.length}; the remaining static routes are served through the ALB router (correct, but not ` +
           'edge-direct, and subject to its 1 MB response limit). Group static routes under fewer prefixes, or move ' +
-          'raw backend routes under `/aws-blocks/`.',
+          'raw backend routes under `/cdk-blocks/`.',
       );
     }
     // What reaches the router's asset proxy (the ALB's 1 MB Lambda response
@@ -227,16 +315,18 @@ export const cloudFrontEdgeDoor = defineFrontDoor<CloudFrontEdgeDoorInput, Cloud
 
     // The app's error pages, as on the CloudFront door: every 404 / 500 from
     // any origin answers with the page (served from S3).
-    const errorResponses = customErrorResponses(app.errorPages, {
+    const pageResponses = customErrorResponses(app.errorPages, {
       pathPrefix: buildPrefix(input),
       hasCompute: Boolean(origins.server),
       pageKeys: true,
     });
+    // A server's 5xx is never cached (as on the CloudFront door).
+    const errorResponses = origins.server ? withServerErrorsNotCached(pageResponses) : pageResponses;
 
     const additionalBehaviors: Record<string, BehaviorOptions> = {};
     for (const [pattern, target] of plan.behaviors) additionalBehaviors[pattern] = behaviorFor(target);
     const distribution = new Distribution(scope, 'CfOverAlb', {
-      comment: 'Blocks composed CF → ALB edge (static from S3, the rest through the ALB router)',
+      comment: 'AWS CDK Blocks composed CF → ALB edge (static from S3, the rest through the ALB router)',
       // A site without a server has nothing per-visitor behind the router
       // default (static files the behavior budget left out, and the API, which
       // sends no `Cache-Control` so is never cached): no cookies in its key.
@@ -338,7 +428,7 @@ type EdgeTarget = 's3' | 'router' | 'api' | 'routerAsset';
  * default behavior: the additional behaviors an edge can have (as the
  * CloudFront door counts them, see `quota_budget.ts`).
  */
-export const MAX_EDGE_BEHAVIORS = AWS_DEFAULT_QUOTAS.cacheBehaviors - 1;
+const MAX_EDGE_BEHAVIORS = AWS_DEFAULT_QUOTAS.cacheBehaviors - 1;
 
 /** The path-pattern characters CloudFront accepts (and at most 255 of them). */
 const CLOUDFRONT_PATH_PATTERN = /^[A-Za-z0-9_\-.*$/~"'@:+&]{1,255}$/;
@@ -377,8 +467,11 @@ const mayOverlap = (apiPattern: string, s3Pattern: string): boolean => {
  * nothing). Over {@link MAX_EDGE_BEHAVIORS}, the default becomes the router
  * (which serves everything correctly); the API behaviors no kept S3 pattern
  * can shadow are dropped first (the router default reaches them, and without
- * a `Cache-Control` it does not cache them), then the list is cut to a prefix
- * — still correct, since the edge evaluates it in the router's order.
+ * a `Cache-Control` it does not cache them), then single-file S3 routes
+ * (`/robots.txt`), last first, so a prefix serving many files (`/_astro/*`)
+ * keeps its S3 behavior; then the list is cut to a prefix — still correct,
+ * since the edge evaluates it in the router's order and the router serves
+ * whatever a dropped behavior would have.
  */
 const planEdgeBehaviors = (
   input: DoorInput,
@@ -399,8 +492,14 @@ const planEdgeBehaviors = (
     wanted.push([pattern, target]);
   };
   for (const path of origins.api?.paths ?? []) add(path, 'api');
+  // The custom error responses point at these paths, and only S3 serves them
+  // (the router has no route for `/builds/<id>/…`), so they never give way.
+  const errorPagePaths = new Set<string>();
   for (const r of customErrorResponses(app.errorPages, { pathPrefix: buildPrefix(input), hasCompute: Boolean(origins.server), pageKeys: true })) {
-    if (r.responsePagePath) add(r.responsePagePath, 's3');
+    if (r.responsePagePath) {
+      errorPagePaths.add(r.responsePagePath);
+      add(r.responsePagePath, 's3');
+    }
   }
   // The catch-all is implicit in the route table: the server when there is
   // one, else the static assets (the router's default target, too).
@@ -420,9 +519,25 @@ const planEdgeBehaviors = (
   if (behaviors.length > MAX_EDGE_BEHAVIORS) {
     truncated = true;
     defaultTarget = 'router';
-    const s3Patterns = wanted.filter(([, t]) => t === 's3').map(([p]) => p);
-    const kept = wanted.filter(([p, t]) => t !== 'api' || s3Patterns.some((s) => mayOverlap(p, s)));
-    behaviors = trim(trim(kept, 'router').slice(0, MAX_EDGE_BEHAVIORS), 'router');
+    // The API behaviors no kept S3 pattern can shadow are dropped (the router default reaches them).
+    const fit = (list: Array<[string, EdgeTarget]>) => {
+      const s3Patterns = list.filter(([, t]) => t === 's3').map(([p]) => p);
+      return trim(list.filter(([p, t]) => t !== 'api' || s3Patterns.some((s) => mayOverlap(p, s))), 'router');
+    };
+    // Still over: single-file S3 routes (`/robots.txt`) give way first, last
+    // first, so a prefix serving many files (`/_astro/*`) keeps its S3
+    // behavior. Dropping an S3 behavior is always safe: its requests reach a
+    // later behavior or the router default, and the router serves the file.
+    // The error pages are the exception (the router can't serve them), so they stay.
+    let list = [...wanted];
+    let kept = fit(list);
+    for (let i = list.length - 1; i >= 0 && kept.length > MAX_EDGE_BEHAVIORS; i--) {
+      const [p, t] = list[i];
+      if (t !== 's3' || p.includes('*') || errorPagePaths.has(p)) continue;
+      list = [...list.slice(0, i), ...list.slice(i + 1)];
+      kept = fit(list);
+    }
+    behaviors = trim(kept.slice(0, MAX_EDGE_BEHAVIORS), 'router');
   }
   const usesS3 = defaultTarget === 's3' || behaviors.some(([, t]) => t === 's3');
   return { behaviors, defaultTarget, usesS3, truncated, wanted: trim(wanted, catchAll).length };
@@ -431,12 +546,14 @@ const planEdgeBehaviors = (
 /**
  * The viewer-request function of the router behaviors (CloudFront Functions,
  * JS 2.0): the viewer's `Host` as `x-forwarded-host` (the origin request
- * carries the router's host).
+ * carries the router's host), and the viewer's address as
+ * `x-blocks-viewer-ip` (see `forwarded_headers.ts`).
  */
 const FORWARDED_HOST_CODE = `function handler(event) {
   var request = event.request;
   var host = request.headers.host && request.headers.host.value;
   if (host) { request.headers['x-forwarded-host'] = { value: host }; }
+  ${VIEWER_IP_JS}
   return request;
 }`;
 

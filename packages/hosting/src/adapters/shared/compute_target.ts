@@ -1,3 +1,6 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 /**
  * The compute an adapter's server bundle is being built for.
  *
@@ -21,7 +24,7 @@ export type ComputeTarget = 'lambda' | 'web-function';
 export type ComputeArch = 'x64' | 'arm64';
 
 /** @internal */
-export const COMPUTE_TARGET_ENV = 'BLOCKS_HOSTING_COMPUTE_TARGET';
+const COMPUTE_TARGET_ENV = 'BLOCKS_HOSTING_COMPUTE_TARGET';
 
 /** The compute the current adapter run targets. Default: `'lambda'`. */
 export const targetCompute = (): ComputeTarget =>

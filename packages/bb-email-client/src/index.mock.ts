@@ -1,9 +1,9 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { Scope } from '@aws-blocks/core';
-import { getMockDataDir, assertNotMockInDeployedEnv } from '@aws-blocks/core/bb-utils';
-import type { ScopeParent } from '@aws-blocks/core';
+import { Scope } from '@aws-cdk-blocks/core';
+import { getMockDataDir, assertNotMockInDeployedEnv } from '@aws-cdk-blocks/core/bb-utils';
+import type { ScopeParent } from '@aws-cdk-blocks/core';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { BB_NAME, BB_VERSION } from './version.js';
@@ -24,9 +24,9 @@ export type {
 } from './types.js';
 
 import type { EmailOptions, EmailMessage, SendResult, SendBatchResult } from './types.js';
-import { validateMessage } from './validation.js';
-import { Logger } from '@aws-blocks/bb-logger';
-import type { ChildLogger } from '@aws-blocks/bb-logger';
+import { resolveMaxBatchSize, validateBatchSize, validateMessage } from './validation.js';
+import { Logger } from '@aws-cdk-blocks/bb-logger';
+import type { ChildLogger } from '@aws-cdk-blocks/bb-logger';
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -78,6 +78,7 @@ export class EmailClient extends Scope {
 	private emails: StoredEmail[];
 	private fromAddress: string;
 	private replyTo?: string[];
+	private maxBatchSize: number;
 
 	/** @internal Logger for internal operations. Defaults to error-level when not provided. */
 	protected log: ChildLogger;
@@ -87,6 +88,7 @@ export class EmailClient extends Scope {
 		this.log = options?.logger ?? new Logger(this, 'logger', { level: 'error' });
 		this.fromAddress = options.fromAddress;
 		this.replyTo = options.replyTo;
+		this.maxBatchSize = resolveMaxBatchSize(options.maxBatchSize);
 		this.filePath = join(getMockDataDir(this), 'emails.json');
 		this.emails = this.loadFromDisk();
 	}
@@ -97,6 +99,7 @@ export class EmailClient extends Scope {
 	 * @param message - The email message to send (to, subject, body, optional html/cc/bcc).
 	 * @returns The mock message ID for the sent email.
 	 * @throws {EmailErrors.InvalidInput} If any address fails validation or recipient count exceeds 50.
+	 * @throws {EmailErrors.InvalidInput} If the message has no recipients (To, CC and BCC all empty or absent).
 	 * @throws {EmailErrors.SendFailed} If the message exceeds 40 MB.
 	 */
 	async send(message: EmailMessage): Promise<SendResult> {
@@ -139,11 +142,16 @@ export class EmailClient extends Scope {
 	 * Messages exceeding this limit are marked as failed in the results (not thrown).
 	 * This matches SES SendBulkEmail behavior which returns per-entry status.
 	 *
+	 * A call takes at most `maxBatchSize` messages (default 100, set in `EmailOptions`). A larger
+	 * batch is rejected as a whole and nothing is recorded, the same as the deployed client.
+	 *
 	 * @param messages - Array of email messages to send.
 	 * @returns Result with per-message status in the same order as the input array.
 	 *          Each entry has status ('success' | 'failed'), messageId (on success), or error (on failure).
+	 * @throws {EmailErrors.InvalidInput} If `messages` has more entries than `maxBatchSize`. Nothing is sent.
 	 */
 	async sendBatch(messages: EmailMessage[]): Promise<SendBatchResult> {
+		validateBatchSize(messages.length, this.maxBatchSize);
 		const results: Array<{ status: 'success' | 'failed'; messageId?: string; error?: string }> = [];
 
 		for (let i = 0; i < messages.length; i++) {

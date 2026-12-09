@@ -5,10 +5,11 @@
  * A failed RPC call reaches the client as a JSON-RPC error envelope in an HTTP
  * 200 response, so Lambda's `Errors` metric never counts it. These tests drive
  * the real Lambda handler and check that each failed call writes exactly one
- * EMF line for the `AWSBlocks` / `RpcErrors` metric, and a successful call none.
+ * EMF line for the `CDKBlocks` / `RpcErrors` metric, and a successful call none.
  */
 import assert from 'node:assert';
 import { afterEach, beforeEach, describe, it } from 'node:test';
+import { ApiNamespace } from './api.js';
 import { ApiError } from './errors.js';
 import { createLambdaHandler } from './lambda-handler.js';
 import { clearRouteRegistry } from './raw-route.js';
@@ -28,6 +29,17 @@ const backend = {
 			throw new Error('database is down');
 		},
 	}),
+	// `httpErrorStatus`: a 4xx ApiError is answered with its HTTP status.
+	strict: new ApiNamespace(
+		{ id: 'app' },
+		'strict',
+		() => ({
+			async forbidden() {
+				throw new ApiError('nope', 403, { name: 'Forbidden' });
+			},
+		}),
+		{ httpErrorStatus: true },
+	),
 	// A method that honours the request's abort signal, and outlives a short deadline.
 	slow: (context: { request: { signal?: AbortSignal } }) => ({
 		async wait() {
@@ -46,7 +58,7 @@ const backend = {
 function rpcEvent(method: string) {
 	return {
 		httpMethod: 'POST',
-		path: '/aws-blocks/api',
+		path: '/cdk-blocks/api',
 		headers: { 'Content-Type': 'application/json' },
 		body: JSON.stringify({ jsonrpc: '2.0', method, params: [], id: 1 }),
 		isBase64Encoded: false,
@@ -110,7 +122,7 @@ describe('RpcErrors metric (Lambda)', () => {
 		assert.strictEqual(emf.length, 1);
 		const [line] = emf;
 		const [directive] = line._aws.CloudWatchMetrics;
-		assert.strictEqual(directive.Namespace, 'AWSBlocks');
+		assert.strictEqual(directive.Namespace, 'CDKBlocks');
 		assert.deepStrictEqual(directive.Dimensions, [['FunctionName', 'StatusClass']]);
 		assert.deepStrictEqual(directive.Metrics.map((m) => m.Name), ['RpcErrors']);
 		assert.strictEqual(line.RpcErrors, 1);
@@ -126,6 +138,15 @@ describe('RpcErrors metric (Lambda)', () => {
 		const [line] = emfLines();
 		assert.strictEqual(line.StatusClass, '4xx');
 		assert.strictEqual(line.Status, 403);
+	});
+
+	it('an httpErrorStatus namespace answering HTTP 403 still writes exactly one 4xx line', async () => {
+		const res = await call('strict.forbidden');
+		assert.strictEqual(res.statusCode, 403);
+		const emf = emfLines();
+		assert.strictEqual(emf.length, 1);
+		assert.strictEqual(emf[0].StatusClass, '4xx');
+		assert.strictEqual(emf[0].Status, 403);
 	});
 
 	it('an unknown method counts as a 404', async () => {

@@ -8,10 +8,12 @@ import * as net from 'node:net';
 import { serveHttp, buildRequestBaseUrl, buildRequestUrl } from './http-server.js';
 import type { HttpServerHandle, ServeHttpOptions } from './http-server.js';
 import { FORWARDED_HOST_HEADER, FORWARDED_STAGE_HEADER } from './constants.js';
-import { createLambdaHandler, _resetCorsPatterns, requestClientUserAgent, requestCookies } from './lambda-handler.js';
+import { buildEventUrl, createLambdaHandler, _resetCorsPatterns, requestClientUserAgent, requestCookies } from './lambda-handler.js';
 import { registerRoute, clearRouteRegistry } from './raw-route.js';
 import { MAX_RPC_BODY_BYTES, decodeRpcResponse } from './rpc.js';
+import { ApiNamespace } from './api.js';
 import type { BlocksContext } from './api.js';
+import { ApiError } from './errors.js';
 import { getRequestBaseUrl } from './common/request-base-url.js';
 
 const API_HOST = 'abc123.execute-api.us-west-2.amazonaws.com';
@@ -216,6 +218,17 @@ const backend = {
       return { url: ctx.request.url.href, base: getRequestBaseUrl(ctx) };
     },
   }),
+  // `httpErrorStatus`: a 4xx ApiError is answered with its HTTP status.
+  strict: new ApiNamespace(
+    { id: 'app' },
+    'strict',
+    () => ({
+      async guarded() {
+        throw new ApiError('Authentication required', 401, { name: 'NotAuthenticated' });
+      },
+    }),
+    { httpErrorStatus: true },
+  ),
 };
 
 /** Larger than the socket buffers, so the response is still being written when its handler settles. */
@@ -226,6 +239,13 @@ let lastAbort: { aborted: boolean } | undefined;
 let lastSignal: AbortSignal | undefined;
 
 function registerRoutes() {
+  registerRoute({
+    method: 'GET',
+    path: '/cdk-blocks/legacy-twin',
+    handler: async (ctx) => {
+      ctx.response.send({ path: ctx.request.url.pathname });
+    },
+  });
   registerRoute({
     method: 'GET',
     path: '/users/{id}',
@@ -370,25 +390,28 @@ const PARITY: Array<{ name: string; method: string; target: string; headers?: Re
   {
     name: 'RPC call with an allowed origin and a cookie',
     method: 'POST',
-    target: '/aws-blocks/api/api',
+    target: '/cdk-blocks/api/api',
     headers: { ...json, origin: ALLOWED_ORIGIN, cookie: 'sid=abc' },
     body: rpc('api.echo', ['hi']),
   },
-  { name: 'RPC error envelope', method: 'POST', target: '/aws-blocks/api', headers: json, body: rpc('api.fail') },
+  { name: 'RPC error envelope', method: 'POST', target: '/cdk-blocks/api', headers: json, body: rpc('api.fail') },
   {
     name: 'RPC request headers and the client user agent reach the handler',
     method: 'POST',
-    target: '/aws-blocks/api',
+    target: '/cdk-blocks/api',
     headers: { ...json, authorization: 'Bearer t', 'x-blocks-user-agent': 'aws-blocks-swift/1.2.3' },
     body: rpc('api.whoCalls'),
   },
-  { name: 'RPC non-ASCII arguments', method: 'POST', target: '/aws-blocks/api', headers: json, body: rpc('api.echo', ['héllo ✓']) },
-  { name: 'RPC unknown method', method: 'POST', target: '/aws-blocks/api', headers: json, body: rpc('api.nope') },
-  { name: 'RPC invalid JSON', method: 'POST', target: '/aws-blocks/api', headers: json, body: '{nope' },
-  { name: 'RPC path/body namespace mismatch', method: 'POST', target: '/aws-blocks/api/other', headers: json, body: rpc('api.echo', ['x']) },
-  { name: 'preflight from an allowed origin', method: 'OPTIONS', target: '/aws-blocks/api', headers: { origin: ALLOWED_ORIGIN } },
-  { name: 'preflight from a disallowed origin', method: 'OPTIONS', target: '/aws-blocks/api', headers: { origin: 'https://other.example' } },
-  { name: 'cross-origin rejection', method: 'POST', target: '/aws-blocks/api', headers: { ...json, origin: 'https://evil.example' }, body: rpc('api.echo', ['x']) },
+  { name: 'RPC at the legacy /aws-blocks/api path', method: 'POST', target: '/aws-blocks/api', headers: json, body: rpc('api.echo', ['x']) },
+  { name: 'RPC at a legacy per-namespace path', method: 'POST', target: '/aws-blocks/api/api', headers: json, body: rpc('api.echo', ['x']) },
+  { name: 'RawRoute at its legacy /aws-blocks twin', method: 'GET', target: '/aws-blocks/legacy-twin' },
+  { name: 'RPC non-ASCII arguments', method: 'POST', target: '/cdk-blocks/api', headers: json, body: rpc('api.echo', ['héllo ✓']) },
+  { name: 'RPC unknown method', method: 'POST', target: '/cdk-blocks/api', headers: json, body: rpc('api.nope') },
+  { name: 'RPC invalid JSON', method: 'POST', target: '/cdk-blocks/api', headers: json, body: '{nope' },
+  { name: 'RPC path/body namespace mismatch', method: 'POST', target: '/cdk-blocks/api/other', headers: json, body: rpc('api.echo', ['x']) },
+  { name: 'preflight from an allowed origin', method: 'OPTIONS', target: '/cdk-blocks/api', headers: { origin: ALLOWED_ORIGIN } },
+  { name: 'preflight from a disallowed origin', method: 'OPTIONS', target: '/cdk-blocks/api', headers: { origin: 'https://other.example' } },
+  { name: 'cross-origin rejection', method: 'POST', target: '/cdk-blocks/api', headers: { ...json, origin: 'https://evil.example' }, body: rpc('api.echo', ['x']) },
   { name: 'RawRoute with params, repeated query and cookies', method: 'GET', target: '/users/42?q=a&q=b', headers: { origin: ALLOWED_ORIGIN, cookie: 'sid=abc' } },
   { name: 'RawRoute text body', method: 'GET', target: '/text' },
   { name: 'RawRoute that throws', method: 'GET', target: '/boom' },
@@ -398,10 +421,10 @@ const PARITY: Array<{ name: string; method: string; target: string; headers?: Re
   { name: 'RawRoute request URL behind a loopback forwarded host', method: 'GET', target: '/url', headers: { 'x-forwarded-host': 'localhost:3000' } },
   { name: 'RawRoute request base URL (getRequestBaseUrl)', method: 'GET', target: '/base-url?a=1' },
   { name: 'RawRoute request base URL behind a loopback forwarded host', method: 'GET', target: '/base-url', headers: { 'x-forwarded-host': 'localhost:3000' } },
-  { name: 'RPC request base URL (getRequestBaseUrl)', method: 'POST', target: '/aws-blocks/api', headers: json, body: rpc('api.baseUrl') },
+  { name: 'RPC request base URL (getRequestBaseUrl)', method: 'POST', target: '/cdk-blocks/api', headers: json, body: rpc('api.baseUrl') },
   { name: 'repeated slashes collapse for routing', method: 'GET', target: '//users/42' },
   { name: 'a //host prefix is a path, not a host', method: 'GET', target: '//evil.example/users/42' },
-  { name: 'percent-encoded dot segments are not resolved', method: 'GET', target: '/aws-blocks/%2e%2e/users/42' },
+  { name: 'percent-encoded dot segments are not resolved', method: 'GET', target: '/cdk-blocks/%2e%2e/users/42' },
   { name: 'dot segments are not resolved', method: 'GET', target: '/x/../users/42' },
   { name: 'unknown path', method: 'GET', target: '/missing' },
 ];
@@ -447,6 +470,15 @@ describe('serveHttp — parity with the Lambda handler', () => {
     });
   }
 
+  it('serves the legacy /aws-blocks prefix with the same handlers', async () => {
+    const rpcCall = await send(server.port, 'POST', '/aws-blocks/api', json, rpc('api.echo', ['x']));
+    assert.strictEqual(rpcCall.status, 200);
+    assert.strictEqual(JSON.parse(rpcCall.body).result.msg, 'x');
+    const raw = await lambda(lambdaEvent('GET', '/aws-blocks/legacy-twin', {}, undefined));
+    assert.strictEqual(raw.statusCode, 200);
+    assert.deepStrictEqual(JSON.parse(raw.body), { path: '/aws-blocks/legacy-twin' });
+  });
+
   it('gives a RawRoute the route path in its URL and the stage in getRequestBaseUrl, as the Lambda handler does', async () => {
     const expected = { url: `https://${API_HOST}/base-url`, base: `https://${API_HOST}/prod` };
     const viaLambda = await lambda(lambdaEvent('GET', '/base-url', {}));
@@ -456,18 +488,26 @@ describe('serveHttp — parity with the Lambda handler', () => {
   });
 
   it('sends every Set-Cookie an RPC method sets, as the Lambda envelope does', async () => {
-    const viaLambda = await lambda(lambdaEvent('POST', '/aws-blocks/api', json, rpc('api.login')));
-    const viaHttp = await send(server.port, 'POST', '/aws-blocks/api', json, rpc('api.login'));
+    const viaLambda = await lambda(lambdaEvent('POST', '/cdk-blocks/api', json, rpc('api.login')));
+    const viaHttp = await send(server.port, 'POST', '/cdk-blocks/api', json, rpc('api.login'));
     assert.deepStrictEqual(viaLambda.multiValueHeaders?.['Set-Cookie'], ['a=1; Path=/', 'b=2; Path=/']);
     assert.deepStrictEqual(viaHttp.headers['set-cookie'], ['a=1; Path=/', 'b=2; Path=/']);
     assert.strictEqual(viaHttp.body, viaLambda.body);
   });
 
   it('delivers only the cookie deletions of an RPC method that throws, as the Lambda envelope does', async () => {
-    const viaLambda = await lambda(lambdaEvent('POST', '/aws-blocks/api', json, rpc('api.signOutAndFail')));
-    const viaHttp = await send(server.port, 'POST', '/aws-blocks/api', json, rpc('api.signOutAndFail'));
+    const viaLambda = await lambda(lambdaEvent('POST', '/cdk-blocks/api', json, rpc('api.signOutAndFail')));
+    const viaHttp = await send(server.port, 'POST', '/cdk-blocks/api', json, rpc('api.signOutAndFail'));
     assert.deepStrictEqual(viaLambda.multiValueHeaders?.['Set-Cookie'], ['gone=; Path=/; Max-Age=0']);
     assert.deepStrictEqual(viaHttp.headers['set-cookie'], ['gone=; Path=/; Max-Age=0']);
+    assert.strictEqual(viaHttp.body, viaLambda.body);
+  });
+
+  it('answers a 4xx ApiError of an httpErrorStatus namespace with its status, as the Lambda handler does', async () => {
+    const viaLambda = await lambda(lambdaEvent('POST', '/cdk-blocks/api', json, rpc('strict.guarded')));
+    const viaHttp = await send(server.port, 'POST', '/cdk-blocks/api', json, rpc('strict.guarded'));
+    assert.strictEqual(viaLambda.statusCode, 401);
+    assert.strictEqual(viaHttp.status, 401);
     assert.strictEqual(viaHttp.body, viaLambda.body);
   });
 });
@@ -561,7 +601,7 @@ describe('serveHttp — listener', { timeout: 30_000 }, () => {
   it('does not reserve a route path for readiness', async () => {
     const server = await start();
     try {
-      assert.strictEqual((await send(server.port, 'GET', '/aws-blocks/health')).status, 404);
+      assert.strictEqual((await send(server.port, 'GET', '/cdk-blocks/health')).status, 404);
     } finally {
       await server.close();
     }
@@ -651,7 +691,7 @@ describe('serveHttp — listener', { timeout: 30_000 }, () => {
     const server = await start();
     try {
       // Declares more than it sends: the upload is still incomplete after the linger.
-      const reply = await send(server.port, 'POST', '/aws-blocks/api', { 'Content-Length': String(MAX_RPC_BODY_BYTES + 1) }, '');
+      const reply = await send(server.port, 'POST', '/cdk-blocks/api', { 'Content-Length': String(MAX_RPC_BODY_BYTES + 1) }, '');
       assert.strictEqual(reply.status, 200);
       assert.throws(
         () => decodeRpcResponse(JSON.parse(reply.body)),
@@ -671,7 +711,7 @@ describe('serveHttp — listener', { timeout: 30_000 }, () => {
     try {
       // Declared over the RPC limit but under maxBodyBytes, and never sent: only a
       // limit applied before reading answers (a read would wait for the body).
-      const reply = await send(server.port, 'POST', '/aws-blocks/api', { 'Content-Length': String(MAX_RPC_BODY_BYTES + 1) }, '');
+      const reply = await send(server.port, 'POST', '/cdk-blocks/api', { 'Content-Length': String(MAX_RPC_BODY_BYTES + 1) }, '');
       assert.throws(
         () => decodeRpcResponse(JSON.parse(reply.body)),
         (e: any) => e.status === 413 && e.message.includes(`${MAX_RPC_BODY_BYTES} byte`),
@@ -684,7 +724,7 @@ describe('serveHttp — listener', { timeout: 30_000 }, () => {
   it('states the effective limit in the JSON-RPC 413 envelope', async () => {
     const server = await start({ maxBodyBytes: 1024 });
     try {
-      const reply = await send(server.port, 'POST', '/aws-blocks/api', json, Buffer.alloc(2048, ' '));
+      const reply = await send(server.port, 'POST', '/cdk-blocks/api', json, Buffer.alloc(2048, ' '));
       assert.throws(
         () => decodeRpcResponse(JSON.parse(reply.body)),
         (e: any) => e.status === 413 && e.message.includes('1024 byte'),
@@ -721,7 +761,7 @@ describe('serveHttp — listener', { timeout: 30_000 }, () => {
       ['a RawRoute', `GET /bad-status?status=${status} HTTP/1.1\r\nHost: x\r\n\r\n`],
       [
         'an RPC method',
-        `POST /aws-blocks/api HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(rpc('api.badStatus', [status]))}\r\n\r\n${rpc('api.badStatus', [status])}`,
+        `POST /cdk-blocks/api HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(rpc('api.badStatus', [status]))}\r\n\r\n${rpc('api.badStatus', [status])}`,
       ],
     ] as const) {
       it(`answers status ${status} from ${name} with a plain 500, keeping the next response intact`, async () => {
@@ -792,7 +832,7 @@ describe('serveHttp — request stores under concurrency', { timeout: 30_000 }, 
                 host: '127.0.0.1',
                 port: server.port,
                 method: viaRpc ? 'POST' : 'GET',
-                path: viaRpc ? '/aws-blocks/api' : '/stores',
+                path: viaRpc ? '/cdk-blocks/api' : '/stores',
                 headers,
                 agent,
               },
@@ -840,7 +880,7 @@ describe('serveHttp — request IDs in error logs', { timeout: 30_000 }, () => {
   }
 
   const sources = [
-    ['an RPC method that throws', 'HTTP Server RPC Error:', 'POST', '/aws-blocks/api', json, rpc('api.fail')],
+    ['an RPC method that throws', 'HTTP Server RPC Error:', 'POST', '/cdk-blocks/api', json, rpc('api.fail')],
     ['a RawRoute that throws', 'RawRoute Error:', 'GET', '/boom', {}, undefined],
     ['an invalid response status', 'HTTP server error:', 'GET', '/bad-status?status=1000', {}, undefined],
   ] as const;
@@ -960,7 +1000,7 @@ describe('serveHttp — initialization and request targets', { timeout: 30_000 }
   it('registers the built-in routes and locks the route registry', async () => {
     const server = await start();
     try {
-      const resources = await send(server.port, 'GET', '/aws-blocks/resources');
+      const resources = await send(server.port, 'GET', '/cdk-blocks/resources');
       assert.strictEqual(resources.status, 200);
       assert.match(String(resources.headers['content-type']), /text\/html/);
       assert.throws(
@@ -1082,7 +1122,7 @@ describe('serveHttp — initialization and request targets', { timeout: 30_000 }
     try {
       const status = await rawRequest(
         server.port,
-        `OPTIONS /aws-blocks/api HTTP/1.1\r\nHost: a b\r\nOrigin: ${ALLOWED_ORIGIN}\r\nConnection: close\r\n\r\n`,
+        `OPTIONS /cdk-blocks/api HTTP/1.1\r\nHost: a b\r\nOrigin: ${ALLOWED_ORIGIN}\r\nConnection: close\r\n\r\n`,
       );
       assert.strictEqual(status, 'HTTP/1.1 200 OK');
     } finally {
@@ -1103,6 +1143,123 @@ describe('serveHttp — initialization and request targets', { timeout: 30_000 }
 
 // ── Request URL ─────────────────────────────────────────────────────────────
 
+// ── Strict API namespace placement (defaults.strictNamespacePlacement) ──────
+
+describe('serveHttp — strict API namespace placement', { timeout: 30_000 }, () => {
+  // What synth sets in the environment of every API compute when `reports` is
+  // placed on compute `app-reports`: the placement map on each of them, and the
+  // compute's own id only on that compute. The server reads both from
+  // process.env when it starts, as a container task does at boot.
+  const PLACEMENT = JSON.stringify({ reports: 'app-reports' });
+  const KEYS = ['BLOCKS_API_NAMESPACE_COMPUTES', 'BLOCKS_API_COMPUTE_ID'] as const;
+  let saved: Record<string, string | undefined>;
+  beforeEach(() => {
+    saved = Object.fromEntries(KEYS.map((k) => [k, process.env[k]]));
+    for (const k of KEYS) delete process.env[k];
+  });
+  afterEach(() => {
+    for (const k of KEYS) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k];
+    }
+  });
+
+  function placedBackend(calls: string[]) {
+    return {
+      api: (_ctx: BlocksContext) => ({ async whereAmI() { calls.push('api'); return 'api'; } }),
+      reports: (_ctx: BlocksContext) => ({ async whereAmI() { calls.push('reports'); return 'reports'; } }),
+    };
+  }
+
+  async function call(server: HttpServerHandle, namespace: string, path = '/cdk-blocks/api') {
+    const reply = await send(server.port, 'POST', path, json, rpc(`${namespace}.whereAmI`));
+    assert.strictEqual(reply.status, 200, 'a JSON-RPC envelope');
+    return JSON.parse(reply.body) as { result?: string; error?: { code?: number; message?: string } };
+  }
+
+  async function serve(calls: string[]) {
+    return serveHttp(placedBackend(calls), { port: 0, healthPort: 0 });
+  }
+
+  it('the default compute refuses a namespace placed on another compute, on the bare endpoint', async () => {
+    process.env.BLOCKS_API_NAMESPACE_COMPUTES = PLACEMENT;
+    const calls: string[] = [];
+    const server = await serve(calls);
+    try {
+      const body = await call(server, 'reports');
+      assert.strictEqual(body.error?.code, -32601, 'refused like an unknown namespace');
+      assert.match(body.error?.message ?? '', /API 'reports' not found/);
+      assert.deepStrictEqual(calls, [], "the placed namespace's code never ran on the default compute");
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('the default compute still serves its own namespaces on the bare endpoint and their own path', async () => {
+    process.env.BLOCKS_API_NAMESPACE_COMPUTES = PLACEMENT;
+    const calls: string[] = [];
+    const server = await serve(calls);
+    try {
+      for (const path of ['/cdk-blocks/api', '/cdk-blocks/api/api']) {
+        assert.strictEqual((await call(server, 'api', path)).result, 'api', path);
+      }
+      assert.deepStrictEqual(calls, ['api', 'api']);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('the placed compute serves its namespace on its own path and refuses every other one', async () => {
+    process.env.BLOCKS_API_NAMESPACE_COMPUTES = PLACEMENT;
+    process.env.BLOCKS_API_COMPUTE_ID = 'app-reports';
+    const calls: string[] = [];
+    const server = await serve(calls);
+    try {
+      assert.strictEqual((await call(server, 'reports', '/cdk-blocks/api/reports')).result, 'reports');
+      assert.strictEqual((await call(server, 'api')).error?.code, -32601);
+      assert.strictEqual((await call(server, 'api', '/cdk-blocks/api/api')).error?.code, -32601);
+      assert.deepStrictEqual(calls, ['reports']);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('serves every namespace on the bare endpoint when no placement is configured', async () => {
+    const calls: string[] = [];
+    const server = await serve(calls);
+    try {
+      assert.strictEqual((await call(server, 'reports')).result, 'reports');
+    } finally {
+      await server.close();
+    }
+  });
+
+  for (const [name, env, message] of [
+    ['a malformed placement map', { BLOCKS_API_NAMESPACE_COMPUTES: '{not json' }, /must be a JSON object/],
+    ['a compute id without a placement map', { BLOCKS_API_COMPUTE_ID: 'app-reports' }, /BLOCKS_API_COMPUTE_ID is set but/],
+  ] as const) {
+    it(`fails to start on ${name}, and starts once the environment is right`, async () => {
+      Object.assign(process.env, env);
+      const calls: string[] = [];
+      let started: HttpServerHandle | undefined;
+      try {
+        await assert.rejects(async () => {
+          started = await serve(calls);
+        }, message);
+        assert.strictEqual(started, undefined, 'no listener on a bad placement');
+        // The replacement task starts with a deployed environment.
+        for (const k of KEYS) delete process.env[k];
+        process.env.BLOCKS_API_NAMESPACE_COMPUTES = PLACEMENT;
+        process.env.BLOCKS_API_COMPUTE_ID = 'app-reports';
+        started = await serve(calls);
+        assert.strictEqual((await call(started, 'reports', '/cdk-blocks/api/reports')).result, 'reports');
+      } finally {
+        await started?.close();
+      }
+    });
+  }
+});
+
 function incoming(url: string, headers: Record<string, string>): http.IncomingMessage {
   return { url, headers } as unknown as http.IncomingMessage;
 }
@@ -1112,8 +1269,8 @@ const stamped = (host: string, stage?: string): Record<string, string> =>
 
 describe('buildRequestUrl', () => {
   it('uses the front-door-stamped host when trusted, and leaves the stamped stage out of the path', () => {
-    const url = buildRequestUrl(incoming('/aws-blocks/api/x?a=1', { host: 'alb.internal', ...stamped(API_HOST, 'prod') }), undefined, true);
-    assert.strictEqual(url.href, `https://${API_HOST}/aws-blocks/api/x?a=1`);
+    const url = buildRequestUrl(incoming('/cdk-blocks/api/x?a=1', { host: 'alb.internal', ...stamped(API_HOST, 'prod') }), undefined, true);
+    assert.strictEqual(url.href, `https://${API_HOST}/cdk-blocks/api/x?a=1`);
   });
 
   it('omits the stage when the front door stamps none (CloudFront)', () => {
@@ -1139,6 +1296,13 @@ describe('buildRequestUrl', () => {
   it('ignores a non-loopback X-Forwarded-Host', () => {
     const url = buildRequestUrl(incoming('/x', { 'x-forwarded-host': 'evil.example', ...stamped(API_HOST) }), undefined, true);
     assert.strictEqual(url.href, `https://${API_HOST}/x`);
+  });
+
+  it('takes only the host from a loopback X-Forwarded-Host, never a query, fragment or userinfo', () => {
+    for (const forwarded of ['localhost:3000?role=admin#injected', 'user:pw@localhost:3000/evil']) {
+      const url = buildRequestUrl(incoming('/x?a=1', { 'x-forwarded-host': forwarded }));
+      assert.strictEqual(url.href, 'http://localhost:3000/x?a=1', forwarded);
+    }
   });
 
   it('falls back to the configured public origin', () => {
@@ -1188,9 +1352,88 @@ describe('buildRequestUrl', () => {
   });
 });
 
+describe('buildRequestUrl — behind a CDK Blocks CloudFront front door', () => {
+  // The door stamps the viewer's host as x-blocks-public-host; the backend's config
+  // lists the hosts its doors serve.
+  const VIEWER = 'd111.cloudfront.net';
+  const previous = process.env.BLOCKS_PUBLIC_HOSTS;
+  beforeEach(() => {
+    process.env.BLOCKS_PUBLIC_HOSTS = `${VIEWER},app.example.com`;
+  });
+  afterEach(() => {
+    if (previous === undefined) delete process.env.BLOCKS_PUBLIC_HOSTS;
+    else process.env.BLOCKS_PUBLIC_HOSTS = previous;
+  });
+  /** A request the gateway proxied to the container: it stamps its own host and stage too. */
+  const viaGateway = (publicHost: string) =>
+    incoming('/cdk-blocks/api/containerApi?a=1', { host: 'alb.internal:10000', 'x-blocks-public-host': publicHost, ...stamped(API_HOST, 'prod') });
+
+  it('reports the URL the viewer called when the gateway proxied the request: its host, no stage', () => {
+    assert.strictEqual(buildRequestUrl(viaGateway(VIEWER), undefined, true).href, `https://${VIEWER}/cdk-blocks/api/containerApi?a=1`);
+  });
+
+  it("ignores a host that isn't one of the backend's front doors, and a repeated header", () => {
+    for (const value of ['attacker.example', `${VIEWER}, app.example.com`]) {
+      const url = buildRequestUrl(viaGateway(value), undefined, true);
+      assert.strictEqual(url.href, `https://${API_HOST}/cdk-blocks/api/containerApi?a=1`, value);
+    }
+  });
+
+  it("keeps the base URL the gateway's, stage included, while the URL is the viewer's", () => {
+    assert.strictEqual(buildRequestBaseUrl(viaGateway(VIEWER), undefined, true), `https://${API_HOST}/prod`);
+  });
+
+  it('reports what a Lambda handler reports for the same request, through the gateway and straight from CloudFront', () => {
+    const lambda = buildEventUrl({
+      path: '/cdk-blocks/api/x',
+      headers: { Host: API_HOST, 'X-Forwarded-Proto': 'https', 'x-blocks-public-host': VIEWER },
+      requestContext: { stage: 'prod' },
+    });
+    const throughGateway = buildRequestUrl(
+      incoming('/cdk-blocks/api/x', { host: 'alb.internal:10000', 'x-blocks-public-host': VIEWER, ...stamped(API_HOST, 'prod') }),
+      undefined,
+      true,
+    );
+    // Straight to the load balancer: CloudFront forwards `<host>:<origin port>` and the door stamps the bare host.
+    const direct = buildRequestUrl(
+      incoming('/cdk-blocks/api/x', { host: `${VIEWER}:10000`, 'x-blocks-public-host': VIEWER, ...stamped(VIEWER) }),
+      undefined,
+      true,
+    );
+    assert.strictEqual(lambda.href, `https://${VIEWER}/cdk-blocks/api/x`);
+    assert.strictEqual(throughGateway.href, lambda.href);
+    assert.strictEqual(direct.href, lambda.href);
+  });
+
+  it('keeps the host and the path the Lambda handler keeps on a //- or /\\-prefixed path', () => {
+    for (const path of ['//evil.example/x', '/\\evil.example/x']) {
+      const lambda = buildEventUrl({ path, headers: { Host: API_HOST, 'x-blocks-public-host': VIEWER }, requestContext: { stage: 'prod' } });
+      const container = buildRequestUrl(incoming(path, { host: 'alb.internal:10000', 'x-blocks-public-host': VIEWER, ...stamped(API_HOST, 'prod') }), undefined, true);
+      assert.strictEqual(lambda.host, VIEWER, path);
+      assert.strictEqual(container.host, VIEWER, path);
+      assert.strictEqual(lambda.pathname, container.pathname, path);
+    }
+  });
+
+  it('reports a subdomain of a wildcard custom domain as the Lambda handler does, through the gateway and straight from CloudFront', () => {
+    process.env.BLOCKS_PUBLIC_HOSTS = `${VIEWER},*.tenant.example.com`;
+    const host = 'a.tenant.example.com';
+    const lambda = buildEventUrl({ path: '/cdk-blocks/api/x', headers: { Host: API_HOST, 'x-blocks-public-host': host }, requestContext: { stage: 'prod' } });
+    const throughGateway = buildRequestUrl(
+      incoming('/cdk-blocks/api/x', { host: 'alb.internal:10000', 'x-blocks-public-host': host, ...stamped(API_HOST, 'prod') }),
+      undefined,
+      true,
+    );
+    const direct = buildRequestUrl(incoming('/cdk-blocks/api/x', { host: `${host}:10000`, 'x-blocks-public-host': host, ...stamped(host) }), undefined, true);
+    assert.strictEqual(lambda.href, `https://${host}/cdk-blocks/api/x`);
+    assert.strictEqual(throughGateway.href, lambda.href);
+    assert.strictEqual(direct.href, lambda.href);
+  });
+});
+
 describe('buildRequestBaseUrl', () => {
   it('is the stamped host plus the stamped stage when trusted', () => {
-    const base = buildRequestBaseUrl(incoming('/aws-blocks/api/x?a=1', { host: 'alb.internal', ...stamped(API_HOST, 'prod') }), undefined, true);
+    const base = buildRequestBaseUrl(incoming('/cdk-blocks/api/x?a=1', { host: 'alb.internal', ...stamped(API_HOST, 'prod') }), undefined, true);
     assert.strictEqual(base, `https://${API_HOST}/prod`);
   });
 

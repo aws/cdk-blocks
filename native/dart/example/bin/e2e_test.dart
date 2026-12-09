@@ -1,3 +1,6 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 import 'dart:io';
 
 /// Runs all E2E test suites against test-apps/native-bindings.
@@ -13,15 +16,24 @@ void main() async {
     'realtime_test.dart',
     'auth_basic_test.dart',
     'auth_cognito_test.dart',
+    // Sign-up attributes through the Cognito-style block's `setAuthState`.
+    'auth_sign_up_attributes_test.dart',
+    // OIDC relay sign-in against `Auth`'s stub IdP. Against a deployed backend
+    // the suite runs only with RUN_OIDC=1 (a sandbox backend serves the stub,
+    // or a real IdP); otherwise it prints a visible SKIP
+    // (see oidc_test.dart).
+    'oidc_test.dart',
+    // The JSON-RPC wire contract: positional params, a left-out optional's
+    // slot kept as null.
+    'rpc_wire_test.dart',
+    // Tuples on the wire: a rest tuple parameter's elements are positional
+    // params; one-element and short tuples.
+    'rest_tuple_params_test.dart',
+    // A session survives a process restart through the default session
+    // store, and each Auth block's cookie is kept and removed on its own.
+    // Local dev server only (it signs up and uses the stub IdP).
+    'session_restart_test.dart',
   ];
-
-  // The OIDC relay suite needs a deployed HTTPS sandbox (the stub IdP rejects
-  // non-HTTPS redirect_uris) AND the server-relay OidcClient (signInRelay /
-  // PersistentSessionStore), which ships in PR #824 (feat/dart-oidc-server-relay),
-  // not yet on main. Opt in with RUN_OIDC=1 once both are available.
-  if (Platform.environment['RUN_OIDC'] == '1') {
-    tests.add('oidc_test.dart');
-  }
 
   var allPassed = true;
 

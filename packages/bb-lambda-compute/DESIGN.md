@@ -1,20 +1,20 @@
 # LambdaCompute — Design
 
-Design document for `@aws-blocks/bb-lambda-compute`. For usage, see [README.md](./README.md).
+Design document for `@aws-cdk-blocks/bb-lambda-compute`. For usage, see [README.md](./README.md).
 
-**Package:** `@aws-blocks/bb-lambda-compute`
+**Package:** `@aws-cdk-blocks/bb-lambda-compute`
 **Type:** Compute (framework infrastructure, not a customer-facing data block)
 **AWS Services:** Lambda (`NodejsFunction`). The API Gateway REST API in front of
 it is a single stack-level shared gateway, provisioned by core — not owned per compute.
 
 ## Why a compute is a Building Block
 
-A Blocks app runs its handler code on a *compute*. Modeling compute as a
+An AWS CDK Blocks app runs its handler code on a *compute*. Modeling compute as a
 first-class type — rather than inlining a Lambda in core — lets one app run on
 multiple compute targets (Lambda, containers, customer-owned) and target
 namespaces and handlers at specific ones.
 
-`Compute` (the abstract base) lives in `@aws-blocks/core` because it is a
+`ComputeBase` (the abstract base) lives in `@aws-cdk-blocks/core` because it is a
 framework primitive: `Scope`, the base every block extends, resolves the compute
 a handler runs on, so the type it resolves to must be visible to core. The
 concrete `LambdaCompute` lives in its own package so core never depends on a
@@ -24,33 +24,32 @@ supplies the implementation.
 
 ## Infrastructure (CDK)
 
-`LambdaCompute extends Compute` and, in its constructor, provisions and owns:
+`LambdaCompute extends ComputeBase` and, in its constructor, provisions and owns:
 
 - **A `NodejsFunction`** — 2048 MB memory, 15-minute timeout, `NODE_ENV=production`,
   bundled with `--conditions=aws-runtime` so blocks resolve their runtime (not
-  CDK/mock) entry points. It assumes the **shared Blocks execution role**
+  CDK/mock) entry points. It assumes the **shared CDK Blocks execution role**
   (`this.executionRole`) rather than an auto-generated per-function role, so
   Building Block grants — which target that shared role — reach it.
 - **A CloudWatch log group** for the function (`logGroup`), passed as the
   function's `logGroup` so its retention follows the stack-wide
   `defaults.logRetention` instead of AWS's infinite default. It is a single
-  framework-owned group (not a second `/aws/lambda/<fn>` group), so `bb-logger`
-  reconfigures it and `bb-dashboard` reads its name via `scope.handlerLogGroup`.
+  framework-owned group (not a second `/aws/lambda/<fn>` group).
   Named `logGroup` (not `handlerLogGroup`) to avoid clashing with the inherited
   `Scope.handlerLogGroup` accessor. `RemovalPolicy.DESTROY` — the handler's
   operational stdout is not durable state.
 The API Gateway REST API is **not** owned here. `LambdaCompute.apiHandler()`
 returns `fn`, and the stack-level **shared REST API** (built by core in
 `packages/core/src/cdk/shared-gateway.ts`) integrates it:
-  - the `/aws-blocks` resource gets a proxy so `RawRoute` sub-paths reach the
+  - the `/cdk-blocks` resource (and its legacy `/aws-blocks` twin) gets a proxy so `RawRoute` sub-paths reach the
     function;
-  - `/aws-blocks/api` gets explicit `POST` + `OPTIONS` methods (the JSON-RPC
+  - `/cdk-blocks/api` gets explicit `POST` + `OPTIONS` methods (the JSON-RPC
     endpoint), plus a `{proxy+}` for the per-namespace RPC paths
-    (`/aws-blocks/api/{namespace}`);
+    (`/cdk-blocks/api/{namespace}`);
   - the root gets a catch-all proxy so all other paths reach the function.
   - **Multi-compute** — those resources all integrate the **default** compute's
     function. A **non-default** `LambdaCompute` that hosts namespaces gets its
-    own integration plus a literal `/aws-blocks/api/{namespace}` (ANY) resource
+    own integration plus a literal `/cdk-blocks/api/{namespace}` (ANY) resource
     for each namespace it hosts, keyed by the namespace's **export** name (what
     the client calls), and a single API-scoped invoke permission however many
     namespaces that is; a compute hosting no namespace gets no resource.
@@ -90,12 +89,12 @@ Public surface (CDK layer):
 |--------|------|-------------|
 | `fn` | `NodejsFunction` | The function backing this compute. |
 | `logGroup` | `LogGroup` | The function's CloudWatch log group (retention from the `logRetention` option, else `defaults.logRetention`). |
-| `apiHandler()` | `IFunction` | The function the stack's shared REST API gateway integrates (the `Compute` contract; returns `fn`). |
-| `setEnv(key, value)` | `void` | Inject a runtime env var onto the function — the `Compute` contract the framework calls instead of `handler.addEnvironment` directly. |
+| `apiHandler()` | `IFunction` | The function the stack's shared REST API gateway integrates (the `ComputeBase` contract; returns `fn`). |
+| `setEnv(key, value)` | `void` | Inject a runtime env var onto the function — the `ComputeBase` contract the framework calls instead of `handler.addEnvironment` directly. |
 | `LambdaCompute.isLambdaCompute(x)` | `x is LambdaCompute` | Type guard keyed on a `Symbol.for` brand, so it holds across duplicate copies of this package (where `instanceof` fails). Event blocks use it to narrow a resolved compute to Lambda. |
 
 `fn`, `logGroup`, `apiHandler`, and `isLambdaCompute` exist only on the CDK layer (they are `aws-cdk-lib`
-constructs/contracts); `setEnv` is part of the `Compute` contract present in every
+constructs/contracts); `setEnv` is part of the `ComputeBase` contract present in every
 layer (a no-op in the non-CDK layers — see below).
 
 ## Options
@@ -109,7 +108,7 @@ layer (a no-op in the non-CDK layers — see below).
 | `logRetention` | `defaults.logRetention` | Retention of this compute's handler log group only; the shared gateway's access logs follow the stack-wide default. |
 | `architecture` | `ARM_64` | Graviton, ~20% cheaper per GB-second at equal performance. Only settable on a directly constructed `LambdaCompute`; the `Compute` block does not expose it. |
 
-The `Compute` block (`@aws-blocks/bb-compute`) maps `{ type: 'serverless' }` to
+The `Compute` block (`@aws-cdk-blocks/bb-compute`) maps `{ type: 'serverless' }` to
 a `LambdaCompute` it owns, forwarding `memory`, `maxTimeoutSeconds`, and
 `logRetention`. The default compute is built without options.
 
@@ -127,14 +126,15 @@ from options:
 
   Only `defaults.vpc` is initialized before the default compute is built
   (`BlocksStack` / `BlocksBackend` construction), so it is the one VPC every
-  `LambdaCompute` honors. A VPC Blocks derives on its own — by a container
+  `LambdaCompute` honors. A VPC CDK Blocks derives on its own — by a container
   compute during the backend import, or at finalize because a block
   `requiresVpc` — arrives after the default compute exists and does not move it;
   only a `LambdaCompute` constructed after the derivation sees it. Creating and
   wiring the VPC (endpoints, subnet roles) is core's job; this package only
   consumes the context.
-- **CORS origins.** A non-empty `defaults.allowedOrigins` (origin patterns —
-  regular expressions, not literal origins) is set on the function as
+- **CORS origins.** A non-empty `defaults.allowedOrigins` (plain origins,
+  matched exactly and case-insensitively, or regex patterns with escaped dots;
+  core validates the entries at synth) is set on the function as
   `CORS_ALLOWED_ORIGINS`, comma-joined to match how the runtime's
   `getCorsPatterns()` parses it. The `production` preset allows no origins, so
   the variable is absent there unless the app sets its own.
@@ -154,7 +154,7 @@ from options:
 
 `LambdaCompute` does not take the backend entry path or stack name as a
 constructor argument. Both are resolved from the owning `BlocksStack` /
-`BlocksBackend` through the `Compute` (→ `Scope`) accessors:
+`BlocksBackend` through the `ComputeBase` (→ `Scope`) accessors:
 
 - `backendHandlerPath` → the function's `entry`;
 - `backendStackName` → the function's `BLOCKS_STACK_NAME` env var.
@@ -169,7 +169,7 @@ that failure mode by construction.
 
 ## Conditional-export layers
 
-A Blocks app's backend module is imported in **two phases**: at CDK synth, and
+A CDK Blocks app's backend module is imported in **two phases**: at CDK synth, and
 again at request time inside the deployed runtime (the framework ships one
 bundle and selects behavior by config, not by shipping different code). A
 `new LambdaCompute(...)` line in that module therefore executes in both phases,
@@ -180,7 +180,7 @@ exports:
 |-----------|-------|------|
 | `cdk` | `index.cdk.ts` | Provisions the `NodejsFunction` (above) and exposes it via `apiHandler()` for the stack's shared REST API gateway. The only layer that touches `aws-cdk-lib`. |
 | `aws-runtime` | `index.aws.ts` | An **inert handle**. At runtime the infrastructure already exists and the handler already runs on it, so the compute provisions nothing; it constructs (so the import succeeds and `{ compute }` references resolve) and `setEnv` is a no-op — config is injected at synth. |
-| `default` / `types` | `index.mock.ts` | Local dev runs the backend in-process with no Lambda, so it reuses the same inert handle. Also backs the public `types`, so the customer-facing type is the CDK-free `Compute` handle. |
+| `default` / `types` | `index.mock.ts` | Local dev runs the backend in-process with no Lambda, so it reuses the same inert handle. Also backs the public `types`, so the customer-facing type is the CDK-free `LambdaCompute` handle. |
 | `browser` | `index.browser.ts` | A stub. The backend module is type-imported by frontends; this keeps `aws-cdk-lib` out of the browser bundle. |
 
 The runtime, mock, and browser layers extend the runtime `Scope` (not the CDK
@@ -209,8 +209,8 @@ framework's default compute. It slots into the broader model as follows:
 - **Resource ownership.** The default compute owns the Lambda function that backs
   a stack's `handler`; `gateway` / `apiUrl` resolve to the stack-level shared
   REST API that integrates the compute's `apiHandler()`.
-- **Other compute types.** Sibling packages provide container and
-  customer-owned `Compute` implementations; event blocks that need
+- **Other compute types.** A sibling package (`bb-container-compute`) provides the
+  container `ComputeBase` implementation; event blocks that need
   compute-specific delivery narrow on the concrete type.
 
 The broader multi-compute model also covers request routing across computes,
@@ -221,20 +221,20 @@ of which live in this package (it only consumes the VPC context; see
 ## How the default compute is injected
 
 Core must obtain a `LambdaCompute` **without importing it**. The dependency
-arrow only points one way — `@aws-blocks/bb-lambda-compute` depends on
-`@aws-blocks/core`, never the reverse — because the reverse would be a cycle and
+arrow only points one way — `@aws-cdk-blocks/bb-lambda-compute` depends on
+`@aws-cdk-blocks/core`, never the reverse — because the reverse would be a cycle and
 would drag the concrete CDK class (and `aws-cdk-lib`) into core. So core defines
 the seam (a factory *type* and a required props field), and the umbrella
-`@aws-blocks/blocks` — the one package that depends on both core and this one —
+`aws-cdk-blocks` — the one package that depends on both core and this one —
 supplies a concrete factory through a normal `import`.
 
 ### The three participants
 
 - **Core owns the seam** (`packages/core/src/cdk/compute/default-compute-factory.ts`,
-  exposed via `@aws-blocks/core/cdk/internal`): just the factory *type*.
+  exposed via `@aws-cdk-blocks/core/cdk/internal`): just the factory *type*.
 
   ```ts
-  export type DefaultComputeFactory = (root: BlocksStack | BlocksBackend) => Compute;
+  export type DefaultComputeFactory = (root: BlocksStack | BlocksBackend) => ComputeBase;
   ```
 
   `create()` reads the factory from its **props** — core defines
@@ -255,16 +255,16 @@ supplies a concrete factory through a normal `import`.
 
   The factory rides on the props but **not the customer-facing type** — it lives
   on `CoreBlocksStackProps`, absent from the public `BlocksStackProps`, so a
-  bare-`@aws-blocks/core` caller who omits it gets a compile error, not a runtime
+  bare-`@aws-cdk-blocks/core` caller who omits it gets a compile error, not a runtime
   one. Because it is required, core needs no runtime "no factory" guard.
 
-- **The umbrella supplies the factory** (`@aws-blocks/blocks`, `index.cdk.ts`) —
+- **The umbrella supplies the factory** (`aws-cdk-blocks`, `index.cdk.ts`) —
   a plain import of the concrete class, and a thin wrapper around `create()` that
   injects it:
 
   ```ts
-  import { BlocksStack as CoreBlocksStack } from '@aws-blocks/core/cdk';
-  import { LambdaCompute } from '@aws-blocks/bb-lambda-compute';
+  import { BlocksStack as CoreBlocksStack } from '@aws-cdk-blocks/core/cdk';
+  import { LambdaCompute } from '@aws-cdk-blocks/bb-lambda-compute';
 
   const lambdaDefaultComputeFactory = (root) => new LambdaCompute(root, 'DefaultCompute');
 
@@ -278,12 +278,12 @@ supplies a concrete factory through a normal `import`.
   The umbrella's wrapper accepts only the public `(scope, id, props)`, so a
   customer can't set the factory through it.
 
-  The `import` is a real, visible edge (`@aws-blocks/blocks` → this package) that
+  The `import` is a real, visible edge (`aws-cdk-blocks` → this package) that
   the module graph, bundler, and `lint:deps` all see — not a load-bearing
   side-effect import.
 
 - **The customer calls the umbrella's wrapper.** Every app already does
-  `import { BlocksStack } from '@aws-blocks/blocks/cdk'`, so the call site is
+  `import { BlocksStack } from 'aws-cdk-blocks/cdk'`, so the call site is
   unchanged (`BlocksStack.create(app, id, { backendHandlerPath, backendCDKPath })`);
   the factory is injected for them.
 
@@ -303,8 +303,8 @@ supplies a concrete factory through a normal `import`.
 4. `Scope.compute` and the delegating `handler` accessor read from
    `_defaultCompute`; `gateway` / `apiUrl` read from the shared gateway.
 
-A bare-`@aws-blocks/core` caller must supply `defaultComputeFactory` on the props
-(it is required); any app using `@aws-blocks/blocks` gets it injected for free.
+A bare-`@aws-cdk-blocks/core` caller must supply `defaultComputeFactory` on the props
+(it is required); any app using `aws-cdk-blocks` gets it injected for free.
 
-The `DefaultComputeFactory` type stays on `@aws-blocks/core/cdk/internal`; none
+The `DefaultComputeFactory` type stays on `@aws-cdk-blocks/core/cdk/internal`; none
 of this is public, customer-facing surface.
