@@ -33,9 +33,10 @@ const STEP = 'Find and delete stale e2e stacks';
 //     the queried prefix, tab-separated
 //   cloudformation list-stacks (length query) -> 0
 //   cloudformation describe-stacks -> info-<name>.txt
-//   cloudformation list-stack-resources -> resources-<name>.txt ("error"
-//     answers a Throttling error)
-//   cloudformation describe-stack-resources -> failed-<name>.json, else []
+//   cloudformation list-stack-resources (DELETE_FAILED query) ->
+//     failed-<name>.json, else []
+//   cloudformation list-stack-resources (other queries) -> resources-<name>.txt
+//     ("error" answers a Throttling error)
 //   cloudformation describe-stack-events -> events-<name>.txt ("error" answers
 //     a Throttling error), else None
 //   cloudformation delete-stack -> appends "delete-stack <args>" to calls.txt;
@@ -57,12 +58,14 @@ case "$1 $2" in
     esac ;;
   "cloudformation describe-stacks") cat "$STUB_DIR/info-$name.txt" ;;
   "cloudformation list-stack-resources")
+    case "$args" in
+      *"ResourceStatus=='DELETE_FAILED'"*) cat "$STUB_DIR/failed-$name.json" 2>/dev/null || echo '[]'; exit 0 ;;
+    esac
     f="$STUB_DIR/resources-$name.txt"
     if [ "$(cat "$f" 2>/dev/null)" = error ]; then
       echo "An error occurred (Throttling) when calling the ListStackResources operation: Rate exceeded" >&2; exit 254
     fi
     cat "$f" 2>/dev/null || true ;;
-  "cloudformation describe-stack-resources") cat "$STUB_DIR/failed-$name.json" 2>/dev/null || echo '[]' ;;
   "cloudformation describe-stack-events")
     f="$STUB_DIR/events-$name.txt"
     if [ ! -f "$f" ]; then echo None
@@ -220,7 +223,10 @@ const REST_API = 'AWS::ApiGateway::RestApi';
 const COMPUTE_API = ['DefaultComputeAPI5E5CE44A', REST_API, 'api0'];
 const SSR_API = ['HostingCdnSsrRestApi1A2B3C4D', REST_API, 'api1'];
 
-describe('e2e stack sweep step', () => {
+// The step parses timestamps with GNU `date -d`, which macOS's BSD date lacks.
+const GNU_DATE = spawnSync('date', ['-d', '@0', '+%s'], { encoding: 'utf8' }).stdout?.trim() === '0';
+
+describe('e2e stack sweep step', { skip: !GNU_DATE && 'needs GNU date' }, () => {
 	it('spaces the deletes of stacks that own a REST API, and only those', () => {
 		const r = run({
 			[API]: stack({ status: 'UPDATE_COMPLETE', apis: 1 }),
