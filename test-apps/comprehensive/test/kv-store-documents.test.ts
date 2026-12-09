@@ -10,9 +10,9 @@
 
 import { describe, test } from 'node:test';
 import assert from 'node:assert';
-import { setTimeout } from 'node:timers/promises';
 import { isBlocksError, ApiError } from '@aws-cdk-blocks/core';
 import type { api as apiType } from 'cdk-blocks';
+import { pollUntil } from './poll-until.js';
 
 const ConditionalCheckFailed = 'ConditionalCheckFailedException';
 const ValidationFailed = 'ValidationFailedException';
@@ -33,17 +33,10 @@ async function expectError(promise: Promise<unknown>, name: string): Promise<unk
 /**
  * A query on an index is eventually consistent: on AWS, DynamoDB updates the
  * index shortly after the table write, so a query sent right after a write can
- * miss it. Re-run `read` until it returns `count` entries, for at most
- * `timeoutMs`, and return the last result so the caller's assertions report
- * what the index showed.
+ * miss it. Re-run `read` until it returns `count` entries.
  */
-async function untilIndexShows<T>(read: () => Promise<T[]>, count: number, timeoutMs = 10_000): Promise<T[]> {
-  const deadline = Date.now() + timeoutMs;
-  for (let pause = 50; ; pause = Math.min(pause * 2, 1000)) {
-    const entries = await read();
-    if (entries.length === count || Date.now() + pause > deadline) return entries;
-    await setTimeout(pause);
-  }
+function untilIndexShows<T>(read: () => Promise<T[]>, count: number): Promise<T[]> {
+  return pollUntil(read, (entries) => entries.length === count);
 }
 
 export function kvStoreDocumentsTests(getApi: () => typeof apiType) {
