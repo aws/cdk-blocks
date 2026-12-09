@@ -4,9 +4,11 @@
 import { execSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { basename, join, relative, resolve } from 'node:path';
-import type { DeployManifest, FrameworkType, KindStoreOptions, RouteBehavior } from '@aws-blocks/hosting/constructs';
+import { basename, join, relative, resolve, sep } from 'node:path';
+import type { DeployManifest, FrameworkType, KindStoreOptions, RouteBehavior } from '@aws-cdk-blocks/hosting/constructs';
 import {
+  appBuildEnv,
+  assertFrameworkSupported,
   detectFramework,
   type FrameworkAdapterFn,
   getAdapter,
@@ -14,7 +16,7 @@ import {
   normalizeBasePath,
   withBuildProfile,
   withComputeTarget,
-} from '@aws-blocks/hosting/adapters';
+} from '@aws-cdk-blocks/hosting/adapters';
 import {
   buildFrontDoor,
   cf,
@@ -35,10 +37,11 @@ import {
   removeUnusedAwsCliLayers,
   type StackedDoorFeatures,
   type HostingWafConfig,
+  type HostingWafSettings,
   type SkewProtectionConfig,
   type WebFunctionConstruct,
   type WebFunctionOptions,
-} from '@aws-blocks/hosting/constructs';
+} from '@aws-cdk-blocks/hosting/constructs';
 import * as cdk from 'aws-cdk-lib';
 import type { AddBehaviorOptions, Distribution } from 'aws-cdk-lib/aws-cloudfront';
 import * as s3deploy from 'aws-cdk-lib/aws-s3-deployment';
@@ -46,10 +49,12 @@ import { Construct } from 'constructs';
 import { API_BEHAVIOR_OPTIONS, httpOriginFromEndpoint, publicHostStamp, registerPublicHosts } from './cdk/api-front-door.js';
 import { type ApiDirectRoute, addDirectApiBehaviors } from './cdk/api-direct-routes.js';
 import { registerSharedConfig } from './cdk/config-registry.js';
+import { resolveAppIdentity, tagAppResources } from './cdk/app-identity.js';
+import { isSandboxContext } from './cdk/stack-metadata.js';
 import { coverHosting, snapshotForHosting } from './cdk/blocks-roles.js';
 import { findBackendRoot, getBlocksRoot, isBlocksBackendRoot } from './cdk/root-registry.js';
-import { BLOCKS_SANDBOX_DIR, BLOCKS_BUILD_ID_CONFIG_KEY } from './common/constants.js';
-import { BLOCKS_AUTH_PREFIX, BLOCKS_RPC_PREFIX } from './constants.js';
+import { BLOCKS_SANDBOX_SERVED_DIR, BLOCKS_BUILD_ID_CONFIG_KEY } from './common/constants.js';
+import { BLOCKS_AUTH_PREFIX, BLOCKS_RPC_PREFIX, LEGACY_BLOCKS_NAMESPACE } from './constants.js';
 import {
 	assertMarkersExistAtSynth,
   collectSynthMarkers,
@@ -62,6 +67,7 @@ import {
   wireManagedValue,
 } from './hosting-secrets.js';
 import { getRegisteredRoutes } from './raw-route.js';
+import { HTTP_ERROR_STATUS_EXPORTS } from './rpc-dispatch.js';
 import { writeFrameworkSink } from './telemetry/framework-sink.js';
 import { REUSE_FRONTEND_BUILD_CONTEXT, SKIP_FRONTEND_BUILD_ENV, frontendBuildReuse } from './common/frontend-build.js';
 
@@ -146,14 +152,37 @@ export type ComputeConfig = {
     /** Reserved concurrent executions. Default: undefined (no reservation). */
     reservedConcurrency?: number;
   };
+  /**
+   * Overrides for the ISR revalidation worker, the SQS-triggered Lambda that
+   * refreshes stale pages. It's deployed only when the build emits one
+   * (Next.js ISR, for example).
+   *
+   * `reservedConcurrency` defaults to undefined (no reservation), for the same
+   * fresh-account reason as {@link ComputeConfig.imageOptimization}. While the
+   * worker is throttled, revalidation messages go back to the queue and land
+   * in its dead-letter queue after 3 receives. A reservation of 2 or more also
+   * caps the SQS event source's maximum concurrency at the reservation (at most
+   * 1000), so messages beyond it wait in the queue instead of being throttled.
+   *
+   * @example
+   * ```ts
+   * compute: {
+   *   revalidation: { reservedConcurrency: 2 },
+   * }
+   * ```
+   */
+  revalidation?: {
+    /** Reserved concurrent executions. Default: undefined (no reservation). */
+    reservedConcurrency?: number;
+  };
   /** CloudWatch log retention for the SSR Lambda. Default: TWO_WEEKS. */
   logRetention?: cdk.aws_logs.RetentionDays;
 };
 
-export type { FrameworkType, HostingDomainConfig, HostingWafConfig, SkewProtectionConfig };
+export type { FrameworkType, HostingDomainConfig, HostingWafConfig, HostingWafSettings, SkewProtectionConfig };
 
 /**
- * Custom-domain config for the Blocks {@link Hosting} block — the leaf
+ * Custom-domain config for the CDK Blocks {@link Hosting} block — the leaf
  * {@link HostingDomainConfig} with `domainName` widened to also accept a
  * `config()` marker (resolved to a literal at synth). Only `config()` or a plain
  * string is accepted here, never `secret()` (a synth-inlined value would leak into
@@ -166,13 +195,13 @@ export interface HostingDomain extends Omit<HostingDomainConfig, 'domainName'> {
 }
 
 /**
- * Structural interface for the Blocks backend stack.
+ * Structural interface for the CDK Blocks backend stack.
  *
  * Accepts any object that exposes an `apiUrl` — typically a {@link BlocksStack}
  * instance but kept structural so Hosting doesn't depend on the concrete class.
  */
 export interface BlocksStackApi {
-  /** Fully-qualified API Gateway URL of the RPC endpoint (e.g. `https://{id}.execute-api.{region}.amazonaws.com/{stage}/aws-blocks/api`). */
+  /** Fully-qualified API Gateway URL of the RPC endpoint (e.g. `https://{id}.execute-api.{region}.amazonaws.com/{stage}/cdk-blocks/api`). */
   readonly apiUrl: string;
   /**
    * Claim the API front-door role for this `Hosting` distribution, suppressing
@@ -191,7 +220,7 @@ export interface BlocksStackApi {
   /**
    * The header (name → value) a claiming CloudFront distribution adds to its API
    * origin so the backend's `apiWaf` rate rule can exempt its edge-IP requests;
-   * `undefined` when the backend has no Blocks-managed web ACL.
+   * `undefined` when the backend has no CDK Blocks-managed web ACL.
    * `BlocksStack`/`BlocksBackend` implement it.
    * @internal Framework-only.
    */
@@ -213,12 +242,15 @@ export interface BlocksStackApi {
 }
 
 /**
- * Blocks-specific configuration for the {@link Hosting} construct.
+ * CDK Blocks-specific configuration for the {@link Hosting} construct.
  *
- * Wraps the L3 {@link HostingConstruct} with Blocks conventions:
+ * Wraps the L3 {@link HostingConstruct} with CDK Blocks conventions:
  *   • Runs the build command during CDK synth (optional)
  *   • Auto-detects the framework (Next.js / SPA / static)
  *   • Deploys `.blocks-sandbox/config.json` for client-side config loading
+ *     (public in every stage, production included: it holds only `apiUrl`,
+ *     the build id and `backendConfig`; see "Runtime config" in the
+ *     `@aws-cdk-blocks/core` README)
  *   • Injects `BLOCKS_API_URL` + `BLOCKS_CONFIG` env vars into compute functions
  *   • When `api` is provided, adds CloudFront behaviors to proxy API traffic
  *     through the same domain (single-origin architecture)
@@ -234,6 +266,12 @@ export interface HostingProps {
    * injected into the environment.
    * Omit if the app is already pre-built.
    *
+   * Can be omitted for `nextjs`, `nitro` (or `nuxt`), `astro` and `sveltekit`
+   * too: their adapters build the app themselves, so a missing build output dir
+   * is not an error then (the adapter builds it). Two exceptions: with a
+   * `customAdapter`, or on a deploy with `BLOCKS_SKIP_FRONTEND_BUILD=1`, the
+   * build output dir still has to exist.
+   *
    * Not run on a destroy (`npm run destroy`, `npm run sandbox:destroy`) when a
    * build output already exists, or on a deploy with
    * `BLOCKS_SKIP_FRONTEND_BUILD=1`, which deploys the existing build output
@@ -244,17 +282,61 @@ export interface HostingProps {
   /**
    * Framework type: `'nextjs'`, `'spa'`, or `'static'`.
    * Auto-detected from `package.json` when omitted.
+   *
+   * Also `'nitro'` (or `'nuxt'`), `'astro'` and `'sveltekit'`. Auto-detection
+   * reads the app's own `package.json`, first match wins: `next` → `'nextjs'`;
+   * `nuxt`, `nitropack`, `@solidjs/start`, `@analogjs/platform-server` or
+   * `@tanstack/start` → `'nitro'`; `astro` → `'astro'`; `@sveltejs/kit` →
+   * `'sveltekit'`; otherwise `'spa'`.
    */
   framework?: FrameworkType;
 
   /**
    * Path to the build output directory (e.g. `'dist'` or `'.next'`).
-   * Auto-detected based on framework when omitted.
+   * Auto-detected based on framework when omitted: `.next` (Next.js),
+   * `.output` (Nitro), `build` (SvelteKit), else `dist`.
+   *
+   * Only the `spa` and `static` adapters deploy from this dir. The `nextjs`,
+   * `nitro`, `astro` and `sveltekit` adapters read their own output dir, so
+   * for them this only sets the dir `Hosting` checks exists after the build,
+   * and without a `buildCommand` (where that check is skipped) it has no effect.
    */
   buildOutputDir?: string;
 
   /** Supply a custom adapter when using an unsupported framework. */
   customAdapter?: FrameworkAdapterFn;
+
+  /**
+   * Build-output paths whose file names carry a content hash, so they can be
+   * cached for a year with `immutable` (`Cache-Control: public,
+   * max-age=31536000, immutable`). Globs relative to the build output
+   * directory, added to the ones the framework adapter already marks
+   * (`assets/*` for a Vite SPA, `_next/static/*`, `_nuxt/*`, `_astro/*`).
+   *
+   * Set it when your bundler writes hashed files somewhere else: Bun
+   * (`bun build ./index.html`) and Parcel write them at the build root, for
+   * example `index-a1b2c3d4.js`. Every other file is revalidated on each load.
+   * Name only files whose name changes when their content does: a browser
+   * keeps a file marked `immutable` for a year without asking again.
+   *
+   * A pattern is relative (no leading `/`, no `..`) and can't match an HTML
+   * page: one ending in `.html`, or one that matches the root `index.html`
+   * (`*`, `**`) or an HTML file in the build output (`docs/*` when the build
+   * writes `docs/a/index.html`; `*` also matches `/`, as in the upload) fails
+   * synth with `InvalidImmutablePathError`.
+   *
+   * @example
+   * ```ts
+   * new Hosting(stack, 'Web', {
+   *   root,
+   *   framework: 'spa',
+   *   buildCommand: 'bun run build',
+   *   buildOutputDir: 'dist',
+   *   immutablePaths: ['*-????????.js', '*-????????.css', 'chunk-*.js'],
+   * });
+   * ```
+   */
+  immutablePaths?: string[];
 
   /**
    * URL prefix the whole site is served under (Next.js `basePath`, Astro
@@ -277,13 +359,13 @@ export interface HostingProps {
    */
   basePath?: string;
 
-  // ── Blocks backend integration ────────────────────────────────────
+  // ── CDK Blocks backend integration ────────────────────────────────────
   /**
-   * The Blocks backend stack (or any object with `apiUrl`).
+   * The CDK Blocks backend stack (or any object with `apiUrl`).
    *
    * When provided, Hosting creates CloudFront behaviors that proxy API
    * requests through the same domain as the frontend — enabling relative
-   * URL access (`/aws-blocks/...`) without CORS.
+   * URL access (`/cdk-blocks/...`) without CORS.
    *
    * Omit when deploying a static-only site with no backend.
    */
@@ -340,16 +422,16 @@ export interface HostingProps {
 
   /**
    * Namespace/cache config for `secret()` values (AWS Secrets Manager). Defaults
-   * to the Blocks `/blocks/secrets` prefix; set `prefix` to namespace per app,
+   * to the CDK Blocks `/blocks/secrets` prefix; set `prefix` to namespace per app,
    * `stage` for per-stage values with a shared fallback, or `cacheTtlSeconds` to
    * refresh a rotated value on a warm compute without a cold start. Any field the
-   * app sets overrides the Blocks default.
+   * app sets overrides the CDK Blocks default.
    */
   secretStore?: KindStoreOptions;
 
   /**
    * Namespace/cache config for `config()` values (SSM Parameter Store). Defaults
-   * to the Blocks `/blocks/config` prefix; same override semantics as
+   * to the CDK Blocks `/blocks/config` prefix; same override semantics as
    * {@link HostingProps.secretStore}.
    */
   configStore?: KindStoreOptions;
@@ -358,7 +440,7 @@ export interface HostingProps {
    * WAF protection configuration.
    * @deprecated Use `frontDoor.features.waf` (CloudFront, ALB, custom doors).
    */
-  waf?: HostingWafConfig;
+  waf?: HostingWafSettings;
 
   /** Retain the S3 bucket when the stack is deleted. Default: false. */
   retainOnDelete?: boolean;
@@ -562,14 +644,20 @@ export interface HostingProps {
    * pages (and its API forwarder the headers), except on responses routed
    * straight to the server or image function — synth names those
    * (`DoorRulesNotApplied`). Settings the ALB doesn't implement are a type
-   * error in `features`. The ALB proxies the same-origin API (`/aws-blocks/*`
+   * error in `features`. The ALB proxies the same-origin API (`/cdk-blocks/*`
    * and the backend's raw routes) through a forwarder Lambda, so cookie auth
    * works with no CORS. SSR responses are buffered. Give it a `certificate`
-   * and `features.domain` for HTTPS at your domain.
+   * and `features.domain` for HTTPS at your domain. Without them it serves
+   * plain HTTP, which with an API is sandbox-only: a production deploy fails
+   * synth (`PlainHttpFrontDoorError`), and a sandbox deploy (`sandboxMode`
+   * context) warns (`@aws-cdk-blocks/hosting:PlainHttpFrontDoor`). Only on a
+   * trusted network path, `allowPlainHttp: true` opts a production deploy out
+   * (with the `@aws-cdk-blocks/hosting:PlainHttpAllowedInProduction` warning, and
+   * `Auth`'s session cookie without `Secure`).
    *
    * Pass `{ kind: 'apiGateway', … }` to serve behind an Amazon API Gateway
    * instead — the serverless, no-VPC, scale-to-zero sibling of the ALB door.
-   * It owns routing and proxies `/aws-blocks/*` and the raw routes same-origin
+   * It owns routing and proxies `/cdk-blocks/*` and the raw routes same-origin
    * natively (no forwarder Lambda). Choose the flavor with `api`: `'http'`
    * (HTTP API v2, default; SSR responses are buffered) or `'rest'` (streamed
    * SSR; requires `domain`, since its own URL carries the `/prod` stage — synth
@@ -586,11 +674,15 @@ export interface HostingProps {
    * API and the dynamic routes go through the ALB, which admits only the edge
    * (a secret header generated by Secrets Manager, and a security group open
    * only to CloudFront). The edge → router hop is HTTPS with a router
-   * `certificate` and `features.router.domain`, else plain HTTP.
+   * `certificate` and `features.router.domain`, else plain HTTP; a plain-HTTP
+   * hop to an internet-facing router fails synth outside a sandbox deploy
+   * (`OriginSecretOverPlainHttpError`), so the header's secret never crosses
+   * the internet unencrypted (unless the door sets `allowPlainHttp: true`, for a
+   * trusted path only).
    *
    * Pass `{ kind: 'custom', door }` to bring your own door, written as one
    * function: `defineFrontDoor({ service, build(scope, input) })` from
-   * `@aws-blocks/hosting/constructs`. Hosting calls `build` once at synth with
+   * `@aws-cdk-blocks/hosting/constructs`. Hosting calls `build` once at synth with
    * everything it built (the `DoorInput`), and uses the `url` it returns as the
    * app's address (`HostingUrl`, `BLOCKS_PUBLIC_ORIGIN`, CORS). The door's
    * routing is checked (see `wiringCheck`); the features it applies are not.
@@ -700,6 +792,84 @@ export interface HostingProps {
    * @default 'per-deploy'
    */
   buildId?: 'per-deploy' | 'fixed';
+}
+
+/**
+ * Every key of {@link HostingProps}. `satisfies` keeps it complete: a prop added
+ * to the interface and not here (or a key here that the interface lacks) fails
+ * the build. Read by {@link warnUnknownHostingProps}.
+ */
+const HOSTING_PROP_KEYS = {
+  root: true,
+  buildCommand: true,
+  framework: true,
+  buildOutputDir: true,
+  customAdapter: true,
+  basePath: true,
+  api: true,
+  backendConfig: true,
+  compute: true,
+  environment: true,
+  domain: true,
+  secretStore: true,
+  configStore: true,
+  waf: true,
+  retainOnDelete: true,
+  buildRetentionDays: true,
+  contentSecurityPolicy: true,
+  priceClass: true,
+  geoRestriction: true,
+  quotas: true,
+  ssrDefaultTtl: true,
+  cacheKeyCookies: true,
+  cacheKeyHeaders: true,
+  buildCache: true,
+  errorPages: true,
+  logging: true,
+  monitoring: true,
+  skewProtection: true,
+  frontDoor: true,
+  imageOptimization: true,
+  incrementalRegeneration: true,
+  edgeRoutes: true,
+  buildId: true,
+  immutablePaths: true,
+} as const satisfies Record<keyof HostingProps, true>;
+
+/**
+ * Props of `@aws-cdk-blocks/hosting`'s `HostingConstruct` that `Hosting` does not
+ * take: it builds the construct itself and passes the door's settings through
+ * `frontDoor.features` (and the top-level aliases of those settings).
+ */
+const HOSTING_CONSTRUCT_ONLY_PROPS: ReadonlySet<string> = new Set([
+  'backendApi',
+  'cdn',
+  'edgeStackId',
+  'inPlaceBuild',
+  'manifest',
+  'skipImageOptimization',
+  'skipRegionValidation',
+  'storage',
+]);
+
+/**
+ * Warn, once per key, for each top-level prop that `Hosting` does not read.
+ * TypeScript rejects such a key in an object literal; config built in
+ * JavaScript, read from JSON or spread from another object reaches here with
+ * it, and the setting would be dropped without a word. A warning, not an
+ * error, so an app that already passes a stray key keeps synthesizing.
+ */
+function warnUnknownHostingProps(scope: Construct, props: HostingProps): void {
+  for (const key of Object.keys(props)) {
+    if (Object.hasOwn(HOSTING_PROP_KEYS, key)) continue;
+    const hint = HOSTING_CONSTRUCT_ONLY_PROPS.has(key)
+      ? ` \`${key}\` is a prop of @aws-cdk-blocks/hosting's HostingConstruct, which Hosting builds for you: set the door's settings in \`frontDoor.features\` (or the top-level Hosting settings) instead.`
+      : ' Check its spelling against the Hosting props.';
+    cdk.Annotations.of(scope).addWarningV2(
+      '@aws-cdk-blocks/core:UnknownHostingProp',
+      `Hosting does not read the prop \`${key}\`, so it has no effect.${hint}`,
+    );
+  }
 }
 
 /** The settings a {@link HostingPresets} entry may set. */
@@ -852,10 +1022,38 @@ export interface CloudFrontOverRouterFrontDoor {
    *
    * Without either, the hop is plain HTTP on port 80 — unencrypted. Through a
    * VPC origin (`internal: true`) it stays on the AWS network; to an
-   * internet-facing ALB it reaches the ALB's public addresses, and synth warns
-   * (`@aws-blocks/hosting:StackedRouterPlainHttp`).
+   * internet-facing ALB it reaches the ALB's public addresses: a production
+   * deploy fails synth (`OriginSecretOverPlainHttpError`), and a sandbox
+   * deploy (`sandboxMode` context) warns
+   * (`@aws-cdk-blocks/hosting:StackedRouterPlainHttp`,
+   * `@aws-cdk-blocks/hosting:OriginSecretOverPlainHttp`), unless
+   * {@link CloudFrontOverRouterFrontDoor.allowPlainHttp}.
    */
   certificate?: import('aws-cdk-lib/aws-certificatemanager').ICertificate;
+  /**
+   * Let a production deploy reach an internet-facing router without a
+   * `certificate` over plain HTTP :80: the explicit opt-out of
+   * `OriginSecretOverPlainHttpError`.
+   *
+   * Dangerous: the origin secret (the `x-blocks-origin-verify` header the
+   * router requires) crosses the edge → router hop in cleartext, so anyone who
+   * reads it on that path can reach the router directly, past the edge and its
+   * web ACL; and the requests on that hop (sign-in, session cookies, every RPC)
+   * can be read or altered there. (The browser still reaches the edge over
+   * HTTPS, so `Auth`'s session cookie keeps `Secure`.)
+   *
+   * Legitimate only when the path between CloudFront and the router is
+   * trusted, for example when TLS is ended in front of the router by another
+   * layer you control. Use it in production only then; `internal: true` (a VPC
+   * origin, on the AWS network) or a router `certificate` avoids the need.
+   *
+   * Outside a sandbox, synth warns
+   * (`@aws-cdk-blocks/hosting:PlainHttpAllowedInProduction`, acknowledge it with
+   * `Annotations.of(stack).acknowledgeWarning('@aws-cdk-blocks/hosting:PlainHttpAllowedInProduction')`).
+   * A sandbox deploy is unchanged (it always only warns).
+   * @default false
+   */
+  allowPlainHttp?: boolean;
   /**
    * The settings the app asks each layer for: the CloudFront `edge` (a
    * CLOUDFRONT-scoped web ACL, the CSP header) and the ALB `router` (a REGIONAL
@@ -926,7 +1124,7 @@ function contentBuildId(manifest: DeployManifest, errorPageFiles: readonly strin
 /**
  * The path whose existence means a reusable build exists, for a destroy's
  * `if-present` reuse. It must be the marker the framework adapter itself checks
- * (see `shouldSkipBuild` in `@aws-blocks/hosting`), or `Hosting` could skip
+ * (see `shouldSkipBuild` in `@aws-cdk-blocks/hosting`), or `Hosting` could skip
  * `buildCommand` while the adapter still runs its full build. The built-in
  * Next.js adapter deploys the OpenNext output, not `.next`; every other
  * framework (and a custom adapter) is keyed on the build output dir.
@@ -943,12 +1141,92 @@ export function frontendReuseMarker(
   return expectedOutputDir;
 }
 
+/**
+ * Whether the glob `pattern` matches the build-output-relative `path` the way
+ * the asset upload's `aws s3 sync --include` filter does: `*` matches any run
+ * of characters and `?` any one character, `/` included, so `**` is the same
+ * as `*`. Everything else is literal (unlike the upload, `[...]` is not a
+ * character class here).
+ */
+function globMatches(pattern: string, path: string): boolean {
+  let source = '';
+  for (const c of pattern) {
+    if (c === '*') source += '.*';
+    else if (c === '?') source += '.';
+    else source += c.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+  }
+  return new RegExp(`^${source}$`, 's').test(path);
+}
+
+/** Every `.html`/`.htm` file under `dir`, as `/`-separated paths relative to it. */
+function htmlFilesUnder(dir: string): string[] {
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir, { recursive: true, withFileTypes: true })
+    .filter((e) => e.isFile() && /\.html?$/i.test(e.name))
+    .map((e) => relative(dir, join(e.parentPath, e.name)).split(sep).join('/'));
+}
+
+/**
+ * Check the `immutablePaths` an app adds: relative globs that can't reach an
+ * HTML page, which must always be revalidated (it names the build's hashed
+ * files). A pattern fails when it ends in `.html`/`.htm`, matches the root
+ * `index.html` or a page one directory down (`*`, `**`), or matches one of
+ * `htmlFiles`, the HTML pages actually in the build output. Returns the
+ * patterns, each trimmed.
+ *
+ * @param htmlFiles - the build output's HTML files, relative to its root
+ * @throws HostingError('InvalidImmutablePathError') for an empty, absolute or
+ *   `..` pattern, or one that would cover HTML.
+ */
+export function validateImmutablePaths(patterns: readonly string[], htmlFiles: readonly string[] = []): string[] {
+  return patterns.map((raw) => {
+    const pattern = typeof raw === 'string' ? raw.trim() : '';
+    // The root `index.html` and a page one directory down stand in for the
+    // pages any build can have, so `*`, `**` and `**/*` fail even before a build.
+    const coversAnyPage = pattern !== '' && ['index.html', 'page/index.html'].some((f) => globMatches(pattern, f));
+    const coveredPage = pattern === '' ? undefined : htmlFiles.find((file) => globMatches(pattern, file));
+    const reason =
+      pattern === ''
+        ? 'is empty'
+        : pattern.startsWith('/')
+          ? 'starts with `/` (patterns are relative to the build output directory)'
+          : pattern.split('/').includes('..')
+            ? 'contains `..`'
+            : /\.html?$/i.test(pattern) || coversAnyPage
+              ? 'would cover HTML pages, which must be revalidated on every load'
+              : coveredPage !== undefined
+                ? `would cover the HTML page \`${coveredPage}\`, which must be revalidated on every load`
+                : undefined;
+    if (reason) {
+      throw new HostingError('InvalidImmutablePathError', {
+        message: `immutablePaths entry ${JSON.stringify(raw)} ${reason}.`,
+        resolution:
+          'List only build-output files whose name carries a content hash, as globs relative to the build ' +
+          "output directory (e.g. `'*-????????.js'` or `'static/*'`).",
+      });
+    }
+    return pattern;
+  });
+}
+
 const DEFAULT_BUILD_DIRS: Record<string, string> = {
   nextjs: '.next',
   sveltekit: 'build',
+  nitro: '.output',
+  nuxt: '.output',
+  astro: 'dist',
   spa: 'dist',
   static: 'dist',
 };
+
+/**
+ * The frameworks whose built-in adapter builds the app itself (OpenNext for
+ * Next.js, `nuxt build`/`nitro build`, `astro build`, `vite build` for
+ * SvelteKit), with what its deploy needs: Astro's and SvelteKit's Node server
+ * adapter, the Nitro preset. With no `buildCommand` there is nothing to build
+ * before the adapter runs, and a missing output dir is the adapter's to build.
+ */
+const SELF_BUILDING_FRAMEWORKS: ReadonlySet<string> = new Set(['nextjs', 'nitro', 'nuxt', 'astro', 'sveltekit']);
 
 /**
  * A framework adapter error for a build output that isn't there: the
@@ -985,11 +1263,11 @@ const runAdapterNamingSkippedBuild = (
 // ─── Construct ───────────────────────────────────────────────────
 
 /**
- * Blocks hosting construct backed by the L3 {@link HostingConstruct}.
+ * CDK Blocks hosting construct backed by the L3 {@link HostingConstruct}.
  *
  * Supports SPA, static sites, and Next.js SSR out of the box.
  * When the `api` prop is provided, CloudFront behaviors are added to proxy
- * `/aws-blocks/*` (and any registered {@link RawRoute} paths) through the
+ * `/cdk-blocks/*` (and any registered {@link RawRoute} paths) through the
  * same domain — enabling a single-origin architecture with no CORS issues.
  *
  * @example SPA deployment with API
@@ -1117,6 +1395,8 @@ export class Hosting extends Construct {
     // adds (step 12).
     const childrenBefore = snapshotForHosting(this);
 
+    // A prop Hosting doesn't read (a typo, a HostingConstruct-only prop) would be dropped silently.
+    warnUnknownHostingProps(this, props);
     // A setting the chosen door can't serve fails before anything is built.
     assertDoorSupportsSettings(props);
     const fixedBuildId = props.buildId === 'fixed';
@@ -1147,6 +1427,11 @@ export class Hosting extends Construct {
     // still reports the framework it was deploying.
     writeFrameworkSink(framework);
 
+    // Refuse an unsupported framework version (e.g. SvelteKit 3) before the
+    // build below, so the user doesn't wait for a build the adapter rejects.
+    // A custom adapter owns its own checks.
+    if (!props.customAdapter) assertFrameworkSupported(framework, root);
+
     // ── 2. Optionally run the build ──────────────────────────────
     // A destroy reuses an existing build, and `BLOCKS_SKIP_FRONTEND_BUILD=1`
     // makes a deploy reuse it (see common/frontend-build.ts). The adapter gets
@@ -1170,21 +1455,16 @@ export class Hosting extends Construct {
     if (props.buildCommand && !skipBuildCommand) {
       console.log(`🏗️  Building frontend (${framework}): ${props.buildCommand}`);
       const apiUrl = props.api?.apiUrl;
-      // Strip CDK's --conditions=cdk from NODE_OPTIONS to prevent it
-      // from breaking frontend builds (e.g., Next.js webpack module resolution).
-      const nodeOptions = (process.env.NODE_OPTIONS || '')
-        .split(/\s+/)
-        .filter((opt) => opt !== '--conditions=cdk')
-        .join(' ');
-      const buildEnv = { ...process.env, NODE_OPTIONS: nodeOptions };
+      // Remove the synth's `cdk` export condition from NODE_OPTIONS: a build
+      // that inherits it resolves `@aws-cdk-blocks/*` to their CDK constructs (and
+      // breaks e.g. Next.js webpack module resolution). The framework adapter's
+      // own build of the app gets the same environment (see `appBuildEnv`).
+      const buildEnv = appBuildEnv(apiUrl ? { BLOCKS_API_URL: apiUrl } : {});
       try {
         execSync(props.buildCommand, {
           cwd: root,
           stdio: 'inherit',
-          env: {
-            ...buildEnv,
-            ...(apiUrl ? { BLOCKS_API_URL: apiUrl } : {}),
-          },
+          env: buildEnv,
         });
       } catch (error) {
         throw new Error(
@@ -1197,7 +1477,15 @@ export class Hosting extends Construct {
     // ── 3. Validate the build output dir ─────────────────────────
     const buildOutputDir = props.buildOutputDir;
 
-    if (!existsSync(expectedOutputDir)) {
+    // A built-in adapter that builds the app runs even when its output isn't
+    // there yet; under BLOCKS_SKIP_FRONTEND_BUILD=1 it doesn't build, so the
+    // output has to be there.
+    const adapterBuilds =
+      !props.buildCommand &&
+      !props.customAdapter &&
+      reuseBuild !== 'required' &&
+      SELF_BUILDING_FRAMEWORKS.has(framework);
+    if (!adapterBuilds && !existsSync(expectedOutputDir)) {
       throw new Error(
         `Build output directory not found: ${expectedOutputDir}\n` +
           (reuseBuild === 'required'
@@ -1274,6 +1562,15 @@ export class Hosting extends Construct {
       }
     }
 
+    // ── 4b''. Extra content-hashed paths: the app's own, on top of the adapter's.
+    //    Checked against the HTML pages in the build output, which is on disk
+    //    by now, so a directory pattern can't cover a nested page.
+    if (props.immutablePaths !== undefined && props.immutablePaths.length > 0) {
+      const extra = validateImmutablePaths(props.immutablePaths, htmlFilesUnder(manifest.staticAssets.directory));
+      const own = manifest.staticAssets.immutablePaths ?? [];
+      manifest.staticAssets.immutablePaths = [...own, ...extra.filter((p) => !own.includes(p))];
+    }
+
     // ── 4c. Prevent duplicate error pages ────────────────────────
     //    The adapter may auto-detect error pages (e.g. SPA adapter finds
     //    404.html in build output and sets manifest.errorPages). When the
@@ -1295,7 +1592,7 @@ export class Hosting extends Construct {
     //    The real config with resolved CDK tokens is deployed in
     //    step 8 via BucketDeployment + Source.jsonData().
     const staticDir = manifest.staticAssets.directory;
-    const blocksSandboxDir = join(staticDir, '.blocks-sandbox');
+    const blocksSandboxDir = join(staticDir, BLOCKS_SANDBOX_SERVED_DIR);
     mkdirSync(blocksSandboxDir, { recursive: true });
     writeFileSync(join(blocksSandboxDir, 'config.json'), JSON.stringify({ _placeholder: true }));
 
@@ -1306,7 +1603,7 @@ export class Hosting extends Construct {
     //    as a no-cache path uploads the build-time placeholder with
     //    `no-cache, no-store, must-revalidate` so an edge never caches it
     //    long-term; the real config is deployed in step 8 with `max-age=60`.
-    const configNoCachePath = `${BLOCKS_SANDBOX_DIR}/config.json`;
+    const configNoCachePath = `${BLOCKS_SANDBOX_SERVED_DIR}/config.json`;
     const existingNoCachePaths = manifest.staticAssets.noCachePaths ?? [];
     manifest.staticAssets.noCachePaths = existingNoCachePaths.includes(configNoCachePath)
       ? existingNoCachePaths
@@ -1316,7 +1613,7 @@ export class Hosting extends Construct {
     //    Insert a static route for /.blocks-sandbox/* so CloudFront
     //    serves config.json from S3 instead of routing to compute.
     const blocksConfigRoute: RouteBehavior = {
-      pattern: '/.blocks-sandbox/*',
+      pattern: `/${BLOCKS_SANDBOX_SERVED_DIR}/*`,
       target: 'static',
     };
     // Insert before any catch-all route
@@ -1406,7 +1703,7 @@ export class Hosting extends Construct {
         : toL3FrontDoor(nonStacked(props.frontDoor), l3Settings),
       // Every door that proxies the API same-origin (the ALB, API Gateway, the
       // stacked router, a custom door) is handed every path that must reach the
-      // backend: `/aws-blocks/*` (added by the L3) plus this backend's raw routes,
+      // backend: `/cdk-blocks/*` (added by the L3) plus this backend's raw routes,
       // so it can't silently drop one — the same set the CloudFront default turns
       // into behaviors (`addApiBehaviors`). The CloudFront door and `'none'`
       // ignore it.
@@ -1415,7 +1712,14 @@ export class Hosting extends Construct {
         : {}),
     };
 
-    const hosting = new HostingConstruct(this, 'Hosting', hostingProps);
+    // On a shared app platform (`defaults.appIdentity` on the fronted backend), name the
+    // us-east-1 Lambda@Edge stack after the app, so the platform's deploy guard
+    // and execution policy treat it as the app's own stack.
+    const appIdentity = resolveAppIdentity(isBlocksBackendRoot(props.api) ? props.api : this);
+    const hosting = new HostingConstruct(this, 'Hosting', {
+      ...hostingProps,
+      ...(appIdentity ? { edgeStackId: `${appIdentity.id}-edge` } : {}),
+    });
 
     // ── 7. Front door: API proxy / stacked edge ──────────────────
     // The public origin the app is served from. Defaults to the L3's front-door
@@ -1434,12 +1738,18 @@ export class Hosting extends Construct {
       // routes from S3 (origin access control) and sends the API and the
       // dynamic routes through the router. The app is served same-origin from
       // the edge's domain.
+      // A plain-HTTP hop to an internet-facing router fails synth in
+      // `addCloudFrontOverAlb` outside a sandbox (the edge refuses to send the
+      // origin-verify secret over it), so only a sandbox deploy reaches this warning.
+      // With `allowPlainHttp: true` a production deploy reaches it too; the edge
+      // then emits `@aws-cdk-blocks/hosting:PlainHttpAllowedInProduction` instead, so
+      // there is one warning to acknowledge.
       const edge = this.addCloudFrontOverAlb(hosting, props);
-      if (hosting.frontDoor.originHandle.protocol === 'http' && !cfOverRouter.internal) {
+      if (hosting.frontDoor.originHandle.protocol === 'http' && !cfOverRouter.internal && isSandboxContext(this)) {
         cdk.Annotations.of(this).addWarningV2(
-          '@aws-blocks/hosting:StackedRouterPlainHttp',
-          "The stacked door's edge reaches its internet-facing ALB router over plain HTTP: requests (cookies, sign-in, " +
-            'the origin-verify header) cross to the ALB\'s public addresses unencrypted. Give the router a ' +
+          '@aws-cdk-blocks/hosting:StackedRouterPlainHttp',
+          "The stacked door's edge reaches its internet-facing ALB router over plain HTTP: requests (cookies, " +
+            'sign-in) cross to the ALB\'s public addresses unencrypted. Give the router a ' +
             '`certificate` and `features.router.domain` for HTTPS :443, or use `internal: true` (a VPC origin, on the ' +
             'AWS network).',
         );
@@ -1450,7 +1760,7 @@ export class Hosting extends Construct {
     }
 
     if (props.api && isCloudFrontDoor && !cfOverRouter) {
-      // CloudFront default door: proxy the same-origin API subtree (`/aws-blocks/*`,
+      // CloudFront default door: proxy the same-origin API subtree (`/cdk-blocks/*`,
       // the auth subtree, RawRoutes) as CloudFront behaviors → the backend API
       // Gateway, and claim the API front-door role for this distribution.
       // Resolve the backend root this distribution fronts, so we only add its own
@@ -1474,7 +1784,16 @@ export class Hosting extends Construct {
       props.api.claimApiFrontDoor?.(publicUrl);
     }
 
-    // ── 7a. Inject Blocks env vars into compute functions ───────────
+    // A CloudFront distribution's custom error responses apply to every path,
+    // the proxied API included: with an `httpErrorStatus` namespace, a 403/404
+    // from the API would come back as the error page (HTML) instead of its
+    // JSON-RPC body. CloudFront can't scope error responses away from
+    // `/cdk-blocks/*`, so the combination fails synth.
+    if (props.api && publicDistribution) {
+      assertHttpErrorStatusNotShadowed(publicDistribution, props.api);
+    }
+
+    // ── 7a. Inject CDK Blocks env vars into compute functions ───────────
     // Lambda@Edge functions (edge-runtime routes) do NOT support environment
     // variables — they surface in computeFunctions as EdgeFunction/IVersion
     // without an `addEnvironment` method. Skip any function that can't take
@@ -1498,7 +1817,7 @@ export class Hosting extends Construct {
       // Runtime managed markers (secret|config): inject the store locator
       // (never the value) + grant read/decrypt; read via getSecret()/getConfig().
       // The app's secretStore/configStore (prefix, stage, cacheTtlSeconds) layer
-      // over the Blocks defaults.
+      // over the CDK Blocks defaults.
       const storeConfig = { secretStore: props.secretStore, configStore: props.configStore };
       for (const marker of managed) {
         wireManagedValue(fn, marker, storeConfig);
@@ -1518,7 +1837,7 @@ export class Hosting extends Construct {
       // so the cross-origin client can read its absolute API URL. Every other
       // door serves the private assets bucket under `builds/<id>/`.
       const configBucket = hosting.websiteBucket ?? hosting.bucket;
-      const configKeyPrefix = hosting.websiteBucket ? '.blocks-sandbox' : `builds/${buildId}/.blocks-sandbox`;
+      const configKeyPrefix = hosting.websiteBucket ? BLOCKS_SANDBOX_SERVED_DIR : `builds/${buildId}/${BLOCKS_SANDBOX_SERVED_DIR}`;
       const configDeployment = new s3deploy.BucketDeployment(this, 'BlocksConfigDeployment', {
         sources: [s3deploy.Source.jsonData('config.json', this.buildConfigJson(props, buildId))],
         destinationBucket: configBucket,
@@ -1541,7 +1860,7 @@ export class Hosting extends Construct {
               // step 5a's no-cache placeholder; this is defense-in-depth so a
               // post-deploy invalidation actually clears any edge entry at its
               // real key.)
-              distributionPaths: [`/builds/${buildId}/.blocks-sandbox/*`, '/.blocks-sandbox/*'],
+              distributionPaths: [`/builds/${buildId}/${BLOCKS_SANDBOX_SERVED_DIR}/*`, `/${BLOCKS_SANDBOX_SERVED_DIR}/*`],
             }
           : {}),
         cacheControl: [s3deploy.CacheControl.fromString('public, max-age=60, must-revalidate')],
@@ -1607,12 +1926,32 @@ export class Hosting extends Construct {
       // domain — where the session cookie is scoped — instead of the raw
       // execute-api host (which strips the viewer Host header). Kept a literal
       // key (like CORS_HOSTING_ORIGINS below) rather than a shared constant.
-      // Only a door that serves `/aws-blocks/*` to browsers owns it: `'none'` (an
+      // Only a door that serves `/cdk-blocks/*` to browsers owns it: `'none'` (an
       // S3 website) serves none, so it publishes nothing — the managed
       // `cloudfront` distribution's URL, or the request's own host, is the origin.
       if (props.frontDoor !== 'none') {
         props.api.publishPublicOrigin?.();
         registerSharedConfig(configOwner, 'BLOCKS_PUBLIC_ORIGIN', publicUrl);
+      }
+      // BLOCKS_ALLOW_PLAIN_HTTP: the door's `allowPlainHttp: true` opt-out, for
+      // `Auth`. Outside a sandbox `Auth` refuses to issue a session cookie over a
+      // plain-HTTP public origin (it couldn't carry `Secure`); this entry, and
+      // only the exact value `'true'`, lets it drop `Secure` instead. Registered
+      // only for a production deploy of an ALB or custom door that serves the
+      // app over plain HTTP and opted out (synth already failed for one that
+      // didn't), so every other deploy's config is unchanged and `Auth` fails
+      // closed. The stacked door's public origin is its HTTPS edge: its opt-out
+      // is for the edge → router hop only, and needs no entry. An opted-out door
+      // that serves HTTPS (an ALB with a `certificate`, a custom door returning an
+      // `https://` url) registers nothing either, so `Auth` keeps `Secure`: keep the
+      // `servesPlainHttp` check, `doorAllowsPlainHttp` alone is not enough.
+      const door = nonStacked(props.frontDoor);
+      const doorAllowsPlainHttp =
+        typeof door === 'object' && (door.kind === 'alb' || door.kind === 'custom') && door.allowPlainHttp === true;
+      const servesPlainHttp =
+        hosting.distributionUrl.startsWith('http://') || hosting.frontDoor.originHandle.protocol === 'http';
+      if (doorAllowsPlainHttp && !cfOverRouter && servesPlainHttp && !isSandboxContext(this)) {
+        registerSharedConfig(configOwner, 'BLOCKS_ALLOW_PLAIN_HTTP', 'true');
       }
       // CORS_HOSTING_ORIGINS: registered RAW (the unresolved front-door URL token —
       // the CloudFront domain, or the composed edge's) — never escaped here at synth.
@@ -1645,7 +1984,7 @@ export class Hosting extends Construct {
     // ── 11. CfnOutput ────────────────────────────────────────────
     new cdk.CfnOutput(this, 'HostingUrl', {
       value: publicUrl,
-      description: 'Blocks Hosting URL',
+      description: 'AWS CDK Blocks Hosting URL',
     });
 
     // Surface this deploy's build id so a post-deploy liveness poll can confirm
@@ -1686,7 +2025,7 @@ export class Hosting extends Construct {
     }
 
     // ── 12. Role coverage ────────────────────────────────────────
-    // Count every role Hosting created as one of the fronted backend's Blocks
+    // Count every role Hosting created as one of the fronted backend's CDK Blocks
     // roles — including those in the separate us-east-1 stacks (Lambda@Edge,
     // CloudFront monitoring) and the cross-region reference providers, which no
     // aspect on this stack reaches — so the backend's permissions boundary and
@@ -1695,22 +2034,26 @@ export class Hosting extends Construct {
     // Duck-typed (`edgeArn`) rather than `instanceof`, which fails across
     // duplicate aws-cdk-lib copies (hosting's vs core's).
     const edgeFunctions = [...hosting.computeFunctions.values()].filter((fn) => 'edgeArn' in fn);
-    coverHosting(this, boundaryOwner, childrenBefore, edgeFunctions);
+    const helperStacks = coverHosting(this, boundaryOwner, childrenBefore, edgeFunctions);
+    // On a shared app platform, Hosting's resources — here and in the separate
+    // us-east-1 stacks — are the app's own: tag them `app=<id>` like the backend's,
+    // so the platform's tag-scoped execution policy and boundary see them as its.
+    if (appIdentity) tagAppResources([this, ...helperStacks], appIdentity.id);
   }
 
   /**
    * Build the config.json payload from props.
    *
-   * When `api` is provided, the config normally uses a relative `/aws-blocks/api`
+   * When `api` is provided, the config normally uses a relative `/cdk-blocks/api`
    * URL so the frontend fetches through the same front-door origin (no CORS) —
    * every door that proxies the API subtree same-origin (CloudFront, the composed
    * CF → ALB, the ALB and API-Gateway doors) works this way.
    *
    * The S3-website door is the exception: a static website bucket cannot proxy a
-   * POST to the backend (it answers `/aws-blocks/api` with 405). There is no
+   * POST to the backend (it answers `/cdk-blocks/api` with 405). There is no
    * same-origin proxy, so the client must call the backend cross-origin at its
    * ABSOLUTE RPC URL — which is exactly `props.api.apiUrl` (the BlocksStack
-   * already exposes the full `…/aws-blocks/api` endpoint). CORS is already allowed
+   * already exposes the full `…/cdk-blocks/api` endpoint). CORS is already allowed
    * for this origin — the L3 registers the website URL as `CORS_HOSTING_ORIGINS`.
    *
    * `buildId` is stamped under `__blocksBuildId` so a post-deploy liveness poll
@@ -1747,8 +2090,9 @@ export class Hosting extends Construct {
       throw new Error('Composed CF → ALB door: the ALB router was not provisioned by the hosting construct.');
     }
     // The edge layer's settings: `frontDoor.features.edge`.
-    const edge =
-      typeof props.frontDoor === 'object' && props.frontDoor !== null && props.frontDoor.kind === 'stacked' ? props.frontDoor.features?.edge : undefined;
+    const stacked =
+      typeof props.frontDoor === 'object' && props.frontDoor !== null && props.frontDoor.kind === 'stacked' ? props.frontDoor : undefined;
+    const edge = stacked?.features?.edge;
     const { result } = buildFrontDoor(
       this,
       cloudFrontEdgeDoor,
@@ -1765,6 +2109,8 @@ export class Hosting extends Construct {
         },
         contentSecurityPolicy: edge?.contentSecurityPolicy,
         webAclArn: edge?.waf?.webAclArn,
+        // The stacked door's opt-out of `OriginSecretOverPlainHttpError`: the edge enforces it.
+        allowPlainHttp: stacked?.allowPlainHttp === true,
       },
       { wiringCheck: false },
     );
@@ -1859,7 +2205,7 @@ export class Hosting extends Construct {
     // Attach the same security-headers / CSP policy the distribution's static,
     // SSR and image behaviors carry. Without it the API and auth responses go
     // to the viewer with no security headers, while the static root has them —
-    // the gap reported for the proxied `/aws-blocks/api` and `/aws-blocks/auth/*`
+    // the gap reported for the proxied `/cdk-blocks/api` and `/cdk-blocks/auth/*`
     // behaviors.
     // The viewer-request function stamps the viewer's host for the handlers behind
     // the gateway (CloudFront forwards the gateway's own `Host`): they take it when
@@ -1874,7 +2220,7 @@ export class Hosting extends Construct {
 
     // On the `cloudfront` tier, a namespace on a container compute skips the
     // gateway: its exact path goes straight to the container's load balancer.
-    // Added before `/aws-blocks/api/*`, which would otherwise match first. Synth
+    // Added before `/cdk-blocks/api/*`, which would otherwise match first. Synth
     // checks the distribution's final behavior count against the door's
     // `quotas.cacheBehaviors` (the construction-time check can't see these).
     addDirectApiBehaviors(distribution, api._apiDirectRoutes ?? [], apiBehaviorOptions, {
@@ -1893,6 +2239,10 @@ export class Hosting extends Construct {
     // via the route loop below) so it's emitted exactly once even with multiple
     // `Auth` instances.
     distribution.addBehavior(`${BLOCKS_AUTH_PREFIX}/*`, apiGatewayOrigin, apiBehaviorOptions);
+
+    // The legacy `/aws-blocks/*` alias of the whole subtree, for clients and
+    // registered callbacks that predate the rename. The gateway serves it too.
+    distribution.addBehavior(`${LEGACY_BLOCKS_NAMESPACE}/*`, apiGatewayOrigin, apiBehaviorOptions);
 
     for (const { path, pattern } of rawRouteBehaviors(ownerRootId)) {
       if (pattern.endsWith('/*')) {
@@ -1918,8 +2268,49 @@ export class Hosting extends Construct {
 }
 
 /**
+ * Fail synth when `distribution` has custom error responses for 4xx codes and the
+ * backend it fronts has namespaces created with `httpErrorStatus: true`:
+ * CloudFront applies error responses distribution-wide, so such a namespace's
+ * 403 / 404 (whichever codes are mapped) reaches the browser as the error page
+ * instead of the JSON-RPC body, and the typed client cannot read it.
+ *
+ * This was a synth warning; it is an error because a warning still deploys a
+ * client that receives HTML where it expects a JSON-RPC body, and CloudFront
+ * cannot scope error responses away from `/cdk-blocks/*`.
+ *
+ * @throws HostingError('HttpErrorStatusErrorPagesError') naming the namespaces and the mapped codes.
+ */
+function assertHttpErrorStatusNotShadowed(distribution: Distribution, api: object): void {
+  const exports: unknown = Reflect.get(api, HTTP_ERROR_STATUS_EXPORTS);
+  if (!Array.isArray(exports) || exports.length === 0) return;
+  const cfn = distribution.node.defaultChild;
+  if (!(cfn instanceof cdk.aws_cloudfront.CfnDistribution)) return;
+  // Resolve only the error responses (fixed at construction), never the whole
+  // config: resolving would cache lazies, such as the behaviors, before they are final.
+  const config: unknown = cfn.distributionConfig;
+  const raw: unknown = config && typeof config === 'object' ? Reflect.get(config, 'customErrorResponses') : undefined;
+  const responses: unknown = raw === undefined ? undefined : cdk.Stack.of(distribution).resolve(raw);
+  const codes = (Array.isArray(responses) ? responses : [])
+    .map((r: unknown) => (r && typeof r === 'object' ? Reflect.get(r, 'errorCode') : undefined))
+    .filter((c): c is number => typeof c === 'number' && c >= 400 && c <= 499);
+  if (codes.length === 0) return;
+  const list = [...new Set(codes)].sort().join(', ');
+  const resolution =
+    "Remove the 4xx error pages (`errorPages.notFound`, a build's own 404 page), " +
+    'or turn `httpErrorStatus` off for these namespaces.';
+  throw new HostingError('HttpErrorStatusErrorPagesError', {
+    message:
+      `API namespace${exports.length > 1 ? 's' : ''} ${exports.map((e) => `'${e}'`).join(', ')} ` +
+      `use${exports.length > 1 ? '' : 's'} \`httpErrorStatus: true\`, but this CloudFront distribution maps HTTP ${list} to an error page, ` +
+      'and CloudFront applies that to the proxied API too (`/cdk-blocks/*`): such a response would reach the client as the HTML page ' +
+      `instead of its JSON-RPC error, which the typed client cannot read. ${resolution}`,
+    resolution,
+  });
+}
+
+/**
  * The CloudFront behavior pattern for each RawRoute owned by `ownerRootId` —
- * the paths, beyond the reserved `/aws-blocks/*` subtree, that must reach the
+ * the paths, beyond the reserved `/cdk-blocks/*` subtree, that must reach the
  * backend. De-duplicated, in registration order; a parameterized route
  * (`/hooks/{id}`) becomes its prefix wildcard (`/hooks/*`).
  *
@@ -2040,11 +2431,24 @@ function toL3FrontDoor(frontDoor: HostingFrontDoor<HostingDomain> | null | undef
   }
   switch (frontDoor.kind) {
     case 'alb':
-      return { kind: 'alb', vpc: frontDoor.vpc, internal: frontDoor.internal, certificate: frontDoor.certificate, features };
+      return {
+        kind: 'alb',
+        vpc: frontDoor.vpc,
+        internal: frontDoor.internal,
+        certificate: frontDoor.certificate,
+        ...(frontDoor.allowPlainHttp !== undefined ? { allowPlainHttp: frontDoor.allowPlainHttp } : {}),
+        features,
+      };
     case 'apiGateway':
       return { kind: 'apiGateway', api: frontDoor.api, certificate: frontDoor.certificate, features };
     case 'custom':
-      return { kind: 'custom', door: frontDoor.door, wiringCheck: frontDoor.wiringCheck, features };
+      return {
+        kind: 'custom',
+        door: frontDoor.door,
+        wiringCheck: frontDoor.wiringCheck,
+        ...(frontDoor.allowPlainHttp !== undefined ? { allowPlainHttp: frontDoor.allowPlainHttp } : {}),
+        features,
+      };
     default:
       throw new HostingError('UnsupportedFrontDoorError', {
         message: `Unknown front door ${JSON.stringify(frontDoor)}.`,
@@ -2054,7 +2458,7 @@ function toL3FrontDoor(frontDoor: HostingFrontDoor<HostingDomain> | null | undef
 }
 
 /** The options the stacked door takes besides `kind`. */
-const STACKED_OPTION_KEYS = new Set(['kind', 'edge', 'router', 'vpc', 'internal', 'certificate', 'features']);
+const STACKED_OPTION_KEYS = new Set(['kind', 'edge', 'router', 'vpc', 'internal', 'certificate', 'allowPlainHttp', 'features']);
 /** The keys of the stacked door's `features.edge`. */
 const STACKED_EDGE_KEYS = new Set(['waf', 'contentSecurityPolicy']);
 
@@ -2079,7 +2483,7 @@ function validateStackedDoor(door: CloudFrontOverRouterFrontDoor): void {
     if (raw[key] !== undefined && !STACKED_OPTION_KEYS.has(key)) {
       throw option(
         `\`frontDoor.${key}\` is not an option of the 'stacked' front door.`,
-        'Remove it. The stacked door takes: frontDoor.edge, frontDoor.router, frontDoor.vpc, frontDoor.internal, frontDoor.certificate, and `frontDoor.features`.',
+        'Remove it. The stacked door takes: frontDoor.edge, frontDoor.router, frontDoor.vpc, frontDoor.internal, frontDoor.certificate, frontDoor.allowPlainHttp, and `frontDoor.features`.',
       );
     }
   }
@@ -2091,6 +2495,9 @@ function validateStackedDoor(door: CloudFrontOverRouterFrontDoor): void {
   }
   if (raw.internal !== undefined && typeof raw.internal !== 'boolean') {
     throw option(`\`frontDoor.internal\` must be true or false (got ${JSON.stringify(raw.internal)}).`, 'Pass a boolean.');
+  }
+  if (raw.allowPlainHttp !== undefined && typeof raw.allowPlainHttp !== 'boolean') {
+    throw option(`\`frontDoor.allowPlainHttp\` must be true or false (got ${JSON.stringify(raw.allowPlainHttp)}).`, 'Pass a boolean.');
   }
   if (door.certificate && !door.features?.router?.domain) {
     throw new HostingError('StackedRouterCertificateNeedsDomainError', {
@@ -2158,11 +2565,16 @@ function validateStackedDoor(door: CloudFrontOverRouterFrontDoor): void {
  * assert the build-id stamp — half of the `--wait-live` contract — directly,
  * without reaching into the hashed `BucketDeployment` asset.
  *
- * When `api` is provided, the config uses a relative `/aws-blocks/api` URL so
+ * When `api` is provided, the config uses a relative `/cdk-blocks/api` URL so
  * the frontend fetches through the same CloudFront domain (no CORS). `buildId`
  * is stamped under `__blocksBuildId` so a post-deploy liveness poll can tell
  * this deploy's config from a previously-served one during the CloudFront
  * cutover (see `scripts/wait-live.ts`); the rest of the body is deploy-invariant.
+ *
+ * Every visitor can read this body at `/.blocks-sandbox/config.json`, in every
+ * stage. Keep it to values the browser receives anyway: never add the account,
+ * the stack name, an ARN, or any other deploy-time value the page does not
+ * already see in its own requests.
  */
 export function buildConfigJson(props: HostingProps, buildId: string): Record<string, unknown> {
   // `frontDoor: 'none'` (S3 website) cannot proxy the API same-origin, so the

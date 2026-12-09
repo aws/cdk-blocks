@@ -1,9 +1,13 @@
 # Signing in with OIDC
 
+The backend exports its `Auth` block's OIDC client with `auth.createOidcApi()`, here as `oidcAuthApi`
+(`export const oidcAuthApi = auth.createOidcApi();`). Its `getClient()` returns the client, with the
+block's own sign-in routes:
+
 ```kotlin
 val blocks = Blocks()
-val client = blocks.authApi.getClient()
-val user = client.signIn(AuthApi.GetClient.Provider.Google)
+val client = blocks.oidcAuthApi.getClient()
+val user = client.signIn(OidcAuthApi.GetClient.Provider.Google)
 ```
 
 `signIn` suspends until the flow finishes. Bringing your window to the front afterwards is the
@@ -15,7 +19,7 @@ Android and iOS hand the callback back through a URL scheme the operating system
 so the scheme is build-time configuration:
 
 ```kotlin
-awsBlocks {
+cdkBlocks {
     oidc {
         relayTo = "com.yourcompany.yourapp://auth/callback"
     }
@@ -42,7 +46,7 @@ it per outcome, from a JVM source set:
 
 ```kotlin
 client.signIn(
-    provider = AuthApi.GetClient.Provider.Google,
+    provider = OidcAuthApi.GetClient.Provider.Google,
     options = OidcSignInOptions(
         OidcSignInPlatformOptions(
             // Send the browser to your own page, so the user ends on a real domain.
@@ -96,12 +100,12 @@ spec names an OIDC client's providers, the method's object gets a `Provider` enu
 returns a client typed by it:
 
 ```kotlin
-val client = blocks.authApi.getClient()        // OidcClient<AuthApi.GetClient.Provider>
-val user = client.signIn(AuthApi.GetClient.Provider.Google)
+val client = blocks.oidcAuthApi.getClient()        // OidcClient<OidcAuthApi.GetClient.Provider>
+val user = client.signIn(OidcAuthApi.GetClient.Provider.Google)
 
 // A sign-in screen. `entries` is what the spec named when it was generated; `client.providers` is
 // what the deployed backend reports now, so the screen shows the providers both agree on.
-AuthApi.GetClient.Provider.entries
+OidcAuthApi.GetClient.Provider.entries
     .filter { it.providerName in client.providers }
     .forEach { provider ->
         Button(onClick = { scope.launch { client.signIn(provider) } }) {
@@ -117,7 +121,7 @@ does:
 
 ```kotlin
 // Restoring a provider read from a saved session, or off a deep-link callback
-val provider = AuthApi.GetClient.Provider.fromProviderName(saved) ?: return
+val provider = OidcAuthApi.GetClient.Provider.fromProviderName(saved) ?: return
 client.signIn(provider)
 ```
 
@@ -128,7 +132,7 @@ When the spec does not name them — the providers resolved to plain strings —
 // Signing in by name is an extension on this one instantiation, so it needs importing.
 import com.aws.blocks.kotlin.oidc.signIn
 
-val client = blocks.authApi.getClient()        // OidcClient<AnyProvider>
+val client = blocks.oidcAuthApi.getClient()        // OidcClient<AnyProvider>
 val user = client.signIn("google")
 ```
 
@@ -138,8 +142,20 @@ an `AnyProvider` was expected rather than a missing import.
 When the method's object already uses the name `Provider`, the enum is `ResultProvider` and codegen
 prints a `kotlin:` warning that names it.
 
+## Restoring a session
+
+`authState` starts out `Loading`. `client.restore()` asks the backend for the session its cookie
+holds, returns the user (and sets `authState` to signed in) or `null` (signed out). If the backend
+could not answer it throws, leaving `authState` as it was: an `ApiException` when the backend said
+why, otherwise a `TransportException`.
+
 ## Signing out
 
 `client.signOut()` revokes the session server-side and expires the session cookie as part of its
-response, which is what clears it locally. See
-[runtime configuration](runtime-configuration.md#signing-out).
+response, which is what clears it locally. Only that cookie goes: another `Auth` block sharing the
+jar stays signed in. It returns the identity provider's logout URL, or `null`; open it to end the
+provider's own session too. `authState` is set to signed out even when the request fails, and the
+failure is thrown afterwards. A 503 `ApiException` named `SignOutIncompleteException`
+(`e.isBlocksError("SignOutIncompleteException")`) means the cookie was cleared but the backend kept
+its session.
+See [runtime configuration](runtime-configuration.md#signing-out).

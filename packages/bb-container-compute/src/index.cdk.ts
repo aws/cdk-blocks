@@ -3,13 +3,13 @@
 
 /**
  * A container-backed {@link Compute}: a long-lived AWS Fargate service that runs
- * the Blocks backend as a persistent process and self-starts its owned event
+ * the CDK Blocks backend as a persistent process and self-starts its owned event
  * pollers (see core's `runContainer`). Selected by the public `Compute` block
  * when a workload's capabilities exceed Lambda's envelope (a wall-clock budget
  * over 15 minutes, an explicit CPU request, a long-lived process, or a custom
  * image).
  *
- * The tasks run AS the shared Blocks execution role (`this.executionRole`), so
+ * The tasks run AS the shared CDK Blocks execution role (`this.executionRole`), so
  * every Building Block's grants reach the container exactly as they reach the
  * Lambda handler — no per-compute least-privilege analysis, matching the shared
  * handler's trust boundary.
@@ -26,8 +26,8 @@
 
 import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { ContainerScaling, ScalingSignal, ScopeParent } from '@aws-blocks/core';
-import { getConfigDeployment, getConfigLocation } from '@aws-blocks/core/cdk';
+import type { ContainerScaling, ScalingSignal, ScopeParent } from '@aws-cdk-blocks/core';
+import { getConfigDeployment, getConfigLocation } from '@aws-cdk-blocks/core/cdk';
 import {
 	API_LISTENER_PORTS,
 	CONTAINER_HTTP_PORT,
@@ -41,7 +41,8 @@ import {
 	getVpcContext,
 	initializeVpc,
 	registerVpcRequirements,
-} from '@aws-blocks/core/cdk/internal';
+	sourceScopedConditions,
+} from '@aws-cdk-blocks/core/cdk/internal';
 import * as cdk from 'aws-cdk-lib';
 import type { IWidget } from 'aws-cdk-lib/aws-cloudwatch';
 import * as cloudwatch from 'aws-cdk-lib/aws-cloudwatch';
@@ -53,6 +54,13 @@ import { LogGroup } from 'aws-cdk-lib/aws-logs';
 import * as s3assets from 'aws-cdk-lib/aws-s3-assets';
 import type * as sqs from 'aws-cdk-lib/aws-sqs';
 import { bundleContainerAsset } from './bundle.js';
+import {
+	CUSTOM_IMAGE_APP_DIR,
+	DEFAULT_CONTAINER_APP_DIR,
+	DEFAULT_CONTAINER_IMAGE,
+	DEFAULT_CONTAINER_USER,
+	DEFAULT_CONTAINER_WORKDIR,
+} from './default-image.js';
 import {
 	buildContainerApiWidgets,
 	buildContainerHealthWidgets,
@@ -131,18 +139,8 @@ const STOP_TIMEOUT_SECONDS = 120;
  */
 const DRAIN_GRACE_SECONDS = STOP_TIMEOUT_SECONDS - 10;
 
-/**
- * Default container image when the workload didn't set `image`. A stock, public,
- * AWS-hosted Node image on the SAME Node major as the Lambda runtime
- * ({@link DEFAULT_NODE_RUNTIME}, Node 24), so container and function behavior
- * match. Pulled remotely by ECS at task start — Blocks builds NO image, so a
- * deploy never needs a local Docker daemon. The app code is delivered separately
- * as an S3 asset and fetched at boot (see `bootstrap.mjs`).
- */
-const DEFAULT_CONTAINER_IMAGE = 'public.ecr.aws/docker/library/node:24-slim';
-
-/** Absolute in-container path the bootstrap runs from (also runs itself from here). */
-const BOOTSTRAP_PATH = '/app/bootstrap.mjs';
+/** File name of the bootstrap inside the boot directory (it runs itself from there). */
+const BOOTSTRAP_FILE = 'bootstrap.mjs';
 
 /** SQS queue URLs an AsyncJob assigned to a container registers here so the compute's
  * queue-depth autoscaling can sum them. Keyed per compute via a Symbol on the instance. */
@@ -155,6 +153,18 @@ function hashPath(value: string): number {
 		hash = Math.imul(hash ^ char.charCodeAt(0), 0x01000193) >>> 0;
 	}
 	return hash;
+}
+
+/**
+ * The path a listener rule's construct ID and priority are derived from: the
+ * routed path with the `/cdk-blocks` prefix written as the pre-rename
+ * `/aws-blocks`. Rules deployed before the rename keep their logical ID and
+ * priority, so CloudFormation updates their path condition in place instead of
+ * replacing them, which could fail with `PriorityInUse` if the replacement's
+ * priority hashed onto a rule still deployed. The rule still matches `path`.
+ */
+function ruleIdentityPath(path: string): string {
+	return path.startsWith('/cdk-blocks/') ? `/aws-blocks${path.slice('/cdk-blocks'.length)}` : path;
 }
 
 /**
@@ -259,10 +269,10 @@ export class ContainerCompute extends ComputeBase {
 		// Honor a customer-provided VPC: if `defaults.vpc.network` was set, the
 		// backend published a `source: 'provided'` context before this import, so
 		// it's already discoverable here — reuse it. Otherwise derive the one shared
-		// Blocks VPC on the backend root (fixed id, so N containers share ONE VPC and
+		// CDK Blocks VPC on the backend root (fixed id, so N containers share ONE VPC and
 		// placement is order-independent) and publish it as a `source: 'derived'`
 		// context. The `derived` tag is what keeps a stateful block (Database) from
-		// auto-joining this VPC: joining a Blocks-derived VPC would move an existing
+		// auto-joining this VPC: joining a CDK Blocks-derived VPC would move an existing
 		// cluster on a routine change (e.g. adding this container) and replace it.
 		// Stateless compute (this container, Lambda) shares it freely.
 		const existingContext = getVpcContext(this);
@@ -286,7 +296,7 @@ export class ContainerCompute extends ComputeBase {
 			return;
 		}
 
-		// Run AS the shared Blocks execution role (task role) so every BB grant
+		// Run AS the shared CDK Blocks execution role (task role) so every BB grant
 		// reaches the container. Append the ecs-tasks trust principal to the shared
 		// role's assume policy — added here (not in core) so the role only trusts
 		// ECS when a container compute exists. Done once per stack.
@@ -300,7 +310,7 @@ export class ContainerCompute extends ComputeBase {
 			cpu,
 			memoryLimitMiB,
 			// ARM64 (Graviton): cheaper at equal performance and matches the arm64
-			// Node base image. Blocks defaults Lambda to arm64 too. A custom `image`
+			// Node base image. CDK Blocks defaults Lambda to arm64 too. A custom `image`
 			// must therefore be arm64 (multi-arch images resolve automatically).
 			runtimePlatform: {
 				cpuArchitecture: ecs.CpuArchitecture.ARM64,
@@ -330,11 +340,18 @@ export class ContainerCompute extends ComputeBase {
 		workerAsset.grantRead(taskRole);
 		pkgAsset.grantRead(taskRole);
 
+		// The default image runs as its unprivileged `node` user, booting from a
+		// directory that user owns. A custom image keeps its own default user (it
+		// may need root, or already run as a user of its own) and the `/app` boot
+		// directory, so existing custom images behave exactly as before.
+		const usesDefaultImage = options?.image === undefined;
+		const appDir = usesDefaultImage ? DEFAULT_CONTAINER_APP_DIR : CUSTOM_IMAGE_APP_DIR;
+
 		this.container = this.taskDefinition.addContainer('Backend', {
 			// Stock public Node image by default, or the customer's image verbatim —
 			// either way via fromRegistry (a remote pull, never a local build). The
 			// image supplies the runtime environment (it must provide Node 24 on
-			// PATH); Blocks injects the app code at boot via the command override.
+			// PATH); CDK Blocks injects the app code at boot via the command override.
 			image: ecs.ContainerImage.fromRegistry(options?.image ?? DEFAULT_CONTAINER_IMAGE),
 			// Override the image's entrypoint/command: write the bootstrap to disk
 			// from a base64 arg (so no extra object to fetch), then run it. The
@@ -343,7 +360,12 @@ export class ContainerCompute extends ComputeBase {
 			// sanctioned ECS "generic image + command override" pattern; see
 			// bootstrap.mjs.
 			entryPoint: ['node', '-e'],
-			command: [this.buildBootstrapLauncher(assetPath)],
+			command: [this.buildBootstrapLauncher(assetPath, appDir)],
+			// Not root: ports 8080/8081 aren't privileged and the boot dir is owned
+			// by this user. The image sets no WORKDIR, so start in the user's home
+			// rather than the root-owned `/`, so relative writes work. Both are
+			// omitted for a custom image (its own USER and WORKDIR apply).
+			...(usesDefaultImage ? { user: DEFAULT_CONTAINER_USER, workingDirectory: DEFAULT_CONTAINER_WORKDIR } : {}),
 			logging: ecs.LogDrivers.awsLogs({ streamPrefix: 'blocks', logGroup: this.logGroup }),
 			environment: {
 				NODE_ENV: 'production',
@@ -352,6 +374,8 @@ export class ContainerCompute extends ComputeBase {
 				BLOCKS_CONFIG_KEY: configKey,
 				BLOCKS_COMPUTE_ID: this.fullId,
 				BLOCKS_SERVICE_MODE: 'worker',
+				// Where bootstrap.mjs writes the bundles and main.js finds worker.js.
+				BLOCKS_APP_DIR: appDir,
 				// Where bootstrap.mjs fetches each app bundle from (same bucket; the
 				// three files are individually-keyed S3 assets).
 				BLOCKS_CODE_BUCKET: mainAsset.s3BucketName,
@@ -363,6 +387,7 @@ export class ContainerCompute extends ComputeBase {
 			stopTimeout: cdk.Duration.seconds(STOP_TIMEOUT_SECONDS),
 		});
 		this.container.addEnvironment('BLOCKS_DRAIN_GRACE_SECONDS', String(DRAIN_GRACE_SECONDS));
+		this.scopeExecutionRoleTrust(this.taskDefinition);
 
 		// Leave DesiredCount out of the template when autoscaling owns the task
 		// count. CloudFormation sends a declared DesiredCount on every update of the
@@ -504,7 +529,7 @@ export class ContainerCompute extends ComputeBase {
 		loadBalancer.connections.allowTo(
 			tasks,
 			ec2.Port.tcpRange(CONTAINER_PORT, READINESS_PORT),
-			'Blocks container API traffic and readiness',
+			'AWS CDK Blocks container API traffic and readiness',
 		);
 
 		// Register the service with the target group at the CloudFormation level.
@@ -532,13 +557,15 @@ export class ContainerCompute extends ComputeBase {
 				);
 			}
 			// Scoped to the shared listener and named after the path alone
-			// (`/aws-blocks/api/render` → `Route-aws-blocks-api-render`), so moving a
-			// namespace to another container compute updates the rule's target in place
-			// rather than replacing it — a new rule couldn't take the priority the old
-			// one still holds until CloudFormation deletes it.
-			const rule = new elbv2.ApplicationListenerRule(listener, `Route${path.replaceAll('/', '-')}`, {
+			// (`/cdk-blocks/api/render` → `Route-aws-blocks-api-render`, keyed by
+			// {@link ruleIdentityPath}), so moving a namespace to another container
+			// compute updates the rule's target in place rather than replacing it — a
+			// new rule couldn't take the priority the old one still holds until
+			// CloudFormation deletes it.
+			const identity = ruleIdentityPath(path);
+			const rule = new elbv2.ApplicationListenerRule(listener, `Route${identity.replaceAll('/', '-')}`, {
 				listener,
-				priority: this.allocateRulePriority(path, listener),
+				priority: this.allocateRulePriority(path, identity, listener),
 				conditions: [elbv2.ListenerCondition.pathPatterns([path])],
 				action: elbv2.ListenerAction.forward([targetGroup]),
 			});
@@ -562,9 +589,11 @@ export class ContainerCompute extends ComputeBase {
 	 * priority even mid-update). Two paths that hash to the same priority fail
 	 * synth: shifting one to a free priority would make it depend on its neighbours,
 	 * and break a later deploy that removes or adds one. Warns once the shared
-	 * listener passes the load balancer's default rule quota.
+	 * listener passes the load balancer's default rule quota. The priority is
+	 * hashed from `identity` ({@link ruleIdentityPath}), so it is the one the path
+	 * had before the `/cdk-blocks` rename; collisions still name `path`.
 	 */
-	private allocateRulePriority(path: string, listener: elbv2.ApplicationListener): number {
+	private allocateRulePriority(path: string, identity: string, listener: elbv2.ApplicationListener): number {
 		// Each priority keeps the path holding it and the path of the compute that routed it,
 		// so a collision names both namespaces and where each one runs.
 		const taken = getOrCreateOnRoot(
@@ -572,7 +601,7 @@ export class ContainerCompute extends ComputeBase {
 			API_RULE_PRIORITIES,
 			() => new Map<number, { path: string; compute: string }>(),
 		);
-		const priority = 1 + (hashPath(path) % MAX_RULE_PRIORITY);
+		const priority = 1 + (hashPath(identity) % MAX_RULE_PRIORITY);
 		const holder = taken.get(priority);
 		if (holder !== undefined) {
 			throw new Error(
@@ -583,7 +612,7 @@ export class ContainerCompute extends ComputeBase {
 		taken.set(priority, { path, compute: this.node.path });
 		if (taken.size === DEFAULT_RULES_PER_LOAD_BALANCER + 1) {
 			cdk.Annotations.of(listener).addWarningV2(
-				'@aws-blocks/bb-container-compute:api-rule-quota',
+				'@aws-cdk-blocks/bb-container-compute:api-rule-quota',
 				`More than ${DEFAULT_RULES_PER_LOAD_BALANCER} container API namespaces share one load balancer, over its ` +
 					`default quota of ${DEFAULT_RULES_PER_LOAD_BALANCER} listener rules: request an increase of "Rules per ` +
 					'Application Load Balancer" before deploying.',
@@ -830,7 +859,7 @@ export class ContainerCompute extends ComputeBase {
 		if (roleAny[KEY]) return;
 		if (!(role instanceof Role)) {
 			throw new Error(
-				'ContainerCompute requires the shared Blocks execution role to be a concrete iam.Role to add its ecs-tasks trust',
+				'ContainerCompute requires the shared AWS CDK Blocks execution role to be a concrete iam.Role to add its ecs-tasks trust',
 			);
 		}
 		const stack = cdk.Stack.of(role);
@@ -839,13 +868,28 @@ export class ContainerCompute extends ComputeBase {
 				effect: cdk.aws_iam.Effect.ALLOW,
 				principals: [new ServicePrincipal('ecs-tasks.amazonaws.com')],
 				actions: ['sts:AssumeRole'],
-				conditions: {
-					StringEquals: { 'aws:SourceAccount': stack.account },
-					ArnLike: { 'aws:SourceArn': `arn:${stack.partition}:ecs:${stack.region}:${stack.account}:*` },
-				},
+				conditions: sourceScopedConditions(stack, 'ecs', '*'),
 			}),
 		);
 		roleAny[KEY] = true;
+	}
+
+	/**
+	 * Scope the trust of the task execution role CDK creates for `taskDefinition`
+	 * (image pull and log delivery; it exists once a container with a log driver
+	 * is added) the same way as the task-role trust in {@link appendEcsTrustOnce}:
+	 * `aws:SourceAccount` + an `arn:<partition>:ecs:<region>:<account>:*`
+	 * `aws:SourceArn`. CDK renders that role with a single `ecs-tasks` trust
+	 * statement and no prop to shape it, so its condition is set by override.
+	 */
+	private scopeExecutionRoleTrust(taskDefinition: ecs.FargateTaskDefinition): void {
+		const cfnRole = taskDefinition.executionRole?.node.defaultChild;
+		if (!cfnRole || !cdk.CfnResource.isCfnResource(cfnRole)) return;
+		const stack = cdk.Stack.of(taskDefinition);
+		cfnRole.addPropertyOverride(
+			'AssumeRolePolicyDocument.Statement.0.Condition',
+			sourceScopedConditions(stack, 'ecs', '*'),
+		);
 	}
 
 	/**
@@ -891,23 +935,26 @@ export class ContainerCompute extends ComputeBase {
 	 * The container's own code (`main.js`/`worker.js`) lives in S3 and is fetched
 	 * at boot — but the fetcher itself (`bootstrap.mjs`) can't be fetched the same
 	 * way without a chicken-and-egg. So we inline the committed `bootstrap.mjs`
-	 * verbatim: write it to {@link BOOTSTRAP_PATH} and import it. The script then
+	 * verbatim: write it to `<appDir>/bootstrap.mjs` and import it. The script then
 	 * reads `BLOCKS_CODE_BUCKET`/`BLOCKS_CODE_PREFIX`, downloads the bundles with
 	 * the task role, and execs the parent. No extra S3 round-trip for the booter,
 	 * and nothing baked into the image.
 	 *
 	 * @param assetDir - the synth-time asset dir containing `bootstrap.mjs`.
+	 * @param appDir - the in-container boot directory (writable by the container
+	 *   user): the default image's non-root dir, or `/app` for a custom image.
 	 */
-	private buildBootstrapLauncher(assetDir: string): string {
+	private buildBootstrapLauncher(assetDir: string, appDir: string): string {
 		const bootstrapSource = readFileSync(join(assetDir, 'bootstrap.mjs'), 'utf8');
 		const b64 = Buffer.from(bootstrapSource, 'utf8').toString('base64');
 		// Write the ESM bootstrap to disk, then import() it (node -e runs CJS, so we
 		// can't inline ESM syntax directly — import() of a file works from CJS).
+		const bootstrapPath = `${appDir}/${BOOTSTRAP_FILE}`;
 		return [
 			'const {writeFileSync,mkdirSync}=require("node:fs");',
-			'mkdirSync("/app",{recursive:true});',
-			`writeFileSync(${JSON.stringify(BOOTSTRAP_PATH)},Buffer.from(${JSON.stringify(b64)},"base64"));`,
-			`import(${JSON.stringify(BOOTSTRAP_PATH)}).catch(e=>{console.error(e);process.exit(1);});`,
+			`mkdirSync(${JSON.stringify(appDir)},{recursive:true});`,
+			`writeFileSync(${JSON.stringify(bootstrapPath)},Buffer.from(${JSON.stringify(b64)},"base64"));`,
+			`import(${JSON.stringify(bootstrapPath)}).catch(e=>{console.error(e);process.exit(1);});`,
 		].join('');
 	}
 }

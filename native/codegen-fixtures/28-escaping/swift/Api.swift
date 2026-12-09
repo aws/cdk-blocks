@@ -17,7 +17,7 @@ public final nonisolated class Api: Sendable {
     public func get_x(id: String) async throws -> Widget {
         let request = BlocksRequest(method: "api.get$x", params: [id], id: BlocksRequest.nextId())
         let result = try await client.execute(request)
-        guard let result else { throw RPCError(message: "Unexpected null result for api.get$x") }
+        guard let result else { throw TransportError(message: "Unexpected null result for api.get$x") }
         return try JSONDecoder().decode(Widget.self, from: result)
     }
 
@@ -25,23 +25,31 @@ public final nonisolated class Api: Sendable {
     public func doAction(input: DoAction.Input) async throws -> DoAction.Result {
         let request = BlocksRequest(method: "api.doAction", params: [input], id: BlocksRequest.nextId())
         let result = try await client.execute(request)
-        guard let result else { throw RPCError(message: "Unexpected null result for api.doAction") }
+        guard let result else { throw TransportError(message: "Unexpected null result for api.doAction") }
         return try JSONDecoder().decode(DoAction.Result.self, from: result)
     }
 
     public enum DoAction {
 
-        public struct Create$: Codable {
+        public struct ActionCreate_: Codable, Sendable {
             public let title: String
+
+            public init(title: String) {
+                self.title = title
+            }
         }
 
-        public struct Re$move: Codable {
+        public struct ActionRe_Move: Codable, Sendable {
             public let id: String
+
+            public init(id: String) {
+                self.id = id
+            }
         }
 
-        public enum Input: Codable {
-            case create$(Create$)
-            case re$move(Re$move)
+        public enum Input: Codable, Sendable {
+            case actionCreate_(ActionCreate_)
+            case actionRe_Move(ActionRe_Move)
 
             enum CodingKeys: String, CodingKey {
                 case action
@@ -50,10 +58,10 @@ public final nonisolated class Api: Sendable {
             public func encode(to encoder: Encoder) throws {
                 var container = encoder.container(keyedBy: CodingKeys.self)
                 switch self {
-                case .create$(let params):
+                case .actionCreate_(let params):
                     try container.encode("create$", forKey: .action)
                     try params.encode(to: encoder)
-                case .re$move(let params):
+                case .actionRe_Move(let params):
                     try container.encode("re$move", forKey: .action)
                     try params.encode(to: encoder)
                 }
@@ -63,16 +71,20 @@ public final nonisolated class Api: Sendable {
                 let container = try decoder.container(keyedBy: CodingKeys.self)
                 let disc = try container.decode(String.self, forKey: .action)
                 switch disc {
-                case "create$": self = .create$(try Create$(from: decoder))
-                case "re$move": self = .re$move(try Re$move(from: decoder))
+                case "create$": self = .actionCreate_(try ActionCreate_(from: decoder))
+                case "re$move": self = .actionRe_Move(try ActionRe_Move(from: decoder))
                 default:
                     throw DecodingError.dataCorruptedError(forKey: .action, in: container, debugDescription: "Unknown value: \(disc)")
                 }
             }
         }
 
-        public struct Result: Codable {
+        public struct Result: Codable, Sendable {
             public let ok: Bool
+
+            public init(ok: Bool) {
+                self.ok = ok
+            }
         }
     }
 }

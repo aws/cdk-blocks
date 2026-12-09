@@ -14,7 +14,7 @@ import * as cdk from 'aws-cdk-lib';
 import type { Construct } from 'constructs';
 import { Template, Match } from 'aws-cdk-lib/assertions';
 import { RetentionDays } from 'aws-cdk-lib/aws-logs';
-import { Scope, DEFAULT_NODE_RUNTIME, BlocksPresets, type BlocksDefaults } from '@aws-blocks/core/cdk';
+import { Scope, DEFAULT_NODE_RUNTIME, BlocksPresets, type BlocksDefaults } from '@aws-cdk-blocks/core/cdk';
 import { FileBucket } from './index.cdk.js';
 import { deriveBucketName } from './bucket-name.js';
 
@@ -55,13 +55,6 @@ function setup(defaults: BlocksDefaults = BlocksPresets.production): { stack: St
   const parent = new Scope('app');
   return { stack, parent };
 }
-
-test('CDK: default FileBucket provisions an S3 bucket', () => {
-  const { stack, parent } = setup();
-  new FileBucket(parent, 'uploads');
-  const template = Template.fromStack(stack);
-  template.resourceCountIs('AWS::S3::Bucket', 1);
-});
 
 test('CDK: FileBucket.fromExisting does NOT provision a bucket (regression)', () => {
   const { stack, parent } = setup();
@@ -440,6 +433,52 @@ test('CDK: explicit-origin CORS with a mutating method is allowed', () => {
   );
 });
 
+test('CDK: CORS origins are written in lower case, as browsers send them', () => {
+  // An Application Load Balancer's DNS name keeps the capitals of its generated
+  // name (`http://my-app-Hosti-AbCdEf-123.us-west-2.elb.amazonaws.com`), and so
+  // does the `HostingUrl` output of the ALB door. A browser lower-cases the host
+  // in its `Origin` header, and S3 compares `AllowedOrigin` case-sensitively, so
+  // an origin copied from `HostingUrl` would never match.
+  const { parent, stack } = setup();
+  new FileBucket(parent, 'uploads', {
+    corsRules: [
+      {
+        allowedOrigins: ['http://my-App-Hosti-AbCdEf12GhIj-1234567890.us-west-2.elb.amazonaws.com', 'HTTPS://*.Example.com'],
+        allowedMethods: ['GET', 'PUT'],
+      },
+    ],
+  });
+  Template.fromStack(stack).hasResourceProperties('AWS::S3::Bucket', {
+    CorsConfiguration: {
+      CorsRules: [
+        Match.objectLike({
+          AllowedOrigins: [
+            'http://my-app-hosti-abcdef12ghij-1234567890.us-west-2.elb.amazonaws.com',
+            'https://*.example.com',
+          ],
+        }),
+      ],
+    },
+  });
+});
+
+test('CDK: a CORS origin that is a token is passed through unchanged', () => {
+  const { parent, stack } = setup();
+  const origin = cdk.Token.asString({ 'Fn::GetAtt': ['Alb', 'DNSName'] });
+  new FileBucket(parent, 'uploads', {
+    corsRules: [{ allowedOrigins: [`http://${origin}`], allowedMethods: ['GET'] }],
+  });
+  Template.fromStack(stack).hasResourceProperties('AWS::S3::Bucket', {
+    CorsConfiguration: {
+      CorsRules: [
+        Match.objectLike({
+          AllowedOrigins: [{ 'Fn::Join': ['', ['http://', { 'Fn::GetAtt': ['Alb', 'DNSName'] }]] }],
+        }),
+      ],
+    },
+  });
+});
+
 // ── Encryption at rest ──────────────────────────────────────────────────────
 
 const KEY_ARN = 'arn:aws:kms:us-east-1:111122223333:key/abcd-1234';
@@ -521,15 +560,13 @@ test('CDK: the access-log bucket stays SSE-S3 when the data bucket uses SSE-KMS'
   });
 });
 
-test('CDK: an unrecognized encryption value warns and falls back to SSE-S3', () => {
-  const { stack, parent } = setup();
+test('CDK: an unrecognized encryption value fails the synth instead of falling back to SSE-S3', () => {
+  const { parent } = setup();
   // Deliberately invalid input (a typo a JS caller could pass).
-  new FileBucket(parent, 'uploads', { encryption: 'kms' as unknown as 'aws-managed' });
-  const template = Template.fromStack(stack);
-  template.resourceCountIs('AWS::KMS::Key', 0);
-  const warnings = cdk.assertions.Annotations.fromStack(stack).findWarning('*', Match.stringLikeRegexp('Unrecognized encryption'));
-  assert.strictEqual(warnings.length, 1);
-  assert.match(String(warnings[0].entry.data), /\[ack: @aws-blocks\/bb-file-bucket:UnknownEncryption\]/);
+  assert.throws(
+    () => new FileBucket(parent, 'uploads', { encryption: 'kms' as unknown as 'aws-managed' }),
+    /Unrecognized encryption 'kms'.*'aws-managed', 'customer-managed', or FileBucket\.fromKmsKey\(arn\)/,
+  );
 });
 
 test('CDK: fromExisting ignores encryption (no key minted for a wrapped bucket)', () => {
@@ -663,7 +700,7 @@ test('CDK: encryption / objectLock alongside fromExisting warn that they are ign
   );
   assert.strictEqual(warnings.length, 1);
   assert.match(String(warnings[0].entry.data), /encryption, objectLock/);
-  assert.match(String(warnings[0].entry.data), /\[ack: @aws-blocks\/bb-file-bucket:OptionsIgnoredForExisting\]/);
+  assert.match(String(warnings[0].entry.data), /\[ack: @aws-cdk-blocks\/bb-file-bucket:OptionsIgnoredForExisting\]/);
 });
 
 test('CDK: fromExisting without encryption / objectLock emits no ignored-options warning', () => {
@@ -671,4 +708,28 @@ test('CDK: fromExisting without encryption / objectLock emits no ignored-options
   new FileBucket(parent, 'wrapped', { bucket: FileBucket.fromExisting('existing') });
   const warnings = cdk.assertions.Annotations.fromStack(stack).findWarning('*', Match.stringLikeRegexp('ignored for a bucket wrapped'));
   assert.strictEqual(warnings.length, 0);
+});
+
+test('CDK: malformed allowedContentTypes / maxUploadBytes throw at synth, also for a wrapped bucket', () => {
+  for (const options of [
+    { allowedContentTypes: [] },
+    { allowedContentTypes: ['image'] },
+    { maxUploadBytes: 0 },
+    { maxUploadBytes: 1.5 },
+  ]) {
+    const { parent } = setup();
+    assert.throws(() => new FileBucket(parent, 'uploads', options), /allowedContentTypes|maxUploadBytes/, JSON.stringify(options));
+    const wrapped = setup();
+    assert.throws(
+      () => new FileBucket(wrapped.parent, 'uploads', { ...options, bucket: FileBucket.fromExisting('existing') }),
+      /allowedContentTypes|maxUploadBytes/,
+      `wrapped: ${JSON.stringify(options)}`,
+    );
+  }
+});
+
+test('CDK: valid upload constraints synth', () => {
+  const { stack, parent } = setup();
+  new FileBucket(parent, 'uploads', { allowedContentTypes: ['image/*', 'application/pdf'], maxUploadBytes: 1024 });
+  Template.fromStack(stack).resourceCountIs('AWS::S3::Bucket', 1);
 });

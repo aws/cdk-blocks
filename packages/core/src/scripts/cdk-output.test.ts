@@ -3,9 +3,9 @@
 import { afterEach, describe, it, mock } from 'node:test';
 import assert from 'node:assert';
 import type { ChildProcess } from 'node:child_process';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -118,6 +118,139 @@ describe('createCdkProgressReporter', () => {
     assert.strictEqual(out.text(), 'Stack | 2 | 10:00:06 AM | UPDATE_ROLLBACK_IN_PROGRESS | AWS::CloudFormation::Stack | Stack\n');
   });
 
+  it('prints synth warnings (location, message, construct path, acknowledgement) once each, on their stream', () => {
+    const out = collectingSink();
+    const err = collectingSink();
+    const reporter = createCdkProgressReporter(out, err);
+    const warning = [
+      'cdk-blocks/index.cdk.ts:33:3',
+      "WARNING The 'alb' front door serves the app over plain HTTP (no certificate), so sign-in travels unencrypted.",
+      '   app-sandbox/Hosting/Hosting',
+      "   Acknowledge with 'Annotation::@aws-cdk-blocks/hosting:PlainHttpFrontDoor'",
+    ];
+    // `cdk deploy` synthesizes, and a sandbox synthesizes first: the same block arrives twice.
+    for (let i = 0; i < 2; i++) {
+      for (const line of ['[Blocks] IAM report: cdk.out/app.blocks-iam.json', ...warning, '']) reporter.line(line, 'stderr');
+      reporter.line("85 feature flags are not configured. Run 'cdk flags --unstable=flags' to learn more.", 'stderr');
+    }
+    reporter.line('[Warning at /App/Bucket] Bucket is public [ack: @aws-cdk-blocks/bb-file-bucket:Public]', 'stderr');
+    reporter.line('✨  Synthesis time: 0.5s', 'stdout');
+    reporter.finish(true);
+    assert.strictEqual(
+      err.text(),
+      [...warning, '[Warning at /App/Bucket] Bucket is public [ack: @aws-cdk-blocks/bb-file-bucket:Public]', ''].join('\n'),
+    );
+    assert.strictEqual(out.text(), '   Synthesizing app...\n');
+  });
+
+  it("keeps each stream's warning state apart: an interleaved line on the other stream neither joins nor splits a warning", () => {
+    const out = collectingSink();
+    const err = collectingSink();
+    const reporter = createCdkProgressReporter(out, err);
+    const block = [
+      'cdk-blocks/index.cdk.ts:33:3',
+      'WARNING Plain HTTP front door.',
+      '   app-sandbox/Hosting/Hosting',
+      "   Acknowledge with 'Annotation::@aws-cdk-blocks/hosting:PlainHttpFrontDoor'",
+    ];
+    for (let i = 0; i < 2; i++) {
+      reporter.line(block[0], 'stderr');
+      reporter.line('  cdk.out/asset.abc/index.mjs  1.2kb', 'stdout'); // esbuild, between location and WARNING
+      reporter.line(block[1], 'stderr');
+      reporter.line('  cdk.out/asset.def/index.mjs  3.4kb', 'stdout'); // esbuild, inside the warning
+      reporter.line(block[2], 'stderr');
+      reporter.line(block[3], 'stderr');
+      reporter.line('', 'stderr');
+    }
+    reporter.finish(true);
+    assert.strictEqual(err.text(), `${block.join('\n')}\n`);
+    assert.strictEqual(out.text(), '');
+  });
+
+  it('keeps every source location of a warning raised at several places, including the "and N more" line', () => {
+    const err = collectingSink();
+    const reporter = createCdkProgressReporter(collectingSink(), err);
+    const block = [
+      'cdk-blocks/index.cdk.ts:33:3',
+      'or cdk-blocks/a.ts:1:1',
+      'or cdk-blocks/b.ts:2:2',
+      'or cdk-blocks/c.ts:3:3',
+      'or cdk-blocks/d.ts:4:4',
+      '(and 2 more...)',
+      'WARNING Shared warning.',
+      '   app/A',
+    ];
+    for (const line of ['unrelated: 1:2', ...block, '']) reporter.line(line, 'stderr');
+    reporter.finish(true);
+    assert.strictEqual(err.text(), `${block.join('\n')}\n`);
+  });
+
+  it('prints a warning on stdout, ends one at a resource event line, flushes one at finish, and reads CRLF blocks', () => {
+    const out = collectingSink();
+    const err = collectingSink();
+    const reporter = createCdkProgressReporter(out, err);
+    reporter.line('WARNING On stdout.\r', 'stdout');
+    reporter.line('   app/Stdout\r', 'stdout');
+    reporter.line('\r', 'stdout');
+    reporter.line('WARNING Before an event.', 'stderr');
+    reporter.line('   app/Evented', 'stderr');
+    reporter.line('  Stack | 1/3 | 10:00:01 AM | UPDATE_FAILED | AWS::S3::Bucket | Bucket Resource creation failed', 'stderr');
+    reporter.line('WARNING Last line.', 'stderr');
+    reporter.line('   app/Last', 'stderr');
+    reporter.finish(false);
+    assert.strictEqual(out.text(), 'WARNING On stdout.\n   app/Stdout\n');
+    assert.strictEqual(
+      err.text(),
+      [
+        'WARNING Before an event.',
+        '   app/Evented',
+        'Stack | 1/3 | 10:00:01 AM | UPDATE_FAILED | AWS::S3::Bucket | Bucket Resource creation failed',
+        'WARNING Last line.',
+        '   app/Last',
+        '',
+      ].join('\n'),
+    );
+  });
+
+  it('ends a warning at a `❌` failure line, prints the failure, and keeps a construct path that names an error', () => {
+    const out = collectingSink();
+    const err = collectingSink();
+    const reporter = createCdkProgressReporter(out, err);
+    for (let synth = 0; synth < 2; synth++) {
+      reporter.line('WARNING Plain HTTP front door.', 'stderr');
+      reporter.line('   app-sandbox/error-pages/Hosting', 'stderr');
+      reporter.line(' ❌  app-sandbox failed: Error: boom', 'stderr');
+    }
+    reporter.finish(false);
+    assert.strictEqual(
+      err.text(),
+      [
+        'WARNING Plain HTTP front door.',
+        '   app-sandbox/error-pages/Hosting',
+        '❌  app-sandbox failed: Error: boom',
+        '❌  app-sandbox failed: Error: boom',
+        '',
+      ].join('\n'),
+    );
+  });
+
+  it("drops OpenNext's expected wrapper/converter ERROR on a Next.js build, and keeps other OpenNext errors", () => {
+    const out = collectingSink();
+    const err = collectingSink();
+    const reporter = createCdkProgressReporter(out, err);
+    for (const line of [
+      '\u001b[31mERROR\u001b[39m Wrapper aws-lambda-streaming and converter aws-apigw-v1 are not compatible. For the wrapper aws-lambda-streaming you should only use the following converters: aws-apigw-v2',
+      'ERROR Wrapper aws-lambda-streaming and converter aws-apigw-v1 are not compatible.',
+      'For the wrapper aws-lambda-streaming you should only use the following converters: aws-apigw-v2',
+      'ERROR Could not build the server function',
+    ]) {
+      reporter.line(line, 'stderr');
+    }
+    reporter.finish(true);
+    assert.strictEqual(err.text(), 'ERROR Could not build the server function\n');
+    assert.strictEqual(out.text(), '');
+  });
+
   it('redraws one progress line in place on a TTY and clears it before the next full line', () => {
     const out = collectingSink();
     const reporter = createCdkProgressReporter(out, collectingSink(), { isTty: true, now: () => 0 });
@@ -218,6 +351,23 @@ describe('createCdkOutput', () => {
     await output.run(process.execPath, fakeCdk(['a', 'b'], ['c'], 0));
     assert.strictEqual(out.text() + err.text(), '');
   });
+
+  it('lastRunOutput returns only the most recent run’s retained lines, and none once dumped', { timeout: 30_000 }, async () => {
+    const err = collectingSink();
+    const output = createCdkOutput({ label: 'cdk destroy', level: 'quiet', stdout: collectingSink(), stderr: err, retainLines: 3 });
+    assert.deepStrictEqual(output.lastRunOutput(), []);
+    await assert.rejects(Promise.resolve(output.run(process.execPath, fakeCdk(['first a', 'first b'], [], 1))));
+    assert.deepStrictEqual(output.lastRunOutput(), ['first a', 'first b']);
+    // The second run's lines only, even while the ring still holds the first run's.
+    await assert.rejects(Promise.resolve(output.run(process.execPath, fakeCdk(['second'], [], 1))));
+    assert.deepStrictEqual(output.lastRunOutput(), ['second']);
+    // A run longer than the ring: what the ring still holds.
+    await assert.rejects(Promise.resolve(output.run(process.execPath, fakeCdk(['1', '2', '3', '4'], [], 1))));
+    assert.deepStrictEqual(output.lastRunOutput(), ['2', '3', '4']);
+    output.printRetained();
+    assert.deepStrictEqual(output.lastRunOutput(), []);
+    assert.deepStrictEqual(createCdkOutput({ label: 'x', level: 'legacy' }).lastRunOutput(), []);
+  });
 });
 
 describe('attachCdkWatchOutput', () => {
@@ -256,17 +406,54 @@ describe('attachCdkWatchOutput', () => {
     const err = collectingSink();
     const child = fakeWatch();
     attachCdkWatchOutput(child, { level: 'normal', stderr: err });
-    child.out.write('Detected change to aws-blocks/index.ts\nbundling chatter\n');
+    child.out.write('Detected change to cdk-blocks/index.ts\nbundling chatter\n');
     child.out.write('[START RequestId: abc] Version: $LATEST\n');
     child.err.write('❌ Deployment failed: Error: Resource handler returned message: boom\n');
     await tick();
     assert.deepStrictEqual(calls, [
-      ['log', '[CDK Watch] Detected change to aws-blocks/index.ts'],
+      ['log', '[CDK Watch] Detected change to cdk-blocks/index.ts'],
       ['error', '[CDK Watch] ❌ Deployment failed: Error: Resource handler returned message: boom'],
     ]);
     assert.match(err.text(), /──── cdk watch output \(3 lines, retained because BLOCKS_LOG_LEVEL=normal\) ────/);
     assert.ok(err.text().includes('bundling chatter\n'));
     assert.ok(!err.text().includes('RequestId'), 'Lambda platform lines are never kept');
+  });
+
+  it('at normal, prints a synth warning a watch deploy raises, once, unless the initial deploy already printed it', async () => {
+    const calls = captureConsole();
+    const child = fakeWatch();
+    const printedWarnings = new Set(['WARNING Already printed.\n   app/Old']);
+    attachCdkWatchOutput(child, { level: 'normal', stderr: collectingSink(), printedWarnings });
+    const fresh = 'cdk-blocks/index.cdk.ts:33:3\nWARNING Plain HTTP front door.\n   app-sandbox/Hosting/Hosting\n';
+    child.err.write(`Detected change to cdk-blocks/index.cdk.ts\n${fresh}WARNING Already printed.\n   app/Old\n\n`);
+    child.err.write(`${fresh}\n`);
+    await tick();
+    child.out.end();
+    child.err.end();
+    await tick();
+    assert.deepStrictEqual(calls, [
+      ['error', '[CDK Watch] Detected change to cdk-blocks/index.cdk.ts'],
+      ['error', '[CDK Watch] cdk-blocks/index.cdk.ts:33:3'],
+      ['error', '[CDK Watch] WARNING Plain HTTP front door.'],
+      ['error', '[CDK Watch]    app-sandbox/Hosting/Hosting'],
+    ]);
+  });
+
+  it('at normal, ends a warning at a `❌` failure line and still prints the failure and dumps the retained lines', async () => {
+    const calls = captureConsole();
+    const err = collectingSink();
+    const child = fakeWatch();
+    attachCdkWatchOutput(child, { level: 'normal', stderr: err });
+    child.err.write('WARNING Plain HTTP front door.\n   app-sandbox/error-pages/Hosting\n');
+    child.err.write(' ❌  app-sandbox failed: Error: boom\n');
+    await tick();
+    assert.deepStrictEqual(calls, [
+      ['error', '[CDK Watch] WARNING Plain HTTP front door.'],
+      ['error', '[CDK Watch]    app-sandbox/error-pages/Hosting'],
+      ['error', '[CDK Watch] ❌  app-sandbox failed: Error: boom'],
+    ]);
+    assert.match(err.text(), /──── cdk watch output \(3 lines, retained because BLOCKS_LOG_LEVEL=normal\) ────/);
+    assert.ok(err.text().includes(' ❌  app-sandbox failed: Error: boom\n'));
   });
 
   it('at quiet, prints nothing until cdk watch exits non-zero, and not when the sandbox is stopping', async () => {
@@ -301,8 +488,8 @@ describe('attachCdkWatchOutput — synth failure inside watch', () => {
   }
   const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
   const SYNTH_CRASH = [
-    "Detected change to 'aws-blocks/index.ts' (type: change). Triggering 'cdk deploy'",
-    '/app/aws-blocks/index.ts:3',
+    "Detected change to 'cdk-blocks/index.ts' (type: change). Triggering 'cdk deploy'",
+    '/app/cdk-blocks/index.ts:3',
     'SyntaxError: Unexpected token }',
   ];
 
@@ -338,7 +525,7 @@ describe('attachCdkWatchOutput — synth failure inside watch', () => {
     await sleep(5);
     assert.ok(calls.includes('[CDK Watch] SyntaxError: Unexpected token }'));
     assert.strictEqual(err.text(), '');
-    child.out.write("Detected change to 'aws-blocks/index.ts' (type: change). Triggering 'cdk deploy'\n");
+    child.out.write("Detected change to 'cdk-blocks/index.ts' (type: change). Triggering 'cdk deploy'\n");
     await sleep(5);
     assert.match(err.text(), /cdk watch output \(3 lines/);
     child.emit('exit', null, 'SIGTERM');
@@ -362,7 +549,7 @@ describe('attachCdkWatchOutput — synth failure inside watch', () => {
       const err = collectingSink();
       const child = fakeWatch();
       attachCdkWatchOutput(child, { level: 'quiet', stderr: err, failureIdleMs: 20 });
-      child.out.write(`Detected change to 'aws-blocks/${file}' (type: change). Triggering 'cdk deploy'\n`);
+      child.out.write(`Detected change to 'cdk-blocks/${file}' (type: change). Triggering 'cdk deploy'\n`);
       // A real hotswap is silent for seconds before its ✅; well past the idle window.
       await sleep(60);
       child.out.write(' ✅  MyStack\n');
@@ -403,7 +590,7 @@ describe('attachCdkWatchOutput — synth failure inside watch', () => {
     child.err.write(SYNTH_CRASH.join('\n') + '\n');
     await sleep(5);
     child.out.write(
-      "Detected change to 'aws-blocks/HttpError.ts' (type: change) while 'cdk deploy' is still running. Will queue for another deployment after this one finishes\n",
+      "Detected change to 'cdk-blocks/HttpError.ts' (type: change) while 'cdk deploy' is still running. Will queue for another deployment after this one finishes\n",
     );
     await sleep(5);
     assert.strictEqual(err.text(), '', 'a queued change does not dump early');
@@ -466,6 +653,79 @@ describe('runDestroyWithRetries failure dump', () => {
     });
     assert.deepStrictEqual(events, []);
   });
+
+  it('stops at once, with no retry, when an operator aborted the destroy', async () => {
+    mock.method(console, 'error', () => {});
+    mock.method(console, 'log', () => {});
+    let attempts = 0;
+    const aborted = new DeployProcessError('aborted', { aborted: true, operatorSignal: 'SIGTERM' });
+    await assert.rejects(
+      runDestroyWithRetries({
+        runDestroy: async () => {
+          attempts++;
+          throw aborted;
+        },
+        listStacks: () => [],
+        emptyBuckets: async () => {},
+        sleep: async () => {},
+        retryDelays: [0, 0],
+      }),
+      (error: unknown) => error === aborted,
+    );
+    assert.strictEqual(attempts, 1);
+  });
+});
+
+describe('createCdkOutput — deferSignals (a real cdk tree)', { skip: process.platform === 'win32' ? 'POSIX signals' : false }, () => {
+  // The sandbox deploy and destroy ran cdk with no signal handling: one SIGTERM (the task runner forwards
+  // it at once) killed the runner and left cdk running, unwatched (JA-2).
+  it('defers a first SIGTERM, and on a second one stops the whole cdk tree and reports the operator signal', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'cdk-defer-'));
+    let cdk = 0;
+    let run: ChildProcess | undefined;
+    try {
+      const pidFile = join(dir, 'cdk.pid');
+      // A real process that only waits to be signalled (this test drives real POSIX signals, not a clock).
+      const grandchild = join(dir, 'cdk.cjs');
+      writeFileSync(grandchild, `require('fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(() => {}, 1000);`);
+      const harness =
+        `const { createCdkOutput } = await import(${JSON.stringify(new URL('./cdk-output.js', import.meta.url).href)});\n` +
+        "const out = createCdkOutput({ label: 'cdk deploy', verb: 'deploy', level: 'verbose' });\n" +
+        // The shell plays npx/npm: the cdk process is a grandchild, as in the real tree.
+        // The paths reach the shell as its positional args, never inside the script, so nothing needs quoting.
+        `try { await out.run('/bin/sh', ['-c', '"$0" "$1"', ${JSON.stringify(process.execPath)}, ${JSON.stringify(grandchild)}], { deferSignals: true }); console.log('DONE'); }\n` +
+        "catch (e) { console.log('ABORTED ' + JSON.stringify({ aborted: e.aborted, operatorSignal: e.operatorSignal })); process.exitCode = 3; }\n";
+      run = spawn(process.execPath, ['--input-type=module', '-e', harness], { stdio: ['ignore', 'pipe', 'pipe'] });
+      let stdout = '';
+      run.stdout?.on('data', (d) => { stdout += d; });
+      const exited = new Promise<number | null>((resolve) => run?.once('exit', (code) => resolve(code)));
+      const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+      const until = async (what: string, check: () => boolean, ms = 10_000) => {
+        for (const deadline = Date.now() + ms; !check(); await new Promise((r) => setTimeout(r, 25))) {
+          if (Date.now() > deadline) assert.fail(`timed out waiting for ${what}; stdout: ${stdout}`);
+        }
+      };
+      await until('cdk to start', () => existsSync(pidFile) && readFileSync(pidFile, 'utf-8') !== '');
+      cdk = Number(readFileSync(pidFile, 'utf-8'));
+      run.kill('SIGTERM');
+      await until('the deferral notice', () => stdout.includes('Ignoring SIGTERM: the deploy is still running'));
+      assert.ok(alive(run.pid ?? 0) && alive(cdk), `a lone SIGTERM stops neither the runner nor cdk; stdout: ${stdout}`);
+      // A real wait: a SIGTERM inside the 2 s coalesce window counts as the same delivery, not a repeat.
+      await new Promise((r) => setTimeout(r, 2300));
+      run.kill('SIGTERM');
+      assert.strictEqual(await exited, 3, stdout);
+      assert.match(stdout, /ABORTED \{"aborted":true,"operatorSignal":"SIGTERM"\}/);
+      await until('cdk to be stopped', () => !alive(cdk));
+    } finally {
+      // Without the fix, cdk outlives the runner and holds its pipe: reap what is left, so the run ends.
+      for (const pid of [run?.pid, cdk]) {
+        try { if (pid) process.kill(pid, 'SIGKILL'); } catch { /* gone */ }
+      }
+      run?.stdout?.destroy();
+      run?.stderr?.destroy();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('destroy output end to end (fake cdk on PATH)', { skip: process.platform === 'win32' ? 'POSIX shell fake' : false }, () => {
@@ -486,7 +746,6 @@ describe('destroy output end to end (fake cdk on PATH)', { skip: process.platfor
         npx,
         [
           '#!/bin/sh',
-          'if [ "$2" = "ls" ]; then exit 0; fi',
           ...OUT.map((l) => `printf '%s\\n' ${JSON.stringify(l)}`),
           ...ERR.map((l) => `printf '%s\\n' ${JSON.stringify(l)} >&2`),
           'exit 1',
@@ -502,7 +761,9 @@ describe('destroy output end to end (fake cdk on PATH)', { skip: process.platfor
         harness,
         `const { productionDestroyDeps } = await import(${JSON.stringify(new URL('./destroy.js', import.meta.url).href)});
 const { runDestroyWithRetries } = await import(${JSON.stringify(new URL('./sandbox.js', import.meta.url).href)});
-const deps = productionDestroyDeps({ cdkAppPath: '', projectRoot: process.cwd() }, process.env);
+// No stacks: nothing to list, empty or look up between the attempts, so no AWS client is used.
+const clients = { cfnFor: () => { throw new Error('unused'); }, s3: {} };
+const deps = productionDestroyDeps({ cdkAppPath: '', projectRoot: process.cwd() }, process.env, { assemblyDir: 'destroy.out', stacks: [], account: undefined }, clients);
 try { await runDestroyWithRetries({ ...deps, sleep: async () => {}, retryDelays: [0] }); } catch { process.exitCode = 3; }
 `,
       );

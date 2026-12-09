@@ -1,3 +1,6 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 package com.aws.blocks.example.screens
 
 import androidx.compose.foundation.layout.Column
@@ -20,7 +23,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import blocks.testapp.AuthApi
+import blocks.testapp.OidcAuthApi
 import blocks.testapp.AuthState
 import com.aws.blocks.kotlin.oidc.OidcAuthState
 import com.aws.blocks.kotlin.oidc.OidcClient
@@ -39,7 +42,7 @@ import kotlinx.coroutines.launch
  */
 @Composable
 fun AuthScreen(
-    client: OidcClient<AuthApi.GetClient.Provider>?,
+    client: OidcClient<OidcAuthApi.GetClient.Provider>?,
     loadError: String?,
     restoredState: AuthState?,
     modifier: Modifier = Modifier
@@ -84,7 +87,7 @@ fun AuthScreen(
             } else {
                 // `entries` is what the spec named when it was generated; `client.providers` is
                 // what the deployed backend reports now, so show the ones both agree on.
-                AuthApi.GetClient.Provider.entries
+                OidcAuthApi.GetClient.Provider.entries
                     .filter { it.providerName in client.providers }
                     .forEach { provider ->
                         Button(
