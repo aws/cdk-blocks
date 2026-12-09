@@ -8,7 +8,7 @@ import type { ChildLogger } from '@aws-cdk-blocks/bb-logger';
 import { Logger } from '@aws-cdk-blocks/bb-logger';
 import type { ScopeParent } from '@aws-cdk-blocks/core';
 import { blocksError, registerSdkIdentifiers, Scope } from '@aws-cdk-blocks/core';
-import { assertNotMockInDeployedEnv, getMockDataDir } from '@aws-cdk-blocks/core/bb-utils';
+import { assertNotMockInDeployedEnv, getMockDataDir, setJsonObjectEntry } from '@aws-cdk-blocks/core/bb-utils';
 import type { StandardSchemaV1 } from '@standard-schema/spec';
 import { SecretErrors } from './errors.js';
 import type { ExternalSecretRef, SecretOptions, SecretReadOptions, SecretVersion, SecretVersionInfo } from './types.js';
@@ -48,9 +48,19 @@ function readSettings(scope: Scope): Record<string, unknown> {
 	}
 }
 
-function writeSettings(scope: Scope, data: Record<string, unknown>): void {
+/**
+ * Store one entry in the shared settings file. Every other entry keeps its text as it is,
+ * so a value this block did not write (such as `-0` or `1e400`) is not re-encoded.
+ */
+function writeSetting(scope: Scope, key: string, value: unknown): void {
 	const fp = join(getMockDataDir(scope, { root: true }), 'settings.json');
-	writeFileSync(fp, JSON.stringify(data, null, 2));
+	let current = '';
+	try {
+		current = readFileSync(fp, 'utf8');
+	} catch {
+		// No file yet: start a new document.
+	}
+	writeFileSync(fp, setJsonObjectEntry(current, key, value) ?? JSON.stringify({ [key]: value }, null, 2));
 }
 
 /** Internal mock version record — a public SecretVersionInfo plus the stored value. */
@@ -187,8 +197,7 @@ class SecretImpl<T = string> extends Scope {
 			const settings = readSettings(this);
 			if (!(this.storeKey in settings)) {
 				const seeded = generateMockValue();
-				settings[this.storeKey] = seeded;
-				writeSettings(this, settings);
+				writeSetting(this, this.storeKey, seeded);
 				const all = readVersions(this);
 				all[this.storeKey] = [
 					{ versionId: randomUUID(), stages: ['AWSCURRENT'], createdDate: new Date(), value: seeded },
@@ -281,9 +290,7 @@ class SecretImpl<T = string> extends Scope {
 		serializeSecretValue(value, this.schema !== undefined);
 
 		// Live value in the shared settings file (human-editable via the route).
-		const settings = readSettings(this);
-		settings[this.storeKey] = value;
-		writeSettings(this, settings);
+		writeSetting(this, this.storeKey, value);
 
 		// Version history sidecar: prepend the new current, demote the old current
 		// to previous, keep at most 2 (current + previous) — mirroring the AWSCURRENT
