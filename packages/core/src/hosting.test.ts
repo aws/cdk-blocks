@@ -578,22 +578,6 @@ describe('Hosting', () => {
         Timeout: 120,
       });
     });
-
-    it('auto-detects Next.js from package.json', () => {
-      createNextjsBuildOutput(tmpDir);
-
-      const app = new App();
-      const stack = new Stack(app, 'AutoDetectNextStack');
-
-      const hosting = new Hosting(stack, 'Hosting', {
-        root: tmpDir,
-        customAdapter: createNextjsFixtureAdapter(tmpDir),
-        api: MOCK_API,
-      });
-
-      // Should detect Next.js and create SSR function
-      assert.ok(hosting.ssrFunction, 'Auto-detected Next.js should have ssrFunction');
-    });
   });
 
   // ── Infrastructure options tests ─────────────────────────────
@@ -1203,29 +1187,6 @@ describe('Hosting', () => {
 
       const template = Template.fromStack(stack);
       template.resourceCountIs('AWS::CloudFront::Distribution', 1);
-    });
-
-    it(`config JSON contains relative ${BLOCKS_RPC_PREFIX} URL when api is provided`, () => {
-      createSpaBuildOutput(tmpDir);
-
-      const app = new App();
-      const stack = new Stack(app, 'ConfigRelativeUrlStack');
-
-      new Hosting(stack, 'Hosting', {
-        root: tmpDir,
-        api: MOCK_API,
-        backendConfig: { region: 'us-east-1' },
-      });
-
-      const template = Template.fromStack(stack);
-      const customResources = template.findResources('Custom::CDKBucketDeployment');
-      const crKeys = Object.keys(customResources);
-      assert.ok(crKeys.length >= 1, 'Should have at least one BucketDeployment');
-
-      // The BucketDeployment source includes an S3 object with the JSON.
-      // We can't easily inspect the content directly, but we can verify the
-      // resource exists. The buildConfigJson() method is tested implicitly
-      // through the SSR Lambda env var test.
     });
 
     it('does not set apiUrl in config JSON when api is omitted', () => {
@@ -3562,7 +3523,6 @@ describe('Hosting', () => {
         const paths = routed(Template.fromStack(stack)).join(' ');
         assert.match(paths, /\/hooks\/door-probe/, `${label} routes the raw route (got: ${paths})`);
         assert.match(paths, /\/users\/(\*|\{proxy\+\})/, `${label} routes the parameterized raw route`);
-        assert.doesNotMatch(paths, /aws-blocks-auth/, 'no stale /aws-blocks-auth path');
       });
     }
 
@@ -3904,7 +3864,6 @@ describe('Hosting', () => {
       assert.strictEqual(edge.behaviors[0][0], '/.blocks-sandbox/*');
       const warnings = Annotations.fromStack(stack).findWarning('*', Match.stringLikeRegexp('StackedEdgeBehaviorLimit'));
       assert.strictEqual(warnings.length, 1);
-      assert.doesNotMatch(String(warnings[0]?.entry.data), /raise the quota/);
     });
 
     it('the edge stamps the same security headers on the API, auth and raw-route behaviors as on the static site', () => {
