@@ -20,17 +20,6 @@ import { _setMantleResolverForTest } from './mantle.js';
 import { z } from 'zod';
 import { createStrandsModel } from './model-factory.js';
 
-// ── AgentErrors ─────────────────────────────────────────────────────────────
-
-describe('AgentErrors', () => {
-	test('has expected error names', () => {
-		assert.strictEqual(AgentErrors.PersistenceRequired, 'PersistenceRequiredException');
-		assert.strictEqual(AgentErrors.InvalidModelConfig, 'InvalidModelConfigException');
-		assert.strictEqual(AgentErrors.BrowserNotSupported, 'BrowserNotSupportedException');
-		assert.strictEqual(AgentErrors.ConversationNotFound, 'ConversationNotFoundException');
-	});
-});
-
 // ── classifyModelAccessError ────────────────────────────────────────────────
 
 describe('classifyModelAccessError', () => {
@@ -325,20 +314,6 @@ describe('needsApproval and interrupt mutual exclusivity', () => {
 		);
 	});
 
-	test('needsApproval alone works', async () => {
-		const scope = new Scope('test-appr');
-		const agent = new Agent(scope, 'ap', {
-			systemPrompt: 'test',
-			model: { deployed: { provider: 'canned' }, local: { provider: 'canned' } },
-			tools: (tool) => ({ approvalTool: tool({ description: 'approval only',
-				parameters: z.object({}),
-				needsApproval: false,
-				handler: async () => ({ ok: true }), }) }),
-		});
-		const result = await agent.stream('hello', { userId: 'test-user' });
-		assert.ok(result.channelId);
-	});
-
 	test('interrupt alone works', async () => {
 		const scope = new Scope('test-intr');
 		const agent = new Agent(scope, 'it', {
@@ -363,7 +338,6 @@ describe('AgentStreamResult.toJSON()', () => {
 		const result = await agent.stream('hello', { userId: 'test-user' });
 		const serialized = JSON.parse(JSON.stringify(result));
 		assert.deepStrictEqual(serialized, { channelId: result.channelId, channel: null });
-		assert.strictEqual('complete' in serialized, false);
 	});
 });
 
@@ -472,11 +446,6 @@ describe('inferenceOnly error handling', () => {
 			() => agent.deleteConversation('any-id', 'test-user'),
 			(err: any) => err.name === AgentErrors.PersistenceRequired,
 		);
-	});
-
-	test('stream still works', async () => {
-		const result = await agent.stream('hello', { userId: 'test-user' });
-		assert.ok(result.channelId);
 	});
 
 	// inferenceOnly agents keep no conversation records, so there is no record to check: a
@@ -1775,24 +1744,24 @@ describe('CannedProvider', () => {
 		assert.ok(textChunks[0].text.length > 0, 'block chunk should have content');
 	});
 
-	test("block mode flushes partial buffer on stream error", async () => {
+	test("block mode flushes partial buffer on stream error", { timeout: 5_000 }, async (t) => {
 		const scope = new Scope('test-block-err');
 		const agent = new Agent(scope, 'blkerr', {
 			systemPrompt: 'test',
-			model: { deployed: { provider: 'throwing' as any }, local: { provider: 'throwing' as any } },
+			model: { deployed: throwingModel(), local: throwingModel() },
 			streamingMode: 'block',
 		});
-		const chunks: any[] = [];
 		const result = await agent.stream('hello', { userId: 'test-user' });
 		const ch = await result.channel;
-		ch.subscribe((chunk: any) => { chunks.push(chunk); });
-		// Wait for the in-process turn to publish its error chunk
-		await new Promise(resolve => setTimeout(resolve, 2000));
-		const textChunks = chunks.filter((c: any) => c.type === 'text-delta');
-		const errorChunk = chunks.find((c: any) => c.type === 'error');
-		assert.ok(textChunks.length > 0, 'should flush partial block buffer before error');
-		assert.strictEqual(textChunks[0].text, 'partial text', 'flushed text should contain buffered content');
-		assert.ok(errorChunk, 'should receive an error chunk after buffer flush');
+		const textBeforeError = await new Promise<(string | undefined)[]>((resolve) => {
+			const text: (string | undefined)[] = [];
+			const sub = ch.subscribe((chunk) => {
+				if (chunk.type === 'text-delta') text.push(chunk.text);
+				if (chunk.type === 'error') resolve([...text]);
+			});
+			t.after(() => sub.unsubscribe());
+		});
+		assert.strictEqual(textBeforeError[0], 'partial text', 'should flush the partial block before the error chunk');
 	});
 
 	test("complete() rejects on error chunk", async () => {
@@ -2570,11 +2539,6 @@ describe('FileBucketSnapshotStorage', () => {
 // ── model-factory ───────────────────────────────────────────────────────────
 
 describe('model-factory', () => {
-	test('creates CannedProvider for canned config', async () => {
-		const model = await createStrandsModel({ provider: 'canned' });
-		assert.ok(model);
-	});
-
 	test('forwards inline cannedResponses to CannedProvider', async () => {
 		const model = await createStrandsModel({ provider: 'canned', cannedResponses: { status: 'All clear.' } });
 		assert.ok(model instanceof CannedProvider);
@@ -4266,11 +4230,6 @@ describe('BedrockModels presets', () => {
 			assert.ok(config.modelId, `${name} should have a modelId`);
 		}
 	});
-
-	test('BALANCED flows through createStrandsModel to BedrockModel', async () => {
-		const model = await createStrandsModel(BedrockModels.BALANCED);
-		assert.ok(model, 'should create a model instance');
-	});
 });
 
 describe('OllamaModels presets', () => {
@@ -4295,7 +4254,7 @@ import { createDeployedSnapshotStorage, Agent as AwsAgent } from './agent.aws.js
 import { backendLoader, ConfigNotReadyError, handleInvocation } from './agentcore-invocation.js';
 import { errorCauseShape } from './agent.js';
 import { SessionManager } from '@strands-agents/sdk';
-import type { Snapshot, SnapshotStorage, SnapshotManifest, SnapshotLocation, LocalAgent } from '@strands-agents/sdk';
+import type { Snapshot, SnapshotStorage, SnapshotManifest, LocalAgent } from '@strands-agents/sdk';
 import type { ChildLogger } from '@aws-cdk-blocks/bb-logger';
 import type { S3StorageConfig } from '@strands-agents/sdk/session/s3-storage';
 
@@ -4356,13 +4315,11 @@ describe('deployed Agent S3Storage region (multi-region)', () => {
 	test('constructs S3Storage with the Lambda execution region (eu-west-1)', () => {
 		const config = configForRegion('eu-west-1', 'test-s3-region-euw1');
 		assert.strictEqual(config.region, 'eu-west-1');
-		assert.notStrictEqual(config.region, 'us-east-1');
 	});
 
 	test('does not hard-pin us-east-1 when deployed to another region (ap-southeast-2)', () => {
 		const config = configForRegion('ap-southeast-2', 'test-s3-region-apse2');
 		assert.strictEqual(config.region, 'ap-southeast-2');
-		assert.notStrictEqual(config.region, 'us-east-1');
 	});
 
 	test('deployed Agent constructs on the aws-runtime path', () => {

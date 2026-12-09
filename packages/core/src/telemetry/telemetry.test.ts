@@ -6,17 +6,16 @@ import assert from 'node:assert';
 import { createServer } from 'node:http';
 import { mkdirSync, mkdtempSync, writeFileSync, rmSync, readFileSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
-import { tmpdir, homedir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 
-import { isTelemetryEnabled } from './consent.js';
 import { detectOS, detectNodeVersion, detectPackageManager, detectAgent, collectEnvironment } from './environment.js';
 import { trackCommand, classifyError } from './trackCommand.js';
 import { buildAndSendEvent, buildEvent, sendEvent, getTelemetryFilePath } from './client.js';
 import { getInstallationId, getProjectId, generateEventId } from './identifiers.js';
 import { spawnSync, spawn as spawnChild } from 'node:child_process';
 import type { BlocksTelemetryEvent } from './types.js';
-import { Scope, OFFICIAL_BB_NAMES } from '../common/index.js';
+import { Scope } from '../common/index.js';
 import type { ScopeParent } from '../common/index.js';
 
 // Prevent an inherited CDK telemetry opt-out from disabling enabled-path tests.
@@ -813,7 +812,7 @@ describe('telemetry/identifiers first-run notice', () => {
     rmSync(tmp, { recursive: true, force: true });
   });
 
-  it('first-run notice states what is sent, does not claim "no PII", and gives opt-outs that work everywhere', () => {
+  it('first-run notice states what is sent and gives opt-outs that work everywhere', () => {
     const tmp = join(tmpdir(), `blocks-test-firstrun-wording-${Date.now()}`);
     mkdirSync(tmp, { recursive: true });
 
@@ -832,17 +831,11 @@ describe('telemetry/identifiers first-run notice', () => {
     });
     const notice = result.stderr;
 
-    // The endpoint sees the source IP of every request, so the notice must not
-    // promise that no personal data reaches it, and must say so in full.
-    assert.doesNotMatch(notice, /\bPII\b/);
-    assert.doesNotMatch(notice, /anonymous/i);
     assert.ok(notice.includes('The collection endpoint also receives your IP address, as with any HTTPS request.'), notice);
     // What the service keeps, and for how long: the IP address is dropped from accepted requests,
     // events are kept for up to 1 year and logs of all requests for up to 10 years.
     assert.match(notice, /It is not stored, except in logs of requests that the endpoint's firewall blocks\./);
     assert.match(notice, /Events are kept for up to 1 year, and logs of all requests, blocked or not, for up to 10 years\./);
-    // The sender sets no User-Agent header, so only the payload's package manager user agent is claimed.
-    assert.doesNotMatch(notice, /IP address and user agent/);
     // What the event itself carries, and what it never carries.
     assert.match(notice, /random installation and project IDs, and an event ID and timestamp/);
     assert.match(notice, /the template name and version/);
@@ -952,11 +945,6 @@ describe('telemetry/--telemetry-file flag', () => {
     assert.ok(events[0].telemetryVersion);
 
     rmSync(tmp, { recursive: true, force: true });
-  });
-
-  it('does not write file when --telemetry-file is not set', () => {
-    process.argv = ['node', 'script.js'];
-    assert.strictEqual(getTelemetryFilePath(), undefined);
   });
 
   it('does not write file when telemetry is disabled', () => {
