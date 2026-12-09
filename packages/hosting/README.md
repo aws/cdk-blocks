@@ -575,8 +575,9 @@ from a file bucket. The same limits bind everything else these doors carry:
 - ALB: a Lambda target's request body and response are each capped at 1 MB,
   for server-rendered pages and API calls alike. The API forwarder returns text
   as UTF-8 (no base64 inflation) and times out after 30 seconds.
-- API Gateway: a 10 MB request payload, a 6 MB Lambda response, and a 29-second
-  integration timeout.
+- API Gateway: a request body somewhat under 6 MB (Lambda's invoke payload limit,
+  below API Gateway's 10 MB, binds for a Lambda behind it), a 6 MB Lambda
+  response, and a 29-second integration timeout.
 
 **ALB listener rules.** Consecutive paths bound for the same target share a
 rule: up to five path values (four alongside the stacked router's header
@@ -1333,6 +1334,41 @@ new HostingConstruct(stack, 'Hosting', {
   },
 });
 ```
+
+### When a deploy fails or the stack is deleted
+
+CloudFormation deletes a bucket only when it is empty, so the stack empties the
+private bucket itself, every object version included, with the
+`Custom::S3AutoDeleteObjects` resource that `autoDeleteObjects` adds.
+
+In aws-cdk-lib that resource waits for the bucket policy, which carries its
+permissions. On this bucket the policy names the CloudFront distribution, so
+the resource would be created only after the distribution, minutes after the
+build was uploaded, and a first deploy that failed in between could not roll
+back: `ROLLBACK_FAILED` with "The bucket you tried to delete is not empty".
+`HostingConstruct` therefore gives the auto-delete function's role a policy of
+its own, `HostingBucketAutoDeleteAccess` (read the bucket's tags, list its
+object versions, delete them), and makes the resource wait for that policy
+instead. The resource then needs only the bucket, and every upload waits for
+it. When a first deploy fails after the upload, the rollback empties the bucket
+and deletes it.
+
+A deploy can also fail while the upload is still running, and that upload goes
+on writing. On the CloudFront door CloudFormation deletes the upload function
+and its role first, which takes about 20 seconds, and empties the bucket after
+that, so an upload that ends within that time leaves nothing behind. One that
+runs much longer can still write after the bucket was emptied, and so can any
+running upload on the other doors, where the bucket is emptied at once (the
+wait would delay their first deploy). The rollback then ends in
+`ROLLBACK_FAILED` with "The bucket you tried to delete is not empty".
+
+With `storage.retainOnDelete: true` the stack has no such resource. The bucket
+and its objects are kept when the stack is deleted, and when a first deploy
+fails.
+
+A stack in `ROLLBACK_FAILED` or `DELETE_FAILED` for that reason, also one that
+an earlier version left, can only be deleted: empty the bucket, all versions
+included, then delete the stack.
 
 ### Cache-Control on uploaded files
 
