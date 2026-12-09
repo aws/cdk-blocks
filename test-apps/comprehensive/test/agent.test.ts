@@ -3,12 +3,12 @@
 
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert';
-import type { api as apiType } from 'aws-blocks';
-import { isBlocksError } from '@aws-blocks/core';
-import { AgentErrors } from '@aws-blocks/bb-agent';
-import { createChat, realtimeTransport } from '@aws-blocks/bb-agent/client';
-import type { AgentStreamChunk, ChatMessage, CreateChatOptions } from '@aws-blocks/bb-agent/client';
-import type { RealtimeSubscription } from '@aws-blocks/bb-realtime';
+import type { api as apiType } from 'cdk-blocks';
+import { isBlocksError } from '@aws-cdk-blocks/core';
+import { AgentErrors } from '@aws-cdk-blocks/bb-agent';
+import { createChat, realtimeTransport } from '@aws-cdk-blocks/bb-agent/client';
+import type { AgentStreamChunk, ChatMessage, CreateChatOptions } from '@aws-cdk-blocks/bb-agent/client';
+import type { RealtimeSubscription } from '@aws-cdk-blocks/bb-realtime';
 // The agent per-user isolation test needs two distinct signed-in users; it does
 // not test sign-up itself. On a deployed stack they are provisioned through the
 // secret-gated `testSupport.provisionUser` (no mailbox needed), locally through
@@ -175,7 +175,7 @@ export function agentTests(getApi: () => typeof apiType) {
             const fresh = await api.agentGetRawDescriptor(conversationId);
             return { ...fresh, __blocks: 'realtime/channel' };
           },
-        } satisfies import('aws-blocks').SubscribeOptions<any>);
+        } satisfies import('cdk-blocks').SubscribeOptions<any>);
 
         try {
           await sub.established;
@@ -213,12 +213,6 @@ export function agentTests(getApi: () => typeof apiType) {
     });
 
     describe('Conversation Persistence', () => {
-      test('create conversation', async () => {
-        const api = getApi();
-        const result = await api.agentCreateConversationId();
-        assert.ok(result.conversationId);
-      });
-
       test('messages persist after stream', async () => {
         const api = getApi();
         const { conversationId } = await api.agentCreateConversationId();
@@ -697,6 +691,17 @@ export function agentTests(getApi: () => typeof apiType) {
           assert.ok(text && text.length > 0, `${presetName} should return a non-empty response`);
         });
       }
+    });
+
+    describe('complete()', () => {
+      // Regression: complete() subscribed only when called, so it missed a final chunk the turn had
+      // already published and waited forever (a 504 inside an API method).
+      test('settles when the turn had already ended before complete() was called', { timeout: 30_000 }, async () => {
+        const api = getApi();
+        const { text, observedEnd } = await api.cannedCompleteAfterTurnEnded('hi');
+        assert.ok(text.length > 0, 'complete() should resolve with the final text');
+        console.log(`  [complete] the observer saw the turn end before complete(): ${observedEnd}`);
+      });
     });
 
     describe('HITL — Tool Approval (deterministic)', () => {

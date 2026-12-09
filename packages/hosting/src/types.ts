@@ -1,3 +1,6 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 import type { Duration } from 'aws-cdk-lib';
 import type {
   Distribution,
@@ -128,17 +131,33 @@ export type HostingProps = {
   /**
    * WAF configuration.
    */
-  waf?: {
-    enabled: boolean;
-    /** Requests per 5-minute window per IP. Default: 1000 */
-    rateLimit?: number;
-    /**
-     * ARN of an existing WAFv2 WebACL in us-east-1. When provided, the
-     * construct uses this ACL directly instead of creating a new one.
-     * Enables cross-region deployments (WebACL in us-east-1, stack elsewhere).
-     */
-    webAclArn?: string;
-  };
+  waf?:
+    | {
+        enabled: boolean;
+        /** Requests per 5-minute window per IP. Default: 1000 */
+        rateLimit?: number;
+        /**
+         * ARN of an existing WAFv2 WebACL in us-east-1. When provided, the
+         * construct uses this ACL directly instead of creating a new one.
+         * Enables cross-region deployments (WebACL in us-east-1, stack elsewhere).
+         */
+        webAclArn?: string;
+      }
+    | {
+        /**
+         * Not needed with `webAclArn`. The CloudFront and ALB doors ignore it (your
+         * ACL is attached and none is built); a custom door receives it as written.
+         */
+        enabled?: boolean;
+        /** Requests per 5-minute window per IP. Default: 1000 */
+        rateLimit?: number;
+        /**
+         * ARN of an existing WAFv2 WebACL in us-east-1. When provided, the
+         * construct uses this ACL directly instead of creating a new one.
+         * Enables cross-region deployments (WebACL in us-east-1, stack elsewhere).
+         */
+        webAclArn: string;
+      };
 
   /**
    * Enable build caching. Preserves framework build cache (e.g. `.next/cache`)
@@ -215,6 +234,18 @@ export type HostingProps = {
       /** Reserved concurrent executions. Default: undefined (no reservation). */
       reservedConcurrency?: number;
     };
+    /**
+     * ISR revalidation worker overrides (the SQS-triggered Lambda that
+     * refreshes stale pages, deployed only when the build emits one).
+     * `reservedConcurrency` defaults to undefined (no reservation). A
+     * reservation of 2 or more also caps the SQS event source's maximum
+     * concurrency at the reservation (at most 1000), so excess messages wait
+     * in the queue instead of being throttled into the dead-letter queue.
+     */
+    revalidation?: {
+      /** Reserved concurrent executions. Default: undefined (no reservation). */
+      reservedConcurrency?: number;
+    };
     /** Provisioned concurrency for cold-start elimination. Default: undefined (no provisioning). */
     provisionedConcurrency?: number;
     /** CloudWatch log retention for the SSR Lambda. Default: ONE_MONTH. */
@@ -272,7 +303,7 @@ export type HostingProps = {
    * change-without-redeploy value, do **not** put it here: reference it with
    * `secret('KEY')` (→ AWS Secrets Manager) or `config('KEY')` (→ SSM Parameter Store)
    * and read it at runtime with `getSecret('KEY')` / `getConfig('KEY')` from the
-   * CDK-free `@aws-blocks/hosting` value API. Only the store locator is injected —
+   * CDK-free `@aws-cdk-blocks/hosting` value API. Only the store locator is injected —
    * never the value — and the value never enters the template.
    *
    * @example
@@ -289,7 +320,7 @@ export type HostingProps = {
    * ```
    *
    * @remarks The marker form (`secret()` / `config()`) is wired by the
-   * `HostingConstruct` / Blocks `Hosting` today; `defineHosting` gains it with the
+   * `HostingConstruct` / CDK Blocks `Hosting` today; `defineHosting` gains it with the
    * Amplify hosting integration.
    */
   environment?: Record<string, string>;
@@ -358,7 +389,7 @@ export type HostingProps = {
      * no caching headers while this TTL is positive, or an error status
      * CloudFront caches without caching headers: 404, 414, 500-504). Where the guard cannot be installed (e.g. a Lambda Web
      * Adapter server that is not Node.js), synth emits a
-     * `@aws-blocks/hosting:SsrCacheGuardNotInstalled` warning instead.
+     * `@aws-cdk-blocks/hosting:SsrCacheGuardNotInstalled` warning instead.
      * Responses already `private`/`no-store` (or `no-cache` without
      * `s-maxage`) are left alone. Adding the credential to
      * `cacheKeyCookies`/`cacheKeyHeaders` puts it in the cache key and keeps

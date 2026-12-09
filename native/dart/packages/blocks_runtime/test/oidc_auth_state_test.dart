@@ -1,3 +1,6 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 import 'dart:convert';
 
 import 'package:blocks_runtime/blocks_runtime.dart';
@@ -17,12 +20,12 @@ const _user = {
   Future<http.Response> Function(http.Request) handler,
 ) {
   final client = OidcClient(
-    exchangePath: '/aws-blocks/auth/exchange',
-    refreshPath: '/aws-blocks/auth/exchange/refresh',
-    signOutPath: '/aws-blocks/auth/signout',
+    exchangePath: '/cdk-blocks/auth/exchange',
+    refreshPath: '/cdk-blocks/auth/exchange/refresh',
+    signOutPath: '/cdk-blocks/auth/signout',
     providers: ['google'],
     providerConfigs: {},
-    baseUrl: 'http://localhost:3000/aws-blocks/api',
+    baseUrl: 'http://localhost:3000/cdk-blocks/api',
     tokenStore: InMemoryTokenStore(),
     httpClient: MockClient(handler),
   );
@@ -100,10 +103,7 @@ void main() {
         );
         await _exchange(t.client);
 
-        await expectLater(
-          t.client.signOut(),
-          throwsA(isA<OidcRequestException>()),
-        );
+        await expectLater(t.client.signOut(), throwsA(isA<ApiException>()));
         await Future<void>.delayed(Duration.zero);
 
         expect(t.states.last, isA<OidcSignedOut>());

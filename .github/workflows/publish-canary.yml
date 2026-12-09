@@ -26,7 +26,7 @@ jobs:
           node-version-file: '.nvmrc'
           cache: npm
 
-      # Pin a fixed Blocks CLI telemetry installation ID for CI e2e runs so this
+      # Pin a fixed CDK Blocks CLI telemetry installation ID for CI e2e runs so this
       # traffic is consistent and identifiable (and can be excluded from product
       # usage metrics).
       - uses: ./.github/actions/seed-telemetry-id
@@ -40,7 +40,7 @@ jobs:
         run: npm run test:e2e:local
 
       - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: us-east-1
@@ -81,6 +81,6 @@ jobs:
             echo "" >> "$GITHUB_STEP_SUMMARY"
             echo "### Create App" >> "$GITHUB_STEP_SUMMARY"
             echo '```bash' >> "$GITHUB_STEP_SUMMARY"
-            echo "npm create @aws-blocks/blocks-app@$(jq -r .distTag publish-manifest.json) -- --template demo" >> "$GITHUB_STEP_SUMMARY"
+            echo "npm create @aws-cdk-blocks/blocks-app@$(jq -r .distTag publish-manifest.json) -- --template demo" >> "$GITHUB_STEP_SUMMARY"
             echo '```' >> "$GITHUB_STEP_SUMMARY"
           fi

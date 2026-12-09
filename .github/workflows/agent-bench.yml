@@ -32,7 +32,7 @@ env:
 
 jobs:
   # Build + pack the whole monorepo to a local npm registry ONCE per run, handed to every cell
-  # as the dist-registry/ artifact (cells resolve @aws-blocks/* from the packed .tgz, not symlinks,
+  # as the dist-registry/ artifact (cells resolve @aws-cdk-blocks/* from the packed .tgz, not symlinks,
   # so every cell tests byte-identical packages). Replaces the per-cell monorepo rebuild. No AWS.
   build-blocks:
     name: build blocks (pack dist-registry once)
@@ -186,7 +186,7 @@ jobs:
         id: oidc
         continue-on-error: true
         if: steps.initresult.outcome == 'success'
-        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           role-to-assume: ${{ secrets.BENCH_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
@@ -433,7 +433,7 @@ jobs:
           if-no-files-found: ignore
 
       # Archive the agent's generated source for post-run audit, from the staged copy (deps/build
-      # output, VCS, the Blocks sandbox and anything credential-shaped were never staged).
+      # output, VCS, the CDK Blocks sandbox and anything credential-shaped were never staged).
       - name: 6. Upload source
         if: always() && steps.stage.outcome == 'success'
         continue-on-error: true
@@ -471,7 +471,7 @@ jobs:
         id: oidc_s3
         if: ${{ !cancelled() && steps.stage.outcome == 'success' }}
         continue-on-error: true
-        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           role-to-assume: ${{ secrets.BENCH_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
@@ -535,7 +535,7 @@ jobs:
       - name: Configure AWS credentials (OIDC)
         id: oidc
         continue-on-error: true
-        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           role-to-assume: ${{ secrets.BENCH_ROLE_ARN }}
           aws-region: us-east-1

@@ -1,3 +1,6 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 import 'dart:async';
 import 'dart:convert';
 
@@ -52,7 +55,11 @@ class _Launcher implements BrowserLauncher {
   String? scheme;
 
   @override
-  Future<Uri> launch(Uri authorizeUrl, {required String callbackScheme}) async {
+  Future<Uri> launch(
+    Uri authorizeUrl, {
+    required String callbackScheme,
+    Future<void>? cancel,
+  }) async {
     this.authorizeUrl = authorizeUrl;
     scheme = callbackScheme;
     final state = authorizeUrl.queryParameters['state']!;
@@ -69,11 +76,11 @@ OidcClient _client(_AuthServer server) => OidcClient.fromJson(
     '__blocks': 'oidc/client',
     'providers': ['google'],
     'providerConfigs': <String, dynamic>{},
-    'exchangePath': '/aws-blocks/auth/exchange',
-    'signOutPath': '/aws-blocks/auth/signout',
-    'callbackPath': '/aws-blocks/auth/callback',
+    'exchangePath': '/cdk-blocks/auth/exchange',
+    'signOutPath': '/cdk-blocks/auth/signout',
+    'callbackPath': '/cdk-blocks/auth/callback',
   },
-  baseUrl: 'http://localhost:3001/aws-blocks/api',
+  baseUrl: 'http://localhost:3001/cdk-blocks/api',
   tokenStore: InMemoryTokenStore(),
   httpClient: server.client,
 );
@@ -109,7 +116,7 @@ void main() {
       expect(relayTo.scheme, 'http');
       expect(relayTo.host, '127.0.0.1');
       expect(relayTo.path, '/oidc/callback');
-      expect(server.requests.last.url.path, '/aws-blocks/auth/exchange');
+      expect(server.requests.last.url.path, '/cdk-blocks/auth/exchange');
       // The listener is closed once the sign-in returns.
       await expectLater(http.get(relayTo), throwsA(anything));
     }, testOn: 'vm && (mac-os || linux || windows)');
@@ -196,6 +203,49 @@ void main() {
         oidc.signIn('google', cancel: cancel.future),
         throwsA(isA<OidcCancelledException>()),
       );
+      expect(server.requests, hasLength(1));
+    }, testOn: 'vm && (mac-os || linux || windows)');
+
+    test('cancel while waiting for the redirect closes the listener and '
+        'never exchanges', () async {
+      final server = _AuthServer();
+      final oidc = _client(server);
+      final opened = Completer<void>();
+      oidc.openBrowser = (_) async => opened.complete();
+      final cancel = Completer<void>();
+
+      final signIn = oidc.signIn('google', cancel: cancel.future);
+      await opened.future;
+      final relayTo =
+          (jsonDecode(server.requests.first.body) as Map)['relayTo'] as String;
+      cancel.complete();
+
+      await expectLater(signIn, throwsA(isA<OidcCancelledException>()));
+      await expectLater(http.get(Uri.parse(relayTo)), throwsA(anything));
+      expect(server.requests, hasLength(1));
+    }, testOn: 'vm && (mac-os || linux || windows)');
+
+    test('signInTimeout without a redirect throws OidcCancelledException and '
+        'closes the listener', () async {
+      final server = _AuthServer();
+      final oidc = _client(server);
+      oidc
+        ..openBrowser = (_) async {}
+        ..signInTimeout = const Duration(milliseconds: 200);
+
+      await expectLater(
+        oidc.signIn('google'),
+        throwsA(
+          isA<OidcCancelledException>().having(
+            (e) => e.message,
+            'message',
+            contains('timed out'),
+          ),
+        ),
+      );
+      final relayTo =
+          (jsonDecode(server.requests.first.body) as Map)['relayTo'] as String;
+      await expectLater(http.get(Uri.parse(relayTo)), throwsA(anything));
       expect(server.requests, hasLength(1));
     }, testOn: 'vm && (mac-os || linux || windows)');
 

@@ -1,11 +1,11 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { BuildingBlockScope, synthGuard } from '@aws-blocks/core/cdk';
-import type { ScopeParent } from '@aws-blocks/core';
-import { KVStore } from '@aws-blocks/bb-kv-store';
-import { Realtime } from '@aws-blocks/bb-realtime';
-import { FileBucket } from '@aws-blocks/bb-file-bucket';
+import { BuildingBlockScope, synthGuard } from '@aws-cdk-blocks/core/cdk';
+import type { ScopeParent } from '@aws-cdk-blocks/core';
+import { KVStore } from '@aws-cdk-blocks/bb-kv-store';
+import { Realtime } from '@aws-cdk-blocks/bb-realtime';
+import { FileBucket } from '@aws-cdk-blocks/bb-file-bucket';
 import * as cdk from 'aws-cdk-lib';
 import * as ec2 from 'aws-cdk-lib/aws-ec2';
 import * as iam from 'aws-cdk-lib/aws-iam';
@@ -13,6 +13,7 @@ import { AgentCoreRuntime } from './agentcore-runtime.cdk.js';
 import { mintedMantleRegion } from './mantle.js';
 import { agentStreamChunkSchema, conversationsTableOptions, messagesTableOptions } from './schemas.js';
 import type { AgentConfig } from './types.js';
+import { TURN_OUTCOME_EXPIRATION_DAYS, TURN_OUTCOME_PREFIX } from './turn-outcomes.js';
 import { BB_NAME } from './version.js';
 
 export { AgentErrors, InterruptError } from './errors.js';
@@ -43,7 +44,13 @@ export class Agent extends BuildingBlockScope {
 		// `getSdkIdentifiers`, never the raw `fullId`) — so no name needs to be injected into the container. Propagate `removalPolicy` so customers can opt sandbox stacks into
 		// clean teardown (without it, CDK's RETAIN default applies). ID shortened to keep the S3 bucket
 		// name within the 63-char limit.
-		new FileBucket(this, 'sn', { removalPolicy: config?.removalPolicy });
+		// Each turn also records its final chunk here for `complete()` (turn-outcomes.ts). Nothing
+		// deletes those objects, since most turns are read by a browser and never by complete(), so
+		// they expire on their own.
+		new FileBucket(this, 'sn', {
+			removalPolicy: config?.removalPolicy,
+			lifecycleRules: [{ prefix: TURN_OUTCOME_PREFIX, expirationDays: TURN_OUTCOME_EXPIRATION_DAYS }],
+		});
 
 		// Conversation metadata + message history. These grant read/write to the shared execution
 		// role, which the AgentCore Runtime then runs as — so the loop can persist history.
@@ -58,7 +65,7 @@ export class Agent extends BuildingBlockScope {
 			},
 		});
 
-		// The agent loop runs on the AgentCore Runtime (as the shared Blocks execution role) and
+		// The agent loop runs on the AgentCore Runtime (as the shared CDK Blocks execution role) and
 		// streams to the browser over Realtime. AgentCoreRuntime co-bundles the app backend,
 		// provisions the runtime, adds the bedrock-agentcore trust + Bedrock to the shared role, and
 		// injects the config location so the container loads the same app config as the handler
@@ -114,7 +121,7 @@ export class Agent extends BuildingBlockScope {
 		}
 	}
 
-	// Runtime-only methods throw during synth (see `synthGuard` in `@aws-blocks/core/cdk`).
+	// Runtime-only methods throw during synth (see `synthGuard` in `@aws-cdk-blocks/core/cdk`).
 	stream(..._args: unknown[]): never { return synthGuard('Agent', 'stream'); }
 	resume(..._args: unknown[]): never { return synthGuard('Agent', 'resume'); }
 	createConversationId(..._args: unknown[]): never { return synthGuard('Agent', 'createConversationId'); }

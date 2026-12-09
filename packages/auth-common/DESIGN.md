@@ -2,17 +2,17 @@
 
 Design document for the auth common package. For usage, see [README.md](./README.md).
 
-**Package:** `@aws-blocks/auth-common`
+**Package:** `@aws-cdk-blocks/auth-common`
 **Type:** Shared interface (not a standalone Building Block)
-**AWS Service:** None — defines the contract that `Auth` (`@aws-blocks/bb-auth`) implements.
+**AWS Service:** None — defines the contract that `Auth` (`@aws-cdk-blocks/bb-auth`) implements.
 
 ## Purpose
 
-All auth Building Blocks should look and work the same from the customer's perspective. This package defines:
+Every auth Building Block should look and work the same from the customer's perspective (`bb-auth` is the only one in this repository). This package defines:
 
-1. `BlocksAuth` — server-side interface all auth BBs implement
+1. `BlocksAuth` — server-side interface an auth BB implements
 2. Auth state machine types — drive a provider-agnostic Authenticator component
-3. UI components — `Authenticator`, `AuthenticatedContent`, `AccountMenuBar`, `StatusMessage` (a presentational status-line primitive; see the README), `onAuthChange`, `broadcastAuthChange`, plus the client-side notifier `submitAuthAction` and the auth-state store (`subscribeAuthState` / `getAuthStateSnapshot`)
+3. UI components — `Authenticator`, `AuthenticatedContent`, `AccountMenuBar`, `MfaSettings`, `StatusMessage` (a presentational status-line primitive; see the README), `onAuthChange`, `broadcastAuthChange`, plus the client-side notifier `submitAuthAction` and the auth-state store (`subscribeAuthState` / `getAuthStateSnapshot`)
 4. `AuthErrors` — the canonical auth error-name vocabulary, plus the `isAuthError` / `isAuthErrorName` guards
 
 ## State Machine Design
@@ -48,7 +48,7 @@ States are intentionally minimal — only states where the client must act are r
 
 ### Auth Flows
 
-How `Auth` (`@aws-blocks/bb-auth`) drives the state machine. Fields marked hidden are pre-filled by the server and sent back unchanged.
+How `Auth` (`@aws-cdk-blocks/bb-auth`) drives the state machine. Fields marked hidden are pre-filled by the server and sent back unchanged.
 
 #### Sign Up with Email Confirmation
 
@@ -133,16 +133,16 @@ sequenceDiagram
 	participant S as Server
 
 	C->>S: getAuthState()
-	S-->>C: state: signedOut<br/>actions: [{name: signIn:okta,<br/>url: "/aws-blocks/auth/signin/okta",<br/>method: GET, fields: []}]
+	S-->>C: state: signedOut<br/>actions: [{name: signIn:okta,<br/>url: "/cdk-blocks/auth/signin/okta",<br/>method: GET, fields: []}]
 
 	Note over C: User clicks "Sign in with Okta"
-	C->>S: GET /aws-blocks/auth/signin/okta
+	C->>S: GET /cdk-blocks/auth/signin/okta
 	S-->>C: 302 → the provider (PKCE, signed state)
 	C->>P: authorize
 
 	Note over P: User authenticates
 
-	P->>S: GET /aws-blocks/auth/callback?code=abc&state=xyz
+	P->>S: GET /cdk-blocks/auth/callback?code=abc&state=xyz
 	Note over S: Check state, exchange code, verify tokens, set cookie
 	S-->>C: 302 → redirects.postSignInPath (default /)
 
@@ -158,7 +158,7 @@ sequenceDiagram
 	participant S as Server
 
 	C->>S: getAuthState()
-	S-->>C: state: signedOut<br/>actions: [<br/>{name: signIn, fields: [username, password]},<br/>{name: signUp, fields: [username, password, email]},<br/>{name: resetPassword, fields: [username]},<br/>{name: signIn:google, url: "/aws-blocks/auth/signin/google", method: GET, fields: []}<br/>]
+	S-->>C: state: signedOut<br/>actions: [<br/>{name: signIn, fields: [username, password]},<br/>{name: signUp, fields: [username, password, email]},<br/>{name: resetPassword, fields: [username]},<br/>{name: signIn:google, url: "/cdk-blocks/auth/signin/google", method: GET, fields: []}<br/>]
 
 	Note over C: Authenticator renders:<br/>- Username/password form<br/>- "Create Account" link<br/>- "Forgot Password" link<br/>- "Sign in with Google" button
 ```
@@ -208,7 +208,7 @@ The `broadcastAuthChange()` function fires both. `onAuthChange()` listens to bot
 
 ### One notifier, two views
 
-`setAuthState()` is a plain RPC. It runs in Node too (SSR, cookie-jar scripts, e2e clients), so it never touches the client state. `submitAuthAction(api, input)` is the single client-side notifier, and every built-in submit path goes through it (the `Authenticator` form and Enter key, the slot `submit` helper, the auto sign-in chain, `AccountMenuBar`'s Sign Out). It:
+`setAuthState()` is a plain RPC. It runs in Node too (SSR, cookie-jar scripts, e2e clients), so it never touches the client state. `submitAuthAction(api, input)` is the single client-side notifier, and every built-in submit path that can change who is signed in goes through it (the `Authenticator` form and Enter key, the slot `submit` helper, the auto sign-in chain, `AccountMenuBar`'s Sign Out). `MfaSettings` calls `setAuthState` directly, because its actions never change who is signed in. `submitAuthAction`:
 
 1. calls `setAuthState(input)` once and returns its result unchanged;
 2. on `retriable: true`, stops there — the caller keeps the current form and its hidden fields;
@@ -226,7 +226,7 @@ That gives two views of one source:
 
 The store's only inputs are hydration (one shared in-flight `getAuthState()` per `api`), `submitAuthAction`, and a cross-tab refetch: a broadcast from another tab triggers one `getAuthState()` per `api` that has store subscribers (the `Authenticator` is one), installed with the first subscriber and removed with the last. The refetch is skipped when the broadcast names the user the store shows, the store is in no flow, and nothing was sent after the answer it shows: no request in flight can then have seen the session before the other tab's change or after it. A same-window broadcast is not refetched, because `submitAuthAction` already wrote the store. The snapshot keeps its identity between writes, as `useSyncExternalStore` requires.
 
-`submitAuthAction` tags its broadcast, in this window and to other tabs, with the RPC namespace of the API it ran on (the generated client answers `Symbol.for('aws-blocks.apiNamespace')` with it, the same in every tab): another API's `onAuthChange` skips the message and its store does not refetch, so signing in to one auth block never hands its user to another's listener. An untagged message (`broadcastAuthChange(user)` without an `api`, or a tab running an older `@aws-blocks/auth-common`) reaches every API; so does any message for an API that is not a generated client. The id includes an overridden URL: on one backend, `generateClient({ url: X }).authApi` is `X#authApi` and the default client's `authApi` is `authApi`, so neither gets the other's tagged messages.
+`submitAuthAction` tags its broadcast, in this window and to other tabs, with the RPC namespace of the API it ran on (the generated client answers `Symbol.for('aws-blocks.apiNamespace')` with it, the same in every tab): another API's `onAuthChange` skips the message and its store does not refetch, so signing in to one auth block never hands its user to another's listener. An untagged message (`broadcastAuthChange(user)` without an `api`, or a tab running an older `@aws-cdk-blocks/auth-common`) reaches every API; so does any message for an API that is not a generated client. The id includes an overridden URL: on one backend, `generateClient({ url: X }).authApi` is `X#authApi` and the default client's `authApi` is `authApi`, so neither gets the other's tagged messages.
 
 ### Ordering answers
 
@@ -262,13 +262,13 @@ The model takes a failed request to have never reached the server; a request the
 
 ## Cookie Management
 
-All auth BBs manage session cookies via `BlocksContext`:
+The auth BB manages session cookies via `BlocksContext`:
 
-- **Setting cookies:** By default the BB sets an `HttpOnly`, `SameSite=Lax` cookie (`Secure` in production) on `context.response.headers` after successful authentication. When `crossDomain: true`, it switches to `SameSite=None; Secure; Partitioned`. See [D-007](../../docs/DECISIONS.md#d-007-auth-cookies-default-to-samesitelax-cross-domain-is-opt-in).
+- **Setting cookies:** By default the BB sets an `HttpOnly`, `SameSite=Lax` cookie (`Secure` in production) on `context.response.headers` after successful authentication. When `crossDomain: true`, it switches to `SameSite=None; Secure; Partitioned`. See [D-007](https://github.com/aws/cdk-blocks/blob/main/docs/DECISIONS.md#d-007-auth-cookies-default-to-samesitelax-cross-domain-is-opt-in).
 - **Reading cookies:** `requireAuth`/`checkAuth`/`getCurrentUser` read the session cookie from `context.request.headers`
 - **Clearing cookies:** `signOut` clears the cookie via `Max-Age=0`
 
-The cookie contains a signed JWT. The BB handles token validation internally — customers never touch tokens directly.
+The cookie contains an HMAC-signed session id. The BB handles token validation internally — customers never touch tokens directly.
 
 ## Design-Token Layer (self-injecting theme)
 

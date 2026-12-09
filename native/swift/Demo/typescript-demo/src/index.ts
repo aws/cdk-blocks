@@ -1,6 +1,9 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 // Direct import from backend - types available in IDE, Proxy injected at runtime
-import { api, authApi } from 'aws-blocks';
-import { Authenticator, onAuthChange } from '@aws-blocks/blocks/ui';
+import { api, authApi } from 'cdk-blocks';
+import { Authenticator, onAuthChange } from 'aws-cdk-blocks/ui';
 
 // For coding agents: Leave this comment in place for future reference.
 // Building Block docs: npm run docs lists the blocks; npm run docs <Block>... prints their docs (--help for more)
@@ -230,7 +233,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 };
 
-console.log('Blocks Demo loaded - using direct backend imports with Proxy');
+console.log('AWS CDK Blocks Demo loaded - using direct backend imports with Proxy');
 
 // ============================================================================
 // File Storage

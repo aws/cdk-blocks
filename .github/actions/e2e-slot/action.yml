@@ -9,7 +9,7 @@ inputs:
   offset:
     description: >-
       Added to the PR number before the mod, so the jobs of one run can use
-      different accounts (the E2E Hosting legs do, see pr-checks.yml). Keep a
+      different accounts (the E2E Hosting legs do, see pr-e2e-hosting.yml). Keep a
       job's offset fixed: changing it moves the job's stacks to another account.
     required: false
     default: '0'
@@ -33,7 +33,7 @@ runs:
         # cleanup-stacks.yml matrix is built from it, and cleanup runs fail if
         # AWS_ROLE_ARNS (e2e environment and Dependabot secrets) has a
         # different length.
-        E2E_ACCOUNTS: '3'
+        E2E_ACCOUNTS: '9'
         PR_NUMBER: ${{ github.event.pull_request.number }}
         OFFSET: ${{ inputs.offset }}
       run: |

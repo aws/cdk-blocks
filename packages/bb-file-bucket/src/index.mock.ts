@@ -1,18 +1,18 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { Scope, blocksError, registerSdkIdentifiers } from '@aws-blocks/core';
-import { getMockDataDir, assertNotMockInDeployedEnv } from '@aws-blocks/core/bb-utils';
-import type { ScopeParent } from '@aws-blocks/core';
+import { Scope, blocksError, registerSdkIdentifiers } from '@aws-cdk-blocks/core';
+import { getMockDataDir, assertNotMockInDeployedEnv } from '@aws-cdk-blocks/core/bb-utils';
+import type { ScopeParent } from '@aws-cdk-blocks/core';
 import {
-	existsSync, mkdirSync, readFileSync, writeFileSync, unlinkSync, readdirSync, statSync, copyFileSync, utimesSync, rmSync,
+	existsSync, mkdirSync, readFileSync, writeFileSync, unlinkSync, readdirSync, statSync, copyFileSync, utimesSync, rmSync, renameSync,
 } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { assertContainedPath } from './mock-utils.js';
 import {
 	contentRoot, contentPath, metaPath,
 	versionsDirFor, versionContentPath, versionMetaPath,
-	deleteMarkerPath, isVersionEntry,
+	deleteMarkerPath, historicalMarkerPath, historicalMarkerVersionId, isVersionEntry,
 } from './paths.js';
 import { mintFileToken, LOCAL_FILE_SECRET } from './tokens.js';
 import { validatePresignedUrlExpiry } from './presigned-url.js';
@@ -44,8 +44,8 @@ export type {
 	GetOptionsFor, DeleteOptionsFor, GetUrlOptionsFor,
 } from './types.js';
 
-import { Logger } from '@aws-blocks/bb-logger';
-import type { ChildLogger } from '@aws-blocks/bb-logger';
+import { Logger } from '@aws-cdk-blocks/bb-logger';
+import type { ChildLogger } from '@aws-cdk-blocks/bb-logger';
 import { BB_NAME, BB_VERSION } from './version.js';
 
 import { FileBucketErrors } from './errors.js';
@@ -123,8 +123,8 @@ export class FileBucket<O extends FileBucketOptions = FileBucketOptions> extends
 		this.log = options?.logger ?? new Logger(this, 'logger', { level: 'error' });
 		this.dataDir = getMockDataDir(this);
 		this.versioned = options?.versioned ?? true;
-		this.registerClientMiddleware('@aws-blocks/bb-file-bucket/middleware');
-		this.registerDevAttachment('@aws-blocks/bb-file-bucket/file-server');
+		this.registerClientMiddleware('@aws-cdk-blocks/bb-file-bucket/middleware');
+		this.registerDevAttachment('@aws-cdk-blocks/bb-file-bucket/file-server');
 		registerSdkIdentifiers(this.fullId, { bucketName: `mock-${bucketName}` });
 		// Register in global registry so the file-server can delegate PUT to bucket.put()
 		const g = globalThis as any;
@@ -175,13 +175,18 @@ export class FileBucket<O extends FileBucketOptions = FileBucketOptions> extends
 		};
 
 		if (this.versioned) {
-			const versionId = this.nextVersionId(path);
 			const versionsDir = versionsDirFor(this.dataDir, path);
 			mkdirSync(versionsDir, { recursive: true });
+			// An active delete marker stays in the history, ordered before the new version.
+			if (existsSync(deleteMarkerPath(this.dataDir, path))) {
+				renameSync(
+					deleteMarkerPath(this.dataDir, path),
+					historicalMarkerPath(this.dataDir, path, this.nextVersionId(path)),
+				);
+			}
+			const versionId = this.nextVersionId(path);
 			writeFileSync(versionContentPath(this.dataDir, path, versionId), buf);
 			writeFileSync(versionMetaPath(this.dataDir, path, versionId), JSON.stringify(meta));
-			// Remove any delete marker
-			try { unlinkSync(deleteMarkerPath(this.dataDir, path)); } catch {}
 		}
 
 		this.writeMeta(path, meta);
@@ -212,13 +217,13 @@ export class FileBucket<O extends FileBucketOptions = FileBucketOptions> extends
 		const versionId = (options as any)?.versionId as string | undefined;
 		if (versionId && this.versioned) {
 			const vPath = versionContentPath(this.dataDir, path, versionId);
-			if (!existsSync(vPath)) return null;
+			if (!statSync(vPath, { throwIfNoEntry: false })?.isFile()) return null;
 			const body = readFileSync(vPath);
 			const meta = this.readVersionMeta(path, versionId);
 			return { body, contentType: meta.contentType, metadata: meta.metadata, size: body.length };
 		}
 		const filePath = contentPath(this.dataDir, path);
-		if (!existsSync(filePath)) return null;
+		if (!statSync(filePath, { throwIfNoEntry: false })?.isFile()) return null;
 		// Check for delete marker
 		if (this.versioned && existsSync(deleteMarkerPath(this.dataDir, path))) return null;
 
@@ -262,7 +267,13 @@ export class FileBucket<O extends FileBucketOptions = FileBucketOptions> extends
 				// Promote without put(), which would create a version and clear the marker.
 				// Keep the target version until reconciliation succeeds so failures are retryable.
 				const next = versions[1];
-				if (next) {
+				const marker = this.previousMarker(path, versionId, next?.versionId);
+				if (marker && !existsSync(deleteMarkerPath(this.dataDir, path))) {
+					// An earlier delete marker becomes current again, as in S3.
+					renameSync(historicalMarkerPath(this.dataDir, path, marker), deleteMarkerPath(this.dataDir, path));
+					rmSync(contentPath(this.dataDir, path), { force: true });
+					rmSync(metaPath(this.dataDir, path), { force: true });
+				} else if (next) {
 					const filePath = contentPath(this.dataDir, path);
 					const source = versionContentPath(this.dataDir, path, next.versionId);
 					const stat = statSync(source);
@@ -530,7 +541,7 @@ export class FileBucket<O extends FileBucketOptions = FileBucketOptions> extends
 	async restoreVersion(path: string, versionId: string): Promise<void> {
 		this.validateKey(path);
 		const vPath = versionContentPath(this.dataDir, path, versionId);
-		if (!existsSync(vPath)) {
+		if (!statSync(vPath, { throwIfNoEntry: false })?.isFile()) {
 			throw blocksError(FileBucketErrors.VersionNotFound, VERSION_NOT_FOUND_MESSAGE);
 		}
 		const body = readFileSync(vPath);
@@ -657,10 +668,23 @@ export class FileBucket<O extends FileBucketOptions = FileBucketOptions> extends
 		return results;
 	}
 
+	/** Newest retained delete marker that is older than `versionId` and newer than `floorVersionId`. */
+	private previousMarker(path: string, versionId: string, floorVersionId?: string): string | undefined {
+		const dir = versionsDirFor(this.dataDir, path);
+		const number = (id: string) => parseInt(id.slice(1), 10);
+		const floor = floorVersionId ? number(floorVersionId) : 0;
+		return readdirSync(dir, { withFileTypes: true })
+			.filter(entry => entry.isFile())
+			.map(entry => historicalMarkerVersionId(entry.name))
+			.filter((id): id is string => id !== undefined && number(id) < number(versionId) && number(id) > floor)
+			.sort((a, b) => number(b) - number(a))[0];
+	}
+
 	private nextVersionId(path: string): string {
 		const dir = versionsDirFor(this.dataDir, path);
 		if (!existsSync(dir)) return 'v1';
 		const existing = readdirSync(dir)
+			.map(f => historicalMarkerVersionId(f) ?? f)
 			.filter(f => f.startsWith('v') && !f.includes('.'))
 			.map(f => parseInt(f.slice(1), 10))
 			.filter(n => !isNaN(n));

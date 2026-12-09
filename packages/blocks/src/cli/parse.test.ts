@@ -125,13 +125,21 @@ describe('parseArgv', () => {
 
 	it('resolves every alias to its canonical command', () => {
 		for (const alias of ALIASES) {
-			const parsed = parseArgv([...alias.name]);
+			const parsed = parseArgv(['--help', ...alias.name]);
 			assert.deepStrictEqual(parsed.command?.path, alias.target, alias.name.join(' '));
 			assert.strictEqual(parsed.alias, alias.name.join(' '));
 		}
 		assert.strictEqual(parseArgv(['cleanup']).flags.all, true);
 		assert.strictEqual(parseArgv(['typegen', '--check']).flags.check, true);
 		assert.deepStrictEqual(parseArgv(['console']).command, findCommand(['sandbox', 'console']));
+	});
+
+	it('passes the docs task aliases through to the corresponding docs flags', () => {
+		const api = parseArgv(['docs:api', 'KVStore']);
+		assert.strictEqual(api.flags.api, true);
+		assert.deepStrictEqual(api.positionals, ['KVStore']);
+		assert.strictEqual(parseArgv(['docs:search', 'ConditionalCheckFailed']).flags.search, 'ConditionalCheckFailed');
+		usageError(['docs:search'], /option --search needs a value/);
 	});
 
 	it('resolves "sandbox --deploy-only" to "sandbox deploy", JSON output included', () => {
@@ -175,7 +183,7 @@ describe('parseArgv', () => {
 			[['db', 'migrate', './migrations', '-h'], 'migrate'],
 			[['config', 'remove', 'KEY', '--help'], 'remove'],
 			[['secret', '--stage', 'prod', 'remove', 'KEY', '--force', '--yes', '--help'], 'remove'],
-			[['vendorize', '@aws-blocks/bb-kv-store', '--help'], undefined],
+			[['vendorize', '@aws-cdk-blocks/bb-kv-store', '--help'], undefined],
 			[['config', 'drop', 'x', '--help'], undefined],
 		] as const) {
 			const parsed = parseArgv(argv);
@@ -217,8 +225,8 @@ describe('parseArgv', () => {
 		assert.strictEqual(db.globals.debug, true);
 		usageError(['secret', 'list', '--output', 'json'], /^--output json is not supported for "npm run secret"/);
 		usageError(['config', 'list', '--query', 'keys'], /^--query is not supported for "npm run config"/);
-		usageError(['telemetry', '--output', 'json'], /^--output json is not supported for "npm run telemetry"/);
-		usageError(['--output', 'json', 'telemetry'], /^--output json is not supported for "npm run telemetry"/);
+		usageError(['config', '--output', 'json'], /^--output json is not supported for "npm run config"/);
+		usageError(['--output', 'json', 'config'], /^--output json is not supported for "npm run config"/);
 		usageError(['config', 'list', '--profile'], /option --profile needs a value/);
 		usageError(['db', 'status', '--profile'], /option --profile needs a value/);
 	});

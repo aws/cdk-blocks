@@ -1,3 +1,6 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 import 'browser_launcher.dart';
 import 'oidc_auth_state.dart';
 import 'oidc_client.dart';
@@ -58,10 +61,12 @@ extension type TypedOidcClient<P extends OidcProvider>(OidcClient untyped)
     P provider, {
     required BrowserLauncher launcher,
     required String redirectUri,
+    Future<void>? cancel,
   }) => untyped.signInDirect(
     provider.providerName,
     launcher: launcher,
     redirectUri: redirectUri,
+    cancel: cancel,
   );
 
   /// [OidcClient.signIn] with [provider]'s name.

@@ -6,7 +6,7 @@ import * as ec2 from 'aws-cdk-lib/aws-ec2';
 import { type Construct, type IConstruct, Node } from 'constructs';
 import { getBlocksRoot } from './root-registry.js';
 import { getVpcRequirements as getRegisteredVpcRequirements } from './vpc-requirements-registry.js';
-import type { BlocksVpcOptions, SubnetRole, SubnetScope, VpcContext, VpcRequirements } from './vpc-types.js';
+import type { BlocksVpcOptions, SubnetRole, SubnetScope, VpcContext } from './vpc-types.js';
 
 const VPC_CONTEXT_KEY = Symbol.for('BLOCKS_VPC_CONTEXT');
 
@@ -90,7 +90,7 @@ export function anyRequirementNeedsVpc(scope: Construct): boolean {
  * Get the framework-owned VPC for a stack, creating one on first use.
  *
  * VPC is a **derived** resource: when a Building Block (or, later, a container
- * compute) requires one and the customer didn't bring their own, Blocks
+ * compute) requires one and the customer didn't bring their own, CDK Blocks
  * materializes a sensible default here, so the whole app shares a
  * single VPC. Keyed by a Symbol on the stack so it's a true singleton: the first
  * caller creates, everyone else reuses. Passing a customer VPC (`vpc:` prop)
@@ -122,14 +122,14 @@ export function getOrCreateVpc(scope: Construct): ec2.IVpc {
 }
 
 /**
- * Initialize VPC support on a Blocks scope (BlocksStack or BlocksBackend).
+ * Initialize VPC support on a CDK Blocks scope (BlocksStack or BlocksBackend).
  * Creates the security group, sets VPC context, and returns the VpcContext
  * that is used for Lambda placement configuration.
  *
  * Called during setupBlocksInfra when `vpc` prop is present.
  *
  * @param source - Where the VPC came from: `'provided'` (customer passed
- *   `defaults.vpc`) or `'derived'` (Blocks created it because a block required
+ *   `defaults.vpc`) or `'derived'` (CDK Blocks created it because a block required
  *   one). Stamped on the context so a stateful block can refuse to auto-join a
  *   derived VPC — see {@link VpcContext.source}. Defaults to `'provided'`, since
  *   the backend's own call sites only run on the customer-provided path.
@@ -149,7 +149,7 @@ export function initializeVpc(
 	// honored — per-BB `requiresEgress` validation catches BBs that can't run there.)
 	if (!subnets && !vpcHasRole(vpc, 'private-with-egress')) {
 		throw new Error(
-			`VPC '${vpc.vpcId}' has no private-with-egress subnets, which Blocks uses for Lambda ` +
+			`VPC '${vpc.vpcId}' has no private-with-egress subnets, which AWS CDK Blocks uses for Lambda ` +
 				`placement by default. Add a PRIVATE_WITH_EGRESS subnet tier (a private subnet with a ` +
 				`NAT gateway), or pass 'vpc.subnets' to choose a different placement explicitly. ` +
 				`See packages/blocks/VPC.md.`,
@@ -239,7 +239,7 @@ export function finalizeVpc(scope: Construct, options: BlocksVpcOptions): void {
 			if (placementHasEgress === false) {
 				throw new Error(
 					`${fullId} requires its runtime to reach the internet (outbound egress), but the ` +
-						`Blocks runtime is placed in subnets with no egress route. ` +
+						`AWS CDK Blocks runtime is placed in subnets with no egress route. ` +
 						`Set 'vpc.subnets' to a 'private-with-egress' (or 'public') selection, or remove ` +
 						`the Building Block that needs it. See packages/blocks/VPC.md.`,
 				);
@@ -249,7 +249,7 @@ export function finalizeVpc(scope: Construct, options: BlocksVpcOptions): void {
 				// Don't fabricate a pass/fail — warn so a real mismatch isn't silent.
 				Annotations.of(scope).addWarningV2(
 					'blocks:vpc:egress-unverified',
-					`${fullId} requires runtime egress, but Blocks couldn't determine whether the ` +
+					`${fullId} requires runtime egress, but AWS CDK Blocks couldn't determine whether the ` +
 						`configured subnets provide it (e.g. an imported VPC). Ensure the runtime's subnets ` +
 						`have an outbound internet route. See packages/blocks/VPC.md.`,
 				);
@@ -258,7 +258,7 @@ export function finalizeVpc(scope: Construct, options: BlocksVpcOptions): void {
 	}
 
 	if (options.provisionEndpoints === false) {
-		// The customer owns the endpoints, so Blocks can't admit BB-provisioned
+		// The customer owns the endpoints, so CDK Blocks can't admit BB-provisioned
 		// compute on them. Say which SGs need admitting rather than let the
 		// compute fail at runtime with a
 		// timeout. The SG is named by construct path, since
@@ -290,7 +290,7 @@ export function finalizeVpc(scope: Construct, options: BlocksVpcOptions): void {
 				`${fullId} runs compute in security group '${sg.node.path}' that must reach the ` +
 					`interface VPC endpoints, but 'provisionEndpoints: false' leaves the endpoints to you. ` +
 					`Allow inbound 443 from that security group on your endpoints' security group. ` +
-					`Blocks has added a 443 egress rule to the VPC CIDR on that group so it can ` +
+					`AWS CDK Blocks has added a 443 egress rule to the VPC CIDR on that group so it can ` +
 					`reach them (any address if the VPC has no known CIDR). ` +
 					`Until the inbound rule exists that compute cannot reach the endpoints, so its ` +
 					`first run after this deploy fails; that is expected, not a misconfiguration. ` +
@@ -305,16 +305,29 @@ export function finalizeVpc(scope: Construct, options: BlocksVpcOptions): void {
 	// endpoints are free (route-table entries, no ENI), so this is unconditional.
 	gatewayEndpoints.push(ec2.GatewayVpcEndpointAwsService.S3);
 
+	// The dedup key and construct id of each endpoint. By default both come from
+	// `service.name`, exactly as they always have, so an existing stack keeps its
+	// logical ids. With `stableEndpointIds` the dedup key is the service name with
+	// its CDK tokens removed, and the construct id comes from the service short
+	// name, so neither carries token numbers (see endpointServiceKey). Two
+	// different services whose short names normalize to the same id then fail
+	// loudly with a duplicate construct id instead of one being skipped.
+	const stable = options.stableEndpointIds === true;
+	type EndpointService = ec2.GatewayVpcEndpointAwsService | ec2.InterfaceVpcEndpointAwsService;
+	const endpointKey = (service: EndpointService): string => (stable ? withoutTokens(service.name) : service.name);
+	const endpointId = (prefix: string, service: EndpointService): string =>
+		stable ? `${prefix}${endpointServiceKey(service)}` : `${prefix}${service.name.replace(/[^a-zA-Z0-9]/g, '')}`;
+
 	// Provision gateway endpoints (deduplicated). Gateway endpoints attach to
 	// route tables, not ENIs, so they have no security-group layer.
 	const provisionedGateway = new Set<string>();
 
 	for (const service of gatewayEndpoints) {
-		const key = service.name;
+		const key = endpointKey(service);
 		if (provisionedGateway.has(key)) continue;
 		provisionedGateway.add(key);
 
-		const constructId = `VpcGw${key.replace(/[^a-zA-Z0-9]/g, '')}`;
+		const constructId = endpointId('VpcGw', service);
 		new ec2.GatewayVpcEndpoint(scope, constructId, { vpc, service });
 	}
 
@@ -328,7 +341,7 @@ export function finalizeVpc(scope: Construct, options: BlocksVpcOptions): void {
 	// Dedicated security group for the interface endpoints. Without an explicit
 	// SG, CDK creates a default that allows 443 from the entire VPC CIDR — on a
 	// bring-your-own VPC that exposes every endpoint to unrelated workloads. Scope
-	// ingress to the Blocks Lambda SG plus the BB-registered client SGs admitted
+	// ingress to the CDK Blocks Lambda SG plus the BB-registered client SGs admitted
 	// below, so only our compute can reach them. The description predates the
 	// client SGs and is kept verbatim, because changing it replaces the group, so
 	// it names fewer sources than the group actually admits: read the ingress
@@ -375,18 +388,18 @@ export function finalizeVpc(scope: Construct, options: BlocksVpcOptions): void {
 	const provisionedInterface = new Set<string>();
 
 	for (const service of interfaceEndpoints) {
-		const key = service.name;
+		const key = endpointKey(service);
 		if (provisionedInterface.has(key)) continue;
 		provisionedInterface.add(key);
 
-		const constructId = `VpcIf${key.replace(/[^a-zA-Z0-9]/g, '')}`;
+		const constructId = endpointId('VpcIf', service);
 		const endpoint = new ec2.InterfaceVpcEndpoint(scope, constructId, {
 			vpc,
 			service,
 			privateDnsEnabled: true,
 			securityGroups: [endpointSecurityGroup],
 			// `open: false` suppresses CDK's default "allow 443 from the whole VPC
-			// CIDR" ingress rule. Our dedicated SG already allows 443 from the Blocks
+			// CIDR" ingress rule. Our dedicated SG already allows 443 from the CDK Blocks
 			// Lambda SG and the registered client SGs; without this, CDK would
 			// re-widen access to the entire VPC — the exact broadening this dedicated
 			// SG exists to prevent.
@@ -395,6 +408,43 @@ export function finalizeVpc(scope: Construct, options: BlocksVpcOptions): void {
 		for (const dependent of endpointClientDependents) {
 			Node.of(dependent).addDependency(endpoint);
 		}
+	}
+}
+
+/**
+ * The stable construct-id suffix of a VPC endpoint service: its short name
+ * (`s3`, `dynamodb`, `logs`, `secretsmanager`, ...) with non-alphanumerics
+ * removed. It must not depend on the token text in `service.name`: that string
+ * embeds CDK token sequence numbers (`com.amazonaws.${Token[AWS.Region.13]}.s3`),
+ * which shift whenever code that loads or runs before the endpoint services are
+ * created makes more or fewer tokens, and a shifted construct id changes the
+ * logical id and makes CloudFormation replace the endpoint.
+ *
+ * Interface services carry `shortName`. Gateway services don't, so the short
+ * name is the last dot-separated segment of `name` once its tokens are removed
+ * (a token's own text contains dots, e.g. `AWS.Region.13`).
+ */
+function endpointServiceKey(service: ec2.GatewayVpcEndpointAwsService | ec2.InterfaceVpcEndpointAwsService): string {
+	const shortName = 'shortName' in service ? service.shortName : (withoutTokens(service.name).split('.').pop() ?? '');
+	const key = shortName.replace(/[^a-zA-Z0-9]/g, '');
+	if (!key) throw new Error(`Cannot derive a stable construct id for VPC endpoint service '${service.name}'.`);
+	return key;
+}
+
+/**
+ * `name` with every stringified CDK token (`${Token[...]}`) removed, so the
+ * result doesn't depend on token sequence numbers. Plain string scanning, so it
+ * stays linear in the length of the name.
+ */
+function withoutTokens(name: string): string {
+	let out = '';
+	let from = 0;
+	for (;;) {
+		const start = name.indexOf('${Token[', from);
+		const end = start < 0 ? -1 : name.indexOf(']}', start);
+		if (end < 0) return out + name.slice(from);
+		out += name.slice(from, start);
+		from = end + 2;
 	}
 }
 

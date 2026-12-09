@@ -4,7 +4,7 @@
 import { Agent, createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { pathToFileURL, URL } from 'node:url';
 import { resolve, dirname, join } from 'node:path';
-import { writeFileSync, mkdirSync, readFileSync, unlinkSync, renameSync } from 'node:fs';
+import { writeFileSync, mkdirSync, readFileSync, renameSync } from 'node:fs';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
@@ -27,7 +27,15 @@ import {
   writeInternalServerError,
   writeResponse,
 } from '../http-server.js';
-import { MAX_RPC_BODY_BYTES, errorResponse, payloadTooLargeResponse } from '../rpc.js';
+import {
+  MAX_RPC_BODY_BYTES,
+  errorResponse,
+  exceedsLambdaInvokeLimit,
+  lambdaPayloadTooLargeResponse,
+  payloadTooLargeResponse,
+} from '../rpc.js';
+import { type ApiComputeType, rpcPathComputeType } from '../rpc-dispatch.js';
+
 import { redactToJson } from '../redact.js';
 import { isIpLiteral, isLoopbackHost, isWildcardHost } from '../common/loopback.js';
 import { buildAndSendEvent } from '../telemetry/client.js';
@@ -149,7 +157,7 @@ const STATE_CHANGING_METHODS: ReadonlySet<string> = new Set(['POST', 'PUT', 'PAT
  * `PATCH`, `DELETE`) that carries this `Origin`. This is the cross-site request
  * forgery check. The `Host` check ({@link isAllowedDevRequestHost}) doesn't
  * stop it: a page on another site that sends a `POST` to
- * `http://localhost:3000/aws-blocks/api` addresses the dev server by its real,
+ * `http://localhost:3000/cdk-blocks/api` addresses the dev server by its real,
  * loopback name. A `text/plain` body even goes without a CORS preflight, so the
  * call would run before the browser hides the answer. Allowed origins:
  *
@@ -220,7 +228,7 @@ export function rejectsDevRequestOrigin(
  * `text/plain`, `application/x-www-form-urlencoded` or `multipart/form-data`
  * body, or one with no `Content-Type`, to another origin without a CORS
  * preflight, so refusing them keeps a cross-site page from running an RPC call
- * at all. Every AWS Blocks client sends `application/json`.
+ * at all. Every CDK Blocks client sends `application/json`.
  */
 export function isJsonRpcContentType(contentType: string | undefined): boolean {
   return (contentType ?? '').split(';')[0].trim().toLowerCase() === 'application/json';
@@ -304,7 +312,7 @@ export interface BlocksRuntimeConfig {
  * Build the runtime config the browser fetches at `${BLOCKS_SANDBOX_PREFIX}/config.json`.
  * The browser targets the dev server's own front door on the host it binds
  * (see {@link devUrlHost}); in sandbox mode the dev server proxies
- * `/aws-blocks/api` to the deployed API, so the shape is the same in both
+ * `/cdk-blocks/api` to the deployed API, so the shape is the same in both
  * modes — only `environment` differs.
  */
 export function buildBlocksConfig(port: number, isSandbox: boolean, host = '127.0.0.1'): BlocksRuntimeConfig {
@@ -317,7 +325,7 @@ export function buildBlocksConfig(port: number, isSandbox: boolean, host = '127.
 /**
  * The runtime config the dev server answers at `${BLOCKS_SANDBOX_PREFIX}/config.json`:
  * {@link buildBlocksConfig}, except that a server bound to all interfaces (`0.0.0.0`, `::`)
- * serves the same-origin `apiUrl` `/aws-blocks/api`. A browser can load the app at any of
+ * serves the same-origin `apiUrl` `/cdk-blocks/api`. A browser can load the app at any of
  * the machine's addresses, and the absolute `http://localhost:<port>` would send it to
  * another origin, or to another machine. The `.cdk-blocks-sandbox/config.json` file keeps the
  * absolute URL: Node.js reads it, and a relative URL has no origin there.
@@ -364,7 +372,7 @@ export interface DevServerOptions {
   frontendPort?: number;
   /**
    * Interface the dev server binds. Default: `127.0.0.1` (loopback only). The dev
-   * server proxies your whole Blocks API — with local mock auth, which
+   * server proxies your whole CDK Blocks API — with local mock auth, which
    * authenticates nothing — against the local mock datastore, so it must not be
    * reachable from other machines by default. Set a wider host (e.g. `0.0.0.0`)
    * only for container / remote-devbox setups where you control who can reach the
@@ -380,7 +388,7 @@ export interface DevServerOptions {
    */
   typegen?: boolean;
   /**
-   * Regenerate `aws-blocks/client.js` from the backend at startup (local mode
+   * Regenerate `cdk-blocks/client.js` from the backend at startup (local mode
    * only; sandbox mode never does). Set `false` for an app that ships its own
    * client, such as the Amplify overlay, whose `client.js` reads
    * `amplify_outputs.json` and adds the Cognito token. When omitted, the dev
@@ -392,7 +400,7 @@ export interface DevServerOptions {
 
 /**
  * `package.json#blocks.dev.generateClient` in `root`: `false` keeps a
- * hand-written `aws-blocks/client.js`. `undefined` when the package.json, the
+ * hand-written `cdk-blocks/client.js`. `undefined` when the package.json, the
  * key or a boolean value is missing; a non-boolean value is warned about and
  * ignored, since it's an option the dev server can work without.
  */
@@ -432,7 +440,7 @@ export function typegenWatchOptions(): { unref: true; log: (msg: string) => void
 
 async function startTypegenWatch(): Promise<(() => void) | undefined> {
   try {
-    const { scanValueKeys, watchHostingValues } = await import('@aws-blocks/hosting/scripts');
+    const { scanValueKeys, watchHostingValues } = await import('@aws-cdk-blocks/hosting/scripts');
     const scan = await scanValueKeys();
     if (scan.secretKeys.length === 0 && scan.configKeys.length === 0) {
       return undefined; // app doesn't use secret()/config() → nothing to type, skip silently
@@ -956,7 +964,7 @@ export function devStopCommand(port: number): string {
   return port === 3000 ? 'npm run dev:stop' : `npm run dev:stop -- --port ${port}`;
 }
 
-/** The `Symbol.for` key of the local data engines' pending closers (see `closeOnProcessExit` in `@aws-blocks/bb-database`). */
+/** The `Symbol.for` key of the local data engines' pending closers (see `closeOnProcessExit` in `@aws-cdk-blocks/bb-database`). */
 const LOCAL_ENGINE_CLOSERS = Symbol.for('aws-blocks.local-engine-closers');
 
 /** How long {@link closeLocalEngines} waits for the engines: within `tsx watch`'s 5 s, with the frontend's teardown. */
@@ -1022,7 +1030,7 @@ export async function startDevServer(options: DevServerOptions) {
   const host = resolveDevHost(options.host);
   if (!isLoopbackHost(host)) {
     console.warn(
-      `\n⚠️  AWS Blocks dev server is binding ${host}, not loopback. Anyone who can reach this ` +
+      `\n⚠️  AWS CDK Blocks dev server is binding ${host}, not loopback. Anyone who can reach this ` +
         'machine on that interface can call every API method against your local mock data ' +
         '(local auth authenticates nothing). Use this only in a container or devbox whose ' +
         'port you control.' +
@@ -1131,13 +1139,13 @@ export async function startDevServer(options: DevServerOptions) {
 
   // Detect sandbox: if BLOCKS_API_URL env var is set (by sandbox.ts), proxy to it.
   const isSandbox = !!process.env.BLOCKS_API_URL;
-  const apiTarget = isSandbox ? process.env.BLOCKS_API_URL!.replace(/\/aws-blocks\/api$/, '') : null;
+  const apiTarget = isSandbox ? process.env.BLOCKS_API_URL!.replace(/\/cdk-blocks\/api$/, '') : null;
 
   // Write config for client-side JS — always reflects the current mode.
   // In sandbox, point the browser at the localhost front door (not the raw
   // execute-api URL) so the data-plane RPC is same-origin with the page and the
   // session cookie — set host-scoped to localhost during the auth callback — is
-  // sent on every request. The dev server proxies `/aws-blocks/api` to
+  // sent on every request. The dev server proxies `/cdk-blocks/api` to
   // BLOCKS_API_URL server-side, so the request still reaches the deployed Lambda.
   // This makes sandbox single-origin, matching `npm run dev` and the prod
   // CloudFront proxy; `crossDomain` stays unnecessary.
@@ -1417,7 +1425,7 @@ export async function startDevServer(options: DevServerOptions) {
     if (!isAllowedDevRequestHost(req.headers.host, host)) {
       res.writeHead(403, { 'Content-Type': 'text/plain; charset=utf-8', 'Connection': 'close' });
       res.end(
-        'Forbidden: the AWS Blocks dev server only answers requests addressed to localhost, 127.0.0.1, [::1] ' +
+        'Forbidden: the AWS CDK Blocks dev server only answers requests addressed to localhost, 127.0.0.1, [::1] ' +
           'or the host set in BLOCKS_DEV_HOST.\n',
       );
       return;
@@ -1437,7 +1445,7 @@ export async function startDevServer(options: DevServerOptions) {
       return;
     }
 
-    // ── Blocks runtime config ──────────────────────────────────────────
+    // ── CDK Blocks runtime config ──────────────────────────────────────────
     // Reserved path: serve it from the front door so it works for every
     // framework (Next/Nuxt/Astro/SPA all proxy through this :3000 server),
     // mirroring production where CloudFront serves `${BLOCKS_SANDBOX_PREFIX}/*`
@@ -1462,7 +1470,20 @@ export async function startDevServer(options: DevServerOptions) {
         apiProxy.web(req, res);
         return;
       }
-      handleApiRequest(req, res, url, method, dispatch, bound);
+      // API Gateway answers a path holding a `%` not followed by two hex digits
+      // with a 400 before the Lambda runs. Do the same here, so a local handler
+      // never receives that text as if it were a literal parameter value. The
+      // status matches API Gateway; the body follows the dispatcher's
+      // `{"error": ...}` shape. Only matched API paths reach this check: a
+      // malformed path that matches no route still gets the 404 below, where an
+      // API-only deployment would answer 400. (The sandbox branch above
+      // forwards to the real API Gateway, which gives its own answer.)
+      if (hasMalformedPercentEncoding(url.pathname)) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Bad Request' }));
+        return;
+      }
+      handleApiRequest(req, res, url, method, dispatch, bound, (pathname) => rpcPathComputeType(backend, pathname));
       return;
     }
 
@@ -1470,8 +1491,10 @@ export async function startDevServer(options: DevServerOptions) {
     if (frontendProxy) {
       frontendProxy.web(req, res);
     } else {
-      res.writeHead(404);
-      res.end();
+      // No frontend and no matching route: answer with the same JSON 404 the
+      // deployed dispatcher gives an unmatched request (see dispatch.ts).
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'Not Found' }));
     }
   });
 
@@ -1512,7 +1535,7 @@ export async function startDevServer(options: DevServerOptions) {
   if (!isSandbox) {
     const clientPath = join(dirname(resolvedPath), 'client.js');
     if ((options.generateClient ?? readDevGenerateClient(process.cwd())) === false) {
-      log.detail('📝 Keeping aws-blocks/client.js (generateClient is false).');
+      log.detail('📝 Keeping cdk-blocks/client.js (generateClient is false).');
     } else {
       log.progress('📝 Generating client code...');
       await writeClientCode(resolvedPath, clientPath);
@@ -1566,10 +1589,10 @@ export async function startDevServer(options: DevServerOptions) {
       try { recorded = parsePidRecord(readFileSync(pidfilePath, 'utf-8')); } catch { /* no pidfile */ }
       if (recorded?.pid !== process.pid) claimDevPidfile(pidfilePath, selfRecord);
     } catch { /* best effort: the server runs on, as it would without a record */ }
-    console.log(`AWS Blocks local server running on ${frontDoor}`);
+    console.log(`AWS CDK Blocks local server running on ${frontDoor}`);
     buildAndSendEvent({ command: 'dev', state: 'SUCCESS', duration: Date.now() - devStartTime });
 
-    // Spawn frontend dev server after Blocks server is ready
+    // Spawn frontend dev server after CDK Blocks server is ready
     if (frontendCommand) {
       const child = spawnFrontend(frontendCommand);
       await announceFrontendReady(child);
@@ -2283,10 +2306,21 @@ function createDevDispatcher(backend: unknown, bound: DevServerAddress): Dispatc
 function unsupportedMediaTypeResponse(): string {
   return errorResponse(
     415,
-    'Unsupported Media Type: the AWS Blocks JSON-RPC API expects Content-Type: application/json',
+    'Unsupported Media Type: the AWS CDK Blocks JSON-RPC API expects Content-Type: application/json',
     null,
     { name: 'UnsupportedMediaType' },
   );
+}
+
+/**
+ * Whether `pathname` holds a `%` that isn't followed by two hex digits
+ * (e.g. `/users/%E0%A4%A`, `/users/100%`). API Gateway refuses such a request
+ * with a 400 before it reaches the Lambda, so the dev server refuses it too.
+ * Well-formed escapes that aren't valid UTF-8 (`%FF`) reach the Lambda
+ * deployed, so they are not refused here.
+ */
+function hasMalformedPercentEncoding(pathname: string): boolean {
+  return /%(?![0-9A-Fa-f]{2})/.test(pathname);
 }
 
 /**
@@ -2334,6 +2368,7 @@ function handleApiRequest(
   method: string,
   dispatch: Dispatcher,
   bound: DevServerAddress,
+  rpcComputeType: (pathname: string) => ApiComputeType,
 ): void {
   const isRpc = method === 'POST' && isRpcPath(url.pathname);
   if (isRpc || matchRoute(method, url.pathname)) {
@@ -2352,6 +2387,17 @@ function handleApiRequest(
         await discardRemainingBody(req);
         if (!req.complete) res.setHeader('Connection', 'close');
         const envelope = payloadTooLargeResponse();
+        if (devRequestLogging().traffic) console.log('[rpc-out parse-error]', envelope);
+        writeResponse(res, { status: 200, headers: rpcResponseHeaders(corsHeaders), cookies: [], body: envelope }, undefined, corsHeaders);
+        return;
+      }
+      // A call a serverless compute would serve is also held to Lambda's invoke
+      // payload limit, lower than MAX_RPC_BODY_BYTES: deployed, the gateway
+      // never invokes the function with it (see exceedsLambdaInvokeLimit). A
+      // container namespace keeps MAX_RPC_BODY_BYTES. Checked before the
+      // content type, as the deployed function never sees the request at all.
+      if (isRpc && rpcComputeType(url.pathname) === 'serverless' && exceedsLambdaInvokeLimit(body, req.headers)) {
+        const envelope = lambdaPayloadTooLargeResponse();
         if (devRequestLogging().traffic) console.log('[rpc-out parse-error]', envelope);
         writeResponse(res, { status: 200, headers: rpcResponseHeaders(corsHeaders), cookies: [], body: envelope }, undefined, corsHeaders);
         return;
@@ -2399,20 +2445,20 @@ function handleApiRequest(
     return;
   }
 
-  // Anything that reaches here didn't match `POST /aws-blocks/api`. Returning a
+  // Anything that reaches here didn't match `POST /cdk-blocks/api`. Returning a
   // bare empty 404 leaves a developer poking at the endpoint (e.g. opening it in
   // a browser, which sends a GET, or trying a REST-style URL) with no feedback.
   // Reply with a small JSON hint pointing at the one supported shape. When the
   // path was right but the method wasn't, say so explicitly.
   const wrongMethodOnApi = isRpcPath(url.pathname);
   const message = wrongMethodOnApi
-    ? `The AWS Blocks JSON-RPC API expects POST, not ${method}.`
-    : 'Not found. The AWS Blocks JSON-RPC API is served at POST /aws-blocks/api.';
+    ? `The AWS CDK Blocks JSON-RPC API expects POST, not ${method}.`
+    : 'Not found. The AWS CDK Blocks JSON-RPC API is served at POST /cdk-blocks/api.';
   res.writeHead(404, { 'Content-Type': 'application/json' });
   res.end(
     JSON.stringify({
       error: message,
-      // On an RPC path, echo the path the caller hit (e.g. `/aws-blocks/api/{namespace}`).
+      // On an RPC path, echo the path the caller hit (e.g. `/cdk-blocks/api/{namespace}`).
       expected: { method: 'POST', path: wrongMethodOnApi ? url.pathname : BLOCKS_RPC_PREFIX },
     }),
   );

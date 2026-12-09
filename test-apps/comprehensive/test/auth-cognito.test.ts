@@ -3,20 +3,17 @@
 
 import { describe, test } from 'node:test';
 import assert from 'node:assert';
-import { AuthErrors } from '@aws-blocks/bb-auth';
-import { totpCodeFor } from '@aws-blocks/blocks/utils';
-import { isBlocksError } from '@aws-blocks/core';
-import type { api as apiType } from 'aws-blocks';
+import { AuthErrors } from '@aws-cdk-blocks/bb-auth';
+import { totpCodeFor } from 'aws-cdk-blocks/utils';
+import { isBlocksError } from '@aws-cdk-blocks/core';
+import type { api as apiType } from 'cdk-blocks';
 import { codePoller, type PollForCodeOptions } from './poll-for-code.js';
 
 // The `authC` / `authCMfa` instances were `AuthCognito`; they are now the
 // unified `Auth` block with the same ids. AuthCognito's error names were
 // already canonical, so the names below are unchanged.
 const NotAuthorized = AuthErrors.NotAuthorized;
-const NotAuthenticated = AuthErrors.NotAuthenticated;
-const UserAlreadyExists = AuthErrors.UserAlreadyExists;
 const InvalidPassword = AuthErrors.InvalidPassword;
-const ExpiredCode = AuthErrors.ExpiredCode;
 const CodeMismatch = AuthErrors.CodeMismatch;
 
 const ENV = process.env.BLOCKS_TEST_ENV || 'local';

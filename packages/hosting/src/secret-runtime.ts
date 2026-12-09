@@ -4,7 +4,7 @@
 /**
  * Runtime resolvers for values referenced via {@link secret} / {@link config}.
  * Inside Hosting's deployed SSR/server compute (the only functions the locators
- * are wired into; the Blocks API backend uses the `Secret` / `AppSetting` blocks):
+ * are wired into; the AWS CDK Blocks API backend uses the `Secret` / `AppSetting` blocks):
  *
  * - `getSecret('STRIPE_KEY')` fetches + decrypts from **AWS Secrets Manager**.
  * - `getConfig('FEATURE_FLAGS')` fetches from **SSM Parameter Store**.
@@ -142,8 +142,8 @@ async function resolveValue(kind: ValueKind, key: string): Promise<unknown> {
 			`[hosting] ${getter}(${JSON.stringify(key)}): no value found. ` +
 				`process.env.${key} is not set, and this function has no ${kind} store locator (${envName}). ` +
 				`${kind}(${JSON.stringify(key)}) in Hosting props wires the locator into Hosting's deployed ` +
-				`SSR/server functions only, not into the Blocks API backend or a sandbox. ` +
-				`For local dev, set ${key} in .env.local. In Blocks API code, use the ${block} block instead.`,
+				`SSR/server functions only, not into the AWS CDK Blocks API backend or a sandbox. ` +
+				`For local dev, set ${key} in .env.local. In AWS CDK Blocks API code, use the ${block} block instead.`,
 		);
 	}
 	const store = storeForKind(kind);
@@ -184,7 +184,7 @@ async function resolveValue(kind: ValueKind, key: string): Promise<unknown> {
  * `secret('...')` calls and generates a `.d.ts` that augments it. To do it manually:
  *
  * ```ts
- * declare module '@aws-blocks/hosting' {
+ * declare module '@aws-cdk-blocks/hosting' {
  *   interface HostingSecretRegistry {
  *     STRIPE_KEY: string;
  *   }
@@ -240,7 +240,7 @@ export type ConfigValueOf<K extends ConfigKey> = keyof HostingConfigRegistry ext
  * Resolve a **secret** (AWS Secrets Manager) at runtime.
  *
  * **Local development.** Reads `process.env.KEY` first, so a local env file supplies
- * the value with no AWS call: `.env.local` for the Blocks backend, which is the file
+ * the value with no AWS call: `.env.local` for the CDK Blocks backend, which is the file
  * `npm run dev` and `npm run sandbox` load (`.env` is not loaded there). Next.js SSR
  * code under `next dev` also sees `.env`, because Next loads it. On a deployed
  * function it falls through to fetching the wired secret from Secrets Manager.

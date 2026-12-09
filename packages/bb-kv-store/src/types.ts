@@ -5,7 +5,7 @@
  * Shared types for KVStore. Imported by mock, aws, cdk, and browser entry
  * points. This file has zero runtime dependencies and holds types only.
  */
-import type { ChildLogger } from '@aws-blocks/bb-logger';
+import type { ChildLogger } from '@aws-cdk-blocks/bb-logger';
 import type { StandardSchemaV1 } from '@standard-schema/spec';
 
 // ── Keys ────────────────────────────────────────────────────────────────────
@@ -220,8 +220,52 @@ export type ConditionalDeleteOptions<T = unknown> = {
 	ifExists?: boolean;
 } & ValueCheck<T>;
 
+/**
+ * The fields that `increment` can change: the number fields of the value, other
+ * than the fields of the declared key. A store whose value is not an object has
+ * none.
+ */
+export type IncrementField<In, Out, K> = Exclude<NumberField<In, Out>, FieldsOf<K>>;
+
+/** Options accepted by `increment`. */
+export interface IncrementOptions {
+	/**
+	 * The amount to add to the field: a safe integer. A negative amount
+	 * subtracts.
+	 *
+	 * @defaultValue 1
+	 */
+	by?: number;
+	/**
+	 * Only update an item that exists. Throws ConditionalCheckFailedException when
+	 * the key is absent. Without it, `increment` creates an absent item when the
+	 * schema accepts the key fields and the field alone as a value.
+	 */
+	ifExists?: boolean;
+}
+
 /** One entry of a `putBatch`: the key (typed from the output type), the value (the input type), and an optional expiry. */
 export type PutBatchEntry<In, Out, K> = { key: KeyOf<Out, K>; value: ValueOf<In, K> } & Expiry;
+
+/**
+ * List fields: the fields that `appendToList` can append to. The field holds an
+ * array in both the value that is stored and the value that a read returns. It
+ * can be optional: `appendToList` starts the list when the field is absent.
+ */
+export type ListField<In, Out> =
+	IsRecord<Out> extends true
+		? {
+				[P in SharedField<In, Out>]-?: [NonNullable<Out[P]> | NonNullable<In[P]>] extends [readonly unknown[]]
+					? P
+					: never;
+			}[SharedField<In, Out>]
+		: never;
+
+/** The element type of the list field `F` of `T`: the type of one item that `appendToList` takes. */
+export type ListItemOf<T, F> = F extends keyof T ? (NonNullable<T[F]> extends readonly (infer E)[] ? E : never) : never;
+
+/** The type of the list field `F` of `T`: what `appendToList` returns. */
+export type ListOf<T, F> = F extends keyof T ? NonNullable<T[F]> : never;
 
 // ── Reads ───────────────────────────────────────────────────────────────────
 
@@ -484,7 +528,7 @@ export interface TableOptions {
 	table?: ExternalTableRef;
 	/**
 	 * Optional logger for internal KVStore operations. Accepts a `Logger` instance
-	 * or any `ChildLogger` from `@aws-blocks/bb-logger`.
+	 * or any `ChildLogger` from `@aws-cdk-blocks/bb-logger`.
 	 *
 	 * When omitted, a default Logger at warn level is created, so the fallback
 	 * warnings of `readValidation: 'coerce'` are logged. It logs nothing during
@@ -492,7 +536,7 @@ export interface TableOptions {
 	 *
 	 * @example
 	 * ```typescript
-	 * import { Logger } from '@aws-blocks/bb-logger';
+	 * import { Logger } from '@aws-cdk-blocks/bb-logger';
 	 * const log = new Logger(scope, 'app', { level: 'debug' });
 	 * const store = new KVStore(scope, 'cache', { logger: log });
 	 * ```

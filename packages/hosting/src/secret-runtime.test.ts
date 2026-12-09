@@ -101,7 +101,7 @@ void describe('getSecret() / getConfig() runtime resolvers', () => {
 		await assert.rejects(getSecret('MISSING'), (err: Error) => {
 			assert.match(err.message, /^\[hosting\] getSecret\("MISSING"\): no value found\./);
 			assert.ok(err.message.includes(secretEnvVarName('MISSING')));
-			assert.match(err.message, /not into the Blocks API backend or a sandbox/);
+			assert.match(err.message, /not into the AWS CDK Blocks API backend or a sandbox/);
 			assert.match(err.message, /set MISSING in \.env\.local/);
 			assert.match(err.message, /use the Secret block instead\.$/);
 			return true;
