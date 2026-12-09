@@ -422,6 +422,8 @@ A cursor holds key values in a readable encoding. It is not a secret and not a p
 - A store can have up to 20 indexes.
 - To add or remove an index, change `indexes` and deploy. DynamoDB fills a new index from the items that exist. On a large table that takes minutes to hours.
 
+> **Migrating an existing stack:** if a stack was deployed before this block declared its secondary indexes natively in CloudFormation, a plain redeploy can fail with `ResourceInUse` because CloudFormation tries to create indexes the live table already has. See [MIGRATION-native-gsi.md](./MIGRATION-native-gsi.md) for the one-time adoption procedure. New stacks are unaffected.
+
 A store with a string key can list items through an index. Add a field that names the group, and put an index on that field.
 
 ## Batch calls

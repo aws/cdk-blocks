@@ -11,7 +11,7 @@ import {
 } from '@aws-cdk-blocks/core/cdk/internal';
 import * as cdk from 'aws-cdk-lib';
 import { Annotations, CustomResource, Duration, RemovalPolicy } from 'aws-cdk-lib';
-import { AttributeType, BillingMode, type ITable, Table } from 'aws-cdk-lib/aws-dynamodb';
+import { AttributeType, BillingMode, type ITable, ProjectionType, Table } from 'aws-cdk-lib/aws-dynamodb';
 import * as ec2 from 'aws-cdk-lib/aws-ec2';
 import { PolicyStatement } from 'aws-cdk-lib/aws-iam';
 import { Function as LambdaFunction } from 'aws-cdk-lib/aws-lambda';
@@ -182,7 +182,7 @@ export class KVStore<
 			name,
 			type: model.declared ? getDdbType(name) : AttributeType.STRING,
 		});
-		this.table = new Table(this, 'table', {
+		const table = new Table(this, 'table', {
 			tableName,
 			partitionKey: keyAttribute(model.table.partitionKey),
 			sortKey: model.table.sortKey ? keyAttribute(model.table.sortKey) : undefined,
@@ -198,6 +198,42 @@ export class KVStore<
 			// key lets CDK provision a dedicated one.
 			encryptionKey: protection.encryptionKey,
 		});
+		this.table = table;
+
+		// Declare the configured indexes NATIVELY on the table so a fresh
+		// CreateTable provisions every GSI in a single shot. DynamoDB allows up to
+		// 20 GSIs at table-creation time; the "one GSI change in flight" limit only
+		// applies when ADDING an index to a live table via UpdateTable.
+		// `addGlobalSecondaryIndex` folds the indexes into the same
+		// AWS::DynamoDB::Table resource, so an empty new table goes ACTIVE with
+		// every index at once, collapsing the create-then-add-one-at-a-time tail
+		// that otherwise dominates a fresh deploy.
+		//
+		// The `gsi-resource` custom resource below is RETAINED for GSI mutations
+		// on an already-existing table (a later redeploy that adds or removes an
+		// index). Its Lambda is a diff reconciler: on a fresh table whose indexes
+		// CloudFormation just created natively it sees them already present and
+		// no-ops. Projection is ALL to match exactly what that reconciler creates,
+		// so the native declaration and the reconciler never disagree.
+		//
+		// Ownership boundary on a REDEPLOY of an existing stack: because the
+		// indexes are now declared on the Table resource, CloudFormation owns
+		// reconciling the Table's GSI set, and CloudFormation permits only ONE
+		// GSI create/delete per stack update. See DESIGN.md "GSI management
+		// custom resource" and MIGRATION-native-gsi.md for stacks deployed before
+		// this change.
+		if (config.indexes) {
+			for (const [indexName, indexConfig] of Object.entries(config.indexes)) {
+				table.addGlobalSecondaryIndex({
+					indexName,
+					partitionKey: { name: indexConfig.partitionKey, type: getDdbType(indexConfig.partitionKey) },
+					sortKey: indexConfig.sortKey
+						? { name: indexConfig.sortKey, type: getDdbType(indexConfig.sortKey) }
+						: undefined,
+					projectionType: ProjectionType.ALL,
+				});
+			}
+		}
 
 		// Align an auto-created CMK's removal policy with the table's so the key
 		// is never less durable than the table it encrypts.

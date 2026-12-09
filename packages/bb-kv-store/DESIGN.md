@@ -106,7 +106,15 @@ The mock sorts a query by the sort key and breaks ties on the base-table key. So
 
 ### GSI management custom resource
 
-DynamoDB allows only one GSI change for each `UpdateTable` call. A change can take minutes to hours on a large table, because DynamoDB must backfill the index. A standard CDK `Table` construct cannot express several GSI changes in one deployment. KVStore manages GSIs declaratively with a CloudFormation custom resource that uses the async pattern of the CDK `Provider` framework.
+GSIs are provisioned by two mechanisms that use the same index shape:
+
+1. **Native at `CreateTable` (the fresh-deploy path).** Every configured GSI is declared directly on the `AWS::DynamoDB::Table` resource, so an empty new table goes ACTIVE with all its indexes in one step. DynamoDB accepts up to 20 GSIs when it creates a table. This removes the create-then-add-one-at-a-time tail that otherwise dominates a fresh deploy.
+
+2. **Custom resource (the existing-table mutation path, retained).** DynamoDB allows only one GSI change for each `UpdateTable` call. A change can take minutes to hours on a large table, because DynamoDB must backfill the index. A standard CDK `Table` construct cannot express several GSI changes in one deployment. KVStore keeps a CloudFormation custom resource that uses the async pattern of the CDK `Provider` framework to reconcile GSI changes on an already-existing table.
+
+**Ownership boundary on a redeploy of an existing stack.** Because the indexes are declared on the Table resource, CloudFormation owns the Table's GSI set and applies an index change with its own `UpdateTable`. CloudFormation accepts only one GSI creation or deletion per stack update. On a fresh table the reconciler finds the indexes that CloudFormation just created and does nothing. Both mechanisms use projection `ALL`, so the native declaration and the reconciler never produce a different index shape.
+
+A stack deployed before GSIs moved onto the Table resource has zero GSIs in its stored template while its live table has them, so its next redeploy plans those indexes as creates and fails. Such a stack needs a one-time adoption (retain, remove, re-import the Table so CloudFormation adopts the existing indexes) before it can redeploy. See `MIGRATION-native-gsi.md`.
 
 **Architecture:**
 
@@ -187,7 +195,7 @@ The CDK layer creates one DynamoDB table:
 
 - **Partition key:** `_bkv_pk` (String) for a store with no `key`. Otherwise `options.key.partitionKey`, with the type probed from the schema.
 - **Sort key:** Optional. `options.key.sortKey`, with the type probed from the schema.
-- **Global secondary indexes:** Managed by the custom resource above.
+- **Global secondary indexes:** Declared natively on the `AWS::DynamoDB::Table` for a fresh `CreateTable` (all configured GSIs provisioned at once), and reconciled by the custom resource above for add/remove mutations on an already-existing table.
 - **TTL:** Always on. `TimeToLiveSpecification` names `options.ttl` or `_bkv_ttl`.
 - **Billing mode:** PAY_PER_REQUEST.
 - **Table name:** Derived from `scope.fullId`, which includes the stack name and so is unique. The name is a literal in the template, so the Delete check of the GSI manager can match it.
