@@ -30,11 +30,25 @@
 //               and no job here uses. A package's unit test files
 //               (*.test.ts and the like), which the required Build, Unit Tests,
 //               E2E Local check runs, except bb-database's src/e2e/ (the
-//               Supabase job runs it) and template files. And CI code,
-//               .github/ and scripts/ci/, and the repo checks in scripts/
-//               (sink-guards/, check-*, lint-*, *-guard, and tests): a PR
-//               that changes only CI picks the jobs it affects with the E2E
-//               trailer (see detect-changes in pr-checks.yml).
+//               Supabase job runs it) and template files. And the repo
+//               checks in scripts/ (sink-guards/, check-*, lint-*, *-guard,
+//               and tests, the CI tests in scripts/ci/ too).
+//   ci          CI code, .github/ and scripts/ci/: it starts the E2E jobs it
+//               defines or runs. A change to a PR workflow (_pr-workflows.mjs)
+//               starts what each job it changes counts for, and every E2E job
+//               of that workflow when it changes anything outside the jobs
+//               (the trigger, the permissions). An E2E job counts for itself,
+//               and another job for the E2E jobs it runs after (by needs:) and
+//               for those that read its outputs, such as Detect Changes. The
+//               build jobs the Templates jobs wait for count for none: they
+//               are required checks of their own. Any other CI file starts the
+//               E2E jobs that run it: a job names it by path (a local action
+//               in uses:, a script in run:), a test app imports it, or a file
+//               they run names or imports it, directly or not. A path a job
+//               builds from a variable counts for every file under the part
+//               before it. So the scheduled cleanup-stacks.yml, other
+//               workflows and a script no E2E job runs start none. A PR
+//               workflow this can't read (see workflowJobs) starts every job.
 //   workspace   A file in a workspace (the deepest one that holds it). It
 //               selects every job whose test apps or packages (JOB_ROOTS)
 //               depend on that workspace, directly or not. A workspace depends
@@ -57,6 +71,7 @@ import { execFileSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import { posix } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { PR_WORKFLOWS } from './_pr-workflows.mjs';
 
 /**
  * The workspaces each E2E job runs, as directories. A job also runs every
@@ -288,18 +303,263 @@ function workspaceOf(path, workspaces) {
 	return best;
 }
 
+/** The E2E job name of the workflow job `id` (e2e-<name>), or null. */
+const e2eName = (id) => (id.startsWith('e2e-') && Object.hasOwn(JOB_ROOTS, id.slice(4)) ? id.slice(4) : null);
+
+/**
+ * A YAML anchor, alias or merge key, through which one job's text can change
+ * another: after `key:`, `-` or in a flow collection. A shell glob there
+ * reads as one too, which only makes the file unreadable.
+ */
+const ANCHOR = /(?:[:-][ \t]+|[[{,][ \t]*)[&*][A-Za-z_]|<<[ \t]*:/;
+
+/**
+ * The jobs of the workflow file text `yml`, read line by line, since Detect
+ * Changes installs no YAML parser. Returns `{ header, jobs }`: `header` is the
+ * lines outside the jobs, and `jobs` maps each job id to its `text` (with the
+ * comment lines just above it), its `code` (its lines without comment lines),
+ * its `needs`, and the ids whose outputs it reads (`reads`). Null when the
+ * file is laid out in a way this doesn't read: no single top-level `jobs:`,
+ * job ids not indented by two spaces or their keys not by four, a `needs:` in
+ * another form than a name, a [list] or a block list, or a YAML anchor or
+ * alias.
+ */
+export function workflowJobs(yml) {
+	const lines = yml.replace(/\r\n/g, '\n').split('\n');
+	const code = (part) => part.filter((line) => !/^\s*#/.test(line));
+	if (ANCHOR.test(code(lines).join('\n'))) return null;
+	const tops = lines.flatMap((line, i) => (/^jobs\s*:/.test(line) ? [i] : []));
+	if (tops.length !== 1 || !/^jobs:[ \t]*(?:#.*)?$/.test(lines[tops[0]])) return null;
+	const start = tops[0];
+	let end = lines.findIndex((line, i) => i > start && /^[^\s#]/.test(line));
+	if (end < 0) end = lines.length;
+	const ids = [];
+	for (let i = start + 1; i < end; i++) {
+		if (!lines[i].trim() || /^\s*#/.test(lines[i])) continue;
+		const id = /^ {2}([A-Za-z_][\w-]*):[ \t]*(?:#.*)?$/.exec(lines[i]);
+		if (id) ids.push([id[1], i]);
+		else if (!ids.length || !/^ {3}/.test(lines[i])) return null;
+	}
+	// A job starts at the blank and comment lines just above its id.
+	const from = ids.map(([, i]) => {
+		let first = i;
+		while (first - 1 > start && /^(?:\s*| {0,2}#.*)$/.test(lines[first - 1])) first--;
+		return first;
+	});
+	const jobs = new Map();
+	for (const [k, [id, i]] of ids.entries()) {
+		const to = k + 1 < ids.length ? from[k + 1] : end;
+		const body = code(lines.slice(i + 1, to));
+		const first = body.find((line) => line.trim());
+		if (jobs.has(id) || (first !== undefined && !/^ {4}\S/.test(first))) return null;
+		const at = body.flatMap((line, j) => (/^ {4}needs\s*:/.test(line) ? [j] : []));
+		if (at.length > 1) return null;
+		let items = [];
+		if (at.length) {
+			const value = body[at[0]]
+				.replace(/^ {4}needs\s*:/, '')
+				.replace(/\s+#.*$/, '')
+				.trim();
+			if (value === '')
+				for (let j = at[0] + 1; j < body.length && /^ {6,}- /.test(body[j]); j++)
+					items.push(body[j].replace(/^\s+-\s+/, '').replace(/\s+#.*$/, ''));
+			else if (value.startsWith('[') && value.endsWith(']')) items = value.slice(1, -1).split(',');
+			else items = [value];
+		}
+		const needs = items.map((item) => item.trim().replace(/^(['"])(.*)\1$/, '$2')).filter(Boolean);
+		if (needs.some((name) => !/^[A-Za-z_][\w-]*$/.test(name))) return null;
+		const reads = new Set([...body.join('\n').matchAll(/\bneeds\.([\w-]+)\.outputs\b/g)].map((m) => m[1]));
+		jobs.set(id, { text: lines.slice(from[k], to).join('\n').trimEnd(), code: body, needs, reads });
+	}
+	return { header: [...lines.slice(0, from[0] ?? end), ...lines.slice(end)], jobs };
+}
+
+/**
+ * The E2E jobs each job of `jobs` (workflowJobs) counts for, by id. An E2E job
+ * counts for itself. Another job counts for the E2E jobs it runs after (by
+ * needs:, directly or not) and for those that read its outputs, directly or
+ * through another job, such as Detect Changes. A job E2E jobs only wait for,
+ * such as the build jobs, counts for none.
+ */
+function e2eCounts(jobs) {
+	const after = (id, seen) => {
+		const out = new Set();
+		for (const dep of jobs.get(id)?.needs ?? []) {
+			if (seen.has(dep)) continue;
+			seen.add(dep);
+			if (e2eName(dep)) out.add(e2eName(dep));
+			for (const name of after(dep, seen)) out.add(name);
+		}
+		return out;
+	};
+	const readBy = (id, seen) => {
+		const out = new Set();
+		for (const [other, job] of jobs) {
+			if (seen.has(other) || !job.needs.includes(id) || !job.reads.has(id)) continue;
+			seen.add(other);
+			if (e2eName(other)) out.add(e2eName(other));
+			for (const name of readBy(other, seen)) out.add(name);
+		}
+		return out;
+	};
+	return new Map(
+		[...jobs.keys()].map((id) => [
+			id,
+			new Set([...(e2eName(id) ? [e2eName(id)] : []), ...after(id, new Set()), ...readBy(id, new Set())]),
+		]),
+	);
+}
+
+/**
+ * What a change to a PR workflow from the text `old` to `now` (null when
+ * missing) calls for, as `{ jobs, changed }`: the E2E jobs of each job it
+ * changes, and every E2E job of the workflow for a change outside the jobs.
+ * Null when either text can't be read.
+ */
+function workflowChange(old, now) {
+	const [a, b] = [old, now].map((text) => (text === null ? null : workflowJobs(text)));
+	if ((old !== null && !a) || (now !== null && !b)) return null;
+	const sides = [a, b].filter(Boolean);
+	const jobs = new Set();
+	const changed = [];
+	if (!a || !b || a.header.join('\n') !== b.header.join('\n')) {
+		changed.push('its settings or trigger');
+		for (const side of sides) for (const id of side.jobs.keys()) if (e2eName(id)) jobs.add(e2eName(id));
+	}
+	const counts = sides.map((side) => e2eCounts(side.jobs));
+	for (const id of new Set(sides.flatMap((side) => [...side.jobs.keys()]))) {
+		if (a?.jobs.get(id)?.text === b?.jobs.get(id)?.text) continue;
+		changed.push(`job ${shown(id)}`);
+		for (const count of counts) for (const job of count.get(id) ?? []) jobs.add(job);
+	}
+	return { jobs, changed };
+}
+
+/** A path under scripts/ci/ or .github/actions/ that a line names from the repo root. */
+const CI_PATH = /(?:scripts\/ci|\.github\/actions)\/[^\s'"`;|&()<>,]*/g;
+
+/**
+ * The paths under scripts/ci/ and .github/actions/ that the code `lines` of
+ * the file `path` name, comment lines left out. In a workflow (no `path`) or
+ * an action, a path built from a variable counts as the part before it. In a
+ * script, quoted relative imports and `$(dirname ...)/x` count too.
+ */
+function ciRefs(lines, path) {
+	const yaml = !path || /\.ya?ml$/.test(path);
+	const refs = [];
+	for (const line of lines) {
+		if (COMMENT.test(line)) continue;
+		for (const [m] of line.matchAll(CI_PATH)) {
+			const dynamic = m.search(/[$*{[?]/);
+			const ref = dynamic < 0 ? m.replace(/[./]+$/, '') : m.slice(0, dynamic).replace(/\/[^/]*$/, '');
+			if (dynamic >= 0 ? yaml : !/^(?:scripts\/ci|\.github\/actions)$/.test(ref)) refs.push(ref);
+		}
+		if (yaml) continue;
+		for (const m of line.matchAll(/['"`](\.{1,2}\/[^'"`\s]+)['"`]|\$\(dirname\s[^)]*\)"?\/([\w./-]+)/g)) {
+			const ref = posix.join(posix.dirname(path), m[1] ?? m[2]);
+			if (/^(?:scripts\/ci|\.github\/actions)\//.test(ref)) refs.push(ref);
+		}
+	}
+	return refs;
+}
+
+/** A path without its JavaScript or TypeScript extension, so `x.js` names `x.ts` too. */
+const stem = (path) => path.replace(/\.[cm]?[jt]sx?$/, '');
+
+/** The file a CI path names, read with `read`, as [path, text], or null. */
+function readCi(read, ref) {
+	const paths = /^\.github\/actions\/[^/]+$/.test(ref)
+		? [`${ref}/action.yml`, `${ref}/action.yaml`]
+		: [ref, ...['.mjs', '.js', '.ts', '.cjs', '.mts'].map((ext) => `${stem(ref)}${ext}`)];
+	for (const path of new Set(paths)) {
+		const text = read(path);
+		if (text !== null) return [path, text];
+	}
+	return null;
+}
+
+/**
+ * What the E2E jobs run, as a map from a path under scripts/ci/ or
+ * .github/actions/ to the E2E jobs that run it: what the jobs of the PR
+ * workflows name (for the E2E jobs they count for, see e2eCounts), what the
+ * workspaces import (`ciImports`, for the jobs `jobsOf(path)` gives), and what
+ * those files name in turn. Each file is read with each of `reads`. Null when
+ * a PR workflow can't be read.
+ */
+function ciReach(reads, ciImports, jobsOf) {
+	const reach = new Map();
+	const queue = [];
+	const add = (ref, jobs) => {
+		const have = reach.get(ref) ?? new Set();
+		const more = [...jobs].filter((job) => !have.has(job));
+		if (!more.length) return;
+		for (const job of more) have.add(job);
+		reach.set(ref, have);
+		queue.push(ref);
+	};
+	for (const file of PR_WORKFLOWS)
+		for (const read of reads) {
+			const text = read(`.github/workflows/${file}`);
+			if (text === null) continue;
+			const workflow = workflowJobs(text);
+			if (!workflow) return null;
+			const counts = e2eCounts(workflow.jobs);
+			for (const [id, job] of workflow.jobs) for (const ref of ciRefs(job.code)) add(ref, counts.get(id));
+		}
+	for (const [path, ref] of ciImports) add(ref, jobsOf(path));
+	while (queue.length) {
+		const ref = queue.shift();
+		for (const read of reads) {
+			const found = readCi(read, ref);
+			if (found) for (const child of ciRefs(found[1].split('\n'), found[0])) add(child, reach.get(ref));
+		}
+	}
+	return reach;
+}
+
+/** True when the CI path `ref` names `path`: the file, a directory that holds it, or the same module. */
+const names = (ref, path) => path === ref || path.startsWith(`${ref}/`) || stem(ref) === stem(path);
+
+/**
+ * The scripts/ci/ files that workspace files name, as [path, file] pairs, from
+ * [path, text] source lines: relative paths (an import, a package.json script
+ * run in its directory) and paths from the repo root.
+ */
+export function ciImportsOf(lines) {
+	const found = [];
+	for (const [path, text] of lines) {
+		if (COMMENT.test(text)) continue;
+		for (const [m] of text.matchAll(/(?:\.{1,2}\/)*scripts\/ci\/[\w./-]*[\w-]/g)) {
+			const ref = m.startsWith('.') ? posix.join(posix.dirname(path), m) : m;
+			if (ref.startsWith('scripts/ci/')) found.push([path, ref]);
+		}
+	}
+	return found;
+}
+
 /**
  * The E2E jobs `files` (the changed paths) call for, and why, as
  * `{ jobs, reasons }`. `before(path)` and `after(path)` give a file's text at
- * the merge base and the PR head (null when missing); `workspaces` is
- * readWorkspaces() and `imports` importsOf() at the head.
+ * the merge base and the PR head (null when missing), and `main(path)` on
+ * the base, for the CI files the E2E jobs run. `workspaces` is
+ * readWorkspaces(), `imports` importsOf() and `ciImports` ciImportsOf() at
+ * the head.
  */
-export function selectJobs(files, { workspaces, imports = [], testImports = [], before, after }) {
+export function selectJobs(files, { workspaces, imports = [], testImports = [], ciImports = [], before, after, main }) {
 	const imported = new Set(testImports);
 	const closures = jobClosures(workspaces, imports);
 	const all = Object.keys(JOB_ROOTS);
 	const jobs = new Set();
 	const reasons = [];
+	const usedBy = (path) => {
+		const ws = workspaceOf(path, workspaces);
+		return ws ? all.filter((job) => closures[job].has(ws)) : [];
+	};
+	let reach;
+	const reachOnce = () => {
+		if (reach === undefined) reach = ciReach(main ? [after, before, main] : [after, before], ciImports, usedBy);
+		return reach;
+	};
 	for (const path of files) {
 		const ws = workspaceOf(path, workspaces);
 		const manifest = path === 'package-lock.json' || path === 'package.json' || (ws && path === `${ws}/package.json`);
@@ -315,8 +575,25 @@ export function selectJobs(files, { workspaces, imports = [], testImports = [], 
 			reasons.push(`${shown(path)}: native SDK, tested by native-sdk-e2e.yml, no E2E job here`);
 		} else if (isRepoCheck(path)) {
 			reasons.push(`${shown(path)}: repo check, run by Local Build and Checks, no E2E job`);
+		} else if (PR_WORKFLOWS.some((file) => path === `.github/workflows/${file}`)) {
+			const change = workflowChange(before(path), after(path));
+			if (!change) {
+				reasons.push(`${shown(path)}: a PR workflow this can't read, so every job`);
+				for (const job of all) jobs.add(job);
+			} else {
+				const hit = all.filter((job) => change.jobs.has(job));
+				const which = hit.length ? hit.join(', ') : 'no E2E job';
+				const what = change.changed.length ? change.changed.join(', ') : 'only blank lines';
+				reasons.push(`${shown(path)}: PR workflow, changes ${what}, so ${which}`);
+				for (const job of hit) jobs.add(job);
+			}
 		} else if (path.startsWith('.github/') || path.startsWith('scripts/ci/')) {
-			reasons.push(`${shown(path)}: CI code, no E2E job unless the E2E trailer names it`);
+			const runs = reachOnce();
+			const hit = runs ? all.filter((job) => [...runs].some(([ref, by]) => by.has(job) && names(ref, path))) : all;
+			if (!runs) reasons.push(`${shown(path)}: CI code, and a PR workflow this can't read, so every job`);
+			else if (!hit.length) reasons.push(`${shown(path)}: CI code no E2E job runs, no E2E job`);
+			else reasons.push(`${shown(path)}: CI code that ${hit.length === all.length ? 'every E2E job' : hit.join(', ')} runs`);
+			for (const job of hit) jobs.add(job);
 		} else if (manifest && versionOnly(path, before(path), after(path), workspaces)) {
 			reasons.push(`${shown(path)}: changes only versions, no E2E job`);
 		} else if (ws) {
@@ -362,9 +639,9 @@ function show(ref, path) {
  * text] pairs. Manifests and docs are left out: package.json dependencies are
  * read separately, and docs import nothing.
  */
-function sourceLines(ref, dirs, pattern = 'aws-cdk-blocks') {
+function sourceLines(ref, dirs, pattern = 'aws-cdk-blocks', skips = ['package.json', 'package-lock.json', '*.md']) {
 	const args = ['grep', '-I', '--null', '-E', '-e', pattern, ref, '--', ...dirs];
-	for (const skip of ['package.json', 'package-lock.json', '*.md']) args.push(`:(exclude,glob)**/${skip}`);
+	for (const skip of skips) args.push(`:(exclude,glob)**/${skip}`);
 	let out;
 	try {
 		out = git(...args);
@@ -385,10 +662,10 @@ function sourceLines(ref, dirs, pattern = 'aws-cdk-blocks') {
 }
 
 /**
- * The workspaces (with dependencies from both refs), imports and test imports
- * at `head` and `base`. The E2E jobs test the PR merged into the base, so an
- * app that starts using a package on the base after the PR branched still
- * selects its job.
+ * The workspaces (with dependencies from both refs), imports, test imports
+ * and CI imports at `head` and `base`. The E2E jobs test the PR merged into
+ * the base, so an app that starts using a package on the base after the PR
+ * branched still selects its job.
  */
 export function graphFor(base, head) {
 	const workspacesAt = (ref) => {
@@ -419,6 +696,10 @@ export function graphFor(base, head) {
 		workspaces,
 		imports: importsOf([...sourceLines(head, dirs), ...sourceLines(base, dirs)]),
 		testImports: testImportsOf([...sourceLines(head, dirs, testPattern), ...sourceLines(base, dirs, testPattern)]),
+		// package.json counts here: its scripts can run a CI script.
+		ciImports: ciImportsOf(
+			[head, base].flatMap((ref) => sourceLines(ref, dirs, 'scripts/ci/', ['package-lock.json', '*.md'])),
+		),
 	};
 }
 
@@ -434,6 +715,7 @@ export function selectForRefs(base, head = 'HEAD') {
 		...graphFor(base, head),
 		before: (path) => show(mergeBase, path),
 		after: (path) => show(head, path),
+		main: (path) => show(base, path),
 	});
 }
 

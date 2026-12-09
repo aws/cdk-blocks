@@ -18,7 +18,7 @@ import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 import { PR_WORKFLOWS } from './_pr-workflows.mjs';
 
-import { graphFor, JOB_ROOTS, jobClosures, readWorkspaces } from './e2e-paths.mjs';
+import { graphFor, JOB_ROOTS, jobClosures, readWorkspaces, selectJobs, workflowJobs } from './e2e-paths.mjs';
 
 const SCRIPT = fileURLToPath(new URL('./e2e-selection.sh', import.meta.url));
 const WORKFLOWS = fileURLToPath(new URL('../../.github/workflows/', import.meta.url));
@@ -258,6 +258,126 @@ const MONOREPO_DEPS = {
 	'test-apps/native-bindings': ['aws-cdk-blocks'],
 };
 const MONOREPO = monorepo(MONOREPO_DEPS);
+
+/** A workflow file's text from its lines. */
+const yml = (...lines) => `${lines.join('\n')}\n`;
+const DETECT_CHANGES = [
+	'  # Picks the E2E jobs.',
+	'  detect-changes:',
+	'    runs-on: ubuntu-latest',
+	'    outputs:',
+	'      e2e-run: ${{ steps.check.outputs.run }}',
+	'    steps:',
+	'      - uses: ./.github/actions/e2e-slot',
+	'      - id: check',
+	'        run: scripts/ci/e2e-selection.sh origin/main',
+];
+const runs = (name, ...steps) => [
+	`  e2e-${name}:`,
+	'    needs: [detect-changes]',
+	`    if: contains(fromJSON(needs.detect-changes.outputs.e2e-run), '${name}')`,
+	'    runs-on: ubuntu-latest',
+	'    steps:',
+	...steps,
+];
+
+/**
+ * A small copy of this repo's CI: two of the PR workflows, the local actions
+ * and the scripts/ci/ scripts their jobs use, and some they don't.
+ */
+const CI_FIXTURE = {
+	'.github/workflows/pr-e2e.yml': yml(
+		'name: PR E2E',
+		'on:',
+		'  pull_request:',
+		'jobs:',
+		...DETECT_CHANGES,
+		...runs(
+			'sandbox',
+			'      - uses: ./.github/actions/e2e-aws-credentials',
+			'      - run: node scripts/ci/e2e-teardown.mjs test-apps/comprehensive',
+		),
+		...runs('production', "      - uses: './.github/actions/e2e-aws-credentials'", '      - run: npm run test:e2e:production'),
+		...runs(
+			'supabase',
+			'      - run: |',
+			'          # scripts/ci/hosting-teardown-replay.mjs replays these.',
+			'          echo supabase | scripts/ci/secret-to-env.sh',
+		),
+		'  teardown-verify:',
+		'    needs:',
+		'      - detect-changes',
+		'      - e2e-sandbox',
+		'      - e2e-production',
+		'    runs-on: ubuntu-latest',
+		'    steps:',
+		'      - uses: ./.github/actions/e2e-aws-credentials',
+		'      - run: node scripts/ci/e2e-stack-wait.mjs',
+	),
+	'.github/workflows/pr-checks.yml': yml(
+		'name: PR Checks',
+		'on:',
+		'  pull_request:',
+		'jobs:',
+		...DETECT_CHANGES,
+		'  local-build:',
+		'    runs-on: ubuntu-latest',
+		'    steps:',
+		'      - uses: ./.github/actions/seed-telemetry-id',
+		'      - run: npm run build',
+		'      - run: node scripts/ci/unit-test-shard.mjs 1 2',
+		'      - run: node --test scripts/ci/e2e-teardown.test.mjs',
+		'  build-and-test-local:',
+		'    needs: local-build',
+		'    runs-on: ubuntu-latest',
+		'    steps:',
+		'      - run: echo ok',
+		'  e2e-templates:',
+		'    needs: [build-and-test-local, detect-changes]',
+		"    if: contains(fromJSON(needs.detect-changes.outputs.e2e-run), 'templates')",
+		'    runs-on: ubuntu-latest',
+		'    steps:',
+		'      - uses: ./.github/actions/seed-telemetry-id',
+		'      - run: node scripts/ci/templates-e2e.mjs --skip-publish',
+	),
+	'.github/workflows/cleanup-stacks.yml': yml(
+		'on:',
+		'  schedule:',
+		"    - cron: '0 3 * * *'",
+		'jobs:',
+		'  cleanup:',
+		'    runs-on: ubuntu-latest',
+		'    steps:',
+		'      - uses: ./.github/actions/e2e-aws-credentials',
+		'      - run: node scripts/ci/e2e-cleanup.mjs',
+	),
+	'.github/workflows/lock.yml': yml('on: push', 'jobs:', '  lock:', '    steps:', '      - uses: ./.github/actions/android-emulator'),
+	'.github/actions/e2e-slot/action.yml': yml('runs:', '  using: composite'),
+	'.github/actions/e2e-aws-credentials/action.yml': yml(
+		'runs:',
+		'  using: composite',
+		'  steps:',
+		'    - uses: ./.github/actions/assume-role',
+	),
+	'.github/actions/e2e-aws-credentials/session-policy.json': '{}\n',
+	'.github/actions/assume-role/action.yml': yml('runs:', '  using: composite'),
+	'.github/actions/seed-telemetry-id/action.yml': yml('runs:', '  using: composite'),
+	'.github/actions/android-emulator/action.yml': yml('runs:', '  using: composite'),
+	'scripts/ci/e2e-selection.sh': 'mapped=$(node "$(dirname "$0")/e2e-paths.mjs" "$base" HEAD)\n',
+	'scripts/ci/e2e-paths.mjs': "import { PR_WORKFLOWS } from './_pr-workflows.mjs';\n",
+	'scripts/ci/_pr-workflows.mjs': 'export const PR_WORKFLOWS = [];\n',
+	'scripts/ci/e2e-teardown.mjs': "import { run } from './_proc.mjs';\n// Then scripts/ci/e2e-cleanup.mjs.\n",
+	'scripts/ci/templates-e2e.mjs': "import { run } from './_proc.mjs';\n",
+	'scripts/ci/_proc.mjs': 'export const run = () => {};\n',
+	'scripts/ci/secret-to-env.sh': '. "$(dirname "${BASH_SOURCE[0]}")/aws-error.sh"\n',
+	'scripts/ci/aws-error.sh': 'aws_error() { :; }\n',
+	'scripts/ci/e2e-stack-wait.mjs': '// Waits for the stacks scripts/ci/e2e-teardown.mjs starts deleting.\n',
+	'scripts/ci/e2e-cleanup.mjs': '\n',
+	'scripts/ci/unit-test-shard.mjs': '\n',
+	'scripts/ci/hosting-teardown-replay.mjs': '\n',
+	'scripts/ci/hosting-ready.ts': 'export const ready = 1;\n',
+	'test-apps/hosting-preview/test/sandbox-deploy.ts': "import { ready } from '../../../scripts/ci/hosting-ready.js';\n",
+};
 
 const VPC_OFF = vpcSmoke("echo 'No VPC-dependent BBs on main yet \u2014 skipping' && exit 0");
 const WITHOUT_VPC = ALL.filter((job) => job !== 'sandbox-vpc');
@@ -592,6 +712,83 @@ describe('e2e-selection.sh', () => {
 			});
 		}
 
+		// The code that defines or runs an E2E job starts that job: its PR
+		// workflow, the local actions and scripts/ci/ scripts it uses, and what
+		// those use. CI_FIXTURE is a small copy of this repo's CI.
+		const PR_E2E = '.github/workflows/pr-e2e.yml';
+		const PR_CHECKS = '.github/workflows/pr-checks.yml';
+		const edit = (path, from, to) => {
+			assert.ok(CI_FIXTURE[path].includes(from), `${path} has no ${from}`);
+			return { [path]: CI_FIXTURE[path].replace(from, to) };
+		};
+		const FIXTURE_JOBS = ['production', 'sandbox', 'supabase', 'templates'];
+		// [what, changed files, jobs, base files, head files]
+		for (const [what, files, jobs, base = {}, head = {}] of [
+			['one E2E job of an E2E workflow', [], ['supabase'], {}, edit(PR_E2E, 'echo supabase', 'echo supabase2')],
+			[
+				'the Detect Changes job of an E2E workflow',
+				[],
+				['production', 'sandbox', 'supabase'],
+				{},
+				edit(PR_E2E, '# Picks the E2E jobs.', '# Picks them.'),
+			],
+			[
+				'a job that runs after E2E jobs',
+				[],
+				['production', 'sandbox'],
+				{},
+				edit(PR_E2E, 'e2e-stack-wait.mjs', 'e2e-stack-wait.mjs --slow'),
+			],
+			['the trigger of an E2E workflow', [], ['production', 'sandbox', 'supabase'], {}, edit(PR_E2E, 'pull_request:', 'pull_request_target:')],
+			['an E2E job in pr-checks.yml', [], ['templates'], {}, edit(PR_CHECKS, '--skip-publish', '--skip')],
+			['a build job in pr-checks.yml that no E2E job reads', [], [], {}, edit(PR_CHECKS, 'npm run build', 'npm run build:e2e')],
+			['a PR workflow with a YAML anchor', [], ALL, {}, edit(PR_E2E, '      - run: |\n', '      - &step\n        run: |\n')],
+			['a PR workflow that is no workflow', [PR_E2E], ALL],
+			['an action an E2E job uses', ['.github/actions/e2e-aws-credentials/session-policy.json'], ['production', 'sandbox']],
+			['an action an action uses', ['.github/actions/assume-role/action.yml'], ['production', 'sandbox']],
+			['an action Detect Changes uses', ['.github/actions/e2e-slot/action.yml'], FIXTURE_JOBS],
+			['an action only E2E jobs and build jobs use', ['.github/actions/seed-telemetry-id/action.yml'], ['templates']],
+			['an action no E2E job uses', ['.github/actions/android-emulator/action.yml'], []],
+			['a script an E2E job runs', ['scripts/ci/e2e-teardown.mjs'], ['sandbox']],
+			['a script that scripts of two jobs import', ['scripts/ci/_proc.mjs'], ['sandbox', 'templates']],
+			['a script a script sources', ['scripts/ci/aws-error.sh'], ['supabase']],
+			['the selection, which Detect Changes runs', ['scripts/ci/e2e-paths.mjs', 'scripts/ci/e2e-selection.sh'], FIXTURE_JOBS],
+			['a script a job after E2E jobs runs', ['scripts/ci/e2e-stack-wait.mjs'], ['production', 'sandbox']],
+			['a script only a build job runs', ['scripts/ci/unit-test-shard.mjs'], []],
+			['a script E2E code names only in comments', ['scripts/ci/hosting-teardown-replay.mjs', 'scripts/ci/e2e-cleanup.mjs'], []],
+			['a script a test app imports', ['scripts/ci/hosting-ready.ts'], ['hosting']],
+			['a CI test and CI docs', ['scripts/ci/e2e-teardown.test.mjs', 'scripts/ci/README.md'], []],
+			['the scheduled stack cleanup and other workflows', ['.github/workflows/cleanup-stacks.yml', '.github/workflows/lock.yml'], []],
+			['other files under .github/', ['.github/dependabot.yml', '.github/CODEOWNERS'], []],
+			[
+				'any script, when an E2E job names one through a variable',
+				['scripts/ci/new.mjs'],
+				['supabase'],
+				edit(PR_E2E, 'echo supabase', 'node scripts/ci/$SCRIPT.mjs'),
+			],
+		]) {
+			it(`selects ${jobs.length === ALL.length ? 'every job' : jobs.length ? [...jobs].sort().join(', ') : 'nothing'} for ${what}`, () => {
+				const r = select(repo(files, 'change', { ...CI_FIXTURE, ...base }, head));
+				assert.equal(r.status, 0, r.stdout);
+				assert.deepEqual(r.e2e, [...jobs].sort(), r.stderr);
+				assert.deepEqual(r.blocked, []);
+			});
+		}
+
+		it('counts a script an E2E job main added runs, after the PR branched', () => {
+			const later = edit(PR_E2E, 'echo supabase', 'node scripts/ci/new.mjs');
+			const r = select(repo(['scripts/ci/new.mjs'], 'change', CI_FIXTURE, {}, [], later));
+			assert.deepEqual(r.e2e, ['supabase']);
+		});
+
+		it('logs which E2E jobs a CI file starts', () => {
+			const r = select(repo(['scripts/ci/e2e-teardown.mjs', 'scripts/ci/unit-test-shard.mjs'], 'change', CI_FIXTURE));
+			assert.match(r.stderr, /^"scripts\/ci\/e2e-teardown\.mjs": CI code that sandbox runs$/m);
+			assert.match(r.stderr, /^"scripts\/ci\/unit-test-shard\.mjs": CI code no E2E job runs, no E2E job$/m);
+			const changed = select(repo([], 'change', CI_FIXTURE, edit(PR_E2E, 'echo supabase', 'echo supabase2')));
+			assert.match(changed.stderr, /^"\.github\/workflows\/pr-e2e\.yml": PR workflow, changes job "e2e-supabase", so supabase$/m);
+		});
+
 		it('counts both sides of a rename', () => {
 			const r = select(repo([], 'move', { 'packages/core/src/a.ts': 'x\n' }, { 'docs/a.md': 'x\n' }, ['packages/core/src/a.ts']));
 			assert.deepEqual(r.e2e, ALL);
@@ -750,6 +947,94 @@ describe('PR workflows', () => {
 			assert.ok(closure.has('packages/core'), `E2E job ${job} doesn't reach packages/core`);
 			assert.ok(closure.size < workspaces.size, `E2E job ${job} only reaches its own apps`);
 		}
+	});
+
+	// e2e-paths.mjs reads the PR workflows line by line (Detect Changes has no
+	// YAML parser), to find what each E2E job runs. These check it against a
+	// YAML parser on this repo's files.
+	const ROOT = fileURLToPath(new URL('../../', import.meta.url));
+	const readHere = (path) => {
+		try {
+			return readFileSync(join(ROOT, path), 'utf8');
+		} catch {
+			return null;
+		}
+	};
+	const selectHere = (() => {
+		let graph;
+		return (path) => {
+			if (!graph) {
+				const head = spawnSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
+				graph = graphFor(head, head);
+			}
+			return selectJobs([path], { ...graph, before: readHere, after: readHere }).jobs;
+		};
+	})();
+	/** The scripts/ci/ files the code lines (no comment lines) of `script` name. */
+	const scriptsIn = (script) =>
+		String(script)
+			.split('\n')
+			.filter((line) => !line.trim().startsWith('#'))
+			.flatMap((line) => line.match(/scripts\/ci\/[\w./-]*[\w-]/g) ?? []);
+	/** The local actions and scripts/ci/ files `steps` use, and the local actions use in turn. */
+	const usedBy = (steps, out = new Set()) => {
+		for (const step of steps ?? []) {
+			for (const script of scriptsIn(step?.run ?? '')) out.add(script);
+			const uses = typeof step?.uses === 'string' && step.uses.startsWith('./') ? step.uses.slice(2) : null;
+			if (!uses || out.has(uses)) continue;
+			out.add(uses);
+			const action = readHere(`${uses}/action.yml`) ?? readHere(`${uses}/action.yaml`);
+			if (action !== null) usedBy(parse(action)?.runs?.steps, out);
+		}
+		return out;
+	};
+
+	it('reads the jobs and needs of each PR workflow the way a YAML parser does', () => {
+		for (const { file, parsed: own } of files) {
+			const read = workflowJobs(readFileSync(join(WORKFLOWS, file), 'utf8'));
+			assert.ok(read, `${file} is laid out in a way e2e-paths.mjs can't read, so any CI change starts every job`);
+			assert.deepEqual([...read.jobs.keys()], Object.keys(own), file);
+			for (const [id, job] of read.jobs) assert.deepEqual(job.needs, [own[id].needs ?? []].flat(), `${file} ${id}`);
+		}
+	});
+
+	it('starts each E2E job for the local actions and scripts/ci/ files it uses', () => {
+		let checked = 0;
+		for (const { file, parsed: own } of files)
+			for (const [id, job] of Object.entries(own)) {
+				const name = id.slice('e2e-'.length);
+				if (!id.startsWith('e2e-') || !ALL.includes(name)) continue;
+				for (const used of usedBy(job.steps)) {
+					const path = used.startsWith('.github/actions/') ? `${used}/action.yml` : used;
+					assert.ok(selectHere(path).includes(name), `${path}, which ${file} ${id} uses, doesn't start ${name}`);
+					checked++;
+				}
+			}
+		assert.ok(checked > 0);
+	});
+
+	it('starts every E2E job for the selection, and none for the scheduled stack cleanup', () => {
+		for (const path of ['scripts/ci/e2e-selection.sh', 'scripts/ci/e2e-paths.mjs', 'scripts/ci/_pr-workflows.mjs'])
+			assert.deepEqual([...selectHere(path)].sort(), ALL, path);
+		assert.deepEqual(selectHere('.github/workflows/cleanup-stacks.yml'), []);
+	});
+
+	// The mapping follows the scripts/ci/ files an E2E job names, not the npm
+	// scripts of the root package.json. So an E2E job may run such a script
+	// only when the file it names already starts that job.
+	it('starts each E2E job for the scripts/ci/ files the root npm scripts it runs name', () => {
+		const scripts = JSON.parse(readHere('package.json')).scripts ?? {};
+		for (const { file, parsed: own } of files)
+			for (const [id, job] of Object.entries(own)) {
+				const name = id.slice('e2e-'.length);
+				if (!id.startsWith('e2e-') || !ALL.includes(name)) continue;
+				const run = (job.steps ?? []).map((step) => String(step?.run ?? '')).join('\n');
+				for (const [script, command] of Object.entries(scripts)) {
+					if (!new RegExp(`npm run ${script.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w:-])`).test(run)) continue;
+					for (const path of scriptsIn(command))
+						assert.ok(selectHere(path).includes(name), `${path}, which ${file} ${id} runs through npm run ${script}, doesn't start ${name}`);
+				}
+			}
 	});
 
 	it('lists every E2E Hosting app as a hosting test app', () => {

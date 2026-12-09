@@ -29,12 +29,15 @@ jobs:
   # job; a change to one test app starts the jobs that run it; a package's
   # top-level docs start the two Templates jobs (they run the docs CLI; the
   # umbrella's also start Telemetry E2E, which runs the docs listing); the
-  # root config and the lockfile start every job. Other docs outside
-  # packages/ and test-apps/, changesets, version-only bumps, unit tests, repo
-  # checks, native/ and CI code (.github/, scripts/ci/) start none.
+  # root config and the lockfile start every job. CI code (.github/,
+  # scripts/ci/) starts the E2E jobs it defines or runs: the jobs a change to
+  # a PR workflow touches, and the jobs that use a changed local action or
+  # script. Other docs outside packages/ and test-apps/, changesets,
+  # version-only bumps, unit tests, repo checks, native/ and CI code no E2E
+  # job runs (such as cleanup-stacks.yml) start none.
   # A job that is not selected is skipped. An E2E trailer on the PR's head
-  # commit overrides the default, so a PR that only changes CI (this workflow,
-  # .github/actions/) or one E2E suite can run just the jobs it affects:
+  # commit overrides the default, so a PR can run other jobs than the ones
+  # its changes call for:
   #
   #   git commit --trailer 'E2E: all'               every E2E job
   #   git commit --trailer 'E2E: sandbox, hosting'  only these (job ids without the e2e- prefix)
