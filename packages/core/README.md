@@ -342,7 +342,7 @@ A deployed `BlocksStack` / `BlocksBackend` puts one shared API Gateway REST API 
 - **Container computes.** The gateway reaches a namespace on a `container` compute through a VPC link and an internal Application Load Balancer that the compute provisions in the app's VPC. Namespaces without a compute, `RawRoute`s and the auth routes stay on the default compute. On the `cloudfront` tier, CloudFront reaches a container namespace straight from the distribution instead (see [API front door](#api-front-door)), so the gateway's throttling, access logs and limits don't apply to it.
 - **Throttling** is on by default from `defaults.throttling` (sandbox 200 requests/s with a 400 burst, production 1000/2000).
 - **Access logs** are opt-in via `defaults.accessLogging`. Each entry's `resourcePath` is the route template, so requests served by the catch-all resources (every namespace on the default compute, every `RawRoute`) log as their `{proxy+}` resource, not the path called.
-- **Limits:** the gateway times out a request after 29 seconds and caps payloads at 10 MB. Run longer work in an `AsyncJob`.
+- **Limits:** the gateway times out a request after 29 seconds and caps payloads at 10 MB. Run longer work in an `AsyncJob`. A namespace on a Lambda compute (the default) is capped lower, by Lambda's 6 MB invoke payload limit: the request body travels inside an event with the headers, so the largest body is somewhat under 6 MB. On AWS a larger body gets the gateway's own error, not a JSON-RPC response. The dev server holds such a namespace to the same limit and answers a larger call with a 413 `PayloadTooLarge`; a namespace on a container compute keeps a 10 MiB limit. Send large files to a `FileBucket` instead.
 
 ### API WAF (`apiWaf`)
 
@@ -416,7 +416,7 @@ new ApiError(
 | Argument | Required | What it does |
 |---|---|---|
 | `message` | yes | Human-facing text. Crosses the wire, so don't put internals in it. |
-| `status` | yes | HTTP status code. Any number; nothing validates it against a known status. |
+| `status` | yes | HTTP status code, an integer from 200 to 599. A reserved JSON-RPC code (-32768 to -32000, such as `-32601`) is also kept. Any other value (`100`, `600`, `404.5`) is stored and sent as `500`. |
 | `options.name` | no | The structured error name `isBlocksError` / `hasAuthError` match on (e.g. `'ItemNotFoundException'`). Defaults to `'ApiError'`, which carries no meaning, so treat it as "unnamed". |
 | `options.cause` | no | Underlying error. **Stays server-side**, never serialized. |
 | `options.retriable` | no | `true` when the caller can retry the same action without restarting the flow (wrong MFA code, wrong password on re-prompt). Defaults to `false`. |
@@ -437,8 +437,8 @@ How `status` reaches the client over JSON-RPC: an uncaught error inside an RPC m
 
 The client rejects with an `ApiError`:
 
-- A JSON-RPC error with a positive code decodes to the same `status`, `name` and `retriable`.
-- Reserved JSON-RPC codes (`-32600`, `-32700`, …) decode to `status: 500`.
+- A JSON-RPC error with a code from 200 to 599 decodes to the same `status`, `name` and `retriable`.
+- Reserved JSON-RPC codes (`-32600`, `-32700`, …), and any other code, decode to `status: 500`.
 - A response that is not a JSON-RPC envelope, such as a gateway's own `429 {"message":"Too Many Requests"}` or an HTML error page: `status` is the HTTP status (`502` if that status was 2xx) and `message` is the body's `message` when present, else `HTTP <status>`.
 
 ### `isBlocksError(e, name)`
@@ -609,7 +609,7 @@ new Hosting(stack, 'Web', {
 });
 ```
 
-The `framework` option selects the frontend type: `'nextjs' | 'nitro' | 'nuxt' | 'astro' | 'sveltekit' | 'spa' | 'static'` (`nuxt` is an alias of `nitro`). When omitted, it is detected from your app's own `package.json` (not `node_modules`; `dependencies`, `devDependencies` and `peerDependencies`), and the first match wins: a `next` dependency → `nextjs`; then `nuxt`, `nitropack`, `@solidjs/start`, `@analogjs/platform-server` or `@tanstack/start` → `nitro`; then `astro` → `astro`; then `@sveltejs/kit` → `sveltekit`; otherwise, including when there is no `package.json`, `spa`. `static` is never detected, so set it explicitly. Set `framework: 'spa'` to override the detection, for example when a stray `next` dependency would trigger a Next.js/OpenNext build.
+The `framework` option selects the frontend type: `'nextjs' | 'nitro' | 'nuxt' | 'astro' | 'sveltekit' | 'spa' | 'static'` (`nuxt` is an alias of `nitro`). When omitted, it is detected from your app's own `package.json` (its `dependencies`, `devDependencies` and `peerDependencies`, not `node_modules`), and the first match wins: a `next` dependency → `nextjs`; then `nuxt`, `nitropack`, `@solidjs/start`, `@analogjs/platform-server` or `@tanstack/start` → `nitro`; then `astro` → `astro`; then `@sveltejs/kit` → `sveltekit`; otherwise (including when there is no `package.json`) `spa`. `static` is never detected, so set it explicitly. Set `framework: 'spa'` to override the detection, for example when a stray `next` dependency would trigger a Next.js/OpenNext build.
 
 `buildCommand` runs during synth, with `BLOCKS_API_URL` set to the backend the frontend talks to, and then the framework adapter runs its own build (OpenNext, Nitro, Astro, SvelteKit). Before `buildCommand` runs, `Hosting` refuses a framework version its adapter doesn't support, so a deploy doesn't wait for a build that is then rejected: SvelteKit 3 fails with `UnsupportedSvelteKitVersionError` (Hosting supports SvelteKit 2; see the `@aws-cdk-blocks/hosting` README).
 
@@ -650,6 +650,21 @@ List only files whose name changes when their content does: a browser keeps an `
 - `npm run sandbox:destroy` empties every bucket of the sandbox's stacks, as before: a sandbox is disposable.
 
 **Stacks in a second Region and CDK bootstrap.** `npm run deploy` synthesizes the app, then checks that CDK is bootstrapped in every Region its stacks deploy to, before it deploys anything. An app outside `us-east-1` with `Hosting` on CloudFront and a resolved `env` deploys the monitoring stack to `us-east-1`, so that Region needs a bootstrap too; the deploy stops with the `npx cdk bootstrap aws://<account>/us-east-1` command when it has none.
+
+**A first deploy that fails.** With production defaults, the resources that hold data have the removal policy `RETAIN` and deletion protection, so that a destroy keeps the data. CloudFormation applies the policy to a rollback as well. When the first `npm run deploy` of an app fails after it started to create such a resource, the rollback does not delete the resource (`DELETE_SKIPPED`), and the resource stays in the account. The next deploy creates the stack again, and fails on each of those resources whose name the app fixes, such as the Aurora cluster of a `Database`, a DynamoDB table or a `FileBucket` bucket:
+
+```text
+Resource of type 'AWS::RDS::DBCluster' with identifier '<stack>-<scope>-<id>' already exists.
+```
+
+After a first deploy that fails and rolls back, `npm run deploy` therefore names the resources that stop the next deploy:
+
+- The resources that this deploy started to create and the rollback did not delete.
+- The resources that the deploy could not create because the name is taken. CloudFormation reports the name, not what the resource belongs to: it can be left from an earlier deploy that failed, kept with its data when a production stack was destroyed, or part of something else.
+
+For each one it prints an AWS CLI command that shows the resource (for example when it was created, or the stack that its `aws:cloudformation:*` tags name), so that you can tell which case it is. It prints no command that changes or deletes a resource, and it deletes nothing. Before you delete one yourself, make sure that nothing needs what it holds: a `Database` runs its migrations during the deploy, and a resource of a destroyed stack holds that stack's data. Back it up first if in doubt, and turn off its deletion protection.
+
+The list comes from the stack's CloudFormation events, which the deploy reads with its own credentials, in the account they were verified for. When it can't read them (for example, credentials that may only assume the CDK roles), the deploy fails as before, without the list. A failed update of a deployed stack prints no list.
 
 **Where the deploy synthesizes.** Each `npm run deploy` synthesizes into a directory of its own, `.cdk-blocks-sandbox/deploy-<random>/`, checks that assembly and deploys it, so a second deploy of the same checkout can't put another assembly in its place. When the deploy ends, successfully or not, it copies the assembly into the CDK output directory (`cdk.out`, or `output` in `cdk.json`) and removes its own directory. The copy replaces the files of the same name and leaves every other file there, as a `cdk synth` into that directory does. It holds the CDK CLI's lock on that directory (`synth.lock`) while it copies, and is skipped with a warning while another process writes there or a CDK command reads the assembly there. So `cdk.out/<stack>.blocks-iam.json` is the report of the last deploy that copied, although the `IAM report` line printed during the synth names the temporary directory.
 

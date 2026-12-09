@@ -37,6 +37,7 @@ import {
   removeUnusedAwsCliLayers,
   type StackedDoorFeatures,
   type HostingWafConfig,
+  type HostingWafSettings,
   type SkewProtectionConfig,
   type WebFunctionConstruct,
   type WebFunctionOptions,
@@ -151,11 +152,34 @@ export type ComputeConfig = {
     /** Reserved concurrent executions. Default: undefined (no reservation). */
     reservedConcurrency?: number;
   };
+  /**
+   * Overrides for the ISR revalidation worker, the SQS-triggered Lambda that
+   * refreshes stale pages. It's deployed only when the build emits one
+   * (Next.js ISR, for example).
+   *
+   * `reservedConcurrency` defaults to undefined (no reservation), for the same
+   * fresh-account reason as {@link ComputeConfig.imageOptimization}. While the
+   * worker is throttled, revalidation messages go back to the queue and land
+   * in its dead-letter queue after 3 receives. A reservation of 2 or more also
+   * caps the SQS event source's maximum concurrency at the reservation (at most
+   * 1000), so messages beyond it wait in the queue instead of being throttled.
+   *
+   * @example
+   * ```ts
+   * compute: {
+   *   revalidation: { reservedConcurrency: 2 },
+   * }
+   * ```
+   */
+  revalidation?: {
+    /** Reserved concurrent executions. Default: undefined (no reservation). */
+    reservedConcurrency?: number;
+  };
   /** CloudWatch log retention for the SSR Lambda. Default: TWO_WEEKS. */
   logRetention?: cdk.aws_logs.RetentionDays;
 };
 
-export type { FrameworkType, HostingDomainConfig, HostingWafConfig, SkewProtectionConfig };
+export type { FrameworkType, HostingDomainConfig, HostingWafConfig, HostingWafSettings, SkewProtectionConfig };
 
 /**
  * Custom-domain config for the CDK Blocks {@link Hosting} block — the leaf
@@ -258,6 +282,12 @@ export interface HostingProps {
   /**
    * Framework type: `'nextjs'`, `'spa'`, or `'static'`.
    * Auto-detected from `package.json` when omitted.
+   *
+   * Also `'nitro'` (or `'nuxt'`), `'astro'` and `'sveltekit'`. Auto-detection
+   * reads the app's own `package.json`, first match wins: `next` → `'nextjs'`;
+   * `nuxt`, `nitropack`, `@solidjs/start`, `@analogjs/platform-server` or
+   * `@tanstack/start` → `'nitro'`; `astro` → `'astro'`; `@sveltejs/kit` →
+   * `'sveltekit'`; otherwise `'spa'`.
    */
   framework?: FrameworkType;
 
@@ -410,7 +440,7 @@ export interface HostingProps {
    * WAF protection configuration.
    * @deprecated Use `frontDoor.features.waf` (CloudFront, ALB, custom doors).
    */
-  waf?: HostingWafConfig;
+  waf?: HostingWafSettings;
 
   /** Retain the S3 bucket when the stack is deleted. Default: false. */
   retainOnDelete?: boolean;

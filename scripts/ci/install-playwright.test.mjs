@@ -139,7 +139,7 @@ describe('workflow Playwright installs', () => {
 	it('the Hosting and Amplify interop installs skip the OS packages', () => {
 		const installs = steps.filter(([, , s]) => typeof s.run === 'string' && s.run.includes('install-playwright.mjs'));
 		for (const [file, job] of [
-			['pr-checks.yml', 'e2e-hosting'],
+			['pr-e2e-hosting.yml', 'e2e-hosting'],
 			['e2e-amplify-interop.yml', 'e2e-amplify-interop'],
 		]) {
 			const found = installs.filter(([f, j]) => f === file && j === job);

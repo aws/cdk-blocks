@@ -9,8 +9,9 @@ import * as os from 'os';
 import { App, CfnResource, Duration, Stack } from 'aws-cdk-lib';
 import { Annotations, Match, Template } from 'aws-cdk-lib/assertions';
 import { Certificate } from 'aws-cdk-lib/aws-certificatemanager';
+import type { CfnFunction } from 'aws-cdk-lib/aws-lambda';
 import * as subs from 'aws-cdk-lib/aws-sns-subscriptions';
-import { HostingConstruct } from './hosting_construct.js';
+import { HostingConstruct, type HostingConstructProps } from './hosting_construct.js';
 import type { DeployManifest } from '../manifest/types.js';
 import { HostingError } from '../hosting_error.js';
 import { generateKvsRouterRequestCode } from './kvs_router.js';
@@ -694,33 +695,6 @@ void describe('HostingConstruct — Cache/ISR', () => {
     template.resourceCountIs('AWS::SQS::Queue', 2); // Revalidation + DLQ
   });
 
-  void it('provisions S3 cache bucket when cache is configured', () => {
-    const staticDir = createStaticDir();
-    const bundleDir = createBundleDir();
-    const stack = createStack();
-
-    const manifest: DeployManifest = {
-      ...ssrManifest(staticDir, bundleDir),
-      cache: {
-        computeResource: 'default',
-        tagRevalidation: true,
-        revalidationQueue: true,
-      },
-    };
-
-    const construct = new HostingConstruct(stack, 'Hosting', {
-      manifest,
-      skipRegionValidation: true,
-    });
-
-    assert.ok(construct.cacheBucket, 'Should provision cache bucket');
-    assert.ok(construct.cacheTable, 'Should provision cache table');
-    assert.ok(
-      construct.revalidationQueue,
-      'Should provision revalidation queue',
-    );
-  });
-
   void it('does not provision cache resources when no cache in manifest', () => {
     const staticDir = createStaticDir();
     const bundleDir = createBundleDir();
@@ -881,6 +855,93 @@ void describe('HostingConstruct — Cache/ISR', () => {
     template.hasResourceProperties('AWS::Logs::LogGroup', {
       RetentionInDays: 14,
     });
+  });
+
+  void it('reserves concurrency on the revalidation worker only when compute.revalidation.reservedConcurrency is set', () => {
+    const staticDir = createStaticDir();
+    const bundleDir = createBundleDir();
+    const revalDir = path.join(tmpDir, 'revalidation-fn');
+    fs.mkdirSync(revalDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(revalDir, 'index.mjs'),
+      'export const handler = async () => {};',
+    );
+    const manifest: DeployManifest = {
+      ...ssrManifest(staticDir, bundleDir),
+      cache: {
+        computeResource: 'default',
+        tagRevalidation: true,
+        revalidationQueue: true,
+        revalidationFunction: {
+          bundle: revalDir,
+          handler: 'index.handler',
+        },
+      },
+    };
+    const revalidationReservation = (compute: HostingConstructProps['compute']): unknown => {
+      const stack = createStack();
+      const construct = new HostingConstruct(stack, 'Hosting', {
+        manifest,
+        skipRegionValidation: true,
+        compute,
+      });
+      const fn = construct.computeFunctions.get('revalidation');
+      assert.ok(fn, 'revalidation worker should be deployed');
+      const logicalId = stack.getLogicalId(fn.node.defaultChild as CfnFunction);
+      const resource = Template.fromStack(stack).toJSON().Resources[logicalId];
+      return resource.Properties.ReservedConcurrentExecutions;
+    };
+
+    // Default: no reservation, so the worker takes nothing from the account pool.
+    assert.equal(revalidationReservation(undefined), undefined);
+    // The SSR reservation stays on the SSR function; it doesn't leak to the worker.
+    assert.equal(revalidationReservation({ reservedConcurrency: 7 }), undefined);
+    // Opt-in caps the worker.
+    assert.equal(revalidationReservation({ revalidation: { reservedConcurrency: 2 } }), 2);
+  });
+
+  void it('caps the revalidation event source at the reservation so excess messages wait instead of being dead-lettered', () => {
+    const staticDir = createStaticDir();
+    const bundleDir = createBundleDir();
+    const revalDir = path.join(tmpDir, 'revalidation-fn');
+    fs.mkdirSync(revalDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(revalDir, 'index.mjs'),
+      'export const handler = async () => {};',
+    );
+    const manifest: DeployManifest = {
+      ...ssrManifest(staticDir, bundleDir),
+      cache: {
+        computeResource: 'default',
+        tagRevalidation: true,
+        revalidationQueue: true,
+        revalidationFunction: {
+          bundle: revalDir,
+          handler: 'index.handler',
+        },
+      },
+    };
+    const eventSourceScaling = (compute: HostingConstructProps['compute']): unknown => {
+      const stack = createStack();
+      new HostingConstruct(stack, 'Hosting', {
+        manifest,
+        skipRegionValidation: true,
+        compute,
+      });
+      const mappings = Template.fromStack(stack).findResources('AWS::Lambda::EventSourceMapping');
+      const values = Object.values(mappings);
+      assert.equal(values.length, 1, 'one SQS event source mapping for the revalidation worker');
+      return values[0].Properties.ScalingConfig;
+    };
+
+    // No reservation: the poller isn't capped.
+    assert.equal(eventSourceScaling(undefined), undefined);
+    // A reservation caps the poller at the same value.
+    assert.deepEqual(eventSourceScaling({ revalidation: { reservedConcurrency: 5 } }), { MaximumConcurrency: 5 });
+    // SQS maximum concurrency starts at 2, so a reservation below 2 leaves the poller uncapped.
+    assert.equal(eventSourceScaling({ revalidation: { reservedConcurrency: 1 } }), undefined);
+    // SQS maximum concurrency tops out at 1000, so a larger reservation caps the poller there.
+    assert.deepEqual(eventSourceScaling({ revalidation: { reservedConcurrency: 1500 } }), { MaximumConcurrency: 1000 });
   });
 
   void it('does not deploy revalidation worker when revalidationFunction is not configured', () => {
@@ -1767,21 +1828,6 @@ void describe('HostingConstruct — Error paths', () => {
     template.hasResourceProperties('AWS::SQS::Queue', {
       VisibilityTimeout: 30,
     });
-  });
-
-  void it('does not create cache infrastructure when manifest.cache is absent', () => {
-    const staticDir = createStaticDir();
-    const bundleDir = createBundleDir();
-    const stack = createStack();
-
-    const construct = new HostingConstruct(stack, 'Hosting', {
-      manifest: ssrManifest(staticDir, bundleDir),
-      skipRegionValidation: true,
-    });
-
-    assert.strictEqual(construct.cacheBucket, undefined);
-    assert.strictEqual(construct.cacheTable, undefined);
-    assert.strictEqual(construct.revalidationQueue, undefined);
   });
 });
 
@@ -3161,9 +3207,6 @@ void describe('HostingConstruct — N6: Multi-domain + www redirect', () => {
     // standalone www-redirect function no longer exists. Setting wwwRedirect
     // must still synth cleanly with both aliases and exactly the two router
     // functions on cloudfront-js-2.0.
-    //
-    // NOTE: edge-side apex/www canonicalization is not yet re-expressed in the
-    // KVS router; wwwRedirect is currently accepted but inert at the edge.
     const staticDir = createStaticDir();
     const app = new App();
     const stack = new Stack(app, 'TestStack', {
@@ -3188,17 +3231,7 @@ void describe('HostingConstruct — N6: Multi-domain + www redirect', () => {
       }),
     });
 
-    // No legacy standalone www-redirect function; only the two router fns.
     const cfFunctions = template.findResources('AWS::CloudFront::Function');
-    const functionCodes = Object.values(cfFunctions).map(
-      (r) =>
-        (r as Record<string, Record<string, unknown>>).Properties
-          ?.FunctionCode as string,
-    );
-    assert.ok(
-      !functionCodes.some((code) => code && code.includes("startsWith('www.')")),
-      'legacy www-redirect CloudFront Function must not be present',
-    );
     assert.strictEqual(
       Object.keys(cfFunctions).length,
       2,
