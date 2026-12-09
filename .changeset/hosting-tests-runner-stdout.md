@@ -2,4 +2,4 @@
 "@aws-cdk-blocks/hosting": patch
 ---
 
-Stabilize the Astro, Next.js, Nuxt and SvelteKit adapter tests: the adapters' progress lines and the SvelteKit build no longer print to the test process's stdout, which `node --test` also reads the test results from. On Node 22 a line such as `🔗 Detected …` that arrived together with one of the runner's messages could fail the whole file with "Unable to deserialize cloned data due to invalid or unsupported version." Runtime behavior is unchanged.
+The Astro, Next.js, Nuxt and SvelteKit adapters now print their progress notes (`🔗 Detected …`, `🚀 Lifted …`, `ℹ️  Astro redirect(s) left …`) on stderr, like their other build messages, instead of stdout.
