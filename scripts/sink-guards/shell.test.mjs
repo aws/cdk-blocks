@@ -36,7 +36,18 @@ const CI_WINDOWS =
 const APP_COMMAND =
 	"Runs the app's own configured command (the developer's package.json / defineHosting() config) by design; it has the trust of the app's own code.";
 
+const PLATFORM_CMD_SHIM =
+	"create-blocks-app's --host path: a shell only on Windows, to start the npx .cmd shim; each argument is a constant or passes quote(), which refuses the characters cmd.exe expands inside quotes.";
+
 const ALLOWLIST = [
+	{
+		at: 'packages/create-blocks-app/src/greenfield.ts', in: 'createNextApp', site: 'execFileSync(c.command, c.args, { cwd: parent, stdio: \'inherit\', env, shell: c.shell })',
+		reason: `npx create-next-app through npxCommand(). ${PLATFORM_CMD_SHIM}`,
+	},
+	{
+		at: 'packages/create-blocks-app/src/aws-region.ts', in: 'profileRegion', site: "spawnSync('aws configure get region', { shell: true, cwd, env, encoding: 'utf-8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 15_000, windowsHide: true })",
+		reason: "A constant command line with no interpolated value, through a shell only on Windows, where the AWS CLI can be an aws.cmd shim that spawnSync can't start without one.",
+	},
 	{ at: 'native/kotlin/example/typescript/cdk-blocks/scripts/cleanup.ts', in: '(top level)', site: "execSync(`lsof -ti:${port}`, { encoding: 'utf-8' })", reason: LSOF_CLEANUP },
 	{ at: 'native/kotlin/example/typescript/cdk-blocks/scripts/cleanup.ts', in: '(top level)', site: 'execSync(`kill ${pid}`)', reason: LSOF_CLEANUP },
 	{ at: 'native/swift/Demo/typescript-demo/cdk-blocks/scripts/cleanup.ts', in: '(top level)', site: "execSync(`lsof -ti:${port}`, { encoding: 'utf-8' })", reason: LSOF_CLEANUP },

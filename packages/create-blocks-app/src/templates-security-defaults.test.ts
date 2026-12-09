@@ -451,6 +451,7 @@ const UNGATED: Record<string, Record<string, string>> = {
   bare: { 'api.greet': PUBLIC_GREETING },
   // The template has no auth block. Its store only holds what the two cron handlers write.
   cron: { 'api.lastRun': 'public: when a scheduled job last fired and how often, no user data' },
+  'external-hosting': { 'api.hello': 'public: proof of life, returns a fixed object and the server clock' },
   demo: {
     'hello.greet': PUBLIC_GREETING,
     'api.getFlag': 'public: reads one app-wide, non-secret flag',

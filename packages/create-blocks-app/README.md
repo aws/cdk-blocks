@@ -12,6 +12,7 @@ npx @aws-cdk-blocks/create-blocks-app [directory] [--template <name>] [--skip-in
 |---|---|---|
 | `directory` | omitted | The target directory. Without it, the CLI checks the current directory for an existing app; in an empty directory it creates `blocks-demo-apps/template-<name>`. Pass `.` to scaffold in place. |
 | `--template <name>` | `default` | For a new project, the starter app. For an existing project, the `cdk-blocks/` workspace to copy |
+| `--host amplify` | | Create a new Next.js app hosted on AWS Amplify (see below) |
 | `--skip-install` | | Skip installing dependencies |
 | `-y`, `--yes` | | Skip confirmation prompts |
 | `-h`, `--help` | | Print the usage and the templates with their one-line descriptions |
@@ -54,6 +55,18 @@ It also adds to your `.gitignore` (or creates one): the CDK Blocks build and loc
 ### Add CDK Blocks to an Amplify Gen 2 Project
 
 In an Amplify Gen 2 project (`amplify/backend.ts` exists), the same command integrates CDK Blocks alongside it: it adds an `cdk-blocks/` workspace, wires auth via bearer tokens, and adds npm scripts for deployment. Your existing Amplify auth, data, and hosting stay untouched.
+
+### Start a New Next.js App on AWS Amplify
+
+`--host amplify` creates a Next.js app hosted on [AWS Amplify](https://docs.aws.amazon.com/amplify/latest/userguide/welcome.html), with an `amplify.jsonc` and a `cdk-blocks/` backend. `npm run deploy` deploys the backend, then the site to Amplify (see [`AmplifyHosting`](../core/README.md#amplifyhosting)).
+
+```bash
+npx @aws-cdk-blocks/create-blocks-app my-app --host amplify
+cd my-app
+npm run deploy
+```
+
+In an existing Next.js app on Amplify (it has `amplify.jsonc`), `npx @aws-cdk-blocks/create-blocks-app .` adds the backend, and `npm run deploy` then deploys to that app.
 
 ## What Gets Created
 

@@ -171,3 +171,10 @@ export { backendBaseUrl } from './apigw_routes.js';
 /** @internal Used by `@aws-cdk-blocks/core` `Hosting` for an in-place build. */
 export { removeUnusedAwsCliLayers } from './aws_cli_layers.js';
 export { coalesceRoutes, routeSpecificity } from '../plan/route-table.js';
+export {
+  AmplifySiteDeploy,
+  type AmplifySiteDeployProps,
+  DEFAULT_SOURCE_EXCLUDES,
+} from './amplify_site_deploy.js';
+export type { OnExternalDeployment } from './amplify_site_deploy_handler.js';
+export { AmplifyBucketCors, type AmplifyBucketCorsProps } from './amplify_bucket_cors.js';

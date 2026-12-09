@@ -757,6 +757,39 @@ Tear a preview sandbox down with `npm run sandbox:destroy`.
 
 A top-level prop that `Hosting` doesn't read, such as a misspelled setting or a prop of `@aws-cdk-blocks/hosting`'s `HostingConstruct` like `cdn`, gets a synth warning, `@aws-cdk-blocks/core:UnknownHostingProp`, naming the key. It has no effect. TypeScript already rejects such a key in an object literal; the warning covers config written in JavaScript, read from JSON or spread from another object. Set the door's settings in `frontDoor.features` (or the top-level `Hosting` settings) instead.
 
+## AmplifyHosting
+
+CDK construct (from the `/cdk` entry point) that hosts the site on [AWS Amplify](https://docs.aws.amazon.com/amplify/latest/userguide/) instead of S3 and CloudFront. Use it in place of `Hosting`:
+
+```typescript
+import { AmplifyHosting } from '@aws-cdk-blocks/core/cdk';
+
+const site = new AmplifyHosting(blocksStack, 'Hosting', {
+  root: join(__dirname, '..'),
+  api: blocksStack,
+});
+```
+
+One `cdk deploy` creates the Amplify app (named by `name` in `<root>/amplify.jsonc`, or `appName`), an IAM role per environment and the site's variables, including `BLOCKS_API_URL`. After the backend, it uploads `root` and Amplify builds and deploys it. The API then trusts the environment's URL, so a new app works after one deploy. `site.url` is that URL, and `site.role` is the role the site's server code runs as; the construct is `IGrantable`, so grant methods accept it.
+
+**One stack per environment.** `environment` (default `'production'`) picks the Amplify environment the stack deploys to:
+
+- `'production'`: the stack owns the app, with its production and preview environments.
+- `'preview'`: the app must already exist. The stack sets preview's variables and deploys preview's site.
+- Any other name: the stack creates that environment in the app.
+
+Deploy the production stack first. A stack sets and trusts only its own environment's variables and URL.
+
+**An existing app.** For an app created outside the stack (for example with `aws amplifygen3 create`), set `existingApp: true`. The stack then sets only its environment's variables and deploys its site; the app, its roles and its Git settings stay as they are. Its first deploy replaces the live site.
+
+**Deployments made outside the stack.** Before deploying the site, the stack checks that the live deployment is the one it made last. If someone rolled back in Amplify, or deployed with `aws amplifygen3 deploy`, a Git push or the console, the stack deploy fails and leaves the site as it is. Set `onExternalDeployment: 'deploy'` to replace it instead. A deploy that changes neither the files under `root` nor the variables leaves the site alone.
+
+**Git.** Pushes and pull requests deploy nothing by default: the stack sets each environment it declares to track its branches with no deploy triggers, whether or not a repository is connected. A repository stays connected. If the triggers are turned back on outside the stack, the next stack deploy warns, and the next one that updates the app turns them off. Set `allowGitDeploys: true` to leave Git deploys to Amplify; each one then makes the next stack deploy stop, as above.
+
+FileBuckets in the stack get one more CORS rule, for GET, PUT and HEAD from the environment's URL, so the site can use presigned URLs; their own `corsRules` stay. It is added after the site deploy, once the URL is known.
+
+Custom environments need a paid Amplify plan (the free Basic plan allows none). The app is kept when it leaves the stack (`removalPolicy`, default `RETAIN`).
+
 ## Building Blocks
 
 `npm run docs` lists every Building Block, and `npm run docs <Block>` prints one block's README. The `Pipeline` CI/CD construct is documented in the [`@aws-cdk-blocks/pipeline` README](../pipeline/README.md).

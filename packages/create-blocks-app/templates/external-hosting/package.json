@@ -1,0 +1,29 @@
+{
+  "name": "blocks-external-hosting-overlay",
+  "version": "0.1.0",
+  "private": true,
+  "blocksTemplate": "external-hosting",
+  "blocksTemplateDescription": "Overlay for an existing Next.js app on AWS Amplify (auto-selected when amplify.jsonc is detected)",
+  "blocksTemplateOverlayOnly": true,
+  "scripts": {
+    "dev": "cdk-blocks dev",
+    "prebuild": "cdk-blocks generate client",
+    "sandbox": "cdk-blocks sandbox",
+    "sandbox:destroy": "cdk-blocks sandbox destroy",
+    "sandbox:console": "cdk-blocks sandbox console",
+    "deploy": "cdk-blocks deploy",
+    "destroy": "cdk-blocks destroy",
+    "secret": "cdk-blocks secret",
+    "docs": "cdk-blocks docs",
+    "help": "cdk-blocks --help"
+  },
+  "devDependencies": {
+    "@types/node": "^22.12.0",
+    "typescript": "^5.9.3",
+    "tsx": "^4.23.15",
+    "esbuild": "^0.28.2",
+    "aws-cdk": "^2.1147.0",
+    "aws-cdk-lib": "^2.275.0",
+    "constructs": "^10.8.1"
+  }
+}
