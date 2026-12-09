@@ -1,6 +1,6 @@
 # Building Block API Design Guidelines
 
-This document provides API design guidance for AWS Blocks Building Blocks and defines the template used for preliminary BB design documents (`BB-*.md`).
+This document provides API design guidance for AWS CDK Blocks Building Blocks and defines the template used for preliminary BB design documents (`BB-*.md`).
 
 ## Part 1: API Design Guidance
 
@@ -137,7 +137,7 @@ Every Building Block that throws catchable errors must export a `{BlockName}Erro
 
 Prefer matching the AWS SDK error name when the error describes a customer-initiated condition (e.g., a conditional write that failed), the name is self-explanatory without knowing the underlying service, and it has community recognition (Googling it yields useful results). `ConditionalCheckFailedException` is a good example — the customer asked for a condition, it failed, and the name says so.
 
-Create a Blocks-specific error name when the AWS error is a generic bucket (e.g., `ValidationException` used for dozens of unrelated conditions), describes an infrastructure detail the BB abstracts away (e.g., `ProvisionedThroughputExceededException` on a PAY_PER_REQUEST table), or would confuse customers who don't know the underlying service.
+Create a CDK Blocks-specific error name when the AWS error is a generic bucket (e.g., `ValidationException` used for dozens of unrelated conditions), describes an infrastructure detail the BB abstracts away (e.g., `ProvisionedThroughputExceededException` on a PAY_PER_REQUEST table), or would confuse customers who don't know the underlying service.
 
 ```typescript
 export const KVStoreErrors = {
@@ -262,21 +262,21 @@ Beyond method-level JSDoc, the class-level JSDoc on the Building Block itself mu
 
 - **When to use** &mdash; what problem this BB solves and when to reach for it
 - **When NOT to use** &mdash; what alternative BB or approach is better for adjacent use cases
-- **Best practices** &mdash; key patterns for using the BB correctly (e.g., key design for KVStore, index design for DistributedTable)
+- **Best practices** &mdash; key patterns for using the BB correctly (e.g., key and index design for KVStore)
 - **Scaling characteristics** &mdash; what happens as usage grows (throughput limits, cost model, latency profile)
 
 ```typescript
 /**
- * Simple key-value storage backed by DynamoDB.
+ * Key-value and document storage backed by DynamoDB, with optional secondary indexes.
  *
- * **When to use:** You need fast, single-key lookups with simple get/set/delete
- * semantics. Good for caches, session stores, feature flags, and config values.
+ * **When to use:** Any data that you read by key. With no options, a string-keyed
+ * store for caches, sessions, feature flags, and config values. With a `schema`
+ * and a `key`, app records that you list or query as a collection.
  *
- * **When NOT to use:** If you need to query by multiple fields, use
- * `DistributedTable`. If you need full SQL, use `Database`.
+ * **When NOT to use:** If you need full SQL (joins, aggregations), use `Database`.
  *
  * **Best practices:**
- * - Keep keys short and descriptive (e.g., `user:{id}`, `session:{token}`)
+ * - Declare a `key` for anything that you list
  * - Store one logical entity per KVStore instance
  * - Use `{ ifNotExists: true }` for idempotent creates
  *
@@ -421,7 +421,7 @@ for await (const msg of channel) { /* ... */ }
 
 ### G15: Transferables for Client-Side Live Objects
 
-Some Building Blocks need to return objects that have client-side behavior &mdash; a Realtime channel you can `.subscribe()` to, a file upload handle you can `.pause()` and `.resume()`, etc. These cannot be serialized as plain JSON. AWS Blocks solves this with **Transferables**: fully functional server-side objects that serialize themselves into descriptors via `toJSON()`, which client plugins then hydrate back into live client-side objects.
+Some Building Blocks need to return objects that have client-side behavior &mdash; a Realtime channel you can `.subscribe()` to, a file upload handle you can `.pause()` and `.resume()`, etc. These cannot be serialized as plain JSON. CDK Blocks solves this with **Transferables**: fully functional server-side objects that serialize themselves into descriptors via `toJSON()`, which client plugins then hydrate back into live client-side objects.
 
 **The problem:**
 
@@ -502,7 +502,7 @@ Customer code → receives RealtimeChannelClient with live client methods
 
 - `toJSON()` is a built-in JavaScript protocol. `JSON.stringify()` already calls it. The API handler needs zero awareness of Transferables.
 - Nested Transferables work automatically. If a return value contains a Transferable inside a plain object, `JSON.stringify()` walks the tree and calls `toJSON()` at each level.
-- Every developer and AI agent already knows how `toJSON()` works. No Blocks-specific serialization API to learn.
+- Every developer and AI agent already knows how `toJSON()` works. No CDK Blocks-specific serialization API to learn.
 
 **Server-side vs client-side implementations:**
 
@@ -533,10 +533,10 @@ G2 still applies to the vast majority of BB methods. Transferables are the expli
 
 When a BB accepts a schema for runtime validation (e.g., validating items on write, messages on publish, payloads on send), it must accept any schema that implements the [Standard Schema](https://standardschema.dev/) `StandardSchemaV1` interface &mdash; not a specific library like Zod.
 
-Standard Schema is a common interface implemented by Zod (3.24+), Valibot (1.0+), ArkType (2.0+), and many others. By accepting `StandardSchemaV1`, AWS Blocks gets:
+Standard Schema is a common interface implemented by Zod (3.24+), Valibot (1.0+), ArkType (2.0+), and many others. By accepting `StandardSchemaV1`, CDK Blocks gets:
 
 - **No vendor lock-in** &mdash; customers use whichever schema library they prefer
-- **No Blocks dependency on Zod** &mdash; `@standard-schema/spec` is types-only (zero runtime)
+- **No CDK Blocks dependency on Zod** &mdash; `@standard-schema/spec` is types-only (zero runtime)
 - **End-to-end type safety** &mdash; `StandardSchemaV1<Input, Output>` carries inferred types that BBs can extract via `StandardSchemaV1.InferOutput<S>`
 - **Runtime validation** &mdash; BBs call `schema['~standard'].validate(value)` at runtime
 
@@ -545,8 +545,9 @@ Standard Schema is a common interface implemented by Zod (3.24+), Valibot (1.0+)
 ```typescript
 import type { StandardSchemaV1 } from '@standard-schema/spec';
 
-interface DistributedTableOptions<T> {
-	schema?: StandardSchemaV1<T>;
+interface KVStoreOptions<S extends StandardSchemaV1> {
+	schema?: S;
+	key?: { partitionKey: string; sortKey?: string };
 	// ...
 }
 ```
@@ -558,13 +559,15 @@ import { z } from 'zod';
 import * as v from 'valibot';
 
 // Zod — works directly
-new DistributedTable(scope, 'users', {
+new KVStore(scope, 'users', {
 	schema: z.object({ id: z.string(), name: z.string() }),
+	key: { partitionKey: 'id' },
 });
 
 // Valibot — works directly
-new DistributedTable(scope, 'users', {
+new KVStore(scope, 'users', {
 	schema: v.object({ id: v.string(), name: v.string() }),
+	key: { partitionKey: 'id' },
 });
 ```
 
@@ -583,7 +586,7 @@ async function validateOrThrow<T>(schema: StandardSchemaV1<T>, value: unknown): 
 
 **When to require a schema vs. make it optional:**
 
-- **Optional** &mdash; data storage BBs (DistributedTable, KVStore) where the customer may not want validation overhead
+- **Optional** &mdash; data storage BBs (KVStore) where the customer may not want validation overhead
 - **Optional** &mdash; messaging BBs (Queue, AsyncJob, Realtime) where the customer may trust the producer
 - **Never required** &mdash; schemas are always opt-in. Compile-time type parameters (`<T>`) provide safety without runtime cost when that's sufficient
 
@@ -601,11 +604,11 @@ const auth = new Auth(scope, 'auth');
 export const authApi = auth.createApi();
 
 // Frontend — imports and uses it like any other ApiNamespace
-import { authApi } from 'aws-blocks';
+import { authApi } from 'cdk-blocks';
 const state = await authApi.getAuthState();
 ```
 
-**When to use this pattern:** A BB needs to expose a set of client-callable methods that are intrinsic to the BB's functionality (not custom business logic). The BB owns the method implementations; the customer just decides where to mount them and what to name the export. Examples: `Auth` exposes a sign-in/sign-up state machine; `DistributedTable` exposes a CRUD API with authorization hooks.
+**When to use this pattern:** A BB needs to expose a set of client-callable methods that are intrinsic to the BB's functionality (not custom business logic). The BB owns the method implementations; the customer just decides where to mount them and what to name the export. Examples: `Auth` exposes a sign-in/sign-up state machine; a data BB could expose a CRUD API with authorization hooks.
 
 **When NOT to use:** If the customer is writing the method bodies themselves, they should use `ApiNamespace` directly. `createApi()` is for BB-authored method sets.
 
@@ -619,7 +622,8 @@ Method parameters and options must not imply a performance optimization that the
 scan(options?: { prefix?: string }): AsyncIterable<Item>;
 
 // ✅ Good — scan() communicates full-table cost. Customers filter in their loop
-// or switch to DistributedTable with a sort key for efficient prefix queries.
+// or declare a `key` with a sort field on the KVStore and use query() for
+// efficient prefix reads.
 scan(): AsyncIterable<Item>;
 
 // ✅ Also good — FileBucket.scan({ prefix }) IS efficient because S3 ListObjectsV2
@@ -627,7 +631,7 @@ scan(): AsyncIterable<Item>;
 scan(options?: { prefix?: string }): AsyncIterable<FileInfo>;
 ```
 
-**Why:** Customers (and agents) use parameter availability as a signal for how to use the API. A `prefix` option on a method backed by a full table scan teaches customers to rely on a pattern that will not scale. When the efficient alternative exists (e.g., `DistributedTable.query()` with a sort key), the absence of the option on the simpler BB nudges customers toward the right tool.
+**Why:** Customers (and agents) use parameter availability as a signal for how to use the API. A `prefix` option on a method backed by a full table scan teaches customers to rely on a pattern that will not scale. When the efficient alternative exists (e.g., `KVStore.query()` on a store whose `key` has a sort field), the absence of the option on the simpler form nudges customers toward the right tool.
 
 **The test:** Before adding a filtering or scoping option, ask: "Does the underlying service use this parameter to *reduce the work performed*, or only to *filter the results after the work is done*?" If the latter, omit the option and document why.
 
@@ -653,7 +657,7 @@ Every `BB-*.md` must include these sections in this order:
 
 > **⚠️ PRELIMINARY DESIGN** — This document is a rough starting point, not a
 > finalized specification. The API surface, mock behavior, and infrastructure
-> details must be validated against the [AWS Blocks API Design Guidelines](./API-DESIGN.md)
+> details must be validated against the [CDK Blocks API Design Guidelines](./API-DESIGN.md)
 > and built in accordance with the the Building Block architecture (see `docs/reference/`).
 > Expect breaking changes. Do not build against this document without confirming
 > the current state of the implementation.
@@ -681,7 +685,7 @@ The exported `{Name}Errors` object with all typed error names.
 
 What AWS resources are created, with what configuration. Include partition keys, billing modes, permissions, naming conventions, and removal policies. For composites, state that infrastructure is inherited.
 
-**Important:** Use `registerConfig(scope, key, value)` from `@aws-blocks/core/cdk` to pass resource identifiers (ARNs, URLs, paths) to the Lambda runtime. Do **not** use `handler.addEnvironment()` — Lambda env vars have a 4KB combined limit. See `packages/core/src/cdk/config-registry.ts`.
+**Important:** Use `registerConfig(scope, key, value)` from `@aws-cdk-blocks/core/cdk` to pass resource identifiers (ARNs, URLs, paths) to the Lambda runtime. Do **not** use `handler.addEnvironment()` — Lambda env vars have a 4KB combined limit. See `packages/core/src/cdk/config-registry.ts`.
 
 **7. Mock Implementation**
 

@@ -28,7 +28,7 @@ import * as cdk from 'aws-cdk-lib';
 import type { Construct } from 'constructs';
 import { Template, Match } from 'aws-cdk-lib/assertions';
 import * as s3vectors from 'aws-cdk-lib/aws-s3vectors';
-import { Scope, DEFAULT_NODE_RUNTIME, finalizeConfigRegistry, BlocksPresets, type BlocksDefaults } from '@aws-blocks/core/cdk';
+import { Scope, DEFAULT_NODE_RUNTIME, finalizeConfigRegistry, BlocksPresets, type BlocksDefaults } from '@aws-cdk-blocks/core/cdk';
 import { KnowledgeBase } from './index.cdk.js';
 
 // Real local-folder source so BucketDeployment + sidecar generation synth.
@@ -346,4 +346,16 @@ test('CDK: asAgentTool() can be declared at synth; its handler throws the synth-
   assert.strictEqual(tool.untrustedOutput, true);
   assert.deepStrictEqual(Object.keys(tool.parameters.shape), ['query']);
   await assert.rejects(tool.handler({ input: { query: 'docs' }, context: {} }), /retrieve/);
+});
+
+test('CDK: an unknown sourceFormat fails at synth; a supported one synthesizes', () => {
+  const app = new cdk.App();
+  new StubBlocksStack(app, 'teststack');
+  const parent = new Scope('app');
+  assert.throws(
+    // @ts-expect-error -- exercising a value outside the declared union
+    () => new KnowledgeBase(parent, 'bad', { source: FIXTURES, sourceFormat: 'key' }),
+    (err: Error) => err.name === 'KnowledgeBaseValidationError',
+  );
+  assert.ok(new KnowledgeBase(parent, 'good', { source: FIXTURES, sourceFormat: 'relative' }));
 });

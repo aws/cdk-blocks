@@ -2,14 +2,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Repo invariant: a value reaches `new RegExp(…)` only as a constant or through
-// an escape (`escapeRegExp` from `@aws-blocks/core/bb-utils`, or a same-named
+// an escape (`escapeRegExp` from `@aws-cdk-blocks/core/bb-utils`, or a same-named
 // helper that escapes every metacharacter). Unescaped, a configured
 // `example.com` also matches `exampleXcom`, and `a|.*` matches everything.
 //
 // Scans every tracked production TypeScript/JavaScript file (tests excluded) on
 // the TypeScript AST. A site that is safe for a reason the scan can't see goes
-// in ALLOWLIST by exact file:line with that reason; an entry that stops
-// matching a site fails the test, so the list only shrinks.
+// in ALLOWLIST by file, enclosing function (`in`) and full code (`site`), as the
+// failure report prints them, not by line, with that reason; an entry that
+// stops matching a site fails the test, so the list only shrinks.
 //
 // Run: node --test scripts/sink-guards/regex.test.mjs
 
@@ -26,43 +27,47 @@ import {
 
 const ALLOWLIST = [
 	{
-		at: 'packages/blocks/src/cli/config.ts:228',
+		at: 'packages/blocks/src/cli/config.ts', in: 'frontendPortWarning', site: 'new RegExp(`(^|\\\\D)${port}(\\\\D|$)`)',
 		reason: '`port` is a number (frontendPort ?? DEFAULT_FRONTEND_PORT), so the pattern holds digits only.',
 	},
 	{
-		at: 'packages/core/src/cors.ts:166',
+		at: 'packages/core/src/cors.ts', in: 'literalOriginPattern', site: "new RegExp(escapeOriginToPattern(valid ? canonicalOrigin(origin) : origin), 'i')",
 		reason: 'literalOriginPattern(): the origin goes through escapeOriginToPattern(), which escapes every metacharacter and anchors with ^…$.',
 	},
 	{
-		at: 'packages/core/src/cors.ts:372',
+		at: 'packages/core/src/cors.ts', in: 'validateCorsOriginEntry', site: 'new RegExp(entry)',
 		reason: 'validateCorsOriginEntry() compiles a user regex entry on its own only to check it is valid; the result is discarded and never matched.',
 	},
 	{
-		at: 'packages/core/src/cors.ts:471',
+		at: 'packages/core/src/cors.ts', in: 'parseCorsPatterns', site: 'new RegExp(`^(?:${entry})$`)',
 		reason: 'allowedOrigins regex entries are intentionally regexes: validateCorsOriginEntry() runs first (bare dots, globs, nested quantifiers, standalone compile) and the entry is anchored as ^(?:…)$.',
 	},
 	{
-		at: 'packages/core/src/raw-route.ts:444',
+		at: 'packages/core/src/hosting.ts', in: 'globMatches', site: "new RegExp(`^${source}$`, 's')",
+		reason: 'Built one character at a time from an immutablePaths glob: `*` and `?` become `.*` and `.`, every other metacharacter is escaped, and the result is anchored as ^…$.',
+	},
+	{
+		at: 'packages/core/src/raw-route.ts', in: 'compilePath', site: 'new RegExp(fullPattern)',
 		reason: 'Built one character at a time: every character in REGEX_SPECIAL is escaped and `{` `}` `*` are parsed as params and the wildcard.',
 	},
 	{
-		at: 'packages/core/src/scripts/cdk-output.ts:451',
+		at: 'packages/core/src/scripts/cdk-output.ts', in: '(top level)', site: "new RegExp( [ /Detected change/, /Detected file changes during deployment\\. Invoking 'cdk deploy' again/, /Triggering initial 'cdk deploy'/, /^\\s*'watch' is observing (?:directory|the file) '.*' for changes\\s*$/, /^\\s*'watch' received the 'ready' event\\. From now on, all file changes will trigger a deployment\\s*$/, /^\\s*root directory used for 'watch' is: /, /^\\s*'(?:include|exclude)' patterns for 'watch': /, ] .map((r) => r.source) .join('|'), )",
 		reason: 'Joins the `.source` of a fixed array of regex literals written in this file.',
 	},
 	{
-		at: 'packages/core/src/scripts/credential-guidance.ts:59',
+		at: 'packages/core/src/scripts/credential-guidance.ts', in: '(top level)', site: "new RegExp(`\\\\b(${Object.keys(NETWORK_ERRORS).join('|')})\\\\b`)",
 		reason: 'Joins the keys of the NETWORK_ERRORS object literal (Node error codes such as ECONNREFUSED) declared in this file.',
 	},
 	{
-		at: 'packages/hosting/src/adapters/nextjs.ts:1042',
+		at: 'packages/hosting/src/adapters/nextjs.ts', in: 'findOverride', site: 'new RegExp(`\\\\b${key}\\\\s*:\\\\s*[\'"\\`]${escapeRegex(value)}[\'"\\`]`)',
 		reason: '`key` is one of the literal OpenNext option names passed by the callers in this file; `value` goes through escapeRegex().',
 	},
 	{
-		at: 'packages/hosting/src/constructs/proxy_limits.ts:66',
+		at: 'packages/hosting/src/constructs/proxy_limits.ts', in: 'behaviorMatcher', site: "new RegExp(`^${pattern.split('*').map((part) => part.replace(/[.+?^${}()|[\\]\\\\]/g, '\\\\$&')).join('.*')}$`)",
 		reason: 'Glob compilation: each part between `*` is escaped (the class omits `*` only because the value is split on it), `*` becomes `.*`.',
 	},
 	{
-		at: 'scripts/ci/e2e-teardown.mjs:166',
+		at: 'scripts/ci/e2e-teardown.mjs', in: 'main.token', site: 'new RegExp(`(^|-)${t}(-|$)`)',
 		reason: 'The sandbox id and stack suffix are checked against /^[A-Za-z0-9-]+$/ before this token is built.',
 	},
 ];
@@ -87,6 +92,23 @@ describe('regex sink detector', () => {
 		assert.deepEqual(find('function f(o: string) { return new RegExp(`^${escapeRegExp(o)}$`); }'), []);
 		assert.deepEqual(find("function f(o: string) { const e = o.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\\\$&'); return new RegExp(e); }"), []);
 		assert.deepEqual(find('for (const a of ["br", "gzip"]) new RegExp(`\\\\.includes\\\\("${a}"\\\\)`);'), []);
+	});
+
+	it('recognizes escaped alternatives without trusting other maps or separators', () => {
+		const findAlternation = (expr, params = 'words: string[]') => find([
+			'function escapeRegExp(s: string) { return s.replace(/[.*+?^${}()|[\\]\\\\]/g, "\\\\$&"); }',
+			`function f(${params}) {`,
+			`  const alternatives = ${expr};`,
+			'  return new RegExp(`^(${alternatives})$`);',
+			'}',
+		].join('\n'));
+		const escaped = 'words.map(escapeRegExp).join("|")';
+		assert.deepEqual(findAlternation(escaped), []);
+		assert.deepEqual(findAlternation('words.join("|")'), [4]);
+		assert.deepEqual(findAlternation('words.map(escapeRegExp).join(separator)'), [4]);
+		assert.deepEqual(findAlternation('words.map(util.escapeRegExp).join("|")'), [4]);
+		assert.deepEqual(findAlternation(escaped, 'words: Mapper'), [4]);
+		assert.deepEqual(findAlternation(escaped, 'words: string[], escapeRegExp: Transform'), [4]);
 	});
 
 	it('resolves a name through its own scope, not another declaration of it', () => {

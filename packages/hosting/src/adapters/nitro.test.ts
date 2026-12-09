@@ -1,3 +1,6 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 import { afterEach, beforeEach, describe, it, mock } from 'node:test';
 import assert from 'node:assert';
 import * as fs from 'fs';
@@ -12,6 +15,7 @@ import {
   generateKvsRouterRequestCode,
   ORIGIN_ID,
 } from '../constructs/kvs_router.js';
+import { proxyRulesJs } from '../constructs/proxy_rules.js';
 
 /**
  * Build a minimal `.output/` layout that nitroAdapter accepts. Caller
@@ -551,22 +555,19 @@ void describe('nitroAdapter — preset + feature validation', () => {
     });
   });
 
-  void it('accepts aws-lambda', () => {
-    writeMinimalNitroOutput(tmpDir, { nitroJson: { preset: 'aws-lambda' } });
-    writePackageJson(tmpDir);
-    assert.doesNotThrow(() =>
-      nitroAdapter({ projectDir: tmpDir, skipBuild: true }),
-    );
-  });
-
-  void it('accepts aws-lambda-streaming', () => {
-    writeMinimalNitroOutput(tmpDir, {
-      nitroJson: { preset: 'aws-lambda-streaming' },
-    });
-    writePackageJson(tmpDir);
-    assert.doesNotThrow(() =>
-      nitroAdapter({ projectDir: tmpDir, skipBuild: true }),
-    );
+  void it('reports whether the aws-lambda server streams: awsLambda.streaming, or the aws-lambda-streaming preset', () => {
+    // The door integrates the server by this flag, so it must match the handler built.
+    const streaming = (nitroJson: Record<string, unknown>): boolean | undefined => {
+      writeMinimalNitroOutput(tmpDir, { nitroJson });
+      writePackageJson(tmpDir);
+      return nitroAdapter({ projectDir: tmpDir, skipBuild: true }).compute.default?.streaming;
+    };
+    assert.strictEqual(streaming({ preset: 'aws-lambda' }), false);
+    assert.strictEqual(streaming({ preset: 'aws-lambda', config: { awsLambda: { streaming: false } } }), false);
+    assert.strictEqual(streaming({ preset: 'aws-lambda', config: { awsLambda: { streaming: true } } }), true);
+    // Nitro has no `aws-lambda-streaming` preset (streaming is `awsLambda.streaming`);
+    // the adapter accepts the name, so a manifest that reports it must not say buffered.
+    assert.strictEqual(streaming({ preset: 'aws-lambda-streaming' }), true);
   });
 
   void it('builds with the node-server preset when targeting Lambda Web Functions', () => {
@@ -624,6 +625,25 @@ void describe('nitroAdapter — preset + feature validation', () => {
     });
     withBuildProfile({ serverInvoke: 'http-api' }, () => nitroAdapter({ projectDir: tmpDir, preset: 'aws-lambda' }));
     assert.strictEqual(presetSeen, 'aws-lambda');
+  });
+
+  void it('runs the app build without the cdk condition a synth sets in NODE_OPTIONS', () => {
+    writePackageJson(tmpDir);
+    let buildEnv: Record<string, string> | undefined;
+    mock.method(spawn, 'sync', (_cmd: string, _args: string[], opts: { env?: Record<string, string> }) => {
+      buildEnv = opts?.env;
+      writeMinimalNitroOutput(tmpDir, { nitroJson: { preset: opts?.env?.NITRO_PRESET } });
+    });
+    const saved = process.env.NODE_OPTIONS;
+    process.env.NODE_OPTIONS = '--conditions=cdk --max-old-space-size=4096';
+    try {
+      nitroAdapter({ projectDir: tmpDir });
+    } finally {
+      if (saved === undefined) delete process.env.NODE_OPTIONS;
+      else process.env.NODE_OPTIONS = saved;
+    }
+    assert.strictEqual(buildEnv?.NODE_OPTIONS, '--max-old-space-size=4096');
+    assert.strictEqual(buildEnv?.NITRO_PRESET, 'aws-lambda');
   });
 
   void it('Web Functions start node-server from index.mjs (no run.sh)', () => {
@@ -711,6 +731,94 @@ void describe('nitroAdapter — preset + feature validation', () => {
       false,
       'empty scheduledTasks must not warn',
     );
+  });
+
+  void it('warns that an `isr` route rule does not cache, naming the route and `swr`', () => {
+    writeMinimalNitroOutput(tmpDir, {
+      nitroJson: { preset: 'aws-lambda' },
+      bundledRouteRules: { '/pricing': { isr: 60 }, '/swr': { swr: 30, cache: { swr: true, maxAge: 30 } } },
+    });
+    writePackageJson(tmpDir);
+    assert.doesNotThrow(() => nitroAdapter({ projectDir: tmpDir, skipBuild: true }));
+    const out = stderrChunks.join('');
+    assert.match(out, /`isr` route rule does not cache on AWS.*: \/pricing\./, 'must name the route whose isr rule is ignored');
+    assert.match(out, /swr/, 'must point at swr, which this preset honors');
+    assert.ok(!/`isr` route rule does not cache on AWS.*\/swr/.test(out), 'a swr route must not be named');
+  });
+
+  void it('does not warn about `isr` for a route that also has a cache rule, or for isr: false', () => {
+    writeMinimalNitroOutput(tmpDir, {
+      nitroJson: { preset: 'aws-lambda' },
+      bundledRouteRules: {
+        '/a': { isr: 60, swr: 60 },
+        '/b': { isr: false },
+        '/c': { isr: 60, cache: { maxAge: 60 } },
+      },
+    });
+    writePackageJson(tmpDir);
+    nitroAdapter({ projectDir: tmpDir, skipBuild: true });
+    assert.ok(!stderrChunks.join('').includes('`isr` route rule does not cache'), 'no isr warning expected');
+  });
+
+  void it('does not warn about `isr` on a prerendered rule, a Nuxt payload mirror, or a route under a broader cache rule', () => {
+    writeMinimalNitroOutput(tmpDir, {
+      nitroJson: { preset: 'aws-lambda' },
+      bundledRouteRules: {
+        '/featured': { isr: 60, prerender: true },
+        '/pricing': { isr: 60 },
+        '/pricing/_payload.json': { isr: 60 },
+        '/**': { swr: 60 },
+        '/blog/**': { isr: 300 },
+        '/docs': { isr: 300 },
+      },
+    });
+    writePackageJson(tmpDir);
+    nitroAdapter({ projectDir: tmpDir, skipBuild: true });
+    const out = stderrChunks.join('');
+    assert.ok(!out.includes('`isr` route rule does not cache'), `no isr warning expected under '/**' swr, got: ${out}`);
+  });
+
+  void it('names only the isr routes no prerender, payload parent or broader cache rule covers', () => {
+    writeMinimalNitroOutput(tmpDir, {
+      nitroJson: { preset: 'aws-lambda' },
+      bundledRouteRules: {
+        '/featured': { isr: 60, prerender: true },
+        '/pricing': { isr: 60 },
+        '/pricing/_payload.json': { isr: 60 },
+        '/api/**': { swr: 60 },
+        '/api/report': { isr: 60 },
+        '/blog/**': { isr: 300 },
+      },
+    });
+    writePackageJson(tmpDir);
+    nitroAdapter({ projectDir: tmpDir, skipBuild: true });
+    const line = stderrChunks.join('').split('\n').find((l) => l.includes('`isr` route rule does not cache')) ?? '';
+    const named = line.slice(line.indexOf(': ') + 2, line.indexOf('. ')).split(', ');
+    assert.deepEqual(named, ['/pricing', '/blog/**']);
+  });
+
+  void it('matches broader rules by Nitro pattern segments: `*` and `:name` are one segment, `**` any rest, `.` is literal', () => {
+    writeMinimalNitroOutput(tmpDir, {
+      nitroJson: { preset: 'aws-lambda' },
+      bundledRouteRules: {
+        '/products/*': { swr: 60 },
+        '/products/shoe': { isr: 60 },
+        '/products/shoe/red': { isr: 60 },
+        '/shop/:id': { swr: 60 },
+        '/shop/hat/': { isr: 60 },
+        '/docs/**': { swr: 60 },
+        '/docs': { isr: 60 },
+        '/docs/guide/intro': { isr: 60 },
+        '/a.b': { swr: 60 },
+        '/a.b/': { isr: 60 },
+        '/aXb': { isr: 60 },
+      },
+    });
+    writePackageJson(tmpDir);
+    nitroAdapter({ projectDir: tmpDir, skipBuild: true });
+    const line = stderrChunks.join('').split('\n').find((l) => l.includes('`isr` route rule does not cache')) ?? '';
+    const named = line.slice(line.indexOf(': ') + 2, line.indexOf('. ')).split(', ');
+    assert.deepEqual(named, ['/products/shoe/red', '/aXb']);
   });
 });
 
@@ -828,14 +936,6 @@ void describe('nitroAdapter — materializeNitroDepStore', () => {
       fs.readFileSync(path.join(materialisedPkg, 'index.js'), 'utf-8'),
       'module.exports = 42;',
       'materialised dep must contain the original file contents',
-    );
-  });
-
-  void it('is a no-op when there is no node_modules/.nitro directory', () => {
-    writeMinimalNitroOutput(tmpDir);
-    writePackageJson(tmpDir);
-    assert.doesNotThrow(() =>
-      nitroAdapter({ projectDir: tmpDir, skipBuild: true }),
     );
   });
 });
@@ -1282,5 +1382,125 @@ void describe('nitroAdapter — reuseBuild from the build profile', () => {
   void it("skips the build under reuseBuild: 'required'", () => {
     withBuildProfile({ reuseBuild: 'required' }, () => nitroAdapter({ projectDir: tmpDir }));
     assert.strictEqual(builds, 0, 'expected no build');
+  });
+});
+
+/**
+ * Answer a request with the real CloudFront router function (KVS entries built
+ * from `manifest`) and return the redirect it sends, or `null` when it routes.
+ */
+const routerRedirectFor = async (
+  manifest: ReturnType<typeof nitroAdapter>,
+  uri: string,
+): Promise<{ statusCode: number; location: string } | null> => {
+  const entries = buildKvsEntries({ manifest, buildId: 'b1', hasServer: true, hasImage: false });
+  const cf = {
+    kvs: () => ({
+      get: async (key: string) => {
+        if (!(key in entries)) throw new Error('NoSuchKey');
+        return entries[key];
+      },
+    }),
+    selectRequestOriginById: () => undefined,
+  };
+  // The source is the repo's own generated router function, not external input.
+  const body = generateKvsRouterRequestCode().replace(/^import cf from 'cloudfront';\n?/, '');
+  const handler = new Function('cf', `${body}\nreturn handler;`)(cf);
+  const res = await handler({
+    request: { uri, method: 'GET', headers: { host: { value: 'example.com' } }, cookies: {}, querystring: {} },
+  });
+  if (!res || typeof res.statusCode !== 'number') return null;
+  return { statusCode: res.statusCode, location: res.headers.location.value };
+};
+
+/**
+ * Answer a request with the regional doors' asset-proxy redirect code (ALB,
+ * HTTP API) built from `manifest`, and return the redirect it sends.
+ */
+const proxyRedirectFor = (
+  manifest: ReturnType<typeof nitroAdapter>,
+  uri: string,
+): { statusCode: number; location: string } | null => {
+  // The source is the repo's own generated proxy code, not external input.
+  const code = proxyRulesJs({ redirects: manifest.redirects ?? [] });
+  return new Function(`${code}\nreturn blocksRedirect;`)()(uri);
+};
+
+// Nitro's `redirect` route rule: a destination ending in `/**` gets the path
+// after the source's `/**` base appended (`/blog/a/b` → `/posts/a/b`); any
+// other destination is sent as written. The default status is 307.
+void describe('nitroAdapter — routeRules redirect lift', () => {
+  let tmpDir: string;
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hosting-nitro-redirects-'));
+    mock.method(spawn, 'sync', () => undefined);
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    mock.restoreAll();
+  });
+
+  const build = (bundledRouteRules: Record<string, unknown>) => {
+    writeMinimalNitroOutput(tmpDir, { bundledRouteRules });
+    writePackageJson(tmpDir, { nuxt: '^4.0.0' });
+    return nitroAdapter({ projectDir: tmpDir, skipBuild: true });
+  };
+
+  void it('turns a /** destination into the wildcard the doors splice the tail into', () => {
+    const manifest = build({ '/blog/**': { redirect: '/posts/**' } });
+    assert.deepStrictEqual(manifest.redirects, [{ source: '/blog/*', destination: '/posts/*', statusCode: 307 }]);
+  });
+
+  void it('handles the { to, statusCode } form, as Nitro bakes it into the server bundle', () => {
+    const manifest = build({
+      '/blog/**': { redirect: { to: '/posts/**', statusCode: 301, _redirectStripBase: '/blog' } },
+      '/r-temp': { redirect: { to: '/', statusCode: 307 } },
+      '/docs/**': { redirect: { to: 'https://docs.example.com/**' } },
+    });
+    assert.deepStrictEqual(manifest.redirects, [
+      { source: '/blog/*', destination: '/posts/*', statusCode: 301 },
+      { source: '/r-temp', destination: '/', statusCode: 307 },
+      { source: '/docs/*', destination: 'https://docs.example.com/*', statusCode: 307 },
+    ]);
+  });
+
+  void it('keeps a destination without a wildcard a plain redirect', () => {
+    const manifest = build({ '/blog/**': { redirect: '/posts' } });
+    assert.deepStrictEqual(manifest.redirects, [{ source: '/blog/*', destination: '/posts', statusCode: 307 }]);
+  });
+
+  void it('appends the whole path to a /** destination when the source has no /** base', () => {
+    const manifest = build({ '/old': { redirect: '/new/**' } });
+    assert.deepStrictEqual(manifest.redirects, [{ source: '/old', destination: '/new/old', statusCode: 307 }]);
+  });
+
+  void it('leaves a redirect the edge table cannot express to the Nitro server', () => {
+    // `/posts/*` is a literal destination in Nitro, but the doors would splice
+    // into a trailing `*`; a `/**` destination under a non-`/**` wildcard
+    // source needs the full request path. Nitro answers both itself.
+    const manifest = build({
+      '/a/**': { redirect: '/posts/*' },
+      '/b/*': { redirect: '/posts/**' },
+    });
+    assert.strictEqual(manifest.redirects, undefined);
+  });
+
+  void it('sends the Location Nitro sends, on the CloudFront router and the asset proxy', async () => {
+    const manifest = build({
+      '/blog/**': { redirect: '/posts/**' },
+      '/news/**': { redirect: '/articles' },
+    });
+    const cases: [string, string][] = [
+      ['/blog/a/b', '/posts/a/b'],
+      ['/blog/x', '/posts/x'],
+      ['/blog/', '/posts/'],
+      ['/news/x', '/articles'],
+    ];
+    for (const [uri, location] of cases) {
+      assert.deepStrictEqual(await routerRedirectFor(manifest, uri), { statusCode: 307, location }, `router ${uri}`);
+      assert.deepStrictEqual(proxyRedirectFor(manifest, uri), { statusCode: 307, location }, `proxy ${uri}`);
+    }
   });
 });

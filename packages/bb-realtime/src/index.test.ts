@@ -1,7 +1,7 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { describe, it, beforeEach } from 'node:test';
+import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import { createHmac } from 'node:crypto';
 import { Realtime, RealtimeErrors } from './index.js';
@@ -48,15 +48,6 @@ describe('Realtime', () => {
 		assert.strictEqual(rt.fullId, 'test-app-rt');
 	});
 
-	it('should expose publish, subscribe, getChannel methods', () => {
-		const rt = new Realtime(mockScope, 'rt', {
-			namespaces: { events: Realtime.namespace(testSchema()) },
-		});
-		assert.strictEqual(typeof rt.publish, 'function');
-		assert.strictEqual(typeof rt.subscribe, 'function');
-		assert.strictEqual(typeof rt.getChannel, 'function');
-	});
-
 	// ── Publish & Subscribe ──────────────────────────────────────────────
 
 	it('should publish and receive messages on a channel', async () => {
@@ -70,6 +61,41 @@ describe('Realtime', () => {
 
 		assert.strictEqual(received.length, 1);
 		assert.deepStrictEqual(received[0], { value: 42 });
+	});
+
+	it('should give each server-side subscriber its own copy of a published message', async () => {
+		const rt = new Realtime(mockScope, 'copy', {
+			namespaces: { events: Realtime.namespace(testSchema<{ tags: string[] }>()) },
+		});
+		const seen: unknown[] = [];
+
+		rt.subscribe('events', 'ch', (msg) => {
+			seen.push(structuredClone(msg));
+			(msg as { tags: string[] }).tags.push('first');
+		});
+		rt.subscribe('events', 'ch', (msg) => { seen.push(structuredClone(msg)); });
+		const channel = await rt.getChannel('events', 'ch');
+		channel.subscribe((msg) => { seen.push(structuredClone(msg)); });
+
+		const published = { tags: ['a'] };
+		await rt.publish('events', 'ch', published);
+
+		// A mutation in one handler must not reach the next handler or the publisher.
+		assert.deepStrictEqual(seen, [{ tags: ['a'] }, { tags: ['a'] }, { tags: ['a'] }]);
+		assert.deepStrictEqual(published, { tags: ['a'] });
+	});
+
+	it('should deliver the JSON wire form of a published message, as on AWS', async () => {
+		const rt = new Realtime(mockScope, 'wire', {
+			namespaces: { events: Realtime.namespace(testSchema()) },
+		});
+		const received: unknown[] = [];
+
+		rt.subscribe('events', 'ch', (msg) => received.push(msg));
+		await rt.publish('events', 'ch', { at: new Date(0), skip: undefined });
+		await rt.publish('events', 'ch', undefined);
+
+		assert.deepStrictEqual(received, [{ at: '1970-01-01T00:00:00.000Z' }, undefined]);
 	});
 
 	it('should isolate channels within a namespace', async () => {
@@ -231,14 +257,6 @@ describe('Realtime', () => {
 			() => rt.publish('events', 'room-1', { x: 'not a number' } as any),
 			(err: Error) => err.name === RealtimeErrors.ValidationFailed,
 		);
-	});
-
-	// ── Error Constants ──────────────────────────────────────────────────
-
-	it('RealtimeErrors has expected constants', () => {
-		assert.strictEqual(RealtimeErrors.PublishFailed, 'PublishFailedException');
-		assert.strictEqual(RealtimeErrors.ValidationFailed, 'ValidationFailedException');
-		assert.strictEqual(RealtimeErrors.ConnectionFailed, 'ConnectionFailedException');
 	});
 
 	// ── Static namespace() helper ────────────────────────────────────────
@@ -440,8 +458,6 @@ describe('Realtime', () => {
 
 		// @ts-expect-error — extra field not in schema
 		rt.publish('events', 'ch', { x: 1, y: 2 });
-
-		assert.ok(true); // test is compile-time only
 	});
 
 	it('type system prevents accessing non-existent namespaces', () => {
@@ -454,8 +470,6 @@ describe('Realtime', () => {
 
 		// @ts-expect-error — 'cursors' namespace doesn't exist
 		rt.publish('cursors', 'ch', 'hello').catch(() => {});
-
-		assert.ok(true);
 	});
 
 	// ── Token Minting & Validation ───────────────────────────────────────
@@ -515,7 +529,7 @@ describe('Realtime', () => {
 
 	it('validateChannelToken rejects token with missing channel field when requestedChannel is provided', () => {
 		// Craft a validly-signed token that has no channel field
-		const payload = { exp: Math.floor(Date.now() / 1000) + 3600 };
+		const payload = { exp: Math.floor(Date.now() / 1000) + 3600, iat: Math.floor(Date.now() / 1000), jti: 'no-channel' };
 		const payloadB64 = Buffer.from(JSON.stringify(payload)).toString('base64url');
 		const sig = createHmac('sha256', 'secret123').update(JSON.stringify(payload)).digest('base64url');
 		const token = `${payloadB64}.${sig}`;

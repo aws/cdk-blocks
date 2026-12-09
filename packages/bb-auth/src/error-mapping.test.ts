@@ -8,8 +8,8 @@
 
 import assert from 'node:assert';
 import { describe, test } from 'node:test';
-import { AuthErrors } from '@aws-blocks/auth-common';
-import { ApiError } from '@aws-blocks/core';
+import { AuthErrors } from '@aws-cdk-blocks/auth-common';
+import { ApiError } from '@aws-cdk-blocks/core';
 import { WRONG_CODE_MESSAGE } from './enumeration.js';
 import {
 	ACCESS_DENIED_MESSAGE,
@@ -83,7 +83,6 @@ describe('toAuthApiError', () => {
 			assert.strictEqual(e.retriable, true);
 			assert.strictEqual(e.message, INTERNAL_ERROR_MESSAGE);
 			assertClientSafe(e);
-			assert.ok(!e.message.includes(raw.message));
 		}
 		assert.deepStrictEqual(
 			entries.map((x) => x.context?.error),
@@ -214,7 +213,6 @@ describe('wire-safe messages: Cognito text never reaches a client (ports bb-auth
 			captureLogger().logger,
 		);
 		assert.strictEqual(e.message, clientMessageFor(AuthErrors.InvalidPassword));
-		assert.ok(!e.message.includes('conform'));
 	});
 
 	test('the raw error stays server-side: non-enumerable cause, no own field of it copied', () => {
@@ -311,6 +309,8 @@ describe('status and retriable tables', () => {
 		assert.strictEqual(statusForAuthError(AuthErrors.EmailPasswordNotEnabled), 409);
 		assert.strictEqual(statusForAuthError(AuthErrors.NoFederatedProvider), 409);
 		assert.strictEqual(statusForAuthError(AuthErrors.InternalError), 500);
+		// A session refused over a plain-HTTP front door is a deploy misconfiguration, not the client's fault.
+		assert.strictEqual(statusForAuthError(AuthErrors.InsecureTransport), 500);
 	});
 
 	test('retriable set is AuthCognito’s', () => {

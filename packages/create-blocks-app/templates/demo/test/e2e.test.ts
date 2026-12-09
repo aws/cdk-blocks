@@ -4,9 +4,9 @@ import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { isBlocksError } from '@aws-blocks/blocks/client';
-import { createTestClient, getLastAuthCode, installCookieJar, isServerRunning } from '@aws-blocks/blocks/utils';
-import type { api as apiType, authApi as authApiType, hello as helloType } from 'aws-blocks';
+import { isBlocksError } from 'aws-cdk-blocks/client';
+import { createTestClient, getLastAuthCode, installCookieJar, isServerRunning } from 'aws-cdk-blocks/utils';
+import type { api as apiType, authApi as authApiType, hello as helloType } from 'cdk-blocks';
 
 // npm is npm.cmd on Windows, which spawn won't resolve without a shell.
 const isWin = process.platform === 'win32';
@@ -14,19 +14,23 @@ const isWin = process.platform === 'win32';
 installCookieJar();
 
 let server: ChildProcess | null = null;
-let app: typeof import('aws-blocks');
+let app: typeof import('cdk-blocks');
 let api: typeof apiType;
 let authApi: typeof authApiType;
 let hello: typeof helloType;
 // The dev server's port: package.json "blocks.dev.port", which `npm run dev` also uses.
 const serverPort: number = JSON.parse(readFileSync('package.json', 'utf-8')).blocks?.dev?.port ?? 3000;
+// The app under test: the dev server on that port, or a deployed app when you set TEST_URL to the URL its
+// API is under (TEST_URL=https://<id>.cloudfront.net, or the deployed API URL without /cdk-blocks/api). The
+// client resolves BLOCKS_API_URL first, so a deploy, which records its URL in config.<stage>.json, never redirects these tests.
+const testUrl = process.env.TEST_URL?.replace(/\/$/, '') || undefined;
 const readinessUrl = `http://localhost:${serverPort}/.blocks-sandbox/config.json`;
 
 // Locally no email is sent: `getLastAuthCode(name)` reads the verification code
-// the local auth block just issued for `name` (it finds the block's .bb-data/
+// the local auth block just issued for `name` (it finds the block's .cdk-blocks/local/data/
 // files itself). On AWS, Cognito emails it instead.
 
-// Wait for the Blocks server to be ready without depending on the sample API.
+// Wait for the CDK Blocks server to be ready without depending on the sample API.
 async function waitForServer() {
   for (let i = 0; i < 60; i++) {
     try {
@@ -41,7 +45,7 @@ async function waitForServer() {
 }
 
 test.before(async () => {
-  if (!await isServerRunning(serverPort)) {
+  if (!testUrl && !await isServerRunning(serverPort)) {
     server = spawn('npm', ['run', 'dev:server'], {
       cwd: process.cwd(),
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -52,12 +56,16 @@ test.before(async () => {
     server.unref();
   }
 
-  await waitForServer();
+  // A deployed app (TEST_URL) has no dev server to wait for.
+  if (!testUrl) await waitForServer();
+
+  // Pin the client to the app under test. Only now: a dev server started above must not inherit it.
+  process.env.BLOCKS_API_URL = `${testUrl ?? `http://localhost:${serverPort}`}/cdk-blocks/api`;
 
   // Import the client only once the server answers: the dev server regenerates
-  // aws-blocks/client.js before it listens, so an earlier import could load a
+  // cdk-blocks/client.js before it listens, so an earlier import could load a
   // stale client that lacks namespaces exported since the last generation.
-  app = await import('aws-blocks');
+  app = await import('cdk-blocks');
   api = app.api;
   authApi = app.authApi;
   hello = app.hello;
@@ -105,7 +113,7 @@ test.after(async () => {
 
 // App-level readiness — independent of the sample API, so it keeps passing
 // after you replace `greet`/`setValue`/`getValue` with your own methods.
-test('app: server serves its Blocks config', async () => {
+test('app: server serves its AWS CDK Blocks config', { skip: testUrl && 'TEST_URL targets a deployed app' }, async () => {
   const response = await fetch(readinessUrl);
   assert.ok(response.ok, `expected ${readinessUrl} to respond ok`);
 });
@@ -195,7 +203,7 @@ test('auth: sign up with the emailed code, then call a protected method', async 
   const state = await authApi.setAuthState({ action: 'autoSignIn', username });
   assert.strictEqual(state.state, 'signedIn');
 
-  const todo = await api.createTodo('Try AWS Blocks', 1);
+  const todo = await api.createTodo('Try AWS CDK Blocks', 1);
   assert.ok(todo.userSub, "the todo is keyed on the owner's userSub");
   await api.deleteTodo(todo.todoId);
 });
@@ -342,8 +350,8 @@ test('AsyncJob - submit, complete, and observe the effect', async () => {
 // Transactional email (no SES in local dev). EmailClient's public API is
 // send/sendBatch only (no read-back method, matching the AWS runtime), so the
 // mail is checked through the local outbox the mock documents for inspection:
-// `.bb-data/{fullId}/emails.json`, where fullId is `<scope id>-<block id>`.
-const outboxPath = join('.bb-data', 'my-app-mailer', 'emails.json');
+// `.cdk-blocks/local/data/{fullId}/emails.json`, where fullId is `<scope id>-<block id>`.
+const outboxPath = join('.cdk-blocks/local/data', 'my-app-mailer', 'emails.json');
 
 test('EmailClient - a sent welcome mail reaches the local outbox', async () => {
   await signUp(`email-${uniqueSuffix()}`);
@@ -357,7 +365,7 @@ test('EmailClient - a sent welcome mail reaches the local outbox', async () => {
   const sent = outbox.find((mail) => mail.messageId === messageId);
   assert.ok(sent, `expected ${messageId} in ${outboxPath}`);
   assert.deepStrictEqual(sent.to, to);
-  assert.strictEqual(sent.from, 'noreply@example.com');
+  assert.strictEqual(sent.from, 'noreply@replace-with-your-verified-domain.invalid');
   assert.strictEqual(sent.subject, 'Welcome');
   assert.strictEqual(sent.body, 'Thanks for trying the demo app.');
 });
@@ -365,7 +373,7 @@ test('EmailClient - a sent welcome mail reaches the local outbox', async () => {
 // The mock runs the same address checks as the deployed client, so a bad
 // address fails here exactly as it would against SES.
 test('EmailClient - an invalid recipient is rejected by name', async () => {
-  const { isBlocksError } = await import('@aws-blocks/blocks/client');
+  const { isBlocksError } = await import('aws-cdk-blocks/client');
   await signUp(`email-bad-${uniqueSuffix()}`);
   await assert.rejects(
     api.sendWelcome('not-an-email-address'),
@@ -374,15 +382,15 @@ test('EmailClient - an invalid recipient is rejected by name', async () => {
   );
 });
 
-// ─── DistributedDatabase (SQL) ───────────────────────────────────────────
+// ─── Database (SQL) ──────────────────────────────────────────────────────
 // A money transfer runs both UPDATEs inside one transaction: the balances move
 // together or not at all. We assert the post-transfer balances AND that the
-// total is conserved — the atomic-multi-row-write capability DistributedTable
+// total is conserved — the atomic-multi-row-write capability KVStore
 // cannot express. Runs on the PGlite mock locally (no AWS). OCC-conflict retry
 // (SerializationFailureException / retryOnConflict) is covered by the
-// bb-distributed-data unit suite; forcing a real 40001 race here would be
+// bb-database unit suite; forcing a real 40001 race here would be
 // non-deterministic, so the canary asserts the atomic-commit behavior instead.
-test('DistributedDatabase - a transfer moves both balances atomically', async () => {
+test('Database - a transfer moves both balances atomically', async () => {
   await signUp(`ledger-${uniqueSuffix()}`);
   await api.openAccount('alice', 100);
   await api.openAccount('bob', 0);
@@ -405,8 +413,8 @@ test('DistributedDatabase - a transfer moves both balances atomically', async ()
 // transfer throws an ApiError (wire-safe), so the 'TransferDeclined' name crosses
 // the RPC boundary and the client can match it; the decisive proof is behavioral:
 // the call rejects with that branded error AND neither balance moved.
-test('DistributedDatabase - a declined transfer rolls back atomically', async () => {
-  const { isBlocksError } = await import('@aws-blocks/blocks/client');
+test('Database - a declined transfer rolls back atomically', async () => {
+  const { isBlocksError } = await import('aws-cdk-blocks/client');
 
   await signUp(`ledger-${uniqueSuffix()}`);
   await api.openAccount('carol', 50);
@@ -445,8 +453,8 @@ test('DistributedDatabase - a declined transfer rolls back atomically', async ()
 
 // Accounts belong to the user who opened them: another user neither sees them
 // nor can move money into or out of them, even using the same account names.
-test("DistributedDatabase - a user cannot read, debit or credit another user's accounts", async () => {
-  const { isBlocksError } = await import('@aws-blocks/blocks/client');
+test("Database - a user cannot read, debit or credit another user's accounts", async () => {
+  const { isBlocksError } = await import('aws-cdk-blocks/client');
 
   const owner = `ledger-owner-${uniqueSuffix()}`;
   await signUp(owner);
@@ -478,7 +486,7 @@ test("DistributedDatabase - a user cannot read, debit or credit another user's a
 
 // Todos are keyed by the owner's userSub. `updates` is typed, but RPC arguments
 // aren't checked at runtime, so a caller can send fields the type doesn't allow.
-test("DistributedTable - an update cannot move a todo into another user's list", async () => {
+test("KVStore - an update cannot move a todo into another user's list", async () => {
   const suffix = uniqueSuffix();
   const victim = `todo-victim-${suffix}`;
   await signUp(victim);

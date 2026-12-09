@@ -78,6 +78,12 @@ updates:
         update-types: ["version-update:semver-major"]
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
+      # Next.js 16.5 fails the OpenNext 4.1 build (`Could not resolve
+      # "@next/safe-image-optimization-wasm32"`), and test-apps/hosting-ssr pins
+      # @opennextjs/aws ~4.1.14. Remove this rule together with the one in the
+      # templates entry when OpenNext moves to 4.2.2 (opennextjs/opennextjs-aws#1384).
+      - dependency-name: "next"
+        versions: [">=16.5.0"]
     versioning-strategy: increase
     groups:
       aws-sdk:
@@ -120,7 +126,7 @@ updates:
       - /packages/create-blocks-app/templates/*
       # amplify's top-level package.json is an overlay with no dependencies and
       # no workspaces; its dependencies live one level down.
-      - /packages/create-blocks-app/templates/amplify/aws-blocks
+      - /packages/create-blocks-app/templates/amplify/cdk-blocks
     schedule:
       interval: weekly
       day: monday
@@ -131,7 +137,7 @@ updates:
     versioning-strategy: increase
     ignore:
       # Published from this repo; the templates track them with "*".
-      - dependency-name: "@aws-blocks/*"
+      - dependency-name: "@aws-cdk-blocks/*"
       # Minor and patch only: template majors move by hand.
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]
@@ -148,6 +154,10 @@ updates:
         update-types: ["version-update:semver-major"]
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
+      # The nextjs template stays on Next.js 16.4 (~16.4.3) until it moves to
+      # @opennextjs/aws 4.2.2, as in the root entry.
+      - dependency-name: "next"
+        versions: [">=16.5.0"]
     groups:
       templates:
         patterns:
@@ -174,7 +184,7 @@ updates:
   # Release notes: unlike the npm entries, nothing writes a changeset for these
   # PRs at release time (scripts/generate-dependency-changeset.ts only reads
   # packages/*/package.json). A maintainer adds one by hand before merging:
-  #   - Kotlin: a patch changeset for aws-blocks-kotlin in native/kotlin/.changeset
+  #   - Kotlin: a patch changeset for aws-cdk-blocks-kotlin in native/kotlin/.changeset
   #     ("Require Kotlin changeset" stays red until it is pushed onto the PR).
   #   - Swift: likewise in native/swift/.changeset, once Package.swift gains
   #     dependencies ("Require Swift changeset").
@@ -215,6 +225,24 @@ updates:
         update-types: ["version-update:semver-minor"]
       - dependency-name: "org.jetbrains.kotlinx:atomicfu"
         update-types: ["version-update:semver-minor"]
+      # Capped below their current heads in libs.versions.toml: the next minor of
+      # each is built with Kotlin 2.3+, whose metadata/klib ABI the SDK's Kotlin
+      # 2.2 toolchain can't read (see
+      # native/kotlin/.changeset/kotlin-ktor-serialization-bump.md). Hold the
+      # minors so the weekly run stops re-proposing the heads this PR had to cap;
+      # take them with a Kotlin 2.3+ toolchain migration. Patches still arrive.
+      - dependency-name: "io.ktor:*"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "org.jetbrains.kotlinx:kotlinx-serialization-json"
+        update-types: ["version-update:semver-minor"]
+      - dependency-name: "com.squareup:kotlinpoet"
+        update-types: ["version-update:semver-minor"]
+      # The Gradle wrapper is held at 9.6.x the same way (gradle-wrapper.properties):
+      # 9.7+ bundles a Kotlin 2.4 stdlib the 2.2 toolchain rejects. Dependabot's
+      # Gradle-wrapper updater (dependabot/dependabot-core#2223, shipped behind
+      # the gradle_wrapper_updater flag) exposes no documented dependency-name to
+      # target in an ignore rule, so a wrapper re-bump must be re-capped by hand
+      # in review until that mechanism is documented.
     groups:
       kotlin:
         patterns:

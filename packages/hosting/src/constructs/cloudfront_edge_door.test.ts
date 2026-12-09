@@ -1,10 +1,13 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { App, Stack } from 'aws-cdk-lib';
+import { App, Annotations as Annotations_, Stack } from 'aws-cdk-lib';
 import { Annotations, Match, Template } from 'aws-cdk-lib/assertions';
 import { Code, Function as LambdaFunction, FunctionUrlAuthType, Runtime } from 'aws-cdk-lib/aws-lambda';
 import { Certificate } from 'aws-cdk-lib/aws-certificatemanager';
@@ -25,7 +28,10 @@ const plan: HostingPlan = {
 
 /** The composable path: an `AlbConstruct` locked to CloudFront, fronted by `cloudFrontEdgeDoor`. */
 const compose = (id: string, opts: { internal: boolean; https: boolean }) => {
-  const stack = new Stack(new App(), id, { env: { account: '111111111111', region: 'us-west-2' } });
+  // A public router over plain HTTP is a sandbox-only setup (production fails synth).
+  const sandbox = !opts.internal && !opts.https;
+  const app = new App(sandbox ? { context: { sandboxMode: 'true' } } : {});
+  const stack = new Stack(app, id, { env: { account: '111111111111', region: 'us-west-2' } });
   const bucket = new Bucket(stack, 'Assets');
   const vpc = new Vpc(stack, 'Vpc', { maxAzs: 2, natGateways: 0 });
   const certificate = opts.https
@@ -46,7 +52,7 @@ const compose = (id: string, opts: { internal: boolean; https: boolean }) => {
     plan,
     bucket,
     staticDir: '.',
-    api: { url: 'https://abc123.execute-api.us-west-2.amazonaws.com/prod/aws-blocks/api' },
+    api: { url: 'https://abc123.execute-api.us-west-2.amazonaws.com/prod/cdk-blocks/api' },
   });
   buildFrontDoor(
     stack,
@@ -129,7 +135,7 @@ describe('cloudFrontEdgeDoor — an HTTPS router at its own domain', () => {
         plan,
         bucket,
         staticDir: '.',
-        api: { url: 'https://abc123.execute-api.us-west-2.amazonaws.com/prod/aws-blocks/api' },
+        api: { url: 'https://abc123.execute-api.us-west-2.amazonaws.com/prod/cdk-blocks/api' },
       });
       buildFrontDoor(stack, cloudFrontEdgeDoor, { ...input, upstream: { service: 'alb', url: alb.url, originHandle: alb.originHandle } }, { wiringCheck: false });
       const t = Template.fromStack(stack);
@@ -159,7 +165,14 @@ type Behavior = {
 const edgeFor = (
   id: string,
   p: HostingPlan,
-  opts: { image?: boolean; server?: boolean; apiPaths?: string[]; staticDir?: string } = {},
+  opts: {
+    image?: boolean;
+    server?: boolean;
+    apiPaths?: string[];
+    staticDir?: string;
+    errorPages?: { notFound?: string; serverError?: string };
+    contentSecurityPolicy?: string;
+  } = {},
 ) => {
   const stack = new Stack(new App(), id, { env: { account: '111111111111', region: 'us-east-1' } });
   const bucket = new Bucket(stack, 'Assets');
@@ -171,9 +184,10 @@ const edgeFor = (
     plan: p,
     bucket,
     staticDir: opts.staticDir ?? '.',
+    ...(opts.errorPages ? { errorPages: opts.errorPages } : {}),
     ...(server ? { server: { fn: server, streaming: false } } : {}),
     ...(image ? { image: { fn: image, url: image.addFunctionUrl({ authType: FunctionUrlAuthType.AWS_IAM }) } } : {}),
-    api: { url: 'https://abc123.execute-api.us-east-1.amazonaws.com/prod/aws-blocks/api', paths: opts.apiPaths },
+    api: { url: 'https://abc123.execute-api.us-east-1.amazonaws.com/prod/cdk-blocks/api', paths: opts.apiPaths },
   });
   buildFrontDoor(
     stack,
@@ -182,9 +196,10 @@ const edgeFor = (
       ...input,
       upstream: {
         service: 'alb',
-        url: 'http://router.example.com',
-        originHandle: { domainName: 'router.example.com', protocol: 'http', customHeaders: { 'x-blocks-origin-verify': 'v' } },
+        url: 'https://router.example.com',
+        originHandle: { domainName: 'router.example.com', protocol: 'https', customHeaders: { 'x-blocks-origin-verify': 'v' } },
       },
+      ...(opts.contentSecurityPolicy ? { contentSecurityPolicy: opts.contentSecurityPolicy } : {}),
     },
     { wiringCheck: false },
   );
@@ -232,6 +247,22 @@ describe('cloudFrontEdgeDoor — behaviors, caching, rules', () => {
     assert.equal(server.MaxTTL, 86400);
   });
 
+  it("a server route's cache key: every cookie and the whole query string, no request header (what the SSR cache guard assumes)", () => {
+    // The hosting construct's SSR cache guard treats every cookie, and the Next.js router
+    // headers (carried in the query string as `_rsc`), as keyed behind this door; a change
+    // here must change that guard config too.
+    const { t, config } = edgeFor('SrvKey', serverPlan([{ pattern: '/*', kind: 'server' }]), { server: true });
+    const policies = t.findResources('AWS::CloudFront::CachePolicy');
+    const key = policies[(config.DefaultCacheBehavior.CachePolicyId as { Ref: string }).Ref]?.Properties.CachePolicyConfig
+      .ParametersInCacheKeyAndForwardedToOrigin;
+    assert.ok(key, 'server-route cache policy present');
+    assert.equal(key.CookiesConfig.CookieBehavior, 'all');
+    assert.equal(key.QueryStringsConfig.QueryStringBehavior, 'all');
+    assert.equal(key.HeadersConfig.HeaderBehavior, 'none');
+    assert.equal(key.EnableAcceptEncodingGzip, true);
+    assert.equal(key.EnableAcceptEncodingBrotli, true);
+  });
+
   it("a server's 5xx is never cached; a site without a server keeps the default error caching", () => {
     const { config } = edgeFor('SrvErr', serverPlan([{ pattern: '/*', kind: 'server' }]), { server: true });
     const errors = (config.CustomErrorResponses ?? []) as Array<{ ErrorCode: number; ErrorCachingMinTTL?: number; ResponsePagePath?: string }>;
@@ -263,6 +294,40 @@ describe('cloudFrontEdgeDoor — behaviors, caching, rules', () => {
     assert.ok(responseFns(config.DefaultCacheBehavior).includes(headerFn), 'on the router default');
   });
 
+  it("the security headers let the app's own headers win, as on the CloudFront door", () => {
+    // The AWS-managed SecurityHeadersPolicy (the CloudFront door's default): it
+    // adds X-Frame-Options, Referrer-Policy, X-XSS-Protection and HSTS only when
+    // the origin sent none, so a page that sets its own keeps it.
+    const MANAGED_SECURITY_HEADERS = '67f7725c-6f97-4210-82d7-5512b31e9d03';
+    const { t, config, behaviors } = edgeFor(
+      'SecHdr',
+      serverPlan([{ pattern: '/assets/*', kind: 'static' }, { pattern: '/*', kind: 'server' }]),
+      { server: true },
+    );
+    t.resourceCountIs('AWS::CloudFront::ResponseHeadersPolicy', 0);
+    for (const b of [config.DefaultCacheBehavior, ...behaviors]) {
+      assert.equal(b.ResponseHeadersPolicyId, MANAGED_SECURITY_HEADERS, b.PathPattern ?? 'default');
+    }
+  });
+
+  it('with an edge contentSecurityPolicy, the edge gets the CloudFront door\'s CSP policy', () => {
+    const csp = "default-src 'self'";
+    const { t, config } = edgeFor('SecHdrCsp', serverPlan([{ pattern: '/*', kind: 'server' }]), {
+      server: true,
+      contentSecurityPolicy: csp,
+    });
+    const policies = t.findResources('AWS::CloudFront::ResponseHeadersPolicy');
+    assert.equal(Object.keys(policies).length, 1);
+    const [id] = Object.keys(policies);
+    assert.deepEqual(config.DefaultCacheBehavior.ResponseHeadersPolicyId, { Ref: id });
+    const sec = policies[id]?.Properties.ResponseHeadersPolicyConfig.SecurityHeadersConfig;
+    assert.deepEqual(sec.ContentSecurityPolicy, { ContentSecurityPolicy: csp, Override: true });
+    // The other security headers are fixed values that replace the server's.
+    assert.equal(sec.FrameOptions.Override, true);
+    assert.equal(sec.StrictTransportSecurity.Override, true);
+    assert.equal(sec.ReferrerPolicy.Override, true);
+  });
+
   it("the app's error pages answer from S3 under this build's prefix", () => {
     const p: HostingPlan = { ...plan, release: { buildId: 'b9' } };
     const stack = new Stack(new App(), 'Err', { env: { account: '111111111111', region: 'us-east-1' } });
@@ -292,6 +357,36 @@ describe('cloudFrontEdgeDoor — behaviors, caching, rules', () => {
     assert.ok(!behaviors.some((b) => b.PathPattern?.startsWith('/hook')));
     assert.ok(behaviors.every((b) => b.TargetOriginId === s3Id));
     assert.equal(Annotations.fromStack(stack).findWarning('*', Match.stringLikeRegexp('StackedEdgeBehaviorLimit')).length, 1);
+  });
+
+  it('over the budget, single-file S3 routes give way before an S3 prefix, last first', () => {
+    const entries: HostingPlan['routes']['entries'] = [
+      ...Array.from({ length: 30 }, (_, i) => ({ pattern: `/file-${String(i).padStart(2, '0')}.txt`, kind: 'static' as const })),
+      { pattern: '/assets/*', kind: 'static' },
+      { pattern: '/*', kind: 'server' },
+    ];
+    const { config, behaviors, s3Id } = edgeFor('BudgetPrefix', serverPlan(entries), { server: true });
+    assert.equal(behaviors.length, 24);
+    assert.equal(behaviors.find((b) => b.PathPattern === '/assets/*')?.TargetOriginId, s3Id, 'the prefix keeps its S3 behavior');
+    const files = behaviors.filter((b) => b.PathPattern?.startsWith('/file-')).map((b) => b.PathPattern);
+    assert.deepEqual(files, Array.from({ length: 23 }, (_, i) => `/file-${String(i).padStart(2, '0')}.txt`), 'the first files keep theirs, in order');
+    assert.notEqual(config.DefaultCacheBehavior.TargetOriginId, s3Id, 'the router default serves the rest');
+  });
+
+  it("over the budget, the error pages keep their S3 behaviors (they are not single files that give way)", () => {
+    const entries: HostingPlan['routes']['entries'] = [
+      ...Array.from({ length: 24 }, (_, i) => ({ pattern: `/p${i}/*`, kind: 'static' as const })),
+      { pattern: '/*', kind: 'server' },
+    ];
+    const { config, behaviors, s3Id } = edgeFor('BudgetErrors', serverPlan(entries), {
+      server: true,
+      errorPages: { notFound: './404.html', serverError: './500.html' },
+    });
+    assert.equal(behaviors.length, 24);
+    for (const page of ['/builds/b42/404.html', '/builds/b42/500.html']) {
+      assert.equal(behaviors.find((b) => b.PathPattern === page)?.TargetOriginId, s3Id, `${page} keeps its S3 behavior`);
+      assert.ok(config.CustomErrorResponses?.some((e) => e.ResponsePagePath === page));
+    }
   });
 
   it('an API path a kept S3 pattern could shadow keeps its (uncached) behavior ahead of it', () => {
@@ -331,7 +426,9 @@ describe('cloudFrontEdgeDoor — the router default of a site without a server',
   // and the static files reach it there: nothing per-visitor, so no cookies in its key.
   it('keys on no cookies past the behavior budget; with a server it keeps the cookie-keyed policy', () => {
     const synth = (withServer: boolean) => {
-      const stack = new Stack(new App(), `Budget${withServer}`, { env: { account: '111111111111', region: 'us-west-2' } });
+      // A public router over plain HTTP: a sandbox deploy (production fails synth).
+      const app = new App({ context: { sandboxMode: 'true' } });
+      const stack = new Stack(app, `Budget${withServer}`, { env: { account: '111111111111', region: 'us-west-2' } });
       const bucket = new Bucket(stack, 'Assets');
       const alb = new AlbConstruct(stack, 'Router', { plan, bucket, restrictToCloudFront: true });
       const server = withServer
@@ -343,7 +440,7 @@ describe('cloudFrontEdgeDoor — the router default of a site without a server',
         staticDir: '.',
         ...(server ? { server: { fn: server, url: server.addFunctionUrl({ authType: FunctionUrlAuthType.AWS_IAM }), streaming: false } } : {}),
         api: {
-          url: 'https://abc123.execute-api.us-west-2.amazonaws.com/prod/aws-blocks/api',
+          url: 'https://abc123.execute-api.us-west-2.amazonaws.com/prod/cdk-blocks/api',
           paths: Array.from({ length: 30 }, (_, i) => `/hook${i}/*`),
         },
       });
@@ -359,3 +456,129 @@ describe('cloudFrontEdgeDoor — the router default of a site without a server',
   });
 });
 
+describe('cloudFrontEdgeDoor — the origin-verify secret never crosses a plain-HTTP public hop', () => {
+  const VERIFY = 'x-blocks-origin-verify';
+  /**
+   * Build the edge over a stand-in router handle; `sandbox` sets the sandbox deploy's `sandboxMode` context,
+   * `allowPlainHttp` the stacked door's opt-out.
+   */
+  const build = (
+    id: string,
+    handle: { protocol: 'http' | 'https'; private?: boolean; customHeaders?: Record<string, string> },
+    sandbox = false,
+    allowPlainHttp?: boolean,
+  ) => {
+    const app = new App(sandbox ? { context: { sandboxMode: 'true' } } : {});
+    const stack = new Stack(app, id, { env: { account: '111111111111', region: 'us-east-1' } });
+    const bucket = new Bucket(stack, 'Assets');
+    const vpc = handle.private ? new Vpc(stack, 'Vpc', { maxAzs: 2, natGateways: 0 }) : undefined;
+    const alb = vpc
+      ? new AlbConstruct(stack, 'Router', { plan, bucket, vpc, internal: true, restrictToCloudFront: true })
+      : undefined;
+    const input = buildDoorInput({
+      plan,
+      bucket,
+      staticDir: '.',
+      api: { url: 'https://abc123.execute-api.us-east-1.amazonaws.com/prod/cdk-blocks/api' },
+    });
+    buildFrontDoor(
+      stack,
+      cloudFrontEdgeDoor,
+      {
+        ...input,
+        upstream: alb
+          ? { service: 'alb', url: alb.url, originHandle: alb.originHandle }
+          : {
+              service: 'alb',
+              url: `${handle.protocol}://router.example.com`,
+              originHandle: {
+                domainName: 'router.example.com',
+                protocol: handle.protocol,
+                customHeaders: handle.customHeaders ?? { [VERIFY]: 'v' },
+              },
+            },
+        ...(allowPlainHttp === undefined ? {} : { allowPlainHttp }),
+      },
+      { wiringCheck: false },
+    );
+    return stack;
+  };
+  const sendsSecret = (stack: Stack): boolean => {
+    const t = Template.fromStack(stack);
+    const json = JSON.stringify([
+      ...Object.values(t.findResources('AWS::CloudFront::Distribution')),
+      ...Object.values(t.findResources('AWS::CloudFront::VpcOrigin')),
+    ]);
+    return json.includes(VERIFY);
+  };
+  const plainHttpWarnings = (stack: Stack) =>
+    Annotations.fromStack(stack).findWarning('*', Match.stringLikeRegexp('OriginSecretOverPlainHttp')).length;
+
+  it('a public router over plain HTTP fails synth outside a sandbox, so the secret is never sent', () => {
+    assert.throws(
+      () => build('PlainHttpProd', { protocol: 'http' }),
+      (e: Error & { resolution?: string }) =>
+        e.name === 'OriginSecretOverPlainHttpError' &&
+        /x-blocks-origin-verify/.test(e.message) &&
+        /certificate/.test(e.resolution ?? '') &&
+        /internal: true/.test(e.resolution ?? ''),
+    );
+  });
+
+  it('`allowPlainHttp: true` outside a sandbox sends the secret over plain HTTP, with an acknowledgeable production warning', () => {
+    const ID = '@aws-cdk-blocks/hosting:PlainHttpAllowedInProduction';
+    const allowed = (acknowledge: boolean) => {
+      const stack = build(acknowledge ? 'AllowedAck' : 'Allowed', { protocol: 'http' }, false, true);
+      if (acknowledge) Annotations_.of(stack).acknowledgeWarning(ID);
+      return { stack, found: Annotations.fromStack(stack).findWarning('*', Match.stringLikeRegexp('PlainHttpAllowedInProduction')) };
+    };
+    const { stack, found } = allowed(false);
+    assert.equal(sendsSecret(stack), true, 'the router keeps admitting the edge');
+    assert.equal(plainHttpWarnings(stack), 0, 'not the sandbox warning');
+    assert.equal(found.length, 1);
+    const text = JSON.stringify(found[0].entry.data);
+    assert.match(text, /x-blocks-origin-verify/);
+    assert.match(text, /origin secret crosses the edge → router hop in cleartext/);
+    assert.match(text, /`allowPlainHttp: true`/);
+    assert.match(text, /trusted/);
+    assert.match(text, /Annotations\.of\(stack\)\.acknowledgeWarning\('@aws-cdk-blocks\/hosting:PlainHttpAllowedInProduction'\)/);
+    assert.equal(allowed(true).found.length, 0, 'acknowledged on the stack');
+  });
+
+  it('`allowPlainHttp: true` in a sandbox changes nothing: the sandbox warning only', () => {
+    const stack = build('AllowedSandbox', { protocol: 'http' }, true, true);
+    assert.equal(plainHttpWarnings(stack), 1);
+    assert.equal(Annotations.fromStack(stack).findWarning('*', Match.stringLikeRegexp('PlainHttpAllowedInProduction')).length, 0);
+  });
+
+  it('a sandbox deploy over plain HTTP still synthesizes, and warns', () => {
+    const stack = build('PlainHttpSandbox', { protocol: 'http' }, true);
+    assert.equal(sendsSecret(stack), true, 'the router keeps admitting the sandbox edge');
+    assert.equal(plainHttpWarnings(stack), 1);
+  });
+
+  it('a public router over HTTPS gets the secret as an https-only origin header, with no warning', () => {
+    const stack = build('HttpsProd', { protocol: 'https' });
+    const dist = Object.values(Template.fromStack(stack).findResources('AWS::CloudFront::Distribution'))[0];
+    const router = (dist.Properties.DistributionConfig.Origins as Array<{
+      CustomOriginConfig?: { OriginProtocolPolicy: string };
+      OriginCustomHeaders?: Array<{ HeaderName: string; HeaderValue: string }>;
+    }>).find((o) => o.CustomOriginConfig);
+    assert.equal(router?.CustomOriginConfig?.OriginProtocolPolicy, 'https-only');
+    assert.deepEqual(router?.OriginCustomHeaders, [{ HeaderName: VERIFY, HeaderValue: 'v' }]);
+    assert.equal(plainHttpWarnings(stack), 0);
+  });
+
+  it('an upstream that requires no headers synthesizes over plain HTTP outside a sandbox, with no warning', () => {
+    // A `custom` router door may hand over an empty header map: there is no secret to protect.
+    const stack = build('NoHeadersProd', { protocol: 'http', customHeaders: {} });
+    assert.equal(sendsSecret(stack), false);
+    assert.equal(plainHttpWarnings(stack), 0);
+  });
+
+  it('an internal router over plain HTTP (a VPC origin, on the AWS network) gets the secret, with no warning', () => {
+    const stack = build('InternalHttpProd', { protocol: 'http', private: true });
+    assert.equal(sendsSecret(stack), true);
+    assert.equal(plainHttpWarnings(stack), 0);
+  });
+});

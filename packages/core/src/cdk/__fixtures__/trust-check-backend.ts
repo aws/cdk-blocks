@@ -14,7 +14,7 @@
  *   `events.amazonaws.com` with no condition and no prop to shape it;
  * - the same rule and state machine pair on the root.
  *
- * Roles AWS Blocks owns are opt-in, so one module serves both the "AWS Blocks
+ * Roles CDK Blocks owns are opt-in, so one module serves both the "CDK Blocks
  * role fails synth" and the "app roles warn" tests:
  *
  * - `TRUST_CHECK_BLOCK_ROLE` adds a role inside a block with an official
@@ -73,7 +73,7 @@ class FakeKeyBlock extends Scope {
 /** Stands in for a first-party block that hoists a shared helper to stack scope. */
 class FakeHoistingBlock extends Scope {
 	constructor(scope: ScopeParent, id: string) {
-		super(id, { parent: scope, bbName: 'DistributedTable' });
+		super(id, { parent: scope, bbName: 'KVStore' });
 		const stack = cdk.Stack.of(this);
 		const before = new Set(stack.node.children);
 		new iam.Role(stack, 'BlocksFakeHelperRole', { assumedBy: new iam.ServicePrincipal('glue.amazonaws.com') });

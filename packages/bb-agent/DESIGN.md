@@ -2,21 +2,21 @@
 
 Design document for the Agent Building Block. For usage, see [README.md](./README.md).
 
-**Package:** `@aws-blocks/bb-agent`
-**Type:** Composite (uses DistributedTable, Realtime, FileBucket internally) + an AgentCore Runtime
+**Package:** `@aws-cdk-blocks/bb-agent`
+**Type:** Composite (uses KVStore, Realtime, FileBucket internally) + an AgentCore Runtime
 **AWS Services:** Bedrock AgentCore Runtime, Bedrock, DynamoDB, S3, API Gateway (WebSocket)
 **Agent Framework:** [Strands Agents SDK](https://strandsagents.com/)
 
 ## Architecture
 
 The streaming agent loop runs on a **Bedrock AgentCore Runtime** (sessions up to 8h, warm,
-managed) — not the shared Blocks request handler — and streams chunks to the browser over the
+managed) — not the shared AWS CDK Blocks request handler — and streams chunks to the browser over the
 **Realtime** BB. The Agent BB composes these internal BBs plus the runtime:
 
 | Internal BB / resource | Purpose | Created when |
 |-------------|---------|-------------|
 | **FileBucket** | Session persistence (Strands SessionManager) | Always |
-| **DistributedTable** | Frontend message history | `inferenceOnly: false` |
+| **KVStore** | Frontend message history | `inferenceOnly: false` |
 | **Realtime** | Streaming chunks to caller | Always |
 | **AgentCore Runtime** | Hosts the streaming loop (co-bundled backend + `serve()`) | Always (AWS) |
 
@@ -27,7 +27,7 @@ stream()/resume() → InvokeAgentRuntime (returns immediately)
      async task and returns an ack immediately
                 ↓
          runAgent() → Strands agent loop → publishes chunks to Realtime (as the shared execution role)
-                                         → persists messages to DistributedTable
+                                         → persists messages to KVStore
                                          → SessionManager saves state to FileBucket
 ```
 
@@ -49,16 +49,16 @@ compute abstraction (should one land) without touching call sites.
 
 The **client-facing** streaming surface is deliberately independent of *where*
 the agent loop runs. The runtime shows up at exactly one seam — the **transport**
-— so the same client code works over Lambda + Realtime today and other runtimes
+— so the same client code works over AgentCore + Realtime today and other runtimes
 later. (The backend methods below are *not* part of this abstraction — they are
 the current Realtime runtime's implementation, which a different runtime would
 replace, not reuse.)
 
 ```
   CLIENT (browser) — compute-agnostic          BACKEND (Agent BB) — current runtime
-  createChat({ transport, api })               stream() → submit job → { channelId }
+  createChat({ transport, api })               stream() → dispatch turn → { channelId }
     └─ sendMessage(msg)                         getChannel() → Realtime channel handle
-         fuses subscribe + run                  resume() → submit resume job
+         fuses subscribe + run                  resume() → dispatch resume turn
          (no subscribe-before-send race)        runAgent() (private) → publishes chunks
   transport = the ONE runtime-specific piece
 ```
@@ -69,32 +69,32 @@ replace, not reuse.)
   observer-only, decoupled produce/consume) drop to the primitives. This
   interface is the seam a future runtime implements — the app above it is
   unchanged.
-- `realtimeTransport(io)` is the Lambda + Realtime implementation of that seam. It
+- `realtimeTransport(io)` is the AgentCore + Realtime implementation of that seam. It
   bridges the callback-based Realtime channel (`subscribe(handler)` +
   `established`) into the `AsyncIterable` `ChunkStream` via a small
   single-consumer push queue (`ChunkQueue`), and maps `run` onto the app's
-  `stream`/`resume` RPCs (which submit the AsyncJob). A new runtime supplies a
+  `stream`/`resume` RPCs (which dispatch the turn to the AgentCore Runtime). A new runtime supplies a
   different transport here; nothing else on the client changes.
 
 The server methods (`stream()`/`getChannel()`/`resume()` and the private
 `runAgent()`) are the Realtime path itself and remain the app's backend contract.
-Only the `useChat` client hook is deprecated — superseded by `createChat`.
+Only the `useChat` client hook is deprecated; use `createChat` instead.
 
 ## Conversation ownership
 
 The conversation record in the `convos` table is keyed by `{ userId, conversationId }` and written by `createConversationId(userId)`, so its presence is the ownership proof. The messages table (partitioned by `conversationId`) and the session snapshot (keyed by session id) are not user-scoped on their own, so every method that touches them checks ownership first (`ownsConversation` in `agent.ts`): `stream()`/`resume()` throw `ConversationNotFound`, `getConversation()`/`getPendingInterrupts()` return `[]`, and `deleteConversation()` is a no-op for a conversation the caller does not own. "Not found" covers a missing and a foreign conversation alike, so the answer does not confirm that someone else's conversation exists.
 
-**The caller's identity travels in an options object** (`getConversation(id, { userId, limit? })`, `getPendingInterrupts(conversationId, { userId })`, `getChannel(channelId, { userId })`), as `stream()`/`resume()` already take it, so later fields stay additive. No backward-compatible form exists: the pre-ownership calls carry no `userId`, so keeping them callable would either keep returning another user's data or silently change what they return. With persistence enabled, anything that is not an object with a non-empty string `userId` throws `InvalidUsage` instead.
+**The caller's identity travels in an options object** (`getConversation(id, { userId, limit? })`, `getPendingInterrupts(conversationId, { userId })`, `getChannel(channelId, { userId })`), as `stream()`/`resume()` already take it, so later fields stay additive. There is no form without a `userId`: such a call would either return another user's data or silently change what it returns. With persistence enabled, anything that is not an object with a non-empty string `userId` throws `InvalidUsage`.
 
-**The ownership read is strongly consistent** (`DistributedTable.get(key, { consistentRead: true })`). The documented flow is `createConversationId()` followed straight away by `stream()`, and an eventually consistent `GetItem` can miss the record that was just written and reject the user's first message on AWS. The mock is always strongly consistent, so the unit test simulates the lag.
+**The ownership read is strongly consistent** (`KVStore.get(key, { consistentRead: true })`). The documented flow is `createConversationId()` followed straight away by `stream()`, and an eventually consistent `GetItem` can miss the record that was just written and reject the user's first message on AWS. The mock is always strongly consistent, so the unit test simulates the lag.
 
-**Realtime channels are user-scoped when persistence is enabled.** The default `channelId` is the conversation id, and a caller may choose any `channelId`, so an unscoped channel would let someone who knows a conversation id publish onto the owner's live channel (`stream({ conversationId: <own>, channelId: <theirs> })`) or subscribe to it with `getChannel()`. `invokeTurn` publishes a turn's chunks on `u/<encodeURIComponent(userId)>/<channelId>` under the `chunks` namespace, and `getChannel(channelId, { userId })`, `stream()`'s returned `channel` and `complete()` resolve the same key. The caller still sees and passes around the plain `channelId`. `encodeURIComponent` keeps the user segment free of `/`, so a Realtime channel token (which also authorizes sub-paths of its channel) for one user can never cover another user's channels. The AgentCore payload carries the plain `channelId` plus the `userId`, and the runtime computes the same key. `inferenceOnly` agents keep no owner and publish on the bare `channelId`, as before, unless they set `sessionScope: 'user'` (below).
+**Realtime channels are user-scoped when persistence is enabled.** The default `channelId` is the conversation id, and a caller may choose any `channelId`, so an unscoped channel would let someone who knows a conversation id publish onto the owner's live channel (`stream({ conversationId: <own>, channelId: <theirs> })`) or subscribe to it with `getChannel()`. `invokeTurn` publishes a turn's chunks on `u/<encodeURIComponent(userId)>/<channelId>` under the `chunks` namespace, and `getChannel(channelId, { userId })`, `stream()`'s returned `channel` and `complete()` resolve the same key. The caller still sees and passes around the plain `channelId`. `encodeURIComponent` keeps the user segment free of `/`, so a Realtime channel token (which also authorizes sub-paths of its channel) for one user can never cover another user's channels. The AgentCore payload carries the plain `channelId` plus the `userId`, and the runtime computes the same key. `inferenceOnly` agents keep no owner record; with `sessionScope: 'user'` (the default, below) they use the same scoped key, and only with `sessionScope: 'shared'` do they publish on the bare `channelId`. Every chunks handle the agent hands out (`getChannel()`, `stream()`'s `channel`) is minted with Realtime's `scope: 'exact'`, so its token authorizes that one channel and none of the `/`-separated sub-channels under it: a `channelId` of `c/x` belongs to a different turn (and, with `'shared'`, possibly a different caller) than `c`.
 
-**A turn without a conversation never runs in a conversation's session.** On AWS the `InvokeAgentRuntime` `runtimeSessionId` is derived from the `conversationId` for a conversation (the id itself, or its hash when shorter than 33 characters, so its turns and resumes reuse one warm microVM), and a turn without one, which has no state to keep, gets a fresh `turn-<uuid>` session (`runtimeSessionIdFor` in `agent.aws.ts`). The AgentCore entry (`handleInvocation` in `agentcore-invocation.ts`) takes `conversationId` from the request only, never from the session id. Before, the session id was the bare `channelId` and the entry fell back to it as the `conversationId`, so `stream({ channelId: <someone's conversation id> })` without a `conversationId` skipped the ownership check and ran inside that conversation's session on AWS (the mock never persisted such a turn).
+**A turn without a conversation never runs in a conversation's session.** On AWS the `InvokeAgentRuntime` `runtimeSessionId` is derived from the `conversationId` for a conversation (the id itself, or its hash when shorter than 33 characters, so its turns and resumes reuse one warm microVM), and a turn without one, which has no state to keep, gets a fresh `turn-<uuid>` session (`runtimeSessionIdFor` in `agent.aws.ts`). The AgentCore entry (`handleInvocation` in `agentcore-invocation.ts`) takes `conversationId` from the request only, never from the session id: the ownership check in `stream()`/`resume()` covers only turns that carry a `conversationId`, so a session-id fallback would let a turn without one run in a conversation's session unchecked. As in the mock, such a turn has no persisted session.
 
-**`inferenceOnly` agents have no owner.** A `conversationId` passed to one is a shared session key with no ownership check by default (`sessionScope: 'shared'`); the README says so.
+**`inferenceOnly` agents have no owner record.** There is nothing to check a `conversationId` against, so by default (`sessionScope: 'user'`) the owner goes into the session key instead (below). `sessionScope: 'shared'` is an explicit opt-out: a `conversationId` is then a shared session key with no ownership check, safe only when callers can't choose it (or the `channelId`); the README says so. `resume()` throws `InvalidUsage` in that mode before anything else runs: the session has no owner, so any caller who knows the id could approve, or `trust`, its pending tool calls. The constructor refuses the mode up front (`InvalidModelConfig`) when a tool sets `needsApproval` or `interrupt`, since those prompts could never be answered; a handler that calls `interrupt()` itself can't be detected there, so the `resume()` refusal stays.
 
-**`sessionScope: 'user'` keys an `inferenceOnly` session by its owner.** There is no conversation record to check ownership against, so the owner goes into the key instead: the Strands session id is `u-` + the SHA-256 hex of `JSON.stringify([userId, conversationId])` (`sessionIdFor` in `agent.ts`). A caller who passes another user's `conversationId` selects a different, empty session. The hash keeps the key a fixed-length, path-safe S3 prefix whatever the ids contain, and the JSON array keeps `('a:b', 'c')` and `('a', 'b:c')` apart. Realtime channels take the same `u/<userId>/<channelId>` form as with persistence, and on AWS the AgentCore `runtimeSessionId` is derived from the scoped key, so two users on one `conversationId` don't share a runtime session either. `stream()`/`resume()`/`getChannel()` require a `userId` (the `'anonymous'` default would put every caller in one scope), and so does `invokeTurn` on the runtime: the AgentCore entry passes a missing `userId` through, and the turn is refused and logged rather than run as `'anonymous'`. It is opt-in because it changes which stored session an existing `conversationId` resolves to.
+**`sessionScope: 'user'` (the default) keys an `inferenceOnly` session by its owner.** There is no conversation record to check ownership against, so the owner goes into the key instead: the Strands session id is `u-` + the SHA-256 hex of `JSON.stringify([userId, conversationId])` (`sessionIdFor` in `agent.ts`). A caller who passes another user's `conversationId` selects a different, empty session. The hash keeps the key a fixed-length, path-safe S3 prefix whatever the ids contain, and the JSON array keeps `('a:b', 'c')` and `('a', 'b:c')` apart. Realtime channels take the same `u/<userId>/<channelId>` form as with persistence, and on AWS the AgentCore `runtimeSessionId` is derived from the scoped key, so two users on one `conversationId` don't share a runtime session either. `stream()`/`resume()`/`getChannel()` require a `userId` (the `'anonymous'` default would put every caller in one scope), and so does `invokeTurn` on the runtime: the AgentCore entry passes a missing `userId` through, and the turn is refused and logged rather than run as `'anonymous'`. A missing `userId` throws `InvalidUsage` with a message that names the `'shared'` opt-out, since that is what an existing `inferenceOnly` agent hits first after upgrading. Switching scopes changes which stored session an existing `conversationId` resolves to, so sessions stored under the other key are not resumed.
 
 ## Session Persistence
 
@@ -102,7 +102,7 @@ Two storage backends, same FileBucket BB:
 - **AWS:** Strands' native `S3Storage` → FileBucket-provisioned S3 bucket
 - **Local:** Custom `FileBucketSnapshotStorage` → FileBucket mock (mirrors S3Storage key layout exactly)
 
-**Missing-snapshot parity (D-002/D-008).** A genuinely missing first-turn snapshot already comes back as `NoSuchKey`/`NoSuchBucket` → `null` (and a missing manifest as an empty one) from `S3Storage` itself, which Strands' `SessionManager` treats as "start fresh" — the same contract the local `FileBucketSnapshotStorage` honours (it returns `null` when `bucket.get` is falsy). So the deployed read paths are delegated to `S3Storage` **unchanged**: no wrapper is needed to start a true first turn fresh. A read that fails for any **other** reason — `AccessDenied`, a 5xx, a corrupt object — means the snapshot may exist and simply was not read, so it **rethrows and surfaces**. It must NOT degrade to a fresh start: `SessionManager` overwrites `snapshot_latest.json` after a fresh start, so swallowing a transient fault on turn N would silently overwrite an established conversation's saved history with a blank one (a local Strands reproduction confirmed a single 503 on turn N erased turns 1..N-1). A read fault cannot be distinguished from a genuine first turn, which is exactly why it must not be treated as one. The diagnostic value is kept where it belongs: a rethrown restore error propagates into `runAgent`'s catch, which logs the deepest cause's `name`, `httpStatusCode` and `requestId` (flattened out of the non-enumerable `.cause` by `errorCauseShape`) at **`error`** level — above the deployed agent's default `error` log level, so the concrete production error shape is captured for the first time, without the data-loss fallback. See the `createDeployedSnapshotStorage` JSDoc in `src/agent.aws.ts`, the `errorCauseShape` guard, and the rethrow regression tests plus the parity tripwire (`SessionManager does not read the manifest on a fresh-session restore`) in `index.test.ts`.
+**Missing-snapshot parity.** A genuinely missing first-turn snapshot already comes back as `NoSuchKey`/`NoSuchBucket` → `null` (and a missing manifest as an empty one) from `S3Storage` itself, which Strands' `SessionManager` treats as "start fresh" — the same contract the local `FileBucketSnapshotStorage` honours (it returns `null` when `bucket.get` is falsy). So the deployed read paths are delegated to `S3Storage` **unchanged**: no wrapper is needed to start a true first turn fresh. A read that fails for any **other** reason — `AccessDenied`, a 5xx, a corrupt object — means the snapshot may exist and simply was not read, so it **rethrows and surfaces**. It must NOT degrade to a fresh start: `SessionManager` overwrites `snapshot_latest.json` after a fresh start, so swallowing a transient fault on turn N would silently overwrite an established conversation's saved history with a blank one (a single 503 on turn N erases turns 1..N-1). A read fault cannot be distinguished from a genuine first turn, which is exactly why it must not be treated as one. The diagnostic value is kept where it belongs: a rethrown restore error propagates into `runAgent`'s catch, which logs the deepest cause's `name`, `httpStatusCode` and `requestId` (flattened out of the non-enumerable `.cause` by `errorCauseShape`) at **`error`** level — above the deployed agent's default `error` log level, so the concrete production error shape is captured without a data-loss fallback. See the `createDeployedSnapshotStorage` JSDoc in `src/agent.aws.ts`, the `errorCauseShape` guard, and the rethrow regression tests plus the parity tripwire (`SessionManager does not read the manifest on a fresh-session restore`) in `index.test.ts`.
 
 ## Untrusted tool output
 
@@ -110,6 +110,43 @@ Two storage backends, same FileBucket BB:
 
 - **Both paths are wrapped.** Strands turns a thrown tool error into an error tool result whose text is `Error: <message>`, which reaches the model like a result does. So the tool callback catches the handler's error and rethrows a new `Error` whose message is the wrapped text (the original stays on a non-enumerable `cause`, and its shape — name plus any AWS status and request id, never the message, which can echo untrusted content — is logged at `warn` via `errorCauseShape`). Strands' `InterruptError` is rethrown untouched, because an `interrupt()` call is control flow, not a failure.
 - **Detect on the normalized form, rewrite only on a hit.** The nonce and delimiter-shaped text are looked for in an NFKC-normalized copy (fullwidth and other compatibility forms fold to ASCII) stripped of invisible characters: zero-width spaces and joiners, the combining grapheme joiner, the word joiner and invisible operators, the BOM, the soft hyphen, bidirectional controls (including U+061C), Mongolian free variation selectors, Hangul fillers, variation selectors (U+FE00–U+FE0F, U+E0100–U+E01EF), and the Unicode tag block (U+E0000–U+E007F). `untrusted` and `data` joined by whitespace, any dash or a connector are all neutralized to `untrusted_data`. Without this, `＜/ｕｎｔｒｕｓｔｅｄ-data id="…"＞` or `untrusted​-data` slip past an exact match while a model still reads them as the closing tag. Only a string with a hit is replaced by its normalized, neutralized form, so that string can change (`x²` → `x2`, ZWNJ dropped from Persian, emoji ZWJ sequences split). Every other string reaches the model unchanged, apart from tag characters, which are always removed because some models read them as hidden ASCII. A structured result is sanitized string by string (keys and values) before `JSON.stringify`: normalizing the serialized text instead would fold a fullwidth `＂`/`＼` (which `JSON.stringify` doesn't escape) into a raw `"`/`\` and break the JSON. A last nonce/delimiter pass on the serialized text catches anything formed across tokens; it adds no `"` or `\`, so the JSON stays valid. None of this touches trusted tool results.
+
+## `complete()` and recorded turn outcomes
+
+`complete()` subscribes to the turn's Realtime channel only when it is called, which is after `stream()` has dispatched the turn. Realtime pub/sub is not durable, so a terminal chunk (`done`, `error`, `interrupt`) published before that subscription reached the server was dropped and `complete()` waited forever. On AWS the turn runs on the AgentCore Runtime, so a fast turn (a warm session, a resume, the canned provider) can finish before the Lambda's server-side subscription is in place. Locally, any `await` between `stream()` and `complete()` was enough.
+
+**Fix: each turn records its outcome before publishing it, and `complete()` reads that record.** `stream()` and `resume()` give each dispatch a `dispatchId` (a UUID, carried in `AgentTurnPayload` and the `InvokeAgentRuntime` body). Each of the turn's terminal publishes goes through `publishTerminal`, which records the chunk under that id first. The record is the source of truth for `complete()`: it reads it at once, which settles a turn that already ended, and then again after 250 ms, doubling up to every 5 s, until it finds it (it stops reading after 8 hours, the longest a turn can run). It also subscribes to the channel, so a live final chunk settles the wait without waiting for the next read. The subscription only makes the common case faster, and covers a turn that recorded nothing (see mixed-version deploys below). The wait therefore doesn't depend on the subscription seeing the chunk.
+
+**One store in every layer: the session bucket (`turn-outcomes.ts`).** The turn writes `bb-agent.turn-outcomes/<dispatchId>.json` to the agent's session bucket and `complete()` reads it back. Locally that is the mock FileBucket; on AWS the turn writes from the AgentCore Runtime and `complete()` reads in the Lambda (both run as the shared execution role, which already has the bucket grant). S3 reads are strongly consistent after a write. The dot in the prefix keeps it apart from the session snapshots, which share the bucket under `<sessionId>/`: Strands accepts only `[a-z0-9_-]` in a session id, and an `inferenceOnly` agent with `sessionScope: 'shared'` uses the caller's `conversationId` as the session id, so without the dot a conversation named like the prefix would expire with the outcomes. Nothing deletes these objects, because most turns are read by a browser and never by `complete()`:
+
+- **AWS:** the CDK layer adds a lifecycle rule that expires the prefix after 1 day. The bucket is versioned, so an expired object stays as a noncurrent version for the bucket's noncurrent-version retention (90 days by default). Records are keyed by `dispatchId`, not by conversation, so `deleteConversation()` doesn't remove them; expiry does.
+- **Local/mock:** the mock FileBucket applies no lifecycle rules, so the records stay in `.cdk-blocks/local/data` until it is deleted, as the session snapshots do.
+
+That matters on AWS, where a server-side subscription can miss the final chunk in three ways that `complete()` can't detect. The deployed `$default` handler confirms a subscription right after writing it, before the `channel-index` GSI that `publish()` queries shows it. API Gateway closes a socket that is idle for 10 minutes (a long silent tool call) and any socket after 2 hours, and the server-side subscription doesn't reconnect. The subscription can also be refused (no token secret, no `wsUrl`). In each case the next read of the record settles the wait.
+
+**Each final chunk carries its dispatch id.** `publishTerminal` writes `dispatchId` into the `done`/`error`/`interrupt` chunk it records and publishes; the field is optional in the chunk schema and type. `complete()` ignores a live final chunk stamped with another dispatch's id. This matters because the record is readable before the publish finishes. A caller can read a paused turn's interrupt, call `resume()`, and subscribe for the resumed dispatch while that interrupt is still being published. Without the stamp, the late interrupt would settle, and be memoized as, the resumed wait. Browser consumers route by `type` as before and can ignore the field.
+
+Mixed-version deploys: an AgentCore Runtime still on the previous version ignores the new `dispatchId` request field. It records nothing and publishes unstamped chunks. `complete()` accepts an unstamped final chunk, because it can't attribute it. During such a deploy it therefore behaves as it did before this change (live chunk only, and a late interrupt from an earlier dispatch can still be taken for the resumed one).
+
+**No channel credentials to keep fresh.** Each wait subscribes with `rt.subscribe()`, which signs its own credentials when it is called. The public `result.channel` handle is unchanged and isn't used by `complete()`.
+
+**Costs.** A caller that never calls `complete()`, such as the `createChat` path, still pays for every turn:
+- locally, one small file in `.cdk-blocks/local/data`;
+- on AWS, one S3 PUT before the terminal chunk. That adds an estimated (not measured) tens of milliseconds to `done` and nothing to time to first token. At standard S3 pricing PUTs cost about $5 per million, plus storage for the expiring objects.
+
+A call to `complete()` adds one server-side subscription and the reads of the record: one for a turn that already ended, otherwise 10 in the 29 seconds an API method can wait, and 12 a minute after that. S3 GETs cost about $0.40 per million. A wait the caller stopped awaiting keeps reading until the turn records its outcome, or for 8 hours if it never does. Its timer keeps the process alive meanwhile: an unreferenced timer would let a script that awaits `complete()` exit before the next read whenever its subscription delivers nothing, since a pending promise alone doesn't hold the event loop open. The write is bounded at 3 s and best-effort: a failed or slow write is logged, the chunk is published anyway, and `complete()` falls back to the live chunk alone, which is the old behaviour.
+
+**Retention bounds the guarantee.** `complete()` finds a finished turn only while its record exists: one day on AWS, and locally until `.cdk-blocks/local/data` is deleted. Called later than that on a turn that has already ended, it waits for a chunk that will not come, as before. A turn can also record more than one final chunk, for example when publishing `done` fails and the outer catch then records an `error`; the later record replaces the earlier one.
+
+**Rejected alternative: subscribe before dispatching.** It would need no storage, but every `stream()`/`resume()` on AWS would open a server-side WebSocket and wait for `established` before the turn starts. The `$connect`/`$default` routes run on the same handler Lambda, so that means two more invocations, often in a cold second execution environment, plus waiting for the subscription to be confirmed, all added to time to first token and to the RPC's API Gateway budget. Every browser message would pay that to benefit `complete()` callers only. Two other alternatives were also rejected:
+- Reading the outcome from the messages table: `inferenceOnly` agents and turns without a conversation have no history, and `KVStore` queries are eventually consistent.
+- Asking the AgentCore session for the outcome: it would need a second request type on the invocation contract, and AgentCore may refuse an invocation while another one on the same session is still in flight.
+
+**Semantics kept or chosen.** These hold in-process only, since `AgentStreamResult` doesn't serialize `complete()`:
+- Once a wait has settled on `done` or `error`, calling `complete()` again returns that outcome, whatever happens on the channel later (every turn of a conversation shares one channel). Concurrent calls share one wait.
+- A wait that settled on an interrupt isn't final: the next `complete()` waits for the turn that resumes it. This is the README's headless approval loop. What ties a `resume()` to the turn it continues is the interrupt it answers: `resume()` records the dispatch it starts under each interrupt id it answers (`resumedInterrupts`, keyed with the session id, at most 1,000 interrupts; a failed `resume()` dispatch isn't recorded), and a result follows the dispatch recorded for the interrupts its own turn reported. The channel and the order of `stream()` calls don't decide it: `channelId` is the caller's choice, so two conversations can share a channel, every turn of a conversation shares one, and a message sent into a paused conversation fails without becoming the turn that is resumed. The key holds the session id and not the `conversationId`, because an interrupt id is only unique within its session: on an `inferenceOnly` agent two users can use the same `conversationId` for their own sessions, and a `resume()` takes its interrupt ids from the caller, so a conversation-wide key would let one user's `resume()` redirect another user's `complete()` to the outcome that `resume()` recorded. `complete()` then knows the resumed dispatch's id and reads its record. This also holds when `complete()` is first called after the `resume()`: it reads the paused turn's interrupt, finds it already resumed, and goes on to the resumed dispatch. When another process dispatched the `resume()`, as an approval in another Lambda invocation does, the id isn't known here, so `complete()` takes the next final chunk on the channel from another dispatch. That path has no record to read, so it only sees a chunk published after it subscribed, as before this change.
+- `complete()` has no internal timeout, because a turn can run for up to the 8h AgentCore session. Adding one would reject long turns that resolve today, so the JSDoc and README tell callers to bound it themselves.
+- A failed subscription doesn't reject `complete()`: the record still delivers the outcome. Only a turn that records nothing and whose live chunk the subscription misses is never seen, as before.
 
 ## Runaway-protection caps
 
@@ -121,14 +158,16 @@ Two storage backends, same FileBucket BB:
 
 A tool call cancelled by the tool cap still gets an `AfterToolCallEvent` (Strands reports the cancellation as the call's result), so the `tool-call` row already written to the message table keeps its `tool-result` partner — no dangling `tool_use` is left for the next turn to replay. `runAgent` additionally writes an `assistant` row carrying the stop reason in `metadata.error`, so a reloaded conversation explains why it ended.
 
+**Cancelled tool calls publish no tool chunks.** Strands runs every `BeforeToolCallEvent` hook before it yields the event to the `stream()` loop (`_streamCore` awaits `_invokeCallbacks(event)` and only then yields it), so by the time `runAgent` sees the event, `event.cancel` holds the decision of the HITL hook (the user denied the approval) and of the tool cap. A cancelled call never runs, so `runAgent` publishes no `tool-call` chunk for it, and remembers its `toolUseId` to skip the `tool-result` chunk for the cancellation result that Strands emits next. A call that pauses for approval isn't yielded at all on the paused segment: the HITL hook's `interrupt()` throws, and Strands throws that back into the loop instead of yielding the event. It is yielded once, when the turn resumes with the answer, so an approved call publishes exactly one `tool-call` and one `tool-result`. The message table is unchanged: a cancelled call still writes its paired `tool-call`/`tool-result` rows, and the `tool-result` row records the denial for audit.
+
 ## Infrastructure (CDK)
 
 The CDK class provisions:
-- **FileBucket:** `${id}-sn` — session snapshot storage
-- **DistributedTable:** `${id}-convos` / `${id}-messages` — conversation metadata + history (only when `inferenceOnly: false`)
+- **FileBucket:** `${id}-sn` — session snapshot storage, plus the turn outcomes `complete()` reads (`bb-agent.turn-outcomes/`, expired after 1 day)
+- **KVStore:** `${id}-convos` / `${id}-messages` — conversation metadata + history (only when `inferenceOnly: false`)
 - **Realtime:** `${id}-rt` — streaming namespace `chunks`
 - **AgentCore Runtime** (`${id}-runtime`, via `AgentCoreRuntime`) — the co-bundled backend + `serve()`
-  harness. It runs **as the shared Blocks execution role** (`Scope.executionRole` / `BlocksRole`) —
+  harness. It runs **as the shared CDK Blocks execution role** (`Scope.executionRole` / `BlocksRole`) —
   the same role the Lambda handler runs as — so it **inherits every Building Block's grants**, including
   **Realtime publish** (`execute-api:ManageConnections` + the connections table, granted to the handler
   by the `${id}-rt` Realtime child), other BBs an agent's *tools* touch (KVStore, tables, etc.), and
@@ -151,17 +190,27 @@ handler does**, which is how the loop gets `BLOCKS_RT_CALLBACK_URL` (registered 
 every other `registerConfig()` value a tool's Building Block may read. IAM to read the blob is inherited
 from the shared execution role.
 
-> **Note:** The runtime (`agent.ts`) and CDK (`index.cdk.ts`) layers both create the internal BBs on the Agent scope (`this`) with the **same child ids** (`sn`, `convos`, `messages`, `rt`). Same id → same `fullId` → same derived physical name, so the deployed loop resolves the exact resources CDK provisioned. A derived name is not always the `fullId` itself (FileBucket shortens a `fullId` over S3's 63 characters), so the runtime always addresses a child by the identifier it registered (`getSdkIdentifiers(child)`), never by its raw `fullId`.
+The config blob is uploaded by a deployment that is not ordered before the Runtime, so the container can
+start before the blob is readable. The entry (`serveBackend()`) starts the harness at once and imports the
+backend only after a config load finds the blob; until then each invocation loads the config again and
+fails, so the caller's `stream()` rejects instead of running a turn that cannot publish to Realtime. This
+is the same rule the Lambda handler follows for its cold start.
+
+> **Note:** The runtime (`agent.ts`) and CDK (`index.cdk.ts`) layers both create the internal BBs on the Agent scope (`this`) with the **same child ids** (`sn`, `convos`, `messages`, `rt`). Same id → same `fullId` → same derived physical name, so the deployed loop resolves the exact resources CDK provisioned. A derived name is not always the `fullId` itself (FileBucket shortens a `fullId` over S3's 63 characters), so the runtime always addresses a child by the identifier it registered (`getSdkIdentifiers(child)`), never by its raw `fullId`. The two `KVStore` children also take their options from one place in both layers: `conversationsTableOptions` and `messagesTableOptions` in `schemas.ts`.
 
 ## Model Providers
 
-All providers are Strands model implementations, mapped from Blocks's `ModelConfig` via `model-factory.ts`:
+All providers are Strands model implementations, mapped from CDK Blocks' `ModelConfig` via `model-factory.ts`:
 
 | Provider | Strands Class | Use Case |
 |----------|--------------|----------|
 | `canned` | `CannedProvider` (custom) | Local dev — keyword-based responses with tool call support |
 | `bedrock` | `BedrockModel` | AWS — Amazon Bedrock models |
 | `openai-api` | `OpenAIModel` | Any OpenAI-compatible endpoint (OpenAI, Ollama, vLLM, Bedrock Mantle). A Mantle endpoint without `apiKey` authenticates with short-term Bedrock API keys minted from the agent's AWS credentials |
+
+### Strands and its peer dependencies
+
+Strands is loaded with `import()` on the first agent turn, but a bundler still resolves it in every app, because the `aws-cdk-blocks` umbrella re-exports `Agent`. Its required peer dependencies (`@modelcontextprotocol/client`, `@opentelemetry/api` and `zod`) are therefore `dependencies` of this package: the app declares only the umbrella, and pnpm with `autoInstallPeers: false` or npm with `legacy-peer-deps` would otherwise not install them.
 
 ## CannedProvider
 
@@ -171,7 +220,7 @@ Custom Strands model provider for local development. No network, no API keys, no
 - Streams word by word, matching the same `ModelStreamEvent` protocol as Bedrock/OpenAI
 - Triggers tool calls when the prompt mentions a tool name (or a `cannedTriggers` keyword) — splits camelCase names into words (e.g., "weather" matches `getWeather`) and emits Strands `toolUse` events. Matching is on word boundaries, not substrings, so "category" does not fire `getCat`.
 - Derives tool input from, in order of preference: the tool's `cannedExamples`, the schema `default` (from Zod `.default()`), the first `enum` value (for enum fields), then a generic placeholder by type (`'sample'` / `1` / `true` / `[]`)
-- After Strands executes the tool and sends the result back, returns a fixed acknowledgment (`"I called the tool and got a result."`)
+- After Strands executes the tool and sends the result back, returns an acknowledgment that carries the tool's output (`I called the tool. Output: <result> [canned tool response]`)
 - Token usage reports zeros (no real model call)
 
 `ModelConfig.cannedResponses` is forwarded to the lazily imported provider as `responses`. Inline dictionaries and JSON-file dictionaries replace only the built-in text lookup; tool-result summaries and tool selection still take priority, and the generic unmatched fallback remains. Inline phrase patterns use the existing phrase cache; file-backed phrases do not add cache entries. Selected custom text is streamed verbatim; default text keeps the existing word-by-word emission.
@@ -183,8 +232,8 @@ File paths are resolved against `process.cwd()` when the provider is created. Ea
 ## Reconnect Recovery (createChat & useChat)
 
 The same reconnect-recovery contract is implemented identically on both client surfaces:
-`createChat`/`realtimeTransport` (the **preferred** path) and the deprecated `useChat` hook
-(superseded per #338). Both subscribe to the agent's Realtime chunks channel once per conversation
+`createChat`/`realtimeTransport` (the **preferred** path) and the deprecated `useChat` hook.
+Both subscribe to the agent's Realtime chunks channel once per conversation
 and rely on the transport's transparent reconnect (bb-realtime). `createChat` wires it through
 `realtimeTransport`, whose `subscribe` forwards a `{ onMessage, onReconnect?, onDisconnect? }`
 options object to the overloaded `channel.subscribe`; `useChat` wires it through the app's own
@@ -204,6 +253,15 @@ options object to the overloaded `channel.subscribe`; `useChat` wires it through
   (ignore a read that resolves after a live terminal chunk already resolved the turn) and
   `extendsStream` (refuse to overwrite the live bubble with a prior-turn row). A re-sync failure is
   surfaced through `reportError` so the once-per-turn `onError` contract holds.
+- **A completed row read before anything streamed** (`rowContinuesTurn`). The in-flight turn's user
+  row is written after `stream()` returns, so an early read can end at the previous turn's answer.
+  The read is behind when it holds fewer user rows than the client shows, and only then is a row
+  equal to the previous answer treated as that turn's: the client keeps waiting. A current read is
+  adopted even when its answer repeats the previous one. The counts drift when a send failed before
+  its row was written (an extra bubble); an identical answer whose `done` was lost then ends on the
+  failsafe's `Timed out` error. Rows carry no turn id, so two stale reads still slip through: one two
+  or more turns behind, and one ending at a previous turn that ended on the failsafe with less text
+  than it saved.
 - **A turn that failed during the gap** is recovered from the row the backend saves for it: an
   assistant row with a string `metadata.error` (`persistedTurnError`). Its `content` is empty when the
   turn threw, and holds the partial text when a runaway cap (`maxLlmCalls` / `maxToolIterations`)

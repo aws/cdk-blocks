@@ -95,14 +95,14 @@ describe('dev server pidfile after a concurrent start', () => {
 
   it('records the server that binds the port, so dev:stop stops it', async () => {
     const port = await getAvailablePort();
-    mkdirSync(join(tempDir, '.blocks-sandbox'), { recursive: true });
+    mkdirSync(join(tempDir, '.cdk-blocks-sandbox'), { recursive: true });
     writeFileSync(join(tempDir, 'backend.ts'), BACKEND);
     writeFileSync(join(tempDir, 'run-dev.ts'), `
 import { startDevServer } from ${JSON.stringify(join(__dirname, 'dev-server.js').replace(/\\/g, '/'))};
 startDevServer(${JSON.stringify({ backendPath: join(tempDir, 'backend.ts'), port, typegen: false })});
 `);
     const pidfile = join(tempDir, devPidfilePath(port));
-    const env: NodeJS.ProcessEnv = { ...process.env, AWS_BLOCKS_DISABLE_TELEMETRY: '1' };
+    const env: NodeJS.ProcessEnv = { ...process.env, CDK_DISABLE_CLI_TELEMETRY: '1' };
     delete env.BLOCKS_API_URL;
     delete env.BLOCKS_DEV_HOST;
 
@@ -123,7 +123,7 @@ startDevServer(${JSON.stringify({ backendPath: join(tempDir, 'backend.ts'), port
     });
     children.push(peer);
 
-    await waitUntil(() => devOut.includes('AWS Blocks local server running') || exited(dev), 'the dev server to listen', () => devOut);
+    await waitUntil(() => devOut.includes('AWS CDK Blocks local server running') || exited(dev), 'the dev server to listen', () => devOut);
     assert.ok(!exited(dev), `dev server exited early:\n${devOut}`);
     await waitUntil(() => exited(peer), 'the peer to exit', () => devOut);
 
@@ -132,6 +132,10 @@ startDevServer(${JSON.stringify({ backendPath: join(tempDir, 'backend.ts'), port
     assert.ok(record, `no pidfile for the listening dev server:\n${devOut}`);
     assert.equal(record.ppid, dev.pid);
     assert.equal(record.port, port);
+    // The whole record, not a bare {pid, ppid, port}: `dev stop` and the liveness
+    // checks read the command lines, and the reap protocol names the record by its token.
+    assert.ok(record.token, 'the record written on listening carries its token');
+    assert.ok(record.command, 'the record written on listening carries the command line');
 
     const stopEntry = join(__dirname, 'dev-server.js').replace(/\\/g, '/');
     const { stdout } = await execFileAsync(

@@ -17,6 +17,7 @@
  */
 
 import type { AdminUserFilter } from '../types.js';
+import { enforcePasswordLength } from './cognito-input-constraints.js';
 import type { MockStore, MockUserRecord } from './native-mock-store.js';
 import type { NativeAdminEngine, NativeAdminUser } from './types.js';
 
@@ -78,6 +79,8 @@ export function mockAdminEngine(
 		attributes: Record<string, string>,
 		existsMessage: string,
 	) => { username: string; userSub: string; attributes: Record<string, string> },
+	/** Refuse what `AdminUpdateUserAttributes` would: the pool's schema, and an alias another user holds. */
+	checkUpdate: (username: string, user: MockUserRecord, attributes: Record<string, string>) => void,
 ): NativeAdminEngine {
 	/** The stored username a caller's `Username` names, or `UserNotFoundException`. */
 	const usernameOf = (login: string): string => store.requireResolved(login).username;
@@ -113,6 +116,11 @@ export function mockAdminEngine(
 			return { users };
 		},
 		async createUser(login, init) {
+			// Cognito validates `TemporaryPassword` before the username.
+			if (init.temporaryPassword !== undefined) {
+				store.enforcePasswordFormat(init.temporaryPassword);
+				enforcePasswordLength(init.temporaryPassword, 'temporaryPassword');
+			}
 			const { username, userSub, attributes } = newUser(
 				login,
 				{ ...init.attributes },
@@ -135,6 +143,20 @@ export function mockAdminEngine(
 			store.addUser(username, record);
 			return toAdminUser(username, record);
 		},
+		async updateUserAttributes(login, attributes) {
+			const { username, user } = store.requireResolved(login);
+			checkUpdate(username, user, attributes);
+			for (const [name, value] of Object.entries(attributes)) {
+				// As Cognito: a changed email / phone is unverified unless this write
+				// marks it verified. (No verification code is sent locally.)
+				const contact = name === 'email' || name === 'phone_number';
+				if (contact && user.attributes[name] !== value && attributes[`${name}_verified`] === undefined) {
+					user.attributes[`${name}_verified`] = 'false';
+				}
+				user.attributes[name] = value;
+			}
+			store.flush();
+		},
 		async deleteUser(login) {
 			store.deleteUser(usernameOf(login));
 		},
@@ -153,6 +175,9 @@ export function mockAdminEngine(
 			store.flush();
 		},
 		async setUserPassword(login, password, options) {
+			// Cognito validates `Password` before it looks the user up.
+			store.enforcePasswordFormat(password);
+			enforcePasswordLength(password);
 			const { user } = store.requireResolved(login);
 			store.enforcePasswordPolicy(password);
 			user.password = password;

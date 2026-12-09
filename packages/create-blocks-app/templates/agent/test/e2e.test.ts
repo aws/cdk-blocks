@@ -10,8 +10,8 @@ import assert from 'node:assert';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { getLastAuthCode, installCookieJar, isServerRunning } from '@aws-blocks/blocks/utils';
-import type { api as ApiType, authApi as AuthApiType } from 'aws-blocks';
+import { getLastAuthCode, installCookieJar, isServerRunning } from 'aws-cdk-blocks/utils';
+import type { api as ApiType, authApi as AuthApiType } from 'cdk-blocks';
 
 // npm is npm.cmd on Windows, which spawn won't resolve without a shell.
 const isWin = process.platform === 'win32';
@@ -24,13 +24,17 @@ let authApi: typeof AuthApiType;
 
 // The dev server's port: package.json "blocks.dev.port", which `npm run dev` also uses.
 const serverPort: number = JSON.parse(readFileSync('package.json', 'utf-8')).blocks?.dev?.port ?? 3000;
+// The app under test: the dev server on that port, or a deployed app when you set TEST_URL to the URL its
+// API is under (the deployed API URL without /cdk-blocks/api). The client resolves BLOCKS_API_URL first, so
+// a deploy, which records its URL in .cdk-blocks-sandbox/config.<stage>.json, never redirects these tests.
+const testUrl = process.env.TEST_URL?.replace(/\/$/, '') || undefined;
 const readinessUrl = `http://localhost:${serverPort}/.blocks-sandbox/config.json`;
 
 // The canned-provider assertions below only hold in the local mock runtime; a
 // deployed sandbox runs a real Bedrock model whose text is non-deterministic.
 // So no test drives a deployed turn: the deployed path relies on `model.deployed`
-// in aws-blocks/index.ts naming a valid model. The readiness config.json
-// carries which runtime we hit.
+// in cdk-blocks/index.ts naming a valid model. The readiness config.json
+// carries which runtime we hit; against TEST_URL, the canned tests skip.
 let isLocalMock = false;
 
 // A new user each run: the local auth store persists, so a fixed username
@@ -46,7 +50,7 @@ async function signUpAndSignIn() {
   return await authApi.setAuthState({ action: 'autoSignIn', username: creds.username });
 }
 
-// Wait for the Blocks server to be ready without depending on the sample API,
+// Wait for the CDK Blocks server to be ready without depending on the sample API,
 // and record which runtime it reports.
 async function waitForServer() {
   for (let i = 0; i < 60; i++) {
@@ -66,7 +70,7 @@ async function waitForServer() {
 }
 
 test.before(async () => {
-  if (!await isServerRunning(serverPort)) {
+  if (!testUrl && !await isServerRunning(serverPort)) {
     server = spawn('npm', ['run', 'dev:server'], {
       cwd: process.cwd(),
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -77,12 +81,16 @@ test.before(async () => {
     server.unref();
   }
 
-  await waitForServer();
+  // A deployed app (TEST_URL) has no dev server to wait for.
+  if (!testUrl) await waitForServer();
+
+  // Pin the client to the app under test. Only now: a dev server started above must not inherit it.
+  process.env.BLOCKS_API_URL = `${testUrl ?? `http://localhost:${serverPort}`}/cdk-blocks/api`;
 
   // Import the client only once the server answers: the dev server regenerates
-  // aws-blocks/client.js before it listens, so an earlier import could load a
+  // cdk-blocks/client.js before it listens, so an earlier import could load a
   // stale client that lacks namespaces exported since the last generation.
-  const mod = await import('aws-blocks');
+  const mod = await import('cdk-blocks');
   api = mod.api;
   authApi = mod.authApi;
 });
@@ -119,7 +127,7 @@ test.after(async () => {
 
 // App-level readiness — independent of the sample API, so it keeps passing
 // after you replace the sample methods with your own.
-test('app: server serves its Blocks config', async () => {
+test('app: server serves its AWS CDK Blocks config', { skip: testUrl && 'TEST_URL targets a deployed app' }, async () => {
   const response = await fetch(readinessUrl);
   assert.ok(response.ok, `expected ${readinessUrl} to respond ok`);
 });

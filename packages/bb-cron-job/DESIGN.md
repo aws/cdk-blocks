@@ -2,8 +2,8 @@
 
 Design document for CronJob. For usage, see [README.md](./README.md).
 
-**Package:** `@aws-blocks/bb-cron-job`
-**Re-exported from:** `@aws-blocks/blocks`
+**Package:** `@aws-cdk-blocks/bb-cron-job`
+**Re-exported from:** `aws-cdk-blocks`
 **Type:** Primitive (new infrastructure, no runtime methods)
 **AWS Services:** Amazon EventBridge Scheduler with a resolved Lambda or an SQS-backed container runner
 
@@ -11,7 +11,7 @@ Design document for CronJob. For usage, see [README.md](./README.md).
 
 CronJob provides scheduled task execution on a cron or rate schedule. It targets periodic jobs like cleanup, report generation, data sync, and cache warming.
 
-**Key distinction from AsyncJob:** CronJob has no runtime methods — the constructor defines the schedule and handler. AsyncJob has `.submit()` and `.submitBatch()`. CronJob is a pure infrastructure declaration; AsyncJob is a programmable runtime primitive.
+**Key distinction from AsyncJob:** CronJob has no runtime methods — the constructor defines the schedule and handler. AsyncJob has `.submit()`, `.submitBatch()`, `.getStatus()` and `.waitUntilComplete()`. CronJob is a pure infrastructure declaration; AsyncJob is a programmable runtime primitive.
 
 ## Architecture
 
@@ -70,16 +70,28 @@ Local Mock
 **Decision:** `schedule` and `timezone` are validated up front in **both** layers, via the shared `schedule` module (`schedule.ts`):
 - The **mock** constructor fully parses the expression (`parseSchedule`) — it must model the schedule to fire locally — and throws synchronously on anything it can't parse.
 - The **CDK** construct validates at synth (`validateSchedule`) so an invalid expression fails in seconds rather than minutes into an EventBridge-rejected deploy.
+- The **AWS runtime** constructor runs the same `validateSchedule`/`validateTimezone` as synth, and the mock runs them before its own parser. All three reject the same inputs; the runtime is never stricter than synth, so a schedule that deployed always constructs in Lambda. `src/parity.test.ts` checks mock and runtime agree.
 
-**The synth gate is deliberately more lenient than the mock parser**, to avoid the false-negative risk this decision originally guarded against:
+**The synth gate is deliberately more lenient than the mock parser**, so it never rejects a schedule EventBridge would run:
 - `rate(...)` is fully validated (unit ∈ minute/hour/day, plural agreement, value ≥ 1) — this catches `rate(10 seconds)`, `rate(1 minutes)`, etc.
-- `cron(...)` is validated for its **6-field shape only**. Field-level semantics — `L` (last day), `W` (nearest weekday), `#` (nth weekday), named days, and the year field — are **left to EventBridge**, because the mock parser models only a subset and gating the deploy on it would reject advanced-but-valid cron.
+- `cron(...)` is validated for its **6-field shape**, plus two rules that hold for every EventBridge cron: exactly one of day-of-month and day-of-week is `?`, and a plain numeric day-of-month must exist in at least one listed month (Feb 29 counts, Feb 30 does not). Other field-level semantics — `L` (last day), `W` (nearest weekday), `#` (nth weekday), named days, value ranges such as minute `100`, and the year field — are **left to EventBridge**, because the mock parser models only a subset and gating the deploy on it would reject advanced-but-valid cron.
+
+**Evidence for the day-field rules.** The Scheduler and EventBridge cron docs only state the `*`/value-without-`?` case. The rest was observed by calling `CreateSchedule` in us-east-1 (2026-11-23) with a placeholder target, so a valid expression gets past expression validation and fails only on the target role:
+
+| Expression | `CreateSchedule` result |
+|---|---|
+| `cron(0 12 * * ? *)`, `cron(0 0 29 2 ? *)` | Expression accepted (fails later on the placeholder role) |
+| `cron(0 12 * * MON *)` | `ValidationException: Invalid Schedule Expression cron(0 12 * * MON *).` |
+| `cron(0 0 ? * ? *)` | `ValidationException: Invalid Schedule Expression cron(0 0 ? * ? *).` |
+| `cron(0 0 30 2 ? *)`, `cron(0 0 31 4 ? *)` | `ValidationException: The schedule expression cron(0 0 30 2 ? *), with StartDate null and EndDate null, is invalid because it will never schedule an invocation.` |
+
+So none of these rules rejects a schedule that could have been deployed.
 
 **Rationale:**
 - **Fail fast** — clear mistakes (`rate(10 seconds)`, malformed shape) fail at synth/local dev, not after a 2-minute deploy.
 - **No partial state** — if the mock constructor throws, no timer is started.
 - **No false negatives at the gate** — the CDK synth check is a superset of what EventBridge accepts for cron, so it never blocks a schedule EventBridge would run. (Trade-off: the **mock** still can't *fire* advanced cron forms locally — those work on deploy but not in local dev; see the Mock vs AWS table.)
-- **Local "unsupported" ≠ "invalid"** — when the mock can't model an advanced-but-valid form (`L`/`W`/`#`, year field), it throws `CronJobErrors.ScheduleNotSupported` (not `InvalidSchedule`), so local dev doesn't call a deployable schedule "invalid". Genuinely bad values (e.g. minute `100`, an inverted range, `rate(10 seconds)`) still throw `InvalidSchedule` in both the mock and the gate.
+- **Local "unsupported" ≠ "invalid"** — when the mock can't model an advanced-but-valid form (`L`/`W`/`#`, year field), it throws `CronJobErrors.ScheduleNotSupported` (not `InvalidSchedule`), so local dev doesn't call a deployable schedule "invalid". Genuinely bad values (e.g. minute `100`, an inverted range) still throw `InvalidSchedule` in the mock; `rate(10 seconds)` and the day-field rules above throw it in the mock, the gate and the AWS runtime.
 
 ### D-CJ-5: Shared IAM role across CronJob instances
 
@@ -90,7 +102,7 @@ Local Mock
 - **Simplicity** — no per-job role management, no cross-references between jobs.
 - **Security** — grants are scoped to each target's ARN: `lambda:InvokeFunction` for Lambda jobs and `sqs:SendMessage` for container jobs. The shared role has the union of those grants, not per-job isolation, and it is not shared across backends.
 - **Trust scoping** — the role's trust policy admits `scheduler.amazonaws.com` only when `aws:SourceAccount` is the stack's account and `aws:SourceArn` matches `arn:<partition>:scheduler:<region>:<account>:schedule-group/*`. Scheduler reports the schedule *group* ARN as the source, so the pattern is group-based rather than per-schedule.
-- **Per-target grants** — each CronJob adds a grant for its own target: `lambda:InvokeFunction` on its compute's function, or `sqs:SendMessage` on its runner queue (D-CJ-7). Jobs on one function share one rendered statement. (Before per-job compute, the role was granted only the first job's function, which was correct while every job shared one function.)
+- **Per-target grants** — each CronJob adds a grant for its own target: `lambda:InvokeFunction` on its compute's function, or `sqs:SendMessage` on its runner queue (D-CJ-7). Jobs on one function share one rendered statement.
 
 ### D-CJ-6: Event routing via `source` + `jobName`
 
@@ -105,12 +117,12 @@ For handler errors, Lambda's [default asynchronous retry policy](https://docs.aw
 
 ### D-CJ-7: Container compute delivers ticks through an internal AsyncJob
 
-**Decision:** `compute` accepts the same `Compute` objects as `AsyncJob`. On a Lambda compute nothing changes: the schedule invokes the function directly (D-CJ-2, D-CJ-6). On a container compute the CronJob constructs a child `AsyncJob` (id `runner`) on the same compute, and the schedule targets that job's SQS queue with `{ jobName, scheduledTime, input }` as the message body. The runner's handler calls the CronJob handler with the same `CronJobEvent<T>`.
+**Decision:** `compute` accepts the same `Compute` objects as `AsyncJob`. On a Lambda compute the schedule invokes the function directly (D-CJ-2, D-CJ-6). On a container compute the CronJob constructs a child `AsyncJob` (id `runner`) on the same compute, and the schedule targets that job's SQS queue with `{ jobName, scheduledTime, input }` as the message body. The runner's handler calls the CronJob handler with the same `CronJobEvent<T>`.
 
 **Rationale:**
 - **No new delivery machinery** — a container AsyncJob already has an owner-matched poller, a worker thread per delivery with a hard-enforced `timeoutSeconds`, a visibility heartbeat for long deliveries, a DLQ, and queue-depth autoscaling. A tick needs exactly that.
 - **Same options, same meaning** — `timeoutSeconds` passes straight to the runner, so it means what it means on `AsyncJob`.
-- **Lambda path is untouched** — existing stacks synthesize the same schedule, target, and role (one invoke statement per target function).
+- **Lambda path needs no runner** — a serverless CronJob synthesizes only the schedule, its function target, and the shared role's invoke grant (one statement per target function).
 
 **Alternative considered: EventBridge Scheduler → ECS `RunTask` per tick.** Starting a one-off Fargate task per tick costs nothing between ticks. This design instead keeps the container's `minInstances` tasks running, or with `minInstances: 0` scales to zero and starts a task when a tick is waiting (usually a few minutes of delay per tick, up to about 20 minutes for a job that runs less often than every six hours). `RunTask` was rejected for now because it is not the same compute object (a one-off task ignores the service's scaling and poller), it needs a new run-one-handler boot mode, and it would rebuild the timeout, retry, and DLQ handling AsyncJob already has. It can be added later as an option if starting each tick promptly without an always-on task matters.
 
@@ -137,13 +149,13 @@ Per backend root (shared):
 
 - **IAM Role** — `BlocksSchedulerRole` with `lambda:InvokeFunction` on each Lambda target and `sqs:SendMessage` on each container runner's queue. Repeated use of one function is deduplicated.
 
-**Removal policy:** DESTROY (sandbox). Schedules are deleted when the stack is destroyed.
+Schedules are deleted when the stack is destroyed.
 
 No `fromExisting()` — wrapping an existing EventBridge schedule is not supported. CronJob owns the schedule lifecycle.
 
 ## AWS Runtime
 
-- CronJob registers a Lambda event handler via `registerLambdaEventHandler('blocks.cronjob', fullId, handler)`. For a Lambda target its CDK constructor claims the same key (`this.registerLambdaEventHandler(…)`), so two blocks on one key fail `cdk synth`; `registerConfig()` holds one value per key (`registerSharedConfig()` from `@aws-blocks/core/cdk/internal` is only for keys shared by design).
+- CronJob registers a Lambda event handler via `registerLambdaEventHandler('blocks.cronjob', fullId, handler)`. For a Lambda target its CDK constructor claims the same key (`this.registerLambdaEventHandler(…)`), so two blocks on one key fail `cdk synth`; `registerConfig()` holds one value per key (`registerSharedConfig()` from `@aws-cdk-blocks/core/cdk/internal` is only for keys shared by design).
 - When the Lambda receives an event with `source === 'blocks.cronjob'`, it routes to the handler matching `jobName`.
 - For a container target, the synth marker creates the internal runner; its owner-matched poller dispatches each queued tick to a worker and converts the payload to the same `CronJobEvent<T>`.
 - The handler receives `{ scheduledTime, jobName, input }` — the same `CronJobEvent<T>` shape used in mock.
@@ -156,6 +168,7 @@ No `fromExisting()` — wrapping an existing EventBridge schedule is not support
 - **Rate schedules** — `setInterval` with the computed interval in milliseconds when it fits a timer (`MAX_TIMEOUT_MS`, 2^31-1 ms, about 24.8 days); a longer interval waits in `setTimeout` steps toward an absolute fire time, fires, then schedules the first slot still in the future on the same cadence, so slots missed during a clock jump (for example sleep) are not run. Timers on both paths are `unref()`'d to avoid blocking process exit.
 - **Cron schedules** — `setTimeout` to the next fire time, computed via `nextCronTime()`. After each fire, the next timeout is scheduled recursively.
 - **Timezone support** — `Intl.DateTimeFormat` with the specified timezone extracts local time components for cron matching.
+- **`scheduledTime`** — the schedule slot the timer was set for, not the moment it ran, formatted to whole seconds (`2026-03-01T00:10:00Z`) like EventBridge Scheduler's `<aws.scheduler.scheduled-time>`. Rate slots count from the start time rounded down to the second. Rate slots are counted from the wall clock, so after a suspend or clock jump the next run of either rate path reports the latest slot that was due.
 - **Console logging** — logs `[CronJob:{id}] triggered at {timestamp}` on each fire, and `[CronJob:{id}] registered (disabled)` when `enabled: false`.
 - **Error handling** — handler errors are caught and logged with a warning that AWS would retry.
 - **Validation** — `parseSchedule()` validates cron/rate expressions; `validateTimezone()` validates IANA timezone strings.
@@ -178,7 +191,7 @@ This is a brute-force approach that trades performance for correctness. Acceptab
 
 | Behavior Difference | Impact | Mitigation |
 |------------|--------|------------|
-| Local cron timing may drift | Schedule fires at slightly different times than EventBridge | No mitigation — timing precision is not critical for correctness |
+| Local cron timing may drift | Schedule fires at slightly different times than EventBridge. `scheduledTime` still reports the exact slot, as on AWS | No mitigation — timing precision is not critical for correctness |
 | No EventBridge retry in mock | Failed handlers are not retried locally | Mock logs the error with a warning that AWS would retry |
 | Handler runs in-process (not isolated) | Shared memory, no cold start, no timeout enforcement | Lambda jobs share the selected function's environment; container deliveries use worker threads and enforce configured timeouts. Use a sandbox to exercise those paths. |
 | `compute` and `timeoutSeconds` are ignored | A container job runs in-process and is not stopped at `timeoutSeconds` locally | Same as AsyncJob's mock; deploy to a sandbox to exercise container delivery |
@@ -204,7 +217,7 @@ CronJob and AsyncJob are complementary primitives:
 | Aspect | CronJob | AsyncJob |
 |--------|---------|----------|
 | **Trigger** | Time-based (EventBridge schedule) | Event-based (code calls `.submit()`) |
-| **Runtime methods** | None (infrastructure-only) | `.submit()`, `.submitBatch()` |
+| **Runtime methods** | None (infrastructure-only) | `.submit()`, `.submitBatch()`, `.getStatus()`, `.waitUntilComplete()` |
 | **AWS service** | EventBridge Scheduler | SQS |
 | **Delivery guarantee** | At-least-once (EventBridge) | At-least-once (SQS) |
 | **Retry mechanism** | Serverless: Lambda async invoke retry (2 retries for handler errors by default). Container: SQS redelivery (3 attempts) + DLQ | SQS visibility timeout + DLQ |

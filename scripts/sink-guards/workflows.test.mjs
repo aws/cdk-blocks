@@ -16,8 +16,9 @@
 //
 // Contexts that carry no contributor text (run ids, the commit SHA, the event
 // name, runner paths, job results, a static matrix) are allowed inline.
-// Allowlist entries are exact file:line with a reason; an entry that stops
-// matching a site fails the test, so the list only shrinks.
+// Allowlist entries name a site by file and code (`site`, as the failure
+// report prints it), not line, with a reason; an entry that stops matching a
+// site fails the test, so the list only shrinks.
 //
 // Run: node --test scripts/sink-guards/workflows.test.mjs
 
@@ -25,13 +26,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { compareWithAllowlist, findWorkflowSinks, listWorkflowFiles, report, scan } from './sinks.mjs';
 
-const REVERT_RELEASE = 'Covered by open PR #520 (harden revert-release.yml against script injection), which owns this file.';
-
-const ALLOWLIST = [
-	{ at: '.github/workflows/revert-release.yml:35', reason: REVERT_RELEASE },
-	{ at: '.github/workflows/revert-release.yml:64', reason: REVERT_RELEASE },
-	{ at: '.github/workflows/revert-release.yml:67', reason: REVERT_RELEASE },
-];
+const ALLOWLIST = [];
 
 const workflow = (steps, extra = '') =>
 	['on: push', 'jobs:', '  build:', '    runs-on: ubuntu-latest', extra, '    steps:', ...steps].filter(Boolean).join('\n');

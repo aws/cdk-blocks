@@ -29,10 +29,10 @@ export type BlocksContext = {
      * of the path the app routes on. To sub-route under a wildcard, use
      * `params['*']`.
      *
-     * Behind a Blocks CloudFront front door (the `apiFrontDoor: 'cloudfront'`
+     * Behind a CDK Blocks CloudFront front door (the `apiFrontDoor: 'cloudfront'`
      * distribution, or `Hosting`'s CloudFront door), Lambda and container handlers
      * alike see the URL the client called: the distribution's domain or the custom
-     * domain it was called at (`https://app.example.com/aws-blocks/api/orders`).
+     * domain it was called at (`https://app.example.com/cdk-blocks/api/orders`).
      * The door stamps the viewer's host, and a handler takes it only when it is one
      * of the backend's own front-door hosts. Behind `Hosting`'s other doors (ALB,
      * API Gateway, stacked, bring-your-own), and for a request sent to the
@@ -70,10 +70,19 @@ export type BlocksContext = {
   };
 };
 
-export type ApiHandler<T extends Record<string, (...args: any[]) => any>> = (context: BlocksContext) => T;
+/**
+ * The shape an `ApiNamespace` handler returns: an object whose public members are all
+ * methods. Either a plain object literal or a class instance works, since the RPC
+ * dispatcher calls methods a class defines on its prototype. Written as a mapped type
+ * over `keyof T` rather than `Record<string, …>` because a class instance has no
+ * string index signature, so it is not assignable to a `Record`.
+ */
+export type ApiMethodMap<T> = { [K in keyof T]: (...args: any[]) => any };
 
-// Map all methods to return Promises
-type AsyncAPI<T extends Record<string, (...args: any[]) => any>> = {
+export type ApiHandler<T extends ApiMethodMap<T>> = (context: BlocksContext) => T;
+
+/** The type of an `ApiNamespace` instance: each method of `T`, returning a `Promise` of its result. */
+export type AsyncAPI<T extends ApiMethodMap<T>> = {
   [K in keyof T]: T[K] extends (...args: infer Args) => infer R
     ? (...args: Args) => Promise<Awaited<R>>
     : never;
@@ -86,9 +95,11 @@ import type { ScopeParent } from './common/index.js';
 
 /**
  * Symbol under which an `ApiNamespace` exposes a resolver for the compute that
- * hosts it. Outside CDK synth it returns `undefined` for a namespace without its
- * own `compute` (the mock/runtime `Scope` has no `compute`), else that compute's
- * inert backing; nothing reads it there.
+ * hosts it. Outside CDK synth it returns that compute's inert backing (the
+ * namespace's own `compute`, else the nearest one assigned up the runtime
+ * `Scope` chain), or `undefined` for a namespace on the default compute. The
+ * local dev server reads its `type` there to apply the deployed compute's
+ * request-body limit (see `rpcPathComputeType` in `rpc-dispatch.ts`).
  *
  * The shared API gateway routes each exported namespace to its compute. It calls
  * the resolver at synth, after the backend module has been imported — not at
@@ -146,7 +157,11 @@ export const API_NAMESPACE_DISCOVER = Symbol.for('blocks:ApiNamespaceDiscover');
  */
 export const API_NAMESPACE_HTTP_ERROR_STATUS = Symbol.for('blocks:ApiNamespaceHttpErrorStatus');
 
-/** Structural view of a scope that may resolve a compute (only the CDK `Scope` does). */
+/**
+ * Structural view of a scope that may resolve a compute: the CDK `Scope` (the
+ * nearest assigned, else the default) and the runtime `Scope` (the nearest
+ * assigned, else `undefined`).
+ */
 type ComputeResolvingScope = { compute?: unknown };
 
 /**
@@ -157,7 +172,7 @@ export interface ApiNamespaceOptions {
    * The compute this namespace's methods run on. Omit to run on the app's
    * default compute, like every namespace before.
    *
-   * Pass a `Compute` block (from `@aws-blocks/blocks`) to give a namespace its
+   * Pass a `Compute` block (from `aws-cdk-blocks`) to give a namespace its
    * own function — for example more memory (and CPU) than the rest of the API,
    * or its own scaling separate from the other namespaces:
    *
@@ -167,15 +182,24 @@ export interface ApiNamespaceOptions {
    * ```
    *
    * The TypeScript, Swift, Kotlin and Dart clients call the namespace exactly as
-   * before: the shared API gateway routes `/aws-blocks/api/<export name>` to the
+   * before: the shared API gateway routes `/cdk-blocks/api/<export name>` to the
    * namespace's compute, on every `apiFrontDoor` tier and behind `Hosting`. A
-   * call to the bare `/aws-blocks/api` endpoint — a raw HTTP call, or one from a
+   * call to the bare `/cdk-blocks/api` endpoint — a raw HTTP call, or one from a
    * native client released before per-namespace paths — still runs on the
    * default compute. API calls stay capped at ~29 seconds by
    * the gateway whatever the compute's `maxTimeoutSeconds` (except a container
    * namespace that CloudFront reaches directly, below); run longer work in an
    * `AsyncJob`. One compute can host several namespaces (and `AsyncJob`s). In
    * local dev every namespace still runs in the one dev server process.
+   *
+   * The compute also sets the largest request a call can send. A serverless
+   * compute (the default) is held to Lambda's 6 MB invoke payload limit, which
+   * counts the body as API Gateway wraps it, with the headers, in the event, so
+   * the largest body is somewhat under 6 MB. A container compute accepts a
+   * 10 MiB body. The dev server applies the limit of the compute each
+   * per-namespace path routes to, and the Lambda limit to the bare
+   * `/cdk-blocks/api` endpoint, answering a larger call with a 413
+   * `PayloadTooLarge`.
    *
    * A `container` compute serves its namespaces from its long-running tasks — no
    * cold starts, and CPU and memory sized for the workload:
@@ -245,7 +269,7 @@ export interface ApiNamespaceOptions {
    *   any of the method's code — so a rejected call has done nothing; and keep
    *   methods that can still fail with 401 later idempotent.
    * - **`Hosting` error pages.** CloudFront custom error responses apply to the
-   *   whole distribution, the proxied `/aws-blocks/*` paths included. When the
+   *   whole distribution, the proxied `/cdk-blocks/*` paths included. When the
    *   distribution maps 403 or 404 to a page — `errorPages.notFound`, a static
    *   build's own `404.html`, or the default not-found page of a static
    *   multi-page site (no server, no SPA fallback, no 404 page of its own) — a
@@ -254,7 +278,7 @@ export interface ApiNamespaceOptions {
    *   status (message `HTTP 404`) instead of the namespace's error name and
    *   message. `Hosting` fails synth for that combination with a
    *   `HostingError` named `HttpErrorStatusErrorPagesError`: CloudFront
-   *   cannot scope error responses away from `/aws-blocks/*`. Remove the 4xx
+   *   cannot scope error responses away from `/cdk-blocks/*`. Remove the 4xx
    *   error pages, or leave this option off for the namespace. A 401, a 409 or
    *   a 429 is not mapped and is unaffected.
    *
@@ -268,7 +292,7 @@ export interface ApiNamespaceOptions {
  * 
  * ## Usage
  * 
- * Define your API in the backend (`aws-blocks/index.ts`):
+ * Define your API in the backend (`cdk-blocks/index.ts`):
  * 
  * ```typescript
  * const scope = new Scope('my-app');
@@ -289,7 +313,7 @@ export interface ApiNamespaceOptions {
  * Import and call from the frontend with full type safety:
  * 
  * ```typescript
- * import { api } from 'aws-blocks';
+ * import { api } from 'cdk-blocks';
  * 
  * const result = await api.greet('World'); // Fully typed
  * ```
@@ -337,7 +361,7 @@ export interface ApiNamespaceOptions {
  * 
  * The local mock applies no auth either, so an ungated method passes every
  * local check and still ships callable by anyone. See the `Auth` README
- * (`@aws-blocks/bb-auth`) for `requireAuth` / `requireRole`.
+ * (`@aws-cdk-blocks/bb-auth`) for `requireAuth` / `requireRole`.
  *
  * A guard protects only when awaited: `auth.requireRole(context, 'admins')`
  * without `await` lets the method return before the check fails. To make a
@@ -406,7 +430,7 @@ export interface ApiNamespaceOptions {
  * - Use async/await for all I/O operations
  * - Return serializable data (JSON-compatible types)
  * - Handle errors explicitly - they'll be sent to the client
- * - Use Building Blocks (KVStore, DistributedTable) for state
+ * - Use Building Blocks (KVStore, Database) for state
  */
 export interface ApiNamespaceConstructor {
   /**
@@ -414,10 +438,13 @@ export interface ApiNamespaceConstructor {
    *   namespace by the name it is exported under from the backend module, so
    *   `export const api = new ApiNamespace(scope, 'todos', handler)` is called as `api.list()`.
    */
-  new <T extends Record<string, (...args: any[]) => any>>(
+  new <T extends ApiMethodMap<T>>(
     scope: ScopeParent,
     label: string,
-    handler: ApiHandler<T>,
+    // `ThisType` keeps `this` inside an object-literal method typed as it was under the
+    // old `Record<string, …>` constraint; without it, a method calling `this.other()`
+    // stops type-checking because `this` would be the unresolved `ApiMethodMap<T>`.
+    handler: (context: BlocksContext) => T & ThisType<Record<string, (...args: any[]) => any>>,
     options?: ApiNamespaceOptions,
   ): AsyncAPI<T>;
 }

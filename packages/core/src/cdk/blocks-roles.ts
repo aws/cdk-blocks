@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * The single internal answer to "which IAM roles did AWS Blocks create for this
+ * The single internal answer to "which IAM roles did CDK Blocks create for this
  * backend root?" — and a visitor registry over exactly that set.
  *
- * Every consumer that has to touch every Blocks role (the permissions boundary,
+ * Every consumer that has to touch every CDK Blocks role (the permissions boundary,
  * the synth-time IAM report, and a future tenant-tagging pass) registers a
  * visitor with {@link forEachBlocksRole} instead of walking the tree itself, so
  * the coverage rules below live in one place:
@@ -31,7 +31,7 @@
  * The covered set also holds roles the app creates itself (in a `BlocksStack`
  * the root's subtree is the whole stack; in either root the app's backend
  * module adds constructs). {@link isAppOwnedRole} tells those apart from the
- * roles AWS Blocks creates, by who created them, for checks that treat the two
+ * roles CDK Blocks creates, by who created them, for checks that treat the two
  * differently.
  *
  * @internal
@@ -41,7 +41,7 @@ import * as cdk from 'aws-cdk-lib';
 import * as cxapi from 'aws-cdk-lib/cx-api';
 import { Construct, type IConstruct } from 'constructs';
 
-/** A function called once for every IAM role AWS Blocks created for a root. */
+/** A function called once for every IAM role CDK Blocks created for a root. */
 export type BlocksRoleVisitor = (role: cdk.CfnResource) => void;
 
 /** A function called once for every KMS key in the scopes covered for a root. */
@@ -152,7 +152,7 @@ export function coverBlocksRoot(root: Construct): void {
 }
 
 /**
- * Register `visitor` for every IAM role AWS Blocks creates for `root` — including
+ * Register `visitor` for every IAM role CDK Blocks creates for `root` — including
  * roles added after this call and the prepare-time ones. Visitors run at synth,
  * in registration order.
  */
@@ -189,7 +189,7 @@ const FRAMEWORK_CHILDREN = Symbol.for('blocks:FrameworkChildren');
 const APP_STACK_CHILDREN = Symbol.for('blocks:AppStackChildren');
 
 /**
- * Mark `construct` (and so every role under it) as created by AWS Blocks, not
+ * Mark `construct` (and so every role under it) as created by CDK Blocks, not
  * by the app. A Scope marks itself when its `bbName` is an official Building
  * Block's; computes, `RawRoute` and first-party blocks without an official
  * `bbName` mark themselves in their constructors; framework code that adds a
@@ -203,7 +203,7 @@ export function markBlocksOwned(construct: IConstruct): void {
 
 /**
  * Mark the children `scope` gained since `before` (a snapshot of
- * `scope.node.children`) as AWS Blocks' own — for framework code that adds
+ * `scope.node.children`) as CDK Blocks' own — for framework code that adds
  * shared constructs at stack scope on a block's behalf, outside
  * `getOrCreateOnRoot`.
  */
@@ -228,7 +228,7 @@ export function recordFrameworkChildren(root: Construct, children: ReadonlySet<I
 }
 
 /**
- * Whether `role` is one the app created rather than one AWS Blocks created —
+ * Whether `role` is one the app created rather than one CDK Blocks created —
  * classified by who created it, not by where it sits:
  *
  * - **framework-owned** when it, or a construct above it, is marked
@@ -285,7 +285,7 @@ function coverNewChildren(
  *
  * `addedByModule` holds the stack-level constructs added while the app's
  * backend module ran. They are covered too, but only the ones framework code
- * marked count as AWS Blocks'; the rest are recorded as the app's
+ * marked count as CDK Blocks'; the rest are recorded as the app's
  * ({@link isAppOwnedRole}). Everything else added is marked.
  */
 export function coverStackLevelAdditions(
@@ -309,6 +309,9 @@ export function snapshotForHosting(hosting: Construct): HostingSnapshot {
 	return { stack: snapshotChildren(cdk.Stack.of(hosting)), stage: stage ? snapshotChildren(stage) : new Set() };
 }
 
+/** CDK's Lambda@Edge stack (`edge-lambda-stack-<hash>`), or the `<app id>-edge` one under `defaults.appIdentity`. */
+const isEdgeStackName = (id: string): boolean => id.startsWith('edge-lambda-stack-') || id.endsWith('-edge');
+
 /**
  * Cover a `Hosting` construct's roles on behalf of the backend it fronts
  * (`owner`): its subtree, the stack-level singletons and the helper stacks it
@@ -317,14 +320,18 @@ export function snapshotForHosting(hosting: Construct): HostingSnapshot {
  * `edge-lambda-stack-*` under the same construct id and doesn't expose that role,
  * so it's found there by id. The helper stacks' cross-region providers are
  * reached at finalize. No-op without an owning root.
+ *
+ * @returns the separate stacks Hosting added for the app (the us-east-1 support
+ *   stack, the Lambda@Edge stack), so `defaults.appIdentity` can tag them as the app's;
+ *   empty without an owning root.
  */
 export function coverHosting(
 	hosting: Construct,
 	owner: Construct | undefined,
 	before: HostingSnapshot,
 	edgeFunctions: readonly IConstruct[],
-): void {
-	if (!owner) return;
+): cdk.Stack[] {
+	if (!owner) return [];
 	const coverage = coverageOf(owner);
 	const stack = cdk.Stack.of(hosting);
 	coverScope(coverage, hosting);
@@ -337,15 +344,33 @@ export function coverHosting(
 	);
 	for (const helper of helperStacks) coverScope(coverage, helper);
 
-	const edgeStacks = stack.dependencies.filter((s) => s.node.id.startsWith('edge-lambda-stack-'));
+	// The edge stack is CDK's `edge-lambda-stack-<hash>`, or `<app id>-edge` under
+	// `defaults.appIdentity`. `EdgeFunction` keeps the real function in its private
+	// `_edgeFunction`, so that function's own stack is the edge stack exactly;
+	// if a CDK version drops the field, fall back to a dependency that is named as
+	// an edge stack (`edge-lambda-stack-…` or `…-edge`) and holds a child with the
+	// edge function's id, so an unrelated stack's same-named child never counts.
+	const edgeStacks: cdk.Stack[] = [];
+	const addEdge = (edgeStack: cdk.Stack, scope: IConstruct) => {
+		coverScope(coverage, scope);
+		if (!edgeStacks.includes(edgeStack)) edgeStacks.push(edgeStack);
+	};
 	for (const fn of edgeFunctions) {
-		for (const edgeStack of edgeStacks) {
-			const peer = edgeStack.node.tryFindChild(fn.node.id);
-			if (peer) coverScope(coverage, peer);
+		const real = (fn as { _edgeFunction?: unknown })._edgeFunction;
+		if (real && Construct.isConstruct(real)) {
+			const edgeStack = cdk.Stack.of(real);
+			if (edgeStack !== stack) addEdge(edgeStack, real);
+			continue;
+		}
+		for (const dependency of stack.dependencies) {
+			if (!isEdgeStackName(dependency.node.id)) continue;
+			const peer = dependency.node.tryFindChild(fn.node.id);
+			if (peer) addEdge(dependency, peer);
 		}
 	}
 
 	for (const s of [stack, ...helperStacks, ...edgeStacks]) coverage.lateStacks.add(s);
+	return [...helperStacks, ...edgeStacks.filter((s) => !helperStacks.includes(s))];
 }
 
 /**

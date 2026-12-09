@@ -1,16 +1,53 @@
 ## Unreleased
 
+- Generated clients are formatted with `dart_style`, the formatter
+  `dart format` runs, so running a `dart format` from the same `dart_style`
+  release after generating no longer changes them. The CLI formats for the
+  language version of the package it writes into, or the one given with
+  `--language-version`, and the builder for the package it builds. A language
+  version older than 3.0, which generated clients can't compile at, is an
+  error.
+
+## 1.0.0
+
+### Breaking
+
+- Requires `blocks_runtime` 1.0.0.
+- Generated clients re-export the runtime's error types. Catch `ApiException`
+  instead of `BlocksRpcException`.
+- A method returning an OIDC client with named providers returns
+  `TypedOidcClient<XProvider>` with a generated provider enum, so
+  `signIn(AuthApiGetClientProvider.google, …)` replaces `signIn('google', …)`.
+- A method with a transferable parameter is a generation error.
+- Namespaces whose name already ends in `Api` no longer get a second suffix
+  (`OidcAuthApiApi` is now `OidcAuthApi`, `ApiApi` is now `Api`).
+- Unions and string enums in responses are open: unknown values decode to
+  `XUnknown` instead of throwing, so exhaustive `switch`es need that case.
+- The `setAuthState` input is `AuthActionInput`. The old name remains as a
+  deprecated typedef.
+
+### Other changes
+
+- The generated `Blocks` class has a `close()` method.
+
+## 0.2.0
+
 - Fix two arms of one union whose discriminator values generate the same
   class name (`Foo` and `foo`) being declared as one class twice, which did not
   compile. The later arm now takes its namespace's prefix (`ApiFooInput`), as
   an arm named like another type already does.
-- **Requires `blocks_runtime` 0.1.5.** Generated clients call APIs that
+- Accept `build` 5, which `build_runner` 2.17.1 requires; `build` 5.0.0 is the
+  retracted 4.1.0 republished as a major, and only packages that
+  implement `BuildStep` are affected
+  ([dart-lang/build#5223](https://github.com/dart-lang/build/issues/5223)).
+  `build` 4 stays accepted, so consumers on `mockito` or other `build <5`
+  packages still resolve.
+- **Requires `blocks_runtime` 0.2.0.** Generated clients call APIs that
   `blocks_runtime` 0.1.4 doesn't have (`blocksDeepEquals`, `blocksDeepHash`,
   `RealtimeChannel.fromJsonValue`, `toJson()` on the transferables, a
   list-typed `BlocksClient.call`), and each generated library's header now
-  names the minimum runtime. Release note: raise the `blocks_runtime`
-  constraint in this package's `pubspec.yaml` to `^0.1.5` in the same change
-  that publishes `blocks_runtime` 0.1.5.
+  names the minimum runtime. The `blocks_runtime` constraint in this
+  package's `pubspec.yaml` is `^0.2.0` to match.
 - Fix two results that each hold a realtime channel with a different message
   type (`{channel: RealtimeChannel<{text}>}` and
   `{channel: RealtimeChannel<{count}>}`) being merged into one model, so the

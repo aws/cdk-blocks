@@ -1,3 +1,6 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 plugins {
     alias(libs.plugins.kotlin.multiplatform)
     alias(libs.plugins.android.kotlin.multiplatform)
@@ -50,7 +53,6 @@ kotlin {
 
         androidMain.dependencies {
             implementation(libs.ktor.client.okhttp)
-            implementation(libs.androidx.security.crypto)
             implementation(libs.androidx.startup.runtime)
             implementation(libs.androidx.browser)
             implementation(libs.androidx.activity.ktx)
@@ -58,6 +60,8 @@ kotlin {
 
         jvmMain.dependencies {
             implementation(libs.ktor.client.okhttp)
+            implementation(libs.jna)
+            implementation(libs.jna.platform)
         }
 
         iosMain.dependencies {
