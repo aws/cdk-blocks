@@ -7,35 +7,282 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
 import ts from 'typescript';
 
 /**
- * Regression test: conditional export entries must not drop named exports.
+ * Regression test: conditional export entries must expose the same named exports.
  *
- * A normal backend type-check uses the default "types" entry, so it does not
- * verify the other implementations. This test loads entry points under each
- * condition and compares their named exports to catch drift.
+ * TypeScript cannot type-check custom conditions like "cdk" or "aws-runtime" —
+ * it always resolves the "types" key, which for every Building Block points at the
+ * mock (default) entry. This test actually loads each entry point under each
+ * condition and compares its runtime named exports to the default entry's, in BOTH
+ * directions:
  *
- * Every BB is checked under both "aws-runtime" (the Lambda bundle) and "cdk"
- * (`cdk synth` loads the backend module under it, so a missing export crashes
- * synth at import time).
+ *   - missing (in default, absent under the condition): the app module imports a
+ *     name the types promise, and the ESM link step fails under that condition —
+ *     `cdk synth`, the Lambda cold start, or the browser bundle breaks.
+ *   - extra (absent from default, present under the condition): an export the types
+ *     never describe and local dev never exercises — drift between layers.
+ *
+ * The contract (AGENTS.md: "every named export in `index.mock.ts` exists in
+ * cdk/aws/browser") is encoded per condition in {@link BB_POLICY}; the umbrella
+ * package has its own, documented policy in {@link UMBRELLA_POLICY}. Every known
+ * deviation lives in ONE place, {@link KNOWN_GAPS}, so later work can shrink it — and
+ * an entry that no longer matches reality fails the test, so the list cannot rot.
  *
  * The public methods of every exported BB class are compared too, read from each
  * entry's `.d.ts`. Instance and static methods are checked separately — under
  * "cdk" a runtime-only method must exist as a `synthGuard` stub, and calling it
- * must actually throw the `synthGuard` error.
+ * must actually throw the `synthGuard` error. That checks method presence and the
+ * cdk guards, not signature compatibility: CDK stubs intentionally have different
+ * signatures.
  *
- * This checks exported names, method presence and the cdk guards, not signature
- * compatibility. CDK stubs intentionally have different signatures.
- *
- * BB packages are discovered automatically — any package under packages/ whose
- * exports["."] has an "aws-runtime" condition is treated as a Building Block.
+ * Packages are discovered automatically: every `packages/bb-*` package with a
+ * conditional `exports["."]` map, plus {@link EXTRA_PACKAGES}. All three conditions
+ * are checked for each, declared or not — an undeclared condition falls back to
+ * `default`, but that file's own imports still resolve under the condition, so the
+ * package must still load and expose the same names.
  *
  * Run: node --test dist/conditional-exports.test.js
  */
+
+// ── Contract ────────────────────────────────────────────────────────────────
+
+const CONDITIONS = ['aws-runtime', 'cdk', 'browser'] as const;
+type Condition = (typeof CONDITIONS)[number];
+
+/**
+ * - `equal`: condition names === default names (missing and extra both fail).
+ * - `superset`: condition names ⊇ default names (only missing fails; extras are intended).
+ * - `skip`: the condition entry is a different surface by design; not compared.
+ */
+type Policy = 'equal' | 'superset' | 'skip';
+
+/**
+ * Building Blocks (and {@link EXTRA_PACKAGES}): every condition must match `default` exactly.
+ *
+ * - `aws-runtime` and `cdk`: the same app module (`cdk-blocks/index.ts`) is evaluated under
+ *   default (local dev), `cdk` (synth) and `aws-runtime` (Lambda), so a missing name crashes
+ *   that stage at import, and an extra name is untyped (types resolve to the mock) and
+ *   untested locally.
+ * - `browser`: the browser stub keeps every name importable — class stubs whose methods are
+ *   server-side, plus the error constants a frontend matches with `isBlocksError`. Browser-only
+ *   client helpers belong on a subpath (e.g. `./client`) with their own types, not on the root,
+ *   where the `types` key cannot describe them.
+ */
+const BB_POLICY: Record<Condition, Policy> = { 'aws-runtime': 'equal', cdk: 'equal', browser: 'equal' };
+
+/**
+ * `aws-cdk-blocks`:
+ * - `aws-runtime`: no dedicated entry — falls back to default, but each re-exported BB then
+ *   resolves to its aws entry, so the names must still match.
+ * - `cdk`: intentionally a superset — it re-exports `@aws-cdk-blocks/core/cdk` (BlocksStack,
+ *   BlocksBackend, registerConfig, synthGuard, …) on top of the BB surface.
+ * - `browser`: intentionally narrower — only the client-safe values (every block's `*Errors`, core's
+ *   error matchers, the blocks' pure helpers); the Building Block classes are absent. Not compared here:
+ *   `umbrella-browser-exports.test.ts` checks that surface.
+ */
+const UMBRELLA_POLICY: Record<Condition, Policy> = { 'aws-runtime': 'equal', cdk: 'superset', browser: 'skip' };
+
+/** Non-`bb-*` packages that ship runtime code consumed by BBs under every condition. */
+const EXTRA_PACKAGES = ['auth-common'] as const;
+
+type KnownGap =
+	| {
+			pkg: string;
+			condition: Condition;
+			kind: 'missing' | 'extra';
+			/** Exact names; every one must still be a gap or the entry is stale. */
+			symbols: readonly string[];
+			reason: string;
+	  }
+	| {
+			pkg: string;
+			condition: Condition;
+			/** The entry fails to load at all under the condition. */
+			kind: 'unloadable';
+			reason: string;
+	  };
+
+/**
+ * The single allowlist of known parity gaps. Shrink it; never grow it without a reason.
+ * A stale entry (the gap is gone, or the package no longer exists) fails the test.
+ */
+const KNOWN_GAPS: readonly KnownGap[] = [];
+
 // ── Discovery ───────────────────────────────────────────────────────────────
 
 const packagesDir = join(fileURLToPath(import.meta.url), '..', '..', '..', '..', 'packages');
+const blocksDir = join(packagesDir, 'blocks');
+
+function discoverPackages(): string[] {
+	const extra = new Set<string>(EXTRA_PACKAGES);
+	const dirs = readdirSync(packagesDir, { withFileTypes: true }).filter(
+		(d) => d.isDirectory() && (d.name.startsWith('bb-') || extra.has(d.name)),
+	);
+	const result: string[] = [];
+	for (const dir of dirs) {
+		let pkg: { name?: string; exports?: Record<string, unknown> };
+		try {
+			pkg = JSON.parse(readFileSync(join(packagesDir, dir.name, 'package.json'), 'utf-8'));
+		} catch {
+			continue;
+		}
+		const root = pkg.exports?.['.'];
+		if (pkg.name && root !== null && typeof root === 'object') result.push(pkg.name);
+	}
+	return result.sort();
+}
+
+// ── Helpers ─────────────────────────────────────────────────────────────────
+
+type LoadResult = { ok: true; names: Set<string>; errors: Record<string, unknown> } | { ok: false; error: string };
+
+const cache = new Map<string, LoadResult>();
+
+/** Inspect one fresh import per package and condition. The browser parity checks also need error values. */
+function loadExports(pkg: string, condition: Condition | null): LoadResult {
+	const key = `${pkg}|${condition ?? 'default'}`;
+	const cached = cache.get(key);
+	if (cached) return cached;
+	const flags = condition ? ['--conditions', condition] : [];
+	const script = `
+		const mod = await import(${JSON.stringify(pkg)});
+		const names = Object.keys(mod);
+		const errors = ${condition === null || condition === 'browser'}
+			? Object.fromEntries(names.filter(name => name.endsWith('Errors')).map(name => [name, mod[name]]))
+			: {};
+		console.log(JSON.stringify({ names, errors }));
+	`;
+	let result: LoadResult;
+	try {
+		const out = execFileSync(process.execPath, [...flags, '--input-type=module', '-e', script], {
+			cwd: blocksDir,
+			encoding: 'utf-8',
+			stdio: ['ignore', 'pipe', 'pipe'],
+		});
+		const lastLine = out.trim().split('\n').at(-1);
+		assert.ok(lastLine, `${pkg}: no export snapshot`);
+		const snapshot: { names: string[]; errors: Record<string, unknown> } = JSON.parse(lastLine);
+		const names = new Set(snapshot.names);
+		names.delete('default');
+		result = { ok: true, names, errors: snapshot.errors };
+	} catch (e) {
+		const stderr = String((e as { stderr?: unknown }).stderr ?? e);
+		const line = stderr.split('\n').find((l) => /Error/.test(l)) ?? stderr.trim().split('\n')[0];
+		result = { ok: false, error: line ?? 'unknown error' };
+	}
+	cache.set(key, result);
+	return result;
+}
+
+/** Compare `pkg` under `condition` against its default entry, honoring `policy` and KNOWN_GAPS. */
+function assertParity(pkg: string, condition: Condition, policy: Policy) {
+	const known = KNOWN_GAPS.filter((g) => g.pkg === pkg && g.condition === condition);
+	const knownUnloadable = known.some((g) => g.kind === 'unloadable');
+	const allowed = (kind: 'missing' | 'extra') => new Set(known.flatMap((g) => (g.kind === kind ? g.symbols : [])));
+
+	const base = loadExports(pkg, null);
+	if (!base.ok) assert.fail(`${pkg} default entry failed to load: ${base.error}`);
+
+	const cond = loadExports(pkg, condition);
+	if (!cond.ok) {
+		assert.ok(
+			knownUnloadable,
+			`${pkg} fails to load under --conditions=${condition}:\n  ${cond.error}\n\n` +
+				'Fix the entry file, or add a KNOWN_GAPS entry with the reason.',
+		);
+		return;
+	}
+	assert.ok(
+		!knownUnloadable,
+		`${pkg} now loads under --conditions=${condition} — remove its 'unloadable' KNOWN_GAPS entry.`,
+	);
+
+	const missing = [...base.names].filter((n) => !cond.names.has(n));
+	const extra = policy === 'equal' ? [...cond.names].filter((n) => !base.names.has(n)) : [];
+	const allowedMissing = allowed('missing');
+	const allowedExtra = allowed('extra');
+	const problems: string[] = [];
+
+	const newMissing = missing.filter((n) => !allowedMissing.has(n)).sort();
+	if (newMissing.length > 0) {
+		problems.push(
+			`missing from the "${condition}" entry (exported by default): ${newMissing.join(', ')}\n` +
+				`    → add them to the ${condition} entry file (a re-export, or a synthGuard/browser stub).`,
+		);
+	}
+	const newExtra = extra.filter((n) => !allowedExtra.has(n)).sort();
+	if (newExtra.length > 0) {
+		problems.push(
+			`only in the "${condition}" entry (not exported by default): ${newExtra.join(', ')}\n` +
+				'    → export them from the default (mock) entry too, or stop exporting them here.',
+		);
+	}
+	const stale = [
+		...[...allowedMissing].filter((n) => !missing.includes(n)),
+		...[...allowedExtra].filter((n) => !extra.includes(n)),
+	];
+	if (stale.length > 0) {
+		problems.push(
+			`KNOWN_GAPS lists gaps that no longer exist: ${stale.join(', ')}\n    → remove them from KNOWN_GAPS.`,
+		);
+	}
+
+	assert.deepStrictEqual(problems, [], `${pkg} under --conditions=${condition}:\n  ${problems.join('\n  ')}`);
+}
+
+// ── Discovery sanity ────────────────────────────────────────────────────────
+
+const packages = discoverPackages();
+
+test('discovery sanity check', () => {
+	assert.ok(packages.length >= 8, `Expected ≥8 BB packages, found ${packages.length}: ${packages.join(', ')}`);
+	for (const expected of [
+		'@aws-cdk-blocks/bb-kv-store',
+		'@aws-cdk-blocks/bb-database',
+		'@aws-cdk-blocks/auth-common',
+	]) {
+		assert.ok(packages.includes(expected), `Expected to discover ${expected}`);
+	}
+});
+
+test('KNOWN_GAPS only names checked packages', () => {
+	const checked = new Set([...packages, 'aws-cdk-blocks']);
+	const stale = [...new Set(KNOWN_GAPS.map((g) => g.pkg))].filter((p) => !checked.has(p));
+	assert.deepStrictEqual(stale, [], `KNOWN_GAPS names packages that are no longer checked: ${stale.join(', ')}`);
+});
+
+// ── Umbrella package ────────────────────────────────────────────────────────
+
+for (const condition of CONDITIONS) {
+	const policy = UMBRELLA_POLICY[condition];
+	if (policy === 'skip') {
+		test(`aws-cdk-blocks: ${condition} exports`, {
+			skip: 'intentionally a different surface (see UMBRELLA_POLICY)',
+		});
+		continue;
+	}
+	test(`aws-cdk-blocks: ${condition} exports ${policy} default`, () => {
+		assertParity('aws-cdk-blocks', condition, policy);
+	});
+}
+
+// ── BB packages (auto-discovered) ───────────────────────────────────────────
+
+for (const pkg of packages) {
+	for (const condition of CONDITIONS) {
+		test(`${pkg}: ${condition} exports ${BB_POLICY[condition]} default`, () => {
+			assertParity(pkg, condition, BB_POLICY[condition]);
+		});
+	}
+}
+
+// ── Class methods and cdk guards ────────────────────────────────────────────
+// The checks above compare export *names*. A class can exist in every entry yet
+// lose methods, so the following compare each class's public methods per server
+// condition, and call every cdk runtime stub to make sure it throws `synthGuard`.
 
 type ServerCondition = 'aws-runtime' | 'cdk';
 type ExportTarget = string | { types?: string; default?: string };
@@ -58,67 +305,72 @@ const buildingBlocks = readdirSync(packagesDir, { withFileTypes: true })
 	.filter((dir) => dir.isDirectory() && dir.name.startsWith('bb-'))
 	.map((dir) => readPackage(join(packagesDir, dir.name)))
 	.sort((a, b) => a.name.localeCompare(b.name));
+// Every bb-* package (browser error-constant checks), and the ones with a server
+// entry (export, method and guard checks).
 const bbPackages = buildingBlocks.filter((pkg) => pkg.exports['aws-runtime']);
 const serverConditions: ServerCondition[] = ['aws-runtime', 'cdk'];
 
-// ── Helpers ─────────────────────────────────────────────────────────────────
-
-const exportCache = new Map<string, Set<string>>();
-
-/** Load `pkg` under `condition` (once per pair) and return its named exports. */
-const getExports = (pkg: string, condition?: string): ReadonlySet<string> => {
-	const key = `${pkg}|${condition ?? 'default'}`;
-	let names = exportCache.get(key);
-	if (!names) {
-		const flags = condition ? [`--conditions=${condition}`] : [];
-		const script = `import(${JSON.stringify(pkg)}).then(m => console.log(JSON.stringify(Object.keys(m))))`;
-		const out = execFileSync(process.execPath, [...flags, '--input-type=module', '-e', script], {
-			encoding: 'utf-8',
-		});
-		const parsedNames: string[] = JSON.parse(out.trim());
-		names = new Set(parsedNames);
-		exportCache.set(key, names);
-	}
-	return names;
-};
-
-const assertSuperset = (pkg: string, condition: string) => {
-	const defaultNames = getExports(pkg);
-	const conditionNames = getExports(pkg, condition);
-	const missing = [...defaultNames].filter((name) => name !== 'default' && !conditionNames.has(name));
-
-	assert.deepStrictEqual(
-		missing,
-		[],
-		`${pkg} "${condition}" entry is missing exports:\n  ${missing.join(', ')}\n\n` +
-			`Add these to the ${condition} entry file.`,
-	);
-};
-
-// ── Umbrella package ────────────────────────────────────────────────────────
-
-test('umbrella: cdk exports match default', () => {
-	assertSuperset('@aws-blocks/blocks', 'cdk');
+test('bb-* discovery floor', () => {
+	// The browser checks below cover every bb-* package, so a floor keeps the set
+	// from shrinking quietly (e.g. if a directory is renamed out of the bb- prefix).
+	assert.ok(buildingBlocks.length >= 19, `Expected ≥19 bb-* packages, found ${buildingBlocks.length}`);
 });
 
-// ── BB packages: server entries (auto-discovered) ───────────────────────────
+// ── BB packages: browser (auto-discovered) ──────────────────────────────────
+// Frontend code imports a BB package directly only for its error constants, to
+// match errors with `isBlocksError(e, FileBucketErrors.FileNotFound)`. Only the
+// error name crosses the RPC wire, so the browser entry must export every
+// `*Errors` constant the default entry has, with the same values: a frontend
+// typechecks against the default entry's `.d.ts`, so a missing key is `undefined`
+// at runtime and the match silently fails. Re-export them from `errors.js` rather
+// than copying literals. The rest of a BB is server-side, so other exports are
+// not compared.
+//
+// A BB with error constants but no "browser" condition fails too: a frontend
+// import would resolve the server entry. Packages without an aws-runtime entry
+// are included.
 
-test('discovery sanity check', () => {
-	const names = bbPackages.map((pkg) => pkg.name);
-	assert.ok(names.length >= 8, `Expected ≥8 BB packages, found ${names.length}: ${names.join(', ')}`);
-	for (const expected of ['@aws-blocks/bb-kv-store', '@aws-blocks/bb-distributed-table', '@aws-blocks/bb-data']) {
-		assert.ok(names.includes(expected), `Expected to discover ${expected}`);
-	}
-});
+function getErrorConstants(pkg: string, condition: 'browser' | null = null): Record<string, unknown> {
+	const result = loadExports(pkg, condition);
+	if (!result.ok) assert.fail(`${pkg} ${condition ?? 'default'} entry failed to load: ${result.error}`);
+	return result.errors;
+}
 
-// `cdk synth` loads the whole backend module under --conditions=cdk, so an export
-// the default entry has but the cdk entry lacks crashes synth at import time.
-for (const { name } of bbPackages) {
-	for (const condition of serverConditions) {
-		test(`${name}: ${condition} exports match default`, () => {
-			assertSuperset(name, condition);
+for (const { name, exports: entry } of buildingBlocks) {
+	test(`${name}: browser entry exports the same error constants`, () => {
+		const expected = getErrorConstants(name);
+		if (!entry.browser) {
+			assert.deepStrictEqual(
+				Object.keys(expected),
+				[],
+				`${name} exports error constants but has no "browser" condition, so a frontend import ` +
+					'resolves the server entry. Add a browser entry that re-exports them from `errors.js`.',
+			);
+			return;
+		}
+		assert.deepStrictEqual(
+			getErrorConstants(name, 'browser'),
+			expected,
+			`${name} "browser" entry error constants differ from the default entry. ` +
+				'Re-export them from `errors.js` in the browser entry file instead of copying them.',
+		);
+	});
+
+	// Node resolves `node:*` built-ins and server packages under --conditions=browser,
+	// so loading the entry in Node (above) does not prove a bundler can build it.
+	test(`${name}: browser entry bundles for the browser`, { skip: !entry.browser }, async () => {
+		const result = await build({
+			stdin: { contents: `export * from ${JSON.stringify(name)};`, resolveDir: packagesDir },
+			bundle: true,
+			platform: 'browser',
+			conditions: ['browser'],
+			write: false,
+			metafile: true,
+			logLevel: 'silent',
 		});
-	}
+		const serverOnly = Object.keys(result.metafile.inputs).filter((input) => input.includes('node_modules/@aws-sdk/'));
+		assert.deepStrictEqual(serverOnly, [], `${name} "browser" entry bundles server-only modules`);
+	});
 }
 
 // ── BB packages: class methods (auto-discovered) ────────────────────────────
@@ -255,25 +507,37 @@ for (const { name, files } of [...bbEntries, umbrellaEntry]) {
 // throwing, still passes the parity test above. Under cdk, calling a runtime-only
 // instance method must throw `synthGuard`'s error. Skipped:
 // - statics: they are synth-time helpers (`fromExisting()`, `fromKmsKey()`, ...);
-// - classes the cdk entry re-exports unchanged from the runtime (e.g. bb-data's
-//   `PgClientEngine`): same declaration as the default entry, so not a construct;
+// - classes the cdk entry re-exports unchanged from the runtime:
+//   same declaration as the default entry, so not a construct;
 // - methods the construct inherits from outside its package (core's `Scope`);
 // - SYNTH_SAFE_METHODS below.
 
 /** Instance methods that must work during synth, so the cdk class implements them for real. */
 const SYNTH_SAFE_METHODS = new Set([
-	'AuthCognito.prototype.createApi',
-	'AuthOIDC.prototype.createApi',
-	// Pure: derived from `callbackPath`.
-	'AuthOIDC.prototype.signInRoutePath',
+	// Synth-time wiring: `createApi()` builds the RPC namespace the backend module exports.
+	'Auth.prototype.createApi',
+	// Synth-time wiring: `createOidcApi()` builds the native OIDC client's RPC namespace, like `createApi()`.
+	'Auth.prototype.createOidcApi',
+	// Synth-time wiring: `protect()` builds the RPC namespace the backend module exports
+	// (its methods are `synthGuard`ed; see the bb-auth CDK test).
+	'Auth.prototype.protect',
 	// Synth-time config: sets an environment variable on the Lambda function.
 	'LambdaCompute.prototype.setEnv',
+	// Synth-time config: adds an env var to the Fargate container definition.
+	'ContainerCompute.prototype.setEnv',
+	// Resolves the backing compute at synth (an AsyncJob/CronJob calls it in its
+	// CDK constructor to wire against the real backing) — the ComputeProvider
+	// contract, not a runtime-only method.
+	'Compute.prototype.resolve',
 	// Top-level logging also runs under `cdk synth`; it writes the same lines as at runtime.
 	'Logger.prototype.debug',
 	'Logger.prototype.info',
 	'Logger.prototype.warn',
 	'Logger.prototype.error',
 	'Logger.prototype.child',
+	// Pure: builds a tool definition for an Agent's `tools` callback, which may be declared at
+	// module top level; its handler calls `retrieve`, which stays guarded.
+	'KnowledgeBase.prototype.asAgentTool',
 ]);
 
 /** Instance methods of the cdk entry's constructs that must throw `synthGuard`'s error. */
@@ -351,4 +615,31 @@ for (const entry of bbEntries) {
 				'implement it for real and add it to SYNTH_SAFE_METHODS.',
 		);
 	});
+}
+
+// ── Type exports (auto-discovered) ──────────────────────────────────────────
+// Type-only exports are erased at runtime, so the export checks above cannot see
+// them. A type the default entry exports but a server entry lacks breaks any
+// backend that imports it once it is type-checked under that condition.
+// Compares every declared name, types included.
+
+for (const { name, files } of [umbrellaEntry, ...bbEntries]) {
+	for (const condition of serverConditions) {
+		test(`${name}: ${condition} type exports match default`, { skip: !files[condition] }, () => {
+			assert.ok(files.default, `${name} has no "types" entry`);
+			const conditionFile = files[condition];
+			assert.ok(conditionFile, `${name} has no "${condition}" entry`);
+			const actual = new Set(declaredExports(conditionFile).map((s) => s.name));
+			const missing = declaredExports(files.default)
+				.map((s) => s.name)
+				.filter((n) => n !== 'default' && !actual.has(n));
+
+			assert.deepStrictEqual(
+				missing,
+				[],
+				`${name} "${condition}" entry is missing exports:\n  ${missing.join(', ')}\n\n` +
+					`Re-export them from the ${condition} entry file: \`export type\` for types, a plain \`export\` for values.`,
+			);
+		});
+	}
 }

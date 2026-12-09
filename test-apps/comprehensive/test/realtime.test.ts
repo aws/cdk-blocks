@@ -4,8 +4,8 @@
 import { describe, test } from 'node:test';
 import assert from 'node:assert';
 import { setTimeout } from 'node:timers/promises';
-import { isBlocksError } from '@aws-blocks/core';
-import type { api as apiType } from 'aws-blocks';
+import { isBlocksError } from '@aws-cdk-blocks/core';
+import type { api as apiType } from 'cdk-blocks';
 
 type Cursor = Parameters<typeof apiType.realtimePublishCursor>[0];
 
@@ -53,6 +53,20 @@ export function realtimeTests(getApi: () => typeof apiType) {
 				// Lambda A should receive the message via WebSocket
 				const msg = await msgPromise;
 				assert.deepStrictEqual(msg, cursor);
+			});
+		});
+
+		describe('Delivery count', () => {
+			// One publish must run a server-side subscriber's handler once, including
+			// when the publish comes from the subscriber's own invocation.
+			test('one publish runs a getChannel().subscribe() handler once', { timeout: 30_000 }, async () => {
+				const { calls } = await getApi().realtimeChannelSubscribeOnePublishCount(`once-ch-${Date.now()}`);
+				assert.strictEqual(calls, 1);
+			});
+
+			test('one publish runs a realtime.subscribe() handler once', { timeout: 30_000 }, async () => {
+				const { calls } = await getApi().realtimeSubscribeOnePublishCount(`once-rt-${Date.now()}`);
+				assert.strictEqual(calls, 1);
 			});
 		});
 
@@ -216,6 +230,104 @@ export function realtimeTests(getApi: () => typeof apiType) {
 				assert.strictEqual(goodMsgs.length, 1, 'Valid subscription should still receive messages after bad subscribe attempt');
 
 				goodSub.unsubscribe();
+			});
+		});
+
+		describe('Channel token scope', () => {
+			const cursor: Cursor = { userId: 'u1', x: 1, y: 2, color: 'blue' };
+
+			async function firstMessage(channel: Awaited<ReturnType<typeof apiType.realtimeGetExactChannel>>, publish: () => Promise<unknown>) {
+				return new Promise<Cursor>((resolve, reject) => {
+					const timer = globalThis.setTimeout(() => reject(new Error('No message within 10s')), 10000);
+					const sub = channel.subscribe((msg) => {
+						clearTimeout(timer);
+						sub.unsubscribe();
+						resolve(msg);
+					});
+					sub.established.then(publish).catch(reject);
+				});
+			}
+
+			test('an exact handle subscribes to its own channel', async () => {
+				const api = getApi();
+				const channel = await api.realtimeGetExactChannel('scope-exact');
+				assert.deepStrictEqual(await firstMessage(channel, () => api.realtimePublishToChannel('scope-exact', cursor)), cursor);
+			});
+
+			test('an exact token is refused for a sub-channel', async () => {
+				const api = getApi();
+				const child = await api.realtimeGetChildOfChannel('scope-exact-parent', 'exact');
+				const sub = child.subscribe(() => {});
+				await assert.rejects(
+					sub.established,
+					(err: unknown) => isBlocksError(err, 'ConnectionFailedException'),
+					'an exact token must not authorize <channel>/child',
+				);
+				sub.unsubscribe();
+			});
+
+			test('a default (subtree) token still opens a sub-channel', async () => {
+				const api = getApi();
+				const child = await api.realtimeGetChildOfChannel('scope-subtree-parent', 'subtree');
+				assert.deepStrictEqual(
+					await firstMessage(child, () => api.realtimePublishToChannel('scope-subtree-parent/child', cursor)),
+					cursor,
+				);
+			});
+		});
+
+		describe('Channel token principal binding', () => {
+			const cursor: Cursor = { userId: 'u1', x: 3, y: 4, color: 'green' };
+
+			async function firstMessage(channel: Awaited<ReturnType<typeof apiType.realtimeGetPrincipalChannel>>, publish: () => Promise<unknown>) {
+				return new Promise<Cursor>((resolve, reject) => {
+					const timer = globalThis.setTimeout(() => reject(new Error('No message within 10s')), 10000);
+					const sub = channel.subscribe((msg) => {
+						clearTimeout(timer);
+						sub.unsubscribe();
+						resolve(msg);
+					});
+					sub.established.then(publish).catch(reject);
+				});
+			}
+
+			test('a handle bound to a user subscribes and receives messages', async () => {
+				const api = getApi();
+				const channel = await api.realtimeGetPrincipalChannel('bound-ok', 'user-a');
+				assert.deepStrictEqual(await firstMessage(channel, () => api.realtimePublishToChannel('bound-ok', cursor)), cursor);
+			});
+
+			test("a channel token bound to one user is refused on another user's connection", async () => {
+				const api = getApi();
+				const channel = await api.realtimeGetMismatchedPrincipalChannel('bound-mismatch', 'user-a', 'user-b');
+				const sub = channel.subscribe(() => {});
+				await assert.rejects(
+					sub.established,
+					(err: unknown) => isBlocksError(err, 'ConnectionFailedException'),
+					"a channel token bound to user-a must not subscribe on user-b's connection",
+				);
+				sub.unsubscribe();
+			});
+
+			test('getChannel rejects an empty principal', async () => {
+				const api = getApi();
+				await assert.rejects(
+					() => api.realtimeGetPrincipalChannel('bound-empty', ''),
+					(err: unknown) => isBlocksError(err, 'ValidationFailedException'),
+				);
+			});
+
+			test('revokeAccess refuses a channel token minted before it and accepts one minted after', async () => {
+				const api = getApi();
+				const { stale, fresh } = await api.realtimeRevokeBetweenHandles('bound-revoke', `revoked-user-${Date.now()}`);
+				const refused = stale.subscribe(() => {});
+				await assert.rejects(
+					refused.established,
+					(err: unknown) => isBlocksError(err, 'ConnectionFailedException'),
+					'a channel token minted before revokeAccess must be refused',
+				);
+				refused.unsubscribe();
+				assert.deepStrictEqual(await firstMessage(fresh, () => api.realtimePublishToChannel('bound-revoke', cursor)), cursor);
 			});
 		});
 
@@ -384,7 +496,7 @@ export function realtimeTests(getApi: () => typeof apiType) {
 						const fresh = await api.realtimeGetRawDescriptor(channelName);
 						return { ...fresh, __blocks: 'realtime/channel' };
 					},
-				} satisfies import('aws-blocks').SubscribeOptions<Cursor>);
+				} satisfies import('cdk-blocks').SubscribeOptions<Cursor>);
 
 				try {
 					await sub.established;
@@ -510,13 +622,12 @@ export function realtimeTests(getApi: () => typeof apiType) {
 
 			test('DisconnectReason type is correctly constrained', () => {
 				// @ts-expect-error — 'user' is not a valid DisconnectReason
-				const _bad: import('aws-blocks').DisconnectReason = 'user';
+				const _bad: import('cdk-blocks').DisconnectReason = 'user';
 
-				const _good0: import('aws-blocks').DisconnectReason = 'client';
-				const _good1: import('aws-blocks').DisconnectReason = 'timeout';
-				const _good2: import('aws-blocks').DisconnectReason = 'error';
-				const _good3: import('aws-blocks').DisconnectReason = 'unknown';
-				assert.ok(true);
+				const _good0: import('cdk-blocks').DisconnectReason = 'client';
+				const _good1: import('cdk-blocks').DisconnectReason = 'timeout';
+				const _good2: import('cdk-blocks').DisconnectReason = 'error';
+				const _good3: import('cdk-blocks').DisconnectReason = 'unknown';
 			});
 		});
 	});

@@ -1,6 +1,9 @@
-import { createHash } from 'node:crypto';
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 import { Construct, type IDependable } from 'constructs';
-import { Annotations, CfnOutput, Duration, Fn, Stack, Token } from 'aws-cdk-lib';
+import { Annotations, CfnOutput, Duration, Fn, RemovalPolicy, Stack, Token } from 'aws-cdk-lib';
+import { LogGroup } from 'aws-cdk-lib/aws-logs';
 import * as iam from 'aws-cdk-lib/aws-iam';
 import {
   AllowedMethods,
@@ -45,8 +48,10 @@ import {
 import type { ICertificate } from 'aws-cdk-lib/aws-certificatemanager';
 import type { CfnWebACL } from 'aws-cdk-lib/aws-wafv2';
 import {
+  AccessLogFormat as ApiAccessLogFormat,
   EndpointType,
   LambdaIntegration,
+  LogGroupLogDestination,
   ResponseTransferMode,
   RestApi,
 } from 'aws-cdk-lib/aws-apigateway';
@@ -54,19 +59,35 @@ import { HostingError } from '../hosting_error.js';
 import { prependBasePath } from '../adapters/shared/basepath.js';
 import type { DeployManifest } from '../manifest/types.js';
 import { ERROR_PAGE_KEY, NOT_FOUND_PAGE_KEY } from '../defaults.js';
+import { DEFAULT_NOT_FOUND_PAGE_HTML, needsDefaultNotFoundPage } from './default_not_found.js';
+import { customErrorResponses, withServerErrorsNotCached } from './error_responses.js';
+import { assertCacheGuardIgnoredCookies } from './ssr_cache_guard.js';
 import type { SkewProtectionConfig } from './skew_protection.js';
 import { QuotaBudget, type QuotaOverrides } from './quota_budget.js';
 import {
+  IMAGE_ACCEPT_CACHE_KEY_HEADER,
   ORIGIN_ID,
-  buildKvsEntries,
   generateKvsRouterRequestCode,
   generateKvsRouterResponseCode,
   generateSentinelGuardCode,
   generateEdgeBasePathStripCode,
+  renderKvsEntries,
   routeSpecificity,
 } from './kvs_router.js';
+import { buildHostingPlan } from '../plan/hosting-plan.js';
 import { KvKeys } from './kv_keys.js';
 import type { WebFunctionConstruct } from './web_function_construct.js';
+import { type HostingServerOriginConfig, validateVerifySecretRotation } from './front_door_options.js';
+import {
+  SERVER_ORIGIN_LOG_RETENTION,
+  SERVER_ORIGIN_MARKER_HEADER,
+  ServerOriginWaf,
+  createOriginVerifySecret,
+  ensureApiGatewayAccount,
+  legacyOriginVerifyValue,
+  originVerifyPolicy,
+  serverOriginMarkerValue,
+} from './server_origin.js';
 import {
   type AccessLogFormat,
   type AccessLogPartitioning,
@@ -99,16 +120,6 @@ const SSR_ERROR_PAGE_HTML = `<!DOCTYPE html>
 .c{text-align:center;max-width:480px;padding:2rem}h1{font-size:1.5rem;margin-bottom:.5rem}p{color:#6b7280}</style></head>
 <body><div class="c"><h1>Service Temporarily Unavailable</h1><p>We're working on it. Please try again in a few moments.</p></div></body></html>`;
 
-// Built-in default 404 page for multi-page static sites that ship no
-// 404.html of their own. Returned at HTTP 404 (not the SPA 200 fallback)
-// so crawlers and clients see a correct not-found status.
-const DEFAULT_NOT_FOUND_PAGE_HTML = `<!DOCTYPE html>
-<html lang="en">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>404 — Page Not Found</title>
-<style>body{font-family:-apple-system,BlinkMacSystemFont,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;background:#f9fafb;color:#374151}
-.c{text-align:center;max-width:480px;padding:2rem}h1{font-size:1.5rem;margin-bottom:.5rem}p{color:#6b7280}</style></head>
-<body><div class="c"><h1>404 — Page Not Found</h1><p>The page you're looking for doesn't exist.</p></div></body></html>`;
 
 // ---- Public types ----
 
@@ -140,6 +151,14 @@ export type CdnConstructProps = {
    * provisioned instances actually serve request traffic.
    */
   computeAliases?: Map<string, IFunction>;
+  /**
+   * Whether the SSR Lambda streams its response
+   * (`DoorInput.origins.server.streaming`). A streaming server is integrated
+   * with `ResponseTransferMode.STREAM`; a buffered Lambda handler (it returns
+   * `{ statusCode, headers, body }`) with a plain proxy integration.
+   * @default true
+   */
+  serverStreaming?: boolean;
   /**
    * Map of compute name → Lambda Web Function (`compute.type:
    * 'web-function'`). A Web Function SSR compute is reached directly through
@@ -178,9 +197,9 @@ export type CdnConstructProps = {
   skipLoggingRegionValidation?: boolean;
   /** CloudFront price class. Default: PRICE_CLASS_100 (US, Canada, Europe). */
   priceClass?: PriceClass;
-  /** Geo-restriction configuration. */
+  /** Geo-restriction configuration (`'allowlist'` / `'denylist'`, or the legacy `'whitelist'` / `'blacklist'`). */
   geoRestriction?: {
-    type: 'whitelist' | 'blacklist';
+    type: 'allowlist' | 'denylist' | 'whitelist' | 'blacklist';
     countries: string[];
   };
   /** Custom error page HTML. */
@@ -204,11 +223,37 @@ export type CdnConstructProps = {
   /**
    * Default TTL for SSR/compute cache behaviors when the origin doesn't
    * set Cache-Control. Enables CDN caching of dynamic responses.
+   *
+   * ⚠️ SECURITY: enabling this makes SSR responses without an explicit
+   * `Cache-Control` header shared at the CloudFront edge. Because the SSR
+   * cache key does NOT include Authorization or session cookies by default,
+   * one cached response would answer requests regardless of their
+   * credentials. CloudFront ignores `Vary`. Before enabling, set
+   * {@link cacheKeyCookies} and/or {@link cacheKeyHeaders} to include
+   * credentials in the cache key, or ensure personalized routes emit
+   * `Cache-Control: private`. Synth fails closed if this resolves to > 0 and
+   * neither is set.
+   *
+   * At runtime, the SSR server's responses pass through the SSR cache guard:
+   * a response that sets cookies (`Set-Cookie`), and a shared-cacheable
+   * response (`s-maxage`, `public`, `max-age` without `private`, or no
+   * `Cache-Control` while this TTL is positive) to a request carrying
+   * `Authorization` or a cookie that is not in the cache key, are sent with
+   * `Cache-Control: private, no-store`. Listing the credential in
+   * {@link cacheKeyCookies}/{@link cacheKeyHeaders} keeps those responses
+   * cacheable, keyed per credential. Edge TTLs are clamped to at most 1 day.
+   * See HostingProps.cdn.ssrDefaultTtl.
    * @default Duration.seconds(0)
    */
   ssrDefaultTtl?: Duration;
   /** Cookie names to add to the SSR cache key. See HostingProps.cdn.cacheKeyCookies. */
   cacheKeyCookies?: string[];
+  /**
+   * Cookie names that never affect the rendered output; never in the SSR
+   * cache key (a name may not also be in {@link cacheKeyCookies}). See
+   * HostingProps.cdn.cacheGuardIgnoredCookies.
+   */
+  cacheGuardIgnoredCookies?: string[];
   /** Header names to add to the SSR cache key. See HostingProps.cdn.cacheKeyHeaders. */
   cacheKeyHeaders?: string[];
   /**
@@ -223,6 +268,20 @@ export type CdnConstructProps = {
    * increase AWS has actually granted — see {@link QuotaOverrides}.
    */
   quotas?: QuotaOverrides;
+  /**
+   * The server (SSR) origin's REST API settings: access logs, origin-verify
+   * secret rotation, the one-deploy upgrade from the earlier derived secret.
+   * See {@link HostingServerOriginConfig}.
+   */
+  serverOrigin?: HostingServerOriginConfig;
+  /**
+   * Rate limit of the distribution's CDK Blocks-managed web ACL (requests per
+   * 5-minute window per IP). When set, each server-origin REST API stage gets
+   * a REGIONAL web ACL with the same rules and this limit, with its logs in
+   * CloudWatch Logs. `HostingConstruct` sets it when `waf.enabled` builds a
+   * web ACL for the distribution.
+   */
+  originWafRateLimit?: number;
 };
 
 // ---- Construct ----
@@ -256,6 +315,16 @@ export class CdnConstruct extends Construct {
   readonly invalidationId?: string;
 
   /**
+   * The security-headers / CSP {@link IResponseHeadersPolicy} applied to the
+   * static, SSR and image cache behaviors. Exposed so a construct that adds
+   * more behaviors to this same distribution later — notably the API/auth
+   * proxy behaviors `core.Hosting` attaches when it fronts the backend — can
+   * attach the identical policy instead of leaving those responses without
+   * security headers.
+   */
+  readonly securityHeadersPolicy: IResponseHeadersPolicy;
+
+  /**
    * Resources whose update is the atomic-deploy cutover and therefore MUST
    * happen only after the new build's assets are uploaded to S3. Under KVS
    * routing this is the {@link KvKeys} custom resource — its UpdateKeys call
@@ -282,6 +351,10 @@ export class CdnConstruct extends Construct {
     super(scope, id);
 
     const { manifest, bucket } = props;
+
+    // Expose the policy so additional behaviors added to this distribution by
+    // other constructs (e.g. the API/auth proxy behaviors) can reuse it.
+    this.securityHeadersPolicy = props.securityHeadersPolicy;
 
     if (!manifest.buildId) {
       throw new HostingError('MissingBuildIdError', {
@@ -325,6 +398,8 @@ export class CdnConstruct extends Construct {
       );
     }
 
+    assertCacheGuardIgnoredCookies(props.cacheKeyCookies, props.cacheGuardIgnoredCookies);
+
     // ---- Lambda@Edge function-count validation ----
     // The KVS single-behavior model removed the per-route cache-behavior and
     // response-headers-policy caps that used to need running-total accounting,
@@ -362,25 +437,6 @@ export class CdnConstruct extends Construct {
     // Function redirect table or 100-entry cap anymore.
 
     // ---- Build ID rewrite function ----
-    // SPA fallback: when true, navigation requests (no file extension) are
-    // rewritten to /index.html so a client-side router can deep-link any
-    // path. When false, each path resolves to its own <path>/index.html
-    // (directory-index) — correct for multi-page static sites. Asset
-    // requests (.js, .css) pass through unchanged either way so missing
-    // assets correctly 403/404 instead of serving HTML.
-    //
-    // Prefer the adapter's explicit `staticAssets.spaFallback` signal (the
-    // adapter is the only layer that knows the framework's routing model).
-    // Fall back to the legacy heuristic — static-only AND no errorPages —
-    // for adapters that don't yet declare it. This coupling of "has error
-    // pages" to "is a SPA" was the original misclassification: a multi-page
-    // static site with no custom 404 was wrongly treated as a SPA.
-    const isSpaFallback =
-      manifest.staticAssets.spaFallback ??
-      (!hasCompute &&
-        (manifest.errorPages === undefined ||
-          Object.keys(manifest.errorPages).length === 0));
-
     // Multi-page static site (not SPA) that emitted no 404.html of its
     // own AND whose user supplied no custom notFound page → fill the gap
     // with a built-in default 404 so missing paths render a branded page
@@ -388,13 +444,10 @@ export class CdnConstruct extends Construct {
     // are excluded (their miss correctly serves index.html at 200); SSR
     // sites already have SSR_ERROR_PAGE_HTML. Precedence:
     // user errorPages.notFound > framework errorPages[404] > this default.
-    const hasFrameworkNotFound = !!manifest.errorPages?.[404];
-    const hasUserNotFound = !!props.customErrorPages?.notFound;
-    const needsDefaultNotFound =
-      !hasCompute &&
-      !isSpaFallback &&
-      !hasFrameworkNotFound &&
-      !hasUserNotFound;
+    // The same decision every other door makes (see `default_not_found.ts`).
+    const needsDefaultNotFound = needsDefaultNotFoundPage(manifest, {
+      userNotFound: !!props.customErrorPages?.notFound,
+    });
     this.defaultNotFoundPageHtml = needsDefaultNotFound
       ? DEFAULT_NOT_FOUND_PAGE_HTML
       : undefined;
@@ -403,7 +456,7 @@ export class CdnConstruct extends Construct {
     // handled by the single KVS edge router (see the "KVS edge routing"
     // section below). The legacy per-behavior CloudFront Functions
     // (createViewerRequestFunction / createViewerResponseFunction /
-    // forwardedHostFunction) are no longer created. `isSpaFallback`,
+    // forwardedHostFunction) are no longer created.
     // `manifestRedirects`, `skewEnabled`, `skewMaxAge`, and `wwwRedirect`
     // flow into the router's KVS data instead.
 
@@ -417,16 +470,19 @@ export class CdnConstruct extends Construct {
       originId: ORIGIN_ID.s3,
     });
 
-    // SSR Lambda goes through API Gateway REST API + STREAM mode instead of
-    // OAC + Function URL. OAC SigV4 includes the body hash; Function URL
-    // recomputes it from received bytes and the two diverge, returning 403
-    // on every non-empty POST/PUT/PATCH. REST API uses lambda:InvokeFunction
-    // (no body re-hash) and is currently the only API GW flavor that
-    // supports ResponseTransferMode.STREAM for Lambda proxy integrations.
+    // SSR Lambda goes through API Gateway REST API instead of OAC + Function
+    // URL. OAC SigV4 includes the body hash; Function URL recomputes it from
+    // received bytes and the two diverge, returning 403 on every non-empty
+    // POST/PUT/PATCH. REST API uses lambda:InvokeFunction (no body re-hash)
+    // and is currently the only API GW flavor that supports
+    // ResponseTransferMode.STREAM for Lambda proxy integrations.
     //
-    // The Lambda must be built with a payload-v1 converter + streaming
-    // wrapper (REST API sends v1; most adapters default to v2). Image-opt
-    // and other GET-only compute stay on OAC + FURL.
+    // The Lambda must read the payload-v1 event (REST API sends v1; most
+    // adapters default to v2). A streaming server (a streaming wrapper, the
+    // Lambda Web Adapter in `response_stream` mode) is integrated in STREAM
+    // mode; a buffered handler with a plain proxy integration (see
+    // `serverStreaming`). Image-opt and other GET-only compute stay on OAC +
+    // FURL.
     const computeOrigins = new Map<string, IOrigin>();
     const hasSsr = (name: 'default' | 'server'): boolean =>
       Boolean(props.computeFunctions?.has(name) || props.computeWebFunctions?.has(name));
@@ -437,71 +493,116 @@ export class CdnConstruct extends Construct {
         : undefined;
     const ssrWebFunction = ssrComputeName ? props.computeWebFunctions?.get(ssrComputeName) : undefined;
 
-    // Hoisted out of the SSR branch so the IPX image Lambda can share the SAME
-    // API Gateway (see the image-origin wiring below). `restApi`/`apiHostname`
-    // are set only when an SSR compute exists; `originVerifySecret` is the
-    // deterministic CloudFront→APIGW auth token both integrations reuse.
-    let restApi: RestApi | undefined;
-    let apiHostname: string | undefined;
-    // Origin verification secret — prevents direct APIGW access bypassing
-    // CloudFront's security headers (CSP/HSTS). Requests without this
-    // header are rejected by the APIGW resource policy.
-    // Deterministic: derived from stack + construct path to avoid
-    // CloudFormation churn on every deploy. Bump the version suffix to rotate.
-    const originVerifySecret = createHash('sha256')
-      .update(Stack.of(this).stackName)
-      .update(this.node.path)
-      .update('origin-verify-v1')
-      .digest('hex');
+    // Origin verification — prevents direct APIGW access bypassing
+    // CloudFront's security headers (CSP/HSTS), WAF, geo restriction and
+    // access logs. Each REST API's resource policy rejects any request whose
+    // `Referer` isn't the secret CloudFront injects as an origin custom header.
+    //
+    // The secret is random, generated once per deployment by Secrets Manager,
+    // and read at deploy time through a `{{resolve:secretsmanager:…}}` dynamic
+    // reference by both the policy and the CloudFront origin — it is in no
+    // template and not derivable from the stack name or construct path. The
+    // SSR and IPX origins each get their own secret on their own REST API, so
+    // one origin's value can't reach the other's Lambda.
+    // `serverOrigin.verifySecretRotation` replaces both secrets (see
+    // `createOriginVerifySecret`); the policy change is part of the RestApi
+    // template, so CDK's deployment hash redeploys the stage with it.
+    const serverOriginOpts = props.serverOrigin ?? {};
+    const rotation = serverOriginOpts.verifySecretRotation ?? 0;
+    validateVerifySecretRotation(rotation, 'frontDoor.features.serverOrigin');
+    // The upgrade deploy from the earlier releases' derived value
+    // (`acceptLegacyVerifyHeader`). For this one deploy the Lambda SSR REST
+    // API keeps what edges on the previous distribution config rely on: the
+    // derived value next to the new secret, and (with IPX) the image routes.
+    // Its stage web ACL waits for the next deploy, once every edge sends the
+    // marker the rate rule exempts. (A REST API new in this release, such as
+    // the IPX one, only gets requests from edges on the new config.)
+    const acceptLegacy = serverOriginOpts.acceptLegacyVerifyHeader === true;
+    if (acceptLegacy) {
+      Annotations.of(this).addWarningV2(
+        '@aws-cdk-blocks/hosting:AcceptLegacyVerifyHeader',
+        'Remove frontDoor.features.serverOrigin.acceptLegacyVerifyHeader after this deploy. While it is set, the ' +
+          'server origin also accepts the origin-verify value derived from the stack name and construct path, and ' +
+          'the SSR REST API stage gets no web ACL until the next deploy.',
+      );
+    }
+    const logRetention = serverOriginOpts.logRetention ?? SERVER_ORIGIN_LOG_RETENTION;
+    // Origin custom headers CloudFront adds to every server-origin request:
+    // the secret, and the marker the stage web ACL's rate rule exempts. The
+    // marker is sent with or without a web ACL, so turning `waf` on later (or
+    // removing `acceptLegacyVerifyHeader`) attaches the ACL to a stage every
+    // edge already marks its requests for.
+    const verifyHeaders = (secret: string): Record<string, string> => ({
+      // CloudFront's customHeaders OVERWRITE any same-named viewer
+      // header (documented), so a client sending `Referer:` cannot
+      // reach the API GW with their own value here.
+      Referer: secret,
+      [SERVER_ORIGIN_MARKER_HEADER]: serverOriginMarkerValue(this),
+    });
+
+    // Stage access logs (opt-in) share one log group across the server-origin
+    // REST APIs; the stage waits for the account-level CloudWatch role.
+    let accessLogGroup: LogGroup | undefined;
+    const accessLogOptions = (): Record<string, unknown> => {
+      if (!serverOriginOpts.accessLogging) return {};
+      accessLogGroup ??= new LogGroup(this, 'ServerOriginAccessLogs', {
+        retention: logRetention,
+        removalPolicy: RemovalPolicy.DESTROY,
+      });
+      return {
+        accessLogDestination: new LogGroupLogDestination(accessLogGroup),
+        accessLogFormat: ApiAccessLogFormat.jsonWithStandardFields(),
+      };
+    };
+    // A REGIONAL web ACL on each server-origin stage, mirroring the
+    // distribution's CDK Blocks-managed web ACL (set only when it has one).
+    let originWaf: ServerOriginWaf | undefined;
+    const protectStage = (api: RestApi, deferWaf: boolean): void => {
+      if (serverOriginOpts.accessLogging) {
+        api.deploymentStage.node.addDependency(ensureApiGatewayAccount(Stack.of(this)));
+      }
+      if (props.originWafRateLimit !== undefined && !deferWaf) {
+        originWaf ??= new ServerOriginWaf(this, 'ServerOriginWaf', {
+          rateLimit: props.originWafRateLimit,
+          logRetention,
+        });
+        originWaf.associate(api.deploymentStage);
+      }
+    };
 
     // REGIONAL: CloudFront is already in front; edge-optimized would
     // double-proxy and cap streaming idle timeout at 30s.
-    const createOriginRestApi = (): RestApi =>
-      new RestApi(this, 'SsrRestApi', {
+    const createOriginRestApi = (id: string, verifySecret: string, legacyVerify: readonly string[] = []): RestApi => {
+      const api = new RestApi(this, id, {
         endpointTypes: [EndpointType.REGIONAL],
-        deployOptions: { stageName: 'prod' },
-        // No per-stack CloudWatch role / AWS::ApiGateway::Account. The stage
-        // doesn't enable execution or access logging, so the role is unused,
-        // and CDK RETAINs it by default — every `cdk destroy` would orphan
-        // one IAM role and eventually exhaust the account's role quota.
-        // (Matches bb-lambda-compute's RestApi.) If stage logging is ever added
-        // here, provision the account role through core's
-        // `ensureApiGatewayAccount` (so the stack keeps ONE shared
-        // ApiGateway::Account) and depend the stage on it — don't re-enable
-        // `cloudWatchRole`.
+        deployOptions: { stageName: 'prod', ...accessLogOptions() },
+        // No per-stack CloudWatch role from CDK. CDK RETAINs it by default —
+        // every `cdk destroy` would orphan one IAM role and eventually exhaust
+        // the account's role quota. (Matches bb-lambda-compute's RestApi.)
+        // When `serverOriginOpts.accessLogging` is on, the account role comes from
+        // `ensureApiGatewayAccount` (ONE shared ApiGateway::Account per stack,
+        // the same one core's access logging uses) and the stage depends on it.
         cloudWatchRole: false,
         // Treat all bodies as binary. Without this, API Gateway base64-encodes
         // request bodies (Lambda then sees 2× size) and re-encodes responses,
         // breaking binary uploads, downloads, and streaming.
         binaryMediaTypes: ['*/*'],
         // Resource policy: ALLOW everything (CloudFront origin reach
-        // hits this), DENY anything missing the deterministic Referer
+        // hits this), DENY anything missing the origin-verify Referer
         // secret CloudFront injects on every origin request. Direct
         // hits to the stage URL surface as 403 from API GW before the
         // Lambda is invoked.
-        policy: new iam.PolicyDocument({
-          statements: [
-            new iam.PolicyStatement({
-              effect: iam.Effect.ALLOW,
-              principals: [new iam.AnyPrincipal()],
-              actions: ['execute-api:Invoke'],
-              resources: ['execute-api:/*'],
-            }),
-            new iam.PolicyStatement({
-              effect: iam.Effect.DENY,
-              principals: [new iam.AnyPrincipal()],
-              actions: ['execute-api:Invoke'],
-              resources: ['execute-api:/*'],
-              conditions: {
-                StringNotEquals: {
-                  [`aws:Referer`]: originVerifySecret,
-                },
-              },
-            }),
-          ],
-        }),
+        policy: originVerifyPolicy([verifySecret, ...legacyVerify]),
       });
+      // The API that still accepts the legacy value still gets requests from
+      // edges that send no marker, so its web ACL waits for the next deploy.
+      protectStage(api, legacyVerify.length > 0);
+      return api;
+    };
 
+    // The Lambda SSR REST API, which also carries the IPX routes during an
+    // `acceptLegacyVerifyHeader` upgrade (see the image wiring below).
+    let ssrRestApi: RestApi | undefined;
     if (ssrWebFunction && ssrComputeName) {
       // Web Function SSR: CloudFront signs every origin request with the
       // function's OAC (IamAuth endpoint); the resource policy granting this
@@ -516,10 +617,29 @@ export class CdnConstruct extends Construct {
         props.computeAliases?.get(ssrComputeName) ??
         props.computeFunctions.get(ssrComputeName)!;
 
-      restApi = createOriginRestApi();
+      const ssrVerify = createOriginVerifySecret(
+        this,
+        'SsrOriginVerifySecret',
+        'The Referer header value CloudFront sends to the server (SSR) origin REST API.',
+        rotation,
+      ).value;
+      // Edges on the previous distribution config still send the derived
+      // value to this API, so it alone accepts it during the upgrade.
+      const restApi = createOriginRestApi(
+        'SsrRestApi',
+        ssrVerify,
+        acceptLegacy ? [legacyOriginVerifyValue(this)] : [],
+      );
+      ssrRestApi = restApi;
+      // The integration must match how the server answers. STREAM reads the
+      // response-stream framing (a JSON prelude, a delimiter, the body); a
+      // plain proxy integration reads the `{ statusCode, headers, body }`
+      // object a buffered handler returns. Given the other's answer, neither
+      // serves a request: a buffered handler behind STREAM answers 502 on
+      // every path.
       const integration = new LambdaIntegration(ssrFn, {
         proxy: true,
-        responseTransferMode: ResponseTransferMode.STREAM,
+        ...(props.serverStreaming !== false ? { responseTransferMode: ResponseTransferMode.STREAM } : {}),
       });
       // Wire root + {proxy+} manually. CDK's addProxy({ anyMethod: true })
       // attaches a MOCK integration to the root (not our LambdaIntegration),
@@ -529,17 +649,12 @@ export class CdnConstruct extends Construct {
 
       // restApi.url is "https://{id}.execute-api.{region}.amazonaws.com/{stage}/";
       // HttpOrigin needs the bare host.
-      apiHostname = Fn.select(2, Fn.split('/', restApi.url));
+      const apiHostname = Fn.select(2, Fn.split('/', restApi.url));
       computeOrigins.set(
         ssrComputeName,
         new HttpOrigin(apiHostname, {
           originPath: `/${restApi.deploymentStage.stageName}`,
-          // CloudFront's customHeaders OVERWRITE any same-named viewer
-          // header (documented), so a client sending `Referer:` cannot
-          // reach the API GW with their own value here.
-          customHeaders: {
-            Referer: originVerifySecret,
-          },
+          customHeaders: verifyHeaders(ssrVerify),
         }),
       );
     }
@@ -556,31 +671,26 @@ export class CdnConstruct extends Construct {
       }
     }
 
-    // ---- IPX image Lambda on the SHARED SSR API Gateway (issue #2) ----
+    // ---- IPX image Lambda on its own API Gateway (issue #2) ----
     // The Nuxt IPX optimizer embeds a REMOTE source as an unencoded path
     // segment (`/_ipx/s_256x256/https://host/…`). An OAC Function URL signs
     // SigV4 over the canonical path; the literal `://` canonicalizes
     // differently on CloudFront vs the Function URL, so the signatures diverge
     // and the Lambda is never invoked (403 InvalidSignatureException). API
     // Gateway authorizes with the origin-verify Referer header instead of a
-    // path signature, so a `://` in the path is inert. Attach the IPX Lambda
-    // as a dedicated `<baseURL>/{proxy+}` resource on the SAME RestApi the SSR
-    // Lambda already uses (no new API GW), and point the image origin at that
-    // shared host. Scoped to IPX only: detected by `imageOptimization.baseURL`
+    // path signature, so a `://` in the path is inert. The IPX Lambda gets a
+    // dedicated REST API with its OWN origin-verify secret (so the SSR value
+    // can't invoke it, nor the IPX value the SSR Lambda), wired as
+    // `<baseURL>` + `<baseURL>/{proxy+}`, and the image origin points at that
+    // host. Scoped to IPX only: detected by `imageOptimization.baseURL`
     // (Nuxt sets it; Next's OpenNext image bundle does not and speaks Function
     // URL v2 events, so it stays on its Function URL). Requires an SSR compute
-    // (hence a RestApi) — a static-only Nuxt deploy keeps the Function URL.
+    // (Lambda or Web Function) — a static-only Nuxt deploy keeps the Function URL.
     const ipxBaseUrl = manifest.imageOptimization?.baseURL;
     const ipxFn = props.computeFunctions?.get('image-optimization');
-    if (ipxBaseUrl && ipxFn && ssrWebFunction && !restApi) {
-      // Web Function SSR needs no API Gateway, but the IPX Lambda still does
-      // (see above) — give it a REST API of its own.
-      restApi = createOriginRestApi();
-      apiHostname = Fn.select(2, Fn.split('/', restApi.url));
-    }
-    if (ipxBaseUrl && ipxFn && (!restApi || !apiHostname)) {
-      // IPX is configured but there's no SSR compute (hence no shared RestApi)
-      // to ride — a static-only Nuxt deploy. The IPX Lambda stays on its OAC
+    if (ipxBaseUrl && ipxFn && !ssrComputeName) {
+      // IPX is configured but there's no SSR compute to ride — a static-only
+      // Nuxt deploy. The IPX Lambda stays on its OAC
       // Function URL, where an unencoded `://` in a remote source path can
       // recur as a SigV4 403 (issue #2). Nudge at build time so the operator
       // isn't left debugging a non-obvious runtime 403.
@@ -588,31 +698,44 @@ export class CdnConstruct extends Construct {
         `⚠️  imageOptimization.baseURL (${ipxBaseUrl}) is set but no SSR compute ` +
           `exists — the IPX image Lambda will use a Function URL origin, where ` +
           `remote sources with reserved chars can hit a SigV4 403 (issue #2). ` +
-          `Deploy with SSR compute to route IPX through the shared API Gateway.\n`,
+          `Deploy with SSR compute to route IPX through its own API Gateway.\n`,
       );
     }
-    if (ipxBaseUrl && ipxFn && restApi && apiHostname) {
+    if (ipxBaseUrl && ipxFn && ssrComputeName) {
+      const ipxVerify = createOriginVerifySecret(
+        this,
+        'ImageOriginVerifySecret',
+        'The Referer header value CloudFront sends to the image (IPX) origin REST API.',
+        rotation,
+      ).value;
+      const ipxApi = createOriginRestApi('ImageRestApi', ipxVerify);
       const ipxIntegration = new LambdaIntegration(ipxFn, { proxy: true });
       // e.g. baseURL '/_ipx' → resource path segments ['_ipx'] + '{proxy+}'.
-      // API Gateway matches this more-specific resource ahead of the SSR
-      // root `{proxy+}`, so `/_ipx/...` hits the IPX Lambda and everything
-      // else falls through to the SSR Lambda.
       const segments = ipxBaseUrl.split('/').filter(Boolean);
-      let node = restApi.root;
-      for (const seg of segments) {
-        node = node.getResource(seg) ?? node.addResource(seg);
-      }
-      // The IPX Lambda needs the prefix itself (it matches `/_ipx`), so wire
-      // ANY on both the prefix root and its `{proxy+}` catch-all.
-      node.addMethod('ANY', ipxIntegration);
-      node.addResource('{proxy+}').addMethod('ANY', ipxIntegration);
+      const addIpxRoutes = (api: RestApi): void => {
+        let node = api.root;
+        for (const seg of segments) {
+          node = node.getResource(seg) ?? node.addResource(seg);
+        }
+        // The IPX Lambda needs the prefix itself (it matches `/_ipx`), so wire
+        // ANY on both the prefix root and its `{proxy+}` catch-all.
+        node.addMethod('ANY', ipxIntegration);
+        node.addResource('{proxy+}').addMethod('ANY', ipxIntegration);
+      };
+      addIpxRoutes(ipxApi);
+      // Earlier releases served IPX from the SSR REST API. During the
+      // `acceptLegacyVerifyHeader` upgrade, edges still on the previous origin
+      // config send `<baseURL>/...` there, so keep those routes for this one
+      // deploy; otherwise its `{proxy+}` would hand image requests to the SSR
+      // Lambda. API Gateway matches the more specific `<baseURL>` resource first.
+      if (acceptLegacy && ssrRestApi) addIpxRoutes(ssrRestApi);
 
-      // Override the image origin (was the Function URL) to the shared API GW.
+      // Override the image origin (was the Function URL) to the IPX API GW.
       computeOrigins.set(
         'image-optimization',
-        new HttpOrigin(apiHostname, {
-          originPath: `/${restApi.deploymentStage.stageName}`,
-          customHeaders: { Referer: originVerifySecret },
+        new HttpOrigin(Fn.select(2, Fn.split('/', ipxApi.url)), {
+          originPath: `/${ipxApi.deploymentStage.stageName}`,
+          customHeaders: verifyHeaders(ipxVerify),
         }),
       );
     }
@@ -676,6 +799,19 @@ export class CdnConstruct extends Construct {
       'next-router-segment-prefetch',
       'next-action',
     ];
+    // With an image origin, the router writes a digest of the Accept value it
+    // sends the image origin into IMAGE_ACCEPT_CACHE_KEY_HEADER on image routes
+    // (and drops that header on all others). Image requests reach the image origin through the default
+    // behavior, so this cache policy is their cache key: without the header the
+    // first viewer's format would be served to every later one (CloudFront
+    // ignores `Vary: Accept`). `accept` itself stays out of the key, so pages
+    // keep one cache entry whatever `Accept` a browser sends.
+    // It takes a cache-key header slot only when one is free: an app already at
+    // the cap with its own cacheKeyHeaders keeps synthesizing as before, with a
+    // warning that the image format isn't in the key. Without an image origin
+    // the router leaves the header alone, so a caller-defined cacheKeyHeaders
+    // entry of the same name keeps working.
+    const hasImageOrigin = computeOrigins.has('image-optimization');
     const RESERVED_SSR_CACHE_COOKIES = [
       '__prerender_bypass',
       '__next_preview_data',
@@ -699,6 +835,27 @@ export class CdnConstruct extends Construct {
     const extraCacheKeyCookies = [
       ...new Set(props.cacheKeyCookies ?? []),
     ].filter((c) => !ROUTER_RESERVED_COOKIES.includes(c));
+    if (hasImageOrigin && extraCacheKeyHeaders.includes(IMAGE_ACCEPT_CACHE_KEY_HEADER)) {
+      throw new HostingError('ReservedCacheKeyHeaderError', {
+        message:
+          `cdn.cacheKeyHeaders includes '${IMAGE_ACCEPT_CACHE_KEY_HEADER}', which the edge router reserves for ` +
+          'the image cache key when the app has an image optimizer: it replaces the value on image routes and ' +
+          'drops it on every other route, so pages could not vary by it.',
+        resolution: 'Send that value in a header with another name and list that name in cacheKeyHeaders.',
+      });
+    }
+    const keyImageAccept =
+      hasImageOrigin &&
+      extraCacheKeyHeaders.length + RESERVED_SSR_CACHE_HEADERS.length < CLOUDFRONT_CACHE_KEY_HEADER_CAP;
+    if (hasImageOrigin && !keyImageAccept) {
+      Annotations.of(this).addWarningV2(
+        '@aws-cdk-blocks/hosting:ImageAcceptNotInCacheKey',
+        `cdn.cacheKeyHeaders uses every cache-key header slot, so ${IMAGE_ACCEPT_CACHE_KEY_HEADER} is not in the ` +
+          'cache key: CloudFront serves one cached image format per image URL, whatever the viewer accepts. ' +
+          `Free a slot (at most ${CLOUDFRONT_CACHE_KEY_HEADER_CAP - RESERVED_SSR_CACHE_HEADERS.length - 1} cacheKeyHeaders), ` +
+          'or raise quotas.cacheKeyHeaders if AWS granted your account a higher limit.',
+      );
+    }
     const hasCacheKeyCredentials =
       extraCacheKeyHeaders.length > 0 || extraCacheKeyCookies.length > 0;
     // ssrDefaultTtl may be an unresolved CDK token. Same-unit conversion
@@ -796,8 +953,12 @@ export class CdnConstruct extends Construct {
     //   (preserves the safe default; SSR routes that forget to set
     //   Cache-Control still don't accidentally cache personalized
     //   responses)
-    // - maxTtl: 1 year — clamps any wild origin values (e.g. corrupted
-    //   Cache-Control: s-max-age=999999999) to at most a year.
+    // - maxTtl: 1 day — clamps any wild origin values (e.g. corrupted
+    //   Cache-Control: s-max-age=999999999, or a framework's 1-year
+    //   `s-maxage` on prerendered HTML) to at most a day, which bounds how
+    //   long any one edge entry can be served. Frameworks revalidate in the
+    //   background (stale-while-revalidate), so a shorter clamp costs an
+    //   origin request per object per day at most.
     //
     // Content negotiation is handled by enableAcceptEncodingBrotli/Gzip
     // flags — CloudFront normalizes the Accept-Encoding header into
@@ -818,7 +979,7 @@ export class CdnConstruct extends Construct {
             'SSR/ISR/SWR: honor origin Cache-Control; key on Next.js router headers',
           minTtl: Duration.seconds(0),
           defaultTtl: props.ssrDefaultTtl ?? Duration.seconds(0),
-          maxTtl: Duration.days(365),
+          maxTtl: Duration.days(1),
           headerBehavior: CacheHeaderBehavior.allowList(
             'rsc',
             'next-router-prefetch',
@@ -832,6 +993,9 @@ export class CdnConstruct extends Construct {
             // cache key for correctness.
             // See: node_modules/@opennextjs/aws/dist/core/routing/cacheInterceptor.js
             'next-action',
+            // The viewer's Accept, on image routes (see
+            // RESERVED_SSR_CACHE_HEADERS above).
+            ...(keyImageAccept ? [IMAGE_ACCEPT_CACHE_KEY_HEADER] : []),
             // Caller-supplied credential-bearing headers (e.g. 'authorization')
             // so authenticated SSR responses vary per credential in the key.
             ...extraCacheKeyHeaders,
@@ -895,7 +1059,7 @@ export class CdnConstruct extends Construct {
     // distribution would burn that scarce account-wide limit (and fails to
     // deploy once the account is at the cap). `CACHING_OPTIMIZED` honors the
     // origin `Cache-Control` (immutable assets cache up to 1y); its `minTtl: 1s`
-    // can briefly edge-cache the `no-cache` HTML, but that is SAFE across
+    // can briefly edge-cache the `max-age=0, must-revalidate` HTML, but that is SAFE across
     // deploys: every static request — HTML included — is rewritten to
     // `/builds/<buildId>/...` BEFORE the cache lookup, so the cache key is
     // build-scoped and a redeploy (new buildId) yields a new key rather than
@@ -948,7 +1112,11 @@ export class CdnConstruct extends Construct {
     // server Lambda (which doesn't contain the split routes → 500).
     const edgeTargets = new Set(props.routeEdgeFunctions?.keys() ?? []);
 
-    const kvsEntries = buildKvsEntries({
+    // Build the service-agnostic HostingPlan (origins + route table +
+    // policies + release), then RENDER it onto CloudFront's KVS. The plan is the
+    // single source of routing truth every front-door adapter shares; CloudFront
+    // is one renderer of it.
+    const plan = buildHostingPlan({
       manifest,
       buildId,
       hasServer: Boolean(taggedServerOrigin),
@@ -956,6 +1124,8 @@ export class CdnConstruct extends Construct {
       wwwRedirect: props.wwwRedirect,
       skewEnabled,
       edgeTargets,
+    });
+    const kvsEntries = renderKvsEntries(plan, {
       // Tunable route-table budget (issue #8) — raise via quotas.maxRouteChunks
       // for a very large site after verifying edge-function compute headroom.
       maxChunksPerTable: props.quotas?.maxRouteChunks,
@@ -968,7 +1138,7 @@ export class CdnConstruct extends Construct {
 
     // ---- Router functions (build-independent; routing data lives in KVS) ----
     const routerRequestFn = new CloudFrontFunction(this, 'KvsRouterRequest', {
-      code: FunctionCode.fromInline(generateKvsRouterRequestCode()),
+      code: FunctionCode.fromInline(generateKvsRouterRequestCode({ imageAcceptKey: keyImageAccept })),
       runtime: CLOUDFRONT_FUNCTION_RUNTIME,
       keyValueStore: routeStore,
       comment: 'KVS edge router: origin selection + build-id rewrite',
@@ -1217,7 +1387,8 @@ export class CdnConstruct extends Construct {
 
     // ---- Error responses ----
     // Four modes:
-    //  1. Compute origin → 502/503/504 → custom error page (preserves status).
+    //  1. Compute origin → 502/504 (CloudFront's when the server fails) →
+    //     custom error page (preserves status); 500/503 pass through.
     //  2. Static deploy WITH `manifest.errorPages` (Next.js `output: 'export'`,
     //     Astro static, etc.) → 403/404 → /404.html with status 404. S3
     //     with OAC returns 403 (not 404) for missing keys, so both must
@@ -1257,13 +1428,19 @@ export class CdnConstruct extends Construct {
         ? [
             // S3 with OAC returns 403 for missing keys — map to the
             // custom 404 page so deep links render the framework's
-            // not-found page instead of a raw CloudFront error.
-            {
-              httpStatus: 403,
-              responseHttpStatus: 404,
-              responsePagePath: `/builds/${buildId}${manifest.errorPages?.[404] ?? '/index.html'}`,
-              ttl: Duration.seconds(0),
-            },
+            // not-found page instead of a raw CloudFront error. Skipped
+            // when the default page already maps 403 (a site that ships a
+            // 500 page but no 404 page): one response per error code.
+            ...(needsDefaultNotFound
+              ? []
+              : [
+                  {
+                    httpStatus: 403,
+                    responseHttpStatus: 404,
+                    responsePagePath: `/builds/${buildId}${manifest.errorPages?.[404] ?? '/index.html'}`,
+                    ttl: Duration.seconds(0),
+                  },
+                ]),
             ...(manifest.errorPages?.[404]
               ? [
                   {
@@ -1288,60 +1465,50 @@ export class CdnConstruct extends Construct {
         : []),
       ...(hasCompute
         ? [
-            // 500: Don't cache Lambda 500s — they're likely transient.
-            // Image-opt Lambda returns 500 for missing images; caching
-            // that error would serve stale errors to all users.
-            {
-              httpStatus: 500,
-              responseHttpStatus: 500,
-              responsePagePath: `/builds/${buildId}/${ERROR_PAGE_KEY}`,
-              ttl: Duration.seconds(0),
-            },
+            // 502 / 504 only: CloudFront generates these when the server
+            // function crashes, returns an invalid response or times out, and
+            // their body is CloudFront's own, so the static page replaces it.
+            // A 502 / 504 the server or the backend sends itself (e.g. the
+            // RPC's HandlerTimeoutError) is replaced too: CloudFront error
+            // responses apply to every path. 500 and 503 are left alone: the
+            // server usually answers them itself (an API route's JSON error,
+            // the framework's own error page, a maintenance response), and
+            // mapping them would replace those bodies on `/api/*` and the
+            // proxied RPC (`/cdk-blocks/*`) too. A 500 that API Gateway
+            // answers (Lambda rejected the invocation, e.g. throttled) and a
+            // 503 that CloudFront generates (a function or Lambda@Edge error)
+            // then pass through with their own bodies. An app that wants a
+            // page for a 500 sets `errorPages.serverError`.
+            // The error caching minimum TTL is 0 for all of them (see
+            // withServerErrorsNotCached, which adds TTL-only entries for 500,
+            // 501 and 503). A response that sets max-age, s-maxage or
+            // Expires is still cached for that time; the SSR cache guard
+            // rewrites a credentialed or cookie-setting one to
+            // private, no-store.
             {
               httpStatus: 502,
               responseHttpStatus: 502,
               responsePagePath: `/builds/${buildId}/${ERROR_PAGE_KEY}`,
-              ttl: Duration.seconds(10),
-            },
-            {
-              httpStatus: 503,
-              responseHttpStatus: 503,
-              responsePagePath: `/builds/${buildId}/${ERROR_PAGE_KEY}`,
-              ttl: Duration.seconds(10),
+              ttl: Duration.seconds(0),
             },
             {
               httpStatus: 504,
               responseHttpStatus: 504,
               responsePagePath: `/builds/${buildId}/${ERROR_PAGE_KEY}`,
-              ttl: Duration.seconds(10),
+              ttl: Duration.seconds(0),
             },
           ]
         : []),
     ];
 
     // ---- Custom error pages (user-provided) ----
-    if (props.customErrorPages?.notFound) {
-      errorResponses.push({
-        httpStatus: 404,
-        responseHttpStatus: 404,
-        responsePagePath: `/builds/${buildId}/404.html`,
-        ttl: Duration.seconds(0),
-      });
-    }
-    if (props.customErrorPages?.serverError) {
-      // For compute (SSR) stacks, the default 502/503/504 error pages are
-      // already wired above; only add 500 with the custom page.
-      // For static/SPA stacks, add all server error statuses.
-      const serverErrorStatuses = hasCompute ? [500] : [500, 502, 503, 504];
-      for (const status of serverErrorStatuses) {
-        errorResponses.push({
-          httpStatus: status,
-          responseHttpStatus: status,
-          responsePagePath: `/builds/${buildId}/500.html`,
-          ttl: Duration.seconds(10),
-        });
-      }
-    }
+    // Shared with `cf.errorPages` (a bring-your-own door): see error_responses.ts.
+    // For compute (SSR) stacks, the default 502/504 error pages are
+    // already wired above; only 500 gets the custom page (503 passes through).
+    errorResponses.push(...customErrorResponses(props.customErrorPages, { pathPrefix: `/builds/${buildId}`, hasCompute }));
+    // A server's 5xx is never cached: the error caching minimum TTL is 0 for
+    // 500-504, keeping each response's page (see withServerErrorsNotCached).
+    const distributionErrorResponses = hasCompute ? withServerErrorsNotCached(errorResponses) : errorResponses;
 
 
     // ---- Distribution ----
@@ -1353,13 +1520,18 @@ export class CdnConstruct extends Construct {
           : undefined,
       httpVersion: HttpVersion.HTTP2_AND_3,
       priceClass: props.priceClass ?? PriceClass.PRICE_CLASS_100,
-      minimumProtocolVersion: SecurityPolicyProtocol.TLS_V1_2_2021,
+      // `minimumProtocolVersion` is part of the viewer certificate, so it is set
+      // only with a custom certificate. Without one the distribution uses the
+      // CloudFront default certificate, whose security policy is fixed at
+      // TLSv1: aws-cdk-lib ignores the setting and warns
+      // (`@aws-cdk/aws-cloudfront:minimumProtocolVersionWithoutCertificate`).
       ...(props.certificate && props.domainName
         ? {
             domainNames: Array.isArray(props.domainName)
               ? props.domainName
               : [props.domainName],
             certificate: props.certificate,
+            minimumProtocolVersion: SecurityPolicyProtocol.TLS_V1_2_2021,
           }
         : {}),
       ...(props.webAclArn
@@ -1376,12 +1548,12 @@ export class CdnConstruct extends Construct {
       ...(props.geoRestriction
         ? {
             geoRestriction:
-              props.geoRestriction.type === 'whitelist'
+              props.geoRestriction.type === 'whitelist' || props.geoRestriction.type === 'allowlist'
                 ? GeoRestriction.allowlist(...props.geoRestriction.countries)
                 : GeoRestriction.denylist(...props.geoRestriction.countries),
           }
         : {}),
-      errorResponses: errorResponses.length > 0 ? errorResponses : undefined,
+      errorResponses: distributionErrorResponses.length > 0 ? distributionErrorResponses : undefined,
     });
 
     // ---- Standard logging v2 (opt-in) ----
@@ -1533,7 +1705,8 @@ export class CdnConstruct extends Construct {
     // build's hashed assets → 403. This is not Next-specific — it also hits
     // Nuxt `routeRules` swr/isr and Astro SSR (see the field doc in
     // manifest/types.ts). Pure-static deploys (no compute) serve HTML from S3
-    // with `no-cache`, so they need no invalidation and get none.
+    // with `max-age=0, must-revalidate` under the build's own key, so they
+    // need no invalidation and get none.
     //
     // Default: `['/*']` for any deploy with compute; nothing for pure-static.
     // `manifest.invalidationPaths` OVERRIDES the default — set explicit

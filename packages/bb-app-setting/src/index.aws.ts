@@ -4,16 +4,19 @@
 import {
 	SSMClient,
 	GetParameterCommand,
+	ParameterNotFound,
 	PutParameterCommand,
 } from '@aws-sdk/client-ssm';
-import { Scope, registerSdkIdentifiers, getSdkIdentifiers, installClientUserAgent, blocksError } from '@aws-blocks/core';
-import type { ScopeParent } from '@aws-blocks/core';
+import type { GetParameterCommandOutput } from '@aws-sdk/client-ssm';
+import { Scope, registerSdkIdentifiers, getSdkIdentifiers, installClientUserAgent, blocksError } from '@aws-cdk-blocks/core';
+import type { ScopeParent } from '@aws-cdk-blocks/core';
 import type { StandardSchemaV1 } from '@standard-schema/spec';
 import { AppSettingErrors } from './errors.js';
 import type { AppSettingOptions, InternalAppSettingOptions } from './types.js';
+import { assertSecretValueNotEmpty, assertValueWithinSizeLimit, serializeValue } from './validation.js';
 import { BB_NAME, BB_VERSION } from './version.js';
-import { Logger } from '@aws-blocks/bb-logger';
-import type { ChildLogger } from '@aws-blocks/bb-logger';
+import { Logger } from '@aws-cdk-blocks/bb-logger';
+import type { ChildLogger } from '@aws-cdk-blocks/bb-logger';
 
 // Re-export public types from types module (canonical source)
 export { AppSettingErrors } from './errors.js';
@@ -48,7 +51,7 @@ async function validateSchema<T>(schema: StandardSchemaV1<T> | undefined, value:
  * `Secret`, the recommended home for credentials.
  *
  * **When NOT to use:** If you need structured key-value data with conditional
- * writes and queries, use `KVStore` or `DistributedTable`.
+ * writes and queries, use `KVStore`.
  *
  * **Best practices:**
  * - One AppSetting per logical configuration value
@@ -61,7 +64,7 @@ async function validateSchema<T>(schema: StandardSchemaV1<T> | undefined, value:
 export class AppSetting<T = string> extends Scope {
 	/**
 	 * Reference an SSM parameter created and owned **outside this stack** (e.g. a
-	 * connection string seeded by `ensureSecrets` before deploy). At runtime this
+	 * connection string stored by `npm run db -- connect --stage`). At runtime this
 	 * reads the value like any other setting; the construct-time behavior (no
 	 * create/seed/tag/delete, read-only grant) is applied by the CDK variant. The
 	 * factory exists on every variant so app code uses one API across dev/deploy.
@@ -114,15 +117,24 @@ export class AppSetting<T = string> extends Scope {
 	 * ```
 	 */
 	async get(): Promise<T> {
-		const result = await this.client.send(new GetParameterCommand({
-			Name: getSdkIdentifiers(this).parameterName,
-			WithDecryption: this.isSecret,
-		}));
+		const parameterName = getSdkIdentifiers(this).parameterName;
+		let result: GetParameterCommandOutput;
+		try {
+			result = await this.client.send(new GetParameterCommand({
+				Name: parameterName,
+				WithDecryption: this.isSecret,
+			}));
+		} catch (e) {
+			if (e instanceof ParameterNotFound || (e instanceof Error && e.name === 'ParameterNotFound')) {
+				throw blocksError(AppSettingErrors.ParameterNotFound, `Parameter "${parameterName}" does not exist`);
+			}
+			throw e;
+		}
 
 		this.client.config.customUserAgent = this.buildUserAgentChain();
 		const raw = result.Parameter?.Value;
 		if (raw === undefined || raw === null) {
-			throw blocksError(AppSettingErrors.ParameterNotFound, `Parameter "${getSdkIdentifiers(this).parameterName}" has no value`);
+			throw blocksError(AppSettingErrors.ParameterNotFound, `Parameter "${parameterName}" has no value`);
 		}
 
 		let value: T;
@@ -147,7 +159,8 @@ export class AppSetting<T = string> extends Scope {
 	 * the value is validated before writing.
 	 *
 	 * @param value - The new value to store.
-	 * @throws {AppSettingErrors.ValidationFailed} If schema validation fails or value exceeds 4 KB.
+	 * @throws {AppSettingErrors.ValidationFailed} If schema validation fails, the value has no JSON representation (e.g. `undefined`, a function, a bigint), or the value exceeds 4 KB.
+	 *   Also if a `secret: true` setting is given an empty string, which `get()` would refuse.
 	 *
 	 * @example
 	 * ```typescript
@@ -157,8 +170,14 @@ export class AppSetting<T = string> extends Scope {
 	 */
 	async put(value: T): Promise<void> {
 		await validateSchema(this.schema, value);
+		// get() refuses an empty secret; reject it here, as the mock does.
+		assertSecretValueNotEmpty(value, this.isSecret);
 
-		const serialized = JSON.stringify(value);
+		// Same checks, at the same points, as the mock (see validation.ts): a value
+		// with no JSON form or an oversized value fails with ValidationFailed
+		// before reaching SSM.
+		const serialized = serializeValue(value);
+		assertValueWithinSizeLimit(serialized, this.isSecret);
 
 		await this.client.send(new PutParameterCommand({
 			Name: getSdkIdentifiers(this).parameterName,

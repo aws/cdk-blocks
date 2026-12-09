@@ -1,3 +1,6 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 /**
  * MonitoringConstruct — alarm-wiring assertions.
  *
@@ -22,8 +25,8 @@
  */
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
-import { App, Duration, Stack } from 'aws-cdk-lib';
-import { Match, Template } from 'aws-cdk-lib/assertions';
+import { Annotations as CdkAnnotations, App, Duration, Stack } from 'aws-cdk-lib';
+import { Match, Template, Annotations } from 'aws-cdk-lib/assertions';
 import { Distribution } from 'aws-cdk-lib/aws-cloudfront';
 import { S3Origin } from 'aws-cdk-lib/aws-cloudfront-origins';
 import { Bucket } from 'aws-cdk-lib/aws-s3';
@@ -34,6 +37,8 @@ import {
 } from 'aws-cdk-lib/aws-lambda';
 import { Queue } from 'aws-cdk-lib/aws-sqs';
 import * as subs from 'aws-cdk-lib/aws-sns-subscriptions';
+import { Topic } from 'aws-cdk-lib/aws-sns';
+import { SnsAction } from 'aws-cdk-lib/aws-cloudwatch-actions';
 import { MonitoringConstruct } from './monitoring_construct.js';
 
 const createStack = (): Stack => {
@@ -57,6 +62,11 @@ const newLambda = (stack: Stack, id: string): LambdaFunction => {
     code: Code.fromInline('exports.handler = async () => ({})'),
   });
 };
+
+// The trailing `[ack: <id>]` tag addInfoV2 appends. Anchored on the tag with
+// `$`: the id also appears inside the message (the acknowledge remedy).
+const NO_SUBSCRIBER_INFO_ID = '@aws-cdk-blocks/hosting:MonitoringAlarmTopicHasNoSubscribers';
+const NO_SUBSCRIBER_ACK_TAG = Match.stringLikeRegexp(`\\[ack: ${NO_SUBSCRIBER_INFO_ID}\\]$`);
 
 void describe('MonitoringConstruct', () => {
   // ---- Disabled path ----
@@ -121,6 +131,107 @@ void describe('MonitoringConstruct', () => {
         Protocol: 'email',
         Endpoint: 'oncall@example.com',
       });
+    });
+
+    void it('adds an info at synth when enabled with an alarm but no subscriber (silent-delivery gap)', () => {
+      const stack = createStack();
+      new MonitoringConstruct(stack, 'Monitoring', {
+        enabled: true,
+        ssrFunction: newLambda(stack, 'Ssr'),
+      });
+      // An alarm exists but the topic has no subscriber, so it would deliver
+      // nowhere — say so in the synth output rather than leaving a
+      // green-but-undeliverable alarm.
+      Annotations.fromStack(stack).hasInfo('/TestStack/Monitoring', NO_SUBSCRIBER_ACK_TAG);
+      Annotations.fromStack(stack).hasInfo(
+        '/TestStack/Monitoring',
+        Match.stringLikeRegexp(`acknowledgeInfo\\('${NO_SUBSCRIBER_INFO_ID}'\\)`),
+      );
+      // Pins the level (D-033).
+      Annotations.fromStack(stack).hasNoWarning('*', NO_SUBSCRIBER_ACK_TAG);
+    });
+
+    void it('stays silent once acknowledged after construction, with acknowledgeInfo or acknowledgeWarning', () => {
+      for (const acknowledge of ['acknowledgeInfo', 'acknowledgeWarning'] as const) {
+        const stack = createStack();
+        new MonitoringConstruct(stack, 'Monitoring', {
+          enabled: true,
+          ssrFunction: newLambda(stack, 'Ssr'),
+        });
+        CdkAnnotations.of(stack)[acknowledge](NO_SUBSCRIBER_INFO_ID);
+        Annotations.fromStack(stack).hasNoInfo('*', NO_SUBSCRIBER_ACK_TAG);
+      }
+    });
+
+    void it('adds NO info when at least one subscriber is supplied', () => {
+      const stack = createStack();
+      new MonitoringConstruct(stack, 'Monitoring', {
+        enabled: true,
+        ssrFunction: newLambda(stack, 'Ssr'),
+        subscriptions: [new subs.EmailSubscription('oncall@example.com')],
+      });
+      Annotations.fromStack(stack).hasNoInfo('/TestStack/Monitoring', NO_SUBSCRIBER_ACK_TAG);
+    });
+
+    void it('adds NO info when a subscriber is added AFTER construction', () => {
+      const stack = createStack();
+      // Subscribing post-construction is a supported path (e.g. a Lambda/SQS
+      // target attached via `monitoring.alarmTopics`, which `subscriptions`
+      // cannot express). The check is deferred to a validation so it sees the
+      // synthesized CfnSubscription rather than only the constructor-time prop.
+      const m = new MonitoringConstruct(stack, 'Monitoring', {
+        enabled: true,
+        ssrFunction: newLambda(stack, 'Ssr'),
+      });
+      m.topic?.addSubscription(new subs.EmailSubscription('oncall@example.com'));
+      Annotations.fromStack(stack).hasNoInfo('/TestStack/Monitoring', NO_SUBSCRIBER_ACK_TAG);
+    });
+
+    void it('adds NO info when the subscriber lives in another stack', () => {
+      // LambdaSubscription / SqsSubscription synthesize their CfnSubscription
+      // in the TARGET's stack, so a stack-scoped search would miss it and report
+      // spuriously. The check walks the whole app, so a cross-stack subscriber
+      // counts.
+      const app = new App();
+      const hostingStack = new Stack(app, 'TestStack', {
+        env: { account: '123456789012', region: 'us-west-2' },
+      });
+      const opsStack = new Stack(app, 'OpsStack', {
+        env: { account: '123456789012', region: 'us-west-2' },
+      });
+      const m = new MonitoringConstruct(hostingStack, 'Monitoring', {
+        enabled: true,
+        ssrFunction: newLambda(hostingStack, 'Ssr'),
+      });
+      const target = newLambda(opsStack, 'OncallFn');
+      m.topic?.addSubscription(new subs.LambdaSubscription(target));
+      Annotations.fromStack(hostingStack).hasNoInfo('/TestStack/Monitoring', NO_SUBSCRIBER_ACK_TAG);
+    });
+
+    void it('adds NO info when every alarm already routes to another action', () => {
+      // A caller who wires alarm actions themselves via `monitoring.alarms`
+      // (e.g. an SnsAction onto a topic they already subscribe) has handled
+      // delivery, so telling them to subscribe THIS topic would be wrong.
+      const stack = createStack();
+      const m = new MonitoringConstruct(stack, 'Monitoring', {
+        enabled: true,
+        ssrFunction: newLambda(stack, 'Ssr'),
+      });
+      const otherTopic = new Topic(stack, 'OncallTopic');
+      otherTopic.addSubscription(new subs.EmailSubscription('oncall@x.com'));
+      for (const alarm of m.alarms) {
+        alarm.addAlarmAction(new SnsAction(otherTopic));
+      }
+      Annotations.fromStack(stack).hasNoInfo('/TestStack/Monitoring', NO_SUBSCRIBER_ACK_TAG);
+    });
+
+    void it('adds NO info when no alarm is wired (topic can never enter ALARM)', () => {
+      const stack = createStack();
+      // No distribution/ssrFunction/image/DLQ ⇒ no alarm. A topic with no alarm
+      // can never flip to ALARM, so the "delivers nowhere" info would be
+      // spurious — the gate suppresses it.
+      new MonitoringConstruct(stack, 'Monitoring', { enabled: true });
+      Annotations.fromStack(stack).hasNoInfo('/TestStack/Monitoring', NO_SUBSCRIBER_ACK_TAG);
     });
 
     void it('creates no alarms when no monitorable resources are supplied', () => {
@@ -381,21 +492,26 @@ void describe('MonitoringConstruct', () => {
       });
     });
 
-    void it('scopes the CloudWatch grant to this account without hard-failing when aws:SourceAccount is absent', () => {
+    void it("scopes the CloudWatch grant to this account's alarms with aws:SourceAccount and aws:SourceArn", () => {
       const stack = createStack();
       new MonitoringConstruct(stack, 'Monitoring', { enabled: true });
       const template = Template.fromStack(stack);
 
-      // `IfExists` matters: aws:SourceAccount is only populated on
-      // direct service-principal calls, and a hard StringEquals would
-      // reintroduce the silent deny this grant exists to prevent.
+      // The conditions Amazon SNS documents for an AWS service publishing
+      // to an encrypted topic. Not the `IfExists` form, which lets a
+      // request without aws:SourceAccount through.
       template.hasResourceProperties('AWS::KMS::Key', {
         KeyPolicy: {
           Statement: Match.arrayWith([
             Match.objectLike({
               Principal: { Service: 'cloudwatch.amazonaws.com' },
               Condition: {
-                StringEqualsIfExists: { 'aws:SourceAccount': '123456789012' },
+                StringEquals: { 'aws:SourceAccount': '123456789012' },
+                ArnLike: {
+                  'aws:SourceArn': {
+                    'Fn::Join': ['', ['arn:', { Ref: 'AWS::Partition' }, ':cloudwatch:us-west-2:123456789012:alarm:*']],
+                  },
+                },
               },
             }),
           ]),

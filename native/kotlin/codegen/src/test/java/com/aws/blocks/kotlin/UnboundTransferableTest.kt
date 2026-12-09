@@ -1,3 +1,6 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 package com.aws.blocks.kotlin
 
 import com.aws.blocks.kotlin.CodegenException
@@ -211,7 +214,7 @@ class UnboundTransferableTest : FunSpec({
                 resultSpec("""{ "x-blocks-transferable": "oidc/client" }"""),
                 relayTo = "com.example.app://auth/callback",
             )
-            result.source() shouldContain "): OidcClient"
+            result.source() shouldContain "): OidcClient<AnyProvider>"
             result.source() shouldNotContain "UnknownTransferable"
             result.warnings shouldBe emptyList()
         }
@@ -229,7 +232,7 @@ class UnboundTransferableTest : FunSpec({
         test("a tag with all five escaped characters emits a correct regular literal") {
             // quote, backslash, dollar, CR, LF - all five need escaping to compile and round-trip.
             val src = generate(resultSpec("""{ "x-blocks-transferable": "a\"b\\c${'$'}d\r\n" }""")).source()
-            src shouldContain "expectedTag = \"a\\\"b\\\\c\\\$d\\r\\n\""
+            src shouldContain "expectedTag = \"a\\\"b\\\\c\${'\$'}d\\r\\n\""
             src shouldNotContain "trimMargin"
         }
     }

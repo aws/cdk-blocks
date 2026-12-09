@@ -1,3 +1,6 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 /**
  * Framework-agnostic deployment manifest.
  *
@@ -10,7 +13,15 @@
 export type DeployManifest = {
   version: 1;
 
-  /** Named compute resources */
+  /**
+   * Named compute resources. `default` and `server` are the reserved names of
+   * the SSR server compute: only a compute with one of these names gets the
+   * SSR server settings (REST API origin, Web Functions, provisioned
+   * concurrency). The SSR cache guard goes in front of the SSR server compute
+   * and of every other regional compute a route targets (e.g. a Next.js split
+   * function built regional), except the image function. Computes no route
+   * targets (revalidation) and edge computes do not get it.
+   */
   compute: Record<string, ComputeResource>;
 
   /** Static asset configuration */
@@ -18,11 +29,21 @@ export type DeployManifest = {
     /** Path to static files directory */
     directory: string;
     /**
-     * Cache-Control header for non-hashed assets (HTML, public/, etc.).
-     * Defaults to `public, max-age=0, must-revalidate` so a redeploy
-     * invalidates cached HTML on next request — required to avoid PWA
+     * Cache-Control header for non-hashed assets other than HTML (public/,
+     * etc.). On the `'none'` door it defaults to
+     * `public, max-age=0, must-revalidate` so a redeploy invalidates cached
+     * files on next request — required to avoid PWA
      * "brick" scenarios where a cached `index.html` references hashed
      * URLs that the new deploy already removed.
+     *
+     * How the hosting construct applies it: it is the value for files that
+     * are not HTML, not under `immutablePaths` and not under `noCachePaths`
+     * (fonts included). HTML never receives it: `*.html` always gets its own
+     * tier, `max-age=0, must-revalidate`. When unset, the construct's
+     * default is `public, s-maxage=31536000, max-age=0, must-revalidate`
+     * (CloudFront caches under the build's own prefix, for up to a year on
+     * a static-only site and up to one day on an app with a server; the
+     * browser revalidates).
      */
     cacheControl?: string;
     /**
@@ -38,7 +59,8 @@ export type DeployManifest = {
      *
      * When omitted, all assets receive the single `cacheControl` value
      * above (back-compat with adapters that don't yet declare hashed
-     * paths).
+     * paths), except HTML, which always gets its own tier, and
+     * `noCachePaths`.
      */
     immutablePaths?: string[];
     /**
@@ -86,6 +108,24 @@ export type DeployManifest = {
 
   /** Image optimization (separate Lambda if present) */
   imageOptimization?: ImageConfig;
+
+  /**
+   * The remote image sources the app allows, for a build with no image
+   * function (`skipImageOptimization`): a door that answers the image
+   * endpoints itself redirects a remote source only to these hosts. Set by the
+   * Nitro (`@nuxt/image` `image.domains`) and Astro (`image.domains`,
+   * `image.remotePatterns`) adapters; a manifest with `imageOptimization`
+   * carries them there instead.
+   */
+  imageRemoteSources?: {
+    /** Exact hostnames. */
+    domains?: string[];
+    /**
+     * Patterns; only `hostname` (with an optional `*.` / `**.` prefix) is
+     * matched. Hostname `'**'` matches any host.
+     */
+    remotePatterns?: RemotePattern[];
+  };
 
   /** Middleware (edge function if present) */
   middleware?: MiddlewareConfig;
@@ -141,8 +181,9 @@ export type DeployManifest = {
    *
    * Atomic deploys write every object under a brand-new immutable
    * `builds/<buildId>/` prefix, so there is nothing stale to invalidate, and
-   * HTML served from S3 carries `no-cache` (the 3-tier Cache-Control split in
-   * hosting_construct). So a PURE-STATIC deploy (no compute) needs no
+   * HTML served from S3 carries `max-age=0, must-revalidate`, so CloudFront
+   * revalidates it on every request (the Cache-Control split in
+   * hosting_construct), and its cache key is build-scoped. So a PURE-STATIC deploy (no compute) needs no
    * invalidation — Astro/Nuxt static pages prerender to S3 and propagate on
    * the next request.
    *
@@ -155,7 +196,7 @@ export type DeployManifest = {
    * asset requests to the CURRENT build prefix — which no longer contains
    * them → 403. This is NOT Next-specific:
    *   - Next/OpenNext: SSG/ISR HTML from the SSR Lambda → `s-maxage=31536000`.
-   *   - Nuxt/Nitro: `routeRules` `cache.maxAge` / `swr` / `isr` emit
+   *   - Nuxt/Nitro: `routeRules` `cache.maxAge` / `swr` emit
    *     `s-maxage=N` on compute-origin HTML (see nitro adapter).
    *   - Astro SSR: pages that set `Cache-Control` on the response.
    * The common trigger is "a compute origin serving cacheable HTML that
@@ -267,6 +308,16 @@ export type RouteBehavior = {
 
   /** Fallback if target fails */
   fallback?: string;
+
+  /**
+   * Keep this route as its own row in the front door's route table: never
+   * merge it with its siblings into a `<parent>/*` wildcard, and never switch
+   * it to the server when ISR/SWR is active. An adapter sets this for a
+   * static file or a frozen prerendered page inside an ISR/SWR subtree, where
+   * a merged wildcard would either shadow pages that render on demand (as
+   * static) or send real files to the server (as compute). Default: `false`.
+   */
+  exact?: boolean;
 };
 
 export type CacheConfig = {
@@ -290,6 +341,16 @@ export type CacheConfig = {
    * Only honoured when `driver === 'opennext'`.
    */
   tagRevalidation?: boolean;
+
+  /**
+   * Whether the compute resource invalidates the CDN itself after an
+   * on-demand revalidation (`revalidateTag` / `revalidatePath`). When true and
+   * the deploy uses the CloudFront front door, the L3 gives that compute the
+   * distribution id (through an SSM parameter) and
+   * `cloudfront:CreateInvalidation` on that distribution only. Other doors
+   * ignore it. Only honoured when `driver === 'opennext'`.
+   */
+  cdnInvalidation?: boolean;
 
   /**
    * Whether async revalidation queue is needed (provisions SQS).

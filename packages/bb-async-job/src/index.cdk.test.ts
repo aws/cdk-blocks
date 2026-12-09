@@ -22,15 +22,16 @@
  */
 
 import assert from 'node:assert';
+import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { LambdaCompute } from '@aws-blocks/bb-lambda-compute/cdk';
-import { isBlocksError } from '@aws-blocks/core';
-import { BlocksPresets, BlocksStack, Scope } from '@aws-blocks/core/cdk';
-import type { DefaultComputeFactory } from '@aws-blocks/core/cdk/internal';
-import { Compute } from '@aws-blocks/core/cdk/internal';
+import { LambdaCompute } from '@aws-cdk-blocks/bb-lambda-compute/cdk';
+import { isBlocksError } from '@aws-cdk-blocks/core';
+import { BlocksPresets, BlocksStack, Scope } from '@aws-cdk-blocks/core/cdk';
+import type { DefaultComputeFactory } from '@aws-cdk-blocks/core/cdk/internal';
+import { ComputeBase } from '@aws-cdk-blocks/core/cdk/internal';
 import * as cdk from 'aws-cdk-lib';
 import { Template } from 'aws-cdk-lib/assertions';
 import type { IWidget } from 'aws-cdk-lib/aws-cloudwatch';
@@ -39,7 +40,7 @@ import { AsyncJob, AsyncJobErrors } from './index.cdk.js';
 const lambdaFactory: DefaultComputeFactory = (root) => new LambdaCompute(root as never, 'DefaultCompute');
 
 /** A non-Lambda compute, to exercise the "unsupported compute" synth guard. */
-class FakeCompute extends Compute {
+class FakeCompute extends ComputeBase {
 	setEnv(_key: string, _value: string): void {}
 	// Observability hooks are irrelevant here — stub them to satisfy Compute.
 	protected applyTracing(): void {}
@@ -380,5 +381,116 @@ describe('AsyncJob visibility timeout', () => {
 			trackStatus: false,
 		});
 		assert.strictEqual(jobQueueVisibilityTimeout(Template.fromStack(stack)), 900);
+	});
+});
+
+describe('AsyncJob one handler per event key, at synth', () => {
+	// The Lambda runtime keys a job's SQS handler by queue name — the `fullId`
+	// capped at 80 characters. Two jobs whose `fullId`s share the first 80
+	// characters map to one key; synth must refuse that instead of the second
+	// registration throwing on every cold start.
+	test('two AsyncJobs whose queue names collide fail synth, naming the key', async () => {
+		const stack = await makeStack('AsyncCollide');
+		const long = 'q'.repeat(90);
+		new AsyncJob(stack, `${long}1`, { handler: async () => {}, trackStatus: false });
+		assert.throws(
+			() => new AsyncJob(stack, `${long}2`, { handler: async () => {}, trackStatus: false }),
+			(e: unknown) => {
+				assert.ok(e instanceof Error);
+				const queueName = `AsyncCollide-${long}`.substring(0, 80);
+				assert.ok(e.message.includes(`"aws:sqs:${queueName}"`), e.message);
+				assert.match(e.message, /already registered by Building Block 'AsyncCollide-q+1'/);
+				return true;
+			},
+		);
+	});
+
+	test('distinct AsyncJobs in one stack synthesize', async () => {
+		const stack = await makeStack('AsyncDistinct');
+		new AsyncJob(stack, 'emails', { handler: async () => {}, trackStatus: false });
+		new AsyncJob(stack, 'reports', { handler: async () => {}, trackStatus: false });
+		Template.fromStack(stack).resourceCountIs('AWS::Lambda::EventSourceMapping', 2);
+	});
+});
+
+describe('AsyncJob ids that fold to one config key fail synth', () => {
+	// `orders-a` and `orders_a` get distinct queues (and distinct SQS handler
+	// keys), but `sanitizeConfigKey` folds both ids to `…_ORDERS_A`, so they
+	// registered one BLOCKS_QUEUE_URL entry: at runtime both jobs read the same
+	// queue and the second handler registration threw on every cold start.
+	test('orders-a + orders_a: synth fails naming the shared queue-URL key', async () => {
+		const stack = await makeStack('AliasJobs');
+		new AsyncJob(stack, 'orders-a', { handler: async () => {}, trackStatus: false });
+		assert.throws(
+			() => new AsyncJob(stack, 'orders_a', { handler: async () => {}, trackStatus: false }),
+			(e: unknown) => {
+				assert.ok(e instanceof Error);
+				assert.match(e.message, /config key "BLOCKS_QUEUE_URL_ALIASJOBS_ORDERS_A" is already registered by 'AliasJobs-orders-a'/);
+				assert.match(e.message, /'AliasJobs-orders_a' registered it again/);
+				return true;
+			},
+		);
+	});
+
+	test('Orders + orders (case only) also collide', async () => {
+		const stack = await makeStack('AliasCase');
+		new AsyncJob(stack, 'Orders', { handler: async () => {}, trackStatus: false });
+		assert.throws(
+			() => new AsyncJob(stack, 'orders', { handler: async () => {}, trackStatus: false }),
+			/already registered/,
+		);
+	});
+});
+
+// ── Status table key schema ─────────────────────────────────────────────────
+// The key attribute type is probed from the status schema. Pin it, so a change
+// to the probe or to the schema cannot change the provisioned table.
+
+/**
+ * Synth an AsyncJob with `trackStatus` in a child process started with `--conditions=cdk` and return
+ * its DynamoDB tables and custom resources.
+ *
+ * Needed because this file imports `./index.cdk.js` directly, which leaves the
+ * nested `KVStore` resolving to its mock entry: that emits no CloudFormation.
+ * Only the condition-based resolution shows the table that a customer deploys.
+ */
+function synthUnderCdkConditions(): { type: string; properties: any }[] {
+	const probe = join(tmpDir, 'key-schema-probe.mjs');
+	writeFileSync(
+		probe,
+		`
+import * as cdk from 'aws-cdk-lib';
+import { Template } from 'aws-cdk-lib/assertions';
+import { BlocksStack, BlocksPresets } from '@aws-cdk-blocks/core/cdk';
+import { LambdaCompute } from '@aws-cdk-blocks/bb-lambda-compute/cdk';
+import { AsyncJob } from '@aws-cdk-blocks/bb-async-job';
+
+const stack = await BlocksStack.create(new cdk.App(), 'KeySchemaProbeStack', {
+	backendHandlerPath: ${JSON.stringify(handlerPath)},
+	backendCDKPath: ${JSON.stringify(backendPath)},
+	defaults: BlocksPresets.production,
+	defaultComputeFactory: (root) => new LambdaCompute(root, 'DefaultCompute'),
+});
+new AsyncJob(stack, 'jobs', { handler: async () => {}, trackStatus: true });
+const resources = Object.values(Template.fromStack(stack).toJSON().Resources)
+	.filter((r) => r.Type === 'AWS::DynamoDB::Table' || r.Type === 'AWS::CloudFormation::CustomResource')
+	.map((r) => ({ type: r.Type, properties: r.Properties }));
+console.log('__RESOURCES__' + JSON.stringify(resources));
+`,
+	);
+	const result = spawnSync(process.execPath, ['--conditions=cdk', probe], { encoding: 'utf8' });
+	assert.strictEqual(result.status, 0, result.stderr);
+	const line = result.stdout.split('\n').find((l) => l.startsWith('__RESOURCES__'));
+	assert.ok(line, `the probe printed no resources: ${result.stdout}`);
+	return JSON.parse(line.slice('__RESOURCES__'.length));
+}
+
+describe('AsyncJob status table', () => {
+	test('CDK: trackStatus provisions a table keyed by jobId (S), with TTL on expiresAt', () => {
+		const tables = synthUnderCdkConditions().filter((r) => r.type === 'AWS::DynamoDB::Table');
+		assert.strictEqual(tables.length, 1, 'trackStatus provisions one table');
+		assert.deepStrictEqual(tables[0].properties.KeySchema, [{ AttributeName: 'jobId', KeyType: 'HASH' }]);
+		assert.deepStrictEqual(tables[0].properties.AttributeDefinitions, [{ AttributeName: 'jobId', AttributeType: 'S' }]);
+		assert.deepStrictEqual(tables[0].properties.TimeToLiveSpecification, { AttributeName: 'expiresAt', Enabled: true });
 	});
 });

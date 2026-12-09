@@ -3,7 +3,7 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
-import { decodeRpcResponse, errorResponseFromCatch, parseRpcRequest, rawRouteErrorFromCatch, RpcErrorCode, MAX_RPC_BODY_BYTES } from './rpc.js';
+import { decodeRpcResponse, encodeRpcRequest, errorResponseFromCatch, exceedsLambdaInvokeLimit, lambdaPayloadTooLargeResponse, LAMBDA_INVOKE_PAYLOAD_LIMIT_BYTES, parseRpcRequest, rawRouteErrorFromCatch, RpcErrorCode, MAX_RPC_BODY_BYTES } from './rpc.js';
 import { ApiError, isBlocksError, blocksError, brandBlocksError } from './errors.js';
 
 describe('-32600 Invalid Request error shape', () => {
@@ -61,6 +61,17 @@ describe('-32600 Invalid Request error shape', () => {
     }
   });
 
+  it('returns Invalid Request for a JSON null body', () => {
+    const result = parseRpcRequest('null');
+    assert.strictEqual(result.ok, false);
+    if (!result.ok) {
+      const parsed = JSON.parse(result.response);
+      assert.strictEqual(parsed.error.code, RpcErrorCode.InvalidRequest);
+      assert.strictEqual(parsed.error.data.name, 'InvalidRequest');
+      assert.strictEqual(parsed.id, null);
+    }
+  });
+
   it('includes data.name when method lacks namespace dot separator', () => {
     const result = parseRpcRequest(JSON.stringify({ jsonrpc: '2.0', method: 'noNamespace', id: 7 }));
     assert.strictEqual(result.ok, false);
@@ -69,6 +80,64 @@ describe('-32600 Invalid Request error shape', () => {
       assert.strictEqual(parsed.error.code, RpcErrorCode.InvalidRequest);
       assert.strictEqual(parsed.error.data.name, 'InvalidRequest');
       assert.strictEqual(parsed.id, 7);
+    }
+  });
+});
+
+describe('parseRpcRequest — per-namespace path', () => {
+  const body = JSON.stringify({ jsonrpc: '2.0', method: 'orders.list', params: [], id: 3 });
+
+  it('accepts a path whose namespace matches the body prefix', () => {
+    const result = parseRpcRequest(body, { pathname: '/cdk-blocks/api/orders' });
+    assert.ok(result.ok);
+    if (result.ok) assert.strictEqual(result.request.apiNamespace, 'orders');
+  });
+
+  it('accepts the bare endpoint and no pathname — the body prefix decides', () => {
+    for (const options of [{ pathname: '/cdk-blocks/api' }, { pathname: '/cdk-blocks/api/' }, {}]) {
+      const result = parseRpcRequest(body, options);
+      assert.ok(result.ok, JSON.stringify(options));
+      if (result.ok) assert.strictEqual(result.request.apiNamespace, 'orders');
+    }
+  });
+
+  it('accepts a trailing slash after the namespace', () => {
+    assert.ok(parseRpcRequest(body, { pathname: '/cdk-blocks/api/orders/' }).ok);
+  });
+
+  it('compares namespaces case-sensitively', () => {
+    // Export names are case-sensitive, and so is API Gateway routing: accepting
+    // `/Orders` for `orders.list` would let a request reach the default compute's
+    // catch-all for a namespace routed elsewhere.
+    const result = parseRpcRequest(body, { pathname: '/cdk-blocks/api/Orders' });
+    assert.strictEqual(result.ok, false);
+  });
+
+  it('rejects a per-namespace path deeper than one segment', () => {
+    for (const pathname of ['/cdk-blocks/api/orders/list', '/cdk-blocks/api//orders', '/cdk-blocks/api/orders//']) {
+      const result = parseRpcRequest(body, { pathname });
+      assert.strictEqual(result.ok, false, pathname);
+      if (!result.ok) assert.match(JSON.parse(result.response).error.message, /not a deeper path/, pathname);
+    }
+  });
+
+  it('clips caller-supplied names it echoes in the error', () => {
+    const long = 'x'.repeat(10_000);
+    const result = parseRpcRequest(JSON.stringify({ jsonrpc: '2.0', method: `${long}.list`, id: 4 }), {
+      pathname: `/cdk-blocks/api/${long}y`,
+    });
+    assert.strictEqual(result.ok, false);
+    if (!result.ok) assert.ok(result.response.length < 400, `response stays small: ${result.response.length} chars`);
+  });
+
+  it('rejects a path whose namespace differs from the body prefix', () => {
+    const result = parseRpcRequest(body, { pathname: '/cdk-blocks/api/reports' });
+    assert.strictEqual(result.ok, false);
+    if (!result.ok) {
+      const parsed = JSON.parse(result.response);
+      assert.strictEqual(parsed.error.code, RpcErrorCode.InvalidRequest);
+      assert.strictEqual(parsed.error.data.name, 'InvalidRequest');
+      assert.strictEqual(parsed.id, 3);
     }
   });
 });
@@ -123,7 +192,7 @@ describe('errorResponseFromCatch does not leak backend internals', () => {
     // Most Building Blocks define a local blocksError() with a package-specific
     // message format, then stamp the wire-safe brand through core's
     // brandBlocksError(). This simulates that path: a fresh named Error built by a
-    // BB (here with an UNPREFIXED message, like bb-app-setting / bb-auth-oidc) and
+    // BB (here with an UNPREFIXED message, like bb-app-setting / bb-auth) and
     // branded. Its BB name AND message must cross the wire.
     const bbErr = new Error('Invalid email address');
     bbErr.name = 'InvalidInputException';
@@ -311,6 +380,45 @@ describe('params decoding', () => {
   });
 });
 
+describe('encodeRpcRequest: trailing undefined arguments', () => {
+  const params = (args: unknown[]) => JSON.parse(encodeRpcRequest('api', 'list', args)).params;
+
+  it('leaves trailing undefined arguments out of params', () => {
+    assert.deepStrictEqual(params([2, undefined]), [2]);
+    assert.deepStrictEqual(params([2, undefined, undefined]), [2]);
+    assert.deepStrictEqual(params([undefined]), []);
+    assert.deepStrictEqual(params([]), []);
+  });
+
+  it('keeps the position of a later argument: an undefined before it becomes null', () => {
+    assert.deepStrictEqual(params([undefined, 2]), [null, 2]);
+    assert.deepStrictEqual(params([1, undefined, 3, undefined]), [1, null, 3]);
+  });
+
+  it('sends an explicit null, a false, a zero and an empty string as they are', () => {
+    assert.deepStrictEqual(params([2, null]), [2, null]);
+    assert.deepStrictEqual(params([null]), [null]);
+    assert.deepStrictEqual(params([false, 0, '']), [false, 0, '']);
+  });
+
+  it('does not change the array of the caller', () => {
+    const args = [2, undefined];
+    encodeRpcRequest('api', 'list', args);
+    assert.deepStrictEqual(args, [2, undefined]);
+  });
+
+  it('a default parameter value of the method applies to an argument the caller left out', () => {
+    const list = (limit: number, cursor = 'first-page') => `${limit}:${cursor}`;
+    const result = parseRpcRequest(encodeRpcRequest('api', 'list', [2, undefined]));
+    assert.strictEqual(result.ok, true);
+    if (result.ok) {
+      assert.deepStrictEqual(result.request.args, [2]);
+      const [limit, cursor] = result.request.args as [number, string | undefined];
+      assert.strictEqual(list(limit, cursor), '2:first-page');
+    }
+  });
+});
+
 describe('-32602 Invalid Params validation', () => {
   for (const params of ['abc', 42, true, false, null]) {
     it(`rejects ${JSON.stringify(params)} params`, () => {
@@ -379,8 +487,8 @@ describe('ApiError status ↔ JSON-RPC error code', () => {
   });
 
   it('encodes an ApiError built by a SEPARATELY bundled copy of core with its status, name and retriable intact', () => {
-    // Reproduces the real failure: a duplicated `@aws-blocks/core` nests a private
-    // copy under a dependency (e.g. bb-distributed-table), so the ApiError thrown
+    // Reproduces the real failure: a duplicated `@aws-cdk-blocks/core` nests a private
+    // copy under a dependency (e.g. bb-kv-store), so the ApiError thrown
     // there is NOT `instanceof` the ApiError class this serializer imports. A plain
     // `instanceof` check misses it and collapses the deliberate 409 into a nameless
     // 500 (the api-only OCC e2e symptom). Simulate the foreign-copy ApiError with a
@@ -417,6 +525,36 @@ describe('ApiError status ↔ JSON-RPC error code', () => {
     );
   });
 
+  it('encodes an ApiError-like error with a status outside 200-599 as code 500', () => {
+    // A foreign-copy ApiError (or a branded error with a hand-set status) does not
+    // go through this copy's constructor, so the serializer applies the same range
+    // check before the status reaches the wire or the RawRoute HTTP status.
+    for (const status of [99, 100, 199, 600, 1.5, 404.5]) {
+      const foreign = Object.assign(new Error('bad status'), { status });
+      Object.defineProperty(foreign, Symbol.for('aws-blocks.wireSafeError'), { value: true, enumerable: false });
+      assert.strictEqual(JSON.parse(errorResponseFromCatch(foreign, 1)).error.code, 500, `status ${status}`);
+      assert.strictEqual(rawRouteErrorFromCatch(foreign).status, 500, `status ${status}`);
+    }
+  });
+
+  it('keeps a reserved JSON-RPC code in the RPC body but answers a RawRoute with 500', () => {
+    // Auth.protect() throws ApiError(..., -32601); the wire contract is code -32601.
+    const err = new ApiError("Method not found: 'nope' on API 'notesApi'", -32601);
+    assert.strictEqual(JSON.parse(errorResponseFromCatch(err, 1)).error.code, -32601);
+    // A real HTTP status is required for a RawRoute, so the reserved code becomes 500.
+    assert.strictEqual(rawRouteErrorFromCatch(err).status, 500);
+  });
+
+  it('decodes an error code outside 200-599 as status 500', () => {
+    for (const code of [99, 100, 199, 600, 1.5, 404.5]) {
+      assert.throws(
+        () => decodeRpcResponse({ jsonrpc: '2.0', error: { code, message: 'x' }, id: 1 }),
+        (e: unknown) => e instanceof ApiError && e.status === 500,
+        `code ${code}`,
+      );
+    }
+  });
+
   it('decodes reserved -32xxx codes as status 500', () => {
     assert.throws(
       () => decodeRpcResponse({ jsonrpc: '2.0', error: { code: RpcErrorCode.InvalidRequest, message: 'Invalid Request' }, id: null }),
@@ -450,6 +588,37 @@ describe('request body size limit', () => {
 
     // Client round-trip: decodeRpcResponse surfaces it as ApiError.status 413
     // (not 500), so consumer `e.status === 413` handling works.
+    assert.throws(
+      () => decodeRpcResponse(parsed),
+      (e: unknown) => e instanceof ApiError && e.status === 413 && isBlocksError(e, 'PayloadTooLarge'),
+    );
+  });
+
+  it('holds a serverless call to Lambda\'s invoke payload limit, counting the body as the gateway event carries it', () => {
+    const headers = { 'content-type': 'application/json', host: 'localhost:3000' };
+    const rpcBodyOf = (param: string) => JSON.stringify({ jsonrpc: '2.0', method: 'ns.method', params: [param], id: 1 });
+
+    assert.strictEqual(exceedsLambdaInvokeLimit(rpcBodyOf('x'.repeat(1024)), headers), false);
+    // Under 6 MiB raw, but under MAX_RPC_BODY_BYTES too: only the Lambda limit refuses it.
+    assert.strictEqual(exceedsLambdaInvokeLimit(rpcBodyOf('x'.repeat(5 * 1024 * 1024)), headers), false);
+    assert.strictEqual(exceedsLambdaInvokeLimit(Buffer.from(rpcBodyOf('x'.repeat(LAMBDA_INVOKE_PAYLOAD_LIMIT_BYTES))), headers), true);
+
+    // About 4.5 MiB raw: each `"` is `\"` in the body and `\\\"` in the event, so it doesn't fit.
+    const quoted = rpcBodyOf('"'.repeat(2.25 * 1024 * 1024));
+    assert.ok(Buffer.byteLength(quoted) < LAMBDA_INVOKE_PAYLOAD_LIMIT_BYTES);
+    assert.strictEqual(exceedsLambdaInvokeLimit(quoted, headers), true);
+
+    // Headers count twice (`headers` and `multiValueHeaders`).
+    const nearLimit = rpcBodyOf('x'.repeat(LAMBDA_INVOKE_PAYLOAD_LIMIT_BYTES - 16 * 1024));
+    assert.strictEqual(exceedsLambdaInvokeLimit(nearLimit, headers), false);
+    assert.strictEqual(exceedsLambdaInvokeLimit(nearLimit, { ...headers, cookie: 'c'.repeat(4 * 1024) }), true);
+  });
+
+  it('answers an over-the-Lambda-limit call with the same 413 PayloadTooLarge a client matches', () => {
+    const parsed = JSON.parse(lambdaPayloadTooLargeResponse());
+    assert.strictEqual(parsed.error.code, 413);
+    assert.strictEqual(parsed.error.data?.name, 'PayloadTooLarge');
+    assert.match(parsed.error.message, /6 MiB\) Lambda invoke payload limit/);
     assert.throws(
       () => decodeRpcResponse(parsed),
       (e: unknown) => e instanceof ApiError && e.status === 413 && isBlocksError(e, 'PayloadTooLarge'),

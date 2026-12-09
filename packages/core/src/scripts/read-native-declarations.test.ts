@@ -8,6 +8,7 @@ import { join, posix, win32 } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { NativeCatalogError, type NativeDeclarationInput, type NativePackageRegistration } from './native-catalogs.js';
 import { readNativeDeclarations } from './read-native-declarations.js';
+import { validateNativeCatalogs } from './validate-native-catalogs.js';
 
 const roots: string[] = [];
 
@@ -17,7 +18,7 @@ after(() => {
 
 function makeApp(): string {
 	const root = join(tmpdir(), `blocks-native-decl-${Date.now()}-${Math.random().toString(36).slice(2)}`);
-	mkdirSync(join(root, 'aws-blocks'), { recursive: true });
+	mkdirSync(join(root, 'cdk-blocks'), { recursive: true });
 	roots.push(root);
 	return root;
 }
@@ -62,7 +63,7 @@ function native(declarations: unknown): Record<string, unknown> {
 }
 
 function foundationOf(root: string): string {
-	return join(root, 'aws-blocks', 'index.ts');
+	return join(root, 'cdk-blocks', 'index.ts');
 }
 
 /**
@@ -83,7 +84,7 @@ function fixtureWarnings(warnings: readonly string[], root: string): string[] {
 /** Every specifier the fixtures install, so a name collision with `ambient` is caught here. */
 const FIXTURE_SPECIFIERS = [
 	'.cache',
-	'@aws-blocks/blocks',
+	'aws-cdk-blocks',
 	'@example/alpha',
 	'@example/bb-iot',
 	'@example/broken',
@@ -170,18 +171,91 @@ describe('readNativeDeclarations', () => {
 
 	it('skips a package whose aws-blocks namespace has no native key', () => {
 		const root = makeApp();
-		installPackage(root, '@aws-blocks/blocks', {
-			'aws-blocks': { vendorize: { '@aws-blocks/bb-realtime': ['Realtime'] } },
+		installPackage(root, 'aws-cdk-blocks', {
+			'aws-blocks': { vendorize: { '@aws-cdk-blocks/bb-realtime': ['Realtime'] } },
 		});
 
 		assert.deepStrictEqual(sourcesFrom(foundationOf(root)), []);
 	});
 
-	it('skips a package whose aws-blocks namespace is null', () => {
-		const root = makeApp();
-		installPackage(root, '@example/bb-iot', { 'aws-blocks': null });
+	it('reports a package whose aws-blocks namespace is not an object', () => {
+		for (const namespace of [
+			null,
+			'transferable',
+			42,
+			true,
+			[{ native: { packages: PACKAGES, bindings: BINDINGS } }],
+		]) {
+			const root = makeApp();
+			installPackage(root, '@example/bb-iot', { 'aws-blocks': namespace });
 
-		assert.deepStrictEqual(sourcesFrom(foundationOf(root)), []);
+			assert.throws(
+				() => readNativeDeclarations(foundationOf(root)),
+				(err: unknown) => {
+					assert.ok(err instanceof NativeCatalogError);
+					assert.strictEqual(err.errors[0].path, 'aws-blocks', JSON.stringify(namespace));
+					assert.strictEqual(
+						err.errors[0].message,
+						'"aws-blocks" must be an object (declared by @example/bb-iot)',
+						JSON.stringify(namespace),
+					);
+					return true;
+				},
+			);
+		}
+	});
+
+	// On the CLI path the read runs first, so a sibling's validation error is
+	// never reached while a malformed key stands.
+	it("masks a sibling's validation errors until the malformed namespace is fixed", () => {
+		const root = makeApp();
+		installPackage(root, '@example/bb-iot', { 'aws-blocks': 'oops' });
+		installPackage(root, '@example/alpha', { 'aws-blocks': { native: { bindings: [{ id: '' }] } } });
+
+		assert.throws(
+			() => readNativeDeclarations(foundationOf(root)),
+			(err: unknown) => {
+				assert.ok(err instanceof NativeCatalogError);
+				assert.deepStrictEqual(
+					err.errors.map((e) => e.message),
+					['"aws-blocks" must be an object (declared by @example/bb-iot)'],
+				);
+				return true;
+			},
+		);
+
+		// With the malformed key removed the blank id is reachable, so the read was
+		// hiding it rather than accepting it.
+		const fixed = makeApp();
+		installPackage(fixed, '@example/alpha', { 'aws-blocks': { native: { bindings: [{ id: '' }] } } });
+		const validated = validateNativeCatalogs(readNativeDeclarations(foundationOf(fixed)), []);
+		assert.ok(!validated.ok);
+		assert.deepStrictEqual(
+			validated.errors.map((e) => e.path),
+			['x-blocks-native-bindings.bindings[0].id'],
+		);
+	});
+
+	it('reports a malformed namespace in every manifest that carries one, not just the first', () => {
+		const root = makeApp();
+		installPackage(root, '@example/bb-iot', { 'aws-blocks': 'oops' });
+		installPackage(root, '@example/alpha', { 'aws-blocks': 42 });
+
+		assert.throws(
+			() => readNativeDeclarations(foundationOf(root)),
+			(err: unknown) => {
+				assert.ok(err instanceof NativeCatalogError);
+				assert.deepStrictEqual(
+					err.errors.map((e) => e.message).sort(),
+					[
+						'"aws-blocks" must be an object (declared by @example/alpha)',
+						'"aws-blocks" must be an object (declared by @example/bb-iot)',
+					],
+					'the read collects across manifests before it throws',
+				);
+				return true;
+			},
+		);
 	});
 
 	it('skips a package whose native object declares neither packages nor bindings', () => {
@@ -201,7 +275,7 @@ describe('readNativeDeclarations', () => {
 	it('finds a block at the project root when the foundation workspace has its own node_modules', () => {
 		const root = makeApp();
 		installPackage(root, '@example/bb-iot', native({ packages: PACKAGES }));
-		installPackage(join(root, 'aws-blocks'), 'leftpad', { main: 'index.js' });
+		installPackage(join(root, 'cdk-blocks'), 'leftpad', { main: 'index.js' });
 
 		assert.deepStrictEqual(namesFrom(foundationOf(root)), ['@example/bb-iot']);
 	});
@@ -209,7 +283,7 @@ describe('readNativeDeclarations', () => {
 	it('reads declaring blocks from every node_modules level', () => {
 		const root = makeApp();
 		installPackage(root, '@example/root-block', native({ packages: PACKAGES }));
-		installPackage(join(root, 'aws-blocks'), '@example/nested-block', native({ bindings: BINDINGS }));
+		installPackage(join(root, 'cdk-blocks'), '@example/nested-block', native({ bindings: BINDINGS }));
 
 		assert.deepStrictEqual(namesFrom(foundationOf(root)), ['@example/nested-block', '@example/root-block']);
 	});
@@ -219,7 +293,7 @@ describe('readNativeDeclarations', () => {
 		installPackage(root, '@example/bb-iot', native({ packages: PACKAGES }));
 		const cwd = process.cwd();
 		// The block is one level above the cwd, which a bare relative walk never reaches.
-		process.chdir(join(root, 'aws-blocks'));
+		process.chdir(join(root, 'cdk-blocks'));
 		try {
 			const sources = sourcesFrom('index.ts');
 			assert.strictEqual(sources.length, 1);
@@ -244,7 +318,7 @@ describe('readNativeDeclarations', () => {
 	it('skips an unreadable node_modules directory instead of failing generation', () => {
 		const root = makeApp();
 		installPackage(root, '@example/bb-iot', native({ packages: PACKAGES }));
-		const locked = join(root, 'aws-blocks', 'node_modules');
+		const locked = join(root, 'cdk-blocks', 'node_modules');
 		mkdirSync(locked, { recursive: true });
 		const warnings: string[] = [];
 		const realWarn = console.warn;
@@ -333,7 +407,7 @@ describe('readNativeDeclarations', () => {
 
 	it('lets a nearest copy that is not an object shadow a declaring copy behind it', () => {
 		const root = makeApp();
-		installRawManifest(join(root, 'aws-blocks'), '@example/bb-iot', '[]');
+		installRawManifest(join(root, 'cdk-blocks'), '@example/bb-iot', '[]');
 		installPackage(root, '@example/bb-iot', native({ packages: PACKAGES }));
 
 		const sources = sourcesFrom(foundationOf(root));
@@ -345,7 +419,7 @@ describe('readNativeDeclarations', () => {
 		const root = makeApp();
 		installPackage(root, '@example/bb-iot', native({ packages: PACKAGES }));
 		installPackage(
-			join(root, 'aws-blocks'),
+			join(root, 'cdk-blocks'),
 			'@example/bb-iot',
 			native({
 				packages: [
@@ -367,7 +441,7 @@ describe('readNativeDeclarations', () => {
 	it('reaches a hoisted package from a deeply nested foundation', () => {
 		const root = makeApp();
 		installPackage(root, '@example/bb-iot', native({ packages: PACKAGES }));
-		const nested = join(root, 'packages', 'app', 'aws-blocks');
+		const nested = join(root, 'packages', 'app', 'cdk-blocks');
 		mkdirSync(nested, { recursive: true });
 
 		assert.deepStrictEqual(namesFrom(join(nested, 'index.ts')), ['@example/bb-iot']);
@@ -535,9 +609,9 @@ describe('readNativeDeclarations', () => {
 		// A dependency string, the scaffolded keyword, and a scoped name all contain
 		// `aws-blocks` without declaring anything, so none of them may abort.
 		for (const [label, contents] of [
-			['dependency string', '{ "name": "u", "dependencies": { "@aws-blocks/core": "^1" }, '],
+			['dependency string', '{ "name": "u", "dependencies": { "@aws-cdk-blocks/core": "^1" }, '],
 			['scaffolded keyword', '{ "name": "k", "keywords": ["aws-blocks"], '],
-			['scoped package name', '{ "name": "@aws-blocks/bb-x", "version": "1.0.0", '],
+			['scoped package name', '{ "name": "@aws-cdk-blocks/bb-x", "version": "1.0.0", '],
 		] as const) {
 			const root = makeApp();
 			installRawManifest(root, '@example/mentions', contents);
@@ -631,9 +705,10 @@ describe('readNativeDeclarations', () => {
 });
 
 /**
- * The walk stops on `dirname(dir) === dir`. CI only ever runs it on POSIX — the
- * Windows lane runs templates-e2e.mjs, which never invokes `blocks-generate-spec`
- * — so the Windows roots are pinned here instead of going unexercised.
+ * The walk stops on `dirname(dir) === dir`. CI only ever runs it on POSIX — both
+ * Windows lanes run a template e2e script, and neither invokes
+ * `blocks-generate-spec` — so the Windows roots are pinned here instead of going
+ * unexercised.
  */
 describe('ancestor walk root termination', () => {
 	const WINDOWS_ROOTS = [

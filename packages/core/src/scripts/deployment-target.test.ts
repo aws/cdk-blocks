@@ -5,8 +5,8 @@ import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, it } from 'node:test';
-import { resolveDeploymentTarget } from './deployment-target.js';
+import { afterEach, beforeEach, describe, it, mock } from 'node:test';
+import { deploymentClientCredentials, resolveDeploymentTarget } from './deployment-target.js';
 import { assertAwsCredentials } from './preflight-credentials.js';
 
 describe('resolveDeploymentTarget', () => {
@@ -35,14 +35,20 @@ describe('resolveDeploymentTarget', () => {
 			region: 'eu-west-1',
 			profile: 'deployment',
 		});
-		await assertAwsCredentials({
-			command: 'deploy',
-			env,
-			projectRoot,
-			probe: async (region) => {
-				assert.equal(region, 'eu-west-1');
-			},
-		});
+		const log = mock.method(console, 'log', () => {});
+		try {
+			await assertAwsCredentials({
+				command: 'deploy',
+				env,
+				projectRoot,
+				probe: async (region) => {
+					assert.equal(region, 'eu-west-1');
+					return undefined;
+				},
+			});
+		} finally {
+			log.mock.restore();
+		}
 		assert.deepEqual(env, { HOME: home });
 	});
 
@@ -97,6 +103,13 @@ describe('resolveDeploymentTarget', () => {
 			}),
 			{ region: 'eu-west-1', profile: undefined },
 		);
+		assert.deepEqual(
+			await resolveDeploymentTarget({
+				env: { ...env, AMAZON_ACCESS_KEY_ID: 'id', AMAZON_SECRET_ACCESS_KEY: 'key' },
+				projectRoot,
+			}),
+			{ region: 'eu-west-1', profile: undefined },
+		);
 		assert.deepEqual(await resolveDeploymentTarget({ env: { ...env, AWS_PROFILE: 'default' }, projectRoot }), {
 			region: 'us-east-1',
 			profile: undefined,
@@ -110,6 +123,34 @@ describe('resolveDeploymentTarget', () => {
 			region: 'us-east-1',
 			profile: undefined,
 		});
+	});
+
+	it('reads the bootstrap qualifier from cdk.json, cdk.context.json, then ~/.cdk.json, as CDK does', async () => {
+		const key = '@aws-cdk/core:bootstrapQualifier';
+		const qualifier = async () => (await resolveDeploymentTarget({ env, projectRoot })).bootstrapQualifier;
+		assert.equal(await qualifier(), undefined);
+		await writeFile(join(home, '.cdk.json'), JSON.stringify({ context: { [key]: 'user' } }));
+		assert.equal(await qualifier(), 'user');
+		await writeFile(join(projectRoot, 'cdk.context.json'), JSON.stringify({ [key]: 'cached' }));
+		assert.equal(await qualifier(), 'cached');
+		await writeFile(join(projectRoot, 'cdk.json'), JSON.stringify({ context: { [key]: 'project' } }));
+		assert.equal(await qualifier(), 'project');
+	});
+
+	it('treats a malformed cdk.context.json as setting no qualifier, and leaves the error to CDK', async () => {
+		await writeFile(join(projectRoot, 'cdk.context.json'), '{not json');
+		assert.deepEqual(await resolveDeploymentTarget({ env, projectRoot }), {
+			region: 'us-east-1',
+			profile: undefined,
+		});
+	});
+
+	it('reports the cloud assembly directory that cdk.json or ~/.cdk.json sets as output', async () => {
+		assert.equal((await resolveDeploymentTarget({ env, projectRoot })).assemblyDir, undefined);
+		await writeFile(join(home, '.cdk.json'), '{"output":"build/user.out"}');
+		assert.equal((await resolveDeploymentTarget({ env, projectRoot })).assemblyDir, 'build/user.out');
+		await writeFile(join(projectRoot, 'cdk.json'), '{"output":"build/cdk.out"}');
+		assert.equal((await resolveDeploymentTarget({ env, projectRoot })).assemblyDir, 'build/cdk.out');
 	});
 
 	it('reads Regions from absolute AWS_CONFIG_FILE and AWS_SHARED_CREDENTIALS_FILE paths', async () => {
@@ -140,5 +181,41 @@ describe('resolveDeploymentTarget', () => {
 				return true;
 			},
 		);
+	});
+});
+
+// SDK v3 clients and CDK order the credential sources differently. A client built
+// for the stacks CDK deploys or destroys must use CDK's order, or it acts in
+// another account.
+describe('deploymentClientCredentials', () => {
+	const keys = { AWS_ACCESS_KEY_ID: 'AKIAEXAMPLEKEYS', AWS_SECRET_ACCESS_KEY: 'fixture-secret' };
+
+	it('passes the access keys of the environment explicitly, also when AWS_PROFILE is set', () => {
+		assert.deepEqual(deploymentClientCredentials({}, { ...keys, AWS_PROFILE: 'other-account' }), {
+			credentials: { accessKeyId: 'AKIAEXAMPLEKEYS', secretAccessKey: 'fixture-secret' },
+		});
+		// The AMAZON_ names that CDK still reads, and a session token.
+		assert.deepEqual(
+			deploymentClientCredentials(
+				{},
+				{ AMAZON_ACCESS_KEY_ID: 'AKIAAMAZONKEYS', AMAZON_SECRET_ACCESS_KEY: 'secret', AWS_SESSION_TOKEN: 'token' },
+			),
+			{ credentials: { accessKeyId: 'AKIAAMAZONKEYS', secretAccessKey: 'secret', sessionToken: 'token' } },
+		);
+	});
+
+	it('uses the profile of cdk.json before the keys', () => {
+		assert.deepEqual(deploymentClientCredentials({ profile: 'deployment' }, { ...keys, AWS_PROFILE: 'other-account' }), {
+			profile: 'deployment',
+		});
+	});
+
+	it('names the AWS_PROFILE of the given environment when there are no keys, and nothing otherwise', () => {
+		assert.deepEqual(deploymentClientCredentials({}, { AWS_PROFILE: 'dev' }), { profile: 'dev' });
+		// Half a key pair is no key pair.
+		assert.deepEqual(deploymentClientCredentials({}, { AWS_ACCESS_KEY_ID: 'AKIAEXAMPLEKEYS', AWS_PROFILE: 'dev' }), {
+			profile: 'dev',
+		});
+		assert.deepEqual(deploymentClientCredentials({}, {}), {});
 	});
 });

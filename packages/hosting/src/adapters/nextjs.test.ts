@@ -1,14 +1,27 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 import { afterEach, beforeEach, describe, it, mock } from 'node:test';
 import assert from 'node:assert';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
+import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
+import { once } from 'node:events';
+import { PassThrough } from 'node:stream';
+import * as zlib from 'node:zlib';
+import type { SpawnSyncOptions } from 'node:child_process';
+import semver from 'semver';
 import { spawn } from './spawn.js';
 import {
+  detectNextVersion,
   hasExistingMiddlewareManifest,
+  installLinuxSharpForImageOptimizer,
   nextjsAdapter,
   patchEdgeBundlesForLambdaEdge,
   patchImageOptimizerForNext16,
+  patchImageOptimizerMissingSource,
   patchImageOptimizerSvgStatus,
   patchStreamingWrapperForApiGateway,
   projectHasEdgeRuntimeRoutes,
@@ -17,9 +30,17 @@ import {
   stripBakedBasePath,
   nextPatternToCloudFront,
   normalizeTrailingNamedWildcard,
+  nextStaticImmutablePaths,
+  pinNextBuildId,
+  restorePinnedNextConfig,
+  OPENNEXT_FALLBACK_NEXT_PEER_RANGE,
+  OPENNEXT_FALLBACK_VERSION,
+  VERIFIED_OPENNEXT_RANGE,
 } from './nextjs.js';
+import { HostingError } from '../hosting_error.js';
 import { deployManifestSchema } from '../manifest/schema.js';
 import { withComputeTarget } from './shared/compute_target.js';
+import { withBuildProfile } from './shared/build_profile.js';
 import type { DeployManifest } from '../manifest/types.js';
 
 void describe('nextjsAdapter', () => {
@@ -848,6 +869,39 @@ void describe('nextjsAdapter', () => {
     assert.deepStrictEqual(manifest.imageOptimization!.sizes, [640, 1080]);
   });
 
+  void it('records images.domains and remotePatterns hostnames for the image allowlist', () => {
+    const openNextDir = path.join(tmpDir, '.open-next');
+    for (const dir of ['server-functions/default', 'image-optimization-function', 'assets']) {
+      fs.mkdirSync(path.join(openNextDir, dir), { recursive: true });
+    }
+    fs.writeFileSync(path.join(openNextDir, 'server-functions/default/index.mjs'), 'export const handler = async () => {};');
+    fs.writeFileSync(path.join(openNextDir, 'image-optimization-function/index.mjs'), 'export const handler = async () => {};');
+    fs.writeFileSync(
+      path.join(openNextDir, 'open-next.output.json'),
+      JSON.stringify({
+        origins: {
+          default: { type: 'function', handler: 'index.handler' },
+          imageOptimizer: { type: 'function', handler: 'index.handler' },
+        },
+        behaviors: [
+          { pattern: '/_next/image*', origin: 'imageOptimizer' },
+          { pattern: '/*', origin: 'default' },
+        ],
+        additionalProps: {},
+      }),
+    );
+    fs.mkdirSync(path.join(tmpDir, '.next'), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpDir, '.next', 'required-server-files.json'),
+      JSON.stringify({
+        config: { images: { domains: ['images.example.com', 7], remotePatterns: [{ hostname: '**.cdn.example.com' }] } },
+      }),
+    );
+    const manifest = nextjsAdapter({ projectDir: tmpDir, skipBuild: true });
+    assert.deepStrictEqual(manifest.imageOptimization?.domains, ['images.example.com']);
+    assert.deepStrictEqual(manifest.imageOptimization?.remotePatterns, [{ hostname: '**.cdn.example.com' }]);
+  });
+
   void it('handles ecs/docker origin type', () => {
     const openNextDir = path.join(tmpDir, '.open-next');
     const ecsDir = path.join(openNextDir, 'server-functions', 'ecs-origin');
@@ -1071,7 +1125,7 @@ void describe('patchStreamingWrapperForApiGateway — brittleness gating', () =>
   void it('canonical wrapper bundle: applies expected edits + post-patch is byte-stable', () => {
     // Synthetic bundle modeled on @opennextjs/aws@3.10.x's emitted
     // aws-lambda-streaming wrapper. Every line below maps to one of the
-    // four signatures the patcher's regexes look for.
+    // signatures the patcher's regexes look for.
     const PRE = [
       '// canonical OpenNext aws-lambda-streaming wrapper shape',
       'const responseStream = awslambda.HttpResponseStream.from(rawStream, metadata);',
@@ -1085,6 +1139,7 @@ void describe('patchStreamingWrapperForApiGateway — brittleness gating', () =>
       '} else {',
       '  encodeStream = passThrough;',
       '}',
+      'prelude.headers["content-encoding"] = contentEncoding;',
       'export const handler = streamifyResponse(awslambda, async (event, responseStream) => { /* ... */ });',
     ].join('\n');
     const bundle = path.join(defaultDir, 'index.mjs');
@@ -1098,16 +1153,18 @@ void describe('patchStreamingWrapperForApiGateway — brittleness gating', () =>
       post,
       /setContentType\("application\/vnd\.awslambda\.http-integration-response"\)/,
     );
-    // Accept-Encoding branches all neutered (none of br/gzip/deflate
-    // remain as the literal `.includes("…")` check; replaced with a
-    // sentinel that never matches a real Accept-Encoding header).
-    for (const algo of ['br', 'gzip', 'deflate']) {
+    // The br and deflate branches are neutered (replaced with a sentinel
+    // that never matches a real Accept-Encoding header); the gzip branch
+    // stays live so the server compresses the stream itself.
+    for (const algo of ['br', 'deflate']) {
       assert.doesNotMatch(post, new RegExp(`\\.includes\\("${algo}"\\)`));
       assert.match(
         post,
         new RegExp(`\\.includes\\("__hosting_no_${algo}__"\\)`),
       );
     }
+    assert.match(post, /\/\*hosting:accepts-gzip\*\/.*\(acceptEncoding\)/);
+    assert.doesNotMatch(post, /__hosting_no_gzip__/);
     // Snapshot: re-running the patcher against the post-patch bundle must
     // be a no-op (the regexes don't match anymore) — proves the patcher
     // is idempotent and not partially-undoing prior runs.
@@ -1129,15 +1186,284 @@ void describe('patchStreamingWrapperForApiGateway — brittleness gating', () =>
     );
     fs.rmSync(tmp2, { recursive: true, force: true });
 
-    // Sanity: post-patch byte-count is non-zero and the file shrunk
-    // (`void 0` < the original setContentType call). Exact size depends
-    // on synth content above; we assert structural shape, not a magic
-    // number that future refactors would have to keep updated.
+    // Sanity: post-patch byte-count is non-zero, and the content-encoding
+    // assignment now drops content-length for a compressed response. Exact
+    // size depends on synth content above; we assert structural shape, not
+    // a magic number that future refactors would have to keep updated.
     assert.ok(stat1 > 0);
-    assert.ok(
-      stat1 < PRE.length,
-      `expected post-patch (${stat1}) < pre-patch (${PRE.length})`,
+    assert.match(
+      post,
+      /contentEncoding!=="identity"&&\(delete prelude\.headers\["content-length"\]/,
     );
+  });
+});
+
+// The streaming response has no Content-Length, so CloudFront cannot compress
+// it at the edge (it only compresses responses that carry one), and the
+// wrapper's `content-encoding: identity` would stop it anyway. The server must
+// therefore compress the stream itself. This runs a wrapper modeled on the
+// @opennextjs/aws `aws-lambda-streaming` wrapper (3.10.x and 4.x share this
+// shape) through the patcher, invokes it with a fake Lambda response stream,
+// and checks what a viewer behind CloudFront receives.
+void describe('patchStreamingWrapperForApiGateway — response compression', () => {
+  const WRAPPER = [
+    'import zlib from "node:zlib";',
+    'export const handler = (handler) => awslambda.streamifyResponse(async (event, responseStream) => {',
+    '  const acceptEncoding = event.headers["Accept-Encoding"] ?? event.headers["accept-encoding"] ?? "";',
+    '  let contentEncoding;',
+    '  let compressedStream;',
+    '  if (acceptEncoding.includes("br")) {',
+    '    contentEncoding = "br";',
+    '    compressedStream = zlib.createBrotliCompress({ flush: zlib.constants.BROTLI_OPERATION_FLUSH });',
+    '    compressedStream.pipe(responseStream);',
+    '  } else if (acceptEncoding.includes("gzip")) {',
+    '    contentEncoding = "gzip";',
+    '    compressedStream = zlib.createGzip({ flush: zlib.constants.Z_SYNC_FLUSH });',
+    '    compressedStream.pipe(responseStream);',
+    '  } else if (acceptEncoding.includes("deflate")) {',
+    '    contentEncoding = "deflate";',
+    '    compressedStream = zlib.createDeflate({ flush: zlib.constants.Z_SYNC_FLUSH });',
+    '    compressedStream.pipe(responseStream);',
+    '  } else {',
+    '    contentEncoding = "identity";',
+    '    compressedStream = responseStream;',
+    '  }',
+    '  const streamCreator = {',
+    '    writeHeaders: (_prelude) => {',
+    '      responseStream.setContentType("application/vnd.awslambda.http-integration-response");',
+    '      _prelude.headers["content-encoding"] = contentEncoding;',
+    '      responseStream.write(JSON.stringify(_prelude));',
+    '      responseStream.write(new Uint8Array(8));',
+    '      return compressedStream ?? responseStream;',
+    '    },',
+    '  };',
+    '  await handler(event, { streamCreator });',
+    '});',
+  ].join('\n');
+
+  const HTML = `<!DOCTYPE html><html><body>${'<p>streamed server-rendered row</p>'.repeat(200)}</body></html>`;
+
+  /**
+   * Patch the wrapper, run it for one request, and return the headers the
+   * prelude carries plus the decoded body. The app handler writes the HTML in
+   * two chunks so the test also covers a streamed (multi-write) body.
+   */
+  const invoke = async (
+    acceptEncoding: string,
+    appHeaders: Record<string, string> = {},
+    { event = {}, statusCode = 200, body = true }: { event?: Record<string, unknown>; statusCode?: number; body?: boolean } = {},
+  ) => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hosting-patch-gzip-'));
+    try {
+      const dir = path.join(tmp, 'server-functions', 'default');
+      fs.mkdirSync(dir, { recursive: true });
+      const bundle = path.join(dir, 'index.mjs');
+      fs.writeFileSync(bundle, WRAPPER);
+      patchStreamingWrapperForApiGateway(tmp);
+
+      const chunks: Buffer[] = [];
+      const responseStream = new PassThrough();
+      responseStream.on('data', (c: Buffer) => chunks.push(Buffer.from(c)));
+      const g = globalThis as { awslambda?: unknown };
+      g.awslambda = {
+        streamifyResponse:
+          (fn: (event: unknown, stream: unknown) => Promise<void>) =>
+          (event: unknown) =>
+            fn(event, responseStream),
+      };
+      try {
+        const mod = (await import(`${pathToFileURL(bundle).href}?t=${Date.now()}`)) as {
+          handler: (
+            app: (
+              event: unknown,
+              opts: {
+                streamCreator: {
+                  writeHeaders: (p: { statusCode: number; headers: Record<string, string> }) => NodeJS.WritableStream;
+                };
+              },
+            ) => Promise<void>,
+          ) => (event: unknown) => Promise<void>;
+        };
+        const lambda = mod.handler(async (_event, { streamCreator }) => {
+          const stream = streamCreator.writeHeaders({ statusCode, headers: { 'content-type': 'text/html', ...appHeaders } });
+          if (!body) return void stream.end();
+          stream.write(HTML.slice(0, 1000));
+          stream.end(HTML.slice(1000));
+        });
+        await lambda({ ...event, headers: { 'accept-encoding': acceptEncoding } });
+        await once(responseStream, 'end');
+      } finally {
+        delete g.awslambda;
+      }
+      const raw = Buffer.concat(chunks);
+      const preludeEnd = raw.indexOf(Buffer.alloc(8));
+      const prelude = JSON.parse(raw.subarray(0, preludeEnd).toString('utf-8')) as {
+        headers: Record<string, string>;
+      };
+      const payload = raw.subarray(preludeEnd + 8);
+      const encoding = prelude.headers['content-encoding'];
+      const text = encoding === 'gzip' ? zlib.gunzipSync(payload).toString('utf-8') : payload.toString('utf-8');
+      return {
+        encoding,
+        contentLength: prelude.headers['content-length'],
+        vary: prelude.headers.vary,
+        payloadBytes: payload.length,
+        body: text,
+      };
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  };
+
+  void it('gzips the stream when the viewer accepts gzip (CloudFront forwards "br,gzip")', async () => {
+    const res = await invoke('br,gzip');
+    assert.strictEqual(res.encoding, 'gzip');
+    assert.strictEqual(res.body, HTML);
+    assert.ok(res.payloadBytes < HTML.length / 3, `expected a compressed payload, got ${res.payloadBytes} bytes`);
+  });
+
+  void it('gzips the stream for a gzip-only viewer', async () => {
+    const res = await invoke('gzip');
+    assert.strictEqual(res.encoding, 'gzip');
+    assert.strictEqual(res.body, HTML);
+  });
+
+  void it('sends the body uncompressed when the viewer accepts no gzip', async () => {
+    const res = await invoke('');
+    assert.strictEqual(res.encoding, 'identity');
+    assert.strictEqual(res.body, HTML);
+  });
+
+  // A prerendered or cached page (an ISR hit, a static 404) carries Next's
+  // content-length of the uncompressed body; sent with a gzipped body, the
+  // viewer would wait for bytes that never come.
+  void it('drops the uncompressed content-length from a gzipped response', async () => {
+    const res = await invoke('br,gzip', { 'content-length': String(HTML.length) });
+    assert.strictEqual(res.encoding, 'gzip');
+    assert.strictEqual(res.contentLength, undefined);
+    assert.strictEqual(res.body, HTML);
+  });
+
+  void it('keeps content-length on an uncompressed response', async () => {
+    const res = await invoke('', { 'content-length': String(HTML.length) });
+    assert.strictEqual(res.encoding, 'identity');
+    assert.strictEqual(res.contentLength, String(HTML.length));
+    assert.strictEqual(res.payloadBytes, HTML.length);
+  });
+
+  // The upstream check is a substring test, which reads `gzip;q=0` as
+  // accepting gzip.
+  void it('sends the body uncompressed when the client refuses gzip with q=0', async () => {
+    const res = await invoke('identity, gzip;q=0');
+    assert.strictEqual(res.encoding, 'identity');
+    assert.strictEqual(res.body, HTML);
+  });
+
+  void it('gzips the stream when the client gives gzip a non-zero q-value', async () => {
+    const res = await invoke('identity;q=1, GZIP ; q=0.5');
+    assert.strictEqual(res.encoding, 'gzip');
+    assert.strictEqual(res.body, HTML);
+  });
+
+  // The encoding depends on the request's Accept-Encoding, so a shared cache in
+  // front of the door (a custom domain's CDN) needs Vary to key on it.
+  void it('adds Vary: Accept-Encoding to compressed and uncompressed responses', async () => {
+    assert.strictEqual((await invoke('gzip')).vary, 'Accept-Encoding');
+    assert.strictEqual((await invoke('')).vary, 'Accept-Encoding');
+  });
+
+  void it("appends Accept-Encoding to the app's Vary once", async () => {
+    const appended = await invoke('gzip', { vary: 'RSC, Next-Router-State-Tree' });
+    assert.strictEqual(appended.vary, 'RSC, Next-Router-State-Tree, Accept-Encoding');
+    const kept = await invoke('gzip', { Vary: 'rsc, accept-encoding' });
+    assert.strictEqual(kept.vary, 'rsc, accept-encoding');
+  });
+
+  // The wrapper picks the gzip stream from Accept-Encoding before the status
+  // is known, and ending an unwritten gzip stream still emits its 20-byte
+  // header and trailer. A response without a body must stay identity.
+  void it('sends a 304, 204 or 1xx response without a body uncompressed, its headers unchanged', async () => {
+    for (const statusCode of [304, 204, 205, 103]) {
+      const res = await invoke('br,gzip', { etag: '"abc"' }, { statusCode, body: false });
+      assert.strictEqual(res.encoding, 'identity', String(statusCode));
+      assert.strictEqual(res.payloadBytes, 0, String(statusCode));
+    }
+  });
+
+  void it('sends a HEAD response uncompressed and keeps its content-length (REST, HTTP API and Function URL events)', async () => {
+    const events = [
+      { httpMethod: 'HEAD' },
+      { requestContext: { http: { method: 'HEAD' } } },
+      { requestContext: { http: { method: 'head' } } },
+    ];
+    for (const event of events) {
+      const res = await invoke('gzip', { 'content-length': String(HTML.length) }, { event, body: false });
+      assert.strictEqual(res.encoding, 'identity', JSON.stringify(event));
+      assert.strictEqual(res.contentLength, String(HTML.length), JSON.stringify(event));
+      assert.strictEqual(res.payloadBytes, 0, JSON.stringify(event));
+    }
+  });
+
+  void it('still gzips a GET 200 and a 404 that carry a body', async () => {
+    for (const [event, statusCode] of [
+      [{ httpMethod: 'GET' }, 200],
+      [{ requestContext: { http: { method: 'GET' } } }, 404],
+    ] as const) {
+      const res = await invoke('gzip', {}, { event, statusCode });
+      assert.strictEqual(res.encoding, 'gzip');
+      assert.strictEqual(res.body, HTML);
+    }
+  });
+
+  void it('patches the minified 4.x wrapper shape', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hosting-patch-min-'));
+    try {
+      const dir = path.join(tmp, 'server-functions', 'default');
+      fs.mkdirSync(dir, { recursive: true });
+      const bundle = path.join(dir, 'index.mjs');
+      // Excerpt of the @opennextjs/aws 4.1.x minified wrapper.
+      fs.writeFileSync(
+        bundle,
+        'awslambda.streamifyResponse(async(r,o,n)=>{let i=r.headers["accept-encoding"]??"",a,u;' +
+          'i.includes("br")?(a="br",u=$i.createBrotliCompress({}),u.pipe(o)):i.includes("gzip")?(a="gzip",u=$i.createGzip({flush:$i.constants.Z_SYNC_FLUSH}),u.pipe(o)):i.includes("deflate")?(a="deflate",u=$i.createDeflate({}),u.pipe(o)):(a="identity",u=o);let m={writeHeaders:C=>{o.setContentType("application/vnd.awslambda.http-integration-response"),C.headers["content-encoding"]=a;let b=JSON.stringify(C);return o.write(b),o.write(new Uint8Array(8)),u??o}};});',
+      );
+      patchStreamingWrapperForApiGateway(tmp);
+      const post = fs.readFileSync(bundle, 'utf-8');
+      assert.match(post, /\/\*hosting:accepts-gzip\*\/.*\(i\)\?\(a="gzip"/);
+      assert.match(post, /a!=="identity"&&\(delete C\.headers\["content-length"\]/);
+      assert.match(post, /\/\*hosting:bodyless\*\/.*\(C\.statusCode,r\)&&a!=="identity"&&\(u!==o&&u\?\.unpipe\?\.\(o\),u=o,a="identity"\)/);
+      // Still valid JavaScript after the rewrite.
+      assert.doesNotThrow(() => new Function('awslambda', '$i', post));
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  void it('throws, and turns gzip off under HOSTING_LENIENT_PATCHES=1, when the header assignment is missing', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hosting-patch-nohdr-'));
+    const envBackup = process.env.HOSTING_LENIENT_PATCHES;
+    try {
+      const dir = path.join(tmp, 'server-functions', 'default');
+      fs.mkdirSync(dir, { recursive: true });
+      const bundle = path.join(dir, 'index.mjs');
+      const src = WRAPPER.replace('_prelude.headers["content-encoding"] = contentEncoding;', 'setEncoding(_prelude, contentEncoding);');
+      fs.writeFileSync(bundle, src);
+      delete process.env.HOSTING_LENIENT_PATCHES;
+      assert.throws(
+        () => patchStreamingWrapperForApiGateway(tmp),
+        (error: Error) => error.name === 'UpstreamPatchPatternChangedError',
+      );
+      fs.writeFileSync(bundle, src);
+      process.env.HOSTING_LENIENT_PATCHES = '1';
+      patchStreamingWrapperForApiGateway(tmp);
+      const post = fs.readFileSync(bundle, 'utf-8');
+      assert.doesNotMatch(post, /\.includes\("gzip"\)/);
+      assert.match(post, /__hosting_no_gzip__/);
+    } finally {
+      if (envBackup === undefined) delete process.env.HOSTING_LENIENT_PATCHES;
+      else process.env.HOSTING_LENIENT_PATCHES = envBackup;
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });
 
@@ -1234,6 +1560,51 @@ void describe('patchImageOptimizerForNext16 — fetchInternalImage arity', () =>
       'var x=await(0,Pc.fetchInternalImage)(n,{headers:e},{},i);',
     );
     const projectDir = writeProjectWithNext('16.2.9');
+    patchImageOptimizerForNext16(tmp, projectDir);
+    const out = fs.readFileSync(bundle, 'utf-8');
+    assert.match(out, /fetchInternalImage\)\(n,\{headers:e\},\{\},void 0,i\)/);
+    fs.rmSync(projectDir, { recursive: true, force: true });
+  });
+
+  // ── The 5-arg signature arrived in PATCH releases, not at Next 16 ─────
+  // Published `next` packages: 4-arg up to 15.5.15, 5-arg from 15.5.16 on the
+  // 15.x line; 4-arg on 16.0.x, 16.1.x and 16.2.0–16.2.4, 5-arg from 16.2.5.
+
+  void it('DOES patch on Next 15.5.16+ (the 5-arg signature was backported)', () => {
+    const bundle = writeBundle(
+      'var x=await(0,Pc.fetchInternalImage)(n,{headers:e},{},i);',
+    );
+    const projectDir = writeProjectWithNext('15.5.28');
+    patchImageOptimizerForNext16(tmp, projectDir);
+    const out = fs.readFileSync(bundle, 'utf-8');
+    assert.match(out, /fetchInternalImage\)\(n,\{headers:e\},\{\},void 0,i\)/);
+    fs.rmSync(projectDir, { recursive: true, force: true });
+  });
+
+  void it('does NOT patch on Next 16.2.4 (still the 4-arg signature)', () => {
+    const bundle = writeBundle(
+      'var x=await(0,Pc.fetchInternalImage)(n,{headers:e},{},i);',
+    );
+    const projectDir = writeProjectWithNext('16.2.4');
+    patchImageOptimizerForNext16(tmp, projectDir);
+    const out = fs.readFileSync(bundle, 'utf-8');
+    assert.doesNotMatch(out, /\{\},void 0,/);
+    fs.rmSync(projectDir, { recursive: true, force: true });
+  });
+
+  void it("reads the arity from the installed next's image-optimizer source over its version", () => {
+    // The source is the ground truth: a version the range calls 4-arg, whose
+    // installed source declares the 5-arg signature, is patched.
+    const bundle = writeBundle(
+      'var x=await(0,Pc.fetchInternalImage)(n,{headers:e},{},i);',
+    );
+    const projectDir = writeProjectWithNext('15.5.7');
+    const serverDir = path.join(projectDir, 'node_modules', 'next', 'dist', 'server');
+    fs.mkdirSync(serverDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(serverDir, 'image-optimizer.js'),
+      'async function fetchInternalImage(href, _req, _res, maximumResponseBody, handleRequest) {}\n',
+    );
     patchImageOptimizerForNext16(tmp, projectDir);
     const out = fs.readFileSync(bundle, 'utf-8');
     assert.match(out, /fetchInternalImage\)\(n,\{headers:e\},\{\},void 0,i\)/);
@@ -1339,6 +1710,139 @@ void describe('patchImageOptimizerSvgStatus — disallowed type fails closed (is
         assert.equal(other.status, 500, 'generic error → 500');
       },
     );
+  });
+});
+
+void describe('patchImageOptimizerMissingSource — a missing source image is a 404, not a cached 500', () => {
+  let tmp: string;
+
+  beforeEach(() => {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hosting-patch-missing-'));
+  });
+  afterEach(() => {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  const writeBundle = (contents: string): string => {
+    const dir = path.join(tmp, 'image-optimization-function');
+    fs.mkdirSync(dir, { recursive: true });
+    const bundle = path.join(dir, 'index.mjs');
+    fs.writeFileSync(bundle, contents);
+    return bundle;
+  };
+
+  // The minified shapes from a real @opennextjs/aws 4.1.14 image-optimization
+  // bundle (3.10.x emits the same): the failure response, the download handler
+  // Next's optimizer calls for a local image, and the catch around the
+  // optimizer. `optimize` stands in for Next's `fetchInternalImage`, which
+  // re-throws ANY download error as `ImageError(500)`, so the S3 error is gone
+  // by the time the outer catch sees it.
+  const BUNDLE =
+    'function JK(e,t,r=500){if(En(e,r),t){let i=new S_(()=>{},async()=>{},t);i.writeHead(r,{Vary:"Accept","Cache-Control":"public,max-age=60,immutable"}),i.end(e)}' +
+    'return{type:"core",isBase64Encoded:!1,statusCode:r,headers:{Vary:"Accept","Cache-Control":"public,max-age=60,immutable"},body:cX(e)}}' +
+    'async function VRe(e,t,r){En("downloadHandler url",r);try{let s=await GRe.load(r.href);if(!s.body)throw new Error("Empty response body from the S3 request.")}' +
+    'catch(s){throw xl("Failed to download image",s),s}}' +
+    'async function HRe(e,t){try{return await optimize(VRe)}catch(s){return xl("Failed to optimize image",s),JK("Internal server error",t?.streamCreator)}}';
+
+  type Result = { statusCode: number; headers: Record<string, string>; body: string };
+  /** Runs the (patched) bundle with the S3 loader throwing `loadError` for every call. */
+  const run = (src: string, loadErrors: unknown[]): Promise<Result[]> => {
+    const harness = `
+      const En = () => {}; const xl = () => {}; const S_ = class {}; const cX = (m) => m;
+      let loadError;
+      const GRe = { load: async () => { throw loadError; } };
+      async function optimize(download) {
+        try { await download({}, {}, { href: '/missing.png' }); }
+        catch { const e = new Error('"url" parameter is valid but upstream response is invalid'); e.statusCode = 500; throw e; }
+      }
+      ${src}
+      return (async (errors) => {
+        const out = [];
+        for (const e of errors) { loadError = e; out.push(await HRe({}, {})); }
+        return out;
+      });
+    `;
+    // eslint-disable-next-line @typescript-eslint/no-implied-eval
+    const fn = new Function(harness)() as (errors: unknown[]) => Promise<Result[]>;
+    return fn(loadErrors);
+  };
+  const runOne = async (src: string, loadError: unknown): Promise<Result> => {
+    const [res] = await run(src, [loadError]);
+    assert.ok(res, 'a response');
+    return res;
+  };
+  const s3Error = (name: string, message: string): Error => Object.assign(new Error(message), { name });
+  const patchAll = (): string => {
+    const bundle = writeBundle(BUNDLE);
+    // The order the adapter applies them in.
+    patchImageOptimizerSvgStatus(tmp);
+    patchImageOptimizerMissingSource(tmp);
+    return fs.readFileSync(bundle, 'utf-8');
+  };
+
+  void it('unpatched: a missing source image is a 500 the edge caches for 60 s', async () => {
+    const res = await runOne(BUNDLE, s3Error('NoSuchKey', 'The specified key does not exist.'));
+    assert.equal(res.statusCode, 500);
+    assert.equal(res.headers['Cache-Control'], 'public,max-age=60,immutable');
+  });
+
+  void it('returns 404 for an S3 NoSuchKey (the default `s3` loader)', async () => {
+    const res = await runOne(patchAll(), s3Error('NoSuchKey', 'The specified key does not exist.'));
+    assert.equal(res.statusCode, 404);
+    assert.equal(res.body, 'Not Found');
+  });
+
+  void it('returns 404 for the `s3-lite` loader, which throws "The specified key does not exist."', async () => {
+    const res = await runOne(patchAll(), s3Error('FatalError', 'The specified key does not exist.'));
+    assert.equal(res.statusCode, 404);
+  });
+
+  void it('keeps any other download failure a 500, now sent with no-store so the edge does not hold it', async () => {
+    const res = await runOne(patchAll(), s3Error('AccessDenied', 'Access Denied'));
+    assert.equal(res.statusCode, 500);
+    assert.equal(res.body, 'Internal server error');
+    assert.equal(res.headers['Cache-Control'], 'no-store');
+  });
+
+  void it('does not carry a missing image over to the next request', async () => {
+    const [missing, denied] = await run(patchAll(), [
+      s3Error('NoSuchKey', 'The specified key does not exist.'),
+      s3Error('AccessDenied', 'Access Denied'),
+    ]);
+    assert.equal(missing?.statusCode, 404);
+    assert.equal(denied?.statusCode, 500);
+  });
+
+  void it('keeps the 60 s Cache-Control on a 4xx (a missing image is cached as a 404)', async () => {
+    const res = await runOne(patchAll(), s3Error('NoSuchKey', 'The specified key does not exist.'));
+    assert.equal(res.headers['Cache-Control'], 'public,max-age=60,immutable');
+  });
+
+  void it('is idempotent — a second run changes nothing', () => {
+    const once = patchAll();
+    patchImageOptimizerMissingSource(tmp);
+    const twice = fs.readFileSync(path.join(tmp, 'image-optimization-function', 'index.mjs'), 'utf-8');
+    assert.equal(once, twice);
+  });
+
+  void it('returns silently when the image-optimization-function dir is absent', () => {
+    assert.doesNotThrow(() => patchImageOptimizerMissingSource(tmp));
+  });
+
+  void it('warns (does not throw) when neither shape is present', () => {
+    writeBundle('export const handler = async () => ({});\n');
+    const write = process.stderr.write.bind(process.stderr);
+    let logged = '';
+    process.stderr.write = (chunk: string | Uint8Array) => {
+      logged += String(chunk);
+      return true;
+    };
+    try {
+      assert.doesNotThrow(() => patchImageOptimizerMissingSource(tmp));
+    } finally {
+      process.stderr.write = write;
+    }
+    assert.match(logged, /patchImageOptimizerMissingSource/);
   });
 });
 
@@ -1724,6 +2228,55 @@ void describe('nextjsAdapter — Pages Router i18n header lift', () => {
   });
 });
 
+void describe('nextjsAdapter — a hand-written open-next.config.ts under the preview trims', () => {
+  let tmpDir: string;
+  let lenientBackup: string | undefined;
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hosting-nextjs-usercfg-'));
+    mock.method(spawn, 'sync', () => undefined);
+    lenientBackup = process.env.HOSTING_LENIENT_PATCHES;
+    process.env.HOSTING_LENIENT_PATCHES = '1';
+  });
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    mock.restoreAll();
+    if (lenientBackup === undefined) delete process.env.HOSTING_LENIENT_PATCHES;
+    else process.env.HOSTING_LENIENT_PATCHES = lenientBackup;
+  });
+  const userConfig = (body: string) => fs.writeFileSync(path.join(tmpDir, 'open-next.config.ts'), `export default ${body};\n`);
+  const httpDefault = "default: { override: { converter: 'aws-apigw-v2', wrapper: 'aws-lambda' } }";
+
+  void it('edgeRoutes regional: rejects an edge function left on Lambda@Edge (global placement, CloudFront converter)', () => {
+    userConfig(`{ ${httpDefault}, functions: { edge1: { runtime: 'edge', placement: 'global', override: { converter: 'aws-cloudfront', wrapper: 'aws-lambda' }, routes: ['app/api/edge/route'], patterns: ['/api/edge'] } } }`);
+    assert.throws(
+      () => withBuildProfile({ serverInvoke: 'http-api', edgeToRegional: true }, () => nextjsAdapter({ projectDir: tmpDir })),
+      (err: Error & { code?: string }) => err.code === 'IncompatibleOpenNextConfigError' && /placement: 'regional'/.test(err.message),
+    );
+  });
+
+  void it('edgeRoutes regional: accepts a regional edge function on the payload 2.0 converter', () => {
+    userConfig(`{ ${httpDefault}, functions: { edge1: { runtime: 'edge', placement: 'regional', override: { converter: 'aws-apigw-v2', wrapper: 'aws-lambda' }, routes: ['app/api/edge/route'], patterns: ['/api/edge'] } } }`);
+    assert.throws(
+      () => withBuildProfile({ serverInvoke: 'http-api', edgeToRegional: true }, () => nextjsAdapter({ projectDir: tmpDir })),
+      (err: Error & { code?: string }) => err.code !== 'IncompatibleOpenNextConfigError',
+    );
+  });
+
+  void it('incrementalRegeneration false: requires disableTagCache and the dummy queue', () => {
+    userConfig(`{ ${httpDefault} }`);
+    assert.throws(
+      () => withBuildProfile({ serverInvoke: 'http-api', skipIsr: true }, () => nextjsAdapter({ projectDir: tmpDir })),
+      (err: Error & { code?: string }) =>
+        err.code === 'IncompatibleOpenNextConfigError' && /disableTagCache: true/.test(err.message) && /queue: 'dummy'/.test(err.message),
+    );
+    userConfig(`{ default: { override: { converter: 'aws-apigw-v2', wrapper: 'aws-lambda', queue: 'dummy' } }, dangerous: { disableTagCache: true } }`);
+    assert.throws(
+      () => withBuildProfile({ serverInvoke: 'http-api', skipIsr: true }, () => nextjsAdapter({ projectDir: tmpDir })),
+      (err: Error & { code?: string }) => err.code !== 'IncompatibleOpenNextConfigError',
+    );
+  });
+});
+
 void describe('nextjsAdapter — incompatible open-next.config.ts', () => {
   let tmpDir: string;
   let lenientBackup: string | undefined;
@@ -1856,7 +2409,10 @@ void describe('nextjsAdapter — OpenNext version-drift warning', () => {
    * `node_modules/@opennextjs/aws/package.json` at the requested
    * version so warnIfOpenNextOutOfRange's local-pkg probe finds it.
    */
-  const writeFixtureWithOpenNextVersion = (version: string): void => {
+  const writeFixtureWithOpenNextVersion = (
+    version: string,
+    nextPeerRange?: string,
+  ): void => {
     const openNextPkgDir = path.join(
       tmpDir,
       'node_modules',
@@ -1866,7 +2422,12 @@ void describe('nextjsAdapter — OpenNext version-drift warning', () => {
     fs.mkdirSync(openNextPkgDir, { recursive: true });
     fs.writeFileSync(
       path.join(openNextPkgDir, 'package.json'),
-      JSON.stringify({ name: '@opennextjs/aws', version, main: 'index.js' }),
+      JSON.stringify({
+        name: '@opennextjs/aws',
+        version,
+        main: 'index.js',
+        ...(nextPeerRange ? { peerDependencies: { next: nextPeerRange } } : {}),
+      }),
     );
     fs.writeFileSync(path.join(openNextPkgDir, 'index.js'), '');
     buildOutputCreator = () => {
@@ -1970,6 +2531,190 @@ void describe('nextjsAdapter — OpenNext version-drift warning', () => {
     assert.ok(
       !stderrChunks.some((c) => c.includes('outside the version range')),
       `should not warn when @opennextjs/aws is absent; stderr was: ${stderrChunks.join('')}`,
+    );
+  });
+
+  void it('always passes --dangerously-use-unsupported-next-version=true to the OpenNext build', () => {
+    // We pass the flag unconditionally: it is inert on a supported Next
+    // (OpenNext reads it only inside its `if (!isSupported)` branch) and
+    // prevents the hard exit(1) once a major ages out — so the deploy never
+    // breaks on a calendar date, and OpenNext's own check stays the source of
+    // truth for the supported/unsupported decision.
+    const syncMock = mock.method(spawn, 'sync', () => {
+      buildOutputCreator?.();
+    });
+    writeFixtureWithOpenNextVersion('3.10.0');
+    nextjsAdapter({ projectDir: tmpDir });
+    const buildArgs = syncMock.mock.calls
+      .map((c) => c.arguments[1])
+      .find(
+        (a): a is string[] => Array.isArray(a) && a[0] === '@opennextjs/aws',
+      );
+    assert.ok(buildArgs, 'expected an `npx @opennextjs/aws build` spawn');
+    const flagIdx = buildArgs.indexOf(
+      '--dangerously-use-unsupported-next-version',
+    );
+    assert.ok(
+      flagIdx !== -1,
+      `build args should carry the override flag; got: ${JSON.stringify(buildArgs)}`,
+    );
+    // The value token is load-bearing: OpenNext's parseArgs records the flag
+    // only when a following non-`-` token exists, else stores undefined and
+    // the override never applies. A bare trailing flag would silently no-op.
+    assert.strictEqual(
+      buildArgs[flagIdx + 1],
+      'true',
+      `the flag must be followed by its 'true' value or OpenNext ignores it; got: ${JSON.stringify(buildArgs)}`,
+    );
+  });
+
+  const writeNextVersion = (version: string): void => {
+    const nextPkgDir = path.join(tmpDir, 'node_modules', 'next');
+    fs.mkdirSync(nextPkgDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(nextPkgDir, 'package.json'),
+      JSON.stringify({ name: 'next', version, main: 'index.js' }),
+    );
+    fs.writeFileSync(path.join(nextPkgDir, 'index.js'), '');
+  };
+
+  const openNextBuildArgs = (
+    syncMock: ReturnType<typeof mock.method>,
+  ): string[] | undefined =>
+    syncMock.mock.calls
+      .map((c) => c.arguments[1])
+      .find(
+        (a): a is string[] =>
+          Array.isArray(a) &&
+          a.some((t) => typeof t === 'string' && t.startsWith('@opennextjs/aws')),
+      );
+
+  void it('builds with the verified fallback version when @opennextjs/aws is not installed', () => {
+    // Without a local install, a bare `npx @opennextjs/aws` fetches the newest
+    // release, which is usually outside VERIFIED_OPENNEXT_RANGE.
+    const syncMock = mock.method(spawn, 'sync', () => {
+      buildOutputCreator?.();
+    });
+    writeFixtureWithOpenNextVersion('3.10.0');
+    fs.rmSync(path.join(tmpDir, 'node_modules', '@opennextjs'), {
+      recursive: true,
+      force: true,
+    });
+    nextjsAdapter({ projectDir: tmpDir });
+    const buildArgs = openNextBuildArgs(syncMock);
+    assert.ok(buildArgs, 'expected an OpenNext build spawn');
+    assert.ok(
+      buildArgs.includes(`@opennextjs/aws@${OPENNEXT_FALLBACK_VERSION}`),
+      `expected the pinned fallback package; got: ${JSON.stringify(buildArgs)}`,
+    );
+    assert.ok(
+      semver.satisfies(OPENNEXT_FALLBACK_VERSION, VERIFIED_OPENNEXT_RANGE),
+      'the fallback version must be inside the verified range',
+    );
+    assert.ok(
+      stderrChunks.some(
+        (c) =>
+          c.includes('@opennextjs/aws is not installed') &&
+          c.includes(`npm install --save-dev @opennextjs/aws@~${OPENNEXT_FALLBACK_VERSION}`),
+      ),
+      `expected a not-installed warning naming the pin; stderr was: ${stderrChunks.join('')}`,
+    );
+  });
+
+  void it('runs the installed @opennextjs/aws unpinned when the project declares it', () => {
+    const syncMock = mock.method(spawn, 'sync', () => {
+      buildOutputCreator?.();
+    });
+    writeFixtureWithOpenNextVersion('3.10.0');
+    nextjsAdapter({ projectDir: tmpDir });
+    const buildArgs = openNextBuildArgs(syncMock);
+    assert.deepStrictEqual(buildArgs?.slice(0, 2), ['@opennextjs/aws', 'build']);
+    assert.ok(
+      !stderrChunks.some((c) => c.includes('is not installed')),
+      `unexpected not-installed warning; stderr was: ${stderrChunks.join('')}`,
+    );
+  });
+
+  void it('throws OpenNextNotFoundError naming the pin when the fallback build fails', () => {
+    mock.method(spawn, 'sync', () => {
+      throw new Error('Command failed (exit code 1): npx');
+    });
+    assert.throws(() => nextjsAdapter({ projectDir: tmpDir }), (err: unknown) => {
+      assert.ok(err instanceof HostingError);
+      assert.strictEqual(err.name, 'OpenNextNotFoundError');
+      assert.ok(
+        err.resolution.includes(`@opennextjs/aws@~${OPENNEXT_FALLBACK_VERSION}`),
+        `resolution should name the pin; got: ${err.resolution}`,
+      );
+      assert.ok(
+        err.resolution.includes('Common issues'),
+        `resolution should also cover genuine build failures; got: ${err.resolution}`,
+      );
+      return true;
+    });
+  });
+
+  void it('throws OpenNextBuildError (not NotFound) when an installed OpenNext fails', () => {
+    mock.method(spawn, 'sync', () => {
+      throw new Error('Command failed (exit code 1): npx');
+    });
+    writeFixtureWithOpenNextVersion('3.10.0');
+    assert.throws(() => nextjsAdapter({ projectDir: tmpDir }), {
+      name: 'OpenNextBuildError',
+    });
+  });
+
+  void it("warns when next is outside the installed OpenNext's next peer range", () => {
+    writeFixtureWithOpenNextVersion('4.0.3', '>=15.5.18 <16 || >=16.2.6');
+    writeNextVersion('15.5.7');
+    nextjsAdapter({ projectDir: tmpDir });
+    assert.ok(
+      stderrChunks.some(
+        (c) =>
+          c.includes('next@15.5.7') &&
+          c.includes('@opennextjs/aws@4.0.3') &&
+          c.includes('>=15.5.18 <16 || >=16.2.6'),
+      ),
+      `expected a peer-range warning; stderr was: ${stderrChunks.join('')}`,
+    );
+  });
+
+  void it('checks next against the fallback peer range when @opennextjs/aws is not installed', () => {
+    writeFixtureWithOpenNextVersion('3.10.0');
+    fs.rmSync(path.join(tmpDir, 'node_modules', '@opennextjs'), {
+      recursive: true,
+      force: true,
+    });
+    writeNextVersion('15.5.7');
+    nextjsAdapter({ projectDir: tmpDir });
+    assert.ok(
+      stderrChunks.some(
+        (c) =>
+          c.includes('next@15.5.7') &&
+          c.includes(`@opennextjs/aws@${OPENNEXT_FALLBACK_VERSION}`) &&
+          c.includes(OPENNEXT_FALLBACK_NEXT_PEER_RANGE),
+      ),
+      `expected a peer-range warning naming the fallback range; stderr was: ${stderrChunks.join('')}`,
+    );
+  });
+
+  void it('does NOT warn for a next prerelease inside the peer range', () => {
+    writeFixtureWithOpenNextVersion('4.0.3', '>=15.5.18 <16 || >=16.2.6');
+    writeNextVersion('16.3.0-canary.5');
+    nextjsAdapter({ projectDir: tmpDir });
+    assert.ok(
+      !stderrChunks.some((c) => c.includes('outside the Next.js range')),
+      `unexpected peer-range warning for a prerelease; stderr was: ${stderrChunks.join('')}`,
+    );
+  });
+
+  void it("does NOT warn when next is inside OpenNext's next peer range", () => {
+    writeFixtureWithOpenNextVersion('4.0.3', '>=15.5.18 <16 || >=16.2.6');
+    writeNextVersion('16.2.6');
+    nextjsAdapter({ projectDir: tmpDir });
+    assert.ok(
+      !stderrChunks.some((c) => c.includes('outside the Next.js range')),
+      `unexpected peer-range warning; stderr was: ${stderrChunks.join('')}`,
     );
   });
 });
@@ -2242,5 +2987,387 @@ void describe('nextjsAdapter — Lambda Web Functions target (compute.type: web-
       `export default { default: { override: { wrapper: 'node', converter: 'node', generateDockerfile: true } } };\n`,
     );
     assert.doesNotThrow(() => withComputeTarget('web-function', () => nextjsAdapter({ projectDir: tmpDir })));
+  });
+});
+
+void describe('installLinuxSharpForImageOptimizer — sharp floor (GHSA-wq5f-xc86-pv6w)', () => {
+  // Every sharp below 0.35.5 bundles a librsvg with a use-after-free that can
+  // lead to RCE on glibc Linux — the image-optimization Lambda's runtime.
+  let openNextDir: string;
+  let imgDir: string;
+  let installs: { args: readonly string[]; pkgJson: string }[];
+
+  // Lay down what a real install leaves behind: sharp's package.json plus the
+  // `@img/sharp-linux-<arch>` prebuilt (package.json + native .node).
+  const seedSharp = (version: string, arch: 'x64' | 'arm64'): void => {
+    const sharpDir = path.join(imgDir, 'node_modules', 'sharp');
+    fs.mkdirSync(sharpDir, { recursive: true });
+    fs.writeFileSync(path.join(sharpDir, 'package.json'), JSON.stringify({ name: 'sharp', version }));
+    const binDir = path.join(imgDir, 'node_modules', '@img', `sharp-linux-${arch}`);
+    fs.mkdirSync(path.join(binDir, 'lib'), { recursive: true });
+    fs.writeFileSync(path.join(binDir, 'package.json'), JSON.stringify({ name: `@img/sharp-linux-${arch}`, version }));
+    fs.writeFileSync(path.join(binDir, 'lib', `sharp-linux-${arch}.node`), '');
+  };
+
+  beforeEach(() => {
+    openNextDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hosting-nextjs-sharp-'));
+    imgDir = path.join(openNextDir, 'image-optimization-function');
+    fs.mkdirSync(imgDir, { recursive: true });
+    installs = [];
+    // Record each `npm install` (and the package.json it would resolve) instead
+    // of hitting the registry.
+    mock.method(spawn, 'sync', (_bin: string, args: readonly string[], options: SpawnSyncOptions) => {
+      installs.push({ args, pkgJson: fs.readFileSync(path.join(String(options.cwd), 'package.json'), 'utf-8') });
+    });
+  });
+
+  afterEach(() => {
+    mock.restoreAll();
+    fs.rmSync(openNextDir, { recursive: true, force: true });
+  });
+
+  it('installs a sharp range that excludes every vulnerable version', () => {
+    installLinuxSharpForImageOptimizer(openNextDir);
+    assert.strictEqual(installs.length, 1);
+    const range = (JSON.parse(installs[0].pkgJson) as { dependencies: { sharp: string } }).dependencies.sharp;
+    assert.ok(semver.subset(range, '>=0.35.5'), `sharp range ${range} admits versions below 0.35.5`);
+  });
+
+  it('reinstalls when the bundle already holds a vulnerable linux-x64 sharp', () => {
+    seedSharp('0.34.5', 'x64');
+    installLinuxSharpForImageOptimizer(openNextDir);
+    assert.strictEqual(installs.length, 1, 'a bundled sharp 0.34.5 must not satisfy the idempotency check');
+  });
+
+  it('reinstalls when the bundled sharp is linux-arm64 only (the image Lambda is x86_64)', () => {
+    seedSharp('0.35.5', 'arm64');
+    installLinuxSharpForImageOptimizer(openNextDir);
+    assert.strictEqual(installs.length, 1, 'an arm64-only sharp cannot load on the x86_64 image Lambda');
+  });
+
+  it('skips the install when a patched linux-x64 sharp is already bundled', () => {
+    seedSharp('0.35.5', 'x64');
+    installLinuxSharpForImageOptimizer(openNextDir);
+    assert.strictEqual(installs.length, 0);
+  });
+});
+
+void describe('nextjsAdapter — build profile (HTTP API door, preview trims)', () => {
+  let tmpDir: string;
+  let lenientBackup: string | undefined;
+  let configDuringBuild: string | undefined;
+  let output: Record<string, unknown>;
+
+  const writeOutput = (): void => {
+    const openNextDir = path.join(tmpDir, '.open-next');
+    for (const fn of output.edgeFunctions ? ['default', 'edge1'] : ['default']) {
+      fs.mkdirSync(path.join(openNextDir, 'server-functions', fn), { recursive: true });
+      fs.writeFileSync(path.join(openNextDir, 'server-functions', fn, 'index.mjs'), 'export const handler = async () => {};');
+    }
+    fs.mkdirSync(path.join(openNextDir, 'assets'), { recursive: true });
+    fs.mkdirSync(path.join(openNextDir, 'cache'), { recursive: true });
+    fs.mkdirSync(path.join(openNextDir, 'revalidation-function'), { recursive: true });
+    fs.writeFileSync(path.join(openNextDir, 'open-next.output.json'), JSON.stringify(output));
+  };
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hosting-nextjs-profile-'));
+    configDuringBuild = undefined;
+    output = {
+      origins: { default: { type: 'function', handler: 'index.handler', bundle: '.open-next/server-functions/default', streaming: true } },
+      edgeFunctions: { edge1: { bundle: '.open-next/server-functions/edge1', handler: 'index.handler' } },
+      behaviors: [
+        { pattern: '/api/edge', origin: 'edge1' },
+        { pattern: '/*', origin: 'default' },
+      ],
+      additionalProps: {},
+    };
+    mock.method(spawn, 'sync', () => {
+      const cfg = path.join(tmpDir, 'open-next.config.ts');
+      if (fs.existsSync(cfg)) configDuringBuild = fs.readFileSync(cfg, 'utf-8');
+      writeOutput();
+    });
+    lenientBackup = process.env.HOSTING_LENIENT_PATCHES;
+    delete process.env.HOSTING_LENIENT_PATCHES;
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    mock.restoreAll();
+    if (lenientBackup === undefined) delete process.env.HOSTING_LENIENT_PATCHES;
+    else process.env.HOSTING_LENIENT_PATCHES = lenientBackup;
+  });
+
+  void it('behind an HTTP API: payload 2.0 converter, buffered wrapper, a buffered server', () => {
+    // No HOSTING_LENIENT_PATCHES: the streaming-wrapper patch must be skipped
+    // (there is no streaming wrapper to patch) rather than throw.
+    delete output.edgeFunctions;
+    output.behaviors = [{ pattern: '/*', origin: 'default' }];
+    const manifest = withBuildProfile({ serverInvoke: 'http-api' }, () => nextjsAdapter({ projectDir: tmpDir }));
+    assert.match(configDuringBuild ?? '', /converter: 'aws-apigw-v2',\s+wrapper: 'aws-lambda',/);
+    assert.doesNotMatch(configDuringBuild ?? '', /aws-apigw-v1|aws-lambda-streaming/);
+    assert.strictEqual(manifest.compute['default'].streaming, false);
+  });
+
+  void it('`skipIsr`: no tag cache and the dummy queue; the cache and its seed stay', () => {
+    process.env.HOSTING_LENIENT_PATCHES = '1';
+    const manifest = withBuildProfile({ skipIsr: true }, () => nextjsAdapter({ projectDir: tmpDir }));
+    assert.match(configDuringBuild ?? '', /dangerous: \{\s+disableTagCache: true,/);
+    assert.match(configDuringBuild ?? '', /queue: 'dummy',/);
+    assert.ok(manifest.cache, 'the incremental cache stays');
+    assert.strictEqual(manifest.cache?.revalidationQueue, false);
+    assert.strictEqual(manifest.cache?.revalidationFunction, undefined);
+    assert.ok(manifest.cache?.seedDirectory, 'the build snapshot still seeds the cache');
+  });
+
+  // OpenNext builds an image-optimization bundle on every build and installs
+  // `sharp` into it unless the config's `imageOptimization.install` is falsy.
+  // Record every `npm install` the adapter itself runs, and lay down the image
+  // bundle directory a real OpenNext build leaves behind.
+  const recordInstalls = (): string[][] => {
+    const installs: string[][] = [];
+    mock.restoreAll();
+    mock.method(spawn, 'sync', (bin: string, args: readonly string[]) => {
+      if (bin === 'npm' && args[0] === 'install') {
+        installs.push([...args]);
+        return;
+      }
+      const cfg = path.join(tmpDir, 'open-next.config.ts');
+      if (fs.existsSync(cfg)) configDuringBuild = fs.readFileSync(cfg, 'utf-8');
+      writeOutput();
+      fs.mkdirSync(path.join(tmpDir, '.open-next', 'image-optimization-function'), { recursive: true });
+    });
+    return installs;
+  };
+
+  void it('`skipImageOptimization`: neither OpenNext nor the adapter installs sharp', () => {
+    process.env.HOSTING_LENIENT_PATCHES = '1';
+    const installs = recordInstalls();
+    withBuildProfile({ skipImageOptimization: true }, () => nextjsAdapter({ projectDir: tmpDir }));
+    assert.match(configDuringBuild ?? '', /imageOptimization: \{\s+install: false,\s+\},/);
+    assert.deepStrictEqual(installs, [], 'no sharp install for an image function that is never deployed');
+  });
+
+  void it('the default profile keeps OpenNext’s sharp install and the adapter’s linux-x64 sharp', () => {
+    process.env.HOSTING_LENIENT_PATCHES = '1';
+    const installs = recordInstalls();
+    nextjsAdapter({ projectDir: tmpDir });
+    assert.doesNotMatch(configDuringBuild ?? '', /imageOptimization|install/);
+    assert.strictEqual(installs.length, 1);
+    assert.ok(installs[0].includes('--cpu=x64'), 'the linux-x64 sharp install still runs');
+  });
+
+  void it('`edgeToRegional`: an edge route is a regional handler, not Lambda@Edge', () => {
+    process.env.HOSTING_LENIENT_PATCHES = '1';
+    const manifest = withBuildProfile({ edgeToRegional: true, serverInvoke: 'http-api' }, () =>
+      nextjsAdapter({ projectDir: tmpDir }),
+    );
+    const edge = manifest.compute['edge1'];
+    assert.strictEqual(edge.type, 'handler');
+    assert.strictEqual(edge.placement, 'regional');
+    assert.strictEqual(edge.streaming, false, 'buffered behind the HTTP API');
+    assert.ok(manifest.routes.some((r) => r.pattern === '/api/edge' && r.target === 'edge1'));
+  });
+
+  void it('the default profile keeps the REST (payload 1.0, streaming) build and Lambda@Edge', () => {
+    process.env.HOSTING_LENIENT_PATCHES = '1';
+    const manifest = nextjsAdapter({ projectDir: tmpDir });
+    assert.match(configDuringBuild ?? '', /converter: 'aws-apigw-v1',\s+wrapper: 'aws-lambda-streaming',/);
+    assert.doesNotMatch(configDuringBuild ?? '', /disableTagCache|dummy/);
+    assert.strictEqual(manifest.compute['edge1'].type, 'edge');
+    assert.strictEqual(manifest.cache?.revalidationQueue, true);
+  });
+
+  void it('behind an HTTP API, accepts a user config with the payload 2.0 overrides and rejects the REST ones', () => {
+    process.env.HOSTING_LENIENT_PATCHES = '1';
+    const cfg = path.join(tmpDir, 'open-next.config.ts');
+    fs.writeFileSync(cfg, "export default { default: { override: { converter: 'aws-apigw-v1', wrapper: 'aws-lambda-streaming' } } };\n");
+    assert.throws(() => withBuildProfile({ serverInvoke: 'http-api' }, () => nextjsAdapter({ projectDir: tmpDir })), {
+      code: 'IncompatibleOpenNextConfigError',
+    });
+    fs.writeFileSync(cfg, "export default { default: { override: { converter: 'aws-apigw-v2', wrapper: 'aws-lambda' } } };\n");
+    assert.doesNotThrow(() => withBuildProfile({ serverInvoke: 'http-api' }, () => nextjsAdapter({ projectDir: tmpDir })));
+  });
+
+  void it('a production build first restores a next.config left wrapped by an interrupted preview build', () => {
+    process.env.HOSTING_LENIENT_PATCHES = '1';
+    const configFile = path.join(tmpDir, 'next.config.mjs');
+    const original = 'export default { reactStrictMode: true };\n';
+    fs.writeFileSync(configFile, original);
+    assert.ok(pinNextBuildId(tmpDir, 'fixed')); // the preview build was killed before restoring
+    let nextConfigDuringBuild: string | undefined;
+    mock.restoreAll();
+    mock.method(spawn, 'sync', () => {
+      nextConfigDuringBuild = fs.readFileSync(configFile, 'utf-8');
+      writeOutput();
+    });
+    nextjsAdapter({ projectDir: tmpDir }); // default profile: no pinned build id
+    assert.strictEqual(nextConfigDuringBuild, original, 'the build ran on the user config, not the wrapper');
+    assert.strictEqual(fs.readFileSync(configFile, 'utf-8'), original);
+    assert.ok(!fs.existsSync(path.join(tmpDir, 'next.config.blocks-base.mjs')));
+  });
+
+  void it('`deterministicBuildId`: next.config is wrapped with generateBuildId during the build, then restored', () => {
+    process.env.HOSTING_LENIENT_PATCHES = '1';
+    const configFile = path.join(tmpDir, 'next.config.mjs');
+    const original = 'export default { reactStrictMode: true };\n';
+    fs.writeFileSync(configFile, original);
+    let nextConfigDuringBuild: string | undefined;
+    mock.restoreAll();
+    mock.method(spawn, 'sync', () => {
+      nextConfigDuringBuild = fs.readFileSync(configFile, 'utf-8');
+      writeOutput();
+    });
+    withBuildProfile({ deterministicBuildId: 'preview' }, () => nextjsAdapter({ projectDir: tmpDir }));
+    assert.match(nextConfigDuringBuild ?? '', /generateBuildId: cfg\.generateBuildId \?\? \(async \(\) => "preview"\)/);
+    assert.match(nextConfigDuringBuild ?? '', /import blocksBase from "\.\/next\.config\.blocks-base\.mjs"/);
+    assert.strictEqual(fs.readFileSync(configFile, 'utf-8'), original, 'restored after the build');
+    assert.ok(!fs.existsSync(path.join(tmpDir, 'next.config.blocks-base.mjs')));
+  });
+});
+
+void describe('pinNextBuildId', () => {
+  let tmpDir: string;
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hosting-next-buildid-'));
+  });
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  void it('is a no-op without a next.config, or when the app defines generateBuildId', () => {
+    assert.strictEqual(pinNextBuildId(tmpDir, 'preview'), undefined);
+    fs.writeFileSync(path.join(tmpDir, 'next.config.js'), 'module.exports = { generateBuildId: async () => "mine" };');
+    assert.strictEqual(pinNextBuildId(tmpDir, 'preview'), undefined);
+  });
+
+  // Next loads next.config.mjs (and next.config.js in an ESM project) with a
+  // native `import()`, which does not resolve an extensionless specifier.
+  for (const [file, pkg] of [
+    ['next.config.mjs', {}],
+    ['next.config.js', { type: 'module' }],
+  ] as const) {
+    void it(`the ${file} wrapper${'type' in pkg ? ' (ESM project)' : ''} loads with a native import()`, async () => {
+      fs.writeFileSync(path.join(tmpDir, 'package.json'), JSON.stringify(pkg));
+      fs.writeFileSync(path.join(tmpDir, file), 'export default { reactStrictMode: true };\n');
+      const restore = pinNextBuildId(tmpDir, 'fixed');
+      assert.ok(restore);
+      const mod = await import(`${pathToFileURL(path.join(tmpDir, file)).href}?t=${Date.now()}`);
+      const cfg = await mod.default('phase-production-build', {});
+      assert.strictEqual(cfg.reactStrictMode, true);
+      assert.strictEqual(await cfg.generateBuildId(), 'fixed');
+      restore();
+    });
+  }
+
+  void it('the next.config.cjs wrapper loads with require()', async () => {
+    fs.writeFileSync(path.join(tmpDir, 'next.config.cjs'), 'module.exports = { reactStrictMode: true };\n');
+    const restore = pinNextBuildId(tmpDir, 'fixed');
+    assert.ok(restore);
+    const cfg = await createRequire(path.join(tmpDir, 'x.js'))(path.join(tmpDir, 'next.config.cjs'))('phase', {});
+    assert.strictEqual(await cfg.generateBuildId(), 'fixed');
+    restore();
+  });
+
+  void it('restorePinnedNextConfig puts back a config left wrapped by an interrupted build', () => {
+    const configFile = path.join(tmpDir, 'next.config.ts');
+    const original = 'export default { reactStrictMode: true };\n';
+    fs.writeFileSync(configFile, original);
+    assert.ok(pinNextBuildId(tmpDir, 'fixed'));
+    // The build was killed: the restore never ran.
+    const wrapper = fs.readFileSync(configFile, 'utf-8');
+    assert.ok(wrapper.includes('// AWS Blocks: deterministic build ID (restored after the build).\n'));
+    assert.ok(wrapper.includes(`// AWS Blocks: pinned by pid ${process.pid}.\n`));
+    assert.strictEqual(restorePinnedNextConfig(tmpDir), true);
+    assert.strictEqual(fs.readFileSync(configFile, 'utf-8'), original);
+    assert.ok(!fs.existsSync(path.join(tmpDir, 'next.config.blocks-base.ts')));
+    // Nothing to restore the second time; a user's own config is never touched.
+    assert.strictEqual(restorePinnedNextConfig(tmpDir), false);
+    assert.strictEqual(fs.readFileSync(configFile, 'utf-8'), original);
+  });
+
+  void it('an overlapping build: a running build keeps its wrapper, and a finished one never deletes the restored config', () => {
+    const configFile = path.join(tmpDir, 'next.config.ts');
+    const original = 'export default { reactStrictMode: true };\n';
+    fs.writeFileSync(configFile, original);
+    const restoreA = pinNextBuildId(tmpDir, 'fixed');
+    assert.ok(restoreA);
+    // Build A is still running in another process: build B leaves its wrapper alone.
+    const wrapper = fs.readFileSync(configFile, 'utf-8');
+    fs.writeFileSync(configFile, wrapper.replace(/pinned by pid \d+/, `pinned by pid ${process.ppid}`));
+    assert.strictEqual(restorePinnedNextConfig(tmpDir), false);
+    assert.ok(fs.existsSync(path.join(tmpDir, 'next.config.blocks-base.ts')));
+    // Build B (or the user) put the config back anyway; A finishing must not delete it.
+    fs.renameSync(path.join(tmpDir, 'next.config.blocks-base.ts'), configFile);
+    restoreA();
+    assert.strictEqual(fs.readFileSync(configFile, 'utf-8'), original);
+  });
+
+  void it('restorePinnedNextConfig leaves a base file alone when the config is not our wrapper', () => {
+    fs.writeFileSync(path.join(tmpDir, 'next.config.ts'), 'export default {};\n');
+    fs.writeFileSync(path.join(tmpDir, 'next.config.blocks-base.ts'), 'export default { a: 1 };\n');
+    assert.strictEqual(restorePinnedNextConfig(tmpDir), false);
+    assert.ok(fs.existsSync(path.join(tmpDir, 'next.config.blocks-base.ts')));
+  });
+
+  void it('writes a CommonJS wrapper for a CommonJS project', () => {
+    fs.writeFileSync(path.join(tmpDir, 'next.config.js'), 'module.exports = {};');
+    const restore = pinNextBuildId(tmpDir, 'preview');
+    assert.ok(restore);
+    assert.match(fs.readFileSync(path.join(tmpDir, 'next.config.js'), 'utf-8'), /module\.exports = async/);
+    restore();
+    assert.strictEqual(fs.readFileSync(path.join(tmpDir, 'next.config.js'), 'utf-8'), 'module.exports = {};');
+  });
+});
+
+void describe('nextStaticImmutablePaths', () => {
+  let assetsDir: string;
+  beforeEach(() => {
+    assetsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'next-static-'));
+    const staticDir = path.join(assetsDir, '_next', 'static');
+    for (const dir of ['chunks', 'css', 'media', 'fixed']) fs.mkdirSync(path.join(staticDir, dir), { recursive: true });
+    fs.writeFileSync(path.join(staticDir, 'fixed', '_buildManifest.js'), '');
+    fs.writeFileSync(path.join(staticDir, 'fixed', '_ssgManifest.js'), '');
+  });
+  afterEach(() => fs.rmSync(assetsDir, { recursive: true, force: true }));
+
+  void it('keeps all of _next/static immutable without a pinned build id', () => {
+    assert.deepStrictEqual(nextStaticImmutablePaths(assetsDir, {}), ['_next/static/*']);
+  });
+
+  void it('leaves the build-id directory out with a pinned build id, so its manifests revalidate', () => {
+    assert.deepStrictEqual(nextStaticImmutablePaths(assetsDir, { deterministicBuildId: 'fixed' }), [
+      '_next/static/chunks/*',
+      '_next/static/css/*',
+      '_next/static/media/*',
+    ]);
+  });
+});
+
+void describe('detectNextVersion in a workspace', () => {
+  void it("reads the app's next, not the version hoisted to the workspace root", () => {
+    // An app pinning next@15.5.7 under a root that hoists next@16.4.2: the
+    // root's version would pick the Next 16 image-optimizer patch and hide a
+    // peer-range mismatch.
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nextjs-workspace-'));
+    try {
+      const app = path.join(root, 'apps', 'web');
+      for (const [dir, version] of [
+        [root, '16.4.2'],
+        [app, '15.5.7'],
+      ] as const) {
+        const pkgDir = path.join(dir, 'node_modules', 'next');
+        fs.mkdirSync(pkgDir, { recursive: true });
+        fs.writeFileSync(
+          path.join(pkgDir, 'package.json'),
+          JSON.stringify({ name: 'next', version, main: 'index.js' }),
+        );
+        fs.writeFileSync(path.join(pkgDir, 'index.js'), '');
+      }
+      fs.writeFileSync(path.join(app, 'package.json'), '{}');
+      assert.strictEqual(detectNextVersion(app), '15.5.7');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 });

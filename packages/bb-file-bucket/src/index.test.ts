@@ -4,14 +4,14 @@
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert';
 import { rmSync, existsSync, readdirSync } from 'node:fs';
-import { Scope } from '@aws-blocks/core';
+import { Scope } from '@aws-cdk-blocks/core';
 import { FileBucket, FileBucketErrors } from './index.mock.js';
 
 const scope = new Scope('idx');
 
 // Clean only our scope's mock data between tests
 beforeEach(() => {
-	const dir = '.bb-data';
+	const dir = '.cdk-blocks/local/data';
 	try {
 		if (existsSync(dir)) {
 			for (const entry of readdirSync(dir)) {
@@ -117,6 +117,12 @@ test('nested paths work', async () => {
 	assert.strictEqual(file.body.toString(), 'nested');
 });
 
+test('get on a key that is a prefix of another key returns null', async () => {
+	const bucket = new FileBucket(scope, 'test');
+	await bucket.put('prefix-docs/readme.txt', 'nested');
+	assert.strictEqual(await bucket.get('prefix-docs'), null);
+});
+
 // ── scan() ──────────────────────────────────────────────────────────────────
 
 test('scan yields all files', async () => {
@@ -204,12 +210,6 @@ test('createUploadHandle returns an upload handle with toJSON', async () => {
 test('fromExisting returns ExternalBucketRef', () => {
 	const ref = FileBucket.fromExisting('my-bucket');
 	assert.strictEqual(ref.bucketName, 'my-bucket');
-});
-
-// ── Error constants ─────────────────────────────────────────────────────────
-
-test('FileBucketErrors has expected values', () => {
-	assert.strictEqual(FileBucketErrors.FileNotFound, 'NoSuchKey');
 });
 
 // ── fullId ──────────────────────────────────────────────────────────────────
@@ -322,6 +322,23 @@ test('versioned: restoreVersion after delete removes delete marker', async () =>
 	const file = await bucket.get('file.txt');
 	assert.ok(file);
 	assert.strictEqual(file.body.toString(), 'v1');
+});
+
+test('versioned: key that is a prefix of another key has no phantom versions', async () => {
+	const bucket = new FileBucket(scope, 'versioned', { versioned: true });
+	await bucket.put('docs/readme.txt', 'v1');
+	await bucket.put('docs/readme.txt', 'v2');
+	assert.deepStrictEqual(await bucket.listVersions('docs'), []);
+	assert.strictEqual(await bucket.get('docs'), null);
+	assert.strictEqual(await bucket.get('docs', { versionId: 'readme.txt' }), null);
+	await assert.rejects(
+		bucket.restoreVersion('docs', 'readme.txt'),
+		(err: Error) => err.name === FileBucketErrors.VersionNotFound,
+	);
+	const versions = await bucket.listVersions('docs/readme.txt');
+	assert.strictEqual(versions.length, 2);
+	const old = await bucket.get('docs/readme.txt', { versionId: versions[1].versionId });
+	assert.strictEqual(old?.body.toString(), 'v1');
 });
 
 test('versioned: listVersions on non-existent file returns empty', async () => {
@@ -493,4 +510,35 @@ test('mock: when both guards are tripped, the CORS guard fires first (matches CD
 			/PUT/.test(err.message) &&
 			!/noncurrentVersionExpirationDays/.test(err.message),
 	);
+});
+
+test('mock: objectLock with versioned:false throws (parity with the CDK synth guard)', () => {
+	const scope = new Scope('app');
+	assert.throws(
+		() => new FileBucket(scope, 'uploads', { versioned: false, objectLock: { mode: 'governance', retentionDays: 30 } }),
+		/objectLock requires versioning/,
+	);
+});
+
+test('mock: invalid objectLock retentionDays throws (parity with the CDK synth guard)', () => {
+	const scope = new Scope('app');
+	assert.throws(
+		() => new FileBucket(scope, 'uploads', { objectLock: { mode: 'compliance', retentionDays: 0 } }),
+		/objectLock\.retentionDays must be an integer between 1 and 36500/,
+	);
+});
+
+test('mock: encryption and a valid objectLock are accepted and the bucket still works', async () => {
+	const scope = new Scope('app');
+	const bucket = new FileBucket(scope, 'locked', {
+		encryption: FileBucket.fromKmsKey('arn:aws:kms:us-east-1:111122223333:key/abcd-1234'),
+		objectLock: { mode: 'governance', retentionDays: 1 },
+	});
+	await bucket.put('a.txt', 'hello');
+	const file = await bucket.get('a.txt');
+	assert.strictEqual(file?.body.toString(), 'hello');
+});
+
+test('mock: fromKmsKey returns a branded ref', () => {
+	assert.deepStrictEqual(FileBucket.fromKmsKey('arn:k'), { __brand: 'ExternalKmsKeyRef', keyArn: 'arn:k' });
 });

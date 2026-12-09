@@ -4,6 +4,7 @@
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import type { AwsCredentialIdentity } from '@smithy/types';
 
 /** Options for the deployment target lookup. For internal use only. */
 export interface DeploymentTargetOptions {
@@ -20,7 +21,25 @@ export interface DeploymentTarget {
 	 * selects one. The SDK reads `AWS_PROFILE` itself.
 	 */
 	profile?: string;
+	/**
+	 * The `@aws-cdk/core:bootstrapQualifier` context value, if any: from `cdk.json`, then
+	 * `cdk.context.json`, then `~/.cdk.json`, the order in which CDK looks it up.
+	 * `readCdkTelemetryContext` in `telemetry/cdk-consent.ts` walks the same three bags
+	 * in the same order for the telemetry opt-out, so a CDK order change moves both.
+	 */
+	bootstrapQualifier?: string;
+	/**
+	 * The `output` setting of `cdk.json` or `~/.cdk.json`, if any: the directory where the
+	 * CDK CLI writes the cloud assembly, instead of its default `cdk.out`.
+	 */
+	assemblyDir?: string;
 }
+
+/** The context key that selects the CDK bootstrap resources for the default stack synthesizer. */
+const BOOTSTRAP_QUALIFIER_CONTEXT = '@aws-cdk/core:bootstrapQualifier';
+
+/** A Region code; any other value prints quoted or as a placeholder, so that it cannot write terminal control sequences. */
+export const REGION_CODE = /^[a-z0-9-]+$/;
 
 async function readCdkSettings(path: string): Promise<Record<string, unknown>> {
 	try {
@@ -31,6 +50,25 @@ async function readCdkSettings(path: string): Promise<Record<string, unknown>> {
 	}
 	// Do not show the path or the file contents. This error can go to telemetry.
 	throw new Error('Could not read CDK configuration. Check cdk.json and ~/.cdk.json before deploying.');
+}
+
+/**
+ * Read `cdk.context.json`. CDK rejects a malformed file itself, so here it only
+ * means that the file sets no context.
+ */
+async function readCdkContext(path: string): Promise<unknown> {
+	try {
+		return JSON.parse(await readFile(path, 'utf8'));
+	} catch {
+		return undefined;
+	}
+}
+
+/** The bootstrap qualifier in a context object, when it is a non-empty string. */
+function contextQualifier(context: unknown): string | undefined {
+	if (context === null || typeof context !== 'object') return undefined;
+	const value: unknown = Reflect.get(context, BOOTSTRAP_QUALIFIER_CONTEXT);
+	return typeof value === 'string' && value ? value : undefined;
 }
 
 /** The home directory, as the SDK and CDK find it. */
@@ -45,6 +83,48 @@ export function sharedConfigFiles(env: NodeJS.ProcessEnv = process.env): { confi
 		configFilepath: env.AWS_CONFIG_FILE ?? join(home, '.aws', 'config'),
 		filepath: env.AWS_SHARED_CREDENTIALS_FILE ?? join(home, '.aws', 'credentials'),
 	};
+}
+
+/**
+ * Access keys from the environment, read as CDK reads them: each `AWS_` name, then
+ * the `AMAZON_` name that CDK keeps for backward compatibility. SDK clients read
+ * only the `AWS_` names. `undefined` unless both a key and a secret are set.
+ */
+export function environmentAccessKeys(env: NodeJS.ProcessEnv = process.env): AwsCredentialIdentity | undefined {
+	const accessKeyId = env.AWS_ACCESS_KEY_ID || env.AMAZON_ACCESS_KEY_ID;
+	const secretAccessKey = env.AWS_SECRET_ACCESS_KEY || env.AMAZON_SECRET_ACCESS_KEY;
+	if (!accessKeyId || !secretAccessKey) return undefined;
+	const sessionToken = env.AWS_SESSION_TOKEN ?? env.AMAZON_SESSION_TOKEN;
+	return sessionToken ? { accessKeyId, secretAccessKey, sessionToken } : { accessKeyId, secretAccessKey };
+}
+
+/** The part of an SDK client's configuration that selects its credentials. */
+export interface DeploymentClientCredentials {
+	profile?: string;
+	credentials?: AwsCredentialIdentity;
+}
+
+/**
+ * The credentials configuration for an SDK client that must act as CDK does for
+ * `target` (see {@link resolveDeploymentTarget}), to spread into the client's
+ * configuration next to its Region.
+ *
+ * CDK and SDK v3 clients order the sources differently. CDK uses the profile of
+ * `cdk.json`, then access keys from the environment, then `AWS_PROFILE`. A
+ * default SDK client uses `AWS_PROFILE` before the environment's keys, and
+ * never reads `cdk.json`. With both keys and `AWS_PROFILE` set, a default
+ * client would therefore act in another account than the one CDK deploys to
+ * or destroys in. So the keys are passed explicitly, and so is a profile that
+ * only `env` (not `process.env`, which is all a client reads) names.
+ */
+export function deploymentClientCredentials(
+	target: Pick<DeploymentTarget, 'profile'>,
+	env: NodeJS.ProcessEnv = process.env,
+): DeploymentClientCredentials {
+	if (target.profile) return { profile: target.profile };
+	const credentials = environmentAccessKeys(env);
+	if (credentials) return { credentials };
+	return env.AWS_PROFILE ? { profile: env.AWS_PROFILE } : {};
 }
 
 /**
@@ -70,22 +150,29 @@ export async function resolveDeploymentTarget({
 	projectRoot = process.cwd(),
 }: DeploymentTargetOptions = {}): Promise<DeploymentTarget> {
 	const home = homeDirectory(env);
-	const [userSettings, projectSettings] = await Promise.all([
+	const [userSettings, projectSettings, projectContext] = await Promise.all([
 		readCdkSettings(join(home, '.cdk.json')),
 		readCdkSettings(join(projectRoot, 'cdk.json')),
+		readCdkContext(join(projectRoot, 'cdk.context.json')),
 	]);
 	const settings = { ...userSettings, ...projectSettings };
 	const settingsProfile = typeof settings.profile === 'string' && settings.profile ? settings.profile : undefined;
 	const envProfile = env.AWS_PROFILE || env.AWS_DEFAULT_PROFILE;
 	// CDK and the AWS CLI read AWS_DEFAULT_PROFILE, but SDK v3 clients do not, so pass it
 	// explicitly. CDK uses access keys from the environment before an environment profile.
-	const hasEnvKeys = Boolean(env.AWS_ACCESS_KEY_ID && env.AWS_SECRET_ACCESS_KEY);
+	const hasEnvKeys = environmentAccessKeys(env) !== undefined;
 	const passDefaultProfile = !env.AWS_PROFILE && !hasEnvKeys && Boolean(env.AWS_DEFAULT_PROFILE);
 	const profile = settingsProfile ?? (passDefaultProfile ? env.AWS_DEFAULT_PROFILE : undefined);
+	const qualifier =
+		contextQualifier(projectSettings.context) ??
+		contextQualifier(projectContext) ??
+		contextQualifier(userSettings.context);
+	const bootstrapQualifier = qualifier ? { bootstrapQualifier: qualifier } : {};
+	const assemblyDir = typeof settings.output === 'string' && settings.output ? { assemblyDir: settings.output } : {};
 	const cdkRegion = typeof settings.region === 'string' && settings.region ? settings.region : null;
 	const region =
 		cdkRegion || env.AWS_REGION || env.AMAZON_REGION || env.AWS_DEFAULT_REGION || env.AMAZON_DEFAULT_REGION;
-	if (region) return { region, profile };
+	if (region) return { region, profile, ...bootstrapQualifier, ...assemblyDir };
 
 	const { loadSharedConfigFiles } = await import('@smithy/shared-ini-file-loader');
 	const { configFile, credentialsFile } = await loadSharedConfigFiles({
@@ -102,5 +189,7 @@ export async function resolveDeploymentTarget({
 			configFile.default?.region ??
 			null,
 		profile,
+		...bootstrapQualifier,
+		...assemblyDir,
 	};
 }

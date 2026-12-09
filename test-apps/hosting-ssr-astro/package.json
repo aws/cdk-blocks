@@ -5,13 +5,13 @@
   "license": "Apache-2.0",
   "private": true,
   "type": "module",
-  "description": "E2E test app for Blocks Hosting — Astro static multi-page deployment",
+  "description": "E2E test app for AWS CDK Blocks Hosting — Astro static multi-page deployment",
   "workspaces": [
-    "aws-blocks"
+    "cdk-blocks"
   ],
   "scripts": {
-    "dev:api": "tsx watch aws-blocks/scripts/server.ts",
-    "dev:astro": "BLOCKS_API_URL=http://localhost:3001/aws-blocks/api astro dev",
+    "dev:api": "tsx watch cdk-blocks/scripts/server.ts",
+    "dev:astro": "BLOCKS_API_URL=http://localhost:3001/cdk-blocks/api astro dev",
     "dev": "concurrently \"npm:dev:api\" \"npm:dev:astro\"",
     "build": "astro build",
     "preview": "astro preview",
@@ -20,20 +20,21 @@
     "test:sandbox": "BLOCKS_TEST_ENV=sandbox npx playwright test",
     "test:e2e:local": "npm run test:local",
     "test:e2e:sandbox": "npm run test:sandbox",
-    "vendorize": "node ../../packages/blocks/dist/vendorize.js"
+    "vendorize": "node --input-type=module -e \"import 'aws-cdk-blocks/run'\" -- vendorize"
   },
   "dependencies": {
-    "@aws-blocks/blocks": "*"
+    "aws-cdk-blocks": "1.0.1"
   },
   "devDependencies": {
     "@astrojs/preact": "^4.1.3",
-    "astro": "^5.18.2",
+    "astro": "^7.4.4",
+    "cookie": "^2.0.1",
     "preact": "^10.29.8",
     "@types/node": "^20.19.43",
     "typescript": "^5.9.3",
     "tsx": "^4.23.15",
     "concurrently": "^8.2.2",
-    "aws-cdk-lib": "^2.273.0",
+    "aws-cdk-lib": "^2.274.0",
     "constructs": "^10.8.1",
     "@playwright/test": "^1.64.1"
   }

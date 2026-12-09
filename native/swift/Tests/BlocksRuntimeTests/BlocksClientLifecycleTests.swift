@@ -73,7 +73,7 @@ private final class InvalidationRecorder: NSObject, URLSessionDelegate {
 }
 
 final class BlocksClientLifecycleTests: XCTestCase {
-    private let url = "http://127.0.0.1:9/aws-blocks/api"
+    private let url = "http://127.0.0.1:9/cdk-blocks/api"
 
     override func setUp() {
         super.setUp()
@@ -190,7 +190,7 @@ final class BlocksClientLifecycleTests: XCTestCase {
         await store.set("/auth/exchange#refresh_token", value: "rt")
         await store.set("/auth/exchange#expires_at", value: "0")
         let client = BlocksClient(url: url, tokenStore: store)
-        let oidc = OIDCClient(
+        let oidc = OIDCClient<String>(
             exchangePath: "/auth/exchange", refreshPath: "/auth/refresh", signOutPath: "/auth/signout",
             providers: ["google"], providerConfigs: [:], baseUrl: "http://127.0.0.1:9", client: client
         )
@@ -204,7 +204,7 @@ final class BlocksClientLifecycleTests: XCTestCase {
         }
         let token = await oidc.getAccessToken()
         await oidc.onAuthFailure()
-        await oidc.restore()
+        _ = try? await oidc.restore()
         let access = await store.get("/auth/exchange#access_token")
         let refresh = await store.get("/auth/exchange#refresh_token")
         XCTAssertNil(token)

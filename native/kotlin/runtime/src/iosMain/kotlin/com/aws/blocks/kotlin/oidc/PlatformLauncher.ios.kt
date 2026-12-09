@@ -1,3 +1,6 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 @file:OptIn(ExperimentalForeignApi::class)
 
 package com.aws.blocks.kotlin.oidc
@@ -23,10 +26,13 @@ import kotlin.coroutines.resumeWithException
 internal actual fun createPlatformLauncher(): OidcPlatformLauncher = IosOidcLauncher()
 
 internal class IosOidcLauncher : OidcPlatformLauncher {
-    override suspend fun openSession(configuredRelayTo: String): OidcRedirectSession {
+    override suspend fun openSession(
+        configuredRelayTo: String,
+        options: OidcSignInOptions,
+    ): OidcRedirectSession {
         if (configuredRelayTo.isEmpty()) {
             error(
-                "OIDC is not configured. Add oidc { relayTo = \"...\" } to your awsBlocks block " +
+                "OIDC is not configured. Add oidc { relayTo = \"...\" } to your cdkBlocks block " +
                     "to enable this method.",
             )
         }
@@ -100,6 +106,9 @@ private class IosRedirectSession(
                 }
             }
         }
+
+    /** Nothing is waiting on the outcome: the session dismisses itself on redirect. */
+    override suspend fun reportOutcome(outcome: OidcSignInOutcome) = Unit
 
     override fun close() {
         val webSession = session ?: return

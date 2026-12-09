@@ -23,10 +23,15 @@ const CDK_ENTRY = `const __dirname = dirname(fileURLToPath(import.meta.url));
 new Function(stack, 'Fn', { code: Code.fromAsset(join(__dirname, 'my-lambda')) });
 `;
 
+const DEPLOY_TIME_ENTRY = `import { deployTimeLambdaCode } from '@aws-cdk-blocks/core/cdk/internal';
+const LAMBDA = { moduleUrl: import.meta.url, bundleDir: '../my-lambda', source: './my-lambda' };
+new Function(stack, 'Fn', { code: deployTimeLambdaCode(LAMBDA) });
+`;
+
 /** A package.json shipping `dist`, plus the given package-relative files. */
 function pkg(name, files, manifest = {}) {
 	return {
-		[`${name}/package.json`]: JSON.stringify({ name: `@aws-blocks/${name}`, version: '0.0.0', files: ['dist'], ...manifest }),
+		[`${name}/package.json`]: JSON.stringify({ name: `@aws-cdk-blocks/${name}`, version: '0.0.0', files: ['dist'], ...manifest }),
 		...Object.fromEntries(Object.entries(files).map(([rel, content]) => [`${name}/${rel}`, content])),
 	};
 }
@@ -37,6 +42,7 @@ function runGuard(files) {
 	try {
 		mkdirSync(join(dir, 'scripts'), { recursive: true });
 		copyFileSync(join(SCRIPTS_DIR, GUARD_NAME), join(dir, 'scripts', GUARD_NAME));
+		copyFileSync(join(SCRIPTS_DIR, 'packed-files.ts'), join(dir, 'scripts', 'packed-files.ts'));
 		for (const [rel, content] of Object.entries(files)) {
 			const abs = join(dir, 'packages', rel);
 			mkdirSync(join(abs, '..'), { recursive: true });
@@ -63,13 +69,13 @@ describe('check-packed-assets', () => {
 			pkg('bb-thing', { 'dist/index.cdk.js': CDK_ENTRY, 'dist/my-lambda/index.js': 'exports.handler = 1;' }),
 		);
 		assert.equal(code, 0, output);
-		assert.match(output, /✓ @aws-blocks\/bb-thing: dist\/my-lambda\//);
+		assert.match(output, /✓ @aws-cdk-blocks\/bb-thing: dist\/my-lambda\//);
 	});
 
 	it('fails when the bundle step never wrote the asset directory', () => {
 		const { code, output } = runGuard(pkg('bb-thing', { 'dist/index.cdk.js': CDK_ENTRY }));
 		assert.equal(code, 1, output);
-		assert.match(output, /@aws-blocks\/bb-thing: dist\/index\.cdk\.js loads dist\/my-lambda\//);
+		assert.match(output, /@aws-cdk-blocks\/bb-thing: dist\/index\.cdk\.js loads dist\/my-lambda\//);
 	});
 
 	it('fails when the asset exists on disk but is excluded from the tarball', () => {
@@ -92,7 +98,85 @@ describe('check-packed-assets', () => {
 			}),
 		);
 		assert.equal(code, 0, output);
-		assert.match(output, /✓ @aws-blocks\/bb-thing: dist\/my-lambda\/ \(dist\/cdk\/index\.cdk\.js\)/);
+		assert.match(output, /✓ @aws-cdk-blocks\/bb-thing: dist\/my-lambda\/ \(dist\/cdk\/index\.cdk\.js\)/);
+	});
+
+	it('checks the bundleDir of a deployTimeLambdaCode spec, relative to its module', () => {
+		const files = { 'dist/cdk/guard.js': DEPLOY_TIME_ENTRY };
+		const missing = runGuard(pkg('bb-thing', files));
+		assert.equal(missing.code, 1, missing.output);
+		assert.match(missing.output, /dist\/cdk\/guard\.js loads dist\/my-lambda\//);
+
+		const packed = runGuard(pkg('bb-thing', { ...files, 'dist/my-lambda/index.js': 'exports.handler = 1;' }));
+		assert.equal(packed.code, 0, packed.output);
+		assert.match(packed.output, /✓ @aws-cdk-blocks\/bb-thing: dist\/my-lambda\/ \(dist\/cdk\/guard\.js\)/);
+	});
+
+	it('ignores a bundleDir key in a file that never calls deployTimeLambdaCode', () => {
+		const { code, output } = runGuard(
+			pkg('bb-thing', {
+				'dist/index.cdk.js': CDK_ENTRY,
+				'dist/my-lambda/index.js': 'exports.handler = 1;',
+				'dist/other.js': "const options = { bundleDir: './elsewhere' };\n",
+			}),
+		);
+		assert.equal(code, 0, output);
+		assert.doesNotMatch(output, /elsewhere/);
+	});
+
+	it('ignores a bundleDir that only appears in a JSDoc example', () => {
+		const { code, output } = runGuard(
+			pkg('bb-thing', {
+				'dist/index.cdk.js': CDK_ENTRY,
+				'dist/my-lambda/index.js': 'exports.handler = 1;',
+				'dist/lambda-code.js': "/**\n * @example\n * deployTimeLambdaCode({ bundleDir: './example-lambda' })\n */\nexport function deployTimeLambdaCode(spec) {}\n",
+			}),
+		);
+		assert.equal(code, 0, output);
+		assert.doesNotMatch(output, /example-lambda/);
+	});
+
+	it('a comment marker inside a string literal does not hide a real bundleDir (PR #850 review, N3)', () => {
+		// `'@aws-sdk/*'` opens what a naive block-comment regex takes for a comment, and the
+		// `'*/'` literal after the spec closes it, so the bundleDir line between them vanished.
+		const source = [
+			"import { deployTimeLambdaCode } from '@aws-cdk-blocks/core/cdk';",
+			"const EXTERNALS = ['@aws-sdk/*'];",
+			"const LAMBDA = { moduleUrl: import.meta.url, bundleDir: '../my-lambda', source: './my-lambda' };",
+			"const CLOSE = '*/';",
+			'new Function(stack, \'Fn\', { code: deployTimeLambdaCode(LAMBDA) });',
+			'',
+		].join('\n');
+		const missing = runGuard(pkg('bb-thing', { 'dist/cdk/guard.js': source }));
+		assert.equal(missing.code, 1, missing.output);
+		assert.match(missing.output, /dist\/cdk\/guard\.js loads dist\/my-lambda\//);
+	});
+
+	it('a quote inside a regex literal does not hide a real bundleDir', () => {
+		const source = [
+			"import { deployTimeLambdaCode } from '@aws-cdk-blocks/core/cdk';",
+			'const QUOTE = /"/g;',
+			"const LAMBDA = { moduleUrl: import.meta.url, bundleDir: '../my-lambda', source: './my-lambda' };",
+			'const OTHER = /"/;',
+			'new Function(stack, \'Fn\', { code: deployTimeLambdaCode(LAMBDA) });',
+			'',
+		].join('\n');
+		const missing = runGuard(pkg('bb-thing', { 'dist/cdk/guard.js': source }));
+		assert.equal(missing.code, 1, missing.output);
+		assert.match(missing.output, /dist\/cdk\/guard\.js loads dist\/my-lambda\//);
+	});
+
+	it('still ignores a bundleDir inside a real block comment that contains quotes', () => {
+		const { code, output } = runGuard(
+			pkg('bb-thing', {
+				'dist/index.cdk.js': CDK_ENTRY,
+				'dist/my-lambda/index.js': 'exports.handler = 1;',
+				'dist/lambda-code.js':
+					"/**\n * Don't do this:\n * deployTimeLambdaCode({ bundleDir: './example-lambda' })\n */\nexport function deployTimeLambdaCode(spec) {}\n",
+			}),
+		);
+		assert.equal(code, 0, output);
+		assert.doesNotMatch(output, /example-lambda/);
 	});
 
 	it('skips private packages, which are never published', () => {
@@ -107,6 +191,6 @@ describe('check-packed-assets', () => {
 	it('fails rather than passing when nothing is built', () => {
 		const { code, output } = runGuard(pkg('bb-thing', { 'src/index.cdk.ts': CDK_ENTRY }));
 		assert.equal(code, 1, output);
-		assert.match(output, /found no Code\.fromAsset/);
+		assert.match(output, /found no Code\.fromAsset\(join\(__dirname, \.\.\.\)\) or deployTimeLambdaCode/);
 	});
 });

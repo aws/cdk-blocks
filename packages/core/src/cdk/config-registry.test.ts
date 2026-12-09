@@ -16,8 +16,8 @@ import { Match, Template } from 'aws-cdk-lib/assertions';
 import type { IWidget } from 'aws-cdk-lib/aws-cloudwatch';
 import { Construct } from 'constructs';
 import { type BlocksDefaults, BlocksPresets } from './blocks-defaults.js';
-import { Compute } from './compute/compute.js';
-import { finalizeConfigRegistry, getConfigLocation, registerConfig } from './config-registry.js';
+import { ComputeBase } from './compute/compute.js';
+import { finalizeConfigRegistry, getConfigLocation, getRegisteredConfigValue, registerConfig } from './config-registry.js';
 import { DEFAULT_NODE_RUNTIME } from './node-version.js';
 
 // getConfigLocation reads globalThis.CURRENT_BLOCKS_STACK to place the bucket under the owning
@@ -26,10 +26,10 @@ afterEach(() => {
 	delete (globalThis as any).CURRENT_BLOCKS_STACK;
 });
 
-// A real app's compute comes from @aws-blocks/bb-lambda-compute, which core's own tests can't
+// A real app's compute comes from @aws-cdk-blocks/bb-lambda-compute, which core's own tests can't
 // depend on. This is the same shape: a Compute that owns a real Lambda function and injects config
 // via addEnvironment — enough for finalizeConfigRegistry to stamp BLOCKS_CONFIG_BUCKET/KEY on it.
-class TestCompute extends Compute {
+class TestCompute extends ComputeBase {
 	readonly fn: cdk.aws_lambda.Function;
 
 	constructor(scope: Construct, id: string) {
@@ -62,7 +62,7 @@ class TestCompute extends Compute {
 function stackWithCompute(id: string): {
 	stack: cdk.Stack;
 	role: cdk.aws_iam.Role;
-	computes: readonly Compute[];
+	computes: readonly ComputeBase[];
 } {
 	const app = new cdk.App();
 	const stack = new cdk.Stack(app, id);
@@ -385,4 +385,19 @@ test('log bucket inherits the production preset posture: RETAIN + no autoDelete 
 			]),
 		},
 	});
+});
+
+test('getRegisteredConfigValue reads a registered value, read-only, and sees late registrations', () => {
+	const app = new cdk.App();
+	const stack = new cdk.Stack(app, 'S');
+	const child = new Construct(stack, 'Deep');
+	assert.strictEqual(getRegisteredConfigValue(child, 'BLOCKS_PUBLIC_ORIGIN'), undefined);
+	// A Lazy producer reads at synth, so a value registered after it was built is seen.
+	const lazy = cdk.Lazy.string({ produce: () => String(getRegisteredConfigValue(child, 'BLOCKS_PUBLIC_ORIGIN')) });
+	registerConfig(stack, 'BLOCKS_PUBLIC_ORIGIN', 'https://example.com');
+	assert.strictEqual(getRegisteredConfigValue(child, 'BLOCKS_PUBLIC_ORIGIN'), 'https://example.com');
+	assert.strictEqual(stack.resolve(lazy), 'https://example.com');
+	// Reading a missing key creates no entry and no resources.
+	assert.strictEqual(getRegisteredConfigValue(stack, 'MISSING'), undefined);
+	assert.strictEqual(Object.keys(Template.fromStack(stack).toJSON().Resources ?? {}).length, 0);
 });

@@ -1,3 +1,6 @@
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 """Root verifier; app/server run as node, with no model credential environment."""
 import json
 import os
@@ -10,6 +13,7 @@ import urllib.request
 
 sys.path.insert(0, '/opt/bench')
 from provenance import stored_in_blocks, verify
+from snapshot import capture  # /tests, next to this script
 
 OUT = Path('/logs/verifier')
 OUT.mkdir(parents=True, exist_ok=True)
@@ -18,8 +22,7 @@ ENV = {
     'PATH': '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin', 'HOME': '/home/node',
     'NPM_CONFIG_USERCONFIG': '/etc/bench-npmrc', 'NPM_CONFIG_GLOBALCONFIG': '/etc/bench-npm-globalrc',
     'NPM_CONFIG_CACHE': '/home/node/.npm', 'AWS_EC2_METADATA_DISABLED': 'true',
-    'BLOCKS_DISABLE_TELEMETRY': '1', 'CI': '1', 'BENCH_PHASE': str(PHASE),
-    'PLAYWRIGHT_BROWSERS_PATH': '/opt/playwright',
+    'CDK_DISABLE_CLI_TELEMETRY': '1', 'CI': '1', 'BENCH_PHASE': str(PHASE),
 }
 server = None
 server_log = None
@@ -67,6 +70,15 @@ result = {'phase': PHASE, 'status': 'failed', 'checks': {}}
 stage = 'package_provenance'
 try:
     stop()
+    # Replay input: the app exactly as the agent left it (servers killed) and the records earlier
+    # phases seeded, before this verifier builds, starts or mutates anything. Written first so it
+    # exists whether the checks pass, fail or time out; never a check itself.
+    try:
+        capture(Path('/app/todo-app'), Path('/var/lib/harbor-verifier/state.json'), OUT / 'snapshot.tar.gz')
+        result['snapshot'] = True
+    except Exception as error:
+        result['snapshot'] = False
+        print(f'snapshot failure: {type(error).__name__}', file=sys.stderr)
     provenance = verify()
     (OUT / 'provenance.json').write_text(json.dumps(provenance, indent=2))
     result['checks']['package_provenance'] = True
@@ -81,12 +93,13 @@ try:
     stop()
     if server_log:
         server_log.close()
-    # Heuristic: Blocks mocks persist under .bb-data, so verifier records stored anywhere else
-    # (own files, browser storage) fail here. A backend writing its own files inside .bb-data
-    # would still pass; the ApiNamespace import check and the prompt cover the rest.
+    # Heuristic: CDK Blocks mocks persist under .cdk-blocks/local/data, so verifier records stored anywhere
+    # else (own files, browser storage) fail here. A backend writing its own files inside
+    # .cdk-blocks/local/data would still pass; the ApiNamespace import check and the prompt cover the
+    # rest.
     stage = 'blocks_persistence'
     titles = [item['title'] for item in json.loads(Path('/var/lib/harbor-verifier/state.json').read_text())['items']]
-    assert titles and not stored_in_blocks(Path('/app/todo-app'), titles), 'records missing from .bb-data'
+    assert titles and not stored_in_blocks(Path('/app/todo-app'), titles), 'records missing from .cdk-blocks/local/data'
     result['checks']['blocks_persistence'] = True
     stage = 'server_restart'
     start()

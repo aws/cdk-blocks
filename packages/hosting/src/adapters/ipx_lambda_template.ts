@@ -1,3 +1,6 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 /**
  * Source for the IPX Lambda handler the Nitro adapter materialises
  * into the user's project at the image-optimization output directory
@@ -31,6 +34,7 @@
  *   https://github.com/unjs/ipx/issues/261.
  */
 import { looksLikeSvg } from './ipx_allowlist.js';
+import { SHARP_VERSION_RANGE } from './shared/sharp.js';
 
 export const IPX_LAMBDA_HANDLER_SOURCE = `import { createIPX, createIPXWebServer, ipxHttpStorage } from 'ipx';
 import { S3Client, GetObjectCommand } from '@aws-sdk/client-s3';
@@ -282,8 +286,16 @@ const log = (msg) =>
  * that value into IPX_BASE_URL on this Lambda.
  */
 const ipxBaseURL = (process.env.IPX_BASE_URL || '/_ipx').replace(/\\/+$/, '');
+/**
+ * The app's base path (Nuxt \`app.baseURL\`, e.g. /myapp), when it has one.
+ * The CloudFront door's router strips it before the request reaches this
+ * Lambda; the ALB and API Gateway doors route the full path here. Strip an
+ * optional base path first, so both shapes reach IPX as /<modifiers>/<id>.
+ */
+const appBaseURL = (process.env.IPX_APP_BASE_URL || '').replace(/\\/+$/, '');
+const escapeRe = (value) => value.replace(/[.*+?^\${}()|[\\]\\\\]/g, '\\\\$&');
 const ipxStripPattern = new RegExp(
-  '^' + ipxBaseURL.replace(/[.*+?^\${}()|[\\]\\\\]/g, '\\\\$&'),
+  '^' + (appBaseURL ? '(?:' + escapeRe(appBaseURL) + ')?' : '') + escapeRe(ipxBaseURL),
 );
 
 /**
@@ -351,6 +363,13 @@ const eventToRequest = (event) => {
   const headers = new Headers();
   for (const [k, v] of Object.entries(event.headers || {})) {
     if (typeof v === 'string') headers.set(k, v);
+  }
+  // API Gateway REST (v1) keeps only the LAST field of a repeated header in
+  // \`headers\`; the complete list is in \`multiValueHeaders\`. Join the Accept
+  // fields, so IPX negotiates its output format on the whole Accept value, the
+  // same value the CloudFront door keys the image cache on.
+  for (const [k, v] of Object.entries(event.multiValueHeaders || {})) {
+    if (k.toLowerCase() === 'accept' && Array.isArray(v) && v.length > 0) headers.set(k, v.join(','));
   }
 
   const body = event.body
@@ -465,14 +484,18 @@ export const IPX_LAMBDA_PACKAGE_JSON = JSON.stringify(
     dependencies: {
       // Pinned exactly: the no-redirect SSRF guard depends on ipx forwarding
       // `fetchOptions` to its fetch (verified on 3.1.1). A floating range would let
-      // the fetch semantics change at deploy time with no change to AWS Blocks.
+      // the fetch semantics change at deploy time with no change to CDK Blocks.
       // The SVG gate also relies on ipx calling the storage adapters' getData for
       // every source (svgGuard wraps it); its 415 does NOT depend on ipx's error
       // mapping (the handler returns it). Re-run the executable handler tests in
       // nitro_internal.test.ts when bumping this.
       ipx: '3.1.1',
-      sharp: '^0.34.0',
+      sharp: SHARP_VERSION_RANGE,
     },
+    // ipx@3.1.1 declares `sharp: ^0.34.3`, which excludes the patched range, so
+    // npm would nest a vulnerable sharp under ipx/node_modules and ipx would
+    // load it (GHSA-wq5f-xc86-pv6w). Force ipx onto the root sharp above.
+    overrides: { sharp: '$sharp' },
     // @aws-sdk/client-s3 is provided by the Lambda Node 20 runtime;
     // we don't bundle it (saves ~16 MB unzipped, keeps the bundle
     // under Lambda's 50 MB limit).

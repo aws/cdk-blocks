@@ -5,13 +5,18 @@ import assert from 'node:assert';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, test } from 'node:test';
-import { isBlocksError, Scope } from '@aws-blocks/core';
+import { isBlocksError, Scope } from '@aws-cdk-blocks/core';
+import type { StandardSchemaV1 } from '@standard-schema/spec';
 import { z } from 'zod';
 import { Secret, SecretErrors, type SecretOptions, type WritableSecret } from './index.mock.js';
 
 // Reset mock data between tests so state does not leak. The mock persists to
-// the shared `.bb-data/settings.json` under the current working directory.
-const BB_DATA = join(process.cwd(), '.bb-data');
+// the shared `.cdk-blocks/local/data/settings.json` under the current working directory.
+const BB_DATA = join(process.cwd(), '.cdk-blocks/local/data');
+// Also reset the pre-consolidation directory: `getMockDataDir` carries it
+// across on first use, so a stale one left by an older run would seed keys
+// into these assertions.
+const LEGACY_BB_DATA = join(process.cwd(), '.bb-data');
 
 function freshScope(): Scope {
 	return new Scope('test-app');
@@ -33,6 +38,7 @@ function writable<T = string>(
 
 beforeEach(() => {
 	rmSync(BB_DATA, { recursive: true, force: true });
+	rmSync(LEGACY_BB_DATA, { recursive: true, force: true });
 });
 
 describe('Secret (mock)', () => {
@@ -42,10 +48,11 @@ describe('Secret (mock)', () => {
 	});
 
 	describe('allowRuntimeWrite', () => {
-		// Build/type behavior for all three cases. These never run; they fail the
-		// unit build if the type contract regresses (an unused @ts-expect-error is
-		// itself a compile error). Runtime behavior is asserted by the tests below.
-		test('types: put present only when allowRuntimeWrite: true', () => {
+		// Build/type behavior for all three cases, plus the runtime rejection of a
+		// forced non-string. The type checks fail the unit build if the type
+		// contract regresses (an unused @ts-expect-error is itself a compile
+		// error). Other runtime behavior is asserted by the tests below.
+		test('types: put present only when allowRuntimeWrite: true', async () => {
 			const omitted = new Secret(freshScope(), 'ro-omitted');
 			const explicitFalse = new Secret(freshScope(), 'ro-false', { allowRuntimeWrite: false });
 			const writableSecret = new Secret(freshScope(), 'rw', { allowRuntimeWrite: true });
@@ -56,8 +63,9 @@ describe('Secret (mock)', () => {
 			// Writable: put is present and typed (string). No ts-expect-error.
 			void (writableSecret.put as (v: string) => Promise<void>);
 			// @ts-expect-error — a writable string secret rejects a non-string value
-			void writableSecret.put(123);
-			assert.ok(true);
+			const forced = writableSecret.put(123);
+			// Forced past the types, the value is rejected at runtime too.
+			await assert.rejects(forced, { name: SecretErrors.ValidationFailed });
 		});
 
 		test('put is absent from the instance by default (read-only)', () => {
@@ -204,6 +212,57 @@ describe('Secret (mock)', () => {
 				(e: unknown) => isBlocksError(e, SecretErrors.ValidationFailed),
 			);
 		});
+
+		test('get keeps the stored value out of a ValidationFailed error', async () => {
+			// Schema libraries often quote the received value in their issue
+			// messages. A branded error's message reaches the RPC caller, so the
+			// stored secret must not appear in it.
+			const echoing: StandardSchemaV1<{ apiKey: number }> = {
+				'~standard': {
+					version: 1,
+					vendor: 'test',
+					validate: (value) => {
+						const received = (value as { apiKey?: unknown }).apiKey;
+						return {
+							issues: [{ message: `Expected number, received '${String(received)}'`, path: ['apiKey'] }],
+						};
+					},
+				},
+			};
+			const scope = freshScope();
+			await writable(scope, 'api-config').put(JSON.stringify({ apiKey: 's3cr3t-value' }));
+			const typed = new Secret(freshScope(), 'api-config', { schema: echoing });
+			const err = await typed.get().then(
+				() => assert.fail('expected get() to throw'),
+				(e: unknown) => e,
+			);
+			assert.ok(isBlocksError(err, SecretErrors.ValidationFailed));
+			assert.ok(!err.message.includes('s3cr3t-value'), `message leaks the value: ${err.message}`);
+			assert.ok(!JSON.stringify(err).includes('s3cr3t-value'), 'serialized error leaks the value');
+			assert.strictEqual(err.message, 'ValidationFailedException: The secret value did not match the schema');
+			// The library's issues and the failing path stay available server-side, off the enumerable surface.
+			const { cause } = err;
+			assert.ok(cause instanceof Error && cause.message.includes('s3cr3t-value'));
+			assert.strictEqual(Reflect.get(cause, 'path'), 'apiKey');
+			assert.ok(!Object.keys(err).includes('cause'));
+		});
+
+		test('get keeps record keys from the stored value out of a ValidationFailed error', async () => {
+			// A record schema reports the input's own keys as the issue path, so
+			// for a JSON secret whose keys are themselves secret, the path is data.
+			const scope = freshScope();
+			await writable(scope, 'keyed-config').put(JSON.stringify({ 's3cr3t-key': 'not-a-number' }));
+			const typed = new Secret(freshScope(), 'keyed-config', { schema: z.record(z.string(), z.number()) });
+			const err = await typed.get().then(
+				() => assert.fail('expected get() to throw'),
+				(e: unknown) => e,
+			);
+			assert.ok(isBlocksError(err, SecretErrors.ValidationFailed));
+			assert.ok(!err.message.includes('s3cr3t-key'), `message leaks a record key: ${err.message}`);
+			assert.ok(!JSON.stringify(err).includes('s3cr3t-key'), 'serialized error leaks a record key');
+			assert.strictEqual(err.message, 'ValidationFailedException: The secret value did not match the schema');
+			assert.strictEqual(Reflect.get(err.cause ?? {}, 'path'), 's3cr3t-key');
+		});
 	});
 
 	describe('fromExisting', () => {
@@ -225,7 +284,7 @@ describe('Secret (mock)', () => {
 	describe('local storage (shared settings.json)', () => {
 		const SETTINGS = join(BB_DATA, 'settings.json');
 
-		test('values are stored in the shared .bb-data/settings.json', async () => {
+		test('values are stored in the shared .cdk-blocks/local/data/settings.json', async () => {
 			const secret = writable(freshScope(), 'api-key');
 			await secret.put('v1');
 			assert.ok(existsSync(SETTINGS), 'settings.json should exist after put()');

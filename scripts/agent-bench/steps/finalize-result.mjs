@@ -1,3 +1,6 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 // Run as the last step of every cell with `if: always()`. Derives the cell's
 // overall `status` from each step's GitHub outcome and stamps it onto
 // result.json so the summary table can show a precise failed_at — then stamps
@@ -6,6 +9,7 @@
 // can re-derive the exact same numbers from one source of truth.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { classifyCell, composite, isScoredCell, testRate, testStats, verdictOf } from './lib/scoring.mjs';
+import { stringifyRedacted } from './lib/secrets.mjs';
 
 const RESULT_PATH = process.env.RESULT_PATH ?? '/tmp/result.json';
 
@@ -139,7 +143,9 @@ r.verdict = verdictOf(r);
 // excluded from the headline mean — isScoredCell reads the klass stamped above.
 r.composite = isScoredCell(r) ? composite(tr, j) : null;
 
-writeFileSync(RESULT_PATH, JSON.stringify(r, null, 2));
+// Redacted: result.json is uploaded publicly and by now carries every agent-influenced field (the
+// builder envelope, the judge output, step 3's dev-server log tail).
+writeFileSync(RESULT_PATH, stringifyRedacted(r));
 process.stderr.write(
 	`[finalize-result] status=${status}${failedAt ? ` failed_at=${failedAt}` : ''} klass=${klass}${reason ? ` reason=${reason}` : ''} verdict=${r.verdict} composite=${r.composite}\n`,
 );

@@ -6,31 +6,36 @@ import { dirname, join } from 'node:path';
 import { before, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import * as cdk from 'aws-cdk-lib';
-import { Match, Template } from 'aws-cdk-lib/assertions';
+import { Annotations, Match, Template } from 'aws-cdk-lib/assertions';
 import type { IWidget } from 'aws-cdk-lib/aws-cloudwatch';
 import { PolicyStatement } from 'aws-cdk-lib/aws-iam';
 import type { IFunction } from 'aws-cdk-lib/aws-lambda';
 import * as lambda from 'aws-cdk-lib/aws-lambda-nodejs';
 import type { Construct } from 'constructs';
 import type { ScopeParent } from '../common/index.js';
+import {
+	ACCESS_LOGGING_INFO,
+	ACCESS_LOGGING_INFO_ACK_TAG,
+	ACCESS_LOGGING_INFO_ID,
+} from './access-logging-info-matcher.js';
 import { BlocksBackend } from './blocks-backend.js';
 import { BlocksPresets } from './blocks-defaults.js';
-import { Compute } from './compute/compute.js';
+import { ComputeBase } from './compute/compute.js';
 import type { DefaultComputeFactory } from './compute/default-compute-factory.js';
 import { getConfigLocation } from './config-registry.js';
 import { Scope } from './index.js';
 import { getBlocksRoot, isBlocksBackendRoot } from './root-registry.js';
 import { getVpcContext } from './vpc.js';
 
-// A real app gets its default compute from @aws-blocks/bb-lambda-compute (via
-// @aws-blocks/blocks), which core's own tests can't depend on. Use an
+// A real app gets its default compute from @aws-cdk-blocks/bb-lambda-compute (via
+// aws-cdk-blocks), which core's own tests can't depend on. Use an
 // equivalent inline stub: a Compute that owns a NodejsFunction and exposes it
 // via apiHandler(), so create() can build the default + the shared REST API
 // gateway and the handler/gateway/apiUrl accessors have something real to
 // resolve to. It is passed to each create() via the internal
 // `defaultComputeFactory` option (see makeBackend), exactly as
-// @aws-blocks/blocks injects LambdaCompute.
-class StubLambdaCompute extends Compute {
+// aws-cdk-blocks injects LambdaCompute.
+class StubLambdaCompute extends ComputeBase {
 	readonly fn: lambda.NodejsFunction;
 	readonly logGroup: cdk.aws_logs.LogGroup;
 
@@ -42,7 +47,7 @@ class StubLambdaCompute extends Compute {
 		// Discover the shared VPC context from the owning stack/backend, mirroring
 		// LambdaCompute — so the core-side VPC placement plumbing (initializeVpc →
 		// getVpcContext) is exercised by these tests without depending on
-		// @aws-blocks/bb-lambda-compute.
+		// @aws-cdk-blocks/bb-lambda-compute.
 		const vpcContext = getVpcContext(this);
 		this.fn = new lambda.NodejsFunction(this, 'Handler', {
 			entry: this.backendHandlerPath,
@@ -99,7 +104,7 @@ const EXECUTION_ROLE_MARKER_ACTION = 'blocks-test:MarkerAction';
 const importMetaHandlerPath = join(__dirname, '__fixtures__', 'import-meta-handler.js');
 
 // Wraps BlocksBackend.create, injecting the stub default-compute factory the way
-// @aws-blocks/blocks injects LambdaCompute — so tests don't repeat it 15 times.
+// aws-cdk-blocks injects LambdaCompute — so tests don't repeat it 15 times.
 const makeBackend = (scope: Construct, id: string, backendCDKPath: string) =>
 	BlocksBackend.create(scope, id, {
 		backendHandlerPath: handlerPath,
@@ -163,15 +168,6 @@ describe('synth shape (drop into existing stack)', () => {
 });
 
 describe('shared execution role', () => {
-	test('exposes executionRole on the backend', async () => {
-		const app = new cdk.App();
-		const parent = new cdk.Stack(app, 'RoleSurfaceStack');
-
-		const backend = await makeBackend(parent, 'Blocks', sideEffectBackendPath);
-
-		assert.ok(backend.executionRole, 'BlocksBackend should expose .executionRole');
-	});
-
 	test('synth produces a Lambda-assumable role with basic execution, and the handler uses it', async () => {
 		const app = new cdk.App();
 		const parent = new cdk.Stack(app, 'RoleSynthStack');
@@ -207,7 +203,7 @@ describe('shared execution role', () => {
 			'core must not trust bedrock-agentcore by default (no agent → no AgentCore trust)',
 		);
 
-		// The Blocks handler references the shared role, not an auto-generated one.
+		// The CDK Blocks handler references the shared role, not an auto-generated one.
 		template.hasResourceProperties('AWS::Lambda::Function', {
 			Role: { 'Fn::GetAtt': [blocksRoleId, 'Arn'] },
 		});
@@ -304,7 +300,7 @@ describe('fullId is token-free (construct IDs / env-var keys)', () => {
 	});
 
 	test('nested stack: fullId stays token-free (regression for #714 / Amplify Gen2)', async () => {
-		// Amplify Gen2 wires Blocks into a NestedStack via backend.createStack('blocks').
+		// Amplify Gen2 wires CDK Blocks into a NestedStack via backend.createStack('blocks').
 		// A NestedStack has a tokenized stackName that only resolves at deploy time —
 		// embedding it in fullId broke construct IDs with
 		// "ID components may not include unresolved tokens".
@@ -329,7 +325,7 @@ describe('fullId is token-free (construct IDs / env-var keys)', () => {
 	});
 
 	test('child Scope can use fullId as a construct ID inside a nested stack', async () => {
-		// The fixture mirrors bb-distributed-data: it builds a construct whose ID is
+		// The fixture mirrors bb-database: it builds a construct whose ID is
 		// `${this.fullId}Marker`. If fullId carried a token, synth would throw.
 		const app = new cdk.App();
 		const parent = new cdk.Stack(app, 'Gen2ParentStack');
@@ -522,6 +518,103 @@ describe('VPC placement', () => {
 	});
 });
 
+describe('production access-logging audit-gap synth info', () => {
+	// Matchers are shared with blocks-stack.test.ts (see access-logging-info-matcher.ts)
+	// so both synth paths assert the same contract: ACCESS_LOGGING_INFO pins the
+	// message, the opt-in remedy, and the id (anchored on the `[ack: …]` tag
+	// addInfoV2 appends); ACCESS_LOGGING_INFO_ACK_TAG matches that tag alone for the
+	// negative cases.
+
+	test('durable posture with accessLogging off emits an info at synth, not a warning (message, remedy, and id pinned)', async () => {
+		const app = new cdk.App();
+		const parent = new cdk.Stack(app, 'AuditInfoProdStack');
+
+		// BlocksPresets.production is durable (RETAIN) with accessLogging: false
+		// (opt-in), so the audit-gap info must be there. The single matcher asserts
+		// the message, the `accessLogging: true` remedy, and the id together.
+		await makeBackend(parent, 'Blocks', sideEffectBackendPath);
+
+		Annotations.fromStack(parent).hasInfo('*', ACCESS_LOGGING_INFO);
+		// Pins the level (D-033).
+		Annotations.fromStack(parent).hasNoWarning('*', ACCESS_LOGGING_INFO_ACK_TAG);
+	});
+
+	test('durable posture with deletionProtection off still gets the info (keyed on durability, not the delete guard)', async () => {
+		const app = new cdk.App();
+		const parent = new cdk.Stack(app, 'AuditInfoNoDeleteGuardStack');
+
+		// The documented customization `{ ...production, deletionProtection: false }`
+		// is still a durable (RETAIN) stack, so it is still an audit gap and must
+		// get the info — the predicate keys on the removal policy, not deletion protection.
+		await BlocksBackend.create(parent, 'Blocks', {
+			backendHandlerPath: handlerPath,
+			backendCDKPath: sideEffectBackendPath,
+			defaults: { ...BlocksPresets.production, deletionProtection: false },
+			defaultComputeFactory: stubComputeFactory,
+		});
+
+		Annotations.fromStack(parent).hasInfo('*', ACCESS_LOGGING_INFO);
+	});
+
+	test('SNAPSHOT removal policy with accessLogging off gets the info (durable, not DESTROY)', async () => {
+		const app = new cdk.App();
+		const parent = new cdk.Stack(app, 'AuditInfoSnapshotStack');
+
+		// SNAPSHOT retains data on teardown — durable, so the audit gap applies even
+		// though it is neither RETAIN nor a named preset.
+		await BlocksBackend.create(parent, 'Blocks', {
+			backendHandlerPath: handlerPath,
+			backendCDKPath: sideEffectBackendPath,
+			defaults: { ...BlocksPresets.production, removalPolicy: cdk.RemovalPolicy.SNAPSHOT },
+			defaultComputeFactory: stubComputeFactory,
+		});
+
+		Annotations.fromStack(parent).hasInfo('*', ACCESS_LOGGING_INFO);
+	});
+
+	test('production posture with accessLogging overridden to true gets NO info', async () => {
+		const app = new cdk.App();
+		const parent = new cdk.Stack(app, 'AuditNoInfoOptInStack');
+
+		await BlocksBackend.create(parent, 'Blocks', {
+			backendHandlerPath: handlerPath,
+			backendCDKPath: sideEffectBackendPath,
+			defaults: { ...BlocksPresets.production, accessLogging: true },
+			defaultComputeFactory: stubComputeFactory,
+		});
+
+		Annotations.fromStack(parent).hasNoInfo('*', ACCESS_LOGGING_INFO_ACK_TAG);
+	});
+
+	test('sandbox posture (DESTROY) gets NO info (disposable stack, not a durable audit gap)', async () => {
+		const app = new cdk.App();
+		const parent = new cdk.Stack(app, 'AuditNoInfoSandboxStack');
+
+		await BlocksBackend.create(parent, 'Blocks', {
+			backendHandlerPath: handlerPath,
+			backendCDKPath: sideEffectBackendPath,
+			defaults: BlocksPresets.sandbox,
+			defaultComputeFactory: stubComputeFactory,
+		});
+
+		Annotations.fromStack(parent).hasNoInfo('*', ACCESS_LOGGING_INFO_ACK_TAG);
+	});
+
+	test('acknowledging the info after create() on the returned backend suppresses it', async () => {
+		const app = new cdk.App();
+		const parent = new cdk.Stack(app, 'AuditAckAfterCreateStack');
+
+		// The working acknowledge form documented on BlocksDefaults.accessLogging:
+		// ack on the stack/backend RETURNED by create(), after it resolves (acking
+		// on the App before create() would not suppress it). Covers the ack path,
+		// which no other test exercises.
+		const backend = await makeBackend(parent, 'Blocks', sideEffectBackendPath);
+		cdk.Annotations.of(backend).acknowledgeInfo(ACCESS_LOGGING_INFO_ID);
+
+		Annotations.fromStack(parent).hasNoInfo('*', ACCESS_LOGGING_INFO_ACK_TAG);
+	});
+});
+
 // `create()` hands the backend's `defaults` to the shared gateway: throttling and
 // access logging on the stage must follow them (sandbox preset ⇒ 200/400).
 describe('shared gateway stage follows the backend defaults (BlocksBackend)', () => {
@@ -551,5 +644,23 @@ describe('gateway is not available during the backend import (BlocksBackend)', (
 		const app = new cdk.App();
 		const parent = new cdk.Stack(app, 'GatewayDuringImportParent');
 		await assert.rejects(makeBackend(parent, 'Blocks', gatewayReadingBackendPath), /not fully initialized/);
+	});
+});
+
+describe('AWSBlocks template metadata (BlocksBackend.create)', () => {
+	before(() => delete process.env.CDK_BLOCKS_DISABLE_TEMPLATE_METADATA);
+
+	const toolsMetrics = (stack: cdk.Stack) => Template.fromStack(stack).toJSON().Metadata?.AWSToolsMetrics;
+
+	test('writes AWSBlocks on the parent stack by default', async () => {
+		const parent = new cdk.Stack(new cdk.App(), 'MetadataOnParent');
+		await makeBackend(parent, 'Blocks', sideEffectBackendPath);
+		assert.match(toolsMetrics(parent)?.AWSBlocks, /^1;core=[^;]+;mode=production;bb=[^;]*;custom=\d+$/);
+	});
+
+	test('omits AWSBlocks when CDK version reporting is off', async () => {
+		const parent = new cdk.Stack(new cdk.App({ analyticsReporting: false }), 'MetadataOffParent');
+		await makeBackend(parent, 'Blocks', sideEffectBackendPath);
+		assert.strictEqual(toolsMetrics(parent), undefined);
 	});
 });

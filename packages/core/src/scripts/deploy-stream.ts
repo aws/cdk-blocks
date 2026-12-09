@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { ChildProcess } from 'node:child_process';
+import { progressToStderr } from './log.js';
 import { spawnCommand } from './run-command.js';
 import { terminateProcessTree } from './process-tree.js';
 
@@ -55,6 +56,9 @@ export interface DeploySignalResponse {
 
 /** Signals whose delivery we take over while a deploy is in flight. */
 export const DEPLOY_SIGNALS: readonly NodeJS.Signals[] = ['SIGTERM', 'SIGINT', 'SIGHUP'];
+
+/** The long-running CDK operation {@link runStreaming} keeps alive across a stray signal. */
+export type CdkOperation = 'deploy' | 'destroy';
 
 /** Default gap (ms) of silence after which the runner prints a progress heartbeat. */
 export const DEFAULT_HEARTBEAT_MS = 30_000;
@@ -115,24 +119,27 @@ export const SIGNAL_COALESCE_MS = 2_000;
  *   separately, so a deferred SIGHUP never consumes the SIGTERM abort budget
  *   (and a repeated SIGHUP is deduped the same way a repeated SIGTERM is).
  * @param coalesceWindowMs - see {@link SIGNAL_COALESCE_MS}.
+ * @param operation - what is running, for the messages: a `deploy` (default) or a `destroy`.
  */
 export function decideSignalResponse(
   signal: NodeJS.Signals,
   msSinceFirstDeferral: number | null,
   coalesceWindowMs: number = SIGNAL_COALESCE_MS,
+  operation: CdkOperation = 'deploy',
 ): DeploySignalResponse {
+  const pending = operation === 'destroy' ? 'the stack deletion' : 'the change set';
   if (signal === 'SIGINT') {
     return {
       action: 'abort',
       message:
-        '\n🛑 Interrupted. Stopping the CDK CLI — CloudFormation may keep applying the change set server-side.',
+        `\n🛑 Interrupted. Stopping the CDK CLI — CloudFormation may keep applying ${pending} server-side.`,
     };
   }
   if (signal === 'SIGHUP') {
     return {
       action: 'defer',
       message:
-        '⚠️  Ignoring SIGHUP: the deploy is still running and CloudFormation is still converging. Streaming continues; send SIGTERM twice to abort.',
+        `⚠️  Ignoring SIGHUP: the ${operation} is still running and CloudFormation is still converging. Streaming continues; send SIGTERM twice to abort.`,
       coalesced: msSinceFirstDeferral !== null && msSinceFirstDeferral < coalesceWindowMs,
     };
   }
@@ -140,12 +147,12 @@ export function decideSignalResponse(
     return {
       action: 'defer',
       message:
-        '⚠️  Ignoring SIGTERM: the deploy is still running and CloudFormation is still converging. Send SIGTERM again to abort (the stack update continues server-side either way).',
+        `⚠️  Ignoring SIGTERM: the ${operation} is still running and CloudFormation is still converging. Send SIGTERM again to abort (the stack ${operation === 'destroy' ? 'deletion' : 'update'} continues server-side either way).`,
     };
   }
   if (signal === 'SIGTERM' && msSinceFirstDeferral !== null && msSinceFirstDeferral < coalesceWindowMs) {
     // Same signal reaching us twice (process group + a wrapper's relay), not a
-    // second request — keep deploying and stay quiet about the duplicate.
+    // second request — keep going and stay quiet about the duplicate.
     return {
       action: 'defer',
       message: '',
@@ -154,7 +161,7 @@ export function decideSignalResponse(
   }
   return {
     action: 'abort',
-    message: `\n🛑 Received ${signal} while deploying. Stopping the CDK CLI — CloudFormation may keep applying the change set server-side.`,
+    message: `\n🛑 Received ${signal} while ${operation === 'destroy' ? 'destroying' : 'deploying'}. Stopping the CDK CLI — CloudFormation may keep applying ${pending} server-side.`,
   };
 }
 
@@ -213,7 +220,7 @@ export interface CdkResourceEvent {
 // than anchoring to the start. STATUS is an uppercase CloudFormation status
 // (a self-clearing transient the tracker ignores), TYPE is a CloudFormation
 // resource type — `AWS::x::y`, but also `Custom::x` (a custom resource such as
-// the DistributedTable GSI manager, which is exactly what a serialized-GSI
+// the KVStore GSI manager, which is exactly what a serialized-GSI
 // deploy sits on) — and LOGICALID is the first token after it. Purely
 // structural: no dependency on CDK's exact spacing or leading fragment.
 const CDK_EVENT_LINE = /\b([A-Z][A-Z0-9_]*(?:_IN_PROGRESS|_COMPLETE|_FAILED))\s*\|\s*([A-Za-z0-9]+::[A-Za-z0-9:]+)\s*\|\s*([^\s|]+)/;
@@ -325,8 +332,8 @@ export function extractHostingUrlFromLine(line: string): string | null {
  * CloudFormation output or polling the stack. Pure + exported so it is unit
  * tested and shared by both `deploy()` and `sandbox()`; each prints exactly this
  * string on its success path. `api=` is always present; `url=` (the public
- * frontend) only when the app deployed hosting — a sandbox deploy serves the
- * frontend locally, so it omits `url=`.
+ * frontend) only when the app deployed hosting — a plain sandbox deploy serves
+ * the frontend locally, so it omits `url=`; a preview sandbox includes it.
  */
 export function formatDeploySignal(apiUrl: string, hostingUrl?: string): string {
   return hostingUrl
@@ -339,12 +346,63 @@ export interface CdkDeployArgsOptions {
   projectRoot: string;
   /** Path (relative to the project root) CDK writes stack outputs to. */
   outputsFile: string;
+  /**
+   * The cloud assembly directory that {@link buildCdkSynthArgs} synthesized into: the deploy's own
+   * directory (see `PRODUCTION_DEPLOY_ASSEMBLY_PREFIX` in deploy.ts), not one a second deploy can rewrite.
+   */
+  assemblyDir: string;
+}
+
+/**
+ * Build the `cdk synth` argv `npm run deploy` runs first. The deploy
+ * synthesizes once into `assemblyDir`, reads the stacks and their Regions from
+ * that assembly (the CDK bootstrap check of every Region, before anything
+ * deploys), then deploys it with {@link buildCdkDeployArgs}, so the frontend
+ * build still runs only once.
+ *
+ * - `--quiet`: the templates are not printed.
+ * - `--ci`: as for the deploy below, the CLI's own lines go to stdout.
+ * - `--no-notices`: the deploy that follows prints the CDK notices; without
+ *   this they would print twice.
+ */
+export function buildCdkSynthArgs({ projectRoot, assemblyDir }: Omit<CdkDeployArgsOptions, 'outputsFile'>): string[] {
+  return [
+    'cdk',
+    'synth',
+    '--quiet',
+    '--ci',
+    '--no-notices',
+    '--output',
+    assemblyDir,
+    '--context',
+    `projectRoot=${projectRoot}`,
+  ];
 }
 
 /**
  * Build the `cdk deploy` argv used by `npm run deploy`.
  *
- * Two of these flags exist purely so the deploy is observable — losing either
+ * - `--app <assemblyDir>`: deploy the assembly {@link buildCdkSynthArgs}
+ *   synthesized, not a second synth of the app: what deploys is what was
+ *   checked, and the frontend build runs once.
+ * - `--build=`: no build command. The CDK CLI runs the `build` command of
+ *   cdk.json before it looks at `--app`, also when that is an assembly: the
+ *   synth has run it already, and here it would run again, after the synth
+ *   lock is released. One token: an empty argument of its own can get lost
+ *   on the way through `npx` on Windows.
+ *
+ * - `--all`: deploy every stack the app synthesizes. CDK Blocks apps routinely
+ *   synth more than one stack in documented configurations — `Hosting` with an
+ *   explicit `env.region` other than `us-east-1` adds a `us-east-1` monitoring
+ *   stack for the CloudFront alarm, and any Lambda@Edge function (e.g. a
+ *   Next.js `runtime = 'edge'` route) adds the CDK edge-support stack in
+ *   `us-east-1`. Without a stack selector the CDK CLI refuses to run a
+ *   multi-stack app ("Since this app includes more than a single stack, specify
+ *   which stacks to use … or specify `--all`"), so the deploy fails before any
+ *   stack is touched. The sandbox path ({@link buildSandboxDeployArgs}) already
+ *   passes `--all`; this keeps the two commands in agreement.
+ *
+ * Two further flags exist purely so the deploy is observable — losing either
  * one brings back the 0-byte stdout:
  *
  * - `--ci`: the CDK CLI picks its log stream as `isCI ? stdout : stderr`, so
@@ -357,10 +415,11 @@ export interface CdkDeployArgsOptions {
  *   deploy does not have, and a half-rendered bar is not a usable progress
  *   signal in a log file.
  */
-export function buildCdkDeployArgs({ projectRoot, outputsFile }: CdkDeployArgsOptions): string[] {
+export function buildCdkDeployArgs({ projectRoot, outputsFile, assemblyDir }: CdkDeployArgsOptions): string[] {
   return [
     'cdk',
     'deploy',
+    '--all',
     '--require-approval',
     'never',
     '--ci',
@@ -370,6 +429,9 @@ export function buildCdkDeployArgs({ projectRoot, outputsFile }: CdkDeployArgsOp
     outputsFile,
     '--context',
     `projectRoot=${projectRoot}`,
+    '--app',
+    assemblyDir,
+    '--build=',
   ];
 }
 
@@ -389,6 +451,24 @@ export interface OutputSink {
 export interface SignalRegistry {
   on(signal: NodeJS.Signals, handler: () => void): unknown;
   off(signal: NodeJS.Signals, handler: () => void): unknown;
+}
+
+/**
+ * A curated destination for {@link runStreaming}'s output, used at
+ * `BLOCKS_LOG_LEVEL=quiet|normal` (see `cdk-output.ts`). The runner still
+ * parses every raw line for progress and the hosting URL; it then hands raw
+ * lines to these sinks instead of `stdout`/`stderr`, and its own status lines
+ * to {@link CuratedStreams.status}.
+ */
+export interface CuratedStreams {
+  /** Receives each raw child stdout line as `line\n`. */
+  stdout: OutputSink;
+  /** Receives each raw child stderr line as `line\n`. */
+  stderr: OutputSink;
+  /** A runner status line (no trailing newline): an idle heartbeat or a signal notice. */
+  status(message: string, kind: 'heartbeat' | 'signal'): void;
+  /** Called once when the child is done: `ok` is false when the run throws. */
+  close(ok: boolean): void;
 }
 
 export interface RunStreamingOptions {
@@ -413,6 +493,13 @@ export interface RunStreamingOptions {
    * survives a caller-timeout kill. Fired at most once.
    */
   onHostingUrl?: (url: string) => void;
+  /**
+   * Curate the output instead of relaying it raw. When absent (every level
+   * except `quiet`/`normal`), output is relayed exactly as before.
+   */
+  curated?: CuratedStreams;
+  /** What is running, for the signal notices (see {@link decideSignalResponse}). Defaults to `deploy`. */
+  operation?: CdkOperation;
 }
 
 /** Raised when the child exits non-zero, is killed, or the operator aborts. */
@@ -420,16 +507,28 @@ export class DeployProcessError extends Error {
   readonly exitCode: number | null;
   readonly signal: NodeJS.Signals | null;
   readonly aborted: boolean;
+  /**
+   * The signal this process received that aborted the run (`SIGTERM` or
+   * `SIGINT`), when `aborted`: a caller exits 128 + its number, like a process
+   * that signal killed, and not 1, which reports a failed deploy.
+   */
+  readonly operatorSignal: NodeJS.Signals | null;
 
   constructor(
     message: string,
-    details: { exitCode?: number | null; signal?: NodeJS.Signals | null; aborted?: boolean } = {},
+    details: {
+      exitCode?: number | null;
+      signal?: NodeJS.Signals | null;
+      aborted?: boolean;
+      operatorSignal?: NodeJS.Signals | null;
+    } = {},
   ) {
     super(message);
     this.name = 'DeployProcessError';
     this.exitCode = details.exitCode ?? null;
     this.signal = details.signal ?? null;
     this.aborted = details.aborted ?? false;
+    this.operatorSignal = details.operatorSignal ?? null;
   }
 }
 
@@ -463,6 +562,9 @@ export class DeployProcessError extends Error {
  *   their own sinks and never merged, so a deploy failure reason (which the CDK
  *   CLI keeps on stderr even under `--ci`) stays on stderr while progress is on
  *   stdout.
+ * - **Optional curation.** With `curated` (set by callers at
+ *   `BLOCKS_LOG_LEVEL=quiet|normal`), raw lines and the runner's status lines
+ *   go to {@link CuratedStreams} instead; without it, every line is relayed raw.
  *
  * Resolves when the child exits 0; otherwise throws {@link DeployProcessError}.
  */
@@ -476,16 +578,20 @@ export async function runStreaming(
     env,
     label = 'deploy',
     heartbeatMs = DEFAULT_HEARTBEAT_MS,
-    stdout = process.stdout,
+    // BLOCKS_LOG_STREAM=stderr (the task runner): the relayed CloudFormation events are progress.
+    stdout = progressToStderr() ? process.stderr : process.stdout,
     stderr = process.stderr,
     now = Date.now,
     signalTarget = process,
     onHostingUrl,
+    curated,
+    operation = 'deploy',
   } = options;
 
   const startedAt = now();
   let lastOutputAt = startedAt;
-  let aborting = false;
+  /** The signal that aborted the run, once one has (see {@link decideSignalResponse}). */
+  let abortedBy: NodeJS.Signals | null = null;
   let exitObserved = false;
   // Tracks the resource CloudFormation is currently converging, so the
   // heartbeat can name it instead of printing a bare tick.
@@ -541,8 +647,8 @@ export async function runStreaming(
       }
     }
   };
-  relay(child.stdout, stdout, true);
-  relay(child.stderr, stderr, false);
+  relay(child.stdout, curated?.stdout ?? stdout, true);
+  relay(child.stderr, curated?.stderr ?? stderr, false);
 
   const heartbeat =
     heartbeatMs > 0
@@ -552,9 +658,9 @@ export async function runStreaming(
           const waitingOn = converging
             ? `waiting on ${describeConvergingResource(converging)}`
             : 'CloudFormation is converging';
-          stdout.write(
-            `⏳ [${label}] still running after ${formatElapsed(now() - startedAt)} — ${waitingOn} (pid ${child.pid ?? '?'})\n`,
-          );
+          const message = `⏳ [${label}] still running after ${formatElapsed(now() - startedAt)} — ${waitingOn} (pid ${child.pid ?? '?'})`;
+          if (curated) curated.status(message, 'heartbeat');
+          else stdout.write(`${message}\n`);
         }, heartbeatMs)
       : undefined;
   // Never let the heartbeat timer be the reason the process stays alive.
@@ -596,6 +702,8 @@ export async function runStreaming(
       const { action, message, coalesced } = decideSignalResponse(
         signal,
         openedAt === undefined ? null : now() - openedAt,
+        SIGNAL_COALESCE_MS,
+        operation,
       );
       if (action === 'defer') {
         // A coalesced duplicate is the same signal arriving twice (process group
@@ -605,13 +713,15 @@ export async function runStreaming(
         if (!coalesced) {
           deferredAt.set(signal, now());
           lastOutputAt = now();
-          stdout.write(`${message}\n`);
+          if (curated) curated.status(message, 'signal');
+          else stdout.write(`${message}\n`);
         }
         return;
       }
-      if (aborting) return; // already tearing down; a repeat signal is a no-op
-      aborting = true;
-      stdout.write(`${message}\n`);
+      if (abortedBy) return; // already tearing down; a repeat signal is a no-op
+      abortedBy = signal;
+      if (curated) curated.status(message, 'signal');
+      else stdout.write(`${message}\n`);
       // Reap the whole tree (npx → cdk → node), not just the npx parent, so an
       // abort cannot leave an orphaned CDK CLI still driving the stack.
       void terminateProcessTree(child, ABORT_GRACE_MS);
@@ -620,15 +730,16 @@ export async function runStreaming(
     signalTarget.on(signal, handler);
   }
 
+  let ok = false;
   try {
     const { code, signal } = await exited;
     // Let the pipes drain so a caller reading our stdout sees the child's final
     // lines (CDK's summary / failure reason) before the terminal status.
     await Promise.race([streamsEnded, delay(STREAM_FLUSH_GRACE_MS)]);
-    if (aborting) {
+    if (abortedBy) {
       throw new DeployProcessError(
-        `${command} was aborted by an operator signal after ${formatElapsed(now() - startedAt)}`,
-        { exitCode: code, signal, aborted: true },
+        `${command} was aborted by an operator signal (${abortedBy}) after ${formatElapsed(now() - startedAt)}`,
+        { exitCode: code, signal, aborted: true, operatorSignal: abortedBy },
       );
     }
     if (signal) {
@@ -643,8 +754,10 @@ export async function runStreaming(
         { exitCode: code },
       );
     }
+    ok = true;
   } finally {
     if (heartbeat) clearInterval(heartbeat);
     removeHandlers();
+    curated?.close(ok);
   }
 }

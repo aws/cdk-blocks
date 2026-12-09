@@ -1,4 +1,4 @@
-# AWS Blocks App (React)
+# AWS CDK Blocks App (React)
 
 Real-time todo app with React, authentication, per-user data isolation, and live sync across tabs.
 
@@ -10,44 +10,36 @@ npm run test:e2e     # Run API tests
 npm run sandbox      # Deploy to AWS sandbox
 ```
 
-Open http://localhost:3000 after `npm run dev`. The dev server serves the React frontend and the backend (`/aws-blocks/*`) from a single origin, so browser-navigation auth flows (e.g. OIDC redirects) work locally.
+Open http://localhost:3000 after `npm run dev`. The dev server serves the React frontend and the backend (`/cdk-blocks/*`) from a single origin.
+
+**Signing up locally:** sign-up confirms the email address with a 6-digit code. Locally no email is sent, so the code is printed in the `npm run dev` terminal (`[auth] signUp code for …`). Enter it and you are signed in.
 
 ## Project Structure
 
 | Path | Purpose |
 |------|---------|
-| `aws-blocks/index.ts` | Backend: auth, data model, API, real-time channels |
+| `cdk-blocks/index.ts` | Backend: auth, data model, API, real-time channels |
 | `src/App.tsx` | Frontend: React todo UI with live updates |
 | `src/main.tsx` | React entry point |
 | `test/e2e.test.ts` | Tests: auth, CRUD, conflicts, real-time |
 
 ## What's Included
 
-- **AuthBasic** — sign up / sign in / sign out with JWT sessions
-- **DistributedTable** — todos stored in DynamoDB with Zod schema validation
+- **Auth** — email + password sign-up / sign-in / sign-out with server-side sessions (Amazon Cognito on AWS)
+- **KVStore** — todos stored in DynamoDB with Zod schema validation
 - **Optimistic locking** — `version` field + `ifFieldEquals` prevents lost updates
 - **Realtime** — todo changes broadcast to all connected tabs via WebSocket
 
 ## Commands
 
-| Command | Description |
-|---------|-------------|
-| `npm run dev` | Backend + React dev server on a single origin (http://localhost:3000) |
-| `npm run test:e2e` | Test API via direct imports |
-| `npm run typecheck` | TypeScript type checking |
-| `npm run sandbox` | Deploy backend to AWS, serve frontend locally |
-| `npm run deploy` | Full production deploy |
+`npm run help` lists every command. `AGENTS.md` covers the development, test and deploy commands.
+
+`npm run typegen` regenerates the secret and config key types; run it once and commit `.cdk-blocks/hosting-values.d.ts` before gating CI on `npm run typegen -- --check`.
 
 ## Stack naming
 
-Your CloudFormation stack names are derived from the `stackId` in `.blocks/config.json` — generated at scaffold time from your project name plus a random suffix (e.g., `my-app-a3x9kf`). Production deploys as `<stackId>-prod` and sandbox as `<stackId>-<username>-<random>`, where the sandbox identifier is per-machine and stored in `.blocks-sandbox/sandbox-id.txt` (gitignored). This lets multiple developers share a testing account without colliding.
-
-To change the stack name, edit `stackId` in `.blocks/config.json`. For dynamic naming logic, modify `aws-blocks/index.cdk.ts` directly.
+A sandbox stack's name ends in an identifier that is per machine, stored in `.cdk-blocks-sandbox/sandbox-id.txt` (gitignored). `AGENTS.md` describes the stack names and how to rename them.
 
 ## For Agents
 
-Full Building Block documentation: `node_modules/@aws-blocks/blocks/README.md`
-
-**Do not use local files or in-memory storage** — use Building Blocks for all data persistence and cloud abstractions (they mock locally and deploy to AWS automatically).
-
-Start in `aws-blocks/index.ts` (backend) and `src/App.tsx` (frontend). Test via `npm run test:e2e`. The API transport (JSON-RPC) is auto-generated and intentionally invisible — do not curl endpoints directly. Testing is best done through the e2e tests which use the same typed client as the frontend. If you do need to call the API directly (e.g. troubleshooting a deployed app), every namespace shares one endpoint — `POST /aws-blocks/api` with the export name and method in the JSON-RPC `method` field (`"api.listTodos"`, `"authApi.getAuthState"`); there are no per-namespace paths like `/aws-blocks/authApi`. See `TROUBLESHOOTING.md` in `node_modules/@aws-blocks/blocks/docs` for curl examples.
+Building Block docs: `npm run docs` lists the blocks, and `npm run docs <Block>...` prints their docs (`npm run docs -- --help` for more). `AGENTS.md` explains the rest.

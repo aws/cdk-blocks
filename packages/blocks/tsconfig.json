@@ -8,14 +8,10 @@
   "references": [
     { "path": "../core" },
     { "path": "../auth-common" },
-    { "path": "../bb-auth-basic" },
-    { "path": "../bb-auth-cognito" },
-    { "path": "../bb-auth-oidc" },
+    { "path": "../bb-auth" },
     { "path": "../bb-kv-store" },
-    { "path": "../bb-distributed-table" },
+    { "path": "../bb-database" },
     { "path": "../bb-realtime" },
-    { "path": "../bb-data" },
-    { "path": "../bb-distributed-data" },
     { "path": "../bb-async-job" },
     { "path": "../bb-agent" },
     { "path": "../bb-app-setting" },
@@ -28,6 +24,8 @@
     { "path": "../bb-logger" },
     { "path": "../bb-tracer" },
     { "path": "../bb-dashboard" },
-    { "path": "../bb-lambda-compute" }
+    { "path": "../bb-lambda-compute" },
+    { "path": "../bb-container-compute" },
+    { "path": "../bb-compute" }
   ]
 }

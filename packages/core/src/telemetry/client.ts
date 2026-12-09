@@ -1,3 +1,6 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 import { existsSync, readFileSync, mkdirSync, openSync, writeSync, closeSync, writeFileSync, constants } from 'node:fs';
 import { spawn } from 'node:child_process';
 import path from 'node:path';
@@ -33,11 +36,13 @@ function getEndpoint(): string {
  * @returns The file path if the flag is present, undefined otherwise.
  *
  * @example
- * // Capture telemetry to file and send it, with telemetry enabled:
- * // npx tsx aws-blocks/scripts/server.ts --telemetry-file=/tmp/events.json
+ * // Capture telemetry to file and send it, with telemetry enabled. The flag
+ * // must reach the process that runs the dev server or deploy runner, e.g.
+ * // through an app's npm script:
+ * // npm run dev -- --telemetry-file=/tmp/events.json
  *
  * // Capture without sending — redirect the endpoint instead of opting out:
- * // BLOCKS_TELEMETRY_ENDPOINT=http://127.0.0.1:1 npx tsx aws-blocks/scripts/server.ts \
+ * // BLOCKS_TELEMETRY_ENDPOINT=http://127.0.0.1:1 npm run dev -- \
  * //   --telemetry-file=/tmp/events.json
  */
 export function getTelemetryFilePath(): string | undefined {
@@ -188,7 +193,7 @@ export function buildEvent(opts: BuildAndSendEventOptions): BlocksTelemetryEvent
  */
 export function buildAndSendEvent(opts: BuildAndSendEventOptions): void {
   try {
-    if (!isTelemetryEnabled()) return;
+    if (!isTelemetryEnabled(opts.projectRoot)) return;
 
     const filePath = getTelemetryFilePath();
     const event = buildEvent(opts);

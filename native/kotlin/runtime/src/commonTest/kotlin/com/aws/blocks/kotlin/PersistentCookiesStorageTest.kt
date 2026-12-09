@@ -1,3 +1,6 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 package com.aws.blocks.kotlin
 
 import io.kotest.matchers.collections.shouldBeEmpty
@@ -45,6 +48,20 @@ class PersistentCookiesStorageTest {
     private val store = InMemoryKeyValueStore()
     private var now = 1_000_000L
     private val cookiesStorage = PersistentCookiesStorage(store) { now }
+
+    @Test
+    fun `closing one client leaves the shared jar usable by the others`() = runTest {
+        val url = Url("https://example.com/path")
+        cookiesStorage.addCookie(url, Cookie(name = "session", value = "abc123"))
+
+        // Ktor's HttpCookies closes its storage when its client closes, and every client in the
+        // process shares this jar, so a close must not take the session away from the rest.
+        cookiesStorage.close()
+
+        cookiesStorage.get(url).single().value shouldBe "abc123"
+        cookiesStorage.addCookie(url, Cookie(name = "second", value = "def456"))
+        cookiesStorage.get(url) shouldHaveSize 2
+    }
 
     @Test
     fun addAndRetrieveCookie() = runTest {

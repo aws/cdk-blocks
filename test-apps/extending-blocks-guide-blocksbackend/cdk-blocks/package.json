@@ -1,0 +1,21 @@
+{
+  "name": "extending-blocks-guide-blocksbackend-backend",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "echo 'No tests (IFC subpackage)'"
+  },
+  "exports": {
+    ".": {
+      "types": "./index.ts",
+      "browser": "./client.js",
+      "react-server": "./client.js",
+      "import": "./client.js",
+      "default": "./index.ts"
+    }
+  },
+  "dependencies": {
+    "@aws-sdk/client-sqs": "^3.1156.0"
+  }
+}

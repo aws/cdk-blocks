@@ -5,12 +5,18 @@ description: >-
   macOS runner images change which simulators they ship, so a hard-coded device
   name can disappear ("Unable to find a device matching the provided destination
   specifier"). Prefers `preferred` when present, else any available iPhone on the
-  newest installed iOS runtime.
+  newest installed iOS runtime. With `boot: 'true'` it also boots the device
+  and waits until it is ready. Give the calling step a `timeout-minutes` so a
+  slow boot fails there.
 inputs:
   preferred:
     description: Simulator name to use when the runner has it.
     required: false
     default: 'iPhone 17 Pro'
+  boot:
+    description: "'true' to boot the picked simulator and wait until it is ready."
+    required: false
+    default: 'false'
 runs:
   using: composite
   steps:
@@ -18,6 +24,7 @@ runs:
       shell: bash
       env:
         PREFERRED_SIMULATOR: ${{ inputs.preferred }}
+        BOOT_SIMULATOR: ${{ inputs.boot }}
       run: |
         set -euo pipefail
         picked=$(xcrun simctl list devices available -j | python3 -c '
@@ -45,3 +52,7 @@ runs:
         echo "Using simulator: $name ($runtime, $udid)"
         echo "SIM_UDID=$udid" >> "$GITHUB_ENV"
         echo "SIM_NAME=$name" >> "$GITHUB_ENV"
+        if [ "$BOOT_SIMULATOR" = "true" ]; then
+          # -b boots the device if it is shut down, then waits until it is ready.
+          xcrun simctl bootstatus "$udid" -b
+        fi

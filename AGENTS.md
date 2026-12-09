@@ -1,9 +1,9 @@
-# AGENTS.md — AWS Blocks (contributor guide)
+# AGENTS.md — AWS CDK Blocks (contributor guide)
 
-> **AWS Blocks** is an Infrastructure-from-Code TypeScript monorepo. One `aws-blocks/` directory defines an entire backend; each **Building Block (BB)** bundles a CDK construct + an AWS-runtime SDK client + a local mock behind one strongly-typed API. Frontends import the backend's types directly — no client generation step. Everything runs locally with no AWS account; deploy with `cdk deploy`.
+> **CDK Blocks** is an Infrastructure-from-Code TypeScript monorepo. One `cdk-blocks/` directory defines an entire backend; each **Building Block (BB)** bundles a CDK construct + an AWS-runtime SDK client + a local mock behind one strongly-typed API. Frontends import the backend's types directly — no client generation step. Everything runs locally with no AWS account; deploy with `cdk deploy`.
 
 ## How to work here
-You're an engineer working **on AWS Blocks itself** — the framework and its Building Blocks. (If the task is building an app *with* AWS Blocks, this is the wrong doc → run `npm create @aws-blocks/blocks-app@latest my-app`.) You serve the project, its users, and its maintainers — not only the request in front of you.
+You're an engineer working **on CDK Blocks itself** — the framework and its Building Blocks. (If the task is building an app *with* CDK Blocks, this is the wrong doc → run `npm create @aws-cdk-blocks/blocks-app@latest my-app`.) You serve the project, its users, and its maintainers — not only the request in front of you.
 
 - **Default to making the change** — implement it, don't just describe it.
 - **Definition of done = the "Before you open a PR" checklist passes** (build, lint, tests, changeset, docs).
@@ -20,14 +20,14 @@ You're an engineer working **on AWS Blocks itself** — the framework and its Bu
 3. Inject BB config with **`registerConfig()`**, never `handler.addEnvironment()` (Lambda env has a ~4 KB cap).
 4. Call BB data methods **only inside request/job handlers** — never at module top level or during synth (the CDK class stubs them with `synthGuard` to throw).
 5. **Never attach `Error.cause` enumerably** — it leaks SDK metadata (`$metadata`, ARNs) when an error is serialized to the client.
-6. Errors cross the wire by **`name`, not `code`** — match with `isBlocksError(e, SomeErrors.Foo)` (works the same server- and client-side). A named error's `name` only survives the RPC serializer when the error is **branded** as an intentional BB error: throw it through `blocksError()`, or stamp a hand-built named `Error` with `brandBlocksError()` (both from `@aws-blocks/core`). An unbranded named `Error` collapses to a nameless `500` — that is deliberate, so a raw driver/SDK class name (`PostgresError`) never leaks.
+6. Errors cross the wire by **`name`, not `code`** — match with `isBlocksError(e, SomeErrors.Foo)` (works the same server- and client-side). A named error's `name` only survives the RPC serializer when the error is **branded** as an intentional BB error: throw it through `blocksError()`, or stamp a hand-built named `Error` with `brandBlocksError()` (both from `@aws-cdk-blocks/core`). An unbranded named `Error` collapses to a nameless `500` — that is deliberate, so a raw driver/SDK class name (`PostgresError`) never leaks.
 7. **`get()`-style reads return `null`** for not-found — throw only for violated preconditions (e.g. a failed conditional write). Without this → callers need try/catch for normal control flow, and missing-item checks become invisible.
 8. Keep customer-facing code cast-free: **no `as any` / `: any` / `@ts-ignore`** (a cast usually means a public type is wrong — fix the type).
 9. Every API method is a public, internet-reachable RPC endpoint with no auth by default — **gate inside each method** with `await auth.requireAuth(context)`.
 10. Every change to a published package **ships a changeset** covering all changed packages (its text becomes the public changelog).
 11. Keep docs **runnable** — every README/JSDoc snippet, command, package name, and relative link is correct at HEAD; a dead link in a published `packages/*/README.md` is a defect. Without this → users copy-paste broken code and lose trust in the framework.
 12. **No root `/` route**, and a route wildcard must be the last path segment. Violating this → API Gateway rejects the route or swallows all traffic into one handler.
-13. Refer to the project as **"AWS Blocks"** (no article — "built with AWS Blocks"). Inconsistent naming → confuses search, docs, and brand recognition.
+13. Naming: **AWS CDK Blocks** on first mention on a customer-facing surface (docs, app UI, CLI output), **CDK Blocks** after that and everywhere else, including code comments. No article ("built with CDK Blocks"; "a CDK Blocks app" is fine). "Block" in a block's name or as a common noun or identifier (**Auth Block**, **KVStore Block**, "blocks on one cluster") is not the product name.
 
 ---
 
@@ -45,22 +45,22 @@ You're an engineer working **on AWS Blocks itself** — the framework and its Bu
 }}
 ```
 - `Scope` is the namespace + registration bus; BBs **extend** it (never wrap it) — that's how infra discovery, IAM propagation, and `fullId` computation work.
-- `BlocksStack` / `BlocksBackend` anchor the infra; `ApiNamespace` turns an app's module of methods into a JSON-RPC endpoint at `POST /aws-blocks/api`. A BB doesn't auto-expose RPC — the app wraps the methods it wants to call.
+- `BlocksStack` / `BlocksBackend` anchor the infra; `ApiNamespace` turns an app's module of methods into a JSON-RPC endpoint at `POST /cdk-blocks/api`. A BB doesn't auto-expose RPC — the app wraps the methods it wants to call.
 - **Resource names are derived, not handed off.** Each layer computes the same deterministic name from `fullId` independently: the CDK layer provisions a resource named `fullId.substring(0,255)`; the runtime and mock layers call `registerSdkIdentifiers(this.fullId, {...})` in their constructor and resolve it with `getSdkIdentifiers(this)` **at call time** (a same-process registry, so co-located BBs can find each other). The mock uses a `mock-`-prefixed name and persists to disk. Extra (non-name) config is the only thing the CDK layer pushes to the runtime, via `registerConfig()`.
 - Some BBs return **live client objects, not data** (e.g. a realtime channel). They use the **Transferable** pattern: the server value serializes (`toJSON()` → `{__blocks: …}`) and re-hydrates into a live client object via client middleware. `bb-realtime` is the canonical end-to-end example.
 
 ### Core API & glossary
 | Symbol | From | What it is |
 |---|---|---|
-| `Scope` | `@aws-blocks/core` (runtime/mock) **or** `@aws-blocks/core/cdk` (CDK) | base class every BB extends |
-| `ScopeParent` | `@aws-blocks/core` (always) | the parent argument type |
-| `ApiNamespace`, `ApiError`, `isBlocksError` | `@aws-blocks/core` | RPC wrapper · HTTP-mapped error · typed-error guard |
-| `registerSdkIdentifiers`, `getSdkIdentifiers` | `@aws-blocks/core` | register (in mock/runtime ctor) / resolve (at call time) a BB's resource names |
-| `registerConfig`, `synthGuard` | `@aws-blocks/core/cdk` | inject Lambda config at synth · `(): never` stub for runtime-only methods |
+| `Scope` | `@aws-cdk-blocks/core` (runtime/mock) **or** `@aws-cdk-blocks/core/cdk` (CDK) | base class every BB extends (CDK layers extend its subclass `BuildingBlockScope`, which also declares the block's VPC needs) |
+| `ScopeParent` | `@aws-cdk-blocks/core` (always) | the parent argument type |
+| `ApiNamespace`, `ApiError`, `isBlocksError` | `@aws-cdk-blocks/core` | RPC wrapper · HTTP-mapped error · typed-error guard |
+| `registerSdkIdentifiers`, `getSdkIdentifiers` | `@aws-cdk-blocks/core` | register (in mock/runtime ctor) / resolve (at call time) a BB's resource names |
+| `registerConfig`, `synthGuard` | `@aws-cdk-blocks/core/cdk` | inject Lambda config at synth · `(): never` stub for runtime-only methods |
 | `scope.registerClientMiddleware(pkg)` | `Scope` method (codegen) | registers the client-plugin **package specifier** that hydrates a Transferable into a live client object — the plugin does the hydration, this just registers it |
-| `getMockDataDir` | `@aws-blocks/core/bb-utils` | mock persistence dir → `.bb-data/{fullId}/` |
-| `auth.requireAuth(context)` | an auth BB | gate a method; returns the user or throws 401 |
-| `RawRoute` | `@aws-blocks/core` | escape hatch for a raw HTTP route when JSON-RPC isn't enough |
+| `getMockDataDir` | `@aws-cdk-blocks/core/bb-utils` | mock persistence dir → `.cdk-blocks/local/data/{fullId}/` |
+| `auth.requireAuth(context)` | `Auth` (`@aws-cdk-blocks/bb-auth`) | gate a method; returns the user or throws 401 |
+| `RawRoute` | `@aws-cdk-blocks/core` | escape hatch for a raw HTTP route when JSON-RPC isn't enough |
 | `fullId` | — | a BB instance's unique scoped id (drives resource + mock-data naming) |
 | reference object | — | the lightweight handle `fromExisting()` returns (e.g. `{ tableName }`), passed into a constructor — not a constructed BB |
 | Transferable | — | a server value that serializes (`toJSON()` → `{__blocks: …}`) and re-hydrates into a live client object via client middleware. Canonical example: `bb-realtime` |
@@ -69,10 +69,10 @@ You're an engineer working **on AWS Blocks itself** — the framework and its Bu
 
 ## How an app consumes a BB (the mental model authoring serves)
 ```ts
-// aws-blocks/index.ts — define backend + the API surface
+// cdk-blocks/index.ts — define backend + the API surface
 const scope = new Scope('app');
 const notes = new KVStore(scope, 'notes');
-const auth  = new AuthBasic(scope, 'auth');
+const auth  = new Auth(scope, 'auth');
 export const authApi = auth.createApi();                 // BB-authored state machine
 export const api = new ApiNamespace(scope, 'api', (context) => ({
   async addNote(text: string) {
@@ -81,11 +81,11 @@ export const api = new ApiNamespace(scope, 'api', (context) => ({
   },
 }));
 
-// aws-blocks/index.handler.ts — Lambda entry (lazy import so config loads first)
+// cdk-blocks/index.handler.ts — Lambda entry (lazy import so config loads first)
 export const handler = createLambdaHandler(() => import('./index.js'));
 
 // frontend — typed import of the backend, no codegen
-import { api } from 'aws-blocks';
+import { api } from 'cdk-blocks';
 await api.addNote('hello');
 ```
 > A method that returns a live client object (rather than plain data) returns a Transferable — see `bb-realtime`, where `getChannel()` hands the client a channel it `subscribe()`s to (server-side `publish`/`subscribe`; client-side hydration via the registered client middleware).
@@ -94,20 +94,20 @@ await api.addNote('hello');
 
 ## 🧱 Authoring a NEW Building Block
 
-**Reference, don't clone.** `packages/bb-kv-store/` is the canonical reference for the file structure and the conditional-export layering (`index.mock/aws/cdk/browser.ts` + `types.ts`/`errors.ts`/`version.ts`, the `Scope` subclass, `synthGuard` stubs) — read it to learn the *shape*, not to copy wholesale. Its data model is a DynamoDB key/value table; **that does not generalize.** Pick the closest-shaped BB and understand every line you carry over:
+**Reference, don't clone.** `packages/bb-kv-store/` is the canonical reference for the file structure and the conditional-export layering (`index.mock/aws/cdk/browser.ts` + `types.ts`/`errors.ts`/`version.ts`, the `Scope` / `BuildingBlockScope` subclasses, `synthGuard` stubs) — read it to learn the *shape*, not to copy wholesale. Its data model is a DynamoDB key/value table; **that does not generalize.** Pick the closest-shaped BB and understand every line you carry over:
 
 | Your BB is… | Reference | Note |
 |---|---|---|
-| key/value or single-table | `bb-kv-store` / `bb-distributed-table` | the typical file skeleton below |
-| relational / SQL | `bb-data` (`Database`) / `bb-distributed-data` (`DistributedDatabase`) | `migrationsPath` + ordered `.sql` |
-| auth / composed from other BBs (no own infra) | `bb-auth-basic` | uses `index.ts` only; exposes `createApi()` |
+| key/value, documents, or single-table | `bb-kv-store` | the typical file skeleton below |
+| relational / SQL | `bb-database` (`Database`, `DatabaseCluster`) | `migrationsPath` + ordered `.sql` |
+| auth, or composed from other BBs | `bb-auth` | composes `KVStore` (`sessions`) + `AppSetting` (`session-secret`) in every layer (see `index.cdk.ts`, `sessions.ts`); a base class + injected engines (`auth-base.ts`, `engines/`); exposes `createApi()`. A new sign-in method is an `Auth` option, not a new auth BB |
 | background work (SQS + event source) | `bb-async-job` | `submit()` + a job handler |
 | WebSocket / returns a live client object | `bb-realtime` | client hydration (Transferable) + server APIs; `index.ts`/middleware; `Symbol.for` shared per-stack infra |
 | object storage | `bb-file-bucket` | `scan({prefix})` is valid here (S3 scopes natively) |
 
-> **Two references, two purposes.** Use `bb-kv-store` to learn the **typical file layout & layering**. Use `bb-realtime` to learn the **full client↔server surface** — it's the one BB that demonstrates client-side hydration end-to-end: a server method returns a Transferable (a channel handle) that serializes via `toJSON()` and re-hydrates into a live client object through a registered client middleware, alongside server-side `publish`/`subscribe`. The data BBs only exercise the server/data side. **Don't copy `bb-realtime`'s layout** for a simple BB — it's atypical (single `index.ts`, no mock/aws/cdk split, middleware files, shared per-stack infra).
+> **Two references, two purposes.** Use `bb-kv-store` to learn the **typical file layout & layering**. Use `bb-realtime` to learn the **full client↔server surface** — it's the one BB that demonstrates client-side hydration end-to-end: a server method returns a Transferable (a channel handle) that serializes via `toJSON()` and re-hydrates into a live client object through a registered client middleware, alongside server-side `publish`/`subscribe`. The data BBs only exercise the server/data side. **Don't copy `bb-realtime`'s layout** for a simple BB — it's atypical (a single `index.ts` as its `default`/`types` entry with no `index.mock.ts`, middleware files, shared per-stack infra).
 >
-> Some BBs use a single `index.ts` (no `index.mock/aws/cdk.ts`) and own no CDK/AWS layer (`bb-auth-basic`, `bb-realtime`) — don't force the skeleton onto them. And **never copy a reference's package.json verbatim** — regenerate `files[]` and the `test` glob from your actual `src/` (reference scripts can be stale — e.g. one currently names a non-existent test file and omits a real one).
+> Not every BB fits the four-file skeleton — `bb-realtime` uses a single `index.ts` as its `default`/`types` entry (no `index.mock.ts`), plus middleware files — don't force the skeleton onto them. And **never copy a reference's package.json verbatim** — regenerate `files[]` and the `test` glob from your actual `src/` (reference scripts can be stale — e.g. one currently names a non-existent test file and omits a real one).
 
 **Standard file shape** (`bb-kv-store`):
 ```
@@ -120,11 +120,12 @@ packages/bb-{name}/
     version.ts         # GENERATED (prebuild) — BB_NAME, BB_VERSION
     types.ts           # TYPES ONLY — `import type` only; no const/function/class
     errors.ts          # XxxErrors as-const + blocksError() (brand via core's brandBlocksError so the name crosses the wire)
+    validation.ts      # caller-input checks, imported and called by BOTH index.mock.ts and index.aws.ts
     index.mock.ts      # default + types entry
     index.aws.ts       # aws-runtime entry
     index.cdk.ts       # cdk entry
     index.browser.ts   # browser stub: re-exports types + error constants; methods are server-side (throw)
-    index.test.ts  parity.test.ts  index.cdk.test.ts
+    index.test.ts  parity.test.ts  index.cdk.test.ts   # parity.test.ts: same cases, mock vs AWS with the SDK stubbed
 ```
 
 **The non-obvious bits of the three layers:**
@@ -132,7 +133,7 @@ packages/bb-{name}/
 // index.mock.ts — local dev + tests; persists to disk; self-registers a mock name
 super(id, { parent: scope, bbName: BB_NAME, bbVersion: BB_VERSION });
 registerSdkIdentifiers(this.fullId, { tableName: `mock-${this.fullId}` });
-this.file = join(getMockDataDir(this), 'store.json');                    // .bb-data/{fullId}/
+this.file = join(getMockDataDir(this), 'store.json');                    // .cdk-blocks/local/data/{fullId}/
 
 // index.aws.ts — real SDK client; registers in ctor, resolves at call time
 readonly bbName = BB_NAME;
@@ -144,10 +145,10 @@ async get(key: string): Promise<T | null> {
 }
 
 // index.cdk.ts — provisions infra; does NOT register identifiers (it derives the same name)
-import { Scope, registerConfig, synthGuard } from '@aws-blocks/core/cdk';
+import { BuildingBlockScope, registerConfig, synthGuard } from '@aws-cdk-blocks/core/cdk';
 static fromExisting(tableName: string): ExternalTableRef { return { __brand: 'ExternalTableRef', tableName }; }
 constructor(...) {
-  super(id, { parent: scope, bbName: BB_NAME });                         // bbName records the block on the stack
+  super(id, { parent: scope, bbName: BB_NAME, vpc: {} });                // bbName records the block on the stack; `vpc` = VPC needs ({} if none)
   this.table = new Table(this, 'table', { tableName: this.fullId.substring(0, 255) /* … */ });
   this.table.grantReadWriteData(this.executionRole);                     // grant on the SHARED execution role
   registerConfig(this, 'BLOCKS_THING_FLAG', '…');                        // extra config only (not addEnvironment)
@@ -159,11 +160,13 @@ get(..._a: unknown[]): never { return synthGuard('Thing', 'get'); }      // stub
 **Checklist for a new BB:**
 - conditional exports across all entry points + `prebuild` version script
 - `types.ts` types-only
-- every named runtime export in `index.mock.ts` exists in the `cdk` and `aws-runtime` entries, and so does every public method of each exported class; under `cdk` each runtime-only method must throw via `synthGuard` (all enforced by `conditional-exports.test.ts` in `packages/blocks`; a method that must work at synth goes in its `SYNTH_SAFE_METHODS`); `browser` entries are intentionally narrower and are outside this full-export parity check
+- every named runtime export in `index.mock.ts` exists in the `cdk` and `aws-runtime` entries, and so does every public method of each exported class; under `cdk` each runtime-only method must throw via `synthGuard` (all enforced by `conditional-exports.test.ts` in `packages/blocks`; a method that must work at synth goes in its `SYNTH_SAFE_METHODS`); `browser` entries are intentionally narrower and are outside this full-export parity check, but every BB with `*Errors` constants needs one that re-exports them from `errors.js` (same values; also enforced by `conditional-exports.test.ts`)
+- mock↔AWS validation parity: caller-input validation lives in `src/validation.ts` and is called by **both** `index.mock.ts` and `index.aws.ts` at the same point in each method, throwing the same branded error; a `src/parity.test.ts` runs one table of cases against the mock and the AWS entry (SDK stubbed) and asserts the same named error or success, plus the captured SDK input on success. Enforced by `mock-aws-parity.test.ts` in `packages/blocks` (see [validation parity](docs/reference/building-block-structure.md#mock-and-aws-validation-parity)); never validate on only one side
 - ship `README.md` + `DESIGN.md` via `package.json` `"files"`
-- register in the umbrella `packages/blocks` exactly like an existing BB (add dependency + a catalog/README row + re-export from its `index.ts` **and** `index.cdk.ts`)
+- register in the umbrella `packages/blocks` exactly like an existing BB (add dependency + a catalog/README row + re-export from its `index.ts` **and** `index.cdk.ts`, and its `*Errors` constants from `index.browser.ts`)
 - add to the root `workspaces`
 - add an instance + test to `test-apps/comprehensive` (zero casts)
+- needs a step before `cdk deploy` (a guard, host-side migrations)? Declare it in the block's `package.json` as `"aws-blocks": { "predeploy": { "module": "./dist/predeploy.js", "stages": ["production"] } }` and export `predeploy(context)` from that module; core's `deploy` and `sandbox` scripts discover and run it (`context.synth()` gives the templates). Never add block-specific code to `packages/core/src/scripts`.
 - `npx changeset add`.
 
 ---
@@ -175,7 +178,8 @@ get(..._a: unknown[]): never { return synthGuard('Thing', 'get'); }      // stub
 1. Read `docs/design/API-DESIGN.md` for API guidelines (G1–G18)
 2. Study an existing BB (e.g., `packages/bb-kv-store/`) for the file pattern
 3. Read `docs/reference/building-block-structure.md` for conventions
-4. Follow the **"Authoring a NEW Building Block"** section above
+4. Read `docs/reference/error-model.md` for how to name, brand and throw errors
+5. Follow the **"Authoring a NEW Building Block"** section above
 
 ### Fixing a Bug
 **Always repro before you fix.** Write a failing test that demonstrates the bug — this is your red. Then make it green. Never fix a bug without a test that would have caught it.
@@ -196,7 +200,7 @@ get(..._a: unknown[]): never { return synthGuard('Thing', 'get'); }      // stub
 3. Root `README.md` — how conditional exports work
 
 ### Discovering Building Block Documentation
-When working in an AWS Blocks application (not this monorepo), Building Block documentation lives in `node_modules`. Start from `node_modules/@aws-blocks/blocks/README.md` — it lists all Building Blocks with their package names and has instructions for locating each package's full README.
+When working in a CDK Blocks application (not this monorepo), Building Block documentation ships in `aws-cdk-blocks`, and `npm run docs` prints it for the installed version: `npm run docs` lists all Building Blocks with their package names, and `npm run docs <Block>...` prints their docs (`npm run docs -- --help` for more). Use `npm run docs:search <term>` to search or `npm run docs:api <Block>` for signatures. Structured tasks print text on a terminal and JSON when piped; use `npm run -s docs KVStore` in pipelines to suppress npm’s banner.
 
 ---
 
@@ -206,10 +210,11 @@ When working in an AWS Blocks application (not this monorepo), Building Block do
 |---|---|
 | Linter/formatter | **Biome** (not ESLint/Prettier): tabs (width 4), 120 cols, single quotes, trailing commas everywhere, semicolons always. `biome check` = lint + format + import-sort. |
 | Modules | **ESM everywhere**; relative imports carry the `.js` extension. `strict: true`, ES2022, `moduleResolution: bundler`. |
-| Naming | BB class `PascalCase`, no "BB" prefix (`KVStore`). pkg `@aws-blocks/bb-{kebab}`. errors `{Class}Errors`. The **`BLOCKS_` env prefix is framework-reserved** — not for example app code. Auth BBs lead with `Auth` (`AuthBasic`, `AuthOIDC`, `AuthCognito`). |
+| Naming | BB class `PascalCase`, no "BB" prefix (`KVStore`). pkg `@aws-cdk-blocks/bb-{kebab}`. errors `{Class}Errors`. The **`BLOCKS_` env prefix is framework-reserved** — not for example app code. Auth identifiers lead with `Auth` (`Auth`, `AuthOptions`, `AuthErrors`; packages `bb-auth`, `auth-common` — D-004), and there is one auth BB: add a sign-in method as an `Auth` option rather than a new block (D-023). |
 | Schema validation | When a BB accepts a user-provided validation schema, type it as **`StandardSchemaV1`** (Zod/Valibot/ArkType) — don't pull a schema lib into the BB's runtime deps (it's the consumer's choice); if your own tests use `zod`, keep it a `devDependency`. (A BB may take a schema lib as a real `dependency` only for its *own* internal needs, e.g. `bb-agent`.) Validate via `schema['~standard'].validate(value)`, before conditional checks. |
-| Tests | **`node:test` + `node:assert`** (not Jest/Vitest), run on compiled `dist/`. Reset `.bb-data` between tests. Mock tests can't catch AWS-path serialization bugs — serialization/behavior changes also need a sandbox e2e. |
+| Tests | **`node:test` + `node:assert`** (not Jest/Vitest), run on compiled `dist/`. Reset `.cdk-blocks/local/data` between tests. Mock tests can't catch AWS-path serialization bugs — serialization/behavior changes also need a sandbox e2e. |
 | Async | `async/await` only; prefer **`Array.fromAsync()`** over `for await` push-loops. |
+| Synth annotations | A **warning** (`Annotations.addWarningV2`, always with a stable id) is about the app: something its own configuration or deploy target makes wrong or risky. A tradeoff that comes from a preset or a block's defaults is an **info** (`addInfoV2`). An app scaffolded from a template and left unchanged synthesizes with **no warning**; `scripts/ci/template-synth-warnings.mjs` checks every template in production, sandbox and preview mode (E2E Templates and the daily canary) and lists the few warnings a template is meant to show. Never acknowledge an annotation in a template to pass that check. See D-033 in `docs/DECISIONS.md`. |
 
 ---
 
@@ -285,8 +290,8 @@ Leaving sandboxes running wastes AWS resources.
 | `npm run update:api` | Regenerate API reports (after intentional API changes) |
 | `npx changeset add` | required for any published-package change |
 
-- Node **22** (`.nvmrc`). Mock data → `.bb-data/{fullId}/`.
-- Stages: a transient **sandbox** vs **production**. Spin a sandbox via the scripts in `@aws-blocks/blocks/scripts` (`startSandbox`/`startDevServer`); run `test:e2e:sandbox` to validate the real AWS path; tear it down (`npm run destroy`) when done.
+- Node **22** (`.nvmrc`). Mock data → `.cdk-blocks/local/data/{fullId}/`.
+- Stages: a transient **sandbox** vs **production**. Spin a sandbox via the scripts in `aws-cdk-blocks/scripts` (`startSandbox`/`startDevServer`); run `test:e2e:sandbox` to validate the real AWS path; tear it down (`npm run destroy`) when done.
 
 ---
 
@@ -327,6 +332,6 @@ Check correctness/security, mock↔aws↔cdk↔browser consistency + conditional
 - Each BB's `README.md` — the authoritative API doc for that block.
 - `docs/` — architecture and design background
 - `packages/hosting/README.md` — SPA/SSR frontend hosting
-- `bb-data` / `bb-distributed-data` READMEs — DB migrations
+- `packages/bb-database/README.md` — DB migrations
 - `native/*` — Kotlin/Swift/Dart client codegen
-- per-template `AGENTS.md` (via `npm create @aws-blocks/blocks-app@latest my-app`) — building an app *with* AWS Blocks.
+- per-template `AGENTS.md` (via `npm create @aws-cdk-blocks/blocks-app@latest my-app`) — building an app *with* CDK Blocks.
