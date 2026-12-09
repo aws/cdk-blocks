@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Tests for .github/actions/e2e-slot (which E2E account a job uses) and for
-// how pr-checks.yml's E2E Hosting legs spread over the accounts with it.
+// how pr-e2e-hosting.yml's E2E Hosting legs spread over the accounts with it.
 //
 // Run: node --test scripts/ci/e2e-slot.test.mjs
 
@@ -19,7 +19,7 @@ const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const action = parse(readFileSync(join(ROOT, '.github/actions/e2e-slot/action.yml'), 'utf8'));
 const pick = action.runs.steps.find((s) => s.id === 'pick');
 const ACCOUNTS = Number(pick.env.E2E_ACCOUNTS);
-const workflow = parse(readFileSync(join(ROOT, '.github/workflows/pr-checks.yml'), 'utf8'));
+const workflow = parse(readFileSync(join(ROOT, '.github/workflows/pr-e2e-hosting.yml'), 'utf8'));
 const hosting = workflow.jobs['e2e-hosting'];
 
 const dir = mkdtempSync(join(tmpdir(), 'e2e-slot-'));
@@ -44,16 +44,16 @@ function slot(prNumber, offset = action.inputs.offset.default) {
 
 describe('e2e-slot', () => {
 	it('maps a PR to PR number mod the pool size', () => {
-		assert.equal(ACCOUNTS, 3, 'update the cases below for the new pool size');
-		assert.deepEqual(slot('1203'), { status: 0, index: '0', account: '1', accounts: '3' });
-		assert.deepEqual(slot('1204'), { status: 0, index: '1', account: '2', accounts: '3' });
+		assert.equal(ACCOUNTS, 9, 'update the cases below for the new pool size');
+		assert.deepEqual(slot('1206'), { status: 0, index: '0', account: '1', accounts: '9' });
+		assert.deepEqual(slot('1207'), { status: 0, index: '1', account: '2', accounts: '9' });
 	});
 
 	it('adds the offset before the mod', () => {
-		assert.equal(slot('1203', '2').index, '2');
-		assert.equal(slot('1204', '2').index, '0');
-		assert.equal(slot('1204', '5').index, '0');
-		assert.equal(slot('1203', '08').index, '2'); // decimal, not octal
+		assert.equal(slot('1206', '2').index, '2');
+		assert.equal(slot('1213', '2').index, '0');
+		assert.equal(slot('1207', '17').index, '0');
+		assert.equal(slot('1206', '08').index, '8'); // decimal, not octal
 	});
 
 	it('uses account 1, plus the offset, without a PR', () => {
@@ -70,7 +70,7 @@ describe('e2e-slot', () => {
 	});
 });
 
-describe('pr-checks.yml E2E Hosting accounts', () => {
+describe('pr-e2e-hosting.yml E2E Hosting accounts', () => {
 	const legs = hosting.strategy.matrix.include;
 	const steps = hosting.steps;
 	const at = (pred) => steps.findIndex(pred);
