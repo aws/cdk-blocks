@@ -10,6 +10,7 @@ import { blocksError, registerSdkIdentifiers, Scope } from '@aws-cdk-blocks/core
 import {
 	assertNotMockInDeployedEnv,
 	getMockDataDir,
+	MockDataFileError,
 	readMockJsonObject,
 	writeMockFileAtomic,
 } from '@aws-cdk-blocks/core/bb-utils';
@@ -80,6 +81,14 @@ function readVersions(scope: Scope): Record<string, MockVersion[]> {
 	// rebuild each entry rather than mutating in place).
 	const out: Record<string, MockVersion[]> = {};
 	for (const [key, list] of Object.entries(raw)) {
+		// A value that is not a list of version objects would otherwise fail below
+		// as a bare TypeError; report it like any other corrupt sidecar.
+		if (!Array.isArray(list) || list.some((v) => typeof v !== 'object' || v === null)) {
+			throw new MockDataFileError(
+				`Local data file ${fp} has an invalid version list for "${key}". ` +
+					'Fix or delete it; it was left unchanged so no data is lost.',
+			);
+		}
 		out[key] = list.map((v) => ({ ...v, createdDate: new Date(v.createdDate) }));
 	}
 	return out;

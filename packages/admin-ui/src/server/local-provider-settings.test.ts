@@ -362,7 +362,12 @@ describe('LocalDataProvider.writeSetting', () => {
 	};
 
 	function writer(
-		options: { values?: Map<string, StoredParameter>; putError?: Error; realLocalWriter?: boolean } = {},
+		options: {
+			values?: Map<string, StoredParameter>;
+			putError?: Error;
+			realLocalWriter?: boolean;
+			localWriteError?: Error;
+		} = {},
 	) {
 		const calls = { put: [] as Array<[string, string, boolean]>, local: [] as Array<[string, unknown]>, list: 0 };
 		const provider = new LocalDataProvider(
@@ -405,6 +410,7 @@ describe('LocalDataProvider.writeSetting', () => {
 				? undefined
 				: (_root, fullId, value) => {
 						calls.local.push([fullId, value]);
+						if (options.localWriteError) throw options.localWriteError;
 					},
 		);
 		return { provider, calls };
@@ -638,8 +644,29 @@ describe('LocalDataProvider.writeSetting', () => {
 		});
 
 		assert.equal(result.ok, false);
-		assert.equal(result.refusalCode, 'unreachable');
+		assert.equal(result.refusalCode, 'corrupt-local-file');
 		assert.match(result.message, /not a valid JSON object/);
 		assert.equal(readFileSync(settingsPath, 'utf8'), '{"shop-other": "keep-me"');
+	});
+
+	/**
+	 * Only the corrupt-file case is a refusal. A real IO failure must not be
+	 * shown as "fix your settings file", or the user may delete a good one.
+	 */
+	it('lets a local IO failure propagate instead of reporting it as a refusal', async () => {
+		const { provider } = writer({
+			localWriteError: Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' }),
+		});
+
+		await assert.rejects(
+			provider.writeSetting({
+				stage: 'local',
+				mode: 'local',
+				fullId: 'shop-limits',
+				input: '{"retries":3}',
+				kind: 'json',
+			}),
+			/EACCES/,
+		);
 	});
 });

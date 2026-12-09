@@ -121,6 +121,7 @@ import {
 	fetchDecryptedParameter,
 	fetchParameterHistory,
 	fetchParameterValues,
+	LocalSettingsFileError,
 	putParameter,
 	readLocalSettings,
 	writeLocalSetting,
@@ -1507,8 +1508,11 @@ export class LocalDataProvider implements DataProvider {
 				this.writeLocalSettingImpl(this.projectRoot, fullId, encoded.value);
 			} catch (error) {
 				// A corrupt settings file is refused rather than overwritten (see
-				// writeLocalSetting); report why instead of failing the request.
-				return refuse('unreachable', error instanceof Error ? error.message : String(error));
+				// writeLocalSetting); report why instead of failing the request. Any
+				// other error (EACCES, ENOSPC, ...) is a real failure and propagates,
+				// so it is not mistaken for a file the user should fix.
+				if (error instanceof LocalSettingsFileError) return refuse('corrupt-local-file', error.message);
+				throw error;
 			}
 			return {
 				fullId,

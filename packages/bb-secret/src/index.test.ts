@@ -326,6 +326,24 @@ describe('Secret (mock)', () => {
 			assert.strictEqual(readFileSync(versions, 'utf8'), 'not json{{{');
 			assert.strictEqual(readFileSync(SETTINGS, 'utf8'), settingsBefore);
 		});
+
+		test('a secret-versions.json with a non-list value throws MockDataFileError, not a TypeError', async () => {
+			const scope = freshScope();
+			await writable(scope, 'alpha').put('a');
+			const versions = join(BB_DATA, 'secret-versions.json');
+			const wrongShape = '{"test-app-alpha": "not-a-list"}';
+			writeFileSync(versions, wrongShape);
+
+			await assert.rejects(
+				() => new Secret(scope, 'alpha').listVersions(),
+				(e: unknown) =>
+					e instanceof Error &&
+					e.name === 'MockDataFileError' &&
+					/invalid version list for "test-app-alpha"/.test(e.message),
+			);
+			await assert.rejects(() => writable(scope, 'beta').put('b'), /invalid version list/);
+			assert.strictEqual(readFileSync(versions, 'utf8'), wrongShape);
+		});
 	});
 
 	describe('name option', () => {

@@ -294,6 +294,18 @@ export function readLocalSettings(projectRoot: string): Map<string, unknown> {
 }
 
 /**
+ * The local settings file exists but is not a JSON object, so
+ * {@link writeLocalSetting} refused to write over it.
+ *
+ * A distinct class so a caller can tell this case, which the user fixes by
+ * editing or deleting the file, from a real IO failure, which it should not
+ * report the same way.
+ */
+export class LocalSettingsFileError extends Error {
+	override name = 'LocalSettingsFileError';
+}
+
+/**
  * Store one value in the mock's own file, leaving every other key alone.
  *
  * Read-modify-write on purpose: the file is a single JSON object holding every
@@ -318,7 +330,7 @@ export function writeLocalSetting(projectRoot: string, fullId: string, value: un
 			parsed = undefined;
 		}
 		if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-			throw new Error(
+			throw new LocalSettingsFileError(
 				`Local settings file ${LOCAL_SETTINGS_FILE} is not a valid JSON object. ` +
 					'Fix or delete it; it was left unchanged so no settings are lost.',
 			);
