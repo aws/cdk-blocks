@@ -1,6 +1,8 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { brandBlocksError } from '@aws-cdk-blocks/core';
+
 import type { BatchSubmitResult } from './types.js';
 
 /**
@@ -13,7 +15,7 @@ export const AsyncJobErrors = {
 	BatchEmpty: 'BatchEmptyException',
 	/** Thrown when a batch exceeds the per-call payload soft cap (10,000). */
 	BatchTooLarge: 'BatchTooLargeException',
-	/** Thrown when schema validation fails. */
+	/** Thrown when schema validation fails, `delaySeconds` is out of range, or a payload cannot be encoded as JSON. */
 	ValidationFailed: 'ValidationFailedException',
 	/** Thrown when one or more messages in a batch fail to send (AWS only). */
 	BatchSubmitFailed: 'BatchSubmitFailedException',
@@ -23,7 +25,10 @@ export const AsyncJobErrors = {
 	StatusNotTracked: 'StatusNotTrackedException',
 	/** Thrown at synth time when an `AsyncJobOptions` value is outside its supported range. */
 	InvalidOption: 'InvalidOptionException',
-	/** Thrown at synth time when the resolved compute is not a supported type (only Lambda today). */
+	/**
+	 * Thrown at synth time when the resolved compute (the job's own, or its scope's)
+	 * is not a Lambda or container compute, or belongs to another backend.
+	 */
 	UnsupportedCompute: 'UnsupportedComputeException',
 } as const;
 
@@ -32,7 +37,7 @@ export const AsyncJobErrors = {
  * from core so every block shares one implementation (single source of the
  * name-as-contract rule) rather than a per-package copy.
  */
-export { blocksError } from '@aws-blocks/core';
+export { blocksError } from '@aws-cdk-blocks/core';
 
 /**
  * Thrown by `submitBatch` when one or more messages fail to enqueue (AWS only).
@@ -52,5 +57,6 @@ export class BatchSubmitFailedError extends Error {
 		super(`${AsyncJobErrors.BatchSubmitFailed}: ${message}`);
 		this.jobIds = jobIds;
 		this.failed = failed;
+		brandBlocksError(this);
 	}
 }

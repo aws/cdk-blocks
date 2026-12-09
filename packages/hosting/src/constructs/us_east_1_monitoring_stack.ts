@@ -1,3 +1,6 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 import type { Construct } from 'constructs';
 import { CfnOutput, Duration, Stack, type StackProps } from 'aws-cdk-lib';
 import {
@@ -9,7 +12,10 @@ import {
 import { SnsAction } from 'aws-cdk-lib/aws-cloudwatch-actions';
 import type { IKey } from 'aws-cdk-lib/aws-kms';
 import { type ITopic, type ITopicSubscription, Topic } from 'aws-cdk-lib/aws-sns';
-import { createAlarmTopicKey } from './monitoring_construct.js';
+import { createAlarmTopicKey, infoIfUndeliverable } from './monitoring_construct.js';
+
+/** aws-cdk-lib's context key for the strength of cross-stack references (`cx-api` `DEFAULT_CROSS_STACK_REFERENCES`). */
+const CROSS_STACK_REFERENCES_CONTEXT = '@aws-cdk/core:defaultCrossStackReferences';
 
 /**
  * Props for {@link UsEast1MonitoringStack}.
@@ -68,6 +74,14 @@ export class UsEast1MonitoringStack extends Stack {
   ) {
     super(scope, id, props);
 
+    // The alarm reads the distribution id from the hosting stack, a cross-stack
+    // reference. aws-cdk-lib warns on the consuming stack when the app has not
+    // chosen a reference strength, and no app chose to have this stack. Pin
+    // "strong", the default that warning names, unless the app set one.
+    if (this.node.tryGetContext(CROSS_STACK_REFERENCES_CONTEXT) === undefined) {
+      this.node.setContext(CROSS_STACK_REFERENCES_CONTEXT, 'strong');
+    }
+
     this.encryptionKey = createAlarmTopicKey(this);
     this.topic = new Topic(this, 'AlarmTopicUsEast1', {
       masterKey: this.encryptionKey,
@@ -98,6 +112,12 @@ export class UsEast1MonitoringStack extends Stack {
         'CloudFront is returning 5xx for >=5% of requests over 5 minutes.',
     });
     this.alarm.addAlarmAction(new SnsAction(this.topic));
+
+    // Judge this stack's OWN topic on its OWN alarm: off-region the 5xx alarm
+    // lives here, not in the regional construct, so without this check an
+    // undeliverable us-east-1 topic (carrying the only 5xx alarm) would go
+    // unreported.
+    infoIfUndeliverable(this, this.topic, [this.alarm]);
 
     // Surface the us-east-1 topic ARN as an output of THIS stack for
     // operators who want the raw ARN. Subscriptions passed via props are

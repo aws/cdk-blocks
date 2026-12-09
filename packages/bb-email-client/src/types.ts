@@ -5,7 +5,7 @@
  * Shared types for Email. Imported by mock, aws, cdk, and browser entry points.
  * This file has zero runtime dependencies — types only.
  */
-import type { ChildLogger } from '@aws-blocks/bb-logger';
+import type { ChildLogger } from '@aws-cdk-blocks/bb-logger';
 
 /**
  * Configuration options for the Email building block instance.
@@ -15,14 +15,38 @@ import type { ChildLogger } from '@aws-blocks/bb-logger';
  * @param configurationSet - Optional SES configuration set name for tracking.
  */
 export interface EmailOptions {
-	/** The verified sender email address. */
+	/**
+	 * The verified sender email address.
+	 *
+	 * Must be on a domain SES can verify. An address on a reserved domain
+	 * (`example.com`, `example.net`, `example.org` and their subdomains, or under
+	 * `.test`, `.example`, `.invalid` or `.localhost`) can never be verified, so
+	 * synth adds the warning `@aws-cdk-blocks/bb-email-client:UnverifiableSender`.
+	 */
 	fromAddress: string;
-	/** Optional reply-to address(es). */
+	/**
+	 * Optional reply-to address(es).
+	 *
+	 * An address on a reserved domain adds the synth warning
+	 * `@aws-cdk-blocks/bb-email-client:UndeliverableReplyTo`.
+	 */
 	replyTo?: string[];
 	/** Optional SES configuration set name for tracking/events. */
 	configurationSet?: string;
 	/** Optional logger for internal operations. When omitted, a default Logger at error level is created. */
 	logger?: ChildLogger;
+	/**
+	 * Maximum number of messages one `sendBatch()` call accepts. A larger batch is
+	 * rejected as a whole with `EmailErrors.InvalidInput` before any message is sent.
+	 * Must be a positive integer. Defaults to 100.
+	 *
+	 * The cap bounds how many SES sends a single call can trigger, which limits the
+	 * damage if `sendBatch()` is reachable by an untrusted caller. Raise it only for
+	 * trusted server-side jobs that need larger batches.
+	 *
+	 * @defaultValue 100
+	 */
+	maxBatchSize?: number;
 }
 
 /**
@@ -36,7 +60,12 @@ export interface EmailOptions {
  * @param bcc - Optional BCC recipient address(es).
  */
 export interface EmailMessage {
-	/** Recipient email address(es). */
+	/**
+	 * Recipient email address(es).
+	 *
+	 * May be an empty array when `cc` or `bcc` has an address; a message needs at least one
+	 * recipient across To, CC and BCC, or it is rejected with `EmailErrors.InvalidInput`.
+	 */
 	to: string | string[];
 	/** The email subject line. */
 	subject: string;
@@ -75,7 +104,11 @@ export interface SendBatchResult {
 		status: 'success' | 'failed';
 		/** The SES message ID, present when status is 'success'. */
 		messageId?: string;
-		/** Error description, present when status is 'failed'. */
+		/**
+		 * Error description, present when status is 'failed'. A stable message naming the
+		 * `EmailErrors` code or SES entry status — never the raw SES error text, which is
+		 * logged server-side.
+		 */
 		error?: string;
 	}>;
 }

@@ -1,3 +1,6 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 /// Intermediate representation produced by the parser.
 /// TypeRef is a sealed class representing unresolved type references from the spec.
 library;
@@ -126,7 +129,11 @@ class UnionLiteralRef extends TypeRef {
   /// In spec order, which fixes the generated enum's member order.
   final List<String> values;
 
-  const UnionLiteralRef(this.values);
+  /// Whether the schema says `"type": "string"`. Without it, the values may
+  /// be numbers or other JSON values, read as their `toString()`.
+  final bool isString;
+
+  const UnionLiteralRef(this.values, {this.isString = false});
 }
 
 /// A `oneOf` whose arms are objects sharing a single-value enum field. Becomes
@@ -141,11 +148,16 @@ class DiscriminatedUnionRef extends TypeRef {
   /// (vs String) discriminant handling in the generator.
   final bool discriminantIsBoolean;
 
+  /// The name the spec gives the union (`x-blocks-type-name`, the type alias
+  /// it is declared as), or null.
+  final String? typeName;
+
   /// [variants] must be non-empty and share [discriminant].
   const DiscriminatedUnionRef({
     required this.discriminant,
     required this.variants,
     this.discriminantIsBoolean = false,
+    this.typeName,
   });
 }
 
@@ -164,11 +176,16 @@ class UnionVariant {
   /// their own fields with a further `oneOf`.
   final DiscriminatedUnionRef? embeddedUnion;
 
+  /// The value type of the arm's extra keys when the arm is an open record
+  /// (`additionalProperties`), as on [InlineObjectRef]. Null for a closed arm.
+  final TypeRef? additionalProperties;
+
   const UnionVariant({
     required this.discriminantValue,
     required this.properties,
     required this.required,
     this.embeddedUnion,
+    this.additionalProperties,
   });
 }
 
@@ -182,6 +199,46 @@ class TransferableRef extends TypeRef {
   final List<TypeRef> typeArgs;
 
   const TransferableRef({required this.blocksType, this.typeArgs = const []});
+}
+
+/// The `platforms.dart` entry of an `x-blocks-native-packages` package.
+class DartNativePackage {
+  const DartNativePackage({required this.name, required this.library});
+
+  /// pub package name: the key under `dependencies` in `pubspec.yaml`.
+  final String name;
+
+  /// Entry library in `lib/`, imported as `package:<name>/<library>`.
+  final String library;
+}
+
+/// An `x-blocks-native-bindings` entry, before validation.
+class NativeBinding {
+  const NativeBinding({
+    required this.id,
+    required this.kind,
+    required this.tag,
+    required this.package,
+    required this.export,
+    required this.abi,
+    required this.genericArity,
+  });
+
+  final String id;
+
+  /// Open enumeration; only `transferable` is defined in schema 1.
+  final String kind;
+
+  final String tag;
+
+  /// A key of [RpcModel.nativePackages].
+  final String package;
+
+  final String export;
+
+  final String abi;
+
+  final int genericArity;
 }
 
 /// A parameter in an RPC method.
@@ -234,11 +291,21 @@ class RpcModel {
   final Map<String, TypeRef> schemas;
 
   final List<Server> servers;
+
+  /// Null for a package the spec declares with no `platforms.dart` entry, an
+  /// intentional absence: a binding on a tag with no built-in falls back to
+  /// `UnknownTransferable`; a built-in tag is unaffected.
+  final Map<String, DartNativePackage?> nativePackages;
+
+  final List<NativeBinding> nativeBindings;
+
   const RpcModel({
     required this.title,
     required this.version,
     required this.methods,
     required this.schemas,
     this.servers = const [],
+    this.nativePackages = const {},
+    this.nativeBindings = const [],
   });
 }

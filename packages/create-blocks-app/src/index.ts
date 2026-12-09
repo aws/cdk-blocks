@@ -2,21 +2,30 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { cp, mkdir, readFile, writeFile, rename, access, readdir } from 'node:fs/promises';
+import { cp, mkdir, readFile, writeFile, rename, access, readdir, rm } from 'node:fs/promises';
 import { realpathSync } from 'node:fs';
-import { join, dirname, basename, resolve } from 'node:path';
+import { join, dirname, basename, resolve, relative, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execSync } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { randomBytes } from 'node:crypto';
+import { minimatch } from 'minimatch';
 import { trackCommand } from './telemetry.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
-function generateStackId(name: string): string {
+/**
+ * The `stackId` written to `.cdk-blocks/config.json`: `name` reduced to letters, digits and hyphens, cut to
+ * 16 characters, plus a 6-character random suffix. A name that starts with a character other than a
+ * letter, or with "aws" in any letter case, gets the prefix `app-`.
+ */
+export function generateStackId(name: string): string {
   const sanitized = name
     .replace(/[^A-Za-z0-9-]/g, '-')
     .replace(/^[^A-Za-z]+/, 'app-')
+    // AWS Resource Groups refuses a group name that starts with "aws" in any letter case, and the
+    // stack's two groups are named after the stack, so such an id would fail the deploy.
+    .replace(/^aws/i, 'app-$&')
     .replace(/-+/g, '-')
     .replace(/-$/, '')
     .slice(0, 16)
@@ -24,8 +33,23 @@ function generateStackId(name: string): string {
   return `${sanitized}-${randomBytes(4).toString('hex').slice(0, 6)}`;
 }
 
+/** The umbrella publishes unscoped, so a scope test alone would not recognise it. */
+export const UMBRELLA_PKG = 'aws-cdk-blocks';
+const SCOPE = '@aws-cdk-blocks/';
+
+/** Whether `name` is one of this monorepo's published packages. */
+export const isBlocksPackage = (name: string): boolean => name.startsWith(SCOPE) || name === UMBRELLA_PKG;
+
+/**
+ * The `packages/<dir>` directory holding `name`. The unscoped umbrella lives in `blocks`.
+ * Only meaningful for a name {@link isBlocksPackage} accepts: anything else is returned
+ * unchanged or truncated, so test first.
+ */
+export const blocksPackageDir = (name: string): string =>
+  name === UMBRELLA_PKG ? 'blocks' : name.slice(SCOPE.length);
+
 // npm `file:` installs a single package without resolving its nested
-// `@aws-blocks/*` deps from the monorepo — it expects them to be
+// `@aws-cdk-blocks/*` deps from the monorepo — it expects them to be
 // hoisted, which only happens inside the workspace. For out-of-monorepo
 // scaffolds we have to spell every sibling out as its own `file:` dep.
 async function collectNestedBlocksDeps(parentDir: string, seedPkgNames: string[]): Promise<Set<string>> {
@@ -34,7 +58,7 @@ async function collectNestedBlocksDeps(parentDir: string, seedPkgNames: string[]
     if (!entry.isDirectory()) continue;
     try {
       const pkg = JSON.parse(await readFile(join(parentDir, entry.name, 'package.json'), 'utf-8'));
-      if (typeof pkg.name === 'string' && pkg.name.startsWith('@aws-blocks/')) {
+      if (typeof pkg.name === 'string' && isBlocksPackage(pkg.name)) {
         monorepoPkgs.add(pkg.name);
       }
     } catch {
@@ -48,11 +72,11 @@ async function collectNestedBlocksDeps(parentDir: string, seedPkgNames: string[]
     const name = queue.shift()!;
     if (collected.has(name) || !monorepoPkgs.has(name)) continue;
     collected.add(name);
-    const pkgName = name.replace('@aws-blocks/', '');
+    const pkgName = blocksPackageDir(name);
     try {
       const sub = JSON.parse(await readFile(join(parentDir, pkgName, 'package.json'), 'utf-8'));
       for (const dep of Object.keys(sub.dependencies ?? {})) {
-        if (dep.startsWith('@aws-blocks/')) queue.push(dep);
+        if (isBlocksPackage(dep)) queue.push(dep);
       }
     } catch {
       // Missing / unparseable — skip.
@@ -61,16 +85,120 @@ async function collectNestedBlocksDeps(parentDir: string, seedPkgNames: string[]
   return collected;
 }
 
+// --- @aws-cdk-blocks/* version stamping ----------------------------------------
+//
+// Templates (and the add-to-existing paths below) write `*` for every
+// `@aws-cdk-blocks/*` package as a placeholder. Inside the monorepo the placeholder
+// becomes a `file:` path to the sibling package. From the published CLI it
+// becomes the caret range listed in create-blocks-app's own devDependencies,
+// which `changeset version` moves to each new release line. A scaffolded app
+// therefore starts on the line this CLI release was tested against, takes later
+// releases on that line on reinstall, and never moves to a new (pre-1.0:
+// breaking) line until its owner edits the range. The CLI and
+// `aws-cdk-blocks` form a changesets `fixed` group (.changeset/config.json),
+// so every blocks release, including one forced by a new line of a package
+// blocks depends on, also publishes the CLI with the moved ranges.
+
+/**
+ * Reads the range to stamp for each `@aws-cdk-blocks/*` package from
+ * create-blocks-app's own manifest. The packages the CLI writes into a
+ * scaffolded app are listed there as devDependencies (never installed by
+ * customers), so `changeset version` keeps each range on the package's
+ * current release line.
+ *
+ * @param cliPkg - create-blocks-app's parsed package.json.
+ * @returns Package name to range, e.g. `{ 'aws-cdk-blocks': '^0.9.0' }`.
+ * @throws When no `@aws-cdk-blocks/*` devDependency is listed, or one is `*` or
+ *   empty. Either is a packaging bug, so the CLI fails before it writes
+ *   anything.
+ *
+ * @example
+ * resolveStampedVersions({ devDependencies: { 'aws-cdk-blocks': '^0.9.0' } });
+ * // -> { 'aws-cdk-blocks': '^0.9.0' }
+ */
+export function resolveStampedVersions(cliPkg: { devDependencies?: Record<string, string> }): Record<string, string> {
+  const versions: Record<string, string> = {};
+  for (const [name, range] of Object.entries(cliPkg.devDependencies ?? {})) {
+    if (!isBlocksPackage(name)) continue;
+    if (typeof range !== 'string' || range === '' || range === '*') {
+      throw new Error(
+        `Internal error: create-blocks-app lists ${name} with the range "${range}", which pins nothing. ` +
+        'This is a bug, please report it at https://github.com/aws/cdk-blocks/issues',
+      );
+    }
+    versions[name] = range;
+  }
+  if (Object.keys(versions).length === 0) {
+    throw new Error(
+      `Internal error: create-blocks-app lists no ${UMBRELLA_PKG} or @aws-cdk-blocks/* devDependencies, so it cannot pin the versions it scaffolds. ` +
+      'This is a bug, please report it at https://github.com/aws/cdk-blocks/issues',
+    );
+  }
+  return versions;
+}
+
+/**
+ * Replaces each `*` placeholder for an `@aws-cdk-blocks/*` package in `deps` with
+ * its range from `versions`, in place. Concrete ranges, `file:` paths and
+ * non-`@aws-cdk-blocks` entries are left as they are.
+ *
+ * @param deps - A dependency map to stamp (may be undefined).
+ * @param versions - The ranges from {@link resolveStampedVersions}.
+ * @throws When a placeholder names a package `versions` has no range for (a
+ *   template wrote a package create-blocks-app does not list).
+ */
+export function stampBlocksVersions(deps: Record<string, string> | undefined, versions: Record<string, string>): void {
+  if (!deps) return;
+  for (const [name, range] of Object.entries(deps)) {
+    if (!isBlocksPackage(name) || range !== '*') continue;
+    const stamp = versions[name];
+    if (!stamp) {
+      throw new Error(
+        `Internal error: create-blocks-app has no version to pin ${name} to. ` +
+        'This is a bug, please report it at https://github.com/aws/cdk-blocks/issues',
+      );
+    }
+    deps[name] = stamp;
+  }
+}
+
+/** The stamp ranges from the installed create-blocks-app's own package.json. */
+async function loadStampedVersions(): Promise<Record<string, string>> {
+  return resolveStampedVersions(JSON.parse(await readFile(join(__dirname, '../package.json'), 'utf-8')));
+}
+
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
 async function exists(path: string): Promise<boolean> {
   return access(path).then(() => true, () => false);
 }
 
+// The CLI runs from the monorepo when a sibling `core` package sits next to it.
+const MONOREPO_PACKAGES_DIR = join(__dirname, '../..');
+
+async function isLocalMonorepo(): Promise<boolean> {
+  return exists(join(MONOREPO_PACKAGES_DIR, 'core', 'package.json'));
+}
+
+/**
+ * Ask `message` as a yes/no question, reading the answer from stdin. A piped answer
+ * (`echo y | …`) works as at a terminal. When stdin ends before an answer arrives
+ * (CI, a script, an agent, `</dev/null`), nobody can answer it: exit with status 1 and
+ * name `--yes`, rather than read the end of input as "no" and exit 0 as if the project
+ * had been changed.
+ */
 async function confirm(message: string): Promise<boolean> {
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   return new Promise((resolve) => {
+    let answered = false;
+    rl.on('close', () => {
+      if (answered) return;
+      console.error(`\n✗ Can't ask "${message}": stdin ended before an answer. Nothing was changed.`);
+      console.error('  Re-run with --yes (or -y) to proceed without the prompt.');
+      process.exit(1);
+    });
     rl.question(`${message} (y/N) `, (answer) => {
+      answered = true;
       rl.close();
       resolve(answer.toLowerCase() === 'y' || answer.toLowerCase() === 'yes');
     });
@@ -108,35 +236,226 @@ async function isAmplifyGen2Project(dir: string): Promise<boolean> {
 }
 
 /**
+ * Whether the folder `member` (relative to the workspace root, with `/` separators) is one of
+ * the root's npm `workspaces`, decided the way npm's `@npmcli/map-workspaces` does. Each entry
+ * is a minimatch glob (`apps/*`, `{apps,packages}/*`, `packages/**`, `./web`); one with an odd
+ * number of leading `!` excludes the folders it matches, unless an entry after it lists them again.
+ */
+function isWorkspaceMember(workspaces: string[], member: string): boolean {
+  // npm finds the folders with `glob`, which matches case-insensitively on macOS and Windows.
+  const nocase = process.platform === 'darwin' || process.platform === 'win32';
+  let patterns: string[] = [];
+  let excluded: string[] = [];
+  for (const entry of workspaces) {
+    const bangs = /^!*/.exec(entry)![0].length;
+    const pattern = entry.slice(bangs).replace(/^\.?\/+/, '');
+    if (bangs % 2 === 1) {
+      excluded.push(pattern);
+    } else {
+      // An entry drops every exclusion before it that matches the entry itself: in ['packages/**',
+      // '!packages/b/**', 'packages/b/a'], all of packages/b is a workspace again.
+      excluded = excluded.filter((negated) => !minimatch(pattern, negated));
+      patterns.push(pattern);
+    }
+  }
+  patterns = patterns.filter((pattern) => !excluded.some((negated) => minimatch(pattern, negated)));
+  // npm's glob skips node_modules and the excluded folders, matched with `dot` on.
+  const ignoreOptions = { dot: true, nocase };
+  const ignored = ['**/node_modules/**', ...excluded].some(
+    (pattern) => minimatch(member, pattern, ignoreOptions) || minimatch(`${member}/`, pattern, ignoreOptions),
+  );
+  // npm globs each entry with a trailing `/` so that it matches folders only: `apps/*/` as well as `apps/*`.
+  return !ignored && patterns.some((pattern) => minimatch(`${member}/`, pattern.replace(/\\/g, '/').replace(/([^/])$/, '$1/'), { nocase }));
+}
+
+/**
+ * The npm workspace root that `appDir` is a workspace of, following npm's own lookup: the
+ * nearest ancestor `package.json` whose `workspaces` include the app. `undefined` when the
+ * app is not a workspace of any root, so it installs on its own.
+ *
+ * npm installs a workspace's dependencies at that root and does not nest workspaces, so it
+ * ignores the app's own `"workspaces": ["cdk-blocks"]`: `cdk-blocks` is linked only when the
+ * root lists the app's `cdk-blocks/` folder too, and only by an install at the root. When the
+ * root does not list it, this refuses (exit 1) before anything is written, with the entry to add.
+ */
+async function enclosingWorkspaceRoot(appDir: string): Promise<string | undefined> {
+  for (let root = dirname(appDir); ; root = dirname(root)) {
+    const pkg = await readFile(join(root, 'package.json'), 'utf-8').then((text) => JSON.parse(text), () => undefined);
+    const workspaces: unknown = Array.isArray(pkg?.workspaces) ? pkg.workspaces : pkg?.workspaces?.packages;
+    if (Array.isArray(workspaces)) {
+      const patterns = workspaces.filter((p): p is string => typeof p === 'string');
+      const member = relative(root, appDir).split(sep).join('/');
+      if (isWorkspaceMember(patterns, member)) {
+        if (isWorkspaceMember(patterns, `${member}/cdk-blocks`)) return root;
+        console.error(`Error: ${appDir} is a workspace of the npm workspace root ${root}.`);
+        console.error('npm installs its dependencies at that root and does not read the app\'s own');
+        console.error('"workspaces": ["cdk-blocks"], so the app\'s cdk-blocks/ package would never be linked.');
+        console.error('');
+        console.error(`Add the app's cdk-blocks/ folder to "workspaces" in ${join(root, 'package.json')}:`);
+        console.error(`  "workspaces": [${[...workspaces.map((p) => JSON.stringify(p)), JSON.stringify(`${member}/cdk-blocks`)].join(', ')}]`);
+        console.error('then run this command again; it installs at that root. Nothing was written.');
+        process.exit(1);
+      }
+    }
+    if (dirname(root) === root) return undefined;
+  }
+}
+
+/** Runs `npm install` for the app: at its workspace root when it has one, since npm links workspaces only there. */
+function installDependencies(appDir: string, workspaceRoot: string | undefined): void {
+  console.log(workspaceRoot ? `\nInstalling dependencies at the npm workspace root ${workspaceRoot}...` : '\nInstalling dependencies...');
+  execSync('npm install', { cwd: workspaceRoot ?? appDir, stdio: 'inherit' });
+}
+
+/**
  * Copies shared resources (maintained once in `resources/`) into the scaffolded project.
+ * `AGENTS.md` is written for the default template, so it is rewritten to the app's
+ * dev port (`package.json#blocks.dev.port`) and, for a backend-only app, to say there
+ * is no frontend.
  */
 async function copySharedResources(targetDir: string): Promise<void> {
   const resourcesDir = join(__dirname, '../resources');
-  await cp(join(resourcesDir, 'AGENTS.md'), join(targetDir, 'AGENTS.md'));
+  const pkg = JSON.parse(await readFile(join(targetDir, 'package.json'), 'utf-8'));
+  const guide = await readFile(join(resourcesDir, 'AGENTS.md'), 'utf-8');
+  await writeFile(join(targetDir, 'AGENTS.md'), tailorAgentsGuide(guide, pkg.blocks?.dev));
+}
+
+/** Rewrites the shared `AGENTS.md` for an app's `blocks.dev` settings. */
+function tailorAgentsGuide(guide: string, dev: { port?: unknown; frontend?: unknown } | undefined): string {
+  const port = typeof dev?.port === 'number' ? dev.port : 3000;
+  let out = guide.replaceAll('http://localhost:3000/', `http://localhost:${port}/`);
+  if (dev?.frontend === false) {
+    out = out.replace(
+      '1. Make changes to backend (`cdk-blocks/index.ts`) or frontend (`src/`)',
+      '1. Make changes to the backend (`cdk-blocks/index.ts`). This app has no frontend (`"blocks.dev.frontend": false`): its clients call the API',
+    );
+  }
+  return out;
 }
 
 // ─── Shared workspace helper ─────────────────────────────────────────────────
 
 /**
- * Adds the aws-blocks workspace to an existing project's package.json.
+ * Secret and key-material patterns every CDK Blocks app git-ignores. The templates
+ * ship them in their `gitignore`; adding CDK Blocks to an existing project appends
+ * any that are missing, whatever the caller passes. Keep in step with the
+ * template gitignores — `templates-security-defaults.test.ts` checks both.
+ */
+const SECRET_GITIGNORE_ENTRIES = ['.env', '.env.*', '*.pem', '*.key', '*.p12', 'credentials', '.aws/'];
+
+/**
+ * What {@link SECRET_GITIGNORE_ENTRIES} would catch but apps commit: the example
+ * env file and a `credentials/` code directory. Git applies the last matching
+ * line, so these always follow the patterns they carve out of. An existing
+ * project only gets one when none of its own lines could already ignore that
+ * name (see {@link mayIgnore}): placed after such a line, it would un-ignore it.
+ */
+const SECRET_GITIGNORE_EXCEPTIONS = ['!.env.example', '!credentials/'];
+
+/**
+ * Whether a `.gitignore` pattern could match a file or directory called `name`.
+ * Compares the pattern's last path segment with `name`, treating `*`, `?` and
+ * `[…]` as matching anything between its literal start and end. It errs towards
+ * yes: a wrong yes only leaves out an exception, so the name stays ignored.
+ */
+function mayIgnore(pattern: string, name: string): boolean {
+  const segment = pattern.replace(/\/+$/, '').split('/').pop() ?? '';
+  const first = segment.search(/[*?[]/);
+  if (first === -1) return segment === name;
+  const last = Math.max(segment.lastIndexOf('*'), segment.lastIndexOf('?'), segment.lastIndexOf(']'));
+  return name.startsWith(segment.slice(0, first)) && name.endsWith(segment.slice(last + 1));
+}
+
+/**
+ * How the `.gitignore` lines treat a directory called `name` at the project
+ * root: `'ignored'`, `'unignored'` (a negated line reverses the match, an
+ * explicit choice to keep it), or `undefined` when no line matches.
+ *
+ * Git applies the last matching line per path, and can't re-include a file
+ * whose parent directory is excluded. So the directory itself (`name`, `name/`,
+ * a bare `*`) and its contents (`name/*`, `name/**`) are tracked apart:
+ * `!name/*` re-includes the contents after `name/*`, but changes nothing after
+ * `name`, which excludes the directory.
+ *
+ * Only literal forms count: those above, with an optional leading `/` or
+ * double-star segment. Unlike {@link mayIgnore}, this check is biased towards
+ * no match, so the caller adds the line: a wrong match leaves `name`
+ * unignored, while a duplicate line is harmless. So globs and character
+ * classes (`[!n]ode_modules`, `n*s`) do not count, nor does a line with
+ * leading whitespace or a trailing tab, which git reads as part of the pattern,
+ * nor a negation that reverses no earlier match. Pass the raw lines; a pattern
+ * for a path below the root (`packages/site/node_modules`) does not count
+ * either.
+ */
+function rootDirectoryIgnoreState(lines: string[], name: string): 'ignored' | 'unignored' | undefined {
+  let directory: 'ignored' | 'unignored' | undefined;
+  let contents: 'ignored' | 'unignored' | undefined;
+  for (const raw of lines) {
+    // Git strips trailing spaces (unless escaped), but not tabs or leading spaces.
+    // A loop rather than / +$/, which backtracks quadratically on a long run of spaces.
+    let end = raw.length;
+    while (end > 0 && raw[end - 1] === ' ') end--;
+    const line = raw.slice(0, end);
+    if (!line || line.startsWith('#')) continue;
+    const negated = line.startsWith('!');
+    const path = (negated ? line.slice(1) : line).replace(/^(\*\*\/|\/)/, '');
+    if (path === name || path === `${name}/`) {
+      directory = negated ? 'unignored' : 'ignored';
+    } else if (path === `${name}/*` || path === `${name}/**`) {
+      if (!negated) contents = 'ignored';
+      // Re-including the contents works only while the directory itself isn't excluded.
+      else if (contents === 'ignored' && directory !== 'ignored') contents = 'unignored';
+    } else if (path === '*' || path === '*/') {
+      // `!*` or `!*/` (an allow-list re-including directories) is no choice about `name`.
+      directory = negated ? undefined : 'ignored';
+      if (negated) contents = undefined;
+    }
+  }
+  if (directory === 'ignored' || contents === 'ignored') return 'ignored';
+  if (directory === 'unignored' || contents === 'unignored') return 'unignored';
+  return undefined;
+}
+
+/**
+ * Adds the cdk-blocks workspace to an existing project's package.json.
  * Shared between `integrateWithExistingProject()` and `integrateWithAmplify()`.
  *
  * Handles:
- * - Adding "aws-blocks" to workspaces (array or Yarn Classic object format)
+ * - Adding "cdk-blocks" to workspaces (array or Yarn Classic object format)
  * - Adding devDependencies and dependencies
  * - Adding scripts to package.json
- * - Patching .gitignore
+ * - Adding CDK Blocks task settings (`package.json#blocks`) when the project has none
+ * - Patching .gitignore: the caller's entries plus {@link SECRET_GITIGNORE_ENTRIES},
+ *   and `node_modules` when no existing line ignores or un-ignores it (these steps add dependencies)
  * - Monorepo detection and file: path rewriting
+ * - Stamping `*` placeholders for `@aws-cdk-blocks/*` deps with the CLI's ranges
+ *   (published CLI only; a range the project already lists in `dependencies`
+ *   is kept)
  * - Running npm install
  */
 async function addBlocksWorkspace(targetDir: string, options: {
   devDeps: Record<string, string>;
   deps: Record<string, string>;
   scripts: Record<string, string>;
+  /** `package.json#blocks`, read by CDK Blocks tasks (for example `{ dev: { port: 3001 } }`). */
+  blocksConfig?: Record<string, unknown>;
   gitignoreEntries: string[];
   skipInstall?: boolean;
-}): Promise<void> {
-  const { devDeps, deps, scripts, gitignoreEntries, skipInstall } = options;
+  /** The npm workspace root the project is a workspace of, from {@link enclosingWorkspaceRoot}; it installs there. */
+  workspaceRoot?: string;
+}): Promise<Record<string, string>> {
+  const { scripts, blocksConfig, gitignoreEntries, skipInstall, workspaceRoot } = options;
+  const deps = { ...options.deps };
+  const devDeps = { ...options.devDeps };
+
+  // From the published CLI, resolve `@aws-cdk-blocks/*` placeholders before any
+  // file is touched, so a packaging bug fails without a half-written project.
+  const localMonorepo = await isLocalMonorepo();
+  if (!localMonorepo) {
+    const versions = await loadStampedVersions();
+    stampBlocksVersions(deps, versions);
+    stampBlocksVersions(devDeps, versions);
+  }
 
   // Modify package.json
   const pkgPath = join(targetDir, 'package.json');
@@ -147,12 +466,21 @@ async function addBlocksWorkspace(targetDir: string, options: {
   // like nohoist. Acceptable trade-off for our target audience (npm/Yarn Modern).
   if (!pkg.workspaces) pkg.workspaces = [];
   if (!Array.isArray(pkg.workspaces)) pkg.workspaces = pkg.workspaces?.packages || [];
-  if (!pkg.workspaces.includes('aws-blocks')) {
-    pkg.workspaces.push('aws-blocks');
+  if (!pkg.workspaces.includes('cdk-blocks')) {
+    pkg.workspaces.push('cdk-blocks');
   }
 
   // Add dependencies
   if (!pkg.dependencies) pkg.dependencies = {};
+  // The `aws-cdk-blocks` range the project already declares, when it is not the one this CLI writes.
+  // A devDependencies range wins, as it does in npm's resolution of the root. From the monorepo the
+  // dependency becomes a `file:` path below, so there is nothing to report.
+  const wantedBlocks = deps['aws-cdk-blocks'];
+  const declaredBlocks: unknown = { ...pkg.dependencies, ...pkg.devDependencies }['aws-cdk-blocks'];
+  const keptBlocks =
+    !localMonorepo && wantedBlocks && typeof declaredBlocks === 'string' && declaredBlocks !== wantedBlocks
+      ? declaredBlocks
+      : undefined;
   for (const [dep, ver] of Object.entries(deps)) {
     if (!pkg.dependencies[dep]) pkg.dependencies[dep] = ver;
   }
@@ -164,27 +492,50 @@ async function addBlocksWorkspace(targetDir: string, options: {
   }
 
   // Monorepo detection for local dev
-  const parentDir = join(__dirname, '../..');
-  const isLocalMonorepo = await access(join(parentDir, 'core', 'package.json')).then(() => true, () => false);
-  if (isLocalMonorepo) {
+  if (localMonorepo) {
+    const parentDir = MONOREPO_PACKAGES_DIR;
     const seed = Object.keys(pkg.dependencies ?? {}).filter((d: string) =>
-      d.startsWith('@aws-blocks/'),
+      isBlocksPackage(d),
     );
     const allBlocksDeps = await collectNestedBlocksDeps(parentDir, seed);
     for (const dep of allBlocksDeps) {
-      const pkgName = dep.replace('@aws-blocks/', '');
+      const pkgName = blocksPackageDir(dep);
       pkg.dependencies[dep] = `file:${parentDir}/${pkgName}`;
     }
   }
 
-  // Add scripts
-  if (!pkg.scripts) pkg.scripts = {};
+  const installedScripts: Record<string, string> = {};
+  pkg.scripts ??= {};
+  const hostScripts = pkg.scripts;
   for (const [name, cmd] of Object.entries(scripts)) {
-    if (!pkg.scripts[name]) pkg.scripts[name] = cmd;
+    const fallback = name.startsWith('blocks:') ? name : `blocks:${name}`;
+    let actual = name;
+    // Preserve host scripts and avoid triggering unrelated npm lifecycle hooks.
+    for (let suffix = actual === fallback ? 2 : 1;
+      (Object.hasOwn(hostScripts, actual) && hostScripts[actual] !== cmd) ||
+      Object.hasOwn(hostScripts, `pre${actual}`) || Object.hasOwn(hostScripts, `post${actual}`);
+      suffix++) {
+      actual = suffix === 1 ? fallback : `${fallback}:${suffix}`;
+    }
+    hostScripts[actual] = cmd;
+    installedScripts[name] = actual;
+  }
+
+  // Add CDK Blocks task settings without overriding any the project already has.
+  if (blocksConfig) {
+    if (!pkg.blocks || typeof pkg.blocks !== 'object') pkg.blocks = {};
+    for (const [key, value] of Object.entries(blocksConfig)) {
+      if (pkg.blocks[key] === undefined) pkg.blocks[key] = value;
+    }
   }
 
   await writeFile(pkgPath, JSON.stringify(pkg, null, 2));
   console.log('  ✓ Modified package.json');
+  if (keptBlocks) {
+    console.log(`  ⚠ package.json already depends on aws-cdk-blocks@${keptBlocks}, and that range is kept.`);
+    console.log(`    The added scripts are for aws-cdk-blocks@${wantedBlocks}: they call its cdk-blocks bin.`);
+    console.log(`    If "npm run <task>" does not find cdk-blocks, change the dependency to ${wantedBlocks} and install again.`);
+  }
 
   // Modify .gitignore
   const gitignorePath = join(targetDir, '.gitignore');
@@ -192,17 +543,75 @@ async function addBlocksWorkspace(targetDir: string, options: {
   if (await exists(gitignorePath)) {
     gitignore = await readFile(gitignorePath, 'utf-8');
   }
-  const toAdd = gitignoreEntries.filter(entry => !gitignore.includes(entry));
-  if (toAdd.length > 0) {
-    gitignore += `\n# AWS Blocks\n${toAdd.join('\n')}\n`;
+  // Compare whole lines: a substring check takes an existing `.env.local` for `.env`.
+  // Git applies the last matching line, so an entry is present only if the last
+  // line naming it ignores it: `.env` followed by `!.env` leaves `.env` to add.
+  const existing = gitignore.split(/\r?\n/).map(line => line.trim()).filter(line => line && !line.startsWith('#'));
+  const ignores = new Map<string, boolean>();
+  for (const line of existing) {
+    if (line.startsWith('!')) ignores.set(line.slice(1), false);
+    else ignores.set(line, true);
+  }
+  const present = (entry: string) => ignores.get(entry) === true;
+  const toAdd = gitignoreEntries.filter(entry => !present(entry));
+  const secretsToAdd = SECRET_GITIGNORE_ENTRIES.filter(entry => !present(entry));
+  const patterns = existing.filter(line => !line.startsWith('!'));
+  const exceptions = SECRET_GITIGNORE_EXCEPTIONS.filter(exception => {
+    const name = exception.slice(1).replace(/\/$/, '');
+    return !patterns.some(pattern => mayIgnore(pattern, name));
+  });
+  // The dependencies added above make the next install create `node_modules`.
+  // The templates ignore it in their `gitignore`; a project that has no line
+  // for it (often one with no `.gitignore` at all) gets the same. A project
+  // that un-ignores it (vendored dependencies) is left as it is.
+  const nodeModulesState = rootDirectoryIgnoreState(gitignore.split(/\r?\n/), 'node_modules');
+  if (nodeModulesState === 'unignored') {
+    console.log('  ℹ Left node_modules as your .gitignore configures it (un-ignored)');
+  }
+  const dependencyLines = nodeModulesState === undefined ? ['node_modules'] : [];
+  if (dependencyLines.length > 0 || toAdd.length > 0 || secretsToAdd.length > 0) {
+    // Keep a CRLF file CRLF: appending LF-only lines would mix line endings.
+    const eol = gitignore.includes('\r\n') ? '\r\n' : '\n';
+    const secretLines = secretsToAdd.length > 0 ? [...secretsToAdd, ...exceptions] : [];
+    if (dependencyLines.length > 0) gitignore += `${eol}# Dependencies${eol}${dependencyLines.join(eol)}${eol}`;
+    if (toAdd.length > 0) gitignore += `${eol}# AWS CDK Blocks${eol}${toAdd.join(eol)}${eol}`;
+    if (secretLines.length > 0) {
+      gitignore += `${eol}# Secrets and key material — never commit${eol}${secretLines.join(eol)}${eol}`;
+    }
     await writeFile(gitignorePath, gitignore);
-    console.log('  ✓ Modified .gitignore');
+    // These lines change what the project ignores (`.env.*` also covers
+    // `.env.development` / `.env.production`), so list them.
+    console.log(`  ✓ Modified .gitignore (+${[...dependencyLines, ...toAdd, ...secretLines].join(', ')})`);
   }
 
   // Install dependencies
-  if (!skipInstall) {
-    console.log('\nInstalling dependencies...');
-    execSync('npm install', { cwd: targetDir, stdio: 'inherit' });
+  if (!skipInstall) installDependencies(targetDir, workspaceRoot);
+  return installedScripts;
+}
+
+/** Reuse the selected template's CDK Blocks tasks, not its frontend or lifecycle scripts. */
+function templateTasks(scripts: Record<string, string>): Record<string, string> {
+  return Object.fromEntries(Object.entries(scripts).filter(([name, command]) =>
+    name !== 'prebuild' && command.startsWith('cdk-blocks '),
+  ));
+}
+
+function printTaskNames(scripts: Record<string, string>): void {
+  const renamed = Object.entries(scripts).filter(([name, actual]) => name !== actual);
+  if (renamed.length === 0) return;
+  console.log('\nCDK Blocks tasks renamed to preserve your existing scripts:');
+  for (const [name, actual] of renamed) console.log(`  ${name} → ${actual}`);
+}
+
+/** These files are newly copied template sources, never host-authored files. */
+async function tailorTaskExamples(dir: string, scripts: Record<string, string>, files: string[]): Promise<void> {
+  if (!Object.entries(scripts).some(([name, actual]) => name !== actual)) return;
+  for (const file of files) {
+    const path = join(dir, file);
+    const original = await readFile(path, 'utf-8');
+    const updated = original.replace(/(npm run (?:-s )?)([\w:-]+)/g, (match, prefix, name) =>
+      Object.hasOwn(scripts, name) ? `${prefix}${scripts[name]}` : match);
+    if (updated !== original) await writeFile(path, updated);
   }
 }
 
@@ -237,7 +646,24 @@ type TemplateInfo = {
   overlayOnly: boolean;
 };
 
-const TEMPLATE_DISPLAY_ORDER = ['default', 'bare', 'react', 'backend', 'nextjs', 'auth-cognito', 'amplify', 'demo'];
+const TEMPLATE_DISPLAY_ORDER = ['default', 'bare', 'react', 'backend', 'api-only', 'sql', 'nextjs', 'auth', 'auth-oidc', 'agent', 'cron', 'observability', 'amplify', 'demo'];
+
+// Former template names that still resolve to a template, so existing
+// `--template <old name>` invocations (docs, scripts, CI) keep working after a
+// rename. `--help` lists them separately from the template list.
+//   auth-cognito → auth: there is one auth Building Block (`Auth`) now, so the
+//   template is named for what it shows, not for a choice between auth blocks.
+export const TEMPLATE_ALIASES: Readonly<Record<string, string>> = {
+  'auth-cognito': 'auth',
+};
+
+/** Resolve a former template name to its current one, with a one-line note. */
+function resolveTemplateAlias(templateName: string): string {
+  const target = Object.hasOwn(TEMPLATE_ALIASES, templateName) ? TEMPLATE_ALIASES[templateName] : undefined;
+  if (target === undefined) return templateName;
+  console.log(`Note: the "${templateName}" template is now called "${target}"; using "${target}".`);
+  return target;
+}
 
 let templateCatalogCache: TemplateInfo[] | null = null;
 
@@ -315,14 +741,16 @@ async function createFreshProject(targetDir: string, templateName: string, skipI
     console.error('when the CLI detects a compatible existing project. It cannot be');
     console.error('scaffolded as a fresh app.');
     console.error('');
-    console.error('To scaffold a fresh Blocks app, choose a different template:');
-    console.error('  npx @aws-blocks/create-blocks-app my-app --template default');
+    console.error('To scaffold a fresh AWS CDK Blocks app, choose a different template:');
+    console.error('  npx @aws-cdk-blocks/create-blocks-app my-app --template default');
     console.error('');
-    console.error('To integrate Blocks into an existing project, run this from');
+    console.error('To integrate CDK Blocks into an existing project, run this from');
     console.error('the project root:');
-    console.error('  npx @aws-blocks/create-blocks-app');
+    console.error('  npx @aws-cdk-blocks/create-blocks-app');
     process.exit(1);
   }
+
+  const workspaceRoot = await enclosingWorkspaceRoot(targetDir);
 
   // Read template package.json to get template name
   const templateDir = join(__dirname, '../templates', templateName);
@@ -342,8 +770,19 @@ async function createFreshProject(targetDir: string, templateName: string, skipI
     .replace(/-+/g, '-')
     .replace(/-$/, '') || 'blocks-app';
   
-  console.log(`Creating Blocks app in ${targetDir}...`);
-  
+  // From the published CLI, resolve the `@aws-cdk-blocks/*` ranges before anything
+  // is written (see the version stamping section above). Stamping a copy of
+  // the template's manifest here makes a placeholder with no range throw now,
+  // not after the template has been copied.
+  const localMonorepo = await isLocalMonorepo();
+  const stampedVersions = localMonorepo ? null : await loadStampedVersions();
+  if (stampedVersions) {
+    stampBlocksVersions({ ...templatePkg.dependencies }, stampedVersions);
+    stampBlocksVersions({ ...templatePkg.devDependencies }, stampedVersions);
+  }
+
+  console.log(`Creating AWS CDK Blocks app in ${targetDir}...`);
+
   // Copy template
   await mkdir(targetDir, { recursive: true });
   await cp(templateDir, targetDir, { recursive: true });
@@ -364,59 +803,73 @@ async function createFreshProject(targetDir: string, templateName: string, skipI
   // Record the template version that scaffolded this project
   pkg.blocksTemplateVersion = templatePkg.version;
   
-  // When running from the local monorepo, rewrite @aws-blocks/* deps
+  // When running from the local monorepo, rewrite @aws-cdk-blocks/* deps
   // to file: paths so they resolve to sibling packages. When running from
   // the published registry (via npx), the sibling packages won't exist on
-  // disk — leave deps as-is so they resolve from the registry instead.
-  const parentDir = join(__dirname, '../..');
-  const isLocalMonorepo = await access(join(parentDir, 'core', 'package.json')).then(() => true, () => false);
-
-  if (isLocalMonorepo) {
+  // disk, so the `*` placeholders are stamped with the caret ranges this CLI
+  // release ships and resolve from the registry instead.
+  if (localMonorepo) {
+    const parentDir = MONOREPO_PACKAGES_DIR;
     const seed = Object.keys(pkg.dependencies ?? {}).filter((d) =>
-      d.startsWith('@aws-blocks/'),
+      isBlocksPackage(d),
     );
     const allBlocksDeps = await collectNestedBlocksDeps(parentDir, seed);
     for (const dep of allBlocksDeps) {
-      const pkgName = dep.replace('@aws-blocks/', '');
+      const pkgName = blocksPackageDir(dep);
       pkg.dependencies[dep] = `file:${parentDir}/${pkgName}`;
     }
+  } else if (stampedVersions) {
+    stampBlocksVersions(pkg.dependencies, stampedVersions);
+    stampBlocksVersions(pkg.devDependencies, stampedVersions);
   }
   
   await writeFile(pkgPath, JSON.stringify(pkg, null, 2));
   
-  // Generate .blocks/config.json with a unique stackId
+  // Generate .cdk-blocks/config.json with a unique stackId
   const stackId = generateStackId(appName);
-  const blocksConfigDir = join(targetDir, '.blocks');
+  const blocksConfigDir = join(targetDir, '.cdk-blocks');
   await mkdir(blocksConfigDir, { recursive: true });
   await writeFile(join(blocksConfigDir, 'config.json'), JSON.stringify({ stackId }, null, 2));
   
-  if (!skipInstall) {
-    console.log('Installing dependencies...');
-    execSync('npm install', { cwd: targetDir, stdio: 'inherit' });
-  }
+  if (!skipInstall) installDependencies(targetDir, workspaceRoot);
   
-  console.log('\n✓ Blocks app created!');
+  // The template's local dev port: 3001 for the backend-only templates.
+  const devPort = templatePkg.blocks?.dev?.port ?? 3000;
+  console.log('\n✓ CDK Blocks app created!');
   console.log(`\nNext steps:`);
-  console.log(`  cd ${targetDir}`);
+  console.log(`  cd ${quoteForShell(targetDir)}`);
   if (skipInstall) {
-    console.log(`  npm install`);
+    console.log(workspaceRoot ? `  (cd ${quoteForShell(workspaceRoot)} && npm install)` : `  npm install`);
   }
   console.log(`  npm run dev`);
-  console.log(`\nThen open http://localhost:3000`);
+  if (templatePkg.blocks?.dev?.frontend === false) {
+    console.log(`\nThe API then listens on http://localhost:${devPort}/cdk-blocks/api (backend only; README.md has a curl example).`);
+  } else {
+    console.log(`\nThen open http://localhost:${devPort}`);
+  }
+  console.log('\nRun `npm run help` to see available CDK Blocks tasks.');
   console.log(`\nSee README.md for an overview and AGENTS.md for AI agent instructions.`);
+}
+
+/** `path` as one shell word that pastes into the user's shell: quoted when it has a space or another special character. */
+function quoteForShell(path: string): string {
+  if (/^[\w@%+=:,./\\-]+$/.test(path)) return path;
+  // cmd.exe and PowerShell take a double-quoted path; POSIX shells take a single-quoted one.
+  return process.platform === 'win32' ? `"${path}"` : `'${path.replaceAll("'", `'\\''`)}'`;
 }
 
 // ─── Amplify Gen 2 integration ──────────────────────────────────────────────
 
 async function integrateWithAmplify(targetDir: string, skipConfirm = false, skipInstall = false) {
+  const workspaceRoot = await enclosingWorkspaceRoot(targetDir);
   console.log('\n🔍 Detected Amplify Gen 2 project (amplify/backend.ts found)\n');
-  console.log('This will add Blocks to your existing Amplify project:');
+  console.log('This will add AWS CDK Blocks to your existing Amplify project:');
   console.log('');
-  console.log('  CREATE  aws-blocks/           (Blocks backend workspace)');
-  console.log('  CREATE  amplify/blocks.ts     (wires Blocks into Amplify backend)');
+  console.log('  CREATE  cdk-blocks/           (CDK Blocks backend workspace)');
+  console.log('  CREATE  amplify/blocks.ts     (wires CDK Blocks into Amplify backend)');
   console.log('  MODIFY  amplify/backend.ts    (adds import for blocks.ts)');
   console.log('  MODIFY  package.json          (adds workspace, deps, scripts)');
-  console.log('  MODIFY  .gitignore            (adds Blocks entries)');
+  console.log('  MODIFY  .gitignore            (adds CDK Blocks entries, node_modules if missing, and secret and key-material patterns)');
   console.log('  CREATE  amplify.yml           (or modify existing — adds CDK conditions)');
   console.log('');
   console.log('No changes will be committed. Review the diff before committing.');
@@ -428,14 +881,44 @@ async function integrateWithAmplify(targetDir: string, skipConfirm = false, skip
     process.exit(0);
   }
 
-  console.log('\n📦 Scaffolding Blocks...\n');
+  console.log('\n📦 Scaffolding CDK Blocks...\n');
 
-  // 1. Copy aws-blocks/ template
+  // 1. Copy cdk-blocks/ template. Its package.json declares its own
+  // `@aws-cdk-blocks/*` placeholders, which the published CLI stamps too; they are
+  // stamped in memory before the copy, so a placeholder with no range throws
+  // before anything is written (see the version stamping section above).
   const templateDir = join(__dirname, '../templates/amplify');
-  const awsBlocksSrc = join(templateDir, 'aws-blocks');
-  const awsBlocksDest = join(targetDir, 'aws-blocks');
+  const awsBlocksSrc = join(templateDir, 'cdk-blocks');
+  const awsBlocksDest = join(targetDir, 'cdk-blocks');
+  const stampedVersions = (await isLocalMonorepo()) ? null : await loadStampedVersions();
+  let workspacePkg: { dependencies?: Record<string, string>; devDependencies?: Record<string, string> } | null = null;
+  if (stampedVersions) {
+    workspacePkg = JSON.parse(await readFile(join(awsBlocksSrc, 'package.json'), 'utf-8'));
+    // A package the project root already lists keeps the root's range here too,
+    // so the workspace and the root resolve to one copy of it. Only packages the
+    // CLI stamps are overridden (a missing stamp still fails here, before any
+    // write), devDependencies win as they do in npm's resolution of the root,
+    // and only semver ranges are copied: `*`, blanks, dist-tags and path or
+    // protocol specs (`./x`, `file:`, `link:`, ...) get the CLI's stamp instead,
+    // since a path would resolve from a different directory here.
+    const rootPkg = JSON.parse(await readFile(join(targetDir, 'package.json'), 'utf-8'));
+    const rootRanges: Record<string, unknown> = { ...rootPkg.dependencies, ...rootPkg.devDependencies };
+    const workspaceVersions = { ...stampedVersions };
+    for (const [name, range] of Object.entries(rootRanges)) {
+      if (name in stampedVersions && typeof range === 'string' && /^\s*(?:[\^~]\s*v?\d|[<>=]|v?\d)/.test(range)) {
+        workspaceVersions[name] = range;
+      }
+    }
+    stampBlocksVersions(workspacePkg?.dependencies, workspaceVersions);
+    stampBlocksVersions(workspacePkg?.devDependencies, workspaceVersions);
+  }
   await cp(awsBlocksSrc, awsBlocksDest, { recursive: true });
-  console.log('  ✓ Created aws-blocks/');
+  if (workspacePkg) {
+    await writeFile(join(awsBlocksDest, 'package.json'), `${JSON.stringify(workspacePkg, null, 2)}\n`);
+  }
+  const amplifyPkg = JSON.parse(await readFile(join(targetDir, 'package.json'), 'utf-8'));
+  await writeBackendTsconfig(awsBlocksDest, amplifyPkg);
+  console.log('  ✓ Created cdk-blocks/');
 
   // 2. Copy amplify/blocks.ts
   const blocksTsSrc = join(templateDir, 'amplify-blocks.ts');
@@ -443,11 +926,11 @@ async function integrateWithAmplify(targetDir: string, skipConfirm = false, skip
   await cp(blocksTsSrc, blocksTsDest);
   console.log('  ✓ Created amplify/blocks.ts');
 
-  // 3. Modify amplify/backend.ts — add Blocks initialization at the end
+  // 3. Modify amplify/backend.ts — add CDK Blocks initialization at the end
   const backendTsPath = join(targetDir, 'amplify', 'backend.ts');
   let backendTs = await readFile(backendTsPath, 'utf-8');
   if (!backendTs.includes('./blocks')) {
-    const blocksSnippet = `\n// Blocks integration — adds Building Blocks to your Amplify backend\nimport { initBlocks } from './blocks.js';\nawait initBlocks(backend);\n`;
+    const blocksSnippet = `\n// CDK Blocks integration — adds Building Blocks to your Amplify backend\nimport { initBlocks } from './blocks.js';\nawait initBlocks(backend);\n`;
     let patched = false;
 
     if (!backendTs.includes('export const backend') && !backendTs.includes('export { backend }')) {
@@ -483,52 +966,73 @@ async function integrateWithAmplify(targetDir: string, skipConfirm = false, skip
     }
   }
 
-  // 4. Add Blocks workspace (package.json, .gitignore, deps, install)
-  await addBlocksWorkspace(targetDir, {
-    deps: { '@aws-blocks/blocks': '*' },
+  // 4. Add CDK Blocks workspace (package.json, .gitignore, deps, install)
+  const standalone = JSON.parse(await readFile(join(__dirname, '../templates/default/package.json'), 'utf-8'));
+  const clientScript = 'cross-env NODE_OPTIONS="--conditions=aws-runtime" tsx cdk-blocks/scripts/generate-client.ts';
+  const scripts = await addBlocksWorkspace(targetDir, {
+    // `*` is a placeholder: addBlocksWorkspace stamps it with the CLI's range.
+    deps: { 'aws-cdk-blocks': '*' },
     devDeps: {
       'tsx': '^4.7.0',
       'esbuild': '^0.27.1',
-      '@types/node': '^20.0.0',
+      '@types/node': '^22.12.0',
       'cross-env': '^7.0.3',
     },
     scripts: {
       'sandbox': 'cross-env NODE_OPTIONS="--conditions=cdk" AMPLIFY_SANDBOX=true npx ampx sandbox',
       'sandbox:delete': 'cross-env NODE_OPTIONS="--conditions=cdk" npx ampx sandbox delete --yes',
-      'blocks:dev': 'tsx watch aws-blocks/scripts/server.ts',
-      'blocks:generate-client': 'cross-env NODE_OPTIONS="--conditions=aws-runtime" tsx aws-blocks/scripts/generate-client.ts',
+      'blocks:dev': standalone.scripts.dev,
+      'blocks:stop': standalone.scripts['dev:stop'],
+      // Keep Cognito middleware and the API URL from amplify_outputs.json.
+      'blocks:generate-client': clientScript,
+      'generate-client': clientScript,
+      ...Object.fromEntries(['docs', 'docs:search', 'docs:api', 'whoami', 'help', 'db', 'migrate']
+        .map(name => [name, standalone.scripts[name]])),
     },
-    gitignoreEntries: ['.blocks-sandbox'],
+    // The CDK Blocks dev server runs backend-only on :3001; the Amplify app runs its own frontend,
+    // so `"frontend": false` stops the dev task from detecting the app's vite or next.
+    // `"generateClient": false` keeps the overlay's own cdk-blocks/client.js (the Cognito token
+    // and the amplify_outputs.json API URL): the dev server would replace it with the generic one.
+    blocksConfig: { dev: { port: 3001, frontend: false, generateClient: false } },
+    gitignoreEntries: ['.cdk-blocks-sandbox', '.cdk-blocks/local/', '.bb-data/'],
     skipInstall,
+    workspaceRoot,
   });
+  await tailorTaskExamples(awsBlocksDest, scripts, ['scripts/generate-client.ts']);
 
   // 5. Handle amplify.yml
   await handleAmplifyYml(targetDir);
 
-  console.log('\n✓ Blocks integrated with your Amplify Gen 2 app!\n');
+  console.log('\n✓ CDK Blocks integrated with your Amplify Gen 2 app!\n');
   console.log('Next steps:');
-  console.log('  npm run sandbox               # Deploy Amplify + Blocks to sandbox');
-  console.log('  npm run blocks:dev            # Run Blocks local dev server\n');
-  console.log('Your Blocks API is available at the /api endpoint alongside your Amplify backend.');
+  console.log(`  npm run ${scripts.sandbox}  # Deploy Amplify + CDK Blocks to sandbox`);
+  console.log(`  npm run ${scripts['blocks:dev']}  # Run CDK Blocks local dev server`);
+  console.log(`  npm run ${scripts['generate-client']}  # Regenerate the Amplify-aware client`);
+  console.log(`  npm run ${scripts.help}  # List CDK Blocks tasks`);
+  printTaskNames(scripts);
+  console.log('Your CDK Blocks API is available at the /api endpoint alongside your Amplify backend.');
   console.log('');
-  printMigrationInstructions();
+  printTypeScriptSteps(amplifyPkg);
+  printMigrationInstructions(scripts.sandbox, standalone.scripts.sandbox);
 }
 
-function printMigrationInstructions() {
-  console.log('─── Migration to Blocks-native (optional) ────────────────────────');
+function printMigrationInstructions(sandboxTask: string, standaloneSandboxScript: string) {
+  console.log('─── Migration to CDK Blocks-native (optional) ────────────────────────');
   console.log('');
-  console.log('To make your app "Blocks-native with Amplify as a guest":');
+  console.log('To make your app "CDK Blocks-native with Amplify as a guest":');
   console.log('');
-  console.log('1. Move CDK orchestration from amplify/backend.ts to aws-blocks/index.cdk.ts');
+  console.log('1. Move CDK orchestration from amplify/backend.ts to cdk-blocks/index.cdk.ts');
   console.log('   - Use BlocksStack.create() instead of BlocksBackend.create()');
-  console.log('   - Import Amplify resources into the Blocks stack');
+  console.log('   - Import Amplify resources into the CDK Blocks stack');
   console.log('');
-  console.log('2. Replace `npx ampx sandbox` with `npm run sandbox`');
-  console.log('   - Blocks sandbox uses CDK directly (no Amplify CLI dependency)');
+  console.log(`2. Run the sandbox through CDK Blocks: replace the Amplify command in the \`${sandboxTask}\` script with:`);
+  console.log(`   ${standaloneSandboxScript}`);
+  console.log(`   Then use \`npm run ${sandboxTask}\`.`);
+  console.log('   - CDK Blocks sandbox uses CDK directly (no Amplify CLI dependency)');
   console.log('');
   console.log('3. Update amplify.yml to use CDK deploy directly:');
   console.log('   backend.phases.build.commands:');
-  console.log('     - npx cdk deploy --require-approval never --app="npx tsx -C cdk aws-blocks/index.cdk.ts"');
+  console.log('     - npx cdk deploy --require-approval never --app="npx tsx -C cdk cdk-blocks/index.cdk.ts"');
   console.log('');
   console.log('This gives you full control over the CDK stack while keeping');
   console.log('Amplify Hosting for CI/CD and frontend deployment.');
@@ -592,14 +1096,72 @@ frontend:
 
 // ─── Init into existing project ─────────────────────────────────────────────
 
+/**
+ * The template's `blocks` settings that suit any existing project: the dev server
+ * `port` and the backend-only `frontend: false`. The template's frontend settings
+ * describe the template's own frontend, not the project's, so they are left out and
+ * the dev task detects the project's frontend dev server from its dependencies.
+ * `undefined` when nothing is left to copy.
+ */
+function backendDevConfig(blocks: unknown): Record<string, unknown> | undefined {
+  const dev = (blocks as { dev?: Record<string, unknown> } | undefined)?.dev;
+  if (!dev || typeof dev !== 'object') return undefined;
+  const kept: Record<string, unknown> = {};
+  if (dev.port !== undefined) kept.port = dev.port;
+  if (dev.frontend !== undefined) kept.frontend = dev.frontend;
+  return Object.keys(kept).length > 0 ? { dev: kept } : undefined;
+}
+
+/**
+ * The major version of the project's `@sveltejs/kit`: the installed one when
+ * `node_modules` has it, else the lowest major its `package.json` range allows
+ * (`^3.2.0` is 3). `undefined` when the project doesn't use SvelteKit, or the
+ * range names no version (`latest`, `workspace:*`).
+ */
+async function svelteKitMajor(targetDir: string, pkg: PackageDeps): Promise<{ major: number; installed?: string } | undefined> {
+  const installed: unknown = await readFile(join(targetDir, 'node_modules', '@sveltejs', 'kit', 'package.json'), 'utf-8')
+    .then((text) => JSON.parse(text).version, () => undefined);
+  if (typeof installed === 'string' && /^\d+\./.test(installed)) {
+    return { major: Number.parseInt(installed, 10), installed };
+  }
+  const range = pkg.devDependencies?.['@sveltejs/kit'] ?? pkg.dependencies?.['@sveltejs/kit'];
+  const match = typeof range === 'string' ? /^\s*(?:[~^]|>=?|=)?\s*v?(\d+)/.exec(range) : null;
+  return match ? { major: Number.parseInt(match[1], 10) } : undefined;
+}
+
+/**
+ * Stops before anything is written when the project uses a SvelteKit version
+ * the Hosting construct can't deploy (SvelteKit 3, which `npx sv create`
+ * scaffolds). Synth would refuse it too, so adding the backend now would only
+ * leave the project half set up. Prints the versions to pin instead.
+ */
+async function refuseUnsupportedSvelteKit(targetDir: string): Promise<void> {
+  const pkg: PackageDeps = JSON.parse(await readFile(join(targetDir, 'package.json'), 'utf-8'));
+  const kit = await svelteKitMajor(targetDir, pkg);
+  if (!kit || kit.major < 3) return;
+  console.error(`Error: SvelteKit ${kit.major} is not supported yet${kit.installed ? ` (installed: ${kit.installed})` : ''}.`);
+  console.error('AWS CDK Blocks Hosting deploys SvelteKit 2 (@sveltejs/kit >=2.0.0 <3.0.0) with');
+  console.error('@sveltejs/adapter-node 5 and the SvelteKit config in svelte.config.js.');
+  console.error('');
+  console.error('Pin the SvelteKit 2 toolchain, move the config back to svelte.config.js, then run this command again:');
+  console.error('  npm install -D @sveltejs/kit@^2 @sveltejs/adapter-node@^5 @sveltejs/vite-plugin-svelte@^5 vite@^6');
+  console.error('SvelteKit 3 support is tracked in https://github.com/aws/cdk-blocks/issues/984. Nothing was written.');
+  process.exit(1);
+}
+
 async function integrateWithExistingProject(targetDir: string, templateName = 'default', skipConfirm = false, skipInstall = false) {
+  if (templateName === 'amplify') {
+    throw new Error('The amplify template requires an existing Amplify Gen 2 project (amplify/backend.ts).');
+  }
+  await refuseUnsupportedSvelteKit(targetDir);
+  const workspaceRoot = await enclosingWorkspaceRoot(targetDir);
   console.log('\n🔍 Detected existing project (package.json found)\n');
-  console.log('This will add AWS Blocks backend to your project:');
+  console.log('This will add an AWS CDK Blocks backend to your project:');
   console.log('');
-  console.log('  CREATE  aws-blocks/           (Blocks backend workspace)');
+  console.log('  CREATE  cdk-blocks/           (CDK Blocks backend workspace)');
   console.log('  CREATE  cdk.json              (CDK configuration)');
   console.log('  MODIFY  package.json          (adds workspace, deps, scripts)');
-  console.log('  MODIFY  .gitignore            (adds Blocks entries)');
+  console.log('  MODIFY  .gitignore            (adds CDK Blocks entries, node_modules if missing, and secret and key-material patterns)');
   console.log('');
 
   const proceed = skipConfirm || await confirm('Proceed?');
@@ -608,31 +1170,38 @@ async function integrateWithExistingProject(targetDir: string, templateName = 'd
     process.exit(0);
   }
 
-  console.log('\n📦 Adding Blocks backend...\n');
+  console.log('\n📦 Adding CDK Blocks backend...\n');
 
-  // 1. Copy aws-blocks/ from the requested template so framework-specific files
-  // (e.g. scripts/server.ts's frontendCommand — `next dev` vs `vite`) match the
-  // user's project.
+  // From the published CLI, check the `@aws-cdk-blocks/*` placeholder below has a
+  // range before anything is written (addBlocksWorkspace stamps it later).
+  const blocksDeps = { 'aws-cdk-blocks': '*' };
+  if (!(await isLocalMonorepo())) stampBlocksVersions({ ...blocksDeps }, await loadStampedVersions());
+
+  // 1. Copy cdk-blocks/ from the requested template. The dev task detects the
+  // project's own frontend dev server (`next dev` or `vite`) from its dependencies,
+  // so only the template's backend settings are copied below.
   const templateDir = join(__dirname, '../templates', templateName);
-  const awsBlocksSrc = join(templateDir, 'aws-blocks');
-  const awsBlocksDest = join(targetDir, 'aws-blocks');
+  const awsBlocksSrc = join(templateDir, 'cdk-blocks');
+  const awsBlocksDest = join(targetDir, 'cdk-blocks');
 
   if (await exists(awsBlocksDest)) {
-    console.error('  ✗ aws-blocks/ already exists. Aborting to avoid overwriting.');
+    console.error('  ✗ cdk-blocks/ already exists. Aborting to avoid overwriting.');
     process.exit(1);
   }
 
   await cp(awsBlocksSrc, awsBlocksDest, { recursive: true });
+  const existingPkg = JSON.parse(await readFile(join(targetDir, 'package.json'), 'utf-8'));
+  await writeBackendTsconfig(awsBlocksDest, existingPkg);
+  await fitHostingToFramework(join(awsBlocksDest, 'index.cdk.ts'), detectProjectFramework(existingPkg));
 
   // Generate blocks/config.json with a unique stackId
-  const existingPkg = JSON.parse(await readFile(join(targetDir, 'package.json'), 'utf-8'));
   const baseName = (existingPkg.name || basename(resolve(targetDir)));
   const stackId = generateStackId(baseName);
-  const blocksConfigDir = join(targetDir, '.blocks');
+  const blocksConfigDir = join(targetDir, '.cdk-blocks');
   await mkdir(blocksConfigDir, { recursive: true });
   await writeFile(join(blocksConfigDir, 'config.json'), JSON.stringify({ stackId }, null, 2));
 
-  console.log('  ✓ Created aws-blocks/');
+  console.log('  ✓ Created cdk-blocks/');
 
   // 2. Copy cdk.json
   const cdkJsonDest = join(targetDir, 'cdk.json');
@@ -643,38 +1212,165 @@ async function integrateWithExistingProject(targetDir: string, templateName = 'd
     console.log('  ⚠ cdk.json already exists, skipping');
   }
 
-  // 3. Add Blocks workspace (package.json, .gitignore, deps, install).
+  // 3. Add CDK Blocks workspace (package.json, .gitignore, deps, install).
   // Source devDeps versions from the template's package.json — single source of truth.
   const templatePkg = JSON.parse(await readFile(join(templateDir, 'package.json'), 'utf-8'));
   const tplDevDeps = templatePkg.devDependencies || {};
-  await addBlocksWorkspace(targetDir, {
-    deps: { '@aws-blocks/blocks': '*' },
+  const tasks = templateTasks(templatePkg.scripts);
+  const scripts = await addBlocksWorkspace(targetDir, {
+    // `*` is a placeholder: addBlocksWorkspace stamps it with the CLI's range.
+    // The copied cdk-blocks/ backend validates its API input with zod, at the template's version.
+    deps: { ...blocksDeps, ...(templatePkg.dependencies?.zod && { zod: templatePkg.dependencies.zod }) },
     devDeps: {
       'aws-cdk-lib': tplDevDeps['aws-cdk-lib'] || '2.257.0',
+      'aws-cdk': tplDevDeps['aws-cdk'] || '^2.1147.0',
       'constructs': tplDevDeps['constructs'] || '^10.6.0',
       'tsx': tplDevDeps['tsx'] || '^4.7.0',
+      // `@aws-cdk-blocks/core` reads the API's types with it for the OpenRPC spec, and the
+      // steps printed below typecheck with `tsc -b`. A peer of core, but listed here too
+      // for installs that skip peers (Yarn Berry, `--legacy-peer-deps`).
+      'typescript': tplDevDeps['typescript'] || '^5.9.3',
       'esbuild': tplDevDeps['esbuild'] || '^0.27.1',
-      '@types/node': tplDevDeps['@types/node'] || '^20.0.0',
+      '@types/node': tplDevDeps['@types/node'] || '^22.12.0',
     },
-    scripts: {
-      'sandbox': 'tsx aws-blocks/scripts/sandbox.ts',
-      'sandbox:destroy': 'tsx -C cdk aws-blocks/scripts/sandbox-destroy.ts',
-      'sandbox:console': 'tsx aws-blocks/scripts/console.ts',
-      'deploy': 'tsx aws-blocks/scripts/deploy.ts',
-      'destroy': 'tsx aws-blocks/scripts/destroy.ts',
-      'dev:server': 'tsx watch aws-blocks/scripts/server.ts',
-    },
-    gitignoreEntries: ['.blocks-sandbox', 'cdk.out/', 'aws-blocks/client.js', 'aws-blocks/blocks.spec.json'],
+    scripts: { ...tasks, 'dev:server': tasks.dev },
+    blocksConfig: backendDevConfig(templatePkg.blocks),
+    gitignoreEntries: ['.cdk-blocks-sandbox', 'cdk.out/', 'cdk-blocks/client.js', 'cdk-blocks/blocks.spec.json', '.cdk-blocks/local/', '.bb-data/'],
     skipInstall,
+    workspaceRoot,
   });
+  await tailorTaskExamples(awsBlocksDest, scripts, ['index.ts', 'index.cdk.ts']);
 
-  console.log('\n✓ AWS Blocks backend added to your project!\n');
+  console.log('\n✓ CDK Blocks backend added to your project!\n');
   console.log('Next steps:');
-  console.log('  npm run sandbox         # Deploy backend to your AWS sandbox');
-  console.log('  npm run dev:server      # Run local dev server');
+  console.log(`  npm run ${scripts.sandbox}  # Deploy backend to your AWS sandbox`);
+  console.log(`  npm run ${scripts['dev:server']}  # Run local dev server`);
+  console.log(`  npm run ${scripts.help}  # List CDK Blocks tasks`);
+  console.log(`  npm run ${scripts.docs}  # Browse Building Block documentation`);
+  printTaskNames(scripts);
   console.log('');
   console.log('Import your API in frontend code:');
-  console.log('  import { api } from \'aws-blocks\'');
+  console.log('  import { api } from \'cdk-blocks\'');
+  console.log('');
+  printTypeScriptSteps(existingPkg);
+}
+
+/** The guide section with the TypeScript steps below, also for apps scaffolded before templates split their tsconfig. */
+const TYPESCRIPT_STEPS_URL =
+  'https://github.com/aws/cdk-blocks/blob/main/docs/guides/upgrading-older-apps.md#keep-node-types-out-of-the-frontend';
+
+/** The dependencies of a project's package.json. */
+interface PackageDeps {
+  dependencies?: Record<string, unknown>;
+  devDependencies?: Record<string, unknown>;
+}
+
+/** Whether the project builds with Next.js, whose `next build` ignores project references when it type-checks. */
+function usesNext(pkg: PackageDeps): boolean {
+  return Boolean(pkg.dependencies?.next || pkg.devDependencies?.next);
+}
+
+/** The frameworks `Hosting` detects from a project's package.json (`detectFramework` in `@aws-cdk-blocks/hosting/adapters`). */
+export type ProjectFramework = 'nextjs' | 'nitro' | 'astro' | 'sveltekit' | 'spa';
+
+/** The packages that make a project a Nitro app (Nuxt and the other Nitro frameworks), in the order Hosting checks them. */
+const NITRO_PACKAGES = ['nuxt', 'nitropack', '@solidjs/start', '@analogjs/platform-server', '@tanstack/start'];
+
+/**
+ * The framework `Hosting` detects for a project from its package.json, by the rules of
+ * `detectFramework` in `@aws-cdk-blocks/hosting/adapters` (which this CLI doesn't load: the
+ * project may not have installed it yet). A test checks that the two agree.
+ */
+export function detectProjectFramework(pkg: PackageDeps & { peerDependencies?: Record<string, unknown> }): ProjectFramework {
+  const deps = { ...pkg.dependencies, ...pkg.devDependencies, ...pkg.peerDependencies };
+  if ('next' in deps) return 'nextjs';
+  if (NITRO_PACKAGES.some(name => name in deps)) return 'nitro';
+  if ('astro' in deps) return 'astro';
+  if ('@sveltejs/kit' in deps) return 'sveltekit';
+  return 'spa';
+}
+
+/**
+ * The template's build settings in its `Hosting` props: Vite's (`npm run build` into
+ * `dist/`), or the Next.js template's. Matches LF or CRLF line endings (a Windows
+ * checkout of the templates) and captures the ending so the edit keeps it.
+ */
+const TEMPLATE_BUILD_SETTINGS = /(\r?\n) {4}buildCommand: 'npm run build',\r?\n {4}(?:buildOutputDir: 'dist'|framework: 'nextjs'),\r?\n/;
+
+/**
+ * The template's `index.cdk.ts` source with its `Hosting` build settings replaced by
+ * `framework: '<framework>'`, or `null` when the source has no build settings to
+ * replace (see TEMPLATE_BUILD_SETTINGS). Exported for the test that checks every
+ * template's `Hosting` matches.
+ */
+export function fitHostingSource(source: string, framework: Exclude<ProjectFramework, 'spa'>): string | null {
+  const match = TEMPLATE_BUILD_SETTINGS.exec(source);
+  if (!match) return null;
+  const eol = match[1];
+  return source.replace(TEMPLATE_BUILD_SETTINGS, `${eol}    framework: '${framework}',${eol}`);
+}
+
+/**
+ * Fits the `Hosting` props in the copied backend's `index.cdk.ts` to the project's
+ * framework. The template's are a Vite app's: `npm run build`, then deploy `dist/`.
+ * The Next.js, Nuxt (Nitro), Astro and SvelteKit adapters build the app themselves,
+ * with what their deploy needs (OpenNext; Astro's and SvelteKit's Node adapter,
+ * which an app may not have installed), and read their own output dir. For such a
+ * project the props name the framework and leave the build to the adapter:
+ * running `npm run build` first fails an Astro app without a server adapter, and
+ * `dist` is not where Nuxt, SvelteKit or Next.js write their build. When the
+ * template's `Hosting` doesn't have the expected build settings, it prints the edit
+ * to make by hand rather than leaving the Vite settings in silently.
+ */
+async function fitHostingToFramework(indexCdk: string, framework: ProjectFramework): Promise<void> {
+  if (framework === 'spa' || !(await exists(indexCdk))) return;
+  const source = await readFile(indexCdk, 'utf-8');
+  const updated = fitHostingSource(source, framework);
+  if (updated !== null) {
+    await writeFile(indexCdk, updated);
+  } else if (source.includes('new Hosting(')) {
+    console.warn(`  ⚠ Could not set the ${framework} build settings in ${indexCdk}.`);
+    console.warn(`    In its \`new Hosting(...)\` props, set \`framework: '${framework}'\` and remove \`buildCommand\` and \`buildOutputDir\`:`);
+    console.warn(`    the ${framework} adapter builds the app and reads its own output dir.`);
+  }
+}
+
+/**
+ * Gives the copied backend its own TypeScript project, `cdk-blocks/tsconfig.json`,
+ * with Node types (see printTypeScriptSteps): the template's, or the default
+ * template's when the template ships none (the backend-only templates, the Amplify
+ * overlay). Not in a Next.js project, which typechecks cdk-blocks/ as part of the
+ * app: nothing there would build the project, and editors and the deploy bundling
+ * (esbuild) would read it for backend files instead of the app's tsconfig.json,
+ * without the app's "paths".
+ */
+async function writeBackendTsconfig(awsBlocksDest: string, pkg: PackageDeps): Promise<void> {
+  const backendTsconfig = join(awsBlocksDest, 'tsconfig.json');
+  if (usesNext(pkg)) {
+    await rm(backendTsconfig, { force: true });
+  } else if (!(await exists(backendTsconfig))) {
+    await cp(join(__dirname, '../templates/default/cdk-blocks/tsconfig.json'), backendTsconfig);
+  }
+}
+
+/**
+ * Prints how to make an existing project's TypeScript build read the backend through
+ * the project in `cdk-blocks/tsconfig.json`, which typechecks it with Node types.
+ * Printed, never applied: the project's tsconfig and scripts are its own. A Next.js
+ * project gets no steps: `next build` ignores project references when it
+ * type-checks, so it keeps checking `cdk-blocks/` as part of the app.
+ */
+function printTypeScriptSteps(pkg: PackageDeps): void {
+  if (usesNext(pkg)) {
+    console.log('TypeScript: leave your Next.js tsconfig.json as it is. `next build` typechecks cdk-blocks/');
+    console.log('as part of your app, with the Node types your tsconfig.json has when it sets no "types".');
+  } else {
+    console.log('TypeScript: cdk-blocks/tsconfig.json typechecks the backend with Node types. To keep them out');
+    console.log('of your frontend, add "references": [{ "path": "./cdk-blocks" }] to the tsconfig that compiles');
+    console.log('the code importing \'cdk-blocks\', and typecheck with `tsc -b --force` instead of `tsc`');
+    console.log('(if the script used --noEmit, set "noEmit": true in that tsconfig instead).');
+  }
+  console.log(`Details: ${TYPESCRIPT_STEPS_URL}`);
   console.log('');
 }
 
@@ -687,22 +1383,25 @@ async function printUsage() {
   const templateList = catalog
     .map(t => `    ${t.name.padEnd(widest)}   ${t.description}`)
     .join('\n');
+  const aliasList = Object.entries(TEMPLATE_ALIASES)
+    .map(([from, to]) => `${from} → ${to}`)
+    .join(', ');
 
   console.log(`Usage: create-blocks-app [directory] [options]
 
-Create a new AWS Blocks app or add Blocks to an existing project.
+Create a new AWS CDK Blocks app or add it to an existing project.
 
 The mode is auto-detected based on the target directory:
 
   1. Amplify project detected (amplify/backend.ts exists):
-     Integrates Blocks into your Amplify Gen 2 backend.
+     Integrates CDK Blocks into your Amplify Gen 2 backend.
 
   2. Existing project detected (package.json exists, no Amplify):
-     Adds the aws-blocks/ backend workspace to your project.
+     Adds the cdk-blocks/ backend workspace to your project.
      Works with any framework — Vite, Next.js, SvelteKit, Astro, etc.
 
   3. Empty or new directory:
-     Creates a standalone Blocks starter app from a template. A directory
+     Creates a standalone CDK Blocks starter app from a template. A directory
      that contains only benign metadata (e.g. .git, editor config) or an
      INSTRUCTIONS.md is still treated as empty; any other pre-existing file
      blocks scaffolding so it is never overwritten.
@@ -713,22 +1412,24 @@ Arguments:
 Options:
   --template <name>      Template to use. For fresh projects it selects the
                          starter app; when adding to an existing project it
-                         selects which aws-blocks/ workspace to copy, e.g.
+                         selects which cdk-blocks/ workspace to copy, e.g.
                          "nextjs" for a Next.js dev server (default: "default")
 
                          Available templates: ${names.join(', ')}
 
 ${templateList}
 
+                         Former names (still accepted): ${aliasList}
+
   --skip-install         Skip installing dependencies
   -y, --yes              Skip confirmation prompts
   -h, --help             Show this help message
 
 Examples:
-  npx @aws-blocks/create-blocks-app                            Add Blocks to current project
-  npx @aws-blocks/create-blocks-app .                          Add Blocks to current project
-  npx @aws-blocks/create-blocks-app my-app                     Create a standalone Blocks starter app
-  npx @aws-blocks/create-blocks-app . --yes --template nextjs  Non-interactive scaffold with the Next.js template
+  npx @aws-cdk-blocks/create-blocks-app                            Add CDK Blocks to current project
+  npx @aws-cdk-blocks/create-blocks-app .                          Add CDK Blocks to current project
+  npx @aws-cdk-blocks/create-blocks-app my-app                     Create a standalone CDK Blocks starter app
+  npx @aws-cdk-blocks/create-blocks-app . --yes --template nextjs  Non-interactive scaffold with the Next.js template
 `);
 }
 
@@ -743,15 +1444,14 @@ async function create() {
     if (args[i] === '--help' || args[i] === '-h') {
       await printUsage();
       process.exit(0);
-    } else if (args[i] === '--template') {
-      const value = args[i + 1];
+    } else if (args[i] === '--template' || args[i].startsWith('--template=')) {
+      const value = args[i] === '--template' ? args[++i] : args[i].slice('--template='.length);
       if (!value || value.startsWith('-')) {
         console.error('Error: Missing value for --template.');
         console.error(`Run with --help for usage information.`);
         process.exit(1);
       }
       templateName = value;
-      i++;
     } else if (args[i] === '--yes' || args[i] === '-y') {
       skipConfirm = true;
     } else if (args[i] === '--skip-install') {
@@ -772,6 +1472,7 @@ async function create() {
     }
   }
 
+  templateName = resolveTemplateAlias(templateName);
   await validateTemplateName(templateName);
 
   const templatePkgVersion: string = JSON.parse(
@@ -815,11 +1516,11 @@ async function create() {
       for (const entry of conflicts) console.error(`  ${entry}`);
       console.error('');
     }
-    console.error('To add Blocks to an existing project, run from the project root:');
-    console.error('  npx @aws-blocks/create-blocks-app');
+    console.error('To add AWS CDK Blocks to an existing project, run from the project root:');
+    console.error('  npx @aws-cdk-blocks/create-blocks-app');
     console.error('');
-    console.error('To create a fresh Blocks app, specify a new directory:');
-    console.error('  npx @aws-blocks/create-blocks-app my-app');
+    console.error('To create a fresh CDK Blocks app, specify a new directory:');
+    console.error('  npx @aws-cdk-blocks/create-blocks-app my-app');
     process.exit(1);
   }, { template: templateName, templateVersion: templatePkgVersion });
 }
@@ -837,6 +1538,10 @@ if (entryArg) {
     entryUrl = pathToFileURL(entryArg).href;
   }
   if (import.meta.url === entryUrl) {
-    create().catch(console.error);
+    // A failed step (such as `npm install`) must fail the command, so `create-blocks-app app && cd app` stops there.
+    create().catch((error: unknown) => {
+      console.error(error instanceof Error ? `Error: ${error.message}` : error);
+      process.exitCode = 1;
+    });
   }
 }

@@ -4,7 +4,9 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert';
 import { setTimeout } from 'node:timers/promises';
-import type { api as apiType } from 'aws-blocks';
+import type { api as apiType } from 'cdk-blocks';
+import { isBlocksError } from '@aws-cdk-blocks/core';
+import { AsyncJobErrors } from '@aws-cdk-blocks/bb-async-job';
 
 const ENV = process.env.BLOCKS_TEST_ENV || 'local';
 const isDeployed = ENV === 'sandbox' || ENV === 'production';
@@ -99,7 +101,9 @@ export function asyncJobTests(getApi: () => typeof apiType) {
       const api = getApi();
       await assert.rejects(
         () => api.asyncJobSubmitTooLarge(),
-        /PayloadTooLargeException/
+        // The branded BB name must survive the RPC wire (D-003) even though the
+        // #227 gate sanitizes the message, so assert on the name via isBlocksError.
+        (e: unknown) => isBlocksError(e, AsyncJobErrors.PayloadTooLarge)
       );
     });
 
@@ -131,7 +135,7 @@ export function asyncJobTests(getApi: () => typeof apiType) {
       const api = getApi();
       await assert.rejects(
         () => api.asyncJobSubmitValidated('not-an-email', 'Subject', 'Body'),
-        /ValidationFailedException/
+        (e: unknown) => isBlocksError(e, AsyncJobErrors.ValidationFailed)
       );
     });
 
@@ -142,11 +146,57 @@ export function asyncJobTests(getApi: () => typeof apiType) {
           { to: 'alice@example.com', subject: 'Hi', body: 'Hello' },
           { to: 'bad-email', subject: 'Hi', body: 'Hello' },
         ]),
-        /ValidationFailedException/
+        (e: unknown) => isBlocksError(e, AsyncJobErrors.ValidationFailed)
+      );
+    });
+
+    test('AsyncJob - submit with a payload JSON cannot encode throws ValidationFailed', async () => {
+      const api = getApi();
+      // A bigint has no JSON form; the client must get the named error, not a nameless 500.
+      await assert.rejects(
+        () => api.asyncJobSubmitBigint('b1'),
+        (e: unknown) => isBlocksError(e, AsyncJobErrors.ValidationFailed)
+      );
+    });
+
+    test('AsyncJob - submitBatch with a payload JSON cannot encode throws ValidationFailed', async () => {
+      const api = getApi();
+      await assert.rejects(
+        () => api.asyncJobSubmitBatchBigint('b2'),
+        (e: unknown) => isBlocksError(e, AsyncJobErrors.ValidationFailed)
       );
     });
 
     // delaySeconds Tests
+    test('AsyncJob - out-of-range or fractional delaySeconds throws ValidationFailed over RPC', async () => {
+      const api = getApi();
+      const testId = Date.now().toString(36);
+      const key = `invalid-delay-${testId}`;
+      const items = [
+        { key: `invalid-batch-delay-${testId}-0`, value: 'a' },
+        { key: `invalid-batch-delay-${testId}-1`, value: 'b' },
+      ];
+
+      for (const delaySeconds of [-1, 1.5, 901]) {
+        await assert.rejects(
+          () => api.asyncJobSubmitDelayed(key, 'never-runs', delaySeconds),
+          (e: unknown) => isBlocksError(e, AsyncJobErrors.ValidationFailed),
+          `submit with delaySeconds ${delaySeconds}`
+        );
+        await assert.rejects(
+          () => api.asyncJobSubmitBatchDelayed(items, delaySeconds),
+          (e: unknown) => isBlocksError(e, AsyncJobErrors.ValidationFailed),
+          `submitBatch with delaySeconds ${delaySeconds}`
+        );
+      }
+
+      // Nothing was queued, so no handler wrote a result (a -1 delay used to run immediately).
+      await setTimeout(500);
+      for (const resultKey of [key, ...items.map((item) => item.key)]) {
+        assert.strictEqual(await api.asyncJobGetResult(resultKey), null);
+      }
+    });
+
     test('AsyncJob - submit with delaySeconds defers execution', async () => {
       const api = getApi();
       const testId = Date.now().toString(36);

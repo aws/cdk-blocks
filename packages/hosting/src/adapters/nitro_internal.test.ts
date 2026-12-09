@@ -1,8 +1,13 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
+import { fileURLToPath } from 'url';
+import semver from 'semver';
 import {
   VERIFIED_NITRO_RANGE,
   extractJsonObjectAfter,
@@ -11,7 +16,9 @@ import {
   resolveNitroBundlePath,
   warnIfNitroOutOfRange,
 } from './nitro.js';
-import { IPX_LAMBDA_HANDLER_SOURCE } from './ipx_lambda_template.js';
+import { IPX_LAMBDA_HANDLER_SOURCE, IPX_LAMBDA_PACKAGE_JSON } from './ipx_lambda_template.js';
+import { looksLikeSvg } from './ipx_allowlist.js';
+import { getProjectPackageInfo } from './shared/package_info.js';
 
 /**
  * Regression tests for the Nitro adapter internals that have caused
@@ -130,6 +137,23 @@ void describe('patchNitroHandlerForApiGateway', () => {
     );
   });
 
+  void it('falls back to the top-level event.httpMethod (an ALB Lambda-target event)', () => {
+    // An ALB event carries its method at the top level; neither
+    // `requestContext.http.method` (payload 2.0) nor
+    // `requestContext.httpMethod` (REST) is set.
+    const bundle = path.join(tmp, 'chunks', 'nitro', 'nitro.mjs');
+    writeFile(bundle, `const method = ${METHOD_PATTERN} || "get";\n`);
+    patchNitroHandlerForApiGateway(tmp);
+    const out = fs.readFileSync(bundle, 'utf-8');
+    const method = new Function('event', `${out.replace('const method =', 'return')}`);
+    assert.strictEqual(method({ httpMethod: 'POST', requestContext: { elb: {} } }), 'POST');
+    assert.strictEqual(method({ requestContext: { httpMethod: 'PUT' } }), 'PUT');
+    assert.strictEqual(method({ requestContext: { http: { method: 'PATCH' } } }), 'PATCH');
+    // Idempotent with the extra fallback too.
+    patchNitroHandlerForApiGateway(tmp);
+    assert.strictEqual(fs.readFileSync(bundle, 'utf-8'), out);
+  });
+
   void it('is idempotent — running twice does not double-patch', () => {
     const bundle = path.join(tmp, 'chunks', 'nitro', 'nitro.mjs');
     writeFile(bundle, `${RAW_PATH_PATTERN};\n${METHOD_PATTERN};\n`);
@@ -210,6 +234,135 @@ void describe('patchNitroHandlerForApiGateway', () => {
   });
 });
 
+/**
+ * The patcher rewrites request-shape expressions in Nitro's aws-lambda
+ * handlers by pattern, so a Nitro release that words them differently leaves
+ * the handler unpatched without an error. These tests take the handlers from
+ * the nitropack installed for the Nuxt test app (the one the Hosting E2E
+ * deploys), patch them, and call them with the event of each door.
+ */
+void describe('patchNitroHandlerForApiGateway — the installed nitropack handlers', () => {
+  const nuxtTestApp = path.resolve(
+    path.dirname(fileURLToPath(import.meta.url)),
+    '../../../../test-apps/hosting-ssr-nuxt',
+  );
+  // Bytes that are not valid UTF-8: decoding them to a string loses them.
+  const bytes = Buffer.from([0xff, 0xfe, 0x00, 0x80, 0x41]);
+
+  type LocalCall = { url: string; method: string; body: unknown };
+  type Handler = (event: unknown, second: unknown, third: unknown) => Promise<unknown>;
+
+  let tmp: string;
+  let restoreStderr: () => void;
+  beforeEach(() => {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'nitro-installed-'));
+    const original = process.stderr.write.bind(process.stderr);
+    process.stderr.write = (() => true) as typeof process.stderr.write;
+    restoreStderr = () => {
+      process.stderr.write = original;
+    };
+  });
+  afterEach(() => {
+    restoreStderr();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  /**
+   * Patch `file` as it would sit in a built server bundle and return the
+   * handler it exports, with Nitro's runtime replaced by stubs that record
+   * what the handler passes to `nitroApp.localCall`.
+   */
+  const patchedHandler = (file: string): { handler: Handler; calls: LocalCall[] } => {
+    const nitropack = getProjectPackageInfo('nitropack', nuxtTestApp);
+    assert.ok(nitropack, `nitropack is not installed for ${nuxtTestApp}; run npm ci at the repo root`);
+    const bundle = path.join(tmp, 'chunks', 'nitro', 'nitro.mjs');
+    fs.mkdirSync(path.dirname(bundle), { recursive: true });
+    fs.copyFileSync(path.join(nitropack.rootPath, 'dist/presets/aws-lambda/runtime', file), bundle);
+    patchNitroHandlerForApiGateway(tmp);
+
+    const calls: LocalCall[] = [];
+    const stubs: Record<string, unknown> = {
+      useNitroApp: () => ({
+        localCall: async (call: LocalCall) => {
+          calls.push(call);
+          return { status: 200, headers: {}, body: '' };
+        },
+      }),
+      withQuery: (input: string) => input,
+      normalizeLambdaIncomingHeaders: (headers: unknown) => headers,
+      normalizeLambdaOutgoingHeaders: () => ({}),
+      normalizeLambdaOutgoingBody: async () => ({ type: 'text', body: '' }),
+      normalizeCookieHeader: () => [],
+    };
+    const importRe = /import\s*(?:\{([\s\S]*?)\}\s*from\s*)?"[^"]+";/g;
+    const source = fs.readFileSync(bundle, 'utf-8');
+    const names = Array.from(source.matchAll(importRe)).flatMap((match) =>
+      (match[1] ?? '')
+        .split(',')
+        .map((name) => name.trim())
+        .filter(Boolean),
+    );
+    for (const name of names) {
+      assert.ok(
+        name in stubs,
+        `${file} of nitropack@${nitropack.version} imports ${name}, which this test does not stub: ` +
+          'the handler changed, so check the patcher against it',
+      );
+    }
+    const body = source
+      .replace(importRe, '')
+      .replace('export async function handler', 'async function handler')
+      .replace('export const handler', 'const handler');
+    const awslambda = {
+      streamifyResponse: (fn: unknown) => fn,
+      HttpResponseStream: { from: (stream: unknown) => stream },
+    };
+    const handler = new Function(...names, 'awslambda', `${body}\nreturn handler;`)(
+      ...names.map((name) => stubs[name]),
+      awslambda,
+    ) as Handler;
+    return { handler, calls };
+  };
+
+  const events = [
+    {
+      door: 'a REST API (payload 1.0)',
+      event: { path: '/api/upload', httpMethod: 'POST', requestContext: { httpMethod: 'POST' } },
+      method: 'POST',
+    },
+    {
+      door: 'an ALB Lambda target',
+      event: { path: '/api/upload', httpMethod: 'PUT', requestContext: { elb: {} } },
+      method: 'PUT',
+    },
+    {
+      door: 'payload 2.0 (HTTP API, Function URL)',
+      event: { rawPath: '/api/upload', requestContext: { http: { method: 'PATCH' } } },
+      method: 'PATCH',
+    },
+  ];
+
+  for (const file of ['aws-lambda.mjs', 'aws-lambda-streaming.mjs']) {
+    for (const { door, event, method } of events) {
+      void it(`${file}: gives the app the path, method and body bytes of ${door}`, async () => {
+        const { handler, calls } = patchedHandler(file);
+        // The second argument is the context of the buffered handler and the
+        // response stream of the streaming one.
+        await handler(
+          { ...event, headers: {}, body: bytes.toString('base64'), isBase64Encoded: true },
+          { write: () => true, end: () => undefined },
+          {},
+        );
+        assert.strictEqual(calls.length, 1);
+        assert.strictEqual(calls[0].url, '/api/upload');
+        assert.strictEqual(calls[0].method, method);
+        assert.ok(Buffer.isBuffer(calls[0].body), 'a base64 body must reach the app as bytes, not a string');
+        assert.deepStrictEqual(calls[0].body, bytes);
+      });
+    }
+  }
+});
+
 void describe('warnIfNitroOutOfRange', () => {
   let tmp: string;
   let stderrChunks: string[];
@@ -247,6 +400,15 @@ void describe('warnIfNitroOutOfRange', () => {
 
   void it('does NOT warn when nitropack is in the verified range', () => {
     writeNitropack('2.13.0');
+    warnIfNitroOutOfRange(tmp);
+    assert.ok(
+      !stderrChunks.join('').includes('outside the version range'),
+      `unexpected warning; stderr: ${stderrChunks.join('')}`,
+    );
+  });
+
+  void it('does NOT warn for nitropack 2.14, the Nitro that Nuxt 4.7 installs', () => {
+    writeNitropack('2.14.0');
     warnIfNitroOutOfRange(tmp);
     assert.ok(
       !stderrChunks.join('').includes('outside the version range'),
@@ -401,6 +563,70 @@ describe('parseNuxtImageDomains (image.domains allowlist scan)', () => {
   });
 });
 
+void describe('IPX_LAMBDA_HANDLER_SOURCE — SVG gate decides by content, not filename', () => {
+  // The extension check (isSvgPath) is bypassed by an SVG served from `/logo` or
+  // `/logo.png` (verified against a live ipx@3.1.1: served with image/svg+xml,
+  // `<set attributeName="onload">` intact — SVGO is an optimiser, not a sanitiser).
+  it('embeds the unit-tested looksLikeSvg verbatim (no hand-copied drift)', () => {
+    assert.ok(
+      IPX_LAMBDA_HANDLER_SOURCE.includes(`const looksLikeSvg = ${looksLikeSvg.toString()};`),
+      'handler must embed looksLikeSvg.toString() from ipx_allowlist.ts',
+    );
+  });
+
+  it('guards BOTH storages (S3 originals and remote httpStorage) with svgGuard', () => {
+    assert.match(IPX_LAMBDA_HANDLER_SOURCE, /storage: svgGuard\(s3IpxStorage\)/);
+    assert.match(IPX_LAMBDA_HANDLER_SOURCE, /httpStorage: svgGuard\(ipxHttpStorage\(/);
+    // The guard rejects with a 415 IPX surfaces as the response status.
+    assert.match(IPX_LAMBDA_HANDLER_SOURCE, /statusCode: 415/);
+  });
+
+  it('also refuses SVG output unless IMAGE_ALLOW_SVG is set (defense in depth)', () => {
+    assert.match(IPX_LAMBDA_HANDLER_SOURCE, /!allowSvg && \/image\\\/svg\/i\.test\(res\.headers\.get\('content-type'\)/);
+  });
+
+  it('keeps the extension check as a cheap pre-filter', () => {
+    assert.match(IPX_LAMBDA_HANDLER_SOURCE, /if \(isSvgPath\(source\) && !allowSvg\)/);
+  });
+});
+
+void describe('IPX_LAMBDA_HANDLER_SOURCE — remote fetch never follows redirects (SSRF)', () => {
+  // isRemoteSourceAllowed and the httpStorage `domains` list both validate only
+  // the caller-supplied URL. If the fetch followed a 3xx, an allowlisted host
+  // with an open redirect would reach any target — another host, or 127.0.0.1
+  // inside the Lambda sandbox — without re-validation (verified against a live
+  // ipx@3.1.1: the redirect target was fetched and its image returned).
+  it("configures httpStorage with fetchOptions { redirect: 'error' }", () => {
+    assert.match(
+      IPX_LAMBDA_HANDLER_SOURCE,
+      /ipxHttpStorage\(\{ domains: httpDomains, fetchOptions: \{ redirect: 'error' \} \}\)/,
+    );
+    // No other httpStorage wiring that could omit the guard.
+    assert.strictEqual(IPX_LAMBDA_HANDLER_SOURCE.match(/ipxHttpStorage\(/g)?.length, 1);
+  });
+
+  it('pins ipx to an exact version so the fetch semantics cannot float at deploy time', () => {
+    const pkg = JSON.parse(IPX_LAMBDA_PACKAGE_JSON) as { dependencies: Record<string, string> };
+    assert.match(pkg.dependencies.ipx, /^\d+\.\d+\.\d+$/, `ipx must be pinned exactly, got ${pkg.dependencies.ipx}`);
+  });
+
+  // GHSA-wq5f-xc86-pv6w: every sharp below 0.35.5 bundles a librsvg with a
+  // use-after-free that can lead to RCE on glibc Linux (the Lambda runtime).
+  it('pins sharp above GHSA-wq5f-xc86-pv6w, including the copy ipx itself depends on', () => {
+    const pkg = JSON.parse(IPX_LAMBDA_PACKAGE_JSON) as {
+      dependencies: Record<string, string>;
+      overrides?: Record<string, string>;
+    };
+    assert.ok(
+      semver.subset(pkg.dependencies.sharp, '>=0.35.5'),
+      `sharp range ${pkg.dependencies.sharp} admits versions below 0.35.5`,
+    );
+    // ipx@3.1.1 declares `sharp: ^0.34.3`; without an override npm nests a
+    // vulnerable copy under ipx/node_modules and ipx loads that one.
+    assert.strictEqual(pkg.overrides?.sharp, '$sharp');
+  });
+});
+
 void describe('IPX_LAMBDA_HANDLER_SOURCE — remote source support (issue #2)', () => {
   // The handler template is inline code shipped as a string; assert the
   // wiring that makes remote images work end-to-end.
@@ -409,7 +635,8 @@ void describe('IPX_LAMBDA_HANDLER_SOURCE — remote source support (issue #2)', 
     // IPX_RESOURCE_NOT_FOUND. It must be imported and wired, gated on the
     // allowlist domains.
     assert.match(IPX_LAMBDA_HANDLER_SOURCE, /ipxHttpStorage/);
-    assert.match(IPX_LAMBDA_HANDLER_SOURCE, /httpStorage: ipxHttpStorage\(\{ domains: httpDomains \}\)/);
+    // (wrapped in svgGuard so remote SVG bytes are rejected by content — see below)
+    assert.match(IPX_LAMBDA_HANDLER_SOURCE, /httpStorage: svgGuard\(ipxHttpStorage\(\{ domains: httpDomains, /);
     // Domains come from the same allowlist the handler enforces.
     assert.match(IPX_LAMBDA_HANDLER_SOURCE, /const httpDomains = \[/);
   });

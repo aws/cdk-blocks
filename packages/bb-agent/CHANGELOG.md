@@ -1,467 +1,246 @@
-# @aws-blocks/bb-agent
+# @aws-cdk-blocks/bb-agent
+
+## 1.0.0
+
+The first stable release. The changes since 1.0.0-rc.2 are listed below. The notes for every other change since 0.x are under 1.0.0-rc.0, 1.0.0-rc.1 and 1.0.0-rc.2.
+
+### Changes since `@aws-blocks/bb-agent` 0.x
+
+- The package is now `@aws-cdk-blocks/bb-agent`. Install it in place of `@aws-blocks/bb-agent`, and change the import specifiers.
+- be8864c: Check conversation ownership in `stream()`, `resume()`, `getConversation()` and `getPendingInterrupts()`, and scope `getChannel()` to the caller.
+- c4e4e67: Scope `inferenceOnly` sessions to the user by default.
+
+### Since 1.0.0-rc.2
+
+- 63e571c: Use AWS CDK Blocks consistently in starter apps, CLI messages, package metadata, and documentation. Package imports and commands are unchanged.
+
+## 1.0.0-rc.2
+
+### Patch Changes
+
+- cad7bb8: The Agent on AgentCore Runtime no longer fails every turn with `BLOCKS_RT_CALLBACK_URL not set` after a first deploy. A turn that arrives before the app config file is readable is rejected, so `stream()` throws.
+
+## 1.0.0-rc.1
+
+### Patch Changes
+
+- d380931: `createChat` and `useChat` no longer show the previous turn's answer as the new one when the chat reconnects before a turn has streamed any text. The client keeps waiting for the turn's own chunks.
+- e529b00: The README error examples import the error constants and `isBlocksError` from `aws-cdk-blocks`, which works in backend and client code.
+- 6b1086b: The `Agent` and `KnowledgeBase` READMEs are corrected and reorganized. Model presets and Bedrock access for `Agent` moved to `MODELS.md`, which ships in the package.
+
+## 1.0.0-rc.0
+
+### Major Changes
+
+- e50b9e9: **Breaking: every published package moves from the `@aws-blocks` scope to `@aws-cdk-blocks`, and `@aws-blocks/blocks` becomes the unscoped `aws-cdk-blocks`.**
+
+  To upgrade:
+
+  1. In `package.json`, replace `@aws-blocks/blocks` with `aws-cdk-blocks` and every other `@aws-blocks/` name with `@aws-cdk-blocks/`, for example `@aws-cdk-blocks/core`.
+  2. Make the same replacement in the specifier of every import.
+  3. Change each `Annotations.of(stack).acknowledgeWarning('@aws-blocks/…')` call to the `@aws-cdk-blocks/` prefix, or `cdk synth --strict` fails on the warning.
+  4. Keep the CDK context key `@aws-blocks/bb-data:encryptStorageByDefault` in `cdk.json` as it is, because renaming it makes CloudFormation replace the cluster.
+  5. If you publish a block, move its dependency from `@aws-blocks/core` to `@aws-cdk-blocks/core`.
+
+  No export or option moved, and the old `@aws-blocks/*` packages stop receiving releases.
+
+### Minor Changes
+
+- be8864c: **Breaking: `getConversation()`, `getPendingInterrupts()`, and `getChannel()` require the caller's `userId`, and `stream()` and `resume()` reject a conversation that user does not own.**
+
+  To upgrade:
+
+  1. Change `getPendingInterrupts(id)` to `getPendingInterrupts(id, { userId })`.
+  2. Change `getConversation(id)` to `getConversation(id, { userId })`.
+  3. Change `getChannel(channelId)` to `getChannel(channelId, { userId })`.
+  4. Create each conversation with `createConversationId()` before you pass its `conversationId` to `stream()`.
+  5. On AWS, pass a `conversationId` instead of reusing a `channelId` to keep memory across turns.
+  6. Reload chat sessions that were open across the upgrade.
+
+  Take the `userId` from the authenticated session, never from a request parameter.
+
+- c4e4e67: **Breaking: an `inferenceOnly` agent keys each session by the `userId` together with the `conversationId`, and requires `options.userId`.**
+
+  To upgrade:
+
+  1. Pass the authenticated user's id as `options.userId` to `stream()`, `resume()`, and `getChannel()`, which throw `AgentErrors.InvalidUsage` without one.
+  2. To key sessions by the `conversationId` alone, as before, set `sessionScope: 'shared'`, but only if callers can't choose the `conversationId` or `channelId`.
+
+  Sessions previously keyed by the bare `conversationId` are no longer resumed, and with `'shared'` an agent cannot use `resume()` or tools that set `needsApproval` or `interrupt`.
+
+### Patch Changes
+
+- 3d7479a: On reconnect, `createChat` and `useChat` end a turn that failed while the chat was disconnected and pass the recorded error to `onError`. They no longer keep loading for about 11 minutes and then report a timeout.
+- 36f3720: The stream no longer sends a `tool-call` chunk, or the `tool-result` chunk that follows, for a tool call that the user denied or that `maxToolIterations` stopped. Conversation history is unchanged.
+- 3994884: The docs explain why `needsApproval` defaults to `false` and when a tool should set it to `true`.
+- d51b8ee: An error thrown by an `untrustedOutput` tool reaches the model inside the same `<untrusted-data>` block as a successful result. Delimiter-shaped text is detected on an NFKC-normalized copy stripped of invisible characters, so lookalike delimiters can't close the block early.
+- d01c34c: Adds exports for the types `AgentBase`, `ConversationManagerConfig`, `MessageMetadata`, `GuardrailsConfig`, and `InferenceConfig` in `@aws-cdk-blocks/bb-agent`, `InferMessage` in `@aws-cdk-blocks/bb-realtime`, and `ApiNamespaceConstructor` and `AsyncAPI` in `@aws-cdk-blocks/core`.
+- 5f55dac: The user-agent tests name their parent auth block `Auth` instead of `AuthBasic`. No runtime change.
+- 6eaa40c: Bedrock's Anthropic use case details refusal is reported as `AgentErrors.ModelUnavailable` when it arrives as `ResourceNotFoundException`, as it does from `ConverseStream` on a new account. It reached clients as `StreamFailed` before.
+
+- 703238f: **Breaking: the scaffolded backend folder is `cdk-blocks/`, not `aws-blocks/`.**
+
+  To upgrade:
+
+  1. Rename the `aws-blocks/` directory to `cdk-blocks/`.
+  2. Change the `"workspaces"` entry that names it.
+  3. Change the `"name"` in its `cdk-blocks/package.json` to `cdk-blocks`.
+  4. Change every `from 'aws-blocks'` import to import `cdk-blocks`.
+  5. Rename an `aws-blocks/migrations` directory or set an explicit migrations path, because `DEFAULT_MIGRATIONS_ROOT` is now `./cdk-blocks/migrations`.
+
+  The reserved URL namespace, such as `/aws-blocks/api` and `/aws-blocks/auth/*`, keeps its path, so deployed routes and OAuth callback URLs keep working.
+
+- 9d69412: The docs state that session cookies default to `SameSite=Lax`, that an `inferenceOnly` agent still creates its S3 session bucket, and that `objectLock` can be added to a deployed `FileBucket` as an in-place update.
+- 0ff1e1f: The Agent docs describe the installed version. The `useChat` deprecation is stated in the present tense.
+- 6d3077e: `Agent`, `AsyncJob`, and `Realtime` compose `KVStore` instead of `DistributedTable`, and a deployed stack updates in place. Every read hides expired job-status records and connection records.
+- 42b84b2: Adds `getChannel(namespace, channel, { scope: 'exact' })`, whose token authorizes the channel only and none of its sub-channels. `publish()`, `subscribe()`, and `getChannel()` throw `RealtimeErrors.ValidationFailed` for a channel name that is empty or has an empty, `.`, or `..` segment.
+- 8e96367: `bb-agent` reports an unexpected error to the client as `Internal error` instead of the raw backend text, and `bb-email-client` `send()` errors have stable messages per `EmailErrors` code. The message of an `ApiError` or a branded Building Block error still reaches the client unchanged.
+- 58817b0: The IAM roles AWS Blocks creates scope every service-principal trust to the stack's account with `aws:SourceAccount` and `aws:SourceArn`. Synth warns about a role your app creates without them, and "Service-principal trust" in the `@aws-cdk-blocks/core` README shows how to resolve it.
+
+## 0.7.0
+
+### Minor Changes
+
+- d1d129f: Adds `untrustedOutput: true` for a tool, so the model treats the result as data, and a `guardrail` option on a Bedrock `ModelConfig` that attaches an Amazon Bedrock guardrail. `ModelConfig.guardrails` is deprecated because no provider ever applied it, and the agent logs a warning when it is set.
+- 88747f5: A Building Block's mock entry throws when it is loaded in a deployed environment, so bundle your backend with the `aws-runtime` export condition. `@aws-blocks/core/bb-utils` exports the check as `assertNotMockInDeployedEnv(bbName)`.
+- 1d58d60: Bedrock model-access refusals are reported as `AgentErrors.ModelUnavailable` with a message that explains what to do. `complete()` rejects with `ModelUnavailableException` instead of `StreamFailedException` for these failures and for health-check failures.
+- 23fc09f: Add optional inline or live JSON-file canned response dictionaries, with literal phrase matching and verbatim response text while preserving default responses and tool precedence.
+
+### Patch Changes
+
+- 5dc1d98: An `openai-api` model whose `endpoint` is a Bedrock Mantle URL and has no `apiKey` authenticates with the AWS credentials the agent runs with. `OPENAI_API_KEY` is not used for Mantle endpoints.
+- 48c35f6: `Agent` reads and writes its session state under the session bucket's real name, which `FileBucket` shortens when the `fullId` is over 63 characters.
+- dbe7df6: `realtimeTransport` calls the subscription's `unsubscribe` method on the subscription object. A `subscribe` adapter that returns a class instance no longer throws on cancel.
+- 943d405: The `cdk` entry of `@aws-blocks/bb-agent` exports the types that were missing from it, such as `AgentConfig`, `Message`, and `Conversation`, so backend code that imports them type-checks.
+- a3969b5: A Building Block runtime method called at the top level of a backend module throws `<Class>.<method>() cannot be called during CDK synth` instead of `TypeError: x is not a function`.
+- 48c35f6: The `cdk` and `browser` entry points export the names they were missing, so importing them during `cdk synth` or in a browser bundle no longer fails. The `browser` entries add the error constants `AgentErrors`, `AppSettingErrors`, `EmailErrors`, `FileBucketErrors`, and `LoggingErrors`.
+- d366907: Updates dependencies in a manual bump dated 2026-10-19.
+- 27c35e5: The docs state that `Secret` reads pick up rotated values after `cacheTtlSeconds`, not only on cold start, and that `EmailClient` validates recipient and size limits on AWS too. Other fixes cover the `useChat` anchor, `Pipeline` connection ARN examples, and the `KnowledgeBase` mock's chunking.
+- 33e8d73: The `Metadata.AWSToolsMetrics.AWSBlocks` template entry now also lists the Building Blocks used by the app (`bb=`) and a count of custom blocks (`custom=`).
+
+## 0.6.0
+
+### Minor Changes
+
+- da6d4c7: **Breaking: shared Blocks resources are scoped to the `BlocksStack` or `BlocksBackend` instead of the enclosing `cdk.Stack`.** An app that embeds a `BlocksBackend` inside a customer `cdk.Stack` and uses realtime or cron sees those resources replaced on upgrade. For realtime, the WebSocket API URL changes and the stack output key changes from `RealtimeWsUrl` to `BlocksRealtimeWsUrl<hash>`, so update scripts that read that output by name. Single-`BlocksStack` apps see no resource replacement.
+
+### Patch Changes
+
+- f8fbc6e: When a deployed `Agent`'s session snapshot cannot be read for a reason other than a missing object, `runAgent` logs the cause's `name`, `httpStatusCode`, and `requestId` at `error` level. The read still fails instead of starting a fresh conversation.
+- c20cbfd: The README documents the `Conversation` shape that `listConversations()` returns, and says that `createConversationId()` sets `name` to the conversation's UUID. For bb-auth-basic, the docs say that an app served through the Hosting block is same-origin, so `crossDomain` stays `false`.
+- 8f9510a: The README documents the order `getConversation()` returns, the persisted `Message.metadata` shape, the row sequence of a tool-approval turn, and Bedrock model access.
+- fbef372: The `Converse`/`ConverseStream` inference requests of the Agent carry the Blocks user-agent chain in `x-amz-user-agent`. Strands joins the chain into one section, so each `aws-blocks/<version>` and `bb/<Name>-<version>` token appears as a substring.
+- 3a7eb9e: The `cdk` entry points export the runtime values they were missing, such as `InterruptError` in `@aws-blocks/bb-agent` and `BatchSubmitFailedError` in `@aws-blocks/bb-async-job`. Importing them in a backend file no longer crashes `cdk synth`.
+- 023f02c: An internal refactor routes the remaining per-package errors through core's `blocksError`. Two realtime timeout rejections that were unbranded are now wire-safe.
+
+## 0.5.0
+
+### Minor Changes
+
+- 8da1d1f: Adds `createChat({ transport, api })` and `realtimeTransport(...)`, a client streaming API that keeps the same frontend code across runtimes. The `useChat` client hook is marked `@deprecated`, superseded by `createChat`.
+- 7c24547: **Breaking: `ChatMessage` from `@aws-blocks/bb-agent/client` is the discriminated union that `createChat` uses, and its `metadata` is no longer `Record<string, any>`.** Narrow by `role` before you read approval metadata, as in `if (m.role === 'approval') m.metadata?.approved`. `useChat.loadConversation` returns `undefined` for non-object metadata on a `user` or `assistant` message.
+- de3c17c: Adds an optional `refresh` callback to `UseChatOptions` and `CreateChatOptions`, which the transport calls before each reconnect to get fresh tokens, so a subscription can outlive the token TTLs. `refresh` must resolve to the raw channel descriptor, not a hydrated channel client.
+- 9608dce: `createChat`, `realtimeTransport`, and `useChat` survive a mid-turn Realtime WebSocket disconnect and reconnect. `sendMessage` and `respondToInterrupt` reset `loading` and call `onError` when the underlying RPC rejects.
+
+### Patch Changes
+
+- 3fac52c: The Agent's Bedrock SDK clients, `BedrockAgentCoreClient` and `BedrockClient`, send the Blocks user-agent chain like the other Building Blocks.
+- 757d4a9: `@aws-blocks/core` forwards the `x-blocks-user-agent` header that native clients send into the AWS SDK user agent, and exports the `installClientUserAgent` SDK middleware. Kotlin callers are attributed first, and Swift and Dart follow.
+- a23b8d8: **Breaking: a plain `Error` thrown from an API method reaches the client as a generic `500` with `"Internal error"` instead of its raw message.** To send a specific status, name, and message to the client, throw an `ApiError`, for example `new ApiError("Todo not found", 404, { name: "TodoNotFoundException" })`. Building Block errors keep their name and message on the wire.
 
 ## 0.4.1
 
 ### Patch Changes
 
-- 5eee114: Add npm keywords for discoverability via `npm search keywords:aws-blocks`
-  
-  Every published package now carries an npm `keywords` array: the shared `aws-blocks`
-  discovery tag plus 2–5 functional keywords describing the package's domain and the
-  AWS services it uses (e.g. `realtime`, `websocket`, `pubsub` for `bb-realtime`;
-  `ci-cd`, `pipelines`, `deployment` for `pipeline`). Metadata only — no runtime,
-  API, or behavior change.
-- 6496713: Simplify VPC implementation: replace `registerVpcEndpoint` (instanceof-based) with two explicit methods (`registerVpcGatewayEndpoint` / `registerVpcInterfaceEndpoint`), simplify `BlocksVpcOptions` to `{ network, subnets?, provisionEndpoints? }`, and strip persistent test VPC to bare minimum.
-- 0385f7e: `useChat`: widen `UseChatOptions.api.sendMessage` and `resume` return types from `Promise<void>` to `Promise<unknown>`.
-  
-  The natural backend methods return objects (`agent.stream()` → `{ channelId }`, `resume` wrappers → `{ ok: true }`), but `Promise<{ channelId }>` is not assignable to `Promise<void>` (TS2322), which forced customers into an await-and-discard wrapper. `useChat` awaits both calls only for completion and discards the resolved value, so `Promise<unknown>` — assignable-from both object results and `void` — lets natural-shape backends wire up directly while existing `void`-returning backends keep compiling. Type-only change; no runtime behavior change.
-- daf523a: docs(bb-agent): add a concrete React `useChat` example
-  
-  The `useChat` docs only showed the framework-agnostic callback form and warned
-  that it is "a factory function, not a React hook — call it once, not on every
-  render," without demonstrating the fix. Added a primary React example that holds
-  the instance in a `useRef` (created lazily so it survives re-renders), bridges
-  `onMessagesChange` / `onLoadingChange` into `useState`, cleans up with
-  `chat.destroy()` on unmount, and renders messages plus a send handler — directly
-  resolving the "call once" footgun. Included a one-line Next.js note (same
-  component, keep the `'use client'` directive) and kept the existing
-  framework-agnostic example as the baseline.
-- 6496713: feat(core): constructor-forced VPC requirements, lazy VPC, and Database subnet control
-  
-  Continues the VPC review follow-ups (net-new, unreleased VPC feature).
-  
-  **Building Blocks declare VPC requirements via the constructor, not a method.**
-  `BuildingBlockScope` is no longer abstract: its constructor takes the block's VPC
-  requirements (a value, or a callback for values that depend on `fullId`) and
-  registers them in a central per-stack registry. This keeps the compile-time
-  forcing the previous `abstract getVpcRequirements()` provided — a block can't
-  silently omit its requirements — without a standing method on every subclass, and
-  gives the framework one place to read, deduplicate, and answer "does anything here
-  need a VPC?". All Building Blocks were migrated to pass requirements to `super()`.
-  
-  **VPC is now a derived resource, not a hard prerequisite.** A block that cannot
-  function without a VPC declares `requiresVpc: true`; when one is needed and the
-  customer didn't bring their own, Blocks lazily creates a single shared VPC
-  (generalizing the create-if-absent behavior `bb-data` already used for Aurora) and
-  emits a notice about the NAT cost. Setting `defaults.vpc = { network }` remains the
-  bring-your-own override.
-  
-  **`Database` accepts an optional `subnets` placement.** A CDK-free mirror of
-  `ec2.SubnetSelection` (tier as a string, subnets by id) lets you steer where the
-  Aurora cluster lands — for a bring-your-own VPC that lacks an isolated tier, or a
-  compliance requirement to use specific subnets. Omit it to keep the default
-  (prefer isolated, fall back to `private-with-egress`).
-- Updated dependencies [2806ae2]
-- Updated dependencies [f552ebe]
-- Updated dependencies [9aa0814]
-- Updated dependencies [012cd89]
-- Updated dependencies [5eee114]
-- Updated dependencies [d7312f9]
-- Updated dependencies [21443ba]
-- Updated dependencies [acd1628]
-- Updated dependencies [6496713]
-- Updated dependencies [6496713]
-- Updated dependencies [6496713]
-- Updated dependencies [6496713]
-- Updated dependencies [6496713]
-- Updated dependencies [302090a]
-  - @aws-blocks/core@0.5.0
-  - @aws-blocks/bb-distributed-table@0.2.0
-  - @aws-blocks/bb-file-bucket@0.2.1
-  - @aws-blocks/bb-logger@0.2.0
-  - @aws-blocks/bb-realtime@0.2.1
+- 5eee114: Every published package carries an npm `keywords` array with the shared `aws-blocks` tag, so `npm search keywords:aws-blocks` finds it.
+- 6496713: Replaces `registerVpcEndpoint` with `registerVpcGatewayEndpoint` and `registerVpcInterfaceEndpoint`, and reduces `BlocksVpcOptions` to `{ network, subnets?, provisionEndpoints? }`.
+- 0385f7e: `UseChatOptions.api.sendMessage` and `resume` are typed to return `Promise<unknown>` instead of `Promise<void>`, so you can pass a backend method that returns an object without a wrapper.
+- daf523a: The `useChat` docs have a React example that holds the instance in a `useRef` and cleans up with `chat.destroy()` on unmount.
+- 6496713: A Building Block passes its VPC requirements to the `BuildingBlockScope` constructor, and Blocks creates one shared VPC when a block declares `requiresVpc: true` and you bring none. `Database` accepts an optional `subnets` placement for its Aurora cluster.
 
 ## 0.4.0
 
 ### Minor Changes
 
-- 9111c0c: feat(bb-agent): cap model and tool calls per turn to bound runaway cost
-  
-  Adds two per-turn safety caps to `AgentConfig`, both defaulting to `20`:
-  
-  - `maxLlmCalls` — the maximum number of model (Bedrock) invocations in a single
-    turn. Model calls are the unit Bedrock bills for, so this is the most direct
-    guard against an agent that loops its reason→act cycle indefinitely; because
-    every tool round needs a model call, it transitively bounds tool loops too.
-  - `maxToolIterations` — the maximum number of tool calls in a single turn
-    (parallel tool batches count each call).
-  
-  When either cap is exceeded the turn is cancelled and the client receives an
-  `error` chunk (so `complete()` rejects) instead of `done`. Both caps are
-  enforced with in-loop Strands hooks, so they work identically on every compute
-  target with no cross-process signaling.
-  
-  Behavior change: turns are now capped at 20 model calls and 20 tool calls by
-  default. This is generous for a single turn, but agents that legitimately reason
-  over many steps or chain many tools must raise `maxLlmCalls` /
-  `maxToolIterations`, or set a cap to `false` to disable it. The caps bound call
-  *count*, not tokens or wall-clock — pair them with a billing or CloudWatch alarm
-  on Bedrock spend for real cost protection.
-  
-  This is a `minor` bump. Every package here is pre-1.0, where `minor` is this
-  repo's signal for a change that can alter existing behavior. The two options are
-  new and optional and there's an opt-out (raise the cap, or set it to `false`),
-  but the new default changes the runtime behavior of every existing agent — a
-  turn that legitimately exceeds 20 model or tool calls is now cut off unless the
-  customer opts out — so it ships as `minor` rather than `patch` to surface that
-  clearly. The counts cover a whole logical turn: they live in the agent's
-  persisted session state, and the per-turn reset is keyed on a turn id applied
-  lazily (the session snapshot is restored inside `stream()`, so an up-front reset
-  would be overwritten and the budget would leak into the next turn), so a turn
-  paused on a human-in-the-loop interrupt keeps its budget across `resume()` while
-  a new message always starts a fresh one. A cap value must be a positive integer
-  or `false`; anything else throws `InvalidModelConfigException`. The umbrella
-  `@aws-blocks/blocks` gets the same bump because it re-exports `AgentConfig`.
-- fe0f04a: feat(bb-agent): run the streaming loop on AgentCore Runtime (keeping Realtime)
-  
-  The Strands agent loop now runs on a **Bedrock AgentCore Runtime** (sessions up to 8h, warm,
-  managed) instead of an AsyncJob-triggered Lambda — lifting the 15-minute per-turn ceiling — while
-  **keeping the Realtime BB** as the streaming transport, so chunks reach the browser exactly as
-  before. `stream()`/`resume()` call `InvokeAgentRuntime`, which starts the turn as a background
-  async task and returns immediately (the microVM stays alive via `HealthyBusy` while the loop runs
-  and publishes chunks to Realtime as the shared Blocks execution role). Locally the loop still runs
-  in-process against the mock Realtime.
-  
-  - **No client-facing API change:** `stream()`/`resume()`/`getChannel()`, the `chunks` Realtime
-    channel, and the `useChat` subscribe contract are unchanged.
-  - AgentCore provisioning is self-contained in `AgentCoreRuntime` (co-bundle + `Runtime` via
-    `fromCodeAsset`, plus the handler's `InvokeAgentRuntime` permission) so it can later fold into a
-    per-BB compute abstraction. The loop runs **as the shared Blocks execution role** (the same role
-    the Lambda handler runs as), so it inherits every Building Block's grants (including Realtime
-    publish and other BBs an agent's tools touch). `AgentCoreRuntime` adds to that shared role only
-    what's AgentCore-specific: the `bedrock-agentcore` assume-role trust (scoped by
-    `aws:SourceAccount`/`aws:SourceArn`), Bedrock model access, and the handler's `InvokeAgentRuntime`
-    permission — so core stays BB-agnostic and a Realtime-only app never trusts AgentCore.
-  - **Removed** the internal AsyncJob (and the `@aws-blocks/bb-async-job` dependency); bumped
-    `@strands-agents/sdk` to `^1.7.0` and added `bedrock-agentcore` + `@aws-sdk/client-bedrock-agentcore`.
-  
-  Deployment note: this changes the deployed infra shape (adds an AgentCore Runtime, removes the
-  agent's SQS queue). The runtime is injected the config location (`BLOCKS_CONFIG_BUCKET`/
-  `BLOCKS_CONFIG_KEY`, via core's `getConfigLocation()`) so its `loadConfigToProcessEnv()` loads the same
-  full app config as the handler — this delivers the Realtime callback URL and any other config-backed BB
-  value a tool touches.
-- 2cb9d74: refactor(bb-agent): remove inert `structuredOutput` field from `AgentConfig`
-  
-  `AgentConfig` declared `structuredOutput?: z.ZodType`, but the field was never
-  implemented, read, or consumed anywhere — no JSDoc, no consumer, no docs, no
-  tests. It advertised a capability that does not exist, so setting it was a silent
-  no-op. The declaration is removed (along with its line in the generated
-  `API.md` report); no runtime behavior changes, because nothing ever read it.
-  
-  Structured output remains a planned future LLM-BB feature, tracked separately.
-  This change only deletes the dead placeholder surface — it does not add or design
-  any real structured-output support.
-  
-  This is a `minor` bump. Removing a property from an exported interface is a
-  breaking change to the public type surface, but every package here is pre-1.0,
-  where this repo's convention is that `minor` — not `major` — is the signal for a
-  breaking or behavior-altering change (see the `maxLlmCalls`/`maxToolIterations`
-  caps, which shipped as `minor` for exactly that reason). Practically the blast
-  radius is a compile error only: code that set `structuredOutput` was already
-  getting no-op behavior, so the error points at configuration that never did
-  anything and the fix is to delete it. The umbrella `@aws-blocks/blocks` gets the
-  same bump because it re-exports `AgentConfig`.
+- 9111c0c: Adds `maxLlmCalls` and `maxToolIterations` to `AgentConfig`, which cap model and tool calls per turn and both default to `20`. A turn over a cap is cancelled with an `error` chunk, so raise the cap or set it to `false` for agents that need more.
+- fe0f04a: The Agent's streaming loop runs on a Bedrock AgentCore Runtime instead of an AsyncJob-triggered Lambda, which lifts the 15-minute per-turn ceiling with no client-facing API change. Deploying adds an AgentCore Runtime and removes the agent's SQS queue.
+- 2cb9d74: **Breaking: `structuredOutput` is removed from `AgentConfig`.** The field never did anything, so delete it from your configuration.
 
 ### Patch Changes
 
-- d8a3901: Improve the local-dev `canned` provider's tool support with two optional tool hints (ignored by real providers) and schema-default awareness:
-  
-  - `cannedExamples` — realistic tool input, shallow-merged over generated placeholders instead of the generic `sample` values.
-  - `cannedTriggers` — extra keyword phrases that trigger a tool beyond its name (single- and multi-word phrases match on word boundaries, so `'log in'` won't fire on `"backlog in"`; internal whitespace is flexible).
-  - Generated placeholder input now respects schema `default` values (from Zod `.default()`).
-  
-  Also fixes three pre-existing rough edges in the same provider:
-  
-  - Generated input now resolves `const`, `enum`, and `anyOf`/`oneOf` (Zod union) properties. Previously a property that was a union, a const, or untyped and carried no `default` matched no branch and was dropped — and a *required* field of that shape made the emitted call fail schema validation before the tool ran. A required field of an otherwise unrecognized shape now falls back to a string; optional ones stay omitted, since absence is valid there.
-  - The canned *text* responses (`weather`/`order`/`help`) now match on word boundaries like tool matching does, so `"reorder"` no longer returns the order response and `"helper"` no longer returns the help response.
-  - A `cannedExamples` key that isn't a field of the tool's schema now logs a one-time warning naming the tool and field, since it is almost always a typo. It never throws and the value is still sent — a bad hint must not break local dev.
-  
-  Patch (not minor) per the pre-1.0 caret convention — the change is additive and backward-compatible.
-- 4a830a6: feat: route event-block resources to their resolved compute
-  
-  AsyncJob, CronJob, and Realtime now attach their compute-bound resources to a
-  compute resolved at synth rather than the stack's shared handler:
-  
-  - AsyncJob attaches its SQS event source to the resolved compute's function;
-  - CronJob points its EventBridge Scheduler target at the resolved compute's function;
-  - Realtime binds its shared WebSocket API integrations to the stack's **default**
-    compute (its routes are a stack-level singleton) and grants `postToConnection`
-    to the shared execution role, so `publish()` works from any compute.
-  
-  Each block requires a Lambda compute today and fails at synth with a typed
-  `UnsupportedCompute` error (assertable via `isBlocksError`) on any other type.
-  The check uses a duplicate-copy-safe brand (`LambdaCompute.isLambdaCompute`,
-  backed by a `Symbol.for` marker) instead of `instanceof`, so it does not misfire
-  when two copies of `bb-lambda-compute` resolve in one dependency tree.
-  
-  On the default single-Lambda setup the resolved/default compute is the stack's
-  default, whose function is the shared handler — so this is non-breaking with no
-  change to synthesized infrastructure. AsyncJob also grants SQS send to the shared
-  execution role rather than the handler directly.
-  
-  New public surface (hence `minor`):
-  
-  - `@aws-blocks/core` exports `blocksError(name, message)` (the producer half of
-    the `isBlocksError` contract) and `sanitizeConfigKey(id)` from `./bb-utils`
-    (the single env-var-key sanitizer both config writers and runtime readers use).
-  - `@aws-blocks/bb-lambda-compute` adds a `./cdk` subpath exposing the CDK-typed
-    `LambdaCompute` and its `LambdaCompute.isLambdaCompute` guard.
-  - `bb-async-job` / `bb-cron-job` / `bb-realtime` add an `UnsupportedCompute`
-    error member.
-  
-  `@aws-blocks/bb-agent` builds AsyncJob and Realtime internally, so its CDK test
-  moves onto the `BlocksStack.create` harness instead of a handler-only stub.
-  Test-only change — no runtime behavior change to the Agent.
-- Updated dependencies [1b66571]
-- Updated dependencies [df667c5]
-- Updated dependencies [df667c5]
-- Updated dependencies [64ddd74]
-- Updated dependencies [df667c5]
-- Updated dependencies [646614b]
-- Updated dependencies [c45eb92]
-- Updated dependencies [8de4a56]
-- Updated dependencies [4a830a6]
-- Updated dependencies [f2f186c]
-- Updated dependencies [46b7c89]
-- Updated dependencies [1da58fd]
-  - @aws-blocks/bb-file-bucket@0.2.0
-  - @aws-blocks/core@0.4.0
-  - @aws-blocks/bb-logger@0.1.6
-  - @aws-blocks/bb-realtime@0.2.0
-  - @aws-blocks/bb-distributed-table@0.1.7
+- d8a3901: Adds two optional tool hints for the local-dev `canned` provider, `cannedExamples` and `cannedTriggers`, and generated placeholder input respects schema `default` values. The canned text responses match on word boundaries, so `"reorder"` no longer returns the order response.
+- 4a830a6: AsyncJob, CronJob, and Realtime attach their resources to a compute resolved at synth, and fail synth with an `UnsupportedCompute` error on anything but a Lambda compute. `@aws-blocks/core` exports `blocksError(name, message)` and `sanitizeConfigKey(id)`.
 
 ## 0.3.5
 
 ### Patch Changes
 
-- 5798492: feat(bb-async-job): batch SQS messages by default, with a configurable batching window
-  
-  `AsyncJob` triggered its Lambda with `batchSize: 1`, so every queued job cost a
-  full invocation. The default is now `batchSize: 10` with a new
-  `maxBatchingWindowSeconds` option (0–300, default 5) that trades latency for
-  fuller batches. SQS partial batch failure reporting is always enabled, so only
-  the failed records of a batch are redelivered.
-  
-  Both options are now range-checked in the `AsyncJob` constructor, so an
-  out-of-range value fails fast at synth time with `InvalidOptionException` naming
-  the option instead of surfacing as an opaque CloudFormation error mid-deploy:
-  `batchSize` must be 1–10 without a batching window (1–10000 with one), and
-  `maxBatchingWindowSeconds` must be 0–300.
-  
-  Retry semantics are unchanged. SQS tracks `ApproximateReceiveCount` per message
-  and partial batch responses redeliver only failed records, so `maxRetries` still
-  means "attempts for this message" and the DLQ `maxReceiveCount` keeps its
-  meaning at any batch size.
-  
-  This is a `patch` bump. Every package here is pre-1.0, where a `minor` bump is
-  this repo's signal for a breaking change; this change is not breaking — the new
-  default is a behavior change with an opt-out (`batchSize: 1` /
-  `maxBatchingWindowSeconds: 0`), and both options are new and optional. The
-  umbrella `@aws-blocks/blocks` gets the same bump because it re-exports
-  `AsyncJob` and `AsyncJobOptions`.
-  
-  `@aws-blocks/core/cdk` now exports `SHARED_HANDLER_TIMEOUT_SECONDS`, the shared
-  handler Lambda's timeout, so resources that must size their own timeouts against
-  it stop re-hardcoding `900`.
-  
-  The main queue's visibility timeout is now `SHARED_HANDLER_TIMEOUT_SECONDS + maxBatchingWindowSeconds`
-  seconds instead of a flat `900`. A message becomes invisible when the poller
-  receives it, before the batching window elapses and before the handler runs, so
-  a flat 900s let SQS redeliver a message whose invocation was still running.
-  
-  `bb-agent` opts out of the new defaults with `batchSize: 1` and
-  `maxBatchingWindowSeconds: 0`. It submits an internal job per interactive agent
-  turn (plus a second on HITL resume) and the caller is blocked on that job
-  starting, so a batching window would add up to 5s of latency to a human-facing
-  path; `batchSize: 1` also keeps one failing turn from sharing a batch with
-  others, which matters because the handler is not idempotent. Both the runtime
-  and CDK construction sites set the same options so they synthesize an identical
-  event source mapping.
-- 309a236: refactor(bb): attach IAM grants to the shared execution role
-  
-  Data and auth blocks now grant permissions to the shared Blocks execution role
-  (`this.executionRole`) instead of the handler function directly. Grants land on
-  the same role the handler assumes, so the effective runtime permissions are
-  identical — this decouples IAM wiring from the concrete Lambda function ahead of
-  the multi-compute model.
-  
-  For `bb-distributed-data`, the DSQL endpoint and region now flow through the
-  config registry (loaded into `process.env` at cold start, like every other
-  block) rather than being set as direct handler environment variables, and the
-  migration Lambda maps the shared execution role's ARN.
-- Updated dependencies [5798492]
-- Updated dependencies [ca8cfb6]
-- Updated dependencies [08ab129]
-- Updated dependencies [f00adb0]
-- Updated dependencies [f00adb0]
-- Updated dependencies [309a236]
-- Updated dependencies [08ab129]
-- Updated dependencies [9d4ccea]
-- Updated dependencies [5bfae0a]
-- Updated dependencies [0ac3879]
-- Updated dependencies [e4dac4a]
-  - @aws-blocks/core@0.3.0
-  - @aws-blocks/bb-async-job@0.1.5
-  - @aws-blocks/bb-distributed-table@0.1.6
-  - @aws-blocks/bb-file-bucket@0.1.5
-  - @aws-blocks/bb-realtime@0.1.5
-  - @aws-blocks/bb-logger@0.1.5
+- 5798492: `AsyncJob` batches SQS messages with a default `batchSize: 10`, up from `batchSize: 1`, and a new `maxBatchingWindowSeconds` option with a default of 5. Set `batchSize: 1` and `maxBatchingWindowSeconds: 0` to opt out.
+- 309a236: Data and auth blocks grant permissions to the shared Blocks execution role instead of the handler function. The effective runtime permissions are identical.
 
 ## 0.3.4
 
-### Patch Changes
-
-- Updated dependencies [7b4c62d]
-- Updated dependencies [5262062]
-- Updated dependencies [3614a09]
-- Updated dependencies [5262062]
-- Updated dependencies [406ba89]
-- Updated dependencies [5071079]
-- Updated dependencies [8966cfb]
-- Updated dependencies [b11a75b]
-  - @aws-blocks/core@0.2.0
-  - @aws-blocks/bb-distributed-table@0.1.5
-  - @aws-blocks/bb-realtime@0.1.4
-  - @aws-blocks/bb-async-job@0.1.4
-  - @aws-blocks/bb-file-bucket@0.1.4
-  - @aws-blocks/bb-logger@0.1.4
+Dependency updates only.
 
 ## 0.3.3
 
 ### Patch Changes
 
-- feb5be4: Regenerate the API report to match the current `BedrockModels` source (the committed `API.md` had drifted from the model-id constants). No source or runtime change.
-- Updated dependencies [5b2aede]
-- Updated dependencies [b48aaec]
-- Updated dependencies [ac0966a]
-- Updated dependencies [9de27dd]
-- Updated dependencies [8e96d87]
-- Updated dependencies [58f77dd]
-- Updated dependencies [bd59e60]
-- Updated dependencies [f583c75]
-- Updated dependencies [2d3dfdc]
-- Updated dependencies [3c56267]
-  - @aws-blocks/bb-distributed-table@0.1.4
-  - @aws-blocks/core@0.1.17
-  - @aws-blocks/bb-file-bucket@0.1.3
-  - @aws-blocks/bb-async-job@0.1.3
-  - @aws-blocks/bb-logger@0.1.3
+- feb5be4: Regenerates the `API.md` report to match the current `BedrockModels` source, with no source or runtime change.
 
 ## 0.3.2
 
 ### Patch Changes
 
-- c4313cd: Fix `ERR_MODULE_NOT_FOUND` on a fresh `create-blocks-app` scaffold by making required runtime packages real dependencies of the block that actually loads them. npm does not install peer dependencies of transitive dependencies, so these never landed in `node_modules`.
-
-  - `kysely` → dependency of `@aws-blocks/data-common`. `data-common` is the only package that imports and instantiates `kysely` (in its Kysely adapter); `bb-data` and `bb-distributed-data` merely re-export `createKyselyAdapter` and keep `kysely` as a peer, which is now satisfied transitively via `data-common`. Promoting it on `data-common` alone guarantees a single hoisted instance and installs it for any app that pulls a data block.
-  - `@opentelemetry/api` → dependency of `@aws-blocks/bb-agent`. It is a non-optional peer of `@strands-agents/sdk`, which the Agent block loads at runtime, so it must be installed whenever `bb-agent` is present.
-
-  Both packages have zero runtime dependencies and no install scripts, so this adds no transitive tree.
-
-- 997c736: Lazy-load the Strands SDK in the Agent block so that importing `@aws-blocks/blocks` no longer eagerly loads `@strands-agents/sdk` and its non-optional `@modelcontextprotocol/sdk` / `@opentelemetry/api` peers.
-
-  The `@aws-blocks/blocks` umbrella re-exports `Agent` statically, so a fresh scaffold that never instantiates an agent previously failed on the first `npm run dev` with `ERR_MODULE_NOT_FOUND` for those packages. The Strands runtime is now imported on first agent execution (via a cached dynamic `import()`), so it stays off the module **load path** of apps that don't use an agent — those apps run without the packages installed.
-
-  Scope / follow-up: this removes the packages from the _load path_, not from the _install set_. Apps that actually use an Agent block still need `@strands-agents/sdk`'s non-optional peers (`@modelcontextprotocol/sdk`, `@opentelemetry/api`) installed, because Strands imports them when it loads on first agent execution and npm does not auto-install peers of transitive dependencies. Those are supplied to agent-using apps by the Agent scaffold template (and documented for manual installs) rather than promoted to `dependencies` here, which would pull Strands' ~10 MB transitive tree into every app. No public API change.
+- c4313cd: A fresh `create-blocks-app` scaffold no longer fails with `ERR_MODULE_NOT_FOUND`. `kysely` is a dependency of `@aws-blocks/data-common`, and `@opentelemetry/api` is a dependency of `@aws-blocks/bb-agent`.
+- 997c736: Importing `@aws-blocks/blocks` no longer loads `@strands-agents/sdk`, so an app that doesn't use an agent runs without it installed. Apps that use an Agent block still need `@modelcontextprotocol/sdk` and `@opentelemetry/api` installed.
 
 ## 0.3.1
 
 ### Patch Changes
 
-- cfe6cb0: fix(bb-agent): use the Lambda execution region for S3Storage (#120)
-
-  The deployed Agent constructed Strands' `S3Storage` without a `region`, so it defaulted to `us-east-1` and hard-pinned the snapshot S3 client there. Because the session bucket is created in the deploy region, any deployment outside `us-east-1` failed snapshot reads/writes with a cross-region 301 `PermanentRedirect`. `S3Storage` is now constructed with `region: process.env.AWS_REGION` — which the Lambda runtime always sets to the function's region — so snapshots resolve against the correct regional endpoint. `region` and `s3Client` are mutually exclusive in `S3StorageConfig`, so only `region` is passed.
+- cfe6cb0: The deployed Agent reads and writes snapshots in the function's region. Before, any deployment outside `us-east-1` failed with a cross-region 301 `PermanentRedirect`.
 
 ## 0.3.0
 
 ### Minor Changes
 
-- 179817f: feat(bb-agent): make model config optional, default to BedrockModels.BALANCED
-
-  The `model` field in AgentConfig is now optional. When omitted, the agent
-  defaults to `BedrockModels.BALANCED` for deployment and the canned provider
-  for local development.
-
-### Patch Changes
-
-- Updated dependencies [e839301]
-  - @aws-blocks/core@0.1.10
+- 179817f: The `model` field in AgentConfig is optional. When omitted, the agent uses `BedrockModels.BALANCED` for deployment and the canned provider for local development.
 
 ## 0.2.1
 
 ### Patch Changes
 
-- c6ba244: fix(bb-agent): add toJSON() to AgentStreamResult
-
-  `AgentStreamResult` now serializes to `{ channelId, channel: null }` when returned from API methods. Previously `channel` serialized to an empty object `{}`; it is now explicitly `null` to signal it is server-side only.
+- c6ba244: `AgentStreamResult` serializes to `{ channelId, channel: null }` when returned from API methods. Previously `channel` serialized to an empty object `{}`.
 
 ## 0.2.0
 
 ### Minor Changes
 
-- ce61bb7: refactor(bb-agent): capability-based model presets with global inference profiles
-
-  New presets:
-
-  - `BALANCED` (Claude Sonnet 4.6): recommended default for most workloads
-  - `SMART` (Claude Opus 4.8): highest capability for hardest tasks
-  - `FAST` (Claude Haiku 4.5): lowest latency
-
-  All presets use `global.` inference profiles for region-agnostic deployment.
-
-  Deprecated (non-removing): `DEFAULT` resolves to `BALANCED`, `BUDGET` and `MICRO` resolve to `FAST`. Note this changes the underlying model for existing callers — `DEFAULT` moves from Opus to Sonnet, and `BUDGET`/`MICRO` move from Amazon Nova Pro/Lite to Claude Haiku, so cost and latency profiles differ. The symbols still resolve (no type break), but migrate to `BALANCED`/`FAST` (or a region-scoped profile) explicitly to pin the model you want.
+- ce61bb7: Adds the model presets `BALANCED`, `SMART`, and `FAST`, and deprecates `DEFAULT`, `BUDGET`, and `MICRO`. `DEFAULT` resolves to `BALANCED`, moving from Opus to Sonnet, and `BUDGET` and `MICRO` resolve to `FAST`, moving from Amazon Nova to Claude Haiku, so use the new names.
 
 ### Patch Changes
 
-- f946736: fix(bb-agent): treat empty channelId as unset in stream()
-
-  An empty `channelId` now falls back to `conversationId` or a random UUID, preventing all streams from sharing the same channel. Empty strings are treated as unset rather than used literally.
+- f946736: `stream()` treats an empty `channelId` as unset and falls back to `conversationId` or a random UUID, so streams no longer share one channel.
 
 ## 0.1.3
 
 ### Patch Changes
 
-- ba3bf7b: docs: add per-package DESIGN.md documents
-
-  Adds a `DESIGN.md` to each building-block package describing its architecture, API surface, mock implementation, and key design decisions.
-
-  - Each document is cross-checked against the current source so identifiers, environment variables, error names, and described behavior match the implementation.
-  - Each `DESIGN.md` is listed in its package's `files` array so it ships on npm alongside `README.md`.
-  - For consistency, `bb-auth-cognito`'s document lives at the package root like every other package.
-  - Bumps the umbrella `@aws-blocks/blocks` package so its bundled `docs/` — assembled from these block READMEs at build time — republishes with a fresh version. Its packed content changes whenever the READMEs change, but the version was previously left untouched, which tripped the publish integrity guard.
-
-- Updated dependencies [ba3bf7b]
-  - @aws-blocks/bb-async-job@0.1.2
-  - @aws-blocks/bb-distributed-table@0.1.3
-  - @aws-blocks/bb-file-bucket@0.1.2
-  - @aws-blocks/bb-logger@0.1.2
-  - @aws-blocks/bb-realtime@0.1.2
+- ba3bf7b: Adds a `DESIGN.md` to each building-block package that describes its architecture, API surface, mock implementation, and key design decisions. It ships on npm alongside `README.md`.
 
 ## 0.1.2
 
 ### Patch Changes
 
-- 835c425: docs(bb-agent): document AgentStreamChunk types and Message roles
-- dd07335: fix(bb-agent): simplify Bedrock health check to support all inference profile formats
-
-  Removed the prefix regex that determined whether to call `GetInferenceProfile`
-  or `GetFoundationModel`. The health check now tries both APIs sequentially —
-  any model ID format (cross-region, global, or foundation model) works without
-  maintaining a prefix allowlist.
+- 835c425: Documents the `AgentStreamChunk` types and `Message` roles.
+- dd07335: The Bedrock health check works with any model ID format, cross-region, global, or foundation model. It tries `GetInferenceProfile` and `GetFoundationModel` in sequence.
 
 ## 0.1.1
 
 ### Patch Changes
 
 - c0558f3: Minor improvements
-- Updated dependencies [270c049]
-- Updated dependencies [c0558f3]
-  - @aws-blocks/core@0.1.1
-  - @aws-blocks/bb-distributed-table@0.1.1
-  - @aws-blocks/bb-file-bucket@0.1.1
-  - @aws-blocks/bb-realtime@0.1.1
-  - @aws-blocks/bb-async-job@0.1.1
-  - @aws-blocks/bb-logger@0.1.1
 
 ## 0.1.0
 

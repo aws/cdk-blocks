@@ -1,8 +1,8 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { Scope, registerSdkIdentifiers } from '@aws-blocks/core';
-import type { ScopeParent } from '@aws-blocks/core';
+import { Scope, registerSdkIdentifiers, blocksError } from '@aws-cdk-blocks/core';
+import type { ScopeParent } from '@aws-cdk-blocks/core';
 import type { StandardSchemaV1 } from '@standard-schema/spec';
 import { randomUUID } from 'node:crypto';
 import type {
@@ -10,18 +10,23 @@ import type {
 	AsyncJobOptions,
 	SubmitOptions,
 	BatchSubmitResult,
-	AsyncJobState,
 	AsyncJobStatus,
 	WaitUntilCompleteOptions,
 } from './types.js';
 import { AsyncJobErrors } from './errors.js';
 import { JobStatusTracker, statusNotTrackedError } from './status.js';
-import { Logger } from '@aws-blocks/bb-logger';
-import type { ChildLogger } from '@aws-blocks/bb-logger';
+import { serializePayload, validateDelaySeconds } from './validation.js';
+import { Logger } from '@aws-cdk-blocks/bb-logger';
+import type { ChildLogger } from '@aws-cdk-blocks/bb-logger';
 import { BB_NAME, BB_VERSION } from './version.js';
+import { assertNotMockInDeployedEnv } from '@aws-cdk-blocks/core/bb-utils';
+
+// Fail closed if this mock entry loads in a deployed env — see assertNotMockInDeployedEnv.
+assertNotMockInDeployedEnv('bb-async-job');
 
 export { AsyncJobErrors, BatchSubmitFailedError } from './errors.js';
 export type {
+	AsyncJobBaseOptions,
 	AsyncJobContext,
 	AsyncJobOptions,
 	SubmitOptions,
@@ -47,7 +52,7 @@ const MAX_PAYLOAD_BYTES = 256 * 1024;
 const MAX_BATCH_PAYLOADS = 10_000;
 
 /**
- * Background job processing backed by SQS and Lambda.
+ * Background job processing backed by SQS, run on Lambda or a container.
  *
  * Submit a payload, get a job ID back, and a handler processes it
  * asynchronously with automatic retries and dead-letter handling.
@@ -60,10 +65,15 @@ const MAX_BATCH_PAYLOADS = 10_000;
  * **Best practices:**
  * - Keep payloads small (< 256 KB) — store large data in FileBucket/KVStore and pass a reference
  * - Design handlers to be idempotent — jobs may be delivered more than once
- * - Set `visibilityTimeout` to at least 2x the expected handler duration
+ * - Use `timeoutSeconds` to bound container deliveries; SQS visibility controls redelivery, not code termination
  *
  * **Scaling (AWS):** SQS standard queues support nearly unlimited throughput.
- * A dedicated Lambda function processes jobs with automatic concurrency scaling.
+ * By default the resolved Lambda compute processes jobs with automatic
+ * concurrency scaling; no dedicated Lambda is created per job. Assign a container
+ * `Compute` (via the `compute` option)
+ * to run the handler on Fargate instead — for long-running or high-memory jobs —
+ * where a self-started poller drains the queue and the service autoscales on
+ * backlog depth.
  *
  * @example
  * ```typescript
@@ -179,16 +189,19 @@ export class AsyncJob<T = unknown> extends Scope {
 	 *
 	 * The handler runs asynchronously — this method returns immediately with a job ID.
 	 * In local dev, the handler executes via `setTimeout`. In AWS, the payload is
-	 * sent to SQS and a dedicated Lambda processes it.
+	 * sent to SQS and processed on the job's resolved Lambda or container compute.
 	 *
 	 * @param payload - The job data passed to the handler.
-	 * @param options - Optional. `delaySeconds` defers processing (0–900s).
+	 * @param options - Optional. `delaySeconds` defers processing (an integer from 0 to 900 seconds).
 	 * @returns `{ jobId }` — unique identifier for tracking.
 	 * @throws {AsyncJobErrors.PayloadTooLarge} If serialized payload exceeds 256 KB.
-	 * @throws {AsyncJobErrors.ValidationFailed} If schema validation fails.
+	 * @throws {AsyncJobErrors.ValidationFailed} If schema validation fails, `delaySeconds` is not an integer from 0 to 900,
+	 *   or the payload cannot be encoded as JSON (`undefined`, a function, a symbol, a bigint anywhere in it, or a
+	 *   circular reference).
 	 */
 	async submit(payload: T, options?: SubmitOptions): Promise<{ jobId: string }> {
-		await this.validatePayload(payload);
+		validateDelaySeconds(options?.delaySeconds);
+		const body = await this.validatePayload(payload);
 		const jobId = randomUUID().slice(0, 13);
 		const sentAt = new Date().toISOString();
 		const delaySeconds = options?.delaySeconds ?? 0;
@@ -197,7 +210,10 @@ export class AsyncJob<T = unknown> extends Scope {
 
 		const entry: QueueEntry<T> = {
 			jobId,
-			payload,
+			// Hand the handler the JSON round-trip of the payload, as the AWS runtime
+			// does with JSON.parse(record.body): a Date arrives as a string, a nested
+			// undefined is dropped, NaN becomes null, a Map becomes {}.
+			payload: JSON.parse(body) as T,
 			receiveCount: 0,
 			sentAt,
 			delayedUntil: delaySeconds > 0 ? new Date(Date.now() + delaySeconds * 1000).toISOString() : null,
@@ -231,30 +247,24 @@ export class AsyncJob<T = unknown> extends Scope {
 	 * batches are rejected up front.
 	 *
 	 * @param payloads - Array of job payloads (at most {@link MAX_BATCH_PAYLOADS}).
-	 * @param options - Optional. `delaySeconds` applied to all messages.
+	 * @param options - Optional. `delaySeconds` applied to all messages (an integer from 0 to 900 seconds).
 	 * @returns `{ jobIds, failed }` — `jobIds` in the same order as input payloads (`null` for failed entries); `failed` lists any entries that could not be enqueued.
 	 * @throws {AsyncJobErrors.BatchEmpty} If payloads array is empty.
 	 * @throws {AsyncJobErrors.BatchTooLarge} If more than {@link MAX_BATCH_PAYLOADS} payloads.
 	 * @throws {AsyncJobErrors.PayloadTooLarge} If any payload exceeds 256 KB.
-	 * @throws {AsyncJobErrors.ValidationFailed} If any payload fails schema validation.
+	 * @throws {AsyncJobErrors.ValidationFailed} If any payload fails schema validation or cannot be encoded as JSON, or `delaySeconds` is not an integer from 0 to 900. Nothing is enqueued.
 	 * @throws {AsyncJobErrors.BatchSubmitFailed} If one or more messages fail to send (AWS only). A multi-chunk submit is not atomic; the error's `failed` and `jobIds` properties carry the partial results across all chunks.
 	 */
 	async submitBatch(payloads: T[], options?: SubmitOptions): Promise<BatchSubmitResult> {
 		if (payloads.length === 0) {
-			const err = new Error(
-				`${AsyncJobErrors.BatchEmpty}: Batch is empty, must contain at least 1 payload`
-			);
-			err.name = AsyncJobErrors.BatchEmpty;
-			throw err;
+			throw blocksError(AsyncJobErrors.BatchEmpty, 'Batch is empty, must contain at least 1 payload');
 		}
 
 		if (payloads.length > MAX_BATCH_PAYLOADS) {
-			const err = new Error(
-				`${AsyncJobErrors.BatchTooLarge}: Batch contains ${payloads.length} payloads, exceeds the ${MAX_BATCH_PAYLOADS} per-call limit`
-			);
-			err.name = AsyncJobErrors.BatchTooLarge;
-			throw err;
+			throw blocksError(AsyncJobErrors.BatchTooLarge, `Batch contains ${payloads.length} payloads, exceeds the ${MAX_BATCH_PAYLOADS} per-call limit`);
 		}
+
+		validateDelaySeconds(options?.delaySeconds);
 
 		// Validate every payload before enqueuing any, so one bad payload fails the
 		// whole call rather than half-submitting the batch — matching the AWS runtime.
@@ -270,30 +280,28 @@ export class AsyncJob<T = unknown> extends Scope {
 		return { jobIds, failed: [] };
 	}
 
-	private async validatePayload(payload: T): Promise<void> {
+	/** Validate a payload and return its serialized JSON form (the SQS message body on AWS). */
+	private async validatePayload(payload: T): Promise<string> {
 		// StandardSchemaV1 — validate() may return a Promise
 		if (this.schema) {
 			const rawResult = this.schema['~standard'].validate(payload);
 			const result = rawResult instanceof Promise ? await rawResult : rawResult;
 			if (result && typeof result === 'object' && 'issues' in result && result.issues) {
 				const msg = result.issues[0]?.message ?? 'Validation failed';
-				const err = new Error(`${AsyncJobErrors.ValidationFailed}: ${msg}`);
-				err.name = AsyncJobErrors.ValidationFailed;
-				throw err;
+				throw blocksError(AsyncJobErrors.ValidationFailed, msg);
 			}
 		}
 
 		// Payload size validation
-		const serialized = JSON.stringify(payload);
+		// serializePayload throws ValidationFailed for a value JSON cannot encode
+		// (shared with the AWS runtime).
+		const serialized = serializePayload(payload);
 		const bytes = Buffer.byteLength(serialized, 'utf8');
 		if (bytes > MAX_PAYLOAD_BYTES) {
 			const kb = Math.ceil(bytes / 1024);
-			const err = new Error(
-				`${AsyncJobErrors.PayloadTooLarge}: Serialized payload is ${kb} KB, exceeds 256 KB limit`
-			);
-			err.name = AsyncJobErrors.PayloadTooLarge;
-			throw err;
+			throw blocksError(AsyncJobErrors.PayloadTooLarge, `Serialized payload is ${kb} KB, exceeds 256 KB limit`);
 		}
+		return serialized;
 	}
 
 	private processEntry(entry: QueueEntry<T>): void {

@@ -2,10 +2,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from 'node:assert';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { describe, test } from 'node:test';
+import { dirname, join } from 'node:path';
+import { describe, mock, type TestContext, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import {
 	deriveNames,
 	findCustomerWorkspaceRoot,
@@ -57,6 +59,13 @@ describe('scope validation', () => {
 		assert.strictEqual(validateScope('has space').ok, false);
 		assert.strictEqual(validateScope('has"quote').ok, false);
 	});
+	test('rejects scopes containing shell metacharacters', () => {
+		// The resolved scope flows into `verify`'s workspace build/test commands, so
+		// the allowlist must exclude any shell-significant character.
+		for (const bad of ['a;b', 'a|b', 'a&b', 'a`b`', 'a b', 'a$b', 'a(b', 'a)b']) {
+			assert.strictEqual(validateScope(bad).ok, false, `expected "${bad}" to be rejected`);
+		}
+	});
 });
 
 describe('kebab derivation', () => {
@@ -72,10 +81,10 @@ describe('kebab derivation', () => {
 });
 
 describe('name derivation by mode', () => {
-	test('contributor uses @aws-blocks scope', () => {
+	test('contributor uses @aws-cdk-blocks scope', () => {
 		const n = deriveNames('SearchIndex', 'contributor', 'ignored');
 		assert.strictEqual(n.folder, 'bb-search-index');
-		assert.strictEqual(n.pkgName, '@aws-blocks/bb-search-index');
+		assert.strictEqual(n.pkgName, '@aws-cdk-blocks/bb-search-index');
 	});
 	test('external uses the given scope', () => {
 		const n = deriveNames('SearchIndex', 'external', 'acme');
@@ -113,6 +122,14 @@ describe('marker insertion', () => {
 		const b = insertBetweenMarkers(a, "export { B } from '@x/bb-b';");
 		assert.match(b, /bb-a/);
 		assert.match(b, /bb-b/);
+	});
+	test('drops trailing whitespace before the markers and inside the block', () => {
+		const entry = "export { Foo } from '@x/bb-foo';";
+		const out = insertBetweenMarkers(`x${' '.repeat(50_000)}\n\t \n`, entry);
+		assert.strictEqual(
+			out,
+			`x\n\n// <!-- BEGIN:generated-block-exports -->\n${entry}\n// <!-- END:generated-block-exports -->\n`,
+		);
 	});
 });
 
@@ -169,6 +186,21 @@ describe('workspaces helpers', () => {
 		assert.strictEqual(scopeFromPkgName('plain-app'), null);
 		assert.strictEqual(scopeFromPkgName(undefined), null);
 	});
+	test('a malicious scope extracted from a package name is rejected by validateScope', () => {
+		// The security invariant is not that scopeFromPkgName sanitizes its input
+		// (it deliberately doesn't — the `/^@([^/]+)\//` regex only stops at `/`),
+		// but that every extracted scope MUST pass validateScope before it flows
+		// into a command. Assert that invariant rather than pinning the permissive
+		// extraction, so a future hardening of scopeFromPkgName can't silently
+		// regress security.
+		for (const name of ['@acme;rm -rf/app', '@a`b`/app', '@a|b/app', '@a$(id)/app', '@a b/app']) {
+			assert.strictEqual(
+				validateScope(scopeFromPkgName(name) ?? '').ok,
+				false,
+				`expected "${name}" to be rejected`,
+			);
+		}
+	});
 	test('workspacesCover matches exact entries and parent globs', () => {
 		assert.strictEqual(workspacesCover(['packages/*'], 'packages/bb-foo'), true);
 		assert.strictEqual(workspacesCover(['packages/**'], 'packages/bb-foo'), true);
@@ -179,7 +211,7 @@ describe('workspaces helpers', () => {
 });
 
 describe('customer-mode detection', () => {
-	test('detects a customer workspace (workspaces, but not the Blocks repo)', async () => {
+	test('detects a customer workspace (workspaces, but not the CDK Blocks repo)', async () => {
 		const dir = mkdtempSync(join(tmpdir(), 'cb-cust-'));
 		try {
 			writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: '@acme/app', workspaces: ['packages/*'] }));
@@ -192,7 +224,7 @@ describe('customer-mode detection', () => {
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});
-	test('does NOT treat the AWS Blocks monorepo as a customer workspace', async () => {
+	test('does NOT treat the CDK Blocks monorepo as a customer workspace', async () => {
 		const dir = mkdtempSync(join(tmpdir(), 'cb-blk-'));
 		try {
 			writeFileSync(join(dir, 'package.json'), JSON.stringify({ workspaces: ['packages/blocks'] }));
@@ -243,7 +275,7 @@ describe('run() integration — customer mode', () => {
 			const pkgDir = join(dir, 'packages', 'bb-search-cache');
 			const pkg = JSON.parse(readFileSync(join(pkgDir, 'package.json'), 'utf-8'));
 			assert.strictEqual(pkg.name, '@acme/bb-search-cache');
-			assert.ok(pkg.keywords.includes('aws-blocks'));
+			assert.ok(pkg.keywords.includes('cdk-blocks'));
 
 			const rootWs = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf-8')).workspaces;
 			assert.ok(rootWs.includes('packages/bb-search-cache'));
@@ -279,4 +311,137 @@ describe('run() integration — customer mode', () => {
 			assert.deepEqual(JSON.parse(readFileSync(join(dir, 'package.json'), 'utf-8')).workspaces, ['apps/*']);
 		}),
 	);
+
+	test(
+		'aborts (no packages/) when the scope derived from the root package.json name is invalid',
+		withWorkspace(async (dir) => {
+			writeFileSync(
+				join(dir, 'package.json'),
+				JSON.stringify({ name: '@acme;touch x/app', workspaces: ['packages/*'] }),
+			);
+			const code = await run(['Widget', '--yes', '--skip-install', '--skip-verify'], dir);
+			assert.strictEqual(code, 1);
+			assert.ok(!existsSync(join(dir, 'packages')));
+		}),
+	);
+
+	test(
+		'--scope overrides an invalid derived scope',
+		withWorkspace(async (dir) => {
+			writeFileSync(
+				join(dir, 'package.json'),
+				JSON.stringify({ name: '@acme;touch x/app', workspaces: ['packages/*'] }),
+			);
+			const code = await run(['Widget', '--scope', 'acme', '--yes', '--skip-install', '--skip-verify'], dir);
+			assert.strictEqual(code, 0);
+			assert.ok(existsSync(join(dir, 'packages', 'bb-widget', 'package.json')));
+		}),
+	);
+
+	test(
+		'--scope "" is rejected up front and writes nothing',
+		withWorkspace(async (dir) => {
+			writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: '@acme/app', workspaces: ['packages/*'] }));
+			const code = await run(['Widget', '--scope', '', '--yes', '--skip-install', '--skip-verify'], dir);
+			assert.strictEqual(code, 1);
+			assert.ok(!existsSync(join(dir, 'packages')));
+		}),
+	);
+});
+
+describe('run() integration — external mode next steps', () => {
+	async function nextStepsCd(args: string[]): Promise<string | undefined> {
+		const dir = mkdtempSync(join(tmpdir(), 'cb-ext-run-'));
+		const prev = process.env.CREATE_BLOCK_SKIP_REGISTRY;
+		process.env.CREATE_BLOCK_SKIP_REGISTRY = '1';
+		const log = mock.method(console, 'log', () => {});
+		try {
+			const code = await run(
+				['Widget', '--scope', 'acme', '--yes', '--skip-install', '--skip-verify', ...args],
+				dir,
+			);
+			assert.strictEqual(code, 0);
+			const lines = log.mock.calls.map((c) => String(c.arguments[0]));
+			return lines.find((l) => l.trim().startsWith('1. cd '));
+		} finally {
+			log.mock.restore();
+			if (prev === undefined) delete process.env.CREATE_BLOCK_SKIP_REGISTRY;
+			else process.env.CREATE_BLOCK_SKIP_REGISTRY = prev;
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}
+
+	test('cd line names the --dir target', async () => {
+		assert.strictEqual(
+			await nextStepsCd(['--dir', './custom-dir']),
+			'  1. cd custom-dir && npm run build && npm test',
+		);
+	});
+
+	test('cd line names the default folder without --dir', async () => {
+		assert.strictEqual(await nextStepsCd([]), '  1. cd bb-widget && npm run build && npm test');
+	});
+
+	test('cd line shell-quotes a --dir target with spaces', async () => {
+		assert.strictEqual(
+			await nextStepsCd(['--dir', 'custom dir']),
+			"  1. cd 'custom dir' && npm run build && npm test",
+		);
+	});
+
+	test('cd line shell-quotes shell metacharacters and single quotes literally', async () => {
+		assert.strictEqual(
+			await nextStepsCd(['--dir', "x;$(id)'y"]),
+			`  1. cd 'x;$(id)'\\''y' && npm run build && npm test`,
+		);
+	});
+});
+
+describe('CLI entry point', () => {
+	const distDir = dirname(fileURLToPath(import.meta.url));
+
+	/**
+	 * Create a symlink at `<tmp>/<linkName>` to `target`, then run `node <tmp>/<entry> --help`.
+	 * `--help` prints the usage and returns before any file or network access.
+	 * Returns `undefined` after skipping the test when the platform refuses to create a file symlink.
+	 */
+	function helpThroughSymlink(
+		t: TestContext,
+		target: string,
+		type: 'file' | 'junction',
+		linkName: string,
+		entry: string,
+	) {
+		const dir = mkdtempSync(join(tmpdir(), 'create-block-symlink-'));
+		try {
+			try {
+				// The type applies on Windows only. A junction needs no elevation there, but it can only target a directory.
+				symlinkSync(target, join(dir, linkName), type);
+			} catch (err) {
+				const code = (err as NodeJS.ErrnoException).code;
+				if (type !== 'file' || (code !== 'EPERM' && code !== 'EACCES')) throw err;
+				// Windows refuses file symlinks without elevation or Developer Mode.
+				t.skip(`symlink creation unsupported: ${code}`);
+				return undefined;
+			}
+			return spawnSync(process.execPath, [join(dir, entry), '--help'], { encoding: 'utf-8', timeout: 30_000 });
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}
+
+	// npm, npx and `npm create` start a bin through a symlink (node_modules/.bin/create-block → dist/index.js).
+	test('runs when started through a symlink to the entry file', (t) => {
+		const result = helpThroughSymlink(t, join(distDir, 'index.js'), 'file', 'create-block', 'create-block');
+		if (!result) return;
+		assert.strictEqual(result.status, 0, result.stderr);
+		assert.match(result.stdout, /Usage:\n {2}npm create @aws-cdk-blocks\/block@latest <ClassName>/);
+	});
+
+	test('runs when the path to the entry file contains a symlinked directory', (t) => {
+		const result = helpThroughSymlink(t, distDir, 'junction', 'linked-dist', join('linked-dist', 'index.js'));
+		if (!result) return;
+		assert.strictEqual(result.status, 0, result.stderr);
+		assert.match(result.stdout, /Usage:\n {2}npm create @aws-cdk-blocks\/block@latest <ClassName>/);
+	});
 });

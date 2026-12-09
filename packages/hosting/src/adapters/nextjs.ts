@@ -1,3 +1,6 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 /**
  * Next.js adapter using opennextjs/aws.
  *
@@ -15,10 +18,15 @@ import {
 } from './shared/trailing_slash.js';
 import * as fs from 'fs';
 import * as path from 'path';
+import { fileURLToPath } from 'node:url';
 import fg from 'fast-glob';
 import semver from 'semver';
-import { getPackageInfoSync } from 'local-pkg';
+import { getProjectPackageInfo } from './shared/package_info.js';
 import { HostingError } from '../hosting_error.js';
+import { type BuildProfile, buildProfile, shouldSkipBuild } from './shared/build_profile.js';
+import { targetCompute } from './shared/compute_target.js';
+import { SHARP_VERSION_RANGE, hasPatchedLinuxSharp } from './shared/sharp.js';
+import { CDN_INVALIDATION_BUNDLE_FILE, CDN_INVALIDATION_HANDLER_NAME } from './shared/cdn_invalidation_env.js';
 import {
   FRAMEWORK_COMPUTE_RUNTIME,
   FRAMEWORK_EDGE_COMPUTE_RUNTIME,
@@ -114,44 +122,67 @@ type OpenNextBehavior = {
 export const nextjsAdapter = (
   options: NextjsAdapterOptions,
 ): DeployManifest => {
-  const { projectDir, configPath, skipBuild } = options;
+  const { projectDir, configPath } = options;
+  // Reuse a finished build when the deploy profile asks for it (see `shouldSkipBuild`).
+  const skipBuild = shouldSkipBuild(options.skipBuild, () =>
+    fs.existsSync(path.join(projectDir, '.open-next', 'open-next.output.json')),
+  );
+  // How the deploy around this build is shaped: the door's server invoke, and
+  // the preview trims (see `build_profile.ts`).
+  const profile = buildProfile();
+  const httpApi = profile.serverInvoke === 'http-api';
 
   const openNextDir = path.join(projectDir, '.open-next');
   const outputPath = path.join(openNextDir, 'open-next.output.json');
 
+  // A preview build that was interrupted can leave next.config wrapped; put it
+  // back before any build reads it.
+  restorePinnedNextConfig(projectDir);
+
   if (!skipBuild) {
-    // L3 routes the SSR Lambda through API Gateway REST + STREAM. REST sends
-    // payload v1, OpenNext defaults to v2 — force the v1 converter + streaming
-    // wrapper for `default`. OpenNext's `--config-path` flag silently fails
-    // to load configs from non-default locations, so the file must live at
-    // <projectDir>/open-next.config.ts.
-    //
-    // Edge route detection requires Next.js's compiled middleware-manifest.
-    // Skip the pre-build when:
-    //   (a) the manifest already exists (user/CI ran `next build`, or a
-    //       previous deploy cached it), OR
-    //   (b) the project's source declares no `runtime: 'edge'` routes —
-    //       in that case detectEdgeRoutes returns empty and the generated
-    //       open-next.config.ts has no functions{} block, so OpenNext's
-    //       own build pass produces all the manifests we'd need.
-    // Both branches eliminate one full Next.js build (~10-60s) without
-    // changing correctness: when we DO need edge detection AND the manifest
-    // is missing, runNextBuild fires.
-    let cleanupConfig: (() => void) | undefined;
-    if (!configPath) {
-      if (
-        !hasExistingMiddlewareManifest(projectDir) &&
-        projectHasEdgeRuntimeRoutes(projectDir)
-      ) {
-        runNextBuild(projectDir);
-      }
-      const edgeRoutes = detectEdgeRoutes(projectDir);
-      cleanupConfig = installGeneratedOpenNextConfig(projectDir, edgeRoutes);
-    }
+    // Pin Next's build id for the build, so a code-only re-deploy produces
+    // byte-identical static assets and CDK skips their re-upload. Restored in
+    // the `finally` below. A no-op without `deterministicBuildId`, or when the
+    // app defines `generateBuildId` itself.
+    const restoreBuildId = profile.deterministicBuildId
+      ? pinNextBuildId(projectDir, profile.deterministicBuildId)
+      : undefined;
     try {
-      runOpenNextBuild(projectDir, configPath);
+      // L3 routes the SSR Lambda through API Gateway REST + STREAM. REST sends
+      // payload v1, OpenNext defaults to v2 — force the v1 converter + streaming
+      // wrapper for `default`. OpenNext's `--config-path` flag silently fails
+      // to load configs from non-default locations, so the file must live at
+      // <projectDir>/open-next.config.ts.
+      //
+      // Edge route detection requires Next.js's compiled middleware-manifest.
+      // Skip the pre-build when:
+      //   (a) the manifest already exists (user/CI ran `next build`, or a
+      //       previous deploy cached it), OR
+      //   (b) the project's source declares no `runtime: 'edge'` routes —
+      //       in that case detectEdgeRoutes returns empty and the generated
+      //       open-next.config.ts has no functions{} block, so OpenNext's
+      //       own build pass produces all the manifests we'd need.
+      // Both branches eliminate one full Next.js build (~10-60s) without
+      // changing correctness: when we DO need edge detection AND the manifest
+      // is missing, runNextBuild fires.
+      let cleanupConfig: (() => void) | undefined;
+      if (!configPath) {
+        if (
+          !hasExistingMiddlewareManifest(projectDir) &&
+          projectHasEdgeRuntimeRoutes(projectDir)
+        ) {
+          runNextBuild(projectDir);
+        }
+        const edgeRoutes = detectEdgeRoutes(projectDir);
+        cleanupConfig = installGeneratedOpenNextConfig(projectDir, edgeRoutes);
+      }
+      try {
+        runOpenNextBuild(projectDir, configPath);
+      } finally {
+        cleanupConfig?.();
+      }
     } finally {
-      cleanupConfig?.();
+      restoreBuildId?.();
     }
 
     // Warn when the installed @opennextjs/aws is outside the version
@@ -164,7 +195,10 @@ export const nextjsAdapter = (
 
     // Patch OpenNext's bundled aws-lambda-streaming wrapper for API Gateway
     // STREAM framing. See patchStreamingWrapperForApiGateway for what changes.
-    patchStreamingWrapperForApiGateway(openNextDir);
+    // Web Functions use OpenNext's `node` wrapper (a plain HTTP server, no
+    // API Gateway framing), and a server behind an HTTP API uses the buffered
+    // `aws-lambda` wrapper, so in both cases there is nothing to patch.
+    if (targetCompute() !== 'web-function' && !httpApi) patchStreamingWrapperForApiGateway(openNextDir);
 
     // Patch each edge bundle's process import banner for Lambda@Edge
     // compatibility. See patchEdgeBundleForLambdaEdge for the mechanics, and
@@ -173,18 +207,31 @@ export const nextjsAdapter = (
     // are non-writable per spec — it is not a Node-version quirk).
     patchEdgeBundlesForLambdaEdge(openNextDir);
 
-    // Patch the image-optimization bundle for the Next.js 16 image-optimizer
-    // signature change. See patchImageOptimizerForNext16.
-    patchImageOptimizerForNext16(openNextDir, projectDir);
+    // Ship the CloudFront invalidation handler the generated config loads.
+    installCdnInvalidationBundle(openNextDir);
 
-    // Patch the image-optimization bundle so a disallowed image type (e.g. an
-    // untrusted SVG with dangerouslyAllowSVG disabled) fails closed with its
-    // real 4xx status instead of a blanket 500. See patchImageOptimizerSvgStatus.
-    patchImageOptimizerSvgStatus(openNextDir);
+    // Image-optimization patches and the (slow) linux-x64 `sharp` install.
+    // Skipped under `skipImageOptimization`: the L3 builds no image function
+    // then (`manifest.imageOptimization` stays, for its remote-source
+    // allowlist).
+    if (!profile.skipImageOptimization) {
+      // Patch the image-optimization bundle for the Next.js 16 image-optimizer
+      // signature change. See patchImageOptimizerForNext16.
+      patchImageOptimizerForNext16(openNextDir, projectDir);
 
-    // Ensure the image-optimization Lambda has a linux-x64 sharp binary.
-    // See installLinuxSharpForImageOptimizer.
-    installLinuxSharpForImageOptimizer(openNextDir);
+      // Patch the image-optimization bundle so a disallowed image type (e.g. an
+      // untrusted SVG with dangerouslyAllowSVG disabled) fails closed with its
+      // real 4xx status instead of a blanket 500. See patchImageOptimizerSvgStatus.
+      patchImageOptimizerSvgStatus(openNextDir);
+
+      // Patch it so a missing source image returns 404 (Next reports it as a
+      // 500) and a 5xx is not held at the edge. See patchImageOptimizerMissingSource.
+      patchImageOptimizerMissingSource(openNextDir);
+
+      // Ensure the image-optimization Lambda has a linux-x64 sharp binary.
+      // See installLinuxSharpForImageOptimizer.
+      installLinuxSharpForImageOptimizer(openNextDir);
+    }
   }
 
   // Note: Injecting config files into server bundles is an integration-layer
@@ -215,7 +262,7 @@ export const nextjsAdapter = (
     );
   }
 
-  const manifest = translateOpenNextOutput(output, openNextDir);
+  const manifest = translateOpenNextOutput(output, openNextDir, profile);
 
   // Lift simple Next.js redirects() / headers() rules out of the OpenNext
   // Lambda and into CloudFront. This eliminates a Lambda invocation for
@@ -419,6 +466,7 @@ const applyNextImageConfig = (
   let parsed: {
     config?: {
       images?: {
+        domains?: unknown;
         remotePatterns?: unknown;
         dangerouslyAllowSVG?: boolean;
         minimumCacheTTL?: number;
@@ -455,6 +503,13 @@ const applyNextImageConfig = (
     if (patterns.length > 0) {
       manifest.imageOptimization.remotePatterns = patterns;
     }
+  }
+  // `images.domains` (deprecated in Next.js, still honored): exact hosts. The
+  // L3 reads it only for the remote-source allowlist of a build with no image
+  // function; the image function itself reads Next's own config.
+  if (Array.isArray(images.domains)) {
+    const domains = images.domains.filter((d): d is string => typeof d === 'string' && d.length > 0);
+    if (domains.length > 0) manifest.imageOptimization.domains = domains;
   }
   if (typeof images.dangerouslyAllowSVG === 'boolean') {
     manifest.imageOptimization.dangerouslyAllowSVG = images.dangerouslyAllowSVG;
@@ -1019,6 +1074,12 @@ const escapeRegex = (s: string): string =>
  * separate edge function — OpenNext refuses to build a project that
  * declares `runtime = 'edge'` without an explicit split function.
  *
+ * When the run targets Lambda Web Functions (`compute.type:
+ * 'web-function'`) the server is a plain Node.js HTTP server instead, so the
+ * required overrides are `wrapper: 'node'`, `converter: 'node'` and
+ * `generateDockerfile: true` (the container origin the adapter maps to
+ * http-server compute).
+ *
  * Why textual scan: the file is TypeScript that may be transpiled at
  * build time; importing it here would require running the TS compiler
  * before OpenNext even starts. We strip comments + look for either a
@@ -1047,30 +1108,71 @@ const validateUserOpenNextConfig = (
   }
   const source = stripCommentsForScan(raw);
   const missing: string[] = [];
-  if (!findOverride(source, 'converter', 'aws-apigw-v1')) {
-    missing.push("converter: 'aws-apigw-v1'");
-  }
-  // Accept either the patched community wrapper (`aws-lambda-streaming`) or
-  // OpenNext's native API Gateway streaming wrapper (`aws-apigw-streaming`,
-  // the upstream PR). Both produce a handler compatible with the REST API
-  // STREAM integration; rejecting the native one would force users onto the
-  // wrapper we monkeypatch even after upstream ships the proper fix.
-  const hasStreamingWrapper =
-    findOverride(source, 'wrapper', 'aws-lambda-streaming') ||
-    findOverride(source, 'wrapper', 'aws-apigw-streaming');
-  if (!hasStreamingWrapper) {
-    missing.push("wrapper: 'aws-lambda-streaming' (or 'aws-apigw-streaming')");
+  if (targetCompute() === 'web-function') {
+    // Lambda Web Functions run the server as a plain Node.js HTTP server:
+    // OpenNext's `node` wrapper + converter, emitted as a container (`ecs`)
+    // origin so the adapter maps it to http-server compute.
+    for (const [key, value] of [
+      ['wrapper', 'node'],
+      ['converter', 'node'],
+    ] as const) {
+      if (!findOverride(source, key, value)) missing.push(`${key}: '${value}'`);
+    }
+    if (!/\bgenerateDockerfile\s*:\s*true\b/.test(source)) missing.push('generateDockerfile: true');
+  } else if (buildProfile().serverInvoke === 'http-api') {
+    // Behind an API Gateway HTTP API: payload 2.0, buffered.
+    for (const [key, value] of [
+      ['converter', 'aws-apigw-v2'],
+      ['wrapper', 'aws-lambda'],
+    ] as const) {
+      if (!findOverride(source, key, value)) missing.push(`${key}: '${value}'`);
+    }
+  } else {
+    if (!findOverride(source, 'converter', 'aws-apigw-v1')) {
+      missing.push("converter: 'aws-apigw-v1'");
+    }
+    // Accept either the patched community wrapper (`aws-lambda-streaming`) or
+    // OpenNext's native API Gateway streaming wrapper (`aws-apigw-streaming`,
+    // the upstream PR). Both produce a handler compatible with the REST API
+    // STREAM integration; rejecting the native one would force users onto the
+    // wrapper we monkeypatch even after upstream ships the proper fix.
+    const hasStreamingWrapper =
+      findOverride(source, 'wrapper', 'aws-lambda-streaming') ||
+      findOverride(source, 'wrapper', 'aws-apigw-streaming');
+    if (!hasStreamingWrapper) {
+      missing.push("wrapper: 'aws-lambda-streaming' (or 'aws-apigw-streaming')");
+    }
   }
   // Edge functions must be split out per OpenNext's build-time
   // requirement. Detect by checking for any `runtime: 'edge'` token in
   // the user's config when edgeRoutes were detected from the user's
   // source tree.
+  const profile = buildProfile();
   const needsEdgeBlock = edgeRoutes.length > 0;
   const hasEdgeBlock = /\bruntime\s*:\s*['"`]edge['"`]/.test(source);
   if (needsEdgeBlock && !hasEdgeBlock) {
     missing.push(
-      "functions: { edge: { runtime: 'edge', placement: 'global', routes: [...] } }",
+      profile.edgeToRegional
+        ? "functions: { edge: { runtime: 'edge', placement: 'regional', override: { converter: 'aws-apigw-v2', wrapper: 'aws-lambda' }, routes: [...] } }"
+        : "functions: { edge: { runtime: 'edge', placement: 'global', routes: [...] } }",
     );
+  }
+  // `edgeRoutes: 'regional'`: each edge function becomes a regional handler
+  // invoked by the HTTP API (payload 2.0), so a Lambda@Edge shape (global
+  // placement, the CloudFront converter) would fail on every request.
+  if (profile.edgeToRegional && hasEdgeBlock) {
+    if (!findOverride(source, 'placement', 'regional') || findOverride(source, 'placement', 'global')) {
+      missing.push("placement: 'regional' on every edge function");
+    }
+    if (findOverride(source, 'converter', 'aws-cloudfront')) {
+      missing.push("converter: 'aws-apigw-v2' on every edge function (not 'aws-cloudfront')");
+    }
+  }
+  // `incrementalRegeneration: false`: no tag table and no revalidation queue
+  // are deployed, so the server must not use them.
+  if (profile.skipIsr) {
+    if (!/\bdisableTagCache\s*:\s*true\b/.test(source)) missing.push('dangerous: { disableTagCache: true }');
+    if (!findOverride(source, 'queue', 'dummy')) missing.push("queue: 'dummy' on the default function");
   }
   if (missing.length === 0) return;
   throw new HostingError('IncompatibleOpenNextConfigError', {
@@ -1078,6 +1180,159 @@ const validateUserOpenNextConfig = (
     resolution:
       'Either delete open-next.config.ts to let the adapter generate one, or add the missing override(s) to your config. Without them: payload v1/v2 mismatch renders every URL as "/", or POST/PUT bodies are silently dropped (response_stream wrapper).',
   });
+};
+
+/** Is this project ESM (`package.json` `"type": "module"`)? Governs the CJS/ESM shape of the injected wrapper. */
+const isEsmProject = (projectDir: string): boolean => {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(projectDir, 'package.json'), 'utf8')) as { type?: string };
+    return pkg.type === 'module';
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Pin Next.js's build ID to `buildId` for the duration of the build by
+ * temporarily wrapping the app's `next.config` with a `generateBuildId`.
+ *
+ * Next generates a random build ID per build, which renames the
+ * `_next/static/<buildId>/` asset folder every time. That rename changes the
+ * CDK asset hash even when every file is byte-identical, forcing a full S3
+ * re-upload of the static bundle on every re-deploy. A stable build ID makes
+ * an unchanged (or server-only) build produce identical assets, so CDK skips
+ * the upload.
+ *
+ * Mechanism: rename `next.config.<ext>` → `next.config.blocks-base.<ext>` and
+ * write a thin wrapper that re-exports it with `generateBuildId` merged in.
+ * Returns a restore function — ALWAYS call it in a `finally`. Returns
+ * `undefined` (no-op) when there's no config to wrap, the app already defines
+ * `generateBuildId`, or a stale base file is present.
+ *
+ * @param projectDir the Next.js project root.
+ * @param buildId the build ID to pin.
+ * @returns a function that restores the original config, or `undefined` when nothing was wrapped.
+ */
+/** The first-line marker of the wrapper {@link pinNextBuildId} writes. */
+// These strings are an on-disk format read by other versions after an interrupted build.
+const PINNED_CONFIG_MARKER = '// AWS Blocks: deterministic build ID (restored after the build).';
+
+/** The wrapper's owner line: the pid of the build that wrote it. */
+const pinnedOwnerLine = (pid: number) => `// AWS Blocks: pinned by pid ${pid}.`;
+
+/** The pid that wrote a wrapper, or `undefined` for a wrapper without one. */
+const pinnedOwnerOf = (config: string): number | undefined => {
+  const match = /^\/\/ AWS Blocks: pinned by pid (\d+)\.$/m.exec(config);
+  return match ? Number(match[1]) : undefined;
+};
+
+/** Whether `pid` is a running process other than this one. */
+const isOtherLiveProcess = (pid: number): boolean => {
+  if (pid === process.pid) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    // EPERM: the process exists but belongs to another user.
+    return (err as NodeJS.ErrnoException).code === 'EPERM';
+  }
+};
+
+/**
+ * Put back a `next.config.*` left wrapped by {@link pinNextBuildId} when a
+ * build was interrupted before its restore ran (e.g. Ctrl-C while the build
+ * was blocked in a child process). A config counts as wrapped only when it
+ * carries the wrapper's marker and its `next.config.blocks-base.<ext>` is
+ * still there; anything else is left alone. A wrapper whose build is still
+ * running (its owner pid is alive) is left alone too, so an overlapping build
+ * of the same checkout never pulls the config out from under it. Every
+ * Next.js build calls this first, so a later build never runs on a leftover
+ * wrapper.
+ *
+ * @param projectDir the Next.js project root.
+ * @returns whether a config was restored.
+ */
+export const restorePinnedNextConfig = (projectDir: string): boolean => {
+  let restored = false;
+  for (const ext of ['ts', 'mjs', 'cjs', 'js']) {
+    const configFile = path.join(projectDir, `next.config.${ext}`);
+    const baseFile = path.join(projectDir, `next.config.blocks-base.${ext}`);
+    if (!fs.existsSync(baseFile) || !fs.existsSync(configFile)) continue;
+    const config = fs.readFileSync(configFile, 'utf8');
+    if (!config.includes(PINNED_CONFIG_MARKER)) continue;
+    const owner = pinnedOwnerOf(config);
+    if (owner !== undefined && isOtherLiveProcess(owner)) continue;
+    fs.rmSync(configFile, { force: true });
+    fs.renameSync(baseFile, configFile);
+    process.stderr.write(`ℹ️  Restored ${path.basename(configFile)}, left wrapped by an interrupted build.\n`);
+    restored = true;
+  }
+  return restored;
+};
+
+export const pinNextBuildId = (projectDir: string, buildId: string): (() => void) | undefined => {
+  const configFile = ['ts', 'mjs', 'cjs', 'js']
+    .map((ext) => path.join(projectDir, `next.config.${ext}`))
+    .find((p) => fs.existsSync(p));
+  // No config → Next uses defaults; nothing to wrap.
+  if (!configFile) return undefined;
+
+  const original = fs.readFileSync(configFile, 'utf8');
+  // Respect an app-defined build ID.
+  if (/generateBuildId/.test(original)) return undefined;
+
+  const ext = path.extname(configFile).slice(1);
+  const baseFile = path.join(projectDir, `next.config.blocks-base.${ext}`);
+  // A stale base file (e.g. from a crashed build) — don't clobber it.
+  if (fs.existsSync(baseFile)) return undefined;
+
+  const isCjs = ext === 'cjs' || (ext === 'js' && !isEsmProject(projectDir));
+  const id = JSON.stringify(buildId);
+  // Next transpiles `next.config.ts`, which resolves an extensionless
+  // specifier; it loads `.mjs` (and `.js` in an ESM project) with a native
+  // `import()`, and `require()` doesn't add `.cjs`, so those name the file.
+  const spec = JSON.stringify(ext === 'ts' ? './next.config.blocks-base' : `./next.config.blocks-base.${ext}`);
+  // `// @ts-nocheck`: a `.ts` config in a project whose `next build`
+  // type-checks would otherwise fail on the untyped `phase`/`ctx` params.
+  const wrapper = isCjs
+    ? `// @ts-nocheck
+${PINNED_CONFIG_MARKER}
+${pinnedOwnerLine(process.pid)}
+const blocksBase = require(${spec});
+const blocksResolved = blocksBase && blocksBase.default ? blocksBase.default : blocksBase;
+module.exports = async (phase, ctx) => {
+  const cfg = typeof blocksResolved === 'function' ? await blocksResolved(phase, ctx) : await blocksResolved;
+  return { ...cfg, generateBuildId: cfg.generateBuildId ?? (async () => ${id}) };
+};
+`
+    : `// @ts-nocheck
+${PINNED_CONFIG_MARKER}
+${pinnedOwnerLine(process.pid)}
+import blocksBase from ${spec};
+export default async function blocksPinnedBuildIdConfig(phase, ctx) {
+  const cfg = typeof blocksBase === 'function' ? await blocksBase(phase, ctx) : await blocksBase;
+  return { ...cfg, generateBuildId: cfg.generateBuildId ?? (async () => ${id}) };
+}
+`;
+
+  fs.renameSync(configFile, baseFile);
+  fs.writeFileSync(configFile, wrapper, 'utf8');
+
+  let restored = false;
+  return () => {
+    if (restored) return;
+    restored = true;
+    // Best-effort: a failure here must not mask the build's own error. Only
+    // this build's own wrapper is replaced: if another build already put the
+    // app's config back, deleting `configFile` would delete the app's config.
+    try {
+      if (fs.readFileSync(configFile, 'utf8') !== wrapper || !fs.existsSync(baseFile)) return;
+      fs.rmSync(configFile, { force: true });
+      fs.renameSync(baseFile, configFile);
+    } catch {
+      // ignore
+    }
+  };
 };
 
 /**
@@ -1091,28 +1346,97 @@ const validateUserOpenNextConfig = (
  * declares `runtime = 'edge'` — it errors with "OpenNext requires edge
  * runtime function to be defined in a separate function" mid-bundle, so
  * the auto-config has to declare the split function up front.
+ *
+ * Under the build profile's `skipImageOptimization`, also emits
+ * `imageOptimization: { install: false }` so OpenNext installs no `sharp` for
+ * an image function that is never deployed.
  */
 const installGeneratedOpenNextConfig = (
   projectDir: string,
   edgeRoutes: EdgeRoute[] = [],
 ): (() => void) => {
   const configFile = path.join(projectDir, 'open-next.config.ts');
-  const edgeBlock = renderEdgeFunctionsBlock(edgeRoutes);
+  const profile = buildProfile();
+  const httpApi = profile.serverInvoke === 'http-api';
+  const edgeBlock = renderEdgeFunctionsBlock(edgeRoutes, { regional: profile.edgeToRegional === true, httpApi });
+  // `skipIsr`: no tag cache (no DynamoDB tag table) and OpenNext's no-op
+  // `dummy` queue (no SQS queue or revalidation function). The S3 incremental
+  // cache stays, so prerendered pages (SSG and ISR) are served from the
+  // build's snapshot instead of re-rendered on every request.
+  const dangerousBlock = profile.skipIsr ? `\n  dangerous: {\n    disableTagCache: true,\n  },` : '';
+  const queueOverride = profile.skipIsr ? `\n      queue: 'dummy',` : '';
+  // `skipImageOptimization`: no image function is deployed, so stop OpenNext
+  // installing `sharp` into the image bundle it still builds (seconds warm,
+  // about a minute on a cold npm cache). OpenNext has no typed switch for this:
+  // it installs `imageOptimization.install ?? <sharp>` and its installer
+  // returns early on a falsy value, so `false` skips the install. If a later
+  // OpenNext dropped that early return, the build would only install sharp
+  // again. (`install: { packages: [] }` is typed but runs a failing bare
+  // `npm install`.)
+  const imageBlock = profile.skipImageOptimization ? `\n  imageOptimization: {\n    install: false,\n  },` : '';
   // `minify: true` shrinks the SSR Lambda bundle ~30-50% (esbuild flags
-  // unminified bundles >5MB with a scary "⚠️" — the AWS Blocks bug-bash
+  // unminified bundles >5MB with a scary "⚠️" — the CDK Blocks bug-bash
   // saw 34-35 MB and 19/20 testers thought the build was failing). The
   // semantically-equivalent fix would be externalizing `@aws-sdk/*`
   // (Lambda runtime ships AWS SDK v3), but OpenNext does not yet expose
   // an `external` knob in its public config.
-  const configBody = `// AUTO-GENERATED by @aws-blocks/hosting — do not edit.
+  // Lambda Web Functions (compute.type: 'web-function') run the server as a
+  // plain Node.js HTTP server: OpenNext's `node` wrapper/converter, emitted as
+  // a container (`ecs`) origin so it maps to http-server compute. (The
+  // Dockerfile OpenNext writes alongside is unused.)
+  const defaultOverride =
+    targetCompute() === 'web-function'
+      ? `converter: 'node',
+      wrapper: 'node',
+      generateDockerfile: true,`
+      : httpApi
+        ? // An API Gateway HTTP API sends payload 2.0 and can't stream.
+          `converter: 'aws-apigw-v2',
+      wrapper: 'aws-lambda',`
+        : `converter: 'aws-apigw-v1',
+      wrapper: 'aws-lambda-streaming',`;
+  // On-demand revalidation (`revalidateTag` / `revalidatePath`) only reaches
+  // the edge if the server invalidates CloudFront: OpenNext's ISR responses
+  // carry `s-maxage=<remaining revalidate>`, which the SSR cache policy
+  // honours. OpenNext keeps every import of this config external, so the
+  // handler is not imported here: `installCdnInvalidationBundle` copies its
+  // self-contained bundle next to each server function's compiled config.
+  // OpenNext resolves the override while it creates the handler (every cold
+  // start), so the override is a thin object that imports the bundle inside
+  // its methods: the bundle loads on the first revalidation, and a missing
+  // bundle is a logged revalidation error, not a failed cold start. The
+  // handler no-ops unless the construct injects its distribution parameter
+  // (CloudFront door only).
+  //
+  // Left out when there is no tag cache (`skipIsr`: nothing to revalidate),
+  // when the build has edge routes (OpenNext then also compiles this config
+  // for the edge runtime, where the Node.js handler doesn't belong), and for
+  // `@opennextjs/aws` before 4.1.14, which never calls `invalidateTags`.
+  const openNextVersion = findInstalledOpenNext(projectDir)?.version ?? OPENNEXT_FALLBACK_VERSION;
+  const cdnInvalidationOverride =
+    !profile.skipIsr && edgeRoutes.length === 0 && openNextSupportsCdnInvalidation(openNextVersion)
+      ? `\n      cdnInvalidation: async () => {
+        type Handler = { invalidatePaths(paths: unknown[]): Promise<void>; invalidateTags(tags: string[]): Promise<void> };
+        const load = (): Promise<Handler> =>
+          import(new URL('./${CDN_INVALIDATION_BUNDLE_FILE}', import.meta.url).href).then((m: { default: Handler }) => m.default);
+        return {
+          name: '${CDN_INVALIDATION_HANDLER_NAME}',
+          invalidatePaths: async (paths: unknown[]) => (await load()).invalidatePaths(paths),
+          invalidateTags: async (tags: string[]) => (await load()).invalidateTags(tags),
+        };
+      },`
+      : '';
+  // `// @ts-nocheck`: the file sits in the project root during `next build`,
+  // whose type check fails on `import.meta` under `module: commonjs`.
+  const configBody = `// @ts-nocheck
+// AUTO-GENERATED by @aws-cdk-blocks/hosting — do not edit.
 const config = {
   default: {
     minify: true,
     override: {
-      converter: 'aws-apigw-v1',
-      wrapper: 'aws-lambda-streaming',
+      ${defaultOverride}${queueOverride}${cdnInvalidationOverride}
     },
-  },${edgeBlock}
+  },${edgeBlock}${imageBlock}${dangerousBlock}
 };
 export default config;
 `;
@@ -1148,6 +1472,86 @@ export default config;
   };
 };
 
+/** The self-contained `cdnInvalidation` handler bundle (built by `scripts/bundle-handlers.mjs`). */
+const cdnInvalidationBundlePath = (): string =>
+  fileURLToPath(new URL('./nextjs_cdn_invalidation_bundle.mjs', import.meta.url));
+
+/**
+ * The first `@opennextjs/aws` release that calls the `cdnInvalidation`
+ * override's `invalidateTags` after `revalidateTag` / `revalidatePath`
+ * (3.10.x calls only `invalidatePaths`, and only for soft tags).
+ */
+export const CDN_INVALIDATION_MIN_OPENNEXT = '4.1.14';
+
+/** Whether this `@opennextjs/aws` version gets the `cdnInvalidation` override. */
+const openNextSupportsCdnInvalidation = (version: string): boolean => {
+  const v = semver.coerce(version, { includePrerelease: true });
+  return v !== null && semver.gte(v, CDN_INVALIDATION_MIN_OPENNEXT);
+};
+
+/**
+ * The directories of a server function bundle whose compiled
+ * `open-next.config.mjs` loads the `cdnInvalidation` bundle. A flat package
+ * has the config at the bundle root; in a workspace build OpenNext nests the
+ * real bundle (and its config) under `<bundle>/<workspace-path>/`.
+ */
+const dirsLoadingCdnInvalidation = (bundleDir: string): string[] => {
+  if (!fs.existsSync(bundleDir)) return [];
+  return fg
+    .sync('**/open-next.config.mjs', { cwd: bundleDir, absolute: true, ignore: ['**/node_modules/**'] })
+    .filter((config) => {
+      try {
+        return fs.readFileSync(config, 'utf-8').includes(CDN_INVALIDATION_BUNDLE_FILE);
+      } catch {
+        return false;
+      }
+    })
+    .map((config) => path.dirname(config));
+};
+
+/**
+ * Copy the `cdnInvalidation` handler bundle into every OpenNext server function
+ * whose compiled config loads it (see `installGeneratedOpenNextConfig`), next
+ * to that config (nested under the workspace path in a monorepo build). Image, revalidation and warmer functions never call the
+ * override, so they don't get it.
+ *
+ * @param openNextDir the `.open-next` build output directory
+ * @throws HostingError('CdnInvalidationBundleMissingError') when this package was built without its handler bundles
+ */
+export const installCdnInvalidationBundle = (openNextDir: string): void => {
+  const serverFunctionsDir = path.join(openNextDir, 'server-functions');
+  if (!fs.existsSync(serverFunctionsDir)) return;
+  for (const entry of fs.readdirSync(serverFunctionsDir, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    for (const dir of dirsLoadingCdnInvalidation(path.join(serverFunctionsDir, entry.name))) {
+      const bundle = cdnInvalidationBundlePath();
+      if (!fs.existsSync(bundle)) {
+        throw new HostingError('CdnInvalidationBundleMissingError', {
+          message: `The CloudFront invalidation handler bundle is missing at ${bundle}.`,
+          resolution: 'Reinstall @aws-cdk-blocks/hosting (in this repository: run `npm run build` in packages/hosting).',
+        });
+      }
+      fs.copyFileSync(bundle, path.join(dir, CDN_INVALIDATION_BUNDLE_FILE));
+    }
+  }
+};
+
+/**
+ * Whether a built server bundle invalidates CloudFront after an on-demand
+ * revalidation: its compiled `open-next.config.mjs` (at the bundle root, or
+ * nested under the workspace path) loads the handler and the handler bundle
+ * sits next to it. Checked on the build output (not on whether
+ * this adapter generated the config in this run) so a reused build
+ * (`skipBuild`) is detected too.
+ *
+ * @param bundleDir the server function's bundle directory
+ * @returns true when the bundle invalidates CloudFront on revalidation
+ */
+export const bundleHasCdnInvalidation = (bundleDir: string): boolean => {
+  const dirs = dirsLoadingCdnInvalidation(bundleDir);
+  return dirs.length > 0 && dirs.every((dir) => fs.existsSync(path.join(dir, CDN_INVALIDATION_BUNDLE_FILE)));
+};
+
 /**
  * Build the `functions: { edge1: {...}, edge2: {...} }` snippet (with a
  * leading comma) for inclusion in the generated open-next.config.ts.
@@ -1169,7 +1573,10 @@ export default config;
  * no API Gateway in front, so the body-hash 403 issue doesn't apply
  * here (Lambda@Edge invocation isn't OAC-signed by CloudFront).
  */
-const renderEdgeFunctionsBlock = (edgeRoutes: EdgeRoute[]): string => {
+const renderEdgeFunctionsBlock = (
+  edgeRoutes: EdgeRoute[],
+  opts: { regional?: boolean; httpApi?: boolean } = {},
+): string => {
   if (edgeRoutes.length === 0) return '';
   // Escape backslashes first (so the slash inserted by quote-escape isn't
   // itself doubled), then escape single quotes. Without this CodeQL flags
@@ -1177,14 +1584,23 @@ const renderEdgeFunctionsBlock = (edgeRoutes: EdgeRoute[]): string => {
   // emit invalid JS into the generated open-next.config.ts.
   const quote = (s: string) =>
     `'${s.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
+  // `regional` keeps the edge RUNTIME (the route's source demands it) but runs
+  // the function as a regional Lambda instead of a Lambda@Edge replica, so no
+  // us-east-1 edge stack is deployed. A regional function is invoked over HTTP:
+  // the payload 2.0 converter, buffered behind an HTTP API, else streamed.
+  const placement = opts.regional ? 'regional' : 'global';
+  const override = opts.regional
+    ? `converter: 'aws-apigw-v2',
+        wrapper: '${opts.httpApi ? 'aws-lambda' : 'aws-lambda-streaming'}',`
+    : `converter: 'aws-cloudfront',
+        wrapper: 'aws-lambda',`;
   const entries = edgeRoutes
     .map(
       (route, i) => `    edge${i + 1}: {
       runtime: 'edge',
-      placement: 'global',
+      placement: '${placement}',
       override: {
-        converter: 'aws-cloudfront',
-        wrapper: 'aws-lambda',
+        ${override}
       },
       routes: [${quote(route.module)}],
       patterns: [${quote(route.pattern)}],
@@ -1213,18 +1629,20 @@ ${entries}
 // without dynamic imports / scraping. Bump together with the actual
 // verification work.
 //
-// Verified against 3.10.x AND 4.0.x: an OpenNext 4.0.3 integration deploy
+// Verified against 3.10.x, 4.0.x AND 4.1.x: an OpenNext 4.0.3 integration deploy
 // (next-app-router) confirmed all four bundle patches still apply cleanly —
 // the streaming-wrapper (`setContentType` + br/gzip/deflate identity
 // branch), the edge-bundle process banner, the `fetchInternalImage` arity
 // insertion, and the SVG-status catch rewrite all matched the 4.0.x
 // minified shape, and the live app served optimized rasters (200 image/webp),
 // a fail-closed SVG (400), edge routes, and redirects with no regressions.
+// 4.1.14 passed the E2E Hosting (nextjs, nextjs-web-function) deploys of
+// test-apps/hosting-ssr.
 // The two windows are called out explicitly (rather than a single
-// `>=3.10.0 <4.1.0`) because the intervening 3.11–3.x minors were never
+// `>=3.10.0 <4.2.0`) because the intervening 3.11–3.x minors were never
 // exercised; each upper bound stays exclusive of the next unverified minor so
 // a future release re-triggers the out-of-range warning until it's verified too.
-export const VERIFIED_OPENNEXT_RANGE = '>=3.10.0 <3.11.0 || >=4.0.0 <4.1.0';
+export const VERIFIED_OPENNEXT_RANGE = '>=3.10.0 <3.11.0 || >=4.0.0 <4.2.0';
 
 /**
  * Read the installed `@opennextjs/aws` version from the project's
@@ -1234,7 +1652,7 @@ export const VERIFIED_OPENNEXT_RANGE = '>=3.10.0 <3.11.0 || >=4.0.0 <4.1.0';
  * `.open-next/`) or when the version can't be parsed.
  */
 const warnIfOpenNextOutOfRange = (projectDir: string): void => {
-  const info = getPackageInfoSync('@opennextjs/aws', { paths: [projectDir] });
+  const info = getProjectPackageInfo('@opennextjs/aws', projectDir);
   const version = info?.version;
   if (!version || !semver.valid(version)) return;
   if (semver.satisfies(version, VERIFIED_OPENNEXT_RANGE)) return;
@@ -1245,14 +1663,127 @@ const warnIfOpenNextOutOfRange = (projectDir: string): void => {
 };
 
 /**
+ * The `@opennextjs/aws` version the adapter builds with when the project
+ * doesn't declare one. It sits inside {@link VERIFIED_OPENNEXT_RANGE}, so an
+ * undeclared OpenNext never resolves to whatever `npx` would fetch as the
+ * newest (unverified) release. It is the newest verified release.
+ *
+ * Bump together with {@link OPENNEXT_FALLBACK_NEXT_PEER_RANGE} and the
+ * `@opennextjs/aws` pin in the `create-blocks-app` `nextjs` template
+ * (`version_pins.test.ts` checks the template pin).
+ * @internal
+ */
+export const OPENNEXT_FALLBACK_VERSION = '4.1.14';
+
+/**
+ * The `next` peer range {@link OPENNEXT_FALLBACK_VERSION} declares in its
+ * `package.json`. Used to check the app's Next.js version when OpenNext isn't
+ * installed (so there's no installed `package.json` to read it from). Must be
+ * copied from the fallback version's published `peerDependencies.next`.
+ * @internal
+ */
+export const OPENNEXT_FALLBACK_NEXT_PEER_RANGE = '>=15.5.28 <16 || >=16.4.1';
+
+/** The `@opennextjs/aws` the project resolves, or `undefined` when absent. */
+type InstalledOpenNext = { version: string; nextPeerRange?: string };
+
+const findInstalledOpenNext = (
+  projectDir: string,
+): InstalledOpenNext | undefined => {
+  const info = getProjectPackageInfo('@opennextjs/aws', projectDir);
+  if (!info?.version) return undefined;
+  const peers = (info.packageJson as { peerDependencies?: Record<string, string> })
+    .peerDependencies;
+  return { version: info.version, nextPeerRange: peers?.next };
+};
+
+/**
+ * Warn when the app's Next.js version is outside the `next` peer range of the
+ * OpenNext that will build it. Package managers that skip peer checks (pnpm,
+ * `--legacy-peer-deps`) let such a pair install, and OpenNext then builds a
+ * combination it was never released against. Warn rather than fail: the pair
+ * may still work, and the fix (upgrade `next` within its major, or pick a
+ * different OpenNext) is the user's call.
+ */
+const warnIfNextOutsideOpenNextPeerRange = (
+  projectDir: string,
+  openNextVersion: string,
+  nextPeerRange: string | undefined,
+): void => {
+  const nextVersion = detectNextVersion(projectDir);
+  if (!nextVersion || !nextPeerRange || !semver.validRange(nextPeerRange)) return;
+  // `includePrerelease`: a `next` canary/rc inside the range (e.g.
+  // `16.3.0-canary.5`) is not a mismatch.
+  if (semver.satisfies(nextVersion, nextPeerRange, { includePrerelease: true })) return;
+  process.stderr.write(
+    `⚠️  next@${nextVersion} is outside the Next.js range @opennextjs/aws@${openNextVersion} supports (next ${nextPeerRange}). ` +
+      'Upgrade `next` within its major version to one that range accepts, or declare an @opennextjs/aws version whose `next` peer range includes your version.\n',
+  );
+};
+
+/** Marks a bundle whose `content-encoding` assignment already drops `content-length`. */
+const DROP_CONTENT_LENGTH_MARKER = '/*hosting:drop-content-length*/';
+
+/**
+ * Expression that replaces the wrapper's `acceptEncoding.includes("gzip")`:
+ * true when one of the comma-separated codings is `gzip` (any case) with no
+ * q-value or a q-value above 0, so `identity, gzip;q=0` is not read as
+ * accepting gzip. Called on the receiver as an arrow function.
+ */
+const ACCEPTS_GZIP_FN =
+  '/*hosting:accepts-gzip*/(s=>String(s??"").split(",").some(p=>{let[t,...r]=p.split(";");' +
+  'if(t.trim().toLowerCase()!=="gzip")return!1;let q=r.map(x=>x.trim().toLowerCase()).find(x=>x.startsWith("q="));' +
+  'return!q||parseFloat(q.slice(2))>0}))';
+
+/**
+ * Expression that adds `Accept-Encoding` to a prelude's `vary` header once (a
+ * `*` already covers it), folding a `Vary` key into `vary`. Called on the
+ * prelude's headers object as an arrow function.
+ */
+const VARY_ACCEPT_ENCODING_FN =
+  '(h=>{let v=h.vary??h.Vary;delete h.Vary;h.vary=v==null||v===""?"Accept-Encoding"' +
+  ':/(^|,)\\s*(\\*|accept-encoding)\\s*(,|$)/i.test(String(v))?v:String(v)+", Accept-Encoding"})';
+
+/**
+ * Expression that is true for a response that carries no body: the answer to a
+ * `HEAD` request, or a `1xx`, `204`, `205` or `304` status. Reads the method
+ * from the raw Lambda event (REST API `httpMethod`, or the HTTP API and
+ * Function URL `requestContext.http.method`). Called with the prelude's status
+ * code and the event as an arrow function.
+ */
+const BODYLESS_RESPONSE_FN =
+  '/*hosting:bodyless*/((c,e)=>{c=Number(c);let m=String(e?.httpMethod??e?.requestContext?.http?.method??"").toUpperCase();' +
+  'return m==="HEAD"||(c>=100&&c<200)||c===204||c===205||c===304})';
+
+/**
  * Patch OpenNext's bundled `aws-lambda-streaming` wrapper for API Gateway
- * STREAM framing. Two changes to <projectDir>/.open-next/server-functions/
+ * STREAM framing. Three changes to <projectDir>/.open-next/server-functions/
  * default/index.mjs:
  *   1. Drop the `setContentType("application/vnd.awslambda.http-integration-
  *      response")` call — that's the Function URL streaming marker; API
  *      Gateway leaks it into the wire response and breaks HTTP/2 framing.
- *   2. Force the wrapper's identity branch (skip brotli/gzip/deflate);
- *      CloudFront handles compression downstream.
+ *   2. Neuter the wrapper's brotli and deflate branches, so it compresses
+ *      the stream with gzip when the request accepts gzip and sends it
+ *      uncompressed otherwise. The server has to compress: the streamed
+ *      response has no `Content-Length`, and CloudFront only compresses
+ *      responses that carry one (and none that carry a `Content-Encoding`,
+ *      which the wrapper always sets). CloudFront forwards a normalized
+ *      `Accept-Encoding` (`br,gzip`, `gzip` or none) and keys its cache on
+ *      it, so a compressed copy is only ever served to viewers that accept
+ *      it. Brotli stays off because OpenNext 3.10.x runs it at quality 11,
+ *      which delays every streamed chunk; gzip (level 6, sync-flushed) keeps
+ *      streaming responsive on every verified OpenNext version. Deflate is
+ *      never forwarded by CloudFront.
+ *   3. Drop the app's `content-length` from a compressed response's headers
+ *      (a prerendered or cached page carries the uncompressed length), and
+ *      add `Accept-Encoding` to every response's `vary`, so a shared cache in
+ *      front of the API Gateway REST door keys on it too.
+ *   4. Make the gzip check honour q-values (`gzip;q=0` refuses gzip).
+ *   5. Keep a response that carries no body (`HEAD`, `1xx`, `204`, `205`,
+ *      `304`) on the identity stream with its headers as the app set them.
+ *      The wrapper picks the gzip stream from `Accept-Encoding` before the
+ *      status is known, and ending an unwritten gzip stream still emits a
+ *      20-byte gzip header and trailer.
  * Idempotent.
  * @internal
  */
@@ -1297,11 +1828,78 @@ export const patchStreamingWrapperForApiGateway = (
     //   else if (acceptEncoding.includes("gzip")) { ... gzip ... }
     //   else if (acceptEncoding.includes("deflate")) { ... deflate ... }
     //   else { identity }
-    // Force the identity branch by neutering all three checks.
-    for (const algo of ['br', 'gzip', 'deflate']) {
+    // Neuter the br and deflate checks so a request that accepts gzip takes
+    // the gzip branch and anything else takes the identity branch. The gzip
+    // check is left alone: the server must compress (see the doc comment).
+    for (const algo of ['br', 'deflate']) {
       const re = new RegExp(`\\.includes\\("${algo}"\\)`, 'g');
       if (re.test(src)) {
         src = src.replace(re, `.includes("__hosting_no_${algo}__")`);
+        patches++;
+      }
+    }
+
+    // The wrapper copies the app's headers into the prelude and only sets
+    // `content-encoding` on them. A prerendered or cached page (an ISR hit, a
+    // static 404) carries Next's `content-length` of the UNCOMPRESSED body, so
+    // a gzipped response would announce more bytes than it sends and the
+    // viewer's connection fails (a truncated transfer). Drop `content-length`
+    // whenever the wrapper compresses:
+    //   _prelude.headers["content-encoding"] = contentEncoding;
+    // becomes
+    //   (contentEncoding !== "identity" && (delete …["content-length"], …),
+    //    _prelude.headers["content-encoding"] = contentEncoding);
+    // Only in a file that is the wrapper (one of the edits above applied).
+    if (patches > 0 && !src.includes(DROP_CONTENT_LENGTH_MARKER)) {
+      const encodingHeaderRe =
+        /([A-Za-z_$][\w$]*)\.headers\["content-encoding"\]\s*=\s*([A-Za-z_$][\w$]*)(?=\s*[;,}])/g;
+      // A body-less response must leave on the identity stream, so the patch
+      // needs the handler's event and response stream
+      // (`streamifyResponse(async (event, responseStream, …) =>`) and the
+      // gzip stream its gzip branch pipes into it
+      // (`.includes("gzip")) { contentEncoding = "gzip"; compressed = zlib.createGzip(`).
+      const handlerArgs =
+        /streamifyResponse\(\s*(?:[A-Za-z_$][\w$.]*\s*,\s*)?async\s*\(\s*([A-Za-z_$][\w$]*)\s*,\s*([A-Za-z_$][\w$]*)/.exec(src);
+      const gzipStream =
+        /\.includes\("gzip"\)\s*\)?\s*[?{]\s*\(?\s*(?:[A-Za-z_$][\w$]*\s*=\s*"gzip"\s*[,;]\s*)?([A-Za-z_$][\w$]*)\s*=\s*(?:[A-Za-z_$][\w$]*\.)?createGzip\(/.exec(
+          src,
+        );
+      if (encodingHeaderRe.test(src) && handlerArgs && gzipStream) {
+        const [, event, responseStream] = handlerArgs;
+        const compressed = gzipStream[1];
+        src = src.replace(
+          encodingHeaderRe,
+          (_m, prelude: string, encoding: string) =>
+            `(${BODYLESS_RESPONSE_FN}(${prelude}.statusCode,${event})&&${encoding}!=="identity"&&(${compressed}!==${responseStream}&&${compressed}?.unpipe?.(${responseStream}),${compressed}=${responseStream},${encoding}="identity"),` +
+            `${DROP_CONTENT_LENGTH_MARKER}${encoding}!=="identity"&&(delete ${prelude}.headers["content-length"],delete ${prelude}.headers["Content-Length"]),${VARY_ACCEPT_ENCODING_FN}(${prelude}.headers),${prelude}.headers["content-encoding"]=${encoding})`,
+        );
+        patches++;
+        // The upstream gzip check is a substring test, which reads
+        // `gzip;q=0` as accepting gzip. Replace it with one that honours
+        // q-values. Only a bare identifier receiver is rewritten; a member
+        // chain (`a.b.includes("gzip")`) keeps the substring test.
+        const gzipCheckRe = /(?<![\w$.])([A-Za-z_$][\w$]*)\.includes\("gzip"\)/g;
+        if (gzipCheckRe.test(src)) {
+          src = src.replace(gzipCheckRe, (_m, receiver: string) => `${ACCEPTS_GZIP_FN}(${receiver})`);
+          patches++;
+        }
+      } else if (/\.includes\("gzip"\)/.test(src)) {
+        // Can't make gzip safe: keep the wrapper uncompressed instead.
+        src = src.replace(/\.includes\("gzip"\)/g, '.includes("__hosting_no_gzip__")');
+        if (process.env.HOSTING_LENIENT_PATCHES !== '1') {
+          throw new HostingError('UpstreamPatchPatternChangedError', {
+            message:
+              `Streaming-wrapper patch could not find the content-encoding header assignment, the handler's event and response stream, or the gzip stream in ${bundle}. ` +
+              'OpenNext likely changed its bundled aws-lambda-streaming wrapper.',
+            resolution:
+              'File an issue with the OpenNext version and the regex name (`patchStreamingWrapperForApiGateway`). ' +
+              'To bypass while investigating, set HOSTING_LENIENT_PATCHES=1 — server responses are then sent uncompressed.',
+          });
+        }
+        process.stderr.write(
+          `⚠️  Streaming-wrapper patch could not find the content-encoding header assignment, the handler's event and response stream, or the gzip stream in ${bundle}; ` +
+            'server responses are sent uncompressed. Continuing because HOSTING_LENIENT_PATCHES=1 is set.\n',
+        );
         patches++;
       }
     }
@@ -1418,9 +2016,55 @@ export const patchEdgeBundlesForLambdaEdge = (openNextDir: string): void => {
  * @internal
  */
 export const detectNextVersion = (projectDir: string): string | undefined => {
-  const info = getPackageInfoSync('next', { paths: [projectDir] });
+  const info = getProjectPackageInfo('next', projectDir);
   const version = info?.version;
   return version && semver.valid(version) ? version : undefined;
+};
+
+/**
+ * The `next` versions whose `fetchInternalImage` takes the 5-arg
+ * `(href, _req, _res, maximumResponseBody, handleRequest)` signature, from the
+ * published packages' `dist/server/image-optimizer.js`: 15.5.16 and later on
+ * the 15.x line, 16.2.5 and later on 16.x (16.0.x, 16.1.x and 16.2.0–16.2.4
+ * are still 4-arg). Used when the installed source can't be read.
+ * @internal
+ */
+export const NEXT_FETCH_INTERNAL_IMAGE_5ARG_RANGE = '>=15.5.16 <16 || >=16.2.5';
+
+/**
+ * How many parameters the installed Next.js's `fetchInternalImage` takes:
+ * read from `next/dist/server/image-optimizer.js` (the code OpenNext bundles),
+ * else derived from `nextVersion` and
+ * {@link NEXT_FETCH_INTERNAL_IMAGE_5ARG_RANGE}. `undefined` when neither is
+ * known.
+ * @internal
+ */
+export const detectFetchInternalImageArity = (
+  projectDir: string,
+  nextVersion: string | undefined,
+): 4 | 5 | undefined => {
+  const rootPath = getProjectPackageInfo('next', projectDir)?.rootPath;
+  if (rootPath) {
+    try {
+      const src = fs.readFileSync(
+        path.join(rootPath, 'dist', 'server', 'image-optimizer.js'),
+        'utf-8',
+      );
+      const params = /function fetchInternalImage\(([^)]*)\)/.exec(src)?.[1];
+      if (params !== undefined) {
+        const count = params.split(',').filter((p) => p.trim()).length;
+        if (count === 4 || count === 5) return count;
+      }
+    } catch {
+      // Unreadable or a different layout — fall back to the version.
+    }
+  }
+  if (!nextVersion) return undefined;
+  return semver.satisfies(nextVersion, NEXT_FETCH_INTERNAL_IMAGE_5ARG_RANGE, {
+    includePrerelease: true,
+  })
+    ? 5
+    : 4;
 };
 
 /**
@@ -1433,6 +2077,11 @@ export const detectNextVersion = (projectDir: string): string | undefined => {
  *   |--------|-------------------------------------------------------------------|
  *   | 15.5.x | `(href, _req, _res, handleRequest)` — 4 args                       |
  *   | 16.x   | `(href, _req, _res, maximumResponseBody, handleRequest)` — 5 args  |
+ *
+ *   Correction: the change landed in PATCH releases on both lines — 4 args up
+ *   to 15.5.15 and on 16.0.x, 16.1.x and 16.2.0–16.2.4; 5 args from 15.5.16
+ *   and from 16.2.5. The gate therefore reads the installed `next`'s
+ *   signature ({@link detectFetchInternalImageArity}) instead of its major.
  *
  * `@opennextjs/aws` (≤3.10.x) calls it with FOUR positional args
  * (`fetchInternalImage(n, {headers:e}, {}, handleRequest)`). That call is:
@@ -1463,20 +2112,22 @@ export const patchImageOptimizerForNext16 = (
   const root = path.join(openNextDir, 'image-optimization-function');
   if (!fs.existsSync(root)) return; // image optimization disabled for this app
 
-  // Version gate: the `void 0` insertion is ONLY correct for Next ≥ 16 (the
-  // 5-arg `fetchInternalImage`). On Next 15.x the OpenNext 4-arg call is
-  // already correct, so patching would corrupt it. When the version is
-  // knowable and < 16, skip entirely.
+  // Arity gate: the `void 0` insertion is ONLY correct for a Next.js whose
+  // `fetchInternalImage` takes 5 args. On a 4-arg Next the OpenNext call is
+  // already correct, so patching would corrupt it. The 5-arg signature
+  // arrived in patch releases (15.5.16, 16.2.5), not at a major, so read it
+  // from the installed `next` and fall back to the published boundaries.
   const nextVersion = projectDir ? detectNextVersion(projectDir) : undefined;
-  if (nextVersion && semver.major(nextVersion) < 16) {
+  const arity = projectDir ? detectFetchInternalImageArity(projectDir, nextVersion) : undefined;
+  if (arity === 4) {
     process.stderr.write(
-      `ℹ️  Skipping image-optimizer arity patch: Next.js ${nextVersion} uses the ` +
+      `ℹ️  Skipping image-optimizer arity patch: Next.js ${nextVersion ?? '(unknown version)'} uses the ` +
         `4-arg fetchInternalImage signature that OpenNext already calls correctly ` +
-        `(the maximumResponseBody parameter was added in Next 16).\n`,
+        `(the maximumResponseBody parameter arrived in Next 15.5.16 and 16.2.5).\n`,
     );
     return;
   }
-  if (!nextVersion) {
+  if (arity === undefined) {
     // Version unknown (e.g. a pre-built `.open-next/` with no resolvable
     // `next` in scope). Default to patching, since Next 16 (5-arg) is the
     // common case — log it so the build output explains the choice.
@@ -1554,7 +2205,9 @@ export const patchImageOptimizerForNext16 = (
  * `VX(message, streamCreator, status = 500)` already accepts a status arg. Fix:
  * rewrite the catch to forward the caught error's status when it's a client
  * error (4xx), using the error's own message; otherwise keep the 500
- * "Internal server error". Structural match on the minified shape (the helper
+ * "Internal server error". A missing source image, which Next reports as a
+ * 500, is answered 404 "Not Found" when {@link patchImageOptimizerMissingSource}
+ * recorded it. Structural match on the minified shape (the helper
  * names `Pl`/`VX` are unstable across builds, so capture them). Idempotent: a
  * catch already carrying our `__blocksStatus` marker is left alone.
  * @internal
@@ -1585,12 +2238,15 @@ export const patchImageOptimizerSvgStatus = (openNextDir: string): void => {
     if (src.includes('__blocksStatus')) continue;
     if (!catchRe.test(src)) continue;
     catchRe.lastIndex = 0;
-    // For a caught client-error (4xx), forward its status + message; else 500.
+    // A missing source image (recorded by patchImageOptimizerMissingSource) is
+    // a 404; another caught client-error (4xx) forwards its status + message;
+    // else 500.
     const next = src.replace(
       catchRe,
-      'catch($1){var __blocksStatus=($1&&$1.statusCode>=400&&$1.statusCode<500)?$1.statusCode:500;' +
+      'catch($1){var __blocksNotFound=globalThis.__blocksImageNotFound===!0;globalThis.__blocksImageNotFound=!1;' +
+        'var __blocksStatus=__blocksNotFound?404:($1&&$1.statusCode>=400&&$1.statusCode<500)?$1.statusCode:500;' +
         'return $2("Failed to optimize image",$1),' +
-        '$3(__blocksStatus!==500?($1.message||"Bad Request"):"Internal server error",$4,__blocksStatus)}',
+        '$3(__blocksNotFound?"Not Found":__blocksStatus!==500?($1.message||"Bad Request"):"Internal server error",$4,__blocksStatus)}',
     );
     if (next !== src) {
       fs.writeFileSync(bundle, next, 'utf-8');
@@ -1614,6 +2270,105 @@ export const patchImageOptimizerSvgStatus = (openNextDir: string): void => {
 };
 
 /**
+ * Patch the OpenNext image-optimization bundle so a missing source image is a
+ * 404, and so a server error is not held at the edge.
+ *
+ * For a local image, Next's optimizer calls OpenNext's `downloadHandler`,
+ * which loads the original from the assets bucket. When the key is absent the
+ * loader throws (`NoSuchKey` from the default `s3` loader, a `FatalError`
+ * "The specified key does not exist." from `s3-lite`), and Next's
+ * `fetchInternalImage` re-throws ANY download error as `ImageError(500)`. The
+ * S3 error never reaches OpenNext's outer catch, so every missing image
+ * answers 500. OpenNext also sends that 500 with
+ * `Cache-Control: public,max-age=60,immutable`, and CloudFront caches an
+ * error for the greater of the error caching minimum TTL and the origin's
+ * `max-age`, so the 500 is served from the edge for 60 s even though the door
+ * sets the 5xx error caching minimum TTL to 0.
+ *
+ * Two rewrites, structural matches on the minified shapes (helper names are
+ * unstable across builds, so they are captured):
+ *
+ * 1. `downloadHandler`'s `catch(e){throw log("Failed to download image",e),e}`
+ *    first records a not-found error on `globalThis.__blocksImageNotFound`.
+ *    The catch around the optimizer, rewritten by
+ *    {@link patchImageOptimizerSvgStatus}, reads and clears it and answers 404
+ *    "Not Found". A Lambda execution environment handles one request at a
+ *    time, and the record is cleared on read, so it never outlives the
+ *    request that set it.
+ * 2. The failure response (`function f(message, streamCreator, status = 500)`)
+ *    sends `Cache-Control: no-store` for a 5xx, so the door's error caching
+ *    minimum TTL of 0 applies. A 4xx keeps OpenNext's 60 s.
+ *
+ * Idempotent: a bundle whose download handler already records
+ * `__blocksImageNotFound`, or whose failure response already sends the 5xx
+ * `no-store`, is left alone.
+ * @internal
+ */
+export const patchImageOptimizerMissingSource = (openNextDir: string): void => {
+  const root = path.join(openNextDir, 'image-optimization-function');
+  if (!fs.existsSync(root)) return; // image optimization disabled for this app
+  const candidates = fg.sync('**/index.mjs', {
+    cwd: root,
+    absolute: true,
+    ignore: ['**/node_modules/**'],
+  });
+
+  // catch(<e>){throw <log>("Failed to download image",<e>),<e>}
+  const downloadCatchRe = /catch\((\w+)\)\{throw (\w+)\("Failed to download image",\1\),\1\}/g;
+  // function <f>(<message>,<stream>,<status>=500){ … up to the end of its return
+  const failureResponseRe = /function \w+\(\w+,\w+,(\w+)=500\)\{[\s\S]{0,800}?body:\w+\(\w+\)\}\}/g;
+  const CACHE_HEADER = '"Cache-Control":"public,max-age=60,immutable"';
+  // Written only by the download-handler rewrite (the optimizer catch only reads it).
+  const NOT_FOUND_MARK = 'globalThis.__blocksImageNotFound=!0';
+
+  let downloadPatched = 0;
+  let failurePatched = 0;
+  for (const bundle of candidates) {
+    let src: string;
+    try {
+      src = fs.readFileSync(bundle, 'utf-8');
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      throw err;
+    }
+    let next = src;
+    if (!next.includes(NOT_FOUND_MARK)) {
+      next = next.replace(downloadCatchRe, (_m, e: string, log: string) => {
+        downloadPatched++;
+        return (
+          `catch(${e}){throw(${e}&&(${e}.name==="NoSuchKey"||${e}.name==="NotFound"||` +
+          `/The specified key does not exist/.test(${e}.message||""))&&(globalThis.__blocksImageNotFound=!0)),` +
+          `${log}("Failed to download image",${e}),${e}}`
+        );
+      });
+    }
+    next = next.replace(failureResponseRe, (fn: string, status: string) => {
+      if (!fn.includes(CACHE_HEADER)) return fn;
+      failurePatched++;
+      return fn.split(CACHE_HEADER).join(`"Cache-Control":${status}>=500?"no-store":"public,max-age=60,immutable"`);
+    });
+    if (next !== src) fs.writeFileSync(bundle, next, 'utf-8');
+  }
+
+  if (downloadPatched === 0) {
+    const already = candidates.some((f) => fs.existsSync(f) && fs.readFileSync(f, 'utf-8').includes(NOT_FOUND_MARK));
+    if (!already) {
+      process.stderr.write(
+        `⚠️  image-optimizer missing-source patch found nothing to change under ${root}. ` +
+          `If a missing image answers 500 instead of 404, the OpenNext download-handler ` +
+          `shape changed (see patchImageOptimizerMissingSource).\n`,
+      );
+    }
+    return;
+  }
+
+  process.stderr.write(
+    `\u{1F527} Patched image-optimization bundle so a missing source image returns 404 ` +
+      `and a 5xx is not cached at the edge (${failurePatched > 0 ? 'both rewrites' : 'download handler only'}).\n`,
+  );
+};
+
+/**
  * Ensure the OpenNext image-optimization Lambda has a **linux-x64** `sharp`
  * native binary.
  *
@@ -1631,7 +2386,10 @@ export const patchImageOptimizerSvgStatus = (openNextDir: string): void => {
  * Best-effort + idempotent: skips when the image fn dir is absent (image
  * optimization disabled) or a linux sharp is already present; warns (not fatal)
  * if the install fails, since the crash-level bug is already fixed and the app
- * still serves originals.
+ * still serves originals. "Already present" means a linux-x64 sharp within
+ * {@link SHARP_VERSION_RANGE}: a bundled sharp below that floor is vulnerable
+ * (GHSA-wq5f-xc86-pv6w) and an arm64-only one can't load, so both are
+ * reinstalled.
  * @internal
  */
 export const installLinuxSharpForImageOptimizer = (
@@ -1640,16 +2398,8 @@ export const installLinuxSharpForImageOptimizer = (
   const imgDir = path.join(openNextDir, 'image-optimization-function');
   if (!fs.existsSync(imgDir)) return; // image optimization disabled
 
-  // Already has a linux sharp binary? (idempotent — avoid reinstalling.)
-  const linuxSharp = fg.sync(
-    'node_modules/@img/sharp-linux*/**/*.node',
-    { cwd: imgDir, absolute: true },
-  );
-  const linuxSharpLegacy = fg.sync(
-    'node_modules/sharp/**/linux-x64*/**/*.node',
-    { cwd: imgDir, absolute: true },
-  );
-  if (linuxSharp.length > 0 || linuxSharpLegacy.length > 0) return;
+  // Already has a patched linux-x64 sharp? (idempotent — avoid reinstalling.)
+  if (hasPatchedLinuxSharp(imgDir, 'x64')) return;
 
   // Pin a MODERN sharp (>=0.33). The `--os/--cpu/--libc` cross-install flags
   // (which fetch the `@img/sharp-linux-x64` prebuilt) only exist on sharp
@@ -1657,8 +2407,8 @@ export const installLinuxSharpForImageOptimizer = (
   // sits in `node_modules/sharp/build/Release/*.node` and is NOT replaced by
   // those flags (0.32 used `prebuild-install`/SHARP_* env, not npm os/cpu) —
   // so reinstalling `^0.32` would leave the darwin binary in place and the
-  // optimizer would keep serving unoptimized originals. Force 0.34.x.
-  const SHARP_RANGE = '^0.34.0';
+  // optimizer would keep serving unoptimized originals. Force the shared
+  // patched range (see SHARP_VERSION_RANGE for the security floor).
   const sharpDir = path.join(imgDir, 'node_modules', 'sharp');
   // Remove the wrong-platform / old bundled sharp so the reinstall is clean and
   // the fresh linux binary is unambiguously what loads at runtime.
@@ -1669,7 +2419,7 @@ export const installLinuxSharpForImageOptimizer = (
       /* best-effort — npm install below still overwrites */
     }
   }
-  const sharpVersion = SHARP_RANGE;
+  const sharpVersion = SHARP_VERSION_RANGE;
 
   // Minimal package.json so `npm install` only pulls sharp (+ its platform
   // optionalDependencies), not the whole app tree.
@@ -1815,15 +2565,69 @@ const runNextBuild = (projectDir: string): void => {
  * Execute the OpenNext build command.
  *
  * Runs `npx @opennextjs/aws build` from the project directory. The consumer
- * project must have @opennextjs/aws installed as a devDependency — this avoids
- * bloating the hosting package for SPA/static users who don't need OpenNext.
+ * project should have @opennextjs/aws installed as a devDependency — Hosting
+ * declares it only as an optional peer, which avoids bloating the hosting
+ * package for SPA/static users who don't need OpenNext.
  *
- * If @opennextjs/aws is not installed, npx will fail with a clear error.
- * We catch it and provide an actionable resolution message.
+ * If @opennextjs/aws is not installed, the build warns and runs
+ * `npx --yes @opennextjs/aws@<OPENNEXT_FALLBACK_VERSION> build` instead of
+ * letting npx fetch the newest (unverified) release. A failed build throws
+ * `OpenNextNotFoundError` when OpenNext wasn't installed (resolution: declare
+ * the pinned version) and `OpenNextBuildError` when it was. Before building,
+ * it also warns when the app's `next` version is outside the building
+ * OpenNext's `next` peer range.
  */
 const runOpenNextBuild = (projectDir: string, configPath?: string): void => {
-  const args = ['@opennextjs/aws', 'build'];
+  // Hosting declares `@opennextjs/aws` as an optional peer, so nothing
+  // installs it for the app. Without a local install, a bare
+  // `npx @opennextjs/aws` fetches the newest release — outside the verified
+  // range more often than not. Build with the verified fallback version
+  // instead, and say so.
+  const installed = findInstalledOpenNext(projectDir);
+  const openNextVersion = installed?.version ?? OPENNEXT_FALLBACK_VERSION;
+  if (!installed) {
+    process.stderr.write(
+      `⚠️  @opennextjs/aws is not installed in this project; building with @opennextjs/aws@${OPENNEXT_FALLBACK_VERSION}, the version this adapter falls back to. ` +
+        `Declare it to control the version and build without downloading it: npm install --save-dev @opennextjs/aws@~${OPENNEXT_FALLBACK_VERSION}\n`,
+    );
+  }
+  warnIfNextOutsideOpenNextPeerRange(
+    projectDir,
+    openNextVersion,
+    installed ? installed.nextPeerRange : OPENNEXT_FALLBACK_NEXT_PEER_RANGE,
+  );
+
+  const args = installed
+    ? ['@opennextjs/aws', 'build']
+    : ['--yes', `@opennextjs/aws@${OPENNEXT_FALLBACK_VERSION}`, 'build'];
   if (configPath) args.push('--config-path', configPath);
+
+  // `@opennextjs/aws` refuses to build a Next.js major that has aged out of
+  // the Next.js team's 2-year support window: `checkNextVersionSupport` prints
+  // `Next.js version X is not supported by the Next.js team` and calls
+  // `process.exit(1)` unless `--dangerously-use-unsupported-next-version` is
+  // set. That window is a wall-clock deadline, so a deploy that worked
+  // yesterday starts hard-failing the day the major expires — with no change
+  // on the user's side. We'd rather let the deploy proceed (the app still runs
+  // fine; the policy is about upstream security patches) than break it on a
+  // date.
+  //
+  // We pass the flag UNCONDITIONALLY rather than mirror OpenNext's release-date
+  // table and decide ourselves (which we'd have to keep in sync). It is inert
+  // on a supported version — OpenNext only reads the flag inside its
+  // `if (!isSupported)` branch, so a supported build ignores it entirely — and
+  // on an unsupported version it downgrades OpenNext's `exit(1)` to a
+  // `logger.warn` ("Continuing build due to … flag") and continues. OpenNext's
+  // own `isNextVersionSupported` stays the single source of truth for the
+  // supported/unsupported decision, and its warning is the one the user sees.
+  //
+  // The explicit `'true'` value is REQUIRED, not cosmetic: OpenNext's CLI
+  // `parseArgs` only records a `--flag` when a following non-`-` token exists
+  // (otherwise it stores `undefined`), and `build()` then applies the override
+  // only when the value `!== undefined`. A bare trailing `--flag` would parse
+  // as `undefined` and the override would silently NOT apply, so the value
+  // token is what makes it take effect.
+  args.push('--dangerously-use-unsupported-next-version', 'true');
 
   process.stderr.write(
     `\u{1F528} Running OpenNext build: npx ${args.join(' ')}\n`,
@@ -1856,22 +2660,22 @@ const runOpenNextBuild = (projectDir: string, configPath?: string): void => {
       env: { ...process.env, NODE_OPTIONS: '' },
     });
   } catch (error) {
-    // Check if the error is because @opennextjs/aws is not installed
-    const errMsg = (error as Error).message || '';
-    if (
-      errMsg.includes('not found') ||
-      errMsg.includes('ERR_MODULE_NOT_FOUND') ||
-      errMsg.includes('Cannot find package')
-    ) {
+    // The child's output went straight to the terminal (`stdio: 'inherit'`),
+    // so the thrown error only carries the exit code — whether OpenNext was
+    // installed is the one thing we know for sure about the failure.
+    if (!installed) {
       throw new HostingError(
         'OpenNextNotFoundError',
         {
-          message:
-            '@opennextjs/aws is not installed. Next.js hosting requires OpenNext to build and deploy your app.',
+          message: `@opennextjs/aws is not installed, and the build with @opennextjs/aws@${OPENNEXT_FALLBACK_VERSION} failed. Next.js hosting requires OpenNext to build and deploy your app.`,
           resolution:
-            "Add @opennextjs/aws to your project's devDependencies:\n\n" +
-            '  npm install --save-dev @opennextjs/aws\n\n' +
-            'Then re-run your deployment.',
+            "Add @opennextjs/aws to your project's devDependencies (this also avoids downloading it during the build):\n\n" +
+            `  npm install --save-dev @opennextjs/aws@~${OPENNEXT_FALLBACK_VERSION}\n\n` +
+            'Then re-run your deployment. If it still fails, check the build output above. Common issues:\n' +
+            '  - Missing Next.js dependencies (run: npm install)\n' +
+            '  - Invalid next.config.js\n' +
+            '  - TypeScript compilation errors in your app\n' +
+            '  - No network access to the npm registry during the build (declaring the dependency avoids the download)',
         },
         error as Error,
       );
@@ -1894,12 +2698,42 @@ const runOpenNextBuild = (projectDir: string, configPath?: string): void => {
 };
 
 /**
+ * The `_next/static` paths that are safe to cache as immutable.
+ *
+ * Next.js content-hashes every file under `_next/static` except the build-id
+ * directory (`_next/static/<buildId>/_buildManifest.js`, `_ssgManifest.js`),
+ * whose URL is unique only while the build id is. With a pinned build id
+ * (`deterministicBuildId`) that URL stays the same across deploys, so a
+ * browser would keep the previous manifest and load the previous pages'
+ * chunks; the build-id directory is left out and gets the revalidating
+ * Cache-Control instead.
+ *
+ * @param assetsDir OpenNext's `assets` directory.
+ * @param profile the build profile; only `deterministicBuildId` matters.
+ */
+export const nextStaticImmutablePaths = (assetsDir: string, profile: BuildProfile): string[] => {
+  const staticDir = path.join(assetsDir, '_next', 'static');
+  if (!profile.deterministicBuildId || !fs.existsSync(staticDir)) return ['_next/static/*'];
+  const hashed = fs
+    .readdirSync(staticDir, { withFileTypes: true })
+    .filter(
+      (entry) =>
+        !(entry.isDirectory() && fs.existsSync(path.join(staticDir, entry.name, '_buildManifest.js'))),
+    )
+    .map((entry) => (entry.isDirectory() ? `_next/static/${entry.name}/*` : `_next/static/${entry.name}`))
+    .sort();
+  return hashed;
+};
+
+/**
  * Translate OpenNext output structure into our framework-agnostic DeployManifest.
  */
 const translateOpenNextOutput = (
   output: OpenNextOutput,
   openNextDir: string,
+  profile: BuildProfile = {},
 ): DeployManifest => {
+  const httpApi = profile.serverInvoke === 'http-api';
   const manifest: DeployManifest = {
     version: 1,
     compute: {},
@@ -1908,7 +2742,7 @@ const translateOpenNextOutput = (
       // Next.js content-hashes everything under `_next/static`; HTML and
       // public/ live elsewhere in the assets dir and must NOT be marked
       // immutable (would brick clients on redeploy — see L3 PWA note).
-      immutablePaths: ['_next/static/*'],
+      immutablePaths: nextStaticImmutablePaths(path.join(openNextDir, 'assets'), profile),
     },
     routes: [],
   };
@@ -1921,7 +2755,11 @@ const translateOpenNextOutput = (
 
       const computeResource = mapOriginToCompute(name, origin, openNextDir);
       if (computeResource) {
-        manifest.compute[name] = computeResource;
+        // Behind an HTTP API every function is invoked buffered (it was built
+        // with the buffered `aws-lambda` wrapper).
+        manifest.compute[name] = httpApi && computeResource.type === 'handler'
+          ? { ...computeResource, streaming: false }
+          : computeResource;
       }
     }
   }
@@ -1948,14 +2786,26 @@ const translateOpenNextOutput = (
       ];
       const bundle = candidates.find((p) => fs.existsSync(p)) ?? candidates[0];
 
-      manifest.compute[name] = {
-        type: 'edge',
-        bundle,
-        handler: fn.handler ?? 'index.handler',
-        placement: 'global',
-        streaming: false,
-        runtime: FRAMEWORK_EDGE_COMPUTE_RUNTIME,
-      };
+      // An edge route built regional (`edgeToRegional`) is a plain regional
+      // Lambda handler; OpenNext usually lists it under `origins` (above), but
+      // the placement decides wherever it is listed.
+      manifest.compute[name] = profile.edgeToRegional
+        ? {
+            type: 'handler',
+            bundle,
+            handler: fn.handler ?? 'index.handler',
+            placement: 'regional',
+            streaming: !httpApi,
+            runtime: FRAMEWORK_EDGE_COMPUTE_RUNTIME,
+          }
+        : {
+            type: 'edge',
+            bundle,
+            handler: fn.handler ?? 'index.handler',
+            placement: 'global',
+            streaming: false,
+            runtime: FRAMEWORK_EDGE_COMPUTE_RUNTIME,
+          };
     }
   }
 
@@ -2009,13 +2859,24 @@ const translateOpenNextOutput = (
               }
             : undefined;
 
+        // The server invalidates CloudFront itself on revalidation when its
+        // bundle installs the handler (see installGeneratedOpenNextConfig).
+        const primaryBundle = manifest.compute[primaryComputeName]?.bundle;
+        const cdnInvalidation =
+          tagCacheEnabled && primaryBundle !== undefined && bundleHasCdnInvalidation(primaryBundle);
+
         manifest.cache = {
           computeResource: primaryComputeName,
           tagRevalidation: tagCacheEnabled,
-          revalidationQueue: true,
-          revalidationFunction: hasRevalidationFn
-            ? { bundle: revalidationFnDir, handler: 'index.handler' }
-            : undefined,
+          ...(cdnInvalidation ? { cdnInvalidation: true } : {}),
+          // `skipIsr`: the cache and its seed stay (prerendered pages are
+          // served from the build's snapshot); no queue, no revalidation
+          // function (the server uses OpenNext's `dummy` queue).
+          revalidationQueue: !profile.skipIsr,
+          revalidationFunction:
+            !profile.skipIsr && hasRevalidationFn
+              ? { bundle: revalidationFnDir, handler: 'index.handler' }
+              : undefined,
           ...(seedDirectory ? { seedDirectory } : {}),
           ...(initFunction ? { initFunction } : {}),
         };
@@ -2093,10 +2954,14 @@ const mapOriginToCompute = (
   }
 
   if (origin.type === 'ecs' || origin.type === 'docker') {
+    // OpenNext's container origin (`node` wrapper) starts its HTTP server from
+    // `index.mjs`; a custom entrypoint wins when declared.
+    const openNextServerEntry = fs.existsSync(path.join(effectiveBundle, 'index.mjs')) ? 'index.mjs' : undefined;
     return {
       type: 'http-server',
       bundle: effectiveBundle,
       entrypoint: origin.entrypoint ?? 'server.js',
+      serverEntry: origin.entrypoint ?? openNextServerEntry,
       port: origin.port ?? 3000,
       placement: 'regional',
       streaming: origin.streaming ?? false,

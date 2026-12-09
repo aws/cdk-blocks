@@ -1,326 +1,304 @@
-# @aws-blocks/hosting
+# @aws-cdk-blocks/hosting
+
+## 1.0.0
+
+The first stable release. The changes since 1.0.0-rc.1 are listed below. The notes for every other change since 0.x are under 1.0.0-rc.0 and 1.0.0-rc.1.
+
+### Changes since `@aws-blocks/hosting` 0.x
+
+- The package is now `@aws-cdk-blocks/hosting`. Install it in place of `@aws-blocks/hosting`, and change the import specifiers.
+- c42ba42: The hidden `.blocks/` folder is now `.cdk-blocks/`, and local data moves from `.bb-data/` to `.cdk-blocks/local/data/`.
+- 703238f: The scaffolded backend folder is `cdk-blocks/` instead of `aws-blocks/`.
+- 45a05d1: The per-deploy state directory is now `.cdk-blocks-sandbox/`.
+- 1de6ea4: The reserved URL prefix is now `/cdk-blocks/` (`/cdk-blocks/api`, `/cdk-blocks/auth/*` and others). `/aws-blocks/` still works as an alias.
+- 4665f81: `defaults.appIdentity` gives each app an identity, so many apps can share one AWS account.
+- 93d533a: Add `allowPlainHttp`, an explicit opt-out for builders who need a plain-HTTP front door in production.
+- adb6077: A production synth fails for a front door that would carry sign-in, session cookies or the origin-verify secret over plain HTTP. To keep such a door, set `allowPlainHttp`.
+- fb29c06: Lock the CloudFront door's server origin with a random secret, a regional web ACL and opt-in access logs.
+- 40d25ec: Keep credentialed and cookie-setting SSR responses out of the shared edge cache.
+- c1fabce: `secret` and `config` CLIs print help for `--help` and `-h`.
+
+### Since 1.0.0-rc.1
+
+- 63e571c: Use AWS CDK Blocks consistently in starter apps, CLI messages, package metadata, and documentation. Package imports and commands are unchanged.
+
+## 1.0.0-rc.1
+
+### Minor Changes
+
+- c42ba42: **Breaking: the hidden `.blocks/` folder is now `.cdk-blocks/`, and local data moves from `.bb-data/` to `.cdk-blocks/local/data/`.**
+
+  To upgrade:
+
+  1. Run `mkdir -p .cdk-blocks && git mv .blocks/config.json .cdk-blocks/config.json`, then delete the empty `.blocks/` folder.
+  2. In your tsconfig `include`, change `.blocks/**/*.d.ts` to `.cdk-blocks/**/*.d.ts`.
+  3. Run `npm run typegen` and commit `.cdk-blocks/hosting-values.d.ts`.
+
+  Local data is copied to the new location the first time each block opens its store. Pull request #1607 has the full notes.
+
+### Patch Changes
+
+- 8fbbeca: The hosting docs cover front-door compatibility, hosting options, and synth errors, and the package ships the custom front-door guide. The pipeline quick start uses `Pipeline.create()` and documents the pipeline options and their defaults.
+- 23692f1: Every CLI command sends one usage event, and the CDK CLI telemetry opt-out still turns all of it off. `generate types --watch` stops cleanly on Ctrl-C or SIGTERM.
+
+## 1.0.0-rc.0
+
+### Major Changes
+
+- e50b9e9: **Breaking: every published package moves from the `@aws-blocks` scope to `@aws-cdk-blocks`, and `@aws-blocks/blocks` becomes the unscoped `aws-cdk-blocks`.**
+
+  To upgrade:
+
+  1. In `package.json`, replace `@aws-blocks/blocks` with `aws-cdk-blocks` and every other `@aws-blocks/` name with `@aws-cdk-blocks/`, for example `@aws-cdk-blocks/core`.
+  2. Make the same replacement in the specifier of every import.
+  3. Change each `Annotations.of(stack).acknowledgeWarning('@aws-blocks/…')` call to the `@aws-cdk-blocks/` prefix, or `cdk synth --strict` fails on the warning.
+  4. Keep the CDK context key `@aws-blocks/bb-data:encryptStorageByDefault` in `cdk.json` as it is, because renaming it makes CloudFormation replace the cluster.
+  5. If you publish a block, move its dependency from `@aws-blocks/core` to `@aws-cdk-blocks/core`.
+
+  No export or option moved, and the old `@aws-blocks/*` packages stop receiving releases.
+
+### Minor Changes
+
+- 703238f: **Breaking: the scaffolded backend folder is `cdk-blocks/`, not `aws-blocks/`.**
+
+  To upgrade:
+
+  1. Rename the `aws-blocks/` directory to `cdk-blocks/`.
+  2. Change the `"workspaces"` entry that names it.
+  3. Change the `"name"` in its `cdk-blocks/package.json` to `cdk-blocks`.
+  4. Change every `from 'aws-blocks'` import to import `cdk-blocks`.
+  5. Rename an `aws-blocks/migrations` directory or set an explicit migrations path, because `DEFAULT_MIGRATIONS_ROOT` is now `./cdk-blocks/migrations`.
+
+  The reserved URL namespace, such as `/aws-blocks/api` and `/aws-blocks/auth/*`, keeps its path, so deployed routes and OAuth callback URLs keep working.
+
+- 45a05d1: **Breaking: the per-deploy state directory `.blocks-sandbox/` is renamed to `.cdk-blocks-sandbox/`.**
+
+  To upgrade:
+
+  1. Update your own references to the directory, such as a `.gitignore` entry, a `cdk.json` `watch.exclude` entry, a CI step, or a script passing `outputsFile`.
+  2. In a scaffolded Next.js app, keep `src/app/.blocks-sandbox/config.json/route.ts` where it is and change the path it reads from `.blocks-sandbox/config.json` to `.cdk-blocks-sandbox/config.json`.
+  3. Delete `.blocks-sandbox/` once you no longer need it.
+
+  Your state files are copied to the new directory on the first `npm run dev`, `npm run deploy`, `npm run sandbox`, or `npm run destroy` after upgrading.
+
+- 1de6ea4: **Breaking: the framework's reserved URL prefix is now `/cdk-blocks/`, and the old `/aws-blocks/` prefix stays served as an alias.**
+
+  To upgrade:
+
+  1. If an external identity provider only allows the `/aws-blocks/auth/callback` redirect URI, register `/cdk-blocks/auth/callback` or set `redirects.callbackPath: '/aws-blocks/auth/callback'`.
+  2. If a custom front door or an explicit `apiPaths` routes `/aws-blocks/*` by hand, also route `/cdk-blocks/*` or use `cf.apiBehaviors(origins.api)`.
+  3. If the app is at the CloudFront cache-behavior quota, 25 by default, free a behavior or raise the quota, because the built-in front door adds one for `/aws-blocks/*`.
+
+  A sandbox `stubIdp()` issuer moves to `/cdk-blocks/auth/idp/<id>`, so its users get a new `userId`.
+
+- 4665f81: Adds `defaults.appIdentity: { id, reportOnly? }`, which tags every resource and IAM role AWS Blocks creates `app=<id>` and checks that derived names start with `<id>-`. It is opt-in, and the core README section "Running many apps in one AWS account" has the full notes.
+- 93d533a: Adds `allowPlainHttp` to the `alb`, `custom`, and stacked doors, an opt-out for a plain-HTTP front door in production. To keep serving plain HTTP in production, add `allowPlainHttp: true` to the door and acknowledge the `@aws-cdk-blocks/hosting:PlainHttpAllowedInProduction` warning.
+
+- adb6077: **Breaking: a production synth fails when a front door would carry sign-in, session cookies, or the router's origin-verify secret over plain HTTP.**
+
+  To upgrade:
+
+  1. For `{ kind: 'alb' }` with an API, add a `certificate` and `features.domain`, or use the CloudFront or stacked door.
+  2. For a `{ kind: 'custom', door }` whose URL is `http://`, return an `https://` url.
+  3. For `{ kind: 'stacked', edge: 'cloudfront', router: 'alb' }` with an internet-facing router, give the router a `certificate` and `features.router.domain`, or set `internal: true`.
+
+  A sandbox deploy warns as before, and outside a sandbox `Auth` throws `AuthErrors.InsecureTransport` instead of issuing a session over plain HTTP.
+
+- fb29c06: The CloudFront door's server origin requires a random `Referer` value from Secrets Manager, and `waf: { enabled: true }` adds a second, REGIONAL web ACL per stack. To avoid SSR 403s while upgrading, deploy once with `serverOrigin: { acceptLegacyVerifyHeader: true }`, then again without it.
+
+- 40d25ec: **Breaking: hosting no longer edge-caches SSR responses that set cookies, or that answer a request with `Authorization` or a cookie outside the cache key.**
+
+  To upgrade:
+
+  1. To keep a credentialed route cacheable, list its session cookie in `cacheKeyCookies` or `'authorization'` in `cacheKeyHeaders`.
+  2. List analytics and consent cookies that never affect the rendered output, such as `_ga`, in `frontDoor.features.cacheGuardIgnoredCookies` to keep pages cacheable for visitors that carry them.
+
+  The SSR cache policy's maximum TTL drops from 1 year to 1 day, so an origin `s-maxage` longer than a day is clamped to a day.
+
+- c1fabce: `hosting-secret`, `hosting-config`, `runSecretCli`, and `runConfigCli` print usage and exit 0 for `--help` or `-h`, so `remove KEY --help` no longer deletes the value. `runValueCli` takes the new options `interactive: false` and `yes: true`, and a usage problem throws the new `ValueCliUsageError`.
+
+### Patch Changes
+
+- d01c34c: Adds API Extractor reports, `API.md`, for `@aws-cdk-blocks/hosting`, `@aws-cdk-blocks/pipeline`, and `@aws-cdk-blocks/bb-compute`. The block docs folder of `aws-cdk-blocks` ships them next to each package's README.
+- 5f55dac: With the new `ApiNamespace` option `httpErrorStatus: true`, a call that throws an `ApiError` with a 4xx status is answered with that HTTP status instead of 200. `Hosting` then fails synth with `HttpErrorStatusErrorPagesError` if its distribution maps 403 or 404 to a page, so remove those pages.
+- 0ff1e1f: The Hosting README describes the installed version. It also states that `version`, `partitioning`, and `format` are set through `frontDoor.features.logging` on both `HostingConstruct` and core's `Hosting`.
+- f7e28b4: The Astro, Nitro, and SvelteKit adapters and `Hosting`'s `buildCommand` run the app's build without the `cdk` export condition, however it is written, such as `--conditions cdk` or `-C cdk`. A build or `prebuild` script that loads `@aws-cdk-blocks/*` no longer fails during a deploy or destroy.
+- 668227b: The CloudFront door serves a server built as a buffered Lambda handler instead of answering 502 on every path. A Nuxt app that leaves `awsLambda.streaming` off works, and Lambda limits a buffered response to 6 MB.
+- 1f565bd: The README and the `getSecret()` JSDoc state that local values for `getSecret()` and `getConfig()` go in `.env.local`. The Blocks dev server and sandbox do not load `.env`.
+- 52dd5e6: A Next.js image request for a source image that isn't in the assets bucket returns `404 Not Found` instead of `500 Internal server error`. A real server error from the Next.js image optimizer is sent with `Cache-Control: no-store`, so CloudFront no longer caches it for 60 seconds.
+- 5f55dac: The Nitro adapter trims trailing slashes from `runtimeConfig.ipx.baseURL` in linear time when it builds the image optimization route.
+- c6a59f4: The Next.js adapter accepts `@opennextjs/aws` 4.1.x without the out-of-range warning. An app that doesn't declare `@opennextjs/aws` builds with 4.1.14 instead of 4.0.3, and the build warns for `next` versions below `>=15.5.28 <16 || >=16.4.1`.
+- 1e4d08d: The Hosting README states that behind a standalone ALB door with no certificate, `Auth` omits `Secure` from its same-origin session cookie, so the cookie travels in clear text. It recommends a certificate for anything beyond testing.
+- 5f55dac: The `PlainHttpFrontDoor` synth warning for a plain-HTTP ALB door refers to `Auth` instead of the removed `AuthBasic`, `AuthCognito`, and `AuthOIDC` blocks.
+- e6c989d: `frontDoor: 'none'` always warns at synth with `@aws-cdk-blocks/hosting:PlainHttpFrontDoor`, including for a static site with no backend API. If `'none'` is intended, call `Annotations.of(stack).acknowledgeWarning('@aws-cdk-blocks/hosting:PlainHttpFrontDoor')`.
+- b2eb306: An empty `secret list` suggests `set <KEY>` (prompted, or piped with `--value-stdin`), instead of `set <KEY> <value>`, which the secret CLI refuses.
+- b2eb306: `secret set` of a key that `secret remove` scheduled for deletion restores the secret and sets the new value instead of failing. For a key that does not exist, `secret remove KEY --force --yes` reports that it was not set.
+- 60360c1: `npm run destroy` and `npm run sandbox:destroy` reuse the frontend build output on disk instead of rebuilding. Set `BLOCKS_SKIP_FRONTEND_BUILD=1` to make a deploy reuse it too.
+- e3b5949: Ship `dist/constructs/THIRD-PARTY-LICENSES.txt`, which lists the third-party npm packages included in the bundled Lambda handlers, with their license texts.
+- 184df0b: `npm run typegen` and the dev server infer schema-typed `config()` and `secret()` types with the tsconfig that compiles each file, starting from `strict: true`. `z.number().nullable()` is inferred as `number | null` when the root `tsconfig.json` only lists project references.
+- b2eb306: The hidden value prompt of `hosting-secret set KEY` and `runValueCli` rejects with the new `ValueCliInterruptedError` on Ctrl-C or Ctrl-D instead of never settling. It is written to stderr, so stdout carries only the result.
+- b2eb306: The secret and config CLI refuses an unknown option, or an extra argument to `list` or `remove`, with a usage error instead of storing or ignoring it. After `--`, every argument is a positional, so a config value can start with `-`, as in `config set KEY -- -1`.
+- b2eb306: The secret and config CLI reports an invalid key, an empty value, and a missing subcommand as `ValueCliUsageError`s, so callers map them to their usage exit code. A missing subcommand says `<label> needs a subcommand: set, list or remove.` instead of `Unknown subcommand undefined`.
+- 8ece10a: Synth also checks that a KMS key policy `Allow` statement for an AWS service principal carries `aws:SourceAccount` or `aws:SourceArn`. A key your app creates gets a warning, which you can acknowledge with the id `@aws-cdk-blocks/core:kmsKeyPolicyWithoutSourceCondition`.
+
+- e1e4844: **Breaking: the `cdk-blocks` executable is removed, and AWS Blocks tasks run through your app's package manager.**
+
+  To upgrade:
+
+  1. Upgrade `aws-cdk-blocks`.
+  2. From the app directory, run `node --input-type=module -e "import 'aws-cdk-blocks/run'" -- migrate --dry-run` and review the plan.
+  3. Run the same command without `--dry-run` from a clean Git working tree.
+  4. Change by hand the custom wrappers that the migration reports.
+
+  Structured tasks such as `npm run docs KVStore`, `npm run docs:api KVStore`, and `npm run docs:search "partition key"` print text in a terminal and JSON on a pipe or redirect.
+
+- 58817b0: The IAM roles AWS Blocks creates scope every service-principal trust to the stack's account with `aws:SourceAccount` and `aws:SourceArn`. Synth warns about a role your app creates without them, and "Service-principal trust" in the `@aws-cdk-blocks/core` README shows how to resolve it.
+
+## 0.5.0
+
+### Minor Changes
+
+- dde6340: Adds the `frontDoor` prop to `Hosting`, which picks CloudFront, an Application Load Balancer, Amazon API Gateway, a stacked door, no door, or your own door built with `defineFrontDoor`. The top-level settings props are deprecated but still supported, so move each to `frontDoor.features.<x>`.
+- 7477b6e: Adds `compute.type: 'web-function'`, which runs the SSR server on AWS Lambda Web Functions behind CloudFront with no API Gateway and no Lambda Web Adapter. Tune it with the `maxConcurrencyPerEnvironment`, `maxEnvironments`, and `rateLimit` fields of `compute.webFunction`.
+- d79a0bd: Preview deploys are faster. `HostingConstruct` takes `inPlaceBuild`, a preview re-deploy passes `--method direct` next to `--hotswap-fallback`, and a Next.js build with `imageOptimization: false` no longer installs `sharp`.
+- d79a0bd: Adds `HostingPresets` and four `Hosting` props, `imageOptimization`, `incrementalRegeneration`, `edgeRoutes`, and `buildId`. `HostingPresets.preview` sets all four plus `frontDoor: { kind: 'apiGateway' }`, and a setting the chosen door can't serve fails synth with `UnsupportedHostingSettingError`.
+- 6a53068: The API and auth CloudFront behaviors attach a response headers policy, so their responses carry headers such as HSTS and X-Frame-Options from the next synth. `CdnConstruct` and `HostingConstruct` expose the policy as a public `securityHeadersPolicy` field.
+- 3b5a419: Adds opt-in CloudFront standard logging v2 for hosting access logs, set with `logging.version: 'v2'`. The default remains `'v1'`, and synth throws `LoggingV2RegionError` in any Region other than us-east-1.
+- 48c35f6: **Breaking: `hosting-secret remove --force` and `blocks secret remove --force` need `--yes` or `-y` to confirm, in every stage.** Add `--yes` to scripts that run `remove --force`.
+
+### Patch Changes
+
+- 88747f5: A Building Block's mock entry throws when it is loaded in a deployed environment, so bundle your backend with the `aws-runtime` export condition. `@aws-blocks/core/bb-utils` exports the check as `assertNotMockInDeployedEnv(bbName)`.
+- d366907: Updates dependencies in a manual bump dated 2026-10-19.
+- 2c73654: The adapter loads `astro.config` under Astro 7, so `redirects`, `trailingSlash`, and image settings are no longer ignored.
+- 515089c: A multi-page static site with no 404 page of its own and no `errorPages.notFound` gets the default 404 page, at HTTP 404, behind every front door, not only CloudFront. A bring-your-own door receives it as `DoorInput.app.errorPages.notFound`.
+- a02549a: `HostingError` keeps `cause` as a non-enumerable property, so `JSON.stringify` and object spread no longer include the wrapped error. `error.cause` still returns the original error.
+- f8bfab1: With an ISR or SWR route rule that names a folder in `public/`, pages under that folder that render on demand go to the server instead of returning 404. `RouteBehavior` has a new optional `exact` field that keeps a route in its own row of the front door's route table.
+- 3ae22e6: The Next.js adapter builds with `@opennextjs/aws@4.0.3` when the app does not declare `@opennextjs/aws`, and warns when the app's `next` version is outside OpenNext's peer range. Run `npm install --save-dev @opennextjs/aws@~4.0.3` to declare it.
+- c8c26f7: A Next.js deploy no longer fails when its Next.js major passes OpenNext's support window. The Next.js adapter passes `--dangerously-use-unsupported-next-version` to the OpenNext build, so OpenNext prints a warning and continues.
+- 3803f19: The image-optimization bundles for Next.js, Astro, and Nuxt install `sharp@^0.35.5` instead of sharp 0.34.x, so redeploy to pick it up. On Astro 4 and 5, a slightly corrupt source image that `/_image` used to render now fails to optimize.
+- db15b5e: The API Gateway integration timeout is written to the template as an explicit `TimeoutInMillis: 29000`, with no runtime change. Hosting monitoring warns at synth when an alarm topic has no subscriber.
+- c0f6a83: Include the Apache-2.0 `LICENSE` file in the published package.
+
+## 0.4.1
+
+### Patch Changes
+
+- 8b5ef4a: The hosting SSR `RestApi` sets `cloudWatchRole: false`, so `cdk destroy` no longer leaves an unused IAM role behind. Before you delete a previously retained role by hand, run `aws apigateway get-account` and check that `cloudwatchRoleArn` does not point at it.
+- 382dac6: The image-optimization Lambda no longer follows redirects on remote image fetches, so a 3xx fails the image request. If an allowlisted image host serves its images through a redirect, allowlist the final location instead.
+- c6d9e49: With `dangerouslyAllowSVG` / `IMAGE_ALLOW_SVG` off, the image-optimization Lambda rejects SVG content with a `415` by checking the image bytes, not the file extension. An SVG served from `/logo` or `/logo.png` no longer passes the gate.
+- 7c19c4f: Adds an opt-in `--wait-live` flag to `npm run deploy`. With it, the deploy prints `BLOCKS_DEPLOYED` only once the new build is served, and exits non-zero if that is not confirmed within `--wait-live-timeout=<seconds>`, default 180.
+
+## 0.4.0
+
+### Minor Changes
+
+- 5501cb6: **Breaking: the `monitoring.snsTopicArn` prop and the `hosting.monitoringTopic` attribute are removed.**
+
+  To upgrade:
+
+  1. Replace `monitoring: { snsTopicArn }` with `monitoring: { subscriptions: [new subs.EmailSubscription('oncall@example.com')] }` or a `UrlSubscription`.
+  2. Read `hosting.monitoring`, which is `{ alarms, alarmTopics }`, instead of `hosting.monitoringTopic`.
+  3. To route alarms to an existing SNS topic, call `hosting.monitoring.alarms.forEach(a => a.addAlarmAction(new cw_actions.SnsAction(myTopic)))`.
+
+  Off-region deployments place the CloudFront 5xx alarm in a synthesized `<stackName>-CfMonitoring-<addr>` us-east-1 stack. See #481.
+
+- 5515483: **Breaking: a config that sets `cdn.ssrDefaultTtl > 0` fails synth with `SsrCacheKeyCredentialsRequiredError` until the SSR cache key includes a credential.** Add `cacheKeyCookies: ['<your session cookie>']` or `cacheKeyHeaders: ['authorization']`, or remove `ssrDefaultTtl` and make personalized routes emit `Cache-Control: private`.
+
+### Patch Changes
+
+- 773cef2: The Astro adapter accepts an empty or absent `dist/client` for a pure-SSR build instead of throwing `AstroBuildOutputMissingError`. It requires only `dist/server/entry.mjs`.
+- 6b7fe4c: A stack delete completes instead of hanging on the `IsrTagTableSeed` custom resource and failing with `DELETE_FAILED`.
+- dae7a86: Synth emits a deprecation warning when a compute resource pins `nodejs18.x` or `nodejs20.x`. Use `nodejs22.x` or `nodejs24.x`, or omit the runtime to use the default.
+- 7b7a59f: The EventBridge Scheduler role's trust policy is limited to schedules in the stack's account and region. Hosting removes a redundant CloudFront `kms:Decrypt` statement from the SSE-KMS key policy.
 
 ## 0.3.1
 
 ### Patch Changes
 
 - 2806ae2: Ensure the hosting route cutover waits for the resolved client configuration deployment.
-- 5eee114: Add npm keywords for discoverability via `npm search keywords:aws-blocks`
-  
-  Every published package now carries an npm `keywords` array: the shared `aws-blocks`
-  discovery tag plus 2–5 functional keywords describing the package's domain and the
-  AWS services it uses (e.g. `realtime`, `websocket`, `pubsub` for `bb-realtime`;
-  `ci-cd`, `pipelines`, `deployment` for `pipeline`). Metadata only — no runtime,
-  API, or behavior change.
+- 5eee114: Every published package carries an npm `keywords` array with the shared `aws-blocks` tag, so `npm search keywords:aws-blocks` finds it.
 
 ## 0.3.0
 
 ### Minor Changes
 
-- f2f186c: fix(hosting): DeleteOldBuilds no longer expires the build that is currently served (#480)
-  
-  The `DeleteOldBuilds` S3 lifecycle rule expired every object under `builds/`
-  after `buildRetentionDays` (default 30), including the build that CloudFront KVS
-  `meta.b` currently points to. An app that did not deploy within the retention
-  window had its live build's objects expired out from under an otherwise-healthy
-  stack — the router kept rewriting to the now-empty prefix, so every static path
-  returned 403 (hosting ≤ 0.1.4) or 404 (≥ 0.1.5) while the API path stayed 200.
-  Recovery required a redeploy.
-  
-  **Fix.** The lifecycle rule now matches only objects tagged
-  `aws-blocks:build-state=superseded`. At the KVS cutover, after the pointer flips
-  to the new build, the cutover handler tags the *outgoing* build's objects
-  superseded (best-effort; list + tag/untag only — the handler is granted **no** S3
-  delete-object permission). The live build is never tagged, so it is never expired,
-  regardless of deploy cadence. Superseded builds are still cleaned up after
-  `buildRetentionDays`. S3 lifecycle `TagFilters` are inclusion-only (there is no
-  "NOT tagged" predicate), which is why the superseded build is tagged rather than
-  the live build excluded.
-  
-  **Rollback-safety hardening.** The same cutover also *clears* the build-state tag
-  on the *incoming* build's objects, symmetric to tagging the outgoing one. Without
-  this, a rollback that re-points `meta.b` back to a retained build that was tagged
-  superseded by an earlier cutover would hand the now-live build to
-  `DeleteOldBuilds` — #480 again. Clearing is best-effort and uses
-  `s3:DeleteObjectTagging` (tags only, never objects).
-  
-  **`buildRetentionDays` is now configurable from `@aws-blocks/core`.** Previously
-  `HostingProps` dropped it (only `retainOnDelete` was forwarded), so the only way
-  to change retention was an L1 bucket override. It now flows through to the
-  hosting bucket lifecycle rule. Must be at least `skewProtection.maxAge`
-  (converted to days) or synth throws `InvalidSkewProtectionMaxAgeError`, as
-  before.
-  
-  **New advisory guard.** An optional `storage.deployIntervalDays` hint emits a
-  synth-time **warning** (never an error) when the deploy cadence is at or beyond
-  `buildRetentionDays`, i.e. when superseded builds could age out before the next
-  deploy and shrink the rollback window. The live build is unaffected, so this is
-  a rollback-window note, not a correctness gate.
-  
-  Pre-1.0 `minor` per this repo's convention: the change alters the synthesized
-  lifecycle rule and the `KvKeys` custom resource (a benign in-place bucket-config
-  + Lambda-role update on the next deploy; no bucket replacement), and adds a new
-  IAM grant (`s3:ListBucket` + `s3:PutObjectTagging` + `s3:DeleteObjectTagging`,
-  scoped to `builds/*`) to the
-  cutover handler. Build artifacts uploaded before the upgrade carry no
-  `build-state` tag and are therefore never expired by the new rule — including
-  the live build — so the upgrade cannot delete a running build; from the next
-  deploy onward each superseded build is tagged and reclaimed normally.
+- f2f186c: The `DeleteOldBuilds` lifecycle rule expires only superseded builds after `buildRetentionDays`, never the build that is currently served. `buildRetentionDays` is now configurable from `@aws-blocks/core`.
 
 ### Patch Changes
 
-- 1da58fd: `HostingConstruct`: retain the CDKBucketDeployment custom resources so they're skipped on stack teardown. A BucketDeployment custom resource runs a delete-time handler (object cleanup / CloudFront invalidation — aws-cdk#15891, aws-cdk#23708); when it fails it wedges the whole stack in `DELETE_FAILED`, orphaning the CloudFront distribution. Retaining the CRs removes them from the teardown path so the stack — and its distribution — delete cleanly (object cleanup is handled by the bucket's `autoDeleteObjects` / sandbox teardown). Observed leaking distributions on the high-volume Amplify SSR-adapter e2e (`deployment-type=standalone`), which consumes this construct.
-- 4b74c7f: feat(hosting,pipeline): managed-value JSON codec + a public per-stage post-deploy hook
-  
-  **`@aws-blocks/hosting` — managed-value JSON codec.** `secret()`/`config()` markers
-  are branded with a `Symbol` (and may carry a non-serializable `schema`), so they do
-  not survive `JSON.stringify`/`JSON.parse` — the brand is dropped and
-  `isManagedValue()` then returns false. Any consumer that carries a config object
-  containing markers across a JSON boundary (e.g. serializing per-stage config into a
-  build environment variable and reading it back in a later phase) now has a lossless
-  round-trip: `encodeManagedValue`/`decodeManagedValue`, the `managedValueReplacer` /
-  `managedValueReviver` for use with `JSON.stringify`/`JSON.parse`, plus
-  `isManagedValueJSON`, `ManagedValueJSON`, `MANAGED_VALUE_JSON_TAG`,
-  `MANAGED_VALUE_JSON_VERSION`, and the typed `ManagedValueCodecError`. The wire form
-  is a versioned, cross-build compatibility boundary: `decodeManagedValue` accepts
-  `unknown` and validates exhaustively — throwing `ManagedValueCodecError` on an
-  unsupported version, unknown kind, or malformed value — while the reviver leaves
-  anything that is not an exact wire value untouched (a tagged object carrying extra
-  fields is not mistaken for a marker, so no data is silently dropped). A marker's
-  `schema` object is not serializable and is not transported, but its operational bit
-  is, so a schema-bearing marker round-trips **without silently changing runtime
-  behavior** (the far side still JSON-parses the stored value); deep re-validation
-  still requires re-declaring the schema on the far side.
-  
-  **`@aws-blocks/pipeline` — `postStage` hook.** New optional `postStage` prop on
-  `PipelineProps`. It is invoked once per stage with the stage, its config, and the
-  resolved pipeline source (`PostStageContext`), and its returned steps are attached
-  as that stage's post-deploy steps. When the stage also has a `bakeTime`, the bake
-  step is made to depend on the hook's steps, so baking begins only after they
-  complete rather than racing them in parallel. This lets a higher-level construct run
-  a second per-stage deploy phase (one that needs the first phase's outputs) without
-  matching internal construct names to rediscover the stage's source.
-  
-  Both additions are backward compatible — new exports and one new optional prop.
+- 1da58fd: `HostingConstruct` retains the CDKBucketDeployment custom resources, so a failed delete-time handler no longer leaves the stack in `DELETE_FAILED` on teardown.
+- 4b74c7f: Adds `encodeManagedValue`, `decodeManagedValue`, `managedValueReplacer`, and `managedValueReviver` to `@aws-blocks/hosting`, so `secret()` and `config()` markers survive a JSON round-trip. `PipelineProps` takes an optional `postStage` hook that returns each stage's post-deploy steps.
 
 ## 0.2.0
 
 ### Minor Changes
 
-- 9d4ccea: Add `secret()` / `config()` support to hosting and pipeline for self-hosted deployments — externalized values that are never hardcoded in source, committed to git, or written into the CloudFormation template.
-  
-  **Two intent functions; the store is implied by which you call.**
-  
-  - **`secret('KEY')` → AWS Secrets Manager** — for sensitive values (API keys, tokens, credentials).
-  - **`config('KEY')` → SSM Parameter Store** (free tier) — for non-sensitive externalized values (feature flags, a custom domain, a connection ARN).
-  
-  The developer never selects a store; it is derived from the function (`storeForKind`), so the CLI write, the IAM grant, the synth-time fetch, and the runtime read can never disagree.
-  
-  **Runtime read — two getters, one per store.** `getSecret('KEY')` reads Secrets Manager; `getConfig('KEY')` reads SSM. Each reads its own injected locator env var (`HOSTING_SECRET_PARAM_<KEY>` vs `HOSTING_CONFIG_PARAM_<KEY>`), so the store is unambiguous. Both read `process.env.KEY` first, so **local dev needs no AWS** (put the value in a `.env` file). Values are fetched + decrypted on first use, cached (per-kind `cacheTtlSeconds` for rotation without a cold start; otherwise cached for the process lifetime), and never enter the template. The getters live on the **CDK-free `@aws-blocks/hosting` entry** — the value API (`secret`/`config`/`getSecret`/`getConfig`) is the package's `.`, and its module graph pulls in no CDK, no `fast-glob`, and no `node:fs`, so importing it into an SSR/runtime bundle (including the edge runtime) is safe. Build-time tooling lives off `.` so it never enters a runtime bundle: the CDK construct + resolution engine on `@aws-blocks/hosting/constructs`, and the CLI + typegen engines on `@aws-blocks/hosting/scripts`. (`@aws-blocks/core` already exports a backend `getConfig`, so import the hosting getters from `@aws-blocks/hosting`.)
-  
-  **CDK wiring.** In `Hosting` `environment` (and `domain`) a `secret()`/`config()` marker injects only the store *locator* and grants the compute role least-privilege read (`secretsmanager:GetSecretValue` / `ssm:GetParameter`, scoped to the exact ARN) + `kms:Decrypt` (conditioned on `kms:ViaService`). When a `stage` is set the grant covers BOTH the stage locator `<prefix>/<stage>/<key>` and the shared fallback `<prefix>/<key>` (the fallback read is what lets a stage fall back to a shared value), so treat the shared entry as readable by every stage sharing that prefix. A **synth-time** position — `domain.domainName` — accepts only `config()` (or a plain string), never `secret()`: the value is resolved via an SDK read and **inlined as a literal into the template** (a domain must be a literal before CloudFront/ACM), so a secret there would defeat its own purpose; a domain is public anyway. Synth resolution is async, so use `await Hosting.create(...)`. (Runtime `environment` markers still accept both `secret()` and `config()` — those inject only the locator and never inline.) Per-kind namespace/cache config is set via the separate `secretStore` / `configStore` props (`{ prefix, stage, cacheTtlSeconds }`), defaulting to the neutral `/hosting/secrets` and `/hosting/config` prefixes.
-  
-  **Namespacing (avoid cross-app collisions).** A **Blocks** app is scoped automatically: the `Hosting` / `Pipeline` blocks and the `npm run secret` / `config` CLIs default to `/blocks/<stackId>/secrets` and `/blocks/<stackId>/config`, where `stackId` is the app's stable id from the committed `.blocks/config.json`. Both the CLI and the CDK synth read that same file, so two Blocks apps in one account/region never collide, and the write and the read can never diverge (when the file is absent — e.g. a bare test — both sides fall back to the unscoped `/blocks/*` identically). `stackId` is stage-independent (prod and sandbox share it; use the opt-in `stage` segment for per-stage values). A **standalone** hosting/pipeline app (the framework-neutral leaf) has no `.blocks/config.json`, so its defaults (`/hosting/secrets`, `/hosting/config`) stay account-global — give each app its own `secretStore.prefix` / `configStore.prefix` (and matching CLI `--prefix`) when more than one deploys to an account. Use `--region` (or `AWS_REGION`) to write the value in the same region the app deploys to.
-  
-  **Bring-your-own (BYO).** `environment` (hosting) and `buildSecrets` (pipeline) also accept an existing CDK `ISecret` / `IParameter` handle alongside the managed markers: the construct grants read via the handle and injects its locator, so `getSecret`/`getConfig` resolve it identically — managed *provisions*, BYO *references*.
-  
-  **Pipeline.** `source.connectionArn` accepts a `config()` marker (resolved to a literal at synth; a connection ARN is a reference inlined into the template, so `secret()` is a type error there — same rule as `domain`). `buildSecrets` accepts `secret()` markers or BYO `ISecret` handles and wires them as CodeBuild `SECRETS_MANAGER` env vars fetched at build time (masked in logs, never inlined) — build-time credentials are secrets, so this surface is Secrets-Manager-only. Namespace config via `secretStore` / `configStore`.
-  
-  **CLI.** `secret set|list|remove` (Secrets Manager) and `config set|list|remove` (SSM), sharing one engine (`setValue`/`listValues`/`removeValue`/`runValueCli`). Blocks apps get `npm run secret` / `npm run config` (scoped per app to `/blocks/<stackId>/secrets` and `/blocks/<stackId>/config`); standalone/pipeline apps get the `hosting-secret` and `hosting-config` bins. A **secret** value is never read from argv/shell history — `secret set` takes it from a hidden prompt or `--value-stdin` (a positional value is a hard error); a non-sensitive **config** value may be passed positionally. `list` prints names only, never values. All commands accept `--prefix`, `--stage`, and `--region` (write to the same region the app deploys to).
-  
-  **Type-safe reads (zero code) — `getSecret` / `getConfig` autocomplete + typo errors.** The runtime getters are typed against two augmentable registries (`HostingSecretRegistry` / `HostingConfigRegistry`): empty by default they accept any `string` (unchanged, non-breaking), and once populated they narrow to your declared keys — editor autocomplete, and a typo (or reading a `config` key via `getSecret`, i.e. the wrong store) becomes a compile error. You populate them with **no code change** via the new `hosting-typegen` CLI (`npm run typegen`, `--watch` to regenerate on save, `--check` for CI): it statically scans your `secret('...')` / `config('...')` calls (TypeScript compiler API — no app execution, no AWS credentials) and generates a `.d.ts` (`.blocks/hosting-values.d.ts`) that augments the `@aws-blocks/hosting` entry (where the getters live), narrowing them to your declared keys. The generated file is derived from your `secret()`/`config()` calls, and `--check` fails CI when it's stale. Add `.blocks/**/*.d.ts` to your tsconfig `include`. In a Blocks app this is automatic: the dev server (`npm run dev`) auto-detects `secret()`/`config()` usage and runs the generate-and-watch step itself (a no-op when the app declares no secrets, and non-fatal), so keys update as you type with no second command; standalone hosting apps use `hosting-typegen --watch`.
-  
-  **Typed, parsed values via a schema.** `secret('KEY', { schema })` / `config('KEY', { schema })` accept any Standard Schema (Zod, Valibot, ArkType — typed as `StandardSchemaV1`, library-neutral). `typegen` builds a TypeScript `Program`, infers the schema's output type, and inlines it into the generated `.d.ts`, so **`getSecret`/`getConfig` return the inferred type** (e.g. `const { beta } = await getConfig('FEATURE_FLAGS')`) instead of `string` — no `JSON.parse(...)` and no `any`. At runtime the value is JSON-parsed (a per-key flag is injected at synth); the schema itself isn't shipped to the runtime, so this is parse-to-type, not a deep re-validation across the bundle boundary.
-  
-  **Templates.** `@aws-blocks/create-blocks-app` templates scaffold a `secret` script (`npm run secret`) wired to the Blocks CLI, and a `typegen` script (`npm run typegen` → `runTypegenCli` from `@aws-blocks/blocks/scripts`) with `.blocks/**/*.d.ts` added to the tsconfig `include`, so a newly-created app can manage secrets and get type-safe `getSecret`/`getConfig` out of the box.
+- 9d4ccea: Adds `secret('KEY')` and `config('KEY')` to hosting and pipeline, which keep values in AWS Secrets Manager and SSM Parameter Store for `getSecret('KEY')` and `getConfig('KEY')` to read at runtime. Set values with `npm run secret` and `npm run config`, and run `npm run typegen` for typed keys.
 
 ## 0.1.10
 
 ### Patch Changes
 
-- dd2350b: Trim the `KvKeys` custom resource IAM policy to true least privilege: it now grants only `cloudfront-keyvaluestore:DescribeKeyValueStore` and `UpdateKeys` — the two actions the deploy-time handler actually calls. The previously-granted `ListKeys`, `GetKey`, `PutKey`, and `DeleteKey` are dropped.
-  
-  This also makes the hosting stack deployable under restrictive Service Control Policies (SCPs) / permission boundaries that deny `cloudfront-keyvaluestore:ListKeys`, which previously blocked the deploy.
-  
-  Behavior is preserved: `ListKeys` was only used to diff against the live store on Create, but the route-table `KeyValueStore` is created fresh with no `ImportSource`, so it is empty at Create time — the handler now diffs Create against `{}`. The Update path still diffs against the prior template's entries and Delete still drains via `deleteDrainSet()`, neither of which used `ListKeys`.
+- dd2350b: The `KvKeys` custom resource IAM policy grants only `cloudfront-keyvaluestore:DescribeKeyValueStore` and `UpdateKeys`. With this policy, the hosting stack deploys under Service Control Policies or permission boundaries that deny `cloudfront-keyvaluestore:ListKeys`.
 
 ## 0.1.9
 
 ### Patch Changes
 
-- 940956e: fix(hosting): encrypt the alarm SNS topic by default, with a key policy CloudWatch can actually use
-  
-  The monitoring construct's auto-created alarm topic was unencrypted. It now gets
-  a dedicated customer-managed KMS key (`MonitoringAlarmTopicKey`) whose policy
-  grants `cloudwatch.amazonaws.com` `kms:Decrypt` + `kms:GenerateDataKey*` in
-  addition to the usual account-root administration statement.
-  
-  Both halves matter. Encrypting the topic makes hosting secure-by-default, and
-  the CloudWatch grant is what keeps alarms working once it is encrypted: when an
-  SNS topic used as a CloudWatch alarm action is KMS-encrypted, the key policy
-  must grant the `cloudwatch.amazonaws.com` service principal, because CloudWatch
-  calls KMS **directly** (not via SNS) and an account-root `kms:*` statement does
-  not cover AWS service principals. Without the grant, CloudWatch's publish fails
-  with `KMSAccessDenied` and notifications are dropped silently — the alarm still
-  transitions to ALARM in the console, so the only symptom is the notification
-  that never arrives.
-  
-  An AWS-managed key (`alias/aws/sns`) cannot be used instead: its key policy is
-  not editable and does not grant CloudWatch, so a customer-managed key is the
-  only option that can carry the grant.
-  
-  The grant is scoped to just those two actions for that one service principal on
-  a single-purpose key, plus a `StringEqualsIfExists` guard on `aws:SourceAccount`
-  against cross-account confused-deputy use. `IfExists` is deliberate:
-  `aws:SourceAccount` is only populated on direct service-principal calls, and a
-  hard `StringEquals` would reintroduce the very silent deny this grant exists to
-  prevent.
-  
-  No configuration changes: encryption is unconditional, with no opt-out knob to
-  weaken it. The only API addition is a read-only `encryptionKey` accessor on
-  `MonitoringConstruct`, alongside the existing `topic` and `alarms`, so callers
-  can grant additional publishers on the key. Callers who need different key
-  management continue to pass their own `snsTopic` / `snsTopicArn` and own that
-  topic's encryption. Note the KMS key adds roughly $1/month per stack, and
-  monitoring is on by default; `monitoring: { enabled: false }` or a BYO topic
-  avoids it.
-- 4981137: fix(hosting): disable installLatestAwsSdk on the CDN invalidation custom resource
-  
-  The `DeployInvalidation` `AwsCustomResource` in `CdnConstruct` left
-  `installLatestAwsSdk` at its CDK default of `true`. That default makes the
-  custom-resource provider Lambda `npm install` the AWS SDK at invoke time,
-  adding roughly 15-30s of cold start and forcing a 512MB memory floor on the
-  provider function.
-  
-  Nothing here needs a newer SDK than the runtime ships. The resource makes a
-  single `CloudFront.createInvalidation` call — a long-stable API already bundled
-  in the Lambda runtime's AWS SDK v3. And unlike a one-off resource, this one
-  fires on *every* hosting deploy (its `CallerReference`/`physicalResourceId` are
-  keyed on `buildId`), so the install cost was paid on every deploy rather than
-  once.
-  
-  Setting `installLatestAwsSdk: false` removes that per-deploy penalty and also
-  silences CDK's `installLatestAwsSdkNotSpecified` warning for this construct.
-  No public API or template change beyond the `InstallLatestAwsSdk: false`
-  property on the synthesized `Custom::AWS` resource; invalidation behavior,
-  IAM policy, and deploy ordering are unchanged.
-- 5c58c53: fix(hosting): deploy SSR framework Lambdas on nodejs24.x and throw on unrecognized runtimes instead of silently falling back to nodejs20.x
-  
-  SSR framework compute (Nuxt/Nitro, Astro, SvelteKit, Next.js regional) now runs on
-  `nodejs24.x` via a shared `FRAMEWORK_COMPUTE_RUNTIME` constant, and `resolveRuntime()`
-  recognizes `nodejs24.x`, defaults to it when no runtime is declared, and throws
-  `UnsupportedRuntimeError` for unrecognized runtimes rather than silently returning
-  Node 20. Lambda@Edge compute (`FRAMEWORK_EDGE_COMPUTE_RUNTIME`) is bumped to
-  `nodejs24.x` as well: Lambda@Edge draws Node.js versions from the same managed runtime
-  table as regional Lambda, where `nodejs24.x` is supported and `nodejs20.x` is already
-  past deprecation. The OpenNext edge bundle banner patch was revalidated — the crash it
-  works around comes from ES Module namespace exports being non-writable per spec, not
-  from any Node-20-specific behavior.
+- 940956e: The monitoring construct's alarm SNS topic is encrypted with a dedicated KMS key, `MonitoringAlarmTopicKey`, available as `encryptionKey` on `MonitoringConstruct`. The key adds roughly $1/month per stack, and `monitoring: { enabled: false }` or your own `snsTopic` avoids it.
+- 4981137: The CDN invalidation custom resource sets `installLatestAwsSdk: false`, which removes roughly 15-30s of cold start from every hosting deploy. The only template change is the `InstallLatestAwsSdk: false` property on the `Custom::AWS` resource.
+- 5c58c53: SSR framework Lambdas and Lambda@Edge compute run on `nodejs24.x`. `resolveRuntime()` defaults to `nodejs24.x` and throws `UnsupportedRuntimeError` for an unrecognized runtime instead of falling back to Node 20.
 
 ## 0.1.8
 
 ### Patch Changes
 
-- 0284e5b: fix(hosting): serve HTML from the current build after a deploy (fixes returning-visitor blank page)
-
-  Returning visitors — browsers holding a `__dpl` skew-protection cookie from a
-  previous build — got a blank page on their first load after every deploy (a
-  second reload fixed it). The KVS router's viewer-request function honored the
-  `__dpl` cookie for **all** URIs including HTML, so a returning visitor was served
-  the **old** build's HTML, while the viewer-response function stamped `__dpl` with
-  the **current** build on every HTML response. The old HTML references
-  content-hashed assets that only exist under the old build's prefix; with the
-  cookie now advanced to the new build, those asset requests were rewritten to
-  `/builds/<newBuildId>/…<oldHash>` (which does not exist) and failed (403 on
-  0.1.4, 404 on ≥ 0.1.5), rendering a blank page.
-
-  The viewer-request function now resolves HTML documents from the current build
-  (`meta.b`), never a pinned cookie build, while assets keep honoring the cookie.
-  HTML, cookie, and referenced assets therefore always agree on one build
-  generation. Mid-session visitors stay safe: asset requests keep honoring their
-  old cookie and old `builds/<id>/` prefixes are retained (`prune: false`), so an
-  already-loaded page keeps working until the next HTML navigation lands the
-  visitor consistently on the current build.
+- 0284e5b: After a deploy, HTML is served from the current build, so a returning visitor with a `__dpl` cookie from a previous build no longer gets a blank page. Assets keep honoring the cookie.
 
 ## 0.1.7
 
 ### Patch Changes
 
-- b09e568: Add a SvelteKit framework adapter. SvelteKit apps are now auto-detected (via
-  `@sveltejs/kit`) and deployed through `@sveltejs/adapter-node` running on Lambda
-  behind the Lambda Web Adapter (the existing `http-server` compute path), fronted
-  by CloudFront + S3. Supports SSR pages, `+server.js` endpoints, form actions,
-  server `load`, `hooks.server`, streaming, prerendered/SSG pages (served frozen
-  from S3), custom headers, cookies, redirects, `error()`, and `paths.base`. A
-  transparent build bridge wires `@sveltejs/adapter-node` when the app hasn't
-  configured it, so no manual setup is required. Patch (not minor) per the
-  pre-1.0 caret convention — the change is additive and backward-compatible.
+- b09e568: Adds a SvelteKit framework adapter. SvelteKit apps are detected through `@sveltejs/kit` and deployed with `@sveltejs/adapter-node` on Lambda, fronted by CloudFront and S3, with no manual setup.
 
 ## 0.1.6
 
 ### Patch Changes
 
-- 9586841: docs(hosting): document custom domain configuration (Route 53 and bring-your-own DNS)
+- 9586841: The docs cover custom domain configuration with Route 53 and bring-your-own DNS.
 
 ## 0.1.5
 
 ### Patch Changes
 
-- 71eb746: Fix eleven reproducible hosting issues:
-
-  - **Astro SSR `/_image` content-type**: the SSR bundle now ships a linux-x64 `sharp` (installed post-build into `dist/server/node_modules`, wasm fallback pruned, ~19.5 MB), so Astro's default `sharp` image service works on Lambda and `/_image` returns a real optimized image with a correct MIME (`image/png`/`image/webp`) instead of the `noop` passthrough's `content-type: image/null`. Gated on the app using the sharp service; apps that pick `noop`/custom are skipped. A dedicated image Lambda isn't feasible for Astro (it fuses `/_image` into the SSR bundle via the `astro:assets` virtual module, unlike Nuxt IPX / OpenNext).
-
-  - **Next image optimizer on Next 15.x**: the `fetchInternalImage` arity patch was gated on an inverted version assumption (the `maximumResponseBody` parameter was added in Next 16, not 15.5). It now only applies on Next ≥ 16, so local image optimization no longer 500s on Next 15.x apps. Renamed `patchImageOptimizerForNext155` → `patchImageOptimizerForNext16`.
-  - **Image optimizer on disallowed types (SVG)**: an untrusted SVG (with `dangerouslyAllowSVG` disabled) now fails closed with its real `400` status instead of a blanket `500` — OpenNext was catching Next's 400 in a generic block that discarded the status.
-  - **SPA hashed assets**: the SPA adapter now marks Vite's content-hashed `assets/*` bundles `immutable` (`immutablePaths: ['assets/*']`) instead of leaving them in the revalidation-only cache tier.
-  - **Missing static assets**: the OAC bucket policy now grants `s3:ListBucket` so a missing key returns a clean `404 NoSuchKey` instead of leaking `403 AccessDenied` XML to the viewer.
-  - **RSC prefetch cache efficiency**: the SSR cache policy excludes Next's random `_rsc` prefetch query param from the cache key (`denyList('_rsc')`), so prefetches of the same page share one edge cache entry.
-  - **Wildcard redirects**: Next `:path*` named-catch-all redirects are now lifted to the edge router (converted to `/*`), with a bare-prefix companion redirect, so they no longer leak the literal `:path*` token in `Location`.
-  - **Route-table budget**: `TooManyRoutesError` now names which table (routes/redirects/headers) exceeded the budget and calls out `trailingSlash: true` as the likely driver, and the previously-hardcoded 64-chunk cap is now tunable via the `quotas.maxRouteChunks` hosting prop (default 64) for very large sites with measured edge-function headroom.
-  - **Nuxt ISR/SWR on-demand pages**: when ISR/SWR is active (`manifest.cache` set), route coalescing now folds a prerendered static sibling group into a single `parent/*` **compute** wildcard (instead of a static one), so a non-prebuilt on-demand child renders at the SSR Lambda instead of hard-404ing from S3 — while the route table stays bounded (one row per parent), avoiding the CloudFront-Function compute-limit 503 a non-coalesced fan-out would cause.
-  - **CloudFront S3-origin policy**: every behavior whose origin is S3 — the default behavior AND the edge-route (`runtime: 'edge'`) behavior — now uses a synthesized custom origin request policy instead of the managed `ALL_VIEWER_EXCEPT_HOST_HEADER`, which CloudFront rejects on S3 origins (`InvalidRequest` at distribution create). The sentinel behaviors keep the managed policy (their origins are the tagged server/image custom origins, not S3). A regression guard asserts no S3-origin behavior references a managed origin request policy.
-  - **Nuxt IPX remote images**: the IPX image Lambda now rides the shared SSR API Gateway (via a dedicated `<baseURL>/{proxy+}` resource) instead of an OAC Function URL, so an unencoded `://` in a remote source path no longer breaks SigV4 (was `403 InvalidSignatureException`); and the IPX runtime is configured with `httpStorage` scoped to the allowlisted domains so allowlisted remote images resolve instead of `404 IPX_RESOURCE_NOT_FOUND`.
-
-- 71eb746: Verify the Next.js adapter against OpenNext 4.0.x. An OpenNext 4.0.3 integration deploy confirmed all four bundle patches (streaming wrapper, edge-bundle process banner, `fetchInternalImage` arity insertion, and SVG-status catch rewrite) still match the 4.0.x minified shape, and the live app served optimized rasters, a fail-closed SVG (400), edge routes, and redirects with no regressions. `VERIFIED_OPENNEXT_RANGE` now covers `>=3.10.0 <3.11.0 || >=4.0.0 <4.1.0` so apps on OpenNext 4.0.x no longer trip the out-of-range warning.
+- 71eb746: Hosting fixes eleven issues, among them Astro SSR `/_image` content types, the image optimizer on Next 15.x, wildcard redirects, and Nuxt IPX remote images. A missing static asset returns `404 NoSuchKey`, and the new `quotas.maxRouteChunks` hosting prop raises the 64-chunk route cap.
+- 71eb746: `VERIFIED_OPENNEXT_RANGE` covers `>=3.10.0 <3.11.0 || >=4.0.0 <4.1.0`, so apps on OpenNext 4.0.x no longer trip the out-of-range warning.
 
 ## 0.1.4
 
 ### Patch Changes
 
-- 9075b81: Fix four hosting correctness bugs:
-
-  - **Base path is now a first-class `Hosting` prop, and Nuxt `app.baseURL` is modelled.** Added a caller-declared `basePath` option to `Hosting` (e.g. `{ basePath: '/app' }`) — the recommended, framework-agnostic source of truth that CloudFront behaviors are prefixed with (plus a root→`/<basePath>/` 308 redirect). When the prop is omitted, the Nitro adapter now detects Nuxt's `app.baseURL` from the build output and sets `manifest.basePath` (parity with Next `basePath` / Astro `base`); previously it was silently dropped, so a Nuxt app with a base path deployed broken — pages rendered but their hashed `/<base>/_nuxt/*` assets 404'd (no hydration). If a base path is detected in the prerendered output but can't be read, synth fails loud instead of shipping a broken site.
-  - **Per-pattern header rules delegate to the SSR runtime instead of competing for CloudFront behavior slots.** For SSR (compute) deploys, a header rule whose pattern has no dedicated behavior is no longer wired as its own CloudFront behavior — the request falls through to the catch-all SSR Lambda, which already emits the framework's `headers()` / `routeRules` at runtime (CloudFront caches the response including those headers). This removes redundant behaviors that burned the scarce ~25-behavior budget and re-asserted a header the origin already sets, and it means SSR header rules can never trip the behavior cap. For **static-only** deploys (S3 origin, no runtime to emit the header) the cap still applies: a rule that would exceed it throws if it sets a security header (CSP, HSTS, X-Frame-Options, … — a lost CSP otherwise looks like a successful deploy) and is dropped with a warning if it's cosmetic.
-  - **config.json deploy ordering is now wired correctly.** The resolved `config.json` deployment now depends on the asset deployments so the build's placeholder config can't clobber it. The previous `tryFindChild('AssetDeployment')` never matched the real child ids and the dependency was silently never created.
-  - **AWS service quotas are now centrally accounted, configurable, and degrade gracefully.** A new `QuotaBudget` module centralizes the previously-scattered, hardcoded limits (CloudFront cache behaviors, Lambda@Edge associations, and the account-wide response-headers-policy quota — the last of which was previously unguarded and blew up opaquely at deploy time). Three things change:
-    - **Configurable:** a new `quotas` prop on `Hosting` (`{ cacheBehaviors?, edgeFunctions?, headerPolicies? }`) lets accounts that have been granted a Service Quota increase raise the corresponding ceiling, instead of hitting a hardcoded throw at the AWS default. Each field documents that synth cannot verify the real granted quota, so an over-set value just moves the failure to deploy time.
-    - **Graceful degradation (SSR):** when prerendered pages would exceed the behavior budget on a compute deploy, the lowest-priority pages are demoted to the SSR runtime (served by the catch-all Lambda) instead of failing the build — deterministically, and never touching hashed-asset prefixes, edge routes, image-opt, or non-default compute origins.
-    - **Grouping (static-only):** when co-located sibling pages would exceed the budget on a static deploy (no runtime to demote to), they collapse into one `<parent>/*` behavior — lossless, since every path under the parent resolves from S3 either way.
-    - **Deploy-fail guards for hard limits:** the static-asset upload Lambda (CDK's `BucketDeployment`) is now sized to 1024 MB / 1024 MiB `/tmp` (up from CDK's 128 MB / 512 MiB defaults, which large sites silently overran with an opaque CloudFormation failure), overridable via `storage.deployment`. Synth also now emits a warning as a stack approaches CloudFormation's hard 500-resource-per-stack limit, so the operator can split the stack before a deploy fails opaquely.
+- 9075b81: Adds `basePath` and `quotas` options to `Hosting`, and the Nitro adapter detects Nuxt's `app.baseURL`. SSR header rules no longer take CloudFront behavior slots, and pages over the behavior budget are demoted to SSR or grouped instead of failing the build.
 
 ## 0.1.3
 
 ### Patch Changes
 
-- 162c47d: fix(hosting): stop hardcoding image-optimization Lambda reserved concurrency
-
-  The image-optimization Lambda hardcoded `reservedConcurrency: 10`, which made `cdk deploy` fail on fresh AWS accounts (the default account-level unreserved-concurrency limit is also 10, so reserving all 10 drops the account below its required minimum and Lambda returns a 400). It now defaults to no reservation and exposes `compute.imageOptimization.reservedConcurrency` so operators with headroom can still cap it.
+- 162c47d: The image-optimization Lambda no longer reserves concurrency by default. The hardcoded `reservedConcurrency: 10` made `cdk deploy` fail on fresh AWS accounts, and you can set `compute.imageOptimization.reservedConcurrency` to cap it.
 
 ## 0.1.2
 
 ### Patch Changes
 
-- 42adb51: Fix multi-page routing for static sites (Astro static, SSGs). The L3 no longer infers SPA-vs-multi-page from the presence of error pages; adapters now declare `staticAssets.spaFallback` explicitly. The Astro adapter sets `spaFallback: false` (static Astro is always multi-page), and the generic adapter sources it from the framework contract (`spa` → single-page, `static` → multi-page). Multi-page static sites without their own `404.html` now get a built-in default 404 page (served at HTTP 404) instead of CloudFront's raw error. Adds a `hosting-ssr-astro` e2e test app.
-
-  **Migration**: If you were passing `framework: 'static'` and relied on SPA-fallback routing (extensionless paths → /index.html), switch to `framework: 'spa'`. `framework: 'static'` now always produces multi-page directory-index resolution.
-
-- 061a0b2: fix(hosting): make redeploys atomic by uploading assets before the CloudFront build-id cutover, eliminating the 403 window for new visitors during deployment
+- 42adb51: `framework: 'static'` always produces multi-page routing, and a multi-page site without its own `404.html` gets a built-in default 404 page. If you relied on SPA-fallback routing with `framework: 'static'`, switch to `framework: 'spa'`.
+- 061a0b2: A redeploy uploads assets before the CloudFront build-id cutover, so new visitors no longer get a 403 during a deployment.
 
 ## 0.1.1
 
 ### Patch Changes
 
-- 270c049: docs: scrub and port documentation from internal staging repo
+- 270c049: Ports documentation from the internal staging repo.
 - c0558f3: Minor improvements
 
 ## 0.1.0

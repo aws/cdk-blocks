@@ -1,5 +1,9 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 import 'package:build/build.dart';
 
+import 'src/language_version.dart';
 import 'src/parser.dart';
 import 'src/builder.dart' as codegen_builder;
 import 'src/generator.dart';
@@ -7,13 +11,22 @@ import 'src/generator.dart';
 /// Factory for the build_runner builder.
 Builder blocksCodegenBuilder(BuilderOptions options) => _BlocksCodegenBuilder(
   options.config['fail_on_collision'] as bool? ?? false,
+  ((options.config['native_package_opt_out'] as List?) ?? const [])
+      .cast<String>()
+      .map((s) => s.trim())
+      .where((s) => s.isNotEmpty)
+      .toSet(),
 );
 
 class _BlocksCodegenBuilder extends Builder {
   /// When true, collisions are a hard error instead of auto-suffixed + warned.
   final bool failOnCollision;
 
-  _BlocksCodegenBuilder(this.failOnCollision);
+  /// Logical package identities, as keyed in `x-blocks-native-packages`. An
+  /// undeclared identity opts nothing out and reports `AWSBLOCKS-NATIVE-006`.
+  final Set<String> optedOutPackages;
+
+  _BlocksCodegenBuilder(this.failOnCollision, this.optedOutPackages);
 
   @override
   final buildExtensions = const {
@@ -28,11 +41,19 @@ class _BlocksCodegenBuilder extends Builder {
     final rpcModel = const OpenRpcParser().parse(contents);
     final codegenModel = codegen_builder.CodegenModelBuilder(
       failOnCollision: failOnCollision,
+      optedOutPackages: optedOutPackages,
     ).build(rpcModel);
     for (final w in codegenModel.warnings) {
       log.warning(w);
     }
-    final output = const DartCodeGenerator().generate(codegenModel);
+    // Format for the language version of the package being built, which is
+    // the one `dart format` formats the output at.
+    final packageConfig = await buildStep.packageConfig;
+    final output = DartCodeGenerator(
+      languageVersion: formatterLanguageVersion(
+        packageConfig[inputId.package]?.languageVersion,
+      ),
+    ).generate(codegenModel);
 
     // .spec.json → .blocks.dart (strip both extensions)
     final path = inputId.path;

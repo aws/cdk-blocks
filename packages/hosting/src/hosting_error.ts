@@ -1,3 +1,6 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 /**
  * User-facing error with structured message and resolution guidance.
  * Structured error with code, message, and resolution guidance.
@@ -19,11 +22,8 @@ export class HostingError extends Error {
     opts: { message: string; resolution: string },
     cause?: Error,
   ) {
-    super(opts.message);
+    super(opts.message, cause ? { cause } : undefined);
     this.name = code;
     this.resolution = opts.resolution;
-    if (cause) {
-      this.cause = cause;
-    }
   }
 }

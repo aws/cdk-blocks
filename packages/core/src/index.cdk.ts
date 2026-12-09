@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Declare functions for infra (secret/config). The runtime getters
-// (getSecret/getConfig) are imported from '@aws-blocks/hosting' — core's own
+// (getSecret/getConfig) are imported from '@aws-cdk-blocks/hosting' — core's own
 // getConfig (backend config loader, above) owns that name here.
 export {
 	type ConfigValue,
@@ -16,14 +16,26 @@ export {
 	type SecretValue,
 	secret,
 	type ValueKind,
-} from '@aws-blocks/hosting';
-export { type ApiHandler, ApiNamespace, type BlocksContext } from './api.js';
+} from '@aws-cdk-blocks/hosting';
+export { type ApiHandler, type ApiMethodMap, ApiNamespace, type ApiNamespaceConstructor, type ApiNamespaceOptions, type AsyncAPI, type BlocksContext } from './api.js';
+export {
+	type ComputeOptions,
+	type ComputeType,
+	type ContainerComputeOptions,
+	type ContainerScaling,
+	type ContainerSize,
+	LAMBDA_MAX_TIMEOUT_SECONDS,
+	resolvePerInstanceConcurrency,
+	type ScalingSignal,
+	type ServerlessComputeOptions,
+} from './common/compute-capabilities.js';
 export type { BlocksVpcOptions, ScopeOptions, SubnetRole, VpcContext, VpcRequirements } from './cdk/index.js';
 export {
 	BlocksBackend,
 	type BlocksBackendProps,
 	type BlocksDefaults,
 	BlocksPresets,
+	type BlocksSecretsStore,
 	BlocksStack,
 	type BlocksThrottling,
 	BuildingBlockScope,
@@ -35,8 +47,15 @@ export {
 	finalizeConfigRegistry,
 	finalizeDashboards,
 	finalizeTracing,
+	getBlocksRoot,
+	getBlocksRootId,
+	getConfigDeployment,
 	getConfigLocation,
+	getOrCreateOnRoot,
+	getRegisteredConfigValue,
+	getSharedGatewayUrl,
 	getVpcContext,
+	isSandboxContext,
 	registerConfig,
 	registerDashboardFinalizer,
 	registerTracer,
@@ -45,24 +64,59 @@ export {
 	SHARED_HANDLER_TIMEOUT_SECONDS,
 	synthGuard,
 } from './cdk/index.js';
-export { _resetConfigCache, getConfig, getConfigSync, loadConfigToProcessEnv, preloadConfig } from './common/config.js';
-export { BlocksStackProps } from './common/index.js';
+export {
+	_resetConfigCache,
+	getCachedConfigValue,
+	getConfig,
+	getConfigSync,
+	loadConfigToProcessEnv,
+	preloadConfig,
+} from './common/config.js';
+export { type DeploymentType, getDeploymentType } from './common/runtime-guard.js';
+export {
+	type ApiWafOptions,
+	type BlocksStackProps,
+	type BuildingBlockMeta,
+	buildingBlockParent,
+	computeScopeFullId,
+	type ScopeParent,
+} from './common/index.js';
 export {
 	_resetSdkRegistry,
 	getAllSdkIdentifiers,
 	getSdkIdentifiers,
 	registerSdkIdentifiers,
 } from './common/sdk-registry.js';
-export { BLOCKS_AUTH_PREFIX, BLOCKS_RPC_PREFIX } from './constants.js';
-export { ApiError, blocksError, DEFAULT_API_ERROR_NAME, hasAuthError, isBlocksError } from './errors.js';
+export { BLOCKS_AUTH_PREFIX, BLOCKS_RPC_PREFIX, canonicalBlocksPath } from './constants.js';
+export {
+	type ContainerPollerHandle,
+	type ContainerPollerStarter,
+	type JobDispatchResult,
+	type JobWorkerReply,
+	type JobWorkerRequest,
+	_resetContainerPollers,
+	dispatchJobToWorker,
+	getContainerComputeId,
+	isContainerRuntime,
+	isJobWorker,
+	registerContainerPoller,
+	type RunContainerOptions,
+	runContainer,
+	runJobWorker,
+} from './container-runtime.js';
+export { ApiError, blocksError, brandBlocksError, DEFAULT_API_ERROR_NAME, hasAuthError, isBlocksError, isWireSafeError } from './errors.js';
 export {
 	type BlocksStackApi,
+	type CloudFrontOverRouterFrontDoor,
 	type ComputeConfig,
 	type FrameworkType,
 	Hosting,
 	type HostingDomainConfig,
 	type HostingProps,
 	type HostingWafConfig,
+	type HostingWafSettings,
+	type HostingPreset,
+	HostingPresets,
 } from './hosting.js';
 export { EventSourceMapping } from './lambda-handler.js';
 export {

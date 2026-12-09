@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * @aws-blocks/bb-realtime/aws-middleware
+ * @aws-cdk-blocks/bb-realtime/aws-middleware
  *
  * Self-registering client middleware for AWS (production).
  * Hydrates { __blocks: 'realtime/channel' } descriptors into live channel
@@ -13,8 +13,10 @@
  * keep-alive pings to prevent the 10-minute idle timeout.
  */
 
-import { registerMiddleware } from '@aws-blocks/core/client';
+import { registerMiddleware } from '@aws-cdk-blocks/core/client';
+import { blocksError, brandBlocksError } from '@aws-cdk-blocks/core';
 import type { RealtimeChannelDescriptor, RealtimeSubscription, SubscribeOptions, DisconnectReason } from './types.js';
+import { poolKey, principalOfToken } from './pool-key.js';
 
 /** Callback for receiving realtime messages. */
 export type MessageHandler<T = unknown> = (message: T) => void;
@@ -45,6 +47,17 @@ const KEEP_ALIVE_MS = 9 * 60 * 1000;
 const MAX_RECONNECT = 5;
 /** Ceiling for exponential backoff between reconnect attempts. */
 const MAX_DELAY_MS = 30_000;
+/**
+ * Per-channel refresh deadline. A refresh fetch that HANGS at the moment a
+ * reconnect fires (never resolving or rejecting) would otherwise leave the
+ * connection connected=false with no socket and no reconnect timer — wedged
+ * forever, and any later subscribe() that joins it would never settle its
+ * `established`. Racing each refresher against this timeout converts a hang into
+ * a per-channel REJECTION, which feeds the existing allSettled rejected→fallback
+ * (and all-failed→onDisconnect('error')+scheduleReconnect) path, so the
+ * MAX_RECONNECT cap still bounds it.
+ */
+const REFRESH_TIMEOUT_MS = 15_000;
 
 // ── Shared connection pool — keyed by wsUrl ─────────────────────────────────
 
@@ -58,6 +71,8 @@ interface Connection {
 	connected: boolean;
 	/** API Gateway endpoint, retained so a reconnect can rebuild the socket URL. */
 	wsUrl: string;
+	/** Key of this connection in the pool (see {@link poolKey}). */
+	key: string;
 	/** Connection-level auth token, replayed in the URL on every (re)connect. */
 	connectToken: string;
 	/** Per-channel message handlers. */
@@ -72,6 +87,20 @@ interface Connection {
 	disconnectHandlers: Map<string, Set<(reason: DisconnectReason) => void>>;
 	/** Per-channel onReconnect callbacks — keyed by channel so only a channel that actually re-confirmed fires its own onReconnect. */
 	reconnectHandlers: Map<string, Set<() => void>>;
+	/**
+	 * Per-channel token-refresh fns, set from `SubscribeOptions.refresh`. Keyed by
+	 * channel because the pool is keyed by `wsUrl` and ALL conversations of a
+	 * Realtime instance multiplex onto one connection, each with its OWN refresh
+	 * fn. Called before each reconnect (never on the initial open) to re-mint fresh
+	 * channel descriptors so every live subscription outlives the connect (~2h) /
+	 * channel (~1h) token TTLs. A single connection-level fn (last writer wins)
+	 * would re-mint only one channel's token and leave the others replaying a stale
+	 * one, so each channel's refresher is applied independently on reconnect. Set in
+	 * `subscribeTo` when a channel provides a refresh; DELETED when that channel's
+	 * last handler unsubscribes (or its resubscribe is rejected), so a dead channel
+	 * is never refreshed on a later reconnect.
+	 */
+	refreshers: Map<string, () => Promise<RealtimeChannelDescriptor>>;
 	/** Consecutive reconnect attempts since the last successful open. */
 	reconnectAttempts: number;
 	/** Pending reconnect timer, tracked so it can be cleared on teardown. */
@@ -90,12 +119,23 @@ interface Connection {
 	 * tornDown/subscriptions.size guard.
 	 */
 	intentionalClose: boolean;
+	/**
+	 * Set on a deliberate teardown (last-channel unsubscribe, terminal close,
+	 * give-up at the retry cap, the all-stale resubscribe teardown in
+	 * `settleResubscribe`, or `__resetConnectionsForTest`). A torn-down
+	 * connection must never reopen: the awaited `refresh()` continuation in
+	 * `openSocket` checks this so a teardown landing mid-refresh cannot reopen a
+	 * zombie socket or leak a keep-alive interval. Mirrors mock-middleware.ts.
+	 */
+	tornDown?: boolean;
 }
 
 const connections = new Map<string, Connection>();
 
+
 function getOrCreateConnection(wsUrl: string, connectToken: string): Connection {
-	let conn = connections.get(wsUrl);
+	const key = poolKey(wsUrl, connectToken);
+	let conn = connections.get(key);
 	if (conn) {
 		return conn;
 	}
@@ -105,6 +145,7 @@ function getOrCreateConnection(wsUrl: string, connectToken: string): Connection 
 		ws: undefined,
 		connected: false,
 		wsUrl,
+		key,
 		connectToken,
 		subscriptions: new Map(),
 		channelTokens: new Map(),
@@ -112,26 +153,192 @@ function getOrCreateConnection(wsUrl: string, connectToken: string): Connection 
 		keepAliveTimer: null,
 		disconnectHandlers: new Map(),
 		reconnectHandlers: new Map(),
+		refreshers: new Map(),
 		reconnectAttempts: 0,
 		reconnectTimer: null,
 		resubscribePending: null,
 		intentionalClose: false,
+		tornDown: false,
 	};
-	connections.set(wsUrl, conn);
+	connections.set(key, conn);
 
 	openSocket(conn, false);
 	return conn;
 }
 
 /**
- * Open (or re-open) the shared WebSocket for a connection and wire up its
- * handlers. Called on the first subscribe (`isReconnect = false`) and again by
- * `scheduleReconnect` after an unexpected drop (`isReconnect = true`). On a
- * reconnect the open handler resubscribes every stored channel with its
- * replayed token, re-arms the keep-alive ping, and fires each subscription's
- * onReconnect once the server re-confirms — mirroring mock-middleware.ts.
+ * Apply a freshly-minted descriptor to the connection before a reconnect opens
+ * its socket. Updates the connect token (validated at `$connect`, carried in the
+ * socket URL) and the per-channel token (validated at subscribe). If the fresh
+ * descriptor changes the endpoint URL, re-key the pool entry so lookups and
+ * teardown keyed by `wsUrl` still resolve this connection. Narrowed via the
+ * existing descriptor type guard so the access is cast-free.
+ *
+ * Returns `true` when a well-formed descriptor was applied, `false` when the
+ * descriptor is MALFORMED (fails `isRealtimeDescriptor` — e.g. missing
+ * connect/channel token) OR fails channel-membership validation (its `channel`
+ * is not the `expectedChannel` it was refreshed for, or that channel is no
+ * longer subscribed). On `false` the stored tokens are left untouched, and the
+ * caller MUST NOT proceed to open a socket with the stale tokens; it should
+ * treat this like a refresh failure (see `openSocket`).
+ */
+function applyFreshDescriptor(conn: Connection, expectedChannel: string, fresh: RealtimeChannelDescriptor): boolean {
+	if (!isRealtimeDescriptor(fresh)) { return false; }
+	// Channel-membership validation: the fulfilled descriptor must be for the SAME
+	// channel it was fetched for AND that channel must still be subscribed. A refresh
+	// that resolves a descriptor for a DIFFERENT channel (e.g. the short conversationId
+	// instead of the full `{fullId}/chunks/{id}` path, or another conversation) would
+	// otherwise write a token under a dead/foreign key, leaving the real channel to
+	// replay its stale token (surfacing ~1h later when it lapses). Treat a mismatch as
+	// THIS channel's refresh failure (stored-token fallback / counts toward all-failed)
+	// rather than storing a dead-key token.
+	if (fresh.channel !== expectedChannel || !conn.subscriptions.has(fresh.channel)) { return false; }
+	// A descriptor for a different user cannot be applied to this socket, which is tied to the principal of its
+	// connect token. Treat it as a refresh failure so the channel drops and the app's next subscribe opens
+	// the right socket.
+	if (principalOfToken(fresh.connectToken) !== principalOfToken(conn.connectToken)) { return false; }
+	if (fresh.wsUrl !== conn.wsUrl) {
+		// Pool re-key collision guard: if another live connection already owns the
+		// fresh endpoint key, do NOT blind-overwrite it — that would evict a
+		// distinct live connection from the pool. Keep our current key instead and
+		// still refresh the tokens below. (Rare in practice; the API Gateway
+		// endpoint is stable across refreshes, so fresh.wsUrl normally equals the
+		// current one and this branch is not taken at all.)
+		const newKey = poolKey(fresh.wsUrl, conn.connectToken);
+		const existing = connections.get(newKey);
+		if (!existing || existing === conn) {
+			connections.delete(conn.key);
+			conn.wsUrl = fresh.wsUrl;
+			conn.key = newKey;
+			connections.set(newKey, conn);
+		}
+	}
+	conn.connectToken = fresh.connectToken;
+	conn.channelTokens.set(fresh.channel, fresh.token);
+	return true;
+}
+
+/**
+ * Race a channel's refresh against REFRESH_TIMEOUT_MS so a hung fetch cannot
+ * wedge the reconnect. On timeout the returned promise REJECTS, feeding the
+ * allSettled rejected→fallback (and all-failed→backoff) path so the
+ * MAX_RECONNECT cap still applies. The timer is ALWAYS cleared on settle —
+ * whichever side of the race wins — so no dangling handle keeps `node --test`
+ * alive.
+ */
+function withRefreshTimeout(refreshing: Promise<RealtimeChannelDescriptor>): Promise<RealtimeChannelDescriptor> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const timeout = new Promise<RealtimeChannelDescriptor>((_resolve, reject) => {
+		timer = setTimeout(() => {
+			reject(blocksError('ConnectionFailedException', `channel refresh timed out after ${REFRESH_TIMEOUT_MS}ms`));
+		}, REFRESH_TIMEOUT_MS);
+	});
+	return Promise.race([refreshing, timeout]).finally(() => { if (timer) { clearTimeout(timer); } });
+}
+
+/**
+ * Open (or re-open) the shared WebSocket for a connection. On the initial open
+ * (`isReconnect = false`) this is synchronous — it constructs the socket
+ * immediately, unchanged. On a reconnect it first re-mints tokens if any live
+ * channel has a `refresh` fn, THEN constructs the socket.
+ *
+ * Refresh-before-open ordering rationale: the connect token lives in the socket
+ * URL and is validated at `$connect`, and the channel token is validated at
+ * subscribe — both expire (connect ~2h, channel ~1h). A reconnect that replayed
+ * the original tokens would fail once they lapse (403 at `$connect`, or a
+ * subscribe rejection). So the refreshers MUST resolve BEFORE `new WebSocket(...)`,
+ * so the socket opens with the fresh connect token in its URL and resubscribes
+ * with the fresh channel tokens. Each subscribed channel has its OWN refresher
+ * (the connection multiplexes several channels), so every live channel is
+ * re-minted in parallel via `Promise.allSettled`; a channel whose refresh throws
+ * or resolves a malformed descriptor falls back to its stored token. Only when
+ * EVERY channel's refresh fails is the whole reconnect treated as a failure:
+ * surface onDisconnect('error') and fall back to `scheduleReconnect` backoff so a
+ * later attempt can re-mint. With no channel refresher at all, replay the stored
+ * wsUrl + tokens exactly as before (back-compat).
  */
 function openSocket(conn: Connection, isReconnect: boolean): void {
+	// Per-channel refresh on reconnect: gather the refreshers for channels STILL
+	// subscribed. The connection multiplexes several channels, each with its OWN
+	// refresh fn, so a reconnect must re-mint EVERY live channel's token — not just
+	// one (a single last-writer-wins fn would leave the other channels replaying a
+	// stale token the server rejects after ~1h). A channel whose last handler
+	// unsubscribed has already had its refresher deleted, so a dead channel is
+	// never refreshed here.
+	const channelsToRefresh = isReconnect
+		? [...conn.subscriptions.keys()].filter((channel) => conn.refreshers.has(channel))
+		: [];
+	if (channelsToRefresh.length > 0) {
+		// Run every live channel's refresh in parallel. allSettled never rejects: a
+		// channel whose refresh REJECTS (or resolves a malformed descriptor) simply
+		// falls back to its stored token below, so one bad channel cannot sink the
+		// others.
+		Promise.allSettled(channelsToRefresh.map((channel) => withRefreshTimeout(conn.refreshers.get(channel)!())))
+			.then((results) => {
+				// GUARD (BLOCKING): a teardown (unsubscribe of the last channel,
+				// terminal close, give-up at the cap, or __resetConnectionsForTest)
+				// can land while the refreshes are in flight. If it did, do NOT reopen
+				// a zombie socket or leak a keep-alive interval. A connection is live
+				// only if it is still the pooled owner of its key, has not been flagged
+				// tornDown, and still has subscribers. Check BEFORE applyFreshDescriptor
+				// because that call may re-key the pool (and would otherwise resurrect a
+				// reset connection under a fresh key). This single guard also protects
+				// the refresh-FAILURE scheduleReconnect below, so a torn-down conn can
+				// never schedule a reconnect that evicts whatever now owns its wsUrl key.
+				if (conn.tornDown || connections.get(conn.key) !== conn || conn.subscriptions.size === 0) { return; }
+				// Apply every FULFILLED, well-formed descriptor. applyFreshDescriptor
+				// updates the instance-scoped connect token (same value from any
+				// channel — mintConnectToken(this.fullId)) plus that channel's own
+				// token; a channel whose refresh REJECTED or resolved MALFORMED
+				// (applyFreshDescriptor returns false) is left with its stored token as
+				// a fallback. `anyApplied` tracks whether at least one channel re-minted.
+				let anyApplied = false;
+				for (let i = 0; i < results.length; i++) {
+					const result = results[i];
+					// `results` is positionally aligned with `channelsToRefresh`, so
+					// channelsToRefresh[i] is the channel this descriptor was fetched FOR —
+					// applyFreshDescriptor rejects a descriptor that came back for a
+					// DIFFERENT channel instead of storing a dead-key token.
+					if (result.status === 'fulfilled' && applyFreshDescriptor(conn, channelsToRefresh[i], result.value)) {
+						anyApplied = true;
+					}
+				}
+				// Treat the whole reconnect as a refresh FAILURE only if EVERY channel's
+				// refresh failed (rejected or malformed). A single fresh descriptor is
+				// enough to reopen — the connect token it carries is instance-scoped, and
+				// the other channels fall back to their stored tokens. Reopening with ALL
+				// tokens stale would fail at $connect / subscribe once expired, so instead
+				// surface onDisconnect('error') and fall back to backoff so a later attempt
+				// can re-mint (mirrors the no-fresh-descriptor failure path).
+				if (!anyApplied) {
+					for (const hs of conn.disconnectHandlers.values()) { hs.forEach(h => { try { h('error'); } catch {} }); }
+					scheduleReconnect(conn);
+					return;
+				}
+				// Re-check AFTER applyFreshDescriptor: it may have re-keyed the pool,
+				// and (defensively) a synchronous handler could have torn the
+				// connection down. Only construct the socket if still live + pooled.
+				if (conn.tornDown || connections.get(conn.key) !== conn || conn.subscriptions.size === 0) { return; }
+				constructSocket(conn, true);
+			});
+		return;
+	}
+	// No channel has a refresher (or this is the initial open): replay the stored
+	// wsUrl + tokens exactly as before (back-compat), synchronously.
+	constructSocket(conn, isReconnect);
+}
+
+/**
+ * Construct the shared WebSocket for a connection and wire up its handlers.
+ * Called with the current `conn.wsUrl`/`conn.connectToken` (already refreshed by
+ * `openSocket` on a reconnect). On the first subscribe (`isReconnect = false`)
+ * and again by `scheduleReconnect` after an unexpected drop (`isReconnect =
+ * true`). On a reconnect the open handler resubscribes every stored channel with
+ * its (possibly refreshed) token, re-arms the keep-alive ping, and fires each
+ * subscription's onReconnect once the server re-confirms — mirroring
+ * mock-middleware.ts.
+ */
+function constructSocket(conn: Connection, isReconnect: boolean): void {
 	const wsUrl = conn.wsUrl;
 	const url = `${wsUrl}?token=${encodeURIComponent(conn.connectToken)}`;
 	const ws = new WebSocket(url);
@@ -192,6 +399,10 @@ function openSocket(conn: Connection, isReconnect: boolean): void {
 				if (conn.keepAliveTimer) { clearInterval(conn.keepAliveTimer); conn.keepAliveTimer = null; }
 				if (conn.reconnectTimer) { clearTimeout(conn.reconnectTimer); conn.reconnectTimer = null; }
 				conn.intentionalClose = true; // deliberate teardown of a now-subscriber-less connection
+				// 5th deliberate-teardown path (see the `tornDown` docstring): mark torn
+				// down so a refresh() continuation still in flight from a prior reconnect
+				// cannot reopen this now subscriber-less connection.
+				conn.tornDown = true;
 				conn.connected = false;
 				if (conn.ws) {
 					conn.ws.onmessage = null;
@@ -199,7 +410,11 @@ function openSocket(conn: Connection, isReconnect: boolean): void {
 					conn.ws.onclose = null;
 					try { conn.ws.close(); } catch {}
 				}
-				connections.delete(conn.wsUrl);
+				// Delete-by-identity (BLOCKING): only drop the pool entry if THIS conn
+				// still owns its wsUrl key, so a stale conn never evicts whatever live
+				// connection has since taken over the same key. Mirrors unsubscribe (which
+				// deletes by identity) and both scheduleReconnect teardown branches.
+				if (connections.get(conn.key) === conn) { connections.delete(conn.key); }
 			}
 		}
 	};
@@ -230,6 +445,9 @@ function openSocket(conn: Connection, isReconnect: boolean): void {
 		}, KEEP_ALIVE_MS);
 	};
 
+	// Channels whose expired token is being renewed in place (see the `token_expired` branch below).
+	const renewing = new Set<string>();
+
 	ws.onmessage = (event) => {
 		try {
 			const msg = JSON.parse(event.data as string);
@@ -242,24 +460,48 @@ function openSocket(conn: Connection, isReconnect: boolean): void {
 				// After a reconnect, fire onReconnect once every resubscribed
 				// channel has been re-confirmed by the server.
 				settleResubscribe(msg.channel, true);
+			} else if (msg.type === 'error' && msg.channel && msg.code === 'token_expired' && !conn.pendingEstablished.has(msg.channel) && conn.refreshers.has(msg.channel) && !renewing.has(msg.channel)) {
+				// The server ends a live subscription once its channel token has expired
+				// (it re-checks on every keep-alive ping). A channel with a `refresh`
+				// function renews in place: fetch a fresh descriptor and subscribe again
+				// with the new token, with no disconnect and no `onReconnect`. If the
+				// renewal fails, the channel is dropped like any other rejected one.
+				const channel: string = msg.channel;
+				renewing.add(channel);
+				const refresher = conn.refreshers.get(channel)!;
+				void withRefreshTimeout(refresher()).then((fresh) => {
+					if (conn.tornDown || conn.ws !== ws || ws.readyState !== WebSocket.OPEN || !conn.subscriptions.has(channel)) { return; }
+					if (!applyFreshDescriptor(conn, channel, fresh)) { throw new Error('malformed descriptor'); }
+					ws.send(JSON.stringify({ action: 'subscribe', channel, token: conn.channelTokens.get(channel) }));
+				}).catch(() => {
+					// Re-enter the normal rejection path below, without the renewal code.
+					if (conn.tornDown || conn.ws !== ws) { return; }
+					ws.onmessage?.(new MessageEvent('message', { data: JSON.stringify({ type: 'error', channel, message: msg.message }) }));
+				}).finally(() => { renewing.delete(channel); });
 			} else if (msg.type === 'error' && msg.channel) {
 				const pending = conn.pendingEstablished.get(msg.channel);
 				if (pending) {
 					const err = new Error(msg.message || 'Subscription rejected');
 					err.name = 'ConnectionFailedException';
+					// Client-side rejection: consumers match on `err.name` via
+					// isBlocksError, so the wire-safe brand is inert here (it only
+					// matters at the server RPC serializer). Kept for consistency with
+					// the server throw sites, and harmless — the name is what carries.
+					brandBlocksError(err);
 					pending.forEach(p => { p.reject(err); });
 					conn.pendingEstablished.delete(msg.channel);
 				}
 				// A resubscribe can be rejected when the channel's replayed token
-				// has expired: channel tokens carry a ~1h TTL, so a socket that was
-				// down long enough reconnects and replays a stale token the server
-				// now refuses. Don't drop the channel silently — surface it through
-				// the disconnect plumbing (reason 'error') so the caller learns THIS
-				// channel is gone. Notify ONLY this channel's handlers (not the
-				// per-socket notifyDisconnect, and not a connection-wide fanout): a
-				// stale sibling must not fire a spurious 'error' on healthy channels,
-				// and it must not suppress the disconnect notification for a later
-				// real drop on this same socket.
+				// has expired: channel tokens carry a ~1h TTL (utils.ts mintChannelToken
+				// default 3600s), so a socket that was down long enough reconnects and
+				// replays a stale token the server now refuses. Provide
+				// `SubscribeOptions.refresh` to re-mint before the reconnect and avoid this.
+				// Absent that, don't drop the channel silently — surface it through the
+				// disconnect plumbing (reason 'error') so the caller learns THIS channel is
+				// gone. Notify ONLY this channel's handlers (not the per-socket
+				// notifyDisconnect, and not a connection-wide fanout): a stale sibling must
+				// not fire a spurious 'error' on healthy channels, and it must not suppress
+				// the disconnect notification for a later real drop on this same socket.
 				notifyChannelDisconnect(msg.channel, 'error');
 				// Remove all per-channel state for the now-dead channel FIRST, so that
 				// settleResubscribe's drain sees the accurate subscription count and can
@@ -268,6 +510,9 @@ function openSocket(conn: Connection, isReconnect: boolean): void {
 				conn.channelTokens.delete(msg.channel);
 				conn.disconnectHandlers.delete(msg.channel);
 				conn.reconnectHandlers.delete(msg.channel);
+				// A rejected channel is gone — drop its refresher too, so a later
+				// reconnect never re-mints a token for a channel no longer subscribed.
+				conn.refreshers.delete(msg.channel);
 				// Drain the failed channel from the resubscribe set (settle as NOT
 				// succeeded, so this channel gets NO onReconnect) so the channels that
 				// DID succeed can still settle instead of wedging.
@@ -330,11 +575,15 @@ function openSocket(conn: Connection, isReconnect: boolean): void {
 			conn.disconnectHandlers.clear();
 			const err = new Error('WebSocket closed');
 			err.name = 'ConnectionFailedException';
+			brandBlocksError(err);
 			for (const pending of conn.pendingEstablished.values()) {
 				pending.forEach(p => { p.reject(err); });
 			}
 			conn.pendingEstablished.clear();
-			connections.delete(wsUrl);
+			// Terminal close: mark torn down so a refresh() continuation in flight
+			// (from a prior reconnect attempt) cannot reopen this dead connection.
+			conn.tornDown = true;
+			if (connections.get(conn.key) === conn) { connections.delete(conn.key); }
 		} else {
 			scheduleReconnect(conn);
 		}
@@ -358,9 +607,16 @@ function scheduleReconnect(conn: Connection): void {
 		if (conn.reconnectTimer) { clearTimeout(conn.reconnectTimer); conn.reconnectTimer = null; }
 		conn.connected = false;
 		conn.resubscribePending = null;
-		// Deliberate teardown of a now-subscriber-less connection: mark intentional.
+		// Deliberate teardown of a now-subscriber-less connection: mark intentional
+		// (so a late onclose is classified terminal) and torn down (so any refresh()
+		// continuation still in flight no-ops instead of reopening this dead conn).
 		conn.intentionalClose = true;
-		connections.delete(conn.wsUrl);
+		conn.tornDown = true;
+		// Delete-by-identity (BLOCKING): only drop the pool entry if THIS conn still
+		// owns its wsUrl key. A torn-down/stale conn reaching here (e.g. a late
+		// refresh-failure continuation) must never evict whatever live connection has
+		// since taken over the same wsUrl key.
+		if (connections.get(conn.key) === conn) { connections.delete(conn.key); }
 		return;
 	}
 	if (conn.reconnectAttempts >= MAX_RECONNECT) {
@@ -373,6 +629,7 @@ function scheduleReconnect(conn: Connection): void {
 		// later subscribe() rebuilds a fresh connection from scratch.
 		const err = new Error('WebSocket reconnect failed after maximum attempts');
 		err.name = 'ConnectionFailedException';
+		brandBlocksError(err);
 		for (const pending of conn.pendingEstablished.values()) {
 			pending.forEach(p => { p.reject(err); });
 		}
@@ -387,9 +644,13 @@ function scheduleReconnect(conn: Connection): void {
 		conn.resubscribePending = null;
 		// Give-up is a deliberate, client-side teardown: mark the close intentional
 		// so any late onclose on the dead socket is classified terminal, not
-		// reconnected.
+		// reconnected, and mark it torn down so a refresh() continuation still
+		// awaiting cannot reopen after we have given up and dropped the pool entry.
 		conn.intentionalClose = true;
-		connections.delete(conn.wsUrl);
+		conn.tornDown = true;
+		// Delete-by-identity (BLOCKING): same rationale as the subscriber-less branch
+		// above — a stale conn must never evict a live owner of its wsUrl key.
+		if (connections.get(conn.key) === conn) { connections.delete(conn.key); }
 		return;
 	}
 	conn.reconnectAttempts++;
@@ -407,6 +668,10 @@ function scheduleReconnect(conn: Connection): void {
  */
 export function __resetConnectionsForTest(): void {
 	for (const conn of connections.values()) {
+		// Flag torn down FIRST so any refresh() continuation still awaiting (from a
+		// scheduled reconnect) no-ops instead of resurrecting this connection into
+		// the pool and re-arming timers that would keep `node --test` alive.
+		conn.tornDown = true;
 		if (conn.keepAliveTimer) { clearInterval(conn.keepAliveTimer); conn.keepAliveTimer = null; }
 		if (conn.reconnectTimer) { clearTimeout(conn.reconnectTimer); conn.reconnectTimer = null; }
 		// Belt (intentionalClose) and suspenders (detach onclose below): mark this
@@ -417,6 +682,7 @@ export function __resetConnectionsForTest(): void {
 		conn.channelTokens.clear();
 		conn.disconnectHandlers.clear();
 		conn.reconnectHandlers.clear();
+		conn.refreshers.clear();
 		conn.resubscribePending = null;
 		if (conn.ws) {
 			// Detach handlers first so the close does not schedule a reconnect.
@@ -437,6 +703,7 @@ function subscribeTo(
 	handler: MessageHandler,
 	onDisconnect?: (reason: DisconnectReason) => void,
 	onReconnect?: () => void,
+	refresh?: () => Promise<RealtimeChannelDescriptor>,
 ): RealtimeSubscription {
 	const conn = getOrCreateConnection(wsUrl, connectToken);
 
@@ -456,6 +723,11 @@ function subscribeTo(
 		if (!conn.reconnectHandlers.has(channel)) { conn.reconnectHandlers.set(channel, new Set()); }
 		conn.reconnectHandlers.get(channel)!.add(onReconnect);
 	}
+	// Store the token-refresh fn PER-CHANNEL so a reconnect can re-mint fresh tokens
+	// for every live channel before reopening (not just the last writer). Only set
+	// when provided, so a subscriber without `refresh` never registers one for its
+	// channel and the no-refresh back-compat path is preserved.
+	if (refresh) conn.refreshers.set(channel, refresh);
 
 	let establishedResolve: () => void;
 	let establishedReject: (err: Error) => void;
@@ -493,6 +765,9 @@ function subscribeTo(
 				if (handlers.size === 0) {
 					conn.subscriptions.delete(channel);
 					conn.channelTokens.delete(channel);
+					// Last handler for this channel is gone — drop its refresher so a
+					// later reconnect does not re-mint a token for a dead channel.
+					conn.refreshers.delete(channel);
 					if (conn.connected && conn.ws?.readyState === WebSocket.OPEN) {
 						conn.ws.send(JSON.stringify({ action: 'unsubscribe', channel }));
 					}
@@ -507,7 +782,10 @@ function subscribeTo(
 				// rather than reconnecting. Detaching onclose below is the primary
 				// guard; intentionalClose makes the intent explicit and no longer
 				// relies on the old {1000,1005} close-code check to avoid reconnect.
+				// Also mark torn down so a refresh() continuation still in flight
+				// (from a prior reconnect) cannot reopen after this deliberate close.
 				conn.intentionalClose = true;
+				conn.tornDown = true;
 				conn.ws.onmessage = null;
 				conn.ws.onerror = null;
 				conn.ws.onclose = null;
@@ -548,6 +826,12 @@ function isRealtimeDescriptor(data: unknown): data is AwsRealtimeDescriptor {
  * @internal Exposed for tests. Hydrates `{ __blocks: 'realtime/channel' }`
  * descriptors into live channel clients. Registered as response middleware
  * for production use via `registerMiddleware` below.
+ *
+ * The middleware runs on the result of every API call in the app, so it
+ * walks arrays and plain objects to find nested descriptors. Every other
+ * object comes back as a plain object with the same own enumerable keys
+ * (a JSON key such as `"__proto__"` stays an ordinary key) and
+ * `Object.prototype` as its prototype; primitives are returned unchanged.
  */
 export function hydrate(data: unknown): unknown {
 	if (isRealtimeDescriptor(data)) {
@@ -557,15 +841,16 @@ export function hydrate(data: unknown): unknown {
 				const handler = typeof handlerOrOptions === 'function' ? handlerOrOptions : handlerOrOptions.onMessage;
 				const onDisconnect = typeof handlerOrOptions === 'function' ? undefined : handlerOrOptions.onDisconnect;
 				const onReconnect = typeof handlerOrOptions === 'function' ? undefined : handlerOrOptions.onReconnect;
-				return subscribeTo(wsUrl, connectToken, channel, token, handler, onDisconnect, onReconnect);
+				const refresh = typeof handlerOrOptions === 'function' ? undefined : handlerOrOptions.refresh;
+				return subscribeTo(wsUrl, connectToken, channel, token, handler, onDisconnect, onReconnect, refresh);
 			},
 		} satisfies RealtimeChannelClient;
 	}
 	if (Array.isArray(data)) return data.map(hydrate);
 	if (typeof data === 'object' && data !== null) {
-		const result: Record<string, unknown> = {};
-		for (const [k, v] of Object.entries(data)) result[k] = hydrate(v);
-		return result;
+		// Object.fromEntries defines own data properties, so a JSON key named
+		// `__proto__` stays a key instead of becoming the copy's prototype.
+		return Object.fromEntries(Object.entries(data).map(([k, v]) => [k, hydrate(v)]));
 	}
 	return data;
 }

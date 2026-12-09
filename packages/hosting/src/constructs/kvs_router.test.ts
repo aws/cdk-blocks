@@ -1,3 +1,6 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 // Tests for the KVS edge router (kvs_router.ts).
 //
 // The router functions ship as generated JS strings that run at the CloudFront
@@ -8,6 +11,7 @@
 //      sandbox with a fake `cloudfront` module + a KVS stub seeded from
 //      buildKvsEntries, so the actual edge logic (glob matching, trailing-slash
 //      normalization, skew-cookie gating) is exercised end-to-end.
+import { createHash } from 'node:crypto';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
@@ -17,6 +21,7 @@ import {
   generateKvsRouterResponseCode,
   generateSentinelGuardCode,
   generateEdgeBasePathStripCode,
+  IMAGE_ACCEPT_CACHE_KEY_HEADER,
   ORIGIN_ID,
 } from './kvs_router.js';
 import type { DeployManifest } from '../manifest/types.js';
@@ -46,6 +51,7 @@ async function runRequestFn(
   code: string,
   entries: Record<string, string>,
   request: Record<string, unknown>,
+  viewer?: { ip: string },
 ): Promise<{ output: any; selectedOrigin: string | null }> {
   let selectedOrigin: string | null = null;
   const cf = {
@@ -59,14 +65,17 @@ async function runRequestFn(
       selectedOrigin = id;
     },
   };
-  const body = code.replace(/^import cf from 'cloudfront';\n?/, '');
+  const body = code
+    .replace(/^import cf from 'cloudfront';\n?/, '')
+    .replace(/^import crypto from 'crypto';\n?/m, '');
   // eslint-disable-next-line @typescript-eslint/no-implied-eval
   const factory = new Function(
     'cf',
+    'crypto',
     `${body}\nreturn handler;`,
   );
-  const handler = factory(cf);
-  const output = await handler({ request });
+  const handler = factory(cf, { createHash });
+  const output = await handler(viewer ? { request, viewer } : { request });
   return { output, selectedOrigin };
 }
 
@@ -351,6 +360,157 @@ void describe('generated request fn — image origin basePath strip', () => {
   });
 });
 
+void describe('generated request fn — image Accept in the cache key', () => {
+  // The image route shares the default behavior's cache key. The router writes
+  // one Accept value for the origin and keys on a digest of that same value, so
+  // a viewer that can't decode (or rejects) WebP/AVIF never gets the cached copy
+  // made for one that can, and the optimizer negotiates on what the key covers.
+  const manifest = baseManifest({
+    routes: [
+      { pattern: '/_next/image*', target: 'image-optimization' },
+      { pattern: '/*', target: 'compute' },
+    ],
+  });
+  const entries = buildKvsEntries({ manifest, buildId: 'b1', hasServer: true, hasImage: true });
+  const code = generateKvsRouterRequestCode({ imageAcceptKey: true });
+  type Header = { value: string; multiValue?: { value: string }[] };
+  const imageRequest = (headers: Record<string, Header>, fnCode = code, fnEntries = entries) =>
+    runRequestFn(fnCode, fnEntries, {
+      uri: '/_next/image',
+      querystring: { url: { value: '%2Fphoto.png' }, w: { value: '640' }, q: { value: '75' } },
+      headers: { host: { value: 'x.test' }, ...headers },
+      cookies: {},
+    });
+  const digest = (value: string) => createHash('sha256').update(value).digest('base64url');
+  /** The origin-bound Accept and the cache key must come from one value. */
+  const assertKeyMatchesAccept = (headers: Record<string, Header>) => {
+    assert.ok(headers.accept, 'Accept reaches the origin');
+    assert.equal(headers.accept.multiValue, undefined, 'Accept reaches the origin as one field');
+    assert.deepEqual(headers[IMAGE_ACCEPT_CACHE_KEY_HEADER], { value: digest(headers.accept.value) });
+  };
+
+  for (const accept of ['image/avif,image/webp,image/apng,*/*;q=0.8', 'image/webp,*/*', '*/*']) {
+    void it(`keys on a digest of the Accept the origin receives: ${accept}`, async () => {
+      const { output, selectedOrigin } = await imageRequest({ accept: { value: accept } });
+      assert.equal(selectedOrigin, ORIGIN_ID.image);
+      assert.deepEqual(output.headers.accept, { value: accept });
+      assertKeyMatchesAccept(output.headers);
+    });
+  }
+
+  void it('sends no image key header for a viewer that sends no Accept', async () => {
+    const { output } = await imageRequest({});
+    assert.equal(output.headers[IMAGE_ACCEPT_CACHE_KEY_HEADER], undefined);
+    assert.equal(output.headers.accept, undefined);
+  });
+
+  void it('replaces an image key header the viewer sent on an image route', async () => {
+    const forged = await imageRequest({
+      accept: { value: '*/*' },
+      [IMAGE_ACCEPT_CACHE_KEY_HEADER]: { value: digest('image/webp') },
+    });
+    assertKeyMatchesAccept(forged.output.headers);
+    const noAccept = await imageRequest({ [IMAGE_ACCEPT_CACHE_KEY_HEADER]: { value: digest('image/webp') } });
+    assert.equal(noAccept.output.headers[IMAGE_ACCEPT_CACHE_KEY_HEADER], undefined);
+  });
+
+  void it('keys a viewer that explicitly rejects the cached format apart from one that accepts it', async () => {
+    // Same URL, two viewers. The optimizers honour q=0 (Next.js negotiates
+    // `image/png,image/webp;q=0` to the source PNG), so the second viewer must
+    // never get the WebP cached for the first.
+    const first = await imageRequest({ accept: { value: 'image/png,image/webp' } });
+    const second = await imageRequest({ accept: { value: 'image/png,image/webp;q=0' } });
+    assertKeyMatchesAccept(first.output.headers);
+    assertKeyMatchesAccept(second.output.headers);
+    assert.notDeepEqual(
+      first.output.headers[IMAGE_ACCEPT_CACHE_KEY_HEADER],
+      second.output.headers[IMAGE_ACCEPT_CACHE_KEY_HEADER],
+    );
+  });
+
+  void it('keys JPEG-only and PNG-only viewers apart (IPX negotiates them separately)', async () => {
+    const jpeg = await imageRequest({ accept: { value: 'image/jpeg' } });
+    const png = await imageRequest({ accept: { value: 'image/png' } });
+    assert.notDeepEqual(
+      jpeg.output.headers[IMAGE_ACCEPT_CACHE_KEY_HEADER],
+      png.output.headers[IMAGE_ACCEPT_CACHE_KEY_HEADER],
+    );
+  });
+
+  void it('sends repeated Accept fields to the origin as the one combined value it keys on', async () => {
+    // An origin that reads only one field (the IPX adapter reads event.headers)
+    // would otherwise negotiate on the last range while the key covers all.
+    const { output } = await imageRequest({
+      accept: { value: 'image/png;q=0.5', multiValue: [{ value: 'image/webp' }, { value: 'image/png;q=0.5' }] },
+    });
+    assert.deepEqual(output.headers.accept, { value: 'image/webp,image/png;q=0.5' });
+    assertKeyMatchesAccept(output.headers);
+    const oneField = await imageRequest({ accept: { value: 'image/webp,image/png;q=0.5' } });
+    assert.deepEqual(oneField.output.headers, output.headers);
+  });
+
+  void it('keeps the key a fixed size, so a long Accept is not forwarded twice', async () => {
+    // The origin gets the full Accept once; the key header is a digest, so an
+    // 11 KiB Accept does not reach the regional API at twice its size.
+    const long = Array.from({ length: 1100 }, (_, i) => `image/x-${i};q=0.1`).join(',');
+    assert.ok(long.length > 11 * 1024);
+    const { output } = await imageRequest({ accept: { value: long } });
+    assert.deepEqual(output.headers.accept, { value: long });
+    assertKeyMatchesAccept(output.headers);
+    assert.ok(output.headers[IMAGE_ACCEPT_CACHE_KEY_HEADER].value.length <= 64);
+  });
+
+  void it('keeps Accept on an image route when cacheKeyHeaders lists it', async () => {
+    // cacheKeyHeaders entries are dropped on shared (static/image) routes, but
+    // the optimizer needs Accept to negotiate; it is not a credential.
+    const withAcceptKey = buildKvsEntries({
+      manifest,
+      buildId: 'b1',
+      hasServer: true,
+      hasImage: true,
+      cacheKeyHeaders: ['Accept', 'x-auth'],
+    });
+    for (const fnCode of [code, generateKvsRouterRequestCode()]) {
+      const { output } = await imageRequest(
+        { accept: { value: 'image/webp,*/*' }, 'x-auth': { value: 't0ken' } },
+        fnCode,
+        withAcceptKey,
+      );
+      assert.deepEqual(output.headers.accept, { value: 'image/webp,*/*' });
+      assert.equal(output.headers['x-auth'], undefined, 'credential headers are still dropped');
+    }
+    const { output } = await imageRequest({ accept: { value: 'image/webp,*/*' } }, code, withAcceptKey);
+    assertKeyMatchesAccept(output.headers);
+  });
+
+  void it('drops an image key header the viewer sent on a page route, so it cannot split the page cache', async () => {
+    const { output, selectedOrigin } = await runRequestFn(code, entries, {
+      uri: '/about',
+      headers: { host: { value: 'x.test' }, [IMAGE_ACCEPT_CACHE_KEY_HEADER]: { value: 'image/webp' } },
+      cookies: {},
+    });
+    assert.equal(selectedOrigin, ORIGIN_ID.server);
+    assert.equal(output.headers[IMAGE_ACCEPT_CACHE_KEY_HEADER], undefined);
+  });
+});
+
+void describe('generated request fn — caller-defined header of the image key name', () => {
+  // Without an image cache key (no image origin), the router must leave a
+  // viewer-sent header of that name alone: an app may already key pages on it
+  // through cdn.cacheKeyHeaders.
+  const manifest = baseManifest({ routes: [{ pattern: '/*', target: 'compute' }] });
+  const entries = buildKvsEntries({ manifest, buildId: 'b1', hasServer: true, hasImage: false });
+
+  void it('keeps the header on a page route when the router writes no image key', async () => {
+    const { output } = await runRequestFn(generateKvsRouterRequestCode(), entries, {
+      uri: '/about',
+      headers: { host: { value: 'x.test' }, [IMAGE_ACCEPT_CACHE_KEY_HEADER]: { value: 'tenant-a' } },
+      cookies: {},
+    });
+    assert.deepEqual(output.headers[IMAGE_ACCEPT_CACHE_KEY_HEADER], { value: 'tenant-a' });
+  });
+});
+
 void describe('request fn — F8 consolidated basePath strip (consistent boundary guard)', () => {
   // Finding 8: the static (4c) / image (4a) basePath strips used a bare
   // `indexOf(bp) === 0` guard while the canonical 308 used `=== bp ||
@@ -390,6 +550,52 @@ void describe('request fn — F8 consolidated basePath strip (consistent boundar
     const { output } = await runRequestFn(code, entries, req('/myapp-extra/x'));
     assert.equal(output.statusCode, 308);
     assert.equal(output.headers.location.value, '/myapp/myapp-extra/x');
+  });
+});
+
+void describe('generated request fn — credential cache-key strip', () => {
+  // Static/image routes share one cache key, so configured cache-key cookies
+  // (meta.ck) and headers (meta.hh) are dropped from the request to avoid
+  // per-session cache fragmentation. This must also happen on the /builds/<id>/
+  // early-return path — CloudFront custom-error responses re-request
+  // /builds/<id>/<page> through this same behavior, and those are always static
+  // assets sent to S3, so they must be stripped like every other static fetch.
+  const entries = buildKvsEntries({
+    manifest: baseManifest({ routes: [{ pattern: '/*', target: 'static' }] }),
+    buildId: 'b1',
+    hasServer: false,
+    hasImage: false,
+    cacheKeyCookies: ['sid'],
+    cacheKeyHeaders: ['x-auth'],
+  });
+  const code = generateKvsRouterRequestCode();
+  const withCreds = (uri: string) => ({
+    uri,
+    headers: { host: { value: 'x.test' }, 'x-auth': { value: 't0ken' } },
+    cookies: { sid: { value: 'sess-1' } },
+  });
+
+  void it('strips creds on the /builds early-return branch (custom-error re-fetch)', async () => {
+    const { output, selectedOrigin } = await runRequestFn(code, entries, withCreds('/builds/b1/page.html'));
+    assert.equal(selectedOrigin, ORIGIN_ID.s3);
+    assert.equal(output.cookies.sid, undefined, '__cookie sid must be stripped on /builds path');
+    assert.equal(output.headers['x-auth'], undefined, 'x-auth header must be stripped on /builds path');
+  });
+
+  void it('strips creds on the normal static branch', async () => {
+    const { output } = await runRequestFn(code, entries, withCreds('/about'));
+    assert.equal(output.cookies.sid, undefined);
+    assert.equal(output.headers['x-auth'], undefined);
+  });
+
+  void it('emits the shared stripCred helper and calls it before the /builds return', () => {
+    // Source guard: the strip runs on the /builds early-return via the helper
+    // (not duplicated inline), so the credential drop precedes that return.
+    const buildsIdx = code.indexOf("uri.indexOf('/builds/') === 0");
+    const callIdx = code.indexOf('stripCred(request, meta)', buildsIdx);
+    const returnIdx = code.indexOf('return request', buildsIdx);
+    assert.ok(code.includes('function stripCred('), 'stripCred helper must be defined');
+    assert.ok(callIdx > buildsIdx && callIdx < returnIdx, 'stripCred must run before the /builds return');
   });
 });
 
@@ -734,7 +940,6 @@ void describe('request fn — G1 assetPrefix strip before classification', () =>
     assert.equal(selectedOrigin, ORIGIN_ID.s3);
     // prefix stripped, then build-id prefixed — NO /cdn-static in the key
     assert.equal(output.uri, '/builds/b1/_next/static/chunks/main.js');
-    assert.ok(!output.uri.includes('/cdn-static'), 'assetPrefix must be stripped');
   });
 
   void it('a bare /_next/static request (no prefix) still resolves to S3', async () => {
@@ -835,8 +1040,6 @@ void describe('request fn — G2b basePath + non-nested assetPrefix (PR review #
     );
     assert.equal(selectedOrigin, ORIGIN_ID.s3);
     assert.equal(output.uri, '/builds/b1/_next/static/chunks/main.js');
-    assert.ok(!output.uri.includes('/cdn-static'));
-    assert.ok(!output.uri.includes('/myapp'));
   });
 
   void it('still 308-redirects a normal off-base page to the basePath', async () => {
@@ -961,6 +1164,9 @@ void describe('request fn — G3 redirects (exact + wildcard tail splice)', () =
         { source: '/old-page', destination: '/new-page', statusCode: 308 },
         { source: '/legacy/*', destination: '/modern/*', statusCode: 301 },
         { source: '/temp', destination: '/home', statusCode: 302 },
+        { source: '/go/*', destination: '/*', statusCode: 301 },
+        { source: '/any/*', destination: '*', statusCode: 301 },
+        { source: '/ext/*', destination: 'https://example.org/*', statusCode: 301 },
       ],
     }),
     buildId: 'b1',
@@ -991,6 +1197,34 @@ void describe('request fn — G3 redirects (exact + wildcard tail splice)', () =
       !output.headers.location.value.includes('*'),
       'Location must not contain a literal asterisk',
     );
+  });
+
+  // A tail spliced onto a root destination keeps one leading slash: `//host`
+  // (or `/\host`) in Location is protocol-relative and leaves the site.
+  void it('never answers a protocol-relative Location (open redirect)', async () => {
+    for (const uri of ['/go//evil.example', '/go/\\evil.example', '/go///evil.example/x']) {
+      const { output } = await runRequestFn(reqCode, entries, req(uri));
+      assert.equal(output.statusCode, 301);
+      assert.match(output.headers.location.value, /^\/evil\.example/, uri);
+    }
+    const { output } = await runRequestFn(reqCode, entries, req('/go/docs/a'));
+    assert.equal(output.headers.location.value, '/docs/a');
+  });
+
+  // Browsers drop tab, CR and LF while parsing a URL, so `/\t/evil.example`
+  // would be followed as `//evil.example`; and a bare `*` destination must not
+  // turn the tail into an absolute URL.
+  void it('collapses whitespace too, and keeps a bare-* splice on the site; an absolute destination splices as written', async () => {
+    for (const uri of ['/go/\t/evil.example', '/go/\r\n//evil.example', '/go/ /evil.example']) {
+      const { output } = await runRequestFn(reqCode, entries, req(uri));
+      assert.match(output.headers.location.value, /^\/evil\.example/, JSON.stringify(uri));
+    }
+    const bare = await runRequestFn(reqCode, entries, req('/any/https://evil.example'));
+    assert.equal(bare.output.headers.location.value, '/https://evil.example');
+    const plain = await runRequestFn(reqCode, entries, req('/any/docs'));
+    assert.equal(plain.output.headers.location.value, 'docs');
+    const ext = await runRequestFn(reqCode, entries, req('/ext/a/b'));
+    assert.equal(ext.output.headers.location.value, 'https://example.org/a/b');
   });
 
   void it('splices a single-segment tail after the wildcard prefix', async () => {
@@ -1088,6 +1322,15 @@ void describe('request fn — G6 compute origin sets x-forwarded-host', () => {
     assert.equal(selectedOrigin, ORIGIN_ID.server);
     assert.equal(output.uri, '/api/users'); // unchanged, no build-id prefix
     assert.equal(output.headers['x-forwarded-host'].value, 'example.com');
+  });
+  void it('sets the viewer address over a client-sent x-blocks-viewer-ip', async () => {
+    const { output } = await runRequestFn(
+      reqCode,
+      entries,
+      { ...req('/api/users'), headers: { host: { value: 'example.com' }, 'x-blocks-viewer-ip': { value: '6.6.6.6' } } },
+      { ip: '203.0.113.10' },
+    );
+    assert.equal(output.headers['x-blocks-viewer-ip'].value, '203.0.113.10');
   });
 });
 
@@ -1246,6 +1489,32 @@ void describe('response fn — G12/G13 skew cookie set semantics', () => {
     assert.ok(!out.cookies['__dpl'], 'no cookie on 5xx');
   });
 
+  // HTML is stored by the browser and CloudFront (`max-age=0, must-revalidate`),
+  // so a repeat load revalidates and gets a 304, which carries no
+  // Content-Type. The cookie must still move to the current build, or a
+  // visitor whose HTML did not change stays pinned to the old build's assets.
+  void it('sets __dpl=buildId on a 304 for an HTML document (no content-type)', async () => {
+    const out = await runResponseFn(
+      generateKvsRouterResponseCode(86400),
+      entries,
+      { uri: '/builds/build-XYZ/about/index.html', headers: { 'x-blocks-viewer-uri': { value: '/about' } } },
+      { statusCode: 304, headers: {}, cookies: {} },
+    );
+    assert.ok(out.cookies.__dpl, '__dpl cookie should be set on an HTML 304');
+    assert.equal(out.cookies.__dpl.value, 'build-XYZ');
+    assert.match(out.cookies.__dpl.attributes, /Max-Age=86400/);
+  });
+
+  void it('does NOT set __dpl on a 304 for a non-HTML asset', async () => {
+    const out = await runResponseFn(
+      generateKvsRouterResponseCode(86400),
+      entries,
+      { uri: '/builds/build-XYZ/data.json', headers: { 'x-blocks-viewer-uri': { value: '/data.json' } } },
+      { statusCode: 304, headers: {}, cookies: {} },
+    );
+    assert.ok(!out.cookies.__dpl, 'no cookie on a non-HTML 304');
+  });
+
   void it('NEVER sets __dpl when skew disabled (maxAge=0), even on 200 HTML', async () => {
     const out = await runResponseFn(
       generateKvsRouterResponseCode(0),
@@ -1294,6 +1563,32 @@ void describe('response fn — G14 per-pattern headers (exact + multi + lowercas
       cookies: {},
     });
     assert.equal(out.headers['x-api'].value, 'yes');
+  });
+  // The viewer-response function sees the URI the request function rewrote
+  // (`/builds/<id>/…`); it matches the rules on the viewer's URI, which the
+  // request function recorded, as the regional doors' proxies do.
+  void it('matches the rules on the viewer URI the request function recorded, not the rewritten one', async () => {
+    const { output: rewritten } = await runRequestFn(reqCode, entries, req('/api/users'));
+    assert.equal(rewritten.headers['x-blocks-viewer-uri'].value, '/api/users');
+    assert.match(rewritten.uri, /^\/builds\/b1\//);
+    const out = await runResponseFn(respCode, entries, rewritten, { statusCode: 200, headers: {}, cookies: {} });
+    assert.equal(out.headers['x-api'].value, 'yes');
+  });
+  void it('ignores a client-sent viewer-URI header on a URI the request function did not rewrite', async () => {
+    const out = await runResponseFn(
+      respCode,
+      entries,
+      { uri: '/other', headers: { 'x-blocks-viewer-uri': { value: '/secure-headers' } } },
+      { statusCode: 200, headers: {}, cookies: {} },
+    );
+    assert.ok(!out.headers['x-frame-options']);
+    // A direct /builds/ fetch drops a client-sent one before the response function runs.
+    const { output } = await runRequestFn(
+      reqCode,
+      entries,
+      req('/builds/b1/x.html', { headers: { 'x-blocks-viewer-uri': { value: '/secure-headers' } } }),
+    );
+    assert.equal(output.headers['x-blocks-viewer-uri'], undefined);
   });
   void it('does NOT apply header rules to a non-matching path', async () => {
     const out = await runResponseFn(respCode, entries, { uri: '/other' }, {
@@ -1655,5 +1950,102 @@ void describe('coalesceRoutes — bound SSG fan-out for the edge scan', () => {
     // non-prerendered slug still routes to the SSR origin, not S3-404.
     assert.ok(out.some(([p, k]) => p === '/blog/[slug]' && k === 'c'));
     assert.ok(!out.some(([p]) => p === '/blog/*'));
+  });
+});
+
+void describe('shared-route cache-key credential strip', () => {
+  void it('emits meta.ck / meta.hh only when configured', () => {
+    const withCreds = buildKvsEntries({
+      manifest: baseManifest(),
+      buildId: 'b1',
+      hasServer: true,
+      hasImage: false,
+      cacheKeyCookies: ['session'],
+      cacheKeyHeaders: ['authorization'],
+    });
+    const metaWith = JSON.parse(withCreds.meta);
+    assert.deepEqual(metaWith.ck, ['session']);
+    assert.deepEqual(metaWith.hh, ['authorization']);
+
+    // No cache-key options ⇒ meta blob is unchanged (no ck/hh keys).
+    const without = buildKvsEntries({
+      manifest: baseManifest(),
+      buildId: 'b1',
+      hasServer: true,
+      hasImage: false,
+    });
+    const metaWithout = JSON.parse(without.meta);
+    assert.equal('ck' in metaWithout, false);
+    assert.equal('hh' in metaWithout, false);
+  });
+
+  void it('lowercases + de-dupes cacheKeyHeaders into meta.hh', () => {
+    const entries = buildKvsEntries({
+      manifest: baseManifest(),
+      buildId: 'b1',
+      hasServer: true,
+      hasImage: false,
+      cacheKeyHeaders: ['Authorization', 'authorization', 'X-Api-Key'],
+    });
+    const meta = JSON.parse(entries.meta);
+    assert.deepEqual(meta.hh, ['authorization', 'x-api-key']);
+  });
+
+  void it('generated request fn contains the delete-cookies + delete-headers strip loops', () => {
+    const code = generateKvsRouterRequestCode();
+    assert.match(code, /delete request\.cookies\[/);
+    assert.match(code, /delete request\.headers\[hh\[/);
+  });
+
+  void it('strips the configured cookie + headers on a static route, keeps them on compute', async () => {
+    const manifest = baseManifest({
+      routes: [
+        { pattern: '/about', target: 'static' },
+        { pattern: '/api/*', target: 'server' },
+      ],
+    });
+    const entries = buildKvsEntries({
+      manifest,
+      buildId: 'b1',
+      hasServer: true,
+      hasImage: false,
+      cacheKeyCookies: ['session'],
+      cacheKeyHeaders: ['authorization', 'x-api-key'],
+    });
+    const code = generateKvsRouterRequestCode();
+
+    const staticOut = await runRequestFn(
+      code,
+      entries,
+      req('/about', {
+        cookies: { session: { value: 's' } },
+        headers: {
+          host: { value: 'x.test' },
+          authorization: { value: 'Bearer t' },
+          'x-api-key': { value: 'k' },
+        },
+      }),
+    );
+    assert.equal(staticOut.selectedOrigin, ORIGIN_ID.s3);
+    assert.equal(staticOut.output.cookies.session, undefined);
+    assert.equal(staticOut.output.headers.authorization, undefined);
+    assert.equal(staticOut.output.headers['x-api-key'], undefined);
+
+    const computeOut = await runRequestFn(
+      code,
+      entries,
+      req('/api/x', {
+        cookies: { session: { value: 's' } },
+        headers: {
+          host: { value: 'x.test' },
+          authorization: { value: 'Bearer t' },
+          'x-api-key': { value: 'k' },
+        },
+      }),
+    );
+    assert.equal(computeOut.selectedOrigin, ORIGIN_ID.server);
+    assert.ok(computeOut.output.cookies.session, 'compute keeps the session cookie');
+    assert.ok(computeOut.output.headers.authorization, 'compute keeps authorization');
+    assert.ok(computeOut.output.headers['x-api-key'], 'compute keeps x-api-key');
   });
 });

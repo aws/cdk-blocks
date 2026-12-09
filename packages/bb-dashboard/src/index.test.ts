@@ -3,16 +3,23 @@
 
 import { describe, it, beforeEach } from 'node:test';
 import * as assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
 	buildDashboardWidgets,
 	buildMetricsWidgets,
 	resolveConfig,
 } from './widgets.js';
-import type { ComputeDashboardSection } from '@aws-blocks/core/cdk/internal';
+import type { ComputeDashboardSection } from '@aws-cdk-blocks/core/cdk/internal';
 import type { DashboardOptions } from './types.js';
 import { DashboardErrors } from './errors.js';
+import { Dashboard as MockDashboard } from './index.mock.js';
 import { GraphWidget } from 'aws-cdk-lib/aws-cloudwatch';
 import type { IWidget } from 'aws-cdk-lib/aws-cloudwatch';
+import { BB_NAME, BB_VERSION } from './version.js';
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
 
 /**
  * Stand-ins for a compute's self-reported widget rows (`Compute.dashboardWidgets`
@@ -46,9 +53,12 @@ function stubComputeSections(
 		},
 	];
 }
-import { getRegisteredRoutes, clearRouteRegistry } from '@aws-blocks/core';
-import { mountDashboardRoute, BB_DASHBOARD_URL_ENV } from './routes.js';
-import type { BlocksContext } from '@aws-blocks/core';
+import { Scope, getRegisteredRoutes, clearRouteRegistry } from '@aws-cdk-blocks/core';
+import { mountDashboardRoute } from './routes.js';
+import type { BlocksContext } from '@aws-cdk-blocks/core';
+
+/** The app-wide URL key earlier releases set; the route must not read it. */
+const BB_DASHBOARD_URL_ENV = 'BB_DASHBOARD_URL';
 
 /** Flatten widget rows into a flat list of JSON objects produced by toJson(). */
 function flattenWidgetJson(rows: IWidget[][]): any[] {
@@ -583,6 +593,40 @@ describe('Dashboard mock', () => {
 		const dash = new Dashboard({ id: 'my/stack.scope', fullId: 'my/stack.scope' } as any, 'dashboard');
 		assert.equal(dash.dashboardName, 'my-stack-scope-dashboard');
 	});
+
+	it('serves the configured dashboard locally even with a stale cloud URL', async () => {
+		const original = process.env[BB_DASHBOARD_URL_ENV];
+		process.env[BB_DASHBOARD_URL_ENV] = 'https://example.com/stale-dashboard';
+		try {
+			clearRouteRegistry();
+			new MockDashboard(new Scope('app'), 'dashboard', {
+				routePath: '/ops/dashboard',
+				title: 'Orders <local>',
+				metrics: { metrics: { namespace: 'Shop' }, metricConfigs: [{ name: 'OrdersPlaced' }] },
+			});
+			const route = getRegisteredRoutes().find((r) => r.path === '/ops/dashboard');
+			assert.ok(route);
+			let page: unknown;
+			const request = new Request('http://localhost/ops/dashboard');
+			const response = { status: 200, headers: new Headers(), send: (body: unknown) => { page = body; } };
+			await route.handler({
+				request: {
+					headers: request.headers, body: null, params: {}, url: new URL(request.url),
+					text: () => request.text(), json: () => request.json(),
+				},
+				response,
+			});
+			assert.equal(response.status, 200);
+			assert.equal(response.headers.has('Location'), false);
+			assert.match(response.headers.get('Content-Type') ?? '', /text\/html/);
+			assert.ok(typeof page === 'string');
+			assert.match(page, /Orders &lt;local&gt;/);
+			assert.match(page, /OrdersPlaced/);
+		} finally {
+			if (original === undefined) delete process.env[BB_DASHBOARD_URL_ENV];
+			else process.env[BB_DASHBOARD_URL_ENV] = original;
+		}
+	});
 });
 
 describe('mountDashboardRoute', () => {
@@ -591,10 +635,10 @@ describe('mountDashboardRoute', () => {
 	});
 
 	it('registers a GET route at the specified path', () => {
-		mountDashboardRoute(null as any, '/aws-blocks/dashboard', null);
+		mountDashboardRoute(null as any, '/cdk-blocks/dashboard', null);
 		const routes = getRegisteredRoutes();
-		const route = routes.find(r => r.path === '/aws-blocks/dashboard');
-		assert.ok(route, 'Should register a route at /aws-blocks/dashboard');
+		const route = routes.find(r => r.path === '/cdk-blocks/dashboard');
+		assert.ok(route, 'Should register a route at /cdk-blocks/dashboard');
 		assert.equal(route.method, 'GET');
 	});
 
@@ -606,14 +650,14 @@ describe('mountDashboardRoute', () => {
 		assert.equal(route.method, 'GET');
 	});
 
-	it('handler returns 302 redirect when dashboard URL is available via env', async () => {
+	it('handler redirects to its own URL, not an app-wide BB_DASHBOARD_URL value', async () => {
 		const originalEnv = process.env[BB_DASHBOARD_URL_ENV];
-		process.env[BB_DASHBOARD_URL_ENV] = 'https://us-east-1.console.aws.amazon.com/cloudwatch/home#dashboards/dashboard/test';
+		process.env[BB_DASHBOARD_URL_ENV] = 'https://us-east-1.console.aws.amazon.com/cloudwatch/home#dashboards/dashboard/other';
 
 		try {
-			mountDashboardRoute(null as any, '/aws-blocks/dashboard', null);
+			mountDashboardRoute(null as any, '/cdk-blocks/dashboard', 'https://us-east-1.console.aws.amazon.com/cloudwatch/home#dashboards/dashboard/test');
 			const routes = getRegisteredRoutes();
-			const route = routes.find(r => r.path === '/aws-blocks/dashboard')!;
+			const route = routes.find(r => r.path === '/cdk-blocks/dashboard')!;
 
 			const responseHeaders = new Headers();
 			let sentBody: any;
@@ -623,7 +667,7 @@ describe('mountDashboardRoute', () => {
 					body: null,
 					json: async () => ({}),
 					text: async () => '',
-					url: new URL('http://localhost/aws-blocks/dashboard'),
+					url: new URL('http://localhost/cdk-blocks/dashboard'),
 					params: {},
 				},
 				response: {
@@ -646,87 +690,142 @@ describe('mountDashboardRoute', () => {
 		}
 	});
 
-	it('handler returns 302 redirect when fallback URL is provided', async () => {
-		const originalEnv = process.env[BB_DASHBOARD_URL_ENV];
-		delete process.env[BB_DASHBOARD_URL_ENV];
+	it('handler 302s to the URL it was mounted with', async () => {
+		mountDashboardRoute(null as any, '/cdk-blocks/dashboard', 'https://fallback.example.com/dashboard');
+		const routes = getRegisteredRoutes();
+		const route = routes.find(r => r.path === '/cdk-blocks/dashboard')!;
 
-		try {
-			mountDashboardRoute(null as any, '/aws-blocks/dashboard', 'https://fallback.example.com/dashboard');
-			const routes = getRegisteredRoutes();
-			const route = routes.find(r => r.path === '/aws-blocks/dashboard')!;
+		const responseHeaders = new Headers();
+		let sentBody: any;
+		const ctx: BlocksContext = {
+			request: {
+				headers: new Headers(),
+				body: null,
+				json: async () => ({}),
+				text: async () => '',
+				url: new URL('http://localhost/cdk-blocks/dashboard'),
+				params: {},
+			},
+			response: {
+				headers: responseHeaders,
+				status: 200,
+				send: (body: any) => { sentBody = body; },
+			},
+		};
 
-			const responseHeaders = new Headers();
-			let sentBody: any;
-			const ctx: BlocksContext = {
-				request: {
-					headers: new Headers(),
-					body: null,
-					json: async () => ({}),
-					text: async () => '',
-					url: new URL('http://localhost/aws-blocks/dashboard'),
-					params: {},
-				},
-				response: {
-					headers: responseHeaders,
-					status: 200,
-					send: (body: any) => { sentBody = body; },
-				},
-			};
-
-			await route.handler(ctx);
-			assert.equal(ctx.response.status, 302);
-			assert.equal(responseHeaders.get('Location'), 'https://fallback.example.com/dashboard');
-			assert.equal(sentBody, '');
-		} finally {
-			if (originalEnv === undefined) {
-				delete process.env[BB_DASHBOARD_URL_ENV];
-			} else {
-				process.env[BB_DASHBOARD_URL_ENV] = originalEnv;
-			}
-		}
+		await route.handler(ctx);
+		assert.equal(ctx.response.status, 302);
+		assert.equal(responseHeaders.get('Location'), 'https://fallback.example.com/dashboard');
+		assert.equal(sentBody, '');
 	});
 
 	it('handler returns 503 when no URL is available', async () => {
-		const originalEnv = process.env[BB_DASHBOARD_URL_ENV];
-		delete process.env[BB_DASHBOARD_URL_ENV];
+		mountDashboardRoute(null as any, '/cdk-blocks/dashboard', null);
+		const routes = getRegisteredRoutes();
+		const route = routes.find(r => r.path === '/cdk-blocks/dashboard')!;
 
-		try {
-			mountDashboardRoute(null as any, '/aws-blocks/dashboard', null);
-			const routes = getRegisteredRoutes();
-			const route = routes.find(r => r.path === '/aws-blocks/dashboard')!;
+		const responseHeaders = new Headers();
+		let sentBody: any;
+		const ctx: BlocksContext = {
+			request: {
+				headers: new Headers(),
+				body: null,
+				json: async () => ({}),
+				text: async () => '',
+				url: new URL('http://localhost/cdk-blocks/dashboard'),
+				params: {},
+			},
+			response: {
+				headers: responseHeaders,
+				status: 200,
+				send: (body: any) => { sentBody = body; },
+			},
+		};
 
-			const responseHeaders = new Headers();
-			let sentBody: any;
-			const ctx: BlocksContext = {
-				request: {
-					headers: new Headers(),
-					body: null,
-					json: async () => ({}),
-					text: async () => '',
-					url: new URL('http://localhost/aws-blocks/dashboard'),
-					params: {},
-				},
-				response: {
-					headers: responseHeaders,
-					status: 200,
-					send: (body: any) => { sentBody = body; },
-				},
-			};
-
-			await route.handler(ctx);
-			assert.equal(ctx.response.status, 503);
-			assert.equal(responseHeaders.get('Content-Type'), 'application/json');
-			assert.ok(sentBody.message.includes('cloud-only'));
-			assert.ok(sentBody.hint.includes('npx cdk deploy'));
-			assert.ok(sentBody.localObservability.logs);
-			assert.ok(sentBody.localObservability.metrics);
-			assert.ok(sentBody.localObservability.traces);
-		} finally {
-			if (originalEnv === undefined) {
-				delete process.env[BB_DASHBOARD_URL_ENV];
-			} else {
-				process.env[BB_DASHBOARD_URL_ENV] = originalEnv;
-			}
-		}
+		await route.handler(ctx);
+		assert.equal(ctx.response.status, 503);
+		assert.equal(responseHeaders.get('Content-Type'), 'application/json');
+		assert.ok(sentBody.message.includes('cloud-only'));
+		assert.ok(sentBody.hint.includes('npx cdk deploy'));
+		assert.ok(sentBody.localObservability.logs);
+		assert.ok(sentBody.localObservability.metrics);
+		assert.ok(sentBody.localObservability.traces);
 	});
+});
+
+describe('telemetry registration', () => {
+	beforeEach(() => {
+		Scope._resetRegistry();
+		clearRouteRegistry();
+	});
+
+	it('BB_NAME is Dashboard', () => {
+		assert.strictEqual(BB_NAME, 'Dashboard');
+	});
+
+	it('BB_VERSION matches package.json', () => {
+		const pkg = JSON.parse(readFileSync(join(__dirname, '..', 'package.json'), 'utf-8'));
+		assert.strictEqual(BB_VERSION, pkg.version);
+	});
+
+	for (const entry of ['./index.mock.js', './index.aws.js'] as const) {
+		it(`${entry}: sets bbName/bbVersion`, async () => {
+			const { Dashboard } = await import(entry);
+			const dash = new Dashboard({ id: 'root' }, 'dashboard', { routePath: false });
+			assert.strictEqual(dash.bbName, BB_NAME);
+			assert.strictEqual(dash.bbVersion, BB_VERSION);
+		});
+
+		it(`${entry}: registers as official block`, async () => {
+			const { Dashboard } = await import(entry);
+			new Dashboard({ id: 'root' }, 'dashboard', { routePath: false });
+			const { blocks, customBlocksCount } = Scope.getRegisteredBlocks();
+			assert.deepStrictEqual(
+				blocks.filter(b => b.name === BB_NAME),
+				[{ name: BB_NAME, version: BB_VERSION }],
+			);
+			assert.strictEqual(customBlocksCount, 0);
+		});
+	}
+});
+
+describe('fullId parity with pre-Scope derivation', () => {
+	beforeEach(() => {
+		delete process.env.BLOCKS_STACK_NAME;
+		delete (globalThis as any).CURRENT_BLOCKS_STACK;
+		clearRouteRegistry();
+	});
+
+	const cases: Array<[string, () => any, string]> = [
+		['nested Scope parent', () => new Scope('child', { parent: new Scope('root') }), 'root-child-dashboard'],
+		['parent with only id', () => ({ id: 'app' }), 'app-dashboard'],
+		['parent with empty fullId and id', () => ({ id: '', fullId: '' }), 'dashboard'],
+		['parent with undefined fullId and id', () => ({ id: undefined, fullId: undefined }), 'dashboard'],
+		['top-level Scope parent', () => new Scope('app'), 'app-dashboard'],
+	];
+
+	// Both layers name the dashboard from fullId, as the CDK layer's resolveConfig does.
+	for (const entry of ['./index.mock.js', './index.aws.js'] as const) {
+		for (const [label, parent, expected] of cases) {
+			it(`${entry}: ${label}`, async () => {
+				const { Dashboard } = await import(entry);
+				const dash = new Dashboard(parent(), 'dashboard', { routePath: false });
+				assert.strictEqual(dash.fullId, expected);
+				assert.strictEqual(dash.dashboardName, expected);
+			});
+		}
+
+		it(`${entry}: ignores BLOCKS_STACK_NAME and CURRENT_BLOCKS_STACK for an explicit parent`, async () => {
+			const { Dashboard } = await import(entry);
+			process.env.BLOCKS_STACK_NAME = 'env-stack';
+			(globalThis as any).CURRENT_BLOCKS_STACK = { id: 'global-stack', fullId: 'global-stack' };
+			try {
+				const dash = new Dashboard({ id: 'app' }, 'dashboard', { routePath: false });
+				assert.strictEqual(dash.fullId, 'app-dashboard');
+			} finally {
+				delete process.env.BLOCKS_STACK_NAME;
+				delete (globalThis as any).CURRENT_BLOCKS_STACK;
+			}
+		});
+	}
 });

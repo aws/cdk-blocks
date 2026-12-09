@@ -1,1279 +1,824 @@
-# @aws-blocks/blocks
+# aws-cdk-blocks
+
+<!-- doc-snippet: skip-file — release notes show the API of past releases, including the removed AuthBasic and AuthOIDC blocks -->
+
+## 1.0.1
+
+### Patch Changes
+
+- cb4a827: New apps get short task scripts, such as `"dev": "cdk-blocks dev"`. The scripts call the `cdk-blocks` bin that `aws-cdk-blocks` now installs. Run the tasks with `npm run <task>`, as before. Scripts in the 1.0.0 form, `node --input-type=module -e "import 'aws-cdk-blocks/run'" -- <task>`, keep working. `npm run migrate` shortens each generated one to `cdk-blocks <task>`.
+
+  When you add AWS CDK Blocks to a project that already depends on `aws-cdk-blocks` with another range, `create-blocks-app` keeps your range and prints a warning: the added scripts call the `cdk-blocks` bin, and `aws-cdk-blocks` 1.0.0 does not have it.
+
+- bf9f0f0: The changelogs that ship in `docs/` are shorter. Each entry says what changed and what you have to do.
+- 8832b3c: The unit tests of both packages no longer send usage events. They run with the CDK CLI telemetry opt-out set, and the telemetry tests that turn telemetry back on point it at a local endpoint. No change to the published packages.
+- Updated dependencies [8832b3c]
+  - @aws-cdk-blocks/core@1.0.1
+
+## 1.0.0
+
+The first stable release. The changes since 1.0.0-rc.2 are listed below. The notes for every other change since 0.x are under 1.0.0-rc.0, 1.0.0-rc.1 and 1.0.0-rc.2.
+
+### Changes since `@aws-blocks/blocks` 0.x
+
+- The package is now `aws-cdk-blocks`. Install it in place of `@aws-blocks/blocks`, and change the import specifiers.
+- be8864c: Check conversation ownership in `stream()`, `resume()`, `getConversation()` and `getPendingInterrupts()`, and scope `getChannel()` to the caller.
+- c4e4e67: Scope `inferenceOnly` sessions to the user by default.
+- 5f55dac: A web frontend served from another origin than its API can sign in with a federated provider.
+- 5f55dac: `Auth` can share its user pool with a frontend that signs in directly against Cognito, such as one built with the Amplify client libraries.
+- 5f55dac: Adds `AuthErrors`, the auth error names, with the `AuthErrorName` type and the `isAuthError()` and `isAuthErrorName()` guards.
+- 5f55dac: `AuthBasic`, `AuthCognito` and `AuthOIDC` are removed.
+- c95d7c7: `Auth` lets you keep end users from writing an attribute your app relies on for authorization.
+- 5f55dac: Show local social and SAML sign-in as unavailable.
+- 5f55dac: The local user pool can check authenticator-app (TOTP) codes as Cognito does.
+- 5f55dac: `Auth` options: a block-level `store` and one `providers` map.
+- 5f55dac: Accept a `Secret` as a provider client secret.
+- 5f55dac: `Auth` can send its user pool's email through your own Amazon SES identity, with the `email` option.
+- 5f55dac: Add auth test helpers to `aws-cdk-blocks/utils`.
+- 5f55dac: A signed-in user can set up an authenticator app (TOTP) through `auth.createApi()`, with no backend code.
+- 5f55dac: `subscribeAuthState`, `getAuthStateSnapshot` and a shared auth-state store behind `submitAuthAction`. A sign-in or sign-out reaches every component and tab once.
+- 5f55dac: Add `Auth` (`@aws-cdk-blocks/bb-auth`), the single authentication Building Block, exported from `aws-cdk-blocks`.
+- 7c1eec5: An app that deployed a SQL block of an earlier release keeps its database.
+- c67048e: `Database` is the only SQL block. `@aws-blocks/bb-data` and `@aws-blocks/bb-distributed-data` are removed. See "Upgrade from `@aws-blocks/bb-data`" in the `bb-database` README.
+- 7c23ab9: Upload URLs carry signed constraints, download disposition is opt-in, key validation is stricter, and invalid input returns 400.
+- 684e22d: `npm run dev` starts the Nuxt and Astro dev servers.
+- b2eb306: Lifecycle tasks return 0 for success, 1 for failure, 2 for invalid usage and 130 for an interruption. `--output json` gives a structured result.
+- 792e269: Migration moves recognized generated script wrappers to package tasks and carries generated dev settings into `package.json#blocks.dev`.
+- a34c850: The documentation tasks read the docs shipped with the installed `aws-cdk-blocks`, including in hoisted workspaces.
+- c42ba42: The hidden `.blocks/` folder is now `.cdk-blocks/`, and local data moves from `.bb-data/` to `.cdk-blocks/local/data/`.
+- 703238f: The scaffolded backend folder is `cdk-blocks/` instead of `aws-blocks/`.
+- 45a05d1: The per-deploy state directory is now `.cdk-blocks-sandbox/`.
+- 1de6ea4: The reserved URL prefix is now `/cdk-blocks/` (`/cdk-blocks/api`, `/cdk-blocks/auth/*` and others). `/aws-blocks/` still works as an alias.
+- 9ebf67a: An API namespace can run on a `container` compute.
+- 5f55dac: Opt in to HTTP error statuses for an API namespace.
+- 4665f81: `defaults.appIdentity` gives each app an identity, so many apps can share one AWS account.
+- 8894669: Telemetry follows your CDK CLI telemetry setting. The old opt-out (`AWS_BLOCKS_DISABLE_TELEMETRY`) is removed. To opt out, run `cdk cli-telemetry --disable` or set `CDK_DISABLE_CLI_TELEMETRY=1`.
+- 2c9005f: Reject malformed native declarations instead of dropping them.
+- 44c7377: `defaults.strictNamespacePlacement` serves each API namespace only on the compute it is placed on.
+- 227a856: `withAuth(fn, cookies, { allowAnonymous: true })` runs `fn` signed out when no cookies are found, instead of throwing a `401`.
+- afad513: A plain `allowedOrigins` entry such as `https://app.example.com` now matches exactly, ignoring case.
+- 5f55dac: New apps now use the unified `Auth` block.
+- 9801a5b: Each deploy stage has its own CDK outputs file.
+- 64f7247: `EmailClient.sendBatch()` now takes at most 100 messages per call by default.
+- 93d533a: Add `allowPlainHttp`, an explicit opt-out for builders who need a plain-HTTP front door in production.
+- adb6077: A production synth fails for a front door that would carry sign-in, session cookies or the origin-verify secret over plain HTTP. To keep such a door, set `allowPlainHttp`.
+- fb29c06: Lock the CloudFront door's server origin with a random secret, a regional web ACL and opt-in access logs.
+- 40d25ec: Keep credentialed and cookie-setting SSR responses out of the shared edge cache.
+- d51b8ee: Add `KnowledgeBase.asAgentTool()`, which returns a search tool for an Agent's `tools` callback.
+- 6d3077e: `KVStore` is the only key-value block: `DistributedTable` is folded in. A store of release 0.4.0 or earlier needs `LegacyKVStore`. See "Upgrade from release 0.4.0 or earlier" in the `bb-kv-store` README.
+- e1e4844: Tasks run as package scripts (`npm run dev`, `npm run deploy` and the others) instead of the `cdk-blocks` executable. Run `npm run migrate` to update an older app.
+- 2095f31: `ctx.request.url.pathname` no longer includes the API Gateway stage when deployed.
+- 42b84b2: Add `getChannel(namespace, channel, { scope: 'exact' })` and validate channel names.
+- eb60b04: Bind channel handles to the signed-in user, re-check subscriptions on ping, and add `revokeAccess()`.
+- 8894669: The `telemetry` app task is gone.
+- 58817b0: Service-principal trust policies get `aws:SourceAccount` and `aws:SourceArn` conditions, and the synth checks for them.
+
+### Since 1.0.0-rc.2
+
+- 63e571c: Use AWS CDK Blocks consistently in starter apps, CLI messages, package metadata, and documentation. Package imports and commands are unchanged.
+
+## 1.0.0-rc.2
+
+### Patch Changes
+
+- 0b422ee: The docs correct the API Gateway throttling defaults and separate a WAF on the gateway stage from one on the Hosting distribution. `MIGRATING-FROM-SCRIPTS.md` lists what `npm run migrate` rewrites, keeps, and deletes.
+
+## 1.0.0-rc.1
+
+### Minor Changes
+
+- c42ba42: **Breaking: the hidden `.blocks/` folder is now `.cdk-blocks/`, and local data moves from `.bb-data/` to `.cdk-blocks/local/data/`.**
+
+  To upgrade:
+
+  1. Run `mkdir -p .cdk-blocks && git mv .blocks/config.json .cdk-blocks/config.json`, then delete the empty `.blocks/` folder.
+  2. In your tsconfig `include`, change `.blocks/**/*.d.ts` to `.cdk-blocks/**/*.d.ts`.
+  3. Run `npm run typegen` and commit `.cdk-blocks/hosting-values.d.ts`.
+
+  Local data is copied to the new location the first time each block opens its store. Pull request #1607 has the full notes.
+
+### Patch Changes
+
+- d380931: `createChat` and `useChat` no longer show the previous turn's answer as the new one when the chat reconnects before a turn has streamed any text. The client keeps waiting for the turn's own chunks.
+- 3081521: The deployed Lambda handler reads the `x-blocks-user-agent` request header in any letter case. Before, a client that sent the header in another casing over HTTP/1.1 lost its `client/<lang>/<version>` attribution.
+- e529b00: `asRole()` works after the first deploy of a cluster that `Database` provisions, and a migration can grant a role to the app role. Write the app role as `${app_role}`, for example `GRANT authenticated TO ${app_role} WITH INHERIT FALSE, SET TRUE;`.
+- e529b00: A migration on a local `aurora` cluster can run `CREATE EXTENSION` for the contrib extensions that PGlite ships and Aurora PostgreSQL supports, such as `citext`, `pgcrypto`, and `pg_trgm`. An extension that PGlite does not ship, such as `vector`, still fails locally.
+- 6b1086b: The `Agent` and `KnowledgeBase` READMEs are corrected and reorganized. Model presets and Bedrock access for `Agent` moved to `MODELS.md`, which ships in the package.
+- 6ae587a: The READMEs document `Auth` setup, options, and error handling, and the `auth-common` README lists the auth error names. They note that sessions default to 30 days and that users sign in again after migrating from `AuthCognito`.
+- 8fbbeca: The hosting docs cover front-door compatibility, hosting options, and synth errors, and the package ships the custom front-door guide. The pipeline quick start uses `Pipeline.create()` and documents the pipeline options and their defaults.
+- e529b00: A sandbox table that the index manager recreates keeps its encryption key, TTL, tags, point-in-time recovery, stream, and table class, and a `protection: 'locked'` table is no longer deleted. A key from `KVStore.fromKmsKey()` must allow the index manager's role in its key policy.
+- 23692f1: Every CLI command sends one usage event, and the CDK CLI telemetry opt-out still turns all of it off. `generate types --watch` stops cleanly on Ctrl-C or SIGTERM.
+- e529b00: Client code can import the block error constants, `isBlocksError`, and `ApiError` from `aws-cdk-blocks`, which also exports `RealtimeErrors`. The Building Block classes and `sql` are still server-only, so browser code uses `import type` for their types.
+
+## 1.0.0-rc.0
+
+### Major Changes
+
+- e50b9e9: **Breaking: every published package moves from the `@aws-blocks` scope to `@aws-cdk-blocks`, and `@aws-blocks/blocks` becomes the unscoped `aws-cdk-blocks`.**
+
+  To upgrade:
+
+  1. In `package.json`, replace `@aws-blocks/blocks` with `aws-cdk-blocks` and every other `@aws-blocks/` name with `@aws-cdk-blocks/`, for example `@aws-cdk-blocks/core`.
+  2. Make the same replacement in the specifier of every import.
+  3. Change each `Annotations.of(stack).acknowledgeWarning('@aws-blocks/…')` call to the `@aws-cdk-blocks/` prefix, or `cdk synth --strict` fails on the warning.
+  4. Keep the CDK context key `@aws-blocks/bb-data:encryptStorageByDefault` in `cdk.json` as it is, because renaming it makes CloudFormation replace the cluster.
+  5. If you publish a block, move its dependency from `@aws-blocks/core` to `@aws-cdk-blocks/core`.
+
+  No export or option moved, and the old `@aws-blocks/*` packages stop receiving releases.
+
+### Minor Changes
+
+- be8864c: **Breaking: `getConversation()`, `getPendingInterrupts()`, and `getChannel()` require the caller's `userId`, and `stream()` and `resume()` reject a conversation that user does not own.**
+
+  To upgrade:
+
+  1. Change `getPendingInterrupts(id)` to `getPendingInterrupts(id, { userId })`.
+  2. Change `getConversation(id)` to `getConversation(id, { userId })`.
+  3. Change `getChannel(channelId)` to `getChannel(channelId, { userId })`.
+  4. Create each conversation with `createConversationId()` before you pass its `conversationId` to `stream()`.
+  5. On AWS, pass a `conversationId` instead of reusing a `channelId` to keep memory across turns.
+  6. Reload chat sessions that were open across the upgrade.
+
+  Take the `userId` from the authenticated session, never from a request parameter.
+
+- c4e4e67: **Breaking: an `inferenceOnly` agent keys each session by the `userId` together with the `conversationId`, and requires `options.userId`.**
+
+  To upgrade:
+
+  1. Pass the authenticated user's id as `options.userId` to `stream()`, `resume()`, and `getChannel()`, which throw `AgentErrors.InvalidUsage` without one.
+  2. To key sessions by the `conversationId` alone, as before, set `sessionScope: 'shared'`, but only if callers can't choose the `conversationId` or `channelId`.
+
+  Sessions previously keyed by the bare `conversationId` are no longer resumed, and with `'shared'` an agent cannot use `resume()` or tools that set `needsApproval` or `interrupt`.
+
+- 5f55dac: Adds `createAuthClient()` in the new `@aws-cdk-blocks/bb-auth/browser-client` entry, for a web frontend served from another origin than its API. It replaces `AuthOIDC`'s `getClient()` browser client, and the README section "Frontend on a different origin" lists the backend settings.
+- 5f55dac: Adds `users.caseSensitive`, `allowBearerAuth: { clientIds }`, and `user.federatedIdentity`, so `Auth` can share its user pool with a frontend that signs in directly against Cognito. The README section "Planning to use Amplify client libraries?" covers them.
+- 5f55dac: Adds `AuthErrors`, the shared vocabulary of auth error names, with the `AuthErrorName` type and the `isAuthError()` and `isAuthErrorName()` guards. Match an auth failure by name with `isAuthError(e, AuthErrors.NotAuthenticated)`, on the server and in the browser.
+
+- 5f55dac: **Breaking: `AuthBasic`, `AuthCognito`, and `AuthOIDC` are removed, and `Auth` replaces all three.**
+
+  To upgrade:
+
+  1. From your app's root, run `npx @aws-cdk-blocks/bb-auth migrate --dry-run` to preview the changes.
+  2. Run `npx @aws-cdk-blocks/bb-auth migrate` to rewrite the files.
+  3. Resolve each `TODO(aws-blocks-auth-migrate)` comment and follow `MIGRATION.md` in `@aws-cdk-blocks/bb-auth`.
+  4. Keep every block's id exactly as it is, because changing it replaces the user pool and deletes its users.
+  5. If you implement `BlocksAuth` yourself, add `requireRole`, which is now required.
+
+  `AuthBasic` users sign up again, `AuthOIDC` users sign in once more, and a `cognitoFederated()` provider's user pool is replaced. Telemetry in `@aws-cdk-blocks/core` counts `Auth` as an official Building Block, and no longer counts the three removed blocks.
+
+- c95d7c7: Adds `UserAttribute.userWritable` to `Auth`, which you set to `false` to stop end users from writing an attribute, and `admin.updateUserAttributes(username, attributes)`. With `userPool: Auth.fromExisting(…)`, declare a custom attribute in `users.attributes` to keep it user-writable.
+- 5f55dac: In `npm run dev`, `getAuthState()` marks social, SAML, and `type: 'oidc'` sign-in actions on the default store with a new optional `AuthAction.unavailable` reason. The `Authenticator` renders those buttons disabled, and API clients get a `501` JSON error named `ProviderUnavailableException`.
+- 5f55dac: Adds the local-only option `totpVerification: 'rfc6238'`, which makes the local user pool accept only the RFC 6238 code of the user's shared secret instead of any six digits. `totpCodeFor(sharedSecret, time?)` from `aws-cdk-blocks/utils` computes the code an authenticator app would show, for tests.
+- 5f55dac: `Auth` takes a block-level `store` and one `providers` map, keyed by provider id and tagged with its `type`. The default `store: 'cognito'` keeps users in a Cognito user pool, and `store: 'builtin'` has no user pool, so your backend verifies each provider itself.
+- 5f55dac: A provider's `clientSecret` and Sign in with Apple's `privateKey` accept a string-valued `Secret` as well as an `AppSetting` created with `secret: true`. Create the `Secret` with `generate: true`, then after the first deploy set the real value with `npm run secret` and deploy again.
+- 5f55dac: Adds the `email` option to `Auth`, which sends the user pool's email through your own Amazon SES identity and is required for email MFA and `users.preferredChallenge: 'EMAIL_OTP'`. `fromAddress` must be a verified SES identity, and the deploying role needs `iam:CreateServiceLinkedRole`.
+- 5f55dac: Adds the Node-only test helpers `getLastAuthCode` and `createTestClient` to `aws-cdk-blocks/utils`. `getLastAuthCode` returns the verification code the local pool sent to a user, and `createTestClient` returns the app's typed clients with a cookie jar of their own.
+- 5f55dac: `setAuthState` from `auth.createApi()` takes `setUpTotp`, `verifyTotpSetup`, `getMfaPreference`, and `updateMfaPreference` actions, and the new `MfaSettings` panel from `aws-cdk-blocks/ui` renders them. Native code that matches exhaustively over the `setAuthState` input needs the four new cases.
+- 5f55dac: Adds `subscribeAuthState` and `getAuthStateSnapshot`, exported from `aws-cdk-blocks/ui` and `@aws-cdk-blocks/auth-common/ui`. `submitAuthAction` notifies every `onAuthChange` subscriber in this tab and in other tabs, so use it instead of calling `authApi.setAuthState(...)` directly.
+- 5f55dac: **Breaking: adds `Auth`, the single authentication Building Block, which replaces `AuthBasic`, `AuthCognito`, and `AuthOIDC`.** Names that `aws-cdk-blocks` exported for the old blocks, such as `stubIdp`, `github`, `PasswordPolicy`, and `SignInResult`, now refer to `Auth`'s versions. See `MIGRATION.md` in `@aws-cdk-blocks/bb-auth` for the per-block steps and the `npx @aws-cdk-blocks/bb-auth migrate` codemod. An `AuthCognito` app that switches to `Auth` with the same block id keeps its user pool, its users, and their sessions.
+- 7c1eec5: An app that deployed `DistributedDatabase` or the `@aws-blocks/bb-data` `Database` keeps its database, and `docs/guides/upgrading-older-apps.md` has the steps. Adds `DatabaseCluster.fromExisting({ dataApi: { clusterArn, secretArn, database } })` for an Aurora cluster through the RDS Data API.
+
+- c67048e: **Breaking: `Database` from `@aws-cdk-blocks/bb-database` is the only SQL Building Block, and `@aws-blocks/bb-data`, `@aws-blocks/bb-distributed-data`, and `@aws-blocks/data-common` are removed.**
+
+  To upgrade:
+
+  1. Import `Database`, `DatabaseCluster`, `DatabaseErrors`, and `sql` from `aws-cdk-blocks`.
+  2. To keep an old `@aws-blocks/bb-data` cluster, make that line a `LegacyDatabaseCluster` and put a `Database` with a new id on it.
+  3. Replace `DistributedDatabase` with a `Database` of the same id, which keeps its cluster.
+  4. Replace `Database.fromExisting()` with `DatabaseCluster.fromExisting()`, passed as `cluster`.
+  5. Replace `withRLS()` with `asUser()` or `asRole()`, and use `DatabaseDialect` from `@aws-cdk-blocks/bb-database/kysely` for Kysely.
+  6. Store the connection string of an existing database with `npm run db -- connect --stage <stage>`, not a `*_DB_URL` or `*_CONNECTION_STRING` environment variable.
+
+  Data is not moved, and `crud()`, `ensureSecrets`, and the `npm run db` commands `pull` and `generate-types` are removed.
+
+- 7c23ab9: **Breaking: `putUrl()` and `createUploadHandle()` always sign a `Content-Type`, which is `application/octet-stream` when you pass no `contentType`.**
+
+  To upgrade:
+
+  1. Pass to `putUrl()` the `contentType` the client will send, or send `Content-Type: application/octet-stream` with the upload.
+  2. Pass `contentType: file.type` to `createUploadHandle()` to keep storing the browser's file type.
+  3. Allow `Content-Type` in the `allowedHeaders` of your `corsRules`.
+
+  Also adds the `contentLength`, `attachment`, `allowedContentTypes`, and `maxUploadBytes` options, validates keys more strictly, and answers `ValidationFailed` with HTTP 400 instead of 500.
+
+- 684e22d: Without a `frontendCommand`, `npm run dev` and `npm run sandbox` detect `nuxt` and `astro` in the app's dependencies and start their dev servers. If your app starts `nuxt dev` or `astro dev` itself, remove that process or set `"blocks": { "dev": { "frontend": false } }`.
+- b2eb306: AWS Blocks app tasks run through package scripts such as `npm run deploy`, and return 0 for success, 1 for failure, 2 for invalid usage, and 130 for interruption. Get the deployment result with `npm run -s deploy -- --output json` or `npm run -s deploy -- --query apiUrl`.
+- 792e269: Migration moves recognized generated script wrappers to package tasks, carries generated dev settings into `package.json#blocks.dev`, and keeps customized wrappers. It requires a clean tracked working tree unless forced, and `--dry-run` previews the plan.
+- a34c850: `npm run docs` lists the blocks and guides shipped with the installed version of `aws-cdk-blocks`. Run `npm run docs KVStore` for a block README, `npm run docs:api KVStore` for API details, or `npm run docs:search KVStore` to search the installed docs.
+
+- 703238f: **Breaking: the scaffolded backend folder is `cdk-blocks/`, not `aws-blocks/`.**
+
+  To upgrade:
+
+  1. Rename the `aws-blocks/` directory to `cdk-blocks/`.
+  2. Change the `"workspaces"` entry that names it.
+  3. Change the `"name"` in its `cdk-blocks/package.json` to `cdk-blocks`.
+  4. Change every `from 'aws-blocks'` import to import `cdk-blocks`.
+  5. Rename an `aws-blocks/migrations` directory or set an explicit migrations path, because `DEFAULT_MIGRATIONS_ROOT` is now `./cdk-blocks/migrations`.
+
+  The reserved URL namespace, such as `/aws-blocks/api` and `/aws-blocks/auth/*`, keeps its path, so deployed routes and OAuth callback URLs keep working.
+
+- 45a05d1: **Breaking: the per-deploy state directory `.blocks-sandbox/` is renamed to `.cdk-blocks-sandbox/`.**
+
+  To upgrade:
+
+  1. Update your own references to the directory, such as a `.gitignore` entry, a `cdk.json` `watch.exclude` entry, a CI step, or a script passing `outputsFile`.
+  2. In a scaffolded Next.js app, keep `src/app/.blocks-sandbox/config.json/route.ts` where it is and change the path it reads from `.blocks-sandbox/config.json` to `.cdk-blocks-sandbox/config.json`.
+  3. Delete `.blocks-sandbox/` once you no longer need it.
+
+  Your state files are copied to the new directory on the first `npm run dev`, `npm run deploy`, `npm run sandbox`, or `npm run destroy` after upgrading.
+
+- 1de6ea4: **Breaking: the framework's reserved URL prefix is now `/cdk-blocks/`, and the old `/aws-blocks/` prefix stays served as an alias.**
+
+  To upgrade:
+
+  1. If an external identity provider only allows the `/aws-blocks/auth/callback` redirect URI, register `/cdk-blocks/auth/callback` or set `redirects.callbackPath: '/aws-blocks/auth/callback'`.
+  2. If a custom front door or an explicit `apiPaths` routes `/aws-blocks/*` by hand, also route `/cdk-blocks/*` or use `cf.apiBehaviors(origins.api)`.
+  3. If the app is at the CloudFront cache-behavior quota, 25 by default, free a behavior or raise the quota, because the built-in front door adds one for `/aws-blocks/*`.
+
+  A sandbox `stubIdp()` issuer moves to `/cdk-blocks/auth/idp/<id>`, so its users get a new `userId`.
+
+- 9ebf67a: An `ApiNamespace` can run on a `container` compute, and clients call it as before. A container that serves API namespaces needs a running task, so `scaling.minInstances: 0` fails synth, and `runContainer()` takes the backend module as `runContainer({ backend })`.
+- 5f55dac: With the new `ApiNamespace` option `httpErrorStatus: true`, a call that throws an `ApiError` with a 4xx status is answered with that HTTP status instead of 200. `Hosting` then fails synth with `HttpErrorStatusErrorPagesError` if its distribution maps 403 or 404 to a page, so remove those pages.
+- 4665f81: Adds `defaults.appIdentity: { id, reportOnly? }`, which tags every resource and IAM role AWS Blocks creates `app=<id>` and checks that derived names start with `<id>-`. It is opt-in, and the core README section "Running many apps in one AWS account" has the full notes.
+- 8894669: **Breaking: telemetry follows your CDK CLI telemetry setting, and the AWS Blocks opt-out is removed.** `AWS_BLOCKS_DISABLE_TELEMETRY`, the `cdk-blocks telemetry` command, the `blocks-telemetry` binary, and the `telemetry.enabled` key in `.blocks/config.json` are gone, so if you opted out that way you are opted back in. Opt out with `CDK_DISABLE_CLI_TELEMETRY` set to `1` or `true`, with `cdk cli-telemetry --disable`, or with `cli-telemetry: false` in the `context` of `cdk.json` or `~/.cdk.json`.
+- 2c9005f: **Breaking: spec generation exits 1 for a `null` or non-object `aws-blocks` key and for an unrecognized binding field, where it wrote a spec before.** Remove the offending key or field.
+- 44c7377: Adds `defaults.strictNamespacePlacement`, which is `false` in both presets. Set `strictNamespacePlacement: true` so each compute serves only the namespaces placed on it, and a call to a namespace placed elsewhere gets a `-32601` "method not found" error.
+- 227a856: Adds `withAuth(fn, cookies, { allowAnonymous: true })`, which runs `fn` signed out when no cookies are found instead of throwing a `401`. Responses to requests without cookies can be edge-cached, so check that the anonymous HTML of these pages is safe to cache.
+- afad513: Plain origins in `defaults.allowedOrigins`, such as `https://app.example.com`, match exactly, and regex entries must escape `.`. Glob-style entries such as `https://*.example.com` are rejected and fail `cdk synth`, so use `https://[a-z0-9-]+\\.example\\.com` for subdomains.
+- 5f55dac: Every template that signs users in uses `Auth` instead of `AuthBasic` or `AuthCognito`, and sign-up confirms the email address with a 6-digit code. The `auth-cognito` template is now `auth`, and the `amplify` overlay's `requireGroup()` is now `requireRole()`.
+
+- 9801a5b: **Breaking: a production deploy writes its CDK outputs to `.cdk-blocks-sandbox/outputs.production.json` instead of `.cdk-blocks-sandbox/outputs.json`.**
+
+  To upgrade:
+
+  1. If a script, a CI step, or a launcher reads `.cdk-blocks-sandbox/outputs.json` for production, read `.cdk-blocks-sandbox/outputs.production.json` instead.
+  2. If you call `openConsole({ outputsFile })` directly on an app that deployed production before upgrading, run `npm run sandbox` once or delete the stale file.
+
+  `OUTPUTS_FILE` from `@aws-cdk-blocks/core/scripts` carries both paths.
+
+- 64f7247: `EmailClient.sendBatch()` takes at most 100 messages per call by default and throws `InvalidInputException` for a larger batch, where it took any number before. Split the messages across calls, or set the new `maxBatchSize` option to raise the cap.
+- 93d533a: Adds `allowPlainHttp` to the `alb`, `custom`, and stacked doors, an opt-out for a plain-HTTP front door in production. To keep serving plain HTTP in production, add `allowPlainHttp: true` to the door and acknowledge the `@aws-cdk-blocks/hosting:PlainHttpAllowedInProduction` warning.
+
+- adb6077: **Breaking: a production synth fails when a front door would carry sign-in, session cookies, or the router's origin-verify secret over plain HTTP.**
+
+  To upgrade:
+
+  1. For `{ kind: 'alb' }` with an API, add a `certificate` and `features.domain`, or use the CloudFront or stacked door.
+  2. For a `{ kind: 'custom', door }` whose URL is `http://`, return an `https://` url.
+  3. For `{ kind: 'stacked', edge: 'cloudfront', router: 'alb' }` with an internet-facing router, give the router a `certificate` and `features.router.domain`, or set `internal: true`.
+
+  A sandbox deploy warns as before, and outside a sandbox `Auth` throws `AuthErrors.InsecureTransport` instead of issuing a session over plain HTTP.
+
+- fb29c06: The CloudFront door's server origin requires a random `Referer` value from Secrets Manager, and `waf: { enabled: true }` adds a second, REGIONAL web ACL per stack. To avoid SSR 403s while upgrading, deploy once with `serverOrigin: { acceptLegacyVerifyHeader: true }`, then again without it.
+
+- 40d25ec: **Breaking: hosting no longer edge-caches SSR responses that set cookies, or that answer a request with `Authorization` or a cookie outside the cache key.**
+
+  To upgrade:
+
+  1. To keep a credentialed route cacheable, list its session cookie in `cacheKeyCookies` or `'authorization'` in `cacheKeyHeaders`.
+  2. List analytics and consent cookies that never affect the rendered output, such as `_ga`, in `frontDoor.features.cacheGuardIgnoredCookies` to keep pages cacheable for visitors that carry them.
+
+  The SSR cache policy's maximum TTL drops from 1 year to 1 day, so an origin `s-maxage` longer than a day is clamped to a day.
+
+- d51b8ee: Adds `KnowledgeBase.asAgentTool()`, which returns a search tool for an Agent's `tools` callback. A required `filter` callback derives the metadata filter from the per-call tool context, and the tool is marked `untrustedOutput: true`.
+
+- 6d3077e: **Breaking: `KVStore` takes over the data model of `DistributedTable`, and the `@aws-blocks/bb-distributed-table` package is removed.**
+
+  To upgrade:
+
+  1. Replace a `DistributedTable` with `new KVStore(scope, id, { schema, key, indexes, ttl })`, which keeps the table in place.
+  2. Change `put(item)` to `put({ pk: item.pk, sk: item.sk }, item)` and `putBatch([item])` to `putBatch([{ key, value: item }])`.
+  3. Change `for await (const item of table.query(o))` to `for await (const { value: item } of store.query(o))`.
+  4. Change `DistributedTableErrors` to `KVStoreErrors`.
+  5. On an existing `KVStore`, drop `ttl: true`, replace `removalPolicy`/`deletionProtection` with `protection`, and replace `ifValueEquals` on an object value with `ifFieldEquals`.
+  6. For an existing `KVStore` table, destroy the stack and deploy again in a sandbox, or follow the README section "Upgrade from release 0.4.0 or earlier" for data you must keep.
+
+  A deployed `KVStore` table cannot stay in place because the stored item format changed, and the mock converts local data the first time it loads it.
+
+- e1e4844: **Breaking: the `cdk-blocks` executable is removed, and AWS Blocks tasks run through your app's package manager.**
+
+  To upgrade:
+
+  1. Upgrade `aws-cdk-blocks`.
+  2. From the app directory, run `node --input-type=module -e "import 'aws-cdk-blocks/run'" -- migrate --dry-run` and review the plan.
+  3. Run the same command without `--dry-run` from a clean Git working tree.
+  4. Change by hand the custom wrappers that the migration reports.
+
+  Structured tasks such as `npm run docs KVStore`, `npm run docs:api KVStore`, and `npm run docs:search "partition key"` print text in a terminal and JSON on a pipe or redirect.
+
+- 2095f31: `ctx.request.url.pathname` is the route path in every environment and no longer includes the API Gateway stage when deployed. If you build an absolute link from it while clients call the API Gateway URL directly, add the stage yourself or build the link from your app's configured origin.
+- 42b84b2: Adds `getChannel(namespace, channel, { scope: 'exact' })`, whose token authorizes the channel only and none of its sub-channels. `publish()`, `subscribe()`, and `getChannel()` throw `RealtimeErrors.ValidationFailed` for a channel name that is empty or has an empty, `.`, or `..` segment.
+
+- eb60b04: **Breaking: Realtime tokens now carry `iat` and `jti`, and handles issued before the upgrade stop working.**
+
+  To upgrade:
+
+  1. Pass the session's user id, `user.userSub`, as `principal` in `getChannel(namespace, channel, { principal })` for every channel that belongs to a user.
+  2. To revoke a user's access, call the new `rt.revokeAccess(principal)`, and make your app's `refresh` endpoint refuse that user too.
+
+  Clients that pass `refresh` recover on their next reconnect, and other clients must call your API method again. Subscriptions are re-checked on every keep-alive ping and at fan-out.
+
+- 8894669: **Breaking: the `telemetry` app task is gone, so `npm run telemetry` fails in a new or migrated app.** Telemetry follows your CDK CLI telemetry setting. Opt out with `CDK_DISABLE_CLI_TELEMETRY` set to `1` or `true`, with `cdk cli-telemetry --disable`, or with `cli-telemetry: false` in the `context` of `cdk.json` or `~/.cdk.json`.
+- 58817b0: The IAM roles AWS Blocks creates scope every service-principal trust to the stack's account with `aws:SourceAccount` and `aws:SourceArn`. Synth warns about a role your app creates without them, and "Service-principal trust" in the `@aws-cdk-blocks/core` README shows how to resolve it.
+
+### Patch Changes
+
+- 3d7479a: On reconnect, `createChat` and `useChat` end a turn that failed while the chat was disconnected and pass the recorded error to `onError`. They no longer keep loading for about 11 minutes and then report a timeout.
+- 36f3720: The stream no longer sends a `tool-call` chunk, or the `tool-result` chunk that follows, for a tool call that the user denied or that `maxToolIterations` stopped. Conversation history is unchanged.
+- d46dfaf: create-blocks-app's Amplify overlay writes `"generateClient": false` in `package.json#blocks.dev`, so `npm run dev` keeps the overlay's own `cdk-blocks/client.js`. `npm run migrate` adds the same setting to an existing Amplify overlay.
+- c6a3357: `AppSetting.put()` on AWS enforces the documented 4 KB limit before writing, the same way the local mock does. A non-secret value whose JSON serialization exceeds 4096 UTF-8 bytes throws `AppSettingErrors.ValidationFailed` and is not sent to SSM.
+- 5f55dac: Adds two read-only properties to `AppSetting`'s CDK construct at synth time, `parameterName` and `secret`. `parameterName` is the SSM parameter name the setting resolves to, including an explicit `name` or an `AppSetting.fromExisting()` name.
+- 5f55dac: `admin.scan` checks its filter before it reaches Cognito's `ListUsers`, in the local pool and on AWS alike. The attribute must be one Cognito can search on, and a value that contains a double quote, a backslash, or a control character is refused with `InvalidParameterException`.
+- 5f55dac: `Auth` gives the same error for the same invalid sign-up or attribute update under `npm run dev` and on AWS. On a pool with `emailPassword: { selfSignUp: false }`, `signUp` always fails with `401 NotAuthorizedException`.
+- 208115d: Adds `audit: true` to `Auth`, which writes one JSON log line for every session issued, failed sign-in, sign-out, and session revocation. The option is off by default, and records never contain a password, code, token, session id, or error message.
+- 5f55dac: The `Authenticator` renders each action as a `<form>`, and its inputs carry `autocomplete` hints. A `<button>` without a `type` inside a field's `render` override submits the action, so give a button that should not submit `type="button"`.
+- 5f55dac: On AWS, `Auth` checks user-attribute values itself before it calls Amazon Cognito. A client that sends a value that isn't a string gets `400 InvalidParameterException`, as under `npm run dev`, instead of `500 InternalErrorException`.
+- 5f55dac: When synth refuses a change against the user-pool immutability baseline, the error also covers a change that was synthesized but never deployed. It gives the re-baseline command, `BLOCKS_AUTH_REBASELINE=<fullId>`, for that case.
+- 5f55dac: `Auth` checks the values of its boolean options at construction, in `npm run dev`, at synth, and in Lambda alike. A non-boolean value such as `emailPassword: { selfSignUp: 0 }` is rejected with an error that names the option and the value it got.
+- 5f55dac: A federated sign-in callback honours `error` and `error_description` only when they carry the `state` of the sign-in in progress. Any other callback gets `InvalidStateException`.
+- ac4d4a1: `cdk synth` fails when a route of one `Auth` block collides with any other route, with a message naming both blocks and the fix. A single block whose own `redirects.callbackPath` or `redirects.signOutPath` lands on another of its routes fails synth too.
+- 5f55dac: The cookie helpers' documentation now names `bb-auth` as their caller and refers to `bb-auth-basic`, `bb-auth-cognito` and `bb-auth-oidc` as the removed blocks they replaced.
+- 5f55dac: Auth broadcasts are tagged per API, so `onAuthChange` for one API no longer receives another API's user. `broadcastAuthChange(user, api)` takes an optional `api` to tag a message the same way.
+- 5f55dac: The `AuthFieldOverride` reference documentation no longer names `bb-auth-supabase`, a package AWS Blocks does not ship.
+- 5f55dac: Federated sign-in callbacks compare the returned `state` and the ID token's `nonce` in constant time. A `state` or `nonce` of the wrong length or encoding is rejected with the usual `InvalidStateException` or `IdpErrorException`.
+- 5f55dac: `auth.createApi()` is typed by the block's options, so `setAuthState` takes only the actions the configuration supports and `AuthState.user` has the block's own groups and attributes. Adds types such as `AuthActionInputOf<O>`, `AuthStateUser<O>`, and `AuthUserOf<A>`.
+- 2eb62fa: The `hasAuthError` example in the `@aws-cdk-blocks/core` README and JSDoc submits the action with `submitAuthAction` from `aws-cdk-blocks/ui`. A direct `authApi.setAuthState()` call signs the user in but never notifies `onAuthChange` or `AuthenticatedContent`.
+- 5f55dac: `Auth` answers 409 `PasskeysNotEnabledException` for a passkey action on a block without `passkeys`, and 409 `MfaNotEnabledException` for an MFA challenge with MFA off. `AuthErrors` in `@aws-cdk-blocks/auth-common` gains `PasskeysNotEnabled` and `MfaNotEnabled`.
+- 5f55dac: The `Authenticator` and `AccountMenuBar` show a signed-in user's email address instead of a generated id. `AuthState.user` has an optional `displayName` for display only, so keep keying data on `userId` or `userSub`.
+- 5f55dac: Synth warns with `@aws-cdk-blocks/bb-auth:FirstBaselineWithoutPool` when a block's first baseline records no user pool of its own, because that deploy can delete an existing pool and its users. `MIGRATION.md` says to deploy the codemod's output unchanged first and commit the baseline it writes.
+- 5f55dac: When account state is hidden, `Auth` logs at `warn` the answers it withholds from the client on `resendSignUpCode`, `resetPassword`, `confirmSignUp`, and `confirmResetPassword`. The marker that lets the PreSignUp trigger skip a second `validateUser` call is signed with its own key.
+- 5f55dac: With `emailPassword.revealExistingUsers` off, the default, `confirmSignUp`, `resendSignUpCode`, `resetPassword`, and `confirmResetPassword` give identical answers for an unknown, an unconfirmed, and an already-confirmed user. Set `revealExistingUsers: true` to get the informative errors.
+- 5f55dac: `requireAuth().attributes` and `getCurrentUser().attributes` hold the ID token's string claims, so they don't include `updated_at` or `address`. To read either as a string, call `auth.getUserAttributes(context)`.
+- 5f55dac: A failed federated sign-in shows the fixed `IdpErrorException` message `The identity provider '<id>' refused the sign-in.` instead of the identity provider's own error text. The provider's text goes to the server log.
+- 5f55dac: `bb-auth migrate` moves `@aws-blocks/bb-auth-cognito/ui` imports to `@aws-cdk-blocks/bb-auth/ui` and renames their names to `Auth`'s, such as `cognitoOverrides` to `authOverrides`. It also follows `import * as blocks from 'aws-cdk-blocks'` and merges old imports that end up on the same module.
+- 5f55dac: Under `npm run dev`, the local user pool keeps an email or phone unique, as Cognito does. `confirmSignUp`, `admin.createUser`, and `updateUserAttributes` can answer `AliasExistsException` when another account already has the email or phone.
+- 5f55dac: Under `npm run dev`, `signUp`, `updateUserAttributes`, and `admin.createUser` check user attributes against your user pool's schema, as Amazon Cognito does. An undeclared attribute fails with `InvalidParameterException`, so declare a custom attribute in `users: { attributes: [{ name: 'team' }] }`.
+- 5f55dac: Under `npm run dev`, confirming a sign-up verifies only the contact the code was sent to, as Amazon Cognito does. To verify the other one after sign-in, call `auth.sendUserAttributeVerificationCode(context, 'phone_number')` and `auth.confirmUserAttribute(context, 'phone_number', code)`.
+- 5f55dac: `requireAuth().attributes` and `getCurrentUser().attributes` don't include `email_verified` or `phone_number_verified`, locally or on AWS. To check whether a user's email or phone number is verified, call `auth.getUserAttributes(context)`.
+- ac4d4a1: `createOidcApi().getClient()` also sends `sessionCookieName`, the name of the session cookie this block's `/exchange` sets. A native client that signs out locally can remove only that block's cookie.
+- 5f55dac: `Auth` rejects `emailPassword: false` combined with `passkeys`, `users.deviceTracking`, or `mfa` other than `'off'` when you construct it, in `npm run dev`, at synth, and in Lambda alike. `passkeys` without `users.authFlow: 'USER_AUTH'` is refused the same way.
+- 5f55dac: Only the `Auth` block that owns a user pool's PreSignUp trigger answers it, so `validateUser` still runs when another block wraps the pool with `userPool: Auth.fromExisting(…)`. Two `Auth` blocks claiming one user pool's PreSignUp trigger fail `cdk synth`.
+- 5f55dac: Adds `auth.protect`, which returns an `ApiNamespace` that is deny by default. It checks the session before any of its `methods` runs, and a signed-out call to a name that isn't a `public` method gets 401 `NotAuthenticatedException`.
+- 5f55dac: The `Auth` README has a "Recipes" section of complete, compile-checked snippets for MFA with an authenticator app, roles, the first admin, and social sign-in. `@aws-cdk-blocks/bb-auth` ships its `API.md`.
+- 5f55dac: `Auth` rejects options it doesn't recognise, so a misspelled or misplaced setting is never silently ignored. The constructor throws an error that names each unknown option's path and the likely intended one.
+- 5f55dac: `relayOrigin()`'s `RelayConfigError` keeps its name when it crosses the wire, so `isBlocksError(e, 'RelayConfigError')` matches on the client. Sign-in failures from an identity provider never carry the provider's raw text.
+- 5f55dac: Fixes made to `AuthCognito`, `AuthOIDC`, and `AuthBasic` since their last release ship in `Auth`. `Auth` has no `metrics` option, no per-username sign-in lockout, and no `additionalCallbackUrls` or `additionalLogoutUrls` options, and you import `AuthActionInput` from `aws-cdk-blocks`.
+- 5f55dac: After `confirmResetPassword` succeeds, every session the user had is rejected with 401 `NotAuthenticatedException`. `updatePassword` and `auth.admin.setUserPassword` leave other sessions signed in, so call `auth.admin.revokeUserSessions(username)` to end them.
+- 5f55dac: `Auth` accepts `redirectPath`, `redirects.postSignInPath`, and `redirects.postSignOutPath` only when the path resolves to your app's origin. The sign-in route answers an unsafe `redirectPath` with `400`, and an unsafe `postSignInPath` or `postSignOutPath` fails at construction.
+- 5f55dac: `Auth` decides whether its cookies are `Secure` from deploy configuration, never from a request header. Cookies from `npm run sandbox` keep `Secure` even though the page is on `http://localhost`, and `npm run dev` drops it for its loopback requests.
+- 1c7e0dd: Adds `isLocalDevRequest(ctx)` to `@aws-cdk-blocks/auth-common/cookies`, which is `true` only when the process itself is local and the request comes from a loopback origin. On deployed compute a request that sends `Origin: http://localhost` cannot drop `Secure` from the cookie.
+- 5f55dac: `Auth` refreshes a session consistently when requests overlap, and a refresh that completes after `signOut()` no longer restores the session. `signOut()` reports the new `AuthErrors.SignOutIncomplete`, a 503 `SignOutIncompleteException`, when it can't delete the session row.
+- 5f55dac: `signIn`, `confirmSignIn`, and `autoSignIn` return `SignInResult<O>`, whose `nextStep` carries only the steps the configuration can produce. An `auth.admin` call without `admin` in the options, or an `updateMfaPreference` factor that `mfa.types` leaves out, is a compile error that names its cause.
+- 5f55dac: `signIn`, `confirmSignIn`, and `autoSignIn` fail with `InternalErrorException` naming the step when the user pool returns a step the block's options do not enable. In `npm run dev`, the local pool offers only the factors `mfa.types` lists.
+- 5f55dac: The `stubIdp()` provider's authorize endpoint accepts only the stub's own `client_id` and a registered `redirect_uri`, and answers anything else with a `400` error page. Its token endpoint redeems an authorization code once, and a second redemption gets `400 invalid_grant`.
+- 5f55dac: The `stubIdp()` provider serves an OIDC end-session endpoint at `/cdk-blocks/auth/idp/<id>/logout`. It redirects only to a registered `post_logout_redirect_uri`, and any other URI or an unknown `client_id` gets a `400` error.
+- 5f55dac: `stubIdp()` runs in a sandbox deployment as well as in `npm run dev`, and anyone who can reach the sandbox can sign in as any of the stub's users. Restart `npm run sandbox` once after upgrading.
+- 5f55dac: `AuthenticatedUser` has an optional `claims` field with the provider's verified claims for users of a `store: 'builtin'` block. Postgres RLS sees the identity provider's raw `sub` as `request.jwt.claims.sub` for those users, as it did with `AuthOIDC`.
+- 5f55dac: With `validateUser` set on a pool `Auth` creates, a Cognito PreSignUp trigger runs it for every user Cognito is about to create, including users created outside your app. Cognito waits at most 5 seconds for the trigger, so keep `validateUser` fast.
+- 5f55dac: `Auth` synthesizes when you vendorize it with `npm run vendorize -- Auth`. Synth bundles its deploy-time Lambda handlers from the vendorized source with your app's `esbuild`, and tells you to install it if it is missing.
+- 5f55dac: Error messages sent to clients carry a fixed message for each error `name`, such as `Invalid parameter` for `InvalidParameterException`, instead of Amazon Cognito's raw text. The error `name`, HTTP status, and `retriable` are not affected, and Cognito's own text is written to the server log.
+- 6eaa40c: Bedrock's Anthropic use case details refusal is reported as `AgentErrors.ModelUnavailable` when it arrives as `ResourceNotFoundException`, as it does from `ConverseStream` on a new account. It reached clients as `StreamFailed` before.
+- b9ecc99: The README has a new "Password policy" section that covers `emailPassword.passwordPolicy`, each `PasswordPolicy` field and its default, and the `InvalidPasswordException` a client receives.
+- 5f55dac: `getSdkIdentifiers(auth)` for an `Auth` block is typed with optional fields. An `Auth` with `store: 'builtin'` has no user pool and registers none of them, so code that reads `userPoolId` must check that it is defined.
+- d46dfaf: A closed terminal or pipe no longer ends the CLI of AWS Blocks package tasks while its runner still works. The CLI drops `EPIPE` and `EIO` write errors.
+- b2eb306: `npm run config -- remove KEY --help` shows help without removing the key. Deployment confirmations identify the effective credentials and warn when environment credentials override an exported profile.
+- b2eb306: Lifecycle tasks validate options and query paths before they run, and keep structured results off stdout on failure. Use `npm run -s deploy -- --query apiUrl` for a clean result.
+- b2eb306: Adds `npm run sandbox:preview`, which deploys a hosted preview once and prints its URL. Run `npm run -s sandbox:preview -- --query url` for the recorded URL.
+- 184df0b: `npm run dev`, `sandbox`, `deploy`, and `generate client` run the backend with `cdk-blocks/tsconfig.json` when the app has one, so `jsx` or `paths` set there apply. They set `TSX_TSCONFIG_PATH` only when it is not set already.
+- b2eb306: On Windows, Ctrl-C in `npm run dev` no longer prints `ps: unknown option -- A`. An installed `@aws-cdk-blocks/core` that does not match `aws-cdk-blocks` fails there with the `cannot load @aws-cdk-blocks/core …, which does not match it` error instead of a raw `ERR_PACKAGE_PATH_NOT_EXPORTED`.
+- d46dfaf: A SIGTERM to `npm run dev` waits for its runner's cleanup on procps-ng 3.3.10 too, as on CentOS 7 and Amazon Linux 2.
+- a389add: `npm run dev` restarts a dev server that crashes after it started, with a backoff that starts at 500 ms and doubles up to 5 s. After 5 restarts within 60 s, the next crash ends `npm run dev` with exit code 1.
+- b2eb306: A SIGTERM to the process group of `npm run dev` or `npm run sandbox` stops it cleanly. The dev server stops its frontend before it exits, so `next dev` or Vite no longer keeps running.
+- d46dfaf: `npm run dev:stop` prints the message for a still-bound port on stderr instead of stdout. When another process holds the port, the message names that process, and `--output json` reports it under `stopped[].holders`.
+- e098c7a: The JSDoc on each Building Block re-export points at the docs bundled in this package at `docs/<package>/README.md`, instead of a `node_modules` package directory.
+- d46dfaf: Migration rewrites `package.json` before it removes unused wrappers, and reports each failed deletion with the wrapper path and error code. After you correct permissions, rerun migration with `--force` to remove leftovers.
+- 94d5900: The production settings of `FileBucket` live in a `PRODUCTION.md` next to the block's `README.md`, which links to it. It covers access logging, KMS encryption, Object Lock, scaling, and cost.
+- 5938d8b: CLI output names the project AWS CDK Blocks, including `create-blocks-app` progress and help text, the `blocks` CLI, and the first-run telemetry notice. The `.gitignore` section that `create-blocks-app` adds to an existing project is headed `# AWS CDK Blocks`.
+- f133ff8: On the `apiFrontDoor: 'cloudfront'` tier, CloudFront routes a `container` API namespace straight to the container's load balancer, so a call can run up to 60 seconds instead of ~29. Those calls skip the gateway's throttling and access logs, and synth warns when the distribution has no web ACL.
+- c1fabce: `deploy`, `destroy`, `startSandbox`, `destroySandbox`, and `startDevServer` read `BLOCKS_LOG_LEVEL`, which takes `quiet`, `normal`, `verbose`, or `debug`. `BLOCKS_LOG_STREAM=stderr` moves progress to stderr, so stdout keeps only the results.
+- 41968b7: **Breaking: `AWS_BLOCKS_DISABLE_TEMPLATE_METADATA` is renamed to `CDK_BLOCKS_DISABLE_TEMPLATE_METADATA`.** The old name is no longer read, so update any script or CI job that sets it. `AWS_BLOCKS_FRAMEWORK_SINK` is renamed to `CDK_BLOCKS_FRAMEWORK_SINK`, which is internal and needs no action.
+- d46dfaf: The dev server, `startSandbox`, `destroySandbox`, `deploy`, and `destroy` keep running when their output pipe or terminal closes, instead of crashing with `write EPIPE` or `write EIO`. Adds the exports `ignoreClosedOutput()` and `CLOSED_OUTPUT_CODES` to `@aws-cdk-blocks/core/scripts`.
+
+- d46dfaf: **Breaking: a deploy no longer writes its AWS `apiUrl` to `.cdk-blocks-sandbox/config.json`, which only a dev server writes.**
+
+  To upgrade:
+
+  1. In scripts that read a deployed URL from `config.json`, read `config.sandbox.json` or `config.production.json`, or run `npm run -s sandbox:deploy -- --query apiUrl`.
+  2. Run `npm run dev`, `npm run deploy`, `npm run sandbox:deploy`, or a destroy once, or set `BLOCKS_API_URL`, because the Node.js client refuses a `config.json` that still holds a deployed URL.
+
+  The template e2e tests call the dev server unless you set `TEST_URL` to the URL a deployed app's API is under.
+
+- d46dfaf: `destroy` and `sandbox destroy` stop at once when no AWS Region is set, or when the account or credentials can't be resolved, instead of retrying. Before the credential pre-check, `sandbox destroy` loads `.env.local`, so an `AWS_PROFILE` or `AWS_REGION` set there is the target that gets checked.
+- d46dfaf: With `--host <address>` or `BLOCKS_DEV_HOST`, the dev server's banner, `config.json` `apiUrl`, realtime URL, and CORS use that address instead of localhost. Adds the export `devUrlHost(host)`.
+- d46dfaf: Adds a `generateClient` setting for the dev server. Set `"generateClient": false` in `package.json#blocks.dev`, or pass `startDevServer({ generateClient: false })`, to keep an existing `cdk-blocks/client.js` instead of regenerating it at every start.
+- d46dfaf: Stopping `npm run dev` no longer leaves `.cdk-blocks-sandbox/dev-server.<port>.pid` behind.
+- d46dfaf: The dev-server pidfile no longer goes missing for a moment while `tsx watch` restarts the dev server, so `npm run dev:stop` at that moment finds the dev server.
+- d46dfaf: The dev server no longer kills other processes that hold its port or frontend port, except a frontend left by this app's previous dev server. When anything else holds the port, it exits with code 1, so stop that process or choose another port with `--port` or `--frontend-port`.
+- d46dfaf: A second `npm run dev` of the same app on another port exits 1, and `npm run sandbox` refuses while a dev session of the app runs. Stop the running server with `npm run dev:stop -- --port <port>`.
+- d46dfaf: A second `npm run dev` on a port whose dev server already runs, or any failed start, prints the reason and exits with code 1 instead of hanging. When two dev servers start at the same moment on one port, exactly one runs and the other exits.
+- d46dfaf: `npm run dev:stop` right after a backend edit stops the dev server. Before, it printed "nothing to stop" and left the server running.
+- d46dfaf: `npm run dev:stop` stops a `npm run dev` that is still starting, and a second `npm run dev` on the port is refused at once. Adds the export `@aws-cdk-blocks/core/scripts/dev-pidfile`, and `StopResult.via` can be `cli`.
+- d46dfaf: When another process holds the port, `dev stop` names it by pid and command, and `StopResult` has a new `holders` field. A pidfile that `dev stop` can't parse is removed, so `dev stop --all` stops listing its port.
+- d46dfaf: A dev server bound to all interfaces with `--host 0.0.0.0` or `::` gives a browser the API at the address it opened the app on. It answers `/.blocks-sandbox/config.json` with the same-origin `apiUrl` `/cdk-blocks/api`.
+- 384827f: The `@aws-cdk-blocks/core` README lists what a deployed `/.blocks-sandbox/config.json` holds, which is `apiUrl`, `__blocksBuildId`, and your `backendConfig`. It never holds the account, the stack name, or an ARN.
+- 58daa51: The `RpcErrors` metric publishes to the `CDKBlocks` CloudWatch namespace instead of `AWSBlocks`. Update any alarm or dashboard on `AWSBlocks` / `RpcErrors` to `CDKBlocks` / `RpcErrors` after upgrading.
+- 6151940: Each failed RPC call on Lambda writes the `CDKBlocks` / `RpcErrors` metric to CloudWatch, with the dimensions `FunctionName` and `StatusClass`. The error message is never written to the metric line.
+- d46dfaf: `sandbox destroy` deletes the SSM parameter `/<sandbox stack>-db-url`, where the sandbox deploy stores a `*_DB_URL` or `*_CONNECTION_STRING` from `.env.local`. If SSM refuses the delete, it warns with the `aws ssm delete-parameter` command to run.
+- d46dfaf: A failed sandbox deploy suggests destroying the sandbox only when the stack is left `*_FAILED` or `ROLLBACK_COMPLETE`, or its state can't be read. For other causes, the hint says what to do instead, such as to fix a synth error and re-run.
+- d46dfaf: `npm run sandbox` and `sandbox deploy` work in a project path that contains a space, a quote, `$`, or `%`.
+- 1ec956f: Test temp directories are created with `mkdtempSync`, so two tests that start in the same millisecond no longer share a path.
+- 072c3ff: An unrecognized `encryption` value on `KVStore` or `FileBucket` fails the synth instead of emitting an `UnknownEncryption` warning and falling back to the AWS-managed key. If you hit the error, correct the value.
+- 184df0b: The Vite templates check the browser and the backend as separate TypeScript projects, so a Node global in `src/` is a type error. To move an older app to this layout, see "Keep Node types out of the frontend" in `docs/guides/upgrading-older-apps.md`.
+- 05a88e1: When AWS denies the credential check before `npm run deploy` or `npm run sandbox`, the warning says so and says whether an AWS Organizations policy denied the request. A credential failure message names the profile and the deployment Region.
+- 3ae8592: `CronJob` takes the same `compute` and `timeoutSeconds` options as `AsyncJob`. Assign a container `Compute` to run a scheduled job longer than a serverless compute's 15-minute limit.
+- f32185c: Adds the `blocks dashboard` command, which starts the Blocks Admin UI for the app on a free loopback port and opens it with a session token. `blocks dashboard doctor` prints a diagnostic report instead, and `@aws-cdk-blocks/admin-ui` is offered for install when the app does not have it.
+- f32185c: Every deploy is recorded in `.blocks/deploy-history.jsonl`, with one `IN_PROGRESS` record when it starts and one terminal record with the same id when it ends. A history file that cannot be written never fails the deploy.
+- 201e59e: The local dev server handles API and raw-route requests through the same dispatcher as deployed handlers, so cookie and error responses match. Handlers in local dev can read the request cookies, the client user agent, and `ctx.request.signal` through the request context.
+- 5f55dac: The local dev server no longer exits on an unhandled promise rejection from request handling. It logs `[unhandled-rejection] <namespace.method>: <error>` with a hint about the missing `await` and keeps serving.
+- 9d69412: The docs state that session cookies default to `SameSite=Lax`, that an `inferenceOnly` agent still creates its S3 session bucket, and that `objectLock` can be added to a deployed `FileBucket` as an in-place update.
+- d01c34c: The docs state that a conditional KVStore `put` or `delete` is atomic for its item, with no transaction across items. They also cover what `withAuth` detects, the test helpers in `aws-cdk-blocks/utils`, and the dev server's error responses in `TROUBLESHOOTING.md`.
+- d01c34c: Adds `docs/IMPORTS.md`, a generated reference that lists each app-facing entry of `aws-cdk-blocks`, where it runs, and every name it exports. For code that runs under the `browser` condition, it says where to import each root value instead.
+- 5f55dac: Docs and editor hover text point at `Auth` instead of the removed `AuthBasic`, `AuthCognito`, and `AuthOIDC`. The `aws-cdk-blocks` README adds a "Choosing a sign-in method" table.
+- 0ff1e1f: `VPC.md` and `VPC-DESIGN.md` describe the shipped VPC support without PR numbers.
+- d01c34c: A new test checks the code samples of every doc shipped in `docs/` against the packages. The bb-auth README's frontend sample matches with `isBlocksError(e, 'NotAuthenticatedException')` from `aws-cdk-blocks/client` instead of importing `AuthErrors` from `aws-cdk-blocks`.
+- 450e25f: `EmailClient` warns at synth when `fromAddress` is on a reserved domain that SES can never verify, such as `example.com` or anything under `.test`. The demo template's sender is an `EMAIL_SENDER` constant, which you replace with a verified SES identity before deploying to production.
+- e8673cd: The docs and `UnsupportedCompute` errors state that `AsyncJob` and `CronJob` support Lambda and container delivery, while `Realtime` requires default Lambda compute. Omitting container concurrency allows five in-flight deliveries per job per instance, not one per vCPU, and the docs now say so.
+- 8fb67ec: Deleting the newest stored version in a local FileBucket makes the next stored version the current body and metadata, or removes the current copies when none remain.
+- f643a76: Return HTTP 404 for local presigned downloads of unknown or permanently deleted file versions instead of serving the current file's content.
+- c6a59f4: The Next.js adapter accepts `@opennextjs/aws` 4.1.x without the out-of-range warning. An app that doesn't declare `@opennextjs/aws` builds with 4.1.14 instead of 4.0.3, and the build warns for `next` versions below `>=15.5.28 <16 || >=16.4.1`.
+- 1e4d08d: The Hosting README states that behind a standalone ALB door with no certificate, `Auth` omits `Secure` from its same-origin session cookie, so the cookie travels in clear text. It recommends a certificate for anything beyond testing.
+- e6c989d: `frontDoor: 'none'` always warns at synth with `@aws-cdk-blocks/hosting:PlainHttpFrontDoor`, including for a static site with no backend API. If `'none'` is intended, call `Annotations.of(stack).acknowledgeWarning('@aws-cdk-blocks/hosting:PlainHttpFrontDoor')`.
+- 60360c1: `npm run destroy` and `npm run sandbox:destroy` reuse the frontend build output on disk instead of rebuilding. Set `BLOCKS_SKIP_FRONTEND_BUILD=1` to make a deploy reuse it too.
+
+- dd1c554: **Breaking: the shared execution role's overflow managed policies get new logical IDs, `BlocksOverflowPolicy<hash>` instead of `...OverflowPolicyN`, and new generated names.**
+
+  To upgrade:
+
+  1. Update anything keyed on the old logical IDs, such as stack policies or template tests.
+  2. If synth fails on the per-role managed policy quota and your account has an increased quota, set the `@aws-cdk-blocks/core:managedPoliciesPerRoleQuota` context, up to 25.
+  3. Make a resource depend on the whole role instead of one specific grant, or use a separate role, when CloudFormation reports a circular dependency.
+
+  For an app whose role already overflows, the first deploy after upgrading replaces each overflow policy, and creates the new one before it deletes the old one.
+
+- 8ece10a: Synth also checks that a KMS key policy `Allow` statement for an AWS service principal carries `aws:SourceAccount` or `aws:SourceArn`. A key your app creates gets a warning, which you can acknowledge with the id `@aws-cdk-blocks/core:kmsKeyPolicyWithoutSourceCondition`.
+- 287be20: `IngestionFailedException` from `isSynced()` and `waitUntilSynced()` has a fixed message, and Bedrock's `failureReasons` go to the server log and the error's `cause`. If your server code read the reasons from `err.message`, read `failureReasons` from `err.cause` instead, and treat it as optional.
+- d1a473f: The `encryption` docstring states that the dedicated KMS key of a `'disposable'` table is scheduled for deletion with the table. Each public `KVStore` method has an `@example`, and the `LegacyKVStore` docs say what the class has.
+- 92798e1: `KVStore` rejects calls that DynamoDB rejects, the same way locally and on AWS, with `KVStoreErrors.InvalidQuery` or `KVStoreErrors.ValidationFailed`. Code that matched DynamoDB's `ValidationException` should match the `KVStoreErrors` names instead.
+- 92798e1: The local `KVStore` stores and returns copies of items, so changing an object after `put()` no longer changes what the next read returns. Values that DynamoDB can't store, such as an empty `Set`, a `Date`, or `NaN`, fail locally as they do on AWS.
+- d8a86ee: The `LambdaCompute` README and design doc describe how the compute reaches an app, its options, and its VPC, CORS, tracing, and dashboard behavior.
+- c607deb: Behind a Blocks CloudFront front door, a Lambda handler's `ctx.request.url` is the URL the client called, not the gateway's `execute-api` URL. `getRequestBaseUrl()` is unchanged, and each CloudFront door adds one CloudFront Function to the account.
+- 836af43: Adds `LegacyKVStore`, a deprecated class that keeps the table of a `KVStore` from release 0.4.0 or earlier usable while you move its data to a new `KVStore`. The README section "Upgrade from release 0.4.0 or earlier" has the steps.
+- 4e92168: On the Lambda functions AWS Blocks runs through `createLambdaHandler`, every `Logger` line carries `awsRequestId`, the invocation's request id. The field is reserved, so your context can't replace it, and block authors can read the id with `currentRequestId()` from `@aws-cdk-blocks/core/bb-utils`.
+- c6a3357: Adds a repository check that every Building Block with both a local mock and an AWS runtime entry ships a `parity.test.ts` and calls its shared `validation.ts` from both entries.
+- 8a5726c: Test-only change that checks `defaults.permissionsBoundary` coverage for Auth, Compute, ContainerCompute, CronJob, and Dashboard. No runtime or synth behavior changes.
+- 8940cfd: Internal test fix for the legacy sandbox directory check. No change to the published package.
+- 80ce128: `npm run sandbox` deploys infrastructure changes made while it watches, such as a new `Database` or `Realtime`. The watch passes `--hotswap-fallback`, so a code-only change still hotswaps and any other change runs a full deploy of the stack.
+- 5f55dac: The scaffolded `AGENTS.md` says that a method is called as `<exported name>.<method>`, not by the second argument to `new ApiNamespace(…)`.
+- 70ea280: `Secret` schema-validation errors no longer include the secret value. `get()` and `put()` throw `SecretErrors.ValidationFailed` with a fixed message, and the original issues stay on the error's non-enumerable `cause` for server-side logging.
+- e286b16: The first-run telemetry notice lists what an event can include and never includes, says the collection endpoint receives your IP address, and names the opt-out, which is CDK's. What is collected and when has not changed.
+- c00ab16: The first-run telemetry notice and the `aws-cdk-blocks` README say that the collection endpoint does not store your IP address, except in logs of requests that its firewall blocks. Events are kept for up to 1 year, and logs of all requests, blocked or not, for up to 10 years.
+- 5f55dac: In the `demo` and `auth` templates, `updateTodo` copies only `completed`, `priority`, and `title` from the request, and new apps key per-user data on `user.userSub`. If you scaffolded an app from either template, make the same change to its `updateTodo`.
+- 58980c7: `npm run sandbox:destroy` works on Windows. `sandbox` deploy, synth, and watch also work when the project path contains a space.
+
+## 0.9.0
+
+### Minor Changes
+
+- 0765f84: Adds an optional fourth argument `{ compute }` to `ApiNamespace` that runs the namespace's methods on a `Compute` instead of the app's default compute. Only `serverless` computes can serve API namespaces, and the gateway still caps API calls at about 29 seconds.
+- 5572341: Adds an `apiWaf` prop to `BlocksStack` and `BlocksBackend` that puts AWS WAF in front of the backend API, off by default. `{ enabled: true, rateLimit? }` creates a web ACL with a per-IP rate limit, and `{ webAclArn }` attaches a web ACL you already have.
+- 88747f5: A Building Block's mock entry throws when it is loaded in a deployed environment, so bundle your backend with the `aws-runtime` export condition. `@aws-blocks/core/bb-utils` exports the check as `assertNotMockInDeployedEnv(bbName)`.
+- 1076ccc: Synth warns with id `blocks:apigateway:access-logging-disabled` on every durable stack with API Gateway access logging off, including the default `BlocksPresets.production`. With `--strict`, synth fails until you set `accessLogging: true` in the backend's `defaults` or acknowledge the warning.
+- 928c48a: `cognitoFederated()` registers the deployed app's callback and sign-out URLs on the Cognito app client. URLs you added to the app client outside of CDK are replaced on the next deploy, so add them through `additionalCallbackUrls` and `additionalLogoutUrls`.
+
+- 4d5ea86: **Breaking: `stubIdp()` providers work only in local development and sandbox deployments, and synth fails when a non-sandbox stack configures one.**
+
+  To upgrade:
+
+  1. Select providers by deployment type with the new `getDeploymentType()`, so that `stubIdp()` is used only for local and sandbox.
+  2. Restart `npm run sandbox` once after upgrading, because the stub IdP routes return 404 until its full deploy runs.
+
+- 1d58d60: Bedrock model-access refusals are reported as `AgentErrors.ModelUnavailable` with a message that explains what to do. `complete()` rejects with `ModelUnavailableException` instead of `StreamFailedException` for these failures and for health-check failures.
+
+- 7114399: **Breaking: `Database` reports request errors as named 4xx errors instead of a generic 500 `QueryFailed`.**
+
+  To upgrade:
+
+  1. Where your code matched these failures with `isBlocksError(e, DatabaseErrors.QueryFailed)` or a 500 status, match `DatabaseErrors.PermissionDenied`, `DatabaseErrors.CheckViolation`, `DatabaseErrors.NotNullViolation`, or `DatabaseErrors.ForeignKeyViolation`.
+  2. For `withRLS()` on PostgreSQL 16 and later, add `GRANT authenticated TO CURRENT_USER;` and the same for `anon` to your migrations.
+
+  The new errors have the statuses 403, 400, 400, and 409 in that order.
+
+- 92909f8: **Breaking: `withRLS({ userId, role, claims })` no longer lets `claims` override `sub` or `role` in `request.jwt.claims`.** If you relied on `claims.sub` or `claims.role`, pass the value as `userId` or `role`, or put it under a different claim name.
+- 33edca2: `@aws-blocks/blocks/ui` re-exports `submitAuthAction`, so a custom auth UI can import it without reaching into `@aws-blocks/auth-common`.
+- 48c35f6: Node clients resend a call once when the connection closes before the response headers arrive, which makes delivery at-least-once. Keep state-changing methods idempotent, or pass `retryStaleConnection: false` to `ApiNamespaceClient` or `generateClient` for at-most-once delivery.
+- 9a32674: The shared config bucket `BlocksConfigBucket` sets `enforceSSL: true` and `versioned: true`, and every stack gets an additional bucket for its S3 server access logs. S3 can move a versioned bucket only to Suspended, never back to unversioned.
+- 4553866: Adds `defaults.permissionsBoundary`, which attaches an IAM permissions boundary to every IAM role AWS Blocks creates. Every synth writes an IAM report to `cdk.out/<stack>.blocks-iam.json`.
+- 48c35f6: Synth fails when a renamed or removed Building Block would let CloudFormation delete a stateful resource recorded in a baseline file under `aws-blocks/baselines/<stack>/`. Restore the block's old id or re-baseline with the block's re-baseline variable, and commit the baseline files with your app.
+- e68e653: A retained `DistributedTable` keeps its global secondary indexes when you delete the stack or remove the table from the app. Upgrade and deploy a stack first, then delete it or remove a table or its `indexes` in a later deploy.
+
+- 3142985: **Breaking: the deployed `EmailClient` validates addresses before calling SES, and the shared execution role is granted only `ses:SendEmail` and `ses:SendBulkEmail`.**
+
+  To upgrade:
+
+  1. Handle `InvalidInputException` from `send()`, and `failed` results from `sendBatch()`, for addresses that SES accepted but the validator rejects, such as quoted local parts or non-ASCII domains.
+  2. If your app calls the SES SDK directly and relied on this block's grant of `ses:SendRawEmail`, `ses:SendTemplatedEmail`, or `ses:SendBulkTemplatedEmail`, grant those actions yourself.
+
+  `sendBatch()` sends a message without `html` as plain text only, as `send()` already does.
+
+- 9c96135: Adds `encryption` and `objectLock` options to `FileBucket`, and `BlocksDefaults.storageAccessLogging` for S3 server access logging on every `FileBucket`. With Object Lock, `putUrl()` and `createUploadHandle()` throw `FileBucketErrors.PresignedUploadUnsupported`, so upload with `put()`.
+- ce5dfa9: Adds the `Compute` Building Block, `new Compute(scope, id, { type, ...options })`, where the type is `serverless` or `container`. `AsyncJob({ compute })` runs a job on a container on AWS Fargate, and Blocks provisions one shared VPC per backend for containers.
+- 7477b6e: Adds `compute.type: 'web-function'`, which runs the SSR server on AWS Lambda Web Functions behind CloudFront with no API Gateway and no Lambda Web Adapter. Tune it with the `maxConcurrencyPerEnvironment`, `maxEnvironments`, and `rateLimit` fields of `compute.webFunction`.
+- dd5e807: `blocks-generate-spec` writes `x-blocks-type-args` for an `oidc/client` result from the provider names the type checker infers. `AuthOIDC.createApi()`'s `getClient()` carries the configured provider names as a string enum, so native clients can generate a provider type.
+- 8565ef7: Adds a `compute` option to `Scope`, which places everything created under it on one `Compute`, and to `CronJob`, serverless only. A `CronJob` or `AsyncJob` whose compute belongs to a different backend fails synth with an error naming the compute.
+- 3d83cb6: **Breaking: a `Secret` is read-only at runtime by default, so it has no `put()` method and the execution role is not granted `PutSecretValue`.** Pass `allowRuntimeWrite: true` to each secret that your app writes at runtime.
+- 82ea78a: A project config can no longer re-enable telemetry that a global config disabled. If you relied on that, re-enable globally with `npx blocks-telemetry --enable --global`.
+- f704a68: Adds `StatusMessage` to `@aws-blocks/auth-common/ui`, re-exported from `@aws-blocks/blocks/ui`, a themed status line for loading, success, and error states. `StatusMessage(options?)` returns `{ element, set }`, so you mount `element` and call `set(kind, text)`.
+
+### Patch Changes
+
+- 5dc1d98: An `openai-api` model whose `endpoint` is a Bedrock Mantle URL and has no `apiKey` authenticates with the AWS credentials the agent runs with. `OPENAI_API_KEY` is not used for Mantle endpoints.
+- 48c35f6: `Agent` reads and writes its session state under the session bucket's real name, which `FileBucket` shortens when the `fullId` is over 63 characters.
+- 763f67e: AuthBasic invalidates a sign-up confirmation or password-reset code after 5 consecutive wrong guesses, and the user must request a fresh one. Every failed guess returns the same `InvalidCodeException`.
+- aaa90b6: AuthBasic revokes the session at sign-out, so `requireAuth` rejects a replayed cookie with `AuthBasicErrors.SessionRevoked`. `signOut` throws `AuthBasicErrors.SignOutIncomplete` when the revocation write fails, and the next `cdk deploy` enables DynamoDB TimeToLive on the `codes` store in place.
+- 72c8165: Adds the `lockout` option to AuthBasic, which locks an account for `lockoutSeconds` after `maxAttempts` consecutive failed sign-ins within `windowSeconds`. A locked sign-in fails with `AuthBasicErrors.AccountLocked` and status 429, and lockout is off unless you pass the option.
+- ee69cd7: The docs say that `corsRules` is required for browser uploads and downloads. Without it, uploads and downloads that work under `npm run dev` fail after you deploy to a sandbox or production stack.
+- e15fe58: `TROUBLESHOOTING.md` ships at the package root, so the README link to `./TROUBLESHOOTING.md` works on npm and in `node_modules/@aws-blocks/blocks/`.
+- 943d405: Frontend code can import Building Block error constants, such as `AppSettingErrors`, `EmailErrors`, `FileBucketErrors`, `LoggingErrors`, and `RealtimeErrors`, to match errors with `isBlocksError`. `CronJobErrors.ScheduleNotSupported` is no longer `undefined` in the browser.
+- 50b8c94: `npm run deploy` and `npm run sandbox` check that CDK has been bootstrapped in the target account and Region before they synthesize. If it has not, they stop with the command to run, `npx cdk bootstrap aws://<account-id>/<region> --app=`.
+- 943d405: The `cdk` entry of `@aws-blocks/blocks` exports the types that were missing from it, such as `SubscribeOptions`, `RealtimeChannel`, and the `AuthCognito` admin types, so backend code that imports them type-checks.
+- a3969b5: A Building Block runtime method called at the top level of a backend module throws `<Class>.<method>() cannot be called during CDK synth` instead of `TypeError: x is not a function`.
+- 48c35f6: The `cdk` and `browser` entry points export the names they were missing, so importing them during `cdk synth` or in a browser bundle no longer fails. The `browser` entries add the error constants `AgentErrors`, `AppSettingErrors`, `EmailErrors`, `FileBucketErrors`, and `LoggingErrors`.
+- 48c35f6: The Lambda handler routes Cognito user pool trigger events to the Building Block registered for that user pool under `EventSourceMapping.COGNITO_USER_POOL`. It rejects an event for a pool that no block handles.
+- 48c35f6: An RPC error response passes a `Set-Cookie` through only when every browser would delete that cookie. A cookie with several `Expires` attributes, or one that is not a strict HTTP date, is no longer treated as a deletion.
+- 8c73a24: `packages/core` declares `@aws-sdk/client-dynamodb` and `@aws-sdk/lib-dynamodb` as devDependencies for its tests, with no change for apps.
+- 48c35f6: An RPC error response no longer passes through a `Set-Cookie` whose `Max-Age` is malformed but could be read as a positive lifetime, such as `+999` or `999abc`.
+- 48c35f6: `Scope.registerLambdaEventHandler()` throws when a handler is already registered for the same event source and identifier, instead of replacing the first one. A misconfigured app, such as two blocks consuming the same queue, gets an error naming the duplicate.
+- 54e9443: A method typed from a resolved type keeps its `x-blocks-type-args`. Spec generation no longer fails with `found 0` type args for an arity-1 transferable reached that way.
+- 48c35f6: An API error response forwards a `Set-Cookie` only when it has an integer `Max-Age` of `0` or less, or an `Expires` that is an IMF-fixdate at or before now. Values such as `Expires=0` no longer count as a deletion.
+- d366907: Updates dependencies in a manual bump dated 2026-10-19.
+- 48c35f6: `deploy()` in production mode no longer hangs after the deploy finishes. It no longer loads local mocks, so it does not apply migrations to, or write data into, your local `.bb-data/` database.
+- d062eeb: `npm run deploy` and `npm run sandbox` print the deployment target before they deploy, with the credentials, the Region, the account name, and the AWS account plan. Account IDs, ARNs, error text, and plan credits are not printed.
+- 48c35f6: `FileBucket` no longer fails `cdk synth` when its derived S3 bucket name is longer than 63 characters. It shortens such a name to the start of the name plus `-` and an 8-character hash, and names that already fit are unchanged.
+- 63b154f: The typed RPC client POSTs to `/aws-blocks/api/{namespace}`, and the shared gateway routes each namespace to the compute that hosts it. Deploy the backend before clients built against it, pass the base URL in `ApiNamespaceClientOptions.url`, and make your own proxy forward `/aws-blocks/api/*`.
+- 8565ef7: Synth errors for a compute that can't serve API namespaces, or for an export name API Gateway can't route, give the compute's full construct path, for example `MyStack/app/reports/backing`.
+- dde6340: Adds the `frontDoor` prop to `Hosting`, which picks CloudFront, an Application Load Balancer, Amazon API Gateway, a stacked door, no door, or your own door built with `defineFrontDoor`. The top-level settings props are deprecated but still supported, so move each to `frontDoor.features.<x>`.
+- f8bfab1: With an ISR or SWR route rule that names a folder in `public/`, pages under that folder that render on demand go to the server instead of returning 404. `RouteBehavior` has a new optional `exact` field that keeps a route in its own row of the front door's route table.
+- 3ae22e6: The Next.js adapter builds with `@opennextjs/aws@4.0.3` when the app does not declare `@opennextjs/aws`, and warns when the app's `next` version is outside OpenNext's peer range. Run `npm install --save-dev @opennextjs/aws@~4.0.3` to declare it.
+- 48c35f6: Scripts that use a local `Database` or `DistributedDatabase` exit when they finish instead of running forever. The local engine shuts down cleanly, so the next start no longer logs `Removed stale postmaster.pid`.
+- d366907: Closing a local Database or DistributedData engine before its first query no longer hangs with PGlite 0.5.10.
+- 48c35f6: An API method that throws can clear cookies in the same response, and any other cookie set before the throw is still dropped. Multiple `Set-Cookie` values are delivered on API Gateway HTTP API and Function URL events.
+- 48c35f6: Every `Set-Cookie` value that an `ApiNamespace` method sets in one response is delivered on AWS. Before, only one cookie reached the browser.
+- 72e3259: `npm run sandbox` no longer prints a DEP0190 deprecation warning on Node 24.
+- b16e5b6: Every deployable template has an `npm run sandbox:deploy` script that deploys once and exits. In an existing app, pass `deployOnly: process.argv.includes('--deploy-only')` to `startSandbox({ ... })` and add the script `"sandbox:deploy": "tsx aws-blocks/scripts/sandbox.ts --deploy-only"`.
+- 48c35f6: `npm run sandbox` telemetry reports which Building Blocks your app uses when telemetry is enabled. The sandbox generates the deployed client before deploying, so an error in the backend surfaces before the deploy.
+- 0d4ede3: `bb-kv-store` and `bb-distributed-table` share one internal helper in `@aws-blocks/core` for point-in-time-recovery and encryption resolution. The synth output is unchanged.
+- 63b154f: The `@aws-blocks/core` README has a new "Shared API gateway" section, and the `bb-lambda-compute` design notes describe the multi-compute routing.
+- b6b8ade: The native-client spec generator reads the `ApiNamespace` handler argument itself, whatever follows it. A namespace with an options object after the handler no longer gets `unknown` types in the Swift, Kotlin, and Dart bindings.
+- 48c35f6: Vendorized apps that use `DistributedTable` with an index, `Database` with migrations, or `DistributedDatabase` synthesize instead of failing with `Cannot find asset` or `Cannot find entry file`.
+
+## 0.8.0
+
+### Minor Changes
+
+- ec7eebe: Adds the `Secret` Building Block, `@aws-blocks/bb-secret`, which stores one application secret in AWS Secrets Manager with `get()`, `put()`, `listVersions()`, and `Secret.fromExisting(arn)`. A new secret is empty, so `get()` returns `null` until a value is set, unless you pass `generate: true`.
+
+- 8f725b6: **Breaking: `Database` retains automated backups for 15 days and exports the PostgreSQL engine log to CloudWatch Logs, so existing stacks show a CloudFormation diff.**
+
+  To upgrade:
+
+  1. Review the diff and snapshot before deploying.
+  2. To encrypt storage, set the `@aws-blocks/bb-data:encryptStorageByDefault` context flag, as the new `cdk.json` templates do, or pass `storageEncryptionKeyArn`.
+  3. On an already-provisioned cluster, first snapshot it, restore it with encryption enabled, then cut over.
+
+  Turning encryption on or off for a deployed cluster replaces it with a new, empty cluster that has no schema.
+
+- 4ae500e: Adds a `dev:stop` npm script to every standalone template, so `npm run dev:stop` stops the local dev server. `@aws-blocks/core/scripts` exports `stopDevServer`, `runStopCli`, `stopMessage`, and the `StopResult` type.
+- 6d764f7: `AWS_BLOCKS_DISABLE_TELEMETRY` accepts `true` and `yes` in addition to `1`, case-insensitive and trimmed. If you already export `AWS_BLOCKS_DISABLE_TELEMETRY=true` or `=yes` for another tool, Blocks telemetry is disabled where it was still on before.
+- 94a914a: Spec generation rejects a native package's Dart `name` or `library`, or a binding's `export`, that would break codegen, such as `My-Package`, `lib/x.dart`, or `device link`. A Dart `name` of `blocks_runtime` is also rejected.
+- cb0ec01: `blocks.spec.json` can carry two top-level OpenRPC extensions, `x-blocks-native-packages` and `x-blocks-native-bindings`, for native codegen. `generateSpec` and `writeSpec` take a new trailing `SpecGenerationOptions`, and invalid metadata throws `NativeCatalogError`.
+- 005c095: `blocks-generate-spec` reads the `aws-blocks.native` key in each installed block's `package.json` and emits the `x-blocks-native-packages` and `x-blocks-native-bindings` catalogs. It exits non-zero without writing a file when a block's declarations are invalid.
+
+- 66f4be2: **Breaking: `BlocksStack.handler`, `BlocksBackend.handler`, and `Scope.handler` are removed.**
+
+  To upgrade:
+
+  1. Replace `blocksStack.handler.addEnvironment('KEY', value)` with `registerConfig(blocksStack, 'KEY', value)`.
+  2. Replace `resource.grantRead(blocksStack.handler)` with `resource.grantRead(blocksStack.executionRole)`.
+  3. Replace `blocksStack.handler.addToRolePolicy(statement)` with `blocksStack.executionRole.addToPrincipalPolicy(statement)`.
+  4. In a custom Building Block, replace `this.handler` with `this.executionRole` or `registerConfig(this, …)`.
+  5. Replace `handler.addEnvironment('CORS_ALLOWED_ORIGINS', …)` with `defaults: { ...BlocksPresets.production, allowedOrigins: [...] }`.
+
+  A real environment variable of the same name wins over a `registerConfig` entry, where the last `addEnvironment` call won before.
+
+- 122c49c: **Breaking: an opted-out run with `--telemetry-file` writes no identifiers, prints no notice, writes no file, and sends no HTTP.** To capture events without sending them, use `BLOCKS_TELEMETRY_ENDPOINT=http://127.0.0.1:1 <cmd> --telemetry-file=<path>` instead of combining the flag with `AWS_BLOCKS_DISABLE_TELEMETRY`. That run is consented, so it still writes the installation ID and prints the notice.
+- 8ca3692: Adds a `ui-theme` design-token layer with a light and dark palette, used by the shared Auth components and the `create-blocks-app` templates. `@aws-blocks/blocks/ui` exports `injectTheme`, `THEME_CSS`, and `THEME_STYLE_ID`, and the new `@aws-blocks/blocks/theme` subpath exports only the token layer.
+
+### Patch Changes
+
+- f8fbc6e: When a deployed `Agent`'s session snapshot cannot be read for a reason other than a missing object, `runAgent` logs the cause's `name`, `httpStatusCode`, and `requestId` at `error` level. The read still fails instead of starting a fresh conversation.
+- 59c9dde: The `bb-auth-basic` README shows how to mount the login UI with `Authenticator` and `AuthenticatedContent` from `@aws-blocks/blocks/ui` and gate the app shell behind an authenticated session.
+- e682ba7: `LambdaCompute` reports `bbName`/`bbVersion` to `Scope`, so the default compute appears in telemetry like every other Building Block.
+- e9241b5: Adds integration tests for the shared REST API gateway wiring through `LambdaCompute`, with no runtime or public API change.
+- 3a7eb9e: The `cdk` entry points export the runtime values they were missing, such as `InterruptError` in `@aws-blocks/bb-agent` and `BatchSubmitFailedError` in `@aws-blocks/bb-async-job`. Importing them in a backend file no longer crashes `cdk synth`.
+- 78f4396: CORS guidance points at the stack's `defaults.allowedOrigins`. The runtime warning for a disallowed origin says to add it to `defaults.allowedOrigins` instead of setting the `CORS_ALLOWED_ORIGINS` environment variable.
+- 440ecce: When the AWS credential check before `npm run deploy` and `npm run sandbox` fails, the message names the profile and the command that fixes its credentials. `@aws-blocks/core` requires AWS SDK for JavaScript clients 3.936.0 or later.
+- 92fa27b: Internal refactor that creates named errors through `@aws-blocks/core`'s `blocksError`. No behavior change.
+- 023f02c: An internal refactor routes the remaining per-package errors through core's `blocksError`. Two realtime timeout rejections that were unbranded are now wire-safe.
+- 5d6656a: Adds the `apiFrontDoor` prop, and `publicApiUrl` on `BlocksStack` and `BlocksBackend` for the URL clients should call. Setting `apiFrontDoor: "cloudfront"` puts a CloudFront distribution in front of the API, and switching tiers changes the API's endpoint domain and signs every user out.
+- 8b5ef4a: The hosting SSR `RestApi` sets `cloudWatchRole: false`, so `cdk destroy` no longer leaves an unused IAM role behind. Before you delete a previously retained role by hand, run `aws apigateway get-account` and check that `cloudwatchRoleArn` does not point at it.
+- 382dac6: The image-optimization Lambda no longer follows redirects on remote image fetches, so a 3xx fails the image request. If an allowlisted image host serves its images through a redirect, allowlist the final location instead.
+- c6d9e49: With `dangerouslyAllowSVG` / `IMAGE_ALLOW_SVG` off, the image-optimization Lambda rejects SVG content with a `415` by checking the image bytes, not the file extension. An SVG served from `/logo` or `/logo.png` no longer passes the gate.
+- 8a1a4a9: Test-only change that covers npm's `ci/<vendor>` user-agent token in the shared `isCI()` case table.
+- 2be3318: Test-only change. The `bb-knowledge-base` CDK test stub grants through the shared `executionRole` like the Building Block does.
+- 38ce80c: `npm run dev` listens on `127.0.0.1` instead of every interface, and the local realtime WebSocket rejects a client-sent `publish` and checks `Origin`. For a container or remote devbox, set `BLOCKS_DEV_HOST=0.0.0.0`, and publish from the server with `Realtime.publish()`.
+- fd10117: `cognitoFederated()` no longer fails at `cdk synth` with `CannotFindAsset`. The published `@aws-blocks/bb-auth-oidc` package ships the bundled Lambda at `dist/idp-registration-lambda/index.js` again.
+- 03ce866: The local dev server stays alive when a PGlite init failure aborts the migrations that a `Database` or `DistributedDatabase` with `migrationsPath` runs in its constructor. A query after a failed init throws `QueryFailedException`, and the next query runs the migrations again.
+- 2da2fd4: A RawRoute whose handler throws an uncaught exception returns a generic `500` with `"Internal error"` instead of the error's raw name and message. A Building Block error or `ApiError` keeps its name and message, and the full error is still logged server-side.
+- 30fc4c2: Use `dsql-lint` for local and synth-time Aurora DSQL compatibility checks, allow foreign keys, and refresh the PostgreSQL compatibility guidance.
+- 32a4b73: `AuthOIDC` is reported as the parent block of its session store, and `core` adds the `computeScopeFullId` and `buildingBlockParent` exports. In local and other non-Lambda runs the session cookie name changes, for example to `oidc_my-app-auth`, so existing sessions there are signed out once.
+- da6d4c7: **Breaking: shared Blocks resources are scoped to the `BlocksStack` or `BlocksBackend` instead of the enclosing `cdk.Stack`.** An app that embeds a `BlocksBackend` inside a customer `cdk.Stack` and uses realtime or cron sees those resources replaced on upgrade. For realtime, the WebSocket API URL changes and the stack output key changes from `RealtimeWsUrl` to `BlocksRealtimeWsUrl<hash>`, so update scripts that read that output by name. Single-`BlocksStack` apps see no resource replacement.
+- ec7eebe: The docs recommend `Secret` for any credential that protects a production app, and describe `AppSetting` with `secret: true` as a free, encrypted fallback for a low-value secret.
+- f1eb149: `--telemetry-file` keeps every event of a run instead of only the first, appended to the same JSON array. Update anything that asserts the file holds exactly one event.
+- 7c19c4f: Adds an opt-in `--wait-live` flag to `npm run deploy`. With it, the deploy prints `BLOCKS_DEPLOYED` only once the new build is served, and exits non-zero if that is not confirmed within `--wait-live-timeout=<seconds>`, default 180.
+
+## 0.7.0
+
+### Minor Changes
+
+- 20be3f0: `KVStore` honors `defaults.pointInTimeRecovery` and defaults to the `aws/dynamodb` KMS key instead of the AWS-owned key, so the next deploy updates tables in place and adds charges. Remove `removalPolicy`, `deletionProtection`, and `ttl` from `fromExisting()` calls, or `cdk synth --strict` fails.
+
+### Patch Changes
+
+- 8da1d1f: Adds `createChat({ transport, api })` and `realtimeTransport(...)`, a client streaming API that keeps the same frontend code across runtimes. The `useChat` client hook is marked `@deprecated`, superseded by `createChat`.
+- 773cef2: The Astro adapter accepts an empty or absent `dist/client` for a pure-SSR build instead of throwing `AstroBuildOutputMissingError`. It requires only `dist/server/entry.mjs`.
+- ea5f91c: The confirm-signup and confirm-reset forms of `AuthBasic` carry the username in a hidden, prefilled field, so the user no longer retypes it.
+- 2e72825: `requireRole` reads group membership live instead of from the `cognito:groups` token claim, so admin group changes take effect without a re-login.
+- 4456fd7: The auth READMEs document the full `AuthState` shape returned by `getAuthState()`/`setAuthState()`. `bb-auth-cognito` and `bb-auth-oidc` consumers import the type from `@aws-blocks/auth-common`.
+- 39628cb: Each `CORS_ALLOWED_ORIGINS` entry matches the whole origin, so `^https://app\.example\.com` no longer matches `https://app.example.com:8443`. If you relied on prefix matching, append `(:\d+)?` or `.*` to the entry, and set `CORS_HOSTING_ORIGINS` to a raw, unescaped origin.
+- d4b32f2: `@aws-blocks/create-block` ships `README.md` and `DESIGN.md` in the published package.
+- a649895: A successful `npm run deploy` or `npm run sandbox` prints one stable last line, `BLOCKS_DEPLOYED url=<frontend> api=<backend>`, that a script can grep. For a backend-only app and for `npm run sandbox`, the line omits `url=`.
+- 251aed2: On AWS, `get()` returns `null` and `delete()` is a no-op for an unknown `versionId`, as in the mock. `restoreVersion()` throws the new `FileBucketErrors.VersionNotFound`.
+- 6b7fe4c: A stack delete completes instead of hanging on the `IsrTagTableSeed` custom resource and failing with `DELETE_FAILED`.
+- dae7a86: Synth emits a deprecation warning when a compute resource pins `nodejs18.x` or `nodejs20.x`. Use `nodejs22.x` or `nodejs24.x`, or omit the runtime to use the default.
+- 5454763: On AWS, `delete(key, { ifValueEquals: undefined })` no longer fails with a marshalling error, and `delete()` applies both `ifExists` and `ifValueEquals` when both are set. Both cases match the mock.
+- a23b8d8: **Breaking: a plain `Error` thrown from an API method reaches the client as a generic `500` with `"Internal error"` instead of its raw message.** To send a specific status, name, and message to the client, throw an `ApiError`, for example `new ApiError("Todo not found", 404, { name: "TodoNotFoundException" })`. Building Block errors keep their name and message on the wire.
+- 7b7a59f: The EventBridge Scheduler role's trust policy is limited to schedules in the stack's account and region. Hosting removes a redundant CloudFront `kms:Decrypt` statement from the SSE-KMS key policy.
+- 465a002: Telemetry uses ci-info for CI detection, so Taskcluster, Netlify, Vercel, and 40+ other CI providers are identified. It honors `CI=false`.
+- e57da06: Report bbName/bbVersion in telemetry.
 
 ## 0.6.0
 
 ### Minor Changes
 
-- d7312f9: Make observability **compute-driven** so it composes correctly once an app has more than one compute. Logging, tracing, and the dashboard now key off compute state rather than off the Logger / Tracer / Dashboard blocks poking a single implicit compute.
-  
-  **Logging is always on; retention is a compute-level setting.** Every compute captures stdout to its own log group unconditionally — there is no "enable logging" step. The retention of that group is set per compute via a new `logRetention` prop on `LambdaCompute` (`@aws-blocks/bb-lambda-compute`), falling back to `defaults.logRetention`. Log **level** is purely per-instance runtime behavior: set it via a `Logger`'s `level` option (default `'info'`). There is no app-wide log-level default and no `LOG_LEVEL` env var.
-  
-  **Tracing is presence-gated.** Creating any `Tracer` in the app now enables X-Ray on **every** compute (X-Ray provisions real, costed infrastructure, so it stays off until the app opts in by constructing a Tracer). This replaces the previous model where a Tracer turned on tracing for one implicit compute. `@aws-blocks/core/cdk` adds `registerTracer()` (records Tracer presence) and `finalizeTracing()` (enables tracing on all computes at finalize); `create()` runs it before finalizing dashboards. `Compute.enableTracing()` is now idempotent.
-  
-  **The dashboard is organized by compute, with display toggles.** `DashboardOptions` gains `logs?: boolean` (default `true`) and `traces?: boolean` (default `true`) — app-wide display toggles applied uniformly to every compute section. `logs:false` hides the (always-captured) logs section; `traces:false` hides traces even when tracing is enabled.
-  
-  The dashboard covers **every** compute in the app (resolved at finalize, so construction order never matters). Each compute renders a health section always, a logs section (unless `logs:false`), and a traces section only when tracing is enabled on it (unless `traces:false`). Metrics remain app-scoped and are passed explicitly. No `computes` selector is exposed yet — it would leak the internal `Compute` type before customers can construct a compute; it arrives with the multi-compute surface.
-  
-  **⚠️ Behavior / API changes:**
-  
-  - **`Logger` no longer reconfigures log retention.** The CDK `Logger` is now a no-op placeholder (logging is always on and retention moved to the compute). The `retention` option was removed from `LoggingOptions`; set `logRetention` on the compute instead.
-  - **A `Tracer` now enables X-Ray on all computes, not one.** Any Tracer in the app turns on tracing fleet-wide.
-  - **`Logger` no longer reads the `LOG_LEVEL` environment variable.** Log level is set solely via the per-`Logger` `level` option (default `'info'`); the previously supported `LOG_LEVEL` env-var override has been removed, and Blocks stamps no app-wide log-level config. `BlocksDefaults` has no `logLevel` field.
-  - **Removed the deprecated `LoggerBBRef` / `TracerBBRef` dashboard types.** They were no longer consumed — the dashboard reads compute state directly. Loggers and Tracers were never passed to the Dashboard in this model.
+- d7312f9: **Breaking: logging, tracing, and the dashboard are driven by each compute, and `Logger` drops its `retention` option and the `LOG_LEVEL` environment variable.**
+
+  To upgrade:
+
+  1. Replace the `retention` option of `LoggingOptions` with the `logRetention` prop on `LambdaCompute`, which falls back to `defaults.logRetention`.
+  2. Set the log level with the `level` option of each `Logger`, which defaults to `'info'`, instead of the `LOG_LEVEL` environment variable.
+  3. Remove uses of the `LoggerBBRef` and `TracerBBRef` dashboard types.
+
+  Creating any `Tracer` in the app enables X-Ray on every compute, and `DashboardOptions` gains the `logs` and `traces` display toggles.
 
 ### Patch Changes
 
-- 7b86b8e: fix(auth-oidc): make `cognitoFederated()` deployable by registering the IdP via a deploy-time custom resource
-  
-  `@aws-blocks/bb-app-setting` now also exports `SECRETS_BULK_CONSTRUCT_ID` — the
-  construct id of the shared per-stack secret-init custom resource — so sibling
-  blocks can order a resource after the SecureString values are written without
-  hard-coding the string. `bb-auth-oidc`'s IdP-registration custom resource uses
-  it to take an explicit dependency on that resource (compile-time coupling, so a
-  rename can't silently break the ordering guarantee).
-  
-  `cognitoFederated()` previously produced a CloudFormation template that always
-  failed to deploy (#447). It registered the federated identity provider with a
-  native `AWS::Cognito::UserPoolIdentityProvider` resource, writing the IdP
-  `client_id` / `client_secret` into `ProviderDetails` as
-  `{{resolve:ssm-secure:...}}` dynamic references. CloudFormation only permits
-  `ssm-secure` references on a small allowlist of properties that excludes
-  `ProviderDetails`, so `cdk synth` succeeded but every deploy failed at
-  change-set creation — before any resource was created — leaving the stack in
-  `REVIEW_IN_PROGRESS` with `SSM Secure reference is not supported in [...ProviderDetails...]`.
-  
-  The IdP is now registered by a **deploy-time custom resource**: a small
-  Lambda-backed provider reads and decrypts the IdP credential SecureString
-  parameters via the SDK at deploy time and calls Cognito's
-  `CreateIdentityProvider` / `UpdateIdentityProvider` / `DeleteIdentityProvider`.
-  Only the parameter *names* cross into the CloudFormation template — the secret
-  values never appear in it. The handler's role is least-privilege: scoped to
-  `cognito-idp:{Create,Update,Delete}IdentityProvider` on the pool ARN,
-  `ssm:GetParameter` on the specific parameter ARNs, and `kms:Decrypt` conditioned
-  on `kms:ViaService = ssm.<region>`.
-  
-  A `secret: true` `AppSetting` is an SSM SecureString at `/<fullId>` (not an AWS
-  Secrets Manager entry — the `blocks secret` CLI does not apply). Set its value by
-  writing the SecureString directly (`aws ssm put-parameter … --type SecureString
-  --overwrite`) or via the `AppSetting` runtime `put()`. Because the credentials
-  are read at deploy time and are not stack properties, the custom resource
-  re-reads SSM on every `cdk deploy`, so a credential set or rotation takes effect
-  on the next deploy. A synth-time check rejects two providers configured with the
-  same `identityProvider`.
-  
-  Verified end-to-end against a real account: `cdk deploy` succeeds (no change-set
-  rejection) and the identity provider is created on the User Pool, including the
-  path where a real `AppSetting(secret: true)` provisions the SecureString during
-  the same deploy.
-  
-  This is a `minor` bump for `@aws-blocks/bb-auth-oidc` (pre-1.0 minor = a behavior
-  change): the synthesized template for a `cognitoFederated()` provider no longer
-  contains a native `UserPoolIdentityProvider` resource — the IdP is now a custom
-  resource — so anyone asserting on that resource in a snapshot will see a diff.
-  The public API is unchanged.
-- 4342149: fix(bb-dashboard): depend on `@aws-blocks/bb-lambda-compute@^0.4.0`
-  
-  `bb-dashboard` declared its `@aws-blocks/bb-lambda-compute` devDependency as
-  `^0.3.0`, which excludes the current workspace version (`0.4.0`). npm therefore
-  installed the published `0.3.0` tarball into `bb-dashboard` instead of linking
-  the local workspace, and two failures followed: the root `package-lock.json`
-  fell out of sync (breaking `npm ci` repo-wide), and `bb-dashboard`'s CDK test
-  crashed with `ERR_PACKAGE_PATH_NOT_EXPORTED` importing
-  `@aws-blocks/bb-lambda-compute/cdk` — a subpath the old `0.3.0` did not export.
-  
-  Aligning the range to `^0.4.0` links the local workspace (which exports
-  `./cdk`), fixing both. Dev-dependency-only; no runtime or API change.
-- e2c3c62: fix(bb-distributed-data): re-run the DSQL role grant when the app's IAM role is replaced
-  
-  `DistributedDatabase` maps the app's IAM role ARN to a DSQL database role with
-  `AWS IAM GRANT`. The migration/provisioning CustomResource is documented as running
-  on every deploy so the mapping "stays in sync if the app Lambda's IAM role is
-  recreated", but its properties were `{ migrationsHash, dbRole }` only — the role ARN
-  reached the Lambda as an environment variable and nothing else.
-  
-  CloudFormation re-invokes a CustomResource only when its **properties** change. When
-  an IAM role replacement changed the ARN while migrations stayed the same, both
-  properties were unchanged, so CloudFormation skipped the resource entirely. The
-  Lambda's `APP_ROLE_ARN` env var was updated but the function was never called, leaving
-  the DSQL grant pointing at the old, deleted ARN. Every query then failed with SQLSTATE
-  `28000` (`invalid_authorization_specification`, "unable to accept connection, access
-  denied") while the deploy itself reported success and the IAM policy still showed a
-  correct `dsql:DbConnect` — the breakage lived in DSQL's internal role mapping, which is
-  invisible from the CloudFormation layer.
-  
-  `appRoleArn` is now a CustomResource property, so a role replacement re-invokes the
-  resource and `provisionAppRole()` re-issues the grant as part of the deploy. The value
-  is a CDK token, so it differs only when the role is genuinely replaced — this does not
-  force the resource to run on every deploy.
-  
-  This was latent from the initial version and stayed dormant while each Lambda kept its
-  own stable execution role. It surfaced once the shared execution role landed (#320,
-  #341): upgrading `@aws-blocks/core` across that range replaces the per-Lambda
-  `HandlerServiceRole` with the shared `BlocksRole`, which is exactly the role-ARN change
-  that the CustomResource failed to notice.
-  
-  `@aws-blocks/blocks` gets a `patch` bump because it re-exports `bb-distributed-data`
-  (satisfies the umbrella publish guard); no umbrella source changed.
-  
-  Fixes #556.
-- f552ebe: fix(core): follow a factory-returned, destructured `ApiNamespace` when extracting spec schemas (#444)
-  
-  `blocks-generate-spec` lost the TypeScript parameter/result schemas for an
-  `ApiNamespace` that was constructed inside a factory, returned as a property,
-  destructured, and then exported (e.g. `const { api } = new Factory().build()`).
-  The extractor's indirect pass only handled a simple identifier binding
-  (`const api = …`), so a destructured binding fell through and the method's
-  schema was attributed to a bare, unqualified key — which, under a method-name
-  collision with another namespace, cross-assigned or degraded to
-  `{ "type": "unknown" }` (the same class of bug as #445, via the factory path).
-  
-  The indirect pass now also handles **object binding patterns**: for each
-  destructured binding it resolves the property's type off the initializer and
-  extracts the methods keyed by the local (exported) namespace name — so a
-  factory-returned namespace keys qualified (`api.method`) exactly like a
-  directly-constructed one, and same-named methods across namespaces no longer
-  collide. Renamed bindings (`const { foo: bar } = …`) read the correct property.
-- 9aa0814: `blocks-generate-spec`: stop cross-assigning schemas between namespaces that share a method name.
-  
-  The TypeScript type extractor keyed method schemas by the bare method name, so when two `ApiNamespace`s each exposed an operation with the same name (e.g. `widgets.create` and `subscriptions.create`), one namespace's parameter/result schemas silently overwrote the other's in the generated OpenRPC document — producing incorrect client types. Method schemas are now keyed by the namespace-qualified name (`namespace.method`), matching how the spec routes operations; the consumer falls back to the bare name for methods the extractor couldn't attribute to a namespace, so no previously-working case regresses.
-- 81609a8: `KVStore.put`: allow `ifNotExists` and `ifValueEquals` to compose.
-  
-  Previously the two conditional-write options were mutually exclusive — the AWS runtime silently ignored `ifValueEquals` when `ifNotExists` was also set, and the mock rejected the write outright, so passing both was unusable (and the two layers diverged). They now compose with **OR**: the write succeeds when the key is absent **or** its current value matches, and fails only when the key exists **and** the value differs. This is the optimistic "create it, or update it only if unchanged" pattern (`attribute_not_exists(pk) OR value = :expected`). Each option used alone is unchanged.
-- 5eee114: Add npm keywords for discoverability via `npm search keywords:aws-blocks`
-  
-  Every published package now carries an npm `keywords` array: the shared `aws-blocks`
-  discovery tag plus 2–5 functional keywords describing the package's domain and the
-  AWS services it uses (e.g. `realtime`, `websocket`, `pubsub` for `bb-realtime`;
-  `ci-cd`, `pipelines`, `deployment` for `pipeline`). Metadata only — no runtime,
-  API, or behavior change.
-- 21443ba: fix(data): map optimistic-concurrency conflicts to JSON-RPC 409 (Conflict) instead of 500
-  
-  Optimistic-concurrency / conditional-write conflicts now surface to clients as
-  JSON-RPC error **code 409 (Conflict)** instead of a generic **500**. Previously
-  these conflicts were thrown as plain named `Error`s (or re-thrown raw driver
-  errors), and the JSON-RPC serializer maps any non-`ApiError` to 500 — so a
-  routine, expected conflict was indistinguishable from an internal server error.
-  
-  Each affected conflict is now an `ApiError` with `status: 409`, so on the client
-  `error.status === 409`. The structured `error.name` is preserved end-to-end, so
-  `isBlocksError(e, ...)` keeps matching by name on both server and client, and the
-  existing typed error constants are unchanged:
-  
-  - `@aws-blocks/bb-kv-store` — a failed `ifNotExists` / `ifExists` /
-    `ifValueEquals` write or delete (`KVStoreErrors.ConditionalCheckFailed`). The
-    AWS runtime now also normalizes DynamoDB's raw `ConditionalCheckFailedException`
-    on both `put` and `delete`, matching the mock.
-  - `@aws-blocks/bb-distributed-table` — a failed `ifNotExists` / `ifExists` /
-    `ifFieldEquals` condition (`DistributedTableErrors.ConditionalCheckFailed`),
-    in both mock and AWS `put`/`delete`.
-  - `@aws-blocks/bb-distributed-data` — a DSQL serialization failure / OCC
-    conflict, SQLSTATE `40001` (`DistributedDatabaseErrors.SerializationFailure`),
-    in both the mock and real engines.
-  - `@aws-blocks/bb-data` — a serializable-isolation conflict, SQLSTATE `40001`
-    (`DatabaseErrors.SerializationFailure`), across the PGlite, pg-client, and
-    Data API engines.
-  
-  The `retriable` flag is scoped to genuine optimistic-lock conflicts: it is
-  `true` for value/field-equals conflicts (`ifValueEquals` / `ifFieldEquals`) and
-  the 40001 serialization failures, and omitted/`false` for existence/uniqueness
-  assertions (`ifNotExists`, `ifExists`), where a blind identical retry would fail
-  identically. Status (409) and `error.name` are unchanged in every case.
-  
-  This is a `minor` bump. Every package here is pre-1.0, where `minor` is this
-  repo's signal for a change that can alter existing behavior: callers that
-  branched on `error.status === 500` for these conflicts (or on the JSON-RPC error
-  code) will now see `409`. Code that matches conflicts by name via
-  `isBlocksError` — the documented pattern — is unaffected.
-  
-  `@aws-blocks/core` and `@aws-blocks/blocks` get a `patch` bump for a docs-only
-  change: a clarifying sentence was added to the `ApiError.retriable` JSDoc
-  (no behavior or API change).
-- acd1628: Share the RawRoute registry across duplicate copies of `@aws-blocks/core` so routes registered through one copy are dispatched (and synthesized into CloudFront behaviors) by another, instead of silently returning 404. Unmatched routes now log a diagnostic, and a duplicate core copy warns once.
-- 6496713: Simplify VPC implementation: replace `registerVpcEndpoint` (instanceof-based) with two explicit methods (`registerVpcGatewayEndpoint` / `registerVpcInterfaceEndpoint`), simplify `BlocksVpcOptions` to `{ network, subnets?, provisionEndpoints? }`, and strip persistent test VPC to bare minimum.
-- bd67438: feat(auth-oidc): let `stubIdp()` declare test users inline
-  
-  `stubIdp()` gains an optional `users?: StubUser[]`. Previously the stub IdP's
-  identity directory could only be seeded from a `users.json` file in the mock
-  data dir (with a single default user otherwise), so declaring test users meant
-  committing/gitignoring a data file. Inline `users` are now the authoritative
-  directory for the login screen and the `users` handed to `onAuthorize`, taking
-  precedence over `users.json` and the built-in default. Omitting it is unchanged
-  (file → default fallback), so existing apps and the AWS runtime are unaffected.
-- a47d71c: fix(data): map duplicate-key unique-constraint violations to JSON-RPC 409 (Conflict) instead of 500
-  
-  A duplicate-key / unique-constraint violation (SQLSTATE `23505`,
-  `UniqueConstraintViolation`) now surfaces to clients as JSON-RPC error
-  **code 409 (Conflict)** instead of a generic **500**. Previously the engine
-  translators set `error.name` on the raw driver error and re-threw a plain named
-  `Error`; the JSON-RPC serializer maps any non-`ApiError` to 500, so a routine,
-  expected duplicate-key conflict was indistinguishable from an internal server
-  error. This mirrors the `40001`/OCC → 409 mapping already established for these
-  Blocks.
-  
-  Each affected conflict is now an `ApiError` with `status: 409`, so on the client
-  `error.status === 409`. The structured `error.name` is preserved end-to-end, so
-  `isBlocksError(e, DatabaseErrors.UniqueConstraintViolation)` (and the
-  `DistributedDatabaseErrors` equivalent) keeps matching by name on both server and
-  client; the typed error constants are unchanged.
-  
-  - `@aws-blocks/bb-data` — a duplicate-key violation (SQLSTATE `23505`,
-    `DatabaseErrors.UniqueConstraintViolation`) across the PGlite, pg-client, and
-    Data API engines (both the SQLState-parsed and message-matched Data API paths),
-    routed through a shared `uniqueConstraintConflict()` helper.
-  - `@aws-blocks/bb-distributed-data` — a DSQL duplicate-key violation (SQLSTATE
-    `23505`, `DistributedDatabaseErrors.UniqueConstraintViolation`) in
-    `translateDsqlError`, in both the mock and real engines.
-  
-  The conflict is **not** flagged `retriable`: a duplicate key is deterministic, so
-  a blind retry of the same insert fails identically (unlike the `40001`
-  serialization failures, which stay retriable). The client-visible message is a
-  fixed, stable string; the raw driver text (which can name columns / constraints)
-  is retained only as `cause` for server-side diagnostics. Genuine infrastructure
-  errors (`ConnectionFailed`, `QueryFailed`) are unchanged and correctly stay 500,
-  and the `SerializationFailure`/OCC paths are untouched.
-  
-  This is a `minor` bump. Both data packages are pre-1.0, where `minor` is this
-  repo's signal for a change that can alter existing behavior: callers that
-  branched on `error.status === 500` for these conflicts (or on the JSON-RPC error
-  code) will now see `409`. Code that matches conflicts by name via
-  `isBlocksError` — the documented pattern — is unaffected.
-  
-  `@aws-blocks/blocks` gets a `patch` bump because it re-exports `bb-data` and
-  `bb-distributed-data` (satisfies the umbrella publish guard); no umbrella source
-  changed.
-  
-  Fixes #508.
-- 0385f7e: `useChat`: widen `UseChatOptions.api.sendMessage` and `resume` return types from `Promise<void>` to `Promise<unknown>`.
-  
-  The natural backend methods return objects (`agent.stream()` → `{ channelId }`, `resume` wrappers → `{ ok: true }`), but `Promise<{ channelId }>` is not assignable to `Promise<void>` (TS2322), which forced customers into an await-and-discard wrapper. `useChat` awaits both calls only for completion and discards the resolved value, so `Promise<unknown>` — assignable-from both object results and `void` — lets natural-shape backends wire up directly while existing `void`-returning backends keep compiling. Type-only change; no runtime behavior change.
-- daf523a: docs(bb-agent): add a concrete React `useChat` example
-  
-  The `useChat` docs only showed the framework-agnostic callback form and warned
-  that it is "a factory function, not a React hook — call it once, not on every
-  render," without demonstrating the fix. Added a primary React example that holds
-  the instance in a `useRef` (created lazily so it survives re-renders), bridges
-  `onMessagesChange` / `onLoadingChange` into `useState`, cleans up with
-  `chat.destroy()` on unmount, and renders messages plus a send handler — directly
-  resolving the "call once" footgun. Included a one-line Next.js note (same
-  component, keep the `'use client'` directive) and kept the existing
-  framework-agnostic example as the baseline.
-- 6496713: fix(bb-data): place shared-VPC Aurora in the subnets the VPC actually has
-  
-  When `Database` runs inside a bring-your-own VPC, its Aurora cluster was pinned
-  to `PRIVATE_ISOLATED` subnets. The VPC in every docs example
-  (`new ec2.Vpc(app, 'AppVpc', { maxAzs: 2, natGateways: 1 })`) has no isolated
-  tier, so following the documented setup and adding a `Database` failed synth
-  with "no isolated subnet groups in this VPC."
-  
-  Aurora is reached over the RDS Data API (HTTPS via the interface endpoint), not
-  a raw Postgres socket, so the placement tier does not affect reachability — it
-  only has to be a tier the VPC actually has. The shared-VPC path now prefers the
-  isolated tier when the VPC has one (keeping the DB off any NAT path) and falls
-  back to `PRIVATE_WITH_EGRESS` otherwise, via the VPC context's `selectSubnets`.
-  The standalone path is unchanged — it still builds its own VPC with a dedicated
-  isolated tier.
-  
-  This is a `patch` bump: pre-1.0, where this repo reserves `minor` for breaking
-  changes. The behavior change only affects the shared-VPC path that previously
-  failed synth, so it is strictly a fix. The umbrella `@aws-blocks/blocks` gets
-  the same bump because it re-exports `Database`.
-  
-  Also adds `Template.fromStack` unit coverage for `finalizeVpc` in
-  `@aws-blocks/core` — asserting the provisioned `AWS::EC2::VPCEndpoint` set, the
-  gateway/interface dedup, and the always-on CloudWatch Logs + SSM endpoints —
-  which previously had no test exercising the provisioning path.
-- 6496713: feat(core): constructor-forced VPC requirements, lazy VPC, and Database subnet control
-  
-  Continues the VPC review follow-ups (net-new, unreleased VPC feature).
-  
-  **Building Blocks declare VPC requirements via the constructor, not a method.**
-  `BuildingBlockScope` is no longer abstract: its constructor takes the block's VPC
-  requirements (a value, or a callback for values that depend on `fullId`) and
-  registers them in a central per-stack registry. This keeps the compile-time
-  forcing the previous `abstract getVpcRequirements()` provided — a block can't
-  silently omit its requirements — without a standing method on every subclass, and
-  gives the framework one place to read, deduplicate, and answer "does anything here
-  need a VPC?". All Building Blocks were migrated to pass requirements to `super()`.
-  
-  **VPC is now a derived resource, not a hard prerequisite.** A block that cannot
-  function without a VPC declares `requiresVpc: true`; when one is needed and the
-  customer didn't bring their own, Blocks lazily creates a single shared VPC
-  (generalizing the create-if-absent behavior `bb-data` already used for Aurora) and
-  emits a notice about the NAT cost. Setting `defaults.vpc = { network }` remains the
-  bring-your-own override.
-  
-  **`Database` accepts an optional `subnets` placement.** A CDK-free mirror of
-  `ec2.SubnetSelection` (tier as a string, subnets by id) lets you steer where the
-  Aurora cluster lands — for a bring-your-own VPC that lacks an isolated tier, or a
-  compliance requirement to use specific subnets. Omit it to keep the default
-  (prefer isolated, fall back to `private-with-egress`).
-- 6496713: fix(core): harden VPC integration — scoped endpoint SG, runtime-subnet validation, instructive subnet errors
-  
-  Second-pass hardening of VPC support based on review feedback.
-  
-  **Interface endpoints are no longer reachable from the whole VPC.** They now get
-  a dedicated security group that allows 443 only from the Blocks Lambda SG, and
-  the endpoints are created with `open: false` to suppress CDK's default
-  "allow 443 from the entire VPC CIDR" rule. On a bring-your-own VPC this stops
-  unrelated workloads from reaching every Blocks interface endpoint.
-  
-  **`VpcRequirements.subnetRole` is replaced by `requiresEgress`.** The old field
-  was declared but never consumed. `requiresEgress` expresses a real, validated
-  capability: whether the BB's parent runtime (the shared handler Lambda) must be
-  able to reach the internet. `finalizeVpc` validates it against the runtime's
-  actual placement and fails synth with an actionable message on a mismatch — it
-  never relocates the runtime (that's the customer's explicit choice).
-  `bb-distributed-data` (DSQL) declares `requiresEgress: true`, turning a
-  previously silent runtime failure (DSQL in isolated subnets deploys clean, then
-  every call times out) into a build-time error.
-  
-  **`VpcContext.selectSubnets` is now instructive.** It takes the requesting BB and
-  verifies the VPC actually has the requested subnet tier, throwing a BB-named,
-  actionable error instead of the opaque CDK "no subnet groups" error. It accepts
-  an explicit `{ fallback }` so a BB can opt into graceful degradation (e.g. Aurora
-  over the Data API works from `private-with-egress` when there is no isolated
-  tier); the downgrade is never silent. `bb-data` uses this.
-  
-  **Other fixes:** Lambda placement now fails fast with an actionable error when a
-  VPC has no private-with-egress tier and none was specified; `bb-data` drops its
-  unused 5432 ingress rule (Aurora is reached over the RDS Data API, not a socket);
-  removed `any` casts from the Lambda props and endpoint/CIDR handling; de-duplicated
-  the VPC/non-VPC branches in `BlocksStack`.
-  
-  All pre-1.0 `patch` bumps — no breaking changes to shipped, consumed API
-  (`subnetRole` had no consumers). The umbrella `@aws-blocks/blocks` re-exports the
-  affected types.
-- 6496713: fix(core): VPC review follow-ups — egress capability, endpoint trim, S3 gateway
-  
-  Refines VPC support based on review feedback (all changes to the net-new,
-  unreleased VPC feature).
-  
-  **`VpcRequirements.runtimeSubnet` becomes `requiresEgress?: boolean`.** A BB's
-  runtime need is a capability ("my code must reach the internet"), not a specific
-  subnet tier. Modeling it as a single role wrongly rejected a valid placement
-  (e.g. a BB needing egress placed in a `public` subnet). `finalizeVpc` now resolves
-  whether the runtime's placement actually provides egress — from the selected
-  subnets, not a guessed role — and validates `requiresEgress` against that. When
-  egress can't be determined (e.g. an imported VPC whose subnets aren't known at
-  synth) it warns rather than fabricating a pass/fail. `bb-distributed-data` (DSQL)
-  now declares `requiresEgress: true`.
-  
-  **SSM interface endpoint is no longer always provisioned.** Only `AppSetting` and
-  the auth blocks (which compose `AppSetting`) use SSM, so it now flows from Building
-  Block requirements. An app that uses neither no longer pays for an unused interface
-  endpoint. CloudWatch Logs stays always-on (every in-VPC Lambda needs it for log
-  delivery).
-  
-  **The S3 gateway endpoint is now always provisioned.** The runtime pulls config,
-  secrets, and migrations from S3 at cold start. Gateway endpoints are free
-  (route-table entries, no ENI), so this closes a real cold-start access gap at no
-  cost.
-- 302090a: Local dev server: handle raw-socket errors during the WebSocket upgrade instead of crashing.
-  
-  The `upgrade` handlers routed the HTTP upgrade without attaching an `'error'` listener to the raw `net.Socket` first. A stale WebSocket client that reset its connection inside the upgrade window emitted ECONNRESET on a socket with no handler, so Node's default unhandled-`'error'` behaviour killed the dev server process right after port bind. Both upgrade paths now attach `socket.on('error', () => socket.destroy())` as their first statement, the HTTP server answers malformed/aborted requests via a `clientError` handler, and the `noServer` `WebSocketServer` logs server-level errors rather than throwing. The fix is scoped to the vulnerable socket — a genuine error anywhere else still crashes as before.
-- Updated dependencies [7b86b8e]
-- Updated dependencies [4342149]
-- Updated dependencies [e2c3c62]
-- Updated dependencies [2806ae2]
-- Updated dependencies [f552ebe]
-- Updated dependencies [9aa0814]
-- Updated dependencies [012cd89]
-- Updated dependencies [81609a8]
-- Updated dependencies [5eee114]
-- Updated dependencies [d7312f9]
-- Updated dependencies [d7312f9]
-- Updated dependencies [21443ba]
-- Updated dependencies [acd1628]
-- Updated dependencies [6496713]
-- Updated dependencies [bd67438]
-- Updated dependencies [a47d71c]
-- Updated dependencies [0385f7e]
-- Updated dependencies [daf523a]
-- Updated dependencies [6496713]
-- Updated dependencies [6496713]
-- Updated dependencies [6496713]
-- Updated dependencies [6496713]
-- Updated dependencies [302090a]
-  - @aws-blocks/bb-auth-oidc@0.2.0
-  - @aws-blocks/bb-app-setting@0.3.0
-  - @aws-blocks/bb-dashboard@0.2.0
-  - @aws-blocks/bb-distributed-data@0.2.0
-  - @aws-blocks/core@0.5.0
-  - @aws-blocks/hosting@0.3.1
-  - @aws-blocks/bb-kv-store@0.2.0
-  - @aws-blocks/auth-common@0.1.8
-  - @aws-blocks/bb-agent@0.4.1
-  - @aws-blocks/bb-async-job@0.2.1
-  - @aws-blocks/bb-auth-basic@0.1.9
-  - @aws-blocks/bb-auth-cognito@0.1.10
-  - @aws-blocks/bb-cron-job@0.2.1
-  - @aws-blocks/bb-data@0.3.0
-  - @aws-blocks/bb-distributed-table@0.2.0
-  - @aws-blocks/bb-email-client@0.1.7
-  - @aws-blocks/bb-file-bucket@0.2.1
-  - @aws-blocks/bb-knowledge-base@0.2.4
-  - @aws-blocks/bb-lambda-compute@0.5.0
-  - @aws-blocks/bb-logger@0.2.0
-  - @aws-blocks/bb-metrics@0.1.7
-  - @aws-blocks/bb-realtime@0.2.1
-  - @aws-blocks/bb-tracer@0.2.0
+- 7b86b8e: `cognitoFederated()` registers the identity provider with a deploy-time custom resource, so the stack deploys instead of failing at change-set creation. `@aws-blocks/bb-app-setting` exports `SECRETS_BULK_CONSTRUCT_ID`, the construct id of the shared per-stack secret-init custom resource.
+- 4342149: `bb-dashboard` declares its `@aws-blocks/bb-lambda-compute` devDependency as `^0.4.0`, with no runtime or API change.
+- e2c3c62: `DistributedDatabase` re-issues the DSQL role grant during a deploy that replaces the app's IAM role. Before, every query failed with SQLSTATE `28000` after the role was replaced, as happens when an upgrade of `@aws-blocks/core` moves the app to the shared `BlocksRole`.
+- f552ebe: `blocks-generate-spec` keeps the parameter and result schemas of an `ApiNamespace` that is built in a factory, destructured, and then exported, such as `const { api } = new Factory().build()`.
+- 9aa0814: `blocks-generate-spec` keeps the schemas of two `ApiNamespace`s apart when they share a method name, such as `widgets.create` and `subscriptions.create`. Before, one overwrote the other in the generated OpenRPC document.
+- 81609a8: `KVStore.put` accepts `ifNotExists` and `ifValueEquals` together. The write succeeds when the key is absent or its current value matches.
+- 5eee114: Every published package carries an npm `keywords` array with the shared `aws-blocks` tag, so `npm search keywords:aws-blocks` finds it.
+- 21443ba: Optimistic-concurrency and conditional-write conflicts reach clients as JSON-RPC error code 409 instead of 500. Code that matches conflicts by name with `isBlocksError` is unaffected, but code that branched on `error.status === 500` now sees `409`.
+- acd1628: A RawRoute registered through one copy of `@aws-blocks/core` is dispatched by a duplicate copy instead of silently returning 404. Unmatched routes log a diagnostic, and a duplicate core copy warns once.
+- 6496713: Replaces `registerVpcEndpoint` with `registerVpcGatewayEndpoint` and `registerVpcInterfaceEndpoint`, and reduces `BlocksVpcOptions` to `{ network, subnets?, provisionEndpoints? }`.
+- bd67438: `stubIdp()` takes an optional `users?: StubUser[]` to declare test users inline. Inline `users` take precedence over `users.json` and the built-in default.
+- a47d71c: A duplicate-key violation in `@aws-blocks/bb-data` or `@aws-blocks/bb-distributed-data` reaches clients as JSON-RPC error code 409 instead of 500. If your code checks `error.status === 500` for these conflicts, check for `409` or match by name with `isBlocksError`.
+- 0385f7e: `UseChatOptions.api.sendMessage` and `resume` are typed to return `Promise<unknown>` instead of `Promise<void>`, so you can pass a backend method that returns an object without a wrapper.
+- daf523a: The `useChat` docs have a React example that holds the instance in a `useRef` and cleans up with `chat.destroy()` on unmount.
+- 6496713: `Database` in a bring-your-own VPC places its Aurora cluster in the isolated subnets when the VPC has them, and in `PRIVATE_WITH_EGRESS` subnets otherwise. Synth no longer fails with "no isolated subnet groups in this VPC".
+- 6496713: A Building Block passes its VPC requirements to the `BuildingBlockScope` constructor, and Blocks creates one shared VPC when a block declares `requiresVpc: true` and you bring none. `Database` accepts an optional `subnets` placement for its Aurora cluster.
+- 6496713: Interface endpoints accept 443 only from the Blocks Lambda SG instead of the whole VPC CIDR. Replaces `VpcRequirements.subnetRole` with `requiresEgress`, and synth fails with a clear error when the runtime's placement has no egress or the VPC lacks a requested subnet tier.
+- 6496713: Replaces `VpcRequirements.runtimeSubnet` with `requiresEgress?: boolean`. The SSM interface endpoint is provisioned only when a Building Block needs it, and the S3 gateway endpoint is always provisioned.
+- 302090a: The local dev server no longer crashes when a WebSocket client resets its connection during the upgrade.
 
 ## 0.5.0
 
 ### Minor Changes
 
-- 9111c0c: feat(bb-agent): cap model and tool calls per turn to bound runaway cost
-  
-  Adds two per-turn safety caps to `AgentConfig`, both defaulting to `20`:
-  
-  - `maxLlmCalls` — the maximum number of model (Bedrock) invocations in a single
-    turn. Model calls are the unit Bedrock bills for, so this is the most direct
-    guard against an agent that loops its reason→act cycle indefinitely; because
-    every tool round needs a model call, it transitively bounds tool loops too.
-  - `maxToolIterations` — the maximum number of tool calls in a single turn
-    (parallel tool batches count each call).
-  
-  When either cap is exceeded the turn is cancelled and the client receives an
-  `error` chunk (so `complete()` rejects) instead of `done`. Both caps are
-  enforced with in-loop Strands hooks, so they work identically on every compute
-  target with no cross-process signaling.
-  
-  Behavior change: turns are now capped at 20 model calls and 20 tool calls by
-  default. This is generous for a single turn, but agents that legitimately reason
-  over many steps or chain many tools must raise `maxLlmCalls` /
-  `maxToolIterations`, or set a cap to `false` to disable it. The caps bound call
-  *count*, not tokens or wall-clock — pair them with a billing or CloudWatch alarm
-  on Bedrock spend for real cost protection.
-  
-  This is a `minor` bump. Every package here is pre-1.0, where `minor` is this
-  repo's signal for a change that can alter existing behavior. The two options are
-  new and optional and there's an opt-out (raise the cap, or set it to `false`),
-  but the new default changes the runtime behavior of every existing agent — a
-  turn that legitimately exceeds 20 model or tool calls is now cut off unless the
-  customer opts out — so it ships as `minor` rather than `patch` to surface that
-  clearly. The counts cover a whole logical turn: they live in the agent's
-  persisted session state, and the per-turn reset is keyed on a turn id applied
-  lazily (the session snapshot is restored inside `stream()`, so an up-front reset
-  would be overwritten and the budget would leak into the next turn), so a turn
-  paused on a human-in-the-loop interrupt keeps its budget across `resume()` while
-  a new message always starts a fresh one. A cap value must be a positive integer
-  or `false`; anything else throws `InvalidModelConfigException`. The umbrella
-  `@aws-blocks/blocks` gets the same bump because it re-exports `AgentConfig`.
-- c45eb92: Extend stack-wide `BlocksDefaults` (introduced in the Infrastructure Options work) with three additive fields, and adopt them across the Blocks-managed infrastructure. Each field is read independently via `option ?? scope.defaults.field` — a per-block option always wins, and no field is derived from another.
-  
-  `@aws-blocks/core/cdk` now adds to `BlocksDefaults` (and both `BlocksPresets`):
-  
-  - `logRetention: RetentionDays` — how long Blocks-managed CloudWatch log groups keep events. Preset sandbox `ONE_WEEK`, production `ONE_YEAR`.
-  - `throttling: { rateLimit, burstLimit }` — request-rate limits applied to every Blocks API Gateway stage. Preset sandbox `200 / 400`, production `1000 / 2000`.
-  - `accessLogging: boolean` — structured JSON access logs on every Blocks API Gateway stage. **Off by default in both presets** (opt-in), because enabling it mutates the account/region-level API Gateway CloudWatch role singleton.
-  
-  Also newly exported from `@aws-blocks/core/cdk`: the `BlocksThrottling` type and `ensureApiGatewayAccount()` (provisions the account-level API Gateway CloudWatch Logs role once per stack). `Scope` gains a `handlerLogGroup` getter for the shared handler log group.
-  
-  **Log retention** — Blocks-managed log groups now follow `defaults.logRetention` instead of AWS's infinite default: the shared handler Lambda (now owned by `BlocksStack`/`BlocksBackend` as `scope.handlerLogGroup`), the `bb-distributed-table` GSI-manager Lambdas, the `bb-distributed-data` DSQL migration Lambda, the `bb-data` Aurora migration Lambda, and the `bb-app-setting` secret-init Lambda. `bb-logger` reconfigures the shared handler group's retention — **only when an explicit per-Logger `retention` is set** (a bare `Logger` no longer writes it back, so it can't clobber another Logger's value) — rather than creating its own `/aws/lambda/<fn>` group. (Note: the framework `custom-resources.Provider` Lambdas these BBs wrap still use AWS's default retention — the L2 `Provider` exposes no log-group/retention override.)
-  
-  **Throttling** — applied to the core REST API stage and the `bb-realtime` WebSocket stage. On a WebSocket stage the throttle unit is messages/second across the connection.
-  
-  **Access logging** — when enabled, each stage writes structured JSON access logs to a dedicated CloudWatch log group (retention = `defaults.logRetention`, removal policy = `defaults.removalPolicy` so production **RETAIN**s the audit trail on teardown). The account-level API Gateway CloudWatch Logs role is provisioned once per stack and shared across stages.
-  
-  **⚠️ Behavior changes on upgrade:**
-  - **Throttling now caps the core REST API and WebSocket stages.** Before this change these stages had no stage-level throttle (they ran at the API Gateway account default, ~10k rps). After upgrade, sandbox is capped at 200 rps / 400 burst and production at 1000 rps / 2000 burst. Apps serving above the production ceiling will see `429`s — raise it with a per-stack `throttling` override (`defaults: { ...BlocksPresets.production, throttling: { rateLimit, burstLimit } }`).
-  - **The shared handler Lambda log group changes.** The handler previously logged to Lambda's auto-created `/aws/lambda/<fn>` group (infinite retention); it now logs to a framework-owned group with the default retention. On upgrade the old auto group is left orphaned in CloudWatch (unmanaged, still infinite) — delete it manually if you want its history/cost gone. Likewise a `bb-logger`-created retention group from a prior version is replaced.
-  - **Access logging** is **opt-in (off in both presets)**. When enabled it requires the account-level API Gateway CloudWatch Logs role — an account/region-level singleton, so enabling it is safe for **one Blocks stack per region** (see `ensureApiGatewayAccount()` for the multi-stack teardown caveat). It defaults off (rather than on for production) so an upgrade never mutates that account-wide singleton without an explicit opt-in.
-  - **`BlocksDefaults` gains three required fields** (`logRetention`, `throttling`, `accessLogging`). Apps that spread a `BlocksPresets` preset (the documented path) are unaffected; code that hand-rolls a literal `BlocksDefaults` object will need to add the new fields to compile.
-  
-  `bb-dashboard` now points its log widgets at the framework-owned handler log
-  group (`scope.handlerLogGroup.logGroupName`) instead of reconstructing
-  `/aws/lambda/<fn>` — the handler now writes to a dedicated group with a
-  CDK-generated name, so the old convention would leave the "Recent Errors" /
-  "Log Volume" widgets querying an empty group.
-  
-  Hosting adoption of these defaults (SSR REST API + compute log groups) ships in a separate change.
-- 4a830a6: feat: route event-block resources to their resolved compute
-  
-  AsyncJob, CronJob, and Realtime now attach their compute-bound resources to a
-  compute resolved at synth rather than the stack's shared handler:
-  
-  - AsyncJob attaches its SQS event source to the resolved compute's function;
-  - CronJob points its EventBridge Scheduler target at the resolved compute's function;
-  - Realtime binds its shared WebSocket API integrations to the stack's **default**
-    compute (its routes are a stack-level singleton) and grants `postToConnection`
-    to the shared execution role, so `publish()` works from any compute.
-  
-  Each block requires a Lambda compute today and fails at synth with a typed
-  `UnsupportedCompute` error (assertable via `isBlocksError`) on any other type.
-  The check uses a duplicate-copy-safe brand (`LambdaCompute.isLambdaCompute`,
-  backed by a `Symbol.for` marker) instead of `instanceof`, so it does not misfire
-  when two copies of `bb-lambda-compute` resolve in one dependency tree.
-  
-  On the default single-Lambda setup the resolved/default compute is the stack's
-  default, whose function is the shared handler — so this is non-breaking with no
-  change to synthesized infrastructure. AsyncJob also grants SQS send to the shared
-  execution role rather than the handler directly.
-  
-  New public surface (hence `minor`):
-  
-  - `@aws-blocks/core` exports `blocksError(name, message)` (the producer half of
-    the `isBlocksError` contract) and `sanitizeConfigKey(id)` from `./bb-utils`
-    (the single env-var-key sanitizer both config writers and runtime readers use).
-  - `@aws-blocks/bb-lambda-compute` adds a `./cdk` subpath exposing the CDK-typed
-    `LambdaCompute` and its `LambdaCompute.isLambdaCompute` guard.
-  - `bb-async-job` / `bb-cron-job` / `bb-realtime` add an `UnsupportedCompute`
-    error member.
-  
-  `@aws-blocks/bb-agent` builds AsyncJob and Realtime internally, so its CDK test
-  moves onto the `BlocksStack.create` harness instead of a handler-only stub.
-  Test-only change — no runtime behavior change to the Agent.
-- f2f186c: fix(hosting): DeleteOldBuilds no longer expires the build that is currently served (#480)
-  
-  The `DeleteOldBuilds` S3 lifecycle rule expired every object under `builds/`
-  after `buildRetentionDays` (default 30), including the build that CloudFront KVS
-  `meta.b` currently points to. An app that did not deploy within the retention
-  window had its live build's objects expired out from under an otherwise-healthy
-  stack — the router kept rewriting to the now-empty prefix, so every static path
-  returned 403 (hosting ≤ 0.1.4) or 404 (≥ 0.1.5) while the API path stayed 200.
-  Recovery required a redeploy.
-  
-  **Fix.** The lifecycle rule now matches only objects tagged
-  `aws-blocks:build-state=superseded`. At the KVS cutover, after the pointer flips
-  to the new build, the cutover handler tags the *outgoing* build's objects
-  superseded (best-effort; list + tag/untag only — the handler is granted **no** S3
-  delete-object permission). The live build is never tagged, so it is never expired,
-  regardless of deploy cadence. Superseded builds are still cleaned up after
-  `buildRetentionDays`. S3 lifecycle `TagFilters` are inclusion-only (there is no
-  "NOT tagged" predicate), which is why the superseded build is tagged rather than
-  the live build excluded.
-  
-  **Rollback-safety hardening.** The same cutover also *clears* the build-state tag
-  on the *incoming* build's objects, symmetric to tagging the outgoing one. Without
-  this, a rollback that re-points `meta.b` back to a retained build that was tagged
-  superseded by an earlier cutover would hand the now-live build to
-  `DeleteOldBuilds` — #480 again. Clearing is best-effort and uses
-  `s3:DeleteObjectTagging` (tags only, never objects).
-  
-  **`buildRetentionDays` is now configurable from `@aws-blocks/core`.** Previously
-  `HostingProps` dropped it (only `retainOnDelete` was forwarded), so the only way
-  to change retention was an L1 bucket override. It now flows through to the
-  hosting bucket lifecycle rule. Must be at least `skewProtection.maxAge`
-  (converted to days) or synth throws `InvalidSkewProtectionMaxAgeError`, as
-  before.
-  
-  **New advisory guard.** An optional `storage.deployIntervalDays` hint emits a
-  synth-time **warning** (never an error) when the deploy cadence is at or beyond
-  `buildRetentionDays`, i.e. when superseded builds could age out before the next
-  deploy and shrink the rollback window. The live build is unaffected, so this is
-  a rollback-window note, not a correctness gate.
-  
-  Pre-1.0 `minor` per this repo's convention: the change alters the synthesized
-  lifecycle rule and the `KvKeys` custom resource (a benign in-place bucket-config
-  + Lambda-role update on the next deploy; no bucket replacement), and adds a new
-  IAM grant (`s3:ListBucket` + `s3:PutObjectTagging` + `s3:DeleteObjectTagging`,
-  scoped to `builds/*`) to the
-  cutover handler. Build artifacts uploaded before the upgrade carry no
-  `build-state` tag and are therefore never expired by the new rule — including
-  the live build — so the upgrade cannot delete a running build; from the next
-  deploy onward each superseded build is tagged and reclaimed normally.
-- 46b7c89: Generate the local `aws-blocks` package's client entry point on fresh checkouts, under the correct export conditions.
-  
-  The templates declare `./client.js` as the package's `browser`/`import` entry and gitignore it as generated, so a scaffold built on any machine other than the one that scaffolded it failed to resolve the package, and `cdk synth` failed with it (the Hosting block builds the frontend during synthesis).
-  
-  `@aws-blocks/blocks` gains a `blocks-generate-client` bin (mirroring `blocks-generate-spec` and `blocks-vendorize`) that spawns the core generator worker with `--conditions=aws-runtime`, so the emitted client imports `aws-middleware` rather than `mock-middleware` regardless of how the hook is invoked. `@aws-blocks/core` exports the existing `generate-client-worker` subpath so the bin can resolve it. The templates wire `"prebuild": "blocks-generate-client"` (including `backend`, where the hook is dormant until a `build` script exists) and gitignore `.hosting/`, the Vite output written during synthesis.
-- 2cb9d74: refactor(bb-agent): remove inert `structuredOutput` field from `AgentConfig`
-  
-  `AgentConfig` declared `structuredOutput?: z.ZodType`, but the field was never
-  implemented, read, or consumed anywhere — no JSDoc, no consumer, no docs, no
-  tests. It advertised a capability that does not exist, so setting it was a silent
-  no-op. The declaration is removed (along with its line in the generated
-  `API.md` report); no runtime behavior changes, because nothing ever read it.
-  
-  Structured output remains a planned future LLM-BB feature, tracked separately.
-  This change only deletes the dead placeholder surface — it does not add or design
-  any real structured-output support.
-  
-  This is a `minor` bump. Removing a property from an exported interface is a
-  breaking change to the public type surface, but every package here is pre-1.0,
-  where this repo's convention is that `minor` — not `major` — is the signal for a
-  breaking or behavior-altering change (see the `maxLlmCalls`/`maxToolIterations`
-  caps, which shipped as `minor` for exactly that reason). Practically the blast
-  radius is a compile error only: code that set `structuredOutput` was already
-  getting no-op behavior, so the error points at configuration that never did
-  anything and the fix is to delete it. The umbrella `@aws-blocks/blocks` gets the
-  same bump because it re-exports `AgentConfig`.
+- 9111c0c: Adds `maxLlmCalls` and `maxToolIterations` to `AgentConfig`, which cap model and tool calls per turn and both default to `20`. A turn over a cap is cancelled with an `error` chunk, so raise the cap or set it to `false` for agents that need more.
+
+- c45eb92: **Breaking: `BlocksDefaults` gains three required fields, `logRetention`, `throttling`, and `accessLogging`, and the presets now throttle the API stages and replace the shared handler Lambda log group.**
+
+  To upgrade:
+
+  1. Add the three fields to any hand-written literal `BlocksDefaults` object, which is not needed when you spread a `BlocksPresets` preset.
+  2. If your app serves above 1000 rps / 2000 burst in production, raise the limit with `defaults: { ...BlocksPresets.production, throttling: { rateLimit, burstLimit } }`.
+  3. Delete the old `/aws/lambda/<fn>` log group manually if you want its history gone.
+
+  Sandbox is capped at 200 rps / 400 burst, and Blocks-managed log groups keep events for `ONE_WEEK` in sandbox and `ONE_YEAR` in production.
+
+- 4a830a6: AsyncJob, CronJob, and Realtime attach their resources to a compute resolved at synth, and fail synth with an `UnsupportedCompute` error on anything but a Lambda compute. `@aws-blocks/core` exports `blocksError(name, message)` and `sanitizeConfigKey(id)`.
+- f2f186c: The `DeleteOldBuilds` lifecycle rule expires only superseded builds after `buildRetentionDays`, never the build that is currently served. `buildRetentionDays` is now configurable from `@aws-blocks/core`.
+- 46b7c89: Adds a `blocks-generate-client` bin to `@aws-blocks/blocks` that generates the local `aws-blocks` package's client entry point. The templates run it as `"prebuild": "blocks-generate-client"`, so a fresh checkout resolves the package and `cdk synth` no longer fails.
+- 2cb9d74: **Breaking: `structuredOutput` is removed from `AgentConfig`.** The field never did anything, so delete it from your configuration.
 
 ### Patch Changes
 
-- fe0f04a: fix(blocks): drop `jobQueueUrl` from the `Agent` `getSdkIdentifiers` overload
-  
-  The Agent BB no longer runs its loop on an internal AsyncJob (it moved to a Bedrock AgentCore Runtime),
-  so it no longer registers a `jobQueueUrl` identifier. The umbrella `getSdkIdentifiers(agent)` overload
-  still declared it, promising a field that resolves to `undefined` at runtime. Remove it; the overload
-  now returns only `conversationsTableName`, `messagesTableName`, `sessionBucketName`, `realtimeWsUrl`,
-  and `realtimeCallbackUrl`.
+- fe0f04a: Removes `jobQueueUrl` from the `Agent` `getSdkIdentifiers` overload, because the field resolved to `undefined` at runtime. The overload returns `conversationsTableName`, `messagesTableName`, `sessionBucketName`, `realtimeWsUrl`, and `realtimeCallbackUrl`.
 - 585feea: Document AuthCognito setAuthState error-state semantics, including retriable challenge failures and CodeMismatch handling.
-- 64ddd74: refactor(core): retarget the config registry to the shared role and every compute
-  
-  `finalizeConfigRegistry` no longer takes a single handler function. It now takes
-  the owning construct plus the shared execution role and the stack's computes
-  (`finalizeConfigRegistry(root, executionRole, computes)`) and:
-  
-  - grants `s3:GetObject` on the config object **once to the shared execution
-    role** instead of to one function's role, so every compute that assumes the
-    role can read it; and
-  - stamps `BLOCKS_CONFIG_BUCKET` / `BLOCKS_CONFIG_KEY` on **every compute** via
-    `compute.setEnv(...)` rather than on a single hardcoded handler.
-  
-  Adds a per-stack compute registry (`registerCompute` / `getComputes`): computes
-  self-register on their owning stack in the `Compute` base constructor (state
-  keyed on the stack, resolved via `cdk.Stack.of()`, like the config registry), so
-  a multi-stack synth keeps each stack's computes isolated. `create()` reads the
-  registry directly via `getComputes(stack)`.
-  
-  Behavior-preserving for the default single-compute app: the same config object
-  is written to S3, the same two coordinates reach the runtime, and the same
-  `s3:GetObject` permission is available — now via the shared role. Internal
-  refactor; no public API or runtime-config-loading change.
-- 165093b: `CronJob`: validate the schedule (and timezone) at synth so an invalid expression fails fast instead of after minutes of deploy.
-  
-  The CDK layer passed `schedule`/`timezone` straight into the EventBridge `CfnSchedule` with no validation, so an invalid expression — e.g. `rate(10 seconds)` (EventBridge's minimum is 1 minute) or a malformed `cron(...)` — passed `cdk synth` and was only rejected by EventBridge minutes into provisioning. The mock already validated these, so local dev and deploy diverged.
-  
-  The schedule parser and timezone check are now a shared `schedule` module used by both the mock and the CDK construct. `CronJob`'s constructor validates up front and throws `CronJobErrors.InvalidSchedule` / `CronJobErrors.InvalidTimezone` at synth, before any infrastructure is created.
-  
-  The synth gate is deliberately lenient for `cron(...)` — it checks the 6-field shape and defers field-level semantics (`L`/`W`/`#`, year fields, named days) to EventBridge — so it never rejects an advanced-but-valid schedule. The local mock, which must actually simulate the schedule, still can't model those forms; it now throws the new `CronJobErrors.ScheduleNotSupported` (rather than `InvalidSchedule`) for them, so local dev doesn't call a deployable schedule "invalid". No behavior change for valid, mock-supported schedules.
-- 8de4a56: `DistributedTable` mock: order GSI sort-key ties deterministically to match DynamoDB.
-  
-  When a GSI sort key was shared by multiple items, the mock's `query` fell back to Map insertion order for the tied rows — so results depended on write order / disk-reload order and diverged from deployed behavior. The mock now tie-breaks on the base-table primary key (partition key, then sort key), matching DynamoDB's observed ordering for index rows with equal sort keys, and reverses the whole order (ties included) under `order: 'desc'`. AWS doesn't document a contractual guarantee for the tie order, so the mock is intentionally deterministic even where DynamoDB's contract is unspecified. No change for unique sort keys.
-- Updated dependencies [9111c0c]
-- Updated dependencies [fe0f04a]
-- Updated dependencies [1b66571]
-- Updated dependencies [d8a3901]
-- Updated dependencies [585feea]
-- Updated dependencies [64ddd74]
-- Updated dependencies [df667c5]
-- Updated dependencies [df667c5]
-- Updated dependencies [64ddd74]
-- Updated dependencies [df667c5]
-- Updated dependencies [646614b]
-- Updated dependencies [165093b]
-- Updated dependencies [ed158cf]
-- Updated dependencies [c45eb92]
-- Updated dependencies [8de4a56]
-- Updated dependencies [4a830a6]
-- Updated dependencies [f2f186c]
-- Updated dependencies [46b7c89]
-- Updated dependencies [1da58fd]
-- Updated dependencies [4b74c7f]
-- Updated dependencies [2cb9d74]
-- Updated dependencies [1da58fd]
-  - @aws-blocks/bb-agent@0.4.0
-  - @aws-blocks/bb-file-bucket@0.2.0
-  - @aws-blocks/bb-auth-cognito@0.1.9
-  - @aws-blocks/bb-knowledge-base@0.2.3
-  - @aws-blocks/core@0.4.0
-  - @aws-blocks/bb-cron-job@0.2.0
-  - @aws-blocks/bb-data@0.2.7
-  - @aws-blocks/bb-logger@0.1.6
-  - @aws-blocks/bb-realtime@0.2.0
-  - @aws-blocks/bb-distributed-table@0.1.7
-  - @aws-blocks/bb-distributed-data@0.1.8
-  - @aws-blocks/bb-app-setting@0.2.1
-  - @aws-blocks/bb-dashboard@0.1.5
-  - @aws-blocks/bb-lambda-compute@0.4.0
-  - @aws-blocks/bb-async-job@0.2.0
-  - @aws-blocks/hosting@0.3.0
-  - @aws-blocks/auth-common@0.1.7
-  - @aws-blocks/bb-auth-basic@0.1.8
-  - @aws-blocks/bb-auth-oidc@0.1.10
-  - @aws-blocks/bb-email-client@0.1.6
-  - @aws-blocks/bb-kv-store@0.1.8
-  - @aws-blocks/bb-metrics@0.1.6
-  - @aws-blocks/bb-tracer@0.1.8
+- 64ddd74: An internal refactor makes `finalizeConfigRegistry` grant `s3:GetObject` on the config object to the shared execution role and set `BLOCKS_CONFIG_BUCKET` and `BLOCKS_CONFIG_KEY` on every compute.
+- 165093b: `CronJob` validates the schedule and timezone at synth and throws `CronJobErrors.InvalidSchedule` or `CronJobErrors.InvalidTimezone` before any infrastructure is created. The local mock throws the new `CronJobErrors.ScheduleNotSupported` for valid `cron(...)` forms it cannot simulate.
+- 8de4a56: The `DistributedTable` mock orders items that share a GSI sort key by the base-table primary key, matching DynamoDB, instead of by insertion order.
 
 ## 0.4.0
 
 ### Minor Changes
 
-- 08ab129: Add `pointInTimeRecovery: boolean | { retentionDays: number }` to `BlocksDefaults` (and to `BlocksPresets`: `true` in `production`, `false` in `sandbox`).
-  
-  This extends the stack-wide infrastructure-defaults posture with the continuous-backup knob, so a Building Block whose service supports it (DynamoDB Point-in-Time Recovery) can resolve its default from `scope.defaults.pointInTimeRecovery` — read independently, the same way as `removalPolicy` and `deletionProtection`. `true` enables backups with the service default window, `false` disables them, and `{ retentionDays: n }` pins the window (the block validates `n` against its service's range) — on/off and window are one field since a window only means anything when backups are on. Blocks whose service has no equivalent simply ignore it. `bb-distributed-table` is the first consumer.
-  
-  > The property **name** (`pointInTimeRecovery`) and its `{ retentionDays }` shape are a public `@aws-blocks/core/cdk` surface addition and want API-BR sign-off before release.
+- 08ab129: Adds `pointInTimeRecovery: boolean | { retentionDays: number }` to `BlocksDefaults` and `BlocksPresets`. The preset value is `true` in `production` and `false` in `sandbox`.
 
 ### Patch Changes
 
-- 1ff9d03: `AppSetting`: support a customer-managed KMS key for secrets via `kmsKeyArn`.
-  
-  Secret (`SecureString`) parameters were always encrypted with the default `aws/ssm` AWS-managed key, so their decrypt scope couldn't be controlled (e.g. for cross-account access or a dedicated key policy). Passing `kmsKeyArn` (also accepted by `AppSetting.fromExisting`) now encrypts the secret with that customer-managed key:
-  
-  - the bulk-init Custom Resource creates the parameter with the CMK (`KeyId`);
-  - the shared handler is granted `kms:Decrypt`/`Encrypt` scoped to that specific key ARN (instead of the `aws/ssm` `ViaService` wildcard);
-  - the runtime `put()` re-specifies the key on overwrite so it doesn't silently fall back to `aws/ssm`;
-  - adding/changing/removing `kmsKeyArn` on an already-deployed secret re-encrypts its current value under the new key at deploy time, so decryption keeps working after a key rotation.
-  
-  `kmsKeyArn` is only valid with `secret: true` and must be a non-empty ARN. The default (no `kmsKeyArn`) is unchanged.
-- 5798492: feat(bb-async-job): batch SQS messages by default, with a configurable batching window
-  
-  `AsyncJob` triggered its Lambda with `batchSize: 1`, so every queued job cost a
-  full invocation. The default is now `batchSize: 10` with a new
-  `maxBatchingWindowSeconds` option (0–300, default 5) that trades latency for
-  fuller batches. SQS partial batch failure reporting is always enabled, so only
-  the failed records of a batch are redelivered.
-  
-  Both options are now range-checked in the `AsyncJob` constructor, so an
-  out-of-range value fails fast at synth time with `InvalidOptionException` naming
-  the option instead of surfacing as an opaque CloudFormation error mid-deploy:
-  `batchSize` must be 1–10 without a batching window (1–10000 with one), and
-  `maxBatchingWindowSeconds` must be 0–300.
-  
-  Retry semantics are unchanged. SQS tracks `ApproximateReceiveCount` per message
-  and partial batch responses redeliver only failed records, so `maxRetries` still
-  means "attempts for this message" and the DLQ `maxReceiveCount` keeps its
-  meaning at any batch size.
-  
-  This is a `patch` bump. Every package here is pre-1.0, where a `minor` bump is
-  this repo's signal for a breaking change; this change is not breaking — the new
-  default is a behavior change with an opt-out (`batchSize: 1` /
-  `maxBatchingWindowSeconds: 0`), and both options are new and optional. The
-  umbrella `@aws-blocks/blocks` gets the same bump because it re-exports
-  `AsyncJob` and `AsyncJobOptions`.
-  
-  `@aws-blocks/core/cdk` now exports `SHARED_HANDLER_TIMEOUT_SECONDS`, the shared
-  handler Lambda's timeout, so resources that must size their own timeouts against
-  it stop re-hardcoding `900`.
-  
-  The main queue's visibility timeout is now `SHARED_HANDLER_TIMEOUT_SECONDS + maxBatchingWindowSeconds`
-  seconds instead of a flat `900`. A message becomes invisible when the poller
-  receives it, before the batching window elapses and before the handler runs, so
-  a flat 900s let SQS redeliver a message whose invocation was still running.
-  
-  `bb-agent` opts out of the new defaults with `batchSize: 1` and
-  `maxBatchingWindowSeconds: 0`. It submits an internal job per interactive agent
-  turn (plus a second on HITL resume) and the caller is blocked on that job
-  starting, so a batching window would add up to 5s of latency to a human-facing
-  path; `batchSize: 1` also keeps one failing turn from sharing a batch with
-  others, which matters because the handler is not idempotent. Both the runtime
-  and CDK construction sites set the same options so they synthesize an identical
-  event source mapping.
-- ca8cfb6: feat(bb-async-job): submitBatch auto-chunks batches larger than SQS limits
-  
-  `submitBatch` previously rejected any batch over 10 payloads with
-  `BatchTooLarge`, so a caller with more than 10 jobs had to reimplement SQS's
-  chunking rules by hand. It now accepts up to 10,000 payloads and packs them
-  into `SendMessageBatch` requests bounded by both SQS per-request limits — at
-  most 10 entries and at most 256 KB of aggregate message body — sent with
-  bounded concurrency (at most 5 requests in flight) rather than one long serial
-  loop. Each batch entry's `Id` is the payload's original index, so the returned
-  `jobIds` stay in input order and every id is the same SQS `MessageId` that
-  `getStatus()` / `waitUntilComplete()` look up. `BatchTooLarge` is now thrown
-  only when a batch exceeds the 10,000-payload soft cap — a guardrail against a
-  single call fanning out to an unbounded number of SQS requests.
-  
-  A batch spanning multiple chunks is **not atomic**: an earlier chunk can land
-  before a later one fails. The all-or-nothing signal is unchanged — a partial
-  failure still throws `BatchSubmitFailed` — but the thrown error (now a typed
-  `BatchSubmitFailedError`) reflects the partial reality across all chunks:
-  `.jobIds` carries the real `MessageId` for every entry that made it onto the
-  queue (with `null` at each failed index) and `.failed[]` lists every failure
-  sorted by index, so a caller can retry only the failed indexes instead of
-  re-submitting the whole batch. Two failure kinds feed `.failed[]`: an
-  entry-level rejection is scoped to its index, while a transport-level `send()`
-  rejection (throttling, connection, auth) fails that whole chunk and
-  short-circuits the chunks not yet started (`code: 'BatchSubmitAborted'`) instead
-  of hammering an unhealthy endpoint. An entry SQS returns in neither list becomes
-  a `MissingResult` failure so a `null` id never escapes as a success.
-  
-  On full success the `trackStatus` write is now best-effort — a failure recording
-  `queued` (e.g. DynamoDB throttling on a large fan-out) is logged rather than
-  thrown, since the handler backfills the record anyway; otherwise a bookkeeping
-  error would make a caller re-submit an already-enqueued batch. `recordQueuedBatch`
-  also issues its conditional writes in groups of 25 (mirroring `BatchWriteItem`)
-  rather than one unbounded `Promise.all`.
-  
-  The mock runtime submits one message at a time and never partially fails, so the
-  transport/abort paths are AWS-only; it enforces the same soft cap and validates
-  every payload before enqueuing any, matching the AWS runtime.
-  
-  This is a `patch` bump: pre-1.0, this repo uses `minor` to signal a breaking
-  change, and this is not breaking — a batch of ≤10 behaves exactly as before, no
-  public type changed (`BatchSubmitFailedError` is additive), and the previous
-  `BatchTooLarge` threshold simply moved from 10 to 10,000. `@aws-blocks/blocks`
-  gets the same bump because it re-exports `AsyncJob`.
-- f00adb0: feat(core): resolve `Scope.compute`; the default compute owns the handler + gateway
-  
-  Add a `Scope.compute` getter that resolves the compute a block runs on: the
-  nearest `_compute` assigned on the block or an ancestor scope, else the owning
-  stack/backend's default compute.
-  
-  The default is a `LambdaCompute` that now **owns** the Lambda function + API
-  Gateway. `setupBlocksInfra` no longer creates them; `BlocksStack` /
-  `BlocksBackend` expose `handler` / `gateway` / `apiUrl` as getters that delegate
-  to the default compute. The compute is created in `create()` before the backend
-  module is imported, so a block reading `this.compute` in its constructor
-  resolves to it. `_compute` is internal (no public option yet).
-  
-  Core no longer imports a concrete compute: `create()` requires a
-  `defaultComputeFactory` on its props (`CoreBlocksStackProps` /
-  `CoreBlocksBackendProps` — the public `BlocksStackProps` / `BlocksBackendProps`
-  plus that factory) and calls it to build the default. The umbrella
-  `@aws-blocks/blocks` supplies `LambdaCompute` by spreading the factory onto the
-  props in a thin `create()` wrapper, so apps built on `@aws-blocks/blocks` are
-  unaffected — their call site is unchanged.
-  
-  **Breaking (direct `@aws-blocks/core` consumers only):** core no longer provides
-  a built-in default compute. `BlocksStack.create()` / `BlocksBackend.create()`
-  now require a `defaultComputeFactory` field on the props (typed
-  `CoreBlocksStackProps` / `CoreBlocksBackendProps`); props without it no longer
-  type-check (and it throws at synth if forced). This break is inherent to moving
-  the Lambda + API Gateway out of core — it is not specific to how the factory is
-  passed. Migrate by either:
-  
-  - using `@aws-blocks/blocks` (`import { BlocksStack } from '@aws-blocks/blocks/cdk'`),
-    which injects a Lambda default for you — the recommended path; or
-  - supplying your own factory on the props:
-    `BlocksStack.create(scope, id, { ...props, defaultComputeFactory: (root) => new LambdaCompute(root, 'DefaultCompute') })`,
-    which requires depending on `@aws-blocks/bb-lambda-compute` and the internal
-    `@aws-blocks/core/cdk/internal` types.
-  
-  **Resource replacement on redeploy:** because the Lambda function and API
-  Gateway now live under the default compute's construct path
-  (`.../DefaultCompute/...`), their CloudFormation logical IDs change, so a
-  redeploy **replaces** the function + API Gateway and the API URL changes. These
-  are internal resources, not a customer-facing contract. Any consumer with an
-  already-deployed stack — in particular an Amplify Gen2 frontend wired to the
-  current API Gateway URL (this repo carries a Gen2 nested-stack regression test,
-  so Gen2 integration is real) — should confirm they can absorb a URL change
-  before upgrading.
-- de4f209: `KnowledgeBase.retrieve`: validate `maxResults` consistently across the mock and AWS runtimes.
-  
-  `maxResults` was normalized with `Math.min(Math.max(v ?? 10, 1), 100)`, which silently passed fractional and non-finite values (`1.5`, `NaN`, `Infinity`) straight through — the mock and the AWS `RetrieveCommand` then diverged, and Bedrock rejects a non-integer `numberOfResults`. A new shared `normalizeMaxResults` helper (used by both runtimes) keeps the documented clamp for finite integers and now rejects fractional/non-finite values up front with `KnowledgeBaseErrors.ValidationError`, before any search or Bedrock request.
-  
-  Fixes #430.
-- f00adb0: `LambdaCompute`: default the function to **arm64 (AWS Graviton)**.
-  
-  The compute's Lambda now defaults to `Architecture.ARM_64` instead of CDK's `x86_64` default. arm64 Lambda is ~20% cheaper per GB-second than x86_64 at equivalent performance. Because `LambdaCompute` is the default compute for every `@aws-blocks/blocks` app, the shared handler runs on Graviton out of the box.
-  
-  The framework's own Building Blocks are pure-JavaScript esbuild bundles with no architecture-specific native code, so the switch is transparent for them. A backend `entry` bundle is the customer's own handler plus whatever they import, though — so an app that bundles an **x86-only native dependency** into its backend should be aware of the default. There is no per-app override yet; a customer-facing way to pin the architecture (`architecture` on `LambdaComputeProps` is present but internal for now) will be exposed alongside the public compute-configuration surface.
-  
-  > **Behavior change on next deploy:** the handler function's architecture is `arm64` (an in-place update on an existing function).
-- 27346f3: Make AuthOIDC `requireAuth()` throw `ApiError(401, NotAuthenticatedException)` so the documented `handle401()` 401-redirect pattern works for a signed-out protected call.
-  
-  Previously `requireAuth()` threw a bare `Error` with no `status`. Over the JSON-RPC boundary `errorResponseFromCatch` serializes a non-`ApiError` as code `500`, so the client received an `ApiError` with `status === 500`. The README's `if (handle401(e, provider)) return;` helper only acts on `err instanceof ApiError && err.status === 401`, so it never matched and the app never redirected to sign-in — the error just surfaced. This aligns AuthOIDC with AuthCognito, whose `requireAuth()` already throws `ApiError(401, …)`. The error name is preserved, so existing `isBlocksError(e, AuthOIDCErrors.NotAuthenticated)` checks are unaffected.
-- 5bfae0a: Reject oversized JSON-RPC request bodies at the shared parser. `parseRpcRequest` now caps the body at 10 MiB (`MAX_RPC_BODY_BYTES`, the same limit API Gateway enforces in production) and returns a `413` error named `PayloadTooLarge` before parsing or dispatch. In production API Gateway rejects an oversized body at the edge before the Lambda runs; enforcing the same limit at the parser means the local dev server rejects the same body instead of buffering it and wedging the local database (e.g. PGlite). Because both the Lambda handler and the dev server route through this one parser, the cap lives in a single place, and `decodeRpcResponse` surfaces it client-side as `ApiError.status === 413`.
-- 0ac3879: `sandbox` / `deploy`: fail fast with an actionable message when AWS credentials are missing or expired.
-  
-  Both commands previously spent ~10 seconds synthesizing the CDK app before the first AWS call, so an unconfigured or expired credential surfaced only afterwards — as an opaque CDK/CloudFormation error that didn't name the real cause. `startSandbox` and `deploy` now run a bounded STS `GetCallerIdentity` check up front and, on a real credential error (missing/expired/invalid), exit immediately with guidance (`aws configure` / `aws sso login`, `AWS_PROFILE`, or `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY`) instead of wasting the synth.
-  
-  The check is deliberately conservative: it only blocks on a genuine credential error (surfacing the SDK error *name*, never the raw message, which can embed an ARN/account id); a network or service error warns and lets the deploy proceed; and it skips (with a warning) when no region is set in `AWS_REGION` / `AWS_DEFAULT_REGION`, rather than guessing a region in the wrong partition (GovCloud/China). The scaffolded `sandbox` template entrypoint now `.catch`es and exits cleanly, matching `deploy`, so the guidance prints without an unhandled-rejection stack trace.
-- Updated dependencies [1ff9d03]
-- Updated dependencies [5798492]
-- Updated dependencies [ca8cfb6]
-- Updated dependencies [08ab129]
-- Updated dependencies [f00adb0]
-- Updated dependencies [f00adb0]
-- Updated dependencies [309a236]
-- Updated dependencies [08ab129]
-- Updated dependencies [9d4ccea]
-- Updated dependencies [de4f209]
-- Updated dependencies [f00adb0]
-- Updated dependencies [27346f3]
-- Updated dependencies [5bfae0a]
-- Updated dependencies [0ac3879]
-- Updated dependencies [e4dac4a]
-- Updated dependencies [9bd5b3e]
-  - @aws-blocks/bb-app-setting@0.2.0
-  - @aws-blocks/core@0.3.0
-  - @aws-blocks/bb-async-job@0.1.5
-  - @aws-blocks/bb-agent@0.3.5
-  - @aws-blocks/bb-distributed-table@0.1.6
-  - @aws-blocks/bb-lambda-compute@0.3.0
-  - @aws-blocks/bb-kv-store@0.1.7
-  - @aws-blocks/bb-file-bucket@0.1.5
-  - @aws-blocks/bb-data@0.2.6
-  - @aws-blocks/bb-knowledge-base@0.2.2
-  - @aws-blocks/bb-email-client@0.1.5
-  - @aws-blocks/bb-auth-cognito@0.1.8
-  - @aws-blocks/bb-auth-oidc@0.1.9
-  - @aws-blocks/bb-distributed-data@0.1.7
-  - @aws-blocks/hosting@0.2.0
-  - @aws-blocks/bb-auth-basic@0.1.7
-  - @aws-blocks/bb-realtime@0.1.5
-  - @aws-blocks/auth-common@0.1.6
-  - @aws-blocks/bb-cron-job@0.1.5
-  - @aws-blocks/bb-dashboard@0.1.4
-  - @aws-blocks/bb-logger@0.1.5
-  - @aws-blocks/bb-metrics@0.1.5
-  - @aws-blocks/bb-tracer@0.1.7
+- 1ff9d03: Adds `kmsKeyArn` to `AppSetting` and `AppSetting.fromExisting` to encrypt a secret with a customer-managed KMS key instead of the default `aws/ssm` key. `kmsKeyArn` is only valid with `secret: true` and must be a non-empty ARN.
+- 5798492: `AsyncJob` batches SQS messages with a default `batchSize: 10`, up from `batchSize: 1`, and a new `maxBatchingWindowSeconds` option with a default of 5. Set `batchSize: 1` and `maxBatchingWindowSeconds: 0` to opt out.
+- ca8cfb6: `submitBatch` accepts up to 10,000 payloads and splits them into SQS requests, where it rejected more than 10 with `BatchTooLarge` before. A batch that spans several chunks is not atomic, and the `BatchSubmitFailed` error carries `.jobIds` and `.failed[]` so you can retry only the failed indexes.
+
+- f00adb0: **Breaking: the Lambda function and API Gateway move under the default compute, so a redeploy replaces them and the API URL changes.**
+
+  To upgrade:
+
+  1. Before you upgrade, confirm that anything wired to the current API Gateway URL, such as an Amplify Gen2 frontend, can absorb a URL change.
+  2. If you call `BlocksStack.create()` or `BlocksBackend.create()` from `@aws-blocks/core` directly, import `BlocksStack` from `@aws-blocks/blocks/cdk` instead, or pass a `defaultComputeFactory` on the props.
+
+  Apps built on `@aws-blocks/blocks` need no code change, and the new `Scope.compute` getter resolves the compute a block runs on.
+
+- de4f209: `KnowledgeBase.retrieve` rejects a fractional or non-finite `maxResults` with `KnowledgeBaseErrors.ValidationError` in both the mock and AWS runtimes, before any search or Bedrock request.
+- f00adb0: `LambdaCompute` defaults the function to `arm64` instead of `x86_64`, so the next deploy updates the handler function's architecture in place. There is no per-app override yet, so check any x86-only native dependency that your backend bundles.
+- 27346f3: AuthOIDC `requireAuth()` throws `ApiError(401, NotAuthenticatedException)`, so the documented `handle401()` redirect pattern works for a signed-out protected call. Before, the client received a `500`.
+- 5bfae0a: `parseRpcRequest` caps a JSON-RPC request body at 10 MiB and returns a `413` error named `PayloadTooLarge`. The local dev server rejects the same oversized body that API Gateway rejects in production.
+- 0ac3879: `sandbox` and `deploy` check AWS credentials before the synth and exit with guidance when they are missing, expired, or invalid. A network or service error only warns, and the check is skipped with a warning when no region is set in `AWS_REGION` or `AWS_DEFAULT_REGION`.
 
 ## 0.3.1
 
 ### Patch Changes
 
-- 448a47c: fix(bb-lambda-compute): add package metadata, prebuild, and pin dependency ranges
-  
-  Bring `@aws-blocks/bb-lambda-compute`'s package.json in line with its siblings:
-  
-  - add the `repository` / `homepage` / `bugs` blocks. Without `repository.url`,
-    provenance publishing fails with `E422 … "repository.url" is ""` because npm
-    cannot match the package against the sigstore attestation's source repo;
-  - add the `prebuild` version-generation script (`generate-version.mjs`);
-  - pin `@aws-blocks/core` to `^0.2.0` instead of `*`, matching every other
-    package.
-  
-  Also pin the umbrella `@aws-blocks/blocks`'s dependency on
-  `@aws-blocks/bb-lambda-compute` to `^0.2.0` instead of `*`, now that the package
-  publishes a real version.
-- Updated dependencies [448a47c]
-  - @aws-blocks/bb-lambda-compute@0.2.1
+- 448a47c: `@aws-blocks/bb-lambda-compute` gains package metadata and a `prebuild` version script, and depends on `@aws-blocks/core` `^0.2.0` instead of `*`. `@aws-blocks/blocks` depends on `@aws-blocks/bb-lambda-compute` `^0.2.0` instead of `*`.
 
 ## 0.3.0
 
 ### Minor Changes
 
-- 7b4c62d: Add infrastructure `defaults` chosen once at the app entry point, replacing the per-block `sandboxMode` logic and the `RemovalPolicies`/`SandboxDisableDeletionProtection` mixin dance for removal-policy and deletion-protection.
-  
-  `@aws-blocks/core/cdk` now exports `BlocksDefaults` and the `BlocksPresets.sandbox` / `BlocksPresets.production` starting points. `BlocksStack.create` / `BlocksBackend.create` take a required `defaults` prop; start from a preset and override individual fields with a spread. `defaults` is anchored on the owning `BlocksStack`/`BlocksBackend` (resolved by walking up the construct tree, like `handler`/`executionRole`), so multiple backends in one stack each keep their own posture. Building Blocks read the resolved values via `scope.defaults`, and a per-block option always wins (`option ?? scope.defaults.field`).
-  
-  Adopted across the stateful Building Blocks: `bb-kv-store`, `bb-data`, `bb-distributed-data`, `bb-distributed-table`, and `bb-knowledge-base` now take their removal policy and deletion protection from `defaults` instead of reading the `sandboxMode` context themselves. (`bb-distributed-table` reads `defaults` directly for now; a richer per-block `protection` override lands with #282.)
-  
-  The `create-blocks-app` scaffolding templates are updated to pass `defaults: sandboxMode ? BlocksPresets.sandbox : BlocksPresets.production` (replacing the `RemovalPolicies`/`SandboxDisableDeletionProtection` mixin), so newly-generated apps satisfy the required prop.
-  
-  **Breaking:** `BlocksStack.create` / `BlocksBackend.create` now require a `defaults` field — pass `BlocksPresets.sandbox` or `BlocksPresets.production` (typically `sandboxMode ? BlocksPresets.sandbox : BlocksPresets.production`). The previously-shipped experimental `hardening` prop and its `resolve*` helpers are removed; log-retention, API throttling, access-logging and point-in-time-recovery move into `defaults` in follow-up, per-feature changes.
+- 7b4c62d: **Breaking: `BlocksStack.create` and `BlocksBackend.create` require a `defaults` field.** Pass `defaults: sandboxMode ? BlocksPresets.sandbox : BlocksPresets.production`, which replaces the `RemovalPolicies`/`SandboxDisableDeletionProtection` mixin. A per-block option still wins over `defaults`. The experimental `hardening` prop is removed with its `resolve*` helpers.
 
 ### Patch Changes
 
-- 6df9e2d: fix(data): declare the `data-common` TypeScript project reference in `bb-data` and `bb-distributed-data`
-  
-  Both packages depend on `@aws-blocks/data-common` in `package.json`, but neither
-  listed it in its `tsconfig.json` `references`. Because `src/` ships in these
-  tarballs, `data-common`'s declarations have to already exist for the compiler to
-  resolve `@aws-blocks/data-common` — and nothing in the project-reference graph
-  guaranteed that.
-  
-  Correct build order was therefore supplied by the position of `data-common` in
-  the root `workspaces` array (index 8, ahead of `bb-data` at 10 and
-  `bb-distributed-data` at 11) rather than by the dependency graph. Any build that
-  does not follow that array order fails with:
-  
-  ```
-  packages/bb-distributed-data/src/validation.ts(12,54): error TS2307:
-    Cannot find module '@aws-blocks/data-common' or its corresponding type declarations.
-  ```
-  
-  That was already reachable from the repo's own scripts: the former
-  `npm run build:packages` resolved its `-w` targets in a different order and hit
-  exactly this, which is why `scripts/agent-bench/steps/1-init-bench-app.sh`
-  carried the comment "`build:packages` runs alphabetically and trips over
-  bb-data". Adding the two missing references fixes the root cause, so build order
-  now comes from the project-reference graph rather than from the ordering of the
-  root `workspaces` array.
-  
-  No API, runtime, or packaged-output change — `tsconfig.json` is not in either
-  package's `files`, so the published tarballs are unchanged.
-- 3614a09: Stop `import.meta.url` from crashing the deployed Lambda. The backend handler is bundled to CommonJS, where `import.meta` is empty, so `fileURLToPath(import.meta.url)` in a handler, a Building Block's `aws-runtime` code, or a dependency became `fileURLToPath(undefined)` and threw at Lambda load (every request 502'd). esbuild only warned, so the broken bundle deployed. The handler bundling now shims `import.meta.url` / `import.meta.dirname` / `import.meta.filename` to their CommonJS equivalents (`pathToFileURL(__filename)`, `__dirname`, `__filename`) — the approach esbuild blesses and Rollup applies by default — so the bundle loads cleanly and a dependency that merely contains `import.meta` no longer trips a build failure. Exposes `blocksNodejsBundling()` from `@aws-blocks/core/cdk` (re-exported by `@aws-blocks/blocks`) so every framework `NodejsFunction` gets the same treatment. Note: inside the bundle these resolve to the bundled output location, not your source tree.
-- edbf1aa: fix(bb-knowledge-base): disable `installLatestAwsSdk` on the ingestion custom resource
-  
-  The `StartIngestion` `AwsCustomResource` left `installLatestAwsSdk` at its default
-  (`true`), so the provider Lambda ran an `npm install` of the AWS SDK on every
-  invocation before it could call the API. That costs roughly 15-30s of extra cold
-  start and raises the shared provider Lambda to 512MB of memory, though that
-  reduction is only realized once every `AwsCustomResource` in the stack opts out —
-  the provider is a stack-level singleton and its `memorySize` is resolved once at
-  synth. The per-resource cold-start saving applies regardless.
-  
-  Nothing needed it. The resource calls `BedrockAgent.startIngestionJob`, a stable
-  API already bundled in the Lambda runtime's AWS SDK v3, so the bundled client is
-  sufficient and the install is pure overhead. Setting `installLatestAwsSdk: false`
-  also silences CDK's `installLatestAwsSdkNotSpecified` synth-time warning for this
-  construct.
-  
-  The tradeoff being accepted: the provider now uses whichever SDK v3 the Lambda
-  runtime bundles at deploy time rather than installing the newest one. That is safe
-  here because `startIngestionJob` is a foundational Bedrock Agent operation present
-  since the client's initial release, not a recent addition.
-  
-  Internal construct wiring only — no public API change. The synthesized
-  `Custom::AWS` resource now renders `InstallLatestAwsSdk: false`.
-  
-  Upgrade note: because `InstallLatestAwsSdk` renders as a property on the
-  `Custom::AWS` resource while the `physicalResourceId` stays stable, the first
-  deploy after upgrading is a CloudFormation *Update* and fires `onUpdate` — so one
-  `startIngestionJob` kicks off. This is harmless (ingestion is idempotent and
-  fire-and-forget), but expect to see an ingestion start right after upgrading.
-- 5262062: feat: extract `LambdaCompute` into `@aws-blocks/bb-lambda-compute`
-  
-  The abstract `Compute` base stays in core as a framework primitive; the concrete
-  `LambdaCompute` (a `NodejsFunction` fronted by its own API Gateway, assuming the
-  shared execution role) moves into a new package, `@aws-blocks/bb-lambda-compute`.
-  
-  The package is CDK-only and its sole export is internal — customers cannot
-  instantiate a compute yet. Nothing in the default path constructs it, so this is
-  additive and non-breaking.
-- bfb9a63: Polish the PGlite init-retry helper (`data-common`) following #205 review:
-  
-  - Narrow the WASM-trap classifier to specific signatures (`RuntimeError: unreachable`, `wasm trap: unreachable`, Emscripten `Aborted(<reason>)`) instead of matching the bare word `unreachable`, so an unrelated probe failure whose text/stack merely contains "unreachable" (e.g. an `assertUnreachable` helper) is no longer misclassified as retryable. The `Aborted(` prefix (not just the empty `Aborted()`) is matched so memory-pressure aborts like `Aborted(Cannot enlarge memory arrays)` / `Aborted(OOM)` — the case this retry exists for — are caught. A `RuntimeError`-named error whose message contains `unreachable` is also treated as a trap, so the real V8/Node trap (message is literally `"unreachable"`, prefix only in the stack) is caught without depending on the stack surviving.
-  - Classify retryability BEFORE consulting the attempt budget in `initializePgliteWithRetry`, so instance cleanup is uniform (a non-retryable error is always rethrown untouched) and `maxAttempts === 1` no longer closes the instance on a non-trap failure.
-  - Guard `maxAttempts` against `NaN` (which `?? 3` does not default), preventing an unbounded close/recreate loop on a persistent trap.
-  - Wrap a `recreate()` failure so the original init trap is preserved as the error `cause`, keeping debugging pointed at "PGlite kept trapping" rather than only the secondary recreate error.
-  - Mark the four init-retry exports (`initializePgliteWithRetry`, `isPgliteUnreachableTrap`, `PgliteLike`, `PgliteInitRetryOptions`) `@internal` — they exist only so the engine packages can share the helper — and document the `PgliteLike` methods.
-- e4b1498: Retry PGlite's WASM initialization on the intermittent `_pg_initdb` `unreachable` trap.
-  
-  PGlite defers `initdb` to the first query, which can trap with `unreachable` under memory pressure (notably on CI when several PGlite-backed dev servers boot concurrently) and kill the dev server mid-`runMigrations`. `PGliteEngine` (bb-data) and `DsqlMockEngine` (bb-distributed-data) now force initialization through a shared bounded retry (`initializePgliteWithRetry` in data-common) that closes the aborted WASM instance and boots a fresh one, so a transient init trap recovers instead of crashing the process.
-- 8966cfb: fix(telemetry): detect Render and Taskcluster as CI
-  
-  Telemetry CI detection (`isCI()`) checked a fixed list of CI env vars but
-  omitted Render and Taskcluster. Render sets `RENDER=true` on every build and
-  service; Taskcluster tasks always set the namespaced `TASKCLUSTER_ROOT_URL`.
-  Runs on those platforms were therefore reported as real user sessions instead
-  of `ci:true`, inflating user metrics. `RENDER` and `TASKCLUSTER_ROOT_URL` are
-  now included in both `isCI()` implementations (`@aws-blocks/core` and
-  `@aws-blocks/create-blocks-app`). The umbrella `@aws-blocks/blocks` gets a patch
-  bump because it re-exports `@aws-blocks/core`.
-- Updated dependencies [7b4c62d]
-- Updated dependencies [5262062]
-- Updated dependencies [6df9e2d]
-- Updated dependencies [3614a09]
-- Updated dependencies [edbf1aa]
-- Updated dependencies [5262062]
-- Updated dependencies [3614a09]
-- Updated dependencies [e4b1498]
-- Updated dependencies [406ba89]
-- Updated dependencies [5071079]
-- Updated dependencies [8966cfb]
-- Updated dependencies [b11a75b]
-  - @aws-blocks/core@0.2.0
-  - @aws-blocks/bb-kv-store@0.1.6
-  - @aws-blocks/bb-data@0.2.5
-  - @aws-blocks/bb-distributed-data@0.1.6
-  - @aws-blocks/bb-distributed-table@0.1.5
-  - @aws-blocks/bb-knowledge-base@0.2.1
-  - @aws-blocks/bb-lambda-compute@0.2.0
-  - @aws-blocks/bb-realtime@0.1.4
-  - @aws-blocks/auth-common@0.1.5
-  - @aws-blocks/bb-agent@0.3.4
-  - @aws-blocks/bb-app-setting@0.1.4
-  - @aws-blocks/bb-async-job@0.1.4
-  - @aws-blocks/bb-auth-basic@0.1.6
-  - @aws-blocks/bb-auth-cognito@0.1.7
-  - @aws-blocks/bb-auth-oidc@0.1.8
-  - @aws-blocks/bb-cron-job@0.1.4
-  - @aws-blocks/bb-dashboard@0.1.3
-  - @aws-blocks/bb-email-client@0.1.4
-  - @aws-blocks/bb-file-bucket@0.1.4
-  - @aws-blocks/bb-logger@0.1.4
-  - @aws-blocks/bb-metrics@0.1.4
-  - @aws-blocks/bb-tracer@0.1.6
+- 6df9e2d: `bb-data` and `bb-distributed-data` declare the `data-common` TypeScript project reference, so build order comes from the project-reference graph. The published packages are unchanged.
+- 3614a09: The handler bundling shims `import.meta.url`, `import.meta.dirname`, and `import.meta.filename`, so `fileURLToPath(import.meta.url)` no longer crashes the deployed Lambda at load. Inside the bundle these resolve to the bundled output location, not your source tree.
+- edbf1aa: The ingestion custom resource sets `installLatestAwsSdk: false`, which removes roughly 15-30s of cold start from the provider Lambda. Expect one ingestion job to start on the first deploy after upgrading.
+- 5262062: `LambdaCompute` moves into a new package, `@aws-blocks/bb-lambda-compute`. The package is CDK-only and its sole export is internal, so customers cannot instantiate a compute yet.
+- bfb9a63: The PGlite init-retry helper in `data-common` retries only on specific WASM-trap signatures, including memory-pressure aborts such as `Aborted(OOM)`. Its four init-retry exports are marked `@internal`.
+- e4b1498: `PGliteEngine` and `DsqlMockEngine` retry PGlite's WASM initialization on the intermittent `_pg_initdb` `unreachable` trap, so the dev server recovers instead of crashing.
+- 8966cfb: Telemetry reports runs on Render and Taskcluster as `ci:true`, detected from `RENDER` and `TASKCLUSTER_ROOT_URL`.
 
 ## 0.2.7
 
 ### Patch Changes
 
-- 1e37c67: docs: per-block docs folders + committed BB catalog with CI sync check; CLAUDE/agents docs resolved via require.resolve
-
-  `@aws-blocks/blocks` now ships one docs folder per Building Block under `docs/<block>/`
-  (`README.md` / `API.md` / `DESIGN.md`), plus a committed, marker-delimited Building Block
-  catalog in the package README that a `sync-docs --check` CI gate keeps in sync. The README's
-  catalog section and the scaffolded `AGENTS.md` (`@aws-blocks/create-blocks-app`) now direct
-  tools and agents to locate docs programmatically via
-  `require.resolve('@aws-blocks/blocks/docs/<block>/README.md')` (and
-  `require.resolve('@aws-blocks/blocks/docs/README.md')` for the catalog) rather than assuming a
-  `node_modules/` path or following the human-facing relative links. Also adds a Security
-  Considerations section to the package README.
-
-- Updated dependencies [cb779c8]
-  - @aws-blocks/core@0.1.18
+- 1e37c67: `@aws-blocks/blocks` ships one docs folder per Building Block under `docs/<block>/` and a Building Block catalog in the package README. The scaffolded `AGENTS.md` tells agents to locate docs with `require.resolve('@aws-blocks/blocks/docs/<block>/README.md')`.
 
 ## 0.2.6
 
 ### Patch Changes
 
 - 75f5446: Add optional `fallback` parameter to `AuthenticatedContent` for rendering alternative content when the user is not authenticated.
-- 2ed4177: Add stable `data-testid` hooks to the auth UI components so e2e suites can target the shipped `Authenticator` instead of forking it. Covers every interactive element (field inputs, hidden ones included, and submit buttons) plus the containers worth asserting against: the root, per-action wrappers, heading, error, the signed-in marker, `AuthenticatedContent`, and `AccountMenuBar`. Presentational markup such as hint text and layout wrappers stays unhooked. The full selector contract, including the `<action>:<provider>` form federated actions produce, is documented in CUSTOMIZING-AUTH-UI.md.
-
-  The `@aws-blocks/blocks` umbrella package receives a `patch` because it re-exports these components from `@aws-blocks/auth-common/ui`. Sibling patch releases stay inside the umbrella's caret ranges, so `changeset version` never bumps it on its own (#212), and it is republished explicitly to stay in step with the components it hands to consumers.
-
-- 5b2aede: `DistributedTable`: reconcile reads with the schema via a new `readValidation` mode (default `'coerce'`).
-
-  **Behavioral change to the read path (preview).** Writes always validated against `schema`, but reads (`get`, `getBatch`, `query`, `scan`) returned the raw stored value. After a schema change, a row written under the old schema no longer conformed to type `T`: a newly added field was absent from the read (so the value silently violated `T`, and a `.default()` was never applied or persisted on write-back), and a required-no-default field made the read-modify-write cycle (`get()` → mutate → `put()`) throw `ValidationFailed`.
-
-  Reads now reconcile stored items with the schema via `readValidation?: 'off' | 'coerce' | 'strict'`:
-
-  - **`'coerce'`** (default) — apply the schema (fill defaults, narrow types) so legacy rows conform to `T` and round-trip cleanly, **without dropping data**: the coerced output is deep-merged over the raw stored item, so attributes not in the current schema (older-schema fields, columns another writer owns) are preserved rather than silently stripped on a read-modify-write. Arrays are replaced wholesale. On a value that can't be coerced, return the raw value + log a warning — **never throws**.
-  - **`'strict'`** — throw `ValidationFailed` on any non-conforming item (opt-in; treats a mismatch as corruption).
-  - **`'off'`** — return the raw stored value with no validation (the previous default behavior).
-
-  ```ts
-  const orders = new DistributedTable(scope, "orders", {
-    schema: orderSchemaV2, // adds `currency: z.string().default('USD')`
-    key: { partitionKey: "orderId" },
-    // readValidation: 'coerce' is the default
-  });
-  const order = await orders.get({ orderId: "o1" }); // legacy row → currency: 'USD'
-  await orders.put({ ...order, total: 20 }); // conforms to T; round-trips
-  ```
-
-  Migration note: the default is now `'coerce'` (previously reads returned raw values). Pass `readValidation: 'off'` to restore raw reads. Coercion is best-effort and validator-dependent — transform-bearing schemas (e.g. Zod) fill defaults and narrow types; check-only Standard Schema validators pass values through unchanged. `null` (a missing item) is untouched in all modes.
-
-- feb5be4: Re-export the `auth.admin` types (`AdminOptions`, `AdminUser`, `AdminCreateInit`, `GroupAdmin`, `LifecycleAdmin`, `AdminSurface`, `AdminGetterOf`, `AdminDisabled`) from the umbrella package so consumers using `@aws-blocks/blocks` can name the values `auth.admin` returns and annotate `admin` options.
-- 9de27dd: fix(core): stream CloudFormation progress to stdout and stop a stray SIGTERM from killing an in-flight deploy
-
-  `npm run deploy` wrote nothing to stdout for the whole CloudFormation phase, and
-  a backgrounded deploy was killed (exit 143) while CloudFormation kept going and
-  finished server-side. Callers had no progress signal, could not tell success from
-  failure, and re-ran deploys that had actually worked.
-
-  Two causes, both fixed:
-
-  - The CDK CLI picks its log stream as `isCI ? stdout : stderr`, so every
-    CloudFormation event went to stderr and `npm run deploy > deploy.log` captured
-    zero bytes. The deploy now passes `--ci` (log lines on stdout, errors still on
-    stderr) and `--progress events` (one line per resource transition instead of a
-    progress bar that needs a TTY).
-  - The deploy ran `cdk deploy` through a blocking synchronous spawn with the child
-    in this process's group, so signals could not be handled and the default
-    SIGTERM disposition killed the CLI mid-deploy. The CDK CLI is now spawned in
-    its own process group with its output piped and relayed line by line as it
-    arrives, plus an idle heartbeat while a slow resource is converging. A single
-    SIGTERM, or any SIGHUP, no longer abandons a converging deploy: it logs and
-    keeps streaming. Ctrl-C, or a second SIGTERM, aborts and reaps the CDK process
-    tree. Repeat deliveries of the same signal inside the coalescing window log one
-    line instead of one per delivery.
-
-  Worth knowing before you upgrade:
-
-  - **The signal resilience is POSIX-only.** It needs process groups (`detached` is
-    passed only when `process.platform !== 'win32'`) and real signal delivery, and
-    Windows has neither: nothing outside the process delivers SIGTERM/SIGHUP there,
-    so a kill on the process tree still ends the deploy and the abort path reaps by
-    pid. Streaming, the heartbeat and the `--ci` argv apply on every platform.
-  - **The `❌ Deployment failed.` banner moved from stderr to stdout**
-    (`console.error` → `console.log`), so a caller capturing only stdout can tell a
-    failed deploy from a killed process. Anything grepping _stderr_ for that exact
-    string will no longer match it. The failure _reason_ has not moved: the CDK CLI
-    keeps error-level output on stderr even under `--ci`, and the deploy entrypoint
-    still prints the error itself with `console.error`, so stderr remains the place
-    to grep for why a deploy failed. Both halves of that split are now covered by
-    tests, including one against the real CDK CLI.
-
-- 58f77dd: Document four things people were reverse-engineering from compiled output.
-
-  - **Runtime config resolution.** The client config is served at the dotted path `/.blocks-sandbox/config.json`; `/config.json` is not a route, so a 404 there means nothing. `{"_placeholder":true}` in the frontend build output is the Hosting construct's synth-time stub (the real `apiUrl` is still an unresolved CloudFormation token), so it is expected pre-deploy rather than a broken config. Covers the resolution order, what each environment should actually return, and what a genuine failure looks like.
-  - **`RawRoute`.** Full section in the core README: constructor signature, a `GET` example that sets status, `Content-Type` and body, what you can read off `ctx.request` and write to `ctx.response`, path/parameter/wildcard syntax, and the registration rules (reserved paths, duplicate routes, register-during-load). Also added a "serve a raw HTTP endpoint" entry to the block catalog decision tree, which had no pointer to it.
-  - **Server-initiated OIDC sign-in.** New section in the `bb-auth-oidc` README for `GET /aws-blocks/auth/signin/<provider>`: the redirect chain through the IdP and the callback, the pending-auth and session cookies, the JSON error shape, a runnable `curl` walkthrough, when to use it instead of the client PKCE API, and a pointer to the integration tests that assert each response. One route is mounted per configured provider, so an undeclared provider name 404s instead of reporting `ProviderNotConfiguredException`, which comes from `getSignInUrl()`.
-  - **Error and RPC semantics.** `ApiError`'s constructor arguments (including `cause` staying server-side and `retriable`), how its `status` becomes the JSON-RPC error code and decodes back into an `ApiError` on the client, `hasAuthError`'s signature and when it applies instead of `isBlocksError`, how `params` is read as positional args vs a named object, that a top-level JSON array body (a batch) is rejected with `-32600`, and that `broadcastAuthChange` comes from `@aws-blocks/blocks/ui` rather than the package root.
-
-  Docs only, plus tests locking in the documented `ApiError`, `params` and batch-rejection behaviour, and the documented `404`s on the OIDC sign-in and sign-out routes.
-
-- b83aaba: Add opt-in TTL support to `KVStore` and use it to expire `AuthCognito` session records.
-
-  `KVStore` gains a `ttl` construct option that enables DynamoDB Time-to-Live on the table, plus per-write expiry via `put(key, value, { ttlSeconds })` or `{ expiresAt }`. Both default to off, so existing tables and every existing `put()` call are unaffected. Because DynamoDB deletes expired items asynchronously, `get` and `scan` also filter expired items on read in every runtime, and the local mock emulates the same expiry semantics. Maintenance sweeps that need to act on rows the reaper has not collected yet can opt out with `scan({ includeExpired: true })`.
-
-  `AuthCognito` now enables TTL on its sessions table and stamps each session write with `now + sessionTtlSeconds`. Session records store live Cognito refresh tokens, so without an expiry the table grew without bound and retained those credentials at rest indefinitely; abandoned sessions are now reaped automatically. Authorization is unchanged — validity is still decided by token revalidation on every request.
-
-  Two things to know before upgrading:
-
-  - **Your next `cdk deploy` enables TTL on the existing sessions table.** Even though this is a patch, `AuthCognito` now passes `{ ttl: true }`, so the deploy issues a one-time `UpdateTimeToLive` against the live table. That is an online, non-disruptive DynamoDB operation — no downtime, no data loss — but it is a mutation of a live resource, so it shouldn't surprise anyone diffing a patch upgrade.
-  - **Only sessions written after the upgrade expire.** A missing `ttl` attribute means "never expires" (matching DynamoDB), and existing rows are not backfilled, so sessions created before the upgrade keep their refresh tokens at rest indefinitely. Backfilling would need a one-time migration writing `ttl` onto every existing row. To close the retention gap immediately, revoke the pre-existing sessions instead — the revoke sweep deletes rows regardless of expiry state.
-
-- f583c75: Add opt-in job status tracking to AsyncJob
-
-  Pass `trackStatus: true` and AsyncJob records each job's lifecycle, which you can read with two new methods:
-
-  - `getStatus(jobId)` returns the job's current state plus every state it has passed through.
-  - `waitUntilComplete(jobId, options?)` waits until the job reaches `complete` or `failed`, with `timeoutMs`, `pollIntervalMs`, and `AbortSignal` support.
-
-  Transitions are appended rather than overwritten, so intermediate states stay observable no matter when you read them. A handler that finishes in a millisecond still records that it went through `processing`, and a caller that checks once after the job settled sees the whole sequence. That removes the need to pad a handler with an artificial delay just to make the `processing` state catchable, and a retry appends another `processing` entry so attempt counts are visible too.
-
-  Appends are guarded by a compare-and-swap, so the two ways two writers can hold the same record at once cannot drop a transition: a `queued` write arriving after SQS already delivered the message, and a duplicate delivery of the same message on an at-least-once queue.
-
-  When the handler gets there first it creates the record itself, dating the submission from the moment it first saw the job, since that is all it knows. The `queued` write that arrives afterwards replaces that placeholder with the real submission time instead of dropping it, so `submittedAt` and the first transition always report when the job was submitted rather than when it started being processed.
-
-  Enabling the flag provisions one DynamoDB table for the job's status records, with a 24 hour TTL, and adds a write on submit plus one per state change. Leave it off and nothing is provisioned; `submit()` stays a single SQS call and the status methods throw `StatusNotTracked`.
-
-  Status writes on the handler path are logged rather than thrown, so bookkeeping can never retry work that succeeded or mask work that failed. The trade is that a dropped terminal write leaves a finished job without a terminal state, so read `waitUntilComplete()`'s `Timeout` as "status unknown" rather than "still running".
-
-- 3c56267: `AuthBasic` and `Logger` now report `bbName`/`bbVersion` to `Scope`, so they appear in telemetry like every other Building Block.
-
-  Both were listed in the umbrella's `aws-blocks.vendorize` map, so `scripts/generate-bb-names.mjs` had already generated them into `OFFICIAL_BB_NAMES` — but neither passed `bbMeta` to `super()`, and `Scope` only records a block in its registry when `bbName` is set. Their entries in that set were therefore inert: `Scope.getRegisteredBlocks()` could never name either block, so `product.buildingBlocks` under-reported two of the most widely used blocks. Each package now carries the standard `prebuild` (`generate-version.mjs AuthBasic` / `Logger`), which generates the `BB_NAME`/`BB_VERSION` its constructor passes through — the same wiring the other blocks use.
-
-  `Logger` is composed internally by most other blocks (`new Logger(this, 'logger', { level: 'error' })`), so it will now be reported for effectively every application, and `totalCount` rises accordingly. That is the intended reading of the existing `Logger` entry in the vendorize map, not a new disclosure: `getRegisteredBlocks()` still exposes only names already on the official list, and customer-chosen block names remain counted-but-unnamed.
-
-  `@aws-blocks/blocks` takes a `patch` because it re-exports both blocks; sibling releases stay inside its caret range, so `changeset version` would not bump it on its own (#273, #212). `@aws-blocks/core` needs no bump — both names were already present in the generated `OFFICIAL_BB_NAMES`, so that file is byte-identical.
-
-- 0491157: `Metrics`, `Tracer`, and `DistributedDatabase` now report `bbName`/`bbVersion` to `Scope`, so they appear in telemetry like every other Building Block.
-
-  All three were listed in the umbrella's `aws-blocks.vendorize` map, so `scripts/generate-bb-names.mjs` had already generated them into `OFFICIAL_BB_NAMES` — but none passed `bbMeta` to `super()`, and `Scope` only records a block in its registry when `bbName` is set. Their entries in that set were therefore inert: `Scope.getRegisteredBlocks()` could never name them, so `product.buildingBlocks` under-reported them. Each package now carries the standard `prebuild` (`generate-version.mjs Metrics` / `Tracer` / `DistributedDatabase`), which generates the `BB_NAME`/`BB_VERSION` its constructor passes through — the same wiring the other blocks use.
-
-  `bb-tracer` and `bb-distributed-data` ship distinct mock implementations (their default entry does not re-export the AWS class), so both `index.aws.ts` and `index.mock.ts` carry the change; `bb-metrics`'s mock re-exports the AWS class, so its single runtime change covers both conditions. CDK entry points are deliberately left alone — telemetry is reported by the runtime class, not the synth-time construct.
-
-  This is a follow-up to #298 (`AuthBasic`/`Logger`), completing telemetry parity for every vendorized block whose runtime class extends `Scope`. `@aws-blocks/blocks` takes a `patch` because it re-exports all three; sibling releases stay inside its caret range, so `changeset version` would not bump it on its own. `@aws-blocks/core` needs no bump — all three names were already present in the generated `OFFICIAL_BB_NAMES`, so that file is byte-identical.
-
-- Updated dependencies [75f5446]
-- Updated dependencies [feb5be4]
-- Updated dependencies [2ed4177]
-- Updated dependencies [feb5be4]
-- Updated dependencies [49b3bd9]
-- Updated dependencies [5b2aede]
-- Updated dependencies [7b3bb06]
-- Updated dependencies [b48aaec]
-- Updated dependencies [ac0966a]
-- Updated dependencies [9de27dd]
-- Updated dependencies [8e96d87]
-- Updated dependencies [58f77dd]
-- Updated dependencies [bd59e60]
-- Updated dependencies [b83aaba]
-- Updated dependencies [a584007]
-- Updated dependencies [f583c75]
-- Updated dependencies [2d3dfdc]
-- Updated dependencies [3c56267]
-- Updated dependencies [0491157]
-  - @aws-blocks/auth-common@0.1.4
-  - @aws-blocks/bb-auth-cognito@0.1.6
-  - @aws-blocks/bb-agent@0.3.3
-  - @aws-blocks/bb-data@0.2.4
-  - @aws-blocks/bb-distributed-table@0.1.4
-  - @aws-blocks/core@0.1.17
-  - @aws-blocks/bb-auth-oidc@0.1.7
-  - @aws-blocks/bb-file-bucket@0.1.3
-  - @aws-blocks/bb-kv-store@0.1.5
-  - @aws-blocks/bb-distributed-data@0.1.5
-  - @aws-blocks/bb-async-job@0.1.3
-  - @aws-blocks/bb-auth-basic@0.1.5
-  - @aws-blocks/bb-logger@0.1.3
-  - @aws-blocks/bb-metrics@0.1.3
-  - @aws-blocks/bb-tracer@0.1.5
+- 2ed4177: Adds stable `data-testid` hooks to the auth UI components, so e2e suites can target the shipped `Authenticator` instead of forking it. CUSTOMIZING-AUTH-UI.md documents the full selector contract.
+- 5b2aede: `DistributedTable` reads apply the schema through a new `readValidation` option, whose default `'coerce'` fills defaults and narrows types without dropping data. Pass `readValidation: 'off'` to restore raw reads.
+- feb5be4: Re-exports the `auth.admin` types `AdminOptions`, `AdminUser`, `AdminCreateInit`, `GroupAdmin`, `LifecycleAdmin`, `AdminSurface`, `AdminGetterOf`, and `AdminDisabled` from `@aws-blocks/blocks`.
+- 9de27dd: `npm run deploy` streams CloudFormation progress to stdout, and a single SIGTERM or any SIGHUP no longer ends a deploy in progress. The `Deployment failed.` banner moved from stderr to stdout, so anything that greps stderr for it no longer matches.
+- 58f77dd: The docs cover runtime config resolution, `RawRoute`, server-initiated OIDC sign-in, and error and RPC semantics.
+- b83aaba: Adds opt-in TTL to `KVStore` with the `ttl` construct option and `put(key, value, { ttlSeconds })` or `{ expiresAt }`. `AuthCognito` uses it for session records, so your next `cdk deploy` enables TTL on the existing sessions table, and only sessions written after the upgrade expire.
+- f583c75: Adds opt-in job status tracking to `AsyncJob`. Pass `trackStatus: true`, which provisions one DynamoDB table with a 24 hour TTL, then read a job's states with `getStatus(jobId)` and `waitUntilComplete(jobId, options?)`.
+- 3c56267: `AuthBasic` and `Logger` report `bbName`/`bbVersion` to `Scope`, so telemetry names them like every other Building Block and `totalCount` rises for most applications. Telemetry still names only blocks on the official list, and customer-chosen block names stay counted but unnamed.
+- 0491157: `Metrics`, `Tracer`, and `DistributedDatabase` report `bbName` and `bbVersion` to `Scope`, so they appear in telemetry like every other Building Block.
 
 ## 0.2.5
 
 ### Patch Changes
 
-- 0f3c73c: Reject `ALTER TABLE DROP COLUMN` at dev time, including the keyword-less Postgres shorthand (`ALTER TABLE t DROP col` / `DROP IF EXISTS col`). It is not in DSQL's supported `ALTER TABLE` subset ("unsupported ALTER TABLE DROP COLUMN statement", 0A000), but the PGlite-based local mock previously accepted it, so the error only surfaced on deploy. Migration and mock validation now fail locally instead. The supported forms — `ALTER COLUMN ... DROP DEFAULT` / `DROP NOT NULL` / `DROP EXPRESSION` / `DROP IDENTITY` and `DROP CONSTRAINT` — are not affected.
-
-  The `@aws-blocks/blocks` umbrella package receives a `patch` because its published `docs/` folder is assembled from sibling block READMEs at build time (`scripts/sync-block-docs.mjs`), so this `bb-distributed-data` README update changes `@aws-blocks/blocks` packaged content.
-
-- Updated dependencies [0f3c73c]
-  - @aws-blocks/bb-distributed-data@0.1.4
+- 0f3c73c: Migration and mock validation reject `ALTER TABLE DROP COLUMN` locally, including the shorthand `ALTER TABLE t DROP col`, because DSQL does not support it. Before, the error only surfaced on deploy.
 
 ## 0.2.4
 
 ### Patch Changes
 
-- 09b94b8: Bump the Database block's Aurora PostgreSQL engine version from the retired `16.4` to `16.13`, and make the engine version configurable.
-
-  AWS retired Aurora PostgreSQL `16.4` in us-east-1, after which `CreateDBCluster` failed with `Cannot find version 16.4 for aurora-postgresql`, blocking every deployment of a `Database` block. The default now points at the latest available `16.x` minor (`16.13`) for the longest deprecation runway.
-
-  A new optional `postgresVersion` option on `DatabaseOptions` lets callers override the engine version (e.g. `postgresVersion: '16.13'`), so the next AWS retirement is a configuration change rather than a framework code fix. Overrides are validated at synth time (must be `MAJOR.MINOR`, e.g. `16.13`), so a malformed value fails fast with a clear error instead of an opaque `CreateDBCluster` failure.
-
-  The `@aws-blocks/blocks` umbrella package receives a `patch` because its published `docs/` folder is assembled from sibling block READMEs at build time (`scripts/sync-block-docs.mjs`), so this `bb-data` README update changes `@aws-blocks/blocks` packaged content.
-
-- Updated dependencies [09b94b8]
-  - @aws-blocks/bb-data@0.2.3
+- 09b94b8: The `Database` block's default Aurora PostgreSQL engine version is `16.13` instead of the retired `16.4`, which failed deployments with `Cannot find version 16.4 for aurora-postgresql`. Adds a `postgresVersion` option on `DatabaseOptions` to override the engine version.
 
 ## 0.2.3
 
 ### Patch Changes
 
-- fc8cfad: Republish the umbrella `@aws-blocks/blocks` package so its tarball matches the updated re-exported APIs (`@aws-blocks/core`, `@aws-blocks/bb-agent`) and synced block docs. The sibling patch releases stayed within `blocks`' caret dependency ranges, so `changeset version` did not auto-bump the umbrella package, and the publish integrity guard requires a version bump when packed content changes.
-- Updated dependencies [c4313cd]
-- Updated dependencies [997c736]
-  - @aws-blocks/bb-agent@0.3.2
+- fc8cfad: Republishes the umbrella `@aws-blocks/blocks` package so its tarball matches the updated APIs it re-exports from `@aws-blocks/core` and `@aws-blocks/bb-agent`, and the synced block docs.
 
 ## 0.2.2
 
@@ -1286,196 +831,60 @@
 ### Patch Changes
 
 - 8de7091: Include synced building block documentation updates.
-- Updated dependencies [c7f1e7c]
-- Updated dependencies [5491cae]
-  - @aws-blocks/bb-distributed-data@0.1.3
-  - @aws-blocks/bb-realtime@0.1.3
 
 ## 0.2.0
 
 ### Minor Changes
 
-- b6fb281: Add `isSynced()` / `waitUntilSynced()` ingestion-sync API to KnowledgeBase.
-
-  Bedrock ingestion runs asynchronously after deploy, so during the initial pre-sync window `retrieve()` returns an empty array even for queries that would later match — making "empty" ambiguous between "not yet synced with your latest data" and "synced, no match". The new methods resolve that ambiguity (mirroring Bedrock's own "Sync" / "sync with your latest data" terminology):
-
-  - `isSynced(): Promise<boolean>` — `true` once the data source's most recent ingestion job is `COMPLETE`; `false` while it is not yet synced with your latest data. This reports data _freshness_, not availability — `retrieve()` is always callable and serves the prior synced snapshot during a re-ingestion. Both local-folder and imported `s3://` sources register a BB-managed data source, so both are tracked (the "no managed data source → synced" shortcut applies only to deployments predating this API, which have no data source id injected). Throws a typed `IngestionFailedException` (including `failureReasons`) if the latest job failed.
-  - `waitUntilSynced(options?: { timeoutMs?: number; pollIntervalMs?: number; maxConsecutiveTransientErrors?: number; signal?: AbortSignal }): Promise<void>` — polls until synced (defaults: `timeoutMs` 300000, `pollIntervalMs` 5000, `maxConsecutiveTransientErrors` 3), throwing a typed `KnowledgeBaseTimeoutException` on timeout or propagating `IngestionFailedException` on a failed job. Up to `maxConsecutiveTransientErrors` _consecutive_ transient control-plane errors are tolerated (the counter resets on a clean poll); terminal errors short-circuit immediately. Transient covers both throttling / transient network failures **and** a _not-yet-visible_ knowledge base — during the post-deploy window the control plane can briefly return `ResourceNotFoundException` (the freshly-created KB/data source hasn't propagated yet), which is ridden out rather than treated as terminal; a _missing-KB config_ error (`KB_ID` unset) stays terminal. The poll interval carries ±20% jitter (only the delay between polls varies, never the poll count or the deadline) so many KBs don't poll in lockstep. Pass an optional `signal` (`AbortSignal`) to cancel the wait — checked before each poll and during the inter-poll delay — which rejects with the signal's abort reason (default: a `DOMException` named `'AbortError'`).
-
-  Purely additive — `retrieve()` and all existing signatures are unchanged. The local mock reports synced immediately (no async ingestion window in local dev).
-
-  The umbrella `@aws-blocks/blocks` package now also re-exports the new `WaitUntilSyncedOptions` type (alongside the existing `KnowledgeBase` re-exports) from both its runtime and CDK entry points, so consumers importing from `@aws-blocks/blocks` can reference it directly.
-
-### Patch Changes
-
-- Updated dependencies [b6fb281]
-- Updated dependencies [b6fb281]
-  - @aws-blocks/bb-knowledge-base@0.2.0
+- b6fb281: Adds `isSynced()` and `waitUntilSynced()` to KnowledgeBase, which tell whether the data source's most recent ingestion job is complete. `waitUntilSynced()` polls until synced and throws `KnowledgeBaseTimeoutException` on timeout or `IngestionFailedException` on a failed job.
 
 ## 0.1.9
 
-### Patch Changes
-
-- Updated dependencies [e839301]
-- Updated dependencies [179817f]
-  - @aws-blocks/core@0.1.10
-  - @aws-blocks/bb-data@0.2.1
-  - @aws-blocks/bb-agent@0.3.0
+Dependency updates only.
 
 ## 0.1.8
 
-### Patch Changes
-
-- Updated dependencies [42fcbdf]
-  - @aws-blocks/bb-data@0.2.0
+Dependency updates only.
 
 ## 0.1.7
 
-### Patch Changes
-
-- Updated dependencies [f946736]
-- Updated dependencies [53adfb8]
-- Updated dependencies [ce61bb7]
-  - @aws-blocks/bb-agent@0.2.0
-  - @aws-blocks/bb-auth-oidc@0.1.6
+Dependency updates only.
 
 ## 0.1.6
 
 ### Patch Changes
 
-- 1da34f1: fix(auth): propagate the structured error name through `setAuthState()`
-
-  The recommended client auth path is `createApi()` → `setAuthState()`. When an
-  action failed, `setAuthState()` caught the thrown `ApiError` and returned an
-  `AuthState` carrying only `error: e.message`, discarding the structured
-  `e.name` (e.g. `'InvalidCredentialsException'`). Because `AuthState` had no
-  field for an error name, a hand-rolled client could not branch on error type
-  (e.g. "try sign-in, fall back to sign-up for a brand-new user") without
-  brittle string-matching the human-facing message.
-
-  `AuthState` now carries an optional `errorName`, and the `bb-auth-basic` and
-  `bb-auth-cognito` `setAuthState` implementations populate it from the thrown
-  `ApiError.name` (skipping the generic `'ApiError'` default). A new
-  `hasAuthError(state, name)` type guard in `@aws-blocks/core` lets clients
-  branch on the returned state — `isBlocksError` only matches thrown `Error`
-  instances, so it cannot be used on the plain `AuthState` object. Rule of
-  thumb: throw path → `isBlocksError`; returned `AuthState` → `hasAuthError`.
-
-- Updated dependencies [f42c604]
-- Updated dependencies [03b971a]
-- Updated dependencies [1da34f1]
-- Updated dependencies [683bf49]
-  - @aws-blocks/core@0.1.6
-  - @aws-blocks/bb-auth-oidc@0.1.4
-  - @aws-blocks/auth-common@0.1.3
-  - @aws-blocks/bb-auth-basic@0.1.3
-  - @aws-blocks/bb-auth-cognito@0.1.5
-  - @aws-blocks/bb-kv-store@0.1.4
+- 1da34f1: `AuthState` carries an optional `errorName` that `setAuthState()` fills from the thrown `ApiError.name`. Adds the `hasAuthError(state, name)` type guard in `@aws-blocks/core` to branch on the returned state.
 
 ## 0.1.5
 
 ### Patch Changes
 
-- ba3bf7b: docs: add per-package DESIGN.md documents
-
-  Adds a `DESIGN.md` to each building-block package describing its architecture, API surface, mock implementation, and key design decisions.
-
-  - Each document is cross-checked against the current source so identifiers, environment variables, error names, and described behavior match the implementation.
-  - Each `DESIGN.md` is listed in its package's `files` array so it ships on npm alongside `README.md`.
-  - For consistency, `bb-auth-cognito`'s document lives at the package root like every other package.
-  - Bumps the umbrella `@aws-blocks/blocks` package so its bundled `docs/` — assembled from these block READMEs at build time — republishes with a fresh version. Its packed content changes whenever the READMEs change, but the version was previously left untouched, which tripped the publish integrity guard.
-
-- Updated dependencies [ba3bf7b]
-- Updated dependencies [f24d3c3]
-- Updated dependencies [d4a1390]
-  - @aws-blocks/auth-common@0.1.2
-  - @aws-blocks/bb-agent@0.1.3
-  - @aws-blocks/bb-app-setting@0.1.3
-  - @aws-blocks/bb-async-job@0.1.2
-  - @aws-blocks/bb-auth-basic@0.1.2
-  - @aws-blocks/bb-auth-cognito@0.1.4
-  - @aws-blocks/bb-auth-oidc@0.1.3
-  - @aws-blocks/bb-cron-job@0.1.3
-  - @aws-blocks/bb-dashboard@0.1.2
-  - @aws-blocks/bb-data@0.1.2
-  - @aws-blocks/bb-distributed-data@0.1.2
-  - @aws-blocks/bb-distributed-table@0.1.3
-  - @aws-blocks/bb-email-client@0.1.3
-  - @aws-blocks/bb-file-bucket@0.1.2
-  - @aws-blocks/bb-knowledge-base@0.1.3
-  - @aws-blocks/bb-kv-store@0.1.3
-  - @aws-blocks/bb-logger@0.1.2
-  - @aws-blocks/bb-metrics@0.1.2
-  - @aws-blocks/bb-realtime@0.1.2
-  - @aws-blocks/bb-tracer@0.1.4
+- ba3bf7b: Adds a `DESIGN.md` to each building-block package that describes its architecture, API surface, mock implementation, and key design decisions. It ships on npm alongside `README.md`.
 
 ## 0.1.4
 
 ### Patch Changes
 
-- 7fd51e0: fix(bb-auth-cognito): discriminate `SignInResult` on a string `status` field
-
-  `SignInResult` (from `signIn` / `confirmSignIn` / `autoSignIn`) now discriminates
-  on a string `status` (`'signedIn' | 'continueSignIn'`) instead of the `isSignedIn`
-  boolean, so native-client codegen (Swift / Kotlin / Dart) emits clean, named,
-  switch-decoded variants. Narrow with `if (result.status === 'signedIn')`.
-
-  Breaking change to the `SignInResult` shape (pre-release): `isSignedIn` is removed,
-  not aliased.
-
-- Updated dependencies [7fd51e0]
-- Updated dependencies [e98bab4]
-  - @aws-blocks/bb-auth-cognito@0.1.3
-  - @aws-blocks/core@0.1.3
+- 7fd51e0: **Breaking: `SignInResult` has a string `status` of `'signedIn' | 'continueSignIn'`, and `isSignedIn` is removed.** Narrow with `if (result.status === 'signedIn')` instead.
 
 ## 0.1.3
 
 ### Patch Changes
 
-- 835c425: docs(bb-agent): document AgentStreamChunk types and Message roles
-- Updated dependencies [835c425]
-- Updated dependencies [dd07335]
-  - @aws-blocks/bb-agent@0.1.2
+- 835c425: Documents the `AgentStreamChunk` types and `Message` roles.
 
 ## 0.1.2
 
 ### Patch Changes
 
-- 7b80811: Add in-repo Building Block docs discoverability.
-
-  The `@aws-blocks/blocks` package now ships a `docs/` folder containing every Building Block README (one per block) plus a generated `index.md` with a decision tree and catalog. This gives humans and AI agents a single, stable path to all block documentation — `node_modules/@aws-blocks/blocks/docs/` — instead of scattering them across 19+ individual package paths.
-
-  - `@aws-blocks/blocks`: adds `docs/` to the published package (assembled at build time via `scripts/sync-block-docs.mjs`). README expanded to be a comprehensive guide (architecture, workflow, best practices, common mistakes).
-  - `@aws-blocks/create-blocks-app`: AGENTS.md templates updated to point to the blocks README and docs folder as the canonical entry points.
+- 7b80811: The `@aws-blocks/blocks` package ships a `docs/` folder with every Building Block README and a generated `index.md`, at `node_modules/@aws-blocks/blocks/docs/`. The AGENTS.md templates of `@aws-blocks/create-blocks-app` point to it.
 
 ## 0.1.1
 
 ### Patch Changes
 
 - c0558f3: Minor improvements
-- Updated dependencies [270c049]
-- Updated dependencies [c0558f3]
-  - @aws-blocks/core@0.1.1
-  - @aws-blocks/bb-auth-cognito@0.1.1
-  - @aws-blocks/bb-auth-oidc@0.1.1
-  - @aws-blocks/auth-common@0.1.1
-  - @aws-blocks/bb-app-setting@0.1.1
-  - @aws-blocks/bb-distributed-table@0.1.1
-  - @aws-blocks/bb-file-bucket@0.1.1
-  - @aws-blocks/bb-kv-store@0.1.1
-  - @aws-blocks/bb-metrics@0.1.1
-  - @aws-blocks/bb-realtime@0.1.1
-  - @aws-blocks/bb-agent@0.1.1
-  - @aws-blocks/bb-async-job@0.1.1
-  - @aws-blocks/bb-auth-basic@0.1.1
-  - @aws-blocks/bb-cron-job@0.1.1
-  - @aws-blocks/bb-dashboard@0.1.1
-  - @aws-blocks/bb-data@0.1.1
-  - @aws-blocks/bb-distributed-data@0.1.1
-  - @aws-blocks/bb-email-client@0.1.1
-  - @aws-blocks/bb-knowledge-base@0.1.1
-  - @aws-blocks/bb-logger@0.1.1
-  - @aws-blocks/bb-tracer@0.1.1
 
 ## 0.1.0
 

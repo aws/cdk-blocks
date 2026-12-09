@@ -14,40 +14,62 @@ permissions:
 jobs:
   build-and-test:
     name: Build & Test
-    runs-on: macos-15
+    runs-on: macos-26
+    # The build runs package plugins and codegen, so give it a read-only token
+    # and keep that token out of .git/config.
+    permissions:
+      contents: read
     defaults:
       run:
         working-directory: native/swift
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Build
         run: swift build
 
       - name: Run unit tests
-        run: swift test --filter "BlocksCodegenTests|BlocksRuntimeTests"
+        run: swift test --filter "BlocksCodegenTests|BlocksRuntimeTests|BlocksGeneratedCodeTests|BlocksGeneratedMainActorTests|BlocksGeneratedNonIdentifierNamesTests"
 
       - name: Build for iOS
-        run: xcodebuild build -scheme aws-blocks-swift-Package -destination 'platform=iOS Simulator,name=iPhone 16'
+        run: xcodebuild build -scheme cdk-blocks-swift-Package -destination 'platform=iOS Simulator,name=iPhone 17 Pro'
 
       - name: Run unit tests on iOS
-        run: xcodebuild test -scheme aws-blocks-swift-Package -destination 'platform=iOS Simulator,name=iPhone 16' -only-testing BlocksCodegenTests -only-testing BlocksRuntimeTests
+        run: xcodebuild test -scheme cdk-blocks-swift-Package -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -only-testing BlocksCodegenTests -only-testing BlocksRuntimeTests
 
-  create-release-prs:
-    name: Create Release PRs
+  create-release-pr:
+    name: Create Release PR
     needs: build-and-test
     runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: native/swift
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-          token: ${{ secrets.OPS_GITHUB_TOKEN }}
+          # Don't persist the token into .git/config. A dedicated "Configure git
+          # auth" step wires up the gh credential helper for the git operations
+          # that need it, so the token is neither stored on disk nor placed in a
+          # git command's argv.
+          persist-credentials: false
+
+      - name: Configure git auth
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        # Registers `gh auth git-credential` as the credential helper in the
+        # global git config. It stores no secret on disk and only returns the
+        # token to processes that already carry GH_TOKEN or GITHUB_TOKEN in
+        # their environment, so steps without either stay unauthenticated.
+        # This keeps the `origin` remote usable (so the remote-tracking ref
+        # `gh pr create` needs still gets written) without persisting
+        # credentials.
+        run: gh auth setup-git
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
           cache: npm
@@ -57,11 +79,28 @@ jobs:
         run: npm ci
 
       - name: Verify pending changesets
-        run: npx changeset status --since=origin/main
+        # `changeset status` exits 0 when no changesets are pending, so check the
+        # release plan it writes instead. No --since: a release takes every
+        # pending changeset, not only those added since a ref. The plan goes to
+        # RUNNER_TEMP so it is never committed with the release.
+        # status itself exits 1 only when packages changed against main with no
+        # changesets, which also means there is nothing to release.
+        run: |
+          PLAN="$RUNNER_TEMP/changeset-plan.json"
+          if ! npx changeset status --output="$PLAN"; then
+            echo "::error::No pending changesets — nothing to release."
+            exit 1
+          fi
+          RELEASES=$(PLAN="$PLAN" node -p 'require(process.env.PLAN).releases.length')
+          if [ "$RELEASES" = "0" ]; then
+            echo "::error::No pending changesets — nothing to release."
+            exit 1
+          fi
+          echo "Packages to release: $RELEASES"
 
       - name: Run changeset version
         env:
-          GITHUB_TOKEN: ${{ secrets.OPS_GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: npx changeset version
 
       # changeset version bumps package.json; regenerate the committed constant
@@ -77,28 +116,52 @@ jobs:
           echo "Swift SDK version: $VERSION"
 
       - name: Guard against existing release branch
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
-          VERSION="${{ steps.version.outputs.version }}"
-          if git ls-remote --heads origin "release/swift-${VERSION}" | grep -q .; then
+          # --exit-code returns 2 when no ref matches. Any other failure (network,
+          # auth) must stop the release instead of reading as "absent".
+          rc=0
+          git ls-remote --exit-code --heads origin "release/swift-${VERSION}" >/dev/null || rc=$?
+          if [ "$rc" -eq 0 ]; then
             echo "::error::Release branch release/swift-${VERSION} already exists."
+            exit 1
+          elif [ "$rc" -ne 2 ]; then
+            echo "::error::git ls-remote failed (exit $rc)."
             exit 1
           fi
 
       - name: Read CHANGELOG entry
         id: changelog
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
-          VERSION="${{ steps.version.outputs.version }}"
           ENTRY=$(./scripts/extract-changelog.sh CHANGELOG.md "$VERSION")
-          echo "entry<<EOF" >> "$GITHUB_OUTPUT"
-          echo "$ENTRY" >> "$GITHUB_OUTPUT"
-          echo "EOF" >> "$GITHUB_OUTPUT"
+          # Use a randomised heredoc delimiter so a changelog line that happens
+          # to equal a fixed "EOF" can't terminate this $GITHUB_OUTPUT block
+          # early and disturb the captured value.
+          DELIM="ENTRY_$(openssl rand -hex 16)"
+          {
+            echo "entry<<${DELIM}"
+            echo "$ENTRY"
+            echo "${DELIM}"
+          } >> "$GITHUB_OUTPUT"
 
+      # This PR is opened with GITHUB_TOKEN, so its checks wait for a
+      # maintainer to approve the workflow runs on the PR. The cdk-blocks-swift
+      # repo pulls the release from the swift@<version> tag after merge; see
+      # the PR body for that step.
       - name: Create monorepo release PR
         env:
-          GH_TOKEN: ${{ secrets.OPS_GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Pass the changelog to the step as data via env rather than letting
+          # the workflow expression expand into the script text, so the shell
+          # treats the value as data and does not evaluate it.
+          CHANGELOG_ENTRY: ${{ steps.changelog.outputs.entry }}
+          VERSION: ${{ steps.version.outputs.version }}
         working-directory: .
         run: |
-          VERSION="${{ steps.version.outputs.version }}"
           BRANCH="release/swift-${VERSION}"
 
           git config user.name "github-actions[bot]"
@@ -107,85 +170,20 @@ jobs:
           git checkout -b "$BRANCH"
           git add -A
           git commit -m "chore(swift): release ${VERSION}"
+          # Credentials come from the gh credential helper configured in
+          # "Configure git auth", so `origin` (which the checkout set to this
+          # repo) pushes without the token appearing in argv, and the
+          # remote-tracking ref that `gh pr create --head` relies on is written.
           git push origin "$BRANCH"
 
+          # The PR body is rendered by the tested script
+          # native/swift/scripts/render-release-body.sh: the changelog entry is
+          # piped in on stdin (never argv) and kept literal, so `&`, backticks,
+          # `$(...)` or a bare EOF line in it can't be expanded or truncated.
+          BODY=$(printf '%s' "$CHANGELOG_ENTRY" | native/swift/scripts/render-release-body.sh monorepo "$VERSION")
+
           gh pr create \
+            --base main \
+            --head "$BRANCH" \
             --title "chore(swift): release ${VERSION}" \
-            --body "$(cat <<EOF
-          ## Swift SDK Release ${VERSION}
-
-          ${{ steps.changelog.outputs.entry }}
-
-          On merge, this will be tagged \`swift@${VERSION}\` and synced to aws-blocks-swift.
-          EOF
-          )"
-
-      - name: Checkout aws-blocks-swift
-        uses: actions/checkout@v7
-        with:
-          repository: aws-devtools-labs/aws-blocks-swift
-          path: target-repo
-          token: ${{ secrets.OPS_GITHUB_TOKEN }}
-
-      - name: Sync files to aws-blocks-swift
-        run: |
-          # Remove synced content (preserve repo-only files)
-          find ../../target-repo -maxdepth 1 \
-            -not -name '.git' \
-            -not -name '.github' \
-            -not -name 'LICENSE' \
-            -not -name 'NOTICE' \
-            -not -name 'CODE_OF_CONDUCT.md' \
-            -not -name 'CONTRIBUTING.md' \
-            -not -name '.' \
-            -not -name '..' \
-            -exec rm -rf {} +
-
-          # Copy native/swift contents to target repo root.
-          # Anchor the root package.json/package-lock.json excludes with a
-          # leading '/' so they only skip native/swift's changeset-tooling
-          # manifests. Unanchored patterns match at every depth and would also
-          # drop Demo/typescript-demo/package.json + package-lock.json, which
-          # the demo needs (and which carry the dependency/security fixes).
-          rsync -a --exclude='.changeset' \
-                   --exclude='node_modules' \
-                   --exclude='.build' \
-                   --exclude='/package.json' \
-                   --exclude='/package-lock.json' \
-                   --exclude='Demo/typescript-demo/node_modules' \
-                   ./ ../../target-repo/
-
-      - name: Create aws-blocks-swift release PR
-        working-directory: target-repo
-        env:
-          GH_TOKEN: ${{ secrets.OPS_GITHUB_TOKEN }}
-        run: |
-          VERSION="${{ steps.version.outputs.version }}"
-          BRANCH="release/swift-${VERSION}"
-
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-
-          git checkout -b "$BRANCH"
-          git add -A
-
-          if git diff --cached --quiet; then
-            echo "::error::No changes to sync"
-            exit 1
-          fi
-
-          git commit -m "chore: release ${VERSION}"
-          git push origin "$BRANCH"
-
-          gh pr create \
-            --title "chore: release ${VERSION}" \
-            --body "$(cat <<EOF
-          ## Release ${VERSION}
-
-          ${{ steps.changelog.outputs.entry }}
-
-          Synced from aws-blocks monorepo branch \`release/swift-${VERSION}\`.
-
-          On merge, a git tag \`${VERSION}\` will be created automatically and a GitHub Release published. Swift Package Manager will pick up the new version via the tag.
-          EOF
-          )"
+            --body "$BODY"

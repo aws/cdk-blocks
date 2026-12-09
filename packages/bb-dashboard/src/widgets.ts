@@ -8,17 +8,13 @@
 import { Duration } from 'aws-cdk-lib';
 import { GraphWidget, Metric, TextWidget } from 'aws-cdk-lib/aws-cloudwatch';
 import type { IWidget } from 'aws-cdk-lib/aws-cloudwatch';
-import type { ComputeDashboardSection } from '@aws-blocks/core/cdk/internal';
+import { blocksError } from '@aws-cdk-blocks/core';
+import type { ComputeDashboardSection } from '@aws-cdk-blocks/core/cdk/internal';
 import type { ResolvedDashboardConfig, ResolvedMetricsSource, DashboardOptions, MetricConfig } from './types.js';
 import { DashboardErrors } from './errors.js';
+import { deriveDashboardName } from './naming.js';
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
-
-function blocksError(name: string, message: string): Error {
-	const err = new Error(`${name}: ${message}`);
-	err.name = name;
-	return err;
-}
 
 function validateMetricConfig(metric: MetricConfig): void {
 	if (!metric.name || metric.name.trim().length === 0) {
@@ -216,7 +212,8 @@ export function resolveConfig(id: string, options?: DashboardOptions, scopeFullI
 
 	return {
 		title: options?.title ?? id,
-		dashboardName: (options?.dashboardName ?? scopeFullId ?? id).replace(/[^A-Za-z0-9\-_]/g, '-').substring(0, 255),
+		// Shared with the AWS runtime and the mock, so every layer names the same dashboard.
+		dashboardName: deriveDashboardName(id, options?.dashboardName, scopeFullId),
 		metrics,
 		defaultTimeRange: options?.defaultTimeRange ?? '-PT3H',
 	};

@@ -11,7 +11,14 @@ export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
 
 /** Configuration for the Logger building block. */
 export interface LoggingOptions {
-	/** Minimum log level. Messages below this are silently dropped. Default: 'info'. */
+	/**
+	 * Minimum log level. Messages below this are silently dropped. Default: 'info'.
+	 * Matched case-insensitively at runtime; an unknown value (e.g. from config)
+	 * falls back to 'info' and the logger writes one warning.
+	 * The aliases 'warning', 'trace' and 'fatal' are accepted as 'warn', 'debug'
+	 * and 'error', without a warning. Under `cdk synth`, an unknown value also
+	 * adds a CDK warning (`@aws-cdk-blocks/bb-logger:unknownLevel`).
+	 */
 	level?: LogLevel;
 	/**
 	 * Fields included in every log entry from this logger.
@@ -34,6 +41,13 @@ export interface LogEntry {
 	logger: string;
 	/** X-Ray trace ID. Auto-injected when running in Lambda with X-Ray enabled. */
 	traceId?: string;
+	/**
+	 * The id of the Lambda invocation that logged this line (its `awsRequestId`).
+	 * Auto-injected on functions built with `createLambdaHandler`; absent in local
+	 * dev. Reserved: a context value under this key is ignored. A `requestId` you
+	 * pass in context is a separate field and is kept as is.
+	 */
+	awsRequestId?: string;
 	[key: string]: unknown;
 }
 

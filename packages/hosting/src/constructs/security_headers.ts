@@ -1,11 +1,15 @@
-import { Construct } from 'constructs';
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
+import type { Construct } from 'constructs';
 import { Duration } from 'aws-cdk-lib';
 import {
   HeadersFrameOption,
   HeadersReferrerPolicy,
-  ResponseCustomHeader,
+  type IResponseHeadersPolicy,
+  type ResponseCustomHeader,
   ResponseHeadersPolicy,
-  ResponseSecurityHeadersBehavior,
+  type ResponseSecurityHeadersBehavior,
 } from 'aws-cdk-lib/aws-cloudfront';
 
 // ---- Public types ----
@@ -16,6 +20,12 @@ import {
 export type SecurityHeadersProps = {
   /** Custom Content-Security-Policy header value. If not set, a restrictive default is used. */
   contentSecurityPolicy?: string;
+  /**
+   * Origin response headers CloudFront removes before the response reaches the
+   * viewer. Unlike a viewer-response function, a response headers policy also
+   * applies to 4xx/5xx origin responses.
+   */
+  removeHeaders?: string[];
 };
 
 // ---- Factory function ----
@@ -57,19 +67,6 @@ const SECURITY_HEADER_NAMES: SecurityHeaderName[] = [
   'referrer-policy',
   'content-security-policy',
 ];
-
-/**
- * True if `headers` contains any security-relevant header (case-insensitive).
- * Used to decide whether silently dropping a header rule (e.g. when the
- * CloudFront behavior cap is hit) is safe (cosmetic header → warn) or must
- * fail the build (a lost CSP/HSTS looks like a successful deploy).
- */
-export const containsSecurityHeader = (
-  headers: Record<string, string>,
-): boolean => {
-  const names = new Set<string>(SECURITY_HEADER_NAMES);
-  return Object.keys(headers).some((h) => names.has(h.toLowerCase()));
-};
 
 const isOverridden = (
   customHeaders: Record<string, string> | undefined,
@@ -241,7 +238,66 @@ export const createSecurityHeadersPolicy = (
 ): ResponseHeadersPolicy => {
   return new ResponseHeadersPolicy(scope, id, {
     securityHeadersBehavior: buildSecurityHeadersBehavior(props),
+    ...(props?.removeHeaders?.length ? { removeHeaders: props.removeHeaders } : {}),
   });
+};
+
+/**
+ * A ResponseHeadersPolicy with exactly the AWS-managed `SecurityHeadersPolicy`
+ * configuration (`ResponseHeadersPolicy.SECURITY_HEADERS`) plus
+ * `removeHeaders`. Managed policies can't be extended, so this is the way to
+ * strip an origin header while keeping the default security headers
+ * byte-for-byte — notably with NO Content-Security-Policy, unlike
+ * {@link createSecurityHeadersPolicy}. Counts against the account's response
+ * headers policy quota, so create it only when something must be removed.
+ */
+const createManagedEquivalentSecurityHeadersPolicy = (
+  scope: Construct,
+  id: string,
+  removeHeaders: string[],
+): ResponseHeadersPolicy =>
+  new ResponseHeadersPolicy(scope, id, {
+    comment: 'Managed SecurityHeadersPolicy settings + removed origin headers',
+    securityHeadersBehavior: {
+      strictTransportSecurity: { accessControlMaxAge: Duration.seconds(31536000), override: false },
+      contentTypeOptions: { override: true },
+      frameOptions: { frameOption: HeadersFrameOption.SAMEORIGIN, override: false },
+      xssProtection: { protection: true, modeBlock: true, override: false },
+      referrerPolicy: { referrerPolicy: HeadersReferrerPolicy.STRICT_ORIGIN_WHEN_CROSS_ORIGIN, override: false },
+    },
+    removeHeaders,
+  });
+
+/**
+ * The security-headers policy a CloudFront distribution gets when the app
+ * brings no policy of its own. The CloudFront door and the stacked door's edge
+ * both use it, so an app's headers get the same treatment behind either:
+ *
+ * - with a `contentSecurityPolicy`: {@link createSecurityHeadersPolicy};
+ * - with origin headers to remove: {@link createManagedEquivalentSecurityHeadersPolicy};
+ * - otherwise the AWS-managed `SecurityHeadersPolicy`, which consumes no
+ *   response headers policy quota. It adds `Strict-Transport-Security`,
+ *   `X-Frame-Options`, `X-XSS-Protection` and `Referrer-Policy` only when the
+ *   origin sent none (a server-set header of the same name wins), and always
+ *   sets `X-Content-Type-Options: nosniff`. It sets no Content-Security-Policy:
+ *   frameworks emit their own, and a blanket one would conflict.
+ */
+export const defaultSecurityHeadersPolicy = (
+  scope: Construct,
+  id: string,
+  opts: { contentSecurityPolicy?: string; removeHeaders?: string[] } = {},
+): IResponseHeadersPolicy => {
+  const removeHeaders = opts.removeHeaders ?? [];
+  if (opts.contentSecurityPolicy) {
+    return createSecurityHeadersPolicy(scope, id, {
+      contentSecurityPolicy: opts.contentSecurityPolicy,
+      removeHeaders,
+    });
+  }
+  if (removeHeaders.length > 0) {
+    return createManagedEquivalentSecurityHeadersPolicy(scope, id, removeHeaders);
+  }
+  return ResponseHeadersPolicy.SECURITY_HEADERS;
 };
 
 /**

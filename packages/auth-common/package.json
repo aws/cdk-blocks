@@ -1,19 +1,20 @@
 {
-  "name": "@aws-blocks/auth-common",
-  "version": "0.1.8",
+  "name": "@aws-cdk-blocks/auth-common",
+  "version": "1.0.0",
+  "sideEffects": false,
   "keywords": [
-    "aws-blocks",
+    "cdk-blocks",
     "authentication",
     "auth-ui"
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/aws-devtools-labs/aws-blocks.git",
+    "url": "git+https://github.com/aws/cdk-blocks.git",
     "directory": "packages/auth-common"
   },
-  "homepage": "https://github.com/aws-devtools-labs/aws-blocks/tree/main/packages/auth-common#readme",
+  "homepage": "https://github.com/aws/cdk-blocks/tree/main/packages/auth-common#readme",
   "bugs": {
-    "url": "https://github.com/aws-devtools-labs/aws-blocks/issues"
+    "url": "https://github.com/aws/cdk-blocks/issues"
   },
   "author": "Amazon Web Services",
   "license": "Apache-2.0",
@@ -21,7 +22,6 @@
   "files": [
     "dist",
     "README.md",
-    "CUSTOMIZING-AUTH-UI.md",
     "DESIGN.md",
     "src",
     "LICENSE"
@@ -35,6 +35,10 @@
       "types": "./dist/ui.d.ts",
       "default": "./dist/ui.js"
     },
+    "./theme": {
+      "types": "./dist/theme.d.ts",
+      "default": "./dist/theme.js"
+    },
     "./cookies": {
       "types": "./dist/cookies.d.ts",
       "default": "./dist/cookies.js"
@@ -45,12 +49,12 @@
     "test": "node --test dist/**/*.test.js"
   },
   "dependencies": {
-    "@aws-blocks/core": "^0.5.0"
+    "@aws-cdk-blocks/core": "^1.0.0"
   },
   "devDependencies": {
-    "@types/node": "^20.0.0",
-    "happy-dom": "^20.8.9",
-    "typescript": "^5.3.0"
+    "@types/node": "^20.19.43",
+    "happy-dom": "^21.0.4",
+    "typescript": "^5.9.3"
   },
   "peerDependencies": {
     "aws-cdk-lib": "^2.257.0",

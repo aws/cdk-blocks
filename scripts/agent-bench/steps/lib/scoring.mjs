@@ -1,3 +1,6 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 // Single source of truth for bench scoring: cell classification (`klass`), the test pass-rate, the
 // verdict tiers, the composite formula + band, and the inclusion/exclusion rule for the headline mean.
 // Imported by finalize-result.mjs (stamps these onto each result.json) and summary.mjs (recomputes
@@ -26,6 +29,52 @@ export const HARNESS_FAIL_REASONS = {
 // still an infra abort — see classifyCell.)
 export const AGENT_FAIL_AT = '2-agent';
 export const AGENT_FAIL_REASON = 'agent_timeout';
+// Reason for a cell whose agent, judge or app phase refused to run because the agent-user
+// isolation could not be established (classifyCell, `isolation_failure`).
+export const ISOLATION_UNAVAILABLE_REASON = 'isolation_unavailable';
+
+// A 2-agent failure whose terminal `builder_error` is a PROVIDER-SIDE 5xx SERVER FAULT (Bedrock
+// `ServiceUnavailableException`/`InternalServerException`, a `$fault=server`, or an `httpStatusCode:5xx`)
+// is NOT the agent under test failing — it is the model backend being unavailable. The invoke layer
+// already RETRIES these (isRetryableModelError treats 5xx/ServiceUnavailable as transient, up to
+// INVOKE_MAX_ATTEMPTS with backoff); this signature only lands as a terminal `builder_error` AFTER
+// those retries were exhausted, i.e. the provider was down for the whole retry window. Scoring that a
+// counted composite-0 `agent_fail` would penalize the framework for AWS Bedrock being briefly down, so
+// this ONE signature is reclassified harness_error (EXCLUDED from the mean) — infra, not the thing
+// under test. Deliberately NARROW: it matches only a 5xx SERVER fault, never a client 4xx, a throttle,
+// a `MaxTokensError`/`ContextWindowOverflowError` (the agent's own budget — genuinely agent_fail), or a
+// wall-clock/cancellation partial. So a real agent failure can't hide behind this gate.
+//
+// COUPLING: the `$fault=server` and `httpStatusCode:5xx` tokens are matched against the FLATTENED
+// string that describeModelError() (bedrock-retry.mjs) writes onto result.json's `builder_error` —
+// `${name}: ${msg} $fault=${fault} $metadata={httpStatusCode:${status},…}`. Only that string survives
+// to the finalize boundary; the structured `$metadata.httpStatusCode` / `$fault` the retry layer reads
+// via errorChain() is gone by scoring time. So this regex depends on describeModelError's exact output
+// format: if that describer ever stops emitting `$fault=` / `httpStatusCode:` (a format tidy-up), this
+// gate would silently stop firing and these cells would quietly fall back to counted agent_fail. The
+// cross-module test in scoring.test.mjs ("drift guard") pins that contract — it runs describeModelError
+// on a synthetic 503 cause-chain and asserts isProviderServerFault() fires, so a describer format change
+// breaks a test rather than silently disabling the carve-out.
+export const PROVIDER_SERVER_FAULT_RE =
+	/\$fault=server\b|httpStatusCode:\s*5\d\d\b|\bservice[_ ]?unavailable|\binternalserver|\binternalfailure|\bmodelnotready/i;
+export const PROVIDER_UNAVAILABLE_REASON = 'provider_unavailable';
+
+/**
+ * True when a terminal `builder_error` string shows a provider-side 5xx SERVER fault — i.e. the 2-agent
+ * step failed because the model backend (Bedrock) was unavailable through the whole invoke-retry
+ * window, not because the agent under test failed. Non-string input → false. Pure.
+ *
+ * NARROW BY DESIGN — matches a 5xx server fault only, so it must NOT fire on:
+ *   - a client-side 4xx (ValidationException / AccessDenied / a bad request) — the agent's config fault;
+ *   - a `MaxTokensError` / `ContextWindowOverflowError` — the agent exhausting its own budget (agent_fail);
+ *   - a throttle alone (429) that was retried away or is a quota concern, not an outage;
+ *   - a `wall_clock_timeout` / `cancelled` partial envelope (handled elsewhere in classifyCell).
+ * @param {unknown} builderError the terminal `builder_error` on result.json (from describeModelError)
+ * @returns {boolean}
+ */
+export function isProviderServerFault(builderError) {
+	return typeof builderError === 'string' && PROVIDER_SERVER_FAULT_RE.test(builderError);
+}
 
 // A checkpoint-survived ungraceful 2-agent death UNDER ACTIVE ISOLATION cannot be an agent pkill-storm
 // (cross-uid EPERM stops the agent from signalling the harness) — it is an infra WALL-CLOCK TIMEOUT
@@ -102,10 +151,15 @@ export function isUngracefulStepTwoDeath(result) {
  *   - `harness_error` — a pre-grade step failed or the run was CANCELLED (EXCLUDED from the mean).
  *   - `agent_fail` — the agent step failed on its own merits AND exited gracefully (verdict 'fail',
  *     composite 0, INCLUDED). An ungraceful 2-agent teardown is reclassified `harness_error`.
+ *     EXCEPTION: a 2-agent failure whose terminal `builder_error` is a provider-side 5xx SERVER fault
+ *     (the model backend was unavailable through the whole invoke-retry window) is reclassified
+ *     `harness_error` (EXCLUDED) — infra, not the agent (see isProviderServerFault). A client 4xx,
+ *     throttle, or MaxTokensError budget exhaustion stays `agent_fail` (counted).
  *   - `dead_server` — the agent finished but the built app's dev-server never served / crashed
  *     (dev_server_status='dead'): a genuine product failure (verdict 'fail', composite 0, INCLUDED).
+ *     Every dead_server stays counted, whatever its dev-log tail shows.
  *   - `scored` — reached build/test/judge; its outcome is a real signal.
- * @param {{failed_at?: string|null, status?: string, dev_server_status?: string, stop_reason?: unknown, checkpoint?: unknown}} result
+ * @param {{failed_at?: string|null, status?: string, dev_server_status?: string, dev_pid_status?: string, dev_log_tail?: string, builder_error?: unknown, stop_reason?: unknown, checkpoint?: unknown}} result
  * @returns {{klass: 'scored'|'harness_error'|'agent_fail'|'dead_server', reason: string|null}}
  */
 export function classifyCell(result) {
@@ -116,6 +170,12 @@ export function classifyCell(result) {
 	}
 	if (failedAt && Object.prototype.hasOwnProperty.call(HARNESS_FAIL_REASONS, failedAt)) {
 		return { klass: 'harness_error', reason: HARNESS_FAIL_REASONS[failedAt] };
+	}
+	// The agent/judge/app processes refuse to run without the agent-user boundary under CI (see
+	// isolation.mjs); a phase that refused stamps `isolation_failure`. That is a runner/infra fault,
+	// never the agent's, so it is EXCLUDED wherever it landed.
+	if (typeof result?.isolation_failure === 'string' && result.isolation_failure !== '') {
+		return { klass: 'harness_error', reason: ISOLATION_UNAVAILABLE_REASON };
 	}
 	// Agent failure is a real fail — except an ungraceful harness teardown (no terminal envelope) that
 	// happened WHILE agent-shell isolation was active, which is reclassified harness_error so a
@@ -128,6 +188,14 @@ export function classifyCell(result) {
 	if (failedAt === AGENT_FAIL_AT) {
 		if (isUngracefulStepTwoDeath(result) && result?.isolation_active === true) {
 			return { klass: 'harness_error', reason: AGENT_HARNESS_TIMEOUT_REASON };
+		}
+		// Signature-gated carve-out: a 2-agent failure whose terminal `builder_error` is a provider-side
+		// 5xx SERVER fault (Bedrock unavailable through the whole invoke-retry window) is infra, not the
+		// agent under test → harness_error (EXCLUDED). Narrow by design (see isProviderServerFault): only
+		// a 5xx server fault, never a client 4xx, a throttle, a MaxTokensError budget exhaustion, or a
+		// wall-clock/cancel partial — so a genuine agent failure stays agent_fail (counted).
+		if (isProviderServerFault(result?.builder_error)) {
+			return { klass: 'harness_error', reason: PROVIDER_UNAVAILABLE_REASON };
 		}
 		return { klass: 'agent_fail', reason: AGENT_FAIL_REASON };
 	}

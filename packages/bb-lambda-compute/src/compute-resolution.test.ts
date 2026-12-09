@@ -6,9 +6,9 @@
  *
  * `compute` resolves to the nearest `_compute` assigned on the block or an
  * ancestor scope, else the owning stack/backend's default compute — a
- * LambdaCompute that owns the Lambda function + API Gateway backing the stack's
- * handler/gateway. The `_compute` input is internal until the customer-facing
- * surface exists.
+ * LambdaCompute that owns the Lambda function backing the stack's handler (the
+ * HTTP ingress is the stack's single shared REST API gateway). The `_compute`
+ * input is internal until the customer-facing surface exists.
  */
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert';
@@ -17,12 +17,12 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import * as cdk from 'aws-cdk-lib';
 import { Template } from 'aws-cdk-lib/assertions';
-import { BlocksStack, BlocksPresets, Scope } from '@aws-blocks/core/cdk';
-import type { DefaultComputeFactory } from '@aws-blocks/core/cdk/internal';
+import { BlocksStack, BlocksPresets, Scope } from '@aws-cdk-blocks/core/cdk';
+import type { DefaultComputeFactory } from '@aws-cdk-blocks/core/cdk/internal';
 import { LambdaCompute } from './index.cdk.js';
 
 // Inject LambdaCompute as the default-compute factory so `.compute` resolves to
-// it — the same thing @aws-blocks/blocks does for real apps, here passed through
+// it — the same thing aws-cdk-blocks does for real apps, here passed through
 // create()'s internal defaultComputeFactory option.
 const lambdaFactory: DefaultComputeFactory = (root) => new LambdaCompute(root as never, 'DefaultCompute');
 
@@ -59,18 +59,23 @@ async function makeStack(id: string): Promise<BlocksStack> {
 }
 
 describe('Scope.compute resolution', () => {
-	test('default: resolves to the compute that owns the stack handler + gateway (one function)', async () => {
+	test('default: resolves to the compute that owns the stack handler (one function, one shared gateway)', async () => {
 		const stack = await makeStack('ComputeDefault');
 
 		const block = new Scope('block');
 		const compute = block.compute;
 
 		assert.ok(compute instanceof LambdaCompute, 'default resolves to a LambdaCompute');
-		// The stack's handler/gateway delegate to the default compute's.
-		assert.strictEqual(stack.handler, (compute as LambdaCompute).fn, 'stack.handler is the compute function');
-		assert.strictEqual(stack.gateway, (compute as LambdaCompute).apiGateway, 'stack.gateway is the compute gateway');
+		// The gateway is the stack-level shared REST API. It is built in the default
+		// compute's scope under the id the compute used when it owned the gateway, so
+		// its logical IDs (and a deployed app's API + URL) are unchanged on upgrade.
+		assert.strictEqual(
+			stack.gateway.node.path,
+			`${compute.node.path}/API`,
+			'shared gateway keeps the per-compute gateway construct path',
+		);
 
-		// Exactly one function + gateway — the default compute's.
+		// Exactly one function + one shared REST API gateway.
 		const template = Template.fromStack(stack);
 		template.resourceCountIs('AWS::ApiGateway::RestApi', 1);
 	});

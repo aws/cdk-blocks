@@ -1,305 +1,128 @@
-# @aws-blocks/bb-async-job
+# @aws-cdk-blocks/bb-async-job
+
+## 1.0.0
+
+The first stable release. The changes since 1.0.0-rc.2 are listed below. The notes for every other change since 0.x are under 1.0.0-rc.0, 1.0.0-rc.1 and 1.0.0-rc.2.
+
+### Changes since `@aws-blocks/bb-async-job` 0.x
+
+- The package is now `@aws-cdk-blocks/bb-async-job`. Install it in place of `@aws-blocks/bb-async-job`, and change the import specifiers.
+
+### Since 1.0.0-rc.2
+
+- 63e571c: Use AWS CDK Blocks consistently in starter apps, CLI messages, package metadata, and documentation. Package imports and commands are unchanged.
+
+## 1.0.0-rc.2
+
+### Patch Changes
+
+- 0b422ee: The docs state that locally a failed delivery is retried at once and an exhausted job is logged, not queued. On AWS the retry wait is `900 + maxBatchingWindowSeconds` seconds on a Lambda compute and about 2 minutes on a container compute.
+
+## 1.0.0-rc.1
+
+### Patch Changes
+
+- e529b00: The README error examples import the error constants and `isBlocksError` from `aws-cdk-blocks`, which works in backend and client code.
+- fbe48c5: Local data moved from `.bb-data/{fullId}/` to `.cdk-blocks/local/data/{fullId}/`, and existing data is copied over on first use. The `@aws-cdk-blocks/core` changelog has the upgrade steps.
+
+## 1.0.0-rc.0
+
+### Major Changes
+
+- e50b9e9: **Breaking: every published package moves from the `@aws-blocks` scope to `@aws-cdk-blocks`, and `@aws-blocks/blocks` becomes the unscoped `aws-cdk-blocks`.**
+
+  To upgrade:
+
+  1. In `package.json`, replace `@aws-blocks/blocks` with `aws-cdk-blocks` and every other `@aws-blocks/` name with `@aws-cdk-blocks/`, for example `@aws-cdk-blocks/core`.
+  2. Make the same replacement in the specifier of every import.
+  3. Change each `Annotations.of(stack).acknowledgeWarning('@aws-blocks/…')` call to the `@aws-cdk-blocks/` prefix, or `cdk synth --strict` fails on the warning.
+  4. Keep the CDK context key `@aws-blocks/bb-data:encryptStorageByDefault` in `cdk.json` as it is, because renaming it makes CloudFormation replace the cluster.
+  5. If you publish a block, move its dependency from `@aws-blocks/core` to `@aws-cdk-blocks/core`.
+
+  No export or option moved, and the old `@aws-blocks/*` packages stop receiving releases.
+
+### Patch Changes
+
+- 6423964: Clarify in the README that `maxRetries` counts total deliveries including the first (`3` = one attempt plus two retries), matching the queue's `maxReceiveCount`.
+- 3ae8592: A deploy no longer resets the task count of an autoscaled container `Compute` to `minInstances`. A job that is running when its task is stopped gets up to 120 seconds to finish, up from 25 seconds.
+- 0ff1e1f: The AsyncJob and CronJob design docs describe the installed version. Batch limits, status tracking, and per-job grants are stated as current behaviour.
+- e8673cd: The docs and `UnsupportedCompute` errors state that `AsyncJob` and `CronJob` support Lambda and container delivery, while `Realtime` requires default Lambda compute. Omitting container concurrency allows five in-flight deliveries per job per instance, not one per vCPU, and the docs now say so.
+- 6d3077e: `Agent`, `AsyncJob`, and `Realtime` compose `KVStore` instead of `DistributedTable`, and a deployed stack updates in place. Every read hides expired job-status records and connection records.
+
+## 0.3.0
+
+### Minor Changes
+
+- 88747f5: A Building Block's mock entry throws when it is loaded in a deployed environment, so bundle your backend with the `aws-runtime` export condition. `@aws-blocks/core/bb-utils` exports the check as `assertNotMockInDeployedEnv(bbName)`.
+- ce5dfa9: Adds the `Compute` Building Block, `new Compute(scope, id, { type, ...options })`, where the type is `serverless` or `container`. `AsyncJob({ compute })` runs a job on a container on AWS Fargate, and Blocks provisions one shared VPC per backend for containers.
+
+### Patch Changes
+
+- a3969b5: A Building Block runtime method called at the top level of a backend module throws `<Class>.<method>() cannot be called during CDK synth` instead of `TypeError: x is not a function`.
+- 48c35f6: The `cdk` and `browser` entry points export the names they were missing, so importing them during `cdk synth` or in a browser bundle no longer fails. The `browser` entries add the error constants `AgentErrors`, `AppSettingErrors`, `EmailErrors`, `FileBucketErrors`, and `LoggingErrors`.
+- 48c35f6: Two Building Blocks that would handle the same Lambda event, or that register the same config key with different values, fail `cdk synth`. Ids such as `orders-a` and `orders_a` collide on the config key, so rename one of the blocks.
+- d366907: Updates dependencies in a manual bump dated 2026-10-19.
+- 9aa8ae2: The API docs state that `AsyncJob`'s `maxRetries` counts total delivery attempts including the first, and that `CronJobEvent.jobName` is the CronJob's fully-qualified id. The `DashboardErrors` example compiles and catches `InvalidMetricConfig` where it is thrown.
+- 8565ef7: Adds a `compute` option to `Scope`, which places everything created under it on one `Compute`, and to `CronJob`, serverless only. A `CronJob` or `AsyncJob` whose compute belongs to a different backend fails synth with an error naming the compute.
+- 33e8d73: The `Metadata.AWSToolsMetrics.AWSBlocks` template entry now also lists the Building Blocks used by the app (`bb=`) and a count of custom blocks (`custom=`).
+
+## 0.2.3
+
+### Patch Changes
+
+- 3a7eb9e: The `cdk` entry points export the runtime values they were missing, such as `InterruptError` in `@aws-blocks/bb-agent` and `BatchSubmitFailedError` in `@aws-blocks/bb-async-job`. Importing them in a backend file no longer crashes `cdk synth`.
+- 023f02c: An internal refactor routes the remaining per-package errors through core's `blocksError`. Two realtime timeout rejections that were unbranded are now wire-safe.
+
+## 0.2.2
+
+### Patch Changes
+
+- 757d4a9: `@aws-blocks/core` forwards the `x-blocks-user-agent` header that native clients send into the AWS SDK user agent, and exports the `installClientUserAgent` SDK middleware. Kotlin callers are attributed first, and Swift and Dart follow.
+- a23b8d8: **Breaking: a plain `Error` thrown from an API method reaches the client as a generic `500` with `"Internal error"` instead of its raw message.** To send a specific status, name, and message to the client, throw an `ApiError`, for example `new ApiError("Todo not found", 404, { name: "TodoNotFoundException" })`. Building Block errors keep their name and message on the wire.
 
 ## 0.2.1
 
 ### Patch Changes
 
-- 5eee114: Add npm keywords for discoverability via `npm search keywords:aws-blocks`
-  
-  Every published package now carries an npm `keywords` array: the shared `aws-blocks`
-  discovery tag plus 2–5 functional keywords describing the package's domain and the
-  AWS services it uses (e.g. `realtime`, `websocket`, `pubsub` for `bb-realtime`;
-  `ci-cd`, `pipelines`, `deployment` for `pipeline`). Metadata only — no runtime,
-  API, or behavior change.
-- d7312f9: test: adapt CDK test doubles to the compute-driven observability contract
-  
-  Test-only change: both packages' CDK tests use a stub `Compute` that must satisfy
-  the `Compute` base class. The compute-driven observability work adds abstract
-  observability hooks to `Compute` (`healthWidgets` / `loggingWidgets` /
-  `tracingWidgets`, and `applyTracing`), so the stubs now implement them (as no-ops
-  that fail the test if the block ever pokes the compute). No runtime or public API
-  change.
-- 6496713: Simplify VPC implementation: replace `registerVpcEndpoint` (instanceof-based) with two explicit methods (`registerVpcGatewayEndpoint` / `registerVpcInterfaceEndpoint`), simplify `BlocksVpcOptions` to `{ network, subnets?, provisionEndpoints? }`, and strip persistent test VPC to bare minimum.
-- 6496713: feat(core): constructor-forced VPC requirements, lazy VPC, and Database subnet control
-  
-  Continues the VPC review follow-ups (net-new, unreleased VPC feature).
-  
-  **Building Blocks declare VPC requirements via the constructor, not a method.**
-  `BuildingBlockScope` is no longer abstract: its constructor takes the block's VPC
-  requirements (a value, or a callback for values that depend on `fullId`) and
-  registers them in a central per-stack registry. This keeps the compile-time
-  forcing the previous `abstract getVpcRequirements()` provided — a block can't
-  silently omit its requirements — without a standing method on every subclass, and
-  gives the framework one place to read, deduplicate, and answer "does anything here
-  need a VPC?". All Building Blocks were migrated to pass requirements to `super()`.
-  
-  **VPC is now a derived resource, not a hard prerequisite.** A block that cannot
-  function without a VPC declares `requiresVpc: true`; when one is needed and the
-  customer didn't bring their own, Blocks lazily creates a single shared VPC
-  (generalizing the create-if-absent behavior `bb-data` already used for Aurora) and
-  emits a notice about the NAT cost. Setting `defaults.vpc = { network }` remains the
-  bring-your-own override.
-  
-  **`Database` accepts an optional `subnets` placement.** A CDK-free mirror of
-  `ec2.SubnetSelection` (tier as a string, subnets by id) lets you steer where the
-  Aurora cluster lands — for a bring-your-own VPC that lacks an isolated tier, or a
-  compliance requirement to use specific subnets. Omit it to keep the default
-  (prefer isolated, fall back to `private-with-egress`).
-- Updated dependencies [2806ae2]
-- Updated dependencies [f552ebe]
-- Updated dependencies [9aa0814]
-- Updated dependencies [012cd89]
-- Updated dependencies [5eee114]
-- Updated dependencies [d7312f9]
-- Updated dependencies [21443ba]
-- Updated dependencies [acd1628]
-- Updated dependencies [6496713]
-- Updated dependencies [6496713]
-- Updated dependencies [6496713]
-- Updated dependencies [6496713]
-- Updated dependencies [6496713]
-- Updated dependencies [302090a]
-  - @aws-blocks/core@0.5.0
-  - @aws-blocks/bb-distributed-table@0.2.0
-  - @aws-blocks/bb-lambda-compute@0.5.0
-  - @aws-blocks/bb-logger@0.2.0
+- 5eee114: Every published package carries an npm `keywords` array with the shared `aws-blocks` tag, so `npm search keywords:aws-blocks` finds it.
+- d7312f9: The CDK tests' stub `Compute` implements the new observability hooks of the `Compute` base class, with no runtime or public API change.
+- 6496713: Replaces `registerVpcEndpoint` with `registerVpcGatewayEndpoint` and `registerVpcInterfaceEndpoint`, and reduces `BlocksVpcOptions` to `{ network, subnets?, provisionEndpoints? }`.
+- 6496713: A Building Block passes its VPC requirements to the `BuildingBlockScope` constructor, and Blocks creates one shared VPC when a block declares `requiresVpc: true` and you bring none. `Database` accepts an optional `subnets` placement for its Aurora cluster.
 
 ## 0.2.0
 
 ### Minor Changes
 
-- 4a830a6: feat: route event-block resources to their resolved compute
-  
-  AsyncJob, CronJob, and Realtime now attach their compute-bound resources to a
-  compute resolved at synth rather than the stack's shared handler:
-  
-  - AsyncJob attaches its SQS event source to the resolved compute's function;
-  - CronJob points its EventBridge Scheduler target at the resolved compute's function;
-  - Realtime binds its shared WebSocket API integrations to the stack's **default**
-    compute (its routes are a stack-level singleton) and grants `postToConnection`
-    to the shared execution role, so `publish()` works from any compute.
-  
-  Each block requires a Lambda compute today and fails at synth with a typed
-  `UnsupportedCompute` error (assertable via `isBlocksError`) on any other type.
-  The check uses a duplicate-copy-safe brand (`LambdaCompute.isLambdaCompute`,
-  backed by a `Symbol.for` marker) instead of `instanceof`, so it does not misfire
-  when two copies of `bb-lambda-compute` resolve in one dependency tree.
-  
-  On the default single-Lambda setup the resolved/default compute is the stack's
-  default, whose function is the shared handler — so this is non-breaking with no
-  change to synthesized infrastructure. AsyncJob also grants SQS send to the shared
-  execution role rather than the handler directly.
-  
-  New public surface (hence `minor`):
-  
-  - `@aws-blocks/core` exports `blocksError(name, message)` (the producer half of
-    the `isBlocksError` contract) and `sanitizeConfigKey(id)` from `./bb-utils`
-    (the single env-var-key sanitizer both config writers and runtime readers use).
-  - `@aws-blocks/bb-lambda-compute` adds a `./cdk` subpath exposing the CDK-typed
-    `LambdaCompute` and its `LambdaCompute.isLambdaCompute` guard.
-  - `bb-async-job` / `bb-cron-job` / `bb-realtime` add an `UnsupportedCompute`
-    error member.
-  
-  `@aws-blocks/bb-agent` builds AsyncJob and Realtime internally, so its CDK test
-  moves onto the `BlocksStack.create` harness instead of a handler-only stub.
-  Test-only change — no runtime behavior change to the Agent.
-
-### Patch Changes
-
-- Updated dependencies [df667c5]
-- Updated dependencies [df667c5]
-- Updated dependencies [64ddd74]
-- Updated dependencies [df667c5]
-- Updated dependencies [646614b]
-- Updated dependencies [c45eb92]
-- Updated dependencies [8de4a56]
-- Updated dependencies [4a830a6]
-- Updated dependencies [f2f186c]
-- Updated dependencies [46b7c89]
-- Updated dependencies [1da58fd]
-  - @aws-blocks/core@0.4.0
-  - @aws-blocks/bb-logger@0.1.6
-  - @aws-blocks/bb-distributed-table@0.1.7
-  - @aws-blocks/bb-lambda-compute@0.4.0
+- 4a830a6: AsyncJob, CronJob, and Realtime attach their resources to a compute resolved at synth, and fail synth with an `UnsupportedCompute` error on anything but a Lambda compute. `@aws-blocks/core` exports `blocksError(name, message)` and `sanitizeConfigKey(id)`.
 
 ## 0.1.5
 
 ### Patch Changes
 
-- 5798492: feat(bb-async-job): batch SQS messages by default, with a configurable batching window
-  
-  `AsyncJob` triggered its Lambda with `batchSize: 1`, so every queued job cost a
-  full invocation. The default is now `batchSize: 10` with a new
-  `maxBatchingWindowSeconds` option (0–300, default 5) that trades latency for
-  fuller batches. SQS partial batch failure reporting is always enabled, so only
-  the failed records of a batch are redelivered.
-  
-  Both options are now range-checked in the `AsyncJob` constructor, so an
-  out-of-range value fails fast at synth time with `InvalidOptionException` naming
-  the option instead of surfacing as an opaque CloudFormation error mid-deploy:
-  `batchSize` must be 1–10 without a batching window (1–10000 with one), and
-  `maxBatchingWindowSeconds` must be 0–300.
-  
-  Retry semantics are unchanged. SQS tracks `ApproximateReceiveCount` per message
-  and partial batch responses redeliver only failed records, so `maxRetries` still
-  means "attempts for this message" and the DLQ `maxReceiveCount` keeps its
-  meaning at any batch size.
-  
-  This is a `patch` bump. Every package here is pre-1.0, where a `minor` bump is
-  this repo's signal for a breaking change; this change is not breaking — the new
-  default is a behavior change with an opt-out (`batchSize: 1` /
-  `maxBatchingWindowSeconds: 0`), and both options are new and optional. The
-  umbrella `@aws-blocks/blocks` gets the same bump because it re-exports
-  `AsyncJob` and `AsyncJobOptions`.
-  
-  `@aws-blocks/core/cdk` now exports `SHARED_HANDLER_TIMEOUT_SECONDS`, the shared
-  handler Lambda's timeout, so resources that must size their own timeouts against
-  it stop re-hardcoding `900`.
-  
-  The main queue's visibility timeout is now `SHARED_HANDLER_TIMEOUT_SECONDS + maxBatchingWindowSeconds`
-  seconds instead of a flat `900`. A message becomes invisible when the poller
-  receives it, before the batching window elapses and before the handler runs, so
-  a flat 900s let SQS redeliver a message whose invocation was still running.
-  
-  `bb-agent` opts out of the new defaults with `batchSize: 1` and
-  `maxBatchingWindowSeconds: 0`. It submits an internal job per interactive agent
-  turn (plus a second on HITL resume) and the caller is blocked on that job
-  starting, so a batching window would add up to 5s of latency to a human-facing
-  path; `batchSize: 1` also keeps one failing turn from sharing a batch with
-  others, which matters because the handler is not idempotent. Both the runtime
-  and CDK construction sites set the same options so they synthesize an identical
-  event source mapping.
-- ca8cfb6: feat(bb-async-job): submitBatch auto-chunks batches larger than SQS limits
-  
-  `submitBatch` previously rejected any batch over 10 payloads with
-  `BatchTooLarge`, so a caller with more than 10 jobs had to reimplement SQS's
-  chunking rules by hand. It now accepts up to 10,000 payloads and packs them
-  into `SendMessageBatch` requests bounded by both SQS per-request limits — at
-  most 10 entries and at most 256 KB of aggregate message body — sent with
-  bounded concurrency (at most 5 requests in flight) rather than one long serial
-  loop. Each batch entry's `Id` is the payload's original index, so the returned
-  `jobIds` stay in input order and every id is the same SQS `MessageId` that
-  `getStatus()` / `waitUntilComplete()` look up. `BatchTooLarge` is now thrown
-  only when a batch exceeds the 10,000-payload soft cap — a guardrail against a
-  single call fanning out to an unbounded number of SQS requests.
-  
-  A batch spanning multiple chunks is **not atomic**: an earlier chunk can land
-  before a later one fails. The all-or-nothing signal is unchanged — a partial
-  failure still throws `BatchSubmitFailed` — but the thrown error (now a typed
-  `BatchSubmitFailedError`) reflects the partial reality across all chunks:
-  `.jobIds` carries the real `MessageId` for every entry that made it onto the
-  queue (with `null` at each failed index) and `.failed[]` lists every failure
-  sorted by index, so a caller can retry only the failed indexes instead of
-  re-submitting the whole batch. Two failure kinds feed `.failed[]`: an
-  entry-level rejection is scoped to its index, while a transport-level `send()`
-  rejection (throttling, connection, auth) fails that whole chunk and
-  short-circuits the chunks not yet started (`code: 'BatchSubmitAborted'`) instead
-  of hammering an unhealthy endpoint. An entry SQS returns in neither list becomes
-  a `MissingResult` failure so a `null` id never escapes as a success.
-  
-  On full success the `trackStatus` write is now best-effort — a failure recording
-  `queued` (e.g. DynamoDB throttling on a large fan-out) is logged rather than
-  thrown, since the handler backfills the record anyway; otherwise a bookkeeping
-  error would make a caller re-submit an already-enqueued batch. `recordQueuedBatch`
-  also issues its conditional writes in groups of 25 (mirroring `BatchWriteItem`)
-  rather than one unbounded `Promise.all`.
-  
-  The mock runtime submits one message at a time and never partially fails, so the
-  transport/abort paths are AWS-only; it enforces the same soft cap and validates
-  every payload before enqueuing any, matching the AWS runtime.
-  
-  This is a `patch` bump: pre-1.0, this repo uses `minor` to signal a breaking
-  change, and this is not breaking — a batch of ≤10 behaves exactly as before, no
-  public type changed (`BatchSubmitFailedError` is additive), and the previous
-  `BatchTooLarge` threshold simply moved from 10 to 10,000. `@aws-blocks/blocks`
-  gets the same bump because it re-exports `AsyncJob`.
-- Updated dependencies [5798492]
-- Updated dependencies [08ab129]
-- Updated dependencies [f00adb0]
-- Updated dependencies [f00adb0]
-- Updated dependencies [309a236]
-- Updated dependencies [08ab129]
-- Updated dependencies [9d4ccea]
-- Updated dependencies [5bfae0a]
-- Updated dependencies [0ac3879]
-- Updated dependencies [e4dac4a]
-  - @aws-blocks/core@0.3.0
-  - @aws-blocks/bb-distributed-table@0.1.6
-  - @aws-blocks/bb-logger@0.1.5
+- 5798492: `AsyncJob` batches SQS messages with a default `batchSize: 10`, up from `batchSize: 1`, and a new `maxBatchingWindowSeconds` option with a default of 5. Set `batchSize: 1` and `maxBatchingWindowSeconds: 0` to opt out.
+- ca8cfb6: `submitBatch` accepts up to 10,000 payloads and splits them into SQS requests, where it rejected more than 10 with `BatchTooLarge` before. A batch that spans several chunks is not atomic, and the `BatchSubmitFailed` error carries `.jobIds` and `.failed[]` so you can retry only the failed indexes.
 
 ## 0.1.4
 
-### Patch Changes
-
-- Updated dependencies [7b4c62d]
-- Updated dependencies [5262062]
-- Updated dependencies [3614a09]
-- Updated dependencies [5262062]
-- Updated dependencies [5071079]
-- Updated dependencies [8966cfb]
-- Updated dependencies [b11a75b]
-  - @aws-blocks/core@0.2.0
-  - @aws-blocks/bb-distributed-table@0.1.5
-  - @aws-blocks/bb-logger@0.1.4
+Dependency updates only.
 
 ## 0.1.3
 
 ### Patch Changes
 
-- f583c75: Add opt-in job status tracking to AsyncJob
-
-  Pass `trackStatus: true` and AsyncJob records each job's lifecycle, which you can read with two new methods:
-
-  - `getStatus(jobId)` returns the job's current state plus every state it has passed through.
-  - `waitUntilComplete(jobId, options?)` waits until the job reaches `complete` or `failed`, with `timeoutMs`, `pollIntervalMs`, and `AbortSignal` support.
-
-  Transitions are appended rather than overwritten, so intermediate states stay observable no matter when you read them. A handler that finishes in a millisecond still records that it went through `processing`, and a caller that checks once after the job settled sees the whole sequence. That removes the need to pad a handler with an artificial delay just to make the `processing` state catchable, and a retry appends another `processing` entry so attempt counts are visible too.
-
-  Appends are guarded by a compare-and-swap, so the two ways two writers can hold the same record at once cannot drop a transition: a `queued` write arriving after SQS already delivered the message, and a duplicate delivery of the same message on an at-least-once queue.
-
-  When the handler gets there first it creates the record itself, dating the submission from the moment it first saw the job, since that is all it knows. The `queued` write that arrives afterwards replaces that placeholder with the real submission time instead of dropping it, so `submittedAt` and the first transition always report when the job was submitted rather than when it started being processed.
-
-  Enabling the flag provisions one DynamoDB table for the job's status records, with a 24 hour TTL, and adds a write on submit plus one per state change. Leave it off and nothing is provisioned; `submit()` stays a single SQS call and the status methods throw `StatusNotTracked`.
-
-  Status writes on the handler path are logged rather than thrown, so bookkeeping can never retry work that succeeded or mask work that failed. The trade is that a dropped terminal write leaves a finished job without a terminal state, so read `waitUntilComplete()`'s `Timeout` as "status unknown" rather than "still running".
-
-- Updated dependencies [5b2aede]
-- Updated dependencies [b48aaec]
-- Updated dependencies [ac0966a]
-- Updated dependencies [9de27dd]
-- Updated dependencies [8e96d87]
-- Updated dependencies [58f77dd]
-- Updated dependencies [2d3dfdc]
-- Updated dependencies [3c56267]
-  - @aws-blocks/bb-distributed-table@0.1.4
-  - @aws-blocks/core@0.1.17
-  - @aws-blocks/bb-logger@0.1.3
+- f583c75: Adds opt-in job status tracking to `AsyncJob`. Pass `trackStatus: true`, which provisions one DynamoDB table with a 24 hour TTL, then read a job's states with `getStatus(jobId)` and `waitUntilComplete(jobId, options?)`.
 
 ## 0.1.2
 
 ### Patch Changes
 
-- ba3bf7b: docs: add per-package DESIGN.md documents
-
-  Adds a `DESIGN.md` to each building-block package describing its architecture, API surface, mock implementation, and key design decisions.
-
-  - Each document is cross-checked against the current source so identifiers, environment variables, error names, and described behavior match the implementation.
-  - Each `DESIGN.md` is listed in its package's `files` array so it ships on npm alongside `README.md`.
-  - For consistency, `bb-auth-cognito`'s document lives at the package root like every other package.
-  - Bumps the umbrella `@aws-blocks/blocks` package so its bundled `docs/` — assembled from these block READMEs at build time — republishes with a fresh version. Its packed content changes whenever the READMEs change, but the version was previously left untouched, which tripped the publish integrity guard.
-
-- Updated dependencies [ba3bf7b]
-  - @aws-blocks/bb-logger@0.1.2
+- ba3bf7b: Adds a `DESIGN.md` to each building-block package that describes its architecture, API surface, mock implementation, and key design decisions. It ships on npm alongside `README.md`.
 
 ## 0.1.1
 
 ### Patch Changes
 
 - c0558f3: Minor improvements
-- Updated dependencies [270c049]
-- Updated dependencies [c0558f3]
-  - @aws-blocks/core@0.1.1
-  - @aws-blocks/bb-logger@0.1.1
 
 ## 0.1.0
 

@@ -4,15 +4,17 @@
 /**
  * Lightweight, self-contained telemetry for create-blocks-app.
  *
- * This avoids depending on @aws-blocks/core (whose postinstall scripts
+ * This avoids depending on @aws-cdk-blocks/core (whose postinstall scripts
  * require devDependencies that aren't available when installed from the registry).
  */
 
 import { readFileSync, writeFileSync, mkdirSync, existsSync, openSync, writeSync, closeSync, constants } from 'node:fs';
 import { spawn } from 'node:child_process';
-import { join, dirname } from 'node:path';
+import { join, dirname, resolve } from 'node:path';
 import { homedir, platform } from 'node:os';
 import { randomUUID } from 'node:crypto';
+
+/** The hidden folder's pre-rename name. Mirrored from `@aws-cdk-blocks/core`, which this package does not depend on. */
 import { fileURLToPath } from 'node:url';
 import { debuglog } from 'node:util';
 
@@ -42,38 +44,100 @@ export function isCI(): boolean {
   return EXTRA_CI_ENV_VARS.some((key) => !!env[key]);
 }
 
-function isTelemetryEnabled(): boolean {
-  if (process.env.AWS_BLOCKS_DISABLE_TELEMETRY === '1') return false;
+/**
+ * Keep behaviorally identical to packages/core/src/telemetry/cdk-consent.ts, which
+ * packages/core/src/telemetry/cdk-consent-cases.test.json enforces for both copies.
+ *
+ * Mirrors the CDK CLI's `['true', '1'].includes(value ?? '')`, so the match is
+ * case-sensitive and untrimmed, unlike the template-metadata variable.
+ */
+export function isCdkDisableEnvValue(value: string | undefined): boolean {
+  return value === 'true' || value === '1';
+}
 
-  // Per-project config
-  try {
-    const projectConfigPath = join(process.cwd(), '.blocks', 'config.json');
-    const config = JSON.parse(readFileSync(projectConfigPath, 'utf-8'));
-    if (config.telemetry?.enabled === false) return false;
-    if (config.telemetry?.enabled === true) return true;
-  } catch { /* no config */ }
+/**
+ * Keep behaviorally identical to packages/core/src/telemetry/cdk-consent.ts, which
+ * packages/core/src/telemetry/cdk-consent-cases.test.json enforces for both copies.
+ *
+ * Mirrors the CDK CLI's `['false', false].includes(...)`, so only the JSON boolean
+ * `false` and the string `'false'` disable it.
+ */
+export function isCdkDisableContextValue(value: unknown): boolean {
+  return value === false || value === 'false';
+}
 
-  // Global config
-  try {
-    const globalConfigPath = join(homedir(), '.blocks', 'config.json');
-    const config = JSON.parse(readFileSync(globalConfigPath, 'utf-8'));
-    if (config.telemetry?.enabled === false) return false;
-    if (config.telemetry?.enabled === true) return true;
-  } catch { /* no config */ }
+/**
+ * Keep behaviorally identical to packages/core/src/telemetry/cdk-consent.ts.
+ *
+ * Resolves CDK's `cli-telemetry` context value the way CDK does: the first config
+ * file that has the key at all wins, so an enable in an earlier file shadows a
+ * disable in a later one. `cdk.json` and `~/.cdk.json` carry it inside a `context`
+ * element; the whole of `cdk.context.json` is a context bag, and that is where
+ * `cdk cli-telemetry --disable` writes it.
+ */
+export function isCdkTelemetryDisabled(): boolean {
+  // The two literals below are CDK_DISABLE_ENV_VAR and CDK_TELEMETRY_CONTEXT_KEY in
+  // packages/core/src/telemetry/cdk-consent.ts, which this file cannot import.
+  if (isCdkDisableEnvValue(process.env.CDK_DISABLE_CLI_TELEMETRY)) return true;
 
-  return true;
+  const read = (path: string): Record<string, unknown> | undefined => {
+    try {
+      return JSON.parse(readFileSync(path, 'utf-8'));
+    } catch {
+      return undefined;
+    }
+  };
+  const contextElement = (path: string): Record<string, unknown> | undefined => {
+    const context = read(path)?.context;
+    return typeof context === 'object' && context !== null ? (context as Record<string, unknown>) : undefined;
+  };
+
+  // Core resolves first and classifies later; shared cases keep both implementations equivalent.
+  for (const bag of [
+    contextElement(join(process.cwd(), 'cdk.json')),
+    read(join(process.cwd(), 'cdk.context.json')),
+    contextElement(join(homedir(), '.cdk.json')),
+  ]) {
+    const value = bag?.['cli-telemetry'];
+    if (value !== undefined) return isCdkDisableContextValue(value);
+  }
+  return false;
+}
+
+/**
+ * Keep behaviorally identical to packages/core/src/telemetry/consent.ts.
+ *
+ * CDK Blocks has no opt-out of its own: consent is CDK's.
+ *
+ * Project-level CDK config in `process.cwd()` takes precedence over `~/.cdk.json`, so
+ * scaffolding from inside an existing CDK project applies that project's setting.
+ */
+export function isTelemetryEnabled(): boolean {
+  return !isCdkTelemetryDisabled();
 }
 
 // ─── Identifiers ─────────────────────────────────────────────────────────────
 
 const FIRST_RUN_NOTICE = `
-AWS Blocks collects anonymous usage data to improve the product.
-No customer content or PII is collected.
-To disable: npx blocks-telemetry --disable (or export AWS_BLOCKS_DISABLE_TELEMETRY=1)
+AWS CDK Blocks collects usage data to improve the product. Each event can include:
+  random installation and project IDs, and an event ID and timestamp;
+  the command, its outcome, duration and error category (never the error message);
+  your OS, Node.js version and package manager user agent; whether it ran in CI or under a coding agent;
+  the CDK Blocks and CDK versions, the framework, and the template name and version;
+  the names and versions of the official Building Blocks the app uses, how many Building Blocks it uses,
+  and how many of them are custom (custom Building Block names are never sent).
+Events never include names, email addresses, AWS account IDs, ARNs, file paths, file contents or source code.
+The collection endpoint also receives your IP address, as with any HTTPS request.
+It is not stored, except in logs of requests that the endpoint's firewall blocks.
+Events are kept for up to 1 year, and logs of all requests, blocked or not, for up to 10 years.
+Telemetry follows your CDK CLI telemetry setting, and CDK Blocks has no separate opt-out.
+To opt out of both, run cdk cli-telemetry --disable, or export CDK_DISABLE_CLI_TELEMETRY=1.
+CDK documents those settings at
+https://docs.aws.amazon.com/cdk/v2/guide/cli-telemetry.html#telemetry-opt-out
 `;
 
 function getInstallationId(): string {
-  const filePath = join(homedir(), '.blocks', 'telemetry', 'installation-id');
+  const filePath = join(homedir(), '.cdk-blocks', 'telemetry', 'installation-id');
   try {
     const existing = readFileSync(filePath, 'utf-8').trim();
     if (existing) return existing;
@@ -142,14 +206,17 @@ export function getTelemetryFilePath(): string | undefined {
   }
   const idx = process.argv.indexOf('--telemetry-file');
   if (idx !== -1 && process.argv[idx + 1] && !process.argv[idx + 1].startsWith('-')) {
-    return process.argv[idx + 1];
+    const path = process.argv[idx + 1];
+    return path.trim() === '' ? undefined : path;
   }
   return undefined;
 }
 
+const ownedTelemetryFiles = new Set<string>();
+
 function writeToTelemetryFile(event: Record<string, unknown>): void {
   const filePath = getTelemetryFilePath();
-  if (!filePath) return;  // getTelemetryFilePath already rejects empty/whitespace
+  if (!filePath) return;
 
   try {
     const dir = dirname(filePath);
@@ -162,9 +229,24 @@ function writeToTelemetryFile(event: Record<string, unknown>): void {
     const content = JSON.stringify([event], null, 2);
     writeSync(fd, content);
     closeSync(fd);
+    ownedTelemetryFiles.add(resolve(filePath));
   } catch (err: any) {
-    // EEXIST = file already existed → skip (protects user data)
+    // Appending only to a path this run created leaves a pre-existing file intact.
+    if (err?.code === 'EEXIST' && ownedTelemetryFiles.has(resolve(filePath))) {
+      appendToTelemetryFile(filePath, event);
+    }
     // All other errors silently ignored — telemetry must never affect commands
+  }
+}
+
+function appendToTelemetryFile(filePath: string, event: Record<string, unknown>): void {
+  try {
+    const events = JSON.parse(readFileSync(filePath, 'utf-8'));
+    if (!Array.isArray(events)) throw new Error('telemetry file is not a JSON array');
+    events.push(event);
+    writeFileSync(filePath, JSON.stringify(events, null, 2));
+  } catch (err) {
+    debug('failed to append telemetry event: %s', err instanceof Error ? err.message : String(err));
   }
 }
 
@@ -210,25 +292,22 @@ export interface TrackCommandOptions {
  * Measures wall-clock duration, classifies errors, and sends a single telemetry
  * event after the command completes (success or failure).
  *
- * If telemetry is disabled AND no `--telemetry-file` is set, the wrapped
- * function runs without any telemetry overhead or side effects (no IDs
- * persisted, no first-run notice).
+ * If telemetry is disabled, the wrapped function runs with no telemetry side effects: no
+ * installation ID persisted, no first-run notice, no file, no HTTP.
  *
- * The file sink writes regardless of opt-out status (inspired by CDK CLI's --telemetry-file).
- * The HTTP sink is fire-and-forget with a 500ms timeout and respects consent —
- * it will never delay the command.
+ * When enabled, the file sink writes to `--telemetry-file` (if set) and the HTTP sink is
+ * detached and unref'd, so the command does not wait for it.
  */
 export async function trackCommand(
   commandName: string,
   fn: () => Promise<void>,
   options?: TrackCommandOptions,
 ): Promise<void> {
-  const filePath = getTelemetryFilePath();
-  const enabled = isTelemetryEnabled();
-
-  if (!filePath && !enabled) {
+  if (!isTelemetryEnabled()) {
     return fn();
   }
+
+  const filePath = getTelemetryFilePath();
 
   const startTime = Date.now();
   let state: 'SUCCESS' | 'FAIL' = 'SUCCESS';
@@ -241,30 +320,34 @@ export async function trackCommand(
     errorInfo = classifyError(error);
     throw error;
   } finally {
-    const duration = Date.now() - startTime;
+    // Re-read consent: an opt-out can land while fn() runs. A bare `return` here would
+    // swallow the rethrow above. No projectRoot: cwd is where a scaffold's CDK config sits.
+    if (isTelemetryEnabled()) {
+      const duration = Date.now() - startTime;
 
-    const event = {
-      telemetryVersion: TELEMETRY_VERSION,
-      identifiers: {
-        installationId: getInstallationId(),
-        projectId: randomUUID(), // new project each time
-        eventId: randomUUID(),
-        timestamp: new Date().toISOString(),
-      },
-      event: {
-        command: commandName,
-        state,
-        duration,
-        ...(errorInfo && { error: errorInfo }),
-      },
-      environment: collectEnvironment(),
-      product: {
-        blocksVersion,
-        ...(options?.template && { template: { name: options.template, ...(options.templateVersion && { version: options.templateVersion }) } }),
-      },
-    };
+      const event = {
+        telemetryVersion: TELEMETRY_VERSION,
+        identifiers: {
+          installationId: getInstallationId(),
+          projectId: randomUUID(), // new project each time
+          eventId: randomUUID(),
+          timestamp: new Date().toISOString(),
+        },
+        event: {
+          command: commandName,
+          state,
+          duration,
+          ...(errorInfo && { error: errorInfo }),
+        },
+        environment: collectEnvironment(),
+        product: {
+          blocksVersion,
+          ...(options?.template && { template: { name: options.template, ...(options.templateVersion && { version: options.templateVersion }) } }),
+        },
+      };
 
-    if (filePath) writeToTelemetryFile(event);
-    if (enabled) sendEvent(event);
+      if (filePath) writeToTelemetryFile(event);
+      sendEvent(event);
+    }
   }
 }

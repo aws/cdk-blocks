@@ -1,6 +1,8 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { blocksError as coreBlocksError } from '@aws-cdk-blocks/core';
+
 /**
  * Typed error constants for KnowledgeBase. Use with `isBlocksError()` in catch blocks.
  *
@@ -22,13 +24,13 @@ export const KnowledgeBaseErrors = {
 	NotReady: 'KnowledgeBaseNotReadyException',
 	/** Source folder not found, or source config is invalid for the current runtime. */
 	InvalidSource: 'InvalidSourceConfigException',
-	/** Invalid metadata filter keys or structure in the Bedrock query. */
+	/** Invalid metadata filter keys or structure in the Bedrock query. Raised when Bedrock rejects a well-formed filter (for example an unknown key); a malformed filter shape fails earlier, on both runtimes, with `ValidationError`. */
 	InvalidFilter: 'InvalidFilterException',
-	/** Query validation error (e.g., empty or whitespace-only query string). */
+	/** Query validation error (e.g., empty or whitespace-only query string, a non-integer `maxResults`, or a `filter` that is `null`, `{}` or has a condition without a non-empty string `equals`). */
 	ValidationError: 'KnowledgeBaseValidationError',
 	/** KnowledgeBase is server-side only and cannot be used in browser contexts. */
 	BrowserNotSupported: 'BrowserNotSupportedException',
-	/** The data source's most recent Bedrock ingestion job failed. The error message includes the reported `failureReasons`. */
+	/** The data source's most recent Bedrock ingestion job failed. The message is stable; when Bedrock reported `failureReasons`, they are kept server-side on the non-enumerable `cause` (an `IngestionFailureCause`; absent when none were reported) and logged. */
 	IngestionFailed: 'IngestionFailedException',
 	/** `waitUntilSynced()` exceeded its timeout before the knowledge base finished ingesting. */
 	Timeout: 'KnowledgeBaseTimeoutException',
@@ -40,9 +42,11 @@ export type KnowledgeBaseErrorName = (typeof KnowledgeBaseErrors)[keyof typeof K
 /**
  * Build a typed `Error` whose `name` is one of {@link KnowledgeBaseErrors}, so it
  * crosses the RPC wire by `name` and is matchable with `isBlocksError()`.
+ *
+ * A thin typed wrapper over core's `blocksError` — it narrows `name` to a
+ * {@link KnowledgeBaseErrorName} so call sites are checked, while the error
+ * minting (prefixing, naming, wire-safe branding) stays in one place in core.
  */
 export function blocksError(name: KnowledgeBaseErrorName, message: string): Error {
-	const err = new Error(`${name}: ${message}`);
-	err.name = name;
-	return err;
+	return coreBlocksError(name, message);
 }

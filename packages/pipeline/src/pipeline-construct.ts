@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { pathToFileURL } from 'node:url';
-import { defaultPrefixForKind, isManagedValue, secretStoreLocator } from '@aws-blocks/hosting';
-import { isCdkSecret, resolveSecretsAtSynth } from '@aws-blocks/hosting/constructs';
+import { defaultPrefixForKind, isManagedValue, secretStoreLocator } from '@aws-cdk-blocks/hosting';
+import { isCdkSecret, resolveSecretsAtSynth } from '@aws-cdk-blocks/hosting/constructs';
 import * as cdk from 'aws-cdk-lib';
 import { Annotations } from 'aws-cdk-lib';
 import * as codebuild from 'aws-cdk-lib/aws-codebuild';
@@ -49,7 +49,7 @@ function resolveRelativeToCaller(relativePath: string): string {
 
       // Skip framework frames so we land on the USER's file: this package's own
       // machinery (`pipeline-construct`), node_modules, and the Blocks `core`
-      // Pipeline wrapper (`@aws-blocks/core` re-exports Pipeline via a subclass at
+      // Pipeline wrapper (`@aws-cdk-blocks/core` re-exports Pipeline via a subclass at
       // `core/{src,dist}/pipeline/index.*` that injects the Blocks namespace — in a
       // monorepo/workspace its frame is NOT under node_modules, so match it here).
       const isFrameworkFrame =
@@ -111,7 +111,7 @@ const DEFAULT_SYNTH_PARTIAL_BUILD_SPEC = codebuild.BuildSpec.fromObject({
  * new Pipeline(stack, 'Pipeline', {
  *   source: {
  *     repo: 'my-org/my-app',
- *     connectionArn: 'arn:aws:codeconnections:us-east-1:123456789:connection/abc',
+ *     connectionArn: 'arn:aws:codeconnections:us-east-1:123456789012:connection/abc',
  *   },
  *   branches: [
  *     {
@@ -730,13 +730,25 @@ async function importAppFileForStage<TConfig>(
   stageConfig: PipelineStageConfig<TConfig>,
   appFile: string,
 ): Promise<void> {
-  const stageEnv = stageConfig.environment;
+  // Variables set on process.env for the import. CDK_DEFAULT_ACCOUNT and
+  // CDK_DEFAULT_REGION describe the environment the CDK CLI runs the pipeline
+  // in, not the stage the app is being imported for, so an app file that
+  // passes them as its stack's `env` would override the stage's environment.
+  // They take the stage's account and region for the import, and are unset
+  // where the stage resolves none (undefined or a token), so the stack falls
+  // back to the stage.
+  const importEnv: Record<string, string | undefined> = {
+    ...stageConfig.environment,
+    CDK_DEFAULT_ACCOUNT: cdk.Token.isUnresolved(stage.account) ? undefined : stage.account,
+    CDK_DEFAULT_REGION: cdk.Token.isUnresolved(stage.region) ? undefined : stage.region,
+  };
   const savedEnv: Record<string, string | undefined> = {};
 
-  // Set stage-specific env vars on process.env
-  if (stageEnv) {
-    for (const [key, value] of Object.entries(stageEnv)) {
-      savedEnv[key] = process.env[key];
+  for (const [key, value] of Object.entries(importEnv)) {
+    savedEnv[key] = process.env[key];
+    if (value === undefined) {
+      delete process.env[key];
+    } else {
       process.env[key] = value;
     }
   }
@@ -768,13 +780,11 @@ async function importAppFileForStage<TConfig>(
     delete (globalThis as any)[__PIPELINE_STAGE_SCOPE__];
 
     // Restore process.env
-    if (stageEnv) {
-      for (const key of Object.keys(stageEnv)) {
-        if (savedEnv[key] === undefined) {
-          delete process.env[key];
-        } else {
-          process.env[key] = savedEnv[key];
-        }
+    for (const key of Object.keys(importEnv)) {
+      if (savedEnv[key] === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = savedEnv[key];
       }
     }
   }

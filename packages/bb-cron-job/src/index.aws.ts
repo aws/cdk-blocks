@@ -1,16 +1,15 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { Scope, registerSdkIdentifiers } from '@aws-blocks/core';
-import type { ScopeParent } from '@aws-blocks/core';
-import type {
-	CronJobEvent,
-	CronJobOptions,
-} from './types.js';
-import { CronJobErrors } from './errors.js';
+import { AsyncJob } from '@aws-cdk-blocks/bb-async-job';
+import type { ChildLogger } from '@aws-cdk-blocks/bb-logger';
+import { Logger } from '@aws-cdk-blocks/bb-logger';
+import type { ScopeParent } from '@aws-cdk-blocks/core';
+import { getConfigSync, registerSdkIdentifiers, Scope } from '@aws-cdk-blocks/core';
+import { CRON_RUNNER_ID, cronRunnerConfigKey, toCronJobEvent } from './runner.js';
+import { validateSchedule, validateTimezone } from './schedule.js';
+import type { CronJobEvent, CronJobOptions } from './types.js';
 import { BB_NAME, BB_VERSION } from './version.js';
-import { Logger } from '@aws-blocks/bb-logger';
-import type { ChildLogger } from '@aws-blocks/bb-logger';
 
 export { CronJobErrors } from './errors.js';
 export type { CronJobEvent, CronJobOptions } from './types.js';
@@ -21,16 +20,37 @@ export class CronJob<T = void> extends Scope {
 
 	constructor(scope: ScopeParent, id: string, options: CronJobOptions<T>) {
 		super(id, { parent: scope, bbName: BB_NAME, bbVersion: BB_VERSION });
+		// Same checks as the mock and the synth gate, so a CronJob built here rejects
+		// the same inputs. Synth runs these first, so a deployed schedule passes them.
+		validateSchedule(options.schedule);
+		if (options.timezone !== undefined) validateTimezone(options.timezone);
 		this.log = options?.logger ?? new Logger(this, 'logger', { level: 'error' });
 		registerSdkIdentifiers(this.fullId, { scheduleName: `${this.fullId}`.substring(0, 64) });
 
-		// Register via the same mechanism as AsyncJob (SQS)
+		// Lambda compute: the scheduler invokes the function with a
+		// `blocks.cronjob` event, routed here.
 		this.registerLambdaEventHandler('blocks.cronjob', this.fullId, async (event) => {
-			await options.handler({
-				scheduledTime: event.scheduledTime ?? new Date().toISOString(),
-				jobName: event.jobName,
-				input: event.input,
-			});
+			await options.handler(
+				toCronJobEvent<T>({
+					scheduledTime: event.scheduledTime,
+					jobName: event.jobName,
+					input: event.input,
+				}),
+			);
 		});
+
+		// Container compute: the scheduler sends each tick to the internal runner
+		// AsyncJob's queue, which the container drains. Built only when synth created
+		// a runner for this CronJob (it registers the marker key), so its `fullId`
+		// matches the one synthesized. A serverless CronJob builds none: its
+		// `<fullId>-runner` could otherwise match a user's own AsyncJob and register
+		// that job's queue twice.
+		if (getConfigSync(cronRunnerConfigKey(this.fullId)) === '1') {
+			new AsyncJob<CronJobEvent<T>>(this, CRON_RUNNER_ID, {
+				handler: async (event) => options.handler(toCronJobEvent(event)),
+				timeoutSeconds: options.timeoutSeconds,
+				logger: options.logger,
+			});
+		}
 	}
 }

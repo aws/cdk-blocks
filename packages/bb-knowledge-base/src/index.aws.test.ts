@@ -5,8 +5,8 @@ import { test, describe, mock, afterEach } from 'node:test';
 import assert from 'node:assert';
 import { BedrockAgentRuntimeClient } from '@aws-sdk/client-bedrock-agent-runtime';
 import { BedrockAgentClient } from '@aws-sdk/client-bedrock-agent';
-import { isBlocksError } from '@aws-blocks/core';
-import { KnowledgeBaseErrors, KnowledgeBase } from './index.aws.js';
+import { isBlocksError } from '@aws-cdk-blocks/core';
+import { KnowledgeBaseErrors, KnowledgeBase, type IngestionFailureCause } from './index.aws.js';
 
 // ── SDK mock helpers ───────────────────────────────────────────────────────
 
@@ -73,50 +73,6 @@ describe('KnowledgeBase constructor validation', () => {
 	});
 });
 
-// ── envKey — tested indirectly via constructor ─────────────────────────────
-
-describe('envKey (indirect via constructor)', () => {
-	test('sanitizes non-alphanumeric characters in scope id', () => {
-		const cleanup = setKbEnv('MY_APP_KB', 'V2');
-		try {
-			const kb = new KnowledgeBase({ id: 'my-app/kb' }, 'v2', { source: './knowledge' });
-			assert.ok(kb, 'constructor should succeed when env vars match sanitized key');
-		} finally {
-			cleanup();
-		}
-	});
-
-	test('handles dots and spaces in scope id', () => {
-		const cleanup = setKbEnv('MY_APP_NAME', 'DS');
-		try {
-			const kb = new KnowledgeBase({ id: 'my.app name' }, 'ds', { source: './knowledge' });
-			assert.ok(kb, 'constructor should succeed with dots and spaces');
-		} finally {
-			cleanup();
-		}
-	});
-
-	test('handles already uppercase input', () => {
-		const cleanup = setKbEnv('PROD_KB', 'MAIN');
-		try {
-			const kb = new KnowledgeBase({ id: 'PROD-KB' }, 'main', { source: './knowledge' });
-			assert.ok(kb, 'constructor should succeed with uppercase scope id');
-		} finally {
-			cleanup();
-		}
-	});
-
-	test('handles compound scope IDs', () => {
-		const cleanup = setKbEnv('MYAPP_DOCS', 'IDX');
-		try {
-			const kb = new KnowledgeBase({ id: 'myapp-docs' }, 'idx', { source: './knowledge' });
-			assert.ok(kb, 'constructor should succeed with compound scope id');
-		} finally {
-			cleanup();
-		}
-	});
-});
-
 // ── Retrieve validation ────────────────────────────────────────────────────
 
 describe('retrieve validation', () => {
@@ -174,6 +130,62 @@ describe('retrieve validation', () => {
 // ── retrieve() — mapResultItem tested indirectly via SDK mock ──────────────
 
 describe('retrieve (SDK-mocked)', () => {
+	test("sourceFormat: 'relative' returns the object key without the bucket name", async () => {
+		const cleanup = setKbEnv('TEST', 'RELF');
+		mockRuntimeSend(() => ({
+			retrievalResults: [
+				{ content: { text: 'a' }, score: 0.9, location: { s3Location: { uri: 's3://stack-kbdata-1a2b3c/faq/returns.md' }, type: 'S3' } },
+				{ content: { text: 'b' }, score: 0.8, location: { type: 'S3' } },
+			],
+		}));
+		try {
+			const kb = new KnowledgeBase({ id: 'test' }, 'relf', { source: './knowledge', sourceFormat: 'relative' });
+			const results = await kb.retrieve('returns');
+			assert.deepStrictEqual(results.map((r) => r.source), ['faq/returns.md', '']);
+		} finally {
+			cleanup();
+		}
+	});
+
+	test("sourceFormat: 'relative' strips the configured prefix of an s3:// source", async () => {
+		const cleanup = setKbEnv('TEST', 'RELS');
+		mockRuntimeSend(() => ({
+			retrievalResults: [
+				{ content: { text: 'a' }, score: 0.9, location: { s3Location: { uri: 's3://acme-prod-docs/kb/guides/start.md' }, type: 'S3' } },
+			],
+		}));
+		try {
+			const kb = new KnowledgeBase({ id: 'test' }, 'rels', { source: 's3://acme-prod-docs/kb/', sourceFormat: 'relative' });
+			const results = await kb.retrieve('start');
+			assert.strictEqual(results[0].source, 'guides/start.md');
+		} finally {
+			cleanup();
+		}
+	});
+
+	test("sourceFormat: 'relative' also applies to asAgentTool() results", async () => {
+		const cleanup = setKbEnv('TEST', 'RELT');
+		mockRuntimeSend(() => ({
+			retrievalResults: [{ content: { text: 'a' }, score: 0.9, location: { s3Location: { uri: 's3://b/docs/a.md' } } }],
+		}));
+		try {
+			const kb = new KnowledgeBase({ id: 'test' }, 'relt', { source: 's3://b/docs/', sourceFormat: 'relative' });
+			const tool = kb.asAgentTool<undefined>({ filter: () => undefined });
+			const hits = await tool.handler({ input: { query: 'a' }, context: undefined });
+			assert.strictEqual(hits[0].source, 'a.md');
+		} finally {
+			cleanup();
+		}
+	});
+
+	test('an unknown sourceFormat is rejected at construction', () => {
+		assert.throws(
+			// @ts-expect-error -- exercising a value outside the declared union
+			() => new KnowledgeBase({ id: 'test' }, 'badf', { source: './knowledge', sourceFormat: 'key' }),
+			(err: unknown) => isBlocksError(err, KnowledgeBaseErrors.ValidationError),
+		);
+	});
+
 	test('maps text, score, source, metadata correctly', async () => {
 		const cleanup = setKbEnv('TEST', 'R1');
 		mockRuntimeSend(() => ({
@@ -401,11 +413,55 @@ describe('retrieve (SDK-mocked)', () => {
 			cleanup();
 		}
 	});
+
+	// Before validation, `null` and `{}` were sent as an unfiltered search and a
+	// condition without `equals` reached Bedrock as `{ value: undefined }`.
+	test('rejects a null, empty or malformed filter with ValidationError before calling Bedrock', async () => {
+		const cleanup = setKbEnv('TEST', 'R12');
+		let sent = 0;
+		mockRuntimeSend(() => {
+			sent++;
+			return { retrievalResults: [] };
+		});
+
+		try {
+			const kb = new KnowledgeBase({ id: 'test' }, 'r12', { source: './knowledge' });
+			const bad: unknown[] = [null, {}, { folder: {} }, { folder: { equals: undefined } }, { folder: { contains: 'x' } }];
+			for (const filter of bad) {
+				await assert.rejects(
+					() => kb.retrieve('query', { filter: filter as never }),
+					(err: unknown) => isBlocksError(err, KnowledgeBaseErrors.ValidationError),
+					`expected a ValidationError for ${JSON.stringify(filter)}`,
+				);
+			}
+			assert.strictEqual(sent, 0, 'no RetrieveCommand should be sent for an invalid filter');
+		} finally {
+			cleanup();
+		}
+	});
+
+	test('an undefined filter sends no filter to Bedrock', async () => {
+		const cleanup = setKbEnv('TEST', 'R13');
+		let config: { filter?: unknown } | undefined;
+		mockRuntimeSend((cmd: any) => {
+			config = cmd.input.retrievalConfiguration.vectorSearchConfiguration;
+			return { retrievalResults: [] };
+		});
+
+		try {
+			const kb = new KnowledgeBase({ id: 'test' }, 'r13', { source: './knowledge' });
+			await kb.retrieve('query', { filter: undefined });
+			assert.ok(config, 'RetrieveCommand should be sent');
+			assert.strictEqual('filter' in config, false);
+		} finally {
+			cleanup();
+		}
+	});
 });
 
 // ── Error classification — ValidationException ─────────────────────────────
 //
-// SDK exceptions are mapped to Blocks error constants based on the actual
+// SDK exceptions are mapped to CDK Blocks error constants based on the actual
 // cause, not just the exception name. ValidationException is especially
 // ambiguous — Bedrock throws it for invalid filters, over-long queries, and
 // malformed requests alike — so a content/query error must never be reported
@@ -468,7 +524,7 @@ describe('error classification — ValidationException', () => {
 		}
 	});
 
-	test('original error message is preserved in the mapped error for debugging', async () => {
+	test('original error message is preserved on cause (not the wire message) for debugging', async () => {
 		const cleanup = setKbEnv('TEST', 'ERR3');
 		const originalMsg = 'Specific validation error details from Bedrock service';
 		const err = new Error(originalMsg);
@@ -480,9 +536,17 @@ describe('error classification — ValidationException', () => {
 			await assert.rejects(
 				() => kb.retrieve('test', { filter: { x: { equals: 'y' } } }),
 				(e: Error) => {
+					// The wire-visible message is a stable BB string — the raw SDK
+					// text must NOT be interpolated into it (branded messages now
+					// cross the RPC wire). The raw message is retained for debugging
+					// on the non-enumerable `cause`.
 					assert.ok(
-						e.message.includes(originalMsg),
-						'Mapped error should preserve original message for debugging',
+						!e.message.includes(originalMsg),
+						'Wire message must not embed the raw SDK message',
+					);
+					assert.ok(
+						e.cause instanceof Error && e.cause.message.includes(originalMsg),
+						'Original SDK message should be preserved on cause for debugging',
 					);
 					return true;
 				},
@@ -496,7 +560,7 @@ describe('error classification — ValidationException', () => {
 // ── Error classification — other SDK exceptions ────────────────────────────
 
 describe('error classification — other SDK exceptions', () => {
-	test('ResourceNotFoundException maps to NotReady (actionable hint + original SDK message)', async () => {
+	test('ResourceNotFoundException maps to NotReady (actionable hint; raw SDK message on cause)', async () => {
 		const cleanup = setKbEnv('TEST', 'ERR4');
 		const err = new Error('No knowledge base with ID kb-xyz exists');
 		err.name = 'ResourceNotFoundException';
@@ -512,9 +576,15 @@ describe('error classification — other SDK exceptions', () => {
 						e.message.includes('cdk deploy'),
 						'NotReady message should keep the actionable deploy hint',
 					);
+					// The raw SDK message must NOT be appended to the wire-visible
+					// message; it is retained on the non-enumerable `cause`.
 					assert.ok(
-						e.message.includes('No knowledge base with ID kb-xyz exists'),
-						'NotReady message should append the original SDK message',
+						!e.message.includes('No knowledge base with ID kb-xyz exists'),
+						'NotReady wire message must not embed the raw SDK message',
+					);
+					assert.ok(
+						e.cause instanceof Error && e.cause.message.includes('No knowledge base with ID kb-xyz exists'),
+						'Original SDK message should be preserved on cause',
 					);
 					return true;
 				},
@@ -524,10 +594,11 @@ describe('error classification — other SDK exceptions', () => {
 		}
 	});
 
-	test('AccessDeniedException maps to RetrievalFailed and preserves message + original error as a non-enumerable cause', async () => {
+	test('AccessDeniedException maps to RetrievalFailed with a stable message; raw text + $metadata stay off the wire (on non-enumerable cause)', async () => {
 		const cleanup = setKbEnv('TEST', 'ERR5');
-		// Mimic the SDK error shape: $metadata carries a requestId that must never
-		// leak through JSON.stringify of the mapped (caller-facing) error.
+		// Mimic the SDK error shape: $metadata carries a requestId, and the message
+		// embeds the account/role/ARN detail that must never reach the wire — this
+		// is the AccessDenied leak the RPC-sanitization change closes.
 		const err = Object.assign(new Error('User is not authorized to perform bedrock:Retrieve'), {
 			$metadata: { requestId: 'req-abc-123' },
 		});
@@ -540,14 +611,22 @@ describe('error classification — other SDK exceptions', () => {
 				() => kb.retrieve('query'),
 				(e: Error) => {
 					assert.strictEqual(e.name, KnowledgeBaseErrors.RetrievalFailed);
+					// The wire-visible message is a stable BB string — the raw SDK
+					// authorization text (which can carry account id, role, ARN) must
+					// NOT appear in it now that branded messages cross the wire.
 					assert.ok(
-						e.message.includes('not authorized'),
-						'Error message should preserve the original SDK message',
+						!e.message.includes('not authorized'),
+						'Wire message must not leak the raw SDK authorization text',
 					);
 					assert.strictEqual(
 						e.cause,
 						err,
 						'Mapped error should attach the original SDK error as `cause`',
+					);
+					// The raw text is retained for server-side debugging on the cause.
+					assert.ok(
+						e.cause instanceof Error && e.cause.message.includes('not authorized'),
+						'Raw SDK message should be preserved on cause',
 					);
 					// `cause` must be NON-ENUMERABLE so JSON.stringify of the mapped
 					// error does not serialize the SDK error or leak its $metadata.
@@ -559,6 +638,10 @@ describe('error classification — other SDK exceptions', () => {
 					assert.ok(
 						!serialized.includes('req-abc-123'),
 						'SDK error $metadata/requestId must not leak through JSON.stringify',
+					);
+					assert.ok(
+						!serialized.includes('not authorized'),
+						'Raw SDK authorization text must not leak through JSON.stringify',
 					);
 					return true;
 				},
@@ -670,7 +753,7 @@ describe('isSynced', () => {
 		}
 	});
 
-	test('throws IngestionFailed (with failureReasons) when the latest job FAILED', async () => {
+	test('throws IngestionFailed (failureReasons on cause) when the latest job FAILED', async () => {
 		const cleanup = setSyncEnv('TEST', 'RDY6');
 		mockAgentSend((cmd) => {
 			if (cmd.constructor.name === 'ListIngestionJobsCommand') {
@@ -686,8 +769,11 @@ describe('isSynced', () => {
 				() => kb.isSynced(),
 				(err: Error) => {
 					assert.strictEqual(err.name, KnowledgeBaseErrors.IngestionFailed);
-					assert.ok(err.message.includes('boom one'), 'message should include failure reasons');
-					assert.ok(err.message.includes('boom two'));
+					assert.ok(!err.message.includes('boom one'), 'message must not include raw failure reasons');
+					assert.deepStrictEqual((err.cause as IngestionFailureCause | undefined)?.failureReasons, [
+						'boom one',
+						'boom two',
+					]);
 					return true;
 				},
 			);
@@ -696,6 +782,87 @@ describe('isSynced', () => {
 		}
 	});
 
+	test('keeps raw failureReasons out of the client-visible IngestionFailed error (kept on a non-enumerable cause)', async () => {
+		// failureReasons is raw Bedrock service text and can quote bucket names, object
+		// keys and ARNs. A branded error's message crosses the RPC wire, so the reasons
+		// must stay server-side on the non-enumerable `cause`.
+		const rawReason = 'arn:aws:s3:::internal-bucket/private-path';
+		const cleanup = setSyncEnv('TEST', 'RDY6L');
+		mockAgentSend((cmd) => {
+			if (cmd.constructor.name === 'ListIngestionJobsCommand') {
+				return { ingestionJobSummaries: [{ ingestionJobId: 'job-failed-reasons', status: 'FAILED' }] };
+			}
+			return { ingestionJob: { status: 'FAILED', failureReasons: [`Access denied to ${rawReason}`, 'second reason'] } };
+		});
+
+		try {
+			const kb = new KnowledgeBase({ id: 'test' }, 'rdy6l', { source: './knowledge' });
+			await assert.rejects(
+				() => kb.isSynced(),
+				(err: Error) => {
+					assert.strictEqual(err.name, KnowledgeBaseErrors.IngestionFailed);
+					assert.ok(isBlocksError(err, KnowledgeBaseErrors.IngestionFailed));
+					assert.ok(!err.message.includes(rawReason), `message must not carry raw failureReasons: ${err.message}`);
+					assert.ok(!err.message.includes('second reason'));
+					assert.ok(!JSON.stringify(err).includes(rawReason), 'JSON.stringify(err) must not carry raw failureReasons');
+					const desc = Object.getOwnPropertyDescriptor(err, 'cause');
+					assert.ok(desc, 'raw reasons should be preserved on `cause`');
+					assert.strictEqual(desc.enumerable, false, '`cause` must be non-enumerable');
+					assert.ok(err.cause instanceof Error);
+					assert.ok(err.cause.message.includes(rawReason), 'cause should keep the raw reasons server-side');
+					assert.deepStrictEqual(
+						(err.cause as IngestionFailureCause | undefined)?.failureReasons,
+						[`Access denied to ${rawReason}`, 'second reason'],
+					);
+					return true;
+				},
+			);
+		} finally {
+			cleanup();
+		}
+	});
+
+
+	test('throws IngestionFailed with the stable message and no cause when no failureReasons are available', async () => {
+		// Two reason-less paths: Bedrock reports an empty list, or the GetIngestionJob
+		// lookup itself fails. Either way the message is the same stable string and
+		// there is no `cause`, so callers must read `cause?.failureReasons ?? []`.
+		const cases: { id: string; getJob: () => unknown }[] = [
+			{ id: 'rdy6n', getJob: () => ({ ingestionJob: { status: 'FAILED', failureReasons: [] } }) },
+			{
+				id: 'rdy6e',
+				getJob: () => {
+					throw Object.assign(new Error('lookup failed'), { name: 'ThrottlingException' });
+				},
+			},
+		];
+		const messages: string[] = [];
+		for (const { id, getJob } of cases) {
+			const cleanup = setSyncEnv('TEST', id.toUpperCase());
+			mockAgentSend((cmd) => {
+				if (cmd.constructor.name === 'ListIngestionJobsCommand') {
+					return { ingestionJobSummaries: [{ ingestionJobId: `job-${id}`, status: 'FAILED' }] };
+				}
+				return getJob();
+			});
+			try {
+				const kb = new KnowledgeBase({ id: 'test' }, id, { source: './knowledge' });
+				await assert.rejects(
+					() => kb.isSynced(),
+					(err: Error) => {
+						assert.strictEqual(err.name, KnowledgeBaseErrors.IngestionFailed);
+						assert.strictEqual(err.cause, undefined, `${id}: no cause without reasons`);
+						assert.deepStrictEqual((err.cause as IngestionFailureCause | undefined)?.failureReasons ?? [], []);
+						messages.push(err.message);
+						return true;
+					},
+				);
+			} finally {
+				cleanup();
+			}
+		}
+		assert.strictEqual(messages[0], messages[1], 'both reason-less paths use the same stable message');
+	});
 	test('queries ListIngestionJobs with the configured ids, sorted by STARTED_AT desc, maxResults 1', async () => {
 		const cleanup = setSyncEnv('TEST', 'RDY7', { kbId: 'kb-aaa', dataSourceId: 'ds-bbb' });
 		let captured: any;
@@ -771,7 +938,7 @@ describe('waitUntilSynced', () => {
 		}
 	});
 
-	test('throws IngestionFailed (with failureReasons) when ingestion FAILED', async () => {
+	test('throws IngestionFailed (failureReasons on cause) when ingestion FAILED', async () => {
 		const cleanup = setSyncEnv('TEST', 'WUR3');
 		mockAgentSend((cmd) => {
 			if (cmd.constructor.name === 'ListIngestionJobsCommand') {
@@ -786,7 +953,8 @@ describe('waitUntilSynced', () => {
 				() => kb.waitUntilSynced({ timeoutMs: 1000, pollIntervalMs: 10 }),
 				(err: Error) => {
 					assert.strictEqual(err.name, KnowledgeBaseErrors.IngestionFailed);
-					assert.ok(err.message.includes('S3 access denied'), 'should surface failure reasons');
+					assert.ok(!err.message.includes('S3 access denied'), 'message must not include raw failure reasons');
+					assert.ok(err.cause instanceof Error && err.cause.message.includes('S3 access denied'), 'cause keeps the reasons');
 					return true;
 				},
 			);
@@ -843,9 +1011,16 @@ describe('waitUntilSynced', () => {
 						err.message.includes('last transient error'),
 						'timeout message should flag that the final polls were failing transiently',
 					);
+					// Surfaces the mapped error's stable NAME, never the raw SDK text —
+					// this Timeout error crosses the RPC wire, so 'Rate exceeded' must
+					// not appear in it. ThrottlingException maps to RetrievalFailed.
 					assert.ok(
-						err.message.includes('Rate exceeded'),
-						'timeout message should include the underlying transient detail',
+						err.message.includes(KnowledgeBaseErrors.RetrievalFailed),
+						'timeout message should name the stable mapped transient error',
+					);
+					assert.ok(
+						!err.message.includes('Rate exceeded'),
+						'timeout message must not leak the raw SDK transient text',
 					);
 					return true;
 				},
@@ -1181,6 +1356,71 @@ describe('waitUntilSynced', () => {
 				},
 			);
 			assert.ok(calls >= 1, 'should have polled at least once before being aborted');
+		} finally {
+			cleanup();
+		}
+	});
+});
+
+// ── asAgentTool() ──────────────────────────────────────────────────────────
+
+describe('asAgentTool()', () => {
+	test('sends the filter derived from the tool context to Bedrock, never one from the tool input', async () => {
+		const cleanup = setKbEnv('TEST', 'TOOL1');
+		const sent: any[] = [];
+		mockRuntimeSend((cmd) => {
+			sent.push((cmd as { input: unknown }).input);
+			return {
+				retrievalResults: [{ content: { text: 'tenant a doc' }, score: 0.9, location: { s3Location: { uri: 's3://b/a.md' } }, metadata: { tenant: 'a' } }],
+			};
+		});
+		try {
+			const kb = new KnowledgeBase({ id: 'test' }, 'tool1', { source: './knowledge' });
+			const tool = kb.asAgentTool<{ tenantId: string }>({ filter: (context) => ({ tenant: { equals: context.tenantId } }), maxResults: 3 });
+			const input = { query: 'docs', filter: { tenant: { equals: 'b' } } };
+			const results = await tool.handler({ input, context: { tenantId: 'a' } });
+			assert.strictEqual(tool.untrustedOutput, true);
+			assert.strictEqual(results.length, 1);
+			assert.strictEqual(results[0].text, 'tenant a doc');
+			assert.strictEqual(sent.length, 1);
+			const config = sent[0].retrievalConfiguration.vectorSearchConfiguration;
+			assert.strictEqual(config.numberOfResults, 3);
+			assert.deepStrictEqual(JSON.parse(JSON.stringify(config.filter)), { equals: { key: 'tenant', value: 'a' } });
+			assert.deepStrictEqual(sent[0].retrievalQuery, { text: 'docs' });
+		} finally {
+			cleanup();
+		}
+	});
+
+	test('does not call Bedrock when the filter callback throws', async () => {
+		const cleanup = setKbEnv('TEST', 'TOOL2');
+		let calls = 0;
+		mockRuntimeSend(() => { calls++; return { retrievalResults: [] }; });
+		try {
+			const kb = new KnowledgeBase({ id: 'test' }, 'tool2', { source: './knowledge' });
+			const tool = kb.asAgentTool({ filter: () => { throw new Error('no tenant'); } });
+			await assert.rejects(tool.handler({ input: { query: 'docs' }, context: {} }), /no tenant/);
+			assert.strictEqual(calls, 0);
+		} finally {
+			cleanup();
+		}
+	});
+
+	test('does not call Bedrock when the filter callback returns null, {} or a missing equals', async () => {
+		const cleanup = setKbEnv('TEST', 'TOOL3');
+		let calls = 0;
+		mockRuntimeSend(() => { calls++; return { retrievalResults: [] }; });
+		try {
+			const kb = new KnowledgeBase({ id: 'test' }, 'tool3', { source: './knowledge' });
+			for (const value of [null, {}, { tenant: { equals: undefined } }]) {
+				const tool = kb.asAgentTool({ filter: () => value as never });
+				await assert.rejects(
+					tool.handler({ input: { query: 'docs' }, context: {} }),
+					(err: unknown) => isBlocksError(err, KnowledgeBaseErrors.ValidationError),
+					`expected a ValidationError for ${JSON.stringify(value)}`,
+				);
+			}
+			assert.strictEqual(calls, 0);
 		} finally {
 			cleanup();
 		}

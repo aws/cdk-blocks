@@ -19,14 +19,14 @@ jobs:
     env:
       NODE_OPTIONS: '--test-reporter=spec'
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: '.nvmrc'
           cache: npm
 
-      # Pin a fixed Blocks CLI telemetry installation ID for CI e2e runs so this
+      # Pin a fixed CDK Blocks CLI telemetry installation ID for CI e2e runs so this
       # traffic is consistent and identifiable (and can be excluded from product
       # usage metrics).
       - uses: ./.github/actions/seed-telemetry-id
@@ -40,7 +40,7 @@ jobs:
         run: npm run test:e2e:local
 
       - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: us-east-1
@@ -59,7 +59,7 @@ jobs:
           npx tsx scripts/publish/publish.ts --canary "$BRANCH_NAME"
 
       - name: Upload publish manifest
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: canary-publish-manifest
           path: publish-manifest.json
@@ -81,6 +81,6 @@ jobs:
             echo "" >> "$GITHUB_STEP_SUMMARY"
             echo "### Create App" >> "$GITHUB_STEP_SUMMARY"
             echo '```bash' >> "$GITHUB_STEP_SUMMARY"
-            echo "npm create @aws-blocks/blocks-app@$(jq -r .distTag publish-manifest.json) -- --template demo" >> "$GITHUB_STEP_SUMMARY"
+            echo "npm create @aws-cdk-blocks/blocks-app@$(jq -r .distTag publish-manifest.json) -- --template demo" >> "$GITHUB_STEP_SUMMARY"
             echo '```' >> "$GITHUB_STEP_SUMMARY"
           fi

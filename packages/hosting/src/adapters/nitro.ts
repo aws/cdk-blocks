@@ -1,3 +1,6 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 /**
  * Nitro adapter — works for any framework that builds with Nitro.
  *
@@ -15,6 +18,7 @@
  * only sees compute resources, route patterns, and a static-assets dir.
  */
 import { spawn } from './spawn.js';
+import { appBuildEnv } from './shared/app_build_env.js';
 import { validateCacheControl } from './shared/cache_control.js';
 import {
   warnIfVercelCron,
@@ -25,7 +29,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import fg from 'fast-glob';
 import semver from 'semver';
-import { getPackageInfoSync, isPackageExists } from 'local-pkg';
+import { getProjectPackageInfo, projectHasPackage } from './shared/package_info.js';
 import { HostingError } from '../hosting_error.js';
 import { FRAMEWORK_COMPUTE_RUNTIME } from '../framework_runtime.js';
 import type {
@@ -39,6 +43,8 @@ import {
   IPX_LAMBDA_PACKAGE_JSON,
 } from './ipx_lambda_template.js';
 import { normalizeBasePath } from './shared/basepath.js';
+import { buildProfile, shouldSkipBuild } from './shared/build_profile.js';
+import { targetCompute } from './shared/compute_target.js';
 
 export type NitroAdapterOptions = {
   /** Project root directory (the directory containing the framework config) */
@@ -51,8 +57,22 @@ export type NitroAdapterOptions = {
    * Defaults to `'aws-lambda'` which produces an AWS Lambda handler.
    * To enable response streaming, set `nitro.awsLambda.streaming: true`
    * in the user's `nuxt.config.ts` (the adapter reads this from
-   * `.output/nitro.json`). `'node-server'` produces a plain Node HTTP
-   * server (run via the Lambda Web Adapter).
+   * `.output/nitro.json`). The CloudFront door and the API Gateway REST door
+   * invoke the handler to match: with response streaming when it is on, with
+   * a plain (buffered) invoke when it is off, which sends the response whole
+   * and limits it to 6 MB. `'node-server'` produces a
+   * plain Node HTTP server (run via the Lambda Web Adapter).
+   *
+   * When the run targets Lambda Web Functions (`compute.type:
+   * 'web-function'`, see `withComputeTarget`) the default is
+   * `'node-server'` instead — Web Functions run the HTTP server directly.
+   * Behind an API Gateway HTTP API (`serverInvoke: 'http-api'`, see
+   * `withBuildProfile`) it is `'node-server'` too: the Lambda Web Adapter
+   * server runs buffered, whatever `awsLambda.streaming` says. In a region
+   * with no Lambda Web Adapter layer, or a stack whose region isn't known at
+   * synth (`lambdaWebAdapter: false`), it stays
+   * `'aws-lambda'`, which serves the HTTP API as long as
+   * `awsLambda.streaming` is off.
    */
   preset?: string;
   /**
@@ -133,12 +153,12 @@ const SWR_STALE_WINDOW_SECONDS = 31536000;
 /**
  * Verified Nitro version range. The aws-lambda handler patcher
  * (`patchNitroHandlerForApiGateway`) and the dep-store materializer
- * have been exercised against Nitro 2.10–2.13; the range below
+ * have been exercised against Nitro 2.10–2.14; the range below
  * encodes that. Exported for the X.1 cross-adapter version-pin test.
  *
  * "Verified" means **believed compatible**, not tested against every
  * release. The upper bound is the next minor we have NOT validated
- * (`<2.14.0`) rather than the whole 2.x line (`<3.0.0`): a breaking
+ * (`<2.15.0`) rather than the whole 2.x line (`<3.0.0`): a breaking
  * change can land in a minor, and a too-wide range would overstate the
  * compatibility we've actually confirmed. Bump the ceiling in lockstep
  * with verifying a new minor.
@@ -152,7 +172,7 @@ const SWR_STALE_WINDOW_SECONDS = 31536000;
  * warns (not throws) on zero patches; the version warning is what flags an
  * unverified nitropack so a genuine signature drift is investigated.
  */
-export const VERIFIED_NITRO_RANGE = '>=2.10.0 <2.14.0';
+export const VERIFIED_NITRO_RANGE = '>=2.10.0 <2.15.0';
 
 /**
  * Warn when the installed `nitropack` is outside {@link VERIFIED_NITRO_RANGE}.
@@ -161,7 +181,7 @@ export const VERIFIED_NITRO_RANGE = '>=2.10.0 <2.14.0';
  * @internal
  */
 export const warnIfNitroOutOfRange = (projectDir: string): void => {
-  const info = getPackageInfoSync('nitropack', { paths: [projectDir] });
+  const info = getProjectPackageInfo('nitropack', projectDir);
   const version = info?.version;
   if (!version || !semver.valid(version)) return;
   if (semver.satisfies(version, VERIFIED_NITRO_RANGE)) return;
@@ -223,6 +243,73 @@ const warnNitroUnsupportedFeatures = (info: NitroBuildInfo): void => {
   }
 };
 
+/**
+ * Whether route-rule pattern `broader` matches every path that rule key
+ * `route` names, in Nitro's (rou3) pattern syntax: `**` matches any rest of
+ * the path (including none, so `/blog/**` covers `/blog`), `*` and `:name`
+ * match one segment. A wildcard in `route` is compared as text, which is
+ * enough to tell that `/**` covers `/blog/**`.
+ */
+const rulePatternCovers = (broader: string, route: string): boolean => {
+  // Compared segment by segment rather than compiled to a RegExp, so no
+  // character of a rule key is ever read as a regex metacharacter.
+  const toSegments = (path: string): string[] => (path.length > 1 ? path.replace(/\/+$/, '') : path).split('/');
+  const pattern = toSegments(broader);
+  const target = toSegments(route);
+  const matchFrom = (p: number, t: number): boolean => {
+    if (p === pattern.length) return t === target.length;
+    const segment = pattern[p];
+    if (segment === '**') {
+      for (let next = t; next <= target.length; next++) {
+        if (matchFrom(p + 1, next)) return true;
+      }
+      return false;
+    }
+    if (t === target.length) return false;
+    if (segment === '*' || segment.startsWith(':')) return target[t] !== '' && matchFrom(p + 1, t + 1);
+    return segment === target[t] && matchFrom(p + 1, t + 1);
+  };
+  return matchFrom(0, 0);
+};
+
+/**
+ * Warn about each route rule that sets `isr` and nothing that caches. Nitro
+ * implements `isr` only in its Vercel, Netlify and Zeabur presets; the
+ * `aws-lambda` and `node-server` presets that Hosting builds leave it out, so
+ * `isr` does not cache such a route. `swr` (and `cache`) work on these
+ * presets: the server sends `s-maxage` + `stale-while-revalidate`, which the
+ * edge honors. A warning rather than an error, because the route still serves
+ * correctly, only uncached.
+ *
+ * Not named, because `isr` is not what decides how they are served:
+ *   - a rule that also sets `prerender: true` (the route is served from S3);
+ *   - a `<route>/_payload.json` rule whose `<route>` has a rule of its own
+ *     (Nuxt mirrors each `isr` rule onto its payload path);
+ *   - a route that a broader rule with `cache` or `swr` also matches (Nitro
+ *     merges every matching rule, so the route inherits that cache).
+ */
+const warnIgnoredIsrRules = (routeRules: Record<string, NitroRouteRule>): void => {
+  const entries = Object.entries(routeRules);
+  const caches = (rule: NitroRouteRule): boolean =>
+    Boolean(rule.cache) || Boolean((rule as Record<string, unknown>).swr);
+  const ignored = entries
+    .filter(([route, rule]) => {
+      if (!(rule as Record<string, unknown>).isr || caches(rule) || rule.prerender) return false;
+      if (route.endsWith('/_payload.json')) {
+        const parent = route.slice(0, -'/_payload.json'.length) || '/';
+        if (parent in routeRules) return false;
+      }
+      return !entries.some(([other, otherRule]) => other !== route && caches(otherRule) && rulePatternCovers(other, route));
+    })
+    .map(([route]) => route);
+  if (ignored.length === 0) return;
+  process.stderr.write(
+    `⚠️  The \`isr\` route rule does not cache on AWS for these routes: ${ignored.join(', ')}. ` +
+      'Nitro implements `isr` only in its Vercel, Netlify and Zeabur presets. Use `swr: <seconds>` instead ' +
+      '(for example `routeRules: { \'/isr\': { swr: 60 } }`): it caches the page at the edge and revalidates it in the background.\n',
+  );
+};
+
 type NitroRouteRule = {
   prerender?: boolean;
   redirect?: string | { to: string; statusCode?: 301 | 302 | 307 | 308 };
@@ -248,8 +335,19 @@ type NitroRouteRule = {
  * @returns framework-agnostic DeployManifest ready for the L3 construct
  */
 export const nitroAdapter = (options: NitroAdapterOptions): DeployManifest => {
-  const { projectDir, skipBuild, preset, buildCommand } = options;
-  const effectivePreset = preset ?? 'aws-lambda';
+  const { projectDir, preset, buildCommand } = options;
+  // Reuse a finished build when the deploy profile asks for it (see `shouldSkipBuild`).
+  const skipBuild = shouldSkipBuild(options.skipBuild, () => fs.existsSync(path.join(projectDir, '.output')));
+  // Web Functions run a plain Node.js HTTP server → `node-server`. An API
+  // Gateway HTTP API invokes the server buffered, which a streaming
+  // `aws-lambda` handler (`awsLambda.streaming: true`) can't answer → a
+  // `node-server` Lambda Web Adapter server, built buffered by the L3. Lambda
+  // compute behind the REST API, or behind the HTTP API in a region with no
+  // Lambda Web Adapter layer → `aws-lambda`.
+  const profile = buildProfile();
+  const httpApiServer = profile.serverInvoke === 'http-api' && profile.lambdaWebAdapter !== false;
+  const effectivePreset =
+    preset ?? (targetCompute() === 'web-function' || httpApiServer ? 'node-server' : 'aws-lambda');
 
   const outputDir = path.join(projectDir, '.output');
   const nitroJsonPath = path.join(outputDir, 'nitro.json');
@@ -327,8 +425,10 @@ export const nitroAdapter = (options: NitroAdapterOptions): DeployManifest => {
   if (!skipBuild) {
     // Nitro's aws-lambda preset reads event.rawPath / requestContext.http
     // (HTTP API v2 / Function URL shape). The L3 fronts SSR with REST API
-    // (payload v1: event.path / requestContext.httpMethod). Without the
-    // patch every URL renders as `/`. See patchNitroHandlerForApiGateway.
+    // (payload v1: event.path / requestContext.httpMethod), and the ALB door
+    // invokes it as a Lambda target (method at the top level:
+    // event.httpMethod). Without the patch every URL renders as `/` and every
+    // ALB request is a GET. See patchNitroHandlerForApiGateway.
     if (effectivePreset === 'aws-lambda') {
       // Flag an unverified nitropack BEFORE patching so a signature drift
       // (or a v3 build that legitimately needs no patch) is contextualized.
@@ -370,13 +470,21 @@ export const nitroAdapter = (options: NitroAdapterOptions): DeployManifest => {
   // If the user has @nuxt/image installed, build a standalone IPX
   // Lambda bundle so sharp doesn't bloat the SSR Lambda. The bundle
   // is referenced via `manifest.imageOptimization` later on.
-  const imageOptBundle = buildImageOptBundleIfNeeded(projectDir);
+  // `skipImageOptimization`: no image function is deployed, so don't bundle one.
+  const skipImageOptimization = buildProfile().skipImageOptimization === true;
+  const imageOptBundle = skipImageOptimization ? undefined : buildImageOptBundleIfNeeded(projectDir);
+  // Without an image function the app still requests its IPX endpoint: keep
+  // the endpoint's route (targeting `image-optimization`), so the door can
+  // answer it with the source image.
+  const imageEndpointWithoutFunction = skipImageOptimization && projectUsesNuxtImage(projectDir);
   // @nuxt/image's `runtimeConfig.ipx.baseURL` lets users serve IPX
   // from a path other than the default `/_ipx`. We need the same
-  // value so the CloudFront cache behavior + Lambda strip match.
-  const ipxBaseURL = imageOptBundle ? findIpxBaseURL(projectDir) : undefined;
-  // @nuxt/image `image.domains` → remote-source allowlist for the IPX Lambda.
-  const imageDomains = imageOptBundle ? findNuxtImageDomains(projectDir) : [];
+  // value so the CloudFront cache behavior + Lambda strip match (and,
+  // without an image function, so the door's fallback matches it).
+  const ipxBaseURL = imageOptBundle || imageEndpointWithoutFunction ? findIpxBaseURL(projectDir) : undefined;
+  // @nuxt/image `image.domains` → remote-source allowlist for the IPX Lambda,
+  // or, with no image function, for the door's image fallback.
+  const imageDomains = imageOptBundle || imageEndpointWithoutFunction ? findNuxtImageDomains(projectDir) : [];
 
   // Merge route rules from the user's nuxt.config.ts (visible in
   // nitro.json on some Nitro versions) with the rules Nitro itself
@@ -391,9 +499,14 @@ export const nitroAdapter = (options: NitroAdapterOptions): DeployManifest => {
   };
 
   const resolvedPreset = nitroInfo.preset ?? effectivePreset;
-  const awsLambdaStreaming = nitroInfo.config?.awsLambda?.streaming === true;
+  // A build that reports the `aws-lambda-streaming` preset (accepted by
+  // `validateNitroPreset`) is a streaming handler too. The door integrates the
+  // server by this flag, so it must not say buffered for a handler that streams.
+  const awsLambdaStreaming =
+    nitroInfo.config?.awsLambda?.streaming === true || resolvedPreset === 'aws-lambda-streaming';
   validateNitroPreset(resolvedPreset);
   warnNitroUnsupportedFeatures(nitroInfo);
+  warnIgnoredIsrRules(mergedRouteRules);
   // Nuxt/Nitro projects can also carry a vercel.json with crons (e.g. set up
   // for a Vercel preview) — warn for parity with the Next/Astro path.
   warnIfVercelCron(projectDir);
@@ -432,6 +545,7 @@ export const nitroAdapter = (options: NitroAdapterOptions): DeployManifest => {
     routeRules: mergedRouteRules,
     awsLambdaStreaming,
     imageOptBundle,
+    imageEndpointWithoutFunction,
     ipxBaseURL,
     imageDomains,
     basePath,
@@ -477,6 +591,8 @@ const cleanNitroBuildCaches = (projectDir: string): void => {
  * TanStack Start, and standalone Nitro apps because each one wires its
  * own `build` script. We pass NITRO_PRESET via env so any Nitro-backed
  * framework targets the right runtime without per-framework branching.
+ * The build runs without the synth's `cdk` export condition (see
+ * `appBuildEnv`).
  */
 const runNitroBuild = (
   projectDir: string,
@@ -495,7 +611,7 @@ const runNitroBuild = (
     spawn.sync(bin!, args, {
       cwd: projectDir,
       stdio: 'inherit',
-      env: { ...process.env, NITRO_PRESET: preset },
+      env: appBuildEnv({ NITRO_PRESET: preset }),
     });
   } catch (error) {
     throw new HostingError(
@@ -734,14 +850,14 @@ export const extractJsonObjectAfter = (
   if (open === -1) return undefined;
   let depth = 0;
   let inString = false;
-  let escape = false;
+  let escaped = false;
   for (let i = open; i < source.length; i++) {
     const ch = source[i];
     if (inString) {
-      if (escape) {
-        escape = false;
+      if (escaped) {
+        escaped = false;
       } else if (ch === '\\') {
-        escape = true;
+        escaped = true;
       } else if (ch === '"') {
         inString = false;
       }
@@ -1078,7 +1194,7 @@ const pruneImageOptBundle = (bundleDir: string): void => {
  * count.
  */
 const projectUsesNuxtImage = (projectDir: string): boolean => {
-  if (!isPackageExists('@nuxt/image', { paths: [projectDir] })) {
+  if (!projectHasPackage('@nuxt/image', projectDir)) {
     return false;
   }
   // The package is installed, but the user may have disabled the
@@ -1226,6 +1342,12 @@ const buildManifest = (input: {
   awsLambdaStreaming: boolean;
   imageOptBundle?: string;
   /**
+   * The app uses `@nuxt/image` but no image function is built
+   * (`skipImageOptimization`): the IPX route is still emitted, targeting
+   * `image-optimization`, so the door can answer the endpoint.
+   */
+  imageEndpointWithoutFunction?: boolean;
+  /**
    * Path the IPX Lambda is mounted at. Defaults to `/_ipx` when
    * `imageOptBundle` is set; user override comes from
    * `runtimeConfig.ipx.baseURL` in nuxt.config.
@@ -1243,6 +1365,7 @@ const buildManifest = (input: {
     routeRules,
     awsLambdaStreaming,
     imageOptBundle,
+    imageEndpointWithoutFunction,
     ipxBaseURL,
     imageDomains,
     basePath,
@@ -1270,7 +1393,7 @@ const buildManifest = (input: {
     routes: buildRoutes(
       publicDir,
       routeRules,
-      !!imageOptBundle,
+      !!imageOptBundle || imageEndpointWithoutFunction === true,
       effectiveIpxBaseURL,
     ),
   };
@@ -1312,6 +1435,12 @@ const buildManifest = (input: {
 
   // Image optimization Lambda — separate compute so sharp's native
   // binary doesn't bloat the SSR Lambda zip.
+  // No image function: keep the allowlist so the door's image fallback can
+  // redirect an allowlisted remote source.
+  if (imageEndpointWithoutFunction && imageDomains && imageDomains.length > 0) {
+    manifest.imageRemoteSources = { domains: imageDomains };
+  }
+
   if (imageOptBundle) {
     manifest.imageOptimization = {
       bundle: imageOptBundle,
@@ -1329,8 +1458,16 @@ const buildManifest = (input: {
       // Forward the user-configured base URL into the Lambda so its
       // prefix-stripping regex matches whatever path CloudFront
       // routes here. Default `/_ipx` works without an explicit env.
-      ...(effectiveIpxBaseURL !== '/_ipx'
-        ? { environment: { IPX_BASE_URL: effectiveIpxBaseURL } }
+      // The app's base path too: behind the ALB and API Gateway doors the
+      // image Lambda receives `/<basePath>/_ipx/...` (the CloudFront router
+      // strips it first), so it strips an optional base path before IPX's.
+      ...(effectiveIpxBaseURL !== '/_ipx' || basePath
+        ? {
+            environment: {
+              ...(effectiveIpxBaseURL !== '/_ipx' ? { IPX_BASE_URL: effectiveIpxBaseURL } : {}),
+              ...(basePath ? { IPX_APP_BASE_URL: basePath } : {}),
+            },
+          }
         : {}),
     };
   }
@@ -1351,16 +1488,58 @@ const buildManifest = (input: {
 const usesIsrFeatures = (
   routeRules: Record<string, NitroRouteRule>,
 ): boolean => {
-  return Object.values(routeRules).some((rule) => {
-    const raw = rule as Record<string, unknown>;
-    // `swr` and `isr` aren't typed on our local NitroRouteRule yet —
-    // Nitro emits any of these three for ISR semantics. Truthy values
-    // mean "use cache" (e.g. `swr: 60`, `cache: { swr: true }`); falsy
-    // values (`cache: false`, `swr: 0`) mean the rule explicitly opts
-    // out and shouldn't trigger cache provisioning.
-    return Boolean(rule.cache) || Boolean(raw.swr) || Boolean(raw.isr);
-  });
+  return Object.values(routeRules).some(ruleUsesCache);
 };
+
+/** Whether one route rule asks for ISR/SWR caching (see {@link usesIsrFeatures}). */
+const ruleUsesCache = (rule: NitroRouteRule): boolean => {
+  const raw = rule as Record<string, unknown>;
+  // `swr` and `isr` aren't typed on our local NitroRouteRule yet —
+  // Nitro emits any of these three for ISR semantics. Truthy values
+  // mean "use cache" (e.g. `swr: 60`, `cache: { swr: true }`); falsy
+  // values (`cache: false`, `swr: 0`) mean the rule explicitly opts
+  // out and shouldn't trigger cache provisioning.
+  return Boolean(rule.cache) || Boolean(raw.swr) || Boolean(raw.isr);
+};
+
+/**
+ * The literal path prefix of a route-rule pattern, up to its first wildcard
+ * segment: `/blog/**` → `/blog`, `/about` → `/about`, `/**` → `''`. A
+ * pattern with a wildcard in the middle stops at that segment.
+ */
+const ruleLiteralPrefix = (pattern: string): string => {
+  const literal: string[] = [];
+  for (const segment of pattern.split('/').filter(Boolean)) {
+    if (segment.includes('*')) break;
+    literal.push(segment);
+  }
+  return literal.length > 0 ? `/${literal.join('/')}` : '';
+};
+
+/** `true` when `urlPath` is `prefix` or lies under it. */
+const isUnderPrefix = (urlPath: string, prefix: string): boolean =>
+  urlPath === prefix || urlPath.startsWith(`${prefix}/`);
+
+/**
+ * Upper bound on the `exact` asset rows one ISR/SWR folder may add before the
+ * adapter warns. Every exact row is a row the CloudFront router scans per
+ * request, and a large table trips its instruction limit (a 503 on every
+ * route) — the reason sibling routes are coalesced at all.
+ */
+const ISR_DIR_EXACT_ROW_WARN_THRESHOLD = 50;
+
+/**
+ * Lambda Web Adapter start script for the `node-server` preset on Lambda:
+ * execs node on Nitro's `index.mjs` (preferring the managed runtime's binary).
+ */
+const NODE_SERVER_RUN_SH_FILENAME = 'run.sh';
+const NODE_SERVER_RUN_SH_SOURCE = `#!/bin/sh
+cd "$(dirname "$0")"
+if [ -x /var/lang/bin/node ]; then
+  exec /var/lang/bin/node index.mjs
+fi
+exec node index.mjs
+`;
 
 /**
  * Map a Nitro preset (+ relevant config flags) to the right
@@ -1373,10 +1552,22 @@ const presetToCompute = (
 ): ComputeResource => {
   // Plain Node HTTP server presets — front via the Lambda Web Adapter.
   if (preset === 'node-server' || preset === 'node') {
+    // On Lambda, the adapter's `/opt/bootstrap` execs the entrypoint as a
+    // child process; Nitro's `index.mjs` has no shebang, so it would be run as
+    // a shell script (exit 127). Start it through a `run.sh` that execs node,
+    // as the Astro and SvelteKit adapters do. Web Functions start `index.mjs`
+    // themselves.
+    const lambda = targetCompute() !== 'web-function';
+    if (lambda) {
+      fs.writeFileSync(path.join(serverDir, NODE_SERVER_RUN_SH_FILENAME), NODE_SERVER_RUN_SH_SOURCE, {
+        encoding: 'utf-8',
+        mode: 0o755,
+      });
+    }
     return {
       type: 'http-server',
       bundle: serverDir,
-      entrypoint: 'index.mjs',
+      entrypoint: lambda ? NODE_SERVER_RUN_SH_FILENAME : 'index.mjs',
       port: 3000,
       placement: 'regional',
       runtime: FRAMEWORK_COMPUTE_RUNTIME,
@@ -1395,6 +1586,13 @@ const presetToCompute = (
     streaming: awsLambdaStreaming,
     runtime: FRAMEWORK_COMPUTE_RUNTIME,
   };
+};
+
+/** `url` without its trailing slashes: a linear scan, so a long run of `/` costs no regex backtracking. */
+const withoutTrailingSlashes = (url: string): string => {
+  let end = url.length;
+  while (end > 0 && url[end - 1] === '/') end--;
+  return url.slice(0, end);
 };
 
 /**
@@ -1429,10 +1627,33 @@ const buildRoutes = (
   // compute resource (it's a reserved target).
   if (hasImageOptimization) {
     addRoute({
-      pattern: `${ipxBaseURL.replace(/\/+$/, '')}/*`,
+      pattern: `${withoutTrailingSlashes(ipxBaseURL)}/*`,
       target: 'image-optimization',
     });
   }
+
+  // Literal prefixes of the ISR/SWR rules that name a path (`/blog/**` →
+  // `/blog`). A site-wide rule (`/**`) has no prefix and is left out: it
+  // doesn't name a folder, and treating every public folder (including the
+  // hashed `_nuxt/`) as an ISR subtree would explode the route table.
+  const isrPrefixes = Object.entries(routeRules)
+    .filter(([, rule]) => ruleUsesCache(rule))
+    .map(([pattern]) => ruleLiteralPrefix(pattern))
+    .filter((prefix) => prefix.length > 0);
+  const isUnderIsr = (urlPath: string): boolean =>
+    isrPrefixes.some((prefix) => isUnderPrefix(urlPath, prefix));
+
+  // Pages an explicit `prerender: true` rule freezes (`/blog/featured`, or a
+  // `/blog/archive/**` subtree).
+  const prerenderRules = Object.entries(routeRules)
+    .filter(([, rule]) => rule.prerender)
+    .map(([pattern]) => normalizeRulePattern(pattern));
+  const isExplicitPrerender = (urlPath: string): boolean =>
+    prerenderRules.some((rule) =>
+      rule.endsWith('/*')
+        ? isUnderPrefix(urlPath, rule.slice(0, -2))
+        : rule === urlPath,
+    );
 
   if (fs.existsSync(publicDir)) {
     // Everything in `.output/public/` is, by definition, a static
@@ -1442,9 +1663,21 @@ const buildRoutes = (
     // This catches both framework-emitted dirs (`_nuxt/`, `_build/`,
     // `assets/`) and user-supplied ones (anything dropped into
     // `public/`, e.g. `public/img/`, `public/fonts/`).
+    //
+    // Exception: a folder that an ISR/SWR rule names (`public/blog/` under
+    // `/blog/**`) does NOT get a blanket `/<name>/*` static row. Every front
+    // door takes the first match, so that row would send every page under the
+    // folder that renders on demand (`/blog/any-other-post`) to S3 and 404.
+    // Its real files get their own `exact` rows instead (see
+    // `addIsrFolderAssets`), and requests for anything else fall through to
+    // the server.
     for (const entry of fs.readdirSync(publicDir, { withFileTypes: true })) {
       // Skip prerendered HTML routes — handled below as `<route>/*`.
       if (entry.isFile() && entry.name.endsWith('.html')) continue;
+      if (entry.isDirectory() && isUnderIsrFolder(`/${entry.name}`, isrPrefixes)) {
+        addIsrFolderAssets(path.join(publicDir, entry.name), `/${entry.name}`, addRoute);
+        continue;
+      }
       const pattern = entry.isDirectory()
         ? `/${entry.name}/*`
         : `/${entry.name}`;
@@ -1469,8 +1702,15 @@ const buildRoutes = (
       const rel = path.relative(publicDir, htmlFile).replace(/\\/g, '/');
       const urlPath = htmlFileToUrlPath(rel);
       if (urlPath === '/') continue;
-      addRoute({ pattern: urlPath, target: 'static' });
-      addRoute({ pattern: `${urlPath}/*`, target: 'static' });
+      // Inside an ISR/SWR subtree, a page an explicit `prerender: true` rule
+      // freezes keeps its own rows (`exact`), so it's still served frozen from
+      // S3 and isn't merged into a server wildcard. Pages prerendered only
+      // because the crawler found them stay mergeable: under ISR they coalesce
+      // into one server wildcard and render through the ISR cache, which keeps
+      // the table small for a large site.
+      const exact = isUnderIsr(urlPath) && isExplicitPrerender(urlPath);
+      addRoute({ pattern: urlPath, target: 'static', ...(exact ? { exact } : {}) });
+      addRoute({ pattern: `${urlPath}/*`, target: 'static', ...(exact ? { exact } : {}) });
     }
   }
 
@@ -1483,11 +1723,13 @@ const buildRoutes = (
   for (const [routePattern, rule] of Object.entries(routeRules)) {
     if (rule.prerender) {
       const normalized = normalizeRulePattern(routePattern);
+      const exact = isUnderIsr(ruleLiteralPrefix(routePattern) || '/');
+      const flag = exact ? { exact } : {};
       if (normalized.endsWith('/*')) {
-        addRoute({ pattern: normalized, target: 'static' });
+        addRoute({ pattern: normalized, target: 'static', ...flag });
       } else {
-        addRoute({ pattern: normalized, target: 'static' });
-        addRoute({ pattern: `${normalized}/*`, target: 'static' });
+        addRoute({ pattern: normalized, target: 'static', ...flag });
+        addRoute({ pattern: `${normalized}/*`, target: 'static', ...flag });
       }
     }
   }
@@ -1496,6 +1738,58 @@ const buildRoutes = (
   addRoute({ pattern: '/*', target: 'default' });
 
   return routes;
+};
+
+/**
+ * Whether a top-level public folder (`/blog`) is an ISR/SWR subtree, or holds
+ * one: an ISR/SWR rule's literal prefix is the folder or lies under it.
+ */
+const isUnderIsrFolder = (folderPath: string, isrPrefixes: string[]): boolean =>
+  isrPrefixes.some((prefix) => isUnderPrefix(prefix, folderPath));
+
+/**
+ * Emit `exact` static rows for the real files in a public folder that an
+ * ISR/SWR rule names, in place of the folder's blanket `/<dir>/*` row:
+ *   - a non-HTML file              → `/<dir>/<file>`
+ *   - a sub-folder with no HTML    → `/<dir>/<sub>/*` (one row for the assets)
+ *   - a prerendered page's folder  → skipped; the page's own rows cover it
+ *   - any other sub-folder         → walked the same way
+ * `exact` keeps these rows out of route coalescing, so they're never merged
+ * into a wildcard that the ISR switch would send to the server (which has no
+ * copy of `public/`).
+ */
+const addIsrFolderAssets = (
+  absDir: string,
+  urlDir: string,
+  addRoute: (route: RouteBehavior) => void,
+): void => {
+  let rows = 0;
+  const walk = (dir: string, url: string): void => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const abs = path.join(dir, entry.name);
+      const childUrl = `${url}/${entry.name}`;
+      if (entry.isFile()) {
+        if (entry.name.endsWith('.html')) continue;
+        addRoute({ pattern: childUrl, target: 'static', exact: true });
+        rows++;
+      } else if (entry.isDirectory()) {
+        if (walkHtmlFiles(abs).length === 0) {
+          addRoute({ pattern: `${childUrl}/*`, target: 'static', exact: true });
+          rows++;
+        } else if (!fs.existsSync(path.join(abs, 'index.html'))) {
+          walk(abs, childUrl);
+        }
+      }
+    }
+  };
+  walk(absDir, urlDir);
+  if (rows > ISR_DIR_EXACT_ROW_WARN_THRESHOLD) {
+    process.stderr.write(
+      `⚠️  public${urlDir}/ is under an ISR/SWR route rule, so its ${rows} files get their own route rows. ` +
+        'A large route table can exceed the CloudFront router function\'s instruction limit. ' +
+        'Move the files into a sub-folder (one row per sub-folder) to keep the table small.\n',
+    );
+  }
 };
 
 const walkHtmlFiles = (dir: string): string[] => {
@@ -1557,6 +1851,21 @@ const buildRewrites = (
 
 /**
  * Translate `redirect` route rules into manifest Redirects.
+ *
+ * The doors match a redirect at the edge and splice the request's tail (the
+ * part after the source's trailing `*`) into a destination that ends in `*`.
+ * Nitro's own semantics, which the edge row must reproduce:
+ *   - A destination ending in `/**` gets the request path appended. Under a
+ *     source ending in `/**`, that's the path after the source's base, so
+ *     `'/blog/**': { redirect: '/posts/**' }` sends `/blog/a/b` to
+ *     `/posts/a/b`: the row is `/blog/*` → `/posts/*`. Under an exact source
+ *     it's the whole path (`'/old'` → `'/new/**'` sends `/new/old`).
+ *   - Any other destination is sent as written (`'/blog/**'` → `'/posts'`
+ *     redirects every post to `/posts`).
+ *   - The status defaults to 307.
+ * A rule the edge can't reproduce (a destination ending in a single `*`,
+ * which Nitro sends literally; a `/**` destination under a source with a
+ * wildcard elsewhere) gets no row and is answered by the Nitro server.
  */
 const buildRedirects = (
   routeRules: Record<string, NitroRouteRule>,
@@ -1564,19 +1873,45 @@ const buildRedirects = (
   const out: NonNullable<DeployManifest['redirects']> = [];
   for (const [source, rule] of Object.entries(routeRules)) {
     if (!rule.redirect) continue;
-    const dest =
+    const to =
       typeof rule.redirect === 'string' ? rule.redirect : rule.redirect.to;
     const statusCode =
       typeof rule.redirect === 'object' && rule.redirect.statusCode
         ? rule.redirect.statusCode
-        : 302;
+        : 307;
+    const destination = edgeRedirectDestination(source, to);
+    if (destination === undefined) continue;
     out.push({
       source: normalizeRulePattern(source),
-      destination: dest,
+      destination,
       statusCode,
     });
   }
   return out;
+};
+
+/**
+ * The destination of a Nitro redirect rule in the form the doors' redirect
+ * matchers expect (see {@link buildRedirects}), or `undefined` when the edge
+ * can't reproduce what Nitro sends.
+ */
+const edgeRedirectDestination = (
+  source: string,
+  to: string,
+): string | undefined => {
+  if (to.endsWith('/**')) {
+    const base = to.slice(0, -3);
+    // Path after the source's `/**` base: splice the edge tail into `base/*`.
+    if (source.endsWith('/**') && !source.slice(0, -3).includes('*')) {
+      return `${base}/*`;
+    }
+    // Exact source: Nitro appends the whole (known) path.
+    if (!source.includes('*')) return `${base}${source}`;
+    return undefined;
+  }
+  // Nitro sends a single trailing `*` literally; the doors would splice into it.
+  if (to.endsWith('*')) return undefined;
+  return to;
 };
 
 /**
@@ -1671,6 +2006,7 @@ const buildHeaders = (
  * (payload v1) fields when the v2 fields are undefined:
  *   - withQuery(event.rawPath, …) → event.rawPath || event.path
  *   - event.requestContext?.http?.method → || event.requestContext?.httpMethod
+ *     || event.httpMethod (the last for an ALB Lambda-target event)
  *
  * The handler can land in different chunks depending on Nitro's chunking
  * (typically `chunks/nitro/nitro.mjs` on POSIX, `chunks/_/nitro.mjs` or
@@ -1691,13 +2027,17 @@ export const patchNitroHandlerForApiGateway = (serverDir: string): void => {
 
   const rawPathRe = /withQuery\(\s*event\.rawPath\s*,\s*query\s*\)/g;
   const rawPathReplacement = 'withQuery(event.rawPath || event.path, query)';
+  // The method falls through payload 2.0 (`requestContext.http.method`), the
+  // REST API (payload 1.0, `requestContext.httpMethod`) and an ALB Lambda
+  // target (`event.httpMethod` at the top level — the ALB event has neither
+  // `requestContext` field, so without it every ALB request would be a GET).
   // Negative lookahead so we don't re-wrap a method ref that already has the
   // `|| event.requestContext?.httpMethod` fallthrough — keeps the patch
   // idempotent across repeat invocations.
   const methodRe =
     /event\.requestContext\?\.http\?\.method(?!\s*\|\|\s*event\.requestContext\?\.httpMethod)/g;
   const methodReplacement =
-    '(event.requestContext?.http?.method || event.requestContext?.httpMethod)';
+    '(event.requestContext?.http?.method || event.requestContext?.httpMethod || event.httpMethod)';
   // Nitro's aws-lambda preset decodes the API Gateway base64 wrapper and
   // immediately re-encodes the bytes as a UTF-8 string before handing them
   // to h3, mangling any non-text payload (file uploads, binary blobs). A

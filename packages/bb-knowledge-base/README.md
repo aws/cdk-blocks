@@ -1,18 +1,18 @@
-# @aws-blocks/bb-knowledge-base
+# @aws-cdk-blocks/bb-knowledge-base
 
 Semantic document retrieval backed by Amazon Bedrock Knowledge Bases.
 
 **When to use:** Search over your own documents — FAQs, product guides, support articles, internal wikis. Point it at a folder and query with natural language.
 
-**When NOT to use:** If you need structured key-value lookups, use `KVStore`. If you need relational queries, use `Database`. If you need full-text keyword search only (no semantic understanding), roll your own with `DistributedTable`.
+**When NOT to use:** Structured key-value lookups (`KVStore`), relational queries (`Database`), or keyword-only full-text search: `KnowledgeBase` ranks by meaning, not by exact terms.
 
 > Design & mock parity details: [DESIGN.md](./DESIGN.md)
 
-## Quick Start
+## Quick start
 
 ```typescript
-import { Scope, ApiNamespace } from '@aws-blocks/core';
-import { KnowledgeBase } from '@aws-blocks/bb-knowledge-base';
+import { Scope, ApiNamespace } from '@aws-cdk-blocks/core';
+import { KnowledgeBase } from '@aws-cdk-blocks/bb-knowledge-base';
 
 const scope = new Scope('my-app');
 
@@ -39,6 +39,7 @@ const kb = new KnowledgeBase(scope, id, options)
 |--------|---------|-------------|
 | `retrieve(query, options?)` | `Promise<RetrieveResult[]>` | Search for relevant document chunks. Returns results ranked by relevance score. |
 | `isSynced()` | `Promise<boolean>` | Whether the KB is synced with your latest data. `true` once the latest ingestion job is `COMPLETE` (or there is no BB-managed data source to track). Reports data *freshness*, not availability — `retrieve()` is always callable and serves the prior snapshot while a re-ingestion is in flight. Throws `IngestionFailed` if the latest job failed. |
+| `asAgentTool(options)` | `KnowledgeBaseAgentTool` | A tool definition for an Agent's `tools` callback. The model supplies only the query; the metadata filter is derived from the per-call tool context by your required `filter` callback. Marked `untrustedOutput: true`. See [Use as an Agent tool](#use-as-an-agent-tool). |
 | `waitUntilSynced(options?)` | `Promise<void>` | Poll `isSynced()` until the KB is synced with your latest data or the timeout elapses. Throws `Timeout` if it does not sync in time. Accepts an optional `AbortSignal` to cancel the wait. |
 
 ### Options
@@ -50,6 +51,7 @@ const kb = new KnowledgeBase(scope, id, options)
 | `embeddingDimensions` | `256 \| 512 \| 1024` | `1024` | Embedding model dimensions. |
 | `description` | `string` | — | Human-readable description for the knowledge base. |
 | `removalPolicy` | `'destroy' \| 'retain'` | stack `defaults` | CDK removal behavior for BB-created data buckets (imported `s3://` URI sources are unaffected). When omitted, follows the stack-wide `defaults` (`production` → RETAIN, `sandbox` → DESTROY). Pass `'destroy'` to drop the bucket on teardown for this KB — also enables `autoDeleteObjects`. |
+| `sourceFormat` | `'uri' \| 'relative'` | `'uri'` | How each result's `source` names the document on AWS. `'uri'` returns the raw `s3://<bucket>/<key>` location. `'relative'` returns the key relative to the source root (`faq/returns.md`), without the bucket name or the `s3://` prefix path. Local development returns the relative path either way. See [Result sources](#result-sources). |
 | `logger` | `ChildLogger` | — | Optional logger for internal operations. When omitted, a default Logger at error level is created. |
 
 ### Source Configuration
@@ -64,6 +66,9 @@ new KnowledgeBase(scope, 'docs', { source: 's3://my-bucket/docs/prefix/' });
 ```
 
 **S3 URI source:** When using an `s3://` URI, the CDK construct imports the existing bucket instead of creating a new one. An optional path prefix narrows which objects Bedrock ingests. No `BucketDeployment` is created — your documents must already be in the bucket. In local development, S3 URI sources are not supported (use a local folder path instead).
+
+- **Supported formats:** .md, .txt, .html, .htm, .csv, .json (plus binary formats parsed on AWS: .pdf, .doc, .docx, .xls, .xlsx)
+- **Max document size:** 50 MB per file
 
 ### Chunking Strategies
 
@@ -82,7 +87,7 @@ new KnowledgeBase(scope, 'docs', { source: 's3://my-bucket/docs/prefix/' });
 |--------|------|---------|------------|-------------|
 | `strategy` | `'semantic' \| 'fixed' \| 'hierarchical' \| 'none'` | `'semantic'` | all | Chunking strategy. |
 | `chunkSize` | `number` | `300` | `'fixed'` | Max tokens per chunk. |
-| `chunkOverlap` | `number` | `20` | `'fixed'` | Overlap percentage between consecutive chunks (0–100). |
+| `chunkOverlap` | `number` | `20` | `'fixed'` | Overlap between consecutive chunks, as a percentage of `chunkSize`. 1–99 on AWS (Bedrock's `overlapPercentage`); the mock also accepts 0. |
 | `breakpointPercentile` | `number` | `95` | `'semantic'` | Breakpoint percentile for topic-boundary detection (0–100). |
 
 ```typescript
@@ -93,8 +98,8 @@ chunking: { strategy: 'fixed', chunkSize: 500, chunkOverlap: 10 }
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
-| `maxResults` | `number` | `10` | Maximum results to return. Range: 1–100. |
-| `filter` | `MetadataFilter` | — | Metadata filter with AND semantics across all key-value pairs. |
+| `maxResults` | `number` | `10` | Maximum results to return. An integer; a value outside 1–100 is clamped to that range. |
+| `filter` | `MetadataFilter` | — | Metadata filter with AND semantics across all key-value pairs. Omit it to search everything; `null`, `{}` or a malformed condition throws `ValidationError`. |
 
 ### Retrieve Result
 
@@ -102,12 +107,25 @@ chunking: { strategy: 'fixed', chunkSize: 500, chunkOverlap: 10 }
 |-------|------|-------------|
 | `text` | `string` | Chunk text content. |
 | `score` | `number` | Relevance score 0.0–1.0. |
-| `source` | `string` | Source document path or URL. |
+| `source` | `string` | The document the chunk came from: the path relative to the source folder locally; on AWS the `s3://<bucket>/<key>` URI, or the relative key with `sourceFormat: 'relative'`. |
 | `metadata` | `Record<string, string>` | Document metadata. Includes auto-populated `folder` from subfolders. |
+
+### Result sources
+
+On AWS, `source` is the S3 location Bedrock reports, `s3://<bucket>/<key>`, by default. The bucket name can identify your AWS account or naming scheme, so when results reach a browser or an agent, set `sourceFormat: 'relative'`:
+
+```typescript
+const kb = new KnowledgeBase(scope, 'docs', { source: './knowledge', sourceFormat: 'relative' });
+
+const [hit] = await kb.retrieve('refund policy');
+hit?.source; // 'faq/returns.md' on AWS and in local development
+```
+
+With `'relative'`, the bucket is dropped, and for an `s3://bucket/prefix/` source so is the prefix. The same setting applies to the hits returned by [`asAgentTool()`](#use-as-an-agent-tool). Local development already returns the path relative to the source folder, so `'relative'` gives the same value in both environments.
 
 ### Sync
 
-Bedrock ingestion runs asynchronously after deploy, so immediately after `cdk deploy` the knowledge base is not yet synced with your latest data — during that initial pre-sync window `retrieve()` returns an empty array even for queries that will later match. (Once at least one ingestion job has completed, `retrieve()` always serves the most recent synced snapshot, even while a later re-ingestion is in flight.) Use `isSynced()` / `waitUntilSynced()` to gate on ingestion completion:
+`cdk deploy` starts Bedrock ingestion and does not wait for it. Until the first ingestion job completes, `retrieve()` returns an empty array, even for queries that match later. Gate on `isSynced()` or `waitUntilSynced()`:
 
 ```typescript
 // Block until the KB is synced with your latest data (e.g. right after deploy), then query
@@ -123,11 +141,48 @@ if (await kb.isSynced()) {
 await kb.waitUntilSynced({ signal: AbortSignal.timeout(120_000) });
 ```
 
-`waitUntilSynced(options?)` accepts `timeoutMs` (default `300_000`), `pollIntervalMs` (default `5_000`, clamped to a 1ms minimum), `maxConsecutiveTransientErrors` (default `3`, minimum `0`), and an optional `signal` (`AbortSignal`). The poll interval carries a small amount of random jitter (±20%) so that many knowledge bases polling after a shared deploy don't fall into lockstep — the jitter only varies the delay *between* polls and never pushes a sleep past `timeoutMs`.
+`waitUntilSynced(options?)` polls `isSynced()`:
 
-`maxConsecutiveTransientErrors` is the number of *consecutive* transient control-plane errors tolerated before giving up; the counter resets on any clean poll. Two conditions are treated as transient and ridden out: throttling / transient network failures, **and** a *not-yet-visible* knowledge base — in the post-deploy window the control plane can briefly return `ResourceNotFoundException` (the freshly-created KB or data source hasn't propagated yet), which `waitUntilSynced()` absorbs rather than giving up on. Terminal errors always short-circuit immediately regardless of the limit: a `FAILED` ingestion job, and a *missing-KB config* error (the `KB_ID` env var is unset — distinct from the transient not-yet-visible case). When `signal` is provided, the wait is cancelled promptly (checked before each poll and during the inter-poll delay), rejecting with the signal's abort reason (by default a `DOMException` named `'AbortError'`).
+| Option | Type | Default | Description |
+|--------|------|---------|-------------|
+| `timeoutMs` | `number` | `300_000` | Maximum wait in milliseconds. Throws `Timeout` when it elapses. |
+| `pollIntervalMs` | `number` | `5_000` | Delay between polls in milliseconds, with ±20% random jitter. Minimum 1. |
+| `maxConsecutiveTransientErrors` | `number` | `3` | Transient errors tolerated in a row; the next one is thrown. A poll without an error resets the count. Minimum 0. |
+| `signal` | `AbortSignal` | — | Cancels the wait: `waitUntilSynced()` rejects with the signal's abort reason (by default a `DOMException` named `'AbortError'`). |
 
-Both local-folder and imported `s3://` sources register a BB-managed data source, so sync state reflects that data source's ingestion job in either case. (A deployment predating this sync API has no data source id injected, so `isSynced()` returns `true` immediately — there is nothing to track.) This pre-feature deployment is the **only** case where `isSynced()` returns `true` without consulting an actual ingestion job — re-deploying injects `DATA_SOURCE_ID` and restores real tracking, so a freshly deployed KB always reflects a real job status (don't mistake the "nothing to track" shortcut for "ingestion confirmed complete" when gating live traffic). In local development the mock is always synced. Note that a local `isSynced()` of `true` does **not** imply `retrieve()` works for an `s3://` source — the mock rejects `s3://` with `InvalidSourceConfigException` (the inverse of the production contract), so validate `s3://` sources in sandbox/production where sync state genuinely reflects queryability.
+| A poll fails with | `waitUntilSynced()` |
+|---|---|
+| Throttling, a network failure or another unrecognized SDK error (`RetrievalFailed`) | Retries, up to `maxConsecutiveTransientErrors` times in a row. |
+| `ResourceNotFoundException` right after deploy, while the knowledge base or data source is not visible yet (`NotReady`) | Retries, with the same limit. |
+| A `FAILED` ingestion job (`IngestionFailed`) | Throws at once. |
+| An unset `KB_ID` env var (`NotReady`) | Throws at once. |
+
+On AWS, `isSynced()` reports the latest ingestion job of the data source, for local-folder and `s3://` sources alike. In local development the mock is always synced, also for an `s3://` source, which the mock's `retrieve()` rejects with `InvalidSourceConfigException`: validate `s3://` sources in a sandbox or production deployment.
+
+## Errors
+
+Match an error by name with `isBlocksError(e, KnowledgeBaseErrors.<Name>)`:
+
+```typescript
+import { isBlocksError, KnowledgeBaseErrors } from 'aws-cdk-blocks';
+```
+
+| Constant | `error.name` | Thrown when |
+|---|---|---|
+| `KnowledgeBaseErrors.RetrievalFailed` | `RetrievalFailedException` | Bedrock retrieval call failed |
+| `KnowledgeBaseErrors.NotReady` | `KnowledgeBaseNotReadyException` | KB not deployed or env vars missing |
+| `KnowledgeBaseErrors.IngestionFailed` | `IngestionFailedException` | The most recent ingestion job failed. Thrown by `isSynced()` and `waitUntilSynced()` |
+| `KnowledgeBaseErrors.Timeout` | `KnowledgeBaseTimeoutException` | `waitUntilSynced()` exceeded its timeout before ingestion completed |
+| `KnowledgeBaseErrors.InvalidSource` | `InvalidSourceConfigException` | Source folder not found or invalid config |
+| `KnowledgeBaseErrors.InvalidFilter` | `InvalidFilterException` | Bedrock rejected a well-formed filter, for example an unknown key (AWS only) |
+| `KnowledgeBaseErrors.ValidationError` | `KnowledgeBaseValidationError` | Empty or invalid query, a non-integer `maxResults`, or a malformed `filter` (see [Metadata Filtering](#metadata-filtering)) |
+| `KnowledgeBaseErrors.BrowserNotSupported` | `BrowserNotSupportedException` | Used in a browser context — KnowledgeBase is server-side only |
+
+An `IngestionFailed` error keeps Bedrock's failure reasons on the server:
+
+- Its message is the same for every failure and is safe to return to clients.
+- Bedrock's `failureReasons` are raw text that can name buckets, object keys or ARNs. They are in the server log and on the non-enumerable `err.cause` (type `IngestionFailureCause`).
+- `cause` is absent when Bedrock reported no reasons, so read `err.cause?.failureReasons ?? []`.
 
 ## Metadata Filtering
 
@@ -150,67 +205,96 @@ const results = await kb.retrieve('pricing', {
 
 Subfolder paths automatically populate the `folder` metadata key. For example, a file at `./knowledge/faq/billing.md` gets `metadata.folder = 'faq'`.
 
-## Error Handling
+A document that has no value for a filtered key never matches. To search everything, omit `filter`. Any other value must narrow the search, so `retrieve()` throws `ValidationError` before searching, locally and on AWS, when `filter` is `null` or `{}`, when a key has no condition object, when a condition uses an operator other than `equals`, or when `equals` is missing, not a string, or empty.
+
+## Use as an Agent tool
+
+`asAgentTool()` returns a tool definition you pass to the `tool()` factory of an `Agent` (`@aws-cdk-blocks/bb-agent`). Fill the tool context from the authenticated session when you call `agent.stream()`:
 
 ```typescript
-import { isBlocksError } from '@aws-blocks/core';
-import { KnowledgeBaseErrors } from '@aws-blocks/bb-knowledge-base';
+import { Scope, ApiNamespace } from '@aws-cdk-blocks/core';
+import { Auth } from '@aws-cdk-blocks/bb-auth';
+import { Agent } from '@aws-cdk-blocks/bb-agent';
+import { KnowledgeBase } from '@aws-cdk-blocks/bb-knowledge-base';
+import { z } from 'zod';
 
-try {
-  const results = await kb.retrieve('query');
-} catch (e: unknown) {
-  if (isBlocksError(e, KnowledgeBaseErrors.NotReady)) {
-    // KB not yet deployed or ingested
-  }
-  if (isBlocksError(e, KnowledgeBaseErrors.ValidationError)) {
-    // Empty query
-  }
-  throw e;
-}
+const scope = new Scope('my-app');
+const auth = new Auth(scope, 'auth');
+const kb = new KnowledgeBase(scope, 'docs', { source: './knowledge' });
+
+const agent = new Agent(scope, 'assistant', {
+  systemPrompt: 'Answer questions from the documentation.',
+  toolContextSchema: z.object({ ownerId: z.string() }),
+  tools: (tool) => ({
+    // `context` is typed from toolContextSchema.
+    searchDocs: tool(kb.asAgentTool({
+      filter: (context) => ({ owner: { equals: context.ownerId } }),
+    })),
+  }),
+});
+
+export const api = new ApiNamespace(scope, 'api', (context) => ({
+  async ask(message: string) {
+    const user = await auth.requireAuth(context);
+    // The tool context, and so the search scope, comes from the session: each document carries
+    // an `owner` metadata value, and a user searches only their own. For per-tenant scoping, put a
+    // tenant id your app looks up for the user in the context instead (`Auth`'s user carries
+    // no tenant).
+    const result = await agent.stream(message, { userId: user.userSub, context: { ownerId: user.userSub } });
+    return { channelId: result.channelId };
+  },
+}));
 ```
 
-| Error Constant | Name | When |
-|---|---|---|
-| `KnowledgeBaseErrors.RetrievalFailed` | `RetrievalFailedException` | Bedrock retrieval call failed |
-| `KnowledgeBaseErrors.NotReady` | `KnowledgeBaseNotReadyException` | KB not deployed or env vars missing |
-| `KnowledgeBaseErrors.IngestionFailed` | `IngestionFailedException` | The most recent ingestion job failed (message includes `failureReasons`) — thrown by `isSynced()` / `waitUntilSynced()` |
-| `KnowledgeBaseErrors.Timeout` | `KnowledgeBaseTimeoutException` | `waitUntilSynced()` exceeded its timeout before ingestion completed |
-| `KnowledgeBaseErrors.InvalidSource` | `InvalidSourceConfigException` | Source folder not found or invalid config |
-| `KnowledgeBaseErrors.InvalidFilter` | `InvalidFilterException` | Invalid filter keys in Bedrock query |
-| `KnowledgeBaseErrors.ValidationError` | `KnowledgeBaseValidationError` | Empty or invalid query |
-| `KnowledgeBaseErrors.BrowserNotSupported` | `BrowserNotSupportedException` | Used in a browser context — KnowledgeBase is server-side only |
+| Option | Type | Default | Description |
+|--------|------|---------|-------------|
+| `filter` | `(context) => MetadataFilter \| undefined` (may be async) | (required) | Derives the metadata filter for every search from the tool context. |
+| `description` | `string` | generic, includes the KB `description` | Tool description shown to the model. |
+| `maxResults` | `number` | `5` | Results per search (same rules as `retrieve()`). A non-integer throws from `asAgentTool()`. |
 
-## Deploy Behavior
+What the `filter` callback returns decides the search:
 
-`cdk deploy` automatically triggers document ingestion (fire-and-forget). Ingestion runs asynchronously after the deploy completes. Check the AWS console to monitor ingestion progress, or call [`isSynced()` / `waitUntilSynced()`](#sync) from your code to gate queries on ingestion completion.
+- A filter narrows the search to the documents that match it.
+- `undefined` searches the whole knowledge base. Write `filter: () => undefined` only when every caller may read every document.
+- `null`, `{}`, or a key whose `equals` is missing or empty fails the tool call with `ValidationError`.
+- Throw to fail the tool call instead of running an unscoped search.
 
-## Scaling & Cost (AWS)
+The tool:
+
+- Returns plain JSON hits (`text`, `score`, `source`, `metadata`).
+- Doesn't ask for approval, because retrieval is read-only. Set `needsApproval: true` on the agent's tools that have side effects.
+- Takes agent-side fields when you spread the definition: `tool({ ...kb.asAgentTool({ filter }), cannedExamples: { query: 'refund policy' } })`.
+- Can be defined at module top level: `asAgentTool()` is synth-safe, and the search runs only when the agent calls the tool.
+
+## Trust Boundary
+
+A knowledge base is one index, not one per user or tenant, and `retrieve()` returns whatever matches. Two consequences:
+
+- **A filter is a query scope, not an access control.** If you keep several users' or tenants' documents in one knowledge base, set the filter in your server code from the authenticated caller (for example `filter: { tenant: { equals: tenantId } }` with a tenant id you look up for the authenticated user). Never take it from the request body or from an agent tool's input, or a caller can read other tenants' documents by changing it.
+- **Indexed text is untrusted.** If a source can receive content you don't write yourself, for example an `s3://` source that is a `FileBucket` your users upload to, that content reaches anyone who retrieves it. When results go to an agent, they can carry instructions that try to make it misuse its tools (indirect prompt injection). Use [`asAgentTool()`](#use-as-an-agent-tool), or mark the agent tool that calls `retrieve()` with `untrustedOutput: true`, and see [Retrieved content is untrusted](../bb-agent/README.md#retrieved-content-is-untrusted) in the Agent docs.
+
+## Scaling and cost (AWS)
 
 - **Embedding model:** Amazon Titan Text Embeddings V2
 - **Vector store:** S3 Vectors (serverless, no provisioning)
 - **Embedding cost:** ~$0.00002 per 1,000 tokens (ingestion)
 - **Retrieval cost:** ~$0.00002 per 1,000 tokens (query embedding) + S3 Vectors query cost
 - **Storage:** S3 standard pricing for source documents + S3 Vectors for embeddings
-- **Max document size:** 50 MB per file
-- **Supported formats:** .md, .txt, .html, .htm, .csv, .json (plus binary formats parsed on AWS: .pdf, .doc, .docx, .xls, .xlsx)
 
-## Local Development
+## Local development
 
-In local dev mode, KnowledgeBase reads documents from the source folder, splits them into chunks according to the configured `chunking` strategy, and uses TF-IDF for relevance scoring. Results are cached to `.bb-data/{fullId}/chunks.json` for fast restarts; the cache is keyed on the source folder's contents and the chunking configuration, and is rebuilt automatically when documents are added, edited, or removed, or the chunking settings change.
+In local dev mode, KnowledgeBase reads documents from the source folder, splits them into chunks according to the configured `chunking` strategy, and uses TF-IDF for relevance scoring. Results are cached to `.cdk-blocks/local/data/{fullId}/chunks.json` for fast restarts; the cache is keyed on the source folder's contents and the chunking configuration, and is rebuilt automatically when documents are added, edited, or removed, or the chunking settings change.
 
 **Parity notes:**
 - Scoring uses TF-IDF (keyword-based) rather than real embeddings. Scores are relative within the mock and won't match production Bedrock scores exactly.
 - The TF-IDF tokenizer is Unicode-aware: accents are normalized (so `resume` matches `résumé`) and CJK text is matched via character bigrams.
-- Chunking is approximated locally: `'fixed'` uses word-count windows (`chunkSize`/`chunkOverlap`), `'none'` keeps each document whole, and `'semantic'` (and `'hierarchical'`) split on paragraph boundaries.
-- `chunkOverlap` is a **percentage** of `chunkSize` in both environments: locally the mock overlaps by `chunkSize × chunkOverlap / 100` words, and the CDK layer maps it to Bedrock's `overlapPercentage` (1–99). The value is directly transferable between local dev and production.
-- The API contract (method signatures, error types, result shape) is identical to AWS.
-- `maxResults` works identically. Metadata filtering uses the same `equals`/AND semantics, with one asymmetry: in production an unknown or invalid filter key is *typically* rejected server-side by Bedrock (surfaced as `InvalidFilterException` when the service flags the filter), whereas locally the mock silently matches nothing and returns an empty result set.
-- `source` must be a relative path inside the project directory — absolute paths and paths that escape the project (via `..`) are rejected with `InvalidSourceConfigException`. S3 URI sources are not supported in local development — use a local folder path.
+- Chunking is approximated locally: `'fixed'` uses word-count windows of `chunkSize` words that overlap by `chunkSize × chunkOverlap / 100` words, `'none'` keeps each document whole, and `'semantic'` (and `'hierarchical'`) split on paragraph boundaries.
+- `maxResults` and metadata filtering (`equals`, AND) behave as on AWS, including the `ValidationError` for a malformed filter, except for an unknown filter key: Bedrock can reject it with `InvalidFilterException`; the mock matches nothing and returns `[]`.
+- `source` must be a relative path inside the project directory — absolute paths and paths that escape the project (via `..`) are rejected with `InvalidSourceConfigException`.
 
-Wipe cached data with `rm -rf .bb-data`.
+Wipe cached data with `rm -rf .cdk-blocks/local/data .bb-data`.
 
 
-
-## See Also
+## See also
 
 - [Amazon Bedrock Knowledge Bases docs](https://docs.aws.amazon.com/bedrock/latest/userguide/knowledge-base.html)

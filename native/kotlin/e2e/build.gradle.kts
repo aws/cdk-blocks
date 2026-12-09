@@ -1,13 +1,51 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 import org.jetbrains.kotlin.gradle.targets.native.tasks.KotlinNativeSimulatorTest
 
 plugins {
     alias(libs.plugins.kotlin.multiplatform)
+    alias(libs.plugins.android.kotlin.multiplatform)
     alias(libs.plugins.kotlinx.serialization)
     id("com.aws.blocks.kotlin")
 }
 
 kotlin {
+    compilerOptions {
+        // Blocks.clearStoredState() is internal API. It is the only way these tests can start from
+        // a clean slate on iOS, where storage is Keychain-backed and cannot be pointed at a
+        // disposable location the way the JVM's can.
+        optIn.add("com.aws.blocks.kotlin.InternalBlocksApi")
+    }
+
     jvm()
+
+    android {
+        namespace = "com.aws.blocks.kotlin.e2e"
+        compileSdk = 36
+        minSdk = 23
+
+        // sourceSetTreeName = "test" puts androidDeviceTest in the test tree, so the whole
+        // commonTest suite compiles into the instrumented APK instead of only android-specific
+        // sources. The suite reads BLOCKS_URL and RUN_OIDC from the instrumentation arguments
+        // (see TestEnv.android.kt); Gradle has no environment to hand an on-device process.
+        withDeviceTestBuilder {
+            sourceSetTreeName = "test"
+        }.configure {
+            instrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+            animationsDisabled = true
+
+            val url = providers.systemProperty("BLOCKS_URL").orElse(
+                providers.environmentVariable("BLOCKS_URL")
+            ).getOrElse("")
+            if (url.isNotEmpty()) {
+                instrumentationRunnerArguments["BLOCKS_URL"] = url
+            }
+            providers.environmentVariable("RUN_OIDC").orNull?.let {
+                instrumentationRunnerArguments["RUN_OIDC"] = it
+            }
+        }
+    }
 
     iosSimulatorArm64 {
         // PersistentCookiesStorage on iOS is Keychain-backed. The bare Kotlin/Native
@@ -38,6 +76,11 @@ kotlin {
             implementation(libs.ktor.client.okhttp)
         }
 
+        getByName("androidDeviceTest").dependencies {
+            implementation(libs.androidx.test.runner)
+            implementation(libs.ktor.client.okhttp)
+        }
+
         iosTest.dependencies {
             implementation(libs.ktor.client.darwin)
         }
@@ -51,6 +94,8 @@ tasks.named<Test>("jvmTest") {
     ).getOrElse("")
     systemProperty("BLOCKS_URL", url)
     environment("BLOCKS_URL", url)
+    // RUN_OIDC=1: the deployed backend federates a real, auto-approving IdP, so OidcE2ETest runs.
+    providers.environmentVariable("RUN_OIDC").orNull?.let { environment("RUN_OIDC", it) }
 }
 
 // Boots and opens an iOS simulator. The Keychain-backed tests run non-standalone against a
@@ -92,9 +137,10 @@ tasks.withType<KotlinNativeSimulatorTest>().configureEach {
     if (url.isNotEmpty()) {
         environment("SIMCTL_CHILD_BLOCKS_URL", url)
     }
+    providers.environmentVariable("RUN_OIDC").orNull?.let { environment("SIMCTL_CHILD_RUN_OIDC", it) }
 }
 
-awsBlocks {
+cdkBlocks {
     apiSpec = file("blocks.spec.json")
     packageName = "blocks.e2e"
     oidc {

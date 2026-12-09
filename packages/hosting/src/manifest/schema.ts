@@ -1,22 +1,26 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 import { z } from 'zod';
 import { BUILD_ID_PATTERN } from '../defaults.js';
 
 /**
  * Zod schema for a ComputeResource.
  */
-export const computeResourceSchema = z
+const computeResourceSchema = z
   .object({
     type: z.enum(['handler', 'http-server', 'edge']),
     bundle: z.string().min(1, 'Bundle path must not be empty'),
     handler: z.string().optional(),
     entrypoint: z.string().optional(),
+    serverEntry: z.string().optional(),
     port: z.number().positive().optional(),
     placement: z.enum(['regional', 'global']),
     streaming: z.boolean().optional(),
     runtime: z.string().optional(),
     memorySize: z.number().positive().optional(),
     timeout: z.number().positive().optional(),
-    environment: z.record(z.string()).optional(),
+    environment: z.record(z.string(), z.string()).optional(),
     provisionedConcurrency: z.number().min(1).optional(),
   })
   .superRefine((data, ctx) => {
@@ -46,19 +50,21 @@ export const computeResourceSchema = z
 /**
  * Zod schema for a RouteBehavior.
  */
-export const routeBehaviorSchema = z.object({
+const routeBehaviorSchema = z.object({
   pattern: z.string().min(1, 'Route pattern must not be empty'),
   target: z.string().min(1, 'Route target must not be empty'),
   fallback: z.string().optional(),
+  exact: z.boolean().optional(),
 });
 
 /**
  * Zod schema for CacheConfig.
  */
-export const cacheConfigSchema = z.object({
+const cacheConfigSchema = z.object({
   computeResource: z.string().min(1),
   driver: z.enum(['opennext', 'nitro-s3']).optional(),
   tagRevalidation: z.boolean().optional(),
+  cdnInvalidation: z.boolean().optional(),
   revalidationQueue: z.boolean().optional(),
   revalidationFunction: z
     .object({
@@ -78,14 +84,14 @@ export const cacheConfigSchema = z.object({
 /**
  * Zod schema for ImageConfig.
  */
-export const remotePatternSchema = z.object({
+const remotePatternSchema = z.object({
   protocol: z.enum(['http', 'https']).optional(),
   hostname: z.string().min(1),
   port: z.string().optional(),
   pathname: z.string().optional(),
 });
 
-export const imageConfigSchema = z.object({
+const imageConfigSchema = z.object({
   bundle: z.string().min(1),
   handler: z.string().min(1),
   formats: z.array(z.string()),
@@ -104,7 +110,7 @@ export const imageConfigSchema = z.object({
 /**
  * Zod schema for MiddlewareConfig.
  */
-export const middlewareConfigSchema = z.object({
+const middlewareConfigSchema = z.object({
   bundle: z.string().min(1),
   handler: z.string().min(1),
   matchers: z.array(z.string()),
@@ -113,7 +119,7 @@ export const middlewareConfigSchema = z.object({
 /**
  * Zod schema for Redirect.
  */
-export const redirectSchema = z.object({
+const redirectSchema = z.object({
   source: z.string().min(1),
   destination: z.string().min(1),
   statusCode: z.union([
@@ -127,7 +133,7 @@ export const redirectSchema = z.object({
 /**
  * Zod schema for Rewrite.
  */
-export const rewriteSchema = z.object({
+const rewriteSchema = z.object({
   source: z.string().min(1),
   destination: z.string().min(1),
 });
@@ -135,9 +141,9 @@ export const rewriteSchema = z.object({
 /**
  * Zod schema for CustomHeader.
  */
-export const customHeaderSchema = z.object({
+const customHeaderSchema = z.object({
   source: z.string().min(1),
-  headers: z.record(z.string()),
+  headers: z.record(z.string(), z.string()),
 });
 
 /** Reserved route targets that don't need a corresponding compute entry. */
@@ -149,7 +155,7 @@ const RESERVED_TARGETS = new Set(['static', 's3', 'image-optimization']);
 export const deployManifestSchema = z
   .object({
     version: z.literal(1),
-    compute: z.record(computeResourceSchema),
+    compute: z.record(z.string(), computeResourceSchema),
     staticAssets: z.object({
       directory: z.string().min(1, 'Static assets directory must not be empty'),
       cacheControl: z.string().optional(),
@@ -161,6 +167,12 @@ export const deployManifestSchema = z
       .min(1, 'At least one route is required'),
     cache: cacheConfigSchema.optional(),
     imageOptimization: imageConfigSchema.optional(),
+    imageRemoteSources: z
+      .object({
+        domains: z.array(z.string()).optional(),
+        remotePatterns: z.array(remotePatternSchema).optional(),
+      })
+      .optional(),
     middleware: middlewareConfigSchema.optional(),
     redirects: z.array(redirectSchema).optional(),
     rewrites: z.array(rewriteSchema).optional(),
