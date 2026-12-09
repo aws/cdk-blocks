@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { test, expect } from '@playwright/test';
-import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
@@ -10,21 +9,16 @@ import { dirname, join } from 'node:path';
 const ENV = process.env.BLOCKS_TEST_ENV || 'local';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const projectRoot = join(__dirname, '..');
-const backendPath = join(__dirname, '..', 'aws-blocks', 'index.cdk.ts');
 
 let hostingUrl: string;
 
 test.beforeAll(async () => {
   if (ENV === 'sandbox') {
-    console.log('🚀 Deploying hosting-ssr-sveltekit sandbox...\n');
-    execFileSync('npx', ['tsx', 'test/sandbox-deploy.ts', backendPath], {
-      cwd: projectRoot,
-      stdio: 'inherit',
-      env: { ...process.env, NODE_OPTIONS: '' },
-    });
+    // The stack was deployed once for this run by `globalSetup` (test/global-setup.ts);
+    // this hook runs per worker, so a retry re-reads the outputs instead of redeploying.
 
     const outputs = JSON.parse(
-      readFileSync(join(projectRoot, '.blocks-sandbox', 'outputs.json'), 'utf-8'),
+      readFileSync(join(projectRoot, '.cdk-blocks-sandbox', 'outputs.json'), 'utf-8'),
     );
     const stackOutputs = Object.values(outputs)[0] as Record<string, string>;
     const hostingKey = Object.keys(stackOutputs).find((k) =>
@@ -43,16 +37,7 @@ test.beforeAll(async () => {
   }
 });
 
-test.afterAll(async () => {
-  if (ENV === 'sandbox' && !process.env.BLOCKS_SANDBOX_KEEP) {
-    console.log('\n🗑️  Destroying sandbox...');
-    execFileSync('npx', ['tsx', 'test/sandbox-destroy.ts', backendPath], {
-      cwd: projectRoot,
-      stdio: 'inherit',
-      env: { ...process.env, NODE_OPTIONS: '' },
-    });
-  }
-});
+// Teardown: `globalTeardown` (test/global-teardown.ts) destroys the stack once, after all tests and retries.
 
 test.describe('SvelteKit SSR Hosting', () => {
   test('home is server-rendered', async ({ request }) => {
@@ -129,6 +114,8 @@ test.describe('SvelteKit SSR Hosting', () => {
     const r = await request.get(`${hostingUrl}/error-demo`);
     expect(r.status()).toBe(500);
     const html = await r.text();
+    // The app's own +error.svelte page, not a page the CDN put in its place.
+    expect(html).toContain('data-page="error"');
     expect(html).not.toMatch(/\/var\/task|\.js:\d+:\d+/);
   });
 
@@ -149,7 +136,7 @@ test.describe('SvelteKit SSR Hosting', () => {
   });
 
   test('backend API reachable via single-origin proxy', async ({ request }) => {
-    const r = await request.post(`${hostingUrl}/aws-blocks/api`, {
+    const r = await request.post(`${hostingUrl}/cdk-blocks/api`, {
       headers: { 'Content-Type': 'application/json' },
       data: { jsonrpc: '2.0', method: 'api.ping', params: [], id: 1 },
     });

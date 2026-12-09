@@ -1,78 +1,67 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { blocksError } from '@aws-blocks/core';
-import type { DatabaseEngine, TransactionHandle } from '@aws-blocks/data-common';
-import { EngineTransaction, withTransaction } from '../engines/handle.js';
-import { DSQL_PERMISSION_ERROR_NAME, serializationConflict } from '../errors.js';
+import type { TransactionHandle } from '../common/engine.js';
+import {
+	CountedEngine,
+	type CountedRows,
+	EngineTransaction,
+	firstStatement,
+	type RowCountingEngine,
+	setTransactionStatement,
+	type TransactionModes,
+	withTransaction,
+} from '../engines/handle.js';
+import type { SchemaEngine } from '../engines/pglite-cluster.js';
+import { serializationConflict } from '../errors.js';
+import type { ClusterType } from '../types.js';
 import { inspectStatement, type StatementInfo, TransactionTracker, validateStatement } from './validation.js';
-
-const DDL_NOT_ALLOWED_MESSAGE =
-	'DDL statements (CREATE, ALTER, DROP) are not allowed in the app runtime of a DSQL cluster. ' +
-	'Put them in a migration file; the migration Lambda runs DDL with dsql:DbConnectAdmin.';
-
-export interface CountedRows<T> {
-	rows: T[];
-	rowCount: number;
-}
-
-/**
- * What the mock wraps: an engine that also reports the affected-row count of a statement issued inside a
- * transaction, so DML with `RETURNING` (or none) counts toward the row limit by what it changed, not by what
- * it returned.
- */
-export interface RowCountingEngine extends DatabaseEngine {
-	queryCountedInTransaction<T>(handle: TransactionHandle, sql: string, params?: unknown[]): Promise<CountedRows<T>>;
-}
 
 const DELETE_TARGET = /^\s*DELETE\s+FROM\s+(?:ONLY\s+)?((?:"[^"]+"|[\w.])+)/i;
 
-export class DsqlRulesEngine implements DatabaseEngine {
+/**
+ * The local stand-in for a deployed cluster's rules, over a PGlite schema engine. Every kind gets
+ * `simulateConflict()`. A `dsql` cluster also gets dsql-lint on each statement and the per-transaction row
+ * and size limits; an `aurora` cluster is PostgreSQL and needs neither. The app role's DML-only rule is
+ * PostgreSQL's own: the schema engine runs app statements as a role with those grants.
+ */
+export class RulesEngine extends CountedEngine implements RowCountingEngine {
 	private shouldConflict = false;
-	private allowDdl = false;
 	/** The per-transaction limit tracker, keyed by the inner engine's handle. */
 	private readonly trackers = new WeakMap<EngineTransaction, TransactionTracker>();
 
-	constructor(private readonly inner: RowCountingEngine) {}
+	constructor(
+		private readonly inner: SchemaEngine,
+		readonly kind: ClusterType,
+	) {
+		super();
+	}
+
+	private get limited(): boolean {
+		return this.kind === 'dsql';
+	}
 
 	simulateConflict(): void {
 		this.shouldConflict = true;
 	}
 
-	async withDdl<T>(fn: () => Promise<T>): Promise<T> {
-		const previous = this.allowDdl;
-		this.allowDdl = true;
-		try {
-			return await fn();
-		} finally {
-			this.allowDdl = previous;
-		}
+	/** Runs `fn` as the cluster admin: a migration run, or a test's setup. */
+	asAdmin<T>(fn: () => Promise<T>): Promise<T> {
+		return this.inner.asAdmin(fn);
 	}
 
 	// A migration's statements were linted as files at plan time; only app-runtime SQL is linted here.
-	// Parity with the deployed grant: the app role has DML only, so DDL is refused outside a migration.
 	private guard(sql: string): StatementInfo {
 		const info = inspectStatement(sql);
-		if (!this.allowDdl) {
-			validateStatement(sql, info.cleaned);
-			if (info.kind === 'ddl') throw blocksError(DSQL_PERMISSION_ERROR_NAME, DDL_NOT_ALLOWED_MESSAGE);
-		}
+		if (this.limited && !this.inner.isAdmin) validateStatement(sql, info.cleaned);
 		return info;
 	}
 
-	async query<T>(sql: string, params?: unknown[]): Promise<T[]> {
+	// Every statement takes one of the two counted methods; the others (CountedEngine) return a part of their result.
+	async queryCounted<T>(sql: string, params?: unknown[]): Promise<CountedRows<T>> {
 		const info = this.guard(sql);
-		if (info.kind !== 'dml') return this.inner.query<T>(sql, params);
-		const { rows } = await this.dml(info, sql, params, (handle) =>
-			this.inner.queryCountedInTransaction<T>(handle, sql, params),
-		);
-		return rows;
-	}
-
-	execute(sql: string, params?: unknown[]): Promise<{ rowCount: number }> {
-		const info = this.guard(sql);
-		if (info.kind !== 'dml') return this.inner.execute(sql, params);
-		return this.dml(info, sql, params, (handle) => this.inner.executeInTransaction(handle, sql, params));
+		if (info.kind !== 'dml' || !this.limited) return this.inner.queryCounted<T>(sql, params);
+		return this.dml(info, sql, params, (handle) => this.inner.queryCountedInTransaction<T>(handle, sql, params));
 	}
 
 	// A DML statement reaching the engine directly is one transaction on DSQL (a statement inside a
@@ -90,9 +79,12 @@ export class DsqlRulesEngine implements DatabaseEngine {
 		});
 	}
 
-	async beginTransaction(): Promise<TransactionHandle> {
+	async beginTransaction(modes?: TransactionModes): Promise<TransactionHandle> {
+		const settings = setTransactionStatement(modes);
 		const handle = await this.inner.beginTransaction();
 		this.track(handle);
+		// Through this engine, so a `dsql` cluster lints it like any statement of the application's.
+		if (settings) await firstStatement(this, handle, settings);
 		return handle;
 	}
 
@@ -109,25 +101,19 @@ export class DsqlRulesEngine implements DatabaseEngine {
 		return this.inner.rollbackTransaction(handle);
 	}
 
-	async queryInTransaction<T>(handle: TransactionHandle, sql: string, params?: unknown[]): Promise<T[]> {
+	async queryCountedInTransaction<T>(
+		handle: TransactionHandle,
+		sql: string,
+		params?: unknown[],
+	): Promise<CountedRows<T>> {
 		const info = this.guard(sql);
-		if (info.kind !== 'dml') return this.inner.queryInTransaction<T>(handle, sql, params);
-		const { rows } = await this.trackedInTransaction(handle, info, sql, params, () =>
-			this.inner.queryCountedInTransaction<T>(handle, sql, params),
-		);
-		return rows;
-	}
-
-	executeInTransaction(handle: TransactionHandle, sql: string, params?: unknown[]): Promise<{ rowCount: number }> {
-		const info = this.guard(sql);
-		if (info.kind !== 'dml') return this.inner.executeInTransaction(handle, sql, params);
-		return this.trackedInTransaction(handle, info, sql, params, () =>
-			this.inner.executeInTransaction(handle, sql, params),
-		);
+		const run = () => this.inner.queryCountedInTransaction<T>(handle, sql, params);
+		if (info.kind !== 'dml' || !this.limited) return run();
+		return this.trackedInTransaction(handle, info, sql, params, run);
 	}
 
 	private track(handle: TransactionHandle): void {
-		if (handle instanceof EngineTransaction) this.trackers.set(handle, new TransactionTracker());
+		if (this.limited && handle instanceof EngineTransaction) this.trackers.set(handle, new TransactionTracker());
 	}
 
 	// The catalog and count queries run in the same transaction as the statement.

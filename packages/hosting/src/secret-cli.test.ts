@@ -28,8 +28,8 @@ function stopAtForceWarning(): void {
 void describe('runValueCli() — kind fixed by wrapper', () => {
 	void it('requires a key for set (usage shows the label)', async () => {
 		await assert.rejects(
-			runValueCli(['set'], { kind: 'secret', label: 'cdk-blocks secret' }),
-			/Usage: cdk-blocks secret set/,
+			runValueCli(['set'], { kind: 'secret', label: 'npm run secret --' }),
+			/Usage: npm run secret -- set/,
 		);
 	});
 
@@ -111,7 +111,7 @@ void describe('runValueCli() — kind fixed by wrapper', () => {
 			['remove', 'K', '-q'],
 		]) {
 			await assert.rejects(
-				runValueCli(argv, { kind: 'config', label: 'cdk-blocks config' }),
+				runValueCli(argv, { kind: 'config', label: 'npm run config --' }),
 				(e: unknown) => e instanceof ValueCliUsageError && /^Unknown option "-/.test(e.message),
 				argv.join(' '),
 			);
@@ -120,14 +120,14 @@ void describe('runValueCli() — kind fixed by wrapper', () => {
 
 	void it('refuses an extra argument to list or remove before any store call', async () => {
 		await assert.rejects(
-			runValueCli(['list', 'extra'], { kind: 'secret', label: 'cdk-blocks secret' }),
+			runValueCli(['list', 'extra'], { kind: 'secret', label: 'npm run secret --' }),
 			(e: unknown) =>
-				e instanceof ValueCliUsageError && /"extra": cdk-blocks secret list takes no arguments/.test(e.message),
+				e instanceof ValueCliUsageError && /"extra": npm run secret -- list takes no arguments/.test(e.message),
 		);
 		await assert.rejects(
-			runValueCli(['remove', 'K', 'extra'], { kind: 'config', label: 'cdk-blocks config' }),
+			runValueCli(['remove', 'K', 'extra'], { kind: 'config', label: 'npm run config --' }),
 			(e: unknown) =>
-				e instanceof ValueCliUsageError && /"extra": cdk-blocks config remove takes one KEY/.test(e.message),
+				e instanceof ValueCliUsageError && /"extra": npm run config -- remove takes one KEY/.test(e.message),
 		);
 	});
 
@@ -296,6 +296,8 @@ function awsError(name: string, message: string): Error {
 
 void describe('runValueCli() — Secrets Manager edge cases', () => {
 	void it('restores a secret that remove scheduled for deletion, then sets it', async () => {
+		// Capture CLI messages without replacing stdout, which also carries the test runner's results.
+		const log = mock.method(console, 'log', () => {});
 		const calls = fakeSecretsManager((command) => {
 			if (command === 'CreateSecretCommand') {
 				throw awsError(
@@ -315,6 +317,8 @@ void describe('runValueCli() — Secrets Manager edge cases', () => {
 			if (stdin) Object.defineProperty(process, 'stdin', stdin);
 		}
 		assert.deepStrictEqual(calls, ['CreateSecretCommand', 'RestoreSecretCommand', 'PutSecretValueCommand']);
+		assert.match(String(log.mock.calls[0]?.arguments[0]), /'ZZ_DBG' was scheduled for deletion; restored it/);
+		assert.match(String(log.mock.calls[1]?.arguments[0]), /'ZZ_DBG' set/);
 	});
 
 	void it('reports a forced remove of a secret that does not exist as not set, and deletes nothing', async () => {
@@ -349,10 +353,10 @@ void describe('runValueCli() — list', () => {
 	void it('suggests an add command that the kind accepts when nothing is set', async () => {
 		fakeSecretsManager(() => ({ SecretList: [] }));
 		const log = mock.method(console, 'log', () => {});
-		await runValueCli(['list'], { kind: 'secret', label: 'cdk-blocks secret', prefix: 'blocks/secrets' });
+		await runValueCli(['list'], { kind: 'secret', label: 'npm run secret --', prefix: 'blocks/secrets' });
 		assert.strictEqual(
 			log.mock.calls.at(-1)?.arguments[0],
-			'No secret values set. Add one: cdk-blocks secret set <KEY>',
+			'No secret values set. Add one: npm run secret -- set <KEY>',
 		);
 	});
 });
@@ -383,10 +387,10 @@ void describe('runValueCli() — usage errors', () => {
 			);
 		}
 		await assert.rejects(
-			runValueCli([], { kind: 'secret', label: 'cdk-blocks secret' }),
+			runValueCli([], { kind: 'secret', label: 'npm run secret --' }),
 			(e: unknown) =>
 				e instanceof ValueCliUsageError &&
-				e.message === 'cdk-blocks secret needs a subcommand: set, list or remove.',
+				e.message === 'Missing subcommand. Use `npm run secret -- <set|list|remove>`.',
 		);
 	});
 });

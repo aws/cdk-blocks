@@ -13,7 +13,7 @@
  * @internal
  */
 import { createHash, createHmac } from 'node:crypto';
-import { installClientUserAgent } from '@aws-blocks/core';
+import { installClientUserAgent } from '@aws-cdk-blocks/core';
 import type { ModelConfig } from './types.js';
 
 /**
@@ -65,7 +65,7 @@ export interface MantleCredentials {
 }
 
 /** Maximum (and default) lifetime of a Bedrock short-term API key, in seconds (12 hours). */
-export const MANTLE_TOKEN_MAX_EXPIRES_IN_SECONDS = 43200;
+const MANTLE_TOKEN_MAX_EXPIRES_IN_SECONDS = 43200;
 
 /** A cached key is re-minted once it is within this many milliseconds of expiring. */
 const REFRESH_BEFORE_EXPIRY_MS = 5 * 60 * 1000;

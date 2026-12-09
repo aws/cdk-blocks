@@ -4,7 +4,7 @@
 
 `ContainerCompute` is the internal Fargate-backed compute. Customers never
 instantiate it directly — the public `Compute` block builds one for
-`type: 'container'`. It runs the Blocks backend as a long-lived process and
+`type: 'container'`. It runs the AWS CDK Blocks backend as a long-lived process and
 self-starts the SQS pollers for the event handlers assigned to it.
 
 ## Provisioning
@@ -12,7 +12,7 @@ self-starts the SQS pollers for the event handlers assigned to it.
 - **Task.** A Fargate task definition sized from `size` (`vcpu × 1024` CPU units,
   `memory` MB), on ARM64 (Graviton). The default image and any custom `image`
   must be arm64-compatible.
-- **Task role.** The shared Blocks execution role, so every Building Block grant
+- **Task role.** The shared CDK Blocks execution role, so every Building Block grant
   reaches the container exactly as it reaches the Lambda handler. The `ecs-tasks`
   trust principal is appended to that role once per role, scoped with
   `aws:SourceAccount` (this account) and `aws:SourceArn`
@@ -23,8 +23,35 @@ self-starts the SQS pollers for the event handlers assigned to it.
   role's Lambda trust is unchanged. The task role is also
   granted read on the code asset (below) so the boot script can fetch it.
 - **Image & code delivery (no local Docker).** The task runs a **stock public
-  Node image** — `public.ecr.aws/docker/library/node:24-slim` by default, or the
-  customer's `image` — **verbatim via `fromRegistry`**. Blocks builds **no**
+  Node image** — `public.ecr.aws/docker/library/node:24-trixie-slim` (Debian 13)
+  by default, or the
+  customer's `image` — **verbatim via `fromRegistry`**. The default is pinned by
+  its multi-arch index digest (`DEFAULT_CONTAINER_IMAGE` in
+  `src/default-image.ts`), so every task start pulls the same image; a unit test
+  fails if it isn't a digest reference (it checks the reference shape only, not
+  that the digest is the multi-arch index). `scripts/container-default-image-digest.mjs`
+  checks the registry: it prints the tag's current index digest (refusing a
+  response that isn't an image index) and verifies the pinned digest resolves to
+  an image index that lists linux/arm64. Bump with it (Dependabot doesn't track
+  it). The `Container default image digest` workflow runs it on every pull
+  request that changes the pin, so a typo'd or single-platform digest fails
+  before merge, and weekly to open a tracking issue when the pin is behind.
+  The customer's `image` is never rewritten.
+  **Container user.** The default image runs as its unprivileged `node` user:
+  the container definition sets `user: '1000:1000'` (`DEFAULT_CONTAINER_USER`)
+  and `BLOCKS_APP_DIR=/home/node/app` (`DEFAULT_CONTAINER_APP_DIR`), a
+  directory that user owns, since the root-owned `/app` isn't writable by it.
+  The image sets no `WorkingDir`, so the container definition also sets
+  `workingDirectory: '/home/node'` (`DEFAULT_CONTAINER_WORKDIR`): relative
+  writes land in the user's home, not the root-owned `/`. It isn't the boot dir
+  itself because that dir doesn't exist at container start, and a working
+  directory the runtime has to create may be created as root.
+  Nothing else needs root: the API and readiness ports (8080/8081) aren't
+  privileged. A custom `image` gets no `user` or `workingDirectory` (its own
+  `USER` and `WORKDIR` apply) and keeps
+  `BLOCKS_APP_DIR=/app`, so an image that needs root, or that prepared `/app`
+  for its own user, behaves as before; setting `image` explicitly is the opt-out
+  for root. CDK Blocks builds **no**
   container image, so `cdk deploy` never needs a local Docker daemon. The app
   code is co-bundled with esbuild (a `main.js` parent + a `worker.js` per-job
   worker, same bundle as the Lambda handler path) and shipped as an **S3 asset**
@@ -32,7 +59,7 @@ self-starts the SQS pollers for the event handlers assigned to it.
   (`node -e …`) inlines a dependency-free bootstrap (`bootstrap.mjs`) that, at
   every container start, reads the task-role credentials from the ECS container
   credentials endpoint, SigV4-fetches `main.js`/`worker.js` from the asset's S3
-  location, writes them to `/app`, and execs `node /app/main.js`. This is the
+  location, writes them to `BLOCKS_APP_DIR` (above), and execs `node <dir>/main.js`. This is the
   sanctioned ECS pattern of a generic image + an entrypoint/command override that
   pulls what it needs with the task role — see
   [container credentials](https://docs.aws.amazon.com/sdkref/latest/guide/feature-container-credentials.html)
@@ -45,7 +72,7 @@ self-starts the SQS pollers for the event handlers assigned to it.
 - **VPC.** Fargate is VPC-resident, so the compute hooks into the framework's
   VPC context: in its constructor it reuses an app-provided VPC
   (`defaults.vpc.network`) when one is present, and only derives the shared lazy
-  Blocks VPC when none was provided. Tasks are placed in the
+  CDK Blocks VPC when none was provided. Tasks are placed in the
   `private-with-egress` tier.
 
 ## API traffic
@@ -68,7 +95,7 @@ with readiness on port **8081** (503 while draining).
 - **One internal ALB per backend**, in the compute subnets, shared by every
   container that serves API traffic, with **one listener for all their API
   namespaces** on port 10000. Each namespace gets an exact-path rule
-  (`/aws-blocks/api/{name}` → its compute's target group); any other path gets a
+  (`/cdk-blocks/api/{name}` → its compute's target group); any other path gets a
   404 from the load balancer. The gateway's VPC link integration targets the
   load balancer's ARN on that port.
   - A rule belongs to the shared listener and is named after its path, so moving
@@ -78,11 +105,11 @@ with readiness on port **8081** (503 while draining).
     fail synth (rename one export): shifting one to a free priority would make
     it depend on its neighbours, and break a later deploy that adds or removes one.
   - A rule's path pattern is at most 128 characters, so a longer namespace path
-    fails synth: with the 16-character `/aws-blocks/api/` prefix, an export name
+    fails synth: with the 16-character `/cdk-blocks/api/` prefix, an export name
     is at most 112. Past the default quota of 100 rules per load balancer, synth
     warns.
 - **Only namespace paths reach a container; `RawRoute`s run on the default
-  compute.** A namespace path is exact (`/aws-blocks/api/{name}`), so each one
+  compute.** A namespace path is exact (`/cdk-blocks/api/{name}`), so each one
   gets its own gateway resource and listener rule. `RawRoute` paths can be
   patterns (`/files/{id}`, `/files/*`): the gateway serves them through its
   catch-all resources, which integrate the default compute.
@@ -126,15 +153,15 @@ with readiness on port **8081** (503 while draining).
 - **CloudFront front doors.** On the `apiFrontDoor: 'cloudfront'` tier, the
   distribution that fronts the API — the managed one, or `Hosting`'s default
   CloudFront door when it claims the API — routes each container namespace's
-  exact path (`/aws-blocks/api/{name}`) straight to the load balancer's shared
+  exact path (`/cdk-blocks/api/{name}`) straight to the load balancer's shared
   listener through one CloudFront VPC origin per distribution, ahead of the
-  `/aws-blocks/api/*` gateway behavior; the listener's path rule picks the
+  `/cdk-blocks/api/*` gateway behavior; the listener's path rule picks the
   compute. On the `apigateway` tier, and behind `Hosting`'s other doors, container
   namespaces go through the gateway like every other path. The gateway keeps its
   VPC-link route for every container namespace on both tiers, so a namespace
   CloudFront doesn't route directly still works.
   - `Hosting`'s `stacked` door keeps container namespaces on the gateway: its
-    edge sends `/aws-blocks/*` to its ALB router (which proxies to the gateway)
+    edge sends `/cdk-blocks/*` to its ALB router (which proxies to the gateway)
     through behaviors it creates with the distribution, and CloudFront matches
     behaviors in the order they were added, so an exact-path behavior added
     afterwards would never match. Calls keep the gateway's ~29-second limit. The

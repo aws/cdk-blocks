@@ -17,7 +17,7 @@ public final nonisolated class Api: Sendable {
     public func getClass(id: String) async throws -> GetClass.Result {
         let request = BlocksRequest(method: "api.getClass", params: [id], id: BlocksRequest.nextId())
         let result = try await client.execute(request)
-        guard let result else { throw RPCError(message: "Unexpected null result for api.getClass") }
+        guard let result else { throw TransportError(message: "Unexpected null result for api.getClass") }
         return try JSONDecoder().decode(GetClass.Result.self, from: result)
     }
 
@@ -25,7 +25,7 @@ public final nonisolated class Api: Sendable {
     public func `import`(input: Import.Input) async throws -> Import.Result {
         let request = BlocksRequest(method: "api.import", params: [input], id: BlocksRequest.nextId())
         let result = try await client.execute(request)
-        guard let result else { throw RPCError(message: "Unexpected null result for api.import") }
+        guard let result else { throw TransportError(message: "Unexpected null result for api.import") }
         return try JSONDecoder().decode(Import.Result.self, from: result)
     }
 
@@ -33,13 +33,13 @@ public final nonisolated class Api: Sendable {
     public func export() async throws -> Export.Result {
         let request = BlocksRequest(method: "api.export", params: [], id: BlocksRequest.nextId())
         let result = try await client.execute(request)
-        guard let result else { throw RPCError(message: "Unexpected null result for api.export") }
+        guard let result else { throw TransportError(message: "Unexpected null result for api.export") }
         return try JSONDecoder().decode(Export.Result.self, from: result)
     }
 
     public enum GetClass {
 
-        public struct Result: Codable {
+        public struct Result: Codable, Sendable {
             public let `class`: String
             public let `default`: String
             public let `in`: String
@@ -67,12 +67,27 @@ public final nonisolated class Api: Sendable {
                 case `var` = "var"
                 case when
             }
+
+            public init(`class`: String, `default`: String, `in`: String, `is`: Bool, `return`: Int, `self` self_: String, `super`: String, `switch`: String, `type`: String, val: String, `var`: String, when: String) {
+                self.`class` = `class`
+                self.`default` = `default`
+                self.`in` = `in`
+                self.`is` = `is`
+                self.`return` = `return`
+                self.`self` = self_
+                self.`super` = `super`
+                self.`switch` = `switch`
+                self.`type` = `type`
+                self.val = val
+                self.`var` = `var`
+                self.when = when
+            }
         }
     }
 
     public enum Import {
 
-        public struct Input: Codable {
+        public struct Input: Codable, Sendable {
             public let abstract: Bool
             public let `do`: Bool
             public let `else`: String
@@ -92,16 +107,31 @@ public final nonisolated class Api: Sendable {
                 case `for` = "for"
                 case `while` = "while"
             }
+
+            public init(abstract: Bool, `do`: Bool, `else`: String, `enum`: String, extends: String, final: String, `for`: String, `while`: Int) {
+                self.abstract = abstract
+                self.`do` = `do`
+                self.`else` = `else`
+                self.`enum` = `enum`
+                self.extends = extends
+                self.final = final
+                self.`for` = `for`
+                self.`while` = `while`
+            }
         }
 
-        public struct Result: Codable {
+        public struct Result: Codable, Sendable {
             public let ok: Bool
+
+            public init(ok: Bool) {
+                self.ok = ok
+            }
         }
     }
 
     public enum Export {
 
-        public struct Result: Codable {
+        public struct Result: Codable, Sendable {
             public let `false`: Bool
             public let `internal`: String
             public let null: String
@@ -122,6 +152,18 @@ public final nonisolated class Api: Sendable {
                 case this
                 case `throw` = "throw"
                 case `true` = "true"
+            }
+
+            public init(`false`: Bool, `internal`: String, null: String, object: String, `operator`: String, package: String, this: String, `throw`: String, `true`: Bool) {
+                self.`false` = `false`
+                self.`internal` = `internal`
+                self.null = null
+                self.object = object
+                self.`operator` = `operator`
+                self.package = package
+                self.this = this
+                self.`throw` = `throw`
+                self.`true` = `true`
             }
         }
     }
@@ -160,5 +202,5 @@ public final nonisolated class Blocks: Sendable {
 // MARK: - Servers
 
 public nonisolated enum Servers {
-    public static let local = BlocksServer(name: "local", url: "http://localhost:3001/aws-blocks/api")
+    public static let local = BlocksServer(name: "local", url: "http://localhost:3001/cdk-blocks/api")
 }

@@ -1,3 +1,6 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 import { Construct } from 'constructs';
 import { Annotations, Duration, RemovalPolicy, Stack } from 'aws-cdk-lib';
 import {
@@ -104,11 +107,17 @@ export type MonitoringConstructProps = {
  *
  * `resources: ['*']` is scoped to *this* key — a resource policy can
  * only speak for the resource it is attached to, and this key is
- * single-purpose (the alarm topic is its only user). The
- * `aws:SourceAccount` guard blocks the cross-account confused-deputy
- * case; it is `IfExists` because that key is only populated on direct
- * service-principal calls, and a hard `StringEquals` would
- * reintroduce the exact silent-deny this grant exists to prevent.
+ * single-purpose (the alarm topic is its only user). The grant carries
+ * `aws:SourceAccount` (`StringEquals`, this account) and `aws:SourceArn`
+ * (`ArnLike`, this account's alarms in this Region): the conditions
+ * Amazon SNS documents for an AWS service that publishes to an encrypted
+ * topic ("Enable compatibility between event sources from AWS services
+ * and encrypted topics",
+ * https://docs.aws.amazon.com/sns/latest/dg/sns-key-management.html#compatibility-with-aws-services).
+ * CloudWatch sends both keys when an alarm publishes, so the notification
+ * still arrives, and a request on behalf of another account's alarm is
+ * denied. Not the `StringEqualsIfExists` form, which lets a request that
+ * carries no `aws:SourceAccount` through.
  */
 export const createAlarmTopicKey = (scope: Construct): Key => {
   const key = new Key(scope, 'AlarmTopicKey', {
@@ -120,6 +129,7 @@ export const createAlarmTopicKey = (scope: Construct): Key => {
     removalPolicy: RemovalPolicy.DESTROY,
   });
 
+  const stack = Stack.of(scope);
   key.addToResourcePolicy(
     new iam.PolicyStatement({
       sid: 'AllowCloudWatchAlarmsToPublishToEncryptedTopic',
@@ -128,8 +138,9 @@ export const createAlarmTopicKey = (scope: Construct): Key => {
       actions: ['kms:Decrypt', 'kms:GenerateDataKey*'],
       resources: ['*'],
       conditions: {
-        StringEqualsIfExists: {
-          'aws:SourceAccount': Stack.of(scope).account,
+        StringEquals: { 'aws:SourceAccount': stack.account },
+        ArnLike: {
+          'aws:SourceArn': `arn:${stack.partition}:cloudwatch:${stack.region}:${stack.account}:alarm:*`,
         },
       },
     }),
@@ -138,17 +149,20 @@ export const createAlarmTopicKey = (scope: Construct): Key => {
   return key;
 };
 
-/** Stable id of the no-subscriber warning; also the `acknowledgeWarning` id. */
-export const MONITORING_NO_SUBSCRIBER_WARNING_ID =
-  '@aws-blocks/hosting:MonitoringAlarmTopicHasNoSubscribers';
+/** Stable id of the no-subscriber info; also its `acknowledgeInfo` id. */
+const MONITORING_NO_SUBSCRIBER_INFO_ID =
+  '@aws-cdk-blocks/hosting:MonitoringAlarmTopicHasNoSubscribers';
 
 /**
- * Register a synth-time validation that warns when `topic` carries alarm
- * notifications it can deliver to no one. An alarm topic with no subscriber
- * can flip to ALARM but drop the notification silently — the gap the "no
- * silent gap" monitoring principle guards against. The topic ARN is also a
- * CloudFormation output for out-of-band subscription, but that is easy to
- * miss, so warn loudly.
+ * Register a synth-time validation that adds an info annotation when `topic`
+ * carries alarm notifications it can deliver to no one. An alarm topic with no
+ * subscriber can flip to ALARM but drop the notification silently — the gap
+ * the "no silent gap" monitoring principle guards against. The topic ARN is
+ * also a CloudFormation output for out-of-band subscription, but that is easy
+ * to miss, so say it in the synth output.
+ *
+ * An info, not a warning: monitoring is on by default and a new app has no
+ * subscriber (D-033).
  *
  * Judged on a single topic's OWN alarms and subscribers, so it is correct for
  * both the regional construct and the us-east-1 support stack — off-region the
@@ -162,9 +176,9 @@ export const MONITORING_NO_SUBSCRIBER_WARNING_ID =
  * this topic's stack. The topic is also treated as deliverable when every
  * alarm already routes to some OTHER action (the caller took delivery into
  * their own hands via `monitoring.alarms`), and skipped entirely when no alarm
- * is wired (nothing can enter ALARM, so the warning would be spurious).
+ * is wired (nothing can enter ALARM, so the info would be spurious).
  */
-export const warnIfUndeliverable = (
+export const infoIfUndeliverable = (
   scope: Construct,
   topic: ITopic,
   alarms: Alarm[],
@@ -211,7 +225,7 @@ export const warnIfUndeliverable = (
 
       // Treat as deliverable when every alarm already has at least one action
       // OTHER than this topic — the caller routed delivery themselves via
-      // `monitoring.alarms`, so a "subscribe this topic" warning is wrong.
+      // `monitoring.alarms`, so a "subscribe this topic" info is wrong.
       // (The construct wires its own topic action onto each alarm it creates,
       // so the test is "has a non-topic action too", not "has no topic action".)
       const everyAlarmRoutesElsewhere = alarms.every((alarm) => {
@@ -229,8 +243,8 @@ export const warnIfUndeliverable = (
         return [];
       }
 
-      Annotations.of(scope).addWarningV2(
-        MONITORING_NO_SUBSCRIBER_WARNING_ID,
+      Annotations.of(scope).addInfoV2(
+        MONITORING_NO_SUBSCRIBER_INFO_ID,
         'Hosting monitoring is enabled but an alarm topic has no subscriber, ' +
           'so an alarm can enter ALARM but deliver to no one. Subscribe an ' +
           'endpoint via `monitoring.subscriptions` (EmailSubscription / ' +
@@ -238,7 +252,7 @@ export const warnIfUndeliverable = (
           'MonitoringTopicArn stack output, or route the alarm actions ' +
           'elsewhere via `monitoring.alarms`. Set `monitoring: { enabled: ' +
           'false }` to turn monitoring off deliberately, or call ' +
-          `\`Annotations.of(scope).acknowledgeWarning('${MONITORING_NO_SUBSCRIBER_WARNING_ID}')\` ` +
+          `\`Annotations.of(scope).acknowledgeInfo('${MONITORING_NO_SUBSCRIBER_INFO_ID}')\` ` +
           'to accept the gap knowingly.',
       );
       return [];
@@ -288,10 +302,10 @@ export class MonitoringConstruct extends Construct {
     for (const sub of props.subscriptions ?? []) {
       topic.addSubscription(sub);
     }
-    // Warn at synth if this topic's alarms have nowhere to deliver. The shared
+    // Say at synth if this topic's alarms have nowhere to deliver. The shared
     // helper reads `this.alarms` (populated below) lazily at validation time,
     // and the us-east-1 support stack runs the same check on its own topic.
-    warnIfUndeliverable(this, topic, this.alarms);
+    infoIfUndeliverable(this, topic, this.alarms);
     const action = new SnsAction(this.topic);
 
     if (props.distribution && (props.createCloudFrontAlarmLocally ?? true)) {

@@ -4,7 +4,7 @@
 import * as assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import * as cdk from 'aws-cdk-lib';
-import { Template } from 'aws-cdk-lib/assertions';
+import { Annotations, Match, Template } from 'aws-cdk-lib/assertions';
 import * as ec2 from 'aws-cdk-lib/aws-ec2';
 import { Construct } from 'constructs';
 import {
@@ -49,6 +49,7 @@ function synthWith(
 		network: vpc,
 		subnets: opts?.subnets,
 		provisionEndpoints: opts?.provisionEndpoints,
+		stableEndpointIds: opts?.stableEndpointIds,
 	};
 	if (opts?.withContext !== false) initializeVpc(stack, options);
 	bbs(stack);
@@ -151,7 +152,7 @@ describe('finalizeVpc — endpoint provisioning', () => {
 		template.resourceCountIs(IFACE, 0);
 	});
 
-	it('scopes the interface-endpoint SG to 443 from the Blocks Lambda SG only', () => {
+	it('scopes the interface-endpoint SG to 443 from the CDK Blocks Lambda SG only', () => {
 		const template = synthWith((scope) => {
 			new FakeBB(scope, 'Job', { interfaceEndpoints: [ec2.InterfaceVpcEndpointAwsService.SQS] });
 		});
@@ -171,6 +172,267 @@ describe('finalizeVpc — endpoint provisioning', () => {
 		assert.equal(https.length, 1, 'exactly one 443 ingress rule');
 		// Must NOT be open to a CIDR (that would be the broad default we're avoiding).
 		assert.equal(https[0].CidrIp, undefined, '443 ingress is SG-sourced, not CIDR-open');
+	});
+
+	it('admits registered client SGs on 443 beside the Lambda SG, once each', () => {
+		// A BB registers its compute SG after construction, once the SG exists;
+		// registering the same SG twice must not add a second rule.
+		const template = synthWith((scope) => {
+			const db = new FakeBB(scope, 'Db', {
+				interfaceEndpoints: [ec2.InterfaceVpcEndpointAwsService.SECRETS_MANAGER],
+			});
+			const vpc = scope.node.findChild('Vpc') as ec2.IVpc;
+			const rotationSg = new ec2.SecurityGroup(scope, 'RotationSg', { vpc });
+			registerVpcRequirements(db, { endpointClientSecurityGroups: [rotationSg] });
+			registerVpcRequirements(db, { endpointClientSecurityGroups: [rotationSg] });
+		});
+		const sgs = template.findResources('AWS::EC2::SecurityGroup', {
+			Properties: { GroupDescription: 'Blocks interface VPC endpoints - 443 from the Blocks Lambda only' },
+		});
+		assert.equal(Object.keys(sgs).length, 1, 'exactly one dedicated endpoint SG');
+		const sg = Object.values(sgs)[0] as {
+			Properties: {
+				SecurityGroupIngress: Array<{
+					FromPort?: number;
+					ToPort?: number;
+					CidrIp?: string;
+					SourceSecurityGroupId?: unknown;
+					Description?: string;
+				}>;
+			};
+		};
+		const ingress = sg.Properties.SecurityGroupIngress ?? [];
+		const inline = ingress.filter((r) => r.FromPort === 443 && r.ToPort === 443);
+		assert.equal(inline.length, 1, "only the Lambda SG's rule is inline on the group");
+		// A client's rule is a standalone resource, not inline: a literal peer
+		// would be inlined into both groups and make them reference each other.
+		const client = Object.values(
+			template.findResources('AWS::EC2::SecurityGroupIngress', {
+				Properties: { Description: 'HTTPS from Building Block compute' },
+			}),
+		) as Array<{ Properties: { CidrIp?: string; SourceSecurityGroupId?: unknown } }>;
+		assert.equal(client.length, 1, 'one rule for the SG registered twice');
+		assert.equal(client[0].Properties.CidrIp, undefined, 'client rule is SG-sourced, not CIDR-open');
+		const [rotationSgId] = Object.keys(
+			template.findResources('AWS::EC2::SecurityGroup', {
+				Properties: { GroupDescription: 'TestStack/RotationSg' },
+			}),
+		);
+		assert.ok(rotationSgId, 'rotation SG synthesized');
+		assert.deepEqual(client[0].Properties.SourceSecurityGroupId, {
+			'Fn::GetAtt': [rotationSgId, 'GroupId'],
+		});
+	});
+
+	it('gives a closed-outbound client SG egress to the endpoint SG, not an open CIDR', () => {
+		// A BB registers here because its compute must reach the endpoints. When
+		// that compute is closed outbound (a Database's rotation Lambda is), the
+		// admit rule alone leaves it with no route.
+		const template = synthWith((scope) => {
+			const db = new FakeBB(scope, 'Db', {
+				interfaceEndpoints: [ec2.InterfaceVpcEndpointAwsService.SECRETS_MANAGER],
+			});
+			const vpc = scope.node.findChild('Vpc') as ec2.IVpc;
+			const rotationSg = new ec2.SecurityGroup(scope, 'RotationSg', {
+				vpc,
+				allowAllOutbound: false,
+			});
+			registerVpcRequirements(db, { endpointClientSecurityGroups: [rotationSg] });
+		});
+		const [rotationSgId] = Object.keys(
+			template.findResources('AWS::EC2::SecurityGroup', {
+				Properties: { GroupDescription: 'TestStack/RotationSg' },
+			}),
+		);
+		const [endpointSgId] = Object.keys(
+			template.findResources('AWS::EC2::SecurityGroup', {
+				Properties: {
+					GroupDescription: 'Blocks interface VPC endpoints - 443 from the Blocks Lambda only',
+				},
+			}),
+		);
+		const egress = Object.values(
+			template.findResources('AWS::EC2::SecurityGroupEgress'),
+		) as Array<{ Properties: Record<string, unknown> }>;
+		const toEndpoint = egress.filter(
+			(r) => JSON.stringify(r.Properties.GroupId) === JSON.stringify({ 'Fn::GetAtt': [rotationSgId, 'GroupId'] }),
+		);
+		assert.equal(toEndpoint.length, 1, `one egress rule on the client SG: ${JSON.stringify(egress)}`);
+		assert.deepEqual(toEndpoint[0].Properties.DestinationSecurityGroupId, {
+			'Fn::GetAtt': [endpointSgId, 'GroupId'],
+		});
+		assert.equal(toEndpoint[0].Properties.FromPort, 443);
+		assert.equal(toEndpoint[0].Properties.CidrIp, undefined, 'not an open CIDR');
+	});
+
+	it('falls back to any-IPv4 when the imported VPC has no CIDR', () => {
+		// `vpcCidrBlock` throws for a VPC imported without one, and nothing narrower
+		// than any address is expressible then.
+		const app = new cdk.App();
+		const stack = new cdk.Stack(app, 'TestStack', { env: { account: '123456789012', region: 'us-east-1' } });
+		const vpc = ec2.Vpc.fromVpcAttributes(stack, 'Imported', {
+			vpcId: 'vpc-12345',
+			availabilityZones: ['us-east-1a'],
+			privateSubnetIds: ['subnet-1'],
+		});
+		const options = { network: vpc, provisionEndpoints: false };
+		initializeVpc(stack, options);
+		const db = new FakeBB(stack, 'Db', {
+			interfaceEndpoints: [ec2.InterfaceVpcEndpointAwsService.SECRETS_MANAGER],
+		});
+		const sg = new ec2.SecurityGroup(stack, 'RotationSg', { vpc, allowAllOutbound: false });
+		registerVpcRequirements(db, { endpointClientSecurityGroups: [sg] });
+		finalizeVpc(stack, options);
+		const [group] = Object.values(
+			Template.fromStack(stack).findResources('AWS::EC2::SecurityGroup', {
+				Properties: { GroupDescription: 'TestStack/RotationSg' },
+			}),
+		) as Array<{ Properties: { SecurityGroupEgress?: Array<Record<string, unknown>> } }>;
+		const egress = group.Properties.SecurityGroupEgress ?? [];
+		assert.equal(egress.length, 1);
+		assert.equal(egress[0].CidrIp, '0.0.0.0/0');
+		assert.equal(egress[0].FromPort, 443);
+	});
+
+	it('admits and orders two closed-outbound clients without a dependency cycle', () => {
+		// Two Databases in one shared VPC each register a group and a dependent. The
+		// endpoint SG references both groups, so a rule inlined on either side would
+		// make them reference each other.
+		const template = synthWith((scope) => {
+			const db = new FakeBB(scope, 'Db', {
+				interfaceEndpoints: [ec2.InterfaceVpcEndpointAwsService.SECRETS_MANAGER],
+			});
+			const vpc = scope.node.findChild('Vpc') as ec2.IVpc;
+			for (const id of ['RotA', 'RotB']) {
+				const sg = new ec2.SecurityGroup(scope, id, { vpc, allowAllOutbound: false });
+				const dependent = new ec2.SecurityGroup(scope, `${id}Dependent`, { vpc });
+				registerVpcRequirements(db, {
+					endpointClientSecurityGroups: [sg],
+					endpointClientDependents: [dependent],
+				});
+			}
+		});
+		// One admit rule and one egress rule per client, not two or none.
+		assert.equal(
+			Object.keys(
+				template.findResources('AWS::EC2::SecurityGroupIngress', {
+					Properties: { Description: 'HTTPS from Building Block compute' },
+				}),
+			).length,
+			2,
+		);
+		assert.equal(Object.keys(template.findResources('AWS::EC2::SecurityGroupEgress')).length, 2);
+		for (const id of ['RotADependent', 'RotBDependent']) {
+			const [dependent] = Object.values(
+				template.findResources('AWS::EC2::SecurityGroup', {
+					Properties: { GroupDescription: `TestStack/${id}` },
+				}),
+			) as Array<{ DependsOn?: string[] }>;
+			assert.ok((dependent.DependsOn ?? []).length > 0, `${id} is ordered after the endpoints`);
+		}
+	});
+
+	it('gives a closed-outbound client SG 443 egress when provisionEndpoints is false', () => {
+		// The endpoint is the customer's, so its SG cannot be named here; without
+		// a rule the client has no route and every call fails silently.
+		const template = synthWith(
+			(scope) => {
+				const db = new FakeBB(scope, 'Db', {
+					interfaceEndpoints: [ec2.InterfaceVpcEndpointAwsService.SECRETS_MANAGER],
+				});
+				const vpc = scope.node.findChild('Vpc') as ec2.IVpc;
+				const rotationSg = new ec2.SecurityGroup(scope, 'RotationSg', {
+					vpc,
+					allowAllOutbound: false,
+				});
+				registerVpcRequirements(db, { endpointClientSecurityGroups: [rotationSg] });
+			},
+			{ provisionEndpoints: false },
+		);
+		// A CIDR peer is inlined on the group rather than emitted as its own
+		// resource, so read it there.
+		const sg = Object.values(
+			template.findResources('AWS::EC2::SecurityGroup', {
+				Properties: { GroupDescription: 'TestStack/RotationSg' },
+			}),
+		)[0] as { Properties: { SecurityGroupEgress?: Array<Record<string, unknown>> } };
+		const egress = sg.Properties.SecurityGroupEgress ?? [];
+		assert.equal(egress.length, 1, `one egress rule: ${JSON.stringify(egress)}`);
+		assert.equal(egress[0].FromPort, 443);
+		assert.equal(egress[0].ToPort, 443);
+		// Scoped to the VPC's CIDR, not any address: the endpoint's ENIs live there.
+		assert.deepEqual(egress[0].CidrIp, { 'Fn::GetAtt': ['Vpc8378EB38', 'CidrBlock'] });
+		assert.equal(egress[0].IpProtocol, 'tcp', 'not the all-protocols rule an open group carries');
+	});
+
+	it('orders a registered dependent after the endpoints and the admit rule', () => {
+		const template = synthWith((scope) => {
+			const db = new FakeBB(scope, 'Db', {
+				interfaceEndpoints: [ec2.InterfaceVpcEndpointAwsService.SECRETS_MANAGER],
+			});
+			const vpc = scope.node.findChild('Vpc') as ec2.IVpc;
+			const rotationSg = new ec2.SecurityGroup(scope, 'RotationSg', { vpc });
+			const schedule = new cdk.CfnResource(scope, 'Schedule', { type: 'AWS::SecretsManager::RotationSchedule' });
+			registerVpcRequirements(db, {
+				endpointClientSecurityGroups: [rotationSg],
+				endpointClientDependents: [schedule],
+			});
+		});
+		const [scheduleResource] = Object.values(
+			template.findResources('AWS::SecretsManager::RotationSchedule'),
+		) as Array<{ DependsOn?: string[] }>;
+		const deps = scheduleResource.DependsOn ?? [];
+		assert.ok(
+			deps.some((d) => /^BlocksVpcEndpointSg/.test(d)),
+			`depends on the endpoint SG, whose children are the admit rules: ${deps}`,
+		);
+		assert.ok(deps.some((d) => /^VpcIf/.test(d)), `depends on the endpoint: ${deps}`);
+	});
+
+	it('warns once per client SG when provisionEndpoints is false', () => {
+		let stackRef: cdk.Stack | undefined;
+		const template = synthWith(
+			(scope) => {
+				stackRef = scope as cdk.Stack;
+				const db = new FakeBB(scope, 'Db', {
+					interfaceEndpoints: [ec2.InterfaceVpcEndpointAwsService.SECRETS_MANAGER],
+				});
+				const vpc = scope.node.findChild('Vpc') as ec2.IVpc;
+				const rotationSg = new ec2.SecurityGroup(scope, 'RotationSg', { vpc });
+				registerVpcRequirements(db, { endpointClientSecurityGroups: [rotationSg] });
+				registerVpcRequirements(db, { endpointClientSecurityGroups: [rotationSg] });
+			},
+			{ provisionEndpoints: false },
+		);
+		template.resourceCountIs(IFACE, 0);
+		const sgs = template.findResources('AWS::EC2::SecurityGroup', {
+			Properties: { GroupDescription: 'Blocks interface VPC endpoints - 443 from the Blocks Lambda only' },
+		});
+		assert.equal(Object.keys(sgs).length, 0, 'no endpoint SG, so nothing admits the client');
+		const warnings = Annotations.fromStack(stackRef as cdk.Stack).findWarning(
+			'*',
+			Match.stringLikeRegexp('^Db runs compute in security group'),
+		);
+		assert.equal(warnings.length, 1, 'exactly one warning per security group');
+		// The SG is named by construct path: its id is a deploy-time token.
+		Annotations.fromStack(stackRef as cdk.Stack).hasWarning(
+			'*',
+			Match.stringLikeRegexp(
+				"security group 'TestStack/RotationSg' .* 'provisionEndpoints: false' .* inbound 443",
+			),
+		);
+	});
+
+	it('does not warn when provisionEndpoints is false and no client SG is registered', () => {
+		let stackRef: cdk.Stack | undefined;
+		synthWith(
+			(scope) => {
+				stackRef = scope as cdk.Stack;
+				new FakeBB(scope, 'Kv', { gatewayEndpoints: [ec2.GatewayVpcEndpointAwsService.DYNAMODB] });
+			},
+			{ provisionEndpoints: false },
+		);
+		Annotations.fromStack(stackRef as cdk.Stack).hasNoWarning('*', Match.stringLikeRegexp('endpoint'));
 	});
 });
 
@@ -361,5 +623,164 @@ describe('lazy VPC derivation', () => {
 		const { iface, gateway } = endpointCounts(template);
 		assert.equal(iface, 2, 'SQS + Logs');
 		assert.equal(gateway, 1, 'S3 gateway');
+	});
+});
+
+describe('finalizeVpc — endpoint logical ids', () => {
+	/** Logical ids of every VPC endpoint in the template, sorted. */
+	function endpointIds(template: Template): string[] {
+		return Object.keys(template.findResources(IFACE)).sort();
+	}
+
+	/**
+	 * Synth a stack with one BB that requests endpoints. `before` runs first, so
+	 * it can create unrelated tokens, and the service objects are built inside
+	 * the synth, so their token numbers come from the token counter at that
+	 * point (the way an upgrade that changes earlier code shifts them).
+	 */
+	function synthAfter(before: (stack: cdk.Stack) => void, stableEndpointIds?: boolean): Template {
+		const app = new cdk.App();
+		const stack = new cdk.Stack(app, 'TestStack', { env: { account: '123456789012', region: 'us-east-1' } });
+		before(stack);
+		const vpc = new ec2.Vpc(stack, 'Vpc', { maxAzs: 2, natGateways: 1 });
+		const options: BlocksVpcOptions = { network: vpc, stableEndpointIds };
+		initializeVpc(stack, options);
+		new FakeBB(stack, 'Db', {
+			gatewayEndpoints: [new ec2.GatewayVpcEndpointAwsService('dynamodb')],
+			interfaceEndpoints: [
+				new ec2.InterfaceVpcEndpointAwsService('secretsmanager'),
+				new ec2.InterfaceVpcEndpointAwsService('ssm'),
+			],
+		});
+		finalizeVpc(stack, options);
+		return Template.fromStack(stack);
+	}
+
+	/** Unrelated construct that creates tokens before the VPC is built. */
+	function addTokens(stack: cdk.Stack): void {
+		const topic = new cdk.CfnResource(stack, 'Unrelated', { type: 'AWS::SNS::Topic' });
+		for (let i = 0; i < 25; i++) cdk.Lazy.string({ produce: () => topic.ref });
+	}
+
+	const allServices = (scope: Construct): void => {
+		new FakeBB(scope, 'Kv', { gatewayEndpoints: [ec2.GatewayVpcEndpointAwsService.DYNAMODB] });
+		new FakeBB(scope, 'Job', { interfaceEndpoints: [ec2.InterfaceVpcEndpointAwsService.SQS] });
+		new FakeBB(scope, 'Db', {
+			interfaceEndpoints: [
+				ec2.InterfaceVpcEndpointAwsService.SECRETS_MANAGER,
+				ec2.InterfaceVpcEndpointAwsService.RDS_DATA,
+				ec2.InterfaceVpcEndpointAwsService.SSM,
+			],
+		});
+	};
+
+	it('by default keeps the ids derived from the full service name, as before', () => {
+		const template = synthWith(allServices);
+		// The id is `VpcGw`/`VpcIf` + the alphanumerics of `service.name`, so an
+		// existing stack keeps the logical ids it was deployed with.
+		const legacy = (prefix: string, service: { name: string }): string =>
+			`${prefix}${service.name.replace(/[^a-zA-Z0-9]/g, '')}`;
+		const expected = [
+			legacy('VpcGw', ec2.GatewayVpcEndpointAwsService.S3),
+			legacy('VpcGw', ec2.GatewayVpcEndpointAwsService.DYNAMODB),
+			legacy('VpcIf', ec2.InterfaceVpcEndpointAwsService.CLOUDWATCH_LOGS),
+			legacy('VpcIf', ec2.InterfaceVpcEndpointAwsService.SQS),
+			legacy('VpcIf', ec2.InterfaceVpcEndpointAwsService.SECRETS_MANAGER),
+			legacy('VpcIf', ec2.InterfaceVpcEndpointAwsService.RDS_DATA),
+			legacy('VpcIf', ec2.InterfaceVpcEndpointAwsService.SSM),
+		].sort();
+		const ids = endpointIds(template);
+		assert.deepEqual(ids.map((id) => id.replace(/[0-9A-F]{8}$/, '')).sort(), expected);
+		assert.ok(
+			ids.some((id) => id.startsWith('VpcGwcomamazonawsTokenAWSRegion')),
+			`old-shaped ids: ${ids}`,
+		);
+	});
+
+	it('with stableEndpointIds, keeps the ids when an unrelated construct adds tokens before the VPC', () => {
+		const baseline = endpointIds(synthAfter(() => {}, true));
+		const shifted = endpointIds(synthAfter(addTokens, true));
+		assert.deepEqual(shifted, baseline);
+	});
+
+	it('with stableEndpointIds, derives every id from the service short name, with no token text', () => {
+		const ids = endpointIds(synthWith(allServices, { stableEndpointIds: true }));
+		for (const id of ids) assert.doesNotMatch(id, /Token/i, `no token text in ${id}`);
+		// Snapshot of the full id set. Changing any of these replaces the endpoint
+		// on existing stacks, so treat a diff here as a deliberate migration.
+		assert.deepEqual(ids.map((id) => id.replace(/[0-9A-F]{8}$/, '')).sort(), [
+			'VpcGwdynamodb',
+			'VpcGws3',
+			'VpcIflogs',
+			'VpcIfrdsdata',
+			'VpcIfsecretsmanager',
+			'VpcIfsqs',
+			'VpcIfssm',
+		]);
+	});
+
+	it('with stableEndpointIds, derives a gateway id from a name with token-like text in its prefix', () => {
+		const ids = endpointIds(
+			synthWith(
+				(scope) =>
+					new FakeBB(scope, 'Kv', {
+						gatewayEndpoints: [
+							new ec2.GatewayVpcEndpointAwsService('dynamodb', `${'${Token['.repeat(3)}]x`),
+						],
+					}),
+				{ stableEndpointIds: true },
+			),
+		);
+		assert.ok(
+			ids.some((id) => id.startsWith('VpcGwdynamodb')),
+			`dynamodb gateway id: ${ids}`,
+		);
+	});
+
+	it('with stableEndpointIds, provisions one endpoint for two instances of the same service', () => {
+		const ids = endpointIds(
+			synthWith(
+				(scope) => {
+					new FakeBB(scope, 'A', { interfaceEndpoints: [new ec2.InterfaceVpcEndpointAwsService('ssm')] });
+					new FakeBB(scope, 'B', { interfaceEndpoints: [new ec2.InterfaceVpcEndpointAwsService('ssm')] });
+				},
+				{ stableEndpointIds: true },
+			),
+		);
+		assert.equal(ids.filter((id) => id.startsWith('VpcIfssm')).length, 1, `ids: ${ids}`);
+	});
+
+	it('with stableEndpointIds, fails loudly when two services that differ only in prefix map to one id', () => {
+		assert.throws(
+			() =>
+				synthWith(
+					(scope) =>
+						new FakeBB(scope, 'Ml', {
+							interfaceEndpoints: [
+								new ec2.InterfaceVpcEndpointAwsService('foo'),
+								new ec2.InterfaceVpcEndpointAwsService('foo', 'aws.sagemaker'),
+							],
+						}),
+					{ stableEndpointIds: true },
+				),
+			/VpcIffoo/,
+		);
+	});
+
+	it('with stableEndpointIds, fails loudly when two services that differ only in punctuation map to one id', () => {
+		assert.throws(
+			() =>
+				synthWith(
+					(scope) =>
+						new FakeBB(scope, 'Db', {
+							interfaceEndpoints: [
+								new ec2.InterfaceVpcEndpointAwsService('rds-data'),
+								new ec2.InterfaceVpcEndpointAwsService('rdsdata'),
+							],
+						}),
+					{ stableEndpointIds: true },
+				),
+			/VpcIfrdsdata/,
+		);
 	});
 });

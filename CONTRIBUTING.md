@@ -40,6 +40,10 @@ GitHub provides additional document on [forking a repository](https://help.githu
 [creating a pull request](https://help.github.com/articles/creating-a-pull-request/).
 
 
+### Running the unit suite
+
+After `npm ci` and `npm run build`, run `npm test` (or `npm run test:unit`) at the repository root. Each workspace still runs its own test script. The root runner gives the Node processes a temporary module compile cache for the duration of the suite; it never reuses test results. Set `NODE_DISABLE_COMPILE_CACHE=1` to turn it off. It is also off by default when collecting V8 coverage.
+
 ## Finding contributions to work on
 Looking at the existing issues is a great way to find something to contribute on. As our projects, by default, use the default GitHub issue labels (enhancement/bug/duplicate/help wanted/invalid/question/wontfix), looking at any 'help wanted' issues is a great place to start.
 
@@ -58,8 +62,8 @@ The project has multiple documentation layers at different levels. Use these can
 |---|---|---|---|
 | App README | Customer's own `<app>/README.md` (scaffolded from templates) | `./README.md` | App developers |
 | App AGENTS file | Customer's own `<app>/AGENTS.md` (injected from `create-blocks-app/resources/AGENTS.md`) | `./AGENTS.md` | AI agents building the app |
-| Blocks README | `packages/blocks/README.md` | `node_modules/@aws-blocks/blocks/README.md` | Developers/agents needing framework docs |
-| Individual block docs | `packages/blocks/docs/<pkg>/` (compiled) | `node_modules/@aws-blocks/blocks/docs/<pkg>/` | Deep-dive on specific BBs |
+| Blocks README | `packages/blocks/README.md` | `npm run docs guide` prints it (the file is `node_modules/aws-cdk-blocks/README.md`) | Developers/agents needing framework docs |
+| Individual block docs | `packages/blocks/docs/<pkg>/` (compiled) | `npm run docs <Block>` prints them (the files are in `node_modules/aws-cdk-blocks/docs/<pkg>/`) | Deep-dive on specific BBs |
 | Repo README | Root `README.md` | GitHub repo landing page | GitHub visitors, potential contributors |
 | Contributor AGENTS file | Root `AGENTS.md` | GitHub repo | AI agents and humans contributing to the framework |
 

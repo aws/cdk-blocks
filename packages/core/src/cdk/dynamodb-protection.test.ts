@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * Direct unit tests for the shared DynamoDB protection resolver. bb-kv-store and
- * bb-distributed-table both delegate to it, and their CDK suites exercise it
+ * Direct unit tests for the shared DynamoDB protection resolver. bb-kv-store
+ * delegates to it, and its CDK suite exercises it
  * transitively — but this helper is now the single owner of the logic, so it is
  * tested here at the layer that owns it: a future edit to a branch regresses a
  * test in THIS file rather than depending on a downstream suite still covering it.
@@ -18,7 +18,7 @@ import { Table, type ITable, AttributeType, BillingMode, TableEncryption } from 
 import { BlocksPresets, type BlocksDefaults } from './blocks-defaults.js';
 import { type DynamoDbProtectionOptions, type ExternalKmsKeyRef, resolveDynamoDbProtection } from './dynamodb-protection.js';
 
-const IDENTITY = { warningPrefix: '@aws-blocks/bb-test', fromKmsKeyHint: 'TestBlock.fromKmsKey' } as const;
+const IDENTITY = { warningPrefix: '@aws-cdk-blocks/bb-test', fromKmsKeyHint: 'TestBlock.fromKmsKey' } as const;
 const HINT = IDENTITY.fromKmsKeyHint;
 const PREFIX = IDENTITY.warningPrefix;
 
@@ -65,22 +65,18 @@ describe('resolveDynamoDbProtection — encryption', () => {
 		assert.strictEqual(result.encryptionKey?.node.path, 'TestStack/scope/encryption-key');
 	});
 
-	test('an unrecognized string warns and falls back to AWS_MANAGED', () => {
-		const { stack, result } = resolve({ encryption: 'bogus' as unknown as 'aws-managed' });
-		assert.strictEqual(result.encryption, TableEncryption.AWS_MANAGED);
-		// Assert the annotation ID, not just the message — the "same warnings"
-		// guarantee rides on the exact `${warningPrefix}:UnknownEncryption` id,
-		// which addWarningV2 surfaces as a `[ack: <id>]` suffix.
-		Annotations.fromStack(stack).hasWarning(
-			'*',
-			Match.stringLikeRegexp(`Unrecognized encryption 'bogus'.*${HINT}.*ack: ${PREFIX}:UnknownEncryption`),
+	test('an unrecognized string fails the synth instead of falling back to AWS_MANAGED', () => {
+		assert.throws(
+			() => resolve({ encryption: 'bogus' as unknown as 'aws-managed' }),
+			new RegExp(`Unrecognized encryption 'bogus'.*${HINT}`),
 		);
 	});
 
-	test('a non-branded object warns (isKmsKeyRef discriminant rejects it)', () => {
-		const { stack, result } = resolve({ encryption: { keyArn: 'x' } as unknown as ExternalKmsKeyRef });
-		assert.strictEqual(result.encryption, TableEncryption.AWS_MANAGED);
-		Annotations.fromStack(stack).hasWarning('*', Match.stringLikeRegexp(`ack: ${PREFIX}:UnknownEncryption`));
+	test('a non-branded object fails the synth (isKmsKeyRef discriminant rejects it)', () => {
+		assert.throws(
+			() => resolve({ encryption: { keyArn: 'x' } as unknown as ExternalKmsKeyRef }),
+			/Unrecognized encryption '\{"keyArn":"x"\}'/,
+		);
 	});
 });
 

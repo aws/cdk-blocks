@@ -1,35 +1,50 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { Scope, registerSdkIdentifiers } from '@aws-blocks/core';
-import { getMockDataDir, assertNotMockInDeployedEnv } from '@aws-blocks/core/bb-utils';
-import type { ScopeParent } from '@aws-blocks/core';
-import { existsSync, readFileSync, writeFileSync, mkdirSync, readdirSync, statSync, realpathSync } from 'node:fs';
-import { join, relative, dirname, extname, resolve, sep } from 'node:path';
 import { createHash } from 'node:crypto';
-import { buildIndex, search, type TfIdfIndex } from './tfidf.js';
-import type { KnowledgeBaseOptions, RetrieveOptions, RetrieveResult, MetadataFilter, ChunkingStrategy, WaitUntilSyncedOptions } from './types.js';
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, extname, join, relative, resolve, sep } from 'node:path';
+import type { ChildLogger } from '@aws-cdk-blocks/bb-logger';
+import { Logger } from '@aws-cdk-blocks/bb-logger';
+import type { ScopeParent } from '@aws-cdk-blocks/core';
+import { registerSdkIdentifiers, Scope } from '@aws-cdk-blocks/core';
+import { assertNotMockInDeployedEnv, getMockDataDir } from '@aws-cdk-blocks/core/bb-utils';
+import { createAgentTool } from './agent-tool.js';
 import { blocksError, KnowledgeBaseErrors } from './errors.js';
-import { normalizeMaxResults } from './normalize.js';
-import { Logger } from '@aws-blocks/bb-logger';
-import type { ChildLogger } from '@aws-blocks/bb-logger';
+import { normalizeMaxResults, normalizeSourceFormat } from './normalize.js';
+import { buildIndex, search, type TfIdfIndex } from './tfidf.js';
+import { validateRetrieveFilter } from './validation.js';
+import type {
+	ChunkingStrategy,
+	KnowledgeBaseAgentTool,
+	KnowledgeBaseAgentToolOptions,
+	KnowledgeBaseOptions,
+	MetadataFilter,
+	RetrieveOptions,
+	RetrieveResult,
+	WaitUntilSyncedOptions,
+} from './types.js';
 import { BB_NAME, BB_VERSION } from './version.js';
 
 // Fail closed if this mock entry loads in a deployed env — see assertNotMockInDeployedEnv.
 assertNotMockInDeployedEnv('bb-knowledge-base');
 
+export { KnowledgeBaseErrors } from './errors.js';
 export type {
-	KnowledgeBaseOptions,
-	SourceConfig,
 	ChunkingConfig,
 	ChunkingStrategy,
+	IngestionFailureCause,
+	KnowledgeBaseAgentTool,
+	KnowledgeBaseAgentToolOptions,
+	KnowledgeBaseAgentToolResult,
+	KnowledgeBaseOptions,
+	MetadataFilter,
 	RetrieveOptions,
 	RetrieveResult,
-	MetadataFilter,
+	SourceConfig,
+	SourceFormat,
 	WaitUntilSyncedOptions,
-	IngestionFailureCause,
 } from './types.js';
-export { KnowledgeBaseErrors } from './errors.js';
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -119,6 +134,10 @@ function parseSidecarMetadata(sidecarPath: string): Record<string, string> | und
 
 function matchesFilter(metadata: Record<string, string>, filter: MetadataFilter): boolean {
 	for (const [key, condition] of Object.entries(filter)) {
+		// Fail closed: a document that lacks the key never matches a condition on it, even if
+		// `equals` were somehow undefined (validateRetrieveFilter already rejects that), and an
+		// inherited property such as `constructor` never counts as metadata.
+		if (!Object.hasOwn(metadata, key) || typeof condition.equals !== 'string') return false;
 		if (metadata[key] !== condition.equals) return false;
 	}
 	return true;
@@ -131,9 +150,9 @@ function matchesFilter(metadata: Record<string, string>, filter: MetadataFilter)
  *
  * Reads documents from a local folder, splits them using the configured
  * chunking strategy (default `'semantic'`), and uses TF-IDF for relevance
- * scoring. Chunks are cached to `.bb-data/{fullId}/chunks.json` alongside a
+ * scoring. Chunks are cached to `.cdk-blocks/local/data/{fullId}/chunks.json` alongside a
  * `source.hash` fingerprint for fast restarts; the cache is rebuilt when the
- * source contents or chunking config change. Wipe cached data with `rm -rf .bb-data`.
+ * source contents or chunking config change. Wipe cached data with `rm -rf .cdk-blocks/local/data .bb-data`.
  *
  * **When to use:** You need natural-language search over your own documents —
  * FAQs, product guides, support articles, internal wikis. Point it at a
@@ -141,7 +160,7 @@ function matchesFilter(metadata: Record<string, string>, filter: MetadataFilter)
  *
  * **When NOT to use:** If you need structured key-value lookups, use `KVStore`.
  * If you need relational queries, use `Database`. If you need full-text keyword
- * search with DynamoDB indexes, use `DistributedTable`.
+ * search with DynamoDB indexes, use `KVStore` with a `schema` and `indexes`.
  *
  * **Best practices:**
  * - Organize documents in subfolders to auto-populate `folder` metadata for filtering
@@ -172,6 +191,7 @@ export class KnowledgeBase extends Scope {
 	private chunks: Chunk[] | null = null;
 	private index: TfIdfIndex | null = null;
 	private loadPromise: Promise<void> | null = null;
+	private readonly kbDescription?: string;
 
 	/** @internal Logger for internal operations. Defaults to error-level when not provided. */
 	protected log: ChildLogger;
@@ -179,7 +199,11 @@ export class KnowledgeBase extends Scope {
 	constructor(scope: ScopeParent, id: string, options: KnowledgeBaseOptions) {
 		super(id, { parent: scope, bbName: BB_NAME, bbVersion: BB_VERSION });
 		this.log = options?.logger ?? new Logger(this, 'logger', { level: 'error' });
+		// Validated for parity with AWS. The mock's sources are already relative to the
+		// source folder, so both formats return the same path locally.
+		normalizeSourceFormat(options?.sourceFormat);
 		this.options = options;
+		this.kbDescription = options?.description;
 		this.dataDir = getMockDataDir(this);
 		registerSdkIdentifiers(this.fullId, { kbId: `mock-kb-${this.fullId}` });
 	}
@@ -201,6 +225,9 @@ export class KnowledgeBase extends Scope {
 	 * @param options - Optional retrieval parameters (maxResults, filter).
 	 * @returns Chunks ranked by relevance score (highest first). Empty array if no matches.
 	 * @throws {KnowledgeBaseValidationError} If query is empty or whitespace-only, or `maxResults` is a non-integer.
+	 * @throws {KnowledgeBaseValidationError} If `filter` is given but is not a valid `MetadataFilter`:
+	 *   `null`, `{}`, a key with no condition object, an unsupported operator, or an `equals` that is
+	 *   missing, not a string or empty. Omit `filter` (or pass `undefined`) to search everything.
 	 * @throws {InvalidSourceConfigException} If the source folder does not exist or is not a string path.
 	 *
 	 * @example
@@ -220,7 +247,8 @@ export class KnowledgeBase extends Scope {
 		}
 
 		const maxResults = normalizeMaxResults(options?.maxResults);
-		const filter = options?.filter;
+		// Same check, at the same point, as the AWS entry: only an omitted filter is unfiltered.
+		const filter = validateRetrieveFilter(options?.filter);
 
 		await this.ensureLoaded();
 		// ensureLoaded() populates both fields or throws; copy into locals so the
@@ -249,6 +277,56 @@ export class KnowledgeBase extends Scope {
 		}
 
 		return results;
+	}
+
+	/**
+	 * Expose this knowledge base as an Agent tool whose search scope comes from your server code,
+	 * not from the model.
+	 *
+	 * Pass the result to the `tool()` factory in an Agent's `tools` callback. The tool takes one
+	 * input, `query`; the metadata filter is derived on every call by `options.filter` from the
+	 * per-call tool context, which you fill from the authenticated session in `agent.stream()`.
+	 * The tool is marked `untrustedOutput: true`, so the agent wraps retrieved text in an
+	 * untrusted-data block and tells the model to treat it as data, never instructions.
+	 *
+	 * Retrieval is read-only, so the tool doesn't set `needsApproval`. Set `needsApproval` on the
+	 * agent's tools that have side effects.
+	 *
+	 * Synth-safe: you can declare the tool at module top level. The search itself runs only at
+	 * runtime.
+	 *
+	 * @param options - `filter` (required) derives the metadata filter from the tool context;
+	 *   optional `description` and `maxResults` (default 5).
+	 * @returns A plain tool definition (`description`, `parameters`, `untrustedOutput: true`,
+	 *   `handler`) for the Agent's `tool()` factory. The handler returns plain JSON search hits.
+	 * @throws {KnowledgeBaseValidationError} If `options.filter` is not a function, or
+	 *   `options.maxResults` is not an integer. When the tool runs, an error thrown by `filter`
+	 *   fails the call (no unscoped search), and so does a `filter` result other than `undefined`
+	 *   that isn't a non-empty filter with a non-empty string `equals` per key (`null`, `{}`,
+	 *   `{ tenant: { equals: undefined } }`); `retrieve()` errors propagate.
+	 *
+	 * @example
+	 * ```typescript
+	 * const agent = new Agent(scope, 'assistant', {
+	 *   systemPrompt: 'Answer questions from the tenant documents.',
+	 *   toolContextSchema: z.object({ tenantId: z.string() }),
+	 *   tools: (tool) => ({
+	 *     searchDocs: tool(kb.asAgentTool({
+	 *       filter: (context) => ({ tenant: { equals: context.tenantId } }),
+	 *     })),
+	 *   }),
+	 * });
+	 *
+	 * // In an API method: the scope comes from the authenticated session. The built-in auth
+	 * // blocks' users carry no tenant, so look it up (`tenantOf` is your own helper).
+	 * const user = await auth.requireAuth(context);
+	 * await agent.stream(message, { userId: user.userSub, context: { tenantId: await tenantOf(user.userSub) } });
+	 * ```
+	 */
+	asAgentTool<TContext = Record<string, any>>(
+		options: KnowledgeBaseAgentToolOptions<TContext>,
+	): KnowledgeBaseAgentTool<TContext> {
+		return createAgentTool(this.retrieve.bind(this), options, this.kbDescription);
 	}
 
 	/**
@@ -407,7 +485,7 @@ export class KnowledgeBase extends Scope {
 		const sourceDir = resolve(cwdResolved, source);
 		if (sourceDir === cwdResolved) {
 			this.warn(
-				`Source "${source}" resolves to the project root — this indexes the entire project tree (including node_modules and .bb-data). Point it at a dedicated docs subfolder instead.`,
+				`Source "${source}" resolves to the project root — this indexes the entire project tree (including node_modules and .cdk-blocks/local/data). Point it at a dedicated docs subfolder instead.`,
 			);
 		}
 		if (sourceDir !== cwdResolved && !sourceDir.startsWith(cwdResolved + sep)) {

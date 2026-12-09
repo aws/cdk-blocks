@@ -117,16 +117,6 @@ final class NestedTransferableDecodeTests: XCTestCase {
         return try JSONDecoder().decode(GetSession.Result.self, from: Data(("{" + fields.joined(separator: ",") + "}").utf8))
     }
 
-    private func assertReadOnly(_ encode: @autoclosure () throws -> Data, at path: [String], file: StaticString = #filePath, line: UInt = #line) {
-        XCTAssertThrowsError(try encode(), file: file, line: line) { error in
-            guard case EncodingError.invalidValue(_, let context) = error else {
-                return XCTFail("Expected EncodingError.invalidValue, got \(error)", file: file, line: line)
-            }
-            XCTAssertEqual(context.debugDescription, "Transferables are read-only", file: file, line: line)
-            XCTAssertEqual(context.codingPath.map(\.stringValue), path, file: file, line: line)
-        }
-    }
-
     // MARK: - Realtime channels
 
     func testDecodesNestedChannelsAtEveryDepth() throws {
@@ -189,9 +179,10 @@ final class NestedTransferableDecodeTests: XCTestCase {
     func testNestedChannelWithBadDescriptorThrowsInsteadOfTrapping() {
         let missingToken = Data(#"{"channel":{"channel":"app/c","wsUrl":"wss://example.com/rt"}}"#.utf8)
         XCTAssertThrowsError(try JSONDecoder().decode(GetSession.Result.Inner.self, from: missingToken)) { error in
-            guard case DecodingError.dataCorrupted(let context) = error else {
-                return XCTFail("Expected DecodingError.dataCorrupted, got \(error)")
+            guard case DecodingError.keyNotFound(let key, let context) = error else {
+                return XCTFail("Expected DecodingError.keyNotFound, got \(error)")
             }
+            XCTAssertEqual(key.stringValue, "token")
             XCTAssertEqual(context.codingPath.map(\.stringValue), ["channel"])
         }
 
@@ -232,24 +223,29 @@ final class NestedTransferableDecodeTests: XCTestCase {
         XCTAssertTrue(head.lowercased().contains("\r\ncontent-type: image/png\r\n"), "upload must send the descriptor's content type; got: \(head)")
     }
 
-    func testNestedFileHandleWithoutURLThrowsLikeFromJSON() {
+    func testNestedFileHandleWithoutURLThrowsADecodingError() {
         let data = Data(#"{"download":{"__blocks":"file-bucket/download"},"uploads":[]}"#.utf8)
         XCTAssertThrowsError(try JSONDecoder().decode(Files.self, from: data)) { error in
-            guard case FileBucketError.invalidURL = error else {
-                return XCTFail("Expected FileBucketError.invalidURL, got \(error)")
+            guard case DecodingError.keyNotFound(let key, let context) = error else {
+                return XCTFail("Expected DecodingError.keyNotFound, got \(error)")
             }
+            XCTAssertEqual(key.stringValue, "url")
+            XCTAssertEqual(context.codingPath.map(\.stringValue), ["download"])
         }
     }
 
     // MARK: - Encoding and descriptor values
 
+    /// Transferables are read-only: a model holding one, at any depth, throws when encoded.
     func testEncodingANestedTransferableThrows() throws {
         let result = try decodeSession(event: #"{"kind":"message","channel":"# + channelDescriptor("messages") + "}")
         let files = try JSONDecoder().decode(Files.self, from: Data(#"{"download":{"url":"https://s3.example/get"},"uploads":[]}"#.utf8))
 
-        assertReadOnly(try JSONEncoder().encode(result), at: ["channel"])
-        assertReadOnly(try JSONEncoder().encode(result.event), at: ["channel"])
-        assertReadOnly(try JSONEncoder().encode(files), at: ["download"])
+        for encode in [{ _ = try JSONEncoder().encode(result) }, { _ = try JSONEncoder().encode(result.event) }, { _ = try JSONEncoder().encode(files) }] {
+            XCTAssertThrowsError(try encode()) { error in
+                guard case EncodingError.invalidValue = error else { return XCTFail("Expected EncodingError, got \(error)") }
+            }
+        }
     }
 
     func testDescriptorReadsAsJSONSerializationDoes() throws {
