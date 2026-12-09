@@ -43,16 +43,11 @@ async function roleCheck(api: typeof apiType, role: Parameters<typeof apiType.au
 	}
 }
 
-/**
- * @param getAdmin Where the suite gets the `testSupport` client and secret.
- *   Defaults to the deployed build's. `auth-cognito-admin-stale-read.test.ts`
- *   passes an in-memory one to run the suite offline.
- */
-export function authCognitoAdminTests(getApi: () => typeof apiType, getAdmin: typeof getTestSupport = getTestSupport) {
+export function authCognitoAdminTests(getApi: () => typeof apiType) {
 	describe('Auth admin surface — authC (sandbox)', { skip: !isSandbox && 'sandbox not deployed' }, () => {
 		test('admin.createUser → setUserPassword → signIn works end-to-end', async () => {
 			const api = getApi();
-			const { testSupport: admin, secret } = await getAdmin();
+			const { testSupport: admin, secret } = await getTestSupport();
 			const u = uniqueUser();
 			const created = await admin.authCAdminCreateUser(secret, u, PW);
 			assert.strictEqual(created.username, u);
@@ -67,7 +62,7 @@ export function authCognitoAdminTests(getApi: () => typeof apiType, getAdmin: ty
 
 		test('admin.addUserToGroup → requireRole(admins) succeeds on a fresh token', async () => {
 			const api = getApi();
-			const { testSupport: admin, secret } = await getAdmin();
+			const { testSupport: admin, secret } = await getTestSupport();
 			const u = uniqueUser();
 			await admin.authCAdminCreateUser(secret, u, PW);
 			await admin.authCAdminSetPassword(secret, u, PW);
@@ -91,7 +86,7 @@ export function authCognitoAdminTests(getApi: () => typeof apiType, getAdmin: ty
 
 		test('requireRole reads live membership — group change hits an existing session without re-login', async () => {
 			const api = getApi();
-			const { testSupport: admin, secret } = await getAdmin();
+			const { testSupport: admin, secret } = await getTestSupport();
 			const u = uniqueUser();
 			await admin.authCAdminCreateUser(secret, u, PW);
 			await admin.authCAdminSetPassword(secret, u, PW);
@@ -116,9 +111,13 @@ export function authCognitoAdminTests(getApi: () => typeof apiType, getAdmin: ty
 
 			// Revoke on the same live session — access must drop with no re-login
 			// (the stale claim would still say 'admins'), once the live read reflects
-			// the removal.
+			// the removal. The budget is tight on purpose: the lag CI has seen is
+			// under a second, and a longer wait would hide a cache that keeps a
+			// removed role for several seconds.
 			await admin.authCAdminRemoveFromGroup(secret, u, 'admins');
-			const revoked = await pollForCognitoRead(() => roleCheck(api, 'admins'), (r) => r === null);
+			const revoked = await pollForCognitoRead(() => roleCheck(api, 'admins'), (r) => r === null, {
+				maxMs: 3000,
+			});
 			assert.strictEqual(revoked, null, 'removal must lock the live session out without a re-login');
 
 			await admin.authCAdminDeleteUser(secret, u);
@@ -126,7 +125,7 @@ export function authCognitoAdminTests(getApi: () => typeof apiType, getAdmin: ty
 
 		test('requireRole fails closed with 403 (not 404) when the user is deleted mid-session', async () => {
 			const api = getApi();
-			const { testSupport: admin, secret } = await getAdmin();
+			const { testSupport: admin, secret } = await getTestSupport();
 			const u = uniqueUser();
 			await admin.authCAdminCreateUser(secret, u, PW);
 			await admin.authCAdminSetPassword(secret, u, PW);
@@ -151,7 +150,7 @@ export function authCognitoAdminTests(getApi: () => typeof apiType, getAdmin: ty
 
 		test('admin.revokeUserSessions revokes Cognito refresh tokens (succeeds end-to-end)', async () => {
 			const api = getApi();
-			const { testSupport: admin, secret } = await getAdmin();
+			const { testSupport: admin, secret } = await getTestSupport();
 			const u = uniqueUser();
 			await admin.authCAdminCreateUser(secret, u, PW);
 			await admin.authCAdminSetPassword(secret, u, PW);
@@ -174,7 +173,7 @@ export function authCognitoAdminTests(getApi: () => typeof apiType, getAdmin: ty
 
 		test('admin.disableUser blocks signIn; enableUser restores it', async () => {
 			const api = getApi();
-			const { testSupport: admin, secret } = await getAdmin();
+			const { testSupport: admin, secret } = await getTestSupport();
 			const u = uniqueUser();
 			await admin.authCAdminCreateUser(secret, u, PW);
 			await admin.authCAdminSetPassword(secret, u, PW);
@@ -194,7 +193,7 @@ export function authCognitoAdminTests(getApi: () => typeof apiType, getAdmin: ty
 
 		test('admin.deleteUser removes the user and its group membership', async () => {
 			const api = getApi();
-			const { testSupport: admin, secret } = await getAdmin();
+			const { testSupport: admin, secret } = await getTestSupport();
 			const u = uniqueUser();
 			await admin.authCAdminCreateUser(secret, u, PW);
 			await admin.authCAdminSetPassword(secret, u, PW);
@@ -207,7 +206,7 @@ export function authCognitoAdminTests(getApi: () => typeof apiType, getAdmin: ty
 		// ── Gap 1: typed reads round-trip real Cognito data ──────────────────
 		test('admin.getUser round-trips custom attribute + group membership', async () => {
 			const api = getApi();
-			const { testSupport: admin, secret } = await getAdmin();
+			const { testSupport: admin, secret } = await getTestSupport();
 			const u = uniqueUser();
 			await admin.authCAdminCreateUserWithDept(secret, u, PW, 'engineering');
 			await admin.authCAdminAddToGroup(secret, u, 'admins');
@@ -228,7 +227,7 @@ export function authCognitoAdminTests(getApi: () => typeof apiType, getAdmin: ty
 		// ── Gap 4: scan filter is executed by Cognito (ListUsers Filter) ─────
 		test('admin.scan with a startsWith filter narrows to matching users', async () => {
 			const api = getApi();
-			const { testSupport: admin, secret } = await getAdmin();
+			const { testSupport: admin, secret } = await getTestSupport();
 			const prefix = `scanflt-${uniqueUser()}`;
 			const a = `${prefix}-alpha`;
 			const b = `${prefix}-beta`;
