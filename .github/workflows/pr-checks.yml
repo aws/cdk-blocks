@@ -117,12 +117,14 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      # Inline, not .github/actions/npm-install: this job checks out the PR head,
+      # so a local action would come from a head that may predate it.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: '.nvmrc'
           cache: npm
 
-      - run: npm ci
+      - run: npm ci --prefer-offline --no-audit --no-fund
 
       - name: Sync block docs (prebuild step)
         run: node scripts/gen-block-docs.mjs
@@ -208,7 +210,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: '.nvmrc'
           cache: npm
@@ -233,17 +235,14 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version-file: '.nvmrc'
-          cache: npm
-
       # Pin a fixed CDK Blocks CLI telemetry installation ID for CI e2e runs so this
       # traffic is consistent and identifiable (and can be excluded from product
       # usage metrics).
       - uses: ./.github/actions/seed-telemetry-id
 
-      - run: npm ci
+      # node_modules from main's cache for this lockfile and these manifests, or
+      # npm ci on a miss (.github/actions/npm-install).
+      - uses: ./.github/actions/npm-install
 
       - name: Lint (advisory — annotations only, non-blocking)
         run: npm run lint
@@ -271,6 +270,21 @@ jobs:
 
       - name: Build
         run: npm run build
+
+      # Build (Hosting) in pr-e2e-hosting.yml ships only untracked files and
+      # fails when the build rewrote a tracked one (a generated source committed
+      # stale). This catches it on every PR, fork PRs included, in the PR that
+      # causes it. The two files next build rewrites in the admin UI are left
+      # out: build:e2e, which Build (Hosting) runs, does not build the admin UI,
+      # and a Next.js bump that changes them should not fail this check.
+      - name: Check the build changed no tracked file
+        run: |
+          paths=(. ':!packages/admin-ui/next-env.d.ts' ':!packages/admin-ui/tsconfig.json')
+          if ! git diff --quiet -- "${paths[@]}"; then
+            echo "::error::The build changed tracked files; commit the regenerated files:"
+            git diff --name-only -- "${paths[@]}"
+            exit 1
+          fi
 
       - name: Check aws-blocks exports consistency
         run: npm run check:exports-consistency
@@ -374,6 +388,12 @@ jobs:
       - name: Test the Amplify sandbox sweep
         run: node --test scripts/ci/amplify-sweep.test.mjs
 
+      # The stale-stack sweeper spaces and caps the deletes of stacks that own a
+      # REST API, and retains a stuck stack's REST API only once it has been
+      # DELETE_FAILED for over an hour.
+      - name: Test the stale stack sweep
+        run: node --test scripts/ci/stack-sweep.test.mjs
+
       # No required check may pass when a job it depends on fails or is
       # cancelled (GitHub counts a skipped required check as passing).
       - name: Test the required checks' failure paths
@@ -439,8 +459,23 @@ jobs:
       - name: Test the orphaned log group sweep
         run: node --test scripts/ci/sweep-log-groups.test.mjs
 
+      # The scheduled stack cleanup (cleanup-stacks.yml) deletes orphaned CloudFront
+      # response headers policies with this step; it must never delete one a stack
+      # still owns, such as a deploy's whose distribution isn't created yet.
+      - name: Test the orphaned response headers policy sweep
+        run: node --test scripts/ci/sweep-response-headers-policies.test.mjs
+
       - name: Test the unit test runner and sharding
         run: node --test scripts/test-unit.test.mjs scripts/ci/unit-test-shard.test.mjs
+
+      # The node_modules cache key and paths (.github/actions/npm-install) must
+      # cover every workspace npm ci installs.
+      - name: Test the node_modules cache key and paths
+        run: node --test scripts/ci/npm-install-cache.test.mjs
+
+      # Runs save-build's pack step with this runner's GNU tar.
+      - name: Test the build output pack
+        run: node --test scripts/ci/save-build.test.mjs
 
       - name: Pack for local registry
         run: npm run publish:local
@@ -470,17 +505,14 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version-file: '.nvmrc'
-          cache: npm
-
       # Pin a fixed CDK Blocks CLI telemetry installation ID for CI e2e runs so this
       # traffic is consistent and identifiable (and can be excluded from product
       # usage metrics).
       - uses: ./.github/actions/seed-telemetry-id
 
-      - run: npm ci
+      # node_modules from main's cache for this lockfile and these manifests, or
+      # npm ci on a miss (.github/actions/npm-install).
+      - uses: ./.github/actions/npm-install
 
       - name: Build
         run: npm run build
@@ -572,17 +604,14 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version-file: '.nvmrc'
-          cache: npm
-
       # Pin a fixed CDK Blocks CLI telemetry installation ID for CI e2e runs so this
       # traffic is consistent and identifiable (and can be excluded from product
       # usage metrics).
       - uses: ./.github/actions/seed-telemetry-id
 
-      - run: npm ci
+      # node_modules from main's cache for this lockfile and these manifests, or
+      # npm ci on a miss (.github/actions/npm-install).
+      - uses: ./.github/actions/npm-install
 
       - name: Build
         run: npm run build
@@ -628,14 +657,17 @@ jobs:
 
   e2e-templates:
     name: E2E Templates
-    needs: [build-and-test-local, detect-changes]
-    # Required check: see "Check that Detect Changes succeeded" below. Only
-    # that branch uses always(); the run branch keeps success(), so the job
-    # still skips when Build, Unit Tests, E2E Local did not pass (that check is
-    # required itself) or when the run is cancelled.
+    # No build-and-test-local edge, as in the AWS E2E jobs (see pr-e2e.yml):
+    # the only local output it uses is the dist-registry artifact, which Local
+    # Build and Checks uploads, so it doesn't wait for the unit test shards
+    # and Local E2E.
+    needs: [local-build, detect-changes]
+    # Required check: see the two "Check that ... succeeded" steps below. Only
+    # that branch uses always(); the run branch keeps success(), so a cancelled
+    # run still cancels the suite.
     if: >-
       github.event.pull_request.head.repo.full_name == github.repository &&
-      ((always() && needs.detect-changes.result != 'success') ||
+      ((always() && (needs.detect-changes.result != 'success' || needs.local-build.result != 'success')) ||
        (success() && contains(fromJSON(needs.detect-changes.outputs.e2e-run), 'templates')))
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -658,21 +690,34 @@ jobs:
           echo "::error::The head commit's E2E trailer leaves out this job, but this PR's changes call for it. Push a commit without the trailer before merging."
           exit 1
 
+      # Local Build and Checks is not a required check, so without this step a
+      # failed or cancelled local-build would skip this job, and a skipped
+      # required check counts as passing. Build, Unit Tests, E2E Local would
+      # still block the merge; this keeps each required check failing on its
+      # own.
+      - name: Check that Local Build and Checks succeeded
+        if: always() && needs.local-build.result != 'success'
+        env:
+          RESULT: ${{ needs.local-build.result }}
+        run: |
+          echo "::error::Local Build and Checks ended $RESULT, so there is no dist-registry artifact to test. Re-run the failed jobs."
+          exit 1
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      # No npm ci: the driver (scripts/ci/templates-e2e.mjs) and the local
+      # registry it serves dist-registry/ from use only Node built-ins, and each
+      # scaffolded app installs its own dependencies from that registry.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: '.nvmrc'
-          cache: npm
 
       # Pin a fixed CDK Blocks CLI telemetry installation ID for CI e2e runs so this
       # traffic is consistent and identifiable (and can be excluded from product
       # usage metrics).
       - uses: ./.github/actions/seed-telemetry-id
-
-      - run: npm ci
 
       - name: Download registry artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -691,14 +736,14 @@ jobs:
   # real Windows deploy smoke stays in windows-e2e.yml (scheduled).
   e2e-templates-windows:
     name: E2E Templates (Windows)
-    needs: [build-and-test-local, detect-changes]
-    # Required check: see "Check that Detect Changes succeeded" below. Only
-    # that branch uses always(); the run branch keeps success(), so the job
-    # still skips when Build, Unit Tests, E2E Local did not pass (that check is
-    # required itself) or when the run is cancelled.
+    # Needs local-build, not build-and-test-local, as e2e-templates does.
+    needs: [local-build, detect-changes]
+    # Required check: see the two "Check that ... succeeded" steps below. Only
+    # that branch uses always(); the run branch keeps success(), so a cancelled
+    # run still cancels the suite.
     if: >-
       github.event.pull_request.head.repo.full_name == github.repository &&
-      ((always() && needs.detect-changes.result != 'success') ||
+      ((always() && (needs.detect-changes.result != 'success' || needs.local-build.result != 'success')) ||
        (success() && contains(fromJSON(needs.detect-changes.outputs.e2e-run), 'templates-windows')))
     runs-on: windows-latest
     timeout-minutes: 60
@@ -723,21 +768,36 @@ jobs:
           echo "::error::The head commit's E2E trailer leaves out this job, but this PR's changes call for it. Push a commit without the trailer before merging."
           exit 1
 
+      # Local Build and Checks is not a required check, so without this step a
+      # failed or cancelled local-build would skip this job, and a skipped
+      # required check counts as passing. Build, Unit Tests, E2E Local would
+      # still block the merge; this keeps each required check failing on its
+      # own.
+      - name: Check that Local Build and Checks succeeded
+        if: always() && needs.local-build.result != 'success'
+        # $RESULT is a shell variable only in bash; the runner defaults to PowerShell.
+        shell: bash
+        env:
+          RESULT: ${{ needs.local-build.result }}
+        run: |
+          echo "::error::Local Build and Checks ended $RESULT, so there is no dist-registry artifact to test. Re-run the failed jobs."
+          exit 1
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      # No npm ci: the driver (scripts/ci/templates-e2e.mjs) and the local
+      # registry it serves dist-registry/ from use only Node built-ins, and each
+      # scaffolded app installs its own dependencies from that registry.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: '.nvmrc'
-          cache: npm
 
       # Pin a fixed CDK Blocks CLI telemetry installation ID for CI e2e runs so this
       # traffic is consistent and identifiable (and can be excluded from product
       # usage metrics).
       - uses: ./.github/actions/seed-telemetry-id
-
-      - run: npm ci
 
       - name: Download registry artifact
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
