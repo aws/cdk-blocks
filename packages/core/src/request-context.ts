@@ -6,12 +6,13 @@
 // trusted-forwarded-host gate used when building absolute request URLs.
 
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { PUBLIC_HOSTS_CONFIG_KEY } from './constants.js';
 
 /**
  * AsyncLocalStorage that carries the inbound HTTP request cookies through
  * the call stack. SSR frameworks (Next.js Server Components) can read this
  * via `requestCookies.getStore()` to forward auth cookies when calling the
- * Blocks API server-side.
+ * CDK Blocks API server-side.
  *
  * Also registered on `globalThis.__BLOCKS_REQUEST_COOKIES_STORE__` so the
  * client bundle can access it without importing node:async_hooks.
@@ -34,7 +35,7 @@ export const requestClientUserAgent = new AsyncLocalStorage<string | undefined>(
  * to every log line), so everything one request logs can be correlated.
  *
  * Registered on `globalThis.__BLOCKS_REQUEST_ID_STORE__` and read from there, so
- * a Building Block that resolves its own copy of `@aws-blocks/core` still sees
+ * a Building Block that resolves its own copy of `@aws-cdk-blocks/core` still sees
  * the store the handler populated.
  */
 const REQUEST_ID_STORE_KEY = '__BLOCKS_REQUEST_ID_STORE__';
@@ -54,7 +55,7 @@ globalStores[REQUEST_ID_STORE_KEY] = requestIdStore;
  * Lambda this is the invocation's `awsRequestId` (the id in the function's
  * `START`/`END`/`REPORT` log lines). The local dev server sets none.
  *
- * Exported for Building Block authors from `@aws-blocks/core/bb-utils`.
+ * Exported for Building Block authors from `@aws-cdk-blocks/core/bb-utils`.
  */
 export function currentRequestId(): string | undefined {
   const id = requestIdStore.getStore();
@@ -92,4 +93,51 @@ export function isLoopbackForwardedHost(forwardedHost: string | undefined): bool
     return false;
   }
   return LOOPBACK_HOSTNAMES.has(hostname);
+}
+
+/**
+ * The parsed {@link PUBLIC_HOSTS_CONFIG_KEY} list, re-parsed only when the variable
+ * changes: exact hosts, and the `.example.com` suffix of each wildcard alias
+ * (`*.example.com`).
+ */
+let publicHosts: { raw: string; exact: ReadonlySet<string>; wildcardSuffixes: readonly string[] } | undefined;
+
+/** One DNS label: letters, digits and inner hyphens, at most 63 characters. */
+const DNS_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
+/**
+ * The front-door host a request names in `PUBLIC_HOST_HEADER`, when it is one of
+ * the backend's own CloudFront front-door hosts (the `BLOCKS_PUBLIC_HOSTS` config
+ * the doors register at synth); otherwise `undefined`.
+ *
+ * The header itself proves nothing: the door stamps it, overwriting the viewer's
+ * copy, but the gateway behind the door is reachable directly. Checking it against
+ * the backend's own hosts is what makes it safe to build absolute URLs from — a
+ * forged value can only name another of the app's own domains. One host only,
+ * compared case-insensitively; a list, a port or anything else is not taken.
+ *
+ * A wildcard alias (`*.example.com`) covers what CloudFront serves for it: any
+ * hostname ending in `.example.com`, at any depth, but not `example.com` itself.
+ * Such a host must be a plain DNS name (letters, digits, hyphens and dots).
+ *
+ * @internal Exported for testing only.
+ */
+export function trustedPublicHost(value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  const raw = process.env[PUBLIC_HOSTS_CONFIG_KEY];
+  if (!raw) return undefined;
+  if (publicHosts?.raw !== raw) {
+    const exact = new Set<string>();
+    const wildcardSuffixes: string[] = [];
+    for (const entry of raw.split(',')) {
+      const host = entry.trim().toLowerCase();
+      if (host.startsWith('*.')) wildcardSuffixes.push(host.slice(1));
+      else if (host !== '') exact.add(host);
+    }
+    publicHosts = { raw, exact, wildcardSuffixes };
+  }
+  const host = value.toLowerCase();
+  if (publicHosts.exact.has(host)) return host;
+  const covered = publicHosts.wildcardSuffixes.some((suffix) => host.length > suffix.length && host.endsWith(suffix));
+  return covered && host.split('.').every((label) => DNS_LABEL.test(label)) ? host : undefined;
 }

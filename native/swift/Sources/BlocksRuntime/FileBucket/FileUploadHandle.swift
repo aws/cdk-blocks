@@ -35,16 +35,34 @@ public final class FileUploadHandle: Sendable {
     ///
     /// Expected shape: `{ "url": "https://s3.../presigned-url", "contentType": "image/jpeg" }`
     public static func fromJSON(_ json: [String: Any]) throws -> FileUploadHandle {
-        let (url, contentType) = try parts(of: json)
+        guard let url = json["url"] as? String else {
+            throw TransferableError.invalidDescriptor(blocksType: "file-bucket/upload", missingField: "url")
+        }
+        let contentType = json["contentType"] as? String
         return FileUploadHandle(url: url, contentType: contentType)
     }
 
-    /// The presigned URL and content type a descriptor carries.
-    static func parts(of json: [String: Any]) throws -> (url: String, contentType: String?) {
-        guard let url = json["url"] as? String else {
-            throw FileBucketError.invalidURL("missing 'url' in descriptor")
-        }
-        return (url, json["contentType"] as? String)
+    private enum DescriptorKeys: String, CodingKey {
+        case blocksType = "__blocks"
+        case url
+        case contentType
+    }
+
+    /// Decodes a handle from its `{ "__blocks": "file-bucket/upload", "url": …, "contentType"?: … }` descriptor,
+    /// so a generated model can hold one in a field, an array, a dictionary or an optional.
+    public required convenience init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: DescriptorKeys.self)
+        try TransferableDescriptor.check(container, key: .blocksType, expected: "file-bucket/upload")
+        self.init(
+            url: try container.decode(String.self, forKey: .url),
+            contentType: try container.decodeIfPresent(String.self, forKey: .contentType)
+        )
+    }
+
+    /// Always throws `EncodingError.invalidValue`: transferables are read-only. The conformance exists so a
+    /// generated `Codable` model that holds a handle compiles.
+    public func encode(to encoder: Encoder) throws {
+        throw TransferableDescriptor.readOnly(self, tag: "file-bucket/upload", encoder: encoder)
     }
 
     /// Returns the presigned upload URL.
@@ -53,10 +71,11 @@ public final class FileUploadHandle: Sendable {
     /// Uploads data to the presigned URL.
     ///
     /// - Parameter body: The file content to upload.
-    /// - Throws: `FileBucketError.uploadFailed` on HTTP errors or network failures.
+    /// - Throws: `FileTransferError` on HTTP errors or network failures, carrying the HTTP status in
+    ///   `statusCode`; `TransferableError` if the handle's URL cannot be parsed.
     public func upload(data body: Data) async throws {
         guard let requestURL = URL(string: url) else {
-            throw FileBucketError.invalidURL(url)
+            throw TransferableError.invalidDescriptor(blocksType: "file-bucket/upload", missingField: "url")
         }
 
         var request = URLRequest(url: requestURL)
@@ -71,28 +90,49 @@ public final class FileUploadHandle: Sendable {
             let (_, response) = try await session.data(for: request)
 
             guard let httpResponse = response as? HTTPURLResponse else {
-                throw FileBucketError.uploadFailed("Invalid response", nil)
+                throw FileTransferError(message: "Upload failed: invalid response")
             }
 
             guard (200 ..< 300).contains(httpResponse.statusCode) else {
-                throw FileBucketError.uploadFailed("HTTP \(httpResponse.statusCode)", nil)
+                throw FileTransferError(
+                    message: "Upload failed: HTTP \(httpResponse.statusCode)",
+                    statusCode: httpResponse.statusCode
+                )
             }
 
-            logger.debug("Uploaded \(body.count) bytes to \(requestURL)")
-        } catch let error as FileBucketError {
+            // The presigned URL's query string is its credential, so only scheme, host and path are logged.
+            logger.debug("Uploaded \(body.count) bytes to \(requestURL.redactedForLogging)")
+        } catch let error as FileTransferError {
             throw error
+        } catch let error as TransferableError {
+            throw error
+        } catch let error as CancellationError {
+            throw error
+        } catch let error as URLError where error.code == .cancelled && Task.isCancelled {
+            // A cancelled calling task, as `SessionGate.send` reports it.
+            throw CancellationError()
         } catch {
-            throw FileBucketError.uploadFailed(error.localizedDescription, error)
+            throw FileTransferError(
+                message: "Upload failed: \(error.localizedDescription)",
+                statusCode: nil,
+                underlyingError: error
+            )
         }
     }
 
     /// Uploads a file from disk to the presigned URL.
     ///
+    /// The request's `Content-Length` is the file's size. If the handle was
+    /// created on the server with a `contentLength` option, that size is signed
+    /// into the URL and the upload is rejected unless the file is exactly that
+    /// many bytes.
+    ///
     /// - Parameter fileURL: The local file URL to upload.
-    /// - Throws: `FileBucketError.uploadFailed` on HTTP errors or network failures.
+    /// - Throws: `FileTransferError` on HTTP errors or network failures, carrying the HTTP status in
+    ///   `statusCode`; `TransferableError` if the handle's URL cannot be parsed.
     public func uploadFrom(fileURL: URL) async throws {
         guard let requestURL = URL(string: url) else {
-            throw FileBucketError.invalidURL(url)
+            throw TransferableError.invalidDescriptor(blocksType: "file-bucket/upload", missingField: "url")
         }
 
         var request = URLRequest(url: requestURL)
@@ -106,33 +146,34 @@ public final class FileUploadHandle: Sendable {
             let (_, response) = try await session.upload(for: request, fromFile: fileURL)
 
             guard let httpResponse = response as? HTTPURLResponse else {
-                throw FileBucketError.uploadFailed("Invalid response", nil)
+                throw FileTransferError(message: "Upload failed: invalid response")
             }
 
             guard (200 ..< 300).contains(httpResponse.statusCode) else {
-                throw FileBucketError.uploadFailed("HTTP \(httpResponse.statusCode)", nil)
+                throw FileTransferError(
+                    message: "Upload failed: HTTP \(httpResponse.statusCode)",
+                    statusCode: httpResponse.statusCode
+                )
             }
 
-            logger.debug("Uploaded file \(fileURL.lastPathComponent) to \(requestURL)")
-        } catch let error as FileBucketError {
+            logger.debug("Uploaded file \(fileURL.lastPathComponent) to \(requestURL.redactedForLogging)")
+        } catch let error as FileTransferError {
             throw error
+        } catch let error as TransferableError {
+            throw error
+        } catch let error as CancellationError {
+            throw error
+        } catch let error as URLError where error.code == .cancelled && Task.isCancelled {
+            // A cancelled calling task, as `SessionGate.send` reports it.
+            throw CancellationError()
         } catch {
-            throw FileBucketError.uploadFailed(error.localizedDescription, error)
+            throw FileTransferError(
+                message: "Upload failed: \(error.localizedDescription)",
+                statusCode: nil,
+                underlyingError: error
+            )
         }
     }
 }
 
-// MARK: - Codable
-
-extension FileUploadHandle: Codable {
-    /// Hydrates a handle from its descriptor in a generated result, at any depth, as `fromJSON` does.
-    public convenience init(from decoder: Decoder) throws {
-        let (url, contentType) = try Self.parts(of: TransferableCoding.descriptor(from: decoder))
-        self.init(url: url, contentType: contentType)
-    }
-
-    /// Always throws: transferables are read-only.
-    public func encode(to encoder: Encoder) throws {
-        throw TransferableCoding.readOnlyError(self, encoder)
-    }
-}
+extension FileUploadHandle: Codable {}

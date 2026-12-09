@@ -1,17 +1,17 @@
 # VPC Support — Design
 
-> **Status:** Implemented (PR #286, branch `feat/vpc-pull-pattern`)
+> **Status:** Implemented
 
 ---
 
-**Package:** `@aws-blocks/core` (CDK-level option)
+**Package:** `@aws-cdk-blocks/core` (CDK-level option)
 **AWS Services:** Amazon VPC, EC2 (subnets, NAT gateways, security groups, VPC endpoints)
 
 ---
 
 ## Purpose
 
-Place an AWS Blocks application in a VPC with a single prop on `BlocksStack`/`BlocksBackend`. The framework handles Lambda placement, endpoint provisioning (based on BB requirements), and security group wiring.
+Place an AWS CDK Blocks application in a VPC with a single prop on `BlocksStack`/`BlocksBackend`. The framework handles Lambda placement, endpoint provisioning (based on BB requirements), and security group wiring.
 
 ---
 
@@ -25,7 +25,7 @@ interface BlocksVpcOptions {
   network: ec2.IVpc;
 
   /**
-   * Subnet selection for Lambda and all Blocks-managed compute placement.
+   * Subnet selection for Lambda and all CDK Blocks-managed compute placement.
    * @default { subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS }
    */
   subnets?: ec2.SubnetSelection;
@@ -36,6 +36,15 @@ interface BlocksVpcOptions {
    * @default true
    */
   provisionEndpoints?: boolean;
+
+  /**
+   * Derive the endpoint logical ids from each service's short name, so they
+   * change only when the set of endpoints changes. Recommended for new apps;
+   * leave it off on a stack that already has Blocks-provisioned endpoints
+   * (see VPC.md, "Stable Endpoint IDs").
+   * @default false
+   */
+  stableEndpointIds?: boolean;
 }
 ```
 
@@ -47,7 +56,7 @@ import * as ec2 from 'aws-cdk-lib/aws-ec2';
 
 const vpc = new ec2.Vpc(app, 'AppVpc', { maxAzs: 2, natGateways: 1 });
 
-// Simplest: pass VPC, Blocks provisions endpoints automatically
+// Simplest: pass VPC, CDK Blocks provisions endpoints automatically
 await BlocksStack.create(app, stackName, {
   backendHandlerPath: join(__dirname, 'index.handler.ts'),
   backendCDKPath: join(__dirname, 'index.ts'),
@@ -97,31 +106,45 @@ interface VpcRequirements {
    *  validated at synth against the runtime's resolved placement, fails the
    *  build on a mismatch. */
   requiresEgress?: boolean;
+  /** Security groups of compute the BB provisions itself that must reach the
+   *  CDK Blocks-managed interface endpoints; the framework admits each on the
+   *  endpoint security group (443). Registered after the BB builds them. */
+  endpointClientSecurityGroups?: ec2.ISecurityGroup[];
+  /** Constructs that must not be created before those security groups can reach
+   *  the endpoints; `finalizeVpc` orders each after the endpoints and the rule. */
+  endpointClientDependents?: IConstruct[];
 }
 ```
+
+The last two fields name resources the BB builds itself, so they usually cannot
+go in the `BuildingBlockScope` constructor call: that registration runs before
+the BB has built anything. The BB declares them in a second call once they
+exist, with `registerVpcRequirements` from `@aws-cdk-blocks/core/cdk/internal`,
+which carries no backward-compatibility guarantee unlike the `VpcRequirements`
+type itself. Registrations accumulate, so the second call adds to the first.
 
 ### Per-BB Declarations
 
 | Building Block | VPC requirements |
 |----------------|--------------------------------|
 | bb-kv-store | `{ gatewayEndpoints: [DYNAMODB] }` |
-| bb-distributed-table | `{ gatewayEndpoints: [DYNAMODB] }` |
 | bb-file-bucket | `{ gatewayEndpoints: [S3] }` |
-| bb-data | `{ interfaceEndpoints: [SECRETS_MANAGER, RDS_DATA] }` |
 | bb-async-job | `{ interfaceEndpoints: [SQS] }` |
 | bb-agent | `{ interfaceEndpoints: [BEDROCK_RUNTIME] }` |
 | bb-knowledge-base | `{ interfaceEndpoints: [BEDROCK_RUNTIME] }` |
 | bb-email-client | `{ interfaceEndpoints: [SES] }` |
 | bb-app-setting | `{ interfaceEndpoints: [SSM] }` |
 | bb-realtime | `{ interfaceEndpoints: [APIGATEWAY] }` |
-| bb-auth-cognito | `{ interfaceEndpoints: [SSM] }` |
-| bb-auth-oidc | `{ interfaceEndpoints: [SSM] }` |
-| bb-distributed-data | `{ requiresEgress: true }` (DSQL over public HTTPS needs Lambda egress) |
+| bb-auth | `{ interfaceEndpoints: [SSM] }` |
+| bb-database | `{ requiresEgress: true }` on a `DatabaseCluster` and on a `Database` that owns its cluster (the cluster is reached over its public endpoint, so the Lambda needs egress); `{}` on a `Database` attached to a shared `DatabaseCluster`; `{ interfaceEndpoints: [SECRETS_MANAGER, RDS_DATA] }` on a `LegacyDatabaseCluster` |
+| bb-secret | `{ interfaceEndpoints: [SECRETS_MANAGER] }` |
+| bb-container-compute | `{ requiresVpc: true, requiresEgress: true }`, registered with `registerVpcRequirements` |
+| bb-compute | `{}` |
 
 > CloudWatch Logs is always provisioned by `finalizeVpc` regardless of BB
 > declarations (Lambda needs it for log delivery from within a VPC). The SSM
-> interface endpoint is no longer always-on — it flows from BB requirements
-> (AppSetting and the auth BBs), so an app that uses neither gets no SSM
+> interface endpoint is not always-on: it flows from BB requirements
+> (AppSetting and `Auth`), so an app that uses neither gets no SSM
 > endpoint.
 
 ### Always-Added Endpoints
@@ -135,7 +158,7 @@ SSM is *not* in this list — it is provisioned only when a BB in scope declares
 
 ### Collection and Provisioning
 
-After all BBs are constructed, `finalizeVpc` walks the construct tree, collects all registered gateway and interface endpoints, deduplicates by service name, and provisions them on the VPC. Gateway endpoints are free; interface endpoints cost ~$7.20/month/AZ.
+After all BBs are constructed, `finalizeVpc` reads the registry, collects all registered gateway and interface endpoints, deduplicates by service name, and provisions them on the VPC. Each endpoint's construct id is `VpcGw`/`VpcIf` plus the alphanumerics of the service's full name by default; that name embeds CDK token sequence numbers, so the id can shift between synths. With `stableEndpointIds: true` the id comes from the service short name instead (`VpcGws3`, `VpcIflogs`), and the dedup key is the service name with its tokens removed, so two services that map to the same id fail synth with a duplicate construct id rather than one being skipped. It is opt-in because switching an existing stack replaces its endpoints, and that update fails (see VPC.md). Gateway endpoints are free; interface endpoints cost ~$7.20/month/AZ.
 
 ---
 
@@ -150,7 +173,7 @@ interface VpcContext {
 }
 ```
 
-Set on the scope during `initializeVpc()`. BBs like `bb-data` read this via `getVpcContext(scope)` to discover the shared VPC and place Aurora in the correct subnets.
+Set on the scope during `initializeVpc()`. Blocks that place their own resources in the VPC, such as `bb-lambda-compute` and `bb-container-compute`, read this via `getVpcContext(scope)` to discover the shared VPC and select subnets.
 
 ---
 
@@ -168,21 +191,12 @@ No pre-provisioned endpoints. No Aurora cluster. No security groups beyond defau
 
 The test app provisions its own endpoints via `provisionEndpoints: true`, testing the real auto-detection path end-to-end.
 
-### Per-Test Aurora
-
-The `vpc-smoke` test app instantiates `new Database(scope, 'db')` with **no** `connection` option. The Database BB detects the VPC context and creates its own Aurora Serverless v2 cluster in the shared VPC's isolated subnets. The test runs `SELECT 1` and insert/read operations against this self-provisioned Aurora.
-
-This avoids:
-- A persistent Aurora cluster ($50+/month idle costs)
-- External secret ARN management
-- Cross-stack coupling between test infra and test app
-
 ### Test App Structure
 
 ```
 test-apps/vpc-smoke/
-├── aws-blocks/
-│   ├── index.ts          # Instantiates KVStore, DistributedTable, FileBucket, AsyncJob, AppSetting, Realtime, AuthCognito, Database, Logger, Metrics, Tracer
+├── cdk-blocks/
+│   ├── index.ts          # Instantiates KVStore, FileBucket, AsyncJob, AppSetting, Realtime, Auth, Database, Logger, Metrics, Tracer
 │   ├── index.cdk.ts      # Looks up persistent test VPC, passes vpc: { network: vpc, provisionEndpoints: true }
 │   └── index.handler.ts  # Re-exports BB instances
 └── package.json
@@ -192,15 +206,14 @@ test-apps/vpc-smoke/
 
 ## Phased Implementation
 
-### Phase 1: CDK-level VPC (this PR)
+### Phase 1: CDK-level VPC (implemented)
 
 - `vpc` prop on `BlocksStack` / `BlocksBackend`
 - `VpcRequirements` passed into the `BuildingBlockScope` constructor, collected in a per-stack registry
 - Per-BB endpoint declarations in each BB's CDK constructor
 - Finalization: collect + deduplicate + provision endpoints
 - Lambda placement in private subnets + security group
-- `bb-data` refactor: use shared VPC when available
-- `BlocksVpcOptions`: `{ vpc, subnets?, provisionEndpoints? }`
+- `BlocksVpcOptions`: `{ network, subnets?, provisionEndpoints?, stableEndpointIds? }`
 
 ### Phase 2: Per-handler VPC (after configurable compute)
 
