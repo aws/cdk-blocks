@@ -7,14 +7,15 @@
 
 import type { StandardSchemaV1 } from '@standard-schema/spec';
 import { createHmac, randomBytes } from 'node:crypto';
-import { constantTimeEquals } from '@aws-blocks/core/bb-utils';
+import type { EventEmitter } from 'node:events';
+import { constantTimeEquals } from '@aws-cdk-blocks/core/bb-utils';
 import { RealtimeErrors } from './errors.js';
 
 // Shared from core so every block uses one `blocksError` implementation (single
 // source of the name-as-contract rule). Imported for the runtime callers below
 // and re-exported for other modules; core's `errors.ts` is dependency-free, so
 // it's safe in the aws-runtime bundle.
-import { blocksError } from '@aws-blocks/core';
+import { blocksError } from '@aws-cdk-blocks/core';
 export { blocksError };
 
 export async function validateSchema<T>(schema: StandardSchemaV1<T>, value: unknown): Promise<void> {
@@ -144,6 +145,24 @@ export function validatePublishSize(fullChannel: string, data: unknown): void {
 	}
 }
 
+/**
+ * Deliver a published message to each in-process listener as its own copy.
+ *
+ * A WebSocket subscriber parses its own copy of the JSON frame, so a handler that
+ * mutates its message can't affect other handlers or the publisher. In-process
+ * delivery must match: `EventEmitter.emit` would hand every listener the same
+ * object. Each listener gets a JSON round trip of `data`, the form it would have
+ * after the wire (a `Date` becomes a string, `undefined` properties drop out).
+ * A top-level value JSON can't encode (e.g. `undefined`) arrives as `undefined`,
+ * as it does on the wire, where the envelope omits `data`.
+ */
+export function emitCopies(emitter: EventEmitter, channel: string, data: unknown): void {
+	const json = JSON.stringify(data);
+	for (const listener of emitter.listeners(channel)) {
+		listener(json === undefined ? undefined : JSON.parse(json));
+	}
+}
+
 // ── Token Utilities ─────────────────────────────────────────────────────────
 
 /** Longest principal (user id) a token may carry, in characters. */
@@ -190,6 +209,9 @@ export interface ChannelTokenClaims {
 	sub: string | undefined;
 }
 
+/** Default lifetime of a connect token: the API Gateway maximum connection duration (2 hours). */
+export const CONNECT_TOKEN_TTL_SECONDS = 7200;
+
 /**
  * Mint a channel token. HMAC-SHA256 signed payload with channel path, expiry,
  * issue time, a unique id, and (when given) the principal it is bound to.
@@ -212,9 +234,6 @@ export interface ChannelTokenClaims {
  * for a connection opened with a connect token bound to the same principal.
  * Tokens minted before `iat` and `jti` existed are refused by the validator.
  */
-/** Default lifetime of a connect token: the API Gateway maximum connection duration (2 hours). */
-export const CONNECT_TOKEN_TTL_SECONDS = 7200;
-
 export function mintChannelToken(
 	channel: string,
 	secret: string,

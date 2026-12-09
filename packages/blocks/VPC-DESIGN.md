@@ -4,14 +4,14 @@
 
 ---
 
-**Package:** `@aws-blocks/core` (CDK-level option)
+**Package:** `@aws-cdk-blocks/core` (CDK-level option)
 **AWS Services:** Amazon VPC, EC2 (subnets, NAT gateways, security groups, VPC endpoints)
 
 ---
 
 ## Purpose
 
-Place an AWS Blocks application in a VPC with a single prop on `BlocksStack`/`BlocksBackend`. The framework handles Lambda placement, endpoint provisioning (based on BB requirements), and security group wiring.
+Place an AWS CDK Blocks application in a VPC with a single prop on `BlocksStack`/`BlocksBackend`. The framework handles Lambda placement, endpoint provisioning (based on BB requirements), and security group wiring.
 
 ---
 
@@ -25,7 +25,7 @@ interface BlocksVpcOptions {
   network: ec2.IVpc;
 
   /**
-   * Subnet selection for Lambda and all Blocks-managed compute placement.
+   * Subnet selection for Lambda and all CDK Blocks-managed compute placement.
    * @default { subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS }
    */
   subnets?: ec2.SubnetSelection;
@@ -36,6 +36,15 @@ interface BlocksVpcOptions {
    * @default true
    */
   provisionEndpoints?: boolean;
+
+  /**
+   * Derive the endpoint logical ids from each service's short name, so they
+   * change only when the set of endpoints changes. Recommended for new apps;
+   * leave it off on a stack that already has Blocks-provisioned endpoints
+   * (see VPC.md, "Stable Endpoint IDs").
+   * @default false
+   */
+  stableEndpointIds?: boolean;
 }
 ```
 
@@ -47,7 +56,7 @@ import * as ec2 from 'aws-cdk-lib/aws-ec2';
 
 const vpc = new ec2.Vpc(app, 'AppVpc', { maxAzs: 2, natGateways: 1 });
 
-// Simplest: pass VPC, Blocks provisions endpoints automatically
+// Simplest: pass VPC, CDK Blocks provisions endpoints automatically
 await BlocksStack.create(app, stackName, {
   backendHandlerPath: join(__dirname, 'index.handler.ts'),
   backendCDKPath: join(__dirname, 'index.ts'),
@@ -98,7 +107,7 @@ interface VpcRequirements {
    *  build on a mismatch. */
   requiresEgress?: boolean;
   /** Security groups of compute the BB provisions itself that must reach the
-   *  Blocks-managed interface endpoints; the framework admits each on the
+   *  CDK Blocks-managed interface endpoints; the framework admits each on the
    *  endpoint security group (443). Registered after the BB builds them. */
   endpointClientSecurityGroups?: ec2.ISecurityGroup[];
   /** Constructs that must not be created before those security groups can reach
@@ -110,7 +119,7 @@ interface VpcRequirements {
 The last two fields name resources the BB builds itself, so they usually cannot
 go in the `BuildingBlockScope` constructor call: that registration runs before
 the BB has built anything. The BB declares them in a second call once they
-exist, with `registerVpcRequirements` from `@aws-blocks/core/cdk/internal`,
+exist, with `registerVpcRequirements` from `@aws-cdk-blocks/core/cdk/internal`,
 which carries no backward-compatibility guarantee unlike the `VpcRequirements`
 type itself. Registrations accumulate, so the second call adds to the first.
 
@@ -127,7 +136,10 @@ type itself. Registrations accumulate, so the second call adds to the first.
 | bb-app-setting | `{ interfaceEndpoints: [SSM] }` |
 | bb-realtime | `{ interfaceEndpoints: [APIGATEWAY] }` |
 | bb-auth | `{ interfaceEndpoints: [SSM] }` |
-| bb-database | `{ requiresEgress: true }` on a `DatabaseCluster` and on a `Database` that owns its cluster (the cluster is reached over its public endpoint, so the Lambda needs egress); `{}` on a `Database` attached to a shared `DatabaseCluster` |
+| bb-database | `{ requiresEgress: true }` on a `DatabaseCluster` and on a `Database` that owns its cluster (the cluster is reached over its public endpoint, so the Lambda needs egress); `{}` on a `Database` attached to a shared `DatabaseCluster`; `{ interfaceEndpoints: [SECRETS_MANAGER, RDS_DATA] }` on a `LegacyDatabaseCluster` |
+| bb-secret | `{ interfaceEndpoints: [SECRETS_MANAGER] }` |
+| bb-container-compute | `{ requiresVpc: true, requiresEgress: true }`, registered with `registerVpcRequirements` |
+| bb-compute | `{}` |
 
 > CloudWatch Logs is always provisioned by `finalizeVpc` regardless of BB
 > declarations (Lambda needs it for log delivery from within a VPC). The SSM
@@ -146,7 +158,7 @@ SSM is *not* in this list — it is provisioned only when a BB in scope declares
 
 ### Collection and Provisioning
 
-After all BBs are constructed, `finalizeVpc` walks the construct tree, collects all registered gateway and interface endpoints, deduplicates by service name, and provisions them on the VPC. Gateway endpoints are free; interface endpoints cost ~$7.20/month/AZ.
+After all BBs are constructed, `finalizeVpc` reads the registry, collects all registered gateway and interface endpoints, deduplicates by service name, and provisions them on the VPC. Each endpoint's construct id is `VpcGw`/`VpcIf` plus the alphanumerics of the service's full name by default; that name embeds CDK token sequence numbers, so the id can shift between synths. With `stableEndpointIds: true` the id comes from the service short name instead (`VpcGws3`, `VpcIflogs`), and the dedup key is the service name with its tokens removed, so two services that map to the same id fail synth with a duplicate construct id rather than one being skipped. It is opt-in because switching an existing stack replaces its endpoints, and that update fails (see VPC.md). Gateway endpoints are free; interface endpoints cost ~$7.20/month/AZ.
 
 ---
 
@@ -183,7 +195,7 @@ The test app provisions its own endpoints via `provisionEndpoints: true`, testin
 
 ```
 test-apps/vpc-smoke/
-├── aws-blocks/
+├── cdk-blocks/
 │   ├── index.ts          # Instantiates KVStore, FileBucket, AsyncJob, AppSetting, Realtime, Auth, Database, Logger, Metrics, Tracer
 │   ├── index.cdk.ts      # Looks up persistent test VPC, passes vpc: { network: vpc, provisionEndpoints: true }
 │   └── index.handler.ts  # Re-exports BB instances
@@ -201,7 +213,7 @@ test-apps/vpc-smoke/
 - Per-BB endpoint declarations in each BB's CDK constructor
 - Finalization: collect + deduplicate + provision endpoints
 - Lambda placement in private subnets + security group
-- `BlocksVpcOptions`: `{ vpc, subnets?, provisionEndpoints? }`
+- `BlocksVpcOptions`: `{ network, subnets?, provisionEndpoints?, stableEndpointIds? }`
 
 ### Phase 2: Per-handler VPC (after configurable compute)
 

@@ -27,7 +27,7 @@ import { cf } from './cf_helpers.js';
 import { defineFrontDoor } from './front_door.js';
 import { doorCapabilitiesFor, HostingConstruct, type HostingConstructProps } from './hosting_construct.js';
 
-const API_URL = 'https://abc123.execute-api.us-west-2.amazonaws.com/prod/aws-blocks/api';
+const API_URL = 'https://abc123.execute-api.us-west-2.amazonaws.com/prod/cdk-blocks/api';
 
 const customCloudFrontDoor = defineFrontDoor({
   service: 'my-cdn',
@@ -150,6 +150,16 @@ describe('HostingConstruct — middleware runs only behind the CloudFront door',
       );
     });
   }
+
+  it('names the external middleware build and how to bundle it into the server function', () => {
+    assert.throws(
+      () => synth({ kind: 'alb' }),
+      (e: Error & { resolution?: string }) =>
+        e.name === 'MiddlewareNeedsCloudFrontDoorError' &&
+        /middleware: \{ external: true \}/.test(e.message) &&
+        /remove `middleware: \{ external: true \}`/.test(e.resolution ?? ''),
+    );
+  });
 
   it('CloudFront: builds (the middleware runs at the edge)', () => {
     assert.doesNotThrow(() => synth(undefined));

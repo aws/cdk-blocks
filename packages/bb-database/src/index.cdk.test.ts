@@ -6,8 +6,8 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
 import { isDeepStrictEqual } from 'node:util';
-import { AppSetting } from '@aws-blocks/bb-app-setting';
-import { type BlocksDefaults, BlocksPresets, DEFAULT_NODE_RUNTIME, Scope } from '@aws-blocks/core/cdk';
+import { AppSetting } from '@aws-cdk-blocks/bb-app-setting';
+import { type BlocksDefaults, BlocksPresets, DEFAULT_NODE_RUNTIME, Scope } from '@aws-cdk-blocks/core/cdk';
 import * as cdk from 'aws-cdk-lib';
 import { Match, Template } from 'aws-cdk-lib/assertions';
 import type { Construct } from 'constructs';
@@ -366,6 +366,23 @@ describe('DatabaseCluster type aurora (CDK)', () => {
 		assert.deepStrictEqual(a.cluster, { kind: 'aurora', id: main.fullId });
 		// The endpoint is a property, so a replaced (empty) cluster re-runs every block's migrations.
 		template.hasResourceProperties('AWS::CloudFormation::CustomResource', { clusterEndpoint: Match.anyValue() });
+	});
+
+	test('the cluster carries Tags.of() tags in the template and keeps its logical id', () => {
+		const { stack } = setup();
+		const parent = new Scope('ledger');
+		new DatabaseCluster(parent, 'main', { type: 'aurora' });
+		cdk.Tags.of(stack).add('blocks:deployment-type', 'production');
+		cdk.Tags.of(parent).add('cost-center', 'payments');
+		const clusters = Template.fromStack(stack).findResources('AWS::RDS::DBCluster');
+		// A changed logical id would replace the cluster.
+		assert.deepStrictEqual(Object.keys(clusters), ['ledgermainAuroraClusterFBFEFB7D']);
+		const [cluster] = Object.values(clusters);
+		assert.deepStrictEqual(cluster.Properties.Tags, [
+			{ Key: 'blocks:deployment-type', Value: 'production' },
+			{ Key: 'cost-center', Value: 'payments' },
+		]);
+		assert.strictEqual(cluster.Properties.WithExpressConfiguration, true);
 	});
 
 	test('production defaults retain with deletion protection and backups from pointInTimeRecovery; snapshot is a valid policy', () => {

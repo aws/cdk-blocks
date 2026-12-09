@@ -114,7 +114,7 @@ jobs:
           docker run --rm --init \
             --user "$(id -u):$(id -g)" --cap-drop=ALL --security-opt=no-new-privileges \
             --mount "type=bind,src=$BUILD_DIR,dst=/work" --workdir /work \
-            --env HOME=/tmp/home --env CI=true --env HUSKY=0 --env BLOCKS_DISABLE_TELEMETRY=1 \
+            --env HOME=/tmp/home --env CI=true --env HUSKY=0 --env CDK_DISABLE_CLI_TELEMETRY=1 \
             --env NPM_CONFIG_USERCONFIG=/dev/null --env NPM_CONFIG_GLOBALCONFIG=/dev/null/npmrc \
             --env NPM_CONFIG_CACHE=/tmp/npm-cache \
             "$NODE_IMAGE" \
@@ -212,7 +212,7 @@ jobs:
         id: deadline
         run: echo "expire_at=$(( $(date +%s) + HARBOR_SESSION_SECONDS ))" >> "$GITHUB_OUTPUT"
       - name: Assume dedicated Bedrock-only role
-        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: us-east-1
@@ -283,7 +283,7 @@ jobs:
         id: writer
         if: always() && steps.pack.outcome == 'success'
         continue-on-error: true
-        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           role-to-assume: ${{ secrets.AWS_TRACES_ROLE_ARN }}
           aws-region: us-east-1

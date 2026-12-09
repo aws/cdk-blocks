@@ -1,3 +1,6 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
@@ -10,6 +13,7 @@ import 'auth_provider.dart';
 import 'blocks_exception.dart';
 import 'client_lifetime.dart';
 import 'browser_launcher.dart';
+import 'default_session_store.dart';
 import 'loopback_session.dart';
 import 'oidc_auth_state.dart';
 import 'oidc_exception.dart';
@@ -53,7 +57,7 @@ class OidcClient implements AuthProvider {
   ///
   /// Defaults to the directory of [exchangePath] followed by `/session`, the
   /// route the auth block serves next to its exchange route
-  /// (`/aws-blocks/auth/session` for `/aws-blocks/auth/exchange`). A custom
+  /// (`/cdk-blocks/auth/session` for `/cdk-blocks/auth/exchange`). A custom
   /// block whose descriptor names its own [exchangePath] gets the session
   /// route beside it.
   final String sessionPath;
@@ -65,14 +69,14 @@ class OidcClient implements AuthProvider {
   final String? sessionCookieName;
 
   /// The auth block's default authorize-params route
-  /// (`POST /aws-blocks/auth/authorize-params/<provider>`), used when neither
+  /// (`POST /cdk-blocks/auth/authorize-params/<provider>`), used when neither
   /// the constructor nor the descriptor names one.
   static const String defaultAuthorizeParamsBasePath =
-      '/aws-blocks/auth/authorize-params';
+      '/cdk-blocks/auth/authorize-params';
 
-  /// The auth block's default callback route (`GET /aws-blocks/auth/callback`),
+  /// The auth block's default callback route (`GET /cdk-blocks/auth/callback`),
   /// used when neither the constructor nor the descriptor names one.
-  static const String defaultCallbackPath = '/aws-blocks/auth/callback';
+  static const String defaultCallbackPath = '/cdk-blocks/auth/callback';
 
   final List<String> providers;
   final Map<String, ProviderConfig> providerConfigs;
@@ -89,7 +93,7 @@ class OidcClient implements AuthProvider {
 
   /// Prepended to every [tokenStore] key. [fromJson] sets it to the
   /// directory of the descriptor's `exchangePath` followed by `/`, such as
-  /// `/aws-blocks/auth/`, so the clients of several `Auth` blocks can share
+  /// `/cdk-blocks/auth/`, so the clients of several `Auth` blocks can share
   /// one token store. Empty for a client built with the constructor, which
   /// keeps the unprefixed keys.
   String _keyPrefix = '';
@@ -111,27 +115,55 @@ class OidcClient implements AuthProvider {
   late final Future<void> _ready = _migrateLegacyTokens();
 
   /// The exchange route of the `Auth` block version 0.2.0 stored the
-  /// unprefixed tokens for.
-  static const _legacyExchangePath = '/aws-blocks/auth/exchange';
+  /// unprefixed tokens for, under its current `/cdk-blocks/` prefix.
+  static const _defaultExchangePath = '/cdk-blocks/auth/exchange';
 
-  /// Moves tokens stored under the unprefixed keys, by version 0.2.0 or
-  /// earlier, to this client's prefixed keys, so an upgrade doesn't sign a
-  /// bearer session out. Version 0.2.0 only signed in against the default
-  /// `Auth` block, so it moves them only into a [fromJson] client whose
-  /// [exchangePath] is that block's, `/aws-blocks/auth/exchange`, and only
-  /// when it has no tokens of its own yet, whatever other clients share
-  /// [tokenStore] and in whatever order they are used. Otherwise it leaves
-  /// them where they are.
+  static const _canonicalPrefix = '/cdk-blocks/';
+  static const _legacyPrefix = '/aws-blocks/';
+
+  /// The key prefixes earlier versions stored this client's tokens under,
+  /// newest first: the `/aws-blocks/` twin of [_keyPrefix], used before the
+  /// routes moved to `/cdk-blocks/`, then, for the default block, none.
+  List<String> get _legacyKeyPrefixes {
+    final canonicalExchange = exchangePath.startsWith(_legacyPrefix)
+        ? '$_canonicalPrefix${exchangePath.substring(_legacyPrefix.length)}'
+        : exchangePath;
+    return [
+      if (_keyPrefix.startsWith(_canonicalPrefix))
+        '$_legacyPrefix${_keyPrefix.substring(_canonicalPrefix.length)}',
+      if (canonicalExchange == _defaultExchangePath) '',
+    ];
+  }
+
+  /// Moves tokens an earlier version stored under older keys to this
+  /// client's keys, so an upgrade doesn't sign a bearer session out: the
+  /// `/aws-blocks/`-prefixed keys of the same block, else the unprefixed
+  /// keys of version 0.2.0 or earlier. Version 0.2.0 only signed in against
+  /// the default `Auth` block, so the unprefixed keys move only into a
+  /// [fromJson] client for that block (`/cdk-blocks/auth/exchange`, or its
+  /// `/aws-blocks/` twin). Nothing moves when the client already has tokens
+  /// of its own, whatever other clients share [tokenStore] and in whatever
+  /// order they are used.
   Future<void> _migrateLegacyTokens() async {
-    if (_keyPrefix.isEmpty || exchangePath != _legacyExchangePath) return;
+    if (_keyPrefix.isEmpty) return;
+    final prefixes = _legacyKeyPrefixes;
+    if (prefixes.isEmpty) return;
     for (final name in _legacyTokenNames) {
       if (await tokenStore.get(_key(name)) != null) return;
     }
-    for (final name in _legacyTokenNames) {
-      final value = await tokenStore.get(name);
-      if (value == null) continue;
-      await tokenStore.set(_key(name), value);
-      await tokenStore.delete(name);
+    for (final prefix in prefixes) {
+      var moved = false;
+      for (final name in [
+        ..._legacyTokenNames,
+        if (prefix.isNotEmpty) _sessionCookiesKey,
+      ]) {
+        final value = await tokenStore.get('$prefix$name');
+        if (value == null) continue;
+        await tokenStore.set(_key(name), value);
+        await tokenStore.delete('$prefix$name');
+        moved = true;
+      }
+      if (moved) return;
     }
   }
 
@@ -202,29 +234,32 @@ class OidcClient implements AuthProvider {
   }) : sessionPath =
            sessionPath ??
            '${exchangePath.contains('/') ? exchangePath.substring(0, exchangePath.lastIndexOf('/')) : ''}/session',
-       sessionStore = sessionStore ?? InMemorySessionStore(),
+       sessionStore = sessionStore ?? defaultSessionStore(),
        _httpClient = httpClient ?? http.Client();
 
   /// API origin that the server-relay auth routes resolve against.
   ///
   /// [baseUrl] is the JSON-RPC endpoint (e.g.
-  /// `https://host/prod/aws-blocks/api`), but the auth routes (`/auth/*`,
+  /// `https://host/prod/cdk-blocks/api`), but the auth routes (`/auth/*`,
   /// `/auth-relay/*`, …) mount at the API *origin*, not under the RPC path. We
   /// strip the RPC prefix so auth requests target `<origin><authPath>` — the
   /// auth path prefix itself comes from the server-provided path fields
   /// (`authorizeParamsBasePath`, `exchangePath`, …).
   ///
-  /// The cut is at the first path segment that is exactly `aws-blocks`:
+  /// The cut is at the first path segment that is exactly `cdk-blocks` (or
+  /// the legacy `aws-blocks`):
   /// scheme, host, port and every segment before it (an API Gateway stage
   /// such as `/prod`) are kept, with no trailing `/`. So a URL that repeats
-  /// the RPC prefix (`…/aws-blocks/api/aws-blocks/api`) gives the same origin
+  /// the RPC prefix (`…/cdk-blocks/api/cdk-blocks/api`) gives the same origin
   /// as one that has it once. Falls back to [baseUrl] with its trailing `/`
-  /// stripped when no segment is `aws-blocks` (e.g. a bare origin).
+  /// stripped when no segment matches (e.g. a bare origin).
   String get _authBaseUrl {
     final uri = Uri.parse(baseUrl.trim());
     // Split the encoded path, so a percent-encoded stage stays as sent.
     final segments = uri.path.split('/');
-    final cut = segments.indexOf('aws-blocks');
+    final cut = segments.indexWhere(
+      (segment) => segment == 'cdk-blocks' || segment == 'aws-blocks',
+    );
     var s = cut < 0
         ? baseUrl.trim()
         : '${uri.scheme}://${uri.authority}${segments.take(cut).join('/')}';
@@ -578,10 +613,10 @@ class OidcClient implements AuthProvider {
       '$_authBaseUrl$authorizeParamsBasePath/${Uri.encodeComponent(provider)}',
     );
     final (:response, url: responseUrl) = await guardRequest(
-      () => postWithResponseUrl(
+      () async => postWithResponseUrl(
         _httpClient,
         url,
-        headers: _jsonHeaders(url),
+        headers: await _jsonHeaders(url),
         body: jsonEncode({'csrf': csrf, 'relayTo': relayTo}),
       ),
     );
@@ -663,10 +698,10 @@ class OidcClient implements AuthProvider {
     }
     final url = Uri.parse('$_authBaseUrl$exchangePath');
     final (:response, url: responseUrl) = await guardRequest(
-      () => postWithResponseUrl(
+      () async => postWithResponseUrl(
         _httpClient,
         url,
-        headers: _jsonHeaders(url),
+        headers: await _jsonHeaders(url),
         body: jsonEncode({
           'code': code,
           'verifier': verifier,
@@ -689,12 +724,9 @@ class OidcClient implements AuthProvider {
     // Capture the session cookie set by the backend so the owning
     // BlocksClient replays it on subsequent JSON-RPC calls (cookie flow),
     // and remember its name so a failed sign-out can remove it.
-    final before = sessionStore.cookies;
-    sessionStore.setCookies(
-      response.headers['set-cookie'],
-      requestUri: responseUrl,
-    );
-    await _rememberSessionCookies(before);
+    final setCookie = response.headers['set-cookie'];
+    sessionStore.setCookies(setCookie, requestUri: responseUrl);
+    await _rememberSessionCookies(setCookie);
 
     if (response.statusCode < 200 || response.statusCode >= 300) {
       final refused = _routeError(response, 'Exchange failed');
@@ -872,7 +904,8 @@ class OidcClient implements AuthProvider {
       // Carries the session cookie via _jsonHeaders so the backend can
       // invalidate the server-side session.
       response = await guardRequest(
-        () => _httpClient.post(url, headers: _jsonHeaders(url), body: '{}'),
+        () async =>
+            _httpClient.post(url, headers: await _jsonHeaders(url), body: '{}'),
       );
     } catch (e, stackTrace) {
       // No response, a cancellation, or a bug: sign out locally all the same.
@@ -910,17 +943,28 @@ class OidcClient implements AuthProvider {
     }
   }
 
-  /// Records the cookies a sign-in response set or changed in
-  /// [sessionStore], compared with [before], as this block's.
-  Future<void> _rememberSessionCookies(Map<String, String> before) async {
+  /// Records the cookies a sign-in response's [setCookie] header sets as
+  /// this block's. Read from the header rather than from [sessionStore],
+  /// so it works with any [SessionStore].
+  Future<void> _rememberSessionCookies(String? setCookie) async {
     if (sessionCookieName != null) return;
-    final set = [
-      for (final MapEntry(:key, :value) in sessionStore.cookies.entries)
-        if (before[key] != value) key,
-    ];
+    final set = _setCookieNames(setCookie);
     if (set.isEmpty) return;
     final names = {...await _sessionCookieNames(), ...set}.toList()..sort();
     await tokenStore.set(_key(_sessionCookiesKey), jsonEncode(names));
+  }
+
+  /// The names of the cookies [setCookie] sets with a value. dart:http joins
+  /// several Set-Cookie headers with `,`; a cookie starts with `name=`, which
+  /// tells that separator apart from the comma in an `Expires` date.
+  static List<String> _setCookieNames(String? setCookie) {
+    if (setCookie == null) return const [];
+    return [
+      for (final cookie in setCookie.split(RegExp(r',(?=\s*[^;,=\s]+=)')))
+        if (RegExp(r'^\s*([^;,=\s]+)=([^;]*)').firstMatch(cookie) case final m?
+            when m.group(2)!.trim().isNotEmpty)
+          m.group(1)!,
+    ];
   }
 
   /// Signs out locally after a sign-out request, whatever its outcome:
@@ -956,8 +1000,8 @@ class OidcClient implements AuthProvider {
   /// JSON content-type headers, plus the current session cookie when present so
   /// OIDC requests participate in the shared cookie session. Only cookies whose
   /// host, `Path` and `Secure` attributes match [url] are sent.
-  Map<String, String> _jsonHeaders(Uri url) {
-    final cookie = sessionStore.cookieHeaderFor(url);
+  Future<Map<String, String>> _jsonHeaders(Uri url) async {
+    final cookie = await sessionStore.cookieHeaderFor(url);
     return {'Content-Type': 'application/json', 'cookie': ?cookie};
   }
 
@@ -992,9 +1036,9 @@ class OidcClient implements AuthProvider {
     final accessToken = storedToken != null && !await _isExpired()
         ? storedToken
         : null;
-    final cookie = sessionStore.cookieHeaderFor(url);
+    final cookie = await sessionStore.cookieHeaderFor(url);
     final response = await guardRequest(
-      () => _httpClient.get(
+      () async => _httpClient.get(
         url,
         headers: {
           'cookie': ?cookie,
@@ -1125,7 +1169,7 @@ class OidcClient implements AuthProvider {
   /// A client for the `{"__blocks": "oidc/client", …}` descriptor a block's
   /// `getClient()` returns. It stores its tokens and sign-in state under
   /// keys prefixed with the directory of the descriptor's `exchangePath`
-  /// (such as `/aws-blocks/auth/access_token`), so the clients of several
+  /// (such as `/cdk-blocks/auth/access_token`), so the clients of several
   /// blocks can share one token store. Hold one client per block (see
   /// [OidcClient]).
   ///

@@ -3,8 +3,8 @@
 
 import { describe, test } from 'node:test';
 import assert from 'node:assert';
-import { isBlocksError } from '@aws-blocks/core';
-import type { api as apiType } from 'aws-blocks';
+import { isBlocksError } from '@aws-cdk-blocks/core';
+import type { api as apiType } from 'cdk-blocks';
 import {
 	CognitoIdentityProviderClient,
 	AdminCreateUserCommand,
@@ -15,19 +15,19 @@ import {
 } from '@aws-sdk/client-cognito-identity-provider';
 
 const NotAuthorized = 'NotAuthorizedException';
-const NotAuthenticated = 'NotAuthenticatedException';
 
 const ENV = process.env.BLOCKS_TEST_ENV || 'local';
-const isSandbox = ENV === 'sandbox' || ENV === 'production';
+// Sandbox only: these tests create and delete users with the Cognito admin API,
+// which must never run against a production pool.
+const isSandbox = ENV === 'sandbox';
 
-// Cognito pool IDs from CDK outputs. These are provisioned during sandbox deploy
-// and must be extracted from the deployed stack. For now, we'll skip sandbox tests
-// if these aren't available (admin BB doesn't exist yet).
+// Cognito pool IDs of the deployed sandbox stack. Nothing exports them yet, so
+// each suite below skips until its variable is set by hand or by CI.
 const COGNITO_POOL_ID = process.env.TEST_AUTHC_POOL_ID;
 const COGNITO_MFA_POOL_ID = process.env.TEST_AUTHC_MFA_POOL_ID;
 
 // AWS SDK client for admin operations (AdminCreateUser, AdminSetUserPassword, etc.)
-const cognitoClient = isSandbox && COGNITO_POOL_ID
+const cognitoClient = isSandbox && (COGNITO_POOL_ID || COGNITO_MFA_POOL_ID)
 	? new CognitoIdentityProviderClient({
 			region: process.env.AWS_REGION || 'us-east-1',
 			credentials: undefined, // Uses AWS_PROFILE env var
@@ -106,7 +106,7 @@ async function adminAddUserToGroup(poolId: string, username: string, groupName: 
 }
 
 export function authCognitoSandboxTests(getApi: () => typeof apiType) {
-	describe('Auth (authC) Sandbox', { skip: !isSandbox || !COGNITO_POOL_ID || 'sandbox not deployed or pool ID not set' }, () => {
+	describe('Auth (authC) Sandbox', { skip: isSandbox && COGNITO_POOL_ID ? false : 'needs BLOCKS_TEST_ENV=sandbox and TEST_AUTHC_POOL_ID' }, () => {
 		// ── Sign-in with admin-created user ──────────────────────────────────
 
 		describe('signIn (admin-created user)', () => {
@@ -283,7 +283,7 @@ export function authCognitoSandboxTests(getApi: () => typeof apiType) {
 
 	// ── Phase D + E: MFA round-trip (authCMfa pool) ─────────────────────
 
-	describe('Auth (authCMfa) MFA Sandbox', { skip: !isSandbox || !COGNITO_MFA_POOL_ID || 'sandbox MFA pool not deployed' }, () => {
+	describe('Auth (authCMfa) MFA Sandbox', { skip: isSandbox && COGNITO_MFA_POOL_ID ? false : 'needs BLOCKS_TEST_ENV=sandbox and TEST_AUTHC_MFA_POOL_ID' }, () => {
 		describe('TOTP round-trip', () => {
 			test('setUpTOTP + verifyTOTPSetup + updateMFAPreference enables TOTP', async () => {
 				const api = getApi();
@@ -303,30 +303,6 @@ export function authCognitoSandboxTests(getApi: () => typeof apiType) {
 					// step and just verify setUpTOTP works.
 					//
 					// await api.authCMfaVerifyTOTPSetup('123456');
-
-					await api.authCMfaSignOut();
-				} finally {
-					await adminDeleteUser(COGNITO_MFA_POOL_ID!, username);
-				}
-			});
-		});
-
-		describe('updateMFAPreference rejects EMAIL without SES', () => {
-			test('updateMFAPreference with email=PREFERRED should throw', async () => {
-				const api = getApi();
-				const username = uniqueUser();
-				const password = 'Password1!';
-				await adminCreateUser(COGNITO_MFA_POOL_ID!, username, password, `${username}@example.com`);
-
-				try {
-					await api.authCMfaSignIn(username, password);
-
-					// AWS Cognito rejects email MFA if the pool doesn't have SES configured.
-					// This test verifies the error is thrown. However, we need to enroll TOTP
-					// first (because the BB requires at least one factor to be enabled before
-					// you can set preferences).
-					//
-					// For now, we skip this test because EMAIL is not in mfaTypes for authCMfa.
 
 					await api.authCMfaSignOut();
 				} finally {

@@ -1,3 +1,6 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
@@ -5,16 +8,32 @@ import 'package:http/http.dart' as http;
 import 'auth_provider.dart';
 import 'blocks_exception.dart';
 import 'client_lifetime.dart';
+import 'default_session_store.dart';
 import 'response_url.dart';
 import 'rpc_user_agent_headers.dart';
 import 'session_store.dart';
 import 'token_store.dart';
 import 'transport.dart';
 
-/// JSON-RPC 2.0 HTTP client for Blocks backends.
+/// JSON-RPC 2.0 HTTP client for CDK Blocks backends.
 class BlocksClient {
   final String baseUrl;
   final http.Client _httpClient;
+
+  /// Holds the session cookies the backend sets and sends them back on later
+  /// calls.
+  ///
+  /// When the constructor is given none, this is the default store: in a
+  /// Flutter app that depends on `blocks_runtime_flutter`, a store in the
+  /// platform's secure storage, shared by every client, so a signed-in user
+  /// stays signed in after the app restarts. Elsewhere it is a new
+  /// [InMemorySessionStore] unless the program registered a store with
+  /// [registerDefaultSessionStore]. Pass `InMemorySessionStore()` to keep this
+  /// client's session in memory only.
+  ///
+  /// A [PersistentSessionStore] reads its storage before it answers the first
+  /// call's cookies, so the session saved by an earlier run is sent on that
+  /// call.
   final SessionStore sessionStore;
   final TokenStore tokenStore;
 
@@ -36,13 +55,13 @@ class BlocksClient {
     TokenStore? tokenStore,
     this.authProvider,
   }) : _httpClient = client ?? http.Client(),
-       sessionStore = sessionStore ?? InMemorySessionStore(),
+       sessionStore = sessionStore ?? defaultSessionStore(),
        tokenStore = tokenStore ?? InMemoryTokenStore();
 
   /// Calls a JSON-RPC method with the given params and returns the result.
   ///
   /// [params] is a `List` or a `Map`, sent as the request's `params` as is.
-  /// An AWS Blocks server reads params by position: a list is the method's
+  /// A CDK Blocks server reads params by position: a list is the method's
   /// argument list, and a map is read by its values, in order, so a key left
   /// out moves every later value up a slot. Generated clients send a list, as
   /// the TypeScript client does: the arguments in the method's parameter
@@ -50,7 +69,7 @@ class BlocksClient {
   /// one, and trailing left-out optionals omitted.
   ///
   /// The request is POSTed to `{baseUrl}/{namespace}` (e.g.
-  /// `…/aws-blocks/api/reports` for `reports.build`), so a namespace that runs
+  /// `…/cdk-blocks/api/reports` for `reports.build`), so a namespace that runs
   /// on its own compute is served by it.
   ///
   /// Throws an [ArgumentError], before any request is sent, when [params] is
@@ -109,7 +128,7 @@ class BlocksClient {
     // The session cookie goes on every call that has one, and a bearer token
     // as well when the auth provider has one: the server prefers the cookie,
     // and some auth methods accept only the cookie.
-    final cookie = sessionStore.cookieHeaderFor(requestUri);
+    final cookie = await sessionStore.cookieHeaderFor(requestUri);
     if (cookie != null) {
       headers['cookie'] = cookie;
     }

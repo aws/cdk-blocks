@@ -62,7 +62,7 @@ type Policy = 'equal' | 'superset' | 'skip';
 /**
  * Building Blocks (and {@link EXTRA_PACKAGES}): every condition must match `default` exactly.
  *
- * - `aws-runtime` and `cdk`: the same app module (`aws-blocks/index.ts`) is evaluated under
+ * - `aws-runtime` and `cdk`: the same app module (`cdk-blocks/index.ts`) is evaluated under
  *   default (local dev), `cdk` (synth) and `aws-runtime` (Lambda), so a missing name crashes
  *   that stage at import, and an extra name is untyped (types resolve to the mock) and
  *   untested locally.
@@ -74,12 +74,14 @@ type Policy = 'equal' | 'superset' | 'skip';
 const BB_POLICY: Record<Condition, Policy> = { 'aws-runtime': 'equal', cdk: 'equal', browser: 'equal' };
 
 /**
- * `@aws-blocks/blocks`:
+ * `aws-cdk-blocks`:
  * - `aws-runtime`: no dedicated entry — falls back to default, but each re-exported BB then
  *   resolves to its aws entry, so the names must still match.
- * - `cdk`: intentionally a superset — it re-exports `@aws-blocks/core/cdk` (BlocksStack,
+ * - `cdk`: intentionally a superset — it re-exports `@aws-cdk-blocks/core/cdk` (BlocksStack,
  *   BlocksBackend, registerConfig, synthGuard, …) on top of the BB surface.
- * - `browser`: intentionally `export {}` — browser code imports `@aws-blocks/blocks/client`.
+ * - `browser`: intentionally narrower — only the client-safe values (every block's `*Errors`, core's
+ *   error matchers, the blocks' pure helpers); the Building Block classes are absent. Not compared here:
+ *   `umbrella-browser-exports.test.ts` checks that surface.
  */
 const UMBRELLA_POLICY: Record<Condition, Policy> = { 'aws-runtime': 'equal', cdk: 'superset', browser: 'skip' };
 
@@ -135,27 +137,37 @@ function discoverPackages(): string[] {
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
-type LoadResult = { ok: true; names: Set<string> } | { ok: false; error: string };
+type LoadResult = { ok: true; names: Set<string>; errors: Record<string, unknown> } | { ok: false; error: string };
 
 const cache = new Map<string, LoadResult>();
 
-/** Load `pkg` in a fresh Node process under `condition` (or none) and list its named exports. */
+/** Inspect one fresh import per package and condition. The browser parity checks also need error values. */
 function loadExports(pkg: string, condition: Condition | null): LoadResult {
 	const key = `${pkg}|${condition ?? 'default'}`;
 	const cached = cache.get(key);
 	if (cached) return cached;
 	const flags = condition ? ['--conditions', condition] : [];
-	const script = `import('${pkg}').then(m => console.log(JSON.stringify(Object.keys(m))))`;
+	const script = `
+		const mod = await import(${JSON.stringify(pkg)});
+		const names = Object.keys(mod);
+		const errors = ${condition === null || condition === 'browser'}
+			? Object.fromEntries(names.filter(name => name.endsWith('Errors')).map(name => [name, mod[name]]))
+			: {};
+		console.log(JSON.stringify({ names, errors }));
+	`;
 	let result: LoadResult;
 	try {
-		const out = execFileSync('node', [...flags, '--input-type=module', '-e', script], {
+		const out = execFileSync(process.execPath, [...flags, '--input-type=module', '-e', script], {
 			cwd: blocksDir,
 			encoding: 'utf-8',
 			stdio: ['ignore', 'pipe', 'pipe'],
 		});
-		const names = new Set(JSON.parse(out.trim().split('\n').pop() ?? '[]') as string[]);
+		const lastLine = out.trim().split('\n').at(-1);
+		assert.ok(lastLine, `${pkg}: no export snapshot`);
+		const snapshot: { names: string[]; errors: Record<string, unknown> } = JSON.parse(lastLine);
+		const names = new Set(snapshot.names);
 		names.delete('default');
-		result = { ok: true, names };
+		result = { ok: true, names, errors: snapshot.errors };
 	} catch (e) {
 		const stderr = String((e as { stderr?: unknown }).stderr ?? e);
 		const line = stderr.split('\n').find((l) => /Error/.test(l)) ?? stderr.trim().split('\n')[0];
@@ -228,16 +240,16 @@ const packages = discoverPackages();
 test('discovery sanity check', () => {
 	assert.ok(packages.length >= 8, `Expected ≥8 BB packages, found ${packages.length}: ${packages.join(', ')}`);
 	for (const expected of [
-		'@aws-blocks/bb-kv-store',
-		'@aws-blocks/bb-database',
-		'@aws-blocks/auth-common',
+		'@aws-cdk-blocks/bb-kv-store',
+		'@aws-cdk-blocks/bb-database',
+		'@aws-cdk-blocks/auth-common',
 	]) {
 		assert.ok(packages.includes(expected), `Expected to discover ${expected}`);
 	}
 });
 
 test('KNOWN_GAPS only names checked packages', () => {
-	const checked = new Set([...packages, '@aws-blocks/blocks']);
+	const checked = new Set([...packages, 'aws-cdk-blocks']);
 	const stale = [...new Set(KNOWN_GAPS.map((g) => g.pkg))].filter((p) => !checked.has(p));
 	assert.deepStrictEqual(stale, [], `KNOWN_GAPS names packages that are no longer checked: ${stale.join(', ')}`);
 });
@@ -247,13 +259,13 @@ test('KNOWN_GAPS only names checked packages', () => {
 for (const condition of CONDITIONS) {
 	const policy = UMBRELLA_POLICY[condition];
 	if (policy === 'skip') {
-		test(`@aws-blocks/blocks: ${condition} exports`, {
+		test(`aws-cdk-blocks: ${condition} exports`, {
 			skip: 'intentionally a different surface (see UMBRELLA_POLICY)',
 		});
 		continue;
 	}
-	test(`@aws-blocks/blocks: ${condition} exports ${policy} default`, () => {
-		assertParity('@aws-blocks/blocks', condition, policy);
+	test(`aws-cdk-blocks: ${condition} exports ${policy} default`, () => {
+		assertParity('aws-cdk-blocks', condition, policy);
 	});
 }
 
@@ -318,15 +330,11 @@ test('bb-* discovery floor', () => {
 // import would resolve the server entry. Packages without an aws-runtime entry
 // are included.
 
-/** Load `pkg` under `condition` and return its `*Errors` constants with their values. */
-const getErrorConstants = (pkg: string, condition?: string): Record<string, unknown> => {
-	const flags = condition ? [`--conditions=${condition}`] : [];
-	const script = `import(${JSON.stringify(pkg)}).then(m => console.log(JSON.stringify(Object.fromEntries(Object.entries(m).filter(([k]) => k.endsWith('Errors'))))))`;
-	const out = execFileSync(process.execPath, [...flags, '--input-type=module', '-e', script], {
-		encoding: 'utf-8',
-	});
-	return JSON.parse(out.trim());
-};
+function getErrorConstants(pkg: string, condition: 'browser' | null = null): Record<string, unknown> {
+	const result = loadExports(pkg, condition);
+	if (!result.ok) assert.fail(`${pkg} ${condition ?? 'default'} entry failed to load: ${result.error}`);
+	return result.errors;
+}
 
 for (const { name, exports: entry } of buildingBlocks) {
 	test(`${name}: browser entry exports the same error constants`, () => {

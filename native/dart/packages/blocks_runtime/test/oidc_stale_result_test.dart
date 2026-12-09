@@ -1,3 +1,6 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 import 'dart:async';
 import 'dart:convert';
 
@@ -17,12 +20,12 @@ const _user = {'userId': 'u1', 'username': 'alice'};
 _client(Completer<http.Response> session) {
   final store = InMemoryTokenStore();
   final client = OidcClient(
-    exchangePath: '/aws-blocks/auth/exchange',
-    refreshPath: '/aws-blocks/auth/exchange/refresh',
-    signOutPath: '/aws-blocks/auth/signout',
+    exchangePath: '/cdk-blocks/auth/exchange',
+    refreshPath: '/cdk-blocks/auth/exchange/refresh',
+    signOutPath: '/cdk-blocks/auth/signout',
     providers: ['google'],
     providerConfigs: {},
-    baseUrl: 'http://localhost:3000/aws-blocks/api',
+    baseUrl: 'http://localhost:3000/cdk-blocks/api',
     tokenStore: store,
     httpClient: MockClient((req) async {
       final path = req.url.path;
@@ -93,7 +96,12 @@ void main() {
       await Future<void>.delayed(Duration.zero);
       expect(t.states, [isA<OidcSignedIn>(), isA<OidcSignedOut>()]);
       expect(t.client.authState, isA<OidcSignedOut>());
-      expect(t.client.sessionStore.cookies, isEmpty);
+      expect(
+        await t.client.sessionStore.cookieHeaderFor(
+          Uri.parse('http://localhost:3000/cdk-blocks/auth/session'),
+        ),
+        isNull,
+      );
     });
   });
 

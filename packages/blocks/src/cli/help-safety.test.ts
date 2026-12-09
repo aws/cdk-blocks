@@ -17,12 +17,13 @@ import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { after, before, beforeEach, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import * as realCore from '@aws-blocks/core/scripts';
+import * as realCore from '@aws-cdk-blocks/core/scripts';
 import type { SpawnSpec } from './context.js';
-import { type FakeRun, fixtureApp, runCli } from './test-helpers.js';
+import { type FakeOptions, fixtureApp, runCli } from './test-helpers.js';
 
 let server: Server;
 let requests: string[] = [];
+let secretMissing = false;
 const savedEnv: Record<string, string | undefined> = {};
 /**
  * Settings that could send the SDK calls past the loopback endpoints to real
@@ -52,7 +53,13 @@ before(async () => {
 	server = createServer((req, res) => {
 		req.resume();
 		req.on('end', () => {
-			requests.push(String(req.headers['x-amz-target'] ?? req.url));
+			const target = String(req.headers['x-amz-target'] ?? req.url);
+			requests.push(target);
+			if (target === 'secretsmanager.DescribeSecret' && secretMissing) {
+				res.writeHead(400, { 'content-type': 'application/x-amz-json-1.1' });
+				res.end(JSON.stringify({ __type: 'ResourceNotFoundException', message: 'Secret not found' }));
+				return;
+			}
 			res.writeHead(200, { 'content-type': 'application/x-amz-json-1.1' });
 			res.end('{}');
 		});
@@ -84,10 +91,27 @@ after(async () => {
 
 beforeEach(() => {
 	requests = [];
+	secretMissing = false;
 });
 
 /** The real secret and config CLIs, instead of the test helpers' throwing fakes. */
 const REAL_VALUE_CLIS = { runSecretCli: realCore.runSecretCli, runConfigCli: realCore.runConfigCli };
+
+/** Capture the delegated CLI's console output, not process.stdout (also used by the Node test protocol). */
+async function runValueCommand(argv: string[], options: Pick<FakeOptions, 'env' | 'stdinIsTTY'> = {}) {
+	const lines: string[] = [];
+	const warnings: { message: string; afterRequests: string[] }[] = [];
+	const { log, warn } = console;
+	console.log = (...args: unknown[]) => lines.push(args.join(' '));
+	console.warn = (...args: unknown[]) => warnings.push({ message: args.join(' '), afterRequests: [...requests] });
+	try {
+		const run = await runCli(argv, { cwd: fixtureApp(), core: REAL_VALUE_CLIS, ...options });
+		return { ...run, valueOutput: lines.join('\n'), warnings };
+	} finally {
+		console.warn = warn;
+		console.log = log;
+	}
+}
 
 /** Run each spawned child for real, collecting its output. */
 function realSpawn(outputs: string[]): (spec: SpawnSpec) => { code: number | null } {
@@ -100,8 +124,10 @@ function realSpawn(outputs: string[]): (spec: SpawnSpec) => { code: number | nul
 
 describe('help never runs a passthrough tool with the user arguments', () => {
 	it('the harness sees a real side effect: "config remove KEY" reaches the store', async () => {
-		const run = await runCli(['config', 'remove', 'FLAG'], { cwd: fixtureApp(), core: REAL_VALUE_CLIS });
+		const run = await runValueCommand(['config', 'remove', 'FLAG']);
 		assert.strictEqual(run.code, 0, run.stderr);
+		assert.match(run.valueOutput, /config 'FLAG' removed/);
+		assert.deepStrictEqual(run.warnings, []);
 		assert.deepStrictEqual(requests, ['AmazonSSM.DeleteParameter']);
 	});
 
@@ -114,17 +140,10 @@ describe('help never runs a passthrough tool with the user arguments', () => {
 		['secret', 'set', 'API_KEY', '--value-stdin', '--help'],
 	]) {
 		it(`${argv.join(' ')}: exit 0, usage, no store request`, async () => {
-			const stdout: string[] = [];
-			const log = console.log;
-			console.log = (...args: unknown[]) => stdout.push(args.join(' '));
-			let run: FakeRun;
-			try {
-				run = await runCli(argv, { cwd: fixtureApp(), core: REAL_VALUE_CLIS });
-			} finally {
-				console.log = log;
-			}
+			const run = await runValueCommand(argv);
 			assert.strictEqual(run.code, 0, run.stderr);
-			assert.match(stdout.join('\n'), /^Usage: npm run (secret|config) -- (remove|set) /);
+			assert.match(run.valueOutput, /^Usage: npm run (secret|config) -- (remove|set) /);
+			assert.deepStrictEqual(run.warnings, []);
 			assert.deepStrictEqual(requests, []);
 		});
 	}
@@ -144,7 +163,7 @@ describe('help never runs a passthrough tool with the user arguments', () => {
 				outputs.join(''),
 				/^Usage: npm run db -- <command> \[options\]\n[\s\S]*\n {2}types \[--name <name>\] \[--schema <schema>\] \[--out <file>\]\n/,
 			);
-			assert.deepStrictEqual(readdirSync(root).sort(), ['.blocks', 'aws-blocks', 'package.json']);
+			assert.deepStrictEqual(readdirSync(root).sort(), ['.cdk-blocks', 'cdk-blocks', 'package.json']);
 		}
 	});
 
@@ -157,15 +176,15 @@ describe('help never runs a passthrough tool with the user arguments', () => {
 			outputs.join(''),
 			/^Usage: npm run db -- <command> \[options\]\n[\s\S]*\n {2}migrate \[dir\] \[--name <name>\] \[--schema <schema>\] \[--types <file> \| --no-types\]\n/,
 		);
-		assert.ok(!existsSync(join(root, '.bb-data')));
+		assert.ok(!existsSync(join(root, '.cdk-blocks/local/data')));
 	});
 
 	it('vendorize help prints usage without starting the vendorize process', async () => {
 		for (const argv of [
-			['help', 'vendorize', '@aws-blocks/bb-kv-store'],
-			['vendorize', '@aws-blocks/bb-kv-store', '--help'],
+			['help', 'vendorize', '@aws-cdk-blocks/bb-kv-store'],
+			['vendorize', '@aws-cdk-blocks/bb-kv-store', '--help'],
 		]) {
-			const root = fixtureApp({ workspaces: ['aws-blocks'] });
+			const root = fixtureApp({ workspaces: ['cdk-blocks'] });
 			const run = await runCli(argv, { cwd: root, onSpawn: realSpawn([]) });
 			assert.strictEqual(run.code, 0, run.stderr);
 			assert.match(run.stdout, /Usage: npm run vendorize/);
@@ -175,12 +194,12 @@ describe('help never runs a passthrough tool with the user arguments', () => {
 	});
 
 	it('the real vendorize bin prints usage for --help anywhere, before it copies or installs', () => {
-		const root = fixtureApp({ workspaces: ['aws-blocks'] });
+		const root = fixtureApp({ workspaces: ['cdk-blocks'] });
 		const bin = fileURLToPath(new URL('../vendorize.js', import.meta.url));
-		const child = spawnSync(process.execPath, [bin, '@aws-blocks/bb-kv-store', '--force', '--help'], {
+		const child = spawnSync(process.execPath, [bin, '@aws-cdk-blocks/bb-kv-store', '--force', '--help'], {
 			cwd: root,
 			encoding: 'utf-8',
-			env: { ...process.env, AWS_BLOCKS_DISABLE_TELEMETRY: '1' },
+			env: { ...process.env, CDK_DISABLE_CLI_TELEMETRY: '1' },
 		});
 		assert.strictEqual(child.status, 0, child.stderr);
 		assert.match(child.stdout, /^Usage: npm run vendorize <package-name> \[-- --force\]/);
@@ -195,7 +214,8 @@ describe('delegated commands: input, confirmations and usage errors', () => {
 			[['--no-input', 'secret', 'set', 'API_KEY'], {}],
 			[['secret', 'set', 'API_KEY'], { CI: 'true' }],
 		] as const) {
-			const run = await runCli([...argv], { cwd: fixtureApp(), stdinIsTTY: true, env, core: REAL_VALUE_CLIS });
+			const run = await runValueCommand([...argv], { stdinIsTTY: true, env });
+			assert.deepStrictEqual(run.warnings, []);
 			assert.strictEqual(run.code, 2, `${argv.join(' ')}: ${run.stderr}`);
 			assert.match(run.stderr, /this run cannot prompt \(--no-input or CI\).*--value-stdin/);
 			assert.deepStrictEqual(requests, []);
@@ -210,7 +230,8 @@ describe('delegated commands: input, confirmations and usage errors', () => {
 			[['secret', 'list', '--stage'], /--stage` requires a value/],
 			[['secret', 'remove', 'API_KEY', '--force'], /Refusing to force-delete .*--yes/],
 		] as const) {
-			const run = await runCli([...argv], { cwd: fixtureApp(), core: REAL_VALUE_CLIS });
+			const run = await runValueCommand([...argv]);
+			assert.deepStrictEqual(run.warnings, []);
 			assert.strictEqual(run.code, 2, `${argv.join(' ')}: ${run.stderr}`);
 			assert.match(run.stderr, message);
 		}
@@ -223,15 +244,27 @@ describe('delegated commands: input, confirmations and usage errors', () => {
 			['secret', 'remove', 'API_KEY', '--force', '--yes'],
 		]) {
 			requests = [];
-			const run = await runCli(argv, { cwd: fixtureApp(), core: REAL_VALUE_CLIS });
+			const run = await runValueCommand(argv);
 			assert.strictEqual(run.code, 0, `${argv.join(' ')}: ${run.stderr}`);
-			// A forced delete first checks that the secret exists.
+			assert.match(run.valueOutput, /secret 'API_KEY' permanently removed \(no recovery\)/);
+			assert.strictEqual(run.warnings.length, 1);
+			assert.match(run.warnings[0].message, /Force-deleting secret 'API_KEY' .*no recovery window/);
+			assert.deepStrictEqual(run.warnings[0].afterRequests, ['secretsmanager.DescribeSecret']);
 			assert.deepStrictEqual(
 				requests,
 				['secretsmanager.DescribeSecret', 'secretsmanager.DeleteSecret'],
 				argv.join(' '),
 			);
 		}
+	});
+
+	it('a forced removal of a missing secret reports no change, without warning or deleting', async () => {
+		secretMissing = true;
+		const run = await runValueCommand(['secret', 'remove', 'API_KEY', '--force', '--yes']);
+		assert.strictEqual(run.code, 0, run.stderr);
+		assert.match(run.valueOutput, /secret 'API_KEY' was not set/);
+		assert.deepStrictEqual(run.warnings, []);
+		assert.deepStrictEqual(requests, ['secretsmanager.DescribeSecret']);
 	});
 
 	it('validates the db verb before spawning', async () => {
@@ -258,7 +291,7 @@ describe('delegated commands: input, confirmations and usage errors', () => {
 			assert.strictEqual(run.code, 2, run.stderr + outputs.join(''));
 			assert.deepStrictEqual(run.spawned[0].args.slice(1), ['connect', '--no-input']);
 			assert.match(outputs.join(''), /pass the connection string on stdin with --value-stdin/);
-			assert.ok(!existsSync(join(cwd, '.bb-data')));
+			assert.ok(!existsSync(join(cwd, '.cdk-blocks/local/data')));
 		}
 	});
 });

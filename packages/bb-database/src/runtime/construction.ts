@@ -1,7 +1,7 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import type { ScopeParent } from '@aws-blocks/core';
+import type { ScopeParent } from '@aws-cdk-blocks/core';
 import {
 	AURORA_BACKUP_DAYS_MAX,
 	AURORA_MAX_ACU,
@@ -153,7 +153,7 @@ export function checkLegacyClusterOptions(options: LegacyDatabaseClusterOptions 
 	}
 }
 
-export function isExistingClusterRef(value: unknown): value is ExistingClusterRef {
+function isExistingClusterRef(value: unknown): value is ExistingClusterRef {
 	return (
 		typeof value === 'object' &&
 		value !== null &&
