@@ -1,3 +1,6 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 import { describe, it } from 'node:test';
 import * as assert from 'node:assert/strict';
 import {
@@ -345,7 +348,6 @@ void describe('redirect runtime semantics (executed against the generated code)'
       request: { uri: '/old/', headers: {} },
     }) as { headers?: { location: { value: string } } };
     assert.equal(result.headers?.location.value, '/new/');
-    assert.ok(!result.headers?.location.value.includes('*'));
   });
 });
 

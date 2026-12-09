@@ -367,8 +367,8 @@ indirect enum ResolvedType {
 
 /// Format keyword mappings that produce a non-`String` Swift type.
 enum FormatKind {
-    case dateTime  // → Foundation.Date
-    case date      // → Foundation.Date (via ISO 8601 day-only)
+    case dateTime  // → Foundation.Date (an ISO 8601 string on the wire, see `BlocksClient.makeDecoder()`)
+    case date      // → String (`"2026-10-05"`; Foundation has no day-only type)
     case time      // → String (Foundation has no time-only type)
     case uuid      // → Foundation.UUID
     case uri       // → Foundation.URL
@@ -430,13 +430,19 @@ struct ResolvedField {
     /// `default` value from the spec, encoded as raw JSON. Emitted as a Swift
     /// literal default when present (string / number / boolean / null only).
     let defaultValue: String?
+    /// An element of a tuple (see `Field.positional`): its record is a JSON array on the wire.
+    let positional: Bool
 
-    init(name: String, type: ResolvedType, required: Bool, description: String? = nil, defaultValue: String? = nil) {
+    init(
+        name: String, type: ResolvedType, required: Bool, description: String? = nil, defaultValue: String? = nil,
+        positional: Bool = false
+    ) {
         self.name = name
         self.type = type
         self.required = required
         self.description = description
         self.defaultValue = defaultValue
+        self.positional = positional
     }
 }
 
@@ -461,8 +467,16 @@ struct UnionVariant {
     /// Types declared inside this variant's fields that should be scoped
     /// under the variant struct (e.g. `NextStep` inside `IsSignedInFalse`).
     let nestedTypes: [NestedTypeNode]
+    /// Set when the arm isn't an object: a primitive (`string`, `number`,
+    /// `integer`, `boolean`, `unknown`), a formatted string, an array or a map.
+    /// The case carries this value (`case query_Variant0(String)`), encoded and
+    /// decoded as a single JSON value, not as an object.
+    let valueType: ResolvedType?
+    /// Set when the arm is one literal (`{"const": "auto"}`, a TypeScript `false`). The case has no payload,
+    /// encodes as that bare JSON value, and decodes only from it.
+    let literal: LiteralValue?
 
-    init(name: String, fields: [ResolvedField], discriminatorValue: String? = nil, payloadTypeName: String? = nil, additionalPropertiesType: ResolvedType? = nil, embeddedUnion: ResolvedType? = nil, nestedTypes: [NestedTypeNode] = []) {
+    init(name: String, fields: [ResolvedField], discriminatorValue: String? = nil, payloadTypeName: String? = nil, additionalPropertiesType: ResolvedType? = nil, embeddedUnion: ResolvedType? = nil, nestedTypes: [NestedTypeNode] = [], valueType: ResolvedType? = nil, literal: LiteralValue? = nil) {
         self.name = name
         self.fields = fields
         self.discriminatorValue = discriminatorValue
@@ -470,12 +484,34 @@ struct UnionVariant {
         self.additionalPropertiesType = additionalPropertiesType
         self.embeddedUnion = embeddedUnion
         self.nestedTypes = nestedTypes
+        self.valueType = valueType
+        self.literal = literal
+    }
+
+    /// The same variant with another name and nested types (the builder renames colliding variants and
+    /// distributes nested types into variants).
+    func with(name: String? = nil, nestedTypes: [NestedTypeNode]? = nil) -> UnionVariant {
+        UnionVariant(
+            name: name ?? self.name, fields: fields, discriminatorValue: discriminatorValue,
+            payloadTypeName: payloadTypeName, additionalPropertiesType: additionalPropertiesType,
+            embeddedUnion: embeddedUnion, nestedTypes: nestedTypes ?? self.nestedTypes,
+            valueType: valueType, literal: literal
+        )
     }
 }
 
 struct DiscriminatorInfo {
     let fieldName: String
     let variants: [String: String] // discriminator value → variant name
+    /// The JSON type of the discriminator's values: every arm's value has the same one. A boolean
+    /// discriminator (`isUpdated: true`) encodes and decodes as a JSON boolean, a number as a number.
+    let kind: PrimitiveKind
+
+    init(fieldName: String, variants: [String: String], kind: PrimitiveKind = .string) {
+        self.fieldName = fieldName
+        self.variants = variants
+        self.kind = kind
+    }
 }
 
 // MARK: - Operations
@@ -510,14 +546,31 @@ struct Operation {
     let result: OperationResult
     let description: String?
     let nestedTypes: [NestedTypeNode]
+    /// Parameter types the operation's enum declared before they became shared top-level types (see
+    /// `CodegenModel.sharedTypes`). The enum keeps each old name as a deprecated typealias.
+    let sharedTypeAliases: [SharedTypeAlias]
 
-    init(name: String, parameters: [OperationParameter], result: OperationResult, description: String? = nil, nestedTypes: [NestedTypeNode] = []) {
+    init(
+        name: String, parameters: [OperationParameter], result: OperationResult, description: String? = nil,
+        nestedTypes: [NestedTypeNode] = [], sharedTypeAliases: [SharedTypeAlias] = []
+    ) {
         self.name = name
         self.parameters = parameters
         self.result = result
         self.description = description
         self.nestedTypes = nestedTypes
+        self.sharedTypeAliases = sharedTypeAliases
     }
+
+    /// Whether the operation's API class declares an enum for it: it has nested types or old names to keep.
+    var declaresNestedTypes: Bool { !nestedTypes.isEmpty || !sharedTypeAliases.isEmpty }
+}
+
+/// A parameter type an operation's enum used to declare (`old`, `SetAuthState.Input` and the structs beside it),
+/// and the shared top-level type that replaced it (`target`, `AuthActionInput`).
+struct SharedTypeAlias {
+    let old: NestedTypeNode
+    let target: String
 }
 
 struct NestedTypeNode {
@@ -543,11 +596,15 @@ struct TypeDefinition {
     let name: String
     let type: ResolvedType
     let shortName: String
+    /// Types nested inside this record's struct: its inline-object properties, and the types
+    /// declared inside those (`Shipment.Destination.Geo`).
+    let nestedTypes: [NestedTypeNode]
 
-    init(name: String, type: ResolvedType, shortName: String? = nil) {
+    init(name: String, type: ResolvedType, shortName: String? = nil, nestedTypes: [NestedTypeNode] = []) {
         self.name = name
         self.type = type
         self.shortName = shortName ?? name
+        self.nestedTypes = nestedTypes
     }
 }
 
@@ -560,4 +617,30 @@ public struct CodegenModel {
     let declaredTransferableBindings: [String: DeclaredTransferableBinding]
     let unboundTransferableCauses: [String: String]
     let nativeCatalogWarnings: [String]
+    /// Union parameter types the spec names (`x-blocks-type-name`), declared once at the top level of Models.swift
+    /// with their variants nested inside (`AuthActionInput`, `AuthActionInput.SignIn`), and shared by every
+    /// operation that takes one, in every namespace.
+    let sharedTypes: [NestedTypeNode]
+    /// One `swift:` line per named union parameter that keeps its operation's nested type instead.
+    let namingWarnings: [String]
+    /// Each namespace's name, in the order the spec first names it (`apiNamespaces` is sorted by name), so a
+    /// diagnostic picks the first case in the order the Kotlin generator walks.
+    let namespaceSpecOrder: [String]
+
+    init(
+        apiNamespaces: [APINamespace], typeDefinitions: [TypeDefinition], servers: [ServerDefinition],
+        declaredTransferableBindings: [String: DeclaredTransferableBinding], unboundTransferableCauses: [String: String],
+        nativeCatalogWarnings: [String], sharedTypes: [NestedTypeNode] = [], namingWarnings: [String] = [],
+        namespaceSpecOrder: [String] = []
+    ) {
+        self.sharedTypes = sharedTypes
+        self.namingWarnings = namingWarnings
+        self.namespaceSpecOrder = namespaceSpecOrder
+        self.apiNamespaces = apiNamespaces
+        self.typeDefinitions = typeDefinitions
+        self.servers = servers
+        self.declaredTransferableBindings = declaredTransferableBindings
+        self.unboundTransferableCauses = unboundTransferableCauses
+        self.nativeCatalogWarnings = nativeCatalogWarnings
+    }
 }

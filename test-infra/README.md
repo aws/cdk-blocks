@@ -1,29 +1,28 @@
-# test-infra — Persistent Test VPCs
+# test-infra
 
-This directory contains infrastructure that is deployed **once** and **not torn down** between test runs.
+Infrastructure for CI that is deployed once and not torn down between test runs:
 
-## Why?
+- [Persistent test VPCs](#persistent-test-vpcs) (`vpc-test-stack.ts`) for the VPC and Compute smoke suites.
+- [GitHub OIDC role for E2E](#github-oidc-role-for-e2e-github-oidc-stackts) (`github-oidc-stack.ts`): the roles, the agent bench resources and the pool of E2E accounts.
 
-- VPC quota is 5 per region
-- VPC creation takes 2–3 minutes
-- VPC deletion can fail (Lambda ENIs linger 10–20 min)
-- Without a persistent VPC, CI hits quotas on concurrent runs
+## Persistent test VPCs
 
-## Stacks
+The VPCs are persistent because a VPC takes 2–3 minutes to create, its deletion can fail while Lambda ENIs linger for 10–20 minutes, and concurrent CI runs that each create a VPC hit the VPCs-per-Region quota. That quota is 5 by default; the E2E pool accounts request 20 (step 5 of [More E2E accounts](#more-e2e-accounts)).
 
-There are **two** persistent VPC stacks, one per smoke suite, so the two suites
+### Stacks
+
+There are two persistent VPC stacks, one per smoke suite, so the two suites
 never contend for a single VPC's per-service private-DNS interface endpoints
-(AWS permits only one such endpoint per service per VPC). Keeping them separate
-lets the two CI lanes run in parallel.
+(AWS permits only one such endpoint per service per VPC).
 
 | Stack | Consumed by | CI lane |
 |-------|-------------|---------|
-| `BlocksTestVpc` | `test-apps/vpc-smoke/` | E2E VPC Smoke (`blocks-test-vpc`) |
+| `BlocksTestVpc` | `test-apps/vpc-smoke/` | E2E VPC Smoke (`blocks-test-vpc`); the suite's tests are switched off |
 | `BlocksComputeTestVpc` | `test-apps/compute-smoke/` | E2E Compute Smoke (`blocks-test-compute`) |
 
-## Usage
+### Deploy
 
-### Deploy (one-time)
+The E2E VPC Smoke and E2E Compute Smoke jobs deploy their stack on every run. Deploy by hand in a new account:
 
 ```bash
 cd test-infra
@@ -38,15 +37,9 @@ Each stack outputs its VPC ID. Set the `VPC_TEST_VPC_ID` environment variable
 for the downstream test stack you're running:
 
 ```bash
-# For the VPC smoke app:
+stack_name=BlocksTestVpc # Use BlocksComputeTestVpc for the compute smoke app.
 export VPC_TEST_VPC_ID=$(aws cloudformation describe-stacks \
-  --stack-name BlocksTestVpc \
-  --query 'Stacks[0].Outputs[?OutputKey==`VpcId`].OutputValue' \
-  --output text)
-
-# For the compute smoke app:
-export VPC_TEST_VPC_ID=$(aws cloudformation describe-stacks \
-  --stack-name BlocksComputeTestVpc \
+  --stack-name "$stack_name" \
   --query 'Stacks[0].Outputs[?OutputKey==`VpcId`].OutputValue' \
   --output text)
 ```
@@ -60,10 +53,10 @@ cd test-apps/vpc-smoke
 VPC_TEST_VPC_ID=vpc-abc123 NODE_OPTIONS="--conditions=cdk" npx cdk deploy
 ```
 
-## Resources Created
+### Resources created
 
 Each stack is intentionally bare — a VPC and one NAT gateway, nothing else. It
-provisions **no** VPC endpoints and **no** Aurora cluster: each smoke-test app
+provisions no VPC endpoints and no Aurora cluster: each smoke-test app
 deploys with `provisionEndpoints: true` so `finalizeVpc` provisions the
 endpoints into the app's own (per-PR) stack, exercising the real auto-detection
 path end-to-end.
@@ -75,34 +68,43 @@ path end-to-end.
 | Public / private-with-egress / isolated subnets | Cover every placement the app may select | — |
 | `VpcId` CfnOutput | Consumed by the app stack via `VPC_TEST_VPC_ID` | — |
 
-Interface/gateway endpoints are **not** here — they are created per-run in each
-smoke app's stack.
+The two stacks use 2 VPCs of the Region's quota: 5 by default, 20 in an E2E
+pool account once its increase is granted. Account for that before adding more
+persistent VPCs here.
 
-> **VPC quota note:** these two stacks consume 2 of the region's 5 VPCs. Account
-> for that before adding more persistent VPCs here.
-
-## Do NOT Delete
+### Do NOT Delete
 
 Both stacks are tagged with `blocks:do-not-delete=true`. Deleting either will
 break the corresponding smoke tests in CI until redeployed.
 
-# GitHub OIDC role for E2E (`github-oidc-stack.ts`)
+## GitHub OIDC role for E2E (`github-oidc-stack.ts`)
 
 PR E2E jobs, including Dependabot PRs, run third-party code with AWS
-credentials. They therefore run in **dedicated E2E accounts** that hold only
-test stacks.
+credentials. They therefore run in dedicated E2E accounts that hold only
+test stacks. Deploy this stack only into such accounts. CDK deploys from E2E
+jobs run with the CDK bootstrap execution role.
 
 This stack creates, in each of them:
 
 | Resource | Purpose |
 |----------|---------|
 | GitHub OIDC identity provider | Lets GitHub Actions exchange its OIDC token for AWS credentials (skipped if `GITHUB_OIDC_PROVIDER_ARN` is set) |
-| `blocks-github-e2e` role | Assumable only by jobs in this repo's `e2e` GitHub environment; CDK deploys, E2E stack/bucket cleanup, the `cleanup-stacks.yml` quota sweeps (REST APIs, API Gateway CloudWatch roles, CloudFront response headers policies, orphaned Lambda/RDS log groups) and its describe-only check on Amplify sandbox tables a stuck delete left behind, Cognito admin calls, Supabase test secret |
+| `blocks-github-e2e` role | Assumable only by jobs in this repo's `e2e` GitHub environment. Permissions: see the list below |
 | `blocks-github-bench` role | Account 1 only (`E2E_AGENT_BENCH=1`). Agent bench (`agent-bench.yml`), assumable only by jobs in this repo's `agent-bench` GitHub environment; Bedrock model invocation and `bench/*` in the bench bucket |
 | Agent bench bucket | Account 1 only (`E2E_AGENT_BENCH=1`). Per-cell bench results and the baseline the PR scoreboard compares against |
 
+The `blocks-github-e2e` role permits:
+
+- CDK deploys.
+- CloudFormation reads and Amplify backend deployments through the `AWSCloudFormationReadOnlyAccess` and `service-role/AmplifyBackendDeployFullAccess` managed policies.
+- E2E stack and bucket cleanup.
+- The `cleanup-stacks.yml` quota sweeps: REST APIs, API Gateway CloudWatch roles, CloudFront response headers policies, orphaned Lambda/RDS log groups, orphaned E2E Cognito user pools.
+- The `cleanup-stacks.yml` describe-only check on Amplify sandbox tables a stuck delete left behind.
+- Cognito admin calls.
+- Reading the Supabase test secret.
+
 The stack is pinned to `us-east-1`, the region every E2E workflow and
-`cleanup-stacks.yml` use. It is deployed **by hand, once per account**, not by
+`cleanup-stacks.yml` use. It is deployed by hand, once per account, not by
 CI:
 
 ```bash
@@ -124,8 +126,8 @@ GITHUB_OIDC_PROVIDER_ARN=arn:aws:iam::<e2e-account-id>:oidc-provider/token.actio
   npm run deploy:oidc
 ```
 
-Add the `RoleArn` output to the `AWS_ROLE_ARNS` secret (see below). Deploy this
-stack only into dedicated E2E accounts.
+Add the `RoleArn` output to the `AWS_ROLE_ARNS` secret (step 6 of
+[More E2E accounts](#more-e2e-accounts)).
 
 ### Agent bench (account 1)
 
@@ -137,17 +139,21 @@ without it removes the bench role (the bucket is retained).
 E2E_ACCOUNT_ID=<account-1-id> E2E_AGENT_BENCH=1 npm run deploy:oidc
 ```
 
-Set the `BenchRoleArn` output as the `BENCH_ROLE_ARN` secret of the
-`agent-bench` GitHub environment (and as a Dependabot secret) and
-`BenchBucketName` as its `BENCH_BUCKET` variable. The bench calls Anthropic
-models on Bedrock, so submit the one-time Anthropic use case details form
-(Bedrock console model catalog, or `PutUseCaseForModelAccess`) in account 1,
-activate each bench model's one-time AWS Marketplace subscription by invoking it
-once (for example, from the Bedrock console playground) as a principal with
-`aws-marketplace:Subscribe`, `aws-marketplace:Unsubscribe` and
-`aws-marketplace:ViewSubscriptions` (the bench role has only the Bedrock invoke
-actions, so it cannot subscribe), and check the Bedrock quotas for the bench
-model before its first run.
+After the deploy, in account 1:
+
+1. Set the `BenchRoleArn` output as the `BENCH_ROLE_ARN` secret of the
+   `agent-bench` GitHub environment, and as a Dependabot secret.
+2. Set the `BenchBucketName` output as the `BENCH_BUCKET` variable of that
+   environment.
+3. Submit the one-time Anthropic use case details form (Bedrock console model
+   catalog, or `PutUseCaseForModelAccess`). The bench calls Anthropic models
+   on Bedrock.
+4. Activate each bench model's one-time AWS Marketplace subscription: invoke
+   the model once (for example, from the Bedrock console playground) as a
+   principal with `aws-marketplace:Subscribe`, `aws-marketplace:Unsubscribe`
+   and `aws-marketplace:ViewSubscriptions`. The bench role has only the
+   Bedrock invoke actions, so it cannot subscribe.
+5. Check the Bedrock quotas for the bench model before its first run.
 
 Each role trusts only its own GitHub environment, so jobs in `agent-bench`
 can't assume `blocks-github-e2e` and jobs in `e2e` can't assume
@@ -157,7 +163,10 @@ can't assume `blocks-github-e2e` and jobs in `e2e` can't assume
 
 PR E2E jobs are spread over a pool of E2E accounts, all behind the same `e2e`
 GitHub environment. `.github/actions/e2e-slot` maps each PR to one account (PR
-number mod the number of accounts); runs without a PR use account 1. Every pool
+number mod the number of accounts); runs without a PR use account 1. The E2E
+Hosting legs add a fixed per-leg offset (0 to 8) to the PR number, so one
+run's Hosting stacks, their REST API deletes (one every 30 seconds per
+account) and their CloudFront Function creates use every account. Every pool
 account runs this stack unchanged, so every account's role has the same
 permissions and trusts the same `e2e` environment. The pool spreads quota; it
 does not separate the accounts from each other, so give every pool account the
@@ -165,38 +174,49 @@ same account-level guardrails.
 
 To add an account:
 
-1. With credentials for the new account, bootstrap CDK and deploy this stack:
-
-   ```bash
-   cd test-infra
-   npx cdk bootstrap aws://<e2e-account-id>/us-east-1
-   E2E_ACCOUNT_ID=<e2e-account-id> npm run deploy:oidc
-   ```
-
+1. With credentials for the new account, bootstrap CDK and deploy this stack
+   with the first two commands of
+   [GitHub OIDC role for E2E](#github-oidc-role-for-e2e-github-oidc-stackts)
+   (`npx cdk bootstrap`, then `npm run deploy:oidc`).
 2. Create the `blocks/supabase-e2e` secret in `us-east-1` with the same value
    as in account 1. The role can only read `blocks/supabase-e2e-*` in that
    region.
 3. Verify the `E2E_FROM_EMAIL` address as an SES identity in `us-east-1`.
-4. Request the same quota increases as the other accounts, in `us-east-1`:
+   SES mails a confirmation link to that address; the identity works once it
+   is clicked.
+4. Activate the Bedrock models the E2E apps call, as for the bench above:
+   invoke each one once as a principal that can subscribe (the account's
+   Admin console role), because the test functions can only invoke.
+   `test-apps/comprehensive` calls Claude Sonnet 4.6, Opus 4.8 and Haiku 4.5
+   (the `BedrockModels` presets) and Titan Text Embeddings V2 (its
+   KnowledgeBase). Isengard accounts don't submit the Anthropic use case
+   form: Bedrock rejects it with `Internal Accounts should not submit use case
+   details`.
+5. Request the same quota increases as the other accounts, in `us-east-1`:
    VPCs per Region (20), Internet gateways per Region (20), Cognito rate of
    UserRead requests (240) and IAM roles per account (3000, which
    `cleanup-stacks.yml` warns against). Edge-optimized REST APIs stay at 120;
    that limit can't be raised, which is why the pool exists.
-5. Append the new `RoleArn` to the `AWS_ROLE_ARNS` secret, a JSON array in pool
+6. Append the new `RoleArn` to the `AWS_ROLE_ARNS` secret, a JSON array in pool
    order (account 1 first). Set it in the `e2e` environment and as a Dependabot
    secret (Dependabot runs only get Dependabot secrets).
-6. Raise `E2E_ACCOUNTS` in `.github/actions/e2e-slot`. `cleanup-stacks.yml`
+7. Raise `E2E_ACCOUNTS` in `.github/actions/e2e-slot`. `cleanup-stacks.yml`
    builds one cleanup leg per account from that count, and its legs fail if
-   `AWS_ROLE_ARNS` has a different length.
+   `AWS_ROLE_ARNS` has a different length. `scripts/ci/e2e-slot.test.mjs`
+   asserts the count, and that the E2E Hosting legs' `account-offset` values
+   in `pr-e2e-hosting.yml` cover every account, so spread them over the new
+   ones in the same change.
 
 Changing the count moves most open PRs to a different account. Their old
 stacks stay behind, and the cleanup leg of the old account removes them. Before
 you take an account out of the pool, empty it: once the count no longer
 includes it, no cleanup leg sweeps it.
 
-CDK deploys from E2E jobs run with the CDK bootstrap execution role. Keep every
-pool account limited to E2E test stacks.
+`npm test` checks that each trust policy stays pinned to this repo
+(`aws/cdk-blocks`) and its own environment (`e2e` or `agent-bench`) with
+`StringEquals` and no wildcards, that the two roles never share one, and that
+the bench is only added on request.
 
-`npm test` checks that each trust policy stays pinned to its own environment of
-this repo (`e2e` or `agent-bench`) with `StringEquals` and no wildcards, that
-the two roles never share one, and that the bench is only added on request.
+Renaming or moving the repo invalidates both trust policies: the `sub`
+condition carries the owner and repository names with their immutable ids, so every job fails at "Configure AWS
+credentials" until this stack is redeployed in each E2E account.

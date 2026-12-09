@@ -1,5 +1,6 @@
 ---
-"@aws-blocks/core": patch
+"@aws-cdk-blocks/core": patch
+"aws-cdk-blocks": patch
 ---
 
 test(core): compute the longest a `destroy` or `sandbox:destroy` retry loop can run

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * The bytes each stream carries when `cdk-blocks generate spec` runs its runner:
+ * The bytes each stream carries when `npm run spec` runs its runner:
  * progress and detail follow `BLOCKS_LOG_STREAM`, and the `✅` result line stays
  * on stdout. The runner runs with the `tsx` loader against a JavaScript backend,
  * as the CLI starts it.
@@ -15,10 +15,10 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { readNativeDeclarations } from '@aws-blocks/core/scripts';
+import { readNativeDeclarations } from '@aws-cdk-blocks/core/scripts';
 import { runnerArgs, runnerPath } from './runners/launch.js';
 
-const coreDist = dirname(fileURLToPath(import.meta.resolve('@aws-blocks/core')));
+const coreDist = dirname(fileURLToPath(import.meta.resolve('@aws-cdk-blocks/core')));
 
 function runSpec(env: NodeJS.ProcessEnv) {
 	const dir = mkdtempSync(join(tmpdir(), 'blocks-spec-runner-'));
@@ -38,7 +38,7 @@ function runSpec(env: NodeJS.ProcessEnv) {
 		const child = spawnSync(
 			process.execPath,
 			runnerArgs(dir, runnerPath('generate-spec'), { args: [JSON.stringify({ backendPath, outputPath })] }),
-			{ cwd: dir, encoding: 'utf-8', env: { PATH: process.env.PATH, ...env } },
+			{ cwd: dir, encoding: 'utf-8', env: { PATH: process.env.PATH, CDK_DISABLE_CLI_TELEMETRY: '1', ...env } },
 		);
 		assert.strictEqual(child.status, 0, child.stderr);
 		// Packages installed above tmpdir() can declare native bindings; the line names them.
@@ -59,7 +59,7 @@ function runSpec(env: NodeJS.ProcessEnv) {
 	}
 }
 
-describe('cdk-blocks generate spec output streams', () => {
+describe('npm run spec output streams', () => {
 	it('unset: the legacy output is unchanged (everything on stdout)', () => {
 		const { stdout, stderr, header, details, result } = runSpec({});
 		assert.strictEqual(stdout, header + details + result);
@@ -82,7 +82,7 @@ describe('cdk-blocks generate spec output streams', () => {
 	});
 });
 
-describe('cdk-blocks generate spec failure', () => {
+describe('npm run spec failure', () => {
 	it('reports a backend that does not load in one line and exits 1, with the stack only at debug', () => {
 		const dir = mkdtempSync(join(tmpdir(), 'blocks-spec-runner-'));
 		try {

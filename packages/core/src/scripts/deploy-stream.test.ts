@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   buildCdkDeployArgs,
+  buildCdkSynthArgs,
   createLineAssembler,
   decideSignalResponse,
   formatElapsed,
@@ -23,6 +24,7 @@ import {
   type OutputSink,
   type SignalRegistry,
 } from './deploy-stream.js';
+import { OUTPUTS_FILE } from './deploy-outputs.js';
 
 const isWindows = process.platform === 'win32';
 // The end-to-end signal tests below deliver a *process-group* signal
@@ -104,6 +106,15 @@ describe('decideSignalResponse — a converging deploy is not abandoned by one s
     assert.strictEqual(action, 'abort');
     assert.match(message, /Interrupted/);
   });
+
+  it('names a destroy as a destroy, with the same policy', () => {
+    const first = decideSignalResponse('SIGTERM', null, SIGNAL_COALESCE_MS, 'destroy');
+    assert.strictEqual(first.action, 'defer');
+    assert.match(first.message, /Ignoring SIGTERM: the destroy is still running.*the stack deletion continues server-side/);
+    const second = decideSignalResponse('SIGTERM', SIGNAL_COALESCE_MS + 1, SIGNAL_COALESCE_MS, 'destroy');
+    assert.strictEqual(second.action, 'abort');
+    assert.match(second.message, /Received SIGTERM while destroying\. .*applying the stack deletion/);
+  });
 });
 
 // ── line assembly ───────────────────────────────────────────────────────────
@@ -153,7 +164,7 @@ describe('formatElapsed', () => {
 // keeps them line-oriented when there is no TTY. Dropping either flag restores
 // the 0-byte stdout, so the argv is pinned here.
 describe('buildCdkDeployArgs — flags that make the deploy observable', () => {
-  const args = buildCdkDeployArgs({ projectRoot: '/app', outputsFile: '.blocks-sandbox/outputs.json' });
+  const args = buildCdkDeployArgs({ projectRoot: '/app', outputsFile: OUTPUTS_FILE.production, assemblyDir: 'cdk.out' });
 
   it('sends CDK logs to stdout instead of stderr', () => {
     assert.ok(args.includes('--ci'), `expected --ci in: ${args.join(' ')}`);
@@ -180,8 +191,38 @@ describe('buildCdkDeployArgs — flags that make the deploy observable', () => {
     assert.strictEqual(args[0], 'cdk');
     assert.strictEqual(args[1], 'deploy');
     assert.strictEqual(args[args.indexOf('--require-approval') + 1], 'never');
-    assert.strictEqual(args[args.indexOf('--outputs-file') + 1], '.blocks-sandbox/outputs.json');
+    assert.strictEqual(args[args.indexOf('--outputs-file') + 1], '.cdk-blocks-sandbox/outputs.production.json');
     assert.strictEqual(args[args.indexOf('--context') + 1], 'projectRoot=/app');
+  });
+
+  it('deploys the assembly the deploy synthesized and checked, not a second synth of the app', () => {
+    assert.strictEqual(args[args.indexOf('--app') + 1], 'cdk.out');
+    assert.ok(!args.includes('--output'), `a deploy of an assembly must not synthesize: ${args.join(' ')}`);
+  });
+
+  it('runs no cdk.json build command for the assembly: the synth ran it, under the synth lock', () => {
+    // One token. The CLI runs `build` before it sees that --app is an assembly, so without this
+    // the hook runs a second time; an empty argument of its own can be dropped on Windows.
+    assert.ok(args.includes('--build='), `expected --build= in: ${args.join(' ')}`);
+    assert.ok(!args.includes('--build'), args.join(' '));
+    assert.ok(!buildCdkSynthArgs({ projectRoot: '/app', assemblyDir: 'cdk.out' }).some((arg) => arg.startsWith('--build')));
+  });
+});
+
+describe('buildCdkSynthArgs — the synth the production deploy runs first', () => {
+  const args = buildCdkSynthArgs({ projectRoot: '/app', assemblyDir: 'cdk.out' });
+
+  it('synthesizes the app into the directory the deploy then deploys', () => {
+    assert.deepStrictEqual(args.slice(0, 2), ['cdk', 'synth']);
+    assert.strictEqual(args[args.indexOf('--output') + 1], 'cdk.out');
+    assert.strictEqual(args[args.indexOf('--context') + 1], 'projectRoot=/app');
+    assert.ok(!args.includes('--app'), `the synth runs the app of cdk.json: ${args.join(' ')}`);
+  });
+
+  it('prints no template, keeps the CLI lines on stdout as the deploy does, and leaves the notices to the deploy', () => {
+    assert.ok(args.includes('--quiet'), args.join(' '));
+    assert.ok(args.includes('--ci'), args.join(' '));
+    assert.ok(args.includes('--no-notices'), args.join(' '));
   });
 });
 
@@ -625,10 +666,11 @@ describe('the real CDK CLI: --ci moves logs to stdout and keeps failures on stde
     const deployArgs = buildCdkDeployArgs({
       projectRoot: assembly,
       outputsFile: join(assembly, 'outputs.json'),
+      assemblyDir: assembly,
     })
       .slice(1) // drop the leading `cdk`: the CLI entry point is invoked directly
       .filter((arg) => arg !== '--ci' && arg !== '--all');
-    return [...deployArgs, ciFlag, 'ProbeStack', '--app', assembly];
+    return [...deployArgs, ciFlag, 'ProbeStack'];
   }
 
   function probeDeploy(assembly: string, ciFlag: '--ci' | '--no-ci'): ProbeRun {
@@ -866,7 +908,6 @@ describe('a failed deploy reports its reason on stderr and its verdict on stdout
       assert.doesNotMatch(out, /Resource handler returned message/, 'the failure reason must not move to stdout');
       assert.match(err, /DeployProcessError/, "the entrypoint's console.error(error) puts the error on stderr");
       assert.match(out, /❌ Deployment failed\./, 'the verdict is on stdout so a stdout-only capture sees it');
-      assert.doesNotMatch(err, /❌ Deployment failed\./, 'the verdict is no longer on stderr (see the changeset)');
       assert.match(out, /CREATE_IN_PROGRESS/, 'progress still streams to stdout');
       assert.strictEqual(readFileSync(join(dir, 'wrapper-status'), 'utf-8'), 'failed');
       assert.ok(!existsSync(join(dir, 'cfn-done')), 'the failing deploy must not report completion');

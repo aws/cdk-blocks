@@ -1,4 +1,7 @@
 #!/bin/bash
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 set -e
 
 # Native SDK E2E — runs the full pipeline locally or in CI.
@@ -38,8 +41,8 @@ done
 
 echo "📦 Step 1: Generate OpenRPC spec from test-apps/native-bindings"
 cd "$BACKEND"
-npx blocks-generate-spec
-SPEC_PATH="$BACKEND/aws-blocks/blocks.spec.json"
+npm run spec
+SPEC_PATH="$BACKEND/cdk-blocks/blocks.spec.json"
 echo "   ✅ Spec: $SPEC_PATH"
 
 echo ""
@@ -70,9 +73,9 @@ if [ -z "$BLOCKS_URL" ]; then
   PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()' 2>/dev/null || echo 3001)"
   export PORT
   echo "   ℹ️  Using local server port $PORT"
-  npx tsx aws-blocks/scripts/server.ts > /tmp/blocks-e2e-server.log 2>&1 &
+  npx tsx cdk-blocks/scripts/server.ts > /tmp/blocks-e2e-server.log 2>&1 &
   SERVER_PID=$!
-  BLOCKS_URL="http://localhost:$PORT/aws-blocks/api"
+  BLOCKS_URL="http://localhost:$PORT/cdk-blocks/api"
 
   # Wait for server
   for i in $(seq 1 30); do
@@ -92,8 +95,11 @@ if [ -z "$BLOCKS_URL" ]; then
 else
   echo ""
   echo "🌐 Step 4: Using provided endpoint: $BLOCKS_URL"
-  echo "   ℹ️  Against a deployed pool, the AuthCognito suite skips the dev-only"
-  echo "       emailed-code leg and signs in a PRE-PROVISIONED user. Seed it first:"
+  echo "   ℹ️  Against a deployed backend, the Auth suites skip the dev-only"
+  echo "       emailed-code legs and sign in a PRE-PROVISIONED user (seeded into"
+  echo "       every user pool of the stack). The OIDC suite runs with RUN_OIDC=1"
+  echo "       (against the sandbox's deployed stub IdP) and skips otherwise."
+  echo "       Seed the user first:"
   echo "         (cd \"$BACKEND\" && BLOCKS_STACK_NAME=<stack> AWS_REGION=<region> npm run seed:cognito)"
 
   # Readiness gate (warm-up). A freshly-deployed stack's Lambda/API Gateway can
@@ -101,7 +107,7 @@ else
   # before the function is warm. Poll the JSON-RPC endpoint until it answers
   # HTTP 200 (it returns 200 with a JSON-RPC error body for any payload, which
   # proves the Lambda is up and serving) so no suite eats the cold-start on its
-  # first call. Hits the same Lambda that serves /auth/* (OIDC), so it protects
+  # first call. Hits the same Lambda that serves /cdk-blocks/auth/* (OIDC), so it protects
   # the OIDC suite's first POST too. Bounded backoff; fails loudly if never ready.
   echo ""
   echo "♨️  Step 4b: Warm up endpoint (poll until HTTP 200)"

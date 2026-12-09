@@ -2,9 +2,9 @@ import { test } from 'node:test';
 import assert from 'node:assert';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { setTimeout } from 'node:timers/promises';
-import { ApiNamespaceClient } from '@aws-blocks/blocks/client';
-import type { api as apiType } from '../aws-blocks/index.js';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { ApiNamespaceClient } from 'aws-cdk-blocks/client';
+import type { api as apiType } from '../cdk-blocks/index.js';
 
 // npm is npm.cmd on Windows, which spawn won't resolve without a shell.
 const isWin = process.platform === 'win32';
@@ -29,7 +29,7 @@ async function isServerReady() {
 async function waitForServer() {
   for (let i = 0; i < 60; i++) {
     if (await isServerReady()) return;
-    await setTimeout(1000);
+    await sleep(1000);
   }
   throw new Error(`Next.js dev server did not become ready at ${baseUrl}`);
 }
@@ -62,7 +62,7 @@ function signalServer(pid: number, signal: NodeJS.Signals | 0) {
 }
 
 async function waitForServerExit(pid: number, ms: number) {
-  for (const deadline = Date.now() + ms; signalServer(pid, 0); await setTimeout(100)) {
+  for (const deadline = Date.now() + ms; signalServer(pid, 0); await sleep(100)) {
     if (Date.now() >= deadline) return false;
   }
   return true;
@@ -86,7 +86,7 @@ test('home page loads', async () => {
   assert.strictEqual(res.status, 200, 'Home page should return 200');
 });
 
-test('app: server serves its Blocks config', async () => {
+test('app: server serves its AWS CDK Blocks config', async () => {
   const configUrl = `${baseUrl.replace(/\/$/, '')}/.blocks-sandbox/config.json`;
   const response = await fetch(configUrl);
   assert.ok(response.ok, `expected ${configUrl} to respond ok`);
@@ -99,7 +99,7 @@ test('greet returns message and timestamp', async () => {
   const response = await fetch(configUrl);
   assert.ok(response.ok, `expected ${configUrl} to respond ok`);
   const config = await response.json();
-  assert.strictEqual(typeof config.apiUrl, 'string', 'Blocks config should contain an API URL');
+  assert.strictEqual(typeof config.apiUrl, 'string', 'AWS CDK Blocks config should contain an API URL');
   const api = ApiNamespaceClient<typeof apiType>('api', { url: new URL(config.apiUrl, baseUrl).href });
   const result = await api.greet('World');
   assert.strictEqual(result.message, 'Hello, World!');
