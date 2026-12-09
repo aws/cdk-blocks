@@ -79,7 +79,8 @@ jobs:
             # changed — so a Dart-only change no longer triggers Kotlin/Swift.
             dart_sandbox=$shared; swift_sandbox=$shared; kotlin_sandbox=$shared
             if echo "$CHANGED" | grep -qE '^native/dart/';   then dart_sandbox=true;   fi
-            if echo "$CHANGED" | grep -qE '^native/swift/';  then swift_sandbox=true;  fi
+            # The simulator picker is used by the Swift legs only.
+            if echo "$CHANGED" | grep -qE '^native/swift/|^\.github/actions/pick-ios-simulator/'; then swift_sandbox=true; fi
             # The emulator action is used by the Kotlin Android legs only.
             if echo "$CHANGED" | grep -qE '^native/kotlin/|^\.github/actions/android-emulator/'; then kotlin_sandbox=true; fi
             dart=$dart_sandbox; swift=$swift_sandbox; kotlin=$kotlin_sandbox

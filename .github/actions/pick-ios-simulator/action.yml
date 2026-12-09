@@ -4,10 +4,10 @@ description: >-
   SIM_UDID (and its name as SIM_NAME) for later `xcodebuild -destination` steps.
   macOS runner images change which simulators they ship, so a hard-coded device
   name can disappear ("Unable to find a device matching the provided destination
-  specifier"). Prefers `preferred` when present, else any available iPhone on the
-  newest installed iOS runtime. With `boot: 'true'` it also boots the device
-  and waits until it is ready. Give the calling step a `timeout-minutes` so a
-  slow boot fails there.
+  specifier"). Prefers `preferred` on the newest iOS runtime that has it, else
+  any available iPhone on the newest installed iOS runtime. With `boot: 'true'`
+  it also boots the device and waits until it is ready; give the calling step a
+  `timeout-minutes` so a slow boot fails there.
 inputs:
   preferred:
     description: Simulator name to use when the runner has it.
@@ -20,6 +20,12 @@ inputs:
 runs:
   using: composite
   steps:
+    # A second of CPU, so a broken picker fails here, loudly, instead of
+    # sending xcodebuild to the wrong device.
+    - name: Test the picker
+      shell: bash
+      run: bash "$GITHUB_ACTION_PATH/pick.test.sh"
+
     - name: Pick an available iOS simulator
       shell: bash
       env:
@@ -27,28 +33,16 @@ runs:
         BOOT_SIMULATOR: ${{ inputs.boot }}
       run: |
         set -euo pipefail
-        picked=$(xcrun simctl list devices available -j | python3 -c '
-        import json, os, re, sys
-        devices = json.load(sys.stdin)["devices"]
-        def version(runtime):
-            m = re.search(r"iOS-(\d+)-(\d+)", runtime)
-            return (int(m.group(1)), int(m.group(2))) if m else None
-        iphones = []
-        for runtime, entries in devices.items():
-            v = version(runtime)
-            if v is None:
-                continue
-            for d in entries:
-                if d.get("isAvailable", True) and d["name"].startswith("iPhone"):
-                    iphones.append((v, d["name"], d["udid"]))
-        if not iphones:
-            sys.exit("no available iPhone simulator on this runner")
-        preferred = os.environ.get("PREFERRED_SIMULATOR", "")
-        exact = sorted((d for d in iphones if d[1] == preferred), reverse=True)
-        best = exact[0] if exact else sorted(iphones, reverse=True)[0]
-        print(f"{best[2]}\t{best[1]}\tiOS {best[0][0]}.{best[0][1]}")
-        ')
+        list=$(xcrun simctl list devices available -j)
+        picked=$(python3 "$GITHUB_ACTION_PATH/pick.py" <<< "$list") || {
+          echo "::error::No available iPhone simulator on this runner"
+          xcrun simctl list devices available
+          exit 1
+        }
         IFS=$'\t' read -r udid name runtime <<< "$picked"
+        if [ "$name" != "$PREFERRED_SIMULATOR" ]; then
+          echo "::notice::$PREFERRED_SIMULATOR is not available on this runner, using $name instead"
+        fi
         echo "Using simulator: $name ($runtime, $udid)"
         echo "SIM_UDID=$udid" >> "$GITHUB_ENV"
         echo "SIM_NAME=$name" >> "$GITHUB_ENV"

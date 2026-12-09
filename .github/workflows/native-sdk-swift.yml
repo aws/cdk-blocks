@@ -12,6 +12,7 @@ on:
       # The golden tests and the fixture-goldens job read the shared codegen fixtures.
       - 'native/codegen-fixtures/**'
       - '.github/workflows/native-sdk-swift.yml'
+      - '.github/actions/pick-ios-simulator/**'
   workflow_dispatch:
 
 concurrency:
