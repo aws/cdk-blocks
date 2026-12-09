@@ -1,6 +1,6 @@
 # Architectural Decisions
 
-This document records significant decisions made during AWS Blocks development, including rationale and alternatives considered. This document should be updated when the technical design changes.
+This document records significant decisions made during AWS CDK Blocks development, including rationale and alternatives considered. This document should be updated when the technical design changes.
 
 ## Format
 
@@ -34,6 +34,7 @@ Each decision follows this structure:
 
 **Date**: 2026-03-31
 **Authors:** wirej
+**Status**: Superseded in part by [D-032](#d-032-one-hidden-project-folder-cdk-blocks-holds-the-local-building-block-data) (2026-11-18, varshpam) — mock data now lives at `.cdk-blocks/local/data/{fullId}/`. The rejected alternative "`.blocks/data/` — extra nesting for no benefit" is superseded, and the Decision's `.bb-data/` paths move under the hidden folder with it; an existing project's data is carried across on first use. The decision below is preserved as originally written.
 
 ### Context
 Building Block mocks need persistent local storage. The POC used in-memory Maps (lost on restart) and the design docs referenced `./bb-data/{fullId}.json` as flat files. We needed a consistent, discoverable convention.
@@ -58,6 +59,7 @@ All BB mock data lives under `.bb-data/` at the project root. Each BB gets its o
 **Date**: 2026-03-31
 **Authors:** wirej
 **Status**: Amended by [D-008](#d-008-bb-documentation-follows-a-progressive-disclosure-model-readme-entry-point--task-scoped-references) (2026-06-09, pranavosu) — the fixed two-file rule was generalized to a progressive-disclosure model that allows additional task-scoped reference docs. The decision below is preserved as originally written.
+**Status**: The `docs/tech-design/` directory was removed, so no preliminary design doc redirects to a package's README. Nothing replaced it.
 
 ### Context
 The tech design described three documentation artifacts (preliminary design docs, agent-facing `docs/` folder with progressive disclosure, and JSDoc) with unclear relationships. The umbrella package was copying BB READMEs into `dist/docs/` as a workaround for monorepo symlink issues.
@@ -106,12 +108,13 @@ The wire format now carries `name` (the BB-level error name) alongside `message`
 
 ### Amendment (2026-09-30, default): message forwarding for branded BB errors
 
-An intermediate revision of the RPC error-leak sanitizer (`errorResponseFromCatch`) forwarded a Building Block error's `name` over the wire but **dropped its `message`** for a generic `"Internal error"`. That contradicted this decision — the wire is supposed to carry `name` **alongside `message`** — and it was a DX regression, since a BB error's message is BB-authored on purpose ("Batch contains 150 payloads, exceeds the 100 limit"). The serializer now forwards **both** the `name` and the `message` for a branded BB error (an error stamped by `brandBlocksError` / minted via `blocksError`), bringing the code back in line with this decision. The safety net is unchanged: a raw driver/SDK exception is never branded, so it still collapses to a nameless generic `500` with no message, and `Error.cause` still never crosses the wire. The load-bearing invariant this rests on: **a branded error's message must never embed raw driver/SDK text** — the two re-tag / message-copy sites that used to inline driver text (`bb-kv-store` / `bb-distributed-table` item-too-large remaps, and the `bb-data` / `bb-distributed-data` engine re-tag paths) now author a stable BB message and keep the raw error only as `cause`. A repo-scan guard (`packages/blocks/src/brand-coverage.test.ts`) fails when a BB error producer is not made wire-safe.
+An intermediate revision of the RPC error-leak sanitizer (`errorResponseFromCatch`) forwarded a Building Block error's `name` over the wire but **dropped its `message`** for a generic `"Internal error"`. That contradicted this decision — the wire is supposed to carry `name` **alongside `message`** — and it was a DX regression, since a BB error's message is BB-authored on purpose ("Batch contains 150 payloads, exceeds the 100 limit"). The serializer now forwards **both** the `name` and the `message` for a branded BB error (an error stamped by `brandBlocksError` / minted via `blocksError`), bringing the code back in line with this decision. The safety net is unchanged: a raw driver/SDK exception is never branded, so it still collapses to a nameless generic `500` with no message, and `Error.cause` still never crosses the wire. The load-bearing invariant this rests on: **a branded error's message must never embed raw driver/SDK text** — the two re-tag / message-copy sites that used to inline driver text (the `bb-kv-store` item-too-large remap, and the `bb-data` / `bb-distributed-data` engine re-tag paths) now author a stable BB message and keep the raw error only as `cause`. A repo-scan guard (`packages/blocks/src/brand-coverage.test.ts`) fails when a BB error producer is not made wire-safe.
 
 ## D-004: Auth-first naming convention for auth Building Blocks
 
 **Date**: 2026-04-07
 **Authors:** Jon Wire
+**Status:** Amended by [D-023](#d-023-one-auth-building-block-auth-replaces-authbasic-authcognito-and-authoidc) (2026-10-03). The three auth blocks named below were replaced by one block, `Auth` (`@aws-cdk-blocks/bb-auth`). The auth-first convention still governs its identifiers — `Auth`, `AuthOptions`, `AuthErrors`, `AuthenticatedUser`; packages `bb-auth`, `auth-common`. The original record follows unchanged.
 
 ### Context
 Auth Building Blocks span multiple packages (`AuthBasic`, `AuthOIDC`, `AuthCognito`) and share a common interface. We needed a naming convention for the classes, types, and packages.
@@ -134,7 +137,7 @@ Use **auth-first** naming: the word `Auth` comes first in all auth-related ident
 
 ### References
 - Common interface: `packages/auth-common/src/index.ts`
-- Design docs: `docs/tech-design/BB-auth-common.md`, `docs/tech-design/BB-auth-basic.md`
+- Design docs: [`packages/auth-common/DESIGN.md`](../packages/auth-common/DESIGN.md), [`packages/bb-auth/DESIGN.md`](../packages/bb-auth/DESIGN.md). (This record originally cited `docs/tech-design/BB-auth-common.md` and `docs/tech-design/BB-auth-basic.md`; neither file was ever committed.)
 
 ## D-005: Auth state machine uses a unified form model (no redirect action type)
 
@@ -171,6 +174,7 @@ The server bakes all OAuth parameters (client_id, scope, state nonce, etc.) into
 
 **Date**: 2026-06-09
 **Authors:** wirej
+**Status**: Superseded — `getMockDataDir` has no `resourceGroup` option. Its one option is `root?: boolean` (`packages/core/src/common/mock-data.ts`), which returns the shared `.cdk-blocks/local/data/` directory of [D-032](#d-032-one-hidden-project-folder-cdk-blocks-holds-the-local-building-block-data); `AppSetting` uses it to keep every setting in one `settings.json`. The decision below is preserved as originally written.
 
 ### Context
 D-001 established `.bb-data/{fullId}/` as the standard mock data path via `getMockDataDir(scope)`. With the addition of AWS Resource Groups (settings vs resources), we want settings-type BBs (AppSetting) to be grouped under a common folder (`.bb-data/settings/`) so customers and agents can easily find all settings in one place.
@@ -196,6 +200,7 @@ Extend `getMockDataDir` with an optional `options` parameter: `getMockDataDir(sc
 
 **Date**: 2026-06-08
 **Authors:** pranavosu
+**Status:** Still in force. Since [D-023](#d-023-one-auth-building-block-auth-replaces-authbasic-authcognito-and-authoidc) there is one auth block: `Auth` applies this recipe through the same helper (`packages/bb-auth/src/cookies.ts`), with the opt-in at `session: { crossDomain: true }`. The original record follows unchanged.
 
 ### Context
 The three auth Building Blocks disagreed on the session cookie's `SameSite` attribute (and the coupled `Secure` / `Partitioned` handling):
@@ -216,7 +221,7 @@ All three auth BBs default session cookies to `SameSite=Lax`. A single opt-in, `
 - `crossDomain: false` (default) → `SameSite=Lax; Secure` (prod) / `SameSite=Lax` (plain-HTTP localhost; `Lax` does not require `Secure`).
 - `crossDomain: true` → `SameSite=None; Secure; Partitioned` (prod) / `SameSite=None; Secure` (localhost; CHIPS `Partitioned` requires HTTPS, so it is dropped).
 
-The attribute selection lives in one shared helper, `@aws-blocks/auth-common/cookies` (`resolveCookieSecurity` / `buildCookieSecurityAttrs`), which every BB calls. A cross-BB parity test asserts identical output for identical inputs so the family converges structurally, not by coincidence of matching strings.
+The attribute selection lives in one shared helper, `@aws-cdk-blocks/auth-common/cookies` (`resolveCookieSecurity` / `buildCookieSecurityAttrs`), which every BB calls. A cross-BB parity test asserts identical output for identical inputs so the family converges structurally, not by coincidence of matching strings.
 
 This supersedes the `bb-auth-basic` and `bb-auth-cognito` `None` defaults. It depends on the single-origin dev proxy: the `Lax` flip must not ship while the legacy two-port templates are still the default dev path.
 
@@ -241,6 +246,7 @@ This supersedes the `bb-auth-basic` and `bb-auth-cognito` `None` defaults. It de
 **Date**: 2026-06-09
 **Authors:** pranavosu
 **Amends**: [D-002](#d-002-bb-documentation-ships-as-readmemd--designmd)
+**Status**: Still in force. Two paths it cites no longer exist: the `docs/tech-design/` directory was removed, so no preliminary design doc redirects to a README, and the `.skills/` directory was removed from this repository.
 
 ### Context
 D-002 established a fixed two-file rule: each BB ships `README.md` + `DESIGN.md`. The custom auth UI guide needed a third doc, `packages/auth-common/CUSTOMIZING-AUTH-UI.md`, for a reader goal that fits neither file — it's not quick-start usage (README) and not internal design (DESIGN), but a substantial customization contract. The two-file rule had no clean home for it: the content either bloats the README or is mis-filed in DESIGN.
@@ -271,9 +277,11 @@ Every reference doc MUST ship via `"files"` in package.json (so it reaches `node
 ### References
 - Amends: D-002 (original two-file rule)
 - Skill convention this mirrors: `.skills/blocks-pr-review/` (`SKILL.md` + `references/`)
-- First third-file instance: `packages/auth-common/CUSTOMIZING-AUTH-UI.md`
+- First third-file instance: [`packages/bb-auth/CUSTOMIZING-AUTH-UI.md`](../packages/bb-auth/CUSTOMIZING-AUTH-UI.md) (moved from `packages/auth-common/` when the auth Building Blocks were unified into `Auth`)
 
 ## D-009: External databases — Blocks-applied, version-controlled schema migrations
+
+**Status**: Superseded — `packages/bb-data` was replaced by `packages/bb-database`. Its `Database` block applies migrations from a deploy-time custom resource, takes no lock and has no baseline command (`packages/bb-database/DESIGN.md`, sections 5.4 and 7). Migrations are still forward-only. The decision below is preserved as originally written.
 
 ### Context
 Before this change, `migrationsPath` + `fromExisting()` was a hard error ("external databases must manage their own schema") — there was no supported path to evolve an external Supabase/Neon schema through Blocks. Customers changed schema by hand in the provider dashboard and re-pulled, and the obvious `bb-data migrate` silently wrote to a throwaway local PGlite the app never reads. This reverses that stance.
@@ -334,6 +342,7 @@ it is absent — the operational paths read the CA from the environment only.
 **Authors:** sarayev
 **Status**: Amended by [D-017](#d-017---telemetry-file-appends-every-event-from-the-run-that-created-the-file) (2026-10-05, varshpam) — clause 4 ("One event per file") and Alternative 4 ("Append to existing files") are superseded; a run now appends every event to the file it created. Clause 3 is narrowed: a path this run did not create is still skipped. The decision below is preserved as originally written.
 **Status**: Amended by [D-018](#d-018---telemetry-file-is-gated-by-consent) (2026-10-08, varshpam) — point 1 ("Writes regardless of opt-out status"), Alternative 2 ("File gated by consent (same as HTTP)"), the capture-without-sending note and Rationale bullets 1-3 are superseded; the file sink is now gated by consent. Point 2, and point 3 as narrowed by D-017, still hold. The decision below is preserved as originally written.
+**Status**: Amended by the removal of the AWS Blocks telemetry opt-out (2026-11-18, varshpam) — the capture-without-sending note names `AWS_BLOCKS_DISABLE_TELEMETRY`, which no longer exists: consent is CDK's. Redirecting `BLOCKS_TELEMETRY_ENDPOINT` to an unreachable address captures to the file without reaching the collector.
 
 ### Context
 
@@ -376,6 +385,7 @@ To capture events without sending to the server: combine `--telemetry-file` with
 
 **Date**: 2026-06-11
 **Authors:** mehrishi
+**Status**: Superseded — `db pull` no longer exists. The database command line is `connect`, `migrate`, `types` and `status` (`packages/bb-database/src/cli.ts`), and `connect` can read the connection string without a prompt (`--value-stdin`). The decision below is preserved as originally written.
 
 The interactive `db pull` experience was reworked for clarity and safety, which reversed two
 earlier planning decisions and removed a released behavior:
@@ -428,10 +438,13 @@ earlier planning decisions and removed a released behavior:
 
 **Date**: 2026-06-19
 **Authors:** wirej
+**Status:** Amended by [D-031](#d-031-the-per-deploy-state-directory-is-renamed-the-url-it-is-served-at-is-not) (2026-11-18, varshpam) — the sandbox identifier now lives in `.cdk-blocks-sandbox/sandbox-id.txt`. The stack-name scheme is unchanged, and `getSandboxId` copies an upgrading app's id forward from the old directory before its get-or-create path could mint a new one. The decision below is preserved as originally written.
 
 ### Decision
 
-CloudFormation stack names are derived from a `stackId` stored in `.blocks/config.json` (committed to the repo). The `stackId` is generated once at scaffold time as `<sanitizedName>.slice(0, 16)-<random(6)>`, producing names like `my-app-k7x2mf`.
+CloudFormation stack names are derived from a `stackId` stored in `.cdk-blocks/config.json` (committed to the repo). The `stackId` is generated once at scaffold time as `<sanitizedName>.slice(0, 16)-<random(6)>`, producing names like `my-app-k7x2mf`.
+
+A sanitized name that starts with `aws` in any letter case gets the prefix `app-` before the cut, so `aws-blocks-demo` gives `app-aws-blocks-d-k7x2mf`. AWS Resource Groups refuses a group name that starts with `AWS`, and every stack names two groups after itself (`<stackName>-resources`, `<stackName>-settings`). A name that does not start with `aws` is not changed. A `stackId` written by hand is not changed either: a stack name that starts with `aws` is an error at synth (`cdk synth`, `cdk deploy`), with the two group names and the fix in the message. `cdk destroy` still runs, so a stack that an earlier deploy with such a name left behind can be removed.
 
 Stack name scheme:
 - **Production:** `<stackId>-prod` (e.g., `my-app-9f3a2b-prod`)
@@ -439,7 +452,7 @@ Stack name scheme:
 
 The sandbox identifier is generated per-machine and stored in `.blocks-sandbox/sandbox-id.txt` (gitignored).
 
-Both helpers (`getStackId`, `getSandboxId`) are exported from `@aws-blocks/blocks/scripts` and accept an optional `projectRoot` parameter (defaults to `process.cwd()`).
+Both helpers (`getStackId`, `getSandboxId`) are exported from `aws-cdk-blocks/scripts` and accept an optional `projectRoot` parameter (defaults to `process.cwd()`).
 
 ### Rationale
 - **Collision avoidance:** The 6-char hex suffix in `stackId` provides ~16.8M combinations (16⁶), making accidental collisions between same-named apps in a shared account negligible.
@@ -448,17 +461,18 @@ Both helpers (`getStackId`, `getSandboxId`) are exported from `@aws-blocks/block
 - **Committed vs gitignored:** `stackId` is committed so the whole team and CI deploy to the same production stack. `sandbox-id.txt` is gitignored so each machine gets its own sandbox.
 
 ### References
-- PR #51; `.blocks/config.json` is also used by telemetry (`telemetry.projectId`).
+- PR #51; `.cdk-blocks/config.json` is also used by telemetry (`telemetry.projectId`).
 - Code: `packages/core/src/scripts/stack-id.ts`
 
 ### Migration scope
-This scheme applies to **newly scaffolded apps only**. Existing apps that adopt the new `index.cdk.ts` must set `stackId` in `.blocks/config.json` to their current production stack name **with the `-prod` suffix removed** — since the template appends `-prod` automatically. For example, if your existing stack is `my-blocks-stack-prod`, set `stackId` to `my-blocks-stack`.
+This scheme applies to **newly scaffolded apps only**. Existing apps that adopt the new `index.cdk.ts` must set `stackId` in `.cdk-blocks/config.json` to their current production stack name **with the `-prod` suffix removed** — since the template appends `-prod` automatically. For example, if your existing stack is `my-blocks-stack-prod`, set `stackId` to `my-blocks-stack`.
 
 
 ## D-013: External-DB connections verify TLS by default; CA committed via `db pull`
 
 **Date:** 2026-06-29
 **Authors:** mehrishi
+**Status**: Superseded in part — the `ssl` option, the interactive unverified fallback, the `sslmode` stripping and the `db pull` CA prompt are gone. A connection string that carries a TLS parameter is refused and the server certificate is always verified (`packages/bb-database/src/external/connection.ts`); `db connect --ca` writes the committed CA module (`packages/bb-database/src/cli/commands.ts`). Verification by default and the committed CA still hold. The decision below is preserved as originally written.
 
 ### Context
 
@@ -534,6 +548,7 @@ is a candidate follow-up.
 
 **Date**: 2026-06-26
 **Authors:** mehrishi
+**Status**: Amended — `ensureSecrets` no longer writes the parameter and there is no `db pull` wiring. `npm run db -- connect --stage` stores the connection string and the `Database` block reads it (`packages/core/src/scripts/ensure-secrets.ts`). The naming rule is unchanged (`packages/core/src/db-naming.ts`). The decision below is preserved as originally written.
 
 ### Context
 
@@ -547,7 +562,7 @@ because the write side (live environment) and the read side (a ref captured at
 `db pull` time) derived it differently and diverged.
 
 D-012 (PR #51) made the deployment's stack name deterministic and committed
-(`.blocks/config.json`), so it is computable **before** `cdk synth`, not only
+(`.cdk-blocks/config.json`), so it is computable **before** `cdk synth`, not only
 inside the construct tree.
 
 ### Decision
@@ -578,7 +593,7 @@ read name cannot diverge. At runtime the app reads the synth-stamped
   the writer writes directly to the final name before deploy. No CfnOutput
   round-trip, no after-deploy write-back, no in-stack staging-copy custom resource.
 - **Fail fast, not silent:** `getStackName` throws an actionable error when
-  `.blocks/config.json` is missing, rather than falling back to a guessed name.
+  `.cdk-blocks/config.json` is missing, rather than falling back to a guessed name.
 
 ### Alternatives Considered
 
@@ -610,8 +625,8 @@ write-back/staging machinery.
   wiring, so this ships as a patch. Apps with stale generated `supabase.ts` must
   run `npx bb-data pull` to regenerate.
 - **Prerequisite (D-012):** `getStackName` reads `stackId` from
-  `.blocks/config.json`; it throws if absent. Pre-PR #51 apps migrating to this
-  version must first set `stackId` in `.blocks/config.json` (see D-012 "Migration
+  `.cdk-blocks/config.json`; it throws if absent. Pre-PR #51 apps migrating to this
+  version must first set `stackId` in `.cdk-blocks/config.json` (see D-012 "Migration
   scope" for instructions) or deploys will fail at the `ensureSecrets` step.
 - The previous stage-only parameter (`/blocks/{stage}/db-connection-string`) is
   orphaned and self-heals on the next deploy — the old value remains in SSM but is
@@ -625,16 +640,16 @@ write-back/staging machinery.
   `packages/core/src/db-naming.ts`, `packages/core/src/scripts/ensure-secrets.ts`,
   `packages/bb-data/src/db-pull/generate.ts`.
 
-## D-015: `DistributedTable` reads default to `readValidation: 'coerce'` (not `'off'`)
+## D-015: `KVStore` reads default to `readValidation: 'coerce'` (not `'off'`)
 
 **Date**: 2026-08-03
 **Authors:** osama-rizk
 
 ### Context
 
-`DistributedTable.get`/`getBatch`/`query`/`scan` returned the raw stored value without reconciling it against the current schema (issue #1007). After a schema change, a row written under the old schema no longer conforms to the declared type `T`: a newly added field is absent from the read (so the value silently violates `T`, and a `.default()` is neither applied nor persisted on write-back), and a required-with-no-default field makes the `put()` half of the documented read-modify-write cycle throw `ValidationFailed`, stranding the row.
+`KVStore.get`/`getBatch`/`query`/`scan` returned the raw stored value without reconciling it against the current schema (issue #1007). (The decision was taken for `DistributedTable`, the schema-and-key table block; that block has since been folded into `KVStore`, whose `schema` + `key` form carries the same behaviour.) After a schema change, a row written under the old schema no longer conforms to the declared type `T`: a newly added field is absent from the read (so the value silently violates `T`, and a `.default()` is neither applied nor persisted on write-back), and a required-with-no-default field makes the `put()` half of the documented read-modify-write cycle throw `ValidationFailed`, stranding the row.
 
-The fix adds `readValidation?: 'off' | 'coerce' | 'strict'`. The central choice is which value is the **default**: the lossless `'off'` (raw passthrough, opt into coercion) or `'coerce'` (reconcile on read, opt out for raw). This decision records that choice; the per-BB mechanics live in `packages/bb-distributed-table/DESIGN.md` (D-DT-10).
+The fix adds `readValidation?: 'off' | 'coerce' | 'strict'`. The central choice is which value is the **default**: the lossless `'off'` (raw passthrough, opt into coercion) or `'coerce'` (reconcile on read, opt out for raw). This decision records that choice; the per-BB mechanics live in `packages/bb-kv-store/DESIGN.md` and the "Reads and schema changes" section of `packages/bb-kv-store/README.md`.
 
 ### Decision
 
@@ -663,8 +678,8 @@ Most validators discard unrecognized keys when they produce their output (Zod `.
 ### References
 
 - Issue #1007; PR #283 (this change), review threads from @soberm and @sarayev.
-- Per-BB mechanics: `packages/bb-distributed-table/DESIGN.md` D-DT-10.
-- Code: `packages/bb-distributed-table/src/{types.ts, errors.ts, index.aws.ts, index.mock.ts}`.
+- Per-BB mechanics: `packages/bb-kv-store/DESIGN.md` (D-KV-10); user-facing modes in `packages/bb-kv-store/README.md` ("Reads and schema changes").
+- Code: `packages/bb-kv-store/src/{types.ts, errors.ts, index.aws.ts, index.mock.ts}`.
 
 ## D-016: Off-region CloudFront alarm is always-on, with warn-and-skip when the account is unresolved
 
@@ -701,6 +716,20 @@ For the two edge cases above we **warn and skip only the CloudFront alarm** rath
 - AWS CDK `Environment` docs: cross-stack references "require concrete region information and will cause this stack to emit synthesis errors."
 - `packages/hosting/src/constructs/hosting_construct.ts` (monitoring wiring), `us_east_1_monitoring_stack.ts`
 
+### Amendment (2026-11-24): the region the CDK CLI targets sets the level for an environment-agnostic stack
+
+The unresolved-region case warned on every synth of a Hosting app whose stack sets no `env`, which is every app `create-blocks-app` scaffolds, including the ones deployed to us-east-1, where the local alarm is correct (D-033).
+
+The stack does not say where it deploys, but the CDK CLI does: it exports `CDK_DEFAULT_REGION` to the app and deploys an environment-agnostic stack to that same region. Hosting reads the variable when it reports this case, under the same id (`@aws-cdk-blocks/hosting:CloudFrontAlarmRegionUnresolved`):
+
+- `us-east-1`: an info annotation. The alarm works where the CLI deploys it. It is still reported, because an assembly synthesized under us-east-1 can be deployed to another region later (`cdk deploy --app cdk.out`), and the CLI falls back to us-east-1 when no region is configured.
+- Any other region: a warning that names the region. The alarm never fires in that deployment.
+- Unset (a synth outside the CDK CLI): the warning, as before.
+
+The alarm is created locally in all three cases, and the synthesized template does not depend on the variable. Only the level and text of the annotation do. The decision's rule is unchanged: every case is reported in the synth output, and none is silent.
+
+The zero-subscriber notice that the same principle produced (`@aws-cdk-blocks/hosting:MonitoringAlarmTopicHasNoSubscribers`) is an info for the reason D-033 gives.
+
 ## D-017: `--telemetry-file` appends every event from the run that created the file
 
 **Date**: 2026-10-05
@@ -727,9 +756,9 @@ A run appends every event it emits to the file it created. The create path keeps
 ### Known limitation
 Ownership is per process, so two runs sharing one `--telemetry-file` path keep only the first run's events: the second gets `EEXIST`, finds the path absent from its own set, and writes nothing. That is D-010 clause 3 applied to a path this process did not create, and it is unchanged by this decision — the behavior is identical before and after.
 
-`create-blocks-app` carries a near-copy of the sink, not an identical one: its event parameter is `Record<string, unknown>` rather than `BlocksTelemetryEvent`, and it imports `dirname` directly instead of `path.dirname`. The duplication is deliberate — that package avoids depending on `@aws-blocks/core`, whose postinstall needs devDependencies absent from a registry install (see that file's header). The header justifies a separate implementation; it does not commit the two to parity.
+`create-blocks-app` carries a near-copy of the sink, not an identical one: its event parameter is `Record<string, unknown>` rather than `BlocksTelemetryEvent`, and it imports `dirname` directly instead of `path.dirname`. The duplication is deliberate — that package avoids depending on `@aws-cdk-blocks/core`, whose postinstall needs devDependencies absent from a registry install (see that file's header). The header justifies a separate implementation; it does not commit the two to parity.
 
-Two asymmetries are left standing on purpose. As of this decision `create-blocks-app` emits one event per process — `trackCommand` has a single call site (`index.ts:781`) and the package declares no `exports` — so its append branch is not reachable in production, and the containment test core carries (`still sends the HTTP event when the append throws`) is not ported to it. Its dispatch also has no enclosing `try/catch`, unlike core's, so a throw escaping the sink would reject `trackCommand`. Both sinks swallow their own errors, so nothing throws today. That gap predates this decision and is unchanged by it.
+Two asymmetries are left standing on purpose. As of this decision `create-blocks-app` emits one event per process — `trackCommand` has a single call site (in `index.ts`) and the package declares no `exports` — so its append branch is not reachable in production, and the containment test core carries (`still sends the HTTP event when the append throws`) is not ported to it. Its dispatch also has no enclosing `try/catch`, unlike core's, so a throw escaping the sink would reject `trackCommand`. Both sinks swallow their own errors, so nothing throws today. That gap predates this decision and is unchanged by it.
 
 ### Supersedes
 - D-010 clause 4 ("One event per file — each CLI invocation writes exactly one event; if the file already exists, it is skipped") — a run now writes every event it emits to the file it created. The "already exists, it is skipped" half still holds for a path the run did not create.
@@ -745,7 +774,7 @@ Two asymmetries are left standing on purpose. As of this decision `create-blocks
 **Authors:** varshpam
 
 ### Context
-D-010 let the `--telemetry-file` sink fire regardless of consent. Building the event is itself a side effect: `getInstallationId()` creates `~/.blocks/telemetry/installation-id` and prints the first-run notice to stderr, and `getProjectId()` persists a project ID into `.blocks/config.json` under the working directory. An opted-out user who passed the flag therefore still got identifier files on disk and the notice printed, which is what the flag was never meant to buy.
+D-010 let the `--telemetry-file` sink fire regardless of consent. Building the event is itself a side effect: `getInstallationId()` creates `~/.cdk-blocks/telemetry/installation-id` and prints the first-run notice to stderr, and `getProjectId()` persists a project ID into `.cdk-blocks/config.json` under the working directory. An opted-out user who passed the flag therefore still got identifier files on disk and the notice printed, which is what the flag was never meant to buy.
 
 ### Decision
 Consent is checked before any event is built, and in `create-blocks-app` again before the event is emitted, because `trackCommand` wraps a command that can run for minutes and an opt-out landing inside that window must still be honored (`core` gets the second check for free, because its `finally` re-enters `buildAndSendEvent`). When telemetry is disabled there is no event, no identifiers persisted, no first-run notice, no file and no HTTP request — `--telemetry-file` does not override opt-out. D-010's remaining points stand as D-017 leaves them: with telemetry enabled the flag is additive to the HTTP send, and a path this run did not create is still skipped.
@@ -785,7 +814,7 @@ A Building Block declares its native packages and transferable bindings under an
 ### Decision
 The scan reads every manifest the spec project can resolve. It is not restricted to the project's own `dependencies`. Generation-time rules bound what a declaration can do, and the authoring guide below specifies them. Publisher trust is bounded by none of them.
 
-Reading every manifest costs one open per installed package — 1804 files from this repo's test app. Only a narrower scan would reduce that, which is the deferred alternative below. A manifest that will not parse is fatal only when its text carries `aws-blocks` as a JSON key, decoding `\uXXXX` first, so a corrupt unrelated dependency cannot stop generation — matching the namespace anywhere in the text would make every `@aws-blocks/*` dependency string and the `aws-blocks` keyword that `create-block` scaffolds fatal when corrupt. A manifest that cannot be read at all is warned and skipped, because that test cannot be run on bytes the walk never obtained, and D-016 already settled that a hard throw is too blunt for a condition the project cannot fix.
+Reading every manifest costs one open per installed package — 1804 files from this repo's test app. Only a narrower scan would reduce that, which is the deferred alternative below. A manifest that will not parse is fatal only when its text carries `aws-blocks` as a JSON key, decoding `\uXXXX` first, so a corrupt unrelated dependency cannot stop generation — matching the namespace anywhere in the text would make every `@aws-cdk-blocks/*` dependency string and the `aws-blocks` keyword that `create-block` scaffolds fatal when corrupt. A manifest that cannot be read at all is warned and skipped, because that test cannot be run on bytes the walk never obtained, and D-016 already settled that a hard throw is too blunt for a condition the project cannot fix.
 
 ### Rationale
 The decision that moved declarations out of a `Scope` call and into `package.json` did so on the grounds that they *are* dependencies: build-related configuration belongs where a node or web app already declares its dependencies. Reading them with Node's own resolution follows from that framing. A direct-dependency filter would treat a declaration as something narrower than a dependency, which is the one thing the carrier decision ruled out.
@@ -905,3 +934,746 @@ What the bound needs is an ordering rather than a margin: 64 characters sits bel
 - D-020 — what a native generator validates
 - `packages/core/src/scripts/validate-native-catalogs.ts` — `EXPORT_GRAMMAR`, the alphabet the generators follow; `MAX_EXPORT_LENGTH`, the 64-character bound shared with `native/kotlin/codegen/src/main/java/com/aws/blocks/kotlin/parser/NativeCatalogParser.kt` alone; and `seenTags`, which a derived type name is distinct from
 - `native/swift/Sources/BlocksCodegen/CodegenModel.swift`, `native/kotlin/codegen/src/main/java/com/aws/blocks/kotlin/NamingUtils.kt`, `native/dart/packages/blocks_codegen/lib/src/builder.dart` — the three derivations
+
+## D-022: Each deploy stage writes its own CDK outputs document
+
+**Date**: 2026-11-05
+**Authors:** phandpau
+**Status:** Amended by [D-031](#d-031-the-per-deploy-state-directory-is-renamed-the-url-it-is-served-at-is-not) (2026-11-18, varshpam) — both outputs documents now live in `.cdk-blocks-sandbox/`. The closing note that renaming the directory would be "a separate, breaking change" is no longer pending: D-031 made the rename, and found the breaking half avoidable — the public URL the construct serves stays as it was, so only the private directory moved. The per-stage split, the file names and the reasoning are unchanged. The decision below is preserved as originally written.
+
+### Context
+`npm run deploy` and `npm run sandbox` both passed `--outputs-file .blocks-sandbox/outputs.json`, so one file held whichever stage deployed last.
+
+The CDK CLI does not merge into that file. It writes the stacks of the one invocation that produced it, and it writes from a `finally` block, so the write lands even when the deploy throws (confirmed in review against the pinned `aws-cdk@2.1138.0`). Two consequences followed. A production deploy replaced the sandbox's record with its own stack alone, so anything reading the file for the sandbox got production's stack. And a deploy that failed on its first stack wrote an empty document, blanking the record of a stack that was still standing.
+
+Readers have been working around this rather than relying on the file. `.blocks-sandbox/last-deploy.json` exists because the shared document cannot be trusted after the runner exits, and `sandbox console` derives the sandbox stack name instead of reading a stack out of the document at all.
+
+### Decision
+One outputs document per stage, by name:
+
+- sandbox keeps `.blocks-sandbox/outputs.json`
+- production writes `.blocks-sandbox/outputs.production.json`
+
+The names live in one place, `OUTPUTS_FILE` in `packages/core/src/scripts/deploy-outputs.ts`, with `outputsFileIn` for the sandbox commands, whose out directory is an option. The CLI's record cleanup takes the document of the stage it is forgetting, so destroying one stage no longer leaves the other's record behind, and no longer fails to clean its own. A production destroy also clears its stack from a pre-split `outputs.json`, the one document the two stages can still share on an app that upgrades.
+
+### Rationale
+Two distinct file names are the whole fix, because the write is the CDK CLI's and it cannot be asked to merge. Nothing downstream has to detect or repair a mixed document: a stage's file holds only ever that stage's stacks, and a failed production deploy can only blank production's record.
+
+Both documents stay in `.blocks-sandbox/`. The directory's name is a wart (it holds per-deploy state for every stage, not only the sandbox) but it is already ignored everywhere, while `.cdk-blocks/` is committed for the `config.json` carrying the app's stable `stackId` (D-012). A per-deploy, account-specific file placed there would need an explicit per-file ignore in every template, every example and the scaffolder, and any consumer that forgot one would commit another developer's deployment record. Renaming the directory is a separate, breaking change: the Hosting construct serves it as a public URL path.
+
+An app that upgrades still has a pre-split `outputs.json` on disk, and it can hold production's stack alone. For `cdk-blocks sandbox console` that document is only corroboration for a stack name derived from `sandbox-id.txt`, so the CLI cannot name the wrong stack from it. That is not true of every reader: the public `openConsole({ outputsFile })` still takes the document's first stack, and the Kotlin and Swift example scripts plus any app scaffolded before the CLI call it that way, so those open production until one `npm run sandbox` rewrites the file. A production destroy now removes that entry too, which closes the case where the named stack no longer exists. The CLI tests keep a mixed document as a fixture for both destroy directions.
+
+### Alternatives Considered
+**Keep one file and choose the right stack when reading it.** Rejected: after a deploy the file physically holds only that invocation's stacks, so there is no second stack to choose between. The other stage's record is gone, not ambiguous.
+
+**Record production's outputs in `.cdk-blocks/` instead.** Rejected: that directory is committed, so it would need a per-file ignore everywhere a template or example is scaffolded, and a single omission commits a developer's deployment record.
+
+**Rely on `last-deploy.json` alone and leave the shared document as it is.** Rejected: it records only a successful deploy made through the CLI runner, so a failed deploy and an app driven by the old npm-script wrappers leave no entry, and it is owned by the CLI while core and the dashboard sit below it. It remains the right source for what a deploy reported; it is not a substitute for the document being correct.
+
+**Merge each invocation's stacks into the existing file after the deploy.** Rejected: it re-derives state the CDK CLI just wrote, and a deploy killed between the CLI's write and the merge leaves the file in the state this decision exists to prevent.
+
+### References
+- `packages/core/src/scripts/deploy-outputs.ts` — `OUTPUTS_FILE`, the two names, and `outputsFileIn` for a caller-supplied out directory
+- `packages/core/src/scripts/deploy.ts` — the production write and the post-deploy read
+- `packages/core/src/scripts/sandbox.ts` — the sandbox writes and read, via `outputsFileIn`
+- `packages/blocks/src/cli/commands.ts` — `OUTPUTS_BASENAME`, mirrored rather than imported because core is resolved lazily and version-checked, and pinned against core by a test
+- D-012 — the committed `.cdk-blocks/config.json` and the app's stable `stackId`
+
+## D-023: One auth Building Block: `Auth` replaces `AuthBasic`, `AuthCognito` and `AuthOIDC`
+
+**Date**: 2026-10-03
+**Authors:** Harshdeep Singh
+
+### Context
+AWS Blocks shipped three auth Building Blocks — `bb-auth-basic`, `bb-auth-cognito` and `bb-auth-oidc` — plus `auth-common`. Users could not tell which to pick or why, and nothing in the framework answered the question. The blocks also disagreed on error names and on what `userId` means, and `AuthBasic` and `AuthCognito` used the same cookie name with incompatible payloads.
+
+### Decision
+Replace all three with one block, `Auth` (`@aws-cdk-blocks/bb-auth`), configured through one options object: a block-level `store` and one `providers` map whose entries carry a `type`. [D-024](#d-024-auth-options-store--providers) records that shape.
+
+- **Two federation engines.** A provider either federates through a Cognito user pool (`store: 'cognito'`, the default) or is verified by your backend directly, with no Cognito involved (`store: 'builtin'`). Google, Facebook, Amazon, Apple and SAML providers always federate through Cognito.
+- **No Cognito resources unless something needs them.** A `store: 'builtin'` block creates no user pool.
+- **`AuthBasic` is removed with no upgrade path.** Cognito cannot import its bcrypt hashes, so its users must sign up again.
+- **Hard cutover.** The three old packages are removed in the release that publishes `@aws-cdk-blocks/bb-auth`, with no shims or aliases. The API breaks deliberately: one error vocabulary (`AuthErrors`), one user type, `get*` / `scan*` naming.
+- **`AuthCognito` deployments upgrade in place.** `Auth` keeps `AuthCognito`'s construct ids for the user pool, the app client and the session secret, its pool name and its session format, so an app that switches keeps its user pool and its users. Signed-in sessions do not carry over: the session store is a new table, so each user signs in once (`packages/bb-auth/MIGRATION.md`).
+- **A comparison table answers "which option and why".** It lives in `packages/bb-auth/README.md`, with a short version in the umbrella README.
+
+### Rationale
+1. **One import, no "which block?" decision.** Adding a sign-in method is a new option or `providers` entry on an `Auth` block, not a migration to another block.
+2. **Direct federation avoids a pricing cliff.** Cognito bills users federated through OIDC or SAML on a separate meter with 50 free MAUs, against 10,000 for direct and social sign-in. Direct federation involves no Cognito, runs offline against the built-in stub IdP, and supports PKCE-only (public) clients, which Cognito cannot federate because it requires a client secret.
+3. **Federating through Cognito adds no MFA.** Cognito leaves all authentication of federated users to their IdP. The case for federating through Cognito is having those users in the pool (Cognito groups, `auth.admin`, Cognito-issued tokens).
+4. **Offline development survives.** The local Cognito user pool runs fully offline, so removing `AuthBasic` does not remove offline development.
+
+### Alternatives Considered
+- **Keep three blocks and document the choice.** Leaves the decision with the user and keeps three error vocabularies and `userId` meanings.
+- **Route every provider through Cognito.** One token format, but a 200× smaller free tier for OIDC users, no offline federated sign-in and no PKCE-only IdPs.
+- **A deprecation window with runtime aliases.** Doubles the surface to test and keeps the ambiguity alive; the codemod (`npx @aws-cdk-blocks/bb-auth migrate`) and `MIGRATION.md` cover the move instead.
+
+### References
+- User doc and comparison table: [`packages/bb-auth/README.md`](../packages/bb-auth/README.md#which-option-and-why)
+- Upgrade guide and codemod: [`packages/bb-auth/MIGRATION.md`](../packages/bb-auth/MIGRATION.md)
+- Design: [`packages/bb-auth/DESIGN.md`](../packages/bb-auth/DESIGN.md)
+- Options shape: [D-024](#d-024-auth-options-store--providers)
+- Supersedes the three-block naming in [D-004](#d-004-auth-first-naming-convention-for-auth-building-blocks)
+
+## D-024: Auth options: `store` + `providers`
+
+**Date**: 2026-11-04
+**Authors:** Harshdeep Singh
+
+### Context
+The decision that matters most when configuring `Auth` is where a block's users live. A user either has a record in a Cognito user pool (groups, `auth.admin`, Cognito-issued tokens, the 50-free-MAU federated meter) or is verified by the backend alone (no Cognito charge, offline `stubIdp()`, PKCE-only clients). An options shape organised by protocol (one map each for social, OIDC and SAML providers, with a per-provider engine switch) would leave that decision implicit, a consequence of which key and which switch an entry used. It would also let one block hold both kinds of user, each with different features and no account linking between them.
+
+### Decision
+Every `Auth` block has one `store`, and all of its sign-in providers go in one `providers` map whose entries carry a `type`:
+
+- **`store: 'cognito'`** (the default, so `new Auth(scope, 'auth')` is unchanged): users live in a Cognito user pool. It allows email + password, `mfa`, `passkeys`, `admin` and `userPool`, plus `providers` of `type: 'google' | 'facebook' | 'amazon' | 'apple' | 'saml' | 'oidc'`. `oidc` federates through Cognito and requires `clientSecret`.
+- **`store: 'builtin'`**: there is no user pool. The backend verifies each provider itself, and the only storage is the session table. It allows `providers` of `type: 'oidc' | 'oauth2' | 'stub'` (`github()` / `customOauth2()` and `stubIdp()` set the latter two), `users.groups` and `allowBearerAuth: true`. `validateUser` runs at sign-in only.
+- **One block holds one kind of user.** An app that wants password users and backend-verified IdP users uses two `Auth` blocks, with two session cookies and two `createApi()`s.
+- **Compile time first, runtime as a backstop.** `AuthOptions` is a union discriminated on `store`. Each arm declares the other arm's keys with named error types (`ERROR_needs_store_cognito<'emailPassword'>`), because `Auth` captures its options as a `const` generic, where TypeScript does no excess-property check. The constructor rejects the same combinations with readable messages, and also what the compiler can't see: options built from JSON or env, casts, and a social entry keyed differently from its `type`.
+- **One internal shape.** An internal resolver (`resolveOptions()`) maps the public shape, at the constructor, onto per-family maps with a per-provider `federateVia`. The CDK, runtime and mock layers and the engines read only that resolved shape.
+
+### Rationale
+1. **The store is visible at the call site.** "Where do my users live?" is one explicit key with a safe default, not a consequence of which provider keys or per-provider switches a block uses.
+2. **The strongest compile-time guard.** Each store accepts only its own options and provider types. With `store` set, autocomplete for `type:` lists only that store's types; with `store` omitted it lists every type, and the compiler rejects `'oauth2'` / `'stub'`.
+3. **Mixing stores in one block was ruled a non-goal.** A block's users never shared identities across the two kinds (no account linking), and features differed per user (`auth.admin` and pool groups for one kind, `groupsClaim` for the other). Two blocks make that split explicit. Without mixing as a goal, the main advantage of grouping options by store over one store per block went away.
+4. **Upgrade-safe.** Provider keys pass through the resolver unchanged, and construct ids are derived from them, so no deployed pool, identity provider or session moves.
+5. **Leaves room for later.** A future store, or an injectable engine construct created at the existing `<authId>/pool` path, would fit behind `store` without reshaping `providers`.
+
+### Alternatives Considered
+- **Per-protocol provider maps with a per-provider engine switch** (`socialProviders`, `samlProviders`, `oidcProviders: { x: { federateVia: 'direct' | 'cognito' } }`), with a decision tree in the README. This keeps every capability but leaves the store implicit.
+- **Per-protocol maps, with OIDC split by engine** (a separate `directOidcProviders` key instead of the switch). One setting fewer to get wrong, but the store stays implicit and the provider keys multiply.
+- **Group options by store** (`{ cognito: { emailPassword, social, saml, oidc }, direct: { oidc } }`). Explicit and extensible, and it allows both kinds of user in one block, but that is a non-goal (Rationale 3), and it nests every option one level deeper.
+- **An injectable engine construct** (`engine: new CognitoAuthEngine(…)`). Consistent with blocks that take a `compute:` or `cluster:` construct, but it moves the pool's construct path unless the default engine is pinned to `<authId>/pool`. It remains possible later, behind `store`.
+- **Cognito only.** Remove direct federation. This loses PKCE-only clients, `github()`, offline `stubIdp()` and the no-Cognito-charge path.
+- **Compose per-method handler blocks** into `Auth`. Flexible, but it adds the most constructs, the most decisions and the most effort.
+- **Cognito by default, with direct OIDC as a separate plugin block.** Close to the chosen design in effect, but it adds a second block type and a plugin seam to keep stable.
+
+### Invariants
+The options shape does not affect: construct ids (`<authId>/pool`, `client`, `sessions`, `session-secret`, `saml-<id>`, `idp-<id>`); user ids (`userId` / `userSub` for pool users, `` `${issuer}:${sub}` `` for `'builtin'` users); the session row format, including its internal `kind: 'direct'` discriminator; the default store (`'cognito'`); and the client-side provider ids and routes (`getSignInUrl(context, '<id>')`, `signIn:<id>`).
+
+### References
+- User doc: [`packages/bb-auth/README.md`](../packages/bb-auth/README.md#where-do-your-users-live)
+- Design (the resolver and the store → engine mapping): [`packages/bb-auth/DESIGN.md`](../packages/bb-auth/DESIGN.md#options-store-providers-and-the-resolved-shape)
+- Amends [D-023](#d-023-one-auth-building-block-auth-replaces-authbasic-authcognito-and-authoidc)
+
+## D-025: The usage view gates on a per-request consent, and labels the one metric it cannot attribute per stage
+
+**Date**: 2026-10-07
+**Authors:** phandpau
+
+### Context
+The dashboard had no answer to "is anyone using this app". The data it needs is
+in CloudWatch, and reading it is not free: `GetMetricData` is one of three
+CloudWatch operations the free tier explicitly excludes ("1 Million API requests
+(not including GetMetricData, GetInsightRuleReport and GetMetricWidgetImage:
+these 3 operations are always charged)"). A refresh of a typical app's metrics
+is around $0.001, which is small and is never zero.
+
+Two facts found by reading the live account rather than by reasoning shaped the
+rest:
+
+- Most resources are dimensioned by a physical name CloudFormation already made
+  unique per stack (`<stack>-rota-staff`), so sandbox and production separate
+  for free.
+- **API Gateway REST APIs are not.** Their metrics are dimensioned by `ApiName`
+  plus `Stage` — the API's *display name*, which CDK sets from the construct.
+  Both of rota's stacks therefore report under
+  `{ApiName: 'Blocks API', Stage: 'prod'}`, and CloudWatch sums them. Verified:
+  `apigateway get-rest-apis` returns the same name for both stages' REST APIs,
+  and `cloudwatch list-metrics` shows exactly one
+  `ApiName`/`Stage` dimension pair for the account.
+
+### Decision
+1. `GET /api/v1/usage` without `confirm=true` makes **no** `GetMetricData` call
+   and answers `usageSource: 'gated'`, carrying the price and the target
+   inventory. Discovery (`ListStackResources` + `GetTemplate`) carries no
+   per-request charge, so the gated answer is free rather than merely cheaper.
+2. Consent is a **parameter of the request**, not server-side session state.
+3. The response is **not cached**.
+4. A REST API target is kept and flagged `sharedDimensions` with a reason,
+   rather than dropped or shown bare.
+5. A series that returned no datapoints carries `empty`, distinct from a series
+   of zeroes.
+6. Deploy markers are positioned against the span CloudWatch returned data for,
+   not the requested window.
+
+### Rationale
+**Per-request consent, unlike the write unlock (which is per-session).** The
+unlock governs a standing capability; a usage refresh is one priced action.
+Request-scoped consent cannot be inherited by a later call, cannot outlive the
+estimate the reader saw, and leaves no state to get stale. The *decision* still
+lives in the route and not the provider, for the reason recorded on
+`DataProvider.writeRecord`: only a route sees a request, so a provider deciding
+for itself would have to invent an answer for a CLI or script caller. The
+provider owns the consequence instead, and guarantees no billable call when
+`confirmed` is false. `confirm` is accepted only as the exact string `true`,
+because `?confirm` alone yields `''` and a gate that opens on a near-miss is not
+a gate.
+
+**No cache**, although `getCost` caches Cost Explorer for 15 minutes. A cache
+would make the second refresh free and the first expensive, which is the
+asymmetry that makes a consent screen lie: the reader authorises a charge that
+does not happen. The view never polls, so there is nothing to protect against.
+
+**The estimate is computed from the query set a confirmed call would send**, so
+the gated figure and the billed figure cannot drift apart when the metric list
+changes. It is formatted once, server-side, and never rounded to `$0.00` when it
+is not zero.
+
+**Labelling the REST API rather than dropping it.** No way of querying fixes the
+shared dimensions, because the per-stage series does not exist in CloudWatch to
+be fetched. Dropping the target would silently remove the headline number the
+reader came for; showing it unlabelled would report two stages' traffic as one
+stage's. Labelling keeps the figure and tells the truth about it, on the row and
+on any total it feeds.
+
+**`empty` is not cosmetic.** A series of zeroes and a series of nothing both draw
+a flat line. The distinction is what lets the view say "nothing was published"
+instead of "no traffic", and it matters most for `ACCESS_DENIED`: a dashboard
+lacking `cloudwatch:GetMetricData` would otherwise render blank charts that read
+as an idle app. Measured on rota's production stack: 59 of 99 series had no
+datapoints while a *separate* 26 had datapoints that were all zero.
+
+**Markers follow the chart, not the window.** The chart spans only where data
+exists (a gap stays a gap), so the two ranges differ whenever the window is
+wider than the data. A marker placed by the window's fraction sits at the wrong
+point on the line and invites blaming the wrong release. A deploy inside the
+requested range but outside that span is reported in words rather than drawn in
+the wrong place.
+
+### Alternatives Considered
+- **Fetch on load and show the cost afterwards:** rejected. The charge would
+  already have happened, which makes the disclosure a notification rather than a
+  consent.
+- **A session-wide or server-held unlock, mirroring cloud writes:** rejected per
+  the rationale above. It would also survive a stage switch, so a reader would
+  authorise one stack's charge and be billed for another's.
+- **Drop the REST API target because it cannot be attributed:** rejected. It
+  removes the single number most asked for, and an absent row is a weaker signal
+  than a labelled one.
+- **Require unanimous agreement among a stack's outputs to accept a region:**
+  rejected for the equivalent metric case. The region is taken from `ApiUrl`
+  alone; a hosting app legitimately publishes a `us-east-1` resource (the
+  CloudFront alarm topic, which must live there) and unanimity would discard a
+  region that is known exactly.
+- **Re-derive "no datapoints" in the view from `points.length`:** rejected as a
+  duplicated rule. The contract owns the definition and carries the flag.
+- **A charting dependency:** rejected. An inline SVG `polyline` in a 0..100 box
+  is enough for a line, a legend and markers, and the repo's rule on
+  dependencies as a commitment applies.
+
+### References
+- `packages/admin-ui/src/server/metric-targets.ts` (+ tests) — namespace and
+  dimension mapping, `sharedDimensions`
+- `packages/admin-ui/src/server/metric-usage.ts` (+ tests) — query batching, the
+  cost model, `empty`
+- `packages/admin-ui/src/server/usage-request.ts` (+ tests) — the consent parse
+- `packages/admin-ui/src/usage/usage-view.ts` (+ tests) — grouping, chart,
+  markers
+- `DataProvider.writeRecord` on why a gate belongs in the route
+- D-016 for the off-region CloudFront alarm referenced above
+- [D-022](#d-022-each-deploy-stage-writes-its-own-cdk-outputs-document) for the per-stage outputs documents this reads
+
+## D-026: An empty screen states the next action first, and may never be a dead end
+
+**Date**: 2026-10-13
+**Authors:** phandpau
+
+### Context
+Thirteen empty screens across nine pages, plus the shared request-error card,
+were accurate and entirely passive: a title, one sentence naming the mechanism,
+and no control. Two were actively self-contradicting. The Logs page in a local
+environment ended its sentence with "select a deployed stage" while offering
+nothing that selects one, and the resources index printed "or open Blocks to see
+what your app declares" with no way to follow it, because that link existed only
+in the markup of the resource *group* page one level down.
+
+The copy was never the problem. Each sentence names a real mechanism (they live
+in `localNotApplicableReason`, which records why each of these pillars cannot
+work locally), and those sentences are worth keeping: a reader who learns logs go
+to the dev server's own stdout knows which terminal to open. What was missing was
+the way out.
+
+### Decision
+1. One pure module, `packages/admin-ui/src/env/empty-state.ts`, owns what every
+   empty screen says and offers. No copy and no action rule lives in a
+   component: this package has no component tests at all, so copy decided in
+   JSX is copy nothing can check.
+2. The states are a **closed union** of five members, and the assembling function
+   is total over it, so a new empty screen is a compile error until its guidance
+   is written.
+3. Every screen carries four fields in a fixed order: a plain-language
+   `headline`, exactly one imperative `nextStep`, the `actions`, and the old
+   mechanism sentence demoted to `detail`.
+4. **The invariant: a screen offers at least one action, or states why it cannot,
+   never both and never neither.** `isGuided` is a predicate so a test can sweep
+   it over every state rather than trusting five constructors to remember.
+5. An environment is offered as a switch **only if the header's switcher would
+   offer it**, reusing `EnvironmentStatus.selectable` unchanged.
+   Known-deployed targets sort ahead of unresolved ones, and an unresolved target
+   carries its own reason on the control.
+6. A deploy command is offered **only for a stage known to be `not-deployed`**,
+   never for one whose state is merely unread or unknown.
+7. The 401 screen offers **no command to copy**, and says why.
+8. A `detail` sentence that names a route must be accompanied by that route.
+   Tested over every pillar.
+9. An idle app and a refused read never share copy.
+10. Access denied asks for "a change in your AWS account", not an IAM change.
+11. Both collaborators (`deployCommandFor`, `localNotApplicableReason`) are
+    parameters, not imports.
+
+### Rationale
+**Why the action goes first.** The mechanism answers "why is this empty", which
+is the second question. A reader on an empty screen wants out of it, and the
+field order is what guarantees the reader meets the action before the
+explanation, in every state, rather than per page.
+
+**Why `selectable` is reused rather than tightened.** The obvious reading of
+"only offer an environment that would work" is a stricter check than the
+switcher's. That is exactly how the guided card and the header would come to
+disagree about the same environment, which `environmentStatuses` exists to
+prevent. `environmentStatuses` already made this decision: only `not-deployed` is
+refused, and an environment whose state could not be READ stays selectable,
+because greying it out would claim we looked and found nothing when we could not
+look at all.
+
+**Why a deploy command needs certainty but a switch does not.** They fail
+differently. Switching to an environment that turns out not to work costs a
+click and shows another honest screen. Running a deploy on the strength of our
+guess costs real time and may act on a stage that was already running. The
+consequence is accepted deliberately: no deploy button appears in the moment
+before `/api/v1/environments` lands, which is correct, because we do not yet know
+whether one is needed.
+
+**Why the 401 has no button.** `commands.ts` exists because two pages once
+instructed `blocks deploy --stage <stage>`, a command that exists nowhere in this
+repo. Only one of the eight project templates defines a `dashboard` script, so a
+copyable `npm run dashboard` would hand most readers a `command not found` on top
+of the problem they arrived with. This is the case that makes rule 4's escape
+hatch load-bearing rather than decorative: the honest action here is a sentence,
+not a control.
+
+**Why "your AWS account" and not "IAM".** The Cost page reaches access denied
+when Cost Explorer is simply not enabled for the account, which is a Billing
+console action and no permission fixes it. The narrower wording reads as more
+precise and is false on one of the two callers, so a test asserts the word IAM is
+absent.
+
+**Why the collaborators are injected.** The module is bundled into the client,
+where Turbopack cannot resolve the relative `../x.js` specifiers that the ESM
+server build requires of a value import. Across every tsc-tested directory in
+this package there is not one value import of that shape; all are type-only and
+erase. A module that must be both client-bundled and unit-tested can type-import
+and nothing else. `environment.ts` already took `DeployCommandFor` as a parameter
+for this reason.
+
+### Alternatives Considered
+**Putting the model in `environment.ts`.** It would make both collaborators local
+calls and remove two parameters. Rejected: that file is already long, and a
+separate module keeps the empty-state contract reviewable on its own.
+
+**Letting each page supply its own `detail`.** Seven pillar screens already
+imported `localNotApplicableReason`, so passing the finished sentence per call
+site was the smaller change. Rejected as the duplication that let one of them
+drift in the first place: the resource group page's hand-rolled Blocks link is
+exactly that failure.
+
+**A second component for the inline strips.** The Playground and block detail
+pages show their blocked state as a compact strip beside a sibling note that
+stays relevant, so a full card there would nest a card inside a card. A separate
+component would have reimplemented the action row and could diverge from it.
+Rejected in favour of one component with a `variant`, so both renderings map the
+same model through the same controls.
+
+**Making consent-style session state of the dismissal.** Not pursued: an empty
+screen is not something to dismiss, and a screen that remembers being dismissed
+would hide the one thing the reader needs.
+
+### References
+- `packages/admin-ui/src/env/empty-state.ts` (+ tests): the states, the copy, the
+  action rules, and `isGuided`
+- `packages/admin-ui/src/components/guided-empty.tsx`: the two renderings and the
+  clipboard, deliberately thin
+- `localNotApplicableReason` in `src/env/environment.ts` for the mechanism
+  sentences this demotes rather than replaces
+- `EnvironmentStatus.selectable` and `environmentStatuses` in the same file for
+  why `not-deployed` and `unknown` must stay distinct, and why only the former is
+  refused
+- `src/lib/commands.ts` for why the dashboard command is phrased as an example
+  rather than asserted
+- The `D74`-style markers in these source comments are the in-source decision
+  numbering used throughout `src/env` and `src/nav`. They are not entries in this
+  file, so they are named here by mechanism instead.
+
+## D-027: Settings are editable per stage, and a list may never decrypt
+
+**Date**: 2026-10-14
+**Authors:** phandpau
+**Status**: Amended by [D-032](#d-032-one-hidden-project-folder-cdk-blocks-holds-the-local-building-block-data) (2026-11-18, varshpam) — in local mode the values now sit in `.cdk-blocks/local/data/settings.json`, not `.bb-data/settings.json`. The decision below is preserved as originally written.
+
+### Context
+The dashboard could read six pillars and write data records, and could not touch
+configuration at all. There was no settings route, no SSM client in the package,
+and a developer who needed to flip a feature flag or rotate an API key left the
+dashboard for the console or the CLI.
+
+Three facts about the framework shaped what "editable" can mean here:
+
+1. `AppSetting` is the only block carrying a value a developer edits at runtime.
+   It is one SSM parameter per instance, `/${fullId}` by default, a SecureString
+   when declared `secret`, and in local mode the same values sit in
+   `.bb-data/settings.json` keyed by `fullId`.
+2. Environment variables and `blocks-config.json` are deploy-owned.
+   `finalizeConfigRegistry` uploads the config document at synth time and sets
+   `BLOCKS_CONFIG_BUCKET` / `BLOCKS_CONFIG_KEY` on the handler, so a write to
+   either is reverted by the next deploy.
+3. A SecureString is NOT an `AWS::SSM::Parameter` in the deployed template.
+   CloudFormation cannot create one, so every secret in a stack is created by a
+   single custom resource carrying their names in a `ParameterNames` list.
+
+### Decision
+1. Only the SSM-backed layer is editable. Env vars and the generated config are
+   shown read-only beside the settings and labelled as overwritten by the next
+   deploy, because offering an edit that a deploy silently reverts is worse than
+   offering none.
+2. **The listing path cannot decrypt.** Not "does not": the function that can
+   decrypt is a different one, reached only by the reveal route, so the list
+   route cannot opt into a plaintext read even by mistake. A SecureString's
+   ciphertext is dropped at the SSM client boundary (`toStoredParameter`), which
+   is extracted and exported for exactly that reason: it was the one
+   security-critical line sitting inside a function that makes a network call
+   and so is not unit-tested.
+3. Three layers decide whether a value is shown, and the later ones outrank the
+   earlier: the declaration's `secret` flag, then the LIVE parameter type (a
+   parameter that is a SecureString in the account is masked even if no
+   declaration said so, because that is a fact about the data rather than a
+   claim in source), then the repo's existing shape-based redaction, which
+   catches a credential pasted into a plain setting.
+4. The reveal is a POST carrying the full mutation hardening, which is the RPC
+   route's reasoning inverted: that route is guarded as a mutation because an
+   RPC call can write, and this one is guarded as a mutation because its
+   consequence is a credential leaving the host. It takes a declared `fullId`
+   and never a parameter path, so the reachable set is what the app declares
+   rather than every parameter the developer's credentials can see.
+5. The write asks whether the input is text or JSON and never infers it.
+   `put()` stores `JSON.stringify(value)` and `get()` runs `JSON.parse`, so a
+   box wired straight to `PutParameter` changes the TYPE the app receives on
+   exactly the inputs a config field attracts: `5`, `true`, `{"a":1}`.
+6. A production write needs the stage typed into the form, on top of the
+   existing cloud-write unlock. One unlock covers every write for fifteen
+   minutes; this is the only write on the surface that changes what a live
+   system reads.
+7. Presence is settled by querying every resolved address BY NAME rather than by
+   reading the template, because the two differ: a parameter can be deleted out
+   of band. A declaration whose path cannot be resolved is `unknown` rather than
+   `absent`, since nothing was asked about it.
+8. **A deployed parameter's path is read from the template, never derived.**
+   `fullId` walks the scope's parent chain, and in a deployed stack the Scope's
+   parent is the stack, so the synthesized path is `/${stackName}-${fullId}`:
+   rota's `min-educators` is `/rota-3a4f18-dev-bf9209-rota-min-educators`,
+   not `/rota-min-educators`. In the mock the Scope has no parent, so there
+   `fullId` IS the bare id, which is why local addressing works off it and cloud
+   addressing must not. Both candidate forms are built EXACTLY from the known
+   stack name rather than matched by suffix.
+
+### Rationale
+The alternative on point 2 was to fetch decrypted values and mask them in the
+response. It is simpler and it is how the implementation this package models got
+it wrong: that one hardcoded `redacted: false` beside a path applying no
+redaction, so the flag the UI trusted was a claim by the caller rather than a
+fact about the data. Masking after decryption also puts every plaintext in this
+process's memory and in whatever sits between it and the browser. Keeping the
+decrypt in a separate function makes "the list cannot leak a secret" a property
+of the call graph, provable by counting invocations rather than by reading flags.
+
+Point 5 looks like friction and removes a whole class of silent corruption. A
+developer typing `5` into a field means the string; a developer pasting
+`{"retries":3}` means the object. No heuristic can tell those apart from the text
+alone, and getting it wrong hands the app a value of the wrong type that fails
+somewhere else entirely.
+
+Point 7 came out of wiring the read path: an earlier version carried a
+`liveComplete` flag so absence could be reported as `unknown` when the template
+hid a name. Querying by name settles existence, so the flag had no caller and was
+removed with its test.
+
+Point 8 was found by deploying, not by reasoning. Every unit fixture used the
+mock's unprefixed path, so the whole suite passed while the dashboard reported
+rota's one real setting as `absent` AND listed its parameter as an orphan in the
+same response. The suffix rule that first replaced the derivation was also wrong:
+`/stack-rota-min-educators` ends with `-educators`, so a sibling declaration
+named `educators` would have claimed another setting's parameter. The stack name
+is known, so the candidates are built exactly and compared for equality.
+
+### Alternatives Considered
+1. **Make the settings editable through the app's own RPC** (call a method that
+   calls `setting.put()`): rejected. it needs the app to expose such a method,
+   it only works when the stage is deployed and healthy, and it cannot create a
+   parameter that was deleted. It does remain the right route for a change that
+   must go through the app's validation.
+2. **Edit `blocks-config.json` or the handler's environment**: rejected on
+   point 1: both are regenerated by the next deploy, so the edit is a trap.
+3. **Discover parameters with `DescribeParameters` and a tag filter**: rejected.
+   the framework tags stack-owned parameters with `aws-blocks-stack`, but
+   external secrets are deliberately not tagged, so the tag query misses exactly
+   the parameters `fromExisting` declares. The template is already fetched for
+   the resource inventory, so it costs no extra call.
+4. **Identify the secrets custom resource by its logical id** (`BlocksSecretsBulk`)
+   Rejected: that is the naming heuristic on ids the resource inventory
+   explicitly avoids, and it breaks on a nested stack or a renamed construct. The
+   `ParameterNames` property is the framework's own and travels with the
+   resource.
+5. **Optimistic concurrency through a conditional put**: not available. SSM has
+   no conditional `PutParameter`. The version check reads before writing and is
+   documented as non-atomic rather than presented as a guarantee.
+6. **A rollback button for secrets**: rejected. Parameter history is read
+   without decryption, so a secret's past values are not in hand. A restore
+   control that cannot restore is worse than none, so a secret offers no
+   rollback and a non-secret restores by putting the old value in the editor,
+   where the user can see what they are about to save.
+
+### References
+- `packages/admin-ui/src/server/settings-inventory.ts`: the declared-against-live
+  join, the value codec, and the template readers
+- `packages/admin-ui/src/server/settings-store.ts`: the SSM calls and
+  `toStoredParameter`, the line a ciphertext must not cross
+- `packages/admin-ui/src/server/settings-view.ts`: the masking rules, pure
+- `packages/admin-ui/src/settings/settings-page-view.ts`: what the page may offer
+- `packages/bb-app-setting/src/index.aws.ts` and `index.mock.ts` for the encoding
+  this mirrors, and `index.cdk.ts` for the SecureString custom resource
+- `packages/core/src/cdk/config-registry.ts` for why env vars are read-only here
+- D-026 for the guided empty states this page reuses for an undeployed stage, and
+  the record-write route for the unlock gate this write shares
+
+## D-028: The Vite templates typecheck the backend as a TypeScript project reference
+
+**Date**: 2026-11-06
+**Authors:** belaboe, svidgen
+
+### Context
+A scaffolded app keeps its backend in `cdk-blocks/`, and the frontend imports it (`import { api } from 'cdk-blocks'`, with `cdk-blocks/package.json` exporting `types: ./index.ts`). The frontend's `tsconfig` therefore typechecked backend source, which runs on Node, with the frontend's settings. The templates passed because one root `tsconfig.json` made Node types global, which also let browser code use `process` or `Buffer` without an error. A frontend `tsconfig` that narrows `types` or `lib`, as create-vite's does, failed inside `cdk-blocks/` (`TS2591: Cannot find name 'process'`, `TS2550`).
+
+### Decision
+- The Vite templates (`default`, `bare`, `react`, `auth`, `agent`, `demo`) use create-vite's `react-ts` layout. The root `tsconfig.json` lists `tsconfig.app.json` (`src/`, `vite/client` types) and `tsconfig.node.json` (`vite.config.ts`, `test/`, Node types), and both reference a composite `cdk-blocks/tsconfig.json` (every backend file plus `.cdk-blocks/**/*.d.ts`, Node types, `rootDir: ".."`, declarations under `node_modules/.tmp`).
+- `typecheck` is `tsc -b --force`, and `build` is `tsc -b --force && vite build`.
+- `nextjs` keeps one `tsconfig.json` with global Node types: `next build` ignores project references when it type-checks. The backend-only templates also keep one, because all their code runs on Node.
+- Adding AWS Blocks to an existing project writes `cdk-blocks/tsconfig.json` (none in a Next.js project) and prints the steps. It never edits the project's own `tsconfig`. Apps scaffolded earlier keep working as they are, and `docs/guides/upgrading-older-apps.md` has the steps to move them.
+- AGENTS.md's "no client generation step" stays true: editors read the backend source through the reference, and the declarations are written by the typecheck itself, not by a separate AWS Blocks step.
+
+### Rationale
+- Project references are TypeScript's own mechanism for one codebase running in two environments, and create-vite already ships this layout. No AWS Blocks code has to keep declarations fresh.
+- A skipped build fails loudly (`TS6305`) instead of silently falling back to the backend source.
+- The project's `tsconfig` belongs to the customer. During preview, asking existing apps to make a small manual change is acceptable, and printing the change is less risky than writing into a config we do not own.
+- `--force`: TypeScript 5.x `tsc -b` does not track changed dependency declarations, so after a breaking `npm install` it reported the backend up to date and passed with real type errors. `--force` cost under a second on `default` (2.5 s to 3.4 s). Revisit when the templates move to TypeScript 7, which tracks them.
+- Next.js users already work with global Node types, so looser checks there are the existing norm, without errors.
+
+### Consequences
+- In a new Vite scaffold, a Node global in browser code (`src/`) is a type error.
+- A backend API signature that uses a Node type (for example, returning `Buffer`) reads as `any` in the frontend, hidden by `skipLibCheck`. Backend APIs should return JSON-serializable values.
+- `composite` turns on declaration emit, so an inferred type that names a non-hoisted package fails with `TS2742` (pnpm's default layout). `packages/blocks/TROUBLESHOOTING.md` lists the fixes.
+- Tools that read the root `tsconfig.json` find no compiler options there. The hosting `config()`/`secret()` typegen therefore uses the project that compiles each schema file, and `cdk-blocks` points `tsx` at `cdk-blocks/tsconfig.json` through `TSX_TSCONFIG_PATH`.
+- Code shared by browser and backend belongs in its own project without Node types, referenced by both. Adding it to the backend project would let Node globals into browser code.
+
+### Alternatives Considered
+- **A. Global Node types everywhere (the previous templates).** No errors, but browser code can use Node globals unchecked, and a narrower frontend `tsconfig` still fails in `cdk-blocks/`. Kept for Next.js only.
+- **B. `/// <reference types="node" />` in `aws-cdk-blocks`'s published declarations.** Fixes the Node types but not `lib` or strictness differences: in a test, a Vite app with `auth-cognito` went from 11 to 8 errors and still failed.
+- **D. Generated declarations** (`cdk-blocks/.types/`, written by `prepare`/`prebuild` hooks and the dev server; the first revision of #1111). Works without changing the frontend `tsconfig`, but adds a generation step with its own freshness logic. In review, its `tsc --build` over a narrow root missed edits to imported modules and dependency changes, and it made the old layout a hard error for existing apps.
+- **E. Generate an explicit API type or schema** (for example, from `blocks.spec.json`). A much larger change, and TypeScript inference is the source of truth today.
+
+### References
+- #1111: implementation and review
+- vercel/next.js#67372: `next build` does not build referenced projects
+- `docs/guides/upgrading-older-apps.md` ("Keep Node types out of the frontend")
+- `packages/blocks/TROUBLESHOOTING.md`
+
+## D-029: The Harbor agent check runs pull request code next to model credentials, behind one human approval
+
+**Date**: 2026-11-16
+**Authors:** CDK Blocks maintainers
+
+### Context
+The Harbor agent check (`.github/workflows/harbor-agent-check.yml`) is an optional, non-required benchmark dispatched by hand from `main` for an open PR. It builds the PR head and its merge-base in an isolated, credential-free container, then runs Claude Code against the packed packages in an `arm × trial` matrix. In that benchmark job the PR's packages are installed into the task image, so their install and build scripts run in the same container as a Bedrock session that the agent can read. This is not a hostile-code sandbox: until the session expires, PR code can use the credentials and the network.
+
+The repository is public, so anyone can open a PR, and any open PR can be the target of a dispatch. The people who can author code that a run executes are therefore not limited to the team.
+
+The bounds today:
+- The only trigger is `workflow_dispatch` from `main`; no `pull_request` or `pull_request_target` event runs it.
+- The credentials come from a dedicated Bedrock-only role, scoped further by an inline session policy that allows only `bedrock:InvokeModel` and `bedrock:InvokeModelWithResponseStream` on the pinned model.
+- The session lasts `HARBOR_SESSION_SECONDS` (2,700 s, 45 minutes; `scripts/ci/harbor-credentials.test.mjs` keeps it from 900 to 3,600 s). It is assumed directly before the run step, it is no longer than `run.py`'s own Harbor timeout, `run.py` stops Harbor when it expires, and the run step's `timeout-minutes` (47) stops the step about 2 minutes later (the test allows at most 180 s). The run step took at most 1,125 s (p95 882 s) over 284 trials; the rest is room for Bedrock throttling at higher trial counts.
+- Each benchmark job has its own session. The matrix has no `max-parallel`, so a run with `trials=N` holds up to 2N sessions at once (100 at the 50-trial maximum). The concurrency group is per PR with `cancel-in-progress: true`, so a new dispatch for the same PR cancels the previous run, while runs for different PRs can overlap.
+- The task container runs with Harbor's `network_mode = "public"`. At run time it needs Bedrock Runtime in `us-east-1` and `registry.npmjs.org` for the generated app's third-party dependencies, and the app's own install scripts may download more.
+- One `approval` job on the `harbor-bench-approval` environment (required reviewers: blocks-team) gates every job that uses `harbor-bench`. `scripts/ci/harbor-approval-gate.test.mjs` checks on every PR that no other workflow names `harbor-bench`, that the gate cannot fan out, be skipped or succeed on error, and that no credentialed job runs after a rejected approval.
+- The approval summary names the exact candidate and baseline revisions and lists the PR's changed files, with workflows, `scripts/` (including the Harbor harness and task), package manifests, lockfiles and npm config marked and listed first.
+- The approval is enforced by the workflow, not by IAM: both roles trust the `:environment:harbor-bench` subject, and `harbor-bench` has no reviewers of its own.
+
+### Decision
+- Keep running PR code next to the model credentials, with the per-run human approval as the control. The trade-off is re-affirmed with the repository public: a wider population can author a commit that an approver might dispatch, so the approval carries more weight, not less.
+- The approver is responsible for reviewing the listed revisions and changed files before approving. A PR that changes a marked file, or comes from an author the approver does not know, gets a closer look, or is not approved.
+- Bound the blast radius in the credentials rather than the code: Bedrock-only role, model-only session policy, and a 45-minute session tied to the run step's deadline, with a test that fails if the run step's timeout is shorter than the session or outlasts it by more than 180 s, or if another step is placed between the session and the work.
+- Require an account-level Bedrock spend control on the account that hosts the role: an AWS Budgets budget with an action that denies model invocation to the role (or a service control policy that does the same) when the limit is reached. It lives outside this repository; the CLI's `--max-budget-usd` is not that control.
+- Keep `network_mode = "public"` for now (see Alternatives Considered).
+- Keep the gate's guarantees as tests that run on every PR, since the workflow itself only runs from `main`.
+
+### Rationale
+- The benchmark measures how an agent uses the PR's packages; that needs the packages installed where the agent runs, with the agent's model access in the same place.
+- STS sessions cannot be revoked early without changing IAM, so the session length is the only lever this repository has over how long leaked credentials stay usable. The run step needs most of the 45 minutes only under throttling; a shorter session would turn those runs into infrastructure errors.
+- The trace writer session is used only after the agent's containers are removed, and only to upload two files, so it asks for the STS minimum (900 s).
+
+### Consequences
+- A malicious or compromised PR that an approver lets through can invoke the pinned model for up to 45 minutes per benchmark job (up to 100 jobs in one run) and can reach the network, but cannot deploy, publish, write to the repository or read other secrets.
+- Credentials copied out of the container stay valid until the session expires, even after the run ends early or Harbor is stopped.
+- An approver who does not read the summary removes the only per-run control. The changed-file table makes the risky files visible; it does not decide for the approver.
+- The CLI budget cap does not limit calls the agent or PR code makes with the credentials directly, so without the account-level spend control a let-through PR's cost is bounded only by the session length, the job count and Bedrock's rate quotas.
+- A new workflow that references `harbor-bench` bypasses the per-run approval and relies on PR review of `main` instead (repository admins can bypass that review).
+- Revisit if the check becomes required, runs on an event other than a manual dispatch, the role gains any permission beyond model invocation, or the session needs to grow past 3,600 s.
+
+### Alternatives Considered
+- **A. A credential broker** that keeps the Bedrock credentials outside the container and forwards only model calls from the agent. It is the structural fix, since PR code would never hold a credential, and it is deferred: it needs a proxy service in the runner, a Claude Code configuration that points Bedrock at it, and its own tests.
+- **B. Refresh short sessions during the run** instead of one 45-minute session. The refresh would need the OIDC token request variables, which `run.py` strips from Harbor's environment on purpose, and Claude Code would have to reload credentials mid-session. Not worth it while A is the planned fix.
+- **C. Harbor's `allowlist` network mode** with only Bedrock Runtime and the npm registry reachable. The pinned Harbor revision supports it for Docker through a sidecar transparent proxy and nftables rules. It is not used yet: it adds a third-party proxy image pulled at run time, depends on the runner kernel's nftables support and fails the trial when that is missing, and changes what the agent can install mid-measurement. Revisit with a dispatched run that shows unchanged pass rates.
+- **D. No credentials in the benchmark at all** (a replayed or mocked model). Removes the risk, but no longer measures an agent.
+
+### References
+- `.github/workflows/harbor-agent-check.yml`
+- `scripts/harbor-bench/README.md` ("Security boundaries")
+- `scripts/harbor-bench/task/task.toml`
+- `scripts/ci/harbor-approval-gate.test.mjs`, `scripts/ci/harbor-credentials.test.mjs`, `scripts/ci/harbor-packages-isolation.test.mjs`
+
+## D-031: The per-deploy state directory is renamed; the URL it is served at is not
+
+**Date**: 2026-11-18
+**Authors:** varshpam
+**Status:** Amended 2026-11-19 (varshpam) — the served path does NOT rename. The directory rename stands; the clauses that moved the public URL with it are superseded below, and the accepted breakage they carried no longer applies. Numbered D-031 because another record claimed D-030 concurrently. The Decision, Rationale and Alternatives below are rewritten where the reversal changed them; the Context is preserved as originally written.
+
+### Context
+`.blocks-sandbox/` held an app's per-deploy state. The name was a wart — it holds state for every stage, not only the sandbox — and D-022 left renaming it open as "a separate, breaking change: the Hosting construct serves it as a public URL path."
+
+That clause is the whole difficulty. The directory name is also a public URL. The Hosting construct publishes `/<dir>/*` as a CloudFront static behaviour, uploads the resolved `config.json` to an S3 key under the same name, invalidates that path on redeploy, and the browser client fetches `/<dir>/config.json` to resolve its API URL; the dev server answers the same path locally so dev and deployed behave alike. Two committed Next.js route directories (`src/app/<dir>/config.json/route.ts`, in the `nextjs` template and its `hosting-ssr` test-app twin) encode the name twice over: the directory name sets the URL, and a separate literal inside the file sets the file it reads. A sweep that renames the disk paths and misses the published path leaves a deployed page requesting a path nothing serves.
+
+The name was also not centralized enough for the compiler to help. `BLOCKS_SANDBOX_DIR` (disk) and `BLOCKS_SANDBOX_PREFIX` (URL) existed as separate constants with few callers between them, while the great majority of references were hardcoded literals across templates, test apps, gitignores, `cdk.json` watch-excludes and CI workflows. Renaming the constants compiles clean while hundreds of literals still say the old name.
+
+A second hazard is `sandbox-id.txt`. `getSandboxId` is get-or-create, so an upgraded app that no longer finds that file mints a new id, deploys to a different CloudFormation stack, and leaves the customer's existing sandbox standing in their account — with `npm run sandbox:destroy` reporting nothing to delete, because it keys off the same missing file.
+
+### Decision
+The directory on disk is `.cdk-blocks-sandbox/`. The path it is published at stays `/.blocks-sandbox/config.json`, unchanged, so no deployed frontend has to be redeployed. The two are separate constants with separate names: `BLOCKS_SANDBOX_DIR` for the developer's private directory, `BLOCKS_SANDBOX_SERVED_DIR` for the public path, and `BLOCKS_SANDBOX_PREFIX` built from the latter so the served path cannot be spelled twice and drift.
+
+It is a **sibling** of `.cdk-blocks/`, not folded into it. Folding was the original proposal, and it is rejected here for a reason that only surfaced on inspection: both directories contain a file named `config.json`, and they are opposites. `.cdk-blocks/config.json` is committed and carries the app's stable `stackId` (D-012); the sandbox `config.json` is gitignored, account-specific, and rewritten by every dev server run. One directory cannot hold both under one name. Beyond the collision, D-022 had already rejected putting per-deploy state in the committed directory: it "would need an explicit per-file ignore in every template, every example and the scaffolder, and any consumer that forgot one would commit another developer's deployment record." With `sandbox-id.txt` among those files, a single missed ignore makes two developers share one sandbox stack — the orphaned-stack failure the copy-forward below exists to prevent. A sibling directory keeps one gitignore entry and no collision.
+
+Every site that publishes a path reads the served constant, and every site that touches the developer's disk reads the disk constant: the CloudFront static behaviour, the S3 key the resolved config is uploaded to, the invalidation paths, the no-cache path registered for that key, and the liveness probe are published; the pidfile, the dev server's own config write, the sandbox id and the copy-forward are disk. One site is both — the hosting construct writes a placeholder into the static-asset directory on disk and that path becomes the S3 key — and it follows the served name. The committed Next.js route directory keeps the published name too, because the directory name under `src/app` IS the URL, while the literal inside the file reads the renamed disk directory; the two strings in that one file are the split in miniature.
+
+State is copied forward, not abandoned. On the first `dev`, `deploy`, `sandbox` or `destroy` after upgrading — and inside `getSandboxId`, before its get-or-create path can run — each state file is copied from the old directory into the new one: `sandbox-id.txt`, `config.json`, `config.sandbox.json`, `config.production.json`, `outputs.json`, `outputs.production.json`, `last-deploy.json`, and the per-port `dev-server.<port>.pid` files. Copy, never move, so an older toolchain in the same checkout keeps working. The new location wins: a file already there is never overwritten. Per file, never per directory, because the directory also holds the CDK cloud assembly (`cdk.out/`, `sandbox-destroy.out/`), which is large and regenerable. And it fails loudly, naming the file and the orphaned stack, when the project directory is not writable — a copy that fails silently is exactly what mints a new sandbox id.
+
+There is no accepted breakage. An earlier version of this record moved the published path too and accepted that a frontend bundle deployed before the rebrand could not resolve its API URL until the customer redeployed, with a browser or CloudFront cache able to hold the stale request past the deploy. That cost is withdrawn: a prototype confirmed in review that the URL can stay fixed while only the directory moves, on the dev server and in production, SPA and SSR. Since the rename's only real cost was that breakage, and it is avoidable, it is avoided.
+
+### Rationale
+Renaming only the disk paths leaves the published path naming the old brand, which is a cosmetic cost in a string no customer reads deliberately. Moving it costs a working page. A public URL is an interface, so the brand follows the interface rather than the interface following the brand.
+
+Source-scanning guards carry the invariant instead, because nothing at the type level goes red for a missed literal. One pins every publishing site to the served constant, checks that the two names differ, and refuses a URL-shaped path written on the disk name. The other checks that no filesystem path in shipped source still names the old directory. Both are scoped to shipped source: a test spells both names, because it asserts on each, so a scan over tests could not tell a missed rename from a deliberate published path.
+
+### Alternatives Considered
+**Keep publishing the old URL while the directory moves on disk.** ADOPTED (2026-11-19), having first been rejected here. The objection was that the two constants would permanently disagree and the old brand would sit in a public path indefinitely. Both hold and are accepted: the disagreement is the point and is now enforced by a guard, and a brand name in a path no customer reads deliberately is worth less than a page that keeps working.
+
+**Move both and ship a redirect or dual publishing.** Rejected: the static behaviour, the S3 key and the invalidation paths would each need two entries for a window nobody could close — and keeping the published path fixed costs nothing, so there is nothing to bridge.
+
+**Consolidate only the non-served state and leave `config.json` where it is.** Rejected: it splits one directory's contents across two names by whether they happen to be served, which is invisible to anyone reading the app, and it does not achieve the rename.
+
+**Fold the state into `.cdk-blocks/`.** Rejected: the `config.json` collision above, and D-022's standing objection to per-deploy state in the committed directory.
+
+### References
+- `packages/core/src/common/constants.ts` (`BLOCKS_SANDBOX_DIR`, `BLOCKS_SANDBOX_SERVED_DIR`, `LEGACY_SANDBOX_DIR`), `packages/core/src/constants.ts` (`BLOCKS_SANDBOX_PREFIX`)
+- `packages/core/src/scripts/migrate-sandbox-dir.ts`, `packages/core/src/scripts/migrate-sandbox-dir.test.ts`
+- `packages/blocks/src/sandbox-url-decoupling.test.ts` (published path vs disk path), `packages/blocks/src/sandbox-dir-coverage.test.ts` (the rename's own sites)
+- `packages/core/src/hosting.ts` (static behaviour, S3 key prefix, invalidation paths, placeholder write)
+- D-012 (sandbox id and stack naming), D-022 (per-stage outputs, and the clause this change closes)
+
+## D-032: One hidden project folder, `.cdk-blocks/`, holds the local Building Block data
+
+**Date**: 2026-11-18
+**Authors:** varshpam
+
+### Context
+A scaffolded app carried two hidden folders at its root. `.blocks/` held the committed `stackId` (D-012), the telemetry `projectId`, `deploy-history.jsonl`, and Hosting's generated `hosting-values.d.ts`. `.bb-data/` held every Building Block's local state (D-001): each `AppSetting` and `Secret` value, and the local PostgreSQL database.
+
+The name had to change regardless: the project's naming guidance requires the hidden folder to be `.cdk-blocks`. The other per-project hidden folder is consolidated into it in the same change, and an existing project's data is carried across rather than abandoned, so a customer is not left with resources to clean up themselves.
+
+That consolidation is the layout D-001 had considered and rejected as "extra nesting for no benefit", so adopting it reverses a recorded decision rather than filling a gap.
+
+### Decision
+- The hidden folder is `.cdk-blocks/`, holding what `.blocks/` held. An existing app renames its own folder; until it does, deploy and destroy keep working from `.blocks/config.json`, and only when neither file has a `stackId` do they refuse and name the path to create rather than guessing one and creating a second production stack. One read falls back to the pre-rename file, because its failure is silent rather than loud: `getStackId`, since `blocksSecretPrefix` and `blocksConfigPrefix` answer an unresolved id with the unscoped `/blocks/secrets` and `/blocks/config` namespaces. It falls back per key, so a renamed config holding only a telemetry `projectId` does not shadow a legacy `stackId`. Where neither file exists the loud refusal stands.
+- Local Building Block data is `.cdk-blocks/local/data/{fullId}/`, superseding D-001's `.bb-data/`. The name is `data`, which D-001 itself considered; `bb-data` would leak package naming into a path a user sees.
+- An existing project keeps its data. The first use of each block's store, and of the shared `settings.json`, copies that unit across and never overwrites anything already in the new location, and `.bb-data/` is left in place rather than moved, so an older CLI in the same checkout still reads it. Completion is recorded per unit, so data deleted after the upgrade stays deleted.
+- A project directory that cannot be written fails with the path, as `MockDataDirError`, rather than presenting an empty store that looks like a fresh project.
+- The local database travels with the rest of its block's unit, and a copy that did not arrive whole is refused where an incomplete data directory would otherwise be renamed aside and replaced by an empty one.
+- The per-deploy state directory is out of scope here: it is renamed by [D-031](#d-031-the-per-deploy-state-directory-is-renamed-the-url-it-is-served-at-is-not), separately, and it kept the URL path it is served at. This decision therefore covers the hidden config folder and the data consolidation only.
+
+### Rationale
+One hidden folder per project is the point: two gave a user two things to learn, two things to gitignore and two places to look, and the rename was already touching one of them. D-001's objection was that nesting bought nothing, which was true while the folder it would nest under did not exist; `.cdk-blocks/` exists for the committed `config.json`, so the nesting now buys a single directory instead of a second top-level one.
+
+Copying rather than moving is what makes the change safe to ship without a migration step: the legacy path keeps working for an older CLI in the same checkout, and a project that has not run the new version yet is not changed at all. The new location always wins, because the legacy copy stops being written the moment this version runs and is stale from then on.
+
+The loud failures exist because the quiet ones are worse. An unwritable project directory and a half-finished database copy both present as a project with no data, and the next write then starts a second copy of state the customer already had.
+
+### Alternatives Considered
+**`.cdk-blocks/bb-data/`.** Rejected: it carries the package name into a path the user sees, and D-001 had already named `data` as the segment it was weighing.
+
+**Move the data instead of copying it.** Rejected: every reader checks one path, so a move makes an older CLI in the same checkout read an empty directory, and nothing puts the data back.
+
+**Start fresh and let the customer re-enter local state.** Rejected: that state includes every `AppSetting` and `Secret` value and the local database, and for a sandbox it leaves resources in the customer's account that they then have to find and remove.
+
+**Amend D-001 and write no record of its own.** Rejected: the amendment would be the only trace of a decision that also renames a folder five packages reach by separate `join(...)` calls, and D-001 is about mock data alone.
+
+**Consolidate the per-deploy state directory in the same change.** Rejected: the browser client fetches its `config.json` from a served URL path, so the on-disk name is coupled to that path and moving it is its own breaking change. D-031 does it separately.
+
+### References
+- `packages/core/src/common/mock-data.ts` — `MOCK_DATA_DIR`, `LEGACY_MOCK_DATA_DIR`, `MockDataDirError`, and the per-unit carry-over
+- `packages/bb-database/src/engines/pglite-cluster.ts` — the local database's data directory, and the refusal of a half-finished copy
+- `scripts/dot-folder-guard.ts` — `check:dot-folder` and `check:data-ignored`, which fail CI on a reference left at the old name and on the data escaping `.gitignore`
+- D-001 — the superseded `.bb-data/` layout, and the alternative this decision adopts
+- D-012 — the committed `.cdk-blocks/config.json` and the app's stable `stackId`
+- D-022 — the same public-URL constraint that keeps `.blocks-sandbox/` where it is
+
+## D-033: An unchanged scaffold synthesizes without warnings; a default's tradeoff is an info
+
+**Date**: 2026-11-24
+**Authors:** jairosp
+
+### Context
+`cdk synth`, `cdk deploy` and `cdk explore` on an app from `create-blocks-app`, with nothing changed, reported five warnings in production mode, and one in sandbox mode (the table below). Each was added by its own change, with its own reason and a test that it fires. Nothing looked at what an app reports as a whole. The result: `cdk synth --strict` failed on an app with nothing to fix, the first thing a new app showed was a list of problems, and a warning about a real mistake had to be found among five that were always there.
+
+### Decision
+1. **A warning is about this app.** Something its own configuration or its deploy target makes wrong or risky, which the developer removes by changing the app. It is emitted with `addWarningV2` and a stable id, so it can be acknowledged.
+2. **A default's tradeoff is an info.** When the state comes from a preset or a block's defaults, and only the developer can decide what to do about it, the block says so with `addInfoV2` and a stable id. `cdk synth` and `cdk deploy` print an info, it never fails `--strict`, and it is acknowledged with `acknowledgeInfo`.
+3. **An app scaffolded from a template and left unchanged synthesizes with no warning**, in production, sandbox and preview mode. The exception is a warning about something the template itself ships and the developer must act on, such as a placeholder sender address. Each exception is listed with its reason in `EXPECTED_TEMPLATE_WARNINGS` (`scripts/ci/template-synth-warnings.mjs`), and a template never acknowledges an annotation.
+4. **CI checks it.** The per-PR template suite (`scripts/ci/templates-e2e.mjs`) and the daily canary synthesize every scaffolded template in each mode and fail on an error annotation, on a warning that is not listed, and on a listed warning that no longer fires. A scaffold installs the newest aws-cdk-lib its range allows, so the daily run also reports a new aws-cdk-lib release that adds a warning.
+
+Applied to the five, without changing a synthesized template:
+
+| Id | Why it fired on an unchanged app | Now |
+|---|---|---|
+| `blocks:apigateway:access-logging-disabled` | `BlocksPresets.production` leaves `accessLogging` off | Info. The default is not changed (see the `accessLogging` field docs). |
+| `@aws-cdk-blocks/bb-auth:RemovalPolicyUnset` | `Auth` was constructed without `removalPolicy`, in every mode | A warning only when the user pool would be deleted outside a sandbox: `removalPolicy` unset, a stack default of `DESTROY`, and no `sandboxMode` context. |
+| `@aws-cdk-blocks/hosting:MonitoringAlarmTopicHasNoSubscribers` | Hosting monitoring is on by default, and a new app has no subscriber | Info. |
+| `@aws-cdk-blocks/hosting:CloudFrontAlarmRegionUnresolved` | the scaffolded stack sets no `env` (D-016) | Info when the CDK CLI deploys the stack to us-east-1, a warning otherwise (D-016, amendment). |
+| `@aws-cdk/aws-cloudfront:minimumProtocolVersionWithoutCertificate` | Hosting passed `minimumProtocolVersion` without a certificate; aws-cdk-lib 2.264.0 began to warn about it | Not emitted: Hosting sets `minimumProtocolVersion` only with a certificate. |
+
+### Rationale
+- A warning that every app shows carries no information about any one app, and it teaches developers to skip the warning block. `--strict` is how a team turns warnings into a gate, and it has to pass on an app with nothing to fix.
+- The tradeoffs are real, so they are not removed. An info keeps each one in the `cdk synth` output, which is what D-016's "no silent gap" asks for, without calling a default a problem.
+
+### Consequences
+- An app that acknowledged the access-logging or CloudFront alarm annotation with `acknowledgeWarning` sees it again as an info, until it calls `acknowledgeInfo`.
+- The `deploy` and `sandbox` tasks hide routine CDK annotations at the default log level; use `--verbose` to see them. That is unchanged.
+- An unchanged Hosting app whose CDK CLI region is not us-east-1 still gets one warning: its CloudFront 5xx alarm will never fire. That is a real fault in that deployment, and `env` on the stack fixes it.
+- A new default that needs the developer's attention is an info, and a new warning has to be one an unchanged scaffold does not trigger. Otherwise the template check fails.
+- The check runs `cdk synth --region us-east-1`, because the level of `CloudFrontAlarmRegionUnresolved` follows `CDK_DEFAULT_REGION`.
+
+### Alternatives Considered
+- **Acknowledge the warnings in the templates.** Rejected. It hides each gap from exactly the developers who never changed the default, leaves existing apps warning, and makes every scaffold start with a list of `acknowledgeWarning` calls.
+- **Remove the annotations and document the tradeoffs.** Rejected. A production app would again have alarms that notify no one and no API access log, with nothing in the synth output saying so.
+- **Turn the defaults on** (`accessLogging: true`, an `env` on the scaffolded stack). Rejected here. Access logging provisions an account-wide API Gateway role that a second stack can break. An `env` on the stack adds a second stack in us-east-1 for every app deployed elsewhere, which needs its own bootstrap and changes `destroy`. Each is a product change with its own review.
+- **`cdk synth --strict` as the check.** Rejected. It is all or nothing, so it cannot allow the warnings `demo` and `auth-oidc` are meant to show.
+
+### References
+- D-016 and its amendment: the CloudFront 5xx alarm outside us-east-1
+- `scripts/ci/template-synth-warnings.mjs`: the check and `EXPECTED_TEMPLATE_WARNINGS`
+- aws-cdk-lib README, "Annotations": warnings, infos, acknowledgements and `--strict`

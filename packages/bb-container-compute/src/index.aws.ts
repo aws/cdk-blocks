@@ -10,13 +10,19 @@
  * reference resolves) but provisions nothing and pulls in no CDK. `setEnv` is a
  * no-op — configuration is injected at synth.
  */
-import { Scope } from '@aws-blocks/core';
-import type { ScopeParent } from '@aws-blocks/core';
+import { Scope } from '@aws-cdk-blocks/core';
+import type { ScopeParent } from '@aws-cdk-blocks/core';
 import type { ContainerComputeProps } from './types.js';
 
 export type { ContainerComputeProps } from './types.js';
 
 export class ContainerCompute extends Scope {
+	/**
+	 * The compute type, as on the CDK `ContainerCompute`. Local dev reads it to
+	 * give the namespaces on this compute the container request limit.
+	 */
+	readonly type = 'container' as const;
+
 	constructor(scope: ScopeParent, id: string, _options?: ContainerComputeProps) {
 		super(id, { parent: scope });
 	}

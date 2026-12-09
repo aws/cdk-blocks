@@ -9,7 +9,7 @@ import assert from 'node:assert';
  * methods with an actionable synth-time error.
  */
 import { test } from 'node:test';
-import { type BlocksDefaults, BlocksPresets, DEFAULT_NODE_RUNTIME, Scope } from '@aws-blocks/core/cdk';
+import { type BlocksDefaults, BlocksPresets, DEFAULT_NODE_RUNTIME, Scope } from '@aws-cdk-blocks/core/cdk';
 import * as cdk from 'aws-cdk-lib';
 import { Match, Template } from 'aws-cdk-lib/assertions';
 import type { Construct } from 'constructs';
@@ -69,6 +69,17 @@ test('CDK: generate:true keeps GenerateSecretString (a random value on deploy)',
 	Template.fromStack(stack).hasResourceProperties('AWS::SecretsManager::Secret', {
 		GenerateSecretString: Match.anyValue(),
 	});
+});
+
+test('CDK: the internal has-initial-value flag matches whether the deploy seeds a value', () => {
+	const { parent } = setup();
+	const flag = Symbol.for('blocks:SecretHasInitialValue');
+	assert.strictEqual(Reflect.get(new Secret(parent, 'empty'), flag), false);
+	assert.strictEqual(Reflect.get(new Secret(parent, 'generated', { generate: true }), flag), true);
+	const existing = new Secret(parent, 'existing', {
+		secret: Secret.fromExisting('arn:aws:secretsmanager:us-east-1:123456789012:secret:x-AbCdEf'),
+	});
+	assert.strictEqual(Reflect.get(existing, flag), undefined, 'not stack-managed: no flag');
 });
 
 test('CDK: same id in different scopes yields distinct fullIds (no config-key collision)', () => {

@@ -7,7 +7,7 @@ import * as cdk from 'aws-cdk-lib';
 import { Annotations, Match } from 'aws-cdk-lib/assertions';
 import { type KmsEncryptionOption, resolveKmsEncryption } from './kms-encryption.js';
 
-const IDENTITY = { warningPrefix: '@aws-blocks/bb-test', fromKmsKeyHint: 'Thing.fromKmsKey' };
+const IDENTITY = { warningPrefix: '@aws-cdk-blocks/bb-test', fromKmsKeyHint: 'Thing.fromKmsKey' };
 const KEY_ARN = 'arn:aws:kms:us-east-1:111122223333:key/abcd-1234';
 
 function resolve(option: KmsEncryptionOption | undefined) {
@@ -33,12 +33,23 @@ test('resolveKmsEncryption: a fromKmsKey ref resolves to the imported key', () =
 	assert.strictEqual(result.kind === 'imported' && result.key.keyArn, KEY_ARN);
 });
 
-test('resolveKmsEncryption: an unrecognized value warns with the block identity and falls back', () => {
-	// Deliberately invalid input a JS caller could pass.
-	const { stack, result } = resolve('kms' as unknown as KmsEncryptionOption);
-	assert.deepStrictEqual(result, { kind: 'aws-managed' });
-	const [warning] = Annotations.fromStack(stack).findWarning('*', Match.stringLikeRegexp('Unrecognized encryption'));
-	assert.ok(warning);
-	assert.match(String(warning.entry.data), /Thing\.fromKmsKey\(arn\)/);
-	assert.match(String(warning.entry.data), /\[ack: @aws-blocks\/bb-test:UnknownEncryption\]/);
+test('resolveKmsEncryption: an unrecognized value fails the synth with the block identity and valid values', () => {
+	// Deliberately invalid input a JS caller could pass (e.g. a typo or a value
+	// loaded from JSON/env). It must not fall back to 'aws-managed'.
+	for (const option of ['kms', 'kms-managed', { keyArn: KEY_ARN }] as const) {
+		assert.throws(
+			() => resolve(option as unknown as KmsEncryptionOption),
+			(err: unknown) => {
+				assert.ok(err instanceof Error);
+				assert.match(err.message, /Unrecognized encryption/);
+				assert.match(err.message, /'aws-managed', 'customer-managed', or Thing\.fromKmsKey\(arn\)/);
+				assert.match(err.message, /@aws-cdk-blocks\/bb-test/);
+				// The bad value is named verbatim: strings as-is, objects as JSON (never '[object Object]').
+				const rendered = typeof option === 'string' ? option : JSON.stringify(option);
+				assert.ok(err.message.includes(`Unrecognized encryption '${rendered}'`), err.message);
+				assert.ok(!err.message.includes('[object Object]'), err.message);
+				return true;
+			},
+		);
+	}
 });

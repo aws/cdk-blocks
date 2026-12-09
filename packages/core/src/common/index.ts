@@ -8,6 +8,7 @@ import { CORE_VERSION } from '../version.js';
 import { OFFICIAL_BB_NAMES } from './official-bb-names.generated.js';
 export { OFFICIAL_BB_NAMES } from './official-bb-names.generated.js';
 import { duplicateLambdaEventHandlerError, lambdaEventHandlerKey } from './lambda-event-handlers.js';
+import { claimScopeFullId, type ScopeFullIdClaims } from './scope-fullid-claims.js';
 
 /** Postgres caps `application_name` at `NAMEDATALEN - 1` bytes. */
 const PG_APPLICATION_NAME_MAX_BYTES = 63;
@@ -21,7 +22,7 @@ export interface ScopeOptions {
    * scopes, unless one of them sets its own. Omit to inherit the parent scope's
    * compute, and ultimately the app's default compute.
    *
-   * Pass a `Compute` block (from `@aws-blocks/blocks`) to place a whole part of
+   * Pass a `Compute` block (from `aws-cdk-blocks`) to place a whole part of
    * the backend at once — every `ApiNamespace`, `AsyncJob` and `CronJob`
    * created under it:
    *
@@ -49,10 +50,11 @@ export interface ScopeOptions {
    * - `Realtime` and `RawRoute` always run on the default compute, inside such
    *   a scope too.
    *
-   * Only the CDK build reads it; local dev runs every block in the one dev
-   * server process. Typed structurally — anything whose `resolve()` yields a
-   * compute, which is what a `Compute` block is — so this entry carries no CDK
-   * types.
+   * Only the CDK build places blocks by it; local dev runs every block in the
+   * one dev server process, and reads it only to apply the deployed compute's
+   * JSON-RPC request-body limit to the namespaces under this scope. Typed
+   * structurally — anything whose `resolve()` yields a compute, which is what a
+   * `Compute` block is — so this entry carries no CDK types.
    */
   compute?: { resolve(): { readonly type: 'serverless' | 'container' } };
 }
@@ -69,7 +71,7 @@ export type ScopeParent = Scope | { id: string };
  * Create a scope at the top of your backend file:
  * 
  * ```typescript
- * import { Scope } from '@aws-blocks/core';
+ * import { Scope } from '@aws-cdk-blocks/core';
  * 
  * const scope = new Scope('my-app');
  * ```
@@ -77,14 +79,14 @@ export type ScopeParent = Scope | { id: string };
  * Then instantiate Building Blocks within that scope:
  * 
  * ```typescript
- * import { KVStore } from '@aws-blocks/bb-kv-store';
+ * import { KVStore } from '@aws-cdk-blocks/bb-kv-store';
  * 
  * const store = new KVStore(scope, 'user-prefs', {});
  * ```
  * 
  * ## Available Building Blocks
  * 
- * **IMPORTANT: Always use Blocks Building Blocks instead of creating your own storage, data structures, or AWS SDK calls.**
+ * **IMPORTANT: Always use CDK Blocks Building Blocks instead of creating your own storage, data structures, or AWS SDK calls.**
  * 
  * Building Blocks provide:
  * - **Local mocking** - Run in-process during development (`npm run dev`) with no AWS resources
@@ -93,11 +95,10 @@ export type ScopeParent = Scope | { id: string };
  * 
  * Each Building Block has comprehensive docstrings with use-cases, scaling characteristics, performance metrics, and best practices. Import and explore:
  * 
- * - **`ApiNamespace`** from `@aws-blocks/core` - Define type-safe APIs with automatic frontend/backend integration
- * - **`KVStore`** from `@aws-blocks/bb-kv-store` - Simple key-value storage (DynamoDB)
- * - **`DistributedTable`** from `@aws-blocks/bb-distributed-table` - Type-safe tables with Zod schemas, indexes, and queries (DynamoDB)
- * - **`Auth`** from `@aws-blocks/bb-auth` - Authentication (email + password, social, OIDC and SAML sign-in) with built-in UI components
- * - **`Database`** from `@aws-blocks/bb-data` - SQL database with Kysely query builder (Aurora Serverless)
+ * - **`ApiNamespace`** from `@aws-cdk-blocks/core` - Define type-safe APIs with automatic frontend/backend integration
+ * - **`KVStore`** from `@aws-cdk-blocks/bb-kv-store` - Key-value and document storage, with optional schemas, keys, indexes, and queries (DynamoDB)
+ * - **`Auth`** from `@aws-cdk-blocks/bb-auth` - Authentication (email + password, social, OIDC and SAML sign-in) with built-in UI components
+ * - **`Database`** from `@aws-cdk-blocks/bb-database` - SQL database on PostgreSQL (Aurora DSQL, or Aurora PostgreSQL Serverless v2)
  * 
  * Read each Building Block's class and method docstrings for detailed documentation.
  * 
@@ -109,34 +110,31 @@ export type ScopeParent = Scope | { id: string };
  * 
  * **For data storage, choose based on your access patterns:**
  * 
- * - **`KVStore`** - Simple key-value lookups (user preferences, feature flags, session data)
- *   - Get/set by key only
- *   - No queries or indexes
- *   - Simplest option
- * 
- * - **`DistributedTable`** - Structured data with queries and indexes
- *   - Query by partition key with optional filtering
- *   - Secondary indexes for alternate access patterns
- *   - Supports filtering, sorting, pagination
- *   - Use Zod schemas for type safety
+ * - **`KVStore`** - One NoSQL block with three forms, chosen by how you read the data
+ *   - No options: a string key and a string value (user preferences, feature flags, session data, caches)
+ *   - `schema` + `indexes`: typed values, still a string key, read by other fields through indexes
+ *   - `schema` + `key`: records that you list or query as a collection (todos, notes, orders)
+ *     - Query by partition key, with a sort field for range reads, ordering, and pagination
+ *     - Secondary indexes for alternate access patterns
+ *   - Use Zod (or any Standard Schema library) for type safety
  *   - **Zero cost to start, highly scalable**
- *   - **Default choice for most application data**
+ *   - **Default choice for most application data** — decide the `key` before you create the store; a store cannot change its key
  * 
  * - **`Database`** - SQL database with full relational features
  *   - Use when you need: complex multi-table JOINs, SQL transactions across tables, foreign key constraints
  *   - Avoid when: DynamoDB limitations are acceptable (no ad-hoc queries, eventual consistency on indexes, 400KB item limit)
- *   - Requires migrations folder with .sql files
- *   - Local dev requires manual schema setup (see Database README)
- *   - Higher baseline cost than DistributedTable
+ *   - Schema lives in ordered .sql files under `cdk-blocks/migrations/<id>/`
+ *   - Local dev applies those files to an in-process PostgreSQL (PGlite)
  * 
- * **Rule of thumb:** Use DistributedTable unless you specifically need SQL JOINs or transactions.
+ * **Rule of thumb:** Use KVStore unless you specifically need SQL JOINs or transactions.
  * 
  * ## Data Modeling
  * 
- * - **For DistributedTable**: Use Zod schemas for runtime validation and type inference. Install: `npm install zod`
+ * - **For KVStore with a `schema`**: Use Zod schemas for runtime validation and type inference. Install: `npm install zod`
  *   - For flexible key-value fields: `z.record(z.string(), z.any())`
- * - **For Database**: Define TypeScript interfaces and create migrations folder with .sql files
- * - **For KVStore**: Store strings only (serialize objects as JSON)
+ *   - Example: `export const todos = new KVStore(scope, 'todos', { schema, key: { partitionKey: 'userId', sortKey: 'todoId' } })`
+ * - **For Database**: Define TypeScript interfaces and write the schema as .sql migration files
+ * - **For KVStore with no options**: Store strings only (serialize objects as JSON, or pass a type argument such as `new KVStore<Todo>(scope, 'x')`)
  * 
  * ## Local Development
  * 
@@ -145,20 +143,32 @@ export type ScopeParent = Scope | { id: string };
  * 
  * ## Deployed to AWS
  * 
- * When deployed (`npm run sandbox` or `npm run deploy`), Blocks provisions real AWS resources:
+ * When deployed (`npm run sandbox` or `npm run deploy`), CDK Blocks provisions real AWS resources:
  * - Lambda functions for your APIs
- * - DynamoDB tables for KVStore and DistributedTable
- * - Aurora Serverless for Database
+ * - DynamoDB tables for KVStore
+ * - Aurora DSQL for Database (Aurora PostgreSQL Serverless v2 with a `DatabaseCluster` of type `'aurora'`)
  * - S3 buckets for file storage
  * - IAM roles and policies
  * 
- * Infrastructure is **inferred from your code**. You write application logic; Blocks determines
+ * Infrastructure is **inferred from your code**. You write application logic; CDK Blocks determines
  * what AWS resources are needed and provisions them automatically.
  * 
  * ## Best Practices
  * 
  * - Use one scope per application or major feature boundary
  * - Give scopes descriptive IDs (e.g., 'user-service', 'orders')
+ * - Scope IDs are joined with '-' into each block's `fullId`, which names its resources. Two scope paths that
+ *   join to the same string (`'user-service' > 'sessions'` and `'user' > 'service-sessions'`) share those
+ *   resources: constructing the second logs a warning naming both, and a future release will reject it.
+ *   Locally the two read and overwrite each other's data; `cdk synth` fails once both create a resource
+ *   with a name that its service requires to be unique (see the README), because that deploy would fail.
+ * - Use lowercase letters, digits and hyphens in scope and block IDs. An ID is part of the name of each
+ *   resource under it, unescaped, and every service accepts those characters. The rest depends on the
+ *   resource: a DynamoDB table name (`KVStore`, `DistributedTable`) also allows uppercase letters, `_` and
+ *   `.`; an SQS queue name (`AsyncJob`) uppercase letters and `_`; an S3 bucket name (`FileBucket`) only `.`.
+ *   An ID such as a scoped package name (`'@acme/shop'`) runs locally, but `cdk synth` fails once a block under
+ *   it names a resource that does not accept `@` or `/`, with an error naming the ID, the characters and what
+ *   the service accepts.
  * - Nest scopes for complex applications using the `parent` option
  * - Always use Building Blocks for storage - never create your own in-memory Maps or custom storage
  */
@@ -186,6 +196,13 @@ const bbRegistry: {
   defaultBlock: { name: string; version: string } | undefined;
 } = { blocks: new Map(), defaultBlock: undefined };
 
+/**
+ * Which scope path claimed each `fullId`, for every scope constructed in this
+ * process. Process-wide, like the SDK identifier registry and the `.cdk-blocks/local/data`
+ * directory it protects. See `./scope-fullid-claims.ts`.
+ */
+const fullIdClaims: ScopeFullIdClaims = { owners: new Map(), collided: new Set() };
+
 export class Scope {
   public readonly id: string;
   public readonly parent: ScopeParent;
@@ -199,11 +216,61 @@ export class Scope {
   /** Framework read from the synth sink for the process's telemetry event. */
   private static _framework: string | undefined;
 
+  /** The compute assigned on this scope by its `compute` option, resolved. */
+  #compute: { readonly type: 'serverless' | 'container' } | undefined;
+
+  /**
+   * The compute this scope's blocks run on outside CDK synth: the nearest
+   * `compute` assigned on this scope or an ancestor, else `undefined` (the app's
+   * default compute, a Lambda). The CDK `Scope` resolves the same chain and
+   * returns its default compute instead of `undefined`.
+   *
+   * Local dev reads its `type` (through an `ApiNamespace`'s compute resolver)
+   * to apply the deployed compute's JSON-RPC request-body limit.
+   *
+   * @internal
+   */
+  get compute(): { readonly type: 'serverless' | 'container' } | undefined {
+    if (this.#compute) return this.#compute;
+    return this.parent instanceof Scope ? this.parent.compute : undefined;
+  }
+
+  /**
+   * Logs a warning (`console.warn`) when a different scope path already
+   * resolves to the same `fullId` in this process: ids are joined with `-`, so
+   * `'user-service' > 'sessions'` and `'user' > 'service-sessions'` collide and
+   * would share their resources. A future release will reject this.
+   * Locally the two share their data; `cdk synth` fails once both create a
+   * resource with one name, because that deploy would fail.
+   * Constructing the same path again is accepted.
+   *
+   * The characters of `id` are not checked here: which ones deploy depends on
+   * the resources the blocks under the scope create, which only the CDK layer
+   * knows. `cdk synth` fails when a resource name built from the id would be
+   * rejected by its service (see the class documentation).
+   *
+   * @param id - This scope's id, unique among its siblings. Use lowercase
+   *   letters, digits and hyphens: every resource name the id becomes part of
+   *   accepts them.
+   * @param options - Parent scope and Building Block metadata.
+   */
   constructor(id: string, options?: ScopeOptions) {
     this.id = id;
     this.parent = options?.parent || (globalThis as any).CURRENT_BLOCKS_STACK || {
       id: typeof process !== 'undefined' ? process.env?.BLOCKS_STACK_NAME : undefined
     };
+    // computeScopeFullId, not this.fullId: a subclass getter may read fields it has not set yet.
+    const collision = claimScopeFullId(fullIdClaims, this, computeScopeFullId(this));
+    if (collision) console.warn(`[AWS CDK Blocks] ${collision}`);
+    // A scope-level compute, resolved to its concrete (inert) compute as the
+    // CDK `Scope` does, so `compute` below follows the same precedence. Guarded:
+    // the runtime scope ignored this option before, so a compute without
+    // `resolve()` must not start failing at module load in a deployed Lambda.
+    const compute = options?.compute;
+    if (compute) {
+      this.#compute =
+        typeof compute.resolve === 'function' ? compute.resolve() : (compute as unknown as Scope['compute']);
+    }
 
     if (options?.bbName) {
       this.bbName = options.bbName;
@@ -363,7 +430,7 @@ export class Scope {
    * - `['bb', 'ParentBB/parentVersion']` — if this BB is nested inside another BB
    * - `['bb', 'SelfBB/selfVersion']` — the current BB
    *
-   * @param coreVersion - The version of @aws-blocks/core
+   * @param coreVersion - The version of @aws-cdk-blocks/core
    * @returns Array of [key, value] pairs for customUserAgent
    *
    * @example
@@ -392,7 +459,7 @@ export class Scope {
   /**
    * Render {@link buildUserAgentChain} as a single space-delimited string,
    * suitable for a string-typed field such as the Postgres `application_name`
-   * connection parameter (`aws-blocks/<core> bb/Auth/<version> bb/Database/<version>`).
+   * connection parameter (`cdk-blocks/<core> bb/Auth/<version> bb/Database/<version>`).
    *
    * Shortened here rather than left to the server: Postgres truncates an
    * over-long `application_name` by raw bytes, cutting mid-token, and preserves
@@ -554,8 +621,8 @@ export function buildingBlockParent(
 }
 
 /**
- * How a Blocks backend's API is exposed to clients: `'apigateway'` (the API
- * Gateway endpoint itself, the default) or `'cloudfront'` (a Blocks-managed
+ * How a CDK Blocks backend's API is exposed to clients: `'apigateway'` (the API
+ * Gateway endpoint itself, the default) or `'cloudfront'` (a CDK Blocks-managed
  * CloudFront distribution in front of it). See {@link BlocksStackProps.apiFrontDoor}.
  */
 export type ApiFrontDoorTier = 'apigateway' | 'cloudfront';
@@ -563,12 +630,12 @@ export type ApiFrontDoorTier = 'apigateway' | 'cloudfront';
 /**
  * AWS WAF protection for the backend API. See {@link BlocksStackProps.apiWaf}.
  *
- * Either let Blocks create a web ACL (`enabled: true`, optionally with a
+ * Either let CDK Blocks create a web ACL (`enabled: true`, optionally with a
  * `rateLimit`), or bring your own (`webAclArn`). The two are mutually exclusive.
  */
 export interface ApiWafOptions {
   /**
-   * Create a Blocks-managed web ACL with the AWS managed Common and Known Bad
+   * Create a CDK Blocks-managed web ACL with the AWS managed Common and Known Bad
    * Inputs rule groups and a per-IP rate limit. Default: `false`.
    */
   enabled?: boolean;
@@ -594,7 +661,7 @@ export interface BlocksStackProps extends StackProps {
    * policy, deletion protection, …). Start from `BlocksPresets.sandbox` or
    * `BlocksPresets.production` and override individual fields as needed. Any
    * field a block also exposes as a per-block option is overridden by that
-   * option. See `BlocksDefaults` in `@aws-blocks/core/cdk`.
+   * option. See `BlocksDefaults` in `@aws-cdk-blocks/core/cdk`.
    */
   defaults: BlocksDefaults;
   /**
@@ -602,14 +669,14 @@ export interface BlocksStackProps extends StackProps {
    *
    * - `'apigateway'` — clients call the stack's API Gateway endpoint directly, on
    *   its own `execute-api` domain. Nothing extra to deploy.
-   * - `'cloudfront'` — Blocks puts a CloudFront distribution in front of the
+   * - `'cloudfront'` — CDK Blocks puts a CloudFront distribution in front of the
    *   gateway (built as a regional endpoint, so traffic passes through one
    *   CloudFront layer), and clients call the distribution's domain instead.
    *
    * Whichever tier you pick, `publicApiUrl` (and the `ApiUrl` stack output) is the
    * URL clients should call. When a CloudFront-backed `Hosting` door (the default
    * CloudFront door, or the stacked door's edge) fronts the API, the API is served
-   * from Hosting's distribution; under `'cloudfront'` Blocks then creates no second
+   * from Hosting's distribution; under `'cloudfront'` CDK Blocks then creates no second
    * distribution. Behind any other `Hosting` door (ALB, API Gateway, your own), the
    * browser still reaches the API same-origin through the door, and under
    * `'cloudfront'` the API keeps its own distribution for every other client.
@@ -658,7 +725,7 @@ export interface BlocksStackProps extends StackProps {
    * - `bb-realtime`'s WebSocket API: AWS WAF can't attach to API Gateway
    *   WebSocket APIs.
    *
-   * The Blocks-managed web ACL runs the AWS managed Common rule set and Known
+   * The CDK Blocks-managed web ACL runs the AWS managed Common rule set and Known
    * Bad Inputs rule set, plus a per-IP rate limit. The Common rule set's body
    * rules (`SizeRestrictions_BODY`, `CrossSiteScripting_BODY`, `GenericLFI_BODY`,
    * `GenericRFI_BODY`) count instead of block, because RPC bodies routinely

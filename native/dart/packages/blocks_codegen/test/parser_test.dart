@@ -1,3 +1,6 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 import 'dart:convert';
 import 'package:blocks_codegen/src/parser.dart';
 import 'package:blocks_codegen/src/model.dart';
@@ -415,6 +418,31 @@ void main() {
     });
   });
 
+  group('empty objects', () {
+    // An object with no properties (`{type: object}`, or `properties: {}`,
+    // which the spec generator writes for an interface whose only fields are
+    // `_`-prefixed) holds any fields: the same `dynamic` value either way. An
+    // empty class doesn't compile (`const X({})`).
+    for (final schema in [
+      {'type': 'object'},
+      {'type': 'object', 'properties': <String, dynamic>{}},
+    ]) {
+      test('parses $schema as a dynamic value', () {
+        final model = parser.parse(
+          _spec([
+            {
+              'name': 'api.get',
+              'params': [],
+              'result': {'name': 'R', 'schema': schema},
+            },
+          ]),
+        );
+        expect(model.methods[0].result, isA<PrimitiveRef>());
+        expect((model.methods[0].result as PrimitiveRef).dartType, 'dynamic');
+      });
+    }
+  });
+
   group('tuples', () {
     test('parses prefixItems as TupleRef', () {
       final model = parser.parse(
@@ -443,26 +471,37 @@ void main() {
       expect((result.items[2] as PrimitiveRef).dartType, 'String');
     });
 
-    test('single-element tuple collapses to inner type', () {
-      final model = parser.parse(
-        _spec([
-          {
-            'name': 'api.get',
-            'params': [],
-            'result': {
-              'name': 'R',
-              'schema': {
-                'type': 'array',
-                'prefixItems': [
-                  {'type': 'string'},
-                ],
-              },
+    // A one-element tuple (`[string]`) is the JSON array `["x"]`, so it is a
+    // one-element list, as in Swift. It used to collapse to its element type:
+    // a result `[5]` failed `as num`, and a parameter `["x"]` was sent as `"x"`.
+    for (final schema in [
+      {
+        'type': 'array',
+        'prefixItems': [
+          {'type': 'string'},
+        ],
+      },
+      {
+        'type': 'array',
+        'items': [
+          {'type': 'string'},
+        ],
+      },
+    ]) {
+      test('a single-element tuple ($schema) is a list of its element', () {
+        final model = parser.parse(
+          _spec([
+            {
+              'name': 'api.get',
+              'params': [],
+              'result': {'name': 'R', 'schema': schema},
             },
-          },
-        ]),
-      );
-      expect(model.methods[0].result, isA<PrimitiveRef>());
-      expect((model.methods[0].result as PrimitiveRef).dartType, 'String');
-    });
+          ]),
+        );
+        final result = model.methods[0].result;
+        expect(result, isA<ArrayRef>());
+        expect(((result as ArrayRef).items as PrimitiveRef).dartType, 'String');
+      });
+    }
   });
 }

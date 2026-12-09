@@ -4,15 +4,15 @@
 
 `Compute` is the one customer-facing compute surface. It is a thin **selector**:
 the customer states `type`, and `Compute` owns the concrete, `Scope`-backed
-backing compute for that type, exposing it via a `compute` getter. There is no
+backing compute for that type, exposing it via the `resolve()` method. There is no
 capability inference.
 
 ## The selector
 
 `new Compute(scope, id, { type, ... })` constructs and owns:
 
-- `type: 'serverless'` → a `LambdaCompute` (from `@aws-blocks/bb-lambda-compute`)
-- `type: 'container'` → a `ContainerCompute` (from `@aws-blocks/bb-container-compute`)
+- `type: 'serverless'` → a `LambdaCompute` (from `@aws-cdk-blocks/bb-lambda-compute`)
+- `type: 'container'` → a `ContainerCompute` (from `@aws-cdk-blocks/bb-container-compute`)
 
 `Compute` is a **composition**: it `extends BuildingBlockScope`, constructs the
 backing as a child, and holds it in a private `#backing` exposed through a
