@@ -102,19 +102,11 @@ The mock sorts a query by the sort key and breaks ties on the base-table key. So
 
 ## Indexes
 
-`indexes` needs a `schema`. An index names one or two fields of the value, each a string or a number. The GSI manager custom resource (`src/gsi-manager-lambda.ts`) creates, changes, and removes indexes. DynamoDB holds an item in an index only when each indexed field is present. A present indexed field must be a non-empty value of the declared type: DynamoDB rejects an empty string, `null`, or a value of the other type with a `ValidationException`. `put` rejects an empty string in an indexed field before it calls DynamoDB. It does not check the type, so that error comes from DynamoDB (see [Differences between the mock and AWS](#differences-between-the-mock-and-aws)). Every index the custom resource creates uses `ProjectionType: 'ALL'`, so an index query returns whole items. A `fromExisting` table keeps the projections of its own indexes.
+`indexes` needs a `schema`. An index names one or two fields of the value, each a string or a number. By default the GSI manager custom resource (`src/gsi-manager-lambda.ts`) creates, changes, and removes indexes. A store with `indexProvisioning: 'with-table'` declares them on the table instead (see [Indexes created with the table](#indexes-created-with-the-table)). DynamoDB holds an item in an index only when each indexed field is present. A present indexed field must be a non-empty value of the declared type: DynamoDB rejects an empty string, `null`, or a value of the other type with a `ValidationException`. `put` rejects an empty string in an indexed field before it calls DynamoDB. It does not check the type, so that error comes from DynamoDB (see [Differences between the mock and AWS](#differences-between-the-mock-and-aws)). Every index the block creates, in either mode, uses `ProjectionType: 'ALL'`, so an index query returns whole items. A `fromExisting` table keeps the projections of its own indexes.
 
 ### GSI management custom resource
 
-GSIs are provisioned by two mechanisms that use the same index shape:
-
-1. **Native at `CreateTable` (the fresh-deploy path).** Every configured GSI is declared directly on the `AWS::DynamoDB::Table` resource, so an empty new table goes ACTIVE with all its indexes in one step. DynamoDB accepts up to 20 GSIs when it creates a table. This removes the create-then-add-one-at-a-time tail that otherwise dominates a fresh deploy.
-
-2. **Custom resource (the existing-table mutation path, retained).** DynamoDB allows only one GSI change for each `UpdateTable` call. A change can take minutes to hours on a large table, because DynamoDB must backfill the index. A standard CDK `Table` construct cannot express several GSI changes in one deployment. KVStore keeps a CloudFormation custom resource that uses the async pattern of the CDK `Provider` framework to reconcile GSI changes on an already-existing table.
-
-**Ownership boundary on a redeploy of an existing stack.** Because the indexes are declared on the Table resource, CloudFormation owns the Table's GSI set and applies an index change with its own `UpdateTable`. CloudFormation accepts only one GSI creation or deletion per stack update. On a fresh table the reconciler finds the indexes that CloudFormation just created and does nothing. Both mechanisms use projection `ALL`, so the native declaration and the reconciler never produce a different index shape.
-
-A stack deployed before GSIs moved onto the Table resource has zero GSIs in its stored template while its live table has them, so its next redeploy plans those indexes as creates and fails. Such a stack needs a one-time adoption (retain, remove, re-import the Table so CloudFormation adopts the existing indexes) before it can redeploy. See `MIGRATION-native-gsi.md`.
+DynamoDB allows only one GSI change for each `UpdateTable` call. A change can take minutes to hours on a large table, because DynamoDB must backfill the index. A standard CDK `Table` construct cannot express several GSI changes in one deployment. KVStore manages GSIs declaratively with a CloudFormation custom resource that uses the async pattern of the CDK `Provider` framework.
 
 **Architecture:**
 
@@ -189,13 +181,28 @@ The fast path takes seconds where one change at a time takes minutes to hours, b
 
 **Data loss risk in sandbox:** Data can be lost in three cases. The Lambda function times out after the delete of step 3 on a very large table, CreateTable in step 5 fails, or the restore of step 8 fails partway: a write is refused, or a batch still has unprocessed items after its last attempt, in which case the handler fails and reports how many items were not written back. A sandbox is a short-lived development environment, so the risk is acceptable there. It is the reason that production never uses the fast path.
 
+### Indexes created with the table
+
+`indexProvisioning: 'with-table'` declares every index of the store on the `AWS::DynamoDB::Table` resource, with the key types from `probeKeyType` and projection `ALL`, and the store gets no GSI custom resource. When the stack creates the table, CloudFormation creates the indexes with it, so the deploy does not add them one at a time after the table exists. A stack whose stores all use this mode has no GSI manager functions, provider, or stack-status permissions.
+
+The default, `'incremental'`, synthesizes the template of release 1.0.0: the table resource has no indexes, and the custom resource has the same properties. `src/index.cdk.test.ts` and the connections-store test of `bb-realtime` compare the default against a capture from before the option existed (`test-fixtures/`), so a store that a 1.0.0 app deployed upgrades with no change to its table.
+
+Later index changes on a `'with-table'` store are CloudFormation updates of the table. CloudFormation accepts one GSI creation or deletion per stack update, so a deploy that adds or removes two indexes fails and rolls back. The synth cannot catch it, because the number of changed indexes depends on the deployed table. The README tells users to change one index per deploy. There is no sandbox fast path in this mode: an index change in sandbox is the same `UpdateTable` as in production.
+
+Switching a deployed store between the modes is not supported, and the block cannot detect it without reading the deployed stack:
+
+- From `'incremental'` to `'with-table'`: the stored template of the table has no indexes and the live table has them, so CloudFormation tries to create indexes that exist, and the deploy fails.
+- From `'with-table'` to `'incremental'`: CloudFormation deletes the indexes from the table (or fails with two or more), and the GSI manager then builds them again.
+
+The synth fails for a value other than the two modes, and for `indexProvisioning` together with `table: KVStore.fromExisting(...)`, where the block creates no table. See D-KV-23.
+
 ## Infrastructure (CDK)
 
 The CDK layer creates one DynamoDB table:
 
 - **Partition key:** `_bkv_pk` (String) for a store with no `key`. Otherwise `options.key.partitionKey`, with the type probed from the schema.
 - **Sort key:** Optional. `options.key.sortKey`, with the type probed from the schema.
-- **Global secondary indexes:** Declared natively on the `AWS::DynamoDB::Table` for a fresh `CreateTable` (all configured GSIs provisioned at once), and reconciled by the custom resource above for add/remove mutations on an already-existing table.
+- **Global secondary indexes:** Managed by the custom resource above, or declared on the table with `indexProvisioning: 'with-table'`.
 - **TTL:** Always on. `TimeToLiveSpecification` names `options.ttl` or `_bkv_ttl`.
 - **Billing mode:** PAY_PER_REQUEST.
 - **Table name:** Derived from `scope.fullId`, which includes the stack name and so is unique. The name is a literal in the template, so the Delete check of the GSI manager can match it.
@@ -437,3 +444,11 @@ The value checks are excluded because they guard a write. `get` returns `null` f
 **Decision:** `appendToList(key, field, items)` appends to one top-level list field in one atomic step, and returns the new list. The key must hold an object value. A key with no value throws a 409 `ConditionalCheckFailed` that is not retriable. The items are checked against the schema of the field on their own, before the call.
 
 **Rationale:** A `get` and a `put` of the whole value lose an append when two callers write at the same time, and a `put` with `ifFieldEquals` on a version field turns the race into retries. DynamoDB has an atomic `list_append`, so the block exposes it. An `UpdateItem` on an absent key creates an item with the key and the one field. In a store with a schema, that item fails the schema, which a `put` never stores, so the call requires the value to exist. The schema is checked only at the field, because the AWS runtime does not read the stored value, and a check of the whole value would fail for every schema with another required field. A rule on the whole list (a maximum length) then applies to the items, not to the list that results. The method returns the new list and not the whole value: `UPDATED_NEW` gives the list, and a whole value would need `readValidation` and the expiry rules of a read, for a value that the caller did not ask to read. A general `update` with an expression language, and an upsert that creates a partial value, were considered and not chosen: the first leaks DynamoDB expressions into the API, and the second stores values that fail the schema.
+
+### D-KV-23: `indexProvisioning` is a per-store opt-in, and the default keeps the 1.0.0 template
+
+**Decision:** A store chooses how its indexes are created with `indexProvisioning: 'incremental' | 'with-table'`, default `'incremental'`. `'with-table'` declares the indexes on the table and drops the GSI manager for that store. The default synthesizes exactly what release 1.0.0 did, and a test pins it.
+
+**Rationale:** Creating the indexes with the table makes a fresh deploy faster, but a table that a 1.0.0 app deployed has its indexes outside its stored template, so declaring them on the table breaks that app's next deploy. Only the app knows which of its stores are new, so the choice is per store. An app-wide setting (a CDK context key, as `@aws-blocks/bb-data:encryptStorageByDefault` was) was not chosen, because setting it in an existing app would switch every deployed store at once, including the stores that other blocks create. A string union rather than a boolean follows `protection` and `readValidation`, and leaves room for a mode that adopts the indexes of a deployed table.
+
+**Not in this decision:** Moving a deployed store to `'with-table'`. It needs CloudFormation to adopt indexes that exist outside the stored template. The stores that other blocks create (such as the connections store of `Realtime`) keep the default.

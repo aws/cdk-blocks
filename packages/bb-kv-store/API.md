@@ -149,6 +149,7 @@ export type KVStoreOptions<In = string, Out = In, K = undefined, I = {}> = Table
     schema?: undefined;
     key?: undefined;
     indexes?: undefined;
+    indexProvisioning?: undefined;
     ttl?: undefined;
     readValidation?: undefined;
 } | SchemaOptions<In, Out, K, I>);
@@ -272,6 +273,7 @@ export interface ScanOptions {
 // @public
 export interface SchemaOptions<In, Out, K, I> {
     indexes?: I;
+    indexProvisioning?: 'incremental' | 'with-table';
     key?: K;
     readValidation?: ReadValidationMode;
     schema: StandardSchemaV1<In, Out>;

@@ -7,7 +7,10 @@
  * manager, `fromExisting`, and the synth-time guards.
  */
 import assert from 'node:assert';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { type BlocksDefaults, BlocksPresets, DEFAULT_NODE_RUNTIME, Scope } from '@aws-cdk-blocks/core/cdk';
 import * as cdk from 'aws-cdk-lib';
 import { Annotations, Match, Template } from 'aws-cdk-lib/assertions';
@@ -388,67 +391,117 @@ test('CDK: an index on a string store provisions the GSI custom resource too', (
 	Template.fromStack(stack).resourceCountIs('AWS::CloudFormation::CustomResource', 1);
 });
 
-// ── Create-time native GSIs (collapse the serialized-GSI fresh-deploy tail) ──
-// A fresh CreateTable must provision every configured index in one shot rather
-// than adding them one-at-a-time via the custom resource. The custom resource
-// is retained for redeploy-time index mutations on an existing table.
+// ── indexProvisioning ──────────────────────────────────────────────────────
+// 'incremental' (the default) keeps the template of a deployed store: no index
+// on the table resource, and the GSI manager adds them. 'with-table' declares
+// the indexes on the table and gives the store no GSI manager.
 
-test('CDK: configured indexes are declared natively on the table (fresh CreateTable provisions all at once)', () => {
-	const { stack, parent } = setup();
-	new KVStore(parent, 'users', {
-		schema: userSchema,
-		key: { partitionKey: 'userId', sortKey: 'createdAt' },
-		indexes: {
-			byEmail: { partitionKey: 'email' },
-			byEmailCreated: { partitionKey: 'email', sortKey: 'createdAt' },
-		},
-	});
-	const template = Template.fromStack(stack);
-	template.hasResourceProperties('AWS::DynamoDB::Table', {
-		GlobalSecondaryIndexes: Match.arrayWith([
-			Match.objectLike({
-				IndexName: 'byEmail',
-				KeySchema: [{ AttributeName: 'email', KeyType: 'HASH' }],
-				Projection: { ProjectionType: 'ALL' },
-			}),
-			Match.objectLike({
-				IndexName: 'byEmailCreated',
-				KeySchema: [
-					{ AttributeName: 'email', KeyType: 'HASH' },
-					{ AttributeName: 'createdAt', KeyType: 'RANGE' },
-				],
-				Projection: { ProjectionType: 'ALL' },
-			}),
-		]),
-	});
+const twoIndexes = {
+	byEmail: { partitionKey: 'email' },
+	byEmailCreated: { partitionKey: 'email', sortKey: 'createdAt' },
+} as const;
+
+test("CDK: by default the table declares no index and the GSI manager adds them (indexProvisioning 'incremental')", () => {
+	for (const indexProvisioning of [undefined, null, 'incremental'] as const) {
+		const { stack, parent } = setup();
+		new KVStore(parent, 'users', {
+			schema: userSchema,
+			key: { partitionKey: 'userId', sortKey: 'createdAt' },
+			indexes: twoIndexes,
+			// `null` counts as absent (D-KV-18), as a value from a request can be.
+			indexProvisioning: indexProvisioning as 'incremental' | undefined,
+		});
+		const template = Template.fromStack(stack);
+		template.hasResourceProperties('AWS::DynamoDB::Table', { GlobalSecondaryIndexes: Match.absent() });
+		template.resourceCountIs('AWS::CloudFormation::CustomResource', 1);
+	}
 });
 
-test('CDK: the GSI custom resource is retained alongside native indexes (for redeploy mutations)', () => {
-	const { stack, parent } = setup();
-	new KVStore(parent, 'users', {
-		schema: userSchema,
-		key: { partitionKey: 'userId', sortKey: 'createdAt' },
-		indexes: { byEmail: { partitionKey: 'email' } },
-	});
-	const template = Template.fromStack(stack);
-	// Native GSIs handle the fresh CreateTable; the custom resource stays to
-	// converge add/remove index mutations on an already-existing table (where
-	// DynamoDB's one-in-flight limit is unavoidable). On a fresh table it sees
-	// the natively-created index already present and no-ops.
-	template.resourceCountIs('AWS::CloudFormation::CustomResource', 1);
+test("CDK: indexProvisioning 'with-table' declares every index on the table and adds no GSI manager", () => {
+	for (const defaults of [BlocksPresets.production, BlocksPresets.sandbox]) {
+		const { stack, parent } = setup(defaults, defaults === BlocksPresets.sandbox ? { sandboxMode: 'true' } : {});
+		new KVStore(parent, 'users', {
+			schema: userSchema,
+			key: { partitionKey: 'userId', sortKey: 'createdAt' },
+			indexes: twoIndexes,
+			indexProvisioning: 'with-table',
+		});
+		const template = Template.fromStack(stack);
+		template.hasResourceProperties('AWS::DynamoDB::Table', {
+			GlobalSecondaryIndexes: [
+				{
+					IndexName: 'byEmail',
+					KeySchema: [{ AttributeName: 'email', KeyType: 'HASH' }],
+					Projection: { ProjectionType: 'ALL' },
+				},
+				{
+					IndexName: 'byEmailCreated',
+					KeySchema: [
+						{ AttributeName: 'email', KeyType: 'HASH' },
+						{ AttributeName: 'createdAt', KeyType: 'RANGE' },
+					],
+					Projection: { ProjectionType: 'ALL' },
+				},
+			],
+			AttributeDefinitions: [
+				{ AttributeName: 'userId', AttributeType: 'S' },
+				{ AttributeName: 'createdAt', AttributeType: 'N' },
+				{ AttributeName: 'email', AttributeType: 'S' },
+			],
+		});
+		template.resourceCountIs('AWS::CloudFormation::CustomResource', 0);
+		template.resourceCountIs('AWS::Lambda::Function', 1); // the stub handler only
+		assert.ok(!JSON.stringify(template.toJSON()).includes('cloudformation:'));
+	}
 });
 
-test('CDK: an index-less table declares no native GSIs (template unchanged for that case)', () => {
+test("CDK: a 'with-table' store and a default store in one stack: only the default one uses the GSI manager", () => {
 	const { stack, parent } = setup();
-	new KVStore(parent, 'users', {
-		schema: userSchema,
-		key: { partitionKey: 'userId', sortKey: 'createdAt' },
-	});
+	new KVStore(parent, 'fresh', { schema: userSchema, indexes: twoIndexes, indexProvisioning: 'with-table' });
+	new KVStore(parent, 'deployed', { schema: userSchema, indexes: { byEmail: { partitionKey: 'email' } } });
+	const resources: Record<string, CfnResource> = Template.fromStack(stack).toJSON().Resources;
+	const tables = Object.values(resources).filter((r) => r.Type === 'AWS::DynamoDB::Table');
+	const byName = new Map(tables.map((t) => [t.Properties.TableName as string, t]));
+	assert.strictEqual(byName.get('TestStack-app-fresh')?.Properties.GlobalSecondaryIndexes.length, 2);
+	assert.strictEqual(byName.get('TestStack-app-deployed')?.Properties.GlobalSecondaryIndexes, undefined);
+	const custom = Object.values(resources).filter((r) => r.Type === 'AWS::CloudFormation::CustomResource');
+	assert.strictEqual(custom.length, 1);
+	assert.deepStrictEqual(Object.keys(custom[0].Properties.Indexes), ['byEmail']);
+});
+
+test("CDK: indexProvisioning 'with-table' on a store without indexes declares none", () => {
+	const { stack, parent } = setup();
+	new KVStore(parent, 'users', { schema: userSchema, indexProvisioning: 'with-table' });
 	const template = Template.fromStack(stack);
-	template.hasResourceProperties('AWS::DynamoDB::Table', {
-		GlobalSecondaryIndexes: Match.absent(),
-	});
+	template.hasResourceProperties('AWS::DynamoDB::Table', { GlobalSecondaryIndexes: Match.absent() });
 	template.resourceCountIs('AWS::CloudFormation::CustomResource', 0);
+});
+
+test('CDK: an unrecognized indexProvisioning value fails the synth', () => {
+	const { parent } = setup();
+	assert.throws(
+		() =>
+			new KVStore(parent, 'users', {
+				schema: userSchema,
+				indexes: { byEmail: { partitionKey: 'email' } },
+				indexProvisioning: 'native',
+			} as never),
+		/bb-kv-store: Unrecognized indexProvisioning 'native' on ".*users" \(expected 'incremental' or 'with-table'\)/,
+	);
+});
+
+test('CDK: indexProvisioning with fromExisting fails the synth', () => {
+	const { parent } = setup();
+	assert.throws(
+		() =>
+			new KVStore(parent, 'users', {
+				schema: userSchema,
+				table: KVStore.fromExisting('existing-users'),
+				indexes: { byEmail: { partitionKey: 'email' } },
+				indexProvisioning: 'with-table',
+			}),
+		/bb-kv-store: indexProvisioning is set on ".*users", which wraps an existing table via fromExisting\(\)/,
+	);
 });
 
 test('CDK: GSI manager Lambda log groups adopt defaults.logRetention', () => {
@@ -686,7 +739,6 @@ test('CDK: every property of a table with indexes is one the sandbox recreate ke
 		'AttributeDefinitions',
 		'BillingMode',
 		'DeletionProtectionEnabled',
-		'GlobalSecondaryIndexes',
 		'KeySchema',
 		'PointInTimeRecoverySpecification',
 		'SSESpecification',
@@ -756,4 +808,75 @@ test('CDK: indexes given as an array fail the synth, with the error of the runti
 		() => new KVStore(parent, 'users', { schema: userSchema, indexes: [{ partitionKey: 'email' }] } as never),
 		/InvalidQueryException: indexes must be an object keyed by index name, .*\(received an array\)$/,
 	);
+});
+
+// ── The default index path keeps the template of release 1.0.0 ─────────────
+// A store without `indexProvisioning` must synthesize the table and GSI custom
+// resource that a deployed 1.0.0 store has, so the upgrade changes nothing in
+// CloudFormation. `test-fixtures/default-index-templates.json` was captured by
+// running this test with UPDATE_KV_INDEX_FIXTURES=1 on a build of `main` before
+// `indexProvisioning` existed. The same test passes on a build of the
+// `@aws-cdk-blocks/bb-kv-store@1.0.0` tag. Regenerate it only for an intended
+// change to the default path, and prove that change upgrades a deployed stack
+// first.
+
+const INDEX_FIXTURES = join(
+	dirname(fileURLToPath(import.meta.url)),
+	'..',
+	'test-fixtures',
+	'default-index-templates.json',
+);
+
+/** The resources that decide what an upgrade does to a table and its indexes, by logical id. */
+function indexResources(stack: cdk.Stack): Record<string, unknown> {
+	const resources: Record<string, CfnResource & Record<string, unknown>> =
+		Template.fromStack(stack).toJSON().Resources;
+	const picked: Record<string, unknown> = {};
+	for (const [id, r] of Object.entries(resources)) {
+		if (r.Type === 'AWS::DynamoDB::Table') {
+			picked[id] = r;
+		} else if (r.Type === 'AWS::CloudFormation::CustomResource' && r.Properties?.Indexes) {
+			// The service token is a GetAtt on the shared provider; its target is pinned by the logical ids.
+			const { ServiceToken: _token, ...properties } = r.Properties;
+			picked[id] = { ...r, Properties: properties };
+		}
+	}
+	return picked;
+}
+
+const DEFAULT_INDEX_CASES: Record<string, () => cdk.Stack> = {
+	'declared key, two indexes, production': () => {
+		const { stack, parent } = setup();
+		new KVStore(parent, 'users', {
+			schema: userSchema,
+			key: { partitionKey: 'userId', sortKey: 'createdAt' },
+			indexes: {
+				byEmail: { partitionKey: 'email' },
+				byEmailCreated: { partitionKey: 'email', sortKey: 'createdAt' },
+			},
+		});
+		return stack;
+	},
+	'string key, one index, customer-managed key, sandbox': () => {
+		const { stack, parent } = setup(BlocksPresets.sandbox, { sandboxMode: 'true' });
+		new KVStore(parent, 'profiles', {
+			schema: userSchema,
+			indexes: { byEmail: { partitionKey: 'email' } },
+			encryption: 'customer-managed',
+			pointInTimeRecovery: { retentionDays: 7 },
+		});
+		return stack;
+	},
+};
+
+test('CDK: a store without indexProvisioning synthesizes the table and GSI custom resource of release 1.0.0', () => {
+	const live = Object.fromEntries(
+		Object.entries(DEFAULT_INDEX_CASES).map(([name, build]) => [name, indexResources(build())]),
+	);
+	if (process.env.UPDATE_KV_INDEX_FIXTURES === '1') {
+		writeFileSync(INDEX_FIXTURES, `${JSON.stringify(live, null, '\t')}\n`);
+		return;
+	}
+	const frozen = JSON.parse(readFileSync(INDEX_FIXTURES, 'utf8'));
+	assert.deepStrictEqual(live, frozen);
 });

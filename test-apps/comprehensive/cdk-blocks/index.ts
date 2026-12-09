@@ -100,6 +100,10 @@ const profileSchema = z.object({ name: z.string(), age: z.number(), tags: z.arra
 const validatedStore = new KVStore(scope, 'validated-store', {
   schema: profileSchema,
   indexes: { byName: { partitionKey: 'name' } },
+  // Every E2E run deploys a fresh stack, so the index is created with the
+  // table instead of by the GSI manager afterwards. 'secure-items' below stays
+  // on the default path so the GSI manager keeps its deployed coverage.
+  indexProvisioning: 'with-table',
 });
 
 // ── Delivered verification codes (e2e read-back) ────────────────────────────
@@ -566,6 +570,9 @@ const table = new KVStore(scope, 'items', {
       sortKey: 'sk'
     }
   },
+  // Fresh stack on every E2E run: create both indexes with the table rather
+  // than one after the other through the GSI manager (see 'validated-store').
+  indexProvisioning: 'with-table',
   // No per-block `protection`: durability follows the stack-wide `defaults`,
   // which this E2E app sets to `BlocksPresets.sandbox` (DESTROY + no deletion
   // protection) so `cdk destroy` tears everything down cleanly. See
@@ -590,7 +597,8 @@ const ttlTable = new KVStore(scope, 'ttl-items', {
 // Secure-defaults coverage on a REAL deploy (review comment #6): a table that
 // carries PITR (with a narrowed window) + SSE alongside a GSI, so the GSI
 // custom resource's UpdateTable and the table's durability configuration
-// provision together on AWS — not just in a synth template.
+// provision together on AWS — not just in a synth template. It keeps the
+// default `indexProvisioning`, so this app still deploys the GSI manager path.
 //
 // Durability (removal policy + deletion protection) follows the stack `defaults`
 // (this E2E app's sandbox preset → DESTROY + unprotected), so the table tears

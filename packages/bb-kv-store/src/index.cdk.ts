@@ -28,6 +28,7 @@ export { LegacyKVStore } from './legacy/cdk.js';
 export type * from './types.js';
 
 const PROTECTION_VALUES = ['disposable', 'retained', 'locked'] as const;
+const INDEX_PROVISIONING_VALUES = ['incremental', 'with-table'] as const;
 
 export class KVStore<
 	In = string,
@@ -85,7 +86,32 @@ export class KVStore<
 		// the construct provisions from field names, not from the inferred value types.
 		const config = looseOptions(options);
 
+		// Fail the synth on a value that is not one of the two modes, rather than
+		// falling back to one of them: either fallback changes the template.
+		// `null` counts as absent (D-KV-18).
+		const indexProvisioningValue = config.indexProvisioning as string | null | undefined;
+		if (
+			indexProvisioningValue != null &&
+			!(INDEX_PROVISIONING_VALUES as readonly string[]).includes(indexProvisioningValue)
+		) {
+			throw new Error(
+				`@aws-cdk-blocks/bb-kv-store: Unrecognized indexProvisioning '${String(indexProvisioningValue)}' on ` +
+					`"${this.node.path}" (expected 'incremental' or 'with-table').`,
+			);
+		}
+		const indexProvisioning = config.indexProvisioning ?? 'incremental';
+
 		if (config.table) {
+			// The block creates no table here, so it cannot create indexes with it.
+			// Fail rather than ignore it: the option reads as a promise about how
+			// the indexes of this table are built.
+			if (config.indexProvisioning != null) {
+				throw new Error(
+					`@aws-cdk-blocks/bb-kv-store: indexProvisioning is set on "${this.node.path}", which wraps an ` +
+						`existing table via fromExisting(). The block does not create that table or its indexes; ` +
+						`remove indexProvisioning.`,
+				);
+			}
 			// `fromExisting`: don't provision; bind to the pre-existing table by name
 			// and grant the runtime Lambda read/write + index query access. We
 			// deliberately skip the GSI custom resource — the customer owns the
@@ -200,30 +226,17 @@ export class KVStore<
 		});
 		this.table = table;
 
-		// Declare the configured indexes NATIVELY on the table so a fresh
-		// CreateTable provisions every GSI in a single shot. DynamoDB allows up to
-		// 20 GSIs at table-creation time; the "one GSI change in flight" limit only
-		// applies when ADDING an index to a live table via UpdateTable.
-		// `addGlobalSecondaryIndex` folds the indexes into the same
-		// AWS::DynamoDB::Table resource, so an empty new table goes ACTIVE with
-		// every index at once, collapsing the create-then-add-one-at-a-time tail
-		// that otherwise dominates a fresh deploy.
-		//
-		// The `gsi-resource` custom resource below is RETAINED for GSI mutations
-		// on an already-existing table (a later redeploy that adds or removes an
-		// index). Its Lambda is a diff reconciler: on a fresh table whose indexes
-		// CloudFormation just created natively it sees them already present and
-		// no-ops. Projection is ALL to match exactly what that reconciler creates,
-		// so the native declaration and the reconciler never disagree.
-		//
-		// Ownership boundary on a REDEPLOY of an existing stack: because the
-		// indexes are now declared on the Table resource, CloudFormation owns
-		// reconciling the Table's GSI set, and CloudFormation permits only ONE
-		// GSI create/delete per stack update. See DESIGN.md "GSI management
-		// custom resource" and MIGRATION-native-gsi.md for stacks deployed before
-		// this change.
-		if (config.indexes) {
-			for (const [indexName, indexConfig] of Object.entries(config.indexes)) {
+		// `indexProvisioning: 'with-table'` (opt-in): declare the indexes on the
+		// AWS::DynamoDB::Table resource, so CloudFormation creates them together
+		// with the table, and skip the GSI manager for this store. Without the
+		// opt-in the table resource has no indexes and the GSI manager below adds
+		// them, exactly as before, so a deployed store's template is unchanged.
+		// The two modes cannot be switched on a deployed table (see the option's
+		// JSDoc and DESIGN.md). Projection ALL matches what the GSI manager creates.
+		const indexes = config.indexes;
+		const hasIndexes = indexes !== undefined && indexes !== null && Object.keys(indexes).length > 0;
+		if (indexProvisioning === 'with-table' && hasIndexes) {
+			for (const [indexName, indexConfig] of Object.entries(indexes)) {
 				table.addGlobalSecondaryIndex({
 					indexName,
 					partitionKey: { name: indexConfig.partitionKey, type: getDdbType(indexConfig.partitionKey) },
@@ -258,9 +271,8 @@ export class KVStore<
 			}),
 		);
 
-		// Add GSI manager if indexes are defined
-		const indexes = config.indexes;
-		if (indexes && Object.keys(indexes).length > 0) {
+		// Add GSI manager if indexes are defined (and not created with the table)
+		if (hasIndexes && indexProvisioning === 'incremental') {
 			const gsiProvider = getOrCreateGsiProvider(cdk.Stack.of(this), this.defaults.logRetention);
 			// A customer-managed key (provisioned or `fromKmsKey`). The sandbox fast
 			// path recreates the table with this key and needs to use it.

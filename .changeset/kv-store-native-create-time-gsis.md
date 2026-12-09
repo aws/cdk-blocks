@@ -3,24 +3,9 @@
 "aws-cdk-blocks": patch
 ---
 
-perf(bb-kv-store): declare GSIs natively so a fresh deploy provisions them all at once
+`KVStore` has a new option, `indexProvisioning: 'incremental' | 'with-table'`, that sets how the indexes of a store are created on AWS.
 
-A `KVStore` with global secondary indexes previously created the table
-with no indexes and then had a CloudFormation custom resource add each GSI one at
-a time via `UpdateTable` (DynamoDB allows only one GSI change in flight on a live
-table). On a fresh deploy this serialized tail dominated wall-clock — 8–25 minutes
-on the todo templates (measured on `DistributedTable`, whose GSI manager `KVStore` now uses), independent of item count, since an empty new table has
-nothing to backfill.
+- `'incremental'` (the default) is the behaviour so far: the table is created without its indexes, and a custom resource adds each index after the table exists, one at a time. The synthesized template is unchanged, so a deployed store, including the connections store of `Realtime`, upgrades with no change to its table.
+- `'with-table'` declares the indexes on the `AWS::DynamoDB::Table` resource, so CloudFormation creates them together with the table, and the store has no GSI custom resource.
 
-The configured indexes are now declared **natively** on the CDK `Table`
-(`globalSecondaryIndexes`), so a fresh `CreateTable` provisions every index in a
-single shot — DynamoDB permits up to 20 GSIs at table-creation time; the
-one-in-flight limit only applies to adding a GSI to an existing table. Projection
-is `ALL`, matching what the reconciler creates.
-
-The `gsi-resource` custom resource is **retained** for GSI mutations on an
-already-existing table (a later redeploy that adds or removes an index), where
-one-at-a-time is unavoidable. Because its Lambda is a diff reconciler, on a fresh
-table whose indexes were just created natively it sees them already present and
-no-ops. `fromExisting` behavior (the customer owns the index lifecycle) is
-unchanged.
+Set `'with-table'` only on a store whose table does not exist yet. Switching a deployed store between the two modes is not supported. With `'with-table'`, later index changes are CloudFormation updates of the table, which accept one index creation or deletion per deploy, so a deploy that adds or removes two indexes fails and rolls back. The synth fails for an unknown `indexProvisioning` value, and for `indexProvisioning` together with `table: KVStore.fromExisting(...)`.

@@ -1,0 +1,146 @@
+{
+	"declared key, two indexes, production": {
+		"appuserstable046033F8": {
+			"Type": "AWS::DynamoDB::Table",
+			"Properties": {
+				"AttributeDefinitions": [
+					{
+						"AttributeName": "userId",
+						"AttributeType": "S"
+					},
+					{
+						"AttributeName": "createdAt",
+						"AttributeType": "N"
+					}
+				],
+				"BillingMode": "PAY_PER_REQUEST",
+				"DeletionProtectionEnabled": true,
+				"KeySchema": [
+					{
+						"AttributeName": "userId",
+						"KeyType": "HASH"
+					},
+					{
+						"AttributeName": "createdAt",
+						"KeyType": "RANGE"
+					}
+				],
+				"PointInTimeRecoverySpecification": {
+					"PointInTimeRecoveryEnabled": true
+				},
+				"SSESpecification": {
+					"SSEEnabled": true
+				},
+				"TableName": "TestStack-app-users",
+				"TimeToLiveSpecification": {
+					"AttributeName": "_bkv_ttl",
+					"Enabled": true
+				}
+			},
+			"UpdateReplacePolicy": "Retain",
+			"DeletionPolicy": "Retain"
+		},
+		"appusersgsiresourceC151FFCF": {
+			"Type": "AWS::CloudFormation::CustomResource",
+			"Properties": {
+				"TableName": {
+					"Ref": "appuserstable046033F8"
+				},
+				"Indexes": {
+					"byEmail": {
+						"partitionKey": "email",
+						"partitionKeyType": "S"
+					},
+					"byEmailCreated": {
+						"partitionKey": "email",
+						"sortKey": "createdAt",
+						"partitionKeyType": "S",
+						"sortKeyType": "N"
+					}
+				},
+				"SandboxMode": "false",
+				"Version": "3"
+			},
+			"DependsOn": [
+				"appuserstable046033F8"
+			],
+			"UpdateReplacePolicy": "Delete",
+			"DeletionPolicy": "Delete"
+		}
+	},
+	"string key, one index, customer-managed key, sandbox": {
+		"appprofilestableD69B47F0": {
+			"Type": "AWS::DynamoDB::Table",
+			"Properties": {
+				"AttributeDefinitions": [
+					{
+						"AttributeName": "_bkv_pk",
+						"AttributeType": "S"
+					}
+				],
+				"BillingMode": "PAY_PER_REQUEST",
+				"DeletionProtectionEnabled": false,
+				"KeySchema": [
+					{
+						"AttributeName": "_bkv_pk",
+						"KeyType": "HASH"
+					}
+				],
+				"PointInTimeRecoverySpecification": {
+					"PointInTimeRecoveryEnabled": true,
+					"RecoveryPeriodInDays": 7
+				},
+				"SSESpecification": {
+					"KMSMasterKeyId": {
+						"Fn::GetAtt": [
+							"appprofilestableKeyB9C821B6",
+							"Arn"
+						]
+					},
+					"SSEEnabled": true,
+					"SSEType": "KMS"
+				},
+				"TableName": "TestStack-app-profiles",
+				"TimeToLiveSpecification": {
+					"AttributeName": "_bkv_ttl",
+					"Enabled": true
+				}
+			},
+			"UpdateReplacePolicy": "Delete",
+			"DeletionPolicy": "Delete"
+		},
+		"appprofilesgsiresource83B4141C": {
+			"Type": "AWS::CloudFormation::CustomResource",
+			"Properties": {
+				"TableName": {
+					"Ref": "appprofilestableD69B47F0"
+				},
+				"Indexes": {
+					"byEmail": {
+						"partitionKey": "email",
+						"partitionKeyType": "S"
+					}
+				},
+				"SandboxMode": "true",
+				"Version": "3",
+				"EncryptionKeyArn": {
+					"Fn::GetAtt": [
+						"appprofilestableKeyB9C821B6",
+						"Arn"
+					]
+				},
+				"DeclaredSettings": {
+					"TimeToLiveAttribute": "_bkv_ttl",
+					"PointInTimeRecovery": "true",
+					"RecoveryPeriodInDays": "7"
+				}
+			},
+			"DependsOn": [
+				"appprofilestableKeyB9C821B6",
+				"appprofilestableD69B47F0"
+			],
+			"UpdateReplacePolicy": "Delete",
+			"DeletionPolicy": "Delete"
+		}
+	}
+}

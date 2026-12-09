@@ -38,7 +38,7 @@ import {
 	TTL_ATTRIBUTE,
 	VALUE_ATTRIBUTE,
 } from './ttl.js';
-import type { Expiry, ReadValidationMode, TableOptions } from './types.js';
+import type { Expiry, ReadValidationMode, SchemaOptions, TableOptions } from './types.js';
 
 /** A stored item: one DynamoDB attribute per top-level field, plus the block's `_bkv_` attributes. */
 export type Item = Record<string, unknown>;
@@ -87,6 +87,7 @@ export interface LooseOptions extends TableOptions {
 	schema?: StandardSchemaV1;
 	key?: KeyAttributes;
 	indexes?: Record<string, KeyAttributes>;
+	indexProvisioning?: SchemaOptions<unknown, unknown, unknown, unknown>['indexProvisioning'];
 	ttl?: string;
 	readValidation?: ReadValidationMode;
 }

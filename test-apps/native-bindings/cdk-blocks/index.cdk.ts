@@ -26,13 +26,16 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 
 // Default the `sandboxMode` context to on. `npm run deploy:sandbox` (both uses
 // above) already passes it; the default also covers a direct `cdk` command, so
-// every path builds KVStore GSIs the way `npm run sandbox` does. Here
-// that is the `todos` table and the Realtime connections table: the GSI custom resource
-// recreates each table with all its indexes at once (about a minute) instead of
-// adding them one at a time and waiting for each to backfill (about 17 minutes
-// for `todos`). This stack is disposable (see `defaults` below); on the
-// long-lived developer stack it also means a later index change drops and
-// recreates the table.
+// every path builds KVStore GSIs the way `npm run sandbox` does. The `todos`
+// store sets `indexProvisioning: 'with-table'`, so CloudFormation creates its
+// two indexes with the table and it has no GSI manager. The Realtime
+// connections table keeps the default: the GSI custom resource recreates it
+// with its index at once (about a minute) instead of adding the index and
+// waiting for it to backfill. Adding the two `todos` indexes one at a time took
+// about 17 minutes. This stack is disposable (see `defaults` below). On the
+// long-lived developer stack, a later index change on the connections table
+// drops and recreates it, and a deploy that changes two `todos` indexes at once
+// fails (CloudFormation accepts one index change per update).
 //
 // The recreate copies the items back (held only in the Lambda's memory:
 // unprocessed batch writes are not retried, and a failure after the delete

@@ -568,6 +568,42 @@ export interface SchemaOptions<In, Out, K, I> {
 	/** Global secondary index definitions over fields of the value. Optional. */
 	indexes?: I;
 	/**
+	 * How the block creates the table's `indexes` on AWS.
+	 *
+	 * - `'incremental'` (default): the table is created without indexes, and a
+	 *   custom resource (the GSI manager) adds each index after the table exists,
+	 *   one at a time. A later deploy can add or remove several indexes at once.
+	 * - `'with-table'`: the indexes are declared on the `AWS::DynamoDB::Table`
+	 *   resource, so CloudFormation creates them together with the table, and
+	 *   the store has no GSI manager. A new table is ready sooner, because it
+	 *   does not wait for each index in turn.
+	 *
+	 * Set `'with-table'` only on a store whose table does not exist yet. Changing
+	 * this option on a deployed store, in either direction, is not supported.
+	 * From `'incremental'`, CloudFormation tries to create indexes that the
+	 * table already has, and the deploy fails. From `'with-table'`,
+	 * CloudFormation deletes the indexes and the GSI manager builds them again,
+	 * or the deploy fails when there are two or more.
+	 *
+	 * With `'with-table'`, CloudFormation applies later index changes, and it
+	 * accepts one index creation or deletion per deploy. A deploy that adds or
+	 * removes two indexes fails and rolls back. Change one index per deploy.
+	 *
+	 * Ignored by the mock and browser runtimes (no AWS resource to create), and
+	 * not allowed with `table` (the block does not create that table).
+	 *
+	 * @example
+	 * ```typescript
+	 * const orders = new KVStore(scope, 'orders', {
+	 *   schema: orderSchema,
+	 *   key: { partitionKey: 'orderId' },
+	 *   indexes: { byCustomer: { partitionKey: 'customerId' } },
+	 *   indexProvisioning: 'with-table', // a new store only
+	 * });
+	 * ```
+	 */
+	indexProvisioning?: 'incremental' | 'with-table';
+	/**
 	 * Keep the expiry in this number field of the value instead of the block's own
 	 * `_bkv_ttl` attribute. The field holds a Unix epoch timestamp in seconds. A
 	 * `put` with no expiry option then uses the field of the value. A `put` with
@@ -647,7 +683,14 @@ export interface SchemaOptions<In, Out, K, I> {
 // biome-ignore lint/complexity/noBannedTypes: `{}` is the empty index map (no index declared)
 export type KVStoreOptions<In = string, Out = In, K = undefined, I = {}> = TableOptions &
 	(
-		| { schema?: undefined; key?: undefined; indexes?: undefined; ttl?: undefined; readValidation?: undefined }
+		| {
+				schema?: undefined;
+				key?: undefined;
+				indexes?: undefined;
+				indexProvisioning?: undefined;
+				ttl?: undefined;
+				readValidation?: undefined;
+		  }
 		| SchemaOptions<In, Out, K, I>
 	);
 
