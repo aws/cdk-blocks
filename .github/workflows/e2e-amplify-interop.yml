@@ -201,8 +201,7 @@ jobs:
 
       # --browser-only: the runner image already has Chromium's libraries, and the
       # suite asserts on the DOM only (no screenshots or text metrics), so it
-      # doesn't need the fonts --with-deps adds from an apt mirror. The wrapper
-      # launch-checks the browser and falls back to --with-deps if it doesn't start.
+      # doesn't need the fonts --with-deps adds from an apt mirror.
       # Bounded: an apt mirror can stall silently (once for 57 min, until the job
       # timeout). The wrapper retries an attempt that prints nothing for 8 min and
       # gives up after 17 min in all, leaving this 30-min job time to deploy, test

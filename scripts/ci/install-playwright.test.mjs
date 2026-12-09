@@ -9,7 +9,7 @@
 
 import { after, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { spawn } from 'node:child_process';
 import { join, resolve } from 'node:path';
@@ -18,12 +18,9 @@ import { parse } from 'yaml';
 import {
 	cleanupApt,
 	DEADLINE_MINUTES,
-	installBrowserOnly,
 	installCommand,
-	launchCommand,
 	parseArgs,
 	recordAttempt,
-	recordLaunch,
 	runWatched,
 	withRetry,
 } from './install-playwright.mjs';
@@ -368,29 +365,6 @@ describe('recordAttempt', () => {
 	});
 });
 
-describe('recordAttempt phase and recordLaunch', () => {
-	it('label the --browser-only phases and launch checks in the log and the step summary', () => {
-		const dir = mkdtempSync(join(tmpdir(), 'pw-record-'));
-		try {
-			const summaryFile = join(dir, 'summary.md');
-			const logs = [];
-			const log = (m) => logs.push(m);
-			recordAttempt(1, 3, 'ok', { log, summaryFile, phase: 'browser-only' });
-			recordLaunch('chromium', 'exit-1', { log, summaryFile });
-			recordAttempt(1, 3, 'ok', { log, summaryFile, phase: 'with-deps-fallback' });
-			const lines = [
-				'install-playwright: phase=browser-only attempt=1/3 result=ok',
-				'install-playwright: launch-check=chromium result=exit-1',
-				'install-playwright: phase=with-deps-fallback attempt=1/3 result=ok',
-			];
-			assert.deepEqual(logs, lines);
-			assert.equal(readFileSync(summaryFile, 'utf8'), lines.map((l) => `- ${l}\n`).join(''));
-		} finally {
-			rmSync(dir, { recursive: true, force: true });
-		}
-	});
-});
-
 describe('parseArgs', () => {
 	it('defaults to the workspace playwright', () => {
 		assert.deepEqual(parseArgs(['chromium']), {
@@ -426,14 +400,9 @@ describe('parseArgs', () => {
 		assert.throws(() => parseArgs(['--bin', 'a', '--bin', 'b', 'chromium']), /given twice/);
 		assert.throws(() => parseArgs(['--package', 'a', '--package', 'b', 'chromium']), /given twice/);
 	});
-	it('takes --browser-only for the browsers it can launch-check', () => {
+	it('takes --browser-only anywhere on the command line', () => {
 		assert.equal(parseArgs(['--browser-only', 'chromium']).browserOnly, true);
 		assert.equal(parseArgs(['chromium', '--browser-only', '--deadline-minutes', '17']).deadlineMinutes, 17);
-		assert.equal(parseArgs(['--browser-only', '--bin', 'x', 'chromium', 'webkit']).browserOnly, true);
-		assert.throws(() => parseArgs(['--browser-only', 'chrome']), /can only check chromium, firefox, webkit, not chrome/);
-		assert.throws(() => parseArgs(['--browser-only', 'chromium-headless-shell']), /not chromium-headless-shell/);
-		assert.doesNotThrow(() => parseArgs(['chrome']));
-		assert.throws(() => parseArgs(['--browser-only', '--browser-only', 'chromium']), /given twice/);
 	});
 	it('rejects a missing browser or package value', () => {
 		assert.throws(() => parseArgs([]), /usage/);
@@ -455,99 +424,14 @@ describe('installCommand', () => {
 		assert.equal(cmd, resolve('pin/node_modules/.bin/playwright'));
 		assert.deepEqual(args, ['install', '--with-deps', 'chromium', 'webkit']);
 	});
-});
-
-describe('installCommand without OS packages', () => {
-	it('drops --with-deps and nothing else', () => {
-		assert.deepEqual(installCommand(parseArgs(['--browser-only', 'chromium']), { withDeps: false }), {
+	it('drops --with-deps, and nothing else, with --browser-only', () => {
+		assert.deepEqual(installCommand(parseArgs(['--browser-only', 'chromium'])), {
 			cmd: 'npx',
 			args: ['playwright', 'install', 'chromium'],
 		});
-		const { cmd, args } = installCommand(parseArgs(['--bin', 'pin/pw', 'chromium']), { withDeps: false });
+		const { cmd, args } = installCommand(parseArgs(['--browser-only', '--bin', 'pin/pw', 'chromium']));
 		assert.equal(cmd, resolve('pin/pw'));
 		assert.deepEqual(args, ['install', 'chromium']);
-	});
-});
-
-describe('launchCommand', () => {
-	it('screenshots about:blank with the same playwright', () => {
-		assert.deepEqual(launchCommand(parseArgs(['--package', 'playwright@1.60.0', 'chromium']), 'chromium', '/t/a.png'), {
-			cmd: 'npx',
-			args: ['playwright@1.60.0', 'screenshot', '--browser', 'chromium', 'about:blank', '/t/a.png'],
-		});
-		const { cmd, args } = launchCommand(parseArgs(['--bin', 'pin/pw', 'webkit']), 'webkit', '/t/w.png');
-		assert.equal(cmd, resolve('pin/pw'));
-		assert.deepEqual(args, ['screenshot', '--browser', 'webkit', 'about:blank', '/t/w.png']);
-	});
-});
-
-describe('installBrowserOnly', () => {
-	const ok = { code: 0, signal: null, killed: null };
-	const fail = { code: 1, signal: null, killed: null };
-	function harness({ installs, checks }) {
-		const calls = [];
-		const logs = [];
-		const records = [];
-		const checked = [];
-		return {
-			calls,
-			logs,
-			records,
-			checked,
-			opts: {
-				dir: '/d',
-				log: (m) => logs.push(m),
-				record: (...a) => records.push(a),
-				recordCheck: (...a) => checked.push(a),
-				attempt: async (cmd, args) => (calls.push(['install', cmd, ...args]), installs.shift()),
-				check: async (cmd, args) => (calls.push(['check', cmd, ...args]), checks.shift()),
-			},
-		};
-	}
-
-	it('installs without --with-deps, launch-checks every browser, and succeeds', async () => {
-		const h = harness({ installs: [ok], checks: [ok, ok] });
-		assert.equal(await installBrowserOnly(parseArgs(['--browser-only', 'chromium', 'webkit']), h.opts), 'ready');
-		assert.deepEqual(h.calls, [
-			['install', 'npx', 'playwright', 'install', 'chromium', 'webkit'],
-			['check', 'npx', 'playwright', 'screenshot', '--browser', 'chromium', 'about:blank', '/d/launch-check-chromium.png'],
-			['check', 'npx', 'playwright', 'screenshot', '--browser', 'webkit', 'about:blank', '/d/launch-check-webkit.png'],
-		]);
-		assert.deepEqual(h.records, [[1, 3, 'ok']]);
-		assert.deepEqual(h.checked, [
-			['chromium', 'ok'],
-			['webkit', 'ok'],
-		]);
-	});
-
-	it('fails (for the caller to fall back) when a browser does not start', async () => {
-		const h = harness({ installs: [ok], checks: [fail, ok] });
-		assert.equal(await installBrowserOnly(parseArgs(['--browser-only', 'chromium', 'webkit']), h.opts), 'launch-failed');
-		assert.equal(h.calls.length, 2, 'stops at the first browser that does not start');
-		assert.deepEqual(h.checked, [['chromium', 'exit-1']]);
-		assert.ok(h.logs.includes('::warning::The chromium launch check exited with 1 without the OS packages; installing them with --with-deps.'));
-	});
-
-	it('treats a stalled launch check as a failure', async () => {
-		const h = harness({ installs: [ok], checks: [{ code: null, signal: 'SIGTERM', killed: 'silence' }] });
-		assert.equal(await installBrowserOnly(parseArgs(['--browser-only', 'chromium']), h.opts), 'launch-failed');
-		assert.deepEqual(h.checked, [['chromium', 'silence']]);
-		assert.ok(h.logs.some((l) => l.startsWith('::warning::The chromium launch check was stopped (silence)')));
-	});
-
-	it('retries the download, never launch-checks a failed install, and reports it as an error', async () => {
-		const h = harness({ installs: [fail, fail, fail], checks: [] });
-		assert.equal(await installBrowserOnly(parseArgs(['--browser-only', 'chromium']), h.opts), 'install-failed');
-		assert.deepEqual(
-			h.calls.map((c) => c[0]),
-			['install', 'install', 'install'],
-		);
-		assert.deepEqual(
-			h.records.map((r) => r[2]),
-			['exit-1', 'exit-1', 'exit-1'],
-		);
-		assert.deepEqual(h.checked, []);
-		assert.ok(h.logs.some((l) => l.startsWith('::error::Playwright browser-only install exited with 1 on attempt 3/3')));
 	});
 });
 
@@ -622,21 +506,9 @@ describe('install-playwright.mjs', () => {
 		chmodSync(join(dir, 'sudo'), 0o755);
 		return dir;
 	}
-	/** The child's TMPDIR, so a test can see what the launch check left there. */
-	const tmpOf = (dir) => {
-		const t = join(dir, 'tmp');
-		mkdirSync(t, { recursive: true });
-		return t;
-	};
-	const leftovers = (dir) => readdirSync(tmpOf(dir));
 	function start(dir, args) {
 		const child = spawn(process.execPath, [SCRIPT, ...args], {
-			env: {
-				...process.env,
-				PATH: `${dir}:${process.env.PATH}`,
-				GITHUB_STEP_SUMMARY: join(dir, 'summary.md'),
-				TMPDIR: tmpOf(dir),
-			},
+			env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, GITHUB_STEP_SUMMARY: join(dir, 'summary.md') },
 			stdio: ['ignore', 'pipe', 'pipe'],
 		});
 		let out = '';
@@ -680,107 +552,6 @@ describe('install-playwright.mjs', () => {
 		assert.match(run.output(), /pinned install --with-deps chromium/);
 		assert.throws(() => readFileSync(join(dir, 'npx.log')), /ENOENT/);
 		assert.equal(readFileSync(join(dir, 'summary.md'), 'utf8'), '- install-playwright: attempt=1/3 result=ok\n');
-	});
-
-	// An npx that logs every call and exits 0 for `install`. `screenshot` exits `launch`, or with
-	// `launch: 'after-deps'` fails until an `install --with-deps` has run, then succeeds.
-	function fakeNpx(dir, launch) {
-		const log = join(dir, 'npx.log');
-		const shot = launch === 'after-deps' ? `grep -q -- --with-deps ${log} && exit 0; exit 1` : `exit ${launch}`;
-		writeFileSync(join(dir, 'npx'), `#!/bin/sh\necho "$*" >> ${log}\necho "npx $*"\ncase "$2" in screenshot) ${shot};; esac\nexit 0\n`);
-		return () => readFileSync(log, 'utf8').trim().split('\n');
-	}
-
-	it('with --browser-only stops once the browser installs and starts, never running apt', T, async () => {
-		const dir = fakeBin();
-		const calls = fakeNpx(dir, 0);
-		const run = start(dir, ['--browser-only', 'chromium']);
-		assert.equal(await run.exited, 0, run.output());
-		const [install, check] = calls();
-		assert.equal(calls().length, 2);
-		assert.equal(install, 'playwright install chromium');
-		assert.match(check, /^playwright screenshot --browser chromium about:blank \S+launch-check-chromium\.png$/);
-		assert.equal(sudoLog(dir), '');
-		assert.equal(
-			readFileSync(join(dir, 'summary.md'), 'utf8'),
-			'- install-playwright: phase=browser-only attempt=1/3 result=ok\n- install-playwright: launch-check=chromium result=ok\n',
-		);
-		assert.deepEqual(leftovers(dir), [], 'the launch-check directory is removed');
-	});
-
-	it('with --browser-only falls back to --with-deps when the browser does not start, then re-checks', T, async () => {
-		const dir = fakeBin();
-		const calls = fakeNpx(dir, 'after-deps');
-		const run = start(dir, ['--browser-only', 'chromium']);
-		assert.equal(await run.exited, 0, run.output());
-		assert.equal(calls().length, 4);
-		assert.equal(calls()[2], 'playwright install --with-deps chromium');
-		assert.match(calls()[3], /^playwright screenshot --browser chromium about:blank /);
-		assert.match(run.output(), /::warning::The chromium launch check exited with 1 without the OS packages/);
-		assert.equal(
-			readFileSync(join(dir, 'summary.md'), 'utf8'),
-			'- install-playwright: phase=browser-only attempt=1/3 result=ok\n' +
-				'- install-playwright: launch-check=chromium result=exit-1\n' +
-				'- install-playwright: phase=with-deps-fallback attempt=1/3 result=ok\n' +
-				'- install-playwright: launch-check=chromium result=ok\n',
-		);
-		assert.deepEqual(leftovers(dir), [], 'the launch-check directory is removed');
-	});
-
-	it('with --browser-only fails when the browser still does not start after --with-deps', T, async () => {
-		const dir = fakeBin();
-		const calls = fakeNpx(dir, 1);
-		const run = start(dir, ['--browser-only', 'chromium']);
-		assert.equal(await run.exited, 1, run.output());
-		assert.equal(calls().length, 4);
-		assert.match(run.output(), /::error::chromium still does not start after --with-deps \(exit-1\); giving up\./);
-		assert.deepEqual(leftovers(dir), []);
-	});
-
-	it('with --browser-only on SIGTERM during the launch check removes its directory and exits 143', T, async () => {
-		const dir = fakeBin();
-		const log = join(dir, 'npx.log');
-		writeFileSync(join(dir, 'npx'), `#!/bin/sh\necho "$*" >> ${log}\ncase "$2" in screenshot) exec sleep 600;; esac\nexit 0\n`);
-		const run = start(dir, ['--browser-only', 'chromium']);
-		const checking = () => {
-			try {
-				return readFileSync(log, 'utf8').includes('screenshot');
-			} catch {
-				return false;
-			}
-		};
-		while (!checking()) await new Promise((res) => setTimeout(res, 20));
-		assert.equal(leftovers(dir).length, 1, 'the launch check runs in its own directory');
-		run.child.kill('SIGTERM');
-		assert.equal(await run.exited, 143);
-		assert.deepEqual(leftovers(dir), []);
-	});
-
-	it('with --browser-only fails a failed download without the --with-deps fallback', T, async () => {
-		const dir = fakeBin();
-		writeFileSync(join(dir, 'npx'), `#!/bin/sh\necho "$*" >> ${join(dir, 'npx.log')}\nexit 1\n`);
-		const run = start(dir, ['--browser-only', 'chromium']);
-		assert.equal(await run.exited, 1, run.output());
-		const calls = readFileSync(join(dir, 'npx.log'), 'utf8').trim().split('\n');
-		assert.deepEqual(calls, ['playwright install chromium', 'playwright install chromium', 'playwright install chromium']);
-		assert.match(run.output(), /::error::Playwright browser-only install exited with 1 on attempt 3\/3; giving up\./);
-		assert.equal(sudoLog(dir), '');
-		assert.deepEqual(leftovers(dir), []);
-	});
-
-	it('with --browser-only gives up when no time is left for the fallback', { timeout: 30_000 }, async () => {
-		const dir = fakeBin();
-		// install succeeds; the launch check hangs until the deadline stops it.
-		writeFileSync(
-			join(dir, 'npx'),
-			`#!/bin/sh\necho "$*" >> ${join(dir, 'npx.log')}\ncase "$2" in screenshot) exec sleep 600;; esac\nexit 0\n`,
-		);
-		const run = start(dir, ['--browser-only', '--deadline-minutes', '0.1', 'chromium']);
-		assert.equal(await run.exited, 1, run.output());
-		assert.match(run.output(), /::error::No time left for the --with-deps fallback; giving up\./);
-		assert.ok(!readFileSync(join(dir, 'npx.log'), 'utf8').includes('--with-deps'));
-		assert.match(readFileSync(join(dir, 'summary.md'), 'utf8'), /launch-check=chromium result=deadline/);
-		assert.deepEqual(leftovers(dir), []);
 	});
 
 	it('on SIGTERM kills the attempt and any root apt-get/dpkg, and exits 143', T, async () => {
