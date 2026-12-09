@@ -102,7 +102,9 @@ const validatedStore = new KVStore(scope, 'validated-store', {
   indexes: { byName: { partitionKey: 'name' } },
   // Every E2E run deploys a fresh stack, so the index is created with the
   // table instead of by the GSI manager afterwards. 'secure-items' below stays
-  // on the default path so the GSI manager keeps its deployed coverage.
+  // on the default path so the GSI manager keeps its deployed coverage. A
+  // personal sandbox stack deployed before this opt-in must be destroyed once
+  // (`npm run destroy`) before its next deploy.
   indexProvisioning: 'with-table',
 });
 

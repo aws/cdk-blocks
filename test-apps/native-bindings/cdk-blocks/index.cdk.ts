@@ -35,7 +35,9 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 // about 17 minutes. This stack is disposable (see `defaults` below). On the
 // long-lived developer stack, a later index change on the connections table
 // drops and recreates it, and a deploy that changes two `todos` indexes at once
-// fails (CloudFormation accepts one index change per update).
+// fails (CloudFormation accepts one index change per update). A developer stack
+// deployed before `todos` opted in has its indexes outside the template, so
+// destroy it once (`npm run sandbox:destroy`) before the next deploy.
 //
 // The recreate copies the items back (held only in the Lambda's memory:
 // unprocessed batch writes are not retried, and a failure after the delete
