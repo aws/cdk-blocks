@@ -25,6 +25,21 @@ import {
 } from './astro.js';
 import { globToProxyPath } from '../constructs/apigw_routes.js';
 
+/**
+ * Run the synchronous `fn` with stdout muted. The adapter reports redirects it
+ * leaves to Astro's router (`ℹ️  Astro redirect(s) left …`) on stdout, which in
+ * a `node --test` child carries this file's results to the runner.
+ */
+const withStdoutMuted = <T>(fn: () => T): T => {
+  const write = process.stdout.write;
+  process.stdout.write = (() => true) as typeof process.stdout.write;
+  try {
+    return fn();
+  } finally {
+    process.stdout.write = write;
+  }
+};
+
 void describe('astroUsesSharpService — decide whether to ship sharp (issue #3)', () => {
   it('returns true when no image.service is configured (Astro default = sharp)', () => {
     assert.equal(astroUsesSharpService({}), true);
@@ -469,7 +484,7 @@ void describe('astroAdapter — dynamic redirects', () => {
       '/[lang]/legacy': '/legacy',
       '/docs/[...path]': 'https://example.org/docs',
     });
-    const manifest = astroAdapter({ projectDir: tmp, skipBuild: true });
+    const manifest = withStdoutMuted(() => astroAdapter({ projectDir: tmp, skipBuild: true }));
     for (const r of manifest.redirects ?? []) {
       assert.match(r.source, /^\/[A-Za-z0-9._~/-]*\*?$/, `routable source: ${r.source}`);
       assert.doesNotMatch(globToProxyPath(r.source) ?? '', /[[\]]/);
@@ -486,7 +501,7 @@ void describe('astroAdapter — dynamic redirects', () => {
     fs.mkdirSync(path.join(tmp, 'src', 'pages', 'blog'), { recursive: true });
     fs.writeFileSync(path.join(tmp, 'src', 'pages', 'blog', 'index.astro'), '---\n---\n');
     writeConfig({ '/blog/[...slug]': '/posts/[...slug]' });
-    const manifest = astroAdapter({ projectDir: tmp, skipBuild: true });
+    const manifest = withStdoutMuted(() => astroAdapter({ projectDir: tmp, skipBuild: true }));
     assert.strictEqual(manifest.redirects, undefined);
   });
 });
@@ -547,7 +562,10 @@ void describe('liftAstroRedirects', () => {
 
   it('leaves a root rest param to Astro (its prefix is empty, so no front-door wildcard)', () => {
     assert.strictEqual(translateAstroRedirect('/[...all]', '/new/[...all]'), null);
-    assert.deepStrictEqual(liftAstroRedirects({ redirects: { '/[...all]': '/new/[...all]' } }), []);
+    assert.deepStrictEqual(
+      withStdoutMuted(() => liftAstroRedirects({ redirects: { '/[...all]': '/new/[...all]' } })),
+      [],
+    );
   });
 
   it('leaves a rest param to Astro when a dynamic page sits on its path', () => {
@@ -555,7 +573,7 @@ void describe('liftAstroRedirects', () => {
     try {
       fs.mkdirSync(path.join(dir, 'app', 'pages', '[lang]'), { recursive: true });
       const config = { srcDir: './app', redirects: { '/blog/[...s]': '/posts/[...s]' } };
-      assert.deepStrictEqual(liftAstroRedirects(config, dir), []);
+      assert.deepStrictEqual(withStdoutMuted(() => liftAstroRedirects(config, dir)), []);
       fs.rmSync(path.join(dir, 'app', 'pages', '[lang]'), { recursive: true });
       fs.writeFileSync(path.join(dir, 'app', 'pages', 'index.astro'), '');
       assert.deepStrictEqual(
@@ -563,7 +581,7 @@ void describe('liftAstroRedirects', () => {
         ['/blog', '/blog/*'],
       );
       fs.mkdirSync(path.join(dir, 'public', 'blog'), { recursive: true });
-      assert.deepStrictEqual(liftAstroRedirects(config, dir), []);
+      assert.deepStrictEqual(withStdoutMuted(() => liftAstroRedirects(config, dir)), []);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
