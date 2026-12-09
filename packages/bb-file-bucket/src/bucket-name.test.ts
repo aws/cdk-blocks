@@ -8,7 +8,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert';
-import { Scope, getSdkIdentifiers, isBlocksError } from '@aws-blocks/core';
+import { Scope, getSdkIdentifiers, isBlocksError } from '@aws-cdk-blocks/core';
 import { deriveBucketName, validateBucketName } from './bucket-name.js';
 import { FileBucket } from './index.mock.js';
 
@@ -158,11 +158,6 @@ test('mock: constructing a FileBucket with an over-long scope chain succeeds wit
 test('mock: an under-limit derived name registers unchanged', () => {
 	const bucket = new FileBucket(new Scope('shortapp2'), 'uploads');
 	assert.strictEqual(getSdkIdentifiers(bucket).bucketName, 'mock-shortapp2-uploads');
-});
-
-test('mock: constructing a FileBucket with a valid derived name succeeds', () => {
-	const parent = new Scope('shortapp');
-	assert.doesNotThrow(() => new FileBucket(parent, 'uploads'));
 });
 
 test('mock: fromExisting bypasses derived-name validation', () => {

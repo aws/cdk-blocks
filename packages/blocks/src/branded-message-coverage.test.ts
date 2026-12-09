@@ -3,11 +3,11 @@
 // biome-ignore-all lint/suspicious/noTemplateCurlyInString: the self-tests scan TypeScript source held in plain strings.
 
 /**
- * Regression guard: a branded Blocks error's MESSAGE must not be built from a
+ * Regression guard: a branded CDK Blocks error's MESSAGE must not be built from a
  * caught error's `.message`.
  *
  * Core forwards a branded error's `name` AND `message` to the RPC caller (see
- * `blocksError` / `brandBlocksError` / `sanitizeCaughtError` in `@aws-blocks/core`).
+ * `blocksError` / `brandBlocksError` / `sanitizeCaughtError` in `@aws-cdk-blocks/core`).
  * A raw driver/SDK/service message can embed account ids, ARNs, bucket names,
  * object keys or SQL, so interpolating it into the message of a branded error
  * re-opens the leak the brand was meant to close. The safe pattern is a stable,
@@ -63,16 +63,10 @@ interface Exception {
  */
 const EXCEPTIONS: Exception[] = [
 	{
-		file: 'bb-auth-cognito/src/index.ts',
-		call: 'new ApiError(e.message, e.status, { name: e.name, retriable: true, cause: e.cause })',
-		// Re-throws an ApiError it caught with only `retriable` changed; that message was already client-facing.
-		reason: 're-wraps an existing ApiError unchanged',
-	},
-	{
-		file: 'bb-data/src/errors.ts',
-		call: 'new ApiError(entry.message, entry.status, { name: entry.name, cause })',
-		// `entry` is a row of the constant REQUEST_ERRORS table, so its message is a stable BB string.
-		reason: 'stable message from a constant table',
+		file: 'bb-auth/src/error-mapping.ts',
+		call: 'new ApiError(message, e.status, { name: e.name, cause: e, ...(e.retriable ? { retriable: true } : {}) })',
+		// Re-wraps an ApiError it caught; `message` is that error's own (already client-facing) text, scrubbed of AWS identifiers.
+		reason: 're-wraps an existing ApiError with its message scrubbed',
 	},
 	{
 		file: 'bb-realtime/src/aws-middleware.ts',
@@ -223,7 +217,7 @@ function matchParen(code: string, open: number): number {
 	return -1;
 }
 
-/** A call that mints or brands a Blocks error (not its declaration: `function blocksError(` is skipped). */
+/** A call that mints or brands a CDK Blocks error (not its declaration: `function blocksError(` is skipped). */
 const BRANDED_CALL =
 	/(?<![\w$.])(?<!function\s+)(?:new\s+ApiError|blocksError|coreBlocksError|brandBlocksError)\s*(?:<[^()]*>\s*)?\(/g;
 
@@ -299,7 +293,7 @@ export function findRawMessageHits(src: string): RawMessageHit[] {
 	return hits;
 }
 
-test('no branded Blocks error builds its message from a caught error .message', () => {
+test('no branded CDK Blocks error builds its message from a caught error .message', () => {
 	const offenders: string[] = [];
 	for (const { pkg, srcDir } of discoverSrcDirs()) {
 		for (const file of collectSources(srcDir)) {
@@ -313,7 +307,7 @@ test('no branded Blocks error builds its message from a caught error .message', 
 	assert.deepStrictEqual(
 		offenders,
 		[],
-		`These calls build a branded Blocks error from a \`.message\`. A branded error's message crosses ` +
+		`These calls build a branded AWS CDK Blocks error from a \`.message\`. A branded error's message crosses ` +
 			`the RPC wire, so raw driver/SDK/service text (account ids, ARNs, bucket names, SQL) would reach ` +
 			`the client.\n  ${offenders.join('\n  ')}\n\n` +
 			`Use a stable message and keep the raw error on a non-enumerable \`cause\` ` +

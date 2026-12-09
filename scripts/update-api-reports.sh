@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0
+
 # Generates API.md reports for all publishable packages using API Extractor.
 #
 # The packages are independent (each run reads its own dist/ and writes its own

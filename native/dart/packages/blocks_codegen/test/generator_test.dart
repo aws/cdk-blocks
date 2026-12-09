@@ -1,9 +1,15 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:blocks_codegen/src/builder.dart';
 import 'package:blocks_codegen/src/generator.dart';
 import 'package:blocks_codegen/src/parser.dart';
 import 'package:test/test.dart';
+
+import 'support/source_matchers.dart';
 
 void main() {
   const gen = DartCodeGenerator();
@@ -36,10 +42,10 @@ void main() {
           types: {},
         ),
       );
-      expect(output, contains('class Blocks {'));
-      expect(output, contains('late final ApiApi api;'));
-      expect(output, contains("Blocks({required String baseUrl"));
-      expect(output, contains("_client.call('api.greet'"));
+      expect(output, containsSource('class Blocks {'));
+      expect(output, containsSource('late final Api api;'));
+      expect(output, containsSource("Blocks({required String baseUrl"));
+      expect(output, containsSource("_client.call('api.greet'"));
     });
   });
 
@@ -76,12 +82,80 @@ void main() {
           },
         ),
       );
-      expect(output, contains('sealed class Input {'));
-      expect(output, contains("case 'a': return AInput.fromJson(json);"));
-      expect(output, contains("case 'b': return BInput.fromJson(json);"));
-      expect(output, contains('class AInput extends Input {'));
-      expect(output, contains("'action': 'a',"));
+      expect(output, containsSource('sealed class Input {'));
+      expect(output, containsSource("case 'a': return AInput.fromJson(json);"));
+      expect(output, containsSource("case 'b': return BInput.fromJson(json);"));
+      expect(output, containsSource('class AInput extends Input {'));
+      expect(output, containsSource("'action': 'a',"));
     });
+  });
+
+  test('the header names the minimum blocks_runtime', () {
+    final output = gen.generate(
+      const CodegenModel(
+        title: 'test',
+        version: '1.0',
+        namespaces: [],
+        types: {},
+      ),
+    );
+    expect(
+      output,
+      containsSource(
+        '// Requires blocks_runtime $minimumRuntimeVersion or later.\n',
+      ),
+    );
+  });
+
+  test('_atLeast follows semver precedence, ignoring build metadata', () {
+    expect(_atLeast('0.1.5', '0.1.5'), isTrue);
+    expect(_atLeast('0.1.10', '0.1.5'), isTrue);
+    expect(_atLeast('0.1.4', '0.1.5'), isFalse);
+    expect(_atLeast('0.1.4-dev.1+build.7', '0.1.5'), isFalse);
+    expect(_atLeast('0.2.0+1', '0.1.5-dev'), isTrue);
+    // A pre-release is below its release, as pub orders it.
+    expect(_atLeast('0.1.5-dev', '0.1.5'), isFalse);
+    expect(_atLeast('0.1.5', '0.1.5-dev'), isTrue);
+    expect(_atLeast('0.1.5-dev', '0.1.5-dev'), isTrue);
+    // Pre-release identifiers: numeric by value, below alphanumeric, and a
+    // shorter prefix first.
+    expect(_atLeast('0.1.5-dev.10', '0.1.5-dev.2'), isTrue);
+    expect(_atLeast('0.1.5-dev.2', '0.1.5-dev.10'), isFalse);
+    expect(_atLeast('0.1.5-1', '0.1.5-alpha'), isFalse);
+    expect(_atLeast('0.1.5-beta', '0.1.5-alpha'), isTrue);
+    expect(_atLeast('0.1.5-dev', '0.1.5-dev.1'), isFalse);
+    expect(_atLeast('0.1.5-rc-1', '0.1.5-rc'), isTrue);
+    // Build metadata never counts.
+    expect(_atLeast('0.1.5', '0.1.5+1'), isTrue);
+    expect(_atLeast('0.1.5-dev+1', '0.1.5-dev+2'), isTrue);
+    expect(_atLeast('0.1.5-dev+9', '0.1.5'), isFalse);
+  });
+
+  test('minimumRuntimeVersion and the blocks_runtime constraint agree with '
+      'the runtime package', () {
+    String field(String path, String pattern) => RegExp(
+      pattern,
+      multiLine: true,
+    ).firstMatch(File(path).readAsStringSync())![1]!;
+    final runtime = field(
+      '../blocks_runtime/pubspec.yaml',
+      r'^version: (\S+)$',
+    );
+    final constraint = field('pubspec.yaml', r'^  blocks_runtime: (\S+)$');
+    if (_atLeast(runtime, minimumRuntimeVersion)) {
+      // Released: depend on the minimum.
+      expect(constraint, '^$minimumRuntimeVersion');
+    } else {
+      // The minimum is the runtime's pending release, which pub can't
+      // resolve yet, so the constraint stays on the released runtime. The
+      // release that bumps blocks_runtime's version fails this until the
+      // constraint is raised to match.
+      expect(
+        File('../blocks_runtime/CHANGELOG.md').readAsStringSync(),
+        startsWith('## Unreleased'),
+      );
+      expect(constraint, '^$runtime');
+    }
   });
 
   group('transferable hydration', () {
@@ -109,10 +183,53 @@ void main() {
           types: {},
         ),
       );
-      expect(output, contains('Future<RealtimeChannel<dynamic>> getChannel()'));
       expect(
         output,
-        contains('RealtimeChannel.fromJson(result as Map<String, dynamic>'),
+        containsSource('Future<RealtimeChannel<dynamic>> getChannel()'),
+      );
+      // An `unknown` message can be any JSON value, so the raw payload is
+      // passed through (this used to emit `dynamic.fromJson(json)`).
+      expect(
+        output,
+        containsSource(
+          'RealtimeChannel.fromJsonValue(result as Map<String, dynamic>, (payload) => payload)',
+        ),
+      );
+    });
+
+    test('a channel with no type args decodes any JSON payload', () {
+      final output = gen.generate(
+        CodegenModel(
+          title: 'test',
+          version: '1.0',
+          namespaces: [
+            Namespace(
+              name: 'api',
+              operations: [
+                Operation(
+                  name: 'getChannel',
+                  fullName: 'api.getChannel',
+                  params: [],
+                  result: const TransferableType(
+                    blocksType: 'realtime/channel',
+                  ),
+                ),
+              ],
+            ),
+          ],
+          types: {},
+        ),
+      );
+      expect(
+        output,
+        containsSource('Future<RealtimeChannel<dynamic>> getChannel()'),
+      );
+      // The map-typed `fromJson` would throw on a non-object message.
+      expect(
+        output,
+        containsSource(
+          'RealtimeChannel.fromJsonValue(result as Map<String, dynamic>, (payload) => payload)',
+        ),
       );
     });
 
@@ -139,10 +256,12 @@ void main() {
           types: {},
         ),
       );
-      expect(output, contains('Future<FileDownloadHandle> download()'));
+      expect(output, containsSource('Future<FileDownloadHandle> download()'));
       expect(
         output,
-        contains('FileDownloadHandle.fromJson(result as Map<String, dynamic>)'),
+        containsSource(
+          'FileDownloadHandle.fromJson(result as Map<String, dynamic>)',
+        ),
       );
     });
 
@@ -176,12 +295,12 @@ void main() {
         );
         expect(
           output,
-          contains('Future<RealtimeChannel<dynamic>?> maybeChannel()'),
+          containsSource('Future<RealtimeChannel<dynamic>?> maybeChannel()'),
         );
         expect(
           output,
-          contains(
-            'result == null ? null : RealtimeChannel.fromJson(result as Map<String, dynamic>, (json) => json)',
+          containsSource(
+            'result == null ? null : RealtimeChannel.fromJsonValue(result as Map<String, dynamic>, (payload) => payload)',
           ),
         );
       },
@@ -210,10 +329,10 @@ void main() {
           types: {},
         ),
       );
-      expect(output, contains('Future<FileDownloadHandle?> maybeFile()'));
+      expect(output, containsSource('Future<FileDownloadHandle?> maybeFile()'));
       expect(
         output,
-        contains(
+        containsSource(
           'result == null ? null : FileDownloadHandle.fromJson(result as Map<String, dynamic>)',
         ),
       );
@@ -257,11 +376,14 @@ void main() {
           },
         }),
       );
-      expect(output, contains('class Telemetry'));
-      expect(output, contains('Future<RealtimeChannel<Telemetry>?> op()'));
+      expect(output, containsSource('class Telemetry'));
       expect(
         output,
-        contains(
+        containsSource('Future<RealtimeChannel<Telemetry>?> op()'),
+      );
+      expect(
+        output,
+        containsSource(
           'result == null ? null : RealtimeChannel.fromJson(result as Map<String, dynamic>, (json) => Telemetry.fromJson(json))',
         ),
       );
@@ -305,11 +427,13 @@ void main() {
           },
         }),
       );
-      expect(output, contains('Future<RealtimeChannel<Msg?>> ch()'));
+      expect(output, containsSource('Future<RealtimeChannel<Msg?>> ch()'));
+      // A `Msg?` message can be null, so each payload decodes through
+      // `fromJsonValue` with a null guard rather than the map-typed `fromJson`.
       expect(
         output,
-        contains(
-          'return RealtimeChannel.fromJson(result as Map<String, dynamic>, (json) => Msg.fromJson(json))',
+        containsSource(
+          'return RealtimeChannel.fromJsonValue(result as Map<String, dynamic>, (payload) => payload == null ? null : Msg.fromJson(payload as Map<String, dynamic>))',
         ),
       );
     });
@@ -350,22 +474,24 @@ void main() {
           ],
         }),
       );
-      expect(output, isNot(contains('dynamic.fromJson')));
+      expect(output, isNot(containsSource('dynamic.fromJson')));
+      // An `unknown` message is handed over as is, whatever JSON it is.
       expect(
         output,
-        contains(
-          'result == null ? null : RealtimeChannel.fromJson(result as Map<String, dynamic>, (json) => json)',
+        containsSource(
+          'result == null ? null : RealtimeChannel.fromJsonValue(result as Map<String, dynamic>, (payload) => payload)',
         ),
       );
       expect(
         output,
-        contains(
-          'return RealtimeChannel.fromJson(result as Map<String, dynamic>, (json) => json)',
+        containsSource(
+          'return RealtimeChannel.fromJsonValue(result as Map<String, dynamic>, (payload) => payload)',
         ),
       );
     });
 
-    test('a concrete non-object channel message type stays raw', () {
+    test('a concrete non-object channel message type hydrates through '
+        'fromJsonValue', () {
       final output = _generate(
         jsonEncode({
           'openrpc': '1.3.2',
@@ -405,12 +531,32 @@ void main() {
           ],
         }),
       );
-      // Non-hydratable message: no `fromJson` call is emitted for it, and the
-      // nullable arm collapses to a bare `return result;` rather than a
-      // redundant `result == null ? null : result` throwing ternary.
-      expect(output, isNot(contains('fromJson')));
-      expect(output, isNot(contains('result == null ? null : result')));
-      expect(output, contains('return result;'));
+      // A primitive message is decoded per payload by `fromJsonValue`, which
+      // takes the raw payload (not only a map), so the channel is hydrated,
+      // directly and behind the nullable result's null guard. The value is
+      // never returned as the raw descriptor.
+      expect(
+        output,
+        containsSource('Future<RealtimeChannel<String>?> nullableStr()'),
+      );
+      expect(
+        output,
+        containsSource('Future<RealtimeChannel<String>> directStr()'),
+      );
+      expect(
+        output,
+        containsSource(
+          'return result == null ? null : RealtimeChannel.fromJsonValue(result as Map<String, dynamic>, (payload) => payload as String)',
+        ),
+      );
+      expect(
+        output,
+        containsSource(
+          'return RealtimeChannel.fromJsonValue(result as Map<String, dynamic>, (payload) => payload as String)',
+        ),
+      );
+      expect(output, isNot(containsSource('result == null ? null : result')));
+      expect(output, isNot(containsSource('return result;')));
     });
 
     test('a sealed-union channel message type hydrates via fromJson', () {
@@ -466,11 +612,11 @@ void main() {
         }),
       );
       // The sealed union is a decodable object, so the channel hydrates it.
-      expect(output, contains('sealed class Event'));
-      expect(output, contains('Future<RealtimeChannel<Event>> events()'));
+      expect(output, containsSource('sealed class Event'));
+      expect(output, containsSource('Future<RealtimeChannel<Event>> events()'));
       expect(
         output,
-        contains(
+        containsSource(
           'return RealtimeChannel.fromJson(result as Map<String, dynamic>, (json) => Event.fromJson(json))',
         ),
       );
@@ -503,12 +649,12 @@ void main() {
       );
       expect(
         output,
-        contains('Future<RealtimeChannel<Map<String, num>>> metrics()'),
+        containsSource('Future<RealtimeChannel<Map<String, num>>> metrics()'),
       );
       expect(
         output,
-        contains(
-          'return RealtimeChannel.fromJson(result as Map<String, dynamic>, (json) => json.map((k, v) => MapEntry(k, v as num)))',
+        containsSource(
+          'return RealtimeChannel.fromJsonValue(result as Map<String, dynamic>, (payload) => (payload as Map<String, dynamic>).map((k1, v1) => MapEntry(k1, v1 as num)))',
         ),
       );
     });
@@ -542,17 +688,18 @@ void main() {
           ],
         }),
       );
-      expect(output, isNot(contains('.fromJson(json)')));
+      expect(output, isNot(containsSource('.fromJson(json)')));
+      expect(output, containsSource('Future<RealtimeChannel<dynamic>> dynQ()'));
       expect(
         output,
-        contains(
-          'return RealtimeChannel.fromJson(result as Map<String, dynamic>, (json) => json)',
+        containsSource(
+          'return RealtimeChannel.fromJsonValue(result as Map<String, dynamic>, (payload) => payload as dynamic)',
         ),
       );
     });
 
-    test('a non-hydratable bound channel emits the AWSBLOCKS-NATIVE-002 '
-        'diagnostic', () {
+    test('a primitive-message bound channel emits no diagnostic and is '
+        'hydrated', () {
       final model = _build(
         jsonEncode({
           'openrpc': '1.3.2',
@@ -574,167 +721,165 @@ void main() {
           ],
         }),
       );
+      // Every message type hydrates (see `fromJsonValue`), so there is nothing
+      // to warn about: no `AWSBLOCKS-NATIVE-002`, and no warning at all.
+      expect(model.warnings, isEmpty);
       expect(
-        model.warnings,
-        contains(
-          'AWSBLOCKS-NATIVE-002: api.liveCount returns realtime/channel with a '
-          "non-hydratable message type 'String' on dart; the value is "
-          'returned un-hydrated (not supported yet).',
+        _generateModel(model),
+        containsSource(
+          'return RealtimeChannel.fromJsonValue(result as Map<String, dynamic>, (payload) => payload as String)',
         ),
       );
     });
 
-    test(
-      'a nullable non-hydratable bound channel also emits AWSBLOCKS-NATIVE-002',
-      () {
-        final model = _build(
-          jsonEncode({
-            'openrpc': '1.3.2',
-            'info': {'title': 'test', 'version': '1.0.0'},
-            'methods': [
-              {
-                'name': 'api.liveCount',
-                'params': <Map<String, dynamic>>[],
-                'result': {
-                  'name': 'R',
-                  'schema': {
+    test('a nullable primitive-message bound channel emits no diagnostic and is '
+        'hydrated', () {
+      final model = _build(
+        jsonEncode({
+          'openrpc': '1.3.2',
+          'info': {'title': 'test', 'version': '1.0.0'},
+          'methods': [
+            {
+              'name': 'api.liveCount',
+              'params': <Map<String, dynamic>>[],
+              'result': {
+                'name': 'R',
+                'schema': {
+                  'oneOf': [
+                    {
+                      'x-blocks-transferable': 'realtime/channel',
+                      'x-blocks-type-args': [
+                        {'type': 'string'},
+                      ],
+                    },
+                    {'type': 'null'},
+                  ],
+                },
+              },
+            },
+          ],
+        }),
+      );
+      expect(model.warnings, isEmpty);
+      expect(
+        _generateModel(model),
+        containsSource(
+          'return result == null ? null : RealtimeChannel.fromJsonValue(result as Map<String, dynamic>, (payload) => payload as String)',
+        ),
+      );
+    });
+
+    test('every bound channel body is hydrated, and none is diagnosed', () {
+      // Across the type-arg matrix (direct and nullable), no channel body
+      // stays the raw descriptor (`return result;`): an object message
+      // decodes through `fromJson`, any other (a map, `unknown`, primitive,
+      // list or enum) through `fromJsonValue`. So `AWSBLOCKS-NATIVE-002`
+      // (raw channel) is never emitted.
+      Map<String, dynamic> channelOp(
+        String name,
+        Map<String, dynamic> arg, {
+        bool nullable = false,
+      }) {
+        final channel = {
+          'x-blocks-transferable': 'realtime/channel',
+          'x-blocks-type-args': [arg],
+        };
+        return {
+          'name': name,
+          'params': <Map<String, dynamic>>[],
+          'result': {
+            'name': 'R_$name',
+            'schema': nullable
+                ? {
                     'oneOf': [
-                      {
-                        'x-blocks-transferable': 'realtime/channel',
-                        'x-blocks-type-args': [
-                          {'type': 'string'},
-                        ],
-                      },
+                      channel,
                       {'type': 'null'},
                     ],
-                  },
+                  }
+                : channel,
+          },
+        };
+      }
+
+      final model = _build(
+        jsonEncode({
+          'openrpc': '1.3.2',
+          'info': {'title': 'test', 'version': '1.0.0'},
+          'methods': [
+            channelOp('api.obj', {r'$ref': '#/components/schemas/Msg'}),
+            channelOp('api.map', {
+              'type': 'object',
+              'additionalProperties': {'type': 'number'},
+            }),
+            channelOp('api.dyn', {
+              'oneOf': [
+                <String, dynamic>{},
+                {'type': 'null'},
+              ],
+            }),
+            channelOp('api.str', {'type': 'string'}),
+            channelOp('api.list', {
+              'type': 'array',
+              'items': {'type': 'string'},
+            }),
+            channelOp('api.enumArg', {r'$ref': '#/components/schemas/Color'}),
+            channelOp('api.strNull', {'type': 'string'}, nullable: true),
+            channelOp('api.mapNull', {
+              'type': 'object',
+              'additionalProperties': {'type': 'number'},
+            }, nullable: true),
+          ],
+          'components': {
+            'schemas': {
+              'Msg': {
+                'type': 'object',
+                'properties': {
+                  'x': {'type': 'number'},
                 },
+                'required': ['x'],
               },
-            ],
-          }),
-        );
-        expect(
-          model.warnings,
-          contains(
-            'AWSBLOCKS-NATIVE-002: api.liveCount returns realtime/channel with a '
-            "non-hydratable message type 'String' on dart; the value is "
-            'returned un-hydrated (not supported yet).',
-          ),
-        );
-      },
-    );
-
-    test(
-      'AWSBLOCKS-NATIVE-002 is emitted exactly when the channel body is raw',
-      () {
-        // Parity across the type-arg matrix (direct and nullable): the diagnostic
-        // and the generated raw body are driven by one shared predicate, so an op
-        // is diagnosed if and only if its body stays `return result;`.
-        Map<String, dynamic> channelOp(
-          String name,
-          Map<String, dynamic> arg, {
-          bool nullable = false,
-        }) {
-          final channel = {
-            'x-blocks-transferable': 'realtime/channel',
-            'x-blocks-type-args': [arg],
-          };
-          return {
-            'name': name,
-            'params': <Map<String, dynamic>>[],
-            'result': {
-              'name': 'R_$name',
-              'schema': nullable
-                  ? {
-                      'oneOf': [
-                        channel,
-                        {'type': 'null'},
-                      ],
-                    }
-                  : channel,
-            },
-          };
-        }
-
-        final model = _build(
-          jsonEncode({
-            'openrpc': '1.3.2',
-            'info': {'title': 'test', 'version': '1.0.0'},
-            'methods': [
-              channelOp('api.obj', {r'$ref': '#/components/schemas/Msg'}),
-              channelOp('api.map', {
-                'type': 'object',
-                'additionalProperties': {'type': 'number'},
-              }),
-              channelOp('api.dyn', {
-                'oneOf': [
-                  <String, dynamic>{},
-                  {'type': 'null'},
-                ],
-              }),
-              channelOp('api.str', {'type': 'string'}),
-              channelOp('api.list', {
-                'type': 'array',
-                'items': {'type': 'string'},
-              }),
-              channelOp('api.enumArg', {r'$ref': '#/components/schemas/Color'}),
-              channelOp('api.strNull', {'type': 'string'}, nullable: true),
-              channelOp('api.mapNull', {
-                'type': 'object',
-                'additionalProperties': {'type': 'number'},
-              }, nullable: true),
-            ],
-            'components': {
-              'schemas': {
-                'Msg': {
-                  'type': 'object',
-                  'properties': {
-                    'x': {'type': 'number'},
-                  },
-                  'required': ['x'],
-                },
-                'Color': {
-                  'type': 'string',
-                  'enum': ['red', 'blue'],
-                },
+              'Color': {
+                'type': 'string',
+                'enum': ['red', 'blue'],
               },
             },
-          }),
-        );
-        final output = _generateModel(model);
+          },
+        }),
+      );
+      final output = _generateModel(model);
 
-        // Ops whose generated body stays raw (`return result;`), keyed by the
-        // `_client.call('<fullName>', ...)` that precedes the return.
-        final rawOps = <String>{};
-        final allOps = <String>{};
-        final re = RegExp(
-          r"_client\.call\('([^']+)'[^;]*\);\s*return ([^\n]*);",
-        );
-        for (final m in re.allMatches(output)) {
-          final fullName = m.group(1)!;
-          allOps.add(fullName);
-          if (m.group(2)!.trim() == 'result') rawOps.add(fullName);
-        }
+      // Ops whose generated body stays raw (`return result;`), keyed by the
+      // `_client.call('<fullName>', ...)` that precedes the return.
+      final rawOps = <String>{};
+      final allOps = <String>{};
+      // `[^;]*` lets a return the formatter split over lines still match.
+      final re = RegExp(r"_client\.call\('([^']+)'[^;]*\);\s*return ([^;]*);");
+      for (final m in re.allMatches(output)) {
+        final fullName = m.group(1)!;
+        allOps.add(fullName);
+        if (m.group(2)!.trim() == 'result') rawOps.add(fullName);
+      }
 
-        final warnedOps = model.warnings
-            .where((w) => w.startsWith('AWSBLOCKS-NATIVE-002:'))
-            .map(
-              (w) =>
-                  w.split(' returns realtime/channel').first.split(': ').last,
-            )
-            .toSet();
+      final warnedOps = model.warnings
+          .where((w) => w.startsWith('AWSBLOCKS-NATIVE-002:'))
+          .map(
+            (w) => w.split(' returns realtime/channel').first.split(': ').last,
+          )
+          .toSet();
 
-        // The invariant: diagnosed set == raw-body set, both directions.
-        expect(warnedOps, equals(rawOps));
-        // And it is the primitive/list/enum shapes (direct and nullable), not
-        // the object/map/dynamic ones, that stay raw.
-        expect(
-          rawOps,
-          equals({'api.str', 'api.list', 'api.enumArg', 'api.strNull'}),
-        );
-        expect(allOps.length, 8);
-      },
-    );
+      expect(warnedOps, isEmpty);
+      expect(rawOps, isEmpty);
+      expect(model.warnings, isEmpty);
+      expect(allOps.length, 8);
+      // The primitive, list and enum shapes main's Map-only runtime left raw.
+      for (final decode in [
+        '(payload) => payload as String)',
+        '(payload) => (payload as List<dynamic>).cast<String>())',
+        '(payload) => Color.fromJson(payload as String))',
+      ]) {
+        expect(output, containsSource(decode));
+      }
+    });
   });
 
   group('tuple generation', () {
@@ -763,10 +908,49 @@ void main() {
           types: {},
         ),
       );
-      expect(output, contains('Future<(num, num, String)> getCoords()'));
-      expect(output, contains('(result as List<dynamic>)[0] as num'));
-      expect(output, contains('(result as List<dynamic>)[1] as num'));
-      expect(output, contains('(result as List<dynamic>)[2] as String'));
+      expect(output, containsSource('Future<(num, num, String)> getCoords()'));
+      expect(output, containsSource('(result as List<dynamic>)[0] as num'));
+      expect(output, containsSource('(result as List<dynamic>)[1] as num'));
+      expect(output, containsSource('(result as List<dynamic>)[2] as String'));
+    });
+
+    // An optional element (TypeScript `[string, number?]`) may be missing
+    // from a shorter array (`["c"]`): it decodes as null. Reading it as
+    // `list[1]` threw a RangeError.
+    test('decodes a missing optional element as null', () {
+      final output = gen.generate(
+        CodegenModel(
+          title: 'test',
+          version: '1.0',
+          namespaces: [
+            Namespace(
+              name: 'api',
+              operations: [
+                Operation(
+                  name: 'getCursor',
+                  fullName: 'api.getCursor',
+                  params: [],
+                  result: TupleType([
+                    const PrimitiveType('String'),
+                    const NullableType(PrimitiveType('int')),
+                  ]),
+                ),
+              ],
+            ),
+          ],
+          types: {},
+        ),
+      );
+      expect(output, containsSource('Future<(String, int?)> getCursor()'));
+      expect(output, containsSource('(result as List<dynamic>)[0] as String'));
+      expect(
+        output,
+        containsSource(
+          '((result as List<dynamic>).length > 1 '
+          '? (result as List<dynamic>)[1] : null)',
+        ),
+      );
+      expect(output, isNot(containsSource('(result as List<dynamic>)[1] as')));
     });
 
     test('emits tuple toJson as list for params', () {
@@ -799,7 +983,13 @@ void main() {
           types: {},
         ),
       );
-      expect(output, contains(r"'coords': [coords.$1, coords.$2]"));
+      expect(
+        output,
+        containsSource(
+          r'      [coords.$1, coords.$2],'
+          '\n',
+        ),
+      );
     });
   });
 
@@ -845,7 +1035,10 @@ void main() {
 
     test('emits UnknownTransferable as the return type', () {
       final output = _generate(spec);
-      expect(output, contains('Future<UnknownTransferable> connectDevice('));
+      expect(
+        output,
+        containsSource('Future<UnknownTransferable> connectDevice('),
+      );
     });
 
     test(
@@ -854,7 +1047,7 @@ void main() {
         final output = _generate(spec);
         expect(
           output,
-          contains(
+          containsSource(
             'UnknownTransferable.fromJson(result, '
             "expectedTag: 'example-iot/device-link')",
           ),
@@ -863,14 +1056,14 @@ void main() {
     );
 
     test('still emits the type-argument payload model', () {
-      expect(_generate(spec), contains('class Telemetry'));
+      expect(_generate(spec), containsSource('class Telemetry'));
     });
 
     test('emits the AWSBLOCKS-NATIVE-001 diagnostic naming the type arg', () {
       final model = _build(spec);
       expect(
         model.warnings,
-        contains(
+        containsSource(
           'AWSBLOCKS-NATIVE-001: api.connectDevice returns unbound transferable '
           "'example-iot/device-link' on dart; generated UnknownTransferable "
           'with type argument Telemetry.',
@@ -905,7 +1098,7 @@ void main() {
       );
       expect(
         model.warnings,
-        contains(
+        containsSource(
           'AWSBLOCKS-NATIVE-001: api.connectDevice returns unbound transferable '
           "'example-iot/device-link' on dart; generated UnknownTransferable "
           'with no generated type-argument models.',
@@ -966,7 +1159,7 @@ void main() {
       );
       expect(
         model.warnings,
-        contains(
+        containsSource(
           'AWSBLOCKS-NATIVE-001: other.get returns unbound transferable '
           "'example-iot/device-link' on dart; generated UnknownTransferable "
           'with type argument GetResultMessage2.',
@@ -1014,10 +1207,10 @@ void main() {
           },
         }),
       );
-      expect(output, isNot(contains('class UnknownTransferable')));
+      expect(output, isNot(containsSource('class UnknownTransferable')));
       expect(
         output,
-        contains(
+        containsSource(
           "UnknownTransferable.fromJson(result, "
           "expectedTag: 'example-iot/device-link')",
         ),
@@ -1053,8 +1246,8 @@ void main() {
         }),
       );
       final output = _generateModel(model);
-      expect(output, contains('final dynamic link;'));
-      expect(output, isNot(contains('UnknownTransferable')));
+      expect(output, containsSource('final dynamic link;'));
+      expect(output, isNot(containsSource('UnknownTransferable')));
       expect(model.warnings, isEmpty);
     });
 
@@ -1068,9 +1261,10 @@ void main() {
         }),
       );
       final output = _generateModel(model);
-      expect(output, contains('Future<dynamic?> get'));
-      expect(output, contains('return result;'));
-      expect(output, isNot(contains('UnknownTransferable')));
+      expect(output, containsSource('Future<dynamic> get'));
+      expect(output, isNot(containsSource('dynamic?')));
+      expect(output, containsSource('return result;'));
+      expect(output, isNot(containsSource('UnknownTransferable')));
       expect(model.warnings, isEmpty);
     });
 
@@ -1079,10 +1273,543 @@ void main() {
         resultSpec({'type': 'array', 'items': unknownTransferable}),
       );
       final output = _generateModel(model);
-      expect(output, contains('Future<List<dynamic>> get'));
-      expect(output, contains('.cast<dynamic>()'));
-      expect(output, isNot(contains('UnknownTransferable')));
+      expect(output, containsSource('Future<List<dynamic>> get'));
+      expect(output, containsSource('.cast<dynamic>()'));
+      expect(output, isNot(containsSource('UnknownTransferable')));
       expect(model.warnings, isEmpty);
+    });
+  });
+
+  group('nullable unknown stays dynamic (already nullable)', () {
+    // `dynamic?` trips `unnecessary_question_mark`, so a nullable or optional
+    // `unknown` is emitted as plain `dynamic`, in collections too.
+    const unknown = {'type': 'unknown'};
+    const nullableUnknown = {
+      'oneOf': [
+        {'type': 'unknown'},
+        {'type': 'null'},
+      ],
+    };
+    final output = _generateModel(
+      _build(
+        jsonEncode({
+          'openrpc': '1.3.2',
+          'info': {'title': 'test', 'version': '1.0.0'},
+          'methods': [
+            {
+              'name': 'api.collect',
+              'params': [
+                {'name': 'maybe', 'required': true, 'schema': nullableUnknown},
+                {
+                  'name': 'holes',
+                  'required': true,
+                  'schema': {'type': 'array', 'items': nullableUnknown},
+                },
+                {
+                  'name': 'sparse',
+                  'required': true,
+                  'schema': {
+                    'type': 'object',
+                    'additionalProperties': nullableUnknown,
+                  },
+                },
+                {'name': 'extra', 'required': false, 'schema': unknown},
+              ],
+              'result': {
+                'name': 'R',
+                'schema': {r'$ref': '#/components/schemas/Entry'},
+              },
+            },
+          ],
+          'components': {
+            'schemas': {
+              'Entry': {
+                'type': 'object',
+                'properties': {
+                  'optionalPayload': unknown,
+                  'nullablePayload': nullableUnknown,
+                },
+                'required': ['nullablePayload'],
+              },
+            },
+          },
+        }),
+      ),
+    );
+
+    test('never emits dynamic?', () {
+      expect(output, isNot(containsSource('dynamic?')));
+    });
+
+    test('fields', () {
+      expect(output, containsSource('final dynamic optionalPayload;'));
+      expect(output, containsSource('final dynamic nullablePayload;'));
+      expect(output, containsSource("json['optionalPayload'] as dynamic,"));
+      expect(output, containsSource("json['nullablePayload'] as dynamic,"));
+    });
+
+    test('parameters and collections', () {
+      expect(output, containsSource('required dynamic maybe'));
+      expect(output, containsSource('required List<dynamic> holes'));
+      expect(output, containsSource('required Map<String, dynamic> sparse'));
+      expect(output, containsSource('dynamic extra}'));
+    });
+  });
+
+  group('constraint checks on nullable fields', () {
+    // A public field can't be promoted by a null check in the constructor
+    // body, so `x == null || x.length >= 2` doesn't compile. Checks on a
+    // nullable field bind a local first, as Swift's `if let` and Kotlin's
+    // `?.let` do.
+    final output = _generate(
+      jsonEncode({
+        'openrpc': '1.3.2',
+        'info': {'title': 'test', 'version': '1.0.0'},
+        'methods': [
+          {
+            'name': 'api.create',
+            'params': [
+              {
+                'name': 'input',
+                'required': true,
+                'schema': {
+                  'type': 'object',
+                  'properties': {
+                    'name': {'type': 'string', 'minLength': 1},
+                    'nickname': {
+                      'type': 'string',
+                      'minLength': 2,
+                      'maxLength': 30,
+                      'pattern': r'^[a-z]+$',
+                    },
+                    'score': {'type': 'number', 'minimum': 0, 'maximum': 1},
+                    'step': {
+                      'type': 'integer',
+                      'exclusiveMinimum': 0,
+                      'exclusiveMaximum': 10,
+                      'multipleOf': 2,
+                    },
+                    'tags': {
+                      'type': 'array',
+                      'items': {'type': 'string'},
+                      'minItems': 1,
+                      'maxItems': 5,
+                    },
+                    'class': {'type': 'string', 'minLength': 1},
+                    'motto': {
+                      'oneOf': [
+                        {'type': 'string', 'minLength': 3},
+                        {'type': 'null'},
+                      ],
+                    },
+                  },
+                  'required': ['name', 'motto', 'class'],
+                },
+              },
+            ],
+            'result': {
+              'name': 'R',
+              'schema': {'type': 'boolean'},
+            },
+          },
+        ],
+      }),
+    );
+
+    test('never null-checks a field inline', () {
+      expect(output, isNot(containsSource('== null ||')));
+    });
+
+    test('a required non-null field is checked directly', () {
+      expect(
+        output,
+        containsSource(
+          "    if (!(name.length >= 1)) throw ArgumentError('name must be at least 1 characters');",
+        ),
+      );
+    });
+
+    test('an optional field binds a non-null local for every check', () {
+      expect(
+        output,
+        containsSource(
+          '    if (nickname case final nickname?) {\n'
+          "      if (!(nickname.length >= 2)) throw ArgumentError('nickname must be at least 2 characters');\n"
+          "      if (!(nickname.length <= 30)) throw ArgumentError('nickname must be at most 30 characters');\n"
+          "      if (!(RegExp(r'^[a-z]+\$').hasMatch(nickname))) throw ArgumentError('nickname must match pattern');\n"
+          '    }\n',
+        ),
+      );
+      expect(output, containsSource('    if (score case final score?) {\n'));
+      expect(output, containsSource('if (!(score >= 0)) throw'));
+      expect(output, containsSource('if (!(score <= 1)) throw'));
+      expect(output, containsSource('    if (step case final step?) {\n'));
+      expect(output, containsSource('if (!(step > 0)) throw'));
+      expect(output, containsSource('if (!(step < 10)) throw'));
+      expect(output, containsSource('if (!(step % 2 == 0)) throw'));
+      expect(output, containsSource('    if (tags case final tags?) {\n'));
+      expect(output, containsSource('if (!(tags.length >= 1)) throw'));
+      expect(output, containsSource('if (!(tags.length <= 5)) throw'));
+    });
+
+    test('a keyword-escaped field name is escaped in the message', () {
+      expect(
+        output,
+        containsSource(
+          r"    if (!(class$.length >= 1)) throw ArgumentError('class\$ must be at least 1 characters');",
+        ),
+      );
+    });
+
+    test('a required but nullable field binds a local too', () {
+      expect(output, containsSource('  final String? motto;'));
+      expect(output, containsSource('    required this.motto,'));
+      expect(
+        output,
+        containsSource(
+          '    if (motto case final motto?) {\n'
+          "      if (!(motto.length >= 3)) throw ArgumentError('motto must be at least 3 characters');\n"
+          '    }\n',
+        ),
+      );
+    });
+  });
+
+  group('realtime channels are hydrated and typed wherever they appear', () {
+    // A record field used to pass the raw descriptor (`dynamic`) where a
+    // `RealtimeChannel<…>` was expected, and a channel whose message type
+    // isn't an object generated `List<String>.fromJson(json)`.
+    Map<String, dynamic> channelOf(Map<String, dynamic> message) => {
+      'x-blocks-transferable': 'realtime/channel',
+      'x-blocks-type-args': [message],
+    };
+    const textMessage = {
+      'type': 'object',
+      'properties': {
+        'text': {'type': 'string'},
+      },
+      'required': ['text'],
+    };
+    const stringList = {
+      'type': 'array',
+      'items': {'type': 'string'},
+    };
+    final output = _generate(
+      jsonEncode({
+        'openrpc': '1.3.2',
+        'info': {'title': 'test', 'version': '1.0.0'},
+        'methods': [
+          {
+            'name': 'api.session',
+            'params': <Map<String, dynamic>>[],
+            'result': {
+              'name': 'SessionResult',
+              'schema': {
+                'type': 'object',
+                'properties': {
+                  'chat': channelOf(textMessage),
+                  'tags': channelOf(stringList),
+                  'counts': channelOf({
+                    'type': 'array',
+                    'items': {'type': 'integer'},
+                  }),
+                  'ticks': channelOf({'type': 'integer'}),
+                  'anything': channelOf({'type': 'unknown'}),
+                  'maybe': channelOf({
+                    'type': 'object',
+                    'properties': {
+                      'note': {'type': 'string'},
+                    },
+                    'required': ['note'],
+                  }),
+                  'nullable': {
+                    'oneOf': [
+                      channelOf(stringList),
+                      {'type': 'null'},
+                    ],
+                  },
+                  'file': {'x-blocks-transferable': 'file-bucket/download'},
+                  'upload': {'x-blocks-transferable': 'file-bucket/upload'},
+                },
+                'required': [
+                  'chat',
+                  'tags',
+                  'counts',
+                  'ticks',
+                  'anything',
+                  'nullable',
+                  'file',
+                  'upload',
+                ],
+              },
+            },
+          },
+          {
+            'name': 'api.tagChannel',
+            'params': <Map<String, dynamic>>[],
+            'result': {'name': 'TagChannel', 'schema': channelOf(stringList)},
+          },
+          {
+            'name': 'api.maybeTagChannel',
+            'params': <Map<String, dynamic>>[],
+            'result': {
+              'name': 'MaybeTagChannel',
+              'schema': {
+                'oneOf': [
+                  channelOf(stringList),
+                  {'type': 'null'},
+                ],
+              },
+            },
+          },
+        ],
+      }),
+    );
+
+    test('fields keep their channel types', () {
+      expect(
+        output,
+        containsSource(
+          '  final RealtimeChannel<SessionResultChatMessage> chat;',
+        ),
+      );
+      expect(
+        output,
+        containsSource('  final RealtimeChannel<List<String>> tags;'),
+      );
+      expect(
+        output,
+        containsSource('  final RealtimeChannel<List<int>> counts;'),
+      );
+      expect(output, containsSource('  final RealtimeChannel<int> ticks;'));
+      expect(
+        output,
+        containsSource('  final RealtimeChannel<dynamic> anything;'),
+      );
+      expect(
+        output,
+        containsSource(
+          '  final RealtimeChannel<SessionResultMaybeMessage>? maybe;',
+        ),
+      );
+      expect(
+        output,
+        containsSource('  final RealtimeChannel<List<String>>? nullable;'),
+      );
+    });
+
+    test('a field with an object message uses fromJson', () {
+      expect(
+        output,
+        containsSource(
+          "      chat: RealtimeChannel.fromJson(json['chat'] as Map<String, dynamic>, (json) => SessionResultChatMessage.fromJson(json)),",
+        ),
+      );
+    });
+
+    test('a field with any other message decodes the payload value', () {
+      expect(
+        output,
+        containsSource(
+          "      tags: RealtimeChannel.fromJsonValue(json['tags'] as Map<String, dynamic>, (payload) => (payload as List<dynamic>).cast<String>()),",
+        ),
+      );
+      expect(
+        output,
+        containsSource(
+          "      counts: RealtimeChannel.fromJsonValue(json['counts'] as Map<String, dynamic>, (payload) => (payload as List<dynamic>).cast<int>()),",
+        ),
+      );
+      expect(
+        output,
+        containsSource(
+          "      ticks: RealtimeChannel.fromJsonValue(json['ticks'] as Map<String, dynamic>, (payload) => (payload as num).toInt()),",
+        ),
+      );
+      expect(
+        output,
+        containsSource(
+          "      anything: RealtimeChannel.fromJsonValue(json['anything'] as Map<String, dynamic>, (payload) => payload),",
+        ),
+      );
+    });
+
+    test('optional and nullable fields hydrate only when present', () {
+      expect(
+        output,
+        containsSource(
+          "      maybe: json['maybe'] != null ? RealtimeChannel.fromJson(json['maybe'] as Map<String, dynamic>, (json) => SessionResultMaybeMessage.fromJson(json)) : null,",
+        ),
+      );
+      expect(
+        output,
+        containsSource(
+          "      nullable: json['nullable'] != null ? RealtimeChannel.fromJsonValue(json['nullable'] as Map<String, dynamic>, (payload) => (payload as List<dynamic>).cast<String>()) : null,",
+        ),
+      );
+    });
+
+    test('file handle fields are hydrated too', () {
+      expect(
+        output,
+        containsSource(
+          "      file: FileDownloadHandle.fromJson(json['file'] as Map<String, dynamic>),",
+        ),
+      );
+      expect(
+        output,
+        containsSource(
+          "      upload: FileUploadHandle.fromJson(json['upload'] as Map<String, dynamic>),",
+        ),
+      );
+    });
+
+    test('a direct result with a non-object message decodes the value', () {
+      expect(
+        output,
+        containsSource('Future<RealtimeChannel<List<String>>> tagChannel()'),
+      );
+      expect(
+        output,
+        containsSource(
+          '    return RealtimeChannel.fromJsonValue(result as Map<String, dynamic>, (payload) => (payload as List<dynamic>).cast<String>());',
+        ),
+      );
+      expect(output, isNot(containsSource('List<String>.fromJson')));
+    });
+
+    test('a nullable direct result hydrates only when present', () {
+      expect(
+        output,
+        containsSource(
+          'Future<RealtimeChannel<List<String>>?> maybeTagChannel()',
+        ),
+      );
+      expect(
+        output,
+        containsSource(
+          '    return result == null ? null : RealtimeChannel.fromJsonValue(result as Map<String, dynamic>, (payload) => (payload as List<dynamic>).cast<String>());',
+        ),
+      );
+    });
+  });
+
+  group('map-valued model fields decode their values', () {
+    // A model field `Map<String, Record>` cast each value with `v as Record`,
+    // which compiles but throws at runtime: the value is a JSON object.
+    const entry = {
+      'type': 'object',
+      'properties': {
+        'code': {'type': 'string'},
+      },
+      'required': ['code'],
+    };
+    final output = _generate(
+      jsonEncode({
+        'openrpc': '1.3.2',
+        'info': {'title': 'test', 'version': '1.0.0'},
+        'methods': [
+          {
+            'name': 'api.get',
+            'params': <Map<String, dynamic>>[],
+            'result': {
+              'name': 'R',
+              'schema': {r'$ref': '#/components/schemas/Holder'},
+            },
+          },
+        ],
+        'components': {
+          'schemas': {
+            'Entry': entry,
+            'Level': {
+              'type': 'string',
+              'enum': ['low', 'high'],
+            },
+            'Holder': {
+              'type': 'object',
+              'properties': {
+                'byName': {
+                  'type': 'object',
+                  'additionalProperties': {
+                    r'$ref': '#/components/schemas/Entry',
+                  },
+                },
+                'maybeByName': {
+                  'type': 'object',
+                  'additionalProperties': {
+                    r'$ref': '#/components/schemas/Entry',
+                  },
+                },
+                'levels': {
+                  'type': 'object',
+                  'additionalProperties': {
+                    r'$ref': '#/components/schemas/Level',
+                  },
+                },
+                'counts': {
+                  'type': 'object',
+                  'additionalProperties': {'type': 'integer'},
+                },
+                'moods': {
+                  'type': 'object',
+                  'additionalProperties': {
+                    'type': 'string',
+                    'enum': ['up', 'down'],
+                  },
+                },
+              },
+              'required': ['byName', 'levels', 'counts', 'moods'],
+            },
+          },
+        },
+      }),
+    );
+
+    test('record values decode through fromJson', () {
+      expect(
+        output,
+        containsSource(
+          "      byName: (json['byName'] as Map<String, dynamic>).map((k, v) => MapEntry(k, Entry.fromJson(v as Map<String, dynamic>))),",
+        ),
+      );
+      expect(
+        output,
+        containsSource(
+          "      maybeByName: (json['maybeByName'] as Map<String, dynamic>?)?.map((k, v) => MapEntry(k, Entry.fromJson(v as Map<String, dynamic>))),",
+        ),
+      );
+      expect(output, isNot(containsSource('v as Entry')));
+    });
+
+    test('enum values decode through fromJson', () {
+      expect(
+        output,
+        containsSource(
+          "      levels: (json['levels'] as Map<String, dynamic>).map((k, v) => MapEntry(k, Level.fromJson(v as String))),",
+        ),
+      );
+    });
+
+    test('inline enum values decode through fromJson', () {
+      // Matched against the layout-free form: the formatter splits this call
+      // when the generated enum name is long.
+      expect(
+        normalizeSource(output),
+        matches(
+          RegExp(
+            r"moods:\(json\['moods'\]as Map<String,dynamic>\)\.map\(\(k,v\)=>MapEntry\(k,\w+\.fromJson\(v as String\)\)\)",
+          ),
+        ),
+      );
+    });
+
+    test('primitive values keep the plain cast', () {
+      expect(
+        output,
+        containsSource(
+          "      counts: (json['counts'] as Map<String, dynamic>).map((k, v) => MapEntry(k, v as int)),",
+        ),
+      );
     });
   });
 
@@ -1119,8 +1846,8 @@ void main() {
           }),
         );
         final output = _generateModel(model);
-        expect(output, contains('Future<$expectedType> get'));
-        expect(output, isNot(contains('UnknownTransferable')));
+        expect(output, containsSource('Future<$expectedType> get'));
+        expect(output, isNot(containsSource('UnknownTransferable')));
         expect(
           model.warnings.where((w) => w.contains('AWSBLOCKS-NATIVE-001')),
           isEmpty,
@@ -1132,7 +1859,7 @@ void main() {
     // so a switch arm added without a set entry can't bind silently.
     test('a tag outside the set never maps to a concrete type', () {
       const tag = 'drift-probe/never-registered';
-      expect(knownTransferableTags, isNot(contains(tag)));
+      expect(knownTransferableTags, isNot(containsSource(tag)));
 
       // Nested position: stays dynamic, not a concrete runtime type.
       final nested = _generate(
@@ -1157,7 +1884,7 @@ void main() {
           ],
         }),
       );
-      expect(nested, contains('final dynamic link;'));
+      expect(nested, containsSource('final dynamic link;'));
 
       // Direct position: the only in-scope fallback — UnknownTransferable,
       // never a concrete handle type.
@@ -1177,7 +1904,7 @@ void main() {
           ],
         }),
       );
-      expect(direct, contains('Future<UnknownTransferable> get'));
+      expect(direct, containsSource('Future<UnknownTransferable> get'));
     });
   });
 }
@@ -1189,3 +1916,35 @@ String _generateModel(CodegenModel model) =>
     const DartCodeGenerator().generate(model);
 
 String _generate(String spec) => _generateModel(_build(spec));
+
+/// Whether version [x] is at least [y] in semver precedence, as pub orders
+/// versions: a pre-release is below its release (`0.1.5-dev` < `0.1.5`).
+/// Build metadata is ignored (`0.1.5+1` is `0.1.5`).
+bool _atLeast(String x, String y) {
+  (List<int>, List<String>?) parse(String v) {
+    final s = v.split('+').first;
+    final dash = s.indexOf('-');
+    return (
+      (dash < 0 ? s : s.substring(0, dash)).split('.').map(int.parse).toList(),
+      dash < 0 ? null : s.substring(dash + 1).split('.'),
+    );
+  }
+
+  final (a, aPre) = parse(x);
+  final (b, bPre) = parse(y);
+  for (var i = 0; i < a.length; i++) {
+    if (a[i] != b[i]) return a[i] > b[i];
+  }
+  if (aPre == null || bPre == null) return aPre == null;
+  for (var i = 0; i < aPre.length && i < bPre.length; i++) {
+    final (m, n) = (int.tryParse(aPre[i]), int.tryParse(bPre[i]));
+    final c = switch ((m, n)) {
+      (final m?, final n?) => m.compareTo(n),
+      (_?, null) => -1, // a numeric identifier is below an alphanumeric one
+      (null, _?) => 1,
+      _ => aPre[i].compareTo(bPre[i]),
+    };
+    if (c != 0) return c > 0;
+  }
+  return aPre.length >= bPre.length;
+}
