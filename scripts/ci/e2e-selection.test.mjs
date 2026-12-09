@@ -741,7 +741,7 @@ describe('e2e-selection.sh', () => {
 			],
 			['the trigger of an E2E workflow', [], ['production', 'sandbox', 'supabase'], {}, edit(PR_E2E, 'pull_request:', 'pull_request_target:')],
 			['an E2E job in pr-checks.yml', [], ['templates'], {}, edit(PR_CHECKS, '--skip-publish', '--skip')],
-			['a build job in pr-checks.yml that no E2E job reads', [], [], {}, edit(PR_CHECKS, 'npm run build', 'npm run build:e2e')],
+			['a build job E2E jobs run after', [], ['templates'], {}, edit(PR_CHECKS, 'npm run build', 'npm run build:e2e')],
 			['a PR workflow with a YAML anchor', [], ALL, {}, edit(PR_E2E, '      - run: |\n', '      - &step\n        run: |\n')],
 			['a PR workflow that is no workflow', [PR_E2E], ALL],
 			['an action an E2E job uses', ['.github/actions/e2e-aws-credentials/session-policy.json'], ['production', 'sandbox']],
@@ -754,7 +754,7 @@ describe('e2e-selection.sh', () => {
 			['a script a script sources', ['scripts/ci/aws-error.sh'], ['supabase']],
 			['the selection, which Detect Changes runs', ['scripts/ci/e2e-paths.mjs', 'scripts/ci/e2e-selection.sh'], FIXTURE_JOBS],
 			['a script a job after E2E jobs runs', ['scripts/ci/e2e-stack-wait.mjs'], ['production', 'sandbox']],
-			['a script only a build job runs', ['scripts/ci/unit-test-shard.mjs'], []],
+			['a script a build job E2E jobs run after runs', ['scripts/ci/unit-test-shard.mjs'], ['templates']],
 			['a script E2E code names only in comments', ['scripts/ci/hosting-teardown-replay.mjs', 'scripts/ci/e2e-cleanup.mjs'], []],
 			['a script a test app imports', ['scripts/ci/hosting-ready.ts'], ['hosting']],
 			['a CI test and CI docs', ['scripts/ci/e2e-teardown.test.mjs', 'scripts/ci/README.md'], []],
@@ -782,9 +782,9 @@ describe('e2e-selection.sh', () => {
 		});
 
 		it('logs which E2E jobs a CI file starts', () => {
-			const r = select(repo(['scripts/ci/e2e-teardown.mjs', 'scripts/ci/unit-test-shard.mjs'], 'change', CI_FIXTURE));
+			const r = select(repo(['scripts/ci/e2e-teardown.mjs', 'scripts/ci/e2e-cleanup.mjs'], 'change', CI_FIXTURE));
 			assert.match(r.stderr, /^"scripts\/ci\/e2e-teardown\.mjs": CI code that sandbox runs$/m);
-			assert.match(r.stderr, /^"scripts\/ci\/unit-test-shard\.mjs": CI code no E2E job runs, no E2E job$/m);
+			assert.match(r.stderr, /^"scripts\/ci\/e2e-cleanup\.mjs": CI code no E2E job runs, no E2E job$/m);
 			const changed = select(repo([], 'change', CI_FIXTURE, edit(PR_E2E, 'echo supabase', 'echo supabase2')));
 			assert.match(changed.stderr, /^"\.github\/workflows\/pr-e2e\.yml": PR workflow, changes job "e2e-supabase", so supabase$/m);
 		});

@@ -38,10 +38,10 @@
 //               starts what each job it changes counts for, and every E2E job
 //               of that workflow when it changes anything outside the jobs
 //               (the trigger, the permissions). An E2E job counts for itself,
-//               and another job for the E2E jobs it runs after (by needs:) and
-//               for those that read its outputs, such as Detect Changes. The
-//               build jobs the Templates jobs wait for count for none: they
-//               are required checks of their own. Any other CI file starts the
+//               and another job for the E2E jobs it runs after and the E2E
+//               jobs that run after it (by needs:), such as Detect Changes and
+//               Local Build, whose package build the Templates jobs install.
+//               Any other CI file starts the
 //               E2E jobs that run it: a job names it by path (a local action
 //               in uses:, a script in run:), a test app imports it, or a file
 //               they run names or imports it, directly or not. A path a job
@@ -318,11 +318,10 @@ const ANCHOR = /(?:[:-][ \t]+|[[{,][ \t]*)[&*][A-Za-z_]|<<[ \t]*:/;
  * Changes installs no YAML parser. Returns `{ header, jobs }`: `header` is the
  * lines outside the jobs, and `jobs` maps each job id to its `text` (with the
  * comment lines just above it), its `code` (its lines without comment lines),
- * its `needs`, and the ids whose outputs it reads (`reads`). Null when the
- * file is laid out in a way this doesn't read: no single top-level `jobs:`,
- * job ids not indented by two spaces or their keys not by four, a `needs:` in
- * another form than a name, a [list] or a block list, or a YAML anchor or
- * alias.
+ * and its `needs`. Null when the file is laid out in a way this doesn't
+ * read: no single top-level `jobs:`, job ids not indented by two spaces or
+ * their keys not by four, a `needs:` in another form than a name, a [list] or
+ * a block list, or a YAML anchor or alias.
  */
 export function workflowJobs(yml) {
 	const lines = yml.replace(/\r\n/g, '\n').split('\n');
@@ -368,18 +367,17 @@ export function workflowJobs(yml) {
 		}
 		const needs = items.map((item) => item.trim().replace(/^(['"])(.*)\1$/, '$2')).filter(Boolean);
 		if (needs.some((name) => !/^[A-Za-z_][\w-]*$/.test(name))) return null;
-		const reads = new Set([...body.join('\n').matchAll(/\bneeds\.([\w-]+)\.outputs\b/g)].map((m) => m[1]));
-		jobs.set(id, { text: lines.slice(from[k], to).join('\n').trimEnd(), code: body, needs, reads });
+		jobs.set(id, { text: lines.slice(from[k], to).join('\n').trimEnd(), code: body, needs });
 	}
 	return { header: [...lines.slice(0, from[0] ?? end), ...lines.slice(end)], jobs };
 }
 
 /**
  * The E2E jobs each job of `jobs` (workflowJobs) counts for, by id. An E2E job
- * counts for itself. Another job counts for the E2E jobs it runs after (by
- * needs:, directly or not) and for those that read its outputs, directly or
- * through another job, such as Detect Changes. A job E2E jobs only wait for,
- * such as the build jobs, counts for none.
+ * counts for itself. Another job counts for the E2E jobs it runs after and
+ * for those that run after it (by needs:, directly or not), such as Detect
+ * Changes, whose outputs pick the jobs, and the build jobs, whose artifacts
+ * the Templates jobs install.
  */
 function e2eCounts(jobs) {
 	const after = (id, seen) => {
@@ -392,20 +390,20 @@ function e2eCounts(jobs) {
 		}
 		return out;
 	};
-	const readBy = (id, seen) => {
+	const before = (id, seen) => {
 		const out = new Set();
 		for (const [other, job] of jobs) {
-			if (seen.has(other) || !job.needs.includes(id) || !job.reads.has(id)) continue;
+			if (seen.has(other) || !job.needs.includes(id)) continue;
 			seen.add(other);
 			if (e2eName(other)) out.add(e2eName(other));
-			for (const name of readBy(other, seen)) out.add(name);
+			for (const name of before(other, seen)) out.add(name);
 		}
 		return out;
 	};
 	return new Map(
 		[...jobs.keys()].map((id) => [
 			id,
-			new Set([...(e2eName(id) ? [e2eName(id)] : []), ...after(id, new Set()), ...readBy(id, new Set())]),
+			new Set([...(e2eName(id) ? [e2eName(id)] : []), ...after(id, new Set()), ...before(id, new Set())]),
 		]),
 	);
 }
