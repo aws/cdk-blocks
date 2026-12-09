@@ -38,7 +38,12 @@ export const DEFAULT_API_ERROR_NAME = 'ApiError';
  * ```
  */
 export class ApiError extends Error {
-	/** HTTP status code. */
+	/**
+	 * HTTP status code. An integer from 200 to 599, or a reserved JSON-RPC error
+	 * code (-32768 to -32000, such as `-32601` for method not found); any other
+	 * value passed to the constructor (`100`, `600`, `404.5`, `NaN`) is stored as
+	 * `500`.
+	 */
 	readonly status: number;
 	/**
 	 * Whether the caller can retry the same action without restarting the
@@ -59,7 +64,7 @@ export class ApiError extends Error {
 	constructor(message: string, status: number, options?: { name?: string; cause?: unknown; retriable?: boolean }) {
 		super(message, options?.cause ? { cause: options.cause } : undefined);
 		this.name = options?.name ?? DEFAULT_API_ERROR_NAME;
-		this.status = status;
+		this.status = toApiErrorStatus(status);
 		this.retriable = options?.retriable ?? false;
 		// Stamp the cross-copy brand so the RPC serializer can recognize this as a
 		// wire-safe BB error even when it was constructed by a SEPARATELY bundled
@@ -71,6 +76,36 @@ export class ApiError extends Error {
 		// `asApiError` path is the known exception, tracked as a follow-up.
 		brandBlocksError(this);
 	}
+}
+
+/**
+ * `status` when it is an integer final HTTP status code (200-599), else `500`.
+ *
+ * 1xx is excluded: those are interim responses, and a client cannot read one as
+ * the answer to a request. Applied where a real HTTP status is required: the
+ * RawRoute response status and the client decoder (`decodeRpcResponse`).
+ *
+ * @internal
+ */
+export function toHttpErrorStatus(status: number): number {
+	return Number.isInteger(status) && status >= 200 && status <= 599 ? status : 500;
+}
+
+/**
+ * `status` when it is a final HTTP status (see {@link toHttpErrorStatus}) or a
+ * reserved JSON-RPC error code (an integer from -32768 to -32000), else `500`.
+ *
+ * Applied by the `ApiError` constructor and again by the RPC serializer, which
+ * also sees ApiError-shaped errors that never ran this copy's constructor (a
+ * separately bundled core, or a branded error with a hand-set `status`). Without
+ * it, a status such as `600` or `404.5` would reach the client as `e.status`.
+ * Reserved codes pass through because they are a deliberate protocol signal:
+ * `Auth.protect()` throws `-32601` (method not found), and clients classify it.
+ *
+ * @internal
+ */
+export function toApiErrorStatus(status: number): number {
+	return Number.isInteger(status) && status >= -32768 && status <= -32000 ? status : toHttpErrorStatus(status);
 }
 
 /**
@@ -118,9 +153,9 @@ export function isWireSafeError(e: unknown): e is Error {
  * SEPARATELY bundled copy of core, where `e instanceof ApiError` is false
  * because the two copies define distinct classes.
  *
- * A duplicated `@aws-blocks/core` is common in a real install: npm nests a
+ * A duplicated `@aws-cdk-blocks/core` is common in a real install: npm nests a
  * private copy under a dependency whenever versions do not dedupe, so an
- * `ApiError` built in one copy (e.g. `bb-distributed-table`'s) reaches the RPC
+ * `ApiError` built in one copy (e.g. `bb-kv-store`'s) reaches the RPC
  * serializer running in another copy (`blocks`'s). A plain `instanceof` check
  * then wrongly rejects it, collapsing a deliberate 409 into a nameless 500.
  *
@@ -202,17 +237,30 @@ export function blocksError(name: string, message: string): Error {
 }
 
 /**
- * Type guard for branching on a failed `AuthState` (the recommended
- * `setAuthState` client path) by its structured `errorName`.
+ * Type guard for branching on a failed `AuthState` (the value the auth
+ * state machine's `setAuthState` returns) by its structured `errorName`.
  *
  * The returned state is a plain object, not a thrown `Error`, so
  * `isBlocksError` does not apply — use this on the value returned by
  * `setAuthState`/`getAuthState`. Match on the BB error constant, never on
  * the human-facing `error` string.
  *
+ * In browser code, submit the action with `submitAuthAction` (from
+ * `aws-cdk-blocks/ui`), which returns the same `AuthState` and also
+ * notifies `onAuthChange` / `AuthenticatedContent` subscribers. A direct
+ * `authApi.setAuthState()` call notifies nothing on the page, so a UI that
+ * renders from `onAuthChange` never sees the sign-in.
+ *
+ * In browser code, import `AuthErrors` and `hasAuthError` from `aws-cdk-blocks`:
+ * its browser entry exports both, so the import is the same as on the server.
+ * The string name, `'NotAuthorizedException'`, works as well.
+ *
  * @example
  * ```typescript
- * const next = await authApi.setAuthState({ action: 'signIn', username, password });
+ * import { AuthErrors, hasAuthError } from 'aws-cdk-blocks';
+ * import { submitAuthAction } from 'aws-cdk-blocks/ui';
+ *
+ * const next = await submitAuthAction(authApi, { action: 'signIn', username, password });
  * if (hasAuthError(next, AuthErrors.NotAuthorized)) {
  *   // unknown user (or wrong password) → fall back to sign-up
  * }

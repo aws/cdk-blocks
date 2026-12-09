@@ -6,7 +6,6 @@ function serverOnly(name: string): never {
 }
 
 export class Database {
-	constructor(..._args: unknown[]) {}
 	query(): never {
 		return serverOnly('Database.query()');
 	}
@@ -19,11 +18,23 @@ export class Database {
 	transaction(): never {
 		return serverOnly('Database.transaction()');
 	}
+	asUser(): never {
+		return serverOnly('Database.asUser()');
+	}
+	asRole(): never {
+		return serverOnly('Database.asRole()');
+	}
 }
 
+// biome-ignore lint/complexity/noStaticOnlyClass: the stub mirrors the class the other entry points export
 export class DatabaseCluster {
-	constructor(..._args: unknown[]) {}
+	static fromExisting(): never {
+		return serverOnly('DatabaseCluster.fromExisting()');
+	}
 }
+
+/** @deprecated See the server entry points. */
+export class LegacyDatabaseCluster {}
 
 export function sql(): never {
 	return serverOnly('sql');
@@ -31,16 +42,26 @@ export function sql(): never {
 
 export { DatabaseErrors } from './errors.js';
 export type {
+	AuroraClusterOptions,
+	ClusterKind,
 	ClusterRef,
 	ClusterType,
+	ConnectionStringSource,
+	DataApiOptions,
 	DatabaseBlockOptions,
 	DatabaseClusterLike,
 	DatabaseClusterOptions,
 	DatabaseOptions,
 	DsqlClusterOptions,
-	DsqlDatabaseOptions,
+	ExistingClusterOptions,
+	ExistingClusterRef,
+	ExistingDatabaseOptions,
+	LegacyDatabaseClusterOptions,
+	LegacySubnetSelection,
 	OwnedDatabaseOptions,
 	QueryOptions,
+	ScopedDatabase,
+	SharedDatabaseOptions,
 	Transaction,
 	TransactionOptions,
 } from './types.js';

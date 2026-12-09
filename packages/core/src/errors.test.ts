@@ -32,6 +32,25 @@ describe('ApiError constructor', () => {
     assert.strictEqual(e.cause, cause);
   });
 
+  it('keeps an integer status in the HTTP range 200-599', () => {
+    for (const status of [200, 302, 400, 418, 599]) {
+      assert.strictEqual(new ApiError('x', status).status, status);
+    }
+  });
+
+  it('keeps a reserved JSON-RPC error code (-32768 to -32000)', () => {
+    // Auth.protect() throws -32601 (method not found) on purpose.
+    for (const status of [-32768, -32601, -32602, -32000]) {
+      assert.strictEqual(new ApiError('x', status).status, status);
+    }
+  });
+
+  it('maps a status outside 200-599 and the reserved range, or not an integer, to 500', () => {
+    for (const status of [99, 100, 199, 600, 1.5, 404.5, 0, -1, -31999, -32769, -32601.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      assert.strictEqual(new ApiError('x', status).status, 500, `status ${status}`);
+    }
+  });
+
   it('stamps the non-enumerable cross-copy brand so a foreign-copy ApiError is wire-recognizable', () => {
     const e = new ApiError('boom', 500);
     // The brand is stamped...
@@ -50,7 +69,7 @@ describe('isApiErrorLike', () => {
   });
 
   it('matches an ApiError-shaped error from a SEPARATELY bundled copy of core', () => {
-    // A duplicated @aws-blocks/core defines its own ApiError class, so a real
+    // A duplicated @aws-cdk-blocks/core defines its own ApiError class, so a real
     // instanceof check fails. The constructor-stamped brand + numeric status let
     // the serializer still recognize it. Simulate the foreign instance.
     const foreign = Object.assign(new Error('stale'), { name: 'ConditionalCheckFailedException', status: 409 });

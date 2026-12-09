@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type * as ec2 from 'aws-cdk-lib/aws-ec2';
+import type { IConstruct } from 'constructs';
 
 /**
  * A subnet role — the kind of subnet a Building Block needs, expressed as an
@@ -42,7 +43,7 @@ export interface BlocksVpcOptions {
 	network: ec2.IVpc;
 
 	/**
-	 * Subnet selection for Lambda and Blocks-managed compute placement.
+	 * Subnet selection for Lambda and CDK Blocks-managed compute placement.
 	 *
 	 * Any subnets you select must belong to {@link network}. This is not
 	 * validated at synth — CDK can't check it for an imported subnet (which
@@ -60,14 +61,43 @@ export interface BlocksVpcOptions {
 	 * @default true
 	 */
 	provisionEndpoints?: boolean;
+
+	/**
+	 * Derive the construct ids (and so the CloudFormation logical ids) of the
+	 * Blocks-provisioned VPC endpoints from each service's short name, for example
+	 * `VpcGws3` and `VpcIflogs`.
+	 *
+	 * When `false`, an endpoint's id is built from the service's full name, which
+	 * embeds CDK token sequence numbers. Those numbers shift when code that loads
+	 * or runs before the endpoint services are created makes more or fewer tokens
+	 * (an upgrade of aws-cdk-lib or another library, or an unrelated change), and
+	 * a shifted id makes CloudFormation replace the endpoint. With `true`, the ids change only when the set of endpoints changes.
+	 *
+	 * Recommended for new apps.
+	 *
+	 * **Leave it off for an existing stack that already has Blocks-provisioned
+	 * endpoints.** Turning it on changes each endpoint's logical id once, so
+	 * CloudFormation creates the new endpoints before it deletes the old ones, and
+	 * the two can't coexist: the S3 gateway endpoint fails with "route table ...
+	 * already has a route", the CloudWatch Logs interface endpoint fails with a
+	 * conflicting DNS domain, and the update rolls back. To adopt it on an
+	 * existing stack, remove the Blocks-provisioned endpoints first (a deploy with
+	 * `provisionEndpoints: false`), then deploy with this option on. The compute
+	 * in the VPC can't reach those services between the two deploys.
+	 *
+	 * Has no effect when `provisionEndpoints` is `false`.
+	 *
+	 * @default false
+	 */
+	stableEndpointIds?: boolean;
 }
 
 /**
  * VPC requirements declared by a Building Block.
  * Supplied to the `BuildingBlockScope` constructor and collected in the central
- * requirements registry; `finalizeVpc` pulls them to provision endpoints, and the
- * lazy VPC uses `requiresVpc` to decide whether to derive a VPC when none was
- * provided.
+ * requirements registry; `finalizeVpc` pulls them to provision endpoints and wire
+ * their security group, and the lazy VPC uses `requiresVpc` to decide whether to
+ * derive a VPC when none was provided.
  */
 export interface VpcRequirements {
 	/** Gateway VPC endpoints this BB needs (e.g., S3, DynamoDB). */
@@ -79,8 +109,7 @@ export interface VpcRequirements {
 	 * provision resources into) a VPC regardless of whether the customer asked
 	 * for one. When any registered requirement sets this and no `vpc` was
 	 * provided, the framework **lazily derives** a default VPC (see
-	 * `getOrCreateVpc`) rather than erroring — mirroring how bb-data creates its
-	 * own VPC when no shared one exists.
+	 * `getOrCreateVpc`) rather than erroring.
 	 *
 	 * Most BBs leave this unset: they reach AWS services from the AWS-managed
 	 * Lambda network and only *benefit* from a VPC (endpoints) when one is present.
@@ -90,7 +119,7 @@ export interface VpcRequirements {
 	 */
 	requiresVpc?: boolean;
 	/**
-	 * Whether the BB's **parent runtime** — the shared Blocks handler Lambda (or,
+	 * Whether the BB's **parent runtime** — the shared CDK Blocks handler Lambda (or,
 	 * in future, a container) that executes this BB's operations — must be able to
 	 * reach the internet (outbound egress) for the BB to work at runtime.
 	 *
@@ -114,6 +143,48 @@ export interface VpcRequirements {
 	 * @default false
 	 */
 	requiresEgress?: boolean;
+	/**
+	 * Security groups of compute the BB provisions **itself** (not the shared
+	 * CDK Blocks runtime) that must reach the CDK Blocks-managed interface endpoints —
+	 * e.g. a Lambda the BB places in the shared VPC. The endpoint
+	 * security group admits only the CDK Blocks Lambda SG by default (see
+	 * `finalizeVpc`), so without this registration such compute cannot reach the
+	 * endpoints and fails at runtime. Each listed security group gets a 443
+	 * ingress rule on the endpoint security group; when `provisionEndpoints` is
+	 * `false` the framework instead warns, naming the security group the customer
+	 * must admit on their own endpoints.
+	 *
+	 * A group the BB **creates itself** cannot be declared in the
+	 * `BuildingBlockScope` constructor call: that registration runs before the
+	 * BB has built anything, so the group does not exist yet. Declare it in a
+	 * second `registerVpcRequirements(this, { endpointClientSecurityGroups: [sg]
+	 * })` call once it does, importing that function from
+	 * `@aws-cdk-blocks/core/cdk/internal` — the framework-internal entry point,
+	 * which carries no backward-compatibility guarantee, unlike this type.
+	 * Registrations accumulate, so the second call adds to the first. A group
+	 * the BB is handed or imports needs no second call: pass it in the
+	 * constructor like any other requirement.
+	 */
+	endpointClientSecurityGroups?: ec2.ISecurityGroup[];
+
+	/**
+	 * Constructs of the BB that must not be created before its registered
+	 * `endpointClientSecurityGroups` can reach the endpoints — e.g. a
+	 * schedule that invokes that compute as soon as it exists, which has
+	 * no route until the endpoint and the ingress rule admitting the compute
+	 * are in place. `finalizeVpc` orders each one after the endpoints and
+	 * that rule.
+	 *
+	 * Register the construct itself only if nothing the endpoint security group
+	 * references depends on it; a whole BB would cycle, because the endpoint
+	 * security group references the BB's own client security group.
+	 *
+	 * Declared the same way, and for the same reason, as
+	 * {@link VpcRequirements.endpointClientSecurityGroups}: a construct the BB
+	 * creates itself goes in a second `registerVpcRequirements` call from
+	 * `@aws-cdk-blocks/core/cdk/internal`.
+	 */
+	endpointClientDependents?: IConstruct[];
 }
 
 /**
@@ -141,7 +212,7 @@ export interface VpcContext {
 	 * - `'provided'` — the customer passed it via `defaults.vpc.network`. An
 	 *   explicit choice, so **stateful** Building Blocks (e.g. `Database`) place
 	 *   their resources in it, exactly as before.
-	 * - `'derived'` — Blocks created it automatically because some block required
+	 * - `'derived'` — CDK Blocks created it automatically because some block required
 	 *   a VPC (today: a container compute). Stateless compute (Lambda, the
 	 *   container) shares it, but a stateful block must **not** auto-join a derived
 	 *   VPC: doing so would move an existing cluster into a new VPC on a routine

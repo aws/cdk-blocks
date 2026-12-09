@@ -7,15 +7,15 @@ import http from 'node:http';
 import http2 from 'node:http2';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { AddressInfo } from 'node:net';
-import { Scope } from '@aws-blocks/core';
-import type { ScopeParent } from '@aws-blocks/core';
-import { CORE_VERSION } from '@aws-blocks/core/version';
+import { Scope } from '@aws-cdk-blocks/core';
+import type { ScopeParent } from '@aws-cdk-blocks/core';
+import { CORE_VERSION } from '@aws-cdk-blocks/core/version';
 import { Agent } from './agent.aws.js';
 import { BB_NAME, BB_VERSION } from './version.js';
 
 class ParentAuthBB extends Scope {
 	constructor(parent: ScopeParent, id: string) {
-		super(id, { parent, bbName: 'AuthBasic', bbVersion: '1.0.1' });
+		super(id, { parent, bbName: 'Auth', bbVersion: '1.0.1' });
 	}
 }
 
@@ -74,13 +74,13 @@ describe('Agent user-agent integration (real Agent)', () => {
 
 		assert.deepStrictEqual((agent as any)._agentCore.config.customUserAgent, [
 			['aws-blocks', CORE_VERSION],
-			['bb', 'AuthBasic/1.0.1'],
+			['bb', 'Auth/1.0.1'],
 			['bb', `${BB_NAME}/${BB_VERSION}`],
 		]);
 		const invoke = requests.find(r => r.url?.startsWith('/runtimes/'));
 		assert.ok(invoke, 'InvokeAgentRuntime request should reach the endpoint');
 		assert.ok(invoke.userAgent.includes(`aws-blocks/${CORE_VERSION}`), `x-amz-user-agent missing aws-blocks: ${invoke.userAgent}`);
-		assert.ok(invoke.userAgent.includes('AuthBasic'), `x-amz-user-agent missing parent BB: ${invoke.userAgent}`);
+		assert.ok(invoke.userAgent.includes('Auth'), `x-amz-user-agent missing parent BB: ${invoke.userAgent}`);
 		assert.ok(invoke.userAgent.includes(BB_NAME), `x-amz-user-agent missing Agent BB: ${invoke.userAgent}`);
 	});
 
@@ -191,7 +191,7 @@ describe('Agent inference user-agent (Strands-owned BedrockRuntimeClient)', () =
 			`x-amz-user-agent missing aws-blocks: ${inference.userAgent}`,
 		);
 		assert.ok(
-			inference.userAgent.includes('bb/AuthBasic-1.0.1'),
+			inference.userAgent.includes('bb/Auth-1.0.1'),
 			`x-amz-user-agent missing parent BB: ${inference.userAgent}`,
 		);
 		assert.ok(

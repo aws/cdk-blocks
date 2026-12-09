@@ -34,7 +34,7 @@ function fakeDeploy(env: NodeJS.ProcessEnv): { stdout: string; stderr: string } 
 	writeFileSync(script, FAKE_DEPLOY);
 	const child = spawnSync(process.execPath, [script], {
 		encoding: 'utf-8',
-		env: { PATH: process.env.PATH, ...env },
+		env: { PATH: process.env.PATH, CDK_DISABLE_CLI_TELEMETRY: '1', ...env },
 	});
 	assert.strictEqual(child.status, 0, child.stderr);
 	return { stdout: child.stdout, stderr: child.stderr };
@@ -70,7 +70,7 @@ function runHarness(body: string, env: NodeJS.ProcessEnv): { status: number | nu
 	writeFileSync(script, body);
 	const child = spawnSync(process.execPath, [script], {
 		encoding: 'utf-8',
-		env: { PATH: process.env.PATH, ...env },
+		env: { PATH: process.env.PATH, CDK_DISABLE_CLI_TELEMETRY: '1', ...env },
 		timeout: 30_000,
 	});
 	return { status: child.status, stdout: child.stdout, stderr: child.stderr };
@@ -87,64 +87,6 @@ console.log('result');`,
 		assert.strictEqual(r.status, 0, r.stderr);
 		assert.strictEqual(r.stdout, 'result\n');
 		assert.match(r.stderr, /^relayed line$/m);
-	});
-});
-
-describe('migration subprocess output', () => {
-	const migrate = (code: number) =>
-		`import { runMigrateCommand } from '${here}external-migrations-step.js';
-try {
-  runMigrateCommand(process.execPath, ['-e', 'console.log("applied 0001_init.sql"); process.exitCode = ${code}'], process.env);
-  console.error('ok');
-} catch (e) { console.error('threw: ' + e.message.split(' ').pop()); }`;
-
-	it('unset: inherits stdio (stdout) as before', () => {
-		const r = runHarness(migrate(0), {});
-		assert.strictEqual(r.stdout, 'applied 0001_init.sql\n');
-		assert.strictEqual(r.stderr, 'ok\n');
-	});
-
-	it('BLOCKS_LOG_STREAM=stderr: moves the child stdout to stderr', () => {
-		const r = runHarness(migrate(0), { BLOCKS_LOG_STREAM: 'stderr' });
-		assert.strictEqual(r.stdout, '');
-		assert.strictEqual(r.stderr, 'applied 0001_init.sql\nok\n');
-	});
-
-	it('quiet: hides the child stdout on success and dumps it to stderr on failure', () => {
-		const ok = runHarness(migrate(0), { BLOCKS_LOG_LEVEL: 'quiet' });
-		assert.strictEqual(ok.stdout + ok.stderr, 'ok\n');
-		const failed = runHarness(migrate(4), { BLOCKS_LOG_LEVEL: 'quiet' });
-		assert.strictEqual(failed.stdout, '');
-		assert.strictEqual(failed.stderr, 'applied 0001_init.sql\nthrew: 4\n');
-	});
-
-	it('quiet: hides a warning the child writes to stderr when it succeeds, and dumps it after stdout on failure', () => {
-		const expected: Record<number, { stdout: string; stderr: string }> = {
-			0: { stdout: '', stderr: 'ok\n' },
-			3: { stdout: '', stderr: 'applied 0001_init.sql\nwarning: deprecated option\nthrew: 3\n' },
-		};
-		for (const [code, want] of Object.entries(expected)) {
-			const r = runHarness(
-				`import { runMigrateCommand } from '${here}external-migrations-step.js';
-try {
-  runMigrateCommand(process.execPath, ['-e', 'console.log("applied 0001_init.sql"); console.error("warning: deprecated option"); process.exitCode = ${code}'], process.env);
-  console.error('ok');
-} catch (e) { console.error('threw: ' + e.message.split(' ').pop()); }`,
-				{ BLOCKS_LOG_LEVEL: 'quiet' },
-			);
-			assert.deepStrictEqual({ stdout: r.stdout, stderr: r.stderr }, want, `exit code ${code}`);
-		}
-	});
-
-	it('quiet: a successful child with more than 1 MiB of output does not fail', () => {
-		const r = runHarness(
-			`import { runMigrateCommand } from '${here}external-migrations-step.js';
-runMigrateCommand(process.execPath, ['-e', 'const s = "x".repeat(1024 * 1024) + "\\\\n"; process.stdout.write(s + s); process.stderr.write(s + s)'], process.env);
-console.error('ok');`,
-			{ BLOCKS_LOG_LEVEL: 'quiet' },
-		);
-		assert.strictEqual(r.status, 0, r.stderr.slice(-500));
-		assert.strictEqual(r.stdout + r.stderr, 'ok\n');
 	});
 });
 

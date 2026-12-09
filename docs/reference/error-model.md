@@ -1,6 +1,6 @@
 # Error model
 
-How AWS Blocks errors are named, thrown, sent to the client and caught. The short version: a Building Block error is identified by its **`name`**, a Building Block constant such as `ConditionalCheckFailedException`. The same `isBlocksError(e, SomeErrors.Foo)` call matches it on the server and in the browser.
+How AWS CDK Blocks errors are named, thrown, sent to the client and caught. The short version: a Building Block error is identified by its **`name`**, a Building Block constant such as `ConditionalCheckFailedException`. The same `isBlocksError(e, SomeErrors.Foo)` call matches it on the server and in the browser.
 
 The decisions behind this are [D-003](../DECISIONS.md) (the `name` crosses the wire) and [G6](../design/API-DESIGN.md) (typed error constants). The code lives in `packages/core/src/errors.ts` and `packages/core/src/rpc.ts`.
 
@@ -9,11 +9,11 @@ The decisions behind this are [D-003](../DECISIONS.md) (the `name` crosses the w
 | Export | From | Use it to |
 |---|---|---|
 | `{Block}Errors` | each Building Block's `src/errors.ts` | Name the errors a block can throw, and match on them |
-| `isBlocksError(e, name)` | `@aws-blocks/core` | Narrow a caught error, on the server or the client |
-| `blocksError(name, message)` | `@aws-blocks/core` | Throw a named Building Block error from inside a block |
-| `brandBlocksError(err)` | `@aws-blocks/core` | Mark an already-built named `Error` as safe to send to the client |
-| `ApiError(message, status, options)` | `@aws-blocks/core` | Throw an error with a status code, usually from an API method |
-| `hasAuthError(state, name)` | `@aws-blocks/core` | Branch on a failed `AuthState` returned by `setAuthState` |
+| `isBlocksError(e, name)` | `@aws-cdk-blocks/core` | Narrow a caught error, on the server or the client |
+| `blocksError(name, message)` | `@aws-cdk-blocks/core` | Throw a named Building Block error from inside a block |
+| `brandBlocksError(err)` | `@aws-cdk-blocks/core` | Mark an already-built named `Error` as safe to send to the client |
+| `ApiError(message, status, options)` | `@aws-cdk-blocks/core` | Throw an error with a status code, usually from an API method |
+| `hasAuthError(state, name)` | `@aws-cdk-blocks/core` (app code, server and client: `aws-cdk-blocks`) | Branch on a failed `AuthState` returned by `setAuthState` or `submitAuthAction` |
 
 `isWireSafeError` is also exported. It is one of the checks the serializer uses, described under [Sending errors to the client](#sending-errors-to-the-client); the other, `isApiErrorLike`, is internal to core.
 
@@ -28,9 +28,9 @@ export const KVStoreErrors = {
 } as const;
 ```
 
-Keys drop the `Exception` suffix. Values keep it, and the value is what `error.name` is compared against. Reuse an AWS SDK name when it describes something the customer asked for (a conditional write that failed). Use an AWS Blocks name when the AWS one is a generic bucket (`ValidationException`) or describes infrastructure the block hides.
+Keys drop the `Exception` suffix. Values keep it, and the value is what `error.name` is compared against. Reuse an AWS SDK name when it describes something the customer asked for (a conditional write that failed). Use a CDK Blocks name when the AWS one is a generic bucket (`ValidationException`) or describes infrastructure the block hides.
 
-The local mock and the AWS runtime throw the same names, so code that catches an error works the same in local development and in AWS. The `parity.test.ts` suites in `bb-kv-store`, `bb-distributed-table` and `bb-file-bucket` check this for those blocks.
+The local mock and the AWS runtime throw the same names, so code that catches an error works the same in local development and in AWS. The `parity.test.ts` suites in `bb-kv-store` and `bb-file-bucket` check this for those blocks.
 
 ## Throwing
 
@@ -76,7 +76,7 @@ try {
 
 `ApiError` takes:
 
-- `status`, the status code the client sees.
+- `status`, the status code the client sees. It must be an integer from 200 to 599, or one of the reserved JSON-RPC codes described under [Sending errors to the client](#sending-errors-to-the-client). Any other value, such as `100`, `600` or `404.5`, is stored and sent as `500`.
 - `name`, optional. It defaults to `'ApiError'`, which counts as "no name" and is not sent.
 - `cause`, optional. It stays on the server.
 - `retriable`, optional, default `false`. It says whether the caller can retry the same step with corrected input without restarting the flow, for example a wrong MFA code in an auth challenge. An expired session or a lockout is not retriable. It describes the kind of failure, not a promise that a retry will succeed.
@@ -132,11 +132,11 @@ Protocol errors use the reserved JSON-RPC codes `-32601` (method not found) and 
 
 On an error response, only `Set-Cookie` headers that delete a cookie are kept. That lets `requireAuth` reject with a 401 and also clear a dead session cookie, but a method that sets a session and then throws never hands out that session.
 
-The client (`decodeRpcResponse`) turns the envelope back into `new ApiError(message, status, { name, retriable })`. `status` is `error.code`, or `500` for a reserved negative code.
+The client (`decodeRpcResponse`) turns the envelope back into `new ApiError(message, status, { name, retriable })`. `status` is `error.code`, or `500` for a reserved negative code or any code outside 200-599. A RawRoute that throws an `ApiError` with a reserved code answers with HTTP `500`.
 
 ### Why a brand and not `instanceof`
 
-An app can end up with more than one copy of `@aws-blocks/core` in `node_modules`, when npm cannot dedupe a version. An `ApiError` built by one copy then fails `instanceof ApiError` in the other copy, which would turn a deliberate 409 into a nameless 500.
+An app can end up with more than one copy of `@aws-cdk-blocks/core` in `node_modules`, when npm cannot dedupe a version. An `ApiError` built by one copy then fails `instanceof ApiError` in the other copy, which would turn a deliberate 409 into a nameless 500.
 
 The brand is `Symbol.for('aws-blocks.wireSafeError')`, which is the same symbol in every copy. It is non-enumerable, so it never appears in `JSON.stringify` or logs. The serializer treats an error as an `ApiError` when it is an `instanceof ApiError`, or when it carries the brand **and** a numeric `status` (`isApiErrorLike`). A branded plain `Error` has no `status`, so it takes the 500 row.
 
@@ -156,18 +156,23 @@ Anything a route writes itself through `ctx.response` is sent unchanged. A timeo
 
 - `error` — a message to show the user.
 - `errorName` — the Building Block error constant. It is set when the failure was an `ApiError` with a non-default name.
-- `retriable` — `true` when the user can retry the current step. AuthCognito uses this to keep the user on the current challenge instead of starting over.
+- `retriable` — `true` when the user can retry the current step. `Auth` uses this to keep the user on the current challenge instead of starting over.
 
-The state is a plain object, not an `Error`, so use `hasAuthError` rather than `isBlocksError`:
+The state is a plain object, not an `Error`, so use `hasAuthError` rather than `isBlocksError`. In browser code, submit the action with `submitAuthAction` from `aws-cdk-blocks/ui`: it returns the same `AuthState` and also notifies `onAuthChange` / `AuthenticatedContent` subscribers. A direct `authApi.setAuthState()` call notifies nothing on the page, so a UI that renders from `onAuthChange` never sees the sign-in.
 
 ```typescript
-const next = await authApi.setAuthState({ action: 'signIn', username, password });
-if (hasAuthError(next, AuthCognitoErrors.NotAuthorized)) {
+import { AuthErrors, hasAuthError } from 'aws-cdk-blocks';
+import { submitAuthAction } from 'aws-cdk-blocks/ui';
+
+const next = await submitAuthAction(authApi, { action: 'signIn', username, password });
+if (hasAuthError(next, AuthErrors.NotAuthorized)) {
 	// wrong username or password
 }
 ```
 
-Each auth block exports its own constants: `AuthBasicErrors`, `AuthCognitoErrors` and `AuthOIDCErrors`.
+The constants are `AuthErrors`, exported from `@aws-cdk-blocks/bb-auth` (and re-exported by `aws-cdk-blocks`, for backend and browser code). See the [`Auth` README](../../packages/bb-auth/README.md).
+
+Browser code imports `AuthErrors` from `aws-cdk-blocks`, like the backend: the browser entry of `aws-cdk-blocks` re-exports every block's error constants and the error matchers. The string name, `'NotAuthorizedException'`, works too.
 
 ## Related
 

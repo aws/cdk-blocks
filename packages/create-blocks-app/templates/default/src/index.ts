@@ -2,10 +2,10 @@
  * Frontend — src/index.ts
  *
  * Real-time todo app. Uses lit-html for declarative rendering with @event binding.
- * Imports the typed backend API via `aws-blocks` (auto-generated proxy).
+ * Imports the typed backend API via `cdk-blocks` (auto-generated proxy).
  */
-import { api, authApi } from 'aws-blocks';
-import { AccountMenuBar, AuthenticatedContent, injectTheme, StatusMessage } from '@aws-blocks/blocks/ui';
+import { api, authApi } from 'cdk-blocks';
+import { AccountMenuBar, AuthenticatedContent, injectTheme, StatusMessage } from 'aws-cdk-blocks/ui';
 import { html, render } from 'lit-html';
 
 injectTheme();
@@ -17,7 +17,7 @@ menuBarEl.appendChild(AccountMenuBar(authApi));
 
 // ─── App (shown when authenticated, fallback when not) ──────────────────────
 const signInMessage = document.createElement('p');
-signInMessage.textContent = 'Sign in to get started.';
+signInMessage.textContent = 'Sign in to get started. New accounts confirm their email with a 6-digit code — locally, it is printed in the `npm run dev` terminal.';
 
 document.getElementById('app')!.appendChild(
   AuthenticatedContent(authApi, (user) => {
