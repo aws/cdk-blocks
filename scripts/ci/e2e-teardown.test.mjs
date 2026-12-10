@@ -623,9 +623,10 @@ describe('PR workflows', () => {
 				}
 			});
 
-			it('runs unless the run is cancelled, only for same-repo PRs, in the e2e environment', () => {
+			it('runs unless the run is cancelled, only for same-repo PRs or a call, in the e2e environment', () => {
 				const cond = job.match(/^ {4}if: >-\n((?: {6}.*\n)+)/m)[1].replace(/\s+/g, ' ').trim();
-				assert.ok(cond.startsWith("!cancelled() && github.event.pull_request.head.repo.full_name == github.repository && ("), cond);
+				const fork = '(inputs.ref != null || github.event.pull_request.head.repo.full_name == github.repository)';
+				assert.ok(cond.startsWith(`!cancelled() && ${fork} && (`), cond);
 				assert.match(job, /^ {4}environment: e2e$/m);
 				assert.match(job, /^ {4}permissions:\n {6}contents: read\n {6}id-token: write {2}# .*\n/m);
 				assert.ok(steps.some((st) => st.includes(CREDENTIALS)));

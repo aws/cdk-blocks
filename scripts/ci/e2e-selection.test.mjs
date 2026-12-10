@@ -566,7 +566,7 @@ describe('PR workflows', () => {
 			else
 				assert.equal(
 					parsed[`e2e-${name}`].if,
-					`${run} && github.event.pull_request.head.repo.full_name == github.repository`,
+					`${run} && (inputs.ref != null || github.event.pull_request.head.repo.full_name == github.repository)`,
 				);
 			const steps = job
 				.slice(job.indexOf('    steps:\n'))
@@ -642,5 +642,55 @@ describe('Detect Changes on a draft PR', () => {
 			const on = parse(readFileSync(join(WORKFLOWS, file), 'utf8')).on;
 			assert.ok(on.pull_request.types.includes('ready_for_review'), `${file} doesn't start on ready_for_review`);
 		}
+	});
+});
+
+// A call (workflow_call, from a release) with `all` selects every E2E job:
+// Detect Changes' call step adds an empty commit with `E2E: all` on top of
+// the checkout, so e2e-selection.sh applies its usual rules to it.
+describe('Detect Changes in a call', () => {
+	const detect = parse(readFileSync(join(WORKFLOWS, PR_WORKFLOWS[0]), 'utf8')).jobs['detect-changes'];
+	const step = detect.steps.find((s) => s.id === 'call');
+
+	/** Run the call step in `dir` as GitHub would; returns its exit status. */
+	function callStep(dir, event, all) {
+		const r = spawnSync('bash', ['-e', '-c', step.run], {
+			cwd: dir,
+			env: { ...GIT_ENV, EVENT: event, ALL: all },
+			encoding: 'utf8',
+		});
+		return r;
+	}
+
+	it('runs only in a call, before the selection', () => {
+		assert.equal(step.if, 'inputs.ref != null');
+		const ids = detect.steps.map((s) => s.id);
+		assert.ok(ids.indexOf('call') < ids.indexOf('check'));
+	});
+
+	it('selects every job with all, also when nothing changed', () => {
+		const dir = repo(CI_ONLY);
+		assert.equal(callStep(dir, 'push', 'true').status, 0);
+		const r = select(dir);
+		assert.equal(r.status, 0);
+		assert.deepEqual([r.e2e, r.blocked, r.run], [ALL, [], ALL]);
+	});
+
+	it('keeps E2E VPC Smoke off while its tests are', () => {
+		const dir = repo(CI_ONLY, 'ci', VPC_OFF);
+		assert.equal(callStep(dir, 'workflow_run', 'true').status, 0);
+		assert.deepEqual(select(dir).run, WITHOUT_VPC);
+	});
+
+	it('leaves the selection to the changes without all', () => {
+		const dir = repo(CI_ONLY);
+		assert.equal(callStep(dir, 'push', 'false').status, 0);
+		assert.deepEqual(select(dir).run, []);
+	});
+
+	it('fails a call from a pull_request run, which would deploy over the PR stacks', () => {
+		const r = callStep(repo(CI_ONLY), 'pull_request', 'true');
+		assert.notEqual(r.status, 0);
+		assert.match(r.stdout, /::error::/);
 	});
 });

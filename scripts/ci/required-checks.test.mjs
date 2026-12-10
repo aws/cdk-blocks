@@ -22,6 +22,7 @@ import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
+import { PR_WORKFLOWS } from './_pr-workflows.mjs';
 
 const WORKFLOWS = fileURLToPath(new URL('../../.github/workflows/', import.meta.url));
 const E2E = [
@@ -238,16 +239,21 @@ function runSteps(job, ctx) {
 }
 
 /**
- * The context a job's `if:` sees, in a PR run or a merge queue run (`event`
- * `merge_group`, which has no PR and never comes from a fork).
+ * The context a job's `if:` sees, in a PR run, a merge queue run (`event`
+ * `merge_group`, which has no PR and never comes from a fork) or a call
+ * (`event` `workflow_call`: a release run on a push to main calls the workflow
+ * with `ref` and `all`, so `github` is the caller's push and there is no PR).
  */
 function jobContext(needs, cancelled, fork = false, event = 'pull_request') {
-	const payload =
-		event === 'merge_group'
-			? { merge_group: { base_sha: 'base', head_ref: 'refs/heads/gh-readonly-queue/main/pr-1-abc' } }
-			: { pull_request: { number: 1, head: { repo: { full_name: fork ? 'fork/repo' : 'owner/repo' } } } };
+	const payloads = {
+		merge_group: { merge_group: { base_sha: 'base', head_ref: 'refs/heads/gh-readonly-queue/main/pr-1-abc' } },
+		pull_request: { pull_request: { number: 1, head: { repo: { full_name: fork ? 'fork/repo' : 'owner/repo' } } } },
+		workflow_call: { ref: 'refs/heads/main' },
+	};
+	const called = event === 'workflow_call';
 	return {
-		github: { event_name: event, repository: 'owner/repo', event: payload },
+		github: { event_name: called ? 'push' : event, repository: 'owner/repo', event: payloads[event] },
+		inputs: called ? { ref: 'abc123', all: true } : {},
 		needs,
 		secrets: {},
 		status: {
@@ -447,3 +453,65 @@ for (const [file, spec] of Object.entries(REQUIRED)) {
 		}
 	});
 }
+
+// The workflows a release calls (`on: workflow_call`) with `all`: there is no
+// PR, so the fork checks must let the call through, every E2E job must start,
+// and the required checks keep their failure paths.
+for (const [file, spec] of Object.entries(REQUIRED)) {
+	const workflow = parse(readFileSync(`${WORKFLOWS}${file}`, 'utf8'));
+	if (!workflow.on?.workflow_call) continue;
+	describe(`${file} when called`, () => {
+		const { jobs } = workflow;
+		const byName = Object.fromEntries(Object.entries(jobs).map(([id, job]) => [job.name ?? id, id]));
+		const requiredIds = new Set(spec.checks.map((name) => byName[name]));
+		const event = 'workflow_call';
+
+		for (const name of spec.checks) {
+			const id = byName[name];
+			const required = [...upstreamOf(jobs, id)].filter((u) => requiredIds.has(u));
+			for (const u of [...upstreamOf(jobs, id)].filter((u) => !requiredIds.has(u))) {
+				for (const result of ['failure', 'cancelled']) {
+					it(`${name}: fails when ${u} ends ${result}`, (t) => {
+						const cancel = result === 'cancelled' ? u : undefined;
+						const scenario = {
+							outputs: spec.everything,
+							required: requiredIds,
+							force: { [u]: result },
+							cancel,
+							event,
+						};
+						const results = simulate(jobs, scenario);
+						if (results[u].result !== result) return t.skip(`${u} doesn't start here`);
+						if (required.some((r) => ['failure', 'cancelled'].includes(results[r].result)))
+							return assert.ok(['failure', 'skipped'].includes(results[id].result));
+						assert.equal(results[id].result, 'failure', `${name} ends ${results[id].result}`);
+					});
+				}
+			}
+		}
+	});
+}
+
+// Every E2E job of a called PR workflow starts when Detect Changes selects
+// everything, which `all` makes it do (see e2e-selection.test.mjs), also the
+// ones that aren't required checks. A fork check that reads the PR alone would
+// skip them, since a call has no PR.
+describe('PR workflows when called with all', () => {
+	for (const file of PR_WORKFLOWS) {
+		const { jobs, on } = parse(readFileSync(`${WORKFLOWS}${file}`, 'utf8'));
+		it(`${file}: can be called with ref and all`, () => {
+			assert.deepEqual(Object.keys(on.workflow_call?.inputs ?? {}).sort(), ['all', 'ref']);
+			assert.equal(on.workflow_call.inputs.ref.required, true);
+		});
+		it(`${file}: starts every E2E job`, () => {
+			const results = simulate(jobs, {
+				outputs: PR_DETECTION.everything,
+				required: new Set(),
+				event: 'workflow_call',
+			});
+			const e2e = Object.keys(jobs).filter((id) => id.startsWith('e2e-'));
+			assert.ok(e2e.length > 0);
+			for (const id of e2e) assert.equal(results[id].result, 'success', `${id} ends ${results[id].result}`);
+		});
+	}
+});
