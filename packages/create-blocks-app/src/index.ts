@@ -6,7 +6,7 @@ import { cp, mkdir, readFile, writeFile, rename, access, readdir, rm } from 'nod
 import { realpathSync } from 'node:fs';
 import { join, dirname, basename, resolve, relative, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { execSync } from 'node:child_process';
+import { execSync, type ExecSyncOptions } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { randomBytes } from 'node:crypto';
 import { minimatch } from 'minimatch';
@@ -357,10 +357,20 @@ async function linkPnpmWorkspace(appDir: string, workspaceRoot: string | undefin
   return root;
 }
 
-/** Installs the app's dependencies with its package manager, at its workspace root when it has one, since workspaces link only there. */
+/**
+ * Installs the app's dependencies with its package manager, at its workspace root when it has one,
+ * since workspaces link only there. Each command is a constant string: it runs through a shell so
+ * the `.cmd` shims on Windows start, and no value reaches that shell.
+ */
 function installDependencies(packageManager: PackageManager, installRoot: string): void {
-  console.log(`\nInstalling dependencies with ${packageManager}${installRoot ? ` in ${installRoot}` : ''}...`);
-  execSync(installCommand(packageManager), { cwd: installRoot, stdio: 'inherit' });
+  console.log(`\nInstalling dependencies with ${packageManager} in ${installRoot}...`);
+  const options: ExecSyncOptions = { cwd: installRoot, stdio: 'inherit' };
+  switch (packageManager) {
+    case 'pnpm': execSync('pnpm install', options); break;
+    case 'yarn': execSync('yarn install', options); break;
+    case 'bun': execSync('bun install', options); break;
+    case 'npm': execSync('npm install', options); break;
+  }
 }
 
 /**
