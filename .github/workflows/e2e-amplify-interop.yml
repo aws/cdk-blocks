@@ -11,6 +11,9 @@ name: E2E Amplify Interop
 on:
   pull_request:
     branches: ['*']
+    # The default types plus ready_for_review: a draft deploys nothing (see
+    # Detect Changes), and the smoke test starts when the PR is ready for review.
+    types: [opened, synchronize, reopened, ready_for_review]
 
 concurrency:
   group: e2e-amplify-interop-${{ github.event.pull_request.number }}
@@ -38,9 +41,16 @@ jobs:
           fetch-depth: 0
       - id: e2e-slot
         uses: ./.github/actions/e2e-slot
+      # A draft deploys nothing: E2E Amplify Interop starts when the PR is
+      # ready for review.
       - id: check
+        env:
+          DRAFT: ${{ github.event.pull_request.draft }}
         run: |
-          if git diff --name-only origin/main...HEAD | grep -qE '^(packages|test-apps|scripts)/|^\.github/workflows/e2e-amplify-interop\.yml$'; then
+          if [ "$DRAFT" = true ]; then
+            echo "::notice::Draft PR: E2E Amplify Interop starts once it is ready for review."
+            echo "source-changed=false" >> "$GITHUB_OUTPUT"
+          elif git diff --name-only origin/main...HEAD | grep -qE '^(packages|test-apps|scripts)/|^\.github/workflows/e2e-amplify-interop\.yml$'; then
             echo "source-changed=true" >> "$GITHUB_OUTPUT"
           else
             echo "source-changed=false" >> "$GITHUB_OUTPUT"

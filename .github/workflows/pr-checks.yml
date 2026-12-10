@@ -26,9 +26,17 @@ name: PR Checks
 # check out the head SHA: they read the head commit itself (its E2E trailer,
 # and its packed content against the base).
 
+# The merge queue (merge_group) runs this workflow too, on the merge group's
+# commit: its PR and the PRs ahead of it in the queue, on top of main. Only the
+# local checks run there. The E2E jobs that deploy to AWS ran on the PR, before
+# it could join the queue, and merge-queue.yml reports their required checks in
+# the queue from those results. So a PR merges only when its local checks pass
+# on what main becomes, and the AWS E2E jobs don't run a second time.
 on:
   pull_request:
     branches: ['*']
+  merge_group:
+    types: [checks_requested]
 
 # One run per PR. When a new commit is pushed, any still-running run for the
 # same PR is cancelled. Prevents two concurrent `cdk deploy` invocations from
@@ -36,7 +44,9 @@ on:
 # wedged in DELETE_FAILED and block every later run until the stack is
 # manually cleaned up in AWS.
 concurrency:
-  group: pr-checks-${{ github.event.pull_request.number }}
+  # A merge group has no PR number. Its ref (gh-readonly-queue/main/pr-<n>-<sha>)
+  # is its own, so each merge group gets one run.
+  group: pr-checks-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 # Grant OIDC tokens only to role-assuming jobs so PR-head build jobs cannot
@@ -85,28 +95,61 @@ jobs:
       # E2E account for this PR (see .github/actions/e2e-slot).
       e2e-index: ${{ steps.e2e-slot.outputs.index }}
       # JSON array of the E2E jobs to run, e.g. ["sandbox","hosting"]
-      e2e: ${{ steps.check.outputs.e2e }}
+      e2e: ${{ steps.draft.outputs.e2e }}
       # JSON array of the E2E jobs the changes call for but the trailer left
       # out. Each fails in its first step.
-      e2e-blocked: ${{ steps.check.outputs.blocked }}
+      e2e-blocked: ${{ steps.draft.outputs.blocked }}
       # e2e + e2e-blocked: the E2E jobs that start. Each E2E job's `if:` checks
       # this one, so a blocked job can't be skipped by checking only `e2e`.
-      e2e-run: ${{ steps.check.outputs.run }}
+      e2e-run: ${{ steps.draft.outputs.run }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # The head commit, not the merge commit: its E2E trailer counts.
-          ref: ${{ github.event.pull_request.head.sha }}
+          # The head commit, not the merge commit: its E2E trailer counts. In
+          # the merge queue (pr-checks.yml only) it is the merge group's
+          # commit, which has no trailer: its message is the PR title (the
+          # repository's squash setting leaves the body blank).
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
       - id: e2e-slot
         uses: ./.github/actions/e2e-slot
+      # In the merge queue, the changes are the merge group's: its PR and the
+      # PRs ahead of it in the queue, against the main commit it starts from.
       - id: check
         env:
           E2E_ACCOUNT: ${{ steps.e2e-slot.outputs.account }}
-        run: scripts/ci/e2e-selection.sh origin/main
+          BASE: ${{ github.event.merge_group.base_sha || 'origin/main' }}
+        run: scripts/ci/e2e-selection.sh "$BASE"
+      # The jobs that deploy to AWS start once the PR is ready for review, so a
+      # draft runs only the local ones (E2E Templates and E2E Templates
+      # (Windows)). pr-e2e.yml, pr-e2e-hosting.yml and pr-e2e-compute.yml also
+      # start on ready_for_review for that. A draft can't merge or join the
+      # merge queue, so the AWS checks it skips can't let it past them.
+      # Tested in scripts/ci/e2e-selection.test.mjs.
+      - id: draft
+        env:
+          DRAFT: ${{ github.event.pull_request.draft }}
+          E2E: ${{ steps.check.outputs.e2e }}
+          BLOCKED: ${{ steps.check.outputs.blocked }}
+          RUN: ${{ steps.check.outputs.run }}
+        run: |
+          set -euo pipefail
+          filter=.
+          if [ "$DRAFT" = true ]; then
+            filter='map(select(. == "templates" or . == "templates-windows"))'
+            echo "::notice::Draft PR: the E2E jobs that deploy to AWS start once it is ready for review."
+          fi
+          {
+            echo "e2e=$(jq -c "$filter" <<<"$E2E")"
+            echo "blocked=$(jq -c "$filter" <<<"$BLOCKED")"
+            echo "run=$(jq -c "$filter" <<<"$RUN")"
+          } >> "$GITHUB_OUTPUT"
 
   blocks-integrity:
     name: Blocks Package Integrity
+    # Compares the PR head against its base. Not a required check, and the merge
+    # queue has neither.
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -399,6 +442,11 @@ jobs:
       - name: Test the required checks' failure paths
         run: node --test scripts/ci/required-checks.test.mjs
 
+      # Reports E2E Sandbox and E2E Production in the merge queue from the PRs'
+      # own results (merge-queue.yml).
+      - name: Test the merge queue's AWS E2E checks
+        run: node --test scripts/ci/merge-queue-cloud-result.test.mjs
+
       # The Hosting delete replay (scripts/ci/hosting-teardown-replay.mjs): its
       # log parser and quota model, against fixture logs (no GitHub calls).
       - name: Test the Hosting teardown replay
@@ -666,7 +714,7 @@ jobs:
     # that branch uses always(); the run branch keeps success(), so a cancelled
     # run still cancels the suite.
     if: >-
-      github.event.pull_request.head.repo.full_name == github.repository &&
+      (github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) &&
       ((always() && (needs.detect-changes.result != 'success' || needs.local-build.result != 'success')) ||
        (success() && contains(fromJSON(needs.detect-changes.outputs.e2e-run), 'templates')))
     runs-on: ubuntu-latest
@@ -742,7 +790,7 @@ jobs:
     # that branch uses always(); the run branch keeps success(), so a cancelled
     # run still cancels the suite.
     if: >-
-      github.event.pull_request.head.repo.full_name == github.repository &&
+      (github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) &&
       ((always() && (needs.detect-changes.result != 'success' || needs.local-build.result != 'success')) ||
        (success() && contains(fromJSON(needs.detect-changes.outputs.e2e-run), 'templates-windows')))
     runs-on: windows-latest

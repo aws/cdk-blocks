@@ -583,3 +583,64 @@ describe('PR workflows', () => {
 		});
 	}
 });
+
+// A draft runs only the local E2E jobs: Detect Changes' draft step drops the
+// jobs that deploy to AWS from its outputs, and the workflows that hold them
+// start again on ready_for_review.
+describe('Detect Changes on a draft PR', () => {
+	const detect = parse(readFileSync(join(WORKFLOWS, PR_WORKFLOWS[0]), 'utf8')).jobs['detect-changes'];
+	const step = detect.steps.find((s) => s.id === 'draft');
+	const LOCAL = ['templates', 'templates-windows'];
+
+	/** Run the draft step with the selection's outputs; returns its outputs. */
+	function draftStep(draft, selection) {
+		const dir = mkdtempSync(join(tmpdir(), 'e2e-draft-'));
+		const out = join(dir, 'out');
+		writeFileSync(out, '');
+		const r = spawnSync('bash', ['-e', '-c', step.run], {
+			env: {
+				PATH: process.env.PATH,
+				GITHUB_OUTPUT: out,
+				DRAFT: draft,
+				E2E: JSON.stringify(selection.e2e),
+				BLOCKED: JSON.stringify(selection.blocked),
+				RUN: JSON.stringify(selection.run),
+			},
+			encoding: 'utf8',
+		});
+		assert.equal(r.status, 0, r.stderr);
+		const outputs = readFileSync(out, 'utf8')
+			.trim()
+			.split('\n')
+			.map((l) => [l.slice(0, l.indexOf('=')), JSON.parse(l.slice(l.indexOf('=') + 1))]);
+		return { ...Object.fromEntries(outputs), stdout: r.stdout };
+	}
+
+	it('is the step the outputs come from', () => {
+		assert.ok(step, 'no draft step in detect-changes');
+		for (const [output, name] of [['e2e', 'e2e'], ['e2e-blocked', 'blocked'], ['e2e-run', 'run']]) {
+			assert.equal(detect.outputs[output], `\${{ steps.draft.outputs.${name} }}`);
+		}
+	});
+
+	it('keeps the selection of a PR that is ready for review', () => {
+		const selection = { e2e: ALL, blocked: ['sandbox'], run: ALL };
+		for (const draft of ['false', '']) {
+			const r = draftStep(draft, selection);
+			assert.deepEqual([r.e2e, r.blocked, r.run], [ALL, ['sandbox'], ALL]);
+		}
+	});
+
+	it('keeps only the local jobs of a draft, and says so', () => {
+		const r = draftStep('true', { e2e: ALL, blocked: ['templates', 'sandbox'], run: ALL });
+		assert.deepEqual([r.e2e, r.blocked, r.run], [LOCAL, ['templates'], LOCAL]);
+		assert.match(r.stdout, /::notice::Draft PR/);
+	});
+
+	it('starts the workflows with AWS E2E jobs again when a draft is ready for review', () => {
+		for (const file of PR_WORKFLOWS.slice(1)) {
+			const on = parse(readFileSync(join(WORKFLOWS, file), 'utf8')).on;
+			assert.ok(on.pull_request.types.includes('ready_for_review'), `${file} doesn't start on ready_for_review`);
+		}
+	});
+});
