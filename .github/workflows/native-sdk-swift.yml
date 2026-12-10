@@ -12,6 +12,7 @@ on:
       # The golden tests and the fixture-goldens job read the shared codegen fixtures.
       - 'native/codegen-fixtures/**'
       - '.github/workflows/native-sdk-swift.yml'
+      - '.github/actions/pick-ios-simulator/**'
   workflow_dispatch:
 
 concurrency:
@@ -31,7 +32,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: '.nvmrc'
 
@@ -100,15 +101,18 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Pick an available iOS simulator
+        uses: ./.github/actions/pick-ios-simulator
+
       - name: Build for iOS
-        run: xcodebuild build -scheme cdk-blocks-swift-Package -destination 'platform=iOS Simulator,name=iPhone 17 Pro'
+        run: xcodebuild build -scheme cdk-blocks-swift-Package -destination "platform=iOS Simulator,id=$SIM_UDID"
 
       # App extensions link the runtime too, so it builds against the extension-safe API only.
       - name: Build the runtime for an iOS app extension
         run: xcodebuild build -scheme BlocksRuntime -destination 'generic/platform=iOS Simulator' APPLICATION_EXTENSION_API_ONLY=YES
 
       - name: Run unit tests on iOS
-        run: xcodebuild test -scheme cdk-blocks-swift-Package -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -only-testing BlocksCodegenTests -only-testing BlocksRuntimeTests
+        run: xcodebuild test -scheme cdk-blocks-swift-Package -destination "platform=iOS Simulator,id=$SIM_UDID" -only-testing BlocksCodegenTests -only-testing BlocksRuntimeTests
 
   swiftlint:
     name: SwiftLint
