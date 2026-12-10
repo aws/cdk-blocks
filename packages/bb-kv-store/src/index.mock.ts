@@ -7,7 +7,7 @@ import type { ScopeParent } from '@aws-cdk-blocks/core';
 import { registerSdkIdentifiers, Scope } from '@aws-cdk-blocks/core';
 import { assertNotMockInDeployedEnv, getMockDataDir } from '@aws-cdk-blocks/core/bb-utils';
 import { marshall, unmarshall } from '@aws-sdk/util-dynamodb';
-import { appendToStoredItem, planAppendToList } from './append-to-list.js';
+import { appendedList, appendToStoredItem, planAppendToList } from './append-to-list.js';
 import { blocksError, conditionalCheckFailed, KVStoreErrors, KVStoreMessages } from './errors.js';
 import {
 	assertNoDuplicateKeys,
@@ -405,7 +405,9 @@ export class KVStore<
 	 * @param key - The key of the stored value.
 	 * @param field - The list field to append to.
 	 * @param items - The items to append, in order.
-	 * @returns The list after the append.
+	 * @returns The list after the append, as `get()` returns it: the store's
+	 *   `readValidation` applies, so a schema that transforms its input gives the
+	 *   list of its output type.
 	 * @throws {KVStoreErrors.ConditionalCheckFailed} If the key has no value.
 	 *   Serializes to HTTP 409 (Conflict). Not retriable: create the value with `put`
 	 *   first.
@@ -419,6 +421,8 @@ export class KVStore<
 	 *   cannot send to DynamoDB (`NaN`, an infinite number, a number outside the
 	 *   safe integer range, a `Date`, a symbol, a class instance, an empty Set).
 	 * @throws {KVStoreErrors.ItemTooLarge} If the item would exceed 400 KB.
+	 * @throws {KVStoreErrors.ValidationFailed} With `readValidation: 'strict'`, if the
+	 *   stored value after the append fails the schema. The append is written.
 	 *
 	 * @example
 	 * ```typescript
@@ -445,7 +449,9 @@ export class KVStore<
 		}
 		this.data.set(keyStr, stored);
 		this.flushToDisk();
-		return structuredClone(stored[plan.field]) as ListOf<Out, F>;
+		// The new item goes through the reader, as on AWS, so the list is the one `get()` returns.
+		// A copy, so a caller changing the list cannot change the store.
+		return (await appendedList(this.reader, structuredClone(stored), plan.field)) as ListOf<Out, F>;
 	}
 
 	/**

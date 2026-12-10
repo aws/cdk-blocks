@@ -328,6 +328,7 @@ const tags = await posts.appendToList({ userId: 'alice', postId: 'p1' }, 'tags',
 - A field that is absent starts as an empty list. A field that holds something other than a list, or a stored value that is not an object, throws `ValidationFailedException`.
 - The field is a top-level field. It cannot be a key field, an indexed field, or the `ttl` field.
 - With a `schema`, the items are checked against the schema of the field before the call, as a list of their own. A rule on the whole list, such as a maximum length, applies to the items and not to the list that results.
+- The returned list is the list that `get` returns after the append. `readValidation` applies, so a schema that transforms its input (such as `z.string().transform(Number)`) gives the list of its output type.
 - The expiry of the value does not change.
 - On AWS, the call is one DynamoDB `UpdateItem` with `list_append`. The local mock reads and writes the item with no `await` in between.
 
