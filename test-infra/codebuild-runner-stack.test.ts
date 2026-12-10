@@ -22,10 +22,16 @@ function synth(allowedActorIds?: string[]) {
   return { template, project };
 }
 
-/** Every statement of every policy attached to the runner role. */
+/** The runner role's inline policies. */
+function inlineStatements(template: Template) {
+  const [role] = Object.values(template.findResources('AWS::IAM::Role'));
+  return (role.Properties.Policies ?? []).flatMap((p: { PolicyDocument: { Statement: unknown[] } }) => p.PolicyDocument.Statement);
+}
+
+/** Every statement of every policy of the runner role, inline or attached. */
 function roleStatements(template: Template) {
   const policies = Object.values(template.findResources('AWS::IAM::Policy'));
-  return policies.flatMap((p) => p.Properties.PolicyDocument.Statement);
+  return [...inlineStatements(template), ...policies.flatMap((p) => p.Properties.PolicyDocument.Statement)];
 }
 
 describe('BlocksCodeBuildRunners', () => {
@@ -89,6 +95,19 @@ describe('BlocksCodeBuildRunners', () => {
       assert.match(resources, /RunnerLogs|log-group:\/aws\/codebuild\/".*RunnerProject/, resources);
     }
     assert.ok(statements.some((s) => s.Sid === 'GitHubConnection'));
+  });
+
+  test('the connection grant exists before the project is created', () => {
+    // CodeBuild checks at CreateProject that the service role can use the
+    // connection. The project depends on the role, not on its default policy,
+    // so the grant has to be inline on the role.
+    const { template, project } = synth();
+    assert.ok(inlineStatements(template).some((s: { Sid?: string }) => s.Sid === 'GitHubConnection'));
+    for (const p of Object.values(template.findResources('AWS::IAM::Policy'))) {
+      assert.ok(!JSON.stringify(p).includes('codeconnections'), 'connection grant in a policy the project may not wait for');
+    }
+    const [roleId] = Object.keys(template.findResources('AWS::IAM::Role'));
+    assert.deepEqual(project.Properties.ServiceRole, { 'Fn::GetAtt': [roleId, 'Arn'] });
   });
 
   test('only CodeBuild in this account can assume the role', () => {

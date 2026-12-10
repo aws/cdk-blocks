@@ -77,12 +77,32 @@ export function buildCodeBuildRunnerStack(scope: cdk.App, props: CodeBuildRunner
 
   // Passed to the project, so CDK adds nothing of its own beyond the log
   // group it is given and the report group grant (no reports are created).
+  // The connection grant is inline on the role, not in the role's default
+  // policy: CodeBuild checks that the service role can use the connection when
+  // the project is created, and the project waits for the role but not for its
+  // default policy.
   const role = new iam.Role(stack, 'RunnerRole', {
     roleName: 'blocks-codebuild-runner',
     description: `Service role of the ${RUNNER_PROJECT_NAME} CodeBuild runners: build logs and the GitHub connection only`,
     assumedBy: new iam.ServicePrincipal('codebuild.amazonaws.com', {
       conditions: { StringEquals: { 'aws:SourceAccount': props.account } },
     }),
+    inlinePolicies: {
+      GitHubConnection: new iam.PolicyDocument({
+        statements: [
+          new iam.PolicyStatement({
+            sid: 'GitHubConnection',
+            actions: [
+              'codeconnections:GetConnection',
+              'codeconnections:GetConnectionToken',
+              'codestar-connections:GetConnection',
+              'codestar-connections:GetConnectionToken',
+            ],
+            resources: [props.connectionArn],
+          }),
+        ],
+      }),
+    },
   });
 
   const [owner, repo] = GITHUB_REPO.split('/');
@@ -125,18 +145,6 @@ export function buildCodeBuildRunnerStack(scope: cdk.App, props: CodeBuildRunner
   // The connection the project clones nothing with but reads the job from.
   const cfnProject = project.node.defaultChild as codebuild.CfnProject;
   cfnProject.addPropertyOverride('Source.Auth', { Type: 'CODECONNECTIONS', Resource: props.connectionArn });
-  role.addToPolicy(
-    new iam.PolicyStatement({
-      sid: 'GitHubConnection',
-      actions: [
-        'codeconnections:GetConnection',
-        'codeconnections:GetConnectionToken',
-        'codestar-connections:GetConnection',
-        'codestar-connections:GetConnectionToken',
-      ],
-      resources: [props.connectionArn],
-    }),
-  );
 
   new cdk.CfnOutput(stack, 'RunnerLabel', {
     value: `codebuild-${RUNNER_PROJECT_NAME}-\${{ github.run_id }}-\${{ github.run_attempt }}`,
