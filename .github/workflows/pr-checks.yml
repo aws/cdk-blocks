@@ -201,7 +201,13 @@ jobs:
   # script to build would pass every PR check and block the next release.
   release-install-check:
     name: Release Install Check
-    runs-on: ubuntu-latest
+    # A CodeBuild runner when the CODEBUILD_JOBS repository variable lists this
+    # job, never for a fork PR (see test-infra/codebuild-runner-stack.ts).
+    runs-on: >-
+      ${{ (contains(fromJSON(vars.CODEBUILD_JOBS || '[]'), 'release-install-check') &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) &&
+      fromJSON(format('["codebuild-cdk-blocks-ci-{0}-{1}","instance-size:large"]', github.run_id, github.run_attempt)) ||
+      'ubuntu-latest' }}
     timeout-minutes: 20
     env:
       HUSKY: '0'
@@ -227,7 +233,13 @@ jobs:
   # build-and-test-local below passes only when all of them succeeded.
   local-build:
     name: Local Build and Checks
-    runs-on: ubuntu-latest
+    # A CodeBuild runner when the CODEBUILD_JOBS repository variable lists this
+    # job, never for a fork PR (see test-infra/codebuild-runner-stack.ts).
+    runs-on: >-
+      ${{ (contains(fromJSON(vars.CODEBUILD_JOBS || '[]'), 'local-build') &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) &&
+      fromJSON(format('["codebuild-cdk-blocks-ci-{0}-{1}","instance-size:large"]', github.run_id, github.run_attempt)) ||
+      'ubuntu-latest' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -361,6 +373,11 @@ jobs:
       # out of its E2E trailer.
       - name: Test the E2E job selection
         run: node --test scripts/ci/e2e-selection.test.mjs
+
+      # The jobs that can run on the CodeBuild-hosted runners never do for a
+      # fork PR, and get no AWS credentials.
+      - name: Test the CodeBuild runner switch
+        run: node --test scripts/ci/codebuild-runners.test.mjs
 
       # Maps a PR, and each E2E Hosting leg, to its E2E account.
       - name: Test the E2E account slot
@@ -596,7 +613,13 @@ jobs:
 
   local-e2e:
     name: Local E2E
-    runs-on: ubuntu-latest
+    # A CodeBuild runner when the CODEBUILD_JOBS repository variable lists this
+    # job, never for a fork PR (see test-infra/codebuild-runner-stack.ts).
+    runs-on: >-
+      ${{ (contains(fromJSON(vars.CODEBUILD_JOBS || '[]'), 'local-e2e') &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) &&
+      fromJSON(format('["codebuild-cdk-blocks-ci-{0}-{1}","instance-size:large"]', github.run_id, github.run_attempt)) ||
+      'ubuntu-latest' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -669,7 +692,13 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository &&
       ((always() && (needs.detect-changes.result != 'success' || needs.local-build.result != 'success')) ||
        (success() && contains(fromJSON(needs.detect-changes.outputs.e2e-run), 'templates')))
-    runs-on: ubuntu-latest
+    # A CodeBuild runner when the CODEBUILD_JOBS repository variable lists this
+    # job, never for a fork PR (see test-infra/codebuild-runner-stack.ts).
+    runs-on: >-
+      ${{ (contains(fromJSON(vars.CODEBUILD_JOBS || '[]'), 'e2e-templates') &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) &&
+      fromJSON(format('["codebuild-cdk-blocks-ci-{0}-{1}","instance-size:large"]', github.run_id, github.run_attempt)) ||
+      'ubuntu-latest' }}
     timeout-minutes: 60
     steps:
       # Without Detect Changes' outputs the `if:` above would skip this job, and
