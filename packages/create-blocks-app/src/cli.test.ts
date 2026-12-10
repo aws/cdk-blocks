@@ -686,6 +686,56 @@ describe('create-blocks-app auto-detection', () => {
     }
   });
 
+  it('lists cdk-blocks in an existing pnpm workspace file instead of package.json workspaces', () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), 'cba-pnpm-existing-'));
+    writeFileSync(join(tmpDir, 'package.json'), JSON.stringify({ name: 'pnpm-project', version: '1.0.0' }));
+    writeFileSync(join(tmpDir, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
+    writeFileSync(join(tmpDir, 'pnpm-workspace.yaml'), "packages:\n  - 'packages/*'\n");
+    try {
+      const result = run(['-y', '--skip-install'], tmpDir);
+      assert.strictEqual(result.exitCode, 0, result.stderr);
+      const pkg = JSON.parse(readFileSync(join(tmpDir, 'package.json'), 'utf-8'));
+      assert.strictEqual(pkg.workspaces, undefined, 'pnpm does not read package.json workspaces');
+      assert.strictEqual(
+        readFileSync(join(tmpDir, 'pnpm-workspace.yaml'), 'utf-8'),
+        "packages:\n  - 'packages/*'\n  - 'cdk-blocks'\n",
+      );
+      assert.match(result.stdout, /Modified pnpm-workspace\.yaml \(\+cdk-blocks\)/);
+      assert.match(result.stdout, /pnpm run sandbox\b/);
+      assert.doesNotMatch(result.stdout, /(^|\s)npm run /m);
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    }
+  });
+
+  it('scaffolds a fresh app for pnpm when the CLI runs under pnpm dlx', () => {
+    const parent = mkdtempSync(join(tmpdir(), 'cba-pnpm-fresh-'));
+    const appDir = join(parent, 'app');
+    try {
+      const result = run([appDir, '--skip-install'], parent, { npm_config_user_agent: 'pnpm/9.15.0 npm/? node/v22.12.0 darwin arm64' });
+      assert.strictEqual(result.exitCode, 0, result.stderr);
+      assert.strictEqual(readFileSync(join(appDir, 'pnpm-workspace.yaml'), 'utf-8'), "packages:\n  - 'cdk-blocks'\n");
+      assert.match(result.stdout, /^ {2}pnpm install$/m);
+      assert.match(result.stdout, /^ {2}pnpm run dev$/m);
+    } finally {
+      rmSync(parent, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    }
+  });
+
+  it('keeps npm for a fresh app when nothing names another package manager', () => {
+    const parent = mkdtempSync(join(tmpdir(), 'cba-npm-fresh-'));
+    const appDir = join(parent, 'app');
+    try {
+      const result = run([appDir, '--skip-install'], parent, { npm_config_user_agent: '' });
+      assert.strictEqual(result.exitCode, 0, result.stderr);
+      assert.strictEqual(existsSync(join(appDir, 'pnpm-workspace.yaml')), false);
+      assert.match(result.stdout, /^ {2}npm install$/m);
+      assert.match(result.stdout, /^ {2}npm run dev$/m);
+    } finally {
+      rmSync(parent, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    }
+  });
+
   it('does not add "type": "module" to root package.json', () => {
     const tmpDir = join(__dirname, '../.test-no-type-module');
     mkdirSync(tmpDir, { recursive: true });
