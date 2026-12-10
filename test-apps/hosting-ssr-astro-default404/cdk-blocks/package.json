@@ -16,6 +16,8 @@
     }
   },
   "dependencies": {
-    "astro": "^7.4.14"
+    "@playwright/test": "^1.65.2",
+    "astro": "^7.4.14",
+    "cookie": "^2.0.2"
   }
 }
