@@ -730,6 +730,40 @@ describe("validate-structure: native changesets", () => {
 	});
 });
 
+describe("validate-structure: empty changesets", () => {
+	// `changeset add --empty` writes "---\n---\n": a frontmatter block with no lines.
+	it("passes an empty native changeset", (t) => {
+		const dir = baseRepo(t);
+		commitPr(dir, {
+			"native/kotlin/package.json": pkgJson("aws-blocks-kotlin"),
+			"native/kotlin/.changeset/empty.md": "---\n---\n",
+		});
+
+		const { status, output } = guard(dir, "validate-structure");
+		assert.equal(status, 0, output);
+	});
+
+	it("passes an empty root changeset", (t) => {
+		const dir = baseRepo(t);
+		commitPr(dir, { ".changeset/empty.md": "---\n---\n" });
+
+		const { status, output } = guard(dir, "validate-structure");
+		assert.equal(status, 0, output);
+	});
+
+	it("still fails a changeset with no frontmatter", (t) => {
+		const dir = baseRepo(t);
+		commitPr(dir, {
+			"native/kotlin/package.json": pkgJson("aws-blocks-kotlin"),
+			"native/kotlin/.changeset/bare.md": "Generated clients now retry on 503.\n",
+		});
+
+		const { status, output } = guard(dir, "validate-structure");
+		assert.equal(status, 1, output);
+		assert.match(output, /bare\.md: missing or malformed frontmatter/);
+	});
+});
+
 describe("block-commit-prefix", () => {
 	const NATIVE = "aws-blocks-kotlin";
 
@@ -802,6 +836,37 @@ describe("block-commit-prefix", () => {
 
 		const { status, output } = guard(dir, "block-commit-prefix");
 		assert.equal(status, 1, output);
+	});
+
+	it("passes an empty native changeset", (t) => {
+		const dir = baseRepo(t);
+		commitPr(dir, { "native/kotlin/.changeset/empty.md": "---\n---\n" });
+
+		const { status, output } = guard(dir, "block-commit-prefix");
+		assert.equal(status, 0, output);
+	});
+
+	it("fails when this PR renames an existing changeset and adds a prefix to it", (t) => {
+		// Long enough that git pairs the two files as a rename (R) rather than D + A.
+		const prose = [
+			"The generated HTTP client now retries a request that fails with 503 Service Unavailable.",
+			"It backs off exponentially, starting at 200 ms, and gives up after three attempts.",
+			"Requests that are not idempotent are never retried, so a POST still fails on the first 503.",
+			"Set `retryPolicy = RetryPolicy.None` on the client builder to turn the behaviour off.",
+		].join("\n");
+		const dir = baseRepo(t, {
+			"native/kotlin/.changeset/retry-503.md": changeset({ [NATIVE]: "patch" }, `Generated clients now retry on 503.\n\n${prose}`),
+		});
+		commitPr(dir, {
+			"native/kotlin/.changeset/retry-503.md": null,
+			"native/kotlin/.changeset/http-retry.md": changeset({ [NATIVE]: "patch" }, `fix: generated clients now retry on 503.\n\n${prose}`),
+		});
+		const renames = execFileSync("git", ["diff", "--name-status", "origin/main"], { cwd: dir, encoding: "utf-8" });
+		assert.match(renames, /^R\d+\t/m, "fixture should exercise git's rename detection");
+
+		const { status, output } = guard(dir, "block-commit-prefix");
+		assert.equal(status, 1, output);
+		assert.match(output, /http-retry\.md/);
 	});
 
 	it("leaves root .changeset entries and the native README alone", (t) => {

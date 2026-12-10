@@ -463,13 +463,16 @@ const COMMIT_PREFIX = /^(feat|fix|chore|ci|docs|refactor|perf|test|build|style|r
  * the body becomes the entry in the native SDK's public CHANGELOG.md.
  */
 function changesetBody(content: string): string {
-	const frontmatterMatch = content.match(/^---\n[\s\S]*?\n---\n?/);
+	const frontmatterMatch = content.match(/^---\n(?:[\s\S]*?\n)?---(?:\n|$)/);
 	return frontmatterMatch ? content.slice(frontmatterMatch[0].length) : content;
 }
 
-/** native/<x>/.changeset/*.md files this PR adds or modifies (vs origin/main). Deletions are excluded. */
+/**
+ * native/<x>/.changeset/*.md files this PR adds or modifies (vs origin/main). Deletions are excluded.
+ * `--no-renames` reports a renamed changeset as an addition, so a rename can't carry a new prefix past the check.
+ */
 function getAddedOrModifiedNativeChangesets(): string[] {
-	return execFileSync("git", ["diff", "--name-only", "--diff-filter=AM", getMergeBase()], {
+	return execFileSync("git", ["diff", "--name-only", "--no-renames", "--diff-filter=AM", getMergeBase()], {
 		cwd: ROOT,
 		encoding: "utf-8",
 	})
@@ -555,13 +558,14 @@ function validateChangesetDir(dir: string, validNames: Set<string>, label: strin
 
 	for (const file of files) {
 		const content = readFileSync(join(dir, file), "utf-8");
-		const frontmatterMatch = content.match(/^---\n([\s\S]*?)\n---/);
+		// The block may be empty: `changeset add --empty` writes "---\n---\n".
+		const frontmatterMatch = content.match(/^---\n(?:([\s\S]*?)\n)?---(?:\n|$)/);
 		if (!frontmatterMatch) {
 			errors.push(`${label}/${file}: missing or malformed frontmatter (expected a leading '---' … '---' block).`);
 			continue;
 		}
 
-		for (const raw of frontmatterMatch[1].split("\n")) {
+		for (const raw of (frontmatterMatch[1] ?? "").split("\n")) {
 			const line = raw.trim();
 			if (line === "") continue; // blank lines / empty (--empty) changesets are fine
 

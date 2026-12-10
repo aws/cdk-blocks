@@ -82,10 +82,14 @@ jobs:
         id: swift-changes
         run: |
           # Sources, the package plugins (products consumers run) and the manifest.
+          # Version.swift is excluded: the release PR regenerates it after
+          # consuming every changeset, and "Version constant is current" in
+          # native-sdk-swift.yml already ties it to package.json.
           CHANGES=$(git diff --name-only origin/main...HEAD -- \
             'native/swift/Sources/**' \
             'native/swift/Plugins/**' \
-            'native/swift/Package.swift')
+            'native/swift/Package.swift' \
+            ':(exclude)native/swift/Sources/BlocksRuntime/Version.swift')
           if [ -n "$CHANGES" ]; then
             echo "Changes that need a Swift changeset:"
             echo "$CHANGES"

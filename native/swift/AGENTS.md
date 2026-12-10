@@ -150,7 +150,7 @@ Nothing checks this: `changeset-guard.ts block-major` reads only the root `.chan
 
 The changeset text becomes the entry in the public `CHANGELOG.md`, so write it for app developers and don't start it with a commit prefix such as `fix:` or `feat(swift):`. `changeset-guard.ts block-commit-prefix` fails a PR whose native changeset starts with one.
 
-`changeset-check-native.yml` requires a changeset when a PR touches `Sources/`, `Plugins/` or `Package.swift`. If a change there reaches no app (a comment, say), add an empty changeset with `npx changeset add --empty` from `native/swift`. It satisfies the gate and releases nothing.
+`changeset-check-native.yml` requires a changeset when a PR touches `Sources/`, `Plugins/` or `Package.swift`, except the generated `Sources/BlocksRuntime/Version.swift`. If a change there reaches no app (a comment, say), add an empty changeset with `npx changeset add --empty` from `native/swift`. It satisfies the gate and releases nothing.
 
 ## Common Workflows
 
