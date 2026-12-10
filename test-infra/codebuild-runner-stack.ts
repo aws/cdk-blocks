@@ -106,9 +106,10 @@ export function buildCodeBuildRunnerStack(scope: cdk.App, props: CodeBuildRunner
   });
 
   const [owner, repo] = GITHUB_REPO.split('/');
-  let jobs = codebuild.FilterGroup.inEventOf(codebuild.EventAction.WORKFLOW_JOB_QUEUED).andRepositoryNameIs(
-    `^${repo}$`,
-  );
+  // A repository webhook (the source below) only gets this repository's
+  // events. CodeBuild rejects a repository name filter on it: that filter is
+  // only for organization and global webhooks.
+  let jobs = codebuild.FilterGroup.inEventOf(codebuild.EventAction.WORKFLOW_JOB_QUEUED);
   if (props.allowedActorIds?.length) {
     jobs = jobs.andActorAccountIs(`^(${props.allowedActorIds.join('|')})$`);
   }

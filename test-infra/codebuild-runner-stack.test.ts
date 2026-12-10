@@ -41,12 +41,10 @@ describe('BlocksCodeBuildRunners', () => {
 
   test('the webhook takes only workflow jobs of this repository', () => {
     const { project } = synth();
-    assert.deepEqual(project.Properties.Triggers.FilterGroups, [
-      [
-        { Type: 'EVENT', Pattern: 'WORKFLOW_JOB_QUEUED' },
-        { Type: 'REPOSITORY_NAME', Pattern: '^cdk-blocks$' },
-      ],
-    ]);
+    // A repository webhook gets only this repository's events. CodeBuild
+    // rejects a REPOSITORY_NAME filter on it (organization and global only).
+    assert.deepEqual(project.Properties.Triggers.FilterGroups, [[{ Type: 'EVENT', Pattern: 'WORKFLOW_JOB_QUEUED' }]]);
+    assert.equal(project.Properties.Triggers.ScopeConfiguration, undefined);
     assert.equal(project.Properties.Source.Location, 'https://github.com/aws/cdk-blocks.git');
   });
 
