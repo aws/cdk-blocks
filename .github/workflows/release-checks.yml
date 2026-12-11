@@ -43,9 +43,9 @@ on:
       - scripts/ci/release-gate.test.mjs
       - scripts/ci/release-wiring.mjs
       - scripts/ci/release-wiring.test.mjs
-      - scripts/ci/_template-allow-failure.mjs
       - scripts/ci/templates-e2e.mjs
-      - scripts/ci/_template-allow-failure.test.mjs
+      - scripts/publish/**
+      - .changeset/config.json
 
 # A new commit cancels a PR's older run. Every workflow_run run is its own
 # group, so a run testing the current version head is never cancelled.
@@ -140,7 +140,7 @@ jobs:
       - run: npm ci --ignore-scripts
 
       - name: Test the publish gate and the wiring check
-        run: node --test scripts/ci/release-gate.test.mjs scripts/ci/release-wiring.test.mjs scripts/ci/_template-allow-failure.test.mjs
+        run: node --test scripts/ci/release-gate.test.mjs scripts/ci/release-wiring.test.mjs
 
       # On a PR that changes the gate: run it read-only against the last
       # Version Packages merge with this job's token (contents: read only). The
@@ -168,8 +168,5 @@ jobs:
       - name: Check internal dependency ranges and template pins
         run: node scripts/ci/release-wiring.mjs
 
-      # Every template must pass. For a template known to be broken on main,
-      # `--allow-failure <template>` (scripts/ci/_template-allow-failure.mjs)
-      # turns its failure into a warning until its fix lands.
       - name: Template E2E against the packed packages
         run: node scripts/ci/templates-e2e.mjs --skip-publish
