@@ -622,6 +622,49 @@ export function shouldCreditFrontendReady(
   );
 }
 
+/** What {@link findWindowsFrontendListeners} reads the machine with; injected for tests. */
+export interface WindowsListenerDeps {
+  listPids: (port: number) => number[];
+  processes: () => Promise<ReadonlyMap<number, WindowsProcess>>;
+  sleep: (ms: number) => Promise<void>;
+}
+
+/** The waits between looks for a frontend's Windows listeners: about a minute in all. */
+const WINDOWS_LISTENER_RETRY_MS = [1000, 2000, 4000, 8000, 15_000, 30_000];
+
+/**
+ * Windows: the processes of the tree under `root` that listen on `port`, by
+ * pid and creation time. One look can miss them on a busy machine: `netstat`
+ * or the CIM query times out, or the CIM query returns part of the process
+ * list. So it looks again after each wait in `retryMs`, while `keepLooking()`
+ * holds; [] once it gives up.
+ */
+export async function findWindowsFrontendListeners(
+  root: number,
+  port: number,
+  keepLooking: () => boolean,
+  deps: WindowsListenerDeps = {
+    listPids: (p) => findListenerPids(p),
+    processes: () => windowsProcessesAsync(),
+    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  },
+  retryMs: readonly number[] = WINDOWS_LISTENER_RETRY_MS,
+): Promise<FrontendListener[]> {
+  for (let attempt = 0; ; attempt++) {
+    const listening = deps.listPids(port);
+    if (listening.length > 0) {
+      const processes = await deps.processes();
+      const listeners = listening
+        .filter((pid) => descendsFrom(processes, pid, root))
+        .map((pid) => ({ pid, created: processes.get(pid)!.created }));
+      if (listeners.length > 0) return listeners;
+    }
+    if (attempt >= retryMs.length || !keepLooking()) return [];
+    await deps.sleep(retryMs[attempt]);
+    if (!keepLooking()) return [];
+  }
+}
+
 // ── Startup / EADDRINUSE port reclaim ──────────────────────────────────────
 
 /** A process holding a port that the dev server can't prove it started. */
@@ -1249,13 +1292,12 @@ export async function startDevServer(options: DevServerOptions) {
    */
   const recordWindowsFrontend = async (child: ChildProcess): Promise<void> => {
     const root = child.pid;
-    const listening = findListenerPids(frontendPort);
-    if (root === undefined || listening.length === 0) return;
-    const processes = await windowsProcessesAsync();
-    const listeners = listening
-      .filter((pid) => descendsFrom(processes, pid, root))
-      .map((pid) => ({ pid, created: processes.get(pid)!.created }));
-    if (listeners.length > 0 && child === frontendProcess && !isShuttingDown) recordFrontend({ listeners });
+    if (root === undefined) return;
+    const ours = () => child === frontendProcess && !isShuttingDown;
+    const listeners = await findWindowsFrontendListeners(root, frontendPort, ours);
+    if (!ours()) return;
+    if (listeners.length > 0) recordFrontend({ listeners });
+    else console.warn(`⚠️  Could not find the frontend's processes on port ${frontendPort}: \`${devStopCommand(port)}\` may leave them running.`);
   };
 
   const announceFrontendReady = async (child: ChildProcess | null, suffix = ''): Promise<void> => {

@@ -27,6 +27,7 @@ import {
   stopDevServer,
   ownsLeftoverFrontend,
   runsUnderTsxWatch,
+  findWindowsFrontendListeners,
 } from './dev-server.js';
 import {
   descendsFrom,
@@ -828,6 +829,70 @@ describe('Windows processes — CIM query, creation-time identity and ancestry',
     );
     assert.deepStrictEqual(record?.frontend, { port: 3100, listeners: [{ pid: 901, created: '134000000000000000' }] });
     assert.strictEqual(parsePidRecord(JSON.stringify({ pid: 7, ppid: 5, port: 3000, frontend: { port: 3100, listeners: [] } }))?.frontend, undefined);
+  });
+});
+
+describe('findWindowsFrontendListeners — the listeners a dev server records for its frontend', () => {
+  const proc = (pid: number, ppid: number, created: string): WindowsProcess => ({ pid, ppid, created, command: '' });
+  // The dev server (10) runs the frontend through cmd.exe (20), which runs Vite (30) on the port.
+  const tree = new Map([
+    [10, proc(10, 1, '100')],
+    [20, proc(20, 10, '200')],
+    [30, proc(30, 20, '300')],
+  ]);
+  /** Deps whose `netstat` and CIM query answer from the scripted lists in turn, and whose sleeps are recorded. */
+  const scripted = (pids: number[][], tables: Map<number, WindowsProcess>[]) => {
+    const sleeps: number[] = [];
+    let looks = 0;
+    let queries = 0;
+    return {
+      sleeps,
+      looks: () => looks,
+      deps: {
+        listPids: () => pids[Math.min(looks++, pids.length - 1)],
+        processes: async () => tables[Math.min(queries++, tables.length - 1)],
+        sleep: async (ms: number) => { sleeps.push(ms); },
+      },
+    };
+  };
+
+  it("returns the frontend tree's listeners, with their creation time, from the first look", async () => {
+    const s = scripted([[30]], [tree]);
+    assert.deepStrictEqual(await findWindowsFrontendListeners(20, 4610, () => true, s.deps), [{ pid: 30, created: '300' }]);
+    assert.deepStrictEqual(s.sleeps, []);
+  });
+
+  it('looks again when netstat finds no listener yet (or timed out on a busy machine)', async () => {
+    const s = scripted([[], [], [30]], [tree]);
+    assert.deepStrictEqual(await findWindowsFrontendListeners(20, 4610, () => true, s.deps, [5, 7, 9]), [{ pid: 30, created: '300' }]);
+    assert.deepStrictEqual(s.sleeps, [5, 7]);
+  });
+
+  it('looks again when the CIM query returns no process, or only part of the tree', async () => {
+    const partial = new Map([[30, proc(30, 20, '300')]]);
+    const s = scripted([[30]], [new Map(), partial, tree]);
+    assert.deepStrictEqual(await findWindowsFrontendListeners(20, 4610, () => true, s.deps, [5, 7, 9]), [{ pid: 30, created: '300' }]);
+    assert.deepStrictEqual(s.sleeps, [5, 7]);
+  });
+
+  it('never records a listener of another tree', async () => {
+    const foreign = new Map([...tree, [40, proc(40, 1, '400')]]);
+    const s = scripted([[40]], [foreign]);
+    assert.deepStrictEqual(await findWindowsFrontendListeners(20, 4610, () => true, s.deps, [5, 7]), []);
+    assert.deepStrictEqual(s.sleeps, [5, 7]);
+  });
+
+  it('gives up with no listener once every wait is spent', async () => {
+    const s = scripted([[]], [tree]);
+    assert.deepStrictEqual(await findWindowsFrontendListeners(20, 4610, () => true, s.deps, [5, 7]), []);
+    assert.strictEqual(s.looks(), 3);
+  });
+
+  it('stops looking once the frontend is no longer the one it looks for', async () => {
+    const s = scripted([[]], [tree]);
+    let ours = 2;
+    assert.deepStrictEqual(await findWindowsFrontendListeners(20, 4610, () => --ours > 0, s.deps, [5, 7, 9]), []);
+    assert.deepStrictEqual(s.sleeps, [5]);
   });
 });
 
