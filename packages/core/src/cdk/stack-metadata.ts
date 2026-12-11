@@ -52,6 +52,18 @@ export function isSandboxContext(scope: IConstruct): boolean {
 	return value === 'true' || value === true;
 }
 
+/** Characters AWS allows in a tag value: letters, numbers, spaces and _ . : / = + - @ */
+const TAG_VALUE = /^[\p{L}\p{N} _.:/=+\-@]{1,256}$/u;
+
+/**
+ * The CI workflow that deploys the stack, from CDK_BLOCKS_CI_WORKFLOW, so test cost can be split by workflow.
+ * Unset outside CI. A value a tag cannot hold is left out rather than failing the deploy.
+ */
+function ciWorkflowTag(): string | undefined {
+	const value = process.env.CDK_BLOCKS_CI_WORKFLOW?.trim();
+	return value && TAG_VALUE.test(value) ? value : undefined;
+}
+
 /**
  * Adds CDK Blocks identification metadata and a deployment-type tag to a CloudFormation stack.
  *
@@ -67,6 +79,7 @@ export function isSandboxContext(scope: IConstruct): boolean {
  *
  * Also applies a `blocks:deployment-type` tag (`sandbox` or `production`) to `stack`.
  * The mode is derived from the CDK context key `sandboxMode`.
+ * Also applies a `blocks:workflow` tag when the env var `CDK_BLOCKS_CI_WORKFLOW` holds a valid tag value.
  *
  * The `AWSBlocks` entry is enabled by default. It is omitted entirely, leaving any existing
  * `AWSToolsMetrics` value untouched, in any of these cases:
@@ -86,6 +99,8 @@ export function isSandboxContext(scope: IConstruct): boolean {
 export function addBlocksStackMetadata(stack: cdk.Stack): void {
 	const mode = isSandboxContext(stack) ? 'sandbox' : 'production';
 	cdk.Tags.of(stack).add('blocks:deployment-type', mode);
+	const workflow = ciWorkflowTag();
+	if (workflow) cdk.Tags.of(stack).add('blocks:workflow', workflow);
 
 	const rootStack = getRootStack(stack);
 	if (!isTemplateMetadataEnabled(rootStack)) return;

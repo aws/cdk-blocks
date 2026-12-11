@@ -269,6 +269,40 @@ describe('addBlocksStackMetadata', () => {
 		const stackArtifact = assembly.getStackByName(stack.stackName);
 		assert.strictEqual(stackArtifact.tags['blocks:deployment-type'], 'sandbox');
 	});
+
+	test('tags blocks:workflow from CDK_BLOCKS_CI_WORKFLOW', () => {
+		withEnv({ CDK_BLOCKS_CI_WORKFLOW: 'PR E2E Hosting' }, () => {
+			const app = new cdk.App();
+			const stack = new cdk.Stack(app, 'WorkflowStack');
+			addBlocksStackMetadata(stack);
+			const tags = app.synth().getStackByName(stack.stackName).tags;
+			assert.strictEqual(tags['blocks:workflow'], 'PR E2E Hosting');
+		});
+	});
+
+	test('no blocks:workflow tag without the variable', () => {
+		withEnv({ CDK_BLOCKS_CI_WORKFLOW: undefined }, () => {
+			const app = new cdk.App();
+			const stack = new cdk.Stack(app, 'NoWorkflowStack');
+			addBlocksStackMetadata(stack);
+			assert.strictEqual(app.synth().getStackByName(stack.stackName).tags['blocks:workflow'], undefined);
+		});
+	});
+
+	test('a workflow name a tag value cannot hold is left out', () => {
+		for (const value of ['', '   ', 'bad\nname', 'x'.repeat(257), 'emoji 🚀']) {
+			withEnv({ CDK_BLOCKS_CI_WORKFLOW: value }, () => {
+				const app = new cdk.App();
+				const stack = new cdk.Stack(app, 'BadWorkflowStack');
+				addBlocksStackMetadata(stack);
+				assert.strictEqual(
+					app.synth().getStackByName(stack.stackName).tags['blocks:workflow'],
+					undefined,
+					JSON.stringify(value),
+				);
+			});
+		}
+	});
 });
 
 const DISABLE_ENV = 'CDK_BLOCKS_DISABLE_TEMPLATE_METADATA';
