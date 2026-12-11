@@ -5,6 +5,7 @@ import type { IWidget } from 'aws-cdk-lib/aws-cloudwatch';
 import type * as ec2 from 'aws-cdk-lib/aws-ec2';
 import type * as elbv2 from 'aws-cdk-lib/aws-elasticloadbalancingv2';
 import type { IFunction } from 'aws-cdk-lib/aws-lambda';
+import type { IQueue } from 'aws-cdk-lib/aws-sqs';
 import type { ComputeType } from '../../common/compute-capabilities.js';
 import type { ScopeOptions } from '../../common/index.js';
 import { markBlocksOwned } from '../blocks-roles.js';
@@ -125,6 +126,17 @@ export abstract class ComputeBase extends Scope implements ComputeProvider {
 	 * concurrency. `undefined` for a serverless compute, which has no vCPU knob.
 	 */
 	readonly vcpu?: number;
+
+	/**
+	 * Register an SQS queue this compute drains with its own poller, so its
+	 * scaling can follow the queue's depth. Defined only on a compute whose
+	 * runtime polls its AsyncJob queues itself (a container compute) and
+	 * `undefined` on a serverless compute, which a Lambda event source feeds
+	 * instead. AsyncJob and CronJob read whether it is defined to choose how a
+	 * job's messages reach the compute, so a new self-polling compute needs no
+	 * change in either block.
+	 */
+	registerOwnedQueue?(queue: IQueue): void;
 
 	/**
 	 * Whether tracing has been enabled on this compute — flipped by
