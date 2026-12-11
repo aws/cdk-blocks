@@ -81,6 +81,17 @@ runs:
         fi
         echo "session-policy=$policy" >> "$GITHUB_OUTPUT"
 
+    - id: workflow-tag
+      name: Tag E2E stacks with the workflow
+      shell: bash
+      env:
+        WORKFLOW_NAME: ${{ github.workflow }}
+      run: |
+        # Stacks deployed by this job carry blocks:workflow, so test cost can be split by workflow
+        # (packages/core/src/cdk/stack-metadata.ts). One line only: GITHUB_ENV takes NAME=value lines.
+        name="${WORKFLOW_NAME//$'\n'/ }"
+        echo "CDK_BLOCKS_CI_WORKFLOW=${name}" >> "$GITHUB_ENV"
+
     - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
       with:
         role-to-assume: ${{ steps.pick.outputs.role-arn }}

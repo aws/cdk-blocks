@@ -382,6 +382,28 @@ describe('E2E credentials session policy', () => {
 
 	const list = (v) => [v ?? []].flat();
 
+	it('exports the workflow name for the stack tag', () => {
+		const step = steps.find((s) => s.id === 'workflow-tag');
+		assert.ok(step, 'expected a step with id workflow-tag');
+		// The name comes in through env, never through ${{ }} in the script.
+		assert.equal(step.env.WORKFLOW_NAME, '${{ github.workflow }}');
+		assert.doesNotMatch(step.run, /\$\{\{/);
+		for (const [name, expected] of [
+			['PR E2E Hosting', 'CDK_BLOCKS_CI_WORKFLOW=PR E2E Hosting\n'],
+			// One NAME=value line only: a newline in the name can't add a variable.
+			['A\nINJECTED=1', 'CDK_BLOCKS_CI_WORKFLOW=A INJECTED=1\n'],
+		]) {
+			const envFile = join(tmp, `workflow-env-${runs++}`);
+			writeFileSync(envFile, '');
+			const { status, stderr } = spawnSync('bash', ['-e', '-c', step.run], {
+				encoding: 'utf8',
+				env: { PATH: process.env.PATH, GITHUB_ENV: envFile, WORKFLOW_NAME: name },
+			});
+			assert.equal(status, 0, stderr);
+			assert.equal(readFileSync(envFile, 'utf8'), expected);
+		}
+	});
+
 	it('passes the session policy from the pick step to the role assumption', () => {
 		assert.ok(pick && assume, 'expected the pick step and the configure-aws-credentials step');
 		assert.equal(assume.with['inline-session-policy'], '${{ steps.pick.outputs.session-policy }}');
