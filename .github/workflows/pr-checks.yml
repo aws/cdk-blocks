@@ -119,7 +119,7 @@ jobs:
 
       # Inline, not .github/actions/npm-install: this job checks out the PR head,
       # so a local action would come from a head that may predate it.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: '.nvmrc'
           cache: npm
@@ -210,7 +210,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: '.nvmrc'
           cache: npm
@@ -270,6 +270,21 @@ jobs:
 
       - name: Build
         run: npm run build
+
+      # Build (Hosting) in pr-e2e-hosting.yml ships only untracked files and
+      # fails when the build rewrote a tracked one (a generated source committed
+      # stale). This catches it on every PR, fork PRs included, in the PR that
+      # causes it. The two files next build rewrites in the admin UI are left
+      # out: build:e2e, which Build (Hosting) runs, does not build the admin UI,
+      # and a Next.js bump that changes them should not fail this check.
+      - name: Check the build changed no tracked file
+        run: |
+          paths=(. ':!packages/admin-ui/next-env.d.ts' ':!packages/admin-ui/tsconfig.json')
+          if ! git diff --quiet -- "${paths[@]}"; then
+            echo "::error::The build changed tracked files; commit the regenerated files:"
+            git diff --name-only -- "${paths[@]}"
+            exit 1
+          fi
 
       - name: Check aws-blocks exports consistency
         run: npm run check:exports-consistency
@@ -362,7 +377,7 @@ jobs:
 
       # Deletes the stacks a cancelled or crashed E2E job leaves behind.
       - name: Test the E2E teardown
-        run: node --test scripts/ci/e2e-teardown.test.mjs scripts/ci/e2e-stack-wait.test.mjs
+        run: node --test scripts/ci/e2e-teardown.test.mjs scripts/ci/e2e-stack-wait.test.mjs scripts/ci/e2e-account-load.test.mjs
 
       # Retries the Amplify interop sandbox delete when CloudFormation gives up
       # on a throttled resource delete.
@@ -444,6 +459,12 @@ jobs:
       - name: Test the orphaned log group sweep
         run: node --test scripts/ci/sweep-log-groups.test.mjs
 
+      # The scheduled stack cleanup (cleanup-stacks.yml) deletes orphaned CloudFront
+      # response headers policies with this step; it must never delete one a stack
+      # still owns, such as a deploy's whose distribution isn't created yet.
+      - name: Test the orphaned response headers policy sweep
+        run: node --test scripts/ci/sweep-response-headers-policies.test.mjs
+
       - name: Test the unit test runner and sharding
         run: node --test scripts/test-unit.test.mjs scripts/ci/unit-test-shard.test.mjs
 
@@ -451,6 +472,10 @@ jobs:
       # cover every workspace npm ci installs.
       - name: Test the node_modules cache key and paths
         run: node --test scripts/ci/npm-install-cache.test.mjs
+
+      # Runs save-build's pack step with this runner's GNU tar.
+      - name: Test the build output pack
+        run: node --test scripts/ci/save-build.test.mjs
 
       - name: Pack for local registry
         run: npm run publish:local
@@ -685,7 +710,7 @@ jobs:
       # No npm ci: the driver (scripts/ci/templates-e2e.mjs) and the local
       # registry it serves dist-registry/ from use only Node built-ins, and each
       # scaffolded app installs its own dependencies from that registry.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: '.nvmrc'
 
@@ -765,7 +790,7 @@ jobs:
       # No npm ci: the driver (scripts/ci/templates-e2e.mjs) and the local
       # registry it serves dist-registry/ from use only Node built-ins, and each
       # scaffolded app installs its own dependencies from that registry.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: '.nvmrc'
 

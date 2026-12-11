@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from 'node:assert';
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, test } from 'node:test';
 import { isBlocksError, Scope } from '@aws-cdk-blocks/core';
@@ -128,6 +128,50 @@ describe('Secret (mock)', () => {
 		assert.ok(value !== null, 'generated secret should have a value before any put');
 		assert.strictEqual(typeof value, 'string');
 		assert.ok(value.length > 0);
+	});
+
+	test("generate:true seeds a value from Secrets Manager's default character set", async () => {
+		// Secrets Manager's generator defaults: 32 characters, upper and lower case
+		// letters, digits and punctuation, with at least one of each. A URL-safe
+		// value locally let code that skips encoding work in `npm run dev` and fail
+		// on AWS.
+		const punctuation = '!"#$%&\'()*+,-./:;<=>?@[\\]^_`{|}~';
+		const scope = freshScope();
+		const seenPunctuation = new Set<string>();
+		for (let i = 0; i < 20; i++) {
+			const value = await new Secret(scope, `generated-${i}`, { generate: true }).get();
+			assert.ok(value !== null);
+			assert.strictEqual(value.length, 32);
+			const chars = [...value];
+			assert.ok(
+				chars.some((c) => c >= 'A' && c <= 'Z'),
+				`no upper-case letter in ${value}`,
+			);
+			assert.ok(
+				chars.some((c) => c >= 'a' && c <= 'z'),
+				`no lower-case letter in ${value}`,
+			);
+			assert.ok(
+				chars.some((c) => c >= '0' && c <= '9'),
+				`no digit in ${value}`,
+			);
+			assert.ok(
+				chars.some((c) => punctuation.includes(c)),
+				`no punctuation in ${value}`,
+			);
+			for (const c of chars) {
+				assert.ok(
+					/[A-Za-z0-9]/.test(c) || punctuation.includes(c),
+					`unexpected character ${JSON.stringify(c)}`,
+				);
+				if (punctuation.includes(c)) seenPunctuation.add(c);
+			}
+		}
+		// Not only the two URL-safe marks base64url uses.
+		assert.ok(
+			[...seenPunctuation].some((c) => c !== '-' && c !== '_'),
+			'punctuation is limited to - and _',
+		);
 	});
 
 	test('generate:true does not overwrite an existing value on re-construction', async () => {
@@ -299,6 +343,50 @@ describe('Secret (mock)', () => {
 			await writable(scope, 'beta').put('b');
 			const parsed = JSON.parse(readFileSync(SETTINGS, 'utf8'));
 			assert.deepStrictEqual(parsed, { 'test-app-alpha': 'a', 'test-app-beta': 'b' });
+		});
+
+		// settings.json holds every setting and secret, and the sidecar holds every
+		// secret's history; reading a corrupt file as `{}` let the next put() drop
+		// all other keys. A corrupt file must throw and stay unchanged.
+		test('put() on a corrupt settings.json throws and leaves it unchanged', async () => {
+			const secret = writable(freshScope(), 'api-key');
+			mkdirSync(BB_DATA, { recursive: true });
+			const corrupt = '{"test-app-other": "keep-me"';
+			writeFileSync(SETTINGS, corrupt);
+
+			await assert.rejects(() => secret.put('v1'), /is not valid JSON/);
+			await assert.rejects(() => secret.get(), /is not valid JSON/);
+			assert.strictEqual(readFileSync(SETTINGS, 'utf8'), corrupt);
+		});
+
+		test('put() on a corrupt secret-versions.json throws and leaves both files unchanged', async () => {
+			const scope = freshScope();
+			await writable(scope, 'alpha').put('a');
+			const settingsBefore = readFileSync(SETTINGS, 'utf8');
+			const versions = join(BB_DATA, 'secret-versions.json');
+			writeFileSync(versions, 'not json{{{');
+
+			await assert.rejects(() => writable(scope, 'beta').put('b'), /is not valid JSON/);
+			assert.strictEqual(readFileSync(versions, 'utf8'), 'not json{{{');
+			assert.strictEqual(readFileSync(SETTINGS, 'utf8'), settingsBefore);
+		});
+
+		test('a secret-versions.json with a non-list value throws MockDataFileError, not a TypeError', async () => {
+			const scope = freshScope();
+			await writable(scope, 'alpha').put('a');
+			const versions = join(BB_DATA, 'secret-versions.json');
+			const wrongShape = '{"test-app-alpha": "not-a-list"}';
+			writeFileSync(versions, wrongShape);
+
+			await assert.rejects(
+				() => new Secret(scope, 'alpha').listVersions(),
+				(e: unknown) =>
+					e instanceof Error &&
+					e.name === 'MockDataFileError' &&
+					/invalid version list for "test-app-alpha"/.test(e.message),
+			);
+			await assert.rejects(() => writable(scope, 'beta').put('b'), /invalid version list/);
+			assert.strictEqual(readFileSync(versions, 'utf8'), wrongShape);
 		});
 	});
 
