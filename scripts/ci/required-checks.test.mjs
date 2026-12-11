@@ -86,8 +86,6 @@ const REQUIRED = {
 		},
 	},
 	'changeset-check.yml': { checks: ['Require changeset'], nothing: {}, everything: {} },
-	// E2E Sandbox and E2E Production in the merge queue, from the PRs' results.
-	'merge-queue.yml': { checks: ['E2E Production', 'E2E Sandbox'], nothing: {}, everything: {} },
 };
 
 // ---- A subset of the GitHub expression language -------------------------
