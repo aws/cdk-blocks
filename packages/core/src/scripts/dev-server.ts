@@ -34,7 +34,8 @@ import {
   lambdaPayloadTooLargeResponse,
   payloadTooLargeResponse,
 } from '../rpc.js';
-import { type ApiComputeType, rpcPathComputeType } from '../rpc-dispatch.js';
+import { rpcPathComputeType } from '../rpc-dispatch.js';
+import type { ComputeType } from '../common/compute-capabilities.js';
 
 import { redactToJson } from '../redact.js';
 import { isIpLiteral, isLoopbackHost, isWildcardHost } from '../common/loopback.js';
@@ -2368,7 +2369,7 @@ function handleApiRequest(
   method: string,
   dispatch: Dispatcher,
   bound: DevServerAddress,
-  rpcComputeType: (pathname: string) => ApiComputeType,
+  rpcComputeType: (pathname: string) => ComputeType,
 ): void {
   const isRpc = method === 'POST' && isRpcPath(url.pathname);
   if (isRpc || matchRoute(method, url.pathname)) {
