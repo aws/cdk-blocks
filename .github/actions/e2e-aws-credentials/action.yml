@@ -88,10 +88,13 @@ runs:
       shell: bash
       env:
         WORKFLOW_NAME: ${{ github.workflow }}
+        EVENT: ${{ github.event_name }}
       run: |
         # Stacks deployed by this job carry blocks:workflow, so test cost can be split by workflow
         # (packages/core/src/cdk/stack-metadata.ts). One line only: GITHUB_ENV takes NAME=value lines.
         name="${WORKFLOW_NAME//$'\n'/ }"
+        # Merge queue runs get their own value, so their cost is split from the PR runs'
+        if [ "$EVENT" = merge_group ]; then name="${name} - merge queue"; fi
         echo "CDK_BLOCKS_CI_WORKFLOW=${name}" >> "$GITHUB_ENV"
 
     - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0

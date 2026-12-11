@@ -387,17 +387,20 @@ describe('E2E credentials session policy', () => {
 		assert.ok(step, 'expected a step with id workflow-tag');
 		// The name comes in through env, never through ${{ }} in the script.
 		assert.equal(step.env.WORKFLOW_NAME, '${{ github.workflow }}');
+		assert.equal(step.env.EVENT, '${{ github.event_name }}');
 		assert.doesNotMatch(step.run, /\$\{\{/);
-		for (const [name, expected] of [
-			['PR E2E Hosting', 'CDK_BLOCKS_CI_WORKFLOW=PR E2E Hosting\n'],
+		for (const [name, event, expected] of [
+			['PR E2E Hosting', 'pull_request', 'CDK_BLOCKS_CI_WORKFLOW=PR E2E Hosting\n'],
+			// Merge queue runs get their own value, so their cost is split from the PR runs'.
+			['PR E2E', 'merge_group', 'CDK_BLOCKS_CI_WORKFLOW=PR E2E - merge queue\n'],
 			// One NAME=value line only: a newline in the name can't add a variable.
-			['A\nINJECTED=1', 'CDK_BLOCKS_CI_WORKFLOW=A INJECTED=1\n'],
+			['A\nINJECTED=1', 'pull_request', 'CDK_BLOCKS_CI_WORKFLOW=A INJECTED=1\n'],
 		]) {
 			const envFile = join(tmp, `workflow-env-${runs++}`);
 			writeFileSync(envFile, '');
 			const { status, stderr } = spawnSync('bash', ['-e', '-c', step.run], {
 				encoding: 'utf8',
-				env: { PATH: process.env.PATH, GITHUB_ENV: envFile, WORKFLOW_NAME: name },
+				env: { PATH: process.env.PATH, GITHUB_ENV: envFile, WORKFLOW_NAME: name, EVENT: event },
 			});
 			assert.equal(status, 0, stderr);
 			assert.equal(readFileSync(envFile, 'utf8'), expected);
