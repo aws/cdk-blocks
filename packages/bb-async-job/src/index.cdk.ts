@@ -10,7 +10,6 @@ import { EventSourceMapping, registerConfig, synthGuard, SHARED_HANDLER_TIMEOUT_
 import { resolvePerInstanceConcurrency } from '@aws-cdk-blocks/core';
 import { KVStore } from '@aws-cdk-blocks/bb-kv-store';
 import { LambdaCompute } from '@aws-cdk-blocks/bb-lambda-compute/cdk';
-import { ContainerCompute } from '@aws-cdk-blocks/bb-container-compute/cdk';
 import { sanitizeConfigKey } from '@aws-cdk-blocks/core/bb-utils';
 import { foreignComputeProblem } from '@aws-cdk-blocks/core/cdk/internal';
 import type { ScopeParent } from '@aws-cdk-blocks/core';
@@ -98,18 +97,19 @@ export class AsyncJob<T = unknown> extends BuildingBlockScope {
 		const maxBatchingWindowSeconds = options.maxBatchingWindowSeconds ?? 5;
 
 		// A AsyncJob's queue must be consumed by exactly one runtime. On a Lambda
-		// compute that's a native SQS event source (below); on a container compute
-		// the container's runtime self-starts an owner-matched poller (see
-		// index.aws.ts) — no event source is wired here. Any other compute type has
-		// no consumption path yet, so fail loud at synth rather than provision a
-		// queue nothing drains (submitted jobs would silently pile up). The brand
-		// checks (not `instanceof`) survive duplicate compute-package copies in one
-		// dependency tree.
+		// compute that's a native SQS event source (below); on a self-polling
+		// compute (one that defines `registerOwnedQueue`, such as a container
+		// compute) its runtime self-starts an owner-matched poller (see
+		// index.aws.ts) — no event source is wired here. Any other compute has no
+		// consumption path, so fail loud at synth rather than provision a queue
+		// nothing drains (submitted jobs would silently pile up). The brand check
+		// and the method check (not `instanceof`) survive duplicate compute-package
+		// copies in one dependency tree.
 		const compute = this.compute;
 		const foreign = foreignComputeProblem(this, compute);
 		if (foreign) throw blocksError(AsyncJobErrors.UnsupportedCompute, `AsyncJob "${this.fullId}" ${foreign}`);
 		const onLambda = LambdaCompute.isLambdaCompute(compute);
-		const onContainer = ContainerCompute.isContainerCompute(compute);
+		const onContainer = !onLambda && compute.registerOwnedQueue !== undefined;
 		if (!onLambda && !onContainer) {
 			throw blocksError(
 				AsyncJobErrors.UnsupportedCompute,
@@ -231,7 +231,7 @@ export class AsyncJob<T = unknown> extends BuildingBlockScope {
 			}
 
 			// Let the container's queue-depth autoscaling see this queue.
-			(compute as ContainerCompute).registerOwnedQueue(this.queue);
+			compute.registerOwnedQueue?.(this.queue);
 		}
 
 		// Same child id and options as the runtime entry points, so the provisioned
