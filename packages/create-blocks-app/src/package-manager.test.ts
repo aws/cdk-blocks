@@ -88,6 +88,15 @@ describe('pnpm-workspace.yaml', () => {
     assert.deepEqual(readPnpmPackages(yaml), { kind: 'list', entries: ['apps/*', 'libs/*', 'tools/cli'] });
   });
 
+  it('reads an unindented block list, which YAML and pnpm accept', () => {
+    assert.deepEqual(readPnpmPackages("packages:\n- 'apps/*'\n# tools\n- tools/cli\ncatalog:\n  a: 1\n"), { kind: 'list', entries: ['apps/*', 'tools/cli'] });
+  });
+
+  it('ends the list at an item with another indent, and rejects an item it cannot read', () => {
+    assert.deepEqual(readPnpmPackages("packages:\n  - 'apps/*'\n- 'libs/*'\n"), { kind: 'list', entries: ['apps/*'] });
+    assert.deepEqual(readPnpmPackages('packages:\n  - # empty\n'), { kind: 'unsupported' });
+  });
+
   it('tells a settings-only file from a packages entry it cannot read', () => {
     assert.deepEqual(readPnpmPackages('onlyBuiltDependencies:\n  - esbuild\n'), { kind: 'missing' });
     assert.deepEqual(readPnpmPackages(''), { kind: 'missing' });
@@ -130,6 +139,14 @@ describe('pnpm-workspace.yaml', () => {
       await readFile(join(dir, 'pnpm-workspace.yaml'), 'utf-8'),
       "packages:\n  - 'apps/*'\n  - 'apps/web/cdk-blocks'\n\ncatalog:\n  react: ^19\n",
     );
+  });
+
+  it('appends to an unindented list at its own indent', async () => {
+    const dir = await project({ 'pnpm-workspace.yaml': "packages:\n- 'apps/*'\ncatalog:\n  react: ^19\n" });
+    assert.equal(await ensurePnpmWorkspaceMember(dir, 'cdk-blocks'), 'add');
+    const yaml = await readFile(join(dir, 'pnpm-workspace.yaml'), 'utf-8');
+    assert.equal(yaml, "packages:\n- 'apps/*'\n- 'cdk-blocks'\ncatalog:\n  react: ^19\n");
+    assert.deepEqual(readPnpmPackages(yaml), { kind: 'list', entries: ['apps/*', 'cdk-blocks'] });
   });
 
   it('adds a packages list to a settings-only file, keeping its settings and line endings', async () => {

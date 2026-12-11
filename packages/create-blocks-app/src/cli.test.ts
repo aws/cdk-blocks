@@ -745,6 +745,25 @@ describe('create-blocks-app auto-detection', () => {
     }
   });
 
+  it('reads a pnpm monorepo root whose packages list is not indented', () => {
+    const root = mkdtempSync(join(tmpdir(), 'cba-pnpm-unindented-'));
+    const appDir = join(root, 'apps', 'web');
+    mkdirSync(appDir, { recursive: true });
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'monorepo', private: true }));
+    writeFileSync(join(root, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
+    writeFileSync(join(root, 'pnpm-workspace.yaml'), "packages:\n- 'apps/*'\n");
+    writeFileSync(join(appDir, 'package.json'), JSON.stringify({ name: 'web', version: '1.0.0' }));
+    try {
+      const result = run(['-y', '--skip-install'], appDir, { npm_config_user_agent: '' });
+      assert.strictEqual(result.exitCode, 0, result.stderr);
+      assert.strictEqual(readFileSync(join(root, 'pnpm-workspace.yaml'), 'utf-8'), "packages:\n- 'apps/*'\n- 'apps/web/cdk-blocks'\n");
+      assert.strictEqual(JSON.parse(readFileSync(join(appDir, 'package.json'), 'utf-8')).workspaces, undefined);
+      assert.match(result.stdout, /pnpm run sandbox\b/);
+    } finally {
+      rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    }
+  });
+
   it('gives the app its own pnpm-workspace.yaml under a parent file that does not list it', () => {
     const parent = mkdtempSync(join(tmpdir(), 'cba-pnpm-settings-'));
     const settingsOnly = 'onlyBuiltDependencies:\n  - esbuild\n';

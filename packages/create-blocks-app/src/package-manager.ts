@@ -77,20 +77,39 @@ export type PnpmPackages = { kind: 'list'; entries: string[] } | { kind: 'missin
 
 const PACKAGES_BLOCK = /^packages\s*:\s*(#.*)?$/;
 
+const ITEM = /^( *)-\s+(?:'([^']*)'|"([^"]*)"|([^#\s][^#]*?))\s*(?:#.*)?$/;
+
+/**
+ * The block list under the `packages:` key on line `start`: its last item line (`start` when it has
+ * none), the items' indent (YAML allows none, so `packages:` then `- 'apps/*'` is a list) and their
+ * values. Every item has the first item's indent, and the list ends at the first other line that is
+ * not blank or a comment. `undefined` when an item at that indent is not a scalar this CLI reads.
+ */
+function scanPackagesBlock(lines: string[], start: number): { last: number; indent: string | undefined; entries: string[] } | undefined {
+  let last = start;
+  let indent: string | undefined;
+  const entries: string[] = [];
+  for (let i = start + 1; i < lines.length; i++) {
+    if (/^\s*(#.*)?$/.test(lines[i])) continue;
+    const listIndent = indent ?? /^( *)-(\s|$)/.exec(lines[i])?.[1];
+    if (listIndent === undefined || !lines[i].startsWith(`${listIndent}-`)) break;
+    const item = ITEM.exec(lines[i]);
+    if (!item || item[1] !== listIndent) return undefined;
+    indent = listIndent;
+    entries.push(item[2] ?? item[3] ?? item[4]);
+    last = i;
+  }
+  return { last, indent, entries };
+}
+
 export function readPnpmPackages(yaml: string): PnpmPackages {
   const lines = yaml.split(/\r?\n/);
   const start = lines.findIndex((line) => PACKAGES_BLOCK.test(line));
   if (start === -1) {
     return lines.some((line) => /^["']?packages["']?\s*:/.test(line)) ? { kind: 'unsupported' } : { kind: 'missing' };
   }
-  const entries: string[] = [];
-  for (const line of lines.slice(start + 1)) {
-    if (/^\s*(#.*)?$/.test(line)) continue;
-    const item = /^\s+-\s+(?:'([^']*)'|"([^"]*)"|([^#\s][^#]*?))\s*(?:#.*)?$/.exec(line);
-    if (!item) break;
-    entries.push(item[1] ?? item[2] ?? item[3]);
-  }
-  return { kind: 'list', entries };
+  const block = scanPackagesBlock(lines, start);
+  return block ? { kind: 'list', entries: block.entries } : { kind: 'unsupported' };
 }
 
 /** Whether `member` (relative to the workspace root, `/` separators) is covered by the `packages` globs, with `!` exclusions. */
@@ -144,13 +163,9 @@ export async function ensurePnpmWorkspaceMember(root: string, member: string): P
   }
   const lines = current.split(/\r?\n/);
   const start = lines.findIndex((line) => PACKAGES_BLOCK.test(line));
-  let last = start;
-  for (let i = start + 1; i < lines.length; i++) {
-    if (/^\s+-\s+/.test(lines[i])) last = i;
-    else if (!/^\s*(#.*)?$/.test(lines[i])) break;
-  }
-  const indent = last === start ? '  ' : /^(\s*)-/.exec(lines[last])?.[1] ?? '  ';
-  lines.splice(last + 1, 0, `${indent}${item}`);
+  const block = scanPackagesBlock(lines, start);
+  if (!block) return 'unsupported';
+  lines.splice(block.last + 1, 0, `${block.indent ?? '  '}${item}`);
   await writeFile(file, lines.join(eol));
   return edit;
 }
