@@ -43,6 +43,15 @@ export type {
 export { LAMBDA_MAX_TIMEOUT_SECONDS, resolvePerInstanceConcurrency } from '../common/compute-capabilities.js';
 export type { ComputeApiIngress, ComputeDashboardSection, ComputeProvider } from './compute/compute.js';
 export { API_LISTENER_PORTS } from './api-vpc-link.js';
+// The internal load balancer each kind of load-balanced compute serves its API
+// namespaces from, and the per-namespace path rules on it.
+export {
+	addApiRoute,
+	API_RPC_LISTENER_PORT,
+	type ApiLoadBalancer,
+	type ApiLoadBalancerOptions,
+	getOrCreateApiLoadBalancer,
+} from './api-load-balancer.js';
 export { CONTAINER_HTTP_PORT, CONTAINER_READINESS_PORT, CONTAINER_SERVES_API_ENV } from '../constants.js';
 export { ComputeBase } from './compute/compute.js';
 // Enumerate the computes registered on a stack — the Dashboard BB's default
