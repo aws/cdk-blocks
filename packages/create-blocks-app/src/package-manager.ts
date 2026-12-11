@@ -37,23 +37,23 @@ export function fromUserAgent(userAgent: string | undefined): PackageManager | u
 }
 
 /**
- * The package manager of the project at `dir`. The project's own signals win, nearest folder first
- * (the `packageManager` field, then a lockfile or `pnpm-workspace.yaml`), walking up to the filesystem
- * root because a workspace's lockfile lives at its root. With none, the manager that ran this CLI
- * (`pnpm dlx`, `yarn dlx`, `bunx`, `npx`) is used, then npm.
+ * The package manager of a project, from the folders that decide it, nearest first: the app's own
+ * folder, then the workspace roots that list the app. In each, the `packageManager` field wins over a
+ * lockfile or `pnpm-workspace.yaml`. Other ancestors are not read, so a stray lockfile in a parent
+ * folder does not decide it. With no signal, the manager that ran this CLI (`pnpm dlx`, `yarn dlx`,
+ * `bunx`, `npx`) is used, then npm.
  */
 export async function detectPackageManager(
-  dir: string,
+  dirs: readonly string[],
   userAgent: string | undefined = process.env.npm_config_user_agent,
 ): Promise<PackageManager> {
-  for (let current = dir; ; current = dirname(current)) {
-    const pkg = await readFile(join(current, 'package.json'), 'utf-8').then((text) => JSON.parse(text), () => undefined);
+  for (const dir of dirs) {
+    const pkg = await readFile(join(dir, 'package.json'), 'utf-8').then((text) => JSON.parse(text), () => undefined);
     const declared = fromPackageManagerField(pkg?.packageManager);
     if (declared) return declared;
     for (const [file, pm] of LOCKFILES) {
-      if (await exists(join(current, file))) return pm;
+      if (await exists(join(dir, file))) return pm;
     }
-    if (dirname(current) === current) break;
   }
   return fromUserAgent(userAgent) ?? 'npm';
 }
@@ -69,21 +69,28 @@ export function runCommand(pm: PackageManager, script: string): string {
 }
 
 /**
- * The entries of the top-level `packages:` block list of a `pnpm-workspace.yaml`, or `undefined`
- * when the file has no such block list (an inline `[a, b]` list, an anchor, or no `packages` key).
+ * The top-level `packages` key of a `pnpm-workspace.yaml`: a block list (`list`), absent (`missing`,
+ * a settings-only file), or in a form this CLI does not read or edit (`unsupported`: an inline
+ * `[a, b]` list, an anchor, a quoted key).
  */
-export function readPnpmPackages(yaml: string): string[] | undefined {
+export type PnpmPackages = { kind: 'list'; entries: string[] } | { kind: 'missing' } | { kind: 'unsupported' };
+
+const PACKAGES_BLOCK = /^packages\s*:\s*(#.*)?$/;
+
+export function readPnpmPackages(yaml: string): PnpmPackages {
   const lines = yaml.split(/\r?\n/);
-  const start = lines.findIndex((line) => /^packages\s*:\s*(#.*)?$/.test(line));
-  if (start === -1) return undefined;
+  const start = lines.findIndex((line) => PACKAGES_BLOCK.test(line));
+  if (start === -1) {
+    return lines.some((line) => /^["']?packages["']?\s*:/.test(line)) ? { kind: 'unsupported' } : { kind: 'missing' };
+  }
   const entries: string[] = [];
   for (const line of lines.slice(start + 1)) {
     if (/^\s*(#.*)?$/.test(line)) continue;
-    const item = /^\s*-\s+(?:'([^']*)'|"([^"]*)"|([^#\s][^#]*?))\s*(?:#.*)?$/.exec(line);
+    const item = /^\s+-\s+(?:'([^']*)'|"([^"]*)"|([^#\s][^#]*?))\s*(?:#.*)?$/.exec(line);
     if (!item) break;
     entries.push(item[1] ?? item[2] ?? item[3]);
   }
-  return entries;
+  return { kind: 'list', entries };
 }
 
 /** Whether `member` (relative to the workspace root, `/` separators) is covered by the `packages` globs, with `!` exclusions. */
@@ -97,33 +104,53 @@ export function isPnpmWorkspaceMember(packages: string[], member: string): boole
   return included;
 }
 
-export type PnpmWorkspaceUpdate = 'created' | 'added' | 'already-member' | 'manual';
+/** The nearest `pnpm-workspace.yaml` from `dir` up, which is the one pnpm reads for an install in `dir`. */
+export async function nearestPnpmWorkspaceFile(dir: string): Promise<{ root: string; yaml: string } | undefined> {
+  for (let root = dir; ; root = dirname(root)) {
+    const yaml = await readFile(join(root, 'pnpm-workspace.yaml'), 'utf-8').catch(() => undefined);
+    if (yaml !== undefined) return { root, yaml };
+    if (dirname(root) === root) return undefined;
+  }
+}
+
+/** What {@link ensurePnpmWorkspaceMember} does to a `pnpm-workspace.yaml` (`undefined` when there is none). */
+export type PnpmWorkspaceEdit = 'create' | 'add' | 'add-packages' | 'already-member' | 'unsupported';
+
+export function planPnpmWorkspaceEdit(yaml: string | undefined, member: string): PnpmWorkspaceEdit {
+  if (yaml === undefined) return 'create';
+  const packages = readPnpmPackages(yaml);
+  if (packages.kind === 'unsupported') return 'unsupported';
+  if (packages.kind === 'missing') return 'add-packages';
+  return isPnpmWorkspaceMember(packages.entries, member) ? 'already-member' : 'add';
+}
 
 /**
- * Makes `member` (a folder relative to `root`) a pnpm workspace package. Creates `pnpm-workspace.yaml`
- * when `root` has none, appends the folder to its `packages:` list when it is not covered, and
- * returns `manual` without writing when the file's shape is one this function does not edit.
+ * Makes `member` (a folder relative to `root`) a pnpm workspace package: creates `pnpm-workspace.yaml`,
+ * appends a `packages` list to a settings-only file, or adds the folder to the existing list. Writes
+ * nothing for `already-member` or `unsupported`; callers check {@link planPnpmWorkspaceEdit} first.
  */
-export async function ensurePnpmWorkspaceMember(root: string, member: string): Promise<PnpmWorkspaceUpdate> {
+export async function ensurePnpmWorkspaceMember(root: string, member: string): Promise<PnpmWorkspaceEdit> {
   const file = join(root, 'pnpm-workspace.yaml');
   const current = await readFile(file, 'utf-8').catch(() => undefined);
-  if (current === undefined) {
-    await writeFile(file, `packages:\n  - '${member}'\n`);
-    return 'created';
-  }
-  const packages = readPnpmPackages(current);
-  if (!packages) return 'manual';
-  if (isPnpmWorkspaceMember(packages, member)) return 'already-member';
+  const edit = planPnpmWorkspaceEdit(current, member);
+  const item = `- '${member}'`;
+  if (edit === 'create') await writeFile(file, `packages:\n  ${item}\n`);
+  if (current === undefined || (edit !== 'add' && edit !== 'add-packages')) return edit;
   const eol = current.includes('\r\n') ? '\r\n' : '\n';
+  if (edit === 'add-packages') {
+    const separator = current === '' || current.endsWith('\n') ? '' : eol;
+    await writeFile(file, `${current}${separator}packages:${eol}  ${item}${eol}`);
+    return edit;
+  }
   const lines = current.split(/\r?\n/);
-  const start = lines.findIndex((line) => /^packages\s*:\s*(#.*)?$/.test(line));
+  const start = lines.findIndex((line) => PACKAGES_BLOCK.test(line));
   let last = start;
   for (let i = start + 1; i < lines.length; i++) {
-    if (/^\s*-\s+/.test(lines[i])) last = i;
+    if (/^\s+-\s+/.test(lines[i])) last = i;
     else if (!/^\s*(#.*)?$/.test(lines[i])) break;
   }
-  const indent = /^(\s*)-/.exec(lines[last])?.[1] ?? '  ';
-  lines.splice(last + 1, 0, `${indent}- '${member}'`);
+  const indent = last === start ? '  ' : /^(\s*)-/.exec(lines[last])?.[1] ?? '  ';
+  lines.splice(last + 1, 0, `${indent}${item}`);
   await writeFile(file, lines.join(eol));
-  return 'added';
+  return edit;
 }

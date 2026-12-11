@@ -12,6 +12,8 @@ import {
   fromUserAgent,
   installCommand,
   isPnpmWorkspaceMember,
+  nearestPnpmWorkspaceFile,
+  planPnpmWorkspaceEdit,
   readPnpmPackages,
   runCommand,
 } from './package-manager.js';
@@ -31,31 +33,37 @@ after(() => Promise.all(roots.map((dir) => rm(dir, { recursive: true, force: tru
 describe('detectPackageManager', () => {
   it('reads the packageManager field before any lockfile', async () => {
     const dir = await project({ 'package.json': '{"packageManager":"pnpm@9.1.0+sha512.abc"}', 'yarn.lock': '' });
-    assert.equal(await detectPackageManager(dir, undefined), 'pnpm');
+    assert.equal(await detectPackageManager([dir], undefined), 'pnpm');
   });
 
   it('finds each manager by its lockfile', async () => {
     for (const [file, pm] of [['pnpm-lock.yaml', 'pnpm'], ['yarn.lock', 'yarn'], ['bun.lock', 'bun'], ['bun.lockb', 'bun'], ['package-lock.json', 'npm']]) {
       const dir = await project({ 'package.json': '{}', [file]: '' });
-      assert.equal(await detectPackageManager(dir, 'pnpm/9 npm/? node/v22'), pm, file);
+      assert.equal(await detectPackageManager([dir], 'pnpm/9 npm/? node/v22'), pm, file);
     }
   });
 
-  it('finds the lockfile of an enclosing workspace root', async () => {
-    const root = await project({ 'package.json': '{}', 'pnpm-workspace.yaml': 'packages:\n  - apps/*\n', 'apps/web/package.json': '{}' });
-    assert.equal(await detectPackageManager(join(root, 'apps', 'web'), undefined), 'pnpm');
+  it('reads the folders it is given in order, the app before its workspace root', async () => {
+    const root = await project({ 'package.json': '{}', 'pnpm-lock.yaml': '', 'apps/web/package.json': '{"packageManager":"yarn@4.1.0"}' });
+    assert.equal(await detectPackageManager([join(root, 'apps', 'web'), root], undefined), 'yarn');
+    assert.equal(await detectPackageManager([join(root, 'apps'), root], undefined), 'pnpm');
+  });
+
+  it('does not read a folder it is not given, such as a parent with a stray lockfile', async () => {
+    const parent = await project({ 'package-lock.json': '', 'projects/app/package.json': '{}' });
+    assert.equal(await detectPackageManager([join(parent, 'projects', 'app')], 'pnpm/10.0.0 npm/? node/v22'), 'pnpm');
   });
 
   it('falls back to the manager that ran the CLI, then npm', async () => {
     const dir = await project({ 'package.json': '{}' });
-    assert.equal(await detectPackageManager(dir, 'yarn/4.1.0 npm/? node/v22.1.0 darwin arm64'), 'yarn');
-    assert.equal(await detectPackageManager(dir, undefined), 'npm');
-    assert.equal(await detectPackageManager(dir, 'something-else/1.0'), 'npm');
+    assert.equal(await detectPackageManager([dir], 'yarn/4.1.0 npm/? node/v22.1.0 darwin arm64'), 'yarn');
+    assert.equal(await detectPackageManager([dir], undefined), 'npm');
+    assert.equal(await detectPackageManager([dir], 'something-else/1.0'), 'npm');
   });
 
   it('ignores an unknown packageManager value', async () => {
     const dir = await project({ 'package.json': '{"packageManager":"deno@2"}', 'pnpm-lock.yaml': '' });
-    assert.equal(await detectPackageManager(dir, undefined), 'pnpm');
+    assert.equal(await detectPackageManager([dir], undefined), 'pnpm');
   });
 });
 
@@ -77,9 +85,14 @@ describe('commands', () => {
 describe('pnpm-workspace.yaml', () => {
   it('reads block lists with quotes and comments', () => {
     const yaml = "packages:\n  # apps\n  - 'apps/*'\n  - \"libs/*\" # shared\n  - tools/cli\ncatalog:\n  a: 1\n";
-    assert.deepEqual(readPnpmPackages(yaml), ['apps/*', 'libs/*', 'tools/cli']);
-    assert.equal(readPnpmPackages('catalog:\n  a: 1\n'), undefined);
-    assert.equal(readPnpmPackages("packages: ['a', 'b']\n"), undefined);
+    assert.deepEqual(readPnpmPackages(yaml), { kind: 'list', entries: ['apps/*', 'libs/*', 'tools/cli'] });
+  });
+
+  it('tells a settings-only file from a packages entry it cannot read', () => {
+    assert.deepEqual(readPnpmPackages('onlyBuiltDependencies:\n  - esbuild\n'), { kind: 'missing' });
+    assert.deepEqual(readPnpmPackages(''), { kind: 'missing' });
+    assert.deepEqual(readPnpmPackages("packages: ['a', 'b']\n"), { kind: 'unsupported' });
+    assert.deepEqual(readPnpmPackages('"packages":\n  - a\n'), { kind: 'unsupported' });
   });
 
   it('applies globs and exclusions', () => {
@@ -89,27 +102,51 @@ describe('pnpm-workspace.yaml', () => {
     assert.equal(isPnpmWorkspaceMember(['./cdk-blocks/'], 'cdk-blocks'), true);
   });
 
+  it('plans each edit without writing', () => {
+    assert.equal(planPnpmWorkspaceEdit(undefined, 'cdk-blocks'), 'create');
+    assert.equal(planPnpmWorkspaceEdit('onlyBuiltDependencies:\n  - esbuild\n', 'cdk-blocks'), 'add-packages');
+    assert.equal(planPnpmWorkspaceEdit("packages:\n  - 'apps/*'\n", 'cdk-blocks'), 'add');
+    assert.equal(planPnpmWorkspaceEdit("packages:\n  - '**'\n", 'cdk-blocks'), 'already-member');
+    assert.equal(planPnpmWorkspaceEdit("packages: ['apps/*']\n", 'cdk-blocks'), 'unsupported');
+  });
+
+  it('finds the nearest file from a folder up', async () => {
+    const root = await project({ 'pnpm-workspace.yaml': 'a', 'apps/web/pnpm-workspace.yaml': 'b', 'apps/api/package.json': '{}' });
+    assert.deepEqual(await nearestPnpmWorkspaceFile(join(root, 'apps', 'web')), { root: join(root, 'apps', 'web'), yaml: 'b' });
+    assert.deepEqual(await nearestPnpmWorkspaceFile(join(root, 'apps', 'api')), { root, yaml: 'a' });
+  });
+
   it('creates the file when the project has none', async () => {
     const dir = await project({});
-    assert.equal(await ensurePnpmWorkspaceMember(dir, 'cdk-blocks'), 'created');
+    assert.equal(await ensurePnpmWorkspaceMember(dir, 'cdk-blocks'), 'create');
     assert.equal(await readFile(join(dir, 'pnpm-workspace.yaml'), 'utf-8'), "packages:\n  - 'cdk-blocks'\n");
   });
 
   it('appends to an existing list and keeps everything else', async () => {
     const original = "packages:\n  - 'apps/*'\n\ncatalog:\n  react: ^19\n";
     const dir = await project({ 'pnpm-workspace.yaml': original });
-    assert.equal(await ensurePnpmWorkspaceMember(dir, 'apps/web/cdk-blocks'), 'added');
+    assert.equal(await ensurePnpmWorkspaceMember(dir, 'apps/web/cdk-blocks'), 'add');
     assert.equal(
       await readFile(join(dir, 'pnpm-workspace.yaml'), 'utf-8'),
       "packages:\n  - 'apps/*'\n  - 'apps/web/cdk-blocks'\n\ncatalog:\n  react: ^19\n",
     );
   });
 
-  it('leaves a file alone when the folder is covered or the list shape is unsupported', async () => {
+  it('adds a packages list to a settings-only file, keeping its settings and line endings', async () => {
+    const dir = await project({ 'pnpm-workspace.yaml': 'onlyBuiltDependencies:\r\n  - esbuild' });
+    assert.equal(await ensurePnpmWorkspaceMember(dir, 'cdk-blocks'), 'add-packages');
+    assert.equal(
+      await readFile(join(dir, 'pnpm-workspace.yaml'), 'utf-8'),
+      "onlyBuiltDependencies:\r\n  - esbuild\r\npackages:\r\n  - 'cdk-blocks'\r\n",
+    );
+    assert.deepEqual(readPnpmPackages(await readFile(join(dir, 'pnpm-workspace.yaml'), 'utf-8')), { kind: 'list', entries: ['cdk-blocks'] });
+  });
+
+  it('writes nothing when the folder is covered or the packages entry is unsupported', async () => {
     const covered = await project({ 'pnpm-workspace.yaml': "packages:\n  - '**'\n" });
     assert.equal(await ensurePnpmWorkspaceMember(covered, 'cdk-blocks'), 'already-member');
     const inline = await project({ 'pnpm-workspace.yaml': "packages: ['apps/*']\n" });
-    assert.equal(await ensurePnpmWorkspaceMember(inline, 'cdk-blocks'), 'manual');
+    assert.equal(await ensurePnpmWorkspaceMember(inline, 'cdk-blocks'), 'unsupported');
     assert.equal(await readFile(join(inline, 'pnpm-workspace.yaml'), 'utf-8'), "packages: ['apps/*']\n");
   });
 });
