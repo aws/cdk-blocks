@@ -259,7 +259,7 @@ included. Per status:
 | Status | Response |
 |---|---|
 | 500 | Usually the server's own response (an API route's JSON error, the framework's error page). A 500 that API Gateway answers in front of the server passes through as well: when Lambda rejects the invocation (for example because the function is throttled), the client gets the gateway's `{"message": "Internal server error"}` JSON. With `errorPages.serverError`, that page instead, on every path |
-| 501, 503 | The server's own response. A 503 that CloudFront generates itself (a CloudFront Function or Lambda@Edge execution error or limit, on the router, the middleware or a `runtime: 'edge'` route) carries CloudFront's default error body |
+| 501, 503 | The server's own response. A 503 that CloudFront generates itself (a CloudFront Function or Lambda@Edge execution error or limit, on the router, the middleware or a `runtime: 'edge'` route) carries CloudFront's default error body. The router's own 503 while its route table hasn't reached the edge has no body (below) |
 | 502, 504 | The built-in "Service Temporarily Unavailable" page, which CloudFront also uses when the server function fails, returns an invalid response or times out. A 502 or 504 body that the server or the backend sends itself is replaced too, for example the backend's `HandlerTimeoutError` RPC response, which then reaches the client without its name |
 
 The error caching minimum TTL is 0 for all of these statuses, so a response
@@ -268,6 +268,16 @@ without caching headers is not cached. A response that sets `max-age`,
 under [SSR caching & cache-key credentials](#ssr-caching--cache-key-credentials)).
 An app without a server maps 500, 502, 503 and 504 to `errorPages.serverError`
 when it sets one.
+
+Until the router's route table has reached an edge location, or when the edge
+can't read it, the CloudFront door's router answers
+the requests it routes with an empty `503 Service Unavailable`, `Cache-Control: no-store`
+and `Retry-After: 5`, with or without a server. CloudFront doesn't cache that
+response and doesn't replace it with an error page, so the site serves
+normally as soon as the routes arrive. On a site's first deploy this lasts for
+tens of seconds after the distribution starts serving: the deploy writes the
+route table to the CloudFront KeyValueStore last, and CloudFront then takes a
+few seconds to copy it to every edge location.
 
 Through `Hosting` (`@aws-cdk-blocks/core`), `errorPages` is not used when the
 framework build ships error pages of its own (for example an Astro or
@@ -575,8 +585,9 @@ from a file bucket. The same limits bind everything else these doors carry:
 - ALB: a Lambda target's request body and response are each capped at 1 MB,
   for server-rendered pages and API calls alike. The API forwarder returns text
   as UTF-8 (no base64 inflation) and times out after 30 seconds.
-- API Gateway: a 10 MB request payload, a 6 MB Lambda response, and a 29-second
-  integration timeout.
+- API Gateway: a request body somewhat under 6 MB (Lambda's invoke payload limit,
+  below API Gateway's 10 MB, binds for a Lambda behind it), a 6 MB Lambda
+  response, and a 29-second integration timeout.
 
 **ALB listener rules.** Consecutive paths bound for the same target share a
 rule: up to five path values (four alongside the stacked router's header
@@ -1334,6 +1345,41 @@ new HostingConstruct(stack, 'Hosting', {
 });
 ```
 
+### When a deploy fails or the stack is deleted
+
+CloudFormation deletes a bucket only when it is empty, so the stack empties the
+private bucket itself, every object version included, with the
+`Custom::S3AutoDeleteObjects` resource that `autoDeleteObjects` adds.
+
+In aws-cdk-lib that resource waits for the bucket policy, which carries its
+permissions. On this bucket the policy names the CloudFront distribution, so
+the resource would be created only after the distribution, minutes after the
+build was uploaded, and a first deploy that failed in between could not roll
+back: `ROLLBACK_FAILED` with "The bucket you tried to delete is not empty".
+`HostingConstruct` therefore gives the auto-delete function's role a policy of
+its own, `HostingBucketAutoDeleteAccess` (read the bucket's tags, list its
+object versions, delete them), and makes the resource wait for that policy
+instead. The resource then needs only the bucket, and every upload waits for
+it. When a first deploy fails after the upload, the rollback empties the bucket
+and deletes it.
+
+A deploy can also fail while the upload is still running, and that upload goes
+on writing. On the CloudFront door CloudFormation deletes the upload function
+and its role first, which takes about 20 seconds, and empties the bucket after
+that, so an upload that ends within that time leaves nothing behind. One that
+runs much longer can still write after the bucket was emptied, and so can any
+running upload on the other doors, where the bucket is emptied at once (the
+wait would delay their first deploy). The rollback then ends in
+`ROLLBACK_FAILED` with "The bucket you tried to delete is not empty".
+
+With `storage.retainOnDelete: true` the stack has no such resource. The bucket
+and its objects are kept when the stack is deleted, and when a first deploy
+fails.
+
+A stack in `ROLLBACK_FAILED` or `DELETE_FAILED` for that reason, also one that
+an earlier version left, can only be deleted: empty the bucket, all versions
+included, then delete the stack.
+
 ### Cache-Control on uploaded files
 
 On the CloudFront, ALB and API Gateway doors, each file uploaded from the
@@ -1826,7 +1872,7 @@ marker at synth, and there it accepts only `config()` or a plain string, never
 `IParameter` handle. The construct grants read through the handle and injects
 its locator, so `getSecret` / `getConfig` read it the same way.
 
-### Read — in your SSR / API / runtime code
+### Read — in your Hosting SSR / server code
 
 ```ts
 import { getSecret, getConfig } from '@aws-cdk-blocks/hosting';
@@ -1839,13 +1885,19 @@ const flags = await getConfig('FEATURE_FLAGS'); // SSM
   AWS.
 - Locally, put the value in `.env.local`. `npm run dev` and `npm run sandbox`
   load that file into the backend and do not load `.env`: with a value only
-  in `.env`, `getConfig` throws `no config reference found` and `getSecret`
-  throws `no secret reference found`.
+  in `.env`, both getters throw `no value found`.
 - Next.js SSR code under `next dev` also reads `.env`, because Next.js loads
   it.
 - On a deployed function the getter fetches and decrypts the value from its
   store and caches it for the life of the process, or for `cacheTtlSeconds`
   (a rotated value is then read without a redeploy).
+- Only the SSR/server functions Hosting deploys for your site get the store
+  locator and the read grant. The AWS CDK Blocks API backend
+  (`cdk-blocks/index.ts`) does not, and a sandbox does not deploy Hosting, so
+  there the getters see only `.env.local`. A static site has no Hosting
+  compute, so nothing reads the stored value. For a value your API code reads,
+  use the [`Secret`](../bb-secret/README.md) or
+  [`AppSetting`](../bb-app-setting/README.md) block.
 
 ### Type-safe keys (`hosting-typegen`)
 
