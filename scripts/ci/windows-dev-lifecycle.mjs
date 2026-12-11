@@ -104,8 +104,8 @@ export async function checkDevLifecycle(app, env, logDir) {
 			fail('dev task did not answer HTTP 200 within 120 s', session);
 		if (!(await waitFor(async () => (await status(`http://localhost:${PORT}/`)) === 200, 60_000)))
 			fail('the frontend did not answer through the dev server within 60 s', session);
-		// On Windows the dev server records its frontend's listeners once they listen (one CIM query).
-		if (!(await waitFor(() => (record()?.frontend?.listeners?.length ?? 0) > 0, 30_000)))
+		// On Windows the dev server records its frontend's listeners once they listen, and looks again for about a minute on a busy runner.
+		if (!(await waitFor(() => (record()?.frontend?.listeners?.length ?? 0) > 0, 120_000)))
 			fail(`the pidfile names no frontend listener: ${JSON.stringify(record())}`, session);
 	};
 	const stopped = async (session) => {
