@@ -52,8 +52,11 @@ export function isSandboxContext(scope: IConstruct): boolean {
 	return value === 'true' || value === true;
 }
 
-/** Characters AWS allows in a tag value: letters, numbers, spaces and _ . : / = + - @ */
-const TAG_VALUE = /^[\p{L}\p{N} _.:/=+\-@]{1,256}$/u;
+/**
+ * A safe subset of the characters AWS allows in a tag value: ASCII letters, numbers, spaces and _ . : / = + - @.
+ * Tags land on every taggable resource, and some services accept only ASCII tag values.
+ */
+const TAG_VALUE = /^[A-Za-z0-9 _.:/=+\-@]{1,256}$/;
 
 /**
  * The CI workflow that deploys the stack, from CDK_BLOCKS_CI_WORKFLOW, so test cost can be split by workflow.
@@ -91,7 +94,7 @@ function ciWorkflowTag(): string | undefined {
  *   `aws:cdk:version-reporting` set to `false`).
  *   Via the CDK CLI, use `--no-version-reporting` or `cdk.json`; `-c aws:cdk:version-reporting=false` is overridden.
  * The CLI telemetry opt-out, which is CDK's own (see `telemetry/cdk-consent.ts`), does not
- * affect it. The `blocks:deployment-type` tag is applied either way.
+ * affect it. The `blocks:deployment-type` and `blocks:workflow` tags are applied either way.
  *
  * @param stack - The CDK stack to annotate. May be a nested stack; the metadata is
  *   then written to its root stack.

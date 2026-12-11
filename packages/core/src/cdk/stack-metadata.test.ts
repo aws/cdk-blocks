@@ -289,8 +289,23 @@ describe('addBlocksStackMetadata', () => {
 		});
 	});
 
+	test('keeps valid workflow names, trimmed and at the length limit', () => {
+		for (const [value, expected] of [
+			['  PR E2E  ', 'PR E2E'],
+			['x'.repeat(256), 'x'.repeat(256)],
+			['a:b/c=d+e-f@g_h.i', 'a:b/c=d+e-f@g_h.i'],
+		]) {
+			withEnv({ CDK_BLOCKS_CI_WORKFLOW: value }, () => {
+				const app = new cdk.App();
+				const stack = new cdk.Stack(app, 'ValidWorkflowStack');
+				addBlocksStackMetadata(stack);
+				assert.strictEqual(app.synth().getStackByName(stack.stackName).tags['blocks:workflow'], expected);
+			});
+		}
+	});
+
 	test('a workflow name a tag value cannot hold is left out', () => {
-		for (const value of ['', '   ', 'bad\nname', 'x'.repeat(257), 'emoji 🚀']) {
+		for (const value of ['', '   ', 'bad\nname', 'x'.repeat(257), 'emoji 🚀', 'Café']) {
 			withEnv({ CDK_BLOCKS_CI_WORKFLOW: value }, () => {
 				const app = new cdk.App();
 				const stack = new cdk.Stack(app, 'BadWorkflowStack');
