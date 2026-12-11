@@ -29,13 +29,14 @@ import { join } from 'node:path';
 import type { ContainerScaling, ScalingSignal, ScopeParent } from '@aws-cdk-blocks/core';
 import { getConfigDeployment, getConfigLocation } from '@aws-cdk-blocks/core/cdk';
 import {
-	API_LISTENER_PORTS,
+	addApiRoute,
 	CONTAINER_HTTP_PORT,
 	CONTAINER_READINESS_PORT,
 	CONTAINER_SERVES_API_ENV,
 	ComputeBase,
 	type ComputeApiIngress,
 	getBlocksRoot,
+	getOrCreateApiLoadBalancer,
 	getOrCreateOnRoot,
 	getOrCreateVpc,
 	getVpcContext,
@@ -98,33 +99,12 @@ const CONTAINER_PORT = CONTAINER_HTTP_PORT;
 const READINESS_PORT = CONTAINER_READINESS_PORT;
 
 /**
- * Port of the listener every container compute's API namespaces share on the
- * backend's load balancer: the first port of core's listener range (the rest is
- * reserved for listeners a single compute owns).
- */
-const RPC_LISTENER_PORT = API_LISTENER_PORTS.min;
-
-/** Listener rule priorities ALB accepts. */
-const MAX_RULE_PRIORITY = 50_000;
-
-/** Listener rules an Application Load Balancer allows by default (an adjustable quota). */
-const DEFAULT_RULES_PER_LOAD_BALANCER = 100;
-
-/** Longest path pattern a listener rule condition accepts. */
-const MAX_PATH_PATTERN_LENGTH = 128;
-
-/**
  * How long the load balancer lets a stopping task's in-flight requests finish
  * before ECS sends it SIGTERM. Only the API Gateway VPC link reaches this load
  * balancer, and API Gateway cuts every call off at its 29 s integration timeout,
  * so 29 s plus a margin means a deploy or scale-in never cuts a call short.
  */
 const API_DEREGISTRATION_DELAY = cdk.Duration.seconds(35);
-
-/** Per-root registry keys for the shared API load balancer, its RPC listener, and the rule priorities taken on it. */
-const API_LOAD_BALANCER: unique symbol = Symbol.for('BLOCKS_CONTAINER_API_LOAD_BALANCER');
-const API_RPC_LISTENER: unique symbol = Symbol.for('BLOCKS_CONTAINER_API_RPC_LISTENER');
-const API_RULE_PRIORITIES: unique symbol = Symbol.for('BLOCKS_CONTAINER_API_RULE_PRIORITIES');
 
 /**
  * How long ECS waits after SIGTERM before force-killing the container: the Fargate
@@ -145,27 +125,6 @@ const BOOTSTRAP_FILE = 'bootstrap.mjs';
 /** SQS queue URLs an AsyncJob assigned to a container registers here so the compute's
  * queue-depth autoscaling can sum them. Keyed per compute via a Symbol on the instance. */
 const OWNED_QUEUES: unique symbol = Symbol.for('blocks:ContainerOwnedQueues');
-
-/** FNV-1a hash of a string — stable across processes and Node versions. */
-function hashPath(value: string): number {
-	let hash = 0x811c9dc5;
-	for (const char of value) {
-		hash = Math.imul(hash ^ char.charCodeAt(0), 0x01000193) >>> 0;
-	}
-	return hash;
-}
-
-/**
- * The path a listener rule's construct ID and priority are derived from: the
- * routed path with the `/cdk-blocks` prefix written as the pre-rename
- * `/aws-blocks`. Rules deployed before the rename keep their logical ID and
- * priority, so CloudFormation updates their path condition in place instead of
- * replacing them, which could fail with `PriorityInUse` if the replacement's
- * priority hashed onto a rule still deployed. The rule still matches `path`.
- */
-function ruleIdentityPath(path: string): string {
-	return path.startsWith('/cdk-blocks/') ? `/aws-blocks${path.slice('/cdk-blocks'.length)}` : path;
-}
 
 /**
  * `minInstances: 0` is safe only when something wakes the service and scale-in
@@ -463,35 +422,19 @@ export class ContainerCompute extends ComputeBase {
 		vpc: ec2.IVpc,
 		subnets: ec2.SubnetSelection,
 	): NonNullable<ContainerCompute['apiIngressInfo']> {
-		const loadBalancer = getOrCreateOnRoot(this, API_LOAD_BALANCER, (root) => {
-			const securityGroup = new ec2.SecurityGroup(root, 'BlocksApiLoadBalancerSg', {
-				vpc,
-				description: 'Blocks container API load balancer',
-				allowAllOutbound: false,
-			});
-			return new elbv2.ApplicationLoadBalancer(root, 'BlocksApiLoadBalancer', {
-				vpc,
-				internetFacing: false,
-				vpcSubnets: subnets,
-				securityGroup,
-				// Headers that aren't valid HTTP are dropped here, before they reach a task.
-				dropInvalidHeaderFields: true,
-			});
+		// The load balancer every container compute's API namespaces share, with one
+		// listener and a path rule per namespace (see core's api-load-balancer.ts).
+		// Its construct IDs are the ones this package used before the load balancer
+		// moved to core, so deployed stacks keep their load balancer.
+		const api = getOrCreateApiLoadBalancer(this, {
+			id: 'BlocksApiLoadBalancer',
+			vpc,
+			subnets,
+			description: 'Blocks container API load balancer',
+			computeKind: 'container',
+			ruleQuotaWarningId: '@aws-cdk-blocks/bb-container-compute:api-rule-quota',
 		});
-		// One listener for every container's API namespaces; a path rule per
-		// namespace forwards to its compute. Anything else — a path no container
-		// serves — gets a 404 from the load balancer itself.
-		const listener = getOrCreateOnRoot(this, API_RPC_LISTENER, () =>
-			loadBalancer.addListener('Rpc', {
-				port: RPC_LISTENER_PORT,
-				protocol: elbv2.ApplicationProtocol.HTTP,
-				open: false,
-				defaultAction: elbv2.ListenerAction.fixedResponse(404, {
-					contentType: 'application/json',
-					messageBody: JSON.stringify({ error: 'Not Found' }),
-				}),
-			}),
-		);
+		const { loadBalancer } = api;
 
 		container.addPortMappings({ containerPort: READINESS_PORT });
 		// Tells the image entry to serve the backend's API (see containerMainEntry).
@@ -550,75 +493,21 @@ export class ContainerCompute extends ComputeBase {
 
 		const routedPaths: string[] = [];
 		const routePath = (path: string) => {
-			if (path.length > MAX_PATH_PATTERN_LENGTH) {
-				throw new Error(
-					`API path '${path}' is ${path.length} characters; a load balancer rule matches at most ` +
-						`${MAX_PATH_PATTERN_LENGTH}. Shorten the namespace's export name.`,
-				);
-			}
-			// Scoped to the shared listener and named after the path alone
-			// (`/cdk-blocks/api/render` → `Route-aws-blocks-api-render`, keyed by
-			// {@link ruleIdentityPath}), so moving a namespace to another container
-			// compute updates the rule's target in place rather than replacing it — a
-			// new rule couldn't take the priority the old one still holds until
-			// CloudFormation deletes it.
-			const identity = ruleIdentityPath(path);
-			const rule = new elbv2.ApplicationListenerRule(listener, `Route${identity.replaceAll('/', '-')}`, {
-				listener,
-				priority: this.allocateRulePriority(path, identity, listener),
-				conditions: [elbv2.ListenerCondition.pathPatterns([path])],
-				action: elbv2.ListenerAction.forward([targetGroup]),
-			});
+			// Named after the path alone and placed on the shared listener, so moving a
+			// namespace to another container compute updates the rule's target in place
+			// (see core's addApiRoute).
+			const rule = addApiRoute(this, api, path, targetGroup);
 			// ECS rejects a target group no listener rule forwards to yet.
 			service.node.addDependency(rule);
 			routedPaths.push(path);
 		};
 
 		return {
-			ingress: { kind: 'load-balancer', loadBalancer, port: RPC_LISTENER_PORT, vpc, subnets, routePath },
+			ingress: { kind: 'load-balancer', loadBalancer, port: api.port, vpc, subnets, routePath },
 			loadBalancer,
 			targetGroup,
 			routedPaths,
 		};
-	}
-
-	/**
-	 * A listener rule priority for `path`, derived from the path alone, so a
-	 * namespace keeps its rule's priority across deploys whatever namespaces come
-	 * and go (renumbering would update rules in place, and two rules can't hold one
-	 * priority even mid-update). Two paths that hash to the same priority fail
-	 * synth: shifting one to a free priority would make it depend on its neighbours,
-	 * and break a later deploy that removes or adds one. Warns once the shared
-	 * listener passes the load balancer's default rule quota. The priority is
-	 * hashed from `identity` ({@link ruleIdentityPath}), so it is the one the path
-	 * had before the `/cdk-blocks` rename; collisions still name `path`.
-	 */
-	private allocateRulePriority(path: string, identity: string, listener: elbv2.ApplicationListener): number {
-		// Each priority keeps the path holding it and the path of the compute that routed it,
-		// so a collision names both namespaces and where each one runs.
-		const taken = getOrCreateOnRoot(
-			this,
-			API_RULE_PRIORITIES,
-			() => new Map<number, { path: string; compute: string }>(),
-		);
-		const priority = 1 + (hashPath(identity) % MAX_RULE_PRIORITY);
-		const holder = taken.get(priority);
-		if (holder !== undefined) {
-			throw new Error(
-				`API paths '${holder.path}' (compute '${holder.compute}') and '${path}' (compute '${this.node.path}') map to ` +
-					`the same load balancer rule priority (${priority}). Rename one of the two namespace exports.`,
-			);
-		}
-		taken.set(priority, { path, compute: this.node.path });
-		if (taken.size === DEFAULT_RULES_PER_LOAD_BALANCER + 1) {
-			cdk.Annotations.of(listener).addWarningV2(
-				'@aws-cdk-blocks/bb-container-compute:api-rule-quota',
-				`More than ${DEFAULT_RULES_PER_LOAD_BALANCER} container API namespaces share one load balancer, over its ` +
-					`default quota of ${DEFAULT_RULES_PER_LOAD_BALANCER} listener rules: request an increase of "Rules per ` +
-					'Application Load Balancer" before deploying.',
-			);
-		}
-		return priority;
 	}
 
 	/**
