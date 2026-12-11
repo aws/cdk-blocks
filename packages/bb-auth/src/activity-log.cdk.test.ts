@@ -76,13 +76,32 @@ describe('activityLog: Cognito exports user activity to an owned log group', () 
 		const pool = only(synth, 'AWS::Cognito::UserPool');
 		const group = activityGroup(synth);
 		const delivery = only(synth, 'AWS::Cognito::LogDeliveryConfiguration');
+		// The plain log-group ARN: the group's own `Arn` attribute ends in `:*`, which Cognito rejects
+		// on a deployed pool ("failed to satisfy constraint ... logGroupArn").
 		assert.deepStrictEqual(delivery.Properties, {
 			UserPoolId: { Ref: logicalIdOf(synth, pool) },
 			LogConfigurations: [
 				{
 					EventSource: 'userAuthEvents',
 					LogLevel: 'INFO',
-					CloudWatchLogsConfiguration: { LogGroupArn: { 'Fn::GetAtt': [logicalIdOf(synth, group), 'Arn'] } },
+					CloudWatchLogsConfiguration: {
+						LogGroupArn: {
+							'Fn::Join': [
+								'',
+								[
+									'arn:',
+									{ Ref: 'AWS::Partition' },
+									':logs:',
+									{ Ref: 'AWS::Region' },
+									':',
+									{ Ref: 'AWS::AccountId' },
+									':log-group:',
+									// The group's name, so the delivery is created after the group.
+									{ Ref: logicalIdOf(synth, group) },
+								],
+							],
+						},
+					},
 				},
 			],
 		});

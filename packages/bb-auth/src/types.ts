@@ -485,9 +485,9 @@ export interface CognitoAuthOptions extends AuthCommonOptions {
 	 * `sub` there, as in the `audit` records. Turning it on later updates the
 	 * pool in place: no user, session or token is affected. Turning it off
 	 * removes the threat-protection setting and the log group from the template;
-	 * whether Cognito then switches threat protection off has not been checked
-	 * on a deployed pool. Where the group is retained (the production preset),
-	 * turning it on again fails until the old group is deleted.
+	 * Cognito then switches threat protection off on the pool. Where the group
+	 * is retained (the production preset), turning it on again fails until the
+	 * old group is deleted.
 	 *
 	 * Only for a pool this block creates: a pool wrapped with `userPool` keeps
 	 * its owner's settings (synth refuses `activityLog` there), and on a

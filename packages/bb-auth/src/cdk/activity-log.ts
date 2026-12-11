@@ -21,7 +21,7 @@
  * @internal
  */
 
-import type * as cdk from 'aws-cdk-lib';
+import * as cdk from 'aws-cdk-lib';
 import * as cognito from 'aws-cdk-lib/aws-cognito';
 import * as logs from 'aws-cdk-lib/aws-logs';
 import type { Construct } from 'constructs';
@@ -90,13 +90,21 @@ export function provisionActivityLog(
 		// so the next deploy of a destroyed sandbox would fail to create it.
 		removalPolicy: settings.removalPolicy,
 	});
+	// Not `logGroup.logGroupArn`: it ends in `:*` (the form IAM wants), which Cognito's
+	// validator rejects. The delivery takes the plain log-group ARN.
+	const logGroupArn = cdk.Stack.of(scope).formatArn({
+		service: 'logs',
+		resource: 'log-group',
+		resourceName: logGroup.logGroupName,
+		arnFormat: cdk.ArnFormat.COLON_RESOURCE_NAME,
+	});
 	new cognito.CfnLogDeliveryConfiguration(scope, ACTIVITY_LOG_IDS.delivery, {
 		userPoolId: pool.userPoolId,
 		logConfigurations: [
 			{
 				eventSource: 'userAuthEvents',
 				logLevel: 'INFO',
-				cloudWatchLogsConfiguration: { logGroupArn: logGroup.logGroupArn },
+				cloudWatchLogsConfiguration: { logGroupArn },
 			},
 		],
 	});
