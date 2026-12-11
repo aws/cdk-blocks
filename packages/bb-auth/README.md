@@ -934,7 +934,8 @@ const auth = new Auth(scope, 'auth', { featurePlan: 'plus', activityLog: true })
 - **Threat protection runs in audit-only mode.** Cognito scores each sign-in but never blocks or challenges one, so sign-in behaves as before.
 - **What it covers:** username-password sign-in (the default `USER_PASSWORD_AUTH`) and managed login, including attempts that never reach this block. Cognito's threat protection doesn't score federated sign-ins, and its documentation doesn't list `users.authFlow: 'USER_AUTH'`.
 - **Where:** the log group `/aws/vendedlogs/cognito/<fullId>/user-activity`, which the CDK `Auth` exposes as `activityLogGroup` for metric filters. It keeps the stack's `logRetention` and follows the pool's removal policy.
-- **Turning it on or off** later updates the pool in place; no user, session or token is affected.
+- **Turning it on** later updates the pool in place; no user, session or token is affected. **Turning it off** removes the threat-protection setting, the delivery and the log group from the template. Whether Cognito then switches threat protection off itself hasn't been checked on a deployed pool, so confirm it in the console if it matters.
+- **Turning it on again after a production deploy** fails while the old log group exists. Under `BlocksPresets.production` the group is retained when the option is turned off and keeps its fixed name, so delete it first (or set `removalPolicy: 'destroy'`, which removes the group with the pool).
 - Synth refuses it on a pool wrapped with `userPool`, whose settings belong to its owner. On a `store: 'builtin'` block it is a compile error. Locally (`npm run dev`) it does nothing.
 
 ### Where each event is recorded

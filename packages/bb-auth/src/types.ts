@@ -482,8 +482,12 @@ export interface CognitoAuthOptions extends AuthCommonOptions {
 	 * The log group is `/aws/vendedlogs/cognito/<fullId>/user-activity`, kept for
 	 * the stack's `logRetention` and removed with the pool's removal policy; the
 	 * CDK `Auth` exposes it as `activityLogGroup`. Cognito identifies users by
-	 * `sub` there, as in the `audit` records. Turning it on or off later updates
-	 * the pool in place: no user, session or token is affected.
+	 * `sub` there, as in the `audit` records. Turning it on later updates the
+	 * pool in place: no user, session or token is affected. Turning it off
+	 * removes the threat-protection setting and the log group from the template;
+	 * whether Cognito then switches threat protection off has not been checked
+	 * on a deployed pool. Where the group is retained (the production preset),
+	 * turning it on again fails until the old group is deleted.
 	 *
 	 * Only for a pool this block creates: a pool wrapped with `userPool` keeps
 	 * its owner's settings (synth refuses `activityLog` there), and on a
