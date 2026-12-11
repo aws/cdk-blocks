@@ -626,7 +626,7 @@ export class ContainerCompute extends ComputeBase {
 	 * across every queue on the compute. Called by an AsyncJob assigned here.
 	 * @internal
 	 */
-	registerOwnedQueue(queue: sqs.IQueue): void {
+	override registerOwnedQueue(queue: sqs.IQueue): void {
 		const holder = this as unknown as { [OWNED_QUEUES]?: sqs.IQueue[] };
 		if (!holder[OWNED_QUEUES]) holder[OWNED_QUEUES] = [];
 		holder[OWNED_QUEUES].push(queue);

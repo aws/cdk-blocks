@@ -31,6 +31,7 @@ import { assertEveryRoleBoundedAndReported, ComputeBase, GUARD_BOUNDARY } from '
 import * as cdk from 'aws-cdk-lib';
 import { Template } from 'aws-cdk-lib/assertions';
 import type { IWidget } from 'aws-cdk-lib/aws-cloudwatch';
+import type { IQueue } from 'aws-cdk-lib/aws-sqs';
 import { CronJob, CronJobErrors } from './index.cdk.js';
 
 const lambdaFactory: DefaultComputeFactory = (root) => new LambdaCompute(root as never, 'DefaultCompute');
@@ -48,6 +49,14 @@ class FakeCompute extends ComputeBase {
 	}
 	protected tracingWidgets(): IWidget[][] {
 		return [];
+	}
+}
+
+/** A non-Lambda compute that drains its own queues, as a container compute does. */
+class FakePollingCompute extends FakeCompute {
+	readonly ownedQueues: IQueue[] = [];
+	override registerOwnedQueue(queue: IQueue): void {
+		this.ownedQueues.push(queue);
 	}
 }
 
@@ -166,6 +175,22 @@ describe('CronJob synth-time schedule validation', () => {
 		const stack = await makeStack('CronValid');
 		assert.doesNotThrow(() => new CronJob(stack, 'job', { schedule: 'rate(5 minutes)', handler: async () => {} }));
 		Template.fromStack(stack).resourceCountIs('AWS::Scheduler::Schedule', 1);
+	});
+
+	test('sends ticks to a queue on any compute that polls its own queues', async () => {
+		const stack = await makeStack('CronPollingCompute');
+		const scoped = new Scope('scoped', { parent: stack });
+		const polling = new FakePollingCompute('polling', { parent: stack });
+		scoped._compute = polling;
+		new CronJob(scoped, 'job', { schedule: 'rate(5 minutes)', handler: async () => {} });
+		assert.strictEqual(polling.ownedQueues.length, 1, "the runner's queue is registered with the compute");
+		const schedules = Template.fromStack(stack).findResources('AWS::Scheduler::Schedule');
+		const [schedule] = Object.values(schedules) as { Properties: { Target: { Arn: unknown } } }[];
+		assert.deepStrictEqual(
+			schedule?.Properties.Target.Arn,
+			stack.resolve(polling.ownedQueues[0]?.queueArn),
+			"the schedule targets the runner's queue",
+		);
 	});
 
 	test('rejects a non-Lambda compute at synth', async () => {
