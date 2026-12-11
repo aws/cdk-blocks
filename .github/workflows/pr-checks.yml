@@ -14,8 +14,11 @@ name: PR Checks
 # requires approval for fork PRs from users without write access.
 #
 # Switched to `pull_request` so PRs can test their own workflow changes.
-# E2E jobs additionally check github.event.pull_request.head.repo.full_name
+# On a PR, E2E jobs additionally check github.event.pull_request.head.repo.full_name
 # to skip for fork PRs (defense in depth — pull_request already blocks secrets).
+# In the merge queue they run for every PR, fork PRs included, with the e2e
+# environment: a PR joins the queue only once it is reviewed and approved, the
+# same point at which its code reaches main.
 # TODO: Verify with AppSec before making this repo public.
 #
 # With `pull_request`, GitHub reads this file from the PR's merge commit
@@ -46,7 +49,9 @@ on:
 # manually cleaned up in AWS.
 concurrency:
   # A merge group has no PR number. Its ref (gh-readonly-queue/main/pr-<n>-<sha>)
-  # is its own, so each merge group gets one run.
+  # is its own, so each merge group gets one run. When the queue rebuilds the
+  # groups behind a PR that left it, a PR's new group gets a new ref, so
+  # Cancel Superseded Merge Groups cancels the runs of its old one.
   group: pr-checks-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
@@ -151,6 +156,54 @@ jobs:
             echo "blocked=$(jq -c "$filter" <<<"$BLOCKED")"
             echo "run=$(jq -c "$filter" <<<"$RUN")"
           } >> "$GITHUB_OUTPUT"
+
+  # When the queue rebuilds the merge groups behind a PR that left it, each PR
+  # behind gets a new group with a new ref (gh-readonly-queue/main/pr-<n>-<sha>),
+  # and the runs of its old group would go on deploying, holding the account
+  # locks for up to 90 minutes. Concurrency groups can't key on the PR number
+  # here (an expression can't cut it out of the ref), so this job cancels the
+  # runs of this PR's older merge groups in all four PR workflows: runs on a
+  # gh-readonly-queue/main/pr-<n>- branch other than this run's, created
+  # before it. It checks out nothing, so no merge group code runs with its
+  # actions: write token. Tested in scripts/ci/merge-group-cancel.test.mjs.
+  cancel-superseded:
+    name: Cancel Superseded Merge Groups
+    if: github.event_name == 'merge_group'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Cancel the runs of this PR's older merge groups
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          HEAD_REF: ${{ github.event.merge_group.head_ref }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          branch=${HEAD_REF#refs/heads/}
+          if ! [[ $branch =~ ^gh-readonly-queue/[^/]+/pr-[0-9]+-[0-9a-f]+$ ]]; then
+            echo "::error::Unexpected merge group ref '$HEAD_REF'."
+            exit 1
+          fi
+          prefix=${branch%-*}-
+          created=$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID" --jq .created_at)
+          for status in queued waiting in_progress; do
+            gh api --paginate "repos/$GH_REPO/actions/runs?event=merge_group&status=$status&per_page=100" \
+              --jq '.workflow_runs[] | [.id, .head_branch, .created_at, .path] | @tsv'
+          done |
+            while IFS=$'\t' read -r id run_branch run_created path; do
+              case $path in
+                .github/workflows/pr-checks.yml | .github/workflows/pr-e2e.yml | \
+                  .github/workflows/pr-e2e-hosting.yml | .github/workflows/pr-e2e-compute.yml) ;;
+                *) continue ;;
+              esac
+              if [[ $run_branch == "$prefix"* && $run_branch != "$branch" && $run_created < "$created" ]]; then
+                echo "Cancelling run $id ($path on $run_branch), superseded by $branch."
+                gh run cancel "$id" || echo "::warning::Could not cancel run $id."
+              fi
+            done
 
   blocks-integrity:
     name: Blocks Package Integrity
@@ -448,6 +501,10 @@ jobs:
       # cancelled (GitHub counts a skipped required check as passing).
       - name: Test the required checks' failure paths
         run: node --test scripts/ci/required-checks.test.mjs
+
+      # Cancels the runs of a PR's older merge groups (cancel-superseded).
+      - name: Test the superseded merge group cancel
+        run: node --test scripts/ci/merge-group-cancel.test.mjs
 
       # The Hosting delete replay (scripts/ci/hosting-teardown-replay.mjs): its
       # log parser and quota model, against fixture logs (no GitHub calls).
