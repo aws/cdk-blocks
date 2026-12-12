@@ -43,7 +43,7 @@ CDK Blocks supports three compute types:
 | `serverless` | Pay-as-you-go, per-request, short-lived | `ephemeral`, `on-demand`, `function` | Lambda | today |
 | `container` | Long-running / long-lived process | `long-running`, `service`, `worker` | Fargate | today |
 | `vm` | An instance you manage | `virtual-machine`, `instance`, `dedicated` | EC2 | future |
-| `kubernetes` | Container orchestration on a cluster | `cluster`, `k8s`, `orchestrated` | EKS | future |
+| `kubernetes` | Container orchestration on a cluster | `cluster`, `k8s`, `orchestrated` | EKS Auto Mode | today |
 
 > **Open — type names.** These names are placeholders. We need terms for the
 > two shipping types that read as a consistent set with the future ones and don't
@@ -180,12 +180,13 @@ new AsyncJob(scope, 'reports', { compute: reports, timeoutSeconds: 60 * 30, hand
 The `options` parameter is a discriminated union on `type`, so each type offers only its own options and an unsupported attribute is a compile error:
 
 ```ts
-type ComputeType = 'serverless' | 'container'; // 'vm' and 'kubernetes' are reserved for a future release
+type ComputeType = 'serverless' | 'container' | 'kubernetes'; // 'vm' is reserved for a future release
 
 type ComputeOptions =
   | ({ type: 'serverless' } & ServerlessComputeOptions)
-  | ({ type: 'container' } & ContainerComputeOptions);
-  // vm and kubernetes added when they land
+  | ({ type: 'container' } & ContainerComputeOptions)
+  | ({ type: 'kubernetes' } & KubernetesComputeOptions);
+  // vm added when it lands
 ```
 
 ### Option 2 &mdash; type as a factory method

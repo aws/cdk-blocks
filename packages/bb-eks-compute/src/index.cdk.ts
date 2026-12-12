@@ -40,7 +40,6 @@
  */
 
 import { createHash } from 'node:crypto';
-import { KubectlV35Layer } from '@aws-cdk/lambda-layer-kubectl-v35';
 import type { ContainerScaling, ScopeParent } from '@aws-cdk-blocks/core';
 import { getConfigDeployment, getConfigLocation } from '@aws-cdk-blocks/core/cdk';
 import {
@@ -99,6 +98,7 @@ import {
 	type EksWorkloadRef,
 } from './observability.js';
 import type { EksComputeProps } from './types.js';
+import { loadKubectlLayer } from './kubectl-layer.js';
 
 export type { EksComputeProps } from './types.js';
 
@@ -244,11 +244,10 @@ export class EksCompute extends ComputeBase {
 	readonly [EKS_COMPUTE_BRAND] = true;
 
 	/**
-	 * A long-running container, like the container compute, until the customer
-	 * surface gets its own `kubernetes` type: local dev then gives its namespaces
-	 * the container request limit.
+	 * Kubernetes pods: a long-running compute like a container, so local dev gives
+	 * its namespaces the larger request limit.
 	 */
-	override readonly type = 'container' as const;
+	override readonly type = 'kubernetes' as const;
 	/** Each pod's vCPUs (from `cpu`), read by AsyncJob for per-CPU concurrency math. */
 	override readonly vcpu: number;
 
@@ -982,7 +981,7 @@ export class EksCompute extends ComputeBase {
 				endpointAccess: eks.EndpointAccess.PRIVATE,
 				defaultCapacityType: eks.DefaultCapacityType.AUTOMODE,
 				compute: { nodePools: ['system', 'general-purpose'] },
-				kubectlProviderOptions: { kubectlLayer: new KubectlV35Layer(root, 'BlocksEksKubectlLayer') },
+				kubectlProviderOptions: { kubectlLayer: new (loadKubectlLayer())(root, 'BlocksEksKubectlLayer') },
 				role: Role.fromRoleArn(root, 'BlocksEksClusterRoleRef', clusterRole.roleArn, { mutable: false }),
 			});
 			this.addObservability(root, cluster);
@@ -1084,11 +1083,13 @@ export class EksCompute extends ComputeBase {
 
 /** Reject pod sizes Kubernetes would refuse, so the failure names the compute at synth. */
 function validateSizing(path: string, cpu: number, memoryMiB: number | undefined, replicas: number | undefined): void {
-	if (!(cpu > 0) || !Number.isFinite(cpu)) {
-		throw new Error(`EKS compute '${path}': cpu must be a number above 0, got: ${cpu}`);
+	// Kubernetes counts CPU in millicores, so less than one rounds to nothing.
+	// `Compute` users set these as `size.vcpu` and `size.memory`.
+	if (!(cpu >= 0.001) || !Number.isFinite(cpu)) {
+		throw new Error(`EKS compute '${path}': cpu (size.vcpu) must be a number of 0.001 or more, got: ${cpu}`);
 	}
 	if (memoryMiB !== undefined && (!Number.isInteger(memoryMiB) || memoryMiB < 1)) {
-		throw new Error(`EKS compute '${path}': memoryMiB must be an integer of 1 or more, got: ${memoryMiB}`);
+		throw new Error(`EKS compute '${path}': memoryMiB (size.memory) must be an integer of 1 or more, got: ${memoryMiB}`);
 	}
 	if (replicas !== undefined && (!Number.isInteger(replicas) || replicas < 0)) {
 		throw new Error(`EKS compute '${path}': replicas must be an integer of 0 or more, got: ${replicas}`);

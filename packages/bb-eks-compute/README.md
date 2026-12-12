@@ -1,6 +1,12 @@
 # @aws-cdk-blocks/bb-eks-compute
 
-Internal package. You don't construct `EksCompute` yourself, and nothing resolves to it yet: the `kubernetes` compute type is not part of the customer surface. It is built only by direct construction, in tests and by the framework.
+The package behind `new Compute(scope, id, { type: 'kubernetes' })`. It is published as a dependency of `@aws-cdk-blocks/bb-compute`, but you don't construct `EksCompute` yourself: use `Compute` (see the [bb-compute README](../bb-compute/README.md)).
+
+An app with a `kubernetes` compute must install the optional peer dependency `@aws-cdk/lambda-layer-kubectl-v35`, which holds the kubectl tool CDK deploys the manifests with. Without it, synth throws an error that names the install command:
+
+```bash
+npm install --save-dev @aws-cdk/lambda-layer-kubectl-v35
+```
 
 `EksCompute` runs the backend as pods on an EKS Auto Mode cluster that AWS CDK Blocks creates in the backend's VPC:
 

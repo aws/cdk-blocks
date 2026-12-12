@@ -2,7 +2,7 @@
 
 Scheduled task execution backed by EventBridge Scheduler and Lambda, or a container compute for long-running jobs.
 
-**AWS services:** Amazon EventBridge Scheduler invoking AWS Lambda, or an Amazon SQS queue feeding a container `Compute`.
+**AWS services:** Amazon EventBridge Scheduler invoking AWS Lambda, or an Amazon SQS queue feeding a container or kubernetes `Compute`.
 
 **When to use:** Work that runs on a fixed schedule: cleanup, report generation, cache warming, data synchronization.
 

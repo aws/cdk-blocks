@@ -2,7 +2,7 @@
 
 Background job processing backed by SQS, run on Lambda or a container.
 
-**AWS services:** Amazon SQS, consumed by AWS Lambda or, on a container `Compute`, by Amazon ECS on AWS Fargate.
+**AWS services:** Amazon SQS, consumed by AWS Lambda or, on a container `Compute`, by Amazon ECS on AWS Fargate or, on a kubernetes `Compute`, by pods on Amazon EKS.
 
 **When to use:** Work that must not block the API response: sending email, processing an upload, generating a report.
 

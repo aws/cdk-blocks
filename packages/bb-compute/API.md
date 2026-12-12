@@ -24,9 +24,13 @@ export class Compute<K extends ComputeType = ComputeType> extends Scope implemen
 }
 
 // @public
-export type ComputeProps = ComputeOptions & {
+export type ComputeProps = (Exclude<ComputeOptions, {
+    type: 'kubernetes';
+}> & {
     logRetention?: RetentionDays;
-};
+}) | Extract<ComputeOptions, {
+    type: 'kubernetes';
+}>;
 
 // (No @packageDocumentation comment for this package)
 

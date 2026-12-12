@@ -103,7 +103,7 @@ export type AsyncJobOptions<T> = AsyncJobBaseOptions<T> &
 				 * per-handler wall-clock limit comes from this job's `timeoutSeconds`. In
 				 * local dev, compute assignment is transparent — the handler runs in-process.
 				 */
-				compute: ComputeProvider<'container'>;
+				compute: ComputeProvider<'container'> | ComputeProvider<'kubernetes'>;
 				/**
 				 * How many deliveries of this job run at once per instance, expressed
 				 * **per vCPU**. CDK Blocks multiplies by the compute's vCPU count for the

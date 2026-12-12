@@ -57,7 +57,7 @@ export class CronJob<T = void> extends Scope {
 		if (!onLambda && !onContainer) {
 			throw blocksError(
 				CronJobErrors.UnsupportedCompute,
-				`CronJob "${this.fullId}" runs only on a serverless or container compute, but resolves to ` +
+				`CronJob "${this.fullId}" runs only on a serverless, container or kubernetes compute, but resolves to ` +
 					`${compute.type} compute '${compute.node.path}' (its own \`compute\`, or its scope's).`,
 			);
 		}
