@@ -45,7 +45,7 @@ GitHub provides additional document on [forking a repository](https://help.githu
 After `npm ci` and `npm run build`, run `npm test` (or `npm run test:unit`) at the repository root. Each workspace still runs its own test script. The root runner gives the Node processes a temporary module compile cache for the duration of the suite; it never reuses test results. Set `NODE_DISABLE_COMPILE_CACHE=1` to turn it off. It is also off by default when collecting V8 coverage.
 
 ## Finding contributions to work on
-Looking at the existing issues is a great way to find something to contribute on. As our projects, by default, use the default GitHub issue labels (enhancement/bug/duplicate/help wanted/invalid/question/wontfix), looking at any 'help wanted' issues is a great place to start.
+Looking at the existing issues is a great way to find something to contribute on. Issues labelled 'help wanted' are a good place to start.
 
 
 ## Code of Conduct
@@ -67,10 +67,7 @@ The project has multiple documentation layers at different levels. Use these can
 | Repo README | Root `README.md` | GitHub repo landing page | GitHub visitors, potential contributors |
 | Contributor AGENTS file | Root `AGENTS.md` | GitHub repo | AI agents and humans contributing to the framework |
 
-- **Blocks README** is the primary reference for customers and agents working in an app. It ships with the npm package.
-- **Individual block docs** provide per-BB API details and are compiled into `packages/blocks/docs/` by the build.
-- **Contributor AGENTS file** (root `AGENTS.md`) is for contributors to the framework itself — not for app developers.
-- When adding docs, consider which audience you're writing for and place the file accordingly.
+When adding docs, consider which audience you're writing for and place the file accordingly.
 
 
 ## Security issue notifications

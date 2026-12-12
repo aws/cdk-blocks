@@ -23,7 +23,9 @@ import { fileURLToPath } from 'node:url';
  *  1. `src/parity.test.ts` — a table of cases run against the mock and against
  *     the AWS entry with the SDK stubbed, asserting the same named error or
  *     success (and, for success, the captured SDK input). See
- *     `packages/bb-file-bucket/src/parity.test.ts` for the model.
+ *     `packages/bb-file-bucket/src/parity.test.ts` for the model. The suite must
+ *     import both `./index.mock.js` and `./index.aws.js`: a file that imports
+ *     only one runs every case against a single entry and compares nothing.
  *  2. If `src/validation.ts` exists, both `index.mock.ts` and `index.aws.ts`
  *     import it, so shared validation is called from both entries.
  *
@@ -40,7 +42,7 @@ import { fileURLToPath } from 'node:url';
  * Run: node --test dist/mock-aws-parity.test.js
  */
 
-type Rule = 'paritySuite' | 'sharedValidation';
+type Rule = 'paritySuite' | 'comparesBothEntries' | 'sharedValidation';
 
 /**
  * The one place a BB may be exempted from a rule. Every entry says why, and
@@ -50,6 +52,10 @@ const PARITY_ALLOWLIST: Record<string, Partial<Record<Rule, string>>> = {
 	'bb-agent': {
 		paritySuite:
 			'Follow-up: both entries share AgentBase validation; the AWS dispatch adds a request schema and session-id limit the mock lacks. Open PR #1376 changes agent.ts and agent.aws.ts.',
+	},
+	'bb-auth': {
+		comparesBothEntries:
+			'Imports the AWS entry through ./test-support/aws-harness.js (makeAwsAuth), which wraps ./index.aws.js with the Cognito stubs.',
 	},
 	'bb-dashboard': { paritySuite: 'No runtime methods that take caller input.' },
 	'bb-database': { paritySuite: 'Open PRs #716, #1386 and #1432 rewrite both entries.' },
@@ -83,7 +89,13 @@ function mockReusesAwsEntry(mockSource: string): boolean {
 
 /** True when `source` imports or re-exports from `./validation.js`. */
 function importsValidation(source: string): boolean {
-	return /\bfrom\s+['"]\.\/validation\.js['"]/.test(source) || /\bimport\s*\(\s*['"]\.\/validation\.js['"]\s*\)/.test(source);
+	return importsModule(source, './validation.js');
+}
+
+/** True when `source` imports or re-exports from the relative module `specifier`. */
+function importsModule(source: string, specifier: string): boolean {
+	const quoted = `['"]${specifier.replace(/[.\\/]/g, '\\$&')}['"]`;
+	return new RegExp(`\\bfrom\\s+${quoted}`).test(source) || new RegExp(`\\bimport\\s*\\(\\s*${quoted}\\s*\\)`).test(source);
 }
 
 /** The rules a BB currently violates, ignoring the allowlist. */
@@ -93,6 +105,15 @@ function violations(name: string): Partial<Record<Rule, string>> {
 	if (mockReusesAwsEntry(readFileSync(join(src, 'index.mock.ts'), 'utf-8'))) return out;
 	if (!existsSync(join(src, 'parity.test.ts'))) {
 		out.paritySuite = `${name} has index.mock.ts and index.aws.ts but no src/parity.test.ts`;
+	} else {
+		const suite = readFileSync(join(src, 'parity.test.ts'), 'utf-8');
+		const missing = ['./index.mock.js', './index.aws.js'].filter((entry) => !importsModule(suite, entry));
+		if (missing.length > 0) {
+			out.comparesBothEntries =
+				`packages/${name}/src/parity.test.ts does not import ${missing.join(' or ')}, so it cannot compare the mock ` +
+				'with the AWS runtime. Import the block class from both ./index.mock.js and ./index.aws.js in that file ' +
+				'and run every case against both.';
+		}
 	}
 	if (existsSync(join(src, 'validation.ts'))) {
 		const mock = importsValidation(readFileSync(join(src, 'index.mock.ts'), 'utf-8'));
@@ -121,8 +142,13 @@ describe('mock and AWS entries enforce the same validation', () => {
 			assert.deepStrictEqual(
 				unexpected,
 				[],
-				'Add the missing piece (see docs/reference/building-block-structure.md#mock-and-aws-validation-parity), ' +
-					'or, if it is owned elsewhere, add an entry with a reason to PARITY_ALLOWLIST.',
+				`${unexpected.join('\n')}\n\n` +
+					`The mock and the AWS runtime of packages/${name} must reject the same input with the same named error. ` +
+					'Put caller-input checks in src/validation.ts and import and call them from both src/index.mock.ts and ' +
+					'src/index.aws.ts. Add src/parity.test.ts: one table of cases run against the mock and against the AWS ' +
+					'entry with the SDK client stubbed, asserting the same named error or success, plus the captured SDK ' +
+					'input on success and nothing sent on rejection. packages/bb-file-bucket/src/parity.test.ts is the model. ' +
+					'An exception needs an entry with a reason in PARITY_ALLOWLIST (packages/blocks/src/mock-aws-parity.test.ts).',
 			);
 		});
 	}

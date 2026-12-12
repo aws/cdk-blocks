@@ -371,6 +371,32 @@ jobs:
       - name: Check license headers
         run: npm run check:headers
 
+      # A contributor doc that cites a path the tree no longer has sends the
+      # reader, human or agent, to nothing.
+      - name: Test the doc-path check
+        run: node --test scripts/check-doc-paths.test.mjs
+
+      - name: Check repository paths cited in contributor docs
+        run: npm run check:doc-paths
+
+      # Templates and the comprehensive app are what a customer writes: a cast
+      # there hides a public type that is wrong. Existing casts are a ratchet.
+      - name: Test the cast check
+        run: node --test scripts/check-casts.test.mjs
+
+      - name: Check for new casts in customer-facing code
+        run: npm run check:casts
+
+      # JSDoc on an exported symbol is the hover documentation customers read.
+      - name: Test the JSDoc check
+        run: node --test scripts/check-jsdoc-kept.test.mjs
+
+      - name: Check that no exported symbol lost its JSDoc
+        run: npm run check:jsdoc
+
+      - name: Test the API report rules
+        run: npx tsx --test scripts/api-report-rules.test.ts
+
       - name: Build
         run: npm run build
 
@@ -558,6 +584,9 @@ jobs:
       - name: Test the Windows E2E scaffold teardown helper
         run: node --test scripts/ci/_scaffold-teardown.test.mjs
 
+      - name: Test the API report freshness check
+        run: node --test scripts/check-api-fresh.test.mjs
+
       - name: Check API backward compatibility
         run: npm run check:api
 
@@ -583,6 +612,11 @@ jobs:
       # Runs save-build's pack step with this runner's GNU tar.
       - name: Test the build output pack
         run: node --test scripts/ci/save-build.test.mjs
+
+      # `npm run check:pr` is this job and the changeset check for a contributor's
+      # machine; the test fails when its list of checks and this job's drift apart.
+      - name: Test the pre-PR check
+        run: node --test scripts/check-pr.test.mjs
 
       - name: Pack for local registry
         run: npm run publish:local

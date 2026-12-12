@@ -37,4 +37,4 @@ const user = await auth.requireAuth(ctx);
 
 - [aws-cdk-blocks](../blocks/README.md) - Main package with all Building Blocks
 - [create-blocks-app](../create-blocks-app/README.md) - Project scaffolding CLI
-- [Building block structure](../../docs/reference/building-block-structure.md) - File structure and patterns for a new Building Block
+- [create-block](../create-block/README.md) - Scaffold a new Building Block
