@@ -59,6 +59,13 @@ export { CONTAINER_HTTP_PORT, CONTAINER_READINESS_PORT, CONTAINER_SERVES_API_ENV
 export { containerMainEntry } from './container-code/bundle.js';
 export { bootstrapLauncher, bundleBackendCode, uploadCodeAssets } from './container-code/code-delivery.js';
 export {
+	assertSafeScaleToZero,
+	type ResolvedScaling,
+	resolveScalingSignals,
+	type ScalingSubject,
+	validateScaling,
+} from './container-code/scaling.js';
+export {
 	CUSTOM_IMAGE_APP_DIR,
 	DEFAULT_CONTAINER_APP_DIR,
 	DEFAULT_CONTAINER_IMAGE,
