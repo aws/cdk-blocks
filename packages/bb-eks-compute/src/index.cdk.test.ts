@@ -16,7 +16,12 @@ import { fileURLToPath } from 'node:url';
 import { AsyncJob } from '@aws-cdk-blocks/bb-async-job';
 import { LambdaCompute } from '@aws-cdk-blocks/bb-lambda-compute/cdk';
 import { BlocksPresets, BlocksStack, Scope } from '@aws-cdk-blocks/core/cdk';
-import { finalizeVpc, getOrCreateVpc } from '@aws-cdk-blocks/core/cdk/internal';
+import {
+	assertEveryRoleBoundedAndReported,
+	finalizeVpc,
+	GUARD_BOUNDARY,
+	getOrCreateVpc,
+} from '@aws-cdk-blocks/core/cdk/internal';
 import * as cdk from 'aws-cdk-lib';
 import { Match, Template } from 'aws-cdk-lib/assertions';
 import { EksCompute } from './index.cdk.js';
@@ -69,6 +74,11 @@ function replicasPatches(template: Template): { resource: string; apply: unknown
 			restore: JSON.parse(p.Properties.RestorePatchJson),
 		}),
 	);
+}
+
+/** How many EKS add-ons named `name` the template installs. */
+function addonCount(template: Template, name: string): number {
+	return Object.keys(template.findResources('AWS::EKS::Addon', { Properties: { AddonName: name } })).length;
 }
 
 /** A manifest's JSON with its CloudFormation joins flattened to placeholders, so it parses. */
@@ -174,12 +184,15 @@ describe('EksCompute — Auto Mode cluster in the backend VPC', () => {
 		const stack = await makeStack('EksTrustOnce');
 		new EksCompute(stack as never, 'a');
 		new EksCompute(stack as never, 'b');
-		const roles = Object.values(
-			Template.fromStack(stack as unknown as cdk.Stack).findResources('AWS::IAM::Role'),
-		) as Resource[];
-		const statements = roles.flatMap(
-			(r) => r.Properties.AssumeRolePolicyDocument.Statement as { Principal?: { Service?: unknown } }[],
-		);
+		// Only the shared execution role: the cluster's own add-on roles trust pods.eks too.
+		const roles = Template.fromStack(stack as unknown as cdk.Stack).findResources('AWS::IAM::Role') as Record<
+			string,
+			Resource
+		>;
+		const executionRoleId = stack.resolve((stack.executionRole.node.defaultChild as cdk.CfnElement).logicalId);
+		const statements = roles[executionRoleId].Properties.AssumeRolePolicyDocument.Statement as {
+			Principal?: { Service?: unknown };
+		}[];
 		assert.strictEqual(statements.filter((s) => s.Principal?.Service === 'pods.eks.amazonaws.com').length, 1);
 	});
 
@@ -451,7 +464,7 @@ describe('EksCompute — Auto Mode cluster in the backend VPC', () => {
 		compute.finalize();
 		const template = Template.fromStack(stack as unknown as cdk.Stack);
 		template.resourceCountIs('Custom::AWSCDK-EKS-HelmChart', 0);
-		template.resourceCountIs('AWS::EKS::Addon', 0);
+		assert.strictEqual(addonCount(template, 'metrics-server'), 0);
 		assert.ok(!('replicas' in (manifestObjects(template).find((o) => o.kind === 'Deployment')?.spec ?? {})));
 		// The fixed count is a patch after the Deployment, not part of its applied manifest.
 		assert.deepStrictEqual(replicasPatches(template), [
@@ -494,7 +507,7 @@ describe('EksCompute — Auto Mode cluster in the backend VPC', () => {
 		compute.finalize();
 		const template = Template.fromStack(stack as unknown as cdk.Stack);
 		// No CPU signal, so no metrics-server.
-		template.resourceCountIs('AWS::EKS::Addon', 0);
+		assert.strictEqual(addonCount(template, 'metrics-server'), 0);
 		const objects = manifestObjects(template);
 		const scaled = objects.find((o) => o.kind === 'ScaledObject');
 		assert.strictEqual(scaled?.spec.minReplicaCount, 0);
@@ -619,7 +632,7 @@ describe('EksCompute — Auto Mode cluster in the backend VPC', () => {
 		b.finalize();
 		const template = Template.fromStack(stack as unknown as cdk.Stack);
 		template.resourceCountIs('Custom::AWSCDK-EKS-HelmChart', 1);
-		template.resourceCountIs('AWS::EKS::Addon', 1);
+		assert.strictEqual(addonCount(template, 'metrics-server'), 1);
 		assert.strictEqual(manifestObjects(template).filter((o) => o.kind === 'ScaledObject').length, 2);
 	});
 
@@ -636,6 +649,88 @@ describe('EksCompute — Auto Mode cluster in the backend VPC', () => {
 		);
 		const idle = new EksCompute(stack as never, 'idle', { scaling: { minInstances: 0, maxInstances: 2 } });
 		assert.throws(() => idle.finalize(), /nothing would ever start a pod/);
+	});
+
+	test('ships container logs and pod metrics with the CloudWatch Observability add-on, once per cluster', async () => {
+		const stack = await makeStack('EksObservability');
+		new EksCompute(stack as never, 'a');
+		new EksCompute(stack as never, 'b');
+		const template = Template.fromStack(stack as unknown as cdk.Stack);
+		assert.strictEqual(addonCount(template, 'amazon-cloudwatch-observability'), 1);
+		const [addon] = Object.values(
+			template.findResources('AWS::EKS::Addon', { Properties: { AddonName: 'amazon-cloudwatch-observability' } }),
+		) as Resource[];
+		assert.strictEqual(addon.Properties.PodIdentityAssociations[0].ServiceAccount, 'cloudwatch-agent');
+		assert.deepStrictEqual(JSON.parse(addon.Properties.ConfigurationValues), {
+			applicationSignals: { enabled: false },
+			otlp: { enabled: false },
+			otelPrometheusMonitor: { enabled: false },
+		});
+		// The add-on writes to a log group created first, with a retention.
+		const [logGroupId] = Object.entries(template.findResources('AWS::Logs::LogGroup')).find(([, g]) =>
+			JSON.stringify(g.Properties?.LogGroupName ?? '').includes('/aws/containerinsights/'),
+		) ?? [undefined];
+		assert.ok(logGroupId, 'the application log group is created');
+		assert.ok(addon.DependsOn?.includes(logGroupId), 'the add-on waits for the log group');
+		template.hasResourceProperties('AWS::IAM::Role', {
+			Description: Match.stringLikeRegexp('CloudWatch agent'),
+			ManagedPolicyArns: Match.arrayWith([
+				Match.objectLike({ 'Fn::Join': Match.arrayWith([Match.arrayWith([':iam::aws:policy/CloudWatchAgentServerPolicy'])]) }),
+			]),
+			AssumeRolePolicyDocument: {
+				Statement: Match.arrayWith([
+					Match.objectLike({
+						Principal: { Service: 'pods.eks.amazonaws.com' },
+						Condition: Match.objectLike({ ArnLike: { 'aws:SourceArn': Match.anyValue() } }),
+					}),
+				]),
+			},
+		});
+	});
+
+	test("the dashboard section shows the compute's pods, API and logs", async () => {
+		const stack = await makeStack('EksDashboard');
+		const compute = new EksCompute(stack as never, 'api');
+		const titles = (): string[] =>
+			JSON.stringify(compute.dashboardSection('us-east-1')).match(
+				/Pod (CPU|Memory) Utilization|Pod Container Restarts|API (Requests|Latency|Pod Health)[^"]*|Recent Errors/g,
+			) ?? [];
+		assert.deepStrictEqual(titles().sort(), [
+			'Pod CPU Utilization',
+			'Pod Container Restarts',
+			'Pod Memory Utilization',
+			'Recent Errors',
+		]);
+		const ingress = compute.apiIngress();
+		assert.ok(ingress?.kind === 'load-balancer');
+		ingress.routePath('/cdk-blocks/api/orders');
+		assert.ok(titles().includes('API Pod Health'), 'API widgets once a path is routed');
+		const section = JSON.stringify(compute.dashboardSection('us-east-1'));
+		assert.match(section, /ContainerInsights/);
+		assert.match(section, /pod_cpu_utilization/);
+	});
+
+	test('under defaults.permissionsBoundary every role it creates carries the boundary and is in blocks-iam.json', async () => {
+		const outdir = mkdtempSync(join(tmpDir, 'boundary-'));
+		const app = new cdk.App({ outdir });
+		const stack = await BlocksStack.create(app, 'EksBoundary', {
+			backendHandlerPath: handlerPath,
+			backendCDKPath: backendPath,
+			defaults: { ...BlocksPresets.production, permissionsBoundary: GUARD_BOUNDARY },
+			defaultComputeFactory: (root: unknown) => new LambdaCompute(root as never, 'DefaultCompute'),
+		} as never);
+		const compute = new EksCompute(stack as never, 'worker', { scaling: { minInstances: 1, maxInstances: 3 } });
+		compute.apiIngress();
+		compute.finalize();
+		app.synth();
+		const blocksStack = stack as unknown as cdk.Stack;
+		const checked = assertEveryRoleBoundedAndReported(outdir, `${blocksStack.artifactId}.blocks-iam.json`);
+		for (const role of ['BlocksEksCluster', 'BlocksEksKedaOperatorRole', 'BlocksEksCloudWatchAgentRole']) {
+			assert.ok(
+				checked.some((r) => r.includes(role)),
+				`${role} was checked: ${checked}`,
+			);
+		}
 	});
 
 	test('rejects pod sizes Kubernetes would refuse', async () => {
