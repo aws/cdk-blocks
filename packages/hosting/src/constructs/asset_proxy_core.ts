@@ -6,7 +6,7 @@
  * (`alb_asset_proxy.ts`) and the API Gateway doors (`apigw_asset_proxy.ts`);
  * each wraps it in its own event / response envelope.
  *
- * `blocksServe(uri, headers)` answers one request path the way the CloudFront
+ * `blocksServe(uri, headers, isHead)` answers one request path the way the CloudFront
  * door does, with the app's rules matched by the edge router's own code (see
  * `proxy_rules.ts`):
  *
@@ -49,6 +49,7 @@
  *      of the same name wins. (Responses a door routes straight to the server
  *      or the backend don't pass the proxy.)
  *
+ * HEAD uses S3 metadata without opening a body stream or honoring Range.
  * It reads only the current build's prefix: a tab opened before a deploy that
  * lazily loads a chunk of the previous build gets a 404 (the CloudFront door's
  * skew protection does not apply here).
@@ -150,7 +151,8 @@ export const imagePathPrefixes = (prefixes: readonly string[] = []): string[] =>
 
 /**
  * The shared serving source (see the module doc): defines
- * `blocksServe(uri, headers)` (the request path and headers, any name case),
+ * `blocksServe(uri, headers, isHead)` (the request path, headers in any name
+ * case, and whether the method is HEAD),
  * which resolves to `{ statusCode, headers, body, isBase64Encoded }`.
  *
  * @param opts the prefix to strip, the SPA fallback, the app's rules and error pages, and `maxRangeBytes`, which must be a positive integer.
@@ -234,6 +236,15 @@ function decodePath(uri) {
   return decoded;
 }
 
+function objectMetadata(key, res) {
+  return {
+    contentType: res.ContentType || contentTypeFor(key),
+    cacheControl: res.CacheControl,
+    etag: res.ETag,
+    lastModified: res.LastModified ? new Date(res.LastModified).toUTCString() : undefined,
+  };
+}
+
 async function fetchKey(key, conditions) {
   const input = { Bucket: BUCKET, Key: key };
   if (conditions && conditions.ifNoneMatch) input.IfNoneMatch = conditions.ifNoneMatch;
@@ -243,11 +254,15 @@ async function fetchKey(key, conditions) {
   return {
     buf: await readStream(res.Body),
     contentRange: input.Range ? res.ContentRange : undefined,
-    contentType: res.ContentType || contentTypeFor(key),
-    cacheControl: res.CacheControl,
-    etag: res.ETag,
-    lastModified: res.LastModified ? new Date(res.LastModified).toUTCString() : undefined,
+    ...objectMetadata(key, res),
   };
+}
+
+function headObject(key, conditions) {
+  const input = { Bucket: BUCKET, Key: key };
+  if (conditions && conditions.ifNoneMatch) input.IfNoneMatch = conditions.ifNoneMatch;
+  if (conditions && conditions.ifModifiedSince) input.IfModifiedSince = conditions.ifModifiedSince;
+  return s3.send(new HeadObjectCommand(input));
 }
 
 // A missing key: NoSuchKey with list access, AccessDenied without (S3 hides
@@ -288,10 +303,7 @@ function singleRange(value) {
 // request's conditions (a matching If-None-Match is still a 304) and throws on
 // a missing file like the read.
 async function unsatisfiableRange(key, conditions, ifRange) {
-  const input = { Bucket: BUCKET, Key: key };
-  if (conditions.ifNoneMatch) input.IfNoneMatch = conditions.ifNoneMatch;
-  if (conditions.ifModifiedSince) input.IfModifiedSince = conditions.ifModifiedSince;
-  const head = await s3.send(new HeadObjectCommand(input));
+  const head = await headObject(key, conditions);
   const stored = { etag: head.ETag, lastModified: head.LastModified ? new Date(head.LastModified).toUTCString() : undefined };
   if (ifRange && !ifRangeMatches(ifRange, stored)) return null;
   const size = Number(head.ContentLength);
@@ -336,22 +348,25 @@ function secure(res) {
 
 // The error pages, read once per Lambda instance (the prefix is fixed per build).
 const ERROR_PAGES = {};
-async function errorResponse(statusCode) {
+async function errorResponse(statusCode, isHead) {
   const page = statusCode === 404 ? NOT_FOUND_PAGE : SERVER_ERROR_PAGE;
   if (page) {
     try {
-      if (!ERROR_PAGES[page]) ERROR_PAGES[page] = (await fetchKey(keyFor(page))).buf;
+      if (!ERROR_PAGES[page]) {
+        if (isHead) await headObject(keyFor(page));
+        else ERROR_PAGES[page] = (await fetchKey(keyFor(page))).buf;
+      }
       return {
         statusCode,
         headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache, no-store, must-revalidate' },
-        body: ERROR_PAGES[page].toString('base64'),
-        isBase64Encoded: true,
+        body: isHead ? '' : ERROR_PAGES[page].toString('base64'),
+        isBase64Encoded: !isHead,
       };
     } catch (e) {
       // The page itself is unreadable: fall back to the plain answer.
     }
   }
-  return plainResponse(statusCode, statusCode === 404 ? 'Not Found' : 'Internal Server Error');
+  return plainResponse(statusCode, isHead ? '' : (statusCode === 404 ? 'Not Found' : 'Internal Server Error'));
 }
 
 // Whether Accept-Encoding allows gzip: a \`gzip\` (or \`*\`) entry whose q is above 0
@@ -442,17 +457,17 @@ function blocksImageSource(requestUri, query) {
   return { uri: src.charAt(0) === '/' ? src : '/' + src };
 }
 
-async function blocksServe(requestUri, requestHeaders) {
-  return secure(await serveUri(requestUri, requestHeaders));
+async function blocksServe(requestUri, requestHeaders, isHead) {
+  return secure(await serveUri(requestUri, requestHeaders, isHead));
 }
 
-async function serveUri(requestUri, requestHeaders) {
+async function serveUri(requestUri, requestHeaders, isHead) {
   const redirect = blocksRedirect(requestUri);
   if (redirect) {
     return { statusCode: redirect.statusCode, headers: { location: redirect.location }, body: '', isBase64Encoded: false };
   }
   const path = decodePath(requestUri);
-  if (path === null) return plainResponse(400, 'Bad Request');
+  if (path === null) return plainResponse(400, isHead ? '' : 'Bad Request');
   const req = lowerHeaders(requestHeaders);
   const key = keyFor(resolveIndex(stripBasePath(path, STRIP_PREFIX), SPA_FALLBACK));
   const gzip = acceptsGzip(req['accept-encoding']);
@@ -463,11 +478,14 @@ async function serveUri(requestUri, requestHeaders) {
     ifNoneMatch,
     ifModifiedSince: ifModifiedSince && !isNaN(ifModifiedSince.getTime()) ? ifModifiedSince : undefined,
   };
-  const range = singleRange(req.range);
+  const range = isHead ? undefined : singleRange(req.range);
   const ifRange = req['if-range'];
   let found;
   try {
-    if (range === 'unsatisfiable') {
+    if (isHead) {
+      const res = await headObject(key, conditions);
+      found = { ...objectMetadata(key, res), contentLength: res.ContentLength };
+    } else if (range === 'unsatisfiable') {
       const answer = await unsatisfiableRange(key, conditions, ifRange);
       if (answer) return answer;
     } else {
@@ -500,7 +518,7 @@ async function serveUri(requestUri, requestHeaders) {
     }
     // A miss is a 404. Extensionless SPA paths already resolved to index.html
     // above, so a missing file here (/missing.js, /.env) is really missing.
-    return errorResponse(isMiss(err) ? 404 : 500);
+    return errorResponse(isMiss(err) ? 404 : 500, isHead);
   }
   const headers = {
     'content-type': found.contentType,
@@ -512,18 +530,23 @@ async function serveUri(requestUri, requestHeaders) {
   const partial = Boolean(found.contentRange);
   if (partial) headers['content-range'] = found.contentRange;
   let body = found.buf;
+  const size = isHead ? found.contentLength : body.length;
   const compressible = COMPRESSIBLE.test(found.contentType);
   if (compressible) headers.vary = 'accept-encoding';
-  if (compressible && gzip && !partial && body.length >= MIN_COMPRESS_BYTES) {
-    body = found.etag || found.lastModified ? gzipOnce(key, found.etag || found.lastModified, body) : zlib.gzipSync(body);
+  if (compressible && gzip && !partial && size >= MIN_COMPRESS_BYTES) {
+    if (!isHead) {
+      body = found.etag || found.lastModified ? gzipOnce(key, found.etag || found.lastModified, body) : zlib.gzipSync(body);
+    }
     headers['content-encoding'] = 'gzip';
     if (found.etag) headers.etag = 'W/' + found.etag.replace(/^W\\//, '');
-  } else if (found.etag) {
-    headers.etag = found.etag;
+  } else {
+    if (found.etag) headers.etag = found.etag;
+    // An identity representation has the stored length; a gzip response's length is not known for HEAD.
+    if (isHead && Number.isSafeInteger(size) && size >= 0) headers['content-length'] = String(size);
   }
   const rule = blocksHeaders(requestUri);
   for (const name in rule) headers[name] = rule[name];
-  return { statusCode: partial ? 206 : 200, headers, body: body.toString('base64'), isBase64Encoded: true };
+  return { statusCode: partial ? 206 : 200, headers, body: isHead ? '' : body.toString('base64'), isBase64Encoded: !isHead };
 }
 `;
 };
