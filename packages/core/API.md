@@ -115,7 +115,9 @@ export type ComputeOptions = ({
     type: 'serverless';
 } & ServerlessComputeOptions) | ({
     type: 'container';
-} & ContainerComputeOptions);
+} & ContainerComputeOptions) | ({
+    type: 'kubernetes';
+} & KubernetesComputeOptions);
 
 // @public
 export function computeScopeFullId(scope: {
@@ -124,7 +126,7 @@ export function computeScopeFullId(scope: {
 }): string;
 
 // @public
-export type ComputeType = 'serverless' | 'container';
+export type ComputeType = 'serverless' | 'container' | 'kubernetes';
 
 export { config }
 
@@ -276,6 +278,19 @@ export interface JobWorkerRequest {
             SentTimestamp: string;
         };
     };
+}
+
+// @public
+export interface KubernetesComputeOptions {
+    image?: string;
+    scaling?: ContainerScaling;
+    size?: KubernetesSize;
+}
+
+// @public
+export interface KubernetesSize {
+    memory: number;
+    vcpu: number;
 }
 
 // @public

@@ -20,6 +20,7 @@ import { BlocksStack, BlocksPresets } from '@aws-cdk-blocks/core/cdk';
 import { assertEveryRoleBoundedAndReported, GUARD_BOUNDARY } from '@aws-cdk-blocks/core/cdk/internal';
 import { LambdaCompute } from '@aws-cdk-blocks/bb-lambda-compute/cdk';
 import { ContainerCompute } from '@aws-cdk-blocks/bb-container-compute/cdk';
+import { EksCompute } from '@aws-cdk-blocks/bb-eks-compute/cdk';
 import { Compute } from './index.cdk.js';
 
 /** A minimal stub compute so BlocksStack.create wires a default without pulling the real one. */
@@ -65,6 +66,25 @@ describe('Compute — explicit type selection', () => {
 		const stack = await makeStack();
 		const c = new Compute(stack as never, 'worker2', { type: 'container', size: { vcpu: 2, memory: 4096 } });
 		assert.strictEqual(c.resolve().vcpu, 2);
+	});
+
+	test("type: 'kubernetes' owns an EksCompute backing", async () => {
+		const stack = await makeStack();
+		const c = new Compute(stack as never, 'pods', { type: 'kubernetes', size: { vcpu: 2, memory: 4096 } });
+		assert.ok(EksCompute.isEksCompute(c.resolve()), 'backing should be an EksCompute');
+		assert.ok(!ContainerCompute.isContainerCompute(c.resolve()), 'backing should not be a ContainerCompute');
+		assert.strictEqual(c.resolve().type, 'kubernetes');
+		// The pod size reaches the backing, which AsyncJob reads for per-CPU concurrency.
+		assert.strictEqual(c.resolve().vcpu, 2);
+	});
+
+	test("type: 'kubernetes' has no logRetention, in the types and at synth", async () => {
+		const stack = await makeStack();
+		assert.throws(
+			// @ts-expect-error: a kubernetes compute logs to the shared Container Insights group.
+			() => new Compute(stack as never, 'pods-retention', { type: 'kubernetes', logRetention: 7 }),
+			/a 'kubernetes' compute has no logRetention/,
+		);
 	});
 });
 

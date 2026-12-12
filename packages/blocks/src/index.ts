@@ -131,9 +131,9 @@ export { Auth, AuthErrors, customOauth2, github, isAuthError, relayOrigin, stubI
 /**
  * **`Compute` — choose where a workload runs by stating its type.**
  *
- * Construct a `Compute` with an explicit `type` (`'serverless'` | `'container'`)
+ * Construct a `Compute` with an explicit `type` (`'serverless'` | `'container'` | `'kubernetes'`)
  * and that type's options; CDK Blocks maps the type to the AWS service that backs it
- * (`serverless` → Lambda, `container` → Fargate) — the service name never appears
+ * (`serverless` → Lambda, `container` → Fargate, `kubernetes` → EKS Auto Mode) — the service name never appears
  * in your code. Options are a discriminated union on `type`, so an attribute that
  * doesn't apply to the chosen type is a compile error. Hand the result to a
  * handler-bearing block via its `compute` option (e.g. `AsyncJob`); omit it and
@@ -443,6 +443,8 @@ export type {
 	ContainerComputeOptions,
 	ContainerScaling,
 	ContainerSize,
+	KubernetesComputeOptions,
+	KubernetesSize,
 	ScalingSignal,
 	ServerlessComputeOptions,
 } from '@aws-cdk-blocks/core';

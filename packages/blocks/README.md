@@ -168,7 +168,7 @@ Run `npm run docs` in the app to list the Building Blocks shipped with its insta
 | bb-app-setting | A single application configuration value backed by SSM Parameter Store. | configuration, ssm, parameter-store, secrets |
 | bb-async-job | Background job processing backed by SQS, run on Lambda or a container. | background-jobs, queue, sqs, lambda, job, background, async, worker, submit, batch, retry, status, transitions |
 | bb-auth | `Auth` is the single authentication Building Block for CDK Blocks: one import and one options object for email + password, social sign-in, generic OIDC and SAML. | authentication, auth, cognito, oidc |
-| bb-compute | The `Compute` Building Block selects where a workload runs: `type: 'serverless'` (AWS Lambda) or `type: 'container'` (AWS Fargate). | compute, serverless, container, fargate |
+| bb-compute | The `Compute` Building Block selects where a workload runs: `type: 'serverless'` (AWS Lambda), `type: 'container'` (AWS Fargate) or `type: 'kubernetes'` (pods on Amazon EKS Auto Mode). | compute, serverless, container, fargate, kubernetes, eks |
 | bb-cron-job | Scheduled task execution backed by EventBridge Scheduler and Lambda, or a container compute for long-running jobs. | cron, scheduler, eventbridge, lambda, schedule, timer, periodic, recurring, rate, background, interval |
 | bb-dashboard | Auto-generated CloudWatch Dashboard for application observability. | cloudwatch, dashboard, observability |
 | bb-database | `Database` is a PostgreSQL schema on a cluster: Aurora DSQL by default, or Aurora PostgreSQL Serverless v2 created with the express configuration. | database, postgresql, sql, aurora, dsql, serverless |
