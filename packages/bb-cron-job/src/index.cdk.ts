@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { AsyncJob } from '@aws-cdk-blocks/bb-async-job';
-import { ContainerCompute } from '@aws-cdk-blocks/bb-container-compute/cdk';
 import { LambdaCompute } from '@aws-cdk-blocks/bb-lambda-compute/cdk';
 import type { ScopeParent } from '@aws-cdk-blocks/core';
 import { blocksError, getOrCreateOnRoot, registerConfig, Scope } from '@aws-cdk-blocks/core/cdk';
@@ -44,15 +43,17 @@ export class CronJob<T = void> extends Scope {
 		}
 
 		// On a Lambda compute the scheduler invokes the function directly. On a
-		// container compute it sends each tick to an internal AsyncJob's queue,
-		// which the container drains like any container AsyncJob. Any other
-		// compute type has no delivery path. The brand checks (not `instanceof`)
-		// survive duplicate compute-package copies in one dependency tree.
+		// self-polling compute (one that defines `registerOwnedQueue`, such as a
+		// container compute) it sends each tick to an internal AsyncJob's queue,
+		// which the compute drains like any of its AsyncJobs. Any other compute
+		// has no delivery path. The brand check and the method check (not
+		// `instanceof`) survive duplicate compute-package copies in one
+		// dependency tree.
 		const compute = this.compute;
 		const foreign = foreignComputeProblem(this, compute);
 		if (foreign) throw blocksError(CronJobErrors.UnsupportedCompute, `CronJob "${this.fullId}" ${foreign}`);
 		const onLambda = LambdaCompute.isLambdaCompute(compute);
-		const onContainer = ContainerCompute.isContainerCompute(compute);
+		const onContainer = !onLambda && compute.registerOwnedQueue !== undefined;
 		if (!onLambda && !onContainer) {
 			throw blocksError(
 				CronJobErrors.UnsupportedCompute,
