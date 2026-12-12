@@ -9,4 +9,6 @@ Internal package. You don't construct `EksCompute` yourself, and nothing resolve
 - The shared execution role through EKS Pod Identity, so every Building Block's grants reach the pods.
 - AsyncJob and CronJob work on it as on a container compute: the pods drain the jobs' queues.
 
-Not yet: serving API namespaces, scaling, and logs, traces and dashboard widgets. See [DESIGN.md](./DESIGN.md).
+- API namespaces on it are served through an internal load balancer AWS CDK Blocks creates for EKS computes, beside the container compute's, with the pods registered by an EKS Auto Mode `TargetGroupBinding`.
+
+Not yet: scaling, and logs, traces and dashboard widgets. See [DESIGN.md](./DESIGN.md).
