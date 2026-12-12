@@ -36,7 +36,14 @@ The pods run the container runtime in worker mode (`BLOCKS_SERVICE_MODE=worker`,
 - A compute with `replicas: 0` that serves API namespaces fails synth.
 - **To verify on a live cluster:** Auto Mode deletes a bound target group when the binding or the cluster is deleted. Teardown order and a CloudFormation update that replaces the target group need an end-to-end run.
 
-## Not yet
+## Scaling
 
-- Scaling (CPU and queue depth).
+- **The container compute's option and rules.** `scaling` is the same `ContainerScaling` a container compute takes, checked by the same core rules (`validateScaling`, `assertSafeScaleToZero`) and with the same defaults (`resolveScalingSignals`: queue depth for a compute that drains AsyncJob queues, CPU otherwise, both when it also serves API traffic). `replicas` and `scaling` are mutually exclusive.
+- **KEDA** applies it: one `ScaledObject` per compute with `minReplicaCount`/`maxReplicaCount` from the bounds. A scaling Deployment declares no `replicas`, so a redeploy doesn't reset the scaled count.
+  - `cpu` and `memory` become KEDA's `cpu` and `memory` triggers on the pods' requests. They need metrics-server, which is added as the EKS `metrics-server` add-on when used.
+  - `queue-depth` becomes an `aws-sqs-queue` trigger per owned queue, with `scaleOnInFlight`, so scale-in waits for running jobs. Each queue is its own trigger, so `backlogPerInstance` applies per queue rather than to their sum as on ECS. KEDA's HPA follows the trigger that asks for the most pods, so a compute that also serves API traffic keeps its CPU-driven pods while its queues are empty.
+  - Scale to zero needs no extra policy: KEDA's SQS trigger wakes the Deployment when a message waits.
+- **Installed once per cluster:** KEDA 2.21 from its Helm chart in the `keda` namespace (tested by KEDA on Kubernetes 1.34–1.36), waited on, so ScaledObjects apply against its CRDs. KEDA's operator reads queue attributes with its own role (`sts:AssumeRole`, `sts:TagSession` from `pods.eks.amazonaws.com`, limited to this account and region) through a Pod Identity association on `keda/keda-operator`, created before the chart. Each scaling compute grants that role `sqs:GetQueueAttributes` on its own queues. The `TriggerAuthentication` uses `provider: aws` with `identityOwner: keda`.
+
+## Not yet
 - Logs, traces and dashboard widgets.
