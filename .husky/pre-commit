@@ -13,3 +13,6 @@ if ! command -v git-secrets >/dev/null 2>&1; then
 fi
 
 git secrets --pre_commit_hook -- "$@"
+
+# Fast static architecture guard on changed TS files
+npx tsx scripts/check-blocks-rules.ts

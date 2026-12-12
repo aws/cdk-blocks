@@ -130,7 +130,8 @@
     "check:packed-links": "npx tsx scripts/check-packed-links.ts",
     "check:headers": "node scripts/check-license-headers.mjs",
     "check:test-scripts": "node scripts/check-test-scripts.mjs",
-    "lint": "biome lint --skip=correctness/noUndeclaredDependencies --reporter=github --changed --since=origin/main --no-errors-on-unmatched packages/",
+    "check:blocks-rules": "npx tsx scripts/check-blocks-rules.ts",
+    "lint": "biome lint --skip=correctness/noUndeclaredDependencies --reporter=github --changed --since=origin/main --no-errors-on-unmatched packages/ test-apps/comprehensive/test/",
     "lint:deps": "npx tsx scripts/lint-deps.ts",
     "update:api": "bash scripts/update-api-reports.sh",
     "check:api": "bash scripts/update-api-reports.sh && npx tsx scripts/check-api-reports.ts"
