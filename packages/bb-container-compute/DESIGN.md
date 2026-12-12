@@ -27,7 +27,8 @@ self-starts the SQS pollers for the event handlers assigned to it.
   by default, or the
   customer's `image` — **verbatim via `fromRegistry`**. The default is pinned by
   its multi-arch index digest (`DEFAULT_CONTAINER_IMAGE` in
-  `src/default-image.ts`), so every task start pulls the same image; a unit test
+  `default-image.ts` in core's `src/cdk/container-code/`, shared with the EKS
+  compute), so every task start pulls the same image; a unit test
   fails if it isn't a digest reference (it checks the reference shape only, not
   that the digest is the multi-arch index). `scripts/container-default-image-digest.mjs`
   checks the registry: it prints the tag's current index digest (refusing a
@@ -56,7 +57,8 @@ self-starts the SQS pollers for the event handlers assigned to it.
   code is co-bundled with esbuild (a `main.js` parent + a `worker.js` per-job
   worker, same bundle as the Lambda handler path) and shipped as an **S3 asset**
   (`aws-s3-assets.Asset` — a zip upload, no Docker). A task **command override**
-  (`node -e …`) inlines a dependency-free bootstrap (`bootstrap.mjs`) that, at
+  (`node -e …`) inlines a dependency-free bootstrap (`bootstrap.mjs`, in core's
+  `src/cdk/container-code/` with the bundling and upload steps) that, at
   every container start, reads the task-role credentials from the ECS container
   credentials endpoint, SigV4-fetches `main.js`/`worker.js` from the asset's S3
   location, writes them to `BLOCKS_APP_DIR` (above), and execs `node <dir>/main.js`. This is the

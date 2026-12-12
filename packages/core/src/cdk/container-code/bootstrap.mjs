@@ -37,9 +37,12 @@
  *   BLOCKS_APP_DIR           directory to write the bundles to (default `/app`)
  *   AWS_REGION               region of the bucket (set by ECS)
  *   AWS_CONTAINER_CREDENTIALS_RELATIVE_URI   task-role creds endpoint (set by ECS)
+ *   AWS_CONTAINER_CREDENTIALS_FULL_URI       full creds endpoint URL (set by EKS Pod Identity)
+ *   AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE   token file sent as `Authorization` to that endpoint
+ *                                            (set by EKS Pod Identity; `..._TOKEN` holds it inline)
  */
 import { createHash, createHmac } from 'node:crypto';
-import { writeFileSync, mkdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { get as httpGet } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { spawn } from 'node:child_process';
@@ -48,9 +51,9 @@ const APP_DIR = process.env.BLOCKS_APP_DIR || '/app';
 const CREDS_HOST = '169.254.170.2'; // ECS task metadata/credentials link-local address
 
 /** Minimal GET over http (used only for the link-local credentials endpoint). */
-function fetchJson(url) {
+function fetchJson(url, headers = {}) {
 	return new Promise((resolve, reject) => {
-		httpGet(url, (res) => {
+		httpGet(url, { headers }, (res) => {
 			const chunks = [];
 			res.on('data', (c) => chunks.push(c));
 			res.on('end', () => {
@@ -79,7 +82,13 @@ async function getTaskCredentials() {
 		);
 	}
 	const url = full ?? `http://${CREDS_HOST}${rel}`;
-	const creds = await fetchJson(url);
+	// An endpoint that wants a token names it here, the way the AWS SDKs read it:
+	// EKS Pod Identity sets AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE (a projected
+	// service-account token, re-read at each start). ECS sets neither, so its
+	// request is unchanged.
+	const tokenFile = process.env.AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE;
+	const token = tokenFile ? readFileSync(tokenFile, 'utf8').trim() : process.env.AWS_CONTAINER_AUTHORIZATION_TOKEN;
+	const creds = await fetchJson(url, token ? { Authorization: token } : {});
 	return {
 		accessKeyId: creds.AccessKeyId,
 		secretAccessKey: creds.SecretAccessKey,
