@@ -47,7 +47,7 @@ export interface ApiNamespaceConstructor {
 export interface ApiNamespaceOptions {
     compute?: {
         resolve(): {
-            readonly type: 'serverless' | 'container';
+            readonly type: ComputeType;
         };
     };
     httpErrorStatus?: boolean;
@@ -387,7 +387,7 @@ export class Scope {
     protected buildUserAgentChain(): [string, string][];
     // @internal
     get compute(): {
-        readonly type: 'serverless' | 'container';
+        readonly type: ComputeType;
     } | undefined;
     protected formatUserAgentString(maxBytes?: number): string;
     // (undocumented)
@@ -425,7 +425,7 @@ export interface ScopeOptions {
     bbVersion?: string;
     compute?: {
         resolve(): {
-            readonly type: 'serverless' | 'container';
+            readonly type: ComputeType;
         };
     };
     // (undocumented)
