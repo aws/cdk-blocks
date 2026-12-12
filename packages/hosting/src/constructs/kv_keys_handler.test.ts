@@ -278,3 +278,80 @@ describe('kv_keys_handler — cutover tagging (#480 F1)', () => {
     assert.equal(of(calls, 'DeleteObjectTaggingCommand').length, 0);
   });
 });
+
+// A Create that never finished leaves CloudFormation with a generated physical
+// ID (`<stack>-HostingCdnRouteStoreKeys...-<suffix>`), which it sends on the
+// Delete that follows. The provider framework rejects a Delete response that
+// changes the ID ("DELETE: cannot change the physical resource ID"), so a
+// handler that answered with its own `kvkeys-...` ID left the stack
+// DELETE_FAILED for good.
+describe('kv_keys_handler — physical resource ID on Update and Delete', () => {
+  const KVS_ARN = 'arn:aws:cloudfront::1:key-value-store/store-1';
+  const OWN_ID = 'kvkeys-store-1';
+  const GENERATED = 'my-stack-HostingCdnRouteStoreKeysB95A94D0-1NQDJK1JJ026D';
+  const entries = JSON.stringify({ r0: '[]' });
+  const event = (RequestType: 'Create' | 'Update' | 'Delete', PhysicalResourceId?: string) => ({
+    RequestType,
+    PhysicalResourceId,
+    ResourceProperties: { KvsArn: KVS_ARN, Entries: entries },
+    OldResourceProperties: RequestType === 'Update' ? { Entries: entries } : undefined,
+  });
+
+  afterEach(() => mock.restoreAll());
+
+  // Every KVS call succeeds, or UpdateKeys fails when `failUpdateKeys` is set.
+  // Returns the UpdateKeys inputs it received.
+  const install = (failUpdateKeys = false): unknown[] => {
+    const updates: unknown[] = [];
+    mock.method(
+      CloudFrontKeyValueStoreClient.prototype,
+      'send',
+      async (cmd: { constructor: { name: string }; input: unknown }) => {
+        if (cmd.constructor.name === 'DescribeKeyValueStoreCommand') return { ETag: 'etag-1' };
+        if (cmd.constructor.name === 'UpdateKeysCommand') updates.push(cmd.input);
+        if (failUpdateKeys && cmd.constructor.name === 'UpdateKeysCommand') {
+          throw Object.assign(new Error('The key does not exist'), { name: 'ResourceNotFoundException' });
+        }
+        return {};
+      },
+    );
+    return updates;
+  };
+
+  it('answers a Delete with the generated ID CloudFormation sends after an unfinished Create', async () => {
+    const updates = install();
+    assert.deepEqual(await handler(event('Delete', GENERATED)), { PhysicalResourceId: GENERATED });
+    // The Delete still drains the keys it was given.
+    assert.deepEqual(
+      updates.map((u) => (u as { Deletes?: unknown }).Deletes),
+      [[{ Key: 'r0' }]],
+    );
+  });
+
+  it('still deletes when draining fails after an unfinished Create', async () => {
+    install(true);
+    assert.deepEqual(await handler(event('Delete', GENERATED)), { PhysicalResourceId: GENERATED });
+  });
+
+  it('fails a Delete of a created resource when draining fails', async () => {
+    install(true);
+    await assert.rejects(handler(event('Delete', OWN_ID)), /The key does not exist/);
+  });
+
+  it('fails a Delete when draining fails for an ID it returned for another store', async () => {
+    install(true);
+    await assert.rejects(handler(event('Delete', 'kvkeys-other-store')), /The key does not exist/);
+  });
+
+  it('keeps its own ID on Create, Update and Delete of a created resource', async () => {
+    install();
+    assert.deepEqual(await handler(event('Create')), { PhysicalResourceId: OWN_ID });
+    assert.deepEqual(await handler(event('Update', OWN_ID)), { PhysicalResourceId: OWN_ID });
+    assert.deepEqual(await handler(event('Delete', OWN_ID)), { PhysicalResourceId: OWN_ID });
+  });
+
+  it('answers an Update with the ID CloudFormation sends, so the resource is not replaced', async () => {
+    install();
+    assert.deepEqual(await handler(event('Update', GENERATED)), { PhysicalResourceId: GENERATED });
+  });
+});
