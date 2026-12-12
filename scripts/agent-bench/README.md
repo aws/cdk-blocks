@@ -129,7 +129,7 @@ The boundary, outermost first:
 2. **Bedrock-only AWS session.**
    - The bench job's `Configure AWS credentials` step passes an inline session
      policy. The session every step up to the uploads runs with can only call
-     `bedrock:InvokeModelWithResponseStream` and `bedrock:Converse` on
+     `bedrock:InvokeModelWithResponseStream` and `bedrock:InvokeModel` on
      model-invocation ARNs (the effective permissions are the intersection of
      the role and that policy).
    - The S3 write returns only by re-assuming the role without the policy
@@ -463,7 +463,8 @@ Cell scores are advisory unless a summary threshold applies. Workflow failures a
 - A graded cell's outcome lives in `result.json` and the run summary. Mandatory
   preflight checks, such as verifying the isolation user has no sudo rights, can fail the job.
 - A new commit cancels the prior in-flight run via the workflow `concurrency`
-  group.
+  group. The `summary` job runs on `!cancelled()`, so a cancelled run neither
+  replaces the sticky PR comment nor writes a baseline.
 
 ### The report
 
@@ -471,7 +472,11 @@ Cell scores are advisory unless a summary threshold applies. Workflow failures a
   counts, per-dimension judge scores, builder tokens, cost, and score-per-$,
   plus the mean) to S3 at `bench/runs/<sha>/results.json`.
 - A push-to-`main` run also updates the stable pointer
-  `bench/runs/latest-main.json`.
+  `bench/runs/latest-main.json`, but only when it qualifies as a baseline
+  (`shouldPersistBaseline` in `steps/lib/gates.mjs`: the run was not
+  cancelled, at least one cell ran tests, and the floor and harness gates did
+  not fail). Otherwise the previous pointer is kept, so a run that measured
+  nothing can't make the regression gate vacuous.
 - The summary job fetches a baseline and renders one results table
   (`renderDetailed` in `steps/lib/overview.mjs`):
   `TASK · TEMPLATE · TESTS · JUDGE · COST · TURNS · SCORE · STOP REASON`.
@@ -543,7 +548,7 @@ The numbered scripts in `steps/` are the workflow's numbered steps. The
 | `steps/lib/analysis.mjs` | Shared, mostly-pure helpers for the trace/metrics analysis feature: trace trimming, prompt builders, and `parseCellAnalysis` (splits the per-cell model output into an analysis string + a bounded potential-issues list). Imported by `analyze-cell.mjs` (per-cell) and `analyze.mjs` (roll-up) |
 | `steps/analyze-cell.mjs` | Step 4b: per-cell trace/metrics analysis via the judge model; writes `analysis` and `analysis_issues[]` into the cell's `result.json` |
 | `steps/analyze.mjs` | Summary-job roll-up: synthesizes the per-cell analyses into the Executive summary via one best-effort Bedrock call, aggregates the Potential issues section, and renders the collapsed Per-cell analysis |
-| `steps/lib/gates.mjs` | The merge gate: `parseThreshold` + `evaluateGates` decide pass/fail from the floor (`BENCH_MIN_SCORE`), regression-vs-`main` (`BENCH_MAX_REGRESSION`) and harness/infra (`BENCH_MAX_HARNESS_ERRORS`, incl. the whole-run upstream-failure case). Pure; imported by summary |
+| `steps/lib/gates.mjs` | The merge gate: `parseThreshold` + `evaluateGates` decide pass/fail from the floor (`BENCH_MIN_SCORE`), regression-vs-`main` (`BENCH_MAX_REGRESSION`) and harness/infra (`BENCH_MAX_HARNESS_ERRORS`, incl. the whole-run upstream-failure case); `shouldPersistBaseline` decides whether a push-to-`main` run may replace `latest-main.json`. Pure; imported by summary |
 | `steps/lib/pr-comment.sh` | Upsert the report as one sticky PR comment keyed by a hidden marker (update oldest, delete duplicates); same-repo PR only, best-effort |
 | `steps/lib/s3-put.sh` | Best-effort `aws s3 cp` for the persist steps: warns, never errors, on a missing source or a failed copy |
 | `steps/finalize-result.mjs` | Run with `if: always()`; stamps `status` + `failed_at` from per-step outcomes, then `klass`, `test_rate`, `verdict`, `composite` via `steps/lib/scoring.mjs` |
