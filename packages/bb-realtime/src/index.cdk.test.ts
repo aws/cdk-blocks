@@ -11,7 +11,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import * as cdk from 'aws-cdk-lib';
@@ -247,4 +247,66 @@ test('CDK: the connections table is keyed by connectionId (S) + channel (S), wit
 	assert.deepStrictEqual(indexResources[0].properties.Indexes, {
 		'channel-index': { partitionKey: 'channel', sortKey: 'connectionId', partitionKeyType: 'S', sortKeyType: 'S' },
 	});
+});
+
+// ── The connections store keeps the template of release 1.0.0 ──────────────
+// Realtime does not set `indexProvisioning` on its connections store, so the
+// table and the GSI custom resource of `channel-index` stay as a deployed
+// 1.0.0 app has them, and the upgrade changes nothing in CloudFormation.
+// `test-fixtures/connections-index-templates.json` was captured by running this
+// test with UPDATE_REALTIME_INDEX_FIXTURES=1 on a build of `main` before
+// `indexProvisioning` existed. The same test passes on a build of the
+// `@aws-cdk-blocks/bb-kv-store@1.0.0` tag. Regenerate it only for an intended
+// change, and prove that change upgrades a deployed stack first.
+
+const INDEX_FIXTURES = join(__dirname, '..', 'test-fixtures', 'connections-index-templates.json');
+
+/** The connections table and its GSI custom resource (minus the service token), by logical id. */
+function connectionsIndexResources(sandbox: boolean): Record<string, unknown> {
+	const probe = join(tmpDir, `index-pin-probe-${sandbox ? 'sandbox' : 'production'}.mjs`);
+	writeFileSync(
+		probe,
+		`
+import * as cdk from 'aws-cdk-lib';
+import { Template } from 'aws-cdk-lib/assertions';
+import { BlocksStack, BlocksPresets } from '@aws-cdk-blocks/core/cdk';
+import { LambdaCompute } from '@aws-cdk-blocks/bb-lambda-compute/cdk';
+import { Realtime } from '@aws-cdk-blocks/bb-realtime';
+
+const sandbox = ${JSON.stringify(sandbox)};
+const app = new cdk.App(sandbox ? { context: { sandboxMode: 'true' } } : {});
+const stack = await BlocksStack.create(app, 'IndexPinStack', {
+	backendHandlerPath: ${JSON.stringify(handlerPath)},
+	backendCDKPath: ${JSON.stringify(backendPath)},
+	defaults: sandbox ? BlocksPresets.sandbox : BlocksPresets.production,
+	defaultComputeFactory: (root) => new LambdaCompute(root, 'DefaultCompute'),
+});
+new Realtime(stack, 'rt', {
+	namespaces: { chat: Realtime.namespace({ '~standard': { version: 1, vendor: 'blocks-test', validate: (value) => ({ value }) } }) },
+});
+const picked = {};
+for (const [id, r] of Object.entries(Template.fromStack(stack).toJSON().Resources)) {
+	if (r.Type === 'AWS::DynamoDB::Table') picked[id] = r;
+	else if (r.Type === 'AWS::CloudFormation::CustomResource' && r.Properties?.Indexes) {
+		const { ServiceToken, ...properties } = r.Properties;
+		picked[id] = { ...r, Properties: properties };
+	}
+}
+console.log('__RESOURCES__' + JSON.stringify(picked));
+`,
+	);
+	const result = spawnSync(process.execPath, ['--conditions=cdk', probe], { encoding: 'utf8' });
+	assert.strictEqual(result.status, 0, result.stderr);
+	const line = result.stdout.split('\n').find((l) => l.startsWith('__RESOURCES__'));
+	assert.ok(line, `the probe printed no resources: ${result.stdout}`);
+	return JSON.parse(line.slice('__RESOURCES__'.length));
+}
+
+test('CDK: the connections table and its channel-index custom resource are those of release 1.0.0', () => {
+	const live = { production: connectionsIndexResources(false), sandbox: connectionsIndexResources(true) };
+	if (process.env.UPDATE_REALTIME_INDEX_FIXTURES === '1') {
+		writeFileSync(INDEX_FIXTURES, `${JSON.stringify(live, null, '\t')}\n`);
+		return;
+	}
+	assert.deepStrictEqual(live, JSON.parse(readFileSync(INDEX_FIXTURES, 'utf8')));
 });

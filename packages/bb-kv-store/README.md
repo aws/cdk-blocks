@@ -420,7 +420,26 @@ A cursor holds key values in a readable encoding. It is not a secret and not a p
 - To keep an item out of an index, leave the field out. Don't set it to `null`. On AWS, DynamoDB rejects a `put` whose indexed field holds `null` or a value of the other type with a `ValidationException`. The local mock accepts that write, so the error shows only on AWS.
 - An index query returns whole items, because every index that the block creates holds all fields of the value. A table from `fromExisting` keeps the indexes you gave it.
 - A store can have up to 20 indexes.
-- To add or remove an index, change `indexes` and deploy. DynamoDB fills a new index from the items that exist. On a large table that takes minutes to hours.
+- To add or remove an index, change `indexes` and deploy (one index per deploy with `indexProvisioning: 'with-table'`, see below). DynamoDB fills a new index from the items that exist. On a large table that takes minutes to hours.
+
+### Creating the indexes with the table
+
+By default a new table is created without its indexes, and the block adds each index after the table exists, one at a time. On a new store with `indexes`, `indexProvisioning: 'with-table'` declares the indexes on the table instead, so CloudFormation creates them together with the table and the deploy does not wait for each index in turn.
+
+```typescript
+const invoices = new KVStore(scope, 'invoices', {
+	schema: z.object({ invoiceId: z.string(), customerId: z.string(), total: z.number() }),
+	key: { partitionKey: 'invoiceId' },
+	indexes: { byCustomer: { partitionKey: 'customerId' } },
+	indexProvisioning: 'with-table',
+});
+```
+
+- Set it only on a store whose table does not exist yet. Switching a deployed store in either direction is not supported: the deploy fails, or the indexes are deleted and built again.
+- After the first deploy, CloudFormation applies index changes and accepts one index creation or deletion per deploy. A deploy that adds or removes two indexes fails and rolls back, so change one index per deploy. The block cannot check this at synth, because it needs the deployed table.
+- The default (`'incremental'`) can add or remove several indexes in one deploy.
+- It cannot be combined with `table: KVStore.fromExisting(...)`. The synth fails.
+
 
 A store with a string key can list items through an index. Add a field that names the group, and put an index on that field.
 
@@ -473,7 +492,7 @@ You own the indexes and the TTL setting of that table.
 |---|---|
 | Add a `schema` to a store of object values | Nothing. An item that fails the schema follows `readValidation`. |
 | Add a `schema` to a store of strings | Rewrite each item as an object. See the recipe below. |
-| Add or remove an index | A deploy. DynamoDB fills or drops the index. |
+| Add or remove an index | A deploy. DynamoDB fills or drops the index. With `indexProvisioning: 'with-table'`, one index per deploy. |
 | Remove the `schema` | A type argument that matches the stored values. Without one, the value type is `string`. |
 | Add, change, or remove `key` | A new store. A `key` change in place fails the deploy. |
 | Add, change, or remove `ttl` | A new store. Do not change `ttl` in place. |

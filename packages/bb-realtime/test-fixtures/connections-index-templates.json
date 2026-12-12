@@ -1,0 +1,144 @@
+{
+	"production": {
+		"rtconnectionstableCEA187DE": {
+			"Type": "AWS::DynamoDB::Table",
+			"Properties": {
+				"AttributeDefinitions": [
+					{
+						"AttributeName": "connectionId",
+						"AttributeType": "S"
+					},
+					{
+						"AttributeName": "channel",
+						"AttributeType": "S"
+					}
+				],
+				"BillingMode": "PAY_PER_REQUEST",
+				"DeletionProtectionEnabled": true,
+				"KeySchema": [
+					{
+						"AttributeName": "connectionId",
+						"KeyType": "HASH"
+					},
+					{
+						"AttributeName": "channel",
+						"KeyType": "RANGE"
+					}
+				],
+				"PointInTimeRecoverySpecification": {
+					"PointInTimeRecoveryEnabled": true
+				},
+				"SSESpecification": {
+					"SSEEnabled": true
+				},
+				"TableName": "IndexPinStack-rt-connections",
+				"Tags": [
+					{
+						"Key": "blocks:deployment-type",
+						"Value": "production"
+					}
+				],
+				"TimeToLiveSpecification": {
+					"AttributeName": "expiresAt",
+					"Enabled": true
+				}
+			},
+			"UpdateReplacePolicy": "Retain",
+			"DeletionPolicy": "Retain"
+		},
+		"rtconnectionsgsiresource806C0321": {
+			"Type": "AWS::CloudFormation::CustomResource",
+			"Properties": {
+				"TableName": {
+					"Ref": "rtconnectionstableCEA187DE"
+				},
+				"Indexes": {
+					"channel-index": {
+						"partitionKey": "channel",
+						"sortKey": "connectionId",
+						"partitionKeyType": "S",
+						"sortKeyType": "S"
+					}
+				},
+				"SandboxMode": "false",
+				"Version": "3"
+			},
+			"DependsOn": [
+				"rtconnectionstableCEA187DE"
+			],
+			"UpdateReplacePolicy": "Delete",
+			"DeletionPolicy": "Delete"
+		}
+	},
+	"sandbox": {
+		"rtconnectionstableCEA187DE": {
+			"Type": "AWS::DynamoDB::Table",
+			"Properties": {
+				"AttributeDefinitions": [
+					{
+						"AttributeName": "connectionId",
+						"AttributeType": "S"
+					},
+					{
+						"AttributeName": "channel",
+						"AttributeType": "S"
+					}
+				],
+				"BillingMode": "PAY_PER_REQUEST",
+				"DeletionProtectionEnabled": false,
+				"KeySchema": [
+					{
+						"AttributeName": "connectionId",
+						"KeyType": "HASH"
+					},
+					{
+						"AttributeName": "channel",
+						"KeyType": "RANGE"
+					}
+				],
+				"SSESpecification": {
+					"SSEEnabled": true
+				},
+				"TableName": "IndexPinStack-rt-connections",
+				"Tags": [
+					{
+						"Key": "blocks:deployment-type",
+						"Value": "sandbox"
+					}
+				],
+				"TimeToLiveSpecification": {
+					"AttributeName": "expiresAt",
+					"Enabled": true
+				}
+			},
+			"UpdateReplacePolicy": "Delete",
+			"DeletionPolicy": "Delete"
+		},
+		"rtconnectionsgsiresource806C0321": {
+			"Type": "AWS::CloudFormation::CustomResource",
+			"Properties": {
+				"TableName": {
+					"Ref": "rtconnectionstableCEA187DE"
+				},
+				"Indexes": {
+					"channel-index": {
+						"partitionKey": "channel",
+						"sortKey": "connectionId",
+						"partitionKeyType": "S",
+						"sortKeyType": "S"
+					}
+				},
+				"SandboxMode": "true",
+				"Version": "3",
+				"DeclaredSettings": {
+					"TimeToLiveAttribute": "expiresAt"
+				}
+			},
+			"DependsOn": [
+				"rtconnectionstableCEA187DE"
+			],
+			"UpdateReplacePolicy": "Delete",
+			"DeletionPolicy": "Delete"
+		}
+	}
+}
