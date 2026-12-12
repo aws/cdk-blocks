@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import * as cdk from 'aws-cdk-lib';
 import * as apigateway from 'aws-cdk-lib/aws-apigateway';
 import type { IWidget } from 'aws-cdk-lib/aws-cloudwatch';
+import * as eks from 'aws-cdk-lib/aws-eks';
 import * as iam from 'aws-cdk-lib/aws-iam';
 import * as kms from 'aws-cdk-lib/aws-kms';
 import type { IFunction } from 'aws-cdk-lib/aws-lambda';
@@ -15,11 +16,11 @@ import * as lambda from 'aws-cdk-lib/aws-lambda-nodejs';
 import { Construct } from 'constructs';
 import type { ScopeParent } from '../common/index.js';
 import { ensureApiGatewayAccount } from './apigateway-account.js';
+import { BlocksBackend } from './blocks-backend.js';
 import { BlocksPresets } from './blocks-defaults.js';
 import { coverBlocksRoot } from './blocks-roles.js';
 import { ComputeBase } from './compute/compute.js';
 import type { DefaultComputeFactory } from './compute/default-compute-factory.js';
-import { BlocksBackend } from './blocks-backend.js';
 import { BlocksStack } from './index.js';
 import {
 	addServicePrincipalTrustCheck,
@@ -288,6 +289,30 @@ describe('service-principal trust check', () => {
 			trustError('TrustCheckStack/BlocksApiGatewayCloudWatchRole/Resource', 'glue.amazonaws.com'),
 			trustError('TrustCheckStack/OtherApiGatewayRole/Resource', 'apigateway.amazonaws.com'),
 			trustError('TrustCheckStack/Nested/BlocksApiGatewayCloudWatchRole/Resource', 'apigateway.amazonaws.com'),
+		]);
+	});
+
+	test('exempts only ec2.amazonaws.com, and only on a role an AWS::EKS::Cluster names as its node role', () => {
+		const { app, stack } = checkedStack();
+		const nodeRole = new iam.Role(stack, 'NodeRole', {
+			assumedBy: new iam.CompositePrincipal(
+				new iam.ServicePrincipal('ec2.amazonaws.com'),
+				new iam.ServicePrincipal('glue.amazonaws.com'),
+			),
+		});
+		new eks.CfnCluster(stack, 'Cluster', {
+			roleArn: 'arn:aws:iam::123456789012:role/cluster',
+			resourcesVpcConfig: { subnetIds: ['subnet-0aaa'] },
+			computeConfig: { enabled: true, nodeRoleArn: nodeRole.roleArn, nodePools: ['general-purpose'] },
+		});
+		// Another principal on the node role is still reported.
+		assert.deepStrictEqual(unconditionedServicePrincipals(roleResource(nodeRole)), ['glue.amazonaws.com']);
+		// EC2 on a role no cluster names is reported.
+		const other = new iam.Role(stack, 'InstanceRole', { assumedBy: new iam.ServicePrincipal('ec2.amazonaws.com') });
+		assert.deepStrictEqual(unconditionedServicePrincipals(roleResource(other)), ['ec2.amazonaws.com']);
+		assertSynthErrors(app, [
+			trustError('TrustCheckStack/NodeRole/Resource', 'glue.amazonaws.com'),
+			trustError('TrustCheckStack/InstanceRole/Resource', 'ec2.amazonaws.com'),
 		]);
 	});
 
