@@ -1,5 +1,24 @@
 # @aws-cdk-blocks/admin-ui
 
+## 1.0.1
+
+### Patch Changes
+
+- 830420c: The dashboard's reader and writer of a `KVStore` local data file are now tested against the `KVStore` block itself, in both directions. Behaviour is unchanged.
+- 29effed: The dashboard works when installed from npm. Every `/api/v1/*` request answered 500 with `Cannot find module 'typescript-<hash>'`, because the published build loaded `typescript` through a symlink that exists only in the CDK Blocks repository. The build now requires `typescript` by its own name, from the app's `node_modules`.
+- 8fc2801: The npm discovery keyword is now `cdk-blocks`. Every published package carries it in place of `aws-blocks`, so find them with `npm search keywords:cdk-blocks`. If you publish your own Building Block, tag it `cdk-blocks` to be listed with them. `@aws-cdk-blocks/create-block` scaffolds the new keyword, and in every mode, not only outside the monorepo.
+
+  The Building Block catalog in the `aws-cdk-blocks` README lists keywords for every block. They come from the `keywords` of each package's `package.json`, without the `cdk-blocks` tag that every package carries. Before, the catalog read a `**Keywords:**` line in each README, which only `bb-async-job` and `bb-cron-job` had, so the other 19 rows were blank.
+
+  The `bb-async-job` and `bb-cron-job` READMEs no longer have that line. Its terms moved to the `keywords` of each package, so `npm search` finds them too: for example `worker`, `retry` and `batch` for `bb-async-job`, and `schedule`, `periodic` and `recurring` for `bb-cron-job`.
+
+  The README template of `@aws-cdk-blocks/create-block` no longer has a `**Keywords:**` line, and the next steps printed for a block scaffolded in this repository say to add keywords to its `package.json`.
+
+- e51858a: The design notes that ship with these packages (`DESIGN.md`, and `VPC-DESIGN.md` in `aws-cdk-blocks`) were corrected where they no longer matched the code. Four API doc comments that an earlier change had separated from their declarations are back: `mintChannelToken` and `LOCAL_TOKEN_SECRET` in `@aws-cdk-blocks/bb-realtime`, `assetProxyCoreJs` in `@aws-cdk-blocks/hosting`, and `setupBlocksInfra` in `@aws-cdk-blocks/core`. No behaviour changes.
+- 2fa0863: Locally, an `AppSetting` or `Secret` now throws a `MockDataFileError` naming `.cdk-blocks/local/data/settings.json` or `secret-versions.json` when that file is not a valid JSON object, and a dashboard settings edit is refused, leaving the file unchanged where it used to be read as empty and rewritten with only the key being written, and `@aws-cdk-blocks/core/bb-utils` exports the shared `readMockJsonObject()` and `writeMockFileAtomic()` helpers.
+- 30298fe: Removed unused internal code and redundant tests. Behaviour and public API are unchanged.
+- 4a999ab: Internal helpers that were only used inside their own file are no longer exported from that file. Nothing reachable through a package entry point changed.
+
 ## 1.0.0
 
 The first stable release, with no changes since 1.0.0-rc.2. The notes for every change since 0.x are under 1.0.0-rc.0, 1.0.0-rc.1 and 1.0.0-rc.2.
