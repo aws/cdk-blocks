@@ -60,10 +60,10 @@ lists these checks alongside the namespace placement errors and warnings from co
 ## Container image and boot
 
 - The app code is bundled with esbuild and uploaded as an S3 asset. At every
-  task start a bootstrap script (`src/bootstrap.mjs`) fetches it with the task
+  task start a bootstrap script (`bootstrap.mjs` in `@aws-cdk-blocks/core`) fetches it with the task
   role and starts it.
 - The default image reference is `DEFAULT_CONTAINER_IMAGE` in
-  `src/default-image.ts` (`public.ecr.aws/docker/library/node@sha256:…`).
+  `default-image.ts` in `@aws-cdk-blocks/core` (`public.ecr.aws/docker/library/node@sha256:…`).
 - The image's default user is root. For the default image, the task
   definition's container `user` is `1000:1000`, the working directory is
   `/home/node` and the app boots from `/home/node/app`, which that user owns.

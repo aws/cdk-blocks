@@ -1,6 +1,6 @@
 name: Container default image digest
 # The ContainerCompute default image is pinned by digest
-# (packages/bb-container-compute/src/default-image.ts), so it no longer picks up
+# (packages/core/src/cdk/container-code/default-image.ts), so it no longer picks up
 # node:24-trixie-slim security patches on its own, and Dependabot doesn't track it.
 # This checks weekly whether the pin is behind the tag and opens (or comments on)
 # one tracking issue when it is, so the bump happens deliberately.
@@ -14,7 +14,7 @@ on:
   workflow_dispatch: {}
   pull_request:
     paths:
-      - packages/bb-container-compute/src/default-image.ts
+      - packages/core/src/cdk/container-code/default-image.ts
       - scripts/container-default-image-digest.mjs
       - scripts/container-default-image-digest.test.mjs
       - .github/workflows/container-default-image-digest.yml
@@ -41,7 +41,7 @@ jobs:
           sparse-checkout: |
             scripts/container-default-image-digest.mjs
             scripts/container-default-image-digest.test.mjs
-            packages/bb-container-compute/src/default-image.ts
+            packages/core/src/cdk/container-code/default-image.ts
             .nvmrc
           sparse-checkout-cone-mode: false
           persist-credentials: false
@@ -90,7 +90,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           title='ContainerCompute default image digest is behind node:24-trixie-slim'
-          body="$(printf 'The pinned default image in `packages/bb-container-compute/src/default-image.ts` is behind the `node:24-trixie-slim` tag on ECR Public:\n\n```\n%s\n```\n\nTo bump: replace the digest in `DEFAULT_CONTAINER_IMAGE` with the `current` reference above, run the `@aws-cdk-blocks/bb-container-compute` tests, and add a changeset. Found by the scheduled `Container default image digest` workflow.' "$REPORT")"
+          body="$(printf 'The pinned default image in `packages/core/src/cdk/container-code/default-image.ts` is behind the `node:24-trixie-slim` tag on ECR Public:\n\n```\n%s\n```\n\nTo bump: replace the digest in `DEFAULT_CONTAINER_IMAGE` with the `current` reference above, run the `@aws-cdk-blocks/bb-container-compute` tests, and add a changeset. Found by the scheduled `Container default image digest` workflow.' "$REPORT")"
           # Dedup on a dedicated label, not a title search: issue search is
           # full-text and tokenizes `node:24-trixie-slim`, so it can miss the open issue.
           label='container-default-image-digest'

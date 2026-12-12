@@ -3,7 +3,7 @@
 
 // Prints the current multi-arch index digest of the ContainerCompute default
 // image tag (node:24-trixie-slim) on ECR Public and compares it with the digest pinned in
-// packages/bb-container-compute/src/default-image.ts. Dependabot doesn't track
+// packages/core/src/cdk/container-code/default-image.ts. Dependabot doesn't track
 // that constant, so this is the bump path: run it, paste the printed reference
 // into DEFAULT_CONTAINER_IMAGE, run the package's tests and add a changeset.
 //
@@ -115,7 +115,7 @@ async function verifyPinned(fetch, token, digest) {
 const PIN_FILE = join(
 	dirname(fileURLToPath(import.meta.url)),
 	'..',
-	'packages/bb-container-compute/src/default-image.ts',
+	'packages/core/src/cdk/container-code/default-image.ts',
 );
 
 /**
