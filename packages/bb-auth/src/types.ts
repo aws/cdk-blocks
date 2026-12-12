@@ -3338,7 +3338,7 @@ export interface ResetPasswordResult {
  * and the opt-in `auth.admin` handle ({@link AdminGetterOf}). The federated
  * exchange/refresh methods use the same gates.
  *
- * Renamed from `AuthCognito` (G14 — avoid `fetch`): `fetchAuthSession` →
+ * Renamed from `AuthCognito` (a read is `get`, not `fetch`): `fetchAuthSession` →
  * `getAuthSession`, `fetchUserAttributes` → `getUserAttributes`,
  * `fetchMFAPreference` → `getMfaPreference`, `fetchDevices` → `scanDevices`;
  * and `setUpTOTP` / `verifyTOTPSetup` / `updateMFAPreference` →

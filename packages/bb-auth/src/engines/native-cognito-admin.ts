@@ -12,7 +12,7 @@
  * Inside the trust boundary: errors are thrown raw, with **no** enumeration
  * masking (`UserNotFoundException` / `ResourceNotFoundException` reach the
  * caller as 404s), except `getUser`, which answers an unknown user with
- * `null` (G3).
+ * `null`.
  *
  * IAM: every command here is in `adminIamActions()` (`cdk/mappers.ts`), under
  * the slice (`groups` / `lifecycle`) whose methods send it;
@@ -169,7 +169,7 @@ export function cognitoAdminEngine(deps: CognitoAdminDeps): NativeAdminEngine {
 			try {
 				resp = await deps.client().send(new AdminGetUserCommand(pool(username)));
 			} catch (e) {
-				// G3: a read of a missing user is `null`, never `UserNotFoundException`.
+				// A read of a missing user is `null`, never `UserNotFoundException`.
 				if (e instanceof Error && e.name === AuthErrors.UserNotFound) return null;
 				throw e;
 			}

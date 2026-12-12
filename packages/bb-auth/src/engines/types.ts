@@ -514,7 +514,7 @@ export interface NativeAdminEngine {
 	setUserPassword(username: string, password: string, options: { permanent: boolean }): Promise<void>;
 	/**
 	 * `AdminGetUser` (+ `AdminListGroupsForUser` for `groups`). Return `null` for
-	 * an unknown user — never throw `UserNotFoundException` here (G3).
+	 * an unknown user — never throw `UserNotFoundException` here.
 	 */
 	getUser(username: string): Promise<NativeAdminUser | null>;
 	/**
