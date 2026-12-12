@@ -36,7 +36,7 @@ describe('readPinned', () => {
 
 	it("reads the repo's current pin as a valid digest reference", () => {
 		const root = join(fileURLToPath(import.meta.url), '..', '..');
-		const source = readFileSync(join(root, 'packages/bb-container-compute/src/default-image.ts'), 'utf8');
+		const source = readFileSync(join(root, 'packages/core/src/cdk/container-code/default-image.ts'), 'utf8');
 		assert.match(pinnedDigest(readPinned(source)), /^sha256:[0-9a-f]{64}$/);
 	});
 });
