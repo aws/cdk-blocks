@@ -532,6 +532,13 @@ jobs:
       - name: Test the CI template driver helpers
         run: node --test scripts/ci/_proc.test.mjs scripts/ci/_scaffold-tag.test.mjs scripts/ci/template-synth-warnings.test.mjs
 
+      # The publish gate the Release job runs before `changeset publish`, and
+      # the release wiring check Release Checks runs on the Version Packages PR.
+      # Release Checks is path-filtered and not required, so a break here
+      # blocks the merge instead of the next release.
+      - name: Test the publish gate and the release wiring check
+        run: node --test scripts/ci/release-gate.test.mjs scripts/ci/release-wiring.test.mjs
+
       # .puppeteerrc.cjs skips Puppeteer's browser download on GitHub Actions,
       # but only for installs under the repo's own node_modules.
       - name: Test the Puppeteer download gate
