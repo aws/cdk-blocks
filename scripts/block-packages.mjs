@@ -28,6 +28,7 @@ export const EXCLUDED = new Set([
 	'create-block',
 	'bb-lambda-compute',
 	'bb-container-compute',
+	'bb-eks-compute',
 	'admin-ui',
 ]);
 

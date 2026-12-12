@@ -79,6 +79,42 @@ function isApiGatewayCloudWatchTrust(role: cdk.CfnResource, service: string): bo
 		);
 }
 
+/** CloudFormation type of an EKS cluster. */
+const EKS_CLUSTER_TYPE = 'AWS::EKS::Cluster';
+
+/**
+ * Whether `service` on `role` is the `ec2.amazonaws.com` trust of an EKS Auto
+ * Mode node role: a role that an `AWS::EKS::Cluster` in the same stack names as
+ * its `ComputeConfig.NodeRoleArn` (a `Fn::GetAtt` of the role's `Arn`). EC2
+ * assumes it through an instance profile when Auto Mode launches a node, and
+ * sends neither `aws:SourceAccount` nor `aws:SourceArn` (the EC2 and EKS node
+ * role docs show only the bare trust), so a source condition would stop nodes
+ * from starting. Who can attach the role to an instance is controlled by
+ * `iam:PassRole` instead. Only that principal on such a role is exempt.
+ */
+function isEksNodeRoleTrust(role: cdk.CfnResource, service: string): boolean {
+	if (service !== 'ec2.amazonaws.com') return false;
+	const stack = cdk.Stack.of(role);
+	const roleId = stack.resolve(role.logicalId);
+	return stack.node.findAll().some((c) => {
+		if (!cdk.CfnResource.isCfnResource(c) || c.cfnResourceType !== EKS_CLUSTER_TYPE || cdk.Stack.of(c) !== stack) {
+			return false;
+		}
+		const compute = renderedProperty(c, 'ComputeConfig');
+		return isObject(compute) && getAttRoleId(compute.NodeRoleArn) === roleId;
+	});
+}
+
+/** The logical id `value` takes the `Arn` of, when it is a `Fn::GetAtt` of a resource's `Arn`; otherwise `undefined`. */
+function getAttRoleId(value: unknown): string | undefined {
+	if (!isObject(value)) return undefined;
+	const getAtt = value['Fn::GetAtt'];
+	if (Array.isArray(getAtt) && getAtt.length === 2 && getAtt[1] === 'Arn' && typeof getAtt[0] === 'string') {
+		return getAtt[0];
+	}
+	return undefined;
+}
+
 /** Condition keys that scope a service-principal trust to this account's resources (compared case-insensitively). */
 const SOURCE_KEYS: ReadonlySet<string> = new Set(['aws:sourceaccount', 'aws:sourcearn']);
 
@@ -143,6 +179,7 @@ function unconditionedTrusts(role: cdk.CfnResource): UnconditionedTrust[] {
 		for (const service of asArray(statement.Principal.Service)) {
 			if (typeof service === 'string' && UNCONDITIONED_SERVICES.has(service)) continue;
 			if (typeof service === 'string' && isApiGatewayCloudWatchTrust(role, service)) continue;
+			if (typeof service === 'string' && isEksNodeRoleTrust(role, service)) continue;
 			const name = describe(service);
 			if (!found.some((f) => f.service === name)) found.push({ service: name, statement: index });
 		}
@@ -153,8 +190,9 @@ function unconditionedTrusts(role: cdk.CfnResource): UnconditionedTrust[] {
 /**
  * The service principals in `role`'s trust policy that `Allow` an assume-role
  * action with neither an `aws:SourceAccount` nor an `aws:SourceArn` condition,
- * other than the Lambda execution principals ({@link UNCONDITIONED_SERVICES})
- * and the trust of an API Gateway CloudWatch Logs role ({@link isApiGatewayCloudWatchTrust}).
+ * other than the Lambda execution principals ({@link UNCONDITIONED_SERVICES}),
+ * the trust of an API Gateway CloudWatch Logs role ({@link isApiGatewayCloudWatchTrust})
+ * and the EC2 trust of an EKS Auto Mode node role ({@link isEksNodeRoleTrust}).
  *
  * @internal
  */

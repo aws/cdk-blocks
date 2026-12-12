@@ -525,6 +525,8 @@ const SYNTH_SAFE_METHODS = new Set([
 	'LambdaCompute.prototype.setEnv',
 	// Synth-time config: adds an env var to the Fargate container definition.
 	'ContainerCompute.prototype.setEnv',
+	// Synth-time config: adds an env var to the EKS Deployment's pod spec.
+	'EksCompute.prototype.setEnv',
 	// Resolves the backing compute at synth (an AsyncJob/CronJob calls it in its
 	// CDK constructor to wire against the real backing) — the ComputeProvider
 	// contract, not a runtime-only method.
