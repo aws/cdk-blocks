@@ -212,6 +212,78 @@ describe('EksCompute — Auto Mode cluster in the backend VPC', () => {
 		assert.match(a.workloadName, /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/);
 	});
 
+	test('provisions no load balancer for a compute that serves no API', async () => {
+		const stack = await makeStack('EksNoApi');
+		new EksCompute(stack as never, 'worker');
+		const template = Template.fromStack(stack as unknown as cdk.Stack);
+		template.resourceCountIs('AWS::ElasticLoadBalancingV2::LoadBalancer', 0);
+		template.resourceCountIs('AWS::ElasticLoadBalancingV2::TargetGroup', 0);
+	});
+
+	test('serves API namespaces through its own internal load balancer and a TargetGroupBinding', async () => {
+		const stack = await makeStack('EksApi');
+		const compute = new EksCompute(stack as never, 'api');
+		const ingress = compute.apiIngress();
+		assert.ok(ingress?.kind === 'load-balancer');
+		assert.strictEqual(compute.apiIngress(), ingress, 'the same ingress on every call');
+		assert.strictEqual(ingress.port, 10_000);
+		assert.strictEqual(ingress.loadBalancer.node.id, 'BlocksEksApiLoadBalancer');
+		ingress.routePath('/cdk-blocks/api/orders');
+
+		const template = Template.fromStack(stack as unknown as cdk.Stack);
+		template.resourceCountIs('AWS::ElasticLoadBalancingV2::LoadBalancer', 1);
+		template.hasResourceProperties('AWS::ElasticLoadBalancingV2::LoadBalancer', { Scheme: 'internal' });
+		template.hasResourceProperties('AWS::ElasticLoadBalancingV2::TargetGroup', {
+			TargetType: 'ip',
+			Port: 8080,
+			HealthCheckPort: '8081',
+			Tags: Match.arrayWith([Match.objectLike({ Key: 'eks:eks-cluster-name' })]),
+		});
+		template.hasResourceProperties('AWS::ElasticLoadBalancingV2::ListenerRule', {
+			Conditions: [{ Field: 'path-pattern', PathPatternConfig: { Values: ['/cdk-blocks/api/orders'] } }],
+		});
+		// The load balancer reaches the pods through the cluster security group on 8080-8081.
+		template.hasResourceProperties('AWS::EC2::SecurityGroupIngress', {
+			FromPort: 8080,
+			ToPort: 8081,
+			GroupId: Match.objectLike({ 'Fn::GetAtt': Match.arrayWith(['ClusterSecurityGroupId']) }),
+		});
+
+		const objects = manifestObjects(template);
+		const binding = objects.find((o) => o.kind === 'TargetGroupBinding');
+		assert.ok(binding, 'a TargetGroupBinding is applied');
+		assert.strictEqual(binding.apiVersion, 'eks.amazonaws.com/v1');
+		assert.deepStrictEqual(binding.spec.serviceRef, { name: compute.workloadName, port: 8080 });
+		assert.strictEqual(binding.spec.targetType, 'ip');
+		const service = objects.find((o) => o.kind === 'Service');
+		assert.deepStrictEqual(service?.spec.selector, { 'app.kubernetes.io/name': compute.workloadName });
+
+		const pod = objects.find((o) => o.kind === 'Deployment')?.spec.template.spec;
+		const env = Object.fromEntries(
+			pod.containers[0].env.map((e: { name: string; value: string }) => [e.name, e.value]),
+		);
+		assert.strictEqual(env.BLOCKS_CONTAINER_SERVES_API, 'true', 'the image entry serves the API');
+	});
+
+	test('the binding waits for the rule that forwards to its target group', async () => {
+		const stack = await makeStack('EksApiOrdering');
+		const compute = new EksCompute(stack as never, 'api');
+		const ingress = compute.apiIngress();
+		assert.ok(ingress?.kind === 'load-balancer');
+		ingress.routePath('/cdk-blocks/api/orders');
+		const template = Template.fromStack(stack as unknown as cdk.Stack);
+		const [ruleId] = Object.keys(template.findResources('AWS::ElasticLoadBalancingV2::ListenerRule'));
+		const manifests = template.findResources('Custom::AWSCDK-EKS-KubernetesResource') as Record<string, Resource>;
+		const binding = Object.values(manifests).find((m) => stringify(m.Properties.Manifest).includes('TargetGroupBinding'));
+		assert.ok(binding?.DependsOn?.includes(ruleId), 'the binding depends on the listener rule');
+	});
+
+	test('a compute that serves API traffic needs a running pod', async () => {
+		const stack = await makeStack('EksApiNoPods');
+		const compute = new EksCompute(stack as never, 'api', { replicas: 0 });
+		assert.throws(() => compute.apiIngress(), /serves API namespaces, so it needs a running pod/);
+	});
+
 	test('rejects pod sizes Kubernetes would refuse', async () => {
 		const stack = await makeStack('EksSizing');
 		assert.throws(() => new EksCompute(stack as never, 'zero', { cpu: 0 }), /cpu must be a number above 0/);
