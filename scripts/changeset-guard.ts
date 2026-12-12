@@ -6,9 +6,10 @@
  * parser; their logic is otherwise independent:
  *
  *   verify-coverage Exit non-zero if any publishable package with file changes
- *                   (vs origin/main) has no changeset entry. Prevents the root
- *                   cause of EINTEGRITY errors: a package changes but its version
- *                   isn't bumped because the changeset forgot to mention it.
+ *                   (vs origin/main) is not named by a changeset this branch
+ *                   added or edited. A changeset another change left pending
+ *                   bumps the version but says nothing about this change in
+ *                   the changelog, so it does not count.
  *                   Skipped for the Version Packages PR, and for Dependabot PRs
  *                   that only change package.json/package-lock.json files: the
  *                   release job writes their changeset (see
@@ -228,17 +229,22 @@ function verifyCoverage(): number {
 	}
 
 	const changedPackages = getChangedPackages();
-	const coveredPackages = getCoveredPackages();
+	const entries = parseChangesets();
+	const ownFiles = getOwnChangesetFiles();
+	const coveredPackages = new Set(entries.filter((e) => ownFiles.has(e.file)).map((e) => e.pkg));
 	const missing = [...changedPackages].filter((pkg) => !coveredPackages.has(pkg));
 
 	if (missing.length > 0) {
-		console.error("\n❌ The following packages have file changes but no changeset entry:\n");
+		console.error("\n❌ The following packages have file changes but no changeset entry from this branch:\n");
 		for (const pkg of missing.sort()) {
-			console.error(`   • ${pkg}`);
+			const elsewhere = [...new Set(entries.filter((e) => e.pkg === pkg).map((e) => e.file))].sort();
+			const note = elsewhere.length > 0 ? ` (named only by ${elsewhere.join(", ")}, which this branch did not write)` : "";
+			console.error(`   • ${pkg}${note}`);
 		}
 		console.error(
 			"\nAdd a changeset covering these packages: npx changeset\n" +
-			"An empty changeset (--empty) does NOT satisfy this check.\n",
+			"Its text is this change's line in the public changelog, so a changeset that another\n" +
+			"change left pending does not cover it. An empty changeset (--empty) does NOT satisfy this check.\n",
 		);
 		return 1;
 	}
@@ -292,6 +298,20 @@ function getUmbrellaSiblings(): Set<string> {
 function getChangedChangesetFiles(): Set<string> {
 	const names = new Set<string>();
 	for (const file of getChangedFiles()) {
+		const match = file.match(/^\.changeset\/([^/]+\.md)$/);
+		if (match && match[1] !== "README.md") names.add(match[1]);
+	}
+	return names;
+}
+
+/** Changeset filenames this branch added or edited, committed or still untracked in the working tree. */
+function getOwnChangesetFiles(): Set<string> {
+	const names = getChangedChangesetFiles();
+	const untracked = execFileSync("git", ["ls-files", "--others", "--exclude-standard", "--", ".changeset"], {
+		cwd: ROOT,
+		encoding: "utf-8",
+	});
+	for (const file of untracked.split("\n")) {
 		const match = file.match(/^\.changeset\/([^/]+\.md)$/);
 		if (match && match[1] !== "README.md") names.add(match[1]);
 	}
