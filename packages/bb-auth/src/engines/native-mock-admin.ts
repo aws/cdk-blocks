@@ -118,7 +118,13 @@ export function mockAdminEngine(
 		},
 		async createUser(login, init) {
 			if (init.messageAction === 'RESEND') {
-				// No invitation is sent locally; the checks are Cognito's.
+				// No invitation is sent locally; the checks are Cognito's, and so is the
+				// outcome: the user gets a new temporary password (the given one, else a
+				// generated one) and stays in FORCE_CHANGE_PASSWORD.
+				if (init.temporaryPassword !== undefined) {
+					store.enforcePasswordFormat(init.temporaryPassword);
+					enforcePasswordLength(init.temporaryPassword, 'temporaryPassword');
+				}
 				const { username, user } = store.requireResolved(login);
 				if (!user.forcePasswordChange) {
 					throw serviceError(
@@ -126,6 +132,10 @@ export function mockAdminEngine(
 						'Resend invitation is only allowed for users in FORCE_CHANGE_PASSWORD status.',
 					);
 				}
+				const password = init.temporaryPassword ?? store.generateTemporaryPassword();
+				store.enforcePasswordPolicy(password);
+				user.password = password;
+				store.flush();
 				// As on AWS, the answer names no groups: `AdminCreateUser` does not read them.
 				const { groups: _groups, ...existing } = toAdminUser(username, user);
 				return existing;

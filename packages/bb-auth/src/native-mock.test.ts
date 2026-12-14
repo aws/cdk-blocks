@@ -907,10 +907,21 @@ describe('mock engine — admin', () => {
 		assert.deepStrictEqual(resent, withoutGroups, 'the user as it is, without groups (as on AWS)');
 		assert.strictEqual((await Array.fromAsync(auth.admin.scan())).length, 1);
 
-		// The temporary password still works: the resend did not replace the user.
+		// The resend replaced the temporary password: the old one is refused, the new one
+		// works, and the user still has to choose a password.
 		const b = new Browser();
-		const r = await b.request((ctx) => auth.signIn('rita', 'Temp-Passw0rd', ctx));
+		assert.strictEqual(
+			(await observe(b.request((ctx) => auth.signIn('rita', 'Temp-Passw0rd', ctx)))).name,
+			AuthErrors.NotAuthorized,
+		);
+		await auth.admin.createUser('rita', { messageAction: 'RESEND', temporaryPassword: 'Newer-Passw0rd' });
+		const r = await b.request((ctx) => auth.signIn('rita', 'Newer-Passw0rd', ctx));
 		assert.ok(r.status === 'continueSignIn' && r.nextStep.name === 'CONFIRM_SIGN_IN_WITH_NEW_PASSWORD_REQUIRED');
+		assert.strictEqual(
+			(await observe(auth.admin.createUser('rita', { messageAction: 'RESEND', temporaryPassword: 'weak' }))).name,
+			AuthErrors.InvalidPassword,
+			'a given temporary password is checked against the policy',
+		);
 
 		// Without RESEND an existing user is still refused, with SUPPRESS too.
 		assert.strictEqual((await observe(auth.admin.createUser('rita'))).name, AuthErrors.UserAlreadyExists);

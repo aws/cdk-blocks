@@ -2887,7 +2887,8 @@ export interface AdminCreateInit<O extends AuthOptions = AuthOptions> {
 	 *
 	 * - `'SUPPRESS'`: create the user without sending the invitation (same as `suppressInvite: true`).
 	 * - `'RESEND'`: send the invitation again to a user that already exists and has not signed in
-	 *   yet (`FORCE_CHANGE_PASSWORD`), and reset the expiry of their temporary password. No user is
+	 *   yet (`FORCE_CHANGE_PASSWORD`), with a new temporary password (`temporaryPassword`, else a
+	 *   generated one) whose expiry starts again, so the old one stops working. No user is
 	 *   created, so `validateUser` does not run. A user that does not exist is refused with
 	 *   `UserNotFoundException`, and one that has already signed in with `UnsupportedUserStateException`.
 	 *
