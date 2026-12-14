@@ -16,9 +16,10 @@
  * @internal
  */
 
+import { AuthErrors } from '../errors.js';
 import type { AdminUserFilter } from '../types.js';
 import { enforcePasswordLength } from './cognito-input-constraints.js';
-import type { MockStore, MockUserRecord } from './native-mock-store.js';
+import { type MockStore, type MockUserRecord, serviceError } from './native-mock-store.js';
 import type { NativeAdminEngine, NativeAdminUser } from './types.js';
 
 /**
@@ -116,6 +117,17 @@ export function mockAdminEngine(
 			return { users };
 		},
 		async createUser(login, init) {
+			if (init.messageAction === 'RESEND') {
+				// No invitation is sent locally; the checks are Cognito's.
+				const { username, user } = store.requireResolved(login);
+				if (!user.forcePasswordChange) {
+					throw serviceError(
+						AuthErrors.UnsupportedUserState,
+						'Resend invitation is only allowed for users in FORCE_CHANGE_PASSWORD status.',
+					);
+				}
+				return toAdminUser(username, user);
+			}
 			// Cognito validates `TemporaryPassword` before the username.
 			if (init.temporaryPassword !== undefined) {
 				store.enforcePasswordFormat(init.temporaryPassword);

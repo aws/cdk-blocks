@@ -26,6 +26,7 @@ export type AdminActionGate<O extends AuthOptions, A extends AdminAction, T exte
 // @public
 export interface AdminCreateInit<O extends AuthOptions = AuthOptions> {
     attributes?: Partial<Record<AttrOf<O>, string>>;
+    messageAction?: 'RESEND' | 'SUPPRESS';
     suppressInvite?: boolean;
     temporaryPassword?: string;
 }

@@ -895,6 +895,49 @@ describe('mock engine — admin', () => {
 		assert.strictEqual((await Array.fromAsync(auth.admin.scan())).length, 3);
 	});
 
+	test("createUser messageAction 'RESEND' re-sends to a user who has not signed in, and creates nothing", async () => {
+		const auth = new Auth(root(), 'auth', { admin: {}, users: { groups: ['admins'] } });
+		await auth.admin.createUser('rita', { temporaryPassword: 'Temp-Passw0rd', suppressInvite: true });
+		await auth.admin.addUserToGroup('rita', 'admins');
+		const before = await auth.admin.getUser('rita');
+
+		const resent = await auth.admin.createUser('rita', { messageAction: 'RESEND' });
+		assert.deepStrictEqual(resent, before);
+		assert.strictEqual((await Array.fromAsync(auth.admin.scan())).length, 1);
+
+		// The temporary password still works: the resend did not replace the user.
+		const b = new Browser();
+		const r = await b.request((ctx) => auth.signIn('rita', 'Temp-Passw0rd', ctx));
+		assert.ok(r.status === 'continueSignIn' && r.nextStep.name === 'CONFIRM_SIGN_IN_WITH_NEW_PASSWORD_REQUIRED');
+
+		// Without RESEND an existing user is still refused, with SUPPRESS too.
+		assert.strictEqual((await observe(auth.admin.createUser('rita'))).name, AuthErrors.UserAlreadyExists);
+		assert.strictEqual(
+			(await observe(auth.admin.createUser('rita', { messageAction: 'SUPPRESS' }))).name,
+			AuthErrors.UserAlreadyExists,
+		);
+	});
+
+	test("createUser messageAction 'RESEND' refuses an unknown user, a signed-in user and a conflicting suppressInvite", async () => {
+		const auth = new Auth(root(), 'auth', { admin: {} });
+		assert.strictEqual(
+			(await observe(auth.admin.createUser('ghost', { messageAction: 'RESEND' }))).name,
+			AuthErrors.UserNotFound,
+		);
+		assert.strictEqual(await auth.admin.getUser('ghost'), null);
+
+		await auth.admin.createUser('sam', { temporaryPassword: 'Temp-Passw0rd' });
+		await auth.admin.setUserPassword('sam', 'Admin-Set-Passw0rd', { permanent: true });
+		assert.strictEqual(
+			(await observe(auth.admin.createUser('sam', { messageAction: 'RESEND' }))).name,
+			AuthErrors.UnsupportedUserState,
+		);
+
+		const conflict = await observe(auth.admin.createUser('sam', { messageAction: 'RESEND', suppressInvite: true }));
+		assert.strictEqual(conflict.name, AuthErrors.InvalidParameter);
+		assert.strictEqual(conflict.status, 400);
+	});
+
 	test('revokeUserSessions signs the user out immediately, on every browser', async () => {
 		const sink = codeSink();
 		const auth = new Auth(root(), 'auth', { admin: {}, codeDelivery: sink.deliver });

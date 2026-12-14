@@ -366,6 +366,32 @@ describe('AWS admin surface — command shapes', () => {
 		});
 	});
 
+	test('createUser sends the messageAction as MessageAction, and a resend creates no user', async () => {
+		const h = makeAwsAuth({ admin: {} });
+		h.on('AdminCreateUserCommand', () => ({
+			User: { Username: 'bob', Enabled: true, Attributes: [{ Name: 'sub', Value: 'sub-bob' }] },
+		}));
+		await h.auth.admin.createUser('bob', { messageAction: 'SUPPRESS' });
+		assert.strictEqual(h.sent[0].input.MessageAction, 'SUPPRESS');
+
+		const resent = await h.auth.admin.createUser('bob', { messageAction: 'RESEND' });
+		assert.deepStrictEqual(h.sent[1].input, { UserPoolId: TEST_POOL_ID, Username: 'bob', MessageAction: 'RESEND' });
+		// The groups of an existing user are not read by this call, so they are not reported.
+		assert.deepStrictEqual(resent, {
+			username: 'bob',
+			userSub: 'sub-bob',
+			enabled: true,
+			attributes: { sub: 'sub-bob' },
+		});
+		assert.strictEqual(h.sent.length, 2);
+
+		await assert.rejects(
+			h.auth.admin.createUser('bob', { messageAction: 'RESEND', suppressInvite: true }),
+			(e: unknown) => isBlocksError(e, AuthErrors.InvalidParameter),
+		);
+		assert.strictEqual(h.sent.length, 2, 'the conflicting call reaches no engine');
+	});
+
 	test('getUser maps attributes + live groups; an unknown user is null', async () => {
 		const h = makeAwsAuth({ users: { groups: ['admins'] }, admin: {} });
 		h.on('AdminGetUserCommand', (input) => {

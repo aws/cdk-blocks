@@ -2880,8 +2880,21 @@ export interface AdminCreateInit<O extends AuthOptions = AuthOptions> {
 	 * typos the same way `signUp`'s attributes do.
 	 */
 	attributes?: Partial<Record<AttrOf<O>, string>>;
-	/** Suppress the Cognito invitation email/SMS (AWS runtime only). */
+	/** Suppress the Cognito invitation email/SMS (AWS runtime only). Same as `messageAction: 'SUPPRESS'`. */
 	suppressInvite?: boolean;
+	/**
+	 * Cognito's `MessageAction` for `AdminCreateUser`.
+	 *
+	 * - `'SUPPRESS'`: create the user without sending the invitation (same as `suppressInvite: true`).
+	 * - `'RESEND'`: send the invitation again to a user that already exists and has not signed in
+	 *   yet (`FORCE_CHANGE_PASSWORD`), and reset the expiry of their temporary password. No user is
+	 *   created, so `validateUser` does not run. A user that does not exist is refused with
+	 *   `UserNotFoundException`, and one that has already signed in with `UnsupportedUserStateException`.
+	 *
+	 * Combining `messageAction: 'RESEND'` with `suppressInvite: true` is refused with
+	 * `InvalidParameterException` (400).
+	 */
+	messageAction?: 'RESEND' | 'SUPPRESS';
 }
 
 /** Options for {@link LifecycleAdmin.setUserPassword}. */

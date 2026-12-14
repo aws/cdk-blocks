@@ -136,16 +136,28 @@ export function buildAdminSurface<O extends AuthOptions>(deps: AdminDeps<O>): Ad
 			...rest: AdminActionGate<O, 'lifecycle', [init?: AdminCreateInit<O>]>
 		): Promise<AdminUser<O>> => {
 			const [init]: [AdminCreateInit<O>?] = rest;
+			if (init?.messageAction === 'RESEND' && init.suppressInvite) {
+				// A rejection, like every other failure of this method, and after the gate.
+				return run('lifecycle', () =>
+					Promise.reject(
+						new ApiError("messageAction 'RESEND' cannot be combined with suppressInvite", 400, {
+							name: AuthErrors.InvalidParameter,
+						}),
+					),
+				);
+			}
+			const messageAction = init?.messageAction ?? (init?.suppressInvite ? 'SUPPRESS' : undefined);
 			return run('lifecycle', async (n) => {
 				const attributes = deps.prefixAttributes(init?.attributes ?? {});
 				// `validateUser` covers admin-created users too, as the pool's
-				// PreSignUp trigger does (`PreSignUp_AdminCreateUser`).
-				const clientMetadata = await deps.validateNewUser(username, attributes);
+				// PreSignUp trigger does (`PreSignUp_AdminCreateUser`). A resend creates no user.
+				const clientMetadata =
+					messageAction === 'RESEND' ? undefined : await deps.validateNewUser(username, attributes);
 				return toAdminUser(
 					await n.admin.createUser(username, {
 						attributes,
 						...(init?.temporaryPassword !== undefined ? { temporaryPassword: init.temporaryPassword } : {}),
-						...(init?.suppressInvite ? { suppressInvite: true } : {}),
+						...(messageAction ? { messageAction } : {}),
 						...(clientMetadata ? { clientMetadata } : {}),
 					}),
 				);
