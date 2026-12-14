@@ -46,9 +46,9 @@ export class CronJob<T = void> extends Scope {
 		// self-polling compute (one that defines `registerOwnedQueue`, such as a
 		// container compute) it sends each tick to an internal AsyncJob's queue,
 		// which the compute drains like any of its AsyncJobs. Any other compute
-		// has no delivery path. The brand check and the method check (not
-		// `instanceof`) survive duplicate compute-package copies in one
-		// dependency tree.
+		// has no delivery path. The Lambda brand check and the
+		// `registerOwnedQueue` probe (not `instanceof`) survive duplicate
+		// compute-package copies in one dependency tree.
 		const compute = this.compute;
 		const foreign = foreignComputeProblem(this, compute);
 		if (foreign) throw blocksError(CronJobErrors.UnsupportedCompute, `CronJob "${this.fullId}" ${foreign}`);

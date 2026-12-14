@@ -102,9 +102,9 @@ export class AsyncJob<T = unknown> extends BuildingBlockScope {
 		// compute) its runtime self-starts an owner-matched poller (see
 		// index.aws.ts) — no event source is wired here. Any other compute has no
 		// consumption path, so fail loud at synth rather than provision a queue
-		// nothing drains (submitted jobs would silently pile up). The brand check
-		// and the method check (not `instanceof`) survive duplicate compute-package
-		// copies in one dependency tree.
+		// nothing drains (submitted jobs would silently pile up). The Lambda brand
+		// check and the `registerOwnedQueue` probe (not `instanceof`) survive
+		// duplicate compute-package copies in one dependency tree.
 		const compute = this.compute;
 		const foreign = foreignComputeProblem(this, compute);
 		if (foreign) throw blocksError(AsyncJobErrors.UnsupportedCompute, `AsyncJob "${this.fullId}" ${foreign}`);
