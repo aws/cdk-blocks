@@ -85,7 +85,9 @@ async function getTaskCredentials() {
 	// An endpoint that wants a token names it here, the way the AWS SDKs read it:
 	// EKS Pod Identity sets AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE (a projected
 	// service-account token, re-read at each start). ECS sets neither, so its
-	// request is unchanged.
+	// request is unchanged. The endpoint URL is trusted by contract: ECS or the
+	// Pod Identity agent sets it in the task or pod the framework defines, so no
+	// host allowlist is checked before the token is sent.
 	const tokenFile = process.env.AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE;
 	const token = tokenFile ? readFileSync(tokenFile, 'utf8').trim() : process.env.AWS_CONTAINER_AUTHORIZATION_TOKEN;
 	const creds = await fetchJson(url, token ? { Authorization: token } : {});
