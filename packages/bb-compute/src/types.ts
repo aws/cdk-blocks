@@ -22,4 +22,13 @@ export type ComputeProps =
 			 */
 			logRetention?: RetentionDays;
 	  })
-	| Extract<ComputeOptions, { type: 'kubernetes' }>;
+	| (Extract<ComputeOptions, { type: 'kubernetes' }> & {
+			/**
+			 * Not available on a `kubernetes` compute: its pods log to the cluster's
+			 * shared Container Insights log group, which keeps the stack-wide
+			 * `defaults.logRetention`. Declared so code reading `logRetention` from any
+			 * `ComputeProps` still compiles; setting it is a type error, and a synth
+			 * error from plain JavaScript.
+			 */
+			logRetention?: never;
+	  });

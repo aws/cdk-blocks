@@ -153,8 +153,8 @@ Without it, synth throws an error that names this command.
 add-on to one log group per cluster,
 `/aws/containerinsights/<cluster>/application`, shared by every `kubernetes`
 compute in the backend. It keeps logs for the stack's `defaults.logRetention`.
-A per-compute `logRetention` doesn't apply, so the option doesn't exist on this
-type.
+A per-compute `logRetention` doesn't apply: setting it on this type is a
+type error (it is typed `never`), and a synth error from plain JavaScript.
 
 ## Errors
 
@@ -248,8 +248,13 @@ changes only with a CDK Blocks release.
 
 A custom `image`:
 
-- must be arm64-compatible and provide a Node 24 runtime on `PATH`, plus any
-  system libraries your handlers need (e.g. media tooling);
+- must be built for the architecture the compute runs on: arm64 (linux/arm64)
+  for `container`, which runs on Fargate's arm64 platform, and amd64
+  (linux/amd64) for `kubernetes`, whose pods run on the EKS Auto Mode
+  general-purpose node pool, which has only amd64 nodes. A multi-architecture
+  image works on both, as the default image does;
+- must provide a Node 24 runtime on `PATH`, plus any system libraries your
+  handlers need (e.g. media tooling);
 - is used exactly as written: CDK Blocks doesn't add a digest to it or change its
   user. It runs as the image's own default user and starts in its own `WORKDIR`;
 - is pulled by ECS at every task start, and the container runs with the stack's

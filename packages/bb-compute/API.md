@@ -28,9 +28,11 @@ export type ComputeProps = (Exclude<ComputeOptions, {
     type: 'kubernetes';
 }> & {
     logRetention?: RetentionDays;
-}) | Extract<ComputeOptions, {
+}) | (Extract<ComputeOptions, {
     type: 'kubernetes';
-}>;
+}> & {
+    logRetention?: never;
+});
 
 // (No @packageDocumentation comment for this package)
 
