@@ -30,8 +30,11 @@
  * - **Scaling** with KEDA on CPU, memory and queue depth, from the same
  *   `scaling` option and rules as the container compute.
  *
- * Not yet: logs, traces and dashboard widgets. Not reachable from the customer
- * surface: only direct construction builds one.
+ * - **Logs and metrics** through the Amazon CloudWatch Observability add-on, and
+ *   dashboard widgets from its Container Insights metrics.
+ *
+ * Not yet: traces. Not reachable from the customer surface: only direct
+ * construction builds one.
  *
  * @internal
  */

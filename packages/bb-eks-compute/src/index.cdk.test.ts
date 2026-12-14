@@ -707,7 +707,12 @@ describe('EksCompute — Auto Mode cluster in the backend VPC', () => {
 		assert.ok(titles().includes('API Pod Health'), 'API widgets once a path is routed');
 		const section = JSON.stringify(compute.dashboardSection('us-east-1'));
 		assert.match(section, /ContainerInsights/);
-		assert.match(section, /pod_cpu_utilization/);
+		// Utilization of the pod's own limit, not of the node.
+		assert.match(section, /pod_cpu_utilization_over_pod_limit/);
+		assert.match(section, /pod_memory_utilization_over_pod_limit/);
+		// Recent Errors matches this Deployment's pods only, not a workload whose name starts with it.
+		const pattern = new RegExp(`\\^${compute.workloadName}-\\[a-z0-9\\]\\+-\\[a-z0-9\\]\\+\\$`);
+		assert.match(section, pattern);
 	});
 
 	test('under defaults.permissionsBoundary every role it creates carries the boundary and is in blocks-iam.json', async () => {
