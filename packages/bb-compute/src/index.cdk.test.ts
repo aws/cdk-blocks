@@ -16,12 +16,13 @@ import { join } from 'node:path';
 import { test, describe } from 'node:test';
 import assert from 'node:assert';
 import * as cdk from 'aws-cdk-lib';
+import { RetentionDays } from 'aws-cdk-lib/aws-logs';
 import { BlocksStack, BlocksPresets } from '@aws-cdk-blocks/core/cdk';
 import { assertEveryRoleBoundedAndReported, GUARD_BOUNDARY } from '@aws-cdk-blocks/core/cdk/internal';
 import { LambdaCompute } from '@aws-cdk-blocks/bb-lambda-compute/cdk';
 import { ContainerCompute } from '@aws-cdk-blocks/bb-container-compute/cdk';
 import { EksCompute } from '@aws-cdk-blocks/bb-eks-compute/cdk';
-import { Compute } from './index.cdk.js';
+import { Compute, type ComputeProps } from './index.cdk.js';
 
 /** A minimal stub compute so BlocksStack.create wires a default without pulling the real one. */
 function stubFactory(root: unknown): unknown {
@@ -85,6 +86,15 @@ describe('Compute — explicit type selection', () => {
 			() => new Compute(stack as never, 'pods-retention', { type: 'kubernetes', logRetention: 7 }),
 			/a 'kubernetes' compute has no logRetention/,
 		);
+		// Reading it from any ComputeProps still compiles, and is undefined on kubernetes.
+		const retentionOf = (props: ComputeProps) => props.logRetention;
+		assert.strictEqual(retentionOf({ type: 'kubernetes' }), undefined);
+		assert.strictEqual(retentionOf({ type: 'container', logRetention: RetentionDays.ONE_WEEK }), 7);
+		// A non-literal kubernetes options object with a retention doesn't type-check either.
+		const pods = { type: 'kubernetes' as const, logRetention: RetentionDays.ONE_WEEK };
+		// @ts-expect-error: logRetention is `never` on a kubernetes compute.
+		const assigned: ComputeProps = pods;
+		assert.ok(assigned);
 	});
 });
 

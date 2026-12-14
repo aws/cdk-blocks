@@ -56,9 +56,9 @@ export class Compute<K extends ComputeType = ComputeType> extends BuildingBlockS
 		// defeats TS's discrimination on `props.type`, so re-bind to `ComputeProps`
 		// to recover per-arm field narrowing below.
 		const p: ComputeProps = props;
-		// The types leave `logRetention` off a `kubernetes` compute; refuse it from
+		// The types make `logRetention` a `never` on a `kubernetes` compute; refuse it from
 		// plain JavaScript too rather than drop a retention set for compliance.
-		if (p.type === 'kubernetes' && Reflect.get(p, 'logRetention') !== undefined) {
+		if (p.type === 'kubernetes' && p.logRetention !== undefined) {
 			throw new Error(
 				`Compute '${this.node.path}': a 'kubernetes' compute has no logRetention. Its pods log to the ` +
 					"cluster's Container Insights log group, which keeps the stack-wide defaults.logRetention.",

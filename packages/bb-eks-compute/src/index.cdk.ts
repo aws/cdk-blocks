@@ -33,8 +33,8 @@
  * - **Logs and metrics** through the Amazon CloudWatch Observability add-on, and
  *   dashboard widgets from its Container Insights metrics.
  *
- * Not yet: traces. Not reachable from the customer surface: only direct
- * construction builds one.
+ * Not yet: traces. Customers reach it through `Compute({ type: 'kubernetes' })`
+ * (`@aws-cdk-blocks/bb-compute`).
  *
  * @internal
  */
