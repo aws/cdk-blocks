@@ -1,7 +1,8 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { SettingVersion } from '../contract/v1.js';
 import { awsClientConfig } from './aws-config.js';
@@ -294,6 +295,18 @@ export function readLocalSettings(projectRoot: string): Map<string, unknown> {
 }
 
 /**
+ * The local settings file exists but is not a JSON object, so
+ * {@link writeLocalSetting} refused to write over it.
+ *
+ * A distinct class so a caller can tell this case, which the user fixes by
+ * editing or deleting the file, from a real IO failure, which it should not
+ * report the same way.
+ */
+export class LocalSettingsFileError extends Error {
+	override name = 'LocalSettingsFileError';
+}
+
+/**
  * Store one value in the mock's own file, leaving every other key alone.
  *
  * Read-modify-write on purpose: the file is a single JSON object holding every
@@ -307,6 +320,23 @@ export function readLocalSettings(projectRoot: string): Map<string, unknown> {
  */
 export function writeLocalSetting(projectRoot: string, fullId: string, value: unknown): void {
 	const path = join(projectRoot, LOCAL_SETTINGS_FILE);
+	// readLocalSettings reads a corrupt file as empty, which is right for display
+	// but would make this write drop every other setting and secret. Refuse to
+	// write over a file that exists but is not a JSON object, as the mock does.
+	if (existsSync(path)) {
+		let parsed: unknown;
+		try {
+			parsed = JSON.parse(readFileSync(path, 'utf8'));
+		} catch {
+			parsed = undefined;
+		}
+		if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+			throw new LocalSettingsFileError(
+				`Local settings file ${LOCAL_SETTINGS_FILE} is not a valid JSON object. ` +
+					'Fix or delete it; it was left unchanged so no settings are lost.',
+			);
+		}
+	}
 	// Only the edited entry is encoded: the others keep their text, so a value such as `-0`,
 	// `1e400` or an integer above 2^53 is not changed by saving a different setting. The
 	// legacy file seeds the new one only while the new one is absent, as `readLocalSettings`.
@@ -328,5 +358,18 @@ export function writeLocalSetting(projectRoot: string, fullId: string, value: un
 	// leaving plaintext settings and secrets stageable by `git add -A`.
 	const localMarker = join(projectRoot, '.cdk-blocks', 'local', '.gitignore');
 	if (!existsSync(localMarker)) writeFileSync(localMarker, '*\n');
-	writeFileSync(path, `${next}\n`);
+	// Temp file + rename, as the AppSetting and Secret mocks write this file (core's
+	// writeMockFileAtomic), so a block reading it at the same time sees the old file or
+	// the new one, never a truncated one it would reject. admin-ui does not depend on
+	// @aws-cdk-blocks/core, so the few lines are repeated here instead of imported.
+	const tmp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+	try {
+		writeFileSync(tmp, `${next}\n`);
+		renameSync(tmp, path);
+	} catch (error) {
+		try {
+			unlinkSync(tmp);
+		} catch {}
+		throw error;
+	}
 }

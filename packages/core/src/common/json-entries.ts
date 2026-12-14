@@ -23,11 +23,15 @@ export function setJsonObjectEntry(text: string, key: string, value: unknown, in
 	}
 	const entries = splitObjectEntries(text);
 	const pad = ' '.repeat(indent);
-	const encoded = value === undefined ? undefined : JSON.stringify(value, null, indent);
+	// Encode the value as a property of an object, as stringifying the whole document does,
+	// so a `toJSON(key)` method receives the entry's key rather than `''`. The text comes
+	// out already indented for its place in the document. An entry `JSON.stringify` leaves
+	// out (an `undefined` value, or a `toJSON` that returns `undefined`) is removed.
+	const encoded = splitObjectEntries(JSON.stringify({ [key]: value }, null, indent)).get(key);
 	if (encoded === undefined) {
 		entries.delete(key);
 	} else {
-		entries.set(key, encoded.replace(/\n/g, `\n${pad}`));
+		entries.set(key, encoded);
 	}
 	if (entries.size === 0) return '{}';
 	const body = [...entries].map(([k, raw]) => `${pad}${JSON.stringify(k)}: ${raw}`).join(',\n');

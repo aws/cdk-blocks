@@ -29,6 +29,15 @@ describe('setJsonObjectEntry', () => {
 		assert.equal(setJsonObjectEntry('{"a":1}', 'a', undefined), '{}');
 	});
 
+	test('passes the entry key to toJSON, as JSON.stringify of the whole object does', () => {
+		const value = { toJSON: (key: string) => ({ key }) };
+		const out = setJsonObjectEntry('{"a": 1}', 'b', value);
+		assert.equal(out, JSON.stringify({ a: 1, b: value }, null, 2));
+		assert.deepEqual(JSON.parse(out as string), { a: 1, b: { key: 'b' } });
+		// A toJSON that returns undefined leaves the entry out, as JSON.stringify does.
+		assert.equal(setJsonObjectEntry('{"a": 1}', 'a', { toJSON: () => undefined }), '{}');
+	});
+
 	test('handles an empty object and keys with escapes', () => {
 		assert.equal(setJsonObjectEntry('{}', 'a', 1), '{\n  "a": 1\n}');
 		const out = setJsonObjectEntry('{"a\\"b": 1}', 'c', 2);

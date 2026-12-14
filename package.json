@@ -108,6 +108,7 @@
     "publish:local": "tsx scripts/publish/publish.ts",
     "version": "changeset version && npm install --package-lock-only",
     "release": "npm run build && changeset publish",
+    "release:gated": "node scripts/ci/release-gate.mjs && npm run release",
     "monte-carlo": "tsx scripts/monte-carlo.ts",
     "monte-carlo:cached": "tsx scripts/monte-carlo.ts --cached",
     "canary": "tsx scripts/canary/run-canary.ts",

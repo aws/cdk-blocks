@@ -372,7 +372,7 @@ export const adminApi = new ApiNamespace(scope, 'adminApi', (context) => ({
 }));
 ```
 
-`requireRole` reads the user's groups live from the user pool, so a group change applies at the user's next request, not at their next sign-in. To require the group on every method of a namespace, use `auth.protect(scope, 'adminApi', { methods }, { role: 'admin' })` instead ([Protect every method](#protect-every-method)).
+`requireRole` reads the user's groups live from the user pool, so a group change applies at the user's next request, not at their next sign-in. On AWS, "next request" means once Cognito's group read reflects the change. Cognito doesn't document read-after-write consistency for group membership, and a read sent a fraction of a second after `addUserToGroup` has been seen to return the old groups. Code that changes a group and reads it straight back (`requireRole`, `admin.getUser`, `admin.listGroupsForUser`) should retry briefly rather than treat one miss as final. The same holds for a removal: right after `removeUserFromGroup`, the user's next request can still pass `requireRole` for that group for a moment, so don't rely on a removal taking effect on the very next request. To require the group on every method of a namespace, use `auth.protect(scope, 'adminApi', { methods }, { role: 'admin' })` instead ([Protect every method](#protect-every-method)).
 
 `auth.admin` checks only that the block opted in and that the action was granted, never who is calling, so every method that calls it must authorize its caller first, as `listUsers` does above. The handle itself is never an API: exporting `auth.admin`, returning it from an `ApiNamespace` handler, or copying its methods into your own object (`{ ...auth.admin }`, `Object.assign({}, auth.admin)`, `{ remove: auth.admin.deleteUser }`) answers *method not found*.
 
@@ -921,7 +921,35 @@ Users are identified by `sub`. On the default Cognito store that is the id Cloud
 
 To alarm on failed sign-ins, create a CloudWatch metric filter on the log group with the pattern `{ $.event = "auth.signin.failed" }`, or `{ $.event = "auth.signin.failed" && $.block = "<fullId>" }` to count one block of several. Alarm on the metric's `Sum` over a period (for example 100 in 5 minutes) with `treatMissingData: notBreaching`: the filter has no data points while nothing fails, so without it the alarm sits in `INSUFFICIENT_DATA` on a quiet day.
 
-Records come from this block, so they don't include failed attempts on Cognito's managed login page or calls a client makes to Cognito directly; CloudTrail has those. Design details: [DESIGN.md](./DESIGN.md#audit-records-audit).
+Records come from this block, so they don't include failed attempts on Cognito's managed login page or calls a client makes to Cognito directly; CloudTrail and Cognito's activity log (below) have those. Design details: [DESIGN.md](./DESIGN.md#audit-records-audit).
+
+### Cognito's activity log (`activityLog`)
+
+On the default store, `activityLog: true` exports Cognito's own user-activity log to a CloudWatch log group the stack owns: one record per sign-in, sign-out or password operation that Cognito's threat protection scores, with its risk assessment, device and location. It needs the Plus feature plan, which is billed per monthly active user, and synth refuses it without one:
+
+```typescript
+const auth = new Auth(scope, 'auth', { featurePlan: 'plus', activityLog: true });
+```
+
+- **Threat protection runs in audit-only mode.** Cognito scores each sign-in but never blocks or challenges one, so sign-in behaves as before.
+- **What it covers:** username-password sign-in (the default `USER_PASSWORD_AUTH`) and managed login, including attempts that never reach this block. Cognito's threat protection doesn't score federated sign-ins, and its documentation doesn't list `users.authFlow: 'USER_AUTH'`.
+- **Where:** the log group `/aws/vendedlogs/cognito/<fullId>/user-activity`, which the CDK `Auth` exposes as `activityLogGroup` for metric filters. It keeps the stack's `logRetention` and follows the pool's removal policy.
+- **Turning it on** later updates the pool in place; no user, session or token is affected. **Turning it off** removes the threat-protection setting, the delivery and the log group from the template, and Cognito then switches threat protection off on the pool (checked on a deployed pool). The sandbox preset deletes the log group with it; the production preset keeps it.
+- **Turning it on again after a production deploy** fails while the old log group exists. Under `BlocksPresets.production` the group is retained when the option is turned off and keeps its fixed name, so delete it first (or set `removalPolicy: 'destroy'`, which removes the group with the pool).
+- Synth refuses it on a pool wrapped with `userPool`, whose settings belong to its owner. On a `store: 'builtin'` block it is a compile error. Locally (`npm run dev`) it does nothing.
+
+### Where each event is recorded
+
+| Event | `audit` records | CloudTrail | `activityLog` |
+|---|---|---|---|
+| Sign-in through this block (email + password, challenge answers, provider callbacks) | Yes (`auth.session.issued`, `auth.signin.failed`) | The Cognito calls the block makes, on the default store | Username-password sign-ins |
+| Sign-in on Cognito's managed login page | Successes, when the callback issues a session | Yes (managed-login events) | Yes |
+| Calls a client makes to Cognito directly | No | Yes | Username-password sign-ins |
+| Password reset request and completion | The sign-out everywhere after completion (`auth.sessions.revoked`) | `ForgotPassword`, `ConfirmForgotPassword` | Yes |
+| Session issued, sign-out, session revoked | Yes | No: these are this block's session-table operations | No |
+| Any sign-in on a `store: 'builtin'` block | Yes | No: there is no user pool | No (refused) |
+
+CloudTrail identifies users by `sub`, not username ([Amazon Cognito logging in CloudTrail](https://docs.aws.amazon.com/cognito/latest/developerguide/logging-using-cloudtrail.html)), as the `audit` records do.
 
 ## Local development
 

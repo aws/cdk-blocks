@@ -143,6 +143,18 @@ describe('readLocalSettings', () => {
 		assert.deepEqual([...readLocalSettings(project).entries()], [['shop-flag', 'on']]);
 	});
 
+	it('refuses to write over a corrupt file and leaves it unchanged', () => {
+		// The file holds every setting and secret, so writing one key over a
+		// file read as empty would drop all the others.
+		const project = makeProject('{"shop-other": "keep-me"');
+
+		assert.throws(() => writeLocalSetting(project, 'shop-flag', 'on'), /not a valid JSON object/);
+		assert.equal(
+			readFileSync(join(project, '.cdk-blocks/local/data/settings.json'), 'utf8'),
+			'{"shop-other": "keep-me"',
+		);
+	});
+
 	it('does not answer a corrupt new file with the pre-consolidation one', () => {
 		// `writeLocalSetting` writes this map back to the new path, so answering a
 		// corrupt file with legacy values would overwrite it with stale ones.
@@ -187,20 +199,6 @@ describe('writeLocalSetting — entries the dashboard did not edit', () => {
 			writeLocalSetting(project, 'shop-flag', 'on');
 
 			assert.deepEqual([...readLocalSettings(project).entries()], [['old', 1], ['shop-flag', 'on']]);
-		} finally {
-			rmSync(project, { recursive: true, force: true });
-		}
-	});
-
-	it('replaces a corrupt file with just the written setting', () => {
-		const project = mkdtempSync(join(tmpdir(), 'admin-ui-settings-corrupt-'));
-		try {
-			mkdirSync(join(project, '.cdk-blocks/local/data'), { recursive: true });
-			writeFileSync(join(project, '.cdk-blocks/local/data/settings.json'), '{not json');
-
-			writeLocalSetting(project, 'shop-flag', 'on');
-
-			assert.deepEqual([...readLocalSettings(project).entries()], [['shop-flag', 'on']]);
 		} finally {
 			rmSync(project, { recursive: true, force: true });
 		}
