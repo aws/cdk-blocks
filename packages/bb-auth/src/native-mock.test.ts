@@ -902,7 +902,9 @@ describe('mock engine — admin', () => {
 		const before = await auth.admin.getUser('rita');
 
 		const resent = await auth.admin.createUser('rita', { messageAction: 'RESEND' });
-		assert.deepStrictEqual(resent, before);
+		assert.ok(before);
+		const { groups: _groups, ...withoutGroups } = before;
+		assert.deepStrictEqual(resent, withoutGroups, 'the user as it is, without groups (as on AWS)');
 		assert.strictEqual((await Array.fromAsync(auth.admin.scan())).length, 1);
 
 		// The temporary password still works: the resend did not replace the user.

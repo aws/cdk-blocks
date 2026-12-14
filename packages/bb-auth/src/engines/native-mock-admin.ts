@@ -126,7 +126,9 @@ export function mockAdminEngine(
 						'Resend invitation is only allowed for users in FORCE_CHANGE_PASSWORD status.',
 					);
 				}
-				return toAdminUser(username, user);
+				// As on AWS, the answer names no groups: `AdminCreateUser` does not read them.
+				const { groups: _groups, ...existing } = toAdminUser(username, user);
+				return existing;
 			}
 			// Cognito validates `TemporaryPassword` before the username.
 			if (init.temporaryPassword !== undefined) {
