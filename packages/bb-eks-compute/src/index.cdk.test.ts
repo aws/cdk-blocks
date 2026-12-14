@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 import { AsyncJob } from '@aws-cdk-blocks/bb-async-job';
 import { LambdaCompute } from '@aws-cdk-blocks/bb-lambda-compute/cdk';
 import { BlocksPresets, BlocksStack, Scope } from '@aws-cdk-blocks/core/cdk';
+import { finalizeVpc, getOrCreateVpc } from '@aws-cdk-blocks/core/cdk/internal';
 import * as cdk from 'aws-cdk-lib';
 import { Match, Template } from 'aws-cdk-lib/assertions';
 import { EksCompute } from './index.cdk.js';
@@ -28,6 +29,7 @@ let backendPath: string;
 before(() => {
 	// Satisfies assertCdkConditionActive(), which BlocksStack.create() calls.
 	process.env.NODE_OPTIONS = `${process.env.NODE_OPTIONS ?? ''} --conditions=cdk`;
+	// Inside the repo: the Lambda bundler only takes entry files under the project root.
 	tmpDir = mkdtempSync(join(__dirname, 'tmp-eks-'));
 	handlerPath = join(tmpDir, 'handler.mjs');
 	writeFileSync(handlerPath, "export const handler = async () => ({ statusCode: 200, body: '{}' });\n");
@@ -210,6 +212,65 @@ describe('EksCompute — Auto Mode cluster in the backend VPC', () => {
 		assert.ok(a.workloadName.length <= 63 && b.workloadName.length <= 63);
 		assert.notStrictEqual(a.workloadName, b.workloadName);
 		assert.match(a.workloadName, /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/);
+	});
+
+	test('rejects two computes whose IDs map to one Kubernetes name', async () => {
+		const stack = await makeStack('EksNameClash');
+		new EksCompute(stack as never, 'Worker');
+		assert.throws(
+			() => new EksCompute(stack as never, 'worker'),
+			/both get the Kubernetes name 'eksnameclash-worker'/,
+		);
+	});
+
+	test('admits the pods to the VPC endpoints and waits for them', async () => {
+		const stack = await makeStack('EksEndpoints');
+		const compute = new EksCompute(stack as never, 'worker');
+		const scoped = new Scope('jobs', { parent: stack as never });
+		scoped._compute = compute;
+		new AsyncJob(scoped as never, 'reports', { handler: async () => {}, trackStatus: false });
+		// BlocksStack.create() finalizes the VPC after the backend module runs; these
+		// blocks are built after it, so finalize here as it would.
+		finalizeVpc(stack as never, { network: getOrCreateVpc(stack as never) });
+		const template = Template.fromStack(stack as unknown as cdk.Stack);
+		const [clusterId] = Object.keys(template.findResources('AWS::EKS::Cluster'));
+		const clusterGroup = { 'Fn::GetAtt': [clusterId, 'ClusterSecurityGroupId'] };
+		const rules = [
+			...Object.values(template.findResources('AWS::EC2::SecurityGroupIngress')).map((r) => r.Properties),
+			...Object.values(template.findResources('AWS::EC2::SecurityGroup')).flatMap(
+				(r) => r.Properties.SecurityGroupIngress ?? [],
+			),
+		];
+		assert.ok(
+			rules.some(
+				(r) => r.FromPort === 443 && JSON.stringify(r.SourceSecurityGroupId) === JSON.stringify(clusterGroup),
+			),
+			'an endpoint security group admits the cluster security group on 443',
+		);
+		const manifests = template.findResources('Custom::AWSCDK-EKS-KubernetesResource') as Record<string, Resource>;
+		const workload = Object.values(manifests).find((m) =>
+			stringify(m.Properties.Manifest).includes('"Deployment"'),
+		);
+		const endpoints = Object.keys(template.findResources('AWS::EC2::VPCEndpoint'));
+		assert.ok(endpoints.length > 0);
+		assert.ok(
+			endpoints.some((id) => workload?.DependsOn?.includes(id)),
+			'the Deployment waits for the endpoints',
+		);
+	});
+
+	test('puts the config in the pod template and runs on amd64 nodes', async () => {
+		const stack = await makeStack('EksConfigRevision');
+		new EksCompute(stack as never, 'worker');
+		const deployment = manifestObjects(Template.fromStack(stack as unknown as cdk.Stack)).find(
+			(o) => o.kind === 'Deployment',
+		);
+		assert.ok(deployment);
+		const { metadata, spec } = deployment.spec.template;
+		// A changed config value changes the pod template, which rolls out new pods.
+		assert.strictEqual(typeof metadata.annotations['cdk-blocks.aws/config'], 'string');
+		assert.ok(metadata.annotations['cdk-blocks.aws/config'].startsWith('{'));
+		assert.deepStrictEqual(spec.nodeSelector, { 'kubernetes.io/arch': 'amd64' });
 	});
 
 	test('rejects pod sizes Kubernetes would refuse', async () => {

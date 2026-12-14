@@ -233,6 +233,25 @@ export function getConfigDeployment(scope: Construct): s3deploy.BucketDeployment
 }
 
 /**
+ * The backend's `blocks-config.json` content as a JSON string, rendered at synth
+ * from every registered entry (tokens included, so CloudFormation resolves them
+ * at deploy, as it does for the uploaded object). A compute whose processes read
+ * config only at startup puts this into its workload definition, so a change to
+ * any config value replaces the running processes.
+ *
+ * @internal First-party plumbing for compute Building Blocks.
+ *
+ * @param scope - Any construct in the backend (used to locate the backend root).
+ */
+export function getConfigJson(scope: Construct): string {
+	const root = getBlocksRoot(scope);
+	const registry = getRegistry(root);
+	return cdk.Lazy.string({
+		produce: () => cdk.Stack.of(root).toJsonString(Object.fromEntries(registry.entries)),
+	});
+}
+
+/**
  * Create-or-return the shared config bucket (memoized on the per-backend-root registry). Created
  * under the owning `BlocksStack`/`BlocksBackend` (resolved by walking the construct tree, see
  * `getBlocksRoot`), so its logical ID is stable regardless of which caller creates it first: a

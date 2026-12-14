@@ -44,6 +44,7 @@ import {
 	DEFAULT_CONTAINER_IMAGE,
 	DEFAULT_CONTAINER_WORKDIR,
 	getBlocksRoot,
+	getConfigJson,
 	getOrCreateOnRoot,
 	getOrCreateVpc,
 	getVpcContext,
@@ -59,6 +60,7 @@ import * as eks from 'aws-cdk-lib/aws-eks-v2';
 import type { IRole } from 'aws-cdk-lib/aws-iam';
 import { Effect, PolicyStatement, Role, ServicePrincipal } from 'aws-cdk-lib/aws-iam';
 import type * as sqs from 'aws-cdk-lib/aws-sqs';
+import type { Construct } from 'constructs';
 import type { EksComputeProps } from './types.js';
 
 export type { EksComputeProps } from './types.js';
@@ -73,6 +75,8 @@ const EKS_COMPUTE_BRAND: unique symbol = Symbol.for('blocks:EksCompute');
 /** Per-root registry keys for the backend's cluster, its namespace and the role's Pod Identity trust. */
 const EKS_CLUSTER: unique symbol = Symbol.for('BLOCKS_EKS_CLUSTER');
 const EKS_NAMESPACE: unique symbol = Symbol.for('BLOCKS_EKS_NAMESPACE');
+/** Key of the backend's Kubernetes names and the compute that has each. */
+const EKS_NAMES: unique symbol = Symbol.for('BLOCKS_EKS_NAMES');
 const POD_IDENTITY_TRUST: unique symbol = Symbol.for('BLOCKS_EKS_POD_IDENTITY_TRUST');
 
 /** The Kubernetes namespace every EKS compute's workload runs in. */
@@ -99,6 +103,9 @@ const DRAIN_GRACE_SECONDS = TERMINATION_GRACE_SECONDS - 10;
 /** The uid and gid the default image's unprivileged `node` user has. */
 const DEFAULT_IMAGE_USER_ID = 1000;
 
+/** Pod-template annotation that carries the backend config, so a config change replaces the pods. */
+const CONFIG_ANNOTATION = 'cdk-blocks.aws/config';
+
 /** Longest Kubernetes object name a DNS label allows. */
 const MAX_NAME_LENGTH = 63;
 
@@ -106,7 +113,9 @@ const MAX_NAME_LENGTH = 63;
  * A DNS-label Kubernetes object name for a compute's `fullId`: lower case, only
  * `[a-z0-9-]`, starting and ending with a letter or digit. A name over 63
  * characters is cut and given a hash of the whole `fullId`, so two long IDs that
- * share a prefix still get different names.
+ * share a prefix still get different names. IDs that differ only in case or in
+ * the characters replaced here map to one name; {@link claimKubernetesName}
+ * rejects that at synth.
  */
 function kubernetesName(fullId: string): string {
 	const name = fullId
@@ -116,6 +125,23 @@ function kubernetesName(fullId: string): string {
 	if (name.length <= MAX_NAME_LENGTH) return name || 'compute';
 	const hash = createHash('sha256').update(fullId).digest('hex').slice(0, 8);
 	return `${name.slice(0, MAX_NAME_LENGTH - hash.length - 1).replace(/-+$/, '')}-${hash}`;
+}
+
+/**
+ * Record that `fullId` uses `name` in the backend's namespace, and fail synth when
+ * another compute already has it: two computes would otherwise share one service
+ * account, Deployment and Pod Identity association.
+ */
+function claimKubernetesName(scope: Construct, path: string, fullId: string, name: string): void {
+	const claimed = getOrCreateOnRoot(scope, EKS_NAMES, () => new Map<string, { fullId: string; path: string }>());
+	const other = claimed.get(name);
+	if (other && other.fullId !== fullId) {
+		throw new Error(
+			`EKS compute '${path}' and '${other.path}' both get the Kubernetes name '${name}' (IDs that differ only ` +
+				'in case or in characters other than letters, digits and dashes). Give one of them a different ID.',
+		);
+	}
+	claimed.set(name, { fullId, path });
 }
 
 export class EksCompute extends ComputeBase {
@@ -150,6 +176,7 @@ export class EksCompute extends ComputeBase {
 		super(id, { parent: scope });
 		this.vcpu = options?.cpu ?? DEFAULT_CPU;
 		this.workloadName = kubernetesName(this.fullId);
+		claimKubernetesName(this, this.node.path, this.fullId, this.workloadName);
 		validateSizing(this.node.path, this.vcpu, options?.memoryMiB, options?.replicas);
 
 		// The cluster's nodes and pods live in a VPC. Declare the requirement
@@ -177,6 +204,12 @@ export class EksCompute extends ComputeBase {
 		this.appendPodIdentityTrustOnce(role);
 		const cluster = this.getOrCreateCluster(vpcContext.vpc, vpcContext.computeSubnets);
 		this.cluster = cluster;
+		// Auto Mode nodes, and so the pods, use the cluster security group. Admit it
+		// to the VPC's interface endpoints (SQS for AsyncJob, CloudWatch Logs and the
+		// rest), which otherwise admit only the shared compute security group.
+		registerVpcRequirements(this as unknown as { readonly fullId: string } & typeof this, {
+			endpointClientSecurityGroups: [cluster.clusterSecurityGroup],
+		});
 		const namespace = this.getOrCreateNamespace(cluster);
 
 		// Map this compute's service account onto the shared execution role. The
@@ -230,9 +263,19 @@ export class EksCompute extends ComputeBase {
 						replicas: options?.replicas ?? 1,
 						selector: { matchLabels: { 'app.kubernetes.io/name': this.workloadName } },
 						template: {
-							metadata: { labels },
+							metadata: {
+								labels,
+								// The backend reads blocks-config.json only at startup. The
+								// config content is part of the pod template, so changing any
+								// value rolls out new pods instead of leaving running ones on
+								// the old values.
+								annotations: { [CONFIG_ANNOTATION]: getConfigJson(this) },
+							},
 							spec: {
 								serviceAccountName: this.workloadName,
+								// The built-in general-purpose node pool runs amd64 nodes only.
+								// Stated, so the image architecture a pod needs is explicit.
+								nodeSelector: { 'kubernetes.io/arch': 'amd64' },
 								terminationGracePeriodSeconds: TERMINATION_GRACE_SECONDS,
 								// The default image runs as its unprivileged `node` user, as on a
 								// container compute; a custom image keeps its own user.
@@ -267,6 +310,11 @@ export class EksCompute extends ComputeBase {
 			],
 		});
 		this.workload.node.addDependency(namespace, association);
+		// The pods call the endpoints as soon as they start, so they wait for the
+		// endpoints and the rule admitting the cluster security group.
+		registerVpcRequirements(this as unknown as { readonly fullId: string } & typeof this, {
+			endpointClientDependents: [this.workload],
+		});
 	}
 
 	/** Pods start only after blocks-config.json is in S3. Runs after finalizeConfigRegistry. */
@@ -368,6 +416,14 @@ export class EksCompute extends ComputeBase {
 			}
 			// The construct grants sts:AssumeRole and sts:TagSession (Auto Mode tags its
 			// sessions) as two statements; both get the condition.
+			// The overrides below address the statements by position, so fail synth if
+			// the construct ever renders a different number of them.
+			const trust = cluster.role instanceof Role ? cluster.role.assumeRolePolicy : undefined;
+			if (trust?.statementCount !== 2) {
+				throw new Error(
+					`EksCompute: the EKS cluster role trust has ${trust?.statementCount ?? 'no'} statements, not the 2 it conditions.`,
+				);
+			}
 			const conditions = sourceScopedConditions(cdk.Stack.of(root), 'eks', 'cluster/*');
 			for (const statement of [0, 1]) {
 				clusterRole.addPropertyOverride(
