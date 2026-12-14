@@ -79,6 +79,14 @@ function runCheck(catalog, table) {
     process.exit(1);
   }
 
+  const placeholder = catalog.filter((entry) => /^TODO\b/.test(entry.services)).map((entry) => entry.pkg);
+  if (placeholder.length > 0) {
+    process.stderr.write(
+      `❌ The AWS services line is still a TODO placeholder for the Building Block catalog: ${placeholder.join(', ')}. Replace it with the services the block uses, or say it provisions none. ${SYNC_HINT}\n`,
+    );
+    process.exit(1);
+  }
+
   const blank = catalog.filter((entry) => !entry.keywords).map((entry) => entry.pkg);
   if (blank.length > 0) {
     process.stderr.write(

@@ -182,7 +182,7 @@ Run `npm run docs` in the app to list the Building Blocks shipped with its insta
 | bb-secret | A single application secret backed by AWS Secrets Manager. | AWS Secrets Manager. | secret, secrets-manager, credentials |
 | bb-tracer | Distributed tracing backed by AWS X-Ray. | AWS X-Ray. Tracer provisions no resources of its own; it turns on active tracing for the app's Lambda computes. | tracing, distributed-tracing, xray, observability |
 | core | Core primitives for building full-stack applications with CDK Blocks. | Varies with the application. Hosting and the API use Amazon S3, Amazon CloudFront, Amazon API Gateway and AWS Lambda by default; each block you add provisions its own services. | framework, typescript, backend, primitives |
-| hosting | Low-level CDK L3 constructs for deploying web applications on AWS | Amazon S3, AWS Lambda, AWS WAF, Amazon CloudWatch and Amazon Route 53 behind Amazon CloudFront by default. The front door can instead be an Application Load Balancer, Amazon API Gateway or an S3 website. | hosting, cloudfront, s3, static-site, ssr |
+| hosting | Low-level CDK L3 constructs for deploying web applications on AWS | Amazon CloudFront, Amazon S3, AWS Lambda and Amazon CloudWatch by default; AWS WAF when `waf` is enabled and Amazon Route 53 when `domain` is set. The front door can instead be an Application Load Balancer, Amazon API Gateway or an S3 website. | hosting, cloudfront, s3, static-site, ssr |
 | pipeline | CDK Pipelines-based CI/CD construct for CDK Blocks applications. | AWS CodePipeline and AWS CodeBuild, through CDK Pipelines. | ci-cd, pipelines, deployment, codepipeline |
 <!-- END:block-catalog -->
 

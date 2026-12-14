@@ -202,6 +202,15 @@ describe('--check', () => {
     assert.match(check.stderr, /No AWS services line for the Building Block catalog: bb-queue\./);
   });
 
+  it('fails when the AWS services line is still the scaffold TODO', (t) => {
+    const dir = workspace(t, ['cdk-blocks', 'queue'], '**AWS services:** TODO: the services this block uses.\n');
+    assert.equal(run(dir, '--write').status, 0);
+
+    const check = run(dir, '--check');
+    assert.equal(check.status, 1);
+    assert.match(check.stderr, /still a TODO placeholder .*: bb-queue\./);
+  });
+
   it('renders the services as a catalog column', (t) => {
     const dir = workspace(t, ['cdk-blocks', 'queue']);
     assert.equal(run(dir, '--write').status, 0);
