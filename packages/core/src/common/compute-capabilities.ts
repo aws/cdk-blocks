@@ -200,7 +200,7 @@ export type ComputeOptions =
  * a fixed list.
  */
 export interface KubernetesSize {
-	/** vCPUs per pod, for example `0.5`. Above 0. */
+	/** vCPUs per pod, for example `0.5`. At least `0.001` (one millicore, the smallest CPU amount Kubernetes takes). */
 	vcpu: number;
 	/** Memory per pod, in MB (MiB). A whole number of 1 or more. */
 	memory: number;

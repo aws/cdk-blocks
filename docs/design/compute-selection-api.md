@@ -46,7 +46,7 @@ CDK Blocks supports three compute types:
 | `kubernetes` | Container orchestration on a cluster | `cluster`, `k8s`, `orchestrated` | EKS Auto Mode | today |
 
 > **Open — type names.** These names are placeholders. We need terms for the
-> two shipping types that read as a consistent set with the future ones and don't
+> three shipping types that read as a consistent set with the future ones and don't
 > mix axes: `serverless` names a billing model, `container` names a packaging
 > model, `vm` names a machine, `kubernetes` names a technology. Find a naming
 > axis (lifecycle? isolation level?) that fits all four, and settle better terms
