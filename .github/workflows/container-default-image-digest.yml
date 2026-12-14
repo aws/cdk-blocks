@@ -57,7 +57,7 @@ jobs:
       - name: Verify the pin and compare it with the tag's current digest
         id: digest
         # Exit 0 = current, 1 = behind, 2 = registry/network error, 3 = invalid pin.
-        # Only 0 and 1 pass; 1 opens the tracking issue on the schedule. Any other
+        # Only 0 and 1 pass; 1 starts the bump-pr job on the schedule. Any other
         # code (2, 3, or a crash or kill) fails the job.
         run: |
           set +e
@@ -70,11 +70,13 @@ jobs:
             1) behind=true ;;
             *) echo "::error::the digest check exited $code"; exit 1 ;;
           esac
+          # A random delimiter, so no line of the report can end the multiline output early.
+          delimiter="DIGEST_REPORT_$(openssl rand -hex 16)"
           {
             echo "behind=$behind"
-            echo 'report<<DIGEST_REPORT_EOF'
+            echo "report<<$delimiter"
             cat digest.txt
-            echo 'DIGEST_REPORT_EOF'
+            echo "$delimiter"
           } >> "$GITHUB_OUTPUT"
 
   bump-pr:
@@ -85,6 +87,11 @@ jobs:
       github.event_name != 'pull_request' && github.ref == 'refs/heads/main' &&
       needs.check.outputs.behind == 'true'
     runs-on: ubuntu-latest
+    # One bump at a time, so a manual run and the scheduled run can't race on the
+    # force push and the pull request. A queued run waits instead of cancelling.
+    concurrency:
+      group: container-digest-bump
+      cancel-in-progress: false
     permissions:
       contents: write
       pull-requests: write
@@ -116,12 +123,14 @@ jobs:
           esac
           current="$(grep -oE '^current: public\.ecr\.aws/docker/library/node@sha256:[0-9a-f]{64}' digest.txt | cut -d' ' -f2)"
           if [ -z "$current" ]; then echo "::error::no current reference in the report"; exit 1; fi
+          # A random delimiter, so no line of the report can end the multiline output early.
+          delimiter="DIGEST_REPORT_$(openssl rand -hex 16)"
           {
             echo "bumped=true"
             echo "current=$current"
-            echo 'report<<DIGEST_REPORT_EOF'
+            echo "report<<$delimiter"
             cat digest.txt
-            echo 'DIGEST_REPORT_EOF'
+            echo "$delimiter"
           } >> "$GITHUB_OUTPUT"
 
       - name: Open or update the draft pull request
@@ -134,11 +143,21 @@ jobs:
         run: |
           existing="$(gh pr list --state open --head "$BRANCH" --limit 1 --json number --jq '.[0].number // empty')"
           # Skip when the open pull request already pins this digest, so a maintainer's
-          # commits on the branch aren't overwritten every week.
-          if [ -n "$existing" ] && git fetch --depth 1 origin "$BRANCH" &&
-            git show "FETCH_HEAD:$PIN_FILE" | grep -qF -- "'$CURRENT'"; then
-            echo "#$existing already pins $CURRENT"
-            exit 0
+          # commits on the branch aren't overwritten every week. If the branch can't be
+          # read, fail instead of falling through to the force push below.
+          if [ -n "$existing" ]; then
+            if ! git fetch --depth 1 origin "$BRANCH"; then
+              echo "::error::#$existing is open but $BRANCH could not be fetched"
+              exit 1
+            fi
+            if ! branch_pin="$(git show "FETCH_HEAD:$PIN_FILE")"; then
+              echo "::error::#$existing is open but $PIN_FILE could not be read from $BRANCH"
+              exit 1
+            fi
+            if printf '%s\n' "$branch_pin" | grep -qF -- "'$CURRENT'"; then
+              echo "#$existing already pins $CURRENT"
+              exit 0
+            fi
           fi
 
           # One changeset per digest, so a bump that lands before an earlier one is
