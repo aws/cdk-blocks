@@ -27,8 +27,11 @@
  *   computes, beside the container compute's, with pods registered by an Auto
  *   Mode `TargetGroupBinding` (see {@link EksCompute.apiIngress}).
  *
- * Not yet: scaling, and logs, traces and dashboard widgets. Not reachable from the
- * customer surface: only direct construction builds one.
+ * - **Scaling** with KEDA on CPU, memory and queue depth, from the same
+ *   `scaling` option and rules as the container compute.
+ *
+ * Not yet: logs, traces and dashboard widgets. Not reachable from the customer
+ * surface: only direct construction builds one.
  *
  * @internal
  */
@@ -113,6 +116,8 @@ const METRICS_SERVER: unique symbol = Symbol.for('BLOCKS_EKS_METRICS_SERVER');
  */
 const KEDA_CHART_REPOSITORY = 'https://kedacore.github.io/charts';
 const KEDA_CHART_VERSION = '2.21.1';
+/** How long the HPA waits for a steady lower count before it removes a pod. */
+const SCALE_DOWN_STABILIZATION_SECONDS = 300;
 /** Where the chart installs KEDA, and its operator's service account (the chart's default name). */
 const KEDA_NAMESPACE = 'keda';
 const KEDA_OPERATOR_SERVICE_ACCOUNT = 'keda-operator';
@@ -252,6 +257,8 @@ export class EksCompute extends ComputeBase {
 	private readonly scalingConfig?: ContainerScaling;
 	/** Whether KEDA owns the pod count (scaling with more than one pod, or down to zero). */
 	private readonly autoscaled: boolean;
+	/** Whether {@link wireScaling} created a ScaledObject, which then owns the pod count. */
+	private scaledByKeda = false;
 
 	/** How scaling errors name this compute. */
 	private get scalingSubject(): ScalingSubject {
@@ -359,7 +366,10 @@ export class EksCompute extends ComputeBase {
 					kind: 'Deployment',
 					metadata: { name: this.workloadName, namespace: NAMESPACE, labels },
 					spec: {
-						...(this.autoscaled ? {} : { replicas: this.replicas }),
+						// KEDA owns the count once a ScaledObject scales the Deployment, so a
+						// redeploy doesn't reset it. Without one (no scaling, or a strategy
+						// with no trigger to follow) the Deployment states the count itself.
+						replicas: cdk.Lazy.any({ produce: () => (this.scaledByKeda ? undefined : this.replicas) }),
 						selector: { matchLabels: { 'app.kubernetes.io/name': this.workloadName } },
 						// A compute that serves API traffic keeps its old pods until a new pod
 						// has been ready for longer than the load balancer takes to mark it
@@ -648,7 +658,9 @@ export class EksCompute extends ComputeBase {
 	 * - `cpu` / `memory` become KEDA's `cpu` / `memory` triggers (utilization of
 	 *   the pods' requests), which need metrics-server.
 	 * - `queue-depth` becomes one `aws-sqs-queue` trigger per owned queue, counting
-	 *   in-flight messages too, so scale-in waits for running jobs. KEDA's operator
+	 *   in-flight messages too, so running jobs keep pods. Scale-in removes at most
+	 *   one pod a minute; a removed pod stops polling and finishes its jobs within
+	 *   the drain grace period, as a stopping ECS task does. KEDA's operator
 	 *   reads the queues with its own Pod Identity role (`identityOwner: keda`).
 	 *   KEDA also wakes a compute at zero pods when a message waits, so there is no
 	 *   separate wake policy.
@@ -685,14 +697,19 @@ export class EksCompute extends ComputeBase {
 							queueURL: queue.queueUrl,
 							queueLength: String(signal.backlogPerInstance),
 							awsRegion: stack.region,
-							// Count in-flight messages, so scale-in waits for running jobs.
+							// Count in-flight messages too, so running jobs keep pods. KEDA divides
+							// by `queueLength`, so this slows scale-in rather than stopping it: a
+							// removed pod drains its jobs for the grace period, as on ECS.
 							scaleOnInFlight: 'true',
 						},
 					});
 				}
 			}
 		}
+		// No trigger (a queue-depth strategy on a compute with no queues): nothing
+		// would change the count, so the Deployment keeps the minimum itself.
 		if (triggers.length === 0) return;
+		this.scaledByKeda = true;
 
 		const keda = this.getOrCreateKeda(cluster);
 		if (triggers.some((t) => t.type === 'cpu' || t.type === 'memory')) this.getOrCreateMetricsServer(cluster);
@@ -719,6 +736,21 @@ export class EksCompute extends ComputeBase {
 						scaleTargetRef: { name: this.workloadName },
 						minReplicaCount: cfg.minInstances,
 						maxReplicaCount: cfg.maxInstances,
+						advanced: {
+							horizontalPodAutoscalerConfig: {
+								// KEDA names its HPA `keda-hpa-<name>` by default, which can pass the
+								// 63-character limit; the workload name is already within it.
+								name: this.workloadName,
+								// Remove at most one pod a minute, after five steady minutes, so a
+								// burst of jobs isn't cut off at once when the queue empties.
+								behavior: {
+									scaleDown: {
+										stabilizationWindowSeconds: SCALE_DOWN_STABILIZATION_SECONDS,
+										policies: [{ type: 'Pods', value: 1, periodSeconds: 60 }],
+									},
+								},
+							},
+						},
 						triggers,
 					},
 				},
