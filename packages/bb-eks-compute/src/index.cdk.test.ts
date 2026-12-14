@@ -513,6 +513,45 @@ describe('EksCompute — Auto Mode cluster in the backend VPC', () => {
 		});
 	});
 
+	test('keeps the minimum in the Deployment when the strategy has no trigger', async () => {
+		const stack = await makeStack('EksNoTrigger');
+		// A queue-depth strategy on a compute with no queue: KEDA would have nothing to follow.
+		const compute = new EksCompute(stack as never, 'api', {
+			scaling: { minInstances: 3, maxInstances: 5, strategy: { on: 'queue-depth', backlogPerInstance: 10 } },
+		});
+		compute.finalize();
+		const objects = manifestObjects(Template.fromStack(stack as unknown as cdk.Stack));
+		assert.ok(!objects.some((o) => o.kind === 'ScaledObject'), 'no ScaledObject without a trigger');
+		assert.strictEqual(objects.find((o) => o.kind === 'Deployment')?.spec.replicas, 3);
+	});
+
+	test('names the HPA after the workload, within 63 characters', async () => {
+		const stack = await makeStack('EksHpaName');
+		// Stack and compute IDs give workload names of 54, 55 and 63 characters.
+		const prefix = 'ekshpaname-';
+		for (const length of [54, 55, 63]) {
+			const compute = new EksCompute(stack as never, 'w'.repeat(length - prefix.length), {
+				scaling: { minInstances: 1, maxInstances: 3 },
+			});
+			assert.strictEqual(compute.workloadName.length, length);
+			compute.finalize();
+		}
+		const scaled = manifestObjects(Template.fromStack(stack as unknown as cdk.Stack)).filter(
+			(o) => o.kind === 'ScaledObject',
+		);
+		assert.strictEqual(scaled.length, 3);
+		for (const object of scaled) {
+			const hpa = object.spec.advanced.horizontalPodAutoscalerConfig;
+			assert.strictEqual(hpa.name, object.metadata.name);
+			assert.ok(hpa.name.length <= 63);
+			// Scale-in removes at most one pod a minute, after a steady window.
+			assert.deepStrictEqual(hpa.behavior.scaleDown, {
+				stabilizationWindowSeconds: 300,
+				policies: [{ type: 'Pods', value: 1, periodSeconds: 60 }],
+			});
+		}
+	});
+
 	test('installs KEDA once for several scaling computes', async () => {
 		const stack = await makeStack('EksKedaOnce');
 		const a = new EksCompute(stack as never, 'a', { scaling: { minInstances: 1, maxInstances: 3 } });
@@ -528,7 +567,8 @@ describe('EksCompute — Auto Mode cluster in the backend VPC', () => {
 	test('applies the container compute scaling rules', async () => {
 		const stack = await makeStack('EksScalingRules');
 		assert.throws(
-			() => new EksCompute(stack as never, 'both', { replicas: 2, scaling: { minInstances: 1, maxInstances: 2 } }),
+			() =>
+				new EksCompute(stack as never, 'both', { replicas: 2, scaling: { minInstances: 1, maxInstances: 2 } }),
 			/set replicas or scaling, not both/,
 		);
 		assert.throws(
