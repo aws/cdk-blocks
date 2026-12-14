@@ -38,7 +38,7 @@ function podMetric(ref: EksWorkloadRef, metricName: string, statistic: string): 
 
 /**
  * Build health widgets for an EKS compute's pods: CPU and memory utilization
- * of their requests, and container restarts. Returns two rows.
+ * of their limits (equal to their requests), and container restarts. Returns two rows.
  */
 export function buildEksHealthWidgets(ref: EksWorkloadRef, region: string): IWidget[][] {
 	const cpu = new GraphWidget({
@@ -46,14 +46,14 @@ export function buildEksHealthWidgets(ref: EksWorkloadRef, region: string): IWid
 		width: 12,
 		height: 6,
 		region,
-		left: [podMetric(ref, 'pod_cpu_utilization', 'Average')],
+		left: [podMetric(ref, 'pod_cpu_utilization_over_pod_limit', 'Average')],
 	});
 	const memory = new GraphWidget({
 		title: 'Pod Memory Utilization',
 		width: 12,
 		height: 6,
 		region,
-		left: [podMetric(ref, 'pod_memory_utilization', 'Average')],
+		left: [podMetric(ref, 'pod_memory_utilization_over_pod_limit', 'Average')],
 	});
 	const restarts = new GraphWidget({
 		title: 'Pod Container Restarts',
@@ -125,7 +125,10 @@ export function buildEksLoggingWidgets(ref: EksWorkloadRef, region: string): IWi
 		logGroupNames: [logGroupName],
 		queryLines: [
 			'fields @timestamp, log',
-			`filter kubernetes.namespace_name = "${ref.namespace}" and kubernetes.pod_name like /^${ref.workloadName}-/`,
+			// A Deployment's pods are `<name>-<ReplicaSet hash>-<id>`, two dash-free
+			// parts, so the anchored pattern matches this workload's pods and not those
+			// of another workload whose name starts with this one.
+			`filter kubernetes.namespace_name = "${ref.namespace}" and kubernetes.pod_name like /^${ref.workloadName}-[a-z0-9]+-[a-z0-9]+$/`,
 			'filter log like /ERROR/ or log_processed.level = "error"',
 			'sort @timestamp desc',
 			'limit 20',

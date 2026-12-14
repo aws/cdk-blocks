@@ -60,7 +60,7 @@ The pods run the container runtime in worker mode (`BLOCKS_SERVICE_MODE=worker`,
   - The log group is created first, with the stack's `defaults.logRetention`, so the add-on writes to it rather than creating one that never expires. It is one log group per cluster, not per compute as on ECS; a compute's widgets filter it by namespace and pod name.
   - The agent's role (`CloudWatchAgentServerPolicy`) is reached through the add-on's Pod Identity association on `cloudwatch-agent`, and trusts `pods.eks.amazonaws.com` limited to this account and region.
   - Application Signals, OTLP and the Prometheus monitor are off.
-- **Dashboard section:** pod CPU and memory utilization and container restarts (Container Insights, `PodName` = the Deployment's name), the API widgets once a namespace path is routed here (requests, 5xx, p99 latency, healthy pods), and recent errors from the compute's own pods plus the cluster log group's volume.
+- **Dashboard section:** pod CPU and memory utilization of the pod's limit (`pod_*_utilization_over_pod_limit`, since the plain metrics divide by the node's capacity) and container restarts (Container Insights, `PodName` = the Deployment's name), the API widgets once a namespace path is routed here (requests, 5xx, p99 latency, healthy pods), and recent errors from the compute's own pods (pod names matched as `<name>-<ReplicaSet hash>-<id>`, so a workload whose name starts with this one's isn't included) plus the cluster log group's volume.
 - **Tracing** is a no-op, as on the container compute.
 - Every role the compute creates carries `defaults.permissionsBoundary` and is reported in `blocks-iam.json` (tested).
 
