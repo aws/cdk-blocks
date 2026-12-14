@@ -422,7 +422,7 @@ The value checks are excluded because they guard a write. `get` returns `null` f
 
 **Rationale:** A counter written as a `get` and a `put` loses the increments of concurrent callers. DynamoDB `ADD` is atomic for the item and needs no read. Creating the item on first use is what a counter needs, and it is what `ADD` does. A schema that needs more fields would then hold an item that a `put` refuses, so for that store the call requires the item instead. The method takes no general update expression: `put` stays the one way to write a value that the schema validates as a whole, and `increment` covers the one change that needs atomicity. `by` is an integer because the mock adds JavaScript numbers and DynamoDB adds decimals, and the two agree only on integers.
 
-**Rejected:** `SET #field = if_not_exists(#field, :zero) + :by` does the same as `ADD` with one more value. `by` is an option and not a positional argument, as the API guidelines ask for an optional parameter. An increment of the whole value of a store of numbers would need a different signature, and a store of `{ count: number }` covers it.
+**Rejected:** `SET #field = if_not_exists(#field, :zero) + :by` does the same as `ADD` with one more value. `by` is an option and not a positional argument, because adding an option later is not a breaking change. An increment of the whole value of a store of numbers would need a different signature, and a store of `{ count: number }` covers it.
 
 ### D-KV-22: `appendToList` updates a stored object value and does not create one
 

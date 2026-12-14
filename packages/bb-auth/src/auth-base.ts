@@ -573,7 +573,7 @@ export class AuthBase<const O extends AuthOptions = AuthOptions> extends Scope i
 	}
 
 	/**
-	 * The signed-in user, or `null` when there is no valid session (G3). Clears a
+	 * The signed-in user, or `null` when there is no valid session. Clears a
 	 * stale or unreadable cookie as a side effect.
 	 *
 	 * With `allowBearerAuth`, a valid bearer token counts as signed in (see

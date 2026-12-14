@@ -36,7 +36,7 @@ export type { LogLevel, LoggingOptions, LogEntry, ChildLogger } from './types.js
  * per GB stored. Use log level filtering to control costs; retention is a
  * compute-level setting (`logRetention`), not a Logger option.
  *
- * **⚠️ G4 Exception:** All logging methods (`debug`, `info`, `warn`, `error`)
+ * **⚠️ Synchronous by design:** All logging methods (`debug`, `info`, `warn`, `error`)
  * are **synchronous**, not async. Logging writes to stdout/stderr which Lambda
  * captures asynchronously. Returning a Promise would add overhead for zero
  * benefit. Logging should never block.
