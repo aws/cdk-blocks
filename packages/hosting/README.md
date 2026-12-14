@@ -5,6 +5,8 @@ Low-level CDK L3 constructs for deploying web applications on AWS
 CloudFront by default, an Application Load Balancer, Amazon API Gateway, an S3
 website, or your own (see [Front doors](#front-doors)).
 
+**AWS services:** Amazon S3, AWS Lambda, AWS WAF, Amazon CloudWatch and Amazon Route 53 behind Amazon CloudFront by default. The front door can instead be an Application Load Balancer, Amazon API Gateway or an S3 website.
+
 ## When to use this package directly
 
 Most apps use `Hosting` from `@aws-cdk-blocks/core`, which wraps these
