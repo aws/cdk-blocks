@@ -4,9 +4,15 @@ name: PR E2E EKS Compute Smoke
 # `kubernetes` compute, behind API Gateway) and runs its suite. Standalone: it
 # runs only when the EKS compute or its test app changes, and is not one of the
 # E2E jobs scripts/ci/e2e-selection.sh picks (scripts/ci/_pr-workflows.mjs), so
-# it has no Detect Changes job or E2E trailer and is not a required check.
-# pr-e2e-compute.yml has the notes on the account pool, the compute test VPC and
-# the teardown, which this workflow follows.
+# it has no E2E trailer and is not a required check. pr-e2e-compute.yml has the
+# notes on the account pool, the compute test VPC and the teardown, which this
+# workflow follows.
+#
+# Like the other E2E workflows that deploy to AWS (see pr-checks.yml), it runs
+# on the PR until the AWS_E2E_IN_MERGE_QUEUE repository variable is true, and in
+# the merge queue on the merge result after that. The merge queue has no path
+# filter, so E2E Account Slot checks the merge group's changes against the
+# paths below and the E2E job runs only when they touch one.
 
 on:
   pull_request:
@@ -15,6 +21,9 @@ on:
       - 'packages/bb-eks-compute/**'
       - 'test-apps/eks-compute-smoke/**'
       - '.github/workflows/pr-e2e-eks-compute.yml'
+  # The merge queue runs it on the merge result, see pr-checks.yml.
+  merge_group:
+    types: [checks_requested]
   workflow_dispatch:
 
 concurrency:
@@ -33,20 +42,47 @@ env:
 jobs:
   # The E2E account for this run: PR number mod the pool size, the same account
   # pr-e2e-compute.yml's Detect Changes picks for this PR (see
-  # .github/actions/e2e-slot). A manual run counts as PR 0. A job of its own
-  # because the E2E job's concurrency group needs the index before it starts.
+  # .github/actions/e2e-slot; a merge group uses its PR's). A manual run counts
+  # as PR 0. A job of its own because the E2E job's concurrency group needs the
+  # index before it starts. It also decides whether the E2E job runs.
   e2e-slot:
     name: E2E Account Slot
     runs-on: ubuntu-latest
     outputs:
       index: ${{ steps.e2e-slot.outputs.index }}
+      run: ${{ steps.run.outputs.run }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           sparse-checkout: .github/actions
+          # The merge group's base too, to diff against it, as pr-e2e-compute.yml's
+          # Detect Changes does.
+          fetch-depth: 0
       - id: e2e-slot
         uses: ./.github/actions/e2e-slot
+      # A PR runs the E2E job unless the AWS E2E jobs have moved to the merge
+      # queue. A merge group runs it when its changes touch the paths this
+      # workflow's pull_request trigger lists. A manual run always runs it.
+      - id: run
+        env:
+          EVENT: ${{ github.event_name }}
+          IN_QUEUE: ${{ vars.AWS_E2E_IN_MERGE_QUEUE }}
+          BASE: ${{ github.event.merge_group.base_sha }}
+        run: |
+          set -euo pipefail
+          run=true
+          if [ "$EVENT" = pull_request ] && [ "$IN_QUEUE" = true ]; then
+            run=false
+            echo "::notice::The E2E jobs that deploy to AWS run in the merge queue, on the merge result."
+          elif [ "$EVENT" = merge_group ]; then
+            if git diff --name-only "$BASE" HEAD | grep -qE '^(packages/bb-eks-compute/|test-apps/eks-compute-smoke/|\.github/workflows/pr-e2e-eks-compute\.yml$)'; then
+              run=true
+            else
+              run=false
+            fi
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
 
   e2e-eks-compute-smoke:
     name: E2E EKS Compute Smoke (apigateway)
@@ -54,8 +90,11 @@ jobs:
       contents: read
       id-token: write  # assumes the AWS role below
     needs: [e2e-slot]
-    # Not for forks: they get no E2E role. A manual run has no pull request.
-    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    # Not for fork PRs: they get no E2E role. A manual run has no pull request,
+    # and the merge queue runs every PR (see pr-checks.yml).
+    if: >-
+      needs.e2e-slot.outputs.run == 'true' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     # The first deploy creates the EKS cluster (~15 minutes) and the destroy
     # deletes it (10+ minutes), on top of the build and the tests' waits.
@@ -148,7 +187,7 @@ jobs:
     needs: [e2e-slot, e2e-eks-compute-smoke]
     if: >-
       !cancelled() &&
-      (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
       (needs.e2e-eks-compute-smoke.outputs.teardown-stacks != '')
     runs-on: ubuntu-latest
     timeout-minutes: 50
