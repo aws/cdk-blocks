@@ -9,14 +9,18 @@
 - **EKS Auto Mode** (`aws-eks-v2`, `system` and `general-purpose` node pools). AWS runs the nodes, the Pod Identity agent and the load balancing integration, which is the closest match to Fargate.
 - **Private API endpoint.** With private subnets in the VPC, the kubectl provider Lambda runs in them to reach it.
 - **Kubernetes 1.35**, with the matching `@aws-cdk/lambda-layer-kubectl-v35` layer. Bump both together, one minor version at a time.
+- **The construct's cluster role.** `aws-eks-v2` has no option for the cluster role's trust policy, so the trust conditions are set on its `Role` child. A synth error names the change if a later `aws-cdk-lib` moves that child.
 - **Trust policies.** The cluster role trusts `eks.amazonaws.com` limited by `aws:SourceAccount` and `aws:SourceArn` (clusters in this account and region) on both its `sts:AssumeRole` and `sts:TagSession` statements. The Auto Mode node role trusts `ec2.amazonaws.com` without a condition, because EC2 assumes it through an instance profile and sends neither key; core's service-principal trust check accepts EC2 only on a role an `AWS::EKS::Cluster` names as its node role.
 
 ## Workload
 
-- **Namespace `cdk-blocks`**, one per cluster. Each compute gets a service account and a Deployment named after its `fullId` (a DNS label of at most 63 characters, with a hash when cut).
+- **Namespace `cdk-blocks`**, one per cluster. Each compute gets a service account and a Deployment named after its `fullId` (a DNS label of at most 63 characters, with a hash when cut). Two IDs that map to one name, such as `Worker` and `worker`, fail synth, since they would share one service account, Deployment and Pod Identity association.
 - **Same code and image.** The pods run the digest-pinned stock Node image both container-based computes share (or the compute's `image`), with the shared bootstrap as the command. Both come from core (`@aws-cdk-blocks/core/cdk/internal`, `src/cdk/container-code`), so this package does not depend on the container compute. The default image runs as its `node` user (uid/gid 1000).
 - **Environment.** The pods get the same variables a container task gets, plus `AWS_REGION`, which ECS sets for a task and Kubernetes does not. The environment is rendered at synth, so `setEnv` after construction is included.
-- **Ordering.** The Deployment depends on the namespace, on its Pod Identity association (the agent reads it when a pod starts) and on the deployment of `blocks-config.json`.
+- **Ordering.** The Deployment depends on the namespace, on its Pod Identity association (the agent reads it when a pod starts), on the deployment of `blocks-config.json`, and on the VPC's interface endpoints and the rule that admits the pods to them.
+- **Config changes.** The backend reads `blocks-config.json` only at startup, so the pod template carries the config content in the `cdk-blocks.aws/config` annotation. Changing any config value changes the template, and Kubernetes rolls out new pods.
+- **Endpoints.** Auto Mode nodes, and so the pods, use the cluster security group. It is registered as an endpoint client, so the interface endpoints (SQS, CloudWatch Logs and the rest) admit it on 443.
+- **Architecture.** The built-in `general-purpose` node pool runs amd64 nodes only, so the pods select `kubernetes.io/arch: amd64`. A custom `image` must be built for linux/amd64.
 - **Sizing.** `cpu` (vCPUs) and `memoryMiB` are both the pod's request and limit. `replicas` is fixed until scaling lands.
 
 ## Identity

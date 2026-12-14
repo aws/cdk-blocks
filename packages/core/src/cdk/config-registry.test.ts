@@ -17,7 +17,13 @@ import type { IWidget } from 'aws-cdk-lib/aws-cloudwatch';
 import { Construct } from 'constructs';
 import { type BlocksDefaults, BlocksPresets } from './blocks-defaults.js';
 import { ComputeBase } from './compute/compute.js';
-import { finalizeConfigRegistry, getConfigLocation, getRegisteredConfigValue, registerConfig } from './config-registry.js';
+import {
+	finalizeConfigRegistry,
+	getConfigJson,
+	getConfigLocation,
+	getRegisteredConfigValue,
+	registerConfig,
+} from './config-registry.js';
 import { DEFAULT_NODE_RUNTIME } from './node-version.js';
 
 // getConfigLocation reads globalThis.CURRENT_BLOCKS_STACK to place the bucket under the owning
@@ -400,4 +406,15 @@ test('getRegisteredConfigValue reads a registered value, read-only, and sees lat
 	// Reading a missing key creates no entry and no resources.
 	assert.strictEqual(getRegisteredConfigValue(stack, 'MISSING'), undefined);
 	assert.strictEqual(Object.keys(Template.fromStack(stack).toJSON().Resources ?? {}).length, 0);
+});
+
+test('getConfigJson renders every entry at synth, including ones registered after the call', () => {
+	const { stack } = stackWithCompute('ConfigJson');
+	registerConfig(stack, 'BLOCKS_SOMETHING', 'value');
+	const json = getConfigJson(stack);
+	registerConfig(stack, 'APP_LATE_SETTING', 'late-value');
+	assert.deepStrictEqual(JSON.parse(stack.resolve(json)), {
+		BLOCKS_SOMETHING: 'value',
+		APP_LATE_SETTING: 'late-value',
+	});
 });
