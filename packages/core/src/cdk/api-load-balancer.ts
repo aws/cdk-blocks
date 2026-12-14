@@ -66,8 +66,12 @@ export interface ApiLoadBalancer {
 	readonly listener: elbv2.ApplicationListener;
 	/** The listener's port ({@link API_RPC_LISTENER_PORT}). */
 	readonly port: number;
-	/** The options it was first created with. */
-	readonly options: ApiLoadBalancerOptions;
+	/**
+	 * What its listener rules read from the options it was first created with: its
+	 * ID, the compute kind and the rule quota warning. The VPC and subnets are left
+	 * out, since only the first call's choice of them applies.
+	 */
+	readonly options: Pick<ApiLoadBalancerOptions, 'id' | 'computeKind' | 'ruleQuotaWarningId'>;
 }
 
 /**
@@ -78,7 +82,7 @@ export interface ApiLoadBalancer {
  */
 export function getOrCreateApiLoadBalancer(scope: Construct, options: ApiLoadBalancerOptions): ApiLoadBalancer {
 	return getOrCreateOnRoot(scope, Symbol.for(`BLOCKS_API_LOAD_BALANCER:${options.id}`), (root) => {
-		const { id, vpc, subnets, description } = options;
+		const { id, vpc, subnets, description, computeKind, ruleQuotaWarningId } = options;
 		const securityGroup = new ec2.SecurityGroup(root, `${id}Sg`, { vpc, description, allowAllOutbound: false });
 		const loadBalancer = new elbv2.ApplicationLoadBalancer(root, id, {
 			vpc,
@@ -100,7 +104,7 @@ export function getOrCreateApiLoadBalancer(scope: Construct, options: ApiLoadBal
 				messageBody: JSON.stringify({ error: 'Not Found' }),
 			}),
 		});
-		return { loadBalancer, listener, port: API_RPC_LISTENER_PORT, options };
+		return { loadBalancer, listener, port: API_RPC_LISTENER_PORT, options: { id, computeKind, ruleQuotaWarningId } };
 	});
 }
 
