@@ -16,15 +16,37 @@ import { getMantleApiKeyResolver, mintedMantleRegion } from './mantle.js';
 // TODO: validate model-specific inference config (e.g., some models don't support topP with temperature)
 
 /**
- * Model IDs that get prompt caching without being asked. Strands' `auto` strategy uses the same
- * match and warns on every call for any other model, so `auto` is only passed by default here.
+ * Claude models that get prompt caching without being asked: the Anthropic rows of the
+ * explicit-caching table in the Bedrock user guide. Older Claude models are left out because
+ * Bedrock can reject a cache point on a model that does not support one.
+ * @see https://docs.aws.amazon.com/bedrock/latest/userguide/prompt-caching.html
  */
-const CACHES_BY_DEFAULT = /anthropic|claude/;
+const CACHES_BY_DEFAULT = [
+	'anthropic.claude-haiku-4-5-20251001-v1:0',
+	'anthropic.claude-haiku-5-5',
+	'anthropic.claude-sonnet-4-6',
+	'anthropic.claude-sonnet-5',
+	'anthropic.claude-sonnet-5-5',
+	'anthropic.claude-opus-4-5-20251101-v1:0',
+	'anthropic.claude-opus-4-6-v1',
+	'anthropic.claude-opus-4-7',
+	'anthropic.claude-opus-4-8',
+	'anthropic.claude-opus-5',
+	'anthropic.claude-opus-5-5',
+	'anthropic.claude-fable-5',
+	'anthropic.claude-fable-5-1',
+	'anthropic.claude-fable-5-2',
+	'anthropic.claude-mythos-5',
+	'anthropic.claude-mythos-5-1',
+	'anthropic.claude-mythos-5-2',
+];
 
 function bedrockCacheConfig(config: ModelConfig): { strategy: 'auto' | 'anthropic' } | undefined {
 	if (config.cacheConfig === false) return undefined;
 	if (config.cacheConfig) return { strategy: config.cacheConfig.strategy };
-	return config.modelId && CACHES_BY_DEFAULT.test(config.modelId) ? { strategy: 'auto' } : undefined;
+	// Drops a cross-region prefix (`us.`, `global.`) or the ARN path in front of the model ID.
+	const start = config.modelId?.lastIndexOf('anthropic.claude-') ?? -1;
+	return start >= 0 && CACHES_BY_DEFAULT.includes(config.modelId!.slice(start)) ? { strategy: 'auto' } : undefined;
 }
 
 /**
