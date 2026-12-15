@@ -385,11 +385,18 @@ describe('AWS admin surface — command shapes', () => {
 		});
 		assert.strictEqual(h.sent.length, 2);
 
-		await assert.rejects(
-			h.auth.admin.createUser('bob', { messageAction: 'RESEND', suppressInvite: true }),
-			(e: unknown) => isBlocksError(e, AuthErrors.InvalidParameter),
-		);
-		assert.strictEqual(h.sent.length, 2, 'the conflicting call reaches no engine');
+		// The type forbids setting both; plain JavaScript can, and a pair that disagrees reaches no engine.
+		for (const init of [
+			{ messageAction: 'RESEND', suppressInvite: true },
+			{ messageAction: 'SUPPRESS', suppressInvite: false },
+		]) {
+			await assert.rejects(
+				Promise.resolve(Reflect.apply(Reflect.get(h.auth.admin, 'createUser'), h.auth.admin, ['bob', init])),
+				(e: unknown) => isBlocksError(e, AuthErrors.InvalidParameter),
+				JSON.stringify(init),
+			);
+		}
+		assert.strictEqual(h.sent.length, 2, 'the conflicting calls reach no engine');
 	});
 
 	test('getUser maps attributes + live groups; an unknown user is null', async () => {

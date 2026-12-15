@@ -946,9 +946,22 @@ describe('mock engine — admin', () => {
 			AuthErrors.UnsupportedUserState,
 		);
 
-		const conflict = await observe(auth.admin.createUser('sam', { messageAction: 'RESEND', suppressInvite: true }));
-		assert.strictEqual(conflict.name, AuthErrors.InvalidParameter);
-		assert.strictEqual(conflict.status, 400);
+		// The type forbids setting both; plain JavaScript can, and a pair that disagrees is refused.
+		for (const init of [
+			{ messageAction: 'RESEND', suppressInvite: true },
+			{ messageAction: 'SUPPRESS', suppressInvite: false },
+		]) {
+			const conflict = await observe(callUntyped(auth.admin, 'createUser', 'sam', init));
+			assert.strictEqual(conflict.name, AuthErrors.InvalidParameter, JSON.stringify(init));
+			assert.strictEqual(conflict.status, 400);
+		}
+		// A pair that agrees is accepted: the same answers as the option alone.
+		await auth.admin.createUser('tia', { temporaryPassword: 'Temp-Passw0rd' });
+		await callUntyped(auth.admin, 'createUser', 'tia', { messageAction: 'RESEND', suppressInvite: false });
+		await assert.rejects(
+			callUntyped(auth.admin, 'createUser', 'tia', { messageAction: 'SUPPRESS', suppressInvite: true }),
+			(e: unknown) => isBlocksError(e, AuthErrors.UserAlreadyExists),
+		);
 	});
 
 	test('revokeUserSessions signs the user out immediately, on every browser', async () => {
