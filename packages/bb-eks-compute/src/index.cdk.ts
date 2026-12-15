@@ -576,7 +576,12 @@ export class EksCompute extends ComputeBase {
 				},
 			],
 		});
-		policies.node.addDependency(this.getOrCreateNetworkPolicyController(cluster));
+		// The namespaced NetworkPolicy needs its namespace, and both need the
+		// controller switch.
+		policies.node.addDependency(
+			this.getOrCreateNamespace(cluster),
+			this.getOrCreateNetworkPolicyController(cluster),
+		);
 		(this.workload as eks.KubernetesManifest).node.addDependency(policies);
 
 		const routePath = (path: string) => {

@@ -406,6 +406,10 @@ describe('EksCompute — Auto Mode cluster in the backend VPC', () => {
 			manifests[idOf('ClusterNetworkPolicy') as string].DependsOn?.includes(idOf('ConfigMap') as string),
 			'the policies wait for the controller switch',
 		);
+		assert.ok(
+			manifests[idOf('ClusterNetworkPolicy') as string].DependsOn?.includes(idOf('Namespace') as string),
+			'the namespaced NetworkPolicy waits for its namespace',
+		);
 	});
 
 	test('the binding waits for the rule that forwards to its target group', async () => {
