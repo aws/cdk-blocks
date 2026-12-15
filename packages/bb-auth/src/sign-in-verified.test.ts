@@ -239,6 +239,32 @@ describe('signInVerified', () => {
 		assert.strictEqual(b.jar.has(h.cookieName), false);
 	});
 
+	test('an id that is not configured at all is refused with a message saying so', async () => {
+		const h = makeAuth({
+			store: 'builtin',
+			providers: {
+				appleNative: { type: 'verified' },
+				okta: { type: 'oidc', issuer: 'https://okta.example.com', clientId: 'c' },
+			},
+		});
+		const b = new Browser();
+		const attempt = async (id: string) => {
+			try {
+				// @ts-expect-error: what an untyped caller could pass.
+				await b.request((ctx) => h.auth.signInVerified(id, { subject: 'u-1' }, ctx));
+			} catch (e) {
+				return e as { name: string; status: number; message: string };
+			}
+			return assert.fail('expected a refusal');
+		};
+		const unknown = await attempt('nope');
+		assert.strictEqual(unknown.name, AuthErrors.ProviderNotConfigured);
+		assert.match(unknown.message, /is not a configured provider/);
+		const redirect = await attempt('okta');
+		assert.match(redirect.message, /is not a `type: 'verified'` provider/);
+		assert.strictEqual(b.jar.has(h.cookieName), false);
+	});
+
 	for (const [what, identity] of [
 		['an empty subject', { subject: '' }],
 		['a subject over 255 characters', { subject: 'x'.repeat(256) }],

@@ -1003,7 +1003,9 @@ export class AuthBase<const O extends AuthOptions = AuthOptions> extends Scope i
 		void ERROR_no_verified_provider_is_configured;
 		if (!this.verifiedProviders.has(provider)) {
 			throw new ApiError(
-				`Sign-in provider '${provider}' is not a \`type: 'verified'\` provider of this Auth instance.`,
+				this.providers.has(provider)
+					? `Sign-in provider '${provider}' is not a \`type: 'verified'\` provider of this Auth instance.`
+					: `Sign-in provider '${provider}' is not a configured provider of this Auth instance.`,
 				400,
 				{ name: AuthErrors.ProviderNotConfigured },
 			);
@@ -1018,6 +1020,7 @@ export class AuthBase<const O extends AuthOptions = AuthOptions> extends Scope i
 			subject,
 			claims: idpClaims,
 			groups,
+			// A fixed deadline: `resolveSession` (the `verifiedRow` branch) never extends it, so change the two together.
 			expiresAt: Date.now() + this.sessionTtlSeconds * 1000,
 		});
 		return this.issueSession(context, record, idpClaims);
