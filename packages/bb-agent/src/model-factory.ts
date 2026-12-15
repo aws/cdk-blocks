@@ -16,40 +16,6 @@ import { getMantleApiKeyResolver, mintedMantleRegion } from './mantle.js';
 // TODO: validate model-specific inference config (e.g., some models don't support topP with temperature)
 
 /**
- * Claude models that get prompt caching without being asked: the Anthropic rows of the
- * explicit-caching table in the Bedrock user guide. Older Claude models are left out because
- * Bedrock can reject a cache point on a model that does not support one.
- * @see https://docs.aws.amazon.com/bedrock/latest/userguide/prompt-caching.html
- */
-const CACHES_BY_DEFAULT = [
-	'anthropic.claude-haiku-4-5-20251001-v1:0',
-	'anthropic.claude-haiku-5-5',
-	'anthropic.claude-sonnet-4-6',
-	'anthropic.claude-sonnet-5',
-	'anthropic.claude-sonnet-5-5',
-	'anthropic.claude-opus-4-5-20251101-v1:0',
-	'anthropic.claude-opus-4-6-v1',
-	'anthropic.claude-opus-4-7',
-	'anthropic.claude-opus-4-8',
-	'anthropic.claude-opus-5',
-	'anthropic.claude-opus-5-5',
-	'anthropic.claude-fable-5',
-	'anthropic.claude-fable-5-1',
-	'anthropic.claude-fable-5-2',
-	'anthropic.claude-mythos-5',
-	'anthropic.claude-mythos-5-1',
-	'anthropic.claude-mythos-5-2',
-];
-
-function bedrockCacheConfig(config: ModelConfig): { strategy: 'auto' | 'anthropic' } | undefined {
-	if (config.cacheConfig === false) return undefined;
-	if (config.cacheConfig) return { strategy: config.cacheConfig.strategy };
-	// Drops a cross-region prefix (`us.`, `global.`) or the ARN path in front of the model ID.
-	const start = config.modelId?.lastIndexOf('anthropic.claude-') ?? -1;
-	return start >= 0 && CACHES_BY_DEFAULT.includes(config.modelId!.slice(start)) ? { strategy: 'auto' } : undefined;
-}
-
-/**
  * Checks if a model endpoint is available and the specified model exists.
  * Verifies endpoint/model availability only. Does not guarantee EULA acceptance or feature support (e.g. tool calling).
  * Even calls to verified models can fail at invocation time (e.g. legacy models, quota limits) — always check error logs.
@@ -277,10 +243,10 @@ export async function createStrandsModel(config?: ModelConfig, log?: ChildLogger
 			throw blocksAgentError(AgentErrors.InvalidModelConfig, "Model provider 'bedrock' requires modelId.");
 		}
 		const { BedrockModel } = await import('@strands-agents/sdk');
-		const cacheConfig = bedrockCacheConfig(config);
 		return new BedrockModel({
 			modelId: config.modelId,
-			...(cacheConfig && { cacheConfig }),
+			// `auto` leaves the decision to Strands, which knows how Bedrock caches each model.
+			...(config.cacheConfig !== false && { cacheConfig: { strategy: config.cacheConfig?.strategy ?? 'auto' } }),
 			...(config.guardrail && {
 				guardrailConfig: {
 					guardrailIdentifier: config.guardrail.identifier,

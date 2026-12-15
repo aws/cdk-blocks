@@ -42,11 +42,10 @@ export interface ModelConfig {
 	inferenceConfig?: InferenceConfig;
 	/**
 	 * Bedrock prompt caching. Other providers ignore this option.
-	 * Omitted: on for the Claude models Bedrock lists as supporting explicit caching, which
-	 * includes every `BedrockModels` preset; off for every other model. `false` turns it off.
-	 * `auto` adds cache points for any Anthropic model ID. `anthropic` adds them for any model
-	 * ID, for an inference profile backed by a cache-capable Anthropic model. With either, a
-	 * model that does not support caching can fail at invocation.
+	 * Omitted or `auto`: Strands adds cache points when it knows the model takes them, and
+	 * leaves the request unchanged otherwise. `false` turns caching off.
+	 * `anthropic` is for an inference profile backed by a cache-capable Anthropic model: it
+	 * skips model detection and an unsupported model can fail at invocation.
 	 */
 	cacheConfig?: false | { strategy: 'auto' | 'anthropic' };
 	/**

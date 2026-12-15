@@ -25,17 +25,16 @@ model: { deployed: { ...BedrockModels.BALANCED, inferenceConfig: { temperature: 
 
 ## Prompt caching
 
-On by default for the Claude models that Bedrock lists as supporting [explicit prompt caching](https://docs.aws.amazon.com/bedrock/latest/userguide/prompt-caching.html), which covers every `BedrockModels` preset. Off for every other Bedrock model, older Claude models included, unless you set `cacheConfig`. The `openai-api` and `canned` providers ignore the option.
+On by default for every Bedrock model. Strands decides per model: it adds cache points for the models it knows take them, which includes every `BedrockModels` preset, and sends the request unchanged for the rest. The `openai-api` and `canned` providers ignore the option.
 
 ```typescript
 model: { deployed: { ...BedrockModels.BALANCED, cacheConfig: false } }                               // turn it off
 model: { deployed: { provider: 'bedrock', modelId: profileArn, cacheConfig: { strategy: 'anthropic' } } } // application inference profile
 ```
 
-- `false` turns caching off. A cache write costs more than uncached input, so turn it off for an agent whose prompt prefix rarely repeats.
-- `auto` adds cache points for any Anthropic model ID. Use it to turn caching on for a cache-capable Claude model that is not on by default.
-- `anthropic` adds cache points whatever the model ID. Use it for an application inference profile that routes to a cache-capable Anthropic model; Bedrock can reject the call otherwise. The execution role needs `bedrock:GetInferenceProfile`, `bedrock:InvokeModel` and `bedrock:InvokeModelWithResponseStream` on the profile ARN, which the default grant does not cover.
-- A cache hit needs an identical prefix. Calls without a conversation ID that use an `untrustedOutput` tool get a different system prompt each time and never hit.
+- `false` turns caching off. A cache write costs more than uncached input, so turn it off for an agent whose prompt prefix rarely repeats. It also silences the warning Strands logs once for a model it cannot cache.
+- `anthropic` skips model detection. Use it for an application inference profile that routes to a cache-capable Anthropic model, which the default cannot detect; Bedrock can reject the call otherwise. The execution role needs `bedrock:GetInferenceProfile`, `bedrock:InvokeModel` and `bedrock:InvokeModelWithResponseStream` on the profile ARN, which the default grant does not cover.
+- A cache hit needs an identical prefix. Calls without a conversation ID that use an `untrustedOutput` tool get a different system prompt each time, so they cannot reuse the system or message checkpoints of an earlier call. Identical tool definitions can still hit.
 - `usage` does not report cached reads or writes. Check Bedrock invocation metrics or logs for cache hits.
 
 ## Ollama Presets

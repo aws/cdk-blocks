@@ -3196,20 +3196,12 @@ describe('model-factory', () => {
 		assert.ok(model);
 	});
 
-	test('Bedrock prompt caching defaults to auto for cache-capable Claude models and honors an explicit setting', async () => {
-		const profileArn = 'arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/abc123';
+	test('Bedrock prompt caching defaults to auto, turns off with false, and keeps an explicit strategy', async () => {
 		const cases: [ModelConfig, { strategy: 'auto' | 'anthropic' } | undefined][] = [
-			...Object.values(BedrockModels).map((preset): [ModelConfig, { strategy: 'auto' }] => [preset, { strategy: 'auto' }]),
-			[{ provider: 'bedrock', modelId: 'us.anthropic.claude-opus-4-8' }, { strategy: 'auto' }],
-			[{ provider: 'bedrock', modelId: 'arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.anthropic.claude-sonnet-4-6' }, { strategy: 'auto' }],
+			[BedrockModels.BALANCED, { strategy: 'auto' }],
+			[{ provider: 'bedrock', modelId: 'amazon.nova-pro-v1:0' }, { strategy: 'auto' }],
 			[{ ...BedrockModels.BALANCED, cacheConfig: false }, undefined],
 			[{ ...BedrockModels.BALANCED, cacheConfig: { strategy: 'anthropic' } }, { strategy: 'anthropic' }],
-			[{ provider: 'bedrock', modelId: 'anthropic.claude-3-haiku-20240307-v1:0' }, undefined],
-			[{ provider: 'bedrock', modelId: 'anthropic.claude-3-haiku-20240307-v1:0', cacheConfig: { strategy: 'auto' } }, { strategy: 'auto' }],
-			[{ provider: 'bedrock', modelId: 'arn:aws:bedrock:us-east-1:123456789012:default-prompt-router/anthropic.claude:1' }, undefined],
-			[{ provider: 'bedrock', modelId: 'amazon.nova-pro-v1:0' }, undefined],
-			[{ provider: 'bedrock', modelId: profileArn }, undefined],
-			[{ provider: 'bedrock', modelId: profileArn, cacheConfig: { strategy: 'anthropic' } }, { strategy: 'anthropic' }],
 		];
 		for (const [config, expected] of cases) {
 			const model = await createStrandsModel(config);
