@@ -666,16 +666,26 @@ describe('EksCompute — Auto Mode cluster in the backend VPC', () => {
 			otlp: { enabled: false },
 			otelPrometheusMonitor: { enabled: false },
 		});
-		// The add-on writes to a log group created first, with a retention.
-		const [logGroupId] = Object.entries(template.findResources('AWS::Logs::LogGroup')).find(([, g]) =>
-			JSON.stringify(g.Properties?.LogGroupName ?? '').includes('/aws/containerinsights/'),
-		) ?? [undefined];
-		assert.ok(logGroupId, 'the application log group is created');
-		assert.ok(addon.DependsOn?.includes(logGroupId), 'the add-on waits for the log group');
+		// The add-on writes to log groups created first, each with a retention and
+		// removed with the stack: application, and the three others it writes.
+		const groups = Object.entries(template.findResources('AWS::Logs::LogGroup') as Record<string, Resource>).filter(
+			([, g]) => JSON.stringify(g.Properties?.LogGroupName ?? '').includes('/aws/containerinsights/'),
+		);
+		const suffixes = groups.map(
+			([, g]) => JSON.stringify(g.Properties.LogGroupName).match(/\/([a-z]+)"\]\]\}$/)?.[1],
+		);
+		assert.deepStrictEqual(suffixes.sort(), ['application', 'dataplane', 'host', 'performance']);
+		for (const [id, group] of groups) {
+			assert.ok(group.Properties.RetentionInDays, `${id} has a retention`);
+			assert.strictEqual((group as unknown as { DeletionPolicy?: string }).DeletionPolicy, 'Delete');
+			assert.ok(addon.DependsOn?.includes(id), `the add-on waits for ${id}`);
+		}
 		template.hasResourceProperties('AWS::IAM::Role', {
 			Description: Match.stringLikeRegexp('CloudWatch agent'),
 			ManagedPolicyArns: Match.arrayWith([
-				Match.objectLike({ 'Fn::Join': Match.arrayWith([Match.arrayWith([':iam::aws:policy/CloudWatchAgentServerPolicy'])]) }),
+				Match.objectLike({
+					'Fn::Join': Match.arrayWith([Match.arrayWith([':iam::aws:policy/CloudWatchAgentServerPolicy'])]),
+				}),
 			]),
 			AssumeRolePolicyDocument: {
 				Statement: Match.arrayWith([
