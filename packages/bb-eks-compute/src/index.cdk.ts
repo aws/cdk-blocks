@@ -193,6 +193,9 @@ const CLUSTER_ROLE_POLICIES = [
 	'AmazonEKSNetworkingPolicy',
 ];
 
+/** The Container Insights log groups the add-on writes besides `application`. */
+const CONTAINER_INSIGHTS_LOG_STREAMS = ['dataplane', 'host', 'performance'];
+
 const CONFIG_ANNOTATION = 'cdk-blocks.aws/config-revision';
 
 /** Longest Kubernetes object name a DNS label allows. */
@@ -1016,22 +1019,35 @@ export class EksCompute extends ComputeBase {
 	 * Container logs and pod metrics for the cluster, set up with it: the Amazon
 	 * CloudWatch Observability add-on, whose Fluent Bit ships every container's
 	 * output to `/aws/containerinsights/<cluster>/application` and whose agent
-	 * publishes Container Insights metrics. The log group is created here first,
-	 * with the stack's `defaults.logRetention`, so the add-on writes to it rather
-	 * than creating one that never expires. The agent's role (CloudWatch Agent
+	 * publishes Container Insights metrics. Its log groups (`application`, and
+	 * the `dataplane`, `host` and `performance` ones the add-on also writes) are
+	 * created here first, with the stack's `defaults.logRetention` and removed
+	 * with the stack, so the add-on writes to them rather than creating ones that
+	 * never expire and outlive the cluster. The agent's role (CloudWatch Agent
 	 * permissions) is reached through Pod Identity on `amazon-cloudwatch/cloudwatch-agent`,
 	 * and trusts `pods.eks.amazonaws.com` limited to this account and region.
 	 * Application Signals, OTLP and the Prometheus monitor are turned off: the
 	 * runtime sends no traces there.
 	 */
 	private addObservability(root: Construct, cluster: eks.Cluster): void {
-		const logGroup = new LogGroup(root, 'BlocksEksApplicationLogs', {
-			logGroupName: applicationLogGroupName(cluster.clusterName),
-			retention: this.defaults.logRetention,
-			removalPolicy: cdk.RemovalPolicy.DESTROY,
-		});
+		const logGroups = [
+			new LogGroup(root, 'BlocksEksApplicationLogs', {
+				logGroupName: applicationLogGroupName(cluster.clusterName),
+				retention: this.defaults.logRetention,
+				removalPolicy: cdk.RemovalPolicy.DESTROY,
+			}),
+			...CONTAINER_INSIGHTS_LOG_STREAMS.map(
+				(name) =>
+					new LogGroup(root, `BlocksEks${name[0].toUpperCase()}${name.slice(1)}Logs`, {
+						logGroupName: `/aws/containerinsights/${cluster.clusterName}/${name}`,
+						retention: this.defaults.logRetention,
+						removalPolicy: cdk.RemovalPolicy.DESTROY,
+					}),
+			),
+		];
 		const agentRole = new Role(root, 'BlocksEksCloudWatchAgentRole', {
-			description: 'CloudWatch agent and Fluent Bit in the AWS CDK Blocks EKS cluster: container logs and metrics',
+			description:
+				'CloudWatch agent and Fluent Bit in the AWS CDK Blocks EKS cluster: container logs and metrics',
 			assumedBy: new SessionTagsPrincipal(
 				new ServicePrincipal('pods.eks.amazonaws.com', {
 					conditions: sourceScopedConditions(cdk.Stack.of(root), 'eks', 'cluster/*'),
@@ -1049,7 +1065,7 @@ export class EksCompute extends ComputeBase {
 				otelPrometheusMonitor: { enabled: false },
 			}),
 		});
-		addon.node.addDependency(logGroup);
+		addon.node.addDependency(...logGroups);
 	}
 
 	/** The namespace every EKS compute's workload runs in, created once per cluster. */
