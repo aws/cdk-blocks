@@ -284,7 +284,13 @@ export interface FileBucketOptions {
 	 * `event.path` is always a key the FileBucket API accepts. An object that
 	 * another client wrote under a key FileBucket rejects (for example one with a
 	 * newline) fails with `ValidationFailed` before the handler runs, and ends up
-	 * in the dead-letter queue after its retries.
+	 * in the dead-letter queue after its retries. A folder marker (a key ending
+	 * in `/`, such as the empty object the S3 console creates for "Create
+	 * folder") is skipped with a warning instead.
+	 *
+	 * A handler that writes into this bucket under a key matching the same
+	 * `prefix` and `suffix` triggers itself again, without end. Write results
+	 * under a key the filter doesn't match, or to another bucket.
 	 *
 	 * Not supported when `bucket` wraps an existing bucket (rejected at synth and
 	 * by the mock): S3 keeps a single notification configuration per bucket, which

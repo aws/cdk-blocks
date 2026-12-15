@@ -105,7 +105,7 @@ export class FileBucket<O extends FileBucketOptions = FileBucketOptions> extends
 		// itself as that queue's consumer, so delivered events reach the handler.
 		if (options?.onObjectCreated && !options.bucket) {
 			new AsyncJob<S3NotificationMessage>(this, OBJECT_CREATED_JOB_ID, {
-				handler: objectCreatedJobHandler(options.onObjectCreated),
+				handler: objectCreatedJobHandler(options.onObjectCreated, this.log),
 				logger: options.logger,
 			});
 		}

@@ -8,8 +8,9 @@
  * submits the same message shape after each matching write, so both layers
  * run the identical parse-and-dispatch path below. No runtime imports.
  */
+import type { ChildLogger } from '@aws-cdk-blocks/bb-logger';
 import type { FileBucketOptions, ObjectCreatedEvent, ObjectCreatedOptions } from './types.js';
-import { assertValidKey } from './validation.js';
+import { assertValidKey, assertValidPrefix } from './validation.js';
 
 /**
  * Child id of the internal AsyncJob that delivers object-created events. Every
@@ -59,13 +60,27 @@ export function encodeS3NotificationKey(path: string): string {
  * fails here with `ValidationFailed` before the handler runs, so it retries and
  * then lands in the dead-letter queue instead of failing inside the handler's
  * `get()`.
+ *
+ * The exception is a folder marker: a key ending in `/` that is otherwise
+ * valid, such as the zero-byte `photos/` object the S3 console writes for
+ * "Create folder". No FileBucket method can address it and retrying can't
+ * change that, so it yields no event and is reported through `onFolderMarker`.
  */
-export function toObjectCreatedEvents(message: S3NotificationMessage): ObjectCreatedEvent[] {
+export function toObjectCreatedEvents(
+	message: S3NotificationMessage,
+	onFolderMarker?: (path: string) => void,
+): ObjectCreatedEvent[] {
 	const events: ObjectCreatedEvent[] = [];
 	for (const record of message.Records ?? []) {
 		if (!record.eventName.startsWith('ObjectCreated:')) continue;
 		const { key, size, versionId } = record.s3.object;
 		const path = decodeS3EventKey(key);
+		if (path.endsWith('/')) {
+			// Still rejects a marker with control characters, `..` segments and so on.
+			assertValidPrefix(path);
+			onFolderMarker?.(path);
+			continue;
+		}
 		assertValidKey(path);
 		// Normalize S3's null to an absent property, as `ObjectCreatedEvent` promises.
 		events.push({ path, size, ...(typeof versionId === 'string' ? { versionId } : {}) });
@@ -84,20 +99,37 @@ export function toS3NotificationMessage(event: ObjectCreatedEvent): S3Notificati
 }
 
 /**
- * The mock's equivalent of the S3 notification filter: both `prefix` and
- * `suffix` must match when set. Comparing raw strings is equivalent to S3
- * comparing encoded ones, because the encoding maps each character on its own.
+ * The `prefix`/`suffix` filter on the decoded key: both must match when set.
+ * The mock uses it to decide whether a write notifies. On AWS, S3 has already
+ * filtered on the URL-encoded key, which matches every key this does and a
+ * few more: a suffix can match the tail of a percent-escape (suffix `1`
+ * matches `report!`, encoded `report%21`). The job handler applies this check
+ * again to drop those.
  */
 export function matchesObjectCreatedFilter(path: string, options: ObjectCreatedOptions): boolean {
 	return (!options.prefix || path.startsWith(options.prefix)) && (!options.suffix || path.endsWith(options.suffix));
 }
 
-/** The internal AsyncJob's handler: dispatch each object-created record in a message to the user's handler. */
+/**
+ * The internal AsyncJob's handler: dispatch each object-created record in a
+ * message to the user's handler. Folder markers and keys that matched S3's
+ * filter only in their encoded form are skipped and logged, not failed.
+ */
 export function objectCreatedJobHandler(
 	options: ObjectCreatedOptions,
+	log?: ChildLogger,
 ): (message: S3NotificationMessage, context: { receiveCount: number }) => Promise<void> {
 	return async (message, context) => {
-		for (const event of toObjectCreatedEvents(message)) {
+		const events = toObjectCreatedEvents(message, (path) =>
+			log?.warn('onObjectCreated skipped a folder marker (a key ending in "/")', { path }),
+		);
+		for (const event of events) {
+			if (!matchesObjectCreatedFilter(event.path, options)) {
+				log?.debug('onObjectCreated skipped a key that matches the filter only in its URL-encoded form', {
+					path: event.path,
+				});
+				continue;
+			}
 			await options.handler(event, { receiveCount: context.receiveCount });
 		}
 	};

@@ -138,7 +138,7 @@ export class FileBucket<O extends FileBucketOptions = FileBucketOptions> extends
 			this.objectCreated = {
 				options: options.onObjectCreated,
 				job: new AsyncJob<S3NotificationMessage>(this, OBJECT_CREATED_JOB_ID, {
-					handler: objectCreatedJobHandler(options.onObjectCreated),
+					handler: objectCreatedJobHandler(options.onObjectCreated, this.log),
 					logger: options.logger,
 				}),
 			};

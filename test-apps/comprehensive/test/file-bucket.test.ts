@@ -613,7 +613,11 @@ export function fileBucketTests(getApi: () => typeof apiType) {
         const api = getApi();
         const path = `${INBOX_PREFIX}${uid()}-direct.txt`;
         const url = await api.inboxPutUrl(path);
-        const res = await fetch(url, { method: 'PUT', body: 'uploaded directly' });
+        const res = await fetch(url, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/octet-stream' },
+          body: 'uploaded directly',
+        });
         assert.strictEqual(res.status, 200);
         const versionId = await api.inboxLatestVersionId(path);
         assert.ok(versionId);

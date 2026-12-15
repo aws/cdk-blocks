@@ -1,14 +1,19 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { test, beforeEach } from 'node:test';
 import assert from 'node:assert';
+import { existsSync, readdirSync, rmSync } from 'node:fs';
+import { beforeEach, test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { rmSync, existsSync, readdirSync } from 'node:fs';
 import { Scope } from '@aws-cdk-blocks/core';
-import { FileBucket } from './index.mock.js';
 import type { ObjectCreatedContext, ObjectCreatedEvent } from './index.mock.js';
-import { encodeS3NotificationKey, objectCreatedJobHandler, toObjectCreatedEvents, toS3NotificationMessage } from './object-created.js';
+import { FileBucket } from './index.mock.js';
+import {
+	encodeS3NotificationKey,
+	objectCreatedJobHandler,
+	toObjectCreatedEvents,
+	toS3NotificationMessage,
+} from './object-created.js';
 
 const scope = new Scope('ooc');
 
@@ -92,7 +97,10 @@ test('prefix and suffix must both match', async () => {
 	// Jobs run in submission order and non-matching keys are never enqueued, so
 	// once the matching call lands, nothing else can still arrive.
 	await r.waitFor(1);
-	assert.deepStrictEqual(r.calls.map((c) => c.event.path), ['incoming/take.csv']);
+	assert.deepStrictEqual(
+		r.calls.map((c) => c.event.path),
+		['incoming/take.csv'],
+	);
 });
 
 test('keys with spaces, plus signs and non-ASCII characters reach the handler unchanged', async () => {
@@ -169,7 +177,11 @@ test('encodes keys exactly as S3 does in notifications and filter matching', () 
 	);
 	const path = "in box/a+b=(1)!'~ caf\u00e9.txt";
 	assert.deepStrictEqual(
-		toObjectCreatedEvents({ Records: [{ eventName: 'ObjectCreated:Put', s3: { object: { key: encodeS3NotificationKey(path), size: 1 } } }] }),
+		toObjectCreatedEvents({
+			Records: [
+				{ eventName: 'ObjectCreated:Put', s3: { object: { key: encodeS3NotificationKey(path), size: 1 } } },
+			],
+		}),
 		[{ path, size: 1 }],
 	);
 });
@@ -178,17 +190,57 @@ test("the mock's notification message carries S3's key encoding and omits an abs
 	assert.deepStrictEqual(toS3NotificationMessage({ path: 'a b.txt', size: 1 }), {
 		Records: [{ eventName: 'ObjectCreated:Put', s3: { object: { key: 'a+b.txt', size: 1 } } }],
 	});
-	assert.strictEqual(toS3NotificationMessage({ path: 'k', size: 1, versionId: 'v1' }).Records?.[0].s3.object.versionId, 'v1');
+	assert.strictEqual(
+		toS3NotificationMessage({ path: 'k', size: 1, versionId: 'v1' }).Records?.[0].s3.object.versionId,
+		'v1',
+	);
 });
 
 test('a notified key FileBucket rejects fails before the handler runs', async () => {
 	// S3 accepts a newline in a key (another client can write one); get() would reject it.
-	const message = { Records: [{ eventName: 'ObjectCreated:Put', s3: { object: { key: 'in/bad%0Akey.txt', size: 1 } } }] };
+	const message = {
+		Records: [{ eventName: 'ObjectCreated:Put', s3: { object: { key: 'in/bad%0Akey.txt', size: 1 } } }],
+	};
 	assert.throws(() => toObjectCreatedEvents(message), { name: 'ValidationFailed' });
 	let called = false;
-	const handler = objectCreatedJobHandler({ handler: async () => { called = true; } });
+	const handler = objectCreatedJobHandler({
+		handler: async () => {
+			called = true;
+		},
+	});
 	await assert.rejects(handler(message, { receiveCount: 1 }), { name: 'ValidationFailed' });
 	assert.strictEqual(called, false);
+});
+
+test('a folder marker yields no event and is reported; an invalid one still throws', () => {
+	const record = (key: string) => ({ eventName: 'ObjectCreated:Put', s3: { object: { key, size: 0 } } });
+	const markers: string[] = [];
+	const events = toObjectCreatedEvents(
+		{ Records: [record('photos/'), record('photos/2024/'), record('photos/a.jpg')] },
+		(path) => markers.push(path),
+	);
+	assert.deepStrictEqual(events, [{ path: 'photos/a.jpg', size: 0 }]);
+	assert.deepStrictEqual(markers, ['photos/', 'photos/2024/']);
+	for (const key of ['bad%0Afolder/', '../', '/', 'a//']) {
+		assert.throws(() => toObjectCreatedEvents({ Records: [record(key)] }), { name: 'ValidationFailed' }, key);
+	}
+});
+
+test('the job handler re-checks the filter on the decoded key', async () => {
+	// S3 compares the suffix with the encoded key, so `1` also matches `report!` (`report%21`).
+	const paths: string[] = [];
+	const handler = objectCreatedJobHandler({
+		suffix: '1',
+		handler: async (event) => {
+			paths.push(event.path);
+		},
+	});
+	const record = (path: string) => ({
+		eventName: 'ObjectCreated:Put',
+		s3: { object: { key: encodeS3NotificationKey(path), size: 1 } },
+	});
+	await handler({ Records: [record('report!'), record('report1'), record('caf\u00e1')] }, { receiveCount: 1 });
+	assert.deepStrictEqual(paths, ['report1']);
 });
 
 test('ignores the s3:TestEvent message and non-create records', () => {
@@ -196,7 +248,9 @@ test('ignores the s3:TestEvent message and non-create records', () => {
 	const testEvent = JSON.parse('{"Service":"Amazon S3","Event":"s3:TestEvent","Bucket":"b"}');
 	assert.deepStrictEqual(toObjectCreatedEvents(testEvent), []);
 	assert.deepStrictEqual(
-		toObjectCreatedEvents({ Records: [{ eventName: 'ObjectRemoved:Delete', s3: { object: { key: 'k', size: 0 } } }] }),
+		toObjectCreatedEvents({
+			Records: [{ eventName: 'ObjectRemoved:Delete', s3: { object: { key: 'k', size: 0 } } }],
+		}),
 		[],
 	);
 });
