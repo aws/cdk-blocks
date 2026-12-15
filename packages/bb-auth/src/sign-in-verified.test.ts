@@ -267,13 +267,32 @@ describe('signInVerified', () => {
 		);
 	});
 
-	test('sessionsValidFrom must be a date in the past', () => {
-		for (const bad of [new Date(Date.now() + 3_600_000).toISOString(), 'not a date']) {
+	test('sessionsValidFrom must be a zoned ISO 8601 date in the past', () => {
+		const refused = [
+			new Date(Date.now() + 3_600_000).toISOString(),
+			'not a date',
+			'2026-12-15T09:00:00',
+			'12/15/2026 9:00',
+			'2026-12-15',
+			'2026-13-45T09:00:00Z',
+			1_765_789_200,
+		];
+		for (const bad of refused) {
 			assert.throws(
 				() =>
+					// @ts-expect-error: a number or an unzoned string is what an untyped caller could pass.
 					makeAuth({ store: 'builtin', providers: { magic: { type: 'verified', sessionsValidFrom: bad } } }),
-				/sessionsValidFrom must be an ISO 8601 date in the past/,
+				/sessionsValidFrom must be an ISO 8601 date with Z or an offset/,
+				String(bad),
 			);
+		}
+		for (const good of [
+			'2026-01-15T09:00:00Z',
+			'2026-01-15T09:00:00+01:00',
+			'2026-01-15T09:00Z',
+			'2026-01-15T09:00:00.500-08:00',
+		]) {
+			makeAuth({ store: 'builtin', providers: { magic: { type: 'verified', sessionsValidFrom: good } } });
 		}
 	});
 

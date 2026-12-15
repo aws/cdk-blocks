@@ -35,6 +35,9 @@ import type {
 	StubProvider,
 } from './types.js';
 
+/** An ISO 8601 date-time with a zone: `Z` or a numeric offset. */
+const ISO_WITH_ZONE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/;
+
 /** A public provider shape without its `type` tag (the resolved maps carry the family instead). */
 type Untagged<P> = Omit<P, 'type' | 'federateVia'>;
 
@@ -238,11 +241,15 @@ export function resolveOptions(input: AuthOptions, blockId?: string): ResolvedAu
 				}
 				verifiedProviders.push(id);
 				if (entry.sessionsValidFrom !== undefined) {
-					const from = new Date(entry.sessionsValidFrom).getTime();
+					// Only a zoned ISO 8601 string: a time without `Z` or an offset is read in the local zone of
+					// whichever machine parses it, and a number or `12/15/2026` is read by guesswork.
+					const value: unknown = entry.sessionsValidFrom;
+					const from =
+						typeof value === 'string' && ISO_WITH_ZONE.test(value) ? Date.parse(value) : Number.NaN;
 					if (Number.isNaN(from) || from > Date.now()) {
 						throw new Error(
-							`${auth} ${join('providers', id)}.sessionsValidFrom must be an ISO 8601 date in the past: ` +
-								'a later cutoff would also end the sessions signed in before it is reached.',
+							`${auth} ${join('providers', id)}.sessionsValidFrom must be an ISO 8601 date with Z or an offset, in the past ` +
+								"(for example '2026-12-15T09:00:00Z'): a later cutoff would also end the sessions signed in before it is reached.",
 						);
 					}
 					verifiedSessionsValidFrom[id] = from;

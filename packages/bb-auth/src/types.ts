@@ -963,7 +963,7 @@ export interface VerifiedProvider {
 	type: 'verified';
 	/**
 	 * Ends every session of this provider that was signed in before this time
-	 * (an ISO 8601 string in the past, such as `'2026-12-15T09:00:00Z'`). Set it when the provider's
+	 * (an ISO 8601 string in the past that ends in `Z` or an offset such as `+01:00`, for example `'2026-12-15T09:00:00Z'`; anything else is refused at synth, since a time without a zone would be read in the local zone of whichever machine parses it). Set it when the provider's
 	 * verification turns out to be flawed: sessions opened through the flaw end
 	 * on their next request, including cookies an attacker kept back while the
 	 * provider was out of `providers`, and users sign in again. Keep the same
