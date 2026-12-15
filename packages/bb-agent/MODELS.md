@@ -25,12 +25,14 @@ model: { deployed: { ...BedrockModels.BALANCED, inferenceConfig: { temperature: 
 
 ## Prompt caching
 
-Off by default. Opt in on a Bedrock model; the `openai-api` and `canned` providers ignore the option:
+On by default for Anthropic Claude model IDs, which covers every `BedrockModels` preset. Off for every other Bedrock model unless you set `cacheConfig`; the `openai-api` and `canned` providers ignore the option.
 
 ```typescript
-model: { deployed: { ...BedrockModels.BALANCED, cacheConfig: { strategy: 'auto' } } }
+model: { deployed: { ...BedrockModels.BALANCED, cacheConfig: false } }                               // turn it off
+model: { deployed: { provider: 'bedrock', modelId: profileArn, cacheConfig: { strategy: 'anthropic' } } } // application inference profile
 ```
 
+- `false` turns caching off. A cache write costs more than uncached input, so turn it off for an agent whose prompt prefix rarely repeats.
 - `auto` adds cache points for model IDs Strands recognizes as cache-capable.
 - `anthropic` skips that detection. Use it for an application inference profile that routes to a cache-capable Anthropic model; Bedrock can reject the call otherwise. The execution role needs `bedrock:GetInferenceProfile`, `bedrock:InvokeModel` and `bedrock:InvokeModelWithResponseStream` on the profile ARN, which the default grant does not cover.
 - A cache hit needs an identical prefix. Calls without a conversation ID that use an `untrustedOutput` tool get a different system prompt each time and never hit.

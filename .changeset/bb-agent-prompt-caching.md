@@ -2,4 +2,4 @@
 "@aws-cdk-blocks/bb-agent": minor
 ---
 
-Enable Bedrock prompt caching with `cacheConfig: { strategy: 'auto' }` on an Agent model. For application inference profiles backed by cache-capable Anthropic models, use `'anthropic'` to skip model detection. Caching remains off unless configured.
+Bedrock prompt caching is now on by default for Anthropic Claude models, including every `BedrockModels` preset. Set `cacheConfig: false` on the model to turn it off. For an application inference profile backed by a cache-capable Anthropic model, set `cacheConfig: { strategy: 'anthropic' }` to skip model detection. Other Bedrock models are unchanged unless `cacheConfig` is set.

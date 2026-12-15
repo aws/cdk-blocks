@@ -309,7 +309,7 @@ export interface MessageMetadata {
 // @public (undocumented)
 export interface ModelConfig {
     apiKey?: string | (() => Promise<string>);
-    cacheConfig?: {
+    cacheConfig?: false | {
         strategy: 'auto' | 'anthropic';
     };
     cannedResponses?: Record<string, string> | string;

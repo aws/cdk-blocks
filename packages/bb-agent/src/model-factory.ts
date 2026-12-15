@@ -16,6 +16,18 @@ import { getMantleApiKeyResolver, mintedMantleRegion } from './mantle.js';
 // TODO: validate model-specific inference config (e.g., some models don't support topP with temperature)
 
 /**
+ * Model IDs that get prompt caching without being asked. Strands' `auto` strategy uses the same
+ * match and warns on every call for any other model, so `auto` is only passed by default here.
+ */
+const CACHES_BY_DEFAULT = /anthropic|claude/;
+
+function bedrockCacheConfig(config: ModelConfig): { strategy: 'auto' | 'anthropic' } | undefined {
+	if (config.cacheConfig === false) return undefined;
+	if (config.cacheConfig) return { strategy: config.cacheConfig.strategy };
+	return config.modelId && CACHES_BY_DEFAULT.test(config.modelId) ? { strategy: 'auto' } : undefined;
+}
+
+/**
  * Checks if a model endpoint is available and the specified model exists.
  * Verifies endpoint/model availability only. Does not guarantee EULA acceptance or feature support (e.g. tool calling).
  * Even calls to verified models can fail at invocation time (e.g. legacy models, quota limits) — always check error logs.
@@ -243,9 +255,10 @@ export async function createStrandsModel(config?: ModelConfig, log?: ChildLogger
 			throw blocksAgentError(AgentErrors.InvalidModelConfig, "Model provider 'bedrock' requires modelId.");
 		}
 		const { BedrockModel } = await import('@strands-agents/sdk');
+		const cacheConfig = bedrockCacheConfig(config);
 		return new BedrockModel({
 			modelId: config.modelId,
-			...(config.cacheConfig && { cacheConfig: { strategy: config.cacheConfig.strategy } }),
+			...(cacheConfig && { cacheConfig }),
 			...(config.guardrail && {
 				guardrailConfig: {
 					guardrailIdentifier: config.guardrail.identifier,

@@ -3196,12 +3196,21 @@ describe('model-factory', () => {
 		assert.ok(model);
 	});
 
-	test('Bedrock prompt caching is opt-in and preserves the selected strategy', async () => {
-		for (const strategy of [undefined, 'auto', 'anthropic'] as const) {
-			const config = strategy ? { ...BedrockModels.BALANCED, cacheConfig: { strategy } } : BedrockModels.BALANCED;
+	test('Bedrock prompt caching defaults to auto for Claude models and honors an explicit setting', async () => {
+		const profileArn = 'arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/abc123';
+		const cases: [ModelConfig, { strategy: 'auto' | 'anthropic' } | undefined][] = [
+			[BedrockModels.BALANCED, { strategy: 'auto' }],
+			[{ ...BedrockModels.BALANCED, cacheConfig: false }, undefined],
+			[{ ...BedrockModels.BALANCED, cacheConfig: { strategy: 'anthropic' } }, { strategy: 'anthropic' }],
+			[{ provider: 'bedrock', modelId: 'amazon.nova-pro-v1:0' }, undefined],
+			[{ provider: 'bedrock', modelId: 'amazon.nova-pro-v1:0', cacheConfig: { strategy: 'auto' } }, { strategy: 'auto' }],
+			[{ provider: 'bedrock', modelId: profileArn }, undefined],
+			[{ provider: 'bedrock', modelId: profileArn, cacheConfig: { strategy: 'anthropic' } }, { strategy: 'anthropic' }],
+		];
+		for (const [config, expected] of cases) {
 			const model = await createStrandsModel(config);
 			assert.ok(model instanceof BedrockModel);
-			assert.deepStrictEqual(model.getConfig().cacheConfig, strategy && { strategy });
+			assert.deepStrictEqual(model.getConfig().cacheConfig, expected, JSON.stringify(config));
 		}
 	});
 
