@@ -7,6 +7,6 @@
 
 - The block verifies nothing here: it trusts the identity you pass.
 - The user's `userId` is `verified:<providerId>:<subject>`, so it can never equal another provider's. The provider id must not contain `:`.
-- The session lasts `session.ttlSeconds` from sign-in. Nothing extends it, and removing the provider from `providers` ends its sessions.
+- The session lasts `session.ttlSeconds` from sign-in. Nothing extends it. Removing the provider from `providers` ends the sessions used while it is gone; to end every session signed in before a given time (for example after a flaw in your verification), set `sessionsValidFrom` on the provider.
 - `iss`, `sub` and `auth_time` in the claims you pass are ignored: the block sets them.
 - A `type: 'verified'` provider has no sign-in route and no `signIn:<id>` action, and `getSignInUrl()` does not accept its id. `signInVerified()` is a compile error on a block without such a provider.

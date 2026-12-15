@@ -1302,6 +1302,7 @@ export interface VerifiedIdentity {
 
 // @public
 export interface VerifiedProvider {
+    sessionsValidFrom?: string;
     type: 'verified';
 }
 

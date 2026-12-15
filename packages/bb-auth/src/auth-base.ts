@@ -446,6 +446,8 @@ export class AuthBase<const O extends AuthOptions = AuthOptions> extends Scope i
 	private readonly providers: ReadonlyMap<string, { provider: ResolvedProvider; engine: FederationEngine }>;
 	/** The ids of the `type: 'verified'` providers, which `signInVerified()` serves; they have no engine. */
 	private readonly verifiedProviders: ReadonlySet<string>;
+	/** `sessionsValidFrom` per verified provider id, ms since the epoch. */
+	private readonly verifiedSessionsValidFrom: ReadonlyMap<string, number>;
 	private readonly declaredGroups?: ReadonlySet<string>;
 	/** Per-request dedupe of live group reads (see `memoizePerContext`). */
 	private readonly liveGroupsMemo = new WeakMap<BlocksContext, Map<string, Promise<string[]>>>();
@@ -520,6 +522,7 @@ export class AuthBase<const O extends AuthOptions = AuthOptions> extends Scope i
 		}
 		this.providers = providers;
 		this.verifiedProviders = new Set(config.verifiedProviders);
+		this.verifiedSessionsValidFrom = new Map(Object.entries(config.verifiedSessionsValidFrom ?? {}));
 		// The federation HTTP routes: only when a provider is configured,
 		// and only by a layer that serves them (the runtime entries do).
 		if (providers.size > 0) layer.routes?.(this.federationRouteHost());
@@ -2221,7 +2224,10 @@ export class AuthBase<const O extends AuthOptions = AuthOptions> extends Scope i
 		}
 		const identity = identityOf(record);
 		const verifiedRow = 'kind' in record && record.issuer.startsWith(VERIFIED_ISSUER_PREFIX);
-		if (verifiedRow && !this.verifiedProviders.has(record.provider)) {
+		const validFrom = verifiedRow ? this.verifiedSessionsValidFrom.get(record.provider) : undefined;
+		// A verified row's `authTime` is when `signInVerified()` ran (the caller cannot set it), whole seconds.
+		const signedInBeforeCutoff = validFrom !== undefined && (identity.authTime + 1) * 1000 <= validFrom;
+		if (verifiedRow && (!this.verifiedProviders.has(record.provider) || signedInBeforeCutoff)) {
 			await this.sessions.delete(sessionId);
 			clearSessionCookie(context, this.fullId, this.crossDomain);
 			return null;

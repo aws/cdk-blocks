@@ -214,6 +214,69 @@ describe('signInVerified', () => {
 		);
 	});
 
+	test('sessionsValidFrom ends the sessions signed in before it, even a cookie kept back while the provider was removed', async (t) => {
+		t.mock.timers.enable({ apis: ['Date'], now: START });
+		const before = makeAuth({ store: 'builtin', providers: { magic: { type: 'verified' } } });
+		const old = new Browser();
+		await old.request((ctx) => before.auth.signInVerified('magic', { subject: 'u-1' }, ctx));
+		const oldCookie = old.cookieHeader();
+		assert.ok(oldCookie);
+
+		// The provider is removed and deployed; the attacker keeps the cookie back.
+		t.mock.timers.setTime(START + 10_000);
+		makeAuth({ store: 'builtin', providers: { wallet: { type: 'verified' } } }, { rootId: before.auth.parent.id });
+
+		// The fixed verifier is deployed under the same key, with the cutoff.
+		t.mock.timers.setTime(START + 20_000);
+		const restored = makeAuth(
+			{
+				store: 'builtin',
+				providers: { magic: { type: 'verified', sessionsValidFrom: new Date(START + 15_000).toISOString() } },
+			},
+			{ rootId: before.auth.parent.id },
+		);
+		assert.strictEqual(await restored.auth.getCurrentUser(makeContext(oldCookie)), null);
+
+		const fresh = new Browser();
+		const user = await fresh.request((ctx) => restored.auth.signInVerified('magic', { subject: 'u-1' }, ctx));
+		assert.strictEqual(user.userId, 'verified:magic:u-1', 'the user id is unchanged');
+		assert.strictEqual((await fresh.request((ctx) => restored.auth.getCurrentUser(ctx)))?.userId, user.userId);
+	});
+
+	test('sessionsValidFrom leaves other providers and later sessions alone', async (t) => {
+		t.mock.timers.enable({ apis: ['Date'], now: START });
+		const providers = { magic: { type: 'verified' }, wallet: { type: 'verified' } } as const;
+		const before = makeAuth({ store: 'builtin', providers });
+		const wallet = new Browser();
+		await wallet.request((ctx) => before.auth.signInVerified('wallet', { subject: 'u-1' }, ctx));
+
+		t.mock.timers.setTime(START + 20_000);
+		const after = makeAuth(
+			{
+				store: 'builtin',
+				providers: {
+					...providers,
+					magic: { type: 'verified', sessionsValidFrom: new Date(START + 15_000).toISOString() },
+				},
+			},
+			{ rootId: before.auth.parent.id },
+		);
+		assert.strictEqual(
+			(await wallet.request((ctx) => after.auth.getCurrentUser(ctx)))?.userId,
+			'verified:wallet:u-1',
+		);
+	});
+
+	test('sessionsValidFrom must be a date in the past', () => {
+		for (const bad of [new Date(Date.now() + 3_600_000).toISOString(), 'not a date']) {
+			assert.throws(
+				() =>
+					makeAuth({ store: 'builtin', providers: { magic: { type: 'verified', sessionsValidFrom: bad } } }),
+				/sessionsValidFrom must be an ISO 8601 date in the past/,
+			);
+		}
+	});
+
 	test('signOut ends the session', async () => {
 		const h = makeAuth({ store: 'builtin', providers: { appleNative: { type: 'verified' } } });
 		const b = new Browser();

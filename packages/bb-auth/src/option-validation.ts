@@ -300,6 +300,7 @@ const STUB_PROVIDER = {
 
 const VERIFIED_PROVIDER = {
 	type: 'value',
+	sessionsValidFrom: 'value',
 } as const satisfies ShapeOf<VerifiedProvider>;
 
 const SAML_PROVIDER = {

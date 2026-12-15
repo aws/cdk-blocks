@@ -96,6 +96,8 @@ export interface ResolvedAuthOptions
 	samlProviders?: Record<string, SamlProviderOptions>;
 	/** The `type: 'verified'` entries of a `'builtin'` block: ids only, served by `signInVerified()`. */
 	verifiedProviders?: readonly string[];
+	/** Per `type: 'verified'` id, `sessionsValidFrom` as ms since the epoch; ids without one are absent. */
+	verifiedSessionsValidFrom?: Readonly<Record<string, number>>;
 }
 
 /** The options `providers` replaced. */
@@ -224,6 +226,7 @@ export function resolveOptions(input: AuthOptions, blockId?: string): ResolvedAu
 		} = options;
 		const oidcProviders: Record<string, OidcProviderOptions> = {};
 		const verifiedProviders: string[] = [];
+		const verifiedSessionsValidFrom: Record<string, number> = {};
 		for (const [id, entry] of Object.entries(providers ?? {})) {
 			if (!entry) continue;
 			if (entry.type === 'verified') {
@@ -234,6 +237,16 @@ export function resolveOptions(input: AuthOptions, blockId?: string): ResolvedAu
 					);
 				}
 				verifiedProviders.push(id);
+				if (entry.sessionsValidFrom !== undefined) {
+					const from = new Date(entry.sessionsValidFrom).getTime();
+					if (Number.isNaN(from) || from > Date.now()) {
+						throw new Error(
+							`${auth} ${join('providers', id)}.sessionsValidFrom must be an ISO 8601 date in the past: ` +
+								'a later cutoff would also end the sessions signed in before it is reached.',
+						);
+					}
+					verifiedSessionsValidFrom[id] = from;
+				}
 				continue;
 			}
 			if (entry.type !== 'oidc' && entry.type !== 'oauth2' && entry.type !== 'stub') {
@@ -261,6 +274,7 @@ export function resolveOptions(input: AuthOptions, blockId?: string): ResolvedAu
 			emailPassword: false,
 			...(Object.keys(oidcProviders).length > 0 ? { oidcProviders } : {}),
 			...(verifiedProviders.length > 0 ? { verifiedProviders } : {}),
+			...(Object.keys(verifiedSessionsValidFrom).length > 0 ? { verifiedSessionsValidFrom } : {}),
 		};
 	}
 
