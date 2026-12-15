@@ -366,10 +366,10 @@ export class EksCompute extends ComputeBase {
 					kind: 'Deployment',
 					metadata: { name: this.workloadName, namespace: NAMESPACE, labels },
 					spec: {
-						// KEDA owns the count once a ScaledObject scales the Deployment, so a
-						// redeploy doesn't reset it. Without one (no scaling, or a strategy
-						// with no trigger to follow) the Deployment states the count itself.
-						replicas: cdk.Lazy.any({ produce: () => (this.scaledByKeda ? undefined : this.replicas) }),
+						// No `replicas` here, ever: `kubectl apply` would then remove it from
+						// the live object when a compute moves to KEDA, which resets the
+						// Deployment to one pod. The count is patched in finalize() when KEDA
+						// doesn't own it, and the patch isn't part of the applied manifest.
 						selector: { matchLabels: { 'app.kubernetes.io/name': this.workloadName } },
 						// A compute that serves API traffic keeps its old pods until a new pod
 						// has been ready for longer than the load balancer takes to mark it
@@ -649,6 +649,26 @@ export class EksCompute extends ComputeBase {
 		const configDeployment = getConfigDeployment(this);
 		if (this.workload && configDeployment) this.workload.node.addDependency(configDeployment);
 		if (this.cluster && this.workload && this.autoscaled) this.wireScaling(this.cluster, this.workload);
+		if (this.cluster && this.workload && !this.scaledByKeda) this.patchReplicas(this.cluster, this.workload);
+	}
+
+	/**
+	 * Set the pod count when no ScaledObject owns it: the fixed `replicas`, or
+	 * the scaling minimum when the strategy has no trigger to follow. A patch, not
+	 * part of the applied manifest, so moving the compute to KEDA later removes
+	 * only this resource (its restore patch is empty) and the running count
+	 * carries over to the HPA. Applied after the Deployment, which starts with
+	 * one pod.
+	 */
+	private patchReplicas(cluster: eks.Cluster, workload: eks.KubernetesManifest): void {
+		const replicas = new eks.KubernetesPatch(this, 'Replicas', {
+			cluster,
+			resourceName: `deployment/${this.workloadName}`,
+			resourceNamespace: NAMESPACE,
+			applyPatch: { spec: { replicas: this.replicas } },
+			restorePatch: {},
+		});
+		replicas.node.addDependency(workload);
 	}
 
 	/**
@@ -679,7 +699,8 @@ export class EksCompute extends ComputeBase {
 		const stack = cdk.Stack.of(this);
 
 		const triggers: Record<string, unknown>[] = [];
-		let usesQueues = false;
+		// The queues a queue-depth trigger reads: only those get KEDA's read grant.
+		const triggerQueues: sqs.IQueue[] = [];
 		for (const signal of signals) {
 			if (signal.on === 'cpu' || signal.on === 'memory') {
 				triggers.push({
@@ -689,7 +710,7 @@ export class EksCompute extends ComputeBase {
 				});
 			} else {
 				for (const queue of this.ownedQueues) {
-					usesQueues = true;
+					triggerQueues.push(queue);
 					triggers.push({
 						type: 'aws-sqs-queue',
 						authenticationRef: { name: this.workloadName },
@@ -706,19 +727,29 @@ export class EksCompute extends ComputeBase {
 				}
 			}
 		}
-		// No trigger (a queue-depth strategy on a compute with no queues): nothing
-		// would change the count, so the Deployment keeps the minimum itself.
-		if (triggers.length === 0) return;
+		// No trigger (an empty strategy, or queue depth on a compute with no
+		// queues): nothing would change the count, so the Deployment keeps the
+		// minimum itself (see patchReplicas). At a minimum of 0 nothing would ever
+		// start a pod.
+		if (triggers.length === 0) {
+			if (cfg.minInstances === 0) {
+				throw new Error(
+					`EKS compute '${this.node.path}': scaling.minInstances is 0, but its scaling strategy gives KEDA no ` +
+						'trigger, so nothing would ever start a pod. Omit strategy, or use queue-depth with an AsyncJob or CronJob on it.',
+				);
+			}
+			return;
+		}
 		this.scaledByKeda = true;
 
 		const keda = this.getOrCreateKeda(cluster);
 		if (triggers.some((t) => t.type === 'cpu' || t.type === 'memory')) this.getOrCreateMetricsServer(cluster);
-		for (const queue of this.ownedQueues) queue.grant(keda.operatorRole, 'sqs:GetQueueAttributes');
+		for (const queue of triggerQueues) queue.grant(keda.operatorRole, 'sqs:GetQueueAttributes');
 
 		const scaler = new eks.KubernetesManifest(this, 'Scaling', {
 			cluster,
 			manifest: [
-				...(usesQueues
+				...(triggerQueues.length > 0
 					? [
 							{
 								apiVersion: 'keda.sh/v1alpha1',

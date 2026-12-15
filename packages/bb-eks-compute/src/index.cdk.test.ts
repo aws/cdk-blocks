@@ -60,6 +60,17 @@ function manifestObjects(template: Template): Record<string, any>[] {
 	return manifests.flatMap((m) => JSON.parse(stringify(m.Properties.Manifest)));
 }
 
+/** The pod-count patches: what each sets, and what its removal applies. */
+function replicasPatches(template: Template): { resource: string; apply: unknown; restore: unknown }[] {
+	return Object.values(template.findResources('Custom::AWSCDK-EKS-KubernetesPatch') as Record<string, Resource>).map(
+		(p) => ({
+			resource: p.Properties.ResourceName,
+			apply: JSON.parse(p.Properties.ApplyPatchJson),
+			restore: JSON.parse(p.Properties.RestorePatchJson),
+		}),
+	);
+}
+
 /** A manifest's JSON with its CloudFormation joins flattened to placeholders, so it parses. */
 function stringify(value: unknown): string {
 	if (typeof value === 'string') return value;
@@ -180,7 +191,8 @@ describe('EksCompute — Auto Mode cluster in the backend VPC', () => {
 			(o) => o.kind === 'Deployment',
 		);
 		assert.ok(deployment);
-		assert.strictEqual(deployment.spec.replicas, 2);
+		// The count is patched, never applied (see the scaling tests).
+		assert.ok(!('replicas' in deployment.spec));
 		const pod = deployment.spec.template.spec;
 		assert.strictEqual(pod.serviceAccountName, compute.workloadName);
 		assert.deepStrictEqual(pod.securityContext, { runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000 });
@@ -440,7 +452,11 @@ describe('EksCompute — Auto Mode cluster in the backend VPC', () => {
 		const template = Template.fromStack(stack as unknown as cdk.Stack);
 		template.resourceCountIs('Custom::AWSCDK-EKS-HelmChart', 0);
 		template.resourceCountIs('AWS::EKS::Addon', 0);
-		assert.strictEqual(manifestObjects(template).find((o) => o.kind === 'Deployment')?.spec.replicas, 3);
+		assert.ok(!('replicas' in (manifestObjects(template).find((o) => o.kind === 'Deployment')?.spec ?? {})));
+		// The fixed count is a patch after the Deployment, not part of its applied manifest.
+		assert.deepStrictEqual(replicasPatches(template), [
+			{ resource: `deployment/${compute.workloadName}`, apply: { spec: { replicas: 3 } }, restore: {} },
+		]);
 	});
 
 	test('scales on CPU with KEDA and metrics-server, and leaves replicas to KEDA', async () => {
@@ -458,6 +474,7 @@ describe('EksCompute — Auto Mode cluster in the backend VPC', () => {
 		const deployment = objects.find((o) => o.kind === 'Deployment');
 		assert.ok(deployment, 'the Deployment is applied');
 		assert.ok(!('replicas' in deployment.spec), 'KEDA owns the pod count');
+		assert.deepStrictEqual(replicasPatches(template), [], 'no count patch: moving to KEDA keeps the running count');
 		const scaled = objects.find((o) => o.kind === 'ScaledObject');
 		assert.deepStrictEqual(scaled?.spec.scaleTargetRef, { name: compute.workloadName });
 		assert.strictEqual(scaled?.spec.minReplicaCount, 2);
@@ -520,9 +537,51 @@ describe('EksCompute — Auto Mode cluster in the backend VPC', () => {
 			scaling: { minInstances: 3, maxInstances: 5, strategy: { on: 'queue-depth', backlogPerInstance: 10 } },
 		});
 		compute.finalize();
-		const objects = manifestObjects(Template.fromStack(stack as unknown as cdk.Stack));
-		assert.ok(!objects.some((o) => o.kind === 'ScaledObject'), 'no ScaledObject without a trigger');
-		assert.strictEqual(objects.find((o) => o.kind === 'Deployment')?.spec.replicas, 3);
+		const template = Template.fromStack(stack as unknown as cdk.Stack);
+		assert.ok(
+			!manifestObjects(template).some((o) => o.kind === 'ScaledObject'),
+			'no ScaledObject without a trigger',
+		);
+		assert.deepStrictEqual(
+			replicasPatches(template).map((p) => p.apply),
+			[{ spec: { replicas: 3 } }],
+		);
+	});
+
+	test('rejects scaling to zero when the strategy gives KEDA no trigger', async () => {
+		const stack = await makeStack('EksEmptyStrategy');
+		const compute = new EksCompute(stack as never, 'worker', {
+			scaling: { minInstances: 0, maxInstances: 2, strategy: [] },
+		});
+		const scoped = new Scope('jobs', { parent: stack as never });
+		scoped._compute = compute;
+		new AsyncJob(scoped as never, 'reports', { handler: async () => {}, trackStatus: false });
+		assert.throws(() => compute.finalize(), /gives KEDA no trigger, so nothing would ever start a pod/);
+	});
+
+	test('grants KEDA queue reads only for queues a trigger reads', async () => {
+		const stack = await makeStack('EksCpuOnlyQueue');
+		const compute = new EksCompute(stack as never, 'worker', {
+			scaling: { minInstances: 1, maxInstances: 3, strategy: { on: 'cpu', targetPercent: 50 } },
+		});
+		const scoped = new Scope('jobs', { parent: stack as never });
+		scoped._compute = compute;
+		new AsyncJob(scoped as never, 'reports', { handler: async () => {}, trackStatus: false });
+		compute.finalize();
+		const template = Template.fromStack(stack as unknown as cdk.Stack);
+		// The KEDA operator's role and the policies attached to it (the execution
+		// role reads its own queues, which isn't what this checks).
+		const [kedaRole] = Object.keys(
+			template.findResources('AWS::IAM::Role', {
+				Properties: { Description: Match.stringLikeRegexp('KEDA operator') },
+			}),
+		);
+		assert.ok(kedaRole, 'KEDA is installed for the CPU trigger');
+		const statements = Object.values(template.findResources('AWS::IAM::Policy'))
+			.filter((p) => JSON.stringify(p.Properties.Roles).includes(kedaRole))
+			.flatMap((p) => p.Properties.PolicyDocument.Statement as { Action: unknown }[]);
+		assert.ok(!statements.some((st) => [st.Action].flat().includes('sqs:GetQueueAttributes')));
+		assert.ok(!manifestObjects(template).some((o) => o.kind === 'TriggerAuthentication'));
 	});
 
 	test('names the HPA after the workload, within 63 characters', async () => {
