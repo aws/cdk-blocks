@@ -44,7 +44,7 @@ import {
 	DEFAULT_CONTAINER_IMAGE,
 	DEFAULT_CONTAINER_WORKDIR,
 	getBlocksRoot,
-	getConfigJson,
+	getConfigRevision,
 	getOrCreateOnRoot,
 	getOrCreateVpc,
 	getVpcContext,
@@ -56,9 +56,19 @@ import {
 import * as cdk from 'aws-cdk-lib';
 import type { IWidget } from 'aws-cdk-lib/aws-cloudwatch';
 import type * as ec2 from 'aws-cdk-lib/aws-ec2';
+// The L1s come from aws-eks: aws-eks-v2 exports them only from aws-cdk-lib 2.268.0,
+// above this package's peer floor.
+import { CfnPodIdentityAssociation } from 'aws-cdk-lib/aws-eks';
 import * as eks from 'aws-cdk-lib/aws-eks-v2';
 import type { IRole } from 'aws-cdk-lib/aws-iam';
-import { Effect, PolicyStatement, Role, ServicePrincipal } from 'aws-cdk-lib/aws-iam';
+import {
+	Effect,
+	ManagedPolicy,
+	PolicyStatement,
+	Role,
+	ServicePrincipal,
+	SessionTagsPrincipal,
+} from 'aws-cdk-lib/aws-iam';
 import type * as sqs from 'aws-cdk-lib/aws-sqs';
 import type { Construct } from 'constructs';
 import type { EksComputeProps } from './types.js';
@@ -103,8 +113,21 @@ const DRAIN_GRACE_SECONDS = TERMINATION_GRACE_SECONDS - 10;
 /** The uid and gid the default image's unprivileged `node` user has. */
 const DEFAULT_IMAGE_USER_ID = 1000;
 
-/** Pod-template annotation that carries the backend config, so a config change replaces the pods. */
-const CONFIG_ANNOTATION = 'cdk-blocks.aws/config';
+/** Pod-template annotation that carries the backend config's revision, so a config change replaces the pods. */
+/**
+ * The managed policies of the cluster role: the cluster policy, and the four
+ * Auto Mode needs for nodes, storage, load balancing and networking (what the
+ * `aws-eks-v2` construct attaches to a role it creates for an Auto Mode cluster).
+ */
+const CLUSTER_ROLE_POLICIES = [
+	'AmazonEKSClusterPolicy',
+	'AmazonEKSComputePolicy',
+	'AmazonEKSBlockStoragePolicy',
+	'AmazonEKSLoadBalancingPolicy',
+	'AmazonEKSNetworkingPolicy',
+];
+
+const CONFIG_ANNOTATION = 'cdk-blocks.aws/config-revision';
 
 /** Longest Kubernetes object name a DNS label allows. */
 const MAX_NAME_LENGTH = 63;
@@ -215,7 +238,7 @@ export class EksCompute extends ComputeBase {
 		// Map this compute's service account onto the shared execution role. The
 		// pods get the role's credentials from the Pod Identity agent, which reads
 		// the association when a pod starts, so the Deployment depends on it.
-		const association = new eks.CfnPodIdentityAssociation(this, 'PodIdentity', {
+		const association = new CfnPodIdentityAssociation(this, 'PodIdentity', {
 			clusterName: cluster.clusterName,
 			namespace: NAMESPACE,
 			serviceAccount: this.workloadName,
@@ -265,11 +288,11 @@ export class EksCompute extends ComputeBase {
 						template: {
 							metadata: {
 								labels,
-								// The backend reads blocks-config.json only at startup. The
-								// config content is part of the pod template, so changing any
-								// value rolls out new pods instead of leaving running ones on
-								// the old values.
-								annotations: { [CONFIG_ANNOTATION]: getConfigJson(this) },
+								// The backend reads blocks-config.json only at startup. A
+								// revision of the config (a hash, not the values) is part of the
+								// pod template, so changing any value rolls out new pods instead
+								// of leaving running ones on the old values.
+								annotations: { [CONFIG_ANNOTATION]: getConfigRevision(this) },
 							},
 							spec: {
 								serviceAccountName: this.workloadName,
@@ -393,6 +416,25 @@ export class EksCompute extends ComputeBase {
 	 */
 	private getOrCreateCluster(vpc: ec2.IVpc, subnets: ec2.SubnetSelection): eks.Cluster {
 		return getOrCreateOnRoot(this, EKS_CLUSTER, (root) => {
+			// The cluster role, made here rather than by the construct, so its whole
+			// trust policy is ours: eks.amazonaws.com may assume it and tag the session
+			// (Auto Mode tags its sessions), limited by aws:SourceAccount and
+			// aws:SourceArn to clusters in this account and region (the EKS
+			// confused-deputy guidance). The construct is handed an immutable
+			// reference, so it adds neither its own unconditioned trust statement nor
+			// managed policies; the policies it would attach (the cluster policy and
+			// Auto Mode's four) are attached here. The Auto Mode node role
+			// (ec2.amazonaws.com) stays the construct's and unconditioned: EC2 assumes
+			// it through an instance profile, which sends neither key, and core's
+			// trust check accepts it as a cluster's node role.
+			const clusterRole = new Role(root, 'BlocksEksClusterRole', {
+				assumedBy: new SessionTagsPrincipal(
+					new ServicePrincipal('eks.amazonaws.com', {
+						conditions: sourceScopedConditions(cdk.Stack.of(root), 'eks', 'cluster/*'),
+					}),
+				),
+				managedPolicies: CLUSTER_ROLE_POLICIES.map((name) => ManagedPolicy.fromAwsManagedPolicyName(name)),
+			});
 			const cluster = new eks.Cluster(root, 'BlocksEksCluster', {
 				version: KUBERNETES_VERSION,
 				vpc,
@@ -401,36 +443,8 @@ export class EksCompute extends ComputeBase {
 				defaultCapacityType: eks.DefaultCapacityType.AUTOMODE,
 				compute: { nodePools: ['system', 'general-purpose'] },
 				kubectlProviderOptions: { kubectlLayer: new KubectlV35Layer(root, 'BlocksEksKubectlLayer') },
+				role: Role.fromRoleArn(root, 'BlocksEksClusterRoleRef', clusterRole.roleArn, { mutable: false }),
 			});
-			// The cluster role the construct creates trusts eks.amazonaws.com with no
-			// condition. EKS sends aws:SourceAccount and aws:SourceArn when it assumes
-			// it (the EKS confused-deputy guidance), so limit it to this account and to
-			// clusters in this region. The Auto Mode node role (ec2.amazonaws.com) stays
-			// unconditioned: EC2 assumes it through an instance profile, which sends
-			// neither key, and core's trust check accepts it as a cluster's node role.
-			const clusterRole = cluster.node.tryFindChild('Role')?.node.defaultChild;
-			if (!clusterRole || !cdk.CfnResource.isCfnResource(clusterRole)) {
-				throw new Error(
-					'EksCompute: the EKS cluster construct no longer creates its role as the child "Role".',
-				);
-			}
-			// The construct grants sts:AssumeRole and sts:TagSession (Auto Mode tags its
-			// sessions) as two statements; both get the condition.
-			// The overrides below address the statements by position, so fail synth if
-			// the construct ever renders a different number of them.
-			const trust = cluster.role instanceof Role ? cluster.role.assumeRolePolicy : undefined;
-			if (trust?.statementCount !== 2) {
-				throw new Error(
-					`EksCompute: the EKS cluster role trust has ${trust?.statementCount ?? 'no'} statements, not the 2 it conditions.`,
-				);
-			}
-			const conditions = sourceScopedConditions(cdk.Stack.of(root), 'eks', 'cluster/*');
-			for (const statement of [0, 1]) {
-				clusterRole.addPropertyOverride(
-					`AssumeRolePolicyDocument.Statement.${statement}.Condition`,
-					conditions,
-				);
-			}
 			return cluster;
 		});
 	}

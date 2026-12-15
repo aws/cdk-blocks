@@ -19,7 +19,7 @@ import { type BlocksDefaults, BlocksPresets } from './blocks-defaults.js';
 import { ComputeBase } from './compute/compute.js';
 import {
 	finalizeConfigRegistry,
-	getConfigJson,
+	getConfigRevision,
 	getConfigLocation,
 	getRegisteredConfigValue,
 	registerConfig,
@@ -408,13 +408,17 @@ test('getRegisteredConfigValue reads a registered value, read-only, and sees lat
 	assert.strictEqual(Object.keys(Template.fromStack(stack).toJSON().Resources ?? {}).length, 0);
 });
 
-test('getConfigJson renders every entry at synth, including ones registered after the call', () => {
-	const { stack } = stackWithCompute('ConfigJson');
-	registerConfig(stack, 'BLOCKS_SOMETHING', 'value');
-	const json = getConfigJson(stack);
-	registerConfig(stack, 'APP_LATE_SETTING', 'late-value');
-	assert.deepStrictEqual(JSON.parse(stack.resolve(json)), {
-		BLOCKS_SOMETHING: 'value',
-		APP_LATE_SETTING: 'late-value',
-	});
+test('getConfigRevision is an opaque hash that changes with any entry, late ones included', () => {
+	const revisionOf = (late: string) => {
+		const { stack } = stackWithCompute(`ConfigRevision${late}`);
+		registerConfig(stack, 'BLOCKS_SOMETHING', 'value');
+		const revision = getConfigRevision(stack);
+		registerConfig(stack, 'APP_LATE_SETTING', late);
+		return stack.resolve(revision) as string;
+	};
+	const first = revisionOf('one');
+	assert.match(first, /^[0-9a-f]{16}$/);
+	assert.ok(!first.includes('value'), 'carries no config value');
+	assert.strictEqual(revisionOf('one'), first, 'the same config gives the same revision');
+	assert.notStrictEqual(revisionOf('two'), first, 'a changed late entry changes it');
 });

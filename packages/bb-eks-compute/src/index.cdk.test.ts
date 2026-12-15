@@ -122,24 +122,42 @@ describe('EksCompute — Auto Mode cluster in the backend VPC', () => {
 		});
 	});
 
-	test('scopes both statements of the cluster role trust to this account and region', async () => {
-		const stack = await makeStack('EksClusterRole');
-		new EksCompute(stack as never, 'worker');
-		const roles = Object.values(
-			Template.fromStack(stack as unknown as cdk.Stack).findResources('AWS::IAM::Role'),
-		) as Resource[];
-		const statements = roles
-			.flatMap((r) => r.Properties.AssumeRolePolicyDocument.Statement as Record<string, any>[])
-			.filter((s) => s.Principal?.Service === 'eks.amazonaws.com');
-		assert.deepStrictEqual(statements.map((s) => s.Action).sort(), ['sts:AssumeRole', 'sts:TagSession']);
-		for (const statement of statements) {
-			assert.ok(
-				statement.Condition?.StringEquals?.['aws:SourceAccount'],
-				`${statement.Action} has aws:SourceAccount`,
-			);
-			assert.ok(statement.Condition?.ArnLike?.['aws:SourceArn'], `${statement.Action} has aws:SourceArn`);
-		}
-	});
+	for (const minimizePolicies of [false, true]) {
+		test(`scopes the whole cluster role trust to this account and region (minimizePolicies: ${minimizePolicies})`, async () => {
+			const app = new cdk.App({ context: { '@aws-cdk/aws-iam:minimizePolicies': minimizePolicies } });
+			const stack = (await BlocksStack.create(app, `EksClusterRole${minimizePolicies}`, {
+				backendHandlerPath: handlerPath,
+				backendCDKPath: backendPath,
+				defaults: BlocksPresets.production,
+				defaultComputeFactory: (root: unknown) => new LambdaCompute(root as never, 'DefaultCompute'),
+			} as never)) as unknown as cdk.Stack;
+			new EksCompute(stack as never, 'worker');
+			const template = Template.fromStack(stack);
+			const roles = template.findResources('AWS::IAM::Role') as Record<string, Resource>;
+			// Every trust statement is complete: no statement made of a condition alone.
+			for (const role of Object.values(roles)) {
+				for (const statement of role.Properties.AssumeRolePolicyDocument.Statement as Record<string, any>[]) {
+					assert.strictEqual(statement.Effect, 'Allow');
+					assert.ok(statement.Principal && statement.Action, JSON.stringify(statement));
+				}
+			}
+			// The cluster runs as the role whose eks.amazonaws.com trust carries both conditions.
+			const [cluster] = Object.values(template.findResources('AWS::EKS::Cluster')) as Resource[];
+			const [roleId] = cluster.Properties.RoleArn['Fn::GetAtt'];
+			const statements = (
+				roles[roleId].Properties.AssumeRolePolicyDocument.Statement as Record<string, any>[]
+			).filter((s) => s.Principal?.Service === 'eks.amazonaws.com');
+			assert.deepStrictEqual(statements.flatMap((s) => [s.Action].flat()).sort(), [
+				'sts:AssumeRole',
+				'sts:TagSession',
+			]);
+			for (const statement of statements) {
+				assert.ok(statement.Condition?.StringEquals?.['aws:SourceAccount'], 'has aws:SourceAccount');
+				assert.ok(statement.Condition?.ArnLike?.['aws:SourceArn'], 'has aws:SourceArn');
+			}
+			assert.strictEqual(roles[roleId].Properties.ManagedPolicyArns.length, 5);
+		});
+	}
 
 	test('adds the Pod Identity trust once, however many EKS computes there are', async () => {
 		const stack = await makeStack('EksTrustOnce');
@@ -259,7 +277,7 @@ describe('EksCompute — Auto Mode cluster in the backend VPC', () => {
 		);
 	});
 
-	test('puts the config in the pod template and runs on amd64 nodes', async () => {
+	test('puts a config revision in the pod template and runs on amd64 nodes', async () => {
 		const stack = await makeStack('EksConfigRevision');
 		new EksCompute(stack as never, 'worker');
 		const deployment = manifestObjects(Template.fromStack(stack as unknown as cdk.Stack)).find(
@@ -268,8 +286,9 @@ describe('EksCompute — Auto Mode cluster in the backend VPC', () => {
 		assert.ok(deployment);
 		const { metadata, spec } = deployment.spec.template;
 		// A changed config value changes the pod template, which rolls out new pods.
-		assert.strictEqual(typeof metadata.annotations['cdk-blocks.aws/config'], 'string');
-		assert.ok(metadata.annotations['cdk-blocks.aws/config'].startsWith('{'));
+		// A revision, not the config values, which stay in the private S3 object.
+		assert.match(metadata.annotations['cdk-blocks.aws/config-revision'], /^[0-9a-f]{16}$/);
+		assert.ok(!('cdk-blocks.aws/config' in metadata.annotations));
 		assert.deepStrictEqual(spec.nodeSelector, { 'kubernetes.io/arch': 'amd64' });
 	});
 
