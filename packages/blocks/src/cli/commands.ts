@@ -334,10 +334,11 @@ async function confirm(
 }
 
 /** The production stack name; a CLI error when `.cdk-blocks/config.json` is missing. */
-async function productionStack(ctx: Context, root: string): Promise<string> {
+async function productionStack(ctx: Context, root: string, env: NodeJS.ProcessEnv = ctx.env): Promise<string> {
 	const core = await ctx.core();
 	try {
-		return core.getStackName({ sandbox: false, projectRoot: root });
+		// Another Amplify environment's stack with BLOCKS_AMPLIFY_ENV, as the CDK app names it.
+		return core.getStackName({ sandbox: false, projectRoot: root, env });
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
 		throw new CliError(message, {
@@ -883,20 +884,43 @@ export async function deploy(ctx: Context, input: CommandInput): Promise<number>
 	const args = waitLiveArgs(input.flags);
 	const root = ctx.requireRoot();
 	const cdkAppPath = requireFile(join(root, 'cdk-blocks', 'index.cdk.ts'), 'the CDK entry');
-	const stack = await productionStack(ctx, root);
-	const { label } = await targetLabel(ctx, root, stageEnv(ctx.env, root, 'production'));
-	ctx.out.progress(`Deploying the production stack ${stack}; ${label}; project ${root}.`);
-	forgetLastDeploy(root, 'production');
+	// The environment core's deploy runs with: `.env.production` too, which can set BLOCKS_AMPLIFY_ENV.
+	const env = stageEnv(ctx.env, root, 'production');
+	const stack = await productionStack(ctx, root, env);
+	const { label } = await targetLabel(ctx, root, env);
+	const siteOnly = input.flags['site-only'] === true;
+	// Another Amplify environment (BLOCKS_AMPLIFY_ENV) has its own stack, and leaves production's records be.
+	const primary = !(await ctx.core()).getAmplifyEnvironment?.(env);
+	// A deploy that doesn't write production's record writes its result here, for --output json.
+	const resultDir = primary && !siteOnly ? undefined : mkdtempSync(join(tmpdir(), 'cdk-blocks-deploy-'));
+	const resultFile = resultDir ? join(resultDir, 'result.json') : undefined;
+	ctx.out.progress(
+		`${siteOnly ? 'Deploying the Amplify site of' : 'Deploying'} the ${primary ? 'production' : 'Amplify environment'} stack ${stack}; ${label}; project ${root}.`,
+	);
+	if (primary && !siteOnly) forgetLastDeploy(root, 'production');
 	let code: number;
 	try {
 		code = await runRunner(ctx, {
 			runner: 'deploy',
 			operation: 'npm run deploy',
-			options: { cdkAppPath, projectRoot: root, invocation: invocation(ctx, 'deploy') },
+			options: {
+				cdkAppPath,
+				projectRoot: root,
+				invocation: invocation(ctx, 'deploy'),
+				...(siteOnly ? { siteOnly } : {}),
+				...(resultFile ? { resultFile } : {}),
+			},
 			args,
 			where: [`stack: ${stack}`, label, `project: ${root}`],
 		});
+		if (resultFile && code === ExitCode.Ok && ctx.out.format === 'json') {
+			if (!existsSync(resultFile)) {
+				throw new CliError('npm run deploy finished, but recorded no result; the output above says why.', { where: [`project: ${root}`] });
+			}
+			ctx.out.result(JSON.parse(readFileSync(resultFile, 'utf-8')) as DeployResult, '');
+		}
 	} catch (error) {
+		if (resultDir) rmSync(resultDir, { recursive: true, force: true });
 		// The deploy succeeded, and only --wait-live failed: report the result, then fail.
 		if (!(error instanceof CliError) || readLastDeploy(root, 'production')?.live !== false) throw error;
 		emitDeployResult(ctx, root, 'production', 'npm run deploy');
@@ -905,7 +929,8 @@ export async function deploy(ctx: Context, input: CommandInput): Promise<number>
 			{ where: [`stack: ${stack}`, label, `project: ${root}`], hint: 'check the frontend, or re-run with a longer --wait-live' },
 		);
 	}
-	if (code !== ExitCode.Ok) return code;
+	if (resultDir) rmSync(resultDir, { recursive: true, force: true });
+	if (code !== ExitCode.Ok || !primary || siteOnly) return code;
 	// CDK deploys the stacks that index.cdk.ts defines, whatever .cdk-blocks/config.json says.
 	const deployed = readLastDeploy(root, 'production')?.stack;
 	if (deployed && deployed !== stack) {
@@ -918,15 +943,34 @@ export async function deploy(ctx: Context, input: CommandInput): Promise<number>
 	return code;
 }
 
+/**
+ * What the destroy prompt says about an Amplify site (AmplifyHosting), from the
+ * CDK entry's source: the stack deletes the app (or custom environment) it
+ * created, an existing app or a kept one (removalPolicy RETAIN) keeps serving,
+ * and preview's environment belongs to the production stack. Exported for tests.
+ */
+export function amplifySiteNote(cdkSource: string, amplifyEnv: string | undefined): string {
+	if (!/\bAmplifyHosting\b/.test(cdkSource)) return '';
+	if (/\bexistingApp\s*:\s*true\b/.test(cdkSource)) return '; the existing Amplify app keeps serving its site';
+	if (amplifyEnv === 'preview') return "; preview's Amplify environment belongs to the production stack and keeps its site";
+	if (/\bremovalPolicy\s*:\s*[\w.]*\bRETAIN/.test(cdkSource)) return '; the Amplify site is kept (removalPolicy RETAIN) and keeps serving';
+	return `, with the Amplify ${amplifyEnv ? `environment ${amplifyEnv}` : 'app'} it created, whose site stops serving`;
+}
+
 export async function destroy(ctx: Context): Promise<number> {
 	const root = ctx.requireRoot();
 	const cdkAppPath = requireFile(join(root, 'cdk-blocks', 'index.cdk.ts'), 'the CDK entry');
-	const stack = await productionStack(ctx, root);
-	// Core's production destroy loads `.env.production`, as its deploy does.
-	const { label } = await targetLabel(ctx, root, stageEnv(ctx.env, root, 'production'));
-	const where = [`stack: ${stack} (production)`, label, `project: ${root}`];
-	ctx.out.progress(`This deletes the production stack ${stack}; ${label}; project ${root}.`);
-	const declined = await confirm(ctx, `Delete the production stack ${stack}?`, blocksCommand('destroy', '--yes'), where);
+	// Core's production destroy loads `.env.production`, as its deploy does; it can set BLOCKS_AMPLIFY_ENV.
+	const env = stageEnv(ctx.env, root, 'production');
+	const stack = await productionStack(ctx, root, env);
+	const { label } = await targetLabel(ctx, root, env);
+	// Another Amplify environment (BLOCKS_AMPLIFY_ENV) has its own stack, and leaves production's records be.
+	const amplifyEnv = (await ctx.core()).getAmplifyEnvironment?.(env);
+	const primary = !amplifyEnv;
+	const kind = primary ? 'production' : 'Amplify environment';
+	const where = [`stack: ${stack} (${kind})`, label, `project: ${root}`];
+	ctx.out.progress(`This deletes the ${kind} stack ${stack}${amplifySiteNote(readFileSync(cdkAppPath, 'utf-8'), amplifyEnv)}; ${label}; project ${root}.`);
+	const declined = await confirm(ctx, `Delete the ${kind} stack ${stack}?`, blocksCommand('destroy', '--yes'), where);
 	if (declined !== undefined) return declined;
 	const code = await runRunner(ctx, {
 		runner: 'destroy',
@@ -934,7 +978,7 @@ export async function destroy(ctx: Context): Promise<number> {
 		options: { cdkAppPath, projectRoot: root, stackName: stack, invocation: invocation(ctx, 'destroy') },
 		where,
 	});
-	if (code === ExitCode.Ok) forgetDeployRecords(root, 'production', stack);
+	if (code === ExitCode.Ok && primary) forgetDeployRecords(root, 'production', stack);
 	return code;
 }
 

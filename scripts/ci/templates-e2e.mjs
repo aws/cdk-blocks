@@ -306,6 +306,27 @@ async function main() {
 		console.log(`  ✓ Template ${template} passed all checks`);
 	}
 
+	// The Amplify overlay has no test:e2e (its site deploys only to Amplify), so the loop
+	// above skips it: check that an untouched `--host amplify` app synthesizes without
+	// warnings. Its Region comes from AWS_REGION, as on a machine with no AWS profile.
+	if (!isWin) {
+		console.log(`\n============================================`);
+		console.log(`=== Testing template: external-hosting (--host amplify, synth warnings)`);
+		console.log(`============================================`);
+		const appParent = join(work, 'app-external-hosting');
+		mkdirSync(appParent, { recursive: true });
+		const app = join(appParent, 'my-app');
+		const amplifyEnv = { ...env, AWS_REGION: 'us-east-2' };
+		if (!run(createBin, [app, '--host', 'amplify', '-y'], { cwd: appParent, env: amplifyEnv }) || !assertLocalRegistry(app, 'aws-cdk-blocks')) {
+			failed.push('external-hosting');
+		} else {
+			const problems = checkTemplateSynthWarnings({ template: 'external-hosting', appDir: app, outDir: join(appParent, 'synth'), env: amplifyEnv });
+			for (const problem of problems) console.error(`  FAIL: ${problem}`);
+			if (problems.length > 0) failed.push('external-hosting (synth warnings)');
+			else console.log('  ✓ Template external-hosting synthesizes without unexpected warnings');
+		}
+	}
+
 	console.log(`\n============================================`);
 	if (failed.length === 0) {
 		console.log(`✅ All template e2e tests passed on ${process.platform}!`);

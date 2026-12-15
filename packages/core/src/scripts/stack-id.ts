@@ -105,9 +105,46 @@ export function getSandboxId(projectRoot?: string): string {
  * caller reads the same value. Because that file persists and is shared across
  * processes, the scripts and synth resolve identical names. Production does not use the sandbox id.
  */
-export function getStackName(opts: { sandbox: boolean; projectRoot?: string }): string {
+export function getStackName(opts: { sandbox: boolean; projectRoot?: string; env?: NodeJS.ProcessEnv }): string {
   const base = getStackId(opts.projectRoot);
-  return opts.sandbox ? `${base}-${getSandboxId(opts.projectRoot)}` : `${base}-prod`;
+  if (opts.sandbox) return `${base}-${getSandboxId(opts.projectRoot)}`;
+  const amplify = getAmplifyEnvironment(opts.env);
+  return amplify ? `${base}-env-${amplify}` : `${base}-prod`;
+}
+
+/** The variable that names the Amplify environment a production deploy targets. */
+export const AMPLIFY_ENV_VARIABLE = 'BLOCKS_AMPLIFY_ENV';
+
+/**
+ * The Amplify environment other than production that `npm run deploy` and
+ * `npm run destroy` target, from `BLOCKS_AMPLIFY_ENV`, or undefined for
+ * production (unset, empty or `production`). Each environment has its own
+ * stack, `<stackId>-env-<environment>`, beside production's `<stackId>-prod`:
+ * `env-` keeps it apart from sandbox stacks, `<stackId>-<user>-<6 hex>`.
+ * Those deploys and destroys keep production's local records (outputs,
+ * deployed config, last deploy) as they are.
+ *
+ * Throws for a name that would collide with another stack: `prod`
+ * (production's own stack), six hex digits (the sandbox of a user named
+ * `env`), or one that isn't lowercase letters, digits and hyphens.
+ */
+export function getAmplifyEnvironment(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const value = env[AMPLIFY_ENV_VARIABLE]?.trim();
+  if (!value || value === 'production') return undefined;
+  if (value === 'prod') {
+    throw new Error(
+      `${AMPLIFY_ENV_VARIABLE}=prod would deploy to <stackId>-prod, the production stack. Unset ${AMPLIFY_ENV_VARIABLE} (or set it to production) to deploy production.`,
+    );
+  }
+  if (!/^[a-z][a-z0-9-]{0,39}$/.test(value)) {
+    throw new Error(`${AMPLIFY_ENV_VARIABLE}=${value} is not an Amplify environment name: use lowercase letters, digits and hyphens, starting with a letter.`);
+  }
+  if (/^[0-9a-f]{6}$/.test(value)) {
+    throw new Error(
+      `${AMPLIFY_ENV_VARIABLE}=${value} would name the stack <stackId>-env-${value}, which is also how a sandbox of a user named "env" is named. Choose another environment name.`,
+    );
+  }
+  return value;
 }
 
 function getUsername(): string {

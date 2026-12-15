@@ -36,6 +36,20 @@ import { migrateLegacySandboxDir } from './migrate-sandbox-dir.js';
 import { isPidAlive } from './dev-pidfile.js';
 import { acquireSynthLock } from './synth-lock.js';
 import { BLOCKS_SANDBOX_DIR } from '../common/constants.js';
+import {
+  amplifyPlanHint,
+  deployedStackOutputs,
+  deployWithSites,
+  lookUpBeforeDeploy,
+  removeDroppedSites,
+  runSiteStep,
+  siteApis,
+  siteOnlyStep,
+} from './amplify-deploy-step.js';
+import type { AmplifySiteSpec } from '../amplify/site-spec.js';
+import { sitesFromOutputs } from './amplify-site.js';
+import { deploymentClientCredentials } from './deployment-target.js';
+import { getAmplifyEnvironment, getStackName } from './stack-id.js';
 
 export interface DeployOptions {
   cdkAppPath: string;
@@ -60,6 +74,12 @@ export interface DeployOptions {
   onDeployed?: (deployed: DeployedStack) => void;
   /** How the user runs the deploy, in the guidance. Default: `npm run deploy`. */
   invocation?: string;
+  /**
+   * Deploy only the Amplify sites (`AmplifyHosting`) of the stack that is
+   * already deployed (`cdk-blocks deploy --site-only`), for a pipeline that
+   * runs `cdk deploy` itself.
+   */
+  siteOnly?: boolean;
 }
 
 /** The stack a production deploy deployed, from the outputs it read. */
@@ -414,14 +434,17 @@ export async function deploy(options: DeployOptions) {
   // Structured deploy history (.cdk-blocks/deploy-history.jsonl) is the primary
   // source for the dashboard's deployments view: IN_PROGRESS at start, one
   // terminal record (same id) at the end. Best-effort, never fails a deploy.
-  const recorder = createDeployRecorder(options.projectRoot, 'production');
-  recorder.start();
+  // `.env.production` can set BLOCKS_AMPLIFY_ENV: load it before deciding whose deploy this is.
+  // Another Amplify environment's deploy, or a --site-only one, isn't production's backend deploy: it records nothing.
+  loadProductionEnv();
+  const recorder = getAmplifyEnvironment() || options.siteOnly ? undefined : createDeployRecorder(options.projectRoot, 'production');
+  recorder?.start();
   try {
     const result = await runDeploy(options);
-    recorder.succeed();
+    recorder?.succeed();
     return result;
   } catch (error) {
-    recorder.fail(error);
+    recorder?.fail(error);
     throw error;
   }
 }
@@ -459,13 +482,18 @@ async function runDeploy(options: DeployOptions) {
       offerSignUp: true,
     });
 
+    if (options.siteOnly) {
+      await deploySitesOnly(options, verified?.account);
+      return;
+    }
+
     // Where the CDK CLI writes the cloud assembly: `output` in cdk.json, or the CLI's default.
     // The deploy synthesizes into a directory of its own (see PRODUCTION_DEPLOY_ASSEMBLY_PREFIX),
     // and copies the assembly there once it is over.
-    const outputDir = resolve(
-      options.projectRoot,
-      (await resolveDeploymentTarget({ projectRoot: options.projectRoot })).assemblyDir ?? 'cdk.out',
-    );
+    const deployTarget = await resolveDeploymentTarget({ projectRoot: options.projectRoot });
+    const outputDir = resolve(options.projectRoot, deployTarget.assemblyDir ?? 'cdk.out');
+    // The Amplify site step's clients act as CDK does: its profile, else environment keys, else AWS_PROFILE.
+    const apis = siteApis(deploymentClientCredentials(deployTarget));
     const sandboxDir = resolve(options.projectRoot, BLOCKS_SANDBOX_DIR);
     mkdirSync(sandboxDir, { recursive: true });
 
@@ -473,174 +501,214 @@ async function runDeploy(options: DeployOptions) {
     // command of this checkout shares: held from here until the synth has exited, the
     // lock keeps another deploy from writing them meanwhile (see synth-lock.ts). It
     // stops this deploy, before anything is generated, when another command holds it.
-    const synthLock = acquireSynthLock(options.projectRoot, options.invocation ?? 'npm run deploy');
-    let assemblyDir: string;
-    try {
-      // Generate client code FIRST (before cdk deploy triggers the Vite build).
-      // This also populates the BB registry for telemetry — from a child process,
-      // never by importing the backend here: an in-process import loads the local
-      // mock layer, whose runtimes (PGlite, CronJob schedulers, …) kept this
-      // process alive forever after the deploy finished.
-      const foundationPath = resolve(options.projectRoot, 'cdk-blocks/index.ts');
-      const clientPath = join(dirname(foundationPath), 'client.js');
-      log.progress('📝 Generating client code...');
-      await generateDeployClient(foundationPath, clientPath);
-
-      log.progress('🚀 Deploying to AWS...');
-      log.detail('   (This may take a few minutes on first deploy)');
-      // Not "Frontend hosting": the app may have none, and that is known only from its outputs.
-      log.detail('   - Backend API (Lambda + API Gateway), and frontend hosting when the app defines it');
-      log.detail('   Streaming CloudFormation events below; the deploy keeps running if this');
-      log.detail('   process is backgrounded (press Ctrl-C, or send SIGTERM twice, to abort).');
-
-      // This deploy's own directory, for its assembly and its outputs document; removed below.
-      assemblyDir = mkdtempSync(join(sandboxDir, PRODUCTION_DEPLOY_ASSEMBLY_PREFIX));
-    } catch (error) {
-      synthLock.release();
-      throw error;
-    }
-    const runOutputsFile = join(assemblyDir, RUN_OUTPUTS_FILE);
-
-    // At BLOCKS_LOG_LEVEL=quiet|normal the CDK stream is condensed and the raw
-    // lines are retained, so a failure below can still print them.
-    const cdkOutput = createCdkOutput({ label: 'cdk deploy', verb: 'deploy' });
-
+    // One synth and one `cdk deploy`, returning the outputs document it wrote. Run once, and
+    // once more when an Amplify site's first deploy recorded the site's URL (see below).
     // Captured from the CDK progress stream the moment CloudFront's URL appears
     // — well before CREATE_COMPLETE and the post-run outputs read. Printing
     // it early means a deploy that is still converging, or gets killed at a
     // caller's timeout, has already surfaced where the frontend lives.
     let earlyHostingUrl: string | undefined;
-
-    // Framework resolves in the cdk synth child (where Hosting is built); it writes the
-    // value to this file so the parent can attach it to telemetry. Created immediately
-    // before the spawn, so a failure earlier in the command leaves nothing behind.
-    const frameworkSink = createFrameworkSink(options.projectRoot);
-
-    const cdkRun = {
-      label: 'cdk deploy',
-      cwd: options.projectRoot,
-      env: {
-        ...process.env,
-        NODE_OPTIONS: '--conditions=cdk',
-        ...getCdkTelemetryEnv('production', options.projectRoot),
-        ...getFrameworkSinkEnv(frameworkSink, options.projectRoot),
-      },
-      curated: cdkOutput.streams,
-    };
-
-    // The outputs document `cdk deploy` wrote for this deploy, read before its directory is removed.
-    let runOutputs: string;
-    // Which step failed: only a CDK step has retained output to print.
-    let phase: 'synth' | 'bootstrap' | 'deploy' = 'synth';
-    try {
-      // Synthesize once, then deploy that assembly, as the sandbox does: the
-      // stacks and their Regions are known before anything deploys, and the
-      // frontend build still runs only once. The same directory goes to the
-      // synth, to the check and to the deploy.
+    const synthAndDeploy = async (generateClient: boolean): Promise<string> => {
+      const synthLock = acquireSynthLock(options.projectRoot, options.invocation ?? 'npm run deploy');
+      let assemblyDir: string;
       try {
-        await runStreaming('npx', buildCdkSynthArgs({ projectRoot: options.projectRoot, assemblyDir }), cdkRun);
-      } finally {
-        // The assembly now has its own copy of every asset: what follows needs no shared file,
-        // and another deploy of this checkout may start.
-        synthLock.release();
-      }
+        // Generate client code FIRST (before cdk deploy triggers the Vite build).
+        // This also populates the BB registry for telemetry — from a child process,
+        // never by importing the backend here: an in-process import loads the local
+        // mock layer, whose runtimes (PGlite, CronJob schedulers, …) kept this
+        // process alive forever after the deploy finished.
+        const foundationPath = resolve(options.projectRoot, 'cdk-blocks/index.ts');
+        const clientPath = join(dirname(foundationPath), 'client.js');
+        if (generateClient) {
+          log.progress('📝 Generating client code...');
+          await generateDeployClient(foundationPath, clientPath);
+        }
 
-      // The check above covered the configured Region. A stack can be in another
-      // one (Hosting's us-east-1 CloudFront monitoring stack), and CDK deploys it
-      // after the app stack, so a missing bootstrap there would otherwise fail a
-      // deploy that has already created the app.
-      phase = 'bootstrap';
-      const unbootstrapped =
-        verified?.bootstrapCheck &&
-        (await assemblyBootstrapFailure(verified.bootstrapCheck, topLevelStackNodes(assemblyDir)));
-      if (unbootstrapped) throw new Error(unbootstrapped);
+        log.progress('🚀 Deploying to AWS...');
+        log.detail('   (This may take a few minutes on first deploy)');
+        // Not "Frontend hosting": the app may have none, and that is known only from its outputs.
+        log.detail('   - Backend API (Lambda + API Gateway), and frontend hosting when the app defines it');
+        log.detail('   Streaming CloudFormation events below; the deploy keeps running if this');
+        log.detail('   process is backgrounded (press Ctrl-C, or send SIGTERM twice, to abort).');
 
-      phase = 'deploy';
-      await runStreaming(
-        'npx',
-        buildCdkDeployArgs({ projectRoot: options.projectRoot, outputsFile: runOutputsFile, assemblyDir }),
-        {
-          ...cdkRun,
-          onHostingUrl: (url) => {
-            earlyHostingUrl = url;
-            // Not the canonical BLOCKS_DEPLOYED line (that needs the API URL,
-            // known only from the outputs read below). This is an early, greppable
-            // frontend-URL line so a caller learns where the app lives even if
-            // the process is killed before the deploy fully completes. Its label
-            // deliberately differs from the final `🌐 Frontend URL:` line so a
-            // naive grep does not match both — the early line says "converging".
-            console.log(`\n🌐 Frontend deploying to: ${url}`);
-          },
-        },
-      );
-      runOutputs = readFileSync(runOutputsFile, 'utf-8');
-    } catch (error) {
-      // Terminal verdict on stdout: a caller that only captures stdout (the case
-      // that produced phantom failures) must still be able to tell a failed
-      // deploy from a killed process. This banner deliberately moved off stderr,
-      // so grepping stderr for this exact string no longer matches — the failure
-      // *reason* is still there. The CDK CLI keeps error-level output on stderr
-      // even under `--ci`, and the entrypoint prints the error itself with
-      // `console.error(error)`.
-      if (phase !== 'bootstrap') cdkOutput.printRetained();
-      console.log('\n❌ Deployment failed.');
-      // A first deploy that failed and rolled back keeps the resources with a RETAIN removal
-      // policy, in no stack, and the next deploy fails on their names: say which ones, and how
-      // to delete them. Its own AWS calls go only to the account the credential check verified.
-      if (phase === 'deploy') {
-        await reportFailedCreateLeftovers({
-          stacks: topLevelStackNodes(assemblyDir).filter((stack) => inVerifiedAccount(stack, verified?.account)),
-          clients: () => failedCreateClients(options.projectRoot),
-          invocation: options.invocation,
-        });
-      }
-      registerFrameworkFromSink(frameworkSink);
-      throw error;
-    } finally {
-      publishAssembly(assemblyDir, outputDir);
-      // This deploy's own directory: the mkdtemp result above, never a path from cdk.json.
-      try {
-        rmSync(assemblyDir, { recursive: true, force: true });
+        // This deploy's own directory, for its assembly and its outputs document; removed below.
+        assemblyDir = mkdtempSync(join(sandboxDir, PRODUCTION_DEPLOY_ASSEMBLY_PREFIX));
       } catch (error) {
-        log.warn(`⚠️  Could not remove ${assemblyDir}: ${error instanceof Error ? error.message : String(error)}`);
+        synthLock.release();
+        throw error;
       }
-    }
-    
-    registerFrameworkFromSink(frameworkSink);
+      const runOutputsFile = join(assemblyDir, RUN_OUTPUTS_FILE);
 
-    // This deploy's own outputs, never the shared document: a deploy of the same checkout that
-    // overlaps with this one (another profile, another terminal) writes that one too.
-    const outputs = JSON.parse(runOutputs);
-    // Then the shared document, for the commands that read it later (the dashboard, the CLI's
-    // console and status): replaced in one step, and only by a deploy that succeeded.
-    const sharedOutputsFile = join(options.projectRoot, OUTPUTS_FILE.production);
-    const pendingOutputsFile = `${sharedOutputsFile}.${process.pid}.tmp`;
-    writeFileSync(pendingOutputsFile, runOutputs);
-    renameSync(pendingOutputsFile, sharedOutputsFile);
-    // `--all` can write more than one stack's outputs (e.g. the us-east-1
-    // CloudFront-alarm monitoring stack). Pick the group that carries `ApiUrl`
-    // — the main CDK Blocks stack, which also holds the Hosting outputs — rather
-    // than relying on the write order of the outputs file. Falls back to the
-    // first group so a single-stack app is unchanged.
-    const stackGroups = Object.entries(outputs) as [string, Record<string, string>][];
-    const [stack, stackOutputs] = stackGroups.find(([, group]) => group?.[BACKEND_OUTPUT_KEY]) ?? stackGroups[0] ?? ['', {}];
+      // At BLOCKS_LOG_LEVEL=quiet|normal the CDK stream is condensed and the raw
+      // lines are retained, so a failure below can still print them.
+      const cdkOutput = createCdkOutput({ label: 'cdk deploy', verb: 'deploy' });
+
+      // Framework resolves in the cdk synth child (where Hosting is built); it writes the
+      // value to this file so the parent can attach it to telemetry. Created immediately
+      // before the spawn, so a failure earlier in the command leaves nothing behind.
+      const frameworkSink = createFrameworkSink(options.projectRoot);
+
+      const cdkRun = {
+        label: 'cdk deploy',
+        cwd: options.projectRoot,
+        env: {
+          ...process.env,
+          NODE_OPTIONS: '--conditions=cdk',
+          ...getCdkTelemetryEnv('production', options.projectRoot),
+          ...getFrameworkSinkEnv(frameworkSink, options.projectRoot),
+        },
+        curated: cdkOutput.streams,
+      };
+
+      // The outputs document `cdk deploy` wrote for this deploy, read before its directory is removed.
+      let runOutputs: string;
+      // Which step failed: only a CDK step has retained output to print.
+      let phase: 'synth' | 'bootstrap' | 'deploy' = 'synth';
+      try {
+        // Synthesize once, then deploy that assembly, as the sandbox does: the
+        // stacks and their Regions are known before anything deploys, and the
+        // frontend build still runs only once. The same directory goes to the
+        // synth, to the check and to the deploy.
+        try {
+          await runStreaming('npx', buildCdkSynthArgs({ projectRoot: options.projectRoot, assemblyDir }), cdkRun);
+        } finally {
+          // The assembly now has its own copy of every asset: what follows needs no shared file,
+          // and another deploy of this checkout may start.
+          synthLock.release();
+        }
+
+        // The check above covered the configured Region. A stack can be in another
+        // one (Hosting's us-east-1 CloudFront monitoring stack), and CDK deploys it
+        // after the app stack, so a missing bootstrap there would otherwise fail a
+        // deploy that has already created the app.
+        phase = 'bootstrap';
+        const unbootstrapped =
+          verified?.bootstrapCheck &&
+          (await assemblyBootstrapFailure(verified.bootstrapCheck, topLevelStackNodes(assemblyDir)));
+        if (unbootstrapped) throw new Error(unbootstrapped);
+
+        // An Amplify site whose environment's URL (or an existing app's role) the
+        // context doesn't hold yet: read it from Amplify, and synthesize again with it.
+        phase = 'synth';
+        if (await lookUpBeforeDeploy(assemblyDir, options.projectRoot, apis, verified?.account)) {
+          log.progress('   Recorded the Amplify environment in cdk.context.json; synthesizing again with it...');
+          const again = acquireSynthLock(options.projectRoot, options.invocation ?? 'npm run deploy');
+          try {
+            await runStreaming('npx', buildCdkSynthArgs({ projectRoot: options.projectRoot, assemblyDir }), cdkRun);
+          } finally {
+            again.release();
+          }
+        }
+
+        phase = 'deploy';
+        await runStreaming(
+          'npx',
+          buildCdkDeployArgs({ projectRoot: options.projectRoot, outputsFile: runOutputsFile, assemblyDir }),
+          {
+            ...cdkRun,
+            onHostingUrl: (url) => {
+              earlyHostingUrl = url;
+              // Not the canonical BLOCKS_DEPLOYED line (that needs the API URL,
+              // known only from the outputs read below). This is an early, greppable
+              // frontend-URL line so a caller learns where the app lives even if
+              // the process is killed before the deploy fully completes. Its label
+              // deliberately differs from the final `🌐 Frontend URL:` line so a
+              // naive grep does not match both — the early line says "converging".
+              console.log(`\n🌐 Frontend deploying to: ${url}`);
+            },
+          },
+        );
+        runOutputs = readFileSync(runOutputsFile, 'utf-8');
+      } catch (error) {
+        // Terminal verdict on stdout: a caller that only captures stdout (the case
+        // that produced phantom failures) must still be able to tell a failed
+        // deploy from a killed process. This banner deliberately moved off stderr,
+        // so grepping stderr for this exact string no longer matches — the failure
+        // *reason* is still there. The CDK CLI keeps error-level output on stderr
+        // even under `--ci`, and the entrypoint prints the error itself with
+        // `console.error(error)`.
+        // Read before printRetained, which clears the retained lines.
+        const planHint = amplifyPlanHint([...cdkOutput.lastRunOutput(), error instanceof Error ? error.message : String(error)].join('\n'));
+        if (phase !== 'bootstrap') cdkOutput.printRetained();
+        console.log('\n❌ Deployment failed.');
+        if (planHint) console.log(`\n${planHint}`);
+        // A first deploy that failed and rolled back keeps the resources with a RETAIN removal
+        // policy, in no stack, and the next deploy fails on their names: say which ones, and how
+        // to delete them. Its own AWS calls go only to the account the credential check verified.
+        if (phase === 'deploy') {
+          await reportFailedCreateLeftovers({
+            stacks: topLevelStackNodes(assemblyDir).filter((stack) => inVerifiedAccount(stack, verified?.account)),
+            clients: () => failedCreateClients(options.projectRoot),
+            invocation: options.invocation,
+          });
+        }
+        registerFrameworkFromSink(frameworkSink);
+        throw error;
+      } finally {
+        publishAssembly(assemblyDir, outputDir);
+        // This deploy's own directory: the mkdtemp result above, never a path from cdk.json.
+        try {
+          rmSync(assemblyDir, { recursive: true, force: true });
+        } catch (error) {
+          log.warn(`⚠️  Could not remove ${assemblyDir}: ${error instanceof Error ? error.message : String(error)}`);
+        }
+      }
+    
+      registerFrameworkFromSink(frameworkSink);
+      return runOutputs;
+    };
+    // Production's local records, which the dashboard and the CLI read; another Amplify
+    // environment's deploy (BLOCKS_AMPLIFY_ENV) leaves them as they are.
+    const recordBackend = (document: string, outputs: Record<string, string>) => {
+      // The shared document, for the commands that read it later (the dashboard, the CLI's
+      // console and status): replaced in one step, and only by a deploy that succeeded.
+      const sharedOutputsFile = join(options.projectRoot, OUTPUTS_FILE.production);
+      const pendingOutputsFile = `${sharedOutputsFile}.${process.pid}.tmp`;
+      writeFileSync(pendingOutputsFile, document);
+      renameSync(pendingOutputsFile, sharedOutputsFile);
+      // Record the API URL for explicit production targets, never in the dev server's config.json (see deployedConfigFile).
+      if (outputs[BACKEND_OUTPUT_KEY]) {
+        writeDeployedConfig(join(options.projectRoot, '.cdk-blocks-sandbox'), 'production', outputs[BACKEND_OUTPUT_KEY]);
+      }
+    };
+    // The sites the stack declared before this deploy: a site the stack stops deploying
+    // to (an existing app's site moved elsewhere) gets the variables it set there removed.
+    let previousSites: AmplifySiteSpec[] = [];
+    try {
+      previousSites = sitesFromOutputs(
+        await deployedStackOutputs(getStackName({ sandbox: false, projectRoot: options.projectRoot }), deployTarget.region ?? undefined, deploymentClientCredentials(deployTarget)),
+      );
+    } catch {
+      // Not deployed yet, or not readable: nothing to clean up.
+    }
+
+    // An Amplify site (AmplifyHosting) deploys after the backend, against the backend that is
+    // live. On its environment's first deploy its URL is new: the stack is deployed again.
+    const deployed = await deployWithSites({
+      synthAndDeploy,
+      siteStep: (stack, outputs) =>
+        runSiteStep({ projectRoot: options.projectRoot, stack, outputs, apis, account: verified?.account, outputDir }),
+      record: recordBackend,
+      primary: !getAmplifyEnvironment(),
+      previousSites,
+      removeDropped: (previous, current, stack) =>
+        removeDroppedSites({ previous, current, stack, apis, log: (line) => log.progress(line), warn: (line) => log.warn(line) }),
+      log: (line) => log.progress(line),
+    });
+    const { stack, outputs: stackOutputs, siteUrl } = deployed;
     const apiUrl = stackOutputs[BACKEND_OUTPUT_KEY];
 
     // Pair the frontend URL, build id, and invalidation id from the SAME
     // Hosting output group (see resolveHostingOutputs). `--wait-live` targets a
     // single-frontend stack; the first Hosting group is that frontend.
-    const { hostingUrl, expectedBuildId, invalidationId } = resolveHostingOutputs(
-      stackOutputs,
-      earlyHostingUrl,
-    );
-    
+    const resolved = resolveHostingOutputs(stackOutputs, earlyHostingUrl);
+    const hostingUrl = siteUrl ?? resolved.hostingUrl;
+    const { expectedBuildId, invalidationId } = resolved;
+
     if (!apiUrl) {
       throw new Error('Could not find API URL in CDK outputs');
     }
     options.onDeployed?.({ stack, apiUrl, hostingUrl });
-    
-    // Record the API URL for explicit production targets, never in the dev server's config.json (see deployedConfigFile).
-    writeDeployedConfig(join(options.projectRoot, '.cdk-blocks-sandbox'), 'production', apiUrl);
 
     console.log('\n✅ Deployment complete!');
     console.log(`\n📡 API URL: ${apiUrl}`);
@@ -741,4 +809,26 @@ async function runDeploy(options: DeployOptions) {
     // after the new build is confirmed live.
     console.log(`\n${formatDeploySignal(apiUrl, hostingUrl)}`);
   });
+}
+
+/**
+ * `cdk-blocks deploy --site-only`: deploy the Amplify sites of the stack that
+ * is deployed, reading their settings from its outputs. For a pipeline that
+ * runs `cdk deploy` itself, then this. Fails when the deployed stack doesn't
+ * trust the site's URL yet (see siteOnlyStep).
+ */
+async function deploySitesOnly(options: DeployOptions, account: string | undefined): Promise<void> {
+  const target = await resolveDeploymentTarget({ projectRoot: options.projectRoot });
+  const credentials = deploymentClientCredentials(target);
+  const stack = getStackName({ sandbox: false, projectRoot: options.projectRoot });
+  const outputDir = resolve(options.projectRoot, target.assemblyDir ?? 'cdk.out');
+  const site = await siteOnlyStep({
+    stack,
+    outputs: () => deployedStackOutputs(stack, target.region ?? undefined, credentials),
+    siteStep: (s, outputs) => runSiteStep({ projectRoot: options.projectRoot, stack: s, outputs, apis: siteApis(credentials), account, outputDir }),
+  });
+  const apiUrl = site.outputs[BACKEND_OUTPUT_KEY];
+  if (apiUrl) options.onDeployed?.({ stack, apiUrl, hostingUrl: site.hostingUrl });
+  console.log('\n✅ Site deployed.');
+  if (site.hostingUrl) console.log(`🌐 Frontend URL: ${site.hostingUrl}`);
 }

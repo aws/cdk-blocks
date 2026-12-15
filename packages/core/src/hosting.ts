@@ -48,7 +48,7 @@ import * as s3deploy from 'aws-cdk-lib/aws-s3-deployment';
 import { Construct } from 'constructs';
 import { API_BEHAVIOR_OPTIONS, httpOriginFromEndpoint, publicHostStamp, registerPublicHosts } from './cdk/api-front-door.js';
 import { type ApiDirectRoute, addDirectApiBehaviors } from './cdk/api-direct-routes.js';
-import { registerSharedConfig } from './cdk/config-registry.js';
+import { appendSharedConfigList, registerSharedConfig } from './cdk/config-registry.js';
 import { resolveAppIdentity, tagAppResources } from './cdk/app-identity.js';
 import { isSandboxContext } from './cdk/stack-metadata.js';
 import { coverHosting, snapshotForHosting } from './cdk/blocks-roles.js';
@@ -1965,7 +1965,8 @@ export class Hosting extends Construct {
         (hosting.frontDoorKind === 'alb' || hosting.frontDoorKind === 'apiGateway') && !cfOverRouter
           ? [resolvedDomain?.domainName ?? []].flat().slice(1)
           : [];
-      registerSharedConfig(
+      // Added to the list, so another site on the same backend keeps its own origins.
+      appendSharedConfigList(
         configOwner,
         'CORS_HOSTING_ORIGINS',
         extraNames.length > 0 ? [publicUrl, ...extraNames.map((name) => `https://${name}`)].join(',') : publicUrl,

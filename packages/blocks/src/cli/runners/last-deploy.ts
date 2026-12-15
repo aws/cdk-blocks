@@ -82,15 +82,23 @@ export async function recordLastDeploy(
 	core: Core,
 	env: NodeJS.ProcessEnv = process.env,
 ): Promise<void> {
-	let target: Pick<LastDeploy, 'account' | 'region' | 'credentials'>;
+	writeEntry(projectRoot, stage, { ...deployed, ...(await deployTarget(projectRoot, invocation, core, env)) });
+}
+
+/** The account, Region and credentials label a deploy ran with. */
+export async function deployTarget(
+	projectRoot: string,
+	invocation: string,
+	core: Core,
+	env: NodeJS.ProcessEnv = process.env,
+): Promise<Pick<LastDeploy, 'account' | 'region' | 'credentials'>> {
 	try {
 		const identity = await core.readAwsIdentity({ invocation, env, projectRoot });
-		target = { account: identity.account ?? null, region: identity.region, credentials: identity.credentials };
+		return { account: identity.account ?? null, region: identity.region, credentials: identity.credentials };
 	} catch {
 		const described = await core.describeDeploymentCredentials({ env, projectRoot });
-		target = { account: null, region: described.region, credentials: described.credentials };
+		return { account: null, region: described.region, credentials: described.credentials };
 	}
-	writeEntry(projectRoot, stage, { ...deployed, ...target });
 }
 
 /** The last successful deploy of `stage` in `projectRoot`, if one was recorded. */

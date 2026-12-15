@@ -27,7 +27,7 @@ let template: any;
 /** A template resource, as far as the config bucket deployment's markers go. */
 interface TemplateResource {
   Type: string;
-  Properties?: { SourceMarkers?: Record<string, string | { 'Fn::Join': [string, unknown[]] }>[] };
+  Properties?: { SourceMarkers?: Record<string, string | { 'Fn::Join': [string, unknown[]] } | Record<string, unknown>>[] };
 }
 
 /**
@@ -45,7 +45,10 @@ function stagedConfigKeys(): string[] {
   assert.ok(markers, 'could not find the config bucket deployment');
   const [content] = Object.values(markers);
   assert.ok(content !== undefined, 'the config bucket deployment has no source marker');
-  const parts = typeof content === 'string' ? [content] : content['Fn::Join'][1];
+  // aws-cdk-lib 2.279.0 and later embed the config as a JSON value (its keys are the
+  // object's keys); earlier versions as a string, or an Fn::Join of strings and references.
+  if (typeof content === 'object' && content !== null && !('Fn::Join' in content)) return Object.keys(content);
+  const parts = typeof content === 'string' ? [content] : (content as { 'Fn::Join': [string, unknown[]] })['Fn::Join'][1];
   const json = parts.map(part => (typeof part === 'string' ? part : 'deploy-time-value')).join('');
   return Object.keys(JSON.parse(json));
 }

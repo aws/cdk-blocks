@@ -49,6 +49,10 @@
       "types": "./dist/index.cdk.d.ts",
       "default": "./dist/index.cdk.js"
     },
+    "./cdk/amplify": {
+      "types": "./dist/cdk-amplify.d.ts",
+      "default": "./dist/cdk-amplify.js"
+    },
     "./client": {
       "types": "./dist/client.d.ts",
       "import": "./dist/client.js",

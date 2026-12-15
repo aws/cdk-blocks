@@ -11,6 +11,10 @@ import { migrateLegacyDeployedConfig } from './deployed-config.js';
 import { migrateLegacySandboxDir } from './migrate-sandbox-dir.js';
 import { BLOCKS_SANDBOX_DIR } from '../common/constants.js';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { deployedStackOutputs, siteApis } from './amplify-deploy-step.js';
+import { removeSiteContext, removeSiteVariables, sitesFromOutputs } from './amplify-site.js';
+import type { AmplifySiteSpec } from '../amplify/site-spec.js';
+import { getAmplifyEnvironment } from './stack-id.js';
 import { join, resolve } from 'node:path';
 import { ignoreClosedOutput, log } from './log.js';
 import { runCapture } from './run-command.js';
@@ -282,7 +286,6 @@ function synthesizeProductionStacks(options: DestroyOptions, cdkEnv: NodeJS.Proc
 export async function destroy(options: DestroyOptions) {
   ignoreClosedOutput();
   return trackCommand('destroy', async () => {
-    log.progress('🗑️  Destroying production stack...');
     migrateLegacySandboxDir(options.projectRoot);
     migrateLegacyDeployedConfig(join(options.projectRoot, BLOCKS_SANDBOX_DIR));
 
@@ -290,6 +293,7 @@ export async function destroy(options: DestroyOptions) {
     // AWS_PROFILE and AWS_REGION (an exported variable wins), so without it the
     // destroy could target other credentials or another Region than the deploy.
     loadProductionEnv();
+    log.progress(`🗑️  Destroying ${getAmplifyEnvironment() ? 'the Amplify environment' : 'production'} stack...`);
     process.env.BLOCKS_STAGE = 'production';
 
     // Fail fast on a missing/expired credential BEFORE entering the retry loop:
@@ -362,10 +366,58 @@ export async function destroy(options: DestroyOptions) {
       // (DeleteRestApi 429), which single-shot `cdk destroy` surfaced as a hard
       // teardown failure with no recovery. A failure whose stack events show such
       // a throttle gets a longer, jittered backoff (see runDestroyWithRetries).
+      // An Amplify site's variables that the stack set through the Amplify API (preview, or an
+      // existing app) aren't in its template: read the site from the stack before it goes.
+      // Read only from a stack that is there, with the destroy's credentials; a failed read means no sites.
+      const credentials = deploymentClientCredentials(target);
+      let sites: AmplifySiteSpec[] = [];
+      if (inVerifiedAccount(app, account) && (await exists(app)) === true) {
+        try {
+          sites = sitesFromOutputs(await deployedStackOutputs(app.stackName, app.region ?? target.region ?? undefined, credentials));
+        } catch (error) {
+          log.warn(
+            `⚠️  Could not read the Amplify sites of ${app.stackName} (${error instanceof Error ? error.message : String(error)}); ` +
+              'any variables the stack set through the Amplify API stay. Remove them with aws amplifygen3 var.',
+          );
+        }
+      }
+
+      // Production's stack owns the app: deleting it deletes preview and every custom environment
+      // with it, under their own stacks. Those stacks go first. An existing app, or one the stack
+      // keeps (removalPolicy RETAIN), isn't deleted, so nothing is in the way.
+      if (!getAmplifyEnvironment() && sites.some((s) => s.environment === 'production' && !s.existingApp && !s.kept)) {
+        const blocked = productionDestroyBlockers(
+          app.stackName,
+          await environmentStacks(app.stackName, app.region ?? target.region ?? undefined, credentials),
+          options.invocation,
+        );
+        if (blocked) throw new Error(blocked);
+      }
+
       const clients = await destroyRetryClients(options.projectRoot);
       await runDestroyWithRetries(
         productionDestroyDeps(options, cdkEnv, { assemblyDir, stacks: selection.stacks, account }, clients),
       );
+
+      const apis = siteApis(credentials);
+      for (const site of sites) {
+        if (site.manageVariables) {
+          const api = apis(site.region);
+          try {
+            await removeSiteVariables(site, app.stackName, api, (line) => log.progress(line));
+          } catch (error) {
+            log.warn(
+              `⚠️  Could not remove the variables the stack set on Amplify environment ${site.environment} of ${site.app}: ` +
+                `${error instanceof Error ? error.message : String(error)}. Remove them with aws amplifygen3 var.`,
+            );
+          } finally {
+            api.destroy();
+          }
+        }
+        console.log(siteAfterDestroy(site));
+        // The app or environment went with the stack: a new one may get another URL.
+        if (!site.existingApp && !site.kept) removeSiteContext(options.projectRoot, site.contextKey);
+      }
 
       // What the app stack depended on is still there, unless it was never deployed (a lookup-only stack).
       const upstreamFound = await Promise.all(selection.upstream.map(exists));
@@ -445,6 +497,78 @@ export function productionDestroyDeps(
     isThrottled: (stacks, since, previous) => destroyWasThrottled(stacks, since, previous, clients.cfnFor),
     deterministicFailure: () => deterministicDestroyFailure(cdkOutput.lastRunOutput()),
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
-    successLabel: 'Production stack',
+    // Another Amplify environment's stack (BLOCKS_AMPLIFY_ENV) is named for what it is.
+    successLabel: getAmplifyEnvironment() ? `Amplify environment stack ${selected.stacks[0]?.stackName ?? ''}`.trim() : 'Production stack',
   };
+}
+
+/**
+ * What `npm run destroy` says about an Amplify site once its stack is gone:
+ * whether it still serves, and how to delete what was kept. Exported for tests.
+ */
+export function siteAfterDestroy(site: AmplifySiteSpec): string {
+  const where = `--app ${site.app} --region ${site.region}`;
+  const url = site.domains?.[0] ?? site.url;
+  const logs = `Amplify's log groups /aws/amplifygen3/${site.app}/... stay; delete them with aws logs delete-log-group.`;
+  if (site.existingApp) {
+    return `\nℹ️  The existing Amplify app ${site.app} keeps serving its ${site.environment} site${url ? ` at ${url}` : ''}; its API is gone, so its API calls fail. The stack only set its variables. Delete the app with: aws amplifygen3 app delete ${where}`;
+  }
+  if (site.kept) {
+    const what = site.environment === 'production' ? `app ${site.app}, its environments` : `environment ${site.environment} of ${site.app}`;
+    const command =
+      site.environment === 'production' ? `aws amplifygen3 app delete ${where}` : `aws amplifygen3 env delete --env ${site.environment} ${where}`;
+    return [
+      `\n⚠️  Kept (removalPolicy RETAIN): the Amplify ${what} and their IAM roles. The site still serves${url ? ` at ${url}` : ''}, and its API calls fail.`,
+      `   The next npm run deploy of this app fails on them. Delete the ${site.environment === 'production' ? 'app' : 'environment'} with: ${command}`,
+      `   and the roles in IAM (their names start with the stack name). ${logs}`,
+    ].join('\n');
+  }
+  if (site.environment === 'preview') {
+    return `\nℹ️  The preview environment of ${site.app} belongs to the production stack, and keeps its last site; its API is gone, so its API calls fail.`;
+  }
+  return `\n🗑️  Deleted the Amplify ${site.environment === 'production' ? `app ${site.app}` : `environment ${site.environment} of ${site.app}`} with the stack${url ? `: ${url} no longer serves` : ''}. ${logs}`;
+}
+
+/** The prefix of the other Amplify environments' stacks beside production's `<stackId>-prod`. */
+const envStackPrefix = (productionStack: string) => `${productionStack.replace(/-prod$/, '')}-env-`;
+
+/** The other Amplify environments' stacks (`<stackId>-env-<name>`) that exist, read with the destroy's credentials. */
+async function environmentStacks(
+  productionStack: string,
+  region: string | undefined,
+  credentials: ReturnType<typeof deploymentClientCredentials>,
+): Promise<string[]> {
+  const { CloudFormationClient, ListStacksCommand } = await import('@aws-sdk/client-cloudformation');
+  const cfn = new CloudFormationClient({ ...(region ? { region } : {}), ...credentials });
+  const prefix = envStackPrefix(productionStack);
+  const found: string[] = [];
+  try {
+    let NextToken: string | undefined;
+    do {
+      const r = await cfn.send(new ListStacksCommand({ NextToken }));
+      for (const st of r.StackSummaries ?? []) {
+        if (st.StackName?.startsWith(prefix) && st.StackStatus !== 'DELETE_COMPLETE') found.push(st.StackName);
+      }
+      NextToken = r.NextToken;
+    } while (NextToken);
+  } finally {
+    cfn.destroy();
+  }
+  return [...new Set(found)].sort();
+}
+
+/**
+ * Why production's destroy must wait, or undefined: the other Amplify
+ * environments' stacks still exist, and deleting the app would delete their
+ * environments under them. Exported for tests.
+ */
+export function productionDestroyBlockers(productionStack: string, envStacks: string[], invocation = 'npm run destroy'): string | undefined {
+  if (!envStacks.length) return undefined;
+  const prefix = envStackPrefix(productionStack);
+  const names = envStacks.map((st) => st.slice(prefix.length));
+  return [
+    `${productionStack} owns the Amplify app, and destroying it deletes the app with every environment in it, but ${envStacks.length === 1 ? 'this environment still has its stack' : 'these environments still have their stacks'}: ${envStacks.join(', ')}.`,
+    `Nothing was deleted. Destroy ${envStacks.length === 1 ? 'it' : 'them'} first, then production again:`,
+    ...names.map((n) => `  BLOCKS_AMPLIFY_ENV=${n} ${invocation}`),
+  ].join('\n');
 }

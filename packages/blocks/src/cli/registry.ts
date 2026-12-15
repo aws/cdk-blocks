@@ -459,6 +459,11 @@ export const COMMANDS: readonly CommandSpec[] = [
 				value: 'SECONDS',
 				description: 'Budget for --wait-live, in seconds (1-3600)',
 			},
+			{
+				name: 'site-only',
+				type: 'boolean',
+				description: 'Deploy only the Amplify site (AmplifyHosting) of the deployed stack, for a pipeline that runs cdk deploy itself',
+			},
 		],
 		json: { ...DEPLOY_RESULT, live: null },
 		examples: [
@@ -469,6 +474,7 @@ export const COMMANDS: readonly CommandSpec[] = [
 			},
 			{ command: 'npm run -s deploy -- --output json', description: 'Print {apiUrl, url, stack, account, region}' },
 			{ command: 'API_URL=$(npm run -s deploy -- --query apiUrl)', description: 'Print only the API URL, raw' },
+			{ command: 'npm run deploy -- --site-only', description: 'In a pipeline, after cdk deploy: deploy the Amplify site' },
 		],
 		aws: true,
 		handler: commands.deploy,

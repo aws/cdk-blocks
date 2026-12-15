@@ -11,9 +11,11 @@
 
 import * as core from '@aws-cdk-blocks/core/scripts';
 import { exitWithError } from './fail.js';
-import { type DeployedOutputs, recordLastDeploy } from './last-deploy.js';
+import { writeFileSync } from 'node:fs';
+import { type DeployedOutputs, deployTarget, recordLastDeploy } from './last-deploy.js';
 
-const options = JSON.parse(process.argv[2]) as core.DeployOptions;
+/** `resultFile`: where the CLI reads this run's result, for a deploy that records none (another Amplify environment, --site-only). */
+const options = JSON.parse(process.argv[2]) as core.DeployOptions & { resultFile?: string };
 const projectRoot = options.projectRoot ?? process.cwd();
 const waitLive = process.argv.includes('--wait-live');
 
@@ -21,8 +23,9 @@ const waitLive = process.argv.includes('--wait-live');
 // production deploy can rewrite that stage's outputs document.
 let deployed: DeployedOutputs | undefined;
 try {
+	const { resultFile: _resultFile, ...deployOptions } = options;
 	await core.deploy({
-		...options,
+		...deployOptions,
 		onDeployed: ({ stack, apiUrl, hostingUrl }) => {
 			deployed = { stack, apiUrl, url: hostingUrl ?? null };
 		},
@@ -32,7 +35,13 @@ try {
 }
 // After onDeployed, core sets a failing exit code only when the liveness wait failed.
 // A backend-only app has no frontend to wait for.
-if (deployed) {
+if (deployed && options.resultFile) {
+	const target = await deployTarget(projectRoot, 'npm run deploy', core).catch(() => ({ account: null, region: null }));
+	const { apiUrl, url, stack } = deployed;
+	writeFileSync(options.resultFile, JSON.stringify({ apiUrl, url, stack, account: target.account, region: target.region }));
+}
+// Another Amplify environment's deploy (BLOCKS_AMPLIFY_ENV), or --site-only, leaves production's record be.
+if (deployed && !options.resultFile && !core.getAmplifyEnvironment?.()) {
 	const live = waitLive && deployed.url ? !process.exitCode : undefined;
 	await recordLastDeploy(
 		projectRoot,

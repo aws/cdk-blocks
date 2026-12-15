@@ -581,9 +581,17 @@ describe('AWSBlocks template metadata (BlocksStack.create)', () => {
 // before the backend module is imported. The fixture records the env value at
 // module evaluation as a marker construct id.
 describe('deployment type propagation (synth -> runtime)', () => {
-	/** Whether the uploaded config JSON in `stack` contains `text` (Lazy source marker). */
-	const configContains = (stack: cdk.Stack, text: string): boolean =>
-		JSON.stringify(Template.fromStack(stack).findResources('Custom::CDKBucketDeployment')).includes(text);
+	/**
+	 * Whether the uploaded config JSON in `stack` has `key` (set to `value`, when given),
+	 * in the deployment's source marker. aws-cdk-lib before 2.279.0 embeds the JSON as a
+	 * string (its quotes escaped once in the stringified template); 2.279.0 and later
+	 * embed it as a JSON value.
+	 */
+	const configHas = (stack: cdk.Stack, key: string, value?: string): boolean => {
+		const deployments = JSON.stringify(Template.fromStack(stack).findResources('Custom::CDKBucketDeployment'));
+		if (value === undefined) return deployments.includes(key);
+		return deployments.includes(`\\"${key}\\":\\"${value}\\"`) || deployments.includes(`"${key}":"${value}"`);
+	};
 
 	const cases = [
 		{ name: 'sandbox context', context: { sandboxMode: 'true' }, expected: 'sandbox' },
@@ -614,13 +622,8 @@ describe('deployment type propagation (synth -> runtime)', () => {
 						`backend module should see BLOCKS_DEPLOYMENT_TYPE=${expected} at import time`,
 					);
 					assert.strictEqual(process.env.BLOCKS_DEPLOYMENT_TYPE, expected);
-					assert.ok(configContains(stack, 'BLOCKS_DEPLOYMENT_TYPE'), 'config registry has BLOCKS_DEPLOYMENT_TYPE');
-					// The config JSON is embedded as a string in an Fn::Join, so its quotes
-					// appear escaped once in the stringified template.
-					assert.ok(
-						configContains(stack, `\\"BLOCKS_DEPLOYMENT_TYPE\\":\\"${expected}\\"`),
-						`config entry BLOCKS_DEPLOYMENT_TYPE has value '${expected}'`,
-					);
+					assert.ok(configHas(stack, 'BLOCKS_DEPLOYMENT_TYPE'), 'config registry has BLOCKS_DEPLOYMENT_TYPE');
+					assert.ok(configHas(stack, 'BLOCKS_DEPLOYMENT_TYPE', expected), `config entry BLOCKS_DEPLOYMENT_TYPE has value '${expected}'`);
 				} finally {
 					if (saved === undefined) delete process.env.BLOCKS_DEPLOYMENT_TYPE;
 					else process.env.BLOCKS_DEPLOYMENT_TYPE = saved;

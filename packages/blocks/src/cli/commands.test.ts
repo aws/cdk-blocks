@@ -13,7 +13,7 @@ import { after, before, describe, it } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { type DevServerPidRecord, parsePidRecord, pidCommand } from '@aws-cdk-blocks/core/scripts/dev-pidfile';
 import { type AwsIdentity, describeDeploymentCredentials, OUTPUTS_FILE as CORE_OUTPUTS_FILE, runSecretCli, type StopResult } from '@aws-cdk-blocks/core/scripts';
-import { DEV_RESTART_POLICY, decideDevRestart, redactArgs } from './commands.js';
+import { amplifySiteNote, DEV_RESTART_POLICY, decideDevRestart, redactArgs } from './commands.js';
 import { type ChildResult, type SpawnSpec, stageEnv } from './context.js';
 import { blocksCommand } from './errors.js';
 import type { LastDeploy } from './runners/last-deploy.js';
@@ -58,6 +58,18 @@ function withSandboxId(root: string): string {
 	writeFileSync(join(root, '.cdk-blocks-sandbox', 'sandbox-id.txt'), 'jdoe-abc123');
 	return root;
 }
+
+describe('destroy prompt for an Amplify site', () => {
+	it('says what happens to the site, from the CDK entry', () => {
+		const site = (props: string) => `new AmplifyHosting(blocksStack, 'Hosting', { root, api: blocksStack${props} });`;
+		assert.strictEqual(amplifySiteNote('new Hosting(stack, "H", {});', undefined), '');
+		assert.match(amplifySiteNote(site(''), undefined), /with the Amplify app it created, whose site stops serving/);
+		assert.match(amplifySiteNote(site(''), 'staging'), /with the Amplify environment staging it created/);
+		assert.match(amplifySiteNote(site(''), 'preview'), /belongs to the production stack/);
+		assert.match(amplifySiteNote(site(', removalPolicy: cdk.RemovalPolicy.RETAIN'), undefined), /kept \(removalPolicy RETAIN\)/);
+		assert.match(amplifySiteNote(site(', existingApp: true'), undefined), /existing Amplify app keeps serving/);
+	});
+});
 
 describe('passthrough commands', () => {
 	it('forwards secret and config arguments verbatim, from the project root', async () => {
