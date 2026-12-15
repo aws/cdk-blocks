@@ -41,6 +41,12 @@ export interface ModelConfig {
 	cannedResponses?: Record<string, string> | string;
 	inferenceConfig?: InferenceConfig;
 	/**
+	 * Opt in to Bedrock prompt caching. Other providers ignore this option.
+	 * Use `auto` for recognized models. Use `anthropic` for an inference profile backed by a
+	 * cache-capable Anthropic model: it skips model detection and an unsupported model can fail at invocation.
+	 */
+	cacheConfig?: { strategy: 'auto' | 'anthropic' };
+	/**
 	 * @deprecated Not applied: no model provider reads this field, so setting it has no effect.
 	 * Use {@link ModelConfig.guardrail} to attach an existing Bedrock guardrail. The agent logs a
 	 * warning when this field is set.

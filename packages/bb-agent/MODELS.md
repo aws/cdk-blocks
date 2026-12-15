@@ -23,6 +23,24 @@ Override inference settings with spread:
 model: { deployed: { ...BedrockModels.BALANCED, inferenceConfig: { temperature: 0.9, maxTokens: 8192 } } }
 ```
 
+## Prompt caching
+
+For agents that reuse a long system prompt, tool definitions, or conversation history, enable prompt caching on the Bedrock model:
+
+```typescript
+model: { deployed: { ...BedrockModels.BALANCED, cacheConfig: { strategy: 'auto' } } }
+```
+
+With `auto`, Strands adds cache points for model IDs it recognizes as cache-capable. For an application inference profile whose ARN does not identify its underlying model, use `anthropic` only if the profile routes to a cache-capable Anthropic model. This skips model detection; Bedrock can reject the invocation if the model does not support the cache points.
+
+For an application inference profile, the agent's execution role also needs `bedrock:GetInferenceProfile`, `bedrock:InvokeModel`, and `bedrock:InvokeModelWithResponseStream` on the profile ARN. The default role grant covers system inference profiles, not application inference profiles. Selecting `anthropic` does not grant access.
+
+A cache hit requires an identical prefix. For example, separate calls without a conversation ID generate different system prompts when a tool uses `untrustedOutput`, so those calls cannot reuse the system or message checkpoints.
+
+Bedrock reports cached reads and writes separately from uncached `inputTokens`. The Agent's `usage` does not expose those separate counters. Use Bedrock invocation metrics or logs to verify cache hits rather than treating `usage.inputTokens` as the full prompt size.
+
+Omit `cacheConfig` to leave prompt caching off. Only the strategy is configurable; Bedrock's model-specific minimum prefix length and default cache lifetime still apply. The `openai-api` and `canned` providers ignore this option.
+
 ## Ollama Presets
 
 Convenience shortcuts for local development using [Ollama](https://ollama.com/). Requires Ollama installed and running (`ollama serve`), model pulled (`ollama pull <model-id>`). Uses the default endpoint `http://localhost:11434/v1`.

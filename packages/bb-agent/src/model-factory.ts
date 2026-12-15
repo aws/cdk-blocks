@@ -245,6 +245,7 @@ export async function createStrandsModel(config?: ModelConfig, log?: ChildLogger
 		const { BedrockModel } = await import('@strands-agents/sdk');
 		return new BedrockModel({
 			modelId: config.modelId,
+			...(config.cacheConfig && { cacheConfig: { strategy: config.cacheConfig.strategy } }),
 			...(config.guardrail && {
 				guardrailConfig: {
 					guardrailIdentifier: config.guardrail.identifier,

@@ -5,6 +5,7 @@ import { test, describe, afterEach } from 'node:test';
 import assert from 'node:assert';
 import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { BedrockModel } from '@strands-agents/sdk';
 import { Scope, getSdkIdentifiers, isBlocksError } from '@aws-cdk-blocks/core';
 import { Agent, AgentErrors, InterruptError, BedrockModels, OllamaModels } from './index.mock.js';
 import { createChat, realtimeTransport } from './index.chat.js';
@@ -3193,6 +3194,15 @@ describe('model-factory', () => {
 		// This will create an OpenAIModel — we just verify it doesn't throw
 		const model = await createStrandsModel({ provider: 'openai-api', modelId: 'gpt-4', apiKey: resolver });
 		assert.ok(model);
+	});
+
+	test('Bedrock prompt caching is opt-in and preserves the selected strategy', async () => {
+		for (const strategy of [undefined, 'auto', 'anthropic'] as const) {
+			const config = strategy ? { ...BedrockModels.BALANCED, cacheConfig: { strategy } } : BedrockModels.BALANCED;
+			const model = await createStrandsModel(config);
+			assert.ok(model instanceof BedrockModel);
+			assert.deepStrictEqual(model.getConfig().cacheConfig, strategy && { strategy });
+		}
 	});
 
 	test('passes ModelConfig.guardrail to the Bedrock model', async () => {
