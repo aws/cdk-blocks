@@ -35,7 +35,7 @@ model: { deployed: { provider: 'bedrock', modelId: profileArn, cacheConfig: { st
 - `false` sends no cache points. A cache write costs more than uncached input, so use it for an agent whose prompt prefix rarely repeats, or for a model that rejects cache points. It also silences the warning Strands logs once for a model it cannot cache. Caching that Bedrock applies on its own for some models, such as Amazon Nova, is not affected.
 - `anthropic` skips model detection. Use it for an application inference profile that routes to a cache-capable Anthropic model, which the default cannot detect; Bedrock can reject the call otherwise. The execution role needs `bedrock:GetInferenceProfile`, `bedrock:InvokeModel` and `bedrock:InvokeModelWithResponseStream` on the profile ARN, which the default grant does not cover.
 - A cache hit needs an identical prefix. Calls without a conversation ID that use an `untrustedOutput` tool get a different system prompt each time, so they cannot reuse the system or message checkpoints of an earlier call. Identical tool definitions can still hit.
-- `usage` does not report cached reads or writes. Check Bedrock invocation metrics or logs for cache hits.
+- Bedrock's `usage.inputTokens` excludes cache reads and writes; check invocation metrics or logs for cache hits.
 
 ## Ollama Presets
 
