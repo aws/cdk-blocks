@@ -208,8 +208,9 @@ export interface ApiNamespaceOptions {
    *
    * The compute also sets the largest request a call can send. A serverless
    * compute (the default) is held to Lambda's 6 MB invoke payload limit, which
-   * counts the body as API Gateway wraps it, with the headers, in the event, so
-   * the largest body is somewhat under 6 MB. A container compute accepts a
+   * counts the body as API Gateway wraps it, base64-encoded (a third larger)
+   * and with the headers, in the event, so the largest body is about 4.5 MB. A
+   * container compute accepts a
    * 10 MiB body. The dev server applies the limit of the compute each
    * per-namespace path routes to, and the Lambda limit to the bare
    * `/cdk-blocks/api` endpoint, answering a larger call with a 413

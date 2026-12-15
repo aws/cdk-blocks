@@ -568,6 +568,8 @@ export const scopedApi = new ApiNamespace(workers, 'scopedApi', () => methods())
 `);
     startDevProcess(port);
     const sevenMiB = 'x'.repeat(7 * 1024 * 1024);
+    // Under Lambda's 6 MiB as sent, over it once API Gateway base64-encodes the body.
+    const fiveMiB = 'x'.repeat(5 * 1024 * 1024);
     const call = async (path: string, method: string, text: string) => {
       const response = await fetchWhenReady(`http://127.0.0.1:${port}${path}`, {
         method: 'POST',
@@ -579,7 +581,7 @@ export const scopedApi = new ApiNamespace(workers, 'scopedApi', () => methods())
 
     // A serverless namespace answers a small call and refuses what Lambda would never receive.
     assert.strictEqual((await call('/cdk-blocks/api/lambdaApi', 'lambdaApi.size', 'abc')).result, 3);
-    const refused = await call('/cdk-blocks/api/lambdaApi', 'lambdaApi.size', sevenMiB);
+    const refused = await call('/cdk-blocks/api/lambdaApi', 'lambdaApi.size', fiveMiB);
     assert.strictEqual(refused.error?.code, 413);
     assert.strictEqual(refused.error?.data?.name, 'PayloadTooLarge');
     assert.match(refused.error?.message, /Lambda invoke payload limit/);

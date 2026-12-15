@@ -73,9 +73,11 @@ const VERSION = '2.0' as const;
  * it, so there this guard is the limit.
  *
  * A Lambda compute binds lower than this: Lambda caps a synchronous invoke
- * payload at 6 MB, and API Gateway passes the body inside a JSON event with the
- * headers and request context, so on AWS a body somewhat under 6 MB is the
- * largest that reaches the function. A larger one is refused by the gateway with
+ * payload at 6 MB, and API Gateway passes the body base64-encoded (a third
+ * larger; the shared REST API sets `binaryMediaTypes: ['*\/*']` so RawRoute
+ * bodies keep their bytes) inside a JSON event with the headers and request
+ * context, so on AWS a body of about 4.5 MB is the largest that reaches the
+ * function. A larger one is refused by the gateway with
  * its own error, not this guard's 413 `PayloadTooLarge`. The dev server applies
  * that lower limit too, to every call a serverless compute would serve (see
  * {@link exceedsLambdaInvokeLimit}), and this one to a container namespace.
@@ -203,13 +205,14 @@ const LAMBDA_EVENT_ENVELOPE_BYTES = 8 * 1024;
  * once API Gateway wraps it in the event for a Lambda compute, which then never
  * runs: the gateway answers with its own error, not a JSON-RPC 413.
  *
- * An estimate of the event the gateway builds: the body as a JSON string (so
- * every `"` and `\` in it counts twice), the headers twice (the event carries
- * both `headers` and `multiValueHeaders`), and
- * {@link LAMBDA_EVENT_ENVELOPE_BYTES} for the rest. The gateway passes a JSON
- * body as text, not base64, since the shared REST API sets no binary media
- * types. Used by the dev server, which serves every namespace in one process,
- * to refuse locally what the deployed Lambda would never receive.
+ * An estimate of the event the gateway builds: the body base64-encoded (four
+ * characters for every three bytes, as the shared REST API sets
+ * `binaryMediaTypes: ['*\/*']` and so passes every body, JSON included, as
+ * binary), the headers twice (the event carries both `headers` and
+ * `multiValueHeaders`), and {@link LAMBDA_EVENT_ENVELOPE_BYTES} for the rest.
+ * That leaves about 4.5 MB for the body. Used by the dev server, which serves
+ * every namespace in one process, to refuse locally what the deployed Lambda
+ * would never receive.
  *
  * @param body - the raw request body
  * @param headers - the request headers, as Node reports them
@@ -219,15 +222,9 @@ export function exceedsLambdaInvokeLimit(
   body: Buffer | string,
   headers: Record<string, string | string[] | undefined>,
 ): boolean {
-  const text = typeof body === 'string' ? body : body.toString('utf8');
-  // Cheap bound first: a body this far under the limit fits even if every
-  // character were escaped (at most 6 bytes for a 1-byte control character),
-  // with half the limit left for headers (Node caps them at 16 KiB by
-  // default), so the copy JSON.stringify makes is skipped for ordinary calls.
-  if (Buffer.byteLength(text, 'utf8') * 6 + LAMBDA_EVENT_ENVELOPE_BYTES < LAMBDA_INVOKE_PAYLOAD_LIMIT_BYTES / 2) {
-    return false;
-  }
-  const bodyBytes = Buffer.byteLength(JSON.stringify(text), 'utf8');
+  const rawBytes = typeof body === 'string' ? Buffer.byteLength(body, 'utf8') : body.length;
+  // Padded base64 inside a JSON string: nothing in it needs escaping.
+  const bodyBytes = 4 * Math.ceil(rawBytes / 3) + 2;
   const headerBytes = Buffer.byteLength(JSON.stringify(headers), 'utf8');
   return bodyBytes + 2 * headerBytes + LAMBDA_EVENT_ENVELOPE_BYTES > LAMBDA_INVOKE_PAYLOAD_LIMIT_BYTES;
 }
@@ -244,7 +241,8 @@ export function lambdaPayloadTooLargeResponse(): string {
   return errorResponse(
     413,
     `Request exceeds the ${LAMBDA_INVOKE_PAYLOAD_LIMIT_BYTES} byte (6 MiB) Lambda invoke payload limit of a ` +
-      'serverless compute, counting the body as API Gateway passes it, with the headers; ' +
+      'serverless compute, counting the body as API Gateway passes it, base64-encoded, with the headers ' +
+      '(about 4.5 MB of body); ' +
       'send large files to a FileBucket instead',
     null,
     { name: 'PayloadTooLarge' },
