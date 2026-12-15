@@ -3,7 +3,7 @@
 
 import * as cdk from 'aws-cdk-lib';
 import * as ec2 from 'aws-cdk-lib/aws-ec2';
-import { BlocksStack, BlocksPresets } from 'aws-cdk-blocks/cdk';
+import { BlocksStack, BlocksPresets, registerConfig } from 'aws-cdk-blocks/cdk';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -67,6 +67,13 @@ export const blocksStack = await BlocksStack.create(app, stackName, {
     },
   },
 });
+
+// The run's token for the calls that write or read state (see requireRunner in
+// index.ts). Only the suite's deploy sets it; other synths (a destroy) leave it
+// out, and the backend then accepts none of those calls.
+if (process.env.EKS_SMOKE_RUNNER_TOKEN) {
+  registerConfig(blocksStack, 'EKS_SMOKE_RUNNER_TOKEN', process.env.EKS_SMOKE_RUNNER_TOKEN);
+}
 
 // Tag the whole app, so the vpc-ref stack carries the purpose tag too:
 // cleanup-stacks.yml skips any stack without an e2e blocks:purpose tag.

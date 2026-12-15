@@ -9,8 +9,7 @@
   "scripts": {
     "test": "echo 'EKS compute smoke tests run during test:e2e:sandbox:eks-compute'",
     "test:e2e:local": "BLOCKS_TEST_ENV=local tsx -C browser test/eks-compute-smoke.test.ts",
-    "test:e2e:sandbox": "BLOCKS_TEST_ENV=sandbox tsx -C browser test/eks-compute-smoke.test.ts",
-    "test:e2e:production": "BLOCKS_TEST_ENV=production tsx -C browser test/eks-compute-smoke.test.ts"
+    "test:e2e:sandbox": "BLOCKS_TEST_ENV=sandbox tsx -C browser test/eks-compute-smoke.test.ts"
   },
   "devDependencies": {
     "@aws-cdk/lambda-layer-kubectl-v35": "^2.2.2"

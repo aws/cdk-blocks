@@ -20,7 +20,8 @@
  * index.cdk.ts), so a run adds no VPC of its own.
  */
 
-import { ApiNamespace, Scope } from '@aws-cdk-blocks/core';
+import { createHash, timingSafeEqual } from 'node:crypto';
+import { ApiError, ApiNamespace, Scope } from '@aws-cdk-blocks/core';
 import { Compute } from 'aws-cdk-blocks';
 import { AsyncJob } from '@aws-cdk-blocks/bb-async-job';
 import { KVStore } from '@aws-cdk-blocks/bb-kv-store';
@@ -83,17 +84,37 @@ const kubeJob = new AsyncJob(scope, 'kube-job', {
 
 // ── On the default compute ──────────────────────────────────────────────────
 
+/**
+ * The calls that write or read state need the run's token: a random value the
+ * suite makes for each run and hands to the deploy as `EKS_SMOKE_RUNNER_TOKEN`,
+ * which index.cdk.ts registers as config. Like every config value it is in the
+ * stack's config deployment, readable by principals in the stack's account; it
+ * is never in the repo or the CI logs, and dies with the run's stack. A deploy
+ * without one (a destroy synth, say) accepts no such call.
+ */
+function requireRunner(token: unknown): void {
+  const expected = process.env.EKS_SMOKE_RUNNER_TOKEN;
+  const matches =
+    typeof token === 'string' &&
+    expected !== undefined &&
+    expected.length >= 32 &&
+    timingSafeEqual(createHash('sha256').update(token).digest(), createHash('sha256').update(expected).digest());
+  if (!matches) throw new ApiError('Unauthorized', 401, { name: 'Unauthorized' });
+}
+
 export const api = new ApiNamespace(scope, 'api', () => ({
   async whereAmI() {
     return whereAmI();
   },
 
-  async kubeJobSubmit(key: string, value: string) {
+  async kubeJobSubmit(token: string, key: string, value: string) {
+    requireRunner(token);
     const { jobId } = await kubeJob.submit({ key, value });
     return { jobId };
   },
 
-  async kubeJobGetResult(key: string): Promise<KubeJobResult | null> {
+  async kubeJobGetResult(token: string, key: string): Promise<KubeJobResult | null> {
+    requireRunner(token);
     const raw = await jobResults.get(`kube-job:${key}`);
     return raw ? JSON.parse(raw) : null;
   },

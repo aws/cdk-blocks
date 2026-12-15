@@ -76,11 +76,16 @@ jobs:
             run=false
             echo "::notice::The E2E jobs that deploy to AWS run in the merge queue, on the merge result."
           elif [ "$EVENT" = merge_group ]; then
-            if git diff --name-only "$BASE" HEAD | grep -qE '^(packages/bb-eks-compute/|test-apps/eks-compute-smoke/|\.github/workflows/pr-e2e-eks-compute\.yml$)'; then
-              run=true
-            else
-              run=false
-            fi
+            # --quiet exits 0 for no change and 1 for a change; anything else is
+            # a git error, which fails the step rather than skip the AWS check.
+            status=0
+            git diff --quiet "$BASE" HEAD -- packages/bb-eks-compute test-apps/eks-compute-smoke \
+              .github/workflows/pr-e2e-eks-compute.yml || status=$?
+            case $status in
+              0) run=false ;;
+              1) run=true ;;
+              *) echo "::error::git diff against the merge group's base failed ($status)."; exit "$status" ;;
+            esac
           fi
           echo "run=$run" >> "$GITHUB_OUTPUT"
 
@@ -110,8 +115,10 @@ jobs:
       cancel-in-progress: false
     env:
       BLOCKS_STACK_SUFFIX: pr-${{ github.event.pull_request.number || github.run_id }}-${{ github.run_attempt }}
-    # No BLOCKS_SANDBOX_KEEP: the suite destroys its stacks and waits, so the
-    # concurrency group is held until the cluster is gone.
+    # The suite keeps its stacks (BLOCKS_SANDBOX_KEEP on its step); Destroy the
+    # EKS smoke stacks deletes them as a step of its own, with fresh credentials,
+    # and its failure fails the job. The concurrency group is held until the
+    # cluster is gone.
     #
     # The stacks the teardown is deleting, for E2E Teardown Verify.
     outputs:
@@ -148,16 +155,44 @@ jobs:
           echo "VPC_TEST_VPC_ID=$VPC_ID" >> "$GITHUB_ENV"
 
       - name: E2E EKS Compute Smoke
+        id: e2e
+        env:
+          # The destroy is the step below, so a failed destroy fails the job.
+          BLOCKS_SANDBOX_KEEP: '1'
         run: npm run test:e2e:sandbox:eks-compute
 
-      # The suite destroys its stacks in test.after, which never runs when this
-      # job is cancelled, times out or crashes. Delete what this checkout
-      # deployed (the app stack and its -vpc-ref, both named with the sandbox
-      # id): skipped when nothing was synthesized, one ListStacks call when the
-      # suite cleaned up. It ends once the delete has started (GitHub
-      # force-stops a cancelled job 5 minutes after the cancel); E2E Teardown
-      # Verify waits for it. Fresh credentials, since the first session can
-      # expire before a long or timed-out job gets here.
+      # The deploy and the tests can use most of the first session's hour, and
+      # the destroy deletes the cluster (10+ minutes, more with retries), so it
+      # gets credentials of its own.
+      - name: Configure AWS credentials for destroy
+        if: always() && hashFiles('test-apps/eks-compute-smoke/.cdk-blocks-sandbox/sandbox-id.txt') != ''
+        timeout-minutes: 1
+        uses: ./.github/actions/e2e-aws-credentials
+        with:
+          role-arns: ${{ secrets.AWS_ROLE_ARNS }}
+          index: ${{ needs.e2e-slot.outputs.index }}
+
+      # The product's destroySandbox() (cdk destroy --all) on the app stack and
+      # its -vpc-ref, after the tests pass or fail. Its failure fails the job.
+      # Not after a cancel: the teardown below starts the deletes then.
+      - name: Destroy the EKS smoke stacks
+        if: >-
+          !cancelled() && steps.e2e.outcome != 'skipped' &&
+          hashFiles('test-apps/eks-compute-smoke/.cdk-blocks-sandbox/sandbox-id.txt') != ''
+        timeout-minutes: 45
+        run: |
+          cd test-apps/eks-compute-smoke
+          npx tsx test/sandbox-destroy.ts cdk-blocks/index.cdk.ts
+
+      # The destroy above never runs when this job is cancelled, times out or
+      # crashes. Delete what this checkout deployed (the app stack and its
+      # -vpc-ref, both named with the sandbox id): skipped when nothing was
+      # synthesized, one ListStacks call when the destroy cleaned up, and a
+      # failure when a stack is left after it (E2E_TEARDOWN_STRICT). It ends
+      # once the delete has started (GitHub force-stops a cancelled job 5
+      # minutes after the cancel); E2E Teardown Verify waits for it. Fresh
+      # credentials, since the destroy's session can expire before a long or
+      # timed-out job gets here.
       - name: Configure AWS credentials for teardown
         if: always() && hashFiles('test-apps/eks-compute-smoke/.cdk-blocks-sandbox/sandbox-id.txt') != ''
         timeout-minutes: 1
@@ -172,6 +207,7 @@ jobs:
         timeout-minutes: 2
         env:
           JOB_STATUS: ${{ job.status }}
+          E2E_TEARDOWN_STRICT: '1'
         run: node scripts/ci/e2e-teardown.mjs test-apps/eks-compute-smoke
 
   # Waits for any stack the teardown above had to delete (the suite destroys its

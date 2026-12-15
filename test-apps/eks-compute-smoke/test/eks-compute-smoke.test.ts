@@ -23,17 +23,18 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { ApiNamespaceClient } from 'aws-cdk-blocks/client';
 
 const ENV = process.env.BLOCKS_TEST_ENV || 'local';
-const isDeployed = ENV === 'sandbox' || ENV === 'production';
+// Only a sandbox deploy: sandbox-deploy.ts and sandbox-destroy.ts deploy no other stage.
+const isDeployed = ENV === 'sandbox';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const appDir = join(__dirname, '..');
 const backendPath = join(appDir, 'cdk-blocks', 'index.cdk.ts');
-// Each stage writes its own CDK outputs document (core's `OUTPUTS_FILE`).
-const outputsPath = join(appDir, '.cdk-blocks-sandbox', ENV === 'production' ? 'outputs.production.json' : 'outputs.json');
+// The sandbox's CDK outputs document (core's `OUTPUTS_FILE`).
+const outputsPath = join(appDir, '.cdk-blocks-sandbox', 'outputs.json');
 
 // A pod needs a node first: Auto Mode launches one when the pod is scheduled,
 // and on a new cluster that can take several minutes.
@@ -59,8 +60,8 @@ type K8sApi = {
 type KubeJobResult = { value: string; jobId: string; onKubernetes: boolean; computeId: string | null };
 type Api = {
   whereAmI(): Promise<WhereAmI>;
-  kubeJobSubmit(key: string, value: string): Promise<{ jobId: string }>;
-  kubeJobGetResult(key: string): Promise<KubeJobResult | null>;
+  kubeJobSubmit(token: string, key: string, value: string): Promise<{ jobId: string }>;
+  kubeJobGetResult(token: string, key: string): Promise<KubeJobResult | null>;
 };
 
 /** The stack's `ApiUrl` output, at the top level or under the stack's key. */
@@ -107,6 +108,10 @@ async function waitForHealthyTarget(apiUrl: string, namespace: string, method: s
   throw new Error(`${namespace} not reachable within ${FIRST_CALL_BUDGET_MS / 1000}s: ${lastFailure}`);
 }
 
+// This run's token for the calls that write or read state, handed to the deploy
+// and never printed.
+const runnerToken = randomBytes(32).toString('hex');
+
 let apiUrl: string | undefined;
 function url(): string {
   if (!apiUrl) throw new Error('The stack is not deployed yet');
@@ -121,7 +126,7 @@ describe('EKS compute (apigateway front door)', { skip: !isDeployed && 'EKS comp
     execFileSync('npx', ['tsx', 'test/sandbox-deploy.ts', backendPath], {
       cwd: appDir,
       stdio: 'inherit',
-      env: { ...process.env, NODE_OPTIONS: '' },
+      env: { ...process.env, NODE_OPTIONS: '', EKS_SMOKE_RUNNER_TOKEN: runnerToken },
     });
     console.log('\n✅ Deployed\n');
     apiUrl = readApiUrl();
@@ -141,9 +146,12 @@ describe('EKS compute (apigateway front door)', { skip: !isDeployed && 'EKS comp
       });
       console.log('✅ Stack destroyed');
     } catch (error) {
-      // In CI a failed destroy fails the run; the job's teardown step retries the delete.
-      if (process.env.CI) throw error;
+      // node:test reports a throwing after hook but still exits 0 when every
+      // test passed, so set the exit code: a failed destroy fails the run. (CI
+      // keeps the stacks and destroys them in a step of its own.)
+      process.exitCode = 1;
       console.log('⚠  Stack destroy failed — run test/sandbox-destroy.ts again, or the scheduled cleanup removes it');
+      throw error;
     }
   });
 
@@ -167,16 +175,21 @@ describe('EKS compute (apigateway front door)', { skip: !isDeployed && 'EKS comp
     assert.deepStrictEqual(reply, { message, onKubernetes: true });
   });
 
+  test('the calls that write or read state refuse a caller without the run token', async () => {
+    await assert.rejects(api().kubeJobSubmit('not-the-token', randomUUID(), 'x'), (e: Error) => e.name === 'Unauthorized');
+    await assert.rejects(api().kubeJobGetResult('not-the-token', randomUUID()), (e: Error) => e.name === 'Unauthorized');
+  });
+
   test('an AsyncJob on the kubernetes compute runs on a pod and writes its result', async () => {
     const key = randomUUID();
     const value = `value-${key.slice(0, 8)}`;
-    const { jobId } = await api().kubeJobSubmit(key, value);
+    const { jobId } = await api().kubeJobSubmit(runnerToken, key, value);
     assert.ok(jobId, 'submit returned a job id');
 
     const deadline = Date.now() + JOB_BUDGET_MS;
     let result: KubeJobResult | null = null;
     while (!result && Date.now() < deadline) {
-      result = await api().kubeJobGetResult(key);
+      result = await api().kubeJobGetResult(runnerToken, key);
       if (!result) await sleep(RETRY_MS);
     }
     assert.ok(result, `the job wrote no result within ${JOB_BUDGET_MS / 1000}s`);
