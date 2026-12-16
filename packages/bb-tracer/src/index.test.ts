@@ -341,6 +341,31 @@ describe('local log entries carry the active trace id', () => {
 		assert.strictEqual(entries.find((e) => e.message === 'idle')?.traceId, undefined);
 	});
 
+	test('concurrent segments of two Tracers each stamp their own trace id', async () => {
+		delete process.env._X_AMZN_TRACE_ID;
+		const first = new Tracer({ id: 'root' } as any, 'first');
+		const second = new Tracer({ id: 'root' } as any, 'second');
+		const log = new Logger({ id: 'root' } as any, 'log');
+		const seen: Record<string, string | null> = {};
+		const entries = await captureEntries(() =>
+			Promise.all([
+				first.startSegment('a', async () => {
+					await new Promise((r) => setTimeout(r, 5));
+					seen.first = first.getTraceId();
+					log.info('from first');
+				}),
+				second.startSegment('b', async () => {
+					seen.second = second.getTraceId();
+					await new Promise((r) => setTimeout(r, 10));
+					log.info('from second');
+				}),
+			]).then(() => undefined),
+		);
+		assert.notStrictEqual(seen.first, seen.second);
+		assert.strictEqual(entries.find((e) => e.message === 'from first')?.traceId, seen.first);
+		assert.strictEqual(entries.find((e) => e.message === 'from second')?.traceId, seen.second);
+	});
+
 	test('the deployed trace header wins over the local trace', async () => {
 		process.env._X_AMZN_TRACE_ID = 'Root=1-header;Sampled=1';
 		try {

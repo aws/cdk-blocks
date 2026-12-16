@@ -115,7 +115,14 @@ const TRACE_ID_PROVIDERS_KEY = Symbol.for('@aws-cdk-blocks/bb-logger/trace-id-pr
 function localTraceIdFromProviders(): string | undefined {
 	const providers: unknown = Reflect.get(globalThis, TRACE_ID_PROVIDERS_KEY);
 	if (!(providers instanceof Set)) return undefined;
-	for (const provider of providers) {
+	for (const ref of providers) {
+		if (!(ref instanceof WeakRef)) continue;
+		const provider: unknown = ref.deref();
+		if (provider === undefined) {
+			// The Tracer that owned this provider was collected.
+			providers.delete(ref);
+			continue;
+		}
 		if (typeof provider !== 'function') continue;
 		try {
 			const id = provider();

@@ -62,7 +62,8 @@ function newTraceId(): string {
 /**
  * Whether X-Ray indexes an annotation value. It keeps strings, booleans and
  * finite numbers; anything else (`NaN`, `Infinity`, objects, arrays) is dropped
- * on AWS. `null` is kept there, so it is kept here.
+ * on AWS. `null` is kept there, so it is kept here. The `AnnotationValue` type
+ * excludes `null`, so only untyped callers can reach that branch.
  */
 function isIndexableAnnotation(value: unknown): boolean {
 	switch (typeof value) {
@@ -91,11 +92,16 @@ function acceptAnnotation(key: string, value: unknown): boolean {
  */
 const TRACE_ID_PROVIDERS_KEY = Symbol.for('@aws-cdk-blocks/bb-logger/trace-id-providers');
 
+/**
+ * Register a provider without keeping it alive: the registry holds a weak
+ * reference, and the Tracer owns the provider, so a discarded Tracer can be
+ * collected and the Logger prunes its dead entry on the next lookup.
+ */
 function registerTraceIdProvider(provider: () => string | null): void {
 	const existing: unknown = Reflect.get(globalThis, TRACE_ID_PROVIDERS_KEY);
 	const providers = existing instanceof Set ? existing : new Set<unknown>();
 	Reflect.set(globalThis, TRACE_ID_PROVIDERS_KEY, providers);
-	providers.add(provider);
+	providers.add(new WeakRef(provider));
 }
 
 /**
@@ -176,6 +182,9 @@ class MockSegment implements ISegment {
  */
 export class Tracer extends Scope {
 	private enabled: boolean;
+	/** Reports the trace id of the segment running in the caller's async chain, for the Logger. */
+	private readonly traceIdProvider = (): string | null =>
+		this.enabled ? (this.context.getStore()?.trace.traceId ?? null) : null;
 	private samplingRate: number;
 	private tracesFilePath: string;
 	/**
@@ -211,7 +220,7 @@ export class Tracer extends Scope {
 		this.tracesFilePath = join(getMockDataDir(this), 'traces.json');
 		// Local log entries carry the active trace id, as deployed ones do.
 		// Only a running segment counts: an id held for the next trace belongs to no request yet.
-		registerTraceIdProvider(() => (this.enabled ? (this.context.getStore()?.trace.traceId ?? null) : null));
+		registerTraceIdProvider(this.traceIdProvider);
 	}
 
 	/**
