@@ -47,7 +47,12 @@ stopped with `stopTask`. `getTask` returns output only once the task ends, so
 error, and returns it in `stdout` when the command succeeds and in `stderr` when
 it fails. The block runs every command with `2>&1` and returns one `output`
 string in both runtimes, with `\r\n` turned into `\n` and capped at the last
-1 MiB. The live probe returned 3 MB of output without error; the cap keeps
+1 MiB.
+
+**Empty stdin.** Nothing can type into a command, so `exec()` runs it with
+stdin from `/dev/null`. A command that asks a question, such as `npx` offering
+to install a package, reads end of input and fails at once instead of waiting
+until `timeoutSeconds`. The live probe returned 3 MB of output without error; the cap keeps
 results small enough for an agent's context.
 
 **`cwd` and `env` don't leak.** `exec()` wraps the command in a subshell that

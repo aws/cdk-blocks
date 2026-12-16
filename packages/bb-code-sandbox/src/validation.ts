@@ -157,8 +157,11 @@ export function buildShellCommand(command: string, options: ExecOptions | undefi
 	parts.push(command);
 	// A newline before the closing parenthesis, so a trailing comment in the
 	// command can't swallow it. `2>&1` gives one combined stream in both
-	// runtimes (Code Interpreter's terminal merges them anyway).
-	return `(\n${parts.join('\n')}\n) 2>&1`;
+	// runtimes (Code Interpreter's terminal merges them anyway). Nothing can type
+	// into a command, so stdin is empty: a command that asks a question (npx
+	// offering to install a package) reads end of input and fails at once
+	// instead of waiting until the timeout.
+	return `(\n${parts.join('\n')}\n) < /dev/null 2>&1`;
 }
 
 /** Normalize line endings and keep at most the last {@link MAX_OUTPUT_CHARS} characters. */

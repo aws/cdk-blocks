@@ -61,6 +61,16 @@ test('a command past timeoutSeconds is stopped', async () => {
 	});
 });
 
+test('stdin is empty, so a command that waits for input ends at once', async () => {
+	await sandbox().withSession(async (session) => {
+		const result = await session.exec('if read -r line; then echo "got $line"; else echo "end of input"; fi', {
+			timeoutSeconds: 5,
+		});
+		assert.equal(result.timedOut, false);
+		assert.equal(result.output, 'end of input\n');
+	});
+});
+
 test('long output keeps only its last 1 MiB', async () => {
 	await sandbox().withSession(async (session) => {
 		const result = await session.exec("head -c 1100000 /dev/zero | tr '\\0' a; echo END");

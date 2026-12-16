@@ -62,6 +62,7 @@ export function createAgentTools<TContext>(
 			description:
 				`Run a shell command (/bin/sh) in the sandbox and return its exit code and output (stdout and stderr together). ` +
 				`Commands start in ${where}; each call is a new shell, so a 'cd' does not carry over to the next call. ` +
+				'Stdin is empty and nobody can answer a prompt, so use non-interactive flags (for example `npm ci`, `npx --no`). ' +
 				'A failing command is a normal result: read the output and fix the cause.',
 			parameters: z.object({
 				command: z.string().trim().min(1).describe('The command line, for example `npm test`.'),
