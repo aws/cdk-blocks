@@ -118,6 +118,16 @@ export {
 	type HostingPreset,
 	HostingPresets,
 } from './hosting.js';
+// AWS Amplify hosting, in place of `Hosting`. It loads aws-cdk-lib's
+// `aws-amplifygen3` L1s (aws-cdk-lib 2.279.0 and later) only when constructed,
+// so this entry point keeps the package's older aws-cdk-lib floor.
+export {
+	AmplifyHosting,
+	type AmplifyHostingProps,
+	type AmplifyPrescribedEnvironment,
+	type OnExternalDeployment,
+} from './amplify/amplify-hosting.js';
+export { AMPLIFY_REGIONS } from './amplify/regions.js';
 export { EventSourceMapping } from './lambda-handler.js';
 export {
 	__PIPELINE_STAGE_SCOPE__,

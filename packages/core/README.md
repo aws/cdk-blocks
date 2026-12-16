@@ -761,10 +761,10 @@ A top-level prop that `Hosting` doesn't read, such as a misspelled setting or a 
 
 ## AmplifyHosting
 
-CDK construct that hosts the site on [AWS Amplify](https://docs.aws.amazon.com/amplify/latest/userguide/) instead of S3 and CloudFront. It has its own entry point, `/cdk/amplify`, and needs `aws-cdk-lib` 2.279.0 or later. Use it in place of `Hosting`:
+CDK construct that hosts the site on [AWS Amplify](https://docs.aws.amazon.com/amplify/latest/userguide/) instead of S3 and CloudFront. It's exported from `/cdk` next to `Hosting`, and needs `aws-cdk-lib` 2.279.0 or later in the app that constructs it (only then is Amplify's L1 module loaded, so other apps keep the package's older floor). Use it in place of `Hosting`:
 
 ```typescript
-import { AmplifyHosting } from '@aws-cdk-blocks/core/cdk/amplify';
+import { AmplifyHosting } from '@aws-cdk-blocks/core/cdk';
 
 const site = new AmplifyHosting(blocksStack, 'Hosting', {
   root: join(__dirname, '..'),

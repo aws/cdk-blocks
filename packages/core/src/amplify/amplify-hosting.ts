@@ -6,7 +6,7 @@
  * used in its place in `index.cdk.ts`:
  *
  * ```ts
- * import { AmplifyHosting } from 'aws-cdk-blocks/cdk/amplify';
+ * import { AmplifyHosting } from 'aws-cdk-blocks/cdk';
  * new AmplifyHosting(blocksStack, 'Hosting', { root: join(__dirname, '..'), api: blocksStack });
  * ```
  *
@@ -34,8 +34,9 @@
  * brings its own build, CDN and compute.
  *
  * Built on the L1s in `aws-cdk-lib/aws-amplifygen3` (aws-cdk-lib 2.279.0 and
- * later), loaded only from this entry point, so the rest of
- * `@aws-cdk-blocks/core` keeps its older aws-cdk-lib floor.
+ * later), loaded only when an `AmplifyHosting` is constructed, so the `cdk`
+ * entry point that exports it keeps the package's older aws-cdk-lib floor.
+ * Keep that import lazy: a static import would raise the floor for every app.
  */
 import { existsSync, readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';

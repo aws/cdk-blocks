@@ -41,10 +41,6 @@
       "types": "./dist/index.cdk.js",
       "default": "./dist/index.cdk.js"
     },
-    "./cdk/amplify": {
-      "types": "./dist/amplify/index.d.ts",
-      "default": "./dist/amplify/index.js"
-    },
     "./cdk/internal": {
       "types": "./dist/cdk/internal.d.ts",
       "default": "./dist/cdk/internal.js"

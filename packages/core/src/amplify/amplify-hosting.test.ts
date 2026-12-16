@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from 'node:assert';
+import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import { join } from 'node:path';
@@ -404,5 +405,33 @@ describe('AmplifyHosting', () => {
 		for (const id of envs) assert.ok(!(resources[id].DependsOn ?? []).some((d) => envs.includes(d)), `${id} waits for no other environment`);
 		const bucket = Object.entries(resources).find(([, r]) => r.Type === 'AWS::S3::Bucket')!;
 		for (const id of envs) assert.ok(bucket[1].DependsOn?.includes(id), `the bucket waits for ${id}`);
+	});
+
+	test("the cdk entry points don't load aws-amplifygen3 until an AmplifyHosting is constructed, which then needs aws-cdk-lib 2.279.0", () => {
+		// A child process in which aws-cdk-lib has no aws-amplifygen3 (as before 2.279.0): resolving it, by
+		// import or require, throws. The entry points must still load, and constructing must say what to install.
+		const script = `
+			import { registerHooks } from 'node:module';
+			registerHooks({
+				resolve(specifier, context, next) {
+					if (specifier.includes('aws-amplifygen3')) throw Object.assign(new Error('Cannot find module ' + specifier), { code: 'MODULE_NOT_FOUND' });
+					return next(specifier, context);
+				},
+			});
+			const core = await import('@aws-cdk-blocks/core/cdk');
+			const blocks = await import('aws-cdk-blocks/cdk');
+			if (typeof core.AmplifyHosting !== 'function' || blocks.AmplifyHosting !== core.AmplifyHosting) throw new Error('AmplifyHosting is not exported from both');
+			const cdk = await import('aws-cdk-lib');
+			const stack = new cdk.Stack(new cdk.App(), 'S', { env: { account: '111122223333', region: 'us-east-2' } });
+			try {
+				new core.AmplifyHosting(stack, 'Hosting', { root: ${JSON.stringify(root)} });
+				throw new Error('constructed without aws-amplifygen3');
+			} catch (e) {
+				if (!/AmplifyHosting needs aws-cdk-lib 2\.279\.0 or later/.test(String(e?.message))) throw e;
+			}
+			console.log('OK');
+		`;
+		const r = spawnSync(process.execPath, ['--conditions=cdk', '--input-type=module', '-e', script], { cwd: process.cwd(), encoding: 'utf-8' });
+		assert.strictEqual(r.stdout.trim(), 'OK', r.stderr);
 	});
 });

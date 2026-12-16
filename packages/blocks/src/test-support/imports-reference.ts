@@ -55,10 +55,6 @@ const APP_FACING: Record<string, { readonly runs: string; readonly purpose: stri
 		purpose:
 			'The synth-time build: what the generated `cdk-blocks/index.cdk.ts` imports (`BlocksStack`, `BlocksPresets`, `Hosting`, `HostingPresets`), plus every block’s CDK construct.',
 	},
-	'./cdk/amplify': {
-		runs: 'CDK synth, in your app’s CDK entry file `cdk-blocks/index.cdk.ts`. Needs `aws-cdk-lib` 2.279.0 or later.',
-		purpose: '`AmplifyHosting`, which hosts the site on AWS Amplify in place of `Hosting` (what the `--host amplify` template imports).',
-	},
 	'./lambda-handler': {
 		runs: 'The deployed Lambda.',
 		purpose: '`createLambdaHandler`, which the generated `cdk-blocks/index.handler.ts` imports.',

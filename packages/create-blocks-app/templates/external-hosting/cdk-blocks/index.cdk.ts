@@ -1,7 +1,6 @@
 import * as cdk from 'aws-cdk-lib';
 
-import { BlocksStack, BlocksPresets } from 'aws-cdk-blocks/cdk';
-import { AmplifyHosting } from 'aws-cdk-blocks/cdk/amplify';
+import { AmplifyHosting, BlocksStack, BlocksPresets } from 'aws-cdk-blocks/cdk';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { getAmplifyEnvironment, getStackName } from 'aws-cdk-blocks/scripts';
