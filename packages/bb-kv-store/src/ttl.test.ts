@@ -89,6 +89,10 @@ describe('mock runtime emulates DynamoDB TTL', () => {
 			(await Array.fromAsync(store.scan())).map((e) => e.key),
 			['live'],
 		);
+		// get can read the stored row too, for a write that must replace exactly that item.
+		assert.equal(await store.get('dead', { includeExpired: true }), 'y');
+		assert.equal(await store.get('live', { includeExpired: true }), 'x');
+		assert.equal(await store.get('missing', { includeExpired: true }), null);
 	});
 
 	test('expiry survives a restart (persisted, not in-memory only)', async () => {
@@ -181,6 +185,7 @@ describe('AWS runtime writes the DynamoDB TTL attribute', () => {
 		let item: any = { _bkv_pk: 'a', _bkv_value: 'x', [TTL_ATTRIBUTE]: 1 };
 		const { store } = captureAws(() => ({ Item: item, Items: [item] }));
 		assert.equal(await store.get('a'), null);
+		assert.equal(await store.get('a', { includeExpired: true }), 'x');
 		assert.deepEqual(await Array.fromAsync(store.scan()), []);
 		item = { _bkv_pk: 'a', _bkv_value: 'x', [TTL_ATTRIBUTE]: nowEpochSeconds() + 60 };
 		assert.equal(await store.get('a'), 'x');
