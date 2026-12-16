@@ -7,7 +7,7 @@ import type { ScopeParent } from '@aws-cdk-blocks/core';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import type { TracerOptions, Segment as ISegment, AnnotationValue } from './types.js';
 import { Logger } from '@aws-cdk-blocks/bb-logger';
 import type { ChildLogger } from '@aws-cdk-blocks/bb-logger';
@@ -52,6 +52,53 @@ interface SegmentContext {
 }
 
 /**
+ * Generate a trace id in X-Ray's format, `1-<8 hex epoch seconds>-<24 hex random>`,
+ * so code that parses or validates ids behaves the same locally and deployed.
+ */
+function newTraceId(): string {
+	return `1-${Math.floor(Date.now() / 1000).toString(16).padStart(8, '0')}-${randomBytes(12).toString('hex')}`;
+}
+
+/**
+ * Whether X-Ray indexes an annotation value. It keeps strings, booleans and
+ * finite numbers; anything else (`NaN`, `Infinity`, objects, arrays) is dropped
+ * on AWS. `null` is kept there, so it is kept here.
+ */
+function isIndexableAnnotation(value: unknown): boolean {
+	switch (typeof value) {
+		case 'string':
+		case 'boolean':
+			return true;
+		case 'number':
+			return Number.isFinite(value);
+		default:
+			return value === null;
+	}
+}
+
+/** Whether to keep an annotation; warns when X-Ray would drop it on AWS. */
+function acceptAnnotation(key: string, value: unknown): boolean {
+	if (isIndexableAnnotation(value)) return true;
+	console.warn(
+		`[bb-tracer] Annotation "${key}" dropped: X-Ray indexes only strings, booleans and finite numbers, and silently drops other values when deployed.`,
+	);
+	return false;
+}
+
+/**
+ * Key under which the Logger looks up functions that report the active trace
+ * id, so local log entries carry `traceId` like deployed ones.
+ */
+const TRACE_ID_PROVIDERS_KEY = Symbol.for('@aws-cdk-blocks/bb-logger/trace-id-providers');
+
+function registerTraceIdProvider(provider: () => string | null): void {
+	const existing: unknown = Reflect.get(globalThis, TRACE_ID_PROVIDERS_KEY);
+	const providers = existing instanceof Set ? existing : new Set<unknown>();
+	Reflect.set(globalThis, TRACE_ID_PROVIDERS_KEY, providers);
+	providers.add(provider);
+}
+
+/**
  * Convert a thrown or reported value into the `{ name, message }` the mock
  * records, following what X-Ray's `Subsegment.addError` accepts: a string is
  * recorded as the message, an object contributes its string `name` and
@@ -83,6 +130,7 @@ class MockSegment implements ISegment {
 	public httpStatus?: number;
 
 	addAnnotation(key: string, value: AnnotationValue): void {
+		if (!acceptAnnotation(key, value)) return;
 		this.annotations[key] = value;
 	}
 
@@ -161,6 +209,9 @@ export class Tracer extends Scope {
 		}
 		this.samplingRate = rate;
 		this.tracesFilePath = join(getMockDataDir(this), 'traces.json');
+		// Local log entries carry the active trace id, as deployed ones do.
+		// Only a running segment counts: an id held for the next trace belongs to no request yet.
+		registerTraceIdProvider(() => (this.enabled ? (this.context.getStore()?.trace.traceId ?? null) : null));
 	}
 
 	/**
@@ -253,6 +304,7 @@ export class Tracer extends Scope {
 	addAnnotation(key: string, value: AnnotationValue): void {
 		if (!this.enabled) return;
 		// Inside a segment: the running trace. Outside: held for the next trace.
+		if (!acceptAnnotation(key, value)) return;
 		const target = this.context.getStore()?.trace.rootAnnotations ?? this.rootAnnotations;
 		target[key] = value;
 	}
@@ -275,14 +327,14 @@ export class Tracer extends Scope {
 	 * Useful for correlating logs with traces.
 	 *
 	 * In AWS: returns the X-Ray trace ID from _X_AMZN_TRACE_ID.
-	 * In mock: returns a generated UUID trace ID.
+	 * In mock: returns a generated trace ID in X-Ray format.
 	 */
 	getTraceId(): string | null {
 		if (!this.enabled) return null;
 		const active = this.context.getStore();
 		if (active) return active.trace.traceId;
 		if (!this.currentTraceId) {
-			this.currentTraceId = randomUUID();
+			this.currentTraceId = newTraceId();
 		}
 		return this.currentTraceId;
 	}
@@ -300,7 +352,7 @@ export class Tracer extends Scope {
 	 */
 	private beginTrace(sampled: boolean): TraceState {
 		const trace: TraceState = {
-			traceId: this.currentTraceId ?? randomUUID(),
+			traceId: this.currentTraceId ?? newTraceId(),
 			sampled,
 			rootAnnotations: this.rootAnnotations,
 			rootMetadata: this.rootMetadata,
