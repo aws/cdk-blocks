@@ -499,7 +499,7 @@ for (const { id, label, port } of MODES) {
 		});
 
 		test('the Data API roles hold no more than the fixture leaves them', async () => {
-			// What each role may do, grants to PUBLIC included, on every table and sequence in public.
+			// What each role may do, grants to PUBLIC included, on every table, view and sequence in public.
 			const held = await db.query<{ role: string; name: string; privilege: string }>(sql`
 				SELECT r.role, c.relname::text AS name, p.privilege
 				FROM pg_class c
@@ -509,7 +509,7 @@ for (const { id, label, port } of MODES) {
 					CASE WHEN c.relkind = 'S' THEN ARRAY['USAGE', 'SELECT', 'UPDATE']
 					     ELSE ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'REFERENCES', 'TRIGGER'] END
 				) AS p(privilege)
-				WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p', 'S')
+				WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S')
 				  AND CASE WHEN c.relkind = 'S' THEN has_sequence_privilege(r.role, c.oid, p.privilege)
 				           ELSE has_table_privilege(r.role, c.oid, p.privilege) END
 				ORDER BY 1, 2, 3
