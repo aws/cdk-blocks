@@ -962,20 +962,23 @@ export interface VerifiedProvider {
 	/** An identity verified by your own backend code. */
 	type: 'verified';
 	/**
-	 * Ends every session of this provider that was signed in before this time
-	 * (an ISO 8601 string in the past that ends in `Z` or an offset such as `+01:00`, for example `'2026-12-15T09:00:00Z'`; anything else is refused at synth, since a time without a zone would be read in the local zone of whichever machine parses it). Set it when the provider's
-	 * verification turns out to be flawed: sessions opened through the flaw end
-	 * on their next request, including cookies an attacker kept back while the
-	 * provider was out of `providers`, and users sign in again. Keep the same
-	 * provider id, so users keep their ids. Sessions signed in at or after it
-	 * are unaffected. It compares to the second, so a session signed in during
-	 * the same second as the cutoff stays valid. Leave it set until the sessions
-	 * it ends have expired (`session.ttlSeconds`); removing it earlier brings
-	 * them back.
+	 * Ends every session of this provider that was signed in before this time.
+	 * It is an ISO 8601 string in the past that ends in `Z` or an offset such as
+	 * `+01:00`, for example `'2026-12-15T09:00:00Z'`. Anything else is refused at
+	 * synth, since a time without a zone would be read in the local zone of
+	 * whichever machine parses it.
 	 *
-	 * Removing a provider from `providers` alone ends only the sessions used
-	 * while it is gone; a row stays in the session store, and restoring the
-	 * provider makes it valid again until it expires.
+	 * Set it when the provider's verification turns out to be flawed: sessions
+	 * opened through the flaw end on their next request and users sign in
+	 * again. Keep the same provider id, so users keep their ids. Sessions signed
+	 * in at or after it are unaffected. It compares to the second, so a session
+	 * signed in during the same second as the cutoff stays valid. Leave it set
+	 * until the sessions it ends have expired (`session.ttlSeconds`); removing
+	 * it earlier brings them back.
+	 *
+	 * Removing a provider from `providers` does not end its sessions: while it
+	 * is gone they are refused, and they work again when it is restored, until
+	 * they expire. Use this option to end them.
 	 */
 	sessionsValidFrom?: string;
 }

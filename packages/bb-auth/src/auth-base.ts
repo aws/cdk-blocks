@@ -2227,7 +2227,10 @@ export class AuthBase<const O extends AuthOptions = AuthOptions> extends Scope i
 		const validFrom = verifiedRow ? this.verifiedSessionsValidFrom.get(record.provider) : undefined;
 		// A verified row's `authTime` is when `signInVerified()` ran (the caller cannot set it), whole seconds.
 		const signedInBeforeCutoff = validFrom !== undefined && (identity.authTime + 1) * 1000 <= validFrom;
-		if (verifiedRow && (!this.verifiedProviders.has(record.provider) || signedInBeforeCutoff)) {
+		// Not this deployment's session: during a rolling deploy that adds a provider, a task that does not
+		// know it yet must leave the row and the cookie alone for the tasks that do.
+		if (verifiedRow && !this.verifiedProviders.has(record.provider)) return null;
+		if (signedInBeforeCutoff) {
 			await this.sessions.delete(sessionId);
 			clearSessionCookie(context, this.fullId, this.crossDomain);
 			return null;

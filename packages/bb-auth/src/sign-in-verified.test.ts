@@ -190,7 +190,7 @@ describe('signInVerified', () => {
 		await old.request((ctx) => h.auth.requireAuth(ctx, { fresh: true }));
 	});
 
-	test('removing a verified provider ends its sessions', async () => {
+	test('while a verified provider is removed its sessions are refused, and the row and cookie are left alone', async () => {
 		const before = makeAuth({ store: 'builtin', providers: { magic: { type: 'verified' } } });
 		const b = new Browser();
 		await b.request((ctx) => before.auth.signInVerified('magic', { subject: 'u-1' }, ctx));
@@ -202,16 +202,32 @@ describe('signInVerified', () => {
 			{ rootId: before.auth.parent.id },
 		);
 		assert.strictEqual(await b.request((ctx) => after.auth.getCurrentUser(ctx)), null);
-		assert.strictEqual(b.jar.has(after.cookieName), false, 'the cookie is cleared');
+		assert.ok(b.jar.has(after.cookieName), 'the cookie is not cleared: another task may still serve this provider');
+
 		const restored = makeAuth(
 			{ store: 'builtin', providers: { magic: { type: 'verified' } } },
 			{ rootId: before.auth.parent.id },
 		);
 		assert.strictEqual(
-			await restored.auth.getCurrentUser(makeContext(cookie)),
-			null,
-			'the row is gone: putting the provider back does not bring the session back',
+			(await restored.auth.getCurrentUser(makeContext(cookie)))?.userId,
+			'verified:magic:u-1',
+			'the row is still there: removal is not revocation, sessionsValidFrom is',
 		);
+	});
+
+	test('a task that does not know a provider yet leaves the sessions another task opened', async () => {
+		const next = makeAuth({
+			store: 'builtin',
+			providers: { magic: { type: 'verified' }, wallet: { type: 'verified' } },
+		});
+		const b = new Browser();
+		await b.request((ctx) => next.auth.signInVerified('wallet', { subject: 'u-1' }, ctx));
+		const old = makeAuth(
+			{ store: 'builtin', providers: { magic: { type: 'verified' } } },
+			{ rootId: next.auth.parent.id },
+		);
+		assert.strictEqual(await b.request((ctx) => old.auth.getCurrentUser(ctx)), null);
+		assert.strictEqual((await b.request((ctx) => next.auth.getCurrentUser(ctx)))?.userId, 'verified:wallet:u-1');
 	});
 
 	test('sessionsValidFrom ends the sessions signed in before it, even a cookie kept back while the provider was removed', async (t) => {
