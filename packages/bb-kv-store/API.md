@@ -73,6 +73,7 @@ export type FieldsOf<C> = C extends {
 // @public
 export interface GetOptions {
     consistentRead?: boolean;
+    includeExpired?: boolean;
 }
 
 // @public

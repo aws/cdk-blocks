@@ -720,8 +720,8 @@ export function liveItems(model: KeyModel, items: Item[]): Item[] {
  * per-item validation work.
  */
 export interface Reader<V, E> {
-	/** The value of a live item, or `null` for a missing or expired item. */
-	value(item: Item | undefined, nowSeconds?: number): Promise<V | null>;
+	/** The value of a live item, or `null` for a missing or expired item (`includeExpired` keeps an expired one). */
+	value(item: Item | undefined, nowSeconds?: number, includeExpired?: boolean): Promise<V | null>;
 	/** The `{ key, value, expiresAt }` entry of an item. A promise only when the store reconciles reads. */
 	entry(item: Item): E | Promise<E>;
 }
@@ -739,8 +739,8 @@ export function createReader<V, E>(
 			? (value: unknown) => applyReadValidation(readValidation, schema, value, log, context)
 			: undefined;
 	return {
-		async value(item, nowSeconds) {
-			if (!item || itemExpired(model, item, nowSeconds)) return null;
+		async value(item, nowSeconds, includeExpired) {
+			if (!item || (!includeExpired && itemExpired(model, item, nowSeconds))) return null;
 			const value = readValue(item);
 			return (reconcile ? reconcile(value) : value) as V | null;
 		},

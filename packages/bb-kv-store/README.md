@@ -224,6 +224,7 @@ await cache.put('config:theme', 'dark');
 - Expiry belongs to the write. A `put` with no expiry option clears the old expiry.
 - A condition still sees an expired item until DynamoDB deletes it.
 - `scan({ includeExpired: true })` returns expired items that are still in the table. Use it only for a cleanup job.
+- `get(key, { includeExpired: true })` returns such an item too, so a write that replaces it can put a condition on its fields.
 
 A store with a schema can keep the expiry in a field of the value. Name the field with `ttl`. A `put` with no expiry option then uses the field. A `put` with an expiry option writes that expiry into the field before the schema validates the value, so the schema validates the value that is stored.
 

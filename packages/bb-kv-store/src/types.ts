@@ -284,6 +284,27 @@ export interface GetOptions {
 	 * @defaultValue true
 	 */
 	consistentRead?: boolean;
+	/**
+	 * Return an item whose expiry has passed but which DynamoDB has not deleted
+	 * yet. Defaults to `false`, so `get()` sees only live items.
+	 *
+	 * Conditional writes (`ifNotExists`, `ifFieldEquals`, `ifValueEquals`) still
+	 * see such an item, so code that replaces an expired item needs its value to
+	 * build a condition that matches only that item. Reads that answer "is this
+	 * still valid?" must leave this off.
+	 *
+	 * @example
+	 * ```typescript
+	 * // Replace an expired item, and only that item.
+	 * const stale = await jobs.get(key, { includeExpired: true });
+	 * if (stale && !(await jobs.get(key))) {
+	 *   await jobs.put(key, fresh, { ifFieldEquals: { createdAt: stale.createdAt } });
+	 * }
+	 * ```
+	 *
+	 * @defaultValue false
+	 */
+	includeExpired?: boolean;
 }
 
 /**
