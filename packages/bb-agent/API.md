@@ -13,8 +13,8 @@ import type { SnapshotStorage } from '@strands-agents/sdk';
 import type { z } from 'zod';
 
 // @public (undocumented)
-export class Agent<TContext = DefaultToolContext> extends AgentBase<TContext> {
-    constructor(scope: ScopeParent, id: string, config: AgentConfig<TContext>);
+export class Agent<TContext = DefaultToolContext, TRunOutput = unknown> extends AgentBase<TContext> {
+    constructor(scope: ScopeParent, id: string, config: AgentConfig<TContext, TRunOutput>);
     // @internal
     protected dispatchTurn(payload: AgentTurnPayload<TContext>): Promise<void>;
 }
@@ -22,6 +22,7 @@ export class Agent<TContext = DefaultToolContext> extends AgentBase<TContext> {
 // @public
 export class AgentBase<TContext = DefaultToolContext> extends Scope {
     constructor(scope: ScopeParent, id: string, config: AgentConfig<TContext>, modelConfig: ModelConfig | ModelConfig[] | undefined, createSnapshotStorage: (bucket: FileBucket, log: ChildLogger) => SnapshotStorage);
+    cancelRun(runId: string): Promise<AgentRun | null>;
     createConversationId(userId: string): Promise<string>;
     deleteConversation(id: string, userId: string): Promise<void>;
     // @internal
@@ -40,11 +41,13 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
         name: string;
         reason?: any;
     }>>;
+    getRun(runId: string): Promise<AgentRun | null>;
     // @internal
     invokeTurn(payload: Omit<AgentTurnPayload<TContext>, 'userId'> & {
         userId?: string;
     }): Promise<void>;
     listConversations(userId: string): Promise<Conversation[]>;
+    listRuns(options?: ListRunsOptions): Promise<ListRunsResult>;
     // @internal
     protected log: ChildLogger;
     resume(channelId: string, responses: Array<InterruptResponse>, options?: {
@@ -55,10 +58,11 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
     // @internal
     protected sessionIdFor(conversationId: string, userId: string): string;
     stream(message: string, options?: StreamOptions<TContext>): Promise<AgentStreamResult>;
+    submit(input: string, options?: SubmitOptions<TContext>): Promise<SubmitResult>;
 }
 
-// @public (undocumented)
-export interface AgentConfig<TContext = DefaultToolContext> {
+// @public
+export interface AgentConfig<TContext = DefaultToolContext, TRunOutput = unknown> {
     // @internal
     agentcoreAssetPath?: string;
     // (undocumented)
@@ -77,6 +81,7 @@ export interface AgentConfig<TContext = DefaultToolContext> {
     // (undocumented)
     name?: string;
     removalPolicy?: 'destroy' | 'retain';
+    runs?: AgentRunsConfig<TContext, TRunOutput>;
     sessionScope?: 'shared' | 'user';
     streamingMode?: 'token' | 'block';
     // (undocumented)
@@ -95,6 +100,7 @@ export const AgentErrors: {
     readonly InterruptRequired: "InterruptRequiredException";
     readonly ConversationNotFound: "ConversationNotFoundException";
     readonly InvalidUsage: "InvalidUsageException";
+    readonly RunDataCorrupt: "RunDataCorruptException";
 };
 
 // @public (undocumented)
@@ -104,6 +110,73 @@ export interface AgentResult {
     // (undocumented)
     toolCalls: ToolCallRecord[];
     // (undocumented)
+    usage?: TokenUsage;
+}
+
+// @public
+export interface AgentRun {
+    attempt: number;
+    cancelRequested: boolean;
+    cause?: AgentRunCause;
+    context?: JSONValue;
+    createdAt: number;
+    deadlineAt?: number;
+    endedAt?: number;
+    error?: string;
+    errorName?: string;
+    heartbeatAt?: number;
+    idempotencyKey?: string;
+    input: string;
+    output?: unknown;
+    owner?: string;
+    resultMissing?: boolean;
+    retryable?: boolean;
+    runId: string;
+    sessionKey?: string;
+    startedAt?: number;
+    status: AgentRunStatus;
+    text?: string;
+    updatedAt: number;
+    usage?: TokenUsage;
+}
+
+// @public
+export type AgentRunCause = 'lost' | 'timeout' | 'budget' | 'model' | 'error' | 'cancelled' | 'interrupt' | 'dispatch' | 'output';
+
+// @public
+export interface AgentRunOutputCheck<TContext = DefaultToolContext> {
+    attempt: number;
+    context: TContext | undefined;
+    runId: string;
+}
+
+// @public
+export type AgentRunOutputVerdict = void | undefined | {
+    failed: string;
+};
+
+// @public
+export interface AgentRunsConfig<TContext = DefaultToolContext, TOutput = unknown> {
+    checkOutput?(output: TOutput, run: AgentRunOutputCheck<TContext>): AgentRunOutputVerdict | Promise<AgentRunOutputVerdict>;
+    heartbeatSeconds?: number;
+    lostAfterSeconds?: number;
+    maxAttempts?: number;
+    outputSchema?: z.ZodType<TOutput>;
+}
+
+// @public
+export type AgentRunStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'stopped' | 'cancelled';
+
+// @public
+export interface AgentRunSummary {
+    attempt: number;
+    cause?: AgentRunCause;
+    createdAt: number;
+    owner?: string;
+    runId: string;
+    sessionKey?: string;
+    status: AgentRunStatus;
+    updatedAt: number;
     usage?: TokenUsage;
 }
 
@@ -159,6 +232,10 @@ export interface AgentTurnPayload<TContext = DefaultToolContext> {
         response: string;
     }>;
     message: string;
+    run?: {
+        runId: string;
+        attempt: number;
+    };
     userId: string;
 }
 
@@ -274,6 +351,20 @@ export type JSONValue = string | number | boolean | null | {
     [key: string]: JSONValue;
 } | JSONValue[];
 
+// @public
+export interface ListRunsOptions {
+    cursor?: string;
+    limit?: number;
+    owner?: string;
+    status?: AgentRunStatus;
+}
+
+// @public
+export interface ListRunsResult {
+    cursor?: string;
+    runs: AgentRunSummary[];
+}
+
 // @public (undocumented)
 export interface Message {
     // (undocumented)
@@ -361,6 +452,21 @@ export interface StreamOptions<TContext = DefaultToolContext> {
     context?: TContext;
     conversationId?: string;
     userId?: string;
+}
+
+// @public
+export interface SubmitOptions<TContext = DefaultToolContext> {
+    context?: TContext;
+    idempotencyKey?: string;
+    owner?: string;
+    sessionKey?: string;
+    timeoutMinutes?: number;
+}
+
+// @public
+export interface SubmitResult {
+    created: boolean;
+    runId: string;
 }
 
 // @public (undocumented)

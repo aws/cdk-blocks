@@ -92,7 +92,16 @@ export interface GuardrailsConfig {
  */
 export type DefaultToolContext = Record<string, any>;
 
-export interface AgentConfig<TContext = DefaultToolContext> {
+/**
+ * Configuration of an Agent. `TRunOutput` is the type of a headless run's structured result,
+ * inferred from `runs.outputSchema` (`unknown` without one).
+ *
+ * TypeScript has no partial type-argument inference: pass both type arguments or neither. With
+ * only the first (`new Agent<MyContext>({ runs: { outputSchema, checkOutput } })`), `TRunOutput`
+ * takes its default, so `checkOutput` gets an `output` of `unknown`. Write
+ * `new Agent<MyContext, z.infer<typeof outputSchema>>(...)`, or let both be inferred.
+ */
+export interface AgentConfig<TContext = DefaultToolContext, TRunOutput = unknown> {
 	/**
 	 * When true, the agent keeps no conversation history: the conversation and message tables
 	 * (KVStore) are not created. The agent does inference + tools only.
@@ -202,6 +211,16 @@ export interface AgentConfig<TContext = DefaultToolContext> {
 	 * must be a positive integer or `false`.
 	 */
 	maxToolIterations?: number | false;
+	/**
+	 * Enables headless runs: `submit()`, `getRun()`, `cancelRun()` and `listRuns()`. A run is one
+	 * agent turn that nobody streams. Its state is stored in a run table and its result in the
+	 * session bucket, so a caller can submit it from one request and read the outcome from another.
+	 *
+	 * When omitted, no run table is created and the four methods throw `AgentErrors.InvalidUsage`.
+	 * Setting it adds a KVStore (`runs`) to the agent, and on AWS a lifecycle rule that expires run
+	 * results after 30 days.
+	 */
+	runs?: AgentRunsConfig<TContext, TRunOutput>;
 	/** Controls how text chunks are published to the client via Realtime.
 	 * - `'token'`: publish every text delta immediately
 	 * - `'block'` (default): buffer text and publish when a full content block completes
@@ -461,6 +480,265 @@ export interface StreamOptions<TContext = DefaultToolContext> {
 	 * Required when the Agent declares a `toolContextSchema`; validated against it at call time.
 	 */
 	context?: TContext;
+}
+
+/**
+ * Settings of headless runs (see {@link AgentConfig.runs}). `TOutput` is the type of a run's
+ * structured result, inferred from `outputSchema`.
+ */
+export interface AgentRunsConfig<TContext = DefaultToolContext, TOutput = unknown> {
+	/**
+	 * How often a running run records that it is alive, in seconds. It also checks for a
+	 * `cancelRun()` on every heartbeat, which matters while a long tool call runs: between model
+	 * and tool calls the run checks for a cancel at least once a second anyway.
+	 * Must be a positive number.
+	 *
+	 * @default 30
+	 */
+	heartbeatSeconds?: number;
+	/**
+	 * How long a run may go without a heartbeat (or, while queued, without starting) before
+	 * `getRun()` reports it as `failed` with cause `'lost'`, in seconds. Covers a runtime that
+	 * crashed or was replaced mid-run. Must be greater than `heartbeatSeconds`, otherwise the
+	 * constructor throws `AgentErrors.InvalidModelConfig`.
+	 *
+	 * @default 180
+	 */
+	lostAfterSeconds?: number;
+	/**
+	 * Zod schema the result of every run must match. The model is asked to answer through a
+	 * structured-output tool, and the validated value is returned as `AgentRun.output`. A model that
+	 * does not produce a valid value fails the run with cause `'model'`. Applies to runs only, not
+	 * to `stream()`.
+	 */
+	outputSchema?: z.ZodType<TOutput>;
+	/**
+	 * Decides whether a run's result means the job was done. Called once per attempt, after the
+	 * turn finished and its output passed `outputSchema` (`output` is `undefined` without a schema).
+	 * Return nothing to keep the run `succeeded`. Return `{ failed: message }` to end it as `failed`
+	 * with cause `'output'`: `error` is the message (at most 500 characters, longer ones are cut),
+	 * `retryable` is false, and `text` and `output` are still stored and returned by `getRun()`.
+	 * A `checkOutput` that throws fails the run the same way with a generic `error`; the thrown
+	 * error is only logged.
+	 *
+	 * Runs where the turn runs: in-process locally, inside the AgentCore Runtime on AWS.
+	 *
+	 * @example
+	 * ```ts
+	 * runs: {
+	 *   outputSchema: z.object({ status: z.enum(['done', 'failed']), summary: z.string() }),
+	 *   // The model reports its own failure: record it as the run's status.
+	 *   checkOutput: (output) => (output.status === 'failed' ? { failed: output.summary } : undefined),
+	 * }
+	 * ```
+	 */
+	// Method syntax on purpose: its parameters are checked bivariantly, so a config typed for one
+	// schema's output stays assignable to the untyped `AgentConfig` (the CDK entry takes that).
+	checkOutput?(output: TOutput, run: AgentRunOutputCheck<TContext>): AgentRunOutputVerdict | Promise<AgentRunOutputVerdict>;
+	/**
+	 * How many attempts a run with an `idempotencyKey` gets in total. A resubmit with the same key
+	 * starts the next attempt only while the run ended as `failed` with cause `'lost'` or `'dispatch'`
+	 * (infrastructure failures) and fewer than this many attempts were made. A model, tool, budget or
+	 * timeout outcome is never retried. A positive integer.
+	 *
+	 * @default 3
+	 */
+	maxAttempts?: number;
+}
+
+/**
+ * Lifecycle state of a headless run. `succeeded`, `failed`, `stopped` and `cancelled` are final.
+ * `stopped` means the run reached a limit the caller set (`timeoutMinutes`, `maxLlmCalls`,
+ * `maxToolIterations`); `failed` means something went wrong.
+ */
+export type AgentRunStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'stopped' | 'cancelled';
+
+/**
+ * Why a run did not succeed.
+ *
+ * - `'lost'`: the run stopped sending heartbeats (or never started), for example because its runtime crashed.
+ * - `'timeout'`: the run passed `timeoutMinutes` (status `stopped`).
+ * - `'budget'`: the run hit `maxLlmCalls` or `maxToolIterations` (status `stopped`).
+ * - `'model'`: the model failed, could not be invoked, or did not produce a valid `outputSchema` value.
+ * - `'error'`: any other failure, such as a tool or storage error.
+ * - `'cancelled'`: `cancelRun()` was called.
+ * - `'interrupt'`: a tool asked for approval, which a headless run cannot give.
+ * - `'dispatch'`: the run could not be handed to the runtime.
+ * - `'output'`: `runs.checkOutput` rejected the run's result (or threw).
+ */
+export type AgentRunCause = 'lost' | 'timeout' | 'budget' | 'model' | 'error' | 'cancelled' | 'interrupt' | 'dispatch' | 'output';
+
+/** The run whose output `AgentRunsConfig.checkOutput` checks. */
+export interface AgentRunOutputCheck<TContext = DefaultToolContext> {
+	/** Id of the run, as returned by `submit()`. */
+	runId: string;
+	/** Attempt number, starting at 1. */
+	attempt: number;
+	/** The tool context the run was submitted with. */
+	context: TContext | undefined;
+}
+
+/**
+ * What `AgentRunsConfig.checkOutput` returns: nothing to keep the run `succeeded`, or
+ * `{ failed: message }` to end it as `failed` with cause `'output'`.
+ */
+// biome-ignore lint/suspicious/noConfusingVoidType: `void` lets a checkOutput with a body and no `return` type-check.
+export type AgentRunOutputVerdict = void | undefined | { failed: string };
+
+/** Options of `submit()`. */
+export interface SubmitOptions<TContext = DefaultToolContext> {
+	/**
+	 * Who the run belongs to, for example a tenant or user id. The `idempotencyKey` and `sessionKey`
+	 * are scoped to it: the same key under two owners gives two runs and two sessions. Returned as
+	 * `AgentRun.owner`, and the partition `listRuns()` reads. This is not authorization: the app
+	 * still checks that its caller may act for this owner. 1 to 512 characters, not starting with
+	 * `bb-agent.` (reserved). Runs submitted without it share one default owner.
+	 */
+	owner?: string;
+	/**
+	 * Makes `submit()` idempotent: every call with the same key (and `owner`) returns the same
+	 * `runId`, and only the first one starts a run (`created: true`). Later calls return
+	 * `created: false`. A later call must send the same `input` and `context` (compared by a hash of
+	 * their JSON, key order ignored), or it throws `AgentErrors.InvalidUsage`.
+	 *
+	 * When the run ended as `failed` with cause `'lost'` or `'dispatch'` (`retryable: true`), a later
+	 * call starts its next attempt instead and returns `created: true`, up to `runs.maxAttempts`
+	 * attempts. 1 to 512 characters.
+	 */
+	idempotencyKey?: string;
+	/**
+	 * Runs with the same key (and `owner`) share one agent session, so a run sees the history of
+	 * the earlier runs. Without it each run starts with an empty session. 1 to 512 characters. Runs
+	 * that share a key must not overlap in time: the session is not locked.
+	 */
+	sessionKey?: string;
+	/**
+	 * Per-call context forwarded to every tool invocation as `context`, as in `stream()`. Required
+	 * when the agent declares a `toolContextSchema`. Must be JSON-serializable, at most 64 KiB as JSON.
+	 */
+	context?: TContext;
+	/** Stops the run after this many minutes (status `stopped`, cause `'timeout'`). A positive integer up to 480. */
+	timeoutMinutes?: number;
+}
+
+/** Returned by `submit()`. */
+export interface SubmitResult {
+	/** Id of the run. Pass it to `getRun()` and `cancelRun()`. */
+	runId: string;
+	/**
+	 * False when a run with the same `idempotencyKey` already existed and no new run or attempt was
+	 * started. True for a new run, and for a new attempt of a retryable run (see `idempotencyKey`).
+	 */
+	created: boolean;
+}
+
+/** A headless run, as returned by `getRun()` and `cancelRun()`. Times are epoch milliseconds. */
+export interface AgentRun {
+	/** Id of the run, as returned by `submit()`. */
+	runId: string;
+	/** The `owner` the run was submitted with. Absent for a run submitted without one. */
+	owner?: string;
+	/** The `idempotencyKey` the run was submitted with. */
+	idempotencyKey?: string;
+	/** The `sessionKey` the run was submitted with. */
+	sessionKey?: string;
+	/** The prompt the run was submitted with. */
+	input: string;
+	/** The tool context the run was submitted with, after a JSON round trip. */
+	context?: JSONValue;
+	/** Where the run is in its lifecycle. */
+	status: AgentRunStatus;
+	/** Attempt number, starting at 1. */
+	attempt: number;
+	/** When `submit()` recorded the run. */
+	createdAt: number;
+	/** Last write of the run's record, heartbeats included. */
+	updatedAt: number;
+	/** When a runtime started the run. */
+	startedAt?: number;
+	/** When the run reached its final status. */
+	endedAt?: number;
+	/** Last time the running run reported that it is alive. */
+	heartbeatAt?: number;
+	/** Time after which the run is stopped, from `timeoutMinutes`. */
+	deadlineAt?: number;
+	/**
+	 * True once `cancelRun()` was called. A run whose turn finished before the runner saw the cancel
+	 * keeps the outcome of that turn (for example `succeeded`) with this flag set.
+	 */
+	cancelRequested: boolean;
+	/** Set when the run ended without succeeding. */
+	cause?: AgentRunCause;
+	/** The `AgentErrors` name the failure was classified as, when it was classified. */
+	errorName?: string;
+	/** Client-safe error message: a branded Building Block error's message, or `'Internal error'`. */
+	error?: string;
+	/**
+	 * Whether submitting the same input again could succeed: true for `'lost'` and `'dispatch'`
+	 * while the run has attempts left (`runs.maxAttempts`). With an `idempotencyKey`, a resubmit with
+	 * the same key then starts the next attempt.
+	 */
+	retryable?: boolean;
+	/** Token usage of the run, once it succeeded, or failed with cause `'output'`. */
+	usage?: TokenUsage;
+	/** The final response text, once the run succeeded, or failed with cause `'output'`. */
+	text?: string;
+	/**
+	 * The value matching `runs.outputSchema`, once the run succeeded with a schema configured, or
+	 * failed with cause `'output'` (the value `runs.checkOutput` rejected).
+	 */
+	output?: unknown;
+	/**
+	 * True when the run succeeded but its stored result is gone (for example, deleted from the
+	 * session bucket before the record expired). `text` and `output` are then absent.
+	 */
+	resultMissing?: boolean;
+}
+
+/** Options of `listRuns()`. */
+export interface ListRunsOptions {
+	/** The owner whose runs to list, as passed to `submit()`. Without it, the runs submitted without an owner. */
+	owner?: string;
+	/** Only runs with this status. */
+	status?: AgentRunStatus;
+	/**
+	 * Largest number of runs to return, 1 to 100.
+	 *
+	 * @default 25
+	 */
+	limit?: number;
+	/** The `cursor` of the previous page, to read the next one. */
+	cursor?: string;
+}
+
+/** A run as listed by `listRuns()`: its state without input, context or result. Times are epoch milliseconds. */
+export interface AgentRunSummary {
+	/** Id of the run, as returned by `submit()`. */
+	runId: string;
+	/** The `owner` the run was submitted with. Absent for a run submitted without one. */
+	owner?: string;
+	/** The `sessionKey` the run was submitted with. */
+	sessionKey?: string;
+	/** Where the run is in its lifecycle, as last recorded (see `listRuns()`). */
+	status: AgentRunStatus;
+	/** Set when the run ended without succeeding. */
+	cause?: AgentRunCause;
+	/** Attempt number, starting at 1. */
+	attempt: number;
+	/** When `submit()` recorded the run. */
+	createdAt: number;
+	/** Last write of the run's record, heartbeats included. */
+	updatedAt: number;
+	/** Token usage of the run, once recorded. */
+	usage?: TokenUsage;
+}
+
+/** Returned by `listRuns()`. */
+export interface ListRunsResult {
+	/** The runs of this page, newest first. */
+	runs: AgentRunSummary[];
+	/** Pass to the next `listRuns()` call with the same `owner` and `status` to read the next page. Absent at the end. */
+	cursor?: string;
 }
 
 /**

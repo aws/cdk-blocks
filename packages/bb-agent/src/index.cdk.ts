@@ -11,7 +11,8 @@ import * as ec2 from 'aws-cdk-lib/aws-ec2';
 import * as iam from 'aws-cdk-lib/aws-iam';
 import { AgentCoreRuntime } from './agentcore-runtime.cdk.js';
 import { mintedMantleRegion } from './mantle.js';
-import { agentStreamChunkSchema, conversationsTableOptions, messagesTableOptions } from './schemas.js';
+import { agentStreamChunkSchema, conversationsTableOptions, messagesTableOptions, runsTableOptions } from './schemas.js';
+import { resolveRunsConfig, RUN_RESULT_PREFIX, RUN_RETENTION_DAYS } from './runs.js';
 import type { AgentConfig } from './types.js';
 import { TURN_OUTCOME_EXPIRATION_DAYS, TURN_OUTCOME_PREFIX } from './turn-outcomes.js';
 import { BB_NAME } from './version.js';
@@ -19,7 +20,7 @@ import { BB_NAME } from './version.js';
 export { AgentErrors, InterruptError } from './errors.js';
 export { BedrockModels, OllamaModels } from './models.js';
 export type { AgentBase, AgentTurnPayload } from './agent.js';
-export type { AgentConfig, AgentResult, AgentStreamChunk, AgentStreamResult, ToolDefinition, AgentTool, ToolFactory, ToolsConfig, ToolHandlerArgs, DefaultToolContext, InterruptResponse, ToolCallRecord, ModelConfig, BedrockGuardrail, StreamOptions, Message, Conversation, JSONValue, TokenUsage, ConversationManagerConfig, MessageMetadata, GuardrailsConfig, InferenceConfig } from './types.js';
+export type { AgentConfig, AgentResult, AgentStreamChunk, AgentStreamResult, ToolDefinition, AgentTool, ToolFactory, ToolsConfig, ToolHandlerArgs, DefaultToolContext, InterruptResponse, ToolCallRecord, ModelConfig, BedrockGuardrail, StreamOptions, Message, Conversation, JSONValue, TokenUsage, ConversationManagerConfig, MessageMetadata, GuardrailsConfig, InferenceConfig, AgentRunsConfig, AgentRun, AgentRunStatus, AgentRunCause, AgentRunOutputCheck, AgentRunOutputVerdict, SubmitOptions, SubmitResult, ListRunsOptions, ListRunsResult, AgentRunSummary } from './types.js';
 
 export class Agent extends BuildingBlockScope {
 	/**
@@ -47,9 +48,15 @@ export class Agent extends BuildingBlockScope {
 		// Each turn also records its final chunk here for `complete()` (turn-outcomes.ts). Nothing
 		// deletes those objects, since most turns are read by a browser and never by complete(), so
 		// they expire on their own.
+		// Headless run results (`AgentConfig.runs`) are kept here too, and expire like their run records.
+		// Validated here as well, so a bad `runs` setting fails at synth and not only at runtime.
+		if (config?.runs) resolveRunsConfig(config.runs);
 		new FileBucket(this, 'sn', {
 			removalPolicy: config?.removalPolicy,
-			lifecycleRules: [{ prefix: TURN_OUTCOME_PREFIX, expirationDays: TURN_OUTCOME_EXPIRATION_DAYS }],
+			lifecycleRules: [
+				{ prefix: TURN_OUTCOME_PREFIX, expirationDays: TURN_OUTCOME_EXPIRATION_DAYS },
+				...(config?.runs ? [{ prefix: RUN_RESULT_PREFIX, expirationDays: RUN_RETENTION_DAYS }] : []),
+			],
 		});
 
 		// Conversation metadata + message history. These grant read/write to the shared execution
@@ -57,6 +64,11 @@ export class Agent extends BuildingBlockScope {
 		if (!config?.inferenceOnly) {
 			new KVStore(this, 'convos', conversationsTableOptions);
 			new KVStore(this, 'messages', messagesTableOptions);
+		}
+
+		// Headless run records, only when runs are enabled. Same id as agent.ts, so the same table name.
+		if (config?.runs) {
+			new KVStore(this, 'runs', runsTableOptions);
 		}
 
 		new Realtime(this, 'rt', {
@@ -130,4 +142,8 @@ export class Agent extends BuildingBlockScope {
 	listConversations(..._args: unknown[]): never { return synthGuard('Agent', 'listConversations'); }
 	getConversation(..._args: unknown[]): never { return synthGuard('Agent', 'getConversation'); }
 	deleteConversation(..._args: unknown[]): never { return synthGuard('Agent', 'deleteConversation'); }
+	submit(..._args: unknown[]): never { return synthGuard('Agent', 'submit'); }
+	getRun(..._args: unknown[]): never { return synthGuard('Agent', 'getRun'); }
+	cancelRun(..._args: unknown[]): never { return synthGuard('Agent', 'cancelRun'); }
+	listRuns(..._args: unknown[]): never { return synthGuard('Agent', 'listRuns'); }
 }
