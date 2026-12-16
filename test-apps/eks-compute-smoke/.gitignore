@@ -1,0 +1,6 @@
+.cdk-blocks-sandbox/
+cdk.out/
+node_modules/
+dist/
+.env
+.cdk-blocks/local/data/

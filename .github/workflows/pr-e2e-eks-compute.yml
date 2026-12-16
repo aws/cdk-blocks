@@ -1,0 +1,253 @@
+name: PR E2E EKS Compute Smoke
+
+# Deploys test-apps/eks-compute-smoke (an API namespace and an AsyncJob on a
+# `kubernetes` compute, behind API Gateway) and runs its suite. Standalone: it
+# runs only when the EKS compute or its test app changes, and is not one of the
+# E2E jobs scripts/ci/e2e-selection.sh picks (scripts/ci/_pr-workflows.mjs), so
+# it has no E2E trailer and is not a required check. pr-e2e-compute.yml has the
+# notes on the account pool, the compute test VPC and the teardown, which this
+# workflow follows.
+#
+# Like the other E2E workflows that deploy to AWS (see pr-checks.yml), it runs
+# on the PR until the AWS_E2E_IN_MERGE_QUEUE repository variable is true, and in
+# the merge queue on the merge result after that. The merge queue has no path
+# filter, so E2E Account Slot checks the merge group's changes against the
+# paths below and the E2E job runs only when they touch one.
+
+on:
+  pull_request:
+    branches: ['*']
+    paths:
+      - 'packages/bb-eks-compute/**'
+      - 'test-apps/eks-compute-smoke/**'
+      - '.github/workflows/pr-e2e-eks-compute.yml'
+  # The merge queue runs it on the merge result, see pr-checks.yml.
+  merge_group:
+    types: [checks_requested]
+  workflow_dispatch:
+
+concurrency:
+  group: pr-e2e-eks-compute-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+# Jobs that assume an AWS role grant themselves id-token: write.
+permissions:
+  contents: read
+
+env:
+  # Use the 'spec' reporter for node:test — produces a clean, hierarchical
+  # pass/fail summary instead of verbose TAP output with per-test YAML blocks.
+  NODE_OPTIONS: '--test-reporter=spec'
+
+jobs:
+  # The E2E account for this run: PR number mod the pool size, the same account
+  # pr-e2e-compute.yml's Detect Changes picks for this PR (see
+  # .github/actions/e2e-slot; a merge group uses its PR's). A manual run counts
+  # as PR 0. A job of its own because the E2E job's concurrency group needs the
+  # index before it starts. It also decides whether the E2E job runs.
+  e2e-slot:
+    name: E2E Account Slot
+    runs-on: ubuntu-latest
+    outputs:
+      index: ${{ steps.e2e-slot.outputs.index }}
+      run: ${{ steps.run.outputs.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/actions
+          # The merge group's base too, to diff against it, as pr-e2e-compute.yml's
+          # Detect Changes does.
+          fetch-depth: 0
+      - id: e2e-slot
+        uses: ./.github/actions/e2e-slot
+      # A PR runs the E2E job unless the AWS E2E jobs have moved to the merge
+      # queue. A merge group runs it when its changes touch the paths this
+      # workflow's pull_request trigger lists. A manual run always runs it.
+      - id: run
+        env:
+          EVENT: ${{ github.event_name }}
+          IN_QUEUE: ${{ vars.AWS_E2E_IN_MERGE_QUEUE }}
+          BASE: ${{ github.event.merge_group.base_sha }}
+        run: |
+          set -euo pipefail
+          run=true
+          if [ "$EVENT" = pull_request ] && [ "$IN_QUEUE" = true ]; then
+            run=false
+            echo "::notice::The E2E jobs that deploy to AWS run in the merge queue, on the merge result."
+          elif [ "$EVENT" = merge_group ]; then
+            # --quiet exits 0 for no change and 1 for a change; anything else is
+            # a git error, which fails the step rather than skip the AWS check.
+            status=0
+            git diff --quiet "$BASE" HEAD -- packages/bb-eks-compute test-apps/eks-compute-smoke \
+              .github/workflows/pr-e2e-eks-compute.yml || status=$?
+            case $status in
+              0) run=false ;;
+              1) run=true ;;
+              *) echo "::error::git diff against the merge group's base failed ($status)."; exit "$status" ;;
+            esac
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+
+  e2e-eks-compute-smoke:
+    name: E2E EKS Compute Smoke (apigateway)
+    permissions:
+      contents: read
+      id-token: write  # assumes the AWS role below
+    needs: [e2e-slot]
+    # Not for fork PRs: they get no E2E role. A manual run has no pull request,
+    # and the merge queue runs every PR (see pr-checks.yml).
+    if: >-
+      needs.e2e-slot.outputs.run == 'true' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    # The first deploy creates the EKS cluster (~15 minutes) and the destroy
+    # deletes it (10+ minutes), on top of the build and the tests' waits.
+    timeout-minutes: 120
+    environment: e2e
+    # The same group as E2E Compute Smoke: both deploy into this account's one
+    # compute test VPC (BlocksComputeTestVpc), so they run one at a time. Queue
+    # rather than cancel so an in-flight deploy or destroy isn't interrupted.
+    # This app provisions no VPC endpoints (see its index.cdk.ts), so it needs no
+    # wait for an earlier run's endpoints to be deleted.
+    concurrency:
+      group: blocks-test-compute-${{ needs.e2e-slot.outputs.index }}
+      cancel-in-progress: false
+    env:
+      BLOCKS_STACK_SUFFIX: pr-${{ github.event.pull_request.number || github.run_id }}-${{ github.run_attempt }}
+    # The suite keeps its stacks (BLOCKS_SANDBOX_KEEP on its step); Destroy the
+    # EKS smoke stacks deletes them as a step of its own, with fresh credentials,
+    # and its failure fails the job. The concurrency group is held until the
+    # cluster is gone.
+    #
+    # The stacks the teardown is deleting, for E2E Teardown Verify.
+    outputs:
+      teardown-stacks: ${{ steps.teardown.outputs.stacks }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Pin a fixed CDK Blocks CLI telemetry installation ID for CI e2e runs so this
+      # traffic is consistent and identifiable (and can be excluded from product
+      # usage metrics).
+      - uses: ./.github/actions/seed-telemetry-id
+
+      # node_modules from main's cache for this lockfile and these manifests, or
+      # npm ci on a miss (.github/actions/npm-install).
+      - uses: ./.github/actions/npm-install
+      - run: npm run build:e2e
+
+      - name: Configure AWS credentials
+        id: aws-creds
+        uses: ./.github/actions/e2e-aws-credentials
+        with:
+          role-arns: ${{ secrets.AWS_ROLE_ARNS }}
+          index: ${{ needs.e2e-slot.outputs.index }}
+
+      - name: Ensure persistent compute test VPC
+        run: cd test-infra && npx cdk deploy BlocksComputeTestVpc --require-approval never --outputs-file compute-outputs.json
+
+      - name: Export VPC ID
+        id: vpc-id
+        run: |
+          VPC_ID=$(cat test-infra/compute-outputs.json | python3 -c "import sys,json; print(json.loads(sys.stdin.read())['BlocksComputeTestVpc']['VpcId'])")
+          echo "VPC_TEST_VPC_ID=$VPC_ID" >> "$GITHUB_ENV"
+
+      - name: E2E EKS Compute Smoke
+        id: e2e
+        env:
+          # The destroy is the step below, so a failed destroy fails the job.
+          BLOCKS_SANDBOX_KEEP: '1'
+        run: npm run test:e2e:sandbox:eks-compute
+
+      # The deploy and the tests can use most of the first session's hour, and
+      # the destroy deletes the cluster (10+ minutes, more with retries), so it
+      # gets credentials of its own.
+      - name: Configure AWS credentials for destroy
+        if: always() && hashFiles('test-apps/eks-compute-smoke/.cdk-blocks-sandbox/sandbox-id.txt') != ''
+        timeout-minutes: 1
+        uses: ./.github/actions/e2e-aws-credentials
+        with:
+          role-arns: ${{ secrets.AWS_ROLE_ARNS }}
+          index: ${{ needs.e2e-slot.outputs.index }}
+
+      # The product's destroySandbox() (cdk destroy --all) on the app stack and
+      # its -vpc-ref, after the tests pass or fail. Its failure fails the job.
+      # Not after a cancel: the teardown below starts the deletes then.
+      - name: Destroy the EKS smoke stacks
+        if: >-
+          !cancelled() && steps.e2e.outcome != 'skipped' &&
+          hashFiles('test-apps/eks-compute-smoke/.cdk-blocks-sandbox/sandbox-id.txt') != ''
+        timeout-minutes: 45
+        run: |
+          cd test-apps/eks-compute-smoke
+          npx tsx test/sandbox-destroy.ts cdk-blocks/index.cdk.ts
+
+      # The destroy above never runs when this job is cancelled, times out or
+      # crashes. Delete what this checkout deployed (the app stack and its
+      # -vpc-ref, both named with the sandbox id): skipped when nothing was
+      # synthesized, one ListStacks call when the destroy cleaned up, and a
+      # failure when a stack is left after it (E2E_TEARDOWN_STRICT). It ends
+      # once the delete has started (GitHub force-stops a cancelled job 5
+      # minutes after the cancel); E2E Teardown Verify waits for it. Fresh
+      # credentials, since the destroy's session can expire before a long or
+      # timed-out job gets here.
+      - name: Configure AWS credentials for teardown
+        if: always() && hashFiles('test-apps/eks-compute-smoke/.cdk-blocks-sandbox/sandbox-id.txt') != ''
+        timeout-minutes: 1
+        uses: ./.github/actions/e2e-aws-credentials
+        with:
+          role-arns: ${{ secrets.AWS_ROLE_ARNS }}
+          index: ${{ needs.e2e-slot.outputs.index }}
+
+      - name: Tear down leftover stacks
+        id: teardown
+        if: always() && hashFiles('test-apps/eks-compute-smoke/.cdk-blocks-sandbox/sandbox-id.txt') != ''
+        timeout-minutes: 2
+        env:
+          JOB_STATUS: ${{ job.status }}
+          E2E_TEARDOWN_STRICT: '1'
+        run: node scripts/ci/e2e-teardown.mjs test-apps/eks-compute-smoke
+
+  # Waits for any stack the teardown above had to delete (the suite destroys its
+  # own). Fails, naming each stack and what blocked it, when a delete ends
+  # DELETE_FAILED after retries or is not done in time; cleanup-stacks.yml then
+  # reclaims the stack. Skipped when the run is cancelled (a new push), since the
+  # next run starts right away.
+  teardown-verify:
+    name: E2E Teardown Verify
+    permissions:
+      contents: read
+      id-token: write  # assumes the AWS role below
+    needs: [e2e-slot, e2e-eks-compute-smoke]
+    if: >-
+      !cancelled() &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
+      (needs.e2e-eks-compute-smoke.outputs.teardown-stacks != '')
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    environment: e2e
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/actions
+            scripts/ci
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: '.nvmrc'
+
+      - name: Configure AWS credentials
+        uses: ./.github/actions/e2e-aws-credentials
+        with:
+          role-arns: ${{ secrets.AWS_ROLE_ARNS }}
+          index: ${{ needs.e2e-slot.outputs.index }}
+
+      - name: Wait for the E2E stack deletes
+        env:
+          STACKS: >-
+            ${{ needs.e2e-eks-compute-smoke.outputs.teardown-stacks }}
+        run: node scripts/ci/e2e-stack-wait.mjs $STACKS

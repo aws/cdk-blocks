@@ -1,0 +1,17 @@
+{
+  "name": "bb-test-eks-compute-smoke",
+  "version": "0.1.0",
+  "author": "Amazon Web Services",
+  "license": "Apache-2.0",
+  "private": true,
+  "type": "module",
+  "description": "EKS compute E2E suite: an API namespace and an AsyncJob on a kubernetes compute, in a VPC, behind API Gateway",
+  "scripts": {
+    "test": "echo 'EKS compute smoke tests run during test:e2e:sandbox:eks-compute'",
+    "test:e2e:local": "BLOCKS_TEST_ENV=local tsx -C browser test/eks-compute-smoke.test.ts",
+    "test:e2e:sandbox": "BLOCKS_TEST_ENV=sandbox tsx -C browser test/eks-compute-smoke.test.ts"
+  },
+  "devDependencies": {
+    "@aws-cdk/lambda-layer-kubectl-v35": "^2.2.2"
+  }
+}
