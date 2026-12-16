@@ -87,7 +87,7 @@ export {
 // Resolve the owning backend root (BlocksStack/BlocksBackend), so a container
 // compute can create the shared VPC + ECS cluster once per backend at a fixed id
 // rather than once per compute or per stack.
-export { registerSharedConfig } from './config-registry.js';
+export { getConfigRevision, registerSharedConfig } from './config-registry.js';
 export { getBlocksRoot, getOrCreateOnRoot } from './root-registry.js';
 
 // Shared DynamoDB protection resolver for the CDK Blocks-provisioned DynamoDB
