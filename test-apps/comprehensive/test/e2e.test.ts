@@ -44,6 +44,7 @@ import { cronJobTests } from './cron-job.test.js';
 import { fileBucketTests } from './file-bucket.test.js';
 import { appSettingTests } from './app-setting.test.js';
 import { secretTests } from './secret.test.js';
+import { codeSandboxTests } from './code-sandbox.test.js';
 import { knowledgeBaseTests } from './knowledge-base.test.js';
 import { emailClientTests } from './email-client.test.js';
 import { rawRouteTests } from './raw-route.test.js';
@@ -358,6 +359,9 @@ appSettingTests(() => api);
 
 // Secret tests (separate file)
 secretTests(() => api);
+
+// CodeSandbox tests (separate file)
+codeSandboxTests(() => api);
 
 // Realtime tests (separate file)
 realtimeTests(() => api);

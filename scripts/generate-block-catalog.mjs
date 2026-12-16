@@ -53,6 +53,7 @@ const CATEGORY_BY_PACKAGE = {
 	'cron-job': 'compute',
 	agent: 'ai',
 	'knowledge-base': 'ai',
+	'code-sandbox': 'compute',
 	'app-setting': 'config',
 	secret: 'config',
 	auth: 'auth',

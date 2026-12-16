@@ -1,0 +1,62 @@
+{
+  "name": "@aws-cdk-blocks/bb-code-sandbox",
+  "version": "0.1.0",
+  "description": "Run untrusted code, builds and tests in isolated, short-lived sandboxes backed by Amazon Bedrock AgentCore Code Interpreter.",
+  "keywords": [
+    "cdk-blocks",
+    "sandbox",
+    "code-interpreter",
+    "code-execution",
+    "agentcore",
+    "agents"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/aws/cdk-blocks.git",
+    "directory": "packages/bb-code-sandbox"
+  },
+  "homepage": "https://github.com/aws/cdk-blocks/tree/main/packages/bb-code-sandbox#readme",
+  "bugs": {
+    "url": "https://github.com/aws/cdk-blocks/issues"
+  },
+  "author": "Amazon Web Services",
+  "license": "Apache-2.0",
+  "type": "module",
+  "files": [
+    "dist",
+    "README.md",
+    "DESIGN.md",
+    "src",
+    "LICENSE"
+  ],
+  "exports": {
+    ".": {
+      "browser": "./dist/index.browser.js",
+      "cdk": {
+        "types": "./dist/index.cdk.d.ts",
+        "default": "./dist/index.cdk.js"
+      },
+      "aws-runtime": "./dist/index.aws.js",
+      "types": "./dist/index.mock.d.ts",
+      "default": "./dist/index.mock.js"
+    }
+  },
+  "scripts": {
+    "prebuild": "node ../../scripts/generate-version.mjs CodeSandbox",
+    "build": "tsc --build",
+    "test": "node --test --test-concurrency=1 dist/*.test.js"
+  },
+  "dependencies": {
+    "@aws-cdk-blocks/core": "^1.0.1",
+    "@aws-sdk/client-bedrock-agentcore": "^3.1185.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^20.19.43",
+    "typescript": "^5.9.3"
+  },
+  "peerDependencies": {
+    "aws-cdk-lib": "^2.257.0",
+    "constructs": "^10.6.0"
+  }
+}
