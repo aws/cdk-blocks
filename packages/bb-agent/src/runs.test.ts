@@ -11,7 +11,7 @@ import { Agent, AgentErrors } from './index.mock.js';
 import { Agent as AwsAgent } from './agent.aws.js';
 import type { AgentTurnPayload } from './agent.js';
 import { handleInvocation, requestSchema } from './agentcore-invocation.js';
-import { DEFAULT_RUN_OWNER, isRunId, runIdFor, runSessionId } from './runs.js';
+import { DEFAULT_RUN_OWNER, isRunId, RUN_RETENTION_MS, runIdFor, runSessionId } from './runs.js';
 import type { AgentConfig, AgentRun } from './types.js';
 
 const canned = { deployed: { provider: 'canned' as const }, local: { provider: 'canned' as const } };
@@ -594,6 +594,76 @@ describe('headless runs: retries and races', () => {
 		assert.strictEqual(lost?.retryable, false);
 		assert.deepStrictEqual(await agent.submit('hi', { idempotencyKey: key }), { runId, created: false });
 		assert.strictEqual(agent.dispatched.length, 1);
+	});
+
+	test('a cancelled run whose runtime died ends cancelled, and a resubmit does not start it again', TIMEOUT, async () => {
+		const agent = new NoDispatchAgent(scope(), 'cl', { systemPrompt: 'test', inferenceOnly: true, model: canned, runs: { heartbeatSeconds: 0.05, lostAfterSeconds: 0.2, maxAttempts: 3 } });
+		const key = `job-${randomUUID()}`;
+		const { runId } = await agent.submit('hi', { idempotencyKey: key });
+		// A runtime that claimed the run and then died.
+		const store = runStore(agent);
+		const record = await store.get({ runId });
+		assert.ok(record);
+		const now = Date.now();
+		await store.put({ runId }, { ...record, status: 'running', claimId: 'dead', startedAt: now, heartbeatAt: now });
+		assert.strictEqual((await agent.cancelRun(runId))?.cancelRequested, true);
+		await sleep(250);
+		const run = await agent.getRun(runId);
+		assert.strictEqual(run?.status, 'cancelled', JSON.stringify(run));
+		assert.strictEqual(run?.cause, 'cancelled');
+		assert.strictEqual(run?.retryable, false);
+		assert.deepStrictEqual(await agent.submit('hi', { idempotencyKey: key }), { runId, created: false });
+		assert.strictEqual(agent.dispatched.length, 1, 'the cancelled run is not dispatched again');
+	});
+
+	test('a resubmit does not re-queue a lost run that has a cancel requested', TIMEOUT, async () => {
+		const agent = new NoDispatchAgent(scope(), 'cq', { systemPrompt: 'test', inferenceOnly: true, model: canned, runs: { heartbeatSeconds: 0.05, lostAfterSeconds: 0.2, maxAttempts: 3 } });
+		const key = `job-${randomUUID()}`;
+		const { runId } = await agent.submit('hi', { idempotencyKey: key });
+		// A record written before cancelled-on-lost existed: lost, retryable, and cancel requested.
+		const store = runStore(agent);
+		const record = await store.get({ runId });
+		assert.ok(record);
+		await store.put({ runId }, { ...record, status: 'failed', cause: 'lost', retryable: true, cancelRequested: true, endedAt: Date.now() });
+		assert.deepStrictEqual(await agent.submit('hi', { idempotencyKey: key }), { runId, created: false });
+		assert.strictEqual(agent.dispatched.length, 1);
+	});
+
+	test('every retried attempt gets the same timeoutMinutes', TIMEOUT, async () => {
+		const agent = new NoDispatchAgent(scope(), 'tm', { systemPrompt: 'test', inferenceOnly: true, model: canned, runs: { heartbeatSeconds: 0.05, lostAfterSeconds: 0.2, maxAttempts: 3 } });
+		const key = `job-${randomUUID()}`;
+		const { runId } = await agent.submit('hi', { idempotencyKey: key, timeoutMinutes: 1 });
+		const store = runStore(agent);
+		for (const attempt of [2, 3]) {
+			await sleep(250);
+			assert.strictEqual((await agent.getRun(runId))?.cause, 'lost');
+			assert.deepStrictEqual(await agent.submit('hi', { idempotencyKey: key, timeoutMinutes: 1 }), { runId, created: true });
+			const record = await store.get({ runId });
+			assert.ok(record && typeof record.deadlineAt === 'number' && typeof record.queuedAt === 'number');
+			assert.strictEqual(record.attempt, attempt);
+			assert.strictEqual(record.deadlineAt - record.queuedAt, 60_000, `attempt ${attempt} keeps a 1-minute timeout`);
+		}
+	});
+
+	test('the same idempotencyKey after the run expired, before the item is deleted, starts a new run', TIMEOUT, async () => {
+		const agent = new NoDispatchAgent(scope(), 'ex', { systemPrompt: 'test', inferenceOnly: true, model: canned, runs: fastRuns });
+		const key = `job-${randomUUID()}`;
+		const { runId } = await agent.submit('old', { idempotencyKey: key });
+		// Past its retention, but still stored: what DynamoDB holds until its TTL sweep deletes it.
+		const store = runStore(agent);
+		const record = await store.get({ runId });
+		assert.ok(record);
+		const createdAt = Date.now() - RUN_RETENTION_MS - 60_000;
+		await store.put({ runId }, { ...record, status: 'succeeded', createdAt, queuedAt: createdAt, endedAt: createdAt }, { expiresAt: new Date(createdAt + RUN_RETENTION_MS) });
+		assert.strictEqual(await agent.getRun(runId), null);
+
+		assert.deepStrictEqual(await agent.submit('new', { idempotencyKey: key }), { runId, created: true });
+		const run = await agent.getRun(runId);
+		assert.strictEqual(run?.status, 'queued', JSON.stringify(run));
+		assert.strictEqual(run?.attempt, 1);
+		assert.strictEqual(run?.input, 'new');
+		assert.strictEqual(agent.dispatched.length, 2);
+		assert.deepStrictEqual(await agent.submit('new', { idempotencyKey: key }), { runId, created: false }, 'the new run is now the answer');
 	});
 
 	test('a stale turn of attempt 1 neither aborts nor unregisters attempt 2', TIMEOUT, async () => {
