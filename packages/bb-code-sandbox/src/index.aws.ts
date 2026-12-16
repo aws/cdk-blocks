@@ -3,6 +3,7 @@
 
 import type { ScopeParent } from '@aws-cdk-blocks/core';
 import { blocksError, installClientUserAgent, registerSdkIdentifiers, Scope } from '@aws-cdk-blocks/core';
+import { refreshConfig } from '@aws-cdk-blocks/core/internal';
 import {
 	BedrockAgentCoreClient,
 	type CodeInterpreterResult,
@@ -238,10 +239,17 @@ export class CodeSandbox extends Scope {
 	 * The Code Interpreter id the CDK layer registered. Resolved at call time, so
 	 * constructing a CodeSandbox where the config isn't present (synth, client
 	 * generation) never throws.
+	 *
+	 * The config file is uploaded by a deployment that is not ordered before the
+	 * compute, so a compute that started during the deploy that added this
+	 * sandbox can hold the previous deploy's config, which has no id yet. A
+	 * missing id therefore reloads the config once (shared and rate limited per
+	 * process) before failing.
 	 */
-	#context(): SessionContext {
+	async #context(): Promise<SessionContext> {
 		const key = codeInterpreterIdConfigKey(this.fullId);
-		const interpreterId = process.env[key];
+		let interpreterId = process.env[key];
+		if (!interpreterId && (await refreshConfig().catch(() => false))) interpreterId = process.env[key];
 		if (!interpreterId) {
 			throw blocksError(
 				CodeSandboxErrors.NotSupported,
@@ -253,7 +261,7 @@ export class CodeSandbox extends Scope {
 
 	async open(options?: OpenSessionOptions): Promise<CodeSandboxSession> {
 		const minutes = resolveSessionTimeoutMinutes(options?.timeoutMinutes, this.#sessionTimeoutMinutes);
-		const ctx = this.#context();
+		const ctx = await this.#context();
 		const response = await ctx.client.send(
 			new StartCodeInterpreterSessionCommand({
 				codeInterpreterIdentifier: ctx.interpreterId,
@@ -268,7 +276,7 @@ export class CodeSandbox extends Scope {
 
 	async attach(sessionId: string): Promise<CodeSandboxSession | null> {
 		validateSessionId(sessionId);
-		const ctx = this.#context();
+		const ctx = await this.#context();
 		try {
 			const session = await ctx.client.send(
 				new GetCodeInterpreterSessionCommand({ codeInterpreterIdentifier: ctx.interpreterId, sessionId }),

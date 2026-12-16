@@ -13,8 +13,9 @@
  */
 import assert from 'node:assert/strict';
 import { afterEach, describe, mock, test } from 'node:test';
-import { isBlocksError, Scope } from '@aws-cdk-blocks/core';
+import { _resetConfigCache, isBlocksError, Scope } from '@aws-cdk-blocks/core';
 import { BedrockAgentCoreClient } from '@aws-sdk/client-bedrock-agentcore';
+import { S3Client } from '@aws-sdk/client-s3';
 import { CodeSandbox as AwsSandbox } from './index.aws.js';
 import { CodeSandboxErrors as BrowserErrors, CodeSandbox as BrowserSandbox } from './index.browser.js';
 import { CodeSandboxErrors as CdkErrors } from './index.cdk.js';
@@ -329,4 +330,30 @@ test('open: the session timeout reaches the SDK in seconds', async () => {
 test('AWS: a missing interpreter id is NotSupported, not a crash at construction', async () => {
 	const sandbox = new AwsSandbox(new Scope('root'), uniqueId());
 	await assert.rejects(sandbox.open(), (e: unknown) => isBlocksError(e, CodeSandboxErrors.NotSupported));
+});
+
+test('AWS: a missing interpreter id reloads the config once, for a compute that started with an older config', async () => {
+	const { sandbox, sent } = awsSandbox(happyPath({ exitCode: 0 }));
+	const key = codeInterpreterIdConfigKey(sandbox.fullId);
+	delete process.env[key];
+	// The config file now has the id: the compute's copy was loaded before this deploy uploaded it.
+	let reads = 0;
+	mock.method(S3Client.prototype, 'send', async () => {
+		reads++;
+		return { Body: { transformToString: async () => JSON.stringify({ [key]: 'ci-from-config' }) } };
+	});
+	_resetConfigCache();
+	process.env.BLOCKS_CONFIG_BUCKET = 'config-bucket';
+	process.env.BLOCKS_CONFIG_KEY = 'blocks-config.json';
+	try {
+		const session = await sandbox.open();
+		await session.close();
+		assert.equal(reads, 1);
+		assert.equal(sent[0].input.codeInterpreterIdentifier, 'ci-from-config');
+	} finally {
+		delete process.env.BLOCKS_CONFIG_BUCKET;
+		delete process.env.BLOCKS_CONFIG_KEY;
+		delete process.env[key];
+		_resetConfigCache();
+	}
 });
