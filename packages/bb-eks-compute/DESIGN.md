@@ -54,5 +54,16 @@ The pods run the container runtime in worker mode (`BLOCKS_SERVICE_MODE=worker`,
 - **Health.** An API pod has a readiness probe (see API namespaces). A pod that only runs jobs opens no readiness port, so it has no probe. Kubernetes restarts a container that exits, but nothing detects one that hangs; a liveness endpoint in the runtime would be needed for that.
 - **Installed once per cluster:** KEDA 2.21 from its Helm chart in the `keda` namespace (tested by KEDA on Kubernetes 1.34–1.36), waited on, so ScaledObjects apply against its CRDs. KEDA's operator reads queue attributes with its own role (`sts:AssumeRole`, `sts:TagSession` from `pods.eks.amazonaws.com`, limited to this account and region) through a Pod Identity association on `keda/keda-operator`, created before the chart. Each scaling compute grants that role `sqs:GetQueueAttributes` on the queues its queue-depth triggers read. The `TriggerAuthentication` uses `provider: aws` with `identityOwner: keda`.
 
+## Observability
+
+- **Container logs and pod metrics** come from the Amazon CloudWatch Observability add-on (`amazon-cloudwatch-observability`), installed with the cluster. Its Fluent Bit ships every container's output to `/aws/containerinsights/<cluster>/application`, and its agent publishes Container Insights metrics in the `ContainerInsights` namespace.
+  - The log group is created first, with the stack's `defaults.logRetention`, so the add-on writes to it rather than creating one that never expires. So are the `dataplane`, `host` and `performance` groups the add-on also writes, and all four are removed with the stack. It is one log group per cluster, not per compute as on ECS; a compute's widgets filter it by namespace and pod name.
+  - The agent's role (`CloudWatchAgentServerPolicy`) is reached through the add-on's Pod Identity association on `cloudwatch-agent`, and trusts `pods.eks.amazonaws.com` limited to this account and region.
+  - Application Signals, OTLP and the Prometheus monitor are off.
+- **Dashboard section:** pod CPU and memory utilization of the pod's limit (`pod_*_utilization_over_pod_limit`, since the plain metrics divide by the node's capacity) and container restarts (Container Insights, `PodName` = the Deployment's name), the API widgets once a namespace path is routed here (requests, 5xx, p99 latency, healthy pods), and recent errors from the compute's own pods (pod names matched as `<name>-<ReplicaSet hash>-<id>`, so a workload whose name starts with this one's isn't included) plus the cluster log group's volume.
+- **Tracing** is a no-op, as on the container compute.
+- Every role the compute creates carries `defaults.permissionsBoundary` and is reported in `blocks-iam.json` (tested).
+
 ## Not yet
-- Logs, traces and dashboard widgets.
+
+- Traces (on containers in general).

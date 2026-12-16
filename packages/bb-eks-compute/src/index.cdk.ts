@@ -30,8 +30,11 @@
  * - **Scaling** with KEDA on CPU, memory and queue depth, from the same
  *   `scaling` option and rules as the container compute.
  *
- * Not yet: logs, traces and dashboard widgets. Not reachable from the customer
- * surface: only direct construction builds one.
+ * - **Logs and metrics** through the Amazon CloudWatch Observability add-on, and
+ *   dashboard widgets from its Container Insights metrics.
+ *
+ * Not yet: traces. Not reachable from the customer surface: only direct
+ * construction builds one.
  *
  * @internal
  */
@@ -73,7 +76,7 @@ import type { IWidget } from 'aws-cdk-lib/aws-cloudwatch';
 import * as ec2 from 'aws-cdk-lib/aws-ec2';
 // The L1s come from aws-eks: aws-eks-v2 exports them only from aws-cdk-lib 2.268.0,
 // above this package's peer floor.
-import { CfnPodIdentityAssociation } from 'aws-cdk-lib/aws-eks';
+import { CfnAddon, CfnPodIdentityAssociation } from 'aws-cdk-lib/aws-eks';
 import * as eks from 'aws-cdk-lib/aws-eks-v2';
 import * as elbv2 from 'aws-cdk-lib/aws-elasticloadbalancingv2';
 import type { IRole } from 'aws-cdk-lib/aws-iam';
@@ -85,8 +88,16 @@ import {
 	ServicePrincipal,
 	SessionTagsPrincipal,
 } from 'aws-cdk-lib/aws-iam';
+import { LogGroup } from 'aws-cdk-lib/aws-logs';
 import type * as sqs from 'aws-cdk-lib/aws-sqs';
 import type { Construct } from 'constructs';
+import {
+	applicationLogGroupName,
+	buildEksApiWidgets,
+	buildEksHealthWidgets,
+	buildEksLoggingWidgets,
+	type EksWorkloadRef,
+} from './observability.js';
 import type { EksComputeProps } from './types.js';
 
 export type { EksComputeProps } from './types.js';
@@ -182,6 +193,9 @@ const CLUSTER_ROLE_POLICIES = [
 	'AmazonEKSNetworkingPolicy',
 ];
 
+/** The Container Insights log groups the add-on writes besides `application`. */
+const CONTAINER_INSIGHTS_LOG_STREAMS = ['dataplane', 'host', 'performance'];
+
 const CONFIG_ANNOTATION = 'cdk-blocks.aws/config-revision';
 
 /** Longest Kubernetes object name a DNS label allows. */
@@ -265,7 +279,13 @@ export class EksCompute extends ComputeBase {
 		return { path: this.node.path, kind: 'EKS compute', instance: 'pod' };
 	}
 	/** The API ingress, provisioned on the first {@link apiIngress} call. */
-	private apiIngressInfo?: ComputeApiIngress;
+	private apiIngressInfo?: {
+		readonly ingress: ComputeApiIngress;
+		readonly loadBalancer: elbv2.IApplicationLoadBalancer;
+		readonly targetGroup: elbv2.ApplicationTargetGroup;
+		/** The namespace paths routed here — the target group serves traffic once there is one. */
+		readonly routedPaths: string[];
+	};
 
 	constructor(scope: ScopeParent, id: string, options?: EksComputeProps) {
 		super(id, { parent: scope });
@@ -502,10 +522,14 @@ export class EksCompute extends ComputeBase {
 			}
 			this.apiIngressInfo = this.provisionApiIngress(this.cluster, vpcContext.vpc, vpcContext.computeSubnets);
 		}
-		return this.apiIngressInfo;
+		return this.apiIngressInfo.ingress;
 	}
 
-	private provisionApiIngress(cluster: eks.Cluster, vpc: ec2.IVpc, subnets: ec2.SubnetSelection): ComputeApiIngress {
+	private provisionApiIngress(
+		cluster: eks.Cluster,
+		vpc: ec2.IVpc,
+		subnets: ec2.SubnetSelection,
+	): NonNullable<EksCompute['apiIngressInfo']> {
 		const api = getOrCreateApiLoadBalancer(this, {
 			id: 'BlocksEksApiLoadBalancer',
 			vpc,
@@ -631,13 +655,20 @@ export class EksCompute extends ComputeBase {
 		);
 		(this.workload as eks.KubernetesManifest).node.addDependency(policies);
 
+		const routedPaths: string[] = [];
 		const routePath = (path: string) => {
 			// Named after the path alone on this load balancer's listener (see core's addApiRoute).
 			const rule = addApiRoute(this, api, path, targetGroup);
 			// Register pods only into a target group a rule forwards to.
 			binding.node.addDependency(rule);
+			routedPaths.push(path);
 		};
-		return { kind: 'load-balancer', loadBalancer: api.loadBalancer, port: api.port, vpc, subnets, routePath };
+		return {
+			ingress: { kind: 'load-balancer', loadBalancer: api.loadBalancer, port: api.port, vpc, subnets, routePath },
+			loadBalancer: api.loadBalancer,
+			targetGroup,
+			routedPaths,
+		};
 	}
 
 	/**
@@ -860,20 +891,36 @@ export class EksCompute extends ComputeBase {
 	}
 
 	protected applyTracing(): void {
-		// Traces for EKS (an ADOT collector) are a later observability task. No-op
-		// so enabling a Tracer doesn't fail on an EKS compute.
+		// Container tracing is a no-op on the container compute too (its ADOT
+		// story is open, see its DESIGN); EKS follows it, so enabling a Tracer
+		// doesn't fail on an EKS compute. The Tracer's runtime still logs.
 	}
 
-	protected healthWidgets(_region: string): IWidget[][] {
-		return [];
+	protected healthWidgets(region: string): IWidget[][] {
+		const ref = this.workloadRef();
+		if (!ref) return [];
+		const health = buildEksHealthWidgets(ref, region);
+		// API widgets once a namespace path is routed here (a target group's metrics
+		// need it attached to the load balancer, which its first rule does).
+		const api = this.apiIngressInfo;
+		return api && api.routedPaths.length > 0
+			? [...health, ...buildEksApiWidgets(api.loadBalancer, api.targetGroup, region)]
+			: health;
 	}
 
-	protected loggingWidgets(_region: string): IWidget[][] {
-		return [];
+	protected loggingWidgets(region: string): IWidget[][] {
+		const ref = this.workloadRef();
+		return ref ? buildEksLoggingWidgets(ref, region) : [];
 	}
 
 	protected tracingWidgets(_region: string): IWidget[][] {
 		return [];
+	}
+
+	/** Where this compute's pods report metrics and logs, once it is provisioned. */
+	private workloadRef(): EksWorkloadRef | undefined {
+		if (!this.cluster) return undefined;
+		return { clusterName: this.cluster.clusterName, namespace: NAMESPACE, workloadName: this.workloadName };
 	}
 
 	/**
@@ -938,6 +985,7 @@ export class EksCompute extends ComputeBase {
 				kubectlProviderOptions: { kubectlLayer: new KubectlV35Layer(root, 'BlocksEksKubectlLayer') },
 				role: Role.fromRoleArn(root, 'BlocksEksClusterRoleRef', clusterRole.roleArn, { mutable: false }),
 			});
+			this.addObservability(root, cluster);
 			return cluster;
 		});
 	}
@@ -965,6 +1013,59 @@ export class EksCompute extends ComputeBase {
 					],
 				}),
 		);
+	}
+
+	/**
+	 * Container logs and pod metrics for the cluster, set up with it: the Amazon
+	 * CloudWatch Observability add-on, whose Fluent Bit ships every container's
+	 * output to `/aws/containerinsights/<cluster>/application` and whose agent
+	 * publishes Container Insights metrics. Its log groups (`application`, and
+	 * the `dataplane`, `host` and `performance` ones the add-on also writes) are
+	 * created here first, with the stack's `defaults.logRetention` and removed
+	 * with the stack, so the add-on writes to them rather than creating ones that
+	 * never expire and outlive the cluster. The agent's role (CloudWatch Agent
+	 * permissions) is reached through Pod Identity on `amazon-cloudwatch/cloudwatch-agent`,
+	 * and trusts `pods.eks.amazonaws.com` limited to this account and region.
+	 * Application Signals, OTLP and the Prometheus monitor are turned off: the
+	 * runtime sends no traces there.
+	 */
+	private addObservability(root: Construct, cluster: eks.Cluster): void {
+		const logGroups = [
+			new LogGroup(root, 'BlocksEksApplicationLogs', {
+				logGroupName: applicationLogGroupName(cluster.clusterName),
+				retention: this.defaults.logRetention,
+				removalPolicy: cdk.RemovalPolicy.DESTROY,
+			}),
+			...CONTAINER_INSIGHTS_LOG_STREAMS.map(
+				(name) =>
+					new LogGroup(root, `BlocksEks${name[0].toUpperCase()}${name.slice(1)}Logs`, {
+						logGroupName: `/aws/containerinsights/${cluster.clusterName}/${name}`,
+						retention: this.defaults.logRetention,
+						removalPolicy: cdk.RemovalPolicy.DESTROY,
+					}),
+			),
+		];
+		const agentRole = new Role(root, 'BlocksEksCloudWatchAgentRole', {
+			description:
+				'CloudWatch agent and Fluent Bit in the AWS CDK Blocks EKS cluster: container logs and metrics',
+			assumedBy: new SessionTagsPrincipal(
+				new ServicePrincipal('pods.eks.amazonaws.com', {
+					conditions: sourceScopedConditions(cdk.Stack.of(root), 'eks', 'cluster/*'),
+				}),
+			),
+			managedPolicies: [ManagedPolicy.fromAwsManagedPolicyName('CloudWatchAgentServerPolicy')],
+		});
+		const addon = new CfnAddon(root, 'BlocksEksCloudWatchObservability', {
+			clusterName: cluster.clusterName,
+			addonName: 'amazon-cloudwatch-observability',
+			podIdentityAssociations: [{ serviceAccount: 'cloudwatch-agent', roleArn: agentRole.roleArn }],
+			configurationValues: JSON.stringify({
+				applicationSignals: { enabled: false },
+				otlp: { enabled: false },
+				otelPrometheusMonitor: { enabled: false },
+			}),
+		});
+		addon.node.addDependency(...logGroups);
 	}
 
 	/** The namespace every EKS compute's workload runs in, created once per cluster. */
