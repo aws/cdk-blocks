@@ -5,6 +5,7 @@ import type { StackProps } from 'aws-cdk-lib';
 import type { Construct } from 'constructs';
 import type { BlocksDefaults } from '../cdk/blocks-defaults.js';
 import { CORE_VERSION } from '../version.js';
+import type { ComputeType } from './compute-capabilities.js';
 import { OFFICIAL_BB_NAMES } from './official-bb-names.generated.js';
 export { OFFICIAL_BB_NAMES } from './official-bb-names.generated.js';
 import { duplicateLambdaEventHandlerError, lambdaEventHandlerKey } from './lambda-event-handlers.js';
@@ -56,7 +57,7 @@ export interface ScopeOptions {
    * structurally — anything whose `resolve()` yields a compute, which is what a
    * `Compute` block is — so this entry carries no CDK types.
    */
-  compute?: { resolve(): { readonly type: 'serverless' | 'container' } };
+  compute?: { resolve(): { readonly type: ComputeType } };
 }
 
 export type ScopeParent = Scope | { id: string };
@@ -217,7 +218,7 @@ export class Scope {
   private static _framework: string | undefined;
 
   /** The compute assigned on this scope by its `compute` option, resolved. */
-  #compute: { readonly type: 'serverless' | 'container' } | undefined;
+  #compute: { readonly type: ComputeType } | undefined;
 
   /**
    * The compute this scope's blocks run on outside CDK synth: the nearest
@@ -230,7 +231,7 @@ export class Scope {
    *
    * @internal
    */
-  get compute(): { readonly type: 'serverless' | 'container' } | undefined {
+  get compute(): { readonly type: ComputeType } | undefined {
     if (this.#compute) return this.#compute;
     return this.parent instanceof Scope ? this.parent.compute : undefined;
   }
