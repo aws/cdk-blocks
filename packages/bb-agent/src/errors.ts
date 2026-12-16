@@ -31,6 +31,8 @@ export const AgentErrors = {
 	ConversationNotFound: 'ConversationNotFoundException',
 	/** A usage precondition was violated (e.g. subscribe() with no channel, or a server method called without the caller's userId). */
 	InvalidUsage: 'InvalidUsageException',
+	/** A stored headless run record or run result could not be read (for example, it is not valid JSON). */
+	RunDataCorrupt: 'RunDataCorruptException',
 } as const;
 
 /** One of the `name` values in {@link AgentErrors}. */
