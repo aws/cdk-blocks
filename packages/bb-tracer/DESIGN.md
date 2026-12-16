@@ -73,6 +73,7 @@ When `enabled: false` is passed, `registerTracer` is not called — that Tracer 
 
 | Behavior Difference | Impact | Mitigation |
 |------------|--------|------------|
+| The mock warns when it drops an annotation; AWS drops it silently | `addAnnotation` with `NaN`, `±Infinity`, an object or an array logs a `console.warn` locally. Deployed, X-Ray drops the value with no message, so the warning never appears on AWS | Intentional: the mock is the dev-time surface where the problem can be surfaced. Validate values before annotating if a gap would matter in production |
 | `samplingRate` is mock-only (ignored in AWS) | Code relying on `samplingRate` to control production trace volume will not behave as expected | Documented in README and JSDoc. Production sampling is controlled by X-Ray sampling rules — this is the correct architecture (X-Ray rules are dynamic, per-service, and centrally managed) |
 | No X-Ray service map | Cannot visualize service dependencies locally | No mitigation — service map is an X-Ray console feature. Use sandbox testing for dependency visualization |
 | No cross-service trace propagation | Traces do not span across multiple Lambda invocations locally | No mitigation — trace propagation requires X-Ray daemon infrastructure |
