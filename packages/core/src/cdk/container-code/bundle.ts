@@ -28,16 +28,19 @@ import { fileURLToPath } from 'node:url';
  * stock public Node image directly (`fromRegistry`, no image build), and a task
  * command override runs `bootstrap.mjs`, which downloads `main.js`/`worker.js`
  * from this asset's S3 location at boot and execs them. Nothing here needs the
- * Docker daemon — synth only shells out to esbuild. See `index.cdk.ts` for how
- * the asset + command override are wired, and `bootstrap.mjs` for the fetch.
+ * Docker daemon — synth only shells out to esbuild. See `code-delivery.ts` and
+ * each container-based compute for how the asset + command override are wired,
+ * and `bootstrap.mjs` for the fetch.
  * ─────────────────────────────────────────────────────────────────────────────
  */
-import { CONTAINER_SERVES_API_ENV } from '@aws-cdk-blocks/core/cdk/internal';
 import { buildSync } from 'esbuild';
+import { CONTAINER_SERVES_API_ENV } from '../../constants.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-/** bb-container-compute package root (dist/.. == package dir), esbuild's resolution base. */
-const PKG_ROOT = join(__dirname, '..');
+/** Core's package root (dist/cdk/container-code/../../.. == package dir), esbuild's resolution base. */
+const PKG_ROOT = join(__dirname, '..', '..', '..');
+/** The committed bootstrap, shipped in core's `src` (tsc does not copy `.mjs` into `dist`). */
+const BOOTSTRAP_SOURCE = join(PKG_ROOT, 'src', 'cdk', 'container-code', 'bootstrap.mjs');
 
 /**
  * `import.meta.url` shim for the CJS bundle: any transitively-bundled code that
@@ -104,7 +107,12 @@ export function bundleContainerAsset(backendModulePath: string, outDir: string):
 	} satisfies Partial<Parameters<typeof buildSync>[0]>;
 
 	buildSync({
-		stdin: { contents: containerMainEntry(backendModulePath), resolveDir: PKG_ROOT, sourcefile: '__container_main.mjs', loader: 'js' },
+		stdin: {
+			contents: containerMainEntry(backendModulePath),
+			resolveDir: PKG_ROOT,
+			sourcefile: '__container_main.mjs',
+			loader: 'js',
+		},
 		outfile: join(outDir, 'main.js'),
 		...shared,
 	});
@@ -139,7 +147,7 @@ export function bundleContainerAsset(backendModulePath: string, outDir: string):
 	// container's command override can run it from the pulled asset. No esbuild:
 	// it must use ONLY Node built-ins (no @aws-cdk-blocks/*, no SDK), because it runs
 	// before the app bundles exist on disk.
-	copyFileSync(join(PKG_ROOT, 'src', 'bootstrap.mjs'), join(outDir, 'bootstrap.mjs'));
+	copyFileSync(BOOTSTRAP_SOURCE, join(outDir, 'bootstrap.mjs'));
 
 	return outDir;
 }

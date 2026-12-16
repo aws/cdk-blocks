@@ -91,7 +91,6 @@
     "@types/cross-spawn": "^6.0.6",
     "@types/http-proxy": "^1.17.17",
     "@types/node": "^20.19.43",
-    "esbuild": "^0.28.2",
     "typescript": "^5.9.3",
     "unctx": "^2.5.0"
   },
@@ -111,6 +110,7 @@
     "@smithy/types": "^4.19.0",
     "ci-info": "^4.4.0",
     "cross-spawn": "^7.1.2",
+    "esbuild": "^0.28.2",
     "http-proxy": "^1.18.1"
   },
   "peerDependencies": {
