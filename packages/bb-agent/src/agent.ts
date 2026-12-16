@@ -1632,8 +1632,15 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 			// The idempotency key was used before: that submission's run is the answer, unless it
 			// died of an infrastructure failure and has attempts left.
 			const next = await this.retryRun(runId, payloadHash);
-			if (next === undefined) return { runId, created: false };
-			attempt = next;
+			if (next === 'missing') {
+				// The write saw a run that reads no longer see: past its retention, not yet deleted.
+				// Start a new run in its place.
+				if (!(await this.replaceExpiredRun(runId, record))) return { runId, created: false };
+			} else if (next === undefined) {
+				return { runId, created: false };
+			} else {
+				attempt = next;
+			}
 		}
 
 		try {
@@ -1658,15 +1665,48 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 	}
 
 	/**
+	 * A repeated idempotent submit whose key's run is past its retention but not yet deleted by
+	 * DynamoDB: the write of the new run fails on the stored item while reads no longer see it.
+	 * Write `record` in its place and return true; false when a live run is the answer, or a
+	 * concurrent submit replaced the expired run first.
+	 */
+	private async replaceExpiredRun(runId: string, record: RunRecord): Promise<boolean> {
+		const runs = this.requireRuns('submit');
+		const stale = await runs.get({ runId }, { includeExpired: true });
+		// A live run (one a concurrent submit just wrote, say) is the answer to the repeat, never replaced.
+		if (stale && runExpiry(stale).getTime() > Date.now()) return false;
+		try {
+			if (stale) {
+				// Conditional writes still see the expired item, so match it exactly: a concurrent
+				// submit that replaced it first makes this write fail, and only that submit dispatches.
+				await runs.put({ runId }, record, {
+					ifFieldEquals: { createdAt: stale.createdAt, attempt: stale.attempt, status: stale.status, updatedAt: stale.updatedAt },
+					expiresAt: runExpiry(record),
+				});
+			} else {
+				// DynamoDB deleted it between the reads.
+				await runs.put({ runId }, record, { ifNotExists: true, expiresAt: runExpiry(record) });
+			}
+			return true;
+		} catch (err) {
+			if (!isBlocksError(err, KVStoreErrors.ConditionalCheckFailed)) throw err;
+			return false;
+		}
+	}
+
+	/**
 	 * A repeated idempotent submit: re-queue the run as its next attempt when it ended retryable
 	 * (`'lost'` or `'dispatch'`) with attempts left, and return that attempt; otherwise undefined
-	 * (the existing run is the answer). Throws InvalidUsage when the repeat's payload differs.
+	 * (the existing run is the answer), or `'missing'` when no live record is found (see
+	 * {@link replaceExpiredRun}). Throws InvalidUsage when the repeat's payload differs.
 	 */
-	private async retryRun(runId: string, payloadHash: string): Promise<number | undefined> {
+	private async retryRun(runId: string, payloadHash: string): Promise<number | 'missing' | undefined> {
 		const maxAttempts = this.runsConfig?.maxAttempts ?? 1;
 		const { record, written } = await this.transitionRun(runId, (current) => {
 			if (current.payloadHash !== payloadHash) return null;
 			if (!TERMINAL_RUN_STATUSES.has(current.status) || current.retryable !== true || current.attempt >= maxAttempts) return null;
+			// A run someone asked to cancel is never started again, whatever ended its last attempt.
+			if (current.cancelRequested) return null;
 			const now = Date.now();
 			// A fresh attempt: the outcome fields of the previous one are cleared (an `undefined` field
 			// is dropped from the stored record), and the attempt gets the run's timeout anew. The
@@ -1675,7 +1715,9 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 				status: 'queued',
 				attempt: current.attempt + 1,
 				queuedAt: now,
-				deadlineAt: current.deadlineAt === undefined ? undefined : now + (current.deadlineAt - current.createdAt),
+				// The timeout is measured from this attempt's queue time, which every attempt resets
+				// (createdAt never moves, so measuring from it would grow the timeout each retry).
+				deadlineAt: current.deadlineAt === undefined ? undefined : now + (current.deadlineAt - current.queuedAt),
 				cancelRequested: false,
 				claimId: undefined,
 				startedAt: undefined,
@@ -1689,7 +1731,7 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 				usage: undefined,
 			};
 		});
-		if (!record) return undefined;
+		if (!record) return 'missing';
 		if (record.payloadHash !== payloadHash) {
 			throw blocksAgentError(AgentErrors.InvalidUsage, 'submit() idempotencyKey was already used with a different input or context.');
 		}
@@ -1881,6 +1923,9 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 		// A retried attempt is measured from when it was queued, not from the run's creation.
 		const lastSignOfLife = record.status === 'running' ? (record.heartbeatAt ?? record.startedAt ?? record.queuedAt) : record.queuedAt;
 		if (now - lastSignOfLife > this.runsConfig.lostAfterMs) {
+			// A cancel was asked for and the runner died before it could honour it: the run ends
+			// cancelled, never lost and retryable, so a resubmit cannot start it again.
+			if (record.cancelRequested) return { status: 'cancelled', cause: 'cancelled', retryable: false, endedAt: now };
 			const error = record.status === 'running' ? 'Run stopped sending heartbeats.' : 'Run never started.';
 			return { status: 'failed', cause: 'lost', retryable: record.attempt < this.runsConfig.maxAttempts, error, endedAt: now };
 		}
