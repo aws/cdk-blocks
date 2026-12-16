@@ -16,11 +16,13 @@ import { join } from 'node:path';
 import { test, describe } from 'node:test';
 import assert from 'node:assert';
 import * as cdk from 'aws-cdk-lib';
+import { RetentionDays } from 'aws-cdk-lib/aws-logs';
 import { BlocksStack, BlocksPresets } from '@aws-cdk-blocks/core/cdk';
 import { assertEveryRoleBoundedAndReported, GUARD_BOUNDARY } from '@aws-cdk-blocks/core/cdk/internal';
 import { LambdaCompute } from '@aws-cdk-blocks/bb-lambda-compute/cdk';
 import { ContainerCompute } from '@aws-cdk-blocks/bb-container-compute/cdk';
-import { Compute } from './index.cdk.js';
+import { EksCompute } from '@aws-cdk-blocks/bb-eks-compute/cdk';
+import { Compute, type ComputeProps } from './index.cdk.js';
 
 /** A minimal stub compute so BlocksStack.create wires a default without pulling the real one. */
 function stubFactory(root: unknown): unknown {
@@ -65,6 +67,34 @@ describe('Compute — explicit type selection', () => {
 		const stack = await makeStack();
 		const c = new Compute(stack as never, 'worker2', { type: 'container', size: { vcpu: 2, memory: 4096 } });
 		assert.strictEqual(c.resolve().vcpu, 2);
+	});
+
+	test("type: 'kubernetes' owns an EksCompute backing", async () => {
+		const stack = await makeStack();
+		const c = new Compute(stack as never, 'pods', { type: 'kubernetes', size: { vcpu: 2, memory: 4096 } });
+		assert.ok(EksCompute.isEksCompute(c.resolve()), 'backing should be an EksCompute');
+		assert.ok(!ContainerCompute.isContainerCompute(c.resolve()), 'backing should not be a ContainerCompute');
+		assert.strictEqual(c.resolve().type, 'kubernetes');
+		// The pod size reaches the backing, which AsyncJob reads for per-CPU concurrency.
+		assert.strictEqual(c.resolve().vcpu, 2);
+	});
+
+	test("type: 'kubernetes' has no logRetention, in the types and at synth", async () => {
+		const stack = await makeStack();
+		assert.throws(
+			// @ts-expect-error: a kubernetes compute logs to the shared Container Insights group.
+			() => new Compute(stack as never, 'pods-retention', { type: 'kubernetes', logRetention: 7 }),
+			/a 'kubernetes' compute has no logRetention/,
+		);
+		// Reading it from any ComputeProps still compiles, and is undefined on kubernetes.
+		const retentionOf = (props: ComputeProps) => props.logRetention;
+		assert.strictEqual(retentionOf({ type: 'kubernetes' }), undefined);
+		assert.strictEqual(retentionOf({ type: 'container', logRetention: RetentionDays.ONE_WEEK }), 7);
+		// A non-literal kubernetes options object with a retention doesn't type-check either.
+		const pods = { type: 'kubernetes' as const, logRetention: RetentionDays.ONE_WEEK };
+		// @ts-expect-error: logRetention is `never` on a kubernetes compute.
+		const assigned: ComputeProps = pods;
+		assert.ok(assigned);
 	});
 });
 

@@ -113,7 +113,7 @@ export class AsyncJob<T = unknown> extends BuildingBlockScope {
 		if (!onLambda && !onContainer) {
 			throw blocksError(
 				AsyncJobErrors.UnsupportedCompute,
-				`AsyncJob "${this.fullId}" supports only a Lambda or container compute.`,
+				`AsyncJob "${this.fullId}" supports only a Lambda, container or kubernetes compute.`,
 			);
 		}
 
@@ -126,7 +126,7 @@ export class AsyncJob<T = unknown> extends BuildingBlockScope {
 		if (!onContainer && (options as { maxConcurrencyPerCPU?: number }).maxConcurrencyPerCPU !== undefined) {
 			throw blocksError(
 				AsyncJobErrors.InvalidOption,
-				`AsyncJob "${this.fullId}": maxConcurrencyPerCPU applies only to a container compute.`,
+				`AsyncJob "${this.fullId}": maxConcurrencyPerCPU applies only to a container or kubernetes compute.`,
 			);
 		}
 

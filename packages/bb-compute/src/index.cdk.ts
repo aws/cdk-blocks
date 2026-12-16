@@ -11,6 +11,7 @@
  * ```ts
  * const api    = new Compute(scope, 'api', { type: 'serverless', memory: 512 });
  * const worker = new Compute(scope, 'worker', { type: 'container', size: { vcpu: 1, memory: 2048 } });
+ * const pods   = new Compute(scope, 'pods', { type: 'kubernetes', size: { vcpu: 1, memory: 2048 } });
  *
  * const jobs = new AsyncJob(scope, 'jobs', { compute: worker, handler });
  * ```
@@ -20,6 +21,7 @@ import type { ComputeBase, ComputeProvider } from '@aws-cdk-blocks/core/cdk/inte
 import { BuildingBlockScope } from '@aws-cdk-blocks/core/cdk';
 import { LambdaCompute } from '@aws-cdk-blocks/bb-lambda-compute/cdk';
 import { ContainerCompute } from '@aws-cdk-blocks/bb-container-compute/cdk';
+import { EksCompute } from '@aws-cdk-blocks/bb-eks-compute/cdk';
 import type { ComputeProps } from './types.js';
 
 export type { ComputeProps } from './types.js';
@@ -27,7 +29,7 @@ export type { ComputeProps } from './types.js';
 /**
  * A compute defined by an explicit `type`. `Compute` is a Building Block that
  * **owns** the concrete backing compute (`LambdaCompute` for `serverless`,
- * `ContainerCompute` for `container`) and exposes it via {@link resolve}, so it
+ * `ContainerCompute` for `container`, `EksCompute` for `kubernetes`) and exposes it via {@link resolve}, so it
  * satisfies {@link ComputeProvider} — a workload given a `Compute` resolves to
  * the real, branded backing the framework wires against. The customer reaches
  * for `Compute`; the backing types are internal.
@@ -49,25 +51,42 @@ export class Compute<K extends ComputeType = ComputeType> extends BuildingBlockS
 
 	constructor(scope: ScopeParent, id: string, props: ComputeProps & { type: K }) {
 		super(id, { parent: scope, vpc: {} });
-		const { logRetention } = props;
 		// Narrow against the plain discriminated union: the `& { type: K }` on the
 		// public signature (which carries the kind for compute-conditional options)
 		// defeats TS's discrimination on `props.type`, so re-bind to `ComputeProps`
 		// to recover per-arm field narrowing below.
 		const p: ComputeProps = props;
+		// The types make `logRetention` a `never` on a `kubernetes` compute; refuse it from
+		// plain JavaScript too rather than drop a retention set for compliance.
+		if (p.type === 'kubernetes' && p.logRetention !== undefined) {
+			throw new Error(
+				`Compute '${this.node.path}': a 'kubernetes' compute has no logRetention. Its pods log to the ` +
+					"cluster's Container Insights log group, which keeps the stack-wide defaults.logRetention.",
+			);
+		}
 		this.#backing =
 			p.type === 'container'
 				? new ContainerCompute(this, 'backing', {
 						size: p.size,
 						scaling: p.scaling,
 						image: p.image,
-						logRetention,
+						logRetention: p.logRetention,
 					})
-				: new LambdaCompute(this, 'backing', {
-						memory: p.memory,
-						maxTimeoutSeconds: p.maxTimeoutSeconds,
-						logRetention,
-					});
+				: p.type === 'kubernetes'
+					? // Pods on the backend's EKS Auto Mode cluster. Logs go to the
+						// cluster's Container Insights log group, which keeps the stack's
+						// `defaults.logRetention`, so this type has no per-compute `logRetention`.
+						new EksCompute(this, 'backing', {
+							cpu: p.size?.vcpu,
+							memoryMiB: p.size?.memory,
+							scaling: p.scaling,
+							image: p.image,
+						})
+					: new LambdaCompute(this, 'backing', {
+							memory: p.memory,
+							maxTimeoutSeconds: p.maxTimeoutSeconds,
+							logRetention: p.logRetention,
+						});
 	}
 
 	/**

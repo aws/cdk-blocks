@@ -33,6 +33,7 @@ type Payload = { to: string };
 // contract the options union keys on. (Declared, not constructed — this is a
 // type test; the real `Compute`/`ContainerCompute` satisfy `ComputeProvider<K>`.)
 declare const container: ComputeProvider<'container'>;
+declare const kubernetes: ComputeProvider<'kubernetes'>;
 declare const serverless: ComputeProvider<'serverless'>;
 // A StandardSchemaV1 for the primary path: T is inferred FROM the schema, so no
 // explicit type parameter is supplied — the main way customers set a payload type.
@@ -47,6 +48,19 @@ function schemaOnContainerWithKnob() {
 	new AsyncJob(scope, 'j0a', {
 		schema,
 		compute: container,
+		handler: async (_p: Payload) => {},
+		maxConcurrencyPerCPU: 4,
+	});
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// (0a') schema + kubernetes + knob — MUST COMPILE: pods drain jobs like a
+//       container, and the knob scales by the pod's vCPU.
+// ─────────────────────────────────────────────────────────────────────────────
+function schemaOnKubernetesWithKnob() {
+	new AsyncJob(scope, 'j0k', {
+		schema,
+		compute: kubernetes,
 		handler: async (_p: Payload) => {},
 		maxConcurrencyPerCPU: 4,
 	});
@@ -140,6 +154,7 @@ function explicitPayloadOnServerless() {
 
 export {
 	schemaOnContainerWithKnob,
+	schemaOnKubernetesWithKnob,
 	schemaOnServerlessWithKnobIsError,
 	explicitPayloadOnContainer,
 	explicitPayloadOnContainerWithKnob,

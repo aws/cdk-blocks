@@ -22,6 +22,8 @@ export {
 	type ContainerComputeOptions,
 	type ContainerScaling,
 	type ContainerSize,
+	type KubernetesComputeOptions,
+	type KubernetesSize,
 	LAMBDA_MAX_TIMEOUT_SECONDS,
 	resolvePerInstanceConcurrency,
 	type ScalingSignal,
