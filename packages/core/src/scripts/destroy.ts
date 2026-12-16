@@ -371,10 +371,15 @@ export async function destroy(options: DestroyOptions) {
       // Read only from a stack that is there, with the destroy's credentials; a failed read means no sites.
       const credentials = deploymentClientCredentials(target);
       let sites: AmplifySiteSpec[] = [];
-      if (inVerifiedAccount(app, account) && (await exists(app)) === true) {
+      // Undefined when the stack's outputs couldn't be read: then whether it owns an Amplify app is unknown.
+      let sitesRead: AmplifySiteSpec[] | undefined = [];
+      const appExists = inVerifiedAccount(app, account) && (await exists(app)) === true;
+      if (appExists) {
         try {
           sites = sitesFromOutputs(await deployedStackOutputs(app.stackName, app.region ?? target.region ?? undefined, credentials));
+          sitesRead = sites;
         } catch (error) {
+          sitesRead = undefined;
           log.warn(
             `⚠️  Could not read the Amplify sites of ${app.stackName} (${error instanceof Error ? error.message : String(error)}); ` +
               'any variables the stack set through the Amplify API stay. Remove them with aws amplifygen3 var.',
@@ -385,12 +390,14 @@ export async function destroy(options: DestroyOptions) {
       // Production's stack owns the app: deleting it deletes preview and every custom environment
       // with it, under their own stacks. Those stacks go first. An existing app, or one the stack
       // keeps (removalPolicy RETAIN), isn't deleted, so nothing is in the way.
-      if (!getAmplifyEnvironment() && sites.some((s) => s.environment === 'production' && !s.existingApp && !s.kept)) {
-        const blocked = productionDestroyBlockers(
-          app.stackName,
-          await environmentStacks(app.stackName, app.region ?? target.region ?? undefined, credentials),
-          options.invocation,
-        );
+      // A failed read of the outputs doesn't skip the check.
+      if (appExists && !getAmplifyEnvironment()) {
+        const blocked = await productionDestroyRefusal({
+          productionStack: app.stackName,
+          sites: sitesRead,
+          listEnvStacks: () => environmentStacks(app.stackName, app.region ?? target.region ?? undefined, credentials),
+          invocation: options.invocation,
+        });
         if (blocked) throw new Error(blocked);
       }
 
@@ -555,6 +562,40 @@ async function environmentStacks(
     cfn.destroy();
   }
   return [...new Set(found)].sort();
+}
+
+const ACCESS_DENIED = /^AccessDenied(Exception)?$|^UnauthorizedOperation$/;
+
+/**
+ * Why production's destroy must not go ahead, or undefined. It checks for the
+ * other environments' stacks when the stack owns its Amplify app (a production
+ * site that isn't an existing app or kept), and also when `sites` is undefined
+ * (the stack's outputs couldn't be read). Without permission to list the
+ * stacks, it refuses and names the permission. Exported for tests.
+ */
+export async function productionDestroyRefusal(o: {
+  productionStack: string;
+  sites: AmplifySiteSpec[] | undefined;
+  listEnvStacks: () => Promise<string[]>;
+  invocation?: string;
+}): Promise<string | undefined> {
+  const ownsApp = o.sites === undefined || o.sites.some((s) => s.environment === 'production' && !s.existingApp && !s.kept);
+  if (!ownsApp) return undefined;
+  let envStacks: string[];
+  try {
+    envStacks = await o.listEnvStacks();
+  } catch (error) {
+    const { name, message } = error instanceof Error ? error : { name: '', message: String(error) };
+    const denied = ACCESS_DENIED.test(name) || /not authorized to perform: cloudformation:ListStacks/.test(message);
+    return [
+      `Nothing was deleted. Before destroying ${o.productionStack}, which can own an Amplify app with other environments in it, the destroy checks that ` +
+        `no other environment's stack (${envStackPrefix(o.productionStack)}<name>) still exists, and ${denied ? 'these credentials may not list stacks' : `listing the stacks failed: ${message}`}.`,
+      denied
+        ? '  Allow cloudformation:ListStacks for this identity, then run the destroy again.'
+        : '  Run the destroy again; if it keeps failing, check the network and the credentials.',
+    ].join('\n');
+  }
+  return productionDestroyBlockers(o.productionStack, envStacks, o.invocation);
 }
 
 /**

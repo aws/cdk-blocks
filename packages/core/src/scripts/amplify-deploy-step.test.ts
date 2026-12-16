@@ -17,7 +17,7 @@ import {
 	siteOnlyStep,
 } from './amplify-deploy-step.js';
 import type { SiteDeployResult } from './amplify-site.js';
-import { productionDestroyBlockers, siteAfterDestroy } from './destroy.js';
+import { productionDestroyBlockers, productionDestroyRefusal, siteAfterDestroy } from './destroy.js';
 
 const site = (o: Partial<AmplifySiteSpec> = {}): AmplifySiteSpec => ({
 	v: 1,
@@ -158,5 +158,35 @@ describe('npm run deploy with Amplify sites', () => {
 		assert.match(m, /these environments still have their stacks: app-1a2b-env-preview, app-1a2b-env-staging/);
 		assert.match(m, /Nothing was deleted/);
 		assert.match(m, /\n  BLOCKS_AMPLIFY_ENV=preview npm run destroy\n  BLOCKS_AMPLIFY_ENV=staging npm run destroy$/);
+	});
+
+	test("production's destroy checks the other environments' stacks even when the outputs couldn't be read", async () => {
+		let listed = 0;
+		const listEnvStacks = async () => {
+			listed++;
+			return ['app-1a2b-env-preview'];
+		};
+		const base = { productionStack: 'app-1a2b-prod', listEnvStacks };
+		assert.match((await productionDestroyRefusal({ ...base, sites: undefined })) ?? '', /BLOCKS_AMPLIFY_ENV=preview npm run destroy/);
+		assert.match((await productionDestroyRefusal({ ...base, sites: [site()] })) ?? '', /still has its stack/);
+		// An existing app, a kept one, or no Amplify site: the app isn't deleted, so nothing is listed.
+		listed = 0;
+		for (const sites of [[site({ existingApp: true })], [site({ kept: true })], []]) {
+			assert.strictEqual(await productionDestroyRefusal({ ...base, sites }), undefined);
+		}
+		assert.strictEqual(listed, 0);
+	});
+
+	test('without permission to list stacks, production\'s destroy refuses and names cloudformation:ListStacks', async () => {
+		const denied = async (): Promise<string[]> => {
+			throw Object.assign(new Error('User: x is not authorized to perform: cloudformation:ListStacks'), { name: 'AccessDenied' });
+		};
+		const m = (await productionDestroyRefusal({ productionStack: 'app-1a2b-prod', sites: [site()], listEnvStacks: denied })) ?? '';
+		assert.match(m, /^Nothing was deleted\./);
+		assert.match(m, /Allow cloudformation:ListStacks/);
+		const other = async (): Promise<string[]> => {
+			throw new Error('socket hang up');
+		};
+		assert.match((await productionDestroyRefusal({ productionStack: 'app-1a2b-prod', sites: undefined, listEnvStacks: other })) ?? '', /listing the stacks failed: socket hang up/);
 	});
 });

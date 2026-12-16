@@ -481,6 +481,60 @@ describe('Amplify site deploy', () => {
 		);
 	});
 
+	test('a deploy that supersedes ours is still found when its deployment appears about 2 minutes later (a large upload)', async () => {
+		const f = new FakeAmplify();
+		f.buildPolls = 3;
+		let clock = 1_000_000;
+		let cancelledAt: number | undefined;
+		f.onPoll = (x) => {
+			x.deployments.at(-1)!.Status = 'CANCELLED';
+			cancelledAt = clock;
+			x.onPoll = undefined;
+		};
+		const list = f.listDeployments.bind(f);
+		let added = false;
+		f.listDeployments = async (a?: string, e?: string, newerThan?: Date) => {
+			if (!added && cancelledAt !== undefined && clock - cancelledAt >= 120_000) {
+				added = true;
+				f.add({ DeploymentId: 'newer', Description: marker(STACK, 'ffff'), Status: 'BUILDING', CreatedAt: new Date(clock) });
+			}
+			return list(a, e, newerThan);
+		};
+		await assert.rejects(
+			deploySite(spec(), {
+				stack: STACK,
+				projectRoot: project,
+				api: f,
+				log: () => {},
+				sleep: async (ms) => {
+					clock += ms;
+				},
+				now: () => clock,
+				pollMs: 0,
+			}),
+			(e: Error) => e instanceof SiteSupersededError && /deployment newer/.test(e.message),
+		);
+	});
+
+	test("a deployment of this stack created at the same moment as ours isn't taken for the one that superseded it", async () => {
+		const f = new FakeAmplify();
+		const now = 5_000_000;
+		f.add({ DeploymentId: 'same', Description: marker(STACK, 'eeee'), Status: 'FAILED', CreatedAt: new Date(now) });
+		const real = f.createDeployment.bind(f);
+		f.createDeployment = async (...a: Parameters<FakeAmplify['createDeployment']>) => {
+			const d = await real(...a);
+			f.deployments = f.deployments.filter((x) => x.DeploymentId !== d.DeploymentId);
+			return { DeploymentId: d.DeploymentId, Status: d.Status, DeploymentArn: d.DeploymentArn };
+		};
+		// An API that ignores newerThan: the step's own comparison must be strict.
+		const list = f.listDeployments.bind(f);
+		f.listDeployments = async (a?: string, e?: string) => list(a, e);
+		await assert.rejects(
+			deploySite(spec(), { stack: STACK, projectRoot: project, api: f, log: () => {}, sleep: async () => {}, pollMs: 0, now: () => now }),
+			(e: Error) => e instanceof SiteBuildError && /deleted outside this deploy/.test(e.message),
+		);
+	});
+
 	test('while ours builds, the deployments are read only back to ours', async () => {
 		const f = new FakeAmplify();
 		for (let i = 0; i < 5; i++) f.add({ DeploymentId: `old${i}`, Description: marker(STACK, `k${i}`), Status: 'FAILED' });

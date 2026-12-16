@@ -70,7 +70,9 @@ export function amplifySiteApi(region: string, credentials: DeploymentClientCred
 			allPages(async (NextToken) => {
 				const r = await client.send(new ListDeploymentsForEnvironmentCommand({ AppName, EnvironmentName, NextToken }));
 				const page = r.Deployments ?? [];
-				// Newest first: once a page reaches back past `newerThan`, the later pages are older still.
+				// Amplify lists an environment's deployments newest first (not documented; seen live on
+				// 2026-12-16). Once a page reaches back past `newerThan`, the later
+				// pages are older still.
 				const done = newerThan ? page.some((d) => (d.CreatedAt?.getTime() ?? 0) <= newerThan.getTime()) : false;
 				return {
 					next: done ? undefined : r.NextToken,
