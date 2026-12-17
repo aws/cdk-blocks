@@ -195,8 +195,9 @@ export function failedCreateNote(
 			`⚠️  The rollback of ${stack.stackName} did not delete ${total} that this deploy had started to create,`,
 			'   because the removal policy is RETAIN (CloudFormation reports DELETE_SKIPPED):',
 			...names,
-			`   The next \`${invocation}\` creates the stack again, and fails with "already exists" on each of them`,
-			'   whose name the app fixes, such as a database cluster, a table or a FileBucket bucket.',
+			`   The next \`${invocation}\` creates the stack again, and fails with "already exists" only on those`,
+			'   whose name the app fixes, such as a database cluster, a table or a FileBucket bucket. The others, such as',
+			'   IAM roles with generated names, do not block it, but stay in the account until you delete them.',
 			...(inspect.length > 0
 				? [
 						'   Before you deploy again, look at each one, for example when it was created or which stack its tags name:',

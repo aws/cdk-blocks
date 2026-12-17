@@ -377,6 +377,23 @@ describe('npm run deploy with Amplify sites', () => {
 		}
 	});
 
+	test("the hint matches what CloudFormation prints for a kept app: 'Resource \"<name>\" already exists'", () => {
+		// The line cdk deploy printed in a live run (app cfnspike52 kept by a destroy, then deployed again).
+		const line =
+			'cfnspike52-18be0a-prod | 58/65 | 2:29:08 PM | CREATE_FAILED           | AWS::AmplifyGen3::App       | Hosting/App (HostingAppD21D0D36) ' +
+			'Resource handler returned message: "Resource "cfnspike52" already exists" (RequestToken: c40e4057-671a-f370-fc32-2fc469757197, HandlerErrorCode: AlreadyExists)';
+		const sites = [{ app: 'cfnspike52', environment: 'production', region: 'us-east-2', existingApp: false }];
+		const hint = amplifyAppExistsHint(`some earlier line\n${line}\nmore`, sites) ?? '';
+		assert.match(hint, /The Amplify app cfnspike52 already exists/);
+		assert.match(hint, /aws amplifygen3 app delete --app cfnspike52 --region us-east-2/);
+		// The same text in an error message, with escaped quotes.
+		assert.match(amplifyAppExistsHint(JSON.stringify(line), sites) ?? '', /app delete --app cfnspike52 /);
+		// An environment, and another resource type's "already exists" on another line: not an app.
+		const env = [{ app: 'cfnspike52', environment: 'staging', region: 'us-east-2', existingApp: false }];
+		assert.match(amplifyAppExistsHint('CREATE_FAILED | AWS::AmplifyGen3::Environment | Hosting/Env Resource "cfnspike52|staging" already exists', env) ?? '', /env delete --env staging --app cfnspike52/);
+		assert.strictEqual(amplifyAppExistsHint('AWS::AmplifyGen3::App | Hosting/App CREATE_IN_PROGRESS\nAWS::S3::Bucket | B Resource "cfnspike52" already exists', sites), undefined);
+	});
+
 	test('a deploy that fails on an app or environment an earlier destroy kept says how to delete it or use it', () => {
 		const sites = [
 			{ app: 'my-site', environment: 'production', region: 'us-east-2', existingApp: false },

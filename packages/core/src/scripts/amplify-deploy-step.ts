@@ -399,9 +399,12 @@ export function amplifyPlanHint(text: string): string | undefined {
  * template's, for the Region and the environment. Exported for tests.
  */
 export function amplifyAppExistsHint(text: string, sites: { app: string; environment: string; region: string; existingApp: boolean }[]): string | undefined {
-	const m = /AWS::AmplifyGen3::(App|Environment)'? with identifier '([^']+)' already exists/.exec(text);
+	// CloudFormation's line for the failed resource: its type, then the handler's reason, which names the
+	// app as `Resource "<name>" already exists` (or, from some handlers, `with identifier '<name>'`).
+	const m = /AWS::AmplifyGen3::(App|Environment)\b[^\n]*?(?:Resource \\?"([^"\\]+)\\?"|with identifier '([^']+)') already exists/.exec(text);
 	if (!m) return undefined;
-	const [, type, identifier] = m;
+	const type = m[1];
+	const identifier = m[2] ?? m[3];
 	const owned = sites.filter((s) => !s.existingApp && s.environment !== 'preview');
 	// Exact names only: with apps shop and shop2 in one stack, the hint must not name shop for shop2.
 	const [idApp, idEnv] = identifier.split('|');
