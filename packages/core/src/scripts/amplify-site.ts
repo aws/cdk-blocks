@@ -43,7 +43,7 @@
  * - An existing app (`existingApp`) whose environment has never had a live
  *   deployment of this stack's: what is live is replaced, with a log line. A
  *   failed or interrupted first deploy doesn't count, so rerunning retries it.
- * - With `manageVariables` (every environment but a stack-owned production),
+ * - With `manageVariables` (preview and an existing app's environment, which the stack doesn't declare),
  *   the step sets the environment's variables itself, after the upload, before
  *   the build reads them. In the same call it records the keys it set, in a
  *   variable of the stack's own (`CDK_BLOCKS_OWNED_<hash>`), and later deletes
@@ -150,6 +150,8 @@ export interface SiteDeployOptions {
 	readonly liveTimeoutMs?: number;
 	/** More paths, relative to the site directory, never uploaded (the CDK output directory). */
 	readonly extraExcludes?: readonly string[];
+	/** Called with the environment as soon as Amplify returns it, before anything is deployed. */
+	readonly onEnvironment?: (environment: { roleArn?: string }) => void;
 }
 
 export interface SiteDeployResult {
@@ -305,6 +307,7 @@ export async function deploySite(spec: AmplifySiteSpec, o: SiteDeployOptions): P
 
 	const environment = await api.getEnvironment(app, env);
 	if (!environment) throw new Error(missingEnvironment(spec));
+	o.onEnvironment?.(environment);
 	if (!spec.allowGitDeploys && environment.gitTriggers.length) {
 		const off = `aws amplifygen3 env edit --app ${app} --env ${env} --deploy-on-push disable --deploy-on-pull-request disable --deploy-on-fork-pull-request disable`;
 		warn(
@@ -635,7 +638,7 @@ async function follow(
 
 	// Amplify routes the environment to a finished deployment itself. Wait for it, and check once more.
 	const liveTimeoutMs = o.liveTimeoutMs ?? 3 * 60_000;
-	const liveDeadline = now() + liveTimeoutMs;
+	let liveDeadline = now() + liveTimeoutMs;
 	let routed = false;
 	for (;;) {
 		const alias = envAlias(await api.listAliases(app, env), env);
@@ -645,6 +648,43 @@ async function follow(
 			if (outside.length) return keepTheirs(outside, 'removed');
 			const started = await startedOutside();
 			if (started.length) return yieldTo(started);
+		} else {
+			// 'deploy': the stack's version wins. A deployment started outside the stack meanwhile (a Git
+			// push) could go live after ours: wait for it to finish, then make ours live again if it took over.
+			const started = await startedOutside();
+			if (started.length) {
+				for (const d of started) {
+					seen.add(d.DeploymentId);
+					if (!inFlight(d)) continue;
+					log(`   Waiting for deployment ${d.DeploymentId}, started outside the stack, to finish...`);
+					await waitFinished(api, app, env, d.DeploymentId, sleep, now, o.timeoutMs ?? 45 * 60_000, pollMs);
+				}
+				warn(
+					`Deployment ${started.map((d) => d.DeploymentId).join(', ')} was started outside the stack while ${id} was deploying; ` +
+						`${id} replaces it, because onExternalDeployment is 'deploy'.`,
+				);
+				routed = false;
+				liveDeadline = now() + liveTimeoutMs;
+				continue;
+			}
+			const outside = changedOutside(liveNow);
+			if (outside.length && alias) {
+				// Theirs went live after ours finished: route the environment back to ours.
+				try {
+					await api.routeAlias(app, env, alias.AliasName, id);
+					routed = true;
+				} catch (e) {
+					if ((e as { name?: string }).name !== 'ConflictException') throw e;
+				}
+				if (now() > liveDeadline) {
+					throw new ExternalDeploymentError(
+						`Deployment ${outside.join(', ')}, made outside the stack, is live instead of this stack's deployment ${id}, and routing back to ${id} kept failing. ` +
+							`The site serves ${outside.join(', ')}. Run npm run deploy again to replace it.`,
+					);
+				}
+				await sleep(pollMs);
+				continue;
+			}
 		}
 		if (liveNow.includes(id) && alias?.Url) {
 			const url = alias.Url.replace(/\/+$/, '');

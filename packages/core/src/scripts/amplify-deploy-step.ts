@@ -6,28 +6,16 @@
  * the lookup before `cdk deploy`, the site step after it, and the
  * `--site-only` form for a pipeline that runs `cdk deploy` itself.
  *
- * A change that would delete the stack's Amplify app (with the environments
- * other stacks own in it) is refused before `cdk deploy`, from the deployed
- * stack's outputs. When they can't be read, the deploy (and `npm run destroy`)
- * fails closed if anything says the stack may own an Amplify app: the code,
- * the local production outputs record, a production entry in
- * `cdk.context.json`, or the deployed template, read with the deploy's
- * credentials or the CDK deploy role (by destroy only for a stack in the
- * verified account, where it makes its own AWS calls). One case is left: none
- * of those exists locally (a fresh checkout without a committed
- * `cdk.context.json`) and every read is denied, or, for destroy, the stack is
- * in another account. Then the stack is treated as a plain `Hosting` or API-only
- * stack, which must keep deploying and destroying with such credentials. Commit
- * `cdk.context.json` to close it.
+ * Nothing here guards against deleting the Amplify app: the stack keeps it by
+ * default (see `AmplifyHosting`'s `removalPolicy`), so a rename, a removal or
+ * a destroy never deletes the environments other stacks deploy in it.
  */
-import { existsSync, readFileSync } from 'node:fs';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { isAbsolute, relative, resolve, sep } from 'node:path';
 import { CloudFormationClient, DescribeStacksCommand } from '@aws-sdk/client-cloudformation';
-import type { AmplifySiteMetadata, AmplifySiteSpec } from '../amplify/site-spec.js';
+import type { AmplifySiteSpec } from '../amplify/site-spec.js';
 import { amplifySiteApi } from './amplify-site-aws.js';
 import { deploySite, leftoverVariables, lookUpSites, removeSiteVariables, type SiteApi, sitesFromOutputs, sitesInAssembly, writeSiteContext } from './amplify-site.js';
 import type { DeploymentClientCredentials } from './deployment-target.js';
-import { OUTPUTS_FILE } from './deploy-outputs.js';
 
 /** The CDK Blocks backend's output key (the stack that holds the sites). */
 const BACKEND_OUTPUT_KEY = 'ApiUrl';
@@ -37,6 +25,11 @@ export interface SiteStepResult {
 	hostingUrl?: string;
 	/** `cdk.context.json` now holds a URL or custom domains the stack wasn't synthesized with: deploy the stack again. */
 	contextChanged: boolean;
+	/**
+	 * A site's URL is known, but the stack was synthesized without an account, so it can't be
+	 * recorded and the API still trusts only the placeholder origin: it refuses the site's requests.
+	 */
+	untrusted?: boolean;
 }
 
 /** The step's Amplify calls for a Region, closed by the caller. Injected so tests can fake them. */
@@ -80,171 +73,90 @@ export async function lookUpBeforeDeploy(
 	projectRoot: string,
 	apis: SiteApiFactory,
 	account: string | undefined,
-	/** The sites the deployed stack declares (its outputs), to refuse a change that would delete its app. */
-	deployed: AmplifySiteSpec[] = [],
+	o: {
+		/** Amplify's environments-per-app quota in a Region (see {@link checkCustomEnvironmentPlan}). */
+		environmentQuota?: (region: string) => Promise<number | undefined>;
+		warn?: (line: string) => void;
+	} = {},
 ): Promise<boolean> {
 	const sites = sitesInAssembly(assemblyDir).map((s) => s.site);
-	// Before anything else: a template with no site at all can still delete the deployed app.
-	const renamed = appRenameRefusal(deployed, sites);
-	if (renamed) throw new Error(renamed);
 	if (!sites.length) return false;
 	for (const site of sites) checkAccount(site, account, site.accountPinned === true);
 	const open: ReturnType<SiteApiFactory>[] = [];
+	const apiFor = (region: string) => {
+		const api = apis(region);
+		open.push(api);
+		return api;
+	};
 	try {
-		return await lookUpSites(sites, projectRoot, (region) => {
-			const api = apis(region);
-			open.push(api);
-			return api;
-		});
+		for (const site of sites) await checkCustomEnvironmentPlan(site, apiFor, o.environmentQuota, o.warn ?? ((line) => console.warn(line)));
+		return await lookUpSites(sites, projectRoot, apiFor);
 	} finally {
 		for (const a of open) a.destroy();
 	}
 }
 
 /**
- * Why the deploy must not go ahead because it would delete the Amplify app the
- * stack owns, or undefined. The deployed stack owns its app (a production site,
- * not an existing app, not kept) and the new template doesn't declare that same
- * app any more: a new `appName` replaces it, and removing `AmplifyHosting`,
- * switching it to `existingApp` or to another `environment` removes it. Either
- * way CloudFormation deletes the app with its site, its preview environment and
- * every custom environment, which other stacks own. Exported for tests.
+ * Amplify's quota on environments per app (L-591DCE19). It counts production
+ * and preview: on the Basic plan it is 2, which leaves no room for a custom one.
  */
-export function appRenameRefusal(deployed: AmplifySiteSpec[], next: AmplifySiteMetadata[]): string | undefined {
-	const how = 'destroy the other environments\' stacks (BLOCKS_AMPLIFY_ENV=<name> npm run destroy), then npm run destroy, then deploy the new template';
-	for (const old of deployed.filter((s) => s.environment === 'production' && !s.existingApp && !s.kept)) {
-		const same = next.find((s) => s.environment === 'production' && s.region === old.region && !s.existingApp && s.app === old.app);
-		if (same) continue;
-		const renamed = next.find((s) => s.environment === 'production' && s.region === old.region && !s.existingApp);
-		const moved = next.find((s) => s.environment === 'production' && !s.existingApp && s.app === old.app && s.region !== old.region);
-		const change = renamed
-			? `appName is now ${renamed.app}. That replaces the app`
-			: moved
-				? `the template now puts it in ${moved.region} instead of ${old.region}. That creates a new app there and removes this one from the stack`
-				: next.some((s) => s.app === old.app)
-				? `the template no longer declares it as the stack's own production app (existingApp, or another environment). That removes it from the stack`
-				: 'the template no longer declares it (no AmplifyHosting for it). That removes it from the stack';
-		return (
-			`The stack owns the Amplify app ${old.app}, and ${change}: the deploy would delete ${old.app} with its site and its preview and custom environments, ` +
-			`which other stacks own. Nothing was deployed. Put it back as it was, or, to change it: ${how}.`
-		);
-	}
-	return undefined;
-}
-
-/** One site that the stack owns as its production app: a production site, not an existing app, not kept. */
-const ownsProduction = (s: { environment: string; existingApp: boolean; kept?: boolean }) =>
-	s.environment === 'production' && !s.existingApp && !s.kept;
+const ENVIRONMENT_QUOTA = 'L-591DCE19';
+const PRESCRIBED_ENVIRONMENTS = 2;
 
 /**
- * Whether the stack may own an Amplify production app, from signals that
- * survive removing `AmplifyHosting` from the code: the code itself (its CDK
- * entry or the synthesized assembly), the outputs the last production deploy
- * recorded (`OUTPUTS_FILE.production`, with an `AmplifySite` output), and a
- * production entry the deploy wrote in `cdk.context.json`. A plain `Hosting` or
- * API-only app has none of them. Used where a failed read must fail closed for
- * an Amplify app only. Exported for tests.
+ * Before `cdk deploy` creates a custom environment: stop when the account's
+ * Amplify plan allows none, rather than let CloudFormation fail on it (402)
+ * after creating the stack's other resources. An environment that exists
+ * already isn't checked. When the quota can't be read, warn and go on:
+ * CloudFormation's refusal still stops the deploy. Exported for tests.
  */
-export function mayOwnAmplifyApp(o: {
-	projectRoot: string;
-	/** The stack's site metadata in the synthesized assembly. */
-	assemblySites?: AmplifySiteMetadata[];
-	/** The CDK entry's source. */
-	cdkSource?: string;
-}): boolean {
-	if (o.assemblySites?.some(ownsProduction)) return true;
-	if (o.cdkSource && /\bAmplifyHosting\b/.test(stripComments(o.cdkSource))) return true;
-	const read = (file: string): unknown => {
-		const path = join(o.projectRoot, file);
-		if (!existsSync(path)) return undefined;
-		try {
-			return JSON.parse(readFileSync(path, 'utf-8'));
-		} catch {
-			// Unreadable: say it may, rather than guess that it doesn't.
-			return true;
-		}
-	};
-	const outputs = read(OUTPUTS_FILE.production);
-	if (outputs === true) return true;
-	if (outputs && typeof outputs === 'object') {
-		for (const group of Object.values(outputs as Record<string, Record<string, string>>)) {
-			try {
-				if (sitesFromOutputs(group ?? {}).some(ownsProduction)) return true;
-			} catch {
-				return true;
-			}
-		}
-	}
-	const context = read('cdk.context.json');
-	if (context === true) return true;
-	return !!context && typeof context === 'object' && Object.keys(context).some((k) => /^cdk-blocks:amplify:.+:production$/.test(k));
-}
-
-/** Remove `//` and `/* *\/` comments, keeping string literals (as AmplifyHosting's `rewritesApi` does). */
-function stripComments(text: string): string {
-	return text.replace(/("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`)|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (_m, str) => str ?? '');
-}
-
-/**
- * The production apps `cdk.context.json` records (`cdk-blocks:amplify:<account>:<region>:<app>:production`),
- * in `account` when given: the app names the destroy can ask Amplify about once the code is gone. Exported for tests.
- */
-export function contextProductionApps(projectRoot: string, account?: string): { app: string; region: string }[] {
-	const path = join(projectRoot, 'cdk.context.json');
-	if (!existsSync(path)) return [];
-	let context: unknown;
+export async function checkCustomEnvironmentPlan(
+	site: { app: string; environment: string; region: string; existingApp: boolean },
+	apiFor: (region: string) => Pick<SiteApi, 'getEnvironment'>,
+	quota: ((region: string) => Promise<number | undefined>) | undefined,
+	warn: (line: string) => void,
+): Promise<void> {
+	if (site.existingApp || site.environment === 'production' || site.environment === 'preview' || !quota) return;
+	let value: number | undefined;
 	try {
-		context = JSON.parse(readFileSync(path, 'utf-8'));
-	} catch {
-		return [];
+		if (await apiFor(site.region).getEnvironment(site.app, site.environment)) return;
+		value = await quota(site.region);
+	} catch (error) {
+		warn(
+			`⚠️  Could not check whether the Amplify plan allows the custom environment ${site.environment} (${error instanceof Error ? error.message : String(error)}). ` +
+				'Deploying anyway: on the Basic plan, CloudFormation refuses it.',
+		);
+		return;
 	}
-	if (!context || typeof context !== 'object') return [];
-	return Object.keys(context).flatMap((k) => {
-		const m = /^cdk-blocks:amplify:([^:]+):([^:]+):(.+):production$/.exec(k);
-		return m && (!account || m[1] === account) ? [{ app: m[3], region: m[2] }] : [];
-	});
+	if (value !== undefined && value <= PRESCRIBED_ENVIRONMENTS) throw new Error(`${planMessage(site.environment)} Nothing was deployed.`);
 }
 
-/**
- * The names of the Amplify apps (`AppName` of each `AWS::AmplifyGen3::App`) in
- * the deployed stack's template, from the first reader that can read it, or
- * undefined when none can. Exported for tests.
- */
-export async function deployedTemplateApps(readTemplate: Array<() => Promise<string>>, sleep?: (ms: number) => Promise<void>): Promise<string[] | undefined> {
-	for (const read of readTemplate) {
+/** Service Quotas' value of {@link ENVIRONMENT_QUOTA} in a Region: the account's own, else AWS's default. Undefined when neither has one. */
+export async function amplifyEnvironmentQuota(region: string, credentials: DeploymentClientCredentials): Promise<number | undefined> {
+	const { ServiceQuotasClient, GetServiceQuotaCommand, GetAWSDefaultServiceQuotaCommand } = await import('@aws-sdk/client-service-quotas');
+	const client = new ServiceQuotasClient({ region, ...credentials });
+	const ids = { ServiceCode: 'amplifygen3', QuotaCode: ENVIRONMENT_QUOTA };
+	try {
 		try {
-			const template = JSON.parse(await retryOnThrottle(read, sleep)) as { Resources?: Record<string, { Type?: string; Properties?: { AppName?: unknown } }> };
-			return Object.values(template.Resources ?? {})
-				.filter((r) => r.Type === 'AWS::AmplifyGen3::App' && typeof r.Properties?.AppName === 'string')
-				.map((r) => r.Properties?.AppName as string);
-		} catch {
-			// The next way to read it, or undetermined.
+			const applied = (await client.send(new GetServiceQuotaCommand(ids))).Quota?.Value;
+			if (applied !== undefined) return applied;
+		} catch (error) {
+			// Not applied to the account: AWS's default is what holds.
+			if ((error as { name?: string }).name !== 'NoSuchResourceException') throw error;
 		}
+		return (await client.send(new GetAWSDefaultServiceQuotaCommand(ids))).Quota?.Value;
+	} finally {
+		client.destroy();
 	}
-	return undefined;
 }
 
-/** The template's resource that makes a stack own an Amplify app. */
-const APP_RESOURCE = /"Type"\s*:\s*"AWS::AmplifyGen3::App"/;
-
-/**
- * Whether the deployed stack's template declares an Amplify app, for when its
- * outputs couldn't be read and no local record says: read with the deploy's
- * credentials, else through the CDK deploy role of the stack's account, as
- * `cdk deploy` does. Undefined when neither can read it. Exported for tests.
- */
-export async function deployedTemplateOwnsApp(
-	readTemplate: Array<() => Promise<string>>,
-	sleep?: (ms: number) => Promise<void>,
-): Promise<boolean | undefined> {
-	for (const read of readTemplate) {
-		try {
-			return APP_RESOURCE.test(await retryOnThrottle(read, sleep));
-		} catch {
-			// The next way to read it, or undetermined.
-		}
-	}
-	return undefined;
+/** Why Amplify refuses a custom environment on the Basic plan. */
+function planMessage(environment: string): string {
+	return (
+		`ℹ️  Amplify refuses the custom environment ${environment}: the account's plan allows no more environments per app (quota ${ENVIRONMENT_QUOTA}). ` +
+		'On the Amplify Basic plan an app has only its production and preview environments; a custom environment ' +
+		'(BLOCKS_AMPLIFY_ENV other than preview) needs the Amplify Pro plan.'
+	);
 }
 
 /**
@@ -278,84 +190,26 @@ export async function deployRoleCredentials(o: {
 }
 
 /**
- * The ways to read a deployed stack's template: the deploy's credentials, then
- * the CDK deploy role. With `deployRoleOnly` (a stack pinned to another account
- * than the credentials'), only the role: the credentials would read their own account.
- */
-export function templateReaders(o: {
-	stack: string;
-	region: string | undefined;
-	credentials: DeploymentClientCredentials;
-	/** The stack's account, for the deploy role's ARN. */
-	account: string | undefined;
-	partition?: string;
-	qualifier?: string;
-	deployRoleOnly?: boolean;
-}): Array<() => Promise<string>> {
-	const get = async (credentials: DeploymentClientCredentials) => {
-		const { CloudFormationClient, GetTemplateCommand } = await import('@aws-sdk/client-cloudformation');
-		const client = new CloudFormationClient({ ...(o.region ? { region: o.region } : {}), ...credentials });
-		try {
-			return (await client.send(new GetTemplateCommand({ StackName: o.stack, TemplateStage: 'Original' }))).TemplateBody ?? '';
-		} finally {
-			client.destroy();
-		}
-	};
-	const readers = o.deployRoleOnly ? [] : [() => get(o.credentials)];
-	const { account, region } = o;
-	if (account && region) {
-		readers.push(async () => get(await deployRoleCredentials({ account, region, credentials: o.credentials, partition: o.partition, qualifier: o.qualifier })));
-	}
-	return readers;
-}
-
-const THROTTLED = /^(Throttling(Exception)?|ThrottledException|TooManyRequestsException|RequestLimitExceeded|SlowDown)$/;
-
-/** Run `read`, and once more after `delayMs` when the first attempt was throttled. */
-export async function retryOnThrottle<T>(read: () => Promise<T>, sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)), delayMs = 2_000): Promise<T> {
-	try {
-		return await read();
-	} catch (error) {
-		if (!THROTTLED.test((error as { name?: string }).name ?? '')) throw error;
-		await sleep(delayMs);
-		return read();
-	}
-}
-
-/**
  * The sites the deployed stack declares, before `npm run deploy` changes it:
- * none when it isn't deployed yet. A read that fails for another reason (after
- * one retry on a throttle) stops the deploy when the stack may own an Amplify
- * app, since the deploy then can't tell whether the new template would delete
- * it; otherwise it is ignored, as before. Exported for tests.
+ * none when it isn't deployed yet, undefined when no reader can read it. Only
+ * to clean up the targets the stack no longer deploys to (see
+ * {@link removeDroppedSites}), so a failed read stops nothing. Exported for tests.
  */
 export async function readDeployedSites(o: {
 	stack: string | undefined;
-	readOutputs: () => Promise<Record<string, string>>;
-	mayOwnApp: () => boolean;
-	/** With no local signal: whether the deployed template declares an Amplify app (undefined: unreadable). */
-	templateOwnsApp?: () => Promise<boolean | undefined>;
-	sleep?: (ms: number) => Promise<void>;
-}): Promise<AmplifySiteSpec[]> {
+	/** The ways to read the stack's outputs, in order: the deploy's credentials, then the CDK deploy role. */
+	readOutputs: Array<() => Promise<Record<string, string>>>;
+}): Promise<AmplifySiteSpec[] | undefined> {
 	if (!o.stack) return [];
-	try {
-		return sitesFromOutputs(await retryOnThrottle(o.readOutputs, o.sleep));
-	} catch (error) {
-		if (stackMissing(error)) return [];
-		if (o.mayOwnApp() || (await o.templateOwnsApp?.()) === true) throw new Error(unreadableDeployedStack(o.stack, error));
-		// No signal that the stack owns an Amplify app, and its template couldn't be read either: go
-		// ahead, as a plain Hosting or API-only app always has (see the file header).
-		return [];
+	for (const read of o.readOutputs) {
+		try {
+			return sitesFromOutputs(await read());
+		} catch (error) {
+			if (stackMissing(error)) return [];
+			// The next way to read it, or unknown.
+		}
 	}
-}
-
-/** The deployed stack can't be read, so the deploy can't tell whether it would delete the stack's Amplify app. */
-export function unreadableDeployedStack(stack: string, error: unknown): string {
-	return (
-		`Could not read the deployed stack ${stack} (${error instanceof Error ? error.message : String(error)}). npm run deploy reads it first, ` +
-		"so that a change to AmplifyHosting can't delete the Amplify app with its environments. Nothing was deployed: check the credentials " +
-		'(cloudformation:DescribeStacks), then run npm run deploy again.'
-	);
+	return undefined;
 }
 
 /** CloudFormation's answer for a stack that doesn't exist: nothing is deployed yet. */
@@ -407,36 +261,74 @@ export async function runSiteStep(o: {
 	const sites = sitesFromOutputs(o.outputs);
 	let hostingUrl: string | undefined;
 	let contextChanged = false;
+	let untrusted = false;
 	for (const spec of sites) {
 		// The site's record names an account only when the stack pins one (see AmplifyHosting).
 		checkAccount(spec, o.account, !!spec.account);
 		log(`\n🌐 Deploying the site to Amplify (app ${spec.app}, environment ${spec.environment}, ${spec.region})...`);
 		const api = o.apis(spec.region);
+		// Recorded under the key the stack was synthesized with, which names an account: only the verified one's.
+		const record = (value: Parameters<typeof writeSiteContext>[2]) => {
+			const refused = contextAccountRefusal(spec, o.account);
+			if (refused) throw new Error(refused);
+			return writeSiteContext(o.projectRoot, spec.contextKey, value);
+		};
 		try {
 			const extraExcludes = outputInside(resolve(o.projectRoot, spec.root), o.outputDir);
-			const result = await (o.deploy ?? deploySite)(spec, { stack: o.stack, projectRoot: o.projectRoot, api, log, extraExcludes });
+			const result = await (o.deploy ?? deploySite)(spec, {
+				stack: o.stack,
+				projectRoot: o.projectRoot,
+				api,
+				log,
+				extraExcludes,
+				// Preview's role (the production stack's) and an existing app's are read from Amplify. A
+				// pipeline that runs cdk deploy and --site-only never runs the lookup before synth: record
+				// the role as soon as Amplify returns it, whatever the build does, so the next synth grants to it.
+				onEnvironment: (environment) => {
+					if (!(spec.environment === 'preview' || spec.existingApp) || !environment.roleArn || !spec.contextKey) return;
+					// Another account's key: not recorded. The URL's record below then stops the step with why.
+					if (contextAccountRefusal(spec, o.account)) return;
+					if (record({ roleArn: environment.roleArn })) {
+						log(`   Recorded the environment's role in cdk.context.json: commit it, so the next cdk deploy applies the grants to site.role.`);
+					}
+				},
+			});
 			hostingUrl ??= result.domains[0] ?? result.url;
 			log(`   Live: ${result.url}${result.domains.length ? ` and ${result.domains.join(', ')}` : ''} (deployment ${result.deploymentId})`);
 			if (result.url !== spec.url || result.domains.join(',') !== [...(spec.domains ?? [])].sort().join(',')) {
-				if (writeSiteContext(o.projectRoot, spec.contextKey, { url: result.url, domains: result.domains })) contextChanged = true;
-				else if (!spec.contextKey) {
+				if (!spec.contextKey) {
 					// Synthesized without an account: no key can be trusted by one account only (see AmplifyHosting).
+					untrusted = true;
 					log("⚠️  The stack was synthesized without an AWS account, so the site's URL can't be recorded and the API refuses the site's requests. Synthesize with credentials for the stack's account, or set env.account.");
-				} else contextChanged = true;
-			}
-			// Preview's role (the production stack's) and an existing app's are read from Amplify. A
-			// pipeline that runs cdk deploy and --site-only never runs the lookup before synth: record
-			// the role here, so the next synth grants to it.
-			if ((spec.environment === 'preview' || spec.existingApp) && result.roleArn) {
-				if (writeSiteContext(o.projectRoot, spec.contextKey, { roleArn: result.roleArn })) {
-					log(`   Recorded the environment's role in cdk.context.json: commit it, so the next cdk deploy applies the grants to site.role.`);
+				} else {
+					record({ url: result.url, domains: result.domains });
+					contextChanged = true;
 				}
 			}
 		} finally {
 			api.destroy();
 		}
 	}
-	return { hostingUrl, contextChanged };
+	return { hostingUrl, contextChanged, ...(untrusted ? { untrusted } : {}) };
+}
+
+/**
+ * Why the site step must not record what it learned under the site's context
+ * key, or undefined. The key names the account the stack was synthesized for;
+ * for a stack without `env.account` that is the synth's credentials' account,
+ * which a pipeline that promotes one assembly to another account doesn't
+ * deploy with: the next synth would make the first account's API trust the
+ * other account's site. Exported for tests.
+ */
+export function contextAccountRefusal(spec: Pick<AmplifySiteSpec, 'app' | 'environment' | 'contextKey'>, account: string | undefined): string | undefined {
+	const keyAccount = /^cdk-blocks:amplify:([^:]+):/.exec(spec.contextKey)?.[1];
+	if (!keyAccount || keyAccount === account) return undefined;
+	return (
+		`The site ${spec.app} (environment ${spec.environment}) was synthesized for account ${keyAccount}, but it was deployed with credentials for ` +
+		`${account ? `account ${account}` : 'an account that couldn\'t be verified (sts:GetCallerIdentity)'}, so its URL and role weren't recorded in cdk.context.json: ` +
+		`under that key they would make account ${keyAccount}'s API trust this site. Synthesize the stack with credentials for the account it deploys to, ` +
+		'or set env.account on the stack (one stack per account), then deploy again.'
+	);
 }
 
 /** The outputs of a deployed stack, read from CloudFormation with the credentials CDK deploys with. */
@@ -486,16 +378,45 @@ export async function removeDroppedSites(o: {
 	}
 }
 
-/** Amplify's quota on environments per app: on the Basic plan, an app has only production and preview. */
-const ENVIRONMENT_QUOTA = 'L-591DCE19';
-
 /** What to say when a deploy failed on Amplify's environment quota, or undefined. */
 export function amplifyPlanHint(text: string): string | undefined {
 	if (!text.includes(ENVIRONMENT_QUOTA) && !/maximum number of environments for this app/i.test(text)) return undefined;
 	return (
 		"ℹ️  Amplify refused the custom environment: the app's plan allows no more environments (quota L-591DCE19). " +
 		'On the Amplify Basic plan an app has only its production and preview environments; a custom environment ' +
-		'(BLOCKS_AMPLIFY_ENV other than preview) needs the Amplify Pro plan. Nothing else in the stack was created.'
+		'(BLOCKS_AMPLIFY_ENV other than preview) needs the Amplify Pro plan.'
+	);
+}
+
+/**
+ * What to say when `cdk deploy` failed because an Amplify app or environment
+ * the stack creates already exists, or undefined: by default an earlier
+ * destroy kept it (see `AmplifyHosting`'s `removalPolicy`). `sites` are the
+ * template's, for the Region and the environment. Exported for tests.
+ */
+export function amplifyAppExistsHint(text: string, sites: { app: string; environment: string; region: string; existingApp: boolean }[]): string | undefined {
+	const m = /AWS::AmplifyGen3::(App|Environment)'? with identifier '([^']+)' already exists/.exec(text);
+	if (!m) return undefined;
+	const [, type, identifier] = m;
+	const owned = sites.filter((s) => !s.existingApp && s.environment !== 'preview');
+	const site =
+		type === 'App'
+			? owned.find((s) => s.environment === 'production' && identifier.includes(s.app))
+			: owned.find((s) => s.environment !== 'production' && identifier.includes(s.app) && identifier.includes(s.environment));
+	if (!site) return undefined;
+	const where = `--app ${site.app} --region ${site.region}`;
+	if (type === 'App') {
+		return (
+			`ℹ️  The Amplify app ${site.app} already exists: an earlier npm run destroy (or a rename) kept it, as AmplifyHosting does by default. Either:
+` +
+			`   - delete it, with every environment in it: aws amplifygen3 app delete ${where}
+` +
+			'   - or use it as it is: set existingApp: true on AmplifyHosting.'
+		);
+	}
+	return (
+		`ℹ️  The Amplify environment ${site.environment} of ${site.app} already exists: an earlier npm run destroy kept it, as AmplifyHosting does by default. ` +
+		`Delete it, then deploy again: aws amplifygen3 env delete --env ${site.environment} ${where}`
 	);
 }
 
@@ -540,23 +461,19 @@ export async function deployWithSites(s: DeployWithSitesSteps): Promise<{ docume
 	}
 	if (s.primary) s.record(document, outputs);
 	const sites = sitesFromOutputs(outputs);
-	const deployedStack = stack;
+	// The deployed stack's outputs now name only the new targets: clean up the ones it dropped before
+	// the new site builds, since a stopped or failed build would leave them to no later deploy.
+	if (s.previousSites?.length && s.removeDropped) await s.removeDropped(s.previousSites, sites, stack);
 	let siteUrl: string | undefined;
-	try {
-		if (sites.length) {
-			const site = await s.siteStep(stack, outputs);
-			siteUrl = site.hostingUrl;
-			if (site.contextChanged) {
-				s.log('\n🔁 Recorded the site URL in cdk.context.json; deploying the stack again so the API and FileBuckets trust it...');
-				document = await s.synthAndDeploy(false);
-				[stack, outputs] = mainStack(document);
-				if (s.primary) s.record(document, outputs);
-			}
+	if (sites.length) {
+		const site = await s.siteStep(stack, outputs);
+		siteUrl = site.hostingUrl;
+		if (site.contextChanged) {
+			s.log('\n🔁 Recorded the site URL in cdk.context.json; deploying the stack again so the API and FileBuckets trust it...');
+			document = await s.synthAndDeploy(false);
+			[stack, outputs] = mainStack(document);
+			if (s.primary) s.record(document, outputs);
 		}
-	} finally {
-		// The deployed stack's outputs already name only the new targets, so a failed site step must
-		// still clean up the ones it dropped: no later deploy would know them.
-		if (s.previousSites?.length && s.removeDropped) await s.removeDropped(s.previousSites, sites, deployedStack);
 	}
 	return { document, stack, outputs, siteUrl };
 }
@@ -583,6 +500,13 @@ export async function siteOnlyStep(s: {
 		throw new Error(`The stack ${s.stack} declares no Amplify site (AmplifyHosting), or isn't deployed: run npm run deploy first.`);
 	}
 	const site = await s.siteStep(s.stack, outputs);
+	if (site.untrusted) {
+		throw new SiteOriginChangedError(
+			`The site is deployed${site.hostingUrl ? ` at ${site.hostingUrl}` : ''}, but the stack ${s.stack} was synthesized without an AWS account, so its URL ` +
+				"can't be recorded and the API refuses its requests. Synthesize with credentials for the stack's account (or set env.account on the stack) " +
+				'and run cdk deploy, then this again: it records the URL, and says what to deploy next (npm run deploy does all of it by itself).',
+		);
+	}
 	if (site.contextChanged) {
 		throw new SiteOriginChangedError(
 			`The site is deployed${site.hostingUrl ? ` at ${site.hostingUrl}` : ''}, but the stack ${s.stack} was deployed without its URL or custom domains, ` +

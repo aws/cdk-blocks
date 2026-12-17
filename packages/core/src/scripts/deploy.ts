@@ -37,14 +37,13 @@ import { isPidAlive } from './dev-pidfile.js';
 import { acquireSynthLock } from './synth-lock.js';
 import { BLOCKS_SANDBOX_DIR } from '../common/constants.js';
 import {
+  amplifyAppExistsHint,
+  amplifyEnvironmentQuota,
   amplifyPlanHint,
   deployedStackOutputs,
-  deployedTemplateOwnsApp,
   deployRoleCredentials,
   otherStackAccount,
-  mayOwnAmplifyApp,
   readDeployedSites,
-  templateReaders,
   deployWithSites,
   lookUpBeforeDeploy,
   removeDroppedSites,
@@ -53,7 +52,7 @@ import {
   siteOnlyStep,
 } from './amplify-deploy-step.js';
 import type { AmplifySiteSpec } from '../amplify/site-spec.js';
-import { sitesFromOutputs } from './amplify-site.js';
+import { sitesFromOutputs, sitesInAssembly } from './amplify-site.js';
 import { deploymentClientCredentials } from './deployment-target.js';
 import { getAmplifyEnvironment, getStackName } from './stack-id.js';
 
@@ -605,7 +604,11 @@ async function runDeploy(options: DeployOptions) {
           previousRead = true;
           previousSites = await readPreviousSites(assemblyDir);
         }
-        if (await lookUpBeforeDeploy(assemblyDir, options.projectRoot, apis, verified?.account, previousSites)) {
+        const lookup = {
+          environmentQuota: (region: string) => amplifyEnvironmentQuota(region, deploymentClientCredentials(deployTarget)),
+          warn: (line: string) => log.warn(line),
+        };
+        if (await lookUpBeforeDeploy(assemblyDir, options.projectRoot, apis, verified?.account, lookup)) {
           log.progress('   Recorded the Amplify environment in cdk.context.json; synthesizing again with it...');
           const again = acquireSynthLock(options.projectRoot, options.invocation ?? 'npm run deploy');
           try {
@@ -643,10 +646,13 @@ async function runDeploy(options: DeployOptions) {
         // even under `--ci`, and the entrypoint prints the error itself with
         // `console.error(error)`.
         // Read before printRetained, which clears the retained lines.
-        const planHint = amplifyPlanHint([...cdkOutput.lastRunOutput(), error instanceof Error ? error.message : String(error)].join('\n'));
+        const failure = [...cdkOutput.lastRunOutput(), error instanceof Error ? error.message : String(error)].join('\n');
+        const planHint = amplifyPlanHint(failure);
+        const existsHint = phase === 'deploy' ? amplifyAppExistsHint(failure, sitesInAssembly(assemblyDir).map((x) => x.site)) : undefined;
         if (phase !== 'bootstrap') cdkOutput.printRetained();
         console.log('\n❌ Deployment failed.');
         if (planHint) console.log(`\n${planHint}`);
+        if (existsHint) console.log(`\n${existsHint}`);
         // A first deploy that failed and rolled back keeps the resources with a RETAIN removal
         // policy, in no stack, and the next deploy fails on their names: say which ones, and how
         // to delete them. Its own AWS calls go only to the account the credential check verified.
@@ -694,43 +700,34 @@ async function runDeploy(options: DeployOptions) {
     } catch {
       // No stack name to read (no .cdk-blocks/config.json): nothing to compare with.
     }
-    // Read after the first synth, before cdk deploy, once the stack's account is known.
-    // A failed read fails closed for an app that may own an Amplify app (see mayOwnAmplifyApp).
-    const readPreviousSites = (assemblyDir: string): Promise<AmplifySiteSpec[]> => {
+    // Read after the first synth, before cdk deploy, once the stack's account is known: with the
+    // deploy's credentials, then through the CDK deploy role, as cdk deploy itself does. Only for the
+    // cleanup of dropped targets, so a stack that can't be read is deployed anyway.
+    const readPreviousSites = async (assemblyDir: string): Promise<AmplifySiteSpec[]> => {
       const credentials = deploymentClientCredentials(deployTarget);
       const node = deployedStack ? topLevelStackNodes(assemblyDir).find((st) => st.stackName === deployedStack) : undefined;
       const region = node?.region ?? deployTarget.region ?? undefined;
       // A stack pinned to another account than the credentials': the credentials would read their own
-      // account, where the stack "does not exist". Read it through that account's CDK deploy role, as
-      // cdk deploy does.
+      // account, where the stack "does not exist". Read it through that account's CDK deploy role only.
       const other = otherStackAccount(node, verified?.account);
-      return readDeployedSites({
+      const roleAccount = other ?? verified?.account;
+      const read = (c: typeof credentials) => deployedStackOutputs(deployedStack as string, region, c);
+      const sites = await readDeployedSites({
         stack: deployedStack,
-        readOutputs: async () =>
-          deployedStackOutputs(
-            deployedStack as string,
-            region,
-            other && region
-              ? await deployRoleCredentials({ account: other, region, credentials, qualifier: deployTarget.bootstrapQualifier })
-              : credentials,
-          ),
-        mayOwnApp: () =>
-          mayOwnAmplifyApp({
-            projectRoot: options.projectRoot,
-            cdkSource: existsSync(options.cdkAppPath) ? readFileSync(options.cdkAppPath, 'utf-8') : undefined,
-          }),
-        templateOwnsApp: () =>
-          deployedTemplateOwnsApp(
-            templateReaders({
-              stack: deployedStack as string,
-              region,
-              credentials,
-              account: other ?? verified?.account,
-              qualifier: deployTarget.bootstrapQualifier,
-              deployRoleOnly: !!other,
-            }),
-          ),
+        readOutputs: [
+          ...(other ? [] : [() => read(credentials)]),
+          ...(roleAccount && region
+            ? [async () => read(await deployRoleCredentials({ account: roleAccount, region, credentials, qualifier: deployTarget.bootstrapQualifier }))]
+            : []),
+        ],
       });
+      if (sites === undefined && sitesInAssembly(assemblyDir).length) {
+        log.warn(
+          `⚠️  Could not read the deployed stack ${deployedStack} (cloudformation:DescribeStacks, with these credentials or the CDK deploy role). ` +
+            'If it deployed a site to an existing app or environment it no longer deploys to, the variables it set there stay: remove them with aws amplifygen3 var.',
+        );
+      }
+      return sites ?? [];
     };
 
     // An Amplify site (AmplifyHosting) deploys after the backend, against the backend that is

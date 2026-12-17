@@ -946,16 +946,19 @@ export async function deploy(ctx: Context, input: CommandInput): Promise<number>
 
 /**
  * What the destroy prompt says about an Amplify site (AmplifyHosting), from the
- * CDK entry's source: the stack deletes the app (or custom environment) it
- * created, an existing app or a kept one (removalPolicy RETAIN) keeps serving,
- * and preview's environment belongs to the production stack. Exported for tests.
+ * CDK entry's source: the stack keeps the app (or custom environment) it
+ * created by default, deletes it with removalPolicy DESTROY, an existing app
+ * keeps serving, and preview's environment belongs to the production stack.
+ * Exported for tests.
  */
 export function amplifySiteNote(cdkSource: string, amplifyEnv: string | undefined): string {
 	if (!/\bAmplifyHosting\b/.test(cdkSource)) return '';
 	if (/\bexistingApp\s*:\s*true\b/.test(cdkSource)) return '; the existing Amplify app keeps serving its site';
 	if (amplifyEnv === 'preview') return "; preview's Amplify environment belongs to the production stack and keeps its site";
-	if (/\bremovalPolicy\s*:\s*[\w.]*\bRETAIN/.test(cdkSource)) return '; the Amplify site is kept (removalPolicy RETAIN) and keeps serving';
-	return `, with the Amplify ${amplifyEnv ? `environment ${amplifyEnv}` : 'app'} it created, whose site stops serving`;
+	if (/\bremovalPolicy\s*:\s*[\w.]*\bDESTROY/.test(cdkSource)) {
+		return `, with the Amplify ${amplifyEnv ? `environment ${amplifyEnv} it created` : 'app it created and every environment in it'} (removalPolicy DESTROY), whose site stops serving`;
+	}
+	return `; the Amplify ${amplifyEnv ? `environment ${amplifyEnv}` : 'app and its environments'} it created ${amplifyEnv ? 'is' : 'are'} kept and keep${amplifyEnv ? 's' : ''} serving (the destroy prints how to delete ${amplifyEnv ? 'it' : 'them'})`;
 }
 
 export async function destroy(ctx: Context): Promise<number> {

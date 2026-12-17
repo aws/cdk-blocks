@@ -49,8 +49,9 @@ import type * as s3 from 'aws-cdk-lib/aws-s3';
 import { Construct } from 'constructs';
 import { getComputes } from '../cdk/compute/compute-registry.js';
 import { appendSharedConfigList, registerSharedConfig } from '../cdk/config-registry.js';
-import { frameworkChildrenOf } from '../cdk/blocks-roles.js';
-import { isBlocksBackendRoot } from '../cdk/root-registry.js';
+import { resolveAppIdentity, tagAppResources } from '../cdk/app-identity.js';
+import { coverHosting, snapshotForHosting } from '../cdk/blocks-roles.js';
+import { findBackendRoot, isBlocksBackendRoot } from '../cdk/root-registry.js';
 import type { BlocksStackApi } from '../hosting.js';
 import { AMPLIFY_REGIONS, SKIP_REGION_CHECK_CONTEXT } from './regions.js';
 import {
@@ -145,21 +146,31 @@ export interface AmplifyHostingProps {
 	/** Extra paths left out of the source upload, in gitignore syntax (`node_modules`, `.next`, `cdk.out`, credentials and others always are). */
 	readonly exclude?: string[];
 	/**
-	 * What happens to the Amplify app (or the custom environment) and the
-	 * environments' roles when they leave the stack. By default
-	 * `npm run destroy` deletes them with the stack, site included, as it
-	 * deletes a `Hosting` site. With `RETAIN`, the app keeps serving its site
-	 * after the destroy, which lists what was kept and how to delete it; the
-	 * next deploy of the same app then fails on the kept app.
-	 * @default RemovalPolicy.DESTROY
+	 * What happens to the Amplify app (or the custom environment), the
+	 * environments' roles and their policies when they leave the stack: on
+	 * `npm run destroy`, when `AmplifyHosting` is removed, and when a new
+	 * `appName` replaces the app. By default they are kept: an app can hold
+	 * environments other stacks deploy (preview, custom environments), and
+	 * deleting the app deletes all of them. The kept app keeps serving its
+	 * site; `npm run destroy` prints the command that deletes it. The next
+	 * deploy of the same app fails on the kept app until it is deleted.
+	 *
+	 * `RemovalPolicy.DESTROY` deletes them with the stack, site included, as
+	 * `npm run destroy` deletes a `Hosting` site. Use it only when the app has
+	 * a single environment: a rename, a removal or a destroy then deletes the
+	 * app with every environment in it, whichever stack deployed them.
+	 * @default RemovalPolicy.RETAIN
 	 */
 	readonly removalPolicy?: cdk.RemovalPolicy;
 }
 
 const require = createRequire(import.meta.url);
 
-/** Every site's origins per Blocks backend, so the computes' variable names all of them (see below). */
-const SITE_ORIGINS = new WeakMap<object, string[][]>();
+/** Every site's origins and public origin per Blocks backend, so the computes' variable names all of them (see below). */
+const SITE_ORIGINS = new WeakMap<object, { origins: string[]; publicOrigin?: string }[]>();
+
+/** The role ARN a preview or existing-app stack uses until the environment's role is in cdk.context.json. */
+const UNKNOWN_ROLE = 'amplify-environment-role-not-yet-known';
 
 /** The L1s, loaded here so an older aws-cdk-lib gets a clear error instead of a module-not-found. */
 function loadL1(): typeof amplifygen3 {
@@ -208,6 +219,9 @@ export class AmplifyHosting extends Construct implements iam.IGrantable {
 	constructor(scope: Construct, id: string, props: AmplifyHostingProps) {
 		super(scope, id);
 		const stack = cdk.Stack.of(this);
+		// What the stack and stage hold before this construct adds anything: the roles it adds are
+		// covered by the backend's permissions boundary, app tag and trust check, as Hosting's are.
+		const childrenBefore = snapshotForHosting(this);
 		const region = stack.region;
 		if (cdk.Token.isUnresolved(region)) {
 			throw new Error('AmplifyHosting: the stack needs an explicit env.region, the Region of the Amplify app.');
@@ -226,7 +240,7 @@ export class AmplifyHosting extends Construct implements iam.IGrantable {
 		this.appName = appName;
 		this.environmentName = environment;
 		const permissionMode = props.permissionMode ?? 'FULL';
-		const removalPolicy = props.removalPolicy ?? cdk.RemovalPolicy.DESTROY;
+		const removalPolicy = props.removalPolicy ?? cdk.RemovalPolicy.RETAIN;
 		const onExternalDeployment = props.onExternalDeployment ?? 'fail';
 		if (props.allowGitDeploys && onExternalDeployment === 'fail') {
 			cdk.Annotations.of(this).addWarningV2(
@@ -292,8 +306,8 @@ export class AmplifyHosting extends Construct implements iam.IGrantable {
 			produce: () =>
 				Object.entries(this.variables).map(([key, value]) => ({ key, value, type: 'PLAINTEXT', scope: 'ALL' })),
 		});
-		// The roles' construct ids name the app: a new appName gets new roles, so
-		// an app the stack keeps (RETAIN) keeps a role that still trusts it.
+		// The roles' construct ids name the app: a new appName gets new roles, and
+		// the kept old app (RETAIN) keeps its own, which still trust it.
 		const appTag = createHash('sha256').update(appName).digest('hex').slice(0, 8);
 
 		// Who owns what, with one stack per environment:
@@ -303,14 +317,13 @@ export class AmplifyHosting extends Construct implements iam.IGrantable {
 		//   variables set with `aws amplifygen3 var set` stay;
 		// - the preview stack declares nothing on the app; the deploy step sets
 		//   preview's variables;
-		// - a custom environment's stack owns that environment and its role; the
-		//   deploy step sets its variables, so the environment depends on nothing
-		//   else in the stack and is created first (see below);
+		// - a custom environment's stack owns that environment, its role and its
+		//   variables, as production's does;
 		// - with existingApp, the stack declares nothing on the app, and the
 		//   deploy step sets this environment's variables.
 		let role: iam.IRole;
 		let appArn = `arn:${stack.partition}:amplifygen3:${region}:${stack.account}:app/${appName}`;
-		const notYetKnown = `arn:${stack.partition}:iam::${stack.account}:role/amplify-environment-role-not-yet-known`;
+		const notYetKnown = `arn:${stack.partition}:iam::${stack.account}:role/${UNKNOWN_ROLE}`;
 		if (existingApp) {
 			// The role the app was created with, read from Amplify by the deploy step into cdk.context.json.
 			role = iam.Role.fromRoleArn(this, 'Role', known.roleArn ?? notYetKnown, { mutable: false });
@@ -334,17 +347,12 @@ export class AmplifyHosting extends Construct implements iam.IGrantable {
 					sourceConfig: noGitDeploys(['*', '!main']),
 				},
 			});
+			// Both the deletion and the replacement policy: a destroy, a removal and a new appName all
+			// keep the app by default, with preview and the custom environments other stacks own in it.
 			app.applyRemovalPolicy(removalPolicy);
-			// A replaced app (a new appName) is never deleted by the update: preview and the custom
-			// environments other stacks own live in it. npm run deploy refuses the rename first.
-			app.cfnOptions.updateReplacePolicy = cdk.CfnDeletionPolicy.RETAIN;
 			acknowledgeUnknownType(app);
-			for (const r of Object.values(roles)) {
-				r.applyRemovalPolicy(removalPolicy);
-				keepGrantsWithRole(r, removalPolicy);
-				// Kept with the app when it is replaced: the old app's environments still run as these roles.
-				(r.node.defaultChild as cdk.CfnResource).cfnOptions.updateReplacePolicy = cdk.CfnDeletionPolicy.RETAIN;
-			}
+			// The roles and their policies too: the kept app's environments still run as these roles.
+			for (const r of Object.values(roles)) keepWithRole(r, removalPolicy);
 			appArn = app.attrAppArn;
 		} else if (environment === 'preview') {
 			// The role the production stack created for preview, read from Amplify by the deploy step.
@@ -366,30 +374,19 @@ export class AmplifyHosting extends Construct implements iam.IGrantable {
 				environmentName: environment,
 				environmentRoleArn: envRole.roleArn,
 				environmentRolePermissionMode: permissionMode,
+				environmentVariables: declaredVariables,
 				sourceConfig: noGitDeploys([environment]),
 			});
 			env.applyRemovalPolicy(removalPolicy);
 			acknowledgeUnknownType(env);
-			envRole.applyRemovalPolicy(removalPolicy);
-			keepGrantsWithRole(envRole, removalPolicy);
-			// Amplify refuses a custom environment on its Basic plan (quota L-591DCE19). The Blocks
-			// backend waits for the environment, so that refusal comes before the backend is created:
-			// its computes and what the framework added to the backend root (the API and the shared
-			// infrastructure). Construct-level dependencies, added at synth once the backend is
-			// complete. None of them feeds the environment's role, so this makes no cycle; the app's
-			// own resources (a managed policy or a bucket the role names) are left in any order.
-			let ordered = false;
-			cdk.Aspects.of(this).add({
-				visit: (node) => {
-					if (node !== this || ordered) return;
-					ordered = true;
-					for (const target of backendConstructs(stack)) target.node.addDependency(env);
-				},
-			});
+			keepWithRole(envRole, removalPolicy);
 		}
 		this.role = role;
 		this.grantPrincipal = role;
 		this.appArn = appArn;
+		// A placeholder role takes no grants (it is immutable), but an explicit iam.Policy or
+		// ManagedPolicy names it in its Roles itself: leave it out there too, or cdk deploy fails.
+		if ((existingApp || environment === 'preview') && !known.roleArn) leaveOutUnknownRole(this, stack);
 
 		if (props.api) {
 			// Each origin is added to the API's list, so two sites on one API both keep theirs.
@@ -404,20 +401,23 @@ export class AmplifyHosting extends Construct implements iam.IGrantable {
 			for (const origin of origins) appendSharedConfigList(configOwner, 'CORS_HOSTING_ORIGINS', origin);
 			// The origin sign-in redirects and cookies use: a custom domain when there is one.
 			const publicOrigin = domains[0] ?? url;
-			if (publicOrigin && (props.sameOriginApi ?? rewritesApi(props.root))) {
+			const sameOrigin = !!publicOrigin && (props.sameOriginApi ?? rewritesApi(props.root));
+			if (sameOrigin) {
 				props.api.publishPublicOrigin?.();
 				registerSharedConfig(configOwner, 'BLOCKS_PUBLIC_ORIGIN', publicOrigin);
 			}
 			// The computes load that config only when they start, from S3; a running one
 			// (the site's first build warmed it) keeps what it loaded. The origins as a
 			// variable on each compute make the deploy that records them start fresh ones.
-			// Every site's origins, not this one's: two sites on one API each change it.
+			// Every site's origins, not this one's: two sites on one API each change it. With the public
+			// origin of each, which can change while the set of origins doesn't (a custom domain in
+			// `origins` becomes active and replaces the amplify.app URL as the public origin).
 			if (isBlocksBackendRoot(props.api)) {
 				const all = SITE_ORIGINS.get(props.api) ?? [];
-				all.push(origins);
+				all.push({ origins, ...(sameOrigin ? { publicOrigin } : {}) });
 				SITE_ORIGINS.set(props.api, all);
-				const combined = [...new Set(all.flat())].sort();
-				if (combined.length) for (const compute of getComputes(props.api)) compute.setEnv('BLOCKS_AMPLIFY_SITE_URL', combined.join(','));
+				const value = siteUrlVariable(all);
+				if (value) for (const compute of getComputes(props.api)) compute.setEnv('BLOCKS_AMPLIFY_SITE_URL', value);
 			}
 		}
 
@@ -453,7 +453,7 @@ export class AmplifyHosting extends Construct implements iam.IGrantable {
 			allowGitDeploys: props.allowGitDeploys ?? false,
 			existingApp,
 			kept: !existingApp && environment !== 'preview' && removalPolicy !== cdk.RemovalPolicy.DESTROY,
-			manageVariables: existingApp || environment !== 'production',
+			manageVariables: existingApp || environment === 'preview',
 			variables: this.variables,
 			contextKey,
 			url,
@@ -477,6 +477,14 @@ export class AmplifyHosting extends Construct implements iam.IGrantable {
 		this.node.addMetadata(SITE_METADATA_TYPE, metadata);
 		// `HostingUrl`, as `Hosting` names it, so the deploy and sandbox scripts print the site's URL once known.
 		if (url) new cdk.CfnOutput(this, 'HostingUrl', { value: domains[0] ?? url });
+
+		// The roles count as the fronted backend's, as Hosting's do (see cdk/blocks-roles.ts).
+		const owner = props.api && isBlocksBackendRoot(props.api) ? props.api : findBackendRoot(this);
+		coverHosting(this, owner, childrenBefore, []);
+		// The app tag on the roles, which a shared platform's boundary and execution policy scope by. Not
+		// on the Amplify app and environments: their tagging isn't verified with Amplify yet.
+		const appIdentity = owner ? resolveAppIdentity(owner) : undefined;
+		if (appIdentity) tagAppResources(this.node.findAll().filter((c) => c instanceof iam.Role), appIdentity.id);
 	}
 
 	/** Add a variable to the deployed environment. A change redeploys the site. */
@@ -531,30 +539,65 @@ export class AmplifyHosting extends Construct implements iam.IGrantable {
 }
 
 /**
- * Give the policy CDK creates for grants to a role (`DefaultPolicy`, its own
- * resource) the role's removal policy: a kept role (RETAIN, then a new
- * `appName`) keeps what was granted to it. Applied at synth, after the grants.
+ * Give a role and the policies CDK creates on it the removal policy: the
+ * inline policy is part of the role's resource; the grants' `DefaultPolicy`
+ * and the `OverflowPolicy<n>` managed policies CDK splits a large one into
+ * are resources of their own. A kept role keeps what was granted to it.
+ * Applied at synth, after the grants and the split.
  */
-function keepGrantsWithRole(role: iam.Role, removalPolicy: cdk.RemovalPolicy): void {
-	if (removalPolicy === cdk.RemovalPolicy.DESTROY) return;
+function keepWithRole(role: iam.Role, removalPolicy: cdk.RemovalPolicy): void {
+	role.applyRemovalPolicy(removalPolicy);
 	cdk.Aspects.of(role).add({
 		visit: (node) => {
-			if (node.node.id === 'DefaultPolicy' && node.node.scope === role) (node as iam.Policy).applyRemovalPolicy(removalPolicy);
+			if (node.node.scope !== role || !(node.node.id === 'DefaultPolicy' || /^OverflowPolicy\d+$/.test(node.node.id))) return;
+			(node as iam.Policy | iam.ManagedPolicy).applyRemovalPolicy(removalPolicy);
 		},
 	});
 }
 
 /**
- * The Blocks backend's own constructs in `stack`: each backend root's computes,
- * and the children the framework added to it ({@link frameworkChildrenOf}).
+ * Take the placeholder role out of every `AWS::IAM::Policy` and
+ * `AWS::IAM::ManagedPolicy` in the stack that names it in `Roles`, with a
+ * warning; a policy left attached to nothing is removed. Applied once, at synth.
  */
-function backendConstructs(stack: cdk.Stack): Construct[] {
-	const out = new Set<Construct>();
-	for (const root of stack.node.findAll().filter((c) => isBlocksBackendRoot(c))) {
-		for (const compute of getComputes(root)) out.add(compute as unknown as Construct);
-		for (const child of frameworkChildrenOf(root) ?? []) out.add(child as Construct);
-	}
-	return [...out];
+function leaveOutUnknownRole(site: AmplifyHosting, stack: cdk.Stack): void {
+	let done = false;
+	cdk.Aspects.of(site).add({
+		visit: (node) => {
+			if (node !== site || done) return;
+			done = true;
+			for (const c of stack.node.findAll()) {
+				if (!cdk.CfnResource.isCfnResource(c)) continue;
+				const type = c.cfnResourceType;
+				if (type !== 'AWS::IAM::Policy' && type !== 'AWS::IAM::ManagedPolicy') continue;
+				const policy = c as iam.CfnPolicy | iam.CfnManagedPolicy;
+				const roles = stack.resolve(policy.roles) as unknown[] | undefined;
+				if (!roles?.includes(UNKNOWN_ROLE)) continue;
+				const kept = roles.filter((r) => r !== UNKNOWN_ROLE);
+				const attached = kept.length || (stack.resolve(policy.users) as unknown[] | undefined)?.length || (stack.resolve(policy.groups) as unknown[] | undefined)?.length;
+				const owner = c.node.scope ?? c;
+				cdk.Annotations.of(owner).addWarningV2(
+					'@aws-cdk-blocks/core:AmplifyRoleNotKnownPolicy',
+					`AmplifyHosting: ${owner.node.path} names site.role, which isn't in cdk.context.json yet, so it is left out of that policy` +
+						`${!attached && type === 'AWS::IAM::Policy' ? ', and the policy, attached to nothing else, out of the template' : ''}. ` +
+						'npm run deploy looks the role up before synth; a pipeline gets it from its first cdk-blocks deploy --site-only, which records it: commit cdk.context.json and deploy again.',
+				);
+				if (!attached && type === 'AWS::IAM::Policy') c.node.scope?.node.tryRemoveChild(c.node.id);
+				else policy.roles = kept.length ? (kept as string[]) : undefined;
+			}
+		},
+	});
+}
+
+/**
+ * `BLOCKS_AMPLIFY_SITE_URL`: every site's origins, then the public origins,
+ * so a change of either starts fresh computes. Empty when there is nothing.
+ */
+export function siteUrlVariable(sites: { origins: string[]; publicOrigin?: string }[]): string {
+	const origins = [...new Set(sites.flatMap((s) => s.origins))].sort();
+	if (!origins.length) return '';
+	const publicOrigins = [...new Set(sites.flatMap((s) => (s.publicOrigin ? [s.publicOrigin] : [])))].sort();
+	return `${origins.join(',')}${publicOrigins.length ? `;public=${publicOrigins.join(',')}` : ''}`;
 }
 
 /**

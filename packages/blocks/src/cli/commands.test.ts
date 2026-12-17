@@ -63,10 +63,10 @@ describe('destroy prompt for an Amplify site', () => {
 	it('says what happens to the site, from the CDK entry', () => {
 		const site = (props: string) => `new AmplifyHosting(blocksStack, 'Hosting', { root, api: blocksStack${props} });`;
 		assert.strictEqual(amplifySiteNote('new Hosting(stack, "H", {});', undefined), '');
-		assert.match(amplifySiteNote(site(''), undefined), /with the Amplify app it created, whose site stops serving/);
-		assert.match(amplifySiteNote(site(''), 'staging'), /with the Amplify environment staging it created/);
+		assert.match(amplifySiteNote(site(''), undefined), /^; the Amplify app and its environments it created are kept and keep serving/);
+		assert.match(amplifySiteNote(site(''), 'staging'), /the Amplify environment staging it created is kept and keeps serving/);
 		assert.match(amplifySiteNote(site(''), 'preview'), /belongs to the production stack/);
-		assert.match(amplifySiteNote(site(', removalPolicy: cdk.RemovalPolicy.RETAIN'), undefined), /kept \(removalPolicy RETAIN\)/);
+		assert.match(amplifySiteNote(site(', removalPolicy: cdk.RemovalPolicy.DESTROY'), undefined), /with the Amplify app it created and every environment in it \(removalPolicy DESTROY\), whose site stops serving/);
 		assert.match(amplifySiteNote(site(', existingApp: true'), undefined), /existing Amplify app keeps serving/);
 	});
 });

@@ -255,6 +255,17 @@ describe('Amplify site deploy', () => {
 		assert.deepStrictEqual(f.calls, ['upload', 'create']);
 	});
 
+	test("the environment is passed on as soon as Amplify returns it, before a build that then fails (780)", async () => {
+		const f = new FakeAmplify();
+		f.failBuild = true;
+		const seen: string[] = [];
+		await assert.rejects(
+			deploySite(spec(), { stack: STACK, projectRoot: project, api: f, log: () => {}, sleep: async () => {}, pollMs: 0, onEnvironment: (e) => seen.push(e.roleArn ?? '') }),
+			SiteBuildError,
+		);
+		assert.deepStrictEqual(seen, ['arn:aws:iam::1:role/r']);
+	});
+
 	test("a failed build prints the end of the build log when it can be read", async () => {
 		const f = new FakeAmplify();
 		f.failBuild = true;
@@ -408,6 +419,28 @@ describe('Amplify site deploy', () => {
 		};
 		await assert.rejects(run(f), /started outside the stack while/);
 		assert.strictEqual(f.deployments.find((d) => d.Description?.startsWith(`cdk-blocks:${STACK}:`) && d.DeploymentId !== 'mine')!.Status, 'CANCELLED');
+	});
+
+	test("under 'deploy', a deployment started outside the stack while ours builds is waited for, and ours is made live again, not reported live while theirs can replace it (641)", async () => {
+		const f = new FakeAmplify();
+		f.add({ DeploymentId: 'mine', Description: marker(STACK, 'aaaa') }, true);
+		f.buildPolls = 3;
+		// A Git push lands while ours builds; it finishes after ours, and Amplify routes the environment to it.
+		f.onPoll = (x) => {
+			x.add({ DeploymentId: 'git', Description: 'Git push', Status: 'BUILDING' });
+			x.onPoll = undefined;
+		};
+		// Routed back right away, not by the late fallback that routes a deployment Amplify never did.
+		let reads = 0;
+		const list = f.listAliases.bind(f);
+		f.listAliases = async () => {
+			if (++reads > 100) throw new Error('ours was never routed back');
+			return list();
+		};
+		const r = await deploySite(spec({ onExternalDeployment: 'deploy' }), { stack: STACK, projectRoot: project, api: f, log: () => {}, sleep: async () => {}, pollMs: 0, liveTimeoutMs: 1e12 });
+		assert.strictEqual(f.deployments.find((d) => d.DeploymentId === 'git')!.Status, 'SUCCEEDED');
+		assert.deepStrictEqual(f.live, [r.deploymentId]);
+		assert.ok(r.warnings.some((w) => /git was started outside the stack while .* replaces it/.test(w)), r.warnings.join('\n'));
 	});
 
 	test('a deploy started outside the stack while our source uploads is refused before ours is created, and waited for under deploy', async () => {
