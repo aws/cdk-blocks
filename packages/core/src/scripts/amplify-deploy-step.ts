@@ -384,7 +384,7 @@ const ASSEMBLY_FILES = [
 	'*.metadata.json',
 	'*.blocks-iam.json',
 	'asset.*',
-	'assembly-*',
+	'assembly-*/',
 	'synth.lock',
 	'read.*.lock',
 ];

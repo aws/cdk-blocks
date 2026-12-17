@@ -155,9 +155,13 @@ describe('npm run deploy with Amplify sites', () => {
 			for (const f of ['package.json', 'page.js', 'manifest.json', 'tree.json', 'cdk.out', 'app-prod.template.json', 'app-prod.assets.json', 'app-prod.metadata.json', 'app-prod.blocks-iam.json', 'synth.lock', 'read.1234.lock']) fs.writeFileSync(join(dir, f), '{}');
 			fs.mkdirSync(join(dir, 'asset.0123abcd'));
 			fs.writeFileSync(join(dir, 'asset.0123abcd', 'index.js'), 'x');
+			fs.mkdirSync(join(dir, 'assembly-Stage1'));
+			fs.writeFileSync(join(dir, 'assembly-Stage1', 'manifest.json'), '{}');
+			// A nested stage's assembly is a directory; a site file named assembly-* is kept.
+			fs.writeFileSync(join(dir, 'assembly-notes.md'), 'x');
 			fs.mkdirSync(join(dir, 'lib'));
 			fs.writeFileSync(join(dir, 'lib', 'manifest.json'), '{}');
-			assert.deepStrictEqual(collectSource(dir, [], () => {}, excludes).map((f) => f.name), ['lib/manifest.json', 'package.json', 'page.js']);
+			assert.deepStrictEqual(collectSource(dir, [], () => {}, excludes).map((f) => f.name), ['assembly-notes.md', 'lib/manifest.json', 'package.json', 'page.js']);
 		} finally {
 			fs.rmSync(dir, { recursive: true, force: true });
 		}
