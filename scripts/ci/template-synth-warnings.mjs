@@ -15,7 +15,7 @@
 // An acknowledged annotation is not written to the assembly, so templates must
 // not acknowledge any: the unit test runs findAcknowledgements over them.
 
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { extname, join, relative } from 'node:path';
 import { runSpawn } from './_proc.mjs';
 
@@ -34,6 +34,32 @@ import { runSpawn } from './_proc.mjs';
  * @property {string[]} context `key=value` pairs passed as `--context`
  */
 
+/** The variables through which the AWS SDK and the CDK CLI find credentials, an account or a profile. */
+const AWS_IDENTITY_VARIABLES = [
+	'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'AWS_SESSION_TOKEN', 'AWS_SECURITY_TOKEN', 'AWS_PROFILE', 'AWS_DEFAULT_PROFILE',
+	'AWS_ROLE_ARN', 'AWS_WEB_IDENTITY_TOKEN_FILE', 'AWS_ROLE_SESSION_NAME', 'AWS_CONTAINER_CREDENTIALS_RELATIVE_URI',
+	'AWS_CONTAINER_CREDENTIALS_FULL_URI', 'AWS_CONTAINER_AUTHORIZATION_TOKEN', 'AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE',
+	'AMAZON_ACCESS_KEY_ID', 'AMAZON_SECRET_ACCESS_KEY', 'AMAZON_SESSION_TOKEN', 'CDK_DEFAULT_ACCOUNT',
+];
+
+/**
+ * `env` with no way to find AWS credentials: the identity variables removed,
+ * the config and credentials files pointed at an empty file in `dir`, and the
+ * instance metadata service turned off. A synth in it knows no account
+ * whatever the machine has set up.
+ *
+ * @param {NodeJS.ProcessEnv} env
+ * @param {string} dir a directory to write the empty file to
+ * @returns {NodeJS.ProcessEnv}
+ */
+export function credentialFreeEnv(env, dir) {
+	const empty = join(dir, 'aws-empty-config');
+	writeFileSync(empty, '');
+	const out = { ...env };
+	for (const name of AWS_IDENTITY_VARIABLES) delete out[name];
+	return { ...out, AWS_CONFIG_FILE: empty, AWS_SHARED_CREDENTIALS_FILE: empty, AWS_EC2_METADATA_DISABLED: 'true' };
+}
+
 /**
  * The warnings an untouched scaffold is meant to show, by template.
  *
@@ -48,6 +74,14 @@ import { runSpawn } from './_proc.mjs';
  * @type {Record<string, { id: string, modes: string[], reason: string }[]>}
  */
 export const EXPECTED_TEMPLATE_WARNINGS = {
+	'external-hosting': [
+		{
+			id: '@aws-cdk-blocks/core:AmplifyNoAccount',
+			modes: ['production'],
+			reason:
+				'The check synthesizes with no AWS credentials, so no account is known and AmplifyHosting cannot use the site URL it caches per account. npm run deploy always synthesizes with credentials, where the warning does not fire.',
+		},
+	],
 	demo: [
 		{
 			id: '@aws-cdk-blocks/bb-email-client:UnverifiableSender',

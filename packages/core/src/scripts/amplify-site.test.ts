@@ -597,7 +597,7 @@ describe('Amplify site deploy', () => {
 			await run(f, managed({ A: '1', B: '2' }));
 			delete f.vars.A;
 			const removed = await removeSiteVariables(managed({}), STACK, f, () => {});
-			assert.deepStrictEqual(removed, ['B']);
+			assert.deepStrictEqual(removed, { deleted: ['B'], failed: [] });
 			assert.deepStrictEqual(f.vars, {});
 		});
 
@@ -609,6 +609,26 @@ describe('Amplify site deploy', () => {
 			assert.ok(f.calls.includes('create'), f.calls.join('; '));
 			assert.notStrictEqual(deployKey('d', { A: '1' }), deployKey('d', { A: '2' }));
 			assert.notStrictEqual(deployKey('d', { A: '1' }), deployKey('d', { B: '1' }));
+		});
+
+		test('a stale key whose delete fails is still recorded, so the next deploy deletes it', async () => {
+			const f = new FakeAmplify();
+			await run(f, managed({ A: '1', B: '2' }));
+			// The next deploy drops B, and Amplify throttles the delete of B once.
+			const del = f.deleteVariables.bind(f);
+			let failed = false;
+			f.deleteVariables = async (a: string, e: string, keys: string[]) => {
+				if (!failed && keys.includes('B')) {
+					failed = true;
+					throw Object.assign(new Error('Rate exceeded'), { name: 'ThrottlingException' });
+				}
+				return del(a, e, keys);
+			};
+			await assert.rejects(run(f, managed({ A: '1' })), /Rate exceeded/);
+			assert.ok(f.vars[ownedVariable(STACK)].split(' ').includes('B'), `record: ${f.vars[ownedVariable(STACK)]}`);
+			await run(f, managed({ A: '1' }));
+			assert.deepStrictEqual(userVars(f), { A: '1' });
+			assert.strictEqual(f.vars[ownedVariable(STACK)], 'A');
 		});
 
 		test('deletes only keys it set before and no longer declares, never ones set with var set', async () => {
@@ -640,7 +660,7 @@ describe('Amplify site deploy', () => {
 			await removeSiteVariables(managed({}), STACK, f, () => {});
 			assert.deepStrictEqual(f.vars, { HANDSET: 'x' });
 			// The second destroy finds no record, and does nothing.
-			assert.deepStrictEqual(await removeSiteVariables(managed({}), STACK, f, () => {}), []);
+			assert.deepStrictEqual(await removeSiteVariables(managed({}), STACK, f, () => {}), { deleted: [], failed: [] });
 		});
 	});
 
@@ -696,7 +716,7 @@ describe('Amplify site deploy', () => {
 				{ domain: 'preview.example.com', aliasArn: 'arn:alias/preview', status: 'ACTIVE' },
 				{ domain: 'example.com', status: 'ACTIVE' },
 			];
-			const meta = { region: 'us-east-2', app: 'my-site', environment: 'production', contextKey: 'key', mustExist: false, existingApp: false };
+			const meta = { account: '111122223333', region: 'us-east-2', app: 'my-site', environment: 'production', contextKey: 'key', mustExist: false, existingApp: false };
 			assert.strictEqual(await lookUpSites([meta], dir, () => f), true);
 			const ctx = JSON.parse(fs.readFileSync(join(dir, 'cdk.context.json'), 'utf-8'));
 			assert.deepStrictEqual(ctx, {
@@ -715,10 +735,28 @@ describe('Amplify site deploy', () => {
 		}
 	});
 
+	test('a site synthesized without a known account is not looked up or recorded under an account-less key', async () => {
+		const dir = fs.mkdtempSync(join(os.tmpdir(), 'amplify-noacct-'));
+		try {
+			const f = new FakeAmplify();
+			const meta = { region: 'us-east-2', app: 'my-site', environment: 'production', contextKey: 'cdk-blocks:amplify:unknown-account:us-east-2:my-site:production', mustExist: false, existingApp: false };
+			assert.strictEqual(await lookUpSites([meta], dir, () => f), false);
+			assert.strictEqual(fs.existsSync(join(dir, 'cdk.context.json')), false);
+			// Nothing is looked up for it either.
+			await lookUpSites([meta], dir, () => {
+				throw new Error('looked up a site with no account');
+			});
+			// And nothing writes an account-less key, whoever asks.
+			assert.strictEqual(writeSiteContext(dir, meta.contextKey, { url: 'https://my-site.amplify.app' }), false);
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
 	test('the lookup stops the deploy early when an environment that must exist does not', async () => {
 		const f = new FakeAmplify();
 		f.environmentExists = false;
-		const meta = { region: 'us-east-2', app: 'my-site', environment: 'preview', contextKey: 'key', mustExist: true, existingApp: false };
+		const meta = { account: '111122223333', region: 'us-east-2', app: 'my-site', environment: 'preview', contextKey: 'key', mustExist: true, existingApp: false };
 		await assert.rejects(lookUpSites([meta], project, () => f), /deploy it first/);
 		assert.strictEqual(await lookUpSites([{ ...meta, environment: 'staging', mustExist: false }], project, () => f), false);
 	});
@@ -804,6 +842,40 @@ describe('Amplify site source', () => {
 				modes.push(body.readUInt32LE(i + 38) >>> 16);
 			}
 			assert.deepStrictEqual(modes, [0o100755, 0o100644]);
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test('a symbolic link to a directory never uploads what its target excludes', () => {
+		const dir = fs.mkdtempSync(join(os.tmpdir(), 'amplify-dirlink-'));
+		try {
+			fs.writeFileSync(join(dir, 'package.json'), '{}');
+			fs.mkdirSync(join(dir, 'private'));
+			fs.writeFileSync(join(dir, 'private', 'secret.txt'), 'x');
+			fs.mkdirSync(join(dir, 'conf', 'keys'), { recursive: true });
+			fs.writeFileSync(join(dir, 'conf', 'keys', 'token.txt'), 'x');
+			fs.writeFileSync(join(dir, '.amplifyignore'), 'private/\nconf/keys/\n');
+			fs.symlinkSync('private', join(dir, 'pub'));
+			fs.symlinkSync('conf', join(dir, 'cfg'));
+			const names = collectSource(dir, []).map((f) => f.name);
+			assert.deepStrictEqual(names, ['.amplifyignore', 'package.json']);
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test('a ! re-include in .amplifyignore or exclude still works, and still cannot bring back a secret', () => {
+		const dir = fs.mkdtempSync(join(os.tmpdir(), 'amplify-neg-'));
+		try {
+			fs.writeFileSync(join(dir, 'package.json'), '{}');
+			fs.mkdirSync(join(dir, 'docs'));
+			for (const f of ['a.md', 'keep.md', 'key.pem']) fs.writeFileSync(join(dir, 'docs', f), 'x');
+			fs.mkdirSync(join(dir, 'drafts'));
+			for (const f of ['a.md', 'keep.md']) fs.writeFileSync(join(dir, 'drafts', f), 'x');
+			fs.writeFileSync(join(dir, '.amplifyignore'), 'docs/*\n!docs/keep.md\n!docs/key.pem\n');
+			const names = collectSource(dir, ['drafts/*', '!drafts/keep.md']).map((f) => f.name);
+			assert.deepStrictEqual(names, ['.amplifyignore', 'docs/keep.md', 'drafts/keep.md', 'package.json']);
 		} finally {
 			fs.rmSync(dir, { recursive: true, force: true });
 		}

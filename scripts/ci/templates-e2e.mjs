@@ -25,10 +25,10 @@
 import { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync, readdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { killTree, runBool, startRegistry, isWin } from './_proc.mjs';
 import { checkPackedDashboard } from './dashboard-packed-smoke.mjs';
-import { checkTemplateSynthWarnings } from './template-synth-warnings.mjs';
+import { checkTemplateSynthWarnings, credentialFreeEnv } from './template-synth-warnings.mjs';
 import { checkDevLifecycle } from './windows-dev-lifecycle.mjs';
 
 const ROOT = join(fileURLToPath(import.meta.url), '..', '..', '..');
@@ -320,7 +320,9 @@ async function main() {
 		if (!run(createBin, [app, '--host', 'amplify', '-y'], { cwd: appParent, env: amplifyEnv }) || !assertLocalRegistry(app, 'aws-cdk-blocks')) {
 			failed.push('external-hosting');
 		} else {
-			const problems = checkTemplateSynthWarnings({ template: 'external-hosting', appDir: app, outDir: join(appParent, 'synth'), env: amplifyEnv });
+			// The synth runs with no AWS credentials or profile, here and on any machine that has some,
+			// so it shows the warning AmplifyHosting gives without an account (EXPECTED_TEMPLATE_WARNINGS).
+			const problems = checkTemplateSynthWarnings({ template: 'external-hosting', appDir: app, outDir: join(appParent, 'synth'), env: credentialFreeEnv(amplifyEnv, appParent) });
 			for (const problem of problems) console.error(`  FAIL: ${problem}`);
 			if (problems.length > 0) failed.push('external-hosting (synth warnings)');
 			else console.log('  ✓ Template external-hosting synthesizes without unexpected warnings');
@@ -335,13 +337,16 @@ async function main() {
 	}
 }
 
-main()
-	.then(() => {
-		shutdown();
-		process.exit(0);
-	})
-	.catch((err) => {
-		console.error(`\nFAIL: ${err?.message ?? err}`);
-		shutdown();
-		process.exit(1);
-	});
+// Only when run as a script: importing this file (a test, a syntax check) must not publish or deploy.
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+	main()
+		.then(() => {
+			shutdown();
+			process.exit(0);
+		})
+		.catch((err) => {
+			console.error(`\nFAIL: ${err?.message ?? err}`);
+			shutdown();
+			process.exit(1);
+		});
+}

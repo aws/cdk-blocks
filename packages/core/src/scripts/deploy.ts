@@ -39,6 +39,10 @@ import { BLOCKS_SANDBOX_DIR } from '../common/constants.js';
 import {
   amplifyPlanHint,
   deployedStackOutputs,
+  deployedTemplateOwnsApp,
+  mayOwnAmplifyApp,
+  readDeployedSites,
+  templateReaders,
   deployWithSites,
   lookUpBeforeDeploy,
   removeDroppedSites,
@@ -590,7 +594,7 @@ async function runDeploy(options: DeployOptions) {
         // An Amplify site whose environment's URL (or an existing app's role) the
         // context doesn't hold yet: read it from Amplify, and synthesize again with it.
         phase = 'synth';
-        if (await lookUpBeforeDeploy(assemblyDir, options.projectRoot, apis, verified?.account)) {
+        if (await lookUpBeforeDeploy(assemblyDir, options.projectRoot, apis, verified?.account, previousSites)) {
           log.progress('   Recorded the Amplify environment in cdk.context.json; synthesizing again with it...');
           const again = acquireSynthLock(options.projectRoot, options.invocation ?? 'npm run deploy');
           try {
@@ -673,14 +677,33 @@ async function runDeploy(options: DeployOptions) {
     };
     // The sites the stack declared before this deploy: a site the stack stops deploying
     // to (an existing app's site moved elsewhere) gets the variables it set there removed.
-    let previousSites: AmplifySiteSpec[] = [];
+    let deployedStack: string | undefined;
     try {
-      previousSites = sitesFromOutputs(
-        await deployedStackOutputs(getStackName({ sandbox: false, projectRoot: options.projectRoot }), deployTarget.region ?? undefined, deploymentClientCredentials(deployTarget)),
-      );
+      deployedStack = getStackName({ sandbox: false, projectRoot: options.projectRoot });
     } catch {
-      // Not deployed yet, or not readable: nothing to clean up.
+      // No stack name to read (no .cdk-blocks/config.json): nothing to compare with.
     }
+    // A failed read fails closed for an app that may own an Amplify app (see mayOwnAmplifyApp).
+    const previousSites = await readDeployedSites({
+      stack: deployedStack,
+      readOutputs: () =>
+        deployedStackOutputs(deployedStack as string, deployTarget.region ?? undefined, deploymentClientCredentials(deployTarget)),
+      mayOwnApp: () =>
+        mayOwnAmplifyApp({
+          projectRoot: options.projectRoot,
+          cdkSource: existsSync(options.cdkAppPath) ? readFileSync(options.cdkAppPath, 'utf-8') : undefined,
+        }),
+      templateOwnsApp: () =>
+        deployedTemplateOwnsApp(
+          templateReaders({
+            stack: deployedStack as string,
+            region: deployTarget.region ?? undefined,
+            credentials: deploymentClientCredentials(deployTarget),
+            account: verified?.account,
+            qualifier: deployTarget.bootstrapQualifier,
+          }),
+        ),
+    });
 
     // An Amplify site (AmplifyHosting) deploys after the backend, against the backend that is
     // live. On its environment's first deploy its URL is new: the stack is deployed again.

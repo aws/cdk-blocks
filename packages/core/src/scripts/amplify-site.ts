@@ -437,10 +437,16 @@ async function syncVariables(spec: AmplifySiteSpec, o: SiteDeployOptions, warn: 
 		}
 	}
 	const keys = Object.keys(declared).sort();
-	await api.putVariables(spec.app, spec.environment, { ...declared, [record]: keys.join(' ') });
 	const stale = before.filter((k) => !(k in declared) && k in current);
-	const removed = stale.length ? await api.deleteVariables(spec.app, spec.environment, stale) : [];
-	log(`   Set ${keys.length} variable(s) on ${spec.environment}${removed.length ? `, removed ${removed.join(', ')}` : ''}.`);
+	// The record keeps naming a stale key until it is deleted: a delete that fails (a throttle, a
+	// stopped deploy) leaves it recorded, so the next deploy, or the destroy, deletes it.
+	const recordOf = (ks: string[]) => [...new Set(ks)].sort().join(' ');
+	await api.putVariables(spec.app, spec.environment, { ...declared, [record]: recordOf([...keys, ...stale]) });
+	if (stale.length) {
+		const removed = await api.deleteVariables(spec.app, spec.environment, stale);
+		await api.putVariables(spec.app, spec.environment, { [record]: recordOf([...keys, ...stale.filter((k) => !removed.includes(k))]) });
+	}
+	log(`   Set ${keys.length} variable(s) on ${spec.environment}${stale.length ? `, removed ${stale.join(', ')}` : ''}.`);
 }
 
 /** Follow our deployment until it is live. */
@@ -650,35 +656,65 @@ export function cleanReason(reason: string | undefined): string {
 
 /**
  * Delete the variables the stack set on the environment, from its record,
- * and the record: `npm run destroy` of a stack whose site variables the step
+ * then the record: `npm run destroy` of a stack whose site variables the step
  * set, or a site the stack no longer declares. A key another stack's record
- * also names (it took the environment over) is kept. Returns the keys deleted.
+ * also names (it took the environment over) is kept. Each key is deleted on its
+ * own, and one that fails doesn't stop the others; the record is deleted only
+ * when every key went, so nothing it names is forgotten. Returns the keys
+ * deleted and the keys that couldn't be (see {@link leftoverVariables}).
  */
 export async function removeSiteVariables(
 	spec: Pick<AmplifySiteSpec, 'app' | 'environment' | 'manageVariables'>,
 	stack: string,
 	api: SiteApi,
 	log: (line: string) => void,
-): Promise<string[]> {
-	if (!spec.manageVariables) return [];
-	if (!(await api.getEnvironment(spec.app, spec.environment))) return [];
+): Promise<{ deleted: string[]; failed: { key: string; error: string }[] }> {
+	const none = { deleted: [], failed: [] };
+	if (!spec.manageVariables) return none;
+	if (!(await api.getEnvironment(spec.app, spec.environment))) return none;
 	const current = await api.listVariables(spec.app, spec.environment);
 	const record = ownedVariable(stack);
-	if (!(record in current)) return [];
+	if (!(record in current)) return none;
 	const others = new Set(
 		Object.entries(current)
 			.filter(([k]) => k.startsWith(OWNED_VARIABLE_PREFIX) && k !== record)
 			.flatMap(([, v]) => ownedKeys(v)),
 	);
 	const keys = ownedKeys(current[record]).filter((k) => k in current && !others.has(k));
-	const deleted = await api.deleteVariables(spec.app, spec.environment, [...keys, record]);
-	const mine = deleted.filter((k) => k !== record);
-	const missed = keys.filter((k) => !deleted.includes(k));
-	log(
-		`   Removed the variables the stack set on ${spec.environment}${mine.length ? `: ${mine.join(', ')}` : ' (none were left)'}` +
-			`${missed.length ? `; ${missed.join(', ')} had already been removed` : ''}.`,
-	);
-	return mine;
+	const deleted: string[] = [];
+	const failed: { key: string; error: string }[] = [];
+	for (const key of keys) {
+		try {
+			deleted.push(...(await api.deleteVariables(spec.app, spec.environment, [key])));
+		} catch (e) {
+			failed.push({ key, error: e instanceof Error ? e.message : String(e) });
+		}
+	}
+	if (!failed.length) {
+		try {
+			await api.deleteVariables(spec.app, spec.environment, [record]);
+		} catch (e) {
+			failed.push({ key: record, error: e instanceof Error ? e.message : String(e) });
+		}
+	}
+	if (deleted.length || !failed.length) {
+		log(`   Removed the variables the stack set on ${spec.environment}${deleted.length ? `: ${deleted.join(', ')}` : ' (none were left)'}.`);
+	}
+	return { deleted, failed };
+}
+
+/** What to tell the user about variables that couldn't be deleted, with the command for each, or undefined. */
+export function leftoverVariables(
+	site: Pick<AmplifySiteSpec, 'app' | 'environment' | 'region'>,
+	stack: string,
+	failed: { key: string; error: string }[],
+): string | undefined {
+	if (!failed.length) return undefined;
+	const keys = [...new Set([...failed.map((f) => f.key), ownedVariable(stack)])];
+	return [
+		`⚠️  Could not remove ${failed.length === 1 ? 'a variable' : 'variables'} the stack set on Amplify environment ${site.environment} of ${site.app} (${failed[0].error}). Remove ${keys.length === 1 ? 'it' : 'them'} with:`,
+		...keys.map((k) => `     aws amplifygen3 var unset ${k} --app ${site.app} --env ${site.environment} --region ${site.region}`),
+	].join('\n');
 }
 
 /** The sites in a stack's outputs (`AmplifySite<hash>` outputs). */
@@ -741,6 +777,8 @@ export async function lookUpSites(
 ): Promise<boolean> {
 	let changed = false;
 	for (const site of sites) {
+		// Synthesized without an account: nothing can be recorded for it (see AmplifyHosting).
+		if (!site.account || !site.contextKey) continue;
 		const found = await environmentContext(apiFor(site.region), site.app, site.environment);
 		if (!found) {
 			if (site.mustExist) throw new Error(missingEnvironment(site));
@@ -757,6 +795,8 @@ export async function lookUpSites(
  * given, replaces the recorded list.
  */
 export function writeSiteContext(projectRoot: string, key: string, value: AmplifySiteContext): boolean {
+	// A key without an account would be trusted by any account's synth.
+	if (!key || key.includes(':unknown-account:')) return false;
 	const path = join(projectRoot, 'cdk.context.json');
 	const context = existsSync(path) ? (JSON.parse(readFileSync(path, 'utf-8')) as Record<string, unknown>) : {};
 	const before = (context[key] ?? {}) as AmplifySiteContext;

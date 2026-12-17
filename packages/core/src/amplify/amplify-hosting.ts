@@ -258,8 +258,17 @@ export class AmplifyHosting extends Construct implements iam.IGrantable {
 		// The key names the account: the stack's, or the one the CDK CLI resolved
 		// from the credentials (CDK_DEFAULT_ACCOUNT) for an environment-agnostic stack.
 		const account = cdk.Token.isUnresolved(stack.account) ? process.env.CDK_DEFAULT_ACCOUNT : stack.account;
-		const contextKey = siteContextKey(account ?? 'unknown-account', region, appName, environment);
-		const known = (this.node.tryGetContext(contextKey) ?? {}) as AmplifySiteContext;
+		// Without an account (a synth with no credentials, and no env.account) no recorded value can be
+		// used: one for another account must never be trusted. The API then refuses the site's requests.
+		const contextKey = account ? siteContextKey(account, region, appName, environment) : '';
+		if (!account) {
+			cdk.Annotations.of(this).addWarningV2(
+				'@aws-cdk-blocks/core:AmplifyNoAccount',
+				`AmplifyHosting: no AWS account is known at synth (no credentials, and the stack has no env.account), so the site's recorded URL isn't used and the API in this template refuses the site's requests. ` +
+					'Synthesize with credentials for the stack\'s account (npm run deploy does), or set env.account on the stack.',
+			);
+		}
+		const known = (contextKey ? (this.node.tryGetContext(contextKey) ?? {}) : {}) as AmplifySiteContext;
 		const url = typeof known.url === 'string' && SITE_ORIGIN.test(known.url) ? known.url : '';
 		const domains = (Array.isArray(known.domains) ? known.domains : []).filter((d) => typeof d === 'string' && SITE_ORIGIN.test(d));
 		this.url = url;
@@ -325,8 +334,15 @@ export class AmplifyHosting extends Construct implements iam.IGrantable {
 				},
 			});
 			app.applyRemovalPolicy(removalPolicy);
+			// A replaced app (a new appName) is never deleted by the update: preview and the custom
+			// environments other stacks own live in it. npm run deploy refuses the rename first.
+			app.cfnOptions.updateReplacePolicy = cdk.CfnDeletionPolicy.RETAIN;
 			acknowledgeUnknownType(app);
-			for (const r of Object.values(roles)) r.applyRemovalPolicy(removalPolicy);
+			for (const r of Object.values(roles)) {
+				r.applyRemovalPolicy(removalPolicy);
+				// Kept with the app when it is replaced: the old app's environments still run as these roles.
+				(r.node.defaultChild as cdk.CfnResource).cfnOptions.updateReplacePolicy = cdk.CfnDeletionPolicy.RETAIN;
+			}
 			appArn = app.attrAppArn;
 		} else if (environment === 'preview') {
 			// The role the production stack created for preview, read from Amplify by the deploy step.
@@ -436,6 +452,7 @@ export class AmplifyHosting extends Construct implements iam.IGrantable {
 			contextKey,
 			mustExist: existingApp || environment === 'preview',
 			existingApp,
+			kept: !existingApp && environment !== 'preview' && removalPolicy !== cdk.RemovalPolicy.DESTROY,
 		};
 		this.node.addMetadata(SITE_METADATA_TYPE, metadata);
 		// `HostingUrl`, as `Hosting` names it, so the deploy and sandbox scripts print the site's URL once known.

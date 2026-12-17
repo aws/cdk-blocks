@@ -10,10 +10,10 @@ import { createCdkOutput } from './cdk-output.js';
 import { migrateLegacyDeployedConfig } from './deployed-config.js';
 import { migrateLegacySandboxDir } from './migrate-sandbox-dir.js';
 import { BLOCKS_SANDBOX_DIR } from '../common/constants.js';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
-import { deployedStackOutputs, siteApis } from './amplify-deploy-step.js';
-import { removeSiteContext, removeSiteVariables, sitesFromOutputs } from './amplify-site.js';
-import type { AmplifySiteSpec } from '../amplify/site-spec.js';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { deployedStackOutputs, deployedTemplateOwnsApp, mayOwnAmplifyApp, retryOnThrottle, templateReaders, type SiteApiFactory, siteApis } from './amplify-deploy-step.js';
+import { leftoverVariables, ownedVariable, removeSiteContext, removeSiteVariables, sitesFromOutputs, sitesInAssembly } from './amplify-site.js';
+import type { AmplifySiteMetadata, AmplifySiteSpec } from '../amplify/site-spec.js';
 import { getAmplifyEnvironment } from './stack-id.js';
 import { join, resolve } from 'node:path';
 import { ignoreClosedOutput, log } from './log.js';
@@ -366,61 +366,55 @@ export async function destroy(options: DestroyOptions) {
       // (DeleteRestApi 429), which single-shot `cdk destroy` surfaced as a hard
       // teardown failure with no recovery. A failure whose stack events show such
       // a throttle gets a longer, jittered backoff (see runDestroyWithRetries).
-      // An Amplify site's variables that the stack set through the Amplify API (preview, or an
-      // existing app) aren't in its template: read the site from the stack before it goes.
-      // Read only from a stack that is there, with the destroy's credentials; a failed read means no sites.
+      // The Amplify sites: what may stop the destroy, and the variables to remove before it.
       const credentials = deploymentClientCredentials(target);
-      let sites: AmplifySiteSpec[] = [];
-      // Undefined when the stack's outputs couldn't be read: then whether it owns an Amplify app is unknown.
-      let sitesRead: AmplifySiteSpec[] | undefined = [];
-      const appExists = inVerifiedAccount(app, account) && (await exists(app)) === true;
-      if (appExists) {
-        try {
-          sites = sitesFromOutputs(await deployedStackOutputs(app.stackName, app.region ?? target.region ?? undefined, credentials));
-          sitesRead = sites;
-        } catch (error) {
-          sitesRead = undefined;
-          log.warn(
-            `⚠️  Could not read the Amplify sites of ${app.stackName} (${error instanceof Error ? error.message : String(error)}); ` +
-              'any variables the stack set through the Amplify API stay. Remove them with aws amplifygen3 var.',
-          );
-        }
-      }
-
-      // Production's stack owns the app: deleting it deletes preview and every custom environment
-      // with it, under their own stacks. Those stacks go first. An existing app, or one the stack
-      // keeps (removalPolicy RETAIN), isn't deleted, so nothing is in the way.
-      // A failed read of the outputs doesn't skip the check.
-      if (appExists && !getAmplifyEnvironment()) {
-        const blocked = await productionDestroyRefusal({
-          productionStack: app.stackName,
-          sites: sitesRead,
-          listEnvStacks: () => environmentStacks(app.stackName, app.region ?? target.region ?? undefined, credentials),
-          invocation: options.invocation,
-        });
-        if (blocked) throw new Error(blocked);
-      }
+      const stackRegion = app.region ?? target.region ?? undefined;
+      const removedVariables: { site: AmplifySiteSpec; keys: string[] }[] = [];
+      const sites = await amplifyDestroyPreflight({
+        stack: app.stackName,
+        inAccount: inVerifiedAccount(app, account),
+        account,
+        primary: !getAmplifyEnvironment(),
+        assemblySites: sitesInAssembly(assemblyDir)
+          .filter((s) => s.stack === app.stackName)
+          .map((s) => s.site),
+        exists: () => exists(app),
+        readOutputs: () => deployedStackOutputs(app.stackName, stackRegion, credentials),
+        listEnvStacks: () => environmentStacks(app.stackName, stackRegion, credentials),
+        mayOwnApp: () =>
+          mayOwnAmplifyApp({
+            projectRoot: options.projectRoot,
+            cdkSource: existsSync(options.cdkAppPath) ? readFileSync(options.cdkAppPath, 'utf-8') : undefined,
+          }),
+        templateOwnsApp: () =>
+          deployedTemplateOwnsApp(
+            templateReaders({
+              stack: app.stackName,
+              region: stackRegion,
+              credentials,
+              account: app.account ?? account,
+              qualifier: target.bootstrapQualifier,
+            }),
+          ),
+        removed: removedVariables,
+        apis: siteApis(credentials),
+        invocation: options.invocation,
+        log: (line) => log.progress(line),
+        warn: (line) => log.warn(line),
+      });
 
       const clients = await destroyRetryClients(options.projectRoot);
-      await runDestroyWithRetries(
-        productionDestroyDeps(options, cdkEnv, { assemblyDir, stacks: selection.stacks, account }, clients),
-      );
+      try {
+        await runDestroyWithRetries(
+          productionDestroyDeps(options, cdkEnv, { assemblyDir, stacks: selection.stacks, account }, clients),
+        );
+      } catch (error) {
+        const note = variablesRemovedNote(removedVariables);
+        if (note) console.log(note);
+        throw error;
+      }
 
-      const apis = siteApis(credentials);
       for (const site of sites) {
-        if (site.manageVariables) {
-          const api = apis(site.region);
-          try {
-            await removeSiteVariables(site, app.stackName, api, (line) => log.progress(line));
-          } catch (error) {
-            log.warn(
-              `⚠️  Could not remove the variables the stack set on Amplify environment ${site.environment} of ${site.app}: ` +
-                `${error instanceof Error ? error.message : String(error)}. Remove them with aws amplifygen3 var.`,
-            );
-          } finally {
-            api.destroy();
-          }
-        }
         console.log(siteAfterDestroy(site));
         // The app or environment went with the stack: a new one may get another URL.
         if (!site.existingApp && !site.kept) removeSiteContext(options.projectRoot, site.contextKey);
@@ -562,6 +556,146 @@ async function environmentStacks(
     cfn.destroy();
   }
   return [...new Set(found)].sort();
+}
+
+/**
+ * What a destroy that failed after removing the sites' variables says: the
+ * stack is still deployed, but its site's environment lost `BLOCKS_API_URL`
+ * until the next deploy. Undefined when no variables were removed. Exported for tests.
+ */
+export function variablesRemovedNote(removed: { site: Pick<AmplifySiteSpec, 'app' | 'environment'>; keys: string[] }[]): string | undefined {
+  const done = removed.filter((r) => r.keys.length);
+  if (!done.length) return undefined;
+  const what = done.map((r) => `${r.keys.join(', ')} on ${r.site.environment} of ${r.site.app}`).join('; ');
+  return (
+    `\nℹ️  Before it failed, the destroy removed the variables the stack set on Amplify: ${what}. ` +
+    'The site there builds without them until they are back. Run npm run destroy again to finish, or npm run deploy to keep the stack and restore them.'
+  );
+}
+
+/** A site as the destroy needs it, from the assembly when the stack's outputs can't be read. */
+function siteFromMetadata(m: AmplifySiteMetadata): AmplifySiteSpec {
+  return {
+    v: 1,
+    ...(m.account ? { account: m.account } : {}),
+    region: m.region,
+    app: m.app,
+    environment: m.environment,
+    root: '.',
+    exclude: [],
+    onExternalDeployment: 'fail',
+    allowGitDeploys: false,
+    existingApp: m.existingApp,
+    kept: m.kept,
+    manageVariables: m.existingApp || m.environment !== 'production',
+    variables: {},
+    contextKey: m.contextKey,
+    url: '',
+  };
+}
+
+/**
+ * Before `cdk destroy`: the Amplify sites of the stack, what may stop the
+ * destroy, and the variables the stack set through the Amplify API, which are
+ * removed now, while a failed destroy can still be run again. Every failure
+ * to look something up fails closed, never open:
+ * - the sites come from the stack's outputs, else from the assembly, so a
+ *   failed `DescribeStacks` doesn't hide a site;
+ * - a stack whose existence can't be read (AccessDenied, throttling) is
+ *   treated as existing;
+ * - production's destroy checks for other environments' stacks whenever the
+ *   stack may own its Amplify app, and refuses when it can't check (another
+ *   account, no `cloudformation:ListStacks`).
+ * A variable that can't be removed doesn't stop the destroy: it is named with
+ * the command that removes it. Returns the sites. Exported for tests.
+ */
+export async function amplifyDestroyPreflight(o: {
+  stack: string;
+  /** The stack is in the account the credentials are for. */
+  inAccount: boolean;
+  account: string | undefined;
+  /** Production's destroy, not another Amplify environment's. */
+  primary: boolean;
+  assemblySites: AmplifySiteMetadata[];
+  exists(): Promise<boolean | undefined>;
+  readOutputs(): Promise<Record<string, string>>;
+  listEnvStacks(): Promise<string[]>;
+  /**
+   * Whether the stack may own an Amplify app by the signals that survive
+   * removing `AmplifyHosting` from the code (see mayOwnAmplifyApp). Decides,
+   * when the deployed stack can't be read, whether that read fails closed.
+   */
+  mayOwnApp(): boolean;
+  /** With no local signal: whether the deployed template declares an Amplify app (undefined: unreadable). */
+  templateOwnsApp?(): Promise<boolean | undefined>;
+  apis: SiteApiFactory;
+  invocation?: string;
+  log(line: string): void;
+  warn(line: string): void;
+  /** Filled with the variables removed, per site, for the note if `cdk destroy` then fails. */
+  removed?: { site: AmplifySiteSpec; keys: string[] }[];
+  sleep?: (ms: number) => Promise<void>;
+}): Promise<AmplifySiteSpec[]> {
+  if (o.inAccount && (await o.exists()) === false) return [];
+  const declared = o.assemblySites.map(siteFromMetadata);
+  let sites = declared;
+  // The deployed stack's sites couldn't be read: it may own an Amplify app the code no longer declares.
+  let readFailed = !o.inAccount;
+  if (o.inAccount) {
+    try {
+      sites = sitesFromOutputs(await retryOnThrottle(o.readOutputs, o.sleep));
+    } catch (error) {
+      readFailed = true;
+      o.warn(
+        `⚠️  Could not read the deployed Amplify sites of ${o.stack} (${error instanceof Error ? error.message : String(error)}); ` +
+          `using the ones the CDK app declares${declared.length ? '' : ' (none)'}.`,
+      );
+    }
+  }
+  if (o.primary) {
+    const owner = (s: AmplifySiteSpec) => s.environment === 'production' && !s.existingApp && !s.kept;
+    // Either view saying the stack owns the app is enough: the code may have changed since the deploy.
+    // An unreadable deployed stack counts as owning one when the signals that survive removing the
+    // code say it may (a plain Hosting or API-only app is destroyed as before).
+    let mayOwn = sites.some(owner) || declared.some(owner) || o.mayOwnApp();
+    // No local signal, and the deployed stack couldn't be read: its template may still say. Read only
+    // in the verified account: the destroy makes no AWS call of its own for a stack outside it.
+    if (!mayOwn && readFailed && o.inAccount) mayOwn = (await o.templateOwnsApp?.()) === true;
+    const ownsApp = sites.some(owner) || declared.some(owner) || (readFailed && mayOwn);
+    if (!o.inAccount && mayOwn) {
+      throw new Error(
+        `Nothing was deleted. ${o.stack} owns an Amplify app, and isn't in the account these credentials are for (${o.account ?? 'unknown'}), ` +
+          "so the destroy can't check that no other environment's stack still uses the app. Run it with credentials for the stack's account.",
+      );
+    }
+    const blocked = ownsApp && o.inAccount && await productionDestroyRefusal({
+      productionStack: o.stack,
+      sites: readFailed ? undefined : [...sites, ...declared].filter(owner),
+      listEnvStacks: () => retryOnThrottle(o.listEnvStacks, o.sleep),
+      invocation: o.invocation,
+    });
+    if (blocked) throw new Error(blocked);
+  }
+  if (o.inAccount) {
+    for (const site of sites.filter((s) => s.manageVariables)) {
+      const api = o.apis(site.region);
+      try {
+        const { deleted, failed } = await removeSiteVariables(site, o.stack, api, o.log);
+        if (deleted.length) o.removed?.push({ site, keys: deleted });
+        const note = leftoverVariables(site, o.stack, failed);
+        if (note) o.warn(note);
+      } catch (error) {
+        o.warn(
+          `⚠️  Could not read the variables the stack set on Amplify environment ${site.environment} of ${site.app} ` +
+            `(${error instanceof Error ? error.message : String(error)}). They are the keys listed in the variable ${ownedVariable(o.stack)}; ` +
+            `see them with: aws amplifygen3 var list --app ${site.app} --env ${site.environment} --region ${site.region}`,
+        );
+      } finally {
+        api.destroy();
+      }
+    }
+  }
+  return sites;
 }
 
 const ACCESS_DENIED = /^AccessDenied(Exception)?$|^UnauthorizedOperation$/;

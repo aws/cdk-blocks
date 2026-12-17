@@ -76,7 +76,8 @@ describe('AmplifyHosting', () => {
 		const { t } = synth();
 		t.hasResource('AWS::AmplifyGen3::App', {
 			DeletionPolicy: 'Delete',
-			UpdateReplacePolicy: 'Delete',
+			// A new appName replaces the app; the update never deletes the old one (npm run deploy refuses it first).
+			UpdateReplacePolicy: 'Retain',
 			Properties: {
 				AppName: 'my-site',
 				ProductionEnvironment: Match.objectLike({ EnvironmentRolePermissionMode: 'FULL', EnvironmentRoleArn: Match.anyValue() }),
@@ -86,6 +87,8 @@ describe('AmplifyHosting', () => {
 		const roles = t.findResources('AWS::IAM::Role');
 		assert.strictEqual(Object.keys(roles).length, 2);
 		for (const r of Object.values(roles)) assert.strictEqual(r.DeletionPolicy, 'Delete');
+		// Replaced with the app (a new appName), they stay: the kept app's environments run as them.
+		for (const r of Object.values(roles)) assert.strictEqual(r.UpdateReplacePolicy, 'Retain');
 		// Unnamed: a kept role can't collide with the next deploy's.
 		for (const r of Object.values(roles)) assert.strictEqual(r.Properties.RoleName, undefined);
 		const kept = synth({ removalPolicy: cdk.RemovalPolicy.RETAIN }).t;
@@ -140,6 +143,7 @@ describe('AmplifyHosting', () => {
 			contextKey: siteContextKey('111122223333', 'us-east-2', 'my-site', 'production'),
 			mustExist: false,
 			existingApp: false,
+			kept: false,
 		});
 	});
 
@@ -433,5 +437,24 @@ describe('AmplifyHosting', () => {
 		`;
 		const r = spawnSync(process.execPath, ['--conditions=cdk', '--input-type=module', '-e', script], { cwd: process.cwd(), encoding: 'utf-8' });
 		assert.strictEqual(r.stdout.trim(), 'OK', r.stderr);
+	});
+
+	test('synthesized without credentials (no account), the stack warns that the site is not trusted, and records no account', () => {
+		const prev = process.env.CDK_DEFAULT_ACCOUNT;
+		delete process.env.CDK_DEFAULT_ACCOUNT;
+		try {
+			const app = new cdk.App({ context: known() });
+			const stack = new cdk.Stack(app, 'S', { env: { region: 'us-east-2' } });
+			(stack as unknown as Record<symbol, unknown>)[Symbol.for('blocks:BackendRoot')] = true;
+			const site = new AmplifyHosting(stack, 'Hosting', { root });
+			assert.strictEqual(site.url, '');
+			Annotations.fromStack(stack).hasWarning('*', Match.stringLikeRegexp('no AWS account'));
+			const meta = stack.node.findChild('Hosting').node.metadata.find((m) => m.type === SITE_METADATA_TYPE)?.data as { account?: string; contextKey: string };
+			assert.strictEqual(meta.account, undefined);
+			assert.ok(!meta.contextKey.includes('unknown-account'), meta.contextKey);
+		} finally {
+			if (prev === undefined) delete process.env.CDK_DEFAULT_ACCOUNT;
+			else process.env.CDK_DEFAULT_ACCOUNT = prev;
+		}
 	});
 });

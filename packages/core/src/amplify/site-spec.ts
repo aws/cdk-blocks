@@ -55,6 +55,8 @@ export interface AmplifySiteMetadata {
 	readonly mustExist: boolean;
 	/** With `existingApp`. */
 	readonly existingApp: boolean;
+	/** The stack keeps its app or custom environment when it is destroyed (a removal policy other than DESTROY). */
+	readonly kept?: boolean;
 }
 
 /** The value of the context key: what the deploy step learned about the environment. */

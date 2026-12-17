@@ -16,8 +16,16 @@ import { deflateRawSync } from 'node:zlib';
 import { IgnoreStrategy } from 'aws-cdk-lib';
 import { DEFAULT_SOURCE_EXCLUDES, SECRET_SOURCE_EXCLUDES } from '../amplify/site-spec.js';
 
-/** The exclude patterns, in the order they apply (a later `!pattern` re-includes, except secrets). */
-export function sourceExcludes(root: string, exclude: readonly string[]): string[] {
+/**
+ * The exclude rules, as two lists that each apply on their own (a file is
+ * uploaded only when neither excludes it):
+ * - `project`: the build output and local state left out by default, then
+ *   `exclude`, then `.amplifyignore`, in that order, so a `!pattern` in either
+ *   re-includes what an earlier line left out;
+ * - `secrets`: credentials and key material. Nothing re-includes one, except
+ *   that a directory named `credentials` is app code (only a file is a secret).
+ */
+export function sourceExcludes(root: string, exclude: readonly string[]): { project: string[]; secrets: string[] } {
 	const amplifyIgnore = join(root, '.amplifyignore');
 	const ignored = existsSync(amplifyIgnore)
 		? readFileSync(amplifyIgnore, 'utf-8')
@@ -25,18 +33,10 @@ export function sourceExcludes(root: string, exclude: readonly string[]): string
 				.map((l) => l.trim())
 				.filter((l) => l && !l.startsWith('#'))
 		: [];
-	const excludes = (list: readonly string[]) => list.filter((x) => !x.startsWith('!'));
-	return [
-		...DEFAULT_SOURCE_EXCLUDES,
-		...exclude,
-		...ignored,
-		...SECRET_SOURCE_EXCLUDES,
-		// App code in a directory named `credentials` ships (only a `credentials` file is a secret).
-		'!credentials/',
-		// The project's own excludes apply after that again, so `.amplifyignore` or `exclude` can still drop it.
-		...excludes(ignored),
-		...excludes(exclude),
-	];
+	return {
+		project: [...DEFAULT_SOURCE_EXCLUDES, ...exclude, ...ignored],
+		secrets: [...SECRET_SOURCE_EXCLUDES, '!credentials/'],
+	};
 }
 
 export interface SourceFile {
@@ -49,10 +49,12 @@ export interface SourceFile {
 
 /**
  * The files of the site source, sorted by path. A symbolic link is followed
- * only when it stays inside the site directory and what it points to isn't
- * excluded either, so a link can't upload an excluded file (`.env`, a key)
- * under another name. A link back to a directory already walked is skipped.
- * `extraExcludes` are paths relative to the root (the CDK output directory).
+ * only when it stays inside the site directory. Every file is checked against
+ * the excludes by its own path and by the path of what it really is (through
+ * any linked directory above it), so a link can't upload an excluded file
+ * (`.env`, a key, a directory `.amplifyignore` leaves out) under another name.
+ * A link back to a directory already walked is skipped. `extraExcludes` are
+ * paths relative to the root (the CDK output directory).
  */
 export function collectSource(
 	root: string,
@@ -60,9 +62,19 @@ export function collectSource(
 	warn: (line: string) => void = () => {},
 	extraExcludes: readonly string[] = [],
 ): SourceFile[] {
-	const strategy = IgnoreStrategy.git(root, [...sourceExcludes(root, exclude), ...extraExcludes.map((x) => `/${x}`)]);
+	const rules = sourceExcludes(root, exclude);
+	const strategies = [
+		IgnoreStrategy.git(root, [...rules.project, ...extraExcludes.map((x) => `/${x}`)]),
+		IgnoreStrategy.git(root, rules.secrets),
+	];
 	const realRoot = realpathSync(root);
-	const ignored = (path: string, dir: boolean) => (dir ? strategy.ignores(path) && strategy.ignores(join(path, 'x')) : strategy.ignores(path));
+	// A directory is skipped only when what is inside it is ignored too: the
+	// strategy sees no trailing slash, so a `!dir/` re-include applies only inside.
+	const ignoredAt = (path: string, dir: boolean) =>
+		strategies.some((st) => (dir ? st.ignores(path) && st.ignores(join(path, 'x')) : st.ignores(path)));
+	/** Excluded by its own path, or by its real path inside the site. */
+	const ignored = (path: string, real: string, dir: boolean) =>
+		ignoredAt(path, dir) || (real !== realRoot && ignoredAt(join(root, relative(realRoot, real)), dir));
 	const out: SourceFile[] = [];
 	const walking = new Set<string>([realRoot]);
 	const walk = (dir: string) => {
@@ -70,38 +82,36 @@ export function collectSource(
 			const path = join(dir, entry);
 			const name = relative(root, path).split(sep).join('/');
 			let stat = lstatSync(path);
-			let real = path;
-			if (stat.isSymbolicLink()) {
-				try {
-					real = realpathSync(path);
-					stat = statSync(path);
-				} catch {
-					warn(`Skipped ${name}: a broken symbolic link.`);
-					continue;
-				}
-				if (real !== realRoot && !real.startsWith(realRoot + sep)) {
-					warn(`Skipped ${name}: a symbolic link to ${real}, outside the site directory.`);
-					continue;
-				}
-				// The excludes apply to what the link points to as well as to the link.
-				if (real !== realRoot && ignored(join(root, relative(realRoot, real)), stat.isDirectory())) {
-					warn(`Skipped ${name}: a symbolic link to ${relative(realRoot, real).split(sep).join('/')}, which is excluded.`);
-					continue;
-				}
+			let real: string;
+			try {
+				real = realpathSync(path);
+				if (stat.isSymbolicLink()) stat = statSync(path);
+			} catch {
+				warn(`Skipped ${name}: a broken symbolic link.`);
+				continue;
 			}
-			// A directory is skipped only when what is inside it is ignored too: the
-			// strategy sees no trailing slash, so a `!dir/` re-include applies only inside.
+			if (real !== realRoot && !real.startsWith(realRoot + sep)) {
+				warn(`Skipped ${name}: a symbolic link to ${real}, outside the site directory.`);
+				continue;
+			}
+			const realName = relative(realRoot, real).split(sep).join('/');
 			if (stat.isDirectory()) {
-				if (ignored(path, true)) continue;
-				const realDir = realpathSync(path);
-				if (walking.has(realDir)) {
+				if (ignored(path, real, true)) {
+					if (realName !== name && !ignoredAt(path, true)) warn(`Skipped ${name}: a symbolic link to ${realName}, which is excluded.`);
+					continue;
+				}
+				if (walking.has(real)) {
 					warn(`Skipped ${name}: a symbolic link to a directory that contains it.`);
 					continue;
 				}
-				walking.add(realDir);
+				walking.add(real);
 				walk(path);
-				walking.delete(realDir);
-			} else if (stat.isFile() && !ignored(path, false)) {
+				walking.delete(real);
+			} else if (stat.isFile()) {
+				if (ignored(path, real, false)) {
+					if (realName !== name && !ignoredAt(path, false)) warn(`Skipped ${name}: a symbolic link to ${realName}, which is excluded.`);
+					continue;
+				}
 				out.push({ name, data: readFileSync(path), executable: (stat.mode & 0o111) !== 0 });
 			}
 		}
