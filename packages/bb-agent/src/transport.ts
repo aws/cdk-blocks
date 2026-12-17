@@ -58,7 +58,8 @@ export interface ChunkStream extends AsyncIterable<AgentStreamChunk> {
 	 * Resolves when the consumer is attached (subscribe confirmed); rejects if attach fails.
 	 * Await it (or attach a `.catch`) before iterating — `createChat` does this internally, but
 	 * a caller using the `subscribe()` primitive directly must, or an attach failure surfaces as
-	 * an unhandled promise rejection.
+	 * an unhandled promise rejection. In realtimeTransport, cancelling before the IO handle is
+	 * installed rejects with `AbortError` when it arrives; a failed IO lookup keeps its original error.
 	 */
 	established: Promise<void>;
 	/** Detach the consumer and end the iterator. */
@@ -209,10 +210,8 @@ export function realtimeTransport(io: {
 			},
 		): ChunkStream {
 			const q = new ChunkQueue();
-			let unsub: (() => void) | null = null;
-			// If unsubscribe() is called before io.subscribe resolves, `unsub` isn't set
-			// yet — record the intent and detach on resolve so the subscription can't leak.
-			let unsubscribed = false;
+			// Remember cancellation even before IO hands us a handle. A cancelled stream never owns one.
+			let subscription: 'attaching' | 'cancelled' | { unsubscribe(): void } = 'attaching';
 
 			// The push handler feeds the queue; it is `onMessage` in either shape.
 			const onMessage = (chunk: AgentStreamChunk) => {
@@ -242,12 +241,13 @@ export function realtimeTransport(io: {
 			const established = io
 				.subscribe(channelId, subscribeArg)
 				.then((sub) => {
-					if (unsubscribed) {
-						// unsubscribe() was called during the attach window — detach now.
+					if (subscription === 'cancelled') {
+						// We won't adopt this confirmation. Observe a possible late rejection, but don't wait for it.
+						void sub.established.catch(() => {});
 						sub.unsubscribe();
-						return;
+						throw new DOMException('Subscription cancelled before attach completed', 'AbortError');
 					}
-					unsub = () => sub.unsubscribe();
+					subscription = sub;
 					return sub.established;
 				})
 				.catch((err) => {
@@ -259,9 +259,10 @@ export function realtimeTransport(io: {
 			return {
 				established,
 				unsubscribe() {
-					unsubscribed = true;
-					unsub?.();
+					const owned = subscription;
+					subscription = 'cancelled';
 					q.close();
+					if (typeof owned === 'object') owned.unsubscribe();
 				},
 				[Symbol.asyncIterator]: () => q[Symbol.asyncIterator](),
 			};

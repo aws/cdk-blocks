@@ -822,6 +822,8 @@ export function sendGreeting() {
 
 For fan-out, attach observers to a known channel and await `stream.established` before starting the turn with `run()`. When the channel ID isn't known until the turn starts, use `sendMessage()` on the sending client: it establishes the subscription before dispatch. Subscribing after `run()` returns can miss even the final chunk.
 
+With `realtimeTransport`, if you unsubscribe before the transport receives the subscription handle, it detaches the handle when it arrives and `stream.established` rejects with `AbortError`. If the lookup itself fails, you get its original error. Once the handle is installed, `established` follows the channel's confirmation promise. Unsubscribing closes the iterator independently of that promise.
+
 ### Reconnect recovery
 
 With `realtimeTransport`, `createChat` recovers from a Realtime WebSocket disconnect and reconnect during a turn, with no app code:
