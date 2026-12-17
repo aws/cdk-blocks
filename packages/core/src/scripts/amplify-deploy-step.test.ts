@@ -216,23 +216,32 @@ describe('npm run deploy with Amplify sites', () => {
 		}
 	});
 
-	test("an assembly synthesized for one account and deployed with another's credentials records nothing under the first's key (672)", async () => {
+	test("an assembly synthesized for one account and deployed with another's credentials deploys no site and records nothing under the first's key (672)", async () => {
 		const dir = fs.mkdtempSync(join(os.tmpdir(), 'amplify-promote-'));
 		try {
 			// Synthesized once with staging's credentials (S), promoted to prod (P): the key names S.
 			const keyS = 'cdk-blocks:amplify:111122223333:us-east-2:my-site:production';
-			const deploy = async (_s: AmplifySiteSpec, o: SiteDeployOptions): Promise<SiteDeployResult> => {
+			const deployed: string[] = [];
+			const deploy = async (s: AmplifySiteSpec, o: SiteDeployOptions): Promise<SiteDeployResult> => {
+				deployed.push(s.app);
 				o.onEnvironment?.({ roleArn: 'arn:aws:iam::444455556666:role/prod' });
 				return { url: 'https://prod.my-site.amplify.app', domains: [], deploymentId: 'd1', warnings: [] };
 			};
 			const base = { projectRoot: dir, stack: 'app-prod', apis: () => ({ destroy() {} }) as never, log: () => {}, deploy: deploy as never };
 			await assert.rejects(
 				runSiteStep({ ...base, account: '444455556666', outputs: outputs({ account: undefined, contextKey: keyS }) }),
-				/synthesized for account 111122223333, but it was deployed with credentials for account 444455556666.*weren't recorded/s,
+				/synthesized for account 111122223333, but this deploy runs with credentials for account 444455556666, so nothing was recorded.*trusts account 111122223333's site.*sign-in redirects to the other site.*The site wasn't deployed\./s,
 			);
 			assert.strictEqual(fs.existsSync(join(dir, 'cdk.context.json')), false);
+			// Refused before the upload: account P's site isn't built and made live first.
+			assert.deepStrictEqual(deployed, []);
 			// An existing app's role is not recorded under S's key either.
-			await assert.rejects(runSiteStep({ ...base, account: '444455556666', outputs: outputs({ account: undefined, contextKey: keyS, existingApp: true }) }), /weren't recorded/);
+			await assert.rejects(runSiteStep({ ...base, account: '444455556666', outputs: outputs({ account: undefined, contextKey: keyS, existingApp: true }) }), /The site wasn't deployed/);
+			assert.strictEqual(fs.existsSync(join(dir, 'cdk.context.json')), false);
+			assert.deepStrictEqual(deployed, []);
+			// Credentials whose account can't be verified: deployed (it may be the right account), but the new URL isn't recorded under S's key.
+			await assert.rejects(runSiteStep({ ...base, account: undefined, outputs: outputs({ account: undefined, contextKey: keyS }) }), /couldn't be verified.*nothing was recorded/s);
+			assert.deepStrictEqual(deployed, ['my-site']);
 			assert.strictEqual(fs.existsSync(join(dir, 'cdk.context.json')), false);
 			// The same account: recorded.
 			await runSiteStep({ ...base, account: '111122223333', outputs: outputs({ account: undefined, contextKey: keyS }) });
@@ -379,6 +388,17 @@ describe('npm run deploy with Amplify sites', () => {
 		assert.match(app, /existingApp: true/);
 		const env = amplifyAppExistsHint("Resource of type 'AWS::AmplifyGen3::Environment' with identifier 'my-site|staging' already exists.", sites) ?? '';
 		assert.match(env, /aws amplifygen3 env delete --env staging --app my-site --region us-east-2/);
+		// One name inside another (shop and shop2 in one stack): the hint names the app that exists, never the other.
+		const two = [
+			{ ...sites[0], app: 'shop' },
+			{ ...sites[0], app: 'shop2' },
+			{ ...sites[1], app: 'shop' },
+			{ ...sites[1], app: 'shop-admin' },
+		];
+		assert.match(amplifyAppExistsHint("Resource of type 'AWS::AmplifyGen3::App' with identifier 'shop2' already exists.", two) ?? '', /app delete --app shop2 /);
+		assert.strictEqual(amplifyAppExistsHint("Resource of type 'AWS::AmplifyGen3::App' with identifier 'shop2' already exists.", two.slice(0, 1)), undefined);
+		assert.strictEqual(amplifyAppExistsHint("Resource of type 'AWS::AmplifyGen3::Environment' with identifier 'shop|staging' already exists.", two.filter((x) => x.app !== 'shop' || x.environment === 'production')), undefined);
+		assert.match(amplifyAppExistsHint("Resource of type 'AWS::AmplifyGen3::Environment' with identifier 'shop-admin|staging' already exists.", two) ?? '', /--env staging --app shop-admin /);
 		assert.strictEqual(amplifyAppExistsHint("Resource of type 'AWS::S3::Bucket' with identifier 'b' already exists.", sites), undefined);
 		assert.strictEqual(amplifyAppExistsHint('some other failure', sites), undefined);
 		// An app the stack doesn't create (existingApp) isn't named.

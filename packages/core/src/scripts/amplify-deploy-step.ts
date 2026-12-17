@@ -274,6 +274,10 @@ export async function runSiteStep(o: {
 			return writeSiteContext(o.projectRoot, spec.contextKey, value);
 		};
 		try {
+			// Before anything is uploaded: a site synthesized for another account isn't deployed at all. With
+			// unverified credentials the account isn't known to differ: deployed, and refused only if it records.
+			const refused = o.account ? contextAccountRefusal(spec, o.account) : undefined;
+			if (refused) throw new Error(`${refused} The site wasn't deployed.`);
 			const extraExcludes = outputInside(resolve(o.projectRoot, spec.root), o.outputDir);
 			const result = await (o.deploy ?? deploySite)(spec, {
 				stack: o.stack,
@@ -324,10 +328,10 @@ export function contextAccountRefusal(spec: Pick<AmplifySiteSpec, 'app' | 'envir
 	const keyAccount = /^cdk-blocks:amplify:([^:]+):/.exec(spec.contextKey)?.[1];
 	if (!keyAccount || keyAccount === account) return undefined;
 	return (
-		`The site ${spec.app} (environment ${spec.environment}) was synthesized for account ${keyAccount}, but it was deployed with credentials for ` +
-		`${account ? `account ${account}` : 'an account that couldn\'t be verified (sts:GetCallerIdentity)'}, so its URL and role weren't recorded in cdk.context.json: ` +
-		`under that key they would make account ${keyAccount}'s API trust this site. Synthesize the stack with credentials for the account it deploys to, ` +
-		'or set env.account on the stack (one stack per account), then deploy again.'
+		`The site ${spec.app} (environment ${spec.environment}) was synthesized for account ${keyAccount}, but this deploy runs with credentials for ` +
+		`${account ? `account ${account}` : 'an account that couldn\'t be verified (sts:GetCallerIdentity)'}, so nothing was recorded in cdk.context.json. ` +
+		`The stack deployed from that synth trusts account ${keyAccount}'s site, not this one: its API refuses this site's requests, and sign-in redirects to the other site. ` +
+		'Synthesize the stack with credentials for each account it deploys to, or set env.account on the stack (one stack per account), then deploy again.'
 	);
 }
 
@@ -399,10 +403,12 @@ export function amplifyAppExistsHint(text: string, sites: { app: string; environ
 	if (!m) return undefined;
 	const [, type, identifier] = m;
 	const owned = sites.filter((s) => !s.existingApp && s.environment !== 'preview');
+	// Exact names only: with apps shop and shop2 in one stack, the hint must not name shop for shop2.
+	const [idApp, idEnv] = identifier.split('|');
 	const site =
 		type === 'App'
-			? owned.find((s) => s.environment === 'production' && identifier.includes(s.app))
-			: owned.find((s) => s.environment !== 'production' && identifier.includes(s.app) && identifier.includes(s.environment));
+			? owned.find((s) => s.environment === 'production' && identifier === s.app)
+			: owned.find((s) => s.environment !== 'production' && idApp === s.app && idEnv === s.environment);
 	if (!site) return undefined;
 	const where = `--app ${site.app} --region ${site.region}`;
 	if (type === 'App') {
