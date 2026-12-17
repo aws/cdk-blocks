@@ -11,6 +11,7 @@ import {
 	amplifyAppExistsHint,
 	amplifyPlanHint,
 	checkCustomEnvironmentPlan,
+	keptSitesNote,
 	contextAccountRefusal,
 	type DeployWithSitesSteps,
 	deployWithSites,
@@ -110,6 +111,24 @@ describe('npm run deploy with Amplify sites', () => {
 		};
 		await deployWithSites(s);
 		assert.deepStrictEqual(dropped, ['old-app', 'now my-site']);
+	});
+
+	test('a new appName or a removed AmplifyHosting says the old app was kept and still serves, with the command to delete it', async () => {
+		const old = site({ app: 'old-site', kept: true, url: 'https://old-site.amplify.app' });
+		const note = keptSitesNote([old], [site({ app: 'new-site', kept: true })]).join('\n');
+		assert.match(note, /no longer deploys the Amplify app old-site, so it kept it.*still serves its last site at https:\/\/old-site.amplify.app/);
+		assert.match(note, /aws amplifygen3 app delete --app old-site --region us-east-2/);
+		assert.match(keptSitesNote([site({ app: 'old-site', environment: 'staging', kept: true })], []).join('\n'), /env delete --env staging --app old-site/);
+		// The same app, an app it doesn't own, preview, or the DESTROY opt-out: nothing to say.
+		assert.deepStrictEqual(keptSitesNote([old], [old]), []);
+		for (const o of [{ existingApp: true }, { environment: 'preview' }, { kept: false }]) assert.deepStrictEqual(keptSitesNote([{ ...old, ...o }], []), []);
+		// Through the deploy, after cdk deploy.
+		const { s } = steps();
+		const lines: string[] = [];
+		s.log = (l) => lines.push(l);
+		s.previousSites = [old];
+		await deployWithSites(s);
+		assert.ok(lines.some((l) => /no longer deploys the Amplify app old-site/.test(l)), lines.join('\n'));
 	});
 
 	test("the dropped targets are cleaned up right after cdk deploy, before the new site builds, which a cancel can stop (799)", async () => {
@@ -307,7 +326,7 @@ describe('npm run deploy with Amplify sites', () => {
 		assert.strictEqual(amplifyPlanHint('some other failure'), undefined);
 	});
 
-	test("a custom environment on a plan that allows none stops before cdk deploy; an unreadable quota warns and goes on (746)", async () => {
+	test("a custom environment on a plan that seems to allow none warns before cdk deploy and goes on, as does an unreadable quota (746)", async () => {
 		const custom = { app: 'my-site', environment: 'staging', region: 'us-east-2', existingApp: false };
 		const apiFor = (exists = false) => () => ({ getEnvironment: async () => (exists ? { gitTriggers: [] } : undefined) });
 		const quotaCalls: string[] = [];
@@ -318,7 +337,9 @@ describe('npm run deploy with Amplify sites', () => {
 		const warnings: string[] = [];
 		const warn = (w: string) => warnings.push(w);
 		// The Basic plan: 2 environments per app, production and preview.
-		await assert.rejects(checkCustomEnvironmentPlan(custom, apiFor(), quota(2), warn), /needs the Amplify Pro plan\. Nothing was deployed/);
+		await checkCustomEnvironmentPlan(custom, apiFor(), quota(2), warn);
+		assert.match(warnings.join('\n'), /may not allow the custom environment staging: quota L-591DCE19 is 2.*needs the Amplify Pro plan.*Deploying anyway/s);
+		warnings.length = 0;
 		await checkCustomEnvironmentPlan(custom, apiFor(), quota(10), warn);
 		await checkCustomEnvironmentPlan(custom, apiFor(), quota(undefined), warn);
 		assert.deepStrictEqual(warnings, []);
@@ -328,16 +349,20 @@ describe('npm run deploy with Amplify sites', () => {
 		assert.match(warnings.join('\n'), /Could not check whether the Amplify plan allows the custom environment staging.*Deploying anyway/);
 		// An environment that exists already, production, preview and an existing app: not checked.
 		quotaCalls.length = 0;
+		warnings.length = 0;
 		await checkCustomEnvironmentPlan(custom, apiFor(true), quota(2), warn);
 		for (const o of [{ environment: 'production' }, { environment: 'preview' }, { existingApp: true }]) await checkCustomEnvironmentPlan({ ...custom, ...o }, apiFor(), quota(2), warn);
 		assert.deepStrictEqual(quotaCalls, []);
+		assert.deepStrictEqual(warnings, []);
 		// Through the lookup the deploy runs before cdk deploy.
 		const dir = fs.mkdtempSync(join(os.tmpdir(), 'amplify-plan-'));
 		try {
 			const meta: AmplifySiteMetadata = { account: '111122223333', region: 'us-east-2', app: 'my-site', environment: 'staging', contextKey: 'k', mustExist: false, existingApp: false };
 			fs.writeFileSync(join(dir, 'manifest.json'), JSON.stringify({ artifacts: { S: { type: 'aws:cloudformation:stack', metadata: { '/S/Hosting': [{ type: 'cdk-blocks:amplify-site', data: meta }] } } } }));
 			const apis = () => ({ destroy() {}, getEnvironment: async () => undefined }) as never;
-			await assert.rejects(lookUpBeforeDeploy(dir, dir, apis, '111122223333', { environmentQuota: quota(2) }), /Amplify refuses the custom environment staging/);
+			const seen: string[] = [];
+			assert.strictEqual(await lookUpBeforeDeploy(dir, dir, apis, '111122223333', { environmentQuota: quota(2), warn: (w) => seen.push(w) }), false);
+			assert.match(seen.join('\n'), /may not allow the custom environment staging/);
 		} finally {
 			fs.rmSync(dir, { recursive: true, force: true });
 		}

@@ -104,11 +104,13 @@ const ENVIRONMENT_QUOTA = 'L-591DCE19';
 const PRESCRIBED_ENVIRONMENTS = 2;
 
 /**
- * Before `cdk deploy` creates a custom environment: stop when the account's
- * Amplify plan allows none, rather than let CloudFormation fail on it (402)
- * after creating the stack's other resources. An environment that exists
- * already isn't checked. When the quota can't be read, warn and go on:
- * CloudFormation's refusal still stops the deploy. Exported for tests.
+ * Before `cdk deploy` creates a custom environment: warn when the account's
+ * Amplify plan looks like it allows none, so a CloudFormation refusal (402)
+ * after the stack's other resources are created doesn't come unexplained.
+ * Only a warning: the quota's value on each plan isn't documented, and
+ * CloudFormation's refusal still stops the deploy. An environment that exists
+ * already isn't checked, nor is anything when the quota can't be read.
+ * Exported for tests.
  */
 export async function checkCustomEnvironmentPlan(
 	site: { app: string; environment: string; region: string; existingApp: boolean },
@@ -128,7 +130,13 @@ export async function checkCustomEnvironmentPlan(
 		);
 		return;
 	}
-	if (value !== undefined && value <= PRESCRIBED_ENVIRONMENTS) throw new Error(`${planMessage(site.environment)} Nothing was deployed.`);
+	if (value !== undefined && value <= PRESCRIBED_ENVIRONMENTS) {
+		warn(
+			`⚠️  The account's Amplify plan may not allow the custom environment ${site.environment}: quota ${ENVIRONMENT_QUOTA} is ${value}, ` +
+				'which production and preview already use. On the Amplify Basic plan a custom environment (BLOCKS_AMPLIFY_ENV other than preview) ' +
+				'needs the Amplify Pro plan, and CloudFormation refuses it. Deploying anyway.',
+		);
+	}
 }
 
 /** Service Quotas' value of {@link ENVIRONMENT_QUOTA} in a Region: the account's own, else AWS's default. Undefined when neither has one. */
@@ -150,14 +158,6 @@ export async function amplifyEnvironmentQuota(region: string, credentials: Deplo
 	}
 }
 
-/** Why Amplify refuses a custom environment on the Basic plan. */
-function planMessage(environment: string): string {
-	return (
-		`ℹ️  Amplify refuses the custom environment ${environment}: the account's plan allows no more environments per app (quota ${ENVIRONMENT_QUOTA}). ` +
-		'On the Amplify Basic plan an app has only its production and preview environments; a custom environment ' +
-		'(BLOCKS_AMPLIFY_ENV other than preview) needs the Amplify Pro plan.'
-	);
-}
 
 /**
  * The account to read the deployed stack in through its CDK deploy role: the
@@ -426,6 +426,34 @@ export function mainStack(document: string): [string, Record<string, string>] {
 	return groups.find(([, group]) => group?.[BACKEND_OUTPUT_KEY]) ?? groups[0] ?? ['', {}];
 }
 
+/**
+ * What to say about the apps and custom environments the stack created before
+ * this deploy and no longer deploys (a new `appName`, `AmplifyHosting`
+ * removed): the stack kept them, so they still serve. Empty when there are
+ * none. Exported for tests.
+ */
+export function keptSitesNote(previous: AmplifySiteSpec[], current: AmplifySiteSpec[]): string[] {
+	const id = (s: AmplifySiteSpec) => `${s.region}\0${s.app}\0${s.environment}`;
+	const now = new Set(current.map(id));
+	const lines: string[] = [];
+	for (const site of previous.filter((s) => s.kept && !s.existingApp && s.environment !== 'preview' && !now.has(id(s)))) {
+		const where = `--app ${site.app} --region ${site.region}`;
+		const serving = `It still serves its last site${site.url ? ` at ${site.url}` : ''}.`;
+		if (site.environment === 'production') {
+			lines.push(
+				`ℹ️  The stack no longer deploys the Amplify app ${site.app}, so it kept it, with its environments and IAM roles. ${serving}`,
+				`   To delete the app with every environment in it: aws amplifygen3 app delete ${where}`,
+			);
+		} else {
+			lines.push(
+				`ℹ️  The stack no longer deploys the Amplify environment ${site.environment} of ${site.app}, so it kept it, with its IAM role. ${serving}`,
+				`   To delete it: aws amplifygen3 env delete --env ${site.environment} ${where}`,
+			);
+		}
+	}
+	return lines;
+}
+
 /** The steps of `npm run deploy` that {@link deployWithSites} puts in order. */
 export interface DeployWithSitesSteps {
 	/** One synth and `cdk deploy`; returns the outputs document it wrote. */
@@ -464,6 +492,7 @@ export async function deployWithSites(s: DeployWithSitesSteps): Promise<{ docume
 	// The deployed stack's outputs now name only the new targets: clean up the ones it dropped before
 	// the new site builds, since a stopped or failed build would leave them to no later deploy.
 	if (s.previousSites?.length && s.removeDropped) await s.removeDropped(s.previousSites, sites, stack);
+	for (const line of keptSitesNote(s.previousSites ?? [], sites)) s.log(line);
 	let siteUrl: string | undefined;
 	if (sites.length) {
 		const site = await s.siteStep(stack, outputs);

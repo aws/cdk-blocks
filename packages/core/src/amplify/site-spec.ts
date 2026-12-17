@@ -31,7 +31,7 @@ export interface AmplifySiteSpec {
 	readonly existingApp: boolean;
 	/** The stack keeps its app or custom environment when it is destroyed (a removal policy other than DESTROY). */
 	readonly kept?: boolean;
-	/** The step sets the environment's variables itself (every environment but a stack-owned production). */
+	/** The step sets the environment's variables itself (preview and an existing app's environment, which the stack doesn't declare). */
 	readonly manageVariables: boolean;
 	/** The environment's variables, as the stack declares them. Part of the deploy key. */
 	readonly variables: Record<string, string>;
