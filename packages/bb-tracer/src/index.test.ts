@@ -224,69 +224,103 @@ test('recorded traces use X-Ray format ids', async () => {
 
 // ── Annotation filtering (matches X-Ray) ────────────────────────────────────
 
-describe('annotation values X-Ray would drop', () => {
+describe('annotations follow the X-Ray SDK check', () => {
 	const dropped: [string, unknown][] = [
 		['NaN', Number.NaN],
 		['Infinity', Number.POSITIVE_INFINITY],
 		['-Infinity', Number.NEGATIVE_INFINITY],
+		['undefined', undefined],
+		['empty object', {}],
 		['object', { a: 1 }],
-		['array', [1, 2]],
+		['array of numbers', [1, 2]],
+		['array of strings', ['a']],
+		['function', () => 1],
+		['BigInt', 1n],
+		['Symbol', Symbol('s')],
 	];
 	const kept: [string, unknown][] = [
 		['finite number', 1.5],
+		['negative number', -3],
 		['zero', 0],
 		['boolean', false],
 		['empty string', ''],
+		['numeric string', '42'],
 		['long string', 'x'.repeat(1001)],
 		['null', null],
+		['empty array', []],
+		['single-element numeric array', [7]],
+		['Date', new Date(0)],
 	];
+
+	async function recorded(run: (tracer: Tracer) => Promise<void>): Promise<{ trace: any; warnings: string[] }> {
+		const tracer = new Tracer({ id: 'root' } as any, 'test');
+		const warnings: string[] = [];
+		const original = console.warn;
+		console.warn = (m: string) => warnings.push(m);
+		try {
+			await run(tracer);
+		} finally {
+			console.warn = original;
+		}
+		const traces = JSON.parse(readFileSync('.cdk-blocks/local/data/root-test/traces.json', 'utf8'));
+		return { trace: traces[0], warnings };
+	}
 
 	for (const [name, value] of dropped) {
 		test(`segment annotation ${name} is dropped with a warning`, async () => {
-			const tracer = new Tracer({ id: 'root' } as any, 'test');
-			const warnings: string[] = [];
-			const original = console.warn;
-			console.warn = (m: string) => warnings.push(m);
-			try {
-				await tracer.startSegment('op', async (segment) => {
+			const { trace, warnings } = await recorded((tracer) =>
+				tracer.startSegment('op', async (segment) => {
 					segment.addAnnotation('k', value as any);
 					segment.addAnnotation('ok', 'yes');
-				});
-			} finally {
-				console.warn = original;
-			}
-			const traces = JSON.parse(readFileSync('.cdk-blocks/local/data/root-test/traces.json', 'utf8'));
-			assert.deepStrictEqual(traces[0].annotations, { ok: 'yes' });
+				}),
+			);
+			assert.deepStrictEqual(trace.annotations, { ok: 'yes' });
 			assert.strictEqual(warnings.length, 1);
 			assert.match(warnings[0], /"k"/);
 		});
 
-		test(`tracer annotation ${name} is dropped`, async () => {
-			const tracer = new Tracer({ id: 'root' } as any, 'test');
-			const original = console.warn;
-			console.warn = () => {};
-			try {
-				await tracer.startSegment('op', async () => {
+		test(`tracer annotation ${name} is dropped with a warning`, async () => {
+			const { trace, warnings } = await recorded((tracer) =>
+				tracer.startSegment('op', async () => {
 					tracer.addAnnotation('k', value as any);
-				});
-			} finally {
-				console.warn = original;
-			}
-			const traces = JSON.parse(readFileSync('.cdk-blocks/local/data/root-test/traces.json', 'utf8'));
-			assert.deepStrictEqual(traces[0].rootAnnotations, {});
+				}),
+			);
+			assert.deepStrictEqual(trace.rootAnnotations, {});
+			assert.strictEqual(warnings.length, 1);
 		});
 	}
 
 	for (const [name, value] of kept) {
 		test(`annotation ${name} is kept`, async () => {
-			const tracer = new Tracer({ id: 'root' } as any, 'test');
-			await tracer.startSegment('op', async (segment) => {
-				segment.addAnnotation('k', value as any);
-				tracer.addAnnotation('r', value as any);
-			});
-			const traces = JSON.parse(readFileSync('.cdk-blocks/local/data/root-test/traces.json', 'utf8'));
-			assert.deepStrictEqual(traces[0].annotations, { k: value });
-			assert.deepStrictEqual(traces[0].rootAnnotations, { r: value });
+			const { trace, warnings } = await recorded((tracer) =>
+				tracer.startSegment('op', async (segment) => {
+					segment.addAnnotation('k', value as any);
+					tracer.addAnnotation('r', value as any);
+				}),
+			);
+			assert.deepStrictEqual(trace.annotations, JSON.parse(JSON.stringify({ k: value })));
+			assert.deepStrictEqual(trace.rootAnnotations, JSON.parse(JSON.stringify({ r: value })));
+			assert.strictEqual(warnings.length, 0);
+		});
+	}
+
+	const badKeys: [string, unknown][] = [
+		['number', 1],
+		['null', null],
+		['object', {}],
+		['Symbol', Symbol('key')],
+	];
+	for (const [name, key] of badKeys) {
+		test(`a ${name} key is dropped with a warning`, async () => {
+			const { trace, warnings } = await recorded((tracer) =>
+				tracer.startSegment('op', async (segment) => {
+					segment.addAnnotation(key as any, 'v');
+					tracer.addAnnotation(key as any, 'v');
+				}),
+			);
+			assert.deepStrictEqual(trace.annotations, {});
+			assert.deepStrictEqual(trace.rootAnnotations, {});
+			assert.strictEqual(warnings.length, 2);
 		});
 	}
 });

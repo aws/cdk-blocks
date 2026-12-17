@@ -64,7 +64,7 @@ When `enabled: false` is passed, `registerTracer` is not called — that Tracer 
 - Traces are also logged to console as structured JSON (`_type: 'trace'`).
 - File persists a rolling window of the last 100 traces (older traces are dropped).
 - `getTraceId()` returns a lazily-generated trace ID in X-Ray format (`1-<8 hex epoch seconds>-<24 hex random>`), reused across the same request.
-- `addAnnotation` (on a segment or on the Tracer) drops values X-Ray would drop on AWS (`NaN`, `±Infinity`, objects, arrays) and logs a `console.warn`. Strings, booleans, finite numbers and `null` are kept.
+- `addAnnotation` (on a segment or on the Tracer) applies the same check as the X-Ray SDK (`aws-xray-sdk-core`, `Subsegment.addAnnotation`) and logs a `console.warn` for what it rejects. The key must be a string. The value must be a boolean, a string, or accepted by the global `isFinite`, which coerces to a number: `NaN`, `±Infinity`, `undefined`, functions, plain objects and arrays such as `[1, 2]` are rejected, while `null`, `[]`, `[7]` and `new Date()` are kept. A BigInt or Symbol value makes `isFinite` throw a `TypeError` in the SDK; the mock rejects it with the warning instead.
 - The Tracer registers a trace ID provider so the Logger adds `traceId` to local log entries written during a trace (see the Logger's `DESIGN.md`).
 - When `enabled` is `false`, all operations are no-ops (the `NO_OP_SEGMENT` singleton is used).
 - `shouldSample()` uses `Math.random() < samplingRate` for probabilistic local sampling.
@@ -73,7 +73,7 @@ When `enabled: false` is passed, `registerTracer` is not called — that Tracer 
 
 | Behavior Difference | Impact | Mitigation |
 |------------|--------|------------|
-| The mock warns when it drops an annotation; AWS drops it silently | `addAnnotation` with `NaN`, `±Infinity`, an object or an array logs a `console.warn` locally. Deployed, X-Ray drops the value with no message, so the warning never appears on AWS | Intentional: the mock is the dev-time surface where the problem can be surfaced. Validate values before annotating if a gap would matter in production |
+| The mock's annotation warning differs from the X-Ray SDK's log | The SDK logs a rejected annotation at `error` level with its own wording; the mock uses `console.warn` with different text. A BigInt or Symbol value throws a `TypeError` in the SDK and is warned about and dropped in the mock | The wording and level may differ from the SDK's and can change. Validate values before annotating if a dropped annotation would matter in production |
 | `samplingRate` is mock-only (ignored in AWS) | Code relying on `samplingRate` to control production trace volume will not behave as expected | Documented in README and JSDoc. Production sampling is controlled by X-Ray sampling rules — this is the correct architecture (X-Ray rules are dynamic, per-service, and centrally managed) |
 | No X-Ray service map | Cannot visualize service dependencies locally | No mitigation — service map is an X-Ray console feature. Use sandbox testing for dependency visualization |
 | No cross-service trace propagation | Traces do not span across multiple Lambda invocations locally | No mitigation — trace propagation requires X-Ray daemon infrastructure |

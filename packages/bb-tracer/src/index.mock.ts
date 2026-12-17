@@ -60,28 +60,30 @@ function newTraceId(): string {
 }
 
 /**
- * Whether X-Ray indexes an annotation value. It keeps strings, booleans and
- * finite numbers; anything else (`NaN`, `Infinity`, objects, arrays) is dropped
- * on AWS. `null` is kept there, so it is kept here. The `AnnotationValue` type
- * excludes `null`, so only untyped callers can reach that branch.
+ * Whether the X-Ray SDK (`aws-xray-sdk-core`, `Subsegment.addAnnotation`) accepts
+ * an annotation. The key must be a string. The value must be a boolean, a
+ * string, or anything the global `isFinite` accepts. `isFinite` coerces its
+ * argument to a number, so `null`, `[]`, `[7]` and `new Date()` pass while
+ * `undefined`, `NaN`, `Infinity`, functions, plain objects and arrays that do not
+ * coerce to a finite number (`[1, 2]`, `['a']`) do not. `isFinite` throws a `TypeError` for BigInt and Symbol values,
+ * which the SDK lets escape; here they are dropped with the warning instead,
+ * the one deliberate difference.
  */
-function isIndexableAnnotation(value: unknown): boolean {
-	switch (typeof value) {
-		case 'string':
-		case 'boolean':
-			return true;
-		case 'number':
-			return Number.isFinite(value);
-		default:
-			return value === null;
+function isAcceptedAnnotation(key: unknown, value: unknown): boolean {
+	if (typeof key !== 'string') return false;
+	if (typeof value === 'boolean' || typeof value === 'string') return true;
+	try {
+		return Reflect.apply(isFinite, undefined, [value]);
+	} catch {
+		return false;
 	}
 }
 
-/** Whether to keep an annotation; warns when X-Ray would drop it on AWS. */
-function acceptAnnotation(key: string, value: unknown): boolean {
-	if (isIndexableAnnotation(value)) return true;
+/** Whether to keep an annotation; warns when the X-Ray SDK would reject it. */
+function acceptAnnotation(key: unknown, value: unknown): boolean {
+	if (isAcceptedAnnotation(key, value)) return true;
 	console.warn(
-		`[bb-tracer] Annotation "${key}" dropped: X-Ray indexes only strings, booleans and finite numbers, and silently drops other values when deployed.`,
+		`[bb-tracer] Annotation "${String(key)}" ignored: the X-Ray SDK rejects non-string keys and values that are not a boolean, a string or a finite number.`,
 	);
 	return false;
 }
