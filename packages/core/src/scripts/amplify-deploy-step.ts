@@ -48,11 +48,23 @@ export const siteApis =
 	(region) =>
 		amplifySiteApi(region, credentials);
 
-/** Refuse a site in another account than the credentials': its Amplify calls would go to the wrong account. */
-function checkAccount(site: { account?: string; app: string; environment: string }, account: string | undefined): void {
-	if (!site.account || !account || !/^\d{12}$/.test(site.account) || site.account === account) return;
+/**
+ * Refuse a site whose stack pins an account (`env.account`) other than the
+ * credentials', or when the credentials' account couldn't be verified: its
+ * Amplify calls would go to the wrong account. A stack without a pinned account
+ * deploys to the credentials' own, so there is nothing to compare.
+ */
+function checkAccount(site: { account?: string; app: string; environment: string }, account: string | undefined, pinned: boolean): void {
+	if (!pinned || !site.account || !/^\d{12}$/.test(site.account) || site.account === account) return;
+	const where = `The Amplify site ${site.app} (environment ${site.environment}) is in a stack of account ${site.account}`;
+	if (!account) {
+		throw new Error(
+			`${where}, but the account of the credentials npm run deploy runs with couldn't be verified (sts:GetCallerIdentity). The site deploy calls ` +
+				`Amplify with those credentials, so it could deploy to the wrong account: check the credentials, then run it again.`,
+		);
+	}
 	throw new Error(
-		`The Amplify site ${site.app} (environment ${site.environment}) is in a stack of account ${site.account}, but npm run deploy runs with credentials ` +
+		`${where}, but npm run deploy runs with credentials ` +
 			`for account ${account}. The site deploy calls Amplify with those credentials, so it would deploy to the wrong account: ` +
 			`run it with credentials for ${site.account}.`,
 	);
@@ -76,7 +88,7 @@ export async function lookUpBeforeDeploy(
 	const renamed = appRenameRefusal(deployed, sites);
 	if (renamed) throw new Error(renamed);
 	if (!sites.length) return false;
-	for (const site of sites) checkAccount(site, account);
+	for (const site of sites) checkAccount(site, account, site.accountPinned === true);
 	const open: ReturnType<SiteApiFactory>[] = [];
 	try {
 		return await lookUpSites(sites, projectRoot, (region) => {
@@ -173,6 +185,45 @@ function stripComments(text: string): string {
 	return text.replace(/("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`)|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (_m, str) => str ?? '');
 }
 
+/**
+ * The production apps `cdk.context.json` records (`cdk-blocks:amplify:<account>:<region>:<app>:production`),
+ * in `account` when given: the app names the destroy can ask Amplify about once the code is gone. Exported for tests.
+ */
+export function contextProductionApps(projectRoot: string, account?: string): { app: string; region: string }[] {
+	const path = join(projectRoot, 'cdk.context.json');
+	if (!existsSync(path)) return [];
+	let context: unknown;
+	try {
+		context = JSON.parse(readFileSync(path, 'utf-8'));
+	} catch {
+		return [];
+	}
+	if (!context || typeof context !== 'object') return [];
+	return Object.keys(context).flatMap((k) => {
+		const m = /^cdk-blocks:amplify:([^:]+):([^:]+):(.+):production$/.exec(k);
+		return m && (!account || m[1] === account) ? [{ app: m[3], region: m[2] }] : [];
+	});
+}
+
+/**
+ * The names of the Amplify apps (`AppName` of each `AWS::AmplifyGen3::App`) in
+ * the deployed stack's template, from the first reader that can read it, or
+ * undefined when none can. Exported for tests.
+ */
+export async function deployedTemplateApps(readTemplate: Array<() => Promise<string>>, sleep?: (ms: number) => Promise<void>): Promise<string[] | undefined> {
+	for (const read of readTemplate) {
+		try {
+			const template = JSON.parse(await retryOnThrottle(read, sleep)) as { Resources?: Record<string, { Type?: string; Properties?: { AppName?: unknown } }> };
+			return Object.values(template.Resources ?? {})
+				.filter((r) => r.Type === 'AWS::AmplifyGen3::App' && typeof r.Properties?.AppName === 'string')
+				.map((r) => r.Properties?.AppName as string);
+		} catch {
+			// The next way to read it, or undetermined.
+		}
+	}
+	return undefined;
+}
+
 /** The template's resource that makes a stack own an Amplify app. */
 const APP_RESOURCE = /"Type"\s*:\s*"AWS::AmplifyGen3::App"/;
 
@@ -196,7 +247,41 @@ export async function deployedTemplateOwnsApp(
 	return undefined;
 }
 
-/** The ways to read a deployed stack's template: the deploy's credentials, then the CDK deploy role. */
+/**
+ * The account to read the deployed stack in through its CDK deploy role: the
+ * stack's pinned account when the credentials aren't verified for it (the
+ * credentials would read their own account, where the stack "does not exist").
+ * Undefined when the credentials' own read is the right one. Exported for tests.
+ */
+export function otherStackAccount(stack: { account?: string } | undefined, verified: string | undefined): string | undefined {
+	return stack?.account && stack.account !== verified ? stack.account : undefined;
+}
+
+/** Credentials of the CDK deploy role in `account`, assumed with the deploy's credentials, as `cdk deploy` does. */
+export async function deployRoleCredentials(o: {
+	account: string;
+	region: string;
+	credentials: DeploymentClientCredentials;
+	partition?: string;
+	qualifier?: string;
+}): Promise<DeploymentClientCredentials> {
+	const roleArn = `arn:${o.partition ?? 'aws'}:iam::${o.account}:role/cdk-${o.qualifier ?? 'hnb659fds'}-deploy-role-${o.account}-${o.region}`;
+	const { STSClient, AssumeRoleCommand } = await import('@aws-sdk/client-sts');
+	const sts = new STSClient({ region: o.region, ...o.credentials });
+	try {
+		const c = (await sts.send(new AssumeRoleCommand({ RoleArn: roleArn, RoleSessionName: 'cdk-blocks-amplify-check' }))).Credentials;
+		if (!c?.AccessKeyId || !c.SecretAccessKey) throw new Error('no credentials');
+		return { credentials: { accessKeyId: c.AccessKeyId, secretAccessKey: c.SecretAccessKey, sessionToken: c.SessionToken } };
+	} finally {
+		sts.destroy();
+	}
+}
+
+/**
+ * The ways to read a deployed stack's template: the deploy's credentials, then
+ * the CDK deploy role. With `deployRoleOnly` (a stack pinned to another account
+ * than the credentials'), only the role: the credentials would read their own account.
+ */
 export function templateReaders(o: {
 	stack: string;
 	region: string | undefined;
@@ -205,8 +290,9 @@ export function templateReaders(o: {
 	account: string | undefined;
 	partition?: string;
 	qualifier?: string;
+	deployRoleOnly?: boolean;
 }): Array<() => Promise<string>> {
-	const get = async (credentials: DeploymentClientCredentials | { credentials: { accessKeyId: string; secretAccessKey: string; sessionToken?: string } }) => {
+	const get = async (credentials: DeploymentClientCredentials) => {
 		const { CloudFormationClient, GetTemplateCommand } = await import('@aws-sdk/client-cloudformation');
 		const client = new CloudFormationClient({ ...(o.region ? { region: o.region } : {}), ...credentials });
 		try {
@@ -215,20 +301,10 @@ export function templateReaders(o: {
 			client.destroy();
 		}
 	};
-	const readers = [() => get(o.credentials)];
-	if (o.account && o.region) {
-		const roleArn = `arn:${o.partition ?? 'aws'}:iam::${o.account}:role/cdk-${o.qualifier ?? 'hnb659fds'}-deploy-role-${o.account}-${o.region}`;
-		readers.push(async () => {
-			const { STSClient, AssumeRoleCommand } = await import('@aws-sdk/client-sts');
-			const sts = new STSClient({ region: o.region, ...o.credentials });
-			try {
-				const c = (await sts.send(new AssumeRoleCommand({ RoleArn: roleArn, RoleSessionName: 'cdk-blocks-amplify-check' }))).Credentials;
-				if (!c?.AccessKeyId || !c.SecretAccessKey) throw new Error('no credentials');
-				return get({ credentials: { accessKeyId: c.AccessKeyId, secretAccessKey: c.SecretAccessKey, sessionToken: c.SessionToken } });
-			} finally {
-				sts.destroy();
-			}
-		});
+	const readers = o.deployRoleOnly ? [] : [() => get(o.credentials)];
+	const { account, region } = o;
+	if (account && region) {
+		readers.push(async () => get(await deployRoleCredentials({ account, region, credentials: o.credentials, partition: o.partition, qualifier: o.qualifier })));
 	}
 	return readers;
 }
@@ -286,12 +362,32 @@ export function unreadableDeployedStack(stack: string, error: unknown): string {
 export const stackMissing = (error: unknown) =>
 	(error as { name?: string }).name === 'ValidationError' && /does not exist/.test((error as Error).message ?? '');
 
-/** The CDK output directory relative to a site's directory, when it is inside it: never uploaded. */
+/**
+ * The CDK output directory relative to a site's directory, when it is inside
+ * it: never uploaded. When it is the site's directory itself (`"output": "."`
+ * in cdk.json), the cloud assembly's own files are left out instead.
+ */
 function outputInside(siteRoot: string, outputDir: string | undefined): string[] {
 	if (!outputDir) return [];
 	const rel = relative(siteRoot, outputDir);
-	return rel && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel) ? [rel.split(sep).join('/')] : [];
+	if (!rel) return [...ASSEMBLY_FILES];
+	return rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel) ? [rel.split(sep).join('/')] : [];
 }
+
+/** What a cloud assembly holds at its top: the manifest, the templates and the staged assets. */
+const ASSEMBLY_FILES = [
+	'manifest.json',
+	'tree.json',
+	'cdk.out',
+	'*.template.json',
+	'*.assets.json',
+	'*.metadata.json',
+	'*.blocks-iam.json',
+	'asset.*',
+	'assembly-*',
+	'synth.lock',
+	'read.*.lock',
+];
 
 /** After `cdk deploy`: deploy each site the stack declares. Throws an error whose message is fit for the terminal when one fails. */
 export async function runSiteStep(o: {
@@ -312,7 +408,8 @@ export async function runSiteStep(o: {
 	let hostingUrl: string | undefined;
 	let contextChanged = false;
 	for (const spec of sites) {
-		checkAccount(spec, o.account);
+		// The site's record names an account only when the stack pins one (see AmplifyHosting).
+		checkAccount(spec, o.account, !!spec.account);
 		log(`\n🌐 Deploying the site to Amplify (app ${spec.app}, environment ${spec.environment}, ${spec.region})...`);
 		const api = o.apis(spec.region);
 		try {
@@ -321,8 +418,19 @@ export async function runSiteStep(o: {
 			hostingUrl ??= result.domains[0] ?? result.url;
 			log(`   Live: ${result.url}${result.domains.length ? ` and ${result.domains.join(', ')}` : ''} (deployment ${result.deploymentId})`);
 			if (result.url !== spec.url || result.domains.join(',') !== [...(spec.domains ?? [])].sort().join(',')) {
-				writeSiteContext(o.projectRoot, spec.contextKey, { url: result.url, domains: result.domains });
-				contextChanged = true;
+				if (writeSiteContext(o.projectRoot, spec.contextKey, { url: result.url, domains: result.domains })) contextChanged = true;
+				else if (!spec.contextKey) {
+					// Synthesized without an account: no key can be trusted by one account only (see AmplifyHosting).
+					log("⚠️  The stack was synthesized without an AWS account, so the site's URL can't be recorded and the API refuses the site's requests. Synthesize with credentials for the stack's account, or set env.account.");
+				} else contextChanged = true;
+			}
+			// Preview's role (the production stack's) and an existing app's are read from Amplify. A
+			// pipeline that runs cdk deploy and --site-only never runs the lookup before synth: record
+			// the role here, so the next synth grants to it.
+			if ((spec.environment === 'preview' || spec.existingApp) && result.roleArn) {
+				if (writeSiteContext(o.projectRoot, spec.contextKey, { roleArn: result.roleArn })) {
+					log(`   Recorded the environment's role in cdk.context.json: commit it, so the next cdk deploy applies the grants to site.role.`);
+				}
 			}
 		} finally {
 			api.destroy();
@@ -432,18 +540,24 @@ export async function deployWithSites(s: DeployWithSitesSteps): Promise<{ docume
 	}
 	if (s.primary) s.record(document, outputs);
 	const sites = sitesFromOutputs(outputs);
+	const deployedStack = stack;
 	let siteUrl: string | undefined;
-	if (sites.length) {
-		const site = await s.siteStep(stack, outputs);
-		siteUrl = site.hostingUrl;
-		if (site.contextChanged) {
-			s.log('\n🔁 Recorded the site URL in cdk.context.json; deploying the stack again so the API and FileBuckets trust it...');
-			document = await s.synthAndDeploy(false);
-			[stack, outputs] = mainStack(document);
-			if (s.primary) s.record(document, outputs);
+	try {
+		if (sites.length) {
+			const site = await s.siteStep(stack, outputs);
+			siteUrl = site.hostingUrl;
+			if (site.contextChanged) {
+				s.log('\n🔁 Recorded the site URL in cdk.context.json; deploying the stack again so the API and FileBuckets trust it...');
+				document = await s.synthAndDeploy(false);
+				[stack, outputs] = mainStack(document);
+				if (s.primary) s.record(document, outputs);
+			}
 		}
+	} finally {
+		// The deployed stack's outputs already name only the new targets, so a failed site step must
+		// still clean up the ones it dropped: no later deploy would know them.
+		if (s.previousSites?.length && s.removeDropped) await s.removeDropped(s.previousSites, sites, deployedStack);
 	}
-	if (s.previousSites?.length && s.removeDropped) await s.removeDropped(s.previousSites, sites, stack);
 	return { document, stack, outputs, siteUrl };
 }
 

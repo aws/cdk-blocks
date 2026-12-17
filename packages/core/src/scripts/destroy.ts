@@ -11,7 +11,7 @@ import { migrateLegacyDeployedConfig } from './deployed-config.js';
 import { migrateLegacySandboxDir } from './migrate-sandbox-dir.js';
 import { BLOCKS_SANDBOX_DIR } from '../common/constants.js';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { deployedStackOutputs, deployedTemplateOwnsApp, mayOwnAmplifyApp, retryOnThrottle, templateReaders, type SiteApiFactory, siteApis } from './amplify-deploy-step.js';
+import { contextProductionApps, deployedStackOutputs, deployedTemplateApps, deployedTemplateOwnsApp, mayOwnAmplifyApp, retryOnThrottle, templateReaders, type SiteApiFactory, siteApis } from './amplify-deploy-step.js';
 import { leftoverVariables, ownedVariable, removeSiteContext, removeSiteVariables, sitesFromOutputs, sitesInAssembly } from './amplify-site.js';
 import type { AmplifySiteMetadata, AmplifySiteSpec } from '../amplify/site-spec.js';
 import { getAmplifyEnvironment } from './stack-id.js';
@@ -396,6 +396,14 @@ export async function destroy(options: DestroyOptions) {
               qualifier: target.bootstrapQualifier,
             }),
           ),
+        knownApps: async () => {
+          const fromContext = contextProductionApps(options.projectRoot, account);
+          if (fromContext.length) return fromContext;
+          const names = await deployedTemplateApps(
+            templateReaders({ stack: app.stackName, region: stackRegion, credentials, account: app.account ?? account, qualifier: target.bootstrapQualifier }),
+          );
+          return stackRegion ? (names ?? []).map((name) => ({ app: name, region: stackRegion })) : [];
+        },
         removed: removedVariables,
         apis: siteApis(credentials),
         invocation: options.invocation,
@@ -603,9 +611,9 @@ function siteFromMetadata(m: AmplifySiteMetadata): AmplifySiteSpec {
  *   failed `DescribeStacks` doesn't hide a site;
  * - a stack whose existence can't be read (AccessDenied, throttling) is
  *   treated as existing;
- * - production's destroy checks for other environments' stacks whenever the
- *   stack may own its Amplify app, and refuses when it can't check (another
- *   account, no `cloudformation:ListStacks`).
+ * - production's destroy checks for the app's other environments whenever the
+ *   stack may own its Amplify app: in Amplify's list of them, else among the
+ *   stacks, and refuses when it can't check (another account, neither list).
  * A variable that can't be removed doesn't stop the destroy: it is named with
  * the command that removes it. Returns the sites. Exported for tests.
  */
@@ -628,6 +636,8 @@ export async function amplifyDestroyPreflight(o: {
   mayOwnApp(): boolean;
   /** With no local signal: whether the deployed template declares an Amplify app (undefined: unreadable). */
   templateOwnsApp?(): Promise<boolean | undefined>;
+  /** The production apps known without the code or the outputs: `cdk.context.json`, then the deployed template. */
+  knownApps?(): Promise<{ app: string; region: string }[]>;
   apis: SiteApiFactory;
   invocation?: string;
   log(line: string): void;
@@ -668,11 +678,15 @@ export async function amplifyDestroyPreflight(o: {
           "so the destroy can't check that no other environment's stack still uses the app. Run it with credentials for the stack's account.",
       );
     }
+    const owned = [...sites, ...declared].filter(owner);
     const blocked = ownsApp && o.inAccount && await productionDestroyRefusal({
       productionStack: o.stack,
-      sites: readFailed ? undefined : [...sites, ...declared].filter(owner),
+      sites: readFailed ? undefined : owned,
       listEnvStacks: () => retryOnThrottle(o.listEnvStacks, o.sleep),
+      // The code no longer names the app and the outputs couldn't be read: cdk.context.json or the deployed template may.
+      appEnvironments: async () => appEnvironments(owned.length ? owned : ((await o.knownApps?.()) ?? []), o.apis, o.sleep),
       invocation: o.invocation,
+      warn: o.warn,
     });
     if (blocked) throw new Error(blocked);
   }
@@ -700,6 +714,35 @@ export async function amplifyDestroyPreflight(o: {
 
 const ACCESS_DENIED = /^AccessDenied(Exception)?$|^UnauthorizedOperation$/;
 
+/** The environments of each Amplify app the stack owns, from Amplify. Throws when an app's name isn't known or a list fails. */
+async function appEnvironments(
+  owned: { app: string; region: string }[],
+  apis: SiteApiFactory,
+  sleep?: (ms: number) => Promise<void>,
+): Promise<AppEnvironments[]> {
+  const apps = [...new Map(owned.map((s) => [`${s.region}\0${s.app}`, s])).values()];
+  if (!apps.length) throw new Error("the app's name isn't known");
+  const out: AppEnvironments[] = [];
+  for (const s of apps) {
+    const api = apis(s.region);
+    try {
+      if (!api.listEnvironments) throw new Error('cannot list environments');
+      const list = api.listEnvironments.bind(api);
+      out.push({ app: s.app, region: s.region, environments: await retryOnThrottle(() => list(s.app), sleep) });
+    } finally {
+      api.destroy();
+    }
+  }
+  return out;
+}
+
+/** An Amplify app's environments: undefined when the app doesn't exist. */
+export interface AppEnvironments {
+  app: string;
+  region: string;
+  environments: string[] | undefined;
+}
+
 /**
  * Why production's destroy must not go ahead, or undefined. It checks for the
  * other environments' stacks when the stack owns its Amplify app (a production
@@ -711,13 +754,42 @@ export async function productionDestroyRefusal(o: {
   productionStack: string;
   sites: AmplifySiteSpec[] | undefined;
   listEnvStacks: () => Promise<string[]>;
+  /**
+   * The environments of the apps the stack owns, from Amplify: what the destroy
+   * would delete, whichever project's stack made them. When it fails (or the
+   * app's name isn't known), the other environments' stacks are listed instead.
+   */
+  appEnvironments?: () => Promise<AppEnvironments[]>;
   invocation?: string;
+  warn?: (line: string) => void;
 }): Promise<string | undefined> {
   const ownsApp = o.sites === undefined || o.sites.some((s) => s.environment === 'production' && !s.existingApp && !s.kept);
   if (!ownsApp) return undefined;
+  const prefix = envStackPrefix(o.productionStack);
+  let apps: AppEnvironments[] | undefined;
+  try {
+    apps = await o.appEnvironments?.();
+  } catch {
+    apps = undefined;
+  }
+  if (apps) {
+    // Preview is always in the app; its stack (which sets its variables) is found by its exact name.
+    let preview: string[] = [];
+    try {
+      preview = (await o.listEnvStacks()).filter((st) => st === `${prefix}preview`);
+    } catch (error) {
+      // Amplify answered: preview's stack only sets variables there, so not knowing of it doesn't refuse.
+      o.warn?.(
+        `⚠️  Could not check whether preview's stack ${prefix}preview still exists (${error instanceof Error ? error.message : String(error)}). ` +
+          `If it does, destroy it first: BLOCKS_AMPLIFY_ENV=preview ${o.invocation ?? 'npm run destroy'}`,
+      );
+    }
+    return appEnvironmentBlockers(o.productionStack, apps, preview, o.invocation);
+  }
   let envStacks: string[];
   try {
-    envStacks = await o.listEnvStacks();
+    // A sandbox of a user named "env" is <stackId>-env-<6 hex>, which no Amplify environment can be named.
+    envStacks = (await o.listEnvStacks()).filter((st) => !SANDBOX_SHAPED.test(st.slice(prefix.length)));
   } catch (error) {
     const { name, message } = error instanceof Error ? error : { name: '', message: String(error) };
     const denied = ACCESS_DENIED.test(name) || /not authorized to perform: cloudformation:ListStacks/.test(message);
@@ -730,6 +802,45 @@ export async function productionDestroyRefusal(o: {
     ].join('\n');
   }
   return productionDestroyBlockers(o.productionStack, envStacks, o.invocation);
+}
+
+/** The suffix of a sandbox stack of a user named `env` (see getAmplifyEnvironment, which refuses the name). */
+const SANDBOX_SHAPED = /^[0-9a-f]{6}$/;
+
+/**
+ * Why production's destroy must wait, from Amplify's list of each app's
+ * environments: any besides production and preview, and preview's own stack.
+ * Undefined when there is none. Exported for tests.
+ */
+export function appEnvironmentBlockers(
+  productionStack: string,
+  apps: AppEnvironments[],
+  previewStack: string[],
+  invocation = 'npm run destroy',
+): string | undefined {
+  const others = apps.flatMap((a) => (a.environments ?? []).filter((e) => e !== 'production' && e !== 'preview').map((env) => ({ ...a, env })));
+  if (!others.length && !previewStack.length) return undefined;
+  const named = (env: string) => {
+    try {
+      return getAmplifyEnvironment({ BLOCKS_AMPLIFY_ENV: env }) === env;
+    } catch {
+      return false;
+    }
+  };
+  const lines = [
+    `${productionStack} owns the Amplify app, and destroying it deletes the app with every environment in it, but ` +
+      [
+        ...(others.length ? [`the app still has ${others.length === 1 ? 'this environment' : 'these environments'}: ${others.map((x) => `${x.env} (${x.app})`).join(', ')}`] : []),
+        ...(previewStack.length ? [`preview still has its stack: ${previewStack.join(', ')}`] : []),
+      ].join(', and ') +
+      '.',
+    'Nothing was deleted. Delete them first, then destroy production again. An environment deployed by a stack: run, from the project that deployed it,',
+    ...[...(previewStack.length ? ['preview'] : []), ...others.map((x) => x.env).filter(named)].map((n) => `  BLOCKS_AMPLIFY_ENV=${n} ${invocation}`),
+    ...(others.length
+      ? ['An environment no stack made:', ...others.map((x) => `  aws amplifygen3 env delete --env ${x.env} --app ${x.app} --region ${x.region}`)]
+      : []),
+  ];
+  return lines.join('\n');
 }
 
 /**

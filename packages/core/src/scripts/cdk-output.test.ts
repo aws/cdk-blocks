@@ -274,6 +274,28 @@ describe('createCdkOutput', () => {
     }
   });
 
+  it('at verbose and debug, relays raw output through the tee and still keeps its tail for lastRunOutput', { timeout: 30_000 }, async () => {
+    for (const level of ['verbose', 'debug', 'legacy'] as const) {
+      const out = collectingSink();
+      const err = collectingSink();
+      const output = createCdkOutput({ label: 'cdk deploy', level, stdout: out, stderr: err });
+      assert.ok(output.tee, level);
+      await assert.rejects(
+        runStreaming(process.execPath, fakeCdk(DEPLOY_STDOUT, ['quotaCode L-591DCE19'], 1), {
+          heartbeatMs: 0,
+          signalTarget: new EventEmitter() as unknown as SignalRegistry,
+          curated: output.streams,
+          ...output.tee,
+        }),
+        DeployProcessError,
+      );
+      assert.strictEqual(out.text(), `${DEPLOY_STDOUT.join('\n')}\n`);
+      assert.strictEqual(err.text(), 'quotaCode L-591DCE19\n');
+      assert.ok(output.lastRunOutput().includes('quotaCode L-591DCE19'), level);
+    }
+    assert.strictEqual(createCdkOutput({ label: 'x', level: 'normal' }).tee, undefined);
+  });
+
   it('relays raw output byte for byte through runStreaming when not curated', { timeout: 30_000 }, async () => {
     const out = collectingSink();
     const err = collectingSink();

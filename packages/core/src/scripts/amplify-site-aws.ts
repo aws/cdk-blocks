@@ -13,6 +13,7 @@ import {
 	ListAliasesCommand,
 	ListDeploymentsForEnvironmentCommand,
 	ListDomainAssociationsForAppCommand,
+	ListEnvironmentsCommand,
 	ListEnvironmentVariablesCommand,
 	PutEnvironmentVariablesCommand,
 	UpdateAliasRoutingCommand,
@@ -56,6 +57,17 @@ export function amplifySiteApi(region: string, credentials: DeploymentClientCred
 			);
 			// Each line starts with its timestamp (`2026-01-01T00:00:00.000000Z - `): the terminal has its own.
 			return (r.events ?? []).map((e) => (e.message ?? '').replace(/^\S+Z - /, '').replace(/\s+$/, ''));
+		},
+		async listEnvironments(AppName) {
+			try {
+				return await allPages(async (NextToken) => {
+					const r = await client.send(new ListEnvironmentsCommand({ AppName, NextToken }));
+					return { items: (r.Environments ?? []).map((e) => e.EnvironmentName ?? '').filter(Boolean), next: r.NextToken };
+				});
+			} catch (e) {
+				if (notFound(e)) return undefined;
+				throw e;
+			}
 		},
 		async getEnvironment(AppName, EnvironmentName) {
 			try {

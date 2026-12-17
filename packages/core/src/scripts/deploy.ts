@@ -40,6 +40,8 @@ import {
   amplifyPlanHint,
   deployedStackOutputs,
   deployedTemplateOwnsApp,
+  deployRoleCredentials,
+  otherStackAccount,
   mayOwnAmplifyApp,
   readDeployedSites,
   templateReaders,
@@ -512,6 +514,9 @@ async function runDeploy(options: DeployOptions) {
     // it early means a deploy that is still converging, or gets killed at a
     // caller's timeout, has already surfaced where the frontend lives.
     let earlyHostingUrl: string | undefined;
+    // The sites the stack declared before this deploy (see readPreviousSites below).
+    let previousSites: AmplifySiteSpec[] = [];
+    let previousRead = false;
     const synthAndDeploy = async (generateClient: boolean): Promise<string> => {
       const synthLock = acquireSynthLock(options.projectRoot, options.invocation ?? 'npm run deploy');
       let assemblyDir: string;
@@ -562,6 +567,8 @@ async function runDeploy(options: DeployOptions) {
           ...getFrameworkSinkEnv(frameworkSink, options.projectRoot),
         },
         curated: cdkOutput.streams,
+        // At --verbose/--debug the output is raw: keep its tail too, for the Amplify plan hint.
+        ...(cdkOutput.tee ?? {}),
       };
 
       // The outputs document `cdk deploy` wrote for this deploy, read before its directory is removed.
@@ -594,6 +601,10 @@ async function runDeploy(options: DeployOptions) {
         // An Amplify site whose environment's URL (or an existing app's role) the
         // context doesn't hold yet: read it from Amplify, and synthesize again with it.
         phase = 'synth';
+        if (!previousRead) {
+          previousRead = true;
+          previousSites = await readPreviousSites(assemblyDir);
+        }
         if (await lookUpBeforeDeploy(assemblyDir, options.projectRoot, apis, verified?.account, previousSites)) {
           log.progress('   Recorded the Amplify environment in cdk.context.json; synthesizing again with it...');
           const again = acquireSynthLock(options.projectRoot, options.invocation ?? 'npm run deploy');
@@ -683,27 +694,44 @@ async function runDeploy(options: DeployOptions) {
     } catch {
       // No stack name to read (no .cdk-blocks/config.json): nothing to compare with.
     }
+    // Read after the first synth, before cdk deploy, once the stack's account is known.
     // A failed read fails closed for an app that may own an Amplify app (see mayOwnAmplifyApp).
-    const previousSites = await readDeployedSites({
-      stack: deployedStack,
-      readOutputs: () =>
-        deployedStackOutputs(deployedStack as string, deployTarget.region ?? undefined, deploymentClientCredentials(deployTarget)),
-      mayOwnApp: () =>
-        mayOwnAmplifyApp({
-          projectRoot: options.projectRoot,
-          cdkSource: existsSync(options.cdkAppPath) ? readFileSync(options.cdkAppPath, 'utf-8') : undefined,
-        }),
-      templateOwnsApp: () =>
-        deployedTemplateOwnsApp(
-          templateReaders({
-            stack: deployedStack as string,
-            region: deployTarget.region ?? undefined,
-            credentials: deploymentClientCredentials(deployTarget),
-            account: verified?.account,
-            qualifier: deployTarget.bootstrapQualifier,
+    const readPreviousSites = (assemblyDir: string): Promise<AmplifySiteSpec[]> => {
+      const credentials = deploymentClientCredentials(deployTarget);
+      const node = deployedStack ? topLevelStackNodes(assemblyDir).find((st) => st.stackName === deployedStack) : undefined;
+      const region = node?.region ?? deployTarget.region ?? undefined;
+      // A stack pinned to another account than the credentials': the credentials would read their own
+      // account, where the stack "does not exist". Read it through that account's CDK deploy role, as
+      // cdk deploy does.
+      const other = otherStackAccount(node, verified?.account);
+      return readDeployedSites({
+        stack: deployedStack,
+        readOutputs: async () =>
+          deployedStackOutputs(
+            deployedStack as string,
+            region,
+            other && region
+              ? await deployRoleCredentials({ account: other, region, credentials, qualifier: deployTarget.bootstrapQualifier })
+              : credentials,
+          ),
+        mayOwnApp: () =>
+          mayOwnAmplifyApp({
+            projectRoot: options.projectRoot,
+            cdkSource: existsSync(options.cdkAppPath) ? readFileSync(options.cdkAppPath, 'utf-8') : undefined,
           }),
-        ),
-    });
+        templateOwnsApp: () =>
+          deployedTemplateOwnsApp(
+            templateReaders({
+              stack: deployedStack as string,
+              region,
+              credentials,
+              account: other ?? verified?.account,
+              qualifier: deployTarget.bootstrapQualifier,
+              deployRoleOnly: !!other,
+            }),
+          ),
+      });
+    };
 
     // An Amplify site (AmplifyHosting) deploys after the backend, against the backend that is
     // live. On its environment's first deploy its URL is new: the stack is deployed again.
@@ -713,7 +741,10 @@ async function runDeploy(options: DeployOptions) {
         runSiteStep({ projectRoot: options.projectRoot, stack, outputs, apis, account: verified?.account, outputDir }),
       record: recordBackend,
       primary: !getAmplifyEnvironment(),
-      previousSites,
+      // Read by the first synthAndDeploy, before cdk deploy.
+      get previousSites() {
+        return previousSites;
+      },
       removeDropped: (previous, current, stack) =>
         removeDroppedSites({ previous, current, stack, apis, log: (line) => log.progress(line), warn: (line) => log.warn(line) }),
       log: (line) => log.progress(line),

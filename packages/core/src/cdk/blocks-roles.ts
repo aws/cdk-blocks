@@ -227,6 +227,11 @@ export function recordFrameworkChildren(root: Construct, children: ReadonlySet<I
 	(root as unknown as Record<symbol, ReadonlySet<IConstruct>>)[FRAMEWORK_CHILDREN] = children;
 }
 
+/** The direct children of a backend root that the framework added ({@link recordFrameworkChildren}), or undefined before `create()` recorded them. */
+export function frameworkChildrenOf(root: Construct): ReadonlySet<IConstruct> | undefined {
+	return (root as unknown as Record<symbol, ReadonlySet<IConstruct> | undefined>)[FRAMEWORK_CHILDREN];
+}
+
 /**
  * Whether `role` is one the app created rather than one CDK Blocks created —
  * classified by who created it, not by where it sits:

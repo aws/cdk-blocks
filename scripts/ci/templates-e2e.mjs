@@ -22,7 +22,7 @@
 //   --skip-publish   reuse an existing dist-registry (CI packs it in an
 //                    earlier job and downloads it as an artifact).
 
-import { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync, readdirSync, readFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -338,7 +338,16 @@ async function main() {
 }
 
 // Only when run as a script: importing this file (a test, a syntax check) must not publish or deploy.
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+// import.meta.url is the real path; argv[1] is the path as typed, which can go through a symlink
+// (macOS /tmp is /private/tmp, a symlinked checkout), so compare real paths.
+const runAsScript = (() => {
+	try {
+		return !!process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href;
+	} catch {
+		return false;
+	}
+})();
+if (runAsScript) {
 	main()
 		.then(() => {
 			shutdown();

@@ -2038,6 +2038,27 @@ describe('JSON output', () => {
 		assert.doesNotMatch(run.stderr, /deploy failed/);
 	});
 
+	it("a failed preview or --site-only run doesn't print production's stored record as its result", async () => {
+		for (const [argv, env] of [
+			[['deploy', '--site-only', '--output', 'json'], AWS_ENV],
+			[['deploy', '--output', 'json'], { ...AWS_ENV, BLOCKS_AMPLIFY_ENV: 'preview' }],
+		] as const) {
+			const root = fixtureApp();
+			const run = await runCli([...argv], {
+				cwd: root,
+				env,
+				onSpawn: () => {
+					// Production's last deploy (a CloudFront Hosting app) recorded live: false.
+					writeLastDeploy(root, { production: { ...PROD, live: false } });
+					return { code: 1 };
+				},
+			});
+			assert.strictEqual(run.code, 1, argv.join(' '));
+			assert.strictEqual(run.stdout, '', argv.join(' '));
+			assert.doesNotMatch(run.stderr, /deployed the stack/);
+		}
+	});
+
 	it('exits 1 with an error, not null fields, when the runner recorded no result', async () => {
 		const root = fixtureApp();
 		for (const [argv, operation] of [

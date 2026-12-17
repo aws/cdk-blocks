@@ -17,7 +17,7 @@ export const SITE_METADATA_TYPE = 'cdk-blocks:amplify-site';
 export interface AmplifySiteSpec {
 	/** The format of this record. */
 	readonly v: 1;
-	/** The stack's account (resolved by CloudFormation). The site step refuses to run with credentials for another one. */
+	/** The stack's account, when the stack pins one (`env.account`). The site step refuses to run with credentials for another one, or unverified ones. */
 	readonly account?: string;
 	readonly region: string;
 	readonly app: string;
@@ -45,8 +45,10 @@ export interface AmplifySiteSpec {
 
 /** The construct metadata: enough to look the environment up before synth is repeated. */
 export interface AmplifySiteMetadata {
-	/** The stack's account, when the stack names one. */
+	/** The stack's account, when the stack names one, or the CDK CLI resolved it from the credentials. */
 	readonly account?: string;
+	/** The stack pins `account` (`env.account`): the deploy refuses credentials for another account, or unverified ones. */
+	readonly accountPinned?: boolean;
 	readonly region: string;
 	readonly app: string;
 	readonly environment: string;
@@ -107,7 +109,7 @@ export const DEFAULT_SOURCE_EXCLUDES: readonly string[] = Object.freeze([
  */
 export const SECRET_SOURCE_EXCLUDES: readonly string[] = Object.freeze([
 	'.env*',
-	'.dev.vars',
+	'.dev.vars*',
 	'.secrets',
 	'.aws',
 	'credentials',

@@ -23,8 +23,13 @@ import {
 	readDeployedSites,
 	retryOnThrottle,
 	deployedTemplateOwnsApp,
+	otherStackAccount,
+	templateReaders,
+	contextProductionApps,
+	deployedTemplateApps,
 } from './amplify-deploy-step.js';
 import type { SiteDeployResult } from './amplify-site.js';
+import { collectSource } from './amplify-source.js';
 import { amplifyDestroyPreflight, variablesRemovedNote, productionDestroyBlockers, productionDestroyRefusal, siteAfterDestroy } from './destroy.js';
 import { ownedVariable, type SiteApi } from './amplify-site.js';
 import type { AmplifySiteMetadata } from '../amplify/site-spec.js';
@@ -110,6 +115,96 @@ describe('npm run deploy with Amplify sites', () => {
 		};
 		await deployWithSites(s);
 		assert.deepStrictEqual(dropped, ['old-app', 'now my-site']);
+	});
+
+	test("a failed site build still cleans up the targets the stack dropped: its outputs already name only the new one", async () => {
+		const { s } = steps();
+		s.siteStep = async () => {
+			throw new Error("B's build failed");
+		};
+		const dropped: string[] = [];
+		s.previousSites = [site({ app: 'app-a', existingApp: true, manageVariables: true })];
+		s.removeDropped = async (previous) => {
+			dropped.push(...previous.map((p) => p.app));
+		};
+		await assert.rejects(deployWithSites(s), /B's build failed/);
+		assert.deepStrictEqual(dropped, ['app-a']);
+		// A failed cdk deploy changed nothing: nothing is cleaned up.
+		const failed = steps();
+		failed.s.synthAndDeploy = async () => {
+			throw new Error('cdk deploy failed');
+		};
+		failed.s.previousSites = s.previousSites;
+		const none: string[] = [];
+		failed.s.removeDropped = async (previous) => {
+			none.push(...previous.map((p) => p.app));
+		};
+		await assert.rejects(deployWithSites(failed.s), /cdk deploy failed/);
+		assert.deepStrictEqual(none, []);
+	});
+
+	test('with "output": "." the cloud assembly is never uploaded with a site at the project root', async () => {
+		const dir = fs.mkdtempSync(join(os.tmpdir(), 'amplify-outdot-'));
+		try {
+			let excludes: readonly string[] = [];
+			const deploy = async (_s: AmplifySiteSpec, o: { extraExcludes?: readonly string[] }): Promise<SiteDeployResult> => {
+				excludes = o.extraExcludes ?? [];
+				return { url: 'https://my-site.amplify.app', domains: [], deploymentId: 'd1', warnings: [] };
+			};
+			await runSiteStep({ projectRoot: dir, stack: 'app-prod', outputs: outputs({ url: 'https://my-site.amplify.app' }), apis: () => ({ destroy() {} }) as never, account: '111122223333', log: () => {}, deploy: deploy as never, outputDir: dir });
+			for (const f of ['package.json', 'page.js', 'manifest.json', 'tree.json', 'cdk.out', 'app-prod.template.json', 'app-prod.assets.json', 'app-prod.metadata.json', 'app-prod.blocks-iam.json', 'synth.lock', 'read.1234.lock']) fs.writeFileSync(join(dir, f), '{}');
+			fs.mkdirSync(join(dir, 'asset.0123abcd'));
+			fs.writeFileSync(join(dir, 'asset.0123abcd', 'index.js'), 'x');
+			fs.mkdirSync(join(dir, 'lib'));
+			fs.writeFileSync(join(dir, 'lib', 'manifest.json'), '{}');
+			assert.deepStrictEqual(collectSource(dir, [], () => {}, excludes).map((f) => f.name), ['lib/manifest.json', 'package.json', 'page.js']);
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("preview's role is recorded by the site step too, for a pipeline that never runs the lookup", async () => {
+		const dir = fs.mkdtempSync(join(os.tmpdir(), 'amplify-role-'));
+		try {
+			const lines: string[] = [];
+			const deploy = async (): Promise<SiteDeployResult> => ({ url: 'https://preview.my-site.amplify.app', domains: [], deploymentId: 'd1', warnings: [], roleArn: 'arn:aws:iam::111122223333:role/preview' });
+			const run = (o: Partial<AmplifySiteSpec>) =>
+				runSiteStep({ projectRoot: dir, stack: 'app-env-preview', outputs: outputs({ url: 'https://preview.my-site.amplify.app', contextKey: 'key', ...o }), apis: () => ({ destroy() {} }) as never, account: '111122223333', log: (l) => lines.push(l), deploy: deploy as never });
+			assert.strictEqual((await run({ environment: 'preview' })).contextChanged, false);
+			assert.deepStrictEqual(JSON.parse(fs.readFileSync(join(dir, 'cdk.context.json'), 'utf-8')), { key: { roleArn: 'arn:aws:iam::111122223333:role/preview' } });
+			assert.ok(lines.some((l) => /Recorded the environment's role/.test(l)), lines.join('\n'));
+			// Production's own role is the stack's: nothing to record.
+			fs.rmSync(join(dir, 'cdk.context.json'));
+			await run({});
+			assert.strictEqual(fs.existsSync(join(dir, 'cdk.context.json')), false);
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test('a stack that pins an account is refused when the credentials\' account is unknown; one that pins none is not', async () => {
+		const deploy = async (): Promise<SiteDeployResult> => ({ url: 'https://my-site.amplify.app', domains: [], deploymentId: 'd1', warnings: [] });
+		const base = { projectRoot: '.', stack: 'app-prod', apis: () => ({ destroy() {} }) as never, account: undefined, log: () => {}, deploy: deploy as never };
+		await assert.rejects(runSiteStep({ ...base, outputs: outputs({ url: 'https://my-site.amplify.app' }) }), /account 111122223333, but the account of the credentials .* couldn't be verified/);
+		await runSiteStep({ ...base, outputs: outputs({ account: undefined, url: 'https://my-site.amplify.app' }) });
+		// Synthesized without an account (no context key): nothing is recorded, and the step says so instead of claiming it was.
+		const lines: string[] = [];
+		const noKey = await runSiteStep({ ...base, log: (l: string) => lines.push(l), outputs: outputs({ account: undefined, contextKey: '' }) });
+		assert.strictEqual(noKey.contextChanged, false);
+		assert.ok(lines.some((l) => /synthesized without an AWS account/.test(l)), lines.join('\n'));
+		// Before cdk deploy, from the assembly.
+		const dir = fs.mkdtempSync(join(os.tmpdir(), 'amplify-pinned-'));
+		try {
+			const meta = (o: Partial<AmplifySiteMetadata>): AmplifySiteMetadata => ({ account: '111122223333', region: 'us-east-2', app: 'my-site', environment: 'production', contextKey: 'k', mustExist: false, existingApp: false, ...o });
+			const assembly = (m: AmplifySiteMetadata) =>
+				fs.writeFileSync(join(dir, 'manifest.json'), JSON.stringify({ artifacts: { S: { type: 'aws:cloudformation:stack', metadata: { '/S/Hosting': [{ type: 'cdk-blocks:amplify-site', data: m }] } } } }));
+			assembly(meta({ accountPinned: true }));
+			await assert.rejects(lookUpBeforeDeploy(dir, dir, () => ({ destroy() {} }) as never, undefined), /couldn't be verified/);
+			assembly(meta({ accountPinned: true }));
+			await assert.rejects(lookUpBeforeDeploy(dir, dir, () => ({ destroy() {} }) as never, '999999999999'), /runs with credentials for account 999999999999/);
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
 	});
 
 	test('--site-only fails, with what to do, when the deployed stack does not trust the site yet', async () => {
@@ -230,6 +325,81 @@ describe('npm run deploy with Amplify sites', () => {
 			log: () => {},
 			warn: () => {},
 			...o,
+		});
+
+		const amplifyLists = (environments: string[] | undefined, calls: string[] = []) =>
+			((region: string) => ({
+				destroy() {},
+				listEnvironments: async (app: string) => {
+					calls.push(`${region} ${app}`);
+					return environments;
+				},
+			})) as never;
+
+		test("the app's environments come from Amplify: one another project deployed, or the CLI made, refuses; a sandbox named env- does not", async () => {
+			const calls: string[] = [];
+			// Another project's stack (any name) and a CLI-made one: ListStacks can't see them by prefix.
+			const m = await amplifyDestroyPreflight(base({ apis: amplifyLists(['production', 'preview', 'staging', 'qa1'], calls), listEnvStacks: async () => [] })).then(
+				() => '',
+				(e: Error) => e.message,
+			);
+			assert.deepStrictEqual(calls, ['us-east-2 my-site']);
+			assert.match(m, /the app still has these environments: staging \(my-site\), qa1 \(my-site\)\.\nNothing was deleted/);
+			assert.match(m, /BLOCKS_AMPLIFY_ENV=staging npm run destroy/);
+			assert.match(m, /aws amplifygen3 env delete --env qa1 --app my-site --region us-east-2/);
+			// A sandbox of a git user named "env" (<stackId>-env-<6 hex>) doesn't block production.
+			assert.deepStrictEqual(
+				await amplifyDestroyPreflight(base({ apis: amplifyLists(['production', 'preview']), listEnvStacks: async () => ['app-1a2b-env-a1b2c3'] })),
+				[site()],
+			);
+			// Preview's own stack still does, found by its exact name.
+			await assert.rejects(amplifyDestroyPreflight(base({ apis: amplifyLists(['production', 'preview']) })), /preview still has its stack: app-1a2b-env-preview/);
+			// Amplify answered: a denied ListStacks doesn't refuse.
+			const listDenied = () => Promise.reject(Object.assign(new Error('not authorized to perform: cloudformation:ListStacks'), { name: 'AccessDenied' }));
+			assert.deepStrictEqual(await amplifyDestroyPreflight(base({ apis: amplifyLists(['production', 'preview']), listEnvStacks: listDenied })), [site()]);
+			// The app is already gone: nothing to protect.
+			assert.deepStrictEqual(await amplifyDestroyPreflight(base({ apis: amplifyLists(undefined), listEnvStacks: async () => [] })), [site()]);
+		});
+
+		test("with the code gone and the outputs unreadable, the app's name comes from cdk.context.json or the template, so Amplify is still asked", async () => {
+			const calls: string[] = [];
+			const gone = base({ assemblySites: [], readOutputs: denied, mayOwnApp: () => true, listEnvStacks: async () => [], apis: amplifyLists(['production', 'preview', 'staging'], calls) });
+			await assert.rejects(
+				amplifyDestroyPreflight({ ...gone, knownApps: async () => [{ app: 'my-site', region: 'us-east-2' }] }),
+				/the app still has this environment: staging \(my-site\)/,
+			);
+			assert.deepStrictEqual(calls, ['us-east-2 my-site']);
+			const dir = fs.mkdtempSync(join(os.tmpdir(), 'amplify-known-'));
+			try {
+				fs.writeFileSync(
+					join(dir, 'cdk.context.json'),
+					JSON.stringify({ 'cdk-blocks:amplify:111122223333:us-east-2:my-site:production': {}, 'cdk-blocks:amplify:999999999999:us-east-2:other:production': {}, 'cdk-blocks:amplify:111122223333:us-east-2:my-site:staging': {} }),
+				);
+				assert.deepStrictEqual(contextProductionApps(dir, '111122223333'), [{ app: 'my-site', region: 'us-east-2' }]);
+				fs.writeFileSync(join(dir, 'cdk.context.json'), '{ not json');
+				assert.deepStrictEqual(contextProductionApps(dir), []);
+			} finally {
+				fs.rmSync(dir, { recursive: true, force: true });
+			}
+			const template = JSON.stringify({ Resources: { A: { Type: 'AWS::AmplifyGen3::App', Properties: { AppName: 'my-site' } }, B: { Type: 'AWS::S3::Bucket' } } });
+			assert.deepStrictEqual(await deployedTemplateApps([() => Promise.reject(new Error('denied')), async () => template]), ['my-site']);
+			assert.strictEqual(await deployedTemplateApps([() => Promise.reject(new Error('denied'))]), undefined);
+		});
+
+		test("when Amplify answers but ListStacks is denied, the destroy warns that preview's stack wasn't checked", async () => {
+			const warnings: string[] = [];
+			const listDenied = () => Promise.reject(Object.assign(new Error('not authorized to perform: cloudformation:ListStacks'), { name: 'AccessDenied' }));
+			await amplifyDestroyPreflight(base({ apis: amplifyLists(['production', 'preview']), listEnvStacks: listDenied, warn: (l) => warnings.push(l) }));
+			assert.ok(warnings.some((w) => /preview's stack app-1a2b-env-preview still exists.*BLOCKS_AMPLIFY_ENV=preview npm run destroy/s.test(w)), warnings.join('\n'));
+		});
+
+		test("when Amplify can't be asked, the stacks are listed instead, without sandbox stacks; a plain app asks neither", async () => {
+			const failing = (() => ({ destroy() {}, listEnvironments: async () => Promise.reject(new Error('AccessDenied')) })) as never;
+			await assert.rejects(amplifyDestroyPreflight(base({ apis: failing })), /BLOCKS_AMPLIFY_ENV=preview npm run destroy/);
+			assert.deepStrictEqual(await amplifyDestroyPreflight(base({ apis: failing, listEnvStacks: async () => ['app-1a2b-env-a1b2c3'] })), [site()]);
+			const calls: string[] = [];
+			assert.deepStrictEqual(await amplifyDestroyPreflight(base({ assemblySites: [], readOutputs: async () => ({ ApiUrl: 'x' }), apis: amplifyLists(['production', 'staging'], calls) })), []);
+			assert.deepStrictEqual(calls, []);
 		});
 
 		test('DescribeStacks denied (the stack may exist, its outputs unreadable): the guard still refuses', async () => {
@@ -471,6 +641,16 @@ describe('npm run deploy with Amplify sites', () => {
 
 		test('moving the stack-owned app to another Region is refused, and the message names the move', () => {
 			assert.match(appRenameRefusal([site({ app: 'my-site' })], [meta('my-site', { region: 'us-west-2' })]) ?? '', /now puts it in us-west-2 instead of us-east-2/);
+		});
+
+		test('a stack pinned to another account is read there, through its deploy role only, not as missing in the credentials\' account', () => {
+			assert.strictEqual(otherStackAccount({ account: '222233334444' }, '111122223333'), '222233334444');
+			assert.strictEqual(otherStackAccount({ account: '222233334444' }, undefined), '222233334444');
+			assert.strictEqual(otherStackAccount({ account: '111122223333' }, '111122223333'), undefined);
+			assert.strictEqual(otherStackAccount({}, '111122223333'), undefined);
+			const o = { stack: 'app-prod', region: 'us-east-2', credentials: {}, account: '222233334444' };
+			assert.strictEqual(templateReaders(o).length, 2);
+			assert.strictEqual(templateReaders({ ...o, deployRoleOnly: true }).length, 1);
 		});
 
 		test('an unreadable deployed stack stops the deploy; one that does not exist yet does not', () => {

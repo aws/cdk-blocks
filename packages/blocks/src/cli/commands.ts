@@ -921,8 +921,9 @@ export async function deploy(ctx: Context, input: CommandInput): Promise<number>
 		}
 	} catch (error) {
 		if (resultDir) rmSync(resultDir, { recursive: true, force: true });
-		// The deploy succeeded, and only --wait-live failed: report the result, then fail.
-		if (!(error instanceof CliError) || readLastDeploy(root, 'production')?.live !== false) throw error;
+		// The deploy succeeded, and only --wait-live failed: report the result, then fail. Only production's
+		// own deploy writes that record; another environment's, or a --site-only run, never reports it.
+		if (!primary || siteOnly || !(error instanceof CliError) || readLastDeploy(root, 'production')?.live !== false) throw error;
 		emitDeployResult(ctx, root, 'production', 'npm run deploy');
 		throw new CliError(
 			'npm run deploy deployed the stack, but --wait-live could not confirm that the new build is live; the output above says why.',

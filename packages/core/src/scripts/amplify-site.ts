@@ -33,7 +33,9 @@
  *   another source (an interrupted deploy) is cancelled. The deploy whose
  *   deployment was cancelled that way says another deploy superseded it.
  * - While the build runs, every poll checks the environment: what is live, and
- *   any deployment started outside the stack since ours. Under `'fail'`, a
+ *   any deployment made outside the stack that wasn't there when the step first
+ *   looked (one started during the upload too; it is also checked for once more
+ *   just before ours is created). Under `'fail'`, a
  *   rollback, promotion or deployment made outside the stack meanwhile cancels
  *   ours and keeps theirs. Once ours succeeds, the step waits until it is live
  *   and checks again. One case it can't see: a promotion made between two polls
@@ -104,6 +106,8 @@ export interface DomainAssociation {
 
 /** The Amplify calls the step makes. Injected so tests can fake them. */
 export interface SiteApi {
+	/** The names of the app's environments (all pages), or undefined when the app doesn't exist. */
+	listEnvironments?(app: string): Promise<string[] | undefined>;
 	/** The environment, or undefined when the app or the environment doesn't exist. */
 	getEnvironment(app: string, env: string): Promise<{ gitTriggers: string[]; roleArn?: string } | undefined>;
 	/**
@@ -154,6 +158,8 @@ export interface SiteDeployResult {
 	readonly domains: string[];
 	readonly deploymentId: string;
 	readonly warnings: string[];
+	/** The environment's IAM role, as Amplify reports it. */
+	readonly roleArn?: string;
 }
 
 /** The deploy key: what makes two deployments of this stack the same site. */
@@ -325,6 +331,15 @@ export async function deploySite(spec: AmplifySiteSpec, o: SiteDeployOptions): P
 	// Read the live deployments directly: the list may not reach back to them.
 	const live = await Promise.all(liveAtStart.map((id) => api.getDeployment(app, env, id)));
 	const p = plan({ stack, key, deployments, live, existingApp: spec.existingApp, aliasUpdatedAt: alias?.UpdatedAt });
+	// What the environment held when the step looked. A deployment made outside the stack that isn't in
+	// this list started after it, whatever its creation time says (it can predate ours by the upload).
+	const seen = new Set(deployments.map((d) => d.DeploymentId));
+	const newestSeen = Math.max(0, ...deployments.map((d) => time(d.CreatedAt)));
+	const since = newestSeen ? new Date(newestSeen - 1) : undefined;
+	const outsideSince = async () =>
+		(await api.listDeployments(app, env, since)).filter(
+			(d) => !seen.has(d.DeploymentId) && !(d.Description ?? '').startsWith(stackPrefix(stack)) && (d.Status === SUCCEEDED || inFlight(d)),
+		);
 
 	if (p.external) {
 		if (spec.onExternalDeployment === 'fail') throw refusal(p.external);
@@ -338,7 +353,13 @@ export async function deploySite(spec: AmplifySiteSpec, o: SiteDeployOptions): P
 	if (p.alreadyLive && alias?.Url) {
 		log(`   The site for this source is already live (deployment ${p.alreadyLive.DeploymentId}).`);
 		if (spec.manageVariables) await syncVariables(spec, o, warn, log);
-		return { url: alias.Url.replace(/\/+$/, ''), domains: await customDomains(api, app, alias, log), deploymentId: p.alreadyLive.DeploymentId, warnings };
+		return {
+			url: alias.Url.replace(/\/+$/, ''),
+			domains: await customDomains(api, app, alias, log),
+			deploymentId: p.alreadyLive.DeploymentId,
+			warnings,
+			...(environment.roleArn ? { roleArn: environment.roleArn } : {}),
+		};
 	}
 	// With 'deploy', wait for someone else's running deployments, so they can't go live after ours.
 	for (const d of p.runningExternal) {
@@ -357,6 +378,18 @@ export async function deploySite(spec: AmplifySiteSpec, o: SiteDeployOptions): P
 		log(`   Uploading the site source (${files.length} files, ${Math.ceil(body.length / 1024)} KB)...`);
 		const upload = await api.createSourceUpload(digest);
 		await api.putUpload(upload.UploadUrl, body, digest);
+		// A deploy started outside the stack while the source uploaded: under 'fail' stop before anything
+		// changes, under 'deploy' let it finish first, so it can't go live after ours.
+		const meanwhile = await outsideSince();
+		if (meanwhile.length) {
+			const ids = meanwhile.map((d) => d.DeploymentId).join(', ');
+			if (spec.onExternalDeployment === 'fail') throw refusal(`Deployment ${ids} was started outside the stack while the site source was uploading.`);
+			for (const d of meanwhile) {
+				log(`   Waiting for deployment ${d.DeploymentId}, started outside the stack during the upload, to finish...`);
+				await waitFinished(api, app, env, d.DeploymentId, sleep, now, o.timeoutMs ?? 45 * 60_000, pollMs);
+				seen.add(d.DeploymentId);
+			}
+		}
 		// After the upload, before the build, which reads them.
 		if (spec.manageVariables) await syncVariables(spec, o, warn, log);
 		// When ours started, by this machine's clock until Amplify's own time is read: CreateDeployment
@@ -366,7 +399,8 @@ export async function deploySite(spec: AmplifySiteSpec, o: SiteDeployOptions): P
 		ours = { ...ours, CreatedAt: ours.CreatedAt ?? startedAt };
 		log(`   Started Amplify deployment ${ours.DeploymentId}.`);
 	}
-	return await follow(spec, o, ours, new Set(liveAtStart), !!p.route, warnings, warn, log, sleep, now, pollMs);
+	const result = await follow(spec, o, ours, new Set(liveAtStart), seen, since, !!p.route, warnings, warn, log, sleep, now, pollMs);
+	return { ...result, ...(environment.roleArn ? { roleArn: environment.roleArn } : {}) };
 }
 
 function missingEnvironment(s: { existingApp: boolean; app: string; environment: string; region: string }): string {
@@ -455,6 +489,9 @@ async function follow(
 	o: SiteDeployOptions,
 	ours: Deployment,
 	liveAtStart: Set<string>,
+	/** The deployments the environment held before ours, and a bound just before the newest of them. */
+	seen: Set<string>,
+	since: Date | undefined,
 	routeNow: boolean,
 	warnings: string[],
 	warn: (w: string) => void,
@@ -483,22 +520,22 @@ async function follow(
 	const changedOutside = (liveNow: string[]) => liveNow.filter((x) => x !== id && !liveAtStart.has(x));
 	let createdAt = ours.CreatedAt;
 	/**
-	 * Deployments made outside the stack since ours was created that are building
-	 * or succeeded: one could go live after ours. A failed one changes nothing.
-	 * Read newest first, only back to ours, so a long history isn't paged on every poll.
+	 * Deployments made outside the stack that the environment didn't hold when
+	 * the step first looked, building or succeeded: one could go live after ours.
+	 * A failed one changes nothing. Compared with that first list, not with our
+	 * creation time: one started while the source uploaded is older than ours.
+	 * Read newest first, only back to that list, so a long history isn't paged on every poll.
 	 */
-	const startedOutside = async (): Promise<Deployment[]> => {
-		if (!createdAt) return [];
-		return (await api.listDeployments(app, env, createdAt))
+	const startedOutside = async (): Promise<Deployment[]> =>
+		(await api.listDeployments(app, env, since))
 			.sort(newestFirst)
 			.filter(
 				(d) =>
 					d.DeploymentId !== id &&
 					!(d.Description ?? '').startsWith(prefix) &&
-					time(d.CreatedAt) > time(createdAt) &&
+					!seen.has(d.DeploymentId) &&
 					(d.Status === SUCCEEDED || inFlight(d)),
 			);
-	};
 
 	/** Keep what was made live outside the stack, and make sure ours never goes live. */
 	const keepTheirs = async (theirs: string[], what: string): Promise<never> => {
@@ -755,7 +792,8 @@ export async function environmentContext(api: SiteApi, app: string, env: string)
 	const alias = envAlias(await api.listAliases(app, env), env);
 	const url = alias?.Url?.replace(/\/+$/, '');
 	return {
-		...(url && SITE_ORIGIN.test(url) ? { url } : {}),
+		// Present even when there is none, so a cached URL is cleared (see writeSiteContext).
+		url: url && SITE_ORIGIN.test(url) ? url : undefined,
 		domains: await customDomains(api, app, alias),
 		...(environment.roleArn ? { roleArn: environment.roleArn } : {}),
 	};
@@ -782,6 +820,9 @@ export async function lookUpSites(
 		const found = await environmentContext(apiFor(site.region), site.app, site.environment);
 		if (!found) {
 			if (site.mustExist) throw new Error(missingEnvironment(site));
+			// Gone (deleted elsewhere): what was cached for it must not stay trusted. Without it the API
+			// trusts only the placeholder origin until the environment's next site deploy.
+			changed = removeSiteContext(projectRoot, site.contextKey) || changed;
 			continue;
 		}
 		changed = writeSiteContext(projectRoot, site.contextKey, found) || changed;
@@ -792,7 +833,8 @@ export async function lookUpSites(
 /**
  * Record what the deploy learned about an environment in `cdk.context.json`.
  * Returns whether the file changed. Other keys are kept; `domains`, when
- * given, replaces the recorded list.
+ * given, replaces the recorded list, and a `url` key that is present but empty
+ * (the environment has no alias) removes the recorded URL.
  */
 export function writeSiteContext(projectRoot: string, key: string, value: AmplifySiteContext): boolean {
 	// A key without an account would be trusted by any account's synth.
@@ -807,6 +849,7 @@ export function writeSiteContext(projectRoot: string, key: string, value: Amplif
 		...(value.domains ? { domains: [...value.domains].sort() } : {}),
 	};
 	if (!next.domains?.length) delete (next as { domains?: string[] }).domains;
+	if ('url' in value && !value.url) delete (next as { url?: string }).url;
 	if (JSON.stringify(sortedKeys(before)) === JSON.stringify(sortedKeys(next))) return false;
 	context[key] = next;
 	writeContext(path, context);

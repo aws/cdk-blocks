@@ -410,6 +410,50 @@ describe('Amplify site deploy', () => {
 		assert.strictEqual(f.deployments.find((d) => d.Description?.startsWith(`cdk-blocks:${STACK}:`) && d.DeploymentId !== 'mine')!.Status, 'CANCELLED');
 	});
 
+	test('a deploy started outside the stack while our source uploads is refused before ours is created, and waited for under deploy', async () => {
+		// Its creation time is before ours: only the first list says it came after the step looked.
+		const outsideDuringUpload = (f: FakeAmplify, status = 'BUILDING') => {
+			f.putUpload = async () => {
+				f.add({ DeploymentId: 'console', Description: 'from the console', Status: status });
+			};
+		};
+		const f = new FakeAmplify();
+		f.add({ DeploymentId: 'mine', Description: marker(STACK, 'aaaa') }, true);
+		outsideDuringUpload(f);
+		await assert.rejects(run(f), (e: Error) => e instanceof ExternalDeploymentError && /console was started outside the stack while the site source was uploading/.test(e.message));
+		assert.ok(!f.calls.includes('create'), f.calls.join('; '));
+		// Under 'deploy': ours waits until it has finished, so it can't go live after ours.
+		const g = new FakeAmplify();
+		g.add({ DeploymentId: 'mine', Description: marker(STACK, 'aaaa') }, true);
+		outsideDuringUpload(g);
+		const waited: string[] = [];
+		const get = g.getDeployment.bind(g);
+		g.getDeployment = async (a, e, id) => {
+			if (id === 'console' && !waited.length) waited.push(`waited before ${g.calls.includes('create') ? 'create' : 'nothing'}`);
+			return get(a, e, id);
+		};
+		const r = await run(g, spec({ onExternalDeployment: 'deploy' }));
+		assert.deepStrictEqual(waited, ['waited before nothing']);
+		assert.deepStrictEqual(g.live, [r.deploymentId]);
+		// A failed one changes nothing.
+		const h = new FakeAmplify();
+		h.add({ DeploymentId: 'mine', Description: marker(STACK, 'aaaa') }, true);
+		outsideDuringUpload(h, 'FAILED');
+		await run(h);
+	});
+
+	test("a deployment made outside the stack that predates ours, but wasn't in the first list, is still seen while ours builds", async () => {
+		const f = new FakeAmplify();
+		f.add({ DeploymentId: 'mine', Description: marker(STACK, 'aaaa') }, true);
+		f.buildPolls = 3;
+		f.onPoll = (x) => {
+			// Created between the step's first list and our CreateDeployment, listed only now.
+			x.deployments.push({ DeploymentId: 'cli', Description: 'from the CLI', Status: 'BUILDING', CreatedAt: new Date(1500) });
+			x.onPoll = undefined;
+		};
+		await assert.rejects(run(f), /cli was started outside the stack while/);
+	});
+
 	test('a deploy whose build another deploy of the same stack cancelled says so, not "fix the site"', async () => {
 		const f = new FakeAmplify();
 		f.buildPolls = 3;
@@ -535,7 +579,7 @@ describe('Amplify site deploy', () => {
 		);
 	});
 
-	test('while ours builds, the deployments are read only back to ours', async () => {
+	test("while ours builds, the deployments are read only back to the newest the step first saw, not the whole history", async () => {
 		const f = new FakeAmplify();
 		for (let i = 0; i < 5; i++) f.add({ DeploymentId: `old${i}`, Description: marker(STACK, `k${i}`), Status: 'FAILED' });
 		f.buildPolls = 3;
@@ -543,11 +587,14 @@ describe('Amplify site deploy', () => {
 		const seen: number[] = [];
 		f.listDeployments = async (a?: string, e?: string, newerThan?: Date) => {
 			const r = await real(a, e, newerThan);
-			if (newerThan) seen.push(r.length);
+			seen.push(r.length);
 			return r;
 		};
 		await run(f);
-		assert.ok(seen.length > 0 && seen.every((n) => n === 0), JSON.stringify(seen));
+		// The first read is the whole history; every later one old4 (the newest seen, read again at the bound) and ours at most.
+		const [first, ...later] = seen;
+		assert.strictEqual(first, 5);
+		assert.ok(later.length > 0 && later.every((n) => n <= 2), JSON.stringify(seen));
 	});
 
 	describe('variables (preview, existing app)', () => {
@@ -753,6 +800,28 @@ describe('Amplify site deploy', () => {
 		}
 	});
 
+	test("a cached URL isn't kept when the environment is gone or has no alias", async () => {
+		const dir = fs.mkdtempSync(join(os.tmpdir(), 'amplify-gone-'));
+		try {
+			const cached = { url: 'https://old.amplify.app', domains: ['https://www.example.com'], roleArn: 'arn:aws:iam::1:role/r' };
+			fs.writeFileSync(join(dir, 'cdk.context.json'), JSON.stringify({ other: 1, key: cached }));
+			const meta = { account: '111122223333', region: 'us-east-2', app: 'my-site', environment: 'staging', contextKey: 'key', mustExist: false, existingApp: false };
+			// The stack was deleted elsewhere: the entry goes, so the API falls back to the placeholder origin.
+			const gone = new FakeAmplify();
+			gone.environmentExists = false;
+			assert.strictEqual(await lookUpSites([meta], dir, () => gone), true);
+			assert.deepStrictEqual(JSON.parse(fs.readFileSync(join(dir, 'cdk.context.json'), 'utf-8')), { other: 1 });
+			// The environment has no alias (no deployment yet): its URL goes too.
+			fs.writeFileSync(join(dir, 'cdk.context.json'), JSON.stringify({ other: 1, key: cached }));
+			const bare = new FakeAmplify();
+			bare.listAliases = async () => [];
+			assert.strictEqual(await lookUpSites([meta], dir, () => bare), true);
+			assert.deepStrictEqual(JSON.parse(fs.readFileSync(join(dir, 'cdk.context.json'), 'utf-8')).key, { roleArn: 'arn:aws:iam::1:role/r' });
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
 	test('the lookup stops the deploy early when an environment that must exist does not', async () => {
 		const f = new FakeAmplify();
 		f.environmentExists = false;
@@ -876,6 +945,32 @@ describe('Amplify site source', () => {
 			fs.writeFileSync(join(dir, '.amplifyignore'), 'docs/*\n!docs/keep.md\n!docs/key.pem\n');
 			const names = collectSource(dir, ['drafts/*', '!drafts/keep.md']).map((f) => f.name);
 			assert.deepStrictEqual(names, ['.amplifyignore', 'docs/keep.md', 'drafts/keep.md', 'package.json']);
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test('an anchored exclude also applies through a linked directory', () => {
+		const dir = fs.mkdtempSync(join(os.tmpdir(), 'amplify-anchor-'));
+		try {
+			fs.writeFileSync(join(dir, 'package.json'), '{}');
+			fs.mkdirSync(join(dir, 'config'));
+			fs.writeFileSync(join(dir, 'config', 'secrets.json'), 'x');
+			fs.writeFileSync(join(dir, 'config', 'app.json'), 'x');
+			fs.symlinkSync('config', join(dir, 'cfg'));
+			fs.writeFileSync(join(dir, '.amplifyignore'), '/config/secrets.json\n');
+			assert.deepStrictEqual(collectSource(dir, []).map((f) => f.name), ['.amplifyignore', 'cfg/app.json', 'config/app.json', 'package.json']);
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test('re-includes of README.md and package.json work, and .dev.vars.* is never uploaded', () => {
+		const dir = fs.mkdtempSync(join(os.tmpdir(), 'amplify-reinc-'));
+		try {
+			for (const f of ['package.json', 'tsconfig.json', 'README.md', 'NOTES.md', '.dev.vars', '.dev.vars.production']) fs.writeFileSync(join(dir, f), '{}');
+			fs.writeFileSync(join(dir, '.amplifyignore'), '*.md\n!README.md\n*.json\n!package.json\n');
+			assert.deepStrictEqual(collectSource(dir, []).map((f) => f.name), ['.amplifyignore', 'README.md', 'package.json']);
 		} finally {
 			fs.rmSync(dir, { recursive: true, force: true });
 		}

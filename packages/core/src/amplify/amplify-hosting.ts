@@ -49,6 +49,7 @@ import type * as s3 from 'aws-cdk-lib/aws-s3';
 import { Construct } from 'constructs';
 import { getComputes } from '../cdk/compute/compute-registry.js';
 import { appendSharedConfigList, registerSharedConfig } from '../cdk/config-registry.js';
+import { frameworkChildrenOf } from '../cdk/blocks-roles.js';
 import { isBlocksBackendRoot } from '../cdk/root-registry.js';
 import type { BlocksStackApi } from '../hosting.js';
 import { AMPLIFY_REGIONS, SKIP_REGION_CHECK_CONTEXT } from './regions.js';
@@ -157,8 +158,8 @@ export interface AmplifyHostingProps {
 
 const require = createRequire(import.meta.url);
 
-/** Custom environments and their roles, which the ordering Aspect never makes wait (see below). */
-const ENVIRONMENT_RESOURCES = new WeakSet<cdk.CfnResource>();
+/** Every site's origins per Blocks backend, so the computes' variable names all of them (see below). */
+const SITE_ORIGINS = new WeakMap<object, string[][]>();
 
 /** The L1s, loaded here so an older aws-cdk-lib gets a clear error instead of a module-not-found. */
 function loadL1(): typeof amplifygen3 {
@@ -340,13 +341,23 @@ export class AmplifyHosting extends Construct implements iam.IGrantable {
 			acknowledgeUnknownType(app);
 			for (const r of Object.values(roles)) {
 				r.applyRemovalPolicy(removalPolicy);
+				keepGrantsWithRole(r, removalPolicy);
 				// Kept with the app when it is replaced: the old app's environments still run as these roles.
 				(r.node.defaultChild as cdk.CfnResource).cfnOptions.updateReplacePolicy = cdk.CfnDeletionPolicy.RETAIN;
 			}
 			appArn = app.attrAppArn;
 		} else if (environment === 'preview') {
 			// The role the production stack created for preview, read from Amplify by the deploy step.
-			role = iam.Role.fromRoleArn(this, 'previewRole', known.roleArn ?? notYetKnown);
+			// Until it is known (a pipeline's first cdk deploy, before --site-only records it), grants
+			// to it are left out rather than attached to a role that doesn't exist.
+			role = iam.Role.fromRoleArn(this, 'previewRole', known.roleArn ?? notYetKnown, { mutable: !!known.roleArn });
+			if (!known.roleArn) {
+				cdk.Annotations.of(this).addWarningV2(
+					'@aws-cdk-blocks/core:AmplifyPreviewRoleNotKnown',
+					"AmplifyHosting: preview's role isn't in cdk.context.json yet, so grants to site.role are left out of this template. " +
+						'npm run deploy looks it up before synth; a pipeline gets it from its first cdk-blocks deploy --site-only, which records it: commit cdk.context.json and deploy again.',
+				);
+			}
 		} else {
 			const envRole = this.environmentRole(environment, appName, appTag);
 			role = envRole;
@@ -360,19 +371,19 @@ export class AmplifyHosting extends Construct implements iam.IGrantable {
 			env.applyRemovalPolicy(removalPolicy);
 			acknowledgeUnknownType(env);
 			envRole.applyRemovalPolicy(removalPolicy);
-			// Amplify refuses a custom environment on its Basic plan (quota L-591DCE19). Every other
-			// resource in the stack waits for the environment, so that refusal comes first, before the
-			// backend is created. The environment references only its role, whose own resource holds
-			// its log permissions, so this makes no cycle. Other sites' environments and their roles
-			// are left alone: two custom environments in one stack would otherwise wait for each other.
-			const roleResource = envRole.node.defaultChild as cdk.CfnResource;
-			ENVIRONMENT_RESOURCES.add(env);
-			ENVIRONMENT_RESOURCES.add(roleResource);
-			cdk.Aspects.of(stack).add({
+			keepGrantsWithRole(envRole, removalPolicy);
+			// Amplify refuses a custom environment on its Basic plan (quota L-591DCE19). The Blocks
+			// backend waits for the environment, so that refusal comes before the backend is created:
+			// its computes and what the framework added to the backend root (the API and the shared
+			// infrastructure). Construct-level dependencies, added at synth once the backend is
+			// complete. None of them feeds the environment's role, so this makes no cycle; the app's
+			// own resources (a managed policy or a bucket the role names) are left in any order.
+			let ordered = false;
+			cdk.Aspects.of(this).add({
 				visit: (node) => {
-					if (!cdk.CfnResource.isCfnResource(node) || ENVIRONMENT_RESOURCES.has(node)) return;
-					if (cdk.Stack.of(node) !== stack || node.cfnResourceType === 'AWS::CDK::Metadata') return;
-					node.addResourceDependency(env);
+					if (node !== this || ordered) return;
+					ordered = true;
+					for (const target of backendConstructs(stack)) target.node.addDependency(env);
 				},
 			});
 		}
@@ -400,8 +411,13 @@ export class AmplifyHosting extends Construct implements iam.IGrantable {
 			// The computes load that config only when they start, from S3; a running one
 			// (the site's first build warmed it) keeps what it loaded. The origins as a
 			// variable on each compute make the deploy that records them start fresh ones.
-			if (origins.length && isBlocksBackendRoot(props.api)) {
-				for (const compute of getComputes(props.api)) compute.setEnv('BLOCKS_AMPLIFY_SITE_URL', origins.join(','));
+			// Every site's origins, not this one's: two sites on one API each change it.
+			if (isBlocksBackendRoot(props.api)) {
+				const all = SITE_ORIGINS.get(props.api) ?? [];
+				all.push(origins);
+				SITE_ORIGINS.set(props.api, all);
+				const combined = [...new Set(all.flat())].sort();
+				if (combined.length) for (const compute of getComputes(props.api)) compute.setEnv('BLOCKS_AMPLIFY_SITE_URL', combined.join(','));
 			}
 		}
 
@@ -422,9 +438,12 @@ export class AmplifyHosting extends Construct implements iam.IGrantable {
 		}
 
 		// The site's settings, for the deploy step after `cdk deploy`.
+		// The account only when the stack pins one: the site step refuses other credentials then. A stack
+		// without one deploys to the credentials' own account, so there is nothing to compare.
+		const pinned = !cdk.Token.isUnresolved(stack.account);
 		const spec: AmplifySiteSpec = {
 			v: 1,
-			account: stack.account,
+			...(pinned ? { account: stack.account } : {}),
 			region,
 			app: appName,
 			environment,
@@ -446,6 +465,7 @@ export class AmplifyHosting extends Construct implements iam.IGrantable {
 		});
 		const metadata: AmplifySiteMetadata = {
 			...(account ? { account } : {}),
+			...(pinned ? { accountPinned: true } : {}),
 			region,
 			app: appName,
 			environment,
@@ -508,6 +528,33 @@ export class AmplifyHosting extends Construct implements iam.IGrantable {
 			inlinePolicies: { logs },
 		});
 	}
+}
+
+/**
+ * Give the policy CDK creates for grants to a role (`DefaultPolicy`, its own
+ * resource) the role's removal policy: a kept role (RETAIN, then a new
+ * `appName`) keeps what was granted to it. Applied at synth, after the grants.
+ */
+function keepGrantsWithRole(role: iam.Role, removalPolicy: cdk.RemovalPolicy): void {
+	if (removalPolicy === cdk.RemovalPolicy.DESTROY) return;
+	cdk.Aspects.of(role).add({
+		visit: (node) => {
+			if (node.node.id === 'DefaultPolicy' && node.node.scope === role) (node as iam.Policy).applyRemovalPolicy(removalPolicy);
+		},
+	});
+}
+
+/**
+ * The Blocks backend's own constructs in `stack`: each backend root's computes,
+ * and the children the framework added to it ({@link frameworkChildrenOf}).
+ */
+function backendConstructs(stack: cdk.Stack): Construct[] {
+	const out = new Set<Construct>();
+	for (const root of stack.node.findAll().filter((c) => isBlocksBackendRoot(c))) {
+		for (const compute of getComputes(root)) out.add(compute as unknown as Construct);
+		for (const child of frameworkChildrenOf(root) ?? []) out.add(child as Construct);
+	}
+	return [...out];
 }
 
 /**
@@ -592,16 +639,18 @@ export function rewritesApi(root: string): boolean {
 		if (!existsSync(path)) continue;
 		const text = stripComments(readFileSync(path, 'utf-8'));
 		if (/['"`]\/cdk-blocks\//.test(text)) return true;
-		if (/withBlocks\s*\(/.test(text)) return !/\bsameOrigin\s*:\s*false\b/.test(text);
+		if (/withBlocks\s*\(/.test(text)) return !/(?:\bsameOrigin|(["'`])sameOrigin\1)\s*:\s*false\b/.test(text);
 	}
 	return false;
 }
 
 /**
- * Refuse a site in an npm workspace: one with no package-lock.json of its own
- * under a parent directory whose package.json has `workspaces`. npm keeps a
- * workspace's lockfile at the workspace root, and Amplify runs `npm ci` in
- * the uploaded site directory, which fails without one.
+ * Refuse a site in an npm or pnpm workspace: one with no package-lock.json of
+ * its own under a parent directory whose package.json has `workspaces`, or
+ * whose `pnpm-workspace.yaml` (the nearest one) lists packages. Both keep a
+ * workspace's lockfile at its root, and Amplify runs `npm ci` in the uploaded
+ * site directory, which fails without one. As create-blocks-app, but without
+ * matching the globs: a site with no package-lock.json fails `npm ci` either way.
  */
 function refuseWorkspaceMember(root: string): void {
 	const site = resolve(root);
@@ -623,6 +672,22 @@ function refuseWorkspaceMember(root: string): void {
 						'lockfile at the workspace root. Move the site out of the workspace.',
 				);
 			}
+		}
+		if (dirname(dir) === dir) break;
+	}
+	// The same for a pnpm workspace (its lockfile is at its root too): the nearest pnpm-workspace.yaml
+	// from the site up, the one pnpm reads, when it is above the site and has a packages list.
+	if (existsSync(join(site, 'pnpm-workspace.yaml'))) return;
+	for (let dir = dirname(site); ; dir = dirname(dir)) {
+		const yamlPath = join(dir, 'pnpm-workspace.yaml');
+		if (existsSync(yamlPath)) {
+			if (/^["']?packages["']?\s*:/m.test(readFileSync(yamlPath, 'utf-8'))) {
+				throw new Error(
+					`AmplifyHosting: the site ${site} has no package-lock.json, and is inside the pnpm workspace ${dir}. Amplify installs ` +
+						"the site with npm ci in its own directory, which needs the site's own package-lock.json. Move the site out of the workspace.",
+				);
+			}
+			return;
 		}
 		if (dirname(dir) === dir) return;
 	}

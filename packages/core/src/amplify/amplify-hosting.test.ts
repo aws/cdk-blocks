@@ -137,6 +137,7 @@ describe('AmplifyHosting', () => {
 		const meta = stack.node.findChild('Hosting').node.metadata.find((m) => m.type === SITE_METADATA_TYPE);
 		assert.deepStrictEqual(meta?.data, {
 			account: '111122223333',
+			accountPinned: true,
 			region: 'us-east-2',
 			app: 'my-site',
 			environment: 'production',
@@ -251,18 +252,105 @@ describe('AmplifyHosting', () => {
 		assert.ok(JSON.stringify(stack.resolve(siteOutput(t))).includes('\\"manageVariables\\":true'));
 	});
 
-	test("a custom environment is created before anything else in the stack, so the Basic plan's refusal comes first", () => {
-		const { t } = synth({ environment: 'staging' }, { edit: (stack, site) => {
-			new FakeFileBucket(stack, 'Files');
-			site.role.addToPrincipalPolicy(new iam.PolicyStatement({ actions: ['s3:GetObject'], resources: ['*'] }));
-		} });
-		const [envId] = Object.keys(t.findResources('AWS::AmplifyGen3::Environment'));
-		const resources = t.toJSON().Resources as Record<string, { Type: string; DependsOn?: string[] }>;
-		const others = Object.entries(resources).filter(([id, r]) => id !== envId && r.Type !== 'AWS::IAM::Role');
-		assert.ok(others.length >= 2, Object.keys(resources).join(', '));
-		for (const [id, r] of others) assert.ok((r.DependsOn ?? []).includes(envId), `${id} depends on ${envId}`);
-		// The environment itself waits for nothing but its role.
-		assert.strictEqual(resources[envId].DependsOn, undefined);
+	describe("a custom environment is created before the Blocks backend, so the Basic plan's refusal comes first, with no cycle", () => {
+		/**
+		 * A stand-in for a BlocksStack: the API and shared infrastructure the framework adds to the root
+		 * (recorded as its framework children), and a compute. `siteFirst` declares the site before them.
+		 */
+		const build = (o: { siteFirst?: boolean; sites?: string[]; edit?: (stack: cdk.Stack, site: AmplifyHosting) => void } = {}) => {
+			const stack = backendStack(new cdk.App());
+			const backend = () => {
+				const api = new Construct(stack, 'Api');
+				new s3.Bucket(api, 'ApiStore');
+				const compute = new Construct(stack, 'Compute');
+				new s3.Bucket(compute, 'ComputeStore');
+				(stack as unknown as Record<symbol, unknown>)[Symbol.for('blocks:FrameworkChildren')] = new Set([api]);
+				(stack as unknown as Record<symbol, unknown>)[Symbol.for('BLOCKS_COMPUTE_REGISTRY')] = [compute];
+			};
+			if (!o.siteFirst) backend();
+			const sites = (o.sites ?? ['staging']).map((environment, i) => new AmplifyHosting(stack, `Site${i}`, { root, environment, appName: `app${i}` }));
+			if (o.siteFirst) backend();
+			o.edit?.(stack, sites[0]);
+			return Template.fromStack(stack).toJSON().Resources as Record<string, { Type: string; DependsOn?: string[]; Properties?: unknown }>;
+		};
+		/** The resources each resource needs first: its DependsOn and what its properties reference. */
+		const cycle = (resources: Record<string, { DependsOn?: string[]; Properties?: unknown }>): string[] | undefined => {
+			const refs = (v: unknown, acc: Set<string>): Set<string> => {
+				if (Array.isArray(v)) for (const x of v) refs(x, acc);
+				else if (v && typeof v === 'object') {
+					for (const [k, x] of Object.entries(v)) {
+						if (k === 'Ref' && typeof x === 'string' && x in resources) acc.add(x);
+						else if (k === 'Fn::GetAtt' && Array.isArray(x) && x[0] in resources) acc.add(x[0]);
+						else refs(x, acc);
+					}
+				}
+				return acc;
+			};
+			const edges = Object.fromEntries(Object.entries(resources).map(([id, r]) => [id, [...refs(r.Properties, new Set(r.DependsOn ?? []))]]));
+			const state = new Map<string, 'open' | 'done'>();
+			const visit = (id: string, path: string[]): string[] | undefined => {
+				if (state.get(id) === 'open') return [...path, id];
+				if (state.get(id) === 'done') return undefined;
+				state.set(id, 'open');
+				for (const next of edges[id] ?? []) {
+					const found = visit(next, [...path, id]);
+					if (found) return found;
+				}
+				state.set(id, 'done');
+				return undefined;
+			};
+			for (const id of Object.keys(edges)) {
+				const found = visit(id, []);
+				if (found) return found;
+			}
+			return undefined;
+		};
+		const envIds = (resources: Record<string, { Type: string }>) => Object.keys(resources).filter((id) => resources[id].Type === 'AWS::AmplifyGen3::Environment');
+		const backendWaits = (resources: Record<string, { DependsOn?: string[] }>) => {
+			const envs = envIds(resources as never);
+			for (const id of Object.keys(resources).filter((x) => x.startsWith('ApiApiStore') || x.startsWith('ComputeComputeStore'))) {
+				for (const env of envs) assert.ok(resources[id].DependsOn?.includes(env), `${id} waits for ${env}`);
+			}
+		};
+		const withPolicies = {
+			edit: (s: cdk.Stack, site: AmplifyHosting) => {
+				const data = new s3.Bucket(s, 'Data');
+				(site.role as iam.Role).addManagedPolicy(
+					new iam.ManagedPolicy(s, 'Read', { statements: [new iam.PolicyStatement({ actions: ['s3:GetObject'], resources: [data.arnForObjects('*')] })] }),
+				);
+				iam.PermissionsBoundary.of(site.role).apply(new iam.ManagedPolicy(s, 'Boundary', { statements: [new iam.PolicyStatement({ actions: ['s3:*'], resources: ['*'] })] }));
+				new FakeFileBucket(s, 'Files');
+				data.grantRead(site);
+			},
+		};
+
+		test('the backend declared before the site (the scaffolded order) or after it: its constructs wait for the environment', () => {
+			for (const siteFirst of [false, true]) {
+				const resources = build({ siteFirst });
+				backendWaits(resources);
+				const [env] = envIds(resources as never);
+				// The environment waits for nothing but its role.
+				assert.strictEqual(resources[env].DependsOn, undefined);
+				assert.strictEqual(cycle(resources), undefined);
+			}
+		});
+
+		test('a permissions boundary, addManagedPolicy and a managed policy naming a bucket make no cycle, in either order', () => {
+			for (const siteFirst of [false, true]) {
+				const resources = build({ siteFirst, ...withPolicies });
+				assert.strictEqual(cycle(resources), undefined, JSON.stringify(cycle(resources)));
+				backendWaits(resources);
+			}
+		});
+
+		test('two custom-environment sites in one stack wait for neither each other nor make a cycle', () => {
+			const resources = build({ sites: ['staging', 'qa'], ...withPolicies });
+			const envs = envIds(resources as never);
+			assert.strictEqual(envs.length, 2);
+			for (const id of envs) assert.ok(!(resources[id].DependsOn ?? []).some((d) => envs.includes(d)), `${id} waits for no other environment`);
+			assert.strictEqual(cycle(resources), undefined);
+			backendWaits(resources);
+		});
 	});
 
 	test("an existing app: nothing declared on the app, and the role is the environment's, read into context", () => {
@@ -380,6 +468,96 @@ describe('AmplifyHosting', () => {
 		assert.strictEqual(getRegisteredConfigValue(api, 'CORS_HOSTING_ORIGINS'), `${URL_},https://other.amplify.app`);
 	});
 
+	test("two sites on one API: the computes' variable names both sites' origins, so either site's change starts fresh computes", () => {
+		const env = (ctx: Record<string, unknown>) => {
+			const app = new cdk.App({ context: ctx });
+			const stack = backendStack(app);
+			const vars: Record<string, string> = {};
+			(stack as unknown as Record<symbol, unknown>)[Symbol.for('BLOCKS_COMPUTE_REGISTRY')] = [{ setEnv: (k: string, v: string) => (vars[k] = v) }];
+			const api = Object.assign(stack, { apiUrl: 'https://api.example.com/' }) as never;
+			new AmplifyHosting(stack, 'A', { root, api, sameOriginApi: false });
+			new AmplifyHosting(stack, 'B', { root, api, appName: 'other', sameOriginApi: false });
+			return vars.BLOCKS_AMPLIFY_SITE_URL;
+		};
+		const both = { ...known(), ...known('production', { url: 'https://other.amplify.app' }, 'other') };
+		assert.strictEqual(env(both), `${URL_},https://other.amplify.app`);
+		// Only the first-declared site gains a custom domain: the variable still changes.
+		const domain = { ...both, ...known('production', { url: URL_, domains: ['https://www.example.com'] }) };
+		assert.strictEqual(env(domain), `${URL_},https://other.amplify.app,https://www.example.com`);
+	});
+
+	test("a preview stack without preview's role in context leaves grants out, with a warning, instead of granting to a role that doesn't exist", () => {
+		const { t, stack } = synth({ environment: 'preview' }, { edit: (s, site) => void new s3.Bucket(s, 'Data').grantRead(site) });
+		assert.deepStrictEqual(t.findResources('AWS::IAM::Policy'), {});
+		assert.ok(!JSON.stringify(t.toJSON()).includes('not-yet-known'), 'no policy names the placeholder role');
+		Annotations.fromStack(stack).hasWarning('*', Match.stringLikeRegexp("preview's role isn't in cdk.context.json yet"));
+	});
+
+	test('with RETAIN, the policy of grants to a role stays with the role when appName changes', () => {
+		const grant = { edit: (s: cdk.Stack, site: AmplifyHosting) => void new s3.Bucket(s, 'Data').grantRead(site) };
+		const policies = (t: Template) => Object.values(t.findResources('AWS::IAM::Policy'));
+		const kept = policies(synth({ removalPolicy: cdk.RemovalPolicy.RETAIN }, grant).t);
+		assert.ok(kept.length);
+		for (const p of kept) assert.strictEqual(p.DeletionPolicy, 'Retain');
+		// The default (DESTROY): deleted with the stack, as before.
+		for (const p of policies(synth({}, grant).t)) assert.notStrictEqual(p.DeletionPolicy, 'Retain');
+		// A custom environment's role too.
+		const env = policies(synth({ environment: 'staging', removalPolicy: cdk.RemovalPolicy.RETAIN }, grant).t);
+		assert.ok(env.length);
+		for (const p of env) assert.strictEqual(p.DeletionPolicy, 'Retain');
+	});
+
+	test("a stack without env.account records no account in the site's settings; one that pins it does", () => {
+		const prev = process.env.CDK_DEFAULT_ACCOUNT;
+		process.env.CDK_DEFAULT_ACCOUNT = '111122223333';
+		try {
+			const stack = new cdk.Stack(new cdk.App(), 'S', { env: { region: 'us-east-2' } });
+			(stack as unknown as Record<symbol, unknown>)[Symbol.for('blocks:BackendRoot')] = true;
+			new AmplifyHosting(stack, 'Hosting', { root });
+			const spec = JSON.parse(stack.resolve(siteOutput(Template.fromStack(stack))) as string) as { account?: string };
+			assert.strictEqual(spec.account, undefined);
+			const meta = stack.node.findChild('Hosting').node.metadata.find((m) => m.type === SITE_METADATA_TYPE)?.data as { accountPinned?: boolean };
+			assert.strictEqual(meta.accountPinned, undefined);
+		} finally {
+			if (prev === undefined) delete process.env.CDK_DEFAULT_ACCOUNT;
+			else process.env.CDK_DEFAULT_ACCOUNT = prev;
+		}
+		const { t, stack } = synth();
+		assert.strictEqual((JSON.parse(stack.resolve(siteOutput(t)) as string) as { account?: string }).account, '111122223333');
+		const meta = stack.node.findChild('Hosting').node.metadata.find((m) => m.type === SITE_METADATA_TYPE)?.data as { accountPinned?: boolean };
+		assert.strictEqual(meta.accountPinned, true);
+	});
+
+	test('a site in a pnpm workspace without its own package-lock.json is refused', () => {
+		const ws = fs.mkdtempSync(join(os.tmpdir(), 'amplify-pnpm-'));
+		try {
+			fs.writeFileSync(join(ws, 'pnpm-workspace.yaml'), "packages:\n  - 'apps/*'\n");
+			const web = join(ws, 'apps', 'web');
+			fs.mkdirSync(web, { recursive: true });
+			fs.writeFileSync(join(web, 'amplify.jsonc'), '{"name":"w"}');
+			assert.throws(() => synth({ root: web }), /inside the pnpm workspace/);
+			// Its own lockfile, or a settings-only file: not refused.
+			fs.writeFileSync(join(web, 'package-lock.json'), '{}');
+			synth({ root: web });
+			fs.rmSync(join(web, 'package-lock.json'));
+			fs.writeFileSync(join(ws, 'pnpm-workspace.yaml'), 'onlyBuiltDependencies:\n  - esbuild\n');
+			synth({ root: web });
+		} finally {
+			fs.rmSync(ws, { recursive: true, force: true });
+		}
+	});
+
+	test("a quoted 'sameOrigin': false is seen too", () => {
+		try {
+			for (const key of ["'sameOrigin'", '"sameOrigin"']) {
+				fs.writeFileSync(join(root, 'next.config.mjs'), `export default withBlocks(nextConfig, { ${key}: false });\n`);
+				assert.strictEqual(rewritesApi(root), false, key);
+			}
+		} finally {
+			fs.rmSync(join(root, 'next.config.mjs'));
+		}
+	});
+
 	test("AmplifyHosting must be in the Blocks backend's stack: npm run deploy deploys only those sites", () => {
 		const app = new cdk.App();
 		const backend = backendStack(app, 'Backend');
@@ -397,20 +575,6 @@ describe('AmplifyHosting', () => {
 		assert.strictEqual(synth({}, { context: other }).site.url, '');
 		assert.strictEqual(synth({}, { context: known() }).site.url, URL_);
 	});
-	test('two custom-environment sites in one stack synthesize without a dependency cycle', () => {
-		const app = new cdk.App();
-		const stack = backendStack(app);
-		new FakeFileBucket(stack, 'Files');
-		new AmplifyHosting(stack, 'A', { root, environment: 'staging' });
-		new AmplifyHosting(stack, 'B', { root, environment: 'qa' });
-		const resources = Template.fromStack(stack).toJSON().Resources as Record<string, { Type: string; DependsOn?: string[] }>;
-		const envs = Object.entries(resources).filter(([, r]) => r.Type === 'AWS::AmplifyGen3::Environment').map(([id]) => id);
-		assert.strictEqual(envs.length, 2);
-		for (const id of envs) assert.ok(!(resources[id].DependsOn ?? []).some((d) => envs.includes(d)), `${id} waits for no other environment`);
-		const bucket = Object.entries(resources).find(([, r]) => r.Type === 'AWS::S3::Bucket')!;
-		for (const id of envs) assert.ok(bucket[1].DependsOn?.includes(id), `the bucket waits for ${id}`);
-	});
-
 	test("the cdk entry points don't load aws-amplifygen3 until an AmplifyHosting is constructed, which then needs aws-cdk-lib 2.279.0", () => {
 		// A child process in which aws-cdk-lib has no aws-amplifygen3 (as before 2.279.0): resolving it, by
 		// import or require, throws. The entry points must still load, and constructing must say what to install.
