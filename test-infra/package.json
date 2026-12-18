@@ -12,7 +12,9 @@
     "deploy:oidc": "npx cdk deploy --app 'npx tsx github-oidc-app.ts'",
     "synth": "npx cdk synth --app 'npx tsx vpc-test-stack.ts'",
     "synth:oidc": "npx cdk synth --app 'npx tsx github-oidc-app.ts'",
-    "test": "node --import tsx --test github-oidc-stack.test.ts"
+    "deploy:runners": "npx cdk deploy --app 'npx tsx codebuild-runner-app.ts'",
+    "synth:runners": "npx cdk synth --app 'npx tsx codebuild-runner-app.ts'",
+    "test": "node --import tsx --test github-oidc-stack.test.ts codebuild-runner-stack.test.ts"
   },
   "dependencies": {
     "aws-cdk-lib": "^2.274.0",
