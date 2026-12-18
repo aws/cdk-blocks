@@ -33,6 +33,11 @@ export interface DeploymentTarget {
 	 * CDK CLI writes the cloud assembly, instead of its default `cdk.out`.
 	 */
 	assemblyDir?: string;
+	/**
+	 * The `toolkitStackName` setting of `cdk.json` or `~/.cdk.json`, if any: the name
+	 * `cdk bootstrap` gives the bootstrap stack, instead of its default `CDKToolkit`.
+	 */
+	toolkitStackName?: string;
 }
 
 /** The context key that selects the CDK bootstrap resources for the default stack synthesizer. */
@@ -169,10 +174,14 @@ export async function resolveDeploymentTarget({
 		contextQualifier(userSettings.context);
 	const bootstrapQualifier = qualifier ? { bootstrapQualifier: qualifier } : {};
 	const assemblyDir = typeof settings.output === 'string' && settings.output ? { assemblyDir: settings.output } : {};
+	const toolkitStackName =
+		typeof settings.toolkitStackName === 'string' && settings.toolkitStackName
+			? { toolkitStackName: settings.toolkitStackName }
+			: {};
 	const cdkRegion = typeof settings.region === 'string' && settings.region ? settings.region : null;
 	const region =
 		cdkRegion || env.AWS_REGION || env.AMAZON_REGION || env.AWS_DEFAULT_REGION || env.AMAZON_DEFAULT_REGION;
-	if (region) return { region, profile, ...bootstrapQualifier, ...assemblyDir };
+	if (region) return { region, profile, ...bootstrapQualifier, ...assemblyDir, ...toolkitStackName };
 
 	const { loadSharedConfigFiles } = await import('@smithy/shared-ini-file-loader');
 	const { configFile, credentialsFile } = await loadSharedConfigFiles({
@@ -191,5 +200,6 @@ export async function resolveDeploymentTarget({
 		profile,
 		...bootstrapQualifier,
 		...assemblyDir,
+		...toolkitStackName,
 	};
 }

@@ -97,10 +97,13 @@ describe('CDK bootstrap check', () => {
 		return error.message;
 	}
 
-	for (const command of ['deploy', 'sandbox']) {
+	for (const [command, expressBootstrap] of [
+		['deploy', false],
+		['sandbox', true],
+	] as const) {
 		it(`stops ${command} with a ready-to-run bootstrap command when the version parameter is missing`, async () => {
 			const { read, calls } = reader(NOT_FOUND);
-			const message = await failure(read, { command });
+			const message = await failure(read, { command, expressBootstrap });
 			// The same Region, profile and verified credentials as the deploy, and the default qualifier.
 			// The profile is AWS_PROFILE, which `--profile` sets (PN2): cdk.json selects none here.
 			assert.deepEqual(calls, [
@@ -111,7 +114,17 @@ describe('CDK bootstrap check', () => {
 			]);
 			assert.match(message, /CDK is not bootstrapped in Region eu-south-2 of account 123456789012/);
 			// `--app=` keeps `cdk bootstrap` from synthesizing the CDK Blocks app to find environments.
-			assert.match(message, /^ {4}npx cdk bootstrap aws:\/\/123456789012\/eu-south-2 --app= --profile starter$/m);
+			// The sandbox adds `--express`, which creates the bootstrap stack without waiting for each
+			// resource to stabilize and with rollback off, so it says how to recover from a failure;
+			// a production deploy never uses Express mode.
+			const flags = expressBootstrap ? '--app= --profile starter --express' : '--app= --profile starter';
+			assert.match(message, new RegExp(`^ {4}npx cdk bootstrap aws://123456789012/eu-south-2 ${flags}$`, 'm'));
+			const recovery =
+				/If it fails while creating CDKToolkit, delete that\n {2}failed stack \(status CREATE_FAILED\) in account 123456789012, Region eu-south-2, before you run it again\.$/m;
+			if (expressBootstrap) assert.match(message, recovery);
+			else assert.doesNotMatch(message, /--express|rollback|failed stack/);
+			// No copy-paste delete command: a shell without the deploy's credentials could run it in another account.
+			assert.doesNotMatch(message, /delete-stack/);
 			assert.match(message, new RegExp(`Then re-run \`npm run ${command}\`\\.$`));
 			// The deployment target is printed before the deploy stops, so the user sees where it was going.
 			assert.match(log.join('\n'), /Deployment target: AWS profile starter, Region eu-south-2/);
@@ -215,6 +228,52 @@ describe('cdkBootstrapFailure', () => {
 			read: reader(NOT_FOUND).read,
 		});
 		assert.match(String(message), /^ {4}npx cdk bootstrap aws:\/\/123456789012\/eu-south-2 --app= --profile starter$/m);
+	});
+
+	it('with express, passes --express and the profile', async () => {
+		const message = await cdkBootstrapFailure({
+			invocation: 'cdk-blocks sandbox --profile starter',
+			account: '123456789012',
+			region: 'eu-south-2',
+			profile: 'starter',
+			credentials: CREDENTIALS,
+			express: true,
+			read: reader(NOT_FOUND).read,
+		});
+		assert.match(
+			String(message),
+			/^ {4}npx cdk bootstrap aws:\/\/123456789012\/eu-south-2 --app= --profile starter --express$/m,
+		);
+		assert.match(String(message), /failed stack \(status CREATE_FAILED\) in account 123456789012, Region eu-south-2,/);
+	});
+
+	it('names the stack that toolkitStackName sets, not the CDKToolkit stack of another app', async () => {
+		const message = await cdkBootstrapFailure({
+			invocation: 'npm run sandbox',
+			account: '123456789012',
+			region: 'eu-south-2',
+			credentials: CREDENTIALS,
+			qualifier: 'appa',
+			toolkitStackName: 'CDKToolkit-appa',
+			express: true,
+			read: reader(NOT_FOUND).read,
+		});
+		assert.match(String(message), /If it fails while creating CDKToolkit-appa, delete that$/m);
+		assert.doesNotMatch(String(message), /CDKToolkit(?!-appa)/);
+	});
+
+	it('prints a placeholder for a toolkitStackName that is not a stack name', async () => {
+		const message = await cdkBootstrapFailure({
+			invocation: 'npm run sandbox',
+			account: '123456789012',
+			region: 'eu-south-2',
+			credentials: CREDENTIALS,
+			toolkitStackName: 'x; rm -rf ~',
+			express: true,
+			read: reader(NOT_FOUND).read,
+		});
+		assert.match(String(message), /If it fails while creating <stack-name>, delete that$/m);
+		assert.doesNotMatch(String(message), /rm -rf/);
 	});
 });
 
