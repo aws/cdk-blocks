@@ -110,7 +110,7 @@ interface WebSocketEvent {
  * {@link isClientChannelPath} before use.
  */
 interface WebSocketMessage {
-	action: 'subscribe' | 'unsubscribe' | 'ping';
+	action: 'subscribe' | 'unsubscribe' | 'ping' | 'publish';
 	channel?: unknown;
 	token?: unknown;
 }
@@ -118,7 +118,7 @@ interface WebSocketMessage {
 function isWebSocketMessage(value: unknown): value is WebSocketMessage {
 	if (typeof value !== 'object' || value === null) return false;
 	const v = value as Record<string, unknown>;
-	return v.action === 'subscribe' || v.action === 'unsubscribe' || v.action === 'ping';
+	return v.action === 'subscribe' || v.action === 'unsubscribe' || v.action === 'ping' || v.action === 'publish';
 }
 
 // ── Lazy clients ────────────────────────────────────────────────────────────
@@ -381,6 +381,16 @@ async function handleWebSocketEvent(event: any): Promise<any> {
 	const msg = parsed;
 
 	const callbackUrl = `https://${domainName}/${stage}`;
+
+	if (msg.action === 'publish') {
+		// Publishing is server-side only. Same reply as the local WebSocket server (ws-server.ts).
+		await replyToConnection(callbackUrl, connectionId, {
+			type: 'error',
+			...(typeof msg.channel === 'string' ? { channel: msg.channel } : {}),
+			message: 'Client publish is not supported; publish from the server with Realtime.publish()',
+		});
+		return { statusCode: 200 };
+	}
 
 	if ((msg.action === 'subscribe' || msg.action === 'unsubscribe') && !isClientChannelPath(msg.channel)) {
 		if (msg.action === 'subscribe') {
