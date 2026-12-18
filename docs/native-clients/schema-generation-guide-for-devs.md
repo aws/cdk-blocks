@@ -386,7 +386,7 @@ node -e "const d=require('./cdk-blocks/blocks.spec.json'); \
   d.methods.filter(m=>m.result.schema.type==='unknown').forEach(m=>console.log(m.name))"
 ```
 
-If a method shows up with `unknown` types and you didn't expect it, check whether:
+`generate spec` prints a warning that names each method it found no TypeScript types for (`Found no TypeScript types for api.list, …`). If a method shows up with `unknown` types and you didn't expect it, check whether:
 - The param is typed as `any` or `unknown` in the source
 - The return type comes from `JSON.parse()` without a type annotation
 - The helper method that creates the `ApiNamespace` returns `any`
@@ -444,7 +444,7 @@ Carries the JSON Schema for each generic type argument of the SDK type, in decla
 }
 ```
 
-Each entry is a valid JSON Schema and may use `$ref` against `components.schemas`. The emitter writes the field when a method's return type spells out the arguments, on a namespace the entry file exports directly (`export const api = new ApiNamespace(...)`). It's omitted for non-generic transferables (`file-bucket/download`, `file-bucket/upload`), for a `RealtimeChannel` whose message type isn't written in the return type, and for every method of a namespace built elsewhere, such as a block's `createApi()` or a factory function.
+Each entry is a valid JSON Schema and may use `$ref` against `components.schemas`. The emitter writes the field when a method's return type spells out the arguments, on a namespace the entry file exports directly (`export const api = new ApiNamespace(...)`) or re-exports from another file (`export { api } from './api.js'`). It's omitted for non-generic transferables (`file-bucket/download`, `file-bucket/upload`), for a `RealtimeChannel` whose message type isn't written in the return type, and for every method of a namespace built elsewhere, such as a block's `createApi()` or a factory function.
 
 The one exception is an `oidc/client`, which carries the provider names the type checker infers, as a string enum, on either path. The removed `AuthOIDC.createApi()` typed `getClient()` as `OIDCClient<ProviderName<P>>`, which the checker resolves from the configured providers. Provider names that resolve to plain `string` (or `any`) emit no type args:
 
