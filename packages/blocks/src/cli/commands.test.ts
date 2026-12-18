@@ -8,12 +8,12 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, write
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { type DevServerPidRecord, parsePidRecord, pidCommand } from '@aws-cdk-blocks/core/scripts/dev-pidfile';
 import { type AwsIdentity, describeDeploymentCredentials, OUTPUTS_FILE as CORE_OUTPUTS_FILE, runSecretCli, type StopResult } from '@aws-cdk-blocks/core/scripts';
-import { amplifySiteNote, DEV_RESTART_POLICY, decideDevRestart, redactArgs } from './commands.js';
+import { amplifySiteNote, DEV_RESTART_POLICY, deployedAmplifySites, decideDevRestart, redactArgs } from './commands.js';
 import { type ChildResult, type SpawnSpec, stageEnv } from './context.js';
 import { blocksCommand } from './errors.js';
 import type { LastDeploy } from './runners/last-deploy.js';
@@ -60,14 +60,37 @@ function withSandboxId(root: string): string {
 }
 
 describe('destroy prompt for an Amplify site', () => {
-	it('says what happens to the site, from the CDK entry', () => {
+	it('says what happens to the site from the deployed stack, never from a regex over the CDK entry', () => {
 		const site = (props: string) => `new AmplifyHosting(blocksStack, 'Hosting', { root, api: blocksStack${props} });`;
 		assert.strictEqual(amplifySiteNote('new Hosting(stack, "H", {});', undefined), '');
-		assert.match(amplifySiteNote(site(''), undefined), /^; the Amplify app and its environments it created are kept and keep serving/);
-		assert.match(amplifySiteNote(site(''), 'staging'), /the Amplify environment staging it created is kept and keeps serving/);
-		assert.match(amplifySiteNote(site(''), 'preview'), /belongs to the production stack/);
-		assert.match(amplifySiteNote(site(', removalPolicy: cdk.RemovalPolicy.DESTROY'), undefined), /with the Amplify app it created and every environment in it \(removalPolicy DESTROY\), whose site stops serving/);
-		assert.match(amplifySiteNote(site(', existingApp: true'), undefined), /existing Amplify app keeps serving/);
+		// Deployed with the default: kept, even when another construct in the file says DESTROY.
+		const other = `${site('')}\nnew Bucket(stack, 'B', { removalPolicy: cdk.RemovalPolicy.DESTROY });`;
+		assert.match(amplifySiteNote(other, undefined, [{ kept: true }]), /^; the Amplify app and its environments it created are kept and keep serving/);
+		assert.match(amplifySiteNote(site(''), 'staging', [{ kept: true }]), /the Amplify environment staging it created is kept and keeps serving/);
+		// Deployed with DESTROY, whatever the source says now (a variable, or changed since the deploy).
+		assert.match(amplifySiteNote(site(', removalPolicy: policy'), undefined, [{ kept: false }]), /with the Amplify app it created and every environment in it \(removalPolicy DESTROY\), whose site stops serving/);
+		assert.match(amplifySiteNote(site(''), undefined, [{ kept: false }]), /removalPolicy DESTROY/);
+		assert.match(amplifySiteNote(site(''), undefined, [{ existingApp: true, kept: false }]), /existing Amplify app keeps serving/);
+		// No record of the deploy: only the default, no claim either way.
+		const unknown = amplifySiteNote(site(', removalPolicy: cdk.RemovalPolicy.DESTROY'), undefined);
+		assert.match(unknown, /is kept by default, and deleted only with removalPolicy DESTROY \(the destroy says which/);
+		assert.match(amplifySiteNote(site(''), 'preview', [{ kept: false }]), /belongs to the production stack/);
+	});
+
+	it('reads the deployed sites from the production outputs record, for the stack being destroyed only', () => {
+		const root = mkdtempSync(join(tmpdir(), 'blocks-sites-'));
+		try {
+			assert.strictEqual(deployedAmplifySites(root, 'app-prod'), undefined);
+			mkdirSync(join(root, '.cdk-blocks-sandbox'));
+			const spec = JSON.stringify({ v: 1, app: 'shop', kept: false });
+			writeFileSync(join(root, '.cdk-blocks-sandbox', 'outputs.production.json'), JSON.stringify({ 'app-prod': { ApiUrl: 'u', HostingAmplifySite1A2B3C4D: spec } }));
+			assert.deepStrictEqual(deployedAmplifySites(root, 'app-prod')?.map((s) => s.kept), [false]);
+			assert.strictEqual(deployedAmplifySites(root, 'other-prod'), undefined);
+			assert.strictEqual(basename(CORE_OUTPUTS_FILE.production), 'outputs.production.json');
+			assert.strictEqual(dirname(CORE_OUTPUTS_FILE.production), '.cdk-blocks-sandbox');
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
 	});
 });
 

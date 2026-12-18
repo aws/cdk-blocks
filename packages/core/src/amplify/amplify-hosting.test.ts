@@ -429,21 +429,22 @@ describe('AmplifyHosting', () => {
 		Annotations.fromStack(stack).hasNoWarning('*', Match.stringLikeRegexp('names site.role'));
 	});
 
-	test('by default, the policy of grants to a role stays with the role when appName changes', () => {
+	test("the policy of grants to a role isn't kept, even though the role is: a grant removed from the code is revoked", () => {
 		const grant = { edit: (s: cdk.Stack, site: AmplifyHosting) => void new s3.Bucket(s, 'Data').grantRead(site) };
 		const policies = (t: Template) => Object.values(t.findResources('AWS::IAM::Policy'));
-		const kept = policies(synth({}, grant).t);
-		assert.ok(kept.length);
-		for (const p of kept) assert.strictEqual(p.DeletionPolicy, 'Retain');
-		// DESTROY: deleted with the stack.
-		for (const p of policies(synth({ removalPolicy: cdk.RemovalPolicy.DESTROY }, grant).t)) assert.notStrictEqual(p.DeletionPolicy, 'Retain');
-		// A custom environment's role too.
-		const env = policies(synth({ environment: 'staging' }, grant).t);
-		assert.ok(env.length);
-		for (const p of env) assert.strictEqual(p.DeletionPolicy, 'Retain');
+		for (const o of [{}, { environment: 'staging' }, { removalPolicy: cdk.RemovalPolicy.DESTROY }]) {
+			const found = policies(synth(o, grant).t);
+			assert.ok(found.length);
+			for (const p of found) {
+				assert.strictEqual(p.DeletionPolicy, undefined);
+				assert.strictEqual(p.UpdateReplacePolicy, undefined);
+			}
+		}
+		// The role is kept, with its inline logs policy.
+		for (const r of Object.values(synth({}, grant).t.findResources('AWS::IAM::Role'))) assert.strictEqual(r.DeletionPolicy, 'Retain');
 	});
 
-	test("the managed policies CDK splits a large grant policy into are kept with the role too (816)", () => {
+	test("the managed policies CDK splits a large grant policy into aren't kept either (816)", () => {
 		// Enough grants that CDK splits the role's inline policy (about 10 KB) into OverflowPolicy<n>.
 		const many = {
 			edit: (s: cdk.Stack, site: AmplifyHosting) => {
@@ -457,7 +458,7 @@ describe('AmplifyHosting', () => {
 		const { t } = synth({}, many);
 		const overflow = Object.entries(t.findResources('AWS::IAM::ManagedPolicy')).filter(([id]) => /OverflowPolicy/.test(id));
 		assert.ok(overflow.length, 'CDK split the policy');
-		for (const [id, p] of overflow) assert.strictEqual(p.DeletionPolicy, 'Retain', id);
+		for (const [id, p] of overflow) assert.strictEqual(p.DeletionPolicy, undefined, id);
 	});
 
 	test("an explicit iam.Policy or ManagedPolicy naming preview's not-yet-known role leaves it out, with a warning (732)", () => {

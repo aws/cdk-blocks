@@ -146,10 +146,11 @@ export interface AmplifyHostingProps {
 	/** Extra paths left out of the source upload, in gitignore syntax (`node_modules`, `.next`, `cdk.out`, credentials and others always are). */
 	readonly exclude?: string[];
 	/**
-	 * What happens to the Amplify app (or the custom environment), the
-	 * environments' roles and their policies when they leave the stack: on
-	 * `npm run destroy`, when `AmplifyHosting` is removed, and when a new
-	 * `appName` replaces the app. By default they are kept: an app can hold
+	 * What happens to the Amplify app (or the custom environment) and the
+	 * environments' roles when they leave the stack: on `npm run destroy`, when
+	 * `AmplifyHosting` is removed, and when a new `appName` replaces the app.
+	 * Grants to `site.role` are not kept: a grant removed from the code is
+	 * revoked, and a kept role keeps only its logs policy. By default they are kept: an app can hold
 	 * environments other stacks deploy (preview, custom environments), and
 	 * deleting the app deletes all of them. The kept app keeps serving its
 	 * site; `npm run destroy` prints the command that deletes it. The next
@@ -351,7 +352,7 @@ export class AmplifyHosting extends Construct implements iam.IGrantable {
 			// keep the app by default, with preview and the custom environments other stacks own in it.
 			app.applyRemovalPolicy(removalPolicy);
 			acknowledgeUnknownType(app);
-			// The roles and their policies too: the kept app's environments still run as these roles.
+			// The roles too (not their grants): the kept app's environments still run as these roles.
 			for (const r of Object.values(roles)) keepWithRole(r, removalPolicy);
 			appArn = app.attrAppArn;
 		} else if (environment === 'preview') {
@@ -539,20 +540,14 @@ export class AmplifyHosting extends Construct implements iam.IGrantable {
 }
 
 /**
- * Give a role and the policies CDK creates on it the removal policy: the
- * inline policy is part of the role's resource; the grants' `DefaultPolicy`
- * and the `OverflowPolicy<n>` managed policies CDK splits a large one into
- * are resources of their own. A kept role keeps what was granted to it.
- * Applied at synth, after the grants and the split.
+ * Give a role the removal policy, with its inline logs policy, which is part
+ * of the role's resource. The grants' `DefaultPolicy` and the
+ * `OverflowPolicy<n>` managed policies CDK splits it into keep CloudFormation's
+ * default (delete): a grant removed from the code is revoked. A kept role
+ * (destroy, removal, new `appName`) keeps only its logs policy.
  */
 function keepWithRole(role: iam.Role, removalPolicy: cdk.RemovalPolicy): void {
 	role.applyRemovalPolicy(removalPolicy);
-	cdk.Aspects.of(role).add({
-		visit: (node) => {
-			if (node.node.scope !== role || !(node.node.id === 'DefaultPolicy' || /^OverflowPolicy\d+$/.test(node.node.id))) return;
-			(node as iam.Policy | iam.ManagedPolicy).applyRemovalPolicy(removalPolicy);
-		},
-	});
 }
 
 /**

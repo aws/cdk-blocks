@@ -27,7 +27,7 @@ import {
 import type { SiteDeployOptions, SiteDeployResult } from './amplify-site.js';
 import { collectSource } from './amplify-source.js';
 import { amplifyDestroyPreflight, variablesRemovedNote, siteAfterDestroy } from './destroy.js';
-import { ownedVariable, type SiteApi } from './amplify-site.js';
+import { contextRecords, ownedVariable, type SiteApi } from './amplify-site.js';
 import type { AmplifySiteMetadata } from '../amplify/site-spec.js';
 
 const site = (o: Partial<AmplifySiteSpec> = {}): AmplifySiteSpec => ({
@@ -377,21 +377,57 @@ describe('npm run deploy with Amplify sites', () => {
 		}
 	});
 
+	// The app is this project's: its cdk.context.json records the site.
+	const recordedHint = (text: string, sites: Parameters<typeof amplifyAppExistsHint>[1]) =>
+		amplifyAppExistsHint(text, sites.map((x) => ({ ...x, contextKey: `key:${x.app}:${x.environment}` })), () => true);
+
+	test("another project's app of the same name is never offered for deletion or takeover: only one this project recorded is", () => {
+		const text = 'CREATE_FAILED | AWS::AmplifyGen3::App | Hosting/App Resource "shop" already exists (HandlerErrorCode: AlreadyExists)';
+		const sites = [{ app: 'shop', environment: 'production', region: 'us-east-2', existingApp: false, contextKey: 'cdk-blocks:amplify:1:us-east-2:shop:production' }];
+		const other = amplifyAppExistsHint(text, sites, () => false) ?? '';
+		assert.match(other, /An Amplify app shop already exists in us-east-2, and this project has no record of deploying it.*Choose another appName/s);
+		assert.doesNotMatch(other, /app delete|existingApp/);
+		assert.match(amplifyAppExistsHint(text, sites) ?? '', /no record of deploying it/);
+		assert.match(amplifyAppExistsHint(text, [{ ...sites[0], contextKey: '' }], () => true) ?? '', /no record of deploying it/);
+		const keys: string[] = [];
+		const mine = amplifyAppExistsHint(text, sites, (k) => (keys.push(k), true)) ?? '';
+		assert.match(mine, /earlier npm run destroy.*app delete --app shop .*existingApp: true/s);
+		assert.deepStrictEqual(keys, [sites[0].contextKey]);
+		const env = amplifyAppExistsHint('AWS::AmplifyGen3::Environment | E Resource "shop|staging" already exists', [{ ...sites[0], environment: 'staging' }], () => false) ?? '';
+		assert.match(env, /environment staging of shop already exists.*another environment name/s);
+		assert.doesNotMatch(env, /env delete/);
+	});
+
+	test("contextRecords: the project recorded the site when cdk.context.json holds its URL under the key", () => {
+		const dir = fs.mkdtempSync(join(os.tmpdir(), 'amplify-recorded-'));
+		try {
+			assert.strictEqual(contextRecords(dir, 'k'), false);
+			fs.writeFileSync(join(dir, 'cdk.context.json'), JSON.stringify({ k: { url: 'https://shop.amplify.app' }, r: { roleArn: 'arn' } }));
+			assert.strictEqual(contextRecords(dir, 'k'), true);
+			assert.strictEqual(contextRecords(dir, 'r'), false);
+			assert.strictEqual(contextRecords(dir, ''), false);
+			fs.writeFileSync(join(dir, 'cdk.context.json'), '{not json');
+			assert.strictEqual(contextRecords(dir, 'k'), false);
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
 	test("the hint matches what CloudFormation prints for a kept app: 'Resource \"<name>\" already exists'", () => {
 		// The line cdk deploy printed in a live run (app cfnspike52 kept by a destroy, then deployed again).
 		const line =
 			'cfnspike52-18be0a-prod | 58/65 | 2:29:08 PM | CREATE_FAILED           | AWS::AmplifyGen3::App       | Hosting/App (HostingAppD21D0D36) ' +
 			'Resource handler returned message: "Resource "cfnspike52" already exists" (RequestToken: c40e4057-671a-f370-fc32-2fc469757197, HandlerErrorCode: AlreadyExists)';
 		const sites = [{ app: 'cfnspike52', environment: 'production', region: 'us-east-2', existingApp: false }];
-		const hint = amplifyAppExistsHint(`some earlier line\n${line}\nmore`, sites) ?? '';
+		const hint = recordedHint(`some earlier line\n${line}\nmore`, sites) ?? '';
 		assert.match(hint, /The Amplify app cfnspike52 already exists/);
 		assert.match(hint, /aws amplifygen3 app delete --app cfnspike52 --region us-east-2/);
 		// The same text in an error message, with escaped quotes.
-		assert.match(amplifyAppExistsHint(JSON.stringify(line), sites) ?? '', /app delete --app cfnspike52 /);
+		assert.match(recordedHint(JSON.stringify(line), sites) ?? '', /app delete --app cfnspike52 /);
 		// An environment, and another resource type's "already exists" on another line: not an app.
 		const env = [{ app: 'cfnspike52', environment: 'staging', region: 'us-east-2', existingApp: false }];
-		assert.match(amplifyAppExistsHint('CREATE_FAILED | AWS::AmplifyGen3::Environment | Hosting/Env Resource "cfnspike52|staging" already exists', env) ?? '', /env delete --env staging --app cfnspike52/);
-		assert.strictEqual(amplifyAppExistsHint('AWS::AmplifyGen3::App | Hosting/App CREATE_IN_PROGRESS\nAWS::S3::Bucket | B Resource "cfnspike52" already exists', sites), undefined);
+		assert.match(recordedHint('CREATE_FAILED | AWS::AmplifyGen3::Environment | Hosting/Env Resource "cfnspike52|staging" already exists', env) ?? '', /env delete --env staging --app cfnspike52/);
+		assert.strictEqual(recordedHint('AWS::AmplifyGen3::App | Hosting/App CREATE_IN_PROGRESS\nAWS::S3::Bucket | B Resource "cfnspike52" already exists', sites), undefined);
 	});
 
 	test('a deploy that fails on an app or environment an earlier destroy kept says how to delete it or use it', () => {
@@ -399,11 +435,11 @@ describe('npm run deploy with Amplify sites', () => {
 			{ app: 'my-site', environment: 'production', region: 'us-east-2', existingApp: false },
 			{ app: 'my-site', environment: 'staging', region: 'us-east-2', existingApp: false },
 		];
-		const app = amplifyAppExistsHint("Resource handler returned message: \"Resource of type 'AWS::AmplifyGen3::App' with identifier 'my-site' already exists.\"", sites.slice(0, 1)) ?? '';
+		const app = recordedHint("Resource handler returned message: \"Resource of type 'AWS::AmplifyGen3::App' with identifier 'my-site' already exists.\"", sites.slice(0, 1)) ?? '';
 		assert.match(app, /The Amplify app my-site already exists: an earlier npm run destroy/);
 		assert.match(app, /aws amplifygen3 app delete --app my-site --region us-east-2/);
 		assert.match(app, /existingApp: true/);
-		const env = amplifyAppExistsHint("Resource of type 'AWS::AmplifyGen3::Environment' with identifier 'my-site|staging' already exists.", sites) ?? '';
+		const env = recordedHint("Resource of type 'AWS::AmplifyGen3::Environment' with identifier 'my-site|staging' already exists.", sites) ?? '';
 		assert.match(env, /aws amplifygen3 env delete --env staging --app my-site --region us-east-2/);
 		// One name inside another (shop and shop2 in one stack): the hint names the app that exists, never the other.
 		const two = [
@@ -412,14 +448,14 @@ describe('npm run deploy with Amplify sites', () => {
 			{ ...sites[1], app: 'shop' },
 			{ ...sites[1], app: 'shop-admin' },
 		];
-		assert.match(amplifyAppExistsHint("Resource of type 'AWS::AmplifyGen3::App' with identifier 'shop2' already exists.", two) ?? '', /app delete --app shop2 /);
-		assert.strictEqual(amplifyAppExistsHint("Resource of type 'AWS::AmplifyGen3::App' with identifier 'shop2' already exists.", two.slice(0, 1)), undefined);
-		assert.strictEqual(amplifyAppExistsHint("Resource of type 'AWS::AmplifyGen3::Environment' with identifier 'shop|staging' already exists.", two.filter((x) => x.app !== 'shop' || x.environment === 'production')), undefined);
-		assert.match(amplifyAppExistsHint("Resource of type 'AWS::AmplifyGen3::Environment' with identifier 'shop-admin|staging' already exists.", two) ?? '', /--env staging --app shop-admin /);
-		assert.strictEqual(amplifyAppExistsHint("Resource of type 'AWS::S3::Bucket' with identifier 'b' already exists.", sites), undefined);
-		assert.strictEqual(amplifyAppExistsHint('some other failure', sites), undefined);
+		assert.match(recordedHint("Resource of type 'AWS::AmplifyGen3::App' with identifier 'shop2' already exists.", two) ?? '', /app delete --app shop2 /);
+		assert.strictEqual(recordedHint("Resource of type 'AWS::AmplifyGen3::App' with identifier 'shop2' already exists.", two.slice(0, 1)), undefined);
+		assert.strictEqual(recordedHint("Resource of type 'AWS::AmplifyGen3::Environment' with identifier 'shop|staging' already exists.", two.filter((x) => x.app !== 'shop' || x.environment === 'production')), undefined);
+		assert.match(recordedHint("Resource of type 'AWS::AmplifyGen3::Environment' with identifier 'shop-admin|staging' already exists.", two) ?? '', /--env staging --app shop-admin /);
+		assert.strictEqual(recordedHint("Resource of type 'AWS::S3::Bucket' with identifier 'b' already exists.", sites), undefined);
+		assert.strictEqual(recordedHint('some other failure', sites), undefined);
 		// An app the stack doesn't create (existingApp) isn't named.
-		assert.strictEqual(amplifyAppExistsHint("Resource of type 'AWS::AmplifyGen3::App' with identifier 'my-site' already exists.", [{ ...sites[0], existingApp: true }]), undefined);
+		assert.strictEqual(recordedHint("Resource of type 'AWS::AmplifyGen3::App' with identifier 'my-site' already exists.", [{ ...sites[0], existingApp: true }]), undefined);
 	});
 
 	test('destroy says what happened to the site', () => {

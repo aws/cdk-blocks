@@ -52,7 +52,7 @@ import {
   siteOnlyStep,
 } from './amplify-deploy-step.js';
 import type { AmplifySiteSpec } from '../amplify/site-spec.js';
-import { sitesFromOutputs, sitesInAssembly } from './amplify-site.js';
+import { contextRecords, sitesFromOutputs, sitesInAssembly } from './amplify-site.js';
 import { deploymentClientCredentials } from './deployment-target.js';
 import { getAmplifyEnvironment, getStackName } from './stack-id.js';
 
@@ -648,7 +648,8 @@ async function runDeploy(options: DeployOptions) {
         // Read before printRetained, which clears the retained lines.
         const failure = [...cdkOutput.lastRunOutput(), error instanceof Error ? error.message : String(error)].join('\n');
         const planHint = amplifyPlanHint(failure);
-        const existsHint = phase === 'deploy' ? amplifyAppExistsHint(failure, sitesInAssembly(assemblyDir).map((x) => x.site)) : undefined;
+        const existsHint =
+          phase === 'deploy' ? amplifyAppExistsHint(failure, sitesInAssembly(assemblyDir).map((x) => x.site), (key) => contextRecords(options.projectRoot, key)) : undefined;
         if (phase !== 'bootstrap') cdkOutput.printRetained();
         console.log('\n❌ Deployment failed.');
         if (planHint) console.log(`\n${planHint}`);
