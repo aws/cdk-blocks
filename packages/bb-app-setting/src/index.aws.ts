@@ -160,6 +160,7 @@ export class AppSetting<T = string> extends Scope {
 	 *
 	 * @param value - The new value to store.
 	 * @throws {AppSettingErrors.ValidationFailed} If schema validation fails, the value has no JSON representation (e.g. `undefined`, a function, a bigint), or the value exceeds 4 KB.
+	 *   Also if the serialized value contains a double-brace expression (`{{...}}`), which SSM rejects.
 	 *   Also if a `secret: true` setting is given an empty string, which `get()` would refuse.
 	 *
 	 * @example
@@ -174,7 +175,7 @@ export class AppSetting<T = string> extends Scope {
 		assertSecretValueNotEmpty(value, this.isSecret);
 
 		// Same checks, at the same points, as the mock (see validation.ts): a value
-		// with no JSON form or an oversized value fails with ValidationFailed
+		// with no JSON form, a double-brace expression or an oversized value fails with ValidationFailed
 		// before reaching SSM.
 		const serialized = serializeValue(value);
 		assertValueWithinSizeLimit(serialized, this.isSecret);
