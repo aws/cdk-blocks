@@ -60,6 +60,12 @@ interface Case {
 // serialization, so a string of length L serializes to L + 2 bytes (quotes).
 const cases: Case[] = [
 	{ label: 'a small value', options: { value: 'init' }, value: 'next', error: null },
+	{ label: 'a single-brace expression', options: { value: 'init' }, value: 'a{b}c', error: null },
+	{ label: 'a nested JSON object', options: { value: 'init' }, value: { nested: { enabled: true } }, error: null },
+	{ label: 'an empty double-brace expression', options: { value: 'init' }, value: '{{}}', error: AppSettingErrors.ValidationFailed },
+	{ label: 'an embedded double-brace expression', options: { value: 'init' }, value: 'a{{b}}c', error: AppSettingErrors.ValidationFailed },
+	{ label: 'an SSM reference inside an object', options: { value: 'init' }, value: { url: '{{ssm:/app/url}}' }, error: AppSettingErrors.ValidationFailed },
+	{ label: 'a double-brace expression in a secret', options: { secret: true }, value: '{{example}}', error: AppSettingErrors.ValidationFailed },
 	{ label: 'a value whose serialization is exactly 4096 bytes', options: { value: 'init' }, value: 'a'.repeat(4094), error: null },
 	{ label: 'a value whose serialization is 4097 bytes', options: { value: 'init' }, value: 'a'.repeat(4095), error: AppSettingErrors.ValidationFailed },
 	{
@@ -113,6 +119,7 @@ describe('AppSetting.put() validates the same input the same way on mock and AWS
 	for (const c of cases) {
 		test(c.label, async () => {
 			const mockSetting = new MockAppSetting<unknown>(new Scope('app'), uniqueId(), c.options);
+			const before = await mockSetting.get();
 			const mockOutcome = await outcomeOf(() => mockSetting.put(c.value));
 
 			const inputs: { Name?: string; Value?: string; Type?: string }[] = [];
@@ -138,6 +145,7 @@ describe('AppSetting.put() validates the same input the same way on mock and AWS
 			} else {
 				assert.strictEqual(mockOutcome.ok, false);
 				assert.strictEqual(inputs.length, 0, 'a rejected value must not reach SSM');
+				assert.deepStrictEqual(await mockSetting.get(), before, 'a rejected value must not change local storage');
 				await assert.rejects(
 					() => mockSetting.put(c.value),
 					(e: unknown) => isBlocksError(e, AppSettingErrors.ValidationFailed),
