@@ -944,51 +944,19 @@ export async function deploy(ctx: Context, input: CommandInput): Promise<number>
 	return code;
 }
 
-/** What a deployed stack's outputs say about one of its Amplify sites (the site spec AmplifyHosting outputs). */
-export interface DeployedAmplifySite {
-	readonly kept?: boolean;
-	readonly existingApp?: boolean;
-}
-
 /**
- * The Amplify sites `stack` declared at its last deploy from this project, from
- * the production outputs record `npm run deploy` writes, or undefined when the
- * record is missing, unreadable or names another stack. Exported for tests.
+ * What the destroy prompt says about an Amplify site. Whether the stack keeps
+ * or deletes the app is the deployed stack's removal policy, which neither the
+ * CDK entry's source nor a local record reliably shows (a pipeline or another
+ * checkout may have deployed a different one), so the prompt says only the
+ * default; the destroy says which happened. Preview's environment belongs to
+ * the production stack. Exported for tests.
  */
-export function deployedAmplifySites(root: string, stack: string): DeployedAmplifySite[] | undefined {
-	try {
-		const document = JSON.parse(readFileSync(join(root, '.cdk-blocks-sandbox', 'outputs.production.json'), 'utf-8')) as Record<string, Record<string, string>>;
-		const outputs = document[stack];
-		if (!outputs) return undefined;
-		return Object.entries(outputs)
-			.filter(([k]) => /AmplifySite[0-9A-F]{8}$/.test(k))
-			.map(([, v]) => JSON.parse(v) as DeployedAmplifySite & { v?: number })
-			.filter((s) => s?.v === 1);
-	} catch {
-		return undefined;
-	}
-}
-
-/**
- * What the destroy prompt says about an Amplify site (AmplifyHosting). Whether
- * the app is kept or deleted comes from the deployed stack (`deployed`, its
- * outputs at the last deploy), never from the CDK entry's source, whose
- * removal policy can be a variable or differ from what is deployed. With no
- * record, the note says only what the default is. Preview's environment
- * belongs to the production stack. Exported for tests.
- */
-export function amplifySiteNote(cdkSource: string, amplifyEnv: string | undefined, deployed?: readonly DeployedAmplifySite[]): string {
-	if (!deployed?.length && !/\bAmplifyHosting\b/.test(cdkSource)) return '';
+export function amplifySiteNote(cdkSource: string, amplifyEnv: string | undefined): string {
+	if (!/\bManagedHosting\b|\bAmplifyHosting\b/.test(cdkSource)) return '';
 	if (amplifyEnv === 'preview') return "; preview's Amplify environment belongs to the production stack and keeps its site";
 	const what = amplifyEnv ? `environment ${amplifyEnv}` : 'app';
-	if (!deployed?.length) {
-		return `; the Amplify ${what} it created is kept by default, and deleted only with removalPolicy DESTROY (the destroy says which, and how to delete a kept one)`;
-	}
-	if (deployed.every((s) => s.existingApp)) return '; the existing Amplify app keeps serving its site';
-	if (deployed.every((s) => s.existingApp || s.kept)) {
-		return `; the Amplify ${amplifyEnv ? `environment ${amplifyEnv}` : 'app and its environments'} it created ${amplifyEnv ? 'is' : 'are'} kept and keep${amplifyEnv ? 's' : ''} serving (the destroy prints how to delete ${amplifyEnv ? 'it' : 'them'})`;
-	}
-	return `, with the Amplify ${amplifyEnv ? `environment ${amplifyEnv} it created` : 'app it created and every environment in it'} (removalPolicy DESTROY), whose site stops serving`;
+	return `; an Amplify ${what} the stack created is kept by default, and deleted only with removalPolicy DESTROY (the destroy says which, and how to delete a kept one)`;
 }
 
 export async function destroy(ctx: Context): Promise<number> {
@@ -1003,7 +971,7 @@ export async function destroy(ctx: Context): Promise<number> {
 	const primary = !amplifyEnv;
 	const kind = primary ? 'production' : 'Amplify environment';
 	const where = [`stack: ${stack} (${kind})`, label, `project: ${root}`];
-	ctx.out.progress(`This deletes the ${kind} stack ${stack}${amplifySiteNote(readFileSync(cdkAppPath, 'utf-8'), amplifyEnv, primary ? deployedAmplifySites(root, stack) : undefined)}; ${label}; project ${root}.`);
+	ctx.out.progress(`This deletes the ${kind} stack ${stack}${amplifySiteNote(readFileSync(cdkAppPath, 'utf-8'), amplifyEnv)}; ${label}; project ${root}.`);
 	const declined = await confirm(ctx, `Delete the ${kind} stack ${stack}?`, blocksCommand('destroy', '--yes'), where);
 	if (declined !== undefined) return declined;
 	const code = await runRunner(ctx, {

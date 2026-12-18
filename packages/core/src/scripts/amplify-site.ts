@@ -876,17 +876,6 @@ export async function lookUpSites(
  * given, replaces the recorded list, and a `url` key that is present but empty
  * (the environment has no alias) removes the recorded URL.
  */
-/** Whether `cdk.context.json` holds the environment's URL under `key`: this project deployed the site. */
-export function contextRecords(projectRoot: string, key: string): boolean {
-	const path = join(projectRoot, 'cdk.context.json');
-	if (!key || !existsSync(path)) return false;
-	try {
-		return !!((JSON.parse(readFileSync(path, 'utf-8')) as Record<string, AmplifySiteContext | undefined>)[key]?.url);
-	} catch {
-		return false;
-	}
-}
-
 export function writeSiteContext(projectRoot: string, key: string, value: AmplifySiteContext): boolean {
 	// A key without an account would be trusted by any account's synth.
 	if (!key || key.includes(':unknown-account:')) return false;

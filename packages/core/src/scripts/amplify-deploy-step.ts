@@ -394,16 +394,13 @@ export function amplifyPlanHint(text: string): string | undefined {
 
 /**
  * What to say when `cdk deploy` failed because an Amplify app or environment
- * the stack creates already exists, or undefined: by default an earlier
- * destroy kept it (see `AmplifyHosting`'s `removalPolicy`). `sites` are the
+ * the stack creates already exists, or undefined. Nothing records who owns an
+ * Amplify app (it can't be tagged, and the context cache is filled by a lookup
+ * of any live app of that name), so the hint never offers to delete it or
+ * take it over: it may be another project's live app. `sites` are the
  * template's, for the Region and the environment. Exported for tests.
  */
-export function amplifyAppExistsHint(
-	text: string,
-	sites: { app: string; environment: string; region: string; existingApp: boolean; contextKey?: string }[],
-	/** Whether this project's cdk.context.json records the site's context key: the app was this project's. */
-	recorded: (contextKey: string) => boolean = () => false,
-): string | undefined {
+export function amplifyAppExistsHint(text: string, sites: { app: string; environment: string; region: string; existingApp: boolean }[]): string | undefined {
 	// CloudFormation's line for the failed resource: its type, then the handler's reason, which names the
 	// app as `Resource "<name>" already exists` (or, from some handlers, `with identifier '<name>'`).
 	const m = /AWS::AmplifyGen3::(App|Environment)\b[^\n]*?(?:Resource \\?"([^"\\]+)\\?"|with identifier '([^']+)') already exists/.exec(text);
@@ -420,26 +417,11 @@ export function amplifyAppExistsHint(
 	if (!site) return undefined;
 	const where = `--app ${site.app} --region ${site.region}`;
 	const what = type === 'App' ? `app ${site.app}` : `environment ${site.environment} of ${site.app}`;
-	// Not known to be this project's: another project of the same name in the account, say. Its app is live.
-	if (!site.contextKey || !recorded(site.contextKey)) {
-		return (
-			`ℹ️  An Amplify ${what} already exists in ${site.region}, and this project has no record of deploying it: ` +
-			`it may be another project's. Choose another appName on AmplifyHosting${type === 'App' ? '' : ' or another environment name'}. ` +
-			`If it is this project's (kept by an earlier npm run destroy from another checkout), see it with: aws amplifygen3 ${type === 'App' ? 'app get' : `env get --env ${site.environment}`} ${where}`
-		);
-	}
-	if (type === 'App') {
-		return (
-			`ℹ️  The Amplify app ${site.app} already exists: an earlier npm run destroy (or a rename) kept it, as AmplifyHosting does by default. Either:
-` +
-			`   - delete it, with every environment in it: aws amplifygen3 app delete ${where}
-` +
-			'   - or use it as it is: set existingApp: true on AmplifyHosting.'
-		);
-	}
 	return (
-		`ℹ️  The Amplify environment ${site.environment} of ${site.app} already exists: an earlier npm run destroy kept it, as AmplifyHosting does by default. ` +
-		`Delete it, then deploy again: aws amplifygen3 env delete --env ${site.environment} ${where}`
+		`ℹ️  An Amplify ${what} already exists in ${site.region}. It may be another project's live ${type === 'App' ? 'app' : 'environment'}, ` +
+		`or one an earlier npm run destroy of this project kept (that destroy printed how to delete it). ` +
+		`Unless you know it's this project's, choose another ${type === 'App' ? 'appName on AmplifyHosting' : 'environment name'}. ` +
+		`See it with: aws amplifygen3 ${type === 'App' ? 'app get' : `env get --env ${site.environment}`} ${where}`
 	);
 }
 
