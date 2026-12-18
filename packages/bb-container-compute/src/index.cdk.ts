@@ -24,17 +24,22 @@
  * block, which builds this when the capabilities call for a container.
  */
 
-import { mkdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import type { ContainerScaling, ScalingSignal, ScopeParent } from '@aws-cdk-blocks/core';
 import { getConfigDeployment, getConfigLocation } from '@aws-cdk-blocks/core/cdk';
 import {
 	addApiRoute,
+	bootstrapLauncher,
+	bundleBackendCode,
 	CONTAINER_HTTP_PORT,
 	CONTAINER_READINESS_PORT,
 	CONTAINER_SERVES_API_ENV,
-	ComputeBase,
 	type ComputeApiIngress,
+	ComputeBase,
+	CUSTOM_IMAGE_APP_DIR,
+	DEFAULT_CONTAINER_APP_DIR,
+	DEFAULT_CONTAINER_IMAGE,
+	DEFAULT_CONTAINER_USER,
+	DEFAULT_CONTAINER_WORKDIR,
 	getBlocksRoot,
 	getOrCreateApiLoadBalancer,
 	getOrCreateOnRoot,
@@ -43,6 +48,7 @@ import {
 	initializeVpc,
 	registerVpcRequirements,
 	sourceScopedConditions,
+	uploadCodeAssets,
 } from '@aws-cdk-blocks/core/cdk/internal';
 import * as cdk from 'aws-cdk-lib';
 import type { IWidget } from 'aws-cdk-lib/aws-cloudwatch';
@@ -52,16 +58,7 @@ import * as ecs from 'aws-cdk-lib/aws-ecs';
 import * as elbv2 from 'aws-cdk-lib/aws-elasticloadbalancingv2';
 import { Role, ServicePrincipal } from 'aws-cdk-lib/aws-iam';
 import { LogGroup } from 'aws-cdk-lib/aws-logs';
-import * as s3assets from 'aws-cdk-lib/aws-s3-assets';
 import type * as sqs from 'aws-cdk-lib/aws-sqs';
-import { bundleContainerAsset } from './bundle.js';
-import {
-	CUSTOM_IMAGE_APP_DIR,
-	DEFAULT_CONTAINER_APP_DIR,
-	DEFAULT_CONTAINER_IMAGE,
-	DEFAULT_CONTAINER_USER,
-	DEFAULT_CONTAINER_WORKDIR,
-} from './default-image.js';
 import {
 	buildContainerApiWidgets,
 	buildContainerHealthWidgets,
@@ -118,9 +115,6 @@ const STOP_TIMEOUT_SECONDS = 120;
  * {@link STOP_TIMEOUT_SECONDS} so it exits cleanly before ECS force-kills it.
  */
 const DRAIN_GRACE_SECONDS = STOP_TIMEOUT_SECONDS - 10;
-
-/** File name of the bootstrap inside the boot directory (it runs itself from there). */
-const BOOTSTRAP_FILE = 'bootstrap.mjs';
 
 /** SQS queue URLs an AsyncJob assigned to a container registers here so the compute's
  * queue-depth autoscaling can sum them. Keyed per compute via a Symbol on the instance. */
@@ -246,7 +240,7 @@ export class ContainerCompute extends ComputeBase {
 			removalPolicy: cdk.RemovalPolicy.DESTROY,
 		});
 
-		const assetPath = this.buildCodeAsset();
+		const assetPath = bundleBackendCode(this, this.fullId);
 		if (!assetPath || !vpcContext) {
 			// No backend module discoverable (isolated unit test without a
 			// BlocksStack) — skip provisioning rather than fail synth, mirroring how
@@ -282,22 +276,10 @@ export class ContainerCompute extends ComputeBase {
 
 		// Upload the co-bundled app code as S3 assets (plain file upload — NO
 		// Docker). The container pulls a stock Node image and fetches these bundles
-		// at boot via bootstrap.mjs, so there is no local image build. CDK
-		// asset-hashing tracks code changes and re-uploads on change automatically.
-		//
-		// IMPORTANT: each file is its OWN Asset. A directory Asset is archived into
-		// a single `.zip` object (not individually-keyed files), and the stock Node
-		// image has no `unzip`/zip reader — so the dependency-free bootstrap could
-		// not extract it. Uploading each file as a regular-file Asset keys them
-		// individually (`<hash>.js`), so the bootstrap can GET each one directly.
-		const mainAsset = new s3assets.Asset(this, 'CodeMain', { path: join(assetPath, 'main.js') });
-		const workerAsset = new s3assets.Asset(this, 'CodeWorker', { path: join(assetPath, 'worker.js') });
-		const pkgAsset = new s3assets.Asset(this, 'CodePackageJson', { path: join(assetPath, 'package.json') });
-		// The task runs as the execution role (= task role here); grant it read on
-		// the asset objects so bootstrap.mjs can download them with the task role.
-		mainAsset.grantRead(taskRole);
-		workerAsset.grantRead(taskRole);
-		pkgAsset.grantRead(taskRole);
+		// at boot via bootstrap.mjs, so there is no local image build (see core's
+		// container-code/code-delivery.ts). The task runs as the execution role (= task role here),
+		// which gets read on the asset objects so bootstrap.mjs can download them.
+		const codeEnvironment = uploadCodeAssets(this, assetPath, taskRole);
 
 		// The default image runs as its unprivileged `node` user, booting from a
 		// directory that user owns. A custom image keeps its own default user (it
@@ -319,7 +301,7 @@ export class ContainerCompute extends ComputeBase {
 			// sanctioned ECS "generic image + command override" pattern; see
 			// bootstrap.mjs.
 			entryPoint: ['node', '-e'],
-			command: [this.buildBootstrapLauncher(assetPath, appDir)],
+			command: [bootstrapLauncher(assetPath, appDir)],
 			// Not root: ports 8080/8081 aren't privileged and the boot dir is owned
 			// by this user. The image sets no WORKDIR, so start in the user's home
 			// rather than the root-owned `/`, so relative writes work. Both are
@@ -337,10 +319,7 @@ export class ContainerCompute extends ComputeBase {
 				BLOCKS_APP_DIR: appDir,
 				// Where bootstrap.mjs fetches each app bundle from (same bucket; the
 				// three files are individually-keyed S3 assets).
-				BLOCKS_CODE_BUCKET: mainAsset.s3BucketName,
-				BLOCKS_CODE_MAIN_KEY: mainAsset.s3ObjectKey,
-				BLOCKS_CODE_WORKER_KEY: workerAsset.s3ObjectKey,
-				BLOCKS_CODE_PKG_KEY: pkgAsset.s3ObjectKey,
+				...codeEnvironment,
 			},
 			portMappings: [{ containerPort: CONTAINER_PORT }],
 			stopTimeout: cdk.Duration.seconds(STOP_TIMEOUT_SECONDS),
@@ -411,7 +390,12 @@ export class ContainerCompute extends ComputeBase {
 						'one); a container compute does not start a task for an incoming request.',
 				);
 			}
-			this.apiIngressInfo = this.provisionApiIngress(this.service, this.container, vpcContext.vpc, vpcContext.computeSubnets);
+			this.apiIngressInfo = this.provisionApiIngress(
+				this.service,
+				this.container,
+				vpcContext.vpc,
+				vpcContext.computeSubnets,
+			);
 		}
 		return this.apiIngressInfo.ingress;
 	}
@@ -487,7 +471,11 @@ export class ContainerCompute extends ComputeBase {
 			service.connections.securityGroups.map((group) => group.securityGroupId),
 		);
 		cfnService.addPropertyOverride('LoadBalancers', [
-			{ ContainerName: container.containerName, ContainerPort: CONTAINER_PORT, TargetGroupArn: targetGroup.targetGroupArn },
+			{
+				ContainerName: container.containerName,
+				ContainerPort: CONTAINER_PORT,
+				TargetGroupArn: targetGroup.targetGroupArn,
+			},
 		]);
 		cfnService.addPropertyOverride('HealthCheckGracePeriodSeconds', 60);
 
@@ -710,7 +698,11 @@ export class ContainerCompute extends ComputeBase {
 	}
 
 	protected healthWidgets(region: string): IWidget[][] {
-		const health = buildContainerHealthWidgets(this.service?.serviceName ?? this.fullId, this.getClusterName(), region);
+		const health = buildContainerHealthWidgets(
+			this.service?.serviceName ?? this.fullId,
+			this.getClusterName(),
+			region,
+		);
 		// API widgets once a namespace path is routed here (a target group's metrics
 		// need it attached to the load balancer, which its first rule does).
 		const api = this.apiIngressInfo;
@@ -798,52 +790,5 @@ export class ContainerCompute extends ComputeBase {
 	private getClusterName(): string {
 		const rootAny = getBlocksRoot(this) as unknown as Record<symbol, ecs.Cluster | undefined>;
 		return rootAny[Symbol.for('BLOCKS_CONTAINER_CLUSTER')]?.clusterName ?? '';
-	}
-
-	/**
-	 * Co-bundle the app backend + `runContainer()` into an S3 **code asset** dir
-	 * (NOT a Docker build context). Returns undefined when the backend module path
-	 * can't be discovered (isolated unit tests) — the caller then skips
-	 * provisioning. See {@link bundleContainerAsset}.
-	 */
-	private buildCodeAsset(): string | undefined {
-		const stack = (globalThis as any).CURRENT_BLOCKS_STACK as { backendModulePath?: string } | undefined;
-		const backendModulePath = stack?.backendModulePath;
-		if (!backendModulePath) return undefined;
-		const outDir = join(
-			cdk.App.of(this)?.outdir ?? cdk.Stack.of(this).node.tryGetContext('cdk.out') ?? '.cdk-container',
-			`container-${this.fullId}`,
-		);
-		mkdirSync(outDir, { recursive: true });
-		return bundleContainerAsset(backendModulePath, outDir);
-	}
-
-	/**
-	 * Build the `node -e` program string the task runs as its command override.
-	 *
-	 * The container's own code (`main.js`/`worker.js`) lives in S3 and is fetched
-	 * at boot — but the fetcher itself (`bootstrap.mjs`) can't be fetched the same
-	 * way without a chicken-and-egg. So we inline the committed `bootstrap.mjs`
-	 * verbatim: write it to `<appDir>/bootstrap.mjs` and import it. The script then
-	 * reads `BLOCKS_CODE_BUCKET`/`BLOCKS_CODE_PREFIX`, downloads the bundles with
-	 * the task role, and execs the parent. No extra S3 round-trip for the booter,
-	 * and nothing baked into the image.
-	 *
-	 * @param assetDir - the synth-time asset dir containing `bootstrap.mjs`.
-	 * @param appDir - the in-container boot directory (writable by the container
-	 *   user): the default image's non-root dir, or `/app` for a custom image.
-	 */
-	private buildBootstrapLauncher(assetDir: string, appDir: string): string {
-		const bootstrapSource = readFileSync(join(assetDir, 'bootstrap.mjs'), 'utf8');
-		const b64 = Buffer.from(bootstrapSource, 'utf8').toString('base64');
-		// Write the ESM bootstrap to disk, then import() it (node -e runs CJS, so we
-		// can't inline ESM syntax directly — import() of a file works from CJS).
-		const bootstrapPath = `${appDir}/${BOOTSTRAP_FILE}`;
-		return [
-			'const {writeFileSync,mkdirSync}=require("node:fs");',
-			`mkdirSync(${JSON.stringify(appDir)},{recursive:true});`,
-			`writeFileSync(${JSON.stringify(bootstrapPath)},Buffer.from(${JSON.stringify(b64)},"base64"));`,
-			`import(${JSON.stringify(bootstrapPath)}).catch(e=>{console.error(e);process.exit(1);});`,
-		].join('');
 	}
 }
