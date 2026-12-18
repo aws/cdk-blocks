@@ -24,10 +24,11 @@
  * block, which builds this when the capabilities call for a container.
  */
 
-import type { ContainerScaling, ScalingSignal, ScopeParent } from '@aws-cdk-blocks/core';
+import type { ContainerScaling, ScopeParent } from '@aws-cdk-blocks/core';
 import { getConfigDeployment, getConfigLocation } from '@aws-cdk-blocks/core/cdk';
 import {
 	addApiRoute,
+	assertSafeScaleToZero,
 	bootstrapLauncher,
 	bundleBackendCode,
 	CONTAINER_HTTP_PORT,
@@ -47,8 +48,11 @@ import {
 	getVpcContext,
 	initializeVpc,
 	registerVpcRequirements,
+	resolveScalingSignals,
+	type ScalingSubject,
 	sourceScopedConditions,
 	uploadCodeAssets,
+	validateScaling,
 } from '@aws-cdk-blocks/core/cdk/internal';
 import * as cdk from 'aws-cdk-lib';
 import type { IWidget } from 'aws-cdk-lib/aws-cloudwatch';
@@ -120,57 +124,6 @@ const DRAIN_GRACE_SECONDS = STOP_TIMEOUT_SECONDS - 10;
  * queue-depth autoscaling can sum them. Keyed per compute via a Symbol on the instance. */
 const OWNED_QUEUES: unique symbol = Symbol.for('blocks:ContainerOwnedQueues');
 
-/**
- * `minInstances: 0` is safe only when something wakes the service and scale-in
- * can see running jobs. Only the wake policy can start the first task, and it
- * watches the compute's queues, so a compute with no queues would never start.
- * Only queue-depth scaling counts in-flight messages, so a CPU or memory policy
- * could scale in to zero under a job that is waiting on I/O. Checked at
- * finalize, once every job has registered its queue.
- */
-function assertSafeScaleToZero(path: string, cfg: ContainerScaling, queueCount: number): void {
-	if (queueCount === 0) {
-		throw new Error(
-			`Container compute '${path}': scaling.minInstances is 0, but no AsyncJob or CronJob runs on this ` +
-				'compute, so nothing would ever start a task. Set minInstances to 1 or more, or assign a job to it.',
-		);
-	}
-	const signals = cfg.strategy === undefined ? [] : Array.isArray(cfg.strategy) ? cfg.strategy : [cfg.strategy];
-	const other = signals.find((s) => s.on !== 'queue-depth');
-	if (other) {
-		throw new Error(
-			`Container compute '${path}': scaling.minInstances is 0 with a '${other.on}' scaling strategy, which can ` +
-				'scale in to zero while a job is still running. Use the default strategy (omit it) or queue-depth, or ' +
-				'set minInstances to 1 or more.',
-		);
-	}
-}
-
-/**
- * Reject instance bounds Application Auto Scaling or ECS would refuse at deploy
- * time, so the failure names the compute at synth instead of surfacing minutes
- * into a CloudFormation deploy. `minInstances: 0` is allowed: the service then
- * scales to zero between jobs (see `ContainerCompute.finalize`).
- */
-function validateScaling(path: string, scaling: ContainerScaling): void {
-	const { minInstances, maxInstances } = scaling;
-	if (!Number.isInteger(minInstances) || minInstances < 0) {
-		throw new Error(
-			`Container compute '${path}': scaling.minInstances must be an integer of 0 or more, got: ${minInstances}`,
-		);
-	}
-	if (!Number.isInteger(maxInstances) || maxInstances < 1) {
-		throw new Error(
-			`Container compute '${path}': scaling.maxInstances must be an integer of 1 or more, got: ${maxInstances}`,
-		);
-	}
-	if (minInstances > maxInstances) {
-		throw new Error(
-			`Container compute '${path}': scaling.minInstances (${minInstances}) must not exceed maxInstances (${maxInstances})`,
-		);
-	}
-}
-
 export class ContainerCompute extends ComputeBase {
 	/**
 	 * Brand enabling cross-copy identification via {@link ContainerCompute.isContainerCompute}.
@@ -192,6 +145,11 @@ export class ContainerCompute extends ComputeBase {
 
 	/** The scaling config, retained so finalize can wire queue-depth once queues are known. */
 	private readonly scalingConfig?: ContainerScaling;
+
+	/** How scaling errors name this compute. */
+	private get scalingSubject(): ScalingSubject {
+		return { path: this.node.path, kind: 'Container compute', instance: 'task' };
+	}
 	/** Its own container so setEnv can add env vars after construction. */
 	private readonly container?: ecs.ContainerDefinition;
 	/** The API ingress, provisioned on the first {@link apiIngress} call. */
@@ -208,7 +166,9 @@ export class ContainerCompute extends ComputeBase {
 		const size = options?.size;
 		this.vcpu = size?.vcpu ?? DEFAULT_VCPU;
 		this.scalingConfig = options?.scaling;
-		if (this.scalingConfig) validateScaling(this.node.path, this.scalingConfig);
+		// Bounds checked by core's shared scaling rules (container-code/scaling.ts),
+		// which the EKS compute applies too.
+		if (this.scalingConfig) validateScaling(this.scalingSubject, this.scalingConfig);
 
 		// A Fargate service needs a VPC. Declare the requirement centrally (so a
 		// census of the app still shows a VPC is needed), then resolve one now —
@@ -547,25 +507,12 @@ export class ContainerCompute extends ComputeBase {
 		// that drains queues defaults to queue-depth; otherwise CPU. One that also
 		// serves API traffic tracks CPU (the API load) too, and its queue backlog only
 		// adds capacity: a queue-depth scale-in step would remove tasks the API still
-		// needs whenever the queue is empty. CPU tracking scales it in.
+		// needs whenever the queue is empty. CPU tracking scales it in. The rule is
+		// core's (resolveScalingSignals), shared with the EKS compute.
 		const ownedQueues = (this as unknown as { [OWNED_QUEUES]?: sqs.IQueue[] })[OWNED_QUEUES] ?? [];
 		const servesApi = (this.apiIngressInfo?.routedPaths.length ?? 0) > 0;
-		let signals: ScalingSignal[];
-		let queueScaleIn = true;
-		if (scalesToZero) assertSafeScaleToZero(this.node.path, cfg, ownedQueues.length);
-		if (cfg.strategy) {
-			signals = Array.isArray(cfg.strategy) ? cfg.strategy : [cfg.strategy];
-		} else if (ownedQueues.length > 0 && servesApi) {
-			signals = [
-				{ on: 'cpu', targetPercent: 65 },
-				{ on: 'queue-depth', backlogPerInstance: 100 },
-			];
-			queueScaleIn = false;
-		} else if (ownedQueues.length > 0) {
-			signals = [{ on: 'queue-depth', backlogPerInstance: 100 }];
-		} else {
-			signals = [{ on: 'cpu', targetPercent: 65 }];
-		}
+		if (scalesToZero) assertSafeScaleToZero(this.scalingSubject, cfg, ownedQueues.length);
+		const { signals, queueScaleIn } = resolveScalingSignals(cfg, { queueCount: ownedQueues.length, servesApi });
 
 		for (const signal of signals) {
 			if (signal.on === 'cpu') {
