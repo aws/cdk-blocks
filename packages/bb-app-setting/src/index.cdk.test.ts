@@ -9,6 +9,8 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert';
+import * as nodeCrypto from 'node:crypto';
+import { runInNewContext } from 'node:vm';
 import * as cdk from 'aws-cdk-lib';
 import type { Construct } from 'constructs';
 import { Template, Match } from 'aws-cdk-lib/assertions';
@@ -403,4 +405,72 @@ test('CDK: the secret-init Lambda sets an explicit timeout (not the 3 s Lambda d
 		.map(([, fn]) => fn);
 	assert.strictEqual(initFns.length, 1, 'expected exactly one secret-init Lambda');
 	assert.strictEqual(initFns[0]?.Properties?.Timeout, 120);
+});
+
+// After a Create that never answered (cancelled or timed out), CloudFormation
+// sends the Delete with a generated physical ID (`<stack>-BlocksSecretsBulk-<suffix>`). The provider framework
+// rejects a Delete response that changes it ("DELETE: cannot change the
+// physical resource ID"), so a handler that always answered 'bb-secrets-bulk'
+// left the stack DELETE_FAILED for good.
+test('CDK: the secret-init handler keeps the physical ID CloudFormation sends on Update and Delete', async () => {
+	const { stack, parent } = setup();
+	new AppSetting(parent, 'my-secret', { secret: true, name: '/myapp/secret-key' });
+	const lambdas = Template.fromStack(stack).findResources('AWS::Lambda::Function');
+	const [initFn] = Object.entries(lambdas)
+		.filter(([logicalId]) => logicalId.startsWith('BlocksSecretInitFn'))
+		.map(([, fn]) => fn);
+	const source = initFn?.Properties?.Code?.ZipFile;
+	assert.strictEqual(typeof source, 'string', 'the secret-init Lambda has inline code');
+
+	// Run the inline handler against a stub SSM client that accepts and records every call.
+	class Command {
+		constructor(readonly input: unknown) {}
+	}
+	class DeleteParameterCommand extends Command {}
+	const sent: Command[] = [];
+	const ssm = {
+		SSMClient: class {
+			async send(command: Command): Promise<Record<string, never>> {
+				sent.push(command);
+				return {};
+			}
+		},
+		GetParameterCommand: Command,
+		PutParameterCommand: Command,
+		DeleteParameterCommand,
+		AddTagsToResourceCommand: Command,
+	};
+	const sandbox = {
+		exports: {} as { handler?: (event: unknown) => Promise<{ PhysicalResourceId: string }> },
+		require: (id: string) => (id === 'crypto' ? nodeCrypto : ssm),
+	};
+	runInNewContext(source, sandbox);
+	const handler = sandbox.exports.handler;
+	assert.ok(handler, 'the inline code exports a handler');
+
+	const props = { Parameters: [{ name: '/myapp/secret-key' }], StackName: 'TestStack' };
+	const generated = 'TestStack-BlocksSecretsBulk-1J6KSUD5X9FRT';
+	// The result comes from another realm (the vm context), so compare its field.
+	const idFor = async (event: Record<string, unknown>) =>
+		(await handler({ ...event, ResourceProperties: props })).PhysicalResourceId;
+	assert.strictEqual(await idFor({ RequestType: 'Delete', PhysicalResourceId: generated }), generated);
+	// The Delete still removes the secret it was given.
+	assert.deepStrictEqual(
+		sent.filter((c) => c instanceof DeleteParameterCommand).map((c) => JSON.stringify(c.input)),
+		[JSON.stringify({ Name: '/myapp/secret-key' })],
+	);
+	// A changed ID on Update would make CloudFormation delete the resource it replaces.
+	assert.strictEqual(
+		await idFor({ RequestType: 'Update', PhysicalResourceId: generated, OldResourceProperties: props }),
+		generated,
+	);
+	assert.strictEqual(await idFor({ RequestType: 'Create' }), 'bb-secrets-bulk');
+	assert.strictEqual(
+		await idFor({ RequestType: 'Update', PhysicalResourceId: 'bb-secrets-bulk', OldResourceProperties: props }),
+		'bb-secrets-bulk',
+	);
+	assert.strictEqual(
+		await idFor({ RequestType: 'Delete', PhysicalResourceId: 'bb-secrets-bulk' }),
+		'bb-secrets-bulk',
+	);
 });

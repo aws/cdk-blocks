@@ -49,6 +49,12 @@ type Entries = Record<string, string>;
 
 type Event = {
   RequestType: 'Create' | 'Update' | 'Delete';
+  /**
+   * Set on Update and Delete. After a Create that never answered (cancelled or
+   * timed out), CloudFormation sends a generated ID instead of the one this
+   * handler returns.
+   */
+  PhysicalResourceId?: string;
   ResourceProperties: {
     KvsArn: string;
     /**
@@ -306,10 +312,27 @@ export function deleteDrainSet(event: Event): Entries {
 
 export async function handler(event: Event): Promise<{ PhysicalResourceId: string }> {
   const { KvsArn, Entries: entriesJson } = event.ResourceProperties;
-  const physicalId = `kvkeys-${KvsArn.split('/').pop() ?? 'store'}`;
+  const ownId = `kvkeys-${KvsArn.split('/').pop() ?? 'store'}`;
+  // Update and Delete answer with the ID CloudFormation sent. After a Create
+  // that never finished it is a generated one: the provider rejects a Delete
+  // that changes it (the stack stayed DELETE_FAILED), and a changed ID on
+  // Update makes CloudFormation delete the resource it replaces.
+  const physicalId = event.PhysicalResourceId ?? ownId;
 
   if (event.RequestType === 'Delete') {
-    await applyUpdate(KvsArn, {}, deleteDrainSet(event));
+    if (physicalId.startsWith('kvkeys-')) {
+      await applyUpdate(KvsArn, {}, deleteDrainSet(event));
+    } else {
+      // This Create never finished, so the keys may never have been written,
+      // and the store is deleted with the stack. Draining is best-effort here
+      // so that a failed drain cannot keep the stack from being deleted.
+      try {
+        await applyUpdate(KvsArn, {}, deleteDrainSet(event));
+      } catch (err) {
+        // eslint-disable-next-line no-console
+        console.warn(`Draining ${KvsArn} failed after a Create that never finished; continuing the delete. ${String(err)}`);
+      }
+    }
     return { PhysicalResourceId: physicalId };
   }
 
