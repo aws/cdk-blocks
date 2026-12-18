@@ -368,7 +368,9 @@ for (const { name, exports: entry } of buildingBlocks) {
 			metafile: true,
 			logLevel: 'silent',
 		});
-		const serverOnly = Object.keys(result.metafile.inputs).filter((input) => input.includes('node_modules/@aws-sdk/'));
+		const serverOnly = Object.keys(result.metafile.inputs).filter((input) =>
+			input.includes('node_modules/@aws-sdk/'),
+		);
 		assert.deepStrictEqual(serverOnly, [], `${name} "browser" entry bundles server-only modules`);
 	});
 }
@@ -538,6 +540,7 @@ const SYNTH_SAFE_METHODS = new Set([
 	// Pure: builds a tool definition for an Agent's `tools` callback, which may be declared at
 	// module top level; its handler calls `retrieve`, which stays guarded.
 	'KnowledgeBase.prototype.asAgentTool',
+	'CodeSandbox.prototype.asAgentTools',
 ]);
 
 /** Instance methods of the cdk entry's constructs that must throw `synthGuard`'s error. */
