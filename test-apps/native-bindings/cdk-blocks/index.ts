@@ -206,6 +206,9 @@ const todos = new KVStore(scope, 'todos', {
       sortKey: 'createdAt',
     },
   },
+  // Every CI run deploys a fresh stack: create both indexes with the table
+  // instead of having the GSI manager recreate it (see index.cdk.ts).
+  indexProvisioning: 'with-table',
 });
 
 // --- FileBucket --------------------------------------------------------------

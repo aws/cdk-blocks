@@ -11,7 +11,7 @@ import {
 } from '@aws-cdk-blocks/core/cdk/internal';
 import * as cdk from 'aws-cdk-lib';
 import { Annotations, CustomResource, Duration, RemovalPolicy } from 'aws-cdk-lib';
-import { AttributeType, BillingMode, type ITable, Table } from 'aws-cdk-lib/aws-dynamodb';
+import { AttributeType, BillingMode, type ITable, ProjectionType, Table } from 'aws-cdk-lib/aws-dynamodb';
 import * as ec2 from 'aws-cdk-lib/aws-ec2';
 import { PolicyStatement } from 'aws-cdk-lib/aws-iam';
 import { Function as LambdaFunction } from 'aws-cdk-lib/aws-lambda';
@@ -28,6 +28,7 @@ export { LegacyKVStore } from './legacy/cdk.js';
 export type * from './types.js';
 
 const PROTECTION_VALUES = ['disposable', 'retained', 'locked'] as const;
+const INDEX_PROVISIONING_VALUES = ['incremental', 'with-table'] as const;
 
 export class KVStore<
 	In = string,
@@ -85,7 +86,32 @@ export class KVStore<
 		// the construct provisions from field names, not from the inferred value types.
 		const config = looseOptions(options);
 
+		// Fail the synth on a value that is not one of the two modes, rather than
+		// falling back to one of them: either fallback changes the template.
+		// `null` counts as absent (D-KV-18).
+		const indexProvisioningValue = config.indexProvisioning as string | null | undefined;
+		if (
+			indexProvisioningValue != null &&
+			!(INDEX_PROVISIONING_VALUES as readonly string[]).includes(indexProvisioningValue)
+		) {
+			throw new Error(
+				`@aws-cdk-blocks/bb-kv-store: Unrecognized indexProvisioning '${String(indexProvisioningValue)}' on ` +
+					`"${this.node.path}" (expected 'incremental' or 'with-table').`,
+			);
+		}
+		const indexProvisioning = config.indexProvisioning ?? 'incremental';
+
 		if (config.table) {
+			// The block creates no table here, so it cannot create indexes with it.
+			// Fail rather than ignore it: the option reads as a promise about how
+			// the indexes of this table are built.
+			if (config.indexProvisioning != null) {
+				throw new Error(
+					`@aws-cdk-blocks/bb-kv-store: indexProvisioning is set on "${this.node.path}", which wraps an ` +
+						`existing table via fromExisting(). The block does not create that table or its indexes; ` +
+						`remove indexProvisioning.`,
+				);
+			}
 			// `fromExisting`: don't provision; bind to the pre-existing table by name
 			// and grant the runtime Lambda read/write + index query access. We
 			// deliberately skip the GSI custom resource — the customer owns the
@@ -182,7 +208,7 @@ export class KVStore<
 			name,
 			type: model.declared ? getDdbType(name) : AttributeType.STRING,
 		});
-		this.table = new Table(this, 'table', {
+		const table = new Table(this, 'table', {
 			tableName,
 			partitionKey: keyAttribute(model.table.partitionKey),
 			sortKey: model.table.sortKey ? keyAttribute(model.table.sortKey) : undefined,
@@ -198,6 +224,29 @@ export class KVStore<
 			// key lets CDK provision a dedicated one.
 			encryptionKey: protection.encryptionKey,
 		});
+		this.table = table;
+
+		// `indexProvisioning: 'with-table'` (opt-in): declare the indexes on the
+		// AWS::DynamoDB::Table resource, so CloudFormation creates them together
+		// with the table, and skip the GSI manager for this store. Without the
+		// opt-in the table resource has no indexes and the GSI manager below adds
+		// them, exactly as before, so a deployed store's template is unchanged.
+		// The two modes cannot be switched on a deployed table (see the option's
+		// JSDoc and DESIGN.md). Projection ALL matches what the GSI manager creates.
+		const indexes = config.indexes;
+		const hasIndexes = indexes !== undefined && indexes !== null && Object.keys(indexes).length > 0;
+		if (indexProvisioning === 'with-table' && hasIndexes) {
+			for (const [indexName, indexConfig] of Object.entries(indexes)) {
+				table.addGlobalSecondaryIndex({
+					indexName,
+					partitionKey: { name: indexConfig.partitionKey, type: getDdbType(indexConfig.partitionKey) },
+					sortKey: indexConfig.sortKey
+						? { name: indexConfig.sortKey, type: getDdbType(indexConfig.sortKey) }
+						: undefined,
+					projectionType: ProjectionType.ALL,
+				});
+			}
+		}
 
 		// Align an auto-created CMK's removal policy with the table's so the key
 		// is never less durable than the table it encrypts.
@@ -222,9 +271,8 @@ export class KVStore<
 			}),
 		);
 
-		// Add GSI manager if indexes are defined
-		const indexes = config.indexes;
-		if (indexes && Object.keys(indexes).length > 0) {
+		// Add GSI manager if indexes are defined (and not created with the table)
+		if (hasIndexes && indexProvisioning === 'incremental') {
 			const gsiProvider = getOrCreateGsiProvider(cdk.Stack.of(this), this.defaults.logRetention);
 			// A customer-managed key (provisioned or `fromKmsKey`). The sandbox fast
 			// path recreates the table with this key and needs to use it.
