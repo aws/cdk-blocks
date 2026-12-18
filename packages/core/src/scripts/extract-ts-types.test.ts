@@ -1920,4 +1920,26 @@ describe('extractMethodTypes — the exports of the entry module', () => {
 		assert.strictEqual(types.get('api.ping')?.returnType.properties?.ok?.type, 'boolean');
 		assert.deepStrictEqual(paramTypes(types.get('api.pong')), [['text', 'string']]);
 	});
+
+	it('describes a namespace that exists only in some configurations (`T | undefined`)', () => {
+		const types = typesOf({
+			'index.ts': `${API_NS_MOCK}
+				class Social {
+					createApi() {
+						return new ApiNamespace(null, 'social', () => ({
+							async signIn(provider: string): Promise<{ url: string }> { return { url: provider }; },
+						}));
+					}
+				}
+				declare const enabled: boolean;
+				const social = enabled ? new Social() : undefined;
+				export const socialApi = social?.createApi();
+				const { nested } = { nested: enabled ? social?.createApi() : null };
+				export { nested as nullableApi };
+			`,
+		});
+		assert.deepStrictEqual(paramTypes(types.get('socialApi.signIn')), [['provider', 'string']]);
+		assert.strictEqual(types.get('socialApi.signIn')?.returnType.properties?.url?.type, 'string');
+		assert.deepStrictEqual(paramTypes(types.get('nullableApi.signIn')), [['provider', 'string']]);
+	});
 });
