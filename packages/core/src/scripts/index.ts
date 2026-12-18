@@ -75,6 +75,6 @@ export {
 } from './project-discovery.js';
 export { destroySandbox, PREVIEW_MODE_CONTEXT, type SandboxOptions, startSandbox } from './sandbox.js';
 export { listSecrets, removeSecret, runSecretCli, setSecret } from './secret.js';
-export { getSandboxId, getStackId, getStackName } from './stack-id.js';
+export { AMPLIFY_ENV_VARIABLE, getAmplifyEnvironment, getSandboxId, getStackId, getStackName } from './stack-id.js';
 export { runTypegenCli } from './typegen.js';
 export { type SpecValidationError, validateSpec } from './validate-spec.js';

@@ -13,7 +13,7 @@ import { after, before, describe, it } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { type DevServerPidRecord, parsePidRecord, pidCommand } from '@aws-cdk-blocks/core/scripts/dev-pidfile';
 import { type AwsIdentity, describeDeploymentCredentials, OUTPUTS_FILE as CORE_OUTPUTS_FILE, runSecretCli, type StopResult } from '@aws-cdk-blocks/core/scripts';
-import { DEV_RESTART_POLICY, decideDevRestart, redactArgs } from './commands.js';
+import { amplifySiteNote, DEV_RESTART_POLICY, decideDevRestart, redactArgs } from './commands.js';
 import { type ChildResult, type SpawnSpec, stageEnv } from './context.js';
 import { blocksCommand } from './errors.js';
 import type { LastDeploy } from './runners/last-deploy.js';
@@ -58,6 +58,21 @@ function withSandboxId(root: string): string {
 	writeFileSync(join(root, '.cdk-blocks-sandbox', 'sandbox-id.txt'), 'jdoe-abc123');
 	return root;
 }
+
+describe('destroy prompt for an Amplify site', () => {
+	it("says only the default about the site: the deployed removal policy isn't known before the destroy", () => {
+		const site = (props: string) => `new ManagedHosting(blocksStack, 'Hosting', { root, api: blocksStack${props} });`;
+		assert.strictEqual(amplifySiteNote('new Hosting(stack, "H", {});', undefined), '');
+		// Neither a DESTROY in the source (on this or another construct) nor its absence decides the sentence.
+		for (const src of [site(''), site(', removalPolicy: cdk.RemovalPolicy.DESTROY'), site(', removalPolicy: policy'), site(', existingApp: true')]) {
+			const note = amplifySiteNote(src, undefined);
+			assert.match(note, /^; an Amplify app the stack created is kept by default, and deleted only with removalPolicy DESTROY, and an existing app \(existingApp\) keeps serving \(the destroy says which/);
+			assert.doesNotMatch(note, /are kept and keep serving|whose site stops serving|keeps serving its site/);
+		}
+		assert.match(amplifySiteNote(site(''), 'staging'), /an Amplify environment staging the stack created is kept by default/);
+		assert.match(amplifySiteNote(site(''), 'preview'), /belongs to the production stack/);
+	});
+});
 
 describe('passthrough commands', () => {
 	it('forwards secret and config arguments verbatim, from the project root', async () => {
@@ -2024,6 +2039,27 @@ describe('JSON output', () => {
 		assert.strictEqual(JSON.parse(run.stdout).live, false);
 		assert.match(run.stderr, /Error: npm run deploy deployed the stack, but --wait-live could not confirm/);
 		assert.doesNotMatch(run.stderr, /deploy failed/);
+	});
+
+	it("a failed preview or --site-only run doesn't print production's stored record as its result", async () => {
+		for (const [argv, env] of [
+			[['deploy', '--site-only', '--output', 'json'], AWS_ENV],
+			[['deploy', '--output', 'json'], { ...AWS_ENV, BLOCKS_AMPLIFY_ENV: 'preview' }],
+		] as const) {
+			const root = fixtureApp();
+			const run = await runCli([...argv], {
+				cwd: root,
+				env,
+				onSpawn: () => {
+					// Production's last deploy (a CloudFront Hosting app) recorded live: false.
+					writeLastDeploy(root, { production: { ...PROD, live: false } });
+					return { code: 1 };
+				},
+			});
+			assert.strictEqual(run.code, 1, argv.join(' '));
+			assert.strictEqual(run.stdout, '', argv.join(' '));
+			assert.doesNotMatch(run.stderr, /deployed the stack/);
+		}
 	});
 
 	it('exits 1 with an error, not null fields, when the runner recorded no result', async () => {

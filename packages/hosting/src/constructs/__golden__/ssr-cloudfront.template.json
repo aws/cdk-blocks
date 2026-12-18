@@ -1936,9 +1936,6 @@
         "SourceObjectKeys": [
           "<hash>.zip"
         ],
-        "SourceMarkers": [
-          {}
-        ],
         "DestinationBucketName": {
           "Ref": "HostingStorageHostingBucket8A6503F0"
         },

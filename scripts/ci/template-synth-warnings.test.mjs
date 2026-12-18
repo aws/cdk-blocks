@@ -15,6 +15,7 @@ import { dirname, join } from 'node:path';
 import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
+	credentialFreeEnv,
 	EXPECTED_TEMPLATE_WARNINGS,
 	findAcknowledgements,
 	findProblems,
@@ -318,3 +319,22 @@ describe('findAcknowledgements', () => {
 		assert.deepEqual(findAcknowledgements(TEMPLATES_DIR), []);
 	});
 });
+
+describe('credentialFreeEnv', () => it('leaves no way to find AWS credentials, an account or a profile', async () => {
+	const { readFileSync } = await import('node:fs');
+	const dir = mkdtempSync(join(tmpdir(), 'cred-free-'));
+	try {
+		const env = credentialFreeEnv(
+			{ PATH: '/bin', AWS_REGION: 'us-east-2', AWS_PROFILE: 'p', AWS_ACCESS_KEY_ID: 'k', AWS_SECRET_ACCESS_KEY: 's', AWS_SESSION_TOKEN: 't', CDK_DEFAULT_ACCOUNT: '1', AWS_CONFIG_FILE: '/home/me/.aws/config' },
+			dir,
+		);
+		for (const k of ['AWS_PROFILE', 'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'AWS_SESSION_TOKEN', 'CDK_DEFAULT_ACCOUNT']) assert.strictEqual(env[k], undefined, k);
+		assert.strictEqual(env.AWS_REGION, 'us-east-2');
+		assert.strictEqual(env.PATH, '/bin');
+		assert.strictEqual(env.AWS_EC2_METADATA_DISABLED, 'true');
+		assert.strictEqual(readFileSync(env.AWS_CONFIG_FILE, 'utf-8'), '');
+		assert.strictEqual(env.AWS_SHARED_CREDENTIALS_FILE, env.AWS_CONFIG_FILE);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+}));

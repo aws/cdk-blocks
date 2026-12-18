@@ -22,13 +22,13 @@
 //   --skip-publish   reuse an existing dist-registry (CI packs it in an
 //                    earlier job and downloads it as an artifact).
 
-import { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync, readdirSync, readFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { killTree, runBool, startRegistry, isWin } from './_proc.mjs';
 import { checkPackedDashboard } from './dashboard-packed-smoke.mjs';
-import { checkTemplateSynthWarnings } from './template-synth-warnings.mjs';
+import { checkTemplateSynthWarnings, credentialFreeEnv } from './template-synth-warnings.mjs';
 import { checkDevLifecycle } from './windows-dev-lifecycle.mjs';
 
 const ROOT = join(fileURLToPath(import.meta.url), '..', '..', '..');
@@ -306,6 +306,29 @@ async function main() {
 		console.log(`  ✓ Template ${template} passed all checks`);
 	}
 
+	// The Amplify overlay has no test:e2e (its site deploys only to Amplify), so the loop
+	// above skips it: check that an untouched `--host amplify` app synthesizes without
+	// warnings. Its Region comes from AWS_REGION, as on a machine with no AWS profile.
+	if (!isWin) {
+		console.log(`\n============================================`);
+		console.log(`=== Testing template: external-hosting (--host amplify, synth warnings)`);
+		console.log(`============================================`);
+		const appParent = join(work, 'app-external-hosting');
+		mkdirSync(appParent, { recursive: true });
+		const app = join(appParent, 'my-app');
+		const amplifyEnv = { ...env, AWS_REGION: 'us-east-2' };
+		if (!run(createBin, [app, '--host', 'amplify', '-y'], { cwd: appParent, env: amplifyEnv }) || !assertLocalRegistry(app, 'aws-cdk-blocks')) {
+			failed.push('external-hosting');
+		} else {
+			// The synth runs with no AWS credentials or profile, here and on any machine that has some,
+			// so it shows the warning ManagedHosting gives without an account (EXPECTED_TEMPLATE_WARNINGS).
+			const problems = checkTemplateSynthWarnings({ template: 'external-hosting', appDir: app, outDir: join(appParent, 'synth'), env: credentialFreeEnv(amplifyEnv, appParent) });
+			for (const problem of problems) console.error(`  FAIL: ${problem}`);
+			if (problems.length > 0) failed.push('external-hosting (synth warnings)');
+			else console.log('  ✓ Template external-hosting synthesizes without unexpected warnings');
+		}
+	}
+
 	console.log(`\n============================================`);
 	if (failed.length === 0) {
 		console.log(`✅ All template e2e tests passed on ${process.platform}!`);
@@ -314,13 +337,25 @@ async function main() {
 	}
 }
 
-main()
-	.then(() => {
-		shutdown();
-		process.exit(0);
-	})
-	.catch((err) => {
-		console.error(`\nFAIL: ${err?.message ?? err}`);
-		shutdown();
-		process.exit(1);
-	});
+// Only when run as a script: importing this file (a test, a syntax check) must not publish or deploy.
+// import.meta.url is the real path; argv[1] is the path as typed, which can go through a symlink
+// (macOS /tmp is /private/tmp, a symlinked checkout), so compare real paths.
+const runAsScript = (() => {
+	try {
+		return !!process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href;
+	} catch {
+		return false;
+	}
+})();
+if (runAsScript) {
+	main()
+		.then(() => {
+			shutdown();
+			process.exit(0);
+		})
+		.catch((err) => {
+			console.error(`\nFAIL: ${err?.message ?? err}`);
+			shutdown();
+			process.exit(1);
+		});
+}

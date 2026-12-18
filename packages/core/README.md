@@ -759,6 +759,41 @@ Tear a preview sandbox down with `npm run sandbox:destroy`.
 
 A top-level prop that `Hosting` doesn't read, such as a misspelled setting or a prop of `@aws-cdk-blocks/hosting`'s `HostingConstruct` like `cdn`, gets a synth warning, `@aws-cdk-blocks/core:UnknownHostingProp`, naming the key. It has no effect. TypeScript already rejects such a key in an object literal; the warning covers config written in JavaScript, read from JSON or spread from another object. Set the door's settings in `frontDoor.features` (or the top-level `Hosting` settings) instead.
 
+## ManagedHosting
+
+CDK construct that hosts the site on a managed hosting platform instead of S3 and CloudFront. Today the platform is [AWS Amplify](https://docs.aws.amazon.com/amplify/latest/userguide/), and every option below is Amplify's. It's exported from `/cdk` next to `Hosting`, and needs `aws-cdk-lib` 2.279.0 or later in the app that constructs it (only then is Amplify's L1 module loaded, so other apps keep the package's older floor). Use it in place of `Hosting`:
+
+```typescript
+import { ManagedHosting } from '@aws-cdk-blocks/core/cdk';
+
+const site = new ManagedHosting(blocksStack, 'Hosting', {
+  root: join(__dirname, '..'),
+  api: blocksStack,
+});
+```
+
+The stack declares the Amplify app (named by `name` in `<root>/amplify.jsonc`, or `appName`), an IAM role per environment, and the site's variables, including `BLOCKS_API_URL`. After `cdk deploy`, `npm run deploy` uploads `root`, Amplify builds it against the backend that is already live, and the deploy prints the build's progress and the URL. A failed build leaves the backend deployed and the previous site live; run `npm run deploy` again to retry. A pipeline that runs `cdk deploy` itself runs `npx cdk-blocks deploy --site-only` after it; on an environment's first deploy that fails, saying to commit `cdk.context.json` and run `cdk deploy` again, since the deployed stack doesn't trust the new URL yet. On a preview stack, grants to `site.role` (and an `iam.Policy` that names it) are left out until preview's role is in `cdk.context.json`; `--site-only` records it there as soon as Amplify returns it, so commit the file. `--site-only` also fails when the stack was synthesized without an account (its API trusts no site), and, before it deploys the site, when the stack was synthesized for another account than the one it deploys to: a stack deployed from that synth trusts the other account's site, so synthesize per account or set `env.account`.
+
+Before each synth, the deploy reads each environment's URL and the active custom domains routed to it (a domain still being validated is trusted from the next deploy after it is active) from Amplify and caches them in `cdk.context.json` (the key names the account), so committing it is optional; only a pipeline that runs `cdk deploy` without `npm run deploy` needs it committed. The API trusts those origins (a custom domain is its public origin when the site serves the API on its own origin), plus any in `origins`, and FileBuckets in the stack get a CORS rule for them (GET, PUT and HEAD, for presigned URLs) beside their own `corsRules`. `ManagedHosting` must be in the Blocks backend's stack. `site.role` is the role the site's server code runs as; the construct is `IGrantable`.
+
+**A new environment's first deploy.** Amplify gives an environment its URL only when its first site deploys, so that first `npm run deploy` runs one extra backend deploy once the URL is known (a new app's first deploy took about 3.5 minutes in all). Until it finishes, the API refuses every cross-origin request, so calls from the new site may get 403 for a short while (about 40 seconds when we measured). Later deploys don't do this.
+
+**The app is kept.** An Amplify app can hold environments other stacks deploy (preview, custom environments), and deleting the app deletes all of them. So by default the stack never deletes it: `npm run destroy`, removing `ManagedHosting` and a new `appName` (which replaces the app) all leave the app, its environments, and their IAM roles (with their logs policy) in the account, and the app keeps serving its site. The grants to `site.role` are not kept: a grant removed from the code is revoked, and a kept role keeps only its logs policy. After a rename or a removal, `npm run deploy` says the old app was kept and still serves; the destroy says the same. Both print the command that deletes it, `aws amplifygen3 app delete --app <name> --region <region>` (for a custom environment's stack, `aws amplifygen3 env delete`). A deploy after a destroy fails on the kept app. The failure says an app of that name exists, which may be another project's live app, and how to look at it; delete it only once you know it is this project's, or use it with `existingApp: true`. `removalPolicy: RemovalPolicy.DESTROY` deletes the app with the stack instead. Use it only for an app with a single environment: a rename, a removal or a destroy then deletes the app with every environment in it, whichever stack deployed them.
+
+**Synth without credentials.** The cached URL is keyed by account, so a synth that knows no account (no credentials, no `env.account`) can't use it: it warns, and that template's API refuses the site's requests.
+
+**One stack per environment.** `environment` (default `'production'`) picks the Amplify environment. `'production'` owns the app, with its production and preview environments; `'preview'` needs the app to exist and sets preview's variables; any other name creates that environment, with its variables in the template, which needs the Amplify Pro plan. Before `cdk deploy`, `npm run deploy` reads the account's Amplify environment quota (`L-591DCE19`, `servicequotas:GetServiceQuota`) and warns when it looks like the Basic plan, which CloudFormation then refuses; it deploys either way. In the scaffolded app, `BLOCKS_AMPLIFY_ENV=preview npm run deploy` (or the variable in `.env.production`) deploys preview's stack, `<stackId>-env-preview`.
+
+**An existing app.** For an app created outside the stack (for example with `aws amplifygen3 create`), set `existingApp: true`. The stack declares nothing on it: the deploy sets its environment's variables and deploys its site, and `npm run destroy` removes only those variables. Its first deploy replaces the live site.
+
+**Deployments made outside the stack.** Before deploying the site, the deploy checks that the live deployment is the one this stack made last. If someone rolled back in Amplify, or deployed with `aws amplifygen3 deploy`, a Git push or the console, it stops and leaves the site as it is (the backend is deployed). Set `onExternalDeployment: 'deploy'` to replace it instead. Git pushes and pull requests deploy nothing by default; set `allowGitDeploys: true` to leave Git deploys to Amplify.
+
+**Regions.** Amplify's CloudFormation types are available in us-east-1, us-east-2, us-west-2, eu-west-1, eu-west-2, eu-north-1, ap-northeast-1, ap-southeast-2 and ap-south-1; synth stops in any other Region. A site inside an npm workspace, without its own `package-lock.json`, is refused, because Amplify runs `npm ci` in the site directory.
+
+`npm run destroy` keeps the app (or the custom environment) and its roles, as above, and says what it kept with the command that deletes it; with `removalPolicy: RemovalPolicy.DESTROY` it deletes them with the stack, so the site stops serving, and says so. The variables the stack set through the Amplify API (preview's, an existing app's) are removed before the stack is deleted; one that can't be is named, with the command that removes it. An `existingApp` keeps serving its site either way.
+
+**The upload.** Files keep their execute bits. Credentials and key files are never uploaded, also through a symbolic link, and neither is the CDK output directory. `.npmrc` is never uploaded, because it can hold registry tokens: for settings such as `legacy-peer-deps`, set an Amplify variable (`NPM_CONFIG_LEGACY_PEER_DEPS=true`) or pass the flag in the install command.
+
 ## Building Blocks
 
 `npm run docs` lists every Building Block, and `npm run docs <Block>` prints one block's README. The `Pipeline` CI/CD construct is documented in the [`@aws-cdk-blocks/pipeline` README](../pipeline/README.md).

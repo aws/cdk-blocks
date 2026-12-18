@@ -7,7 +7,7 @@ import { mkdirSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
-import { getStackId, getSandboxId, getStackName } from './stack-id.js';
+import { getAmplifyEnvironment, getStackId, getSandboxId, getStackName } from './stack-id.js';
 
 describe('getStackId', () => {
   let tmpDir: string;
@@ -132,5 +132,34 @@ describe('getStackName sandbox id (get-or-create)', () => {
       getStackName({ sandbox: true, projectRoot: tmpDir }),
       getStackName({ sandbox: true, projectRoot: tmpDir }),
     );
+  });
+});
+
+describe('getAmplifyEnvironment (BLOCKS_AMPLIFY_ENV)', () => {
+  it('is undefined for production: unset, empty or "production"', () => {
+    assert.strictEqual(getAmplifyEnvironment({}), undefined);
+    assert.strictEqual(getAmplifyEnvironment({ BLOCKS_AMPLIFY_ENV: '' }), undefined);
+    assert.strictEqual(getAmplifyEnvironment({ BLOCKS_AMPLIFY_ENV: 'production' }), undefined);
+  });
+
+  it('names another environment, whose stack is <stackId>-env-<environment>', () => {
+    const root = join(tmpdir(), `amplify-env-${process.pid}`);
+    mkdirSync(join(root, '.cdk-blocks'), { recursive: true });
+    writeFileSync(join(root, '.cdk-blocks', 'config.json'), JSON.stringify({ stackId: 'app-1a2b3c' }));
+    try {
+      assert.strictEqual(getAmplifyEnvironment({ BLOCKS_AMPLIFY_ENV: 'preview' }), 'preview');
+      assert.strictEqual(getStackName({ sandbox: false, projectRoot: root, env: { BLOCKS_AMPLIFY_ENV: 'preview' } }), 'app-1a2b3c-env-preview');
+      assert.strictEqual(getStackName({ sandbox: false, projectRoot: root, env: {} }), 'app-1a2b3c-prod');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses 'prod', production's own stack, and names that aren't environment names", () => {
+    assert.throws(() => getAmplifyEnvironment({ BLOCKS_AMPLIFY_ENV: 'prod' }), /the production stack/);
+    assert.throws(() => getAmplifyEnvironment({ BLOCKS_AMPLIFY_ENV: 'Pre view' }), /not an Amplify environment name/);
+    // A sandbox is <stackId>-<user>-<6 hex>: six hex digits would be the sandbox of a user named "env".
+    assert.throws(() => getAmplifyEnvironment({ BLOCKS_AMPLIFY_ENV: 'abc123' }), /sandbox of a user named "env"/);
+    assert.strictEqual(getAmplifyEnvironment({ BLOCKS_AMPLIFY_ENV: 'alice-abc123' }), 'alice-abc123');
   });
 });

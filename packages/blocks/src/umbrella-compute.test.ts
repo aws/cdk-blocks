@@ -367,8 +367,18 @@ describe('apiFrontDoor: cloudfront', () => {
 	// — for a token value, the token itself.
 	const configValueAfterHttps = (template: Template, key: string): unknown => {
 		const [deployment] = Object.values(template.findResources('Custom::CDKBucketDeployment'));
-		const markers: Record<string, { 'Fn::Join': [string, unknown[]] }> = deployment.Properties.SourceMarkers[0];
-		const [, parts] = Object.values(markers)[0]['Fn::Join'];
+		const markers: Record<string, unknown> = deployment.Properties.SourceMarkers[0];
+		const content = Object.values(markers)[0] as Record<string, unknown>;
+		// aws-cdk-lib 2.279.0 and later embed the config as a JSON value: the key's value is
+		// `https://` joined with the token.
+		if (!('Fn::Join' in content)) {
+			const value = content[key] as { 'Fn::Join'?: [string, unknown[]] } | undefined;
+			const join = value?.['Fn::Join']?.[1];
+			if (!join) return undefined;
+			const i = join.findIndex((part) => typeof part === 'string' && part.endsWith('https://'));
+			return i === -1 ? undefined : join[i + 1];
+		}
+		const [, parts] = (content as { 'Fn::Join': [string, unknown[]] })['Fn::Join'];
 		const i = parts.findIndex((part) => typeof part === 'string' && part.endsWith(`"${key}":"https://`));
 		return i === -1 ? undefined : parts[i + 1];
 	};

@@ -220,8 +220,10 @@ async function publish(publisher: Publisher, distTag: string, canaryVersion: str
 			pkg.version = canaryVersion;
 			pkg.packageJson.version = canaryVersion;
 
-			// Rewrite internal dependencies to point to the exact canary version
-			const depMaps = [pkg.packageJson.dependencies, pkg.packageJson.peerDependencies].filter(
+			// Rewrite internal dependencies to point to the exact canary version. devDependencies too:
+			// create-blocks-app stamps the versions it scaffolds from its own devDependencies, so a
+			// canary create-blocks-app must scaffold the canary, not the released packages.
+			const depMaps = [pkg.packageJson.dependencies, pkg.packageJson.peerDependencies, pkg.packageJson.devDependencies].filter(
 				(d): d is Record<string, string> => !!d,
 			);
 			for (const deps of depMaps) {

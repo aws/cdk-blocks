@@ -428,6 +428,12 @@ export interface CdkOutput {
    */
   readonly streams: CuratedStreams | undefined;
   /**
+   * When output is not curated (`verbose`, `debug`): sinks that relay each line
+   * raw and also retain it, for `runStreaming`'s `stdout`/`stderr`, so
+   * {@link lastRunOutput} still has the tail. `undefined` when curated.
+   */
+  readonly tee: { stdout: OutputSink; stderr: OutputSink } | undefined;
+  /**
    * Run a CDK child to completion; throws on failure. Not curated: exactly
    * `runSync(command, args, { stdio: 'inherit', ...options })` (synchronous).
    * Curated: stdout/stderr are piped through the reporter and retained, stdin
@@ -441,7 +447,7 @@ export interface CdkOutput {
   /**
    * The retained raw lines the most recent {@link run} printed, oldest first:
    * at most what the ring still holds, and none once {@link printRetained}
-   * cleared it. Always empty when output is not curated (it is not captured).
+   * cleared it. When output is not curated, only what went through {@link tee}.
    */
   lastRunOutput(): string[];
 }
@@ -497,10 +503,21 @@ export function createCdkOutput(options: CdkOutputOptions): CdkOutput {
       }
     : undefined;
 
+  // Raw levels: relay as runStreaming would, and keep the lines for lastRunOutput.
+  const keep = (sink: OutputSink): OutputSink => ({
+    write(chunk: string): boolean {
+      for (const line of chunk.endsWith('\n') ? chunk.slice(0, -1).split('\n') : chunk.split('\n')) ring.push(line);
+      sink.write(chunk);
+      return true;
+    },
+  });
+  const tee = curated ? undefined : { stdout: keep(stdout), stderr: keep(stderr) };
+
   return {
     level,
     curated,
     streams,
+    tee,
     run(command: string, args: string[], runOptions: CdkRunOptions = {}): void | Promise<void> {
       runStart = ring.total();
       const { deferSignals, ...spawnOptions } = runOptions;

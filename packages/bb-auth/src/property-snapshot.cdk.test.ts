@@ -331,13 +331,23 @@ function authCognito(
 
 /**
  * A deep copy of `template` with content-addressed asset hashes (`<sha256>.zip`
- * object keys and bare hashes) replaced by a placeholder. Applied to both sides
- * of the whole-template comparison only: those hashes belong to aws-cdk-lib's
- * own handlers and to the config bundle, whose content is compared separately
- * (`the full config registry is identical`).
+ * object keys and bare hashes) replaced by a placeholder, and the config
+ * deployment's source markers too. Applied to both sides of the whole-template
+ * comparison only: those hashes belong to aws-cdk-lib's own handlers and to the
+ * config bundle, and the markers carry the config bundle's content in a form
+ * aws-cdk-lib chooses (2.279.0 renders it as a JSON value, earlier versions as
+ * a string). That content is compared separately (`the full config registry is
+ * identical`).
  */
 function withoutAssetHashes(template: CfnTemplateJson): CfnTemplateJson {
-	return JSON.parse(JSON.stringify(template).replace(/\b[0-9a-f]{64}\b/g, '<asset-hash>'));
+	const copy = JSON.parse(JSON.stringify(template).replace(/\b[0-9a-f]{64}\b/g, '<asset-hash>')) as CfnTemplateJson;
+	for (const [id, resource] of Object.entries(copy.Resources ?? {})) {
+		if (!id.startsWith('BlocksConfigDeployment') || resource.Type !== 'Custom::CDKBucketDeployment') continue;
+		const props = resource.Properties as Record<string, unknown> | undefined;
+		if (!props) continue;
+		for (const key of ['SourceMarkers', 'SourceMarkersConfig']) if (key in props) props[key] = '<config-markers>';
+	}
+	return copy;
 }
 
 const EXTRA = {
