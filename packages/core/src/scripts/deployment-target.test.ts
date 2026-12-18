@@ -153,6 +153,14 @@ describe('resolveDeploymentTarget', () => {
 		assert.equal((await resolveDeploymentTarget({ env, projectRoot })).assemblyDir, 'build/cdk.out');
 	});
 
+	it('reports the bootstrap stack name that cdk.json or ~/.cdk.json sets as toolkitStackName', async () => {
+		assert.equal((await resolveDeploymentTarget({ env, projectRoot })).toolkitStackName, undefined);
+		await writeFile(join(home, '.cdk.json'), '{"toolkitStackName":"CDKToolkit-user"}');
+		assert.equal((await resolveDeploymentTarget({ env, projectRoot })).toolkitStackName, 'CDKToolkit-user');
+		await writeFile(join(projectRoot, 'cdk.json'), '{"toolkitStackName":"CDKToolkit-appa"}');
+		assert.equal((await resolveDeploymentTarget({ env, projectRoot })).toolkitStackName, 'CDKToolkit-appa');
+	});
+
 	it('reads Regions from absolute AWS_CONFIG_FILE and AWS_SHARED_CREDENTIALS_FILE paths', async () => {
 		await writeFile(join(home, 'custom-config'), '[default]\nregion=eu-west-1\n');
 		await writeFile(join(home, 'custom-credentials'), '[default]\nregion=eu-north-1\n');

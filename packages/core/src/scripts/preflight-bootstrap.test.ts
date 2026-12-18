@@ -120,7 +120,7 @@ describe('CDK bootstrap check', () => {
 			const flags = expressBootstrap ? '--app= --profile starter --express' : '--app= --profile starter';
 			assert.match(message, new RegExp(`^ {4}npx cdk bootstrap aws://123456789012/eu-south-2 ${flags}$`, 'm'));
 			const recovery =
-				/^ {2}before you run it again: aws cloudformation delete-stack --stack-name CDKToolkit --region eu-south-2 --profile starter$/m;
+				/^ {2}delete that failed stack before you run it again: aws cloudformation delete-stack --stack-name CDKToolkit --region eu-south-2 --profile starter$/m;
 			if (expressBootstrap) assert.match(message, recovery);
 			else assert.doesNotMatch(message, /--express|rollback|delete-stack/);
 			assert.match(message, new RegExp(`Then re-run \`npm run ${command}\`\\.$`));
@@ -246,6 +246,35 @@ describe('cdkBootstrapFailure', () => {
 			String(message),
 			/aws cloudformation delete-stack --stack-name CDKToolkit --region eu-south-2 --profile starter$/m,
 		);
+	});
+
+	it('names the stack that toolkitStackName sets, not the CDKToolkit stack of another app', async () => {
+		const message = await cdkBootstrapFailure({
+			invocation: 'npm run sandbox',
+			account: '123456789012',
+			region: 'eu-south-2',
+			credentials: CREDENTIALS,
+			qualifier: 'appa',
+			toolkitStackName: 'CDKToolkit-appa',
+			express: true,
+			read: reader(NOT_FOUND).read,
+		});
+		assert.match(String(message), /delete-stack --stack-name CDKToolkit-appa --region eu-south-2$/m);
+		assert.doesNotMatch(String(message), /CDKToolkit(?!-appa)/);
+	});
+
+	it('prints a placeholder for a toolkitStackName that is not a stack name', async () => {
+		const message = await cdkBootstrapFailure({
+			invocation: 'npm run sandbox',
+			account: '123456789012',
+			region: 'eu-south-2',
+			credentials: CREDENTIALS,
+			toolkitStackName: 'x; rm -rf ~',
+			express: true,
+			read: reader(NOT_FOUND).read,
+		});
+		assert.match(String(message), /delete-stack --stack-name <stack-name> --region eu-south-2$/m);
+		assert.doesNotMatch(String(message), /rm -rf/);
 	});
 });
 

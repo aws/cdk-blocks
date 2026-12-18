@@ -335,7 +335,7 @@ export async function assertAwsCredentials({
 	...options
 }: AssertAwsCredentialsOptions): Promise<VerifiedDeploymentTarget | undefined> {
 	const env = options.env ?? process.env;
-	const { region, profile, bootstrapQualifier } = await resolveDeploymentTarget(options);
+	const { region, profile, bootstrapQualifier, toolkitStackName } = await resolveDeploymentTarget(options);
 	// CDK deploys with access keys from the environment unless cdk.json selects a profile;
 	// with environment keys, resolveDeploymentTarget returns only that setting as `profile`.
 	const environmentKeys = profile ? undefined : environmentAccessKeys(env);
@@ -445,6 +445,7 @@ export async function assertAwsCredentials({
 					profile: environmentKeys ? undefined : profile || env.AWS_PROFILE,
 					credentials: verified.credentials,
 					qualifier: bootstrapQualifier,
+					toolkitStackName,
 					express: expressBootstrap,
 					read: readBootstrapVersion,
 				}
