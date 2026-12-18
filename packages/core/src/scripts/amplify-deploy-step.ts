@@ -447,12 +447,12 @@ export function keptSitesNote(previous: AmplifySiteSpec[], current: AmplifySiteS
 		if (site.environment === 'production') {
 			lines.push(
 				`ℹ️  The stack no longer deploys the Amplify app ${site.app}, so it kept it, with its environments and IAM roles. ${serving}`,
-				`   To delete the app with every environment in it: aws amplifygen3 app delete ${where}`,
+				`   To delete the app with every environment in it: aws amplifygen3 app delete ${where} --yes`,
 			);
 		} else {
 			lines.push(
 				`ℹ️  The stack no longer deploys the Amplify environment ${site.environment} of ${site.app}, so it kept it, with its IAM role. ${serving}`,
-				`   To delete it: aws amplifygen3 env delete --env ${site.environment} ${where}`,
+				`   To delete it: aws amplifygen3 env delete --env ${site.environment} ${where} --yes`,
 			);
 		}
 	}

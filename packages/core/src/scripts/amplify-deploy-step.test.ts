@@ -117,7 +117,7 @@ describe('npm run deploy with Amplify sites', () => {
 		const old = site({ app: 'old-site', kept: true, url: 'https://old-site.amplify.app' });
 		const note = keptSitesNote([old], [site({ app: 'new-site', kept: true })]).join('\n');
 		assert.match(note, /no longer deploys the Amplify app old-site, so it kept it.*still serves its last site at https:\/\/old-site.amplify.app/);
-		assert.match(note, /aws amplifygen3 app delete --app old-site --region us-east-2/);
+		assert.match(note, /aws amplifygen3 app delete --app old-site --region us-east-2 --yes/);
 		assert.match(keptSitesNote([site({ app: 'old-site', environment: 'staging', kept: true })], []).join('\n'), /env delete --env staging --app old-site/);
 		// The same app, an app it doesn't own, preview, or the DESTROY opt-out: nothing to say.
 		assert.deepStrictEqual(keptSitesNote([old], [old]), []);
@@ -413,10 +413,10 @@ describe('npm run deploy with Amplify sites', () => {
 		assert.match(siteAfterDestroy(site({ url: 'https://my-site.amplify.app' })), /Deleted the Amplify app my-site with the stack: https:\/\/my-site.amplify.app no longer serves/);
 		const kept = siteAfterDestroy(site({ kept: true, url: 'https://my-site.amplify.app' }));
 		assert.match(kept, /The Amplify app my-site and its environments were kept.*Its site is still serving at https:\/\/my-site.amplify.app/);
-		assert.match(kept, /\n   To delete the app with every environment in it: aws amplifygen3 app delete --app my-site --region us-east-2\n/);
+		assert.match(kept, /\n   To delete the app with every environment in it: aws amplifygen3 app delete --app my-site --region us-east-2 --yes\n/);
 		const env = siteAfterDestroy(site({ environment: 'staging', kept: true }));
 		assert.match(env, /The Amplify environment staging of my-site was kept/);
-		assert.match(env, /To delete it: aws amplifygen3 env delete --env staging --app my-site --region us-east-2/);
+		assert.match(env, /To delete it: aws amplifygen3 env delete --env staging --app my-site --region us-east-2 --yes/);
 		assert.match(siteAfterDestroy(site({ existingApp: true, url: 'u' })), /existing Amplify app my-site keeps serving its production site at u/);
 		assert.match(siteAfterDestroy(site({ environment: 'preview' })), /belongs to the production stack/);
 	});

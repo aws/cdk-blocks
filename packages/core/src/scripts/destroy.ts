@@ -493,20 +493,20 @@ export function siteAfterDestroy(site: AmplifySiteSpec): string {
   const url = site.domains?.[0] ?? site.url;
   const logs = `Amplify's log groups /aws/amplifygen3/${site.app}/... stay; delete them with aws logs delete-log-group.`;
   if (site.existingApp) {
-    return `\nℹ️  The existing Amplify app ${site.app} keeps serving its ${site.environment} site${url ? ` at ${url}` : ''}; its API is gone, so its API calls fail. The stack only set its variables. Delete the app with: aws amplifygen3 app delete ${where}`;
+    return `\nℹ️  The existing Amplify app ${site.app} keeps serving its ${site.environment} site${url ? ` at ${url}` : ''}; its API is gone, so its API calls fail. The stack only set its variables. Delete the app with: aws amplifygen3 app delete ${where} --yes`;
   }
   if (site.kept) {
     const serving = `Its site is still serving${url ? ` at ${url}` : ''}, but its API is gone, so its API calls fail.`;
     if (site.environment === 'production') {
       return [
         `\nℹ️  The Amplify app ${site.app} and its environments were kept, with their IAM roles: an app can hold environments other stacks deploy. ${serving}`,
-        `   To delete the app with every environment in it: aws amplifygen3 app delete ${where}`,
+        `   To delete the app with every environment in it: aws amplifygen3 app delete ${where} --yes`,
         `   Then delete the roles in IAM (their names start with the stack name). The next npm run deploy of this app fails until the app is deleted. ${logs}`,
       ].join('\n');
     }
     return [
       `\nℹ️  The Amplify environment ${site.environment} of ${site.app} was kept, with its IAM role. ${serving}`,
-      `   To delete it: aws amplifygen3 env delete --env ${site.environment} ${where}`,
+      `   To delete it: aws amplifygen3 env delete --env ${site.environment} ${where} --yes`,
       `   Then delete the role in IAM (its name starts with the stack name). The next npm run deploy of this environment fails until it is deleted. ${logs}`,
     ].join('\n');
   }

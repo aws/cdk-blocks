@@ -66,7 +66,7 @@ describe('destroy prompt for an Amplify site', () => {
 		// Neither a DESTROY in the source (on this or another construct) nor its absence decides the sentence.
 		for (const src of [site(''), site(', removalPolicy: cdk.RemovalPolicy.DESTROY'), site(', removalPolicy: policy'), site(', existingApp: true')]) {
 			const note = amplifySiteNote(src, undefined);
-			assert.match(note, /^; an Amplify app the stack created is kept by default, and deleted only with removalPolicy DESTROY \(the destroy says which/);
+			assert.match(note, /^; an Amplify app the stack created is kept by default, and deleted only with removalPolicy DESTROY, and an existing app \(existingApp\) keeps serving \(the destroy says which/);
 			assert.doesNotMatch(note, /are kept and keep serving|whose site stops serving|keeps serving its site/);
 		}
 		assert.match(amplifySiteNote(site(''), 'staging'), /an Amplify environment staging the stack created is kept by default/);
