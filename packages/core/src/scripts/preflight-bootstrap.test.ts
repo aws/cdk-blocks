@@ -120,9 +120,11 @@ describe('CDK bootstrap check', () => {
 			const flags = expressBootstrap ? '--app= --profile starter --express' : '--app= --profile starter';
 			assert.match(message, new RegExp(`^ {4}npx cdk bootstrap aws://123456789012/eu-south-2 ${flags}$`, 'm'));
 			const recovery =
-				/^ {2}delete that failed stack before you run it again: aws cloudformation delete-stack --stack-name CDKToolkit --region eu-south-2 --profile starter$/m;
+				/If it fails while creating CDKToolkit, delete that\n {2}failed stack \(status CREATE_FAILED\) in account 123456789012, Region eu-south-2, before you run it again\.$/m;
 			if (expressBootstrap) assert.match(message, recovery);
-			else assert.doesNotMatch(message, /--express|rollback|delete-stack/);
+			else assert.doesNotMatch(message, /--express|rollback|failed stack/);
+			// No copy-paste delete command: a shell without the deploy's credentials could run it in another account.
+			assert.doesNotMatch(message, /delete-stack/);
 			assert.match(message, new RegExp(`Then re-run \`npm run ${command}\`\\.$`));
 			// The deployment target is printed before the deploy stops, so the user sees where it was going.
 			assert.match(log.join('\n'), /Deployment target: AWS profile starter, Region eu-south-2/);
@@ -228,7 +230,7 @@ describe('cdkBootstrapFailure', () => {
 		assert.match(String(message), /^ {4}npx cdk bootstrap aws:\/\/123456789012\/eu-south-2 --app= --profile starter$/m);
 	});
 
-	it('with express, passes --express and the profile to the recovery command', async () => {
+	it('with express, passes --express and the profile', async () => {
 		const message = await cdkBootstrapFailure({
 			invocation: 'cdk-blocks sandbox --profile starter',
 			account: '123456789012',
@@ -242,10 +244,7 @@ describe('cdkBootstrapFailure', () => {
 			String(message),
 			/^ {4}npx cdk bootstrap aws:\/\/123456789012\/eu-south-2 --app= --profile starter --express$/m,
 		);
-		assert.match(
-			String(message),
-			/aws cloudformation delete-stack --stack-name CDKToolkit --region eu-south-2 --profile starter$/m,
-		);
+		assert.match(String(message), /failed stack \(status CREATE_FAILED\) in account 123456789012, Region eu-south-2,/);
 	});
 
 	it('names the stack that toolkitStackName sets, not the CDKToolkit stack of another app', async () => {
@@ -259,7 +258,7 @@ describe('cdkBootstrapFailure', () => {
 			express: true,
 			read: reader(NOT_FOUND).read,
 		});
-		assert.match(String(message), /delete-stack --stack-name CDKToolkit-appa --region eu-south-2$/m);
+		assert.match(String(message), /If it fails while creating CDKToolkit-appa, delete that$/m);
 		assert.doesNotMatch(String(message), /CDKToolkit(?!-appa)/);
 	});
 
@@ -273,7 +272,7 @@ describe('cdkBootstrapFailure', () => {
 			express: true,
 			read: reader(NOT_FOUND).read,
 		});
-		assert.match(String(message), /delete-stack --stack-name <stack-name> --region eu-south-2$/m);
+		assert.match(String(message), /If it fails while creating <stack-name>, delete that$/m);
 		assert.doesNotMatch(String(message), /rm -rf/);
 	});
 });

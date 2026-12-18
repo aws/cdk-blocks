@@ -115,6 +115,9 @@ export interface CdkBootstrapCheckOptions extends BootstrapTarget {
  * says to delete the failed stack before running the command again. It names the
  * stack that `cdk bootstrap` creates, which `toolkitStackName` in `cdk.json` sets:
  * in a shared account, `CDKToolkit` can be the healthy bootstrap stack of another app.
+ * It names the account and Region instead of printing a `delete-stack` command:
+ * the sandbox can deploy with access keys from `.env.local`, which the user's shell
+ * does not have, so a pasted command could delete a stack of that name in another account.
  */
 export async function cdkBootstrapFailure({
 	invocation,
@@ -148,8 +151,8 @@ export async function cdkBootstrapFailure({
 		`  This creates the ${stackArg} CloudFormation stack: the S3 bucket, ECR repository and IAM roles that CDK deploys with.`,
 		...(express
 			? [
-					`  --express creates it faster, with CloudFormation rollback off. If it fails while creating ${stackArg},`,
-					`  delete that failed stack before you run it again: aws cloudformation delete-stack --stack-name ${stackArg} --region ${regionArg}${profile ? ` --profile ${profileArg(profile)}` : ''}`,
+					`  --express creates it faster, with CloudFormation rollback off. If it fails while creating ${stackArg}, delete that`,
+					`  failed stack (status CREATE_FAILED) in account ${accountArg}, Region ${regionArg}, before you run it again.`,
 				]
 			: []),
 		...(qualifier === DEFAULT_BOOTSTRAP_QUALIFIER
