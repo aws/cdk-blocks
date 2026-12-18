@@ -756,6 +756,11 @@ function extractMethodsFromResolvedType(
 	// 1. If the type has call signatures, resolve the return type (handler fn case)
 	// 2. Otherwise, treat it as the AsyncAPI<T> object directly
 
+	// A namespace that exists only in some configurations is `T | undefined`
+	// (`export const socialApi = social?.createApi()`), a union with no properties.
+	// When it is served, it is `T`.
+	type = checker.getNonNullableType(type);
+
 	// `@blocksCodegenDefaultTypeArgs` on the namespace's interface (`AuthStateApi`).
 	let methodsType = defaultInstantiationOf(type) ?? type;
 
