@@ -710,6 +710,26 @@ describe('readValidation behaves identically on the mock and the AWS runtime', (
 		assert.deepEqual(await new KVStore(scope, 't', { schema: v2 }).get('o1'), { ...legacy, currency: 'USD' });
 	});
 
+	test("'coerce' replaces a nested array with the schema output without dropping unknown fields", async () => {
+		const schema = z.object({
+			metrics: z.object({ scores: z.array(z.string().regex(/^\d+$/).transform(Number)) }),
+		});
+		const stored = { metrics: { scores: ['1', '2'], label: 'kept' }, extra: 'kept' };
+		const expected = { metrics: { scores: [1, 2], label: 'kept' }, extra: 'kept' };
+		const scope = testScope();
+		const raw = new KVStore<typeof stored>(scope, 't');
+		await raw.put('o1', stored);
+
+		const mock = new KVStore(scope, 't', { schema });
+		const { store: aws } = awsStore('t', { schema }, () => ({ Item: { _bkv_pk: 'o1', ...stored } }));
+		for (const store of [mock, aws]) {
+			assert.deepEqual(await store.get('o1'), expected);
+		}
+
+		const off = new KVStore(scope, 't', { schema, readValidation: 'off' });
+		assert.deepEqual(await off.get('o1'), stored);
+	});
+
 	test("'off' returns the raw row; 'strict' throws on both", async () => {
 		const off = awsStore('t', { schema: v2, key: { partitionKey: 'id' }, readValidation: 'off' }, () => ({
 			Item: { ...legacy },
@@ -1524,7 +1544,9 @@ describe('appendToList', () => {
 	});
 
 	test('the AWS runtime sends one UpdateItem with list_append and returns the new list', async () => {
-		const { store, input, sent } = awsStore('append-aws', options, () => ({ Attributes: { tags: ['a', 'b'] } }));
+		const { store, input, sent } = awsStore('append-aws', options, () => ({
+			Attributes: { ...key, title: 'T', tags: ['a', 'b'] },
+		}));
 		assert.deepEqual(await store.appendToList(key, 'tags', ['b', undefined]), ['a', 'b']);
 		assert.equal(sent.length, 1);
 		assert.equal(sent[0].constructor.name, 'UpdateCommand');
@@ -1534,8 +1556,58 @@ describe('appendToList', () => {
 			ConditionExpression: 'attribute_exists(#pk) AND attribute_not_exists(#v)',
 			ExpressionAttributeNames: { '#f': 'tags', '#pk': 'userId', '#v': '_bkv_value' },
 			ExpressionAttributeValues: { ':empty': [], ':items': ['b'] },
-			ReturnValues: 'UPDATED_NEW',
+			ReturnValues: 'ALL_NEW',
 			ReturnValuesOnConditionCheckFailure: 'ALL_OLD',
+		});
+	});
+
+	describe('returns the list as a read returns it, reconciled with a transforming schema', () => {
+		// The schema stores numeric strings and outputs numbers, so the stored list and
+		// the list of the output type differ: `appendToList` must return the output.
+		const transforming = { schema: z.object({ scores: z.array(z.string().regex(/^\d+$/).transform(Number)) }) };
+		const stored = { scores: ['1', '2'] };
+
+		test('the mock returns the transformed list, the same list a get returns', async () => {
+			const mock = mockStore('append-transform', transforming);
+			await mock.put('match', { scores: ['1'] });
+			assert.deepEqual(await mock.appendToList('match', 'scores', ['2']), [1, 2]);
+			assert.deepEqual(await mock.get('match'), { scores: [1, 2] });
+		});
+
+		test('the AWS runtime returns the transformed list from the whole new item', async () => {
+			const { store } = awsStore('append-transform', transforming, () => ({
+				Attributes: { ...stored, _bkv_pk: 'match' },
+			}));
+			assert.deepEqual(await store.appendToList('match', 'scores', ['2']), [1, 2]);
+		});
+
+		test("with readValidation: 'off', both runtimes return the stored list", async () => {
+			const off = { ...transforming, readValidation: 'off' };
+			const mock = mockStore('append-transform-off', off);
+			await mock.put('match', { scores: ['1'] });
+			assert.deepEqual(await mock.appendToList('match', 'scores', ['2']), ['1', '2']);
+			const { store } = awsStore('append-transform-off', off, () => ({
+				Attributes: { ...stored, _bkv_pk: 'match' },
+			}));
+			assert.deepEqual(await store.appendToList('match', 'scores', ['2']), ['1', '2']);
+		});
+
+		test("with readValidation: 'strict', both runtimes throw for a stored value that fails the schema, after the append", async () => {
+			const strict = {
+				schema: z.object({ title: z.string(), tags: z.array(z.string()) }),
+				readValidation: 'strict',
+			};
+			// A value from an older schema, with no `title`: the append is written, then the read of the result fails.
+			const scope = testScope();
+			await mockStore('append-strict', undefined, scope).put('k', { tags: ['a'] });
+			const mock = mockStore('append-strict', strict, scope);
+			await rejects(mock.appendToList('k', 'tags', ['b']), KVStoreErrors.ValidationFailed);
+			assert.deepEqual(await mockStore('append-strict', undefined, scope).get('k'), { tags: ['a', 'b'] });
+			const { store, sent } = awsStore('append-strict', strict, () => ({
+				Attributes: { _bkv_pk: 'k', tags: ['a', 'b'] },
+			}));
+			await rejects(store.appendToList('k', 'tags', ['b']), KVStoreErrors.ValidationFailed);
+			assert.equal(sent.length, 1, 'the UpdateItem was sent');
 		});
 	});
 
