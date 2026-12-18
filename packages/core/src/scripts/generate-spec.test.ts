@@ -899,6 +899,43 @@ describe('generateSpec — a namespace the entry re-exports from another file', 
 			required: ['widgetId'],
 		});
 	});
+
+	it('gives an export that resolves to an untyped value no types, not those of a same-named method elsewhere', async () => {
+		const warned: string[] = [];
+		const original = console.warn;
+		console.warn = (...args: unknown[]) => void warned.push(args.map(String).join(' '));
+		const doc = await specOf(
+			`
+				${NS_MOCK}
+				declare const remote: any;
+				// Built behind a helper, so its methods are also filed under their bare name.
+				function makeTools() {
+					return new ApiNamespace(null, 'tools', () => ({
+						async place(count: number): Promise<number> { return count; },
+					}));
+				}
+				export const tools = makeTools();
+				const orders = new ApiNamespace(null, 'orders', () => ({
+					async place(label: string): Promise<string> { return label; },
+				}));
+				export { remote as orders };
+			`,
+			{ tools: ['place'], orders: ['place'] },
+		).finally(() => {
+			console.warn = original;
+		});
+		const byName = new Map(doc.methods.map((m) => [m.name, m]));
+		assert.deepStrictEqual(shape(byName.get('tools.place')), [{ name: 'count', required: true, type: 'number' }]);
+		assert.deepStrictEqual(
+			shape(byName.get('orders.place'))?.map((p) => p.type),
+			['unknown', 'unknown'],
+		);
+		assert.deepStrictEqual(byName.get('orders.place')?.result.schema, { type: 'unknown' });
+		assert.ok(
+			warned.some((w) => /Found no TypeScript types for orders\.place in /.test(w)),
+			warned.join('\n'),
+		);
+	});
 });
 
 describe('generateSpec — a namespace with no TypeScript types', () => {

@@ -21,7 +21,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
 import { dirname, join } from 'path';
 import { pathToFileURL } from 'url';
 import { API_NAMESPACE_DISCOVER, API_NAMESPACE_MARKER } from '../api.js';
-import type { MethodTypeInfo } from './extract-ts-types.js';
+import type { MethodTypes } from './extract-ts-types.js';
 import { DECLARATION_MARKER } from './schema-markers.js';
 import {
 	buildNativeCatalogs,
@@ -337,7 +337,7 @@ export async function generateSpec(
 	// an app may not have installed (`typescript` is a peer dependency of core). Every
 	// other script in `@aws-cdk-blocks/core/scripts` loads without it.
 	const tsExtractor = await loadTsTypeExtractor();
-	let tsTypes = new Map<string, MethodTypeInfo>();
+	let tsTypes: MethodTypes | undefined;
 	/** False when the warning below already says that every method is `unknown`. */
 	let typesRead = true;
 	try {
@@ -420,15 +420,12 @@ export async function generateSpec(
 
 			const qualifiedName = `${routingName}.${methodName}`;
 			// Prefer the namespace-qualified TS types; fall back to the bare method
-			// name for entries the extractor couldn't attribute to a namespace.
-			// Qualified keys stop two namespaces that share a method name (e.g.
-			// widgets.create / subscriptions.create) from cross-assigning schemas.
-			// The extractor keys every served export of the entry file by its export
-			// name, so the bare key is used only for a method it has no qualified
-			// entry for: its namespace's export does not resolve to a typed value,
-			// or its description failed — two of those sharing a method name could
-			// still overwrite each other here (same class as #445).
-			const tsInfo = tsTypes.get(qualifiedName) ?? tsTypes.get(methodName);
+			// name only for a namespace the extractor could not resolve (see
+			// `MethodTypes.of`). Qualified keys stop two namespaces that share a
+			// method name (e.g. widgets.create / subscriptions.create) from
+			// cross-assigning schemas; two unresolved namespaces sharing a method
+			// name could still overwrite each other here (same class as #445).
+			const tsInfo = tsTypes?.of(routingName, methodName);
 
 			// `@blocksSkipCodegen` is a JSDoc tag the customer puts on a method
 			// they want callable from the generated TS client (Proxy-based,
