@@ -69,6 +69,25 @@ export interface MethodTypeInfo {
 }
 
 /**
+ * The types of every method found, keyed `namespace.method`, or by the bare method
+ * name for a `new ApiNamespace(...)` in the entry that no binding names (built
+ * behind a helper). Look a method up with {@link MethodTypes.of}.
+ */
+export class MethodTypes extends Map<string, MethodTypeInfo> {
+	/** The served exports the type checker resolved to a value: their methods are keyed by export name, or have no types. */
+	readonly resolvedExports = new Set<string>();
+
+	/**
+	 * The types of `method` on the namespace exported as `namespace`. Falls back to the
+	 * bare key only when the checker did not resolve the export: for one it did, a bare
+	 * key is a guess that may be another namespace's method with the same name (#445).
+	 */
+	of(namespace: string, method: string): MethodTypeInfo | undefined {
+		return this.get(`${namespace}.${method}`) ?? (this.resolvedExports.has(namespace) ? undefined : this.get(method));
+	}
+}
+
+/**
  * Public so `generate-spec.ts` and any future emitter can share the same
  * vocabulary. Spelt as a single token to avoid hyphenation surprises in
  * JSDoc parsers.
@@ -398,8 +417,8 @@ export const TYPE_NAME_HINT = 'x-blocks-type-name';
 export function extractMethodTypes(
 	sourcePath: string,
 	exportNames?: ReadonlySet<string>,
-): Map<string, MethodTypeInfo> {
-	const result = new Map<string, MethodTypeInfo>();
+): MethodTypes {
+	const result = new MethodTypes();
 	const absPath = resolve(sourcePath);
 
 	// Find tsconfig.json by walking up from the source file
@@ -441,9 +460,9 @@ export function extractMethodTypes(
 function extractFromProgram(
 	program: ts.Program,
 	absPath: string,
-	result: Map<string, MethodTypeInfo>,
+	result: MethodTypes,
 	exportNames: ReadonlySet<string> | undefined,
-): Map<string, MethodTypeInfo> {
+): MethodTypes {
 	const checker = program.getTypeChecker();
 	const sourceFile = program.getSourceFile(absPath);
 	if (!sourceFile) {
@@ -531,8 +550,8 @@ function extractFromProgram(
 			// added here always wins for an attributable namespace, and the bare
 			// entry never influences the emitted schema (a regression test asserts
 			// this under a name collision). The #498 bare-name fallback is retained
-			// on purpose — it's the last resort for namespaces neither this pass nor the
-			// third can attribute (deeper indirection), so it is NOT redundant.
+			// on purpose — it's the last resort for namespaces the type checker cannot
+			// resolve (see `MethodTypes.of`), so it is NOT redundant.
 			if (ts.isObjectBindingPattern(decl.name) || ts.isArrayBindingPattern(decl.name)) {
 				attributeBindingPattern(decl.name);
 			}
@@ -557,6 +576,9 @@ function extractFromProgram(
 		// A rest binding is never a namespace (see `attributeBindingPattern`).
 		const declaration = target.valueDeclaration;
 		if (declaration && ts.isBindingElement(declaration) && declaration.dotDotDotToken) continue;
+		// Its methods are keyed `${exportName}.…` from here on, or not at all: a bare key
+		// is not this export's (see `MethodTypes.of`).
+		result.resolvedExports.add(exportName);
 		// Keys the passes above filed under this name are this export's only when it is
 		// the binding they read: declared in this file, under this name. Otherwise they
 		// describe another binding (`const orders = …; export { remote as orders }`),
