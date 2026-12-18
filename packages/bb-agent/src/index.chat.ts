@@ -643,7 +643,17 @@ export function createChat(options: CreateChatOptions): ChatController {
 			refresh: options.refresh ? () => options.refresh!(channelId) : undefined,
 		});
 		activeStream = stream;
-		await stream.established;
+		try {
+			await stream.established;
+		} catch (err) {
+			if (activeStream === stream) throw err; // A real attach failure for the current turn.
+		}
+		// Teardown can win the await, whether the transport rejects or confirms late.
+		// Don't submit an abandoned turn or send failure callbacks to a destroyed chat.
+		if (activeStream !== stream) {
+			if (!destroyed && !activeStream) setLoading(false);
+			return;
+		}
 
 		if (typeof input === 'string') {
 			await transport.run({ channelId, conversationId: id, message: input });
