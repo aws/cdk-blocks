@@ -70,6 +70,16 @@ export function fileBucketTests(getApi: () => typeof apiType) {
       assert.ok(paths[1].endsWith('b.txt'));
     });
 
+    test('FileBucket - scan lists nested and Unicode keys in S3 byte order', async () => {
+      const api = getApi();
+      const prefix = `scan-order-${Date.now().toString(36)}/`;
+      const suffixes = ['a/b', '\u{10000}', 'a-c', '\uE000', 'A-root'];
+      for (const suffix of suffixes) await api.filePut(`${prefix}${suffix}`, 'data');
+
+      const files = await api.fileScan(prefix);
+      assert.deepStrictEqual(files.map((file) => file.path), ['A-root', 'a-c', 'a/b', '\uE000', '\u{10000}'].map((suffix) => `${prefix}${suffix}`));
+    });
+
     test('FileBucket - scan with prefix filters results', async () => {
       const api = getApi();
       const uid = Date.now().toString(36);
