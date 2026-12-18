@@ -386,8 +386,19 @@ export const TYPE_NAME_HINT = 'x-blocks-type-name';
  *
  * Uses `ts.createProgram` to resolve imports and infer return types.
  * Falls back to AST-only parsing if program creation fails.
+ *
+ * Also describes the variables the entry module exports — declared in it,
+ * re-exported from another file, or renamed — keyed by their export name.
+ *
+ * @param exportNames - The exports to describe under their export name (the
+ *   namespaces the app serves); every exported variable when omitted.
+ * @throws When the file is not part of the TypeScript program (a JavaScript entry
+ *   without `allowJs`).
  */
-export function extractMethodTypes(sourcePath: string): Map<string, MethodTypeInfo> {
+export function extractMethodTypes(
+	sourcePath: string,
+	exportNames?: ReadonlySet<string>,
+): Map<string, MethodTypeInfo> {
 	const result = new Map<string, MethodTypeInfo>();
 	const absPath = resolve(sourcePath);
 
@@ -419,8 +430,9 @@ export function extractMethodTypes(sourcePath: string): Map<string, MethodTypeIn
 	program = extended.program;
 	defaultInstantiations = extended.defaults;
 	finishedSchemas = new Map();
+	undescribed = new Set();
 	try {
-		return extractFromProgram(program, absPath, result);
+		return extractFromProgram(program, absPath, result, exportNames);
 	} finally {
 		defaultInstantiations = undefined;
 	}
@@ -430,10 +442,15 @@ function extractFromProgram(
 	program: ts.Program,
 	absPath: string,
 	result: Map<string, MethodTypeInfo>,
+	exportNames: ReadonlySet<string> | undefined,
 ): Map<string, MethodTypeInfo> {
 	const checker = program.getTypeChecker();
 	const sourceFile = program.getSourceFile(absPath);
-	if (!sourceFile) return result;
+	if (!sourceFile) {
+		throw new Error(
+			'the entry file is not part of the TypeScript program; a JavaScript entry needs "allowJs" in tsconfig.json',
+		);
+	}
 
 	// Find new ApiNamespace(scope, label, handler) and extract methods using the type checker
 	ts.forEachChild(sourceFile, function visit(node) {
@@ -514,8 +531,8 @@ function extractFromProgram(
 			// added here always wins for an attributable namespace, and the bare
 			// entry never influences the emitted schema (a regression test asserts
 			// this under a name collision). The #498 bare-name fallback is retained
-			// on purpose — it's the last resort for namespaces this pass still can't
-			// attribute (default exports, deeper indirection), so it is NOT redundant.
+			// on purpose — it's the last resort for namespaces neither this pass nor the
+			// third can attribute (deeper indirection), so it is NOT redundant.
 			if (ts.isObjectBindingPattern(decl.name) || ts.isArrayBindingPattern(decl.name)) {
 				attributeBindingPattern(decl.name);
 			}
@@ -529,9 +546,12 @@ function extractFromProgram(
 	// `import { orders } from './orders.js'; export { orders }` and a rename
 	// (`export { orders as shop }`). The checker resolves each export to the variable
 	// it names; only a variable or a default-exported expression can hold a namespace.
+	// An entry may re-export other values (`export * from './schemas.js'`), whose
+	// methods are costly to describe and never read: `exportNames` leaves them out.
 	const moduleSymbol = checker.getSymbolAtLocation(sourceFile);
 	for (const exported of moduleSymbol ? checker.getExportsOfModule(moduleSymbol) : []) {
 		const exportName = exported.getName();
+		if (exportNames && !exportNames.has(exportName)) continue;
 		const target = exported.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(exported) : exported;
 		if (!(target.flags & (ts.SymbolFlags.Variable | ts.SymbolFlags.Property))) continue;
 		// A rest binding is never a namespace (see `attributeBindingPattern`).
@@ -782,8 +802,9 @@ function extractMethodsFromResolvedType(
 		// Skip internal symbols and the marker
 		if (propName.startsWith('_') || propName === 'Symbol(blocks:ApiNamespace)') continue;
 		const key = namespaceName ? `${namespaceName}.${propName}` : propName;
-		// Don't overwrite methods already found by the AST walk
-		if (result.has(key)) continue;
+		// Don't overwrite methods already found by the AST walk, nor describe again
+		// (and warn again about) one whose description failed.
+		if (result.has(key) || undescribed.has(key)) continue;
 
 		const info = describeOrWarn(key, (): MethodTypeInfo | undefined => {
 			const propType = checker.getTypeOfSymbol(prop);
@@ -1060,6 +1081,8 @@ function cutSchema(): JsonSchema {
  * goes in: a cut depends on where the type was reached from.
  */
 let finishedSchemas = new Map<ts.Type, { schema: JsonSchema; warnings: [string, string][] }>();
+/** The methods {@link describeOrWarn} warned about in this run, so a later pass does not report them again. */
+let undescribed = new Set<string>();
 /** The named types being converted whose schema a cut below them made path-dependent. */
 const taintedFrames: boolean[] = [];
 /**
@@ -1146,6 +1169,7 @@ export function describeOrWarn<T>(method: string, describe: () => T | undefined)
 		return describe();
 	} catch (e) {
 		if (e instanceof CodegenTagError) throw e;
+		undescribed.add(method);
 		console.warn(
 			`[blocks] Could not describe the types of ${method} (${e instanceof Error ? e.message : String(e)}); the OpenRPC spec describes it as unknown.`,
 		);

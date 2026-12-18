@@ -342,7 +342,11 @@ export async function generateSpec(
 	let typesRead = true;
 	try {
 		if (!tsExtractor.ok) throw tsExtractor.error;
-		tsTypes = tsExtractor.module.extractMethodTypes(foundationPath);
+		// Only the namespaces the app serves: an entry may export other values too.
+		const served = Object.keys(backend).filter(
+			(name) => typeof (backend[name] as any)?.[API_NAMESPACE_MARKER] === 'string',
+		);
+		tsTypes = tsExtractor.module.extractMethodTypes(foundationPath, new Set(served));
 	} catch (e) {
 		typesRead = false;
 		// A misused codegen tag is the author's to fix, not a reason to emit `unknown`.
@@ -419,10 +423,11 @@ export async function generateSpec(
 			// name for entries the extractor couldn't attribute to a namespace.
 			// Qualified keys stop two namespaces that share a method name (e.g.
 			// widgets.create / subscriptions.create) from cross-assigning schemas.
-			// The extractor keys every export of the entry file by its export name,
-			// so the bare key is used only for a namespace whose export the type
-			// checker cannot resolve to a typed value — two of those sharing a method
-			// name could still overwrite each other here (same class as #445).
+			// The extractor keys every served export of the entry file by its export
+			// name, so the bare key is used only for a method it has no qualified
+			// entry for: its namespace's export does not resolve to a typed value,
+			// or its description failed — two of those sharing a method name could
+			// still overwrite each other here (same class as #445).
 			const tsInfo = tsTypes.get(qualifiedName) ?? tsTypes.get(methodName);
 
 			// `@blocksSkipCodegen` is a JSDoc tag the customer puts on a method
