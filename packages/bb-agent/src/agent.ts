@@ -1,9 +1,9 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { Scope, registerSdkIdentifiers, getSdkIdentifiers, isWireSafeError } from '@aws-cdk-blocks/core';
+import { Scope, registerSdkIdentifiers, getSdkIdentifiers, isBlocksError, isWireSafeError } from '@aws-cdk-blocks/core';
 import type { ScopeParent } from '@aws-cdk-blocks/core';
-import { KVStore } from '@aws-cdk-blocks/bb-kv-store';
+import { KVStore, KVStoreErrors } from '@aws-cdk-blocks/bb-kv-store';
 import { Realtime } from '@aws-cdk-blocks/bb-realtime';
 import { FileBucket } from '@aws-cdk-blocks/bb-file-bucket';
 import { Logger } from '@aws-cdk-blocks/bb-logger';
@@ -13,14 +13,15 @@ import type { ChildLogger } from '@aws-cdk-blocks/bb-logger';
 import type { Agent as StrandsAgent, SnapshotStorage } from '@strands-agents/sdk';
 import type { z } from 'zod';
 import { createStrandsModel, checkModelHealth } from './model-factory.js';
-import { type messageSchema, type conversationSchema, agentStreamChunkSchema, conversationsTableOptions, messagesTableOptions } from './schemas.js';
-import type { AgentConfig, AgentStreamChunk, AgentStreamResult, StreamOptions, Message, Conversation, TokenUsage, ConversationManagerConfig, ModelConfig, JSONValue, InterruptResponse, DefaultToolContext, AgentTool, ToolDefinition, ToolHandlerArgs, CannedToolHints } from './types.js';
+import { type messageSchema, type conversationSchema, type runRecordSchema, agentStreamChunkSchema, conversationsTableOptions, messagesTableOptions, runStatusValues, runsTableOptions } from './schemas.js';
+import type { AgentConfig, AgentStreamChunk, AgentStreamResult, StreamOptions, Message, Conversation, TokenUsage, ConversationManagerConfig, ModelConfig, JSONValue, InterruptResponse, DefaultToolContext, AgentTool, ToolDefinition, ToolHandlerArgs, CannedToolHints, AgentRun, AgentRunCause, AgentRunSummary, ListRunsOptions, ListRunsResult, SubmitOptions, SubmitResult } from './types.js';
+import { DEFAULT_LIST_RUNS_LIMIT, DEFAULT_RUN_OWNER, FINAL_WRITE_BACKOFF_MS, isRunId, MAX_LIST_RUNS_LIMIT, MAX_RUN_KEY_LENGTH, MAX_RUN_PAYLOAD_BYTES, MAX_RUN_TIMEOUT_MINUTES, RESERVED_OWNER_PREFIX, resolveRunsConfig, runIdFor, runPayloadHash, runResultKey, runSessionId, RUN_RETENTION_MS, withoutUndefined, type ResolvedRunsConfig } from './runs.js';
 import { AgentErrors, agentErrorFromChunk, blocksAgentError, brandedModelUnavailableMessage, classifyModelAccessError, InterruptError, walkCauseChain } from './errors.js';
 import { createUntrustedNonce, untrustedDataInstructions, wrapUntrustedToolError, wrapUntrustedToolOutput } from './untrusted.js';
 import { TurnOutcomes } from './turn-outcomes.js';
 import { BB_NAME, BB_VERSION } from './version.js';
 import { monotonicFactory, ulid } from 'ulid';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 /**
  * A single agent turn to dispatch (initial message or HITL resume). Passed to
@@ -50,7 +51,120 @@ export interface AgentTurnPayload<TContext = DefaultToolContext> {
 	 * older caller, in which case no outcome is recorded.
 	 */
 	dispatchId?: string;
+	/**
+	 * Set when the turn is a headless run (`submit()`): the run record to claim and report to. Such
+	 * a turn publishes nothing to Realtime and persists no conversation messages; its outcome goes
+	 * to the run record and the session bucket. `channelId` and `userId` are placeholders then.
+	 */
+	run?: { runId: string; attempt: number };
 }
+
+/**
+ * Placeholder user of a run's turn payload. A run has no user: it publishes no chunks and keeps
+ * no conversation, so the payload's `userId` is never used for scoping.
+ */
+const RUN_PRINCIPAL = 'bb-agent.run';
+
+/** A run record as stored in the `runs` KVStore. */
+type RunRecord = z.infer<typeof runRecordSchema>;
+
+/** Final statuses: a run in one of them is never changed again. */
+const TERMINAL_RUN_STATUSES: ReadonlySet<RunRecord['status']> = new Set(['succeeded', 'failed', 'stopped', 'cancelled']);
+
+/** The `runs` KVStore. */
+type RunsStore = KVStore<z.input<typeof runRecordSchema>, RunRecord, (typeof runsTableOptions)['key'], (typeof runsTableOptions)['indexes']>;
+
+/** When a run record expires: {@link RUN_RETENTION_MS} after the run was submitted, on every write of it. */
+function runExpiry(record: { createdAt: number }): Date {
+	return new Date(record.createdAt + RUN_RETENTION_MS);
+}
+
+/** Throws InvalidUsage unless an optional run key (of `method`) is a string of 1 to MAX_RUN_KEY_LENGTH characters. */
+function assertRunKey(name: string, value: unknown, method = 'submit'): void {
+	if (value === undefined) return;
+	if (typeof value !== 'string' || value.length < 1 || value.length > MAX_RUN_KEY_LENGTH) {
+		throw blocksAgentError(AgentErrors.InvalidUsage, `${method}() ${name} must be a string of 1 to ${MAX_RUN_KEY_LENGTH} characters.`);
+	}
+}
+
+/**
+ * The stored owner of `owner` (see DEFAULT_RUN_OWNER). Throws InvalidUsage for a malformed owner,
+ * or one in the reserved `bb-agent.` namespace, which would name the default owner's partition.
+ */
+function resolveRunOwner(owner: unknown, method: string): string {
+	assertRunKey('owner', owner, method);
+	if (owner === undefined) return DEFAULT_RUN_OWNER;
+	if ((owner as string).startsWith(RESERVED_OWNER_PREFIX)) {
+		throw blocksAgentError(AgentErrors.InvalidUsage, `${method}() owner must not start with '${RESERVED_OWNER_PREFIX}': that prefix is reserved.`);
+	}
+	return owner as string;
+}
+
+/** Parse stored JSON of a run (`what` names it in the error), or throw RunDataCorrupt. */
+function parseRunJson<T>(text: string, what: string, runId: string): T {
+	try {
+		return JSON.parse(text) as T;
+	} catch {
+		throw blocksAgentError(AgentErrors.RunDataCorrupt, `The stored ${what} of run ${runId} is not valid JSON.`);
+	}
+}
+
+/** How often a run state change re-reads and retries after losing a conditional write to another writer. */
+const RUN_TRANSITION_ATTEMPTS = 3;
+
+/** Result of {@link AgentBase.transitionRun}. */
+interface RunTransition {
+	/** The record as written, or as last read; null when there is no record. */
+	record: RunRecord | null;
+	/** Whether this call wrote the record. */
+	written: boolean;
+}
+
+/**
+ * How a turn ended, returned by runAgent. A streamed turn has already published its terminal chunk;
+ * a run turn reports the outcome to its run record instead (see executeRun).
+ */
+type TurnOutcome =
+	| { kind: 'done'; text: string; usage?: TokenUsage; structuredOutput?: unknown }
+	| { kind: 'interrupt'; text: string; usage?: TokenUsage }
+	| { kind: 'capped'; text: string; usage?: TokenUsage; reason: string }
+	| { kind: 'cancelled'; text: string; usage?: TokenUsage };
+
+/** What runAgent needs to run a headless run's turn instead of a streamed one. */
+interface RunTurnOptions {
+	/** Strands session of the run's `sessionKey`; none means an empty, unsaved session. */
+	sessionId?: string;
+	/** Aborted on cancel, timeout or a lost record; the turn then ends with stopReason 'cancelled'. */
+	signal: AbortSignal;
+	/** `AgentConfig.runs.outputSchema`, passed to Strands for this invocation only. */
+	structuredOutputSchema?: z.ZodType;
+	/**
+	 * Called at every step boundary of the loop (before each model call, before and after each tool
+	 * call). It reads the run record at most every {@link RUN_CANCEL_CHECK_MS} and aborts `signal`
+	 * when the run was cancelled (see executeRun). Resolves to why the turn stops once `signal` is
+	 * aborted (for any cause: cancel, timeout or a lost record), otherwise to undefined.
+	 */
+	checkCancel?: () => Promise<string | undefined>;
+}
+
+/**
+ * Least time between two reads of the run record by a run's step-boundary cancel check. Bounds the
+ * reads of a turn with many fast steps to about one per second, while a cancel from another process
+ * still lands within about a second of a step boundary (a cancel in the same process lands at once,
+ * see {@link localRuns}).
+ */
+const RUN_CANCEL_CHECK_MS = 1000;
+
+/**
+ * Runs executing in this process, by run id, with the claim they run under and how to abort them.
+ * Lets cancelRun() stop a run at once when the run executes where cancelRun() is called (locally,
+ * or in the same container), instead of at its next read of the record. Entries are removed when
+ * the run ends.
+ */
+const localRuns = new Map<string, { claimId: string; abort: () => void }>();
+
+/** Longest `error` stored for a run that `runs.checkOutput` rejected. */
+const MAX_OUTPUT_ERROR_LENGTH = 500;
 
 /**
  * Mints conversation message ids. `getConversation()` returns messages in `messageId` order, and a
@@ -255,6 +369,10 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 		z.infer<typeof messageSchema>,
 		(typeof messagesTableOptions)['key']
 	>;
+	/** Headless run records. Created only when `AgentConfig.runs` is set. */
+	private runs?: RunsStore;
+	/** `AgentConfig.runs` with its defaults resolved. Set together with {@link runs}. */
+	private runsConfig?: ResolvedRunsConfig;
 	/** Realtime pub/sub — streams chunks to browser. */
 	private rt: InstanceType<typeof Realtime>;
 	/** Which model provider to use. */
@@ -319,6 +437,13 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 			this.messages = new KVStore(this, 'messages', messagesTableOptions);
 		}
 
+		// Headless runs (submit/getRun/cancelRun) are opt-in: the table exists only with `runs` set,
+		// under the same id as in index.cdk.ts so both layers derive the same table name.
+		if (config.runs) {
+			this.runsConfig = resolveRunsConfig(config.runs);
+			this.runs = new KVStore(this, 'runs', runsTableOptions);
+		}
+
 		this.rt = new Realtime(this, 'rt', {
 			namespaces: {
 				chunks: Realtime.namespace(agentStreamChunkSchema),
@@ -331,6 +456,9 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 		}
 		if (this.messages) {
 			identifiers.messagesTableName = getSdkIdentifiers(this.messages).tableName;
+		}
+		if (this.runs) {
+			identifiers.runsTableName = getSdkIdentifiers(this.runs).tableName;
 		}
 		identifiers.sessionBucketName = getSdkIdentifiers(this.sessionBucket).bucketName;
 		identifiers.realtimeWsUrl = getSdkIdentifiers(this.rt).wsUrl;
@@ -375,6 +503,11 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 		// A request that reaches the runtime without a userId: refused for `sessionScope: 'user'`
 		// (as stream()/resume() refuse it), since 'anonymous' would put every such turn in one scope.
 		const userId = payload.userId ?? 'anonymous';
+		// A headless run has no user and no channel: it reports to its run record instead.
+		if (payload.run) {
+			await this.executeRun(payload.run, payload.message, payload.context);
+			return;
+		}
 		try {
 			this.assertUserIdForUserScope(payload.userId, 'invokeTurn');
 			channel = this.chunksChannel(payload.channelId, userId);
@@ -493,11 +626,18 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 	 * @param interruptResponses - approval responses when resuming a turn paused on a HITL interrupt
 	 * @param context - per-call tool context, threaded to tool handlers via Strands invocationState
 	 * @param dispatchId - id the terminal chunk is recorded under for complete() (see {@link publishTerminal})
+	 * @param run - set for a headless run's turn: publishes nothing, uses the run's session, cancel signal and output schema
+	 * @returns how the turn ended, for a run's record (a streamed turn has published it already)
 	 */
-	private async runAgent(message: string, conversationId: string | undefined, channelId: string, userId: string, interruptResponses?: Array<{ interruptId: string; response: string }>, context?: TContext, dispatchId?: string): Promise<void> {
+	private async runAgent(message: string, conversationId: string | undefined, channelId: string, userId: string, interruptResponses?: Array<{ interruptId: string; response: string }>, context?: TContext, dispatchId?: string, run?: RunTurnOptions): Promise<TurnOutcome> {
 		const { InterruptResponseContent, ModelStreamUpdateEvent, BeforeModelCallEvent, BeforeToolCallEvent, AfterToolCallEvent, AgentResultEvent } = await loadStrands();
-		const strandsAgent = await this.createStrandsAgent(conversationId ? this.sessionIdFor(conversationId, userId) : undefined, context);
+		const sessionId = run ? run.sessionId : conversationId ? this.sessionIdFor(conversationId, userId) : undefined;
+		const strandsAgent = await this.createStrandsAgent(sessionId, context);
 		const startTime = Date.now();
+		// A headless run streams nothing: nobody subscribes to its turn, and its outcome goes to the
+		// run record (see executeRun). Every chunk publish of the turn goes through these two.
+		const publish = (chunk: AgentStreamChunk): Promise<void> => (run ? Promise.resolve() : this.rt.publish('chunks', channelId, chunk));
+		const terminal = (chunk: AgentStreamChunk): Promise<void> => (run ? Promise.resolve() : this.publishTerminal(channelId, dispatchId, chunk));
 
 		// Runaway-protection caps (see AgentConfig.maxLlmCalls / maxToolIterations).
 		// Enforced by counting Strands' hooks and cancelling the agent once a cap is
@@ -563,6 +703,23 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 				strandsAgent.cancel();
 			}
 		});
+		// A headless run checks for a cancel at every step boundary, not only on its heartbeat, so a
+		// short run can be cancelled too. The check aborts `run.signal`; Strands then stops at its next
+		// cancellation point (the model stream, or the top of the next cycle). A model call is not
+		// cancelled through `event.cancel`, which Strands would turn into an assistant reply that ends
+		// the turn normally. A tool call that has not started is skipped through `event.cancel`; a
+		// tool call in progress still finishes.
+		if (run?.checkCancel) {
+			const checkCancel = run.checkCancel;
+			const signal = run.signal;
+			strandsAgent.addHook(BeforeModelCallEvent, async () => { await checkCancel(); });
+			strandsAgent.addHook(BeforeToolCallEvent, async (event) => {
+				const reason = await checkCancel();
+				// The real abort cause (a deadline or a lost claim aborts too), not always a cancel.
+				if (signal.aborted && !event.cancel) event.cancel = reason ?? 'Run stopped';
+			});
+			strandsAgent.addHook(AfterToolCallEvent, async () => { await checkCancel(); });
+		}
 
 		// Only persist user message on initial path (not resume)
 		if (!interruptResponses && conversationId && this.messages) {
@@ -573,6 +730,8 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 		let usage: TokenUsage | undefined;
 		let blockBuffer = '';
 		let interrupted = false;
+		let stopReason: string | undefined;
+		let structuredOutput: unknown;
 		// toolUseIds of calls a hook cancelled before they ran (see the BeforeToolCallEvent branch).
 		const cancelledToolUseIds = new Set<string>();
 		const isBlockMode = this.config.streamingMode !== 'token';
@@ -586,18 +745,24 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 		// Thread the per-call context through Strands invocationState so it reaches
 		// tool callbacks and the interrupt hook (see createStrandsAgent).
 		const invocationState = { [TOOL_CONTEXT_KEY]: context ?? {} };
+		// A run can be cancelled from outside (cancelRun, its timeout), and may ask for a structured result.
+		const streamOptions = {
+			invocationState,
+			...(run && { cancelSignal: run.signal }),
+			...(run?.structuredOutputSchema && { structuredOutputSchema: run.structuredOutputSchema }),
+		};
 		try {
-			for await (const event of strandsAgent.stream(input, { invocationState })) {
+			for await (const event of strandsAgent.stream(input, streamOptions)) {
 				if (event instanceof ModelStreamUpdateEvent) {
 					if (event.event.type === 'modelContentBlockDeltaEvent' && event.event.delta.type === 'textDelta') {
 						fullText += event.event.delta.text;
 						if (isBlockMode) {
 							blockBuffer += event.event.delta.text;
 						} else {
-							await this.rt.publish('chunks', channelId, { type: 'text-delta', text: event.event.delta.text });
+							await publish({ type: 'text-delta', text: event.event.delta.text });
 						}
 					} else if (isBlockMode && event.event.type === 'modelContentBlockStopEvent' && blockBuffer) {
-						await this.rt.publish('chunks', channelId, { type: 'text-delta', text: blockBuffer });
+						await publish({ type: 'text-delta', text: blockBuffer });
 						blockBuffer = '';
 					}
 				} else if (event instanceof BeforeToolCallEvent) {
@@ -610,7 +775,7 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 						cancelledToolUseIds.add(event.toolUse.toolUseId);
 					} else {
 						cancelledToolUseIds.delete(event.toolUse.toolUseId);
-						await this.rt.publish('chunks', channelId, { type: 'tool-call', toolName: event.toolUse.name, input: event.toolUse.input });
+						await publish({ type: 'tool-call', toolName: event.toolUse.name, input: event.toolUse.input });
 					}
 					// History keeps the paired tool-call/tool-result rows for a cancelled call too: the
 					// tool-result row records the denial for audit (see the README's HITL row sequence).
@@ -619,7 +784,7 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 					}
 				} else if (event instanceof AfterToolCallEvent) {
 					if (!cancelledToolUseIds.has(event.toolUse.toolUseId)) {
-						await this.rt.publish('chunks', channelId, { type: 'tool-result', toolName: event.toolUse.name });
+						await publish({ type: 'tool-result', toolName: event.toolUse.name });
 					}
 					if (conversationId && this.messages) {
 						await this.saveMessage({ conversationId, messageId: nextMessageId(), role: 'tool-result' as const, content: '', contentType: 'text' as const, userId, createdAt: Date.now(), metadata: JSON.stringify({ toolName: event.toolUse.name, toolOutput: event.result?.content }) });
@@ -627,12 +792,14 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 				} else if (event instanceof AgentResultEvent) {
 					const u = event.result.metrics?.toJSON()?.accumulatedUsage;
 					if (u) usage = { inputTokens: u.inputTokens, outputTokens: u.outputTokens, totalTokens: u.totalTokens };
+					stopReason = event.result.stopReason;
+					structuredOutput = event.result.structuredOutput;
 					// Check if agent was interrupted
 					if (event.result.stopReason === 'interrupt' && event.result.interrupts?.length) {
 						interrupted = true;
 						// Flush partial block buffer before publishing interrupt
 						if (blockBuffer) {
-							await this.rt.publish('chunks', channelId, { type: 'text-delta', text: blockBuffer });
+							await publish({ type: 'text-delta', text: blockBuffer });
 							blockBuffer = '';
 						}
 						const pendingInterrupts = event.result.interrupts.map(i => ({ id: i.id, name: i.name, reason: i.reason }));
@@ -643,7 +810,7 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 							await this.saveMessage({ conversationId, messageId: nextMessageId(), role: 'interrupt' as const, content: '', contentType: 'text' as const, userId, createdAt: Date.now(), metadata: JSON.stringify({ interrupts: pendingInterrupts }) });
 						}
 						// Publish interrupt chunk with pending approvals
-						await this.publishTerminal(channelId, dispatchId, {
+						await terminal({
 							type: 'interrupt',
 							interrupts: pendingInterrupts,
 						});
@@ -653,14 +820,14 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 		} catch (err) {
 			// Flush partial block buffer so client gets whatever text was generated before the error
 			if (blockBuffer) {
-				await this.rt.publish('chunks', channelId, { type: 'text-delta', text: blockBuffer });
+				await publish({ type: 'text-delta', text: blockBuffer });
 				blockBuffer = '';
 			}
 			throw err;
 		}
 		// Normal flush (stream completed successfully)
 		if (blockBuffer) {
-			await this.rt.publish('chunks', channelId, { type: 'text-delta', text: blockBuffer });
+			await publish({ type: 'text-delta', text: blockBuffer });
 		}
 
 		const latencyMs = Date.now() - startTime;
@@ -686,12 +853,17 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 				// 'tool-result', so no dangling tool_use is left behind for the next turn.
 				await this.saveMessage({ conversationId, messageId: nextMessageId(), role: 'assistant' as const, content: fullText, contentType: 'text' as const, userId, createdAt: Date.now(), metadata: JSON.stringify({ error: stoppedError, latencyMs }) });
 			}
-			await this.publishTerminal(channelId, dispatchId, { type: 'error', error: stoppedError });
-			return;
+			await terminal({ type: 'error', error: stoppedError });
+			return { kind: 'capped', text: fullText, usage, reason: stoppedError };
 		}
 
 		// If interrupted, don't persist final message or publish done — agent is paused
-		if (interrupted) return;
+		if (interrupted) return { kind: 'interrupt', text: fullText, usage };
+
+		// Only a run passes a cancel signal, so only a run's turn ends 'cancelled' without a cap: its
+		// caller decides what the cancellation means (see executeRun). A streamed turn keeps the
+		// earlier behavior below.
+		if (run && stopReason === 'cancelled') return { kind: 'cancelled', text: fullText, usage };
 
 		if (conversationId && this.messages) {
 			await this.saveMessage({ conversationId, messageId: nextMessageId(), role: 'assistant' as const, content: fullText, contentType: 'text' as const, userId, createdAt: Date.now(), metadata: JSON.stringify({ usage, latencyMs }) });
@@ -705,7 +877,8 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 			}
 		}
 
-		await this.publishTerminal(channelId, dispatchId, { type: 'done', text: fullText, usage });
+		await terminal({ type: 'done', text: fullText, usage });
+		return { kind: 'done', text: fullText, usage, structuredOutput };
 	}
 
 	private async createStrandsAgent(sessionId?: string, fallbackContext?: TContext): Promise<StrandsAgent> {
@@ -1372,6 +1545,670 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 		if (toDelete.length > 0) await this.messages.deleteBatch(toDelete);
 		// Delete agent session data
 		await this.snapshotStorage.deleteSession({ sessionId: id });
+	}
+
+	/**
+	 * Submit a headless run: one agent turn that runs without a client streaming it. Returns once
+	 * the run is recorded and handed to the runtime; read its progress and result with
+	 * {@link getRun}, and stop it with {@link cancelRun}. Requires `AgentConfig.runs`.
+	 *
+	 * The run executes where `stream()` turns execute (in-process locally, on the AgentCore Runtime on
+	 * AWS), publishes no chunks and keeps no conversation history. With `options.sessionKey`, runs
+	 * share one agent session; without it each run starts with an empty one. A tool that asks for
+	 * approval ends the run as `failed` with cause `'interrupt'`, since nobody can approve it.
+	 *
+	 * With `options.idempotencyKey`, repeated calls return the same `runId` and start only one run
+	 * (`created: false` for the repeats). Without it every call starts a new run. A repeat must send
+	 * the same `input` and `context`. A repeat that finds the run `failed` with cause `'lost'` or
+	 * `'dispatch'` (`retryable: true`) starts the run's next attempt and returns `created: true`,
+	 * up to `runs.maxAttempts` attempts (default 3).
+	 *
+	 * `options.owner` scopes the idempotency key and the session key: the same key under two owners
+	 * gives two runs and two sessions. It is stored with the run and is the partition
+	 * {@link listRuns} reads.
+	 *
+	 * Like any Agent method, this has no authorization of its own: an app that exposes it (or
+	 * `getRun()` / `cancelRun()`) through an API must check the caller itself. A run id is not a
+	 * secret once it has been handed to a client.
+	 *
+	 * @throws InvalidUsage when runs are not enabled, when `input` or the context (as JSON) is larger
+	 *   than 64 KiB, when the context is not JSON-serializable, when an option is out of range
+	 *   (`idempotencyKey` / `sessionKey` / `owner` 1 to 512 characters, `owner` not starting with
+	 *   `bb-agent.`, `timeoutMinutes` an integer 1 to 480), or when a repeat with the same
+	 *   `idempotencyKey` sends a different `input` or `context`.
+	 * @throws InvalidModelConfig when the agent declares a `toolContextSchema` and `options.context` doesn't match it.
+	 * @throws StreamFailed (on AWS) when the AgentCore Runtime can't be invoked. The run is then
+	 *   recorded as `failed` with cause `'dispatch'`.
+	 */
+	async submit(input: string, options?: SubmitOptions<TContext>): Promise<SubmitResult> {
+		const runs = this.requireRuns('submit');
+		if (typeof input !== 'string') throw blocksAgentError(AgentErrors.InvalidUsage, 'submit() input must be a string.');
+		if (Buffer.byteLength(input, 'utf8') > MAX_RUN_PAYLOAD_BYTES) {
+			throw blocksAgentError(AgentErrors.InvalidUsage, `submit() input must be at most ${MAX_RUN_PAYLOAD_BYTES} bytes (UTF-8). Put large documents in a FileBucket and pass a reference.`);
+		}
+		const owner = resolveRunOwner(options?.owner, 'submit');
+		assertRunKey('idempotencyKey', options?.idempotencyKey);
+		assertRunKey('sessionKey', options?.sessionKey);
+		const timeoutMinutes = options?.timeoutMinutes;
+		if (timeoutMinutes !== undefined && (!Number.isInteger(timeoutMinutes) || timeoutMinutes < 1 || timeoutMinutes > MAX_RUN_TIMEOUT_MINUTES)) {
+			throw blocksAgentError(AgentErrors.InvalidUsage, `submit() timeoutMinutes must be an integer from 1 to ${MAX_RUN_TIMEOUT_MINUTES}, got ${String(timeoutMinutes)}.`);
+		}
+		const context = this.resolveContext(options?.context);
+		let contextJson: string | undefined;
+		try {
+			contextJson = context === undefined ? undefined : JSON.stringify(context);
+		} catch {
+			throw blocksAgentError(AgentErrors.InvalidUsage, 'submit() context must be JSON-serializable: it is stored with the run and sent to the runtime as JSON.');
+		}
+		if (contextJson !== undefined && Buffer.byteLength(contextJson, 'utf8') > MAX_RUN_PAYLOAD_BYTES) {
+			throw blocksAgentError(AgentErrors.InvalidUsage, `submit() context must be at most ${MAX_RUN_PAYLOAD_BYTES} bytes as JSON.`);
+		}
+		// Hashed after the JSON round trip, so the hash covers what is stored and sent.
+		const payloadHash = runPayloadHash(input, contextJson === undefined ? undefined : JSON.parse(contextJson));
+
+		const runId = runIdFor(owner, options?.idempotencyKey);
+		let attempt = 1;
+		const createdAt = Date.now();
+		const record: RunRecord = withoutUndefined({
+			runId,
+			owner,
+			idempotencyKey: options?.idempotencyKey,
+			sessionKey: options?.sessionKey,
+			input,
+			context: contextJson,
+			payloadHash,
+			status: 'queued' as const,
+			attempt,
+			createdAt,
+			queuedAt: createdAt,
+			updatedAt: createdAt,
+			deadlineAt: timeoutMinutes === undefined ? undefined : createdAt + timeoutMinutes * 60_000,
+			cancelRequested: false,
+		});
+		try {
+			await runs.put({ runId }, record, { ifNotExists: true, expiresAt: runExpiry(record) });
+		} catch (err) {
+			if (!isBlocksError(err, KVStoreErrors.ConditionalCheckFailed)) throw err;
+			// The idempotency key was used before: that submission's run is the answer, unless it
+			// died of an infrastructure failure and has attempts left.
+			const next = await this.retryRun(runId, payloadHash);
+			if (next === 'missing') {
+				// The write saw a run that reads no longer see: past its retention, not yet deleted.
+				// Start a new run in its place.
+				if (!(await this.replaceExpiredRun(runId, record))) return { runId, created: false };
+			} else if (next === undefined) {
+				return { runId, created: false };
+			} else {
+				attempt = next;
+			}
+		}
+
+		try {
+			// The context crosses the wire as its JSON text's value, as for stream() (see dispatchTurn).
+			await this.dispatchTurn({ message: input, channelId: `run/${runId}`, userId: RUN_PRINCIPAL, context, run: { runId, attempt } });
+		} catch (err) {
+			// The runtime never got the run, so nothing will ever start it. Record that (a caller can
+			// submit again) instead of leaving it queued until getRun() reports it lost.
+			try {
+				const maxAttempts = this.runsConfig?.maxAttempts ?? 1;
+				await this.transitionRun(runId, (current) =>
+					current.status === 'queued' && current.attempt === attempt && current.claimId === undefined
+						? { status: 'failed', cause: 'dispatch', retryable: current.attempt < maxAttempts, error: this.runFailure(err).error, endedAt: Date.now() }
+						: null,
+				);
+			} catch (recordErr) {
+				this.log.error('Failed to record run dispatch failure', { runId, error: recordErr instanceof Error ? recordErr.message : String(recordErr) });
+			}
+			throw err;
+		}
+		return { runId, created: true };
+	}
+
+	/**
+	 * A repeated idempotent submit whose key's run is past its retention but not yet deleted by
+	 * DynamoDB: the write of the new run fails on the stored item while reads no longer see it.
+	 * Write `record` in its place and return true; false when a live run is the answer, or a
+	 * concurrent submit replaced the expired run first.
+	 */
+	private async replaceExpiredRun(runId: string, record: RunRecord): Promise<boolean> {
+		const runs = this.requireRuns('submit');
+		const stale = await runs.get({ runId }, { includeExpired: true });
+		// A live run (one a concurrent submit just wrote, say) is the answer to the repeat, never replaced.
+		if (stale && runExpiry(stale).getTime() > Date.now()) return false;
+		try {
+			if (stale) {
+				// Conditional writes still see the expired item, so match it exactly: a concurrent
+				// submit that replaced it first makes this write fail, and only that submit dispatches.
+				await runs.put({ runId }, record, {
+					ifFieldEquals: { createdAt: stale.createdAt, attempt: stale.attempt, status: stale.status, updatedAt: stale.updatedAt },
+					expiresAt: runExpiry(record),
+				});
+			} else {
+				// DynamoDB deleted it between the reads.
+				await runs.put({ runId }, record, { ifNotExists: true, expiresAt: runExpiry(record) });
+			}
+			return true;
+		} catch (err) {
+			if (!isBlocksError(err, KVStoreErrors.ConditionalCheckFailed)) throw err;
+			return false;
+		}
+	}
+
+	/**
+	 * A repeated idempotent submit: re-queue the run as its next attempt when it ended retryable
+	 * (`'lost'` or `'dispatch'`) with attempts left, and return that attempt; otherwise undefined
+	 * (the existing run is the answer), or `'missing'` when no live record is found (see
+	 * {@link replaceExpiredRun}). Throws InvalidUsage when the repeat's payload differs.
+	 */
+	private async retryRun(runId: string, payloadHash: string): Promise<number | 'missing' | undefined> {
+		const maxAttempts = this.runsConfig?.maxAttempts ?? 1;
+		const { record, written } = await this.transitionRun(runId, (current) => {
+			if (current.payloadHash !== payloadHash) return null;
+			if (!TERMINAL_RUN_STATUSES.has(current.status) || current.retryable !== true || current.attempt >= maxAttempts) return null;
+			// A run someone asked to cancel is never started again, whatever ended its last attempt.
+			if (current.cancelRequested) return null;
+			const now = Date.now();
+			// A fresh attempt: the outcome fields of the previous one are cleared (an `undefined` field
+			// is dropped from the stored record), and the attempt gets the run's timeout anew. The
+			// previous attempt's result key and runtime session are never reused (both carry the attempt).
+			return {
+				status: 'queued',
+				attempt: current.attempt + 1,
+				queuedAt: now,
+				// The timeout is measured from this attempt's queue time, which every attempt resets
+				// (createdAt never moves, so measuring from it would grow the timeout each retry).
+				deadlineAt: current.deadlineAt === undefined ? undefined : now + (current.deadlineAt - current.queuedAt),
+				cancelRequested: false,
+				claimId: undefined,
+				startedAt: undefined,
+				heartbeatAt: undefined,
+				endedAt: undefined,
+				cause: undefined,
+				error: undefined,
+				errorName: undefined,
+				retryable: undefined,
+				resultRef: undefined,
+				usage: undefined,
+			};
+		});
+		if (!record) return 'missing';
+		if (record.payloadHash !== payloadHash) {
+			throw blocksAgentError(AgentErrors.InvalidUsage, 'submit() idempotencyKey was already used with a different input or context.');
+		}
+		// Only the submit that wrote the new attempt dispatches it: a concurrent repeat that lost the
+		// conditional write reads the queued attempt and returns created: false.
+		return written ? record.attempt : undefined;
+	}
+
+	/**
+	 * The state of a headless run, with its `text` and `output` once it succeeded, or null when no
+	 * run has this id (including a malformed id, which is not looked up). Requires `AgentConfig.runs`.
+	 *
+	 * Detects runs that died: a running run without a heartbeat for `runs.lostAfterSeconds`, or a
+	 * queued run that did not start in that time, is recorded and returned as `failed` with cause
+	 * `'lost'` (`retryable: true` while it has attempts left). A run past its `timeoutMinutes` is
+	 * recorded as `stopped` with cause `'timeout'`. Otherwise the record is only read.
+	 *
+	 * A succeeded run whose stored result is gone is returned with `resultMissing: true` and no
+	 * `text` or `output`.
+	 *
+	 * Run records and results expire 30 days after the run was submitted.
+	 *
+	 * @throws InvalidUsage when runs are not enabled.
+	 * @throws RunDataCorrupt when the stored context or result of the run is not valid JSON.
+	 */
+	async getRun(runId: string): Promise<AgentRun | null> {
+		const runs = this.requireRuns('getRun');
+		if (!isRunId(runId)) return null;
+		let record = await runs.get({ runId }, { consistentRead: true });
+		if (!record) return null;
+		if (this.staleRunPatch(record, Date.now())) {
+			// Decided again on the record the write is conditioned on: a heartbeat may have landed since.
+			record = (await this.transitionRun(runId, (current) => this.staleRunPatch(current, Date.now()))).record ?? record;
+		}
+		return this.toAgentRun(record);
+	}
+
+	/**
+	 * Cancel a headless run, returning its state after the request, or null when no run has this id.
+	 * Requires `AgentConfig.runs`.
+	 *
+	 * A queued run is cancelled at once. A running run is marked `cancelRequested` and stops between
+	 * model and tool calls: a tool call in progress finishes first, and no further model or tool call
+	 * starts. The runner sees the request at once when it runs in this process (locally, or in the
+	 * same container), otherwise at its next step boundary (it reads the record at most once a
+	 * second) or heartbeat (`runs.heartbeatSeconds`), whichever comes first. The run then ends as
+	 * `cancelled`. A run whose turn finished before the runner saw the request records that turn's
+	 * outcome (for example `succeeded`) with `cancelRequested: true`.
+	 * A run that already ended is returned unchanged.
+	 *
+	 * @throws InvalidUsage when runs are not enabled, or when `runId` is not a run id.
+	 */
+	async cancelRun(runId: string): Promise<AgentRun | null> {
+		this.requireRuns('cancelRun');
+		if (!isRunId(runId)) throw blocksAgentError(AgentErrors.InvalidUsage, 'cancelRun() requires a run id returned by submit().');
+		const { record } = await this.transitionRun(runId, (current) => {
+			if (current.status === 'queued') return { status: 'cancelled', cause: 'cancelled', cancelRequested: true, endedAt: Date.now() };
+			if (current.status === 'running' && !current.cancelRequested) return { cancelRequested: true };
+			return null;
+		});
+		// The runner is in this process: abort its turn now instead of at its next read of the record.
+		// Only under the claim the record names, so a stale entry never aborts another attempt.
+		if (record?.status === 'running' && record.cancelRequested) {
+			const local = localRuns.get(runId);
+			if (local && local.claimId === record.claimId) local.abort();
+		}
+		return record ? this.toAgentRun(record) : null;
+	}
+
+	/**
+	 * List the headless runs of one owner, newest first, one page at a time. Requires `AgentConfig.runs`.
+	 *
+	 * `options.owner` selects the owner passed to `submit()`; without it, the runs submitted without
+	 * an owner. `options.status` keeps only runs with that status. Pass the returned `cursor` with the
+	 * same `owner` and `status` to read the next page; it is absent at the end.
+	 *
+	 * The list reads an index, which on AWS is eventually consistent, and shows each run's status as
+	 * last recorded: a run that died is listed as `running` until {@link getRun} records it lost. A
+	 * page with a `status` filter reads at most 10 × `limit` runs, so it can hold fewer than `limit`
+	 * runs and still have a `cursor`.
+	 *
+	 * Like any Agent method, this has no authorization of its own: check that the caller may list
+	 * the owner's runs.
+	 *
+	 * @example
+	 * ```typescript
+	 * const page = await agent.listRuns({ owner: tenantId, status: 'running', limit: 20 });
+	 * for (const run of page.runs) console.log(run.runId, run.status);
+	 * const next = page.cursor ? await agent.listRuns({ owner: tenantId, status: 'running', cursor: page.cursor }) : undefined;
+	 * ```
+	 *
+	 * @throws InvalidUsage when runs are not enabled, when `owner` is malformed, when `limit` is not
+	 *   an integer from 1 to 100, when `status` is not a run status, or when `cursor` is not one this
+	 *   method returned for the same owner.
+	 */
+	async listRuns(options?: ListRunsOptions): Promise<ListRunsResult> {
+		const runs = this.requireRuns('listRuns');
+		const owner = resolveRunOwner(options?.owner, 'listRuns');
+		const limit = options?.limit ?? DEFAULT_LIST_RUNS_LIMIT;
+		if (!Number.isInteger(limit) || limit < 1 || limit > MAX_LIST_RUNS_LIMIT) {
+			throw blocksAgentError(AgentErrors.InvalidUsage, `listRuns() limit must be an integer from 1 to ${MAX_LIST_RUNS_LIMIT}, got ${String(limit)}.`);
+		}
+		const status = options?.status ?? undefined;
+		if (status !== undefined && !(runStatusValues as readonly string[]).includes(status)) {
+			throw blocksAgentError(AgentErrors.InvalidUsage, `listRuns() status must be one of ${runStatusValues.join(', ')}.`);
+		}
+		const cursor = options?.cursor ?? undefined;
+		if (cursor !== undefined && typeof cursor !== 'string') throw blocksAgentError(AgentErrors.InvalidUsage, 'listRuns() cursor must be a string.');
+		// The status filter is applied to the index entries read, so a filtered page reads more of
+		// them (bounded) to fill `limit`. The KVStore cursor is the position after the last entry the
+		// loop consumed, so stopping early at `limit` loses nothing.
+		const found: AgentRunSummary[] = [];
+		let next: string | undefined;
+		try {
+			const page = runs.query({
+				index: 'byOwner',
+				where: { owner: { equals: owner } },
+				order: 'desc',
+				limit: status === undefined ? limit : limit * 10,
+				cursor,
+			});
+			for await (const { value } of page) {
+				if (status === undefined || value.status === status) found.push(this.toRunSummary(value));
+				if (found.length === limit) break;
+			}
+			next = page.cursor;
+		} catch (err) {
+			if (isBlocksError(err, KVStoreErrors.InvalidQuery)) {
+				throw blocksAgentError(AgentErrors.InvalidUsage, 'listRuns() cursor must be one listRuns() returned for the same owner.');
+			}
+			throw err;
+		}
+		return next === undefined ? { runs: found } : { runs: found, cursor: next };
+	}
+
+	/** The run table, or InvalidUsage naming `method` when `AgentConfig.runs` is not set. */
+	private requireRuns(method: string): RunsStore {
+		if (!this.runs) throw blocksAgentError(AgentErrors.InvalidUsage, `${method}() failed: runs are not enabled on this agent: set the runs option.`);
+		return this.runs;
+	}
+
+	/**
+	 * Apply one state change to a run record: `decide` gets the current record and returns the
+	 * fields to change, or null to leave it as it is. The write is conditioned on the status,
+	 * attempt, claim, cancel flag and heartbeat it read, so a concurrent writer (the runner's heartbeat,
+	 * `cancelRun()`, `getRun()`'s lost detection) makes it fail; it is then decided again on a fresh
+	 * read, up to {@link RUN_TRANSITION_ATTEMPTS} times. Returns the record as written or last read
+	 * (null when there is no record), and whether this call wrote it.
+	 */
+	private async transitionRun(runId: string, decide: (current: RunRecord) => Partial<RunRecord> | null): Promise<RunTransition> {
+		const runs = this.requireRuns('transitionRun');
+		let current: RunRecord | null = null;
+		for (let i = 0; i < RUN_TRANSITION_ATTEMPTS; i++) {
+			current = await runs.get({ runId }, { consistentRead: true });
+			if (!current) return { record: null, written: false };
+			const patch = decide(current);
+			if (!patch) return { record: current, written: false };
+			const next: RunRecord = withoutUndefined({ ...current, ...patch, updatedAt: Date.now() });
+			try {
+				await runs.put({ runId }, next, {
+					ifFieldEquals: {
+						status: current.status,
+						attempt: current.attempt,
+						cancelRequested: current.cancelRequested,
+						...(current.claimId !== undefined && { claimId: current.claimId }),
+						...(current.heartbeatAt !== undefined && { heartbeatAt: current.heartbeatAt }),
+					},
+					expiresAt: runExpiry(current),
+				});
+				return { record: next, written: true };
+			} catch (err) {
+				if (!isBlocksError(err, KVStoreErrors.ConditionalCheckFailed)) throw err;
+			}
+		}
+		this.log.warn('Run state change lost to concurrent writers', { runId });
+		return { record: current, written: false };
+	}
+
+	/**
+	 * The change getRun() records for a run that can no longer finish on its own, or null: past its
+	 * deadline it is stopped; without a heartbeat (or, queued, without a start) for
+	 * `lostAfterSeconds` it is lost. Final records are never changed.
+	 */
+	private staleRunPatch(record: RunRecord, now: number): Partial<RunRecord> | null {
+		if (TERMINAL_RUN_STATUSES.has(record.status) || !this.runsConfig) return null;
+		if (record.deadlineAt !== undefined && now >= record.deadlineAt) {
+			return { status: 'stopped', cause: 'timeout', retryable: false, error: 'Run exceeded its timeoutMinutes.', endedAt: now };
+		}
+		// A retried attempt is measured from when it was queued, not from the run's creation.
+		const lastSignOfLife = record.status === 'running' ? (record.heartbeatAt ?? record.startedAt ?? record.queuedAt) : record.queuedAt;
+		if (now - lastSignOfLife > this.runsConfig.lostAfterMs) {
+			// A cancel was asked for and the runner died before it could honour it: the run ends
+			// cancelled, never lost and retryable, so a resubmit cannot start it again.
+			if (record.cancelRequested) return { status: 'cancelled', cause: 'cancelled', retryable: false, endedAt: now };
+			const error = record.status === 'running' ? 'Run stopped sending heartbeats.' : 'Run never started.';
+			return { status: 'failed', cause: 'lost', retryable: record.attempt < this.runsConfig.maxAttempts, error, endedAt: now };
+		}
+		return null;
+	}
+
+	/** The public view of a run record, with the stored result of a run that succeeded. */
+	private async toAgentRun(record: RunRecord): Promise<AgentRun> {
+		// The claim, the payload hash and the attempt's queue time are bookkeeping, not part of the view.
+		const { resultRef, context, owner, claimId: _claimId, payloadHash: _payloadHash, queuedAt: _queuedAt, ...rest } = record;
+		const run: AgentRun = { ...rest, ...(owner !== DEFAULT_RUN_OWNER && { owner }) };
+		if (context !== undefined) run.context = parseRunJson<JSONValue>(context, 'context', record.runId);
+		if (resultRef) {
+			const file = await this.sessionBucket.get(resultRef);
+			if (file) {
+				const result = parseRunJson<{ text?: string; output?: unknown }>(file.body.toString(), 'result', record.runId);
+				run.text = result.text;
+				if (result.output !== undefined) run.output = result.output;
+			} else {
+				// The record can outlive its result object (S3 and DynamoDB expire on their own clocks):
+				// say so instead of returning a succeeded run that silently has no text.
+				run.resultMissing = true;
+			}
+		}
+		return run;
+	}
+
+	/** The `listRuns()` view of a run record. */
+	private toRunSummary(record: RunRecord): AgentRunSummary {
+		return withoutUndefined({
+			runId: record.runId,
+			owner: record.owner === DEFAULT_RUN_OWNER ? undefined : record.owner,
+			sessionKey: record.sessionKey,
+			status: record.status,
+			cause: record.cause,
+			attempt: record.attempt,
+			createdAt: record.createdAt,
+			updatedAt: record.updatedAt,
+			usage: record.usage,
+		});
+	}
+
+	/**
+	 * The client-safe cause and message of a failed run, by the same rule as a streamed turn's error
+	 * chunk (see invokeTurn): a branded error's message, else 'Internal error'.
+	 */
+	private runFailure(err: unknown, structuredOutputError?: new (...args: never[]) => Error): { cause: AgentRunCause; error: string; errorName?: string } {
+		const chain = walkCauseChain(err);
+		const modelAccessMessage = brandedModelUnavailableMessage(err) ?? classifyModelAccessError(err, this.singleModelId());
+		if (modelAccessMessage) return { cause: 'model', error: modelAccessMessage, errorName: AgentErrors.ModelUnavailable };
+		if (structuredOutputError && chain.some(e => e instanceof structuredOutputError)) {
+			return { cause: 'model', error: 'The model did not produce a result matching runs.outputSchema.' };
+		}
+		const wireSafe = chain.find(isWireSafeError);
+		return { cause: 'error', error: wireSafe ? wireSafe.message : 'Internal error' };
+	}
+
+	/**
+	 * Execute a headless run's turn and record its outcome. Called by invokeTurn for a payload with
+	 * `run`, wherever turns run. Never rejects: every failure ends up in the record or the log.
+	 *
+	 * 1. Claims the run: queued → running with a fresh `claimId`, conditioned on the attempt, so a
+	 *    duplicate delivery of the same dispatch (or a run cancelled before it started) does nothing.
+	 *    The run is ours only when the record we get back names our `claimId`: a delivery that lost
+	 *    the conditional write re-reads the winner's record, which names the winner's.
+	 * 2. Heartbeats every `heartbeatSeconds` while the turn runs, each write conditioned on the claim.
+	 *    A heartbeat that finds the run cancelled aborts the turn and keeps heartbeating until it ends,
+	 *    since a tool call in progress finishes first and may outlast `lostAfterSeconds`. A heartbeat
+	 *    that finds the run no longer running under our claim (getRun() recorded it lost) aborts the
+	 *    turn; so does the deadline timer. Between heartbeats, the same cancel and claim check runs at
+	 *    every step boundary of the loop (at most once per {@link RUN_CANCEL_CHECK_MS}), and a
+	 *    cancelRun() in this process aborts the turn directly (see {@link localRuns}).
+	 * 3. A turn that finished records its outcome, after `runs.checkOutput` (see {@link checkRunOutput}).
+	 *    A turn that stopped because of an abort records `cancelled` (or `stopped` for the deadline).
+	 * 4. Writes the result to the session bucket, then the final status, conditioned on the run still
+	 *    being this claim's running run, retried with backoff (see {@link finishRun}). The result goes
+	 *    first so a reader that sees `succeeded` always finds it.
+	 */
+	private async executeRun(run: { runId: string; attempt: number }, message: string, context: TContext | undefined): Promise<void> {
+		const { runId, attempt } = run;
+		const runs = this.runs;
+		const config = this.runsConfig;
+		if (!runs || !config || !isRunId(runId)) {
+			this.log.error('Run dispatched to an agent without runs enabled, or with a malformed run id', { runId });
+			return;
+		}
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+		let finished = false;
+		const claimId = randomUUID();
+		try {
+			const startedAt = Date.now();
+			const { record: claimed } = await this.transitionRun(runId, (current) => {
+				if (current.status !== 'queued' || current.attempt !== attempt || current.cancelRequested) return null;
+				if (current.deadlineAt !== undefined && startedAt >= current.deadlineAt) {
+					return { status: 'stopped', cause: 'timeout', retryable: false, error: 'Run exceeded its timeoutMinutes.', endedAt: startedAt };
+				}
+				return { status: 'running', claimId, startedAt, heartbeatAt: startedAt };
+			});
+			if (claimed?.status !== 'running' || claimed.attempt !== attempt || claimed.claimId !== claimId) {
+				this.log.info('Run not started: it is not queued for this attempt', { runId, attempt, status: claimed?.status });
+				return;
+			}
+
+			// Why the turn was aborted; the first reason wins.
+			let abortCause: 'cancelled' | 'timeout' | 'lost' | undefined;
+			const controller = new AbortController();
+			const abort = (cause: 'cancelled' | 'timeout' | 'lost'): void => {
+				abortCause ??= cause;
+				controller.abort();
+			};
+			const beat = async (): Promise<void> => {
+				try {
+					const current = await runs.get({ runId }, { consistentRead: true });
+					if (!current || current.attempt !== attempt || current.status !== 'running' || current.claimId !== claimId) return abort('lost');
+					// Seen a cancel: abort, but keep beating below. The turn stops only between model and
+					// tool calls, and without heartbeats a long tool call would get the run recorded lost.
+					if (current.cancelRequested) abort('cancelled');
+					const now = Date.now();
+					// Conditioned on the claim and on the cancel flag read: a cancelRun() between the read
+					// and this write wins, and the next beat sees it.
+					await runs.put({ runId }, withoutUndefined({ ...current, heartbeatAt: now, updatedAt: now }), {
+						ifFieldEquals: { status: 'running', attempt, claimId, cancelRequested: current.cancelRequested },
+						expiresAt: runExpiry(current),
+					});
+				} catch (err) {
+					// A lost condition means another writer changed the record: the next beat reads it.
+					if (!isBlocksError(err, KVStoreErrors.ConditionalCheckFailed)) {
+						this.log.warn('Run heartbeat failed', { runId, error: err instanceof Error ? err.message : String(err) });
+					}
+				}
+			};
+			// The step-boundary cancel check (see RunTurnOptions.checkCancel). Throttled from the claim,
+			// whose read just saw no cancel, so a turn of many fast steps reads about once a second.
+			let lastCancelCheck = startedAt;
+			// Why the turn stops, for a tool call skipped after an abort; undefined while not aborted.
+			const stopReason = (): string | undefined =>
+				abortCause === 'cancelled' ? 'Run cancelled'
+				: abortCause === 'timeout' ? 'Run exceeded its timeoutMinutes'
+				: abortCause === 'lost' ? 'Run stopped'
+				: undefined;
+			const checkCancel = async (): Promise<string | undefined> => {
+				if (controller.signal.aborted || Date.now() - lastCancelCheck < RUN_CANCEL_CHECK_MS) return stopReason();
+				lastCancelCheck = Date.now();
+				try {
+					const current = await runs.get({ runId }, { consistentRead: true });
+					if (!current || current.attempt !== attempt || current.status !== 'running' || current.claimId !== claimId) abort('lost');
+					else if (current.cancelRequested) abort('cancelled');
+				} catch (err) {
+					// The heartbeat reads the record again; a failed check must not fail the turn.
+					this.log.warn('Run cancel check failed', { runId, error: err instanceof Error ? err.message : String(err) });
+				}
+				return stopReason();
+			};
+			// A cancelRun() in this process aborts the turn at once (see localRuns).
+			localRuns.set(runId, { claimId, abort: () => abort('cancelled') });
+			// A chain of timeouts, not an interval, so a slow write never overlaps the next beat.
+			const schedule = (): void => {
+				timer = setTimeout(() => {
+					void beat().finally(() => { if (!finished) schedule(); });
+				}, config.heartbeatMs);
+				timer.unref?.();
+			};
+			schedule();
+			if (claimed.deadlineAt !== undefined) {
+				deadlineTimer = setTimeout(() => abort('timeout'), Math.max(0, claimed.deadlineAt - Date.now()));
+				deadlineTimer.unref?.();
+			}
+
+			let outcome: TurnOutcome | undefined;
+			let failure: unknown;
+			try {
+				outcome = await this.runAgent(message, undefined, `run/${runId}`, RUN_PRINCIPAL, undefined, context, undefined, {
+					sessionId: claimed.sessionKey === undefined ? undefined : runSessionId(claimed.owner, claimed.sessionKey),
+					signal: controller.signal,
+					structuredOutputSchema: this.config.runs?.outputSchema,
+					checkCancel,
+				});
+			} catch (err) {
+				failure = err;
+			}
+			// Heartbeats keep running until the final write (the finally stops them): `runs.checkOutput`
+			// and the result upload run first, and a slow one must not get a finished run recorded lost.
+			// A late abort() from a beat is harmless, as the outcome below no longer depends on it once
+			// `abortCause` is read here.
+			const turnAbortCause = abortCause;
+			clearTimeout(deadlineTimer);
+
+			const endedAt = Date.now();
+			let patch: Partial<RunRecord>;
+			if (turnAbortCause === 'lost') {
+				// getRun() already recorded this attempt as lost; its record stands.
+				this.log.warn('Run aborted: its record is no longer running', { runId, attempt });
+				return;
+			} else if (turnAbortCause === 'cancelled' && (failure !== undefined || outcome?.kind === 'cancelled')) {
+				patch = { status: 'cancelled', cause: 'cancelled', retryable: false, endedAt };
+			} else if (turnAbortCause === 'timeout' && (failure !== undefined || outcome?.kind === 'cancelled')) {
+				patch = { status: 'stopped', cause: 'timeout', retryable: false, error: 'Run exceeded its timeoutMinutes.', endedAt };
+			} else if (failure !== undefined || !outcome) {
+				const { StructuredOutputError } = await loadStrands();
+				const { cause, error, errorName } = this.runFailure(failure, StructuredOutputError);
+				this.log.error('Run failed', { runId, error: failure instanceof Error ? failure.message : String(failure), ...errorCauseShape(failure) });
+				patch = { status: 'failed', cause, error, errorName, retryable: false, endedAt };
+			} else if (outcome.kind === 'capped') {
+				// A cap is a limit the caller set, like timeoutMinutes, not a fault: 'stopped', as a timeout.
+				patch = { status: 'stopped', cause: 'budget', error: outcome.reason, retryable: false, usage: outcome.usage, endedAt };
+			} else if (outcome.kind === 'interrupt') {
+				patch = { status: 'failed', cause: 'interrupt', error: 'A tool asked for approval, which a headless run cannot give.', retryable: false, usage: outcome.usage, endedAt };
+			} else if (outcome.kind === 'cancelled') {
+				// Cancelled without an abort of ours: only a cap does that, and it reports 'capped'.
+				patch = { status: 'failed', cause: 'error', error: 'Internal error', retryable: false, endedAt };
+			} else {
+				// The turn finished, so it records its real outcome even when a cancel was requested
+				// after the runner's last check: the work is done, and `cancelRequested` stays set.
+				// `runs.checkOutput` decides whether that outcome is a success.
+				const outputFailure = await this.checkRunOutput(outcome.structuredOutput, { runId, attempt, context });
+				const resultRef = runResultKey(runId, attempt);
+				// Stored for a rejected output too, so getRun() shows what the run produced.
+				await this.sessionBucket.put(resultRef, JSON.stringify({ text: outcome.text, output: outcome.structuredOutput, usage: outcome.usage }), { contentType: 'application/json' });
+				patch = outputFailure === undefined
+					? { status: 'succeeded', resultRef, usage: outcome.usage, endedAt }
+					: { status: 'failed', cause: 'output', error: outputFailure, retryable: false, resultRef, usage: outcome.usage, endedAt };
+			}
+			const written = await this.finishRun(runId, (current) =>
+				current.status === 'running' && current.attempt === attempt && current.claimId === claimId ? patch : null,
+			);
+			if (!written) {
+				this.log.warn('Run outcome not recorded: the record changed meanwhile', { runId, attempt, outcome: patch.status });
+			}
+		} catch (err) {
+			this.log.error('Run bookkeeping failed', { runId, attempt, error: err instanceof Error ? err.message : String(err), ...errorCauseShape(err) });
+		} finally {
+			finished = true;
+			clearTimeout(timer);
+			clearTimeout(deadlineTimer);
+			// Only our own entry: a later attempt of the same run may have registered its own since.
+			if (localRuns.get(runId)?.claimId === claimId) localRuns.delete(runId);
+		}
+	}
+
+	/**
+	 * Apply `runs.checkOutput` to a finished turn's output. Returns the `error` to fail the run with
+	 * (cause `'output'`), or undefined when the run succeeds. A throw is logged and failed with a
+	 * generic message, so nothing of the thrown error reaches the run record.
+	 */
+	private async checkRunOutput(output: unknown, run: { runId: string; attempt: number; context: TContext | undefined }): Promise<string | undefined> {
+		const check = this.config.runs?.checkOutput;
+		if (!check) return undefined;
+		let message: string;
+		try {
+			const verdict: unknown = await check.call(this.config.runs, output, run);
+			// Read inside the try: a getter or Proxy on the verdict can throw too.
+			if (verdict === undefined || verdict === null || typeof verdict !== 'object' || !('failed' in verdict)) return undefined;
+			// Typed as a string, but checked: a JavaScript caller can return anything.
+			const failed: unknown = verdict.failed;
+			message = typeof failed === 'string' && failed.length > 0 ? failed : 'runs.checkOutput rejected the output.';
+		} catch (err) {
+			this.log.error('runs.checkOutput threw', { runId: run.runId, error: err instanceof Error ? err.message : String(err), ...errorCauseShape(err) });
+			return 'runs.checkOutput failed.';
+		}
+		return message.length > MAX_OUTPUT_ERROR_LENGTH ? `${message.slice(0, MAX_OUTPUT_ERROR_LENGTH - 1)}…` : message;
+	}
+
+	/**
+	 * The runner's final write: {@link transitionRun} with `decide`, tried again with backoff
+	 * ({@link FINAL_WRITE_BACKOFF_MS}, 10 tries, about 21 s) after a storage error or after losing
+	 * every conditional retry to concurrent writers. A finished run left `running` would later be
+	 * recorded lost, with its result orphaned. Stops at once when `decide` declines the current
+	 * record (it is gone, final, or under another claim). Returns whether the outcome was written.
+	 */
+	private async finishRun(runId: string, decide: (current: RunRecord) => Partial<RunRecord> | null): Promise<boolean> {
+		for (let i = 0; ; i++) {
+			try {
+				const { record, written } = await this.transitionRun(runId, decide);
+				if (written) return true;
+				if (!record || decide(record) === null) return false;
+			} catch (err) {
+				this.log.warn('Run outcome write failed', { runId, try: i + 1, error: err instanceof Error ? err.message : String(err) });
+			}
+			const delay = FINAL_WRITE_BACKOFF_MS[i];
+			if (delay === undefined) return false;
+			await new Promise((resolve) => setTimeout(resolve, delay));
+		}
 	}
 
 	/** Persist one message under its `{ conversationId, messageId }` key. A no-op without persistence. */

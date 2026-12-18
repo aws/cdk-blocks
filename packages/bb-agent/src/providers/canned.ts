@@ -313,6 +313,17 @@ export class CannedProvider extends Model<CannedConfig> {
 			?.map((block) => ('text' in block ? block.text : ''))
 			.join('') ?? '';
 
+		// A forced tool choice (Strands forces its structured-output tool when a run's `outputSchema`
+		// is set and the model answered in text) must be honored, or the turn fails. Answer it with
+		// placeholder input generated from that tool's schema, as for a keyword-matched tool.
+		// This branch is not specific to runs: it also applies to a streamed turn whose caller forces a
+		// tool choice. stream() never sets one today, so streamed turns are unaffected.
+		const forced = options?.toolChoice && 'tool' in options.toolChoice ? options.toolChoice.tool.name : undefined;
+		if (forced && options?.toolSpecs?.some(t => t.name === forced)) {
+			yield* this.emitToolCall(forced, options.toolSpecs);
+			return;
+		}
+
 		// Follow-up after tool execution — Strands sends the tool result back to the model
 		if (hasToolResult(messages)) {
 			const resultText = getToolResultText(messages);

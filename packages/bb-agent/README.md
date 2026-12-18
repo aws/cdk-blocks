@@ -583,6 +583,65 @@ while (true) {
 }
 ```
 
+### Durable runs (`submit`)
+
+`complete()` needs a process that waits for the turn. When the caller can't wait (a webhook, a queue consumer, an API method that must return within 29 seconds), set `runs` and submit a **run** instead. A run is one agent turn whose state is stored in a run table, so any later request can read its result by `runId`:
+
+```typescript
+import { Agent } from '@aws-cdk-blocks/bb-agent';
+import { z } from 'zod';
+
+const triage = new Agent(scope, 'triage', {
+  systemPrompt: 'You triage support tickets.',
+  inferenceOnly: true,
+  runs: { outputSchema: z.object({ priority: z.enum(['low', 'high']), summary: z.string() }) },
+});
+
+// Request 1: start the run and return at once.
+const { runId } = await triage.submit('Customer cannot sign in since the last update.', {
+  owner: 'tenant-42', // scopes the keys below and the runs listRuns() returns
+  idempotencyKey: 'ticket-4711', // a retried request returns the same run instead of starting another
+  timeoutMinutes: 10,
+});
+
+// Request 2 (any process): read its state.
+const run = await triage.getRun(runId);
+if (run?.status === 'succeeded') console.log(run.output); // { priority: 'high', summary: '...' }
+else if (run?.status === 'failed') console.log(run.cause, run.error, run.retryable);
+```
+
+- `status` is `queued`, `running`, or final: `succeeded`, `failed`, `stopped` or `cancelled`. `stopped` means the run reached a limit you set: cause `'timeout'` (`timeoutMinutes`) or `'budget'` (`maxLlmCalls`, `maxToolIterations`). `failed` means something went wrong, for example cause `'lost'` when its runtime stopped sending heartbeats (`runs.lostAfterSeconds`, default 180).
+- `owner` (a tenant or user id) scopes `idempotencyKey` and `sessionKey`: the same key under two owners gives two runs and two sessions. `run.owner` returns it, so you can check it before you return a run to a caller.
+- A repeat `submit()` with the same `idempotencyKey` must send the same input and context, or it throws `AgentErrors.InvalidUsage`. If the run `failed` with cause `'lost'` or `'dispatch'` (`retryable: true`), the repeat starts the run's next attempt (`run.attempt` goes up, `created: true`), up to `runs.maxAttempts` attempts (default 3). Model, tool, budget and timeout outcomes are never retried.
+- `cancelRun(runId)` cancels a queued run at once. A running run stops between steps: a tool call in progress finishes first, and no further model or tool call starts. The runner sees the cancel at once when `cancelRun()` runs in the same process (locally), otherwise at its next step boundary (before a model call, before or after a tool call; it reads the run record at most once a second) or heartbeat (`runs.heartbeatSeconds`, default 30), whichever comes first. Which status wins is decided by how the turn ended: a turn stopped by the cancel ends `cancelled`; a turn that finished before the runner saw the cancel keeps its outcome (for example `succeeded`, or `failed` with cause `'output'`) and has `cancelRequested: true`.
+- `runs.checkOutput(output, { runId, attempt, context })` decides whether a finished run did its job. It gets the output typed from `outputSchema`. Return `{ failed: message }` to end the run as `failed` with cause `'output'` and `error: message` (cut to 500 characters, not retryable); `text` and `output` are still returned. Return nothing to keep it `succeeded`. If it throws, the run fails with cause `'output'` and the generic `error` `'runs.checkOutput failed.'`; the thrown error is only logged:
+
+  ```typescript
+  runs: {
+    outputSchema: z.object({ status: z.enum(['reviewed', 'failed']), summary: z.string() }),
+    // The model reports that the job failed (for example, an API rejected its write): make that the run's status.
+    checkOutput: (output) => (output.status === 'failed' ? { failed: output.summary } : undefined),
+  },
+  ```
+- `sessionKey` lets runs share one agent session. Runs with the same key must not overlap.
+- A run publishes no chunks and keeps no conversation history. A tool with `needsApproval` fails the run with cause `'interrupt'`.
+- Run records and results expire 30 days after submission. A succeeded run whose result is already gone has `resultMissing: true`. A stored run that can't be read throws `AgentErrors.RunDataCorrupt`.
+- `submit()`, `getRun()`, `cancelRun()` and `listRuns()` do no authorization. If you expose them through an API, check that the caller may see the run.
+
+#### Listing runs
+
+`listRuns()` returns one owner's runs, newest first, as summaries (id, owner, status, cause, attempt, times, usage and `sessionKey`, without input or result). Without `owner` it lists the runs submitted without one:
+
+```typescript
+const page = await triage.listRuns({ owner: 'tenant-42', status: 'running', limit: 20 });
+for (const summary of page.runs) console.log(summary.runId, summary.status, summary.updatedAt);
+if (page.cursor) await triage.listRuns({ owner: 'tenant-42', status: 'running', cursor: page.cursor });
+```
+
+- `limit` is 1 to 100 (default 25). Pass `cursor` back with the same `owner` and `status` for the next page; it is absent at the end.
+- The list reads an index, which is eventually consistent on AWS, and shows the status as last recorded. A run that died is listed as `running` until `getRun()` records it lost.
+- With `status`, a page reads at most 10 × `limit` runs, so it can hold fewer than `limit` runs and still have a `cursor`.
+
 <a id="inference-only-no-persistence"></a>
 
 ## Inference-Only (No Conversation History)
@@ -927,7 +986,7 @@ Like `createChat`, `useChat` is a factory, not a React hook (call it once), subs
 
 The streaming loop itself runs on a **Bedrock AgentCore Runtime** (provisioned by `AgentCoreRuntime` — not a composed BB). It's invoked via `InvokeAgentRuntime`, runs the loop for the length of the session (up to 8h), and publishes chunks over the Realtime BB above.
 
-When `inferenceOnly: true`, the two `KVStore`s are skipped (no conversation persistence).
+When `inferenceOnly: true`, the two `KVStore`s are skipped (no conversation persistence). With `runs` set, a third `KVStore` holds the run records, and run results are stored in the `FileBucket` (both expire after 30 days).
 
 ## Scaling and cost (AWS)
 
@@ -936,6 +995,7 @@ When `inferenceOnly: true`, the two `KVStore`s are skipped (no conversation pers
 - **Session storage:** S3 (FileBucket) — ~$0.023 per GB/month.
 - **Loop compute:** Bedrock AgentCore Runtime — consumption-based (vCPU + memory while a session is active). See [AgentCore Runtime pricing](https://aws.amazon.com/bedrock/agentcore/pricing/).
 - **Streaming:** API Gateway WebSocket (Realtime) — per-message + per-connection-minute pricing.
+- **Headless runs (`runs`):** one DynamoDB table with one index (a write per state change and per heartbeat, every `heartbeatSeconds` while a run runs, and at most one consistent read per second for the cancel check between steps) and one S3 object per succeeded run. Realtime is still provisioned for an agent that only runs headless, because `stream()` needs it; a run publishes nothing to it.
 
 ## Troubleshooting
 
