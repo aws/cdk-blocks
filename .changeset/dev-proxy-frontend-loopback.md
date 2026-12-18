@@ -2,10 +2,9 @@
 "@aws-cdk-blocks/core": patch
 ---
 
-fix: the dev server reaches Vite when it listens only on `::1`
+fix: the dev server reaches a custom frontend command that listens only on `::1`
 
-Vite defaults to `localhost` and can bind only to `::1`. When the dev server's frontend proxy resolved `localhost` to a
-different address family, pages returned `502 Frontend server unavailable` even though the dev server reported ready.
-The proxy now targets the loopback address Vite answered on during the readiness check. If Vite later restarts and
-rebinds to the other family, the proxy re-checks after a refused connection, so the next request and HMR reconnect
-reach it. Existing apps work without changing their frontend command.
+The frontend commands that `cdk-blocks dev` detects bind `127.0.0.1`. A custom frontend command can instead listen
+only on `::1`, as `vite --port 3100` does on some hosts. When `localhost` resolved to `127.0.0.1` in the dev server,
+every page returned `502 Frontend server unavailable` although the dev server reported ready. The frontend proxy now
+tries `127.0.0.1` and then `::1` on each new connection, for pages and for WebSocket upgrades.
