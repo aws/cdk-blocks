@@ -1865,3 +1865,59 @@ describe('extractMethodTypes — a rest parameter typed as a tuple', () => {
 		]);
 	});
 });
+
+// The app serves the entry module's exports, under their export names. Re-exports from
+// another file are covered end to end in `generate-spec.test.ts`.
+describe('extractMethodTypes — the exports of the entry module', () => {
+	function typesOf(files: Record<string, string>) {
+		const dir = createTempProject({
+			'tsconfig.json': JSON.stringify({
+				compilerOptions: { target: 'ESNext', module: 'ESNext', moduleResolution: 'bundler', strict: true },
+			}),
+			...files,
+		});
+		try {
+			return extractMethodTypes(join(dir, 'index.ts'));
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}
+	const paramTypes = (info: { params: { name: string; schema: JsonSchema }[] } | undefined) =>
+		info?.params.map((p) => [p.name, p.schema.type]);
+
+	it('gives an export the types of the namespace it names, not of a local binding with the same name', () => {
+		const types = typesOf({
+			'orders.ts': `${API_NS_MOCK}
+				export const orders = new ApiNamespace(null, 'orders', () => ({
+					async place(sku: string): Promise<{ id: string }> { return { id: sku }; },
+				}));
+			`,
+			'index.ts': `${API_NS_MOCK}
+				import { orders as remote } from './orders.js';
+				const orders = new ApiNamespace(null, 'drafts', () => ({
+					async place(count: number): Promise<{ accepted: boolean }> { return { accepted: count > 0 }; },
+					async discard(): Promise<void> {},
+				}));
+				export { remote as orders, orders as drafts };
+			`,
+		});
+		assert.deepStrictEqual(paramTypes(types.get('orders.place')), [['sku', 'string']]);
+		assert.ok(!types.has('orders.discard'), 'a method of the local binding is not attributed to the export');
+		assert.deepStrictEqual(paramTypes(types.get('drafts.place')), [['count', 'number']]);
+		assert.ok(types.has('drafts.discard'));
+	});
+
+	it('describes a method written as a function-valued property of a directly constructed namespace', () => {
+		const types = typesOf({
+			'index.ts': `${API_NS_MOCK}
+				export const api = new ApiNamespace(null, 'api', () => ({
+					ping: async (count: number): Promise<{ ok: boolean }> => ({ ok: count > 0 }),
+					async pong(text: string): Promise<string> { return text; },
+				}));
+			`,
+		});
+		assert.deepStrictEqual(paramTypes(types.get('api.ping')), [['count', 'number']]);
+		assert.strictEqual(types.get('api.ping')?.returnType.properties?.ok?.type, 'boolean');
+		assert.deepStrictEqual(paramTypes(types.get('api.pong')), [['text', 'string']]);
+	});
+});

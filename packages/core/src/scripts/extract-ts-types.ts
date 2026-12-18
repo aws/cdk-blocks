@@ -522,6 +522,35 @@ function extractFromProgram(
 		}
 	});
 
+	// Third pass: the namespaces an app serves are the entry module's exports, under
+	// their export names, wherever they are declared. The passes above read only the
+	// statements of this file and key by local binding name, so they miss
+	// `export { orders } from './orders.js'`, `export * from './orders.js'`,
+	// `import { orders } from './orders.js'; export { orders }` and a rename
+	// (`export { orders as shop }`). The checker resolves each export to the variable
+	// it names; only a variable or a default-exported expression can hold a namespace.
+	const moduleSymbol = checker.getSymbolAtLocation(sourceFile);
+	for (const exported of moduleSymbol ? checker.getExportsOfModule(moduleSymbol) : []) {
+		const exportName = exported.getName();
+		const target = exported.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(exported) : exported;
+		if (!(target.flags & (ts.SymbolFlags.Variable | ts.SymbolFlags.Property))) continue;
+		// A rest binding is never a namespace (see `attributeBindingPattern`).
+		const declaration = target.valueDeclaration;
+		if (declaration && ts.isBindingElement(declaration) && declaration.dotDotDotToken) continue;
+		// Keys the passes above filed under this name are this export's only when it is
+		// the binding they read: declared in this file, under this name. Otherwise they
+		// describe another binding (`const orders = …; export { remote as orders }`),
+		// and `generate-spec` would give this export that binding's types.
+		const isLocalBinding = target.getName() === exportName && declaration?.getSourceFile() === sourceFile;
+		if (!isLocalBinding) {
+			for (const key of [...result.keys()]) {
+				if (key.startsWith(`${exportName}.`)) result.delete(key);
+			}
+		}
+		// Adds only the methods not already keyed (see `extractMethodsFromResolvedType`).
+		extractMethodsFromResolvedType(checker.getTypeOfSymbol(target), checker, result, exportName);
+	}
+
 	return result;
 }
 
@@ -597,11 +626,10 @@ function extractMethodsFromHandler(
  * created behind indirection (factory return, etc.), in which case methods key
  * by their bare name.
  *
- * Limitation: this is the local binding name, not the export name. An export
- * rename — `const widgets = new ApiNamespace(...); export { widgets as gadgets }`
- * — keys `widgets.*` while `generate-spec` looks up `gadgets.*`, so the qualified
- * lookup misses and falls back to the bare key (schemas resolve if there's no
- * collision, else `unknown`). Rare; resolving the export alias would remove it.
+ * This is the local binding name, not the export name. An export rename —
+ * `const widgets = new ApiNamespace(...); export { widgets as gadgets }` — keys
+ * `widgets.*` here; the third pass of `extractFromProgram` adds `gadgets.*`, the
+ * name `generate-spec` looks up, from the entry module's exports.
  */
 function enclosingBindingName(node: ts.Node): string | undefined {
 	let current: ts.Node | undefined = node.parent;

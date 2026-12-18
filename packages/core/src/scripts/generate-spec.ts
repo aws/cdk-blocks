@@ -338,10 +338,13 @@ export async function generateSpec(
 	// other script in `@aws-cdk-blocks/core/scripts` loads without it.
 	const tsExtractor = await loadTsTypeExtractor();
 	let tsTypes = new Map<string, MethodTypeInfo>();
+	/** False when the warning below already says that every method is `unknown`. */
+	let typesRead = true;
 	try {
 		if (!tsExtractor.ok) throw tsExtractor.error;
 		tsTypes = tsExtractor.module.extractMethodTypes(foundationPath);
 	} catch (e) {
+		typesRead = false;
 		// A misused codegen tag is the author's to fix, not a reason to emit `unknown`.
 		if (tsExtractor.ok && e instanceof tsExtractor.module.CodegenTagError) throw e;
 		// The program itself could not be read: every method falls back to `unknown`. Say so.
@@ -367,6 +370,8 @@ export async function generateSpec(
 	const componentSchemas: Record<string, JsonSchema> = {};
 	/** Warnings already printed, so each is printed once however many methods share it. */
 	const printedWarnings = new Set<string>();
+	/** The methods in the spec that the type extractor has no entry for, as `namespace.method`. */
+	const untypedMethods: string[] = [];
 
 	for (const [exportName, exportValue] of Object.entries(backend)) {
 		if (exportName.startsWith('_')) continue;
@@ -414,9 +419,10 @@ export async function generateSpec(
 			// name for entries the extractor couldn't attribute to a namespace.
 			// Qualified keys stop two namespaces that share a method name (e.g.
 			// widgets.create / subscriptions.create) from cross-assigning schemas.
-			// Residual edge: namespaces the extractor can't attribute (default export,
-			// factory-wrapped, or an `export { x as y }` rename) still land on bare
-			// keys and could overwrite each other here — same class as #445, but rare.
+			// The extractor keys every export of the entry file by its export name,
+			// so the bare key is used only for a namespace whose export the type
+			// checker cannot resolve to a typed value — two of those sharing a method
+			// name could still overwrite each other here (same class as #445).
 			const tsInfo = tsTypes.get(qualifiedName) ?? tsTypes.get(methodName);
 
 			// `@blocksSkipCodegen` is a JSDoc tag the customer puts on a method
@@ -433,6 +439,7 @@ export async function generateSpec(
 			// `@blocksSkipCodegen` tag on one namespace's method doesn't drop another
 			// namespace's same-named method.
 			if (tsInfo?.skipCodegen || skipCodegenNames.has(qualifiedName) || skipCodegenNames.has(methodName)) continue;
+			if (!tsInfo) untypedMethods.push(qualifiedName);
 
 			const resultName = capitalize(methodName) + 'Result';
 			const paramNames = extractParamNames(methodFn);
@@ -540,6 +547,14 @@ export async function generateSpec(
 				},
 			});
 		}
+	}
+
+	// A method the extractor has no entry for is `unknown` in the spec, and a native
+	// client generated from it is untyped there. Say which, once: nothing else does.
+	if (typesRead && untypedMethods.length > 0) {
+		console.warn(
+			`[blocks] Found no TypeScript types for ${untypedMethods.join(', ')} in ${foundationPath}; the OpenRPC spec describes their results as unknown, and their parameters too unless a Zod schema describes them. Give each namespace's export in the entry file a TypeScript type that lists its methods.`,
+		);
 	}
 
 	// Sort methods alphabetically for stable output
