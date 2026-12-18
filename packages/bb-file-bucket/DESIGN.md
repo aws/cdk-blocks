@@ -33,8 +33,8 @@ versions/{key}/{versionId}.deleted  earlier delete marker retained in history
 **Rationale:** Matches the S3 SDK default. Long enough for typical browser upload/download flows, short enough to limit exposure.
 
 **D-FB-5: scan returns AsyncIterable**
-**Decision:** `scan()` returns `AsyncIterable<FileInfo>` with internal pagination.
-**Rationale:** AsyncIterable is used for unbounded result sets. S3 `ListObjectsV2` paginates at 1,000 keys; the iterable handles continuation tokens transparently.
+**Decision:** `scan()` returns `AsyncIterable<FileInfo>` with internal pagination. The mock sorts the normalized relative keys in UTF-8 byte order to match general-purpose S3 buckets.
+**Rationale:** AsyncIterable is used for unbounded result sets. S3 `ListObjectsV2` paginates at 1,000 keys; the iterable handles continuation tokens transparently. Comparing complete keys by their UTF-8 bytes follows [S3's object key sort order](https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-keys.html#object-key-sort-order), including keys in different directories and supplementary Unicode characters.
 
 **D-FB-6: Version-aware runtime API**
 **Decision:** Versioning (on by default — see D-FB-10) enables S3 object versioning and unlocks version-aware methods (`listVersions`, `restoreVersion`, optional `versionId` on `get`/`delete`/`getUrl`/`getFileHandle`). With the literal `versioned: false`, versioning is off and the `versionId` options drop out of the typings.
