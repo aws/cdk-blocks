@@ -80,7 +80,7 @@ export interface DeployOptions {
   /** How the user runs the deploy, in the guidance. Default: `npm run deploy`. */
   invocation?: string;
   /**
-   * Deploy only the Amplify sites (`AmplifyHosting`) of the stack that is
+   * Deploy only the Amplify sites (`ManagedHosting`) of the stack that is
    * already deployed (`cdk-blocks deploy --site-only`), for a pipeline that
    * runs `cdk deploy` itself.
    */
@@ -730,7 +730,7 @@ async function runDeploy(options: DeployOptions) {
       return sites ?? [];
     };
 
-    // An Amplify site (AmplifyHosting) deploys after the backend, against the backend that is
+    // An Amplify site (ManagedHosting) deploys after the backend, against the backend that is
     // live. On its environment's first deploy its URL is new: the stack is deployed again.
     const deployed = await deployWithSites({
       synthAndDeploy,

@@ -61,7 +61,7 @@ function withSandboxId(root: string): string {
 
 describe('destroy prompt for an Amplify site', () => {
 	it("says only the default about the site: the deployed removal policy isn't known before the destroy", () => {
-		const site = (props: string) => `new AmplifyHosting(blocksStack, 'Hosting', { root, api: blocksStack${props} });`;
+		const site = (props: string) => `new ManagedHosting(blocksStack, 'Hosting', { root, api: blocksStack${props} });`;
 		assert.strictEqual(amplifySiteNote('new Hosting(stack, "H", {});', undefined), '');
 		// Neither a DESTROY in the source (on this or another construct) nor its absence decides the sentence.
 		for (const src of [site(''), site(', removalPolicy: cdk.RemovalPolicy.DESTROY'), site(', removalPolicy: policy'), site(', existingApp: true')]) {

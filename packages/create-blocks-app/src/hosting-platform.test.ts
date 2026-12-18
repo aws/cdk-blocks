@@ -26,12 +26,12 @@ describe('Amplify platform constants', () => {
     assert.deepStrictEqual(t.CONFIG_FILES, [...PLATFORM_CONFIG_FILES]);
   });
 
-  it('an existing app gets existingApp: true on the scaffolded AmplifyHosting, and a new one does not', () => {
+  it('an existing app gets existingApp: true on the scaffolded ManagedHosting, and a new one does not', () => {
     const src = readFileSync(join(TEMPLATE, 'cdk-blocks', 'index.cdk.ts'), 'utf-8');
     assert.doesNotMatch(src, /existingApp/);
     const existing = withExistingApp(src);
-    assert.match(existing, /new AmplifyHosting\(blocksStack, 'Hosting', \{[^}]*environment: amplifyEnv,\n[^}]*existingApp: true,\n  \}\);/);
-    assert.throws(() => withExistingApp('no anchor'), /no AmplifyHosting environment line/);
+    assert.match(existing, /new ManagedHosting\(blocksStack, 'Hosting', \{[^}]*environment: amplifyEnv,\n[^}]*existingApp: true,\n  \}\);/);
+    assert.throws(() => withExistingApp('no anchor'), /no ManagedHosting environment line/);
   });
 
   // Names the platform no longer uses, which no shipped file may use,

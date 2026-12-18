@@ -2,12 +2,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * `AmplifyHosting`: host the site on AWS Amplify. A sibling of `Hosting`,
+ * `ManagedHosting`: host the site on AWS Amplify. A sibling of `Hosting`,
  * used in its place in `index.cdk.ts`:
  *
  * ```ts
- * import { AmplifyHosting } from 'aws-cdk-blocks/cdk';
- * new AmplifyHosting(blocksStack, 'Hosting', { root: join(__dirname, '..'), api: blocksStack });
+ * import { ManagedHosting } from 'aws-cdk-blocks/cdk';
+ * new ManagedHosting(blocksStack, 'Hosting', { root: join(__dirname, '..'), api: blocksStack });
  * ```
  *
  * The stack declares what CloudFormation can model: the Amplify app with its
@@ -34,7 +34,7 @@
  * brings its own build, CDN and compute.
  *
  * Built on the L1s in `aws-cdk-lib/aws-amplifygen3` (aws-cdk-lib 2.279.0 and
- * later), loaded only when an `AmplifyHosting` is constructed, so the `cdk`
+ * later), loaded only when an `ManagedHosting` is constructed, so the `cdk`
  * entry point that exports it keeps the package's older aws-cdk-lib floor.
  * Keep that import lazy: a static import would raise the floor for every app.
  */
@@ -70,7 +70,7 @@ export type AmplifyPrescribedEnvironment = 'production' | 'preview';
 /** What the site deploy does when the live deployment isn't the one this stack deployed last. */
 export type OnExternalDeployment = 'fail' | 'deploy';
 
-export interface AmplifyHostingProps {
+export interface ManagedHostingProps {
 	/** The site's directory: the Next.js (or other framework) app, with its `amplify.jsonc`. Uploaded as the site source. */
 	readonly root: string;
 	/** The backend the site calls. Its API URL becomes `BLOCKS_API_URL`, and its origin checks get the site's URL. */
@@ -148,7 +148,7 @@ export interface AmplifyHostingProps {
 	/**
 	 * What happens to the Amplify app (or the custom environment) and the
 	 * environments' roles when they leave the stack: on `npm run destroy`, when
-	 * `AmplifyHosting` is removed, and when a new `appName` replaces the app.
+	 * `ManagedHosting` is removed, and when a new `appName` replaces the app.
 	 * Grants to `site.role` are not kept: a grant removed from the code is
 	 * revoked, and a kept role keeps only its logs policy. By default they are kept: an app can hold
 	 * environments other stacks deploy (preview, custom environments), and
@@ -185,14 +185,14 @@ function loadL1(): typeof amplifygen3 {
 			// Reported as unknown.
 		}
 		throw new Error(
-			`AmplifyHosting needs aws-cdk-lib 2.279.0 or later, which has aws-cdk-lib/aws-amplifygen3; this app has ${version}. ` +
+			`ManagedHosting needs aws-cdk-lib 2.279.0 or later, which has aws-cdk-lib/aws-amplifygen3; this app has ${version}. ` +
 				'Run: npm install aws-cdk-lib@^2.279.0',
 			{ cause: error },
 		);
 	}
 }
 
-export class AmplifyHosting extends Construct implements iam.IGrantable {
+export class ManagedHosting extends Construct implements iam.IGrantable {
 	/**
 	 * The environment's URL, e.g. `https://my-app.amplify.app`, from
 	 * `cdk.context.json`; empty until the environment's first site deploy has
@@ -217,7 +217,7 @@ export class AmplifyHosting extends Construct implements iam.IGrantable {
 	readonly grantPrincipal: iam.IPrincipal;
 	private readonly variables: Record<string, string>;
 
-	constructor(scope: Construct, id: string, props: AmplifyHostingProps) {
+	constructor(scope: Construct, id: string, props: ManagedHostingProps) {
 		super(scope, id);
 		const stack = cdk.Stack.of(this);
 		// What the stack and stage hold before this construct adds anything: the roles it adds are
@@ -225,11 +225,11 @@ export class AmplifyHosting extends Construct implements iam.IGrantable {
 		const childrenBefore = snapshotForHosting(this);
 		const region = stack.region;
 		if (cdk.Token.isUnresolved(region)) {
-			throw new Error('AmplifyHosting: the stack needs an explicit env.region, the Region of the Amplify app.');
+			throw new Error('ManagedHosting: the stack needs an explicit env.region, the Region of the Amplify app.');
 		}
 		if (!AMPLIFY_REGIONS.includes(region) && this.node.tryGetContext(SKIP_REGION_CHECK_CONTEXT) !== true) {
 			throw new Error(
-				`AmplifyHosting: Amplify's CloudFormation types aren't available in ${region}. Use one of ${AMPLIFY_REGIONS.join(', ')}. ` +
+				`ManagedHosting: Amplify's CloudFormation types aren't available in ${region}. Use one of ${AMPLIFY_REGIONS.join(', ')}. ` +
 					`If Amplify has launched in ${region} since, set the context value "${SKIP_REGION_CHECK_CONTEXT}": true in cdk.json.`,
 			);
 		}
@@ -251,14 +251,14 @@ export class AmplifyHosting extends Construct implements iam.IGrantable {
 		}
 		for (const origin of props.origins ?? []) {
 			if (cdk.Token.isUnresolved(origin) || !SITE_ORIGIN.test(origin)) {
-				throw new Error(`AmplifyHosting: origins must be https:// and a host, like https://www.example.com; got ${JSON.stringify(origin)}.`);
+				throw new Error(`ManagedHosting: origins must be https:// and a host, like https://www.example.com; got ${JSON.stringify(origin)}.`);
 			}
 		}
 		// `npm run deploy` deploys the sites of the stack that holds the Blocks backend (its `ApiUrl` output).
 		if (props.api && isBlocksBackendRoot(props.api) && cdk.Stack.of(props.api) !== stack) {
 			throw new Error(
-				`AmplifyHosting: ${this.node.path} is in the stack ${stack.stackName}, but its api is in ${cdk.Stack.of(props.api).stackName}. ` +
-					'npm run deploy deploys only the sites in the Blocks backend\'s stack: declare AmplifyHosting in that stack.',
+				`ManagedHosting: ${this.node.path} is in the stack ${stack.stackName}, but its api is in ${cdk.Stack.of(props.api).stackName}. ` +
+					'npm run deploy deploys only the sites in the Blocks backend\'s stack: declare ManagedHosting in that stack.',
 			);
 		}
 		this.node.addValidation({
@@ -266,7 +266,7 @@ export class AmplifyHosting extends Construct implements iam.IGrantable {
 				stack.node.findAll().some((c) => isBlocksBackendRoot(c))
 					? []
 					: [
-							`AmplifyHosting: the stack ${stack.stackName} has no Blocks backend. npm run deploy deploys only the sites in the Blocks backend's stack: declare AmplifyHosting in that stack.`,
+							`ManagedHosting: the stack ${stack.stackName} has no Blocks backend. npm run deploy deploys only the sites in the Blocks backend's stack: declare ManagedHosting in that stack.`,
 						],
 		});
 
@@ -280,7 +280,7 @@ export class AmplifyHosting extends Construct implements iam.IGrantable {
 		if (!account) {
 			cdk.Annotations.of(this).addWarningV2(
 				'@aws-cdk-blocks/core:AmplifyNoAccount',
-				`AmplifyHosting: no AWS account is known at synth (no credentials, and the stack has no env.account), so the site's recorded URL isn't used and the API in this template refuses the site's requests. ` +
+				`ManagedHosting: no AWS account is known at synth (no credentials, and the stack has no env.account), so the site's recorded URL isn't used and the API in this template refuses the site's requests. ` +
 					'Synthesize with credentials for the stack\'s account (npm run deploy does), or set env.account on the stack.',
 			);
 		}
@@ -363,7 +363,7 @@ export class AmplifyHosting extends Construct implements iam.IGrantable {
 			if (!known.roleArn) {
 				cdk.Annotations.of(this).addWarningV2(
 					'@aws-cdk-blocks/core:AmplifyPreviewRoleNotKnown',
-					"AmplifyHosting: preview's role isn't in cdk.context.json yet, so grants to site.role are left out of this template. " +
+					"ManagedHosting: preview's role isn't in cdk.context.json yet, so grants to site.role are left out of this template. " +
 						'npm run deploy looks it up before synth; a pipeline gets it from its first cdk-blocks deploy --site-only, which records it: commit cdk.context.json and deploy again.',
 				);
 			}
@@ -555,7 +555,7 @@ function keepWithRole(role: iam.Role, removalPolicy: cdk.RemovalPolicy): void {
  * `AWS::IAM::ManagedPolicy` in the stack that names it in `Roles`, with a
  * warning; a policy left attached to nothing is removed. Applied once, at synth.
  */
-function leaveOutUnknownRole(site: AmplifyHosting, stack: cdk.Stack): void {
+function leaveOutUnknownRole(site: ManagedHosting, stack: cdk.Stack): void {
 	let done = false;
 	cdk.Aspects.of(site).add({
 		visit: (node) => {
@@ -573,7 +573,7 @@ function leaveOutUnknownRole(site: AmplifyHosting, stack: cdk.Stack): void {
 				const owner = c.node.scope ?? c;
 				cdk.Annotations.of(owner).addWarningV2(
 					'@aws-cdk-blocks/core:AmplifyRoleNotKnownPolicy',
-					`AmplifyHosting: ${owner.node.path} names site.role, which isn't in cdk.context.json yet, so it is left out of that policy` +
+					`ManagedHosting: ${owner.node.path} names site.role, which isn't in cdk.context.json yet, so it is left out of that policy` +
 						`${!attached && type === 'AWS::IAM::Policy' ? ', and the policy, attached to nothing else, out of the template' : ''}. ` +
 						'npm run deploy looks the role up before synth; a pipeline gets it from its first cdk-blocks deploy --site-only, which records it: commit cdk.context.json and deploy again.',
 				);
@@ -603,7 +603,7 @@ export function siteUrlVariable(sites: { origins: string[]; publicOrigin?: strin
 function acknowledgeUnknownType(resource: Construct): void {
 	cdk.Validations.of(resource).acknowledge({
 		id: 'CloudFormation-Validate::F3006',
-		reason: "CloudFormation has the AWS::AmplifyGen3 types in the Regions AmplifyHosting allows; CDK's validation schema doesn't list them yet.",
+		reason: "CloudFormation has the AWS::AmplifyGen3 types in the Regions ManagedHosting allows; CDK's validation schema doesn't list them yet.",
 	});
 }
 
@@ -632,11 +632,11 @@ function addSiteCorsRule(bucket: s3.Bucket, id: string, origins: string[]): void
 	const resolved = cdk.Stack.of(bucket).resolve(cfn.corsConfiguration) as { corsRules?: { id?: string }[] } | undefined;
 	const existing = resolved?.corsRules ?? [];
 	if (existing.some((r) => r.id === id)) {
-		throw new Error(`AmplifyHosting: FileBucket ${bucket.node.path} has a CORS rule with the ID ${id}, which the Amplify site uses. Rename that rule.`);
+		throw new Error(`ManagedHosting: FileBucket ${bucket.node.path} has a CORS rule with the ID ${id}, which the Amplify site uses. Rename that rule.`);
 	}
 	if (existing.length >= MAX_CORS_RULES) {
 		throw new Error(
-			`AmplifyHosting: FileBucket ${bucket.node.path} already has ${existing.length} CORS rules, S3's limit, so the Amplify site's rule doesn't fit. Remove one.`,
+			`ManagedHosting: FileBucket ${bucket.node.path} already has ${existing.length} CORS rules, S3's limit, so the Amplify site's rule doesn't fit. Remove one.`,
 		);
 	}
 	bucket.addCorsRule({
@@ -705,7 +705,7 @@ function refuseWorkspaceMember(root: string): void {
 			}
 			if (Array.isArray(workspaces) && workspaces.length) {
 				throw new Error(
-					`AmplifyHosting: the site ${site} has no package-lock.json, and is inside the npm workspace ${dir}. Amplify installs ` +
+					`ManagedHosting: the site ${site} has no package-lock.json, and is inside the npm workspace ${dir}. Amplify installs ` +
 						"the site with npm ci in its own directory, which needs the site's own package-lock.json, and npm keeps a workspace's " +
 						'lockfile at the workspace root. Move the site out of the workspace.',
 				);
@@ -721,7 +721,7 @@ function refuseWorkspaceMember(root: string): void {
 		if (existsSync(yamlPath)) {
 			if (/^["']?packages["']?\s*:/m.test(readFileSync(yamlPath, 'utf-8'))) {
 				throw new Error(
-					`AmplifyHosting: the site ${site} has no package-lock.json, and is inside the pnpm workspace ${dir}. Amplify installs ` +
+					`ManagedHosting: the site ${site} has no package-lock.json, and is inside the pnpm workspace ${dir}. Amplify installs ` +
 						"the site with npm ci in its own directory, which needs the site's own package-lock.json. Move the site out of the workspace.",
 				);
 			}
@@ -736,12 +736,12 @@ function readAppName(root: string): string {
 	const path = join(root, 'amplify.jsonc');
 	if (!existsSync(path)) {
 		throw new Error(
-			`AmplifyHosting: no appName was given and ${path} does not exist. Pass appName, or add amplify.jsonc with a "name".`,
+			`ManagedHosting: no appName was given and ${path} does not exist. Pass appName, or add amplify.jsonc with a "name".`,
 		);
 	}
 	const text = stripComments(readFileSync(path, 'utf-8')).replace(/,(\s*[}\]])/g, '$1');
 	const name = (JSON.parse(text) as { name?: unknown }).name;
-	if (typeof name !== 'string' || !name) throw new Error(`AmplifyHosting: ${path} has no "name". Pass appName, or set "name".`);
+	if (typeof name !== 'string' || !name) throw new Error(`ManagedHosting: ${path} has no "name". Pass appName, or set "name".`);
 	return name;
 }
 

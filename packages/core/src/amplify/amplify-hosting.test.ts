@@ -13,7 +13,7 @@ import * as iam from 'aws-cdk-lib/aws-iam';
 import * as s3 from 'aws-cdk-lib/aws-s3';
 import { Construct } from 'constructs';
 import { getRegisteredConfigValue } from '../cdk/config-registry.js';
-import { AmplifyHosting, corsRuleId, rewritesApi, siteUrlVariable, unknownOrigin } from './amplify-hosting.js';
+import { ManagedHosting, corsRuleId, rewritesApi, siteUrlVariable, unknownOrigin } from './amplify-hosting.js';
 import { SITE_METADATA_TYPE, siteContextKey } from './site-spec.js';
 
 let root: string;
@@ -27,18 +27,18 @@ after(() => fs.rmSync(root, { recursive: true, force: true }));
 const URL_ = 'https://my-site.amplify.app';
 
 function synth(
-	props: Partial<ConstructorParameters<typeof AmplifyHosting>[2]> = {},
-	o: { context?: Record<string, unknown>; region?: string; edit?: (stack: cdk.Stack, site: AmplifyHosting) => void } = {},
+	props: Partial<ConstructorParameters<typeof ManagedHosting>[2]> = {},
+	o: { context?: Record<string, unknown>; region?: string; edit?: (stack: cdk.Stack, site: ManagedHosting) => void } = {},
 ) {
 	const app = new cdk.App({ context: o.context });
 	const stack = o.region ? new cdk.Stack(app, 'S', { env: { account: '111122223333', region: o.region } }) : backendStack(app);
 	(stack as unknown as Record<symbol, unknown>)[Symbol.for('blocks:BackendRoot')] = true;
-	const site = new AmplifyHosting(stack, 'Hosting', { root, ...props });
+	const site = new ManagedHosting(stack, 'Hosting', { root, ...props });
 	o.edit?.(stack, site);
 	return { site, stack, t: Template.fromStack(stack) };
 }
 
-/** A stack marked as a Blocks backend's, as BlocksStack is (AmplifyHosting must be in one). */
+/** A stack marked as a Blocks backend's, as BlocksStack is (ManagedHosting must be in one). */
 function backendStack(app: cdk.App, id = 'S'): cdk.Stack {
 	const stack = new cdk.Stack(app, id, { env: { account: '111122223333', region: 'us-east-2' } });
 	(stack as unknown as Record<symbol, unknown>)[Symbol.for('blocks:BackendRoot')] = true;
@@ -71,11 +71,11 @@ const siteOutput = (t: Template) => {
 	return outputs[key].Value as unknown;
 };
 
-describe('AmplifyHosting', () => {
+describe('ManagedHosting', () => {
 	test('declares the app with both environments and their roles, kept by default when the stack lets go of them', () => {
 		const { t } = synth();
 		t.hasResource('AWS::AmplifyGen3::App', {
-			// A destroy, a removal of AmplifyHosting and a new appName (a replacement) all keep the app.
+			// A destroy, a removal of ManagedHosting and a new appName (a replacement) all keep the app.
 			DeletionPolicy: 'Retain',
 			UpdateReplacePolicy: 'Retain',
 			Properties: {
@@ -184,8 +184,8 @@ describe('AmplifyHosting', () => {
 		const app = new cdk.App({ context: { ...known(), ...known('production', { url: 'https://other.amplify.app' }, 'other') } });
 		const stack = backendStack(app);
 		new FakeFileBucket(stack, 'Files');
-		new AmplifyHosting(stack, 'A', { root });
-		new AmplifyHosting(stack, 'B', { root, appName: 'other' });
+		new ManagedHosting(stack, 'A', { root });
+		new ManagedHosting(stack, 'B', { root, appName: 'other' });
 		const rules = Object.values(Template.fromStack(stack).findResources('AWS::S3::Bucket'))[0].Properties.CorsConfiguration.CorsRules;
 		assert.deepStrictEqual(
 			rules.map((r: { Id: string }) => r.Id).sort(),
@@ -193,7 +193,7 @@ describe('AmplifyHosting', () => {
 		);
 	});
 
-	test('a FileBucket declared after AmplifyHosting gets the rule too', () => {
+	test('a FileBucket declared after ManagedHosting gets the rule too', () => {
 		const { t } = synth({}, { context: known(), edit: (stack) => new FakeFileBucket(stack, 'Late') });
 		t.hasResourceProperties('AWS::S3::Bucket', { CorsConfiguration: { CorsRules: [Match.objectLike({ AllowedOrigins: [URL_] })] } });
 	});
@@ -262,7 +262,7 @@ describe('AmplifyHosting', () => {
 		const api = new Construct(stack, 'Api');
 		new s3.Bucket(api, 'ApiStore');
 		(stack as unknown as Record<symbol, unknown>)[Symbol.for('blocks:FrameworkChildren')] = new Set([api]);
-		new AmplifyHosting(stack, 'Site', { root, environment: 'staging' });
+		new ManagedHosting(stack, 'Site', { root, environment: 'staging' });
 		new FakeFileBucket(stack, 'Files');
 		const resources = Template.fromStack(stack).toJSON().Resources as Record<string, { Type: string; DependsOn?: string[] }>;
 		const [env] = Object.keys(resources).filter((id) => resources[id].Type === 'AWS::AmplifyGen3::Environment');
@@ -328,7 +328,7 @@ describe('AmplifyHosting', () => {
 			const app = new cdk.App({ context });
 			const stack = backendStack(app);
 			const api = fakeApi(stack);
-			new AmplifyHosting(stack, 'Hosting', { root, api, sameOriginApi: true });
+			new ManagedHosting(stack, 'Hosting', { root, api, sameOriginApi: true });
 			return getRegisteredConfigValue(api as never, 'CORS_HOSTING_ORIGINS');
 		};
 		assert.strictEqual(reg(), unknownOrigin('my-site', 'production'));
@@ -338,7 +338,7 @@ describe('AmplifyHosting', () => {
 	test('with an API, BLOCKS_API_URL comes from it', () => {
 		const app = new cdk.App();
 		const stack = backendStack(app);
-		new AmplifyHosting(stack, 'Hosting', { root, api: fakeApi(stack) });
+		new ManagedHosting(stack, 'Hosting', { root, api: fakeApi(stack) });
 		const vars = Object.values(Template.fromStack(stack).findResources('AWS::AmplifyGen3::App'))[0].Properties.ProductionEnvironment.EnvironmentVariables;
 		assert.ok(vars.some((v: { Key: string; Value: string }) => v.Key === 'BLOCKS_API_URL' && v.Value === 'https://api.example.com/'));
 	});
@@ -362,7 +362,7 @@ describe('AmplifyHosting', () => {
 			const stack = backendStack(app);
 			const api = fakeApi(stack);
 			new FakeFileBucket(stack, 'Files');
-			const site = new AmplifyHosting(stack, 'Hosting', { root, api, origins: ['https://cdn.example.net'] });
+			const site = new ManagedHosting(stack, 'Hosting', { root, api, origins: ['https://cdn.example.net'] });
 			assert.deepStrictEqual(site.origins, [URL_, 'https://www.example.com', 'https://cdn.example.net']);
 			assert.strictEqual(getRegisteredConfigValue(api, 'CORS_HOSTING_ORIGINS'), site.origins.join(','));
 			assert.strictEqual(getRegisteredConfigValue(api, 'BLOCKS_PUBLIC_ORIGIN'), 'https://www.example.com');
@@ -379,8 +379,8 @@ describe('AmplifyHosting', () => {
 		const app = new cdk.App({ context: { ...known(), ...known('production', { url: 'https://other.amplify.app' }, 'other') } });
 		const stack = backendStack(app);
 		const api = fakeApi(stack);
-		new AmplifyHosting(stack, 'A', { root, api, sameOriginApi: false });
-		new AmplifyHosting(stack, 'B', { root, api, appName: 'other', sameOriginApi: false });
+		new ManagedHosting(stack, 'A', { root, api, sameOriginApi: false });
+		new ManagedHosting(stack, 'B', { root, api, appName: 'other', sameOriginApi: false });
 		assert.strictEqual(getRegisteredConfigValue(api, 'CORS_HOSTING_ORIGINS'), `${URL_},https://other.amplify.app`);
 	});
 
@@ -391,8 +391,8 @@ describe('AmplifyHosting', () => {
 			const vars: Record<string, string> = {};
 			(stack as unknown as Record<symbol, unknown>)[Symbol.for('BLOCKS_COMPUTE_REGISTRY')] = [{ setEnv: (k: string, v: string) => (vars[k] = v) }];
 			const api = Object.assign(stack, { apiUrl: 'https://api.example.com/' }) as never;
-			new AmplifyHosting(stack, 'A', { root, api, sameOriginApi: false });
-			new AmplifyHosting(stack, 'B', { root, api, appName: 'other', sameOriginApi: false });
+			new ManagedHosting(stack, 'A', { root, api, sameOriginApi: false });
+			new ManagedHosting(stack, 'B', { root, api, appName: 'other', sameOriginApi: false });
 			return vars.BLOCKS_AMPLIFY_SITE_URL;
 		};
 		const both = { ...known(), ...known('production', { url: 'https://other.amplify.app' }, 'other') };
@@ -408,7 +408,7 @@ describe('AmplifyHosting', () => {
 			const vars: Record<string, string> = {};
 			(stack as unknown as Record<symbol, unknown>)[Symbol.for('BLOCKS_COMPUTE_REGISTRY')] = [{ setEnv: (k: string, v: string) => (vars[k] = v) }];
 			const api = Object.assign(stack, { apiUrl: 'https://api.example.com/', publishPublicOrigin: () => {} }) as never;
-			new AmplifyHosting(stack, 'A', { root, api, sameOriginApi: true, origins: ['https://www.example.com'] });
+			new ManagedHosting(stack, 'A', { root, api, sameOriginApi: true, origins: ['https://www.example.com'] });
 			return vars.BLOCKS_AMPLIFY_SITE_URL;
 		};
 		// Set in origins before the custom domain is active, then active: the same set of origins.
@@ -430,7 +430,7 @@ describe('AmplifyHosting', () => {
 	});
 
 	test("the policy of grants to a role isn't kept, even though the role is: a grant removed from the code is revoked", () => {
-		const grant = { edit: (s: cdk.Stack, site: AmplifyHosting) => void new s3.Bucket(s, 'Data').grantRead(site) };
+		const grant = { edit: (s: cdk.Stack, site: ManagedHosting) => void new s3.Bucket(s, 'Data').grantRead(site) };
 		const policies = (t: Template) => Object.values(t.findResources('AWS::IAM::Policy'));
 		for (const o of [{}, { environment: 'staging' }, { removalPolicy: cdk.RemovalPolicy.DESTROY }]) {
 			const found = policies(synth(o, grant).t);
@@ -447,7 +447,7 @@ describe('AmplifyHosting', () => {
 	test("the managed policies CDK splits a large grant policy into aren't kept either (816)", () => {
 		// Enough grants that CDK splits the role's inline policy (about 10 KB) into OverflowPolicy<n>.
 		const many = {
-			edit: (s: cdk.Stack, site: AmplifyHosting) => {
+			edit: (s: cdk.Stack, site: ManagedHosting) => {
 				for (let i = 0; i < 120; i++) {
 					site.role.addToPrincipalPolicy(
 						new iam.PolicyStatement({ actions: [`s3:GetObject`, `s3:PutObject`], resources: [`arn:aws:s3:::a-fairly-long-bucket-name-for-the-split-${i}/some/prefix/*`] }),
@@ -500,7 +500,7 @@ describe('AmplifyHosting', () => {
 		Object.assign(backend, { apiUrl: 'https://api.example.com/', publishPublicOrigin: () => {}, defaults: { appIdentity: { id: 'shop' } } });
 		return import('../cdk/blocks-roles.js').then(({ forEachBlocksRole }) => {
 			forEachBlocksRole(backend, (role) => covered.push(role.node.path));
-			new AmplifyHosting(stack, 'Site', { root, api: backend as never });
+			new ManagedHosting(stack, 'Site', { root, api: backend as never });
 			Template.fromStack(stack);
 			assert.ok(covered.some((p) => p.startsWith('S/Site/productionRole')), covered.join(', '));
 			assert.ok(covered.some((p) => p.startsWith('S/Site/previewRole')), covered.join(', '));
@@ -517,7 +517,7 @@ describe('AmplifyHosting', () => {
 		try {
 			const stack = new cdk.Stack(new cdk.App(), 'S', { env: { region: 'us-east-2' } });
 			(stack as unknown as Record<symbol, unknown>)[Symbol.for('blocks:BackendRoot')] = true;
-			new AmplifyHosting(stack, 'Hosting', { root });
+			new ManagedHosting(stack, 'Hosting', { root });
 			const spec = JSON.parse(stack.resolve(siteOutput(Template.fromStack(stack))) as string) as { account?: string };
 			assert.strictEqual(spec.account, undefined);
 			const meta = stack.node.findChild('Hosting').node.metadata.find((m) => m.type === SITE_METADATA_TYPE)?.data as { accountPinned?: boolean };
@@ -562,15 +562,15 @@ describe('AmplifyHosting', () => {
 		}
 	});
 
-	test("AmplifyHosting must be in the Blocks backend's stack: npm run deploy deploys only those sites", () => {
+	test("ManagedHosting must be in the Blocks backend's stack: npm run deploy deploys only those sites", () => {
 		const app = new cdk.App();
 		const backend = backendStack(app, 'Backend');
 		const api = Object.assign(new Construct(backend, 'Api'), { apiUrl: 'https://api.example.com/' });
 		(api as unknown as Record<symbol, unknown>)[Symbol.for('blocks:BackendRoot')] = true;
 		const other = new cdk.Stack(app, 'Other', { env: { account: '111122223333', region: 'us-east-2' } });
-		assert.throws(() => new AmplifyHosting(other, 'Hosting', { root, api: api as never }), /declare AmplifyHosting in that stack/);
+		assert.throws(() => new ManagedHosting(other, 'Hosting', { root, api: api as never }), /declare ManagedHosting in that stack/);
 		const lone = new cdk.Stack(new cdk.App(), 'Lone', { env: { account: '111122223333', region: 'us-east-2' } });
-		new AmplifyHosting(lone, 'Hosting', { root });
+		new ManagedHosting(lone, 'Hosting', { root });
 		assert.throws(() => Template.fromStack(lone), /has no Blocks backend/);
 	});
 
@@ -579,7 +579,7 @@ describe('AmplifyHosting', () => {
 		assert.strictEqual(synth({}, { context: other }).site.url, '');
 		assert.strictEqual(synth({}, { context: known() }).site.url, URL_);
 	});
-	test("the cdk entry points don't load aws-amplifygen3 until an AmplifyHosting is constructed, which then needs aws-cdk-lib 2.279.0", () => {
+	test("the cdk entry points don't load aws-amplifygen3 until an ManagedHosting is constructed, which then needs aws-cdk-lib 2.279.0", () => {
 		// A child process in which aws-cdk-lib has no aws-amplifygen3 (as before 2.279.0): resolving it, by
 		// import or require, throws. The entry points must still load, and constructing must say what to install.
 		const script = `
@@ -592,14 +592,14 @@ describe('AmplifyHosting', () => {
 			});
 			const core = await import('@aws-cdk-blocks/core/cdk');
 			const blocks = await import('aws-cdk-blocks/cdk');
-			if (typeof core.AmplifyHosting !== 'function' || blocks.AmplifyHosting !== core.AmplifyHosting) throw new Error('AmplifyHosting is not exported from both');
+			if (typeof core.ManagedHosting !== 'function' || blocks.ManagedHosting !== core.ManagedHosting) throw new Error('ManagedHosting is not exported from both');
 			const cdk = await import('aws-cdk-lib');
 			const stack = new cdk.Stack(new cdk.App(), 'S', { env: { account: '111122223333', region: 'us-east-2' } });
 			try {
-				new core.AmplifyHosting(stack, 'Hosting', { root: ${JSON.stringify(root)} });
+				new core.ManagedHosting(stack, 'Hosting', { root: ${JSON.stringify(root)} });
 				throw new Error('constructed without aws-amplifygen3');
 			} catch (e) {
-				if (!/AmplifyHosting needs aws-cdk-lib 2\.279\.0 or later/.test(String(e?.message))) throw e;
+				if (!/ManagedHosting needs aws-cdk-lib 2\.279\.0 or later/.test(String(e?.message))) throw e;
 			}
 			console.log('OK');
 		`;
@@ -614,7 +614,7 @@ describe('AmplifyHosting', () => {
 			const app = new cdk.App({ context: known() });
 			const stack = new cdk.Stack(app, 'S', { env: { region: 'us-east-2' } });
 			(stack as unknown as Record<symbol, unknown>)[Symbol.for('blocks:BackendRoot')] = true;
-			const site = new AmplifyHosting(stack, 'Hosting', { root });
+			const site = new ManagedHosting(stack, 'Hosting', { root });
 			assert.strictEqual(site.url, '');
 			Annotations.fromStack(stack).hasWarning('*', Match.stringLikeRegexp('no AWS account'));
 			const meta = stack.node.findChild('Hosting').node.metadata.find((m) => m.type === SITE_METADATA_TYPE)?.data as { account?: string; contextKey: string };

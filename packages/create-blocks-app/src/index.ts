@@ -521,7 +521,7 @@ function installDependencies({ packageManager, root }: InstallTarget): void {
  * workspace (a parent package.json with "workspaces"). Amplify installs the site
  * with `npm ci` in the uploaded site directory, which needs the site's own
  * package-lock.json, and npm keeps a workspace's lockfile at its root.
- * AmplifyHosting refuses the same at synth.
+ * ManagedHosting refuses the same at synth.
  */
 async function refuseWorkspaceForPlatform(appDir: string): Promise<void> {
   for (let root = dirname(resolve(appDir)); ; root = dirname(root)) {
@@ -1570,7 +1570,7 @@ async function integrateWithPlatform(targetDir: string, skipConfirm = false, ski
   if (!(await isLocalMonorepo())) stampBlocksVersions({ ...blocksDeps }, await loadStampedVersions());
 
   // 1. Copy cdk-blocks/ from the external-hosting overlay template: minimal hello()
-  // backend, the CDK stack with AmplifyHosting (which deploys the site to
+  // backend, the CDK stack with ManagedHosting (which deploys the site to
   // Amplify), and the withBlocks() plugin exported as `cdk-blocks/next`. An
   // app that exists already gets `existingApp: true`: the stack then uses the
   // app as it is, rather than create one with the same name.

@@ -6,7 +6,7 @@
 //
 //   - serve the CDK Blocks API on the site's own origin. Amplify builds and
 //     hosts the frontend, so the API URL must be known at build time. The
-//     stack's AmplifyHosting construct sets BLOCKS_API_URL on the Amplify
+//     stack's ManagedHosting construct sets BLOCKS_API_URL on the Amplify
 //     environment before it deploys the site, and Amplify passes its
 //     variables to the build. withBlocks() then adds a rewrite of
 //     /cdk-blocks/* to that API, so the browser calls /cdk-blocks/api on the

@@ -321,7 +321,7 @@ async function main() {
 			failed.push('external-hosting');
 		} else {
 			// The synth runs with no AWS credentials or profile, here and on any machine that has some,
-			// so it shows the warning AmplifyHosting gives without an account (EXPECTED_TEMPLATE_WARNINGS).
+			// so it shows the warning ManagedHosting gives without an account (EXPECTED_TEMPLATE_WARNINGS).
 			const problems = checkTemplateSynthWarnings({ template: 'external-hosting', appDir: app, outDir: join(appParent, 'synth'), env: credentialFreeEnv(amplifyEnv, appParent) });
 			for (const problem of problems) console.error(`  FAIL: ${problem}`);
 			if (problems.length > 0) failed.push('external-hosting (synth warnings)');

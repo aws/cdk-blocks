@@ -55,7 +55,7 @@ export const PLATFORM_BACKEND_KEY = 'backend';
 /**
  * The platform config a new app starts with: exactly what the platform CLI's
  * `create` writes for a Next.js app (key order, 2-space indent, trailing
- * newline). Nothing from Blocks goes in it: the stack's AmplifyHosting sets
+ * newline). Nothing from Blocks goes in it: the stack's ManagedHosting sets
  * BLOCKS_API_URL on the environment, and Amplify builds the site with this
  * config.
  */
@@ -72,13 +72,13 @@ export function platformAppConfig(appName: string): string {
 }
 
 /**
- * The scaffolded stack with `existingApp: true` on its AmplifyHosting, for an
+ * The scaffolded stack with `existingApp: true` on its ManagedHosting, for an
  * app that exists already (`create-blocks-app .` next to its amplify.jsonc).
  * The stack then uses that app instead of creating one with the same name.
  */
 export function withExistingApp(indexCdk: string): string {
   const anchor = '    environment: amplifyEnv,\n';
-  if (!indexCdk.includes(anchor)) throw new Error('cdk-blocks/index.cdk.ts has no AmplifyHosting environment line to add existingApp after.');
+  if (!indexCdk.includes(anchor)) throw new Error('cdk-blocks/index.cdk.ts has no ManagedHosting environment line to add existingApp after.');
   return indexCdk.replace(
     anchor,
     `${anchor}    // The ${PLATFORM_NAME} app exists already: the stack sets this environment's\n` +

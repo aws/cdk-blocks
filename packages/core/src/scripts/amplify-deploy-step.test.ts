@@ -99,7 +99,7 @@ describe('npm run deploy with Amplify sites', () => {
 
 	test("a site in another stack than the backend's is refused", async () => {
 		const { s } = steps({ groups: { 'app-prod': { ApiUrl: 'x' }, other: { HostingAmplifySite1A2B3C4D: JSON.stringify(site()) } } });
-		await assert.rejects(deployWithSites(s), /declare AmplifyHosting in that stack/);
+		await assert.rejects(deployWithSites(s), /declare ManagedHosting in that stack/);
 	});
 
 	test('sites the stack no longer declares get their variables removed', async () => {
@@ -113,7 +113,7 @@ describe('npm run deploy with Amplify sites', () => {
 		assert.deepStrictEqual(dropped, ['old-app', 'now my-site']);
 	});
 
-	test('a new appName or a removed AmplifyHosting says the old app was kept and still serves, with the command to delete it', async () => {
+	test('a new appName or a removed ManagedHosting says the old app was kept and still serves, with the command to delete it', async () => {
 		const old = site({ app: 'old-site', kept: true, url: 'https://old-site.amplify.app' });
 		const note = keptSitesNote([old], [site({ app: 'new-site', kept: true })]).join('\n');
 		assert.match(note, /no longer deploys the Amplify app old-site, so it kept it.*still serves its last site at https:\/\/old-site.amplify.app/);
@@ -460,7 +460,7 @@ describe('npm run deploy with Amplify sites', () => {
 				['my-site'],
 			);
 			assert.match(warnings.join('\n'), /using the ones the CDK app declares/);
-			// AmplifyHosting removed from the code, the outputs unreadable, or another account: still no refusal.
+			// ManagedHosting removed from the code, the outputs unreadable, or another account: still no refusal.
 			assert.deepStrictEqual(await amplifyDestroyPreflight(base({ assemblySites: [], readOutputs: denied })), []);
 			assert.deepStrictEqual((await amplifyDestroyPreflight(base({ inAccount: false }))).map((x) => x.app), ['my-site']);
 			assert.deepStrictEqual(await amplifyDestroyPreflight(base({ exists: async () => false })), []);
@@ -528,10 +528,10 @@ describe('npm run deploy with Amplify sites', () => {
 			throw new Error('no lookup expected');
 		};
 
-		test('a new appName, a removed AmplifyHosting or a custom stackName: the lookup goes ahead, and the kept app is what protects the other environments (619, 760)', async () => {
+		test('a new appName, a removed ManagedHosting or a custom stackName: the lookup goes ahead, and the kept app is what protects the other environments (619, 760)', async () => {
 			const dir = fs.mkdtempSync(join(os.tmpdir(), 'amplify-removed-'));
 			try {
-				// 619: the backend deployed under a custom stackName, AmplifyHosting removed.
+				// 619: the backend deployed under a custom stackName, ManagedHosting removed.
 				assembly(dir, [], 'my-custom-name');
 				assert.strictEqual(await lookUpBeforeDeploy(dir, dir, noLookups, '111122223333'), false);
 				// 760: a production-only app renamed (or moved to Hosting): nothing to refuse.

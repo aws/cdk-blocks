@@ -953,7 +953,7 @@ export async function deploy(ctx: Context, input: CommandInput): Promise<number>
  * the production stack. Exported for tests.
  */
 export function amplifySiteNote(cdkSource: string, amplifyEnv: string | undefined): string {
-	if (!/\bManagedHosting\b|\bAmplifyHosting\b/.test(cdkSource)) return '';
+	if (!/\bManagedHosting\b/.test(cdkSource)) return '';
 	if (amplifyEnv === 'preview') return "; preview's Amplify environment belongs to the production stack and keeps its site";
 	const what = amplifyEnv ? `environment ${amplifyEnv}` : 'app';
 	return `; an Amplify ${what} the stack created is kept by default, and deleted only with removalPolicy DESTROY (the destroy says which, and how to delete a kept one)`;

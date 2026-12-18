@@ -16,7 +16,7 @@ const scope = new Scope('my-app');
 // `npm run docs Auth`). withBlocks() serves this API on the site's own origin, so sign-in
 // works as on CDK Blocks Hosting and the session cookie is first-party. Federated
 // providers return to the environment's Amplify URL, which the stack's
-// AmplifyHosting registers as BLOCKS_PUBLIC_ORIGIN.
+// ManagedHosting registers as BLOCKS_PUBLIC_ORIGIN.
 export const api = new ApiNamespace(scope, 'api', (context) => ({
   // Proof of life: replace with your app's API.
   async hello() {

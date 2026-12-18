@@ -3,7 +3,7 @@
 
 /**
  * The Amplify site deploy: the step `npm run deploy` runs after `cdk deploy`
- * succeeds, for each `AmplifyHosting` in the stack (also `cdk-blocks deploy
+ * succeeds, for each `ManagedHosting` in the stack (also `cdk-blocks deploy
  * --site-only`, for a pipeline that runs `cdk deploy` itself). CloudFormation
  * has no resource for a deployment, so the stack records the site's settings
  * (the `AmplifySite` output) and this step deploys it: it uploads the source,
@@ -286,7 +286,7 @@ export class SiteSupersededError extends Error {
 const refusal = (why: string) =>
 	new ExternalDeploymentError(
 		`${why} Deploying would replace it, so the site was not changed. ` +
-			`If the stack's version should win, set onExternalDeployment: 'deploy' on AmplifyHosting and run npm run deploy again. ` +
+			`If the stack's version should win, set onExternalDeployment: 'deploy' on ManagedHosting and run npm run deploy again. ` +
 			'Otherwise bring the site source in this project up to date with what is live first.',
 	);
 
@@ -855,7 +855,7 @@ export async function lookUpSites(
 ): Promise<boolean> {
 	let changed = false;
 	for (const site of sites) {
-		// Synthesized without an account: nothing can be recorded for it (see AmplifyHosting).
+		// Synthesized without an account: nothing can be recorded for it (see ManagedHosting).
 		if (!site.account || !site.contextKey) continue;
 		const found = await environmentContext(apiFor(site.region), site.app, site.environment);
 		if (!found) {

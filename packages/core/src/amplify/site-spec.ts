@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * What `AmplifyHosting` records in the stack for the site deploy step
+ * What `ManagedHosting` records in the stack for the site deploy step
  * (`scripts/amplify-site.ts`), which runs after `cdk deploy`. Shared by both
  * sides, and free of aws-cdk-lib imports so the deploy step can load it.
  */

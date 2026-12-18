@@ -64,7 +64,7 @@ In an Amplify Gen 2 project (`amplify/backend.ts` exists), the same command inte
 
 ### Start a New Next.js App on AWS Amplify
 
-`--host amplify` creates a Next.js app hosted on [AWS Amplify](https://docs.aws.amazon.com/amplify/latest/userguide/welcome.html), with an `amplify.jsonc` and a `cdk-blocks/` backend. `npm run deploy` deploys the backend, then the site to Amplify (see [`AmplifyHosting`](../core/README.md#amplifyhosting)).
+`--host amplify` creates a Next.js app hosted on [AWS Amplify](https://docs.aws.amazon.com/amplify/latest/userguide/welcome.html), with an `amplify.jsonc` and a `cdk-blocks/` backend. `npm run deploy` deploys the backend, then the site to Amplify (see [`ManagedHosting`](../core/README.md#managedhosting)).
 
 ```bash
 npx @aws-cdk-blocks/create-blocks-app my-app --host amplify

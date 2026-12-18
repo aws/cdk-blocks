@@ -3,7 +3,7 @@
 
 /**
  * The commercial Regions where CloudFormation has the `AWS::AmplifyGen3::*`
- * resource types, which `AmplifyHosting` deploys. Taken on 2026-12-14 by
+ * resource types, which `ManagedHosting` deploys. Taken on 2026-12-14 by
  * running `aws cloudformation describe-type --type RESOURCE --type-name
  * AWS::AmplifyGen3::App` in every Region: these returned the type, the other
  * default Regions returned TypeNotFoundException. Opt-in Regions weren't

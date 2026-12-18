@@ -79,7 +79,7 @@ export const EXPECTED_TEMPLATE_WARNINGS = {
 			id: '@aws-cdk-blocks/core:AmplifyNoAccount',
 			modes: ['production'],
 			reason:
-				'The check synthesizes with no AWS credentials, so no account is known and AmplifyHosting cannot use the site URL it caches per account. npm run deploy always synthesizes with credentials, where the warning does not fire.',
+				'The check synthesizes with no AWS credentials, so no account is known and ManagedHosting cannot use the site URL it caches per account. npm run deploy always synthesizes with credentials, where the warning does not fire.',
 		},
 	],
 	demo: [

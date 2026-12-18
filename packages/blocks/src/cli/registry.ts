@@ -462,7 +462,7 @@ export const COMMANDS: readonly CommandSpec[] = [
 			{
 				name: 'site-only',
 				type: 'boolean',
-				description: 'Deploy only the Amplify site (AmplifyHosting) of the deployed stack, for a pipeline that runs cdk deploy itself',
+				description: 'Deploy only the Amplify site (ManagedHosting) of the deployed stack, for a pipeline that runs cdk deploy itself',
 			},
 		],
 		json: { ...DEPLOY_RESULT, live: null },

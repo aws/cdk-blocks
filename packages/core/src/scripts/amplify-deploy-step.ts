@@ -7,7 +7,7 @@
  * `--site-only` form for a pipeline that runs `cdk deploy` itself.
  *
  * Nothing here guards against deleting the Amplify app: the stack keeps it by
- * default (see `AmplifyHosting`'s `removalPolicy`), so a rename, a removal or
+ * default (see `ManagedHosting`'s `removalPolicy`), so a rename, a removal or
  * a destroy never deletes the environments other stacks deploy in it.
  */
 import { isAbsolute, relative, resolve, sep } from 'node:path';
@@ -263,7 +263,7 @@ export async function runSiteStep(o: {
 	let contextChanged = false;
 	let untrusted = false;
 	for (const spec of sites) {
-		// The site's record names an account only when the stack pins one (see AmplifyHosting).
+		// The site's record names an account only when the stack pins one (see ManagedHosting).
 		checkAccount(spec, o.account, !!spec.account);
 		log(`\n🌐 Deploying the site to Amplify (app ${spec.app}, environment ${spec.environment}, ${spec.region})...`);
 		const api = o.apis(spec.region);
@@ -301,7 +301,7 @@ export async function runSiteStep(o: {
 			log(`   Live: ${result.url}${result.domains.length ? ` and ${result.domains.join(', ')}` : ''} (deployment ${result.deploymentId})`);
 			if (result.url !== spec.url || result.domains.join(',') !== [...(spec.domains ?? [])].sort().join(',')) {
 				if (!spec.contextKey) {
-					// Synthesized without an account: no key can be trusted by one account only (see AmplifyHosting).
+					// Synthesized without an account: no key can be trusted by one account only (see ManagedHosting).
 					untrusted = true;
 					log("⚠️  The stack was synthesized without an AWS account, so the site's URL can't be recorded and the API refuses the site's requests. Synthesize with credentials for the stack's account, or set env.account.");
 				} else {
@@ -420,7 +420,7 @@ export function amplifyAppExistsHint(text: string, sites: { app: string; environ
 	return (
 		`ℹ️  An Amplify ${what} already exists in ${site.region}. It may be another project's live ${type === 'App' ? 'app' : 'environment'}, ` +
 		`or one an earlier npm run destroy of this project kept (that destroy printed how to delete it). ` +
-		`Unless you know it's this project's, choose another ${type === 'App' ? 'appName on AmplifyHosting' : 'environment name'}. ` +
+		`Unless you know it's this project's, choose another ${type === 'App' ? 'appName on ManagedHosting' : 'environment name'}. ` +
 		`See it with: aws amplifygen3 ${type === 'App' ? 'app get' : `env get --env ${site.environment}`} ${where}`
 	);
 }
@@ -433,7 +433,7 @@ export function mainStack(document: string): [string, Record<string, string>] {
 
 /**
  * What to say about the apps and custom environments the stack created before
- * this deploy and no longer deploys (a new `appName`, `AmplifyHosting`
+ * this deploy and no longer deploys (a new `appName`, `ManagedHosting`
  * removed): the stack kept them, so they still serve. Empty when there are
  * none. Exported for tests.
  */
@@ -489,7 +489,7 @@ export async function deployWithSites(s: DeployWithSitesSteps): Promise<{ docume
 	);
 	if (elsewhere.length) {
 		throw new Error(
-			`The stack ${elsewhere[0][0]} has an AmplifyHosting site, but npm run deploy deploys only the sites in the Blocks backend's stack (${stack}): declare AmplifyHosting in that stack.`,
+			`The stack ${elsewhere[0][0]} has an ManagedHosting site, but npm run deploy deploys only the sites in the Blocks backend's stack (${stack}): declare ManagedHosting in that stack.`,
 		);
 	}
 	if (s.primary) s.record(document, outputs);
@@ -531,7 +531,7 @@ export async function siteOnlyStep(s: {
 }): Promise<{ outputs: Record<string, string>; hostingUrl?: string }> {
 	const outputs = await s.outputs();
 	if (!sitesFromOutputs(outputs).length) {
-		throw new Error(`The stack ${s.stack} declares no Amplify site (AmplifyHosting), or isn't deployed: run npm run deploy first.`);
+		throw new Error(`The stack ${s.stack} declares no Amplify site (ManagedHosting), or isn't deployed: run npm run deploy first.`);
 	}
 	const site = await s.siteStep(s.stack, outputs);
 	if (site.untrusted) {

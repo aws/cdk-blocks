@@ -753,7 +753,7 @@ describe('Amplify site deploy', () => {
 		assert.match(plan({ stack: STACK, key: 'cccc', deployments: [b, cli], live: [b, cli], existingApp: false }).external ?? '', /split/);
 	});
 
-	test('sitesFromOutputs matches the output id AmplifyHosting writes', () => {
+	test('sitesFromOutputs matches the output id ManagedHosting writes', () => {
 		assert.strictEqual(SITE_OUTPUT_ID, 'AmplifySite');
 	});
 

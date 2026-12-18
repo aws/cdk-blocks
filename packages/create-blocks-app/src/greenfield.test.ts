@@ -56,7 +56,7 @@ describe('--host <platform>: a new app', () => {
       assert.ok(existsSync(join(app, 'cdk-blocks', 'index.cdk.ts')));
       const cdkApp = readFileSync(join(app, 'cdk-blocks', 'index.cdk.ts'), 'utf-8');
       assert.doesNotMatch(cdkApp, /new Hosting\(/);
-      assert.match(cdkApp, /new AmplifyHosting\(blocksStack, 'Hosting'/);
+      assert.match(cdkApp, /new ManagedHosting\(blocksStack, 'Hosting'/);
       assert.doesNotMatch(cdkApp, /existingApp/, 'the stack creates a new app');
       assert.ok(!existsSync(join(app, 'cdk-blocks', 'scripts')), 'no deploy script of its own');
       assert.match(readFileSync(join(app, 'next.config.ts'), 'utf-8'), /withBlocks\(nextConfig\)/);

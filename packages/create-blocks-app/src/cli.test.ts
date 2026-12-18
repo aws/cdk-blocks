@@ -1918,11 +1918,11 @@ describe('create-blocks-app platform integration', () => {
         'backend must stay minimal; the backend is the developer\'s code to write',
       );
 
-      // The stack hosts the site on Amplify with AmplifyHosting, not CDK Blocks Hosting.
+      // The stack hosts the site on Amplify with ManagedHosting, not CDK Blocks Hosting.
       const cdkContent = readFileSync(join(tmpDir, 'cdk-blocks', 'index.cdk.ts'), 'utf-8');
       assert.doesNotMatch(cdkContent, /new Hosting\(/, 'platform overlay must not add the CDK Blocks Hosting construct');
-      assert.match(cdkContent, /new AmplifyHosting\(blocksStack, 'Hosting', \{\n {4}root: join\(__dirname, '\.\.'\),\n {4}api: blocksStack,/);
-      assert.match(cdkContent, /if \(!sandboxMode\) \{\n {2}new AmplifyHosting/, 'a sandbox is backend-only');
+      assert.match(cdkContent, /new ManagedHosting\(blocksStack, 'Hosting', \{\n {4}root: join\(__dirname, '\.\.'\),\n {4}api: blocksStack,/);
+      assert.match(cdkContent, /if \(!sandboxMode\) \{\n {2}new ManagedHosting/, 'a sandbox is backend-only');
       assert.match(cdkContent, /getStackName/);
 
       // next.config wrapped with withBlocks().
@@ -2005,7 +2005,7 @@ describe('create-blocks-app platform integration', () => {
       assert.ok(!existsSync(join(tmpDir, 'vendor')), 'nothing vendored');
       assert.strictEqual(pkg.scripts.deploy, 'cdk-blocks deploy', 'the normal CDK Blocks deploy');
       assert.ok(!existsSync(join(tmpDir, 'cdk-blocks', 'scripts')));
-      assert.match(readFileSync(join(tmpDir, 'cdk-blocks', 'index.cdk.ts'), 'utf-8'), /new AmplifyHosting\(blocksStack, 'Hosting', \{[^}]*existingApp: true,/, 'the stack uses the app, rather than create one');
+      assert.match(readFileSync(join(tmpDir, 'cdk-blocks', 'index.cdk.ts'), 'utf-8'), /new ManagedHosting\(blocksStack, 'Hosting', \{[^}]*existingApp: true,/, 'the stack uses the app, rather than create one');
       assert.match(result.stdout, new RegExp(String.raw`npm run deploy +# the backend, then the site on ${PLATFORM_NAME}\n`));
       assert.match(result.stdout, new RegExp(String.raw`deploys the site to your ${PLATFORM_NAME} app "my-site", replacing what is live, and stops if the app isn't in us-east-2`));
       assert.match(result.stdout, /Preview: BLOCKS_AMPLIFY_ENV=preview npm run deploy/);

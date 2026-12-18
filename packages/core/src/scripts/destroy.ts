@@ -559,7 +559,7 @@ function siteFromMetadata(m: AmplifySiteMetadata): AmplifySiteSpec {
  * else from the assembly, so a failed `DescribeStacks` doesn't hide a site. A
  * stack whose existence can't be read is treated as existing. Nothing here
  * stops the destroy: the stack keeps its Amplify app by default (see
- * `AmplifyHosting`'s `removalPolicy`). A variable that can't be removed is
+ * `ManagedHosting`'s `removalPolicy`). A variable that can't be removed is
  * named with the command that removes it. Returns the sites. Exported for tests.
  */
 export async function amplifyDestroyPreflight(o: {

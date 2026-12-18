@@ -9,7 +9,7 @@ import { PLATFORM_NAME } from './platform-constants.mjs';
  * stack and the same app whatever its AWS profile says. Without it, the CDK
  * CLI's Region (CDK_DEFAULT_REGION, from the profile) is used.
  *
- * AmplifyHosting needs a concrete Region (the Amplify app's), so none at all
+ * ManagedHosting needs a concrete Region (the Amplify app's), so none at all
  * is an error.
  */
 export function readStackRegion(projectRoot: string, env: NodeJS.ProcessEnv = process.env): string {

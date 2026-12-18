@@ -1,6 +1,6 @@
 import * as cdk from 'aws-cdk-lib';
 
-import { AmplifyHosting, BlocksStack, BlocksPresets } from 'aws-cdk-blocks/cdk';
+import { ManagedHosting, BlocksStack, BlocksPresets } from 'aws-cdk-blocks/cdk';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { getAmplifyEnvironment, getStackName } from 'aws-cdk-blocks/scripts';
@@ -32,7 +32,7 @@ export const blocksStack = await BlocksStack.create(app, getStackName({ sandbox:
 // live. The site's URL is cached in cdk.context.json, and the API trusts it.
 // A sandbox is backend-only.
 if (!sandboxMode) {
-  new AmplifyHosting(blocksStack, 'Hosting', {
+  new ManagedHosting(blocksStack, 'Hosting', {
     root: join(__dirname, '..'),
     api: blocksStack,
     environment: amplifyEnv,

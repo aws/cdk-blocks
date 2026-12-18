@@ -122,8 +122,8 @@ export {
 // `aws-amplifygen3` L1s (aws-cdk-lib 2.279.0 and later) only when constructed,
 // so this entry point keeps the package's older aws-cdk-lib floor.
 export {
-	AmplifyHosting,
-	type AmplifyHostingProps,
+	ManagedHosting,
+	type ManagedHostingProps,
 	type AmplifyPrescribedEnvironment,
 	type OnExternalDeployment,
 } from './amplify/amplify-hosting.js';
