@@ -14,7 +14,8 @@ Interpreter: a separate, isolated machine per session.
 | --- | --- |
 | `index.cdk.ts` | One `CodeInterpreterCustom` per `CodeSandbox`. Network mode `SANDBOX` for `network: 'none'`, `PUBLIC` for `'public'`. Grants the shared execution role `StartCodeInterpreterSession`, `InvokeCodeInterpreter`, `StopCodeInterpreterSession` and `GetCodeInterpreterSession` on this interpreter only. Registers the interpreter id as `BLOCKS_CODE_SANDBOX_ID_<FULLID>`. |
 | `index.aws.ts` | Starts, attaches to and stops sessions, and calls the interpreter's tools (`startCommandExecution`, `getTask`, `stopTask`, `writeFiles`, `readFiles`). |
-| `index.mock.ts` | Runs each command as a `/bin/sh` child process in a session directory under `.cdk-blocks/local/data/<fullId>/sessions/<id>/home`. |
+| `index.mock.ts` | Runs each command as a `/bin/sh` child process in a session directory under `.cdk-blocks/local/data/<fullId>/sessions/<id>/home`, sandboxed by `local-sandbox.ts` when it can. |
+| `local-sandbox.ts` | Wraps each mock command with the optional `@anthropic-ai/sandbox-runtime`, or reports why it can't. |
 | `index.browser.ts` | Throws `NotSupported`: sessions need the app's AWS permissions. |
 | `validation.ts` | Every input check, the shell line `exec()` runs, output normalization, and the config key. Both runtimes call it, so they accept and reject the same input. |
 
@@ -75,15 +76,37 @@ idempotent.
 **Stable error messages.** Tool and OS error text stays on a non-enumerable
 `cause`; the branded error that crosses the RPC wire has a fixed message.
 
+**Optional local sandbox.** The mock uses `@anthropic-ai/sandbox-runtime` when
+it is installed, an optional peer dependency, because it is the one npm
+package that sandboxes a single process on both Linux (bubblewrap with no
+network namespace, plus a seccomp filter) and macOS (Seatbelt), with network
+rules enforced by proxies in the dev server's process. Docker would match the
+deployed image more closely but needs a daemon and makes every command slower;
+Strands Box is a CLI with no npm package. The runtime needs system tools on
+Linux, and kernels or containers often refuse the namespaces bubblewrap needs,
+so the mock decides once per process: the package loads, the platform is
+supported, `checkDependencies()` reports no errors, `initialize()` succeeds,
+and a probe command (`true`) exits 0. If any step fails, it runs commands
+unsandboxed and its warning names the step. It never falls back for a single
+command: once sandboxed, a failed wrap is an `OperationFailed`.
+
+The per-process policy denies network and writes. Each command widens it to its
+session: reads of the home directory are denied except the session's
+directories and the tool folders on `PATH` (with the install folder above a
+`bin` at least two levels deep, since tools like `npm` are symlinks into it),
+and writes are allowed in the session only. The runtime refuses an "any host"
+rule, so `network: 'public'` registers a fixed list of package registries and
+git hosts for the command, keyed by a random 128-bit command id.
+
 ## Mock and AWS differences
 
 | Area | Mock | AWS |
 | --- | --- | --- |
-| Isolation | None: a process on the developer's machine | A separate machine per session |
-| Network | Not limited | `SANDBOX` (none) or `PUBLIC` |
+| Isolation | A process on the developer's machine; OS-sandboxed with `@anthropic-ai/sandbox-runtime`, none without it | A separate machine per session |
+| Network | With the sandbox runtime: none, or an allowlist of package registries and git hosts for `'public'`. Without it: not limited | `SANDBOX` (none) or `PUBLIC` |
 | Software | The developer's `PATH` | Amazon Linux 2023 image, no git or Docker |
 | Session timeout | Checked when a call starts | Enforced by the service; a running command ends with the session |
-| Environment | `PATH`, `HOME`, `LANG` only | The image's environment, no AWS credentials |
+| Environment | `PATH`, `HOME`, `TMPDIR`, `LANG` only | The image's environment, no AWS credentials |
 
 ## Agent tools
 

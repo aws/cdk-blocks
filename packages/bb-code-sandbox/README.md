@@ -199,9 +199,29 @@ export async function run(sessionId: string, command: string) {
 
 `npm run dev` runs the mock entry (`index.mock.ts`): no AWS account required.
 
-The mock runs each command as a `/bin/sh` process on your machine, in a session directory under `.cdk-blocks/local/data/<fullId>/sessions/`. `rm -rf .cdk-blocks/local/data .bb-data` resets it, along with legacy data. Differences from AWS an app can observe:
+The mock runs each command as a `/bin/sh` process on your machine, in a session directory under `.cdk-blocks/local/data/<fullId>/sessions/`. `rm -rf .cdk-blocks/local/data .bb-data` resets it, along with legacy data. Commands get only `PATH`, `HOME` (the session directory), `TMPDIR` (the session's temp directory) and `LANG`, not the dev server's other environment variables.
 
-- **No isolation.** Commands run as your user, with your machine's tools and file system. They get only `PATH`, `HOME` (the session directory) and `LANG`, not the dev server's other environment variables. Run only code you trust in local dev. The mock prints a warning once per process.
-- **No network limit.** `network: 'none'` doesn't block network access locally.
+### Isolating local commands
+
+Install the optional [`@anthropic-ai/sandbox-runtime`](https://www.npmjs.com/package/@anthropic-ai/sandbox-runtime) package and the mock runs each command in an OS-level sandbox (bubblewrap on Linux, Seatbelt on macOS):
+
+```bash
+npm install --save-dev @anthropic-ai/sandbox-runtime
+# Linux also needs: bubblewrap, socat and ripgrep (for example `sudo dnf install bubblewrap socat ripgrep`)
+# macOS also needs: ripgrep (`brew install ripgrep`)
+```
+
+With it, a command:
+
+- can't read your home directory, except its own session and the tool folders on your `PATH` (so a Node or Python version manager in your home directory still works);
+- can write only in its session;
+- has no network with `network: 'none'`. With `'public'` it reaches only common package registries and git hosts (npm, PyPI, GitHub, Go, crates.io, Maven Central), through a proxy that programs must honor through `HTTPS_PROXY`. Node's built-in `fetch` doesn't, so it gets no network.
+
+The mock checks once per process that the package, its system tools and the OS let it create a sandbox. If any of them is missing, for example inside Docker or on Ubuntu 24.04 without the AppArmor change the package documents, it runs commands unsandboxed and its warning says why.
+
+### Differences from AWS
+
+- **Isolation.** Without the sandbox runtime, commands run as your user with full access to your files, so run only code you trust. With it, they still run on your machine's kernel, not in a separate machine. The mock prints which mode it uses once per process.
+- **Network.** Without the sandbox runtime, `network: 'none'` doesn't block network access locally. With it, `'public'` is an allowlist, not open internet.
 - **Your machine's software.** Commands use the Node.js, Python and other tools on your `PATH`, so versions can differ from the deployed sandbox, and git or Docker may be present.
 - **Ending.** A local session expires at its timeout like on AWS, but a command already running is not stopped then; only `timeoutSeconds` stops it.

@@ -10,9 +10,11 @@ import { blocksError, registerSdkIdentifiers, Scope } from '@aws-cdk-blocks/core
 import { assertNotMockInDeployedEnv, getMockDataDir } from '@aws-cdk-blocks/core/bb-utils';
 import { createAgentTools } from './agent-tools.js';
 import { CodeSandboxErrors } from './errors.js';
+import { getLocalSandbox, type LocalSandbox } from './local-sandbox.js';
 import type {
 	CodeSandboxAgentTools,
 	CodeSandboxAgentToolsOptions,
+	CodeSandboxNetwork,
 	CodeSandboxOptions,
 	CodeSandboxSession,
 	ExecOptions,
@@ -62,14 +64,21 @@ interface MockSessionMeta {
 
 let warned = false;
 /**
- * The mock runs commands as child processes on the developer's machine, so it
- * gives no isolation and no network limit. Say so once per process.
+ * The mock runs commands as child processes on the developer's machine. With
+ * `@anthropic-ai/sandbox-runtime` they run OS-sandboxed; without it they get no
+ * isolation and no network limit. Say which, once per process.
  */
-function warnOnce(): void {
+function warnOnce(sandbox: LocalSandbox): void {
 	if (warned) return;
 	warned = true;
+	if (sandbox.sandboxed) {
+		console.info(
+			"[CodeSandbox] Local dev runs sandbox commands on this machine under @anthropic-ai/sandbox-runtime: no reads in your home directory outside the session, writes only in the session, and no network unless `network` is `public`, which reaches only common package registries and git hosts. The tools are this machine's, not the deployed sandbox's.",
+		);
+		return;
+	}
 	console.warn(
-		'[CodeSandbox] Local dev runs sandbox commands as processes on this machine, without isolation or a network limit. Only the deployed app runs them in an isolated sandbox.',
+		`[CodeSandbox] Local dev runs sandbox commands as processes on this machine, without isolation or a network limit (${sandbox.reason}). Only the deployed app runs them in an isolated sandbox.`,
 	);
 }
 
@@ -88,14 +97,19 @@ function sessionNotFound(id: string): Error {
 class MockSession implements CodeSandboxSession {
 	readonly #dir: string;
 	readonly #home: string;
+	readonly #tmp: string;
+	readonly #network: CodeSandboxNetwork;
 
 	constructor(
 		dir: string,
 		readonly id: string,
 		readonly expiresAt: string,
+		network: CodeSandboxNetwork,
 	) {
 		this.#dir = dir;
 		this.#home = join(dir, 'home');
+		this.#tmp = join(dir, 'tmp');
+		this.#network = network;
 	}
 
 	async #assertOpen(): Promise<void> {
@@ -106,13 +120,29 @@ class MockSession implements CodeSandboxSession {
 	async exec(command: string, options?: ExecOptions): Promise<ExecResult> {
 		const timeoutSeconds = validateExec(command, options);
 		await this.#assertOpen();
+		const shellCommand = buildShellCommand(command, options);
+		const sandbox = await getLocalSandbox();
+		await mkdir(this.#tmp, { recursive: true });
+		let wrapped: { command: string; release(): void } = { command: shellCommand, release: () => {} };
+		if (sandbox.sandboxed) {
+			try {
+				wrapped = await sandbox.wrap(shellCommand, { home: this.#home, tmp: this.#tmp }, this.#network);
+			} catch (err) {
+				throw operationFailed('Could not start the command in the local sandbox.', err);
+			}
+		}
 		const started = Date.now();
 		return new Promise<ExecResult>((resolve, reject) => {
 			// A minimal environment: like the deployed sandbox, the command sees no
 			// AWS credentials or other variables of the dev server's process.
-			const child = spawn('/bin/sh', ['-c', buildShellCommand(command, options)], {
+			const child = spawn('/bin/sh', ['-c', wrapped.command], {
 				cwd: this.#home,
-				env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: this.#home, LANG: 'C.UTF-8' },
+				env: {
+					PATH: process.env.PATH ?? '/usr/bin:/bin',
+					HOME: this.#home,
+					TMPDIR: this.#tmp,
+					LANG: 'C.UTF-8',
+				},
 				// Own process group, so a timeout can stop the command and its children.
 				detached: true,
 				stdio: ['ignore', 'pipe', 'pipe'],
@@ -136,10 +166,12 @@ class MockSession implements CodeSandboxSession {
 			}, timeoutSeconds * 1000);
 			child.on('error', (err) => {
 				clearTimeout(timer);
+				wrapped.release();
 				reject(operationFailed('Could not start the command.', err));
 			});
 			child.on('close', (code) => {
 				clearTimeout(timer);
+				wrapped.release();
 				resolve(
 					finishOutput(output, {
 						exitCode: timedOut ? null : (code ?? null),
@@ -177,6 +209,7 @@ class MockSession implements CodeSandboxSession {
 		if (!meta || meta.closed) return;
 		await writeMeta(this.#dir, { ...meta, closed: true });
 		await rm(this.#home, { recursive: true, force: true });
+		await rm(this.#tmp, { recursive: true, force: true });
 	}
 }
 
@@ -208,8 +241,12 @@ async function writeMeta(dir: string, meta: MockSessionMeta): Promise<void> {
  *
  * This is the **local-dev / test** implementation (the `default` + `types`
  * export). Locally, commands run as processes on your machine in a directory
- * under `.cdk-blocks/local/data/`, **without isolation**, so only run code you
- * trust in local dev.
+ * under `.cdk-blocks/local/data/`. With the optional
+ * `@anthropic-ai/sandbox-runtime` package (and on Linux, bubblewrap, socat and
+ * ripgrep) they run OS-sandboxed: no reads in your home directory outside the
+ * session, writes only in the session, and the `network` setting enforced.
+ * Without it they run **without isolation**, so only run code you trust in
+ * local dev.
  *
  * **When to use:** an agent tool that runs code it wrote, building and testing a
  * repository an agent changed, running a user-supplied script, data analysis
@@ -240,12 +277,14 @@ async function writeMeta(dir: string, meta: MockSessionMeta): Promise<void> {
  */
 export class CodeSandbox extends Scope {
 	readonly #sessionTimeoutMinutes: number | undefined;
+	readonly #network: CodeSandboxNetwork;
 	readonly #root: string;
 
 	constructor(scope: ScopeParent, id: string, options?: CodeSandboxOptions) {
 		super(id, { parent: scope, bbName: BB_NAME, bbVersion: BB_VERSION });
 		validateSandboxOptions(options);
 		this.#sessionTimeoutMinutes = options?.sessionTimeoutMinutes;
+		this.#network = options?.network ?? 'none';
 		registerSdkIdentifiers(this.fullId, { codeInterpreterId: `mock-${this.fullId}` });
 		this.#root = join(getMockDataDir(this), 'sessions');
 	}
@@ -269,13 +308,13 @@ export class CodeSandbox extends Scope {
 	 */
 	async open(options?: OpenSessionOptions): Promise<CodeSandboxSession> {
 		const minutes = resolveSessionTimeoutMinutes(options?.timeoutMinutes, this.#sessionTimeoutMinutes);
-		warnOnce();
+		warnOnce(await getLocalSandbox());
 		const id = `mock-${randomUUID()}`;
 		const dir = join(this.#root, id);
 		await mkdir(join(dir, 'home'), { recursive: true });
 		const expiresAt = new Date(Date.now() + minutes * 60_000).toISOString();
 		await writeMeta(dir, { expiresAt, closed: false });
-		return new MockSession(dir, id, expiresAt);
+		return new MockSession(dir, id, expiresAt, this.#network);
 	}
 
 	/**
@@ -291,7 +330,7 @@ export class CodeSandbox extends Scope {
 		const dir = join(this.#root, sessionId);
 		const meta = await readMeta(dir);
 		if (!meta || meta.closed || Date.parse(meta.expiresAt) <= Date.now()) return null;
-		return new MockSession(dir, sessionId, meta.expiresAt);
+		return new MockSession(dir, sessionId, meta.expiresAt, this.#network);
 	}
 
 	/**
