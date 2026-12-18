@@ -36,16 +36,8 @@ When a request names a call such as `orders.create(...)`, export `const orders =
 
 `cdk-blocks/index.ts` is the file the dev server, the deployed backend and `cdk synth` load. Other files under `cdk-blocks/` are ordinary TypeScript it imports, in any layout, with no config change.
 
-- **Its exports are the API.** Declare each namespace in `index.ts` as an `export const`, even when its methods live in another file:
-
-  ```ts
-  // cdk-blocks/index.ts
-  import { createOrdersApi } from './orders.js';
-  export const orders = createOrdersApi(scope);
-  ```
-
-  A bare `export { orders } from './orders.js'` is served, but `npm run spec` then describes its methods as `unknown`. An exported plain object or function is served too, so keep helpers out of the entry's exports and avoid `export *` there.
-- **Pass the `Scope` and shared blocks (`auth`) into those functions.** The entry stays the one place that constructs them, and no other module needs to import it.
+- **Its exports are the API.** A namespace defined in another file is served once the entry exports it (`export { orders } from './orders.js'`). An exported plain object or function is served too, so keep helpers out of the entry's exports and avoid `export *` there.
+- **Other modules cannot take the `Scope` or a shared block (`auth`) from `index.ts`**: that is an import cycle. Pass them in (`export const orders = createOrdersApi(scope)`), or define them in a module that both import.
 - **Its imports decide which blocks exist.** A block is created when its `new KVStore(scope, …)` line runs; a file nothing imports creates no blocks, locally or on AWS.
 - **Its exported types are what the frontend sees.** `import type { Order } from 'cdk-blocks'` resolves against `index.ts`, so re-export shared types there (`export type { Order } from './orders.js'`). Only the API namespaces exist at runtime in the browser.
 - **Moving a block to another file changes nothing deployed.** Its resources are named from the scope ids and its own id, not the file. Changing its id, or putting it under a new nested `Scope`, creates new, empty resources.
