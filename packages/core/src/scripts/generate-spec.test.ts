@@ -792,23 +792,33 @@ describe('generateSpec — a namespace the entry re-exports from another file', 
 		interface ApiNamespaceConstructor { new <T>(scope: any, name: string, handler: (ctx: any) => T): T; }
 		const ApiNamespace: ApiNamespaceConstructor = class {} as any;
 	`;
+	// `orders.ts` types its namespace as core does: the constructor returns the
+	// `AsyncAPI<T>` mapped type, whose properties have no declaration of their own.
 	const ORDERS = `
-		${NS_MOCK}
+		type AsyncAPI<T> = {
+			[K in keyof T]: T[K] extends (...args: infer A) => infer R ? (...args: A) => Promise<Awaited<R>> : never;
+		};
+		interface ApiNamespaceConstructor { new <T>(scope: any, name: string, handler: (ctx: any) => T): AsyncAPI<T>; }
+		const ApiNamespace: ApiNamespaceConstructor = class {} as any;
 		export interface Order { id: string; total: number }
 		export const orders = new ApiNamespace(null, 'orders', () => ({
 			async place(sku: string, quantity?: number): Promise<Order> { return { id: sku, total: quantity ?? 1 }; },
+			/** @blocksSkipCodegen */
+			async getLastCode(): Promise<string | null> { return null; },
 		}));
 	`;
-	/** The spec of an entry `index.ts` next to `orders.ts`, served with `exportNames` as its namespaces. */
-	async function specOf(index: string, exportNames: string[]) {
+	/** The spec of an entry `index.ts` next to `orders.ts`, served with `namespaces` (export name → method names). */
+	async function specOf(index: string, namespaces: Record<string, string[]>) {
 		const dir = mkdtempSync(join(tmpdir(), 'blocks-spec-test-'));
 		writeTsconfig(dir);
 		writeFileSync(join(dir, 'orders.ts'), ORDERS);
 		writeFileSync(join(dir, 'index.ts'), index);
 		const backend = Object.fromEntries(
-			exportNames.map((name) => [
+			Object.entries(namespaces).map(([name, methods]) => [
 				name,
-				new ApiNamespace(null as any, name, () => ({ async place(_a: unknown, _b?: unknown) { return null; } })),
+				new ApiNamespace(null as any, name, () =>
+					Object.fromEntries(methods.map((m) => [m, async (_a: unknown, _b?: unknown) => null])),
+				),
 			]),
 		);
 		try {
@@ -832,8 +842,10 @@ describe('generateSpec — a namespace the entry re-exports from another file', 
 	];
 	for (const [form, index, exportName] of forms) {
 		it(`describes the parameters and result of ${form}`, async () => {
-			const doc = await specOf(index, [exportName]);
-			const place = doc.methods.find((m) => m.name === `${exportName}.place`);
+			const doc = await specOf(index, { [exportName]: ['place', 'getLastCode'] });
+			// `getLastCode` is tagged `@blocksSkipCodegen` in `orders.ts`.
+			assert.deepStrictEqual(doc.methods.map((m) => m.name), [`${exportName}.place`]);
+			const place = doc.methods[0];
 			assert.deepStrictEqual(shape(place), ORDER_PARAMS);
 			assert.deepStrictEqual(place?.result.schema, { $ref: '#/components/schemas/Order' });
 			assert.deepStrictEqual(doc.components?.schemas, {
@@ -855,7 +867,7 @@ describe('generateSpec — a namespace the entry re-exports from another file', 
 					async place(count: number): Promise<{ accepted: boolean }> { return { accepted: count > 0 }; },
 				}));
 			`,
-			['shop', 'orders'],
+			{ shop: ['place'], orders: ['place'] },
 		);
 		const byName = new Map(doc.methods.map((m) => [m.name, m]));
 		assert.deepStrictEqual(shape(byName.get('shop.place')), ORDER_PARAMS);
@@ -877,7 +889,7 @@ describe('generateSpec — a namespace the entry re-exports from another file', 
 				}));
 				export { widgets as gadgets };
 			`,
-			['gadgets'],
+			{ gadgets: ['place'] },
 		);
 		const place = doc.methods.find((m) => m.name === 'gadgets.place');
 		assert.deepStrictEqual(shape(place), [{ name: 'label', required: true, type: 'string' }]);

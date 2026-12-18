@@ -830,11 +830,11 @@ function extractMethodsFromResolvedType(
 				`${prop.getName()}()`,
 			);
 
-			// JSDoc lives on the original method declaration, which we can reach
-			// via the symbol's `valueDeclaration` (the `MethodDeclaration` node in
-			// the BB-helper file that minted the AsyncAPI<T> shape).
+			// JSDoc lives on the original method declaration (the `MethodDeclaration`
+			// node in the file that minted the AsyncAPI<T> shape), which the mapped
+			// property of `AsyncAPI<T>` still links to (see `writtenDeclaration`).
 			let skipCodegen: true | undefined;
-			const declaration = prop.valueDeclaration;
+			const declaration = writtenDeclaration(prop);
 			if (declaration && hasBlocksSkipCodegenTag(declaration)) {
 				skipCodegen = true;
 			}
@@ -853,11 +853,16 @@ function extractMethodsFromResolvedType(
 }
 
 /**
- * A mapped-type property has no `valueDeclaration`, so fall back to its sole
- * declaration; several would give no single annotation to pick.
+ * Where a method was written. A mapped-type property has no `valueDeclaration`,
+ * so fall back to its sole declaration; several would give no single one to pick.
  */
+function writtenDeclaration(prop: ts.Symbol): ts.Declaration | undefined {
+	return prop.valueDeclaration ?? (prop.declarations?.length === 1 ? prop.declarations[0] : undefined);
+}
+
+/** The return annotation of a method's {@link writtenDeclaration}. */
 function syntacticReturnTypeNode(prop: ts.Symbol): ts.TypeReferenceNode | undefined {
-	const decl = prop.valueDeclaration ?? (prop.declarations?.length === 1 ? prop.declarations[0] : undefined);
+	const decl = writtenDeclaration(prop);
 	if (!decl) return undefined;
 	if (ts.isMethodSignature(decl) || ts.isMethodDeclaration(decl)) return unwrapPromiseTypeNode(decl.type);
 	if (ts.isPropertySignature(decl) || ts.isPropertyDeclaration(decl)) {
