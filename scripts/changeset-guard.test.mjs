@@ -417,6 +417,35 @@ describe("verify-coverage", () => {
 		assert.match(output, /are covered by changesets/);
 	});
 
+	it("fails when the package is named only by a changeset another change left pending", (t) => {
+		const dir = baseRepo(t, { ".changeset/someone-else.md": changeset({ [SIBLING]: "patch", [UMBRELLA]: "patch" }) });
+		commitPr(dir, { "packages/core/src/index.ts": "export const a = 1;\n" });
+
+		const { status, output } = guard(dir, "verify-coverage");
+		assert.equal(status, 1, output);
+		assert.match(output, /@aws-cdk-blocks\/core \(named only by someone-else\.md/);
+	});
+
+	it("passes when the PR extends a pending changeset instead of adding one", (t) => {
+		const dir = baseRepo(t, { ".changeset/pending.md": changeset({ [SIBLING]: "patch", [UMBRELLA]: "patch" }) });
+		commitPr(dir, {
+			"packages/core/src/index.ts": "export const a = 1;\n",
+			".changeset/pending.md": changeset({ [SIBLING]: "patch", [UMBRELLA]: "patch" }, "A change. And this one."),
+		});
+
+		const { status, output } = guard(dir, "verify-coverage");
+		assert.equal(status, 0, output);
+	});
+
+	it("counts a changeset that is written but not committed yet", (t) => {
+		const dir = baseRepo(t);
+		commitPr(dir, { "packages/core/src/index.ts": "export const a = 1;\n" });
+		write(dir, ".changeset/not-committed.md", changeset({ [SIBLING]: "patch", [UMBRELLA]: "patch" }));
+
+		const { status, output } = guard(dir, "verify-coverage");
+		assert.equal(status, 0, output);
+	});
+
 	it("skips the release PR, which has consumed its changesets already", (t) => {
 		const dir = baseRepo(t);
 		commitPr(dir, { "packages/core/package.json": pkgJson(SIBLING, { version: "0.1.1" }) });
