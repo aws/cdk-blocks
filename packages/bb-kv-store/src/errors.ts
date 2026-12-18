@@ -325,8 +325,8 @@ export function remapItemTooLarge(err: unknown): unknown {
  * guard for `__proto__` and `constructor` is retained.
  */
 const mergeCoercedOverRaw = createDefu((obj, key, value) => {
-	if (Array.isArray(obj[key]) || Array.isArray(value)) {
-		obj[key] = obj[key] ?? value;
+	if (Array.isArray(obj[key]) && Array.isArray(value)) {
+		obj[key] = value;
 		return true;
 	}
 	return false;
