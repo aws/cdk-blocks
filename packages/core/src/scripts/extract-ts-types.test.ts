@@ -1865,3 +1865,137 @@ describe('extractMethodTypes — a rest parameter typed as a tuple', () => {
 		]);
 	});
 });
+
+// The app serves the entry module's exports, under their export names. Re-exports from
+// another file are covered end to end in `generate-spec.test.ts`.
+describe('extractMethodTypes — the exports of the entry module', () => {
+	function typesOf(files: Record<string, string>, exportNames?: ReadonlySet<string>) {
+		const dir = createTempProject({
+			'tsconfig.json': JSON.stringify({
+				compilerOptions: { target: 'ESNext', module: 'ESNext', moduleResolution: 'bundler', strict: true },
+			}),
+			...files,
+		});
+		try {
+			return extractMethodTypes(join(dir, 'index.ts'), exportNames);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}
+	const paramTypes = (info: { params: { name: string; schema: JsonSchema }[] } | undefined) =>
+		info?.params.map((p) => [p.name, p.schema.type]);
+
+	it('gives an export the types of the namespace it names, not of a local binding with the same name', () => {
+		const types = typesOf({
+			'orders.ts': `${API_NS_MOCK}
+				export const orders = new ApiNamespace(null, 'orders', () => ({
+					async place(sku: string): Promise<{ id: string }> { return { id: sku }; },
+				}));
+			`,
+			'index.ts': `${API_NS_MOCK}
+				import { orders as remote } from './orders.js';
+				const orders = new ApiNamespace(null, 'drafts', () => ({
+					async place(count: number): Promise<{ accepted: boolean }> { return { accepted: count > 0 }; },
+					async discard(): Promise<void> {},
+				}));
+				export { remote as orders, orders as drafts };
+			`,
+		});
+		assert.deepStrictEqual(paramTypes(types.get('orders.place')), [['sku', 'string']]);
+		assert.ok(!types.has('orders.discard'), 'a method of the local binding is not attributed to the export');
+		assert.deepStrictEqual(paramTypes(types.get('drafts.place')), [['count', 'number']]);
+		assert.ok(types.has('drafts.discard'));
+	});
+
+	it('describes a method written as a function-valued property of a directly constructed namespace', () => {
+		const types = typesOf({
+			'index.ts': `${API_NS_MOCK}
+				export const api = new ApiNamespace(null, 'api', () => ({
+					ping: async (count: number): Promise<{ ok: boolean }> => ({ ok: count > 0 }),
+					async pong(text: string): Promise<string> { return text; },
+				}));
+			`,
+		});
+		assert.deepStrictEqual(paramTypes(types.get('api.ping')), [['count', 'number']]);
+		assert.strictEqual(types.get('api.ping')?.returnType.properties?.ok?.type, 'boolean');
+		assert.deepStrictEqual(paramTypes(types.get('api.pong')), [['text', 'string']]);
+	});
+
+	it('describes a namespace that exists only in some configurations (`T | undefined`)', () => {
+		const types = typesOf({
+			'index.ts': `${API_NS_MOCK}
+				class Social {
+					createApi() {
+						return new ApiNamespace(null, 'social', () => ({
+							async signIn(provider: string): Promise<{ url: string }> { return { url: provider }; },
+						}));
+					}
+				}
+				declare const enabled: boolean;
+				const social = enabled ? new Social() : undefined;
+				export const socialApi = social?.createApi();
+				const { nested } = { nested: enabled ? social?.createApi() : null };
+				export { nested as nullableApi };
+			`,
+		});
+		assert.deepStrictEqual(paramTypes(types.get('socialApi.signIn')), [['provider', 'string']]);
+		assert.strictEqual(types.get('socialApi.signIn')?.returnType.properties?.url?.type, 'string');
+		assert.deepStrictEqual(paramTypes(types.get('nullableApi.signIn')), [['provider', 'string']]);
+	});
+
+	it('keys a default-exported namespace as `default`, apart from a namespace sharing its method name', () => {
+		const types = typesOf({
+			'index.ts': `${API_NS_MOCK}
+				export default new ApiNamespace(null, 'main', () => ({
+					async create(label: string): Promise<{ id: string }> { return { id: label }; },
+				}));
+				export const widgets = new ApiNamespace(null, 'widgets', () => ({
+					async create(count: number): Promise<{ id: number }> { return { id: count }; },
+				}));
+			`,
+		});
+		assert.deepStrictEqual(paramTypes(types.get('default.create')), [['label', 'string']]);
+		assert.deepStrictEqual(paramTypes(types.get('widgets.create')), [['count', 'number']]);
+	});
+
+	it('keeps the other namespaces typed when a re-export cannot be resolved', () => {
+		const types = typesOf({
+			'index.ts': `${API_NS_MOCK}
+				export { missing } from './missing.js';
+				export const api = new ApiNamespace(null, 'api', () => ({
+					async ping(count: number): Promise<number> { return count; },
+				}));
+			`,
+		});
+		assert.deepStrictEqual(paramTypes(types.get('api.ping')), [['count', 'number']]);
+		assert.ok(![...types.keys()].some((key) => key.startsWith('missing.')));
+	});
+
+	it('describes only the re-exports it is asked for, leaving out a re-exported value that is not a namespace', () => {
+		const types = typesOf(
+			{
+				'orders.ts': `${API_NS_MOCK}
+					export const orders = new ApiNamespace(null, 'orders', () => ({
+						async place(sku: string): Promise<string> { return sku; },
+					}));
+					export const pricing = { quote(sku: string): number { return sku.length; } };
+				`,
+				'index.ts': `export * from './orders.js';`,
+			},
+			new Set(['orders']),
+		);
+		assert.deepStrictEqual([...types.keys()], ['orders.place']);
+	});
+
+	it('throws, rather than returning no types, when the entry is not part of the program', () => {
+		const dir = createTempProject({
+			'tsconfig.json': JSON.stringify({ compilerOptions: { target: 'ESNext', module: 'ESNext', moduleResolution: 'bundler' } }),
+			'index.js': 'export const api = {};',
+		});
+		try {
+			assert.throws(() => extractMethodTypes(join(dir, 'index.js')), /not part of the TypeScript program/);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+});
