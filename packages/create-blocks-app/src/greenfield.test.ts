@@ -85,7 +85,7 @@ describe('--host <platform>: a new app', () => {
       const cases: [string[], RegExp, Record<string, string>?][] = [
         [['busy', '--host', PLATFORM_HOST], /busy is not empty \(README\.md\)/],
         [['a1', '--host', PLATFORM_HOST, '--template', 'nextjs'], /can't be combined with --template/],
-        [['a3', '--host', 'vercel'], new RegExp(`--host vercel is not supported\\. Supported: ${PLATFORM_HOST}`)],
+        [['a3', '--host', 'some-other-host'], new RegExp(`--host some-other-host is not supported\\. Supported: ${PLATFORM_HOST}`)],
         [['x--a', '--host', PLATFORM_HOST], /"x--a" can't be the app name/],
         [['My-App', '--host', PLATFORM_HOST], /"My-App" can't be the app name/],
         [['--host', PLATFORM_HOST], /--host needs the new app directory/],
