@@ -6907,6 +6907,58 @@ describe('useChat loadConversation superseded while in flight', () => {
 		chat.destroy();
 	});
 
+	// destroy() landing on any microtask between a subscription being confirmed (or
+	// refused) and the load taking its next step must still close every subscription the
+	// load opened, exactly once. Each depth is one more microtask hop before destroy().
+	const microtaskDepths = [0, 1, 2, 3, 4, 5, 6, 8, 12];
+	function afterMicrotasks(depth: number, fn: () => void) {
+		if (depth === 0) fn();
+		else queueMicrotask(() => afterMicrotasks(depth - 1, fn));
+	}
+
+	for (const depth of microtaskDepths) {
+		test(`destroy() ${depth} microtasks after the confirmation closes the subscription`, async () => {
+			const { chat, subs } = setupPendingConfirmation();
+			const loadA = chat.loadConversation('A');
+			await flush();
+			subs[0]?.confirm();
+			afterMicrotasks(depth, () => chat.destroy());
+			await loadA;
+			await flush(); // at the larger depths destroy() runs after the load has finished
+
+			assert.deepStrictEqual(subs.map((s) => s.unsubscribed), [1], 'closed exactly once');
+		});
+
+		test(`destroy() ${depth} microtasks after the retry's confirmation closes both subscriptions`, async (t) => {
+			t.mock.method(console, 'warn', () => {});
+			const { chat, subs } = setupPendingConfirmation();
+			const loadA = chat.loadConversation('A');
+			await flush();
+			subs[0]?.refuse(new Error('stale token'));
+			await flush();
+			subs[1]?.confirm();
+			afterMicrotasks(depth, () => chat.destroy());
+			await loadA;
+			await flush(); // at the larger depths destroy() runs after the load has finished
+
+			assert.deepStrictEqual(subs.map((s) => s.unsubscribed), [1, 1], 'each closed exactly once');
+		});
+
+		test(`destroy() ${depth} microtasks after a refused confirmation closes every subscription`, async (t) => {
+			t.mock.method(console, 'warn', () => {});
+			const { chat, subs } = setupPendingConfirmation();
+			const loadA = chat.loadConversation('A');
+			await flush();
+			subs[0]?.refuse(new Error('stale token'));
+			afterMicrotasks(depth, () => chat.destroy());
+			assert.strictEqual(await resolvesSoon(loadA), true, 'the destroyed load must resolve, not hang');
+
+			// Whether or not the retry had started when destroy() ran, nothing stays open.
+			assert.ok(subs.every((s) => s.unsubscribed === 1), `each closed exactly once: ${subs.map((s) => s.unsubscribed)}`);
+			assert.deepStrictEqual(chat.getMessages(), []);
+		});
+	}
+
 	test('destroy() while a load is reading history discards the history', async () => {
 		const { chat, requests, interrupts, open, subscription, changes } = setup();
 		const loadA = chat.loadConversation('A');

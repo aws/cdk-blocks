@@ -316,30 +316,24 @@ export function useChat(options: UseChatOptions): ChatInstance {
 	}
 	/**
 	 * Wait for a subscription's WS confirmation. For a loadConversation() (`superseded`
-	 * given) the wait also ends when the load is superseded: a closed subscription's
-	 * `established` may never settle. Returns false when the load was superseded, in which
-	 * case the superseding call has already closed the subscription.
+	 * given) the subscription is recorded in `pendingLoad` and the wait also ends when the
+	 * load is superseded: a closed subscription's `established` may never settle.
+	 * `pendingLoad` is left set: the caller re-checks `superseded()` and moves the
+	 * subscription to `activeSub` in one synchronous step, so no teardown can run while
+	 * neither variable holds it.
 	 */
-	async function confirmed(
+	async function awaitConfirmation(
 		sub: { unsubscribe(): void; established: Promise<void> },
 		superseded?: () => boolean,
-	): Promise<boolean> {
+	): Promise<void> {
 		if (!superseded) {
 			await sub.established;
-			return true;
+			return;
 		}
 		let cancel!: () => void;
 		const cancelled = new Promise<void>((resolve) => { cancel = resolve; });
 		pendingLoad = { sub, cancel };
-		try {
-			await Promise.race([sub.established, cancelled]);
-		} catch (err) {
-			if (superseded()) return false;
-			throw err;
-		}
-		if (superseded()) return false;
-		pendingLoad = null;
-		return true;
+		await Promise.race([sub.established, cancelled]);
 	}
 	/**
 	 * Whether onError has already been reported for the CURRENT turn. A send-path
@@ -717,16 +711,33 @@ export function useChat(options: UseChatOptions): ChatInstance {
 		const sub = await options.subscribe(channelId, subscribeArg);
 		if (superseded?.()) { abandon(sub); return; }
 		try {
-			if (!(await confirmed(sub, superseded))) return;
+			await awaitConfirmation(sub, superseded);
 		} catch (err) {
+			// A superseded load's subscription was closed by the call that superseded it.
+			if (superseded?.()) return;
 			console.warn('Subscription failed, retrying with fresh token:', err);
 			sub.unsubscribe();
 			if (superseded) pendingLoad = null;
 			const retrySub = await options.subscribe(channelId, subscribeArg);
 			if (superseded?.()) { abandon(retrySub); return; }
-			if (!(await confirmed(retrySub, superseded))) return;
+			try {
+				await awaitConfirmation(retrySub, superseded);
+			} catch (retryErr) {
+				// Closed by the call that superseded the load: not a failure of this load.
+				if (superseded?.()) return;
+				throw retryErr;
+			}
+			if (superseded) {
+				if (superseded()) return;
+				pendingLoad = null;
+			}
 			activeSub = retrySub;
 			return;
+		}
+		// Superseded: already closed. Otherwise hand over pending → active with no await between.
+		if (superseded) {
+			if (superseded()) return;
+			pendingLoad = null;
 		}
 		activeSub = sub;
 	}
