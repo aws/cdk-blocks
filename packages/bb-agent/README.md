@@ -814,11 +814,11 @@ export function sendGreeting() {
 | `run(input)` | `Promise<{ channelId }>` | Starts or resumes a turn without consuming its chunks. |
 | `subscribe({ channelId?, observer? })` | `ChunkStream` | An async iterable of live chunks; `channelId` defaults to the current conversation. A late subscriber only receives future chunks. |
 | `loadConversation(conversationId)` | `Promise<void>` | Switches to an existing conversation and loads its history and pending interrupts. It does not subscribe to the channel. |
-| `newConversation()` | `void` | Starts a fresh conversation; the next turn creates it. |
+| `newConversation()` | `void` | Starts a fresh conversation; the next turn creates it. A turn still in flight is abandoned: `isLoading()` is `false` at once, its chunks and errors are no longer reported, and if it was not submitted yet it is not submitted (its `sendMessage()` call resolves `true`). |
 | `getMessages()` | `ChatMessage[]` | The messages to render. |
 | `isLoading()` | `boolean` | Whether a turn is in flight. |
 | `getConversationId()` | `string \| null` | The current conversation id; `null` until the first turn. |
-| `destroy()` | `void` | Tears down the controller and its active turn subscription. Create a new controller to chat again. |
+| `destroy()` | `void` | Tears down the controller and its active turn subscription. A turn that was still starting is not submitted and fires no callbacks. Create a new controller to chat again. |
 
 For fan-out, attach observers to a known channel and await `stream.established` before starting the turn with `run()`. When the channel ID isn't known until the turn starts, use `sendMessage()` on the sending client: it establishes the subscription before dispatch. Subscribing after `run()` returns can miss even the final chunk.
 

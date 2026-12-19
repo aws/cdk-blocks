@@ -75,6 +75,16 @@ replace, not reuse.)
   single-consumer push queue (`ChunkQueue`), and maps `run` onto the app's
   `stream`/`resume` RPCs (which dispatch the turn to the AgentCore Runtime). A new runtime supplies a
   different transport here; nothing else on the client changes.
+- **Abandoned turns.** `createChat` runs one `sendMessage` turn at a time and numbers it
+  (`turnGeneration`). `newConversation()`, `destroy()` and the next `sendMessage` advance the
+  number, which abandons the turn in flight. The turn races each step of its start
+  (`createConversation`, `stream.established`, `transport.run`) against that signal, and checks
+  its number again after each step and before each chunk. So it stops at once, also when
+  `established` never settles: a Realtime subscription that is unsubscribed before the server
+  confirms it stays pending. A stopped turn does not adopt the conversation it created, submit
+  the run, fire a callback or change `loading`, and it closes the subscription it opened unless
+  whoever abandoned it already did. `newConversation()` clears `loading` itself. A run the
+  backend already accepted is not cancelled.
 
 The server methods (`stream()`/`getChannel()`/`resume()` and the private
 `runAgent()`) are the Realtime path itself and remain the app's backend contract.
