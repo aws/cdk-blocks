@@ -6561,6 +6561,8 @@ function manualRequests() {
 		wait: (key: string) => entry(key).promise,
 		/** Settle the request, then let its continuation run. */
 		resolve: async (key: string, value: unknown) => { entry(key).resolve(value); await flush(); },
+		/** Fail the request, then let its continuation run. */
+		reject: async (key: string, err: Error) => { entry(key).resolve(Promise.reject(err)); await flush(); },
 	};
 }
 
@@ -6828,14 +6830,6 @@ describe('useChat loadConversation superseded while in flight', () => {
 		assert.deepStrictEqual(historyRequests, []);
 	});
 
-	/**
-	 * Whether the promise has resolved once the pending microtasks ran (false = still
-	 * pending). A cancelled load finishes in microtasks, so no clock is involved.
-	 */
-	function resolvesSoon(promise: Promise<void>): Promise<boolean> {
-		return Promise.race([promise.then(() => true), flush().then(() => false)]);
-	}
-
 	// A closed subscription's `established` may never settle: the superseded load must
 	// not wait for it. These tests never confirm or refuse the closed subscription.
 	test('destroy() ends a load whose subscription confirmation never settles', async () => {
@@ -6976,6 +6970,155 @@ describe('useChat loadConversation superseded while in flight', () => {
 	});
 });
 
+
+/**
+ * Whether the promise has resolved once the pending microtasks ran (false = still
+ * pending). A cancelled load finishes in microtasks, so no clock is involved.
+ */
+function resolvesSoon(promise: Promise<void>): Promise<boolean> {
+	return Promise.race([promise.then(() => true), flush().then(() => false)]);
+}
+
+// A superseded load must finish quietly whatever its own requests do afterwards: fail,
+// or never answer. A load that is still the current one keeps reporting its failures.
+for (const surface of ['createChat', 'useChat'] as const) {
+	describe(`${surface} loadConversation superseded: late failures and unanswered requests`, () => {
+		function setup() {
+			const requests = manualRequests();
+			const interrupts: string[] = [];
+			const api = {
+				createConversation: async () => ({ conversationId: 'unused' }),
+				getConversation: async (id: string) => (await requests.wait(`history:${id}`)) as LoadedHistory,
+				getPendingInterrupts: async (id: string) => (await requests.wait(`interrupts:${id}`)) as LoadedInterrupts,
+			};
+			if (surface === 'createChat') {
+				const chat = createChat({
+					transport: {
+						subscribe: () => { throw new Error('loadConversation must not subscribe'); },
+						run: async () => ({ channelId: 'unused' }),
+					},
+					api,
+					onInterrupt: (list) => { for (const i of list) interrupts.push(i.interruptId); },
+				});
+				return { chat, requests, interrupts };
+			}
+			const chat = useChat({
+				api: { ...api, sendMessage: async () => {} },
+				subscribe: async () => ({ unsubscribe() {}, established: Promise.resolve() }),
+				onInterrupt: (list) => { for (const i of list) interrupts.push(i.id); },
+			});
+			return { chat, requests, interrupts };
+		}
+
+		test('history request of a superseded load failing late does not reject it', async () => {
+			const { chat, requests, interrupts } = setup();
+			const loadA = chat.loadConversation('A');
+			await flush();
+			const loadB = chat.loadConversation('B');
+			await flush();
+			await requests.resolve('history:B', historyOf('from B'));
+			await requests.resolve('interrupts:B', { interrupts: [] });
+			await loadB;
+
+			await requests.reject('history:A', new Error('A history failed'));
+			await loadA; // must resolve: the caller has already left A
+			assert.strictEqual(chat.getConversationId(), 'B');
+			assert.deepStrictEqual(chat.getMessages().map((m) => m.content), ['from B']);
+			assert.deepStrictEqual(interrupts, []);
+			chat.destroy();
+		});
+
+		test('pending-interrupts request of a superseded load failing late does not reject it', async () => {
+			const { chat, requests, interrupts } = setup();
+			const loadA = chat.loadConversation('A');
+			await flush();
+			await requests.resolve('history:A', historyOf('from A'));
+			const loadB = chat.loadConversation('B');
+			await flush();
+			await requests.resolve('history:B', historyOf('from B'));
+			await requests.resolve('interrupts:B', { interrupts: [] });
+			await loadB;
+
+			await requests.reject('interrupts:A', new Error('A interrupts failed'));
+			await loadA;
+			assert.deepStrictEqual(chat.getMessages().map((m) => m.content), ['from B']);
+			assert.deepStrictEqual(interrupts, []);
+			chat.destroy();
+		});
+
+		test('a superseded load whose history request never answers still resolves', async () => {
+			const { chat, requests } = setup();
+			const loadA = chat.loadConversation('A');
+			await flush();
+			const loadB = chat.loadConversation('B');
+			assert.strictEqual(await resolvesSoon(loadA), true, 'the superseded load must resolve, not hang');
+
+			await requests.resolve('history:B', historyOf('from B'));
+			await requests.resolve('interrupts:B', { interrupts: [] });
+			await loadB;
+			assert.deepStrictEqual(chat.getMessages().map((m) => m.content), ['from B']);
+			chat.destroy();
+		});
+
+		test('a destroyed load whose pending-interrupts request never answers still resolves', async () => {
+			const { chat, requests, interrupts } = setup();
+			const loadA = chat.loadConversation('A');
+			await flush();
+			await requests.resolve('history:A', historyOf('from A'));
+			chat.destroy();
+
+			assert.strictEqual(await resolvesSoon(loadA), true, 'the destroyed load must resolve, not hang');
+			assert.deepStrictEqual(interrupts, []);
+		});
+
+		test('a current load still rejects when its history request fails', async () => {
+			const { chat, requests } = setup();
+			const loadA = chat.loadConversation('A');
+			await flush();
+			const rejected = assert.rejects(loadA, /A history failed/);
+			await requests.reject('history:A', new Error('A history failed'));
+			await rejected;
+			assert.deepStrictEqual(chat.getMessages(), []);
+			chat.destroy();
+		});
+
+		test('a current load still rejects when its pending-interrupts request fails', async () => {
+			const { chat, requests } = setup();
+			const loadA = chat.loadConversation('A');
+			await flush();
+			await requests.resolve('history:A', historyOf('from A'));
+			const rejected = assert.rejects(loadA, /A interrupts failed/);
+			await requests.reject('interrupts:A', new Error('A interrupts failed'));
+			await rejected;
+			assert.deepStrictEqual(chat.getMessages().map((m) => m.content), ['from A'], 'the loaded history stays');
+			chat.destroy();
+		});
+	});
+}
+
+describe('useChat loadConversation superseded while subscribe() is unanswered', () => {
+	test('the load resolves, and the subscription is closed when it arrives', async () => {
+		const requests = manualRequests();
+		let unsubscribed = 0;
+		const chat = useChat({
+			api: {
+				sendMessage: async () => {},
+				createConversation: async () => ({ conversationId: 'unused' }),
+				getConversation: async () => historyOf('unused'),
+			},
+			subscribe: async () => (await requests.wait('subscribe')) as { unsubscribe(): void; established: Promise<void> },
+		});
+		const loadA = chat.loadConversation('A');
+		await flush();
+		chat.destroy();
+		assert.strictEqual(await resolvesSoon(loadA), true, 'the destroyed load must resolve, not hang');
+
+		// The subscription arrives after all, with a confirmation that never settles.
+		await requests.resolve('subscribe', { unsubscribe: () => { unsubscribed++; }, established: new Promise<void>(() => {}) });
+		assert.strictEqual(unsubscribed, 1, 'closed exactly once');
+		assert.deepStrictEqual(chat.getMessages(), []);
+	});
+});
 
 // ── invokeTurn error redaction ──────────────────────────────────────────────
 //

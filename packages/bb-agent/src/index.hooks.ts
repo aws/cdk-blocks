@@ -202,6 +202,21 @@ function nextId(): string {
  */
 const RECONNECT_FAILSAFE_MS = 660_000;
 
+/** What an await of a loadConversation() yields once that load has been superseded. */
+const SUPERSEDED = Symbol('superseded');
+
+/** One loadConversation() call, as seen by the steps it runs. */
+interface LoadToken {
+	/** Whether a later loadConversation() or destroy() replaced this load. */
+	superseded(): boolean;
+	/**
+	 * Await one of this load's requests. Once the load is superseded this resolves with
+	 * SUPERSEDED at once, whether the request then succeeds, fails or never settles. A
+	 * request that fails while the load is current still rejects.
+	 */
+	whileCurrent<T>(request: Promise<T>): Promise<T | typeof SUPERSEDED>;
+}
+
 /**
  * Coerce an arbitrary value into a {@link JSONValue} for audit metadata. A value that
  * is already JSON-round-trippable is kept as-is; anything else (a function, a symbol,
@@ -294,46 +309,51 @@ export function useChat(options: UseChatOptions): ChatInstance {
 	 * another and no subscription outlives destroy().
 	 */
 	let loadGeneration = 0;
+	/** Ends the waits of the loadConversation() in flight, if any. */
+	let cancelLoad: (() => void) | null = null;
 	/**
 	 * The subscription the latest loadConversation() opened and is still waiting on for
-	 * confirmation, with the callback that ends that wait. It is not `activeSub` yet, so the
-	 * call that supersedes the load closes it here rather than waiting for a confirmation
-	 * that may never arrive.
+	 * confirmation. It is not `activeSub` yet, so the call that supersedes the load closes
+	 * it here rather than waiting for a confirmation that may never arrive.
 	 */
-	let pendingLoad: { sub: { unsubscribe(): void; established: Promise<void> }; cancel: () => void } | null = null;
+	let pendingLoadSub: { unsubscribe(): void; established: Promise<void> } | null = null;
 	/** Close a subscription that is no longer wanted before it was confirmed. */
 	function abandon(sub: { unsubscribe(): void; established: Promise<void> }) {
 		// Nobody awaits `established` any more; closing may reject it.
 		sub.established.catch(() => {});
 		sub.unsubscribe();
 	}
-	/** Close the subscription a superseded loadConversation() is waiting on and end its wait. */
-	function cancelPendingLoad() {
-		if (!pendingLoad) return;
-		abandon(pendingLoad.sub);
-		pendingLoad.cancel();
-		pendingLoad = null;
-	}
 	/**
-	 * Wait for a subscription's WS confirmation. For a loadConversation() (`superseded`
-	 * given) the subscription is recorded in `pendingLoad` and the wait also ends when the
-	 * load is superseded: a closed subscription's `established` may never settle.
-	 * `pendingLoad` is left set: the caller re-checks `superseded()` and moves the
-	 * subscription to `activeSub` in one synchronous step, so no teardown can run while
-	 * neither variable holds it.
+	 * Discard the loadConversation() in flight: its results are dropped, the subscription it
+	 * is waiting on is closed and its promise resolves.
 	 */
-	async function awaitConfirmation(
-		sub: { unsubscribe(): void; established: Promise<void> },
-		superseded?: () => boolean,
-	): Promise<void> {
-		if (!superseded) {
-			await sub.established;
-			return;
+	function supersedeLoad() {
+		loadGeneration++;
+		cancelLoad?.();
+		cancelLoad = null;
+		if (pendingLoadSub) {
+			abandon(pendingLoadSub);
+			pendingLoadSub = null;
 		}
-		let cancel!: () => void;
-		const cancelled = new Promise<void>((resolve) => { cancel = resolve; });
-		pendingLoad = { sub, cancel };
-		await Promise.race([sub.established, cancelled]);
+	}
+	/** Start a loadConversation(), superseding the one in flight. */
+	function beginLoad(): LoadToken {
+		supersedeLoad();
+		const load = loadGeneration;
+		const cancelled = new Promise<typeof SUPERSEDED>((resolve) => { cancelLoad = () => resolve(SUPERSEDED); });
+		const superseded = () => load !== loadGeneration;
+		return {
+			superseded,
+			async whileCurrent<T>(request: Promise<T>): Promise<T | typeof SUPERSEDED> {
+				try {
+					const result = await Promise.race([request, cancelled]);
+					return superseded() ? SUPERSEDED : result;
+				} catch (err) {
+					if (superseded()) return SUPERSEDED;
+					throw err;
+				}
+			},
+		};
 	}
 	/**
 	 * Whether onError has already been reported for the CURRENT turn. A send-path
@@ -662,12 +682,13 @@ export function useChat(options: UseChatOptions): ChatInstance {
 
 	/**
 	 * Subscribe to a conversation's Realtime channel and wait for WS confirmation. Retries with fresh token on auth failure.
-	 * `superseded` is passed by loadConversation() and reports that the load was abandoned
-	 * while this was in flight; the subscription opened here is then closed instead of
-	 * becoming the active one, and this returns without waiting for its confirmation.
+	 * `load` is passed by loadConversation(). When that load is superseded while this is in
+	 * flight, the subscription opened here is closed instead of becoming the active one, and
+	 * this returns without waiting for the subscription or its confirmation.
 	 */
-	async function ensureSubscribed(channelId: string, superseded?: () => boolean) {
+	async function ensureSubscribed(channelId: string, load?: LoadToken) {
 		if (activeSub) { activeSub.unsubscribe(); activeSub = null; }
+		const wait = <T>(request: Promise<T>) => (load ? load.whileCurrent(request) : request);
 
 		// Pass a plain options object (NOT a callable-with-props). Both bb-realtime
 		// middlewares resolve subscribe with `typeof handlerOrOptions === 'function'`
@@ -679,8 +700,8 @@ export function useChat(options: UseChatOptions): ChatInstance {
 			// A subscription opened by a superseded loadConversation() is closed, but chunks
 			// it buffered can still be delivered and belong to a conversation that is no
 			// longer the open one: ignore its events.
-			onMessage: (chunk) => { if (!superseded?.()) handleChunk(chunk); },
-			onReconnect: () => { if (!superseded?.()) void handleReconnect(); },
+			onMessage: (chunk) => { if (!load?.superseded()) handleChunk(chunk); },
+			onReconnect: () => { if (!load?.superseded()) void handleReconnect(); },
 			// The transport's terminal failure paths — every channel's resubscribe rejected
 			// (all-stale tokens), or reconnect retries exhausted past the ~2h connect-token
 			// ceiling — surface onDisconnect('error') but deliberately do NOT fire onReconnect
@@ -698,7 +719,7 @@ export function useChat(options: UseChatOptions): ChatInstance {
 				// re-sync, so a spurious arm on a reason later followed by onReconnect does no harm,
 				// while a genuinely terminal 'timeout'/'unknown' drop (which fires no onReconnect) can
 				// no longer leave the spinner stuck.
-				if (reason !== 'client' && loading && !superseded?.()) { armFailsafe(); }
+				if (reason !== 'client' && loading && !load?.superseded()) { armFailsafe(); }
 			},
 			// Bind the consumer-supplied re-mint callback to THIS channelId (where the channel
 			// is known) and forward the zero-arg bound form. The channel changes across
@@ -708,36 +729,42 @@ export function useChat(options: UseChatOptions): ChatInstance {
 			refresh: options.refresh ? () => options.refresh!(channelId) : undefined,
 		};
 
-		const sub = await options.subscribe(channelId, subscribeArg);
-		if (superseded?.()) { abandon(sub); return; }
+		const opening = options.subscribe(channelId, subscribeArg);
+		const sub = await wait(opening);
+		if (sub === SUPERSEDED || load?.superseded()) {
+			// Close the subscription whenever it arrives.
+			opening.then(abandon, () => {});
+			return;
+		}
+		// Until confirmed, a load's subscription stays in `pendingLoadSub`, where the call
+		// that supersedes the load closes it. Each step below re-checks `superseded()` and
+		// then moves it on with no await in between, so no teardown can miss it.
+		if (load) pendingLoadSub = sub;
 		try {
-			await awaitConfirmation(sub, superseded);
+			await wait(sub.established);
 		} catch (err) {
-			// A superseded load's subscription was closed by the call that superseded it.
-			if (superseded?.()) return;
+			if (load?.superseded()) return;
 			console.warn('Subscription failed, retrying with fresh token:', err);
 			sub.unsubscribe();
-			if (superseded) pendingLoad = null;
-			const retrySub = await options.subscribe(channelId, subscribeArg);
-			if (superseded?.()) { abandon(retrySub); return; }
-			try {
-				await awaitConfirmation(retrySub, superseded);
-			} catch (retryErr) {
-				// Closed by the call that superseded the load: not a failure of this load.
-				if (superseded?.()) return;
-				throw retryErr;
+			if (load) pendingLoadSub = null;
+			const retrying = options.subscribe(channelId, subscribeArg);
+			const retrySub = await wait(retrying);
+			if (retrySub === SUPERSEDED || load?.superseded()) {
+				retrying.then(abandon, () => {});
+				return;
 			}
-			if (superseded) {
-				if (superseded()) return;
-				pendingLoad = null;
+			if (load) pendingLoadSub = retrySub;
+			await wait(retrySub.established);
+			if (load) {
+				if (load.superseded()) return;
+				pendingLoadSub = null;
 			}
 			activeSub = retrySub;
 			return;
 		}
-		// Superseded: already closed. Otherwise hand over pending → active with no await between.
-		if (superseded) {
-			if (superseded()) return;
-			pendingLoad = null;
+		if (load) {
+			if (load.superseded()) return;
+			pendingLoadSub = null;
 		}
 		activeSub = sub;
 	}
@@ -841,24 +868,22 @@ export function useChat(options: UseChatOptions): ChatInstance {
 		getConversationId() { return conversationId; },
 
 		async loadConversation(id: string) {
-			const load = ++loadGeneration;
-			const superseded = () => load !== loadGeneration;
-			// Close the subscription an earlier load is still waiting on.
-			cancelPendingLoad();
+			const load = beginLoad();
 			conversationId = id;
 
 			// 1. Subscribe FIRST — catch any in-flight chunks
-			await ensureSubscribed(id, superseded);
+			await ensureSubscribed(id, load);
 			// A later loadConversation() or destroy() took over and closed this load's
 			// subscription.
-			if (superseded()) return;
+			if (load.superseded()) return;
 
 			// 2. THEN load history from DB
 			// TODO: buffer chunks received between subscribe and history load, then deduplicate/merge
-			const { messages: history } = await options.api.getConversation(id);
+			const loaded = await load.whileCurrent(options.api.getConversation(id));
 			// Superseded while the history was in flight — it belongs to a conversation
 			// that is no longer the open one.
-			if (superseded()) return;
+			if (loaded === SUPERSEDED || load.superseded()) return;
+			const { messages: history } = loaded;
 			priorTurnMayHaveFailed = persistedTurnError(history[history.length - 1]) !== undefined;
 			messages = history.flatMap<ChatMessage>(m => {
 				// metadata arrives as `unknown` (customers pass their backend shape
@@ -886,19 +911,19 @@ export function useChat(options: UseChatOptions): ChatInstance {
 
 			// Check for pending interrupts (e.g., user left mid-approval)
 			if (options.api.getPendingInterrupts) {
-				const { interrupts } = await options.api.getPendingInterrupts(id);
+				const pending = await load.whileCurrent(options.api.getPendingInterrupts(id));
 				// Same guard: an approval for this interrupt would resume the conversation
 				// that is open now, not the one it was raised in.
-				if (superseded()) return;
+				if (pending === SUPERSEDED || load.superseded()) return;
+				const { interrupts } = pending;
 				if (interrupts.length) options.onInterrupt?.(interrupts);
 			}
 		},
 
 		destroy() {
 			destroyed = true;
-			loadGeneration++; // discard a loadConversation() still in flight
 			clearFailsafe();
-			cancelPendingLoad();
+			supersedeLoad();
 			if (activeSub) { activeSub.unsubscribe(); activeSub = null; }
 		},
 	};
