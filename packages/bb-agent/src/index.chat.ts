@@ -261,6 +261,12 @@ export function createChat(options: CreateChatOptions): ChatController {
 	 */
 	let destroyed = false;
 	/**
+	 * Identifies the latest loadConversation() call. A load captures it on entry and drops
+	 * its result when a later loadConversation(), newConversation() or destroy() has changed
+	 * it, so a slow response for one conversation is never applied to another.
+	 */
+	let loadGeneration = 0;
+	/**
 	 * Whether onError has already been reported for the CURRENT turn. A send-path
 	 * rejection (e.g. a 504) may mean the turn actually STARTED server-side, so a later
 	 * `error` chunk can arrive for the same turn; this guard reports onError at most once
@@ -773,6 +779,7 @@ export function createChat(options: CreateChatOptions): ChatController {
 		},
 
 		newConversation() {
+			loadGeneration++; // discard a loadConversation() still in flight
 			if (activeStream) {
 				activeStream.unsubscribe();
 				activeStream = null;
@@ -787,8 +794,12 @@ export function createChat(options: CreateChatOptions): ChatController {
 		},
 
 		async loadConversation(id: string) {
+			const load = ++loadGeneration;
 			conversationId = id;
 			const { messages: history } = await api.getConversation(id);
+			// Superseded while the history was in flight — it belongs to a conversation
+			// that is no longer the open one.
+			if (load !== loadGeneration) return;
 			priorTurnMayHaveFailed = persistedTurnError(history[history.length - 1]) !== undefined;
 			messages = history.flatMap<ChatMessage>((m) => {
 				// metadata arrives as `unknown` (customers pass their backend shape
@@ -816,6 +827,9 @@ export function createChat(options: CreateChatOptions): ChatController {
 
 			if (api.getPendingInterrupts) {
 				const { interrupts } = await api.getPendingInterrupts(id);
+				// Same guard: an approval for this interrupt would resume the conversation
+				// that is open now, not the one it was raised in.
+				if (load !== loadGeneration) return;
 				if (interrupts.length)
 					options.onInterrupt?.(interrupts.map((i) => ({ interruptId: i.id, name: i.name, reason: i.reason })));
 			}
@@ -833,6 +847,7 @@ export function createChat(options: CreateChatOptions): ChatController {
 
 		destroy() {
 			destroyed = true;
+			loadGeneration++; // discard a loadConversation() still in flight
 			clearFailsafe();
 			if (activeStream) {
 				activeStream.unsubscribe();

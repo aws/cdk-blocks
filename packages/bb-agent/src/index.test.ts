@@ -6542,6 +6542,216 @@ describe('createChat loadConversation + metadata narrowing', () => {
 	});
 });
 
+// ── loadConversation superseded while its requests are in flight ─────────────
+
+/** Requests keyed by name whose promises the test settles by hand, to pick the arrival order. */
+function manualRequests() {
+	const pending = new Map<string, { promise: Promise<unknown>; resolve: (value: unknown) => void }>();
+	const entry = (key: string) => {
+		let e = pending.get(key);
+		if (!e) {
+			let resolve!: (value: unknown) => void;
+			const promise = new Promise<unknown>((r) => { resolve = r; });
+			e = { promise, resolve };
+			pending.set(key, e);
+		}
+		return e;
+	};
+	return {
+		wait: (key: string) => entry(key).promise,
+		/** Settle the request, then let its continuation run. */
+		resolve: async (key: string, value: unknown) => { entry(key).resolve(value); await flush(); },
+	};
+}
+
+type LoadedHistory = { messages: { role: string; content: string; metadata?: unknown }[] };
+type LoadedInterrupts = { interrupts: Array<{ id: string; name: string }> };
+const historyOf = (text: string): LoadedHistory => ({ messages: [{ role: 'assistant', content: text }] });
+
+describe('createChat loadConversation superseded while in flight', () => {
+	function setup() {
+		const requests = manualRequests();
+		const interrupts: string[] = [];
+		let messageChanges = 0;
+		const transport: ChatTransport = {
+			subscribe: () => { throw new Error('loadConversation must not subscribe'); },
+			run: async () => ({ channelId: 'unused' }),
+		};
+		const chat = createChat({
+			transport,
+			api: {
+				createConversation: async () => ({ conversationId: 'unused' }),
+				getConversation: async (id) => (await requests.wait(`history:${id}`)) as LoadedHistory,
+				getPendingInterrupts: async (id) => (await requests.wait(`interrupts:${id}`)) as LoadedInterrupts,
+			},
+			onMessagesChange: () => { messageChanges++; },
+			onInterrupt: (list) => { for (const i of list) interrupts.push(i.interruptId); },
+		});
+		return { chat, requests, interrupts, changes: () => messageChanges };
+	}
+
+	test('history of an earlier load that arrives after a later load is discarded', async () => {
+		const { chat, requests, interrupts } = setup();
+		const loadA = chat.loadConversation('A');
+		const loadB = chat.loadConversation('B');
+
+		await requests.resolve('history:B', historyOf('from B'));
+		await requests.resolve('interrupts:B', { interrupts: [] });
+		// A's responses arrive last.
+		await requests.resolve('history:A', historyOf('from A'));
+		await requests.resolve('interrupts:A', { interrupts: [{ id: 'int-A', name: 'approve:delete' }] });
+		await Promise.all([loadA, loadB]);
+
+		assert.strictEqual(chat.getConversationId(), 'B');
+		assert.deepStrictEqual(chat.getMessages().map((m) => m.content), ['from B'], "B must not show A's history");
+		assert.deepStrictEqual(interrupts, [], "A's pending interrupt must not be offered while B is open");
+	});
+
+	test('pending interrupt of an earlier load that arrives after a later load is discarded', async () => {
+		const { chat, requests, interrupts } = setup();
+		const loadA = chat.loadConversation('A');
+		await requests.resolve('history:A', historyOf('from A'));
+		// A is now waiting for its pending interrupts; B is opened meanwhile.
+		const loadB = chat.loadConversation('B');
+		await requests.resolve('history:B', historyOf('from B'));
+		await requests.resolve('interrupts:B', { interrupts: [] });
+		await requests.resolve('interrupts:A', { interrupts: [{ id: 'int-A', name: 'approve:delete' }] });
+		await Promise.all([loadA, loadB]);
+
+		assert.deepStrictEqual(chat.getMessages().map((m) => m.content), ['from B']);
+		assert.deepStrictEqual(interrupts, [], "A's pending interrupt must not be offered while B is open");
+	});
+
+	test('newConversation() during a load discards the load', async () => {
+		const { chat, requests, interrupts } = setup();
+		const loadA = chat.loadConversation('A');
+		chat.newConversation();
+
+		await requests.resolve('history:A', historyOf('from A'));
+		await requests.resolve('interrupts:A', { interrupts: [{ id: 'int-A', name: 'approve:delete' }] });
+		await loadA;
+
+		assert.strictEqual(chat.getConversationId(), null);
+		assert.deepStrictEqual(chat.getMessages(), [], 'the new conversation must stay empty');
+		assert.deepStrictEqual(interrupts, []);
+	});
+
+	test('destroy() during a load discards the load', async () => {
+		const { chat, requests, interrupts, changes } = setup();
+		const loadA = chat.loadConversation('A');
+		chat.destroy();
+
+		await requests.resolve('history:A', historyOf('from A'));
+		await requests.resolve('interrupts:A', { interrupts: [{ id: 'int-A', name: 'approve:delete' }] });
+		await loadA;
+
+		assert.strictEqual(changes(), 0, 'no onMessagesChange after destroy()');
+		assert.deepStrictEqual(chat.getMessages(), []);
+		assert.deepStrictEqual(interrupts, [], 'no onInterrupt after destroy()');
+	});
+});
+
+describe('useChat loadConversation superseded while in flight', () => {
+	type Sub = { unsubscribe(): void; established: Promise<void> };
+
+	function setup() {
+		const requests = manualRequests();
+		const interrupts: string[] = [];
+		const open = new Set<string>();
+		let messageChanges = 0;
+		/** A subscription whose open/closed state is recorded in `open`. */
+		const subscription = (channelId: string): Sub => {
+			open.add(channelId);
+			return { unsubscribe: () => { open.delete(channelId); }, established: Promise.resolve() };
+		};
+		const chat = useChat({
+			api: {
+				sendMessage: async () => {},
+				createConversation: async () => ({ conversationId: 'unused' }),
+				getConversation: async (id) => (await requests.wait(`history:${id}`)) as LoadedHistory,
+				getPendingInterrupts: async (id) => (await requests.wait(`interrupts:${id}`)) as LoadedInterrupts,
+			},
+			subscribe: async (channelId) => (await requests.wait(`subscribe:${channelId}`)) as Sub,
+			onMessagesChange: () => { messageChanges++; },
+			onInterrupt: (list) => { for (const i of list) interrupts.push(i.id); },
+		});
+		return { chat, requests, interrupts, open, subscription, changes: () => messageChanges };
+	}
+
+	test('an earlier load that completes after a later load is discarded and its subscription closed', async () => {
+		const { chat, requests, interrupts, open, subscription } = setup();
+		const loadA = chat.loadConversation('A');
+		const loadB = chat.loadConversation('B');
+
+		await requests.resolve('subscribe:B', subscription('B'));
+		await requests.resolve('history:B', historyOf('from B'));
+		await requests.resolve('interrupts:B', { interrupts: [] });
+		// A's responses arrive last.
+		await requests.resolve('subscribe:A', subscription('A'));
+		await requests.resolve('history:A', historyOf('from A'));
+		await requests.resolve('interrupts:A', { interrupts: [{ id: 'int-A', name: 'approve:delete' }] });
+		await Promise.all([loadA, loadB]);
+
+		assert.strictEqual(chat.getConversationId(), 'B');
+		assert.deepStrictEqual(chat.getMessages().map((m) => m.content), ['from B'], "B must not show A's history");
+		assert.deepStrictEqual(interrupts, [], "A's pending interrupt must not be offered while B is open");
+		assert.deepStrictEqual([...open], ['B'], "only B's subscription stays open");
+
+		chat.destroy();
+		assert.deepStrictEqual([...open], [], 'destroy() closes every subscription');
+	});
+
+	test('pending interrupt of an earlier load that arrives after a later load is discarded', async () => {
+		const { chat, requests, interrupts, open, subscription } = setup();
+		const loadA = chat.loadConversation('A');
+		await requests.resolve('subscribe:A', subscription('A'));
+		await requests.resolve('history:A', historyOf('from A'));
+		// A is now waiting for its pending interrupts; B is opened meanwhile.
+		const loadB = chat.loadConversation('B');
+		await requests.resolve('subscribe:B', subscription('B'));
+		await requests.resolve('history:B', historyOf('from B'));
+		await requests.resolve('interrupts:B', { interrupts: [] });
+		await requests.resolve('interrupts:A', { interrupts: [{ id: 'int-A', name: 'approve:delete' }] });
+		await Promise.all([loadA, loadB]);
+
+		assert.deepStrictEqual(chat.getMessages().map((m) => m.content), ['from B']);
+		assert.deepStrictEqual(interrupts, [], "A's pending interrupt must not be offered while B is open");
+		assert.deepStrictEqual([...open], ['B']);
+		chat.destroy();
+	});
+
+	test('destroy() while a load is subscribing closes that subscription', async () => {
+		const { chat, requests, interrupts, open, subscription, changes } = setup();
+		const loadA = chat.loadConversation('A');
+		chat.destroy();
+
+		await requests.resolve('subscribe:A', subscription('A'));
+		await requests.resolve('history:A', historyOf('from A'));
+		await requests.resolve('interrupts:A', { interrupts: [{ id: 'int-A', name: 'approve:delete' }] });
+		await loadA;
+
+		assert.deepStrictEqual([...open], [], 'no subscription stays open after destroy()');
+		assert.strictEqual(changes(), 0, 'no onMessagesChange after destroy()');
+		assert.deepStrictEqual(interrupts, [], 'no onInterrupt after destroy()');
+	});
+
+	test('destroy() while a load is reading history discards the history', async () => {
+		const { chat, requests, interrupts, open, subscription, changes } = setup();
+		const loadA = chat.loadConversation('A');
+		await requests.resolve('subscribe:A', subscription('A'));
+		chat.destroy();
+
+		await requests.resolve('history:A', historyOf('from A'));
+		await requests.resolve('interrupts:A', { interrupts: [{ id: 'int-A', name: 'approve:delete' }] });
+		await loadA;
+
+		assert.deepStrictEqual([...open], []);
+		assert.strictEqual(changes(), 0, 'no onMessagesChange after destroy()');
+		assert.deepStrictEqual(chat.getMessages(), []);
+		assert.deepStrictEqual(interrupts, [], 'no onInterrupt after destroy()');
+	});
+});
+
 
 // ── invokeTurn error redaction ──────────────────────────────────────────────
 //

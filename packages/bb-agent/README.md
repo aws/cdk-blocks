@@ -813,7 +813,7 @@ export function sendGreeting() {
 | `sendMessage(input)` | `Promise<boolean>` | Starts a turn (`input` is a string) or resumes a paused one (`{ interruptResponses }`), and consumes its chunks. Resolves `false` when a turn is already in flight and the input was dropped. |
 | `run(input)` | `Promise<{ channelId }>` | Starts or resumes a turn without consuming its chunks. |
 | `subscribe({ channelId?, observer? })` | `ChunkStream` | An async iterable of live chunks; `channelId` defaults to the current conversation. A late subscriber only receives future chunks. |
-| `loadConversation(conversationId)` | `Promise<void>` | Switches to an existing conversation and loads its history and pending interrupts. It does not subscribe to the channel. |
+| `loadConversation(conversationId)` | `Promise<void>` | Switches to an existing conversation and loads its history and pending interrupts. It does not subscribe to the channel. If `loadConversation()`, `newConversation()` or `destroy()` is called before it finishes, the earlier load is dropped: its history and interrupts are not applied, and its promise still resolves. |
 | `newConversation()` | `void` | Starts a fresh conversation; the next turn creates it. |
 | `getMessages()` | `ChatMessage[]` | The messages to render. |
 | `isLoading()` | `boolean` | Whether a turn is in flight. |

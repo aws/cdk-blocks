@@ -288,6 +288,13 @@ export function useChat(options: UseChatOptions): ChatInstance {
 	 */
 	let destroyed = false;
 	/**
+	 * Identifies the latest loadConversation() call. A load captures it on entry and drops
+	 * its result (and closes the subscription it opened) when a later loadConversation() or
+	 * destroy() has changed it, so a slow response for one conversation is never applied to
+	 * another and no subscription outlives destroy().
+	 */
+	let loadGeneration = 0;
+	/**
 	 * Whether onError has already been reported for the CURRENT turn. A send-path
 	 * rejection (e.g. a 504) may mean the turn actually STARTED server-side, so a later
 	 * `error` chunk can arrive for the same turn; this guard reports onError at most once
@@ -612,9 +619,19 @@ export function useChat(options: UseChatOptions): ChatInstance {
 		}
 	}
 
-	/** Subscribe to a conversation's Realtime channel and wait for WS confirmation. Retries with fresh token on auth failure. */
-	async function ensureSubscribed(channelId: string) {
+	/**
+	 * Subscribe to a conversation's Realtime channel and wait for WS confirmation. Retries with fresh token on auth failure.
+	 * `superseded` reports that the caller's work was abandoned while this was in flight; the
+	 * subscription opened here is then closed instead of becoming the active one.
+	 */
+	async function ensureSubscribed(channelId: string, superseded: () => boolean = () => false) {
 		if (activeSub) { activeSub.unsubscribe(); activeSub = null; }
+		/** Close a subscription that is no longer wanted before it was confirmed. */
+		const abandon = (sub: { unsubscribe(): void; established: Promise<void> }) => {
+			// Nobody awaits `established` any more; closing may reject it.
+			sub.established.catch(() => {});
+			sub.unsubscribe();
+		};
 
 		// Pass a plain options object (NOT a callable-with-props). Both bb-realtime
 		// middlewares resolve subscribe with `typeof handlerOrOptions === 'function'`
@@ -653,16 +670,21 @@ export function useChat(options: UseChatOptions): ChatInstance {
 		};
 
 		const sub = await options.subscribe(channelId, subscribeArg);
+		if (superseded()) { abandon(sub); return; }
 		try {
 			await sub.established;
 		} catch (err) {
+			if (superseded()) { sub.unsubscribe(); return; }
 			console.warn('Subscription failed, retrying with fresh token:', err);
 			sub.unsubscribe();
 			const retrySub = await options.subscribe(channelId, subscribeArg);
+			if (superseded()) { abandon(retrySub); return; }
 			await retrySub.established;
+			if (superseded()) { retrySub.unsubscribe(); return; }
 			activeSub = retrySub;
 			return;
 		}
+		if (superseded()) { sub.unsubscribe(); return; }
 		activeSub = sub;
 	}
 
@@ -765,14 +787,22 @@ export function useChat(options: UseChatOptions): ChatInstance {
 		getConversationId() { return conversationId; },
 
 		async loadConversation(id: string) {
+			const load = ++loadGeneration;
+			const superseded = () => load !== loadGeneration;
 			conversationId = id;
 
 			// 1. Subscribe FIRST — catch any in-flight chunks
-			await ensureSubscribed(id);
+			await ensureSubscribed(id, superseded);
+			// A later loadConversation() or destroy() took over; ensureSubscribed already
+			// closed this load's subscription.
+			if (superseded()) return;
 
 			// 2. THEN load history from DB
 			// TODO: buffer chunks received between subscribe and history load, then deduplicate/merge
 			const { messages: history } = await options.api.getConversation(id);
+			// Superseded while the history was in flight — it belongs to a conversation
+			// that is no longer the open one.
+			if (superseded()) return;
 			priorTurnMayHaveFailed = persistedTurnError(history[history.length - 1]) !== undefined;
 			messages = history.flatMap<ChatMessage>(m => {
 				// metadata arrives as `unknown` (customers pass their backend shape
@@ -801,12 +831,16 @@ export function useChat(options: UseChatOptions): ChatInstance {
 			// Check for pending interrupts (e.g., user left mid-approval)
 			if (options.api.getPendingInterrupts) {
 				const { interrupts } = await options.api.getPendingInterrupts(id);
+				// Same guard: an approval for this interrupt would resume the conversation
+				// that is open now, not the one it was raised in.
+				if (superseded()) return;
 				if (interrupts.length) options.onInterrupt?.(interrupts);
 			}
 		},
 
 		destroy() {
 			destroyed = true;
+			loadGeneration++; // discard a loadConversation() still in flight
 			clearFailsafe();
 			if (activeSub) { activeSub.unsubscribe(); activeSub = null; }
 		},
