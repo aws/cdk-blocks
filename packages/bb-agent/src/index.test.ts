@@ -5901,6 +5901,133 @@ describe('createChat', () => {
 		await flush();
 	});
 
+	// newConversation() can run on any microtask between a step settling and the turn acting on
+	// its result, for example from the caller's own promise chain. The transport here is a plain
+	// ChatTransport, so no transport-internal hop hides the gap.
+	const turnSteps: ('createConversation' | 'established' | 'run')[] = ['createConversation', 'established', 'run'];
+	for (const settled of turnSteps) {
+		test(`after newConversation() the turn calls nothing more, on whichever microtask it lands once ${settled} settles`, async () => {
+			for (let depth = 0; depth <= 8; depth++) {
+				const events: string[] = [];
+				const creating = deferred<{ conversationId: string }>();
+				const established = deferred<void>();
+				const running = deferred<{ channelId: string }>();
+				const chat = createChat({
+					transport: {
+						subscribe(): ChunkStream {
+							events.push('subscribe');
+							const closed = deferred<void>();
+							return {
+								established: established.promise,
+								unsubscribe: () => closed.resolve(),
+								// The consumer asks for the iterator when it starts; it ends on unsubscribe.
+								[Symbol.asyncIterator]() {
+									events.push('consume');
+									return {
+										next: async (): Promise<IteratorResult<AgentStreamChunk>> => {
+											await closed.promise;
+											return { value: undefined, done: true };
+										},
+									};
+								},
+							};
+						},
+						run() {
+							events.push('run');
+							return running.promise;
+						},
+					},
+					api: {
+						createConversation: () => creating.promise,
+						getConversation: async () => ({ messages: [] }),
+					},
+				});
+
+				// Advance the turn to the step under test.
+				void chat.sendMessage('first');
+				if (settled !== 'createConversation') {
+					creating.resolve({ conversationId: 'conv-1' });
+					await flush();
+				}
+				if (settled === 'run') {
+					established.resolve();
+					await flush();
+				}
+
+				// Settle the step, then call newConversation() `depth` microtasks later.
+				let abandon = () => {
+					events.push('newConversation');
+					chat.newConversation();
+				};
+				for (let i = 0; i < depth; i++) {
+					const next = abandon;
+					abandon = () => queueMicrotask(next);
+				}
+				if (settled === 'createConversation') creating.resolve({ conversationId: 'conv-1' });
+				else if (settled === 'established') established.resolve();
+				else running.resolve({ channelId: 'conv-1' });
+				abandon();
+				await flush();
+
+				assert.deepStrictEqual(
+					events.slice(events.indexOf('newConversation') + 1),
+					[],
+					`newConversation() ${depth} microtask(s) after ${settled} settled: the turn went on`,
+				);
+				chat.destroy();
+				await flush();
+			}
+		});
+	}
+
+	// newConversation() / destroy() called from a callback that sendMessage itself fires, before
+	// the turn's first await.
+	const sendCallbacks: ('onMessagesChange' | 'onLoadingChange')[] = ['onMessagesChange', 'onLoadingChange'];
+	for (const callback of sendCallbacks) {
+		for (const abandon of abandonCalls) {
+			test(`${abandon}() from the ${callback} that sendMessage fires stops the send before any call`, async () => {
+				const io = handDrivenIo();
+				let created = 0;
+				let pending = true; // abandon once, on the first notification of the send
+				let abandoned = false;
+				const after: string[] = []; // callbacks fired once newConversation()/destroy() has returned
+				const notified = (name: 'onMessagesChange' | 'onLoadingChange', fromSend: boolean) => {
+					if (abandoned) after.push(name);
+					if (!pending || name !== callback || !fromSend) return;
+					pending = false;
+					if (abandon === 'newConversation') chat.newConversation();
+					else chat.destroy();
+					abandoned = true;
+				};
+				const chat = createChat({
+					transport: io.transport,
+					api: {
+						createConversation: async () => {
+							created++;
+							return { conversationId: 'conv-1' };
+						},
+						getConversation: async () => ({ messages: [] }),
+					},
+					onMessagesChange: () => notified('onMessagesChange', true),
+					onLoadingChange: (isLoading) => notified('onLoadingChange', isLoading),
+				});
+
+				const outcome = await Promise.race([chat.sendMessage('first'), flush().then((): 'pending' => 'pending')]);
+				await flush();
+
+				assert.strictEqual(outcome, true, 'the send must settle');
+				assert.strictEqual(created, 0, 'no conversation is created');
+				assert.strictEqual(io.subscriptions.length, 0, 'no subscription is opened');
+				assert.deepStrictEqual(io.submitted, [], 'no turn is submitted');
+				assert.deepStrictEqual(after, [], `no callback fires once ${abandon}() has returned`);
+				if (abandon === 'newConversation') {
+					assert.deepStrictEqual(chat.getMessages(), [], 'the chat is the fresh one');
+					assert.strictEqual(chat.isLoading(), false, 'the fresh chat is not loading');
+				}
+			});
+		}
+	}
+
 	const startSteps: ('createConversation' | 'subscribe' | 'submit')[] = ['createConversation', 'subscribe', 'submit'];
 	for (const step of startSteps) {
 		test(`a ${step} failure after destroy() fires no callbacks`, async () => {

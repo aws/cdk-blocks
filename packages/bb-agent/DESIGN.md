@@ -76,10 +76,12 @@ replace, not reuse.)
   `stream`/`resume` RPCs (which dispatch the turn to the AgentCore Runtime). A new runtime supplies a
   different transport here; nothing else on the client changes.
 - **Abandoned turns.** `createChat` runs one `sendMessage` turn at a time and numbers it
-  (`turnGeneration`). `newConversation()`, `destroy()` and the next `sendMessage` advance the
-  number, which abandons the turn in flight. The turn races each step of its start
-  (`createConversation`, `stream.established`, `transport.run`) against that signal, and checks
-  its number again after each step and before each chunk. So it stops at once, also when
+  (`turnGeneration`), before `sendMessage` fires its first callback. `newConversation()`,
+  `destroy()` and the next `sendMessage` advance the number, which abandons the turn in flight,
+  also when they are called from a callback `sendMessage` fires. The turn races each step of
+  its start (`createConversation`, `stream.established`, `transport.run`) against that signal,
+  and checks its number again after each step and before each chunk, in the same synchronous
+  run as the action that follows. So it stops at once, also when
   `established` never settles: a Realtime subscription that is unsubscribed before the server
   confirms it stays pending. A stopped turn does not adopt the conversation it created, submit
   the run, fire a callback or change `loading`, and it closes the subscription it opened unless

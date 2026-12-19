@@ -652,17 +652,18 @@ export function createChat(options: CreateChatOptions): ChatController {
 	 * abandoned. A turn abandoned during one of its steps throws `TURN_ABANDONED`.
 	 */
 	async function startTurn(input: SendInput, turn: number, abandoned: Promise<never>) {
-		// Await one step of the turn. Racing it against `abandoned` stops the turn even when the
-		// step never settles; the check after it covers a step that settled just before the turn
-		// was abandoned.
-		const step = async <T>(pending: Promise<T>) => {
-			const value = await Promise.race([pending, abandoned]);
+		// Each step is raced against `abandoned`, which stops the turn even when the step never
+		// settles. A step can also settle just before the turn is abandoned, so the turn checks
+		// its generation after every await, in the same synchronous run as the action that
+		// follows: newConversation() and destroy() can run on any microtask, and none may fall
+		// between the check and that action.
+		const stopIfAbandoned = () => {
 			if (turn !== turnGeneration) throw TURN_ABANDONED;
-			return value;
 		};
 
-		// Abandoned while the conversation is being created: open no subscription, submit nothing.
-		const id = await step(ensureConversation(turn));
+		const id = await Promise.race([ensureConversation(turn), abandoned]);
+		// Abandoned while the conversation was being created: open no subscription, submit nothing.
+		stopIfAbandoned();
 		const channelId = resolveChannelId(id, input);
 
 		// Attach the consumer BEFORE running — no early chunk can be dropped.
@@ -700,15 +701,21 @@ export function createChat(options: CreateChatOptions): ChatController {
 		});
 		activeStream = stream;
 		try {
+			await Promise.race([stream.established, abandoned]);
 			// Abandoned while attaching: nothing consumes this stream any more, so do not submit.
-			await step(stream.established);
+			stopIfAbandoned();
 
-			// Abandoned while submitting: the run may be accepted, but this chat no longer follows it.
 			if (typeof input === 'string') {
-				await step(transport.run({ channelId, conversationId: id, message: input }));
+				await Promise.race([transport.run({ channelId, conversationId: id, message: input }), abandoned]);
 			} else {
-				await step(transport.run({ channelId, conversationId: id, interruptResponses: input.interruptResponses }));
+				await Promise.race([
+					transport.run({ channelId, conversationId: id, interruptResponses: input.interruptResponses }),
+					abandoned,
+				]);
 			}
+			// Abandoned while submitting: the run may be accepted, but this chat no longer follows
+			// it, so do not start its consumer.
+			stopIfAbandoned();
 		} finally {
 			// An abandoned turn releases the subscription it opened, unless whoever abandoned it
 			// already did: newConversation(), destroy() and the next turn's startTurn unsubscribe
@@ -762,6 +769,17 @@ export function createChat(options: CreateChatOptions): ChatController {
 		async sendMessage(input: SendInput) {
 			if (loading) return false;
 
+			// Claim the turn before any callback runs (see turnGeneration), so newConversation()
+			// or destroy() called from a callback this method fires abandons it like at any later
+			// point. The claim also supersedes a turn that is still starting.
+			abandonTurn();
+			const turn = turnGeneration;
+			const abandoned = new Promise<never>((_resolve, reject) => {
+				wakeAbandonedTurn = () => reject(TURN_ABANDONED);
+			});
+			// Once the turn has started nothing awaits `abandoned`; keep its rejection handled.
+			abandoned.catch(() => {});
+
 			if (typeof input === 'string') {
 				const userMsg: ChatMessage = { id: nextId(), role: 'user', content: input };
 				const aMsg: ChatMessage = { id: nextId(), role: 'assistant', content: '' };
@@ -800,6 +818,8 @@ export function createChat(options: CreateChatOptions): ChatController {
 				assistantText = '';
 			}
 			options.onMessagesChange?.(messages);
+			// Abandoned from that callback: stop before the turn changes anything else.
+			if (turn !== turnGeneration) return true;
 			// Turn-start cleanup: bind the failsafe timer's lifecycle to the turn, exactly like
 			// errorReported/assistantText. newConversation(), handleSendFailure(), and the
 			// background consumer's finally can all end a loading turn WITHOUT a terminal chunk,
@@ -808,16 +828,9 @@ export function createChat(options: CreateChatOptions): ChatController {
 			// and latch a bogus 'Timed out' onError, suppressing this turn's real error.
 			clearFailsafe();
 			errorReported = false; // fresh turn — allow one onError report
-			// This turn now owns the turn state; each later step checks that it still does
-			// (see turnGeneration). It also supersedes a turn that is still starting.
-			abandonTurn();
-			const turn = turnGeneration;
-			const abandoned = new Promise<never>((_resolve, reject) => {
-				wakeAbandonedTurn = () => reject(TURN_ABANDONED);
-			});
-			// Once the turn has started nothing awaits `abandoned`; keep its rejection handled.
-			abandoned.catch(() => {});
 			setLoading(true);
+			// Abandoned from onLoadingChange: stop before the first call to the backend.
+			if (turn !== turnGeneration) return true;
 			// startTurn's attach + submit run before the background consumer's try/catch,
 			// so a rejection here must clear loading (else the guard wedges future sends).
 			// Not for a turn abandoned meanwhile (TURN_ABANDONED, or a failure that lands after
