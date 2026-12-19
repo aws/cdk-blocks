@@ -6828,6 +6828,85 @@ describe('useChat loadConversation superseded while in flight', () => {
 		assert.deepStrictEqual(historyRequests, []);
 	});
 
+	/**
+	 * Whether the promise has resolved once the pending microtasks ran (false = still
+	 * pending). A cancelled load finishes in microtasks, so no clock is involved.
+	 */
+	function resolvesSoon(promise: Promise<void>): Promise<boolean> {
+		return Promise.race([promise.then(() => true), flush().then(() => false)]);
+	}
+
+	// A closed subscription's `established` may never settle: the superseded load must
+	// not wait for it. These tests never confirm or refuse the closed subscription.
+	test('destroy() ends a load whose subscription confirmation never settles', async () => {
+		const { chat, subs, historyRequests } = setupPendingConfirmation();
+		const loadA = chat.loadConversation('A');
+		await flush();
+		chat.destroy();
+
+		assert.strictEqual(await resolvesSoon(loadA), true, 'the destroyed load must resolve, not hang');
+		assert.strictEqual(subs.length, 1, 'no retry');
+		assert.strictEqual(subs[0]?.unsubscribed, 1, 'closed exactly once');
+		assert.deepStrictEqual(historyRequests, []);
+		assert.deepStrictEqual(chat.getMessages(), []);
+	});
+
+	test('a later load ends an earlier load whose subscription confirmation never settles', async () => {
+		const { chat, subs, historyRequests } = setupPendingConfirmation();
+		const loadA = chat.loadConversation('A');
+		await flush();
+		const loadB = chat.loadConversation('B');
+
+		assert.strictEqual(await resolvesSoon(loadA), true, 'the superseded load must resolve, not hang');
+		subs[1]?.confirm();
+		await loadB;
+
+		assert.strictEqual(subs.length, 2, 'the superseded load must not retry its subscription');
+		assert.strictEqual(subs[0]?.unsubscribed, 1, 'closed exactly once');
+		assert.strictEqual(subs[1]?.unsubscribed, 0, "B's subscription stays open");
+		assert.strictEqual(chat.getConversationId(), 'B');
+		assert.deepStrictEqual(historyRequests, ['B']);
+		assert.deepStrictEqual(chat.getMessages().map((m) => m.content), ['from B']);
+		chat.destroy();
+	});
+
+	test('destroy() ends a load whose retried subscription confirmation never settles', async (t) => {
+		t.mock.method(console, 'warn', () => {});
+		const { chat, subs, historyRequests } = setupPendingConfirmation();
+		const loadA = chat.loadConversation('A');
+		await flush();
+		subs[0]?.refuse(new Error('stale token'));
+		await flush();
+		chat.destroy();
+
+		assert.strictEqual(await resolvesSoon(loadA), true, 'the destroyed load must resolve, not hang');
+		assert.strictEqual(subs.length, 2, 'one retry, none after destroy()');
+		assert.strictEqual(subs[0]?.unsubscribed, 1);
+		assert.strictEqual(subs[1]?.unsubscribed, 1, 'closed exactly once');
+		assert.deepStrictEqual(historyRequests, []);
+		assert.deepStrictEqual(chat.getMessages(), []);
+	});
+
+	test('a later load ends an earlier load whose retried subscription confirmation never settles', async (t) => {
+		t.mock.method(console, 'warn', () => {});
+		const { chat, subs, historyRequests } = setupPendingConfirmation();
+		const loadA = chat.loadConversation('A');
+		await flush();
+		subs[0]?.refuse(new Error('stale token'));
+		await flush();
+		const loadB = chat.loadConversation('B');
+
+		assert.strictEqual(await resolvesSoon(loadA), true, 'the superseded load must resolve, not hang');
+		subs[2]?.confirm();
+		await loadB;
+
+		assert.deepStrictEqual(subs.map((s) => s.channelId), ['A', 'A', 'B']);
+		assert.deepStrictEqual(subs.map((s) => s.unsubscribed), [1, 1, 0], "A's two subscriptions closed once each, B's open");
+		assert.deepStrictEqual(historyRequests, ['B']);
+		assert.deepStrictEqual(chat.getMessages().map((m) => m.content), ['from B']);
+		chat.destroy();
+	});
+
 	test('destroy() while a load is reading history discards the history', async () => {
 		const { chat, requests, interrupts, open, subscription, changes } = setup();
 		const loadA = chat.loadConversation('A');
