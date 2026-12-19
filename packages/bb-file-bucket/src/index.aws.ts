@@ -173,15 +173,25 @@ export class FileBucket<O extends FileBucketOptions = FileBucketOptions> extends
 		}
 	}
 
+	/**
+	 * @throws {FileBucketErrors.BatchIncomplete} If S3 reports failed deletions.
+	 * Objects deleted before the failure remain deleted.
+	 */
 	async deleteBatch(paths: string[]): Promise<void> {
 		for (const path of paths) assertValidKey(path);
 		const CHUNK_SIZE = 1000;
 		for (let i = 0; i < paths.length; i += CHUNK_SIZE) {
 			const chunk = paths.slice(i, i + CHUNK_SIZE);
-			await this.s3.send(new DeleteObjectsCommand({
+			const result = await this.s3.send(new DeleteObjectsCommand({
 				Bucket: getSdkIdentifiers(this).bucketName,
 				Delete: { Objects: chunk.map(Key => ({ Key })), Quiet: true },
 			}));
+			if (result.Errors?.length) {
+				throw blocksError(
+					FileBucketErrors.BatchIncomplete,
+					`deleteBatch failed to delete ${result.Errors.length} of ${chunk.length} objects in the current batch`,
+				);
+			}
 		}
 	}
 
