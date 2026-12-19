@@ -295,6 +295,18 @@ export function useChat(options: UseChatOptions): ChatInstance {
 	 */
 	let loadGeneration = 0;
 	/**
+	 * The subscription the latest loadConversation() opened and is still waiting on for
+	 * confirmation. It is not `activeSub` yet, so the call that supersedes the load closes it
+	 * here rather than waiting for a confirmation that may never arrive.
+	 */
+	let pendingLoadSub: { unsubscribe(): void; established: Promise<void> } | null = null;
+	/** Close a subscription that is no longer wanted before it was confirmed. */
+	function abandon(sub: { unsubscribe(): void; established: Promise<void> }) {
+		// Nobody awaits `established` any more; closing may reject it.
+		sub.established.catch(() => {});
+		sub.unsubscribe();
+	}
+	/**
 	 * Whether onError has already been reported for the CURRENT turn. A send-path
 	 * rejection (e.g. a 504) may mean the turn actually STARTED server-side, so a later
 	 * `error` chunk can arrive for the same turn; this guard reports onError at most once
@@ -621,17 +633,13 @@ export function useChat(options: UseChatOptions): ChatInstance {
 
 	/**
 	 * Subscribe to a conversation's Realtime channel and wait for WS confirmation. Retries with fresh token on auth failure.
-	 * `superseded` reports that the caller's work was abandoned while this was in flight; the
-	 * subscription opened here is then closed instead of becoming the active one.
+	 * `superseded` is passed by loadConversation() and reports that the load was abandoned
+	 * while this was in flight; the subscription opened here is then closed instead of
+	 * becoming the active one. Until it is confirmed it is held in `pendingLoadSub`, which the
+	 * superseding call closes.
 	 */
-	async function ensureSubscribed(channelId: string, superseded: () => boolean = () => false) {
+	async function ensureSubscribed(channelId: string, superseded?: () => boolean) {
 		if (activeSub) { activeSub.unsubscribe(); activeSub = null; }
-		/** Close a subscription that is no longer wanted before it was confirmed. */
-		const abandon = (sub: { unsubscribe(): void; established: Promise<void> }) => {
-			// Nobody awaits `established` any more; closing may reject it.
-			sub.established.catch(() => {});
-			sub.unsubscribe();
-		};
 
 		// Pass a plain options object (NOT a callable-with-props). Both bb-realtime
 		// middlewares resolve subscribe with `typeof handlerOrOptions === 'function'`
@@ -640,8 +648,11 @@ export function useChat(options: UseChatOptions): ChatInstance {
 		// silently drop them, making the reconnect re-sync + failsafe + token refresh dead
 		// on the real transport. The options object hits the transport's object branch.
 		const subscribeArg: ChatSubscribeOptions = {
-			onMessage: handleChunk,
-			onReconnect: () => { void handleReconnect(); },
+			// A subscription opened by a superseded loadConversation() is closed, but chunks
+			// it buffered can still be delivered and belong to a conversation that is no
+			// longer the open one: ignore its events.
+			onMessage: (chunk) => { if (!superseded?.()) handleChunk(chunk); },
+			onReconnect: () => { if (!superseded?.()) void handleReconnect(); },
 			// The transport's terminal failure paths — every channel's resubscribe rejected
 			// (all-stale tokens), or reconnect retries exhausted past the ~2h connect-token
 			// ceiling — surface onDisconnect('error') but deliberately do NOT fire onReconnect
@@ -659,7 +670,7 @@ export function useChat(options: UseChatOptions): ChatInstance {
 				// re-sync, so a spurious arm on a reason later followed by onReconnect does no harm,
 				// while a genuinely terminal 'timeout'/'unknown' drop (which fires no onReconnect) can
 				// no longer leave the spinner stuck.
-				if (reason !== 'client' && loading) { armFailsafe(); }
+				if (reason !== 'client' && loading && !superseded?.()) { armFailsafe(); }
 			},
 			// Bind the consumer-supplied re-mint callback to THIS channelId (where the channel
 			// is known) and forward the zero-arg bound form. The channel changes across
@@ -670,21 +681,41 @@ export function useChat(options: UseChatOptions): ChatInstance {
 		};
 
 		const sub = await options.subscribe(channelId, subscribeArg);
-		if (superseded()) { abandon(sub); return; }
+		if (superseded) {
+			if (superseded()) { abandon(sub); return; }
+			pendingLoadSub = sub;
+		}
 		try {
 			await sub.established;
 		} catch (err) {
-			if (superseded()) { sub.unsubscribe(); return; }
+			// A superseded load's subscription was already closed by the call that superseded it.
+			if (superseded?.()) return;
 			console.warn('Subscription failed, retrying with fresh token:', err);
 			sub.unsubscribe();
+			if (superseded) pendingLoadSub = null;
 			const retrySub = await options.subscribe(channelId, subscribeArg);
-			if (superseded()) { abandon(retrySub); return; }
-			await retrySub.established;
-			if (superseded()) { retrySub.unsubscribe(); return; }
+			if (superseded) {
+				if (superseded()) { abandon(retrySub); return; }
+				pendingLoadSub = retrySub;
+			}
+			try {
+				await retrySub.established;
+			} catch (retryErr) {
+				// Closed by the call that superseded the load: not a failure of this load.
+				if (superseded?.()) return;
+				throw retryErr;
+			}
+			if (superseded) {
+				if (superseded()) return;
+				pendingLoadSub = null;
+			}
 			activeSub = retrySub;
 			return;
 		}
-		if (superseded()) { sub.unsubscribe(); return; }
+		if (superseded) {
+			if (superseded()) return;
+			pendingLoadSub = null;
+		}
 		activeSub = sub;
 	}
 
@@ -789,12 +820,14 @@ export function useChat(options: UseChatOptions): ChatInstance {
 		async loadConversation(id: string) {
 			const load = ++loadGeneration;
 			const superseded = () => load !== loadGeneration;
+			// Close the subscription an earlier load is still waiting on.
+			if (pendingLoadSub) { abandon(pendingLoadSub); pendingLoadSub = null; }
 			conversationId = id;
 
 			// 1. Subscribe FIRST — catch any in-flight chunks
 			await ensureSubscribed(id, superseded);
-			// A later loadConversation() or destroy() took over; ensureSubscribed already
-			// closed this load's subscription.
+			// A later loadConversation() or destroy() took over and closed this load's
+			// subscription.
 			if (superseded()) return;
 
 			// 2. THEN load history from DB
@@ -842,6 +875,7 @@ export function useChat(options: UseChatOptions): ChatInstance {
 			destroyed = true;
 			loadGeneration++; // discard a loadConversation() still in flight
 			clearFailsafe();
+			if (pendingLoadSub) { abandon(pendingLoadSub); pendingLoadSub = null; }
 			if (activeSub) { activeSub.unsubscribe(); activeSub = null; }
 		},
 	};

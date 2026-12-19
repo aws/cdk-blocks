@@ -6735,6 +6735,99 @@ describe('useChat loadConversation superseded while in flight', () => {
 		assert.deepStrictEqual(interrupts, [], 'no onInterrupt after destroy()');
 	});
 
+	/** A `subscribe` that returns its handle at once and leaves `established` for the test to settle. */
+	function setupPendingConfirmation() {
+		const subs: Array<{
+			channelId: string;
+			unsubscribed: number;
+			onMessage?: (chunk: AgentStreamChunk) => void;
+			confirm(): void;
+			refuse(err: Error): void;
+		}> = [];
+		const historyRequests: string[] = [];
+		const chunks: AgentStreamChunk[] = [];
+		const chat = useChat({
+			api: {
+				sendMessage: async () => {},
+				createConversation: async () => ({ conversationId: 'unused' }),
+				getConversation: async (id) => { historyRequests.push(id); return historyOf(`from ${id}`); },
+			},
+			subscribe: async (channelId, handlerOrOptions) => {
+				let confirm!: () => void;
+				let refuse!: (err: Error) => void;
+				const established = new Promise<void>((resolve, reject) => { confirm = resolve; refuse = reject; });
+				const sub = {
+					channelId,
+					unsubscribed: 0,
+					onMessage: hasSubscribeOptions(handlerOrOptions) ? handlerOrOptions.onMessage : handlerOrOptions,
+					confirm,
+					refuse,
+				};
+				subs.push(sub);
+				return { unsubscribe: () => { sub.unsubscribed++; }, established };
+			},
+			onChunk: (chunk) => { chunks.push(chunk); },
+		});
+		return { chat, subs, historyRequests, chunks };
+	}
+
+	test('destroy() closes a subscription that is still waiting for confirmation', async () => {
+		const { chat, subs, historyRequests } = setupPendingConfirmation();
+		const loadA = chat.loadConversation('A');
+		await flush();
+		chat.destroy();
+		assert.strictEqual(subs[0]?.unsubscribed, 1, 'closed by destroy(), before any confirmation');
+
+		subs[0]?.confirm();
+		await loadA;
+		assert.strictEqual(subs[0]?.unsubscribed, 1, 'closed exactly once');
+		assert.deepStrictEqual(historyRequests, [], 'the destroyed load must not go on to read history');
+		assert.deepStrictEqual(chat.getMessages(), []);
+	});
+
+	test('a later load closes the subscription an earlier load is still waiting on', async () => {
+		const { chat, subs, historyRequests, chunks } = setupPendingConfirmation();
+		const loadA = chat.loadConversation('A');
+		await flush();
+		const loadB = chat.loadConversation('B');
+		assert.strictEqual(subs[0]?.unsubscribed, 1, "A's subscription is closed as soon as B is opened");
+		await flush();
+		subs[1]?.confirm();
+		await loadB;
+
+		// A chunk A's closed subscription had buffered, then its confirmation failing.
+		subs[0]?.onMessage?.({ type: 'text-delta', text: 'late chunk from A' });
+		subs[0]?.refuse(new Error('closed'));
+		await loadA;
+
+		assert.deepStrictEqual(chunks, [], "A's chunk must not reach the chat while B is open");
+		assert.strictEqual(subs.length, 2, 'the superseded load must not retry its subscription');
+		assert.strictEqual(subs[0]?.unsubscribed, 1, 'closed exactly once');
+		assert.strictEqual(subs[1]?.unsubscribed, 0, "B's subscription stays open");
+		assert.deepStrictEqual(historyRequests, ['B']);
+		assert.deepStrictEqual(chat.getMessages().map((m) => m.content), ['from B']);
+		chat.destroy();
+		assert.strictEqual(subs[1]?.unsubscribed, 1);
+	});
+
+	test('destroy() closes a retried subscription that is still waiting for confirmation', async (t) => {
+		t.mock.method(console, 'warn', () => {});
+		const { chat, subs, historyRequests } = setupPendingConfirmation();
+		const loadA = chat.loadConversation('A');
+		await flush();
+		subs[0]?.refuse(new Error('stale token'));
+		await flush();
+		assert.strictEqual(subs.length, 2, 'the load retries with a second subscription');
+		chat.destroy();
+		assert.strictEqual(subs[1]?.unsubscribed, 1, 'the retry is closed by destroy(), before any confirmation');
+
+		subs[1]?.refuse(new Error('closed'));
+		await loadA;
+		assert.strictEqual(subs[0]?.unsubscribed, 1);
+		assert.strictEqual(subs[1]?.unsubscribed, 1, 'closed exactly once');
+		assert.deepStrictEqual(historyRequests, []);
+	});
+
 	test('destroy() while a load is reading history discards the history', async () => {
 		const { chat, requests, interrupts, open, subscription, changes } = setup();
 		const loadA = chat.loadConversation('A');
