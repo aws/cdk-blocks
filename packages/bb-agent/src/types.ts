@@ -248,10 +248,16 @@ export interface AgentConfig<TContext = DefaultToolContext> {
  * - `'summarizing'` — summarizes older messages, keeps recent ones intact
  */
 export type ConversationManagerConfig =
-	| { strategy?: 'sliding-window' /** Number of messages to keep */; windowSize?: number }
 	| {
-			strategy: 'summarizing' /** Fraction of messages to summarize */;
-			summaryRatio?: number /** Recent messages to always preserve */;
+			strategy?: 'sliding-window';
+			/** Number of messages to keep */
+			windowSize?: number;
+	  }
+	| {
+			strategy: 'summarizing';
+			/** Fraction of messages to summarize */
+			summaryRatio?: number;
+			/** Recent messages to always preserve */
 			preserveRecentMessages?: number;
 	  };
 
