@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, it } from 'node:test';
+import { after, afterEach, before, describe, it } from 'node:test';
+import { AppSetting } from '@aws-cdk-blocks/bb-app-setting';
 import {
 	classifyReadError,
 	parameterTypeFor,
@@ -133,22 +134,22 @@ describe('readLocalSettings', () => {
 		assert.deepEqual([...values.entries()], [['shop-flag', 'old']]);
 	});
 
-	it('writes a setting in a project where no block has created the data directory', () => {
+	it('writes a setting in a project where no block has created the data directory', async () => {
 		const project = join(tmpdir(), `admin-ui-settings-store-${Date.now()}-${Math.random().toString(36).slice(2)}`);
 		tmpDir = project;
 		mkdirSync(project, { recursive: true });
 
-		writeLocalSetting(project, 'shop-flag', 'on');
+		await writeLocalSetting(project, 'shop-flag', 'on');
 
 		assert.deepEqual([...readLocalSettings(project).entries()], [['shop-flag', 'on']]);
 	});
 
-	it('refuses to write over a corrupt file and leaves it unchanged', () => {
+	it('refuses to write over a corrupt file and leaves it unchanged', async () => {
 		// The file holds every setting and secret, so writing one key over a
 		// file read as empty would drop all the others.
 		const project = makeProject('{"shop-other": "keep-me"');
 
-		assert.throws(() => writeLocalSetting(project, 'shop-flag', 'on'), /not a valid JSON object/);
+		await assert.rejects(writeLocalSetting(project, 'shop-flag', 'on'), /not a valid JSON object/);
 		assert.equal(
 			readFileSync(join(project, '.cdk-blocks/local/data/settings.json'), 'utf8'),
 			'{"shop-other": "keep-me"',
@@ -171,7 +172,7 @@ describe('readLocalSettings', () => {
 });
 
 describe('writeLocalSetting — entries the dashboard did not edit', () => {
-	it('keeps the text of other entries, so -0, 1e400 and large integers survive a save', () => {
+	it('keeps the text of other entries, so -0, 1e400 and large integers survive a save', async () => {
 		const project = mkdtempSync(join(tmpdir(), 'admin-ui-settings-keep-'));
 		try {
 			const file = join(project, '.cdk-blocks/local/data/settings.json');
@@ -179,7 +180,7 @@ describe('writeLocalSetting — entries the dashboard did not edit', () => {
 			const others = '  "offset": -0,\n  "exponent": 1e400,\n  "precise": 9007199254740993';
 			writeFileSync(file, `{\n${others}\n}`);
 
-			writeLocalSetting(project, 'shop-flag', 'on');
+			await writeLocalSetting(project, 'shop-flag', 'on');
 
 			const text = readFileSync(file, 'utf8');
 			assert.ok(text.includes(others), text);
@@ -190,17 +191,52 @@ describe('writeLocalSetting — entries the dashboard did not edit', () => {
 		}
 	});
 
-	it('copies the pre-consolidation file forward when the new one is absent', () => {
+	it('copies the pre-consolidation file forward when the new one is absent', async () => {
 		const project = mkdtempSync(join(tmpdir(), 'admin-ui-settings-legacy-'));
 		try {
 			mkdirSync(join(project, '.bb-data'), { recursive: true });
 			writeFileSync(join(project, '.bb-data/settings.json'), JSON.stringify({ old: 1 }));
 
-			writeLocalSetting(project, 'shop-flag', 'on');
+			await writeLocalSetting(project, 'shop-flag', 'on');
 
 			assert.deepEqual([...readLocalSettings(project).entries()], [['old', 1], ['shop-flag', 'on']]);
 		} finally {
 			rmSync(project, { recursive: true, force: true });
 		}
+	});
+});
+
+/**
+ * The dashboard addresses a local setting by `fullId` only. The block has to read and write that entry
+ * for every kind of setting, or a save reports success and the app keeps the old value.
+ */
+describe('a settings file shared with the AppSetting block', () => {
+	const APP = { id: 'app' };
+	const cwd = process.cwd();
+	let project: string;
+	before(() => {
+		project = mkdtempSync(join(tmpdir(), 'admin-ui-settings-block-'));
+		process.chdir(project);
+	});
+	after(() => {
+		process.chdir(cwd);
+		rmSync(project, { recursive: true, force: true });
+	});
+
+	it('round-trips a value between the dashboard and each kind of setting', async () => {
+		const name = '/shop/limit';
+		const settings = [
+			new AppSetting(APP, 'derived-name', { value: 'initial' }),
+			new AppSetting(APP, 'explicit-name', { name, value: 'initial' }),
+			AppSetting.fromExisting(APP, 'existing', { name }),
+		];
+		for (const { fullId } of settings) await writeLocalSetting(project, fullId, `dashboard ${fullId}`);
+		for (const setting of settings) assert.equal(await setting.get(), `dashboard ${setting.fullId}`);
+
+		for (const setting of settings) await setting.put(`app ${setting.fullId}`);
+		assert.deepEqual(
+			[...readLocalSettings(project)],
+			settings.map(({ fullId }) => [fullId, `app ${fullId}`]),
+		);
 	});
 });

@@ -13,13 +13,22 @@ export {
   MOCK_DATA_DIR,
   MockDataDirError,
 } from './common/mock-data.js';
-export { MockDataFileError, readMockJsonObject, writeMockFileAtomic } from './common/mock-json.js';
+// The one reader and writer of the local `settings.json` that `AppSetting` and `Secret` share.
+export type { LocalEntries, LocalSettingsUpdate, LocalSettingsUpdateOptions } from './common/local-settings-store.js';
+export {
+	LOCAL_SETTINGS_FILE,
+	MockDataFileError,
+	MockDataLockError,
+	readLocalEntries,
+	readLocalEntryJson,
+	seedLocalEntries,
+	updateLocalEntries,
+} from './common/local-settings-store.js';
 export { assertNotMockInDeployedEnv } from './common/runtime-guard.js';
 export { API_NAMESPACE_DISCOVER, API_NAMESPACE_MARKER } from './api.js';
 export { EventSourceMapping } from './lambda-handler.js';
 export { currentRequestId } from './request-context.js';
 export { constantTimeEquals } from './common/crypto.js';
-export { setJsonObjectEntry } from './common/json-entries.js';
 export { isLoopbackHost, isWildcardHost, isIpLiteral } from './common/loopback.js';
 export { getRequestBaseUrl } from './common/request-base-url.js';
 // Defined in the config module (it owns the config-key contract), re-exported

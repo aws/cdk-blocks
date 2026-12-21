@@ -164,3 +164,5 @@ const apiUrl = new AppSetting(scope, 'apiUrl', {
 ## Local development
 
 Local values are in the shared `.cdk-blocks/local/data/settings.json` (the file `Secret` uses too), keyed by the setting's `fullId`. A `secret: true` setting gets a random value locally (no KMS encryption in mock mode).
+
+Several local processes can write the file at the same time. If one of them is paused or was stopped in the middle of a write, `put()` in the others can throw a `MockDataLockError` after 5 seconds; its message names the lock file and says when to delete it.
