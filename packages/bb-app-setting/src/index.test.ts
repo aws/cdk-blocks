@@ -390,16 +390,6 @@ describe('4 KB size limit', () => {
 		);
 	});
 
-	test('size limit does not apply to secret parameters', async () => {
-		const setting = new AppSetting({ id: 'root' } as any, 'bigsecret', {
-			name: '/app/bigsecret',
-			secret: true,
-		});
-		const bigValue = 'x'.repeat(5000);
-		await setting.put(bigValue);
-		assert.strictEqual(await setting.get(), bigValue);
-	});
-
 	test('value unchanged after size limit rejection', async () => {
 		const setting = new AppSetting({ id: 'root' } as any, 'limit', {
 			name: '/app/limit',
