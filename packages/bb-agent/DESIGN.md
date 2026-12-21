@@ -76,6 +76,44 @@ replace, not reuse.)
   `stream`/`resume` RPCs (which dispatch the turn to the AgentCore Runtime). A new runtime supplies a
   different transport here; nothing else on the client changes.
 
+### Chat sessions: who owns the client state
+
+`createChat` and the deprecated `useChat` run on one engine, `ChatSession` (`chat-session.ts`).
+Every step of a chat is asynchronous, and the user can open another conversation during any of
+them, so the question is what a step may touch when it finishes late. The answer is ownership:
+
+- **A session per open conversation.** It owns the messages, the conversation and channel ids, the
+  current turn and the subscriptions. The controller (`OpenSession`) holds only the current session.
+  `newConversation()`, `loadConversation()` and `destroy()` close it, and the first two open another.
+  A continuation holds the session it was started for, so a late result is written to a session
+  nobody shows. The app's callbacks leave through one gate, `ChatSession.emit`, which does nothing
+  once the session is closed.
+- **A turn per send.** `Turn` owns the assistant message, `loading`, the failsafe timer and the
+  once-per-turn error latch. A resume sent from `onInterrupt` starts while the paused turn is still
+  finishing: what the paused turn does then changes only itself.
+- **A lifetime for each of them** (`lifetime.ts`). `close()` is synchronous. It unsubscribes,
+  including a subscription that is not confirmed yet, clears timers and settles the operations in
+  progress. A resource that arrives after `close()` is released on arrival.
+
+**Why the operations are generators.** An operation (`start`, `loadSteps`, `resyncSteps`...) makes each
+external call as a step: `yield* step(() => api.getConversation(id))`. Its lifetime starts the call and
+later resumes the operation, and does neither when it is closed. That check and the code after it run
+in one synchronous job. With `await` they cannot: the promise settles at least one microtask before
+the code after the `await` runs, `newConversation()` can run in between, and every `await` needs a
+liveness check of its own that a later change can forget. A step whose promise never settles, such as
+`established` of a subscription that was closed before the server confirmed it, does not hold anything
+back: `close()` settles the operation. An abandoned operation is not unwound (no `finally` runs), so
+everything it must release is registered with its lifetime.
+
+**What an app sees while a conversation loads.** `getMessages()` keeps returning the messages shown
+before, and `onMessagesChange` is not called, so the UI does not flash empty. `loading` belongs to the
+turn, so leaving a conversation with a turn in flight clears it at once.
+
+**Loading the conversation that is already open** reuses its session, so a turn in flight in it keeps
+its subscription and `loading`. When the history arrives, the turn's own messages are kept after it,
+without the rows that are already saved. If the history already holds the turn's answer, only the
+history is shown. A message sent before the first load finishes is kept in the same way.
+
 The server methods (`stream()`/`getChannel()`/`resume()` and the private
 `runAgent()`) are the Realtime path itself and remain the app's backend contract.
 Only the `useChat` client hook is deprecated; use `createChat` instead.
@@ -231,10 +269,10 @@ File paths are resolved against `process.cwd()` when the provider is created. Ea
 
 ## Reconnect Recovery (createChat & useChat)
 
-The same reconnect-recovery contract is implemented identically on both client surfaces:
-`createChat`/`realtimeTransport` (the **preferred** path) and the deprecated `useChat` hook.
-Both subscribe to the agent's Realtime chunks channel once per conversation
-and rely on the transport's transparent reconnect (bb-realtime). `createChat` wires it through
+Both client surfaces, `createChat`/`realtimeTransport` (the **preferred** path) and the deprecated
+`useChat` hook, recover through the same code (`ChatSession.resync`).
+`createChat` subscribes to the agent's Realtime chunks channel once per turn and `useChat` once per
+conversation, and both rely on the transport's transparent reconnect (bb-realtime). `createChat` wires it through
 `realtimeTransport`, whose `subscribe` forwards a `{ onMessage, onReconnect?, onDisconnect? }`
 options object to the overloaded `channel.subscribe`; `useChat` wires it through the app's own
 `subscribe` adapter. Because WebSocket pub/sub is not durable, the client treats the
@@ -247,11 +285,11 @@ options object to the overloaded `channel.subscribe`; `useChat` wires it through
   the app's own `subscribe` adapter must forward it. Both middlewares branch on
   `typeof arg === 'function'` first, so a callable-with-props hybrid would silently drop the extra
   callbacks and disable reconnect recovery.
-- **On reconnect (`handleReconnect`)** the client re-reads `getConversation` (recovers a final
+- **On reconnect (`resync`)** the client re-reads `getConversation` (recovers a final
   assistant message if the turn completed during the gap) and `getPendingInterrupts` (recovers a
-  missed interrupt). Two guards protect the eventually-consistent DynamoDB read: `stillSameInFlightTurn`
+  missed interrupt). Two guards protect the eventually-consistent DynamoDB read: `Turn.inFlight`
   (ignore a read that resolves after a live terminal chunk already resolved the turn) and
-  `extendsStream` (refuse to overwrite the live bubble with a prior-turn row). A re-sync failure is
+  `rowContinuesTurn` (refuse to overwrite the live bubble with a prior-turn row). A re-sync failure is
   surfaced through `reportError` so the once-per-turn `onError` contract holds.
 - **A completed row read before anything streamed** (`rowContinuesTurn`). The in-flight turn's user
   row is written after `stream()` returns, so an early read can end at the previous turn's answer.
@@ -265,7 +303,7 @@ options object to the overloaded `channel.subscribe`; `useChat` wires it through
 - **A turn that failed during the gap** is recovered from the row the backend saves for it: an
   assistant row with a string `metadata.error` (`persistedTurnError`). Its `content` is empty when the
   turn threw, and holds the partial text when a runaway cap (`maxLlmCalls` / `maxToolIterations`)
-  stopped it. The client adopts any partial text under the same `extendsStream` guard, then ends the
+  stopped it. The client adopts any partial text under the same `rowContinuesTurn` guard, then ends the
   turn through `failTurn()`, the same path a live `error` chunk takes: `loading` clears, the failsafe
   is disarmed, and `onError` fires once with the recorded message (typed by `errorName`, e.g.
   `AgentErrors.ModelUnavailable`, as for a live chunk), instead of waiting out the failsafe below.
@@ -288,12 +326,12 @@ options object to the overloaded `channel.subscribe`; `useChat` wires it through
   hang the spinner. A spurious arm on a reason that is actually followed by `onReconnect` is harmless —
   it self-corrects, since the recovered turn re-arms on its next chunk and clears on the terminal chunk /
   re-sync.
-- **Send-path failsafe.** `sendMessage`/`respondToInterrupt` wrap the RPC in try/catch → `handleSendFailure`,
+- **Send-path failsafe.** A rejected `sendMessage`/`respondToInterrupt` RPC goes to `sendFailed`,
   which resets `loading`, drops the empty assistant placeholder, and reports the error once. A 504 may
-  still have started the turn server-side. The send is treated as failed: `handleSendFailure` nulls the
-  turn identity (`assistantId`) and clears `loading`, so the reconnect re-sync guard (`stillSameInFlightTurn`)
+  still have started the turn server-side. The send is treated as failed: `sendFailed` ends the
+  turn, so a reconnect re-sync (which acts on a turn in flight only)
   will NOT auto-adopt that started turn's persisted text into the in-flight bubble. The started turn's
   result is still persisted and is recovered the next time the app opens the conversation
   (`loadConversation`) — not automatically on the reconnect that follows the failed send.
 - **onInterrupt may re-fire on reconnect** for a still-pending interrupt (both `loadConversation` and
-  `handleReconnect` surface pending interrupts). Handlers should key/dedupe by interrupt id.
+  `resync` surface pending interrupts). Handlers should key/dedupe by interrupt id.

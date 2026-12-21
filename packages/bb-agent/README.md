@@ -813,12 +813,19 @@ export function sendGreeting() {
 | `sendMessage(input)` | `Promise<boolean>` | Starts a turn (`input` is a string) or resumes a paused one (`{ interruptResponses }`), and consumes its chunks. Resolves `false` when a turn is already in flight and the input was dropped. |
 | `run(input)` | `Promise<{ channelId }>` | Starts or resumes a turn without consuming its chunks. |
 | `subscribe({ channelId?, observer? })` | `ChunkStream` | An async iterable of live chunks; `channelId` defaults to the current conversation. A late subscriber only receives future chunks. |
-| `loadConversation(conversationId)` | `Promise<void>` | Switches to an existing conversation and loads its history and pending interrupts. It does not subscribe to the channel. |
+| `loadConversation(conversationId)` | `Promise<void>` | Switches to an existing conversation and loads its history and pending interrupts. It does not subscribe to the channel. See the rules under this table. |
 | `newConversation()` | `void` | Starts a fresh conversation; the next turn creates it. |
 | `getMessages()` | `ChatMessage[]` | The messages to render. |
 | `isLoading()` | `boolean` | Whether a turn is in flight. |
 | `getConversationId()` | `string \| null` | The current conversation id; `null` until the first turn. |
-| `destroy()` | `void` | Tears down the controller and its active turn subscription. Create a new controller to chat again. |
+| `destroy()` | `void` | Tears down the controller and its active turn subscription. No callback fires afterwards. Create a new controller to chat again. |
+
+`loadConversation()`, `newConversation()` and `destroy()` can be called at any time, also from a callback. Whatever the chat was still doing for the conversation it leaves is dropped:
+
+- **A turn in flight is abandoned.** `isLoading()` is `false` at once, and its chunks, errors and interrupts are no longer reported. If it was not submitted yet it is not submitted, and its `sendMessage()` call resolves `true`. A turn the backend already accepted is not cancelled: it is saved to its conversation.
+- **A load in flight is abandoned.** Its history and interrupts are not applied, and its promise resolves at once.
+- **While a conversation loads**, `getMessages()` still returns the messages shown before, until the history arrives. A message you send before that starts a turn in the new conversation, and stays in view after its history.
+- **Loading the conversation that is already open** reloads it. A turn in flight in it keeps running.
 
 For fan-out, attach observers to a known channel and await `stream.established` before starting the turn with `run()`. When the channel ID isn't known until the turn starts, use `sendMessage()` on the sending client: it establishes the subscription before dispatch. Subscribing after `run()` returns can miss even the final chunk.
 
@@ -916,7 +923,7 @@ Like `createChat`, `useChat` is a factory, not a React hook (call it once), subs
 | Answering an interrupt | `chat.respondToInterrupt(responses)`. Throws when `api.resume` is not set. | `chat.sendMessage({ interruptResponses })` |
 | Interrupts passed to `onInterrupt` | `{ id, name, reason }`. The same interrupt can be passed more than once (by `loadConversation()` and after a reconnect), so dedupe by `id`. | `{ interruptId, name, reason }` |
 | `run()`, `subscribe()`, `newConversation()` | Not available. | Available. |
-| `loadConversation(id)` | Subscribes to the conversation's channel, then loads its history, so the chunks of a turn in flight arrive. | Loads the history and the pending interrupts; it does not subscribe. |
+| `loadConversation(id)` | Subscribes to the conversation's channel, then loads its history, so the chunks of a turn in flight arrive. The [rules for a turn or load in flight](#client-api--createchat-recommended) are the same. | Loads the history and the pending interrupts; it does not subscribe. |
 | `eslint-plugin-react-hooks` | The `use` prefix makes it flag a call inside `if (!chatRef.current)` as a conditional hook. Silence it with `// eslint-disable-next-line react-hooks/rules-of-hooks`. | Not flagged. |
 
 ## What it provisions (AWS)
