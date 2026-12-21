@@ -49,20 +49,20 @@
   "dependencies": {
     "aws-cdk-blocks": "*",
     "@aws-cdk-blocks/hosting": "*",
-    "next": "~16.4.3",
+    "next": "~16.4.6",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
   "devDependencies": {
-    "@opennextjs/aws": "~4.1.14",
-    "@types/node": "^22.12.0",
-    "@types/react": "^19.3.0",
+    "@opennextjs/aws": "~4.3.1",
+    "@types/node": "^22.20.8",
+    "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "typescript": "^5.9.3",
-    "tsx": "^4.23.15",
+    "tsx": "^4.23.16",
     "esbuild": "^0.28.2",
-    "aws-cdk": "^2.1147.0",
-    "aws-cdk-lib": "^2.275.0",
+    "aws-cdk": "^2.1151.0",
+    "aws-cdk-lib": "^2.279.0",
     "constructs": "^10.8.1"
   }
 }
