@@ -217,8 +217,8 @@ export type ConversationManagerConfig = {
     strategy?: 'sliding-window';
     windowSize?: number;
 } | {
-    strategy: 'summarizing' /** Fraction of messages to summarize */;
-    summaryRatio?: number /** Recent messages to always preserve */;
+    strategy: 'summarizing'; /** Fraction of messages to summarize */
+    summaryRatio?: number; /** Recent messages to always preserve */
     preserveRecentMessages?: number;
 };
 
