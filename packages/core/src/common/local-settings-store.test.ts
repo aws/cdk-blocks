@@ -133,7 +133,7 @@ describe('reading and writing', () => {
 		assert.equal(readLocalEntryJson(dir, 'constructor'), undefined);
 	});
 
-	test('two files change together, or not at all when one is corrupt', () => {
+	test('two files change in one update, and neither does when one is corrupt', () => {
 		updateLocalEntries(dir, (files) => {
 			files.open().set('token', 'v1');
 			files.open(VERSIONS).set('token', ['v1']);

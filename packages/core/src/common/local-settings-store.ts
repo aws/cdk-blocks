@@ -269,11 +269,15 @@ export interface LocalSettingsUpdateOptions {
 }
 
 /**
- * Edit files of the local settings store, as one step for other processes that write them.
+ * Edit files of the local settings store while holding its lock, so no other update runs in between.
  *
  * `edit` opens the files it needs and changes their entries. The changed files are written after it
  * returns, in the order they were opened, so when it throws, or a file it opens is not a JSON object,
  * no file changes. Do not start another update inside `edit`: it would wait for its own lock.
+ *
+ * Each file is replaced atomically, but several files are not one transaction: a process killed between
+ * two of them, or an error writing the second, leaves the first one changed. Reads take no lock, so they
+ * can see that state during a write. Open the file that must not be behind first.
  *
  * @param dir - The root local data directory, which must exist.
  * @throws {MockDataFileError} If a file exists but is not a JSON object.

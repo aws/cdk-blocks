@@ -49,7 +49,8 @@ export type {
 //
 // Both files are read and written through core's local settings store, which keeps
 // other entries unchanged, refuses to write over a corrupt file, and holds one lock
-// over both files so that a concurrent put() cannot separate a value from its history.
+// over both files so that a concurrent put() cannot mix its value with this one's history.
+// They are still two writes: see DESIGN.md for what a crash between them leaves.
 const VERSIONS_FILE = 'secret-versions.json';
 
 function dataDir(scope: Scope): string {
