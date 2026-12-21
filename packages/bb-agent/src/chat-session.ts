@@ -13,17 +13,22 @@
  * session is closed.
  */
 
-import { agentErrorFromChunk, persistedTurnError, rowContinuesTurn } from './errors.js';
+import { agentErrorFromChunk, persistedTurnError } from './errors.js';
 import type { ApprovalMetadata, ChatMessage } from './index.chat.js';
 import { Lifetime, type Operation, step } from './lifetime.js';
+import { isTerminal, type TurnChunkFilter } from './transport.js';
+import {
+	attribute,
+	type HistoryRow,
+	identify,
+	isAnothersInterrupt,
+	persistedInterrupts,
+	readOutcome,
+	type SentTurn,
+	type TurnOutcome,
+	type TurnTag,
+} from './turn-identity.js';
 import type { AgentStreamChunk, InterruptResponse, JSONValue } from './types.js';
-
-/** A row of the persisted conversation, as the app's `getConversation` returns it. */
-export interface HistoryRow {
-	role: string;
-	content: string;
-	metadata?: unknown;
-}
 
 export interface PendingInterrupt {
 	id: string;
@@ -45,6 +50,18 @@ export interface SessionEvents {
 	/** `classified` is the branded error the server's classification maps to; `thrown` is what a failed call rejected with. */
 	onError?(message: string, cause: { classified?: Error; thrown?: unknown }): void;
 	onInterrupt?(interrupts: PendingInterrupt[]): void;
+}
+
+/** A promise with its settlers. Its rejection counts as handled: not every turn's is waited for. */
+function deferred(): { promise: Promise<void>; resolve(): void; reject(err: unknown): void } {
+	let resolve = (): void => {};
+	let reject = (_err: unknown): void => {};
+	const promise = new Promise<void>((yes, no) => {
+		resolve = yes;
+		reject = no;
+	});
+	promise.catch(() => {});
+	return { promise, resolve, reject };
 }
 
 let messageCounter = 0;
@@ -133,12 +150,6 @@ function errorMessage(err: unknown): string {
 	return err instanceof Error ? err.message : String(err);
 }
 
-/** What a read of the persisted conversation says about the turn in flight. */
-type TurnVerdict =
-	| { state: 'running' }
-	| { state: 'completed'; text: string }
-	| { state: 'failed'; failure: { error: string; errorName?: string }; text?: string };
-
 /**
  * One turn: a message or a resume, from the send to its outcome. It owns the state that is
  * meaningless without it, so a turn that ends late changes nothing of the one that follows. A
@@ -164,13 +175,68 @@ export class Turn extends Lifetime {
 	 * server-side, and its `error` chunk then describes the same failure.
 	 */
 	errorReported = false;
+	/** What tells this turn's chunks and rows from those of the other turns of the conversation. */
+	readonly sent: SentTurn;
+	/** Chunks that arrived while the call that sends the turn was pending. Null when it is not. */
+	#held: AgentStreamChunk[] | null = null;
+	/** Settles that call: resolves when the turn was accepted, rejects when it was not or was abandoned. */
+	readonly submission = deferred();
 	#failsafe: ReturnType<typeof setTimeout> | undefined;
 	#onSilence: (() => void) | undefined;
+	#armedUntilIdentified = false;
 
-	constructor(session: Lifetime) {
+	constructor(session: Lifetime, sent: SentTurn) {
 		super();
+		this.sent = sent;
 		this.endWith(session);
-		this.onClose(() => this.disarmFailsafe());
+		this.onClose(() => {
+			this.disarmFailsafe();
+			this.#held = null;
+			this.submission.reject(new Error('The turn was abandoned'));
+		});
+	}
+
+	/** Whether the call that sends the turn is pending, so its id may still be about to be known. */
+	get submitting(): boolean {
+		return this.#held !== null;
+	}
+
+	/** Whether chunks wait for that call. */
+	get holdsChunks(): boolean {
+		return !!this.#held?.length;
+	}
+
+	/** The call that sends the turn is about to be made. */
+	submit(): void {
+		this.#held = [];
+	}
+
+	/** Keep a chunk until the call settles. */
+	hold(chunk: AgentStreamChunk): void {
+		this.#held?.push(chunk);
+	}
+
+	/** The call settled. Returns the chunks that were held. */
+	release(): AgentStreamChunk[] {
+		const held = this.#held ?? [];
+		this.#held = null;
+		this.identified();
+		return held;
+	}
+
+	/**
+	 * Arm the failsafe, if it is not, only because the turn can't be told from others yet: were it
+	 * never to be, its own `done` would not be taken for its own, and nothing else would end it.
+	 */
+	armUntilIdentified(onSilence: () => void): void {
+		if (this.#failsafe !== undefined) return;
+		this.armFailsafe(onSilence);
+		this.#armedUntilIdentified = true;
+	}
+
+	/** It can be: disarm the failsafe if that was the only reason for it. */
+	identified(): void {
+		if (this.#armedUntilIdentified) this.disarmFailsafe();
 	}
 
 	/** Whether the turn is running and nothing has decided its outcome. */
@@ -188,7 +254,7 @@ export class Turn extends Lifetime {
 	/** Call `onSilence` unless something is heard from the turn within RECONNECT_FAILSAFE_MS. */
 	armFailsafe(onSilence: () => void): void {
 		if (this.closed) return;
-		clearTimeout(this.#failsafe);
+		this.disarmFailsafe();
 		this.#onSilence = onSilence;
 		this.#failsafe = setTimeout(() => {
 			this.#failsafe = undefined;
@@ -204,6 +270,7 @@ export class Turn extends Lifetime {
 	disarmFailsafe(): void {
 		clearTimeout(this.#failsafe);
 		this.#failsafe = undefined;
+		this.#armedUntilIdentified = false;
 	}
 }
 
@@ -219,7 +286,13 @@ export class ChatSession extends Lifetime {
 	#messages: ChatMessage[];
 	/** While the first load runs, `#messages` are those of the conversation shown before. */
 	#showsPreviousConversation: boolean;
-	#turn: Turn = new Turn(this);
+	#turn: Turn = new Turn(this, { others: new Set() });
+	/** Every turn of the conversation this session has seen, live or in the history. */
+	readonly #seenTurns = new Set<string>();
+	/** Those of them that ended or paused. Nothing they still send is of use. */
+	readonly #endedTurns = new Set<string>();
+	/** The turn that paused on an interrupt, by the interrupt's id. */
+	readonly #pausedTurns = new Map<string, string>();
 	#load: Lifetime | null = null;
 	/** The last value the app was told, by this session or the one it replaced. */
 	#announcedLoading: boolean;
@@ -313,8 +386,14 @@ export class ChatSession extends Lifetime {
 	 */
 	begin(input: string | InterruptResponse[]): Turn {
 		this.#turn.close();
-		const turn = new Turn(this);
+		const answers = typeof input === 'string' ? undefined : input.map((response) => response.interruptId);
+		const turn = new Turn(this, {
+			answers,
+			pausedDispatchId: answers?.map((id) => this.#pausedTurns.get(id)).find((id) => id !== undefined),
+			others: new Set(this.#seenTurns),
+		});
 		this.#turn = turn;
+		turn.submit();
 		// A send that does not wait for loadConversation() belongs to the new conversation only.
 		const shown = this.#showsPreviousConversation ? [] : this.#messages;
 		this.#showsPreviousConversation = false;
@@ -339,8 +418,62 @@ export class ChatSession extends Lifetime {
 		return turn;
 	}
 
-	/** Drive the state from one chunk of `turn`. */
+	/** The backend accepted the turn. `dispatchId` is its id, when the app's method returned it. */
+	submitted(turn: Turn, dispatchId: string | undefined): void {
+		turn.sent.dispatchId ??= dispatchId;
+		const held = turn.release();
+		turn.submission.resolve();
+		for (const chunk of held) {
+			// A callback for one of them can have started the next turn, or left the conversation.
+			if (turn.closed) return;
+			this.receive(turn, chunk);
+		}
+	}
+
+	/** What `turn`'s subscription needs to keep the chunks of other turns out of its stream. */
+	filterFor(turn: Turn): TurnChunkFilter {
+		return { submitted: turn.submission.promise, accepts: (chunk) => !turn.closed && this.accepts(turn, chunk) };
+	}
+
+	/**
+	 * Whether a chunk is taken for the turn's (see {@link attribute} for the rules). A turn that has
+	 * its outcome, or that was never sent, claims no chunks: the subscription of useChat then follows
+	 * the conversation, whoever sends the next turn. What an ended turn still sends is dropped there too.
+	 */
+	private accepts(turn: Turn, chunk: AgentStreamChunk): boolean {
+		if (!turn.bubble) {
+			return (
+				chunk.dispatchId === turn.sent.dispatchId ||
+				attribute({ others: this.#endedTurns }, chunk) !== 'foreign'
+			);
+		}
+		if (chunk.dispatchId) this.#seenTurns.add(chunk.dispatchId);
+		const owner = attribute(turn.sent, chunk);
+		if (owner === 'own' && !turn.sent.dispatchId) {
+			turn.sent.dispatchId = chunk.dispatchId;
+			turn.identified();
+		}
+		// The final chunk of a turn never heard of, while this one is not recognized: were it this one's
+		// after all, no other would come. Don't wait forever.
+		const isUnexpected =
+			owner === 'foreign' && !turn.sent.dispatchId && !turn.sent.others.has(chunk.dispatchId ?? '');
+		if (isUnexpected && isTerminal(chunk)) turn.armUntilIdentified(() => this.giveUp(turn));
+		return owner !== 'foreign';
+	}
+
+	/** Drive the state from one chunk that arrived for `turn`. */
 	receive(turn: Turn, chunk: AgentStreamChunk): void {
+		// While the send is pending, the turn's id may be about to be known. A chunk that it will decide
+		// about waits for that, and so do those that follow it, to keep their order.
+		const isUndecided = chunk.dispatchId !== undefined && attribute(turn.sent, chunk) === 'unknown';
+		if (turn.submitting && (isUndecided || turn.holdsChunks)) {
+			turn.hold(chunk);
+			turn.armUntilIdentified(() => this.giveUp(turn));
+			return;
+		}
+		// Before anything else: a chunk of another turn proves nothing about this one.
+		if (!this.accepts(turn, chunk)) return;
+		this.recordTurn(chunk, chunk.type === 'interrupt' ? chunk.interrupts : undefined, isTerminal(chunk));
 		turn.heard();
 		this.emit((events) => events.onChunk?.(chunk));
 
@@ -365,6 +498,8 @@ export class ChatSession extends Lifetime {
 	sendFailed(turn: Turn, err: unknown): void {
 		// The turn may still have run (and failed) server-side: a 504 often means it started. What it
 		// saved is shown when the conversation is loaded again.
+		turn.release();
+		turn.submission.reject(err);
 		const dropped = this.endTurn(turn, { failed: true, keepEmpty: false });
 		this.notifyLoading();
 		if (dropped) this.notifyMessages();
@@ -391,6 +526,26 @@ export class ChatSession extends Lifetime {
 	}
 
 	/**
+	 * Remember the turn a chunk or a history row belongs to, and what is known to be over. A pause seen
+	 * live is not replaced by one of a history read, which can be behind it.
+	 */
+	private recordTurn({ dispatchId }: TurnTag, pausedOn: readonly { id: string }[] | undefined, ended: boolean): void {
+		if (!dispatchId) return;
+		this.#seenTurns.add(dispatchId);
+		if (ended) this.#endedTurns.add(dispatchId);
+		for (const { id } of pausedOn ?? []) this.#pausedTurns.set(id, dispatchId);
+	}
+
+	private recordHistory(history: readonly HistoryRow[]): void {
+		const live = new Map(this.#pausedTurns);
+		for (const row of history) {
+			const pausedOn = row.role === 'interrupt' ? persistedInterrupts(row) : undefined;
+			this.recordTurn(row, pausedOn, row.role === 'assistant' || row.role === 'interrupt');
+		}
+		for (const [id, dispatchId] of live) this.#pausedTurns.set(id, dispatchId);
+	}
+
+	/**
 	 * Re-sync from the DB after the transport reconnected. Chunks published while the socket was
 	 * down were missed, so the persisted conversation says how the turn stands:
 	 * - completed: adopt its final text and end it, the `done` chunk was lost;
@@ -398,6 +553,8 @@ export class ChatSession extends Lifetime {
 	 * - still running: wait for the terminal chunk on the resubscribed channel, with the failsafe
 	 *   armed so the spinner can't hang if that one is lost too.
 	 * Pending interrupts are read as well: the `interrupt` chunk may have been the lost one.
+	 *
+	 * While the call that sends the turn is pending, its id may be about to be known: the read waits.
 	 */
 	resync(turn: Turn): void {
 		const { conversationId } = this;
@@ -407,13 +564,20 @@ export class ChatSession extends Lifetime {
 
 	private *resyncSteps(turn: Turn, conversationId: string): Operation<void> {
 		const wasInFlight = turn.bubble !== null;
+		if (turn.submitting) {
+			this.expectSignOfLife(turn);
+			yield* step(() => turn.submission.promise.catch(() => {}));
+		}
 		try {
 			const { messages: history } = yield* step(() => this.api.getConversation(conversationId));
+			this.recordHistory(history);
 			// A terminal chunk can have ended the turn while the read was on its way. It is the newer of
 			// the two: the read is eventually consistent and can be behind it.
-			if (wasInFlight && turn.inFlight) this.apply(turn, this.verdict(turn, history));
+			if (wasInFlight && turn.inFlight) this.apply(turn, this.outcome(turn, history));
 
-			const interrupts = yield* this.pendingInterrupts(conversationId);
+			const pending = yield* this.pendingInterrupts(conversationId);
+			// The read can be behind and still list the interrupt that this turn answers.
+			const interrupts = pending.filter(({ id }) => !isAnothersInterrupt(turn.sent, history, id));
 			// Again only for a turn still in flight: this read can list an interrupt that was resolved
 			// since, and showing it would reopen a turn that already ended.
 			if (interrupts.length && wasInFlight && turn.inFlight) this.pauseTurn(turn, interrupts, true);
@@ -442,6 +606,7 @@ export class ChatSession extends Lifetime {
 		if (prepare) yield* step(prepare);
 		const turnBefore = this.#turn;
 		const { messages: history } = yield* step(() => this.api.getConversation(conversationId));
+		this.recordHistory(history);
 		this.showHistory(history, turnBefore);
 		const interrupts = yield* this.pendingInterrupts(conversationId);
 		if (interrupts.length) this.notifyInterrupts(interrupts);
@@ -460,7 +625,7 @@ export class ChatSession extends Lifetime {
 	 */
 	private showHistory(history: readonly HistoryRow[], turnBefore: Turn): void {
 		const turn = this.#turn;
-		const rendered = renderHistory(history);
+		let rendered = renderHistory(history);
 		if (turn.inFlight || turn !== turnBefore) {
 			const own = this.#messages.filter((m) => turn.messageIds.has(m.id));
 			const sent = own.find((m) => m.role === 'user');
@@ -468,7 +633,10 @@ export class ChatSession extends Lifetime {
 			const isSaved = !sent || lastSaved?.content === sent.content;
 			// When the read has the turn's outcome, the persisted rows show it. The chunks that are
 			// still on their way then have nothing to add to them.
-			if (!isSaved || this.verdict(turn, history).state === 'running') {
+			if (!isSaved || turn.submitting || this.outcome(turn, history).state === 'running') {
+				const { dispatchId } = turn.sent;
+				const others = history.filter((row) => !dispatchId || row.dispatchId !== dispatchId);
+				if (others.length < history.length) rendered = renderHistory(others);
 				rendered.length -= this.persistedCount(own, rendered);
 				rendered.push(...own);
 			}
@@ -496,45 +664,27 @@ export class ChatSession extends Lifetime {
 	}
 
 	/** How the turn in flight stands, according to a read of the persisted conversation. */
-	private verdict(turn: Turn, history: readonly HistoryRow[]): TurnVerdict {
-		const last = history[history.length - 1];
-		const failure = persistedTurnError(last);
-		// A failure row could be the previous turn's when that turn may have failed too: the
-		// in-flight turn's user row is written after stream() returns, so this read can miss it
-		// and end at the previous turn's row. Rows carry no turn id, so wait in that case.
-		if (failure && this.#priorTurnMayHaveFailed) return { state: 'running' };
-		if (last?.role === 'assistant' && last.content) {
-			// Adopt the text ONLY if it extends what was streamed (or nothing was, and it is not the
-			// previous turn's answer). Otherwise the row is an earlier turn's: adopting it would
-			// overwrite live text with it and halt streaming.
-			//
-			// INVARIANT (resume path): a resume-start conversation must not end in a content-bearing
-			// assistant row. A resume starts with no text, which every such row extends, so the resumed
-			// turn would be closed early. Not reachable today: the backend does not persist an assistant
-			// message on interrupt, so the last row is the raw empty-content interrupt row. A custom
-			// getConversation adapter that role-filters to user/assistant could re-expose this by dropping
-			// the interrupt row and surfacing a prior assistant row as the last one.
-			if (!rowContinuesTurn(history, this.#messages, turn.bubble, turn.text)) return { state: 'running' };
-			return failure
-				? { state: 'failed', failure, text: last.content }
-				: { state: 'completed', text: last.content };
-		}
-		// The row of a turn that threw has empty content even when text had streamed: keep that text.
-		if (failure) return { state: 'failed', failure };
-		return { state: 'running' };
+	private outcome(turn: Turn, history: readonly HistoryRow[]): TurnOutcome {
+		turn.sent.dispatchId ??= identify(turn.sent, history);
+		return readOutcome(turn.sent, history, {
+			messages: this.#messages,
+			bubble: turn.bubble,
+			text: turn.text,
+			priorTurnMayHaveFailed: this.#priorTurnMayHaveFailed,
+		});
 	}
 
-	private apply(turn: Turn, verdict: TurnVerdict): void {
-		if (verdict.state === 'running') {
+	private apply(turn: Turn, outcome: TurnOutcome): void {
+		if (outcome.state === 'running') {
 			this.expectSignOfLife(turn);
 			return;
 		}
-		if (verdict.text !== undefined && turn.bubble) {
-			turn.text = verdict.text;
-			this.write(turn.bubble, verdict.text);
+		if (outcome.text !== undefined && turn.bubble) {
+			turn.text = outcome.text;
+			this.write(turn.bubble, outcome.text);
 		}
-		if (verdict.state === 'failed') {
-			this.failTurn(turn, verdict.failure);
+		if (outcome.state === 'failed') {
+			this.failTurn(turn, outcome.failure);
 		} else {
 			this.endTurn(turn, { failed: false, keepEmpty: true });
 			this.notifyLoading();
@@ -579,13 +729,16 @@ export class ChatSession extends Lifetime {
 
 	/** Wait for the turn's next chunk, but not forever: complete silence ends its loading. */
 	private expectSignOfLife(turn: Turn): void {
+		if (turn.loading) turn.armFailsafe(() => this.giveUp(turn));
+	}
+
+	/** The failsafe fired. A chunk that still arrives is applied. */
+	private giveUp(turn: Turn): void {
 		if (!turn.loading) return;
-		turn.armFailsafe(() => {
-			turn.loading = false;
-			this.#priorTurnMayHaveFailed = true;
-			this.notifyLoading();
-			this.reportError(turn, 'Timed out waiting for the agent to respond after reconnect.', {});
-		});
+		turn.loading = false;
+		this.#priorTurnMayHaveFailed = true;
+		this.notifyLoading();
+		this.reportError(turn, 'Timed out waiting for the agent to respond after reconnect.', {});
 	}
 
 	/** Set the text of one message. */
