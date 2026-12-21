@@ -90,7 +90,7 @@ const channel = await agent.getChannel(conversationId, { userId }); // too late!
 | Property/Method | Type | Description |
 |--------|------|-------------|
 | `channelId` | `string` | Realtime channel where chunks are published. |
-| `dispatchId` | `string` | Id of the turn. Its chunks and the messages it saves carry it. Return it to a `createChat` client (see [Reconnect recovery](#reconnect-recovery)). |
+| `dispatchId` | `string` (optional in the type, always set by `stream()`) | Id of the turn. Its chunks and the messages it saves carry it. Return it to a `createChat` client (see [Reconnect recovery](#reconnect-recovery)). |
 | `channel` | `Promise<RealtimeChannel>` | Realtime channel handle — `await` it, then call `.subscribe(handler)`. |
 | `complete()` | `Promise<AgentStreamChunk>` | Wait for the done chunk (full text + token usage). Rejects on an `error` chunk, and with an `InterruptError` on an `interrupt`. Can be called after the turn has finished. No timeout; see [Headless Usage](#headless-usage-no-ui). |
 

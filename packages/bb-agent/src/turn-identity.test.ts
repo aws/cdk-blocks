@@ -9,10 +9,10 @@ import { describe, test } from 'node:test';
 import { Scope } from '@aws-cdk-blocks/core';
 import { z } from 'zod';
 import type { AgentTurnPayload } from './agent.js';
-import { type ChatController, createChat, realtimeTransport } from './index.chat.js';
+import { type ChatController, type ChatTransport, createChat, realtimeTransport } from './index.chat.js';
 import { Agent } from './index.mock.js';
 import { attribute, type HistoryRow, identify, readOutcome, type SentTurn, type TurnTag } from './turn-identity.js';
-import type { AgentConfig, AgentStreamChunk } from './types.js';
+import type { AgentConfig, AgentStreamChunk, AgentStreamResult } from './types.js';
 
 const others: ReadonlySet<string> = new Set(['known']);
 
@@ -238,7 +238,7 @@ describe('what a turn writes', () => {
 		const conversationId = await agent.createConversationId(userId);
 		const untrusted = { conversationId, userId, dispatchId: 'chosen-by-the-client' };
 		const { dispatchId } = await agent.stream('hello', untrusted);
-		assert.match(dispatchId, /^[0-9a-f-]{36}$/);
+		assert.match(dispatchId ?? '', /^[0-9a-f-]{36}$/);
 	});
 
 	test('two canned tool calls never get the same interrupt id', async () => {
@@ -405,4 +405,22 @@ describe('createChat resumes a turn whose resume() returns no id', () => {
 		assert.deepEqual(errors, []);
 		chat.destroy();
 	});
+});
+
+// Checked by the compiler: what an app wrote against the types before turns had ids (a stub of
+// stream()'s result, a custom transport) still type-checks.
+test('code typed before turns had ids still compiles', async () => {
+	type OldResult = Pick<AgentStreamResult, 'channelId' | 'channel' | 'complete'> & {
+		toJSON(): { channelId: string; channel: null };
+	};
+	const result = (old: OldResult): AgentStreamResult => old;
+	const subscribe: ChatTransport['subscribe'] = () => ({
+		established: Promise.resolve(),
+		unsubscribe() {},
+		async *[Symbol.asyncIterator]() {},
+	});
+	const run = async (turn: { channelId: string }): Promise<{ channelId: string }> => ({ channelId: turn.channelId });
+	const transport: ChatTransport = { subscribe, run };
+	assert.equal(typeof result, 'function');
+	assert.deepEqual(await transport.run({ channelId: 'c', conversationId: null, message: 'hi' }), { channelId: 'c' });
 });
