@@ -29,10 +29,16 @@
 import { type ChatSession, OpenSession, type Turn } from './chat-session.js';
 import { AgentErrors, blocksAgentError } from './errors.js';
 import { type Operation, step } from './lifetime.js';
-import type { ChatTransport, ChunkStream, RealtimeChannelDescriptor } from './transport.js';
+import { type ChatTransport, type ChunkStream, dispatchIdOf, type RealtimeChannelDescriptor } from './transport.js';
 import type { AgentStreamChunk, InterruptResponse, JSONValue } from './types.js';
 
-export type { ChatTransport, ChunkStream, RealtimeChannelDescriptor, TurnRequest } from './transport.js';
+export type {
+	ChatTransport,
+	ChunkStream,
+	RealtimeChannelDescriptor,
+	TurnChunkFilter,
+	TurnRequest,
+} from './transport.js';
 export { realtimeTransport } from './transport.js';
 export type { AgentStreamChunk } from './types.js';
 
@@ -62,8 +68,18 @@ export interface ChatConversationApi {
 	createConversation(): Promise<{ conversationId: string }>;
 	/** Load a conversation's message history for rendering. `metadata` is `unknown`:
 	 * pass your backend's message metadata straight through — no per-call mapping or
-	 * adapter. createChat narrows it internally when rendering an approval message. */
-	getConversation(id: string): Promise<{ messages: { role: string; content: string; metadata?: unknown }[] }>;
+	 * adapter. createChat narrows it internally when rendering an approval message.
+	 * Pass `dispatchId` and `resumedInterruptIds` through too: they say which turn wrote a message,
+	 * so a reconnect can tell whether the turn in flight has finished. */
+	getConversation(id: string): Promise<{
+		messages: {
+			role: string;
+			content: string;
+			metadata?: unknown;
+			dispatchId?: string;
+			resumedInterruptIds?: string[];
+		}[];
+	}>;
 	/**
 	 * Check whether a conversation has unanswered interrupts (e.g. the user left
 	 * mid-approval). This mirrors the backend RPC, so each interrupt carries `id` —
@@ -143,8 +159,11 @@ export interface ChatController {
 	 * "sent" from "ignored" without pre-checking {@link isLoading}).
 	 */
 	sendMessage(input: SendInput): Promise<boolean>;
-	/** Primitive: run a turn (produce only; chunks go to subscribers). Lazily creates the conversation if new. */
-	run(input: SendInput): Promise<{ channelId: string }>;
+	/**
+	 * Primitive: run a turn (produce only; chunks go to subscribers). Lazily creates the conversation if new.
+	 * `dispatchId` is the turn's id, when the transport knows it: its chunks carry it.
+	 */
+	run(input: SendInput): Promise<{ channelId: string; dispatchId?: string }>;
 	/**
 	 * Primitive: attach a consumer to a channel (the current one, or a shared/observed id).
 	 * On an inference-only chat the live channel is internal (a random UUID, not the null
@@ -239,6 +258,7 @@ export function createChat(options: CreateChatOptions): ChatController {
 			// is known) and forwards the zero-arg bound form. undefined leaves reconnect
 			// replaying the original tokens.
 			refresh: refresh && (() => refresh(channelId)),
+			turn: session.filterFor(turn),
 		});
 		turn.onClose(() => stream.unsubscribe());
 		return stream;
@@ -247,6 +267,7 @@ export function createChat(options: CreateChatOptions): ChatController {
 	/** Subscribe fresh, await confirmation, then run — the fused ordering that removes the race. */
 	function* start(session: ChatSession, turn: Turn, input: SendInput): Operation<void> {
 		let stream: ChunkStream;
+		let result: unknown;
 		try {
 			const conversationId = yield* session.ensureConversation(() => api.createConversation());
 			const channelId = session.channelFor(typeof input === 'string' ? input : input.interruptResponses);
@@ -256,7 +277,7 @@ export function createChat(options: CreateChatOptions): ChatController {
 				await attached.established;
 				return attached;
 			});
-			yield* step(() =>
+			result = yield* step(() =>
 				transport.run(
 					typeof input === 'string'
 						? { channelId, conversationId, message: input }
@@ -268,6 +289,7 @@ export function createChat(options: CreateChatOptions): ChatController {
 			turn.close();
 			return;
 		}
+		session.submitted(turn, dispatchIdOf(result));
 		// Consume in the background: the send is done once the turn is accepted.
 		void turn.run(() => consume(session, turn, stream));
 	}
@@ -304,7 +326,7 @@ export function createChat(options: CreateChatOptions): ChatController {
 		// run() deliberately has NO `if (loading) return` guard (unlike sendMessage): its contract is
 		// to return a channelId, so there is no coherent early-return value. It starts no turn of the
 		// session, because its chunks go to whoever subscribed and not to the callbacks.
-		async run(input: SendInput): Promise<{ channelId: string }> {
+		async run(input: SendInput): Promise<{ channelId: string; dispatchId?: string }> {
 			const session = open.current;
 			if (!session.conversationId) session.adopt(await api.createConversation());
 			const id = session.conversationId;

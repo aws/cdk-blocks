@@ -48,6 +48,24 @@ export interface TurnRequest {
 }
 
 /**
+ * Tells the chunks of the turn a subscription was opened for from those of other turns. The turns of
+ * a conversation share a channel, so a late chunk of an earlier turn can arrive on the subscription
+ * of the next one, and an earlier `done` must not end its stream. `createChat` passes it to
+ * {@link ChatTransport.subscribe}.
+ *
+ * A transport applies it to every chunk before anything else, its own end-of-turn detection included:
+ * it holds the chunks that arrive until `submitted` settles. When that resolves it drops those that
+ * `accepts` refuses, delivers the others in order, and does the same for each chunk that follows. When
+ * it rejects it drops them all and ends the stream.
+ */
+export interface TurnChunkFilter {
+	/** Resolves when the backend accepted the turn. Rejects when it refused it, or the chat moved on. */
+	submitted: Promise<void>;
+	/** Whether to deliver this chunk. Call it once `submitted` has resolved, in order of arrival. */
+	accepts(chunk: AgentStreamChunk): boolean;
+}
+
+/**
  * An async stream of chunks for one channel. Iterate it with `for await`; it
  * ends when the turn reaches `done`/`error`/`interrupt`. `established` resolves
  * once the consumer is attached (e.g. the WebSocket subscription is confirmed),
@@ -92,13 +110,26 @@ export interface ChatTransport {
 			 * Omit it and a reconnect replays the original tokens (fine for short turns).
 			 */
 			refresh?: () => Promise<RealtimeChannelDescriptor>;
+			/**
+			 * Set when the subscription is for one turn: which chunks to deliver. Absent for a
+			 * subscription that follows the channel, such as an observer's: deliver all of them.
+			 *
+			 * A transport that ignores it keeps working. `createChat` applies the filter as well, so no
+			 * chunk of another turn is shown, but if the transport ends the stream on that turn's final
+			 * chunk, the chunks that follow are lost and the turn's answer only shows when the
+			 * conversation is loaded again.
+			 */
+			turn?: TurnChunkFilter;
 		},
 	): ChunkStream;
 	/**
 	 * Run a turn. Produces chunks on `turn.channelId`; it does NOT return them —
 	 * they flow to whoever is subscribed. Resolves once the turn is accepted.
+	 *
+	 * `dispatchId` is the id the backend gave the turn ({@link AgentStreamChunk.dispatchId}), when
+	 * the transport knows it. Without it the chat falls back to telling turns apart by their content.
 	 */
-	run(turn: TurnRequest): Promise<{ channelId: string }>;
+	run(turn: TurnRequest): Promise<{ channelId: string; dispatchId?: string }>;
 }
 
 /**
@@ -142,6 +173,17 @@ class ChunkQueue implements AsyncIterable<AgentStreamChunk> {
 /** Chunk types that end a turn — after any of these no more chunks arrive on the channel. */
 const TERMINAL_TYPES: ReadonlySet<AgentStreamChunk['type']> = new Set(['done', 'error', 'interrupt']);
 
+/** @internal Whether a chunk ends its turn. */
+export function isTerminal(chunk: AgentStreamChunk): boolean {
+	return TERMINAL_TYPES.has(chunk.type);
+}
+
+/** @internal The `dispatchId` in what the app's method returned: the result of `agent.stream()`, or anything. */
+export function dispatchIdOf(result: unknown): string | undefined {
+	if (typeof result !== 'object' || result === null || !('dispatchId' in result)) return undefined;
+	return typeof result.dispatchId === 'string' && result.dispatchId ? result.dispatchId : undefined;
+}
+
 /**
  * The Realtime + Lambda implementation of {@link ChatTransport} — the current
  * runtime's transport. It bridges the Realtime channel's callback `subscribe`
@@ -170,6 +212,7 @@ const TERMINAL_TYPES: ReadonlySet<AgentStreamChunk['type']> = new Set(['done', '
  *       ? channel.subscribe(handlerOrOptions)
  *       : channel.subscribe(handlerOrOptions);
  *   },
+ *   // agentStream returns the result of agent.stream(): the chat reads its dispatchId.
  *   sendMessage: (channelId, message, conversationId) =>
  *     api.agentStream(message, conversationId ?? undefined, channelId),
  *   // `responses` is InterruptResponse[] (optional `approved`); type your agentResume
@@ -192,10 +235,17 @@ export function realtimeTransport(io: {
 					refresh?: () => Promise<RealtimeChannelDescriptor>;
 			  },
 	) => Promise<{ unsubscribe(): void; established: Promise<void> }>;
-	/** Start a new turn — submits the backend job that publishes chunks to `channelId`. */
-	sendMessage: (channelId: string, message: string, conversationId: string | null) => Promise<void>;
-	/** Resume a paused turn with the user's interrupt responses. */
-	resume: (channelId: string, responses: InterruptResponse[], conversationId: string | null) => Promise<void>;
+	/**
+	 * Start a new turn — submits the backend job that publishes chunks to `channelId`.
+	 *
+	 * Return what `agent.stream()` returned (its `dispatchId` is what is read), so the chat can tell
+	 * this turn's chunks and messages from those of the other turns of the conversation. A method
+	 * that returns nothing works too, with a fallback that can take a late chunk of an earlier turn
+	 * that this client did not see end for this turn's.
+	 */
+	sendMessage: (channelId: string, message: string, conversationId: string | null) => Promise<unknown>;
+	/** Resume a paused turn with the user's interrupt responses. A returned `dispatchId` is used like that of `sendMessage`. */
+	resume: (channelId: string, responses: InterruptResponse[], conversationId: string | null) => Promise<unknown>;
 }): ChatTransport {
 	return {
 		// `opts.observer` is part of the seam but advisory here: a Realtime channel
@@ -207,17 +257,38 @@ export function realtimeTransport(io: {
 				onReconnect?: () => void;
 				onDisconnect?: (reason: DisconnectReason) => void;
 				refresh?: () => Promise<RealtimeChannelDescriptor>;
+				turn?: TurnChunkFilter;
 			},
 		): ChunkStream {
 			const q = new ChunkQueue();
+			const { turn } = opts ?? {};
 			// Remember cancellation even before IO hands us a handle. A cancelled stream never owns one.
 			let subscription: 'attaching' | 'cancelled' | { unsubscribe(): void } = 'attaching';
 
 			// The push handler feeds the queue; it is `onMessage` in either shape.
-			const onMessage = (chunk: AgentStreamChunk) => {
+			const deliver = (chunk: AgentStreamChunk) => {
+				// First of all: another turn's final chunk must not end this one's stream.
+				if (turn && !turn.accepts(chunk)) return;
 				q.push(chunk);
-				if (TERMINAL_TYPES.has(chunk.type)) q.close();
+				if (isTerminal(chunk)) q.close();
 			};
+			// Chunks wait here while it is not known which are the turn's (see TurnChunkFilter).
+			let held: AgentStreamChunk[] | null = turn ? [] : null;
+			const onMessage = (chunk: AgentStreamChunk) => {
+				if (held) held.push(chunk);
+				else deliver(chunk);
+			};
+			turn?.submitted.then(
+				() => {
+					const early = held ?? [];
+					held = null;
+					for (const chunk of early) deliver(chunk);
+				},
+				() => {
+					held = null;
+					q.close();
+				},
+			);
 
 			// When the caller wants reconnect/disconnect signals, or supplies a `refresh` to
 			// re-mint tokens on reconnect, forward a PLAIN options object (NOT a callable-with-
@@ -268,13 +339,12 @@ export function realtimeTransport(io: {
 			};
 		},
 
-		async run(turn: TurnRequest): Promise<{ channelId: string }> {
-			if (turn.interruptResponses?.length) {
-				await io.resume(turn.channelId, turn.interruptResponses, turn.conversationId);
-			} else {
-				await io.sendMessage(turn.channelId, turn.message ?? '', turn.conversationId);
-			}
-			return { channelId: turn.channelId };
+		async run(turn: TurnRequest): Promise<{ channelId: string; dispatchId?: string }> {
+			const result = turn.interruptResponses?.length
+				? await io.resume(turn.channelId, turn.interruptResponses, turn.conversationId)
+				: await io.sendMessage(turn.channelId, turn.message ?? '', turn.conversationId);
+			const dispatchId = dispatchIdOf(result);
+			return { channelId: turn.channelId, ...(dispatchId && { dispatchId }) };
 		},
 	};
 }

@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import { createChat, realtimeTransport } from './index.chat.js';
 import { type ChatMessage, useChat } from './index.hooks.js';
+import type { HistoryRow } from './turn-identity.js';
 import type { AgentStreamChunk } from './types.js';
 
 /** Let every pending microtask run. */
@@ -22,6 +23,8 @@ interface Call {
 	resolve(value?: unknown): void;
 	reject(err: Error): void;
 	settled: boolean;
+	/** For a `resume`, the interrupts it answers. */
+	answers?: string[];
 }
 
 interface Subscription {
@@ -63,11 +66,17 @@ function harness(surface: Surface, callbacks: Callbacks = {}) {
 	const calls: Call[] = [];
 	const subscriptions: Subscription[] = [];
 
-	function call<T>(name: string, id: string | null, onResolve: (value: unknown) => T): Promise<T> {
+	function call<T>(
+		name: string,
+		id: string | null,
+		onResolve: (value: unknown) => T,
+		answers?: string[],
+	): Promise<T> {
 		return new Promise<T>((resolve, reject) => {
 			const entry: Call = {
 				name,
 				id,
+				answers,
 				settled: false,
 				resolve(value) {
 					entry.settled = true;
@@ -87,14 +96,21 @@ function harness(surface: Surface, callbacks: Callbacks = {}) {
 			call('createConversation', null, (value) => ({ conversationId: String(value ?? 'conv-new') })),
 		getConversation: (id: string) =>
 			call('getConversation', id, (value) => ({
-				messages: (value ?? []) as { role: string; content: string; metadata?: unknown }[],
+				messages: (value ?? []) as HistoryRow[],
 			})),
 		getPendingInterrupts: (id: string) =>
 			call('getPendingInterrupts', id, (value) => ({
 				interrupts: (value ?? []) as { id: string; name: string }[],
 			})),
 	};
-	const send = (id: string | null) => call('send', id, () => undefined);
+	const send = (id: string | null) => call('send', id, (value) => value);
+	const resume = (id: string | null, responses: { interruptId: string }[]) =>
+		call(
+			'resume',
+			id,
+			(value) => value,
+			responses.map((r) => r.interruptId),
+		);
 
 	type Handler =
 		| ((chunk: AgentStreamChunk) => void)
@@ -129,18 +145,19 @@ function harness(surface: Surface, callbacks: Callbacks = {}) {
 			transport: realtimeTransport({
 				subscribe,
 				sendMessage: (_channelId, _message, id) => send(id),
-				resume: (_channelId, _responses, id) => send(id),
+				resume: (_channelId, responses, id) => resume(id, responses),
 			}),
 			api,
 			...shared,
 			onInterrupt: (interrupts) => onInterrupt?.(interrupts.map((i) => i.interruptId)),
 		});
-		const resume = (interruptId: string) =>
-			created.sendMessage({ interruptResponses: [{ interruptId, approved: true }] });
-		chat = { ...created, resume };
+		chat = {
+			...created,
+			resume: (interruptId) => created.sendMessage({ interruptResponses: [{ interruptId, approved: true }] }),
+		};
 	} else {
 		const created = useChat({
-			api: { ...api, sendMessage: (id) => send(id), resume: (id) => send(id) },
+			api: { ...api, sendMessage: (id) => send(id), resume: (id, responses) => resume(id, responses) },
 			subscribe,
 			...shared,
 			onInterrupt: (interrupts) => onInterrupt?.(interrupts.map((i) => i.id)),
@@ -160,13 +177,18 @@ function harness(surface: Surface, callbacks: Callbacks = {}) {
 			pending.resolve(value);
 			await flush();
 		},
-		/** Settle everything a send needs, up to the backend accepting the turn. */
-		async accept() {
-			for (const name of ['createConversation', 'subscribe', 'established', 'send']) {
+		/** Settle what a send needs before it is made, and leave it pending. */
+		async reachBackend() {
+			for (const name of ['createConversation', 'subscribe', 'established']) {
 				await flush();
-				const pending = calls.find((c) => c.name === name && !c.settled);
-				pending?.resolve();
+				calls.find((c) => c.name === name && !c.settled)?.resolve();
 			}
+			await flush();
+		},
+		/** Settle everything a send needs. The backend accepts the turn, and the app returns `result`. */
+		async accept(result?: unknown) {
+			await this.reachBackend();
+			for (const c of calls) if ((c.name === 'send' || c.name === 'resume') && !c.settled) c.resolve(result);
 			await flush();
 		},
 		/** The subscription the chat opened last. */
@@ -413,6 +435,15 @@ for (const surface of surfaces) {
 			assert.equal(h.live().open, false);
 		});
 
+		test('destroy() from the callback of a load stops the load before its next request', async () => {
+			const h = harness(surface, { onMessagesChange: () => h.chat.destroy() });
+			const loading = h.chat.loadConversation('A');
+			await h.reachBackend();
+			await h.resolve('getConversation', [user('Q')]);
+			await loading;
+			assert.ok(!h.calls.some((c) => c.name === 'getPendingInterrupts'));
+		});
+
 		test('a destroyed chat calls neither the app nor the backend', async () => {
 			let callbacks = 0;
 			const count = () => void callbacks++;
@@ -464,6 +495,466 @@ describe('useChat: the subscription outlives a turn', () => {
 	});
 });
 
+// ── Whose chunk, whose row ───────────────────────────────────────────────────
+
+const FAILSAFE_MS = 660_001;
+/** What a turn of that id publishes. */
+const by = (dispatchId: string, resumedInterruptIds?: string[]) => ({
+	delta: (text: string): AgentStreamChunk => ({ type: 'text-delta', text, dispatchId, resumedInterruptIds }),
+	done: (text?: string): AgentStreamChunk => ({ type: 'done', text, dispatchId, resumedInterruptIds }),
+	error: (error: string): AgentStreamChunk => ({ type: 'error', error, dispatchId, resumedInterruptIds }),
+	pause: (...ids: string[]): AgentStreamChunk => ({
+		type: 'interrupt',
+		interrupts: ids.map((id) => ({ id, name: `approve:${id}` })),
+		dispatchId,
+		resumedInterruptIds,
+	}),
+	row: (role: string, content = '', metadata?: unknown): HistoryRow => ({
+		role,
+		content,
+		metadata,
+		dispatchId,
+		resumedInterruptIds,
+	}),
+});
+
+for (const surface of surfaces) {
+	describe(`${surface}: chunks of other turns on the same channel`, () => {
+		/** A chat with every callback but onMessagesChange recorded, and its turn sent but not accepted. */
+		async function sending() {
+			const seen: string[] = [];
+			const h = harness(surface, {
+				onLoadingChange: (l) => seen.push(`loading=${l}`),
+				onChunk: (c) => seen.push(`${c.type}${c.text ? `:${c.text}` : ''}`),
+				onError: (e) => seen.push(`error=${e}`),
+				onInterrupt: (ids) => seen.push(`interrupt=${ids}`),
+			});
+			void h.chat.sendMessage('Q');
+			await h.reachBackend();
+			return { ...h, seen, push: (...chunks: AgentStreamChunk[]) => pushAll(h.live(), chunks) };
+		}
+		async function pushAll(subscription: Subscription, chunks: AgentStreamChunk[]) {
+			for (const chunk of chunks) subscription.push(chunk);
+			await flush();
+		}
+		const old = by('old');
+		const now = by('now');
+
+		for (const [name, final] of [
+			['done', old.done('old answer')],
+			['error', old.error('old failure')],
+			['interrupt', old.pause('old-int')],
+		] as const) {
+			test(`an earlier turn's ${name} that arrives before the send returns is not this turn's`, async () => {
+				const h = await sending();
+				await h.push(old.delta('old '), final);
+				await h.accept({ channelId: 'conv-new', dispatchId: 'now' });
+				assert.equal(h.chat.isLoading(), true);
+				await h.push(now.delta('new '), now.delta('answer'), now.done());
+				assert.deepEqual(h.seen, [
+					'loading=true',
+					'text-delta:new ',
+					'text-delta:answer',
+					'done',
+					'loading=false',
+				]);
+				assert.deepEqual(shown(h.chat), ['user: Q', 'assistant: new answer']);
+				h.chat.destroy();
+			});
+		}
+
+		test('a turn that ends before its send returns loses nothing', async () => {
+			const h = await sending();
+			await h.push(now.delta('a'), now.delta('b'), now.delta('c'), now.done('abc'));
+			await h.accept({ dispatchId: 'now' });
+			assert.deepEqual(h.seen, [
+				'loading=true',
+				'text-delta:a',
+				'text-delta:b',
+				'text-delta:c',
+				'done:abc',
+				'loading=false',
+			]);
+			assert.deepEqual(shown(h.chat), ['user: Q', 'assistant: abc']);
+			h.chat.destroy();
+		});
+
+		test("an earlier turn's done in the middle of this one does not end it", async () => {
+			const h = await sending();
+			await h.accept({ dispatchId: 'now' });
+			await h.push(now.delta('new '), old.done('old answer'));
+			assert.equal(h.chat.isLoading(), true);
+			await h.push(now.delta('answer'), now.done());
+			assert.deepEqual(shown(h.chat), ['user: Q', 'assistant: new answer']);
+			assert.deepEqual(
+				h.seen.filter((e) => e.startsWith('loading')),
+				['loading=true', 'loading=false'],
+			);
+			h.chat.destroy();
+		});
+
+		test("another turn's chunk does not restart the failsafe", async (t) => {
+			t.mock.timers.enable({ apis: ['setTimeout'] });
+			const h = await sending();
+			await h.accept({ dispatchId: 'now' });
+			h.live().disconnect('error');
+			t.mock.timers.tick(FAILSAFE_MS - 10);
+			await h.push(old.delta('old'));
+			t.mock.timers.tick(10);
+			assert.equal(h.chat.isLoading(), false);
+			h.chat.destroy();
+		});
+
+		test('an app that returns no id, or a runtime that sets none, keeps the previous behaviour', async () => {
+			for (const [result, tag] of [
+				[undefined, by('now')],
+				[{ dispatchId: 'now' }, null],
+				[undefined, null],
+				[null, null],
+				[{ ok: true, dispatchId: 7 }, null],
+			] as const) {
+				const h = await sending();
+				await h.push(tag ? tag.delta('ear') : { type: 'text-delta', text: 'ear' });
+				await h.accept(result);
+				await h.push(tag ? tag.delta('ly') : { type: 'text-delta', text: 'ly' });
+				await h.push(tag ? tag.done() : { type: 'done' });
+				assert.deepEqual(shown(h.chat), ['user: Q', 'assistant: early'], JSON.stringify(result));
+				assert.equal(h.chat.isLoading(), false);
+				h.chat.destroy();
+			}
+		});
+
+		test('an app that returns no id still tells the turns it saw end', async () => {
+			const h = await sending();
+			await h.accept();
+			await h.push(by('first').done('A1'));
+			void h.chat.sendMessage('Q2');
+			await h.accept();
+			await h.push(by('first').delta('late'), by('first').done('late'), by('second').done('A2'));
+			assert.deepEqual(shown(h.chat), ['user: Q', 'assistant: A1', 'user: Q2', 'assistant: A2']);
+			h.chat.destroy();
+		});
+
+		const leave = [
+			['destroy()', (chat: Chat) => chat.destroy()],
+			['loadConversation()', (chat: Chat) => void chat.loadConversation('B')],
+			...(surface === 'createChat'
+				? [['newConversation()', (chat: Chat) => chat.newConversation?.()] as const]
+				: []),
+		] as const;
+		for (const [name, abandon] of leave) {
+			test(`${name} while chunks are held lets none of them out`, async () => {
+				const h = await sending();
+				await h.push(now.delta('held'), now.done('held'));
+				abandon(h.chat);
+				h.seen.length = 0;
+				await h.accept({ dispatchId: 'now' });
+				assert.deepEqual(h.seen, []);
+				assert.ok(!shown(h.chat).join().includes('held'));
+				h.chat.destroy();
+			});
+		}
+
+		test('a rejected send drops the chunks that were held, and nothing hangs', async () => {
+			const h = await sending();
+			await h.push(now.delta('held'), now.done('held'));
+			h.calls.find((c) => c.name === 'send')?.reject(new Error('504'));
+			await flush();
+			assert.deepEqual(h.seen, ['loading=true', 'loading=false', 'error=504']);
+			assert.deepEqual(shown(h.chat), ['user: Q']);
+			if (surface === 'createChat') assert.equal(h.live().open, false, "the turn's stream is closed");
+			void h.chat.sendMessage('Q2');
+			await h.accept({ dispatchId: 'retry' });
+			await h.push(by('retry').done('A2'));
+			assert.deepEqual(shown(h.chat), ['user: Q', 'user: Q2', 'assistant: A2']);
+			h.chat.destroy();
+		});
+
+		/** A chat paused by turn `first` on the given interrupts, and resumed. The app's resume returns nothing. */
+		async function resumed(answer = 'i1', pausedOn = [answer]) {
+			const h = await sending();
+			await h.accept({ dispatchId: 'first' });
+			await h.push(by('first').pause(...pausedOn));
+			void h.chat.resume(answer);
+			await h.accept();
+			h.seen.length = 0;
+			return h;
+		}
+
+		test("a resumed turn is told from the paused turn's late interrupt and from an older turn never seen", async () => {
+			const h = await resumed();
+			await h.push(by('first').pause('i1'), old.delta('old '), old.done('old answer'));
+			assert.deepEqual(h.seen, []);
+			assert.equal(h.chat.isLoading(), true);
+			const own = by('second', ['i1']);
+			await h.push(own.delta('approved'), old.done('old answer'), own.done());
+			assert.deepEqual(h.seen, ['text-delta:approved', 'done', 'loading=false']);
+			assert.equal(shown(h.chat).at(-1), 'assistant: approved');
+			h.chat.destroy();
+		});
+
+		test('an older resume that answered an interrupt with the same id is not the current one', async () => {
+			const h = await resumed();
+			await h.push(by('second', ['i1']).pause('i1')); // the provider repeated the tool-call id
+			void h.chat.resume('i1');
+			await h.accept();
+			await h.push(by('second', ['i1']).done('older'), by('third', ['i1']).done('newer'));
+			assert.equal(shown(h.chat).at(-1), 'assistant: newer');
+			h.chat.destroy();
+		});
+
+		test('answering one of two interrupts, then the other, are two turns', async () => {
+			const h = await resumed('a', ['a', 'b']);
+			await h.push(by('second', ['a']).pause('b'));
+			assert.deepEqual(h.seen, ['interrupt', 'loading=false', 'interrupt=b']);
+			void h.chat.resume('b');
+			await h.accept();
+			await h.push(by('second', ['a']).pause('b'), by('third', ['b']).done('both'));
+			assert.equal(shown(h.chat).at(-1), 'assistant: both');
+			assert.equal(h.chat.isLoading(), false);
+			h.chat.destroy();
+		});
+
+		test('a resumed turn that fails before anything else ends on its error', async () => {
+			const h = await resumed();
+			await h.push(by('second', ['i1']).error('no session'));
+			assert.deepEqual(h.seen, ['error', 'loading=false', 'error=no session']);
+			h.chat.destroy();
+		});
+
+		test('a resume that was rejected but ran, then a retry: the first of the two that is seen ends it', async () => {
+			const h = await sending();
+			await h.accept({ dispatchId: 'first' });
+			await h.push(by('first').pause('i1'));
+			void h.chat.resume('i1');
+			await h.reachBackend();
+			h.calls.find((c) => c.name === 'resume')?.reject(new Error('504'));
+			await flush();
+			void h.chat.resume('i1');
+			await h.accept();
+			await h.push(by('ran', ['i1']).done('from the first'), by('retry', ['i1']).done('from the retry'));
+			assert.equal(shown(h.chat).at(-1), 'assistant: from the first');
+			assert.equal(h.chat.isLoading(), false);
+			h.chat.destroy();
+		});
+
+		test('a resumed turn that is never recognized ends on the failsafe', async (t) => {
+			t.mock.timers.enable({ apis: ['setTimeout'] });
+			const h = await resumed();
+			await h.push(by('second', ['changed-by-the-app']).done('answer'));
+			assert.equal(h.chat.isLoading(), true);
+			t.mock.timers.tick(FAILSAFE_MS);
+			assert.equal(h.chat.isLoading(), false);
+			assert.match(h.seen.at(-1) ?? '', /^error=Timed out/);
+			h.chat.destroy();
+		});
+	});
+
+	describe(`${surface}: a reconnect decides by the turn's own rows`, () => {
+		type Harness = ReturnType<typeof harness> & { errors: string[]; interrupts: string[] };
+		/** A chat whose turns `ids` were sent in order; all but the last have ended with their answer. */
+		async function afterTurns(...ids: string[]): Promise<Harness> {
+			const errors: string[] = [];
+			const interrupts: string[] = [];
+			const h = harness(surface, { onError: (e) => errors.push(e), onInterrupt: (i) => interrupts.push(...i) });
+			for (const id of ids) {
+				void h.chat.sendMessage(`Q-${id}`);
+				await h.accept({ dispatchId: id });
+				if (id !== ids.at(-1)) h.live().push(by(id).done(`A-${id}`));
+				await flush();
+			}
+			return { ...h, errors, interrupts };
+		}
+		const rowsOf = (...ids: string[]) =>
+			ids.flatMap((id) => [by(id).row('user', `Q-${id}`), by(id).row('assistant', `A-${id}`)]);
+		async function reconnect(h: Harness, history: HistoryRow[], pending: unknown[] = []) {
+			h.live().reconnect();
+			await h.resolve('getConversation', history);
+			await h.resolve('getPendingInterrupts', pending);
+		}
+
+		test('a read two turns behind does not end the turn', async () => {
+			const h = await afterTurns('t1', 't2', 't3');
+			await reconnect(h, rowsOf('t1'));
+			assert.equal(h.chat.isLoading(), true);
+			assert.equal(shown(h.chat).at(-1), 'assistant: ');
+			await reconnect(h, rowsOf('t1', 't2', 't3'));
+			assert.equal(h.chat.isLoading(), false);
+			assert.equal(shown(h.chat).at(-1), 'assistant: A-t3');
+			h.chat.destroy();
+		});
+
+		test('the answer of a turn that ended on the failsafe is not taken for the next one', async (t) => {
+			t.mock.timers.enable({ apis: ['setTimeout'] });
+			const h = await afterTurns('t1');
+			h.live().push(by('t1').delta('A')); // saved as "A-t1", which this client never sees whole
+			await flush();
+			h.live().disconnect('error');
+			t.mock.timers.tick(FAILSAFE_MS);
+			void h.chat.sendMessage('Q-t2');
+			await h.accept({ dispatchId: 't2' });
+			await reconnect(h, rowsOf('t1'));
+			assert.equal(h.chat.isLoading(), true);
+			assert.equal(shown(h.chat).at(-1), 'assistant: ');
+			h.chat.destroy();
+		});
+
+		test('a turn that failed after a failed turn is reported at once, and not before it failed', async () => {
+			const h = await afterTurns('t1');
+			h.live().push(by('t1').error('first'));
+			await flush();
+			void h.chat.sendMessage('Q-t2');
+			await h.accept({ dispatchId: 't2' });
+			const behind = [by('t1').row('user', 'Q-t1'), by('t1').row('assistant', '', { error: 'first' })];
+			await reconnect(h, behind);
+			assert.equal(h.chat.isLoading(), true);
+			await reconnect(h, [
+				...behind,
+				by('t2').row('user', 'Q-t2'),
+				by('t2').row('assistant', '', { error: 'second' }),
+			]);
+			assert.equal(h.chat.isLoading(), false);
+			assert.deepEqual(h.errors, ['first', 'second']);
+			h.chat.destroy();
+		});
+
+		test('an answer is found when another turn follows it, or when it is empty', async () => {
+			const h = await afterTurns('t1');
+			await reconnect(h, [...rowsOf('t1'), by('elsewhere').row('user', 'Q')]);
+			assert.equal(h.chat.isLoading(), false);
+			assert.equal(shown(h.chat).at(-1), 'assistant: A-t1');
+			void h.chat.sendMessage('Q-t2');
+			await h.accept({ dispatchId: 't2' });
+			await reconnect(h, [...rowsOf('t1'), by('t2').row('user', 'Q-t2'), by('t2').row('assistant')]);
+			assert.equal(h.chat.isLoading(), false);
+			h.chat.destroy();
+		});
+
+		test('while the send is pending, the read waits for the id', async () => {
+			const h = await afterTurns('t1', 't2');
+			h.live().push(by('t2').done('A-t2'));
+			await flush();
+			void h.chat.sendMessage('Q-t3');
+			await h.reachBackend();
+			h.live().reconnect();
+			await flush();
+			assert.equal(h.calls.filter((c) => c.name === 'getConversation').length, 0);
+			await h.accept({ dispatchId: 't3' });
+			await h.resolve('getConversation', rowsOf('t1', 't2'));
+			assert.equal(h.chat.isLoading(), true, 'the read is behind');
+			h.chat.destroy();
+		});
+
+		test('a send that never returns after a reconnect ends on the failsafe', async (t) => {
+			t.mock.timers.enable({ apis: ['setTimeout'] });
+			const h = await afterTurns('t1');
+			h.live().push(by('t1').done('A-t1'));
+			await flush();
+			void h.chat.sendMessage('Q-t2');
+			await h.reachBackend();
+			h.live().reconnect();
+			t.mock.timers.tick(FAILSAFE_MS);
+			assert.equal(h.chat.isLoading(), false);
+			assert.match(h.errors[0], /Timed out/);
+			h.chat.destroy();
+		});
+
+		test('rows saved before ids existed are read as before', async () => {
+			const h = await afterTurns('t1');
+			await reconnect(h, [user('Q-t1'), assistant('A-t1')]);
+			assert.equal(h.chat.isLoading(), false);
+			assert.equal(shown(h.chat).at(-1), 'assistant: A-t1');
+			h.chat.destroy();
+		});
+
+		/** Turn `t1` paused on `i1`, and was resumed by an app method that returns nothing. */
+		async function resumedAfterPause() {
+			const h = await afterTurns('t1');
+			h.live().push(by('t1').pause('i1'));
+			await flush();
+			void h.chat.resume('i1');
+			await h.accept();
+			h.interrupts.length = 0;
+			return h;
+		}
+		const paused = (id: string, answers?: string[]) =>
+			by(id, answers).row('interrupt', '', { interrupts: [{ id: 'i1', name: 'approve:i1' }] });
+		const approval: HistoryRow = { role: 'approval', content: 'yes', metadata: { interruptId: 'i1' } };
+
+		test('a resumed turn is recognized by the interrupts it answers', async () => {
+			const h = await resumedAfterPause();
+			const before = [by('t1').row('user', 'Q-t1'), paused('t1')];
+			// The approval is not visible yet, so the read still lists the interrupt as pending.
+			await reconnect(h, before, [{ id: 'i1', name: 'approve:i1' }]);
+			assert.equal(h.chat.isLoading(), true);
+			assert.deepEqual(h.interrupts, [], 'the user is not asked again');
+			await reconnect(h, [...before, approval, by('t2', ['i1']).row('assistant', 'approved')]);
+			assert.equal(h.chat.isLoading(), false);
+			assert.equal(shown(h.chat).at(-1), 'assistant: approved');
+			h.chat.destroy();
+		});
+
+		test('a second pause with a repeated interrupt id is not answered by the rows of the first resume', async () => {
+			const h = await resumedAfterPause();
+			h.live().push(by('t2', ['i1']).done('older'));
+			await flush();
+			void h.chat.sendMessage('Q-t3');
+			await h.accept({ dispatchId: 't3' });
+			h.live().push(by('t3').pause('i1'));
+			await flush();
+			void h.chat.resume('i1');
+			await h.accept();
+			const behind = [paused('t1'), approval, by('t2', ['i1']).row('assistant', 'older')];
+			await reconnect(h, behind);
+			assert.equal(h.chat.isLoading(), true);
+			await reconnect(h, [...behind, paused('t3'), approval, by('t4', ['i1']).row('assistant', 'newer')]);
+			assert.equal(h.chat.isLoading(), false);
+			assert.equal(shown(h.chat).at(-1), 'assistant: newer');
+			h.chat.destroy();
+		});
+
+		test('a pause found by loadConversation() is resumed and recognized the same way', async () => {
+			const h = harness(surface);
+			void h.chat.loadConversation('A');
+			await h.reachBackend();
+			const before = [by('t1').row('user', 'Q'), paused('t1')];
+			await h.resolve('getConversation', before);
+			await h.resolve('getPendingInterrupts', [{ id: 'i1', name: 'approve:i1' }]);
+			void h.chat.resume('i1');
+			await h.accept();
+			h.live().push(by('t1').pause('i1')); // late
+			h.live().reconnect();
+			await h.resolve('getConversation', [...before, approval, by('t2', ['i1']).row('assistant', 'approved')]);
+			assert.equal(shown(h.chat).at(-1), 'assistant: approved');
+			assert.equal(h.chat.isLoading(), false);
+			h.chat.destroy();
+		});
+	});
+}
+
+describe('useChat: what the shared subscription delivers besides the turn', () => {
+	test('chunks without an id are shown while the send is pending', async () => {
+		const h = harness('useChat');
+		void h.chat.sendMessage('Q');
+		await h.reachBackend();
+		h.live().push({ type: 'text-delta', text: 'live' });
+		assert.deepEqual(shown(h.chat), ['user: Q', 'assistant: live']);
+		h.chat.destroy();
+	});
+
+	test('with no turn of its own, the chat follows a turn that was sent elsewhere', async () => {
+		const chunks: (string | undefined)[] = [];
+		const h = harness('useChat', { onChunk: (c) => chunks.push(c.dispatchId) });
+		void h.chat.sendMessage('Q');
+		await h.accept({ dispatchId: 'mine' });
+		h.live().push(by('mine').done('A'));
+		h.live().push(by('elsewhere').delta('x'));
+		assert.deepEqual(chunks, ['mine', 'elsewhere']);
+		assert.deepEqual(shown(h.chat), ['user: Q', 'assistant: A']);
+		h.chat.destroy();
+	});
+});
+
 // ── Random interleavings ─────────────────────────────────────────────────────
 
 /** A small seeded generator (mulberry32), so a failing run can be replayed. */
@@ -496,6 +987,12 @@ async function randomRun(surface: Surface, seed: number): Promise<string[]> {
 		const open = h.chat.getConversationId();
 		for (const text of texts) {
 			for (const [, owner] of text.matchAll(/([\w-]+)\|/g)) {
+				if (owner === 'foreign') {
+					// useChat follows the turns sent elsewhere, but only while it has none of its own.
+					const mayFollow = surface === 'useChat' && callback !== 'onMessagesChange' && !h.chat.isLoading();
+					if (!mayFollow) problems.push(`${callback}: "${text}" is another turn's`);
+					continue;
+				}
 				const belongs = owner.startsWith('visit') ? owner === `visit${visit}` : owner === open;
 				if (!belongs) problems.push(`${callback}: "${text}" shown in ${open} (visit ${visit})`);
 			}
@@ -513,6 +1010,7 @@ async function randomRun(surface: Surface, seed: number): Promise<string[]> {
 		onInterrupt: (ids) => check('onInterrupt', ids),
 	});
 
+	const turnId = (call: Call) => `turn-${h.calls.indexOf(call)}`;
 	const settle = () => {
 		const pending = h.calls.filter((c) => !c.settled);
 		if (!pending.length) return;
@@ -527,7 +1025,13 @@ async function randomRun(surface: Surface, seed: number): Promise<string[]> {
 		else if (call.name === 'getConversation') call.resolve([user(`${call.id}|q`), assistant(`${call.id}|a`)]);
 		else if (call.name === 'getPendingInterrupts')
 			call.resolve(random() < 0.5 ? [{ id: `${call.id}|int`, name: 'approve:x' }] : []);
-		else call.resolve();
+		else if (call.name === 'send') call.resolve({ dispatchId: turnId(call) });
+		else call.resolve(); // a resume returns no id
+	};
+	/** The tag of the last turn sent on a channel, whether or not its send has returned. */
+	const tagOf = (channelId: string) => {
+		const call = h.calls.filter((c) => (c.name === 'send' || c.name === 'resume') && c.id === channelId).at(-1);
+		return call && { dispatchId: turnId(call), resumedInterruptIds: call.answers };
 	};
 	/** An event on any subscription ever opened: a closed one can still have some buffered. */
 	const stream = () => {
@@ -535,11 +1039,15 @@ async function randomRun(surface: Surface, seed: number): Promise<string[]> {
 		const subscription = random() < 0.7 ? h.live() : pick(h.subscriptions);
 		const own = `${subscription.channelId}|`;
 		const event = random();
-		if (event < 0.5) subscription.push({ type: 'text-delta', text: `${own}d ` });
-		else if (event < 0.65) subscription.push({ type: 'done', text: `${own}done` });
-		else if (event < 0.72) subscription.push({ type: 'error', error: `${own}boom` });
+		// Some chunks are of another turn on the same channel, which may answer the same number of interrupts.
+		const foreign = random() < 0.3;
+		const owner = foreign ? 'foreign|' : own;
+		const tag = foreign ? { dispatchId: `foreign-${Math.floor(random() * 1e9)}` } : tagOf(subscription.channelId);
+		if (event < 0.5) subscription.push({ type: 'text-delta', text: `${owner}d `, ...tag });
+		else if (event < 0.65) subscription.push({ type: 'done', text: `${owner}done`, ...tag });
+		else if (event < 0.72) subscription.push({ type: 'error', error: `${owner}boom`, ...tag });
 		else if (event < 0.82)
-			subscription.push({ type: 'interrupt', interrupts: [{ id: `${own}live`, name: 'approve:x' }] });
+			subscription.push({ type: 'interrupt', interrupts: [{ id: `${owner}live`, name: 'approve:x' }], ...tag });
 		else if (event < 0.9) subscription.disconnect('error');
 		else subscription.reconnect();
 	};

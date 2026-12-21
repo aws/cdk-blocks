@@ -333,12 +333,12 @@ describe('needsApproval and interrupt mutual exclusivity', () => {
 // ── AgentStreamResult.toJSON() ───────────────────────────────────────────────
 
 describe('AgentStreamResult.toJSON()', () => {
-	test('serializes to { channelId, channel: null }', async () => {
+	test('serializes to { channelId, channel: null, dispatchId }', async () => {
 		const scope = new Scope('test-tojson');
 		const agent = new Agent(scope, 'tj', { systemPrompt: 'test', model: { deployed: { provider: 'canned' }, local: { provider: 'canned' } } });
 		const result = await agent.stream('hello', { userId: 'test-user' });
 		const serialized = JSON.parse(JSON.stringify(result));
-		assert.deepStrictEqual(serialized, { channelId: result.channelId, channel: null });
+		assert.deepStrictEqual(serialized, { channelId: result.channelId, channel: null, dispatchId: result.dispatchId });
 	});
 });
 
@@ -800,18 +800,20 @@ describe('complete() after the turn already ended', () => {
 		assert.strictEqual((await resumed).type, 'done', "the resumed turn's done, not the earlier interrupt");
 	});
 
-	test('final chunks carry their dispatch id; other chunk types and their routing are unchanged', TIMEOUT, async () => {
+	test('every chunk carries the dispatch id of its turn, and complete() still settles on the final one', TIMEOUT, async () => {
 		const agent = new Agent(new Scope('test-complete-stamp'), 'cs', { systemPrompt: 'test', inferenceOnly: true, model: canned, streamingMode: 'token' });
 		const channelId = crypto.randomUUID();
 		const channel = await agent.getChannel(channelId, { userId });
 		const chunks: AgentStreamChunk[] = [];
 		const sub = channel.subscribe((chunk) => { chunks.push(chunk); });
-		const done = await (await agent.stream('hello', { channelId, userId })).complete();
+		const result = await agent.stream('hello', { channelId, userId });
+		const done = await result.complete();
 		sub.unsubscribe();
-		assert.match(done.dispatchId ?? '', /^[0-9a-f-]{36}$/);
+		assert.match(result.dispatchId, /^[0-9a-f-]{36}$/);
+		assert.strictEqual(done.dispatchId, result.dispatchId);
 		assert.deepStrictEqual(chunks.filter(c => c.type !== 'text-delta'), [done], 'a browser subscriber sees the same done chunk');
 		assert.ok(chunks.some(c => c.type === 'text-delta'));
-		assert.ok(chunks.filter(c => c.type === 'text-delta').every(c => c.dispatchId === undefined));
+		assert.ok(chunks.every(c => c.dispatchId === result.dispatchId && c.resumedInterruptIds === undefined));
 	});
 
 	test('a final chunk without a dispatch id, from a runtime that predates it, still settles complete()', TIMEOUT, async () => {

@@ -18,6 +18,7 @@ import type { DisconnectReason, RealtimeChannelDescriptor } from '@aws-cdk-block
 import { type ChatSession, OpenSession } from './chat-session.js';
 import type { ChatMessage } from './index.chat.js';
 import { type Lifetime, type Operation, step } from './lifetime.js';
+import { dispatchIdOf } from './transport.js';
 import type { AgentStreamChunk, InterruptResponse } from './types.js';
 
 /**
@@ -38,6 +39,7 @@ export type {
 	ChunkStream,
 	CreateChatOptions,
 	SendInput,
+	TurnChunkFilter,
 	TurnRequest,
 } from './index.chat.js';
 
@@ -99,9 +101,18 @@ export interface ChatSubscribeOptions {
 /** Options for creating a chat instance. */
 export interface UseChatOptions {
 	api: {
+		/** Return what `agent.stream()` returned: its `dispatchId` tells this turn's chunks from an earlier turn's. */
 		sendMessage(conversationId: string, message: string, channelId: string): Promise<unknown>;
 		createConversation(): Promise<{ conversationId: string }>;
-		getConversation(id: string): Promise<{ messages: { role: string; content: string; metadata?: unknown }[] }>;
+		getConversation(id: string): Promise<{
+			messages: {
+				role: string;
+				content: string;
+				metadata?: unknown;
+				dispatchId?: string;
+				resumedInterruptIds?: string[];
+			}[];
+		}>;
 		resume?(
 			channelId: string,
 			responses: Array<{
@@ -337,11 +348,14 @@ export function useChat(options: UseChatOptions): ChatInstance {
 	): Promise<void> {
 		const turn = session.begin(input);
 		await turn.run(function* () {
+			let result: unknown;
 			try {
-				yield* step(call);
+				result = yield* step(call);
 			} catch (err) {
 				session.sendFailed(turn, err);
+				return;
 			}
+			session.submitted(turn, dispatchIdOf(result));
 		});
 	}
 
