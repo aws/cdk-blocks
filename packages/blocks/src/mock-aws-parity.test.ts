@@ -30,6 +30,11 @@ import { fileURLToPath } from 'node:url';
  * A mock that only re-exports the AWS entry's classes runs the same code, so it
  * meets both rules by construction.
  *
+ * A BB can also keep its runtime behavior in `src/runtime.ts` and have each entry
+ * pass it the service client: the real one, or an in-process fake (`bb-app-setting`).
+ * `validation.ts` is then shared through `runtime.ts`, which meets rule 2. Rule 1
+ * still applies, because the entries and the fake can still differ.
+ *
  * BBs that don't meet a rule yet are listed in {@link PARITY_ALLOWLIST} with a
  * reason or the open pull request that owns the change. An allowlist entry
  * that no longer applies fails this test, so the list only shrinks.
@@ -86,18 +91,33 @@ function importsValidation(source: string): boolean {
 	return /\bfrom\s+['"]\.\/validation\.js['"]/.test(source) || /\bimport\s*\(\s*['"]\.\/validation\.js['"]\s*\)/.test(source);
 }
 
+/** True when both entries import the shared `./runtime.js`, and it imports `./validation.js`. */
+function sharesRuntime(mockSource: string, awsSource: string, runtimeSource: string | undefined): boolean {
+	const importsRuntime = (source: string) => /\bfrom\s+['"]\.\/runtime\.js['"]/.test(source);
+	return (
+		runtimeSource !== undefined &&
+		importsRuntime(mockSource) &&
+		importsRuntime(awsSource) &&
+		importsValidation(runtimeSource)
+	);
+}
+
 /** The rules a BB currently violates, ignoring the allowlist. */
 function violations(name: string): Partial<Record<Rule, string>> {
 	const src = join(packagesDir, name, 'src');
 	const out: Partial<Record<Rule, string>> = {};
-	if (mockReusesAwsEntry(readFileSync(join(src, 'index.mock.ts'), 'utf-8'))) return out;
+	const mockSource = readFileSync(join(src, 'index.mock.ts'), 'utf-8');
+	if (mockReusesAwsEntry(mockSource)) return out;
 	if (!existsSync(join(src, 'parity.test.ts'))) {
 		out.paritySuite = `${name} has index.mock.ts and index.aws.ts but no src/parity.test.ts`;
 	}
 	if (existsSync(join(src, 'validation.ts'))) {
-		const mock = importsValidation(readFileSync(join(src, 'index.mock.ts'), 'utf-8'));
-		const aws = importsValidation(readFileSync(join(src, 'index.aws.ts'), 'utf-8'));
-		if (mock !== aws) {
+		const awsSource = readFileSync(join(src, 'index.aws.ts'), 'utf-8');
+		const runtime = join(src, 'runtime.ts');
+		const runtimeSource = existsSync(runtime) ? readFileSync(runtime, 'utf-8') : undefined;
+		const mock = importsValidation(mockSource);
+		const aws = importsValidation(awsSource);
+		if (mock !== aws && !sharesRuntime(mockSource, awsSource, runtimeSource)) {
 			out.sharedValidation = `${name}/src/validation.ts is imported by ${mock ? 'index.mock.ts' : 'index.aws.ts'} only`;
 		}
 	}
@@ -154,6 +174,22 @@ describe('mockReusesAwsEntry', () => {
 		assert.ok(!mockReusesAwsEntry("import { X } from './index.aws.js';\nexport class Y extends X {}"));
 		assert.ok(!mockReusesAwsEntry("export { X } from './index.aws.js';\nexport function put() {}"));
 		assert.ok(!mockReusesAwsEntry('export class X {}'));
+	});
+});
+
+describe('sharesRuntime', () => {
+	const entry = "import { XRuntime } from './runtime.js';";
+	const runtime = "import { check } from './validation.js';";
+
+	test('recognizes entries that run one runtime with shared validation', () => {
+		assert.ok(sharesRuntime(entry, entry, runtime));
+	});
+
+	test('requires both entries to use it, and it to validate', () => {
+		assert.ok(!sharesRuntime(entry, '', runtime));
+		assert.ok(!sharesRuntime('', entry, runtime));
+		assert.ok(!sharesRuntime(entry, entry, ''));
+		assert.ok(!sharesRuntime(entry, entry, undefined));
 	});
 });
 

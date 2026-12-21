@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, it } from 'node:test';
+import { after, afterEach, before, describe, it } from 'node:test';
+import { AppSetting } from '@aws-cdk-blocks/bb-app-setting';
 import {
 	classifyReadError,
 	parameterTypeFor,
@@ -202,5 +203,40 @@ describe('writeLocalSetting — entries the dashboard did not edit', () => {
 		} finally {
 			rmSync(project, { recursive: true, force: true });
 		}
+	});
+});
+
+/**
+ * The dashboard addresses a local setting by `fullId` only. The block has to read and write that entry
+ * for every kind of setting, or a save reports success and the app keeps the old value.
+ */
+describe('a settings file shared with the AppSetting block', () => {
+	const APP = { id: 'app' };
+	const cwd = process.cwd();
+	let project: string;
+	before(() => {
+		project = mkdtempSync(join(tmpdir(), 'admin-ui-settings-block-'));
+		process.chdir(project);
+	});
+	after(() => {
+		process.chdir(cwd);
+		rmSync(project, { recursive: true, force: true });
+	});
+
+	it('round-trips a value between the dashboard and each kind of setting', async () => {
+		const name = '/shop/limit';
+		const settings = [
+			new AppSetting(APP, 'derived-name', { value: 'initial' }),
+			new AppSetting(APP, 'explicit-name', { name, value: 'initial' }),
+			AppSetting.fromExisting(APP, 'existing', { name }),
+		];
+		for (const { fullId } of settings) writeLocalSetting(project, fullId, `dashboard ${fullId}`);
+		for (const setting of settings) assert.equal(await setting.get(), `dashboard ${setting.fullId}`);
+
+		for (const setting of settings) await setting.put(`app ${setting.fullId}`);
+		assert.deepEqual(
+			[...readLocalSettings(project)],
+			settings.map(({ fullId }) => [fullId, `app ${fullId}`]),
+		);
 	});
 });

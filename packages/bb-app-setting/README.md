@@ -79,8 +79,10 @@ import { AppSettingErrors, isBlocksError } from 'aws-cdk-blocks';
 
 | Constant | `error.name` | Thrown when |
 |----------|--------------|-------------|
-| `AppSettingErrors.ValidationFailed` | `ValidationFailedException` | `put()`: the value fails the schema, has no JSON representation (`undefined`, a function, a symbol, a bigint, a circular object), is a non-secret value whose JSON exceeds 4 KB (4,096 bytes), or is an empty string for a `secret: true` setting. The block skips the size check for secrets; SSM still enforces the [parameter tier's limit](https://docs.aws.amazon.com/systems-manager/latest/userguide/parameter-store-advanced-parameters.html). Constructor: the options are an invalid combination. |
+| `AppSettingErrors.ValidationFailed` | `ValidationFailedException` | `put()`: the value fails the schema, has no JSON representation (`undefined`, a function, a symbol, a bigint, a circular object), contains a double-brace expression (`{{...}}`), which SSM [reserves for parameter references](https://docs.aws.amazon.com/systems-manager/latest/APIReference/API_PutParameter.html), has a JSON form of more than 4 KB (4,096 characters), or is an empty string for a `secret: true` setting. On an AWS account whose default [parameter tier](https://docs.aws.amazon.com/systems-manager/latest/userguide/parameter-store-advanced-parameters.html) is not standard, a `secret: true` value can be longer. Constructor: the options are an invalid combination. |
 | `AppSettingErrors.ParameterNotFound` | `ParameterNotFoundException` | `get()`: the parameter does not exist or has no value (AWS), or a `secret: true` value is an empty string (AWS and local; `put()` refuses one, but it can still be set out of band). |
+
+On AWS, SSM accepts one write to a parameter at a time. When several `put()` calls on one setting overlap, all but one can fail with an error named `TooManyUpdates`. It has no constant, and a client sees it as a generic server error. This does not happen locally.
 
 `put()` stores the value's JSON form, so a value that JSON can represent only approximately is accepted and reads back changed: `NaN` and `Infinity` become `null`, a `Map` or `Set` becomes `{}`, a `Date` becomes its ISO 8601 string, and `undefined` object properties are dropped. Pass a `schema` to refuse such values.
 
@@ -114,7 +116,7 @@ const dbUrl = AppSetting.fromExisting(scope, 'db-url', { name: '/my-app-db-url',
 - The stack does not create, seed, tag or delete the parameter.
 - The construct grants `ssm:GetParameter` and, with `secret: true`, `kms:Decrypt`. It does not grant or deny `ssm:PutParameter`. Do not call `put()` on an imported setting: the mock permits it, and on AWS it can overwrite the parameter if another policy grants write access.
 - The parameter must exist before the app runs. If it does not, the deploy succeeds and `get()` throws `ParameterNotFound`.
-- Locally the value is the entry under the setting's `fullId` in `.cdk-blocks/local/data/settings.json`: a random string with `secret: true`, an empty string otherwise. Edit the file to set it.
+- Locally the value is the entry under the setting's `fullId` in `.cdk-blocks/local/data/settings.json`: a random string with `secret: true`, an empty string otherwise. Edit the file to set it. A setting of the app that creates a parameter with the same `name` has its own local value.
 
 ## Examples
 

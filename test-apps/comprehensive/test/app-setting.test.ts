@@ -6,6 +6,7 @@ import assert from 'node:assert';
 import { isBlocksError } from '@aws-cdk-blocks/core';
 import { AppSettingErrors } from '@aws-cdk-blocks/bb-app-setting';
 import type { api as apiType } from 'cdk-blocks';
+import { checkContractCase, REMOTE_CONTRACT_CASES } from '../../../packages/bb-app-setting/src/test-support/contract.js';
 import { getTestSupport } from './test-support.js';
 
 export function appSettingTests(getApi: () => typeof apiType) {
@@ -86,5 +87,31 @@ export function appSettingTests(getApi: () => typeof apiType) {
       const { value } = await testSupport.settingGetSecret(secret);
       assert.strictEqual(value, before);
     });
+
+    // The same table runs against the fake SSM in packages/bb-app-setting. Here it checks the fake's
+    // rules against real SSM when the suite runs in a sandbox. The secret cases expect an account whose
+    // default parameter tier is standard. Schema cases have their own tests above.
+    for (const contractCase of REMOTE_CONTRACT_CASES.filter((c) => c.setting !== 'schema')) {
+      test(`AppSetting - contract: ${contractCase.label}`, async () => {
+        const api = getApi();
+        if (contractCase.setting === 'plain') {
+          await checkContractCase(contractCase, {
+            get: async () => (await api.settingGetContract()).value,
+            put: (value) => api.settingPutContract(value),
+          });
+          return;
+        }
+        const { testSupport, secret } = await getTestSupport();
+        const original = (await testSupport.settingGetSecret(secret)).value;
+        try {
+          await checkContractCase(contractCase, {
+            get: async () => (await testSupport.settingGetSecret(secret)).value,
+            put: (value) => testSupport.settingPutSecret(secret, String(value)),
+          });
+        } finally {
+          await testSupport.settingPutSecret(secret, original);
+        }
+      });
+    }
   });
 }

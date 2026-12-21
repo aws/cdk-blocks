@@ -91,10 +91,9 @@ export class LocalEntries {
 		return this.#raw.has(key);
 	}
 
-	/** The parsed value of one entry, or `undefined` when there is none. */
-	get(key: string): unknown {
-		const raw = this.#raw.get(key);
-		return raw === undefined ? undefined : JSON.parse(raw);
+	/** The JSON text of one entry as it is stored, or `undefined` when there is none. */
+	getJson(key: string): string | undefined {
+		return this.#raw.get(key);
 	}
 
 	/**
@@ -237,6 +236,17 @@ function replaceFile(path: string, text: string): void {
  */
 export function readLocalEntries(dir: string, file = LOCAL_SETTINGS_FILE): Record<string, unknown> {
 	return readJsonObject(join(dir, file))?.value ?? {};
+}
+
+/**
+ * Read one entry of `settings.json` as its JSON text, for a caller that decodes it itself.
+ *
+ * @returns The text as it is stored, or `undefined` when there is no such entry.
+ * @throws {MockDataFileError} See {@link readLocalEntries}.
+ */
+export function readLocalEntryJson(dir: string, key: string): string | undefined {
+	const file = readJsonObject(join(dir, LOCAL_SETTINGS_FILE));
+	return file && new LocalEntries(file.text).getJson(key);
 }
 
 /** The files open in one {@link updateLocalEntries} call. */

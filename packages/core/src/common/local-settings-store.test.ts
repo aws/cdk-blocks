@@ -15,6 +15,7 @@ import {
 	MockDataFileError,
 	MockDataLockError,
 	readLocalEntries,
+	readLocalEntryJson,
 	seedLocalEntries,
 	updateLocalEntries,
 } from './local-settings-store.js';
@@ -109,6 +110,7 @@ describe('reading and writing', () => {
 			writeFileSync(settingsFile, text);
 			for (const operation of [
 				() => readLocalEntries(dir),
+				() => readLocalEntryJson(dir, 'a'),
 				() => updateLocalEntries(dir, (files) => files.open().set('b', 2)),
 				() => seedLocalEntries(dir, 'b', (files) => files.open().set('b', 2)),
 			]) {
@@ -122,6 +124,13 @@ describe('reading and writing', () => {
 			assert.equal(settingsText(), text);
 			assert.deepEqual(readdirSync(dir), ['settings.json'], 'no lock or temp file is left behind');
 		}
+	});
+
+	test('one entry reads as its stored text', () => {
+		assert.equal(readLocalEntryJson(dir, 'a'), undefined);
+		writeFileSync(settingsFile, '{"a": {"n": -0}, "b": 1}');
+		assert.equal(readLocalEntryJson(dir, 'a'), '{"n": -0}');
+		assert.equal(readLocalEntryJson(dir, 'constructor'), undefined);
 	});
 
 	test('two files change together, or not at all when one is corrupt', () => {

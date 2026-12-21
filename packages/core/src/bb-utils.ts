@@ -20,6 +20,7 @@ export {
 	MockDataFileError,
 	MockDataLockError,
 	readLocalEntries,
+	readLocalEntryJson,
 	seedLocalEntries,
 	updateLocalEntries,
 } from './common/local-settings-store.js';

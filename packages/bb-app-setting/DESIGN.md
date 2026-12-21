@@ -55,7 +55,7 @@ CloudFormation cannot natively create SSM SecureString parameters. The CDK imple
 
 ## Serialization & Validation
 
-When configured, the schema validates the original value before serialization. `put()` then checks that the value can be encoded as JSON and applies the size limit where applicable. The AWS runtime sends that JSON to SSM, and the AppSetting mock writes it under the setting ID without calling the original `toJSON(key)` again.
+When configured, the schema validates the original value before serialization. `put()` then checks that the value can be encoded as JSON and applies the size limit where applicable. The JSON is sent to SSM, or to the fake SSM in local development, which writes it under the setting ID without calling the original `toJSON(key)` again.
 
 New or updated entries are compact JSON inside `settings.json`, which is an object keyed by setting ID. The file is read and written through core's local settings store (`packages/core/src/common/local-settings-store.ts`), which the Secret mock and the Admin UI use too. A write leaves the text of other entries unchanged, including numeric literals such as `-0`, refuses a file that is not a JSON object, and holds a lock (`settings.json.lock`) from its read to its write, so processes writing at the same time keep each other's entries. A lock is taken over only from a process that is provably dead. Otherwise a write waits for up to 5 seconds and then throws `MockDataLockError`, which names the lock file.
 
@@ -70,25 +70,36 @@ The table below shows the AWS runtime (SSM) representation:
 
 When `options.schema` is provided (any `StandardSchemaV1` implementation — Zod, Valibot, ArkType, etc.), the type parameter `T` is inferred from the schema and every `put()` validates the value at runtime before writing. Validation failures throw with `error.name = 'ValidationFailedException'`. When no schema is provided, `T` defaults to `string` with no runtime validation.
 
-The 4 KB (4096 bytes) size limit applies to the **JSON-encoded** value of non-secret parameters, matching the SSM standard tier. Because `JSON.stringify()` adds overhead (e.g. 2 bytes for string quotes, escaping for special characters), the effective payload capacity is slightly less than 4096 bytes of raw content. Both the mock and the AWS runtime enforce this through the shared `assertValueWithinSizeLimit()` in `src/validation.ts`, which checks `Buffer.byteLength(serialized, 'utf8')` only when `!isSecret`, after schema validation and before the write; the AWS runtime throws `ValidationFailedException` without calling SSM. Secret (`SecureString`) parameters are auto-generated rather than taking a user-supplied value, so neither path size-checks them. Both paths do reject `put('')` on a secret, through the shared `assertSecretValueNotEmpty()` called just before the size check, because `get()` throws `ParameterNotFound` for an empty secret and the write would leave every later read failing. `src/parity.test.ts` runs the same `put()` cases against both paths.
+The size limit is 4,096 characters of the **JSON-encoded** value, the limit of the SSM standard tier. Because `JSON.stringify()` adds overhead (e.g. 2 characters for string quotes, escaping for special characters), the effective payload capacity is slightly less. For a non-secret value, `assertValueWithinSizeLimit()` in `src/validation.ts` checks it after schema validation and before the request: an account whose default parameter tier is not standard would otherwise store the value as an advanced parameter, which is charged. A secret value is left to SSM, so on such an account it can be longer.
 
-Before the size check, both paths serialize through the shared `serializeValue()` in `src/validation.ts`. A value with no JSON representation (`JSON.stringify()` returns `undefined` for `undefined`, functions and symbols, and throws for bigints and circular objects) throws `ValidationFailedException` with a fixed message, for secret and non-secret settings alike, so nothing is written and no raw `TypeError` reaches the caller.
+SSM documents the limit as 4 KB, but it was observed to store multibyte text of more than 4,096 bytes ([issue #1193](https://github.com/aws/cdk-blocks/issues/1193)), and its error message counts characters. The block counts UTF-16 code units. Whether SSM counts a character outside the Basic Multilingual Plane (an emoji) as one or two needs a check in a sandbox.
+
+Before the size check, `serializeValue()` in `src/validation.ts` encodes the value. A value with no JSON representation (`JSON.stringify()` returns `undefined` for `undefined`, functions and symbols, and throws for bigints and circular objects) throws `ValidationFailedException` with a fixed message, for secret and non-secret settings alike, so nothing is written and no raw `TypeError` reaches the caller.
+
+**SSM errors.** `toAppSettingError()` in `src/runtime.ts` is the one place that maps them. `ParameterNotFound` on `get()` becomes `ParameterNotFoundException`, and `ValidationException` on `put()` (a value with a `{{...}}` expression, a secret value over the limit of the tier) becomes `ValidationFailedException`. Both have a fixed message, because a branded message reaches the client, and keep the SDK error as the non-enumerable `cause`. Every other SDK error is thrown unchanged: server code sees its name, and a client gets a nameless 500.
 
 ## Mock Implementation
 
-- Values share `.cdk-blocks/local/data/settings.json`, keyed by the setting's `fullId`.
+The local and AWS entries run the same code. `src/runtime.ts` builds the requests, decodes the responses and maps the errors, and each entry passes it an SSM client: `index.aws.ts` the real one, `index.mock.ts` the in-process `FakeSsm` of `src/fake-ssm.ts`. The fake answers `GetParameter` and `PutParameter` as SSM does, with SSM's error names, and holds the rules by which SSM refuses a value.
+
+- Values share `.cdk-blocks/local/data/settings.json`, keyed by the setting's `fullId`. Each fake knows one parameter, its setting's name, and stores it under that `fullId`.
 - Data persists across dev server restarts. Customers can wipe with `rm -rf .cdk-blocks/local/data .bb-data`.
-- `get()` returns the stored value from disk, or the initial `value` from constructor if no file exists.
+- The constructor stores the initial value unless the file has one already, as the deploy does. It does not apply the fake's rules to it.
+- `get()` returns the stored value from disk, or the initial `value` from constructor if there is none.
 - `put()` writes the value to disk immediately.
-- Schema validation on `put()` when configured, throws `ValidationFailedException`.
-- Validates 4 KB serialized value size limit for non-secret parameters.
-- Rejects values with no JSON representation with `ValidationFailedException`.
-- `secret: true` behaves identically to non-secret (no encryption locally); `kmsKeyArn` is ignored in the mock.
+- `secret: true` behaves identically to non-secret (no encryption locally); `kmsKeyArn` is ignored by the fake.
+- The SDK is loaded on the first `get()` or `put()`. Loading it with the block would add about 60 ms to the 95 ms the local entry takes to import.
+
+`src/test-support/contract.ts` is one table of what `put()` accepts and refuses. `src/parity.test.ts` runs it through both entries over the fake, and the comprehensive test app runs it over the API, against real SSM in a sandbox. Cases marked `unconfirmed` have not had a sandbox run yet: multibyte text over 4,096 bytes, where the documentation and the observed behavior disagree, and an opening `{{` that is never closed.
 
 ### Mock vs AWS Behavior Differences
 
 | Behavior Difference | Impact | Mitigation |
 |------------|--------|------------|
+| Concurrent writes to one setting | Several `put()` calls on one setting at the same moment all succeed locally. On AWS all but one can fail with `TooManyUpdates`, which is thrown unchanged (a client gets a nameless 500) | Write a setting from one place, or retry on the server when the error's `name` is `TooManyUpdates`. Tests can make the fake give this answer (`FakeSsm.failNext()`) |
+| `fromExisting()` does not see a local setting that creates the same parameter name | On AWS both read and write one parameter. Locally each has its own value | Local values are keyed by `fullId`, which the settings file and the dashboard rely on. Set the value under the `fromExisting()` setting's own `fullId` |
+| Account default parameter tier | The fake is always standard tier. An account with an Advanced or Intelligent-Tiering default stores a secret value over 4,096 characters as an advanced parameter (up to 8 KB, charged) | Keep secret values within 4,096 characters |
+| Initial values are not checked | A `value` with a `{{...}}` expression is stored locally, and fails the deploy | None. The deploy names the parameter |
 | No KMS encryption for secrets | Secret values stored in plaintext on disk | Acceptable for local dev — real credentials should not be used in mock mode. Document the gap. |
 | No SSM parameter versioning | Local overwrites are not versioned | No mitigation — versioning is not exposed in the API surface |
 | No throughput limits (40 TPS for GetParameter) | Code that would be throttled in AWS succeeds locally | Document the gap; recommend sandbox testing for throughput-sensitive flows |
