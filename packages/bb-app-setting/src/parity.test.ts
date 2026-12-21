@@ -13,7 +13,7 @@
 
 import assert from 'node:assert';
 import { describe, mock, type TestContext, test } from 'node:test';
-import { ApiNamespace, isBlocksError, Scope } from '@aws-cdk-blocks/core';
+import { ApiNamespace, isBlocksError, registerSdkIdentifiers, Scope } from '@aws-cdk-blocks/core';
 import { createLambdaHandler } from '@aws-cdk-blocks/core/lambda-handler';
 import { type PutParameterCommandInput, SSMClient, TooManyUpdates } from '@aws-sdk/client-ssm';
 import { FakeSsm } from './fake-ssm.js';
@@ -116,6 +116,19 @@ describe('AppSetting.put() validates the same input the same way on mock and AWS
 		assert.deepStrictEqual(seenByServer, ['TooManyUpdates']);
 		assert.deepStrictEqual(JSON.parse(response.body).error, { code: 500, message: 'Internal error' });
 		assert.strictEqual(await setting.get(), 'init');
+	});
+
+	test('the AWS entry uses the parameter name registered at the time of the call', async (t) => {
+		const setting = new AwsAppSetting(new Scope('app'), uniqueId(), { name: '/at-construction', value: 'x' });
+		const names: unknown[] = [];
+		t.mock.method(SSMClient.prototype, 'send', async (command: Parameters<FakeSsm['send']>[0]) => {
+			names.push(command.input.Name);
+			return { Parameter: { Value: '"y"' } };
+		});
+		registerSdkIdentifiers(setting.fullId, { parameterName: '/registered-later' });
+		await setting.put('y');
+		assert.strictEqual(await setting.get(), 'y');
+		assert.deepStrictEqual(names, ['/registered-later', '/registered-later']);
 	});
 
 	test('the schema message wins when a value is both schema-invalid and oversized', async () => {

@@ -9,7 +9,7 @@
  * gets on AWS also run in local development.
  */
 
-import { blocksError, brandBlocksError, registerSdkIdentifiers } from '@aws-cdk-blocks/core';
+import { blocksError, brandBlocksError, getSdkIdentifiers, registerSdkIdentifiers } from '@aws-cdk-blocks/core';
 import type {
 	GetParameterCommand,
 	GetParameterCommandOutput,
@@ -66,23 +66,24 @@ async function validateSchema<T>(schema: StandardSchemaV1<T> | undefined, value:
 
 /** The reads and writes of one setting. */
 export class AppSettingRuntime<T> {
-	readonly #parameterName: string;
+	readonly #setting: { readonly fullId: string };
 	readonly #schema?: StandardSchemaV1<T>;
 	readonly #isSecret: boolean;
 	readonly #kmsKeyArn?: string;
 	readonly #ssm: Ssm;
 
 	constructor(setting: { readonly fullId: string }, options: AppSettingOptions<T>, ssm: Ssm) {
-		this.#parameterName = parameterNameFor(setting.fullId, options.name);
+		this.#setting = setting;
 		this.#schema = options.schema;
 		this.#isSecret = options.secret ?? false;
 		this.#kmsKeyArn = options.kmsKeyArn;
 		this.#ssm = ssm;
-		registerSdkIdentifiers(setting.fullId, { parameterName: this.#parameterName });
+		registerSdkIdentifiers(setting.fullId, { parameterName: parameterNameFor(setting.fullId, options.name) });
 	}
 
 	async get(): Promise<T> {
-		const parameterName = this.#parameterName;
+		// Resolved on each call, not in the constructor, so a name registered later is used.
+		const { parameterName } = getSdkIdentifiers(this.#setting);
 		const { GetParameterCommand } = await this.#ssm.commands();
 		let result: GetParameterCommandOutput;
 		try {
@@ -122,7 +123,7 @@ export class AppSettingRuntime<T> {
 		const serialized = serializeValue(value);
 		assertValueWithinSizeLimit(serialized, this.#isSecret);
 
-		const parameterName = this.#parameterName;
+		const { parameterName } = getSdkIdentifiers(this.#setting);
 		const { PutParameterCommand } = await this.#ssm.commands();
 		try {
 			await this.#ssm.client.send(
