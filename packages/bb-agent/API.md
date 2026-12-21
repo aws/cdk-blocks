@@ -136,11 +136,11 @@ export interface AgentStreamResult {
     channel: Promise<RealtimeChannel<AgentStreamChunk>>;
     channelId: string;
     complete: () => Promise<AgentStreamChunk>;
-    dispatchId: string;
+    dispatchId?: string;
     toJSON(): {
         channelId: string;
         channel: null;
-        dispatchId: string;
+        dispatchId?: string;
     };
 }
 
