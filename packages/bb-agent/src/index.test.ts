@@ -809,7 +809,7 @@ describe('complete() after the turn already ended', () => {
 		const result = await agent.stream('hello', { channelId, userId });
 		const done = await result.complete();
 		sub.unsubscribe();
-		assert.match(result.dispatchId, /^[0-9a-f-]{36}$/);
+		assert.match(result.dispatchId ?? '', /^[0-9a-f-]{36}$/);
 		assert.strictEqual(done.dispatchId, result.dispatchId);
 		assert.deepStrictEqual(chunks.filter(c => c.type !== 'text-delta'), [done], 'a browser subscriber sees the same done chunk');
 		assert.ok(chunks.some(c => c.type === 'text-delta'));

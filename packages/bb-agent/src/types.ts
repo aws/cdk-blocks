@@ -500,8 +500,9 @@ export interface AgentStreamResult {
 	 * Id of this turn: the {@link AgentStreamChunk.dispatchId} of its chunks and the
 	 * {@link Message.dispatchId} of the messages it saves. Return it to the client with the rest of
 	 * this object, so `createChat` can tell this turn from the others of the conversation. Opaque.
+	 * `stream()` always sets it. Optional so that a result typed before it existed still type-checks.
 	 */
-	dispatchId: string;
+	dispatchId?: string;
 	/**
 	 * Realtime channel handle (server-side only). Nulled by `toJSON()` — clients subscribe from `channelId` instead.
 	 *
@@ -528,7 +529,7 @@ export interface AgentStreamResult {
 	 */
 	complete: () => Promise<AgentStreamChunk>;
 	/** Only `{ channelId, channel: null, dispatchId }` is serialized when this object crosses the RPC boundary. */
-	toJSON(): { channelId: string; channel: null; dispatchId: string };
+	toJSON(): { channelId: string; channel: null; dispatchId?: string };
 }
 
 export interface AgentStreamChunk {
