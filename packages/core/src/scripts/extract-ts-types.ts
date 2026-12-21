@@ -4,6 +4,9 @@
 /**
  * Extract TypeScript type information from ApiNamespace method signatures.
  *
+ * The namespaces are the entry module's exports, as the app serves them,
+ * resolved by the type checker: how a namespace is declared does not matter.
+ *
  * Uses `ts.createProgram` with a full type checker to extract both explicit
  * and inferred types — including return types that have no annotation.
  * Converts TS types to JSON Schema for the OpenRPC spec.
@@ -66,25 +69,6 @@ export interface MethodTypeInfo {
 	 * schema. A parameter's are on its {@link ParamTypeInfo.warnings}.
 	 */
 	returnWarnings?: string[];
-}
-
-/**
- * The types of every method found, keyed `namespace.method`, or by the bare method
- * name for a `new ApiNamespace(...)` in the entry that no binding names (built
- * behind a helper). Look a method up with {@link MethodTypes.of}.
- */
-export class MethodTypes extends Map<string, MethodTypeInfo> {
-	/** The served exports the type checker resolved to a value: their methods are keyed by export name, or have no types. */
-	readonly resolvedExports = new Set<string>();
-
-	/**
-	 * The types of `method` on the namespace exported as `namespace`. Falls back to the
-	 * bare key only when the checker did not resolve the export: for one it did, a bare
-	 * key is a guess that may be another namespace's method with the same name (#445).
-	 */
-	of(namespace: string, method: string): MethodTypeInfo | undefined {
-		return this.get(`${namespace}.${method}`) ?? (this.resolvedExports.has(namespace) ? undefined : this.get(method));
-	}
 }
 
 /**
@@ -256,6 +240,25 @@ function hasBlocksSkipCodegenTag(node: ts.Node): boolean {
 }
 
 /**
+ * Walk up from a `new ApiNamespace(...)` node to the name it's bound to
+ * (`export const widgets = new ApiNamespace(...)` → `"widgets"`), for
+ * {@link extractSkipCodegenMethods}. This is the local binding name, not the
+ * export name. Returns `undefined` when the namespace is created behind
+ * indirection (factory return, etc.).
+ */
+function enclosingBindingName(node: ts.Node): string | undefined {
+	let current: ts.Node | undefined = node.parent;
+	while (current) {
+		if (ts.isVariableDeclaration(current) && ts.isIdentifier(current.name)) return current.name.text;
+		// Don't cross a function/block boundary — beyond it the binding no longer
+		// corresponds to a directly-exported namespace.
+		if (ts.isSourceFile(current) || ts.isBlock(current) || ts.isFunctionLike(current)) return undefined;
+		current = current.parent;
+	}
+	return undefined;
+}
+
+/**
  * Pure-AST scan for method names tagged with `@blocksSkipCodegen` inside the
  * `ApiNamespace(...)` calls of a TS source file. Returns a Set of method
  * names (the OpenRPC emitter qualifies them by namespace later).
@@ -290,7 +293,7 @@ export function extractSkipCodegenMethods(sourcePath: string): Set<string> {
 				ts.isIdentifier(prop.name) &&
 				hasBlocksSkipCodegenTag(prop)
 			) {
-				// Qualify by namespace (like extractMethodTypes) so a tag on one
+				// Qualify by namespace so a tag on one
 				// namespace's `create` doesn't cause another namespace's `create` to be
 				// dropped from the spec. Bare key only when the namespace is unknown.
 				result.add(namespaceName ? `${namespaceName}.${prop.name.text}` : prop.name.text);
@@ -401,24 +404,20 @@ export const TYPE_NAME_HINT = 'x-blocks-type-name';
 
 /**
  * Parse a TypeScript source file with full type checking and extract type
- * info for all methods inside `ApiNamespace(...)` calls.
+ * info for all methods of the `ApiNamespace`s it exports, keyed
+ * `<export name>.<method>`: the name the app serves each one under, wherever
+ * and however it is declared.
  *
- * Uses `ts.createProgram` to resolve imports and infer return types.
- * Falls back to AST-only parsing if program creation fails.
+ * Uses `ts.createProgram` to resolve imports and infer return types. An export
+ * the checker resolves to no methods (an `any`, an unresolved import) has no
+ * entries, unless it is declared as a `new ApiNamespace(...)` whose handler lists them.
  *
- * Also describes the variables the entry module exports — declared in it,
- * re-exported from another file, or renamed — keyed by their export name.
- *
- * @param exportNames - The exports to describe under their export name (the
- *   namespaces the app serves); every exported variable when omitted.
+ * @param exportNames - The exports to describe (the namespaces the app
+ *   serves); every exported variable and function when omitted.
  * @throws When the file is not part of the TypeScript program (a JavaScript entry
  *   without `allowJs`).
  */
-export function extractMethodTypes(
-	sourcePath: string,
-	exportNames?: ReadonlySet<string>,
-): MethodTypes {
-	const result = new MethodTypes();
+export function extractMethodTypes(sourcePath: string, exportNames?: ReadonlySet<string>): Map<string, MethodTypeInfo> {
 	const absPath = resolve(sourcePath);
 
 	// Find tsconfig.json by walking up from the source file
@@ -449,9 +448,8 @@ export function extractMethodTypes(
 	program = extended.program;
 	defaultInstantiations = extended.defaults;
 	finishedSchemas = new Map();
-	undescribed = new Set();
 	try {
-		return extractFromProgram(program, absPath, result, exportNames);
+		return extractFromProgram(program, absPath, exportNames);
 	} finally {
 		defaultInstantiations = undefined;
 	}
@@ -460,9 +458,8 @@ export function extractMethodTypes(
 function extractFromProgram(
 	program: ts.Program,
 	absPath: string,
-	result: MethodTypes,
 	exportNames: ReadonlySet<string> | undefined,
-): MethodTypes {
+): Map<string, MethodTypeInfo> {
 	const checker = program.getTypeChecker();
 	const sourceFile = program.getSourceFile(absPath);
 	if (!sourceFile) {
@@ -471,126 +468,30 @@ function extractFromProgram(
 		);
 	}
 
-	// Find new ApiNamespace(scope, label, handler) and extract methods using the type checker
-	ts.forEachChild(sourceFile, function visit(node) {
-		if (ts.isNewExpression(node)) {
-			const fnName = node.expression;
-			if (ts.isIdentifier(fnName) && fnName.text === 'ApiNamespace' && node.arguments && node.arguments.length >= 2) {
-				const handlerArg = apiNamespaceHandlerArg(node);
-				if (handlerArg) extractMethodsFromHandler(handlerArg, checker, sourceFile!, result, enclosingBindingName(node));
-			}
-		}
-		ts.forEachChild(node, visit);
-	});
-
-	// Recursively attribute every leaf identifier in a destructuring binding pattern
-	// to the namespace it binds, keyed by the leaf's LOCAL name. Object patterns
-	// (`{ ns }`, `{ ns: local }`), array/tuple patterns (`[ns]`), and any nesting
-	// (`{ a: { b } }`, `[{ ns }]`) all funnel here. The checker computes the
-	// destructuring, so each leaf's resolved type — a tuple element or a nested
-	// property — needs no manual index/property bookkeeping (#552).
-	function attributeBindingPattern(pattern: ts.BindingPattern): void {
-		for (const element of pattern.elements) {
-			if (ts.isOmittedExpression(element)) continue; // an array hole, e.g. `const [, ns] = …`
-			// A rest binding (`const [a, ...rest]` / `const { a, ...rest }`) resolves to
-			// an array/object type whose members (push/map/…) carry call signatures, which
-			// would add benign but noisy `rest.push`-style keys. A namespace is never a
-			// rest binding, so skip it and keep the map tight.
-			if (element.dotDotDotToken) continue;
-			if (ts.isIdentifier(element.name)) {
-				const elementType = checker.getTypeAtLocation(element.name);
-				extractMethodsFromResolvedType(elementType, checker, result, element.name.text);
-			} else {
-				attributeBindingPattern(element.name); // nested object/array pattern
-			}
-		}
-	}
-
-	// Second pass: resolve types for indirect ApiNamespace exports (e.g., auth.createApi()).
-	// The AST walk above only finds `new ApiNamespace(...)` in this file.
-	// For methods created by Building Block helpers in other files, use the type
-	// checker to resolve the call's return type and extract method signatures.
-	ts.forEachChild(sourceFile, (node) => {
-		if (!ts.isVariableStatement(node)) return;
-		for (const decl of node.declarationList.declarations) {
-			if (!decl.initializer) continue;
-
-			// (a) Simple binding: `const api = auth.createApi()` /
-			//     `export const api = backend.namespace`.
-			if (ts.isIdentifier(decl.name)) {
-				// Skip if we already extracted methods for this via the AST walk
-				if (ts.isNewExpression(decl.initializer)) {
-					const callee = decl.initializer.expression;
-					if (ts.isIdentifier(callee) && callee.text === 'ApiNamespace') continue;
-				}
-				// Use the type checker to get the type of the initializer expression.
-				// For `auth.createApi()`, this resolves through the method's return type
-				// to the `AsyncAPI<T>` type that ApiNamespace returns.
-				const initType = checker.getTypeAtLocation(decl.initializer);
-				extractMethodsFromResolvedType(initType, checker, result, decl.name.text);
-				continue;
-			}
-
-			// (b) Destructuring binding: `const { indirectNamespace } = factory()`,
-			// `const [ns] = factory()`, or any nesting of the two. Each destructured
-			// binding is a separate namespace whose name is the LOCAL binding name (the
-			// name it's exported under), so a factory-returned namespace keys qualified
-			// (`indirectNamespace.method`) like a directly-constructed one — instead of
-			// landing on a bare key that collides with same-named methods in other
-			// namespaces (#444, #445). See `attributeBindingPattern`, which recurses to
-			// every leaf identifier so object, array/tuple, and nested patterns are all
-			// attributed (#552 — a tuple of namespaces sharing a method name would
-			// otherwise hit the #445 cross-assignment class).
-			//
-			// This adds the qualified key ALONGSIDE the bare key the first-pass AST
-			// walk already emitted for the same `new ApiNamespace(...)` (its
-			// `enclosingBindingName` returns undefined behind the factory, so it keys
-			// bare). Leaving the bare key is harmless: `generate-spec` looks up
-			// `tsTypes.get(qualified) ?? tsTypes.get(bare)`, so the qualified key
-			// added here always wins for an attributable namespace, and the bare
-			// entry never influences the emitted schema (a regression test asserts
-			// this under a name collision). The #498 bare-name fallback is retained
-			// on purpose — it's the last resort for namespaces the type checker cannot
-			// resolve (see `MethodTypes.of`), so it is NOT redundant.
-			if (ts.isObjectBindingPattern(decl.name) || ts.isArrayBindingPattern(decl.name)) {
-				attributeBindingPattern(decl.name);
-			}
-		}
-	});
-
-	// Third pass: the namespaces an app serves are the entry module's exports, under
-	// their export names, wherever they are declared. The passes above read only the
-	// statements of this file and key by local binding name, so they miss
-	// `export { orders } from './orders.js'`, `export * from './orders.js'`,
-	// `import { orders } from './orders.js'; export { orders }` and a rename
-	// (`export { orders as shop }`). The checker resolves each export to the variable
-	// it names; only a variable or a default-exported expression can hold a namespace.
-	// An entry may re-export other values (`export * from './schemas.js'`), whose
-	// methods are costly to describe and never read: `exportNames` leaves them out.
+	// The namespaces an app serves are the entry module's exports, under their
+	// export names. An entry may export other values too (`export * from
+	// './schemas.js'`), whose methods are costly to describe and never read:
+	// `exportNames` leaves them out.
+	const result = new Map<string, MethodTypeInfo>();
 	const moduleSymbol = checker.getSymbolAtLocation(sourceFile);
 	for (const exported of moduleSymbol ? checker.getExportsOfModule(moduleSymbol) : []) {
 		const exportName = exported.getName();
 		if (exportNames && !exportNames.has(exportName)) continue;
 		const target = exported.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(exported) : exported;
-		if (!(target.flags & (ts.SymbolFlags.Variable | ts.SymbolFlags.Property))) continue;
-		// A rest binding is never a namespace (see `attributeBindingPattern`).
+		// A function is served when it is the handler a namespace was constructed with.
+		if (!(target.flags & (ts.SymbolFlags.Variable | ts.SymbolFlags.Property | ts.SymbolFlags.Function))) continue;
+		// A rest binding (`const [first, ...rest] = …`) holds namespaces, and is not one.
 		const declaration = target.valueDeclaration;
 		if (declaration && ts.isBindingElement(declaration) && declaration.dotDotDotToken) continue;
-		// Its methods are keyed `${exportName}.…` from here on, or not at all: a bare key
-		// is not this export's (see `MethodTypes.of`).
-		result.resolvedExports.add(exportName);
-		// Keys the passes above filed under this name are this export's only when it is
-		// the binding they read: declared in this file, under this name. Otherwise they
-		// describe another binding (`const orders = …; export { remote as orders }`),
-		// and `generate-spec` would give this export that binding's types.
-		const isLocalBinding = target.getName() === exportName && declaration?.getSourceFile() === sourceFile;
-		if (!isLocalBinding) {
-			for (const key of [...result.keys()]) {
-				if (key.startsWith(`${exportName}.`)) result.delete(key);
-			}
-		}
-		// Adds only the methods not already keyed (see `extractMethodsFromResolvedType`).
-		extractMethodsFromResolvedType(checker.getTypeOfSymbol(target), checker, result, exportName);
+		if (describeNamespace(checker.getTypeOfSymbol(target), checker, result, exportName) || !declaration) continue;
+		const handler = writtenHandler(
+			ts.isVariableDeclaration(declaration)
+				? declaration.initializer
+				: ts.isExportAssignment(declaration)
+					? declaration.expression
+					: undefined,
+		);
+		if (handler) describeNamespace(checker.getTypeAtLocation(handler), checker, result, exportName);
 	}
 
 	return result;
@@ -610,145 +511,24 @@ function findTsConfig(dir: string): string | undefined {
 	return undefined;
 }
 
-// ── Handler extraction ──────────────────────────────────────────────────────
-
-function extractMethodsFromHandler(
-	handlerNode: ts.Node,
-	checker: ts.TypeChecker,
-	sourceFile: ts.SourceFile,
-	result: Map<string, MethodTypeInfo>,
-	namespaceName?: string,
-): void {
-	let objectLiteral: ts.ObjectLiteralExpression | undefined;
-
-	if (ts.isArrowFunction(handlerNode) || ts.isFunctionExpression(handlerNode)) {
-		const body = handlerNode.body;
-		if (ts.isParenthesizedExpression(body)) {
-			if (ts.isObjectLiteralExpression(body.expression)) {
-				objectLiteral = body.expression;
-			}
-		} else if (ts.isObjectLiteralExpression(body)) {
-			objectLiteral = body;
-		} else if (ts.isBlock(body)) {
-			for (const stmt of body.statements) {
-				if (ts.isReturnStatement(stmt) && stmt.expression) {
-					if (ts.isObjectLiteralExpression(stmt.expression)) {
-						objectLiteral = stmt.expression;
-					} else if (ts.isParenthesizedExpression(stmt.expression) &&
-						ts.isObjectLiteralExpression(stmt.expression.expression)) {
-						objectLiteral = stmt.expression.expression;
-					}
-				}
-			}
-		}
-	}
-
-	if (!objectLiteral) return;
-
-	for (const prop of objectLiteral.properties) {
-		if (ts.isMethodDeclaration(prop) && prop.name && ts.isIdentifier(prop.name)) {
-			const methodName = prop.name.text;
-			const info = describeOrWarn(namespaceName ? `${namespaceName}.${methodName}` : methodName, () =>
-				extractMethodTypeInfo(prop, checker, sourceFile),
-			);
-			// Key by the namespace-qualified name when the namespace is known, so two
-			// namespaces sharing a method name (e.g. widgets.create / subscriptions.create)
-			// don't collide and cross-assign schemas. Fall back to the bare name when the
-			// namespace can't be determined (consumers try qualified, then bare).
-			if (info) result.set(namespaceName ? `${namespaceName}.${methodName}` : methodName, info);
-		}
-	}
-}
-
 /**
- * Walk up from a `new ApiNamespace(...)` node to the name it's bound to
- * (`export const widgets = new ApiNamespace(...)` → `"widgets"`). This is the
- * name the dev server / Lambda handler route by, and the one `generate-spec`
- * uses to qualify method names. Returns `undefined` when the namespace is
- * created behind indirection (factory return, etc.), in which case methods key
- * by their bare name.
- *
- * This is the local binding name, not the export name. An export rename —
- * `const widgets = new ApiNamespace(...); export { widgets as gadgets }` — keys
- * `widgets.*` here; the third pass of `extractFromProgram` adds `gadgets.*`, the
- * name `generate-spec` looks up, from the entry module's exports.
+ * The handler of the `new ApiNamespace(scope, label, handler)` an export is
+ * declared as. Its type lists the methods when the call's does not: one type error
+ * in the call (a mistyped member) or an `ApiNamespace` import the app's
+ * tsconfig.json does not resolve leaves the whole namespace untyped.
  */
-function enclosingBindingName(node: ts.Node): string | undefined {
-	let current: ts.Node | undefined = node.parent;
-	while (current) {
-		if (ts.isVariableDeclaration(current) && ts.isIdentifier(current.name)) return current.name.text;
-		// Don't cross a function/block boundary — beyond it the binding no longer
-		// corresponds to a directly-exported namespace.
-		if (ts.isSourceFile(current) || ts.isBlock(current) || ts.isFunctionLike(current)) return undefined;
-		current = current.parent;
+function writtenHandler(value: ts.Expression | undefined): ts.Expression | undefined {
+	if (!value) return undefined;
+	if (ts.isConditionalExpression(value)) return writtenHandler(value.whenTrue) ?? writtenHandler(value.whenFalse);
+	if (ts.isParenthesizedExpression(value) || ts.isAsExpression(value) || ts.isSatisfiesExpression(value)) {
+		return writtenHandler(value.expression);
 	}
-	return undefined;
+	const isNamespace =
+		ts.isNewExpression(value) && ts.isIdentifier(value.expression) && value.expression.text === 'ApiNamespace';
+	return isNamespace ? apiNamespaceHandlerArg(value) : undefined;
 }
 
-function extractMethodTypeInfo(
-	method: ts.MethodDeclaration,
-	checker: ts.TypeChecker,
-	sourceFile: ts.SourceFile,
-): MethodTypeInfo | null {
-	const params: ParamTypeInfo[] = [];
-	const paramWarnings: string[] = [];
-
-	for (const param of method.parameters) {
-		const name = ts.isIdentifier(param.name) ? param.name.text
-			: param.name.getText(sourceFile);
-		const required = !param.questionToken && !param.initializer;
-
-		// Use the type checker to get the resolved type (handles imported types, aliases, etc.)
-		const symbol = checker.getSymbolAtLocation(param.name);
-		let schema: JsonSchema = { type: 'unknown' };
-		let warnings: string[] | undefined;
-		if (symbol) {
-			const paramType = checker.getTypeOfSymbolAtLocation(symbol, param);
-			const methodName = method.name.getText(sourceFile);
-			if (param.dotDotDotToken && spreadRestParam(paramType, checker, methodName, name, params, paramWarnings)) {
-				continue;
-			}
-			({ schema, warnings } = topLevelSchemaWithWarnings(paramType, checker, `${method.name.getText(sourceFile)}(${name})`));
-		} else if (param.type) {
-			// Fallback to AST-based extraction
-			schema = typeNodeToJsonSchema(param.type, sourceFile);
-		}
-		params.push({ name, required, schema, ...(warnings ? { warnings } : {}) });
-	}
-
-	// Return type: use the type checker to get the inferred return type
-	let returnType: JsonSchema = { type: 'unknown' };
-	let returnWarnings: string[] | undefined;
-	let transferable: TransferableInfo | undefined;
-	const signature = checker.getSignatureFromDeclaration(method);
-	if (signature) {
-		let retType = checker.getReturnTypeOfSignature(signature);
-		// Unwrap Promise<T>
-		retType = unwrapPromise(retType, checker);
-		// Check if the return type is a transferable before converting to schema.
-		// Pass the syntactic return-type node so we can distinguish between
-		// `RealtimeChannel` (default `T = unknown` filled in) and
-		// `RealtimeChannel<unknown>` (explicit) — the resolved `ts.Type` looks
-		// identical for both, but only the latter should emit `typeArgs: [{}]`.
-		const retTypeNode = unwrapPromiseTypeNode(method.type);
-		transferable = detectTransferable(retType, checker, retTypeNode);
-		({ schema: returnType, warnings: returnWarnings } = topLevelSchemaWithWarnings(
-			retType,
-			checker,
-			`${method.name.getText(sourceFile)}()`,
-		));
-	}
-
-	const skipCodegen = hasBlocksSkipCodegenTag(method) || undefined;
-	return {
-		params,
-		returnType,
-		transferable,
-		skipCodegen,
-		...(paramWarnings.length > 0 ? { paramWarnings } : {}),
-		...(returnWarnings ? { returnWarnings } : {}),
-	};
-}
+// ── Method extraction ───────────────────────────────────────────────────────
 
 function unwrapParens(node: ts.TypeNode | undefined): ts.TypeNode | undefined {
 	let current = node;
@@ -772,32 +552,21 @@ function unwrapPromiseTypeNode(node: ts.TypeNode | undefined): ts.TypeReferenceN
 	return written;
 }
 
-// ── Type-checker-based extraction for indirect ApiNamespace calls ────────────
-
 /**
- * Extract method type info from a resolved `ts.Type` (e.g., the return type
- * of `auth.createApi()`). This handles the case where `ApiNamespace(...)` is
- * called inside another module — the AST walk can't see it, but the type
- * checker resolves the full return type including method signatures.
+ * Describe each method of the namespace of type `type`, exported as
+ * `namespaceName`, into `result`. Returns whether the type lists any method.
  *
  * The type is the `AsyncAPI<T>` wrapper returned by `ApiNamespace`, which is
  * a mapped type where each property is `(...args: Args) => Promise<R>`.
  * We also handle the case where the type is callable (the raw handler function
  * before `AsyncAPI` wrapping) — we call-resolve it and inspect the result.
  */
-function extractMethodsFromResolvedType(
+function describeNamespace(
 	type: ts.Type,
 	checker: ts.TypeChecker,
 	result: Map<string, MethodTypeInfo>,
-	namespaceName?: string,
-): void {
-	// The runtime value of an ApiNamespace export is the handler function itself
-	// (with the marker symbol attached). Its TS type is `AsyncAPI<T>`, which is
-	// an object type with method-like properties. But it could also be typed as
-	// the handler function `(context: BlocksContext) => T`. Try both:
-	// 1. If the type has call signatures, resolve the return type (handler fn case)
-	// 2. Otherwise, treat it as the AsyncAPI<T> object directly
-
+	namespaceName: string,
+): boolean {
 	// A namespace that exists only in some configurations is `T | undefined`
 	// (`export const socialApi = social?.createApi()`), a union with no properties.
 	// When it is served, it is `T`.
@@ -816,112 +585,159 @@ function extractMethodsFromResolvedType(
 		}
 	}
 
-	const props = methodsType.getProperties();
-	if (props.length === 0) return;
-
-	for (const prop of props) {
-		const propName = prop.getName();
-		// Skip internal symbols and the marker
-		if (propName.startsWith('_') || propName === 'Symbol(blocks:ApiNamespace)') continue;
-		const key = namespaceName ? `${namespaceName}.${propName}` : propName;
-		// Don't overwrite methods already found by the AST walk, nor describe again
-		// (and warn again about) one whose description failed.
-		if (result.has(key) || undescribed.has(key)) continue;
-
-		const info = describeOrWarn(key, (): MethodTypeInfo | undefined => {
-			const propType = checker.getTypeOfSymbol(prop);
-			const methodSigs = propType.getCallSignatures();
-			if (methodSigs.length === 0) return undefined;
-
-			const sig = methodSigs[0];
-
-			// Extract params
-			const params: ParamTypeInfo[] = [];
-			const paramWarnings: string[] = [];
-			for (const paramSymbol of sig.getParameters()) {
-				const paramType = checker.getTypeOfSymbol(paramSymbol);
-				const restDecl = paramSymbol.valueDeclaration;
-				const isRest = !!restDecl && ts.isParameter(restDecl) && !!restDecl.dotDotDotToken;
-				if (
-					isRest &&
-					spreadRestParam(paramType, checker, prop.getName(), paramSymbol.getName(), params, paramWarnings)
-				) {
-					continue;
-				}
-				const { schema, warnings } = topLevelSchemaWithWarnings(
-					paramType,
-					checker,
-					`${prop.getName()}(${paramSymbol.getName()})`,
-				);
-				const paramDecl = paramSymbol.valueDeclaration;
-				const isOptional = paramDecl && ts.isParameter(paramDecl)
-					? !!(paramDecl.questionToken || paramDecl.initializer)
-					: (paramSymbol.flags & ts.SymbolFlags.Optional) !== 0;
-				params.push({
-					name: paramSymbol.getName(),
-					required: !isOptional,
-					schema,
-					...(warnings ? { warnings } : {}),
-				});
+	// A handler that returns different objects gives a union: its methods are those of every
+	// arm, the last one describing a name they share.
+	const candidates = new Map<string, ts.Symbol[]>();
+	for (const arm of methodsType.isUnion() ? methodsType.types : [methodsType]) {
+		for (const prop of arm.getProperties()) {
+			const name = prop.getName();
+			if (name.startsWith('__@')) continue; // a symbol-keyed member
+			const props = candidates.get(name);
+			if (props) props.unshift(prop);
+			else candidates.set(name, [prop]);
+		}
+	}
+	for (const [methodName, props] of candidates) {
+		const key = `${namespaceName}.${methodName}`;
+		const info = describeOrWarn(key, () => {
+			for (const prop of props) {
+				const signature = checker.getTypeOfSymbol(prop).getCallSignatures()[0];
+				if (signature) return describeMethod(prop, signature, checker);
 			}
-
-			// Extract return type (unwrap Promise<T>)
-			let retType = checker.getReturnTypeOfSignature(sig);
-			retType = unwrapPromise(retType, checker);
-			// `sig.declaration` is not usable here: on the `AsyncAPI<T>` mapped-type path it
-			// resolves to the mapper's own `Promise<Awaited<R>>`, so unwrapping it yields
-			// `Awaited<R>` and reports that node's own argument, `R`, as customer-written.
-			const transferable = detectTransferable(retType, checker, syntacticReturnTypeNode(prop));
-			const { schema: returnType, warnings: returnWarnings } = topLevelSchemaWithWarnings(
-				retType,
-				checker,
-				`${prop.getName()}()`,
-			);
-
-			// JSDoc lives on the original method declaration (the `MethodDeclaration`
-			// node in the file that minted the AsyncAPI<T> shape), which the mapped
-			// property of `AsyncAPI<T>` still links to (see `writtenDeclaration`).
-			let skipCodegen: true | undefined;
-			const declaration = writtenDeclaration(prop);
-			if (declaration && hasBlocksSkipCodegenTag(declaration)) {
-				skipCodegen = true;
-			}
-
-			return {
-				params,
-				returnType,
-				transferable,
-				skipCodegen,
-				...(paramWarnings.length > 0 ? { paramWarnings } : {}),
-				...(returnWarnings ? { returnWarnings } : {}),
-			};
+			return undefined;
 		});
 		if (info) result.set(key, info);
 	}
+	return candidates.size > 0;
 }
 
 /**
- * Where a method was written. A mapped-type property has no `valueDeclaration`,
- * so fall back to its sole declaration; several would give no single one to pick.
+ * Describe a method from its resolved signature. The method as written
+ * supplies what the resolved type leaves out (see {@link writtenSignature}).
  */
-function writtenDeclaration(prop: ts.Symbol): ts.Declaration | undefined {
-	return prop.valueDeclaration ?? (prop.declarations?.length === 1 ? prop.declarations[0] : undefined);
+function describeMethod(prop: ts.Symbol, resolved: ts.Signature, checker: ts.TypeChecker): MethodTypeInfo {
+	const methodName = prop.getName();
+	const written = writtenSignature(prop, checker);
+	// The mapped type erases a generic method's own type parameters to `any`.
+	const signature = written?.getTypeParameters()?.length ? written : resolved;
+	const { params, warnings: paramWarnings } = describeParams(methodName, signature, written, checker);
+
+	const retType = asWritten(
+		unwrapPromise(checker.getReturnTypeOfSignature(signature), checker),
+		written && unwrapPromise(checker.getReturnTypeOfSignature(written), checker),
+	);
+	// `signature.declaration` is not usable here: on the `AsyncAPI<T>` mapped-type path it
+	// resolves to the mapper's own `Promise<Awaited<R>>`, so unwrapping it yields
+	// `Awaited<R>` and reports that node's own argument, `R`, as customer-written.
+	const transferable = detectTransferable(retType, checker, unwrapPromiseTypeNode(returnTypeNode(written)));
+	const { schema: returnType, warnings: returnWarnings } = topLevelSchemaWithWarnings(
+		retType,
+		checker,
+		`${methodName}()`,
+	);
+	return {
+		params,
+		returnType,
+		transferable,
+		// The JSDoc is on the method as written, which a mapped property still links to.
+		skipCodegen: prop.declarations?.some(hasBlocksSkipCodegenTag) || undefined,
+		...(paramWarnings.length > 0 ? { paramWarnings } : {}),
+		...(returnWarnings ? { returnWarnings } : {}),
+	};
 }
 
-/** The return annotation of a method's {@link writtenDeclaration}. */
-function syntacticReturnTypeNode(prop: ts.Symbol): ts.TypeReferenceNode | undefined {
-	const decl = writtenDeclaration(prop);
-	if (!decl) return undefined;
-	if (ts.isMethodSignature(decl) || ts.isMethodDeclaration(decl)) return unwrapPromiseTypeNode(decl.type);
-	if (ts.isPropertySignature(decl) || ts.isPropertyDeclaration(decl)) {
-		const annotation = unwrapParens(decl.type);
-		return annotation && ts.isFunctionTypeNode(annotation) ? unwrapPromiseTypeNode(annotation.type) : undefined;
+/**
+ * The signature of the method where it was written: the object literal, class
+ * or interface member a property of the `AsyncAPI<T>` mapped type links to.
+ * `undefined` when there is no single one. Its types may be uninstantiated (a
+ * helper's own type parameters), so the resolved signature's types win; see
+ * {@link asWritten}.
+ */
+function writtenSignature(prop: ts.Symbol, checker: ts.TypeChecker): ts.Signature | undefined {
+	// A mapped property has no `valueDeclaration`.
+	const declaration = prop.valueDeclaration ?? (prop.declarations?.length === 1 ? prop.declarations[0] : undefined);
+	return declaration && checker.getTypeAtLocation(declaration).getCallSignatures()[0];
+}
+
+/** The return annotation of `signature`. */
+function returnTypeNode(signature: ts.Signature | undefined): ts.TypeNode | undefined {
+	const declaration = signature?.declaration;
+	return declaration && !ts.isJSDocSignature(declaration) ? declaration.type : undefined;
+}
+
+/**
+ * `written` when it is `resolved` as the source spells it, else `resolved`. The
+ * mapped type rebuilds a union (`Awaited<R>`, a defaulted parameter's
+ * `T | undefined`), which loses the alias it was declared as. It is the same type
+ * when its members are the same instances (one checker interns them): a type
+ * parameter, or a type a helper rewrote, is not.
+ */
+function asWritten(resolved: ts.Type, written: ts.Type | undefined, addsUndefined = false): ts.Type {
+	if (!written) return resolved;
+	const membersOf = (type: ts.Type) => {
+		const members = type.isUnion() ? type.types : [type];
+		return addsUndefined ? members.filter((t) => !(t.flags & ts.TypeFlags.Undefined)) : members;
+	};
+	const members = membersOf(resolved);
+	const writtenMembers = membersOf(written);
+	return members.length === writtenMembers.length && members.every((m, i) => m === writtenMembers[i])
+		? written
+		: resolved;
+}
+
+/**
+ * The positional params of a method, and the warnings for what could not be
+ * described. The server calls a method with its params spread
+ * (`method(...params)`), so a rest parameter typed as a tuple is one param per
+ * element (see {@link restTupleParams}): `AsyncAPI<T>` types every method so.
+ */
+function describeParams(
+	method: string,
+	signature: ts.Signature,
+	written: ts.Signature | undefined,
+	checker: ts.TypeChecker,
+): { params: ParamTypeInfo[]; warnings: string[] } {
+	const params: ParamTypeInfo[] = [];
+	const warnings: string[] = [];
+	const writtenParams = (written?.getParameters() ?? []).map(parameterOf);
+	const lastWritten = writtenParams.at(-1);
+	for (const symbol of signature.getParameters()) {
+		const type = checker.getTypeOfSymbol(symbol);
+		const own = parameterOf(symbol);
+		const isRest = !!own?.dotDotDotToken;
+		// The mapped type's own `...args` stands for the rest parameter as written.
+		const source = isRest && lastWritten?.dotDotDotToken ? lastWritten : own;
+		const name = source ? sourceName(source) : symbol.getName();
+		if (isRest && checker.isTupleType(type)) {
+			const spread = restTupleParams(type, checker, method, name, params, writtenParams);
+			params.push(...spread.params);
+			if (spread.warning) warnings.push(spread.warning);
+			continue;
+		}
+		if (isRest) warnings.push(variadicRestWarning(method, name));
+		const { schema, warnings: schemaWarnings } = topLevelSchemaWithWarnings(type, checker, `${method}(${name})`);
+		params.push({
+			name,
+			required: own ? isRequired(own) : (symbol.flags & ts.SymbolFlags.Optional) === 0,
+			schema,
+			...(schemaWarnings ? { warnings: schemaWarnings } : {}),
+		});
 	}
-	if (ts.isPropertyAssignment(decl)) {
-		const init = decl.initializer;
-		if (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) return unwrapPromiseTypeNode(init.type);
-	}
-	return undefined;
+	return { params, warnings };
+}
+
+function parameterOf(symbol: ts.Symbol): ts.ParameterDeclaration | undefined {
+	const declaration = symbol.valueDeclaration;
+	return declaration && ts.isParameter(declaration) ? declaration : undefined;
+}
+
+/** A parameter's name as written: a destructured one (`{ id, count }`) has no other. */
+function sourceName(param: ts.ParameterDeclaration): string {
+	return ts.isIdentifier(param.name) ? param.name.text : param.name.getText();
+}
+
+function isRequired(param: ts.ParameterDeclaration): boolean {
+	return !param.questionToken && !param.initializer;
 }
 
 // ── Transferable detection ───────────────────────────────────────────────────
@@ -1103,8 +919,6 @@ function cutSchema(): JsonSchema {
  * goes in: a cut depends on where the type was reached from.
  */
 let finishedSchemas = new Map<ts.Type, { schema: JsonSchema; warnings: [string, string][] }>();
-/** The methods {@link describeOrWarn} warned about in this run, so a later pass does not report them again. */
-let undescribed = new Set<string>();
 /** The named types being converted whose schema a cut below them made path-dependent. */
 const taintedFrames: boolean[] = [];
 /**
@@ -1191,7 +1005,6 @@ export function describeOrWarn<T>(method: string, describe: () => T | undefined)
 		return describe();
 	} catch (e) {
 		if (e instanceof CodegenTagError) throw e;
-		undescribed.add(method);
 		console.warn(
 			`[blocks] Could not describe the types of ${method} (${e instanceof Error ? e.message : String(e)}); the OpenRPC spec describes it as unknown.`,
 		);
@@ -1215,12 +1028,14 @@ function topLevelSchemaWithWarnings(
 	type: ts.Type,
 	checker: ts.TypeChecker,
 	label = '',
+	/** The nesting the schema starts at: 1 for the items of an array written around it. */
+	depth = 0,
 ): { schema: JsonSchema; warnings?: string[] } {
 	expansions = 0;
 	currentField = label;
 	budgetOwner++;
 	cutWarnings = new Map();
-	const schema = tsTypeToJsonSchema(type, checker);
+	const schema = tsTypeToJsonSchema(type, checker, depth);
 	return cutWarnings.size > 0 ? { schema, warnings: [...cutWarnings.values()] } : { schema };
 }
 
@@ -1369,35 +1184,14 @@ function variadicRestWarning(method: string, restName: string): string {
 }
 
 /**
- * A rest parameter, for both method walks: a tuple's elements are pushed onto `params` (plus the
- * tuple's own warning) and this returns `true`; any other rest parameter gets
- * {@link variadicRestWarning} and returns `false`, so the caller describes it as one array param.
- */
-function spreadRestParam(
-	type: ts.Type,
-	checker: ts.TypeChecker,
-	method: string,
-	restName: string,
-	params: ParamTypeInfo[],
-	paramWarnings: string[],
-): boolean {
-	const spread = restTupleParams(type, checker, method, restName, params);
-	if (!spread) {
-		paramWarnings.push(variadicRestWarning(method, restName));
-		return false;
-	}
-	params.push(...spread.params);
-	if (spread.warning) paramWarnings.push(spread.warning);
-	return true;
-}
-
-/**
  * The positional params of a rest parameter typed as a tuple (`...args: [id: string, count?: number]`,
- * `...args: Parameters<typeof table.put>`), or `undefined` for any other rest parameter. The server calls
- * a method with its params spread (`method(...params)`), so each element is a param of its own: named by
- * its tuple label (`id`), else `arg<n>` by its position in the method's params, and optional where the
+ * `...args: Parameters<typeof table.put>`, and the `...args` `AsyncAPI<T>` gives every method). The server
+ * calls a method with its params spread (`method(...params)`), so each element is a param of its own: named
+ * by its tuple label (`id`), else `arg<n>` by its position in the method's params, and optional where the
  * element is (`count?`). Described as one param holding the tuple, a native client sent `[[1, "s"]]` and
- * the method received `args = [[1, "s"]]`. A rest element in the tuple (`[level: string, ...string[]]`)
+ * the method received `args = [[1, "s"]]`. An element inferred from a written parameter is described from
+ * that parameter: its label is the parameter's declaration, except a destructured one, which has no label
+ * and is found by its position in `written`. A rest element in the tuple (`[level: string, ...string[]]`)
  * takes a variable number of arguments, which positional params cannot describe: the fixed elements
  * before it are the params, and the warning says the rest are left out. An element named like one of
  * the method's earlier params ([before]) is renamed (`id_2`); names are not on the wire.
@@ -1408,8 +1202,8 @@ function restTupleParams(
 	method: string,
 	restName: string,
 	before: readonly ParamTypeInfo[],
-): { params: ParamTypeInfo[]; warning?: string } | undefined {
-	if (!checker.isTupleType(type)) return undefined;
+	written: readonly (ts.ParameterDeclaration | undefined)[],
+): { params: ParamTypeInfo[]; warning?: string } {
 	const tuple = type as ts.TupleTypeReference;
 	const { elementFlags, labeledElementDeclarations } = tuple.target;
 	const elementTypes = checker.getTypeArguments(tuple).slice(0, elementFlags.length);
@@ -1417,22 +1211,52 @@ function restTupleParams(
 	const position = before.length;
 	// The method's earlier params keep their names; an element named like one steps aside (`id_2`).
 	const taken = new Set(before.map((p) => p.name));
+	const unique = (base: string) => {
+		let name = base;
+		for (let n = 2; taken.has(name); n++) name = `${base}_${n}`;
+		taken.add(name);
+		return name;
+	};
 	for (const [i, elementType] of elementTypes.entries()) {
-		if (elementFlags[i]! & ts.ElementFlags.Variable) {
+		const flags = elementFlags[i]!;
+		const label = labeledElementDeclarations?.[i];
+		if (flags & ts.ElementFlags.Variable) {
+			// The method's own rest parameter (`...ids: string[]`), after its fixed ones.
+			if (label && ts.isParameter(label)) {
+				const name = unique(sourceName(label));
+				const { schema: items, warnings } = topLevelSchemaWithWarnings(
+					elementType,
+					checker,
+					`${method}(${name})`,
+					1,
+				);
+				params.push({
+					name,
+					required: true,
+					schema: { type: 'array', items },
+					...(warnings ? { warnings } : {}),
+				});
+				return { params, warning: variadicRestWarning(method, name) };
+			}
 			return {
 				params,
 				warning: `[blocks] ${method}(...${restName}) takes a variable number of arguments after its first ${params.length}; the OpenRPC spec describes only those ${params.length}, so a native client cannot send the others.`,
 			};
 		}
-		const label = labeledElementDeclarations?.[i]?.name;
-		const base = label && ts.isIdentifier(label) ? label.text : `arg${position + i}`;
-		let name = base;
-		for (let n = 2; taken.has(name); n++) name = `${base}_${n}`;
-		taken.add(name);
-		const { schema, warnings } = topLevelSchemaWithWarnings(elementType, checker, `${method}(${name})`);
+		const inPlace = written[position + i];
+		const unlabeled = !label && !inPlace?.dotDotDotToken ? inPlace : undefined;
+		const source = label && ts.isParameter(label) ? label : unlabeled;
+		// A defaulted parameter's element is `T | undefined`, which the parameter itself is not.
+		const type = asWritten(elementType, source && checker.getTypeAtLocation(source), !!source?.initializer);
+		// The checker makes every parameter of an untyped JavaScript function optional.
+		const isElementRequired =
+			(flags & ts.ElementFlags.Required) !== 0 || ((source?.flags ?? 0) & ts.NodeFlags.JavaScriptFile) !== 0;
+		const labelName = label && ts.isIdentifier(label.name) ? label.name.text : undefined;
+		const name = unique(source ? sourceName(source) : (labelName ?? `arg${position + i}`));
+		const { schema, warnings } = topLevelSchemaWithWarnings(type, checker, `${method}(${name})`);
 		params.push({
 			name,
-			required: (elementFlags[i]! & ts.ElementFlags.Required) !== 0,
+			required: isElementRequired && (!source || isRequired(source)),
 			schema,
 			...(warnings ? { warnings } : {}),
 		});
@@ -1698,41 +1522,4 @@ function unwrapPromise(type: ts.Type, checker: ts.TypeChecker): ts.Type {
 		}
 	}
 	return type;
-}
-
-// ── AST-only fallback (for explicit type annotations without checker) ───────
-
-function typeNodeToJsonSchema(typeNode: ts.TypeNode, sourceFile: ts.SourceFile): JsonSchema {
-	if (ts.isToken(typeNode)) {
-		switch (typeNode.kind) {
-			case ts.SyntaxKind.StringKeyword: return { type: 'string' };
-			case ts.SyntaxKind.NumberKeyword: return { type: 'number' };
-			case ts.SyntaxKind.BooleanKeyword: return { type: 'boolean' };
-			case ts.SyntaxKind.NullKeyword: return { type: 'null' };
-			case ts.SyntaxKind.VoidKeyword: return { type: 'null' };
-			case ts.SyntaxKind.AnyKeyword: return {};
-			default: return { type: 'unknown' };
-		}
-	}
-
-	if (ts.isTypeLiteralNode(typeNode)) {
-		const properties: Record<string, JsonSchema> = {};
-		const required: string[] = [];
-		for (const member of typeNode.members) {
-			if (ts.isPropertySignature(member) && member.name) {
-				const propName = member.name.getText(sourceFile);
-				properties[propName] = member.type ? typeNodeToJsonSchema(member.type, sourceFile) : { type: 'unknown' };
-				if (!member.questionToken) required.push(propName);
-			}
-		}
-		const schema: JsonSchema = { type: 'object', properties };
-		if (required.length > 0) schema.required = required;
-		return schema;
-	}
-
-	if (ts.isArrayTypeNode(typeNode)) {
-		return { type: 'array', items: typeNodeToJsonSchema(typeNode.elementType, sourceFile) };
-	}
-
-	return { type: 'unknown' };
 }

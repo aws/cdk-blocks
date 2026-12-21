@@ -39,6 +39,8 @@ The emitter uses three tiers, in order of precision:
 2. **TypeScript types** — if no Zod schema is found, the emitter uses the TypeScript type checker to extract types from method signatures and inferred return values
 3. **`unknown`** — if both fail, the param or return type is emitted as `{ "type": "unknown" }`, which generates an untyped JSON value in native clients (`JsonElement` in Kotlin, `JSONValue` in Swift, `dynamic` in Dart)
 
+Tier 2 reads the namespaces `cdk-blocks/index.ts` exports, each under its export name, which is how the app serves them. It doesn't matter how a namespace is declared: constructed in the entry file, re-exported from another file, renamed, destructured, or returned by a factory. An export TypeScript cannot type (an `any`, or an import it cannot resolve) is `unknown`, with a warning; it never takes the types of a same-named method in another namespace.
+
 Most methods get good types from tier 2 automatically. Tier 1 is for when you need precision beyond what TypeScript can express.
 
 ---
