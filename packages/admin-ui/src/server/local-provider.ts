@@ -82,6 +82,7 @@ import {
 	selectInterestingOutputs,
 	stackConsoleUrl,
 } from './environments.js';
+import { MockDataLockError } from './local-settings-store.generated.js';
 import { deleteLocalRecord, putLocalRecord } from './local-writes.js';
 import {
 	fetchLogGroupMetadata,
@@ -1512,6 +1513,8 @@ export class LocalDataProvider implements DataProvider {
 				// other error (EACCES, ENOSPC, ...) is a real failure and propagates,
 				// so it is not mistaken for a file the user should fix.
 				if (error instanceof LocalSettingsFileError) return refuse('corrupt-local-file', error.message);
+				// Another process holds the file; the message names the lock file.
+				if (error instanceof MockDataLockError) return refuse('unreachable', error.message);
 				throw error;
 			}
 			return {

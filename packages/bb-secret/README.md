@@ -286,6 +286,7 @@ For anything deeper than the current/previous pair (full history, custom staging
 - The mock stores the current value as plaintext in the shared `.cdk-blocks/local/data/settings.json` (the same file `AppSetting` uses) and logs a one-time warning. Never use real credentials in local development.
 - The key in that file is the secret's `name` when you pass one, otherwise its `fullId` (for example `new Secret(new Scope('my-app'), 'stripe-key')` is stored under `my-app-stripe-key`).
 - The previous value (for `get({ version: 'previous' })` / `listVersions()`) is kept in `.cdk-blocks/local/data/secret-versions.json` — current + previous only.
+- Several local processes can write the file at the same time. If one of them is paused or was stopped in the middle of a write, `put()` in the others can throw a `MockDataLockError` after 5 seconds; its message names the lock file and says when to delete it.
 - The mock has no cache: every `get()` reads `.cdk-blocks/local/data/settings.json` again, so a value written to that file reaches the next call without a restart.
 - Wipe with `rm -rf .cdk-blocks/local/data .bb-data`.
 

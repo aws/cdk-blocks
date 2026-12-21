@@ -48,8 +48,8 @@
     }
   },
   "scripts": {
-    "prebuild": "node ../../scripts/generate-block-catalog.mjs",
-    "dev": "node ../../scripts/generate-block-catalog.mjs && tsc -p tsconfig.server.json && next dev -H 127.0.0.1 --port 4400",
+    "prebuild": "node ../../scripts/generate-block-catalog.mjs && node ../../scripts/generate-local-settings-store.mjs",
+    "dev": "npm run prebuild && tsc -p tsconfig.server.json && next dev -H 127.0.0.1 --port 4400",
     "build": "tsc -p tsconfig.server.json && next build",
     "test": "node --test 'dist/**/*.test.js'"
   },

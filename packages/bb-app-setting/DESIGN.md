@@ -57,7 +57,7 @@ CloudFormation cannot natively create SSM SecureString parameters. The CDK imple
 
 When configured, the schema validates the original value before serialization. `put()` then checks that the value can be encoded as JSON and applies the size limit where applicable. The AWS runtime sends that JSON to SSM, and the AppSetting mock writes it under the setting ID without calling the original `toJSON(key)` again.
 
-AppSetting writes preserve the JSON of other entries, including numeric literals such as `-0` and deeply nested values. New or updated entries can use compact JSON, but `settings.json` is still an object keyed by setting ID. This preservation does not extend to writes by the Secret mock or the Admin UI, which still re-encode the file. See [PR #1821](https://github.com/aws/cdk-blocks/pull/1821) and [issue #1825](https://github.com/aws/cdk-blocks/issues/1825).
+New or updated entries are compact JSON inside `settings.json`, which is an object keyed by setting ID. The file is read and written through core's local settings store (`packages/core/src/common/local-settings-store.ts`), which the Secret mock and the Admin UI use too. A write leaves the text of other entries unchanged, including numeric literals such as `-0`, refuses a file that is not a JSON object, and holds a lock (`settings.json.lock`) from its read to its write, so processes writing at the same time keep each other's entries. A lock is taken over only from a process that is provably dead. Otherwise a write waits for up to 5 seconds and then throws `MockDataLockError`, which names the lock file.
 
 The table below shows the AWS runtime (SSM) representation:
 

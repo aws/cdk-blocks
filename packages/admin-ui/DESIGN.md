@@ -302,6 +302,15 @@ than an install error. The ~30 lines are duplicated deliberately and the cost is
 encoder agrees with core's own for a range of inputs, skipping cleanly outside the monorepo. The id is
 a counter rather than the reference's `Date.now()`, which repeats within a millisecond.
 
+**D22a — The local settings store is copied at build time, not imported.** The dashboard writes the
+same `settings.json` as the `AppSetting` and `Secret` mocks, so it has to lock, check and lay out the
+file exactly as they do. For the reason in D22 it cannot import core for that, and a second
+implementation is where fixes got lost. `scripts/generate-local-settings-store.mjs` therefore copies
+`packages/core/src/common/local-settings-store.ts` to `src/server/local-settings-store.generated.ts` on
+`prebuild` and `dev`. `settings-store.ts` keeps only what is the dashboard's own: the `.bb-data/`
+fallback, showing a corrupt file as empty, and `LocalSettingsFileError`. A save that finds the file
+locked by another process is refused as `unreachable`, with the message that names the lock file.
+
 **D23 — The endpoint is derived server-side and never accepted from a request.** Resolution takes a
 stage and a mode; the URL comes from the app's own server script (local) or the deployed stack's
 `ApiUrl` output (cloud), with the stage's `.cdk-blocks-sandbox/config.<stage>.json` only as a fallback because

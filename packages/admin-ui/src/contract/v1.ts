@@ -1143,7 +1143,7 @@ export type SettingWriteRefusal =
 	| 'empty-secret'
 	/** The stored version moved since the caller read it. */
 	| 'version-conflict'
-	/** The stage could not be reached or refused the call. */
+	/** The stage could not be reached or refused the call. Local mode: another process holds the settings file. */
 	| 'unreachable'
 	/**
 	 * Local mode: the settings file exists but is not a JSON object, so it was
