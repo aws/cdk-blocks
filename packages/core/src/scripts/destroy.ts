@@ -373,7 +373,7 @@ export async function destroy(options: DestroyOptions) {
         productionDestroyDeps(options, cdkEnv, { assemblyDir, stacks: selection.stacks, account }, clients),
       );
 
-      const retainedMessage = retainedResourcesMessage(retained, app.stackName);
+      const retainedMessage = retainedResourcesMessage(retained, selection.stacks.map((stack) => stack.stackName).join(', '));
       if (retainedMessage) console.log(retainedMessage);
 
       // What the app stack depended on is still there, unless it was never deployed (a lookup-only stack).

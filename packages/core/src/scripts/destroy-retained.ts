@@ -74,22 +74,32 @@ export async function listRetainedResources(
 
 const regionFlag = (resource: RetainedResource): string => (resource.region ? ` --region ${resource.region}` : '');
 
-/** How to delete `resource` by hand, as one or two shell commands; undefined for a type without a known recipe. */
-function removalCommands(resource: RetainedResource): string[] | undefined {
+/** A by-hand removal: an optional line of guidance, then commands that can be pasted as they are. */
+interface RemovalRecipe {
+  note?: string;
+  commands: string[];
+}
+
+/** How to delete `resource` by hand; undefined for a type without a known recipe. */
+function removalRecipe(resource: RetainedResource): RemovalRecipe | undefined {
   const region = regionFlag(resource);
   switch (resource.type) {
     case 'AWS::DynamoDB::Table':
-      return [
-        `aws dynamodb update-table --table-name ${resource.physicalId} --no-deletion-protection-enabled${region}`,
-        `aws dynamodb delete-table --table-name ${resource.physicalId}${region}`,
-      ];
+      // UpdateTable is asynchronous: a delete issued while the table is UPDATING fails with ResourceInUseException.
+      return {
+        commands: [
+          `aws dynamodb update-table --table-name ${resource.physicalId} --no-deletion-protection-enabled${region}`,
+          `aws dynamodb wait table-exists --table-name ${resource.physicalId}${region}`,
+          `aws dynamodb delete-table --table-name ${resource.physicalId}${region}`,
+        ],
+      };
     case 'AWS::S3::Bucket':
-      return [
-        `empty the bucket first, including every object version (the S3 console's "Empty" does this), then:`,
-        `aws s3api delete-bucket --bucket ${resource.physicalId}${region}`,
-      ];
+      return {
+        note: `Empty the bucket first, including every object version (the S3 console's "Empty" does this), then:`,
+        commands: [`aws s3api delete-bucket --bucket ${resource.physicalId}${region}`],
+      };
     case 'AWS::Logs::LogGroup':
-      return [`aws logs delete-log-group --log-group-name ${resource.physicalId}${region}`];
+      return { commands: [`aws logs delete-log-group --log-group-name ${resource.physicalId}${region}`] };
     default:
       return undefined;
   }
@@ -105,7 +115,7 @@ function removalCommands(resource: RetainedResource): string[] | undefined {
 export function retainedResourcesMessage(retained: RetainedResource[], stackLabel: string): string {
   if (retained.length === 0) return '';
   const lines = [
-    `\nℹ  Retained: ${stackLabel} is deleted, but ${retained.length === 1 ? 'this resource was' : 'these resources were'} kept on purpose ` +
+    `\nℹ  Retained: ${stackLabel} deleted, but ${retained.length === 1 ? 'this resource was' : 'these resources were'} kept on purpose ` +
       'and still hold data and incur cost until you delete them:',
   ];
   for (const resource of retained) {
@@ -113,10 +123,11 @@ export function retainedResourcesMessage(retained: RetainedResource[], stackLabe
   }
   lines.push('   To delete one you no longer need (this cannot be undone):');
   for (const resource of retained) {
-    const commands = removalCommands(resource);
+    const recipe = removalRecipe(resource);
     lines.push(`     ${resource.physicalId}:`);
-    if (commands) {
-      for (const command of commands) lines.push(`       ${command}`);
+    if (recipe) {
+      if (recipe.note) lines.push(`       ${recipe.note}`);
+      for (const command of recipe.commands) lines.push(`         ${command}`);
     } else {
       lines.push(`       delete this ${resource.type} in the AWS console, or with the AWS CLI`);
     }

@@ -80,10 +80,16 @@ describe('retainedResourcesMessage', () => {
       ],
       'app-prod',
     );
-    assert.match(message, /Retained: app-prod is deleted/);
+    assert.match(message, /Retained: app-prod deleted/);
     assert.match(message, /AWS::DynamoDB::Table {2}app-todos \(us-west-2\)/);
     assert.match(message, /update-table --table-name app-todos --no-deletion-protection-enabled --region us-west-2/);
-    assert.match(message, /delete-table --table-name app-todos --region us-west-2/);
+    // The delete must come after the wait: UpdateTable is asynchronous.
+    const lines = message.split('\n').map((line) => line.trim());
+    const order = ['update-table', 'wait table-exists', 'delete-table'].map((verb) =>
+      lines.findIndex((line) => line.startsWith(`aws dynamodb ${verb} --table-name app-todos`)),
+    );
+    assert.ok(order.every((index) => index >= 0) && order[0] < order[1] && order[1] < order[2], lines.join('\n'));
+    assert.ok(lines.some((line) => line.startsWith('Empty the bucket first')), 'the bucket note is guidance, not a command');
     assert.match(message, /delete-bucket --bucket app-logs --region us-west-2/);
     assert.match(message, /delete this AWS::Foo::Bar in the AWS console/);
   });
