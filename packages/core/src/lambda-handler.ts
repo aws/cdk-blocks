@@ -45,10 +45,10 @@ export const EventSourceMapping = {
 /**
  * Decode the Lambda event body into the bytes the client sent.
  *
- * A base64-encoded body (API Gateway sends every body that way, since the
- * shared REST API declares `binaryMediaTypes: ['*\/*']`) is decoded to its
- * original bytes, which `ctx.request.body` yields unchanged; a plain-text body
- * is UTF-8.
+ * A base64-encoded body (API Gateway sends every body that way when a `binary`
+ * RawRoute makes the shared REST API declare `binaryMediaTypes: ['*\/*']`) is
+ * decoded to its original bytes, which `ctx.request.body` yields unchanged; a
+ * plain-text body is UTF-8.
  */
 function decodeEventBody(event: any): DispatchRequestBody {
   if (!event.body) return { text: '', stream: null };
@@ -600,10 +600,10 @@ function cookieResponseFields(
  * method results always carry the cookie field; other responses only when there
  * is a cookie to deliver (an RPC error clearing a session).
  *
- * A byte body (a RawRoute that `send()`s a `Buffer`, `Uint8Array` or
+ * A byte body (a `binary` RawRoute that `send()`s a `Buffer`, `Uint8Array` or
  * `ArrayBuffer`) goes out base64-encoded with `isBase64Encoded: true`; API
- * Gateway decodes it back to the raw bytes, which the shared REST API's
- * `binaryMediaTypes: ['*\/*']` allows.
+ * Gateway decodes it back to the raw bytes, which the `binaryMediaTypes:
+ * ['*\/*']` that such a route sets on the shared REST API allows.
  */
 function toApiGatewayResult(event: any, response: DispatchResponse) {
   const { kind, status: statusCode, headers, cookies } = response;

@@ -599,21 +599,31 @@ describe('request body size limit', () => {
     const rpcBodyOf = (param: string) => JSON.stringify({ jsonrpc: '2.0', method: 'ns.method', params: [param], id: 1 });
 
     assert.strictEqual(exceedsLambdaInvokeLimit(rpcBodyOf('x'.repeat(1024)), headers), false);
-    assert.strictEqual(exceedsLambdaInvokeLimit(rpcBodyOf('x'.repeat(4 * 1024 * 1024)), headers), false);
-    // Under 6 MiB raw and under MAX_RPC_BODY_BYTES, but over 6 MiB once base64-encoded.
-    assert.ok(Buffer.byteLength(rpcBodyOf('x'.repeat(5 * 1024 * 1024))) < LAMBDA_INVOKE_PAYLOAD_LIMIT_BYTES);
-    assert.strictEqual(exceedsLambdaInvokeLimit(rpcBodyOf('x'.repeat(5 * 1024 * 1024)), headers), true);
-    assert.strictEqual(exceedsLambdaInvokeLimit(Buffer.from(rpcBodyOf('x'.repeat(5 * 1024 * 1024))), headers), true);
+    // Under 6 MiB raw, but under MAX_RPC_BODY_BYTES too: only the Lambda limit refuses it.
+    assert.strictEqual(exceedsLambdaInvokeLimit(rpcBodyOf('x'.repeat(5 * 1024 * 1024)), headers), false);
+    assert.strictEqual(exceedsLambdaInvokeLimit(Buffer.from(rpcBodyOf('x'.repeat(LAMBDA_INVOKE_PAYLOAD_LIMIT_BYTES))), headers), true);
 
-    // The body's bytes count, not its characters: base64 needs no JSON escaping,
-    // and a multi-byte character takes its UTF-8 length.
-    assert.strictEqual(exceedsLambdaInvokeLimit(rpcBodyOf('"'.repeat(2 * 1024 * 1024)), headers), false);
-    assert.strictEqual(exceedsLambdaInvokeLimit(rpcBodyOf('\u00e9'.repeat(2.5 * 1024 * 1024)), headers), true);
+    // About 4.5 MiB raw: each `"` is `\"` in the body and `\\\"` in the event, so it doesn't fit.
+    const quoted = rpcBodyOf('"'.repeat(2.25 * 1024 * 1024));
+    assert.ok(Buffer.byteLength(quoted) < LAMBDA_INVOKE_PAYLOAD_LIMIT_BYTES);
+    assert.strictEqual(exceedsLambdaInvokeLimit(quoted, headers), true);
 
     // Headers count twice (`headers` and `multiValueHeaders`).
-    const nearLimit = Buffer.alloc(4_708_000, 'x');
+    const nearLimit = rpcBodyOf('x'.repeat(LAMBDA_INVOKE_PAYLOAD_LIMIT_BYTES - 16 * 1024));
     assert.strictEqual(exceedsLambdaInvokeLimit(nearLimit, headers), false);
     assert.strictEqual(exceedsLambdaInvokeLimit(nearLimit, { ...headers, cookie: 'c'.repeat(4 * 1024) }), true);
+  });
+
+  it('counts the body base64-encoded when a binary RawRoute makes the API binary', () => {
+    const headers = { 'content-type': 'application/json', host: 'localhost:3000' };
+    const fourMiB = 'x'.repeat(4 * 1024 * 1024);
+    const fiveMiB = 'x'.repeat(5 * 1024 * 1024);
+    assert.strictEqual(exceedsLambdaInvokeLimit(fourMiB, headers, true), false);
+    assert.strictEqual(exceedsLambdaInvokeLimit(fiveMiB, headers, true), true);
+    assert.strictEqual(exceedsLambdaInvokeLimit(Buffer.from(fiveMiB), headers, true), true);
+    // Base64 needs no JSON escaping, and a multi-byte character takes its UTF-8 length.
+    assert.strictEqual(exceedsLambdaInvokeLimit('"'.repeat(4 * 1024 * 1024), headers, true), false);
+    assert.strictEqual(exceedsLambdaInvokeLimit('\u00e9'.repeat(2.5 * 1024 * 1024), headers, true), true);
   });
 
   it('answers an over-the-Lambda-limit call with the same 413 PayloadTooLarge a client matches', () => {

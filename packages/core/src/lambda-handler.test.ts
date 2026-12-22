@@ -586,6 +586,7 @@ describe('createLambdaHandler — RawRoute body handling', () => {
     registerRoute({
       method: 'PUT',
       path: '/upload',
+      binary: true,
       handler: async (ctx) => {
         streamed = Buffer.from(await new Response(ctx.request.body).arrayBuffer());
         // The bytes stay readable after the stream is consumed.
@@ -618,6 +619,7 @@ describe('createLambdaHandler — RawRoute body handling', () => {
       registerRoute({
         method: 'GET',
         path: '/download',
+        binary: true,
         handler: async (ctx) => {
           ctx.response.headers.set('Content-Type', 'application/octet-stream');
           ctx.response.send(toBody(bytes));
@@ -644,27 +646,40 @@ describe('createLambdaHandler — RawRoute body handling', () => {
     assert.ok(!text.isBase64Encoded && !json.isBase64Encoded);
   });
 
+  it('sends a byte body as JSON when the route is not binary, as the REST API would pass base64 through as text', async () => {
+    registerRoute({ method: 'GET', path: '/not-binary', handler: async (ctx) => ctx.response.send(Buffer.from([0xff])) });
+
+    const result = await invoke({}, makeEvent({ httpMethod: 'GET', path: '/not-binary', body: null }));
+
+    assert.strictEqual(result.isBase64Encoded, undefined);
+    assert.strictEqual(result.body, '{"type":"Buffer","data":[255]}');
+    assert.strictEqual(result.headers['content-type'], 'application/json');
+  });
+
   it('labels a RawRoute byte response application/octet-stream unless the handler set a Content-Type', async () => {
-    registerRoute({ method: 'GET', path: '/bytes', handler: async (ctx) => ctx.response.send(Buffer.from([1, 2, 3])) });
+    const binary = true;
+    registerRoute({ method: 'GET', path: '/bytes', binary, handler: async (ctx) => ctx.response.send(Buffer.from([1, 2, 3])) });
     registerRoute({
       method: 'GET',
       path: '/png',
+      binary,
       handler: async (ctx) => {
         ctx.response.headers.set('Content-Type', 'image/png');
         ctx.response.send(Buffer.from([1, 2, 3]));
       },
     });
-    registerRoute({ method: 'GET', path: '/json', handler: async (ctx) => ctx.response.send({ a: 1 }) });
+    registerRoute({ method: 'GET', path: '/json', binary, handler: async (ctx) => ctx.response.send({ a: 1 }) });
     registerRoute({
       method: 'GET',
       path: '/json-bytes',
+      binary,
       handler: async (ctx) => {
         // Pre-encoded JSON: an explicit type wins over the byte default.
         ctx.response.headers.set('Content-Type', 'application/json');
         ctx.response.send(Buffer.from('{"a":1}'));
       },
     });
-    registerRoute({ method: 'GET', path: '/boom', handler: async () => { throw new Error('boom'); } });
+    registerRoute({ method: 'GET', path: '/boom', binary, handler: async () => { throw new Error('boom'); } });
 
     const typeOf = async (path: string) =>
       (await invoke({}, makeEvent({ httpMethod: 'GET', path, body: null }))).headers['content-type'];
@@ -678,10 +693,11 @@ describe('createLambdaHandler — RawRoute body handling', () => {
   it('sends a SharedArrayBuffer response as bytes, and a buffer changed after send() does not change the response', async () => {
     const shared = new SharedArrayBuffer(2);
     new Uint8Array(shared).set([0xab, 0xcd]);
-    registerRoute({ method: 'GET', path: '/shared', handler: async (ctx) => ctx.response.send(shared) });
+    registerRoute({ method: 'GET', path: '/shared', binary: true, handler: async (ctx) => ctx.response.send(shared) });
     registerRoute({
       method: 'GET',
       path: '/reused',
+      binary: true,
       handler: async (ctx) => {
         const buf = Buffer.from([1, 2, 3]);
         ctx.response.send(buf);

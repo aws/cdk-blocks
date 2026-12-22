@@ -5,9 +5,10 @@ export type BlocksContext = {
   request: {
     headers: Headers;
     /**
-     * The request body as a stream of the exact bytes the client sent, or
-     * `null` when there is none. Binary bodies (uploads, signed webhooks,
-     * protobuf) arrive unchanged, in local dev and on AWS.
+     * The request body as a stream of bytes, or `null` when there is none. In a
+     * RawRoute with `binary: true`, they are the exact bytes the client sent
+     * (uploads, signed webhooks, protobuf), in local dev and on AWS. Without it,
+     * API Gateway converts a body that isn't UTF-8 text before the Lambda sees it.
      */
     body: ReadableStream<Uint8Array> | null;
     /** The request body parsed as JSON. Works after `body` has been read. */
@@ -74,11 +75,11 @@ export type BlocksContext = {
     headers: Headers;
     status: number;
     /**
-     * Set the response body. In a RawRoute, a string is sent as-is, a
-     * `Buffer`/`Uint8Array`/`ArrayBuffer` (any `ArrayBufferView`) as raw bytes,
-     * and anything else as JSON. Set `Content-Type` yourself; without one, a
-     * byte body is sent as `application/octet-stream` and anything else as
-     * `application/json`.
+     * Set the response body. In a RawRoute, a string is sent as-is and anything
+     * else as JSON, with `application/json` unless you set `Content-Type`. In a
+     * RawRoute with `binary: true`, a `Buffer`/`Uint8Array`/`ArrayBuffer` (any
+     * `ArrayBufferView`) is sent as raw bytes, with `application/octet-stream`
+     * unless you set `Content-Type`.
      */
     send: (body: any) => void;
   };
@@ -208,9 +209,9 @@ export interface ApiNamespaceOptions {
    *
    * The compute also sets the largest request a call can send. A serverless
    * compute (the default) is held to Lambda's 6 MB invoke payload limit, which
-   * counts the body as API Gateway wraps it, base64-encoded (a third larger)
-   * and with the headers, in the event, so the largest body is about 4.5 MB. A
-   * container compute accepts a
+   * counts the body as API Gateway wraps it, with the headers, in the event, so
+   * the largest body is somewhat under 6 MB (about 4.5 MB when the backend has a
+   * RawRoute with `binary: true`). A container compute accepts a
    * 10 MiB body. The dev server applies the limit of the compute each
    * per-namespace path routes to, and the Lambda limit to the bare
    * `/cdk-blocks/api` endpoint, answering a larger call with a 413

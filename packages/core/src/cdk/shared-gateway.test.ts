@@ -153,13 +153,19 @@ describe('createSharedGateway — single shared REST API', () => {
 		});
 	});
 
-	test('passes every payload through as binary so RawRoute bodies keep their bytes', () => {
-		const { stack, compute } = setup('SharedGwBinary');
-		createSharedGateway(stack, { defaultCompute: compute, defaults: BlocksPresets.production });
-
-		Template.fromStack(stack).hasResourceProperties('AWS::ApiGateway::RestApi', {
-			BinaryMediaTypes: ['*/*'],
-		});
+	test('passes payloads as binary only when asked, and redeploys the stage when that changes', () => {
+		const synth = (binaryPayloads: boolean) => {
+			const { stack, compute } = setup('SharedGwBinary');
+			createSharedGateway(stack, { defaultCompute: compute, defaults: BlocksPresets.production, binaryPayloads });
+			return Template.fromStack(stack);
+		};
+		const text = synth(false);
+		const binary = synth(true);
+		text.hasResourceProperties('AWS::ApiGateway::RestApi', { BinaryMediaTypes: Match.absent() });
+		binary.hasResourceProperties('AWS::ApiGateway::RestApi', { BinaryMediaTypes: ['*/*'] });
+		// The stage serves a deployment snapshot: a new setting needs a new deployment.
+		const deploymentId = (t: Template) => Object.keys(t.findResources('AWS::ApiGateway::Deployment'));
+		assert.notDeepStrictEqual(deploymentId(binary), deploymentId(text));
 	});
 
 	test('caps every Lambda integration at API Gateway’s 29s request ceiling', () => {

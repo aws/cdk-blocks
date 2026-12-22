@@ -364,11 +364,13 @@ import { RawRoute } from '${join(__dirname, '..', 'index.js').replace(/\\\\/g, '
 new RawRoute({ id: 'test' }, 'bytes', {
   method: 'GET',
   path: '/bytes',
+  binary: true,
   handler: async (ctx) => { ctx.response.send(new Uint8Array([0x00, 0xff, 0x10, 0x80])); },
 });
 new RawRoute({ id: 'test' }, 'png', {
   method: 'GET',
   path: '/png',
+  binary: true,
   handler: async (ctx) => {
     ctx.response.headers.set('Content-Type', 'image/png');
     ctx.response.send(Buffer.from([0x89, 0x50, 0x4e, 0x47]));
@@ -548,7 +550,7 @@ export const testApi = new ApiNamespace({ id: 'app' }, 'testApi', () => methods(
     assert.strictEqual((await call('strictApi.ok')).status, 200);
   });
 
-  it('holds a call to the request limit of the compute its path routes to', async () => {
+  for (const binaryRoute of [false, true]) it(`holds a call to the request limit of the compute its path routes to (${binaryRoute ? 'with' : 'without'} a binary RawRoute)`, async () => {
     const port = await getAvailablePort();
     tempDir = join(tmpdir(), `dev-rpc-limit-test-${process.pid}-${Date.now()}`);
     mkdirSync(tempDir, { recursive: true });
@@ -557,6 +559,7 @@ export const testApi = new ApiNamespace({ id: 'app' }, 'testApi', () => methods(
     writeFileSync(join(tempDir, 'backend.ts'), `
 import { ApiNamespace } from '${apiModule}';
 import { Scope } from '${scopeModule}';
+import { RawRoute } from '${join(__dirname, '..', 'index.js').replace(/\\/g, '/')}';
 // Shaped like the runtime Compute block: resolve() yields the concrete compute.
 const container = { resolve: () => ({ type: 'container' as const }) };
 const methods = () => ({ size: async (text: string) => text.length });
@@ -565,10 +568,11 @@ export const lambdaApi = new ApiNamespace({ id: 'app' }, 'lambdaApi', () => meth
 export const containerApi = new ApiNamespace({ id: 'app' }, 'containerApi', () => methods(), { compute: container });
 const workers = new Scope('workers', { parent: { id: 'app' }, compute: container });
 export const scopedApi = new ApiNamespace(workers, 'scopedApi', () => methods());
+new RawRoute({ id: 'app' }, 'upload', { method: 'PUT', path: '/upload', binary: ${binaryRoute}, handler: async () => {} });
 `);
     startDevProcess(port);
     const sevenMiB = 'x'.repeat(7 * 1024 * 1024);
-    // Under Lambda's 6 MiB as sent, over it once API Gateway base64-encodes the body.
+    // Under Lambda's 6 MiB as sent, over it once API Gateway base64-encodes the body for a binary route.
     const fiveMiB = 'x'.repeat(5 * 1024 * 1024);
     const call = async (path: string, method: string, text: string) => {
       const response = await fetchWhenReady(`http://127.0.0.1:${port}${path}`, {
@@ -581,7 +585,10 @@ export const scopedApi = new ApiNamespace(workers, 'scopedApi', () => methods())
 
     // A serverless namespace answers a small call and refuses what Lambda would never receive.
     assert.strictEqual((await call('/cdk-blocks/api/lambdaApi', 'lambdaApi.size', 'abc')).result, 3);
-    const refused = await call('/cdk-blocks/api/lambdaApi', 'lambdaApi.size', fiveMiB);
+    if (!binaryRoute) {
+      assert.strictEqual((await call('/cdk-blocks/api/lambdaApi', 'lambdaApi.size', fiveMiB)).result, fiveMiB.length);
+    }
+    const refused = await call('/cdk-blocks/api/lambdaApi', 'lambdaApi.size', binaryRoute ? fiveMiB : sevenMiB);
     assert.strictEqual(refused.error?.code, 413);
     assert.strictEqual(refused.error?.data?.name, 'PayloadTooLarge');
     assert.match(refused.error?.message, /Lambda invoke payload limit/);

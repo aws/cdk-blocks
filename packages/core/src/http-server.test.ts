@@ -360,6 +360,7 @@ function registerRoutes() {
   registerRoute({
     method: 'PUT',
     path: '/bytes-echo',
+    binary: true,
     handler: async (ctx) => {
       ctx.response.send(new Uint8Array(await new Response(ctx.request.body).arrayBuffer()));
     },

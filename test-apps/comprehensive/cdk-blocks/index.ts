@@ -1213,6 +1213,7 @@ new RawRoute(scope, 'ItemsRoute', {
 new RawRoute(scope, 'BinaryEchoRoute', {
   method: 'PUT',
   path: '/binary-echo',
+  binary: true,
   handler: async (context) => {
     const bytes = new Uint8Array(await new Response(context.request.body).arrayBuffer());
     context.response.headers.set('Content-Type', 'application/octet-stream');

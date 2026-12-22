@@ -24,6 +24,7 @@ import { ComputeBase } from './compute/compute.js';
 import type { DefaultComputeFactory } from './compute/default-compute-factory.js';
 import { getConfigLocation } from './config-registry.js';
 import { Scope } from './index.js';
+import { clearRouteRegistry, registerRoute } from '../raw-route.js';
 import { getBlocksRoot, isBlocksBackendRoot } from './root-registry.js';
 import { getVpcContext } from './vpc.js';
 
@@ -153,6 +154,30 @@ describe('synth shape (drop into existing stack)', () => {
 		const template = Template.fromStack(parent);
 		template.hasResourceProperties('AWS::Lambda::Function', {});
 		template.resourceCountIs('AWS::ApiGateway::RestApi', 1);
+	});
+
+	test('only the backend that owns a binary RawRoute gets a binary REST API', async () => {
+		const app = new cdk.App();
+		const parent = new cdk.Stack(app, 'BinaryRouteStack');
+		const handler = async () => {};
+		registerRoute({
+			method: 'PUT',
+			path: '/upload',
+			handler,
+			binary: true,
+			ownerRootId: 'BinaryRouteStack/BackendA',
+		});
+		registerRoute({ method: 'PUT', path: '/text', handler, ownerRootId: 'BinaryRouteStack/BackendB' });
+		try {
+			const a = await makeBackend(parent, 'BackendA', sideEffectBackendPath);
+			const b = await makeBackend(parent, 'BackendB', sideEffectBackendPath);
+			const binaryTypes = (backend: BlocksBackend) =>
+				(backend.gateway.node.defaultChild as cdk.aws_apigateway.CfnRestApi).binaryMediaTypes;
+			assert.deepStrictEqual(binaryTypes(a), ['*/*']);
+			assert.strictEqual(binaryTypes(b), undefined);
+		} finally {
+			clearRouteRegistry();
+		}
 	});
 
 	test('multiple BlocksBackends in the same parent stack do not collide', async () => {

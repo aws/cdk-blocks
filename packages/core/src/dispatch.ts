@@ -201,8 +201,8 @@ export interface DispatchResponse {
   /** `Set-Cookie` values, one per cookie. */
   cookies: string[];
   /**
-   * The body: text, or the raw bytes a RawRoute sent with `send()` (a `Buffer`,
-   * `Uint8Array` or `ArrayBuffer`), which the transport writes unchanged.
+   * The body: text, or the raw bytes a `binary` RawRoute sent with `send()` (a
+   * `Buffer`, `Uint8Array` or `ArrayBuffer`), which the transport writes unchanged.
    */
   body: string | Buffer;
 }
@@ -460,9 +460,11 @@ async function dispatchRawRoute(
   const { text: bodyText, stream: bodyStream } = request.body();
 
   let responseStatus = 200;
-  // No Content-Type yet: one the handler sets is kept; otherwise it is filled
-  // in once the handler returns (octet-stream for a byte body, else JSON).
+  // A `binary` route starts with no Content-Type: one the handler sets is kept;
+  // otherwise it is filled in once the handler returns (octet-stream for a byte
+  // body, else JSON).
   const responseHeaders = new Headers({
+    ...(route.binary ? {} : { 'Content-Type': 'application/json' }),
     ...corsHeaders,
     ...NO_STORE_HEADERS,
   });
@@ -487,7 +489,7 @@ async function dispatchRawRoute(
       set status(code: number) { responseStatus = code; },
       send: (body: any) => {
         responseBody = body;
-        binaryBody = binaryResponseBody(body);
+        if (route.binary) binaryBody = binaryResponseBody(body);
       },
     },
   };
@@ -495,7 +497,7 @@ async function dispatchRawRoute(
   try {
     await runHandler(`${request.method} ${request.path}`, () => route.handler(context));
 
-    if (!responseHeaders.has('Content-Type')) {
+    if (route.binary && !responseHeaders.has('Content-Type')) {
       responseHeaders.set('Content-Type', binaryBody ? 'application/octet-stream' : 'application/json');
     }
     return {
@@ -508,7 +510,7 @@ async function dispatchRawRoute(
   } catch (error: unknown) {
     logHandlerError({ source: 'raw-route', error }, request, 'RawRoute Error:');
     const { status, body } = rawRouteErrorFromCatch(error);
-    if (!responseHeaders.has('Content-Type')) responseHeaders.set('Content-Type', 'application/json');
+    if (route.binary && !responseHeaders.has('Content-Type')) responseHeaders.set('Content-Type', 'application/json');
     return {
       kind: 'raw-route',
       status,
