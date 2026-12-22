@@ -365,15 +365,16 @@ export async function destroy(options: DestroyOptions) {
       // a throttle gets a longer, jittered backoff (see runDestroyWithRetries).
       const clients = await destroyRetryClients(options.projectRoot);
       // Read what the stacks keep BEFORE the delete: once they are gone CloudFormation no longer answers.
+      const inAccount = selection.stacks.filter((stack) => inVerifiedAccount(stack, account));
       const retained = await listRetainedResources(
-        selection.stacks.filter((stack) => inVerifiedAccount(stack, account)).map(({ stackName, region }) => ({ stackName, region: region ?? target.region ?? undefined })),
+        inAccount.map(({ stackName, region }) => ({ stackName, region: region ?? target.region ?? undefined })),
         clients.cfnFor,
       );
       await runDestroyWithRetries(
         productionDestroyDeps(options, cdkEnv, { assemblyDir, stacks: selection.stacks, account }, clients),
       );
 
-      const retainedMessage = retainedResourcesMessage(retained, selection.stacks.map((stack) => stack.stackName).join(', '), {
+      const retainedMessage = retainedResourcesMessage(retained, inAccount.map((stack) => stack.stackName).join(', '), {
         account,
         profile: deploymentClientCredentials(target).profile,
       });
