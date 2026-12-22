@@ -369,38 +369,6 @@ describe('extractMethodTypes — indirect ApiNamespace calls (e.g., auth.createA
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});
-
-	it('does not overwrite methods already found by AST walk', () => {
-		const dir = createTempProject({
-			'tsconfig.json': JSON.stringify({
-				compilerOptions: {
-					target: 'ESNext',
-					module: 'ESNext',
-					moduleResolution: 'bundler',
-					strict: true,
-				},
-			}),
-			'index.ts': `
-				${API_NS_MOCK}
-
-				// new ApiNamespace — AST walk finds this
-				export const api = new ApiNamespace(null, 'api', (context) => ({
-					async greet(name: string) {
-						return { message: 'hello ' + name };
-					},
-				}));
-			`,
-		});
-
-		try {
-			const types = extractMethodTypes(join(dir, 'index.ts'));
-			assert.ok(types.has('api.greet'), 'should find greet');
-			// The AST-walk version should be preserved (it has richer info from the declaration)
-			assert.strictEqual(types.get('api.greet')!.params[0].name, 'name');
-		} finally {
-			rmSync(dir, { recursive: true, force: true });
-		}
-	});
 });
 
 
@@ -1391,25 +1359,14 @@ describe('extractMethodTypes — namespace returned by a factory, then destructu
 			// Each namespace keeps its OWN param type under a distinct qualified key.
 			assert.strictEqual((types.get('widgets.create')?.params[0].schema as any)?.type, 'string');
 			assert.strictEqual((types.get('subscriptions.create')?.params[0].schema as any)?.type, 'number');
-			// The first-pass AST walk still emits a lingering bare `create` for the
-			// factory namespace, but it never overrides a qualified key: the
-			// direct namespace's qualified `widgets.create` is unaffected above, and
-			// `generate-spec` prefers the qualified key (see the collision test in
-			// generate-spec.test.ts, which asserts this end-to-end in the output).
-			// So the bare entry can't reintroduce the #445 cross-assignment here. Assert
-			// the documented lingering-bare-key behavior directly: a bare `create` key is
-			// still emitted by the first-pass walk (rather than re-asserting the qualified
-			// `widgets.create` type, which is unchanged from above).
-			assert.strictEqual(types.has('create'), true);
+			assert.ok(!types.has('create'), 'no bare key another namespace could take');
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});
 
 	it('attributes an array/tuple-destructured factory namespace to its binding name (#552)', () => {
-		// `const [ns] = factory()` is now attributed to `ns` (was a documented boundary
-		// that fell through to the bare key). The recursive binding-pattern walk resolves
-		// the tuple element's type via the checker.
+		// `const [ns] = factory()`: the checker resolves the exported binding to the tuple element's type.
 		const dir = createTempProject({
 			'tsconfig.json': JSON.stringify({
 				compilerOptions: { target: 'ESNext', module: 'ESNext', moduleResolution: 'bundler', strict: true },
@@ -1445,7 +1402,6 @@ describe('extractMethodTypes — namespace returned by a factory, then destructu
 	});
 
 	it('attributes a nested-destructured factory namespace to its leaf binding name (#552)', () => {
-		// `const { group: { nestedNs } } = factory()` recurses to the leaf `nestedNs`.
 		const dir = createTempProject({
 			'tsconfig.json': JSON.stringify({
 				compilerOptions: { target: 'ESNext', module: 'ESNext', moduleResolution: 'bundler', strict: true },
@@ -1481,7 +1437,7 @@ describe('extractMethodTypes — namespace returned by a factory, then destructu
 
 	it('skips a rest binding so it adds no noise keys, still attributing the real namespace (#552)', () => {
 		// `const [first, ...rest] = factory()` — `rest` is an array whose members carry
-		// call signatures (push/map/…); the walk must skip it (it's never a namespace)
+		// call signatures (push/map/…); it is skipped (it's never a namespace)
 		// rather than emit `rest.push`-style keys.
 		const dir = createTempProject({
 			'tsconfig.json': JSON.stringify({
@@ -1521,10 +1477,8 @@ describe('extractMethodTypes — namespace returned by a factory, then destructu
 	});
 
 	it('attributes a renamed object binding to the LOCAL name (#552 — locks the rename path)', () => {
-		// `const { widgets: w } = factory()` binds `w` reading property `widgets`. The
-		// recursive leaf resolution resolves `w`'s destructured type via the checker, so
-		// the namespace keys under the local name `w` — locking the rename semantics the
-		// deleted explicit `element.propertyName` code used to handle.
+		// `const { widgets: w } = factory()` binds `w` reading property `widgets`, and
+		// `w` is what the module exports and the app serves.
 		const dir = createTempProject({
 			'tsconfig.json': JSON.stringify({
 				compilerOptions: { target: 'ESNext', module: 'ESNext', moduleResolution: 'bundler', strict: true },
@@ -1559,8 +1513,7 @@ describe('extractMethodTypes — namespace returned by a factory, then destructu
 
 	it('attributes BOTH namespaces of a colliding-method tuple, dropping neither (#552 → the #445 class)', () => {
 		// The motivating case: a factory returns a tuple of namespaces that share a
-		// method name. Before #552 both `create`s landed on the bare `create` key and
-		// the #445 cross-assignment could drop/mis-schema one. Now each is qualified.
+		// method name, each of which keeps its own types.
 		const dir = createTempProject({
 			'tsconfig.json': JSON.stringify({
 				compilerOptions: { target: 'ESNext', module: 'ESNext', moduleResolution: 'bundler', strict: true },
@@ -1985,6 +1938,127 @@ describe('extractMethodTypes — the exports of the entry module', () => {
 			new Set(['orders']),
 		);
 		assert.deepStrictEqual([...types.keys()], ['orders.place']);
+	});
+
+	// Core types a namespace as `AsyncAPI<T>`, whose methods are `(...args: A) => Promise<Awaited<R>>`:
+	// what that type leaves out is read from the method as written.
+	const CORE_NS = `
+		type AsyncAPI<T> = {
+			[K in keyof T]: T[K] extends (...args: infer A) => infer R ? (...args: A) => Promise<Awaited<R>> : never;
+		};
+		interface ApiNamespaceConstructor {
+			new <T extends { [K in keyof T]: (...args: any[]) => any }>(scope: null, name: string, handler: (ctx: any) => T): AsyncAPI<T>;
+		}
+		const ApiNamespace: ApiNamespaceConstructor = class {} as any;
+	`;
+
+	it('describes the parameters of an `AsyncAPI<T>` method as the source writes them', () => {
+		const types = typesOf({
+			'index.ts': `${CORE_NS}
+				type Mode = { kind: 'fast'; level: number } | { kind: 'safe' };
+				interface Page { cursor: string; size?: number }
+				export const api = new ApiNamespace(null, 'api', () => ({
+					async defaults(id: string, limit: number = 5, mode: Mode = { kind: 'safe' }): Promise<Mode> { return mode; },
+					async destructured({ cursor, size }: Page, [x]: [number]): Promise<void> {},
+					async tag(name: string, ...labels: string[]): Promise<void> {},
+					async list(...ids: string[]): Promise<void> {},
+					async echo<T>(value: T): Promise<T> { return value; },
+				}));
+			`,
+		});
+		const params = (method: string) =>
+			types
+				.get(`api.${method}`)
+				?.params.map((p) => [p.name, p.required, p.schema.type ?? p.schema['x-blocks-type-name']]);
+		assert.deepStrictEqual(params('defaults'), [
+			['id', true, 'string'],
+			['limit', false, 'number'],
+			['mode', false, 'Mode'],
+		]);
+		assert.strictEqual(types.get('api.defaults')?.returnType['x-blocks-type-name'], 'Mode');
+		assert.deepStrictEqual(params('destructured'), [
+			['{ cursor, size }', true, 'object'],
+			['[x]', true, 'array'],
+		]);
+		assert.strictEqual(types.get('api.destructured')?.params[0]?.schema.title, 'Page');
+		assert.deepStrictEqual(params('tag'), [
+			['name', true, 'string'],
+			['labels', true, 'array'],
+		]);
+		assert.match(types.get('api.tag')?.paramWarnings?.join('\n') ?? '', /tag\(\.\.\.labels\).*nested array/);
+		assert.deepStrictEqual(params('list'), [['ids', true, 'array']]);
+		assert.match(types.get('api.list')?.paramWarnings?.join('\n') ?? '', /list\(\.\.\.ids\).*nested array/);
+		assert.deepStrictEqual(params('echo'), [['value', true, 'unknown']]);
+	});
+
+	it('describes every method of a handler that returns one of several objects, tags included', () => {
+		const types = typesOf({
+			'index.ts': `${CORE_NS}
+				declare const admin: boolean;
+				export const api = new ApiNamespace(null, 'api', () => {
+					if (admin) {
+						return {
+							async purge(count: number): Promise<number> { return count; },
+							/** @blocksSkipCodegen */
+							async dump(): Promise<void> {},
+						};
+					}
+					return { async read(id: string): Promise<string> { return id; } };
+				});
+			`,
+		});
+		assert.deepStrictEqual(paramTypes(types.get('api.purge')), [['count', 'number']]);
+		assert.deepStrictEqual(paramTypes(types.get('api.read')), [['id', 'string']]);
+		assert.strictEqual(types.get('api.dump')?.skipCodegen, true);
+	});
+
+	it('describes a method whose name starts with an underscore on a namespace a helper returns', () => {
+		const types = typesOf({
+			'index.ts': `${CORE_NS}
+				const make = () => new ApiNamespace(null, 'api', () => ({
+					async _reset(count: number): Promise<number> { return count; },
+				}));
+				export const api = make();
+			`,
+		});
+		assert.deepStrictEqual(paramTypes(types.get('api._reset')), [['count', 'number']]);
+	});
+
+	it('keeps the types of a namespace whose constructor call has a type error, or does not resolve', () => {
+		const broken = typesOf({
+			'index.ts': `${CORE_NS}
+				declare const enabled: boolean;
+				export const api = new ApiNamespace(null, 'api', () => ({
+					async ping(count: number): Promise<number> { return count; },
+					version: 1,
+				}));
+				export const support = enabled ? new ApiNamespace(42, 'support', () => ({
+					async open(id: string): Promise<string> { return id; },
+				})) : undefined;
+			`,
+		});
+		assert.deepStrictEqual(paramTypes(broken.get('api.ping')), [['count', 'number']]);
+		assert.deepStrictEqual(paramTypes(broken.get('support.open')), [['id', 'string']]);
+		const unresolved = typesOf({
+			'index.ts': `
+				import { ApiNamespace } from './missing.js';
+				export const api = new ApiNamespace(null, 'api', () => ({
+					async ping(count: number): Promise<number> { return count; },
+				}));
+			`,
+		});
+		assert.deepStrictEqual(paramTypes(unresolved.get('api.ping')), [['count', 'number']]);
+	});
+
+	it('leaves out a namespace that is not exported', () => {
+		const types = typesOf({
+			'index.ts': `${API_NS_MOCK}
+				const hidden = new ApiNamespace(null, 'hidden', () => ({ async place(count: number): Promise<number> { return count; } }));
+				declare const untyped: any;
+				export { untyped as orders };
+			`,
+		});
+		assert.deepStrictEqual([...types.keys()], []);
 	});
 
 	it('throws, rather than returning no types, when the entry is not part of the program', () => {

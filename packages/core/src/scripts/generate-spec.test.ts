@@ -908,7 +908,6 @@ describe('generateSpec — a namespace the entry re-exports from another file', 
 			`
 				${NS_MOCK}
 				declare const remote: any;
-				// Built behind a helper, so its methods are also filed under their bare name.
 				function makeTools() {
 					return new ApiNamespace(null, 'tools', () => ({
 						async place(count: number): Promise<number> { return count; },
