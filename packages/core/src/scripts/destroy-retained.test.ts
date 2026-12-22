@@ -61,6 +61,38 @@ describe('listRetainedResources', () => {
     assert.deepStrictEqual(retained, [{ type: 'AWS::S3::Bucket', physicalId: 'logs-bucket', region: undefined }]);
   });
 
+  it('skips custom resources that carry Retain only to skip their delete handler', async () => {
+    const cfnFor = fakeCfn({
+      app: {
+        template: {
+          Resources: {
+            Deploy: { Type: 'Custom::CDKBucketDeployment', DeletionPolicy: 'Retain' },
+            Seed: { Type: 'AWS::CloudFormation::CustomResource', DeletionPolicy: 'Retain' },
+            Todos: { Type: 'AWS::DynamoDB::Table', DeletionPolicy: 'Retain' },
+          },
+        },
+        resources: [
+          { LogicalResourceId: 'Deploy', PhysicalResourceId: 'deploy-1', ResourceType: 'Custom::CDKBucketDeployment' },
+          { LogicalResourceId: 'Seed', PhysicalResourceId: 'seed-1', ResourceType: 'AWS::CloudFormation::CustomResource' },
+          { LogicalResourceId: 'Todos', PhysicalResourceId: 'app-todos', ResourceType: 'AWS::DynamoDB::Table' },
+        ],
+      },
+    });
+    const retained = await listRetainedResources([{ stackName: 'app', region: undefined }], cfnFor);
+    assert.deepStrictEqual(retained.map((resource) => resource.physicalId), ['app-todos']);
+  });
+
+  it('also lists a resource with RetainExceptOnCreate', async () => {
+    const cfnFor = fakeCfn({
+      app: {
+        template: { Resources: { Todos: { Type: 'AWS::DynamoDB::Table', DeletionPolicy: 'RetainExceptOnCreate' } } },
+        resources: [{ LogicalResourceId: 'Todos', PhysicalResourceId: 'app-todos', ResourceType: 'AWS::DynamoDB::Table' }],
+      },
+    });
+    const retained = await listRetainedResources([{ stackName: 'app', region: undefined }], cfnFor);
+    assert.deepStrictEqual(retained.map((resource) => resource.physicalId), ['app-todos']);
+  });
+
   it('returns nothing, without throwing, for a stack it cannot read', async () => {
     assert.deepStrictEqual(await listRetainedResources([{ stackName: 'gone', region: undefined }], fakeCfn({})), []);
   });
@@ -69,6 +101,28 @@ describe('listRetainedResources', () => {
 describe('retainedResourcesMessage', () => {
   it('is empty when nothing was retained', () => {
     assert.strictEqual(retainedResourcesMessage([], 'app'), '');
+  });
+
+  it('names the account, and carries the profile the destroy used on every command', () => {
+    const retained = [{ type: 'AWS::DynamoDB::Table', physicalId: 'app-todos', region: 'us-west-2' }];
+    const withProfile = retainedResourcesMessage(retained, 'app-prod', { account: '123456789012', profile: 'work' });
+    assert.match(withProfile, /account 123456789012 through the profile the destroy used/);
+    const commands = withProfile.split('\n').filter((line) => line.trim().startsWith('aws '));
+    assert.strictEqual(commands.length, 3);
+    for (const command of commands) assert.match(command, / --region us-west-2 --profile work$/);
+
+    const withoutProfile = retainedResourcesMessage(retained, 'app-prod', { account: '123456789012' });
+    assert.match(withoutProfile, /in account 123456789012: run these with credentials for that account/);
+    assert.doesNotMatch(withoutProfile, /--profile/);
+  });
+
+  it('prints a placeholder for a profile name a shell could interpret', () => {
+    const message = retainedResourcesMessage([{ type: 'AWS::Logs::LogGroup', physicalId: 'lg', region: undefined }], 'app-prod', {
+      account: '123456789012',
+      profile: 'a b$(x)',
+    });
+    assert.match(message, /--profile <profile>/);
+    assert.doesNotMatch(message, /\$\(x\)/);
   });
 
   it('names each resource and how to delete it', () => {
