@@ -39,8 +39,6 @@ export interface ContractCase {
 	value: unknown;
 	/** Who refuses the value with `ValidationFailed`: the block, before any request, or SSM. */
 	refusedBy?: 'block' | 'ssm';
-	/** Why the expected outcome is not certain yet: no run against real SSM has confirmed it. */
-	unconfirmed?: string;
 }
 
 const circular: Record<string, unknown> = {};
@@ -60,15 +58,12 @@ export const CONTRACT_CASES: readonly ContractCase[] = [
 	{ label: 'a value of 4097 characters', setting: 'plain', value: 'a'.repeat(4095), refusedBy: 'block' },
 	{ label: 'a secret value of 4096 characters', setting: 'secret', value: 'a'.repeat(4094) },
 	{ label: 'a secret value of 4097 characters', setting: 'secret', value: 'a'.repeat(4095), refusedBy: 'ssm' },
-	...(['plain', 'secret'] as const).map(
-		(setting): ContractCase => ({
-			label: `multibyte text under 4096 characters and over 4096 bytes (${setting})`,
-			setting,
-			value: '語'.repeat(1390),
-			unconfirmed:
-				'The SSM documentation gives the limit as 4 KB. Issue #1193 observed that SSM stores the value.',
-		}),
-	),
+	// SSM counts UTF-16 code units, so an emoji is two characters. A secret is also limited in bytes.
+	{ label: 'multibyte text of 4096 characters', setting: 'plain', value: '語'.repeat(4094) },
+	{ label: 'emoji of 4096 UTF-16 code units', setting: 'plain', value: '😀'.repeat(2047) },
+	{ label: 'emoji of 4098 UTF-16 code units', setting: 'plain', value: '😀'.repeat(2048), refusedBy: 'block' },
+	{ label: 'a multibyte secret of 4096 bytes', setting: 'secret', value: `${'語'.repeat(1364)}aa` },
+	{ label: 'a multibyte secret of 4097 bytes', setting: 'secret', value: '語'.repeat(1365), refusedBy: 'ssm' },
 
 	// Double braces, which SSM reserves for references to other parameters
 	{ label: 'text in single braces', setting: 'plain', value: 'a{b}c' },
@@ -76,12 +71,7 @@ export const CONTRACT_CASES: readonly ContractCase[] = [
 	{ label: 'text in double braces in a secret', setting: 'secret', value: 'a{{b}}', refusedBy: 'ssm' },
 	{ label: 'empty double braces', setting: 'plain', value: '{{}}', refusedBy: 'ssm' },
 	{ label: 'a reference inside an object', setting: 'plain', value: { url: '{{ssm:/app/url}}' }, refusedBy: 'ssm' },
-	{
-		label: 'double braces that are not closed',
-		setting: 'plain',
-		value: 'a{{b',
-		unconfirmed: 'The SSM documentation only names values wrapped in double braces.',
-	},
+	{ label: 'double braces that are not closed', setting: 'plain', value: 'a{{b' },
 
 	// Schema
 	{ label: 'a schema-valid value', setting: 'schema', value: 'ok-next' },

@@ -22,6 +22,7 @@ import type { AppSettingOptions } from './types.js';
 import {
 	assertSecretValueNotEmpty,
 	assertValueWithinSizeLimit,
+	MAX_SECRET_BYTES,
 	MAX_VALUE_CHARACTERS,
 	serializeValue,
 } from './validation.js';
@@ -158,8 +159,9 @@ function toAppSettingError(error: unknown, operation: 'get' | 'put', parameterNa
 	if (operation === 'put' && ssmName === 'ValidationException') {
 		return withCause(
 			AppSettingErrors.ValidationFailed,
-			`SSM rejected the value for parameter "${parameterName}". Its JSON form can have at most ` +
-				`${MAX_VALUE_CHARACTERS} characters in the standard tier, and cannot contain a "{{...}}" expression`,
+			`SSM rejected the value for parameter "${parameterName}". In the standard tier its JSON form can have at ` +
+				`most ${MAX_VALUE_CHARACTERS} characters, or ${MAX_SECRET_BYTES} bytes of UTF-8 for a secret, and it ` +
+				'cannot contain a "{{...}}" expression',
 			error,
 		);
 	}

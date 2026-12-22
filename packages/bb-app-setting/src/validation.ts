@@ -116,10 +116,13 @@ export function assertSecretValueNotEmpty(value: unknown, isSecret: boolean): vo
 /**
  * SSM standard-tier parameter value limit.
  *
- * The documentation gives it as 4 KB, but SSM was observed to store multibyte text of more than 4,096
- * bytes, and its error message counts characters. Counted as JavaScript does (UTF-16 code units).
+ * The documentation gives it as 4 KB, but SSM counts characters as JavaScript does (UTF-16 code units):
+ * it stores multibyte text of more than 4,096 bytes, and an emoji counts as two.
  */
 export const MAX_VALUE_CHARACTERS = 4096;
+
+/** The limit an encrypted (`SecureString`) standard-tier value has as well, in bytes of UTF-8. */
+export const MAX_SECRET_BYTES = 4096;
 
 /**
  * Serialize a value for storage, rejecting values with no JSON representation.

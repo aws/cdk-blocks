@@ -72,7 +72,7 @@ When `options.schema` is provided (any `StandardSchemaV1` implementation — Zod
 
 The size limit is 4,096 characters of the **JSON-encoded** value, the limit of the SSM standard tier. Because `JSON.stringify()` adds overhead (e.g. 2 characters for string quotes, escaping for special characters), the effective payload capacity is slightly less. For a non-secret value, `assertValueWithinSizeLimit()` in `src/validation.ts` checks it after schema validation and before the request: an account whose default parameter tier is not standard would otherwise store the value as an advanced parameter, which is charged. A secret value is left to SSM, so on such an account it can be longer.
 
-SSM documents the limit as 4 KB, but it was observed to store multibyte text of more than 4,096 bytes ([issue #1193](https://github.com/aws/cdk-blocks/issues/1193)), and its error message counts characters. The block counts UTF-16 code units. Whether SSM counts a character outside the Basic Multilingual Plane (an emoji) as one or two needs a check in a sandbox.
+SSM documents the limit as 4 KB. Checked against real SSM: a `String` value can have 4,096 UTF-16 code units whatever its size in bytes (an emoji counts as two), and a `SecureString` value can also have at most 4,096 bytes of UTF-8. Over the byte limit SSM answers `ValidationException` with the message `UnknownError`.
 
 Before the size check, `serializeValue()` in `src/validation.ts` encodes the value. A value with no JSON representation (`JSON.stringify()` returns `undefined` for `undefined`, functions and symbols, and throws for bigints and circular objects) throws `ValidationFailedException` with a fixed message, for secret and non-secret settings alike, so nothing is written and no raw `TypeError` reaches the caller.
 
@@ -90,7 +90,7 @@ The local and AWS entries run the same code. `src/runtime.ts` builds the request
 - `secret: true` behaves identically to non-secret (no encryption locally); `kmsKeyArn` is ignored by the fake.
 - The SDK is loaded on the first `get()` or `put()`. Loading it with the block would add about 60 ms to the 95 ms the local entry takes to import.
 
-`src/test-support/contract.ts` is one table of what `put()` accepts and refuses. `src/parity.test.ts` runs it through both entries over the fake, and the comprehensive test app runs it over the API, against real SSM in a sandbox. Cases marked `unconfirmed` have not had a sandbox run yet: multibyte text over 4,096 bytes, where the documentation and the observed behavior disagree, and an opening `{{` that is never closed.
+`src/test-support/contract.ts` is one table of what `put()` accepts and refuses. `src/parity.test.ts` runs it through both entries over the fake, and the comprehensive test app runs it over the API, against real SSM in a sandbox.
 
 ### Mock vs AWS Behavior Differences
 
@@ -98,7 +98,7 @@ The local and AWS entries run the same code. `src/runtime.ts` builds the request
 |------------|--------|------------|
 | Concurrent writes to one setting | Several `put()` calls on one setting at the same moment all succeed locally. On AWS all but one can fail with `TooManyUpdates`, which is thrown unchanged (a client gets a nameless 500) | Write a setting from one place, or retry on the server when the error's `name` is `TooManyUpdates`. Tests can make the fake give this answer (`FakeSsm.failNext()`) |
 | `fromExisting()` does not see a local setting that creates the same parameter name | On AWS both read and write one parameter. Locally each has its own value | Local values are keyed by `fullId`, which the settings file and the dashboard rely on. Set the value under the `fromExisting()` setting's own `fullId` |
-| Account default parameter tier | The fake is always standard tier. An account with an Advanced or Intelligent-Tiering default stores a secret value over 4,096 characters as an advanced parameter (up to 8 KB, charged) | Keep secret values within 4,096 characters |
+| Account default parameter tier | The fake is always standard tier. An account with an Advanced or Intelligent-Tiering default stores a secret value over the standard limit as an advanced parameter (up to 8 KB, charged) | Keep secret values within 4,096 bytes |
 | Initial values are not checked | A `value` with a `{{...}}` expression is stored locally, and fails the deploy | None. The deploy names the parameter |
 | No KMS encryption for secrets | Secret values stored in plaintext on disk | Acceptable for local dev — real credentials should not be used in mock mode. Document the gap. |
 | No SSM parameter versioning | Local overwrites are not versioned | No mitigation — versioning is not exposed in the API surface |

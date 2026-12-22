@@ -25,7 +25,7 @@ import type {
 	PutParameterCommandOutput,
 } from '@aws-sdk/client-ssm';
 import type { SsmClient } from './runtime.js';
-import { MAX_VALUE_CHARACTERS } from './validation.js';
+import { MAX_SECRET_BYTES, MAX_VALUE_CHARACTERS } from './validation.js';
 
 /**
  * The SSM client of one local setting. It knows one parameter: the setting's own name, held in the
@@ -75,8 +75,8 @@ export class FakeSsm implements SsmClient {
 		}
 
 		// The only caller is AppSettingRuntime.put(), so the value is JSON text.
-		const { Value = '' } = command.input;
-		const rejection = rejectionOf(Value);
+		const { Value = '', Type } = command.input;
+		const rejection = rejectionOf(Value, Type === 'SecureString');
 		if (rejection) throw new ValidationException({ message: rejection, $metadata: { httpStatusCode: 400 } });
 		updateLocalEntries(this.#dataDir(), (files) => files.open().setJson(key, Value));
 		return { Tier: 'Standard', $metadata: { httpStatusCode: 200 } };
@@ -95,14 +95,16 @@ export class FakeSsm implements SsmClient {
 }
 
 /** Why SSM refuses a value, in SSM's words, or `undefined` when it stores the value. */
-function rejectionOf(value: string): string | undefined {
+function rejectionOf(value: string, encrypted: boolean): string | undefined {
 	const braces = value.indexOf('{{');
 	if (braces !== -1 && value.includes('}}', braces + 2)) {
 		return "A parameter value can't reference or nest another parameter.";
 	}
-	// Characters, although the documentation says 4 KB: SSM stores multibyte text of more than 4,096 bytes.
+	// Characters, although the documentation says 4 KB: SSM stores plain multibyte text of more than 4,096 bytes.
 	if (value.length > MAX_VALUE_CHARACTERS) {
 		return `Standard tier parameters support a maximum parameter value of ${MAX_VALUE_CHARACTERS} characters.`;
 	}
+	// An encrypted value also has a limit in bytes. SSM gives no reason when it is exceeded.
+	if (encrypted && Buffer.byteLength(value) > MAX_SECRET_BYTES) return 'UnknownError';
 	return undefined;
 }

@@ -102,7 +102,7 @@ export class AppSetting<T = string> extends Scope {
 	 * @param value - The new value to store.
 	 * @throws {AppSettingErrors.ValidationFailed} If schema validation fails, the value has no JSON representation (e.g. `undefined`, a function, a bigint), or the value exceeds 4 KB (4,096 characters of JSON).
 	 *   Also if the value contains a double-brace expression (`{{...}}`), which SSM reserves for parameter references,
-	 *   or a `secret: true` value is longer than the account's default parameter tier allows (4,096 characters in the standard tier).
+	 *   or a `secret: true` value is longer than the account's default parameter tier allows (4,096 bytes of UTF-8 in the standard tier).
 	 *   Also if a `secret: true` setting is given an empty string, which `get()` would refuse.
 	 *
 	 * @example
