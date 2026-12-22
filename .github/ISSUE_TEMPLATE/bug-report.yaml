@@ -26,7 +26,6 @@ body:
       options:
         - "@aws-cdk-blocks/core"
         - "aws-cdk-blocks"
-        - "@aws-cdk-blocks/foundations"
         - "@aws-cdk-blocks/create-blocks-app"
         - "Building Block: auth"
         - "Building Block: data"

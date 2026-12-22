@@ -23,7 +23,6 @@ import { fileURLToPath } from 'node:url';
  */
 export const EXCLUDED = new Set([
 	'blocks',
-	'foundations',
 	'create-blocks-app',
 	'create-block',
 	'bb-lambda-compute',
