@@ -136,6 +136,18 @@ void describe('HostingConstruct — SPA mode', () => {
     // A user SSR Lambda would have a Function URL resource
     template.resourceCountIs('AWS::Lambda::Url', 0);
   });
+
+  void it('adds a synth warning for each warning in the manifest', () => {
+    const stack = createStack();
+    new HostingConstruct(stack, 'Hosting', {
+      manifest: {
+        ...spaManifest(createStaticDir()),
+        warnings: [{ id: '@aws-cdk-blocks/hosting:NextVersionUnsupported', message: 'next@15.5.7 is outside the range' }],
+      },
+    });
+
+    Annotations.fromStack(stack).hasWarning('/TestStack/Hosting', Match.stringLikeRegexp('next@15\\.5\\.7 is outside the range'));
+  });
 });
 
 // ================================================================

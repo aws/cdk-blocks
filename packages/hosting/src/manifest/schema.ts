@@ -218,6 +218,9 @@ export const deployManifestSchema = z
       )
       .refine((v) => !v.endsWith('/'), 'basePath must not end with /')
       .optional(),
+    warnings: z
+      .array(z.object({ id: z.string().min(1), message: z.string().min(1) }))
+      .optional(),
   })
   .superRefine((data, ctx) => {
     // Validate route targets reference existing compute resources or reserved targets

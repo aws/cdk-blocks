@@ -871,8 +871,13 @@ npm install --save-dev @opennextjs/aws@~4.1.14
   `@opennextjs/aws@4.1.14` and prints a warning.
 - OpenNext declares the Next.js versions it supports as a `next` peer range
   (4.1.14: `>=15.5.28 <16 || >=16.4.1`). When your `next` version is outside
-  it, the build prints a warning. Upgrade `next` within its major version to
-  one that range accepts.
+  it, synth prints the warning `@aws-cdk-blocks/hosting:NextVersionUnsupported`.
+  Upgrade `next` within its major version to one that range accepts.
+- Next.js 16.5 is inside that range but doesn't build before OpenNext 4.2.2,
+  which the adapter isn't verified against yet. Stay on Next.js 16.4
+  (`npm install next@~16.4.3`).
+- If the OpenNext build fails with an unsupported `next` version, the error
+  names it as the likely cause.
 
 ### Edge routes (`runtime = 'edge'`)
 
