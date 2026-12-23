@@ -45,8 +45,11 @@ export function validateDelaySeconds(delaySeconds: number | undefined): void {
  * `ValidationFailed` error before anything is queued. Nested `undefined` and
  * function values are dropped by `JSON.stringify` as usual and stay accepted.
  *
+ * Check the actual serialized body against the Unicode ranges SQS accepts.
+ * This preserves JSON-escaped characters and rejects unsupported literal code points.
+ *
  * @returns The serialized payload.
- * @throws {AsyncJobErrors.ValidationFailed} If the payload cannot be encoded as JSON.
+ * @throws {AsyncJobErrors.ValidationFailed} If the payload cannot be encoded as JSON or the serialized body contains a character SQS rejects.
  */
 export function serializePayload(payload: unknown): string {
 	let serialized: string | undefined;
@@ -72,6 +75,11 @@ export function serializePayload(payload: unknown): string {
 				? 'Payload is not JSON-serializable: its toJSON() returned undefined'
 				: `Payload is not JSON-serializable: a value of type ${typeof payload} has no JSON representation`,
 		);
+	}
+	// SQS accepts XML-compatible Unicode characters. The u flag treats a valid
+	// surrogate pair as a single supplementary code point.
+	if (/[^\t\n\r\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/u.test(serialized)) {
+		throw blocksError(AsyncJobErrors.ValidationFailed, 'Payload contains a character that Amazon SQS does not allow in a message body');
 	}
 	return serialized;
 }
