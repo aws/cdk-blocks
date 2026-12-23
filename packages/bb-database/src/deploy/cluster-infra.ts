@@ -317,6 +317,12 @@ export function migrationProvider(
 		isCompleteHandler: functions[1],
 		queryInterval: cdk.Duration.seconds(MIGRATION_POLL_INTERVAL_SECONDS),
 		totalTimeout: cdk.Duration.minutes(MIGRATION_TOTAL_TIMEOUT_MINUTES),
+		// The provider's own framework Lambdas (onEvent, isComplete, onTimeout): without a log group Lambda
+		// creates `/aws/lambda/<fn>` with no retention.
+		logGroup: new LogGroup(owner, 'MigrationProviderLogs', {
+			retention: owner.defaults.logRetention,
+			removalPolicy: cdk.RemovalPolicy.DESTROY,
+		}),
 	});
 	scopeProviderWaiterTrust(provider);
 	return { functions, provider };

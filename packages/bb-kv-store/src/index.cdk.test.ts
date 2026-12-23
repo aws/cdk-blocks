@@ -394,6 +394,28 @@ test('CDK: GSI manager Lambda log groups adopt defaults.logRetention', () => {
 	assert.ok(groups.some((g) => g.Properties.RetentionInDays === 7));
 });
 
+test('CDK: the GSI provider framework Lambdas log to a log group with defaults.logRetention', () => {
+	const resources = gsiTemplate(BlocksPresets.sandbox);
+	const logGroups = Object.fromEntries(Object.entries(resources).filter(([, r]) => r.Type === 'AWS::Logs::LogGroup'));
+	for (const [id, group] of Object.entries(logGroups)) {
+		assert.ok(group.Properties?.RetentionInDays, `log group ${id} has no RetentionInDays`);
+	}
+	// Without an explicit log group, Lambda creates `/aws/lambda/<fn>` on first
+	// invoke with no retention, so the provider's own logs would never expire.
+	const framework = Object.entries(resources).filter(
+		([, r]) =>
+			r.Type === 'AWS::Lambda::Function' &&
+			String(r.Properties?.Description ?? '').startsWith('AWS CDK resource provider framework'),
+	);
+	// onEvent, isComplete and onTimeout.
+	assert.strictEqual(framework.length, 3);
+	for (const [id, fn] of framework) {
+		const ref = fn.Properties?.LoggingConfig?.LogGroup?.Ref;
+		assert.ok(ref, `provider framework function ${id} has no LoggingConfig.LogGroup`);
+		assert.strictEqual(logGroups[ref]?.Properties?.RetentionInDays, 7, `${id} logs to ${ref}`);
+	}
+});
+
 test('CDK: the GSI provider waiter state machine role trusts Step Functions with aws:SourceAccount and aws:SourceArn', () => {
 	const { stack, parent } = setup();
 	new KVStore(parent, 'users', {

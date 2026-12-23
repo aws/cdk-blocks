@@ -327,6 +327,12 @@ function registerSecret(stack: cdk.Stack, parameterName: string, logRetention: R
 
 	const provider = new cr.Provider(stack, 'BlocksSecretProvider', {
 		onEventHandler: secretInitFn,
+		// The provider's own framework Lambda, likewise: without a log group
+		// Lambda creates `/aws/lambda/<fn>` with no retention.
+		logGroup: new LogGroup(stack, 'BlocksSecretProviderLogs', {
+			retention: logRetention,
+			removalPolicy: cdk.RemovalPolicy.DESTROY,
+		}),
 	});
 
 	new cdk.CustomResource(stack, SECRETS_BULK_CONSTRUCT_ID, {

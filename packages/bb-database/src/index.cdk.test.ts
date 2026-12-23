@@ -74,6 +74,29 @@ describe('Database (CDK)', () => {
 		assert.deepStrictEqual(db.cluster, { kind: 'dsql', id: 'default' });
 	});
 
+	test('the migration provider framework Lambdas log to a log group with defaults.logRetention', () => {
+		const { stack, parent } = setup(BlocksPresets.sandbox);
+		new Database(parent, 'db');
+		const template = Template.fromStack(stack);
+		const logGroups = template.findResources('AWS::Logs::LogGroup');
+		for (const [id, group] of Object.entries(logGroups)) {
+			assert.ok(group.Properties?.RetentionInDays, `log group ${id} has no RetentionInDays`);
+		}
+		// Without an explicit log group, Lambda creates `/aws/lambda/<fn>` on first
+		// invoke with no retention, so the provider's own logs would never expire.
+		const framework = Object.entries(template.findResources('AWS::Lambda::Function')).filter(([, fn]) =>
+			String(fn.Properties?.Description ?? '').startsWith('AWS CDK resource provider framework'),
+		);
+		// onEvent, isComplete and onTimeout.
+		assert.strictEqual(framework.length, 3);
+		for (const [id, fn] of framework) {
+			const ref = fn.Properties?.LoggingConfig?.LogGroup?.Ref;
+			assert.ok(ref, `provider framework function ${id} has no LoggingConfig.LogGroup`);
+			assert.strictEqual(logGroups[ref]?.Properties?.RetentionInDays, 7, `${id} logs to ${ref}`);
+			assert.strictEqual(logGroups[ref]?.DeletionPolicy, 'Delete', `${ref} is not deleted with the stack`);
+		}
+	});
+
 	test('production defaults retain the cluster with deletion protection', () => {
 		const { stack, parent } = setup(BlocksPresets.production);
 		new Database(parent, 'db');

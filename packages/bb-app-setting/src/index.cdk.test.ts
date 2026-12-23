@@ -53,6 +53,28 @@ test('CDK: the secret-init Lambda log group adopts defaults.logRetention', () =>
 	template.hasResourceProperties('AWS::Logs::LogGroup', { RetentionInDays: 7 });
 });
 
+test('CDK: the secret provider framework Lambda logs to a log group with defaults.logRetention', () => {
+	const { stack, parent } = setup(BlocksPresets.sandbox, 'SecretProviderRetentionStack');
+	new AppSetting(parent, 'my-secret', { secret: true, name: '/myapp/secret-key' });
+	const template = Template.fromStack(stack);
+	const logGroups = template.findResources('AWS::Logs::LogGroup');
+	for (const [id, group] of Object.entries(logGroups)) {
+		assert.ok(group.Properties?.RetentionInDays, `log group ${id} has no RetentionInDays`);
+	}
+	// Without an explicit log group, Lambda creates `/aws/lambda/<fn>` on first
+	// invoke with no retention, so the provider's own logs would never expire.
+	const framework = Object.entries(template.findResources('AWS::Lambda::Function')).filter(([, fn]) =>
+		String(fn.Properties?.Description ?? '').startsWith('AWS CDK resource provider framework'),
+	);
+	assert.ok(framework.length > 0, 'no provider framework function found');
+	for (const [id, fn] of framework) {
+		const ref = fn.Properties?.LoggingConfig?.LogGroup?.Ref;
+		assert.ok(ref, `provider framework function ${id} has no LoggingConfig.LogGroup`);
+		assert.strictEqual(logGroups[ref]?.Properties?.RetentionInDays, 7, `${id} logs to ${ref}`);
+		assert.strictEqual(logGroups[ref]?.DeletionPolicy, 'Delete', `${ref} is not deleted with the stack`);
+	}
+});
+
 test('CDK: secret AppSetting SSM policy is scoped to specific parameter ARN (not wildcard)', () => {
 	const { stack, parent } = setup();
 	new AppSetting(parent, 'my-secret', { secret: true, name: '/myapp/secret-key' });

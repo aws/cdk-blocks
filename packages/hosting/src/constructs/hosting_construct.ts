@@ -1355,12 +1355,20 @@ export class HostingConstruct extends Construct {
         // OpenNext's dynamodb-provider is a CloudFormation custom-resource
         // handler: it reads its bundled `dynamodb-cache.json` and writes the
         // build's tag→path rows into CACHE_DYNAMO_TABLE on create/update.
+        // One explicit log group for the handler and the provider framework,
+        // with the revalidation worker's retention: the Lambda default
+        // (`/aws/lambda/<fn>`, created on first invoke) never expires.
+        const initLogGroup = new LogGroup(this, 'IsrTagTableSeedLogGroup', {
+          retention: props.compute?.logRetention ?? RetentionDays.TWO_WEEKS,
+          removalPolicy: RemovalPolicy.DESTROY,
+        });
         const initFn = new LambdaFunction(this, 'IsrTagTableSeedFn', {
           runtime: DEFAULT_NODE_RUNTIME,
           handler: manifest.cache.initFunction.handler,
           code: Code.fromAsset(manifest.cache.initFunction.bundle),
           timeout: Duration.minutes(5),
           memorySize: 512,
+          logGroup: initLogGroup,
           environment: {
             CACHE_DYNAMO_TABLE: this.cacheTable.tableName,
             CACHE_BUCKET_REGION: Stack.of(this).region,
@@ -1370,6 +1378,7 @@ export class HostingConstruct extends Construct {
 
         const initProvider = new Provider(this, 'IsrTagTableSeedProvider', {
           onEventHandler: initFn,
+          logGroup: initLogGroup,
         });
         // `buildId` in the properties makes the custom resource re-run on
         // every new build (new prerendered tag set), not just on create.
