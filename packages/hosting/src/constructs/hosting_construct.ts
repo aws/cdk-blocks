@@ -889,6 +889,9 @@ export class HostingConstruct extends Construct {
     super(scope, id);
 
     const { manifest } = props;
+    for (const { id: warningId, message } of manifest.warnings ?? []) {
+      Annotations.of(this).addWarningV2(warningId, message);
+    }
     // Rewrites (upstream proxy): adapters lift `routeRules.proxy` (Nitro) and
     // similar upstream-proxy rules into `manifest.rewrites[]`. The L3 doesn't
     // yet provision the edge-optimized path (per-pattern `HttpOrigin` +

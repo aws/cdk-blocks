@@ -165,14 +165,22 @@ export class FileBucket<O extends FileBucketOptions = FileBucketOptions> extends
 		// Same resolution and checks as the AWS runtime (upload-constraints.ts),
 		// before anything touches disk.
 		const contentType = resolvePutUpload(this.uploadConstraints, options?.contentType, buf.length);
-		const filePath = contentPath(this.dataDir, path);
-		mkdirSync(dirname(filePath), { recursive: true });
-
-		const meta: SidecarMeta = {
+		this.writeObject(path, buf, {
 			contentType,
 			metadata: options?.metadata ?? {},
 			cacheControl: options?.cacheControl,
-		};
+		});
+	}
+
+	/**
+	 * Write an object and its metadata, creating a new version on a versioned
+	 * bucket. Callers validate first: `put()` applies the upload constraints,
+	 * while `restoreVersion()` copies an already stored version (as the AWS
+	 * runtime's CopyObject does), so the current constraints do not apply.
+	 */
+	private writeObject(path: string, buf: Buffer, meta: SidecarMeta): void {
+		const filePath = contentPath(this.dataDir, path);
+		mkdirSync(dirname(filePath), { recursive: true });
 
 		if (this.versioned) {
 			const versionsDir = versionsDirFor(this.dataDir, path);
@@ -528,6 +536,9 @@ export class FileBucket<O extends FileBucketOptions = FileBucketOptions> extends
 	 *
 	 * Creates a new version that is a copy of the specified old version.
 	 * On S3, this is implemented as a CopyObject from the old version to the same key.
+	 * The bucket's current `allowedContentTypes` / `maxUploadBytes` upload
+	 * constraints do not apply: they restrict new uploads, not restoring a
+	 * version that is already stored.
 	 *
 	 * @param path - The object key.
 	 * @param versionId - The version to restore.
@@ -546,7 +557,7 @@ export class FileBucket<O extends FileBucketOptions = FileBucketOptions> extends
 		}
 		const body = readFileSync(vPath);
 		const meta = this.readVersionMeta(path, versionId);
-		await this.put(path, body, { contentType: meta.contentType, metadata: meta.metadata });
+		this.writeObject(path, body, meta);
 	}
 
 	/**
