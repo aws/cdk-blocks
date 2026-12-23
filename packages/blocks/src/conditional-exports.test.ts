@@ -3,8 +3,8 @@
 
 import assert from 'node:assert';
 import { execFileSync } from 'node:child_process';
-import { readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
@@ -336,7 +336,82 @@ function getErrorConstants(pkg: string, condition: 'browser' | null = null): Rec
 	return result.errors;
 }
 
-for (const { name, exports: entry } of buildingBlocks) {
+const REQUIRED_CONDITIONS = ['browser', 'cdk', 'aws-runtime', 'types', 'default'] as const;
+const CDK_MODULE = /node_modules\/(?:aws-cdk-lib|constructs)\//;
+
+for (const { name, dir, exports: entry } of buildingBlocks) {
+	const manifest = `packages/${basename(dir)}/package.json`;
+
+	// An undeclared condition falls back to `default`, so a block without (say) an
+	// "aws-runtime" target deploys its local mock and nothing fails.
+	test(`${name}: exports["."] declares every condition and each target has a source file`, () => {
+		const problems: string[] = [];
+		for (const condition of REQUIRED_CONDITIONS) {
+			const target = entry[condition];
+			if (!target) {
+				problems.push(
+					`${manifest}: exports["."] has no "${condition}" condition, so that environment silently loads the ` +
+						`"default" (mock) entry. Add "${condition}" pointing at the block's ${condition} entry file in dist/.`,
+				);
+				continue;
+			}
+			for (const file of typeof target === 'string' ? [target] : Object.values(target)) {
+				const source = file.replace(/^\.\/dist\//, 'src/').replace(/\.d\.ts$|\.js$/, '.ts');
+				if (!existsSync(join(dir, source))) {
+					problems.push(
+						`${manifest}: exports["."]["${condition}"] points at ${file}, but packages/${basename(dir)}/${source} ` +
+							'does not exist. Create that source file or correct the path.',
+					);
+				}
+			}
+		}
+		assert.deepStrictEqual(problems, [], problems.join('\n'));
+	});
+
+	// A construct import reachable from the Lambda entry ships aws-cdk-lib in every
+	// handler bundle: slower cold starts, and synth-only code running at runtime.
+	test(`${name}: aws-runtime entry bundles no CDK modules`, async () => {
+		const result = await build({
+			stdin: { contents: `export * from ${JSON.stringify(name)};`, resolveDir: packagesDir },
+			bundle: true,
+			platform: 'node',
+			format: 'esm',
+			conditions: ['aws-runtime'],
+			write: false,
+			metafile: true,
+			logLevel: 'silent',
+		});
+		const chains = Object.entries(result.metafile.inputs)
+			.filter(([input]) => !CDK_MODULE.test(input))
+			.flatMap(([input, { imports }]) =>
+				imports.filter((i) => CDK_MODULE.test(i.path)).map((i) => `${input} imports ${i.path}`),
+			);
+		assert.deepStrictEqual(
+			chains,
+			[],
+			`${name} "aws-runtime" entry bundles aws-cdk-lib or constructs:\n  ${chains.join('\n  ')}\n\n` +
+				'Move the construct code into the cdk entry (index.cdk.ts), or import the file that needs it only from there. ' +
+				'For a type, use `import type`.',
+		);
+	});
+
+	// The value carries the `Exception` suffix; a key that repeats it reads
+	// `KVStoreErrors.KeyNotFoundException` and diverges from every other block.
+	test(`${name}: error constant keys have no Exception suffix`, () => {
+		const offenders = Object.entries(getErrorConstants(name)).flatMap(([constant, names]) =>
+			Object.keys(names as Record<string, unknown>)
+				.filter((key) => key.endsWith('Exception'))
+				.map((key) => `${constant}.${key}`),
+		);
+		assert.deepStrictEqual(
+			offenders,
+			[],
+			`${name} has error constant keys ending in "Exception": ${offenders.join(', ')}. ` +
+				`Rename each key in packages/${basename(dir)}/src (usually errors.ts) to drop the suffix and keep it ` +
+				"on the value, e.g. `KeyNotFound: 'KeyNotFoundException'`.",
+		);
+	});
+
 	test(`${name}: browser entry exports the same error constants`, () => {
 		const expected = getErrorConstants(name);
 		if (!entry.browser) {
@@ -500,6 +575,83 @@ for (const { name, files } of [...bbEntries, umbrellaEntry]) {
 			);
 		});
 	}
+}
+
+// ── BB packages: method signatures (auto-discovered) ────────────────────────
+// Types resolve to the mock entry for every consumer, so a parameter or return
+// type that differs only in the aws-runtime class is invisible to `tsc`: the app
+// typechecks against the mock and the deployed method receives something else.
+
+/** A method's call signatures with parameter names erased, so `_options` and `options` compare equal. */
+const erasedSignatures = (method: ts.Symbol): string => {
+	const checker = getProgram().getTypeChecker();
+	const print = (type: ts.Type) => checker.typeToString(type, undefined, ts.TypeFormatFlags.NoTruncation);
+	return checker
+		.getSignaturesOfType(checker.getTypeOfSymbol(method), ts.SignatureKind.Call)
+		.map((signature) => {
+			const typeParameters = (signature.typeParameters ?? []).map((parameter) => {
+				const constraint = parameter.getConstraint();
+				const fallback = parameter.getDefault();
+				return (
+					parameter.symbol.name +
+					(constraint ? ` extends ${print(constraint)}` : '') +
+					(fallback ? ` = ${print(fallback)}` : '')
+				);
+			});
+			const parameters = signature.parameters.map((parameter) => {
+				const declaration = parameter.valueDeclaration;
+				const node = declaration && ts.isParameter(declaration) ? declaration : undefined;
+				return `${node?.dotDotDotToken ? '...' : ''}_${node?.questionToken ? '?' : ''}: ${print(checker.getTypeOfSymbol(parameter))}`;
+			});
+			const generics = typeParameters.length > 0 ? `<${typeParameters.join(', ')}>` : '';
+			return `${generics}(${parameters.join(', ')}) => ${print(signature.getReturnType())}`;
+		})
+		.join(' & ');
+};
+
+for (const { name, dir, files } of bbEntries) {
+	test(`${name}: aws-runtime method signatures match default`, { skip: !files['aws-runtime'] }, () => {
+		assert.ok(files.default, `${name} has no "types" entry`);
+		const awsFile = files['aws-runtime'];
+		assert.ok(awsFile, `${name} has no "aws-runtime" entry`);
+		const checker = getProgram().getTypeChecker();
+		const awsClasses = declaredClasses(awsFile);
+		const drift: string[] = [];
+
+		for (const [className, defaultClass] of declaredClasses(files.default)) {
+			// A class or method absent from the aws-runtime entry is reported by the export and class-method tests.
+			const awsClass = awsClasses.get(className);
+			if (!awsClass) continue;
+			const sides: [string, (symbol: ts.Symbol) => ts.Type][] = [
+				[`${className}.prototype`, (symbol) => checker.getDeclaredTypeOfSymbol(symbol)],
+				[className, (symbol) => checker.getTypeOfSymbol(symbol)],
+			];
+			for (const [prefix, typeOf] of sides) {
+				const awsType = typeOf(awsClass);
+				for (const member of checker.getPropertiesOfType(typeOf(defaultClass))) {
+					if (!isPublicMethod(member)) continue;
+					const awsMember = checker.getPropertyOfType(awsType, member.name);
+					if (!awsMember) continue;
+					const expected = erasedSignatures(member);
+					const actual = erasedSignatures(awsMember);
+					if (expected !== actual) {
+						drift.push(`${prefix}.${member.name}\n    default:     ${expected}\n    aws-runtime: ${actual}`);
+					}
+				}
+			}
+		}
+
+		const sourceDir = `packages/${basename(dir)}/src`;
+		assert.deepStrictEqual(
+			drift,
+			[],
+			`${name}: these public methods have a different signature in the aws-runtime class than in the default (mock) class:\n  ` +
+				`${drift.join('\n  ')}\n\n` +
+				`Apps typecheck against the mock only, so the aws-runtime signature is never checked. In ${sourceDir}, give the ` +
+				'method the same type parameters, parameter types (and optionality) and return type in both the mock and the ' +
+				'aws-runtime class; parameter names may differ.',
+		);
+	});
 }
 
 // ── BB packages: cdk guards throw (auto-discovered) ─────────────────────────
