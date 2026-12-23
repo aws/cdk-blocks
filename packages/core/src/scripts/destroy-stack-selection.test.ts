@@ -141,6 +141,12 @@ function stackArtifact(region: string, dependencies: string[] = [], stackName?: 
   };
 }
 
+/** The Region of a SigV4 `Authorization` header: its `Credential=<key>/<date>/<region>/<service>/aws4_request` scope. */
+function signingRegion(authorization: string | undefined): string | undefined {
+  const scope = (authorization ?? '').split('Credential=')[1]?.split(',')[0];
+  return scope?.split('/')[2];
+}
+
 describe('the production destroy', { skip }, () => {
   /**
    * Loopback STS and CloudFormation: GetCallerIdentity succeeds; DescribeStacks knows
@@ -165,7 +171,7 @@ describe('the production destroy', { skip }, () => {
           return;
         }
         // The Region is in the credential scope of the signature: Credential=<key>/<date>/<region>/<service>/aws4_request.
-        const region = /Credential=[^/]+\/\d+\/([^/]+)\//.exec(req.headers.authorization ?? '')?.[1];
+        const region = signingRegion(req.headers.authorization);
         const action = params.get('Action');
         if (live.has(stackName) && action === 'GetTemplate') {
           templateReads.push(`${region}:${stackName}:${existsSync(cdkLog) ? 'after' : 'before'}`);
