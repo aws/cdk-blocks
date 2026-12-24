@@ -20,7 +20,6 @@ import { Provider } from 'aws-cdk-lib/custom-resources';
 import { GSI_MANAGER_ACTIONS, GSI_MANAGER_SANDBOX_ACTIONS } from './gsi-manager-permissions.js';
 import { looseOptions, probeKeyType, resolveKeyModel } from './item.js';
 import type { ExternalKmsKeyRef, ExternalTableRef, IndexConfig, KeyConfig, KVStoreOptions } from './types.js';
-import { validateIndexNames } from './validation.js';
 import { BB_NAME } from './version.js';
 
 // Re-export public types and errors (no runtime dependencies)
@@ -178,8 +177,7 @@ export class KVStore<
 
 		// The key schema: the declared key fields, or the block's own `_bkv_pk`
 		// string attribute. A store fixes its key when it creates its table.
-		const model = resolveKeyModel(options);
-		validateIndexNames(model.indexes, this.fullId);
+		const model = resolveKeyModel(options, this.fullId);
 		const keyAttribute = (name: string) => ({
 			name,
 			type: model.declared ? getDdbType(name) : AttributeType.STRING,

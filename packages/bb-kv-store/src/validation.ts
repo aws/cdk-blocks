@@ -13,8 +13,9 @@ const INDEX_NAME_MAX_LENGTH = 255;
  * 3 to 255 characters, each a letter, a digit, `_`, `-` or `.`. See
  * https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/HowItWorks.NamingRulesDataTypes.html
  *
- * The local, AWS and CDK constructors all call this, so a name that DynamoDB
- * rejects fails locally and at synth, not minutes into a deploy.
+ * `resolveKeyModel` calls this, and the local, AWS and CDK constructors all
+ * build their key model with it, so a name that DynamoDB rejects fails locally
+ * and at synth, not minutes into a deploy.
  *
  * @param indexes The declared indexes, keyed by index name.
  * @param store The `fullId` of the store, named in the error.
