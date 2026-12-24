@@ -7,11 +7,14 @@ import {
 	BatchWriteItemCommand,
 	BillingMode,
 	CreateTableCommand,
+	type CreateTableCommandInput,
 	DeleteTableCommand,
 	DescribeContinuousBackupsCommand,
 	DescribeTableCommand,
 	DescribeTimeToLiveCommand,
 	DynamoDBClient,
+	type GlobalSecondaryIndex,
+	type KeySchemaElement,
 	KeyType,
 	ListTagsOfResourceCommand,
 	ScalarAttributeType,
@@ -268,6 +271,14 @@ const RESTORE_ATTEMPTS = 12;
 const RESTORE_FIRST_DELAY_MS = 100;
 const RESTORE_MAX_DELAY_MS = 5000;
 const RETRY_DELAY_MS = 3000;
+/**
+ * CreateTable attempts while DynamoDB answers that too many table operations
+ * run at once in the account. The SDK does not retry that error.
+ */
+const CREATE_TABLE_ATTEMPTS = 5;
+const CREATE_TABLE_RETRYABLE = new Set(['LimitExceededException']);
+/** DynamoDB's rule for an index name: 3 to 255 letters, digits, `_`, `-` and `.`. */
+const INDEX_NAME = /^[A-Za-z0-9_.-]{3,255}$/;
 
 /**
  * The settings of a live table that CreateTable does not copy from anything,
@@ -407,6 +418,12 @@ async function applySettingsAfterCreate(tableName: string, settings: TableSettin
  * A setting that the stack declares (`declared`) and the old table lacked is
  * given to the new one. A table with deletion protection never comes here
  * (see `handler`).
+ *
+ * An index name that DynamoDB would refuse fails before anything is deleted.
+ * If DynamoDB refuses the CreateTable anyway, the table is created again with
+ * its previous keys, indexes and settings, the items are written back to it,
+ * and the handler then fails with the refusal. So a refused index change
+ * leaves a table in place, and the next deploy finds it.
  */
 async function recreateTableWithIndexes(
 	tableName: string,
@@ -416,9 +433,34 @@ async function recreateTableWithIndexes(
 ) {
 	console.log('⚠️  SANDBOX MODE: Recreating table with all GSIs (fast path)');
 
+	const badName = Object.keys(desired).find((name) => !INDEX_NAME.test(name));
+	if (badName !== undefined) {
+		throw new Error(
+			`DynamoDB refuses the index name ${JSON.stringify(badName)} of table ${tableName}: an index name has ` +
+				'3 to 255 characters, each a letter, a digit, "_", "-" or ".". The table was left as it is.',
+		);
+	}
+
 	const table = await describeTable(tableName);
 	const settings = await readTableSettings(tableName, table, customerKeyArn, declared);
 	console.log(`Keeping table settings: ${JSON.stringify({ ...settings, tags: settings.tags.map((t) => t.Key) })}`);
+
+	const wanted: GlobalSecondaryIndex[] = Object.entries(desired).map(([name, cfg]) => ({
+		IndexName: name,
+		KeySchema: [
+			{ AttributeName: cfg.partitionKey, KeyType: KeyType.HASH },
+			...(cfg.sortKey ? [{ AttributeName: cfg.sortKey, KeyType: KeyType.RANGE }] : []),
+		],
+		Projection: { ProjectionType: 'ALL' as const },
+	}));
+	// The definition to fall back on: the indexes the table has now.
+	const previous: GlobalSecondaryIndex[] = (table.GlobalSecondaryIndexes ?? [])
+		.filter((g) => g.IndexStatus !== 'DELETING')
+		.map((g) => ({
+			IndexName: g.IndexName,
+			KeySchema: g.KeySchema,
+			Projection: g.Projection ?? { ProjectionType: 'ALL' as const },
+		}));
 
 	// Backup data
 	const items: Record<string, AttributeValue>[] = [];
@@ -442,15 +484,32 @@ async function recreateTableWithIndexes(
 		}
 	}
 
-	// Collect all attribute definitions needed for keys
-	const usedAttrs = new Set<string>();
-	table.KeySchema!.forEach((k: any) => {
-		usedAttrs.add(k.AttributeName!);
-	});
-	for (const cfg of Object.values(desired)) {
-		usedAttrs.add(cfg.partitionKey);
-		if (cfg.sortKey) usedAttrs.add(cfg.sortKey);
+	// Recreate with all GSIs and the settings read above
+	try {
+		await createTable(createTableInput(tableName, table, wanted, desired, settings));
+	} catch (refused) {
+		await restorePreviousTable(tableName, table, previous, desired, settings, items, refused);
 	}
+
+	await fillNewTable(tableName, settings, items);
+	console.log(`✅ Sandbox: table recreated with ${Object.keys(desired).length} GSIs, ${items.length} items restored`);
+}
+
+/**
+ * The CreateTable input for a table with the keys of `table`, the indexes
+ * `indexes` and the settings read before the delete. An attribute keeps the
+ * type the old table gave it, else the type `desired` declares, else string.
+ */
+function createTableInput(
+	tableName: string,
+	table: TableDescription,
+	indexes: GlobalSecondaryIndex[],
+	desired: Record<string, IndexConfig>,
+	settings: TableSettings,
+): CreateTableCommandInput {
+	// Collect all attribute definitions needed for keys
+	const keys: KeySchemaElement[] = [...table.KeySchema!, ...indexes.flatMap((g) => g.KeySchema ?? [])];
+	const usedAttrs = new Set(keys.map((k) => k.AttributeName!));
 
 	const existingAttrMap = new Map<string, string>();
 	for (const attr of table.AttributeDefinitions ?? []) {
@@ -465,28 +524,39 @@ async function recreateTableWithIndexes(
 			ScalarAttributeType.S) as ScalarAttributeType,
 	}));
 
-	// Recreate with all GSIs and the settings read above
-	await dynamodb.send(
-		new CreateTableCommand({
-			TableName: tableName,
-			KeySchema: table.KeySchema,
-			AttributeDefinitions: attrDefs,
-			BillingMode: BillingMode.PAY_PER_REQUEST,
-			GlobalSecondaryIndexes: Object.entries(desired).map(([name, cfg]) => ({
-				IndexName: name,
-				KeySchema: [
-					{ AttributeName: cfg.partitionKey, KeyType: KeyType.HASH },
-					...(cfg.sortKey ? [{ AttributeName: cfg.sortKey, KeyType: KeyType.RANGE }] : []),
-				],
-				Projection: { ProjectionType: 'ALL' as const },
-			})),
-			SSESpecification: settings.sse,
-			StreamSpecification: settings.stream,
-			TableClass: settings.tableClass,
-			...(settings.tags.length > 0 ? { Tags: settings.tags } : {}),
-		}),
-	);
+	return {
+		TableName: tableName,
+		KeySchema: table.KeySchema,
+		AttributeDefinitions: attrDefs,
+		BillingMode: BillingMode.PAY_PER_REQUEST,
+		// DynamoDB refuses an empty list.
+		...(indexes.length > 0 ? { GlobalSecondaryIndexes: indexes } : {}),
+		SSESpecification: settings.sse,
+		StreamSpecification: settings.stream,
+		TableClass: settings.tableClass,
+		...(settings.tags.length > 0 ? { Tags: settings.tags } : {}),
+	};
+}
 
+/** CreateTable, tried again while the account has too many table operations running. */
+async function createTable(input: CreateTableCommandInput) {
+	for (let attempt = 1; ; attempt++) {
+		try {
+			await dynamodb.send(new CreateTableCommand(input));
+			return;
+		} catch (e) {
+			const retryable = e instanceof Error && CREATE_TABLE_RETRYABLE.has(e.name);
+			if (!retryable || attempt >= CREATE_TABLE_ATTEMPTS) throw e;
+			await sleep(RETRY_DELAY_MS);
+		}
+	}
+}
+
+/**
+ * Wait until the new table is ACTIVE, set TTL and point-in-time recovery
+ * again, and write the items back.
+ */
+async function fillNewTable(tableName: string, settings: TableSettings, items: Record<string, AttributeValue>[]) {
 	// Wait for active
 	while (true) {
 		const t = await describeTable(tableName);
@@ -506,7 +576,51 @@ async function recreateTableWithIndexes(
 
 	await restoreItems(tableName, items);
 	if (settingsFailure) throw settingsFailure.error;
-	console.log(`✅ Sandbox: table recreated with ${Object.keys(desired).length} GSIs, ${items.length} items restored`);
+}
+
+const describeError = (e: unknown) => (e instanceof Error ? `${e.name}: ${e.message}` : String(e));
+
+/**
+ * After DynamoDB refused the new table, create the table again with its
+ * previous indexes and write the items back to it. Always throws: with the
+ * refusal once the table is back, or with what failed on the way.
+ */
+async function restorePreviousTable(
+	tableName: string,
+	table: TableDescription,
+	previous: GlobalSecondaryIndex[],
+	desired: Record<string, IndexConfig>,
+	settings: TableSettings,
+	items: Record<string, AttributeValue>[],
+	refused: unknown,
+): Promise<never> {
+	const refusal =
+		`DynamoDB refused to create table ${tableName} with the indexes ${Object.keys(desired).join(', ')} ` +
+		`(${describeError(refused)})`;
+	const previousNames = previous.map((g) => g.IndexName).join(', ') || 'none';
+	console.error(`${refusal}. Creating it again with its previous indexes (${previousNames})`);
+
+	try {
+		await createTable(createTableInput(tableName, table, previous, desired, settings));
+	} catch (e) {
+		throw new Error(
+			`${refusal}, and then to create it again with its previous definition (${describeError(e)}). ` +
+				`The table no longer exists and its ${items.length} items are lost. ` +
+				'Run `npm run destroy` and deploy the sandbox again.',
+		);
+	}
+	try {
+		await fillNewTable(tableName, settings, items);
+	} catch (e) {
+		throw new Error(
+			`${refusal}. The table was created again with its previous indexes (${previousNames}), ` +
+				`but ${e instanceof Error ? e.message : String(e)}`,
+		);
+	}
+	throw new Error(
+		`${refusal}. The table was created again with its previous indexes (${previousNames}) and its ` +
+			`${items.length} items were written back. Correct the indexes and deploy again.`,
+	);
 }
 
 /**
