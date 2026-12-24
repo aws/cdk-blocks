@@ -129,9 +129,10 @@ export interface BlocksDefaults {
 	 * provisions the account-level API Gateway CloudWatch Logs role, which is an
 	 * account/region-level singleton: a second CDK Blocks stack in the same
 	 * account+region that also enables access logging can repoint that role on
-	 * deploy or, on teardown, leave the survivor's access logging broken.
-	 * Enabling it is therefore safe for **one CDK Blocks stack per region** — see
-	 * `ensureApiGatewayAccount` for the full multi-stack teardown caveat.
+	 * deploy. The role is retained when the stack is deleted, so the region's
+	 * setting never names a deleted role (see D-034 in `docs/DECISIONS.md`).
+	 * Enabling it is meant for **one CDK Blocks stack per region** — see
+	 * `ensureApiGatewayAccount` for the full multi-stack caveat.
 	 *
 	 * Because a durable deployment then has no request-level audit trail, a
 	 * **synth-time info** is emitted whenever the resolved `defaults` combine a
