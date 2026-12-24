@@ -25,6 +25,22 @@ export interface RawRouteOptions {
    * yields `/v1/health`.
    */
   path?: string;
+  /**
+   * Whether the route receives or sends binary bodies. Default `false`.
+   *
+   * With `true`, `ctx.request.body` yields the exact bytes the client sent on
+   * AWS too, and a `Buffer`/`Uint8Array`/`ArrayBuffer` given to
+   * `ctx.response.send()` goes out as raw bytes. Without it, API Gateway
+   * converts the request body to text before the Lambda sees it (UTF-8 bodies
+   * arrive intact), and a byte body is sent as JSON.
+   *
+   * **The gateway setting is API-wide.** One binary route makes the backend's
+   * REST API pass every payload as binary (`binaryMediaTypes: ['*\/*']`). Every
+   * request body, JSON-RPC included, then reaches the Lambda base64-encoded, so
+   * the largest one drops from about 6 MB to about 4.5 MB, and integrations you
+   * add to the stack's `gateway` receive binary bodies.
+   */
+  binary?: boolean;
   handler: (context: BlocksContext) => Promise<void>;
 }
 
@@ -103,6 +119,8 @@ export interface RegisteredRoute {
   /** Extracted parameter names in capture-group order. */
   paramNames: string[];
   handler: (context: BlocksContext) => Promise<void>;
+  /** The route receives or sends binary bodies (see {@link RawRouteOptions.binary}). */
+  binary?: boolean;
   /**
    * `node.path` of the backend root that owns this route, stamped at synth time
    * (see `raw-route.cdk.ts`). Lets `Hosting` filter the process-global registry
@@ -292,6 +310,7 @@ export function registerRoute(options: RawRouteOptions & { path: string; ownerRo
     pattern,
     paramNames,
     handler: options.handler,
+    binary: options.binary,
     ownerRootId: options.ownerRootId,
   });
 }
@@ -299,6 +318,19 @@ export function registerRoute(options: RawRouteOptions & { path: string; ownerRo
 /** Return a read-only snapshot of all registered routes. */
 export function getRegisteredRoutes(): readonly RegisteredRoute[] {
   return getState().routes;
+}
+
+/**
+ * Whether any registered route is `binary`, which makes the backend's REST API
+ * pass every payload as binary. With `ownerRootId`, only the routes of that
+ * backend count, and those with no owner.
+ *
+ * **Internal.** Not re-exported from the package entry point.
+ */
+export function hasBinaryRoute(ownerRootId?: string): boolean {
+  return getState().routes.some(
+    (r) => r.binary && (ownerRootId === undefined || r.ownerRootId === undefined || r.ownerRootId === ownerRootId),
+  );
 }
 
 /**

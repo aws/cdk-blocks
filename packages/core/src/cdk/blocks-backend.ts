@@ -42,6 +42,7 @@ import { addServicePrincipalTrustCheck } from './service-principal-trust.js';
 import { applyAppIdentity } from './app-identity.js';
 import { BLOCKS_BACKEND_ROOT, getBlocksRoot } from './root-registry.js';
 import { HTTP_ERROR_STATUS_EXPORTS, httpErrorStatusExports } from '../rpc-dispatch.js';
+import { hasBinaryRoute } from '../raw-route.js';
 import { createSharedGateway, resolveNamespaceRoutes, type SharedGateway } from './shared-gateway.js';
 import { addBlocksStackMetadata, isSandboxContext } from './stack-metadata.js';
 import { finalizeTracing } from './tracer-registry.js';
@@ -419,6 +420,7 @@ export function buildSharedGateway(owner: SharedGatewayOwner, backendModule: obj
 		defaultCompute,
 		defaults: owner.defaults,
 		regionalEndpoint: cloudfront,
+		binaryPayloads: hasBinaryRoute(owner.node.path),
 	});
 	owner._sharedGateway = sharedGateway;
 	// Recorded for `Hosting`, which warns when its CloudFront error pages would

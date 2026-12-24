@@ -311,6 +311,7 @@ export const RawRouteErrors: {
 
 // @public (undocumented)
 export interface RawRouteOptions {
+    binary?: boolean;
     // (undocumented)
     handler: (context: BlocksContext) => Promise<void>;
     // (undocumented)
@@ -323,6 +324,7 @@ export function registerContainerPoller(starter: ContainerPollerStarter): void;
 
 // @public (undocumented)
 export interface RegisteredRoute {
+    binary?: boolean;
     // (undocumented)
     handler: (context: BlocksContext) => Promise<void>;
     // (undocumented)
