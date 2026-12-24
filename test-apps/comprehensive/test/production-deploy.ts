@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Deploys without sandboxMode context — exercises the production GSI path
-// (sequential UpdateTable instead of sandbox drop-and-recreate).
+// (sequential UpdateTable instead of sandbox drop-and-recreate) for the stores
+// on the default `indexProvisioning`; the 'with-table' stores create their
+// indexes with the table.
 import { deploy, destroy } from 'aws-cdk-blocks/scripts';
 
 const backendPath = process.argv[2];
@@ -18,6 +20,6 @@ try {
 }
 
 console.log('\n🚀 Deploying (production mode — no sandboxMode context)...');
-console.log('   (GSIs will be created sequentially via UpdateTable)\n');
+console.log('   (GSI-manager indexes are created sequentially via UpdateTable)\n');
 
 await deploy({ cdkAppPath: backendPath, projectRoot: process.cwd() });
