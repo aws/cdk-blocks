@@ -26,6 +26,16 @@ export function appSettingTests(getApi: () => typeof apiType) {
       await api.settingPutString('https://api.example.com');
     });
 
+    test('AppSetting - double-brace expression is rejected without changing the stored value', async () => {
+      const api = getApi();
+      const before = await api.settingGetString();
+      await assert.rejects(
+        () => api.settingPutString('a{{b}}'),
+        (e: unknown) => isBlocksError(e, AppSettingErrors.ValidationFailed),
+      );
+      assert.deepStrictEqual(await api.settingGetString(), before);
+    });
+
     test('AppSetting - typed setting returns initial object', async () => {
       const api = getApi();
       const config = await api.settingGetTyped();

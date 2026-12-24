@@ -131,6 +131,9 @@ export const MAX_VALUE_BYTES = 4096;
  * key names (a circular `TypeError` names the closing property), so it is
  * kept only as the error's non-enumerable `cause`, for server-side logs.
  *
+ * The serialized value must also satisfy SSM's restriction on double-brace
+ * parameter references (`{{...}}`).
+ *
  * Shared by the mock and AWS `put()` paths and called at the same point in
  * both (after schema validation, before the size check), for secret and
  * non-secret settings alike.
@@ -154,6 +157,13 @@ export function serializeValue(value: unknown): string {
 		);
 		error.name = name;
 		throw brandBlocksError(error);
+	}
+	const openingBrace = serialized.indexOf('{{');
+	if (openingBrace !== -1 && serialized.indexOf('}}', openingBrace + 2) !== -1) {
+		throw prefixedBlocksError(
+			AppSettingErrors.ValidationFailed,
+			'SSM parameter values must not contain double-brace expressions',
+		);
 	}
 	return serialized;
 }
