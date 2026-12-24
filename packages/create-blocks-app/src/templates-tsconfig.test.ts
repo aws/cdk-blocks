@@ -46,6 +46,19 @@ function sourceFiles(dir: string): string[] {
 }
 
 describe('template TypeScript projects', () => {
+	it('names the exported stack through the public CDK entry for declaration emit', () => {
+		// The CLI also copies these entries into existing apps that use the composite backend project.
+		for (const name of templates) {
+			if (name === 'amplify') continue; // The Amplify overlay exports a BlocksBackend factory, not a stack.
+			const path = join(templatesDir, name, 'cdk-blocks', 'index.cdk.ts');
+			assert.match(
+				readFileSync(path, 'utf-8'),
+				/^export const blocksStack: BlocksStack = await BlocksStack\.create\(/m,
+				`${name}: inferred declarations can refer to pnpm's private dependency layout`,
+			);
+		}
+	});
+
 	it('every Vite template typechecks its browser code and its backend as separate projects', () => {
 		assert.ok(viteTemplates.includes('default'), `Vite templates: ${viteTemplates.join(', ')}`);
 		for (const name of viteTemplates) {
