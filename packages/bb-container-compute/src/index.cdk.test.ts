@@ -2,8 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from 'node:assert';
-import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 /**
@@ -18,11 +17,13 @@ import { after, before, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { LambdaCompute } from '@aws-cdk-blocks/bb-lambda-compute';
 import { BlocksPresets, BlocksStack } from '@aws-cdk-blocks/core/cdk';
-import { assertEveryRoleBoundedAndReported, GUARD_BOUNDARY } from '@aws-cdk-blocks/core/cdk/internal';
+import {
+	assertEveryRoleBoundedAndReported,
+	DEFAULT_CONTAINER_IMAGE,
+	GUARD_BOUNDARY,
+} from '@aws-cdk-blocks/core/cdk/internal';
 import * as cdk from 'aws-cdk-lib';
 import { Annotations, Match, Template } from 'aws-cdk-lib/assertions';
-import { containerMainEntry } from './bundle.js';
-import { DEFAULT_CONTAINER_IMAGE } from './default-image.js';
 import { ContainerCompute } from './index.cdk.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -395,53 +396,8 @@ describe('ContainerCompute — the default image runs as a non-root user', () =>
 		assert.match(container.Command?.[0] ?? '', /"\/app\/bootstrap\.mjs"/);
 	});
 
-	test('the parent entry points the job worker at the boot directory', () => {
-		// Run the generated entry against stub modules and read the path it sets,
-		// rather than matching its source text.
-		const dir = join(tmpDir, 'entry-run');
-		const coreDir = join(dir, 'node_modules', '@aws-cdk-blocks', 'core');
-		mkdirSync(coreDir, { recursive: true });
-		writeFileSync(join(coreDir, 'package.json'), '{"name":"@aws-cdk-blocks/core","type":"module","main":"index.js"}');
-		writeFileSync(
-			join(coreDir, 'index.js'),
-			'export const loadConfigToProcessEnv = async () => {};\n' +
-				'export const runContainer = async () => { console.log(process.env.BLOCKS_JOB_WORKER_ENTRY); };\n',
-		);
-		const backend = join(dir, 'backend.mjs');
-		writeFileSync(backend, 'export default {};\n');
-		const entryFile = join(dir, 'entry.mjs');
-		writeFileSync(entryFile, containerMainEntry(backend));
-
-		const workerEntry = (appDir?: string) => {
-			const env: NodeJS.ProcessEnv = { PATH: process.env.PATH };
-			if (appDir !== undefined) env.BLOCKS_APP_DIR = appDir;
-			const result = spawnSync(process.execPath, [entryFile], { cwd: dir, encoding: 'utf8', env });
-			assert.strictEqual(result.status, 0, result.stderr);
-			return result.stdout.trim();
-		};
-		assert.strictEqual(workerEntry('/home/node/app'), '/home/node/app/worker.js');
-		assert.strictEqual(workerEntry(), '/app/worker.js', 'falls back to /app when BLOCKS_APP_DIR is unset');
-	});
-
-	test('bootstrap.mjs creates the boot directory from BLOCKS_APP_DIR before fetching anything', () => {
-		const appDir = join(tmpDir, 'boot-dir', 'app');
-		const result = spawnSync(process.execPath, [join(__dirname, '..', 'src', 'bootstrap.mjs')], {
-			encoding: 'utf8',
-			env: {
-				PATH: process.env.PATH,
-				BLOCKS_APP_DIR: appDir,
-				BLOCKS_CODE_BUCKET: 'bucket',
-				BLOCKS_CODE_MAIN_KEY: 'main.js',
-				BLOCKS_CODE_WORKER_KEY: 'worker.js',
-				BLOCKS_CODE_PKG_KEY: 'package.json',
-				AWS_REGION: 'us-east-1',
-			},
-		});
-		// No credentials endpoint is set, so it stops there; the directory must already exist.
-		assert.strictEqual(result.status, 1);
-		assert.match(result.stderr, /no ECS container credentials endpoint/);
-		assert.ok(existsSync(appDir), `bootstrap should create ${appDir} from BLOCKS_APP_DIR`);
-	});
+	// The generated parent entry and bootstrap.mjs themselves are tested in core
+	// (src/cdk/container-code.test.ts), next to where they live.
 });
 
 describe('ContainerCompute — scale from zero (minInstances: 0)', () => {
@@ -875,14 +831,6 @@ describe('ContainerCompute — API ingress', () => {
 		assert.deepStrictEqual(titles(computes[0]), [], 'no API widgets before a path is routed');
 		ingress.routePath('/cdk-blocks/api/render');
 		assert.deepStrictEqual(titles(computes[0]).sort(), ['API Latency (p99)', 'API Requests and 5xx Errors', 'API Task Health']);
-	});
-});
-
-describe('ContainerCompute — image entry', () => {
-	test('serves the backend\'s API only when the compute says it serves API traffic', () => {
-		const entry = containerMainEntry('/app/backend.js');
-		assert.match(entry, /const backend = await import\("\/app\/backend\.js"\);/);
-		assert.match(entry, /await runContainer\(process\.env\.BLOCKS_CONTAINER_SERVES_API === 'true' \? \{ backend \} : \{\}\);/);
 	});
 });
 

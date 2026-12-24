@@ -37,7 +37,7 @@ describe('readPinned', () => {
 
 	it("reads the repo's current pin as a valid digest reference", () => {
 		const root = join(fileURLToPath(import.meta.url), '..', '..');
-		const source = readFileSync(join(root, 'packages/bb-container-compute/src/default-image.ts'), 'utf8');
+		const source = readFileSync(join(root, 'packages/core/src/cdk/container-code/default-image.ts'), 'utf8');
 		assert.match(pinnedDigest(readPinned(source)), /^sha256:[0-9a-f]{64}$/);
 	});
 });
@@ -190,7 +190,7 @@ describe('run (exit codes, stubbed registry)', () => {
 		});
 		assert.equal(code, 1);
 		assert.equal(written.length, 1);
-		assert.match(written[0].path, /packages\/bb-container-compute\/src\/default-image\.ts$/);
+		assert.match(written[0].path, /packages\/core\/src\/cdk\/container-code\/default-image\.ts$/);
 		assert.equal(written[0].data, pinSource(`public.ecr.aws/docker/library/node@${NEWER}`));
 	});
 
