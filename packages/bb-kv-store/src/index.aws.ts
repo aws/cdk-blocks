@@ -178,7 +178,9 @@ export class KVStore<
 	 *
 	 * @param key - The key to retrieve: a string, or the key object of a store with
 	 *   a declared `key`.
-	 * @param options - `consistentRead` (default `true`).
+	 * @param options - `consistentRead` (default `true`). `includeExpired`
+	 *   (default `false`) also returns an item whose expiry has passed but which
+	 *   DynamoDB has not deleted yet.
 	 * @returns The value, or `null` if the key does not exist or has expired.
 	 * @throws {KVStoreErrors.InvalidQuery} If the key has the wrong shape for this
 	 *   store.
@@ -198,7 +200,7 @@ export class KVStore<
 				ConsistentRead: presentOptions(options)?.consistentRead !== false,
 			}),
 		);
-		return this.reader.value(result.Item);
+		return this.reader.value(result.Item, undefined, presentOptions(options)?.includeExpired === true);
 	}
 
 	/**

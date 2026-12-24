@@ -19,8 +19,8 @@ import { BedrockModels } from './models.js';
  * AgentCore requires a `runtimeSessionId` of at least 33 characters. Conversation/channel ids
  * are UUIDs (36 chars) in the normal path and pass through unchanged; anything shorter is hashed
  * to a stable 64-char hex id — stable per input, so a conversation keeps routing to one warm
- * microVM across turns/resumes. Only conversation ids are passed to it: a turn without a
- * conversation gets a fresh session instead (see {@link runtimeSessionIdFor}).
+ * microVM across turns/resumes. Only conversation ids and run-attempt ids are passed to it: a turn
+ * without a conversation gets a fresh session instead (see {@link runtimeSessionIdFor}).
  */
 function toRuntimeSessionId(base: string): string {
 	return base.length >= 33 ? base : createHash('sha256').update(base).digest('hex');
@@ -36,7 +36,11 @@ function toRuntimeSessionId(base: string): string {
  * `sessionScope: 'user'`, the default), so two users who pass the same conversationId to such an agent
  * route to different runtime sessions.
  */
-function runtimeSessionIdFor(payload: { conversationId?: string }, sessionId?: string): string {
+function runtimeSessionIdFor(payload: { conversationId?: string; run?: { runId: string; attempt: number } }, sessionId?: string): string {
+	// A headless run gets a session per attempt (`run-<runId>-a<attempt>`, 43 characters for a
+	// minted run id): a redelivered invoke of the same attempt lands on the same microVM, where the
+	// run record's claim makes it a no-op, and a later attempt never shares a session with a stuck one.
+	if (payload.run) return toRuntimeSessionId(`run-${payload.run.runId}-a${payload.run.attempt}`);
 	if (payload.conversationId) return toRuntimeSessionId(sessionId ?? payload.conversationId);
 	return `turn-${randomUUID()}`;
 }
@@ -80,10 +84,11 @@ export function createDeployedSnapshotStorage(
 	return new S3StorageImpl({ bucket: getSdkIdentifiers(bucket).bucketName, region: process.env.AWS_REGION });
 }
 
-export class Agent<TContext = DefaultToolContext> extends AgentBase<TContext> {
+// `TRunOutput` only types `config.runs` (inferred from `runs.outputSchema`, so `checkOutput` gets a typed value).
+export class Agent<TContext = DefaultToolContext, TRunOutput = unknown> extends AgentBase<TContext> {
 	private _agentCore?: BedrockAgentCoreClient;
 
-	constructor(scope: ScopeParent, id: string, config: AgentConfig<TContext>) {
+	constructor(scope: ScopeParent, id: string, config: AgentConfig<TContext, TRunOutput>) {
 		super(scope, id, config, config.model?.deployed ?? BedrockModels.BALANCED, createDeployedSnapshotStorage);
 	}
 
@@ -95,7 +100,8 @@ export class Agent<TContext = DefaultToolContext> extends AgentBase<TContext> {
 	 * and responds immediately, so this `InvokeAgentRuntime` call does NOT hold the connection for
 	 * the turn's duration — the loop keeps running server-side for up to the 8h session lifetime.
 	 * `runtimeSessionId` is keyed by conversationId so a conversation's turns/resumes reuse one
-	 * warm microVM; a turn without a conversation gets its own session (see runtimeSessionIdFor).
+	 * warm microVM; a turn without a conversation gets its own session, and a headless run one per
+	 * attempt (see runtimeSessionIdFor).
 	 *
 	 * @internal Internal compute seam; not customer API.
 	 */
@@ -122,6 +128,7 @@ export class Agent<TContext = DefaultToolContext> extends AgentBase<TContext> {
 			interruptResponses: payload.interruptResponses,
 			context: payload.context,
 			dispatchId: payload.dispatchId,
+			run: payload.run,
 		};
 		await this._agentCore.send(
 			new InvokeAgentRuntimeCommand({

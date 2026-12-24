@@ -25,6 +25,8 @@ export const requestSchema = z.object({
 	context: z.unknown().optional(),
 	/** Id the turn records its terminal chunk under, for `complete()` (see turn-outcomes.ts). Absent from an older caller. */
 	dispatchId: z.string().optional(),
+	/** Set for a headless run (`submit()`): the run record the turn claims and reports to. Absent from an older caller. */
+	run: z.object({ runId: z.string(), attempt: z.number().int().positive() }).optional(),
 });
 
 /** The part of an Agent the AgentCore entry drives. */
@@ -69,6 +71,7 @@ export function handleInvocation(
 			interruptResponses: request.interruptResponses,
 			context: request.context,
 			dispatchId: request.dispatchId,
+			run: request.run,
 		})
 		.finally(() => tasks.completeAsyncTask(taskId));
 

@@ -184,7 +184,8 @@ export class KVStore<
 	 * @param key - The key to retrieve: a string, or the key object of a store with
 	 *   a declared `key`.
 	 * @param options - `consistentRead` (default `true`). The mock accepts and
-	 *   ignores it.
+	 *   ignores it. `includeExpired` (default `false`) also returns an item whose
+	 *   expiry has passed but which is still stored.
 	 * @returns The value, or `null` if the key does not exist or has expired.
 	 * @throws {KVStoreErrors.InvalidQuery} If the key has the wrong shape for this
 	 *   store.
@@ -196,8 +197,13 @@ export class KVStore<
 	 * const todo = await todos.get({ userId: 'alice', todoId: '001' });
 	 * ```
 	 */
-	async get(key: KeyOf<Out, K>, _options?: GetOptions): Promise<Out | null> {
-		return this.reader.value(readCopy(this.data.get(serializeKey(this.model, normalizeKey(this.model, key)))));
+	async get(key: KeyOf<Out, K>, options?: GetOptions): Promise<Out | null> {
+		const includeExpired = presentOptions(options)?.includeExpired === true;
+		return this.reader.value(
+			readCopy(this.data.get(serializeKey(this.model, normalizeKey(this.model, key)))),
+			undefined,
+			includeExpired,
+		);
 	}
 
 	/**
