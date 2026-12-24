@@ -309,14 +309,25 @@ function stripAllowlistedClientProperties(
  * frozen before that change. The allowed difference is exactly one new
  * `AWS::Logs::LogGroup` under `BlocksSecretProviderLogs` and the
  * `LoggingConfig` that points the framework function at it; the function is
- * not replaced (a `LoggingConfig` change is an in-place update).
+ * not replaced (a `LoggingConfig` change is an in-place update). Both roles
+ * (the secret-init handler's and the framework function's) also gain one
+ * `Deny logs:CreateLogGroup` statement, so a late flush during `destroy()`
+ * can't recreate the stack-owned groups outside the stack.
  */
 const SECRET_PROVIDER_LOG_ALLOWLIST = {
 	/** Construct path of the new log group (stack root). */
 	logGroupPath: 'TestStack/BlocksSecretProviderLogs/',
 	/** Construct-path prefix of the provider's framework Lambda. */
 	frameworkPathPrefix: 'TestStack/BlocksSecretProvider/framework',
+	/** Construct-path prefixes of the two roles' default policies that gain the deny. */
+	denyPolicyPathPrefixes: ['TestStack/BlocksSecretInitFn/', 'TestStack/BlocksSecretProvider/framework'],
 } as const;
+
+/** The statement {@link SECRET_PROVIDER_LOG_ALLOWLIST} allows on the secret provider's roles. */
+function isLogGroupCreationDeny(statement: unknown): boolean {
+	const s = statement as { Effect?: unknown; Action?: unknown; Resource?: unknown } | undefined;
+	return s?.Effect === 'Deny' && s.Action === 'logs:CreateLogGroup' && s.Resource === '*';
+}
 
 /** Removes the secret provider's log group and its `LoggingConfig` from `Auth`'s side ({@link SECRET_PROVIDER_LOG_ALLOWLIST}). */
 function withoutSecretProviderLogs(cognito: CfnTemplateJson, auth: CfnTemplateJson): void {
@@ -335,6 +346,18 @@ function withoutSecretProviderLogs(cognito: CfnTemplateJson, auth: CfnTemplateJs
 			delete logging.LogGroup;
 			if (Object.keys(logging).length === 0) delete props.LoggingConfig;
 		}
+	}
+	for (const [id, r] of Object.entries(auth.Resources)) {
+		if (r.Type !== 'AWS::IAM::Policy') continue;
+		if (!SECRET_PROVIDER_LOG_ALLOWLIST.denyPolicyPathPrefixes.some((prefix) => pathOf(r).startsWith(prefix))) continue;
+		const doc = (r.Properties as Record<string, unknown> | undefined)?.PolicyDocument as
+			| { Statement?: unknown[] }
+			| undefined;
+		const cognitoDoc = (cognito.Resources[id]?.Properties as Record<string, unknown> | undefined)?.PolicyDocument as
+			| { Statement?: unknown[] }
+			| undefined;
+		if (!doc?.Statement || cognitoDoc?.Statement?.some(isLogGroupCreationDeny)) continue;
+		doc.Statement = doc.Statement.filter((statement) => !isLogGroupCreationDeny(statement));
 	}
 }
 

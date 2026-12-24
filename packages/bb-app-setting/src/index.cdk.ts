@@ -9,7 +9,11 @@ import { LogGroup, type RetentionDays } from 'aws-cdk-lib/aws-logs';
 import * as cr from 'aws-cdk-lib/custom-resources';
 import * as ec2 from 'aws-cdk-lib/aws-ec2';
 import { BuildingBlockScope, DEFAULT_NODE_RUNTIME, synthGuard } from '@aws-cdk-blocks/core/cdk';
-import { markAddedChildrenBlocksOwned, registerSharedConfig } from '@aws-cdk-blocks/core/cdk/internal';
+import {
+	keepProviderLogGroupsOwned,
+	markAddedChildrenBlocksOwned,
+	registerSharedConfig,
+} from '@aws-cdk-blocks/core/cdk/internal';
 import type { ScopeParent } from '@aws-cdk-blocks/core';
 import type { AppSettingOptions, InternalAppSettingOptions } from './types.js';
 import { validateAppSettingOptions } from './validation.js';
@@ -334,6 +338,8 @@ function registerSecret(stack: cdk.Stack, parameterName: string, logRetention: R
 			removalPolicy: cdk.RemovalPolicy.DESTROY,
 		}),
 	});
+	// Its roles may not recreate the owned log groups after `destroy()`.
+	keepProviderLogGroupsOwned(provider, secretInitFn);
 
 	new cdk.CustomResource(stack, SECRETS_BULK_CONSTRUCT_ID, {
 		serviceToken: provider.serviceToken,

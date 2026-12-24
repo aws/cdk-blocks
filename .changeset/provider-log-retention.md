@@ -1,5 +1,7 @@
 ---
 "@aws-cdk-blocks/bb-app-setting": patch
+"@aws-cdk-blocks/bb-auth": patch
+"@aws-cdk-blocks/core": patch
 "@aws-cdk-blocks/bb-database": patch
 "@aws-cdk-blocks/bb-kv-store": patch
 "@aws-cdk-blocks/hosting": patch
@@ -11,3 +13,5 @@ The logs of the Lambdas that run custom resources during a deploy now expire. Th
 - `AppSetting`, `Database` and `KVStore`: the retention is `defaults.logRetention`.
 - Hosting's ISR tag-table seed: the retention is `compute.logRetention`, or two weeks by default, the same as the revalidation worker. Its handler moves to the same log group.
 - Hosting's route-store writer: the retention is one month. Its handler moves to the same log group.
+
+The roles of these Lambdas, and of the handlers they call, now deny `logs:CreateLogGroup`, as `Auth`'s deploy-time Lambdas already did. A log line flushed after the stack has deleted a group can no longer recreate that group, with no retention, outside the stack.

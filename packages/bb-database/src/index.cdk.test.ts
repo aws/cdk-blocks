@@ -54,6 +54,21 @@ const functionsByHandler = (template: Template, handler: string) =>
 
 installLocalTestHooks();
 
+/** Whether the role of function `fnId` has an explicit Deny on `logs:CreateLogGroup`. */
+function deniesLogGroupCreation(resources: Record<string, any>, fnId: string): boolean {
+	const roleId = resources[fnId]?.Properties?.Role?.['Fn::GetAtt']?.[0];
+	assert.ok(roleId, `${fnId} has a role in this template`);
+	return Object.values(resources).some(
+		(r) =>
+			r.Type === 'AWS::IAM::Policy' &&
+			r.Properties.Roles.some((x: { Ref?: string }) => x.Ref === roleId) &&
+			r.Properties.PolicyDocument.Statement.some(
+				(s: { Effect: string; Action: string | string[] }) =>
+					s.Effect === 'Deny' && [s.Action].flat().includes('logs:CreateLogGroup'),
+			),
+	);
+}
+
 describe('Database (CDK)', () => {
 	test('an owned block provisions a DSQL cluster and one migration resource', () => {
 		const { stack, parent } = setup();
@@ -94,6 +109,24 @@ describe('Database (CDK)', () => {
 			assert.ok(ref, `provider framework function ${id} has no LoggingConfig.LogGroup`);
 			assert.strictEqual(logGroups[ref]?.Properties?.RetentionInDays, 7, `${id} logs to ${ref}`);
 			assert.strictEqual(logGroups[ref]?.DeletionPolicy, 'Delete', `${ref} is not deleted with the stack`);
+		}
+	});
+
+	test('the migration provider and handler roles may not recreate their owned log groups (Deny logs:CreateLogGroup)', () => {
+		const { stack, parent } = setup(BlocksPresets.sandbox);
+		new Database(parent, 'db');
+		const resources = Template.fromStack(stack).toJSON().Resources as Record<string, any>;
+		// The groups are deleted with the stack; a late flush during `destroy()`
+		// must not recreate one outside it with no retention.
+		const fns = Object.entries(resources).filter(([, r]) => r.Type === 'AWS::Lambda::Function');
+		const framework = fns.filter(([, r]) =>
+			String(r.Properties?.Description ?? '').startsWith('AWS CDK resource provider framework'),
+		);
+		assert.strictEqual(framework.length, 3);
+		const handlers = fns.filter(([id]) => /MigrationFn|MigrationIsCompleteFn/.test(id));
+		assert.strictEqual(handlers.length, 2);
+		for (const [id] of [...framework, ...handlers]) {
+			assert.ok(deniesLogGroupCreation(resources, id), `${id} must deny logs:CreateLogGroup`);
 		}
 	});
 

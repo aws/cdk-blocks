@@ -1119,12 +1119,26 @@ void describe('HostingConstruct — Cache/ISR', () => {
         assert.ok(group.Properties?.RetentionInDays, `log group ${id} has no RetentionInDays`);
       }
       const functions = Object.entries(template.findResources('AWS::Lambda::Function'));
+      const policies = template.findResources('AWS::IAM::Policy');
       // Without an explicit log group, Lambda creates `/aws/lambda/<fn>` on
       // first invoke with no retention, so these logs would never expire.
       const retentionOf = (id: string, fn: { Properties?: { LoggingConfig?: { LogGroup?: { Ref?: string } } } }) => {
         const ref = fn.Properties?.LoggingConfig?.LogGroup?.Ref;
         assert.ok(ref, `function ${id} has no LoggingConfig.LogGroup`);
         assert.strictEqual(logGroups[ref]?.DeletionPolicy, 'Delete', `${ref} is not deleted with the stack`);
+        // The group is deleted with the stack; a late flush during `destroy()`
+        // must not recreate it outside the stack with no retention.
+        const roleId = (fn.Properties as { Role?: { 'Fn::GetAtt'?: string[] } }).Role?.['Fn::GetAtt']?.[0];
+        assert.ok(roleId, `function ${id} has a role in this template`);
+        const denies = Object.values(policies).some(
+          (p) =>
+            p.Properties.Roles.some((r: { Ref?: string }) => r.Ref === roleId) &&
+            p.Properties.PolicyDocument.Statement.some(
+              (s: { Effect: string; Action: string | string[] }) =>
+                s.Effect === 'Deny' && [s.Action].flat().includes('logs:CreateLogGroup'),
+            ),
+        );
+        assert.ok(denies, `function ${id}'s role must deny logs:CreateLogGroup`);
         return logGroups[ref]?.Properties?.RetentionInDays as number;
       };
       const framework = functions.filter(([, fn]) =>

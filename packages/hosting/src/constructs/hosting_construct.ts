@@ -108,6 +108,7 @@ import { UsEast1MonitoringStack } from './us_east_1_monitoring_stack.js';
 import { DEFAULT_NODE_RUNTIME } from './node_runtime.js';
 import type { QuotaOverrides } from './quota_budget.js';
 import { defaultSecurityHeadersPolicy } from './security_headers.js';
+import { keepProviderLogGroupsOwned } from './owned_log_group.js';
 import { StorageConstruct, DEFAULT_BUILD_RETENTION_DAYS } from './storage_construct.js';
 import { DEFAULT_WAF_RATE_LIMIT, WafConstruct } from './waf_construct.js';
 import { WEB_FUNCTION_INTERNAL_HEADERS, WebFunctionConstruct, type WebFunctionOptions } from './web_function_construct.js';
@@ -1380,6 +1381,8 @@ export class HostingConstruct extends Construct {
           onEventHandler: initFn,
           logGroup: initLogGroup,
         });
+        // Its roles may not recreate the owned log group after `destroy()`.
+        keepProviderLogGroupsOwned(initProvider, initFn);
         // `buildId` in the properties makes the custom resource re-run on
         // every new build (new prerendered tag set), not just on create.
         const initSeed = new CustomResource(this, 'IsrTagTableSeed', {

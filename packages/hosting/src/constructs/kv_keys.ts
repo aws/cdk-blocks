@@ -12,6 +12,7 @@ import { Provider } from 'aws-cdk-lib/custom-resources';
 import type { IKeyValueStore } from 'aws-cdk-lib/aws-cloudfront';
 import type { IBucket } from 'aws-cdk-lib/aws-s3';
 import { DEFAULT_NODE_RUNTIME } from './node_runtime.js';
+import { keepProviderLogGroupsOwned } from './owned_log_group.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 // The handler is PRE-BUNDLED at build time (scripts/bundle-handlers.mjs →
@@ -125,6 +126,8 @@ export class KvKeys extends Construct {
       onEventHandler: handler,
       logGroup,
     });
+    // Its roles may not recreate the owned log group after `destroy()`.
+    keepProviderLogGroupsOwned(provider, handler);
 
     this.resource = new CustomResource(this, 'Resource', {
       serviceToken: provider.serviceToken,

@@ -683,6 +683,11 @@
                   ]
                 ]
               }
+            },
+            {
+              "Action": "logs:CreateLogGroup",
+              "Effect": "Deny",
+              "Resource": "*"
             }
           ],
           "Version": "2012-10-17"
@@ -795,6 +800,11 @@
                   "Arn"
                 ]
               }
+            },
+            {
+              "Action": "logs:CreateLogGroup",
+              "Effect": "Deny",
+              "Resource": "*"
             }
           ],
           "Version": "2012-10-17"

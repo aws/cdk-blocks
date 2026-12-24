@@ -6,7 +6,11 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type BuildingBlockScope, blocksNodejsBundling, DEFAULT_NODE_RUNTIME } from '@aws-cdk-blocks/core/cdk';
-import { deployTimeLambdaEntry, scopeProviderWaiterTrust } from '@aws-cdk-blocks/core/cdk/internal';
+import {
+	deployTimeLambdaEntry,
+	keepProviderLogGroupsOwned,
+	scopeProviderWaiterTrust,
+} from '@aws-cdk-blocks/core/cdk/internal';
 import * as cdk from 'aws-cdk-lib';
 import { CfnCluster } from 'aws-cdk-lib/aws-dsql';
 import * as iam from 'aws-cdk-lib/aws-iam';
@@ -325,6 +329,8 @@ export function migrationProvider(
 		}),
 	});
 	scopeProviderWaiterTrust(provider);
+	// Its roles may not recreate the owned log groups after `destroy()`.
+	keepProviderLogGroupsOwned(provider, ...functions);
 	return { functions, provider };
 }
 
