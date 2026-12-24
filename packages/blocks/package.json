@@ -106,7 +106,8 @@
     "@aws-cdk-blocks/bb-lambda-compute": "^1.0.0",
     "@aws-cdk-blocks/bb-container-compute": "^1.0.0",
     "@aws-cdk-blocks/bb-compute": "^1.0.0",
-    "tsx": "^4.23.15"
+    "tsx": "^4.23.15",
+    "@aws-cdk-blocks/bb-code-sandbox": "^0.1.0"
   },
   "aws-blocks": {
     "vendorize": {
@@ -160,6 +161,9 @@
       ],
       "@aws-cdk-blocks/bb-dashboard": [
         "Dashboard"
+      ],
+      "@aws-cdk-blocks/bb-code-sandbox": [
+        "CodeSandbox"
       ]
     }
   },

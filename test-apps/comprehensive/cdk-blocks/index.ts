@@ -14,6 +14,7 @@ import { Auth, AuthErrors, relayOrigin, stubIdp, type AuthOptions, type BuiltinP
 import { AsyncJob } from '@aws-cdk-blocks/bb-async-job';
 import { AppSetting } from '@aws-cdk-blocks/bb-app-setting';
 import { Secret } from '@aws-cdk-blocks/bb-secret';
+import { CodeSandbox, CodeSandboxErrors } from '@aws-cdk-blocks/bb-code-sandbox';
 import type { RetrieveOptions, WaitUntilSyncedOptions } from '@aws-cdk-blocks/bb-knowledge-base';
 import { Tracer } from '@aws-cdk-blocks/bb-tracer';
 import { Logger } from '@aws-cdk-blocks/bb-logger';
@@ -902,6 +903,12 @@ const agentApiKeySetting = new AppSetting(scope, 'agent-api-key-setting', {
   name: `${ssmPrefix}/agent-api-key`,
   secret: true,
 });
+
+// CodeSandbox - isolated sessions for untrusted code (AgentCore Code Interpreter).
+// Default `network: 'none'`; the e2e checks that a session can't reach the
+// internet. Exposed only on the secret-gated `testSupport` namespace: running
+// arbitrary commands must never be a public API method.
+const codeSandbox = new CodeSandbox(scope, 'code-sandbox', { sessionTimeoutMinutes: 5 });
 
 // Secret - Single high-value credential backed by AWS Secrets Manager
 // Opaque string secret (e.g. a third-party API key). `allowRuntimeWrite: true`
@@ -3691,6 +3698,42 @@ export const testSupport = testSupportSecret
           await requireSecret(secret);
           await apiKeySecret.put(value);
           return { success: true };
+        },
+
+        // CodeSandbox. Running commands is test-only here, so it is secret-gated.
+        async sandboxRun(secret: string, files: { path: string; content: string }[], command: string, cwd?: string) {
+          await requireSecret(secret);
+          return codeSandbox.withSession(async (session) => {
+            await session.writeFiles(files);
+            const result = await session.exec(command, { cwd, env: { GREETING: 'hello' }, timeoutSeconds: 60 });
+            return { ...result, written: await session.readFile(files[0].path), missing: await session.readFile('no-such-file.txt') };
+          });
+        },
+
+        async sandboxTimeout(secret: string) {
+          await requireSecret(secret);
+          return codeSandbox.withSession((session) => session.exec('sleep 30', { timeoutSeconds: 2 }));
+        },
+
+        async sandboxLifecycle(secret: string) {
+          await requireSecret(secret);
+          const session = await codeSandbox.open({ timeoutMinutes: 2 });
+          await session.writeFiles([{ path: 'state.txt', content: 'kept' }]);
+          const attached = await codeSandbox.attach(session.id);
+          const readViaAttach = attached ? await attached.readFile('state.txt') : null;
+          await session.close();
+          let afterClose = 'no error';
+          try {
+            await session.exec('ls');
+          } catch (e: unknown) {
+            afterClose = isBlocksError(e, CodeSandboxErrors.SessionNotFound) ? 'SessionNotFound' : 'other error';
+          }
+          return {
+            readViaAttach,
+            attachAfterClose: (await codeSandbox.attach(session.id)) === null,
+            afterClose,
+            expiresAt: session.expiresAt,
+          };
         },
 
         async secretGetDbCredentials(secret: string) {

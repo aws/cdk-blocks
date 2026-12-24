@@ -15,6 +15,7 @@ export const OFFICIAL_BB_NAMES: ReadonlySet<string> = new Set([
   'AppSetting',
   'AsyncJob',
   'Auth',
+  'CodeSandbox',
   'Compute',
   'CronJob',
   'Dashboard',
