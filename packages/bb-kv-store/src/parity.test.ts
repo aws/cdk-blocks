@@ -710,6 +710,26 @@ describe('readValidation behaves identically on the mock and the AWS runtime', (
 		assert.deepEqual(await new KVStore(scope, 't', { schema: v2 }).get('o1'), { ...legacy, currency: 'USD' });
 	});
 
+	test("'coerce' replaces a nested array with the schema output without dropping unknown fields", async () => {
+		const schema = z.object({
+			metrics: z.object({ scores: z.array(z.string().regex(/^\d+$/).transform(Number)) }),
+		});
+		const stored = { metrics: { scores: ['1', '2'], label: 'kept' }, extra: 'kept' };
+		const expected = { metrics: { scores: [1, 2], label: 'kept' }, extra: 'kept' };
+		const scope = testScope();
+		const raw = new KVStore<typeof stored>(scope, 't');
+		await raw.put('o1', stored);
+
+		const mock = new KVStore(scope, 't', { schema });
+		const { store: aws } = awsStore('t', { schema }, () => ({ Item: { _bkv_pk: 'o1', ...stored } }));
+		for (const store of [mock, aws]) {
+			assert.deepEqual(await store.get('o1'), expected);
+		}
+
+		const off = new KVStore(scope, 't', { schema, readValidation: 'off' });
+		assert.deepEqual(await off.get('o1'), stored);
+	});
+
 	test("'off' returns the raw row; 'strict' throws on both", async () => {
 		const off = awsStore('t', { schema: v2, key: { partitionKey: 'id' }, readValidation: 'off' }, () => ({
 			Item: { ...legacy },
