@@ -1239,8 +1239,11 @@ The REST API invokes the server the way it was built:
   Gateway CloudWatch Logs role (`AWS::ApiGateway::Account`), which this then
   creates once per stack (the same resource `@aws-cdk-blocks/core`'s
   `defaults.accessLogging` uses). That setting is one per account and region:
-  a second stack that also creates it repoints it, and tearing that stack down
-  leaves it pointing at a deleted role. Turn it on in one stack per account and
+  deploying points it at this stack's role, replacing any role set before, and
+  a second stack that also creates it repoints it. The role is retained when the
+  stack is deleted, so the setting never names a deleted role and other APIs in
+  the region keep logging; delete a retained role yourself once no region's
+  `aws apigateway get-account` names it. Turn it on in one stack per account and
   region, or manage that role yourself.
 
 ```ts
