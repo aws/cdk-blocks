@@ -1185,7 +1185,19 @@ export async function startDevServer(options: DevServerOptions) {
   // ── Frontend proxy ─────────────────────────────────────────────────────
   let frontendProcess: ChildProcess | null = null;
   // Reuse frontend sockets so repeated page loads do not exhaust ephemeral ports.
-  const frontendAgent = frontendCommand ? new Agent({ keepAlive: true }) : undefined;
+  // Each new connection tries `127.0.0.1`, then `::1`: a custom frontend command can listen on
+  // either one alone, and this process's `localhost` can resolve to only the other.
+  const frontendAgent = frontendCommand
+    ? new Agent({
+        keepAlive: true,
+        autoSelectFamily: true,
+        lookup: (_hostname, _options, callback) =>
+          callback(null, [
+            { address: '127.0.0.1', family: 4 },
+            { address: '::1', family: 6 },
+          ]),
+      })
+    : undefined;
   const frontendProxy = frontendCommand
     ? httpProxy.createProxyServer({ target: `http://localhost:${frontendPort}`, ws: true, agent: frontendAgent })
     : null;

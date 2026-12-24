@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { createServer } from 'node:http';
+import { createServer, request } from 'node:http';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -25,6 +25,21 @@ async function getAvailablePort(): Promise<number> {
   // the port; port: 0 would require the dev server to expose its assigned port.
   await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
   return port;
+}
+
+/** True when this host can bind the IPv6 loopback address `::1`. */
+async function hasIpv6Loopback(): Promise<boolean> {
+  const server = createServer();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(0, '::1', resolve);
+    });
+  } catch {
+    return false;
+  }
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+  return true;
 }
 
 describe('dev-server RPC integration', () => {
@@ -156,6 +171,40 @@ createServer((request, response) => {
         `${request} sequential asset requests opened ${socketIds.size} upstream sockets; expected at most 4 (IDs: ${[...socketIds].join(', ')})`);
     }
     t.diagnostic(`24 sequential asset requests used ${socketIds.size} upstream sockets`);
+  });
+
+  it('proxies pages and WebSocket upgrades to a frontend that listens only on ::1', async (t) => {
+    if (!(await hasIpv6Loopback())) {
+      t.skip('host has no IPv6 loopback (::1)');
+      return;
+    }
+    const [port, frontendPort] = await Promise.all([getAvailablePort(), getAvailablePort()]);
+    writeFileSync(join(tempDir, 'frontend.mjs'), `
+import { createServer } from 'node:http';
+createServer((request, response) => response.end('frontend'))
+  .on('upgrade', (request, socket) => {
+    socket.end('HTTP/1.1 101 Switching Protocols\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\n\\r\\n');
+  })
+  .listen(${frontendPort}, '::1');
+`);
+    startDevProcess(port, { frontendPort, env: { BLOCKS_API_URL: '' } });
+    await fetchWhenReady(`http://127.0.0.1:${port}/`, {}, async response =>
+      response.status === 200 && await response.text() === 'frontend');
+
+    const upgradeStatus = await new Promise<number | undefined>((resolve, reject) => {
+      request({ host: '127.0.0.1', port, path: '/hmr', headers: { Connection: 'Upgrade', Upgrade: 'websocket' } })
+        .once('upgrade', (response, socket) => {
+          socket.destroy();
+          resolve(response.statusCode);
+        })
+        .once('response', (response) => {
+          response.resume();
+          resolve(response.statusCode);
+        })
+        .once('error', reject)
+        .end();
+    });
+    assert.strictEqual(upgradeStatus, 101);
   });
 
   it('returns success for a void handler in verbose mode', async () => {
