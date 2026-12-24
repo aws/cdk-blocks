@@ -269,11 +269,16 @@ function registerSecret(stack: cdk.Stack, parameterName: string, logRetention: R
 					const oldParams = readOld(event.OldResourceProperties || {});
 					const names = params.map(p => p.name);
 					const oldByName = Object.fromEntries(oldParams.map(p => [p.name, p]));
+					// Update and Delete answer with the ID CloudFormation sent. After a
+					// Create that never finished it is a generated one: the provider
+					// rejects a Delete that changes it, and a changed ID on Update makes
+					// CloudFormation delete the resource it replaces.
+					const physicalId = event.PhysicalResourceId ?? 'bb-secrets-bulk';
 					if (event.RequestType === 'Delete') {
 						for (const name of names) {
 							try { await client.send(new DeleteParameterCommand({ Name: name })); } catch {}
 						}
-						return { PhysicalResourceId: 'bb-secrets-bulk' };
+						return { PhysicalResourceId: physicalId };
 					}
 					if (event.RequestType === 'Create') {
 						for (const p of params) await putSecret(p, tags);
@@ -289,9 +294,9 @@ function registerSecret(stack: cdk.Stack, parameterName: string, logRetention: R
 						for (const name of Object.keys(oldByName)) {
 							if (!names.includes(name)) { try { await client.send(new DeleteParameterCommand({ Name: name })); } catch {} }
 						}
-						return { PhysicalResourceId: 'bb-secrets-bulk' };
+						return { PhysicalResourceId: physicalId };
 					}
-					return { PhysicalResourceId: 'bb-secrets-bulk' };
+					return { PhysicalResourceId: physicalId };
 				};
 			`),
 	});
