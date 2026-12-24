@@ -302,6 +302,42 @@ function stripAllowlistedClientProperties(
 	return copy;
 }
 
+/**
+ * THE SECRET-PROVIDER LOG ALLOWLIST — the log group `AppSetting` now gives the
+ * framework Lambda of its shared `BlocksSecretProvider`, so that Lambda's logs
+ * expire with the stack's `logRetention` instead of never. `AuthCognito` was
+ * frozen before that change. The allowed difference is exactly one new
+ * `AWS::Logs::LogGroup` under `BlocksSecretProviderLogs` and the
+ * `LoggingConfig` that points the framework function at it; the function is
+ * not replaced (a `LoggingConfig` change is an in-place update).
+ */
+const SECRET_PROVIDER_LOG_ALLOWLIST = {
+	/** Construct path of the new log group (stack root). */
+	logGroupPath: 'TestStack/BlocksSecretProviderLogs/',
+	/** Construct-path prefix of the provider's framework Lambda. */
+	frameworkPathPrefix: 'TestStack/BlocksSecretProvider/framework',
+} as const;
+
+/** Removes the secret provider's log group and its `LoggingConfig` from `Auth`'s side ({@link SECRET_PROVIDER_LOG_ALLOWLIST}). */
+function withoutSecretProviderLogs(cognito: CfnTemplateJson, auth: CfnTemplateJson): void {
+	const pathOf = (r: CfnResourceJson) => String(r.Metadata?.['aws:cdk:path'] ?? '');
+	const logIds = Object.entries(auth.Resources)
+		.filter(([, r]) => r.Type === 'AWS::Logs::LogGroup' && pathOf(r).startsWith(SECRET_PROVIDER_LOG_ALLOWLIST.logGroupPath))
+		.map(([id]) => id);
+	for (const id of logIds) delete auth.Resources[id];
+	for (const [id, r] of Object.entries(auth.Resources)) {
+		if (r.Type !== 'AWS::Lambda::Function' || !pathOf(r).startsWith(SECRET_PROVIDER_LOG_ALLOWLIST.frameworkPathPrefix)) continue;
+		const props = r.Properties as Record<string, unknown> | undefined;
+		const logging = props?.LoggingConfig as { LogGroup?: { Ref?: string } } | undefined;
+		const cognitoLogging = (cognito.Resources[id]?.Properties as Record<string, unknown> | undefined)
+			?.LoggingConfig as { LogGroup?: unknown } | undefined;
+		if (props && logging?.LogGroup?.Ref && logIds.includes(logging.LogGroup.Ref) && cognitoLogging?.LogGroup === undefined) {
+			delete logging.LogGroup;
+			if (Object.keys(logging).length === 0) delete props.LoggingConfig;
+		}
+	}
+}
+
 function isGuardResource(resource: CfnResourceJson): boolean {
 	return String(resource.Metadata?.['aws:cdk:path'] ?? '').startsWith(GUARD_ALLOWLIST.pathPrefix);
 }
@@ -387,6 +423,7 @@ function withoutAllowlisted(
 	withoutResetGrant(auth);
 	auth = withoutSessionStore(cognito, auth);
 	withoutAdminUpdateGrant(auth);
+	withoutSecretProviderLogs(cognito, auth);
 	const authClient = resourceOfType(auth, 'AWS::Cognito::UserPoolClient');
 	if (authClient?.[1].Properties) {
 		authClient[1].Properties = stripAllowlistedClientProperties(
