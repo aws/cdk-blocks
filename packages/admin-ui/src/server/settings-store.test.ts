@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from 'node:assert/strict';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, it } from 'node:test';
@@ -143,6 +143,18 @@ describe('readLocalSettings', () => {
 		assert.deepEqual([...readLocalSettings(project).entries()], [['shop-flag', 'on']]);
 	});
 
+	it('refuses to write over a corrupt file and leaves it unchanged', () => {
+		// The file holds every setting and secret, so writing one key over a
+		// file read as empty would drop all the others.
+		const project = makeProject('{"shop-other": "keep-me"');
+
+		assert.throws(() => writeLocalSetting(project, 'shop-flag', 'on'), /not a valid JSON object/);
+		assert.equal(
+			readFileSync(join(project, '.cdk-blocks/local/data/settings.json'), 'utf8'),
+			'{"shop-other": "keep-me"',
+		);
+	});
+
 	it('does not answer a corrupt new file with the pre-consolidation one', () => {
 		// `writeLocalSetting` writes this map back to the new path, so answering a
 		// corrupt file with legacy values would overwrite it with stale ones.
@@ -155,5 +167,40 @@ describe('readLocalSettings', () => {
 		assert.equal(readLocalSettings(makeProject('{not json')).size, 0);
 		assert.equal(readLocalSettings(makeProject('["an","array"]')).size, 0);
 		assert.equal(readLocalSettings(makeProject('null')).size, 0);
+	});
+});
+
+describe('writeLocalSetting — entries the dashboard did not edit', () => {
+	it('keeps the text of other entries, so -0, 1e400 and large integers survive a save', () => {
+		const project = mkdtempSync(join(tmpdir(), 'admin-ui-settings-keep-'));
+		try {
+			const file = join(project, '.cdk-blocks/local/data/settings.json');
+			mkdirSync(join(project, '.cdk-blocks/local/data'), { recursive: true });
+			const others = '  "offset": -0,\n  "exponent": 1e400,\n  "precise": 9007199254740993';
+			writeFileSync(file, `{\n${others}\n}`);
+
+			writeLocalSetting(project, 'shop-flag', 'on');
+
+			const text = readFileSync(file, 'utf8');
+			assert.ok(text.includes(others), text);
+			assert.ok(text.includes('"shop-flag": "on"'), text);
+			assert.equal(text.endsWith('\n'), true);
+		} finally {
+			rmSync(project, { recursive: true, force: true });
+		}
+	});
+
+	it('copies the pre-consolidation file forward when the new one is absent', () => {
+		const project = mkdtempSync(join(tmpdir(), 'admin-ui-settings-legacy-'));
+		try {
+			mkdirSync(join(project, '.bb-data'), { recursive: true });
+			writeFileSync(join(project, '.bb-data/settings.json'), JSON.stringify({ old: 1 }));
+
+			writeLocalSetting(project, 'shop-flag', 'on');
+
+			assert.deepEqual([...readLocalSettings(project).entries()], [['old', 1], ['shop-flag', 'on']]);
+		} finally {
+			rmSync(project, { recursive: true, force: true });
+		}
 	});
 });

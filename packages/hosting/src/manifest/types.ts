@@ -196,7 +196,7 @@ export type DeployManifest = {
    * asset requests to the CURRENT build prefix — which no longer contains
    * them → 403. This is NOT Next-specific:
    *   - Next/OpenNext: SSG/ISR HTML from the SSR Lambda → `s-maxage=31536000`.
-   *   - Nuxt/Nitro: `routeRules` `cache.maxAge` / `swr` / `isr` emit
+   *   - Nuxt/Nitro: `routeRules` `cache.maxAge` / `swr` emit
    *     `s-maxage=N` on compute-origin HTML (see nitro adapter).
    *   - Astro SSR: pages that set `Cache-Control` on the response.
    * The common trigger is "a compute origin serving cacheable HTML that
@@ -250,6 +250,17 @@ export type DeployManifest = {
    * routes too.
    */
   basePath?: string;
+
+  /**
+   * Problems the adapter found that don't stop the build. `HostingConstruct`
+   * adds each one as a synth warning, which `npm run deploy` shows. Text an
+   * adapter prints itself is build output, which it hides by default.
+   */
+  warnings?: Array<{
+    /** Stable id to acknowledge the warning by, e.g. `@aws-cdk-blocks/hosting:NextVersionUnsupported`. */
+    id: string;
+    message: string;
+  }>;
 };
 
 export type ComputeResource = {

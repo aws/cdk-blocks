@@ -2,6 +2,8 @@
 
 A single application secret backed by AWS Secrets Manager.
 
+**AWS services:** AWS Secrets Manager.
+
 **When to use:** You need to store a high-value credential — a third-party API key, OAuth client secret, database connection string, webhook signing key, or encryption key. Use `Secret` for any credential that protects a production app.
 
 **When NOT to use:** For non-sensitive configuration (feature flags, API URLs, thresholds) use [`AppSetting`](../bb-app-setting/README.md) — it is free for standard values. For a low-value secret in a prototype, `AppSetting` with `secret: true` is free and encrypts the value at rest. For application state, use `KVStore`.
@@ -46,7 +48,7 @@ const secret = new Secret(scope, id, options?)
 | `allowRuntimeWrite` | `boolean` | `false` | When `false` the secret is read-only at runtime: no `put()` method on the object, and the execution role gets read-only IAM (no `PutSecretValue`). Set `true` only when the app sets/rotates the value itself at runtime — then `put()` is present and write IAM is granted. Applies to every secret, including `fromExisting`. |
 | `schema` | `StandardSchemaV1<T>` | — | Runtime validation schema (Zod, Valibot, ArkType). Infers `T`, treats the stored value as JSON, and validates on `get()`/`put()`. Omit for an opaque `string`. |
 | `secret` | `ExternalSecretRef` | — | Wrap an existing Secrets Manager secret from `Secret.fromExisting(arn)` instead of creating one. |
-| `generate` | `boolean` | `false` | When `true`, seed a random value on first create (for a signing/HMAC key that only needs to exist). Otherwise the secret starts empty and `get()` returns `null` until set. Don't combine with `schema`. |
+| `generate` | `boolean` | `false` | When `true`, seed a random value on first create (for a signing/HMAC key that only needs to exist): 32 characters from Secrets Manager's default set, which includes punctuation such as `"`, `/`, `+` and `%`, so encode it before putting it in a URL, header or connection string. The local mock generates from the same set. Otherwise the secret starts empty and `get()` returns `null` until set. Don't combine with `schema`. |
 | `cacheTtlSeconds` | `number` | `300` | Seconds each instance reuses a cached value before re-fetching. A successful `put()` clears only the calling instance's cache; other instances keep their entries until they expire. `0` disables caching. Ignored by the mock. |
 | `removalPolicy` | `'destroy' \| 'retain'` | stack `defaults` | Override the stack-wide removal default for the created secret. Ignored by the mock and when wrapping an existing secret. |
 | `logger` | `ChildLogger` | error-level logger | Logger for internal operations. |
@@ -266,8 +268,8 @@ For anything deeper than the current/previous pair (full history, custom staging
 
 ## What it provisions (AWS)
 
-- **Encryption:** KMS at rest, using the default `aws/secretsmanager` key.
-- **IAM:** For a secret you declare, the shared execution role gets `secretsmanager:GetSecretValue`, `secretsmanager:DescribeSecret` and `secretsmanager:ListSecretVersionIds` on that secret. Framework-generated keys in Secrets Manager get only `secretsmanager:GetSecretValue`. With `allowRuntimeWrite: true`, CDK also grants `secretsmanager:PutSecretValue`, `secretsmanager:UpdateSecret` and `secretsmanager:UpdateSecretVersionStage` on the secret. When CDK knows the encryption key, it grants KMS decrypt for reads and encrypt for writes via Secrets Manager. For an imported ARN, see [Wrap an existing secret](#wrap-an-existing-secret).
+- **Encryption:** KMS at rest, using the default `aws/secretsmanager` key unless something outside the block (such as a CDK property injector) sets a customer-managed key on the secret.
+- **IAM:** For a secret you declare, the shared execution role gets `secretsmanager:GetSecretValue`, `secretsmanager:DescribeSecret` and `secretsmanager:ListSecretVersionIds` on that secret. Framework-generated keys in Secrets Manager get only `secretsmanager:GetSecretValue`, plus `kms:Decrypt` through Secrets Manager on the secret's customer-managed key if it has one. That grant is on the role's policy, so the key's policy must delegate to IAM (the CDK default does), a key in another account must also allow the role in its key policy, and the key must be set as a key, not an alias (`Alias.fromAliasName`). With `allowRuntimeWrite: true`, CDK also grants `secretsmanager:PutSecretValue`, `secretsmanager:UpdateSecret` and `secretsmanager:UpdateSecretVersionStage` on the secret. When CDK knows the encryption key, it grants KMS decrypt for reads and encrypt for writes via Secrets Manager. For an imported ARN, see [Wrap an existing secret](#wrap-an-existing-secret).
 - **Removal policy:** follows the stack-wide `defaults` (production retains, sandbox destroys); override per-instance with `removalPolicy`.
 - **Tags:** BB-created secrets are tagged `aws-blocks-stack=<stackName>` (join the settings resource group); `fromExisting` secrets are not tagged.
 

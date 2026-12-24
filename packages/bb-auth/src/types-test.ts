@@ -11,6 +11,10 @@
  * exact resolutions and fail the build with TS2344 if a gate resolves to the
  * wrong tuple.
  *
+ * If the options do not include `store`, the line of the error can change
+ * between a full build and an incremental build. For such a case, put the
+ * full call on one line, or use only options that the two stores accept.
+ *
  * What the compiler *says* when a gate rejects a call (the rest parameter's
  * name, which carries the error message) is asserted separately, by
  * `gate-diagnostics.test.ts`, because `@ts-expect-error` cannot check message
@@ -64,6 +68,7 @@ import type {
 	SignInUrlOptions,
 	UserCandidate,
 	UserPoolOptions,
+	VerifiedProviderIdOf,
 } from './index.mock.js';
 import { Auth, customOauth2, github, stubIdp } from './index.mock.js';
 import type { AUTH_OPTIONS_SHAPE } from './option-validation.js';
@@ -229,10 +234,8 @@ async function providerIdNarrowing() {
 	// Through Cognito an OIDC provider needs a client secret (Cognito is a
 	// confidential client); verified by the backend it does not (public /
 	// PKCE-only clients are fine).
-	new Auth(scope, 'ids-2', {
-		// @ts-expect-error — clientSecret is required on the default (Cognito) store.
-		providers: { okta: { type: 'oidc', issuer: 'https://dev-12345.okta.com', clientId: '0oa-okta' } },
-	});
+	// @ts-expect-error — clientSecret is required on the default (Cognito) store.
+	new Auth(scope, 'ids-2', { providers: { okta } });
 	new Auth(scope, 'ids-3', {
 		store: 'builtin',
 		providers: { okta: { type: 'oidc', issuer: 'https://dev-12345.okta.com', clientId: '0oa-okta' } },
@@ -522,6 +525,13 @@ async function adminGate() {
 	await full.admin.addUserToGroup('u', 'admins');
 	await full.admin.createUser('u');
 	await full.admin.createUser('u', { temporaryPassword: 'Aa1!aaaa', attributes: { email: 'u@example.com' } });
+	await full.admin.createUser('u', { messageAction: 'RESEND' });
+	await full.admin.createUser('u', { messageAction: 'SUPPRESS', temporaryPassword: 'Aa1!aaaa' });
+	await full.admin.createUser('u', { suppressInvite: true });
+	// @ts-expect-error — `messageAction` and `suppressInvite` are alternatives.
+	await full.admin.createUser('u', { messageAction: 'RESEND', suppressInvite: true });
+	// @ts-expect-error — `messageAction` and `suppressInvite` are alternatives, whatever the value.
+	await full.admin.createUser('u', { messageAction: 'SUPPRESS', suppressInvite: false });
 	await full.admin.setUserPassword('u', 'Aa1!aaaa', { permanent: true });
 	// @ts-expect-error — 'editor' is not in 'admins' | 'readers'.
 	await full.admin.addUserToGroup('u', 'editor');
@@ -862,6 +872,8 @@ function wrongStoreOptions() {
 	new Auth(scope, 'b-hosted-ui', { store: 'builtin', providers: { okta }, hostedUi: { domainPrefix: 'example' } });
 	// @ts-expect-error — ERROR_needs_store_cognito<'featurePlan'>
 	new Auth(scope, 'b-feature-plan', { store: 'builtin', providers: { okta }, featurePlan: 'essentials' });
+	// @ts-expect-error — ERROR_needs_store_cognito<'activityLog'>
+	new Auth(scope, 'b-activity-log', { store: 'builtin', providers: { okta }, activityLog: true });
 	// @ts-expect-error — ERROR_needs_store_cognito<'email'>
 	new Auth(scope, 'b-email', { store: 'builtin', providers: { okta }, email: { fromAddress: 'a@example.com' } });
 	// @ts-expect-error — ERROR_needs_store_cognito<'users.signInWith'>: only `users.groups` exists here.
@@ -892,29 +904,26 @@ function wrongStoreOptions() {
 	new Auth(scope, 'c-stub', { providers: { local: stubIdp() } });
 	// @ts-expect-error — OAuth2Provider is not a CognitoProvider ("oauth2" is not "oidc").
 	new Auth(scope, 'c-github', { providers: { gh: github({ clientId: 'Iv1.abc', clientSecret: googleSecret }) } });
-	new Auth(scope, 'c-custom', {
-		providers: {
-			// @ts-expect-error — OAuth2Provider is not a CognitoProvider ("oauth2" is not "oidc").
-			custom: customOauth2({
-				name: 'custom',
-				clientId: 'c',
-				clientSecret: googleSecret,
-				scopes: ['read'],
-				endpoints: {
-					authorization: 'https://x.example/a',
-					token: 'https://x.example/t',
-					userInfo: 'https://x.example/u',
-				},
-				mapClaims: () => ({ providerSub: '1', email: null, name: null }),
-			}),
+	const custom = customOauth2({
+		name: 'custom',
+		clientId: 'c',
+		clientSecret: googleSecret,
+		scopes: ['read'],
+		endpoints: {
+			authorization: 'https://x.example/a',
+			token: 'https://x.example/t',
+			userInfo: 'https://x.example/u',
 		},
+		mapClaims: () => ({ providerSub: '1', email: null, name: null }),
 	});
+	// @ts-expect-error — OAuth2Provider is not a CognitoProvider ("oauth2" is not "oidc").
+	new Auth(scope, 'c-custom', { providers: { custom } });
 
-	// The replaced keys: alone, and next to a valid option.
+	// The replaced keys: alone, and next to an option that the two stores accept.
 	// @ts-expect-error — ERROR_replaced_by_providers
 	new Auth(scope, 'old-alone', { oidcProviders: { okta: { issuer: 'https://dev-12345.okta.com', clientId: 'o' } } });
-	new Auth(scope, 'old-with-pw', {
-		emailPassword: {},
+	new Auth(scope, 'old-with-valid', {
+		audit: true,
 		// @ts-expect-error — ERROR_replaced_by_providers
 		socialProviders: { google: { clientId: 'g', clientSecret: googleSecret } },
 	});
@@ -1148,7 +1157,64 @@ type _builtinBearer = Expect<
 	>
 >;
 
+async function verifiedProviders() {
+	const auth = new Auth(scope, 'verified', {
+		store: 'builtin',
+		providers: {
+			appleNative: { type: 'verified' },
+			okta: { type: 'oidc', issuer: 'https://dev-12345.okta.com', clientId: '0oa-okta' },
+		},
+	});
+	type O = OptionsOf<typeof auth>;
+	type _verifiedIds = Expect<Equal<VerifiedProviderIdOf<O>, 'appleNative'>>;
+	type _redirectIds = Expect<Equal<ProviderIdOf<O>, 'okta'>>;
+	type _actionNames = Expect<Equal<FederatedActionNameOf<O>, 'signIn:okta'>>;
+
+	const user = await auth.signInVerified('appleNative', { subject: 'u-1' }, context);
+	type _signInProvider = Expect<Equal<typeof user.signInProvider, 'appleNative' | 'okta'>>;
+	// @ts-expect-error — 'okta' is a redirect provider, not a verified one.
+	await auth.signInVerified('okta', { subject: 'u-1' }, context);
+	// @ts-expect-error — `subject` is required.
+	await auth.signInVerified('appleNative', {}, context);
+	await auth.getSignInUrl(context, 'okta');
+	// @ts-expect-error — a verified provider has no redirect flow.
+	await auth.getSignInUrl(context, 'appleNative');
+
+	const onlyVerified = new Auth(scope, 'verified-only', {
+		store: 'builtin',
+		providers: { appleNative: { type: 'verified' } },
+	});
+	await onlyVerified.signInVerified('appleNative', { subject: 'u-1' }, context);
+	// @ts-expect-error — no redirect provider is configured.
+	await onlyVerified.getSignInUrl(context, 'appleNative');
+
+	const redirectOnly = new Auth(scope, 'verified-none', { store: 'builtin', providers: { okta } });
+	// @ts-expect-error — no `type: 'verified'` provider is configured.
+	await redirectOnly.signInVerified('okta', { subject: 'u-1' }, context);
+
+	const zeroConfig = new Auth(scope, 'verified-zero');
+	// @ts-expect-error — no `type: 'verified'` provider is configured.
+	await zeroConfig.signInVerified('appleNative', { subject: 'u-1' }, context);
+
+	new Auth(scope, 'verified-cognito', {
+		// @ts-expect-error — `type: 'verified'` needs `store: 'builtin'`.
+		providers: { appleNative: { type: 'verified' } },
+	});
+
+	const withUndefinedEntry = new Auth(scope, 'verified-undefined-entry', {
+		store: 'builtin',
+		providers: { okta, local: undefined },
+	});
+	type _undefinedEntryStays = Expect<Equal<ProviderIdOf<OptionsOf<typeof withUndefinedEntry>>, 'okta' | 'local'>>;
+	type _undefinedEntryNotVerified = Expect<Equal<VerifiedProviderIdOf<OptionsOf<typeof withUndefinedEntry>>, never>>;
+	await withUndefinedEntry.getSignInUrl(context, 'local');
+
+	const wide: Auth = auth;
+	void wide;
+}
+
 void [
+	verifiedProviders,
 	ternaryProviderMaps,
 	perStoreProviders,
 	wrongStoreOptions,

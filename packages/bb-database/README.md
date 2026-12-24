@@ -2,6 +2,8 @@
 
 `Database` is a PostgreSQL schema on a cluster: Aurora DSQL by default, or Aurora PostgreSQL Serverless v2 created with the express configuration. The block owns the cluster or shares it with other blocks. Query it with the `sql` tag. Write migration files for the cluster's engine (DSQL as the AWS documentation shows it, or plain PostgreSQL); the block runs them unchanged on the cluster. The query code is the same on every cluster.
 
+**AWS services:** Amazon Aurora DSQL (default) or Amazon Aurora PostgreSQL Serverless v2. A database that already exists adds no cluster.
+
 ```sh
 npm install @aws-cdk-blocks/bb-database
 ```
@@ -699,7 +701,7 @@ Per cluster, whether a block owns it or a `DatabaseCluster` declares it:
 - **One cluster.**
   - `dsql`: an Aurora DSQL cluster (`AWS::DSQL::Cluster`).
   - `aurora`: an Aurora PostgreSQL Serverless v2 cluster created with the express configuration (`AWS::RDS::DBCluster` with `WithExpressConfiguration`), which also creates its writer instance. The master user (`postgres`) has IAM authentication and no password. The capacity range comes from `minCapacity`/`maxCapacity`, and the backups from `pointInTimeRecovery` (15 days under production defaults). The storage is encrypted with an AWS-owned key.
-  - Either way: IAM token authentication; no VPC, no secret, no security group, no proxy. Deletion protection follows the stack `defaults`.
+  - Either way: IAM token authentication; no VPC, no secret, no security group, no proxy. Deletion protection follows the stack `defaults`. The cluster carries the tags applied with `Tags.of()`, and the `blocks:deployment-type` tag of the stack, in the template.
 - **Two migration Lambdas** (`onEvent` and `isComplete`), one log group, and a custom-resource provider that waits for DSQL index and validation jobs for up to 55 minutes.
 - **IAM:** on `dsql`, the app's execution role gets `dsql:DbConnect` on the cluster and the migration Lambdas get `dsql:DbConnectAdmin`. On `aurora`, the execution role gets `rds-db:connect` for the app's database role and the migration Lambdas get it for `postgres`.
 - **Config:** `BLOCKS_{CLUSTER_ID}_ENDPOINT` and `BLOCKS_{CLUSTER_ID}_REGION` (the cluster's full id upper-cased, with `_` for other characters), injected through the config bucket.

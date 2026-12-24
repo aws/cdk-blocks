@@ -2664,10 +2664,56 @@ void describe('nextjsAdapter — OpenNext version-drift warning', () => {
     });
   });
 
+  void it('names an unsupported next version in the error of a failed build, installed OpenNext or not', () => {
+    mock.method(spawn, 'sync', () => {
+      throw new Error('Command failed (exit code 1): npx');
+    });
+    const resolution = () => {
+      try {
+        nextjsAdapter({ projectDir: tmpDir });
+      } catch (error) {
+        assert.ok(error instanceof HostingError);
+        return error.resolution;
+      }
+      assert.fail('the build should have failed');
+    };
+    writeFixtureWithOpenNextVersion('4.1.14', '>=15.5.28 <16 || >=16.4.1');
+    writeNextVersion('16.5.3');
+    assert.match(resolution(), /^Likely cause: next@16\.5\.3 does not build with @opennextjs\/aws@4\.1\.14/);
+    writeNextVersion('16.4.3');
+    assert.doesNotMatch(resolution(), /Likely cause/);
+    fs.rmSync(path.join(tmpDir, 'node_modules', '@opennextjs'), { recursive: true, force: true });
+    writeNextVersion('16.5.3');
+    assert.match(resolution(), /^Likely cause: next@16\.5\.3/);
+  });
+
+  void it('warns that Next.js 16.5 needs OpenNext 4.2.2, although the peer range of an earlier one accepts it', () => {
+    for (const [next, openNext, warns] of [
+      ['16.5.0', '4.1.14', true],
+      ['16.5.0-canary.2', '4.2.1', true],
+      ['16.4.9', '4.1.14', false],
+      ['16.5.0', '4.2.2', false],
+    ] as const) {
+      writeFixtureWithOpenNextVersion(openNext, '>=15.5.28 <16 || >=16.4.1');
+      writeNextVersion(next);
+      const { warnings } = nextjsAdapter({ projectDir: tmpDir });
+      assert.strictEqual(
+        warnings?.some((w) => w.message.includes('npm install next@~16.4.3')) ?? false,
+        warns,
+        `next@${next} with @opennextjs/aws@${openNext}: ${JSON.stringify(warnings)}`,
+      );
+    }
+  });
+
   void it("warns when next is outside the installed OpenNext's next peer range", () => {
     writeFixtureWithOpenNextVersion('4.0.3', '>=15.5.18 <16 || >=16.2.6');
     writeNextVersion('15.5.7');
-    nextjsAdapter({ projectDir: tmpDir });
+    const { warnings } = nextjsAdapter({ projectDir: tmpDir });
+    assert.deepStrictEqual(
+      warnings?.map((w) => w.id),
+      ['@aws-cdk-blocks/hosting:NextVersionUnsupported'],
+    );
+    assert.match(warnings[0].message, /^next@15\.5\.7 is outside the Next\.js range @opennextjs\/aws@4\.0\.3 supports/);
     assert.ok(
       stderrChunks.some(
         (c) =>
@@ -2711,7 +2757,7 @@ void describe('nextjsAdapter — OpenNext version-drift warning', () => {
   void it("does NOT warn when next is inside OpenNext's next peer range", () => {
     writeFixtureWithOpenNextVersion('4.0.3', '>=15.5.18 <16 || >=16.2.6');
     writeNextVersion('16.2.6');
-    nextjsAdapter({ projectDir: tmpDir });
+    assert.strictEqual(nextjsAdapter({ projectDir: tmpDir }).warnings, undefined);
     assert.ok(
       !stderrChunks.some((c) => c.includes('outside the Next.js range')),
       `unexpected peer-range warning; stderr was: ${stderrChunks.join('')}`,

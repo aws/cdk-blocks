@@ -244,7 +244,7 @@ export const sveltekitAdapter = (
 
   if (basePath) {
     manifest.basePath = basePath;
-    process.stdout.write(
+    process.stderr.write(
       `🔗 Detected SvelteKit paths.base=${basePath}; CloudFront behaviors will be prefixed.\n`,
     );
   }
@@ -281,7 +281,7 @@ export const preflightSvelteKitVersion = (projectDir: string): void => {
  * before its own build.
  * @param projectDir - absolute path to the SvelteKit project root
  */
-export const assertSvelteKitVersion = (projectDir: string): void => {
+const assertSvelteKitVersion = (projectDir: string): void => {
   const info = getProjectPackageInfo('@sveltejs/kit', projectDir);
   const version = info?.version;
   // Enforce the FULL verified range — both the floor (< 2.0 rejected) and the

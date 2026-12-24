@@ -10,7 +10,6 @@ import type {
 	AsyncJobOptions,
 	SubmitOptions,
 	BatchSubmitResult,
-	AsyncJobState,
 	AsyncJobStatus,
 	WaitUntilCompleteOptions,
 } from './types.js';
@@ -198,7 +197,7 @@ export class AsyncJob<T = unknown> extends Scope {
 	 * @throws {AsyncJobErrors.PayloadTooLarge} If serialized payload exceeds 256 KB.
 	 * @throws {AsyncJobErrors.ValidationFailed} If schema validation fails, `delaySeconds` is not an integer from 0 to 900,
 	 *   or the payload cannot be encoded as JSON (`undefined`, a function, a symbol, a bigint anywhere in it, or a
-	 *   circular reference).
+	 *   circular reference), or its serialized body contains a character SQS rejects.
 	 */
 	async submit(payload: T, options?: SubmitOptions): Promise<{ jobId: string }> {
 		validateDelaySeconds(options?.delaySeconds);
@@ -253,7 +252,7 @@ export class AsyncJob<T = unknown> extends Scope {
 	 * @throws {AsyncJobErrors.BatchEmpty} If payloads array is empty.
 	 * @throws {AsyncJobErrors.BatchTooLarge} If more than {@link MAX_BATCH_PAYLOADS} payloads.
 	 * @throws {AsyncJobErrors.PayloadTooLarge} If any payload exceeds 256 KB.
-	 * @throws {AsyncJobErrors.ValidationFailed} If any payload fails schema validation or cannot be encoded as JSON, or `delaySeconds` is not an integer from 0 to 900. Nothing is enqueued.
+	 * @throws {AsyncJobErrors.ValidationFailed} If any payload fails schema validation, cannot be encoded as JSON, or contains a character SQS rejects in its serialized body, or `delaySeconds` is not an integer from 0 to 900. Nothing is enqueued.
 	 * @throws {AsyncJobErrors.BatchSubmitFailed} If one or more messages fail to send (AWS only). A multi-chunk submit is not atomic; the error's `failed` and `jobIds` properties carry the partial results across all chunks.
 	 */
 	async submitBatch(payloads: T[], options?: SubmitOptions): Promise<BatchSubmitResult> {
@@ -294,7 +293,7 @@ export class AsyncJob<T = unknown> extends Scope {
 		}
 
 		// Payload size validation
-		// serializePayload throws ValidationFailed for a value JSON cannot encode
+		// serializePayload throws ValidationFailed for a value JSON cannot encode or a body SQS rejects
 		// (shared with the AWS runtime).
 		const serialized = serializePayload(payload);
 		const bytes = Buffer.byteLength(serialized, 'utf8');

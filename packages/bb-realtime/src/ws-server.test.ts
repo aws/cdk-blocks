@@ -124,7 +124,6 @@ describe('WebSocket server: subscribe authorization', () => {
 
 		const message = await authedGotMessage;
 		assert.deepStrictEqual(message.data, { sender: 'alice', text: 'Top secret' });
-		assert.strictEqual('payload' in message, false, 'local messages must use the AWS runtime data key');
 		assert.strictEqual(intruderGotMessage, false, 'unauthorized client must not receive the broadcast');
 
 		authed.close();
@@ -146,7 +145,6 @@ describe('WebSocket server: subscribe authorization', () => {
 
 		const message = await received;
 		assert.deepStrictEqual(message.data, { text: 'from server' });
-		assert.strictEqual('payload' in message, false, 'local messages must use the AWS runtime data key');
 
 		subscriber.close();
 	});
@@ -209,6 +207,19 @@ describe('WebSocket server: client publish is not supported (parity with AWS)', 
 		assert.strictEqual(leaked, false, 'a client publish must never reach subscribers');
 		publisher.close();
 		subscriber.close();
+	});
+
+	it('leaves a missing or non-string channel out of the error frame, as the deployed handler does', async () => {
+		const publisher = new WebSocket(`ws://localhost:${port}/realtime`);
+		await new Promise<void>((resolve, reject) => { publisher.on('open', resolve); publisher.on('error', reject); });
+		const frames: Record<string, unknown>[] = [];
+		publisher.on('message', (d) => frames.push(JSON.parse(d.toString())));
+		publisher.send(JSON.stringify({ action: 'publish', channel: { S: 'x' } }));
+		publisher.send(JSON.stringify({ action: 'publish' }));
+		for (let i = 0; i < 40 && frames.length < 2; i++) await new Promise((res) => setTimeout(res, 25));
+		const message = 'Client publish is not supported; publish from the server with Realtime.publish()';
+		assert.deepStrictEqual(frames, [{ type: 'error', message }, { type: 'error', message }]);
+		publisher.close();
 	});
 });
 

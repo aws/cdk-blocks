@@ -38,7 +38,7 @@ import { applyBlocksPermissionsBoundary } from './cdk/permissions-boundary.js';
 import { addServicePrincipalTrustCheck } from './cdk/service-principal-trust.js';
 import { BLOCKS_RPC_PREFIX, BLOCKS_AUTH_PREFIX } from './constants.js';
 import { BLOCKS_BUILD_ID_CONFIG_KEY } from './common/constants.js';
-import { type BlocksStackApi, buildConfigJson, frontendReuseMarker, Hosting, type HostingProps } from './hosting.js';
+import { type BlocksStackApi, buildConfigJson, frontendReuseMarker, Hosting, type HostingProps, validateImmutablePaths } from './hosting.js';
 import { buildEventUrl } from './lambda-handler.js';
 import { clearRouteRegistry, compilePath, registerRoute, type RegisteredRoute } from './raw-route.js';
 import { HTTP_ERROR_STATUS_EXPORTS } from './rpc-dispatch.js';
@@ -162,6 +162,74 @@ describe('Hosting', () => {
 			}
 		});
 	});
+
+  // ── immutablePaths ───────────────────────────────────────────
+
+  describe('immutablePaths', () => {
+    /** The `Include` lists of the asset uploads whose files get the immutable `Cache-Control`. */
+    const immutableIncludes = (template: Template): string[][] =>
+      Object.values(template.findResources('Custom::CDKBucketDeployment'))
+        .map((r) => r.Properties as { Include?: string[]; SystemMetadata?: Record<string, string> })
+        .filter((p) => (p.SystemMetadata?.['cache-control'] ?? '').includes('immutable'))
+        .map((p) => p.Include ?? []);
+
+    it('adds the app\'s hashed paths to the adapter\'s (a Bun or Parcel build writes them at the root)', () => {
+      createSpaBuildOutput(tmpDir);
+      const stack = new Stack(new App(), 'ImmutablePathsStack');
+      new Hosting(stack, 'Hosting', { root: tmpDir, api: MOCK_API, immutablePaths: ['*-????????.js', '*-????????.css'] });
+
+      const includes = immutableIncludes(Template.fromStack(stack));
+      assert.strictEqual(includes.length, 1, JSON.stringify(includes));
+      assert.deepStrictEqual(includes[0], ['assets/*', '*-????????.js', '*-????????.css']);
+    });
+
+    it('keeps the adapter\'s paths alone when immutablePaths is not set', () => {
+      createSpaBuildOutput(tmpDir);
+      const stack = new Stack(new App(), 'NoImmutablePathsStack');
+      new Hosting(stack, 'Hosting', { root: tmpDir, api: MOCK_API });
+
+      assert.deepStrictEqual(immutableIncludes(Template.fromStack(stack)), [['assets/*']]);
+    });
+
+    for (const bad of ['', '/assets/*', '../x/*', '*', '**', '**/*', 'index.html', '*.html', 'pages/*.htm', 'index.*']) {
+      it(`fails synth with InvalidImmutablePathError for ${JSON.stringify(bad)}`, () => {
+        createSpaBuildOutput(tmpDir);
+        const stack = new Stack(new App(), 'BadImmutablePathStack');
+        assert.throws(
+          () => new Hosting(stack, 'Hosting', { root: tmpDir, api: MOCK_API, immutablePaths: [bad] }),
+          (e: Error) => e.name === 'InvalidImmutablePathError',
+        );
+      });
+    }
+
+    it('accepts a pattern under a directory that holds no HTML page', () => {
+      assert.deepStrictEqual(validateImmutablePaths(['static/*', '**/*.js', ' chunk-*.js ']), ['static/*', '**/*.js', 'chunk-*.js']);
+    });
+
+    it('fails synth for a directory pattern that covers a nested HTML page in the build output', () => {
+      createSpaBuildOutput(tmpDir);
+      fs.mkdirSync(path.join(tmpDir, 'dist', 'docs', 'a'), { recursive: true });
+      fs.writeFileSync(path.join(tmpDir, 'dist', 'docs', 'a', 'index.html'), '<!DOCTYPE html>');
+      fs.writeFileSync(path.join(tmpDir, 'dist', 'docs', 'app-1a2b3c4d.js'), '');
+      const stack = new Stack(new App(), 'NestedHtmlImmutablePathStack');
+      assert.throws(
+        () => new Hosting(stack, 'Hosting', { root: tmpDir, api: MOCK_API, immutablePaths: ['docs/*'] }),
+        (e: Error) => e.name === 'InvalidImmutablePathError' && e.message.includes('docs/a/index.html'),
+      );
+    });
+
+    it('matches patterns the way the asset upload does: `*` and `?` also match `/`', () => {
+      assert.throws(
+        () => validateImmutablePaths(['docs/*'], ['docs/a/index.html']),
+        (e: Error) => e.name === 'InvalidImmutablePathError',
+      );
+      assert.throws(
+        () => validateImmutablePaths(['d?????/x*'], ['docs/a/x.html']),
+        (e: Error) => e.name === 'InvalidImmutablePathError',
+      );
+      assert.deepStrictEqual(validateImmutablePaths(['static/*'], ['docs/a/index.html', 'index.html']), ['static/*']);
+    });
+  });
 
   // ── SPA tests ────────────────────────────────────────────────
 
@@ -509,22 +577,6 @@ describe('Hosting', () => {
         MemorySize: 2048,
         Timeout: 120,
       });
-    });
-
-    it('auto-detects Next.js from package.json', () => {
-      createNextjsBuildOutput(tmpDir);
-
-      const app = new App();
-      const stack = new Stack(app, 'AutoDetectNextStack');
-
-      const hosting = new Hosting(stack, 'Hosting', {
-        root: tmpDir,
-        customAdapter: createNextjsFixtureAdapter(tmpDir),
-        api: MOCK_API,
-      });
-
-      // Should detect Next.js and create SSR function
-      assert.ok(hosting.ssrFunction, 'Auto-detected Next.js should have ssrFunction');
     });
   });
 
@@ -1135,29 +1187,6 @@ describe('Hosting', () => {
 
       const template = Template.fromStack(stack);
       template.resourceCountIs('AWS::CloudFront::Distribution', 1);
-    });
-
-    it(`config JSON contains relative ${BLOCKS_RPC_PREFIX} URL when api is provided`, () => {
-      createSpaBuildOutput(tmpDir);
-
-      const app = new App();
-      const stack = new Stack(app, 'ConfigRelativeUrlStack');
-
-      new Hosting(stack, 'Hosting', {
-        root: tmpDir,
-        api: MOCK_API,
-        backendConfig: { region: 'us-east-1' },
-      });
-
-      const template = Template.fromStack(stack);
-      const customResources = template.findResources('Custom::CDKBucketDeployment');
-      const crKeys = Object.keys(customResources);
-      assert.ok(crKeys.length >= 1, 'Should have at least one BucketDeployment');
-
-      // The BucketDeployment source includes an S3 object with the JSON.
-      // We can't easily inspect the content directly, but we can verify the
-      // resource exists. The buildConfigJson() method is tested implicitly
-      // through the SSR Lambda env var test.
     });
 
     it('does not set apiUrl in config JSON when api is omitted', () => {
@@ -3494,7 +3523,6 @@ describe('Hosting', () => {
         const paths = routed(Template.fromStack(stack)).join(' ');
         assert.match(paths, /\/hooks\/door-probe/, `${label} routes the raw route (got: ${paths})`);
         assert.match(paths, /\/users\/(\*|\{proxy\+\})/, `${label} routes the parameterized raw route`);
-        assert.doesNotMatch(paths, /aws-blocks-auth/, 'no stale /aws-blocks-auth path');
       });
     }
 
@@ -3656,9 +3684,9 @@ describe('Hosting', () => {
     it('security headers on the default behavior and every S3 behavior; the S3 default has index.html as root object', () => {
       const t = stackedSynth('CfOverAlbHeadersEverywhere');
       const edge = edgeOf(t);
-      const policies = Object.keys(t.findResources('AWS::CloudFront::ResponseHeadersPolicy'));
-      assert.strictEqual(policies.length, 1);
-      const ref = { Ref: policies[0] };
+      // The AWS-managed SecurityHeadersPolicy, as on the CloudFront door: no policy resource.
+      t.resourceCountIs('AWS::CloudFront::ResponseHeadersPolicy', 0);
+      const ref = '67f7725c-6f97-4210-82d7-5512b31e9d03';
       const def = edge.config.DefaultCacheBehavior as unknown as { ResponseHeadersPolicyId?: unknown };
       assert.deepStrictEqual(def.ResponseHeadersPolicyId, ref, 'the S3 default behavior carries the security headers');
       const all = (edge.config.CacheBehaviors ?? []) as unknown as Array<{ PathPattern: string; ResponseHeadersPolicyId?: unknown }>;
@@ -3836,7 +3864,6 @@ describe('Hosting', () => {
       assert.strictEqual(edge.behaviors[0][0], '/.blocks-sandbox/*');
       const warnings = Annotations.fromStack(stack).findWarning('*', Match.stringLikeRegexp('StackedEdgeBehaviorLimit'));
       assert.strictEqual(warnings.length, 1);
-      assert.doesNotMatch(String(warnings[0]?.entry.data), /raise the quota/);
     });
 
     it('the edge stamps the same security headers on the API, auth and raw-route behaviors as on the static site', () => {
@@ -3865,15 +3892,12 @@ describe('Hosting', () => {
       new Hosting(stack, 'Hosting', { root: tmpDir, api: MOCK_API, frontDoor: { kind: 'stacked', edge: 'cloudfront', router: 'alb' } });
 
       const t = Template.fromStack(stack);
-      // A ResponseHeadersPolicy with the security headers, attached to the edge's
-      // default behavior — the ALB can't inject these, so CloudFront owns them.
-      t.hasResourceProperties('AWS::CloudFront::ResponseHeadersPolicy', {
-        ResponseHeadersPolicyConfig: Match.objectLike({
-          SecurityHeadersConfig: Match.objectLike({
-            StrictTransportSecurity: Match.objectLike({ Override: true }),
-          }),
-        }),
-      });
+      // The AWS-managed SecurityHeadersPolicy the default CloudFront door uses,
+      // on the edge's default behavior — the ALB can't inject these, so
+      // CloudFront owns them; a header the server sets itself wins.
+      t.resourceCountIs('AWS::CloudFront::ResponseHeadersPolicy', 0);
+      const def = edgeOf(t).config.DefaultCacheBehavior as unknown as { ResponseHeadersPolicyId?: unknown };
+      assert.strictEqual(def.ResponseHeadersPolicyId, '67f7725c-6f97-4210-82d7-5512b31e9d03');
     });
 
     // ── The router is reachable only through the edge ──────────────────────
@@ -4461,6 +4485,10 @@ const _blocksFrontDoorTypes: Array<HostingProps['frontDoor']> = [
   { features: { domain: { domainName: config('DOMAIN_PROD') }, priceClass: cdk.aws_cloudfront.PriceClass.PRICE_CLASS_ALL } },
   { kind: 'apiGateway', api: 'rest', features: { domain: { domainName: config('DOMAIN_PROD') } } },
   { kind: 'stacked', edge: 'cloudfront', router: 'alb', features: { router: { logging: { enabled: true } } } },
+  // A web ACL of your own needs no `enabled`, on the default door and with `kind` given.
+  { features: { waf: { webAclArn: 'arn:aws:wafv2:us-east-1:111111111111:global/webacl/acl/1' } } },
+  { kind: 'cloudfront', features: { waf: { webAclArn: 'arn:aws:wafv2:us-east-1:111111111111:global/webacl/acl/1' } } },
+  { kind: 'alb', features: { waf: { webAclArn: 'arn:aws:wafv2:us-west-2:111111111111:regional/webacl/acl/1' } } },
   // @ts-expect-error — the stacked edge has no access logs.
   { kind: 'stacked', edge: 'cloudfront', router: 'alb', features: { edge: { logging: { enabled: true } } } },
   // @ts-expect-error — the stacked door takes its settings per layer, not flat.

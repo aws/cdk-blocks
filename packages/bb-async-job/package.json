@@ -55,7 +55,7 @@
   "scripts": {
     "prebuild": "node ../../scripts/generate-version.mjs AsyncJob",
     "build": "tsc --build",
-    "test": "node --test --test-force-exit dist/**/*.test.js"
+    "test": "node --test dist/**/*.test.js"
   },
   "dependencies": {
     "@aws-cdk-blocks/bb-logger": "^1.0.0",
@@ -63,7 +63,7 @@
     "@aws-cdk-blocks/bb-lambda-compute": "^1.0.0",
     "@aws-cdk-blocks/bb-container-compute": "^1.0.0",
     "@aws-cdk-blocks/core": "^1.0.0",
-    "@aws-sdk/client-sqs": "^3.1156.0"
+    "@aws-sdk/client-sqs": "^3.1185.0"
   },
   "devDependencies": {
     "@standard-schema/spec": "^1.1.0",

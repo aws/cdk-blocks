@@ -2,22 +2,24 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Unit tests for scripts/ci/e2e-teardown.mjs, run against a fake `aws` CLI,
-// plus a check that every pr-checks.yml job that deploys a stack tears it down
-// in an `if: always()` step (a cancelled job never reaches the suite's own
-// test.after destroy).
+// plus a check that every job of the PR workflows (_pr-workflows.mjs) that
+// deploys a stack tears it down in an `if: always()` step (a cancelled job
+// never reaches the suite's own test.after destroy).
 //
 // Run: node --test scripts/ci/e2e-teardown.test.mjs
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parse } from 'yaml';
+import { PR_WORKFLOWS } from './_pr-workflows.mjs';
 
 const SCRIPT = fileURLToPath(new URL('./e2e-teardown.mjs', import.meta.url));
-const WORKFLOW = fileURLToPath(new URL('../../.github/workflows/pr-checks.yml', import.meta.url));
+const WORKFLOWS = fileURLToPath(new URL('../../.github/workflows/', import.meta.url));
 const SUITE = new URL('../../test-apps/comprehensive/test/e2e.test.ts', import.meta.url);
 const ID = 'runner-k3x9q2';
 // The random half of the id: test-apps/comprehensive names its production
@@ -65,7 +67,7 @@ switch (args[1]) {
 }
 `;
 
-function run({ id = ID, stacks = [], jobStatus = 'cancelled', budget = '5', suffix = '', keep = '', strict = '', ...extra } = {}) {
+function run({ id = ID, stacks = [], jobStatus = 'cancelled', budget = '5', suffix = '', keep = '', strict = '', handover = false, ...extra } = {}) {
 	const dir = mkdtempSync(join(tmpdir(), 'e2e-teardown-'));
 	const app = join(dir, 'app');
 	mkdirSync(app);
@@ -83,6 +85,7 @@ function run({ id = ID, stacks = [], jobStatus = 'cancelled', budget = '5', suff
 	writeFileSync(logPath, '');
 	const outputPath = join(dir, 'github-output');
 	writeFileSync(outputPath, '');
+	const handoverPath = join(dir, 'handover.txt');
 	const r = spawnSync(process.execPath, [SCRIPT, app], {
 		encoding: 'utf8',
 		env: {
@@ -97,6 +100,7 @@ function run({ id = ID, stacks = [], jobStatus = 'cancelled', budget = '5', suff
 			GITHUB_OUTPUT: outputPath,
 			E2E_TEARDOWN_BUDGET_SECONDS: budget,
 			E2E_TEARDOWN_POLL_MS: '10',
+			E2E_TEARDOWN_HANDOVER: handover ? handoverPath : '',
 		},
 	});
 	const calls = readFileSync(logPath, 'utf8')
@@ -105,7 +109,8 @@ function run({ id = ID, stacks = [], jobStatus = 'cancelled', budget = '5', suff
 		.map((l) => JSON.parse(l));
 	const state = JSON.parse(readFileSync(statePath, 'utf8'));
 	const output = readFileSync(outputPath, 'utf8');
-	return { ...r, out: r.stdout + r.stderr, calls, state, output };
+	const handedOver = existsSync(handoverPath) ? readFileSync(handoverPath, 'utf8') : null;
+	return { ...r, out: r.stdout + r.stderr, calls, state, output, handedOver };
 }
 
 const deletes = (calls) => calls.filter((c) => c[1] === 'delete-stack').map((c) => c[c.indexOf('--stack-name') + 1]);
@@ -442,18 +447,67 @@ describe('e2e-teardown.mjs', () => {
 		assert.deepEqual(deletes(r.calls), []);
 		assert.match(r.out, /::error title=E2E teardown::The suite kept its stack, but no stack has id runner-k3x9q2 and suffix pr-9-1 \(or pr-9-1-k3x9q2 /);
 	});
+	describe('E2E_TEARDOWN_HANDOVER', () => {
+		const SPA = `blocks-hosting-spa-${ID}-pr-9-spa`;
+
+		it('writes the checkout and the stacks it is deleting', () => {
+			const r = run({ suffix: 'pr-9-spa', stacks: [stack(SPA)], jobStatus: 'success', keep: '1', handover: true });
+			assert.equal(r.status, 0, r.out);
+			assert.equal(r.handedOver, `${ID}@pr-9-spa ${SPA}\n`);
+		});
+
+		it('writes the checkout alone when nothing is left, so Verify still lists for it', () => {
+			const r = run({ suffix: 'pr-9-spa', stacks: [], jobStatus: 'failure', keep: '1', handover: true });
+			assert.equal(r.status, 0, r.out);
+			assert.equal(r.handedOver, `${ID}@pr-9-spa\n`);
+		});
+
+		it('writes the checkout before any AWS call, so a listing that fails still hands it over', () => {
+			const r = run({ suffix: 'pr-9-spa', listError: 'An error occurred (AccessDenied) when calling the ListStacks operation', handover: true });
+			assert.equal(r.status, 1, r.out);
+			assert.equal(r.handedOver, `${ID}@pr-9-spa\n`);
+		});
+
+		it('hands over a stack whose delete was refused', () => {
+			const r = run({
+				suffix: 'pr-9-spa',
+				stacks: [stack(SPA)],
+				deleteErrors: { [SPA]: ['An error occurred (AccessDenied) when calling the DeleteStack operation'] },
+				handover: true,
+			});
+			assert.equal(r.status, 1, r.out);
+			assert.equal(r.handedOver, `${ID}@pr-9-spa ${SPA}\n`);
+		});
+
+		it('writes nothing for an id it refuses', () => {
+			const r = run({ id: 'abc', suffix: 'pr-9-spa', handover: true });
+			assert.equal(r.status, 1, r.out);
+			assert.equal(r.handedOver, null);
+		});
+
+		it('writes no file when not asked to', () => {
+			const r = run({ suffix: 'pr-9-spa', stacks: [stack(SPA)] });
+			assert.equal(r.handedOver, null);
+		});
+	});
 });
 
-describe('pr-checks.yml', () => {
-	const yml = readFileSync(WORKFLOW, 'utf8');
-	const jobsYml = yml.slice(yml.indexOf('\njobs:\n'));
-	// Each top-level job, from its `  id:` line to the next one.
-	const jobs = Object.fromEntries(
-		jobsYml
-			.split(/^(?= {2}[a-z][\w-]*:$)/m)
-			.slice(1)
-			.map((block) => [block.slice(2, block.indexOf(':')), block]),
-	);
+describe('PR workflows', () => {
+	const files = PR_WORKFLOWS.map((file) => {
+		const yml = readFileSync(join(WORKFLOWS, file), 'utf8');
+		const jobsYml = yml.slice(yml.indexOf('\njobs:\n'));
+		// Each top-level job, from its `  id:` line to the next one.
+		const jobs = Object.fromEntries(
+			jobsYml
+				.split(/^(?= {2}[a-z][\w-]*:$)/m)
+				.slice(1)
+				.map((block) => [block.slice(2, block.indexOf(':')), block]),
+		);
+		// The lines before `jobs:` (name, on, env, ...).
+		return { file, head: yml.slice(0, yml.indexOf('\njobs:\n')), jobs, parsed: parse(yml).jobs };
+	});
+	// Every job of every file, with its file: some jobs are in more than one.
+	const all = files.flatMap(({ file, jobs }) => Object.entries(jobs).map(([id, block]) => ({ file, id, block })));
 	const stepsOf = (job) =>
 		job
 			.slice(job.indexOf('\n    steps:\n'))
@@ -469,17 +523,25 @@ describe('pr-checks.yml', () => {
 		'e2e-supabase': 'reads a secret; the database is external',
 		'e2e-sandbox-vpc': 'deploys only the persistent shared VPC, which must survive; its suite is a skip today',
 		'teardown-verify': 'deploys nothing; waits for the deletes the E2E jobs started',
+		'teardown-verify-hosting': 'deploys nothing; waits for the deletes the E2E Hosting legs started',
 	};
 
 	it('lists only real jobs as stack-free', () => {
 		for (const id of Object.keys(NO_STACK)) {
-			assert.ok(jobs[id]?.includes(CREDENTIALS), `${id} is not an AWS job any more`);
+			const copies = all.filter((job) => job.id === id);
+			assert.ok(copies.length > 0, `${id} is not an AWS job any more`);
+			for (const { file, block } of copies)
+				assert.ok(block.includes(CREDENTIALS), `${file} ${id} is not an AWS job any more`);
 		}
 	});
 
-	const deploying = Object.keys(jobs).filter((id) => jobs[id].includes(CREDENTIALS) && !(id in NO_STACK));
+	// The jobs that deploy, by id.
+	const deployers = all.filter(({ id, block }) => block.includes(CREDENTIALS) && !(id in NO_STACK));
+	const jobs = Object.fromEntries(deployers.map(({ id, block }) => [id, block]));
+	const deploying = Object.keys(jobs);
 
 	it('finds the deploying jobs', () => {
+		assert.equal(deploying.length, deployers.length, 'two PR workflows have a deploying job with the same id');
 		assert.ok(deploying.includes('e2e-sandbox'));
 		assert.ok(deploying.includes('e2e-production'));
 	});
@@ -487,9 +549,14 @@ describe('pr-checks.yml', () => {
 	// What a last always() step may run to tear a job's stacks down.
 	const TEARDOWN = /scripts\/ci\/e2e-teardown\.mjs|test\/sandbox-destroy\.ts|scripts\/sandbox-destroy\.ts|scripts\/destroy\.ts/;
 
+	// The step after the teardown that uploads its hand-over (E2E Hosting).
+	const isHandoverUpload = (step) =>
+		ifOf(step) === "always() && steps.teardown.outcome != 'skipped'" && step.includes('uses: actions/upload-artifact@');
+
 	for (const id of deploying) {
 		it(`${id} ends with an always() step that tears its stacks down`, () => {
 			const steps = stepsOf(jobs[id]);
+			while (steps.length > 1 && isHandoverUpload(steps.at(-1))) steps.pop();
 			const last = steps.at(-1);
 			assert.match(ifOf(last), /^always\(\)/, `${id}: the last step must run with if: always()`);
 			// The command, without comments, and a failure it can't hide.
@@ -511,10 +578,14 @@ describe('pr-checks.yml', () => {
 	// must keep running it. Not E2E Compute Smoke: ending it once the delete has
 	// started would release its concurrency group while the stack's endpoints
 	// are still in the shared compute VPC.
-	const KEEPING = ['e2e-production'];
+	// E2E Hosting is not a required check, and E2E Teardown Verify (hosting)
+	// waits for its deletes.
+	const KEEPING = ['e2e-production', 'e2e-hosting'];
 	// The jobs whose teardown hands the stacks it is deleting to E2E Teardown
-	// Verify, which must wait for each of them.
-	const ASYNC = ['e2e-sandbox', 'e2e-compute-smoke', ...KEEPING];
+	// Verify through a job output, which must wait for each of them. E2E
+	// Hosting is a matrix, whose outputs keep only one leg's: it hands over an
+	// artifact per leg instead, to E2E Teardown Verify (hosting).
+	const ASYNC = ['e2e-sandbox', 'e2e-compute-smoke', 'e2e-production'];
 	const teardownStep = (id) => stepsOf(jobs[id]).find((st) => /run: node scripts\/ci\/e2e-teardown\.mjs /.test(st));
 
 	it('finds every job that leaves its delete to E2E Teardown Verify', () => {
@@ -551,7 +622,8 @@ describe('pr-checks.yml', () => {
 		// env, nor in the workflow env or the npm scripts the job runs.
 		const keep = /^[^#\n]*BLOCKS_SANDBOX_KEEP/m;
 		assert.doesNotMatch(jobs['e2e-sandbox'], keep, 'e2e-sandbox must not keep its stack');
-		assert.doesNotMatch(yml.slice(0, yml.indexOf('\njobs:\n')), keep, 'the workflow env must not keep stacks');
+		for (const { file, head } of files)
+			assert.doesNotMatch(head, keep, `${file}: the workflow env must not keep stacks`);
 		const scripts = (path) => JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8')).scripts;
 		assert.doesNotMatch(scripts('../../package.json')['test:e2e:sandbox'], /BLOCKS_SANDBOX_KEEP/);
 		const app = scripts('../../test-apps/comprehensive/package.json');
@@ -559,8 +631,13 @@ describe('pr-checks.yml', () => {
 		assert.ok(stepsOf(jobs['e2e-sandbox']).some((st) => /^ {8}run: npm run test:e2e:sandbox$/m.test(st)));
 		// A stack the destroy left after the tests passed fails the job; only here.
 		assert.match(teardownStep('e2e-sandbox'), /^ {10}E2E_TEARDOWN_STRICT: '1'$/m);
-		for (const id of deploying.filter((d) => d !== 'e2e-sandbox')) assert.doesNotMatch(jobs[id], /E2E_TEARDOWN_STRICT/, id);
-		assert.doesNotMatch(yml.slice(0, yml.indexOf('\njobs:\n')), /E2E_TEARDOWN_STRICT/, 'not for every job');
+		// E2E Hosting sets it only on the leg that runs the product destroy in-job.
+		const hostingStrict = "          E2E_TEARDOWN_STRICT: ${{ matrix.product-destroy && '1' || '' }}\n";
+		for (const id of deploying.filter((d) => d !== 'e2e-sandbox')) {
+			assert.doesNotMatch(jobs[id].replace(id === 'e2e-hosting' ? hostingStrict : '\0', ''), /^(?!\s*#).*E2E_TEARDOWN_STRICT/m, id);
+		}
+		for (const { file, head } of files)
+			assert.doesNotMatch(head, /E2E_TEARDOWN_STRICT/, `${file}: not for every job`);
 		// The suite destroys in test.after unless KEEP is set; run directly, a
 		// throwing after() hook exits 0, so the suite sets the exit code itself.
 		const suite = readFileSync(SUITE, 'utf8');
@@ -570,41 +647,64 @@ describe('pr-checks.yml', () => {
 		assert.match(readFileSync(new URL('sandbox-destroy.ts', SUITE), 'utf8'), /await destroySandbox\(/);
 	});
 
-	describe('teardown-verify', () => {
-		const job = jobs['teardown-verify'];
-		const steps = stepsOf(job);
-
-		it('waits for the stacks of every job that leaves its delete to it', () => {
-			const needs = job.match(/^ {4}needs: \[(.*)\]$/m)[1].split(/,\s*/);
-			for (const id of ['detect-changes', ...ASYNC]) assert.ok(needs.includes(id), `needs ${id}`);
-			const wait = steps.at(-1);
-			assert.match(wait, /run: node scripts\/ci\/e2e-stack-wait\.mjs \$STACKS\n/);
-			for (const id of ASYNC) {
-				assert.ok(wait.includes(`\${{ needs.${id}.outputs.teardown-stacks }}`), `passes ${id}'s stacks`);
-				assert.ok(job.includes(`needs.${id}.outputs.teardown-stacks != ''`), `runs when ${id} left stacks`);
-			}
-		});
-
-		it('runs unless the run is cancelled, only for same-repo PRs, in the e2e environment', () => {
-			const cond = job.match(/^ {4}if: >-\n((?: {6}.*\n)+)/m)[1].replace(/\s+/g, ' ').trim();
-			assert.ok(cond.startsWith("!cancelled() && github.event.pull_request.head.repo.full_name == github.repository && ("), cond);
-			assert.match(job, /^ {4}environment: e2e$/m);
-			assert.match(job, /^ {4}permissions:\n {6}contents: read\n {6}id-token: write {2}# .*\n/m);
-			assert.ok(steps.some((st) => st.includes(CREDENTIALS)));
-		});
-
-		it('passes stack names through env, never into the shell text', () => {
-			for (const st of steps) {
-				const run = st.match(/^ {8}run: (.*)$/m)?.[1] ?? '';
-				assert.doesNotMatch(run, /\$\{\{/);
-			}
-		});
-
-		it('is not part of the Build and Test gate', () => {
-			const gate = jobs['build-and-test'].match(/^ {4}needs: \[(.*)\]$/m)[1];
-			assert.doesNotMatch(gate, /teardown-verify/);
-		});
+	// A job's `needs` reach only the jobs of its own workflow, so each workflow
+	// with a job in ASYNC has its own E2E Teardown Verify.
+	it('runs E2E Teardown Verify in the workflow of every job that leaves its delete to it', () => {
+		for (const id of ASYNC) {
+			const home = files.find(({ jobs: own }) => id in own);
+			assert.ok(home, `${id} is in no PR workflow`);
+			assert.ok('teardown-verify' in home.jobs, `${home.file} has ${id} but no teardown-verify`);
+		}
 	});
+
+	it('keeps E2E Teardown Verify off the merge path: no job needs it', () => {
+		for (const { file, parsed } of files) {
+			for (const [id, job] of Object.entries(parsed)) {
+				for (const verify of ['teardown-verify', 'teardown-verify-hosting'])
+					assert.ok(![job.needs ?? []].flat().includes(verify), `${file} ${id} needs ${verify}`);
+			}
+		}
+	});
+
+	for (const { file, jobs: own } of files.filter(({ jobs: own }) => 'teardown-verify' in own)) {
+		describe(`teardown-verify (${file})`, () => {
+			const job = own['teardown-verify'];
+			const steps = stepsOf(job);
+			const waitsFor = ASYNC.filter((id) => id in own);
+
+			it('waits for the stacks of every job in its workflow that leaves its delete to it', () => {
+				assert.ok(waitsFor.length > 0, `no job in ${file} leaves its delete to it`);
+				const needs = job.match(/^ {4}needs: \[(.*)\]$/m)[1].split(/,\s*/);
+				for (const id of ['detect-changes', ...waitsFor]) assert.ok(needs.includes(id), `needs ${id}`);
+				const wait = steps.at(-1);
+				assert.match(wait, /run: node scripts\/ci\/e2e-stack-wait\.mjs \$STACKS\n/);
+				for (const id of waitsFor) {
+					assert.ok(wait.includes(`\${{ needs.${id}.outputs.teardown-stacks }}`), `passes ${id}'s stacks`);
+					assert.ok(job.includes(`needs.${id}.outputs.teardown-stacks != ''`), `runs when ${id} left stacks`);
+				}
+			});
+
+			it('runs unless the run is cancelled, only for same-repo PRs and the merge queue, in the e2e environment', () => {
+				const cond = job.match(/^ {4}if: >-\n((?: {6}.*\n)+)/m)[1].replace(/\s+/g, ' ').trim();
+				assert.ok(
+					cond.startsWith(
+						"!cancelled() && (github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) && (",
+					),
+					cond,
+				);
+				assert.match(job, /^ {4}environment: e2e$/m);
+				assert.match(job, /^ {4}permissions:\n {6}contents: read\n {6}id-token: write {2}# .*\n/m);
+				assert.ok(steps.some((st) => st.includes(CREDENTIALS)));
+			});
+
+			it('passes stack names through env, never into the shell text', () => {
+				for (const st of steps) {
+					const run = st.match(/^ {8}run: (.*)$/m)?.[1] ?? '';
+					assert.doesNotMatch(run, /\$\{\{/);
+				}
+			});
+		});
+	}
 
 	for (const id of ['e2e-sandbox', 'e2e-production']) {
 		it(`${id} refreshes credentials for the teardown, skips it when nothing was synthesized, and bounds it`, () => {
@@ -627,4 +727,207 @@ describe('pr-checks.yml', () => {
 			assert.ok(minutes(refresh) + minutes(teardown) <= 4, `${id}: the steps may take at most 4 minutes together`);
 		});
 	}
+	// E2E Hosting and its Verify live in pr-e2e-hosting.yml.
+	const hostingFile = files.find(({ file }) => file === 'pr-e2e-hosting.yml');
+	const yml = readFileSync(join(WORKFLOWS, hostingFile.file), 'utf8');
+
+	describe('e2e-hosting', () => {
+		const job = jobs['e2e-hosting'];
+		const steps = stepsOf(job);
+		const teardown = teardownStep('e2e-hosting');
+		const at = steps.indexOf(teardown);
+
+		// One leg (nextjs) keeps the product's destroySandbox() in-job, so a
+		// hosting stack still goes through the product destroy on every run: its
+		// app builds Hosting in sandbox mode (CloudFront door, SSR REST API), and
+		// Next.js has the framework-specific build-reuse marker. The other legs
+		// only start the delete.
+		const destroyStep = steps.find((st) => /test\/sandbox-destroy\.ts/.test(st));
+		const legs = parse(yml).jobs['e2e-hosting'].strategy.matrix.include;
+
+		it('runs the product destroy in-job on the nextjs leg only, whose app builds Hosting in sandbox mode', () => {
+			const destroying = legs.filter((leg) => leg['product-destroy'] !== undefined);
+			assert.deepEqual(destroying.map((leg) => [leg.framework, leg['product-destroy']]), [['nextjs', true]]);
+			const [leg] = destroying;
+			assert.equal(leg['compute-type'] ?? 'lambda', 'lambda');
+			const entry = readFileSync(new URL(`../../${leg['app-dir']}/cdk-blocks/index.cdk.ts`, import.meta.url), 'utf8');
+			assert.match(entry, /^new Hosting\(blocksStack, 'Hosting', \{$/m, 'Hosting is built in every mode, sandbox included');
+			const app = readFileSync(new URL(`../../${leg['app-dir']}/test/sandbox-destroy.ts`, import.meta.url), 'utf8');
+			// A plain top-level await: nothing in the wrapper may hide a failed destroy.
+			const code = app.replace(/^\s*\/\/.*$/gm, '');
+			assert.match(code, /^await destroySandbox\(backendPath\);$/m);
+			assert.doesNotMatch(code, /catch|exitCode|process\.exit|process\.on\(/);
+			assert.equal(steps.filter((st) => /test\/sandbox-destroy\.ts/.test(st)).length, 1);
+			assert.doesNotMatch(job, /e2e-cleanup\.mjs/);
+		});
+
+		it('fails the leg when the product destroy fails or leaves its stack, and still tears down after it', () => {
+			assert.equal(ifOf(destroyStep), "matrix.product-destroy && !cancelled() && steps.e2e.outcome != 'skipped'");
+			assert.match(destroyStep, /^ {8}timeout-minutes: \d+$/m);
+			assert.match(destroyStep, /^ {10}APP_DIR: \$\{\{ matrix\.app-dir \}\}$/m);
+			// The whole script, and the default shell (bash -e): nothing may
+			// swallow the destroy's exit code.
+			const parsed = parse(yml).jobs['e2e-hosting'].steps.find((st) => st.name === 'Destroy sandbox');
+			assert.equal(parsed.run, 'cd "$APP_DIR"\nnpx tsx test/sandbox-destroy.ts cdk-blocks/index.cdk.ts\n');
+			assert.equal(parsed.shell, undefined);
+			assert.equal(parsed['continue-on-error'], undefined);
+			assert.deepEqual(parsed.env, { APP_DIR: '${{ matrix.app-dir }}' });
+			// Nor a default shell for the job or workflow (it would wrap the teardown too).
+			const wf = parse(yml);
+			assert.equal(wf.defaults?.run?.shell, undefined, 'workflow defaults.run.shell');
+			assert.equal(wf.jobs['e2e-hosting'].defaults?.run?.shell, undefined, 'job defaults.run.shell');
+			// Long enough for the product destroy's worst case (about 30 min), and
+			// the job (a number: install-playwright.test.mjs bounds its step by it)
+			// leaves 30 min for setup and the suite before it, plus the tail.
+			assert.ok(parsed['timeout-minutes'] >= 30, `destroy timeout ${parsed['timeout-minutes']}`);
+			const jobTimeout = wf.jobs['e2e-hosting']['timeout-minutes'];
+			assert.equal(typeof jobTimeout, 'number');
+			assert.ok(jobTimeout >= parsed['timeout-minutes'] + 4 + 30, 'job timeout');
+			assert.equal(wf.jobs['e2e-hosting']['continue-on-error'], undefined, 'a failed leg must fail the run (do not set continue-on-error)');
+			assert.doesNotMatch(destroyStep, /continue-on-error/);
+			assert.ok(steps.indexOf(destroyStep) < at - 1, 'the destroy runs before the teardown tail');
+			// No stack left after an in-job destroy is no drift; one left after it
+			// passed is a failed product destroy (strict), not a warning.
+			assert.match(teardown, /^ {10}BLOCKS_SANDBOX_KEEP: \$\{\{ !matrix\.product-destroy && '1' \|\| '' \}\}$/m);
+			assert.match(teardown, /^ {10}E2E_TEARDOWN_STRICT: \$\{\{ matrix\.product-destroy && '1' \|\| '' \}\}$/m);
+			assert.match(teardown, /^ {10}APP_DIR: \$\{\{ matrix\.app-dir \}\}$/m);
+		});
+
+		it('refreshes the credentials of the deploy account, bounds the tail within the cancel window, and hands over', () => {
+			const guard = "always() && hashFiles(format('{0}/.cdk-blocks-sandbox/sandbox-id.txt', matrix.app-dir)) != ''";
+			const refresh = steps[at - 1];
+			const upload = steps[at + 1];
+			assert.equal(ifOf(teardown), guard);
+			assert.equal(ifOf(refresh), guard);
+			assert.ok(refresh.includes(CREDENTIALS));
+			assert.match(refresh, /^ {10}index: \$\{\{ steps\.e2e-slot\.outputs\.index \}\}$/m);
+			// The deploy's account: the same action and inputs as the deploy's credentials step.
+			const parsedSteps = parse(yml).jobs['e2e-hosting'].steps;
+			const creds = parsedSteps.filter((st) => st.uses === './.github/actions/e2e-aws-credentials');
+			assert.equal(creds.length, 2, 'the deploy and the teardown credentials, nothing else');
+			assert.equal(creds[1].name, 'Configure AWS credentials for teardown');
+			assert.deepEqual(creds[1].with, creds[0].with, 'the teardown must assume the same account as the deploy');
+			const upl = parsedSteps.find((st) => st.name === 'Upload the teardown hand-over');
+			assert.equal(upl.with['if-no-files-found'], 'error');
+			assert.match(teardown, /^ {8}id: teardown$/m);
+			assert.match(teardown, /JOB_STATUS: \$\{\{ job\.status \}\}/);
+			const file = 'hosting-teardown-${{ steps.e2e-slot.outputs.index }}-${{ matrix.framework }}-${{ github.run_attempt }}.txt';
+			assert.ok(teardown.includes(`          E2E_TEARDOWN_HANDOVER: \${{ runner.temp }}/teardown-handover/${file}\n`), 'unique per leg and attempt');
+			assert.ok(isHandoverUpload(upload), 'the hand-over upload follows the teardown');
+			assert.equal(at + 2, steps.length, 'nothing after the hand-over upload');
+			assert.match(upload, /^ {10}name: hosting-teardown-\$\{\{ steps\.e2e-slot\.outputs\.index \}\}-\$\{\{ matrix\.framework \}\}-\$\{\{ github\.run_attempt \}\}$/m);
+			assert.match(upload, /^ {10}path: \$\{\{ runner\.temp \}\}\/teardown-handover\/$/m);
+			const minutes = (step) => Number(step.match(/timeout-minutes: (\d+)/)?.[1]);
+			// Nothing else runs after a cancel: it would eat the 5-minute window
+			// (the 4-minute tail leaves the 5th for the actions' post steps). A
+			// `!cancelled()` only keeps a step out when it is an && term.
+			const runsAfterCancel = (cond) => {
+				const c = String(cond ?? '').replace(/\s+/g, '');
+				if (!/(always|cancelled|failure)\(\)/i.test(c)) return false;
+				return c.includes('||') || /(^|[^!])(always|cancelled|failure)\(\)/i.test(c);
+			};
+			const parsedAll = parse(yml).jobs['e2e-hosting'].steps;
+			const after = parsedAll.filter((st) => runsAfterCancel(st.if)).map((st) => st.name);
+			assert.deepEqual(after, ['Configure AWS credentials for teardown', 'Tear down leftover stacks', 'Upload the teardown hand-over']);
+			for (const cond of ['Always() && x', 'x && always()', '!cancelled() || x', "${{ !cancelled() || steps.e2e.outcome == 'failure' }}", 'failure()', 'cancelled()']) {
+				assert.ok(runsAfterCancel(cond), cond);
+			}
+			for (const cond of ['!cancelled() && x', '! cancelled() && x', "${{ !cancelled() && matrix.front-door }}", 'matrix.front-door', undefined]) {
+				assert.ok(!runsAfterCancel(cond), String(cond));
+			}
+			const tail = [refresh, teardown, upload];
+			assert.ok(tail.every((st) => minutes(st) >= 1), 'every tail step needs timeout-minutes');
+			assert.ok(tail.reduce((n, st) => n + minutes(st), 0) <= 4, 'the tail may take at most 4 minutes');
+		});
+
+		// E2E Teardown Verify (hosting) --pr-stacks finds a leg's stack by this
+		// prefix and the suffix last, even without a hand-over.
+		it('names every leg\'s sandbox stack blocks-hosting-...-<suffix>', () => {
+			const dirs = [...new Set([...job.matchAll(/^ {12}app-dir: (test-apps\/[\w-]+)$/gm)].map((m) => m[1]))];
+			assert.ok(dirs.length >= 7, dirs.join(' '));
+			for (const dir of dirs) {
+				const entry = readFileSync(new URL(`../../${dir}/cdk-blocks/index.cdk.ts`, import.meta.url), 'utf8');
+				assert.match(entry, /\? `blocks-hosting-[\w-]*\$\{getSandboxId\(projectRoot\)\}\$\{suffix \? `-\$\{suffix\}` : ''\}`/, dir);
+			}
+			assert.match(headOf(job), /^ {6}BLOCKS_STACK_SUFFIX: pr-\$\{\{ github\.event\.pull_request\.number \|\| github\.run_id \}\}-\$\{\{ matrix\.framework \}\}$/m);
+		});
+
+		it('logs the account load right before the suite deploys', () => {
+			const suite = steps.findIndex((st) => /^ {8}id: e2e$/m.test(st));
+			assert.match(steps[suite - 1], /run: node scripts\/ci\/e2e-account-load\.mjs "\$LEG"\n/);
+			assert.doesNotMatch(steps[suite - 1], /continue-on-error/, 'the script itself never fails');
+		});
+	});
+
+	describe('teardown-verify-hosting', () => {
+		const job = hostingFile.jobs['teardown-verify-hosting'];
+		const steps = stepsOf(job);
+
+		it('has a leg for every E2E account index', () => {
+			const action = readFileSync(new URL('../../.github/actions/e2e-slot/action.yml', import.meta.url), 'utf8');
+			const accounts = Number(action.match(/^ {8}E2E_ACCOUNTS: '(\d+)'$/m)[1]);
+			const index = job.match(/^ {8}index: \[(.*)\]$/m)[1].split(/,\s*/).map(Number);
+			assert.deepEqual(index, [...Array(accounts).keys()]);
+			assert.match(job, /^ {6}fail-fast: false$/m);
+		});
+
+		it('waits for every hosting leg, unless the run is cancelled, only for same-repo PRs and the merge queue, in the e2e environment', () => {
+			assert.equal(job.match(/^ {4}needs: \[(.*)\]$/m)[1], 'e2e-hosting');
+			const cond = job.match(/^ {4}if: >-\n((?: {6}.*\n)+)/m)[1].replace(/\s+/g, ' ').trim();
+			assert.equal(
+				cond,
+				"!cancelled() && (github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) && needs.e2e-hosting.result != 'skipped'",
+			);
+			assert.match(job, /^ {4}environment: e2e$/m);
+			assert.match(job, /^ {4}permissions:\n {6}contents: read\n {6}id-token: write {2}# .*\n/m);
+		});
+
+		it("reads every leg's hand-over and waits in the leg's own account", () => {
+			assert.match(steps[0], /uses: actions\/download-artifact@[0-9a-f]{40} # /);
+			assert.match(steps[0], /^ {10}pattern: hosting-teardown-\*$/m);
+			// One artifact would download flat anyway; every file must land in one place.
+			assert.match(steps[0], /^ {10}merge-multiple: true$/m);
+			const creds = steps.find((st) => st.includes(CREDENTIALS));
+			assert.match(creds, /^ {10}index: \$\{\{ matrix\.index \}\}$/m);
+			const wait = steps.at(-1);
+			const command = wait.slice(wait.indexOf('        run: ')).replace(/\s+/g, ' ');
+			assert.ok(
+				command.includes(
+					'node scripts/ci/e2e-stack-wait.mjs --handover-dir "$HANDOVER_DIR" --account-index "$INDEX" --accounts "$ACCOUNTS" --pr-stacks blocks-hosting- "$PR"',
+				),
+				command,
+			);
+			assert.match(wait, /^ {10}ACCOUNTS: \$\{\{ strategy\.job-total \}\}$/m);
+			// From the parsed YAML: the exact command, in the leg's own account, on
+			// the directory the download wrote, and nothing that lets a leftover pass.
+			const parsedJob = parse(yml).jobs['teardown-verify-hosting'];
+			const parsedWait = parsedJob.steps.at(-1);
+			assert.equal(
+				parsedWait.run,
+				'node scripts/ci/e2e-stack-wait.mjs --handover-dir "$HANDOVER_DIR" --account-index "$INDEX" --accounts "$ACCOUNTS" --pr-stacks blocks-hosting- "$PR"',
+			);
+			assert.equal(parsedWait.env.INDEX, '${{ matrix.index }}');
+			assert.equal(parsedWait.env.HANDOVER_DIR, parsedJob.steps[0].with.path);
+			assert.equal(parsedWait.env.PR, '${{ github.event.pull_request.number || github.run_id }}');
+			assert.equal(parsedJob['continue-on-error'], undefined, 'Verify must fail on a leftover');
+			assert.deepEqual(Object.keys(parsedJob.strategy.matrix), ['index'], 'no include or exclude');
+			for (const st of parsedJob.steps) {
+				assert.equal(st.if, undefined, `${st.name ?? st.uses}: no step is conditional`);
+				assert.equal(st['continue-on-error'], undefined, `${st.name ?? st.uses}: continue-on-error`);
+				assert.equal(st.shell, undefined, `${st.name ?? st.uses}: shell`);
+			}
+			assert.equal(parse(yml).defaults?.run?.shell, undefined);
+			assert.equal(parsedJob.defaults?.run?.shell, undefined);
+			// Nothing may skip the wait: the PR's stacks are listed even without a hand-over.
+			assert.ok(steps.every((st) => !/^ {8}if: /m.test(st)), 'no step is conditional');
+		});
+
+		it('passes values through env, never into the shell text', () => {
+			for (const st of steps) {
+				const i = st.search(/^ {8}run: /m);
+				if (i >= 0) assert.doesNotMatch(st.slice(i), /\$\{\{/);
+			}
+		});
+
+	});
 });

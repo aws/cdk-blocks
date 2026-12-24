@@ -41,8 +41,6 @@ const ALLOWLIST = [
 	{ at: 'native/kotlin/example/typescript/cdk-blocks/scripts/cleanup.ts', in: '(top level)', site: 'execSync(`kill ${pid}`)', reason: LSOF_CLEANUP },
 	{ at: 'native/swift/Demo/typescript-demo/cdk-blocks/scripts/cleanup.ts', in: '(top level)', site: "execSync(`lsof -ti:${port}`, { encoding: 'utf-8' })", reason: LSOF_CLEANUP },
 	{ at: 'native/swift/Demo/typescript-demo/cdk-blocks/scripts/cleanup.ts', in: '(top level)', site: 'execSync(`kill ${pid}`)', reason: LSOF_CLEANUP },
-	{ at: 'packages/core/src/scripts/cleanup.ts', in: 'cleanup', site: "execSync(`lsof -ti:${port}`, { encoding: 'utf-8' })", reason: LSOF_CLEANUP },
-	{ at: 'packages/core/src/scripts/cleanup.ts', in: 'cleanup', site: 'execSync(`kill ${pid}`)', reason: LSOF_CLEANUP },
 	{ at: 'test-apps/native-bindings/cdk-blocks/scripts/cleanup.ts', in: '(top level)', site: "execSync(`lsof -ti:${port}`, { encoding: 'utf-8' })", reason: LSOF_CLEANUP },
 	{ at: 'test-apps/native-bindings/cdk-blocks/scripts/cleanup.ts', in: '(top level)', site: 'execSync(`kill ${pid}`)', reason: LSOF_CLEANUP },
 	{ at: 'packages/core/src/hosting.ts', in: 'Hosting.constructor', site: "execSync(props.buildCommand, { cwd: root, stdio: 'inherit', env: buildEnv, })", reason: `Hosting buildCommand. ${APP_COMMAND}` },
@@ -63,7 +61,7 @@ const ALLOWLIST = [
 	{ at: 'scripts/ci/windows-template-e2e.mjs', in: 'startUntilReady', site: "spawn(cmd, args, { shell: isWin, detached: !isWin, stdio: 'inherit', ...opts })", reason: CI_WINDOWS },
 	{ at: 'scripts/ci/windows-template-e2e.mjs', in: 'startUntilReady', site: "spawn(cmd, args, { shell: isWin, detached: !isWin, stdio: 'inherit', ...opts })", reason: CI_WINDOWS },
 	{
-		at: 'scripts/agent-bench/steps/4-judge.ts', in: 'assertNoSpecLeak', site: "execSync( `find ${shellQuote(dir)} \\\\( -name bench-tests -o -regextype posix-extended -regex '.*\\\\.spec\\\\.[cm]?[jt]sx?$' \\\\) -print`, { encoding: 'utf-8' }, )",
+		at: 'scripts/agent-bench/steps/lib/spec-leak.mjs', in: 'findSpecLeaks', site: "execSync( `find ${shellQuote(dir)} \\\\( -name bench-tests -o -regextype posix-extended -regex '.*\\\\.spec\\\\.[cm]?[jt]sx?$' \\\\) -print`, { encoding: 'utf-8' }, )",
 		reason: 'The only value is the judge copy directory, passed through shellQuote() (single-quoted, embedded quotes escaped).',
 	},
 	{

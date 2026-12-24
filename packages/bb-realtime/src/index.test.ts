@@ -1,7 +1,7 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { describe, it, beforeEach } from 'node:test';
+import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import { createHmac } from 'node:crypto';
 import { Realtime, RealtimeErrors } from './index.js';
@@ -46,15 +46,6 @@ describe('Realtime', () => {
 		});
 		assert.ok(rt);
 		assert.strictEqual(rt.fullId, 'test-app-rt');
-	});
-
-	it('should expose publish, subscribe, getChannel methods', () => {
-		const rt = new Realtime(mockScope, 'rt', {
-			namespaces: { events: Realtime.namespace(testSchema()) },
-		});
-		assert.strictEqual(typeof rt.publish, 'function');
-		assert.strictEqual(typeof rt.subscribe, 'function');
-		assert.strictEqual(typeof rt.getChannel, 'function');
 	});
 
 	// ── Publish & Subscribe ──────────────────────────────────────────────
@@ -268,14 +259,6 @@ describe('Realtime', () => {
 		);
 	});
 
-	// ── Error Constants ──────────────────────────────────────────────────
-
-	it('RealtimeErrors has expected constants', () => {
-		assert.strictEqual(RealtimeErrors.PublishFailed, 'PublishFailedException');
-		assert.strictEqual(RealtimeErrors.ValidationFailed, 'ValidationFailedException');
-		assert.strictEqual(RealtimeErrors.ConnectionFailed, 'ConnectionFailedException');
-	});
-
 	// ── Static namespace() helper ────────────────────────────────────────
 
 	it('Realtime.namespace() returns a config with schema', () => {
@@ -475,8 +458,6 @@ describe('Realtime', () => {
 
 		// @ts-expect-error — extra field not in schema
 		rt.publish('events', 'ch', { x: 1, y: 2 });
-
-		assert.ok(true); // test is compile-time only
 	});
 
 	it('type system prevents accessing non-existent namespaces', () => {
@@ -489,8 +470,6 @@ describe('Realtime', () => {
 
 		// @ts-expect-error — 'cursors' namespace doesn't exist
 		rt.publish('cursors', 'ch', 'hello').catch(() => {});
-
-		assert.ok(true);
 	});
 
 	// ── Token Minting & Validation ───────────────────────────────────────

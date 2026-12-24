@@ -9,7 +9,6 @@ import { fileURLToPath } from 'node:url';
 import { Scope } from '@aws-cdk-blocks/core';
 import { Metrics, MetricsErrors } from './index.mock.js';
 import { Metrics as AwsMetrics } from './index.aws.js';
-import type { MetricsEmitter } from './types.js';
 import { BB_NAME, BB_VERSION } from './version.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -555,16 +554,6 @@ describe('flush', () => {
 	});
 });
 
-// ── Error Constants ─────────────────────────────────────────────────────────
-
-describe('error constants', () => {
-	test('MetricsErrors has expected constants', () => {
-		assert.strictEqual(MetricsErrors.InvalidMetricName, 'InvalidMetricNameException');
-		assert.strictEqual(MetricsErrors.InvalidDimensions, 'InvalidDimensionsException');
-		assert.strictEqual(MetricsErrors.BatchTooLarge, 'BatchTooLargeException');
-	});
-});
-
 // ── EMF Format Correctness ──────────────────────────────────────────────────
 
 describe('EMF format', () => {
@@ -628,14 +617,6 @@ describe('scope integration', () => {
 	test('fullId includes parent scope', () => {
 		const m = new Metrics(fakeScope, 'child');
 		assert.strictEqual(m.fullId, 'root-child');
-	});
-
-	test('Metrics has core metric methods', () => {
-		const m = new Metrics(fakeScope, 'app');
-		assert.ok(typeof m.emit === 'function');
-		assert.ok(typeof m.emitBatch === 'function');
-		assert.ok(typeof m.flush === 'function');
-		assert.ok(typeof m.child === 'function');
 	});
 });
 

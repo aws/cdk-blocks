@@ -43,6 +43,10 @@ const ALLOWLIST = [
 		reason: 'allowedOrigins regex entries are intentionally regexes: validateCorsOriginEntry() runs first (bare dots, globs, nested quantifiers, standalone compile) and the entry is anchored as ^(?:…)$.',
 	},
 	{
+		at: 'packages/core/src/hosting.ts', in: 'globMatches', site: "new RegExp(`^${source}$`, 's')",
+		reason: 'Built one character at a time from an immutablePaths glob: `*` and `?` become `.*` and `.`, every other metacharacter is escaped, and the result is anchored as ^…$.',
+	},
+	{
 		at: 'packages/core/src/raw-route.ts', in: 'compilePath', site: 'new RegExp(fullPattern)',
 		reason: 'Built one character at a time: every character in REGEX_SPECIAL is escaped and `{` `}` `*` are parsed as params and the wildcard.',
 	},
@@ -63,8 +67,8 @@ const ALLOWLIST = [
 		reason: 'Glob compilation: each part between `*` is escaped (the class omits `*` only because the value is split on it), `*` becomes `.*`.',
 	},
 	{
-		at: 'scripts/ci/e2e-teardown.mjs', in: 'main.token', site: 'new RegExp(`(^|-)${t}(-|$)`)',
-		reason: 'The sandbox id and stack suffix are checked against /^[A-Za-z0-9-]+$/ before this token is built.',
+		at: 'scripts/ci/_stack-match.mjs', in: 'stackMatcher.token', site: 'new RegExp(`(^|-)${t}(-|$)`)',
+		reason: 'stackMatcher checks the sandbox id and stack suffix against /^[A-Za-z0-9-]+$/ (validId, validSuffix) before this token is built.',
 	},
 ];
 

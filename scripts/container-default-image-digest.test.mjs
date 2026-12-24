@@ -19,6 +19,7 @@ import {
 	InvalidPinError,
 	pinnedDigest,
 	readPinned,
+	replacePinned,
 	run,
 } from './container-default-image-digest.mjs';
 
@@ -29,7 +30,7 @@ describe('readPinned', () => {
 		const source = [
 			"/** see {@link DEFAULT_CONTAINER_IMAGE} for 'x' */",
 			'export const DEFAULT_CONTAINER_IMAGE =',
-			`\t'public.ecr.aws/docker/library/node@${DIGEST}'; // node:24-slim`,
+			`\t'public.ecr.aws/docker/library/node@${DIGEST}'; // node:24-trixie-slim`,
 		].join('\n');
 		assert.equal(readPinned(source), `public.ecr.aws/docker/library/node@${DIGEST}`);
 	});
@@ -48,8 +49,8 @@ describe('pinnedDigest', () => {
 
 	for (const ref of [
 		undefined,
-		'public.ecr.aws/docker/library/node:24-slim',
-		`public.ecr.aws/docker/library/node:24-slim@${DIGEST}`,
+		'public.ecr.aws/docker/library/node:24-trixie-slim',
+		`public.ecr.aws/docker/library/node:24-trixie-slim@${DIGEST}`,
 		`public.ecr.aws/docker/library/node@sha256:${'a'.repeat(63)}`,
 		`docker.io/library/node@${DIGEST}`,
 	]) {
@@ -57,6 +58,31 @@ describe('pinnedDigest', () => {
 			assert.throws(() => pinnedDigest(ref), InvalidPinError);
 		});
 	}
+});
+
+describe('replacePinned', () => {
+	const NEWER = `public.ecr.aws/docker/library/node@sha256:${'b'.repeat(64)}`;
+
+	it('replaces only the assigned value, keeping comments and the trailing tag note', () => {
+		const source = [
+			`/** was 'public.ecr.aws/docker/library/node@${DIGEST}' before; see {@link DEFAULT_CONTAINER_IMAGE} */`,
+			'export const DEFAULT_CONTAINER_IMAGE =',
+			`\t'public.ecr.aws/docker/library/node@${DIGEST}'; // node:24-trixie-slim`,
+		].join('\n');
+		const updated = replacePinned(source, NEWER);
+		assert.equal(readPinned(updated), NEWER);
+		assert.ok(updated.startsWith(`/** was 'public.ecr.aws/docker/library/node@${DIGEST}' before;`));
+		assert.ok(updated.endsWith(`'${NEWER}'; // node:24-trixie-slim`));
+	});
+
+	it('rejects a replacement that is not a digest reference', () => {
+		const source = `export const DEFAULT_CONTAINER_IMAGE = 'public.ecr.aws/docker/library/node@${DIGEST}';`;
+		assert.throws(() => replacePinned(source, 'public.ecr.aws/docker/library/node:latest'), InvalidPinError);
+	});
+
+	it('throws when there is no assignment to replace', () => {
+		assert.throws(() => replacePinned('export const OTHER = 1;\n', NEWER), InvalidPinError);
+	});
 });
 
 describe('assertIndexMediaType', () => {
@@ -106,7 +132,7 @@ describe('run (exit codes, stubbed registry)', () => {
 	const INDEX_TYPE = INDEX_MEDIA_TYPES[0];
 	const PINNED = `public.ecr.aws/docker/library/node@${DIGEST}`;
 	const NEWER = `sha256:${'b'.repeat(64)}`;
-	const pinSource = (ref) => `export const DEFAULT_CONTAINER_IMAGE =\n\t'${ref}'; // node:24-slim\n`;
+	const pinSource = (ref) => `export const DEFAULT_CONTAINER_IMAGE =\n\t'${ref}'; // node:24-trixie-slim\n`;
 	const ARM64_INDEX = { manifests: [{ platform: { os: 'linux', architecture: 'arm64' } }] };
 
 	/** A registry stub. Each override replaces one response; the defaults describe a valid, current pin. */
@@ -118,7 +144,7 @@ describe('run (exit codes, stubbed registry)', () => {
 					? pinned()
 					: new Response(JSON.stringify(ARM64_INDEX), { headers: { 'content-type': INDEX_TYPE } });
 			}
-			if (url.endsWith('/manifests/24-slim') && init.method === 'HEAD') {
+			if (url.endsWith('/manifests/24-trixie-slim') && init.method === 'HEAD') {
 				return tag
 					? tag()
 					: new Response(null, { headers: { 'content-type': INDEX_TYPE, 'docker-content-digest': DIGEST } });
@@ -150,6 +176,54 @@ describe('run (exit codes, stubbed registry)', () => {
 		assert.match(output, new RegExp(`current: public\\.ecr\\.aws/docker/library/node@${NEWER}`));
 	});
 
+	it('with write, rewrites a pin that is behind to the current reference and still exits 1', async () => {
+		const tag = () =>
+			new Response(null, { headers: { 'content-type': INDEX_TYPE, 'docker-content-digest': NEWER } });
+		const written = [];
+		const code = await run({
+			write: true,
+			fetch: registry({ tag }),
+			readFile: () => pinSource(PINNED),
+			writeFile: (path, data) => written.push({ path, data }),
+			log: () => {},
+			error: () => {},
+		});
+		assert.equal(code, 1);
+		assert.equal(written.length, 1);
+		assert.match(written[0].path, /packages\/bb-container-compute\/src\/default-image\.ts$/);
+		assert.equal(written[0].data, pinSource(`public.ecr.aws/docker/library/node@${NEWER}`));
+	});
+
+	it('with write, leaves a current pin alone', async () => {
+		const written = [];
+		const code = await run({
+			write: true,
+			fetch: registry(),
+			readFile: () => pinSource(PINNED),
+			writeFile: (path, data) => written.push({ path, data }),
+			log: () => {},
+			error: () => {},
+		});
+		assert.equal(code, 0);
+		assert.equal(written.length, 0);
+	});
+
+	it('with write, exits 2, not 1, when the write fails', async () => {
+		const tag = () =>
+			new Response(null, { headers: { 'content-type': INDEX_TYPE, 'docker-content-digest': NEWER } });
+		const code = await run({
+			write: true,
+			fetch: registry({ tag }),
+			readFile: () => pinSource(PINNED),
+			writeFile: () => {
+				throw new Error('EACCES: permission denied');
+			},
+			log: () => {},
+			error: () => {},
+		});
+		assert.equal(code, 2);
+	});
+
 	it('exits 3 when the pin file is missing, not 1 (which means behind)', async () => {
 		const readFile = () => {
 			throw Object.assign(new Error('ENOENT: no such file or directory'), { code: 'ENOENT' });
@@ -164,7 +238,7 @@ describe('run (exit codes, stubbed registry)', () => {
 	});
 
 	it('exits 3 when the pin is a tag, not a digest', async () => {
-		assert.equal((await exitCode({ source: pinSource('public.ecr.aws/docker/library/node:24-slim') })).code, 3);
+		assert.equal((await exitCode({ source: pinSource('public.ecr.aws/docker/library/node:24-trixie-slim') })).code, 3);
 	});
 
 	it("exits 3 when the pinned digest doesn't resolve (404)", async () => {

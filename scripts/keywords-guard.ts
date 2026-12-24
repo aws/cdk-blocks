@@ -18,9 +18,9 @@
  *
  * A package counts as publishable when it lives in packages/, is not
  * `private: true`, and its name is under the `@aws-cdk-blocks/` scope — the same
- * rule the changeset coverage guard applies. Everything else (the private
- * `foundations` workspace, test-apps, create-blocks-app templates, native
- * clients, scripts) is never published to npm and so is not checked.
+ * rule the changeset coverage guard applies. Everything else (private
+ * packages, test-apps, create-blocks-app templates, native clients, scripts)
+ * is never published to npm and so is not checked.
  *
  * The guard fails loudly. When it cannot read what it asserts against (a
  * missing or malformed package.json, say) it exits non-zero with the reason

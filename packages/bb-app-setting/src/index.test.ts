@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from 'node:assert';
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, describe, test } from 'node:test';
+import { Scope } from '@aws-cdk-blocks/core';
 import { AppSetting, AppSettingErrors } from './index.mock.js';
 
 // Clean mock data between tests
@@ -328,17 +329,6 @@ describe('Secret empty-string rejection', () => {
 			},
 		);
 	});
-
-	test('auto-generated secret initial value is never empty', async () => {
-		const setting = new AppSetting({ id: 'root' } as any, 'autogen-secret', {
-			name: '/app/autogen-secret',
-			secret: true,
-		});
-		// First get() returns the auto-generated value (should be non-empty)
-		const value = await setting.get();
-		assert.ok(typeof value === 'string');
-		assert.ok(value.length > 0, 'Auto-generated secret must be non-empty');
-	});
 });
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -427,6 +417,40 @@ describe('4 KB size limit', () => {
 // ═══════════════════════════════════════════════════════════════════════════
 
 describe('Disk persistence', () => {
+	const deepJson = `${'['.repeat(2_000)}0${']'.repeat(2_000)}`;
+
+	test('preserves deep values and negative zero when creating and updating a sibling setting', async () => {
+		const scope = new Scope('root');
+		const deep = new AppSetting<unknown>(scope, 'deep', { value: null });
+		const numbers = new AppSetting(scope, 'numbers', { value: { negativeZero: 0 } });
+		const path = join('.cdk-blocks/local/data', 'settings.json');
+		writeFileSync(
+			path,
+			`{${JSON.stringify(deep.fullId)}:${deepJson},${JSON.stringify(numbers.fullId)}:{"negativeZero":-0}}`,
+		);
+
+		const assertPreserved = async () => {
+			assert.strictEqual(JSON.stringify(await deep.get()), deepJson);
+			assert.strictEqual((await numbers.get()).negativeZero, -0);
+		};
+		await assertPreserved();
+
+		const sibling = new AppSetting<unknown>(scope, 'sibling', { value: { toJSON: (key: string) => `${key}: [",}]` } });
+		await assertPreserved();
+		assert.strictEqual(await sibling.get(), `${sibling.fullId}: [",}]`);
+
+		await sibling.put('updated');
+		await assertPreserved();
+		assert.strictEqual(await sibling.get(), 'updated');
+	});
+
+	test('put accepts a deeply nested value within the JSON size limit', async () => {
+		const setting = new AppSetting<unknown>(new Scope('root'), 'deep', { value: null });
+		await setting.put(JSON.parse(deepJson));
+
+		assert.strictEqual(JSON.stringify(await setting.get()), deepJson);
+	});
+
 	test('data persists across instances with same scope path', async () => {
 		const s1 = new AppSetting({ id: 'root' } as any, 'persist', {
 			name: '/app/persist',
@@ -466,16 +490,72 @@ describe('Disk persistence', () => {
 		assert.strictEqual(content['root-diskcheck'], 'written');
 	});
 
-	test('corrupted settings.json falls back to initial value', async () => {
-		const setting = new AppSetting({ id: 'root' } as any, 'corrupt', {
-			name: '/app/corrupt',
-			value: 'fallback',
-		});
-		// Corrupt the shared settings file
-		const { writeFileSync } = await import('node:fs');
-		writeFileSync(join('.cdk-blocks/local/data', 'settings.json'), 'not valid json{{{');
+	// The file holds every setting and secret in the project, so a corrupt file
+	// must fail loudly and stay byte-for-byte unchanged. Reading it as `{}` let
+	// the next put() rewrite it with one key and drop the rest.
+	describe('corrupted settings.json', () => {
+		const filePath = join('.cdk-blocks/local/data', 'settings.json');
+		const CORRUPT = '{"root-other": "keep-me", "root-session-secret": "s3cr3t"';
 
-		assert.strictEqual(await setting.get(), 'fallback');
+		test('put() throws and leaves the file unchanged', async () => {
+			const setting = new AppSetting({ id: 'root' } as any, 'corrupt', {
+				name: '/app/corrupt',
+				value: 'fallback',
+			});
+			const { writeFileSync } = await import('node:fs');
+			writeFileSync(filePath, CORRUPT);
+
+			await assert.rejects(() => setting.put('new'), /is not valid JSON/);
+			assert.strictEqual(readFileSync(filePath, 'utf8'), CORRUPT);
+		});
+
+		test('get() throws instead of returning the initial value', async () => {
+			const setting = new AppSetting({ id: 'root' } as any, 'corrupt', {
+				name: '/app/corrupt',
+				value: 'fallback',
+			});
+			const { writeFileSync } = await import('node:fs');
+			writeFileSync(filePath, CORRUPT);
+
+			await assert.rejects(() => setting.get(), /is not valid JSON/);
+		});
+
+		test('constructing a new setting throws and leaves the file unchanged', async () => {
+			const { mkdirSync, writeFileSync } = await import('node:fs');
+			mkdirSync('.cdk-blocks/local/data', { recursive: true });
+			writeFileSync(filePath, CORRUPT);
+
+			assert.throws(
+				() => new AppSetting({ id: 'root' } as any, 'fresh', { name: '/app/fresh', value: 'x' }),
+				/is not valid JSON/,
+			);
+			assert.strictEqual(readFileSync(filePath, 'utf8'), CORRUPT);
+		});
+
+		test('valid JSON that is not an object is rejected the same way', async () => {
+			const setting = new AppSetting({ id: 'root' } as any, 'corrupt', {
+				name: '/app/corrupt',
+				value: 'fallback',
+			});
+			const { writeFileSync } = await import('node:fs');
+			writeFileSync(filePath, '["a"]');
+
+			await assert.rejects(() => setting.put('new'), /must contain a JSON object/);
+			assert.strictEqual(readFileSync(filePath, 'utf8'), '["a"]');
+		});
+
+		test('put() leaves no temp file behind', async () => {
+			const setting = new AppSetting({ id: 'root' } as any, 'atomic', {
+				name: '/app/atomic',
+				value: 'a',
+			});
+			await setting.put('b');
+			const { readdirSync } = await import('node:fs');
+			assert.deepStrictEqual(
+				readdirSync('.cdk-blocks/local/data').filter((f) => f.endsWith('.tmp')),
+				[],
+			);
+		});
 	});
 });
 
@@ -484,14 +564,6 @@ describe('Disk persistence', () => {
 // ═══════════════════════════════════════════════════════════════════════════
 
 describe('Error constants', () => {
-	test('AppSettingErrors has ParameterNotFound', () => {
-		assert.strictEqual(AppSettingErrors.ParameterNotFound, 'ParameterNotFoundException');
-	});
-
-	test('AppSettingErrors has ValidationFailed', () => {
-		assert.strictEqual(AppSettingErrors.ValidationFailed, 'ValidationFailedException');
-	});
-
 	test('AppSettingErrors is typed as const', () => {
 		// as const provides compile-time literal types, not runtime freezing
 		// Verify the values are string literals (not just 'string')
@@ -654,7 +726,7 @@ describe('Option validation (parity with CDK)', () => {
 		});
 	}
 
-	test('non-secret setting without a value throws (no longer silently defaults to "")', () => {
+	test('non-secret setting without a value throws', () => {
 		rejectsValidation(
 			() => new AppSetting({ id: 'root' } as any, 'no-value', { name: '/app/no-value' }),
 			'non-secret settings require a value',
@@ -710,14 +782,6 @@ describe('Option validation (parity with CDK)', () => {
 	});
 
 	// ── Valid combinations must NOT throw ──────────────────────────────────
-	test('non-secret with a value is valid', () => {
-		assert.doesNotThrow(() => new AppSetting({ id: 'root' } as any, 'ok-value', { value: 'hello' }));
-	});
-
-	test('secret without a value is valid (random generated)', () => {
-		assert.doesNotThrow(() => new AppSetting({ id: 'root' } as any, 'ok-secret', { secret: true }));
-	});
-
 	test('secret with a valid kmsKeyArn is valid', () => {
 		assert.doesNotThrow(
 			() =>

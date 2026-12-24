@@ -501,6 +501,12 @@ new Auth(scope, 'auth-gated-idp', {
   validateUser: gatedPolicy,
 });
 
+const authVerified = new Auth(scope, 'auth-verified', {
+  store: 'builtin',
+  session: { ttlSeconds: 3600 },
+  providers: { ticket: { type: 'verified' } },
+});
+
 /**
  * The `sub` and `iss` claims of a federated session's ID token, read back
  * independently of `userId` so the e2e can check `userId === ${iss}:${sub}`.
@@ -1839,6 +1845,15 @@ export const api = new ApiNamespace(scope, 'api', (context) => ({
     return Object.keys(oidcAuthProviders);
   },
 
+  async verifiedCurrentUser() {
+    const user = await authVerified.getCurrentUser(context);
+    return user ? { userId: user.userId, email: user.attributes.email ?? null, provider: user.signInProvider } : null;
+  },
+
+  async verifiedSignOut() {
+    await authVerified.signOut(context);
+  },
+
   // ------------------------------------------------------------------------
   // Auth (auth-gated) Tests — validateUser on sign-up and sign-in
   // ------------------------------------------------------------------------
@@ -2895,6 +2910,32 @@ export const api = new ApiNamespace(scope, 'api', (context) => ({
     return { text: done.text ?? '' };
   },
 
+  // complete() called only after the turn has published its final chunk. It used to subscribe
+  // too late to see that chunk and wait forever. On AWS the turn runs on the AgentCore Runtime
+  // and complete() reads the outcome the turn recorded in the agent's session bucket.
+  async cannedCompleteAfterTurnEnded(message: string) {
+    const conversationId = await cannedAgent.createConversationId('test-user');
+    const channel = await cannedAgent.getChannel(conversationId, { userId: 'test-user' });
+    let markEnded = () => {};
+    const ended = new Promise<boolean>((resolve) => { markEnded = () => resolve(true); });
+    const sub = channel.subscribe((chunk) => {
+      if (chunk.type === 'done' || chunk.type === 'error' || chunk.type === 'interrupt') markEnded();
+    });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await sub.established;
+      const result = await cannedAgent.stream(message, { conversationId, userId: 'test-user', context: { userId: 'test-user' } });
+      // Bounded: on AWS this observer can itself miss the chunk while its subscription isn't yet
+      // visible to publish(). complete() must settle either way.
+      const observedEnd = await Promise.race([ended, new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), 10_000); })]);
+      const done = await result.complete();
+      return { text: done.text ?? '', observedEnd };
+    } finally {
+      clearTimeout(timer);
+      sub.unsubscribe();
+    }
+  },
+
   async agentTestApiKeyResolver() {
     // Tests the AppSetting → apiKey resolver pattern used for secure API key storage.
     // Puts a test value into its own secret setting, then resolves it via the same
@@ -3481,12 +3522,27 @@ function secretMatches(provided: unknown, expected: string): boolean {
  * delivered codes — that must never be reachable on a normal build.
  */
 export const testSupport = testSupportSecret
-  ? new ApiNamespace(scope, 'testSupport', () => {
+  ? new ApiNamespace(scope, 'testSupport', (context) => {
       /** Reject a caller without this build's secret (403) before any work. */
       const requireSecret = async (secret: unknown): Promise<void> => {
         if (!secretMatches(secret, testSupportSecret)) throw new ApiError('Forbidden', 403);
       };
       return {
+        /**
+         * Open an `auth-verified` session for `subject`, standing in for the
+         * check an app runs before `signInVerified()`. The secret is that check:
+         * never expose a method that signs a caller in as the subject they name.
+         */
+        async verifiedSignIn(secret: string, subject: string) {
+          await requireSecret(secret);
+          const user = await authVerified.signInVerified(
+            'ticket',
+            { subject, claims: { email: `${subject}@verified.example` } },
+            context,
+          );
+          return { userId: user.userId, provider: user.signInProvider };
+        },
+
         /**
          * Create a confirmed user with a permanent password on `auth`, or on the
          * cookie instance named by `options.instance`. Cognito emails the sign-up
