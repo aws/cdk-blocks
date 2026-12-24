@@ -120,6 +120,7 @@ export interface AgentStreamChunk {
         name: string;
         reason?: any;
     }>;
+    resumedInterruptIds?: string[];
     // (undocumented)
     text?: string;
     // (undocumented)
@@ -135,9 +136,11 @@ export interface AgentStreamResult {
     channel: Promise<RealtimeChannel<AgentStreamChunk>>;
     channelId: string;
     complete: () => Promise<AgentStreamChunk>;
+    dispatchId?: string;
     toJSON(): {
         channelId: string;
         channel: null;
+        dispatchId?: string;
     };
 }
 
@@ -211,11 +214,11 @@ export interface Conversation {
 
 // @public
 export type ConversationManagerConfig = {
-    strategy?: 'sliding-window'; /** Number of messages to keep */
+    strategy?: 'sliding-window';
     windowSize?: number;
 } | {
-    strategy: 'summarizing'; /** Fraction of messages to summarize */
-    summaryRatio?: number; /** Recent messages to always preserve */
+    strategy: 'summarizing';
+    summaryRatio?: number;
     preserveRecentMessages?: number;
 };
 
@@ -282,10 +285,12 @@ export interface Message {
     contentType: 'text' | 'image' | 'audio' | 'video' | 'document';
     // (undocumented)
     createdAt: number;
+    dispatchId?: string;
     // (undocumented)
     messageId: string;
     // (undocumented)
     metadata: MessageMetadata;
+    resumedInterruptIds?: string[];
     // (undocumented)
     role: 'user' | 'assistant' | 'tool-call' | 'tool-result' | 'approval' | 'interrupt';
 }
