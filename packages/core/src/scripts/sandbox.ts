@@ -668,6 +668,7 @@ async function runStartSandbox(options: SandboxOptions, history: SandboxHistory)
       projectRoot: process.cwd(),
       checkBootstrap: true,
       offerSignUp: true,
+      expressBootstrap: true,
     });
   } catch (error) {
     buildAndSendEvent({
