@@ -139,7 +139,7 @@ async function readDeliveredCode<T extends DeliveredCode>(channel: string, usern
 }
 
 /** Every channel that records delivered codes (the `recordDeliveredCode` callers below). */
-const CODE_CHANNELS = ['auth', 'auth-same-origin', 'auth-cross-domain', 'authC', 'authCMfa', 'auth-gated'] as const;
+const CODE_CHANNELS = ['auth', 'auth-same-origin', 'auth-cross-domain', 'auth-host-prefix', 'authC', 'authCMfa', 'auth-gated'] as const;
 
 async function purgeDeliveredCodes(username?: string): Promise<number> {
   const keys: string[] = [];
