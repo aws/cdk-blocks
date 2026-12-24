@@ -54,6 +54,8 @@
       "import": "./dist/client.js",
       "default": "./dist/client.js"
     },
+    "./realtime/mock-middleware": "./dist/realtime-mock-middleware.js",
+    "./realtime/aws-middleware": "./dist/realtime-aws-middleware.js",
     "./lambda-handler": "./dist/lambda-handler.js",
     "./scripts": "./dist/scripts.js",
     "./run": "./dist/cli/run.js",

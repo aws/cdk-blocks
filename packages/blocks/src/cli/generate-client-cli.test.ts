@@ -10,11 +10,12 @@
 import assert from 'node:assert';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
 
 const generateClientCli = fileURLToPath(new URL('../generate-client-cli.js', import.meta.url));
 
@@ -40,6 +41,28 @@ describe('blocks-generate-client', () => {
 			rmSync(root, { recursive: true, force: true });
 		}
 	});
+
+	for (const runtime of ['mock', 'aws'] as const) {
+		it(`bundles the generated ${runtime} Realtime client with only the umbrella package linked`, async () => {
+			const backend = `
+				import { Realtime, Scope } from 'aws-cdk-blocks';
+				new Realtime(new Scope('app'), 'live', { namespaces: {} });
+			`;
+			await withApp(backend, async (root) => {
+				mkdirSync(join(root, 'node_modules'));
+				symlinkSync(fileURLToPath(new URL('../../', import.meta.url)), join(root, 'node_modules', 'aws-cdk-blocks'), 'junction');
+				const clientPath = join(root, 'cdk-blocks', 'client.js');
+				const worker = fileURLToPath(new URL('../generate-client-worker.js', import.meta.url));
+				const flags = runtime === 'aws' ? ['--conditions=aws-runtime'] : [];
+				const child = spawnSync(process.execPath, [
+					...flags, '--import', import.meta.resolve('tsx'), worker, join(root, 'cdk-blocks', 'index.ts'), clientPath,
+				], { cwd: root, encoding: 'utf-8', env: generateEnv({ BLOCKS_LOG_LEVEL: 'quiet' }) });
+				assert.strictEqual(child.status, 0, child.stderr);
+				await build({ entryPoints: [clientPath], bundle: true, platform: 'browser', write: false, logLevel: 'silent' });
+				assert.ok(readFileSync(clientPath, 'utf-8').includes(`import 'aws-cdk-blocks/realtime/${runtime}-middleware'`));
+			});
+		});
+	}
 });
 
 /** A temporary app whose TypeScript backend is `backend`; removed after `body`. */
