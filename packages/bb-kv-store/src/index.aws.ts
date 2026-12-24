@@ -68,6 +68,7 @@ import type {
 	ScanOptions,
 	ValueOf,
 } from './types.js';
+import { validateIndexNames } from './validation.js';
 import { BB_NAME, BB_VERSION } from './version.js';
 
 // Re-export public types and errors
@@ -157,6 +158,7 @@ export class KVStore<
 		const tableName = options?.table ? options.table.tableName : this.fullId.substring(0, 255);
 		registerSdkIdentifiers(this.fullId, { tableName });
 		this.model = resolveKeyModel(options, this.fullId);
+		validateIndexNames(this.model.indexes, this.fullId);
 		this.reader = createReader(this.model, options?.readValidation ?? 'coerce', this.log, { store: this.fullId });
 		const client = new DynamoDBClient({
 			customUserAgent: this.buildUserAgentChain(),

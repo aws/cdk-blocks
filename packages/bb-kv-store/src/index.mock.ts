@@ -63,6 +63,7 @@ import type {
 	ScanOptions,
 	ValueOf,
 } from './types.js';
+import { validateIndexNames } from './validation.js';
 import { BB_NAME, BB_VERSION } from './version.js';
 
 // Fail closed if this mock entry loads in a deployed env — see assertNotMockInDeployedEnv.
@@ -159,6 +160,7 @@ export class KVStore<
 		this.log = options?.logger ?? new Logger(this, 'logger', { level: 'warn' });
 		this.dataDir = getMockDataDir(this);
 		this.model = resolveKeyModel(options, this.fullId);
+		validateIndexNames(this.model.indexes, this.fullId);
 		this.reader = createReader(this.model, options?.readValidation ?? 'coerce', this.log, { store: this.fullId });
 		const loaded = loadMockFile(this.dataDir, this.model, this.log, { store: this.fullId });
 		this.data = new Map(loaded.items.map((item) => [serializeKey(this.model, item), item]));
