@@ -3,7 +3,7 @@
 
 import assert from 'node:assert';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -32,7 +32,13 @@ describe('generateClientCode — middleware collection', () => {
 		rmSync(tmpDir, { recursive: true, force: true });
 	});
 
-	it('includes middleware specifiers registered by the backend', async () => {
+	it('keeps the registered middleware path when the app has an older umbrella package', async () => {
+		const umbrella = join(tmpDir, 'node_modules', 'aws-cdk-blocks');
+		mkdirSync(umbrella, { recursive: true });
+		writeFileSync(join(umbrella, 'package.json'), JSON.stringify({
+			name: 'aws-cdk-blocks',
+			exports: { './client': './client.js' },
+		}));
 		// Create a minimal backend that registers a middleware specifier
 		const backendPath = join(tmpDir, 'backend.mjs');
 		writeFileSync(
