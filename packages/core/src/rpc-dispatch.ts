@@ -26,6 +26,7 @@
  */
 
 import { API_NAMESPACE_COMPUTE, API_NAMESPACE_HTTP_ERROR_STATUS, API_NAMESPACE_MARKER } from './api.js';
+import type { ComputeType } from './common/compute-capabilities.js';
 import { rpcNamespaceFromPath } from './constants.js';
 import { sanitizeCaughtError } from './rpc.js';
 
@@ -152,9 +153,6 @@ export function resolveApiMethod(
   return fn.bind(apiMethods) as (...args: unknown[]) => unknown;
 }
 
-/** The kind of compute an API call runs on, as its request limit depends on it. @internal */
-export type ApiComputeType = 'serverless' | 'container';
-
 /**
  * The type of compute a JSON-RPC call to `pathname` runs on when deployed, as
  * the shared API gateway routes it: a per-namespace path
@@ -167,7 +165,7 @@ export type ApiComputeType = 'serverless' | 'container';
  *
  * @internal
  */
-export function rpcPathComputeType(backend: unknown, pathname: string): ApiComputeType {
+export function rpcPathComputeType(backend: unknown, pathname: string): ComputeType {
   const exportName = rpcNamespaceFromPath(pathname);
   if (exportName === undefined) return 'serverless';
   const handler = resolveApiNamespace(backend, exportName);
