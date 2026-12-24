@@ -402,10 +402,11 @@ async function resolveInstallTarget(appDir: string): Promise<InstallTarget> {
 /**
  * The app's dependency on its `cdk-blocks/` workspace package, for pnpm: pnpm links a workspace
  * package into the app's `node_modules` only when the app depends on it, which the frontend's
- * `import ... from 'cdk-blocks'` needs. npm, Yarn Classic and Bun link every workspace at the root.
+ * `import ... from 'cdk-blocks'` needs. Use a relative path so apps in the same workspace do not
+ * resolve each other's identically named backends. npm, Yarn Classic and Bun link at the root.
  */
 function pnpmWorkspaceDependency(packageManager: PackageManager): Record<string, string> {
-  return packageManager === 'pnpm' ? { 'cdk-blocks': 'workspace:*' } : {};
+  return packageManager === 'pnpm' ? { 'cdk-blocks': 'workspace:./cdk-blocks' } : {};
 }
 
 /** The `MODIFY` lines of the change summary for the files that make `cdk-blocks/` a workspace package. */
