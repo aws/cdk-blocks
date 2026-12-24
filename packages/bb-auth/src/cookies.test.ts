@@ -93,7 +93,7 @@ describe('Set-Cookie writing', () => {
 			'auth_a=v.s; HttpOnly; SameSite=Lax; Path=/; Max-Age=1',
 		);
 		const cross = makeContext(undefined, 'api.example.com');
-		setSessionCookie(cross, 'a', 'v.s', 1, true);
+		setSessionCookie(cross, 'a', 'v.s', 1, { crossDomain: true, hostPrefix: false });
 		assert.match(cross.response.headers.getSetCookie()[0] ?? '', /SameSite=None; Secure; Partitioned/);
 	});
 });
@@ -119,12 +119,12 @@ describe('on deployed compute a loopback Origin / Host cannot drop Secure (deplo
 		const set = makeContext(undefined, 'localhost:3000');
 		const clear = makeContext(undefined, 'localhost:3000');
 		if (origin) for (const ctx of [set, clear]) ctx.request.headers.set('origin', origin);
-		setSessionCookie(set, 'app-auth', 'sid.sig', 100, crossDomain);
-		setAutoSignInCookie(set, 'app-auth', 'bridge', 60, crossDomain);
-		setPendingAuthCookie(set, 'app-auth', 'pending', 60, crossDomain);
-		clearSessionCookie(clear, 'app-auth', crossDomain);
-		clearAutoSignInCookie(clear, 'app-auth', crossDomain);
-		clearPendingAuthCookie(clear, 'app-auth', crossDomain);
+		setSessionCookie(set, 'app-auth', 'sid.sig', 100, { crossDomain, hostPrefix: false });
+		setAutoSignInCookie(set, 'app-auth', 'bridge', 60, { crossDomain, hostPrefix: false });
+		setPendingAuthCookie(set, 'app-auth', 'pending', 60, { crossDomain, hostPrefix: false });
+		clearSessionCookie(clear, 'app-auth', { crossDomain, hostPrefix: false });
+		clearAutoSignInCookie(clear, 'app-auth', { crossDomain, hostPrefix: false });
+		clearPendingAuthCookie(clear, 'app-auth', { crossDomain, hostPrefix: false });
 		return [...set.response.headers.getSetCookie(), ...clear.response.headers.getSetCookie()];
 	}
 	const loopbackOrigins = [undefined, 'http://localhost:3000', 'http://127.0.0.1:8080', 'http://[::1]:3000'];
@@ -228,7 +228,7 @@ describe('a front door served over plain HTTP (BLOCKS_PUBLIC_ORIGIN=http://…)'
 				}
 				// A cross-domain cookie is set by the API's own (HTTPS) response: still issued, Secure.
 				const cross = makeContext(undefined, 'api.example.com');
-				setSessionCookie(cross, 'a', 'v.s', 1, true);
+				setSessionCookie(cross, 'a', 'v.s', 1, { crossDomain: true, hostPrefix: false });
 				assert.match(cross.response.headers.getSetCookie()[0] ?? '', /SameSite=None; Secure; Partitioned/);
 			}),
 		);
@@ -306,7 +306,7 @@ describe('a front door served over plain HTTP (BLOCKS_PUBLIC_ORIGIN=http://…)'
 			}
 			// A cross-domain cookie is set by the API's own (HTTPS) response: it keeps Secure.
 			const cross = makeContext(undefined, 'api.example.com');
-			setSessionCookie(cross, 'a', 'v.s', 1, true);
+			setSessionCookie(cross, 'a', 'v.s', 1, { crossDomain: true, hostPrefix: false });
 			assert.match(cross.response.headers.getSetCookie()[0] ?? '', /SameSite=None; Secure; Partitioned/);
 		}));
 	});

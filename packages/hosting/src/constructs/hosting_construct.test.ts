@@ -421,7 +421,7 @@ void describe('HostingConstruct — SSR mode', () => {
       frontDoor: { features: { cacheKeyCookies: ['bb_session'], cacheGuardIgnoredCookies: ['_ga', '_fbp'] } },
     });
     const guard = fs.readFileSync(path.join(bundleDir, SSR_CACHE_GUARD_FILE), 'utf-8');
-    assert.match(guard, /^const KEY_COOKIES = new Set\(\["__prerender_bypass","__next_preview_data","__dpl","bb_session","_ga","_fbp"\]\);$/m);
+    assert.match(guard, /^const KEY_COOKIES = new Set\(\["__prerender_bypass","__next_preview_data","__dpl","__Host-dpl","bb_session","_ga","_fbp"\]\);$/m);
     const policies = Template.fromStack(stack).findResources('AWS::CloudFront::CachePolicy');
     const keyed = JSON.stringify(Object.values(policies).map((p) => p.Properties.CachePolicyConfig.ParametersInCacheKeyAndForwardedToOrigin.CookiesConfig));
     assert.ok(keyed.includes('bb_session'));
@@ -628,6 +628,26 @@ void describe('HostingConstruct — SSR mode', () => {
         }),
       (error: Error) => error.name === 'InvalidSkewProtectionMaxAgeError',
     );
+  });
+
+  void it('skewProtection.hostPrefix: the router stamps the pin as __Host-dpl with Secure', () => {
+    const responseCode = (skewProtection?: { enabled: boolean; hostPrefix?: boolean }) => {
+      const stack = createStack();
+      new HostingConstruct(stack, 'Hosting', {
+        manifest: ssrManifest(createStaticDir(), createBundleDir()),
+        skipRegionValidation: true,
+        ...(skewProtection ? { frontDoor: { features: { skewProtection } } } : {}),
+      });
+      const fns = Object.values(Template.fromStack(stack).findResources('AWS::CloudFront::Function'));
+      const fn = fns.find((r) => /skew cookie/.test(r.Properties.FunctionConfig.Comment));
+      assert.ok(fn, 'KVS router response function');
+      return String(fn.Properties.FunctionCode);
+    };
+    const prefixed = responseCode({ enabled: true, hostPrefix: true });
+    assert.match(prefixed, /response\.cookies\['__Host-dpl'\] = \{ value: meta\.b, attributes: 'Secure; Path=\/; SameSite=Lax; Max-Age=86400' \}/);
+    assert.doesNotMatch(prefixed, /cookies\['__dpl'\]/);
+    const plain = responseCode();
+    assert.match(plain, /response\.cookies\['__dpl'\] = \{ value: meta\.b, attributes: 'Path=\/; SameSite=Lax; Max-Age=86400' \}/);
   });
 
   void it('allows skewProtection.maxAge within storage.buildRetentionDays', () => {
