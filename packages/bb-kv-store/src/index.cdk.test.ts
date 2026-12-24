@@ -693,3 +693,21 @@ test('CDK: indexes given as an array fail the synth, with the error of the runti
 		/InvalidQueryException: indexes must be an object keyed by index name, .*\(received an array\)$/,
 	);
 });
+
+test('CDK: an index name that DynamoDB rejects fails the synth, with the error of the runtimes', () => {
+	for (const [name, problem] of [
+		['g', 'it has 1 character'],
+		['by owner', 'it contains " "'],
+		['x'.repeat(256), 'it has 256 characters'],
+	]) {
+		const { parent } = setup();
+		assert.throws(
+			() => new KVStore(parent, 'users', { schema: userSchema, indexes: { [name]: { partitionKey: 'email' } } }),
+			(e: Error) =>
+				e.name === 'InvalidQueryException' &&
+				e.message.includes(`index name '${name}' is not valid in DynamoDB`) &&
+				e.message.includes('3 to 255 characters') &&
+				e.message.endsWith(`(${problem})`),
+		);
+	}
+});

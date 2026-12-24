@@ -177,7 +177,7 @@ export class KVStore<
 
 		// The key schema: the declared key fields, or the block's own `_bkv_pk`
 		// string attribute. A store fixes its key when it creates its table.
-		const model = resolveKeyModel(options);
+		const model = resolveKeyModel(options, this.fullId);
 		const keyAttribute = (name: string) => ({
 			name,
 			type: model.declared ? getDdbType(name) : AttributeType.STRING,

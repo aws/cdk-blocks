@@ -807,6 +807,33 @@ describe('a bad order, an unknown index and a bad indexes option fail the same w
 		awsStore('indexes-null', { ...options, indexes: null });
 	});
 
+	test('the constructor rejects an index name that DynamoDB rejects, with the same message, and takes a valid one', async () => {
+		const index = { partitionKey: 'status', sortKey: 'postId' };
+		const cases: [string, RegExp][] = [
+			['g', /index name 'g' is not valid in DynamoDB: .*3 to 255 characters.*\(it has 1 character\)$/],
+			['ab', /index name 'ab' .*\(it has 2 characters\)$/],
+			['by owner', /index name 'by owner' .*\(it contains " "\)$/],
+			['by/owner', /index name 'by\/owner' .*\(it contains "\/"\)$/],
+			['x'.repeat(256), /\(it has 256 characters\)$/],
+		];
+		for (const [name, expected] of cases) {
+			const bad = { ...options, indexes: { byStatus: index, [name]: index } };
+			const messages: string[] = [];
+			for (const build of [() => mockStore('index-name', bad), () => awsStore('index-name', bad)]) {
+				messages.push((await rejects(build, KVStoreErrors.InvalidQuery)).message);
+			}
+			assert.equal(messages[0].replace(/'kv-parity-[^']*'/, ''), messages[1].replace(/'kv-parity-[^']*'/, ''));
+			assert.match(messages[0], /KVStore 'kv-parity-[^']*index-name'/);
+			assert.match(messages[0], expected);
+		}
+
+		for (const name of ['abc', 'by_owner.v2-1', 'x'.repeat(255)]) {
+			const good = { ...options, indexes: { [name]: index } };
+			mockStore('index-name-ok', good);
+			awsStore('index-name-ok', good);
+		}
+	});
+
 	test('a deleteBatch() with one bad key deletes nothing', async () => {
 		const keys = [{ handle: 'a', postId: 'p1' }, 'b'];
 		const mock = mockStore('batch-one-bad-key', options);

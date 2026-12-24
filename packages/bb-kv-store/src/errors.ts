@@ -60,6 +60,8 @@ export const KVStoreErrors = {
 	 * - an unknown index
 	 * - an `order` other than `'asc'` or `'desc'`
 	 * - `indexes` declared as something other than an object keyed by index name
+	 * - an index name that DynamoDB rejects (not 3 to 255 characters from
+	 *   `a-z`, `A-Z`, `0-9`, `_`, `-` and `.`)
 	 * - a `limit` that is not a positive integer
 	 * - more than one sort-key condition
 	 * - a sort condition that does not exist
@@ -175,6 +177,8 @@ export const KVStoreMessages = {
 		`Index '${index}' not found; declared indexes: ${declared.length > 0 ? declared.map((name) => `'${name}'`).join(', ') : 'none'}`,
 	indexesMustBeObject: (received: string) =>
 		`indexes must be an object keyed by index name, for example indexes: { byStatus: { partitionKey: 'status', sortKey: 'createdAt' } } (received ${received})`,
+	indexNameInvalid: (store: string, name: string, problem: string) =>
+		`KVStore '${store}': index name '${name}' is not valid in DynamoDB: an index name must be 3 to 255 characters, each a letter, a digit, '_', '-' or '.' (${problem})`,
 	orderInvalid: (received: string) => `query() order must be 'asc' or 'desc' (received ${received})`,
 	whereRequired: (pkField: string) => `query() requires a 'where' clause with partition key field '${pkField}'`,
 	partitionKeyEqualsRequired: (pkField: string) =>

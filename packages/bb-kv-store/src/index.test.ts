@@ -8,7 +8,7 @@ import { ApiError, isBlocksError, Scope } from '@aws-cdk-blocks/core';
 import type { StandardSchemaV1 } from '@standard-schema/spec';
 import { z } from 'zod';
 import { KVStore, KVStoreErrors } from './index.mock.js';
-import { cursorStoreTag, probeKeyType } from './item.js';
+import { cursorStoreTag, probeKeyType, resolveKeyModel } from './item.js';
 
 // Clean mock data between tests to avoid cross-contamination
 beforeEach(() => {
@@ -1275,5 +1275,25 @@ describe('statics and constants', () => {
 	test('fullId generation with parent', () => {
 		const store = new KVStore(new Scope('app'), 'kv');
 		assert.strictEqual(store.fullId, 'app-kv');
+	});
+});
+
+describe('resolveKeyModel', () => {
+	// Every entry builds its key model here, so the index-name check must live in
+	// the resolver itself: an entry that only calls resolveKeyModel still rejects a bad name.
+	test('rejects an index name that DynamoDB rejects, naming the store', () => {
+		const index = { partitionKey: 'status' };
+		for (const name of ['g', 'by owner', 'x'.repeat(256)]) {
+			assert.throws(
+				() => resolveKeyModel({ indexes: { [name]: index } }, 'app-tasks'),
+				(e: unknown) =>
+					isBlocksError(e, KVStoreErrors.InvalidQuery) &&
+					e instanceof Error &&
+					e.message.includes(`KVStore 'app-tasks': index name '${name}' is not valid in DynamoDB`),
+			);
+		}
+		assert.deepStrictEqual(Object.keys(resolveKeyModel({ indexes: { by_owner: index } }, 'app-tasks').indexes), [
+			'by_owner',
+		]);
 	});
 });

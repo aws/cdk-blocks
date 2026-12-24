@@ -133,6 +133,7 @@ It is also thrown for a bad expiry, for a number key field outside `Number.MIN_S
 - a bad `limit`
 - a bad cursor
 - an `indexes` option that is not an object
+- an index name that DynamoDB rejects (see [Indexes](#indexes))
 - `ifValueEquals` with an object
 - an empty `ifFieldEquals`
 - a batch that repeats a key within one DynamoDB request (25 writes or 100 reads)
@@ -422,6 +423,7 @@ A cursor holds key values in a readable encoding. It is not a secret and not a p
 - To keep an item out of an index, leave the field out. Don't set it to `null`. On AWS, DynamoDB rejects a `put` whose indexed field holds `null` or a value of the other type with a `ValidationException`. The local mock accepts that write, so the error shows only on AWS.
 - An index query returns whole items, because every index that the block creates holds all fields of the value. A table from `fromExisting` keeps the indexes you gave it.
 - A store can have up to 20 indexes.
+- An index name has 3 to 255 characters, each a letter, a digit, `_`, `-` or `.`, as DynamoDB requires. The constructor rejects another name locally and at synth.
 - To add or remove an index, change `indexes` and deploy. DynamoDB fills a new index from the items that exist. On a large table that takes minutes to hours.
 
 A store with a string key can list items through an index. Add a field that names the group, and put an index on that field.
