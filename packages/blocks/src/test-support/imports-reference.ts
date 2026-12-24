@@ -70,6 +70,8 @@ const APP_FACING: Record<string, { readonly runs: string; readonly purpose: stri
 const NOT_APP_FACING: Record<string, string> = {
 	'./run': 'the side-effect `node -e` task entry of 1.0.0 scripts; package scripts call the `cdk-blocks` bin',
 	'./vendorize': 'the `npm run vendorize` implementation',
+	'./realtime/mock-middleware': 'the generated Realtime client imports this middleware for local development',
+	'./realtime/aws-middleware': 'the generated Realtime client imports this middleware for AWS deployments',
 	'./docs/*': 'these docs',
 };
 
