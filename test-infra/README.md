@@ -4,6 +4,7 @@ Infrastructure for CI that is deployed once and not torn down between test runs:
 
 - [Persistent test VPCs](#persistent-test-vpcs) (`vpc-test-stack.ts`) for the VPC and Compute smoke suites.
 - [GitHub OIDC role for E2E](#github-oidc-role-for-e2e-github-oidc-stackts) (`github-oidc-stack.ts`): the roles, the agent bench resources and the pool of E2E accounts.
+- [CodeBuild runners](#codebuild-runners-codebuild-runner-stackts) (`codebuild-runner-stack.ts`): CodeBuild-hosted GitHub Actions runners for the PR jobs, so they don't wait for a runner from the shared GitHub-hosted pool.
 
 ## Persistent test VPCs
 
@@ -220,3 +221,37 @@ the bench is only added on request.
 Renaming or moving the repo invalidates both trust policies: the `sub`
 condition carries the owner and repository names with their immutable ids, so every job fails at "Configure AWS
 credentials" until this stack is redeployed in each E2E account.
+
+## CodeBuild runners (`codebuild-runner-stack.ts`)
+
+A job that asks for the `codebuild-cdk-blocks-ci-${{ github.run_id }}-${{ github.run_attempt }}` label runs on an ephemeral CodeBuild build in our account instead of a runner from the shared GitHub-hosted pool, where a job can wait half an hour for a runner when many PRs run at once.
+
+The jobs run PR code, so the runner has nothing worth taking. The service role can write the project's build logs and read the GitHub connection. The connection's token stays out of the build. Each build is new and ends with its job, with no VPC, no privileged mode and no shared cache. The E2E jobs keep assuming their AWS roles through OIDC, so none of them moves here without a change of its own. A fork PR never asks for the label: `scripts/ci/codebuild-runners.test.mjs` checks every job that can.
+
+### Set up
+
+1. In the account that runs the runners (one that holds nothing else, or E2E account 1), create a GitHub connection in the CodeBuild or Developer Tools console (Settings, Connections). It stays pending until someone with access to the `aws` GitHub organization installs the AWS Connector for GitHub app for this repository.
+2. Deploy, with credentials for that account:
+
+   ```bash
+   cd test-infra
+   RUNNER_ACCOUNT_ID=<account-id> RUNNER_CONNECTION_ARN=<connection-arn> npm run deploy:runners
+   ```
+
+   To start builds only for jobs that some GitHub users started, add `RUNNER_ALLOWED_ACTOR_IDS=<id>,<id>` (user ids, from `gh api users/<login> --jq .id`). A job of anyone else that asks for the label then never starts, so keep it unset unless the workflows only send those users' jobs here.
+3. Check the account's CodeBuild quota for concurrent builds of the large Linux type. It has to fit the jobs listed in `CODEBUILD_JOBS` that run at once, or the rest queue in CodeBuild.
+4. Turn jobs on one at a time with the `CODEBUILD_JOBS` repository variable (Settings, Secrets and variables, Actions, Variables), a JSON array of job ids:
+
+   ```json
+   ["release-install-check"]
+   ```
+
+   The jobs that can run there: `release-install-check`, `local-build`, `local-e2e` and `e2e-templates` in `pr-checks.yml`. `local-unit` can't yet: it starts the PostgreSQL service of the GitHub-hosted image. To roll back, take a job out of the variable, or delete it.
+
+### Resources
+
+| Resource | Purpose |
+|---|---|
+| `cdk-blocks-ci` CodeBuild project | The runner project. Its webhook takes only workflow job events of `aws/cdk-blocks`. Ubuntu 24.04 (`standard:8.0`), the jobs ask for the large instance size (8 vCPUs, 15 GB) |
+| `blocks-codebuild-runner` role | Writes the project's build logs and reads the GitHub connection, nothing else |
+| `/aws/codebuild/cdk-blocks-ci` log group | Build logs, kept two weeks |
