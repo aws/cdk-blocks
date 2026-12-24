@@ -58,10 +58,22 @@ const loadHandler = (
       if (cmd instanceof HeadObjectCommand) {
         heads.push(cmd.input);
         if (!obj) throw Object.assign(new Error('NotFound'), { name: 'NotFound', $metadata: { httpStatusCode: 404 } });
+        if (obj.fails) {
+          throw Object.assign(new Error('S3 failed'), { name: 'InternalError', $metadata: { httpStatusCode: obj.fails } });
+        }
         if (obj.etag && cmd.input.IfNoneMatch?.split(',').some((tag) => tag.trim().replace(/^W\//, '') === obj.etag)) {
           throw Object.assign(new Error('Not Modified'), { name: '304', $metadata: { httpStatusCode: 304 } });
         }
-        return { ContentLength: Buffer.from(obj.body).length, ETag: obj.etag, LastModified: obj.lastModified };
+        if (!cmd.input.IfNoneMatch && obj.lastModified && cmd.input.IfModifiedSince && obj.lastModified <= cmd.input.IfModifiedSince) {
+          throw Object.assign(new Error('Not Modified'), { name: '304', $metadata: { httpStatusCode: 304 } });
+        }
+        return {
+          ContentLength: Buffer.byteLength(obj.body),
+          ContentType: obj.contentType,
+          CacheControl: obj.cacheControl,
+          ETag: obj.etag,
+          LastModified: obj.lastModified,
+        };
       }
       reads.push(cmd.input);
       if (!obj) throw Object.assign(new Error('NoSuchKey'), { name: 'NoSuchKey', $metadata: { httpStatusCode: 404 } });
@@ -137,21 +149,21 @@ const decode = (res: ProxyResponse): string =>
   res.isBase64Encoded ? Buffer.from(res.body, 'base64').toString('utf8') : res.body;
 
 type ProxyOptions = Parameters<typeof generateAlbAssetProxyCode>[0];
-type EventFor = (path: string, headers?: Record<string, string>) => Record<string, unknown>;
+type EventFor = (path: string, headers?: Record<string, string>, method?: 'GET' | 'HEAD') => Record<string, unknown>;
 const variants: Array<[string, (opts: ProxyOptions) => string, EventFor]> = [
-  ['ALB', (o) => generateAlbAssetProxyCode(o), (path, headers = {}) => ({ path, httpMethod: 'GET', headers })],
+  ['ALB', (o) => generateAlbAssetProxyCode(o), (path, headers = {}, method = 'GET') => ({ path, httpMethod: method, headers })],
   [
     'API Gateway HTTP (payload 2.0)',
     (o) => generateApiGwAssetProxyCode(o),
-    (path, headers = {}) => ({ rawPath: path, headers, requestContext: { http: { method: 'GET', path } } }),
+    (path, headers = {}, method = 'GET') => ({ rawPath: path, headers, requestContext: { http: { method, path } } }),
   ],
   [
     'API Gateway REST (payload 1.0)',
     (o) => generateApiGwAssetProxyCode(o),
     // A REST API keeps the header names as the client sent them.
-    (path, headers = {}) => ({
+    (path, headers = {}, method = 'GET') => ({
       path,
-      httpMethod: 'GET',
+      httpMethod: method,
       headers: Object.fromEntries(
         Object.entries(headers).map(([k, v]) => [k.replace(/(^|-)([a-z])/g, (_m, d, c) => d + c.toUpperCase()), v]),
       ),
@@ -496,6 +508,90 @@ const RANGE_OBJECTS: Record<string, StoredObject> = {
 const bytes = (res: ProxyResponse): Buffer => Buffer.from(res.body, res.isBase64Encoded ? 'base64' : 'utf8');
 
 for (const [label, generate, event] of variants) {
+  describe(`${label} asset proxy — HEAD`, () => {
+    it('reads only metadata for HEAD and leaves full and ranged GET unchanged', async () => {
+      const reads: GetInput[] = [];
+      const heads: GetInput[] = [];
+      const proxy = loadHandler(generate({}), RANGE_OBJECTS, reads, zlib, heads);
+      const path = '/media/clip.mp4';
+      const head = await proxy(event(path, { range: 'bytes=0-9' }, 'HEAD'));
+      assert.equal(head.statusCode, 200);
+      assert.equal(head.body, '');
+      assert.equal(head.isBase64Encoded, false);
+      assert.equal(head.headers['content-type'], 'video/mp4');
+      assert.equal(head.headers['content-length'], '4096');
+      assert.equal(head.headers.etag, '"clip-etag"');
+      assert.equal(head.headers['last-modified'], 'Fri, 02 Jan 2026 03:04:05 GMT');
+      assert.equal(head.headers['accept-ranges'], 'bytes');
+      assert.equal(head.headers['content-range'], undefined);
+      assert.deepEqual(heads, [{ Bucket: 'bucket', Key: `${PREFIX}${path}` }]);
+      assert.equal(reads.length, 0);
+
+      const full = await proxy(event(path));
+      assert.equal(full.statusCode, 200);
+      assert.deepEqual(bytes(full), Buffer.from(VIDEO, 'latin1'));
+      const ranged = await proxy(event(path, { range: 'bytes=0-9' }));
+      assert.equal(ranged.statusCode, 206);
+      assert.equal(ranged.headers['content-range'], 'bytes 0-9/4096');
+      assert.deepEqual(bytes(ranged), Buffer.from(VIDEO, 'latin1').subarray(0, 10));
+      assert.deepEqual(reads.map((r) => r.Range), [undefined, 'bytes=0-9']);
+      assert.equal(heads.length, 1);
+    });
+
+    it('keeps gzip metadata and conditional HEAD semantics without fetching or compressing the body', async () => {
+      const reads: GetInput[] = [];
+      const heads: GetInput[] = [];
+      const proxy = loadHandler(generate(RULES), PATH_OBJECTS, reads, {
+        gzipSync: () => assert.fail('HEAD must not compress a body'),
+      }, heads);
+      const path = '/assets/big-abc.js';
+      const head = await proxy(event(path, { 'accept-encoding': 'gzip' }, 'HEAD'));
+      assert.equal(head.statusCode, 200);
+      assert.equal(head.body, '');
+      assert.equal(head.headers['content-encoding'], 'gzip');
+      assert.equal(head.headers['content-length'], undefined);
+      assert.equal(head.headers.vary, 'accept-encoding');
+      assert.equal(head.headers.etag, 'W/"big-etag"');
+      assert.equal(head.headers['cache-control'], 'public, max-age=31536000, immutable');
+      assert.equal(head.headers['x-asset-rule'], 'assets');
+
+      const cached = await proxy(event(path, { 'if-none-match': 'W/"big-etag"' }, 'HEAD'));
+      assert.equal(cached.statusCode, 304);
+      assert.equal(cached.body, '');
+      assert.equal(cached.headers.etag, 'W/"big-etag"');
+      assert.equal(cached.headers['x-asset-rule'], 'assets');
+      assert.equal(heads[1]?.IfNoneMatch, '"big-etag"');
+      const date = 'Fri, 02 Jan 2026 03:04:05 GMT';
+      const byDate = await proxy(event(path, { 'if-modified-since': date }, 'HEAD'));
+      assert.equal(byDate.statusCode, 304);
+      assert.equal(byDate.body, '');
+      assert.equal(byDate.headers['x-asset-rule'], 'assets');
+      assert.deepEqual(heads[2]?.IfModifiedSince, new Date(date));
+      assert.deepEqual(reads, []);
+    });
+
+    it('omits bodies for bad paths and errors without downloading app error pages', async () => {
+      const reads: GetInput[] = [];
+      const heads: GetInput[] = [];
+      const proxy = loadHandler(generate(RULES), PATH_OBJECTS, reads, zlib, heads);
+      const bad = await proxy(event('/bad%ZZ.txt', {}, 'HEAD'));
+      assert.equal(bad.statusCode, 400);
+      assert.equal(bad.body, '');
+      const missing = await proxy(event('/missing.js', {}, 'HEAD'));
+      const failed = await proxy(event('/assets/broken.js', {}, 'HEAD'));
+      for (const [response, status] of [[missing, 404], [failed, 500]] as const) {
+        assert.equal(response.statusCode, status);
+        assert.equal(response.body, '');
+        assert.equal(response.isBase64Encoded, false);
+        assert.match(response.headers['content-type'], /^text\/html/);
+      }
+      assert.deepEqual(reads, []);
+      assert.deepEqual(heads.map((r) => r.Key), ['missing.js', '404.html', 'assets/broken.js', '500.html'].map((p) => `${PREFIX}/${p}`));
+    });
+  });
+}
+
+for (const [label, generate, event] of variants) {
   describe(`${label} asset proxy — byte ranges`, () => {
     it('answers a single range with 206, Content-Range and only those bytes (S3 reads the range)', async () => {
       const reads: GetInput[] = [];
@@ -721,6 +817,23 @@ describe('API Gateway asset proxy — image endpoints without an image function'
     assert.equal(res.statusCode, 200);
     assert.equal(decode(res), 'png-bytes');
     assert.equal(res.headers['content-type'], 'image/png');
+  });
+
+  it('uses metadata for HEAD on a local image source and omits a missing source body', async () => {
+    const reads: GetInput[] = [];
+    const heads: GetInput[] = [];
+    const proxy = loadHandler(generateApiGwAssetProxyCode({ imageFallback: { hosts: [] } }), IMAGE_OBJECTS, reads, zlib, heads);
+    const path = '/_next/image';
+    const event = { rawPath: path, requestContext: { http: { method: 'HEAD', path } } };
+    const local = await proxy({ ...event, queryStringParameters: { url: '/img/cat.png' } });
+    assert.equal(local.statusCode, 200);
+    assert.equal(local.headers['content-type'], 'image/png');
+    assert.equal(local.body, '');
+    const missing = await proxy(event);
+    assert.equal(missing.statusCode, 404);
+    assert.equal(missing.body, '');
+    assert.deepEqual(reads, []);
+    assert.deepEqual(heads.map((r) => r.Key), [`${PREFIX}/img/cat.png`]);
   });
 
   it('Astro `/_image?href=` and Nuxt `/_ipx/<modifiers>/<src>` serve the local source', async () => {
