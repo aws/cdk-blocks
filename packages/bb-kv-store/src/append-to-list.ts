@@ -13,7 +13,7 @@
  */
 import { brandBlocksError } from '@aws-cdk-blocks/core';
 import type { StandardSchemaV1 } from '@standard-schema/spec';
-import { blocksError, KVStoreErrors, KVStoreMessages } from './errors.js';
+import { blocksError, isPlainObject, KVStoreErrors, KVStoreMessages } from './errors.js';
 import {
 	assertStorable,
 	hasUnstorableField,
@@ -24,6 +24,8 @@ import {
 	MAX_NESTING_DEPTH,
 	nestsTooDeep,
 	normalizeKey,
+	type ReadEntry,
+	type Reader,
 } from './item.js';
 import { RESERVED_PREFIX, VALUE_ATTRIBUTE } from './ttl.js';
 
@@ -148,7 +150,9 @@ export async function planAppendToList(
  * The condition requires an item that exists and holds an object value (no
  * `_bkv_value` attribute). With `ReturnValuesOnConditionCheckFailure: 'ALL_OLD'`
  * a failed condition tells the two cases apart: DynamoDB returns the item when it
- * exists. `UPDATED_NEW` returns the field after the append.
+ * exists. `ALL_NEW` returns the whole item after the append, so the list can be
+ * reconciled with the schema the way a read is ({@link appendedList}). The schema
+ * validates a whole value, so it cannot run on the field alone.
  */
 export function appendToListInput(model: KeyModel, plan: AppendToListPlan) {
 	return {
@@ -157,9 +161,29 @@ export function appendToListInput(model: KeyModel, plan: AppendToListPlan) {
 		ConditionExpression: 'attribute_exists(#pk) AND attribute_not_exists(#v)',
 		ExpressionAttributeNames: { '#f': plan.field, '#pk': model.table.partitionKey, '#v': VALUE_ATTRIBUTE },
 		ExpressionAttributeValues: { ':empty': [], ':items': plan.items },
-		ReturnValues: 'UPDATED_NEW' as const,
+		ReturnValues: 'ALL_NEW' as const,
 		ReturnValuesOnConditionCheckFailure: 'ALL_OLD' as const,
 	};
+}
+
+/**
+ * The list that `appendToList` returns: the field of the item after the append,
+ * as a read returns it. The item goes through the store's reader, so the store's
+ * `readValidation` applies, as for `get()`: with `'coerce'` (the default) a
+ * schema that transforms its input gives the list of its output type, and with
+ * `'off'` the list is the stored one. The expiry of the item is not checked, as
+ * the append itself does not check it.
+ *
+ * @throws {KVStoreErrors.ValidationFailed} With `readValidation: 'strict'`, if the
+ *   stored value after the append fails the schema. The append is already written.
+ */
+export async function appendedList(
+	reader: Pick<Reader<unknown, ReadEntry>, 'entry'>,
+	item: Item,
+	field: string,
+): Promise<unknown> {
+	const { value } = await reader.entry(item);
+	return (isPlainObject(value) ? value[field] : undefined) ?? [];
 }
 
 /**
