@@ -115,7 +115,7 @@ export async function readFailedCreateLeftovers(
 }
 
 /** A physical id that a printed command can carry as it is: no shell syntax, no terminal control sequence. */
-const PLAIN_ID = /^[A-Za-z0-9][A-Za-z0-9._:/-]*$/;
+export const PLAIN_ID = /^[A-Za-z0-9][A-Za-z0-9._:/-]*$/;
 
 /**
  * The AWS CLI command that shows `resource` (when it was created, its tags,

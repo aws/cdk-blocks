@@ -31,6 +31,7 @@ import {
   topLevelStackNodes,
 } from './sandbox.js';
 import { acquireSynthLock } from './synth-lock.js';
+import { listRetainedResources, retainedResourcesMessage } from './destroy-retained.js';
 
 export interface DestroyOptions {
   cdkAppPath: string;
@@ -363,9 +364,24 @@ export async function destroy(options: DestroyOptions) {
       // teardown failure with no recovery. A failure whose stack events show such
       // a throttle gets a longer, jittered backoff (see runDestroyWithRetries).
       const clients = await destroyRetryClients(options.projectRoot);
+      // Read what the stacks keep BEFORE the delete: once they are gone CloudFormation no longer answers.
+      // Each stack with the Region it is looked up in (the credential check above requires one), so that a printed command never falls back to the shell's Region.
+      const inAccount = selection.stacks
+        .filter((stack) => inVerifiedAccount(stack, account))
+        .flatMap(({ stackName, region }) => {
+          const resolved = region ?? target.region;
+          return resolved ? [{ stackName, region: resolved }] : [];
+        });
+      const retained = await listRetainedResources(inAccount, clients.cfnFor);
       await runDestroyWithRetries(
         productionDestroyDeps(options, cdkEnv, { assemblyDir, stacks: selection.stacks, account }, clients),
       );
+
+      const retainedMessage = retainedResourcesMessage(retained, inAccount.map((stack) => stack.stackName).join(', '), {
+        account,
+        profile: deploymentClientCredentials(target).profile,
+      });
+      if (retainedMessage) console.log(retainedMessage);
 
       // What the app stack depended on is still there, unless it was never deployed (a lookup-only stack).
       const upstreamFound = await Promise.all(selection.upstream.map(exists));

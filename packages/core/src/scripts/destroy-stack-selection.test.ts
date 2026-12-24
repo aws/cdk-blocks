@@ -141,6 +141,12 @@ function stackArtifact(region: string, dependencies: string[] = [], stackName?: 
   };
 }
 
+/** The Region of a SigV4 `Authorization` header: its `Credential=<key>/<date>/<region>/<service>/aws4_request` scope. */
+function signingRegion(authorization: string | undefined): string | undefined {
+  const scope = (authorization ?? '').split('Credential=')[1]?.split(',')[0];
+  return scope?.split('/')[2];
+}
+
 describe('the production destroy', { skip }, () => {
   /**
    * Loopback STS and CloudFormation: GetCallerIdentity succeeds; DescribeStacks knows
@@ -150,6 +156,8 @@ describe('the production destroy', { skip }, () => {
   let endpoint: string;
   const live = new Set(['live-prod']);
   const lookups: string[] = [];
+  /** `<region>:<stack>:<before|after>` for each GetTemplate: whether `cdk destroy` had already run. */
+  const templateReads: string[] = [];
   before(async () => {
     server = createServer((req, res) => {
       let body = '';
@@ -163,7 +171,22 @@ describe('the production destroy', { skip }, () => {
           return;
         }
         // The Region is in the credential scope of the signature: Credential=<key>/<date>/<region>/<service>/aws4_request.
-        lookups.push(`${/Credential=[^/]+\/\d+\/([^/]+)\//.exec(req.headers.authorization ?? '')?.[1]}:${stackName}`);
+        const region = signingRegion(req.headers.authorization);
+        const action = params.get('Action');
+        if (live.has(stackName) && action === 'GetTemplate') {
+          templateReads.push(`${region}:${stackName}:${existsSync(cdkLog) ? 'after' : 'before'}`);
+          res.end(
+            '<GetTemplateResponse><GetTemplateResult><TemplateBody>{"Resources":{"Todos":{"Type":"AWS::DynamoDB::Table","DeletionPolicy":"Retain"}}}</TemplateBody></GetTemplateResult></GetTemplateResponse>',
+          );
+          return;
+        }
+        if (live.has(stackName) && action === 'ListStackResources') {
+          res.end(
+            '<ListStackResourcesResponse><ListStackResourcesResult><StackResourceSummaries><member><LogicalResourceId>Todos</LogicalResourceId><PhysicalResourceId>live-prod-todos</PhysicalResourceId><ResourceType>AWS::DynamoDB::Table</ResourceType><ResourceStatus>CREATE_COMPLETE</ResourceStatus><LastUpdatedTimestamp>2026-01-01T00:00:00Z</LastUpdatedTimestamp></member></StackResourceSummaries></ListStackResourcesResult></ListStackResourcesResponse>',
+          );
+          return;
+        }
+        lookups.push(`${region}:${stackName}`);
         if (live.has(stackName)) {
           res.end(`<DescribeStacksResponse><DescribeStacksResult><Stacks><member><StackName>${stackName}</StackName><StackStatus>UPDATE_COMPLETE</StackStatus><CreationTime>2026-01-01T00:00:00Z</CreationTime></member></Stacks></DescribeStacksResult></DescribeStacksResponse>`);
         } else {
@@ -196,7 +219,9 @@ describe('the production destroy', { skip }, () => {
   ): Promise<{ failed: boolean; output: string; cdkRan: boolean; argv: string[] }> {
     rmSync(argvLog, { force: true });
     rmSync(synthLog, { force: true });
+    rmSync(cdkLog, { force: true });
     lookups.length = 0;
+    templateReads.length = 0;
     live.clear();
     for (const stack of deployed) live.add(stack);
     const moduleUrl = new URL('./destroy.js', import.meta.url).href;
@@ -296,6 +321,23 @@ describe('the production destroy', { skip }, () => {
     assert.doesNotMatch(run.output, /live-prod-vpc-ref|other-prod/);
   });
 
+  it('lists what the stack keeps: read before the delete, printed after a successful one', async () => {
+    const run = await runDestroy('live-prod');
+    assert.strictEqual(run.failed, false, run.output);
+    assert.deepStrictEqual(templateReads, ['us-east-1:live-prod:before']);
+    assert.match(run.output, /Retained: live-prod deleted/);
+    assert.match(run.output, /AWS::DynamoDB::Table {2}live-prod-todos \(us-east-1\)/);
+    assert.match(run.output, /in account 111111111111/);
+    assert.ok(run.output.indexOf('Production stack destroyed') < run.output.indexOf('Retained:'), run.output);
+  });
+
+  it('prints no list of retained resources when the destroy fails', async () => {
+    const run = await runDestroy('live-prod', undefined, { ZZ_FAIL_DESTROY: '1', BLOCKS_LOG_LEVEL: 'quiet' });
+    assert.strictEqual(run.failed, true, run.output);
+    assert.deepStrictEqual(templateReads, ['us-east-1:live-prod:before']);
+    assert.doesNotMatch(run.output, /Retained:/);
+  });
+
   it('synthesizes each destroy into its own directory, removed after a successful and after a failed destroy', async () => {
     const first = await runDestroy('live-prod');
     const second = await runDestroy('live-prod');
@@ -369,6 +411,7 @@ describe('the production destroy', { skip }, () => {
     });
     assert.strictEqual(run.failed, false, run.output);
     assert.deepStrictEqual(lookups, []);
+    assert.deepStrictEqual(templateReads, [], 'no stack of another account is read for what it keeps');
     assert.match(
       run.output,
       /Not looking up gone-prod \(account 222222222222\), shared-prod \(account 222222222222\), .*: these credentials are for account 111111111111\./,
@@ -384,6 +427,7 @@ describe('the production destroy', { skip }, () => {
     const run = await runDestroy('gone-prod', undefined, { AWS_ENDPOINT_URL_STS: 'http://127.0.0.1:9' });
     assert.strictEqual(run.failed, false, run.output);
     assert.deepStrictEqual(lookups, []);
+    assert.deepStrictEqual(templateReads, []);
     assert.match(run.output, /Not looking up gone-prod \(account 111111111111\), .*: the AWS account of these credentials could not be verified\./);
     assert.doesNotMatch(run.output, /nothing to delete/);
     assert.strictEqual(run.cdkRan, true);
