@@ -1,6 +1,7 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { createHash } from 'node:crypto';
 import * as cdk from 'aws-cdk-lib';
 import * as s3 from 'aws-cdk-lib/aws-s3';
 import * as s3deploy from 'aws-cdk-lib/aws-s3-deployment';
@@ -93,7 +94,7 @@ export function registerConfig(scope: Construct, key: string, value: unknown): v
 		throw new Error(
 			`registerConfig: config key "${key}" is already registered by '${describeOwner(owner)}' with a different ` +
 				`value, and '${describeOwner(scope)}' registered it again. The runtime reads one value per key, so one ` +
-				'of the two would silently read the other\'s resource. Config keys derived from a block id typically map ' +
+				"of the two would silently read the other's resource. Config keys derived from a block id typically map " +
 				'non-alphanumerics to "_" (and some fold case), so ids such as `orders-a` and `orders_a` (or `Orders` and ' +
 				'`orders`) can collide: rename one of the blocks.',
 		);
@@ -233,6 +234,32 @@ export function getConfigDeployment(scope: Construct): s3deploy.BucketDeployment
 }
 
 /**
+ * An opaque revision of the backend's `blocks-config.json`: a hash of every
+ * registered entry, rendered at synth. A compute whose processes read config
+ * only at startup puts this into its workload definition, so a change to any
+ * config value replaces the running processes, without copying the values out
+ * of the private config object.
+ *
+ * An entry whose value is a deploy-time token (a resource's name, say) is hashed
+ * by the CloudFormation expression it resolves to, not by its value, so it
+ * changes the revision when the expression changes.
+ *
+ * @internal First-party plumbing for compute Building Blocks.
+ *
+ * @param scope - Any construct in the backend (used to locate the backend root).
+ */
+export function getConfigRevision(scope: Construct): string {
+	const root = getBlocksRoot(scope);
+	const registry = getRegistry(root);
+	return cdk.Lazy.string({
+		produce: () => {
+			const resolved = cdk.Stack.of(root).resolve(Object.fromEntries(registry.entries));
+			return createHash('sha256').update(JSON.stringify(resolved)).digest('hex').slice(0, 16);
+		},
+	});
+}
+
+/**
  * Create-or-return the shared config bucket (memoized on the per-backend-root registry). Created
  * under the owning `BlocksStack`/`BlocksBackend` (resolved by walking the construct tree, see
  * `getBlocksRoot`), so its logical ID is stable regardless of which caller creates it first: a
@@ -311,9 +338,7 @@ function ensureConfigBucket(scope: Construct): s3.Bucket {
 			// 1-day noncurrent-version expiry is a deliberate fixed literal (NOT the stack `logRetention`
 			// default, which drives the log bucket): it only bounds storage of superseded copies of a
 			// per-deploy derived file, so it stays short regardless of the stack's retention posture.
-			lifecycleRules: [
-				{ id: 'ExpireNoncurrentVersions', noncurrentVersionExpiration: cdk.Duration.days(1) },
-			],
+			lifecycleRules: [{ id: 'ExpireNoncurrentVersions', noncurrentVersionExpiration: cdk.Duration.days(1) }],
 		});
 	}
 	return registry.bucket;
