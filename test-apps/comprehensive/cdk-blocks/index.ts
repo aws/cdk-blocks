@@ -895,6 +895,13 @@ const secretSetting = new AppSetting(scope, 'secret-setting', {
   secret: true,
 });
 
+// The contract cases of AppSetting.put() (test/app-setting.test.ts) write and read back values of any
+// shape. The secret ones use `secretSetting`.
+const contractSetting = new AppSetting<unknown>(scope, 'contract-setting', {
+  name: `${ssmPrefix}/contract`,
+  value: 'init',
+});
+
 // The Agent suite's API-key resolver test writes and reads its own secret: it
 // runs in a background process at the same time as the AppSetting suite, which
 // writes and restores `secretSetting` (test/background-suites.ts).
@@ -3108,6 +3115,15 @@ export const api = new ApiNamespace(scope, 'api', (context) => ({
 
   async settingPutNumber(value: number) {
     await numberSetting.put(value);
+    return { success: true };
+  },
+
+  async settingGetContract() {
+    return { value: await contractSetting.get() };
+  },
+
+  async settingPutContract(value: unknown) {
+    await contractSetting.put(value);
     return { success: true };
   },
 

@@ -1,12 +1,16 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type { SettingVersion } from '../contract/v1.js';
 import { awsClientConfig } from './aws-config.js';
-import { setJsonObjectEntry } from './json-entries.js';
+import {
+	LOCAL_SETTINGS_FILE,
+	MockDataFileError,
+	readLocalEntries,
+	updateLocalEntries,
+} from './local-settings-store.generated.js';
 import { REDACTED, displayTextOrRedacted } from './redact.js';
 import { decodeSettingValue } from './settings-inventory.js';
 
@@ -32,16 +36,16 @@ import { decodeSettingValue } from './settings-inventory.js';
 /** `GetParameters` takes at most ten names per call. */
 const GET_PARAMETERS_BATCH = 10;
 
-/** Where the mock keeps every setting, keyed by `fullId`. */
-const LOCAL_SETTINGS_FILE = join('.cdk-blocks/local/data', 'settings.json');
+/** Where the mock keeps every setting, keyed by `fullId`, in {@link LOCAL_SETTINGS_FILE}. */
+const LOCAL_DATA_DIR = '.cdk-blocks/local/data';
 
 /**
- * The pre-consolidation settings file. Read only when the new one is absent:
+ * Where {@link LOCAL_SETTINGS_FILE} was before the consolidation. Read only when the new one is absent:
  * writing a freshly created file with one edited key would leave the block
  * runtime's carry-over nothing to do, because it never replaces an entry that
  * already exists.
  */
-const LEGACY_LOCAL_SETTINGS_FILE = join('.bb-data', 'settings.json');
+const LEGACY_LOCAL_DATA_DIR = '.bb-data';
 
 /** One parameter as the stage reports it, before any display decision. */
 export interface StoredParameter {
@@ -265,33 +269,21 @@ export async function putParameter(
 /**
  * Every value the mock holds, keyed by `fullId`.
  *
- * Absent or unparseable reads as empty, matching the mock's own behaviour: it
- * creates the file on first construction, so "not there yet" is the state of a
- * project that has not run locally rather than a failure.
+ * Absent or unparseable reads as empty: the mock creates the file on first
+ * construction, so "not there yet" is the state of a project that has not run
+ * locally rather than a failure. The mock itself refuses an unparseable file, as
+ * {@link writeLocalSetting} does; only showing the settings tolerates it.
  */
 export function readLocalSettings(projectRoot: string): Map<string, unknown> {
-	const values = new Map<string, unknown>();
-	let parsed: unknown;
+	// Only an ABSENT new file falls back. The runtime carry-over treats the new
+	// location as authoritative once present, and this keeps the two in step.
+	const current = join(projectRoot, LOCAL_DATA_DIR);
+	const dir = existsSync(join(current, LOCAL_SETTINGS_FILE)) ? current : join(projectRoot, LEGACY_LOCAL_DATA_DIR);
 	try {
-		parsed = JSON.parse(readFileSync(join(projectRoot, LOCAL_SETTINGS_FILE), 'utf8'));
-	} catch (error) {
-		// Only an ABSENT new file falls back. One that exists but does not parse reads
-		// as empty, because `writeLocalSetting` writes this map back to the new path:
-		// answering a corrupt file with legacy values would overwrite it with stale
-		// ones. The runtime carry-over treats the new location as authoritative once
-		// present, and this keeps the two in step.
-		if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return values;
-		try {
-			parsed = JSON.parse(readFileSync(join(projectRoot, LEGACY_LOCAL_SETTINGS_FILE), 'utf8'));
-		} catch {
-			return values;
-		}
+		return new Map(Object.entries(readLocalEntries(dir)));
+	} catch {
+		return new Map();
 	}
-	if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return values;
-	for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
-		values.set(key, value);
-	}
-	return values;
 }
 
 /**
@@ -319,57 +311,37 @@ export class LocalSettingsFileError extends Error {
  * JSON, so there is no second layer of encoding inside it.
  */
 export function writeLocalSetting(projectRoot: string, fullId: string, value: unknown): void {
-	const path = join(projectRoot, LOCAL_SETTINGS_FILE);
-	// readLocalSettings reads a corrupt file as empty, which is right for display
-	// but would make this write drop every other setting and secret. Refuse to
-	// write over a file that exists but is not a JSON object, as the mock does.
-	if (existsSync(path)) {
-		let parsed: unknown;
-		try {
-			parsed = JSON.parse(readFileSync(path, 'utf8'));
-		} catch {
-			parsed = undefined;
-		}
-		if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-			throw new LocalSettingsFileError(
-				`Local settings file ${LOCAL_SETTINGS_FILE} is not a valid JSON object. ` +
-					'Fix or delete it; it was left unchanged so no settings are lost.',
-			);
-		}
-	}
-	// Only the edited entry is encoded: the others keep their text, so a value such as `-0`,
-	// `1e400` or an integer above 2^53 is not changed by saving a different setting. The
-	// legacy file seeds the new one only while the new one is absent, as `readLocalSettings`.
-	let existing = '';
-	for (const candidate of [path, join(projectRoot, LEGACY_LOCAL_SETTINGS_FILE)]) {
-		try {
-			existing = readFileSync(candidate, 'utf8');
-			break;
-		} catch (error) {
-			// Only an ABSENT file falls through to the next one.
-			if ((error as NodeJS.ErrnoException).code !== 'ENOENT') break;
-		}
-	}
-	const next = setJsonObjectEntry(existing, fullId, value) ?? JSON.stringify({ [fullId]: value }, null, 2);
-	mkdirSync(dirname(path), { recursive: true });
+	const dir = join(projectRoot, LOCAL_DATA_DIR);
+	mkdirSync(dir, { recursive: true });
 	// `.cdk-blocks/local/` ignores itself, and `getMockDataDir` writes that marker when a
 	// BLOCK first opens a store. The dashboard can get here first in an upgraded project,
 	// whose gitignore still covers only `.bb-data/`, so write it here too rather than
 	// leaving plaintext settings and secrets stageable by `git add -A`.
 	const localMarker = join(projectRoot, '.cdk-blocks', 'local', '.gitignore');
 	if (!existsSync(localMarker)) writeFileSync(localMarker, '*\n');
-	// Temp file + rename, as the AppSetting and Secret mocks write this file (core's
-	// writeMockFileAtomic), so a block reading it at the same time sees the old file or
-	// the new one, never a truncated one it would reject. admin-ui does not depend on
-	// @aws-cdk-blocks/core, so the few lines are repeated here instead of imported.
-	const tmp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
 	try {
-		writeFileSync(tmp, `${next}\n`);
-		renameSync(tmp, path);
+		updateLocalEntries(dir, (files) => {
+			// The legacy file seeds the new one only while the new one is absent, as `readLocalSettings`.
+			files
+				.open(LOCAL_SETTINGS_FILE, { absentText: legacySettingsText(projectRoot), finalNewline: true })
+				.set(fullId, value);
+		});
 	} catch (error) {
-		try {
-			unlinkSync(tmp);
-		} catch {}
-		throw error;
+		if (!(error instanceof MockDataFileError)) throw error;
+		throw new LocalSettingsFileError(
+			`Local settings file ${join(LOCAL_DATA_DIR, LOCAL_SETTINGS_FILE)} is not a valid JSON object. ` +
+				'Fix or delete it; it was left unchanged so no settings are lost.',
+		);
+	}
+}
+
+/** The text of the legacy settings file, or `undefined` when there is none to carry forward. */
+function legacySettingsText(projectRoot: string): string | undefined {
+	const dir = join(projectRoot, LEGACY_LOCAL_DATA_DIR);
+	try {
+		readLocalEntries(dir); // Throws unless it is a JSON object.
+		return readFileSync(join(dir, LOCAL_SETTINGS_FILE), 'utf8');
+	} catch {
+		return undefined;
 	}
 }

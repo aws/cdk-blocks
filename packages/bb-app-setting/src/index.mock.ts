@@ -1,27 +1,16 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { Scope, registerSdkIdentifiers, blocksError } from '@aws-cdk-blocks/core';
-import {
-	getMockDataDir,
-	assertNotMockInDeployedEnv,
-	readMockJsonObject,
-	writeMockFileAtomic,
-} from '@aws-cdk-blocks/core/bb-utils';
-import type { ScopeParent } from '@aws-cdk-blocks/core';
-import type { StandardSchemaV1 } from '@standard-schema/spec';
-import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { AppSettingErrors } from './errors.js';
-import type { AppSettingOptions, InternalAppSettingOptions } from './types.js';
-import {
-	assertSecretValueNotEmpty,
-	assertValueWithinSizeLimit,
-	serializeValue,
-	validateAppSettingOptions,
-} from './validation.js';
-import { Logger } from '@aws-cdk-blocks/bb-logger';
 import type { ChildLogger } from '@aws-cdk-blocks/bb-logger';
+import { Logger } from '@aws-cdk-blocks/bb-logger';
+import type { ScopeParent } from '@aws-cdk-blocks/core';
+import { Scope } from '@aws-cdk-blocks/core';
+import { assertNotMockInDeployedEnv } from '@aws-cdk-blocks/core/bb-utils';
+import { FakeSsm } from './fake-ssm.js';
+import { AppSettingRuntime, parameterNameFor } from './runtime.js';
+import type { AppSettingOptions, InternalAppSettingOptions } from './types.js';
+import { validateAppSettingOptions } from './validation.js';
 import { BB_NAME, BB_VERSION } from './version.js';
 
 // Fail closed if this mock entry loads in a deployed env — see assertNotMockInDeployedEnv.
@@ -31,74 +20,6 @@ assertNotMockInDeployedEnv('bb-app-setting');
 export { AppSettingErrors } from './errors.js';
 export type { AppSettingOptions } from './types.js';
 export { SECRETS_BULK_CONSTRUCT_ID } from './secrets-bulk.js';
-
-// ── Helpers ─────────────────────────────────────────────────────────────────
-
-// The file holds every AppSetting AND Secret in the project (bb-secret reads and
-// writes the same map), so an unparseable file must never read as `{}`: the next
-// write would rewrite it with one key and drop the rest, including Auth's session
-// secret. readMockJsonObject throws MockDataFileError instead, naming the file,
-// and leaves it untouched.
-function readSettings(scope: Scope): { path: string; json: string; values: Record<string, unknown> } {
-	const path = join(getMockDataDir(scope, { root: true }), 'settings.json');
-	const file = readMockJsonObject(path);
-	return file ? { path, json: file.text, values: file.value } : { path, json: '{}', values: {} };
-}
-
-// The input is already validated JSON. Find top-level member boundaries without
-// walking the value tree or re-encoding existing values (e.g. -0).
-function splitSettings(json: string): Map<string, string> {
-	if (!json.trimStart().startsWith('{')) throw new TypeError('Expected settings.json to contain a JSON object');
-	const entries = new Map<string, string>();
-	let depth = 0;
-	let key: string | undefined;
-	let valueStart: number | undefined;
-	for (let index = 0; index < json.length; index++) {
-		const token = json[index];
-		if (token === '"') {
-			const start = index;
-			for (index++; index < json.length && json[index] !== '"'; index++) {
-				if (json[index] === '\\') index++;
-			}
-			if (depth === 1 && valueStart === undefined) key = JSON.parse(json.slice(start, index + 1));
-			continue;
-		}
-		if (depth === 1) {
-			if (key !== undefined && valueStart !== undefined && (token === ',' || token === '}')) {
-				entries.set(key, json.slice(valueStart, index).trim());
-				key = undefined;
-				valueStart = undefined;
-			} else if (token === ':' && valueStart === undefined) {
-				valueStart = index + 1;
-			}
-		}
-		if (token === '{' || token === '[') depth++;
-		if (token === '}' || token === ']') depth--;
-	}
-	return entries;
-}
-
-function writeSetting(path: string, json: string, id: string, serialized: string | undefined): void {
-	const entries = splitSettings(json);
-	if (serialized !== undefined) entries.set(id, serialized);
-	const members = Array.from(entries, ([key, value]) => `  ${JSON.stringify(key)}: ${value}`);
-	// Atomic, so a concurrent reader never sees a truncated file it would reject.
-	writeMockFileAtomic(path, members.length === 0 ? '{}' : `{\n${members.join(',\n')}\n}`);
-}
-
-// Uses core's prefixing `blocksError` (message prefixed with the error `name`).
-// The `blocksError` in validation.ts is deliberately UNPREFIXED to preserve the
-// CDK synth error text — keep that one local; do not route it through core.
-// @see validation.ts
-
-async function validateSchema<T>(schema: StandardSchemaV1<T> | undefined, value: unknown): Promise<void> {
-	if (!schema) return;
-	const result = schema['~standard'].validate(value);
-	const resolved = result instanceof Promise ? await result : result;
-	if (resolved.issues) {
-		throw blocksError(AppSettingErrors.ValidationFailed, resolved.issues[0].message);
-	}
-}
 
 // ── AppSetting (mock) ───────────────────────────────────────────────────────
 
@@ -142,10 +63,8 @@ export class AppSetting<T = string> extends Scope {
 		return new AppSetting<T>(scope, id, opts);
 	}
 
-	private parameterName: string;
-	private initialValue: T;
-	private schema?: StandardSchemaV1<T>;
-	private isSecret: boolean;
+	private readonly parameterName: string;
+	private readonly runtime: AppSettingRuntime<T>;
 
 	/** @internal Logger for internal operations. Defaults to error-level when not provided. */
 	protected log: ChildLogger;
@@ -156,6 +75,8 @@ export class AppSetting<T = string> extends Scope {
 	 *
 	 * @throws {MockDataFileError} Locally, if `.cdk-blocks/local/data/settings.json` exists but is not
 	 *   a JSON object. The error names the file, which is left unchanged.
+	 * @throws {MockDataLockError} Locally, if the initial value has to be stored and another process
+	 *   holds the lock of the local settings for more than 5 seconds. The error names the lock file.
 	 */
 	constructor(scope: ScopeParent, id: string, options: AppSettingOptions<T>) {
 		super(id, { parent: scope, bbName: BB_NAME, bbVersion: BB_VERSION });
@@ -166,27 +87,16 @@ export class AppSetting<T = string> extends Scope {
 		// synth instead of silently defaulting a missing value to ''.
 		validateAppSettingOptions(id, options as InternalAppSettingOptions<T>);
 
-		this.parameterName = options.name ?? `/${this.fullId}`;
-		this.schema = options.schema;
-		this.isSecret = options.secret ?? false;
-
-		// Determine initial value: use provided value, or generate random for secrets, or empty string
-		if (options.value !== undefined) {
-			this.initialValue = options.value;
-		} else if (this.isSecret) {
-			this.initialValue = randomBytes(32).toString('base64url') as T;
-		} else {
-			this.initialValue = '' as T;
-		}
-		registerSdkIdentifiers(this.fullId, { parameterName: this.parameterName });
-
-		// Persist initial value to settings.json if not already present
-		const { path, json, values } = readSettings(this);
-		if (!(this.fullId in values)) {
-			// Preserve the existing initialization semantics, including toJSON(fullId).
-			const initial = splitSettings(JSON.stringify({ [this.fullId]: this.initialValue })).get(this.fullId);
-			writeSetting(path, json, this.fullId, initial);
-		}
+		this.parameterName = parameterNameFor(this.fullId, options.name);
+		// The value the deploy stores: the provided one, a random one for a secret, or an empty string
+		// for an existing non-secret parameter.
+		const initialValue =
+			options.value !== undefined ? options.value : options.secret ? randomBytes(32).toString('base64url') : '';
+		const client = new FakeSsm(this, this.parameterName, initialValue);
+		this.runtime = new AppSettingRuntime(this, options, {
+			client,
+			commands: () => import('@aws-sdk/client-ssm'),
+		});
 	}
 
 	/**
@@ -195,6 +105,7 @@ export class AppSetting<T = string> extends Scope {
 	 * Returns the stored value from `.cdk-blocks/local/data/settings.json`.
 	 *
 	 * @returns The current value.
+	 * @throws {AppSettingErrors.ParameterNotFound} If a `secret: true` setting has an empty value.
 	 * @throws {MockDataFileError} Locally, if `.cdk-blocks/local/data/settings.json` exists but is not
 	 *   a JSON object. The error names the file, which is left unchanged.
 	 *
@@ -204,14 +115,7 @@ export class AppSetting<T = string> extends Scope {
 	 * ```
 	 */
 	async get(): Promise<T> {
-		const { values: settings } = readSettings(this);
-		const value = (this.fullId in settings ? settings[this.fullId] : this.initialValue) as T;
-
-		if (this.isSecret && value === ('' as unknown as T)) {
-			throw blocksError(AppSettingErrors.ParameterNotFound, `Secret parameter "${this.parameterName}" has an empty value — secrets must not be empty`);
-		}
-
-		return value;
+		return this.runtime.get();
 	}
 
 	/**
@@ -221,10 +125,14 @@ export class AppSetting<T = string> extends Scope {
 	 * configured, the value is validated before writing.
 	 *
 	 * @param value - The new value to store.
-	 * @throws {AppSettingErrors.ValidationFailed} If schema validation fails, the value has no JSON representation (e.g. `undefined`, a function, a bigint), or the value exceeds 4 KB.
+	 * @throws {AppSettingErrors.ValidationFailed} If schema validation fails, the value has no JSON representation (e.g. `undefined`, a function, a bigint), or the value exceeds 4 KB (4,096 characters of JSON).
+	 *   Also if the value contains a double-brace expression (`{{...}}`), which SSM reserves for parameter references,
+	 *   or a `secret: true` value is longer than 4,096 bytes of UTF-8.
 	 *   Also if a `secret: true` setting is given an empty string, which `get()` would refuse.
 	 * @throws {MockDataFileError} Locally, if `.cdk-blocks/local/data/settings.json` exists but is not
 	 *   a JSON object. Nothing is written, so the other settings in the file are kept.
+	 * @throws {MockDataLockError} Locally, if another process holds the lock of the local settings
+	 *   for more than 5 seconds. Nothing is written, and the error names the lock file.
 	 *
 	 * @example
 	 * ```typescript
@@ -233,13 +141,6 @@ export class AppSetting<T = string> extends Scope {
 	 * ```
 	 */
 	async put(value: T): Promise<void> {
-		await validateSchema(this.schema, value);
-		assertSecretValueNotEmpty(value, this.isSecret);
-
-		const serialized = serializeValue(value);
-		assertValueWithinSizeLimit(serialized, this.isSecret);
-
-		const { path, json } = readSettings(this);
-		writeSetting(path, json, this.fullId, serialized);
+		await this.runtime.put(value);
 	}
 }

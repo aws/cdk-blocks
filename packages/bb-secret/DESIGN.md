@@ -252,6 +252,23 @@ both layers, with the SDK stubbed to answer as Secrets Manager does.
 Sharing `settings.json` is deliberate: it makes the single `/cdk-blocks/settings`
 console/editor route cover both settings and secrets, locally and when deployed.
 
+The mock reads and writes both files through core's local settings store
+(`packages/core/src/common/local-settings-store.ts`), as the `AppSetting` mock does.
+A write changes only its own entry, refuses a file that is not a JSON object, and
+holds one lock (`.cdk-blocks/local/data/settings.json.lock`) over both files, so
+processes writing at the same time keep each other's entries and cannot mix one
+write's value with another's history. A lock is taken over only from a process
+that is provably dead. Otherwise a write waits for up to 5 seconds and then throws
+`MockDataLockError`, which names the lock file.
+
+The lock does not make the two files one transaction. Each is replaced atomically,
+`settings.json` first. If the process is killed or the second write fails between
+the two, `get()` returns the new value while `listVersions()` and
+`get({ version: 'previous' })` still describe the state before that `put()`. The
+next `put()` records its own value as current again, but the value whose history
+was missed never appears as a version. A read takes no lock, so it can see the same
+state for a moment during a write.
+
 Because the mock cannot catch serialization/permission differences, behavior is
 also validated by the e2e suite in `test-apps/comprehensive` against a real
 sandbox and production deploy.

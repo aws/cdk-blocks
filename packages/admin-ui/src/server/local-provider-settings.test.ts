@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { afterEach, describe, it } from 'node:test';
 import type { BlocksResult } from './data-provider.js';
 import { LocalDataProvider } from './local-provider.js';
+import { MockDataLockError } from './local-settings-store.generated.js';
 import { REDACTED } from './redact.js';
 import type { RawTemplate } from './resources.js';
 import type { StoredParameter } from './settings-store.js';
@@ -649,8 +650,26 @@ describe('LocalDataProvider.writeSetting', () => {
 		assert.equal(readFileSync(settingsPath, 'utf8'), '{"shop-other": "keep-me"');
 	});
 
+	it('refuses a local write while another process holds the settings, naming the lock file', async () => {
+		const { provider } = writer({
+			localWriteError: new MockDataLockError('delete the lock file /p/settings.json.lock'),
+		});
+
+		const result = await provider.writeSetting({
+			stage: 'local',
+			mode: 'local',
+			fullId: 'shop-limits',
+			input: '{"retries":3}',
+			kind: 'json',
+		});
+
+		assert.equal(result.ok, false);
+		assert.equal(result.refusalCode, 'unreachable');
+		assert.match(result.message, /settings\.json\.lock/);
+	});
+
 	/**
-	 * Only the corrupt-file case is a refusal. A real IO failure must not be
+	 * Only a corrupt or locked file is a refusal. A real IO failure must not be
 	 * shown as "fix your settings file", or the user may delete a good one.
 	 */
 	it('lets a local IO failure propagate instead of reporting it as a refusal', async () => {

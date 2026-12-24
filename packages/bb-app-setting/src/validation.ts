@@ -5,7 +5,7 @@ import { blocksError as prefixedBlocksError, brandBlocksError } from '@aws-cdk-b
 import { AppSettingErrors } from './errors.js';
 import type { InternalAppSettingOptions } from './types.js';
 
-// The index.aws.ts / index.mock.ts error paths use core's prefixing
+// The runtime error paths (runtime.ts) use core's prefixing
 // `blocksError` (message becomes `${name}: ${message}`). This helper stays
 // local and deliberately leaves the message UNPREFIXED: these checks moved out
 // of the CDK constructor, which threw a plain message, so keeping it unprefixed
@@ -31,17 +31,14 @@ function blocksError(name: string, message: string): Error {
  * Throws {@link AppSettingErrors.ValidationFailed} on the first invalid
  * combination. `external` is package-internal (set only by `fromExisting`).
  */
-export function validateAppSettingOptions<T>(
-	id: string,
-	options: InternalAppSettingOptions<T>,
-): void {
+export function validateAppSettingOptions<T>(id: string, options: InternalAppSettingOptions<T>): void {
 	const external = options.external ?? false;
 
 	if (options.secret && options.schema) {
 		throw blocksError(
 			AppSettingErrors.ValidationFailed,
 			`AppSetting '${id}': 'secret' and 'schema' cannot be used together. ` +
-			`Secrets are always plain strings. Remove the schema or the secret flag.`,
+				`Secrets are always plain strings. Remove the schema or the secret flag.`,
 		);
 	}
 
@@ -49,7 +46,7 @@ export function validateAppSettingOptions<T>(
 		throw blocksError(
 			AppSettingErrors.ValidationFailed,
 			`AppSetting '${id}': a schema is provided but no value. ` +
-			`Provide a value that conforms to the schema so the SSM parameter is valid on first deploy.`,
+				`Provide a value that conforms to the schema so the SSM parameter is valid on first deploy.`,
 		);
 	}
 
@@ -58,14 +55,14 @@ export function validateAppSettingOptions<T>(
 			throw blocksError(
 				AppSettingErrors.ValidationFailed,
 				`AppSetting '${id}': 'kmsKeyArn' is only valid with 'secret: true'. ` +
-				`Non-secret String parameters are not encrypted.`,
+					`Non-secret String parameters are not encrypted.`,
 			);
 		}
 		if (options.kmsKeyArn.trim() === '') {
 			throw blocksError(
 				AppSettingErrors.ValidationFailed,
 				`AppSetting '${id}': 'kmsKeyArn' must be a non-empty KMS key ARN. ` +
-				`Omit it to use the default aws/ssm key.`,
+					`Omit it to use the default aws/ssm key.`,
 			);
 		}
 	}
@@ -74,8 +71,8 @@ export function validateAppSettingOptions<T>(
 		throw blocksError(
 			AppSettingErrors.ValidationFailed,
 			`AppSetting '${id}': secrets should not have a value in source code. ` +
-			`Remove the value — a random secret will be generated on first deploy. ` +
-			`Set the real value at runtime via AppSetting.put().`,
+				`Remove the value — a random secret will be generated on first deploy. ` +
+				`Set the real value at runtime via AppSetting.put().`,
 		);
 	}
 
@@ -83,7 +80,7 @@ export function validateAppSettingOptions<T>(
 		throw blocksError(
 			AppSettingErrors.ValidationFailed,
 			`AppSetting '${id}': 'external' settings are owned elsewhere and must not have a value. ` +
-			`Remove the value — the parameter is created and seeded outside this stack.`,
+				`Remove the value — the parameter is created and seeded outside this stack.`,
 		);
 	}
 
@@ -98,7 +95,7 @@ export function validateAppSettingOptions<T>(
 		throw blocksError(
 			AppSettingErrors.ValidationFailed,
 			`AppSetting '${id}': non-secret settings require a value. ` +
-			`Provide an initial value for the SSM parameter.`,
+				`Provide an initial value for the SSM parameter.`,
 		);
 	}
 }
@@ -106,10 +103,9 @@ export function validateAppSettingOptions<T>(
 /**
  * Reject an empty string for a `secret: true` setting.
  *
- * `get()` throws {@link AppSettingErrors.ParameterNotFound} for an empty secret
- * on both paths, so `put('')` must not store one: it would succeed and leave
- * every later read failing. Shared by the mock and AWS `put()` paths and called
- * at the same point in both (after schema validation, before the size check).
+ * `get()` throws {@link AppSettingErrors.ParameterNotFound} for an empty secret,
+ * so `put('')` must not store one: it would succeed and leave every later read
+ * failing. Called after schema validation and before the size check.
  */
 export function assertSecretValueNotEmpty(value: unknown, isSecret: boolean): void {
 	if (isSecret && value === '') {
@@ -117,8 +113,16 @@ export function assertSecretValueNotEmpty(value: unknown, isSecret: boolean): vo
 	}
 }
 
-/** SSM standard-tier parameter value limit, in bytes. */
-export const MAX_VALUE_BYTES = 4096;
+/**
+ * SSM standard-tier parameter value limit.
+ *
+ * The documentation gives it as 4 KB, but SSM counts characters as JavaScript does (UTF-16 code units):
+ * it stores multibyte text of more than 4,096 bytes, and an emoji counts as two.
+ */
+export const MAX_VALUE_CHARACTERS = 4096;
+
+/** The limit an encrypted (`SecureString`) standard-tier value has as well, in bytes of UTF-8. */
+export const MAX_SECRET_BYTES = 4096;
 
 /**
  * Serialize a value for storage, rejecting values with no JSON representation.
@@ -131,8 +135,7 @@ export const MAX_VALUE_BYTES = 4096;
  * key names (a circular `TypeError` names the closing property), so it is
  * kept only as the error's non-enumerable `cause`, for server-side logs.
  *
- * Shared by the mock and AWS `put()` paths and called at the same point in
- * both (after schema validation, before the size check), for secret and
+ * Called after schema validation and before the size check, for secret and
  * non-secret settings alike.
  */
 export function serializeValue(value: unknown): string {
@@ -159,24 +162,21 @@ export function serializeValue(value: unknown): string {
 }
 
 /**
- * Reject a serialized value that exceeds the SSM standard-tier 4 KB limit.
+ * Reject a non-secret value whose serialized form exceeds the SSM standard-tier limit.
  *
- * Shared by the mock and AWS `put()` paths and called at the same point in
- * both (after schema validation, before the write), so an oversized value
- * fails with the same {@link AppSettingErrors.ValidationFailed} locally and
- * deployed instead of reaching SSM. Unlike {@link validateAppSettingOptions},
- * this uses core's prefixing `blocksError` (message `${name}: ${message}`),
- * matching the other runtime `put()` errors.
+ * Checked before the write, although SSM checks it too: an account whose default parameter tier is
+ * not standard would store the value as an advanced parameter, which is charged. Unlike
+ * {@link validateAppSettingOptions}, this uses core's prefixing `blocksError`
+ * (message `${name}: ${message}`), matching the other runtime `put()` errors.
  *
- * Secret settings are not size-checked here (unchanged behavior).
+ * A secret value is left to SSM (unchanged behavior), so its limit is that of the account's default tier.
  */
 export function assertValueWithinSizeLimit(serialized: string, isSecret: boolean): void {
 	if (isSecret) return;
-	const bytes = Buffer.byteLength(serialized, 'utf8');
-	if (bytes > MAX_VALUE_BYTES) {
+	if (serialized.length > MAX_VALUE_CHARACTERS) {
 		throw prefixedBlocksError(
 			AppSettingErrors.ValidationFailed,
-			`Value size ${bytes} bytes exceeds the 4 KB (${MAX_VALUE_BYTES} bytes) limit`,
+			`Value size ${serialized.length} characters exceeds the 4 KB (${MAX_VALUE_CHARACTERS} characters) limit`,
 		);
 	}
 }

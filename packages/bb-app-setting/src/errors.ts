@@ -22,6 +22,6 @@
 export const AppSettingErrors = {
 	/** Thrown when the SSM parameter does not exist. */
 	ParameterNotFound: 'ParameterNotFoundException',
-	/** Thrown when schema validation fails, value exceeds 4 KB, or options are invalid. */
+	/** Thrown when schema validation fails, value exceeds 4 KB, SSM rejects the value, or options are invalid. */
 	ValidationFailed: 'ValidationFailedException',
 } as const;
