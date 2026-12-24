@@ -55,7 +55,7 @@ const bucket = new FileBucket(scope, id, options?)
 | `putUrl(path, options?)` | `Promise<string>` | Generate a presigned upload URL. The caller must send the signed `Content-Type` itself; for a browser upload, return a handle. |
 | `getFileHandle(path, options?)` | `Promise<FileDownloadClient>` | Get a download handle to return from an API method; the browser calls `download()` on it. Accepts `versionId` on versioned buckets. |
 | `createUploadHandle(path, options?)` | `Promise<FileUploadClient>` | Get an upload handle to return from an API method; the browser calls `upload()` on it. |
-| `scan(options?)` | `AsyncIterable<FileInfo>` | List files. Use `prefix` to scope. |
+| `scan(options?)` | `AsyncIterable<FileInfo>` | List files in UTF-8 key order for general-purpose S3 buckets and the local mock. Use `prefix` to scope. |
 | `listVersions(path)` | `Promise<FileVersionInfo[]>` | List all versions of a file (versioned buckets only). Newest first. |
 | `restoreVersion(path, versionId)` | `Promise<void>` | Restore a previous version as the current version. |
 | `FileBucket.fromExisting(bucketName)` | `ExternalBucketRef` | Wrap a pre-existing S3 bucket. Pass to `options.bucket`. |

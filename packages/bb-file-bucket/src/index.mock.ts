@@ -480,7 +480,8 @@ export class FileBucket<O extends FileBucketOptions = FileBucketOptions> extends
 	/**
 	 * List files in the bucket.
 	 *
-	 * Returns an `AsyncIterable` that paginates internally. Use `prefix`
+	 * Returns an `AsyncIterable` that paginates internally on AWS. General-purpose S3 buckets
+	 * and the local mock list keys in UTF-8 byte order. Use `prefix`
 	 * to scope the listing. Without a prefix, enumerates all files —
 	 * this is expensive on large buckets.
 	 *
@@ -499,9 +500,16 @@ export class FileBucket<O extends FileBucketOptions = FileBucketOptions> extends
 		// Same prefix rules as the AWS runtime.
 		assertValidPrefix(options?.prefix);
 		const root = contentRoot(this.dataDir);
+		const files: Array<{ absPath: string; relPath: string; keyBytes: Buffer }> = [];
 		for (const absPath of this.walkDir(root)) {
 			const relPath = relative(root, absPath).replace(/\\/g, '/');
 			if (options?.prefix && !relPath.startsWith(options.prefix)) continue;
+			files.push({ absPath, relPath, keyBytes: Buffer.from(relPath, 'utf8') });
+		}
+
+		// S3 orders whole object keys by UTF-8 bytes, including '/' and supplementary characters.
+		files.sort((a, b) => Buffer.compare(a.keyBytes, b.keyBytes));
+		for (const { absPath, relPath } of files) {
 			// Skip files with delete markers
 			if (this.versioned && existsSync(deleteMarkerPath(this.dataDir, relPath))) continue;
 			const stat = statSync(absPath);

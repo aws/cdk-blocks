@@ -27,6 +27,41 @@ beforeEach(() => {
 	} catch {}
 });
 
+describe('scan: S3 UTF-8 key order', () => {
+	test('lists nested, ASCII and supplementary Unicode keys in byte order', async () => {
+		const bucket = new FileBucket(scope, 'scan-order');
+		const keys = ['a/b/deep', 'a/\u{10000}', 'a-c', 'a/b-0', 'a/\uE000', 'a.0', 'A-root', '!root', 'a/0'];
+		for (const key of keys) await bucket.put(key, 'data');
+
+		const files: string[] = [];
+		for await (const file of bucket.scan()) files.push(file.path);
+
+		assert.deepStrictEqual(files, ['!root', 'A-root', 'a-c', 'a.0', 'a/0', 'a/b-0', 'a/b/deep', 'a/\uE000', 'a/\u{10000}']);
+	});
+
+	test('orders a filtered versioned scan and omits deleted keys', async () => {
+		const bucket = new FileBucket(scope, 'scan-order-versioned', { versioned: true });
+		await bucket.put('a/b', 'nested');
+		await bucket.put('a-c', 'flat');
+		await bucket.put('a.0', 'dot');
+		await bucket.put('a/removed', 'deleted');
+		await bucket.put('b-excluded', 'outside prefix');
+		await bucket.delete('a/removed');
+
+		const files: Array<{ path: string; size: number }> = [];
+		for await (const file of bucket.scan({ prefix: 'a' })) {
+			assert.ok(file.lastModified instanceof Date);
+			files.push({ path: file.path, size: file.size });
+		}
+
+		assert.deepStrictEqual(files, [
+			{ path: 'a-c', size: 4 },
+			{ path: 'a.0', size: 3 },
+			{ path: 'a/b', size: 6 },
+		]);
+	});
+});
+
 // ── Filenames containing internal marker substrings ─────────────────────────
 
 describe('scan: user files with __versions__ in name', () => {
