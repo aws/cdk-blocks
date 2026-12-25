@@ -78,6 +78,23 @@ const TOOL_CONTEXT_KEY = '__bbAgentToolContext';
 const DEFAULT_MAX_LLM_CALLS = 20;
 const DEFAULT_MAX_TOOL_ITERATIONS = 20;
 
+/**
+ * Reads the token usage of a running turn that none of its saved rows carries yet. runAgent sets
+ * `read` once the turn has a Strands agent and clears it when a row with the usage is saved, so
+ * invokeTurn can put the usage of a failed turn on its error row, and never on a second row.
+ */
+interface UnsavedUsage {
+	read?: () => TokenUsage | undefined;
+}
+
+/** Tokens of the model calls `agent` completed; undefined when none of them reported any. */
+function reportedUsage(agent: StrandsAgent): TokenUsage | undefined {
+	const { accumulatedUsage: u, latestContextSize } = agent.metrics;
+	// Strands starts the totals at 0, and sets latestContextSize with the first usage it records.
+	if (latestContextSize === undefined) return undefined;
+	return { inputTokens: u.inputTokens, outputTokens: u.outputTokens, totalTokens: u.totalTokens };
+}
+
 /** `appState` keys holding the per-turn cap counters, so they survive `resume()`. */
 const MODEL_CALL_COUNT_KEY = '__bbAgentModelCallCount';
 const TOOL_CALL_COUNT_KEY = '__bbAgentToolCallCount';
@@ -375,10 +392,11 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 		// A request that reaches the runtime without a userId: refused for `sessionScope: 'user'`
 		// (as stream()/resume() refuse it), since 'anonymous' would put every such turn in one scope.
 		const userId = payload.userId ?? 'anonymous';
+		const unsavedUsage: UnsavedUsage = {};
 		try {
 			this.assertUserIdForUserScope(payload.userId, 'invokeTurn');
 			channel = this.chunksChannel(payload.channelId, userId);
-			await this.runAgent(payload.message, payload.conversationId, channel, userId, payload.interruptResponses, payload.context, payload.dispatchId);
+			await this.runAgent(payload.message, payload.conversationId, channel, userId, payload.interruptResponses, payload.context, payload.dispatchId, unsavedUsage);
 		} catch (err) {
 			const errorMessage = err instanceof Error ? err.message : String(err);
 			// Same rule as core's RPC serializer: only a branded error's message is client-safe.
@@ -407,7 +425,7 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 			// Best-effort: persist error to conversation history (don't let DB failure block error chunk)
 			try {
 				if (payload.conversationId && this.messages) {
-					await this.saveMessage({ conversationId: payload.conversationId, messageId: nextMessageId(), role: 'assistant' as const, content: '', contentType: 'text' as const, userId, createdAt: Date.now(), metadata: JSON.stringify({ error: clientMessage, ...(errorName && { errorName }) }) });
+					await this.saveMessage({ conversationId: payload.conversationId, messageId: nextMessageId(), role: 'assistant' as const, content: '', contentType: 'text' as const, userId, createdAt: Date.now(), metadata: JSON.stringify({ error: clientMessage, ...(errorName && { errorName }), usage: unsavedUsage.read?.() }) });
 				}
 			} catch (persistErr) {
 				this.log.error('Failed to persist error to history', { error: persistErr });
@@ -493,10 +511,12 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 	 * @param interruptResponses - approval responses when resuming a turn paused on a HITL interrupt
 	 * @param context - per-call tool context, threaded to tool handlers via Strands invocationState
 	 * @param dispatchId - id the terminal chunk is recorded under for complete() (see {@link publishTerminal})
+	 * @param unsavedUsage - lets the caller read the tokens spent so far when this throws (see {@link UnsavedUsage})
 	 */
-	private async runAgent(message: string, conversationId: string | undefined, channelId: string, userId: string, interruptResponses?: Array<{ interruptId: string; response: string }>, context?: TContext, dispatchId?: string): Promise<void> {
+	private async runAgent(message: string, conversationId: string | undefined, channelId: string, userId: string, interruptResponses?: Array<{ interruptId: string; response: string }>, context?: TContext, dispatchId?: string, unsavedUsage: UnsavedUsage = {}): Promise<void> {
 		const { InterruptResponseContent, ModelStreamUpdateEvent, BeforeModelCallEvent, BeforeToolCallEvent, AfterToolCallEvent, AgentResultEvent } = await loadStrands();
 		const strandsAgent = await this.createStrandsAgent(conversationId ? this.sessionIdFor(conversationId, userId) : undefined, context);
+		unsavedUsage.read = () => reportedUsage(strandsAgent);
 		const startTime = Date.now();
 
 		// Runaway-protection caps (see AgentConfig.maxLlmCalls / maxToolIterations).
@@ -684,7 +704,8 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 				// AfterToolCallEvent for a call cancelled via `event.cancel` (carrying the
 				// cancellation as the result), which the loop above persists as
 				// 'tool-result', so no dangling tool_use is left behind for the next turn.
-				await this.saveMessage({ conversationId, messageId: nextMessageId(), role: 'assistant' as const, content: fullText, contentType: 'text' as const, userId, createdAt: Date.now(), metadata: JSON.stringify({ error: stoppedError, latencyMs }) });
+				await this.saveMessage({ conversationId, messageId: nextMessageId(), role: 'assistant' as const, content: fullText, contentType: 'text' as const, userId, createdAt: Date.now(), metadata: JSON.stringify({ error: stoppedError, usage, latencyMs }) });
+				unsavedUsage.read = undefined;
 			}
 			await this.publishTerminal(channelId, dispatchId, { type: 'error', error: stoppedError });
 			return;
@@ -695,6 +716,7 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 
 		if (conversationId && this.messages) {
 			await this.saveMessage({ conversationId, messageId: nextMessageId(), role: 'assistant' as const, content: fullText, contentType: 'text' as const, userId, createdAt: Date.now(), metadata: JSON.stringify({ usage, latencyMs }) });
+			unsavedUsage.read = undefined;
 		}
 
 		// TODO: use partial update when KVStore supports it (DynamoDB UpdateItem)

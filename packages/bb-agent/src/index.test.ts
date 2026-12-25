@@ -1,11 +1,11 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { test, describe, afterEach } from 'node:test';
+import { test, describe, afterEach, type TestContext } from 'node:test';
 import assert from 'node:assert';
 import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { BedrockModel } from '@strands-agents/sdk';
+import { BedrockModel, type ModelStreamEvent } from '@strands-agents/sdk';
 import { Scope, getSdkIdentifiers, isBlocksError } from '@aws-cdk-blocks/core';
 import { Agent, AgentErrors, InterruptError, BedrockModels, OllamaModels } from './index.mock.js';
 import { createChat, realtimeTransport } from './index.chat.js';
@@ -2710,6 +2710,88 @@ describe('runaway protection caps', () => {
 		sub.unsubscribe();
 		assert.ok(terminal, 'turn 2 should reach a terminal chunk');
 		assert.strictEqual(terminal.type, 'done', `turn 2 must get a fresh budget, got ${terminal.type}: ${terminal.error ?? ''}`);
+	});
+});
+
+// ── token usage of a turn that doesn't finish ────────────────────────────────
+
+describe('token usage of a turn that does not finish', () => {
+	/**
+	 * Make the canned model report tokens: call n asks for the `getStatus` tool and reports 100n
+	 * input and n output tokens. Call `failOn` throws instead, and call `answerOn` ends the turn.
+	 */
+	function meterModel(t: TestContext, { failOn, answerOn }: { failOn?: number; answerOn?: number } = {}): void {
+		let call = 0;
+		t.mock.method(CannedProvider.prototype, 'stream', async function* (): AsyncIterable<ModelStreamEvent> {
+			const n = ++call;
+			if (n === failOn) throw new Error('simulated model failure');
+			yield { type: 'modelMessageStartEvent', role: 'assistant' };
+			if (n === answerOn) {
+				yield { type: 'modelContentBlockStartEvent' };
+				yield { type: 'modelContentBlockDeltaEvent', delta: { type: 'textDelta', text: 'All good.' } };
+			} else {
+				yield { type: 'modelContentBlockStartEvent', start: { type: 'toolUseStart', name: 'getStatus', toolUseId: `metered-${n}` } };
+				yield { type: 'modelContentBlockDeltaEvent', delta: { type: 'toolUseInputDelta', input: '{}' } };
+			}
+			yield { type: 'modelContentBlockStopEvent' };
+			yield { type: 'modelMessageStopEvent', stopReason: n === answerOn ? 'endTurn' : 'toolUse' };
+			yield { type: 'modelMetadataEvent', usage: { inputTokens: 100 * n, outputTokens: n, totalTokens: 101 * n } };
+		});
+	}
+
+	function meteredAgent(scopeId: string, maxLlmCalls?: number) {
+		return new Agent(new Scope(scopeId), 'usage', {
+			systemPrompt: 'test',
+			maxLlmCalls,
+			model: { local: { provider: 'canned' } },
+			tools: (tool) => ({ getStatus: tool({ description: 'status', parameters: z.object({}), handler: async () => ({ ok: true }) }) }),
+		});
+	}
+
+	/** Run one turn that ends in an error and return the metadata of its assistant rows. */
+	async function failedTurnMetadata(agent: Agent, beforeTurn?: () => void) {
+		const conversationId = await agent.createConversationId('test-user');
+		beforeTurn?.();
+		const result = await agent.stream('hello', { conversationId, userId: 'test-user' });
+		await assert.rejects(() => result.complete());
+		const history = await agent.getConversation(conversationId, { userId: 'test-user' });
+		return history.filter((m) => m.role === 'assistant').map((m) => m.metadata);
+	}
+
+	test('a turn stopped by a cap keeps the usage of its model calls', async (t) => {
+		meterModel(t);
+		const rows = await failedTurnMetadata(meteredAgent('test-usage-cap', 2));
+
+		assert.strictEqual(rows.length, 1);
+		assert.match(rows[0].error ?? '', /maxLlmCalls \(2\)/);
+		assert.deepStrictEqual(rows[0].usage, { inputTokens: 300, outputTokens: 3, totalTokens: 303 });
+	});
+
+	test('a failed turn keeps the usage of the model calls that completed', async (t) => {
+		meterModel(t, { failOn: 3 });
+		const rows = await failedTurnMetadata(meteredAgent('test-usage-failed'));
+
+		assert.deepStrictEqual(rows, [{ error: 'Internal error', usage: { inputTokens: 300, outputTokens: 3, totalTokens: 303 } }]);
+	});
+
+	test('a turn that failed before a model call completed has no usage', async (t) => {
+		meterModel(t, { failOn: 1 });
+		const rows = await failedTurnMetadata(meteredAgent('test-usage-none'));
+
+		assert.deepStrictEqual(rows, [{ error: 'Internal error' }]);
+	});
+
+	test('a failure after the finished row was saved does not record the usage twice', async (t) => {
+		meterModel(t, { answerOn: 2 });
+		const agent = meteredAgent('test-usage-once');
+		// The turn touches the conversation record right after it saves its finished row.
+		const rows = await failedTurnMetadata(agent, () => {
+			t.mock.method((agent as any).conversations, 'put', async () => { throw new Error('simulated storage failure'); });
+		});
+
+		assert.strictEqual(rows.length, 2, 'the finished row, then the error row');
+		assert.deepStrictEqual(rows[0].usage, { inputTokens: 300, outputTokens: 3, totalTokens: 303 });
+		assert.deepStrictEqual(rows[1], { error: 'Internal error' });
 	});
 });
 
