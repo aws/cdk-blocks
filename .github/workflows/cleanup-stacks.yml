@@ -2,10 +2,10 @@ name: Cleanup Stale E2E Stacks
 
 on:
   schedule:
-    # Every 2 hours. Midnight is its own entry: that run also reports the
+    # Every 6 hours. Midnight is its own entry: that run also reports the
     # retained Amplify tables (REPORT_LEFTOVERS below).
     - cron: '0 0 * * *'
-    - cron: '0 2-22/2 * * *'
+    - cron: '0 6,12,18 * * *'
   workflow_dispatch:
 
 permissions:
@@ -111,7 +111,7 @@ jobs:
           # whose stack still owns a REST API is therefore spaced at least this far
           # from the previous one, like the REST API sweep below, and at most
           # MAX_PACED of them are triggered per run (25 x 31s is about 13 min, well
-          # inside DEADLINE); the rest wait for the next scheduled run, 2 hours
+          # inside DEADLINE); the rest wait for the next scheduled run, 6 hours
           # later. Fired together, a backlog of such deletes throttles itself and
           # the PR teardowns until CloudFormation gives up and leaves the stacks
           # DELETE_FAILED again. Stacks without a REST API are not paced.
@@ -1030,7 +1030,7 @@ jobs:
             # Wall-clock budget spent? This API passed every gate above, so it is a
             # genuine delete candidate — only such candidates increment DEFERRED, so
             # the young/owned/unmatched counts stay exact. Stop attempting deletes
-            # and let the next scheduled run (every 2h) take the remainder; the
+            # and let the next scheduled run (every 6h) take the remainder; the
             # summary below still runs.
             if [ "$SECONDS" -ge "$SWEEP_DEADLINE" ]; then
               DEFERRED=$((DEFERRED + 1))
@@ -1521,7 +1521,7 @@ jobs:
             tr '[:upper:]' '[:lower:]') || fail_closed "rds describe-db-clusters failed"
           # Delete budget, counted from here so slow or retried listings don't
           # eat into it. 5 minutes at about 1 s per delete is a few hundred
-          # deletes a run, every 2 hours: more than the daily inflow.
+          # deletes a run, 4 runs a day; a larger backlog waits for the next run.
           DEADLINE=$((SECONDS + ${LOG_GROUP_SWEEP_BUDGET_SECONDS:-300}))
 
           DELETED=0
