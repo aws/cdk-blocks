@@ -18,8 +18,10 @@ name: PR Agent Bench
 #   BENCH_BUCKET  variable  Bench results bucket.
 
 on:
-  # Runs on same-repo PR open/update AND on push to main (a main run records the
-  # merged commit's baseline for later PRs to diff against). NO label gate: the
+  # Runs when a same-repo PR opens, reopens or becomes ready for review, AND on push to
+  # main (a main run records the merged commit's baseline for later PRs to diff against).
+  # A later push to the PR does not re-run its ten agent cells; use workflow_dispatch on
+  # the PR's branch to bench a newer commit. NO label gate: the
   # bench is green-regardless — a failed cell / agent-timeout lands in the run
   # summary, not the check status. Fork PRs get no secrets/OIDC under
   # `pull_request` and are blocked by the same-repo `if`.
@@ -36,7 +38,7 @@ on:
   # .github/**, intentionally NOT allowlisted so CI edits stay $0) — changes to
   # those inline cell defs won't auto-trigger; use workflow_dispatch to bench them.
   pull_request:
-    types: [opened, synchronize, reopened]
+    types: [opened, reopened, ready_for_review]
     paths:
       - 'packages/**'
       - 'scripts/agent-bench/**'

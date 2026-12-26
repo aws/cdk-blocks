@@ -13,11 +13,13 @@ The bench runs in GitHub Actions. Two workflows hold it:
 | [`pr-agent-bench.yml`](../../.github/workflows/pr-agent-bench.yml) | The triggers, the path filter, the same-repo gate and the caller token permissions. It calls `agent-bench.yml`. |
 | [`agent-bench.yml`](../../.github/workflows/agent-bench.yml) | The jobs: `build-blocks`, the `bench` matrix of (task, template) cells, `summary`, and `selfcheck`. |
 
-- **Automatic runs:** a same-repo pull request (opened / synchronized /
-  reopened) or a push to `main` that changes `packages/**`,
+- **Automatic runs:** a same-repo pull request (opened / reopened / ready for
+  review) or a push to `main` that changes `packages/**`,
   `scripts/agent-bench/**`, `tasks/**`, `package.json` or `package-lock.json`.
-- **Manual runs:** `workflow_dispatch` on `pr-agent-bench.yml`. A change to the
-  matrix in `agent-bench.yml` does not trigger a run; dispatch one:
+  A later push to the pull request does not run it again.
+- **Manual runs:** `workflow_dispatch` on `pr-agent-bench.yml`, for example to
+  bench a newer commit of a pull request. A change to the matrix in
+  `agent-bench.yml` does not trigger a run either:
 
   ```bash
   gh workflow run pr-agent-bench.yml --ref <branch>
