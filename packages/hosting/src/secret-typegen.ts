@@ -386,6 +386,9 @@ function resolveSchemaTypesIn(
 /**
  * Statically scan the app for `secret()` / `config()` string-literal keys.
  *
+ * TypeScript is loaded only when the text of some file could hold such a call, because
+ * loading it dominates the scan.
+ *
  * @param options - See {@link TypegenOptions}.
  * @returns The de-duplicated, sorted keys per kind, plus any non-literal call sites.
  * @internal
@@ -393,13 +396,36 @@ function resolveSchemaTypesIn(
 export async function scanValueKeys(options: TypegenOptions = {}): Promise<ScanResult> {
 	const cwd = options.cwd ?? process.cwd();
 	const include = options.include ?? DEFAULT_TYPEGEN_INCLUDE;
-	const allowed = new Set(options.markerModules ?? DEFAULT_MARKER_MODULES);
+	const markerModules = options.markerModules ?? DEFAULT_MARKER_MODULES;
+	const allowed = new Set(markerModules);
 
 	const files = await fg(include, {
 		cwd,
 		absolute: true,
 		ignore: ['**/node_modules/**', '**/dist/**', '**/.cdk-blocks/**', '**/*.d.ts'],
 	});
+
+	const candidates: { file: string; text: string }[] = [];
+	for (const file of files) {
+		const text = await readFile(file, 'utf-8');
+		// An escape (`s\u0065cret`, `'\x40aws-cdk-blocks'`) spells a name that is not in the raw
+		// text, so a file with a backslash is always parsed.
+		if (
+			text.includes('\\') ||
+			(/\b(?:secret|config)\b/.test(text) && markerModules.some((specifier) => text.includes(specifier)))
+		) {
+			candidates.push({ file, text });
+		}
+	}
+	if (candidates.length === 0) {
+		return {
+			secretKeys: [],
+			configKeys: [],
+			valueTypes: { secret: {}, config: {} },
+			dynamicCallSites: [],
+			scannedFiles: files.sort(),
+		};
+	}
 
 	const ts = await loadTypeScript();
 	const secretKeys = new Set<string>();
@@ -408,8 +434,7 @@ export async function scanValueKeys(options: TypegenOptions = {}): Promise<ScanR
 	const dynamicCallSites: DynamicCallSite[] = [];
 
 	const schemaFiles: string[] = [];
-	for (const file of files) {
-		const text = await readFile(file, 'utf-8');
+	for (const { file, text } of candidates) {
 		const sourceFile = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, /* setParentNodes */ true);
 		if (
 			collectFromSourceFile(ts, sourceFile, file, allowed, secretKeys, configKeys, schemaKeys, dynamicCallSites)
