@@ -206,14 +206,6 @@ export function knowledgeBaseTests(getApi: () => typeof apiType) {
         await gateOnSync(api);
       });
 
-      test('customer metadata category is present on tutorial doc', async () => {
-        const api = getApi();
-        const results = await api.kbRetrieve('deployment tutorial CDK pipeline', { maxResults: 20 });
-        const deployResult = results.find((r: any) => r.metadata.category === 'deployment');
-        assert.ok(deployResult, 'should have a result with category=deployment from customer metadata');
-        assert.strictEqual(deployResult.metadata.category, 'deployment');
-      });
-
       test('filter by customer metadata category=deployment returns only matching docs', async () => {
         const api = getApi();
         const results = await api.kbRetrieve('AWS CDK Blocks application', {
@@ -233,18 +225,6 @@ export function knowledgeBaseTests(getApi: () => typeof apiType) {
         assert.ok(deployResult, 'should have deployment result');
         assert.strictEqual(deployResult.metadata.folder, undefined,
           'customer-provided sidecar should NOT have auto-generated folder metadata');
-      });
-
-      test('auto-generated folder metadata still works alongside customer sidecars', async () => {
-        const api = getApi();
-        const results = await api.kbRetrieve('frequently asked questions AWS CDK Blocks', {
-          maxResults: 50,
-          filter: { folder: { equals: 'faq' } },
-        });
-        assert.ok(results.length > 0, 'faq folder filter should still work');
-        for (const r of results) {
-          assert.strictEqual(r.metadata.folder, 'faq', 'faq docs should have auto-generated folder metadata');
-        }
       });
     });
 

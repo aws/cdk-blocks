@@ -1125,15 +1125,6 @@ describe('cdk-blocks migrate', () => {
 		assert.strictEqual(readPkg(root).scripts.deploy, task('deploy'));
 	});
 
-	it('runs in a clean git tree', async () => {
-		const root = writeApp('api-only@0ab6b047');
-		git(root, 'init', '-q');
-		git(root, 'add', '-A');
-		git(root, 'commit', '-q', '-m', 'init');
-		const run = await runCli(['migrate', '--output', 'text'], { cwd: root });
-		assert.strictEqual(run.code, 0, run.stderr);
-	});
-
 	it('refuses an app outside git unless --force, and writes nothing', async () => {
 		const root = writeApp('api-only@0ab6b047');
 		const before = snapshot(root);

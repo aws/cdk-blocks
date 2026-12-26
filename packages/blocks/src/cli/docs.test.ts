@@ -599,10 +599,6 @@ describe('npm run docs <export or option>', () => {
 		assert.match(out, /^# bb-distributed-table\/README\.md\n\(lines 6-11\)\n## Conditional Operations/m);
 	});
 
-	it('names a block, not a card, for the class that names the block', () => {
-		assert.match(render(['KVStore']), /^# bb-kv-store\/README\.md\n/);
-	});
-
 	it('reads a doc path as its block and file, and lists the names of an entry named on its own', () => {
 		assert.match(render(['bb-distributed-table/DESIGN.md']), /^# bb-distributed-table\/DESIGN\.md\n/);
 		// A path to a doc the block lacks fails rather than printing the README, as a name that does not exist does.

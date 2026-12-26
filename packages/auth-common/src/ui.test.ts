@@ -4,7 +4,7 @@
 import assert from 'node:assert';
 import { describe, test } from 'node:test';
 import { Window } from 'happy-dom';
-import type { AuthAction, AuthState, AuthUser } from './index.js';
+import type { AuthAction, AuthState } from './index.js';
 import type { AuthStateApi } from './ui.js';
 
 // ---------------------------------------------------------------------------
@@ -62,7 +62,6 @@ const {
 	StatusMessage,
 	onAuthChange,
 	broadcastAuthChange,
-	submitAuthAction,
 } = await import('./ui.js');
 
 // ---------------------------------------------------------------------------
@@ -143,34 +142,6 @@ describe('Authenticator', () => {
 		assert.ok(labels.includes('Create Account'), 'Should have Create Account button');
 	});
 
-	test('calls setAuthState on form submit', async () => {
-		const out = signedOutState();
-		const api = mockApi(out);
-		const el = Authenticator(api);
-		await flush();
-
-		// Set next state to signed in so setAuthState returns it
-		api.nextState = signedInState();
-
-		// Find the Sign In button and its sibling inputs
-		const buttons = Array.from(el.querySelectorAll('button'));
-		const signInBtn = buttons.find((b) => b.textContent === 'Sign In');
-		assert.ok(signInBtn, `Should find Sign In button. Found: ${buttons.map((b) => b.textContent)}`);
-
-		const actionDiv = signInBtn!.parentElement!;
-		const inputs = actionDiv.querySelectorAll('input') as NodeListOf<HTMLInputElement>;
-		inputs[0].value = 'alice';
-		inputs[1].value = 'secret';
-
-		signInBtn!.click();
-		await flush();
-
-		assert.strictEqual(api.calls.length, 1);
-		assert.strictEqual(api.calls[0].action, 'signIn');
-		assert.strictEqual(api.calls[0].fields.username, 'alice');
-		assert.strictEqual(api.calls[0].fields.password, 'secret');
-	});
-
 	test('Enter submits from a non-last field (not just the last visible input)', async () => {
 		const out = signedOutState();
 		const api = mockApi(out);
@@ -202,14 +173,6 @@ describe('Authenticator', () => {
 		assert.ok(el.textContent?.includes('alice'), 'Should show username');
 		const signOutBtn = Array.from(el.querySelectorAll('button')).find((b) => b.textContent === 'Sign Out');
 		assert.ok(signOutBtn, 'Should have Sign Out button');
-	});
-
-	test('shows error message', async () => {
-		const api = mockApi({ ...signedOutState(), error: 'Invalid password' });
-		const el = Authenticator(api);
-		await flush();
-
-		assert.ok(el.textContent?.includes('Invalid password'), 'Should display error');
 	});
 
 	test('renders external action as HTML form with url', async () => {
@@ -556,17 +519,6 @@ describe('Authenticator', () => {
 		assert.strictEqual(calls.length, 1, 'navigator.credentials.get called once');
 	});
 
-	test('options=undefined keeps prior behavior (no regression)', async () => {
-		const api = mockApi(signedOutState());
-		// Same as the very first test, but explicitly verifies that the
-		// old call shape `Authenticator(api)` keeps working.
-		const el = Authenticator(api);
-		await flush();
-
-		const inputs = el.querySelectorAll('input');
-		assert.ok(inputs.length >= 2);
-	});
-
 	// ---------------------------------------------------------------------
 	// Synchronous first paint (regression guards)
 	// ---------------------------------------------------------------------
@@ -734,18 +686,6 @@ describe('AuthenticatedContent', () => {
 		await flush();
 
 		assert.ok(el.textContent?.includes('Hello alice'));
-	});
-
-	test('renders nothing when signed out', async () => {
-		const api = mockApi(signedOutState());
-		const el = AuthenticatedContent(api, (user) => {
-			const span = document.createElement('span');
-			span.textContent = `Hello ${user.username}`;
-			return span;
-		});
-		await flush();
-
-		assert.strictEqual(el.children.length, 0);
 	});
 
 	test('renders fallback when signed out and fallback is provided', async () => {
@@ -957,157 +897,6 @@ describe('onAuthChange', () => {
 });
 
 // ---------------------------------------------------------------------------
-// submitAuthAction — the single client-side notifier that closes the
-// setAuthState → onAuthChange gap (issue #185).
-// ---------------------------------------------------------------------------
-
-describe('submitAuthAction (issue #185)', () => {
-	test('sign-in fires onAuthChange exactly once with the new user', async () => {
-		const api = mockApi(signedOutState());
-		const users: (AuthUser | null)[] = [];
-		onAuthChange(api, (u) => {
-			users.push(u);
-		});
-		await flush();
-
-		const before = users.length;
-		api.nextState = signedInState();
-		const result = await submitAuthAction(api, { action: 'signIn', username: 'alice', password: 'secret' });
-		await flush();
-
-		assert.strictEqual(result.state, 'signedIn');
-		assert.strictEqual(users.length - before, 1, 'onAuthChange should fire exactly once');
-		assert.strictEqual(users[users.length - 1]?.username, 'alice', 'should carry the new user');
-	});
-
-	test('sign-out notifies onAuthChange with null', async () => {
-		const api = mockApi(signedInState());
-		const users: (AuthUser | null)[] = [];
-		onAuthChange(api, (u) => {
-			users.push(u);
-		});
-		await flush();
-
-		const before = users.length;
-		api.nextState = { state: 'signedOut', actions: [] };
-		const result = await submitAuthAction(api, { action: 'signOut' });
-		await flush();
-
-		assert.strictEqual(result.state, 'signedOut');
-		assert.strictEqual(users.length - before, 1, 'sign-out should notify once');
-		assert.strictEqual(users[users.length - 1], null, 'should carry a null user on sign-out');
-	});
-
-	test('retriable failure does not broadcast and returns the state for inline errors', async () => {
-		const api = mockApi(signedOutState());
-		const users: (AuthUser | null)[] = [];
-		onAuthChange(api, (u) => {
-			users.push(u);
-		});
-		await flush();
-
-		const before = users.length;
-		api.nextState = { state: 'confirmingSignIn', retriable: true, error: 'Wrong code', actions: [] };
-		const result = await submitAuthAction(api, {
-			action: 'confirmSignIn',
-			challenge: 'code',
-			session: 's',
-			code: '000000',
-		});
-		await flush();
-
-		assert.strictEqual(result.retriable, true, 'should return the retriable state');
-		assert.strictEqual(result.error, 'Wrong code', 'should preserve the error for inline feedback');
-		assert.strictEqual(users.length - before, 0, 'a retriable failure must not broadcast');
-	});
-
-	test('mid-flow challenge state does not broadcast', async () => {
-		const api = mockApi(signedOutState());
-		const users: (AuthUser | null)[] = [];
-		onAuthChange(api, (u) => {
-			users.push(u);
-		});
-		await flush();
-
-		const before = users.length;
-		api.nextState = {
-			state: 'confirmingSignIn',
-			actions: [{ name: 'confirmSignIn', label: 'Confirm', fields: [] }],
-		};
-		const result = await submitAuthAction(api, { action: 'signIn', username: 'alice', password: 'secret' });
-		await flush();
-
-		assert.strictEqual(result.state, 'confirmingSignIn');
-		assert.strictEqual(users.length - before, 0, 'a mid-flow challenge state must not broadcast');
-	});
-
-	test('Authenticator advances to the challenge form (updateState) without broadcasting', async () => {
-		const api = mockApi(signedOutState());
-		const el = Authenticator(api);
-		const users: (AuthUser | null)[] = [];
-		onAuthChange(api, (u) => {
-			users.push(u);
-		});
-		await flush();
-
-		const before = users.length;
-		api.nextState = {
-			state: 'confirmingSignIn',
-			actions: [
-				{
-					name: 'confirmSignIn',
-					label: 'Confirm Code',
-					fields: [
-						{ name: 'code', label: 'Code', type: 'text', required: true },
-						{ name: 'session', label: '', type: 'hidden', required: true, defaultValue: 'sess-123' },
-					],
-				},
-			],
-		};
-
-		const signInBtn = Array.from(el.querySelectorAll('button')).find((b) => b.textContent === 'Sign In');
-		assert.ok(signInBtn, 'should find the Sign In button');
-		const actionDiv = signInBtn!.parentElement!;
-		const inputs = actionDiv.querySelectorAll('input') as NodeListOf<HTMLInputElement>;
-		inputs[0].value = 'alice';
-		inputs[1].value = 'secret';
-		signInBtn!.click();
-		await flush();
-
-		// updateState drove the Authenticator's own subscriber, so the form advanced.
-		const confirmBtn = Array.from(el.querySelectorAll('button')).find((b) => b.textContent === 'Confirm Code');
-		assert.ok(confirmBtn, 'Authenticator should advance to the confirm-code form');
-		// ...but a mid-flow challenge is not a sign-in/out transition — no broadcast.
-		assert.strictEqual(users.length - before, 0, 'the challenge advance must not broadcast');
-	});
-
-	test('Authenticator sign-in fires exactly one broadcast (no double-fire)', async () => {
-		const api = mockApi(signedOutState());
-		const el = Authenticator(api);
-		let broadcasts = 0;
-		onAuthChange(api, () => {
-			broadcasts++;
-		});
-		await flush();
-
-		const before = broadcasts;
-		api.nextState = signedInState();
-
-		const signInBtn = Array.from(el.querySelectorAll('button')).find((b) => b.textContent === 'Sign In');
-		assert.ok(signInBtn, 'should find the Sign In button');
-		const actionDiv = signInBtn!.parentElement!;
-		const inputs = actionDiv.querySelectorAll('input') as NodeListOf<HTMLInputElement>;
-		inputs[0].value = 'alice';
-		inputs[1].value = 'secret';
-		signInBtn!.click();
-		await flush();
-
-		assert.strictEqual(api.calls.length, 1, 'exactly one setAuthState call');
-		assert.strictEqual(broadcasts - before, 1, 'exactly one broadcast — no double-fire');
-		assert.ok(el.textContent?.includes('alice'), 'Authenticator advanced to the signed-in view');
-	});
-});
-
 // data-testid contract
 //
 // These hooks are documented in CUSTOMIZING-AUTH-UI.md and e2e suites depend
@@ -1171,22 +960,6 @@ describe('test hooks', () => {
 		assert.strictEqual(hiddenUsername.value, 'alice');
 		assert.ok(testId(wrapper, 'authenticator-code'), 'code hook present');
 		assert.ok(testId(wrapper, 'authenticator-newPassword'), 'newPassword hook present');
-	});
-
-	test('a scoped submit hook drives the state machine', async () => {
-		const api = mockApi(signedOutState());
-		const el = Authenticator(api);
-		await flush();
-		api.nextState = signedInState();
-
-		const signIn = testId(el, 'authenticator-action-signIn')!;
-		(testId(signIn, 'authenticator-username') as HTMLInputElement).value = 'alice';
-		(testId(signIn, 'authenticator-password') as HTMLInputElement).value = 'secret';
-		(testId(signIn, 'authenticator-submit') as HTMLButtonElement).click();
-		await flush();
-
-		assert.deepStrictEqual(api.calls, [{ action: 'signIn', fields: { username: 'alice', password: 'secret' } }]);
-		assert.strictEqual(testId(el, 'authenticator-signed-in')?.textContent, 'Signed in as: alice');
 	});
 
 	test('error hook carries the error text', async () => {

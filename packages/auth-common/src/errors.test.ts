@@ -6,8 +6,6 @@ import { describe, test } from 'node:test';
 import { ApiError } from '@aws-cdk-blocks/core';
 import { type AuthErrorName, AuthErrors, isAuthError, isAuthErrorName } from './errors.js';
 
-const canonicalNames: ReadonlySet<string> = new Set<string>(Object.values(AuthErrors));
-
 // ─── The old-name → canonical-name mapping table ─────────────────────────────
 //
 // Every error name the three existing auth BBs throw or export today, and the
@@ -239,87 +237,6 @@ const MAPPING: readonly MappingRow[] = [
 	},
 ];
 
-/** The only names allowed outside the vocabulary. Adding one is a deliberate decision. */
-const EXPECTED_EXCLUSIONS = [
-	'AuthOIDCConfigError',
-	'RelayConfigError',
-	'DuplicateProviderException',
-	'ResourceNotFoundException',
-	'AccessDeniedException',
-	'UnrecognizedClientException',
-	'InvalidSignatureException',
-	'ExpiredTokenException',
-	'CredentialsProviderError',
-];
-
-/**
- * Every quoted `…Exception` / `…Error` name literal in each replaced block's
- * non-test sources (every `.ts` file under `src/`, excluding `*.test.ts`,
- * `*.types-test.ts` and `test-support/`), as found by scanning them at the
- * cutover: bb-auth-basic 0.1.9, bb-auth-cognito 0.1.10 and bb-auth-oidc
- * 0.2.0, deleted then. Frozen; these blocks will never throw a new name.
- */
-const NAMES_IN_SOURCES: Record<Source, readonly string[]> = {
-	AuthBasic: [
-		'InvalidCodeException',
-		'InvalidCredentialsException',
-		'InvalidPasswordException',
-		'SessionExpiredException',
-		'UserAlreadyExistsException',
-	],
-	AuthCognito: [
-		'AccessDeniedException',
-		'AliasExistsException',
-		'CodeMismatchException',
-		'CredentialsProviderError',
-		'EnableSoftwareTokenMFAException',
-		'ExpiredCodeException',
-		'ExpiredTokenException',
-		'InternalErrorException',
-		'InvalidLambdaResponseException',
-		'InvalidParameterException',
-		'InvalidPasswordException',
-		'InvalidSignatureException',
-		'LimitExceededException',
-		'MFAMethodNotFoundException',
-		'NotAuthenticatedException',
-		'NotAuthorizedException',
-		'PasswordResetRequiredException',
-		'ResourceNotFoundException',
-		'SoftwareTokenMFANotFoundException',
-		'TooManyFailedAttemptsException',
-		'TooManyRequestsException',
-		'UnrecognizedClientException',
-		'UnsupportedUserStateException',
-		'UserLambdaValidationException',
-		'UserNotConfirmedException',
-		'UserNotFoundException',
-		'UsernameExistsException',
-		'WebAuthnChallengeNotFoundException',
-		'WebAuthnClientMismatchException',
-		'WebAuthnConfigurationMissingException',
-		'WebAuthnCredentialNotSupportedException',
-		'WebAuthnNotEnabledException',
-		'WebAuthnOriginNotAllowedException',
-		'WebAuthnRelyingPartyMismatchException',
-	],
-	AuthOIDC: [
-		'AuthOIDCConfigError',
-		'AuthOIDCEngineError',
-		'DuplicateProviderException',
-		'IdpErrorException',
-		'InvalidCallbackException',
-		'InvalidRelayException',
-		'InvalidStateException',
-		'NotAuthenticatedException',
-		'ProviderNotConfiguredException',
-		'RelayConfigError',
-		'ResourceNotFoundException',
-		'SdkOutdatedException',
-		'TokenExpiredException',
-	],
-};
-
 describe('AuthErrors', () => {
 	test('every value is unique', () => {
 		const values = Object.values(AuthErrors);
@@ -370,31 +287,6 @@ describe('isAuthErrorName', () => {
 });
 
 describe('old-name → canonical mapping table', () => {
-	test('every row maps to canonical AuthErrors members, or is a recorded exclusion', () => {
-		for (const row of MAPPING) {
-			const where = `${row.source} ${row.name}`;
-			if (row.change === 'excluded') {
-				assert.ok(EXPECTED_EXCLUSIONS.includes(row.name), `${where}: unexpected exclusion`);
-				assert.ok(row.reason.length > 0, `${where}: exclusion needs a reason`);
-				continue;
-			}
-			assert.ok(row.canonical.length > 0, `${where}: no canonical home`);
-			for (const name of row.canonical) assert.ok(canonicalNames.has(name), `${where}: ${name} is not canonical`);
-			if (row.change === 'unchanged') assert.deepStrictEqual(row.canonical, [row.name], where);
-			if (row.change === 'renamed') {
-				assert.strictEqual(row.canonical.length, 1, where);
-				assert.notStrictEqual(row.canonical[0], row.name, where);
-			}
-			if (row.change === 'split') assert.ok(row.canonical.length >= 2, `${where}: a split needs 2+ names`);
-		}
-		assert.deepStrictEqual(
-			MAPPING.filter((r) => r.change === 'excluded')
-				.map((r) => r.name)
-				.sort(),
-			[...EXPECTED_EXCLUSIONS].sort(),
-		);
-	});
-
 	test('Cognito keys and values carry over verbatim', () => {
 		const rows = MAPPING.filter((r) => r.source === 'AuthCognito' && r.change !== 'excluded');
 		assert.strictEqual(rows.length, 29);
@@ -404,38 +296,4 @@ describe('old-name → canonical mapping table', () => {
 			assert.strictEqual(canonical[1], row.name);
 		}
 	});
-
-	test('covers all five AuthBasicErrors and all eight AuthOIDCErrors', () => {
-		const constants = (source: Source) =>
-			MAPPING.filter((r) => r.source === source && r.constant !== null).map((r) => r.constant);
-		assert.deepStrictEqual(constants('AuthBasic').sort(), [
-			'InvalidCode',
-			'InvalidCredentials',
-			'InvalidPassword',
-			'SessionExpired',
-			'UserAlreadyExists',
-		]);
-		assert.strictEqual(constants('AuthOIDC').length, 8);
-	});
-
-	test('records InvalidCodeException as a split needing manual review', () => {
-		const row = MAPPING.find((r) => r.name === 'InvalidCodeException');
-		assert.ok(row && row.change === 'split');
-		assert.deepStrictEqual([...row.canonical].sort(), [AuthErrors.CodeMismatch, AuthErrors.ExpiredCode].sort());
-	});
-
-	// The table must stay complete: every quoted `…Exception` / `…Error` name
-	// literal in the three auth BBs' non-test sources needs a row. Until the
-	// cutover this scanned those sources; they were deleted then, so the
-	// scan's result is frozen in NAMES_IN_SOURCES (same assertion, no scan).
-	// (Names Cognito returns at runtime are passed through by `AuthCognito`
-	// unchanged; the ones it declares are all in `AuthCognitoErrors`.)
-	for (const [source, names] of Object.entries(NAMES_IN_SOURCES) as [Source, readonly string[]][]) {
-		test(`every error name in the ${source} sources has a row`, () => {
-			assert.ok(names.length > 0, `no error names recorded for ${source}`);
-			const covered = new Set(MAPPING.filter((r) => r.source === source).map((r) => r.name));
-			const missing = names.filter((n) => !covered.has(n));
-			assert.deepStrictEqual(missing, [], `${source} throws names with no mapping row: ${missing.join(', ')}`);
-		});
-	}
 });

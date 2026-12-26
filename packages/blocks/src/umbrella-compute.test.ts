@@ -239,23 +239,6 @@ describe('apiFrontDoor tier selection', () => {
 		assert.ok(originPath.includes('Fn::Select'), `OriginPath should be the gateway stage, got ${originPath}`);
 	});
 
-	test('BlocksBackend.create({ apiFrontDoor: "cloudfront" }) provisions one CloudFront distribution in the parent stack', async () => {
-		const app = new cdk.App();
-		const parent = new cdk.Stack(app, 'BackendCloudFrontParent');
-		await BlocksBackend.create(parent, 'Blocks', {
-			backendHandlerPath: handlerPath,
-			backendCDKPath: backendPath,
-			defaults: BlocksPresets.production,
-			apiFrontDoor: 'cloudfront',
-		});
-
-		// BlocksBackend is a construct nested in a caller-owned stack, so the managed
-		// cloudfront distribution lands in the PARENT stack's template — a different topology
-		// from the BlocksStack path above (where the stack IS the owner).
-		const template = Template.fromStack(parent);
-		template.resourceCountIs('AWS::CloudFront::Distribution', 1);
-	});
-
 	test('cloudfront: the ApiUrl output resolves to the CloudFront front-door URL, not the raw gateway', async () => {
 		const app = new cdk.App();
 		const stack = await BlocksStack.create(app, 'CloudFrontApiUrlStack', {

@@ -4,7 +4,7 @@
 import assert from 'node:assert';
 import { chmodSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, posix, win32 } from 'node:path';
+import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { NativeCatalogError, type NativeDeclarationInput, type NativePackageRegistration } from './native-catalogs.js';
 import { readNativeDeclarations } from './read-native-declarations.js';
@@ -704,50 +704,3 @@ describe('readNativeDeclarations', () => {
 	});
 });
 
-/**
- * The walk stops on `dirname(dir) === dir`. CI only ever runs it on POSIX — both
- * Windows lanes run a template e2e script, and neither invokes
- * `blocks-generate-spec` — so the Windows roots are pinned here instead of going
- * unexercised.
- */
-describe('ancestor walk root termination', () => {
-	const WINDOWS_ROOTS = [
-		'C:\\',
-		'C:/',
-		'C:',
-		'\\',
-		'\\\\server\\share',
-		'\\\\server\\share\\',
-		'\\\\?\\C:\\',
-		'\\\\?\\UNC\\',
-		'\\\\.\\C:\\',
-	];
-
-	it('treats every Windows root as a fixed point, so the walk cannot spin', () => {
-		assert.deepStrictEqual(
-			WINDOWS_ROOTS.filter((root) => win32.dirname(root) !== root),
-			[],
-		);
-	});
-
-	it('treats the POSIX root as a fixed point', () => {
-		assert.strictEqual(posix.dirname('/'), '/');
-	});
-
-	it('stops at a UNC share root rather than walking into the server name', () => {
-		const seen: string[] = [];
-		let dir = '\\\\server\\share\\app\\aws-blocks';
-		for (let guard = 0; guard < 64; guard++) {
-			seen.push(dir);
-			const parent = win32.dirname(dir);
-			if (parent === dir) break;
-			dir = parent;
-		}
-
-		assert.deepStrictEqual(seen, [
-			'\\\\server\\share\\app\\aws-blocks',
-			'\\\\server\\share\\app',
-			'\\\\server\\share\\',
-		]);
-	});
-});

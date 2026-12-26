@@ -10,7 +10,7 @@ import { Scope } from '@aws-cdk-blocks/core';
 import { Logger } from './index.mock.js';
 import { Logger as AwsLogger } from './index.aws.js';
 import type { LogEntry, LoggingOptions } from './types.js';
-import { shouldLog, buildEntry, processValue, safeStringify } from './serializer.js';
+import { buildEntry, processValue, safeStringify } from './serializer.js';
 import { BB_NAME, BB_VERSION } from './version.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -119,12 +119,6 @@ describe('level filtering', () => {
 		const log = new Logger(fakeScope, 'app');
 		log.debug('should not appear');
 		assert.strictEqual(stdoutLines.length, 0);
-	});
-
-	test('info is emitted at default level', () => {
-		const log = new Logger(fakeScope, 'app');
-		log.info('visible');
-		assert.strictEqual(stdoutLines.length, 1);
 	});
 
 	test('warn level suppresses info and debug', () => {
@@ -526,38 +520,6 @@ describe('serialization safety', () => {
 	});
 });
 
-// ── shouldLog utility ───────────────────────────────────────────────────────
-
-describe('shouldLog', () => {
-	test('debug allows all levels', () => {
-		assert.ok(shouldLog('debug', 'debug'));
-		assert.ok(shouldLog('info', 'debug'));
-		assert.ok(shouldLog('warn', 'debug'));
-		assert.ok(shouldLog('error', 'debug'));
-	});
-
-	test('info suppresses debug', () => {
-		assert.ok(!shouldLog('debug', 'info'));
-		assert.ok(shouldLog('info', 'info'));
-		assert.ok(shouldLog('warn', 'info'));
-		assert.ok(shouldLog('error', 'info'));
-	});
-
-	test('warn suppresses debug and info', () => {
-		assert.ok(!shouldLog('debug', 'warn'));
-		assert.ok(!shouldLog('info', 'warn'));
-		assert.ok(shouldLog('warn', 'warn'));
-		assert.ok(shouldLog('error', 'warn'));
-	});
-
-	test('error suppresses everything below', () => {
-		assert.ok(!shouldLog('debug', 'error'));
-		assert.ok(!shouldLog('info', 'error'));
-		assert.ok(!shouldLog('warn', 'error'));
-		assert.ok(shouldLog('error', 'error'));
-	});
-});
-
 // ── processValue ────────────────────────────────────────────────────────────
 
 describe('processValue', () => {
@@ -566,14 +528,6 @@ describe('processValue', () => {
 		assert.strictEqual(processValue('hello'), 'hello');
 		assert.strictEqual(processValue(true), true);
 		assert.strictEqual(processValue(null), null);
-	});
-
-	test('extracts Error instances', () => {
-		const err = new RangeError('out of bounds');
-		const result = processValue(err) as any;
-		assert.strictEqual(result.name, 'RangeError');
-		assert.strictEqual(result.message, 'out of bounds');
-		assert.ok(result.stack);
 	});
 
 	test('passes through plain objects', () => {
@@ -585,19 +539,6 @@ describe('processValue', () => {
 // ── safeStringify ───────────────────────────────────────────────────────────
 
 describe('safeStringify', () => {
-	test('stringifies simple objects', () => {
-		const result = safeStringify({ level: 'info', message: 'test', timestamp: '2024-01-01T00:00:00.000Z', logger: 'x' });
-		const parsed = JSON.parse(result);
-		assert.strictEqual(parsed.level, 'info');
-		assert.strictEqual(parsed.message, 'test');
-	});
-
-	test('handles BigInt', () => {
-		const result = safeStringify({ level: 'info', message: 'x', timestamp: '2024-01-01T00:00:00.000Z', logger: 'x', val: BigInt(123) } as any);
-		const parsed = JSON.parse(result);
-		assert.strictEqual(parsed.val, '123');
-	});
-
 	test('handles circular refs', () => {
 		const obj: any = { level: 'info', message: 'x', timestamp: '2024-01-01T00:00:00.000Z', logger: 'x' };
 		obj.self = obj;

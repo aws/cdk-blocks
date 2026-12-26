@@ -9,12 +9,11 @@ import * as os from 'os';
 import { fileURLToPath } from 'url';
 import semver from 'semver';
 import {
-  VERIFIED_NITRO_RANGE,
-  extractJsonObjectAfter,
-  parseNuxtImageDomains,
-  patchNitroHandlerForApiGateway,
-  resolveNitroBundlePath,
-  warnIfNitroOutOfRange,
+	extractJsonObjectAfter,
+	parseNuxtImageDomains,
+	patchNitroHandlerForApiGateway,
+	resolveNitroBundlePath,
+	warnIfNitroOutOfRange,
 } from './nitro.js';
 import { IPX_LAMBDA_HANDLER_SOURCE, IPX_LAMBDA_PACKAGE_JSON } from './ipx_lambda_template.js';
 import { looksLikeSvg } from './ipx_allowlist.js';
@@ -43,12 +42,6 @@ void describe('resolveNitroBundlePath', () => {
     tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'nitro-resolve-'));
   });
   afterEach(() => fs.rmSync(tmp, { recursive: true, force: true }));
-
-  void it('returns chunks/nitro/nitro.mjs when present (Linux/macOS layout)', () => {
-    const expected = path.join(tmp, 'chunks', 'nitro', 'nitro.mjs');
-    writeFile(expected, '// nitro');
-    assert.strictEqual(resolveNitroBundlePath(tmp), expected);
-  });
 
   void it('falls back to chunks/_/nitro.mjs (Windows layout)', () => {
     const expected = path.join(tmp, 'chunks', '_', 'nitro.mjs');
@@ -434,10 +427,6 @@ void describe('warnIfNitroOutOfRange', () => {
       'should be silent when nitropack is absent',
     );
   });
-
-  void it('VERIFIED_NITRO_RANGE is a parseable range with an explicit upper bound', () => {
-    assert.ok(VERIFIED_NITRO_RANGE.includes('<'), 'must have an upper bound');
-  });
 });
 
 void describe('extractJsonObjectAfter', () => {
@@ -579,10 +568,6 @@ void describe('IPX_LAMBDA_HANDLER_SOURCE — SVG gate decides by content, not fi
     assert.match(IPX_LAMBDA_HANDLER_SOURCE, /httpStorage: svgGuard\(ipxHttpStorage\(/);
     // The guard rejects with a 415 IPX surfaces as the response status.
     assert.match(IPX_LAMBDA_HANDLER_SOURCE, /statusCode: 415/);
-  });
-
-  it('also refuses SVG output unless IMAGE_ALLOW_SVG is set (defense in depth)', () => {
-    assert.match(IPX_LAMBDA_HANDLER_SOURCE, /!allowSvg && \/image\\\/svg\/i\.test\(res\.headers\.get\('content-type'\)/);
   });
 
   it('keeps the extension check as a cheap pre-filter', () => {

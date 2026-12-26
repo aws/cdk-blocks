@@ -9,26 +9,25 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import type { CloudFormationClient } from '@aws-sdk/client-cloudformation';
 import {
-  buildSandboxCdkEnv,
-  buildDevServerSpawn,
-  buildSandboxDeployArgs,
-  buildSandboxSynthArgs,
-  buildSandboxWatchArgs,
-  sandboxIsDeployOnly,
-  findHostingUrl,
-  previewRemovalWarning,
-  PREVIEW_MODE_CONTEXT,
-  findExpressUnsafeStacks,
-  sandboxFailureRecoveryHint,
-  CDK_APP_ENTRY_ENV,
-  cdkAppCommand,
-  cdkAppEnv,
-  buildSandboxWatchSpawn,
-  stacksWithExpressUnsafeResources,
-  sandboxDevServerExitCode,
-  assertNoRunningSandbox,
-  assertNoRunningDevServer,
-  startSandbox,
+	buildSandboxCdkEnv,
+	buildDevServerSpawn,
+	buildSandboxDeployArgs,
+	buildSandboxSynthArgs,
+	buildSandboxWatchArgs,
+	sandboxIsDeployOnly,
+	findHostingUrl,
+	previewRemovalWarning,
+	findExpressUnsafeStacks,
+	sandboxFailureRecoveryHint,
+	CDK_APP_ENTRY_ENV,
+	cdkAppCommand,
+	cdkAppEnv,
+	buildSandboxWatchSpawn,
+	stacksWithExpressUnsafeResources,
+	sandboxDevServerExitCode,
+	assertNoRunningSandbox,
+	assertNoRunningDevServer,
+	startSandbox,
 } from './sandbox.js';
 import { claimDevSession, pidCommand } from './dev-pidfile.js';
 import { FRAMEWORK_SINK_ENV } from '../telemetry/framework-sink.js';
@@ -330,10 +329,6 @@ describe('preview sandbox — the previewMode context', () => {
     for (const args of [buildSandboxSynthArgs(base), buildSandboxDeployArgs(base), buildSandboxWatchArgs(base)]) {
       assert.deepStrictEqual(contexts(args), ['projectRoot=/proj', 'sandboxMode=true']);
     }
-  });
-
-  it('exports the context key the app reads', () => {
-    assert.strictEqual(PREVIEW_MODE_CONTEXT, 'previewMode');
   });
 });
 

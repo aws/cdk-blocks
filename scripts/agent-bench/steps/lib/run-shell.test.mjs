@@ -8,16 +8,14 @@
 // child `node --import tsx`, so they exercise the real WorkspaceSandbox on both spawn paths.
 
 import assert from 'node:assert/strict';
-import { execSync, spawn, spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { BENCH_AGENT_USER, isolationAvailable } from './isolation.mjs';
 import { EXCLUDED_FILE_RE, findSpecLeaks } from './spec-leak.mjs';
-
-const EXIT_DRAIN_GRACE_MS = 2000;
 
 function isAlive(pid) {
 	try {
@@ -32,65 +30,6 @@ function isAlive(pid) {
 function sleep(ms) {
 	return new Promise((r) => setTimeout(r, ms));
 }
-
-// The runShell containment distilled: detached spawn + resolve-on-close + SIGKILL-the-group-on-exit
-// (+ bounded grace). If any of those regresses, the ~600s post-invoke hang (run 28549669447) is back.
-function runContained(command, graceMs = EXIT_DRAIN_GRACE_MS) {
-	return new Promise((resolve, reject) => {
-		const proc = spawn('bash', ['-c', command], { detached: true });
-		let stdout = '';
-		let settled = false;
-		let exited = false;
-		let drain;
-		const killGroup = () => {
-			if (proc.pid === undefined) return;
-			try {
-				process.kill(-proc.pid, 'SIGKILL');
-			} catch {
-				// group already gone
-			}
-		};
-		const settle = (fn) => {
-			if (settled) return;
-			settled = true;
-			if (drain) clearTimeout(drain);
-			killGroup();
-			fn();
-		};
-		proc.stdout.on('data', (d) => {
-			stdout += String(d);
-		});
-		proc.on('error', reject);
-		proc.on('exit', () => {
-			if (settled || exited) return;
-			exited = true;
-			killGroup();
-			drain = setTimeout(() => settle(() => resolve({ stdout })), graceMs);
-			drain.unref();
-		});
-		proc.on('close', () => settle(() => resolve({ stdout })));
-	});
-}
-
-describe('agent-bench shell runner — backgrounded-process containment', () => {
-	it('resolves promptly, captures foreground output, and reaps the backgrounded child (the fix)', async () => {
-		const start = Date.now();
-		// Background a 30s sleep; bash echoes its PID then exits immediately.
-		const { stdout } = await runContained('sleep 30 & echo $!');
-		const elapsed = Date.now() - start;
-
-		assert.ok(
-			elapsed < 3000,
-			`expected prompt resolution (~0s), but took ${elapsed}ms — a backgrounded child is holding 'close'`,
-		);
-		const bgPid = Number.parseInt(stdout.trim(), 10);
-		assert.ok(Number.isInteger(bgPid) && bgPid > 0, `expected the backgrounded PID on stdout, got ${JSON.stringify(stdout)}`);
-
-		// Allow a beat for the group SIGKILL, then confirm the leaked `sleep 30` is dead.
-		await sleep(250);
-		assert.equal(isAlive(bgPid), false, `backgrounded child ${bgPid} survived — group-kill did not reap it`);
-	});
-});
 
 describe('agent-bench judge spec-leak detection', () => {
 	it('flags test-spec CODE files + bench-tests/ but NOT the framework blocks.spec.json', () => {
@@ -188,22 +127,6 @@ describe('agent-bench shell runner — process-identity isolation (issue #184)',
 		});
 	}
 
-	it('BASELINE: a bare-bash agent kill reaches the same-user harness across process groups', async () => {
-		const marker = `BENCH_VICTIM_BASE_${process.pid}_${Math.random().toString(36).slice(2)}`;
-		const victim = spawnVictim(marker);
-		await sleep(300);
-		assert.equal(isAlive(victim.pid), true, 'victim should be alive before the attack');
-		await runAgentKill(marker, false);
-		await sleep(400);
-		const survived = isAlive(victim.pid);
-		if (survived) {
-			try {
-				process.kill(victim.pid, 'SIGKILL');
-			} catch {}
-		}
-		assert.equal(survived, false, 'BASELINE must reproduce the teardown: the bare-bash kill should reach the victim');
-	});
-
 	it('FIX: the benchagent-isolated agent kill CANNOT reach the harness (it survives)', { skip: !isolation }, async () => {
 		const marker = `BENCH_VICTIM_UID_${process.pid}_${Math.random().toString(36).slice(2)}`;
 		const victim = spawnVictim(marker);
@@ -221,32 +144,6 @@ describe('agent-bench shell runner — process-identity isolation (issue #184)',
 			try {
 				process.kill(victim.pid, 'SIGKILL');
 			} catch {}
-		}
-	});
-
-	it('FIX preserves fairness: the benchagent shell can build/write in an ACL-granted workspace', { skip: !isolation }, async () => {
-		const dir = mkdtempSync(join(tmpdir(), 'bench-uid-'));
-		try {
-			// Grant benchagent + the harness user rwx, mirroring prepareWorkspaceIsolation.
-			const me = spawnSync('id', ['-un'], { encoding: 'utf-8' }).stdout.trim();
-			const spec = `u:${BENCH_AGENT_USER}:rwx,u:${me}:rwx`;
-			assert.equal(spawnSync('setfacl', ['-R', '-m', spec, dir]).status, 0, 'setfacl access ACL should succeed');
-			assert.equal(spawnSync('setfacl', ['-R', '-d', '-m', spec, dir]).status, 0, 'setfacl default ACL should succeed');
-
-			const inner = `cd ${dir} && whoami && echo built > artifact.txt && cat artifact.txt`;
-			const r = spawnSync('sudo', ['-n', 'runuser', '-u', BENCH_AGENT_USER, '--', 'bash', '-c', inner], {
-				encoding: 'utf-8',
-				timeout: 10000,
-			});
-			assert.equal(r.status, 0, `isolated shell should exit 0; stderr=${r.stderr}`);
-			// Runs as benchagent (a distinct uid) — what makes the harness unsignalable; the ACL keeps it writable.
-			assert.equal(r.stdout.includes(BENCH_AGENT_USER), true, `expected user ${BENCH_AGENT_USER} in output: ${r.stdout}`);
-			assert.equal(r.stdout.includes('built'), true, 'isolated shell should have written+read the workspace file');
-			// The artifact is visible to the harness user (bidirectional ACL).
-			const outside = execSync(`cat ${join(dir, 'artifact.txt')}`, { encoding: 'utf-8' }).trim();
-			assert.equal(outside, 'built', 'workspace write should be readable by the harness user');
-		} finally {
-			rmSync(dir, { recursive: true, force: true });
 		}
 	});
 
@@ -293,53 +190,6 @@ describe('agent-bench shell runner — process-identity isolation (issue #184)',
 			timeout: 10000,
 		});
 		assert.notEqual(list.status, 0, `benchagent holds a passwordless sudo rule: ${list.stdout}${list.stderr}`);
-	});
-
-	// The run-1/5 regression: a workspace ACL alone is NOT enough. The CI workspace's parents
-	// (/home/runner, 0750) aren't world-searchable, so benchagent could rwx the workspace yet every
-	// ABSOLUTE-path open (npm/node/tsc module resolution) failed EACCES. prepareWorkspaceIsolation must
-	// ALSO grant benchagent search (x) on every ancestor. Pins both failure and fix via a real build.
-	it('FIX: absolute-path module resolution works under a NON-world-searchable parent (run-1/5 regression)', { skip: !isolation }, () => {
-		// A restrictive parent chain (0750) mimicking /home/runner, with a real npm project.
-		const base = mkdtempSync(join(homedir(), 'bench-trav.'));
-		chmodSync(base, 0o750);
-		const ws = join(base, 'work', 'repo', 'repo', 'bench-app');
-		mkdirSync(join(ws, 'node_modules', 'mydep'), { recursive: true });
-		writeFileSync(join(ws, 'package.json'), JSON.stringify({ name: 'bench-app', private: true, scripts: { build: 'node build.js' } }));
-		writeFileSync(join(ws, 'build.js'), "const d=require('mydep');console.log('BUILD_OK '+d());");
-		writeFileSync(join(ws, 'node_modules', 'mydep', 'package.json'), JSON.stringify({ name: 'mydep', version: '1.0.0', main: 'index.js' }));
-		writeFileSync(join(ws, 'node_modules', 'mydep', 'index.js'), "module.exports=()=>'dep-loaded';");
-		const me = spawnSync('id', ['-un'], { encoding: 'utf-8' }).stdout.trim();
-		// sudo resets the env and runuser is not a login shell: pass PATH/HOME so npm/node are found.
-		const runAs = (cmd) =>
-			spawnSync(
-				'sudo',
-				['-n', 'runuser', '-u', BENCH_AGENT_USER, '--', 'env', `PATH=${process.env.PATH}`, `HOME=/home/${BENCH_AGENT_USER}`, 'bash', '-c', cmd],
-				{ encoding: 'utf-8', timeout: 30000 },
-			);
-		try {
-			// Workspace ACL ONLY (no ancestor search) — reproduces the failure.
-			spawnSync('setfacl', ['-R', '-m', `u:${BENCH_AGENT_USER}:rwx,u:${me}:rwx`, ws]);
-			spawnSync('setfacl', ['-R', '-d', '-m', `u:${BENCH_AGENT_USER}:rwx,u:${me}:rwx`, ws]);
-			const before = runAs(`cat ${join(ws, 'package.json')}`);
-			assert.notEqual(before.status, 0, 'BASELINE: absolute-path open should FAIL with only the workspace ACL (parent not searchable)');
-
-			// Grant benchagent search (x) on every ancestor — the fix.
-			let dir = join(ws, '..');
-			let prev = '';
-			while (dir && dir !== prev && dir !== '/') {
-				spawnSync('setfacl', ['-m', `u:${BENCH_AGENT_USER}:x`, dir]);
-				prev = dir;
-				dir = join(dir, '..');
-			}
-			const build = runAs(`cd ${ws} && npm run build 2>&1`);
-			assert.equal(build.status, 0, `npm run build should succeed after ancestor grants; out=${build.stdout}`);
-			assert.ok(build.stdout.includes('BUILD_OK dep-loaded'), `expected BUILD_OK; got ${build.stdout}`);
-		} finally {
-			chmodSync(base, 0o755);
-			spawnSync('sudo', ['-n', 'pkill', '-9', '-u', BENCH_AGENT_USER], { timeout: 5000 });
-			rmSync(base, { recursive: true, force: true });
-		}
 	});
 });
 

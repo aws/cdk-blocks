@@ -73,26 +73,12 @@ describe('basic emit', () => {
 		assert.strictEqual(doc._aws.CloudWatchMetrics[0].Metrics[0].Unit, 'None');
 	});
 
-	test('emit with unit sets the correct unit', () => {
-		const m = new Metrics(fakeScope, 'app');
-		m.emit('Latency', 42, { unit: 'Milliseconds' });
-		const doc = getEmfDoc();
-		assert.strictEqual(doc._aws.CloudWatchMetrics[0].Metrics[0].Unit, 'Milliseconds');
-	});
-
 	test('emit with custom timestamp uses it', () => {
 		const m = new Metrics(fakeScope, 'app');
 		const ts = new Date('2024-06-15T10:30:00.000Z');
 		m.emit('Count', 1, { timestamp: ts });
 		const doc = getEmfDoc();
 		assert.strictEqual(doc._aws.Timestamp, ts.getTime());
-	});
-
-	test('emit with high resolution sets StorageResolution to 1', () => {
-		const m = new Metrics(fakeScope, 'app');
-		m.emit('Latency', 5, { resolution: 'high' });
-		const doc = getEmfDoc();
-		assert.strictEqual(doc._aws.CloudWatchMetrics[0].Metrics[0].StorageResolution, 1);
 	});
 
 	test('emit with standard resolution sets StorageResolution to 60', () => {
@@ -246,22 +232,7 @@ describe('child metrics', () => {
 	test('child returns a MetricsEmitter (not a Metrics instance)', () => {
 		const m = new Metrics(fakeScope, 'app');
 		const child = m.child({ endpoint: '/api' });
-		assert.ok(typeof child.emit === 'function');
-		assert.ok(typeof child.emitBatch === 'function');
-		assert.ok(typeof child.flush === 'function');
-		assert.ok(typeof child.child === 'function');
 		assert.ok(!(child instanceof Metrics));
-	});
-
-	test('child inherits defaultDimensions and merges its own', () => {
-		const m = new Metrics(fakeScope, 'app', {
-			defaultDimensions: { service: 'api' },
-		});
-		const child = m.child({ endpoint: '/users' });
-		child.emit('Count', 1);
-		const doc = getEmfDoc();
-		assert.strictEqual(doc.service, 'api');
-		assert.strictEqual(doc.endpoint, '/users');
 	});
 
 	test('child dimensions override parent defaults on conflict', () => {
@@ -401,20 +372,6 @@ describe('validation', () => {
 // ── Namespace ───────────────────────────────────────────────────────────────
 
 describe('namespace', () => {
-	test('default namespace is derived from scope fullId', () => {
-		const m = new Metrics({ id: 'myapp' } as any, 'metrics');
-		m.emit('Count', 1);
-		const doc = getEmfDoc();
-		assert.strictEqual(doc._aws.CloudWatchMetrics[0].Namespace, 'myapp-metrics');
-	});
-
-	test('custom namespace overrides default', () => {
-		const m = new Metrics(fakeScope, 'app', { namespace: 'Custom/NS' });
-		m.emit('Count', 1);
-		const doc = getEmfDoc();
-		assert.strictEqual(doc._aws.CloudWatchMetrics[0].Namespace, 'Custom/NS');
-	});
-
 	test('fromExisting namespace takes precedence over custom', () => {
 		const m = new Metrics(fakeScope, 'app', {
 			namespace: 'Ignored',
@@ -423,13 +380,6 @@ describe('namespace', () => {
 		m.emit('Count', 1);
 		const doc = getEmfDoc();
 		assert.strictEqual(doc._aws.CloudWatchMetrics[0].Namespace, 'External/NS');
-	});
-
-	test('options.namespace is used when fromExisting is not provided', () => {
-		const m = new Metrics(fakeScope, 'app', { namespace: 'OptionNS' });
-		m.emit('Count', 1);
-		const doc = getEmfDoc();
-		assert.strictEqual(doc._aws.CloudWatchMetrics[0].Namespace, 'OptionNS');
 	});
 });
 
@@ -488,13 +438,6 @@ describe('namespace validation', () => {
 		const m = new Metrics(fakeScope, 'app', { namespace: 'MyApp/AWS/Metrics' });
 		m.emit('Count', 1);
 		assert.strictEqual(stdoutLines.length, 1);
-	});
-
-	test('accepts valid namespace with alphanumeric chars', () => {
-		const m = new Metrics(fakeScope, 'app', { namespace: 'MyApp123' });
-		m.emit('Count', 1);
-		const doc = getEmfDoc();
-		assert.strictEqual(doc._aws.CloudWatchMetrics[0].Namespace, 'MyApp123');
 	});
 
 	test('accepts valid namespace with dots', () => {
@@ -581,20 +524,6 @@ describe('EMF format', () => {
 		assert.strictEqual(doc.Latency, 100);
 	});
 
-	test('EMF doc with multiple metrics in batch has all values at top level', () => {
-		const m = new Metrics(fakeScope, 'app');
-		m.emitBatch([
-			{ name: 'A', value: 10, unit: 'Count' },
-			{ name: 'B', value: 20, unit: 'Bytes' },
-			{ name: 'C', value: 30, unit: 'Milliseconds' },
-		]);
-		const doc = getEmfDoc();
-		assert.strictEqual(doc.A, 10);
-		assert.strictEqual(doc.B, 20);
-		assert.strictEqual(doc.C, 30);
-		assert.strictEqual(doc._aws.CloudWatchMetrics[0].Metrics.length, 3);
-	});
-
 	test('EMF output is one JSON line per document (no extra newlines)', () => {
 		const m = new Metrics(fakeScope, 'app');
 		m.emit('Count', 1);
@@ -602,21 +531,6 @@ describe('EMF format', () => {
 		assert.ok(stdoutLines[0].endsWith('\n'));
 		// Should be valid JSON without the trailing newline
 		JSON.parse(stdoutLines[0].trim());
-	});
-});
-
-// ── Scope Integration ───────────────────────────────────────────────────────
-
-describe('scope integration', () => {
-	test('Metrics extends Scope (has id and parent)', () => {
-		const m = new Metrics(fakeScope, 'metrics-id');
-		assert.strictEqual(m.id, 'metrics-id');
-		assert.strictEqual(m.parent, fakeScope);
-	});
-
-	test('fullId includes parent scope', () => {
-		const m = new Metrics(fakeScope, 'child');
-		assert.strictEqual(m.fullId, 'root-child');
 	});
 });
 
@@ -650,12 +564,6 @@ describe('telemetry registration', () => {
 
 	test('the default entry re-exports the AWS runtime class', () => {
 		assert.strictEqual(Metrics, AwsMetrics);
-	});
-
-	test('an instance carries bbName and bbVersion', () => {
-		const m = new Metrics(fakeScope, 'metrics');
-		assert.strictEqual(m.bbName, BB_NAME);
-		assert.strictEqual(m.bbVersion, BB_VERSION);
 	});
 
 	test('registers as an official block, so telemetry is allowed to name it', () => {

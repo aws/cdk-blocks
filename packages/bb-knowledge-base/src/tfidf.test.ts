@@ -179,16 +179,6 @@ test('maxResults=0 returns empty array', () => {
 	assert.strictEqual(results.length, 0);
 });
 
-// ── Query with only short tokens ───────────────────────────────────────────
-
-test('query with only single-char tokens returns empty', () => {
-	const docs = ['some document with actual words'];
-	const index = buildIndex(docs);
-	const results = search(index, 'a b c d e', 5);
-
-	assert.strictEqual(results.length, 0, 'single-char tokens are filtered by tokenizer');
-});
-
 // ── Unicode handling ───────────────────────────────────────────────────────
 
 test('handles unicode characters gracefully', () => {

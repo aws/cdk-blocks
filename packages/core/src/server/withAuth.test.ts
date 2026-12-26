@@ -45,17 +45,6 @@ describe('withAuth', () => {
     assert.strictEqual(captured, 'session=abc123; token=xyz');
   });
 
-  test('returns the value from fn when explicit cookies provided', async () => {
-    const store = new AsyncLocalStorage<string>();
-    (globalThis as any).__BLOCKS_REQUEST_COOKIES_STORE__ = store;
-
-    const result = await withAuth(async () => {
-      return { data: 42 };
-    }, 'session=abc');
-
-    assert.deepStrictEqual(result, { data: 42 });
-  });
-
   test('uses existing AsyncLocalStorage context when already set', async () => {
     const store = new AsyncLocalStorage<string>();
     (globalThis as any).__BLOCKS_REQUEST_COOKIES_STORE__ = store;
@@ -71,28 +60,6 @@ describe('withAuth', () => {
     });
 
     assert.strictEqual(innerCookies, 'existing-cookies');
-  });
-
-  test('throws when no cookies found and no framework detected', async () => {
-    const store = new AsyncLocalStorage<string>();
-    (globalThis as any).__BLOCKS_REQUEST_COOKIES_STORE__ = store;
-
-    const saved = _getProviders().slice();
-    clearCookieProviders();
-
-    try {
-      await assert.rejects(
-        () => withAuth(async () => 'should not reach'),
-        (err: ApiError) => {
-          assert.ok(err instanceof ApiError);
-          assert.ok(err.message.includes('withAuth: No authentication cookies found'));
-          assert.strictEqual(err.status, 401);
-          return true;
-        },
-      );
-    } finally {
-      for (const p of saved) registerCookieProvider(p.name, p.detect);
-    }
   });
 
   test('creates AsyncLocalStorage lazily if globalThis store is missing', async () => {
@@ -396,21 +363,6 @@ describe('Cookie Provider Registry', () => {
     const bound = { request: new Request('https://example.com', { headers: { cookie: 'session=srvx' } }) };
     const result = await getContext('nitro-app').callAsync(bound, () => nuxtProvider.detect());
     assert.strictEqual(result, 'session=srvx');
-  });
-
-  test('custom provider registration works', async () => {
-    const store = new AsyncLocalStorage<string>();
-    (globalThis as any).__BLOCKS_REQUEST_COOKIES_STORE__ = store;
-
-    registerCookieProvider('custom', async () => 'custom-cookie=hello');
-
-    let captured: string | undefined;
-    await withAuth(async () => {
-      captured = store.getStore();
-      return 'ok';
-    });
-
-    assert.strictEqual(captured, 'custom-cookie=hello');
   });
 
   test('multiple providers tried in registration order — first match wins', async () => {

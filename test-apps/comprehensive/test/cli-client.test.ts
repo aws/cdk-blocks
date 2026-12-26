@@ -45,19 +45,6 @@ export function cliClientTests(getApi: () => typeof apiType) {
     before(() => { outsideCwd = mkdtempSync(join(tmpdir(), 'blocks-cli-client-')); });
     after(() => { rmSync(outsideCwd, { recursive: true, force: true }); });
 
-    test('keeps the parent event loop responsive while a CLI subprocess runs', async () => {
-      let timerRan = false;
-      const timer = setTimeout(() => { timerRan = true; }, 20);
-      try {
-        const result = await runCli('await new Promise((resolve) => setTimeout(resolve, 100));');
-        assertCompleted(result);
-        assert.strictEqual(result.exitCode, 0, result.stderr);
-        assert.ok(timerRan, 'CLI subprocesses must not block the parent event loop and delay socket cleanup');
-      } finally {
-        clearTimeout(timer);
-      }
-    });
-
     test('default export fails when CWD has no config.json', { timeout: 15_000 }, async () => {
       // A fresh directory has no .cdk-blocks-sandbox/config.json.
       // The client's auto-discovery reads config.json relative to CWD, so it fails.

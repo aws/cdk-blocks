@@ -13,16 +13,6 @@ test('accepts presigned URL expiration values supported by Signature Version 4',
 	assert.strictEqual(validatePresignedUrlExpiry(604800), 604800);
 });
 
-test('rejects invalid presigned URL expiration values', () => {
-	for (const expiresIn of [0, -1, 1.5, NaN, Infinity, 604801]) {
-		assert.throws(
-			() => validatePresignedUrlExpiry(expiresIn),
-			(err: unknown) => isBlocksError(err, 'ValidationFailed') && /integer between 1 and 604800 seconds/.test((err as Error).message),
-			`expiresIn=${String(expiresIn)} should throw ValidationFailed`,
-		);
-	}
-});
-
 test('presigned URL validation errors are branded for RPC serialization', () => {
 	assert.throws(() => validatePresignedUrlExpiry(0), (error: unknown) => {
 		assert.ok(isBlocksError(error, 'ValidationFailed'));

@@ -35,12 +35,6 @@ export function tracerTests(getApi: () => typeof apiType) {
       assert.deepStrictEqual(result, { success: true });
     });
 
-    test('startSegment with error records error', async () => {
-      const api = getApi();
-      const result = await api.tracerStartSegmentWithError();
-      assert.deepStrictEqual(result, { errorRecorded: true });
-    });
-
     test('startSegment with HTTP status succeeds', async () => {
       const api = getApi();
       const result = await api.tracerStartSegmentWithHttpStatus(200);

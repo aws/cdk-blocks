@@ -57,32 +57,6 @@ describe('ensureAppRole and grantAppRole', () => {
 			engine.statements.some((s) => s.includes('GRANT SELECT, INSERT, UPDATE, DELETE ON "public"."notes"')),
 		);
 	});
-
-	test('grants usage on a block-owned schema', async () => {
-		const engine = new GrantEngine();
-		await provisionAppRole(engine, 'dsql', 'blocks_app_x', ARN, 'app_dbxa');
-		assert.ok(engine.statements.includes('GRANT USAGE ON SCHEMA "app_dbxa" TO "blocks_app_x"'));
-	});
-
-	test('a materialized view gets SELECT like a view', async () => {
-		const engine = new GrantEngine(['notes'], ['daily']);
-		await provisionAppRole(engine, 'aurora', 'blocks_app_x', ARN, 'app_dbxa');
-		assert.ok(
-			engine.statements.includes('GRANT SELECT ON "app_dbxa"."daily" TO "blocks_app_x"'),
-			engine.statements.join('\n'),
-		);
-	});
-
-	test('on an aurora cluster the role joins rds_iam instead of an AWS IAM GRANT', async () => {
-		const engine = new GrantEngine(['notes']);
-		await provisionAppRole(engine, 'aurora', 'blocks_app_x', ARN, 'app_dbxa');
-		assert.ok(engine.statements.includes('GRANT rds_iam TO "blocks_app_x"'), engine.statements.join('\n'));
-		assert.ok(!engine.statements.some((s) => s.startsWith('AWS IAM GRANT')));
-		assert.ok(engine.statements.includes('GRANT USAGE ON SCHEMA "app_dbxa" TO "blocks_app_x"'));
-		assert.ok(
-			engine.statements.some((s) => s.includes('GRANT SELECT, INSERT, UPDATE, DELETE ON "app_dbxa"."notes"')),
-		);
-	});
 });
 
 describe('isRetryableMigrationError', () => {

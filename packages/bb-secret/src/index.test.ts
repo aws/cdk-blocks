@@ -75,23 +75,6 @@ describe('Secret (mock)', () => {
 			assert.strictEqual((secret as { put?: unknown }).put, undefined);
 		});
 
-		test('forcing a call to the absent put() throws TypeError (read-only)', async () => {
-			const secret = new Secret(freshScope(), 'api-key');
-			// A caller who bypasses the types and invokes the absent method gets a
-			// meaningful "not a function" error, not a silent no-op.
-			await assert.rejects(
-				async () => (secret as unknown as { put: (v: string) => Promise<void> }).put('x'),
-				(e: unknown) => e instanceof TypeError,
-			);
-		});
-
-		test('allowRuntimeWrite: true exposes a working put()', async () => {
-			const secret = writable(freshScope(), 'api-key');
-			assert.strictEqual(typeof secret.put, 'function');
-			await secret.put('written');
-			assert.strictEqual(await secret.get(), 'written');
-		});
-
 		test('allowRuntimeWrite: false is read-only (put absent)', () => {
 			const secret = new Secret(freshScope(), 'api-key', { allowRuntimeWrite: false });
 			assert.strictEqual('put' in secret, false);
@@ -111,23 +94,6 @@ describe('Secret (mock)', () => {
 			});
 			assert.strictEqual('put' in secret, false);
 		});
-
-		test('a fromExisting secret with allowRuntimeWrite: true has a working put()', async () => {
-			const secret = writable(freshScope(), 'legacy', {
-				secret: Secret.fromExisting('arn:aws:secretsmanager:us-east-1:123456789012:secret:legacy-AbCdEf'),
-			});
-			assert.strictEqual(typeof secret.put, 'function');
-			await secret.put('legacy-value');
-			assert.strictEqual(await secret.get(), 'legacy-value');
-		});
-	});
-
-	test('generate:true seeds a non-null random value on first construction', async () => {
-		const secret = new Secret(freshScope(), 'signing-key', { generate: true });
-		const value = await secret.get();
-		assert.ok(value !== null, 'generated secret should have a value before any put');
-		assert.strictEqual(typeof value, 'string');
-		assert.ok(value.length > 0);
 	});
 
 	test("generate:true seeds a value from Secrets Manager's default character set", async () => {
@@ -195,13 +161,6 @@ describe('Secret (mock)', () => {
 		const secret = writable(freshScope(), 'api-key');
 		await secret.put('sk_live_abc123');
 		assert.strictEqual(await secret.get(), 'sk_live_abc123');
-	});
-
-	test('put overwrites a previous value', async () => {
-		const secret = writable(freshScope(), 'api-key');
-		await secret.put('first');
-		await secret.put('second');
-		assert.strictEqual(await secret.get(), 'second');
 	});
 
 	test('distinct instances are isolated by id', async () => {

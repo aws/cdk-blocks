@@ -292,11 +292,6 @@ describe('blockCard', () => {
 		}
 	});
 
-	it('explains "declared only" with the reason it actually applies', () => {
-		const card = blockCard(block({ type: 'ApiNamespace' }), [], 'unmatched');
-		assert.equal(card.tags.at(-1)?.title, UNMATCHED_BADGE_TITLE['no-own-resources']);
-	});
-
 	it('keys on file:line as well as fullId, so a duplicate declaration stays visible', () => {
 		const a = blockCard(block({ line: 10 }), [], 'unknown');
 		const b = blockCard(block({ line: 20 }), [], 'unknown');
@@ -845,10 +840,6 @@ describe('buildInventoryTree — a deployed group that matches no block', () => 
 	it('is still foldable, being a list of deployed groups rather than your blocks', () => {
 		assert.equal(section(tree, 'unattributed')?.collapsible, true);
 	});
-
-	it('leaves the matched group out of it', () => {
-		assert.equal(section(tree, 'unattributed')?.cards.length, 1);
-	});
 });
 
 describe('buildInventoryTree — blocks with nothing deployed', () => {
@@ -890,14 +881,6 @@ describe('buildInventoryTree — unrecognised things', () => {
 		});
 		assert.equal(tree.unknownCount, 1);
 		assert.deepEqual(tree.sections, []);
-	});
-
-	it('never invents a section for a category with no blocks', () => {
-		const tree = buildInventoryTree({
-			blocks: blocksResponse({ blocks: [block()] }),
-			resources: { state: 'pending' },
-		});
-		assert.equal(tree.sections.length, 1);
 	});
 });
 

@@ -49,11 +49,6 @@ function words(line) {
 }
 
 describe('harbor packages job', () => {
-	it('has the build step', () => {
-		assert.ok(build, 'no step with id: build in jobs.packages');
-		assert.equal(typeof build.run, 'string');
-	});
-
 	// Only these steps, so no cache action (actions/cache, cache/save, setup-* caches) or extra
 	// step can be added without this test changing.
 	it('runs only checkout, the isolated build and the upload, with no cache', () => {

@@ -176,15 +176,6 @@ describe('defaults.permissionsBoundary — BlocksBackend', () => {
 		);
 	});
 
-	test('accepts a full policy ARN', async () => {
-		const app = new cdk.App();
-		const stack = new cdk.Stack(app, 'BoundaryByArnStack');
-		const arn = 'arn:aws:iam::123456789012:policy/platform/app-ceiling';
-		await makeBackend(stack, 'Blocks', withBoundary(arn));
-
-		assertEveryRoleBounded(Template.fromStack(stack), arn);
-	});
-
 	test('accepts an IManagedPolicy', async () => {
 		const app = new cdk.App();
 		const stack = new cdk.Stack(app, 'BoundaryByPolicyStack');

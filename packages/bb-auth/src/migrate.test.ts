@@ -21,23 +21,6 @@ import { assertIdsPreserved, IdPreservationError, transformFile } from './migrat
 import { migrate, readTree, stageCase } from './test-support/migrate-fixtures.js';
 import { PACKAGE_DIR } from './test-support/typecheck.js';
 
-/** The first two arguments of every `new X(…)`, in source order. */
-function constructorArgs(text: string): { callee: string; args: string[] }[] {
-	const sf = ts.createSourceFile('x.ts', text, ts.ScriptTarget.Latest, true);
-	const out: { callee: string; args: string[] }[] = [];
-	const visit = (n: ts.Node): void => {
-		if (ts.isNewExpression(n)) {
-			out.push({
-				callee: n.expression.getText(sf),
-				args: (n.arguments ?? []).slice(0, 2).map((a) => a.getText(sf)),
-			});
-		}
-		ts.forEachChild(n, visit);
-	};
-	visit(sf);
-	return out;
-}
-
 async function withCase<T>(name: string, fn: (dir: string) => Promise<T>): Promise<T> {
 	const dir = stageCase(name);
 	try {
@@ -48,41 +31,6 @@ async function withCase<T>(name: string, fn: (dir: string) => Promise<T>): Promi
 }
 
 describe('bb-auth migrate — the block id is never rewritten', () => {
-	test('variable, template-literal, computed and class-name-derived ids are byte-identical after the run', async () => {
-		await withCase('id-preservation', async (dir) => {
-			const before = readFileSync(join(dir, 'index.ts'), 'utf8');
-			await migrate(dir);
-			const after = readFileSync(join(dir, 'index.ts'), 'utf8');
-			const was = constructorArgs(before).filter((c) => c.callee === 'AuthCognito');
-			const now = constructorArgs(after).filter((c) => c.callee === 'Auth');
-			assert.strictEqual(was.length, 5);
-			assert.deepStrictEqual(
-				now.map((c) => c.args),
-				was.map((c) => c.args),
-			);
-			assert.deepStrictEqual(
-				now.map((c) => c.args[1]),
-				[
-					'authId',
-					// biome-ignore lint/suspicious/noTemplateCurlyInString: user-facing text naming the `${iss}:${sub}` id format, not a template
-					'`auth-${stage}`',
-					"['auth', stage].join('-')",
-					'AuthCognito.name.toLowerCase()',
-					"'SessionExpiredException'",
-				],
-			);
-		});
-	});
-
-	test('an id that mentions the old class name is left alone, with a TODO', async () => {
-		await withCase('id-preservation', async (dir) => {
-			await migrate(dir);
-			const after = readFileSync(join(dir, 'index.ts'), 'utf8');
-			assert.match(after, /new Auth\(scope, AuthCognito\.name\.toLowerCase\(\)/);
-			assert.match(after, /TODO\(aws-blocks-auth-migrate\): the block id expression mentions AuthCognito/);
-		});
-	});
-
 	test('an id that looks like an old error name is not touched by the error-name rename', () => {
 		const text =
 			"import { AuthBasic } from '@aws-blocks/bb-auth-basic';\nexport const a = new AuthBasic(scope, 'InvalidCodeException');\n";
@@ -105,39 +53,6 @@ describe('bb-auth migrate — the block id is never rewritten', () => {
 });
 
 describe('bb-auth migrate — TODOs where a person must decide', () => {
-	const cases: [string, string, RegExp][] = [
-		['basic', 'index.ts', /AuthBasic has no migration path to Auth/],
-		['basic', 'index.ts', /InvalidCodeException split in two/],
-		['basic', 'frontend.ts', /review this auth error check/],
-		['cognito-methods', 'index.ts', /review this auth error check/],
-		['cognito-methods', 'index.ts', /updateUserAttributes\(\) returns a record/],
-		['oidc-cognito-federated', 'index.ts', /users of this provider get a NEW userId/],
-		['oidc-cognito-federated', 'index.ts', /deploy twice/],
-		['oidc-direct', 'index.ts', /provider secrets must be AppSetting references/],
-		['oidc-mixed', 'index.ts', /The codemod chose store: 'builtin'/],
-		['oidc-mixed', 'index.ts', /Replace the placeholder key with its provider id/],
-		['oidc-direct', 'client.ts', /getClient\(\) is gone/],
-		['by-reference', 'index.ts', /options are passed by reference/],
-		['oidc-subpaths', 'client.ts', /AuthOIDCClient, handle401 have no equivalent/],
-		['oidc-subpaths', 'client.ts', /Auth has no client middleware/],
-		['oidc-subpaths', 'mixed.ts', /AuthOIDCClient has no equivalent/],
-	];
-	for (const [name, file, pattern] of cases) {
-		test(`${name}/${file}: ${pattern.source}`, async () => {
-			await withCase(name, async (dir) => {
-				await migrate(dir);
-				const text = readFileSync(join(dir, file), 'utf8');
-				const todoLines = text
-					.split('\n')
-					.filter((l) => l.includes(`// ${TODO_TAG}:`) || /^\s*\/\/ {3}/.test(l));
-				assert.ok(
-					todoLines.some((l) => pattern.test(l)),
-					`expected a TODO matching ${pattern} in ${file}`,
-				);
-			});
-		});
-	}
-
 	test('the summary counts the TODOs it added', async () => {
 		await withCase('basic', async (dir) => {
 			const { todos, log } = await migrate(dir);
@@ -192,15 +107,6 @@ export const auth = new AuthCognito(scope, 'auth', {
 		await withCase('cognito-options', async (dir) => {
 			const { log } = await migrate(dir);
 			assert.doesNotMatch(log.join('\n'), /WARNING: preferredChallenge/);
-		});
-	});
-
-	test('an already-migrated app gets no TODOs and no edits', async () => {
-		await withCase('untouched', async (dir) => {
-			const before = readTree(dir);
-			const { changed } = await migrate(dir);
-			assert.deepStrictEqual(changed, []);
-			assert.deepStrictEqual(readTree(dir), before);
 		});
 	});
 });

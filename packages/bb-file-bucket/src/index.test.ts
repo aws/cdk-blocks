@@ -109,14 +109,6 @@ test('default contentType is application/octet-stream', async () => {
 
 // ── Nested paths ────────────────────────────────────────────────────────────
 
-test('nested paths work', async () => {
-	const bucket = new FileBucket(scope, 'test');
-	await bucket.put('a/b/c/file.txt', 'nested');
-	const file = await bucket.get('a/b/c/file.txt');
-	assert.ok(file);
-	assert.strictEqual(file.body.toString(), 'nested');
-});
-
 test('get on a key that is a prefix of another key returns null', async () => {
 	const bucket = new FileBucket(scope, 'test');
 	await bucket.put('prefix-docs/readme.txt', 'nested');

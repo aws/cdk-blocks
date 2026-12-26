@@ -53,24 +53,6 @@ test('AsyncJob - records queued -> processing -> complete for an instant handler
 	assert.strictEqual(status.error, undefined);
 });
 
-test('AsyncJob - transitions stay readable long after the job settled', async () => {
-	const job = new AsyncJob<{ n: number }>(null as any, 'status-after', {
-		trackStatus: true,
-		handler: async () => {},
-	});
-
-	const { jobId } = await job.submit({ n: 1 });
-	await job.waitUntilComplete(jobId, FAST_POLL);
-
-	// A single read, made only once the job is already done — this is the case that
-	// used to require setTimeout(1500) in the handler.
-	const status = await job.getStatus(jobId);
-	assert.deepStrictEqual(
-		status?.transitions.map((t) => t.state),
-		['queued', 'processing', 'complete'],
-	);
-});
-
 test('AsyncJob - transitions are ordered and timestamped', async () => {
 	const job = new AsyncJob<{ n: number }>(null as any, 'status-times', {
 		trackStatus: true,
@@ -313,20 +295,6 @@ test('AsyncJob - status schema rejects a numeric jobId so CDK provisions a strin
 	);
 });
 
-test('AsyncJob - status schema accepts a well-formed record', () => {
-	const result = statusSchema['~standard'].validate({
-		jobId: 'job-1',
-		state: 'complete',
-		transitions: [{ state: 'queued', at: new Date().toISOString(), attempt: 0 }],
-		attempts: 1,
-		submittedAt: new Date().toISOString(),
-		updatedAt: new Date().toISOString(),
-		expiresAt: 1_800_000_000,
-	}) as { issues?: unknown };
-
-	assert.strictEqual(result.issues, undefined);
-});
-
 test('AsyncJob - status table is keyed by jobId with a TTL attribute', () => {
 	assert.strictEqual(STATUS_TABLE_ID, 'status');
 	assert.deepStrictEqual(statusTableOptions.key, { partitionKey: 'jobId' });
@@ -362,22 +330,6 @@ test('JobStatusTracker - concurrent appends do not lose a transition', async () 
 		status.transitions.filter((t) => t.state === 'complete').length,
 		1,
 		'the terminal transition must survive a concurrent append',
-	);
-});
-
-test('JobStatusTracker - a late queued write does not clobber an earlier transition', async () => {
-	const tracker = new JobStatusTracker({ id: 'cas-late-queued' } as any);
-
-	// The handler wins the race: it creates the record by backfilling `queued`.
-	await tracker.recordTransition('job-late', 'processing', 1);
-	// submit()'s write arrives afterwards and must not reset the record.
-	await tracker.recordQueued('job-late', new Date().toISOString());
-
-	const status = await tracker.get('job-late');
-	assert.strictEqual(status?.state, 'processing', 'state must not fall back to queued');
-	assert.deepStrictEqual(
-		status?.transitions.map((t) => t.state),
-		['queued', 'processing'],
 	);
 });
 

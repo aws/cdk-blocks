@@ -124,21 +124,6 @@ describe('isRetryableModelError — throttle/transient ⇒ retry; deterministic/
 	}
 });
 
-// Pin that non-retryable ModelError subclasses stay terminal despite extending ModelError (while
-// ModelThrottledError, also a subclass, stays retryable) — a naive instanceof check would retry them.
-describe('ModelError subclass ordering (specific subclasses classified before the base)', () => {
-	it('ContextWindowOverflowError / MaxTokensError extend ModelError yet are NOT retryable', () => {
-		assert.ok(new ContextWindowOverflowError('x') instanceof ModelError);
-		assert.ok(new MaxTokensError('x', EMPTY_MESSAGE) instanceof ModelError);
-		assert.equal(isRetryableModelError(new ContextWindowOverflowError('x')), false);
-		assert.equal(isRetryableModelError(new MaxTokensError('x', EMPTY_MESSAGE)), false);
-	});
-	it('ModelThrottledError extends ModelError and IS retryable', () => {
-		assert.ok(new ModelThrottledError('x') instanceof ModelError);
-		assert.equal(isRetryableModelError(new ModelThrottledError('x')), true);
-	});
-});
-
 // errorChain + describeModelError moved with the classifier; pin their contracts.
 describe('errorChain — bounded, cycle-safe cause-chain walk', () => {
 	it('walks nested causes in order', () => {

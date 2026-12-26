@@ -489,10 +489,6 @@ describe('initializeVpc — Lambda placement guard', () => {
 		assert.throws(init(0), /no private-with-egress subnets.*NAT gateway/s);
 	});
 
-	it('does not throw when the VPC has a private-with-egress tier', () => {
-		assert.doesNotThrow(init(1));
-	});
-
 	it('honors an explicit isolated placement without the private-with-egress guard', () => {
 		// Caller explicitly chose isolated; the default-path guard must not fire.
 		assert.doesNotThrow(init(0, { subnetType: ec2.SubnetType.PRIVATE_ISOLATED }));

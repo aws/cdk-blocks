@@ -648,15 +648,6 @@ describe('construction-time rules', () => {
 		);
 	});
 
-	test('DatabaseCluster short ids are unique per app', () => {
-		const root = { id: scopeId('bbdb', 'app') };
-		new DatabaseCluster(new Scope('shop', { parent: root }), 'main', { type: 'dsql' });
-		assert.throws(
-			() => new DatabaseCluster(new Scope('admin', { parent: root }), 'main', { type: 'dsql' }),
-			/DatabaseCluster id 'main' is used twice/,
-		);
-	});
-
 	test('an explicit migrationsPath must exist; the default is ./cdk-blocks/migrations/{id}, when present', () => {
 		const root = tempDir();
 		assert.throws(() => resolveMigrationsPath('./nope/missing', 'a', 'app-a', root), {

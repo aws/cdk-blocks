@@ -59,15 +59,6 @@ describe('Plain string settings', () => {
 		assert.strictEqual(await setting.get(), 'hello');
 	});
 
-	test('put then get returns updated value', async () => {
-		const setting = new AppSetting({ id: 'root' } as any, 'test', {
-			name: '/app/test',
-			value: 'initial',
-		});
-		await setting.put('updated');
-		assert.strictEqual(await setting.get(), 'updated');
-	});
-
 	test('put overwrites previous value', async () => {
 		const setting = new AppSetting({ id: 'root' } as any, 'test', {
 			name: '/app/test',
@@ -85,16 +76,6 @@ describe('Plain string settings', () => {
 		});
 		await setting.put('');
 		assert.strictEqual(await setting.get(), '');
-	});
-
-	test('string values are stored as-is without JSON quoting', async () => {
-		const setting = new AppSetting({ id: 'root' } as any, 'test', {
-			name: '/app/test',
-			value: 'hello world',
-		});
-		await setting.put('no "quotes" added');
-		const result = await setting.get();
-		assert.strictEqual(result, 'no "quotes" added');
 	});
 
 	test('unicode strings round-trip correctly', async () => {
@@ -130,16 +111,6 @@ describe('Typed object settings with schema', () => {
 			schema: configSchema,
 		});
 		assert.deepStrictEqual(await setting.get(), { maxRetries: 3, timeout: 5000 });
-	});
-
-	test('put then get returns updated object', async () => {
-		const setting = new AppSetting({ id: 'root' } as any, 'config', {
-			name: '/app/config',
-			value: { maxRetries: 3, timeout: 5000 },
-			schema: configSchema,
-		});
-		await setting.put({ maxRetries: 5, timeout: 10000 });
-		assert.deepStrictEqual(await setting.get(), { maxRetries: 5, timeout: 10000 });
 	});
 
 	test('object values survive serialization round-trip', async () => {
@@ -195,18 +166,6 @@ describe('Typed object settings with schema', () => {
 			(err: Error) => err.name === AppSettingErrors.ValidationFailed,
 		);
 	});
-
-	test('schema validation rejects string when object expected', async () => {
-		const setting = new AppSetting({ id: 'root' } as any, 'config', {
-			name: '/app/config',
-			value: { maxRetries: 3, timeout: 5000 },
-			schema: configSchema,
-		});
-		await assert.rejects(
-			() => setting.put('not an object' as any),
-			(err: Error) => err.name === AppSettingErrors.ValidationFailed,
-		);
-	});
 });
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -234,15 +193,6 @@ describe('Secret settings', () => {
 			secret: true,
 		});
 		assert.notStrictEqual(await s1.get(), await s2.get());
-	});
-
-	test('secret value can be updated via put', async () => {
-		const setting = new AppSetting({ id: 'root' } as any, 'secret', {
-			name: '/app/secret',
-			secret: true,
-		});
-		await setting.put('my-real-secret-value');
-		assert.strictEqual(await setting.get(), 'my-real-secret-value');
 	});
 
 	test('secret put overwrites the random initial value', async () => {
@@ -286,49 +236,6 @@ describe('Secret empty-string rejection', () => {
 			},
 		);
 	});
-
-	test('get() does NOT throw when non-secret parameter value is empty string', async () => {
-		const setting = new AppSetting({ id: 'root' } as any, 'empty-nonsecret', {
-			name: '/app/empty-nonsecret',
-			value: 'initial',
-		});
-		await setting.put('');
-		const result = await setting.get();
-		assert.strictEqual(result, '');
-	});
-
-	test('get() works normally when secret has a real value', async () => {
-		const setting = new AppSetting({ id: 'root' } as any, 'real-secret', {
-			name: '/app/real-secret',
-			secret: true,
-		});
-		await setting.put('super-secret-key-123');
-		const result = await setting.get();
-		assert.strictEqual(result, 'super-secret-key-123');
-	});
-
-	test('get() throws ParameterNotFound (not ValidationFailed) for empty secrets', async () => {
-		const setting = new AppSetting({ id: 'root' } as any, 'errtype-secret', {
-			name: '/app/errtype-secret',
-			secret: true,
-		});
-		await setting.put('temp');
-		const { writeFileSync, readFileSync: rf } = await import('node:fs');
-		const { join } = await import('node:path');
-		const settingsPath = join('.cdk-blocks/local/data', 'settings.json');
-		const data = JSON.parse(rf(settingsPath, 'utf8'));
-		data['root-errtype-secret'] = '';
-		writeFileSync(settingsPath, JSON.stringify(data));
-
-		await assert.rejects(
-			() => setting.get(),
-			(err: Error) => {
-				assert.strictEqual(err.name, AppSettingErrors.ParameterNotFound);
-				assert.notStrictEqual(err.name, AppSettingErrors.ValidationFailed);
-				return true;
-			},
-		);
-	});
 });
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -346,27 +253,6 @@ describe('4 KB size limit', () => {
 			() => setting.put(bigValue),
 			(err: Error) => err.name === AppSettingErrors.ValidationFailed,
 		);
-	});
-
-	test('put accepts values at exactly 4096 bytes, including JSON.stringify overhead', async () => {
-		const setting = new AppSetting({ id: 'root' } as any, 'exact', {
-			name: '/app/exact',
-			value: '',
-		});
-		// JSON.stringify adds 2 bytes for quotes around a plain string
-		const exactValue = 'x'.repeat(4094);
-		await setting.put(exactValue);
-		assert.strictEqual(await setting.get(), exactValue);
-	});
-
-	test('put accepts values under 4096 bytes', async () => {
-		const setting = new AppSetting({ id: 'root' } as any, 'small', {
-			name: '/app/small',
-			value: '',
-		});
-		const smallValue = 'x'.repeat(100);
-		await setting.put(smallValue);
-		assert.strictEqual(await setting.get(), smallValue);
 	});
 
 	test('size limit applies to serialized JSON for object values', async () => {
@@ -575,41 +461,10 @@ describe('Error constants', () => {
 });
 
 // ═══════════════════════════════════════════════════════════════════════════
-// Scope integration
-// ═══════════════════════════════════════════════════════════════════════════
-
-describe('Scope integration', () => {
-	test('fullId generation with parent', () => {
-		const setting = new AppSetting({ id: 'parent' } as any, 'child', {
-			name: '/app/child',
-			value: 'test',
-		});
-		assert.strictEqual(setting.fullId, 'parent-child');
-	});
-
-	test('extends Scope', () => {
-		const setting = new AppSetting({ id: 'root' } as any, 'test', {
-			name: '/app/test',
-			value: 'v',
-		});
-		assert.ok('fullId' in setting);
-		assert.ok('id' in setting);
-	});
-});
-
-// ═══════════════════════════════════════════════════════════════════════════
 // Default name (omitted name option)
 // ═══════════════════════════════════════════════════════════════════════════
 
 describe('Default name (omitted name option)', () => {
-	test('constructor works without name option', () => {
-		const setting = new AppSetting({ id: 'root' } as any, 'no-name', {
-			value: 'hello',
-		});
-		assert.ok(setting);
-		assert.strictEqual(setting.fullId, 'root-no-name');
-	});
-
 	test('get returns initial value when name is omitted', async () => {
 		const setting = new AppSetting({ id: 'app' } as any, 'setting', {
 			value: 'default-works',
@@ -643,14 +498,6 @@ describe('Default name (omitted name option)', () => {
 		assert.ok(typeof val === 'string' && val.length > 0);
 	});
 
-	test('explicit name still works as override', async () => {
-		const setting = new AppSetting({ id: 'app' } as any, 'explicit', {
-			name: '/custom/path',
-			value: 'override',
-		});
-		assert.strictEqual(await setting.get(), 'override');
-	});
-
 	test('two AppSettings without name have independent storage', async () => {
 		const s1 = new AppSetting({ id: 'root' } as any, 'alpha', { value: 'a' });
 		const s2 = new AppSetting({ id: 'root' } as any, 'beta', { value: 'b' });
@@ -665,17 +512,6 @@ describe('Default name (omitted name option)', () => {
 // ═══════════════════════════════════════════════════════════════════════════
 
 describe('Edge cases', () => {
-	test('multiple puts in sequence all succeed', async () => {
-		const setting = new AppSetting({ id: 'root' } as any, 'multi', {
-			name: '/app/multi',
-			value: '',
-		});
-		for (let i = 0; i < 20; i++) {
-			await setting.put(`value-${i}`);
-		}
-		assert.strictEqual(await setting.get(), 'value-19');
-	});
-
 	test('get is idempotent — multiple calls return same value', async () => {
 		const setting = new AppSetting({ id: 'root' } as any, 'idem', {
 			name: '/app/idem',

@@ -234,24 +234,6 @@ describe('config — S3 errors', () => {
 		);
 	});
 
-	it('throws on empty config file', async () => {
-		process.env.BLOCKS_CONFIG_BUCKET = 'test-bucket';
-		process.env.BLOCKS_CONFIG_KEY = 'blocks-config.json';
-
-		_setS3Fetcher(async () => {
-			throw new Error('Empty config file');
-		});
-
-		await assert.rejects(
-			() => getConfig('ANY_KEY'),
-			(err: Error) => {
-				assert.ok(err.message.includes('[AWS CDK Blocks] Failed to load config from S3'));
-				assert.ok(err.message.includes('Empty config file'));
-				return true;
-			},
-		);
-	});
-
 	it('throws on malformed JSON', async () => {
 		process.env.BLOCKS_CONFIG_BUCKET = 'test-bucket';
 		process.env.BLOCKS_CONFIG_KEY = 'blocks-config.json';

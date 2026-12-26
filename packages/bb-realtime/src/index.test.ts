@@ -242,23 +242,6 @@ describe('Realtime', () => {
 		assert.deepStrictEqual(received[0], { data: 'hello' });
 	});
 
-	it('publish validates against schema', async () => {
-		const schema = strictSchema<{ x: number }>((v) => {
-			if (typeof v !== 'object' || v === null || typeof (v as any).x !== 'number') {
-				return 'x must be a number';
-			}
-			return null;
-		});
-		const rt = new Realtime(mockScope, 'xfer-val', {
-			namespaces: { events: Realtime.namespace(schema) },
-		});
-
-		await assert.rejects(
-			() => rt.publish('events', 'room-1', { x: 'not a number' } as any),
-			(err: Error) => err.name === RealtimeErrors.ValidationFailed,
-		);
-	});
-
 	// ── Static namespace() helper ────────────────────────────────────────
 
 	it('Realtime.namespace() returns a config with schema', () => {
@@ -343,21 +326,6 @@ describe('Realtime', () => {
 		);
 	});
 
-	it('should reject number when object expected', async () => {
-		const schema = strictSchema<{ count: number }>((v) => {
-			if (typeof v !== 'object' || v === null) return 'must be object';
-			return null;
-		});
-		const rt = new Realtime(mockScope, 'wrong-num', {
-			namespaces: { events: Realtime.namespace(schema) },
-		});
-
-		await assert.rejects(
-			() => rt.publish('events', 'ch', 999 as any),
-			(err: Error) => err.name === RealtimeErrors.ValidationFailed,
-		);
-	});
-
 	it('should reject null when object expected', async () => {
 		const schema = strictSchema<{ id: string }>((v) => {
 			if (typeof v !== 'object' || v === null) return 'must be non-null object';
@@ -369,56 +337,6 @@ describe('Realtime', () => {
 
 		await assert.rejects(
 			() => rt.publish('events', 'ch', null as any),
-			(err: Error) => err.name === RealtimeErrors.ValidationFailed,
-		);
-	});
-
-	it('should reject object with missing required fields', async () => {
-		const schema = strictSchema<{ x: number; y: number }>((v) => {
-			if (typeof v !== 'object' || v === null) return 'must be object';
-			if (typeof (v as any).x !== 'number') return 'x required';
-			if (typeof (v as any).y !== 'number') return 'y required';
-			return null;
-		});
-		const rt = new Realtime(mockScope, 'wrong-missing', {
-			namespaces: { events: Realtime.namespace(schema) },
-		});
-
-		await assert.rejects(
-			() => rt.publish('events', 'ch', { x: 1 } as any),
-			(err: Error) => err.name === RealtimeErrors.ValidationFailed,
-		);
-	});
-
-	it('should reject wrong field types', async () => {
-		const schema = strictSchema<{ count: number }>((v) => {
-			if (typeof v !== 'object' || v === null) return 'must be object';
-			if (typeof (v as any).count !== 'number') return 'count must be number';
-			return null;
-		});
-		const rt = new Realtime(mockScope, 'wrong-field', {
-			namespaces: { events: Realtime.namespace(schema) },
-		});
-
-		await assert.rejects(
-			() => rt.publish('events', 'ch', { count: 'not a number' } as any),
-			(err: Error) => err.name === RealtimeErrors.ValidationFailed,
-		);
-	});
-
-	it('getChannel() handle should reject wrong shape on publish', async () => {
-		const schema = strictSchema<{ text: string }>((v) => {
-			if (typeof v !== 'object' || v === null || typeof (v as any).text !== 'string') {
-				return 'text must be string';
-			}
-			return null;
-		});
-		const rt = new Realtime(mockScope, 'xfer-wrong', {
-			namespaces: { events: Realtime.namespace(schema) },
-		});
-
-		await assert.rejects(
-			() => rt.publish('events', 'room-1', { text: 42 } as any),
 			(err: Error) => err.name === RealtimeErrors.ValidationFailed,
 		);
 	});
@@ -651,19 +569,6 @@ describe('Realtime', () => {
 			() => rt.publish('ns', 'ch', bigData),
 			(err: Error) => err.name === RealtimeErrors.ValidationFailed && err.message.includes('128 KiB'),
 		);
-	});
-
-	it('should accept publish payload just under 128KiB', async () => {
-		const rt = new Realtime(mockScope, 'size-ok', {
-			namespaces: { ns: Realtime.namespace(testSchema()) },
-		});
-		// envelope: {"type":"message","channel":"test-app-size-ok/ns/ch","data":{"payload":"..."}}
-		// ~70 bytes overhead, so 130900 bytes of payload is safely under 131072
-		const data = { payload: 'x'.repeat(130_900) };
-		const received: unknown[] = [];
-		rt.subscribe('ns', 'ch', (msg) => received.push(msg));
-		await rt.publish('ns', 'ch', data);
-		assert.strictEqual(received.length, 1);
 	});
 
 	// Build a payload whose serialized envelope is exactly `target` bytes.

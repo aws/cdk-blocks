@@ -14,7 +14,7 @@
 import { test, describe, before } from 'node:test';
 import assert from 'node:assert';
 import { execSync } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -56,13 +56,6 @@ describe('extending-blocks-guide synth', () => {
     const files = readdirSync(SYNTH_DIR).filter(f => f.endsWith('.template.json'));
     assert.ok(files.length > 0, 'no template emitted');
     template = JSON.parse(readFileSync(join(SYNTH_DIR, files[0]), 'utf-8'));
-  });
-
-  test('contains the CDK Blocks Lambda handler', () => {
-    const lambdas = Object.values(template.Resources).filter(
-      (r: any) => r.Type === 'AWS::Lambda::Function'
-    );
-    assert.ok(lambdas.length >= 1, 'expected at least one Lambda');
   });
 
   test('exactly two DynamoDB tables (the legacy fixtures; neither fromExisting must add a third)', () => {

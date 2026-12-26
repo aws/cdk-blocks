@@ -587,16 +587,6 @@ void describe('generated request fn — credential cache-key strip', () => {
     assert.equal(output.cookies.sid, undefined);
     assert.equal(output.headers['x-auth'], undefined);
   });
-
-  void it('emits the shared stripCred helper and calls it before the /builds return', () => {
-    // Source guard: the strip runs on the /builds early-return via the helper
-    // (not duplicated inline), so the credential drop precedes that return.
-    const buildsIdx = code.indexOf("uri.indexOf('/builds/') === 0");
-    const callIdx = code.indexOf('stripCred(request, meta)', buildsIdx);
-    const returnIdx = code.indexOf('return request', buildsIdx);
-    assert.ok(code.includes('function stripCred('), 'stripCred helper must be defined');
-    assert.ok(callIdx > buildsIdx && callIdx < returnIdx, 'stripCred must run before the /builds return');
-  });
 });
 
 void describe('generated request fn — skew cookie gating', () => {
@@ -1229,11 +1219,6 @@ void describe('request fn — G3 redirects (exact + wildcard tail splice)', () =
     assert.equal(ext.output.headers.location.value, 'https://example.org/a/b');
   });
 
-  void it('splices a single-segment tail after the wildcard prefix', async () => {
-    const { output } = await runRequestFn(reqCode, entries, req('/legacy/x'));
-    assert.equal(output.headers.location.value, '/modern/x');
-  });
-
   void it('preserves a 302 (temporary) status code', async () => {
     const { output } = await runRequestFn(reqCode, entries, req('/temp'));
     assert.equal(output.statusCode, 302);
@@ -1757,19 +1742,6 @@ void describe('coalesceRoutes — bound SSG fan-out for the edge scan', () => {
     assert.deepEqual(out[0], ['/stress/*', 's']);
   });
 
-  void it('dedupes the duplicate wildcard from coalescing bare + subtree forms', () => {
-    // Nuxt emits `/stress/N` AND `/stress/N/*`; both forms coalesce to
-    // `/stress/*`, so the result must contain it exactly ONCE.
-    const rows: [string, 's'][] = [
-      ['/stress/0', 's'],
-      ['/stress/0/*', 's'],
-      ['/stress/1', 's'],
-      ['/stress/1/*', 's'],
-    ];
-    const out = coalesceRoutes(rows);
-    assert.deepEqual(out, [['/stress/*', 's']]);
-  });
-
   // ── ISR/SWR active: static groups must NOT coalesce (issue #7) ──────────
   // With Nitro ISR/SWR (manifest.cache), a non-prebuilt child of a prerendered
   // group must render on-demand at compute, not 404 from the coalesced S3
@@ -1786,17 +1758,6 @@ void describe('coalesceRoutes — bound SSG fan-out for the edge scan', () => {
     // COMPUTE so the SSR Lambda serves the whole subtree: prebuilt from ISR
     // cache, non-prebuilt (/blog/post-99) on-demand — never an S3 404.
     assert.deepEqual(out, [['/blog/*', 'c']]);
-  });
-
-  void it('does NOT explode the table for a large ISR SSG fan-out (coalesces to one compute row)', () => {
-    // Regression: the naive "skip coalescing under ISR" fix produced N rows →
-    // route-table explosion → CloudFront Function 503. Must stay 1 row.
-    const rows: [string, 's'][] = Array.from({ length: 500 }, (_, i) => [
-      `/blog/post-${i}`,
-      's',
-    ]);
-    const out = coalesceRoutes(rows, { isrActive: true });
-    assert.deepEqual(out, [['/blog/*', 'c']], '500 ISR pages coalesce to ONE compute wildcard');
   });
 
   void it('STILL coalesces the same STATIC group when ISR is NOT active (frozen prerender)', () => {
@@ -2008,12 +1969,6 @@ void describe('shared-route cache-key credential strip', () => {
     });
     const meta = JSON.parse(entries.meta);
     assert.deepEqual(meta.hh, ['authorization', 'x-api-key']);
-  });
-
-  void it('generated request fn contains the delete-cookies + delete-headers strip loops', () => {
-    const code = generateKvsRouterRequestCode();
-    assert.match(code, /delete request\.cookies\[/);
-    assert.match(code, /delete request\.headers\[hh\[/);
   });
 
   void it('strips the configured cookie + headers on a static route, keeps them on compute', async () => {

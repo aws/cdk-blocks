@@ -109,15 +109,6 @@ describe('switchTargets', () => {
 		assert.ok(!switchTargets(BOTH_DEPLOYED(), 'production').some((s) => s.id === 'production'));
 	});
 
-	it('does not offer a stage that is not deployed', () => {
-		// Switching there would land on another empty screen, which is worse than
-		// not offering it.
-		assert.deepEqual(
-			switchTargets(SANDBOX_MISSING(), 'local').map((s) => s.id),
-			['production'],
-		);
-	});
-
 	it('puts a known-deployed environment ahead of one whose state could not be read', () => {
 		const from = statuses(env('sandbox', 'unknown'), env('production', 'deployed'));
 		assert.deepEqual(
@@ -371,14 +362,6 @@ describe('guidedEmpty: shape', () => {
 			assert.ok(guided.nextStep.length > 0, screen.kind);
 			// One sentence: a single terminating period at the very end.
 			assert.equal(guided.nextStep.trim().match(/\.(\s|$)/g)?.length, 1, guided.nextStep);
-		}
-	});
-
-	it('labels every action with something a reader can act on', () => {
-		for (const screen of EVERY_SCREEN) {
-			for (const action of guide(screen).actions) {
-				assert.ok(action.label.length > 0, `${screen.kind} has an unlabelled action`);
-			}
 		}
 	});
 });

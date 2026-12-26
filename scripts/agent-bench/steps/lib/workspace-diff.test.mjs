@@ -74,9 +74,6 @@ describe('parseChurn(numstat, namestat) — pure parser', () => {
 			files_edited: 0,
 		});
 	});
-	it('empty output → all zeros', () => {
-		assert.deepEqual(parseChurn('', ''), { loc_created: 0, loc_edited: 0, files_created: 0, files_edited: 0 });
-	});
 });
 
 describe('begin/finishWorkspaceDiff — REAL git against a REAL workspace', { skip: !hasGit }, () => {

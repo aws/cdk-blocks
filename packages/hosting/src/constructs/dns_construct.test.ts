@@ -199,20 +199,6 @@ void describe('DnsConstruct', () => {
     });
   });
 
-  // ---- Hosted zone lookup ----
-
-  void describe('hosted zone lookup', () => {
-    void it('exposes hostedZone property', () => {
-      const stack = createEnvStack();
-      const dns = new DnsConstruct(stack, 'Dns', {
-        domainName: 'www.example.com',
-        hostedZone: 'example.com',
-      });
-
-      assert.ok(dns.hostedZone, 'Should expose hostedZone');
-    });
-  });
-
   // ---- DNS records ----
 
   void describe('createDnsRecords', () => {

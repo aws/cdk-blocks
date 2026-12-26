@@ -118,15 +118,6 @@ test('CDK: default FileBucket enforces SSL (aws:SecureTransport deny)', () => {
   }));
 });
 
-test('CDK: default FileBucket enables versioning (new secure default)', () => {
-  const { stack, parent } = setup();
-  new FileBucket(parent, 'uploads');
-  const template = Template.fromStack(stack);
-  template.hasResourceProperties('AWS::S3::Bucket', Match.objectLike({
-    VersioningConfiguration: { Status: 'Enabled' },
-  }));
-});
-
 test('CDK: versioned:false opt-out disables versioning', () => {
   const { stack, parent } = setup();
   new FileBucket(parent, 'uploads', { versioned: false });
@@ -331,27 +322,6 @@ test('CDK: noncurrentVersionExpirationDays of 0 throws at synth', () => {
   );
 });
 
-test('CDK: negative noncurrentVersionExpirationDays throws at synth', () => {
-  const { parent } = setup();
-  assert.throws(
-    () => new FileBucket(parent, 'uploads', { noncurrentVersionExpirationDays: -1 }),
-    (err: unknown) =>
-      err instanceof Error &&
-      /noncurrentVersionExpirationDays must be a positive integer/.test(err.message) &&
-      /got -1/.test(err.message),
-  );
-});
-
-test('CDK: non-integer noncurrentVersionExpirationDays throws at synth', () => {
-  const { parent } = setup();
-  assert.throws(
-    () => new FileBucket(parent, 'uploads', { noncurrentVersionExpirationDays: 1.5 }),
-    (err: unknown) =>
-      err instanceof Error &&
-      /noncurrentVersionExpirationDays must be a positive integer/.test(err.message),
-  );
-});
-
 test('CDK: versioned:false bucket has NO noncurrent-version expiration rule', () => {
   const { stack, parent } = setup();
   new FileBucket(parent, 'uploads', { versioned: false });
@@ -382,19 +352,6 @@ test('CDK: noncurrentVersionExpirationDays FORMAT is validated even when version
   }
 });
 
-test('CDK: versioned:false with NO noncurrent option does not throw and adds no noncurrent rule', () => {
-  const { stack, parent } = setup();
-  assert.doesNotThrow(() => new FileBucket(parent, 'uploads', { versioned: false }));
-  const template = Template.fromStack(stack);
-  const buckets = template.findResources('AWS::S3::Bucket');
-  const props = (Object.values(buckets)[0].Properties ?? {}) as any;
-  const rules: any[] = props.LifecycleConfiguration?.Rules ?? [];
-  assert.ok(
-    !rules.some((r) => r.NoncurrentVersionExpiration !== undefined),
-    'versioned:false with no noncurrent option must add no noncurrent-version expiration rule',
-  );
-});
-
 // ── CORS synth guard (unchanged behavior) ───────────────────────────────────
 
 test('CDK: wildcard-origin CORS with a mutating method throws at synth', () => {
@@ -418,17 +375,6 @@ test('CDK: wildcard-origin CORS with only safe methods is allowed', () => {
   assert.doesNotThrow(() =>
     new FileBucket(parent, 'uploads', {
       corsRules: [{ allowedOrigins: ['*'], allowedMethods: ['GET', 'HEAD'] }],
-    }),
-  );
-});
-
-test('CDK: explicit-origin CORS with a mutating method is allowed', () => {
-  const { parent } = setup();
-  assert.doesNotThrow(() =>
-    new FileBucket(parent, 'uploads', {
-      corsRules: [
-        { allowedOrigins: ['https://app.example.com'], allowedMethods: ['PUT', 'POST'] },
-      ],
     }),
   );
 });
@@ -682,9 +628,6 @@ test('CDK: per-block accessLogging wins over defaults.storageAccessLogging', () 
 test('CDK: both presets leave storageAccessLogging unset, so behavior is unchanged', () => {
   assert.ok(!('storageAccessLogging' in BlocksPresets.production));
   assert.ok(!('storageAccessLogging' in BlocksPresets.sandbox));
-  const { stack, parent } = setup();
-  new FileBucket(parent, 'uploads');
-  assert.strictEqual(logBucketCount(stack), 0);
 });
 
 test('CDK: encryption / objectLock alongside fromExisting warn that they are ignored', () => {

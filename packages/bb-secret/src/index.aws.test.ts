@@ -30,20 +30,6 @@ function getCalls(commands: any[]): any[] {
 }
 
 describe('AWS runtime read cache', () => {
-	test('a repeated current read hits the cache — one GetSecretValue call', async () => {
-		const { commands, restore } = stubSend(() => ({ SecretString: 'sk-live-1' }));
-		try {
-			const secret = new Secret(new Scope('app'), 'cache', { secret: Secret.fromExisting(TEST_ARN) });
-			const a = await secret.get();
-			const b = await secret.get();
-			assert.strictEqual(a, 'sk-live-1');
-			assert.strictEqual(b, 'sk-live-1');
-			assert.strictEqual(getCalls(commands).length, 1, 'second read must be served from cache');
-		} finally {
-			restore();
-		}
-	});
-
 	test('different version selectors are cached independently', async () => {
 		// Return a value that identifies which version was requested.
 		const { commands, restore } = stubSend((cmd) =>

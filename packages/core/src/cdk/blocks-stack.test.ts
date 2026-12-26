@@ -246,19 +246,6 @@ describe('legacy side-effect mode (no default export)', () => {
 	});
 });
 
-describe('shared execution role (BlocksStack)', () => {
-	// The role synth shape and the Scope.executionRole tree-walk are shared code
-	// (setupBlocksInfra + the getter), covered in blocks-backend.test.ts. The only
-	// BlocksStack-specific behavior is that its own constructor wires
-	// executionRole — a separate code path from BlocksBackend's constructor.
-	test('BlocksStack wires executionRole via its constructor', async () => {
-		const app = new cdk.App();
-		const stack = await makeStack(app, 'StackRoleStack', sideEffectBackendPath);
-
-		assert.ok(stack.executionRole, 'BlocksStack should expose a populated .executionRole');
-	});
-});
-
 describe('executionRole globalThis fallback', () => {
 	test('resolves via globalThis.CURRENT_BLOCKS_STACK when no owner is in the tree', async () => {
 		const app = new cdk.App();

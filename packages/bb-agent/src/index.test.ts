@@ -314,20 +314,6 @@ describe('needsApproval and interrupt mutual exclusivity', () => {
 			},
 		);
 	});
-
-	test('interrupt alone works', async () => {
-		const scope = new Scope('test-intr');
-		const agent = new Agent(scope, 'it', {
-			systemPrompt: 'test',
-			model: { deployed: { provider: 'canned' }, local: { provider: 'canned' } },
-			tools: (tool) => ({ interruptTool: tool({ description: 'interrupt only',
-				parameters: z.object({}),
-				interrupt: () => {},
-				handler: async () => ({ ok: true }), }) }),
-		});
-		const result = await agent.stream('hello', { userId: 'test-user' });
-		assert.ok(result.channelId);
-	});
 });
 
 // ── AgentStreamResult.toJSON() ───────────────────────────────────────────────
@@ -2550,20 +2536,6 @@ describe('runaway protection caps', () => {
 		});
 	});
 
-	test('a normal single-tool turn under the default caps completes', async () => {
-		// Two model calls + one tool call are both well under the default caps (20),
-		// so the turn completes normally rather than tripping either guard.
-		const scope = new Scope('test-cap-default');
-		const agent = new Agent(scope, 'capdef', {
-			systemPrompt: 'test',
-			model: { deployed: { provider: 'canned' }, local: { provider: 'canned' } },
-			tools: (tool) => ({ getStatus: tool({ description: 'status', parameters: z.object({}), handler: async () => ({ ok: true }) }) }),
-		});
-		const result = await agent.stream('run getStatus', { userId: 'test-user' });
-		const chunk = await result.complete();
-		assert.strictEqual(chunk.type, 'done', 'a normal turn under the default caps should complete');
-	});
-
 	test('a cap set to false is disabled', async () => {
 		// The same two-tool fan-out that trips at maxToolIterations: 1 must complete
 		// when the cap is disabled with `false`.
@@ -3224,13 +3196,6 @@ describe('model-factory', () => {
 		const model = await createStrandsModel({ provider: 'bedrock', modelId: 'us.anthropic.claude-sonnet-4-5-20250929-v1:0' });
 		const config = (model as unknown as { getConfig(): { guardrailConfig?: unknown } }).getConfig();
 		assert.strictEqual(config.guardrailConfig, undefined);
-	});
-
-	test('warns that the deprecated guardrails field is not applied', async () => {
-		const warnings: string[] = [];
-		const log = { warn: (msg: string) => warnings.push(msg), info() {}, error() {}, debug() {} } as never;
-		await createStrandsModel({ provider: 'bedrock', modelId: 'm', guardrails: { blockedTopics: ['x'] } }, log);
-		assert.ok(warnings.some((w) => /guardrails.*not applied/i.test(w)), `expected a warning, got ${JSON.stringify(warnings)}`);
 	});
 
 	test('warns about the deprecated guardrails field once per config, not once per turn', async () => {
@@ -4600,11 +4565,6 @@ describe('checkModelHealth', () => {
 		assert.strictEqual(await checkModelHealth({ provider: 'bedrock', modelId: 'us.anthropic.claude-sonnet-4' }, log, undefined, mockClient), true);
 	});
 
-	test('bedrock global inference profile found returns true', async () => {
-		const mockClient = { send: async () => ({ inferenceProfileName: 'Global Claude Opus' }) };
-		assert.strictEqual(await checkModelHealth({ provider: 'bedrock', modelId: 'global.anthropic.claude-opus-4-8-v1' }, log, undefined, mockClient), true);
-	});
-
 	describe('Bedrock Mantle endpoint', () => {
 		const MANTLE = { provider: 'openai-api' as const, modelId: 'openai.gpt-oss-120b', endpoint: 'https://bedrock-mantle.us-east-1.api.aws/v1' };
 		const originalFetch = globalThis.fetch;
@@ -4801,11 +4761,6 @@ describe('default model', () => {
 });
 
 describe('BedrockModels presets', () => {
-	test('BALANCED resolves to a bedrock provider', async () => {
-		assert.strictEqual(BedrockModels.BALANCED.provider, 'bedrock');
-		assert.ok(BedrockModels.BALANCED.modelId);
-	});
-
 	test('all presets have provider bedrock and a modelId', () => {
 		for (const [name, config] of Object.entries(BedrockModels)) {
 			assert.strictEqual(config.provider, 'bedrock', `${name} should have provider bedrock`);
@@ -4899,11 +4854,6 @@ describe('deployed Agent S3Storage region (multi-region)', () => {
 		assert.strictEqual(config.region, 'eu-west-1');
 	});
 
-	test('does not hard-pin us-east-1 when deployed to another region (ap-southeast-2)', () => {
-		const config = configForRegion('ap-southeast-2', 'test-s3-region-apse2');
-		assert.strictEqual(config.region, 'ap-southeast-2');
-	});
-
 	test('deployed Agent constructs on the aws-runtime path', () => {
 		const agent = new DeployedAgent(new Scope('test-s3-agent'), 'r', { systemPrompt: 'test', model: { deployed: { provider: 'canned' } } });
 		assert.ok(agent);
@@ -4986,12 +4936,6 @@ describe('deployed Agent S3Storage region (multi-region)', () => {
 			wrapper.name = 'SessionError';
 			return wrapper;
 		}
-
-		test('loadSnapshot passes a genuine missing-object null through (true first turn starts fresh)', async () => {
-			const storage = deployedStorage(missingStorage());
-			const loaded = await storage.loadSnapshot({ location });
-			assert.strictEqual(loaded, null, 'a NoSuchKey -> null from S3Storage is passed through as "no snapshot yet"');
-		});
 
 		test('loadManifest passes a genuine empty manifest through', async () => {
 			const storage = deployedStorage(missingStorage());

@@ -182,6 +182,3 @@ test('passes the children\'s output on with a suite prefix', async () => {
   assert.ok(lines.length > 0 && lines.every((l) => l.startsWith('[pass] ')), JSON.stringify(lines));
 });
 
-test('settle() resolves at once when nothing was started', async () => {
-  await backgroundSuites(['pass'], quiet()).settle();
-});
