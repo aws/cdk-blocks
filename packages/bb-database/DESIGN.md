@@ -274,13 +274,13 @@ The runner writes the row after each step that runs outside a transaction. For a
 
 **Files travel as an asset.** CDK bundles a function's code when the function is constructed, which is before any block attaches. The migration files therefore cannot be in the bundle. Each block publishes its files as one JSON asset in S3, and its custom resource carries the asset's location. A change to the files changes the asset hash, and CloudFormation runs the resource again.
 
-**Long jobs on DSQL.** The provider's `onEvent` handler runs the plan until it finishes or reaches a DSQL job that is still running. The `isComplete` handler resumes the plan on every poll, every 30 seconds for up to 55 minutes. The provider's total timeout bounds a long index build, not the ten minutes of one invocation.
+**Long jobs on DSQL.** The provider's `onEvent` handler runs the plan until it finishes or reaches a DSQL job that is still running. It then checks the job every second and goes on when the job ends. All the jobs of the invocation share one limit of two minutes. A job on a small table usually ends within 30 seconds, and leaving it to the provider's next poll would add up to 30 seconds for each job. After the two minutes, the `isComplete` handler resumes the plan on every poll, every 30 seconds for up to 53 minutes. It never waits for a job itself, because CDK's waiter limits the number of polls and not the time: longer polls would run past CloudFormation's limit. The 55 minutes together bound a long index build, not the ten minutes of one invocation.
 
 **The ten-minute bound on Aurora.** An `aurora` file is one transaction inside one invocation, so it must finish within the function's ten minutes. The invocation's own timeout message names no file. The migration function therefore runs the plan with `boundToInvocation`, and the runner sets PostgreSQL 17's `transaction_timeout` to nine minutes at `BEGIN`. The server cancels the transaction first, with SQLSTATE `25P04`. The error names the file and the statement and says to split the file.
 
 The bound is fixed. It is not the invocation's remaining time, so a second long file in the same invocation can still meet the invocation's own timeout. The express configuration creates the default engine version, which is 17. The dev server does not set the bound.
 
-**CloudFormation's limit.** A stack waits for a custom resource for `ServiceTimeout` seconds, 3600 at most. The block sets that value on each resource. The provider's 55 minutes stay under it, so a deploy that runs out of time ends with the runner's message and not with a timeout from CloudFormation.
+**CloudFormation's limit.** A stack waits for a custom resource for `ServiceTimeout` seconds, 3600 at most. The block sets that value on each resource. The 55 minutes above stay under it, so a deploy that runs out of time ends with the runner's message and not with a timeout from CloudFormation.
 
 **The application role.** Before the plan runs, the handler creates the application role of the cluster if needed and maps it to IAM. On DSQL that is `AWS IAM GRANT` to the stack's execution role. On Aurora it is `GRANT rds_iam`, and the execution role's `rds-db:connect` grant on `dbuser:<cluster resource id>/<role>` admits the role. When the plan is complete, the handler grants the role DML on the schema's tables, `SELECT` on its views and `USAGE` on its sequences (`ensureAppRole` and `grantAppRole` in `src/deploy/migration-lambda.ts`).
 
@@ -417,7 +417,7 @@ Neither command reads a deployed cluster.
 
 **A `pg`-pool-shaped object for Kysely's own `PostgresDialect`.** It needs no Kysely import. It has to read `begin`, `commit` and `rollback` out of statement text and invent a command tag so that Kysely's `pg` driver counts affected rows. It also looks like a `pg` pool to libraries that it does not support. Kysely's driver interface is the documented extension point.
 
-**Waiting for DDL jobs inside one Lambda invocation.** One handler instead of two. A Lambda function runs for at most 15 minutes, and an index build on a large table can take longer. The provider's `isComplete` polling has 55 minutes, the most that CloudFormation's one-hour wait for a custom resource allows.
+**Waiting for DDL jobs only inside one Lambda invocation.** One handler instead of two. A Lambda function runs for at most 15 minutes, and an index build on a large table can take longer. The wait in `onEvent` and the provider's `isComplete` polling have 55 minutes together, the most that CloudFormation's one-hour wait for a custom resource allows.
 
 **A lock for migrations on an existing database.** A session advisory lock does not survive a transaction pooler. The ledger row in the file's own transaction gives the same guarantee without a lock (section 7).
 
@@ -448,7 +448,7 @@ Provisioned clusters:
 | Concurrency | Serialized per cluster (one PGlite session) | Concurrent. DSQL can raise `40001` at commit. Aurora raises it under `SERIALIZABLE` only |
 | DSQL feature gaps (`dsql` only) | `dsql-lint` rejects them before PGlite | DSQL rejects them (`42501`, reported as `QueryFailed`) |
 | PostgreSQL features of an `aurora` cluster (triggers, PL/pgSQL, extensions) | PGlite runs them, with the extensions in section 4.1. An extension that PGlite lacks, such as `vector`, fails locally first | Aurora PostgreSQL 17 |
-| `ASYNC` DDL | Runs synchronously. The job wait does nothing. `sys.wait_for_job()` returns `true` and `sys.jobs` is empty | DSQL returns a job id. The runner polls `sys.jobs` every 30 seconds for up to 55 minutes |
+| `ASYNC` DDL | Runs synchronously. The job wait does nothing. `sys.wait_for_job()` returns `true` and `sys.jobs` is empty | DSQL returns a job id. The runner polls `sys.jobs` every second for the first two minutes, then every 30 seconds, for up to 55 minutes in all |
 | 3,000-row and 10 MiB transaction limits (`dsql` only) | Enforced by `RulesEngine`, cascades counted, size approximated | Enforced by DSQL (`54000`). Both are reported as `TransactionRowLimitExceeded` |
 | `simulateConflict()` | Available | Throws |
 | `bigint` results | PGlite returns a `number`, or a `BigInt` beyond ±2^53 | `pg` returns a string. `pg-engine.ts` installs a parser that matches PGlite |

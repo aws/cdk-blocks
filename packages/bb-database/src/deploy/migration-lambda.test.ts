@@ -11,6 +11,7 @@ import { serializationConflict } from '../errors.js';
 import { DatabaseCore } from '../runtime/index.js';
 import { registerInternalAccess } from '../runtime/internal.js';
 import { roleDatabase } from '../runtime/scoped.js';
+import { fakeClock } from '../test-support/fake-clock.js';
 import { ROLE_TODOS } from '../test-support/fixtures.js';
 import { PgliteSession } from '../test-support/pglite-session.js';
 import { RecordingEngine } from '../test-support/recording-engine.js';
@@ -277,5 +278,22 @@ describe('migrateCluster while a DSQL job runs', () => {
 			'GRANT SELECT, INSERT, UPDATE, DELETE ON "public"."t" TO "blocks_app_x"',
 		);
 		assert.ok(last > engine.statements.indexOf('GRANT SELECT ON t TO "blocks_app_x"'));
+	});
+
+	test('a retry after a lost connection keeps the deadline of the job wait', async (t) => {
+		const engine = new DsqlCluster();
+		const clock = fakeClock(t, (now) => {
+			if (now === 2000)
+				engine.failOn.set(
+					/^SELECT status, details FROM sys\.jobs/,
+					new Error('Connection terminated unexpectedly'),
+				);
+		});
+		const role = { dbRole: 'blocks_app_x', appRoleArn: ARN };
+		const files = { '001_t.sql': 'CREATE TABLE t (id TEXT PRIMARY KEY, n INT);\nCREATE INDEX ASYNC t_n ON t (n);' };
+		assert.strictEqual(await migrateCluster(engine, 'dsql', files, role, 'public', 5000), false);
+		assert.strictEqual(engine.failOn.size, 0, 'the connection was lost during the wait');
+		assert.strictEqual(clock.now, 5000);
+		assert.strictEqual(engine.statements.filter((s) => s.startsWith('CREATE INDEX ASYNC')).length, 1);
 	});
 });

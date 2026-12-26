@@ -14,9 +14,12 @@ export const AURORA_MIGRATION_TRANSACTION_TIMEOUT_MS = (MIGRATION_LAMBDA_TIMEOUT
 // polls for less than that, so a long DSQL job fails the deploy with a message instead of a hung stack.
 export const MIGRATION_SERVICE_TIMEOUT_SECONDS = 3600;
 
-// Five minutes of headroom: the provider's last isComplete poll and its failure report must finish before
-// CloudFormation gives the resource up.
-export const MIGRATION_TOTAL_TIMEOUT_MINUTES = MIGRATION_SERVICE_TIMEOUT_SECONDS / 60 - 5;
+/** How long the first migration invocation waits for DSQL jobs itself, all of its jobs together. */
+export const MIGRATION_JOB_WAIT_MINUTES = 2;
+
+// Five minutes of headroom: the first invocation's job wait, the provider's last isComplete poll and its failure
+// report must finish before CloudFormation gives the resource up.
+export const MIGRATION_TOTAL_TIMEOUT_MINUTES = MIGRATION_SERVICE_TIMEOUT_SECONDS / 60 - 5 - MIGRATION_JOB_WAIT_MINUTES;
 
 export const MIGRATION_POLL_INTERVAL_SECONDS = 30;
 
