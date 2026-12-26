@@ -462,7 +462,8 @@ Behaviour that changes for your users and your code:
 | `enablePasskeys: true` + `webAuthnRelyingParty: { id, origins, userVerification }` | `passkeys: { relyingPartyId, origins, userVerification }` |
 | `sessionTtlSeconds` | `session.ttlSeconds` |
 | `crossDomain` | `session.crossDomain` |
-| `admin`, `featurePlan`, `removalPolicy`, `userPool`, `logger`, `codeDelivery` | unchanged |
+| `featurePlan` | unchanged; with `'lite'`, also set `session: { refreshTokenRotation: false }`. `Auth` turns refresh token rotation on by default, and Cognito does not offer it on Lite |
+| `admin`, `removalPolicy`, `userPool`, `logger`, `codeDelivery` | unchanged |
 | `AuthCognito.fromExisting(…)` | `Auth.fromExisting(…)` |
 
 ### `AuthOIDC` → `Auth`

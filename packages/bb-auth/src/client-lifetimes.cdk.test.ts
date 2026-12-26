@@ -64,6 +64,21 @@ describe('app client lifetimes', () => {
 		assert.strictEqual(q?.RefreshTokenValidity, 90 * 1440);
 	});
 
+	test("featurePlan: 'lite' with rotation off synthesizes, and no client rotates", () => {
+		const c = clients(
+			`new Auth(stack, 'auth', { featurePlan: 'lite', session: { refreshTokenRotation: false }, providers: { ${GOOGLE} } })`,
+		);
+		assert.deepStrictEqual(Object.keys(c).sort(), ['client/Resource', 'hosted-ui-client/Resource']);
+		for (const r of Object.values(c)) assert.strictEqual(r.Properties?.RefreshTokenRotation, undefined);
+	});
+
+	test("featurePlan: 'lite' is ignored on a wrapped pool, so rotation is not refused there", () => {
+		const c = clients(
+			"new Auth(stack, 'auth', { featurePlan: 'lite', userPool: Auth.fromExisting('us-east-1_abc') })",
+		);
+		assert.deepStrictEqual(Object.keys(c), ['client/Resource']);
+	});
+
 	test('a non-numeric ttlSeconds from an untyped caller is reported against ttlSeconds', () => {
 		assert.throws(
 			() => clients("new Auth(stack, 'auth', { session: { ttlSeconds: '2592000' } })"),
