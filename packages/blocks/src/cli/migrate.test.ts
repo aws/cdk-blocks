@@ -7,7 +7,6 @@ import {
 	chmodSync,
 	existsSync,
 	mkdirSync,
-	mkdtempSync,
 	readdirSync,
 	readFileSync,
 	renameSync,
@@ -16,9 +15,8 @@ import {
 	symlinkSync,
 	writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { after, describe, it } from 'node:test';
+import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
 	applyMigration,
@@ -31,6 +29,7 @@ import {
 } from './commands/migrate.js';
 import { parseArgv } from './parse.js';
 import { runCli } from './test-helpers.js';
+import { tempDir } from './test-temp.js';
 
 interface FixtureApp {
 	packageJson: { scripts: Record<string, string>; [key: string]: unknown };
@@ -62,7 +61,7 @@ const SCAFFOLDED_BEFORE_STACK_ID: readonly string[] = ['backend@1aeebe50', 'ampl
  * dubious ownership one test asserts. Migrate's git inherits `process.env`.
  * Auto-maintenance and auto-gc are off so no background git writes into a test repo.
  */
-const GIT_HOME = mkdtempSync(join(tmpdir(), 'blocks-migrate-home-'));
+const GIT_HOME = tempDir('blocks-migrate-home-');
 writeFileSync(join(GIT_HOME, '.gitconfig'), '[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n');
 Object.assign(process.env, {
 	GIT_CONFIG_NOSYSTEM: '1',
@@ -70,7 +69,6 @@ Object.assign(process.env, {
 	HOME: GIT_HOME,
 	GIT_TERMINAL_PROMPT: '0',
 });
-after(() => rmSync(GIT_HOME, { recursive: true, force: true }));
 
 /** Write a fixture app to a fresh temporary directory; returns its root. */
 function writeApp(name: string, edit?: (app: FixtureApp) => void): string {
@@ -79,7 +77,7 @@ function writeApp(name: string, edit?: (app: FixtureApp) => void): string {
 	if (!SCAFFOLDED_BEFORE_STACK_ID.includes(name))
 		app.files['.cdk-blocks/config.json'] = `${JSON.stringify({ stackId: 'my-app-a1b2c3' }, null, 2)}\n`;
 	edit?.(app);
-	const root = mkdtempSync(join(tmpdir(), 'blocks-migrate-'));
+	const root = tempDir('blocks-migrate-');
 	writeFileSync(join(root, 'package.json'), `${JSON.stringify(app.packageJson, null, 2)}\n`);
 	mkdirSync(join(root, 'aws-blocks'), { recursive: true });
 	writeFileSync(join(root, 'aws-blocks', 'index.ts'), 'export {};\n');
@@ -135,7 +133,7 @@ function git(root: string, ...args: string[]): void {
 
 /** Write `files` to a fresh temporary directory; returns it. */
 function writeRepo(prefix: string, files: Record<string, string>): string {
-	const top = mkdtempSync(join(tmpdir(), prefix));
+	const top = tempDir(prefix);
 	for (const [path, text] of Object.entries(files)) {
 		mkdirSync(dirname(join(top, path)), { recursive: true });
 		writeFileSync(join(top, path), text);
@@ -512,7 +510,7 @@ describe('cdk-blocks migrate references', () => {
 			app.files.Dockerfile = 'CMD ["npx", "tsx", "watch", "aws-blocks/scripts/server.ts"]\n';
 			app.files['tools/release.sh'] = '#!/bin/sh\nnpx tsx aws-blocks/scripts/deploy.ts\n';
 		});
-		const parent = mkdtempSync(join(tmpdir(), 'blocks-migrate-parent-'));
+		const parent = tempDir('blocks-migrate-parent-');
 		writeFileSync(join(parent, '.gitignore'), 'examples/\n');
 		git(parent, 'init', '-q');
 		git(parent, 'add', '-A');
@@ -574,7 +572,7 @@ describe('cdk-blocks migrate references', () => {
 		skip: process.platform === 'win32' && 'symlinks need privileges',
 	}, async () => {
 		const root = writeApp('api-only@0ab6b047');
-		const outside = mkdtempSync(join(tmpdir(), 'blocks-migrate-outside-'));
+		const outside = tempDir('blocks-migrate-outside-');
 		writeFileSync(join(outside, 'release.sh'), 'npx tsx aws-blocks/scripts/deploy.ts\n');
 		symlinkSync(join(outside, 'release.sh'), join(root, 'release.sh'));
 		symlinkSync(outside, join(root, 'linked-dir'));
@@ -1232,7 +1230,7 @@ describe('cdk-blocks migrate', () => {
 
 	it('on Windows, retries a scripts directory that a concurrent run holds, then leaves it to that run', () => {
 		const busy = (code: string) => Object.assign(new Error(`${code}: operation not permitted, rmdir`), { code });
-		const dir = mkdtempSync(join(tmpdir(), 'blocks-migrate-rmdir-'));
+		const dir = tempDir('blocks-migrate-rmdir-');
 		let calls = 0;
 		removeIfEmpty(
 			dir,

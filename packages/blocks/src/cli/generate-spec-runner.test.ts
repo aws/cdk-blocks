@@ -10,18 +10,18 @@
 
 import assert from 'node:assert';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { copyFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { readNativeDeclarations } from '@aws-cdk-blocks/core/scripts';
 import { runnerArgs, runnerPath } from './runners/launch.js';
+import { tempDir } from './test-temp.js';
 
 const coreDist = dirname(fileURLToPath(import.meta.resolve('@aws-cdk-blocks/core')));
 
 function runSpec(env: NodeJS.ProcessEnv) {
-	const dir = mkdtempSync(join(tmpdir(), 'blocks-spec-runner-'));
+	const dir = tempDir('blocks-spec-runner-');
 	try {
 		copyFileSync(join(coreDist, 'api.js'), join(dir, 'api.js'));
 		const backendPath = join(dir, 'index.js');
@@ -84,7 +84,7 @@ describe('npm run spec output streams', () => {
 
 describe('npm run spec failure', () => {
 	it('reports a backend that does not load in one line and exits 1, with the stack only at debug', () => {
-		const dir = mkdtempSync(join(tmpdir(), 'blocks-spec-runner-'));
+		const dir = tempDir('blocks-spec-runner-');
 		try {
 			const backendPath = join(dir, 'index.ts');
 			writeFileSync(backendPath, 'export const api = {;\n');

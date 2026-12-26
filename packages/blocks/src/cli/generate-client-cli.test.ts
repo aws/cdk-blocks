@@ -10,18 +10,18 @@
 import assert from 'node:assert';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { tempDir } from './test-temp.js';
 
 const generateClientCli = fileURLToPath(new URL('../generate-client-cli.js', import.meta.url));
 
 describe('blocks-generate-client', () => {
 	it('generates the client of a TypeScript backend in an app without its own tsx', () => {
 		// Under tmpdir() no node_modules is on the app's resolution path.
-		const root = mkdtempSync(join(tmpdir(), 'blocks-generate-client-'));
+		const root = tempDir('blocks-generate-client-');
 		try {
 			writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'no-tsx-app', type: 'module' }));
 			mkdirSync(join(root, 'cdk-blocks'));
@@ -44,7 +44,7 @@ describe('blocks-generate-client', () => {
 
 /** A temporary app whose TypeScript backend is `backend`; removed after `body`. */
 async function withApp(backend: string, body: (root: string) => void | Promise<void>): Promise<void> {
-	const root = mkdtempSync(join(tmpdir(), 'blocks-generate-client-'));
+	const root = tempDir('blocks-generate-client-');
 	try {
 		writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'app', type: 'module' }));
 		mkdirSync(join(root, 'cdk-blocks'));
