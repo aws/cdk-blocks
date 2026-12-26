@@ -195,6 +195,9 @@ export class Auth<const O extends AuthOptions = AuthOptions> extends BuildingBlo
 		// `validateUser` on a pool this block creates gets a PreSignUp trigger.
 		const preSignUpTrigger = ownsPreSignUpTrigger(opts);
 
+		// Cognito's activity-log export: Plus plan, and a pool this block creates. Before the `'lite'` checks,
+		// whose advice does not apply to a block that needs Plus.
+		assertActivityLog(this.fullId, opts);
 		validateOptions(opts, {
 			mfaMode: mfa.mode,
 			mfaTypes: mfa.types,
@@ -213,8 +216,6 @@ export class Auth<const O extends AuthOptions = AuthOptions> extends BuildingBlo
 		}
 		// The SES sender: only for a pool this block creates, and well-formed.
 		assertEmailSender(this.fullId, opts, needsPool);
-		// Cognito's activity-log export: Plus plan, and a pool this block creates.
-		assertActivityLog(this.fullId, opts);
 		// Extra bearer clients: literal Cognito client ids. (A pool-less `store: 'builtin'` block cannot set
 		// them: assertKnownAuthOptions refuses `allowBearerAuth` as an object there.)
 		assertBearerClientIds(this.fullId, opts);
@@ -846,6 +847,16 @@ function validateOptions(
 		if (needsEssentials.length > 0) {
 			throw new Error(
 				`Auth: ${needsEssentials.join(', ')} require \`featurePlan: 'essentials'\` or \`'plus'\`. The 'lite' tier does not include them.`,
+			);
+		}
+		if (!opts.userPool && opts.session?.refreshTokenRotation !== false) {
+			throw new Error(
+				"Auth: `featurePlan: 'lite'` does not include refresh token rotation, which this block turns on by default. " +
+					'Set `session: { refreshTokenRotation: false }`, or use ' +
+					"`featurePlan: 'essentials'` or `'plus'`. Without rotation, a stolen refresh token works until it " +
+					'expires or is revoked. If the pool is already deployed with rotation on, turn rotation off in one ' +
+					"deploy and set `featurePlan: 'lite'` in the next: Cognito refuses the plan change while an app " +
+					'client still rotates.',
 			);
 		}
 	}

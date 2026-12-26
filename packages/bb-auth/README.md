@@ -139,8 +139,10 @@ MAU = monthly active user. Prices are from [Amazon Cognito pricing](https://aws.
 | `featurePlan` | Rate per MAU | Free tier | Cannot run |
 |---|---|---|---|
 | `'essentials'` (the default) | $0.015 | 10,000 MAUs | None |
-| `'lite'` | $0.0055 | 10,000 MAUs | Passkeys, passwordless sign-in, email MFA |
+| `'lite'` | $0.0055 | 10,000 MAUs | Passkeys, passwordless sign-in, email MFA, refresh token rotation |
 | `'plus'` | $0.020 | None | None |
+
+**Choosing `'lite'`.** Refresh token rotation is on by default, so `featurePlan: 'lite'` also needs `session: { refreshTokenRotation: false }`; synth fails without it. Without rotation, a stolen refresh token works until it expires or is revoked. To move a deployed app to `'lite'`, use two deploys: turn rotation off in the first and set `featurePlan: 'lite'` in the second. Cognito refuses the plan change while an app client still rotates.
 
 Every option also stores sessions in the block's DynamoDB table.
 
