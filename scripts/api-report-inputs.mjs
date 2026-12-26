@@ -4,8 +4,12 @@
 /**
  * Tells update-api-reports.sh which API reports can have changed.
  *
- *   node scripts/api-report-inputs.mjs stale          print the package directories to extract
- *   node scripts/api-report-inputs.mjs save <dir>...  record the inputs of a finished report
+ *   node scripts/api-report-inputs.mjs stale <state>          print the package directories to extract
+ *   node scripts/api-report-inputs.mjs save <state> <dir>...  record the inputs of a finished report
+ *
+ * `stale` writes the inputs it saw to the file <state>. `save` records nothing
+ * for a package whose inputs changed since then: a build that ran during the
+ * extraction leaves it unknown which declarations the report describes.
  *
  * A report is a function of the package's declarations, those of the workspace
  * packages it depends on (directly or not), the installed dependency tree and
@@ -63,27 +67,36 @@ function closure(name, seen = new Set()) {
 	return seen;
 }
 
-function record({ dir, manifest }) {
+function inputsOf({ dir, manifest }) {
 	const inputs = [...closure(manifest.name)].sort().flatMap((name) => [name, packages.get(name).own]);
-	return digest(shared, digestFile(join(dir, 'tsconfig.json')), ...inputs, digestFile(join(dir, 'API.md')));
+	return digest(shared, digestFile(join(dir, 'tsconfig.json')), ...inputs);
 }
+const record = (dir, inputs) => digest(inputs, digestFile(join(dir, 'API.md')));
 const recordFile = (dir) => join(dir, 'temp', 'api-report-inputs');
 
-const [command, ...dirs] = process.argv.slice(2);
-if (command === 'stale') {
+const [command, state, ...dirs] = process.argv.slice(2);
+if (command === 'stale' && state) {
+	const before = {};
 	for (const pkg of packages.values()) {
 		if (!existsSync(join(pkg.dir, 'api-extractor.json'))) continue;
 		const file = recordFile(pkg.dir);
-		if (!existsSync(file) || readFileSync(file, 'utf8') !== record(pkg)) console.log(pkg.dir);
+		const inputs = inputsOf(pkg);
+		if (existsSync(file) && readFileSync(file, 'utf8') === record(pkg.dir, inputs)) continue;
+		before[pkg.dir] = inputs;
+		console.log(pkg.dir);
 	}
-} else if (command === 'save') {
+	writeFileSync(state, JSON.stringify(before));
+} else if (command === 'save' && state) {
+	const before = JSON.parse(readFileSync(state, 'utf8'));
 	const done = new Set(dirs.map((dir) => resolve(dir)));
 	for (const pkg of packages.values()) {
 		if (!done.has(pkg.dir)) continue;
+		const inputs = inputsOf(pkg);
+		if (inputs !== before[pkg.dir]) continue;
 		mkdirSync(dirname(recordFile(pkg.dir)), { recursive: true });
-		writeFileSync(recordFile(pkg.dir), record(pkg));
+		writeFileSync(recordFile(pkg.dir), record(pkg.dir, inputs));
 	}
 } else {
-	console.error('Usage: node scripts/api-report-inputs.mjs stale | save <package dir>...');
+	console.error('Usage: node scripts/api-report-inputs.mjs stale <state> | save <state> <package dir>...');
 	process.exit(1);
 }

@@ -70,6 +70,19 @@ describe('update-api-reports.sh', { skip: process.platform === 'win32' && 'the s
 		assert.strictEqual(read('packages/alone/API.md'), report);
 	});
 
+	it('extracts again when a build changed the declarations during the extraction', () => {
+		const extractor = read('bin/npx');
+		write('bin/npx', `${extractor}[ "\${PWD##*/}" != base ] || echo 'export declare const base: 3;' >dist/index.d.ts\n`);
+		write('packages/base/dist/index.d.ts', 'export declare const base: 2;\n');
+		assert.deepStrictEqual(update(), { status: 0, extracted: ['app', 'base', 'mid'] });
+		assert.strictEqual(read('packages/base/API.md'), 'export declare const base: 2;\n');
+
+		write('bin/npx', extractor);
+		assert.deepStrictEqual(update(), { status: 0, extracted: ['app', 'base', 'mid'] });
+		assert.strictEqual(read('packages/base/API.md'), 'export declare const base: 3;\n');
+		assert.deepStrictEqual(update(), { status: 0, extracted: [] });
+	});
+
 	it('keeps failing for a package that has no build output', () => {
 		rmSync(join(root, 'packages', 'alone', 'dist'), { recursive: true });
 		assert.deepStrictEqual(update(), { status: 1, extracted: ['alone'] });

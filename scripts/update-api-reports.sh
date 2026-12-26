@@ -27,7 +27,7 @@ export -f report
 export LOGS
 
 STALE="$LOGS/stale"
-node "$ROOT/scripts/api-report-inputs.mjs" stale >"$STALE"
+node "$ROOT/scripts/api-report-inputs.mjs" stale "$LOGS/inputs.json" >"$STALE"
 xargs -P "$JOBS" -I{} bash -c 'report "$1"' _ {} <"$STALE"
 
 failed=0
@@ -49,7 +49,7 @@ for config in "$ROOT"/packages/*/api-extractor.json; do
     finished+=("$dir")
   fi
 done
-[ ${#finished[@]} -eq 0 ] || node "$ROOT/scripts/api-report-inputs.mjs" save "${finished[@]}"
+[ ${#finished[@]} -eq 0 ] || node "$ROOT/scripts/api-report-inputs.mjs" save "$LOGS/inputs.json" "${finished[@]}"
 [ $unchanged -eq 0 ] || echo "$unchanged packages unchanged, not extracted."
 
 if [ $failed -ne 0 ]; then
