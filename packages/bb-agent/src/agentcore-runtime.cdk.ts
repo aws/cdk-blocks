@@ -26,12 +26,15 @@
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import * as cdk from 'aws-cdk-lib';
-import { AgentCoreRuntime as AgentCoreRuntimeVersion, AgentRuntimeArtifact, Runtime } from 'aws-cdk-lib/aws-bedrockagentcore';
+import { AgentCoreRuntime as AgentCoreRuntimeVersion, AgentRuntimeArtifact, type CfnRuntime, Runtime } from 'aws-cdk-lib/aws-bedrockagentcore';
 import { Effect, PolicyStatement, Role, ServicePrincipal } from 'aws-cdk-lib/aws-iam';
 import { getBlocksRoot, getConfigLocation, registerConfig, Scope } from '@aws-cdk-blocks/core/cdk';
 import { sourceScopedConditions } from '@aws-cdk-blocks/core/cdk/internal';
 import type { ScopeParent } from '@aws-cdk-blocks/core';
 import { bundleAgentCoreAsset } from './agentcore-bundle.js';
+
+/** Construct id of the condition every agent in an environment-agnostic stack shares. */
+const CHINA_PARTITION_CONDITION_ID = 'BlocksAgentRuntimeInChina';
 
 /** References the agent loop needs, handed in by the Agent CDK constructor. */
 export interface AgentCoreRuntimeProps {
@@ -180,6 +183,23 @@ export class AgentCoreRuntime extends Scope {
 				BLOCKS_CONFIG_KEY: configKey,
 			},
 		});
+
+		// On V2, AgentCore's default, every session starts from one snapshot of the process memory, so
+		// the config and `randomUUID()` values repeat across sessions. China Regions offer only V2.
+		let platformVersion: string | cdk.ICfnRuleConditionExpression | undefined;
+		if (cdk.Token.isUnresolved(stack.region)) {
+			const inChina =
+				(stack.node.tryFindChild(CHINA_PARTITION_CONDITION_ID) as cdk.CfnCondition | undefined) ??
+				new cdk.CfnCondition(stack, CHINA_PARTITION_CONDITION_ID, {
+					expression: cdk.Fn.conditionEquals(cdk.Aws.PARTITION, 'aws-cn'),
+				});
+			platformVersion = cdk.Fn.conditionIf(inChina.logicalId, cdk.Aws.NO_VALUE, 'V1');
+		} else if (!stack.region.startsWith('cn-')) {
+			platformVersion = 'V1';
+		}
+		// An override, because aws-cdk-lib 2.257.0 (the lowest supported peer) has no such property.
+		(runtime.node.defaultChild as CfnRuntime).addPropertyOverride('PlatformVersion', platformVersion);
+
 		this.runtime = runtime;
 		this.runtimeArn = runtime.agentRuntimeArn;
 

@@ -59,19 +59,22 @@ after(() => {
 	rmSync(tmpDir, { recursive: true, force: true });
 });
 
-async function synth(): Promise<Template> {
+async function synth(env?: cdk.Environment, agentIds = ['agent']): Promise<Template> {
 	const app = new cdk.App();
 	// Real BlocksStack (with the shared executionRole/BlocksRole + a LambdaCompute default compute)
 	// so the Agent can resolve its default compute. `id` === 'teststack' so BLOCKS_STACK_NAME (derived
 	// from the owning root id) resolves to 'teststack', which the injection assertion below matches.
 	const stack = await BlocksStack.create(app, 'teststack', {
+		env,
 		backendHandlerPath: handlerPath,
 		backendCDKPath: backendPath,
 		defaults: BlocksPresets.production,
 		defaultComputeFactory: lambdaFactory,
 	});
 	// agentcoreAssetPath bypasses the synth-time co-bundle (which needs a BlocksStack backend path).
-	new Agent(stack, 'agent', { systemPrompt: 'You are a test agent.', agentcoreAssetPath: ASSET_DIR });
+	for (const id of agentIds) {
+		new Agent(stack, id, { systemPrompt: 'You are a test agent.', agentcoreAssetPath: ASSET_DIR });
+	}
 	return Template.fromStack(stack);
 }
 
@@ -81,6 +84,34 @@ test('CDK: Agent provisions an AgentCore Runtime for the loop', async () => {
 		Object.keys(template.findResources('AWS::BedrockAgentCore::Runtime')).length >= 1,
 		'expected an AWS::BedrockAgentCore::Runtime resource',
 	);
+});
+
+/** `PlatformVersion` of every runtime in the template (undefined where the property is absent). */
+const platformVersions = (template: Template) =>
+	Object.values(template.findResources('AWS::BedrockAgentCore::Runtime')).map((runtime) => runtime.Properties.PlatformVersion);
+
+test('CDK: an environment-agnostic stack picks the platform version at deploy time: V1, or unset in the China partition', async () => {
+	const template = await synth();
+	const [version] = platformVersions(template);
+	const [condition] = version['Fn::If'];
+	assert.deepStrictEqual(version, { 'Fn::If': [condition, { Ref: 'AWS::NoValue' }, 'V1'] });
+	template.hasCondition(condition, { 'Fn::Equals': [{ Ref: 'AWS::Partition' }, 'aws-cn'] });
+});
+
+test('CDK: the runtime is pinned to platform V1 in a stack with a Region', async () => {
+	assert.deepStrictEqual(platformVersions(await synth({ account: '111122223333', region: 'us-east-1' })), ['V1']);
+});
+
+test('CDK: the platform version is left unset in China Regions, which offer only V2', async () => {
+	assert.deepStrictEqual(platformVersions(await synth({ account: '111122223333', region: 'cn-north-1' })), [undefined]);
+});
+
+test('CDK: every agent in an environment-agnostic stack is pinned, through one shared condition', async () => {
+	const template = await synth(undefined, ['agent1', 'agent2']);
+	const conditions = Object.keys(template.findConditions('*', { 'Fn::Equals': [{ Ref: 'AWS::Partition' }, 'aws-cn'] }));
+	assert.strictEqual(conditions.length, 1, `one condition, found ${conditions}`);
+	const pinned = { 'Fn::If': [conditions[0], { Ref: 'AWS::NoValue' }, 'V1'] };
+	assert.deepStrictEqual(platformVersions(template), [pinned, pinned]);
 });
 
 test('CDK: the session bucket expires the turn outcomes complete() reads after a day', async () => {

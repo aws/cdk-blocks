@@ -196,6 +196,21 @@ backend only after a config load finds the blob; until then each invocation load
 fails, so the caller's `stream()` rejects instead of running a turn that cannot publish to Realtime. This
 is the same rule the Lambda handler follows for its cold start.
 
+**The runtime is pinned to AgentCore platform version V1.** AgentCore creates new runtimes on V2 unless
+told otherwise. V2 [starts every session from one snapshot](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/runtime-v2-optimize.html)
+of the process, taken after the container passes its health check, and this container isn't safe to start that way:
+- **Repeated ids.** Node.js caches random data for `crypto.randomUUID()`, and the snapshot copies that cache,
+  so separate sessions return the same UUIDs. AWS documents `disableEntropyCache: true` for each call, but
+  tools and the AWS SDK (idempotency tokens) make these calls too.
+- **Old config.** `serveBackend()` loads the config once, at startup. On an update the snapshot is taken while
+  the blob still holds the previous deploy's config, because the blob contains the runtime ARN and is uploaded
+  after the runtime. New sessions then keep the previous config.
+
+Before moving to V2, load the config after the snapshot, and handle the `randomUUID()` cache for all code in
+the process. The move also needs an explicit `V2`: removing the property leaves existing runtimes on V1.
+China Regions offer only V2, so no version is set there. When the stack's Region is known, that is decided at
+synth; an environment-agnostic stack carries a CloudFormation condition on `AWS::Partition` instead.
+
 > **Note:** The runtime (`agent.ts`) and CDK (`index.cdk.ts`) layers both create the internal BBs on the Agent scope (`this`) with the **same child ids** (`sn`, `convos`, `messages`, `rt`). Same id → same `fullId` → same derived physical name, so the deployed loop resolves the exact resources CDK provisioned. A derived name is not always the `fullId` itself (FileBucket shortens a `fullId` over S3's 63 characters), so the runtime always addresses a child by the identifier it registered (`getSdkIdentifiers(child)`), never by its raw `fullId`. The two `KVStore` children also take their options from one place in both layers: `conversationsTableOptions` and `messagesTableOptions` in `schemas.ts`.
 
 ## Model Providers
