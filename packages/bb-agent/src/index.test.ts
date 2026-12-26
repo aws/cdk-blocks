@@ -18,6 +18,8 @@ import { CannedProvider } from './providers/canned.js';
 import { AgentBase, type AgentTurnPayload } from './agent.js';
 import { checkModelHealth } from './model-factory.js';
 import { _setMantleResolverForTest } from './mantle.js';
+import type { TestContext } from 'node:test';
+import { BedrockClient, GetInferenceProfileCommand } from '@aws-sdk/client-bedrock';
 import { z } from 'zod';
 import { createStrandsModel } from './model-factory.js';
 
@@ -4787,6 +4789,107 @@ describe('checkModelHealth', () => {
 			process.env.OPENAI_API_KEY = original;
 			server.close();
 		}
+	});
+});
+
+describe('remembering a passed Bedrock model check', () => {
+	const A: ModelConfig = { provider: 'bedrock', modelId: 'us.model-a' };
+	const B: ModelConfig = { provider: 'bedrock', modelId: 'us.model-b' };
+	const originalRegion = process.env.AWS_REGION;
+	afterEach(() => {
+		if (originalRegion === undefined) delete process.env.AWS_REGION;
+		else process.env.AWS_REGION = originalRegion;
+	});
+
+	function fakeBedrock(t: TestContext) {
+		process.env.AWS_REGION = 'us-east-1';
+		/** `region/modelId` of every check. */
+		const checks: string[] = [];
+		/** Model ids whose check fails, as it does when Bedrock throttles it or the model is gone. */
+		const failingChecks = new Set<string | undefined>();
+		/** Model ids that fail when invoked. */
+		const failingStreams = new Set<string | undefined>();
+		/** Model id of every invocation. */
+		const invoked: (string | undefined)[] = [];
+		t.mock.method(BedrockClient.prototype, 'send', async function (this: BedrockClient, command: unknown) {
+			if (!(command instanceof GetInferenceProfileCommand)) throw new Error('not a foundation model');
+			const modelId = command.input.inferenceProfileIdentifier;
+			checks.push(`${await this.config.region()}/${modelId}`);
+			if (failingChecks.has(modelId)) throw new Error('Too many requests');
+			return { inferenceProfileName: modelId };
+		});
+		t.mock.method(BedrockModel.prototype, 'stream', async function* (this: BedrockModel) {
+			const { modelId } = this.getConfig();
+			invoked.push(modelId);
+			if (failingStreams.has(modelId)) throw new Error('withdrawn');
+			yield { type: 'modelMessageStartEvent', role: 'assistant' };
+			yield { type: 'modelContentBlockStartEvent' };
+			yield { type: 'modelContentBlockDeltaEvent', delta: { type: 'textDelta', text: 'ok' } };
+			yield { type: 'modelContentBlockStopEvent' };
+			yield { type: 'modelMessageStopEvent', stopReason: 'endTurn' };
+		});
+		return { checks, failingChecks, failingStreams, invoked };
+	}
+
+	// AgentBase directly: the mock Agent appends a canned fallback, so it never has a single model.
+	function agentWith(id: string, model: ModelConfig | ModelConfig[]) {
+		return new AgentBase(new Scope('test-model-check'), id, { systemPrompt: 'test', inferenceOnly: true }, model, (bucket) => new FileBucketSnapshotStorage(bucket));
+	}
+	async function turn(agent: AgentBase) {
+		const result = await agent.stream('hello', { userId: 'test-user' });
+		return (await result.complete()).text;
+	}
+
+	test('a single model is checked once, so a throttled check no longer fails a later turn', async (t) => {
+		const { checks, failingChecks } = fakeBedrock(t);
+		const agent = agentWith('single', A);
+		assert.strictEqual(await turn(agent), 'ok');
+		failingChecks.add(A.modelId);
+		assert.strictEqual(await turn(agent), 'ok');
+		assert.strictEqual(await turn(agent), 'ok');
+		assert.deepStrictEqual(checks, ['us-east-1/us.model-a']);
+	});
+
+	test('a failed check is not remembered', async (t) => {
+		const { checks, failingChecks } = fakeBedrock(t);
+		const agent = agentWith('failed', A);
+		failingChecks.add(A.modelId);
+		await assert.rejects(() => turn(agent), (err: unknown) => isBlocksError(err, AgentErrors.ModelUnavailable));
+		failingChecks.clear();
+		assert.strictEqual(await turn(agent), 'ok');
+		assert.strictEqual(checks.length, 2);
+	});
+
+	test('a model withdrawn after its check is checked again once a turn fails on it', async (t) => {
+		const { checks, failingChecks, failingStreams } = fakeBedrock(t);
+		const agent = agentWith('withdrawn', A);
+		await turn(agent);
+		failingChecks.add(A.modelId);
+		failingStreams.add(A.modelId);
+		await assert.rejects(() => turn(agent), (err: unknown) => isBlocksError(err, AgentErrors.StreamFailed));
+		await assert.rejects(() => turn(agent), (err: unknown) => isBlocksError(err, AgentErrors.ModelUnavailable));
+		assert.strictEqual(checks.length, 2);
+	});
+
+	test('a fallback list is checked every turn and falls back at once', async (t) => {
+		const { checks, failingChecks, failingStreams, invoked } = fakeBedrock(t);
+		const agent = agentWith('list', [A, B]);
+		await turn(agent);
+		await turn(agent);
+		failingChecks.add(A.modelId);
+		failingStreams.add(A.modelId);
+		assert.strictEqual(await turn(agent), 'ok');
+		assert.deepStrictEqual(checks, ['us-east-1/us.model-a', 'us-east-1/us.model-a', 'us-east-1/us.model-a', 'us-east-1/us.model-b']);
+		assert.deepStrictEqual(invoked, ['us.model-a', 'us.model-a', 'us.model-b']);
+	});
+
+	test('agents with a different model or region do not share a result', async (t) => {
+		const { checks } = fakeBedrock(t);
+		await turn(agentWith('agent-a', A));
+		await turn(agentWith('agent-b', B));
+		process.env.AWS_REGION = 'eu-west-1';
+		await turn(agentWith('agent-a-eu', A));
+		assert.deepStrictEqual(checks, ['us-east-1/us.model-a', 'us-east-1/us.model-b', 'eu-west-1/us.model-a']);
 	});
 });
 
