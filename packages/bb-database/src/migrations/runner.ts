@@ -44,6 +44,11 @@ interface RunPlanOptions {
 	 * invocation's own timeout, which names nothing.
 	 */
 	boundToInvocation?: boolean;
+	/**
+	 * Epoch milliseconds. Until then the runner waits for a running DSQL job and goes on with the plan when the job
+	 * ends; after it, or without it, a running job ends the run with `waitingOn`.
+	 */
+	waitForJobsUntil?: number;
 }
 
 // PostgreSQL 17 reports a cancelled transaction (`transaction_timeout`) with this SQLSTATE.
@@ -511,11 +516,14 @@ export async function runMigrationPlan(
 					continue;
 				}
 				const jobId = pendingJobId;
-				const status = await jobStatus(engine, jobId);
-				if (status.status === 'running') {
-					log(`[bb-database] ${file.file}: waiting for DSQL job ${jobId}`);
-					return { applied: results, waitingOn: { file: file.file, step: i, jobId } };
+				let status = await jobStatus(engine, jobId);
+				if (status.status === 'running') log(`[bb-database] ${file.file}: waiting for DSQL job ${jobId}`);
+				while (status.status === 'running' && Date.now() < (options.waitForJobsUntil ?? 0)) {
+					await new Promise((resolve) => setTimeout(resolve, 1000));
+					status = await jobStatus(engine, jobId);
 				}
+				if (status.status === 'running')
+					return { applied: results, waitingOn: { file: file.file, step: i, jobId } };
 				const target = step.target && inSchema(step.target, options.schemaName);
 				const outcome = status.status === 'missing' ? await purgedJobOutcome(engine, target, jobId) : status;
 				if (outcome.status === 'failed') throw await abandonJob(run, step, target, jobId, outcome);

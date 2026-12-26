@@ -6,6 +6,7 @@ import { describe, test } from 'node:test';
 import pg from 'pg';
 import { PgEngine, type PgPool, type PgPoolClient } from '../engines/pg-engine.js';
 import { MIGRATION_FAILED_ERROR_NAME } from '../errors.js';
+import { fakeClock } from '../test-support/fake-clock.js';
 import { ScriptedEngine } from '../test-support/scripted-engine.js';
 import { buildMigrationPlan, type MigrationPlan } from './plan.js';
 import { runMigrationPlan } from './runner.js';
@@ -22,8 +23,11 @@ const constraintFiles = {
 };
 const lostConnection = () => new Error('Connection terminated unexpectedly');
 
-const run = (engine: ScriptedEngine, plan: MigrationPlan = buildMigrationPlan(files, 'dsql')) =>
-	runMigrationPlan(engine, plan, { schemaName: 'public', log: () => {} });
+const run = (
+	engine: ScriptedEngine,
+	plan: MigrationPlan = buildMigrationPlan(files, 'dsql'),
+	waitForJobsUntil?: number,
+) => runMigrationPlan(engine, plan, { schemaName: 'public', log: () => {}, waitForJobsUntil });
 
 // The DSQL facts these tests pin, which only a live cluster verifies: `sys.jobs` drops a finished job after
 // 30 minutes; `object_name` is the bare or schema-qualified name of the index or constraint the job builds;
@@ -445,5 +449,64 @@ describe('migration runner', () => {
 		const result = await run(engine);
 		assert.deepStrictEqual(result.waitingOn, { file: '001_t.sql', step: 2, jobId: 'job1' });
 		assert.deepStrictEqual(engine.progress.get('999_gone.sql'), { step: 1, jobId: null, fileHash: 'abc' });
+	});
+
+	test('with no deadline, a running job is read once', async () => {
+		const engine = new ScriptedEngine();
+		const result = await run(engine);
+		assert.strictEqual(result.waitingOn?.jobId, 'job1');
+		const reads = engine.statements.filter((s) => s.startsWith('SELECT status, details FROM sys.jobs'));
+		assert.strictEqual(reads.length, 1);
+	});
+
+	test('a job that outlives the deadline is left to the next poll, and its statement runs once', async (t) => {
+		const clock = fakeClock(t);
+		const engine = new ScriptedEngine();
+		const plan = buildMigrationPlan(files, 'dsql');
+		const first = await run(engine, plan, 3000);
+		assert.deepStrictEqual(first, {
+			applied: [],
+			waitingOn: { file: '001_t.sql', step: 2, jobId: 'job1' },
+		});
+		assert.strictEqual(clock.now, 3000);
+		assert.deepStrictEqual(engine.progress.get('001_t.sql'), {
+			step: 2,
+			jobId: 'job1',
+			fileHash: plan.files[0].hash,
+		});
+
+		engine.jobs.set('job1', { status: 'completed' });
+		const second = await run(engine, plan);
+		assert.deepStrictEqual(second, { applied: ['001_t.sql', '002_seed.sql'] });
+		assert.strictEqual(engine.statements.filter((s) => s.startsWith('CREATE INDEX ASYNC')).length, 1);
+	});
+
+	test('a job that fails during the wait is reported and rewound like one a later poll finds failed', async (t) => {
+		const engine = new ScriptedEngine();
+		const plan = buildMigrationPlan(files, 'dsql');
+		fakeClock(t, (now) => {
+			if (now === 2000) engine.jobs.set('job1', { status: 'failed', details: 'Found duplicate key' });
+		});
+		await assert.rejects(run(engine, plan, 60_000), {
+			name: MIGRATION_FAILED_ERROR_NAME,
+			message: /001_t\.sql failed at statement 2 of 2: CREATE INDEX ASYNC t_n[\s\S]*Found duplicate key/,
+		});
+		assert.deepStrictEqual(engine.progress.get('001_t.sql'), {
+			step: 1,
+			jobId: null,
+			fileHash: plan.files[0].hash,
+		});
+		assert.ok(!engine.indexes.has('public.t_n'), 'the INVALID index is dropped');
+	});
+
+	test('the jobs of one run share one deadline', async (t) => {
+		const engine = new ScriptedEngine();
+		const clock = fakeClock(t, (now) => {
+			if (now === 2000) engine.jobs.set('job1', { status: 'completed' });
+		});
+		const twoIndexes = { '001_t.sql': `${files['001_t.sql']}\nCREATE INDEX ASYNC t_n_id ON t (n, id);` };
+		const result = await run(engine, buildMigrationPlan(twoIndexes, 'dsql'), 3000);
+		assert.deepStrictEqual(result.waitingOn, { file: '001_t.sql', step: 4, jobId: 'job2' });
+		assert.strictEqual(clock.now, 3000);
 	});
 });
