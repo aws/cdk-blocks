@@ -83,6 +83,7 @@ const factoryBackendPath = join(__dirname, '__fixtures__', 'factory-backend.js')
 const gatewayReadingBackendPath = join(__dirname, '__fixtures__', 'gateway-reading-backend.js');
 const namespaceRoutingBackendPath = join(__dirname, '__fixtures__', 'namespace-routing-backend.js');
 const reexportBackendPath = join(__dirname, '__fixtures__', 'reexport-backend.js');
+const requiresVpcBackendPath = join(__dirname, '__fixtures__', 'requires-vpc-backend.js');
 const deploymentTypeBackendPath = join(__dirname, '__fixtures__', 'deployment-type-backend.js');
 const httpErrorStatusBackendPath = join(__dirname, '__fixtures__', 'http-error-status-backend.js');
 
@@ -706,6 +707,23 @@ describe('create() validates defaults.allowedOrigins', () => {
 		assert.ok(cdk.Token.isUnresolved(entry));
 		await BlocksStack.create(new cdk.App(), 'EmbeddedTokenOriginStack', propsWithOrigins([entry]));
 	});
+});
+
+describe('a VPC derived at finalize because a block requires one', () => {
+	for (const [name, create] of [
+		['BlocksStack', () => makeStack(new cdk.App(), 'DerivedVpcStack', requiresVpcBackendPath)],
+		[
+			'BlocksBackend',
+			() => makeBackend(new cdk.Stack(new cdk.App(), 'DerivedVpcParent'), 'Backend', requiresVpcBackendPath),
+		],
+	] as const) {
+		test(`${name}.create() adds no interface endpoint to it`, async () => {
+			const template = Template.fromStack(cdk.Stack.of(await create()));
+			template.resourceCountIs('AWS::EC2::NatGateway', 1);
+			template.resourcePropertiesCountIs('AWS::EC2::VPCEndpoint', { VpcEndpointType: 'Interface' }, 0);
+			template.resourcePropertiesCountIs('AWS::EC2::VPCEndpoint', { VpcEndpointType: 'Gateway' }, 1);
+		});
+	}
 });
 
 describe('a stack name that starts with "aws" is an error at synth', () => {
