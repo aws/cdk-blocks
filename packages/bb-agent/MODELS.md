@@ -67,7 +67,7 @@ model: { local: { provider: 'openai-api', modelId: 'llama3.1:8b', endpoint: 'htt
 
 ## Bedrock Guardrails
 
-Attach an existing [Amazon Bedrock guardrail](https://docs.aws.amazon.com/bedrock/latest/userguide/guardrails.html) to a Bedrock model with `guardrail`. Bedrock then evaluates every model call, including tool results, against the guardrail's content filters, denied topics and prompt-attack filter. The deployed agent is granted `bedrock:ApplyGuardrail` on that guardrail only.
+Attach an existing [Amazon Bedrock guardrail](https://docs.aws.amazon.com/bedrock/latest/userguide/guardrails.html) to a Bedrock model with `guardrail`. By default, Bedrock evaluates the full conversation, including tool results, on every model call. The deployed agent is granted `bedrock:ApplyGuardrail` on that guardrail only.
 
 ```typescript
 const agent = new Agent(scope, 'agent', {
@@ -79,6 +79,11 @@ const agent = new Agent(scope, 'agent', {
 ```
 
 `identifier` takes a guardrail id or ARN. Create the guardrail outside AWS CDK Blocks (console, CLI, or a CDK `CfnGuardrail`). If the selected provider isn't `bedrock`, `guardrail` fails the turn: `complete()` rejects with `StreamFailed`, carrying the configuration error's message. See [Errors](./README.md#errors).
+
+Two optional settings control which inputs Bedrock checks and when it releases streamed output.
+
+- `guardLatestUserMessage: true` limits input checks to the latest user message containing text or images. Earlier messages and tool results fall outside that check. The default is `false`.
+- `streamProcessingMode` defaults to `'sync'`, so Bedrock checks chunks before sending them. With `'async'`, a client can receive content before Bedrock blocks it. See [Streaming with guardrails](https://docs.aws.amazon.com/bedrock/latest/userguide/guardrails-streaming.html).
 
 The `guardrails` field (plural) is deprecated: it has no effect, and the agent logs a warning when it is set.
 
