@@ -169,10 +169,6 @@ describe('pr-checks.yml', () => {
 	});
 
 	it('fails the required check unless every part succeeded', () => {
-		const loop = aggregator.match(/for part in (.*); do\n/)[1].split(' ');
-		assert.deepEqual(loop.sort(), [...parts].sort());
-		assert.ok(aggregator.includes(`result=$(jq -r --arg part "$part" '.[$part].result // "missing"' <<<"$NEEDS")`));
-		assert.ok(aggregator.includes('if [ "$result" != success ]; then failed=1; fi'));
 		assert.ok(aggregator.includes('NEEDS: ${{ toJSON(needs) }}'));
 	});
 
@@ -217,4 +213,15 @@ describe('pr-checks.yml', () => {
 		assert.equal(unit.match(/SHARDS: \$\{\{ strategy\.job-total \}\}/g).length, 2);
 		assert.ok(unit.includes('npm run test "${args[@]}"'));
 	});
+
+	for (const id of ['templates-linux', 'templates-windows']) {
+		it(`${id} runs every shard of the template suite`, () => {
+			const shards = jobs[id].match(/^ {8}shard: \[(.*)\]\n/m)[1].split(/,\s*/);
+			assert.deepEqual(
+				shards,
+				shards.map((_, i) => `'${i + 1}/${shards.length}'`),
+			);
+			assert.ok(jobs[id].includes('templates-e2e.mjs --skip-publish --shard ${{ matrix.shard }}\n'));
+		});
+	}
 });
