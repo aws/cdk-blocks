@@ -324,8 +324,8 @@ jobs:
         run: npm run build
 
   # The parts of the required "Build, Unit Tests, E2E Local" check run as
-  # parallel jobs: local-build (build, checks including check:api, the
-  # dist-registry artifact), local-unit and local-e2e. Each installs and
+  # parallel jobs: local-build (build, checks including check:api), local-pack
+  # (the dist-registry artifact), local-unit and local-e2e. Each installs and
   # builds on its own.
   # build-and-test-local below passes only when all of them succeeded.
   local-build:
@@ -591,6 +591,22 @@ jobs:
       - name: Test the build output pack
         run: node --test scripts/ci/save-build.test.mjs
 
+  # The dist-registry artifact the Templates jobs install from. Its own job, so
+  # they start after a build and a pack, not after every check in local-build.
+  local-pack:
+    name: Pack for Local Registry
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/npm-install
+
+      - name: Build
+        run: npm run build
+
       - name: Pack for local registry
         run: npm run publish:local
 
@@ -748,7 +764,7 @@ jobs:
   # instead of skipping it. Jobs that need it wait for all the parts.
   build-and-test-local:
     name: Build, Unit Tests, E2E Local
-    needs: [local-build, local-unit, local-e2e]
+    needs: [local-build, local-pack, local-unit, local-e2e]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -759,7 +775,7 @@ jobs:
         run: |
           set -euo pipefail
           failed=0
-          for part in local-build local-unit local-e2e; do
+          for part in local-build local-pack local-unit local-e2e; do
             result=$(jq -r --arg part "$part" '.[$part].result // "missing"' <<<"$NEEDS")
             echo "$part: $result"
             if [ "$result" != success ]; then failed=1; fi
@@ -772,16 +788,16 @@ jobs:
   e2e-templates:
     name: E2E Templates
     # No build-and-test-local edge, as in the AWS E2E jobs (see pr-e2e.yml):
-    # the only local output it uses is the dist-registry artifact, which Local
-    # Build and Checks uploads, so it doesn't wait for the unit test shards
-    # and Local E2E.
-    needs: [local-build, detect-changes]
+    # the only local output it uses is the dist-registry artifact, which Pack
+    # for Local Registry uploads, so it doesn't wait for the other checks, the
+    # unit test shards and Local E2E.
+    needs: [local-pack, detect-changes]
     # Required check: see the two "Check that ... succeeded" steps below. Only
     # that branch uses always(); the run branch keeps success(), so a cancelled
     # run still cancels the suite.
     if: >-
       (github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) &&
-      ((always() && (needs.detect-changes.result != 'success' || needs.local-build.result != 'success')) ||
+      ((always() && (needs.detect-changes.result != 'success' || needs.local-pack.result != 'success')) ||
        (success() && contains(fromJSON(needs.detect-changes.outputs.e2e-run), 'templates')))
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -804,17 +820,17 @@ jobs:
           echo "::error::The head commit's E2E trailer leaves out this job, but this PR's changes call for it. Push a commit without the trailer before merging."
           exit 1
 
-      # Local Build and Checks is not a required check, so without this step a
-      # failed or cancelled local-build would skip this job, and a skipped
+      # Pack for Local Registry is not a required check, so without this step a
+      # failed or cancelled local-pack would skip this job, and a skipped
       # required check counts as passing. Build, Unit Tests, E2E Local would
       # still block the merge; this keeps each required check failing on its
       # own.
-      - name: Check that Local Build and Checks succeeded
-        if: always() && needs.local-build.result != 'success'
+      - name: Check that Pack for Local Registry succeeded
+        if: always() && needs.local-pack.result != 'success'
         env:
-          RESULT: ${{ needs.local-build.result }}
+          RESULT: ${{ needs.local-pack.result }}
         run: |
-          echo "::error::Local Build and Checks ended $RESULT, so there is no dist-registry artifact to test. Re-run the failed jobs."
+          echo "::error::Pack for Local Registry ended $RESULT, so there is no dist-registry artifact to test. Re-run the failed jobs."
           exit 1
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -850,14 +866,14 @@ jobs:
   # real Windows deploy smoke stays in windows-e2e.yml (scheduled).
   e2e-templates-windows:
     name: E2E Templates (Windows)
-    # Needs local-build, not build-and-test-local, as e2e-templates does.
-    needs: [local-build, detect-changes]
+    # Needs local-pack, not build-and-test-local, as e2e-templates does.
+    needs: [local-pack, detect-changes]
     # Required check: see the two "Check that ... succeeded" steps below. Only
     # that branch uses always(); the run branch keeps success(), so a cancelled
     # run still cancels the suite.
     if: >-
       (github.event_name == 'merge_group' || github.event.pull_request.head.repo.full_name == github.repository) &&
-      ((always() && (needs.detect-changes.result != 'success' || needs.local-build.result != 'success')) ||
+      ((always() && (needs.detect-changes.result != 'success' || needs.local-pack.result != 'success')) ||
        (success() && contains(fromJSON(needs.detect-changes.outputs.e2e-run), 'templates-windows')))
     runs-on: windows-latest
     timeout-minutes: 60
@@ -882,19 +898,19 @@ jobs:
           echo "::error::The head commit's E2E trailer leaves out this job, but this PR's changes call for it. Push a commit without the trailer before merging."
           exit 1
 
-      # Local Build and Checks is not a required check, so without this step a
-      # failed or cancelled local-build would skip this job, and a skipped
+      # Pack for Local Registry is not a required check, so without this step a
+      # failed or cancelled local-pack would skip this job, and a skipped
       # required check counts as passing. Build, Unit Tests, E2E Local would
       # still block the merge; this keeps each required check failing on its
       # own.
-      - name: Check that Local Build and Checks succeeded
-        if: always() && needs.local-build.result != 'success'
+      - name: Check that Pack for Local Registry succeeded
+        if: always() && needs.local-pack.result != 'success'
         # $RESULT is a shell variable only in bash; the runner defaults to PowerShell.
         shell: bash
         env:
-          RESULT: ${{ needs.local-build.result }}
+          RESULT: ${{ needs.local-pack.result }}
         run: |
-          echo "::error::Local Build and Checks ended $RESULT, so there is no dist-registry artifact to test. Re-run the failed jobs."
+          echo "::error::Pack for Local Registry ended $RESULT, so there is no dist-registry artifact to test. Re-run the failed jobs."
           exit 1
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
