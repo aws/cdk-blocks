@@ -565,7 +565,12 @@ setInterval(() => {}, 1000);
 		};
 		const dev = run(['dev'], true);
 		const pgid = dev.child.pid ?? 0;
+		const pidfile = join(root, '.cdk-blocks-sandbox', `dev-server.${port}.pid`);
 		try {
+			// Until the pidfile exists, `dev stop` has nothing to stop.
+			for (const deadline = Date.now() + 30_000; !existsSync(pidfile); await sleep(5)) {
+				assert.ok(Date.now() < deadline && dev.child.exitCode === null, `no pidfile\n--- npm run dev:\n${dev.output()}`);
+			}
 			await sleep(delayMs);
 			const stop = run(['dev', 'stop', '--port', String(port)], false);
 			const stopCode = await stop.closed;
@@ -590,7 +595,6 @@ setInterval(() => {}, 1000);
 			assert.strictEqual(await isListening(port), false, context);
 			assert.strictEqual(await isListening(frontendPort), false, context);
 			// The dev server's pidfile hand-off watcher removes its record just after `tsx watch` exits.
-			const pidfile = join(root, '.cdk-blocks-sandbox', `dev-server.${port}.pid`);
 			for (const deadline = Date.now() + 2000; existsSync(pidfile) && Date.now() < deadline; ) await sleep(25);
 			assert.strictEqual(existsSync(pidfile), false, `the pidfile outlived the session${context}`);
 		} finally {
