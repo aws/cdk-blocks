@@ -105,7 +105,7 @@ jobs:
             # download and cold boot, then the suite (~5 min of that).
             kotlin_legs="$(jq -c '. + [
               {"label":"iOS","runs-on":"macos-15","gradle-task":"iosSimulatorArm64Test","timeout":20},
-              {"label":"Android","runs-on":"ubuntu-latest","gradle-task":"connectedAndroidDeviceTest","timeout":30}
+              {"label":"Android","runs-on":"ubuntu-latest","timeout":30}
             ]' <<<"$kotlin_legs")"
           fi
           {
@@ -331,7 +331,7 @@ jobs:
           blocks-url: http://localhost:3001/cdk-blocks/api
           script: |
             adb reverse tcp:3001 tcp:3001
-            ./gradlew ${{ matrix.gradle-task }}
+            ./gradlew connectedAndroidDeviceTest
 
       - name: Show native-bindings server log
         if: failure()
