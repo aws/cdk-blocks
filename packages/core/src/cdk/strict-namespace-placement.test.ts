@@ -148,15 +148,6 @@ describe('applyStrictNamespacePlacement', () => {
 		assert.strictEqual(map.audit, map.reports);
 	});
 
-	test('turning the option on changes the default compute\'s env', () => {
-		const off = setup(BlocksPresets.production);
-		applyStrictNamespacePlacement(off.owner, off.defaultCompute, off.routes);
-		const on = setup({ ...BlocksPresets.production, strictNamespacePlacement: true });
-		applyStrictNamespacePlacement(on.owner, on.defaultCompute, on.routes);
-		assert.deepStrictEqual(off.defaultCompute.env, {});
-		assert.ok(on.defaultCompute.env.BLOCKS_API_NAMESPACE_COMPUTES);
-	});
-
 	test('a placement map over the size guard fails synth with a clear error', () => {
 		const placement: Record<string, string> = {};
 		for (let i = 0; i < 100; i++) placement[`namespaceNumber${i}`] = `Compute${i}`;

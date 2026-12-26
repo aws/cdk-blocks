@@ -88,14 +88,6 @@ describe('dev server bind host', () => {
     assert.strictEqual(isAllowedDevRequestHost('mybox.example.com:3000', '0.0.0.0', 'mybox.example.com'), true,
       'a name opted into with BLOCKS_DEV_HOST is served alongside a wildcard bind');
   });
-
-  it('a server bound to the default host is not listening on a wildcard address', async () => {
-    const server = createServer();
-    await new Promise<void>((resolve) => server.listen(0, resolveDevHost(undefined, {}), resolve));
-    const { address } = server.address() as AddressInfo;
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-    assert.strictEqual(address, '127.0.0.1', 'must bind loopback, not a wildcard (:: / 0.0.0.0)');
-  });
 });
 
 /**

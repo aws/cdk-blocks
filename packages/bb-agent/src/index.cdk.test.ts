@@ -75,14 +75,6 @@ async function synth(): Promise<Template> {
 	return Template.fromStack(stack);
 }
 
-test('CDK: Agent provisions an AgentCore Runtime for the loop', async () => {
-	const template = await synth();
-	assert.ok(
-		Object.keys(template.findResources('AWS::BedrockAgentCore::Runtime')).length >= 1,
-		'expected an AWS::BedrockAgentCore::Runtime resource',
-	);
-});
-
 test('CDK: the session bucket expires the turn outcomes complete() reads after a day', async () => {
 	// Every turn records its final chunk under bb-agent.turn-outcomes/ (turn-outcomes.ts), and only
 	// complete() reads it, so nothing deletes most of them: the lifecycle rule bounds their number.

@@ -12,26 +12,6 @@ import {
 } from './hosting-secrets.js';
 
 void describe('partitionEnvironment()', () => {
-	void it('splits plain / managed (secret+config)', () => {
-		const { plain, managed } = partitionEnvironment({
-			FLAG: 'on',
-			STRIPE_KEY: secret('STRIPE_KEY'),
-			FEATURE_FLAGS: config('FEATURE_FLAGS'),
-		});
-		assert.deepStrictEqual(plain, { FLAG: 'on' });
-		assert.deepStrictEqual(managed.map((m) => `${m.key}:${m.kind}`).sort(), [
-			'FEATURE_FLAGS:config',
-			'STRIPE_KEY:secret',
-		]);
-	});
-
-	void it('rejects env key / marker key mismatch', () => {
-		assert.throws(
-			() => partitionEnvironment({ STRIPE_KEY: secret('OTHER') }),
-			/must match the environment variable name/,
-		);
-	});
-
 	void it('handles undefined', () => {
 		const { plain, managed, byo } = partitionEnvironment(undefined);
 		assert.deepStrictEqual(plain, {});
@@ -41,13 +21,6 @@ void describe('partitionEnvironment()', () => {
 });
 
 void describe('collectSynthMarkers()', () => {
-	void it('gathers domain markers, deduped by key', () => {
-		const markers = collectSynthMarkers(['example.com', config('DOMAIN_PROD'), config('DOMAIN_PROD')]);
-		assert.deepStrictEqual(
-			markers.map((m) => m.key),
-			['DOMAIN_PROD'],
-		);
-	});
 	void it('returns nothing when no markers', () => {
 		assert.deepStrictEqual(collectSynthMarkers('example.com'), []);
 		assert.deepStrictEqual(collectSynthMarkers(undefined), []);

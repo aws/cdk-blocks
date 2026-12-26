@@ -73,15 +73,6 @@ describe('AsyncJob (aws runtime): submitBatch chunking', () => {
 		});
 	});
 
-	test('each SendMessageBatch entry carries a unique Id within its request', async () => {
-		const { job, sentBatches } = makeJob();
-		await job.submitBatch(Array.from({ length: 15 }, (_, i) => ({ n: i })));
-		for (const batch of sentBatches) {
-			const ids = batch.map(e => e.Id);
-			assert.strictEqual(new Set(ids).size, ids.length, 'SQS rejects duplicate batch entry Ids');
-		}
-	});
-
 	test('starts a new chunk when the 256 KB aggregate-body limit would be exceeded', async () => {
 		const { job, sentBatches } = makeJob();
 

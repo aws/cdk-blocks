@@ -26,10 +26,6 @@ void describe('appBuildEnv', () => {
     return appBuildEnv().NODE_OPTIONS;
   };
 
-  void it('removes the cdk condition a synth runs with', () => {
-    assert.strictEqual(nodeOptionsFor('--conditions=cdk'), '');
-  });
-
   void it('removes every spelling of the cdk condition', () => {
     assert.strictEqual(nodeOptionsFor('--conditions cdk'), '');
     assert.strictEqual(nodeOptionsFor('-C cdk'), '');

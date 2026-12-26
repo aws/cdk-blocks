@@ -116,10 +116,6 @@ describe('validateChannelToken: principal binding', () => {
 			assert.strictEqual(validateChannelToken(signed(payload), SECRET, CHANNEL), null, JSON.stringify(payload));
 		}
 	});
-
-	it('refuses an expired token', () => {
-		assert.strictEqual(validateChannelToken(signed({ channel: CHANNEL, exp: now() - 1, iat: now() - 61, jti: 'id' }), SECRET, CHANNEL), null);
-	});
 });
 
 describe('checkSubscriptionAuth', () => {

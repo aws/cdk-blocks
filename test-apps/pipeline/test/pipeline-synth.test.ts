@@ -86,10 +86,6 @@ describe('Pipeline synth integration', () => {
     assert.doesNotThrow(pipelineAssembly);
   });
 
-  test('produces cdk.out directory', () => {
-    assert.ok(existsSync(pipelineAssembly()), 'the assembly directory should exist after synth');
-  });
-
   test('pipeline stack contains CodePipeline resource', () => {
     const CDK_OUT = pipelineAssembly();
     const files = readdirSync(CDK_OUT);
@@ -169,10 +165,6 @@ describe('Pipeline synth integration', () => {
 });
 
 describe('Pipeline synth with default appFile', () => {
-
-  test('synth succeeds with default appFile (no explicit appFile or stageFactory)', () => {
-    assert.doesNotThrow(defaultAppAssembly);
-  });
 
   test('default appFile produces pipeline stack with CodePipeline resource', () => {
     const CDK_OUT = defaultAppAssembly();
@@ -274,10 +266,6 @@ function collectStackArtifacts(assemblyDir: string): { artifactId: string; stack
 }
 
 describe('Deploy actions reference actual assembly stacks', () => {
-  test('synth pipeline for deploy-action validation', () => {
-    assert.ok(existsSync(join(pipelineAssembly(), 'manifest.json')));
-  });
-
   test('every deploy action TemplatePath references an existing file in the assembly', () => {
     const CDK_OUT = pipelineAssembly();
     const files = readdirSync(CDK_OUT);

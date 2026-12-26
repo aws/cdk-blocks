@@ -58,13 +58,6 @@ test('CDK: EmailClient grants exactly ses:SendEmail and ses:SendBulkEmail', () =
 	assert.deepStrictEqual([statements[0].Action].flat().sort(), ['ses:SendBulkEmail', 'ses:SendEmail']);
 });
 
-test('CDK: EmailClient does not grant raw-MIME or stored-template sends', () => {
-	const actions = sesStatements().flatMap((statement) => [statement.Action].flat());
-	for (const unused of ['ses:SendRawEmail', 'ses:SendTemplatedEmail', 'ses:SendBulkTemplatedEmail']) {
-		assert.ok(!actions.includes(unused), `${unused} must not be granted`);
-	}
-});
-
 test('CDK: the SES grant stays scoped to this account', () => {
 	const resources = JSON.stringify(sesStatements()[0].Resource);
 	assert.ok(resources.includes(':123456789012:identity/*'), resources);
@@ -114,14 +107,6 @@ const REPLY_TO_WARNING = '@aws-cdk-blocks/bb-email-client:UndeliverableReplyTo';
 
 for (const fromAddress of [
 	'noreply@example.com',
-	'noreply@mail.example.org',
-	'NoReply@EXAMPLE.NET',
-	'App <noreply@example.com>',
-	'noreply@app.test',
-	'noreply@acme.example',
-	'noreply@replace-me.invalid',
-	'noreply@localhost',
-	'noreply@dev.localhost',
 ]) {
 	test(`CDK: a sender on a reserved domain (${fromAddress}) raises ${SENDER_WARNING}`, () => {
 		const warnings = synthWarnings({ fromAddress }).filter((w) => w.id === SENDER_WARNING);

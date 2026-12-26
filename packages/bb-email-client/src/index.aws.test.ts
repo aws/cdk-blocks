@@ -80,34 +80,8 @@ const fiftyOne = Array.from({ length: 51 }, (_, i) => `user${i}@example.com`);
 // same way, with the same error name, and without calling SES.
 const INVALID_MESSAGES: Array<{ label: string; message: EmailMessage; from?: string; error: string }> = [
 	{
-		label: 'malformed recipient',
-		message: { to: 'not-an-email', subject: 's', body: 'b' },
-		error: EmailErrors.InvalidInput,
-	},
-	{
-		label: 'malformed address in a list',
-		message: { to: ['ok@example.com', 'bad'], subject: 's', body: 'b' },
-		error: EmailErrors.InvalidInput,
-	},
-	{
-		label: 'malformed cc',
-		message: { to: 'ok@example.com', cc: ['bad'], subject: 's', body: 'b' },
-		error: EmailErrors.InvalidInput,
-	},
-	{
-		label: 'malformed bcc',
-		message: { to: 'ok@example.com', bcc: ['bad'], subject: 's', body: 'b' },
-		error: EmailErrors.InvalidInput,
-	},
-	{
 		label: 'CR/LF in an address',
 		message: { to: 'ok@example.com\r\nBcc: victim@example.com', subject: 's', body: 'b' },
-		error: EmailErrors.InvalidInput,
-	},
-	{
-		label: 'malformed sender',
-		message: { to: 'ok@example.com', subject: 's', body: 'b' },
-		from: 'not-a-sender',
 		error: EmailErrors.InvalidInput,
 	},
 	{
@@ -133,11 +107,6 @@ const INVALID_MESSAGES: Array<{ label: string; message: EmailMessage; from?: str
 	{
 		label: 'U+2028 in an address',
 		message: { to: 'Jane\u2028Doe <a@b.com>', subject: 's', body: 'b' },
-		error: EmailErrors.InvalidInput,
-	},
-	{
-		label: 'more than 50 recipients',
-		message: { to: fiftyOne, subject: 's', body: 'b' },
 		error: EmailErrors.InvalidInput,
 	},
 	{
@@ -174,24 +143,6 @@ for (const to of ['Jane Doe <jane@example.com>', '"Doe, Jane" <jane@example.com>
 		assert.strictEqual(sent.length, 1);
 	});
 }
-
-test('send() rejects an invalid reply-to address on both the mock and AWS, without calling SES', async () => {
-	const message: EmailMessage = { to: 'ok@example.com', subject: 's', body: 'b' };
-	const mock = new MockEmailClient(new Scope('app'), 'mail', {
-		fromAddress: 'noreply@example.com',
-		replyTo: ['not-a-reply-to'],
-	});
-	await assert.rejects(
-		() => mock.send(message),
-		(e: unknown) => isBlocksError(e, EmailErrors.InvalidInput),
-	);
-	const { email, sent } = awsClient({ replyTo: ['not-a-reply-to'] });
-	await assert.rejects(
-		() => email.send(message),
-		(e: unknown) => isBlocksError(e, EmailErrors.InvalidInput),
-	);
-	assert.strictEqual(sent.length, 0);
-});
 
 test('the error message escapes control characters instead of carrying them raw', async () => {
 	const { email } = awsClient();

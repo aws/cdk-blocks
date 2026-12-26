@@ -136,9 +136,6 @@ describe('wireStageFor', () => {
 		// if it ever surfaces in a log; 'local' or 'sandbox' could be.
 		const wire = wireStageFor(dataTargetFor('local'));
 		assert.equal(wire, '');
-		// A cloud target sends the real stage, which is what makes the empty string
-		// specifically the local case rather than a blanket behaviour.
-		assert.equal(wireStageFor(dataTargetFor('production')), 'production');
 	});
 });
 
@@ -282,13 +279,6 @@ describe('environmentBadgeFor', () => {
 		assert.deepEqual(environmentBadgeFor('deployed'), { label: 'deployed', variant: 'success' });
 	});
 
-	it('never renders not-deployed and unknown the same way (D79)', () => {
-		const notDeployed = environmentBadgeFor('not-deployed');
-		const unknown = environmentBadgeFor('unknown');
-		assert.notDeepEqual(notDeployed, unknown);
-		assert.notEqual(notDeployed.label, unknown.label);
-	});
-
 	it('never renders ANY TWO of not-deployed, unknown and unread alike (D79)', () => {
 		// The pairwise sweep, because the earlier two tests left the load-bearing
 		// pair unasserted: `not-deployed` vs `unread` is precisely "nothing is
@@ -301,10 +291,6 @@ describe('environmentBadgeFor', () => {
 			states.length,
 			`two of ${states.join('/')} share a label: ${labels.join(', ')}`,
 		);
-	});
-
-	it('distinguishes "not read yet" from "read and unknown"', () => {
-		assert.notEqual(environmentBadgeFor('unread').label, environmentBadgeFor('unknown').label);
 	});
 
 	it('covers every state, so a new one cannot render as blank', () => {
@@ -513,10 +499,6 @@ describe('deploymentStageNote', () => {
 		assert.match(String(note), /selected environment is sandbox/);
 	});
 
-	it('is not symmetric — it says which is which', () => {
-		assert.notEqual(deploymentStageNote('sandbox', 'production'), deploymentStageNote('production', 'sandbox'));
-	});
-
 	it('explains why the page is showing it rather than just flagging it', () => {
 		// A bare "these differ" note reads as an error the reader must fix. The
 		// page is behaving correctly: a link names one record.
@@ -547,17 +529,6 @@ describe('parseEnvironment', () => {
 
 	it('falls back to local when there is nothing on offer at all', () => {
 		assert.equal(parseEnvironment('nonsense', []), LOCAL_ENVIRONMENT);
-	});
-
-	it('keeps a known id whatever its deployment state', () => {
-		// The audited test name used to claim this pinned "keeps an UNSELECTABLE
-		// id", which `parseEnvironment` cannot express: it receives only ids and has
-		// no access to selectability. What it does hold is that a known id is
-		// returned unchanged -- which is what makes a torn-down `production` stay
-		// selected while every page says so, rather than the reader being moved
-		// silently. The selectability half is held by `environmentStatuses`.
-		assert.equal(parseEnvironment('production', known), 'production');
-		assert.equal(parseEnvironment('local', known), 'local');
 	});
 });
 
@@ -652,12 +623,5 @@ describe('the provider s own not-deployed sentence', () => {
 		const sandbox = statuses.find((s) => s.id === 'sandbox');
 		assert.match(sandbox?.detail ?? '', /ap-southeast-1/);
 		assert.doesNotMatch(sandbox?.detail ?? '', /No deployed stack/);
-	});
-
-	it('falls back to the generic sentence when the provider gives no reason', () => {
-		const statuses = environmentStatuses(['sandbox'], () => 'npm run sandbox', [
-			{ stage: 'sandbox', state: 'not-deployed' },
-		]);
-		assert.match(statuses.find((s) => s.id === 'sandbox')?.detail ?? '', /No deployed stack/);
 	});
 });

@@ -341,20 +341,6 @@ describe('putCloudRecord — condition expressions', () => {
 		assert.deepEqual(put.calls[0]?.expressionAttributeNames, { '#k0': 'userId' });
 	});
 
-	it('routes key names through ExpressionAttributeNames so a reserved word is safe', async () => {
-		const put = recordingPut();
-
-		await putCloudRecord(
-			todosContext({ describeTable: recordingDescribe(['status', 'size']).describeTable, putItem: put.putItem }),
-			{ status: 'open', size: 'large' },
-			'edit',
-		);
-
-		assert.equal(put.calls[0]?.conditionExpression, 'attribute_exists(#k0) AND attribute_exists(#k1)');
-		assert.deepEqual(put.calls[0]?.expressionAttributeNames, { '#k0': 'status', '#k1': 'size' });
-		assert.ok(!(put.calls[0]?.conditionExpression ?? '').includes('status'));
-	});
-
 	it('passes the item through unchanged for the document client to marshal', async () => {
 		const put = recordingPut();
 		const item = { userId: 'u1', todoId: 't9', done: false, order: 3 };

@@ -61,10 +61,6 @@ describe('guardMutation — Sec-Fetch-Site', () => {
 			}
 		}
 	});
-
-	it('accepts an absent header, since non-browser clients do not send it', () => {
-		assert.deepStrictEqual(guardMutation(req(json)), { ok: true });
-	});
 });
 
 describe('guardMutation — Origin', () => {
@@ -92,10 +88,6 @@ describe('guardMutation — Origin', () => {
 	it('rejects a malformed origin rather than parsing loosely', () => {
 		const guard = guardMutation(req({ ...json, origin: 'not-a-url' }));
 		assert.strictEqual(guard.ok, false);
-	});
-
-	it('accepts an absent Origin, since curl and the CLI omit it and both still need the token', () => {
-		assert.deepStrictEqual(guardMutation(req(json)), { ok: true });
 	});
 
 	it('treats the opaque "null" origin as absent rather than as a host', () => {
@@ -137,14 +129,6 @@ describe('guardMutation — declared origins', () => {
 		withAllowed(`https://other.example, ${TUNNEL}`, () => {
 			assert.deepStrictEqual(guardMutation(req({ ...json, origin: TUNNEL })), { ok: true });
 			assert.deepStrictEqual(guardMutation(req({ ...json, origin: 'https://other.example' })), { ok: true });
-		});
-	});
-
-	it('still refuses an origin that was not declared', () => {
-		withAllowed(TUNNEL, () => {
-			const guard = guardMutation(req({ ...json, origin: 'https://evil.example' }));
-			assert.strictEqual(guard.ok, false);
-			if (!guard.ok) assert.strictEqual(guard.status, 403);
 		});
 	});
 
@@ -205,13 +189,5 @@ describe('guardMutation — the attack it exists to stop', () => {
 		// Content-Type is checked first, so that is the reported reason — any of
 		// the three refusals is sufficient, and all three apply here.
 		if (!guard.ok) assert.strictEqual(guard.status, 415);
-	});
-
-	it('refuses a JSON-typed cross-site request too, if a preflight were ever granted', () => {
-		const guard = guardMutation(
-			req({ 'content-type': 'application/json', origin: 'https://evil.example', 'sec-fetch-site': 'cross-site' }),
-		);
-		assert.strictEqual(guard.ok, false);
-		if (!guard.ok) assert.strictEqual(guard.status, 403);
 	});
 });

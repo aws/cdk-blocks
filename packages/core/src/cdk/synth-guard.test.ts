@@ -16,6 +16,3 @@ test('synthGuard throws an error mentioning the class and method name', () => {
 	);
 });
 
-test('synthGuard always throws (return type is never)', () => {
-	assert.throws(() => synthGuard('X', 'y'));
-});

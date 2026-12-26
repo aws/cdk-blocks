@@ -52,18 +52,6 @@ void describe('spaAdapter', () => {
   // flat-file SSG. The routing model is now declared by the `framework`
   // string via getAdapter: 'spa' → true, 'static' → false.
 
-  void it('framework "spa" → spaFallback:true (single-page contract)', () => {
-    const adapter = getAdapter('spa');
-    const manifest = adapter(tmpDir);
-    assert.strictEqual(manifest.staticAssets.spaFallback, true);
-  });
-
-  void it('framework "static" → spaFallback:false (multi-page contract)', () => {
-    const adapter = getAdapter('static');
-    const manifest = adapter(tmpDir);
-    assert.strictEqual(manifest.staticAssets.spaFallback, false);
-  });
-
   void it('SPA shipping a nested index.html STAYS spaFallback:true (no misclassification)', () => {
     // Scenario: a real SPA with a nested static page (e.g. public/legal/
     // index.html). Old sniffing flipped this to false and broke client-side

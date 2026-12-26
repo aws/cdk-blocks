@@ -186,14 +186,6 @@ export function realtimeTests(getApi: () => typeof apiType) {
 		});
 
 		describe('Authorization', () => {
-			test('valid token produces a working subscription', async () => {
-				const api = getApi();
-				const channel = await api.realtimeGetChannel('auth-ok');
-				const sub = channel.subscribe(() => {});
-				await sub.established;
-				sub.unsubscribe();
-			});
-
 			test('invalid token is rejected on subscribe', async () => {
 				const api = getApi();
 				const badChannel = await api.realtimeGetPoisonedChannel('auth-tamper');

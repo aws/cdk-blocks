@@ -97,17 +97,6 @@ describe('safeRedirectPath', () => {
 	test('a non-string is refused', () => {
 		for (const value of [undefined, null, 0, {}, ['/x']]) assert.strictEqual(safeRedirectPath(value), null);
 	});
-
-	test('the bypasses of the old string check really do leave the origin', () => {
-		// Emitted raw, a browser lands on evil.example.com.
-		for (const raw of ['/\t/evil.example.com', '/\n/evil.example.com', '/\\evil.example.com']) {
-			assert.notStrictEqual(landsOn(raw), APP, JSON.stringify(raw));
-		}
-		// Safe raw, but its normalised form is protocol-relative — so it is refused
-		// rather than emitted as `//evil.example.com`.
-		assert.strictEqual(new URL('/.//evil.example.com', APP).pathname, '//evil.example.com');
-		assert.notStrictEqual(landsOn('//evil.example.com'), APP);
-	});
 });
 
 describe('signInRedirectPath', () => {

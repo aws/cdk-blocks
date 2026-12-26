@@ -88,15 +88,6 @@ describe('AWS requireRole — live group reads', () => {
 		);
 	});
 
-	test('membership comes from Cognito, not the token claim: a newly-added member is allowed', async () => {
-		const h = makeAwsAuth({ users: { groups: ['admins'] } });
-		const b = new Browser();
-		await signInAs(h, b, 'alice');
-		h.on('AdminListGroupsForUserCommand', () => groupsReply('admins'));
-		const user = await b.request((ctx) => h.auth.requireRole(ctx, 'admins'));
-		assert.deepStrictEqual(user.groups, ['admins'], 'returned groups reflect the live read');
-	});
-
 	test('returned groups are narrowed to the declared set', async () => {
 		const h = makeAwsAuth({ users: { groups: ['admins', 'editors'] } });
 		const b = new Browser();

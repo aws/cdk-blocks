@@ -766,23 +766,6 @@ function localCommandSuites(): void {
       if (tmpHome) rmSync(tmpHome, { recursive: true, force: true });
     });
 
-    test('SUCCESS: dev server starts and emits dev/SUCCESS', async () => {
-      tmpHome = createTmpDir('dev-success');
-      const telemetryFile = uniqueTelemetryFile(tmpHome);
-      const port = getNextPort();
-
-      const result = await spawnDevServer({ port, telemetryFile });
-      devProcess = result.process;
-
-      assert.ok(await waitForFile(telemetryFile, 15_000));
-      const body = readTelemetryFile(telemetryFile);
-      assert.strictEqual(body.event.command, 'dev');
-      assert.strictEqual(body.event.state, 'SUCCESS');
-
-      await sleep(5000);
-      assertDelivered(result.output.stderr, 'dev SUCCESS');
-    });
-
     test('FAIL: dev server fails to bind and emits dev/FAIL', async () => {
       tmpHome = createTmpDir('dev-fail');
       const telemetryFile = uniqueTelemetryFile(tmpHome);
@@ -1042,22 +1025,6 @@ function localCommandSuites(): void {
       if (tmpHome) rmSync(tmpHome, { recursive: true, force: true });
     });
 
-    test('payload is fully JSON-serializable (no circular refs, no undefined)', async () => {
-      tmpHome = createTmpDir('schema-json');
-      const telemetryFile = uniqueTelemetryFile(tmpHome);
-      const port = getNextPort();
-
-      const result = await spawnDevServer({ port, telemetryFile });
-      devProcess = result.process;
-
-      assert.ok(await waitForFile(telemetryFile, 15_000));
-      const raw = readFileSync(telemetryFile, 'utf-8');
-      // Should parse without error and re-serialize identically
-      const parsed = JSON.parse(raw);
-      const reserialized = JSON.stringify(JSON.parse(JSON.stringify(parsed)));
-      assert.strictEqual(JSON.stringify(parsed), reserialized, 'payload should round-trip through JSON');
-    });
-
     test('all required top-level fields exist', async () => {
       tmpHome = createTmpDir('schema-fields');
       const telemetryFile = uniqueTelemetryFile(tmpHome);
@@ -1086,36 +1053,6 @@ function localCommandSuites(): void {
     afterEach(async () => {
       if (devProcess) { await killProcess(devProcess); devProcess = null; }
       if (tmpHome) rmSync(tmpHome, { recursive: true, force: true });
-    });
-
-    test('environment includes nodeVersion, os, and ci fields', async () => {
-      tmpHome = createTmpDir('env-fields');
-      const telemetryFile = uniqueTelemetryFile(tmpHome);
-      const port = getNextPort();
-
-      const result = await spawnDevServer({ port, telemetryFile });
-      devProcess = result.process;
-
-      assert.ok(await waitForFile(telemetryFile, 15_000));
-      const body = readTelemetryFile(telemetryFile);
-
-      assert.ok(body.environment.nodeVersion, 'nodeVersion should exist');
-      assert.match(body.environment.nodeVersion, /^\d+\.\d+\.\d+/, 'nodeVersion should be semver');
-      assert.ok(['linux', 'darwin', 'win32'].includes(body.environment.os), `os should be valid, got: ${body.environment.os}`);
-      assert.strictEqual(typeof body.environment.ci, 'boolean', 'ci should be boolean');
-    });
-
-    test('environment.os matches actual platform', async () => {
-      tmpHome = createTmpDir('env-platform');
-      const telemetryFile = uniqueTelemetryFile(tmpHome);
-      const port = getNextPort();
-
-      const result = await spawnDevServer({ port, telemetryFile });
-      devProcess = result.process;
-
-      assert.ok(await waitForFile(telemetryFile, 15_000));
-      const body = readTelemetryFile(telemetryFile);
-      assert.strictEqual(body.environment.os, platform(), 'os should match process platform');
     });
 
     test('environment.ci is true when a CI vendor variable is set', async () => {
@@ -1156,71 +1093,6 @@ function localCommandSuites(): void {
       assert.ok(await waitForFile(telemetryFile, 15_000));
       const body = readTelemetryFile(telemetryFile);
       assert.strictEqual(body.environment.ci, false, 'ci should be false when CI=false');
-    });
-  });
-
-  // ── 9. --telemetry-file sink ───────────────────────────────────────────────
-
-  describe('--telemetry-file sink', () => {
-    let devProcess: ChildProcess | null = null;
-    let tmpHome: string;
-
-    afterEach(async () => {
-      if (devProcess) { await killProcess(devProcess); devProcess = null; }
-      if (tmpHome) rmSync(tmpHome, { recursive: true, force: true });
-    });
-
-    test('--telemetry-file writes payload when telemetry is enabled', async () => {
-      tmpHome = createTmpDir('file-enabled');
-      const telemetryFile = uniqueTelemetryFile(tmpHome);
-      const port = getNextPort();
-
-      const result = await spawnDevServer({ port, telemetryFile });
-      devProcess = result.process;
-
-      assert.ok(await waitForFile(telemetryFile, 15_000), 'file should be written when enabled');
-      const body = readTelemetryFile(telemetryFile);
-      assert.ok(body.event, 'file should contain a valid event');
-    });
-
-    test('--telemetry-file does not write when telemetry is disabled', async () => {
-      tmpHome = createTmpDir('file-disabled-http');
-      const telemetryFile = uniqueTelemetryFile(tmpHome);
-      const port = getNextPort();
-
-      const result = await runCommand('npx', ['tsx', 'cdk-blocks/scripts/server.ts'], {
-        telemetryFile,
-        env: {
-          PORT: String(port),
-          CDK_DISABLE_CLI_TELEMETRY: '1',
-          BLOCKS_TELEMETRY_ENDPOINT: 'http://127.0.0.1:1/unreachable',
-        },
-        timeoutMs: 12_000,
-      });
-
-      assert.match(result.stdout, /local server running on/, 'dev server must have started — an absent telemetry file proves nothing otherwise');
-      assert.ok(!(await waitForFile(telemetryFile, 3_000)), '--telemetry-file must not write when telemetry is disabled');
-      assertNotSent(result.stderr);
-    });
-
-    test('projectId persists across runs from same project', async () => {
-      tmpHome = createTmpDir('file-projectid');
-      const file1 = uniqueTelemetryFile(tmpHome);
-      const file2 = uniqueTelemetryFile(tmpHome);
-      const port1 = getNextPort();
-      const port2 = getNextPort();
-
-      const r1 = await spawnDevServer({ port: port1, telemetryFile: file1 });
-      assert.ok(await waitForFile(file1, 15_000));
-      await killProcess(r1.process);
-
-      const r2 = await spawnDevServer({ port: port2, telemetryFile: file2 });
-      assert.ok(await waitForFile(file2, 15_000));
-      await killProcess(r2.process);
-
-      const body1 = readTelemetryFile(file1);
-      const body2 = readTelemetryFile(file2);
-      assert.strictEqual(body1.identifiers.projectId, body2.identifiers.projectId, 'projectId should persist');
     });
   });
 

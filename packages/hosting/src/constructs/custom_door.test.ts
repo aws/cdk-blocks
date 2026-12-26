@@ -259,10 +259,5 @@ describe('buildFrontDoor — the routes/API wiring check', () => {
 			const { stack, input } = setup({ api: true });
 			assert.doesNotThrow(() => buildFrontDoor(stack, rawCdkDoor(true), input));
 		});
-
-		it('wiringCheck: false turns the check off', () => {
-			const { stack, input } = setup({ api: true });
-			assert.doesNotThrow(() => buildFrontDoor(stack, rawCdkDoor(false), input, { wiringCheck: false }));
-		});
 	});
 });

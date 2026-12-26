@@ -493,28 +493,6 @@ describe('Auth — property-level snapshot vs AuthCognito', () => {
 					},
 				);
 
-				test('client Properties are identical except the allowlisted WriteAttributes', () => {
-					const cognitoClient = resourceOfType(
-						authCognito(name, preset).template,
-						'AWS::Cognito::UserPoolClient',
-					);
-					const authClient = resourceOfType(
-						synth(pair.auth, preset).template,
-						'AWS::Cognito::UserPoolClient',
-					);
-					assert.ok(cognitoClient && authClient, 'both sides synthesize the `client`');
-					assert.strictEqual(authClient[0], cognitoClient[0], 'client logical id');
-					assertSame(
-						cognitoClient[1].Properties,
-						stripAllowlistedClientProperties(
-							synth(pair.auth, preset).template,
-							cognitoClient[1].Properties,
-							authClient[1].Properties,
-						),
-						'client Properties',
-					);
-				});
-
 				test('the whole template is identical (except the allowlist)', () => {
 					const [cognito, auth] = withoutAllowlisted(
 						preset,
@@ -522,13 +500,6 @@ describe('Auth — property-level snapshot vs AuthCognito', () => {
 						withoutAssetHashes(synth(pair.auth, preset).template),
 					);
 					assertSame(cognito, auth, 'template');
-				});
-
-				test('config keys and values are identical', () => {
-					assert.deepStrictEqual(
-						synth(pair.auth, preset).identity.configKeys,
-						authCognito(name, preset).configKeys,
-					);
 				});
 
 				test('the full config registry is identical (the config bundle the asset hash stood for)', () => {

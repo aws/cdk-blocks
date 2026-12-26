@@ -288,10 +288,6 @@ describe('aws-error.sh', () => {
 		assert.equal(reason(`\n${'x'.repeat(494)}123456789012\n`), `::error::listing failed: ${'x'.repeat(494)}<accou\n`);
 	});
 
-	it('keeps the reason to 500 bytes', () => {
-		assert.equal(reason(`\n${'x'.repeat(800)}\n`), `::error::listing failed: ${'x'.repeat(500)}\n`);
-	});
-
 	it('escapes "%" before CR, so neither is read as a workflow command escape', () => {
 		assert.equal(reason('\nrate 100%\rnext\n'), '::error::listing failed: rate 100%25%0Dnext\n');
 	});

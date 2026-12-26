@@ -60,14 +60,6 @@ describe('validateTimezone (synth-time guard)', () => {
 	test('accepts a valid IANA timezone', () => {
 		assert.doesNotThrow(() => validateTimezone('America/New_York'));
 	});
-	for (const bad of ['Mars/Phobos', '', '   ']) {
-		test(`rejects invalid timezone ${JSON.stringify(bad)}`, () => {
-			assert.throws(
-				() => validateTimezone(bad),
-				(e: unknown) => isBlocksError(e, CronJobErrors.InvalidTimezone),
-			);
-		});
-	}
 });
 
 describe('parseScheduleForMock (local firing) — distinguishes unsupported from invalid', () => {

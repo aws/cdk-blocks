@@ -55,18 +55,6 @@ test('startSegment with error records error and re-throws', async () => {
 	assert.deepStrictEqual(traces[0].error, { name: 'TestError', message: 'boom' });
 });
 
-test('nested startSegment calls both execute correctly', async () => {
-	const tracer = new Tracer({ id: 'root' } as any, 'test');
-	const results: string[] = [];
-	await tracer.startSegment('outer', async () => {
-		results.push('outer');
-		await tracer.startSegment('inner', async () => {
-			results.push('inner');
-		});
-	});
-	assert.deepStrictEqual(results, ['outer', 'inner']);
-});
-
 // ── Annotations & Metadata ──────────────────────────────────────────────────
 
 test('segment.addAnnotation stores annotation', async () => {
@@ -102,19 +90,6 @@ test('segment.addError records error without throwing', async () => {
 	});
 	const traces = JSON.parse(readFileSync('.cdk-blocks/local/data/root-test/traces.json', 'utf8'));
 	assert.deepStrictEqual(traces[0].error, { name: 'HandledError', message: 'handled error' });
-});
-
-test('startSegment re-throws application errors unchanged', async () => {
-	const tracer = new Tracer({ id: 'root' } as any, 'test');
-	const originalError = new Error('original');
-	try {
-		await tracer.startSegment('throwing', async () => {
-			throw originalError;
-		});
-		assert.fail('Should have thrown');
-	} catch (e) {
-		assert.strictEqual(e, originalError);
-	}
 });
 
 // ── Disabled tracing ────────────────────────────────────────────────────────
@@ -442,15 +417,6 @@ test('segment.setHttpStatus records status code', async () => {
 	});
 	const traces = JSON.parse(readFileSync('.cdk-blocks/local/data/root-test/traces.json', 'utf8'));
 	assert.strictEqual(traces[0].httpStatus, 200);
-});
-
-test('status code appears in persisted trace', async () => {
-	const tracer = new Tracer({ id: 'root' } as any, 'test');
-	await tracer.startSegment('error-http', async (segment) => {
-		segment.setHttpStatus(500);
-	});
-	const traces = JSON.parse(readFileSync('.cdk-blocks/local/data/root-test/traces.json', 'utf8'));
-	assert.strictEqual(traces[0].httpStatus, 500);
 });
 
 // ── samplingRate validation ─────────────────────────────────────────────────

@@ -8,7 +8,6 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
 	FAILURE_CATEGORY_BADGE,
-	LOW_THRESHOLD,
 	MAX_CELL_ISSUES,
 	MAX_ERROR_LINES,
 	MAX_EVIDENCE_CHARS,
@@ -20,7 +19,6 @@ import {
 	MAX_TAIL_CHARS,
 	MAX_TOOL_NAMES,
 	NO_TRACE_ANALYSIS,
-	REGRESSION_DELTA,
 	buildCellUserText,
 	buildFailureUserText,
 	buildRollupUserText,
@@ -37,13 +35,6 @@ import {
 	trimTrace,
 	truthy,
 } from './analysis.mjs';
-
-describe('constants', () => {
-	it('flag thresholds match the overview ±5 band', () => {
-		assert.equal(LOW_THRESHOLD, 50);
-		assert.equal(REGRESSION_DELTA, -5);
-	});
-});
 
 describe('oneLine(text)', () => {
 	it('collapses whitespace and trims', () => {

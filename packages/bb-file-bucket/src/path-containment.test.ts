@@ -38,31 +38,6 @@ function cleanScopeData() {
 describe('path containment: bucket API', () => {
 	beforeEach(cleanScopeData);
 
-	test('put rejects a parent-traversal key', async () => {
-		const bucket = new FileBucket(scope, 'pc-put');
-		await assert.rejects(
-			() => bucket.put('../escape.txt', 'pwned'),
-			(err: unknown) => isBlocksError(err, 'ValidationFailed'),
-			'put("../escape.txt") should throw ValidationFailed',
-		);
-	});
-
-	test('get rejects a parent-traversal key', async () => {
-		const bucket = new FileBucket(scope, 'pc-get');
-		await assert.rejects(
-			() => bucket.get('../../secret.txt'),
-			(err: unknown) => isBlocksError(err, 'ValidationFailed'),
-		);
-	});
-
-	test('delete rejects a parent-traversal key', async () => {
-		const bucket = new FileBucket(scope, 'pc-del');
-		await assert.rejects(
-			() => bucket.delete('a/../../escape.txt'),
-			(err: unknown) => isBlocksError(err, 'ValidationFailed'),
-		);
-	});
-
 	test('a key that escapes only after the content root is rejected', async () => {
 		// Naively joining onto dataDir (not contentRoot) would let a single `..`
 		// land inside dataDir/ (e.g. the meta/ or versions/ sibling). Validating

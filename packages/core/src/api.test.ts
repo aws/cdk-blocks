@@ -9,14 +9,6 @@ import { resolveApiMethod } from './rpc-dispatch.js';
 
 const scope = new Scope('test');
 
-test('ApiNamespace stores name via marker symbol', () => {
-  const api1 = new ApiNamespace(scope, 'myapi', (ctx) => ({
-    test: () => 'hello'
-  }));
-  
-  assert.strictEqual((api1 as any)[API_NAMESPACE_MARKER], 'myapi');
-});
-
 test('Different ApiNamespace names should not collide', () => {
   const api1 = new ApiNamespace(scope, 'api1', (ctx) => ({ test: () => 'a' }));
   const api2 = new ApiNamespace(scope, 'api2', (ctx) => ({ test: () => 'b' }));

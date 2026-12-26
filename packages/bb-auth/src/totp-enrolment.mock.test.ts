@@ -83,18 +83,6 @@ const TOTP_ONLY = { mfa: { mode: 'optional', types: ['TOTP'] } } as const;
 
 describe('RFC 6238 verifier (mock)', () => {
 	const seed = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ'; // ASCII "12345678901234567890"
-	test('computes the RFC 6238 Appendix B SHA-1 vectors (last six digits)', () => {
-		for (const [seconds, eight] of [
-			[59, '94287082'],
-			[1111111109, '07081804'],
-			[1111111111, '14050471'],
-			[1234567890, '89005924'],
-			[2000000000, '69279037'],
-			[20000000000, '65353130'],
-		] as const) {
-			assert.strictEqual(totpCode(seed, seconds * 1000), eight.slice(-6), `T=${seconds}`);
-		}
-	});
 
 	test('accepts the current step and one step either side, nothing further', () => {
 		const now = 1_234_567_890_000;

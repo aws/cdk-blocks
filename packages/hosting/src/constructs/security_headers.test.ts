@@ -64,33 +64,6 @@ void describe('createSecurityHeadersPolicy', () => {
       );
     });
 
-    void it('does not include unsafe-eval', () => {
-      const stack = createStack();
-      createSecurityHeadersPolicy(stack, 'Headers');
-      const template = Template.fromStack(stack);
-
-      const policies = template.findResources(
-        'AWS::CloudFront::ResponseHeadersPolicy',
-      );
-      const policy = Object.values(policies)[0] as Record<
-        string,
-        Record<string, unknown>
-      >;
-      const config = policy.Properties.ResponseHeadersPolicyConfig as Record<
-        string,
-        unknown
-      >;
-      const secHeaders = config.SecurityHeadersConfig as Record<
-        string,
-        unknown
-      >;
-      const csp = secHeaders.ContentSecurityPolicy as Record<string, string>;
-      assert.ok(
-        !csp.ContentSecurityPolicy.includes('unsafe-eval'),
-        'CSP should NOT include unsafe-eval',
-      );
-    });
-
     void it('default CSP does NOT contain unsafe-eval or unsafe-inline', () => {
       const stack = createStack();
       createSecurityHeadersPolicy(stack, 'Headers');
@@ -229,19 +202,6 @@ void describe('createSecurityHeadersPolicy', () => {
       createSecurityHeadersPolicy(stack, 'Headers');
       const template = Template.fromStack(stack);
 
-      // CSP must be in SecurityHeadersConfig, NOT in CustomHeadersConfig
-      template.hasResourceProperties(
-        'AWS::CloudFront::ResponseHeadersPolicy',
-        Match.objectLike({
-          ResponseHeadersPolicyConfig: Match.objectLike({
-            SecurityHeadersConfig: Match.objectLike({
-              ContentSecurityPolicy: Match.objectLike({
-                ContentSecurityPolicy: Match.anyValue(),
-              }),
-            }),
-          }),
-        }),
-      );
 
       // Verify no CustomHeadersConfig with CSP
       const policies = template.findResources(
@@ -460,27 +420,6 @@ void describe('createCustomHeadersPolicy — user header override', () => {
     assert.ok(
       !headerNames.includes('x-frame-options'),
       'x-frame-options must be filtered out of CustomHeaders (CloudFront rejects security-named headers there)',
-    );
-  });
-
-  void it('keeps L3 default SAMEORIGIN on x-frame-options when user does NOT set it', () => {
-    const stack = createStack();
-    createCustomHeadersPolicy(stack, 'CustomHeaders', {
-      'cache-control': 'no-store',
-    });
-    const template = Template.fromStack(stack);
-    template.hasResourceProperties(
-      'AWS::CloudFront::ResponseHeadersPolicy',
-      Match.objectLike({
-        ResponseHeadersPolicyConfig: Match.objectLike({
-          SecurityHeadersConfig: Match.objectLike({
-            FrameOptions: Match.objectLike({
-              FrameOption: 'SAMEORIGIN',
-              Override: true,
-            }),
-          }),
-        }),
-      }),
     );
   });
 

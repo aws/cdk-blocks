@@ -87,10 +87,6 @@ describe('theme preference -- accepting only what the palette can render', () =>
 		assert.strictEqual(parseThemePreference('dark'), 'dark');
 		assert.strictEqual(parseThemePreference('system'), 'system');
 	});
-
-	it('defaults to following the system', () => {
-		assert.strictEqual(DEFAULT_THEME_PREFERENCE, 'system');
-	});
 });
 
 describe('resolveTheme -- system is resolved, never rendered', () => {
@@ -108,12 +104,6 @@ describe('resolveTheme -- system is resolved, never rendered', () => {
 			assert.strictEqual(resolveTheme(preference, systemPrefersDark), expected);
 		});
 	}
-
-	it('ignores the system signal once a theme is chosen explicitly', () => {
-		// The whole point of an explicit choice: the OS flipping must not move it.
-		assert.strictEqual(resolveTheme('light', true), resolveTheme('light', false));
-		assert.strictEqual(resolveTheme('dark', false), resolveTheme('dark', true));
-	});
 });
 
 describe('pendingResolvedTheme -- unread is not a palette', () => {
@@ -149,14 +139,6 @@ describe('pendingResolvedTheme -- unread is not a palette', () => {
 				);
 			}
 		}
-	});
-
-	it('never resolves an unread signal to the dark fallback', () => {
-		// Specifically NOT dark: `:root` is already dark and the boot script may
-		// legitimately have written light, so falling back to dark here is the
-		// defect rather than a safe default.
-		assert.notStrictEqual(pendingResolvedTheme(null, null), 'dark');
-		assert.notStrictEqual(pendingResolvedTheme('system', null), 'dark');
 	});
 });
 

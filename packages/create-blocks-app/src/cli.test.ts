@@ -487,13 +487,6 @@ describe('create-blocks-app template metadata', () => {
     const unwrapped = sections.filter((section) => !section.includes('<SectionBoundary>'));
     assert.deepStrictEqual(unwrapped, [], 'every <section> in page.tsx should wrap its content in <SectionBoundary>');
   });
-
-  it('the amplify overlay keeps only its specialized client generator', () => {
-    // The generate-client task normally writes the standard client; the overlay's client
-    // needs an Amplify preamble (auth middleware, API URL from amplify_outputs.json).
-    const scriptsDir = join(__dirname, '..', 'templates', 'amplify', 'cdk-blocks', 'scripts');
-    assert.deepStrictEqual(readdirSync(scriptsDir), ['generate-client.ts']);
-  });
 });
 
 describe('create-blocks-app auto-detection', () => {

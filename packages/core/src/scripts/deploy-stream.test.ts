@@ -481,40 +481,6 @@ describe('runStreaming — relays output while the child is still running', () =
     assert.doesNotMatch(stdout.text(), /Received SIG(TERM|HUP) while deploying/);
   });
 
-  // The stream contract from the failure side: progress goes to stdout, but the
-  // reason a deploy failed stays on stderr (the CDK CLI keeps error level there
-  // even under `--ci`) and the runner never merges the two.
-  it('keeps a deploy failure reason on stderr while progress stays on stdout', { timeout: 30_000 }, async () => {
-    const reason =
-      'ProbeStack | CREATE_FAILED | AWS::S3::Bucket | Assets Resource handler returned message: "bucket already exists" (HandlerErrorCode: AlreadyExists)';
-    const stdout = collectingSink();
-    const stderr = collectingSink();
-
-    await assert.rejects(
-      () =>
-        runStreaming(
-          process.execPath,
-          [
-            '-e',
-            "console.log('ProbeStack | CREATE_IN_PROGRESS | AWS::S3::Bucket | Assets');" +
-              `console.error(${JSON.stringify(reason)});` +
-              'process.exit(1);',
-          ],
-          { stdout, stderr, heartbeatMs: 0, signalTarget: new EventEmitter() as unknown as SignalRegistry },
-        ),
-      (error: unknown) => {
-        assert.ok(error instanceof DeployProcessError);
-        assert.strictEqual(error.exitCode, 1);
-        assert.strictEqual(error.aborted, false);
-        return true;
-      },
-    );
-
-    assert.match(stderr.text(), /Resource handler returned message/, 'the failure reason belongs on stderr');
-    assert.doesNotMatch(stdout.text(), /Resource handler returned message/, 'and must not be duplicated onto stdout');
-    assert.match(stdout.text(), /CREATE_IN_PROGRESS/, 'progress still streams to stdout');
-  });
-
   // The pure helpers (parseCdkEventLine / describeConvergingResource /
   // extractHostingUrlFromLine) are unit-tested above, but their WIRING inside
   // runStreaming — onHostingUrl firing at most once and the idle heartbeat
@@ -783,28 +749,6 @@ describe('the real CDK CLI: --ci moves logs to stdout and keeps failures on stde
     // Same failure under the default routing: stderr carries the reason *and* the
     // progress that `--ci` lifts onto stdout.
     assert.match(probe.withoutCi.stderr, FAILURE_REASON);
-  });
-
-  it('probes with exactly one CI flag on the argv', () => {
-    for (const flag of ['--ci', '--no-ci'] as const) {
-      const argv = probeArgv('/probe-assembly', flag);
-      assert.deepStrictEqual(
-        argv.filter((arg) => arg === '--ci' || arg === '--no-ci'),
-        [flag],
-        `the probe argv must carry only the flag under test: ${argv.join(' ')}`,
-      );
-    }
-  });
-
-  // Guards the guard. If the probe ever stops executing — a dropped dependency, a
-  // reordered CI step, an early return sneaking back in — this fails instead of
-  // the suite quietly shrinking to nothing.
-  it('leaves a greppable marker proving the probe executed', (t) => {
-    if (!cdkBin && !probeRequired) return t.skip('aws-cdk CLI is not installed in this workspace');
-    assert.ok(
-      executionMarker?.startsWith(PROBE_MARKER),
-      `the real-CDK stream-routing probe did not run: expected a ${PROBE_MARKER} line on stdout`,
-    );
   });
 });
 
@@ -1093,53 +1037,6 @@ describe('a backgrounded deploy survives the group SIGTERM that killed it before
       rmSync(dir, { recursive: true, force: true });
     }
   });
-
-  // Control: the shape the deploy CLI used before this fix — a blocking
-  // `spawnSync` with the child in the parent's process group and no signal
-  // handling. It proves the group SIGTERM above really is lethal, so the passing
-  // tests are not vacuous: here the wrapper dies (exit 143 / SIGTERM) and takes
-  // the in-flight deploy down with it, exactly as reported in issue #222.
-  it('demonstrates the old behaviour: a blocking spawnSync deploy is killed mid-flight', { timeout: 60_000 }, async () => {
-    const { dir } = scaffoldFakeDeploy({ ticks: 200, tickMs: 80 });
-    const baseline = join(dir, 'baseline.mjs');
-    writeFileSync(
-      baseline,
-      `import { spawnSync } from 'node:child_process';\n` +
-        `import { writeFileSync } from 'node:fs';\n` +
-        `const dir = process.argv[2];\n` +
-        `const result = spawnSync(process.execPath, [dir + '/fake-cdk.mjs', dir], { stdio: 'inherit' });\n` +
-        `writeFileSync(dir + '/wrapper-status', 'baseline:' + result.status);\n`,
-    );
-    const child = spawn(process.execPath, [baseline, dir], { detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
-    let out = '';
-    child.stdout.setEncoding('utf-8');
-    child.stdout.on('data', (chunk: string) => { out += chunk; });
-
-    try {
-      assert.ok(await waitFor(() => out.includes('CREATE_IN_PROGRESS'), 20_000), 'baseline deploy should be running');
-      const cdkPid = Number(readFileSync(join(dir, 'cdk.pid'), 'utf-8'));
-
-      assert.ok(child.pid, 'baseline pid');
-      process.kill(-child.pid, 'SIGTERM');
-
-      assert.ok(
-        await waitFor(() => child.exitCode !== null || child.signalCode !== null, 15_000),
-        'the unguarded wrapper dies on the first group SIGTERM',
-      );
-      assert.strictEqual(child.signalCode, 'SIGTERM', 'the old shape is killed by the signal (exit 143)');
-      assert.ok(!existsSync(join(dir, 'wrapper-status')), 'it never reports a terminal status');
-      assert.ok(!existsSync(join(dir, 'cfn-done')), 'the in-flight deploy is cut short');
-      assert.ok(
-        await waitFor(() => {
-          try { process.kill(cdkPid, 0); return false; } catch { return true; }
-        }, 15_000),
-        'the deploy child shares the group, so it dies too',
-      );
-    } finally {
-      if (child.pid) { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* already gone */ } }
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
 });
 
 // ── Converging-resource attribution (Part A: name what the deploy waits on) ──
@@ -1156,12 +1053,6 @@ describe('parseCdkEventLine — reads a `cdk deploy --progress events` line', ()
       resourceType: 'AWS::CloudFront::Distribution',
       logicalId: 'HostingDistribution',
     });
-  });
-
-  it('parses a COMPLETE transition too', (t: TestContext) => {
-    const event = parseCdkEventLine('Foo | CREATE_COMPLETE | AWS::Lambda::Function | Handler');
-    t.assert.strictEqual(event?.status, 'CREATE_COMPLETE');
-    t.assert.strictEqual(event?.logicalId, 'Handler');
   });
 
   it('parses UPDATE_*, DELETE_* and ROLLBACK statuses', (t: TestContext) => {

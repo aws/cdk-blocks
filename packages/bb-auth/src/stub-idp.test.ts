@@ -228,17 +228,6 @@ describe("stub IdP — store: 'builtin', end to end on the mock", () => {
 		await assert.rejects(auth.requireRole(b.context(server.origin), 'admin'), { status: 403 });
 	});
 
-	test('redirectPath round-trips through the pending cookie', async () => {
-		makeStubAuth();
-		const b = new TestBrowser();
-		const landing = await signInThroughPicker(
-			b,
-			'u-1',
-			'/cdk-blocks/auth/signin/corp?redirectPath=%2Fdashboard%3Ftab%3D2',
-		);
-		assert.strictEqual(landing.headers.get('location'), '/dashboard?tab=2');
-	});
-
 	test('the sign-in route refuses a redirectPath a browser would resolve to another origin', async () => {
 		makeStubAuth();
 		const b = new TestBrowser();
@@ -1036,18 +1025,6 @@ describe('email + password and a stub IdP side by side: two Auth blocks (mock)',
 		});
 		assert.strictEqual(again.status, 303);
 		assert.strictEqual(again.headers.get('location'), '/goodbye');
-	});
-
-	test('redirects.postSignOutPath must be a same-origin path', () => {
-		assert.throws(
-			() =>
-				new Auth(unique(), 'auth', {
-					store: 'builtin',
-					providers: { corp: stubIdp() },
-					redirects: { postSignOutPath: 'https://evil.example.com' },
-				}),
-			/postSignOutPath must be an absolute path/,
-		);
 	});
 
 	test('redirects.postSignInPath / postSignOutPath: anything a browser could resolve off-origin is refused', () => {

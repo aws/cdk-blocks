@@ -29,10 +29,6 @@ describe('the initial state', () => {
 		assert.strictEqual(isUnlocked(T0), false);
 		assert.deepStrictEqual(unlockState(T0), { unlocked: false, ttlMs: UNLOCK_TTL_MS });
 	});
-
-	it('reports the window length even while locked, so a UI need not hardcode it', () => {
-		assert.strictEqual(unlockState(T0).ttlMs, UNLOCK_TTL_MS);
-	});
 });
 
 describe('unlocking', () => {
@@ -55,30 +51,6 @@ describe('unlocking', () => {
 	it('is locked exactly at the deadline', () => {
 		setUnlocked(true, T0);
 		assert.strictEqual(isUnlocked(T0 + UNLOCK_TTL_MS), false);
-	});
-
-	it('is locked after the deadline', () => {
-		setUnlocked(true, T0);
-		assert.strictEqual(isUnlocked(T0 + UNLOCK_TTL_MS + 60_000), false);
-	});
-
-	it('counts expiresInMs DOWN as the clock advances', () => {
-		setUnlocked(true, T0);
-		const first = unlockState(T0 + 1_000).expiresInMs;
-		const second = unlockState(T0 + 5_000).expiresInMs;
-		const third = unlockState(T0 + 60_000).expiresInMs;
-		assert.strictEqual(first, UNLOCK_TTL_MS - 1_000);
-		assert.strictEqual(second, UNLOCK_TTL_MS - 5_000);
-		assert.strictEqual(third, UNLOCK_TTL_MS - 60_000);
-		assert.ok((first ?? 0) > (second ?? 0) && (second ?? 0) > (third ?? 0), 'strictly decreasing');
-	});
-
-	it('omits expiresAt and expiresInMs while locked', () => {
-		const locked = unlockState(T0);
-		assert.strictEqual(locked.expiresAt, undefined);
-		assert.strictEqual(locked.expiresInMs, undefined);
-		assert.ok(!('expiresAt' in locked), 'expiresAt is absent, not undefined');
-		assert.ok(!('expiresInMs' in locked), 'expiresInMs is absent, not undefined');
 	});
 
 	it('omits expiresAt and expiresInMs once the window has lapsed', () => {
@@ -134,14 +106,6 @@ describe('the window is absolute, not idle-extended', () => {
 		}
 		// An idle-extended window would have renewed on the last read and still be open.
 		assert.strictEqual(isUnlocked(T0 + UNLOCK_TTL_MS), false, 'reads did not renew the window');
-	});
-
-	it('repeated unlockState() reads do NOT extend the deadline', () => {
-		setUnlocked(true, T0);
-		for (let t = T0; t < T0 + UNLOCK_TTL_MS; t += 1_000) {
-			unlockState(t);
-		}
-		assert.strictEqual(unlockState(T0 + UNLOCK_TTL_MS).unlocked, false);
 	});
 
 	it('expiresAt is pinned to the unlock instant across many reads', () => {

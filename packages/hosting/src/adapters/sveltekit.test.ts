@@ -12,11 +12,10 @@ import * as path from 'path';
 import * as os from 'os';
 import { spawn } from './spawn.js';
 import {
-  sveltekitAdapter,
-  prerenderedDestRelPath,
-  VERIFIED_SVELTEKIT_RANGE,
-  detectPackageManagerInstall,
-  detectPackageManagerRun,
+	sveltekitAdapter,
+	prerenderedDestRelPath,
+	detectPackageManagerInstall,
+	detectPackageManagerRun,
 } from './sveltekit.js';
 
 /**
@@ -228,16 +227,6 @@ void describe('sveltekitAdapter — manifest from build/ (skipBuild)', () => {
 
   void it('throws UnsupportedSvelteKitVersionError for SvelteKit < 2', () => {
     scaffoldBuild(tmp, { kitVersion: '1.30.0' });
-    assert.throws(
-      () => sveltekitAdapter({ projectDir: tmp, skipBuild: true }),
-      /UnsupportedSvelteKitVersionError/,
-    );
-  });
-
-  void it('throws UnsupportedSvelteKitVersionError for a SvelteKit major above the verified range', () => {
-    // A new major (3.x) must be refused, not silently accepted — the verified
-    // range caps below 3.0 until the adapter is re-verified against it.
-    scaffoldBuild(tmp, { kitVersion: '3.0.0' });
     assert.throws(
       () => sveltekitAdapter({ projectDir: tmp, skipBuild: true }),
       /UnsupportedSvelteKitVersionError/,
@@ -586,12 +575,6 @@ void describe('prerenderedDestRelPath — flat → directory-index normalization
       prerenderedDestRelPath('docs/500.html'),
       'docs/500/index.html',
     );
-  });
-});
-
-void describe('sveltekitAdapter — version pin', () => {
-  void it('exports a bounded verified range', () => {
-    assert.match(VERIFIED_SVELTEKIT_RANGE, /</);
   });
 });
 

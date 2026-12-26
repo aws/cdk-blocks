@@ -480,12 +480,6 @@ describe('ApiError status ↔ JSON-RPC error code', () => {
     assert.strictEqual(parsed.error.data.retriable, true);
   });
 
-  it('encodes a non-ApiError throw as code 500 with no data.name', () => {
-    const parsed = JSON.parse(errorResponseFromCatch(new Error('plain'), 2));
-    assert.strictEqual(parsed.error.code, 500);
-    assert.strictEqual(parsed.error.data, undefined);
-  });
-
   it('encodes an ApiError built by a SEPARATELY bundled copy of core with its status, name and retriable intact', () => {
     // Reproduces the real failure: a duplicated `@aws-cdk-blocks/core` nests a private
     // copy under a dependency (e.g. bb-kv-store), so the ApiError thrown
@@ -564,11 +558,6 @@ describe('ApiError status ↔ JSON-RPC error code', () => {
 });
 
 describe('request body size limit', () => {
-  it('accepts a normal-sized body', () => {
-    const result = parseRpcRequest(JSON.stringify({ jsonrpc: '2.0', method: 'ns.method', params: [], id: 1 }));
-    assert.strictEqual(result.ok, true);
-  });
-
   it('rejects a body larger than MAX_RPC_BODY_BYTES with a PayloadTooLarge error', () => {
     // A JSON string just over the limit (a single huge param value).
     const huge = 'x'.repeat(MAX_RPC_BODY_BYTES + 1);

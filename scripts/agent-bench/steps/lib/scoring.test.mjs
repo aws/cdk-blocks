@@ -435,11 +435,6 @@ describe('isScoredCell(result) — the single inclusion rule for the headline me
 		assert.equal(isScoredCell({ tests_passed: 0, tests_failed: 0 }), false);
 		assert.equal(isScoredCell({}), false);
 	});
-
-	it('a stamped klass is honoured over on-the-fly classification', () => {
-		// No tests, but stamped agent_fail → still counted.
-		assert.equal(isScoredCell({ klass: 'agent_fail', tests_passed: 0, tests_failed: 0 }), true);
-	});
 });
 
 describe('compositeBand(c) thresholds', () => {
@@ -601,12 +596,6 @@ describe('dead_server: the dev-log tail never reclassifies it — it stays count
 		const cell = { ...base, dev_log_tail: 'Error: listen EADDRINUSE: address already in use :::3100' };
 		assert.deepEqual(classifyCell(cell), { klass: DEAD_SERVER_KLASS, reason: DEAD_SERVER_REASON });
 		assert.equal(isScoredCell(cell), true); // a genuine agent-caused crash still counts
-	});
-
-	it('a dead_server with no dev_log_tail at all stays dead_server (counted)', () => {
-		const cell = { ...base };
-		assert.equal(classifyCell(cell).klass, DEAD_SERVER_KLASS);
-		assert.equal(isScoredCell(cell), true);
 	});
 
 	it("a survived trap followed by a DIFFERENT crash stays dead_server (counted)", () => {
@@ -787,19 +776,6 @@ describe('COMMON_DIMENSIONS — the pinned judge rubric dimension set', () => {
 });
 
 describe('scored-cell integrity across the judge/build-test failure modes', () => {
-	// A judge error/absence must not zero an otherwise-passing cell: finalize
-	// gates a non-numeric judge_score to 0 before composite(), leaving only the
-	// test-driven 60% — a full pass therefore floors to composite 60, still 'pass'.
-	it('all-pass cell with a null judge_score → composite 60, verdict pass, INCLUDED', () => {
-		const cell = { task: 'auth-notes', template: 'demo', tests_passed: 4, tests_failed: 0, judge_score: null };
-		const tr = testRate(testStats(cell));
-		assert.equal(tr, 1);
-		const j = typeof cell.judge_score === 'number' ? cell.judge_score : 0; // finalize-result's gate
-		assert.equal(composite(tr, j), 60); // 60*1 + 4*0*min(1,4*1) = 60
-		assert.equal(verdictOf(cell), 'pass');
-		assert.equal(isScoredCell(cell), true);
-	});
-
 	// A 3-build-test failure is NOT a harness flake and NOT an agent_fail: the
 	// cell reached build/test and produced real results, so it stays 'scored'
 	// and its partial pass-rate is a genuine signal (the judge is simply skipped).

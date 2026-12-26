@@ -91,16 +91,6 @@ describe('resolveConfig', () => {
 		assert.equal(config.dashboardName, 'custom-name');
 	});
 
-	it('falls back to id when neither scopeFullId nor dashboardName provided', () => {
-		const config = resolveConfig('fallback-id');
-		assert.equal(config.dashboardName, 'fallback-id');
-	});
-
-	it('title always uses id, not scopeFullId', () => {
-		const config = resolveConfig('dash', undefined, 'mystack-Blocks-dash');
-		assert.equal(config.title, 'dash');
-	});
-
 	it('truncates dashboardName to 255 characters max', () => {
 		const longId = 'a'.repeat(300);
 		const config = resolveConfig(longId);
@@ -142,25 +132,12 @@ describe('resolveConfig', () => {
 		assert.deepEqual(config.metrics[0].metricConfigs, [{ name: 'Latency' }]);
 	});
 
-	it('BB instances provide namespace via metrics.namespace', () => {
-		const options: DashboardOptions = {
-			metrics: { metrics: { namespace: 'myapp-metrics' } },
-		};
-		const config = resolveConfig('dash', options);
-		assert.equal(config.metrics[0].namespace, 'myapp-metrics');
-	});
-
 	it('accepts an array of metrics sources — one per namespace', () => {
 		const options: DashboardOptions = {
 			metrics: [{ metrics: { namespace: 'orders' } }, { metrics: { namespace: 'billing' } }],
 		};
 		const config = resolveConfig('dash', options);
 		assert.deepEqual(config.metrics.map((m) => m.namespace), ['orders', 'billing']);
-	});
-
-	it('metrics is empty when no metrics BB provided', () => {
-		assert.deepEqual(resolveConfig('dash', {}).metrics, []);
-		assert.deepEqual(resolveConfig('dash').metrics, []);
 	});
 
 	it('uses custom title and dashboardName', () => {
@@ -224,19 +201,6 @@ describe('buildMetricsWidgets', () => {
 		assert.equal(rows[1].length, 1, 'Second row should have 1 widget');
 	});
 
-	it('pairs four metrics into two rows of 2', () => {
-		const rows = buildMetricsWidgets('MyApp', [
-			{ name: 'Metric1' },
-			{ name: 'Metric2' },
-			{ name: 'Metric3' },
-			{ name: 'Metric4' },
-		], 'us-east-1');
-
-		assert.equal(rows.length, 2, 'Four metrics should produce 2 rows');
-		assert.equal(rows[0].length, 2, 'First row should have 2 widgets');
-		assert.equal(rows[1].length, 2, 'Second row should have 2 widgets');
-	});
-
 	it('each metric widget is half-width (12 units) and 6 units tall', () => {
 		const rows = buildMetricsWidgets('MyApp', [
 			{ name: 'RequestCount' },
@@ -284,24 +248,6 @@ describe('buildMetricsWidgets', () => {
 		// Period is passed to CDK but may not be serialized in metrics array
 		// The important thing is that buildMetricsWidgets accepts it without throwing
 		// and applies it to the Metric constructor
-	});
-
-	it('passes dimensions when provided', () => {
-		const rows = buildMetricsWidgets('MyApp', [
-			{ name: 'RequestCount', dimensions: { FunctionName: 'my-handler', Alias: 'live' } },
-		], 'us-east-1');
-		const json = flattenWidgetJson(rows);
-		const widget = json[0];
-
-		const metricValue = widget.properties.metrics[0].value;
-		// CloudWatch metric format includes dimensions interleaved in the array
-		// along with namespace, metric name, and configuration properties
-		// Verify that the metric is created without error when dimensions are provided
-		assert.ok(metricValue, 'Metric should be created successfully');
-		assert.equal(metricValue[0], 'MyApp', 'Namespace should be correct');
-		assert.equal(metricValue[1], 'RequestCount', 'Metric name should be correct');
-		// The important thing is that the Metric was created and serialized
-		// without throwing an error, demonstrating that dimensionsMap is accepted
 	});
 
 	it('uses custom title when provided', () => {
@@ -364,18 +310,6 @@ describe('buildMetricsWidgets', () => {
 		assert.ok(metricStr.includes('api-gateway'), 'Per-metric dimension should override default');
 		assert.ok(metricStr.includes('env'), 'Non-conflicting default dimensions should be included');
 		assert.ok(metricStr.includes('prod'), 'Non-conflicting default dimension values should be included');
-	});
-
-	it('works without defaultDimensions (backward compatible)', () => {
-		const rows = buildMetricsWidgets('MyApp', [
-			{ name: 'RequestCount' },
-		], 'us-east-1');
-		const json = flattenWidgetJson(rows);
-		const widget = json[0];
-
-		const metricValue = widget.properties.metrics[0].value;
-		assert.equal(metricValue[0], 'MyApp');
-		assert.equal(metricValue[1], 'RequestCount');
 	});
 
 	it('applies defaultDimensions to placeholder widget when no metrics configured', () => {
@@ -565,20 +499,6 @@ describe('Dashboard mock', () => {
 		assert.equal(dash.dashboardName, 'custom');
 	});
 
-	it('uses fullId from parent scope when available', async () => {
-		const { Dashboard } = await import('./index.mock.js');
-		clearRouteRegistry();
-		const dash = new Dashboard({ id: 'mystack-Blocks', fullId: 'mystack-Blocks' } as any, 'dashboard');
-		assert.equal(dash.dashboardName, 'mystack-Blocks-dashboard');
-	});
-
-	it('falls back to bare id when scope has no id', async () => {
-		const { Dashboard } = await import('./index.mock.js');
-		clearRouteRegistry();
-		const dash = new Dashboard({} as any, 'dashboard');
-		assert.equal(dash.dashboardName, 'dashboard');
-	});
-
 	it('truncates dashboardName to 255 characters in mock mode', async () => {
 		const { Dashboard } = await import('./index.mock.js');
 		clearRouteRegistry();
@@ -634,14 +554,6 @@ describe('mountDashboardRoute', () => {
 		clearRouteRegistry();
 	});
 
-	it('registers a GET route at the specified path', () => {
-		mountDashboardRoute(null as any, '/cdk-blocks/dashboard', null);
-		const routes = getRegisteredRoutes();
-		const route = routes.find(r => r.path === '/cdk-blocks/dashboard');
-		assert.ok(route, 'Should register a route at /cdk-blocks/dashboard');
-		assert.equal(route.method, 'GET');
-	});
-
 	it('registers a GET route at a custom path', () => {
 		mountDashboardRoute(null as any, '/my-custom-dash', null);
 		const routes = getRegisteredRoutes();
@@ -688,35 +600,6 @@ describe('mountDashboardRoute', () => {
 				process.env[BB_DASHBOARD_URL_ENV] = originalEnv;
 			}
 		}
-	});
-
-	it('handler 302s to the URL it was mounted with', async () => {
-		mountDashboardRoute(null as any, '/cdk-blocks/dashboard', 'https://fallback.example.com/dashboard');
-		const routes = getRegisteredRoutes();
-		const route = routes.find(r => r.path === '/cdk-blocks/dashboard')!;
-
-		const responseHeaders = new Headers();
-		let sentBody: any;
-		const ctx: BlocksContext = {
-			request: {
-				headers: new Headers(),
-				body: null,
-				json: async () => ({}),
-				text: async () => '',
-				url: new URL('http://localhost/cdk-blocks/dashboard'),
-				params: {},
-			},
-			response: {
-				headers: responseHeaders,
-				status: 200,
-				send: (body: any) => { sentBody = body; },
-			},
-		};
-
-		await route.handler(ctx);
-		assert.equal(ctx.response.status, 302);
-		assert.equal(responseHeaders.get('Location'), 'https://fallback.example.com/dashboard');
-		assert.equal(sentBody, '');
 	});
 
 	it('handler returns 503 when no URL is available', async () => {

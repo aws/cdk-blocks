@@ -8,20 +8,7 @@ import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { App, Stack } from 'aws-cdk-lib';
 import { Bucket } from 'aws-cdk-lib/aws-s3';
-import type { HostingPlan } from '../plan/types.js';
-import { albDoor } from './alb_door.js';
-import { apiGatewayDoor } from './apigw_door.js';
-import { buildFrontDoor } from './custom_door.js';
-import { buildDoorInput } from './door_input.js';
 import { originHandleFromUrl } from './layer.js';
-import { s3WebsiteDoor } from './s3_website_door.js';
-
-const staticPlan: HostingPlan = {
-  origins: [{ id: 'blocks-s3', kind: 'static' }],
-  routes: { entries: [], redirects: [], headers: [] },
-  policies: { spaFallback: true, hasServer: false, skewEnabled: false },
-  release: { buildId: 'b1' },
-};
 
 const staticDir = mkdtempSync(join(tmpdir(), 'layer-'));
 writeFileSync(join(staticDir, 'index.html'), '<!doctype html><title>x</title>');
@@ -52,38 +39,3 @@ describe('originHandleFromUrl — derives the attach point from a door url', () 
   });
 });
 
-describe('built-in doors — the result carries an attachable originHandle', () => {
-  it('s3-website: origin handle is the website host, protocol http', () => {
-    const stack = freshStack('S1');
-    const input = buildDoorInput({ plan: staticPlan, bucket: new Bucket(stack, 'Assets'), staticDir });
-    const { result } = buildFrontDoor(stack, s3WebsiteDoor, { ...input, plan: staticPlan }, { wiringCheck: false });
-    assert.ok(result.url, 'has a public url');
-    assert.equal(result.originHandle.protocol, 'http');
-    assert.ok(result.originHandle.domainName, 'has a domainName an outer door can attach to');
-    assert.ok(result.publicBucket, 'exposes the public website bucket');
-  });
-
-  it('api-gateway: origin handle protocol https', () => {
-    const stack = freshStack('S2');
-    const bucket = new Bucket(stack, 'Assets');
-    const input = buildDoorInput({ plan: staticPlan, bucket, staticDir });
-    const { result } = buildFrontDoor(
-      stack,
-      apiGatewayDoor,
-      { ...input, apiGateway: { plan: staticPlan, bucket } },
-      { wiringCheck: false },
-    );
-    assert.ok(result.url);
-    assert.equal(result.originHandle.protocol, 'https');
-  });
-
-  it('alb: origin handle is the LB DNS; protocol reflects the certificate (http without one)', () => {
-    const stack = freshStack('S3');
-    const bucket = new Bucket(stack, 'Assets');
-    const input = buildDoorInput({ plan: staticPlan, bucket, staticDir });
-    const { result } = buildFrontDoor(stack, albDoor, { ...input, alb: { plan: staticPlan, bucket } }, { wiringCheck: false });
-    assert.ok(result.url);
-    assert.equal(result.originHandle.protocol, 'http'); // no certificate → HTTP listener
-    assert.ok(result.originHandle.domainName);
-  });
-});

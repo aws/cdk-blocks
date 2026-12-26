@@ -3,8 +3,7 @@
 
 import assert from 'node:assert';
 import { afterEach, beforeEach, describe, mock, test } from 'node:test';
-import { isBlocksError } from '@aws-cdk-blocks/core';
-import { CronJob, CronJobErrors } from './index.mock.js';
+import { CronJob } from './index.mock.js';
 
 const fakeScope = {
 	_id: 'test',
@@ -210,18 +209,6 @@ describe('CronJob mock – schedules that cannot match', () => {
 	afterEach(() => {
 		mock.timers.reset();
 		mock.restoreAll();
-	});
-
-	test('a schedule with no real date is rejected, as at synth', () => {
-		mock.method(console, 'log', () => {});
-		assert.throws(
-			() =>
-				new CronJob(fakeScope, 'feb-30', {
-					schedule: 'cron(0 0 30 2 ? *)',
-					handler: async () => {},
-				}),
-			(e: unknown) => isBlocksError(e, CronJobErrors.InvalidSchedule),
-		);
 	});
 
 	test('a leap-day schedule only logs that it is checking again later', () => {

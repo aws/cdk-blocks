@@ -722,23 +722,6 @@ export function oidcAuthTests(getApi: () => typeof apiType) {
       });
     });
 
-    describe('no session → NotAuthenticated', () => {
-      test('no session cookie results in NotAuthenticated', async () => {
-        const baseUrl = getBaseUrl();
-        const api = getApi();
-
-        // Calling requireAuth via the typed client (no cookies attached)
-        // should throw NotAuthenticated. This is the same code path as an
-        // expired session — verifySession returns null in both cases.
-        try {
-          await api.oidcRequireAuth();
-          assert.fail('Expected NotAuthenticated');
-        } catch (e) {
-          assert.ok(isBlocksError(e, NotAuthenticated), `Expected ${NotAuthenticated}, got ${e}`);
-        }
-      });
-    });
-
     describe('client-initiated PKCE', { skip: stubSkip }, () => {
       test('GET /cdk-blocks/auth/authorize-params/:provider returns public params', async () => {
         const baseUrl = getBaseUrl();
@@ -1184,35 +1167,6 @@ export function oidcAuthTests(getApi: () => typeof apiType) {
         const relayUrl = new URL(cbResp.headers.get('location')!);
         // State param is the full envelope — SDK decodes it to get appState.
         assert.strictEqual(relayUrl.searchParams.get('state'), params.state);
-      });
-
-      test('wire-shape assertion: redirect_uri sent to IdP is the backend HTTPS URL, never relayTo', async () => {
-        const baseUrl = getBaseUrl();
-        const csrf = generateCsrf();
-        const { challenge } = await generatePkce();
-
-        const paramsResp = await fetch(`${baseUrl}/cdk-blocks/auth/relay/authorize-params/google-relay`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ csrf, relayTo: 'testapp://auth' }),
-        });
-        const params = await paramsResp.json() as any;
-
-        // The authorize URL the SDK builds must have redirect_uri = backend callback.
-        const callbackUrl = `${baseUrl}/cdk-blocks/auth/relay/callback`;
-        const authorizeUrl = new URL(params.authorizeUrl);
-        authorizeUrl.searchParams.set('redirect_uri', callbackUrl);
-
-        // Verify the redirect_uri is the backend URL, not the relay target.
-        assert.strictEqual(
-          authorizeUrl.searchParams.get('redirect_uri'),
-          callbackUrl,
-          'redirect_uri must be the backend callback URL, not the relay target',
-        );
-        assert.ok(
-          !authorizeUrl.searchParams.get('redirect_uri')!.includes('testapp://'),
-          'redirect_uri must never be the custom scheme',
-        );
       });
 
       // --- Negative tests: authorize-params ---

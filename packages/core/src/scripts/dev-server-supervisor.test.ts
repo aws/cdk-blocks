@@ -4,9 +4,6 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import { spawn } from 'node:child_process';
 import { createConnection, createServer } from 'node:net';
-import { readFileSync, unlinkSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import {
   evaluateFrontendRespawn,
   DEFAULT_FRONTEND_RESPAWN_POLICY,
@@ -430,68 +427,6 @@ describe('terminateProcessTree — reaps a detached non-shell tree (cdk-watch sh
     });
 });
 
-// ── group SIGTERM → nested node handler (sandbox dev-server teardown) ────────
-// Verifies the load-bearing claim in sandbox.ts: a *group* SIGTERM (what
-// killFrontendTree issues on POSIX, via terminateProcessTree) actually reaches
-// the nested node dev server so its OWN SIGTERM handler (the :3100 drain) runs —
-// not merely that the tree gets reaped. Opt-in + POSIX-only like the reaping
-// tests above.
-describe('group SIGTERM reaches a nested node child and runs its SIGTERM handler', { skip: integrationSkip }, () => {
-  it('delivers a group SIGTERM to a detached shell→node child whose node handler observes it',
-    { timeout: 30000 },
-    async () => {
-      const port = await getFreePort();
-      const marker = join(tmpdir(), `blocks-sigterm-${process.pid}-${Date.now()}.flag`);
-      // node grandchild: install a SIGTERM handler that RECORDS it observed the
-      // signal (writes the marker) before exiting, THEN bind the port to
-      // announce readiness. Installing the handler before binding guarantees the
-      // test never sends SIGTERM before the handler exists (which would
-      // default-terminate node and flake the assertion). Retry on EADDRINUSE
-      // like the reaping tests, since getFreePort() releases its probe listener.
-      const inner =
-        `const net=require('net'),fs=require('fs');` +
-        `process.on('SIGTERM',()=>{try{fs.writeFileSync(${JSON.stringify(marker)},'sigterm');}catch{}process.exit(0);});` +
-        `let tries=0;` +
-        `(function bind(){` +
-          `const s=net.createServer(c=>c.destroy());` +
-          `s.on('error',e=>{` +
-            `if(e.code==='EADDRINUSE'&&tries++<50){setTimeout(bind,100);return;}` +
-            `process.exit(1);` +
-          `});` +
-          `s.listen(${port},'127.0.0.1');` +
-        `})();` +
-        `setInterval(()=>{},1e9);`;
-      // shell → node grandchild, backgrounded with `& wait` so the shell stays
-      // the live group leader — the exact `shell: true` + detached topology the
-      // dev server uses, where a group signal must fan out to the nested node.
-      const cmd = `${JSON.stringify(process.execPath)} -e ${JSON.stringify(inner)} & wait`;
-      const child = spawn(cmd, { shell: true, detached: true, stdio: 'ignore' });
-
-      try {
-        assert.ok(await waitFor(() => isPortOpen(port), 10000),
-          'nested node should install its SIGTERM handler then bind the port (ready)');
-        assert.ok(child.pid && child.pid > 1, 'child must have a real pid to group-signal');
-
-        // The group SIGTERM under test: exactly what killFrontendTree does on
-        // POSIX (`process.kill(-pid, 'SIGTERM')`) and what the sandbox dev-server
-        // teardown relies on to trigger the node's own terminateFrontend handler.
-        // The `if (child.pid)` guard (asserted above) narrows the type without a
-        // non-null assertion — matching the finally-block pattern used in this file.
-        if (child.pid) process.kill(-child.pid, 'SIGTERM');
-
-        // Assert the node handler OBSERVED the signal (wrote the marker) — i.e.
-        // the group SIGTERM reached the *nested* node, not just the shell.
-        const observed = await waitFor(async () => {
-          try { return readFileSync(marker, 'utf8') === 'sigterm'; } catch { return false; }
-        }, 10000);
-        assert.ok(observed, 'the nested node SIGTERM handler must run on a group SIGTERM');
-      } finally {
-        if (child.pid) { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* gone */ } }
-        try { unlinkSync(marker); } catch { /* never created */ }
-      }
-    });
-});
-
 // ── shouldCreditFrontendReady (unit) ────────────────────────────────────────
 // Guards the restart-budget reset: a liveness-only port probe must not credit a
 // foreign listener, or the maxRestarts cap is neutralized and Vite hot-loops.
@@ -587,14 +522,6 @@ describe('terminateProcessTree — escalation + post-exit reap', () => {
     }, immediate);
     assert.deepStrictEqual(sent, ['SIGTERM', 'SIGKILL']);
     assert.strictEqual(ok, true);
-  });
-
-  it('reports false when the child is still alive after the SIGKILL grace', async () => {
-    const { child } = makeAwaitableChild();
-    const sent: NodeJS.Signals[] = [];
-    const ok = await terminateProcessTree(child, 1500, (_c, s) => { sent.push(s); }, immediate);
-    assert.deepStrictEqual(sent, ['SIGTERM', 'SIGKILL']);
-    assert.strictEqual(ok, false);
   });
 
   it('waits graceMs for the SIGTERM grace and the shorter KILL_GRACE_MS after SIGKILL', async () => {

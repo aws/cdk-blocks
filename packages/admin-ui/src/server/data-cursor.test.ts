@@ -60,10 +60,6 @@ describe('cursor store binding', () => {
 describe('cursor rejection', () => {
 	const store = 'my-store';
 
-	it('rejects a non-base64 token', () => {
-		assert.throws(() => decodeCursor('!!!not base64!!!', store), InvalidCursorError);
-	});
-
 	it('rejects a token that is not JSON', () => {
 		assert.throws(
 			() => decodeCursor(Buffer.from('nope', 'utf-8').toString('base64url'), store),

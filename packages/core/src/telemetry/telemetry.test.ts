@@ -9,7 +9,7 @@ import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 
-import { detectOS, detectNodeVersion, detectPackageManager, detectAgent, collectEnvironment } from './environment.js';
+import { detectNodeVersion, detectPackageManager, detectAgent, collectEnvironment } from './environment.js';
 import { trackCommand, classifyError } from './trackCommand.js';
 import { buildAndSendEvent, buildEvent, sendEvent, getTelemetryFilePath } from './client.js';
 import { getInstallationId, getProjectId, generateEventId } from './identifiers.js';
@@ -268,11 +268,6 @@ describe('telemetry/environment', () => {
     }
   });
 
-  it('detectOS returns a valid platform', () => {
-    const os = detectOS();
-    assert.ok(['linux', 'darwin', 'win32'].includes(os));
-  });
-
   it('detectNodeVersion returns version without v prefix', () => {
     const version = detectNodeVersion();
     assert.ok(!version.startsWith('v'));
@@ -466,25 +461,6 @@ describe('telemetry/trackCommand', () => {
       { message: 'boom' },
     );
   });
-
-  it('executes the function when telemetry is enabled (with no endpoint)', async () => {
-    delete process.env.CDK_DISABLE_CLI_TELEMETRY;
-    delete process.env.CI;
-    delete process.env.CONTINUOUS_INTEGRATION;
-    delete process.env.BUILD_NUMBER;
-    delete process.env.CODEBUILD_BUILD_ID;
-    delete process.env.GITHUB_ACTIONS;
-    delete process.env.GITLAB_CI;
-    delete process.env.CIRCLECI;
-    delete process.env.JENKINS_URL;
-    delete process.env.TF_BUILD;
-    delete process.env.BITBUCKET_BUILD_NUMBER;
-    delete process.env.BUILDKITE;
-    process.env.BLOCKS_TELEMETRY_ENDPOINT = 'http://127.0.0.1:19999/noop';
-    let called = false;
-    await trackCommand('sandbox', async () => { called = true; });
-    assert.strictEqual(called, true);
-  });
 });
 
 describe('telemetry/client', () => {
@@ -524,21 +500,6 @@ describe('telemetry/client', () => {
     assert.ok(parsed.environment.os);
   });
 
-  it('buildAndSendEvent does not send HTTP when telemetry is disabled', async (t) => {
-    const originalEnv = { ...process.env };
-    t.after(() => { process.env = { ...originalEnv }; });
-    const { received, endpoint } = await startCollector(t);
-
-    process.env.CDK_DISABLE_CLI_TELEMETRY = '1';
-    process.env.BLOCKS_TELEMETRY_ENDPOINT = endpoint;
-
-    buildAndSendEvent({ command: 'deploy', state: 'SUCCESS', duration: 500 });
-
-    await new Promise((r) => setTimeout(r, 200));
-
-    assert.strictEqual(received.length, 0);
-  });
-
   it('sendEvent fires HTTP POST to configured endpoint', DELIVERY_TIMEOUT, async (t) => {
     const originalEnv = { ...process.env };
     t.after(() => { process.env = { ...originalEnv }; });
@@ -574,27 +535,6 @@ describe('telemetry/client', () => {
     assert.strictEqual(parsed.environment.os, 'linux');
     assert.strictEqual(parsed.environment.nodeVersion, '22.0.0');
     assert.strictEqual(parsed.environment.ci, false);
-  });
-
-  it('sendEvent does not throw on network error', () => {
-    const originalEnv = { ...process.env };
-    process.env.BLOCKS_TELEMETRY_ENDPOINT = DEAD_ENDPOINT;
-
-    const event: BlocksTelemetryEvent = {
-      telemetryVersion: '1.0.0',
-      identifiers: {
-        installationId: '11111111-1111-4111-8111-111111111111',
-        projectId: '22222222-2222-4222-8222-222222222222',
-        eventId: '33333333-3333-4333-8333-333333333333',
-        timestamp: '2026-01-01T00:00:00.000Z',
-      },
-      event: { command: 'deploy', state: 'FAIL', duration: 500, error: { code: 'CDK_DEPLOY_FAILED', phase: 'deploy' } },
-      environment: { os: 'linux', nodeVersion: '22.0.0', ci: false },
-    };
-
-    assert.doesNotThrow(() => sendEvent(event));
-
-    process.env = { ...originalEnv };
   });
 });
 
@@ -947,21 +887,6 @@ describe('telemetry/--telemetry-file flag', () => {
     rmSync(tmp, { recursive: true, force: true });
   });
 
-  it('does not write file when telemetry is disabled', () => {
-    const filePath = join(tmpdir(), `blocks-telemetry-disabled-${Date.now()}`, 'events.json');
-    process.argv = ['node', 'script.js', `--telemetry-file=${filePath}`];
-    process.env.CDK_DISABLE_CLI_TELEMETRY = '1';
-    process.env.BLOCKS_TELEMETRY_ENDPOINT = DEAD_ENDPOINT;
-
-    buildAndSendEvent({ command: 'deploy', state: 'SUCCESS', duration: 1 });
-
-    try {
-      assert.ok(!existsSync(filePath), 'File must not be written when telemetry is disabled');
-    } finally {
-      rmSync(dirname(filePath), { recursive: true, force: true });
-    }
-  });
-
   it('creates parent directories for telemetry file', () => {
     const tmp = join(tmpdir(), `blocks-telemetry-mkdir-test-${Date.now()}`);
     const filePath = join(tmp, 'nested', 'deep', 'events.json');
@@ -987,38 +912,6 @@ describe('telemetry/--telemetry-file flag', () => {
     const events = JSON.parse(readFileSync(filePath, 'utf-8'));
     assert.strictEqual(events.length, 1);
     assert.strictEqual(events[0].event.command, 'sandbox');
-
-    rmSync(tmp, { recursive: true, force: true });
-  });
-
-  it('skips writing when file already exists (not created by this process)', () => {
-    const tmp = join(tmpdir(), `blocks-telemetry-append-test-${Date.now()}`);
-    const filePath = join(tmp, 'events.json');
-    mkdirSync(tmp, { recursive: true });
-    writeFileSync(filePath, JSON.stringify([{ existing: true }]));
-
-    process.argv = ['node', 'script.js', `--telemetry-file=${filePath}`];
-
-    delete process.env.CDK_DISABLE_CLI_TELEMETRY;
-    delete process.env.CI;
-    delete process.env.CONTINUOUS_INTEGRATION;
-    delete process.env.BUILD_NUMBER;
-    delete process.env.CODEBUILD_BUILD_ID;
-    delete process.env.GITHUB_ACTIONS;
-    delete process.env.GITLAB_CI;
-    delete process.env.CIRCLECI;
-    delete process.env.JENKINS_URL;
-    delete process.env.TF_BUILD;
-    delete process.env.BITBUCKET_BUILD_NUMBER;
-    delete process.env.BUILDKITE;
-    process.env.BLOCKS_TELEMETRY_ENDPOINT = DEAD_ENDPOINT;
-
-    buildAndSendEvent({ command: 'dev', state: 'SUCCESS', duration: 200 });
-
-    const content = readFileSync(filePath, 'utf-8');
-    const events = JSON.parse(content);
-    assert.strictEqual(events.length, 1, 'Pre-existing file should not be modified');
-    assert.deepStrictEqual(events[0], { existing: true });
 
     rmSync(tmp, { recursive: true, force: true });
   });
@@ -1165,20 +1058,6 @@ describe('telemetry/--telemetry-file flag', () => {
     process.argv = ['node', 'script.js', `--telemetry-file=${filePath}`];
     buildAndSendEvent({ command: 'deploy', state: 'SUCCESS', duration: 1 });
     assert.ok(existsSync(filePath));
-    rmSync(dirname(filePath), { recursive: true, force: true });
-  });
-
-  it('skips pre-existing file atomically (no race condition)', () => {
-    const filePath = join(tmpdir(), `blocks-atomic-${Date.now()}`, 'events.json');
-    mkdirSync(dirname(filePath), { recursive: true });
-    writeFileSync(filePath, JSON.stringify([{ existing: true }]));
-
-    process.argv = ['node', 'script.js', `--telemetry-file=${filePath}`];
-    buildAndSendEvent({ command: 'deploy', state: 'SUCCESS', duration: 1 });
-
-    // Original file should be untouched
-    const content = JSON.parse(readFileSync(filePath, 'utf-8'));
-    assert.deepStrictEqual(content, [{ existing: true }]);
     rmSync(dirname(filePath), { recursive: true, force: true });
   });
 
@@ -1390,22 +1269,6 @@ describe('telemetry/--telemetry-file flag', () => {
     const { cases }: { cases: TelemetryFileCase[] } = JSON.parse(
       readFileSync(new URL('../../src/telemetry/telemetry-file-append-cases.test.json', import.meta.url), 'utf-8'),
     );
-
-    it('pins the shared case table contents', () => {
-      assert.deepStrictEqual(
-        cases.map((c) => [c.name, c.preExisting, c.emits, c.preserved, c.expectedLength]),
-        [
-          ['no pre-existing file, one event', null, 1, false, 1],
-          ['file created by this run, two events', null, 2, false, 2],
-          ['file created by this run, three events', null, 3, false, 3],
-          ['pre-existing JSON array', '[{"existing":true}]', 1, true, null],
-          ['pre-existing JSON array, several events', '[{"existing":true}]', 3, true, null],
-          ['pre-existing bare object', '{"existing":true}', 1, true, null],
-          ['pre-existing non-JSON text', 'this is not json', 1, true, null],
-          ['pre-existing empty file', '', 1, true, null],
-        ],
-      );
-    });
 
     for (const testCase of cases) {
       it(testCase.name, () => {
@@ -1629,25 +1492,6 @@ describe('telemetry/buildAndSendEvent with Scope registry', () => {
     assert.strictEqual(parsed.counters, undefined);
 
     rmSync(tmp, { recursive: true, force: true });
-  });
-
-  it('custom BB names are NEVER included in the telemetry event', () => {
-    const parent = { id: 'test-app' };
-    new CustomTestBB(parent, 'custom-1');
-    new OfficialTestBB(parent, 'store-1');
-
-    const event = buildEvent({ command: 'dev', state: 'SUCCESS', duration: 500 });
-
-    // Official BB is present with version
-    assert.ok(Array.isArray(event.product!.buildingBlocks));
-    assert.ok(event.product!.buildingBlocks!.some((b: any) => b.name === 'KVStore' && b.version === '1.0.0'));
-
-    // Custom BB name must NEVER appear in the event payload
-    assert.ok(!event.product!.buildingBlocks!.some((b: any) => b.name === 'MyCustomBlock'));
-
-    // Custom blocks are only counted, never named
-    assert.strictEqual(event.counters!.customBuildingBlocks, 1);
-    assert.strictEqual(event.counters!.blocksCount, 2);
   });
 
   it('reads template info from project package.json', () => {

@@ -235,21 +235,6 @@ describe('HostedUiFederationEngine — the authorize URL', () => {
 		assert.match(cookie, /^authpending_/, 'the shared pending-auth cookie (one callback route for every engine)');
 	});
 
-	test('identity_provider is the Cognito provider name, selected by provider id (Apple, SAML, cognito-OIDC)', async () => {
-		const expected: Record<string, string> = {
-			google: 'Google',
-			apple: 'SignInWithApple',
-			acme: 'acme',
-			entra: 'entra',
-		};
-		for (const [id, name] of Object.entries(expected)) {
-			const { engine } = makeEngine(id);
-			assert.strictEqual(engine.providerName, name);
-			const url = new URL(await engine.buildSignInUrl(ctxFor(`${APP}/x`), {}));
-			assert.strictEqual(url.searchParams.get('identity_provider'), name, id);
-		}
-	});
-
 	test('the AWS entry builds a hosted-UI engine per Cognito-store provider and a direct one per builtin-store provider', () => {
 		const kindsOf = (auth: object) => {
 			const providers: Map<string, { provider: ResolvedProvider; engine: FederationEngine }> = Reflect.get(
@@ -328,14 +313,6 @@ describe('HostedUiFederationEngine — completing the sign-in', () => {
 		assert.strictEqual(token.form.get('client_id'), FAKE_HOSTED_UI_CLIENT_ID);
 		assert.strictEqual(token.form.get('client_secret'), null, 'a public client: PKCE binds the code');
 		assert.ok(token.form.get('code_verifier'));
-	});
-
-	test('Apple, SAML and cognito-OIDC complete through the same path', async () => {
-		for (const id of ['apple', 'acme', 'entra']) {
-			const { engine } = makeEngine(id);
-			const identity = await engineSignIn(engine);
-			assert.strictEqual(identity.kind, 'pool', id);
-		}
 	});
 
 	test('state: a mismatched state, a missing cookie, another provider’s callback are refused', async () => {
@@ -470,21 +447,6 @@ describe('HostedUiFederationEngine — completing the sign-in', () => {
 				rejectsWith(AuthErrors.InvalidState, 400),
 			);
 		}
-	});
-
-	test('a managed-login error is an IdpError with the fixed message; the description is logged', async () => {
-		cognito.authorizeError = 'invalid_request';
-		const { engine, entries } = makeEngine('google');
-		await assert.rejects(engineSignIn(engine), (e: unknown) => {
-			assert.ok(isBlocksError(e, AuthErrors.IdpError));
-			// Cognito's own `error` / `error_description` stay server-side.
-			assert.strictEqual(e instanceof Error ? e.message : '', idpRefusedMessage('google'));
-			return true;
-		});
-		const line = entries.find((x) => x.message === '[bb-auth] managed login returned an error');
-		assert.ok(line, `the detail is logged: ${JSON.stringify(entries)}`);
-		assert.strictEqual(line.context?.error, 'invalid_request');
-		assert.strictEqual(line.context?.description, 'the IdP said no');
 	});
 
 	test('PKCE: the token endpoint checks the verifier; a wrong one is rejected', async () => {

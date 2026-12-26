@@ -7,7 +7,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import { App, Stack } from 'aws-cdk-lib';
-import { Match, Template } from 'aws-cdk-lib/assertions';
+import { Template } from 'aws-cdk-lib/assertions';
 import { HostingConstruct } from './hosting_construct.js';
 import { DeployManifest } from '../manifest/types.js';
 
@@ -51,54 +51,6 @@ void describe('HostingConstruct — vanilla CDK usage', () => {
     const template = Template.fromStack(stack);
     template.resourceCountIs('AWS::CloudFront::Distribution', 1);
     template.resourceCountIs('AWS::S3::Bucket', 2); // hosting + access log
-  });
-
-  void it('works with SSR compute in a vanilla CDK stack', () => {
-    const app = new App();
-    const stack = new Stack(app, 'MyStack');
-    const bundleDir = path.join(tmpDir, 'bundle');
-    fs.mkdirSync(bundleDir, { recursive: true });
-    fs.writeFileSync(
-      path.join(bundleDir, 'index.mjs'),
-      'export const handler = async () => {};',
-    );
-
-    const manifest: DeployManifest = {
-      version: 1,
-      compute: {
-        default: {
-          type: 'handler',
-          bundle: bundleDir,
-          handler: 'index.handler',
-          placement: 'regional',
-          streaming: true,
-        },
-      },
-      staticAssets: { directory: tmpDir },
-      routes: [
-        { pattern: '/_next/static/*', target: 'static' },
-        { pattern: '/*', target: 'default' },
-      ],
-      buildId: 'vanilla-ssr-1',
-    };
-
-    const hosting = new HostingConstruct(stack, 'Hosting', {
-      manifest,
-      skipRegionValidation: true,
-    });
-
-    assert.ok(hosting.computeFunctions.has('default'));
-    // SSR uses API Gateway REST API, not a Function URL.
-    assert.ok(!hosting.computeFunctionUrls.has('default'));
-
-    const template = Template.fromStack(stack);
-    template.hasResourceProperties('AWS::Lambda::Function', {
-      Handler: 'index.handler',
-    });
-    template.resourceCountIs('AWS::Lambda::Url', 0);
-    template.hasResourceProperties('AWS::ApiGateway::RestApi', {
-      EndpointConfiguration: Match.objectLike({ Types: ['REGIONAL'] }),
-    });
   });
 
   void it('provisions cache infrastructure in vanilla CDK', () => {

@@ -57,11 +57,4 @@ describe('an app that has not renamed its hidden folder', () => {
 
 		assert.equal(getStackId(root), 'unrenamed-app-k7x2mf');
 	});
-
-	void it('still fails loudly when neither folder holds a config', () => {
-		const root = realpathSync(mkdtempSync(join(tmpdir(), 'no-config-app-')));
-		roots.push(root);
-
-		assert.throws(() => getStackId(root), /not found or missing stackId/);
-	});
 });

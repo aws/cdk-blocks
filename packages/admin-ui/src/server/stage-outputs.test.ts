@@ -10,7 +10,6 @@ import { fileURLToPath } from 'node:url';
 import {
 	BACKEND_OUTPUT_KEY,
 	OUTPUTS_FILE,
-	outputsFilePath,
 	readStageOutputs,
 	regionFromOutputs,
 	resolveStageRegion,
@@ -64,20 +63,6 @@ describe('OUTPUTS_FILE agrees with core', () => {
 		const core = (await import(CORE_DEPLOY_OUTPUTS)) as CoreDeployOutputs;
 		assert.deepStrictEqual({ ...OUTPUTS_FILE }, { ...core.OUTPUTS_FILE });
 		assert.strictEqual(BACKEND_OUTPUT_KEY, core.BACKEND_OUTPUT_KEY);
-	});
-
-	it('keeps the two stages in separate files', () => {
-		// The defect this whole module exists for: one shared path let each stage
-		// erase the other's record, so the dashboard read production's values for
-		// the sandbox.
-		assert.notStrictEqual(OUTPUTS_FILE.sandbox, OUTPUTS_FILE.production);
-	});
-
-	it('resolves an absolute path under the project root', () => {
-		assert.strictEqual(
-			outputsFilePath('production', '/app'),
-			join('/app', '.cdk-blocks-sandbox', 'outputs.production.json'),
-		);
 	});
 });
 

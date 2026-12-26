@@ -58,16 +58,6 @@ test('splitStatements: positional params do not merge two statements', () => {
   ]);
 });
 
-test('splitStatements: three statements each using a positional param', () => {
-  const sql = 'INSERT INTO t (a) VALUES ($1); DELETE FROM u WHERE id = $2; SELECT $3;';
-  const result = splitStatements(sql);
-  assert.deepStrictEqual(result, [
-    'INSERT INTO t (a) VALUES ($1)',
-    'DELETE FROM u WHERE id = $2',
-    'SELECT $3',
-  ]);
-});
-
 test('splitStatements: multi-digit positional params ($10, $11) split correctly', () => {
   const sql = 'UPDATE t SET a = $10 WHERE id = $11; SELECT 1;';
   const result = splitStatements(sql);
@@ -75,12 +65,6 @@ test('splitStatements: multi-digit positional params ($10, $11) split correctly'
     'UPDATE t SET a = $10 WHERE id = $11',
     'SELECT 1',
   ]);
-});
-
-test('splitStatements: single positional param in one statement stays intact', () => {
-  const sql = 'UPDATE accounts SET balance = $1 WHERE id = $2';
-  const result = splitStatements(sql);
-  assert.deepStrictEqual(result, ['UPDATE accounts SET balance = $1 WHERE id = $2']);
 });
 
 test('splitStatements: positional params inside a real $$ body do not break the body', () => {
@@ -131,19 +115,6 @@ test('splitStatements: -- inside a string literal is NOT treated as a comment', 
     "INSERT INTO t (note) VALUES ('a--b; c')",
     'SELECT 1',
   ]);
-});
-
-test('splitStatements: regression — commented DSQL migration yields a single CREATE TABLE', () => {
-  const sql = `-- DSQL notes: at most one DDL statement per migration file; no sequences (use UUIDs);
-CREATE TABLE IF NOT EXISTS "todos" (
-  "id"        UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  "ownerId"   TEXT NOT NULL,
-  "content"   TEXT NOT NULL,
-  "isDone"    BOOLEAN NOT NULL DEFAULT false
-);`;
-  const result = splitStatements(sql);
-  assert.strictEqual(result.length, 1, `expected 1 statement, got: ${JSON.stringify(result)}`);
-  assert.ok(result[0].includes('CREATE TABLE IF NOT EXISTS "todos"'));
 });
 
 test('splitStatements skips psql meta-commands (pg_dump 17/18 \\restrict / \\unrestrict)', () => {

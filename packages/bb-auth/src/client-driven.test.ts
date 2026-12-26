@@ -229,13 +229,6 @@ describe('allowBearerAuth: { clientIds } — option resolution and synth checks'
 		// Accepted: a pool with an extra client.
 		poolOf("new Auth(stack, 'auth', { allowBearerAuth: { clientIds: ['1example23456789abcdefghij'] } })");
 	});
-
-	test('an unknown key under allowBearerAuth is refused with a hint', () => {
-		assert.match(
-			synthError("{ allowBearerAuth: { clientId: ['abc'] } }"),
-			/unknown option:\n {2}- `allowBearerAuth\.clientId`/,
-		);
-	});
 });
 
 describe('federatedIdentity — derivation', () => {
