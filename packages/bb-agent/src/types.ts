@@ -57,7 +57,7 @@ export interface ModelConfig {
 	guardrails?: GuardrailsConfig;
 	/**
 	 * Attach an existing Amazon Bedrock guardrail to every model call (`provider: 'bedrock'` only).
-	 * Bedrock evaluates the conversation, including tool results, against the guardrail's content
+	 * By default, Bedrock evaluates the conversation, including tool results, against the guardrail's content
 	 * filters, denied topics and prompt-attack filter. The deployed agent is granted
 	 * `bedrock:ApplyGuardrail` on this guardrail.
 	 *
@@ -80,6 +80,10 @@ export interface BedrockGuardrail {
 	version: string;
 	/** Guardrail trace in model responses. Default: Bedrock's (`'enabled'`). */
 	trace?: 'enabled' | 'disabled' | 'enabled_full';
+	/** Limit input checks to the latest user message with text or images. Default: `false`. */
+	guardLatestUserMessage?: boolean;
+	/** Check streamed output before releasing it (`'sync'`, the default) or as it streams (`'async'`). */
+	streamProcessingMode?: 'sync' | 'async';
 }
 
 export interface InferenceConfig {
