@@ -331,12 +331,16 @@ export function finalizeVpc(scope: Construct, options: BlocksVpcOptions): void {
 		new ec2.GatewayVpcEndpoint(scope, constructId, { vpc, service });
 	}
 
-	// Always add CloudWatch Logs — every in-VPC Lambda needs it for log delivery,
-	// regardless of which Building Blocks are present. SSM is NOT added here: it
-	// flows from BB requirements (AppSetting and the auth blocks, which compose
-	// AppSetting, declare it), so an app that uses neither doesn't pay for an
-	// unused interface endpoint.
-	interfaceEndpoints.push(ec2.InterfaceVpcEndpointAwsService.CLOUDWATCH_LOGS);
+	// Lambda delivers a function's logs outside the customer VPC, so log delivery
+	// needs no endpoint. Code in the function that calls the CloudWatch Logs API
+	// (the Lambda Insights extension, for example) does use the VPC, and without a
+	// route it fails with no error at synth, so add the endpoint unless the
+	// placement provably has a NAT route. Compute whose logs do use the VPC
+	// declares it as a BB requirement, like every other interface endpoint.
+	if (!placementHasNatRoute(vpc, subnets)) {
+		interfaceEndpoints.push(ec2.InterfaceVpcEndpointAwsService.CLOUDWATCH_LOGS);
+	}
+	if (interfaceEndpoints.length === 0) return;
 
 	// Dedicated security group for the interface endpoints. Without an explicit
 	// SG, CDK creates a default that allows 443 from the entire VPC CIDR — on a
@@ -446,6 +450,33 @@ function withoutTokens(name: string): string {
 		out += name.slice(from, start);
 		from = end + 2;
 	}
+}
+
+/**
+ * Whether the construct tree proves that every subnet of the runtime's placement
+ * has a default route to a NAT gateway. A subnet's type doesn't prove it: an
+ * imported VPC's types are what the caller or a tag says, and a VPC created with
+ * `natGateways: 0` can still have `PRIVATE_WITH_EGRESS` subnets. `false` means
+ * "not proven", including for a NAT instance or a transit gateway.
+ */
+function placementHasNatRoute(vpc: ec2.IVpc, selection?: ec2.SubnetSelection): boolean {
+	// Imported VPCs are not `Vpc` instances.
+	if (!(vpc instanceof ec2.Vpc)) return false;
+	let selected: ec2.ISubnet[];
+	try {
+		selected = vpc.selectSubnets(selection ?? { subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS }).subnets;
+	} catch {
+		return false; // CDK throws when the selection matches no subnet.
+	}
+	return selected.every((subnet) => {
+		// `Subnet.addDefaultNatRoute` creates the route under this id.
+		const route = subnet.node.tryFindChild('DefaultRoute');
+		return (
+			route instanceof ec2.CfnRoute &&
+			route.destinationCidrBlock === '0.0.0.0/0' &&
+			route.natGatewayId !== undefined
+		);
+	});
 }
 
 /**

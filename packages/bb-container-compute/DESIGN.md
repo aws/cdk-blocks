@@ -73,7 +73,9 @@ self-starts the SQS pollers for the event handlers assigned to it.
   VPC context: in its constructor it reuses an app-provided VPC
   (`defaults.vpc.network`) when one is present, and only derives the shared lazy
   CDK Blocks VPC when none was provided. Tasks are placed in the
-  `private-with-egress` tier.
+  `private-with-egress` tier. The compute declares the CloudWatch Logs interface
+  endpoint, because Fargate's log driver sends through the task's network
+  interface, unlike Lambda's own log delivery.
 
 ## API traffic
 

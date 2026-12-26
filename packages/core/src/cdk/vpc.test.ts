@@ -75,27 +75,82 @@ function endpointCounts(template: Template): { iface: number; gateway: number } 
 }
 
 describe('finalizeVpc — endpoint provisioning', () => {
-	it('always provisions CloudWatch Logs (interface) and S3 (gateway), even with no BBs', () => {
+	it('provisions only S3 (gateway) with no BBs when the placement has a NAT route', () => {
 		const template = synthWith(() => {});
 		const { iface, gateway } = endpointCounts(template);
 		assert.equal(gateway, 1); // S3 gateway, always-on (free)
-		assert.equal(iface, 1); // Logs, always-on
-		template.hasResourceProperties(IFACE, {
-			VpcEndpointType: 'Interface',
-			ServiceName: 'com.amazonaws.us-east-1.logs',
+		assert.equal(iface, 0);
+		const endpointSgs = template.findResources('AWS::EC2::SecurityGroup', {
+			Properties: { GroupDescription: 'Blocks interface VPC endpoints - 443 from the Blocks Lambda only' },
 		});
+		assert.equal(Object.keys(endpointSgs).length, 0, 'no endpoint SG without an interface endpoint');
 		// Exactly one gateway endpoint (S3). Its ServiceName synthesizes as a
 		// region-tokenized Fn::Join, so assert by type/count rather than a literal.
 		const gateways = template.findResources(IFACE, { Properties: { VpcEndpointType: 'Gateway' } });
 		assert.equal(Object.keys(gateways).length, 1, 'exactly one gateway endpoint (S3)');
-		// SSM is NOT always-on — it flows from BB requirements only.
-		const ssm = template.findResources(IFACE, {
-			Properties: { ServiceName: 'com.amazonaws.us-east-1.ssm' },
-		});
-		assert.equal(Object.keys(ssm).length, 0, 'no SSM endpoint without a BB that needs it');
 	});
 
-	it('provisions the union of BB-declared endpoints plus the always-on Logs + S3', () => {
+	it('provisions CloudWatch Logs unless every runtime subnet provably has a NAT route', () => {
+		const hasLogsEndpoint = (vpcOptions: (stack: cdk.Stack) => BlocksVpcOptions): boolean => {
+			const app = new cdk.App();
+			const stack = new cdk.Stack(app, 'TestStack', { env: { account: '123456789012', region: 'us-east-1' } });
+			const options = vpcOptions(stack);
+			initializeVpc(stack, options);
+			finalizeVpc(stack, options);
+			const logs = Template.fromStack(stack).findResources(IFACE, {
+				Properties: { ServiceName: 'com.amazonaws.us-east-1.logs' },
+			});
+			return Object.keys(logs).length > 0;
+		};
+		const tiers = [
+			{ name: 'Public', subnetType: ec2.SubnetType.PUBLIC },
+			{ name: 'Private', subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS },
+			{ name: 'Isolated', subnetType: ec2.SubnetType.PRIVATE_ISOLATED },
+		];
+		const vpcWith = (stack: cdk.Stack, natGateways: number) =>
+			new ec2.Vpc(stack, 'Vpc', { maxAzs: 2, natGateways, subnetConfiguration: tiers });
+
+		assert.equal(
+			hasLogsEndpoint((stack) => ({ network: vpcWith(stack, 1) })),
+			false,
+			'NAT gateway',
+		);
+		assert.equal(
+			hasLogsEndpoint((stack) => ({ network: vpcWith(stack, 0) })),
+			true,
+			'private-with-egress subnets without a NAT gateway',
+		);
+		assert.equal(
+			hasLogsEndpoint((stack) => ({
+				network: ec2.Vpc.fromVpcAttributes(stack, 'Vpc', {
+					vpcId: 'vpc-0123456789abcdef0',
+					availabilityZones: ['us-east-1a', 'us-east-1b'],
+					privateSubnetIds: ['subnet-0aaa', 'subnet-0bbb'],
+					privateSubnetRouteTableIds: ['rtb-0aaa', 'rtb-0bbb'],
+				}),
+			})),
+			true,
+			'imported VPC',
+		);
+		assert.equal(
+			hasLogsEndpoint((stack) => ({
+				network: vpcWith(stack, 1),
+				subnets: { subnetType: ec2.SubnetType.PRIVATE_ISOLATED },
+			})),
+			true,
+			'isolated subnets',
+		);
+		assert.equal(
+			hasLogsEndpoint((stack) => {
+				const network = vpcWith(stack, 1);
+				return { network, subnets: { subnets: [network.privateSubnets[0], network.isolatedSubnets[1]] } };
+			}),
+			true,
+			'a list with one subnet that has no NAT route',
+		);
+	});
+
+	it('provisions the union of BB-declared endpoints plus the always-on S3', () => {
 		const template = synthWith((scope) => {
 			new FakeBB(scope, 'Kv', { gatewayEndpoints: [ec2.GatewayVpcEndpointAwsService.DYNAMODB] });
 			new FakeBB(scope, 'Bucket', { gatewayEndpoints: [ec2.GatewayVpcEndpointAwsService.S3] });
@@ -110,8 +165,8 @@ describe('finalizeVpc — endpoint provisioning', () => {
 		const { iface, gateway } = endpointCounts(template);
 		// Gateways: DynamoDB + S3 (BB's S3 dedups with the always-on S3).
 		assert.equal(gateway, 2);
-		// Interfaces: SQS + Secrets Manager + RDS Data + always-on Logs.
-		assert.equal(iface, 4);
+		// Interfaces: SQS + Secrets Manager + RDS Data.
+		assert.equal(iface, 3);
 	});
 
 	it('deduplicates endpoints requested by multiple BBs', () => {
@@ -124,8 +179,8 @@ describe('finalizeVpc — endpoint provisioning', () => {
 		const { iface, gateway } = endpointCounts(template);
 		// Two DynamoDB requests collapse to one; plus always-on S3 = 2 gateways.
 		assert.equal(gateway, 2);
-		// Two SQS requests collapse to one; plus always-on Logs = 2 interfaces.
-		assert.equal(iface, 2);
+		// Two SQS requests collapse to one.
+		assert.equal(iface, 1);
 	});
 
 	it('provisions SSM only when a BB declares it (and dedups multiple declarations)', () => {
@@ -134,8 +189,8 @@ describe('finalizeVpc — endpoint provisioning', () => {
 			new FakeBB(scope, 'Auth', { interfaceEndpoints: [ec2.InterfaceVpcEndpointAwsService.SSM] });
 		});
 		const { iface } = endpointCounts(template);
-		// Two SSM requests collapse to one; plus always-on Logs = 2 interfaces.
-		assert.equal(iface, 2);
+		// Two SSM requests collapse to one.
+		assert.equal(iface, 1);
 		template.hasResourceProperties(IFACE, {
 			VpcEndpointType: 'Interface',
 			ServiceName: 'com.amazonaws.us-east-1.ssm',
@@ -618,10 +673,9 @@ describe('lazy VPC derivation', () => {
 		initializeVpc(stack, options);
 		finalizeVpc(stack, options);
 		const template = Template.fromStack(stack);
-		// SQS (from the BB) + always-on CloudWatch Logs interface endpoints, plus
-		// the always-on S3 gateway endpoint.
+		// The BB's SQS interface endpoint, plus the always-on S3 gateway endpoint.
 		const { iface, gateway } = endpointCounts(template);
-		assert.equal(iface, 2, 'SQS + Logs');
+		assert.equal(iface, 1, 'SQS');
 		assert.equal(gateway, 1, 'S3 gateway');
 	});
 });
@@ -665,6 +719,7 @@ describe('finalizeVpc — endpoint logical ids', () => {
 	const allServices = (scope: Construct): void => {
 		new FakeBB(scope, 'Kv', { gatewayEndpoints: [ec2.GatewayVpcEndpointAwsService.DYNAMODB] });
 		new FakeBB(scope, 'Job', { interfaceEndpoints: [ec2.InterfaceVpcEndpointAwsService.SQS] });
+		new FakeBB(scope, 'Worker', { interfaceEndpoints: [ec2.InterfaceVpcEndpointAwsService.CLOUDWATCH_LOGS] });
 		new FakeBB(scope, 'Db', {
 			interfaceEndpoints: [
 				ec2.InterfaceVpcEndpointAwsService.SECRETS_MANAGER,
