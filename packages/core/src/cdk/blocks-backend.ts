@@ -851,7 +851,7 @@ export class BlocksBackend extends Construct implements ApiFrontDoorOwner {
 		} else if (anyRequirementNeedsVpc(backend)) {
 			const derived = getOrCreateVpc(backend);
 			const options = { network: derived };
-			initializeVpc(backend, options);
+			initializeVpc(backend, options, 'derived');
 			finalizeVpc(backend, options);
 			cdk.Annotations.of(backend).addInfoV2(
 				'blocks:vpc:derived',

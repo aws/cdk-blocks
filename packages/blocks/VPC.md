@@ -7,14 +7,14 @@ VPC support adds recurring AWS costs. Understand these before enabling:
 | Resource | Cost | Notes |
 |---|---|---|
 | NAT Gateway | ~$32/month per gateway + $0.045/GB processed | Required for Lambda internet access from private subnets. 1 per AZ recommended for HA. |
-| Interface VPC Endpoints | ~$7.20/month per endpoint per AZ | Auto-provisioned per BB (SQS, Secrets Manager, Bedrock, etc.). Adds up quickly with many BBs. |
+| Interface VPC Endpoints | ~$7.20/month per endpoint per AZ | Auto-provisioned per BB (SQS, Secrets Manager, Bedrock, etc.) in a VPC you provide. Adds up quickly with many BBs. |
 | Gateway VPC Endpoints (S3, DynamoDB) | Free | No additional cost. |
 
-**Example:** A 2-AZ app using KVStore + Database + AsyncJob + AppSetting:
+**Example:** A 2-AZ app in a VPC you provide, using KVStore + Database + AsyncJob + AppSetting:
 - 1 NAT Gateway: ~$32/month
 - 3 interface endpoints × 2 AZs × $7.20: ~$43/month
   (SQS from AsyncJob, SSM from AppSetting, and the always-on CloudWatch Logs
-  that `finalizeVpc` provisions for every VPC-attached deployment)
+  that `finalizeVpc` provisions in every VPC you provide)
 - 2 gateway endpoints (S3, DynamoDB): $0
 - **Total VPC overhead: ~$75/month**
 
@@ -28,6 +28,22 @@ delivery) and the free S3 gateway endpoint (config/secrets/migrations at cold
 start) are always added.
 
 > **Most AWS CDK Blocks apps don't need a VPC.** All Building Blocks communicate with AWS services over HTTPS through public endpoints by default. A VPC adds cost and complexity — only use one when you have a specific requirement for it.
+
+### The VPC CDK Blocks Creates
+
+A container `Compute` runs in a VPC. If you don't set `defaults.vpc`, CDK Blocks
+creates one with two AZs and one NAT gateway. It adds the free gateway endpoints
+(S3, and DynamoDB when a BB uses it) to that VPC, but no interface endpoints: the
+compute reaches all other AWS services through the NAT gateway.
+
+- **Cost:** one NAT gateway, ~$32/month plus $0.045/GB. An interface endpoint in
+  two AZs would cost less than the NAT gateway's data charge only above about
+  417 GB/month to that one service (us-east-1 prices).
+- **Availability:** the NAT gateway is in one AZ. If that AZ fails, compute in the
+  other AZ can't reach SQS, SSM, Secrets Manager, CloudWatch Logs or the internet
+  until it recovers. S3 and DynamoDB stay reachable. To avoid this, pass your own
+  VPC with one NAT gateway per AZ (`natGateways: 2`). CDK Blocks also adds interface
+  endpoints to a VPC you provide, unless you set `provisionEndpoints: false`.
 
 ## When to Use a VPC
 

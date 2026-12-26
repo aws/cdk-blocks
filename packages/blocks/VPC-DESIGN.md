@@ -141,20 +141,26 @@ type itself. Registrations accumulate, so the second call adds to the first.
 | bb-container-compute | `{ requiresVpc: true, requiresEgress: true }`, registered with `registerVpcRequirements` |
 | bb-compute | `{}` |
 
-> CloudWatch Logs is always provisioned by `finalizeVpc` regardless of BB
-> declarations (Lambda needs it for log delivery from within a VPC). The SSM
+> CloudWatch Logs is always provisioned by `finalizeVpc` in a customer-provided VPC,
+> regardless of BB declarations (Lambda needs it for log delivery from within a VPC). The SSM
 > interface endpoint is not always-on: it flows from BB requirements
 > (AppSetting and `Auth`), so an app that uses neither gets no SSM
 > endpoint.
 
 ### Always-Added Endpoints
 
-The framework always adds these when `provisionEndpoints !== false`, regardless of BB declarations:
+The framework always adds these to a customer-provided VPC when `provisionEndpoints !== false`, regardless of BB declarations:
 
 - **CloudWatch Logs** (interface) — Lambda needs it for log delivery from within a VPC
 - **S3** (gateway) — free, route-table only; used to pull config/secrets/migrations at cold start
 
 SSM is *not* in this list — it is provisioned only when a BB in scope declares it (AppSetting, the auth BBs).
+
+### Derived VPC: Gateway Endpoints Only
+
+When no VPC is provided and a block sets `requiresVpc`, the framework derives one with a single NAT gateway. `finalizeVpc` adds only the gateway endpoints to it (S3 always, DynamoDB when declared), because the NAT gateway already reaches every service that an interface endpoint would. Interface endpoints would add an hourly charge per service and AZ. Registered `endpointClientSecurityGroups` get outbound 443 to any address instead of a rule on the endpoint security group.
+
+The cost of this choice is availability: the NAT gateway is in one AZ, and if that AZ fails, compute in the other AZ loses every service except S3 and DynamoDB. An app that needs the redundancy provides its own VPC with `natGateways: 2`, which covers every destination.
 
 ### Collection and Provisioning
 
