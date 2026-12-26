@@ -55,7 +55,7 @@ before(() => {
       file,
       // `cdk synth` and `cdk list` write the manifest in ZZ_MANIFEST into the `--output` directory and
       // record their argv, environment and working directory in synth.log, not in argv.log; synths.log gets a line per synth.
-      `#!/bin/sh\ncase " $* " in *" synth "*|*" list "*) printf '%s\\n' "$@" "stage=$BLOCKS_STAGE mark=$ZZ_MARK" "app=$BLOCKS_CDK_APP_ENTRY" "cwd=$PWD" > "${synthLog}"\necho synth >> "${synthsLog}"\n` +
+      `#!/bin/sh\ncase " $* " in *" synth "*|*" list "*) printf '%s\\n' "$@" "stage=$BLOCKS_STAGE mark=$ZZ_MARK" "app=$BLOCKS_CDK_APP_ENTRY" "tsx=$BLOCKS_TSX_IMPORT" "cwd=$PWD" > "${synthLog}"\necho synth >> "${synthsLog}"\n` +
         `prev=\nfor a in "$@"; do if [ "$prev" = --output ]; then ` +
         `/bin/mkdir -p "$a" && printf '%s' "$ZZ_MANIFEST" > "$a/manifest.json"; fi; prev=$a; done\nexit 0;;\nesac\n` +
         `prev=\nfor a in "$@"; do if [ "$prev" = --app ]; then ` +
@@ -126,9 +126,10 @@ describe('destroy selects the stacks its deploy creates', { skip }, () => {
     assert.strictEqual(synth[synth.indexOf(projectRoot) - 1], '--context', `expected --context ${projectRoot} in: ${synth.join(' ')}`);
     // A destroy doesn't deploy the frontend, so Hosting reuses an existing build.
     assert.strictEqual(synth[synth.indexOf('reuseFrontendBuild=true') - 1], '--context', `expected --context reuseFrontendBuild=true in: ${synth.join(' ')}`);
-    // The --app command names no path: the backend entry reaches CDK in its environment.
+    // The --app command names no path: the backend entry and the tsx loader reach CDK in its environment.
     assert.strictEqual(synth[synth.indexOf('--app') + 1], cdkAppCommand());
     assert.ok(synth.includes('app=cdk-blocks/index.ts'), synth.join(' '));
+    assert.ok(synth.includes('tsx=tsx'), synth.join(' '));
   });
 
   /** The assembly directories of sandbox destroys in the project. */
