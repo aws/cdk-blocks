@@ -565,6 +565,10 @@ jobs:
       - name: Test the Windows E2E scaffold teardown helper
         run: node --test scripts/ci/_scaffold-teardown.test.mjs
 
+      # A report skipped by mistake would hide an API change from local runs.
+      - name: Test which API reports are generated again
+        run: node --test scripts/api-report-inputs.test.mjs
+
       - name: Check API backward compatibility
         run: npm run check:api
 
