@@ -12,20 +12,34 @@ VPC support adds recurring AWS costs. Understand these before enabling:
 
 **Example:** A 2-AZ app using KVStore + Database + AsyncJob + AppSetting:
 - 1 NAT Gateway: ~$32/month
-- 3 interface endpoints × 2 AZs × $7.20: ~$43/month
-  (SQS from AsyncJob, SSM from AppSetting, and the always-on CloudWatch Logs
-  that `finalizeVpc` provisions for every VPC-attached deployment)
+- 2 interface endpoints × 2 AZs × $7.20: ~$29/month
+  (SQS from AsyncJob, SSM from AppSetting; an imported VPC also gets CloudWatch
+  Logs, about $14/month more)
 - 2 gateway endpoints (S3, DynamoDB): $0
-- **Total VPC overhead: ~$75/month**
+- **Total VPC overhead: ~$61/month**
 
 Database adds no endpoint: the app reaches its cluster over the cluster's public
 endpoint, through the NAT gateway (see [Database in a VPC](#database-in-a-vpc)).
 
-Endpoints other than CloudWatch Logs are provisioned only from the requirements
-the BBs in scope declare — an app without AppSetting or an auth BB gets no SSM
-endpoint, dropping this example to ~$61/month. Only CloudWatch Logs (Lambda log
-delivery) and the free S3 gateway endpoint (config/secrets/migrations at cold
-start) are always added.
+Interface endpoints other than CloudWatch Logs are provisioned only from the
+requirements the BBs in scope declare — an app without AppSetting or an auth BB gets no SSM endpoint, dropping
+this example to ~$46/month. Only the free S3 gateway endpoint
+(config/secrets/migrations at cold start) is always added.
+
+Lambda's own log delivery needs no endpoint: Lambda sends a function's logs to
+CloudWatch Logs directly, not through your VPC. The CloudWatch Logs interface
+endpoint is there for other traffic, and is left out only when both of these are
+true:
+
+- Your app creates the VPC (`new ec2.Vpc`), and every subnet the runtime uses has
+  a default route to a NAT gateway. Code that calls the CloudWatch Logs API, such
+  as the Lambda Insights extension, then uses the NAT gateway.
+- The app has no container compute. Fargate sends container logs through the
+  task's network interface.
+
+An imported VPC (`fromLookup` or `fromVpcAttributes`) always gets the endpoint,
+because CDK Blocks can't check its routes at synth. So do isolated and public
+subnets, and subnets whose outbound route is a NAT instance or a transit gateway.
 
 > **Most AWS CDK Blocks apps don't need a VPC.** All Building Blocks communicate with AWS services over HTTPS through public endpoints by default. A VPC adds cost and complexity — only use one when you have a specific requirement for it.
 
@@ -149,7 +163,7 @@ defaults: { ...BlocksPresets.production, vpc: { network: vpc, stableEndpointIds:
 endpoints.** Turning it on changes each endpoint's logical id once.
 CloudFormation creates the new endpoints before it deletes the old ones, and the
 two can't coexist: the S3 gateway endpoint fails with "route table ... already
-has a route", the CloudWatch Logs interface endpoint fails with a conflicting
+has a route", an interface endpoint fails with a conflicting
 DNS domain, and the update rolls back. To adopt it on an existing stack, first
 deploy with `provisionEndpoints: false` to remove the Blocks-provisioned
 endpoints, then deploy with `stableEndpointIds: true`. The compute in the VPC

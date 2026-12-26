@@ -79,7 +79,7 @@ export interface BlocksVpcOptions {
 	 * endpoints.** Turning it on changes each endpoint's logical id once, so
 	 * CloudFormation creates the new endpoints before it deletes the old ones, and
 	 * the two can't coexist: the S3 gateway endpoint fails with "route table ...
-	 * already has a route", the CloudWatch Logs interface endpoint fails with a
+	 * already has a route", an interface endpoint fails with a
 	 * conflicting DNS domain, and the update rolls back. To adopt it on an
 	 * existing stack, remove the Blocks-provisioned endpoints first (a deploy with
 	 * `provisionEndpoints: false`), then deploy with this option on. The compute

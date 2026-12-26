@@ -138,23 +138,30 @@ type itself. Registrations accumulate, so the second call adds to the first.
 | bb-auth | `{ interfaceEndpoints: [SSM] }` |
 | bb-database | `{ requiresEgress: true }` on a `DatabaseCluster` and on a `Database` that owns its cluster (the cluster is reached over its public endpoint, so the Lambda needs egress); `{}` on a `Database` attached to a shared `DatabaseCluster`; `{ interfaceEndpoints: [SECRETS_MANAGER, RDS_DATA] }` on a `LegacyDatabaseCluster` |
 | bb-secret | `{ interfaceEndpoints: [SECRETS_MANAGER] }` |
-| bb-container-compute | `{ requiresVpc: true, requiresEgress: true }`, registered with `registerVpcRequirements` |
+| bb-container-compute | `{ requiresVpc: true, requiresEgress: true, interfaceEndpoints: [CLOUDWATCH_LOGS] }`, registered with `registerVpcRequirements` |
 | bb-compute | `{}` |
 
-> CloudWatch Logs is always provisioned by `finalizeVpc` regardless of BB
-> declarations (Lambda needs it for log delivery from within a VPC). The SSM
-> interface endpoint is not always-on: it flows from BB requirements
-> (AppSetting and `Auth`), so an app that uses neither gets no SSM
-> endpoint.
+> The SSM interface endpoint flows from BB requirements (AppSetting and `Auth`),
+> so an app that uses neither gets no SSM endpoint.
 
 ### Always-Added Endpoints
 
 The framework always adds these when `provisionEndpoints !== false`, regardless of BB declarations:
 
-- **CloudWatch Logs** (interface) — Lambda needs it for log delivery from within a VPC
 - **S3** (gateway) — free, route-table only; used to pull config/secrets/migrations at cold start
 
 SSM is *not* in this list — it is provisioned only when a BB in scope declares it (AppSetting, the auth BBs).
+
+### CloudWatch Logs Endpoint
+
+Lambda's own log delivery (stdout, stderr and the platform's START/END/REPORT lines) doesn't use the function's VPC network. AWS's Lambda networking talk says all traffic of a VPC-attached function goes through the VPC ["Except for default logging, which is sent from the Lambda runtime directly to Amazon CloudWatch Logs"](https://d1.awsstatic.com/events/reinvent/2020/AWS_Lambda_networking_best_practices_SVS312.pdf) (slide 27). A live test agrees: a function in a subnet with only the VPC-local route, with no NAT gateway, internet gateway or endpoint and with no security group egress, could not connect to the CloudWatch Logs API, yet all its log lines arrived.
+
+`finalizeVpc` therefore adds the **CloudWatch Logs** (interface) endpoint for two other reasons:
+
+- **A block declares it.** `bb-container-compute` does, because [Fargate's log driver uses the task's network interface](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/fargate-task-networking.html).
+- **The runtime's subnets have no proven route out.** Code in the function that calls the CloudWatch Logs API uses the VPC network. Without a route, the [Lambda Insights extension](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/Lambda-Insights-Troubleshooting.html) loses its metrics with no error at synth. The route is proven only when the app creates the VPC and every selected subnet has a `0.0.0.0/0` route to a NAT gateway in the construct tree. The subnet type is not proof: `fromVpcAttributes` takes `privateSubnetIds` as given, a tag can set the type `fromLookup` reports, and `new ec2.Vpc` accepts `PRIVATE_WITH_EGRESS` subnets with `natGateways: 0`. So imported VPCs, isolated and public subnets, NAT instances and transit gateways keep the endpoint.
+
+With no interface endpoint to create, `finalizeVpc` creates no endpoint security group either.
 
 ### Collection and Provisioning
 

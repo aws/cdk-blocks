@@ -18,7 +18,12 @@ import { after, before, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { LambdaCompute } from '@aws-cdk-blocks/bb-lambda-compute';
 import { BlocksPresets, BlocksStack } from '@aws-cdk-blocks/core/cdk';
-import { assertEveryRoleBoundedAndReported, GUARD_BOUNDARY } from '@aws-cdk-blocks/core/cdk/internal';
+import {
+	assertEveryRoleBoundedAndReported,
+	finalizeVpc,
+	GUARD_BOUNDARY,
+	initializeVpc,
+} from '@aws-cdk-blocks/core/cdk/internal';
 import * as cdk from 'aws-cdk-lib';
 import { Annotations, Match, Template } from 'aws-cdk-lib/assertions';
 import { containerMainEntry } from './bundle.js';
@@ -129,6 +134,31 @@ describe('ContainerCompute — Fargate in the shared VPC', () => {
 		template.resourceCountIs('AWS::EC2::VPC', 0);
 		// The Fargate service is still provisioned (into the provided VPC).
 		template.resourceCountIs('AWS::ECS::Service', 1);
+	});
+
+	test('gets a CloudWatch Logs endpoint in an app-provided VPC', async () => {
+		const app = new cdk.App();
+		const ec2 = await import('aws-cdk-lib/aws-ec2');
+		const stack = await BlocksStack.create(app, 'ContainerLogsEndpoint', {
+			backendHandlerPath: handlerPath,
+			backendCDKPath: backendPath,
+			defaults: BlocksPresets.production,
+			defaultComputeFactory: (root: unknown) => new LambdaCompute(root as never, 'DefaultCompute'),
+		} as never);
+		// create() has already finalized, so provide the VPC and finalize it around
+		// the compute, as create() does around the backend import.
+		const vpcOptions = { network: new ec2.Vpc(stack as never, 'AppVpc', { maxAzs: 2, natGateways: 1 }) };
+		initializeVpc(stack as never, vpcOptions);
+		new ContainerCompute(stack as never, 'worker');
+		finalizeVpc(stack as never, vpcOptions);
+
+		const interfaces = Template.fromStack(stack as unknown as cdk.Stack).findResources('AWS::EC2::VPCEndpoint', {
+			Properties: { VpcEndpointType: 'Interface' },
+		});
+		const logs = Object.values(interfaces).filter((r) =>
+			JSON.stringify(r.Properties.ServiceName).includes('.logs"'),
+		);
+		assert.strictEqual(logs.length, 1);
 	});
 });
 

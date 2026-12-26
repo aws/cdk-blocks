@@ -264,6 +264,8 @@ export class ContainerCompute extends ComputeBase {
 		registerVpcRequirements(this as unknown as { readonly fullId: string } & typeof this, {
 			requiresVpc: true,
 			requiresEgress: true,
+			// The awslogs driver sends through the task's network interface.
+			interfaceEndpoints: [ec2.InterfaceVpcEndpointAwsService.CLOUDWATCH_LOGS],
 		});
 		const root = getBlocksRoot(this);
 		// Honor a customer-provided VPC: if `defaults.vpc.network` was set, the
