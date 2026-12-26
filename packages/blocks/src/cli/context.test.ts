@@ -328,13 +328,15 @@ describe('the children of a watcher', () => {
 // the waits check that a signal did not arrive, which has no event to await.
 describe('signals sent to the CLI while a child runs', { skip: process.platform === 'win32' }, () => {
 	const GRACE_MS = 300;
+	/** For a signal that must not wait for the grace period: longer than a loaded machine delays it. */
+	const LONG_GRACE_MS = 10_000;
 
 	/**
 	 * Start a fake child that appends each signal it receives to a log, and exits
 	 * 50 ms after a SIGTERM; with `exitOnSigint`, after a SIGINT too, as the dev
 	 * server and the sandbox clean up after a Ctrl-C. SIGINT is otherwise ignored.
 	 */
-	async function start(options: { exitOnSigint?: boolean; longRunning?: boolean } = {}) {
+	async function start(options: { exitOnSigint?: boolean; longRunning?: boolean; graceMs?: number } = {}) {
 		const dir = mkdtempSync(join(tmpdir(), 'blocks-cli-signals-'));
 		const log = join(dir, 'signals.log');
 		const ready = join(dir, 'ready');
@@ -351,7 +353,7 @@ for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
 writeFileSync(${JSON.stringify(ready)}, String(process.pid));
 setInterval(() => {}, 1000);
 `;
-		const spawn = createSpawnChild({ graceMs: GRACE_MS });
+		const spawn = createSpawnChild({ graceMs: options.graceMs ?? GRACE_MS });
 		const running = spawn({
 			command: process.execPath,
 			args: ['-e', script],
@@ -402,14 +404,14 @@ setInterval(() => {}, 1000);
 	});
 
 	it('sends one SIGTERM at once to a long-running child that a SIGTERM to the process group also reached', async () => {
-		const child = await start({ longRunning: true });
+		const child = await start({ longRunning: true, graceMs: LONG_GRACE_MS });
 		// A supervisor, `timeout` or CI signals the whole process group: the CLI and the child.
 		// The sandbox runner's cleanup is idempotent, so the duplicate is harmless.
 		const started = Date.now();
 		process.emit('SIGTERM');
 		process.kill(child.pid, 'SIGTERM');
 		const result = await child.running;
-		assert.ok(Date.now() - started < GRACE_MS, 'at once, before the grace period');
+		assert.ok(Date.now() - started < LONG_GRACE_MS, 'at once, before the grace period');
 		await sleep(GRACE_MS * 2);
 		assert.strictEqual(result.interrupted, false);
 		// The group signal and the forward can arrive together, and a pending signal is delivered once.
@@ -421,13 +423,13 @@ setInterval(() => {}, 1000);
 	});
 
 	it('forwards one SIGTERM at once to a long-running child that SIGTERM and SIGHUP to the CLI did not reach', async () => {
-		const child = await start({ longRunning: true });
+		const child = await start({ longRunning: true, graceMs: LONG_GRACE_MS });
 		const started = Date.now();
 		process.emit('SIGHUP');
 		process.emit('SIGTERM');
 		process.emit('SIGTERM');
 		const result = await child.running;
-		assert.ok(Date.now() - started < GRACE_MS, 'before the grace period');
+		assert.ok(Date.now() - started < LONG_GRACE_MS, 'before the grace period');
 		assert.strictEqual(result.interrupted, false);
 		assert.deepStrictEqual(child.received(), ['SIGTERM'], 'exactly one SIGTERM');
 	});
