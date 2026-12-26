@@ -1388,7 +1388,7 @@ describe('CloudFormation handles the Lambda permissions of one function one at a
 		assert.strictEqual(functions[logicalId(handler)].permissions.length, 6);
 		// The server function's REST API; the image function's three grants to CloudFront.
 		assert.deepStrictEqual(
-			Object.values(functions).map((fn) => fn.permissions.length).sort(),
+			Object.values(functions).map((fn) => fn.permissions.length).sort((a, b) => a - b),
 			[1, 3, 6],
 		);
 	});
@@ -1398,7 +1398,7 @@ describe('CloudFormation handles the Lambda permissions of one function one at a
 		addHosting(stack, {});
 		const functions = Object.values(permissionsByFunction(Template.fromStack(stack)));
 		assert.deepStrictEqual(functions.flatMap((fn) => fn.unordered), []);
-		assert.deepStrictEqual(functions.map((fn) => fn.permissions.length).sort(), [1, 3]);
+		assert.deepStrictEqual(functions.map((fn) => fn.permissions.length).sort((a, b) => a - b), [1, 3]);
 	});
 
 	test('an embedded backend keeps the order the app already set, and leaves other functions alone', async () => {
