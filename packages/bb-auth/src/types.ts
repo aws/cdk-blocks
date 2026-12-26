@@ -455,7 +455,10 @@ export interface CognitoAuthOptions extends AuthCommonOptions {
 	 * ⚠️ **This option is a pricing decision.** `'lite'` is the cheapest but
 	 * cannot run passkeys, `USER_AUTH` (choice-based / passwordless) sign-in,
 	 * email MFA, password history, refresh-token rotation or managed login — the
-	 * block throws at synth if you combine `'lite'` with any of them.
+	 * block throws at synth if you combine `'lite'` with any of them. Rotation is
+	 * on by default, so `'lite'` needs `session: { refreshTokenRotation: false }`.
+	 * On a deployed pool, turn rotation off in one deploy and set `'lite'` in the
+	 * next: Cognito refuses the plan change while an app client still rotates.
 	 *
 	 * Ignored when no user pool is provisioned.
 	 *
