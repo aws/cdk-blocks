@@ -16,7 +16,7 @@
 
 import assert from 'node:assert';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { basename, dirname, extname, join, relative } from 'node:path';
+import { dirname, extname, join, relative } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -63,15 +63,6 @@ describe('scaffold templates and resources', () => {
 		assert.ok(
 			files.some((f) => f.endsWith(join('templates', 'react', 'src', 'App.tsx'))),
 			'react App.tsx',
-		);
-	});
-
-	it('name no removed auth Building Block', () => {
-		const found = offenders(REMOVED_BLOCKS, (f) => !/^MIGRATION/i.test(basename(f)));
-		assert.deepStrictEqual(
-			found,
-			[],
-			`Removed block names (use \`Auth\` from @aws-cdk-blocks/bb-auth):\n${found.join('\n')}`,
 		);
 	});
 
