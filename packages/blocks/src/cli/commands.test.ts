@@ -4,7 +4,7 @@
 import assert from 'node:assert';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -29,6 +29,7 @@ import {
 	TSX_TSCONFIG_ENV,
 } from './runners/launch.js';
 import { fixtureApp, runCli } from './test-helpers.js';
+import { tempDir } from './test-temp.js';
 
 const IDENTITY: AwsIdentity = {
 	credentials: 'AWS profile dev',
@@ -301,7 +302,7 @@ describe('passthrough commands', () => {
 	});
 
 	it('runs generate client and spec outside an app when the paths are given', async () => {
-		const outside = mkdtempSync(join(tmpdir(), 'blocks-cli-outside-'));
+		const outside = tempDir('blocks-cli-outside-');
 		writeFileSync(join(outside, 'backend.ts'), 'export {};\n');
 		const client = await runCli(['generate', 'client', 'backend.ts', 'client.js'], { cwd: outside });
 		assert.strictEqual(client.code, 0, client.stderr);
@@ -325,7 +326,7 @@ describe('passthrough commands', () => {
 	});
 
 	it('reports a missing backend the same way for generate client and spec, before anything runs', async () => {
-		const outside = mkdtempSync(join(tmpdir(), 'blocks-cli-outside-'));
+		const outside = tempDir('blocks-cli-outside-');
 		for (const argv of [
 			['generate', 'client', 'missing.ts', 'client.js'],
 			['generate', 'spec', 'missing.ts'],
@@ -338,7 +339,7 @@ describe('passthrough commands', () => {
 	});
 
 	it('runs generate spec outside an app from the backend directory, so its mock storage lands there', async () => {
-		const outside = mkdtempSync(join(tmpdir(), 'blocks-cli-outside-'));
+		const outside = tempDir('blocks-cli-outside-');
 		mkdirSync(join(outside, 'be'));
 		writeFileSync(join(outside, 'be', 'backend.ts'), 'export {};\n');
 		const spec = await runCli(['generate', 'spec', 'be/backend.ts', 'x.json'], { cwd: outside });
@@ -557,7 +558,7 @@ describe('lifecycle commands', () => {
 
 	it("passes core the command that re-runs this one, with the run's -C, --profile and --region", async () => {
 		const root = withSandboxId(fixtureApp());
-		const shell = mkdtempSync(join(tmpdir(), 'blocks-cli-shell-'));
+		const shell = tempDir('blocks-cli-shell-');
 		const app = join(shell, 'my app');
 		cpSync(root, app, { recursive: true });
 		const globals = ['-C', 'my app', '--profile', 'prod', '--region', 'eu-west-1'];
@@ -812,7 +813,7 @@ describe('lifecycle commands', () => {
 
 	it('makes --telemetry-file absolute in the argv that in-process core functions read', async () => {
 		const root = fixtureApp();
-		const shell = mkdtempSync(join(tmpdir(), 'blocks-cli-shell-'));
+		const shell = tempDir('blocks-cli-shell-');
 		const core = { runConfigCli: async () => {} };
 		for (const [argv, expected] of [
 			[
@@ -1121,7 +1122,7 @@ describe('lifecycle commands', () => {
 
 	it('records a crash of a started dev server runner and SIGTERMs its tsx watch parent', () => {
 		const fail = pathToFileURL(fileURLToPath(new URL('./runners/fail.js', import.meta.url))).href;
-		const file = join(mkdtempSync(join(tmpdir(), 'blocks-dev-crash-')), 'failure');
+		const file = join(tempDir('blocks-dev-crash-'), 'failure');
 		// The runner: it starts, then crashes outside any request.
 		const runner = [
 			`const { trackDevSession } = await import(${JSON.stringify(fail)});`,
@@ -1314,7 +1315,7 @@ describe('help for passthrough subcommands', () => {
 	});
 
 	it('shows the help of a db, secret or config verb outside an app', async () => {
-		const outside = mkdtempSync(join(tmpdir(), 'blocks-cli-outside-'));
+		const outside = tempDir('blocks-cli-outside-');
 		const calls: string[][] = [];
 		const record = async (args: string[]) => {
 			calls.push(args);
@@ -1597,7 +1598,7 @@ describe('error format', () => {
 			);
 		}
 		// An error the CLI raised itself: no hint, and --debug shows where it came from.
-		const outside = mkdtempSync(join(tmpdir(), 'blocks-cli-outside-'));
+		const outside = tempDir('blocks-cli-outside-');
 		const plain = await runCli(['generate', 'spec'], { cwd: outside });
 		assert.strictEqual(plain.code, 1);
 		assert.doesNotMatch(plain.stderr, /Run with/);
@@ -1807,7 +1808,7 @@ describe('whoami with the real credential chain', () => {
 
 	/** An AWS config dir: `[default]` signs with AKIDDEFAULT, `[profile prod]` with AKIDPROD. */
 	function awsFiles(defaultKey = 'AKIDDEFAULT'): { AWS_CONFIG_FILE: string; AWS_SHARED_CREDENTIALS_FILE: string } {
-		const dir = mkdtempSync(join(tmpdir(), 'blocks-cli-aws-'));
+		const dir = tempDir('blocks-cli-aws-');
 		writeFileSync(join(dir, 'config'), '[default]\nregion = us-east-1\n[profile prod]\nregion = us-east-1\n');
 		writeFileSync(
 			join(dir, 'credentials'),
@@ -1827,7 +1828,7 @@ describe('whoami with the real credential chain', () => {
 				cwd: root,
 				env: {
 					PATH: process.env.PATH,
-					HOME: mkdtempSync(join(tmpdir(), 'blocks-cli-home-')),
+					HOME: tempDir('blocks-cli-home-'),
 					AWS_EC2_METADATA_DISABLED: 'true',
 					AWS_ENDPOINT_URL_STS: endpoint,
 					AWS_REGION: 'us-east-1',

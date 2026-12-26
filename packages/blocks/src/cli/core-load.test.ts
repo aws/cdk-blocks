@@ -3,12 +3,12 @@
 
 import assert from 'node:assert';
 import { spawnSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { coreMismatchError } from './core-load.js';
+import { tempDir } from './test-temp.js';
 
 const PACKAGE = fileURLToPath(new URL('../../', import.meta.url));
 const { version, dependencies } = JSON.parse(readFileSync(join(PACKAGE, 'package.json'), 'utf-8')) as {
@@ -26,7 +26,7 @@ function escapeRegExp(text: string): string {
  * entries the CLI loads, as an upgrade that kept an older core leaves it.
  */
 function appWithOldCore(): string {
-	const app = mkdtempSync(join(tmpdir(), 'blocks-cli-old-core-'));
+	const app = tempDir('blocks-cli-old-core-');
 	writeFileSync(join(app, 'package.json'), JSON.stringify({ name: 'old-core-app', type: 'module' }));
 	mkdirSync(join(app, 'cdk-blocks'));
 	writeFileSync(join(app, 'cdk-blocks', 'index.ts'), 'export {};\n');
