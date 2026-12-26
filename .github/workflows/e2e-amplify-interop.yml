@@ -182,7 +182,9 @@ jobs:
       - uses: ./.github/actions/seed-telemetry-id
 
       - uses: ./.github/actions/npm-install
-      - run: npm run build
+      # build:e2e leaves out the scaffolders and the admin UI, which this job
+      # doesn't use. The smoke job runs the scaffolder, so it needs the full build.
+      - run: npm run build:e2e
 
       - name: Configure AWS credentials
         id: aws-creds
