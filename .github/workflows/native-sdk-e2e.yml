@@ -313,7 +313,8 @@ jobs:
         working-directory: native/kotlin/e2e
         env:
           BLOCKS_URL: http://localhost:3001/cdk-blocks/api
-        run: ./gradlew ${{ matrix.gradle-task }}
+          GRADLE_TASK: ${{ matrix.gradle-task }}
+        run: ./gradlew "$GRADLE_TASK"
 
       # `adb reverse` forwards the device's own localhost:3001 to the runner's,
       # so the suite reaches the dev server at the same BLOCKS_URL every other
