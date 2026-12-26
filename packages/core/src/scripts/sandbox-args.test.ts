@@ -7,6 +7,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 import type { CloudFormationClient } from '@aws-sdk/client-cloudformation';
 import {
   buildSandboxCdkEnv,
@@ -395,24 +396,54 @@ describe('previewRemovalWarning — a plain sandbox deploy over a hosted preview
 });
 
 describe('cdkAppCommand — the --app command CDK runs through a shell', () => {
-  const awkward = "/work/sp ace/it's $HOME `id` %PATH% & app/cdk-blocks/index.cdk.ts";
-
-  it('names no path: the shell reads the entry from the environment', () => {
-    for (const platform of ['linux', 'darwin', 'win32'] as const) {
-      assert.doesNotMatch(cdkAppCommand(platform), /cdk-blocks|index/, platform);
-    }
-    assert.strictEqual(cdkAppCommand('linux'), `npm exec tsx -- -C cdk "$${CDK_APP_ENTRY_ENV}"`);
-    assert.strictEqual(cdkAppCommand('win32'), `npm exec tsx -- -C cdk "%${CDK_APP_ENTRY_ENV}%"`);
-    assert.deepStrictEqual(cdkAppEnv(awkward), { [CDK_APP_ENTRY_ENV]: awkward });
+  const tsxImport = process.env.BLOCKS_TSX_IMPORT;
+  afterEach(() => {
+    if (tsxImport === undefined) delete process.env.BLOCKS_TSX_IMPORT;
+    else process.env.BLOCKS_TSX_IMPORT = tsxImport;
   });
 
-  it('passes a project path with a space, a quote, $, a backtick or % to tsx as one word', { skip: process.platform === 'win32' }, () => {
-    // Run the command through sh, as CDK does, and see what arrives.
-    const echoed = spawnSync('sh', ['-c', cdkAppCommand('linux').replace('npm exec tsx -- -C cdk', "printf '%s\\n'")], {
-      encoding: 'utf-8',
-      env: { ...process.env, ...cdkAppEnv(awkward) },
+  it('names no path: the shell reads the loader and the entry from the environment', () => {
+    assert.strictEqual(
+      cdkAppCommand('linux'),
+      'node --import "$BLOCKS_TSX_IMPORT" --conditions=cdk "$BLOCKS_CDK_APP_ENTRY"',
+    );
+    assert.strictEqual(
+      cdkAppCommand('win32'),
+      'node --import "%BLOCKS_TSX_IMPORT%" --conditions=cdk "%BLOCKS_CDK_APP_ENTRY%"',
+    );
+  });
+
+  it("loads the app's own tsx when BLOCKS_TSX_IMPORT is unset or empty", () => {
+    delete process.env.BLOCKS_TSX_IMPORT;
+    assert.deepStrictEqual(cdkAppEnv('/app/index.cdk.ts'), {
+      BLOCKS_CDK_APP_ENTRY: '/app/index.cdk.ts',
+      BLOCKS_TSX_IMPORT: 'tsx',
     });
-    assert.strictEqual(echoed.stdout, `${awkward}\n`);
+    process.env.BLOCKS_TSX_IMPORT = '';
+    assert.strictEqual(cdkAppEnv('/app/index.cdk.ts').BLOCKS_TSX_IMPORT, 'tsx');
+  });
+
+  it('runs a loader and an entry whose path has a space, a quote, $, a backtick, % or &', () => {
+    const root = mkdtempSync(join(tmpdir(), 'blocks-cdk-app-'));
+    try {
+      const dir = join(root, "sp ace it's $HOME `id` %PATH% & app");
+      mkdirSync(dir);
+      const entry = join(dir, 'index.cdk.mjs');
+      writeFileSync(entry, 'console.log(JSON.stringify([globalThis.loaderRan, process.execArgv, process.argv[1]]));');
+      writeFileSync(join(dir, 'loader.mjs'), 'globalThis.loaderRan = true;');
+      const loader = pathToFileURL(join(dir, 'loader.mjs')).href;
+      process.env.BLOCKS_TSX_IMPORT = loader;
+      // Through the platform's shell, as CDK runs it.
+      const run = spawnSync(cdkAppCommand(), {
+        shell: true,
+        encoding: 'utf-8',
+        env: { ...process.env, NODE_OPTIONS: '', ...cdkAppEnv(entry) },
+      });
+      assert.strictEqual(run.status, 0, run.stderr);
+      assert.deepStrictEqual(JSON.parse(run.stdout), [true, ['--import', loader, '--conditions=cdk'], entry]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it('is used by synth, deploy (without an assembly) and watch, whose env carries the entry', () => {

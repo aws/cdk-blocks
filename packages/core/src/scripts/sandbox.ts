@@ -22,7 +22,7 @@ import type { DeployedStack } from './deploy.js';
 import { spawnCommand, spawnShellCommand } from './run-command.js';
 import { liveDevSession, liveSandboxSession, SANDBOX_SESSION_ENV } from './dev-pidfile.js';
 import { terminateProcessTree, type AwaitableChild } from './process-tree.js';
-import { generateDeployClient } from './deploy-client-codegen.js';
+import { generateDeployClient, TSX_IMPORT_ENV } from './deploy-client-codegen.js';
 import { attachCdkWatchOutput, createCdkOutput } from './cdk-output.js';
 import { ignoreClosedOutput, log } from './log.js';
 import { acquireSynthLock, type SynthLock } from './synth-lock.js';
@@ -205,17 +205,22 @@ export const CDK_APP_ENTRY_ENV = 'BLOCKS_CDK_APP_ENTRY';
  * through a shell (sh, or cmd.exe on Windows), so the entry is not part of the
  * command: the shell reads it from {@link CDK_APP_ENTRY_ENV} inside double
  * quotes, where neither shell splits the value or treats a character of a path
- * as syntax. A project path with a space, a quote, `$` or `%` reaches tsx as one word.
+ * as syntax. A project path with a space, a quote, `$` or `%` reaches node as one word.
+ * The `tsx` loader is read from {@link TSX_IMPORT_ENV} in the same way. `node`
+ * loads it directly: `npm exec tsx` starts npm and the tsx CLI on every synth.
  * The cdk child needs {@link cdkAppEnv} in its environment.
  */
 export function cdkAppCommand(platform: NodeJS.Platform = process.platform): string {
-  const entry = platform === 'win32' ? `"%${CDK_APP_ENTRY_ENV}%"` : `"$${CDK_APP_ENTRY_ENV}"`;
-  return `npm exec tsx -- -C cdk ${entry}`;
+  const fromEnv = (name: string) => (platform === 'win32' ? `"%${name}%"` : `"$${name}"`);
+  return `node --import ${fromEnv(TSX_IMPORT_ENV)} --conditions=cdk ${fromEnv(CDK_APP_ENTRY_ENV)}`;
 }
 
-/** The environment a cdk child running {@link cdkAppCommand} needs: the backend entry. */
+/**
+ * The environment a cdk child running {@link cdkAppCommand} needs: the backend
+ * entry, and the `tsx` loader (the app's own `tsx` unless {@link TSX_IMPORT_ENV} is set).
+ */
 export function cdkAppEnv(backendPath: string): NodeJS.ProcessEnv {
-  return { [CDK_APP_ENTRY_ENV]: backendPath };
+  return { [CDK_APP_ENTRY_ENV]: backendPath, [TSX_IMPORT_ENV]: process.env[TSX_IMPORT_ENV] || 'tsx' };
 }
 
 /**

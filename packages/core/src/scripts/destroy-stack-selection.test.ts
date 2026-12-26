@@ -53,7 +53,7 @@ before(() => {
         `prev=\nfor a in "$@"; do if [ "$prev" = --output ]; then ` +
         `/bin/mkdir -p "$a" && printf '%s' "$ZZ_MANIFEST" > "$a/manifest.json"; fi; prev=$a; done\nexit 0\nfi\n` +
         `printf '%s\\n' "$@" > "${argvLog}"\necho "cwd=$PWD" > "${cdkLog}"\n` +
-        `echo "stage=$BLOCKS_STAGE mark=$ZZ_MARK" >> "${cdkLog}"\necho "app=$BLOCKS_CDK_APP_ENTRY" >> "${cdkLog}"\n` +
+        `echo "stage=$BLOCKS_STAGE mark=$ZZ_MARK" >> "${cdkLog}"\necho "app=$BLOCKS_CDK_APP_ENTRY tsx=$BLOCKS_TSX_IMPORT" >> "${cdkLog}"\n` +
         `prev=\nfor a in "$@"; do if [ "$prev" = --output ]; then ` +
         `if [ -e "$a/stale.json" ]; then echo stale-seen >> "${cdkLog}"; fi; ` +
         `/bin/mkdir -p "$a" && echo '{}' > "$a/manifest.json"; fi; ` +
@@ -110,9 +110,9 @@ describe('destroy selects the stacks its deploy creates', { skip }, () => {
     assert.strictEqual(argv[argv.indexOf('--output') + 1], '.cdk-blocks-sandbox/sandbox-destroy.out', `expected --output in: ${argv.join(' ')}`);
     // A destroy doesn't deploy the frontend, so Hosting reuses an existing build.
     assert.strictEqual(argv[argv.indexOf('reuseFrontendBuild=true') - 1], '--context', `expected --context reuseFrontendBuild=true in: ${argv.join(' ')}`);
-    // The --app command names no path: the backend entry reaches CDK in its environment.
+    // The --app command names no path: the backend entry and the tsx loader reach CDK in its environment.
     assert.strictEqual(argv[argv.indexOf('--app') + 1], cdkAppCommand());
-    assert.match(readFileSync(cdkLog, 'utf-8'), /^app=cdk-blocks\/index\.ts$/m);
+    assert.match(readFileSync(cdkLog, 'utf-8'), /^app=cdk-blocks\/index\.ts tsx=tsx$/m);
   });
 
   it('destroySandbox clears a stale assembly first and removes the one CDK wrote after a successful destroy', () => {
