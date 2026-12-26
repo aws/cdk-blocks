@@ -71,21 +71,39 @@ function findPnpm(): PnpmCommand | undefined {
   return undefined;
 }
 
+function runPnpm(pnpm: PnpmCommand, root: string, args: string[]): string {
+  // pnpm reads npm_config_* settings; drop the ones the outer `npm test` exports.
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.toLowerCase().startsWith('npm_')));
+  return execFileSync(pnpm.file, [...pnpm.args, ...args], {
+    cwd: root, encoding: 'utf-8', stdio: 'pipe', shell: process.platform === 'win32',
+    env: { ...env, COREPACK_ENABLE_DOWNLOAD_PROMPT: '0' }, timeout: 120000,
+  });
+}
+
+function assertPnpmWorkspaceAlias(appDir: string): string {
+  const pkg = JSON.parse(readFileSync(join(appDir, 'package.json'), 'utf-8'));
+  const backend = JSON.parse(readFileSync(join(appDir, 'cdk-blocks', 'package.json'), 'utf-8'));
+  assert.notStrictEqual(backend.name, 'cdk-blocks');
+  assert.strictEqual(pkg.dependencies['cdk-blocks'], `workspace:${backend.name}@*`);
+  return backend.name;
+}
+
 function assertPnpmLinksBackends(pnpm: PnpmCommand, root: string, appDirs: string[]): void {
   // Keep only what the CLI wrote to link the workspaces, so the install needs no registry.
   for (const appDir of appDirs) {
     const pkgPath = join(appDir, 'package.json');
     const pkg = JSON.parse(readFileSync(pkgPath, 'utf-8'));
-    writeFileSync(pkgPath, JSON.stringify({ name: pkg.name, private: true, dependencies: { 'cdk-blocks': pkg.dependencies['cdk-blocks'] } }));
+    writeFileSync(pkgPath, JSON.stringify({
+      name: pkg.name,
+      private: true,
+      dependencies: { 'cdk-blocks': pkg.dependencies['cdk-blocks'] },
+      scripts: { build: `node -e "console.log('built:${pkg.name}')"` },
+    }));
     const backendPath = join(appDir, 'cdk-blocks', 'package.json');
     const backend = JSON.parse(readFileSync(backendPath, 'utf-8'));
     writeFileSync(backendPath, JSON.stringify({ name: backend.name, version: backend.version ?? '0.0.0', private: true }));
   }
-  // pnpm reads npm_config_* settings; drop the ones the outer `npm test` exports.
-  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.toLowerCase().startsWith('npm_')));
-  execFileSync(pnpm.file, [...pnpm.args, 'install', '--offline', '--no-frozen-lockfile'], {
-    cwd: root, stdio: 'pipe', shell: process.platform === 'win32', env: { ...env, COREPACK_ENABLE_DOWNLOAD_PROMPT: '0' }, timeout: 120000,
-  });
+  runPnpm(pnpm, root, ['install', '--offline', '--no-frozen-lockfile']);
   for (const appDir of appDirs) {
     assert.strictEqual(realpathSync(join(appDir, 'node_modules', 'cdk-blocks')), realpathSync(join(appDir, 'cdk-blocks')));
   }
@@ -739,7 +757,7 @@ describe('create-blocks-app auto-detection', () => {
         readFileSync(join(tmpDir, 'pnpm-workspace.yaml'), 'utf-8'),
         "packages:\n  - 'packages/*'\n  - 'cdk-blocks'\n",
       );
-      assert.strictEqual(pkg.dependencies['cdk-blocks'], 'workspace:./cdk-blocks', 'pnpm links a workspace package only into a project that depends on it');
+      assertPnpmWorkspaceAlias(tmpDir);
       assert.match(result.stdout, /MODIFY {2}pnpm-workspace\.yaml/);
       assert.match(result.stdout, /Modified pnpm-workspace\.yaml \(\+cdk-blocks\)/);
       assert.match(result.stdout, /pnpm run sandbox\b/);
@@ -761,7 +779,7 @@ describe('create-blocks-app auto-detection', () => {
       assert.strictEqual(result.exitCode, 0, result.stderr);
       assert.strictEqual(readFileSync(join(root, 'pnpm-workspace.yaml'), 'utf-8'), "packages:\n  - 'apps/*'\n  - 'apps/web/cdk-blocks'\n");
       assert.strictEqual(existsSync(join(appDir, 'pnpm-workspace.yaml')), false);
-      assert.strictEqual(JSON.parse(readFileSync(join(appDir, 'package.json'), 'utf-8')).dependencies['cdk-blocks'], 'workspace:./cdk-blocks');
+      assertPnpmWorkspaceAlias(appDir);
     } finally {
       rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
     }
@@ -843,7 +861,7 @@ describe('create-blocks-app auto-detection', () => {
       const result = run([appDir, '--skip-install'], parent, { npm_config_user_agent: 'pnpm/9.15.0 npm/? node/v22.12.0 darwin arm64' });
       assert.strictEqual(result.exitCode, 0, result.stderr);
       assert.strictEqual(readFileSync(join(appDir, 'pnpm-workspace.yaml'), 'utf-8'), "packages:\n  - 'cdk-blocks'\n");
-      assert.strictEqual(JSON.parse(readFileSync(join(appDir, 'package.json'), 'utf-8')).dependencies['cdk-blocks'], 'workspace:./cdk-blocks');
+      assertPnpmWorkspaceAlias(appDir);
       assert.match(result.stdout, /^ {2}pnpm install$/m);
       assert.match(result.stdout, /^ {2}pnpm run dev$/m);
     } finally {
@@ -865,7 +883,7 @@ describe('create-blocks-app auto-detection', () => {
     }
   });
 
-  it('links each of two apps in a pnpm workspace to its own cdk-blocks backend', (t) => {
+  it('links each pnpm app to its backend and filters the app when its backend changes', (t) => {
     const pnpm = findPnpm();
     if (!pnpm) return t.skip('neither pnpm nor corepack can start pnpm here');
     const root = mkdtempSync(join(tmpdir(), 'cba-pnpm-two-apps-'));
@@ -877,7 +895,23 @@ describe('create-blocks-app auto-detection', () => {
         const result = run([appDir, '--template', 'bare', '--skip-install'], root, { npm_config_user_agent: '' });
         assert.strictEqual(result.exitCode, 0, result.stderr);
       }
+      assert.notStrictEqual(assertPnpmWorkspaceAlias(appDirs[0]), assertPnpmWorkspaceAlias(appDirs[1]));
       assertPnpmLinksBackends(pnpm, root, appDirs);
+
+      const git = (...args: string[]) => execFileSync('git', args, { cwd: root, stdio: 'pipe' });
+      const commit = (message: string) =>
+        git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com', 'commit', '--no-gpg-sign', '--no-verify', '-m', message);
+      const changedFile = 'apps/first/cdk-blocks/index.ts';
+      git('init', '-q');
+      git('add', '--', changedFile);
+      commit('Add the backend');
+      const path = join(root, changedFile);
+      writeFileSync(path, `${readFileSync(path, 'utf-8')}\n// Backend change.\n`);
+      git('add', '--', changedFile);
+      commit('Change only the first backend');
+      const output = runPnpm(pnpm, root, ['--filter', '...[HEAD~1]', 'run', 'build']);
+      assert.match(output, /built:first/);
+      assert.doesNotMatch(output, /built:second/);
     } finally {
       rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
     }
