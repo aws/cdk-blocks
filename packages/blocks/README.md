@@ -482,8 +482,8 @@ Without `frontendCommand`, the frontend is detected from the app's dependencies 
 
 The lifecycle commands run the app's TypeScript with `tsx`:
 
-- Keep `tsx` in your app's `devDependencies`, as the templates do. CDK synth runs the app's own `tsx`: through the `app` command in `cdk.json` (`npx tsx …` in the templates) for `npm run deploy` and `npm run destroy`, and through `npm exec tsx` for the sandbox commands.
-- The task runner starts lifecycle operations and client generation (`npm run generate-client`, and the client step of `npm run deploy` and `npm run sandbox`) with the app's own `tsx` when it is installed, and otherwise with the one that `aws-cdk-blocks` depends on.
+- Keep `tsx` in your app's `devDependencies`, as the templates do. For `npm run deploy` and `npm run destroy`, CDK synth runs the app's own `tsx` through the `app` command in `cdk.json` (`npx tsx …` in the templates).
+- The task runner starts lifecycle operations, client generation (`npm run generate-client`, and the client step of `npm run deploy` and `npm run sandbox`) and the CDK synth of the sandbox commands with the app's own `tsx` when it is installed, and otherwise with the one that `aws-cdk-blocks` depends on.
 - `npm run dev` runs under `tsx watch`, which restarts it on a change. A failed reload waits for the next change.
 - When the dev server crashes after it started (an uncaught exception outside any request, a `process.exit(1)` in the backend), `npm run dev` prints its exit code and starts it again after a backoff of 500 ms that doubles up to 5 s. After 5 restarts within 60 s, the next crash ends `npm run dev` with exit code 1.
 - A failed first start, or a failed start of a restarted dev server, ends `npm run dev`.
