@@ -60,30 +60,38 @@ interface ReportRole {
  * instead of writing a report with missing boundaries or tags.
  */
 function renderedProperties(role: cdk.CfnResource): Record<string, unknown> {
-	const toCloudFormation = (role as unknown as { _toCloudFormation?: unknown })._toCloudFormation;
-	if (typeof toCloudFormation !== 'function') throw cdkCouplingError(role, 'the method no longer exists');
-	let resolved: { Resources?: Record<string, { Properties?: Record<string, unknown> }> } | undefined;
+	return renderedResource(role).Properties ?? {};
+}
+
+/** A resource's entry under the template's `Resources`, rendered and guarded as {@link renderedProperties} describes. */
+export function renderedResource(resource: cdk.CfnResource): {
+	Properties?: Record<string, unknown>;
+	DependsOn?: string | string[];
+} {
+	const toCloudFormation = (resource as unknown as { _toCloudFormation?: unknown })._toCloudFormation;
+	if (typeof toCloudFormation !== 'function') throw cdkCouplingError(resource, 'the method no longer exists');
+	let resolved: { Resources?: Record<string, ReturnType<typeof renderedResource>> } | undefined;
 	try {
 		// The entry is a post-resolve token (that's where overrides are merged in), so
 		// resolve the whole rendering before reading it.
-		resolved = cdk.Stack.of(role).resolve(toCloudFormation.call(role));
+		resolved = cdk.Stack.of(resource).resolve(toCloudFormation.call(resource));
 	} catch (original) {
-		throw cdkCouplingError(role, 'calling it threw', original);
+		throw cdkCouplingError(resource, 'calling it threw', original);
 	}
 	const entry = Object.values(resolved?.Resources ?? {})[0];
-	if (!entry) throw cdkCouplingError(role, 'it returned no Resources entry');
-	return entry.Properties ?? {};
+	if (!entry) throw cdkCouplingError(resource, 'it returned no Resources entry');
+	return entry;
 }
 
 /**
- * The error {@link renderedProperties} throws when CDK's internal rendering
+ * The error {@link renderedResource} throws when CDK's internal rendering
  * changed. The original error, if any, is kept as a non-enumerable `cause`
  * (native `Error` options), so it's available to debuggers but never serialized.
  */
 function cdkCouplingError(role: cdk.CfnResource, what: string, original?: unknown): Error {
 	const version = cdkVersion();
 	return new Error(
-		`AWS CDK Blocks IAM report: could not render ${role.node.path} through aws-cdk-lib's internal ` +
+		`AWS CDK Blocks: could not render ${role.node.path} through aws-cdk-lib's internal ` +
 			`CfnElement._toCloudFormation() (${what}) — this aws-cdk-lib version${version ? ` (${version})` : ''} ` +
 			'changed it. Pin aws-cdk-lib to a supported version or report this to CDK Blocks.',
 		original === undefined ? undefined : { cause: original },
@@ -116,7 +124,7 @@ function owningBlock(node: IConstruct, root: Construct): OwningBlock | undefined
 }
 
 /** Every logical id referenced by `Ref` / `Fn::GetAtt` anywhere inside `value`. */
-function referencedLogicalIds(value: unknown, out = new Set<string>()): Set<string> {
+export function referencedLogicalIds(value: unknown, out = new Set<string>()): Set<string> {
 	if (Array.isArray(value)) {
 		for (const v of value) referencedLogicalIds(v, out);
 	} else if (value && typeof value === 'object') {
