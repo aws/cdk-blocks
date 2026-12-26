@@ -259,6 +259,8 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 	private rt: InstanceType<typeof Realtime>;
 	/** Which model provider to use. */
 	private modelConfig: ModelConfig | ModelConfig[] | undefined;
+	/** The only configured model, a Bedrock one, passed its health check and no turn has failed on it since. */
+	private modelCheckPassed = false;
 	/** Where to persist Strands agent state (snapshots). */
 	private snapshotStorage: SnapshotStorage;
 	/** Internal FileBucket for session storage. */
@@ -651,6 +653,8 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 				}
 			}
 		} catch (err) {
+			// The model may have been withdrawn since its check passed: check it again next turn.
+			this.modelCheckPassed = false;
 			// Flush partial block buffer so client gets whatever text was generated before the error
 			if (blockBuffer) {
 				await this.rt.publish('chunks', channelId, { type: 'text-delta', text: blockBuffer });
@@ -771,7 +775,12 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 		const configs = Array.isArray(this.modelConfig) ? this.modelConfig : this.modelConfig ? [this.modelConfig] : [];
 		let resolvedConfig: ModelConfig | undefined;
 		for (const config of configs) {
-			if (await checkModelHealth(config, this.log, this.buildUserAgentChain())) { resolvedConfig = config; break; }
+			if (this.modelCheckPassed || await checkModelHealth(config, this.log, this.buildUserAgentChain())) {
+				// With a fallback list, a remembered pass would fail the turn on a withdrawn model instead of falling back.
+				this.modelCheckPassed = configs.length === 1 && config.provider === 'bedrock';
+				resolvedConfig = config;
+				break;
+			}
 		}
 		if (!resolvedConfig && configs.length > 0) {
 			const tried = configs.map(c => `${c.provider}${c.modelId ? ` (${c.modelId})` : ''}`).join(', ');
