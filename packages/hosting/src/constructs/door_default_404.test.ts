@@ -161,6 +161,10 @@ describe('the default 404 page behind every front door', () => {
     assert.equal(customErrorResponses({ notFound: '/abs/my-404.html' }, { pathPrefix: '/builds/b1', hasCompute: false })[0]?.responsePagePath, '/builds/b1/404.html');
   });
 
+  it('the CloudFront door still uploads it (unchanged)', () => {
+    assert.ok(uploadsDefaultPage(synth(mpa(), undefined).t));
+  });
+
   it('the CloudFront door maps each error code once when the site ships a 500 page but no 404 page', () => {
     fs.writeFileSync(path.join(tmpDir, '500.html'), '<html>500</html>');
     const { t } = synth(mpa({ errorPages: { 500: '/500.html' } }), undefined);

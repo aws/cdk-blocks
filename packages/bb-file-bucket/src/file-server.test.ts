@@ -231,6 +231,26 @@ describe('file-server: Content-Type signing parity', () => {
 		assert.strictEqual(file.body.toString(), 'a,b,c');
 	});
 
+	test('createUploadHandle round-trips because it sends the signed Content-Type', async () => {
+		// The typed handle path sets the request header from the same value it
+		// signs, so it stays consistent across mock and prod. This pins that the
+		// new enforcement does not regress the happy path.
+		const bucket = new FileBucket(scope, 'fs-ct4');
+		const handle = await bucket.createUploadHandle('photo.jpg', { contentType: 'image/jpeg' });
+		const adjusted = handle.getUrl().replace(/localhost:\d+/, `localhost:${port}`);
+
+		const res = await fetch(adjusted, {
+			method: 'PUT',
+			body: 'jpeg bytes',
+			headers: { 'Content-Type': 'image/jpeg' },
+		});
+		assert.strictEqual(res.status, 200, `Expected 200, got ${res.status}`);
+
+		const file = await bucket.get('photo.jpg');
+		assert.ok(file);
+		assert.strictEqual(file.contentType, 'image/jpeg');
+	});
+
 	test('a parameterized Content-Type is signed in canonical form, which a client re-rendering it sends unchanged', async () => {
 		// HTTP clients such as Ktor parse a Content-Type and re-render it as
 		// `type/subtype; name=value`. The signed value is already in that form,
@@ -479,6 +499,22 @@ describe('file-server: versioning', () => {
 		const current = await bucket.get('doc.txt');
 		assert.ok(current);
 		assert.strictEqual(current.body.toString(), 'v2-presigned');
+	});
+
+	test('GET with versionId via presigned URL returns specific version', async () => {
+		const bucket = new FileBucket(scope, 'fs-ver2', { versioned: true });
+		await bucket.put('doc.txt', 'v1', { contentType: 'text/plain' });
+		await bucket.put('doc.txt', 'v2', { contentType: 'text/plain' });
+
+		const versions = await bucket.listVersions('doc.txt');
+		const oldVersion = versions[versions.length - 1];
+
+		const url = await bucket.getUrl('doc.txt', { versionId: oldVersion.versionId });
+		const adjusted = url.replace(/localhost:\d+/, `localhost:${port}`);
+
+		const res = await fetch(adjusted);
+		assert.strictEqual(res.status, 200);
+		assert.strictEqual(await res.text(), 'v1');
 	});
 
 	test('GET with an unknown versionId returns 404 instead of the current file', async () => {

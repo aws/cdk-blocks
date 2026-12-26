@@ -83,6 +83,12 @@ describe('parseCorsPatterns', () => {
     assert.ok(patterns[0].test('http://localhost:9999'));
   });
 
+  it('leaves the documented .* wildcard escape hatch intact end-to-end', () => {
+    const patterns = parseCorsPatterns('.*');
+    assert.ok(patterns[0].test('https://d123.cloudfront.net'));
+    assert.ok(patterns[0].test('https://anything.example.org'));
+  });
+
   it('appends $ to a start-only-anchored pattern (enforces the end anchor)', () => {
     const patterns = parseCorsPatterns('^https://app\\.example\\.com');
     assert.strictEqual(patterns.length, 1);

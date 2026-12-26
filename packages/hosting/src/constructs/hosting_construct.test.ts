@@ -14,6 +14,7 @@ import * as subs from 'aws-cdk-lib/aws-sns-subscriptions';
 import { HostingConstruct, type HostingConstructProps } from './hosting_construct.js';
 import type { DeployManifest } from '../manifest/types.js';
 import { HostingError } from '../hosting_error.js';
+import { generateKvsRouterRequestCode } from './kvs_router.js';
 import {
   SSR_CACHE_GUARD_FILE,
   SSR_CACHE_GUARD_HANDLER,
@@ -1116,6 +1117,42 @@ void describe('HostingConstruct — Image optimization', () => {
     if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
+  void it('creates separate image optimization Lambda', () => {
+    const staticDir = createStaticDir();
+    const bundleDir = createBundleDir();
+    const imgDir = path.join(tmpDir, 'image-fn');
+    fs.mkdirSync(imgDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(imgDir, 'index.mjs'),
+      'export const handler = async () => {};',
+    );
+
+    const stack = createStack();
+
+    const manifest: DeployManifest = {
+      ...ssrManifest(staticDir, bundleDir),
+      imageOptimization: {
+        bundle: imgDir,
+        handler: 'index.handler',
+        formats: ['webp', 'avif'],
+        sizes: [640, 1080],
+      },
+    };
+
+    new HostingConstruct(stack, 'Hosting', {
+      manifest,
+      skipRegionValidation: true,
+    });
+
+    const template = Template.fromStack(stack);
+    // Should have at least 2 Lambda functions (default + image optimization)
+    const functions = template.findResources('AWS::Lambda::Function');
+    assert.ok(
+      Object.keys(functions).length >= 2,
+      `Expected at least 2 Lambda functions, got ${Object.keys(functions).length}`,
+    );
+  });
+
   void it('does not reserve concurrency on the image optimization Lambda by default', () => {
     // Regression: a hardcoded reservedConcurrency of 10 broke `cdk deploy`
     // on fresh AWS accounts (account-level unreserved limit is also 10).
@@ -1194,6 +1231,49 @@ void describe('HostingConstruct — Image optimization', () => {
     template.hasResourceProperties('AWS::Lambda::Function', {
       ReservedConcurrentExecutions: 5,
     });
+  });
+
+  void it('uses default x86_64 architecture for image optimization Lambda', () => {
+    const staticDir = createStaticDir();
+    const bundleDir = createBundleDir();
+    const imgDir = path.join(tmpDir, 'image-fn');
+    fs.mkdirSync(imgDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(imgDir, 'index.mjs'),
+      'export const handler = async () => {};',
+    );
+
+    const stack = createStack();
+
+    const manifest: DeployManifest = {
+      ...ssrManifest(staticDir, bundleDir),
+      imageOptimization: {
+        bundle: imgDir,
+        handler: 'index.handler',
+        formats: ['webp', 'avif'],
+        sizes: [640, 1080],
+      },
+    };
+
+    new HostingConstruct(stack, 'Hosting', {
+      manifest,
+      skipRegionValidation: true,
+    });
+
+    const template = Template.fromStack(stack);
+    const functions = template.findResources('AWS::Lambda::Function');
+    // Image optimization Lambda should use x86_64 (default) to match sharp binaries
+    const hasX86 = Object.values(functions).some(
+      (fn: Record<string, unknown>) => {
+        const props = fn['Properties'] as Record<string, unknown>;
+        const architectures = props['Architectures'] as string[] | undefined;
+        return !architectures || architectures.includes('x86_64');
+      },
+    );
+    assert.ok(
+      hasX86,
+      'Image optimization Lambda should use x86_64 architecture',
+    );
   });
 
   void it('sets BUCKET_NAME and BUCKET_KEY_PREFIX env vars on image optimization Lambda', () => {
@@ -1896,6 +1976,26 @@ void describe('HostingConstruct — CDN edge cases', () => {
     });
   });
 
+  void it('configures 5xx error pages for SSR mode', () => {
+    const staticDir = createStaticDir();
+    const bundleDir = createBundleDir();
+    const stack = createStack();
+    new HostingConstruct(stack, 'Hosting', {
+      manifest: ssrManifest(staticDir, bundleDir),
+      skipRegionValidation: true,
+    });
+
+    const template = Template.fromStack(stack);
+    template.hasResourceProperties('AWS::CloudFront::Distribution', {
+      DistributionConfig: Match.objectLike({
+        CustomErrorResponses: Match.arrayWith([
+          Match.objectLike({ ErrorCode: 502 }),
+          Match.objectLike({ ErrorCode: 504 }),
+        ]),
+      }),
+    });
+  });
+
   void it('adds OAC S3 bucket policy for CloudFront access', () => {
     const staticDir = createStaticDir();
     const stack = createStack();
@@ -2422,6 +2522,29 @@ void describe('HostingConstruct — custom environment variables (M4)', () => {
     });
   });
 
+  void it('does not add extra env vars when environment is not provided', () => {
+    const staticDir = createStaticDir();
+    const bundleDir = createBundleDir();
+    const stack = createStack();
+    new HostingConstruct(stack, 'Hosting', {
+      manifest: ssrManifest(staticDir, bundleDir),
+    });
+
+    const template = Template.fromStack(stack);
+    const lambdas = template.findResources('AWS::Lambda::Function');
+    for (const [, resource] of Object.entries(lambdas)) {
+      const props = (resource as Record<string, Record<string, unknown>>)
+        .Properties;
+      const env = props?.Environment as Record<string, unknown> | undefined;
+      const vars = env?.Variables as Record<string, unknown> | undefined;
+      assert.strictEqual(
+        vars !== undefined && 'DATABASE_URL' in vars,
+        false,
+        'Should not have DATABASE_URL when environment is not provided',
+      );
+    }
+  });
+
   void it('adds env vars to ALL compute functions including image opt', () => {
     const staticDir = createStaticDir();
     const bundleDir = createBundleDir();
@@ -2618,6 +2741,49 @@ void describe('HostingConstruct — custom environment variables (M4)', () => {
 void describe('HostingConstruct — custom error pages (M5)', () => {
   afterEach(() => {
     if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  void it('creates Custom404Deployment when notFound error page is provided', () => {
+    const staticDir = createStaticDir();
+    const bundleDir = createBundleDir();
+    // Create a custom 404 HTML file
+    const custom404Path = path.join(tmpDir, '404.html');
+    fs.writeFileSync(custom404Path, '<html><body>Custom 404</body></html>');
+
+    const stack = createStack();
+    new HostingConstruct(stack, 'Hosting', {
+      manifest: ssrManifest(staticDir, bundleDir),
+      errorPages: { notFound: custom404Path },
+    });
+
+    const template = Template.fromStack(stack);
+    // Should have BucketDeployment resources (at least the built-in error page + custom 404 + asset)
+    const deployments = template.findResources('Custom::CDKBucketDeployment');
+    assert.ok(
+      Object.keys(deployments).length >= 3,
+      `Expected at least 3 BucketDeployments (error + custom404 + assets), got ${Object.keys(deployments).length}`,
+    );
+  });
+
+  void it('creates Custom500Deployment when serverError page is provided', () => {
+    const staticDir = createStaticDir();
+    const bundleDir = createBundleDir();
+    // Create a custom 500 HTML file
+    const custom500Path = path.join(tmpDir, '500.html');
+    fs.writeFileSync(custom500Path, '<html><body>Custom 500</body></html>');
+
+    const stack = createStack();
+    new HostingConstruct(stack, 'Hosting', {
+      manifest: ssrManifest(staticDir, bundleDir),
+      errorPages: { serverError: custom500Path },
+    });
+
+    const template = Template.fromStack(stack);
+    const deployments = template.findResources('Custom::CDKBucketDeployment');
+    assert.ok(
+      Object.keys(deployments).length >= 3,
+      `Expected at least 3 BucketDeployments (error + custom500 + assets), got ${Object.keys(deployments).length}`,
+    );
   });
 
   void it('adds CloudFront custom 404 error response when notFound is provided', () => {
@@ -2865,6 +3031,16 @@ void describe('HostingConstruct — custom error pages (M5)', () => {
       !patterns.includes('/builds/*'),
       `/builds/* must not be a dedicated behavior; got ${JSON.stringify(patterns)}`,
     );
+    // The router function short-circuits /builds/ requests to the S3 origin.
+    const code = generateKvsRouterRequestCode();
+    assert.ok(
+      code.includes("uri.indexOf('/builds/') === 0"),
+      'router must detect the /builds/ prefix',
+    );
+    assert.ok(
+      code.includes('cf.selectRequestOriginById(meta.oS3)'),
+      'router must send /builds/ requests to the S3 origin',
+    );
   });
 
   void it('does not add /builds/* behavior in SPA mode without custom error pages', () => {
@@ -3033,6 +3209,38 @@ void describe('HostingConstruct — N6: Multi-domain + www redirect', () => {
       Object.keys(cfFunctions).length,
       2,
       'only the two KVS router functions should exist',
+    );
+  });
+
+  void it('does NOT generate a standalone www-redirect function when wwwRedirect is none', () => {
+    const staticDir = createStaticDir();
+    const app = new App();
+    const stack = new Stack(app, 'TestStack', {
+      env: { account: '123456789012', region: 'us-east-1' },
+    });
+
+    new HostingConstruct(stack, 'Hosting', {
+      manifest: spaManifest(staticDir),
+      domain: {
+        domainName: ['example.com'],
+        hostedZone: 'example.com',
+        wwwRedirect: 'none',
+      },
+    });
+
+    const template = Template.fromStack(stack);
+    const cfFunctions = template.findResources('AWS::CloudFront::Function');
+    const functionCodes = Object.values(cfFunctions).map(
+      (r) =>
+        (r as Record<string, Record<string, unknown>>).Properties
+          ?.FunctionCode as string,
+    );
+    const hasWwwRedirect = functionCodes.some(
+      (code) => code && code.includes("startsWith('www.')"),
+    );
+    assert.ok(
+      !hasWwwRedirect,
+      'Should NOT have www redirect logic in CF Function',
     );
   });
 });

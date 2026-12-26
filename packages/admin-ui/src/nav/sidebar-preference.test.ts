@@ -28,6 +28,10 @@ describe('parseSidebarState', () => {
 			assert.equal(parseSidebarState(raw), DEFAULT_SIDEBAR_STATE);
 		});
 	}
+
+	it('defaults to expanded, so a first visit shows what the destinations are called', () => {
+		assert.equal(DEFAULT_SIDEBAR_STATE, 'expanded');
+	});
 });
 
 describe('isSidebarState', () => {

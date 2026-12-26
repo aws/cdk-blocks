@@ -352,4 +352,12 @@ describe('PreSignUp trigger: one handler per user pool, claimed at synth', () =>
 			null,
 		);
 	});
+
+	test('two owners of two pools on one stack do not collide (each pool id is its own token)', () => {
+		const { report } = synthUnderCdkConditions({
+			imports: IMPORTS,
+			build: `new Auth(stack, 'a', { ${VALIDATE} }); new Auth(stack, 'b', { ${VALIDATE} }); report.ok = true;`,
+		});
+		assert.strictEqual(report.ok, true);
+	});
 });

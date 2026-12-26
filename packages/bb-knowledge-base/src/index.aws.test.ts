@@ -414,6 +414,32 @@ describe('retrieve (SDK-mocked)', () => {
 		}
 	});
 
+	// Before validation, `null` and `{}` were sent as an unfiltered search and a
+	// condition without `equals` reached Bedrock as `{ value: undefined }`.
+	test('rejects a null, empty or malformed filter with ValidationError before calling Bedrock', async () => {
+		const cleanup = setKbEnv('TEST', 'R12');
+		let sent = 0;
+		mockRuntimeSend(() => {
+			sent++;
+			return { retrievalResults: [] };
+		});
+
+		try {
+			const kb = new KnowledgeBase({ id: 'test' }, 'r12', { source: './knowledge' });
+			const bad: unknown[] = [null, {}, { folder: {} }, { folder: { equals: undefined } }, { folder: { contains: 'x' } }];
+			for (const filter of bad) {
+				await assert.rejects(
+					() => kb.retrieve('query', { filter: filter as never }),
+					(err: unknown) => isBlocksError(err, KnowledgeBaseErrors.ValidationError),
+					`expected a ValidationError for ${JSON.stringify(filter)}`,
+				);
+			}
+			assert.strictEqual(sent, 0, 'no RetrieveCommand should be sent for an invalid filter');
+		} finally {
+			cleanup();
+		}
+	});
+
 	test('an undefined filter sends no filter to Bedrock', async () => {
 		const cleanup = setKbEnv('TEST', 'R13');
 		let config: { filter?: unknown } | undefined;
@@ -727,6 +753,35 @@ describe('isSynced', () => {
 		}
 	});
 
+	test('throws IngestionFailed (failureReasons on cause) when the latest job FAILED', async () => {
+		const cleanup = setSyncEnv('TEST', 'RDY6');
+		mockAgentSend((cmd) => {
+			if (cmd.constructor.name === 'ListIngestionJobsCommand') {
+				return { ingestionJobSummaries: [{ ingestionJobId: 'job-x', status: 'FAILED' }] };
+			}
+			// GetIngestionJobCommand → failure detail
+			return { ingestionJob: { status: 'FAILED', failureReasons: ['boom one', 'boom two'] } };
+		});
+
+		try {
+			const kb = new KnowledgeBase({ id: 'test' }, 'rdy6', { source: './knowledge' });
+			await assert.rejects(
+				() => kb.isSynced(),
+				(err: Error) => {
+					assert.strictEqual(err.name, KnowledgeBaseErrors.IngestionFailed);
+					assert.ok(!err.message.includes('boom one'), 'message must not include raw failure reasons');
+					assert.deepStrictEqual((err.cause as IngestionFailureCause | undefined)?.failureReasons, [
+						'boom one',
+						'boom two',
+					]);
+					return true;
+				},
+			);
+		} finally {
+			cleanup();
+		}
+	});
+
 	test('keeps raw failureReasons out of the client-visible IngestionFailed error (kept on a non-enumerable cause)', async () => {
 		// failureReasons is raw Bedrock service text and can quote bucket names, object
 		// keys and ARNs. A branded error's message crosses the RPC wire, so the reasons
@@ -853,6 +908,18 @@ describe('isSynced', () => {
 // ── Sync — waitUntilSynced() ─────────────────────────────────────────────────
 
 describe('waitUntilSynced', () => {
+	test('resolves immediately when ingestion is already COMPLETE', async () => {
+		const cleanup = setSyncEnv('TEST', 'WUR1');
+		mockAgentSend(() => ({ ingestionJobSummaries: [{ ingestionJobId: 'j', status: 'COMPLETE' }] }));
+
+		try {
+			const kb = new KnowledgeBase({ id: 'test' }, 'wur1', { source: './knowledge' });
+			await kb.waitUntilSynced({ timeoutMs: 1000, pollIntervalMs: 10 });
+		} finally {
+			cleanup();
+		}
+	});
+
 	test('polls until the ingestion job becomes COMPLETE', async () => {
 		const cleanup = setSyncEnv('TEST', 'WUR2');
 		let calls = 0;
@@ -1097,6 +1164,31 @@ describe('waitUntilSynced', () => {
 			assert.strictEqual(listCalls, 1, 'a FAILED job is terminal — it must short-circuit, not poll again');
 		} finally {
 			cleanup();
+		}
+	});
+
+	test('short-circuits immediately on NotReady (unset KB_ID is not retried forever)', async () => {
+		const prefix = 'BLOCKS_TEST_WUR9';
+		const orig = process.env[`${prefix}_KB_ID`];
+		delete process.env[`${prefix}_KB_ID`];
+		let sendCalled = false;
+		mockAgentSend(() => {
+			sendCalled = true;
+			return { ingestionJobSummaries: [] };
+		});
+
+		try {
+			const kb = new KnowledgeBase({ id: 'test' }, 'wur9', { source: './knowledge' });
+			await assert.rejects(
+				() => kb.waitUntilSynced({ timeoutMs: 5000, pollIntervalMs: 1, maxConsecutiveTransientErrors: 5 }),
+				(err: Error) => {
+					assert.strictEqual(err.name, KnowledgeBaseErrors.NotReady);
+					return true;
+				},
+			);
+			assert.strictEqual(sendCalled, false, 'a missing-KB config error fails before any poll and must not be retried');
+		} finally {
+			if (orig !== undefined) process.env[`${prefix}_KB_ID`] = orig;
 		}
 	});
 

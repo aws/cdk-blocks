@@ -45,6 +45,11 @@ describe('parseDashboardArgs', () => {
 });
 
 describe('parseDashboardArgs — subcommands', () => {
+	it('defaults to the serve command', () => {
+		assert.strictEqual(parseDashboardArgs([]).command, 'serve');
+		assert.strictEqual(parseDashboardArgs(['--no-open']).command, 'serve');
+	});
+
 	it('parses the doctor subcommand', () => {
 		assert.deepStrictEqual(parseDashboardArgs(['doctor']), { command: 'doctor', open: true, json: false });
 	});
@@ -157,6 +162,13 @@ describe('parseDashboardArgs — string flags', () => {
 		assert.throws(() => parseDashboardArgs(['--profile', '--json']), /Missing value for --profile/);
 		assert.throws(() => parseDashboardArgs(['--region', '--no-open']), /Missing value for --region/);
 		assert.throws(() => parseDashboardArgs(['--project=-x']), /Missing value for --project/);
+	});
+
+	it('leaves unset string flags undefined', () => {
+		const args = parseDashboardArgs(['--no-open']);
+		assert.strictEqual(args.profile, undefined);
+		assert.strictEqual(args.region, undefined);
+		assert.strictEqual(args.project, undefined);
 	});
 });
 

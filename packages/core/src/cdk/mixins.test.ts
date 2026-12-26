@@ -11,6 +11,23 @@ import { RemovalPolicies, Mixins } from 'aws-cdk-lib';
 import { SandboxDisableDeletionProtection } from './mixins.js';
 
 describe('sandbox removal policy', () => {
+  test('sandbox mode: DeletionPolicy is Delete on all resources', () => {
+    const app = new cdk.App({ context: { sandboxMode: 'true' } });
+    const stack = new cdk.Stack(app, 'TestStack');
+
+    new Table(stack, 'MyTable', {
+      partitionKey: { name: 'pk', type: AttributeType.STRING },
+      billingMode: BillingMode.PAY_PER_REQUEST,
+    });
+
+    RemovalPolicies.of(stack).destroy();
+
+    const template = Template.fromStack(stack);
+    template.hasResource('AWS::DynamoDB::Table', {
+      DeletionPolicy: 'Delete',
+    });
+  });
+
   test('sandbox mode: deletionProtection disabled on RDS cluster', () => {
     const app = new cdk.App({ context: { sandboxMode: 'true' } });
     const stack = new cdk.Stack(app, 'TestStack');
@@ -99,6 +116,22 @@ describe('sandbox removal policy', () => {
     });
   });
 
+  test('production mode: deletionProtection stays enabled on DynamoDB table when mixin is not applied', () => {
+    const app = new cdk.App();
+    const stack = new cdk.Stack(app, 'TestStack');
+
+    new Table(stack, 'MyTable', {
+      partitionKey: { name: 'pk', type: AttributeType.STRING },
+      billingMode: BillingMode.PAY_PER_REQUEST,
+      deletionProtection: true,
+    });
+
+    const template = Template.fromStack(stack);
+    template.hasResourceProperties('AWS::DynamoDB::Table', {
+      DeletionProtectionEnabled: true,
+    });
+  });
+
   test('SandboxDisableDeletionProtection mixin: does not set DeletionProtectionEnabled on unprotected tables', () => {
     const app = new cdk.App({ context: { sandboxMode: 'true' } });
     const stack = new cdk.Stack(app, 'TestStack');
@@ -114,5 +147,22 @@ describe('sandbox removal policy', () => {
     template.hasResourceProperties('AWS::DynamoDB::Table', {
       DeletionProtectionEnabled: Match.absent(),
     });
+  });
+
+  test('SandboxDisableDeletionProtection mixin: skips constructs without deletionProtection', () => {
+    const app = new cdk.App();
+    const stack = new cdk.Stack(app, 'TestStack');
+
+    new Table(stack, 'MyTable', {
+      partitionKey: { name: 'pk', type: AttributeType.STRING },
+      billingMode: BillingMode.PAY_PER_REQUEST,
+    });
+
+    // Should not throw — DynamoDB Table has no deletionProtection property
+    Mixins.of(stack).apply(new SandboxDisableDeletionProtection());
+
+    const template = Template.fromStack(stack);
+    // Table should still synthesize normally
+    template.resourceCountIs('AWS::DynamoDB::Table', 1);
   });
 });

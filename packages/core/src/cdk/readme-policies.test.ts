@@ -22,6 +22,12 @@ const doc = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', '..
 const jsonBlocks = [...doc.matchAll(/```json\n([\s\S]*?)```/g)].map((m) => m[1]);
 
 describe('SHARED-ACCOUNT.md: the shared platform policies', () => {
+	test('every JSON block parses', () => {
+		for (const [i, block] of jsonBlocks.entries()) {
+			assert.doesNotThrow(() => JSON.parse(block), `JSON block ${i + 1} in SHARED-ACCOUNT.md doesn't parse`);
+		}
+	});
+
 	test(`every full policy fits IAM's ${MANAGED_POLICY_MAX}-character managed-policy limit`, () => {
 		const policies = jsonBlocks
 			.map((block) => ({ block, doc: JSON.parse(block) as { Version?: string; Statement?: { Sid?: string }[] } }))

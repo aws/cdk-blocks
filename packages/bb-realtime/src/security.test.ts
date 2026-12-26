@@ -119,6 +119,27 @@ describe('Security: mintConnectToken secret guard', () => {
 // We test this exact scenario by passing null/empty as the secret.
 
 describe('Security: getChannel() secret unavailability (AWS runtime simulation)', () => {
+	it('mintChannelToken rejects null secret (simulates getChannel with SSM failure)', () => {
+		const fullChannel = 'test-app-xfer/events/room-1';
+		assert.throws(
+			() => mintChannelToken(fullChannel, null as unknown as string),
+			(err: Error) => {
+				assert.strictEqual(err.name, RealtimeErrors.ConnectionFailed);
+				return true;
+			},
+		);
+	});
+
+	it('mintConnectToken rejects null secret (simulates getChannel with SSM failure)', () => {
+		assert.throws(
+			() => mintConnectToken('test-app-xfer', null as unknown as string),
+			(err: Error) => {
+				assert.strictEqual(err.name, RealtimeErrors.ConnectionFailed);
+				return true;
+			},
+		);
+	});
+
 	it('token minting succeeds when secret IS available (happy path)', () => {
 		const fullChannel = 'test-app-xfer/events/room-1';
 		const secret = 'ssm-provided-secret-value';

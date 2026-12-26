@@ -255,6 +255,19 @@ describe('ContainerCompute — no local Docker (image + S3 code asset)', () => {
 		]) {
 			assert.ok(names.includes(required), `expected env ${required}; got ${JSON.stringify(names)}`);
 		}
+
+		// The container image is a stock registry string, so no ECR image-asset
+		// repository is synthesized for it. (An image built via fromAsset would
+		// reference an aws-cdk/assets ECR repo in the image URI — assert the image
+		// is the literal stock string, which the check above already pins.)
+		const taskDefs = template.findResources('AWS::ECS::TaskDefinition');
+		const images = Object.values(taskDefs).flatMap((td: any) =>
+			(td.Properties?.ContainerDefinitions ?? []).map((c: any) => c.Image),
+		);
+		assert.ok(
+			images.every((img: unknown) => typeof img === 'string' && !String(img).includes('dkr.ecr')),
+			`no container image should be a built ECR asset; got ${JSON.stringify(images)}`,
+		);
 	});
 
 	test('a custom image is used verbatim (still no local build)', async () => {
@@ -314,6 +327,10 @@ describe('ContainerCompute — default image is pinned by digest', () => {
 		assert.strictEqual(images.length, 1, `expected one container; got ${JSON.stringify(images)}`);
 		assert.match(images[0], DIGEST_PINNED_DEFAULT);
 		assert.strictEqual(images[0], DEFAULT_CONTAINER_IMAGE, 'the task definition carries the pinned constant verbatim');
+	});
+
+	test('the default image constant is a digest reference, so a floating tag cannot be shipped', () => {
+		assert.match(DEFAULT_CONTAINER_IMAGE, DIGEST_PINNED_DEFAULT);
 	});
 
 	test('a custom digest-pinned image is used verbatim, not re-pinned by CDK Blocks', async () => {

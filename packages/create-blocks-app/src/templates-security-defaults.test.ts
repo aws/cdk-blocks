@@ -370,6 +370,28 @@ function methodBody(source: string, method: string): string {
   return match[1];
 }
 
+describe('create-blocks-app template key-value methods require auth', () => {
+  for (const name of templateNames) {
+    const backend = join(TEMPLATES_DIR, name, 'cdk-blocks', 'index.ts');
+    if (!existsSync(backend)) continue;
+    const source = stripComments(readFileSync(backend, 'utf-8'));
+    // Deny by default: an `auth.protect` namespace runs its methods only after the
+    // session check (the auth.protect test below checks they are in `methods`).
+    if (/export const api = auth\.protect\(/.test(source)) continue;
+
+    for (const method of ['getValue', 'setValue']) {
+      if (!source.includes(`async ${method}(`)) continue;
+      it(`template "${name}" gates ${method} with requireAuth before touching the store`, () => {
+        const body = methodBody(source, method);
+        const gate = body.indexOf('auth.requireAuth(context)');
+        const storeCall = body.search(/store\.(get|put)\(/);
+        assert.ok(gate !== -1, `${name} ${method} must call auth.requireAuth(context)`);
+        assert.ok(storeCall > gate, `${name} ${method} must call requireAuth before the store`);
+      });
+    }
+  }
+});
+
 describe('create-blocks-app auth templates define their signed-in methods with auth.protect', () => {
   const protectedMethods: Record<string, string[]> = {
     auth: ['getValue', 'setValue', 'whoAmI', 'createTodo', 'listTodos', 'updateTodo', 'deleteTodo'],
@@ -378,6 +400,10 @@ describe('create-blocks-app auth templates define their signed-in methods with a
   for (const [name, methodNames] of Object.entries(protectedMethods)) {
     const source = stripComments(readFileSync(join(TEMPLATES_DIR, name, 'cdk-blocks', 'index.ts'), 'utf-8'));
     const protect = source.match(/export const api = auth\.protect\(scope, 'api', \{([\s\S]*?)\n\}\);/);
+
+    it(`the ${name} template's api namespace is auth.protect(...)`, () => {
+      assert.ok(protect, `${name} template: export const api = auth.protect(scope, 'api', { ... }) not found`);
+    });
 
     const parts = protect?.[1].split(/\n  methods: \(context, user\) => \(\{/) ?? [];
     for (const method of methodNames) {

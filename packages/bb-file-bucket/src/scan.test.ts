@@ -56,6 +56,17 @@ describe('scan: user files with __versions__ in name', () => {
 			`scan() should include file in __versions__-named directory. Got: ${JSON.stringify(files)}`,
 		);
 	});
+
+	test('internal version directories are still excluded', async () => {
+		const bucket = new FileBucket(scope, 'scan-v4', { versioned: true });
+		await bucket.put('doc.txt', 'v1');
+		await bucket.put('doc.txt', 'v2');
+
+		const files: string[] = [];
+		for await (const f of bucket.scan()) files.push(f.path);
+
+		assert.deepStrictEqual(files, ['doc.txt']);
+	});
 });
 
 describe('scan: user files with .__meta__.json in name', () => {
@@ -71,6 +82,17 @@ describe('scan: user files with .__meta__.json in name', () => {
 			files.includes('data.__meta__.json'),
 			`scan() should include user file named "data.__meta__.json". Got: ${JSON.stringify(files)}`,
 		);
+	});
+
+	test('actual sidecar metadata files are excluded', async () => {
+		const bucket = new FileBucket(scope, 'scan-m4');
+		await bucket.put('report.pdf', 'pdf', { contentType: 'application/pdf' });
+
+		const files: string[] = [];
+		for await (const f of bucket.scan()) files.push(f.path);
+
+		// Only the real file, not its sidecar
+		assert.deepStrictEqual(files, ['report.pdf']);
 	});
 
 	test('user file and its own sidecar coexist correctly', async () => {

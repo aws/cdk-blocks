@@ -285,6 +285,24 @@ void describe('ensureSsrBuildOutput — empty dist/client is valid for pure SSR'
     return { clientDir, serverDir, serverEntry };
   };
 
+  it('does NOT throw when dist/client is empty (no static assets)', () => {
+    const { clientDir, serverDir, serverEntry } = scaffold({ entry: true, client: 'empty' });
+    assert.doesNotThrow(() => ensureSsrBuildOutput(clientDir, serverDir, serverEntry, 'server'));
+    assert.equal(fs.existsSync(clientDir), true);
+  });
+
+  it('creates dist/client when it is absent, without throwing', () => {
+    const { clientDir, serverDir, serverEntry } = scaffold({ entry: true, client: 'absent' });
+    assert.equal(fs.existsSync(clientDir), false);
+    assert.doesNotThrow(() => ensureSsrBuildOutput(clientDir, serverDir, serverEntry, 'server'));
+    assert.equal(fs.existsSync(clientDir), true);
+  });
+
+  it('does NOT throw when dist/client has static assets', () => {
+    const { clientDir, serverDir, serverEntry } = scaffold({ entry: true, client: 'files' });
+    assert.doesNotThrow(() => ensureSsrBuildOutput(clientDir, serverDir, serverEntry, 'server'));
+  });
+
   it('throws AstroBuildOutputMissingError when the server entry is missing', () => {
     const { clientDir, serverDir, serverEntry } = scaffold({ entry: false, client: 'empty' });
     assert.throws(

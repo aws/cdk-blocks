@@ -169,6 +169,10 @@ describe('pr-checks.yml', () => {
 	});
 
 	it('fails the required check unless every part succeeded', () => {
+		const loop = aggregator.match(/for part in (.*); do\n/)[1].split(' ');
+		assert.deepEqual(loop.sort(), [...parts].sort());
+		assert.ok(aggregator.includes(`result=$(jq -r --arg part "$part" '.[$part].result // "missing"' <<<"$NEEDS")`));
+		assert.ok(aggregator.includes('if [ "$result" != success ]; then failed=1; fi'));
 		assert.ok(aggregator.includes('NEEDS: ${{ toJSON(needs) }}'));
 	});
 

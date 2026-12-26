@@ -129,6 +129,25 @@ describe('WebSocket server: subscribe authorization', () => {
 		authed.close();
 		intruder.close();
 	});
+
+	it('uses the data key when broadcasting a server-side publish', async () => {
+		const token = mintChannelToken(CHANNEL, LOCAL_TOKEN_SECRET);
+		const { ws: subscriber } = await subscribe({ channel: CHANNEL, token });
+
+		const received = new Promise<{ type: string; channel: string; data: { text: string } }>((resolve) => {
+			subscriber.on('message', (data) => {
+				const message = JSON.parse(data.toString());
+				if (message.type === 'message') resolve(message);
+			});
+		});
+
+		localRealtimeBus.emit('broadcast', { channel: CHANNEL, data: { text: 'from server' } });
+
+		const message = await received;
+		assert.deepStrictEqual(message.data, { text: 'from server' });
+
+		subscriber.close();
+	});
 });
 
 // Parity with the deployed WebSocket handler (index.aws.ts), which accepts only

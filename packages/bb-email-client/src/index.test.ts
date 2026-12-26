@@ -5,7 +5,7 @@ import assert from 'node:assert';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, test } from 'node:test';
-import { EmailClient } from './index.mock.js';
+import { EmailClient, EmailErrors } from './index.mock.js';
 
 // Clean mock data between tests to avoid cross-contamination
 beforeEach(() => {
@@ -76,6 +76,84 @@ test('send HTML email', async () => {
 	assert.strictEqual(stored[0].body, 'Plain fallback');
 });
 
+// ── Invalid address rejection ───────────────────────────────────────────────
+
+test('rejects invalid recipient address', async () => {
+	const emailClient = new EmailClient({ id: 'root' } as any, 'invalid', {
+		fromAddress: 'noreply@example.com',
+	});
+	await assert.rejects(
+		() => emailClient.send({ to: 'not-an-email', subject: 'Test', body: 'Body' }),
+		(err: Error) => err.name === EmailErrors.InvalidInput,
+	);
+});
+
+test('rejects invalid from address', async () => {
+	const emailClient = new EmailClient({ id: 'root' } as any, 'badfrom', {
+		fromAddress: 'bad-address',
+	});
+	await assert.rejects(
+		() => emailClient.send({ to: 'user@example.com', subject: 'Test', body: 'Body' }),
+		(err: Error) => err.name === EmailErrors.InvalidInput,
+	);
+});
+
+test('rejects if any address in array is invalid', async () => {
+	const emailClient = new EmailClient({ id: 'root' } as any, 'mixedaddr', {
+		fromAddress: 'noreply@example.com',
+	});
+	await assert.rejects(
+		() => emailClient.send({ to: ['valid@example.com', 'invalid@@'], subject: 'Test', body: 'Body' }),
+		(err: Error) => err.name === EmailErrors.InvalidInput,
+	);
+});
+
+// ── Per-message recipient limit (50 recipients) ─────────────────────────────
+
+test('rejects single message with more than 50 recipients', async () => {
+	const emailClient = new EmailClient({ id: 'root' } as any, 'toomany', {
+		fromAddress: 'noreply@example.com',
+	});
+	const recipients = Array.from({ length: 51 }, (_, i) => `user${i}@example.com`);
+	await assert.rejects(
+		() => emailClient.send({ to: recipients, subject: 'Test', body: 'Body' }),
+		(err: Error) => {
+			assert.strictEqual(err.name, EmailErrors.InvalidInput);
+			assert.ok(err.message.includes('50'));
+			return true;
+		},
+	);
+});
+
+test('rejects message with combined To + CC + BCC exceeding 50', async () => {
+	const emailClient = new EmailClient({ id: 'root' } as any, 'combined', {
+		fromAddress: 'noreply@example.com',
+	});
+	const toAddrs = Array.from({ length: 20 }, (_, i) => `to${i}@example.com`);
+	const ccAddrs = Array.from({ length: 20 }, (_, i) => `cc${i}@example.com`);
+	const bccAddrs = Array.from({ length: 11 }, (_, i) => `bcc${i}@example.com`);
+	await assert.rejects(
+		() => emailClient.send({ to: toAddrs, subject: 'Test', body: 'Body', cc: ccAddrs, bcc: bccAddrs }),
+		(err: Error) => {
+			assert.strictEqual(err.name, EmailErrors.InvalidInput);
+			assert.ok(err.message.includes('50'));
+			return true;
+		},
+	);
+});
+
+test('allows message with exactly 50 recipients', async () => {
+	const emailClient = new EmailClient({ id: 'root' } as any, 'exact50', {
+		fromAddress: 'noreply@example.com',
+	});
+	const recipients = Array.from({ length: 50 }, (_, i) => `user${i}@example.com`);
+	const result = await emailClient.send({ to: recipients, subject: 'Test', body: 'Body' });
+	assert.ok(result.messageId);
+	const dataDir = join(process.cwd(), '.cdk-blocks/local/data', 'root-exact50');
+	const stored = JSON.parse(readFileSync(join(dataDir, 'emails.json'), 'utf8'));
+	assert.strictEqual(stored.length, 1);
+});
+
 // ── Batch: per-message recipient limit ──────────────────────────────────────
 
 test('sendBatch marks message with more than 50 recipients as failed', async () => {
@@ -90,6 +168,23 @@ test('sendBatch marks message with more than 50 recipients as failed', async () 
 });
 
 // ── Batch: returns SendBatchResult ──────────────────────────────────────────
+
+test('sendBatch returns SendBatchResult with results array in input order', async () => {
+	const emailClient = new EmailClient({ id: 'root' } as any, 'batchresult', {
+		fromAddress: 'noreply@example.com',
+	});
+	const messages = Array.from({ length: 3 }, (_, i) => ({
+		to: `user${i}@example.com`,
+		subject: `Msg ${i}`,
+		body: `Body ${i}`,
+	}));
+	const result = await emailClient.sendBatch(messages);
+	assert.strictEqual(result.results.length, 3);
+	for (let i = 0; i < 3; i++) {
+		assert.strictEqual(result.results[i].status, 'success');
+		assert.ok(result.results[i].messageId);
+	}
+});
 
 test('sendBatch reports partial failures in correct positions', async () => {
 	const emailClient = new EmailClient({ id: 'root' } as any, 'batchpartial', {
@@ -148,6 +243,25 @@ test('sendBatch sends a batch of 100 messages (the default maxBatchSize)', async
 	assert.strictEqual(stored.length, 100);
 });
 
+test('sendBatch sends all messages within small batch', async () => {
+	const emailClient = new EmailClient({ id: 'root' } as any, 'batchok', {
+		fromAddress: 'noreply@example.com',
+	});
+	const messages = Array.from({ length: 3 }, (_, i) => ({
+		to: `user${i}@example.com`,
+		subject: `Msg ${i}`,
+		body: `Body ${i}`,
+	}));
+	const result = await emailClient.sendBatch(messages);
+	assert.strictEqual(result.results.length, 3);
+	for (const r of result.results) {
+		assert.strictEqual(r.status, 'success');
+	}
+	const dataDir = join(process.cwd(), '.cdk-blocks/local/data', 'root-batchok');
+	const stored = JSON.parse(readFileSync(join(dataDir, 'emails.json'), 'utf8'));
+	assert.strictEqual(stored.length, 3);
+});
+
 // ── File persistence ────────────────────────────────────────────────────────
 
 test('emails persist across instances', async () => {
@@ -167,6 +281,28 @@ test('emails persist across instances', async () => {
 	assert.strictEqual(stored.length, 2);
 	assert.strictEqual(stored[0].subject, 'First');
 	assert.strictEqual(stored[1].subject, 'Second');
+});
+
+// ── Message size limit ──────────────────────────────────────────────────────
+
+test('rejects messages exceeding 40 MB', async () => {
+	const emailClient = new EmailClient({ id: 'root' } as any, 'big', {
+		fromAddress: 'noreply@example.com',
+	});
+	const bigBody = 'x'.repeat(41 * 1024 * 1024);
+	await assert.rejects(
+		() => emailClient.send({ to: 'user@example.com', subject: 'Big', body: bigBody }),
+		(err: Error) => err.name === EmailErrors.SendFailed,
+	);
+});
+
+// ── fullId generation ───────────────────────────────────────────────────────
+
+test('fullId generation with parent', () => {
+	const emailClient = new EmailClient({ id: 'parent' } as any, 'child', {
+		fromAddress: 'noreply@example.com',
+	});
+	assert.strictEqual(emailClient.fullId, 'parent-child');
 });
 
 // ── messageId uniqueness ────────────────────────────────────────────────────

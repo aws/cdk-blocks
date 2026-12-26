@@ -41,6 +41,33 @@ test('AsyncJob - submit calls handler with payload and context', async () => {
 	assert.ok(receivedCtx.sentAt, 'sentAt should be set');
 });
 
+test('AsyncJob - submit returns a jobId', async () => {
+	const job = new AsyncJob(null as any, 'test', {
+		handler: async () => {},
+	});
+
+	const { jobId } = await job.submit({ x: 1 });
+	assert.ok(typeof jobId === 'string');
+	assert.ok(jobId.length > 0);
+});
+
+test('AsyncJob - submitBatch returns jobIds in order', async () => {
+	const payloads: number[] = [];
+
+	const job = new AsyncJob(null as any, 'test', {
+		handler: async (payload: { n: number }) => {
+			payloads.push(payload.n);
+		},
+	});
+
+	const { jobIds } = await job.submitBatch([{ n: 1 }, { n: 2 }, { n: 3 }]);
+	await waitForJobs(job, 3);
+
+	assert.deepStrictEqual([...payloads].sort((a, b) => a - b), [1, 2, 3]);
+	assert.strictEqual(jobIds.length, 3);
+	assert.ok(jobIds.every(id => typeof id === 'string' && id.length > 0));
+});
+
 test('AsyncJob - submitBatch throws BatchEmpty for empty array', async () => {
 	const job = new AsyncJob(null as any, 'test', {
 		handler: async () => {},
@@ -174,6 +201,17 @@ test('AsyncJob - tracks totalSubmitted and totalCompleted', async () => {
 	assert.strictEqual(job._queue.totalCompleted, 2);
 });
 
+test('AsyncJob - submitBatch with exactly 10 items succeeds', async () => {
+	const job = new AsyncJob(null as any, 'test', {
+		handler: async () => {},
+	});
+
+	const items = Array.from({ length: 10 }, (_, i) => ({ n: i }));
+	const { jobIds } = await job.submitBatch(items);
+
+	assert.strictEqual(jobIds.length, 10);
+});
+
 test('AsyncJob - jobId returned by submit is the key getStatus is looked up by', async () => {
 	const job = new AsyncJob(null as any, 'test', {
 		trackStatus: true,
@@ -185,6 +223,22 @@ test('AsyncJob - jobId returned by submit is the key getStatus is looked up by',
 	const status = await job.getStatus(jobId);
 	assert.ok(status, 'the id submit returned must resolve a status record');
 	assert.strictEqual(status!.jobId, jobId);
+});
+
+test('AsyncJob - every jobId from submitBatch resolves its own status record', async () => {
+	const job = new AsyncJob(null as any, 'test', {
+		trackStatus: true,
+		handler: async () => {},
+	});
+
+	const { jobIds } = await job.submitBatch(Array.from({ length: 12 }, (_, i) => ({ n: i })));
+
+	for (const jobId of jobIds) {
+		assert.ok(jobId, 'no null ids on a fully successful batch');
+		const status = await job.getStatus(jobId!);
+		assert.ok(status, `getStatus must resolve the id submitBatch returned (${jobId})`);
+		assert.strictEqual(status!.jobId, jobId);
+	}
 });
 
 // ---------------------------------------------------------------------------

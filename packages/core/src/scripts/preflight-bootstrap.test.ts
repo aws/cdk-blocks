@@ -12,6 +12,7 @@ import {
 	type BootstrapVersionReader,
 	type CdkBootstrapCheckOptions,
 	assemblyBootstrapFailure,
+	cdkBootstrapFailure,
 } from './preflight-bootstrap.js';
 import {
 	type AssertAwsCredentialsOptions,
@@ -200,6 +201,20 @@ describe('CDK bootstrap check', () => {
 		const message = await failure(reader(NOT_FOUND).read);
 		assert.match(message, /^ {4}npx cdk bootstrap aws:\/\/123456789012\/<region> --app= --profile starter$/m);
 		assert.doesNotMatch(message, /touch/);
+	});
+});
+
+describe('cdkBootstrapFailure', () => {
+	it('passes the profile the deploy used to the printed bootstrap command', async () => {
+		const message = await cdkBootstrapFailure({
+			invocation: 'npm run deploy -- --profile starter',
+			account: '123456789012',
+			region: 'eu-south-2',
+			profile: 'starter',
+			credentials: CREDENTIALS,
+			read: reader(NOT_FOUND).read,
+		});
+		assert.match(String(message), /^ {4}npx cdk bootstrap aws:\/\/123456789012\/eu-south-2 --app= --profile starter$/m);
 	});
 });
 

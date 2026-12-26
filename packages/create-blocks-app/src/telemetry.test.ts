@@ -4,7 +4,7 @@
 import { describe, it, afterEach } from 'node:test';
 import assert from 'node:assert';
 import { mkdirSync, writeFileSync, rmSync, readFileSync, existsSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createServer, type Server } from 'node:http';
 import { spawnSync } from 'node:child_process';
@@ -77,6 +77,10 @@ describe('create-blocks-app telemetry/isCI', () => {
     assert.strictEqual(child.status, 0, child.stderr);
     return JSON.parse(child.stdout);
   }
+
+  it('loads the shared case table', () => {
+    assert.ok(cases.length > 20, `expected the shared isCI cases, got ${cases.length}`);
+  });
 
   for (const testCase of cases) {
     const expected = [testCase.expected, ...(testCase.steps ?? []).map((step) => step.expected)];
@@ -203,6 +207,77 @@ describe('create-blocks-app telemetry/file sink via trackCommand', () => {
     assert.strictEqual(events[0].event.error.phase, 'install');
 
     rmSync(tmp, { recursive: true, force: true });
+  });
+
+  it('skips writing when file already exists (not created by this process)', async () => {
+    const tmp = join(tmpdir(), `cba-telemetry-append-${Date.now()}`);
+    const filePath = join(tmp, 'events.json');
+    mkdirSync(tmp, { recursive: true });
+    writeFileSync(filePath, JSON.stringify([{ existing: true }], null, 2));
+
+    process.argv = ['node', 'script.js', `--telemetry-file=${filePath}`];
+
+    delete process.env.CDK_DISABLE_CLI_TELEMETRY;
+    delete process.env.CI;
+    delete process.env.CONTINUOUS_INTEGRATION;
+    delete process.env.BUILD_NUMBER;
+    delete process.env.CODEBUILD_BUILD_ID;
+    delete process.env.GITHUB_ACTIONS;
+    delete process.env.GITLAB_CI;
+    delete process.env.CIRCLECI;
+    delete process.env.JENKINS_URL;
+    delete process.env.TF_BUILD;
+    delete process.env.BITBUCKET_BUILD_NUMBER;
+    delete process.env.BUILDKITE;
+    delete process.env.RENDER;
+    delete process.env.TASKCLUSTER_ROOT_URL;
+    process.env.BLOCKS_TELEMETRY_ENDPOINT = DEAD_ENDPOINT;
+
+    await trackCommand('create', async () => {});
+
+    const events = JSON.parse(readFileSync(filePath, 'utf-8'));
+    assert.strictEqual(events.length, 1, 'Pre-existing file should not be modified');
+    assert.deepStrictEqual(events[0], { existing: true });
+
+    rmSync(tmp, { recursive: true, force: true });
+  });
+
+  it('does not write file when telemetry is disabled', async () => {
+    const filePath = join(tmpdir(), `cba-telemetry-disabled-${Date.now()}`, 'events.json');
+    process.argv = ['node', 'script.js', `--telemetry-file=${filePath}`];
+    process.env.CDK_DISABLE_CLI_TELEMETRY = '1';
+    process.env.BLOCKS_TELEMETRY_ENDPOINT = DEAD_ENDPOINT;
+
+    await trackCommand('create', async () => {});
+
+    try {
+      assert.ok(!existsSync(filePath), 'File must not be written when telemetry is disabled');
+    } finally {
+      rmSync(dirname(filePath), { recursive: true, force: true });
+    }
+  });
+
+  it('does not write file when the CDK project context disables telemetry', async () => {
+    const filePath = join(tmpdir(), `cba-telemetry-config-disabled-${Date.now()}`, 'events.json');
+    process.argv = ['node', 'script.js', `--telemetry-file=${filePath}`];
+    delete process.env.CDK_DISABLE_CLI_TELEMETRY;
+    process.env.BLOCKS_TELEMETRY_ENDPOINT = DEAD_ENDPOINT;
+
+    // What `cdk cli-telemetry --disable` records for one app.
+    const configPath = join(process.cwd(), 'cdk.context.json');
+    const had = existsSync(configPath);
+    const original = had ? readFileSync(configPath, 'utf-8') : null;
+    writeFileSync(configPath, JSON.stringify({ 'cli-telemetry': false }));
+
+    try {
+      await trackCommand('create', async () => {});
+      assert.ok(!existsSync(filePath), 'File must not be written when the CDK project context disables telemetry');
+    } finally {
+      // Restore first: a throwing rmSync must not skip it and leave telemetry disabled.
+      if (original !== null) writeFileSync(configPath, original);
+      else rmSync(configPath, { force: true });
+      rmSync(dirname(filePath), { recursive: true, force: true });
+    }
   });
 
   it('does not write file when the CDK user config disables telemetry', () => {
@@ -400,6 +475,22 @@ describe('create-blocks-app telemetry/file sink via trackCommand', () => {
     const { cases }: { cases: TelemetryFileCase[] } = JSON.parse(
       readFileSync(new URL('../../core/src/telemetry/telemetry-file-append-cases.test.json', import.meta.url), 'utf-8'),
     );
+
+    it('pins the shared case table contents', () => {
+      assert.deepStrictEqual(
+        cases.map((c) => [c.name, c.preExisting, c.emits, c.preserved, c.expectedLength]),
+        [
+          ['no pre-existing file, one event', null, 1, false, 1],
+          ['file created by this run, two events', null, 2, false, 2],
+          ['file created by this run, three events', null, 3, false, 3],
+          ['pre-existing JSON array', '[{"existing":true}]', 1, true, null],
+          ['pre-existing JSON array, several events', '[{"existing":true}]', 3, true, null],
+          ['pre-existing bare object', '{"existing":true}', 1, true, null],
+          ['pre-existing non-JSON text', 'this is not json', 1, true, null],
+          ['pre-existing empty file', '', 1, true, null],
+        ],
+      );
+    });
 
     for (const testCase of cases) {
       it(testCase.name, async () => {

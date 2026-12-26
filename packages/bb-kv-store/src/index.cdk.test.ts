@@ -658,6 +658,7 @@ test('CDK: KVStore.fromExisting does NOT provision a table or the GSI custom res
 test('CDK: KVStore.fromExisting returns a branded ref', () => {
 	const ref = KVStore.fromExisting('foo');
 	assert.strictEqual(ref.tableName, 'foo');
+	assert.strictEqual(ref.__brand, 'ExternalTableRef');
 });
 
 test('CDK: durability options passed alongside fromExisting warn at synth', () => {

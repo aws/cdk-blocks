@@ -369,6 +369,38 @@ describe('extractMethodTypes — indirect ApiNamespace calls (e.g., auth.createA
 			rmSync(dir, { recursive: true, force: true });
 		}
 	});
+
+	it('does not overwrite methods already found by AST walk', () => {
+		const dir = createTempProject({
+			'tsconfig.json': JSON.stringify({
+				compilerOptions: {
+					target: 'ESNext',
+					module: 'ESNext',
+					moduleResolution: 'bundler',
+					strict: true,
+				},
+			}),
+			'index.ts': `
+				${API_NS_MOCK}
+
+				// new ApiNamespace — AST walk finds this
+				export const api = new ApiNamespace(null, 'api', (context) => ({
+					async greet(name: string) {
+						return { message: 'hello ' + name };
+					},
+				}));
+			`,
+		});
+
+		try {
+			const types = extractMethodTypes(join(dir, 'index.ts'));
+			assert.ok(types.has('api.greet'), 'should find greet');
+			// The AST-walk version should be preserved (it has richer info from the declaration)
+			assert.strictEqual(types.get('api.greet')!.params[0].name, 'name');
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
 });
 
 

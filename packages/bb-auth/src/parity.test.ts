@@ -489,6 +489,24 @@ describe('parity: auth.admin', () => {
 		}
 	});
 
+	test('scan with a filter finds the same users (usernames)', async () => {
+		const mock = new MockAuth(root(), 'auth', ADMIN);
+		await mock.admin.createUser('bob', { attributes: { email: 'bob@example.com' } });
+		await mock.admin.createUser('carol', { attributes: { email: 'carol@example.com' } });
+		const aws = makeAwsAuth(ADMIN);
+		aws.on('ListUsersCommand', (input) => {
+			assert.strictEqual(input.Filter, 'email ^= "bob"');
+			return {
+				Users: [{ Username: 'bob', Enabled: true, Attributes: [{ Name: 'email', Value: 'bob@example.com' }] }],
+			};
+		});
+		const filter = { attribute: 'email', match: 'startsWith', value: 'bob' } as const;
+		const names = async (it: AsyncIterable<{ username: string }>) =>
+			(await Array.fromAsync(it)).map((u) => u.username);
+		assert.deepStrictEqual(await names(mock.admin.scan(filter)), ['bob']);
+		assert.deepStrictEqual(await names(aws.auth.admin.scan(filter)), ['bob']);
+	});
+
 	test('scan refuses the same unsafe filters in both runtimes, before any Cognito call (CodeQL escaping)', async () => {
 		const mock = new MockAuth(root(), 'auth', ADMIN);
 		const aws = makeAwsAuth(ADMIN);

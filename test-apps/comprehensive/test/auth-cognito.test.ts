@@ -191,6 +191,15 @@ export function authCognitoTests(getApi: () => typeof apiType) {
 				return username;
 			}
 
+			test('fetchUserAttributes returns email + custom:department', async () => {
+				const api = getApi();
+				await signedIn(api);
+				const attrs = await api.authCFetchUserAttributes();
+				assert.ok(attrs.email);
+				assert.strictEqual(attrs['custom:department'], 'eng');
+				await api.authCSignOut();
+			});
+
 			test('updatePassword with wrong old password throws', async () => {
 				const api = getApi();
 				await signedIn(api);

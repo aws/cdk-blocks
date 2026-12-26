@@ -22,6 +22,8 @@ import { BLOCKS_AUTH_PREFIX } from '@aws-cdk-blocks/core';
 import * as cdk from 'aws-cdk-lib';
 import {
 	AUTH_ROUTE_PREFIX,
+	cognitoFederatedProviders,
+	cognitoProviderName,
 	DEFAULT_CALLBACK_PATH,
 	DEFAULT_SIGNOUT_PATH,
 	federationConfigKeys,
@@ -959,6 +961,15 @@ describe('Auth federation — synth-time checks', () => {
 		);
 	});
 
+	test("a `type: 'oidc'` provider of the Cognito store without a client secret", () => {
+		assert.match(
+			constructError({
+				providers: { okta: { type: 'oidc', issuer: 'https://dev-1.okta.com', clientId: 'x' } },
+			}),
+			/`providers\.okta\.clientSecret` is required with `store: 'cognito'`.*confidential client/,
+		);
+	});
+
 	test('OIDC / SAML ids must be valid, unreserved Cognito provider names', () => {
 		assert.match(
 			constructError({ providers: { ab: { type: 'saml', metadataUrl: 'https://x/m' } } }),
@@ -971,6 +982,14 @@ describe('Auth federation — synth-time checks', () => {
 		assert.match(
 			constructError({ providers: { Google: { type: 'saml', metadataUrl: 'https://x/m' } } }),
 			/reserved by Cognito/,
+		);
+	});
+
+	test('an unknown provider type (untyped callers)', () => {
+		// Rejected by the options resolver, before the CDK layer's own checks.
+		assert.match(
+			constructError({ providers: { github: { ...google, type: 'github' } } }),
+			/providers\.github has `type: 'github'`, which is not a provider type/,
 		);
 	});
 
@@ -1194,6 +1213,38 @@ describe('Auth federation — two blocks with providers on one backend cannot sh
 // ── The contract the runtime shares ──────────────────────────────────────────
 
 describe('Auth federation — contract helpers', () => {
+	test('cognitoProviderName: fixed names for social providers, the id otherwise', () => {
+		assert.strictEqual(cognitoProviderName('social', 'google'), 'Google');
+		assert.strictEqual(cognitoProviderName('social', 'facebook'), 'Facebook');
+		assert.strictEqual(cognitoProviderName('social', 'amazon'), 'LoginWithAmazon');
+		assert.strictEqual(cognitoProviderName('social', 'apple'), 'SignInWithApple');
+		assert.strictEqual(cognitoProviderName('oidc', 'okta'), 'okta');
+		assert.strictEqual(cognitoProviderName('saml', 'corp'), 'corp');
+	});
+
+	test('cognitoFederatedProviders: social, then SAML, then Cognito OIDC; direct OIDC excluded', () => {
+		assert.deepStrictEqual(
+			cognitoFederatedProviders({
+				oidcProviders: {
+					direct: { issuer: 'https://a.example.com', clientId: 'a' },
+					viaCognito: {
+						issuer: 'https://b.example.com',
+						clientId: 'b',
+						clientSecret: secret,
+						federateVia: 'cognito',
+					},
+				},
+				samlProviders: { corp: { metadataUrl: 'https://x/m' } },
+				socialProviders: { apple: { clientId: 'c', teamId: 't', keyId: 'k', privateKey: secret } },
+			}),
+			[
+				{ id: 'apple', kind: 'social', providerName: 'SignInWithApple' },
+				{ id: 'corp', kind: 'saml', providerName: 'corp' },
+				{ id: 'viaCognito', kind: 'oidc', providerName: 'viaCognito' },
+			],
+		);
+	});
+
 	test('idpRegistrations backstops a falsy clientSecret and a bad attributesRequestMethod (the constructor refuses both first)', () => {
 		const okta = { issuer: 'https://dev-1.okta.com', clientId: '0oa1', federateVia: 'cognito' };
 		// Test plumbing: resolved options as no constructor would let them through (option-validation.test.ts).
@@ -1247,6 +1298,18 @@ describe('Auth federation — both app clients write only what end users may set
 		assert.deepStrictEqual(
 			writeAttributes(template, 'hosted-ui-client'),
 			[...STANDARD, 'custom:team', 'email_verified'].sort(),
+		);
+	});
+
+	test('a provider mapping onto a `userWritable: false` attribute fails synth', () => {
+		const google =
+			"google: { type: 'google', clientId: 'g-client', clientSecret: googleSecret, attributeMapping: { role: 'hd' } }";
+		assert.throws(
+			() =>
+				synth(
+					`new Auth(stack, 'auth', { emailPassword: { selfSignUp: false }, providers: { ${google} }, users: { ${ATTRIBUTES} } })`,
+				),
+			/'role' is `userWritable: false`, but provider 'google' maps 'role'/,
 		);
 	});
 });

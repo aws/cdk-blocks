@@ -54,6 +54,22 @@ describe('toAuthApiError', () => {
 		assertClientSafe(e);
 	});
 
+	for (const [name, status] of [
+		['UsernameExistsException', 409],
+		['TooManyRequestsException', 429],
+		['LimitExceededException', 429],
+		['NotAuthorizedException', 401],
+		['InvalidPasswordException', 400],
+		['ResourceNotFoundException', 404],
+	] as const) {
+		test(`${name} → ${status}`, () => {
+			const e = toAuthApiError(sdkError(name, 'x'), captureLogger().logger);
+			assert.strictEqual(e.name, name);
+			assert.strictEqual(e.status, status);
+			assertClientSafe(e);
+		});
+	}
+
 	test('a name outside AuthErrors becomes InternalErrorException, 500, retriable; the detail is logged only', () => {
 		const { logger, entries } = captureLogger();
 		for (const raw of [
@@ -72,6 +88,26 @@ describe('toAuthApiError', () => {
 			entries.map((x) => x.context?.error),
 			['CodeDeliveryFailureException', 'TypeError', 'SomeFutureCognitoException'],
 		);
+	});
+
+	test('a non-Error throw becomes InternalError', () => {
+		const e = toAuthApiError('a string', captureLogger().logger);
+		assert.strictEqual(e.name, AuthErrors.InternalError);
+		assertClientSafe(e);
+	});
+
+	test('AWS access errors never reach the client: generic message, InternalError, detail logged', () => {
+		const { logger, entries } = captureLogger();
+		const raw = sdkError(
+			'AccessDeniedException',
+			`User: ${ARN} is not authorized to perform: cognito-idp:AdminListGroupsForUser on resource: arn:aws:cognito-idp:us-east-1:123456789012:userpool/x`,
+		);
+		const e = toAuthApiError(raw, logger);
+		assert.strictEqual(e.message, ACCESS_DENIED_MESSAGE);
+		assert.strictEqual(e.name, AuthErrors.InternalError);
+		assert.strictEqual(e.status, 500);
+		assertClientSafe(e);
+		assert.ok(String(entries[0]?.context?.message).includes(ARN), 'operators still get the ARN');
 	});
 
 	test('a vocabulary error whose message names an ARN or account id is withheld; the detail is logged at error', () => {
@@ -127,6 +163,11 @@ describe('toAuthApiError', () => {
 		assert.deepStrictEqual([code.name, code.status, code.retriable], [AuthErrors.CodeMismatch, 400, true]);
 	});
 
+	test('without a flow, UserNotFound keeps its name (admin paths only)', () => {
+		const e = toAuthApiError(sdkError('UserNotFoundException', 'User does not exist.'), captureLogger().logger);
+		assert.deepStrictEqual([e.name, e.status], [AuthErrors.UserNotFound, 404]);
+	});
+
 	test('userPoolNotProvisioned: a generic client error, the actionable detail in the log', () => {
 		const { logger, entries } = captureLogger();
 		const e = userPoolNotProvisioned('app-auth', logger);
@@ -164,6 +205,14 @@ describe('wire-safe messages: Cognito text never reaches a client (ports bb-auth
 			assert.ok(!wire(e).includes('amazonaws'), `${name}: no endpoint on the wire`);
 			assertClientSafe(e);
 		}
+	});
+
+	test('an ordinary Cognito message is replaced too (not only ones naming AWS resources)', () => {
+		const e = toAuthApiError(
+			sdkError('InvalidPasswordException', 'Password did not conform with policy: Password not long enough'),
+			captureLogger().logger,
+		);
+		assert.strictEqual(e.message, clientMessageFor(AuthErrors.InvalidPassword));
 	});
 
 	test('the raw error stays server-side: non-enumerable cause, no own field of it copied', () => {
@@ -235,6 +284,11 @@ describe('wire-safe messages: Cognito text never reaches a client (ports bb-auth
 		const masked = toAuthApiError(sdkError(AuthErrors.UserNotFound, RAW), captureLogger().logger, 'confirmCode');
 		assert.strictEqual(real.message, WRONG_CODE_MESSAGE);
 		assert.strictEqual(wire(real), wire(masked));
+	});
+
+	test('an ApiError raised on purpose keeps its BB- or app-authored message', () => {
+		const mine = new ApiError('Corporate accounts only', 403, { name: AuthErrors.NotAuthorized });
+		assert.strictEqual(toAuthApiError(mine, captureLogger().logger).message, 'Corporate accounts only');
 	});
 
 	test('a name outside the vocabulary still gets the generic internal-error message', () => {
@@ -341,6 +395,11 @@ describe("weak password: the message describes the block's own policy", () => {
 			passwordPolicyMessage: passwordPolicyMessage(undefined),
 		});
 		assert.strictEqual(e.message, 'Pick a password you have not used before');
+	});
+
+	test('without a policy message (an imported pool) the fixed message stays', () => {
+		const e = toAuthApiError(sdkError('InvalidPasswordException', 'did not conform'), captureLogger().logger);
+		assert.strictEqual(e.message, CLIENT_ERROR_MESSAGES[AuthErrors.InvalidPassword]);
 	});
 
 	test('other names are untouched by the option', () => {

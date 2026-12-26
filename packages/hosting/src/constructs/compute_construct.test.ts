@@ -8,6 +8,7 @@ import * as path from 'path';
 import * as os from 'os';
 import { App, Duration, Stack } from 'aws-cdk-lib';
 import { Annotations, Match, Template } from 'aws-cdk-lib/assertions';
+import { RetentionDays } from 'aws-cdk-lib/aws-logs';
 import { ComputeConstruct } from './compute_construct.js';
 import { HostingError } from '../hosting_error.js';
 import type { ComputeResource } from '../manifest/types.js';
@@ -470,6 +471,22 @@ void describe('ComputeConstruct', () => {
   // ---- Custom overrides ----
 
   void describe('custom overrides', () => {
+    void it('overrides memorySize', () => {
+      const bundle = createBundleDir();
+      const stack = createStack();
+
+      new ComputeConstruct(stack, 'Compute', {
+        name: 'default',
+        computeResource: handlerResource(bundle),
+        memorySize: 1024,
+      });
+      const template = Template.fromStack(stack);
+
+      template.hasResourceProperties('AWS::Lambda::Function', {
+        MemorySize: 1024,
+      });
+    });
+
     void it('overrides timeout', () => {
       const bundle = createBundleDir();
       const stack = createStack();
@@ -556,6 +573,27 @@ void describe('ComputeConstruct', () => {
   // ---- Log retention ----
 
   void describe('logRetention', () => {
+    void it('uses custom logRetention when provided', () => {
+      const bundle = createBundleDir();
+      const stack = createStack();
+
+      new ComputeConstruct(stack, 'Compute', {
+        name: 'default',
+        computeResource: handlerResource(bundle),
+        logRetention: RetentionDays.ONE_MONTH,
+      });
+
+      // `logRetention` is mapped to an explicit `AWS::Logs::LogGroup`
+      // (the deprecated `Function#logRetention` prop emitted a
+      // `Custom::LogRetention` singleton custom resource and triggered
+      // a `will be removed in the next major release` warning on every
+      // synth — gone after R4-#9).
+      const template = Template.fromStack(stack);
+      template.hasResourceProperties('AWS::Logs::LogGroup', {
+        RetentionInDays: 30,
+      });
+    });
+
     void it('defaults to ONE_MONTH when logRetention is not set', () => {
       // P3.3: bumped from TWO_WEEKS to ONE_MONTH so a regression
       // reported >2 weeks after introduction still has logs to debug

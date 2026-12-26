@@ -85,6 +85,11 @@ describe('email: the pool sends through SES', () => {
 			},
 		});
 	});
+
+	test('unset: no EmailConfiguration (Cognito default sender)', () => {
+		const pool = poolOf(withoutEmail());
+		assert.strictEqual(pool.Properties?.EmailConfiguration, undefined);
+	});
 });
 
 describe('email: adding it to a deployed pool is an in-place update', () => {

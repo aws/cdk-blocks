@@ -12,6 +12,7 @@ import { rmSync } from 'node:fs';
 import { afterEach, beforeEach, describe, test } from 'node:test';
 import { ApiError, isBlocksError } from '@aws-cdk-blocks/core';
 import { resolveProviders } from './auth-base.js';
+import { requiresUserPool } from './cdk/contract.js';
 import { encryptAutoSignInPayload, signSessionId } from './cookies.js';
 import { AuthErrors } from './errors.js';
 import { Auth as MockAuth } from './index.mock.js';
@@ -29,7 +30,7 @@ import {
 	TEST_SECRET,
 } from './test-helpers.js';
 import { mockStateCapture } from './test-support/legacy-fixtures.js';
-import type { AppSettingRef } from './types.js';
+import type { AppSettingRef, AuthOptions } from './types.js';
 
 beforeEach(() => rmSync('.cdk-blocks/local/data', { recursive: true, force: true }));
 afterEach(() => rmSync('.cdk-blocks/local/data', { recursive: true, force: true }));
@@ -551,7 +552,31 @@ describe('runtime mode gates (backstop for untyped callers)', () => {
 		});
 	});
 
-	test('provider resolution is per provider', () => {
+	test('requiresUserPool follows the options; provider resolution is per provider', () => {
+		const pool = (options: AuthOptions) => requiresUserPool(resolveOptions(options));
+		assert.strictEqual(pool({}), true);
+		assert.strictEqual(
+			pool({ store: 'builtin', providers: { okta: { type: 'oidc', issuer: 'i', clientId: 'c' } } }),
+			false,
+		);
+		assert.strictEqual(
+			pool({
+				emailPassword: false,
+				providers: { okta: { type: 'oidc', issuer: 'i', clientId: 'c', clientSecret: oktaSecret } },
+			}),
+			true,
+		);
+		assert.strictEqual(
+			pool({
+				emailPassword: false,
+				providers: { google: { type: 'google', clientId: 'g', clientSecret: oktaSecret } },
+			}),
+			true,
+		);
+		assert.strictEqual(
+			pool({ emailPassword: false, providers: { corp: { type: 'saml', metadataUrl: 'u' } } }),
+			true,
+		);
 		const hosted = resolveProviders(
 			resolveOptions({
 				providers: {
@@ -593,6 +618,19 @@ describe('runtime mode gates (backstop for untyped callers)', () => {
 		assert.deepStrictEqual(
 			protoNamed.map((p) => p.label),
 			['Sign in with Constructor', 'Sign in with ToString'],
+		);
+	});
+
+	test('two entries of one social type fail at construction (a social provider is keyed by its type)', () => {
+		assert.throws(
+			() =>
+				makeAuth({
+					providers: {
+						google: { type: 'google', clientId: 'g', clientSecret: oktaSecret },
+						gmail: { type: 'google', clientId: 'g2', clientSecret: oktaSecret },
+					},
+				}),
+			/providers\.gmail has `type: 'google'`, so its key must be `google`/,
 		);
 	});
 });

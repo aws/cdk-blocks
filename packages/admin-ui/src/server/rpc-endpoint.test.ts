@@ -289,6 +289,12 @@ describe('resolveRpcEndpoint — validation of the resolved value', () => {
 		assert.match(message, /ApiUrl/);
 	});
 
+	it('accepts https to an external host', async () => {
+		const root = deployedProject();
+		const result = assertOk(await resolveWithApiUrl(root, 'https://api.example.com/prod/cdk-blocks/api'));
+		assert.strictEqual(result.endpoint, 'https://api.example.com/prod/cdk-blocks/api');
+	});
+
 	it('rejects http to an external host', async () => {
 		const root = deployedProject();
 		const message = assertNoEndpoint(await resolveWithApiUrl(root, 'http://api.example.com/prod/cdk-blocks/api'));

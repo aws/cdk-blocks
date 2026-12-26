@@ -121,6 +121,19 @@ void describe('managed value JSON codec', () => {
 		assert.strictEqual(isManagedValue(roundTripped), false);
 	});
 
+	void it('encode → decode restores a branded secret marker', () => {
+		const restored = decodeManagedValue(encodeManagedValue(secret('TOKEN')));
+		assert.ok(isSecret(restored));
+		assert.strictEqual(restored.key, 'TOKEN');
+		assert.strictEqual(restored.kind, 'secret');
+	});
+
+	void it('encode → decode restores a branded config marker', () => {
+		const restored = decodeManagedValue(encodeManagedValue(config('DOMAIN')));
+		assert.ok(isConfig(restored));
+		assert.strictEqual(restored.key, 'DOMAIN');
+	});
+
 	void it('encoded form is tagged, versioned, and JSON-safe', () => {
 		const encoded = encodeManagedValue(config('DOMAIN'));
 		assert.deepStrictEqual(encoded, {

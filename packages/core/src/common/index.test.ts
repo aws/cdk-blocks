@@ -112,6 +112,27 @@ describe('buildUserAgentChain', () => {
 
 	// ── Parent without BB metadata (non-BB scope in the chain) ────────────
 
+	test('parent scope without bbName/bbVersion is skipped in chain', () => {
+		const root = { id: 'my-app' };
+		// A plain Scope (not a BB) in between
+		const middleScope = new TestBB('middleware', {
+			parent: root,
+			// no bbName/bbVersion
+		});
+		const childBB = new TestBB('store', {
+			parent: middleScope,
+			bbName: 'KVStore',
+			bbVersion: '0.4.0',
+		});
+
+		const chain = childBB.testBuildUserAgentChain();
+
+		assert.deepStrictEqual(chain, [
+			['aws-blocks', CORE_VERSION],
+			['bb', 'KVStore/0.4.0'],
+		]);
+	});
+
 	test('non-BB parent between two BBs is skipped', () => {
 		const root = { id: 'my-app' };
 		const parentBB = new TestBB('auth', {
@@ -173,6 +194,21 @@ describe('buildUserAgentChain', () => {
 		]);
 	});
 
+	// ── Edge case: neither bbName nor bbVersion set ───────────────────────
+
+	test('self not added to chain when neither bbName nor bbVersion is set', () => {
+		const root = { id: 'my-app' };
+		const bb = new TestBB('store', {
+			parent: root,
+		});
+
+		const chain = bb.testBuildUserAgentChain();
+
+		assert.deepStrictEqual(chain, [
+			['aws-blocks', CORE_VERSION],
+		]);
+	});
+
 	// ── Edge case: parent with only bbName (no bbVersion) is skipped ──────
 
 	test('parent with bbName but no bbVersion is skipped', () => {
@@ -197,6 +233,20 @@ describe('buildUserAgentChain', () => {
 	});
 
 	// ── Verifies CORE_VERSION is used as the aws-blocks version ───────────
+
+	test('CORE_VERSION is used as the aws-blocks version', () => {
+		const root = { id: 'my-app' };
+		const bb = new TestBB('store', {
+			parent: root,
+			bbName: 'KVStore',
+			bbVersion: '1.0.0',
+		});
+
+		const chain = bb.testBuildUserAgentChain();
+
+		assert.strictEqual(chain[0][0], 'aws-blocks');
+		assert.strictEqual(chain[0][1], CORE_VERSION);
+	});
 });
 
 // ── registerLambdaEventHandler: one handler per event key ───────────────────

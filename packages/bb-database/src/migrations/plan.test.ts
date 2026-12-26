@@ -11,6 +11,17 @@ import { buildMigrationPlan, connectionRole, lintMigrationFiles } from './plan.j
 const steps = (sql: string) => buildMigrationPlan({ '001.sql': sql }, 'dsql').files[0].steps;
 
 describe('migration plan (dsql): sequencing', () => {
+	test('DDL runs outside the transaction, DML inside', () => {
+		const s = steps(
+			"CREATE TABLE t (id TEXT PRIMARY KEY);\nINSERT INTO t VALUES ('a');\nINSERT INTO t VALUES ('b');",
+		);
+		assert.deepStrictEqual(
+			s.map((x) => x.transactional),
+			[false, true, true],
+		);
+		assert.ok(s.every((x) => x.kind === 'statement'));
+	});
+
 	test('CREATE INDEX ASYNC and CREATE UNIQUE INDEX ASYNC are followed by a wait on the job DSQL returns', () => {
 		const [create, wait] = steps('CREATE INDEX ASYNC t_n ON t (n);');
 		assert.deepStrictEqual(create, {

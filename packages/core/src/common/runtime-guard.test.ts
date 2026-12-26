@@ -134,6 +134,12 @@ describe('getDeploymentType', () => {
 		assert.equal(getDeploymentType(), 'production');
 	});
 
+	it("falls back to 'production' when unset and BLOCKS_CONFIG_BUCKET/KEY are set", () => {
+		process.env.BLOCKS_CONFIG_BUCKET = 'test-bucket';
+		process.env.BLOCKS_CONFIG_KEY = 'test-key.json';
+		assert.equal(getDeploymentType(), 'production');
+	});
+
 	it("falls back to 'local' when unset and no deployed config", () => {
 		assert.equal(getDeploymentType(), 'local');
 	});

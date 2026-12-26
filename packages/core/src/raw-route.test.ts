@@ -133,6 +133,12 @@ describe('registerRoute', () => {
     );
   });
 
+  it('allows same path with different methods (no duplicate)', () => {
+    registerRoute({ method: 'GET', path: '/users', handler: noop });
+    registerRoute({ method: 'POST', path: '/users', handler: noop });
+    assert.strictEqual(getRegisteredRoutes().length, 2);
+  });
+
   it('throws DuplicateRouteException when trailing-slash variant is registered second', () => {
     registerRoute({ method: 'GET', path: '/health', handler: noop });
     assert.throws(
@@ -233,6 +239,18 @@ describe('matchRoute', () => {
   });
 });
 
+// ── clearRouteRegistry ──────────────────────────────────────────────────────
+
+describe('clearRouteRegistry', () => {
+  it('removes all registered routes', () => {
+    registerRoute({ method: 'GET', path: '/a', handler: noop });
+    registerRoute({ method: 'POST', path: '/b', handler: noop });
+    assert.strictEqual(getRegisteredRoutes().length, 2);
+    clearRouteRegistry();
+    assert.strictEqual(getRegisteredRoutes().length, 0);
+  });
+});
+
 // ── FIX 1: Path traversal via wildcard decoding ─────────────────────────────
 
 describe('path traversal prevention', () => {
@@ -259,6 +277,13 @@ describe('wildcard empty path matching', () => {
     const result = matchRoute('GET', '/files/');
     assert.ok(result);
     assert.strictEqual(result.params['*'], '');
+  });
+
+  it('/files/* matches /files/readme.md (normal wildcard)', () => {
+    registerRoute({ method: 'GET', path: '/files/*', handler: noop });
+    const result = matchRoute('GET', '/files/readme.md');
+    assert.ok(result);
+    assert.strictEqual(result.params['*'], 'readme.md');
   });
 
   it('/* does NOT match the root path, which is never a route', () => {
@@ -445,6 +470,12 @@ describe('/cdk-blocks namespace reservation', () => {
     });
   });
 
+  it('allows /cdk-blocks/health (not under /cdk-blocks/api)', () => {
+    assert.doesNotThrow(() => {
+      registerRoute({ method: 'GET', path: '/cdk-blocks/health', handler: noop });
+    });
+  });
+
   it('rejects /cdk-blocks (exact namespace path)', () => {
     assert.throws(
       () => registerRoute({ method: 'POST', path: '/aws-blocks', handler: noop }),
@@ -533,6 +564,12 @@ describe('malformed path patterns', () => {
         return true;
       },
     );
+  });
+
+  it("well-formed braces still work '/users/{id}/posts/{postId}'", () => {
+    const { pattern, paramNames } = compilePath('/users/{id}/posts/{postId}');
+    assert.deepStrictEqual(paramNames, ['id', 'postId']);
+    assert.ok(pattern.test('/users/1/posts/2'));
   });
 });
 
@@ -665,11 +702,29 @@ describe('multiple wildcards validation', () => {
     }
   });
 
+  it('trailing wildcard /v1/* still works', () => {
+    const { pattern, paramNames } = compilePath('/v1/*');
+    assert.deepStrictEqual(paramNames, ['*']);
+    const match = pattern.exec('/v1/anything/deep');
+    assert.ok(match);
+    assert.strictEqual(match[1], 'anything/deep');
+  });
+
   it('registerRoute rejects multiple wildcards', () => {
     assert.throws(
       () => registerRoute({ method: 'GET', path: '/a/*/b/*', handler: noop }),
       (err: Error) => {
         assert.ok(err.message.includes('multiple wildcards'));
+        return true;
+      },
+    );
+  });
+
+  it('registerRoute rejects middle wildcard', () => {
+    assert.throws(
+      () => registerRoute({ method: 'GET', path: '/a/*/b', handler: noop }),
+      (err: Error) => {
+        assert.ok(err.message.includes('must be the last segment'));
         return true;
       },
     );

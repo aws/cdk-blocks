@@ -423,6 +423,27 @@ void describe('createCustomHeadersPolicy — user header override', () => {
     );
   });
 
+  void it('keeps L3 default SAMEORIGIN on x-frame-options when user does NOT set it', () => {
+    const stack = createStack();
+    createCustomHeadersPolicy(stack, 'CustomHeaders', {
+      'cache-control': 'no-store',
+    });
+    const template = Template.fromStack(stack);
+    template.hasResourceProperties(
+      'AWS::CloudFront::ResponseHeadersPolicy',
+      Match.objectLike({
+        ResponseHeadersPolicyConfig: Match.objectLike({
+          SecurityHeadersConfig: Match.objectLike({
+            FrameOptions: Match.objectLike({
+              FrameOption: 'SAMEORIGIN',
+              Override: true,
+            }),
+          }),
+        }),
+      }),
+    );
+  });
+
   void it('matches case-insensitively on user header names', () => {
     const stack = createStack();
     createCustomHeadersPolicy(stack, 'CustomHeaders', {

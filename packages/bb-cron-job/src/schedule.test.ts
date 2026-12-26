@@ -27,11 +27,49 @@ function cronFields(id: string, schedule: string): CronFields {
 }
 
 describe('parseSchedule – rate expressions', () => {
+	test('rate(30 seconds) throws — seconds not supported by EventBridge', () => {
+		assert.throws(
+			() => new CronJob(fakeScope, 'sec', opts('rate(30 seconds)')),
+			(err: Error) => err.name === CronJobErrors.InvalidSchedule
+		);
+	});
+
+	test('rate(1 second) throws — seconds not supported', () => {
+		assert.throws(
+			() => new CronJob(fakeScope, 'sec1', opts('rate(1 second)')),
+			(err: Error) => err.name === CronJobErrors.InvalidSchedule
+		);
+	});
+
+	test('rate(1 minutes) throws — plural with value 1', () => {
+		assert.throws(
+			() => new CronJob(fakeScope, 'plural1', opts('rate(1 minutes)')),
+			(err: Error) => err.name === CronJobErrors.InvalidSchedule
+		);
+	});
+
 	test('rate(1 hours) throws — plural with value 1', () => {
 		assert.throws(
 			() => new CronJob(fakeScope, 'plural1h', opts('rate(1 hours)')),
 			(err: Error) => err.name === CronJobErrors.InvalidSchedule
 		);
+	});
+
+	test('rate(5 minute) throws — singular with value > 1', () => {
+		assert.throws(
+			() => new CronJob(fakeScope, 'sing5', opts('rate(5 minute)')),
+			(err: Error) => err.name === CronJobErrors.InvalidSchedule
+		);
+	});
+
+	test('rate(1 minute) is valid', () => {
+		const job = new CronJob(fakeScope, 'r1m', opts('rate(1 minute)'));
+		assert.ok(job);
+	});
+
+	test('rate(5 minutes) is valid', () => {
+		const job = new CronJob(fakeScope, 'r5m', opts('rate(5 minutes)'));
+		assert.ok(job);
 	});
 
 	test('rate(1 hour) is valid', () => {

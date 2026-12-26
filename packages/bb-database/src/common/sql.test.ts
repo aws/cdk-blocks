@@ -31,6 +31,14 @@ test('unwrapQuery returns mutable copies', () => {
   assert.strictEqual(q.params.length, 1);
 });
 
+test('SqlQuery cannot be constructed from a plain object', () => {
+  const fake = { sql: 'SELECT 1', params: [] };
+  const realKeys = Object.getOwnPropertySymbols(sql`SELECT 1`);
+  const fakeKeys = Object.getOwnPropertySymbols(fake);
+  assert.strictEqual(realKeys.length, 1);
+  assert.strictEqual(fakeKeys.length, 0);
+});
+
 test('unwrapQuery rejects forged objects at runtime', () => {
   const fake = { sql: 'SELECT 1', params: [] } as any;
   assert.throws(

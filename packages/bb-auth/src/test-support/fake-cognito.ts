@@ -107,6 +107,8 @@ export class FakeCognito {
 	supportedProviders: string[] = [];
 	/** The user the IdP signs in next, per Cognito provider name. */
 	users = new Map<string, FakeFederatedUser>();
+	/** Answer the next authorize with this OAuth `error` instead of a code. */
+	authorizeError?: string;
 	/** The pool's PreSignUp trigger (a Lambda invocation): resolve to accept, throw to reject. */
 	preSignUp?: (event: Record<string, unknown>) => Promise<unknown>;
 	/** Federated pool users Cognito has created (their first sign-in ran the trigger). */
@@ -170,6 +172,7 @@ export class FakeCognito {
 		this.jwksFetches.length = 0;
 		this.overrides = {};
 		this.refreshBehavior = 'ok';
+		this.authorizeError = undefined;
 		this.preSignUp = undefined;
 		this.poolUsers.clear();
 	}
@@ -321,6 +324,11 @@ export class FakeCognito {
 			const back = new URL(redirectUri);
 			const state = q.get('state');
 			if (state) back.searchParams.set('state', state);
+			if (this.authorizeError) {
+				back.searchParams.set('error', this.authorizeError);
+				back.searchParams.set('error_description', 'the IdP said no');
+				return redirect(back.toString());
+			}
 			const providerName = q.get('identity_provider') ?? '';
 			if (!this.supportedProviders.includes(providerName)) return json(400, { error: 'unauthorized_client' });
 			const user = this.users.get(providerName);

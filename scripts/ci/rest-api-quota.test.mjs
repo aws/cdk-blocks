@@ -264,3 +264,19 @@ describe(`cleanup-stacks.yml "${STEP}" step`, { skip: !GNU_DATE && 'needs GNU da
 	});
 });
 
+describe('cleanup-stacks.yml checkout', () => {
+	// The REST API step runs the script from the checkout, on every leg.
+	it('checks out scripts/ci on every leg', () => {
+		const lines = readFileSync(WORKFLOW, 'utf8').split('\n');
+		const job = lines.slice(lines.indexOf('  cleanup:'));
+		const at = job.findIndex((l) => l.trim().startsWith('- uses: actions/checkout@'));
+		assert.notEqual(at, -1, 'the cleanup job has no checkout step');
+		const step = [];
+		for (const line of job.slice(at + 1)) {
+			if (line.trim().startsWith('- ')) break;
+			step.push(line.trim());
+		}
+		assert.ok(!step.some((l) => l.startsWith('if:')), 'the checkout must run on every leg');
+		assert.ok(step.includes('scripts/ci'), 'sparse-checkout must include scripts/ci');
+	});
+});

@@ -1096,6 +1096,71 @@ function localCommandSuites(): void {
     });
   });
 
+  // ── 9. --telemetry-file sink ───────────────────────────────────────────────
+
+  describe('--telemetry-file sink', () => {
+    let devProcess: ChildProcess | null = null;
+    let tmpHome: string;
+
+    afterEach(async () => {
+      if (devProcess) { await killProcess(devProcess); devProcess = null; }
+      if (tmpHome) rmSync(tmpHome, { recursive: true, force: true });
+    });
+
+    test('--telemetry-file writes payload when telemetry is enabled', async () => {
+      tmpHome = createTmpDir('file-enabled');
+      const telemetryFile = uniqueTelemetryFile(tmpHome);
+      const port = getNextPort();
+
+      const result = await spawnDevServer({ port, telemetryFile });
+      devProcess = result.process;
+
+      assert.ok(await waitForFile(telemetryFile, 15_000), 'file should be written when enabled');
+      const body = readTelemetryFile(telemetryFile);
+      assert.ok(body.event, 'file should contain a valid event');
+    });
+
+    test('--telemetry-file does not write when telemetry is disabled', async () => {
+      tmpHome = createTmpDir('file-disabled-http');
+      const telemetryFile = uniqueTelemetryFile(tmpHome);
+      const port = getNextPort();
+
+      const result = await runCommand('npx', ['tsx', 'cdk-blocks/scripts/server.ts'], {
+        telemetryFile,
+        env: {
+          PORT: String(port),
+          CDK_DISABLE_CLI_TELEMETRY: '1',
+          BLOCKS_TELEMETRY_ENDPOINT: 'http://127.0.0.1:1/unreachable',
+        },
+        timeoutMs: 12_000,
+      });
+
+      assert.match(result.stdout, /local server running on/, 'dev server must have started — an absent telemetry file proves nothing otherwise');
+      assert.ok(!(await waitForFile(telemetryFile, 3_000)), '--telemetry-file must not write when telemetry is disabled');
+      assertNotSent(result.stderr);
+    });
+
+    test('projectId persists across runs from same project', async () => {
+      tmpHome = createTmpDir('file-projectid');
+      const file1 = uniqueTelemetryFile(tmpHome);
+      const file2 = uniqueTelemetryFile(tmpHome);
+      const port1 = getNextPort();
+      const port2 = getNextPort();
+
+      const r1 = await spawnDevServer({ port: port1, telemetryFile: file1 });
+      assert.ok(await waitForFile(file1, 15_000));
+      await killProcess(r1.process);
+
+      const r2 = await spawnDevServer({ port: port2, telemetryFile: file2 });
+      assert.ok(await waitForFile(file2, 15_000));
+      await killProcess(r2.process);
+
+      const body1 = readTelemetryFile(file1);
+      const body2 = readTelemetryFile(file2);
+      assert.strictEqual(body1.identifiers.projectId, body2.identifiers.projectId, 'projectId should persist');
+    });
+  });
+
   // ── 10. Consent notice ─────────────────────────────────────────────────────
 
   describe('consent notice', () => {

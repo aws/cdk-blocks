@@ -109,6 +109,14 @@ describe('workflow Playwright installs', () => {
 		assert.deepEqual(raw, [], 'use node scripts/ci/install-playwright.mjs instead');
 	});
 
+	it('reads the deadline from the command line the way the shell runs it', () => {
+		const cmd = 'node scripts/ci/install-playwright.mjs';
+		assert.equal(wrapperDeadline(`# see install-playwright.mjs --deadline-minutes 5 x\n${cmd} --deadline-minutes 40 chromium`), 40);
+		assert.equal(wrapperDeadline(`${cmd} \\\n  --deadline-minutes 40 chromium`), 40);
+		assert.equal(wrapperDeadline(`${cmd} --deadline-minutes 17 chromium | tee -a log`), 17);
+		assert.equal(wrapperDeadline(`${cmd} chromium`), DEADLINE_MINUTES);
+	});
+
 	// Issue #990: the Hosting and Amplify interop suites assert on the DOM and HTTP only, so they
 	// install without the --with-deps fonts. Dropping the flag would quietly bring back the apt step.
 	it('the Hosting and Amplify interop installs skip the OS packages', () => {

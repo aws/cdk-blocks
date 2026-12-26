@@ -150,6 +150,12 @@ describe('AWS error mapping: Cognito exception → client-visible ApiError', () 
 		assert.ok(entries.some((x) => x.level === 'error' && x.context?.error === 'SomeFutureCognitoException'));
 	});
 
+	test('a useful Cognito name outside the vocabulary (CodeDeliveryFailureException) is also InternalError', async () => {
+		const e = await viaSignUp(cognitoError('CodeDeliveryFailureException', 'Unable to deliver the code'));
+		assert.strictEqual(wireView(e).name, AuthErrors.InternalError);
+		assert.strictEqual(wireView(e).code, 500);
+	});
+
 	test('InternalErrorException (a Cognito service fault) → 500, retriable', async () => {
 		const e = await viaSignUp(cognitoError('InternalErrorException', 'Internal server error.', 500));
 		// Matches the block's other upstream-failure status ("Cognito returned no tokens" → 500).

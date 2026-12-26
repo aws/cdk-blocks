@@ -87,6 +87,10 @@ describe('theme preference -- accepting only what the palette can render', () =>
 		assert.strictEqual(parseThemePreference('dark'), 'dark');
 		assert.strictEqual(parseThemePreference('system'), 'system');
 	});
+
+	it('defaults to following the system', () => {
+		assert.strictEqual(DEFAULT_THEME_PREFERENCE, 'system');
+	});
 });
 
 describe('resolveTheme -- system is resolved, never rendered', () => {
@@ -139,6 +143,14 @@ describe('pendingResolvedTheme -- unread is not a palette', () => {
 				);
 			}
 		}
+	});
+
+	it('never resolves an unread signal to the dark fallback', () => {
+		// Specifically NOT dark: `:root` is already dark and the boot script may
+		// legitimately have written light, so falling back to dark here is the
+		// defect rather than a safe default.
+		assert.notStrictEqual(pendingResolvedTheme(null, null), 'dark');
+		assert.notStrictEqual(pendingResolvedTheme('system', null), 'dark');
 	});
 });
 

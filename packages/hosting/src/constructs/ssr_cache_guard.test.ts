@@ -131,6 +131,10 @@ void describe('guardCacheControl', () => {
     }
   });
 
+  void it('leaves an anonymous s-maxage response alone', () => {
+    assert.equal(guard.guardCacheControl(anon, shared), null);
+  });
+
   void it('leaves the response alone when authorization is a cache-key header (any case)', () => {
     assert.equal(keyed.guardCacheControl({ authorization: true, cookies: ['bb_session'] }, shared), null);
   });

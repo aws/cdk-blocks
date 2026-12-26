@@ -80,6 +80,14 @@ export function fileBucketTests(getApi: () => typeof apiType) {
       assert.ok(files[0].path.includes('a.txt'));
     });
 
+    test('FileBucket - metadata preserved', async () => {
+      const api = getApi();
+      await api.filePut('test/meta.txt', 'data', 'text/csv');
+      const file = await api.fileGet('test/meta.txt');
+      assert.ok(file);
+      assert.strictEqual(file.contentType, 'text/csv');
+    });
+
     test('FileBucket - default contentType is application/octet-stream', async () => {
       const api = getApi();
       await api.filePut('test/no-type.bin', 'data');

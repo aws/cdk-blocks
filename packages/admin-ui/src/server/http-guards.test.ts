@@ -132,6 +132,14 @@ describe('guardMutation — declared origins', () => {
 		});
 	});
 
+	it('still refuses an origin that was not declared', () => {
+		withAllowed(TUNNEL, () => {
+			const guard = guardMutation(req({ ...json, origin: 'https://evil.example' }));
+			assert.strictEqual(guard.ok, false);
+			if (!guard.ok) assert.strictEqual(guard.status, 403);
+		});
+	});
+
 	it('matches the whole origin, so a neighbouring host or port is not covered', () => {
 		// Substring or suffix matching here would hand every sibling tunnel on the
 		// domain a write path into this stack.
@@ -189,5 +197,13 @@ describe('guardMutation — the attack it exists to stop', () => {
 		// Content-Type is checked first, so that is the reported reason — any of
 		// the three refusals is sufficient, and all three apply here.
 		if (!guard.ok) assert.strictEqual(guard.status, 415);
+	});
+
+	it('refuses a JSON-typed cross-site request too, if a preflight were ever granted', () => {
+		const guard = guardMutation(
+			req({ 'content-type': 'application/json', origin: 'https://evil.example', 'sec-fetch-site': 'cross-site' }),
+		);
+		assert.strictEqual(guard.ok, false);
+		if (!guard.ok) assert.strictEqual(guard.status, 403);
 	});
 });

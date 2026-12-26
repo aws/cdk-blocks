@@ -722,6 +722,23 @@ export function oidcAuthTests(getApi: () => typeof apiType) {
       });
     });
 
+    describe('no session → NotAuthenticated', () => {
+      test('no session cookie results in NotAuthenticated', async () => {
+        const baseUrl = getBaseUrl();
+        const api = getApi();
+
+        // Calling requireAuth via the typed client (no cookies attached)
+        // should throw NotAuthenticated. This is the same code path as an
+        // expired session — verifySession returns null in both cases.
+        try {
+          await api.oidcRequireAuth();
+          assert.fail('Expected NotAuthenticated');
+        } catch (e) {
+          assert.ok(isBlocksError(e, NotAuthenticated), `Expected ${NotAuthenticated}, got ${e}`);
+        }
+      });
+    });
+
     describe('client-initiated PKCE', { skip: stubSkip }, () => {
       test('GET /cdk-blocks/auth/authorize-params/:provider returns public params', async () => {
         const baseUrl = getBaseUrl();

@@ -169,6 +169,23 @@ void describe('Deploy Manifest Schema', () => {
     assert.ok(result.success, 'image safety knobs should parse');
   });
 
+  void it('validates manifest with no image safety knobs (back-compat)', () => {
+    const manifest: DeployManifest = {
+      version: 1,
+      compute: {},
+      staticAssets: { directory: '/tmp/assets' },
+      routes: [{ pattern: '/*', target: 'static' }],
+      imageOptimization: {
+        bundle: '/tmp/image-fn',
+        handler: 'index.handler',
+        formats: ['webp'],
+        sizes: [640],
+      },
+    };
+    const result = deployManifestSchema.safeParse(manifest);
+    assert.ok(result.success, 'baseline image config still parses');
+  });
+
   void it('rejects remotePattern missing hostname', () => {
     const manifest: DeployManifest = {
       version: 1,

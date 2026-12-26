@@ -126,6 +126,13 @@ describe('Amplify sandbox sweep step', () => {
 		assert.match(r.summary, /Deferred to the next run: 2/);
 	});
 
+	it('starts no delete once the wait budget is spent', () => {
+		const r = run({ [A]: ['gone'], [B]: ['gone'] }, { AMPLIFY_SWEEP_WAIT_BUDGET_SECONDS: '0' });
+		assert.equal(r.status, 0, r.stdout + r.stderr);
+		assert.deepEqual(r.deletes, []);
+		assert.match(r.summary, /Deferred to the next run: 2/);
+	});
+
 	it('keeps waiting through a throttled poll instead of counting the stack as deleted', () => {
 		const r = run({ [A]: ['throttled', 'DELETE_FAILED'], [B]: ['gone'] });
 		assert.equal(r.status, 0, r.stdout + r.stderr);

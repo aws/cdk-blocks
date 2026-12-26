@@ -100,6 +100,16 @@ describe('resolveCookieSecurity', () => {
 		);
 	});
 
+	test('cross-domain behind an HTTP page (frontDoor: none) → None; Secure; Partitioned, as on HTTPS', () => {
+		// The cross-domain cookie is set by the API's own (HTTPS) response, not by
+		// the HTTP page: the page's scheme must not drop `Partitioned`, which
+		// browsers that block third-party cookies require.
+		assert.deepStrictEqual(
+			resolveCookieSecurity({ crossDomain: true, isLocalhost: false, plainHttpOrigin: true }),
+			{ sameSite: 'None', secure: true, partitioned: true },
+		);
+	});
+
 	test('same-origin HTTP front door outside a sandbox → refuses to issue the cookie (InsecureTransportException)', () => {
 		const plain: CookieSecurityInput = { crossDomain: false, isLocalhost: false, plainHttpOrigin: true };
 		const refused = (e: unknown): boolean => {
@@ -187,6 +197,13 @@ describe('resolveCookieSecurity', () => {
 				{ sameSite: 'Lax', secure: false, partitioned: false },
 			);
 		});
+	});
+
+	test('an explicit HTTPS front door (plainHttpOrigin: false) keeps Secure', () => {
+		assert.deepStrictEqual(
+			resolveCookieSecurity({ crossDomain: false, isLocalhost: false, plainHttpOrigin: false }),
+			{ sameSite: 'Lax', secure: true, partitioned: false },
+		);
 	});
 });
 
@@ -316,4 +333,29 @@ describe('isLocalDevRequest', () => {
 			}
 		});
 	});
+});
+
+// ─── Cross-BB parity ─────────────────────────────────────────────────────────
+// Convergence guard: the string builder (basic/cognito) and the attribute
+// resolver (oidc) must agree for identical inputs, so the family can't drift.
+
+describe('cross-BB parity', () => {
+	const inputs: CookieSecurityInput[] = [
+		{ crossDomain: false, isLocalhost: false },
+		{ crossDomain: false, isLocalhost: true },
+		{ crossDomain: true, isLocalhost: false },
+		{ crossDomain: true, isLocalhost: true },
+	];
+
+	for (const input of inputs) {
+		test(`stable output for ${JSON.stringify(input)}`, () => {
+			const attrs = resolveCookieSecurity(input);
+			const str = buildCookieSecurityAttrs(input);
+
+			const expectedParts = [`SameSite=${attrs.sameSite}`];
+			if (attrs.secure) expectedParts.push('Secure');
+			if (attrs.partitioned) expectedParts.push('Partitioned');
+			assert.strictEqual(str, expectedParts.join('; '));
+		});
+	}
 });

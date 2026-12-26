@@ -233,6 +233,16 @@ void describe('sveltekitAdapter — manifest from build/ (skipBuild)', () => {
     );
   });
 
+  void it('throws UnsupportedSvelteKitVersionError for a SvelteKit major above the verified range', () => {
+    // A new major (3.x) must be refused, not silently accepted — the verified
+    // range caps below 3.0 until the adapter is re-verified against it.
+    scaffoldBuild(tmp, { kitVersion: '3.0.0' });
+    assert.throws(
+      () => sveltekitAdapter({ projectDir: tmp, skipBuild: true }),
+      /UnsupportedSvelteKitVersionError/,
+    );
+  });
+
   void it('tells a SvelteKit 3 user which versions to pin', () => {
     scaffoldBuild(tmp, { kitVersion: '3.3.1' });
     assert.throws(

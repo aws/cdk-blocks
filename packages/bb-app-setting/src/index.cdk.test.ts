@@ -94,6 +94,19 @@ test('CDK: secret AppSetting SSM policy is scoped to specific parameter ARN (not
 	assert.ok(foundSsmPolicy, 'Expected to find an IAM policy with ssm:PutParameter/DeleteParameter');
 });
 
+test('CDK: secret AppSetting SSM policy contains the correct parameter name', () => {
+	const { stack, parent } = setup();
+	new AppSetting(parent, 'db-password', { secret: true, name: '/myapp/db-password' });
+	const template = Template.fromStack(stack);
+
+	// Verify the policy resource ARN references the parameter name
+	const templateJson = JSON.stringify(template.toJSON());
+	assert.ok(
+		templateJson.includes('myapp/db-password'),
+		'Expected the synthesized template to contain the specific parameter name "myapp/db-password"'
+	);
+});
+
 test('CDK: multiple secret AppSettings produce scoped policy with all parameter ARNs', () => {
 	const { stack, parent } = setup();
 	new AppSetting(parent, 'secret-a', { secret: true, name: '/app/secret-a' });

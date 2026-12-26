@@ -46,6 +46,11 @@ describe('normalizeDescription', () => {
 describe('attachDescriptions', () => {
   const entry = (type, source) => ({ type, category: 'data', source });
 
+  it('describes a block whose package exports exactly one class', () => {
+    const { entries } = attachDescriptions([entry('KVStore', '@aws-cdk-blocks/bb-kv-store')], () => 'Simple key-value storage.');
+    assert.equal(entries[0].description, 'Simple key-value storage.');
+  });
+
   it('describes NEITHER class when the package exports two, and reports the package', () => {
     // The real case: @aws-cdk-blocks/core exports ApiNamespace and RawRoute, and its
     // README describes the package. Two blocks sharing one sentence is the defect

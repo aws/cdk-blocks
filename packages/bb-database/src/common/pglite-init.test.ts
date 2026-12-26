@@ -27,6 +27,10 @@ const NO_BACKOFF = { backoffMs: 0 } as const;
 
 // --- isPgliteUnreachableTrap ---
 
+test('isPgliteUnreachableTrap matches an unreachable message', () => {
+  assert.strictEqual(isPgliteUnreachableTrap(new Error('RuntimeError: unreachable')), true);
+});
+
 test('isPgliteUnreachableTrap matches the Emscripten Aborted() and wasm trap signatures', () => {
   assert.strictEqual(isPgliteUnreachableTrap(new Error('Aborted(). Build with -sASSERTIONS for more info.')), true);
   assert.strictEqual(isPgliteUnreachableTrap(new Error('wasm trap: unreachable')), true);

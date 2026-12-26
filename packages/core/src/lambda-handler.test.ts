@@ -1558,6 +1558,25 @@ describe('createLambdaHandler — timeout guard for API Gateway events', () => {
     assert.strictEqual(body.id, null);
   });
 
+  it('timeout guard respects computeHttpDeadlineMs with short remaining time', async () => {
+    const backend = {
+      api: () => ({
+        async echo() {
+          await new Promise(resolve => setTimeout(resolve, 200));
+          return { msg: 'done' };
+        },
+      }),
+    };
+
+    const ctx = makeLambdaContext(50); // 50ms remaining → deadline = 0ms
+    const result = await invokeWithContext(backend, makeEvent(), ctx);
+
+    assert.strictEqual(result.statusCode, 504);
+    const body = JSON.parse(result.body);
+    assert.strictEqual(body.jsonrpc, '2.0');
+    assert.strictEqual(body.error.code, 504);
+  });
+
   it('504 response includes CORS headers for an allowed origin', async () => {
     const backend = {
       api: () => ({
@@ -1847,6 +1866,36 @@ describe('createLambdaHandler — Cognito user pool triggers', () => {
     } finally {
       console.error = originalError;
       delete (globalThis as any).__BLOCKS_LAMBDA_EVENT_HANDLERS__;
+    }
+  });
+});
+
+// ── Decode-path test (ensures client can decode the 504 JSON-RPC envelope) ──
+
+describe('createLambdaHandler — 504 response is decodable by RPC client', () => {
+  it('decodeRpcResponse throws ApiError with message and status 504', async () => {
+    const backend = {
+      api: () => ({
+        async echo() {
+          await new Promise(resolve => setTimeout(resolve, 5_000));
+          return {};
+        },
+      }),
+    };
+
+    const ctx = makeLambdaContext(50);
+    const result = await invokeWithContext(backend, makeEvent(), ctx);
+
+    assert.strictEqual(result.statusCode, 504);
+    const responseBody = JSON.parse(result.body);
+
+    try {
+      decodeRpcResponse(responseBody);
+      assert.fail('Expected decodeRpcResponse to throw');
+    } catch (err: any) {
+      assert.strictEqual(err.message, 'Request timed out');
+      assert.strictEqual(err.status, 504);
+      assert.strictEqual(err.name, 'HandlerTimeoutError');
     }
   });
 });
@@ -2149,6 +2198,34 @@ describe('isLoopbackForwardedHost', () => {
 // ── Sandbox topology regression (end-to-end through the handler) ─────────────
 
 describe('createLambdaHandler — sandbox forwarded-host reaches the route', () => {
+  it('a RawRoute sees the loopback front-door host, not the execute-api Host', async () => {
+    let capturedHost = '';
+    registerRoute({
+      method: 'GET',
+      path: '/auth/callback',
+      handler: async (ctx) => {
+        // This mirrors how the auth block's federation routes derive redirect_uri:
+        // entirely from ctx.request.url.host.
+        capturedHost = ctx.request.url.host;
+        ctx.response.send('');
+      },
+    });
+
+    await invoke({}, makeEvent({
+      httpMethod: 'GET',
+      path: '/auth/callback',
+      body: null,
+      requestContext: { stage: 'prod' },
+      headers: {
+        'Content-Type': 'application/json',
+        'x-forwarded-host': 'localhost:3000',
+        Host: 'abc123.execute-api.us-east-1.amazonaws.com',
+      },
+    }));
+
+    assert.strictEqual(capturedHost, 'localhost:3000');
+  });
+
   it('a forged non-loopback forwarded host does not reach the route', async () => {
     let capturedHost = '';
     registerRoute({
@@ -2632,6 +2709,15 @@ function rpcError(result: any): { code: number; message: string } | undefined {
 }
 
 describe('createLambdaHandler — RPC dispatch only reaches API surfaces', () => {
+  it('rejects a method on an exported Building Block (Scope) instance', async () => {
+    let wrote = false;
+    // Structurally a Scope (id + fullId), like `export const todos = new KVStore(scope, 'todos')`.
+    const todos = { id: 'todos', fullId: 'app-todos', async put() { wrote = true; return 'WROTE'; } };
+    const result = await invoke({ todos }, rpcEvent('todos.put', ['k', 'v']));
+    assert.strictEqual(rpcError(result)?.code, -32601, 'block instance must be method-not-found');
+    assert.strictEqual(wrote, false, 'the block method must never run');
+  });
+
   it('rejects an underscore-private export', async () => {
     let ran = false;
     const backend = { _internal: () => ({ async run() { ran = true; return 1; } }) };
@@ -2647,6 +2733,18 @@ describe('createLambdaHandler — RPC dispatch only reaches API surfaces', () =>
       assert.strictEqual(rpcError(result)?.code, -32601, `${inherited} must be method-not-found`);
     });
   }
+
+  it('rejects a non-function own property on the method map', async () => {
+    const backend = { api: (_ctx: BlocksContext) => ({ secretConfig: { key: 'x' }, async echo(m: string) { return m; } }) };
+    const result = await invoke(backend, rpcEvent('api.secretConfig'));
+    assert.strictEqual(rpcError(result)?.code, -32601);
+  });
+
+  it('still dispatches a real method (regression guard)', async () => {
+    const backend = { api: (_ctx: BlocksContext) => ({ async echo(m: string) { return { m }; } }) };
+    const result = await invoke(backend, rpcEvent('api.echo', ['hi']));
+    assert.deepStrictEqual(JSON.parse(result.body).result, { m: 'hi' });
+  });
 });
 
 // ── ApiNamespace `httpErrorStatus` ──────────────────────────────────────────

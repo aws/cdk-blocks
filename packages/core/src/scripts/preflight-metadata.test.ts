@@ -293,6 +293,12 @@ describe('deployment target summary', () => {
 		assert.doesNotMatch(output.replaceAll('\n', ''), /[\p{Cc}\p{Cf}]/u);
 	});
 
+	it('does not print plan credits or treat the plan as spending-limit state', async () => {
+		const { factory } = fakeClients(NAMED, FREE_ACTIVE);
+		const { log } = await run({ metadataClients: factory });
+		assert.doesNotMatch(log, /87\.5|USD|credit/i);
+	});
+
 	it('reads the role that the caller assumed, by name, and offers the billing guidance for the managed role', async () => {
 		const { factory, state } = fakeClients(NAMED, FREE_ACTIVE);
 		const { log } = await run({ metadataClients: factory });

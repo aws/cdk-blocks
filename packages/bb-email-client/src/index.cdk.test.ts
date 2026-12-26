@@ -107,6 +107,14 @@ const REPLY_TO_WARNING = '@aws-cdk-blocks/bb-email-client:UndeliverableReplyTo';
 
 for (const fromAddress of [
 	'noreply@example.com',
+	'noreply@mail.example.org',
+	'NoReply@EXAMPLE.NET',
+	'App <noreply@example.com>',
+	'noreply@app.test',
+	'noreply@acme.example',
+	'noreply@replace-me.invalid',
+	'noreply@localhost',
+	'noreply@dev.localhost',
 ]) {
 	test(`CDK: a sender on a reserved domain (${fromAddress}) raises ${SENDER_WARNING}`, () => {
 		const warnings = synthWarnings({ fromAddress }).filter((w) => w.id === SENDER_WARNING);

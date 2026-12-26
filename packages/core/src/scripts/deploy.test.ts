@@ -35,6 +35,14 @@ describe('formatDeploySignal — the machine-readable deploy completion line', (
     const line = formatDeploySignal('https://api.example.com');
     assert.strictEqual(line, 'BLOCKS_DEPLOYED api=https://api.example.com');
   });
+
+  it('starts with the stable BLOCKS_DEPLOYED prefix so a caller can grep one line', () => {
+    assert.match(formatDeploySignal('https://api.example.com'), /^BLOCKS_DEPLOYED /);
+    assert.match(
+      formatDeploySignal('https://api.example.com', 'https://app.cloudfront.net'),
+      /^BLOCKS_DEPLOYED /,
+    );
+  });
 });
 
 describe('parseWaitLiveArgs — the --wait-live flag family', () => {

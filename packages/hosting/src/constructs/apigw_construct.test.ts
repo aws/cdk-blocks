@@ -45,6 +45,10 @@ const synth = (plan: HostingPlan) => {
 describe('ApiGatewayConstruct — static plan', () => {
   const t = synth(staticPlan);
 
+  it('creates an HTTP API', () => {
+    t.resourceCountIs('AWS::ApiGatewayV2::Api', 1);
+  });
+
   it('provisions the asset-proxy Lambda with the build-id key prefix', () => {
     t.hasResourceProperties('AWS::Lambda::Function', {
       Environment: { Variables: { ASSET_KEY_PREFIX: 'builds/testbuild' } },

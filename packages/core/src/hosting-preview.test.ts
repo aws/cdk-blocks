@@ -421,6 +421,16 @@ describe('Hosting with HostingPresets.preview', () => {
 
     Template.fromStack(stack).resourceCountIs('AWS::ApiGatewayV2::Api', 1);
   });
+
+  it('without a preset, the same app deploys the CloudFront door', () => {
+    createSpaBuildOutput(tmpDir);
+    const stack = newStack('ProductionPreset');
+    new Hosting(stack, 'Hosting', { ...HostingPresets.production, root: tmpDir, api: MOCK_API });
+
+    const t = Template.fromStack(stack);
+    t.resourceCountIs('AWS::CloudFront::Distribution', 1);
+    t.resourceCountIs('AWS::ApiGatewayV2::Api', 0);
+  });
 });
 
 /** The template's AWS CLI layers, split by whether a Lambda function references them. */
@@ -466,6 +476,13 @@ describe('AWS CLI layers: only an in-place (preview) build drops the unused ones
     // One layer per upload: the shared handler uses one, the others stay in the template.
     assert.ok(unused.length > 0, `expected the default build to keep its unused layers (used: ${used.join(', ')})`);
     assert.strictEqual(used.length + unused.length, Object.keys(t.findResources('Custom::CDKBucketDeployment')).length);
+  });
+
+  it('HostingPresets.production keeps every layer too', () => {
+    createSpaBuildOutput(tmpDir);
+    const stack = newStack('LayersProduction');
+    new Hosting(stack, 'Hosting', { ...HostingPresets.production, root: tmpDir, api: MOCK_API });
+    assert.ok(awsCliLayers(Template.fromStack(stack)).unused.length > 0);
   });
 
   it("buildId: 'fixed' behind the ALB (no preset) also drops them", () => {

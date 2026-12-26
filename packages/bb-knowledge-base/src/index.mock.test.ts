@@ -163,6 +163,15 @@ test('unrelated query returns empty array', async () => {
 
 // ── Subfolder → folder metadata ────────────────────────────────────────────
 
+test('faq files get folder metadata "faq"', async () => {
+	const kb = new KnowledgeBase({ id: 'test' }, 'kb', { source: 'test-knowledge-tmp' });
+	const results = await kb.retrieve('password reset');
+
+	const faqResult = results.find((r) => r.source.includes('faq/'));
+	assert.ok(faqResult, 'should have result from faq folder');
+	assert.strictEqual(faqResult.metadata.folder, 'faq', 'folder metadata should be "faq"');
+});
+
 test('nested subfolder gets first-level folder as folder metadata', async () => {
 	const kb = new KnowledgeBase({ id: 'test' }, 'kb', { source: 'test-knowledge-tmp' });
 	const results = await kb.retrieve('API authentication OAuth');
@@ -454,6 +463,14 @@ test('multiple metadata filters use AND semantics', async () => {
 		},
 	});
 	assert.strictEqual(noResults.length, 0, 'AND of impossible filter should return empty');
+});
+
+// ── maxResults upper bound clamped ─────────────────────────────────────────
+
+test('maxResults clamped to maximum 100', async () => {
+	const kb = new KnowledgeBase({ id: 'test' }, 'clamp', { source: 'test-knowledge-tmp' });
+	const results = await kb.retrieve('the', { maxResults: 500 });
+	assert.ok(results.length <= 100);
 });
 
 // ── Concurrent retrieve calls ──────────────────────────────────────────────
