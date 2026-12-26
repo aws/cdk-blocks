@@ -201,6 +201,10 @@ describe('orphaned baselines fail synth (BlocksStack)', () => {
 		assert.match(synthError(app) ?? '', /cannot be read/);
 	});
 
+	test('the format version is 1', () => {
+		assert.strictEqual(BASELINE_FORMAT_VERSION, 1);
+	});
+
 	test('an unclaimed guarded baseline is checked the same with `version: 1` or with no version (written before the field)', async () => {
 		for (const body of [{ version: 1, removalGuard: GUARD }, { removalGuard: GUARD }]) {
 			const handler = appHandlerPath();

@@ -8,6 +8,7 @@ import type { ApiMethod, DiscoveredBlock } from '../contract/v1.js';
 import {
 	type JsonSchema,
 	type RpcMethod,
+	SEED_NOTICE,
 	type SpecFileReader,
 	buildRpcMethodCatalogue,
 	deriveSeed,
@@ -135,6 +136,10 @@ describe('a spec covering the discovered methods', () => {
 			schema: { type: 'object', title: 'Post' },
 			type: 'Post',
 		});
+	});
+
+	it('labels seeds as starting points rather than defaults', () => {
+		assert.match(SEED_NOTICE, /not defaults/);
 	});
 });
 
@@ -600,6 +605,12 @@ describe('a namespace the spec declares and the source scan cannot see', () => {
 			['getAuthState', 'setAuthState'],
 		);
 		for (const method of authApi?.methods ?? []) assert.strictEqual(method.origin, 'spec-only');
+	});
+
+	it('carries no blockFullId, rather than inventing an attribution', async () => {
+		const catalogue = await build();
+		const authApi = catalogue.namespaces.find((entry) => entry.namespace === 'authApi');
+		assert.strictEqual(authApi?.blockFullId, undefined);
 	});
 
 	it('keeps the spec-derived parameter names, which are the point of listing it', async () => {

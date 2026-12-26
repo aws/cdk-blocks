@@ -115,6 +115,7 @@ const putCases: PutCase[] = [
 	{ label: 'a circular object with a schema', schema: true, value: circular, error: SecretErrors.ValidationFailed },
 	{ label: 'exactly 65,536 bytes', value: 'a'.repeat(65_536), error: null },
 	{ label: '65,537 bytes', value: 'a'.repeat(65_537), error: SecretErrors.ValidationFailed },
+	{ label: 'a 70 KB value', value: 'a'.repeat(70 * 1024), error: SecretErrors.ValidationFailed },
 	// 21,846 three-byte characters: under the character cap, over the byte cap.
 	{ label: '65,538 bytes in 21,846 characters', value: '€'.repeat(21_846), error: SecretErrors.ValidationFailed },
 	// JSON adds two quote bytes, so a 65,535-character string is 65,537 bytes stored.

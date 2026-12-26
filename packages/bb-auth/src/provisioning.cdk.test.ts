@@ -26,6 +26,7 @@ import {
 	diffIdentity,
 	expectedAuthIdentity,
 	expectedConfigKeys,
+	LEGACY_SESSIONS_LOGICAL_ID,
 	SESSION_STORE_TABLE_PATH,
 	type SynthesizedAuth,
 	sessionStoreIdOf,
@@ -120,6 +121,12 @@ const removalWarnings = (s: SynthesizedAuth) =>
 	s.warnings.filter((w) => w.message.includes('@aws-cdk-blocks/bb-auth:RemovalPolicyUnset'));
 
 describe('Auth — conditional provisioning', () => {
+	test('default: pool, client and session-secret keep the AuthCognito identity; the session store is the new table', () => {
+		const { identity } = synth(CONFIGS.default);
+		assert.deepStrictEqual(diffIdentity(expectedAuthIdentity(FIXTURE_DEFAULT, identity), identity), []);
+		assert.strictEqual(identity.resources[LEGACY_SESSIONS_LOGICAL_ID], undefined);
+	});
+
 	describe("store: 'builtin' (direct OIDC only): no Cognito resources at all", () => {
 		test('synthesizes no AWS::Cognito::* resource (not even the declared groups)', () => {
 			assert.deepStrictEqual(cognitoResources(synth(CONFIGS.directOnly).template), []);
@@ -319,6 +326,10 @@ describe('Auth — pool durability follows the stack defaults', () => {
 			assert.strictEqual(table.Properties?.DeletionProtectionEnabled, true);
 		});
 
+		test('removalPolicy unset → does not warn (the pool is retained)', () => {
+			assert.deepStrictEqual(removalWarnings(synth(CONFIGS.default, 'production')), []);
+		});
+
 		// A template's configuration, unchanged: no warning of any id (D-033).
 		test('the default Auth synthesizes without any warning, on the production preset and in a sandbox', () => {
 			const production = synthIdentity(CONFIGS.default, 'production', [], 'secrets-manager');
@@ -370,6 +381,13 @@ describe('the native app client writes only what end users may set', () => {
 
 	test('default: every standard attribute except the `*_verified` flags', () => {
 		assert.deepStrictEqual(clientOf(synth(CONFIGS.default).template).Properties?.WriteAttributes, STANDARD);
+	});
+
+	test('declared custom attributes are writable unless `userWritable: false`', () => {
+		const s = synth(
+			"new Auth(stack, 'auth', { users: { attributes: [{ name: 'team' }, { name: 'role', userWritable: false }] } })",
+		);
+		assert.deepStrictEqual(clientOf(s.template).Properties?.WriteAttributes, [...STANDARD, 'custom:team'].sort());
 	});
 
 	// The block's client in an existing pool lists the declared custom attributes too, so each

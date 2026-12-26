@@ -109,6 +109,14 @@ void describe('MonitoringConstruct', () => {
   // ---- Enabled path: topic provisioning ----
 
   void describe('SNS topic provisioning when enabled', () => {
+    void it('creates an SNS topic when none is supplied', () => {
+      const stack = createStack();
+      new MonitoringConstruct(stack, 'Monitoring', { enabled: true });
+      const template = Template.fromStack(stack);
+
+      template.resourceCountIs('AWS::SNS::Topic', 1);
+    });
+
     void it('applies provided subscriptions to the auto-created topic', () => {
       const stack = createStack();
       new MonitoringConstruct(stack, 'Monitoring', {
@@ -261,6 +269,26 @@ void describe('MonitoringConstruct', () => {
         ComparisonOperator: 'GreaterThanOrEqualToThreshold',
         TreatMissingData: 'notBreaching',
       });
+    });
+
+    // Issue #481: off-region, the CloudFront alarm is deferred to a
+    // us-east-1 support stack by the parent instead of created here.
+    void it('is deferred (not created locally) when createCloudFrontAlarmLocally is false', () => {
+      const stack = createStack();
+      const m = new MonitoringConstruct(stack, 'Monitoring', {
+        enabled: true,
+        distribution: newDistribution(stack),
+        createCloudFrontAlarmLocally: false,
+      });
+      const template = Template.fromStack(stack);
+
+      assert.strictEqual(m.cloudFrontAlarmDeferred, true);
+      // No AWS/CloudFront alarm was created in this (regional) stack.
+      template.resourcePropertiesCountIs(
+        'AWS::CloudWatch::Alarm',
+        Match.objectLike({ Namespace: 'AWS/CloudFront' }),
+        0,
+      );
     });
 
     void it('still creates the regional alarms (SSR/image/DLQ) when the CF alarm is deferred', () => {

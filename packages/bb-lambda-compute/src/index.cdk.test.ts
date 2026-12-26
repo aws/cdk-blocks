@@ -103,6 +103,25 @@ describe('LambdaCompute', () => {
 		assert.strictEqual(blocksFns.length, 1, 'the compute function runs on the shared role');
 	});
 
+	test('the function assumes the shared execution role', () => {
+		const { stack, parent } = setup('LambdaComputeRole');
+
+		const compute = new LambdaCompute(parent, 'extra');
+
+		// The compute resolves the same shared role the owner exposes.
+		assert.strictEqual(compute.executionRole, stack.executionRole);
+
+		const template = Template.fromStack(stack);
+		const roles = template.findResources('AWS::IAM::Role');
+		const blocksRoleId = Object.keys(roles).find((k) => k.includes('BlocksRole'));
+		assert.ok(blocksRoleId, 'expected the shared BlocksRole');
+		const fns = template.findResources('AWS::Lambda::Function');
+		const onSharedRole = Object.values(fns).filter(
+			(fn: any) => fn.Properties?.Role?.['Fn::GetAtt']?.[0] === blocksRoleId,
+		);
+		assert.strictEqual(onSharedRole.length, 1, 'the compute function should assume the shared BlocksRole');
+	});
+
 	test('multiple computes under one owner get distinct construct paths', () => {
 		const { stack, parent } = setup('LambdaComputeMultiple');
 
@@ -326,6 +345,20 @@ describe('LambdaCompute logRetention prop', () => {
 		template.hasResourceProperties('AWS::Logs::LogGroup', { RetentionInDays: 30 });
 		// Still exactly one group — the prop configures the compute's owned group.
 		template.resourceCountIs('AWS::Logs::LogGroup', 1);
+	});
+
+	test('falls back to the stack-wide default retention when the prop is omitted', () => {
+		const { stack, parent } = setup('LambdaComputeRetentionDefault', BlocksPresets.production);
+		new LambdaCompute(parent, 'extra');
+		// No prop → the group keeps the production default (365).
+		Template.fromStack(stack).hasResourceProperties('AWS::Logs::LogGroup', { RetentionInDays: 365 });
+	});
+
+	test('the prop wins over the stack-wide default', () => {
+		const { stack, parent } = setup('LambdaComputeRetentionOverride', BlocksPresets.production);
+		new LambdaCompute(parent, 'extra', { logRetention: RetentionDays.ONE_WEEK });
+		// Production default is 365; the prop narrows it to 7.
+		Template.fromStack(stack).hasResourceProperties('AWS::Logs::LogGroup', { RetentionInDays: 7 });
 	});
 });
 

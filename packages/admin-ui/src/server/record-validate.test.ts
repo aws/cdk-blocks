@@ -204,6 +204,8 @@ describe('depth rejection', () => {
 		}
 		const item = { id: 'a1', deep: value };
 		const error = rejection(item);
+		assert.ok(error instanceof RecordValidationError, 'an ordinary validation error');
+		assert.ok(!(error instanceof RangeError), 'not a RangeError escaping as a 500');
 		assert.match(error.message, new RegExp(`more than ${MAX_DEPTH} levels deep`));
 	});
 

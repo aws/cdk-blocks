@@ -304,6 +304,15 @@ describe("dot-folder-guard verify-dot-folder", () => {
 		assert.match(output, /3 reference\(s\)/);
 	});
 
+	void it("keeps the Kotlin client's own storage directory exempt", (t) => {
+		const dir = repo(t, {
+			"native/kotlin/runtime/src/jvmMain/S.kt": 'const val D = ".blocks"\n',
+			"native/kotlin/README.md": "Files under `~/.blocks/<applicationId>`.\n",
+		});
+		const { code, output } = run(dir);
+		assert.equal(code, 0, output);
+	});
+
 	void it("catches a trailing dot in prose but not an extension or a wrapped property read", (t) => {
 		// `~/.blocks.` ending a sentence is where a stale reference survives a
 		// rename. `.blocks.dart` is the Dart codegen's output extension, and a

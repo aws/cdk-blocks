@@ -93,6 +93,20 @@ describe('AWS session lookup (unexpired access token)', () => {
 		assert.deepStrictEqual(h.sessionWrites, []);
 	});
 
+	test('a disabled or deleted user is not seen until the access token expires (added for Auth)', async () => {
+		// requireAuth makes no per-request liveness call: with an unexpired access
+		// token the session is served from the record whatever Cognito would say.
+		// The user is detected at the next refresh (see "a rejected refresh" below).
+		const h = makeAwsAuth();
+		const b = new Browser();
+		await signInAs(h, b, 'alice');
+		h.on('GetUserCommand', () => {
+			throw cognitoError('NotAuthorizedException', 'User is disabled.');
+		});
+		assert.strictEqual((await b.request((ctx) => h.auth.requireAuth(ctx))).username, 'alice');
+		assert.deepStrictEqual(h.sent, [], 'no Cognito call on a guarded request');
+	});
+
 	test('a cookie whose record is gone → signed out and the cookie is cleared', async () => {
 		const h = makeAwsAuth();
 		const b = new Browser();
@@ -349,6 +363,17 @@ describe('AWS session refresh (expired access token)', () => {
 		assert.strictEqual(await b.request((ctx) => h.auth.getCurrentUser(ctx)), null);
 		assert.deepStrictEqual(h.sent, []);
 		assert.strictEqual(b.jar.get(h.cookieName), undefined);
+	});
+
+	test('requireAuth after a rejected refresh → 401 NotAuthenticatedException', async () => {
+		const { h, b } = await signedInWithExpiredAccess();
+		h.on('GetTokensFromRefreshTokenCommand', () => {
+			throw cognitoError('NotAuthorizedException', 'Refresh Token has expired');
+		});
+		await assert.rejects(
+			() => b.request((ctx) => h.auth.requireAuth(ctx)),
+			(e: Error & { status?: number }) => e.status === 401 && isBlocksError(e, AuthErrors.NotAuthenticated),
+		);
 	});
 
 	test('token-bearing calls refresh first, then use the NEW access token', async () => {

@@ -57,6 +57,9 @@ const INCORRECT = {
 	retriable: false,
 };
 
+/** Cognito's own answer for a wrong confirmation code. */
+const wrongCode = () => cognitoError('CodeMismatchException', 'Invalid verification code provided, please try again.');
+
 async function rejection(p: Promise<unknown>): Promise<unknown> {
 	return p.then(
 		() => assert.fail('expected rejection'),
@@ -235,6 +238,42 @@ describe('AWS enumeration: password reset and code resend always succeed', () =>
 	});
 });
 
+describe('AWS enumeration: confirm-code flows answer an unknown user like a wrong code', () => {
+	const flows: Array<{
+		label: string;
+		command: string;
+		run: (h: ReturnType<typeof makeAwsAuth>) => Promise<unknown>;
+	}> = [
+		{ label: 'confirmSignUp', command: 'ConfirmSignUpCommand', run: (h) => h.auth.confirmSignUp('x', '000000') },
+		{
+			label: 'confirmResetPassword',
+			command: 'ConfirmForgotPasswordCommand',
+			run: (h) => h.auth.confirmResetPassword('x', '000000', 'NewPassword!1'),
+		},
+	];
+
+	for (const flow of flows) {
+		test(`${flow.label}: unknown user ≡ wrong code`, async () => {
+			const views: string[] = [];
+			for (const err of [wrongCode, () => cognitoError('UserNotFoundException', 'User does not exist.')]) {
+				const h = makeAwsAuth();
+				h.on(flow.command, () => {
+					throw err();
+				});
+				const e = await rejection(flow.run(h));
+				views.push(JSON.stringify(wireView(e)));
+			}
+			assert.strictEqual(views[0], views[1]);
+			assert.deepStrictEqual(JSON.parse(views[1]), {
+				code: 400,
+				message: 'Invalid verification code provided, please try again.',
+				name: AuthErrors.CodeMismatch,
+				retriable: true,
+			});
+		});
+	}
+});
+
 describe('AWS enumeration: admin.* is inside the trust boundary', () => {
 	test('admin calls still report UserNotFoundException', async () => {
 		const h = makeAwsAuth({ admin: {} });
@@ -276,6 +315,10 @@ const ALREADY_CONFIRMED_RESEND = 'User is already confirmed.';
 /** Everything a client can observe of a rejection: the wire fields plus the serialized body. */
 function observedOf(e: unknown): string {
 	return `${JSON.stringify(wireView(e))}|${JSON.stringify(e)}`;
+}
+
+async function observed(p: Promise<unknown>): Promise<string> {
+	return observedOf(await rejection(p));
 }
 
 const WRONG_CODE_WIRE = {
@@ -506,3 +549,21 @@ describe('a withheld answer is logged at warn, without the username', () => {
 	});
 });
 
+describe('AWS enumeration: sign-in needs no extra masking', () => {
+	test('an unconfirmed user with a wrong password looks like any other credential failure', async () => {
+		const seen = new Set<string>();
+		const answers = [
+			...Object.values(SIGN_IN_FAILURES),
+			// Cognito checks the password before the confirmation status.
+			() => cognitoError('NotAuthorizedException', 'Incorrect username or password.'),
+		];
+		for (const err of answers) {
+			const h = makeAwsAuth();
+			h.on('InitiateAuthCommand', () => {
+				throw err();
+			});
+			seen.add(await observed(new Browser().request((ctx) => h.auth.signIn(EMAIL, 'wrong', ctx))));
+		}
+		assert.strictEqual(seen.size, 1);
+	});
+});

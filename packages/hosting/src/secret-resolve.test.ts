@@ -38,6 +38,15 @@ void describe('assertMarkersExistAtSynth() — deploy-time existence check', () 
 		}
 	});
 
+	void it('resolves when every marker exists', async () => {
+		_setSynthExistsChecker(async () => {}); // exists
+		try {
+			await assert.doesNotReject(assertMarkersExistAtSynth([secret('A'), config('B')]));
+		} finally {
+			_setSynthExistsChecker(null);
+		}
+	});
+
 	void it('never fetches the value — the checker gets a locator + store, not the value', async () => {
 		const seen: Array<{ locator: string; store: string }> = [];
 		_setSynthExistsChecker(async (locator, store) => {

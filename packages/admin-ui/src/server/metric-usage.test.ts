@@ -119,6 +119,10 @@ describe('estimateCost', () => {
 		assert.equal(estimate.usd, (3 / 1000) * 0.01);
 	});
 
+	it('never claims a free tier, because GetMetricData has none', () => {
+		assert.equal(estimateCost(buildMetricQueries([target()], STACK_REGION)).alwaysCharged, true);
+	});
+
 	it('bills five statistics of one metric as a single metric request', () => {
 		// The billed unit is a metric, not a statistic: up to five statistics of
 		// one metric count once. Five queries for ONE metric must therefore cost
@@ -328,6 +332,11 @@ describe('batchQueries', () => {
 describe('toGetMetricDataInput', () => {
 	const start = new Date('2026-10-07T00:00:00Z');
 	const end = new Date('2026-10-07T12:00:00Z');
+
+	it('scans ascending so pagination truncates the oldest data, not the newest', () => {
+		const input = toGetMetricDataInput(buildMetricQueries([target()], STACK_REGION), start, end, 300);
+		assert.equal(input.ScanBy, 'TimestampAscending');
+	});
 
 	it('carries namespace, dimensions, stat and period into the request', () => {
 		const queries = buildMetricQueries([REST_API_TARGET], STACK_REGION);

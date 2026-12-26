@@ -731,12 +731,36 @@ describe("validate-structure: native changesets", () => {
 });
 
 describe("validate-structure: empty changesets", () => {
+	// `changeset add --empty` writes "---\n---\n": a frontmatter block with no lines.
+	it("passes an empty native changeset", (t) => {
+		const dir = baseRepo(t);
+		commitPr(dir, {
+			"native/kotlin/package.json": pkgJson("aws-blocks-kotlin"),
+			"native/kotlin/.changeset/empty.md": "---\n---\n",
+		});
+
+		const { status, output } = guard(dir, "validate-structure");
+		assert.equal(status, 0, output);
+	});
+
 	it("passes an empty root changeset", (t) => {
 		const dir = baseRepo(t);
 		commitPr(dir, { ".changeset/empty.md": "---\n---\n" });
 
 		const { status, output } = guard(dir, "validate-structure");
 		assert.equal(status, 0, output);
+	});
+
+	it("still fails a changeset with no frontmatter", (t) => {
+		const dir = baseRepo(t);
+		commitPr(dir, {
+			"native/kotlin/package.json": pkgJson("aws-blocks-kotlin"),
+			"native/kotlin/.changeset/bare.md": "Generated clients now retry on 503.\n",
+		});
+
+		const { status, output } = guard(dir, "validate-structure");
+		assert.equal(status, 1, output);
+		assert.match(output, /bare\.md: missing or malformed frontmatter/);
 	});
 });
 

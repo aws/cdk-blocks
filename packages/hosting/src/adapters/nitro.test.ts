@@ -653,6 +653,14 @@ void describe('nitroAdapter — preset + feature validation', () => {
     assert.strictEqual(manifest.compute.default?.entrypoint, 'index.mjs');
   });
 
+  void it('accepts node-server', () => {
+    writeMinimalNitroOutput(tmpDir, { nitroJson: { preset: 'node-server' } });
+    writePackageJson(tmpDir);
+    assert.doesNotThrow(() =>
+      nitroAdapter({ projectDir: tmpDir, skipBuild: true }),
+    );
+  });
+
   void it('warns (does not throw) on experimental.websocket: true (Nitro 2.x key)', () => {
     writeMinimalNitroOutput(tmpDir, {
       nitroJson: {

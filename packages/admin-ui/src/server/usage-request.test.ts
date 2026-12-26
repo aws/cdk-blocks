@@ -29,6 +29,11 @@ describe('usage route: range', () => {
 		assert.equal(parseRangeMinutes(null), DEFAULT_RANGE_MINUTES);
 	});
 
+	it('accepts a valid window', () => {
+		assert.equal(parseRangeMinutes('60'), 60);
+		assert.equal(parseRangeMinutes('1440'), 1440);
+	});
+
 	it('falls back to the default rather than failing the request', () => {
 		// A bad window is a presentation mistake, not a money one: the estimate
 		// depends on the metric COUNT, not on the time range.

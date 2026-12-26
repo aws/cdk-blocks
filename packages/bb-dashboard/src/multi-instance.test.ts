@@ -14,6 +14,7 @@
 import * as assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { type BlocksContext, clearRouteRegistry, getRegisteredRoutes, Scope } from '@aws-cdk-blocks/core';
+import { resolveConfig } from './widgets.js';
 
 const REGION = 'eu-central-1';
 
@@ -86,6 +87,21 @@ describe('several Dashboards on the AWS runtime', () => {
 			assert.deepEqual(await hit(path), { status: 302, location: expected }, `GET ${path}`);
 		}
 		assert.equal(new Set(dashboards.map(({ dash }) => dash.url)).size, dashboards.length, 'urls are distinct');
+	});
+
+	it('dashboardName matches the name the CDK layer deploys', async () => {
+		const { Dashboard } = await import('./index.aws.js');
+		const app = new Scope('app');
+		const plain = new Dashboard(app, 'main', { routePath: false });
+		const named = new Dashboard(app, 'named', { routePath: false, dashboardName: 'my.ops/board' });
+
+		assert.equal(plain.dashboardName, resolveConfig('main', undefined, plain.fullId).dashboardName);
+		assert.equal(plain.dashboardName, 'app-main');
+		assert.equal(
+			named.dashboardName,
+			resolveConfig('named', { dashboardName: 'my.ops/board' }, named.fullId).dashboardName,
+		);
+		assert.equal(named.url, consoleUrl('my-ops-board'));
 	});
 
 	it('falls back to AWS_DEFAULT_REGION when AWS_REGION is not set', async () => {

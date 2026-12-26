@@ -637,6 +637,29 @@ describe('serveHttp — listener', { timeout: 30_000 }, () => {
     }
   });
 
+  it('rejects a chunked body that grows past the limit with 413', async () => {
+    const server = await start({ maxBodyBytes: 16 });
+    try {
+      const reply = await new Promise<Reply>((resolve, reject) => {
+        const req = http.request(
+          { host: '127.0.0.1', port: server.port, method: 'POST', path: '/echo-body', agent: false },
+          (res) => {
+            const chunks: Buffer[] = [];
+            res.on('data', (c: Buffer) => chunks.push(c));
+            res.on('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks).toString() }));
+          },
+        );
+        req.on('error', reject);
+        req.write('x'.repeat(10));
+        req.write('x'.repeat(10));
+        req.end();
+      });
+      assert.strictEqual(reply.status, 413);
+    } finally {
+      await server.close();
+    }
+  });
+
   for (const chunked of [false, true]) {
     const framing = chunked ? 'a chunked body' : 'a body with a Content-Length';
     for (const [size, status] of [[16, 200], [17, 413]] as const) {

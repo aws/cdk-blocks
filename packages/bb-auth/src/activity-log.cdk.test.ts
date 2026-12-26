@@ -167,6 +167,26 @@ describe('activityLog: turning it on for a deployed pool is an in-place update',
 });
 
 describe('activityLog: turning it off again', () => {
+	const on = synthIdentity(ON, 'sandbox');
+	const off = synthIdentity("new Auth(stack, 'auth', { featurePlan: 'plus' })", 'sandbox');
+
+	test('the pool template is the one it had before it was turned on: no UserPoolAddOns, nothing else changed', () => {
+		const a = { ...(only(on, 'AWS::Cognito::UserPool').Properties ?? {}) };
+		const b = { ...(only(off, 'AWS::Cognito::UserPool').Properties ?? {}) };
+		assert.ok('UserPoolAddOns' in a);
+		assert.ok(!('UserPoolAddOns' in b), 'turned off, the template says nothing about threat protection');
+		delete a.UserPoolAddOns;
+		assert.deepStrictEqual(b, a);
+	});
+
+	test('only the log group and its delivery leave the template', () => {
+		const lines = diffIdentity(on.identity, off.identity);
+		assert.ok(
+			lines.length > 0 && lines.every((l) => l.startsWith('- REMOVED') && /activity-log/.test(l)),
+			lines.join('\n'),
+		);
+	});
+
 	test('under the production preset the retained group leaves the template but stays in the account', () => {
 		const prod = synthIdentity(ON, 'production');
 		assert.strictEqual(activityGroup(prod).DeletionPolicy, 'Retain');

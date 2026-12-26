@@ -108,6 +108,11 @@ test('deriveBucketName: shortens the L52 production-synth name to a valid S3 nam
 	assert.strictEqual(name, 'bb-test-prod-default-sandboxdevuser-bzhqra-test-app-pr-16dd5d8c');
 });
 
+test('deriveBucketName: over-limit names are deterministic', () => {
+	const fullId = `app-${'x'.repeat(80)}-uploads`;
+	assert.strictEqual(deriveBucketName(fullId), deriveBucketName(fullId));
+});
+
 test('deriveBucketName: distinct over-limit names sharing a long prefix stay distinct', () => {
 	const prefix = `app-${'x'.repeat(70)}`;
 	const a = deriveBucketName(`${prefix}-uploads`);

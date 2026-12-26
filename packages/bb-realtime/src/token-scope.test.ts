@@ -41,6 +41,20 @@ describe('Token scope isolation: connect tokens cannot subscribe to channels', (
 		assert.strictEqual(result, null, 'connect token must NOT authorize channel subscriptions');
 	});
 
+	it('connect token should not validate for any sub-channel', () => {
+		const connectToken = mintConnectToken(INSTANCE_PREFIX, SECRET);
+		// Try several channels under the instance prefix
+		const channels = [
+			`${INSTANCE_PREFIX}/events/room-1`,
+			`${INSTANCE_PREFIX}/notifications/user-123`,
+			`${INSTANCE_PREFIX}/cursors/doc-456`,
+		];
+		for (const ch of channels) {
+			const result = validateChannelToken(connectToken, SECRET, ch);
+			assert.strictEqual(result, null, `connect token must NOT authorize ${ch}`);
+		}
+	});
+
 	it('channel token works as a connect token (no requestedChannel)', () => {
 		const channelToken = mintChannelToken(CHANNEL, SECRET);
 		// When validating for connection (no requestedChannel), any valid token

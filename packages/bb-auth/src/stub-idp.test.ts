@@ -228,6 +228,17 @@ describe("stub IdP — store: 'builtin', end to end on the mock", () => {
 		await assert.rejects(auth.requireRole(b.context(server.origin), 'admin'), { status: 403 });
 	});
 
+	test('redirectPath round-trips through the pending cookie', async () => {
+		makeStubAuth();
+		const b = new TestBrowser();
+		const landing = await signInThroughPicker(
+			b,
+			'u-1',
+			'/cdk-blocks/auth/signin/corp?redirectPath=%2Fdashboard%3Ftab%3D2',
+		);
+		assert.strictEqual(landing.headers.get('location'), '/dashboard?tab=2');
+	});
+
 	test('the sign-in route refuses a redirectPath a browser would resolve to another origin', async () => {
 		makeStubAuth();
 		const b = new TestBrowser();

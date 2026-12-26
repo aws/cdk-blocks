@@ -21,6 +21,10 @@ import {
   generateSkewProtectionViewerRequestCode,
   generateSkewProtectionViewerResponseCode,
 } from './skew_protection.js';
+import {
+  buildKvsEntries,
+  generateKvsRouterRequestCode,
+} from './kvs_router.js';
 
 // ---- Test helpers ----
 
@@ -379,6 +383,31 @@ void describe('Skew Protection — CdnConstruct Integration', () => {
       });
     });
 
+    void it('attaches both functions to the default behavior', () => {
+      const stack = createStack();
+      const bucket = new Bucket(stack, 'Bucket');
+      const policy = createSecurityHeadersPolicy(stack, 'SH', {});
+
+      new CdnConstruct(stack, 'Cdn', {
+        bucket,
+        manifest: spaManifest,
+        securityHeadersPolicy: policy,
+        skewProtection: { enabled: true },
+      });
+
+      const template = Template.fromStack(stack);
+      template.hasResourceProperties('AWS::CloudFront::Distribution', {
+        DistributionConfig: Match.objectLike({
+          DefaultCacheBehavior: Match.objectLike({
+            FunctionAssociations: Match.arrayWith([
+              Match.objectLike({ EventType: 'viewer-request' }),
+              Match.objectLike({ EventType: 'viewer-response' }),
+            ]),
+          }),
+        }),
+      });
+    });
+
     void it('uses custom maxAge in cookie', () => {
       const stack = createStack();
       const bucket = new Bucket(stack, 'Bucket');
@@ -492,6 +521,28 @@ void describe('Skew Protection — CdnConstruct Integration', () => {
       });
     });
 
+    void it('attaches skew protection viewer-request to static behaviors', () => {
+      const stack = createStack();
+      const bucket = new Bucket(stack, 'Bucket');
+      const policy = createSecurityHeadersPolicy(stack, 'SH', {});
+      const { fn, fnUrl } = createSsrFunction(stack);
+
+      new CdnConstruct(stack, 'Cdn', {
+        bucket,
+        manifest: ssrManifest,
+        securityHeadersPolicy: policy,
+        computeFunctionUrls: new Map([['default', fnUrl]]),
+        computeFunctions: new Map([['default', fn]]),
+        skewProtection: { enabled: true },
+      });
+
+      const template = Template.fromStack(stack);
+      // Static behavior should have the skew protection function
+      template.hasResourceProperties('AWS::CloudFront::Function', {
+        FunctionCode: Match.stringLikeRegexp('__dpl'),
+      });
+    });
+
     void it('creates exactly 2 KVS-associated router functions (KvsRouterRequest + KvsRouterResponse)', () => {
       const stack = createStack();
       const bucket = new Bucket(stack, 'Bucket');
@@ -560,6 +611,34 @@ void describe('Skew Protection — CdnConstruct Integration', () => {
         Entries: Match.stringLikeRegexp('/old'),
       });
 
+      const entries = buildKvsEntries({
+        manifest: manifestWithRedirects,
+        buildId: 'test-spa-1',
+        hasServer: false,
+        hasImage: false,
+      });
+      const redirectJson = Object.entries(entries)
+        .filter(([k]) => /^d\d+$/.test(k))
+        .map(([, v]) => v)
+        .join('');
+      assert.match(redirectJson, /\/old/);
+      assert.match(redirectJson, /\/new/);
+      assert.match(redirectJson, /301/);
+    });
+
+    void it('the router request function evaluates redirects before the build-id cookie read', () => {
+      // Ordering is now a property of the (build-independent) router function:
+      // it scans redirect chunks before resolving the build-id from the __dpl
+      // cookie. Assert on the generated source ordering directly.
+      const code = generateKvsRouterRequestCode();
+      const redirectIdx = code.indexOf("getJson('d'");
+      const cookieIdx = code.indexOf("request.cookies['__dpl']");
+      assert.ok(redirectIdx >= 0, 'request function must read redirect chunks');
+      assert.ok(cookieIdx >= 0, 'request function must read the __dpl cookie');
+      assert.ok(
+        redirectIdx < cookieIdx,
+        'redirect evaluation must precede the build-id cookie read',
+      );
     });
   });
 });

@@ -146,6 +146,22 @@ describe('Dashboard against a real compute (synth)', () => {
 		assert.ok(!body.includes('🔍 Traces'), 'traces section suppressed by traces:false');
 	});
 
+	test('defaults to every compute in the app, resolved at finalize', async () => {
+		const stack = await makeStack('DashboardDefaultCompute');
+
+		// No `computes` option — the default selection is every compute in the
+		// app, resolved at finalize.
+		new Dashboard(stack, 'dashboard', { routePath: false });
+		finalizeDashboards(stack);
+
+		const template = Template.fromStack(stack);
+		template.resourceCountIs('AWS::CloudWatch::Dashboard', 1);
+
+		const body = dashboardBody(stack);
+		assert.ok(body.includes('🔧 DefaultCompute'), 'default compute section renders');
+		assert.ok(body.includes('📋 Logs'), 'its logs section renders (logs are always on)');
+	});
+
 	test('renders traces when the Dashboard is constructed BEFORE tracing is enabled (order-independent via finalize)', async () => {
 		const stack = await makeStack('DashboardBeforeTracer');
 		const compute = stack._defaultCompute as LambdaCompute;

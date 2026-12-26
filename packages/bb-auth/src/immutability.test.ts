@@ -101,6 +101,10 @@ describe('snapshotFromLive', () => {
 });
 
 describe('diffImmutables', () => {
+	test('identical → no violation', () => {
+		assert.deepStrictEqual(diffImmutables(base(), base()), []);
+	});
+
 	test('adding a custom attribute is permitted; removing or changing one is not', () => {
 		const added = snapshotFromTemplate({
 			...BASE_L1,

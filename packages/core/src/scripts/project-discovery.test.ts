@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, it } from 'node:test';
 
-import { isBlocksProject, resolveProject } from './project-discovery.js';
+import { PROJECT_MARKER, isBlocksProject, resolveProject } from './project-discovery.js';
 
 let tmpRoot: string | undefined;
 
@@ -37,6 +37,12 @@ function writePackageJson(dir: string, contents: string): void {
 afterEach(() => {
 	if (tmpRoot) rmSync(tmpRoot, { recursive: true, force: true });
 	tmpRoot = undefined;
+});
+
+describe('PROJECT_MARKER', () => {
+	it('is the cdk-blocks entry file', () => {
+		assert.strictEqual(PROJECT_MARKER, 'cdk-blocks/index.ts');
+	});
 });
 
 describe('isBlocksProject', () => {

@@ -174,6 +174,45 @@ describe('AWS (production) middleware: reconnect + resubscribe (PR1)', () => {
 		__resetConnectionsForTest();
 	});
 
+	it('production middleware auto-reconnects after an unexpected close (1006) with a retry cap', () => {
+		const client = hydrateClient();
+		// Giving up at the cap now rejects any in-flight established promise (see
+		// the dedicated give-up test below); swallow it so the deliberate
+		// rejection is not surfaced as an unhandled rejection. The socket-count
+		// assertions below are unchanged.
+		const sub = client.subscribe(() => {});
+		sub.established.catch(() => {});
+
+		const first = FakeWebSocket.instances[0];
+		assert.ok(first, 'a socket should be created on subscribe');
+		first.emitOpen();
+
+		// Server drops the connection abnormally (1006). The middleware must
+		// schedule a reconnect (open a new socket) rather than giving up.
+		first.emitServerClose(1006);
+		mock.timers.tick(60_000); // drain any backoff delay
+
+		assert.ok(
+			FakeWebSocket.instances.length >= 2,
+			`expected a reconnect socket after a 1006 close, saw ${FakeWebSocket.instances.length} socket(s)`,
+		);
+
+		// Every subsequent attempt also fails immediately; the middleware must
+		// stop after MAX_RECONNECT attempts and not spin forever.
+		for (let i = 0; i < MAX_RECONNECT + 5; i++) {
+			const latest = FakeWebSocket.instances[FakeWebSocket.instances.length - 1];
+			latest.emitServerClose(1006);
+			mock.timers.tick(60_000);
+		}
+
+		// 1 original + MAX_RECONNECT reconnect attempts, then it gives up.
+		assert.strictEqual(
+			FakeWebSocket.instances.length,
+			1 + MAX_RECONNECT,
+			`expected 1 original + ${MAX_RECONNECT} capped reconnects, saw ${FakeWebSocket.instances.length}`,
+		);
+	});
+
 	// Connect-token-expiry boundary: past the connect token's ~2h TTL the server
 	// rejects the $connect handshake, so a reconnect socket CLOSES WITHOUT EVER
 	// OPENING (no onopen, no resubscribe). This must not hang — the connection
@@ -357,6 +396,55 @@ describe('AWS (production) middleware: reconnect + resubscribe (PR1)', () => {
 			1 + MAX_RECONNECT,
 			`a flapping socket must still stop after ${MAX_RECONNECT} reconnects, saw ${FakeWebSocket.instances.length}`,
 		);
+	});
+
+	// (c) BLOCKING 2: a stale-token resubscribe error must be surfaced (not
+	// silently dropped) AND must not wedge onReconnect for the channels that DID
+	// resubscribe successfully.
+	it('stale token on resubscribe surfaces error and does not wedge onReconnect', () => {
+		const clientA = hydrateClientFor('my-app-rt/chat/room-A', 'token-A');
+		const clientB = hydrateClientFor('my-app-rt/chat/room-B', 'token-B');
+		const events: string[] = [];
+		// Callbacks live on channel A (the one that resubscribes cleanly). Handlers are
+		// keyed PER-CHANNEL, so A observes only its OWN lifecycle — the socket-drop
+		// disconnect — and NOT channel B's surfaced stale-token error.
+		clientA.subscribe({
+			onMessage: () => {},
+			onDisconnect: (reason) => {
+				events.push(`disc:${reason}`);
+			},
+			onReconnect: () => {
+				events.push('reconn');
+			},
+		});
+		clientB.subscribe(() => {});
+
+		const s0 = FakeWebSocket.instances[0];
+		s0.emitOpen();
+		s0.emitMessage({ type: 'subscribe_success', channel: 'my-app-rt/chat/room-A' });
+		s0.emitMessage({ type: 'subscribe_success', channel: 'my-app-rt/chat/room-B' });
+
+		// Drop → reconnect. The drop itself notifies onDisconnect once.
+		s0.emitServerClose(1006);
+		mock.timers.tick(60_000);
+
+		const s1 = FakeWebSocket.instances[1];
+		assert.ok(s1, 'middleware should reconnect');
+		s1.emitOpen();
+		// Channel A resubscribes cleanly; channel B's replayed token is stale.
+		s1.emitMessage({ type: 'subscribe_success', channel: 'my-app-rt/chat/room-A' });
+		s1.emitMessage({ type: 'error', channel: 'my-app-rt/chat/room-B', message: 'token expired' });
+
+		// Channel A's owner sees ONLY the socket-drop disconnect — NOT channel B's
+		// stale-token error, which is now routed per-channel to B's handlers only.
+		assert.strictEqual(
+			events.filter((e) => e === 'disc:error').length,
+			1,
+			'channel A observes only its own socket-drop disconnect, not sibling B\'s stale-token error',
+		);
+		// A's own onReconnect still fires: A re-confirmed, so it is not wedged by B's failure.
+		assert.ok(events.includes('reconn'), 'onReconnect must fire for the channel that resubscribed');
+		assert.strictEqual(events[events.length - 1], 'reconn', 'onReconnect fires after A re-confirms');
 	});
 
 	// (c') onReconnect must NOT fire when EVERY channel's resubscribe is rejected

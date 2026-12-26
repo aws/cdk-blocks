@@ -79,6 +79,24 @@ void describe('HostingError', () => {
     assert.strictEqual(error.resolution, 'Fix it');
   });
 
+  void it('has name "HostingError" when code is HostingError', () => {
+    const error = new HostingError('HostingError', {
+      message: 'test',
+      resolution: 'test',
+    });
+    assert.strictEqual(error.name, 'HostingError');
+  });
+
+  void it('is instanceof Error', () => {
+    const error = new HostingError('SomeCode', {
+      message: 'msg',
+      resolution: 'res',
+    });
+
+    assert.ok(error instanceof Error);
+    assert.ok(error instanceof HostingError);
+  });
+
   void it('has a proper stack trace', () => {
     const error = new HostingError('StackTraceTest', {
       message: 'has stack',

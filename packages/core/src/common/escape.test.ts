@@ -47,4 +47,8 @@ describe('escapeHtml', () => {
 		assert.equal(escapeHtml(42), '42');
 		assert.equal(escapeHtml(null), 'null');
 	});
+
+	it('is not reversible into markup by a second pass', () => {
+		assert.equal(escapeHtml(escapeHtml('<b>')), '&amp;lt;b&amp;gt;');
+	});
 });

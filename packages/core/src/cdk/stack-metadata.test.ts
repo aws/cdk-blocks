@@ -194,6 +194,19 @@ describe('addBlocksStackMetadata', () => {
 		assert.strictEqual(blocksValue(second), `1;core=${CORE_VERSION};mode=production;bb=Tracer;custom=0`);
 	});
 
+	test('preserves sibling AWSToolsMetrics keys', () => {
+		const app = new cdk.App();
+		const stack = new cdk.Stack(app, 'SiblingStack');
+		stack.templateOptions.metadata = { AWSToolsMetrics: { OtherTool: 'x' } };
+		addBlocksStackMetadata(stack);
+		recordBuildingBlock(new Construct(stack, 'a'), 'Metrics');
+
+		assert.deepStrictEqual(Template.fromStack(stack).toJSON().Metadata.AWSToolsMetrics, {
+			OtherTool: 'x',
+			AWSBlocks: `1;core=${CORE_VERSION};mode=production;bb=Metrics;custom=0`,
+		});
+	});
+
 	test('ignores blocks outside a stack', () => {
 		assert.doesNotThrow(() => recordBuildingBlock(new Construct(new cdk.App(), 'Loose'), 'KVStore'));
 	});

@@ -10,6 +10,25 @@ const STACK = 'my-stack';
 const STACK_RESOURCES_URL =
 	'https://us-east-1.console.aws.amazon.com/cloudformation/home?region=us-east-1#/stacks/resources?stackName=my-stack';
 
+/** Every mapped type, so the "no `undefined` anywhere" sweep cannot silently miss one. */
+const MAPPED_TYPES = [
+	'AWS::DynamoDB::Table',
+	'AWS::Lambda::Function',
+	'AWS::Cognito::UserPool',
+	'AWS::S3::Bucket',
+	'AWS::CloudFront::Distribution',
+	'AWS::ApiGateway::RestApi',
+	'AWS::ApiGatewayV2::Api',
+	'AWS::SQS::Queue',
+	'AWS::SNS::Topic',
+	'AWS::Logs::LogGroup',
+	'AWS::StepFunctions::StateMachine',
+	'AWS::Events::Rule',
+	'AWS::SecretsManager::Secret',
+	'AWS::SSM::Parameter',
+	'AWS::IAM::Role',
+];
+
 /** Asserts a direct link with an exact URL, so a route change fails loudly. */
 function assertDirect(link: ConsoleLink | undefined, url: string): void {
 	assert.ok(link, 'expected a link');
@@ -130,6 +149,16 @@ describe('consoleLink — direct links, one per mapped type', () => {
 });
 
 describe('consoleLink — encoding rules that are easy to break', () => {
+	it('URI-encodes an SQS queue URL into a single fragment segment', () => {
+		const queueUrl = 'https://sqs.eu-west-1.amazonaws.com/123456789012/orders.fifo';
+		const link = consoleLink('AWS::SQS::Queue', queueUrl, STACK, 'eu-west-1');
+		assert.ok(link);
+		assert.ok(link.url.endsWith(`#/queues/${encodeURIComponent(queueUrl)}`), link.url);
+		assert.ok(link.url.includes('https%3A%2F%2Fsqs.eu-west-1.amazonaws.com%2F123456789012%2Forders.fifo'));
+		// The queue URL's own scheme must not survive unencoded inside the fragment.
+		assert.ok(!link.url.includes('#/queues/https://'), 'queue URL must be encoded');
+	});
+
 	it('URI-encodes a hierarchical SSM parameter name, leaving no empty path segment', () => {
 		const link = consoleLink('AWS::SSM::Parameter', '/app/db/password', STACK, REGION);
 		assert.ok(link);
@@ -192,6 +221,10 @@ describe('consoleLink — fallbacks', () => {
 });
 
 describe('stackResourcesUrl', () => {
+	it('points at the stack Resources tab', () => {
+		assert.strictEqual(stackResourcesUrl(STACK, REGION), STACK_RESOURCES_URL);
+	});
+
 	it('encodes the stack name', () => {
 		assert.ok(stackResourcesUrl('my stack', REGION).endsWith('stackName=my%20stack'));
 	});
@@ -230,6 +263,20 @@ describe('friendlyType', () => {
 });
 
 describe('no output ever contains the substring "undefined"', () => {
+	it('holds for every mapped type, with and without a physical id', () => {
+		for (const type of MAPPED_TYPES) {
+			for (const id of ['some-id', undefined]) {
+				for (const stack of [STACK, undefined]) {
+					const link = consoleLink(type, id, stack, REGION);
+					if (link) {
+						assert.ok(!link.url.includes('undefined'), `${type}: ${link.url}`);
+					}
+				}
+			}
+			assert.ok(!friendlyType(type).includes('undefined'), type);
+		}
+	});
+
 	it('holds for an unmapped type and for the stack fallback', () => {
 		const link = consoleLink('AWS::EC2::Instance', undefined, STACK, REGION);
 		assert.ok(link);

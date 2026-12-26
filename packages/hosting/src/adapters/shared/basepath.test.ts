@@ -64,6 +64,10 @@ void describe('prependBasePath', () => {
     assert.strictEqual(prependBasePath('/app', ''), '/app/');
   });
 
+  void it('handles wildcard pattern', () => {
+    assert.strictEqual(prependBasePath('/app', '/*'), '/app/*');
+  });
+
   void it('handles nested basePath', () => {
     assert.strictEqual(prependBasePath('/foo/bar', '/baz'), '/foo/bar/baz');
   });
@@ -86,6 +90,11 @@ void describe('prependBasePath', () => {
       prependBasePath('/app', '/application/*'),
       '/app/application/*',
     );
+  });
+
+  void it('is idempotent: prepending twice equals prepending once', () => {
+    const once = prependBasePath('/app', '/foo/*');
+    assert.strictEqual(prependBasePath('/app', once), once);
   });
 
   // Slash normalization (edge 500 safety net) — the result never contains `//`.

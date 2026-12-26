@@ -6,6 +6,8 @@ import { describe, test } from 'node:test';
 import { ApiError } from '@aws-cdk-blocks/core';
 import { type AuthErrorName, AuthErrors, isAuthError, isAuthErrorName } from './errors.js';
 
+const canonicalNames: ReadonlySet<string> = new Set<string>(Object.values(AuthErrors));
+
 // ─── The old-name → canonical-name mapping table ─────────────────────────────
 //
 // Every error name the three existing auth BBs throw or export today, and the
@@ -237,6 +239,19 @@ const MAPPING: readonly MappingRow[] = [
 	},
 ];
 
+/** The only names allowed outside the vocabulary. Adding one is a deliberate decision. */
+const EXPECTED_EXCLUSIONS = [
+	'AuthOIDCConfigError',
+	'RelayConfigError',
+	'DuplicateProviderException',
+	'ResourceNotFoundException',
+	'AccessDeniedException',
+	'UnrecognizedClientException',
+	'InvalidSignatureException',
+	'ExpiredTokenException',
+	'CredentialsProviderError',
+];
+
 describe('AuthErrors', () => {
 	test('every value is unique', () => {
 		const values = Object.values(AuthErrors);
@@ -287,6 +302,31 @@ describe('isAuthErrorName', () => {
 });
 
 describe('old-name → canonical mapping table', () => {
+	test('every row maps to canonical AuthErrors members, or is a recorded exclusion', () => {
+		for (const row of MAPPING) {
+			const where = `${row.source} ${row.name}`;
+			if (row.change === 'excluded') {
+				assert.ok(EXPECTED_EXCLUSIONS.includes(row.name), `${where}: unexpected exclusion`);
+				assert.ok(row.reason.length > 0, `${where}: exclusion needs a reason`);
+				continue;
+			}
+			assert.ok(row.canonical.length > 0, `${where}: no canonical home`);
+			for (const name of row.canonical) assert.ok(canonicalNames.has(name), `${where}: ${name} is not canonical`);
+			if (row.change === 'unchanged') assert.deepStrictEqual(row.canonical, [row.name], where);
+			if (row.change === 'renamed') {
+				assert.strictEqual(row.canonical.length, 1, where);
+				assert.notStrictEqual(row.canonical[0], row.name, where);
+			}
+			if (row.change === 'split') assert.ok(row.canonical.length >= 2, `${where}: a split needs 2+ names`);
+		}
+		assert.deepStrictEqual(
+			MAPPING.filter((r) => r.change === 'excluded')
+				.map((r) => r.name)
+				.sort(),
+			[...EXPECTED_EXCLUSIONS].sort(),
+		);
+	});
+
 	test('Cognito keys and values carry over verbatim', () => {
 		const rows = MAPPING.filter((r) => r.source === 'AuthCognito' && r.change !== 'excluded');
 		assert.strictEqual(rows.length, 29);
@@ -296,4 +336,5 @@ describe('old-name → canonical mapping table', () => {
 			assert.strictEqual(canonical[1], row.name);
 		}
 	});
+
 });

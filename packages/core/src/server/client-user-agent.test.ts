@@ -94,6 +94,12 @@ describe('validateClientUserAgentToken', () => {
     assert.strictEqual(validateClientUserAgentToken(raw), undefined);
   });
 
+  test('rejects an oversized token even if it would otherwise match', () => {
+    const raw = `aws-blocks-swift/1.0.0-${'a'.repeat(200)}`;
+    assert.ok(Buffer.byteLength(raw, 'utf8') > 128, 'over the byte cap');
+    assert.strictEqual(validateClientUserAgentToken(raw), undefined);
+  });
+
   // Build metadata is stripped from the token, so only the byte cap bounds this.
   test('drops a token whose build metadata exceeds the byte cap', () => {
     const raw = `aws-blocks-dart/0.1.4+${'b'.repeat(107)}`;

@@ -68,6 +68,14 @@ function playwright(fixture: string, file: string, env: Record<string, string> =
   return { file, status: out.status, output: `${out.stdout}${out.stderr}` };
 }
 
+test('deploying in beforeAll: the hook times out and every retry redeploys', () => {
+  const file = eventsFile();
+  const run = playwright('hook-deploy', file);
+  assert.notStrictEqual(run.status, 0, run.output);
+  assert.match(run.output, /"beforeAll" hook timeout of \d+ms exceeded/);
+  assert.deepStrictEqual(events(file), ['deploy', 'destroy', 'deploy', 'destroy']);
+});
+
 // The lifecycle and generated-secret checks only read the same local fixture's log.
 // These top-level tests run sequentially by default. Whichever runs first (including
 // with --test-name-pattern) waits for spawnSync and saves the outcome, even on failure.

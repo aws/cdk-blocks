@@ -24,5 +24,18 @@ export function cronJobTests(getApi: () => typeof apiType) {
       assert.ok(!isNaN(Date.parse(result.scheduledTime)), 'scheduledTime should be valid ISO 8601');
       assert.ok(result.firedAt, 'should have firedAt timestamp');
     });
+
+    test('CronJob - disabled job does not fire', async () => {
+      const api = getApi();
+
+      // Clear any stale data from previous test runs
+      await api.cronJobDeleteResult('disabled-cron:last');
+
+      // Wait long enough that an enabled rate(1 hour) job would NOT fire,
+      // but short enough that the test isn't slow.
+      await setTimeout(3000);
+      const result = await api.cronJobGetResult('disabled-cron:last');
+      assert.strictEqual(result, null, 'disabled-cron should not have fired');
+    });
   });
 }

@@ -170,6 +170,10 @@ describe('findUnpinned', () => {
 	it('handles CRLF line endings', () => {
 		assert.deepEqual(findUnpinned('a: 1\r\n      - uses: actions/checkout@v7\r\n').map((v) => v.line), [2]);
 	});
+
+	it('reports 1-based line numbers', () => {
+		assert.equal(findUnpinned('a: 1\n      - uses: actions/checkout@v7')[0].line, 2);
+	});
 });
 
 describe('repo .github tree', () => {

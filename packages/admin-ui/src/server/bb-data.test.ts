@@ -128,6 +128,7 @@ describe('listLocalStores', () => {
 		// This store exists and 'blk/../blk' would resolve straight to it, so an
 		// empty result proves the id was refused on shape rather than resolved.
 		writeStore(root, 'blk', 'data.json', [['k', 1]]);
+		assert.deepStrictEqual(listLocalStores(root, 'blk'), listLocalStores(root, 'blk'));
 		assert.strictEqual(listLocalStores(root, 'blk').length, 1);
 
 		for (const hostile of ['blk/../blk', '../.cdk-blocks/local/data/blk', 'a/b', 'a\\b', '..', 'blk\0']) {
@@ -577,6 +578,16 @@ describe('the display unwrap must not round-trip into the store', () => {
 	 * being the same record.
 	 */
 	const NESTED = JSON.stringify({ theme: 'dark', tabs: 3 });
+
+	it('still unwraps for display, so the tree stays readable', () => {
+		const root = makeRoot();
+		writeStore(root, 'my-app-prefs', 'data.json', [['["u1"]', { userId: 'u1', prefs: NESTED }]]);
+
+		const page = readLocalData({ projectRoot: root, blockFullId: 'my-app-prefs' });
+
+		const value = page.records[0].value as Record<string, unknown>;
+		assert.deepStrictEqual(value.prefs, { theme: 'dark', tabs: 3 });
+	});
 
 	it('also reports the value as stored, so an edit can round-trip it', () => {
 		const root = makeRoot();

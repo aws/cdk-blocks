@@ -318,6 +318,16 @@ describe('DirectFederationEngine', () => {
 		);
 	});
 
+	test('rejects a redirectPath that is not same-origin', async () => {
+		const { engine } = makeEngine(okta());
+		for (const bad of ['https://evil.example.com', '//evil.example.com', '/\\evil']) {
+			await assert.rejects(
+				engine.buildSignInUrl(ctxFor(`${APP}/x`), { redirectPath: bad }),
+				rejectsWith(AuthErrors.InvalidParameter),
+			);
+		}
+	});
+
 	test('rejects a redirectPath a browser would resolve off-origin (control characters, dot segments)', async () => {
 		const { engine } = makeEngine(okta());
 		// Browsers strip TAB / CR / LF while parsing a URL, so `/\t/evil.com`

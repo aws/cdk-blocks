@@ -345,9 +345,17 @@ describe('findVersionPr', () => {
 });
 
 describe('checksVerdict', () => {
+	it('is missing with no runs', () => {
+		assert.equal(checksVerdict([], { repo: REPO, shas: [HEAD] }).status, 'missing');
+	});
+
 	it('is pending for a queued run with no jobs yet', () => {
 		const queued = run({ status: 'queued', jobs: [] });
 		assert.equal(checksVerdict([queued], { repo: REPO, shas: [HEAD] }).status, 'pending');
+	});
+
+	it('is missing for a finished run that tested another head', () => {
+		assert.equal(checksVerdict([run({ sha: OTHER })], { repo: REPO, shas: [HEAD] }).status, 'missing');
 	});
 
 	it('is missing for an unfinished run whose checks job tests another head', () => {

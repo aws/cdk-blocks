@@ -215,6 +215,12 @@ describe('sweep-cognito-pools.mjs', () => {
 		assert.match(r.summary, /unreadable\): 1/);
 	});
 
+	it('deletes a pool only on the ValidationError for a missing stack', () => {
+		// The fake answers a stackless pool with the real ValidationError shape.
+		const r = run({ pools: [blocksPool()] });
+		assert.deepEqual(deletes(r.calls), ['us-east-1_bb1']);
+	});
+
 	it('skips a pool when the owner lookup fails with any other error, even one saying "does not exist"', () => {
 		for (const ownerError of [
 			'An error occurred (AccessDenied) when calling the DescribeStackResources operation: User is not authorized; the role does not exist',

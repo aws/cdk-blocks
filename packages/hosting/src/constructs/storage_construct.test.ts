@@ -352,6 +352,8 @@ void describe('StorageConstruct', () => {
     });
   });
 
+  // ---- Versioning ----
+
   // ---- ISR lifecycle rule ----
 
   void describe('adapter-supplied lifecycle (3.2)', () => {

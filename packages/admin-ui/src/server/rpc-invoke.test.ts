@@ -346,4 +346,13 @@ describe('invokeRpc — the call never went out', () => {
 		assert.strictEqual(result.body, null);
 		assert.strictEqual(result.rpcError?.kind, 'protocol');
 	});
+
+	it('rejects every non namespace.method shape the same way', async () => {
+		for (const method of ['todos', 'todos.', '.list', 'todos.list.extra', '1bad.method', '']) {
+			const { fetchImpl, calls } = stubFetch(jsonResponse({ result: null }));
+			const result = await invokeRpc({ endpoint: ENDPOINT, method, params: [], fetchImpl });
+			assert.strictEqual(result.transportErrorCode, 'BAD_METHOD', method);
+			assert.strictEqual(calls.length, 0, method);
+		}
+	});
 });

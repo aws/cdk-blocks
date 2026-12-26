@@ -93,6 +93,33 @@ describe('Pipeline', () => {
         ]),
       });
     });
+
+    it('creates a Build (synth) stage', () => {
+      const app = new App();
+      const stack = new Stack(app, 'SynthStack');
+
+      new Pipeline(stack, 'TestPipeline', defaultPipelineProps());
+
+      const template = Template.fromStack(stack);
+
+      template.hasResourceProperties('AWS::CodePipeline::Pipeline', {
+        Stages: Match.arrayWith([
+          Match.objectLike({
+            Name: 'Build',
+          }),
+        ]),
+      });
+    });
+
+    it('exposes codePipelines map keyed by branch name', () => {
+      const app = new App();
+      const stack = new Stack(app, 'ExposeStack');
+
+      const pipeline = new Pipeline(stack, 'TestPipeline', defaultPipelineProps());
+
+      assert.ok(pipeline.codePipelines, 'Should expose codePipelines property');
+      assert.ok(pipeline.codePipelines.get('main'), 'Should have pipeline for main branch');
+    });
   });
 
   describe('input validation', () => {
@@ -281,6 +308,27 @@ describe('Pipeline', () => {
       );
     });
 
+    it('does not throw when bakeTime is large (e.g., 120 minutes)', () => {
+      const app = new App();
+      const stack = new Stack(app, 'BakeTimeLargeStack');
+
+      assert.doesNotThrow(
+        () =>
+          new Pipeline(
+            stack,
+            'TestPipeline',
+            defaultPipelineProps({
+              branches: [
+                {
+            branch: 'main',
+            stages: [{ name: 'beta', bakeTime: Duration.minutes(120) }],
+                },
+              ],
+            }),
+          ),
+      );
+    });
+
     it('throws when sync constructor receives App scope instead of Stack', () => {
       const app = new App();
 
@@ -347,6 +395,33 @@ describe('Pipeline', () => {
   });
 
   describe('multi-branch support', () => {
+    it('creates separate pipelines for each branch', () => {
+      const app = new App();
+      const stack = new Stack(app, 'MultiBranchStack');
+
+      new Pipeline(
+        stack,
+        'TestPipeline',
+        defaultPipelineProps({
+        branches: [
+          {
+            branch: 'main',
+            stages: [{ name: 'beta' }, { name: 'prod', requireApproval: true }],
+          },
+          {
+            branch: 'develop',
+            stages: [{ name: 'alpha' }],
+          },
+        ],
+        }),
+      );
+
+      const template = Template.fromStack(stack);
+
+      // Should have 2 CodePipeline resources
+      template.resourceCountIs('AWS::CodePipeline::Pipeline', 2);
+    });
+
     it('each branch pipeline uses the correct branch name as source', () => {
       const app = new App();
       const stack = new Stack(app, 'BranchSourceStack');
@@ -522,6 +597,24 @@ describe('Pipeline', () => {
 
       const template = Template.fromStack(stack);
 
+      template.hasResourceProperties('AWS::CodePipeline::Pipeline', {
+        Stages: Match.arrayWith([
+          Match.objectLike({
+            Actions: Match.arrayWith([
+              Match.objectLike({
+                ActionTypeId: Match.objectLike({
+                  Category: 'Build',
+                  Provider: 'CodeBuild',
+                }),
+              }),
+            ]),
+          }),
+        ]),
+      });
+
+      const codebuildProjects = template.findResources('AWS::CodeBuild::Project');
+      assert.ok(Object.keys(codebuildProjects).length >= 1, 'Should create CodeBuild project for bake step');
+
       // Verify the sleep command is in the buildspec
       template.hasResourceProperties('AWS::CodeBuild::Project', {
         Source: Match.objectLike({
@@ -643,9 +736,53 @@ describe('Pipeline', () => {
         ]),
       });
     });
+
+    it('defaults to source.triggerOnPush when branch-level is not set', () => {
+      const app = new App();
+      const stack = new Stack(app, 'DefaultTriggerStack');
+
+      // This should succeed without error (triggerOnPush falls through)
+      new Pipeline(
+        stack,
+        'TestPipeline',
+        defaultPipelineProps({
+        source: {
+          repo: MOCK_REPO,
+          connectionArn: MOCK_CONNECTION_ARN,
+          triggerOnPush: false,
+        },
+        branches: [
+          {
+            branch: 'main',
+            stages: [{ name: 'prod' }],
+          },
+        ],
+        }),
+      );
+
+      Template.fromStack(stack);
+    });
   });
 
   describe('synth configuration', () => {
+    it('accepts custom synth commands', () => {
+      const app = new App();
+      const stack = new Stack(app, 'CustomSynthStack');
+
+      new Pipeline(
+        stack,
+        'TestPipeline',
+        defaultPipelineProps({
+        synth: {
+          commands: ['pnpm install', 'pnpm build', 'pnpm cdk synth'],
+        },
+        }),
+      );
+
+      const template = Template.fromStack(stack);
+      template.resourceCountIs('AWS::CodePipeline::Pipeline', 1);
+    });
+
     it('accepts synth environment variables', () => {
       const app = new App();
       const stack = new Stack(app, 'SynthEnvStack');
@@ -673,6 +810,46 @@ describe('Pipeline', () => {
           ]),
         }),
       });
+    });
+
+    it('accepts primaryOutputDirectory for monorepo support', () => {
+      const app = new App();
+      const stack = new Stack(app, 'MonorepoStack');
+
+      assert.doesNotThrow(() => {
+        new Pipeline(
+          stack,
+          'TestPipeline',
+          defaultPipelineProps({
+          synth: {
+            commands: ['npm ci', 'npx cdk synth'],
+            primaryOutputDirectory: 'packages/infra/cdk.out',
+          },
+          }),
+        );
+      });
+
+      Template.fromStack(stack);
+    });
+
+    it('accepts dockerEnabled for synth step', () => {
+      const app = new App();
+      const stack = new Stack(app, 'DockerSynthStack');
+
+      assert.doesNotThrow(() => {
+        new Pipeline(
+          stack,
+          'TestPipeline',
+          defaultPipelineProps({
+          synth: {
+            commands: ['npm ci', 'npx cdk synth'],
+            dockerEnabled: true,
+          },
+          }),
+        );
+      });
+
+      Template.fromStack(stack);
     });
 
     it('prepends --conditions=cdk to user NODE_OPTIONS', () => {
@@ -998,6 +1175,26 @@ describe('ARN validation', () => {
         ),
     );
   });
+
+  it('rejects completely invalid ARN', () => {
+    const app = new App();
+    const stack = new Stack(app, 'InvalidArnStack');
+
+    assert.throws(
+      () =>
+        new Pipeline(
+          stack,
+          'TestPipeline',
+          defaultPipelineProps({
+        source: {
+          repo: MOCK_REPO,
+          connectionArn: 'not-an-arn-at-all',
+        },
+          }),
+        ),
+      /connectionArn.*must be a valid CodeConnections ARN/,
+    );
+  });
 });
 
 describe('cross-account validation', () => {
@@ -1312,6 +1509,47 @@ describe('stage stack discovery', () => {
         ),
       /stage.*beta.*contains no stacks/i,
     );
+  });
+
+  it('uses user-chosen stack name regardless of naming convention', () => {
+    const app = new App();
+    const stack = new Stack(app, 'UserNameStack');
+
+    new Pipeline(
+      stack,
+      'Pipe',
+      defaultPipelineProps({
+        branches: [
+          {
+        branch: 'main',
+        stages: [{ name: 'beta' }],
+          },
+        ],
+      stageFactory: (scope) => {
+        new Stack(scope, 'blocks-pipeline-demo-prod');
+      },
+      }),
+    );
+
+    const template = Template.fromStack(stack);
+
+    template.hasResourceProperties('AWS::CodePipeline::Pipeline', {
+      Stages: Match.arrayWith([
+        Match.objectLike({
+          Actions: Match.arrayWith([
+            Match.objectLike({
+              ActionTypeId: Match.objectLike({
+                Category: 'Deploy',
+                Provider: 'CloudFormation',
+              }),
+              Configuration: Match.objectLike({
+                StackName: Match.stringLikeRegexp('blocks-pipeline-demo-prod'),
+              }),
+            }),
+          ]),
+        }),
+      ]),
+    });
   });
 });
 
@@ -1761,6 +1999,39 @@ describe('synth partialBuildSpec', () => {
     });
   });
 
+  it('does not retain the default Node.js 22 runtime when overridden', () => {
+    const app = new App();
+    const stack = new Stack(app, 'OverrideReplacesDefaultStack');
+
+    new Pipeline(
+      stack,
+      'TestPipeline',
+      defaultPipelineProps({
+      synth: {
+        partialBuildSpec: codebuild.BuildSpec.fromObject({
+          phases: { install: { 'runtime-versions': { nodejs: 20 } } },
+        }),
+      },
+      }),
+    );
+
+    const template = Template.fromStack(stack);
+    const projects = template.findResources('AWS::CodeBuild::Project');
+    const buildSpecs = Object.values(projects)
+      .map((p: any) => p.Properties?.Source?.BuildSpec)
+      .filter((b: unknown): b is string => typeof b === 'string');
+
+    const synthSpec = buildSpecs.find((b) => b.includes('runtime-versions'));
+    assert.ok(synthSpec, 'Expected a synth buildspec declaring runtime-versions');
+
+    const parsed = JSON.parse(synthSpec);
+    assert.strictEqual(
+      parsed.phases.install['runtime-versions'].nodejs,
+      20,
+      'Custom partialBuildSpec should replace the default Node.js 22 runtime',
+    );
+  });
+
   it('keeps partialBuildSpec (buildspec) orthogonal to the NODE_OPTIONS env var', () => {
     const app = new App();
     const stack = new Stack(app, 'OrthogonalBuildSpecStack');
@@ -2074,6 +2345,13 @@ describe('_sourceOverride (internal test hook)', () => {
         /must be a secret\('\.\.\.'\) marker or an existing ISecret handle/,
       );
     });
+
+    it('omits environment variables entirely when no buildSecrets are given', () => {
+      const stack = new Stack(new App(), 'NoBuildSecrets');
+      new Pipeline(stack, 'P', defaultPipelineProps());
+      // No synth project should carry an NPM_TOKEN (nothing wired).
+      assert.deepStrictEqual(synthProjectEnvVars(stack), []);
+    });
   });
 });
 
@@ -2116,6 +2394,30 @@ describe('postStage hook', () => {
         { name: 'prod', hasSource: true, hasStage: true },
       ],
       'hook should be called once per stage with a defined source and stage',
+    );
+  });
+
+  it('attaches returned steps as post-deploy steps of the stage', () => {
+    const stack = new Stack(new App(), 'PostStageStepStack');
+
+    new Pipeline(
+      stack,
+      'TestPipeline',
+      defaultPipelineProps({
+        branches: [{ branch: 'main', stages: [{ name: 'beta' }] }],
+        postStage: ({ source }) => [
+          new CodeBuildStep('PostDeployStep', {
+            input: source,
+            commands: ['echo "post-deploy phase"'],
+          }),
+        ],
+      }),
+    );
+
+    const orders = stageActionRunOrders(stack, 'beta');
+    assert.ok(
+      Object.keys(orders).some((name) => name === 'PostDeployStep'),
+      `expected a PostDeployStep action in the beta stage, saw: ${Object.keys(orders).join(', ')}`,
     );
   });
 

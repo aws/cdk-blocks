@@ -43,6 +43,12 @@ void describe('resolveNitroBundlePath', () => {
   });
   afterEach(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
+  void it('returns chunks/nitro/nitro.mjs when present (Linux/macOS layout)', () => {
+    const expected = path.join(tmp, 'chunks', 'nitro', 'nitro.mjs');
+    writeFile(expected, '// nitro');
+    assert.strictEqual(resolveNitroBundlePath(tmp), expected);
+  });
+
   void it('falls back to chunks/_/nitro.mjs (Windows layout)', () => {
     const expected = path.join(tmp, 'chunks', '_', 'nitro.mjs');
     writeFile(expected, '// nitro');
@@ -568,6 +574,10 @@ void describe('IPX_LAMBDA_HANDLER_SOURCE — SVG gate decides by content, not fi
     assert.match(IPX_LAMBDA_HANDLER_SOURCE, /httpStorage: svgGuard\(ipxHttpStorage\(/);
     // The guard rejects with a 415 IPX surfaces as the response status.
     assert.match(IPX_LAMBDA_HANDLER_SOURCE, /statusCode: 415/);
+  });
+
+  it('also refuses SVG output unless IMAGE_ALLOW_SVG is set (defense in depth)', () => {
+    assert.match(IPX_LAMBDA_HANDLER_SOURCE, /!allowSvg && \/image\\\/svg\/i\.test\(res\.headers\.get\('content-type'\)/);
   });
 
   it('keeps the extension check as a cheap pre-filter', () => {

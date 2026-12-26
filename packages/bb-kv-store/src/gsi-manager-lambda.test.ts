@@ -389,6 +389,14 @@ test('GSI manager: Delete succeeds when the table no longer exists (stack delete
 	assert.strictEqual(result.PhysicalResourceId, TABLE);
 });
 
+test('GSI manager: Delete succeeds when the table disappears between onEvent and isComplete', async () => {
+	const event = deleteEvent();
+	const onEventResult = await handler(event);
+	tableExists = false;
+	const result = await isCompleteHandler(JSON.parse(JSON.stringify({ ...event, ...onEventResult })));
+	assert.strictEqual(result.IsComplete, true);
+});
+
 test('GSI manager: Delete succeeds when the table disappears between DescribeTable and UpdateTable', async () => {
 	deletedBeforeUpdate = true;
 	const result = await runLifecycle(deleteEvent());

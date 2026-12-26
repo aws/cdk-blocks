@@ -363,6 +363,30 @@ describe('discoverBlocks — which files are scanned', () => {
 });
 
 describe('discoverBlocks — extracted fields', () => {
+	/*
+	 * These assert PLUMBING against the catalog, never a particular sentence.
+	 * The descriptions are generated from each block package's README, so pinning
+	 * one here would fail the dashboard's suite for an unrelated docs edit —
+	 * a test that breaks on a correct change teaches people to ignore it.
+	 */
+	it('carries the catalog description onto a discovered block', () => {
+		const expected = BLOCK_CATALOG.get('KVStore')?.description;
+		assert.ok(expected, 'bb-kv-store exports one class, so it must have a description');
+
+		const root = makeProject({
+			'cdk-blocks/index.ts': source(
+				"import { Scope, KVStore } from 'aws-cdk-blocks';",
+				'',
+				"const scope = new Scope('described');",
+				"export const todos = new KVStore(scope, 'todos');",
+			),
+		});
+
+		const result = discoverBlocks({ projectRoot: root });
+
+		assert.strictEqual(result.blocks[0]?.description, expected);
+	});
+
 	it('omits the description for a block whose package exports several classes', () => {
 		// @aws-cdk-blocks/core exports ApiNamespace and RawRoute, so its README
 		// describes neither and the catalog deliberately carries no description.
@@ -511,6 +535,28 @@ describe('discoverBlocks — extracted fields', () => {
 		assert.strictEqual(preview.length, CONFIG_PREVIEW_LIMIT + CONFIG_PREVIEW_TRUNCATION_MARKER.length);
 		assert.ok(preview.startsWith("{ note: 'xxx"));
 		assert.ok(preview.endsWith(CONFIG_PREVIEW_TRUNCATION_MARKER));
+	});
+
+	it('reports nothing about what is deployed — that join lives on the resources side', () => {
+		const root = makeProject({
+			'cdk-blocks/index.ts': source(
+				"import { Scope, KVStore } from 'aws-cdk-blocks';",
+				"const scope = new Scope('declared');",
+				"export const store = new KVStore(scope, 'store');",
+			),
+		});
+
+		const result = discoverBlocks({ projectRoot: root });
+
+		// Discovery is a source scan: it cannot know what exists in a stack, and it
+		// must not imply otherwise. The contract used to carry a `resourceGroupIds`
+		// field for this that nothing ever populated; it was removed, and the join
+		// is made from `ResourceGroup.blockFullId` instead. Asserted as an absent
+		// property rather than an undefined field so re-adding one is caught.
+		const block = result.blocks[0] as unknown as Record<string, unknown> | undefined;
+		assert.ok(block !== undefined);
+		assert.strictEqual('resourceGroupIds' in (block ?? {}), false);
+		assert.strictEqual('deployed' in (block ?? {}), false);
 	});
 });
 
@@ -760,6 +806,20 @@ describe('discoverBlocks — an AppSetting declaration', () => {
 			hasSchema: false,
 			external: false,
 		});
+	});
+
+	it('leaves the field off a block that is not a setting', () => {
+		const root = makeProject({
+			'cdk-blocks/index.ts': source(
+				"import { Scope, KVStore } from 'aws-cdk-blocks';",
+				"const scope = new Scope('shop');",
+				"export const store = new KVStore(scope, 'store', {});",
+			),
+		});
+
+		const result = discoverBlocks({ projectRoot: root });
+
+		assert.strictEqual(result.blocks[0]?.setting, undefined);
 	});
 });
 

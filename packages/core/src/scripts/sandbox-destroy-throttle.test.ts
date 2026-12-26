@@ -310,6 +310,57 @@ describe('runDestroyWithRetries (throttled destroy)', () => {
 		}
 	});
 
+	it('gives no ordinary retry once a throttle backoff has used up the budget', async () => {
+		const clock = fakeClock(5 * MIN);
+		let attempts = 0;
+		const sleeps: number[] = [];
+		await assert.rejects(
+			runDestroyWithRetries({
+				runDestroy: () => {
+					attempts++;
+					clock.attempt();
+					throw new Error('x');
+				},
+				listStacks: () => [{ stackName: 'stackA' }],
+				emptyBuckets: async () => {},
+				// Throttled 3 times, then (the RestApi gone) an ordinary failure past the budget.
+				isThrottled: async () => attempts <= 3,
+				sleep: async (ms) => {
+					sleeps.push(ms);
+					clock.advance(ms);
+				},
+				now: clock.now,
+				random: () => 1,
+			}),
+		);
+		// fail@5, 11, 18 (throttled; waits 1, 2, 4 min), fail@27 ordinary: 22 min after the first failure > 20.
+		assert.strictEqual(attempts, 4);
+		assert.deepStrictEqual(sleeps, [60_000, 120_000, 240_000]);
+	});
+
+	it('keeps the ordinary [60s, 120s] schedule for a failure that is not a throttle', async () => {
+		let attempts = 0;
+		const sleeps: number[] = [];
+		await assert.rejects(
+			runDestroyWithRetries({
+				runDestroy: () => {
+					attempts++;
+					throw new Error('bucket not empty');
+				},
+				listStacks: () => [{ stackName: 'stackA' }],
+				emptyBuckets: async () => {},
+				isThrottled: async () => false,
+				sleep: async (ms) => {
+					sleeps.push(ms);
+				},
+				random: () => 0.5,
+			}),
+			/bucket not empty/,
+		);
+		assert.strictEqual(attempts, 3);
+		assert.deepStrictEqual(sleeps, [60_000, 120_000]);
+	});
+
 	it('treats a failure it cannot classify as not a throttle (ordinary schedule)', async () => {
 		let attempts = 0;
 		const sleeps: number[] = [];

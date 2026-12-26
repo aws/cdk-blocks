@@ -152,6 +152,28 @@ void describe('CdnConstruct', () => {
   // ---- SPA mode ----
 
   void describe('SPA mode (no compute)', () => {
+    void it('creates CloudFront distribution with S3 origin', () => {
+      const stack = createStack();
+      const bucket = new Bucket(stack, 'Bucket');
+      const policy = createSecurityHeadersPolicy(stack, 'SH', {});
+
+      const cdn = new CdnConstruct(stack, 'Cdn', {
+        bucket,
+        manifest: spaManifest,
+        securityHeadersPolicy: policy,
+      });
+
+      assert.ok(cdn.distribution);
+      assert.ok(cdn.distributionUrl);
+
+      const template = Template.fromStack(stack);
+      template.hasResourceProperties('AWS::CloudFront::Distribution', {
+        DistributionConfig: Match.objectLike({
+          HttpVersion: 'http2and3',
+        }),
+      });
+    });
+
     void it('creates 403/404 error responses for SPA', () => {
       const stack = createStack();
       const bucket = new Bucket(stack, 'Bucket');
@@ -295,6 +317,26 @@ void describe('CdnConstruct', () => {
   // ---- Explicit spaFallback signal (multi-page static) ----
 
   void describe('explicit staticAssets.spaFallback', () => {
+    void it('records spaFallback:false in KVS meta (directory-index, not blanket SPA)', () => {
+      // The KVS router function is build-independent and ships BOTH the
+      // directory-index and SPA-blanket branches; which one runs is decided
+      // at request time from the `meta.spa` flag in the KVS — so the
+      // spaFallback decision is now data, asserted on buildKvsEntries() meta.
+      const multiPageManifest: DeployManifest = {
+        ...spaManifest,
+        staticAssets: { directory: '/tmp/assets', spaFallback: false },
+      };
+
+      const entries = buildKvsEntries({
+        manifest: multiPageManifest,
+        buildId: 'test-spa-1',
+        hasServer: false,
+        hasImage: false,
+      });
+      const meta = JSON.parse(entries.meta) as { spa: number };
+      assert.equal(meta.spa, 0, 'spaFallback:false → meta.spa must be 0');
+    });
+
     void it('honors explicit spaFallback:true even when errorPages are present', () => {
       const stack = createStack();
       const bucket = new Bucket(stack, 'Bucket');
@@ -1112,6 +1154,37 @@ void describe('CdnConstruct', () => {
       assert.strictEqual(retainedRoles.length, 0);
     });
 
+    void it('CloudFront origin custom headers include Referer', () => {
+      const stack = createStack();
+      const bucket = new Bucket(stack, 'Bucket');
+      const policy = createSecurityHeadersPolicy(stack, 'SH', {});
+      const { fn } = createSsrFunction(stack);
+
+      new CdnConstruct(stack, 'Cdn', {
+        bucket,
+        manifest: ssrManifest,
+        securityHeadersPolicy: policy,
+        computeFunctions: new Map([['default', fn]]),
+      });
+
+      const template = Template.fromStack(stack);
+      template.hasResourceProperties('AWS::CloudFront::Distribution', {
+        DistributionConfig: Match.objectLike({
+          Origins: Match.arrayWith([
+            Match.objectLike({
+              CustomOriginConfig: Match.anyValue(),
+              OriginCustomHeaders: Match.arrayWith([
+                Match.objectLike({
+                  HeaderName: 'Referer',
+                  HeaderValue: Match.anyValue(),
+                }),
+              ]),
+            }),
+          ]),
+        }),
+      });
+    });
+
     void it('origin Referer header value matches resource policy secret', () => {
       const stack = createStack();
       const bucket = new Bucket(stack, 'Bucket');
@@ -1257,6 +1330,83 @@ void describe('CdnConstruct', () => {
       assert.ok(rows.every(([, kind]) => kind === 's'));
     });
 
+    void it('synthesizes many subtree routes without throwing (no derived-behavior cap)', () => {
+      // The legacy model derived a bare `/page` behavior per `/page/*` route
+      // and counted both against the cap. There is no behavior derivation now:
+      // subtree routes are KVS rows. 40 of them synth with no additional
+      // behaviors and no error.
+      const stack = createStack();
+      const bucket = new Bucket(stack, 'Bucket');
+      const policy = createSecurityHeadersPolicy(stack, 'SH', {});
+
+      const subtreeRoutes = Array.from({ length: 40 }, (_, i) => ({
+        pattern: `/page-${i}/*`,
+        target: 'static',
+      }));
+      subtreeRoutes.push({ pattern: '/*', target: 'static' });
+
+      const manifest: DeployManifest = {
+        version: 1,
+        compute: {},
+        staticAssets: { directory: '/tmp/assets' },
+        routes: subtreeRoutes,
+        buildId: 'test-derive-1',
+      };
+
+      assert.doesNotThrow(
+        () =>
+          new CdnConstruct(stack, 'Cdn', {
+            bucket,
+            manifest,
+            securityHeadersPolicy: policy,
+          }),
+      );
+      const template = Template.fromStack(stack);
+      assert.deepEqual(additionalBehaviorPatterns(template), []);
+    });
+
+    void it('quotas.cacheBehaviors prop is accepted but no longer gates routing', () => {
+      // The `quotas` prop still exists on CdnConstructProps (kept for type
+      // compatibility), but the single-behavior router means behavior count is
+      // fixed at 1-3 regardless of route count — there is no cap to raise.
+      // Both the unset and set forms must synth identically and not throw.
+      const stack = createStack();
+      const bucket = new Bucket(stack, 'Bucket');
+      const policy = createSecurityHeadersPolicy(stack, 'SH', {});
+
+      const manyRoutes = Array.from({ length: 25 }, (_, i) => ({
+        pattern: `/route-${i}`,
+        target: 'static',
+      }));
+      manyRoutes.push({ pattern: '/*', target: 'static' });
+
+      const manifest: DeployManifest = {
+        version: 1,
+        compute: {},
+        staticAssets: { directory: '/tmp/assets' },
+        routes: manyRoutes,
+        buildId: 'test-quota-override-1',
+      };
+
+      assert.doesNotThrow(
+        () =>
+          new CdnConstruct(stack, 'CdnDefault', {
+            bucket,
+            manifest,
+            securityHeadersPolicy: policy,
+          }),
+      );
+      assert.doesNotThrow(
+        () =>
+          new CdnConstruct(stack, 'CdnRaised', {
+            bucket,
+            manifest,
+            securityHeadersPolicy: policy,
+            quotas: { cacheBehaviors: 30 },
+          }),
+      );
+    });
+
     void it('coalesces co-located sibling pages into one parent wildcard (static-only)', () => {
       // 24 sibling subtree pages under /docs synth with ZERO additional
       // behaviors. Because they share parent /docs and one kind (static), the
@@ -1354,6 +1504,35 @@ void describe('CdnConstruct', () => {
       const pageRows = rows.filter(([p]) => p.startsWith('/page-'));
       assert.equal(pageRows.length, 40);
       assert.ok(pageRows.every(([, kind]) => kind === 's'));
+    });
+
+    void it('keeps a hashed-asset prefix on S3 in the route table under compute', () => {
+      // _nuxt/* (hashed assets) must resolve from S3, never the SSR Lambda.
+      // In the KVS model it is simply a static ('s') row alongside the pages.
+      const manifest: DeployManifest = {
+        version: 1,
+        compute: {
+          default: { type: 'handler', bundle: '/tmp/b', handler: 'i.h', placement: 'regional' },
+        },
+        staticAssets: { directory: '/tmp/assets', immutablePaths: ['_nuxt/*'] },
+        routes: [
+          { pattern: '/_nuxt/*', target: 'static' },
+          { pattern: '/*', target: 'default' },
+        ],
+        buildId: 'test-demote-keep-assets',
+      };
+
+      const rows = routeRows(
+        buildKvsEntries({
+          manifest,
+          buildId: 'test-demote-keep-assets',
+          hasServer: true,
+          hasImage: false,
+        }),
+      );
+      const nuxt = rows.find(([p]) => p === '/_nuxt/*');
+      assert.ok(nuxt, `/_nuxt/* must be in the route table; got ${JSON.stringify(rows)}`);
+      assert.equal(nuxt[1], 's', '/_nuxt/* must route to S3 (static), not compute');
     });
 
     void it('quotas.edgeFunctions override raises the edge-function cap', () => {
@@ -1741,6 +1920,37 @@ void describe('CdnConstruct', () => {
         (error: unknown) => {
           assert.ok(error instanceof HostingError);
           assert.strictEqual(error.name, 'EmptyGeoRestrictionError');
+          return true;
+        },
+      );
+    });
+
+    void it('throws TooManyEdgeRoutesError for >25 edge-runtime routes', () => {
+      const stack = createStack();
+      const bucket = new Bucket(stack, 'Bucket');
+      const policy = createSecurityHeadersPolicy(stack, 'SH', {});
+
+      const edgeRoutes: Map<string, IVersion> = new Map();
+      for (let i = 0; i < 26; i++) {
+        const fn = new LambdaFunction(stack, `EdgeFn${i}`, {
+          runtime: Runtime.NODEJS_20_X,
+          handler: 'index.handler',
+          code: Code.fromInline('exports.handler = async () => {};'),
+        });
+        edgeRoutes.set(`edge${i}`, fn.currentVersion);
+      }
+
+      assert.throws(
+        () =>
+          new CdnConstruct(stack, 'Cdn', {
+            bucket,
+            manifest: spaManifest,
+            securityHeadersPolicy: policy,
+            routeEdgeFunctions: edgeRoutes,
+          }),
+        (error: unknown) => {
+          assert.ok(error instanceof HostingError);
+          assert.strictEqual(error.name, 'TooManyEdgeRoutesError');
           return true;
         },
       );
@@ -2911,6 +3121,47 @@ void describe('CdnConstruct', () => {
         },
       );
     });
+
+    void it('creates compute origin when computeFunctionUrls has entries', () => {
+      const stack = createStack();
+      const bucket = new Bucket(stack, 'Bucket');
+      const policy = createSecurityHeadersPolicy(stack, 'SH', {});
+      const { fn, fnUrl } = createSsrFunction(stack);
+
+      const manifest: DeployManifest = {
+        version: 1,
+        compute: {
+          default: {
+            type: 'handler',
+            bundle: '/tmp/bundle',
+            handler: 'index.handler',
+            placement: 'regional',
+          },
+        },
+        staticAssets: { directory: '/tmp/assets' },
+        routes: [{ pattern: '/*', target: 'default' }],
+        buildId: 'test-with-origins',
+      };
+
+      const cdn = new CdnConstruct(stack, 'Cdn', {
+        bucket,
+        manifest,
+        securityHeadersPolicy: policy,
+        computeFunctionUrls: new Map([['default', fnUrl]]),
+        computeFunctions: new Map([['default', fn]]),
+      });
+
+      assert.ok(cdn.distribution, 'Should create distribution');
+      const template = Template.fromStack(stack);
+      // Default behavior should allow all methods (compute)
+      template.hasResourceProperties('AWS::CloudFront::Distribution', {
+        DistributionConfig: Match.objectLike({
+          DefaultCacheBehavior: Match.objectLike({
+            AllowedMethods: Match.arrayWith(['POST', 'DELETE']),
+          }),
+        }),
+      });
+    });
   });
 
   // ---- BuildId CloudFront Function ----
@@ -3104,6 +3355,89 @@ void describe('CdnConstruct', () => {
   // ---- Multi-compute TargetOriginId binding ----
 
   void describe('multi-compute KVS routing', () => {
+    void it('routes /api/* to compute and /* (catch-all) to compute in the KVS table', () => {
+      const stack = createStack();
+      const bucket = new Bucket(stack, 'Bucket');
+      const policy = createSecurityHeadersPolicy(stack, 'SH', {});
+
+      const defaultFn = new LambdaFunction(stack, 'DefaultFn2', {
+        runtime: Runtime.NODEJS_20_X,
+        handler: 'index.handler',
+        code: Code.fromInline('exports.handler = async () => {};'),
+      });
+      const defaultFnUrl = defaultFn.addFunctionUrl({
+        authType: FunctionUrlAuthType.AWS_IAM,
+        invokeMode: InvokeMode.RESPONSE_STREAM,
+      });
+
+      const apiFn = new LambdaFunction(stack, 'ApiFn2', {
+        runtime: Runtime.NODEJS_20_X,
+        handler: 'index.handler',
+        code: Code.fromInline('exports.handler = async () => {};'),
+      });
+      const apiFnUrl = apiFn.addFunctionUrl({
+        authType: FunctionUrlAuthType.AWS_IAM,
+        invokeMode: InvokeMode.RESPONSE_STREAM,
+      });
+
+      const multiOriginManifest: DeployManifest = {
+        version: 1,
+        compute: {
+          default: {
+            type: 'handler',
+            bundle: '/tmp/bundle-default',
+            handler: 'index.handler',
+            placement: 'regional',
+          },
+          api: {
+            type: 'handler',
+            bundle: '/tmp/bundle-api',
+            handler: 'index.handler',
+            placement: 'regional',
+          },
+        },
+        staticAssets: { directory: '/tmp/assets' },
+        routes: [
+          { pattern: '/api/*', target: 'api' },
+          { pattern: '/*', target: 'default' },
+        ],
+        buildId: 'test-origin-binding-1',
+      };
+
+      new CdnConstruct(stack, 'Cdn', {
+        bucket,
+        manifest: multiOriginManifest,
+        securityHeadersPolicy: policy,
+        computeFunctionUrls: new Map([
+          ['default', defaultFnUrl],
+          ['api', apiFnUrl],
+        ]),
+        computeFunctions: new Map([
+          ['default', defaultFn],
+          ['api', apiFn],
+        ]),
+      });
+
+      // Per-route TargetOriginId no longer exists: the single default behavior
+      // forwards to the server origin and the KVS router decides per request.
+      // Assert the route table maps /api/* to compute ('c').
+      const rows = routeRows(
+        buildKvsEntries({
+          manifest: multiOriginManifest,
+          buildId: 'test-origin-binding-1',
+          hasServer: true,
+          hasImage: false,
+        }),
+      );
+      const apiRow = rows.find(([p]) => p === '/api/*');
+      assert.ok(apiRow, '/api/* must be in the KVS route table');
+      assert.equal(apiRow[1], 'c', '/api/* must route to compute');
+
+      // The server origin is bound to the distribution by stable id.
+      const template = Template.fromStack(stack);
+      assert.ok(originIds(template).includes(ORIGIN_ID.server));
+    });
+
     void it('each behavior TargetOriginId matches an origin in the Origins array', () => {
       const stack = createStack();
       const bucket = new Bucket(stack, 'Bucket');
@@ -3605,6 +3939,39 @@ void describe('CdnConstruct', () => {
         [{ ErrorCode: 503, ErrorCachingMinTTL: 0 }],
       );
     });
+
+    void it('error page path pattern includes buildId for atomic deploys', () => {
+      const customBuildId = 'my-custom-build-42';
+      const stack = createStack();
+      const bucket = new Bucket(stack, 'Bucket');
+      const policy = createSecurityHeadersPolicy(stack, 'SH', {});
+      const { fn, fnUrl } = createSsrFunction(stack);
+
+      const manifestWithCustomBuildId: DeployManifest = {
+        ...ssrManifest,
+        buildId: customBuildId,
+      };
+
+      new CdnConstruct(stack, 'Cdn', {
+        bucket,
+        manifest: manifestWithCustomBuildId,
+        securityHeadersPolicy: policy,
+        computeFunctionUrls: new Map([['default', fnUrl]]),
+        computeFunctions: new Map([['default', fn]]),
+      });
+
+      const template = Template.fromStack(stack);
+      template.hasResourceProperties('AWS::CloudFront::Distribution', {
+        DistributionConfig: Match.objectLike({
+          CustomErrorResponses: Match.arrayWith([
+            Match.objectLike({
+              ErrorCode: 502,
+              ResponsePagePath: `/builds/${customBuildId}/_error.html`,
+            }),
+          ]),
+        }),
+      });
+    });
   });
 });
 
@@ -3671,6 +4038,41 @@ void describe('CdnConstruct — header drop at behavior cap (P0.3)', () => {
     assert.match(headerJson, /content-security-policy/);
   });
 
+  void it('does NOT throw when an over-cap rule drops only a cosmetic header', () => {
+    const stack = createStack();
+    const bucket = new Bucket(stack, 'Bucket');
+    const policy = createSecurityHeadersPolicy(stack, 'SH', {});
+    // Should synth fine (the cosmetic header is dropped with a warning).
+    // The 24 distinct filler policies would themselves exceed the default
+    // account RHP quota (20); raise headerPolicies so this test isolates the
+    // BEHAVIOR cap it actually exercises (the RHP quota has its own test).
+    assert.doesNotThrow(
+      () =>
+        new CdnConstruct(stack, 'Cdn', {
+          bucket,
+          manifest: baseStatic(fill({ 'x-custom-cosmetic': 'value' })),
+          securityHeadersPolicy: policy,
+          quotas: { headerPolicies: 100 },
+        }),
+    );
+  });
+
+  void it('does NOT throw for a security header that fits under the cap', () => {
+    const stack = createStack();
+    const bucket = new Bucket(stack, 'Bucket');
+    const policy = createSecurityHeadersPolicy(stack, 'SH', {});
+    assert.doesNotThrow(
+      () =>
+        new CdnConstruct(stack, 'Cdn', {
+          bucket,
+          manifest: baseStatic([
+            { source: '/secure', headers: { 'content-security-policy': "default-src 'self'" } },
+          ]),
+          securityHeadersPolicy: policy,
+        }),
+    );
+  });
+
   void it('synthesizes many distinct header rules without a ResponseHeadersPolicy quota (headers are KVS data)', () => {
     // The legacy model minted one ResponseHeadersPolicy per distinct header
     // set, hitting the account RHP quota (20) and throwing
@@ -3693,6 +4095,26 @@ void describe('CdnConstruct — header drop at behavior cap (P0.3)', () => {
     // distinct header rules the manifest declares (they're KVS rows).
     const template = Template.fromStack(stack);
     template.resourceCountIs('AWS::CloudFront::ResponseHeadersPolicy', 1);
+  });
+
+  void it('dedupes identical header sets so they draw the RHP quota once', () => {
+    const stack = createStack();
+    const bucket = new Bucket(stack, 'Bucket');
+    const policy = createSecurityHeadersPolicy(stack, 'SH', {});
+    // 24 patterns but all the SAME header value → 1 deduped policy. Must NOT
+    // trip the RHP quota (proves dedup feeds the budget, not raw rule count).
+    const sameHeaderRules = Array.from({ length: 24 }, (_, i) => ({
+      source: `/h${i}`,
+      headers: { 'x-shared': 'same-value' },
+    }));
+    assert.doesNotThrow(
+      () =>
+        new CdnConstruct(stack, 'Cdn', {
+          bucket,
+          manifest: baseStatic(sameHeaderRules),
+          securityHeadersPolicy: policy,
+        }),
+    );
   });
 
   // ----------------------------------------------------------------
