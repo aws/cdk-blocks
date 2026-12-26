@@ -4,9 +4,8 @@
 import assert from 'node:assert';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { connect, createServer } from 'node:net';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { describe, it } from 'node:test';
@@ -28,6 +27,7 @@ import { parseArgv } from './parse.js';
 import { COMMANDS } from './registry.js';
 import { DEV_FAILURE_FILE_ENV, DEV_OPTIONS_ENV, DEV_STATE, runnerArgs, runnerPath, shellQuote } from './runners/launch.js';
 import { fixtureApp, runCli } from './test-helpers.js';
+import { tempDir } from './test-temp.js';
 
 describe('the confirmation prompt', () => {
 	const ask = () => {
@@ -65,14 +65,14 @@ describe('project root detection', () => {
 	});
 
 	it('finds nothing outside an app', () => {
-		const dir = mkdtempSync(join(tmpdir(), 'blocks-cli-none-'));
+		const dir = tempDir('blocks-cli-none-');
 		writeFileSync(join(dir, 'package.json'), '{}');
 		assert.strictEqual(findProjectRoot(dir), undefined);
 	});
 
 	it('starts from -C, and reports a clean error outside an app', async () => {
 		const root = fixtureApp();
-		const elsewhere = mkdtempSync(join(tmpdir(), 'blocks-cli-elsewhere-'));
+		const elsewhere = tempDir('blocks-cli-elsewhere-');
 		const run = await runCli(['-C', root, 'dev'], { cwd: elsewhere });
 		assert.strictEqual(run.code, 0, run.stderr);
 		assert.strictEqual(run.spawned[0].cwd, root);
@@ -304,7 +304,7 @@ describe('the children of a watcher', () => {
 	it('asks ps for pid and ppid as two -o options, which procps-ng 3.3.10 reads as two columns', { skip: process.platform === 'win32' }, () => {
 		// A ps that, like procps-ng 3.3.10 (CentOS 7, AL2), takes each -o argument as one column:
 		// `-o pid=,ppid=` is a single pid column there, and no line names a parent.
-		const bin = mkdtempSync(join(tmpdir(), 'blocks-old-ps-'));
+		const bin = tempDir('blocks-old-ps-');
 		const savedPath = process.env.PATH;
 		try {
 			writeFileSync(
@@ -335,7 +335,7 @@ describe('signals sent to the CLI while a child runs', { skip: process.platform 
 	 * server and the sandbox clean up after a Ctrl-C. SIGINT is otherwise ignored.
 	 */
 	async function start(options: { exitOnSigint?: boolean; longRunning?: boolean } = {}) {
-		const dir = mkdtempSync(join(tmpdir(), 'blocks-cli-signals-'));
+		const dir = tempDir('blocks-cli-signals-');
 		const log = join(dir, 'signals.log');
 		const ready = join(dir, 'ready');
 		const script = `
@@ -438,7 +438,7 @@ setInterval(() => {}, 1000);
 	 * within `withinMs`, leaving nothing running. Returns the CLI's exit code.
 	 */
 	async function stopDev(target: 'group' | 'pid', signal: NodeJS.Signals, withinMs: number): Promise<number | null> {
-		const root = mkdtempSync(join(tmpdir(), 'blocks-cli-dev-sigterm-'));
+		const root = tempDir('blocks-cli-dev-sigterm-');
 		const [port, frontendPort] = await freePorts(2);
 		// A leader that exits on SIGTERM at once, and the server under it, which closes its port at once
 		// but goes on (Next writes `.next`) for a moment, longer than the bound on the check below, so a
@@ -535,7 +535,7 @@ setInterval(() => {}, 1000);
 	 * check that the stop stopped it, whatever stage of its startup it was in, leaving nothing running.
 	 */
 	async function stopDuringStartup(delayMs: number): Promise<void> {
-		const root = mkdtempSync(join(tmpdir(), 'blocks-cli-dev-stop-early-'));
+		const root = tempDir('blocks-cli-dev-stop-early-');
 		const [port, frontendPort] = await freePorts(2);
 		writeFileSync(
 			join(root, 'frontend.cjs'),
@@ -624,7 +624,7 @@ setInterval(() => {}, 1000);
 	});
 
 	it('outlives a hangup of its process group, and reports the exit code of a runner that defers it', async () => {
-		const dir = mkdtempSync(join(tmpdir(), 'blocks-cli-hangup-'));
+		const dir = tempDir('blocks-cli-hangup-');
 		writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'hangup-app', type: 'module' }));
 		// TypeScript, so it loads only with the tsx loader. It defers a SIGHUP, as core's deploy does, and keeps
 		// running for a moment after it (a real process: the hangup is an OS signal to its process group).
@@ -854,7 +854,7 @@ setInterval(() => {}, 1000);
 
 	it('records how its dev server runner ended, for npm run dev', { timeout: 60_000 }, async () => {
 		const { root, port } = await devApp();
-		const file = join(mkdtempSync(join(tmpdir(), 'blocks-dev-state-')), 'failure');
+		const file = join(tempDir('blocks-dev-state-'), 'failure');
 		const run = () => {
 			const watcher = spawn(process.execPath, runnerArgs(root, runnerPath('dev-server'), { watch: true }), {
 				cwd: root,

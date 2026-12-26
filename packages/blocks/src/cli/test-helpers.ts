@@ -3,13 +3,13 @@
 
 /** Fakes for the CLI tests: captured stdio, a recording spawn, and a fixture app. */
 
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as realCore from '@aws-cdk-blocks/core/scripts';
 import { type ChildResult, type CliDeps, type CoreScripts, PromptInterrupted, type SpawnSpec } from './context.js';
 import { main } from './main.js';
 import { DEV_FAILURE_FILE_ENV, DEV_STATE } from './runners/launch.js';
+import { tempDir } from './test-temp.js';
 
 export interface FakeRun {
 	code: number;
@@ -126,7 +126,7 @@ export async function runCli(argv: string[], options: FakeOptions): Promise<Fake
 
 /** A minimal CDK Blocks app in a temporary directory; returns its root. */
 export function fixtureApp(pkg: Record<string, unknown> = { dependencies: { vite: '*' } }): string {
-	const root = mkdtempSync(join(tmpdir(), 'blocks-cli-'));
+	const root = tempDir('blocks-cli-');
 	writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'fixture-app', type: 'module', ...pkg }));
 	mkdirSync(join(root, 'cdk-blocks'));
 	writeFileSync(join(root, 'cdk-blocks', 'index.ts'), 'export {};\n');
