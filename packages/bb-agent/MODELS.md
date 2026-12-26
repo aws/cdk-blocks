@@ -90,6 +90,8 @@ Before selecting a model, the agent verifies its availability:
 - **OpenAI-compatible:** Pings `GET /v1/models` and checks if the specified model ID is in the response.
 - **Canned:** Always available (no external dependency).
 
+The check runs before every turn, with one exception: when a single Bedrock model is configured, the running agent process remembers that it passed and checks again only after a turn fails.
+
 A passing health check shows that the model exists, not that the account may invoke it (for example EULA not accepted, quota limits, or one of the cases in [Bedrock model access](#bedrock-model-access)). If all candidates fail, the agent throws `AgentErrors.ModelUnavailable`. Check logs for details.
 
 Health-check details are logged at `info`. To see them, pass a logger at that level:
