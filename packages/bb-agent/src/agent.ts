@@ -15,7 +15,7 @@ import type { z } from 'zod';
 import { createStrandsModel, checkModelHealth } from './model-factory.js';
 import { type messageSchema, type conversationSchema, agentStreamChunkSchema, conversationsTableOptions, messagesTableOptions } from './schemas.js';
 import type { AgentConfig, AgentStreamChunk, AgentStreamResult, StreamOptions, Message, MessageMetadata, Conversation, TokenUsage, ConversationManagerConfig, ModelConfig, JSONValue, InterruptResponse, DefaultToolContext, AgentTool, ToolDefinition, ToolHandlerArgs, CannedToolHints } from './types.js';
-import { AgentErrors, agentErrorFromChunk, blocksAgentError, brandedModelUnavailableMessage, classifyModelAccessError, InterruptError, walkCauseChain } from './errors.js';
+import { AgentErrors, agentErrorFromChunk, blocksAgentError, brandedModelUnavailableMessage, classifyModelAccessError, InterruptError, isModelGoneError, walkCauseChain } from './errors.js';
 import { createUntrustedNonce, untrustedDataInstructions, wrapUntrustedToolError, wrapUntrustedToolOutput } from './untrusted.js';
 import { TurnOutcomes } from './turn-outcomes.js';
 import { BB_NAME, BB_VERSION } from './version.js';
@@ -525,7 +525,8 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 	 */
 	private async runAgent(message: string, conversationId: string | undefined, channelId: string, userId: string, interruptResponses?: Array<{ interruptId: string; response: string }>, context?: TContext, dispatchId?: string, unsavedUsage: UnsavedUsage = {}): Promise<void> {
 		const { InterruptResponseContent, ModelStreamUpdateEvent, BeforeModelCallEvent, BeforeToolCallEvent, AfterToolCallEvent, AgentResultEvent } = await loadStrands();
-		const strandsAgent = await this.createStrandsAgent(conversationId ? this.sessionIdFor(conversationId, userId) : undefined, context);
+		const skipModelCheck = this.modelCheckPassed;
+		const strandsAgent = await this.createStrandsAgent(conversationId ? this.sessionIdFor(conversationId, userId) : undefined, context, skipModelCheck);
 		unsavedUsage.read = () => reportedUsage(strandsAgent);
 		const startTime = Date.now();
 
@@ -688,6 +689,8 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 				await this.rt.publish('chunks', channelId, { type: 'text-delta', text: blockBuffer });
 				blockBuffer = '';
 			}
+			// This turn skipped the check, so report a missing model as the check does.
+			if (skipModelCheck && isModelGoneError(err)) throw this.modelUnavailableError(err);
 			throw err;
 		}
 		// Normal flush (stream completed successfully)
@@ -748,7 +751,16 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 		await this.publishTerminal(channelId, dispatchId, { type: 'done', text: fullText, usage });
 	}
 
-	private async createStrandsAgent(sessionId?: string, fallbackContext?: TContext): Promise<StrandsAgent> {
+	/** No configured model can be used. `cause` is the provider error, when the model call reported it. */
+	private modelUnavailableError(cause?: unknown): Error {
+		const configs = Array.isArray(this.modelConfig) ? this.modelConfig : this.modelConfig ? [this.modelConfig] : [];
+		const tried = configs.map(c => `${c.provider}${c.modelId ? ` (${c.modelId})` : ''}`).join(', ');
+		const err = blocksAgentError(AgentErrors.ModelUnavailable, `No model available. Tried: ${tried}. Check logs for details.`);
+		if (cause !== undefined) Object.defineProperty(err, 'cause', { value: cause, enumerable: false, writable: true, configurable: true });
+		return err;
+	}
+
+	private async createStrandsAgent(sessionId?: string, fallbackContext?: TContext, skipModelCheck = false): Promise<StrandsAgent> {
 		const { Agent: StrandsAgent, tool, SessionManager, BeforeToolCallEvent, InterruptError: StrandsInterruptError } = await loadStrands();
 		const toolDefs = [...this.toolMap.values()];
 		// Validate mutual exclusivity of needsApproval/trustable and interrupt
@@ -811,17 +823,14 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 		const configs = Array.isArray(this.modelConfig) ? this.modelConfig : this.modelConfig ? [this.modelConfig] : [];
 		let resolvedConfig: ModelConfig | undefined;
 		for (const config of configs) {
-			if (this.modelCheckPassed || await checkModelHealth(config, this.log, this.buildUserAgentChain())) {
+			if (skipModelCheck || await checkModelHealth(config, this.log, this.buildUserAgentChain())) {
 				// With a fallback list, a remembered pass would fail the turn on a withdrawn model instead of falling back.
 				this.modelCheckPassed = configs.length === 1 && config.provider === 'bedrock';
 				resolvedConfig = config;
 				break;
 			}
 		}
-		if (!resolvedConfig && configs.length > 0) {
-			const tried = configs.map(c => `${c.provider}${c.modelId ? ` (${c.modelId})` : ''}`).join(', ');
-			throw blocksAgentError(AgentErrors.ModelUnavailable, `No model available. Tried: ${tried}. Check logs for details.`);
-		}
+		if (!resolvedConfig && configs.length > 0) throw this.modelUnavailableError();
 		const model = await createStrandsModel(resolvedConfig, this.log, cannedHints, this.buildUserAgentChain());
 
 		// SessionManager restores/saves agent state across invocations.

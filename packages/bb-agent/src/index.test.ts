@@ -18,6 +18,8 @@ import { CannedProvider } from './providers/canned.js';
 import { AgentBase, type AgentTurnPayload } from './agent.js';
 import { checkModelHealth } from './model-factory.js';
 import { _setMantleResolverForTest } from './mantle.js';
+import type { Message as StrandsMessage, StreamOptions as StrandsStreamOptions } from '@strands-agents/sdk';
+import type { AgentConfig } from './types.js';
 import { BedrockClient, GetInferenceProfileCommand } from '@aws-sdk/client-bedrock';
 import { z } from 'zod';
 import { createStrandsModel } from './model-factory.js';
@@ -4943,8 +4945,8 @@ describe('remembering a passed Bedrock model check', () => {
 		const checks: string[] = [];
 		/** Model ids whose check fails, as it does when Bedrock throttles it or the model is gone. */
 		const failingChecks = new Set<string | undefined>();
-		/** Model ids that fail when invoked. */
-		const failingStreams = new Set<string | undefined>();
+		/** What invoking a model id fails with. */
+		const failingStreams = new Map<string | undefined, Error>();
 		/** Model id of every invocation. */
 		const invoked: (string | undefined)[] = [];
 		t.mock.method(BedrockClient.prototype, 'send', async function (this: BedrockClient, command: unknown) {
@@ -4954,10 +4956,21 @@ describe('remembering a passed Bedrock model check', () => {
 			if (failingChecks.has(modelId)) throw new Error('Too many requests');
 			return { inferenceProfileName: modelId };
 		});
-		t.mock.method(BedrockModel.prototype, 'stream', async function* (this: BedrockModel) {
+		t.mock.method(BedrockModel.prototype, 'stream', async function* (this: BedrockModel, messages: StrandsMessage[], options?: StrandsStreamOptions) {
 			const { modelId } = this.getConfig();
 			invoked.push(modelId);
-			if (failingStreams.has(modelId)) throw new Error('withdrawn');
+			const failure = failingStreams.get(modelId);
+			if (failure) throw failure;
+			// An agent with a tool calls it once per turn, then answers.
+			const toolName = options?.toolSpecs?.[0]?.name;
+			if (toolName && !messages.at(-1)?.content.some((block) => block.type === 'toolResultBlock')) {
+				yield { type: 'modelMessageStartEvent', role: 'assistant' };
+				yield { type: 'modelContentBlockStartEvent', start: { type: 'toolUseStart', name: toolName, toolUseId: `t${invoked.length}` } };
+				yield { type: 'modelContentBlockDeltaEvent', delta: { type: 'toolUseInputDelta', input: '{}' } };
+				yield { type: 'modelContentBlockStopEvent' };
+				yield { type: 'modelMessageStopEvent', stopReason: 'toolUse' };
+				return;
+			}
 			yield { type: 'modelMessageStartEvent', role: 'assistant' };
 			yield { type: 'modelContentBlockStartEvent' };
 			yield { type: 'modelContentBlockDeltaEvent', delta: { type: 'textDelta', text: 'ok' } };
@@ -4968,9 +4981,15 @@ describe('remembering a passed Bedrock model check', () => {
 	}
 
 	// AgentBase directly: the mock Agent appends a canned fallback, so it never has a single model.
-	function agentWith(id: string, model: ModelConfig | ModelConfig[]) {
-		return new AgentBase(new Scope('test-model-check'), id, { systemPrompt: 'test', inferenceOnly: true }, model, (bucket) => new FileBucketSnapshotStorage(bucket));
+	function agentWith(id: string, model: ModelConfig | ModelConfig[], config: Partial<AgentConfig> = {}) {
+		return new AgentBase(new Scope('test-model-check'), id, { systemPrompt: 'test', inferenceOnly: true, ...config }, model, (bucket) => new FileBucketSnapshotStorage(bucket));
 	}
+	/** An error as the AWS SDK throws it. */
+	function awsError(name: string, httpStatusCode: number, message: string) {
+		return Object.assign(new Error(message), { name, $metadata: { httpStatusCode } });
+	}
+	const endOfLife = awsError('ResourceNotFoundException', 404, 'This model version has reached the end of its life.');
+	const unresolved = awsError('ResourceNotFoundException', 404, 'Could not resolve the foundation model from the provided model identifier.');
 	async function turn(agent: AgentBase) {
 		const result = await agent.stream('hello', { userId: 'test-user' });
 		return (await result.complete()).text;
@@ -4996,16 +5015,57 @@ describe('remembering a passed Bedrock model check', () => {
 		assert.strictEqual(checks.length, 2);
 	});
 
-	test('a model withdrawn after its check is checked again once a turn fails on it', async (t) => {
-		const { checks, failingChecks, failingStreams } = fakeBedrock(t);
-		const agent = agentWith('withdrawn', A);
-		await turn(agent);
-		failingChecks.add(A.modelId);
-		failingStreams.add(A.modelId);
-		await assert.rejects(() => turn(agent), (err: unknown) => isBlocksError(err, AgentErrors.StreamFailed));
-		await assert.rejects(() => turn(agent), (err: unknown) => isBlocksError(err, AgentErrors.ModelUnavailable));
-		assert.strictEqual(checks.length, 2);
+	for (const [i, gone] of [endOfLife, unresolved].entries()) {
+		test(`a model withdrawn after its check fails that same turn as a failed check does: ${gone.message}`, async (t) => {
+			const { checks, failingChecks, failingStreams } = fakeBedrock(t);
+			const loggedCauses: unknown[] = [];
+			const logger = { info: () => {}, warn: () => {}, debug: () => {}, error: (_message: string, data?: Record<string, unknown>) => loggedCauses.push(data?.cause) } as unknown as ChildLogger;
+			const agent = agentWith(`withdrawn-${i}`, A, { logger });
+			await turn(agent);
+			failingChecks.add(A.modelId);
+			failingStreams.set(A.modelId, gone);
+			const withdrawn = await turn(agent).catch((err: Error) => err);
+			const failedCheck = await turn(agent).catch((err: Error) => err);
+			assert.ok(isBlocksError(withdrawn, AgentErrors.ModelUnavailable));
+			assert.ok(isBlocksError(failedCheck, AgentErrors.ModelUnavailable));
+			assert.strictEqual(withdrawn.message, failedCheck.message);
+			assert.deepStrictEqual(loggedCauses, [gone.message, undefined]);
+			assert.strictEqual(checks.length, 2);
+		});
+	}
+
+	test('a turn that ran the check itself keeps the error of the model call', async (t) => {
+		const { failingStreams } = fakeBedrock(t);
+		failingStreams.set(A.modelId, endOfLife);
+		await assert.rejects(() => turn(agentWith('first-turn', A)), (err: unknown) => isBlocksError(err, AgentErrors.StreamFailed));
 	});
+
+	const tools: AgentConfig['tools'] = (tool) => ({
+		lookup: tool({ description: 'fails', parameters: z.object({}), handler: async () => { throw endOfLife; } }),
+	});
+	const unrelated: { name: string; failure?: Error; config?: Partial<AgentConfig> }[] = [
+		{ name: 'a throttled model call', failure: awsError('ThrottlingException', 429, 'Too many requests, please wait before trying again.') },
+		{ name: 'an access denial', failure: awsError('AccessDeniedException', 403, "You don't have access to the model with the specified model ID.") },
+		{ name: 'lost access to a legacy model', failure: awsError('ResourceNotFoundException', 404, 'Access denied. This Model is marked by provider as Legacy.') },
+		{ name: 'a model identifier the account may not use', failure: awsError('ValidationException', 400, 'The provided model identifier is invalid.') },
+		{ name: 'a timeout', failure: awsError('ModelTimeoutException', 408, 'The request took too long to process.') },
+		{ name: 'a tool error', config: { tools } },
+		{ name: 'a turn cancelled by its cap', config: { tools, maxLlmCalls: 1 } },
+	];
+	for (const [i, { name, failure, config }] of unrelated.entries()) {
+		test(`${name} gives the same result whether the check ran or was skipped`, async (t) => {
+			const { checks, failingChecks, failingStreams } = fakeBedrock(t);
+			const outcome = (agent: AgentBase) => turn(agent).catch((err: Error) => ({ name: err.name, message: err.message }));
+			const checked = agentWith(`checked-${i}`, A, config);
+			const skipped = agentWith(`skipped-${i}`, A, config);
+			await outcome(skipped);
+			if (failure) failingStreams.set(A.modelId, failure);
+			const expected = await outcome(checked);
+			failingChecks.add(A.modelId);
+			assert.deepStrictEqual(await outcome(skipped), expected);
+			assert.strictEqual(checks.length, 2, 'the skipped check did not run again');
+		});
+	}
 
 	test('a fallback list is checked every turn and falls back at once', async (t) => {
 		const { checks, failingChecks, failingStreams, invoked } = fakeBedrock(t);
@@ -5013,7 +5073,7 @@ describe('remembering a passed Bedrock model check', () => {
 		await turn(agent);
 		await turn(agent);
 		failingChecks.add(A.modelId);
-		failingStreams.add(A.modelId);
+		failingStreams.set(A.modelId, endOfLife);
 		assert.strictEqual(await turn(agent), 'ok');
 		assert.deepStrictEqual(checks, ['us-east-1/us.model-a', 'us-east-1/us.model-a', 'us-east-1/us.model-a', 'us-east-1/us.model-b']);
 		assert.deepStrictEqual(invoked, ['us.model-a', 'us.model-a', 'us.model-b']);
