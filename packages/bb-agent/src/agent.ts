@@ -1,9 +1,9 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { Scope, registerSdkIdentifiers, getSdkIdentifiers, isWireSafeError } from '@aws-cdk-blocks/core';
+import { Scope, registerSdkIdentifiers, getSdkIdentifiers, isBlocksError, isWireSafeError } from '@aws-cdk-blocks/core';
 import type { ScopeParent } from '@aws-cdk-blocks/core';
-import { KVStore } from '@aws-cdk-blocks/bb-kv-store';
+import { KVStore, KVStoreErrors } from '@aws-cdk-blocks/bb-kv-store';
 import { Realtime } from '@aws-cdk-blocks/bb-realtime';
 import { FileBucket } from '@aws-cdk-blocks/bb-file-bucket';
 import { Logger } from '@aws-cdk-blocks/bb-logger';
@@ -14,7 +14,7 @@ import type { Agent as StrandsAgent, SnapshotStorage } from '@strands-agents/sdk
 import type { z } from 'zod';
 import { createStrandsModel, checkModelHealth } from './model-factory.js';
 import { type messageSchema, type conversationSchema, agentStreamChunkSchema, conversationsTableOptions, messagesTableOptions } from './schemas.js';
-import type { AgentConfig, AgentStreamChunk, AgentStreamResult, StreamOptions, Message, Conversation, TokenUsage, ConversationManagerConfig, ModelConfig, JSONValue, InterruptResponse, DefaultToolContext, AgentTool, ToolDefinition, ToolHandlerArgs, CannedToolHints } from './types.js';
+import type { AgentConfig, AgentStreamChunk, AgentStreamResult, StreamOptions, Message, MessageMetadata, Conversation, TokenUsage, ConversationManagerConfig, ModelConfig, JSONValue, InterruptResponse, DefaultToolContext, AgentTool, ToolDefinition, ToolHandlerArgs, CannedToolHints } from './types.js';
 import { AgentErrors, agentErrorFromChunk, blocksAgentError, brandedModelUnavailableMessage, classifyModelAccessError, InterruptError, walkCauseChain } from './errors.js';
 import { createUntrustedNonce, untrustedDataInstructions, wrapUntrustedToolError, wrapUntrustedToolOutput } from './untrusted.js';
 import { TurnOutcomes } from './turn-outcomes.js';
@@ -85,6 +85,11 @@ const DEFAULT_MAX_TOOL_ITERATIONS = 20;
  */
 interface UnsavedUsage {
 	read?: () => TokenUsage | undefined;
+	/**
+	 * The turn's final row, set until its save resolves. A save that rejects may still have written
+	 * the row (e.g. a timeout), so the error row overwrites it instead of adding a second one.
+	 */
+	finalRow?: { messageId: string; content: string; createdAt: number; latencyMs: number };
 }
 
 /** Tokens of the model calls `agent` completed; undefined when none of them reported any. */
@@ -425,7 +430,10 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 			// Best-effort: persist error to conversation history (don't let DB failure block error chunk)
 			try {
 				if (payload.conversationId && this.messages) {
-					await this.saveMessage({ conversationId: payload.conversationId, messageId: nextMessageId(), role: 'assistant' as const, content: '', contentType: 'text' as const, userId, createdAt: Date.now(), metadata: JSON.stringify({ error: clientMessage, ...(errorName && { errorName }), usage: unsavedUsage.read?.() }) });
+					const { finalRow } = unsavedUsage;
+					// Keep the answer's text, unless it is what made the final row too large to save.
+					const content = finalRow && !isBlocksError(err, KVStoreErrors.ItemTooLarge) ? finalRow.content : '';
+					await this.saveMessage({ conversationId: payload.conversationId, messageId: finalRow?.messageId ?? nextMessageId(), role: 'assistant' as const, content, contentType: 'text' as const, userId, createdAt: finalRow?.createdAt ?? Date.now(), metadata: JSON.stringify({ error: clientMessage, ...(errorName && { errorName }), usage: unsavedUsage.read?.(), latencyMs: finalRow?.latencyMs }) });
 				}
 			} catch (persistErr) {
 				this.log.error('Failed to persist error to history', { error: persistErr });
@@ -686,6 +694,14 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 		const latencyMs = Date.now() - startTime;
 		this.log.info('runAgent done', { textLength: fullText.length, latencyMs, interrupted });
 
+		const saveFinalRow = async (conversationId: string, metadata: MessageMetadata): Promise<void> => {
+			const row = { messageId: nextMessageId(), content: fullText, createdAt: Date.now() };
+			unsavedUsage.finalRow = { ...row, latencyMs };
+			await this.saveMessage({ ...row, conversationId, role: 'assistant', contentType: 'text', userId, metadata: JSON.stringify(metadata) });
+			unsavedUsage.finalRow = undefined;
+			unsavedUsage.read = undefined;
+		};
+
 		// A runaway-protection cap (maxLlmCalls / maxToolIterations) cancelled the turn.
 		// Cancellation ends the stream normally (no throw, stopReason 'cancelled'), and
 		// `capExceeded` is only ever set by the cap hooks above — so surface it as an
@@ -704,8 +720,7 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 				// AfterToolCallEvent for a call cancelled via `event.cancel` (carrying the
 				// cancellation as the result), which the loop above persists as
 				// 'tool-result', so no dangling tool_use is left behind for the next turn.
-				await this.saveMessage({ conversationId, messageId: nextMessageId(), role: 'assistant' as const, content: fullText, contentType: 'text' as const, userId, createdAt: Date.now(), metadata: JSON.stringify({ error: stoppedError, usage, latencyMs }) });
-				unsavedUsage.read = undefined;
+				await saveFinalRow(conversationId, { error: stoppedError, usage, latencyMs });
 			}
 			await this.publishTerminal(channelId, dispatchId, { type: 'error', error: stoppedError });
 			return;
@@ -715,8 +730,7 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 		if (interrupted) return;
 
 		if (conversationId && this.messages) {
-			await this.saveMessage({ conversationId, messageId: nextMessageId(), role: 'assistant' as const, content: fullText, contentType: 'text' as const, userId, createdAt: Date.now(), metadata: JSON.stringify({ usage, latencyMs }) });
-			unsavedUsage.read = undefined;
+			await saveFinalRow(conversationId, { usage, latencyMs });
 		}
 
 		// TODO: use partial update when KVStore supports it (DynamoDB UpdateItem)

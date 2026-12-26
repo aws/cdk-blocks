@@ -2720,7 +2720,7 @@ describe('token usage of a turn that does not finish', () => {
 	 * Make the canned model report tokens: call n asks for the `getStatus` tool and reports 100n
 	 * input and n output tokens. Call `failOn` throws instead, and call `answerOn` ends the turn.
 	 */
-	function meterModel(t: TestContext, { failOn, answerOn }: { failOn?: number; answerOn?: number } = {}): void {
+	function meterModel(t: TestContext, { failOn, answerOn, answer = ['All good.'] }: { failOn?: number; answerOn?: number; answer?: string[] } = {}): void {
 		let call = 0;
 		t.mock.method(CannedProvider.prototype, 'stream', async function* (): AsyncIterable<ModelStreamEvent> {
 			const n = ++call;
@@ -2728,7 +2728,7 @@ describe('token usage of a turn that does not finish', () => {
 			yield { type: 'modelMessageStartEvent', role: 'assistant' };
 			if (n === answerOn) {
 				yield { type: 'modelContentBlockStartEvent' };
-				yield { type: 'modelContentBlockDeltaEvent', delta: { type: 'textDelta', text: 'All good.' } };
+				for (const text of answer) yield { type: 'modelContentBlockDeltaEvent', delta: { type: 'textDelta', text } };
 			} else {
 				yield { type: 'modelContentBlockStartEvent', start: { type: 'toolUseStart', name: 'getStatus', toolUseId: `metered-${n}` } };
 				yield { type: 'modelContentBlockDeltaEvent', delta: { type: 'toolUseInputDelta', input: '{}' } };
@@ -2742,20 +2742,39 @@ describe('token usage of a turn that does not finish', () => {
 	function meteredAgent(scopeId: string, maxLlmCalls?: number) {
 		return new Agent(new Scope(scopeId), 'usage', {
 			systemPrompt: 'test',
+			// Publish each delta on its own: a long answer in one chunk is over the Realtime message limit.
+			streamingMode: 'token',
 			maxLlmCalls,
 			model: { local: { provider: 'canned' } },
 			tools: (tool) => ({ getStatus: tool({ description: 'status', parameters: z.object({}), handler: async () => ({ ok: true }) }) }),
 		});
 	}
 
-	/** Run one turn that ends in an error and return the metadata of its assistant rows. */
-	async function failedTurnMetadata(agent: Agent, beforeTurn?: () => void) {
+	/** Run one turn that ends in an error and return its assistant rows. */
+	async function failedTurnRows(agent: Agent, beforeTurn?: () => void) {
 		const conversationId = await agent.createConversationId('test-user');
 		beforeTurn?.();
 		const result = await agent.stream('hello', { conversationId, userId: 'test-user' });
 		await assert.rejects(() => result.complete());
 		const history = await agent.getConversation(conversationId, { userId: 'test-user' });
-		return history.filter((m) => m.role === 'assistant').map((m) => m.metadata);
+		return history.filter((m) => m.role === 'assistant');
+	}
+
+	async function failedTurnMetadata(agent: Agent, beforeTurn?: () => void) {
+		return (await failedTurnRows(agent, beforeTurn)).map((m) => m.metadata);
+	}
+
+	/** Make the first save of an assistant row reject, after writing the row when `written`. */
+	function rejectFinalSave(t: TestContext, agent: Agent, written: boolean): void {
+		const store = (agent as any).messages;
+		const put = store.put.bind(store);
+		let rejected = false;
+		t.mock.method(store, 'put', async (key: unknown, row: { role: string }) => {
+			if (row.role !== 'assistant' || rejected) return put(key, row);
+			rejected = true;
+			if (written) await put(key, row);
+			throw new Error('simulated storage timeout');
+		});
 	}
 
 	test('a turn stopped by a cap keeps the usage of its model calls', async (t) => {
@@ -2792,6 +2811,42 @@ describe('token usage of a turn that does not finish', () => {
 		assert.strictEqual(rows.length, 2, 'the finished row, then the error row');
 		assert.deepStrictEqual(rows[0].usage, { inputTokens: 300, outputTokens: 3, totalTokens: 303 });
 		assert.deepStrictEqual(rows[1], { error: 'Internal error' });
+	});
+
+	for (const written of [true, false]) {
+		const outcome = written ? 'was written' : 'was not written';
+
+		test(`a finished row whose save rejected but ${outcome} leaves one row with the usage and the answer`, async (t) => {
+			meterModel(t, { answerOn: 2 });
+			const agent = meteredAgent(`test-usage-reject-finished-${written}`);
+			const rows = await failedTurnRows(agent, () => rejectFinalSave(t, agent, written));
+
+			assert.strictEqual(rows.length, 1);
+			assert.strictEqual(rows[0].content, 'All good.');
+			assert.strictEqual(rows[0].metadata.error, 'Internal error');
+			assert.strictEqual(typeof rows[0].metadata.latencyMs, 'number');
+			assert.deepStrictEqual(rows[0].metadata.usage, { inputTokens: 300, outputTokens: 3, totalTokens: 303 });
+		});
+
+		test(`a cap row whose save rejected but ${outcome} leaves one row with the usage`, async (t) => {
+			meterModel(t);
+			const agent = meteredAgent(`test-usage-reject-cap-${written}`, 2);
+			const rows = await failedTurnRows(agent, () => rejectFinalSave(t, agent, written));
+
+			assert.strictEqual(rows.length, 1);
+			assert.strictEqual(rows[0].metadata.error, 'Internal error');
+			assert.deepStrictEqual(rows[0].metadata.usage, { inputTokens: 300, outputTokens: 3, totalTokens: 303 });
+		});
+	}
+
+	test('an answer too large to save still leaves an error row with the usage', async (t) => {
+		meterModel(t, { answerOn: 2, answer: Array.from({ length: 410 }, () => 'x'.repeat(1024)) });
+		const rows = await failedTurnRows(meteredAgent('test-usage-too-large'));
+
+		assert.strictEqual(rows.length, 1);
+		assert.strictEqual(rows[0].content, '');
+		assert.match(rows[0].metadata.error ?? '', /400 KB/);
+		assert.deepStrictEqual(rows[0].metadata.usage, { inputTokens: 300, outputTokens: 3, totalTokens: 303 });
 	});
 });
 
