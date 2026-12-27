@@ -2,6 +2,7 @@
 '@aws-cdk-blocks/admin-ui': patch
 '@aws-cdk-blocks/auth-common': patch
 '@aws-cdk-blocks/bb-agent': patch
+'@aws-cdk-blocks/bb-async-job': patch
 '@aws-cdk-blocks/bb-auth': patch
 '@aws-cdk-blocks/bb-dashboard': patch
 '@aws-cdk-blocks/bb-database': patch
