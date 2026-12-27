@@ -3,6 +3,8 @@
 
 import { describe, it, beforeEach, afterEach, mock } from 'node:test';
 import assert from 'node:assert';
+import { createServer, type AddressInfo } from 'node:net';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import {
 	getConfig,
 	getCachedConfigValue,
@@ -417,5 +419,53 @@ describe('config: refreshConfig (internal)', () => {
 
 	it('does nothing without config coordinates (local dev)', async () => {
 		assert.strictEqual(await refreshConfig(), false);
+	});
+});
+
+describe('config: S3 accepts the connection and never answers', () => {
+	it('fails the load after three attempts of 5 s instead of waiting', async () => {
+		let connections = 0;
+		const server = createServer((socket) => {
+			connections++;
+			socket.on('error', () => {}).resume();
+		});
+		await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+		const env = {
+			AWS_REGION: 'us-east-1',
+			AWS_ACCESS_KEY_ID: 'AKIDTEST',
+			AWS_SECRET_ACCESS_KEY: 'secret',
+			AWS_ENDPOINT_URL_S3: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+			BLOCKS_CONFIG_BUCKET: 'bucket',
+			BLOCKS_CONFIG_KEY: 'config.json',
+		};
+		const previous = Object.keys(env).map((key) => [key, process.env[key]] as const);
+		Object.assign(process.env, env);
+		await import('@aws-sdk/client-s3');
+		mock.timers.enable({ apis: ['setTimeout'] });
+		try {
+			let outcome: unknown;
+			void preloadConfig().then(
+				() => (outcome = 'loaded'),
+				(error: unknown) => (outcome = error),
+			);
+			for (let attempt = 1; attempt <= 3; attempt++) {
+				while (connections < attempt) {
+					mock.timers.tick(10); // the backoff between attempts
+					await nextTurn();
+				}
+				assert.strictEqual(outcome, undefined);
+				mock.timers.tick(5000);
+			}
+			while (outcome === undefined) await nextTurn();
+			assert.match(String(outcome), /Failed to load config from S3 .*exceeded the configured 5000 ms/);
+			assert.strictEqual(connections, 3);
+		} finally {
+			mock.timers.reset();
+			for (const [key, value] of previous) {
+				if (value === undefined) delete process.env[key];
+				else process.env[key] = value;
+			}
+			server.close();
+		}
 	});
 });

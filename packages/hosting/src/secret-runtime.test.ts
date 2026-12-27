@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from 'node:assert';
-import { afterEach, beforeEach, describe, it } from 'node:test';
+import { type AddressInfo, createServer } from 'node:net';
+import { afterEach, beforeEach, describe, it, mock } from 'node:test';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import { configEnvVarName, jsonFlagEnvVarName, secretEnvVarName } from './secret.js';
 import { _resetSecretCache, _setSecretFetcher, getConfig, getSecret } from './secret-runtime.js';
 
@@ -148,4 +150,57 @@ void describe('getSecret() / getConfig() runtime resolvers', () => {
 		assert.strictEqual(await getSecret('STRIPE_KEY'), 'v2');
 		assert.strictEqual(calls, 2);
 	});
+});
+
+void describe('a store that accepts the connection and never answers', () => {
+	const envBackup = { ...process.env };
+	beforeEach(() => _resetSecretCache());
+	afterEach(() => {
+		mock.timers.reset();
+		process.env = { ...envBackup };
+		_resetSecretCache();
+	});
+
+	for (const { name, read, variable } of [
+		{ name: 'getSecret', read: () => getSecret('SILENT'), variable: secretEnvVarName('SILENT') },
+		{ name: 'getConfig', read: () => getConfig('SILENT'), variable: configEnvVarName('SILENT') },
+	]) {
+		void it(`${name} fails after three attempts of 5 s instead of waiting`, async () => {
+			let connections = 0;
+			const server = createServer((socket) => {
+				connections++;
+				socket.on('error', () => {}).resume();
+			});
+			await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+			Object.assign(process.env, {
+				AWS_REGION: 'us-east-1',
+				AWS_ACCESS_KEY_ID: 'AKIDTEST',
+				AWS_SECRET_ACCESS_KEY: 'secret',
+				AWS_ENDPOINT_URL: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+				[variable]: 'locator',
+			});
+			await Promise.all([import('@aws-sdk/client-secrets-manager'), import('@aws-sdk/client-ssm')]);
+			mock.timers.enable({ apis: ['setTimeout'] });
+			try {
+				let outcome: unknown;
+				void read().then(
+					() => (outcome = 'resolved'),
+					(error: unknown) => (outcome = error),
+				);
+				for (let attempt = 1; attempt <= 3; attempt++) {
+					while (connections < attempt) {
+						mock.timers.tick(10); // the backoff between attempts
+						await nextTurn();
+					}
+					assert.strictEqual(outcome, undefined);
+					mock.timers.tick(5000);
+				}
+				while (outcome === undefined) await nextTurn();
+				assert.match(String(outcome), /exceeded the configured 5000 ms/);
+				assert.strictEqual(connections, 3);
+			} finally {
+				server.close();
+			}
+		});
+	}
 });

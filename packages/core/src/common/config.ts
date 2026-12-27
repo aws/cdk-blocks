@@ -43,7 +43,7 @@ async function defaultS3Fetcher(bucket: string, key: string): Promise<string> {
 	const { S3Client, GetObjectCommand } = await import('@aws-sdk/client-s3');
 	const client = new S3Client({
 		region: process.env.AWS_REGION,
-		requestHandler: { requestTimeout: 5000 },
+		requestHandler: { requestTimeout: 5000, throwOnRequestTimeout: true, socketTimeout: 5000 },
 		maxAttempts: 3,
 	});
 	const response = await client.send(new GetObjectCommand({ Bucket: bucket, Key: key }));

@@ -93,7 +93,7 @@ async function defaultFetcher(locator: string, store: string): Promise<string> {
 		const { SecretsManagerClient, GetSecretValueCommand } = await import('@aws-sdk/client-secrets-manager');
 		const client = new SecretsManagerClient({
 			region: process.env.AWS_REGION,
-			requestHandler: { requestTimeout: 5000 },
+			requestHandler: { requestTimeout: 5000, throwOnRequestTimeout: true, socketTimeout: 5000 },
 			maxAttempts: 3,
 		});
 		const result = await client.send(new GetSecretValueCommand({ SecretId: locator }));
@@ -107,7 +107,7 @@ async function defaultFetcher(locator: string, store: string): Promise<string> {
 	const { SSMClient, GetParameterCommand } = await import('@aws-sdk/client-ssm');
 	const client = new SSMClient({
 		region: process.env.AWS_REGION,
-		requestHandler: { requestTimeout: 5000 },
+		requestHandler: { requestTimeout: 5000, throwOnRequestTimeout: true, socketTimeout: 5000 },
 		maxAttempts: 3,
 	});
 	const result = await client.send(new GetParameterCommand({ Name: locator, WithDecryption: true }));
