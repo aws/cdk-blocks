@@ -117,8 +117,6 @@ export const api = auth.protect(scope, 'api', {
      * @blocksSkipCodegen
      */
     async getLastCode() {
-      // BLOCKS_STACK_NAME is set in every deployed Lambda; unset locally/mock —
-      // gate the OTP so it never leaks in prod/sandbox.
       return !process.env.BLOCKS_STACK_NAME ? lastCode : null;
     },
   }),

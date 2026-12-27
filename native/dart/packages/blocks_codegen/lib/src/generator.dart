@@ -121,7 +121,6 @@ class DartCodeGenerator {
     }
     buf.writeln();
 
-    // Collect all types to emit
     final emittedTypes = <String>{};
     final apiClasses = _apiClassNames(model);
     final declared = _declaredNames(model, apiClasses);
@@ -171,7 +170,6 @@ class DartCodeGenerator {
       return usage == null || usage.length > 1;
     }).toSet();
 
-    // Emit shared models first
     buf.writeln('// --- Models ---');
     buf.writeln();
     for (final entry in model.types.entries) {
@@ -211,7 +209,6 @@ class DartCodeGenerator {
     buf.writeln('// --- API Namespaces ---');
     buf.writeln();
     for (final ns in model.namespaces) {
-      // Emit single-use types for this namespace first
       final nsTypes = model.types.entries
           .where(
             (e) =>
@@ -244,13 +241,11 @@ class DartCodeGenerator {
       buf.writeln();
     }
 
-    // Emit Servers class if servers are defined
     if (model.servers.isNotEmpty) {
       buf.writeln(_emitServers(model.servers, declared));
       buf.writeln();
     }
 
-    // Emit Blocks facade
     buf.writeln(
       _emitBlocksFacade(model.namespaces, apiClasses, model.servers, declared),
     );
@@ -347,7 +342,6 @@ class DartCodeGenerator {
     final hasValidations = validations.isNotEmpty;
 
     buf.writeln('class ${record.name} {');
-    // Fields
     for (final f in record.fields) {
       final typeStr = _dartTypeStr(f.type, allTypes);
       final ident = ids[f.name]!;
@@ -403,7 +397,6 @@ class DartCodeGenerator {
     buf.writeln('  }');
     buf.writeln();
 
-    // toJson
     buf.writeln('  Map<String, dynamic> toJson() {');
     buf.writeln('    return {');
     for (final f in record.fields) {
@@ -422,7 +415,6 @@ class DartCodeGenerator {
     buf.writeln('    };');
     buf.writeln('  }');
 
-    // == / hashCode / toString
     final allFields = [
       for (final f in record.fields)
         (ids[f.name]!, _comparesDeeply(f.type, allTypes)),
@@ -672,7 +664,6 @@ class DartCodeGenerator {
     emitted.add(sealed.name);
     final buf = StringBuffer();
 
-    // Base sealed class
     // A union holding an `oidc/client` in any variant passes the calling
     // client to every variant's `fromJson`.
     final needsClient = _needsClient(sealed, allTypes);
@@ -720,7 +711,6 @@ class DartCodeGenerator {
     buf.writeln('}');
     buf.writeln();
 
-    // Variant subclasses
     for (final v in sealed.variants) {
       // Emit embedded union sealed class if present
       if (v.embeddedUnion != null) {
@@ -785,7 +775,6 @@ class DartCodeGenerator {
         ...sealed.enclosingKeys,
       };
 
-      // fromJson
       buf.writeln(
         '  factory ${v.className}.fromJson(${_fromJsonParams(needsClient)}) {',
       );
@@ -807,7 +796,6 @@ class DartCodeGenerator {
       buf.writeln('  }');
       buf.writeln();
 
-      // toJson
       buf.writeln('  @override');
       buf.writeln('  Map<String, dynamic> toJson() {');
       buf.writeln('    return {');
@@ -836,7 +824,6 @@ class DartCodeGenerator {
       buf.writeln('    };');
       buf.writeln('  }');
 
-      // == / hashCode / toString
       final variantFields = [
         for (final f in v.fields)
           (ids[f.name]!, _comparesDeeply(f.type, allTypes)),
@@ -1003,7 +990,6 @@ class DartCodeGenerator {
       final paramsVar = _freeName('params', paramIdents);
       final resultVar = _freeName('result', paramIdents);
 
-      // Build parameter signature
       final paramParts = <String>[];
       for (final p in op.params) {
         final typeStr = _dartTypeStr(p.type, allTypes);
@@ -1182,8 +1168,6 @@ class DartCodeGenerator {
     return buf.toString();
   }
 
-  // --- Constraint helpers ---
-
   Constraints? _getConstraints(ResolvedType type) {
     return switch (type) {
       PrimitiveType(constraints: final c) => c,
@@ -1275,8 +1259,6 @@ class DartCodeGenerator {
     }
     return stmts;
   }
-
-  // --- Type string helpers ---
 
   /// [type] made nullable. `dynamic` (an `unknown` value) already admits null,
   /// so it stays `dynamic` — `dynamic?` trips `unnecessary_question_mark`.
@@ -1686,8 +1668,6 @@ class DartCodeGenerator {
         return 'switch ($v) { final $x? => ${_encode(x, inner, s.deeper)}, _ => null }';
     }
   }
-
-  // --- Param serialization ---
 
   /// A parameter's JSON value. An optional parameter is encoded inside an
   /// `if (p != null)` entry, where it is promoted, so it encodes as non-null.
@@ -2188,7 +2168,6 @@ Object? _blocksFrozen(Object? value) => switch (value) {
       buf.writeln(';');
     }
 
-    // hashCode
     final hashes = [
       for (final (f, deep) in fields) deep ? 'blocksDeepHash($f)' : f,
     ];
@@ -2209,7 +2188,6 @@ Object? _blocksFrozen(Object? value) => switch (value) {
       );
     }
 
-    // toString
     buf.writeln();
     buf.writeln('  @override');
     final props = fields
@@ -2218,7 +2196,6 @@ Object? _blocksFrozen(Object? value) => switch (value) {
           // Reserved-word fields are escaped with a trailing '$' (e.g. `required$`).
           // A bare '$' in the string literal/interpolation is misparsed by Dart, so
           // such identifiers need a '$'-escaped label and brace interpolation.
-          // Normal identifiers keep the terse `$field` form (no golden churn).
           if (f.contains(r'$')) {
             final label = f.replaceAll(r'$', r'\$');
             return '$label: \${$f}';
@@ -2315,27 +2292,12 @@ Object? _blocksFrozen(Object? value) => switch (value) {
 
   /// The Dart identifier for each of [names]: names from the spec (JSON
   /// keys, operation, parameter, namespace and server names, enum values)
-  /// that share one scope, keyed by the name. This is the one place a spec
-  /// name becomes an identifier; the JSON key stays the original name.
+  /// that share one scope, keyed by the name. [dartIdentifiers] has the rules.
   ///
-  /// A name is used as is unless Dart can't take it there (see
-  /// [dartIdentifiers], which this calls):
-  ///
-  /// - A name with characters an identifier can't hold is camel-cased
-  ///   across them first ([sanitizeIdentifier]): `content-type` is
-  ///   `contentType`, `a.b` is `aB`, and an enum value `in-progress` is
-  ///   `inProgress`.
-  /// - A leading `_` would make it library-private (and a named parameter
-  ///   can't start with `_`), so each leading `_` becomes `$`: `_id` is
-  ///   `$id`, `__v` is `$$v`.
-  /// - A Dart keyword, a name the generated code refers to
-  ///   ([referencedNames]), a top-level name of the library ([declared]),
-  ///   or a member the scope already has ([reserved]) gets a trailing `$`:
-  ///   `class$`, `int$`, `toJson$`, `values$`.
-  ///
-  /// An identifier that another name of the scope already has as is gets
-  /// more `$`s, so no two names share one. Every other name is unchanged,
-  /// so existing output is too.
+  /// A Dart keyword, a name the generated code refers to
+  /// ([referencedNames]), a top-level name of the library ([declared]),
+  /// or a member the scope already has ([reserved]) gets a trailing `$`:
+  /// `class$`, `int$`, `toJson$`, `values$`.
   Map<String, String> _identifiers(
     Iterable<String> names, {
     Set<String> reserved = const {},
@@ -2361,7 +2323,6 @@ Object? _blocksFrozen(Object? value) => switch (value) {
   /// change what a caller writes. [taken] holds the user names as
   /// identifiers (see [_identifiers]), so a user `_result`, which is
   /// `$result`, pushes a yielded local on to `$result2`.
-  /// Names that collide with nothing are unchanged, so existing output is too.
   static String _freeName(String base, Set<String> taken) {
     if (!taken.contains(base)) return base;
     var candidate = '\$$base';

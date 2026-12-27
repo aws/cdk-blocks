@@ -257,9 +257,7 @@ describe('LocalDataProvider', () => {
 				startedAt: '2026-08-18T10:00:00Z',
 				status: 'SUCCEEDED',
 				stackName: 'recorded-sandbox-stack',
-				// Deliberately a DIFFERENT region from the outputs file below. The
-				// recorded value is a re-derivation that can disagree with the region
-				// CDK deployed to, so nothing resolves a region from it any more.
+				// Deliberately a DIFFERENT region from the outputs file below: the recorded region is never a source.
 				region: 'ap-southeast-2',
 			});
 			let requested: { stackName?: string; region?: string } = {};
@@ -996,7 +994,6 @@ describe('LocalDataProvider', () => {
 				received?.groups.map((g) => [g.id, g.blockFullId]),
 				[['my-app/todos', 'my-app-todos']],
 			);
-			// Region comes from the deploy record, not the ambient environment.
 			assert.strictEqual(received?.region, 'eu-central-1');
 			assert.strictEqual(result.dataSource, 'dynamodb');
 			assert.deepStrictEqual(result.keyFields, ['pk', 'sk']);
@@ -1250,7 +1247,6 @@ describe('LocalDataProvider', () => {
 				received?.[0].groups.map((g) => [g.id, g.blockFullId]),
 				[['my-app/todos', 'my-app-todos']],
 			);
-			// Region comes from the deploy record, not the ambient environment.
 			assert.strictEqual(received?.[0].region, 'eu-central-1');
 			assert.strictEqual(received?.[2], 'edit');
 			assert.strictEqual(result.ok, true);
@@ -1378,11 +1374,8 @@ describe('LocalDataProvider', () => {
 				writeMode: 'create',
 				item: written,
 			});
-			// The classified cause is forwarded, not dropped. Originally this asserted
-			// the opposite, on the grounds that `message` carried the detail — but a
-			// message is not machine-readable, so an IAM denial and a dropped table
-			// arrived at the browser indistinguishable from each other in cloud mode
-			// while the local path reported both precisely.
+			// The classified cause is forwarded: `message` is not machine-readable, so without
+			// `errorCode` the browser cannot tell an IAM denial from a dropped table.
 			assert.deepStrictEqual(cloud, {
 				ok: false,
 				message: 'The table for that block is not in the production stack.',

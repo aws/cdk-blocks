@@ -1407,9 +1407,6 @@ describe('extractMethodTypes — namespace returned by a factory, then destructu
 	});
 
 	it('attributes an array/tuple-destructured factory namespace to its binding name (#552)', () => {
-		// `const [ns] = factory()` is now attributed to `ns` (was a documented boundary
-		// that fell through to the bare key). The recursive binding-pattern walk resolves
-		// the tuple element's type via the checker.
 		const dir = createTempProject({
 			'tsconfig.json': JSON.stringify({
 				compilerOptions: { target: 'ESNext', module: 'ESNext', moduleResolution: 'bundler', strict: true },
@@ -1521,10 +1518,6 @@ describe('extractMethodTypes — namespace returned by a factory, then destructu
 	});
 
 	it('attributes a renamed object binding to the LOCAL name (#552 — locks the rename path)', () => {
-		// `const { widgets: w } = factory()` binds `w` reading property `widgets`. The
-		// recursive leaf resolution resolves `w`'s destructured type via the checker, so
-		// the namespace keys under the local name `w` — locking the rename semantics the
-		// deleted explicit `element.propertyName` code used to handle.
 		const dir = createTempProject({
 			'tsconfig.json': JSON.stringify({
 				compilerOptions: { target: 'ESNext', module: 'ESNext', moduleResolution: 'bundler', strict: true },
@@ -1558,9 +1551,6 @@ describe('extractMethodTypes — namespace returned by a factory, then destructu
 	});
 
 	it('attributes BOTH namespaces of a colliding-method tuple, dropping neither (#552 → the #445 class)', () => {
-		// The motivating case: a factory returns a tuple of namespaces that share a
-		// method name. Before #552 both `create`s landed on the bare `create` key and
-		// the #445 cross-assignment could drop/mis-schema one. Now each is qualified.
 		const dir = createTempProject({
 			'tsconfig.json': JSON.stringify({
 				compilerOptions: { target: 'ESNext', module: 'ESNext', moduleResolution: 'bundler', strict: true },

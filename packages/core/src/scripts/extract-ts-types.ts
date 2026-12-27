@@ -33,8 +33,6 @@ function apiNamespaceHandlerArg(node: ts.NewExpression): ts.Expression | undefin
 	);
 }
 
-// ── Public types ────────────────────────────────────────────────────────────
-
 export interface TransferableInfo {
 	/** The __blocks literal value, e.g. "realtime/channel" */
 	blocksTag: string;
@@ -378,8 +376,6 @@ export { DECLARATION_MARKER };
  */
 export const TYPE_NAME_HINT = 'x-blocks-type-name';
 
-// ── Main entry point ────────────────────────────────────────────────────────
-
 /**
  * Parse a TypeScript source file with full type checking and extract type
  * info for all methods inside `ApiNamespace(...)` calls.
@@ -391,7 +387,6 @@ export function extractMethodTypes(sourcePath: string): Map<string, MethodTypeIn
 	const result = new Map<string, MethodTypeInfo>();
 	const absPath = resolve(sourcePath);
 
-	// Find tsconfig.json by walking up from the source file
 	const configPath = findTsConfig(dirname(absPath));
 
 	let program: ts.Program;
@@ -435,7 +430,6 @@ function extractFromProgram(
 	const sourceFile = program.getSourceFile(absPath);
 	if (!sourceFile) return result;
 
-	// Find new ApiNamespace(scope, label, handler) and extract methods using the type checker
 	ts.forEachChild(sourceFile, function visit(node) {
 		if (ts.isNewExpression(node)) {
 			const fnName = node.expression;
@@ -495,27 +489,10 @@ function extractFromProgram(
 				continue;
 			}
 
-			// (b) Destructuring binding: `const { indirectNamespace } = factory()`,
-			// `const [ns] = factory()`, or any nesting of the two. Each destructured
-			// binding is a separate namespace whose name is the LOCAL binding name (the
-			// name it's exported under), so a factory-returned namespace keys qualified
-			// (`indirectNamespace.method`) like a directly-constructed one — instead of
-			// landing on a bare key that collides with same-named methods in other
-			// namespaces (#444, #445). See `attributeBindingPattern`, which recurses to
-			// every leaf identifier so object, array/tuple, and nested patterns are all
-			// attributed (#552 — a tuple of namespaces sharing a method name would
-			// otherwise hit the #445 cross-assignment class).
-			//
-			// This adds the qualified key ALONGSIDE the bare key the first-pass AST
-			// walk already emitted for the same `new ApiNamespace(...)` (its
-			// `enclosingBindingName` returns undefined behind the factory, so it keys
-			// bare). Leaving the bare key is harmless: `generate-spec` looks up
-			// `tsTypes.get(qualified) ?? tsTypes.get(bare)`, so the qualified key
-			// added here always wins for an attributable namespace, and the bare
-			// entry never influences the emitted schema (a regression test asserts
-			// this under a name collision). The #498 bare-name fallback is retained
-			// on purpose — it's the last resort for namespaces this pass still can't
-			// attribute (default exports, deeper indirection), so it is NOT redundant.
+			// (b) Destructuring binding, nested or not: each leaf is a separate namespace, keyed by its
+			// LOCAL name (see `attributeBindingPattern`). This adds the qualified key ALONGSIDE the bare key
+			// the first-pass AST walk already emitted for the same `new ApiNamespace(...)`. The bare key is
+			// harmless: `generate-spec` looks up `tsTypes.get(qualified) ?? tsTypes.get(bare)`.
 			if (ts.isObjectBindingPattern(decl.name) || ts.isArrayBindingPattern(decl.name)) {
 				attributeBindingPattern(decl.name);
 			}
@@ -524,8 +501,6 @@ function extractFromProgram(
 
 	return result;
 }
-
-// ── tsconfig discovery ──────────────────────────────────────────────────────
 
 function findTsConfig(dir: string): string | undefined {
 	let current = dir;
@@ -538,8 +513,6 @@ function findTsConfig(dir: string): string | undefined {
 	}
 	return undefined;
 }
-
-// ── Handler extraction ──────────────────────────────────────────────────────
 
 function extractMethodsFromHandler(
 	handlerNode: ts.Node,
@@ -702,8 +675,6 @@ function unwrapPromiseTypeNode(node: ts.TypeNode | undefined): ts.TypeReferenceN
 	return written;
 }
 
-// ── Type-checker-based extraction for indirect ApiNamespace calls ────────────
-
 /**
  * Extract method type info from a resolved `ts.Type` (e.g., the return type
  * of `auth.createApi()`). This handles the case where `ApiNamespace(...)` is
@@ -721,21 +692,12 @@ function extractMethodsFromResolvedType(
 	result: Map<string, MethodTypeInfo>,
 	namespaceName?: string,
 ): void {
-	// The runtime value of an ApiNamespace export is the handler function itself
-	// (with the marker symbol attached). Its TS type is `AsyncAPI<T>`, which is
-	// an object type with method-like properties. But it could also be typed as
-	// the handler function `(context: BlocksContext) => T`. Try both:
-	// 1. If the type has call signatures, resolve the return type (handler fn case)
-	// 2. Otherwise, treat it as the AsyncAPI<T> object directly
-
 	// `@blocksCodegenDefaultTypeArgs` on the namespace's interface (`AuthStateApi`).
 	let methodsType = defaultInstantiationOf(type) ?? type;
 
-	// If the type is callable (handler function), resolve its return type
 	const callSigs = type.getCallSignatures();
 	if (callSigs.length > 0) {
 		const retType = checker.getReturnTypeOfSignature(callSigs[0]);
-		// The return type should be the object with method properties
 		if (retType.getProperties().length > 0) {
 			methodsType = retType;
 		}
@@ -759,7 +721,6 @@ function extractMethodsFromResolvedType(
 
 			const sig = methodSigs[0];
 
-			// Extract params
 			const params: ParamTypeInfo[] = [];
 			const paramWarnings: string[] = [];
 			for (const paramSymbol of sig.getParameters()) {
@@ -789,7 +750,6 @@ function extractMethodsFromResolvedType(
 				});
 			}
 
-			// Extract return type (unwrap Promise<T>)
 			let retType = checker.getReturnTypeOfSignature(sig);
 			retType = unwrapPromise(retType, checker);
 			// `sig.declaration` is not usable here: on the `AsyncAPI<T>` mapped-type path it
@@ -843,8 +803,6 @@ function syntacticReturnTypeNode(prop: ts.Symbol): ts.TypeReferenceNode | undefi
 	return undefined;
 }
 
-// ── Transferable detection ───────────────────────────────────────────────────
-
 /**
  * Inspect a resolved ts.Type for the transferable protocol:
  * - Has a method named `toJSON`
@@ -869,36 +827,28 @@ function detectTransferable(
 	checker: ts.TypeChecker,
 	syntacticNode?: ts.TypeReferenceNode,
 ): TransferableInfo | undefined {
-	// Step 1-2: Get properties of the type and find `toJSON`
 	const props = checker.getPropertiesOfType(type);
 	const toJsonSymbol = props.find(p => p.getName() === 'toJSON');
 	if (!toJsonSymbol) return undefined;
 
-	// Step 3: Get the type of `toJSON`
 	const toJsonType = checker.getTypeOfSymbol(toJsonSymbol);
 
-	// Step 4: Get call signatures of the `toJSON` type
 	const callSignatures = toJsonType.getCallSignatures();
 	if (callSignatures.length === 0) return undefined;
 
-	// Step 5: Get the return type of the first call signature
 	const returnType = checker.getReturnTypeOfSignature(callSignatures[0]);
 
-	// Step 6: Get properties of the return type, find `__blocks`
 	const returnProps = checker.getPropertiesOfType(returnType);
 	const blocksSymbol = returnProps.find(p => p.getName() === '__blocks');
 	if (!blocksSymbol) return undefined;
 
-	// Step 7: Get the type of `__blocks`
 	const blocksType = checker.getTypeOfSymbol(blocksSymbol);
 
-	// Step 8: Check if it's a string literal type
 	if (!(blocksType.getFlags() & ts.TypeFlags.StringLiteral)) return undefined;
 
-	// Step 9: Extract the literal value as `blocksTag`
 	const blocksTag = (blocksType as ts.StringLiteralType).value;
 
-	// Step 10-11: For generic type arguments — only emit them when the
+	// For generic type arguments — only emit them when the
 	// customer actually wrote `<...>` in the source. If `syntacticNode` has
 	// no `typeArguments`, treat the type as non-generic (defaults filled in
 	// by the checker shouldn't appear in the spec), except for the inferred
@@ -910,8 +860,6 @@ function detectTransferable(
 	// `Promise<Awaited<R>>`), leaves an argument nobody wrote. `===` is the right compare
 	// here: one checker interns its types, so the written node and the resolved argument
 	// are the same instance. A structural compare would accept a wrapper's own argument.
-	// This tightens both callers, not only the resolved-type one: emission used to need
-	// any written type argument, and now needs every one of them.
 	const writtenArgs = syntacticNode?.typeArguments ?? [];
 	const resolvedArgs = (type as ts.TypeReference).typeArguments ?? [];
 	const customerWroteEvery =
@@ -954,8 +902,6 @@ function inferredProviderNames(type: ts.Type, checker: ts.TypeChecker): JsonSche
 	const namesProviders = (schema: JsonSchema) => schema.type === 'string' && Array.isArray(schema.enum);
 	return schemas.every(namesProviders) ? schemas : [];
 }
-
-// ── ts.Type → JSON Schema conversion ────────────────────────────────────────
 
 /**
  * Nesting guard, counted from the nearest enclosing named type: a named type
@@ -1164,7 +1110,6 @@ function tsTypeToJsonSchema(type: ts.Type, checker: ts.TypeChecker, depth = 0): 
 
 	const flags = type.getFlags();
 
-	// Primitives
 	if (flags & ts.TypeFlags.String) return { type: 'string' };
 	if (flags & ts.TypeFlags.Number) return { type: 'number' };
 	if (flags & ts.TypeFlags.Boolean) return { type: 'boolean' };
@@ -1175,7 +1120,6 @@ function tsTypeToJsonSchema(type: ts.Type, checker: ts.TypeChecker, depth = 0): 
 	if (flags & ts.TypeFlags.Unknown) return { type: 'unknown' };
 	if (flags & ts.TypeFlags.Never) return { type: 'unknown' };
 
-	// String/number/boolean literal
 	if (flags & ts.TypeFlags.StringLiteral) {
 		return { type: 'string', enum: [(type as ts.StringLiteralType).value] };
 	}
@@ -1190,7 +1134,6 @@ function tsTypeToJsonSchema(type: ts.Type, checker: ts.TypeChecker, depth = 0): 
 		return { type: 'boolean' };
 	}
 
-	// Union type
 	if (type.isUnion()) {
 		return unionTypeToJsonSchema(type, checker, depth);
 	}
@@ -1234,7 +1177,6 @@ function tsTypeToJsonSchema(type: ts.Type, checker: ts.TypeChecker, depth = 0): 
 		return tupleTypeToJsonSchema(type as ts.TupleTypeReference, checker, depth);
 	}
 
-	// Array type
 	if (checker.isArrayType(type)) {
 		const typeArgs = (type as ts.TypeReference).typeArguments;
 		// Past the nesting limit, an array of unnamed objects or arrays is an array of any values (it
@@ -1599,13 +1541,10 @@ function unionTypeToJsonSchema(type: ts.UnionType, checker: ts.TypeChecker, dept
 	return members[0] || { type: 'unknown' };
 }
 
-// ── Helpers ─────────────────────────────────────────────────────────────────
-
 /**
  * Unwrap Promise<T> → T. If the type is not a Promise, returns it unchanged.
  */
 function unwrapPromise(type: ts.Type, checker: ts.TypeChecker): ts.Type {
-	// Check if it's a Promise by looking at the symbol name
 	const symbol = type.getSymbol();
 	if (symbol && symbol.getName() === 'Promise') {
 		const typeArgs = (type as ts.TypeReference).typeArguments;

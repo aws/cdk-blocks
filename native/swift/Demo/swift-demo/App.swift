@@ -8,8 +8,6 @@
 import BlocksRuntime
 import SwiftUI
 
-// MARK: - Configuration
-
 // MARK: - App Entry Point
 
 @main

@@ -39,8 +39,6 @@ export const EventSourceMapping = {
   COGNITO_USER_POOL: 'aws:cognito-idp',
 } as const;
 
-// ── Helpers ─────────────────────────────────────────────────────────────────
-
 /**
  * Decode the Lambda event body and return both the raw string and a ReadableStream.
  *
@@ -342,31 +340,12 @@ export function createLambdaHandler(backendFactory: () => Promise<any>) {
   async function initialize() {
     await loadConfigToProcessEnv();
 
-    // If the app has config coordinates (BLOCKS_CONFIG_BUCKET/KEY set) but the
-    // load didn't actually resolve the config, we're in the transient post-deploy
-    // S3 window where blocks-config.json isn't readable yet. loadConfigFromS3()
-    // deliberately does NOT cache that empty result, so throw a typed transient
-    // error here — BEFORE importing the backend — so the createLambdaHandler()
-    // catch resets initPromise and the next request re-runs initialize(), which
-    // re-fetches from S3 and picks up the now-present config. Without this throw,
-    // initialize() would succeed with empty config, `handler` would be assigned,
-    // and the `if (!handler)` guard below would never fire again, poisoning the
-    // container for its whole life (it would import the backend against empty
-    // process.env and serve "not configured" 500s forever).
-    //
-    // A genuinely config-less app does NOT throw: the no-bucket local-dev path
-    // and a real empty `{}` config both cache their result, so isConfigResolved()
-    // is true and the retry never spins. Once the blob is readable the successful
-    // load caches, so there is no unbounded per-request S3 re-fetch either.
+    // blocks-config.json isn't readable yet (see TransientConfigError). Throw BEFORE
+    // importing the backend: otherwise `handler` is assigned against an empty
+    // process.env and init never runs again in this container.
     if (process.env.BLOCKS_CONFIG_BUCKET && process.env.BLOCKS_CONFIG_KEY && !isConfigResolved()) {
       throw new TransientConfigError();
     }
-
-    // CORS origins are read directly by getCorsPatterns(), which now compiles
-    // CORS_ALLOWED_ORIGINS (user-supplied regex channel) and CORS_HOSTING_ORIGINS
-    // (framework-injected literal origins, escaped at runtime) via separate paths.
-    // No pre-merge here: folding the resolved CloudFront domain into the regex
-    // channel would regex-compile its dots into wildcards, so the two stay split.
 
     const mod = await backendFactory();
     handler = createHandler(mod);
@@ -380,12 +359,9 @@ export function createLambdaHandler(backendFactory: () => Promise<any>) {
 
   async function invoke(event: any, context?: LambdaContext) {
     if (!handler) {
-      // Retry init on failure instead of caching the rejection. If initialize() throws (most often
-      // because loadConfigToProcessEnv() couldn't read blocks-config.json during the brief
-      // post-deploy window before it's readable), a memoized rejected promise would poison this
-      // container for its whole lifetime — every later request re-awaits the same rejection and 500s.
-      // Resetting initPromise lets the next invocation re-run initialize() (config.ts re-fetches,
-      // since it doesn't cache failures), so the handler self-heals once config is available.
+      // Never memoize a rejected init, whatever the error: every later request in this
+      // container would await the same rejection. Resetting initPromise lets the next
+      // one re-run initialize().
       if (!initPromise) {
         // Run init outside this invocation's request-id scope: the backend import and the
         // Building Block constructors create long-lived state (timers, pool listeners) that
@@ -513,7 +489,6 @@ function createHandler(backend: any) {
   return async (event: any, signal?: AbortSignal) => {
     const eventClass = classifyEvent(event);
 
-    // ── WebSocket events (API Gateway WebSocket API) ──
     if (eventClass === 'websocket') {
       const handlers: Map<string, (record: any) => Promise<void>> =
         (globalThis as any).__BLOCKS_LAMBDA_EVENT_HANDLERS__ ?? new Map();
@@ -526,12 +501,10 @@ function createHandler(backend: any) {
       return { statusCode: 500 };
     }
 
-    // ── Batch/Stream events (SQS, Kinesis, DDB Streams) ──
     if (eventClass === 'records') {
       return handleEventSourceRecords(event, backend);
     }
 
-    // ── Direct invoke with CDK Blocks-controlled payload ──
     if (eventClass === 'direct') {
       const handlers: Map<string, (record: any) => Promise<void>> =
         (globalThis as any).__BLOCKS_LAMBDA_EVENT_HANDLERS__ ?? new Map();
@@ -555,7 +528,6 @@ function createHandler(backend: any) {
       return handleCognitoTrigger(event);
     }
 
-    // ── HTTP (API Gateway REST / HTTP API) ──
     return toApiGatewayResult(event, await dispatch(toDispatchRequest(event, signal)));
   };
 }

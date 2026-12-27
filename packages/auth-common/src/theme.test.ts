@@ -45,10 +45,6 @@ Object.assign(globalThis, {
 const { injectTheme, THEME_CSS, THEME_STYLE_ID } = await import('./theme.js');
 const { Authenticator, AuthenticatedContent, AccountMenuBar, StatusMessage } = await import('./ui.js');
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
 /** Remove the injected theme <style> so each test starts clean. */
 function clearTheme(): void {
 	document.getElementById(THEME_STYLE_ID)?.remove();
@@ -72,10 +68,6 @@ function signedOutApi(): AuthStateApi {
 		},
 	};
 }
-
-// ---------------------------------------------------------------------------
-// injectTheme
-// ---------------------------------------------------------------------------
 
 describe('injectTheme', () => {
 	beforeEach(() => {
@@ -115,10 +107,6 @@ describe('injectTheme', () => {
 		}
 	});
 });
-
-// ---------------------------------------------------------------------------
-// Factory self-injection contract — "the theme travels with the component"
-// ---------------------------------------------------------------------------
 
 describe('UI factories inject the theme', () => {
 	beforeEach(() => {

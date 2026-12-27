@@ -6,12 +6,7 @@
  * Cognito client (no network): cookie → verify → record lookup → access-token
  * expiry → `REFRESH_TOKEN_AUTH` → (re-issue | delete + clear cookie).
  *
- * Ported from `bb-auth-cognito/src/index.aws.session.test.ts`. Where an
- * expectation differs it says why, inline (`Auth:`). Renames: `fetchAuthSession`
- * → `getAuthSession`. The "token-bearing call" these tests drive is
- * `updatePassword` (`ChangePassword`), not `fetchUserAttributes`: attribute
- * reads came later, and `updatePassword` exercises the same refresh-then-use
- * path. Harness: `test-support/aws-harness.ts`.
+ * Harness: `test-support/aws-harness.ts`.
  */
 
 import assert from 'node:assert';
@@ -309,8 +304,6 @@ describe('AWS session refresh (expired access token)', () => {
 	});
 
 	test('a transient refresh failure keeps the session and is a retriable 5xx (added for Auth)', async () => {
-		// Auth: AuthCognito signed the user out on ANY refresh failure; Auth keeps
-		// the session for a Cognito blip (throttling, 5xx, network).
 		for (const err of [
 			cognitoError('TooManyRequestsException', 'Rate exceeded'),
 			cognitoError('InternalErrorException', 'Internal server error.', 500),
@@ -352,11 +345,9 @@ describe('AWS session refresh (expired access token)', () => {
 	});
 
 	test('a session whose access token does not decode is signed out', async () => {
-		// Auth: AuthCognito treated an unreadable access token as "expired" and
-		// refreshed it. Auth's row parser (sessions.ts) rejects a pool row
-		// whose ID or access token does not decode as one it did not write:
-		// signed out, cookie cleared, no Cognito call. Cognito never issues a
-		// non-JWT access token, so only a corrupted row can reach this.
+		// A pool row whose ID or access token does not decode is treated as not written by this
+		// block: signed out, cookie cleared, no Cognito call. Cognito never issues a non-JWT access
+		// token, so only a corrupted row can reach this.
 		const h = makeAwsAuth();
 		const b = new Browser();
 		await signInAs(h, b, 'alice', { ...h.idp.authResult('alice'), AccessToken: 'not-a-jwt' });

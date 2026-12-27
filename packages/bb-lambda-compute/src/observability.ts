@@ -16,8 +16,6 @@ import type { IWidget } from 'aws-cdk-lib/aws-cloudwatch';
 import { ConcreteWidget, GraphWidget, LogQueryWidget, Metric } from 'aws-cdk-lib/aws-cloudwatch';
 import type { CfnFunction, IFunction } from 'aws-cdk-lib/aws-lambda';
 
-// ── Tracing (X-Ray) ───────────────────────────────────────────────────────
-
 /**
  * Flip a Lambda compute's function to X-Ray `Active` tracing mode. Called from
  * `LambdaCompute.applyTracing()` (which the framework invokes on every compute
@@ -34,8 +32,6 @@ import type { CfnFunction, IFunction } from 'aws-cdk-lib/aws-lambda';
 export function applyXRayTracing(fn: IFunction): void {
 	(fn.node.defaultChild as CfnFunction).tracingConfig = { mode: 'Active' };
 }
-
-// ── Health widgets ──────────────────────────────────────────────────────────
 
 /**
  * Build Lambda health widgets: Invocations, Errors, Duration, ConcurrentExecutions.
@@ -124,8 +120,6 @@ export function buildHealthWidgets(functionName: string, region: string): IWidge
 	];
 }
 
-// ── Log widgets ─────────────────────────────────────────────────────────────
-
 /**
  * Build log widgets for a Lambda log group: a Log Insights recent-errors query
  * plus a log-volume graph. Returns one widget per row (each 24 wide).
@@ -166,8 +160,6 @@ export function buildLoggingWidgets(logGroupName: string, region: string): IWidg
 
 	return [[logQuery], [logVolume]];
 }
-
-// ── Trace widget (no L2 construct exists) ────────────────────────────────────
 
 interface TraceWidgetProps {
 	title?: string;

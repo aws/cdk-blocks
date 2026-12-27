@@ -42,13 +42,11 @@ private fun sentMethods(source: String): List<String> =
 /**
  * The JSON-RPC `method` a generated call sends is the spec's method name, exactly. A method with
  * no dot (`ping`, from a hand-written spec: the spec generator always writes
- * `<export>.<method>`) is grouped under `_default` for its Kotlin class, and the body joined the
- * namespace back on, so it sent `"_default.ping"`: a name the spec doesn't have, which the
- * server reads as the method `ping` of an export named `_default` (`parseRpcRequest` splits at
- * the first dot). Swift and Dart send `"ping"`. The server has no top-level method
- * (`parseRpcRequest` answers a name without a dot with `InvalidRequest`), so the call fails
- * either way against a CDK Blocks backend; but `"_default.ping"` would run another method of a
- * backend that exports `_default`, and a spec's method is the only name a client may send.
+ * `<export>.<method>`) is grouped under `_default` for its Kotlin class only; Swift and Dart send
+ * `"ping"` too. The server would read `"_default.ping"` as the method `ping` of an export named
+ * `_default` (`parseRpcRequest` splits at the first dot), so it could run another method. It has no
+ * top-level method (`parseRpcRequest` answers a name without a dot with `InvalidRequest`), so
+ * `"ping"` fails against a CDK Blocks backend, but a spec's method is the only name a client may send.
  */
 class RpcMethodNameTest : FunSpec({
 

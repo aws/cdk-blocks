@@ -19,8 +19,6 @@ import { getRequestBaseUrl } from './common/request-base-url.js';
 const API_HOST = 'abc123.execute-api.us-west-2.amazonaws.com';
 const ALLOWED_ORIGIN = 'https://app.example.com';
 
-// ── Test plumbing ───────────────────────────────────────────────────────────
-
 interface Reply {
   status: number;
   headers: http.IncomingHttpHeaders;
@@ -168,8 +166,6 @@ function lambdaEvent(method: string, target: string, headers: Record<string, str
     requestContext: { stage: 'prod' },
   };
 }
-
-// ── Backend under test ──────────────────────────────────────────────────────
 
 /** Yield for a random 0-4 ms, so overlapping requests interleave. */
 function randomPause(): Promise<void> {
@@ -381,8 +377,6 @@ afterEach(() => {
   clearRouteRegistry();
 });
 
-// ── Parity with the Lambda handler ──────────────────────────────────────────
-
 const rpc = (method: string, params: unknown[] = []) => JSON.stringify({ jsonrpc: '2.0', method, params, id: 1 });
 const json = { 'Content-Type': 'application/json' };
 
@@ -511,8 +505,6 @@ describe('serveHttp — parity with the Lambda handler', () => {
     assert.strictEqual(viaHttp.body, viaLambda.body);
   });
 });
-
-// ── Server behavior ─────────────────────────────────────────────────────────
 
 describe('serveHttp — listener', { timeout: 30_000 }, () => {
   it('binds the loopback interface by default', async () => {
@@ -1140,8 +1132,6 @@ describe('serveHttp — initialization and request targets', { timeout: 30_000 }
     }
   });
 });
-
-// ── Request URL ─────────────────────────────────────────────────────────────
 
 // ── Strict API namespace placement (defaults.strictNamespacePlacement) ──────
 

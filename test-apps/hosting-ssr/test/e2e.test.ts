@@ -8,13 +8,8 @@ import { dirname, join } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 
 /**
- * Wait until React has hydrated the current document. Every interactive control in this app
- * is server-rendered, so it is visible (and "actionable" to `click()` / `fill()`) before React
- * attaches its handlers. `page.goto()` and `waitForURL()` return at `load`, which does not
- * guarantee hydration has run, and an interaction that lands before it is silently lost: a
- * click does nothing, and a value typed into a controlled input never reaches React state.
- * The root layout's `HydrationMarker` sets `data-hydrated` on `<html>` from a `useEffect`,
- * which runs only once hydration has committed.
+ * Wait until React has hydrated the current document (see `HydrationMarker`). `page.goto()` and
+ * `waitForURL()` return at `load`, which does not guarantee hydration has run.
  */
 async function waitForHydration(page: Page, opts?: { timeout?: number }) {
   await page.waitForFunction(() => document.documentElement.dataset.hydrated === 'true', null, {
@@ -286,8 +281,7 @@ test.describe('Blog with Auth — SSR Hosting', () => {
     await page.fill('#login-password', testPassword);
     await page.click('#btn-login');
     await page.waitForURL('**/dashboard');
-    // The delete button is server-rendered, so it is visible (and "actionable" to `click()`)
-    // before React attaches its `onClick`. Wait for hydration, or the click does nothing.
+    // The delete button is server-rendered: a click before hydration does nothing.
     await waitForHydration(page);
 
     await expect(page.locator('[data-testid="my-post-card"]')).toHaveCount(1);

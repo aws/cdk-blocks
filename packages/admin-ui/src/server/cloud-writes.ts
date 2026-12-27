@@ -10,8 +10,7 @@ import { RecordValidationError, validateRecord } from './record-validate.js';
  * The cloud WRITE path: DynamoDB put and delete, plus the Cognito
  * enable/disable toggle, performed with the developer's own credentials.
  *
- * Two properties are the point of this module rather than incidental to it,
- * because each is a defect in the implementation we model this on:
+ * Two rules hold here:
  *
  * 1. ONE SHARED KEY RESOLVER. Every write path resolves its key attribute
  *    names from `DescribeTable` through {@link resolveWriteTarget} — see the
@@ -19,9 +18,7 @@ import { RecordValidationError, validateRecord } from './record-validate.js';
  * 2. A REFUSAL IS NOT AN ERROR. `ConditionalCheckFailedException` means the
  *    write was correctly rejected by a precondition the caller can act on
  *    (`ALREADY_EXISTS` → edit instead, `NOT_FOUND` → create instead), so it
- *    comes back as `refusalCode` with an instruction, not as a failure. The
- *    reference returns the raw SDK message as a 500 body, which both loses
- *    that distinction and leaks account ids and ARNs to the browser.
+ *    comes back as `refusalCode` with an instruction, not as a failure.
  *
  * Nothing here rejects: every outcome — success, refusal, AWS failure — is a
  * {@link CloudWriteResult}, and no raw SDK message ever reaches the caller.
@@ -94,16 +91,10 @@ const COGNITO_WRITE_ACTIONS = 'cognito-idp:AdminEnableUser and cognito-idp:Admin
  * `DescribeTable`. THE ONE PLACE either write path learns how the table is
  * keyed.
  *
- * THE IMPROVEMENT: the reference gets this exactly half right. Its
- * `putCloudItem` reads `DescribeTable` correctly, while its sibling
- * `deleteCloudItem` hardcodes `pk`/`sk` and guards with
- * `attribute_exists(pk)`. On any table keyed otherwise — the testbed app keys
- * on `userId`/`todoId` — delete fails with a raw `ValidationException` that
- * surfaces as a 500, while put on the very same table succeeds. Two sibling
- * write paths disagreeing about how keys work is precisely the bug a shared
- * helper prevents, so both paths call this function and neither one is allowed
- * to name a key attribute itself. `cloud-writes.test.ts` pins the delete path's
- * `DescribeTable` call as a regression test.
+ * Neither write path may name a key attribute itself: a hardcoded `pk`/`sk` guarded
+ * with `attribute_exists(pk)` fails with a raw `ValidationException` on any table
+ * keyed otherwise, such as the testbed's `userId`/`todoId`. `cloud-writes.test.ts`
+ * pins the delete path's `DescribeTable` call.
  */
 async function resolveWriteTarget(context: CloudWriteContext): Promise<TargetResolution> {
 	const { tableNames } = resolveCloudStores(context.block, context.groups);

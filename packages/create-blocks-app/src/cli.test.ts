@@ -277,8 +277,7 @@ describe('create-blocks-app template metadata', () => {
   });
 
   it('every deployable template sets its dev server in package.json "blocks.dev"', () => {
-    // The dev task and sandbox dev server read these settings; they replace the
-    // options the removed cdk-blocks/scripts/server.ts passed to startDevServer.
+    // The dev task and sandbox dev server read these settings.
     // No template sets `frontendCommand`: the dev task builds it from the app's
     // `vite` or `next` dependency and the effective frontend port.
     const frontend = { frontendPort: 3100 };
@@ -905,7 +904,6 @@ describe('create-blocks-app auto-detection', () => {
       const result = run([tmpDir]);
       assert.strictEqual(result.exitCode, 1);
       assert.match(result.stderr, /not empty/);
-      // The error now lists the conflicting (non-allowlisted) entries.
       assert.match(result.stderr, /somefile\.txt/);
     } finally {
       rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });

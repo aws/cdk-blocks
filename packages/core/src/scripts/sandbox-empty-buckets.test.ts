@@ -157,9 +157,7 @@ describe('emptyBucket', () => {
 	});
 });
 
-// The sev2 fix is the wiring: on a destroy failure, buckets get emptied BEFORE
-// the retry. runDestroyWithRetries takes its side effects as deps so we can
-// exercise that ordering without spawning cdk.
+// On a destroy failure, buckets get emptied BEFORE the retry.
 describe('runDestroyWithRetries', () => {
 	it('empties buckets before retrying a failed destroy', async () => {
 		const events: string[] = [];

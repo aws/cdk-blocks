@@ -29,12 +29,8 @@ import { IMAGE_ACCEPT_CACHE_KEY_HEADER, ORIGIN_ID, buildKvsEntries } from './kvs
 
 // ---- KVS edge-router helpers ----
 //
-// Routing is no longer expressed as per-route CloudFront cache behaviors. The
-// distribution has ONE default behavior; routing decisions live in a
-// KeyValueStore route table built by `buildKvsEntries`. Tests that used to
-// assert "pattern X → origin Y" now assert (a) the distribution carries the
-// expected stable origin ids, and (b) `buildKvsEntries` maps the pattern to
-// the right route kind ('s' static / 'c' compute / 'i' image).
+// Routing is a KeyValueStore table built by `buildKvsEntries`: tests assert the
+// distribution's origin ids and each route's kind ('s' static / 'c' compute / 'i' image).
 
 /** Origin ids present on the synthesized distribution (Origins[].Id). */
 const originIds = (template: Template): string[] => {
@@ -134,10 +130,6 @@ const createSsrFunction = (stack: Stack) => {
   return { fn, fnUrl };
 };
 
-// ================================================================
-// CdnConstruct — unit tests
-// ================================================================
-
 void describe('CdnConstruct', () => {
   let tmpDir: string;
 
@@ -148,8 +140,6 @@ void describe('CdnConstruct', () => {
   afterEach(() => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
-
-  // ---- SPA mode ----
 
   void describe('SPA mode (no compute)', () => {
     void it('creates CloudFront distribution with S3 origin', () => {
@@ -186,10 +176,7 @@ void describe('CdnConstruct', () => {
       });
 
       const template = Template.fromStack(stack);
-      // SPA fallback is now handled in the viewer-request function
-      // (navigation requests without file extension rewrite to /index.html).
-      // No 403/404 custom error responses needed — missing assets correctly
-      // return 403 without a blanket fallback.
+      // The SPA fallback lives in the viewer-request function.
       const dist = template.findResources('AWS::CloudFront::Distribution');
       const distProps = Object.values(dist)[0].Properties.DistributionConfig;
       assert.equal(
@@ -230,11 +217,6 @@ void describe('CdnConstruct', () => {
     });
 
     void it('does NOT emit a per-prefix behavior when manifest.assetPrefix is set (single-behavior model)', () => {
-      // The legacy model emitted a dedicated `<assetPrefix>/*` cache behavior
-      // (and a prefix-strip CloudFront Function), consuming a slot of the
-      // CloudFront additional-behavior cap. The single-behavior KVS router
-      // eliminates per-prefix behaviors entirely: there is one default
-      // behavior and asset routing is data in the KVS, not infrastructure.
       const stack = createStack();
       const bucket = new Bucket(stack, 'Bucket');
       const policy = createSecurityHeadersPolicy(stack, 'SH', {});
@@ -313,8 +295,6 @@ void describe('CdnConstruct', () => {
       );
     });
   });
-
-  // ---- Explicit spaFallback signal (multi-page static) ----
 
   void describe('explicit staticAssets.spaFallback', () => {
     void it('records spaFallback:false in KVS meta (directory-index, not blanket SPA)', () => {
@@ -460,8 +440,6 @@ void describe('CdnConstruct', () => {
       );
     });
   });
-
-  // ---- SSR mode ----
 
   void describe('SSR mode (with compute)', () => {
     void it('creates distribution with Lambda Function URL origin', () => {
@@ -612,14 +590,8 @@ void describe('CdnConstruct', () => {
     });
 
     void it('uses CACHING_OPTIMIZED on a pure-static deploy so immutable assets edge-cache (Finding 1)', () => {
-      // Regression: a static deploy (no compute) used to fall back to the
-      // AWS-managed CACHING_DISABLED on the single default behavior, ignoring
-      // origin Cache-Control and turning every immutable hashed asset into an
-      // edge MISS. It must instead use CACHING_OPTIMIZED (the same managed
-      // policy the pre-KVS makeStaticBehavior used), which honors origin
-      // Cache-Control (immutable assets cache up to 1y). We use the MANAGED
-      // policy — not a custom minTtl:0 policy — so it costs zero against the
-      // 20-per-account custom-cache-policy quota.
+      // CACHING_DISABLED would ignore the origin's Cache-Control. The policy is a
+      // managed one: a custom one counts against the 20-per-account quota.
       const stack = createStack();
       const bucket = new Bucket(stack, 'Bucket');
       const policy = createSecurityHeadersPolicy(stack, 'SH', {});
@@ -683,8 +655,7 @@ void describe('CdnConstruct', () => {
       });
 
       const template = Template.fromStack(stack);
-      // Static routes are NOT per-route cache behaviors anymore. The only
-      // additional behaviors are the origin-binding sentinels (server here).
+      // The only additional behavior is the origin-binding sentinel.
       const patterns = additionalBehaviorPatterns(template);
       assert.deepEqual(patterns.sort(), ['/__blocks_origin_server/*']);
 
@@ -732,8 +703,6 @@ void describe('CdnConstruct', () => {
       });
     });
   });
-
-  // ---- SSR cache-key credentials (fail-closed guard) ----
 
   void describe('SSR cache-key credentials', () => {
     /** Synthesize the SSR CachePolicy config for the given cdn cache-key props. */
@@ -916,8 +885,6 @@ void describe('CdnConstruct', () => {
       );
     });
 
-    // ---- boundary / positive cases ----
-
     void it('accepts exactly 8 cacheKeyCookies (boundary: 8 + 2 reserved = cap)', () => {
       const eight = Array.from({ length: 8 }, (_, i) => `c${i}`);
       const cfg = synthSsrCachePolicy({
@@ -1013,8 +980,6 @@ void describe('CdnConstruct', () => {
         /does not include Authorization or session/,
       );
     });
-
-    // ---- construct-level wiring (mutation-survival) ----
 
     void it('wires cache-key names into the KVS meta blob (ck filtered, hh lowercased)', () => {
       const stack = createStack();
@@ -1117,8 +1082,6 @@ void describe('CdnConstruct', () => {
       );
     });
   });
-
-  // ---- APIGW origin verification ----
 
   void describe('APIGW origin verification (SSR via REST API)', () => {
     void it('RestApi has resource policy with DENY + StringNotEquals on aws:Referer', () => {
@@ -1283,8 +1246,6 @@ void describe('CdnConstruct', () => {
     });
   });
 
-  // ---- Validation ----
-
   void describe('validation', () => {
     void it('throws MissingBuildIdError when buildId is not set', () => {
       const stack = createStack();
@@ -1314,10 +1275,6 @@ void describe('CdnConstruct', () => {
     });
 
     void it('synthesizes >24 static routes without throwing (behavior cap eliminated)', () => {
-      // The per-behavior cap is gone: route count is data in the KVS, not
-      // CloudFront infrastructure. 25 specific routes + catch-all that used to
-      // overflow the 24-additional-behavior cap now synth cleanly with ZERO
-      // additional behaviors (static-only → just the S3 origin).
       const stack = createStack();
       const bucket = new Bucket(stack, 'Bucket');
       const policy = createSecurityHeadersPolicy(stack, 'SH', {});
@@ -1486,9 +1443,6 @@ void describe('CdnConstruct', () => {
     });
 
     void it('keeps every page on the edge under compute (no demotion to the SSR runtime)', () => {
-      // The legacy model "demoted" low-priority pages to the SSR Lambda when
-      // over the behavior budget. There is no budget now: every static route
-      // stays mapped to S3 ('s') in the KVS, regardless of count.
       const stack = createStack();
       const bucket = new Bucket(stack, 'Bucket');
       const policy = createSecurityHeadersPolicy(stack, 'SH', {});
@@ -1610,11 +1564,8 @@ void describe('CdnConstruct', () => {
     });
 
     void it('wires an OpenNext edge route to a dedicated behavior + Lambda@Edge (origin-request)', () => {
-      // Regression: under the KVS single-behavior model the edge-split bundles
-      // (edge1/edge2) were built but never attached, so /edge + /api/edge fell
-      // through to the default server Lambda (which lacks them) → 500. Each
-      // edge route must get its own cache behavior with the EdgeFunction on
-      // origin-request, AND be excluded from the KVS route table.
+      // The server Lambda lacks the edge-split bundles, so each edge route needs its
+      // own behavior and must stay out of the KVS route table.
       const stack = createStack();
       const bucket = new Bucket(stack, 'Bucket');
       const policy = createSecurityHeadersPolicy(stack, 'SH', {});
@@ -1915,7 +1866,6 @@ void describe('CdnConstruct', () => {
         version: 1,
         compute: { default: { type: 'handler', bundle: '/tmp/bundle', handler: 'index.handler', placement: 'regional' } },
         staticAssets: { directory: '/tmp/assets' },
-        // An edge route mapped to the catch-all (in addition to the real default).
         routes: [
           { pattern: '/*', target: 'edgeAll' },
         ],
@@ -2566,10 +2516,7 @@ void describe('CdnConstruct', () => {
     });
 
     void it('orders multi-wildcard patterns above /_next/* by literal-segment count in the KVS route table', () => {
-      // Route ordering is now done by buildKvsEntries (the router scans the
-      // table first-match-wins). A pattern like /api/*/data/* (2 literal
-      // segments) must rank ABOVE /_next/* (1 literal segment) so it is
-      // matched first — preserving the old behavior-ordering semantics.
+      // The router scans the table first-match-wins.
       const manifest: DeployManifest = {
         version: 1,
         compute: {
@@ -2609,8 +2556,6 @@ void describe('CdnConstruct', () => {
       );
     });
   });
-
-  // ---- Optional features ----
 
   void describe('optional features', () => {
     void it('applies WAF WebACL', () => {
@@ -2715,8 +2660,6 @@ void describe('CdnConstruct', () => {
     });
   });
 
-  // ---- OAC ----
-
   void describe('OAC permissions', () => {
     void it('adds S3 bucket policy for CloudFront access', () => {
       const stack = createEnvStack();
@@ -2768,8 +2711,6 @@ void describe('CdnConstruct', () => {
       });
     });
   });
-
-  // ---- Multi-origin routing ----
 
   void describe('multi-origin routing', () => {
     void it('routes /api/* to api origin and /* to default origin', () => {
@@ -2838,8 +2779,6 @@ void describe('CdnConstruct', () => {
 
       const template = Template.fromStack(stack);
 
-      // /api/* is NOT a dedicated cache behavior anymore — it's a KVS route
-      // row routed to the compute origin via the single default behavior.
       const rows = routeRows(
         buildKvsEntries({
           manifest: multiOriginManifest,
@@ -2876,8 +2815,6 @@ void describe('CdnConstruct', () => {
       });
     });
   });
-
-  // ---- TLS Protocol ----
 
   void describe('TLS protocol version', () => {
     void it('sets minimum TLS protocol version to TLSv1.2_2021', () => {
@@ -2960,8 +2897,6 @@ void describe('CdnConstruct', () => {
     });
   });
 
-  // ---- Default price class ----
-
   void describe('default price class', () => {
     void it('defaults to PRICE_CLASS_100', () => {
       const stack = createStack();
@@ -2982,8 +2917,6 @@ void describe('CdnConstruct', () => {
       });
     });
   });
-
-  // ---- Access logging ----
 
   void describe('access logging', () => {
     void it('enables logging when accessLogBucket is provided', () => {
@@ -3041,8 +2974,6 @@ void describe('CdnConstruct', () => {
     });
   });
 
-  // ---- Geo restriction: blacklist ----
-
   void describe('geo restriction blacklist', () => {
     void it('applies denylist geo restriction', () => {
       const stack = createStack();
@@ -3070,15 +3001,9 @@ void describe('CdnConstruct', () => {
     });
   });
 
-  // ---- InvalidRoutePatternError ----
-
   void describe('route patterns (KVS table)', () => {
     void it('stores route patterns verbatim in the KVS table without per-behavior validation', () => {
-      // The per-behavior CloudFront pattern validation (which rejected regex
-      // syntax because a CloudFront PathPattern can't contain it) no longer
-      // applies: patterns are KVS data scanned by the router function, not
-      // CloudFront behavior patterns. Synth must NOT throw; the pattern is
-      // simply stored (and harmlessly never matches the router's glob form).
+      // A regex pattern is stored but never matches the router's glob form.
       const stack = createStack();
       const bucket = new Bucket(stack, 'Bucket');
       const policy = createSecurityHeadersPolicy(stack, 'SH', {});
@@ -3113,8 +3038,6 @@ void describe('CdnConstruct', () => {
       assert.ok(rows.some(([p]) => p === '/api/(.*)'));
     });
   });
-
-  // ---- NoComputeOriginsError ----
 
   void describe('NoComputeOriginsError', () => {
     void it('throws when computeFunctionUrls is empty and routes target compute', () => {
@@ -3233,8 +3156,6 @@ void describe('CdnConstruct', () => {
     });
   });
 
-  // ---- Distribution URL output ----
-
   void describe('distribution URL', () => {
     void it('uses custom domain in distributionUrl when domainName is set', () => {
       const stack = createEnvStack();
@@ -3293,8 +3214,6 @@ void describe('CdnConstruct', () => {
     });
   });
 
-  // ---- Viewer protocol policy ----
-
   void describe('viewer protocol policy', () => {
     void it('redirects HTTP to HTTPS for static behaviors', () => {
       const stack = createStack();
@@ -3317,8 +3236,6 @@ void describe('CdnConstruct', () => {
       });
     });
   });
-
-  // ---- CSP ResponseHeadersPolicy on behaviors ----
 
   void describe('CSP applied on all behaviors via ResponseHeadersPolicy', () => {
     void it('default behavior references a ResponseHeadersPolicyId', () => {
@@ -3382,8 +3299,6 @@ void describe('CdnConstruct', () => {
       }
     });
   });
-
-  // ---- Multi-compute TargetOriginId binding ----
 
   void describe('multi-compute KVS routing', () => {
     void it('routes /api/* to compute and /* (catch-all) to compute in the KVS table', () => {
@@ -3570,8 +3485,6 @@ void describe('CdnConstruct', () => {
       }
     });
   });
-
-  // ---- OAC Lambda Permission specifics ----
 
   void describe('OAC Lambda permissions per-function', () => {
     void it('each compute function gets a Permission with lambda:InvokeFunctionUrl', () => {
@@ -3860,8 +3773,6 @@ void describe('CdnConstruct', () => {
     });
   });
 
-  // ---- Error page ResponsePagePath with buildId prefix ----
-
   void describe('error page ResponsePagePath with buildId prefix', () => {
     void it('SPA error responses use buildId prefix in ResponsePagePath', () => {
       const stack = createStack();
@@ -4029,11 +3940,6 @@ void describe('CdnConstruct', () => {
   });
 });
 
-// ================================================================
-// P0.3 — dropped header at the behavior cap: fail loud for security
-// headers, warn-only for cosmetic ones.
-// ================================================================
-
 void describe('CdnConstruct — header drop at behavior cap (P0.3)', () => {
   const baseStatic = (
     headers: { source: string; headers: Record<string, string> }[],
@@ -4046,8 +3952,7 @@ void describe('CdnConstruct — header drop at behavior cap (P0.3)', () => {
     buildId: 'test-hdrcap-1',
   });
 
-  // 24 distinct header patterns fill the additional-behavior cap; the 25th
-  // overflows. (MAX_ADDITIONAL_BEHAVIORS = 24.)
+  // 25 rules: one more than the 24 additional cache behaviors a distribution allows.
   const fill = (last: Record<string, string>) => {
     const rules: { source: string; headers: Record<string, string> }[] = [];
     for (let i = 0; i < 24; i++) {
@@ -4058,12 +3963,6 @@ void describe('CdnConstruct — header drop at behavior cap (P0.3)', () => {
   };
 
   void it('does NOT drop a security header over the old behavior cap (all headers live in KVS)', () => {
-    // The legacy model expressed per-pattern headers as per-behavior
-    // ResponseHeadersPolicies, capped at 24 behaviors — so an over-cap rule
-    // carrying a security header (CSP) was dropped and the build failed loud
-    // (SecurityHeaderDroppedError). Headers are now KVS rows applied by the
-    // viewer-response router function: there is no behavior cap to overflow,
-    // so 25 header rules (including a CSP one) synth cleanly.
     const stack = createStack();
     const bucket = new Bucket(stack, 'Bucket');
     const policy = createSecurityHeadersPolicy(stack, 'SH', {});
@@ -4128,11 +4027,6 @@ void describe('CdnConstruct — header drop at behavior cap (P0.3)', () => {
   });
 
   void it('synthesizes many distinct header rules without a ResponseHeadersPolicy quota (headers are KVS data)', () => {
-    // The legacy model minted one ResponseHeadersPolicy per distinct header
-    // set, hitting the account RHP quota (20) and throwing
-    // TooManyHeaderPoliciesError. With the KVS router, per-pattern headers are
-    // table rows applied by the response function — no RHP resources, no
-    // quota — so 25 distinct header sets synth cleanly.
     const stack = createStack();
     const bucket = new Bucket(stack, 'Bucket');
     const policy = createSecurityHeadersPolicy(stack, 'SH', {});
@@ -4170,18 +4064,6 @@ void describe('CdnConstruct — header drop at behavior cap (P0.3)', () => {
         }),
     );
   });
-
-  // ----------------------------------------------------------------
-  // Runtime delegation: when compute is present, a header-only pattern
-  // (one with no behavior of its own) is NOT given a dedicated CloudFront
-  // behavior. Its requests fall through to the catch-all SSR Lambda, which
-  // already emits the framework's headers() / routeRules at runtime — so a
-  // dedicated edge behavior would be redundant and would burn a scarce
-  // behavior slot. Two consequences we assert:
-  //   1. Even a CSP rule that "overflows" the static cap does NOT fail the
-  //      build (the runtime applies it).
-  //   2. No extra per-pattern behavior is synthesized for the header rule.
-  // ----------------------------------------------------------------
 
   // Manifest with an SSR compute origin (catch-all → 'default') so
   // `hasCompute` is true, plus N header-only patterns.
@@ -4237,8 +4119,6 @@ void describe('CdnConstruct — header drop at behavior cap (P0.3)', () => {
       computeFunctionUrls: new Map([['default', fnUrl]]),
       computeFunctions: new Map([['default', fn]]),
     });
-    // The header-only patterns must NOT appear as CloudFront cache
-    // behaviors — they're served by the catch-all SSR Lambda.
     const template = Template.fromStack(stack);
     const dist = Object.values(
       template.findResources('AWS::CloudFront::Distribution'),
@@ -4339,10 +4219,6 @@ void describe('CdnConstruct — sentinel-behavior guard (G21)', () => {
   });
 });
 
-// ================================================================
-// Deploy-time CloudFront invalidation (hasCompute-scoped)
-// ================================================================
-//
 // Any compute-backed deploy can edge-cache HTML that references the previous
 // build's hashed assets and 403s after a redeploy — Next SSG/ISR, Nuxt
 // routeRules swr/isr, Astro SSR. So the L3 issues `/*` for ANY deploy with a

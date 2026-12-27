@@ -116,13 +116,7 @@ r.status = status;
 if (failedAt) r.failed_at = failedAt;
 
 // ── Scoring fields, single-sourced in lib/scoring.mjs ────────────────────────
-// classifyCell reads r.failed_at / r.status (set just above): a pre-flight,
-// OIDC or scaffold (1-init) failure — or a cancellation — is a harness_error
-// (never produced a gradeable artifact; excluded from the mean), while the
-// agent step (2-agent) failing on its own merits (timeout / no app in budget)
-// is an `agent_fail` — a REAL failure scored as composite 0 and INCLUDED in the
-// mean. Once a cell reaches build/test/judge its outcome is a real signal, so
-// it stays `scored`. The summary averages the scored + agent_fail cells.
+// Order matters: classifyCell reads r.status / r.failed_at set above; isScoredCell below reads r.klass set here.
 const { klass, reason } = classifyCell(r);
 r.klass = klass;
 if (reason) r.klass_reason = reason;
@@ -138,9 +132,6 @@ const j = typeof r.judge_score === 'number' ? r.judge_score : 0;
 r.test_rate = Math.round(tr * 1000) / 1000;
 r.judge_overall = typeof r.judge_score === 'number' ? r.judge_score : null;
 r.verdict = verdictOf(r);
-// Only scored + agent_fail cells carry a numeric composite; a harness_error cell
-// never produced a gradeable artifact, so it gets composite:null (NOT 0) and is
-// excluded from the headline mean — isScoredCell reads the klass stamped above.
 r.composite = isScoredCell(r) ? composite(tr, j) : null;
 
 // Redacted: result.json is uploaded publicly and by now carries every agent-influenced field (the

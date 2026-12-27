@@ -12,8 +12,6 @@ import { Bucket } from 'aws-cdk-lib/aws-s3';
 import { DnsConstruct } from './dns_construct.js';
 import { HostingError } from '../hosting_error.js';
 
-// ---- Test helpers ----
-
 /**
  * Create a stack with explicit env (required for HostedZone.fromLookup).
  */
@@ -38,13 +36,7 @@ const createDistribution = (stack: Stack): Distribution => {
   });
 };
 
-// ================================================================
-// DnsConstruct — isolated unit tests
-// ================================================================
-
 void describe('DnsConstruct', () => {
-  // ---- Certificate creation ----
-
   void describe('certificate creation', () => {
     void it('creates DnsValidatedCertificate when no BYO cert provided', () => {
       const stack = createEnvStack();
@@ -104,8 +96,6 @@ void describe('DnsConstruct', () => {
     });
   });
 
-  // ---- Certificate region validation ----
-
   void describe('certificate region validation', () => {
     void it('throws HostingError for non-us-east-1 certificate ARN', () => {
       const stack = createEnvStack();
@@ -151,8 +141,6 @@ void describe('DnsConstruct', () => {
       );
     });
   });
-
-  // ---- Domain name validation ----
 
   void describe('domain name validation', () => {
     void it('accepts multi-level subdomain of hosted zone', () => {
@@ -212,8 +200,6 @@ void describe('DnsConstruct', () => {
       assert.ok(dns.hostedZone, 'Should expose hostedZone');
     });
   });
-
-  // ---- DNS records ----
 
   void describe('createDnsRecords', () => {
     void it('creates A and AAAA records when distribution is passed to constructor', () => {

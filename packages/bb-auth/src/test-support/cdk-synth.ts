@@ -4,11 +4,8 @@
 /**
  * Real-CDK synth harness for tests (test-only; never imported by an entry file).
  *
- * Adapted from `bb-auth-cognito/src/test-support/cdk-synth.ts` (packages can't
- * share test sources). The stack it builds is byte-for-byte the same, so a
- * template synthesized here for `Auth` is directly comparable with one for
- * `AuthCognito`. Additions: an optional stack-defaults preset, and the synth
- * warnings.
+ * The stack it builds must stay byte-for-byte the one the frozen `AuthCognito`
+ * templates were captured from (`legacy-fixtures.ts`), so the two are comparable.
  *
  * Synthesizes a stack in a child process started with `--conditions=cdk` and
  * returns the full CloudFormation template plus the resolved config registry.

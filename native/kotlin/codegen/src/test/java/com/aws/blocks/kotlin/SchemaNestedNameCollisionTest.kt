@@ -46,23 +46,12 @@ private fun generate(vararg schemas: Pair<String, String>, extraMethods: List<St
 private fun String.count(needle: String): Int = windowed(needle.length).count { it == needle }
 
 /**
- * A component schema's nested types were keyed by their PascalCase path (`Holder.UserName`), so
- * `Holder.user_name` and `Holder.userName` (both inline objects) registered one type: the second
- * property silently got the first one's (`userName: UserName` with `first`, not `last`), and its
- * own type was never declared. Two kinds with one name (an enum `kind` beside an object `KIND`)
- * declared two `Kind`s ("Conflicting declarations"), and so did a nested type named like a
- * property of its class (a property `Meta` holding an inline object: Kotlin rejects a property and
- * a nested class of one name). An earlier fix did this for an operation's types
- * (`allocateNestedName`); a schema's are now allocated per scope the same way: they are keyed
- * by the property's spec name, the first keeps its name, and a later sibling gets `_2`, `_3`, ….
- * The same schema reached through several `$ref`s still registers its nested types once, and the
- * wire name of each property is unchanged.
- *
- * Union variants and enum constants are camel-cased too, so they are allocated per union and per
- * enum: discriminator values `in-progress` and `in_progress` were two `InProgress` subclasses, and
- * enum values with those spellings two `InProgress` constants (an enum's later one is
- * `InProgress2`, numbered as every enum constant is). The `@SerialName` keeps each one's wire
- * value.
+ * A component schema's nested types are keyed by the property's spec name and named per scope: the
+ * first keeps its name, and a later sibling gets `_2`, `_3`, …. So does a type named like a property
+ * of its class, because Kotlin rejects a property and a nested class of one name. The same schema
+ * reached through several `$ref`s registers its nested types once. Union variants are named the same
+ * way per union, and enum constants per enum, but numbered without the underscore (`InProgress2`).
+ * Wire names don't change: `@SerialName` keeps each variant's and constant's.
  */
 class SchemaNestedNameCollisionTest : FunSpec({
 

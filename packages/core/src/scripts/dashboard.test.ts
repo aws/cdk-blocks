@@ -200,12 +200,6 @@ describe('resolveAdminUi', () => {
 });
 
 describe('buildRedirectDocument', () => {
-	/**
-	 * The token used to reach the browser as an argv element of `xdg-open`, where
-	 * any other user on a shared host could read it from `/proc/<pid>/cmdline` and
-	 * replay it against the loopback API. It now travels in this document inside a
-	 * 0700 directory, so the opener only sees a path. Raised in review on #843.
-	 */
 	it('carries the token URL for the browser to follow', () => {
 		const doc = buildRedirectDocument('http://127.0.0.1:4400/#token=abc123');
 		assert.match(doc, /http:\/\/127\.0\.0\.1:4400\/#token=abc123/);

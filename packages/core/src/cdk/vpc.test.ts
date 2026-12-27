@@ -66,8 +66,6 @@ function endpointCounts(template: Template): { iface: number; gateway: number } 
 	let gateway = 0;
 	for (const ep of Object.values(eps)) {
 		const type = (ep as { Properties?: { VpcEndpointType?: string } }).Properties?.VpcEndpointType;
-		// Interface endpoints set VpcEndpointType: 'Interface'; gateway endpoints
-		// default the property (Gateway) and omit it in the synthesized template.
 		if (type === 'Interface') iface += 1;
 		else gateway += 1;
 	}
@@ -504,9 +502,6 @@ describe('VpcContext.selectSubnets — instructive resolution', () => {
 		const app = new cdk.App();
 		const stack = new cdk.Stack(app, 'S', { env: { account: '123456789012', region: 'us-east-1' } });
 		const vpc = new ec2.Vpc(stack, 'Vpc', { maxAzs: 2, natGateways });
-		// With natGateways: 0 CDK still creates the default public+private config,
-		// but the private tier becomes isolated (no NAT). Build an explicit
-		// isolated-only VPC to exercise the "no isolated" and "no egress" cases.
 		return initializeVpc(stack, { network: vpc, subnets: { subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS } });
 	}
 
@@ -530,9 +525,6 @@ describe('VpcContext.selectSubnets — instructive resolution', () => {
 		);
 	});
 });
-
-// We can't fully test CDK constructs without a Stack, but we can test
-// the getVpcContext logic with mock constructs.
 
 describe('VPC utilities', () => {
 	it('getVpcContext returns undefined when no context set', () => {

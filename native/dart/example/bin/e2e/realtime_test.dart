@@ -6,8 +6,6 @@ import 'harness.dart';
 
 /// Realtime E2E — native-bindings exposes a single cursor namespace via
 /// `realtimeGetChannel({channel})` and `realtimePublish({cursor, channel})`.
-/// (The comprehensive backend split these into cursor-specific RPCs;
-/// native-bindings uses one channel-parameterised pair.)
 void main() async {
   final blocks = createBlocks();
 

@@ -59,8 +59,6 @@ const orderOptions = {
 	key: { partitionKey: 'userId', sortKey: 'orderId' },
 } as const;
 
-// ── The current format ──────────────────────────────────────────────────────
-
 describe('the current format', () => {
 	test('a write gives { version: 2, items } with the exact DynamoDB items', async () => {
 		const scope = testScope();
@@ -92,8 +90,6 @@ describe('the current format', () => {
 	});
 });
 
-// ── A corrupt entry ─────────────────────────────────────────────────────────
-
 describe('a corrupt entry in a file of the current format', () => {
 	test('is left out; the other items load; the store reports it once and keeps a copy of the file', async () => {
 		const scope = testScope();
@@ -121,8 +117,6 @@ describe('a corrupt entry in a file of the current format', () => {
 		assert.deepEqual(readdirSync(dir).sort(), ['store.json', 'store.json.bak']);
 	});
 });
-
-// ── An earlier format ───────────────────────────────────────────────────────
 
 describe('a file of an earlier format is converted', () => {
 	test('version 1 of KVStore: a JSON string for each key, or { value, ttl }', async () => {
@@ -203,8 +197,6 @@ describe('a file of an earlier format is converted', () => {
 		assert.equal((await Array.fromAsync(reloaded.scan())).length, 1);
 	});
 });
-
-// ── A file that the store cannot read ───────────────────────────────────────
 
 describe('a file that the store cannot read is set aside and never written over', () => {
 	const cases: Array<[name: string, fileName: string, content: string]> = [

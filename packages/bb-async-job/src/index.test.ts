@@ -241,10 +241,6 @@ test('AsyncJob - every jobId from submitBatch resolves its own status record', a
 	}
 });
 
-// ---------------------------------------------------------------------------
-// Phase 2: Schema validation
-// ---------------------------------------------------------------------------
-
 // Minimal StandardSchemaV1-compatible schema for testing (no Zod dependency)
 function createTestSchema<T>(validate: (value: unknown) => { issues: { message: string }[] } | { value: T }) {
 	return {
@@ -337,10 +333,6 @@ test('AsyncJob - schema validation passes for valid batch on submitBatch', async
 	await waitForJobs(job, 2);
 	assert.deepStrictEqual(received.sort(), ['Alice', 'Bob']);
 });
-
-// ---------------------------------------------------------------------------
-// Phase 2: delaySeconds
-// ---------------------------------------------------------------------------
 
 test('AsyncJob - submit with delaySeconds defers handler execution', async (t) => {
 	t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });

@@ -232,13 +232,8 @@ export class AlbConstruct extends Construct {
     const imageFn = props.imageComputeName ? compute.get(props.imageComputeName) : undefined;
 
     // ── VPC (BYO or a default 2-AZ, PUBLIC-ONLY VPC) ──
-    // A public ALB lives in public subnets and the front-door Lambdas are not
-    // VPC-attached, so the default VPC needs no private subnets and — crucially —
-    // no NAT Gateway. `ec2.Vpc`'s defaults would add a PRIVATE_WITH_EGRESS tier
-    // plus a billed-but-idle NAT Gateway (~$32/mo + per-GB) that nothing here
-    // uses; a public-only `subnetConfiguration` avoids that cost. A future
-    // VPC-attached (container / private-Lambda) backend can bring its own VPC
-    // with private egress instead.
+    // `ec2.Vpc`'s defaults would add a PRIVATE_WITH_EGRESS tier plus a billed NAT
+    // Gateway that nothing here uses: the front-door Lambdas are not VPC-attached.
     // An internal ALB in the default VPC goes into isolated private subnets
     // (still no NAT): a CloudFront VPC origin targets a balancer in private
     // subnets, and the public ones keep the internet gateway it requires.
@@ -334,15 +329,9 @@ export class AlbConstruct extends Construct {
     const httpsCert = domain?.certificate ?? props.certificate;
     const port = httpsCert ? 443 : 80;
 
-    // Locked to a CloudFront door in front (the stacked door's router): a
-    // secret the door sends as a header, required by every rule; without it the
-    // default action answers 403. Generated once by Secrets Manager (random,
-    // not derivable from the stack name or construct path), and referenced —
-    // never written into the template — by both the listener rules and the
-    // CloudFront origin's custom header, as a `{{resolve:secretsmanager:…}}`
-    // dynamic reference. Alphanumeric only: an ALB header condition treats `*`
-    // and `?` as wildcards. It changes only when the secret is rotated (see
-    // `originVerifySecret`).
+    // The template holds only a `{{resolve:secretsmanager:…}}` dynamic reference,
+    // never the value, so `unsafeUnwrap()` below is safe. Alphanumeric only: an ALB
+    // header condition treats `*` and `?` as wildcards.
     //
     // Don't change `generateSecretString` (or this construct's id): either
     // makes CloudFormation generate a new value on upgrade, and only the
@@ -408,16 +397,8 @@ export class AlbConstruct extends Construct {
     }
 
     // ── Same-origin backend routing (highest precedence) ──
-    // Each backend origin path-routes its namespace to that compute's ingress via
-    // a small forwarder Lambda target (ALB can't target an external HTTPS URL, so
-    // a Lambda relays it) — the ALB analogue of CloudFront's addApiBehaviors, so
-    // the API is same-origin with the frontend (session cookies flow, no CORS). A
-    // lone `'*'` origin is the single-compute case: every API path (`/cdk-blocks/*`,
-    // which covers sign-in at `/cdk-blocks/auth/*`, plus the backend's raw routes)
-    // → one backend; a named namespace routes `/cdk-blocks/api/{ns}/*` and its `/aws-blocks/` twin. These
-    // rules win over the route/catch-all rules (lowest priority numbers). A rule
-    // holds at most 5 condition values and 6 wildcards, so the paths are packed up to 5 to a rule (4
-    // beside the origin-verify header of a locked ALB).
+    // A lone `'*'` origin is the single-compute case: every API path goes to one
+    // backend. A named namespace routes only its own `/api/{ns}/*` paths.
     let apiPriority = API_PRIORITY_BASE;
     let ruleCount = 0;
     for (const origin of plan.backend?.origins ?? []) {
@@ -528,9 +509,6 @@ export class AlbConstruct extends Construct {
       );
     }
 
-    // ── Native ALB cross-cutting features (NOT CloudFront imitations) ──
-
-    // Access logging: the native ALB access-log feature → a dedicated S3 bucket.
     if (props.accessLogging) {
       const logBucket = new s3.Bucket(this, 'AccessLogs', {
         blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
@@ -541,9 +519,6 @@ export class AlbConstruct extends Construct {
       this.loadBalancer.logAccessLogs(logBucket);
     }
 
-    // WAF: a native WAFv2 REGIONAL WebACL associated with the ALB (BYO ARN, or
-    // create a rate-limited one). This is the first-class AWS mechanism — not a
-    // proxy Lambda faking request filtering.
     if (props.waf?.webAclArn || props.waf?.enabled) {
       let webAclArn = props.waf.webAclArn;
       if (!webAclArn) {

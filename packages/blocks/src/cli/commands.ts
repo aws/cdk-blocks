@@ -69,8 +69,6 @@ import {
 	tsxTsconfigEnv,
 } from './runners/launch.js';
 
-// ── Shared helpers ───────────────────────────────────────────────────────────
-
 interface ChildRun extends Pick<SpawnSpec, 'longRunning' | 'watcher'> {
 	operation: string;
 	/**
@@ -428,8 +426,6 @@ function emitDeployResult(ctx: Context, root: string, stage: DeployStage, operat
 	};
 	ctx.out.result(result, '');
 }
-
-// ── Develop ──────────────────────────────────────────────────────────────────
 
 export async function dev(ctx: Context, input: CommandInput): Promise<number> {
 	const root = ctx.requireRoot();
@@ -847,8 +843,6 @@ export async function sandboxConsole(ctx: Context): Promise<number> {
 	return ExitCode.Ok;
 }
 
-// ── Deploy ───────────────────────────────────────────────────────────────────
-
 /**
  * The `--wait-live` flags as core reads them from `process.argv`: `--wait-live`
  * and one `--wait-live-timeout=N`. A bad budget is a usage error here, before
@@ -1017,8 +1011,6 @@ export async function whoami(ctx: Context): Promise<number> {
 	return ExitCode.Ok;
 }
 
-// ── Configure ────────────────────────────────────────────────────────────────
-
 /**
  * Run an in-process tool. Its usage errors (hosting's `ValueCliUsageError`:
  * missing key, unknown subcommand, a prompt or confirmation the run cannot
@@ -1069,8 +1061,6 @@ export async function config(ctx: Context, input: CommandInput): Promise<number>
 	const core = await ctx.core();
 	return inProcess(ctx, () => core.runConfigCli(input.passthrough, valueCliOptions(ctx)));
 }
-
-// ── Generate ─────────────────────────────────────────────────────────────────
 
 const BLOCKS_DIST = fileURLToPath(new URL('..', import.meta.url));
 
@@ -1181,8 +1171,6 @@ export async function generateTypes(ctx: Context, input: CommandInput): Promise<
 	return code === 0 ? ExitCode.Ok : ExitCode.Failure;
 }
 
-// ── Data and blocks ──────────────────────────────────────────────────────────
-
 /**
  * The absolute path of a package's bin: from the app's own install first, then
  * from the dependencies of `aws-cdk-blocks`.
@@ -1247,8 +1235,6 @@ export async function db(ctx: Context, input: CommandInput): Promise<number> {
 		env: { BB_DATABASE_COMMAND: 'npm run db --', BB_DATABASE_START_DIR: ctx.startDir },
 	});
 }
-
-// ── Project ──────────────────────────────────────────────────────────────────
 
 export function vendorize(ctx: Context, input: CommandInput): Promise<number> {
 	// The tool takes one package and --force; check them here, so a mistake is a usage error (exit 2).

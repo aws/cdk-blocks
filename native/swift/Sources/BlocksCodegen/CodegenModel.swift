@@ -375,9 +375,7 @@ enum FormatKind {
 }
 
 /// JSON Schema constraint annotations carried alongside a primitive / list type.
-/// Code generation may emit `precondition` checks at construct time when these
-/// are set; today they are decoded but only the `format` field is consumed
-/// (mapped into `ResolvedType.formattedType` upstream).
+/// `format` is mapped into `ResolvedType.formattedType` upstream.
 struct Constraints: Equatable {
     let format: String?
     let minLength: Int?

@@ -36,14 +36,11 @@ private fun api(vararg params: String): String {
  * argument list (`parseRpcRequest` passes an array as is, and an object's `Object.values()`, so
  * by-name params are positional too). The TypeScript client sends its arguments array, so an
  * argument left out before a later one is `null` in its slot (`api.send('a', undefined, 'c')`
- * sends `["a",null,"c"]`) and a trailing one is left off. Kotlin added each optional argument
- * that wasn't null to the end of the list, after every required one: leaving out `b` of
- * `send(a, b?, c?)` sent `["a","c"]`, which the server reads as `b = "c"`; and a required
- * parameter after an optional one was sent before it (`send(a?, b)` sent `[b, a]`).
+ * sends `["a",null,"c"]`) and a trailing one is left off.
  *
- * Every argument now keeps its slot. An optional parameter before a required one is sent as JSON
+ * Every argument keeps its slot. An optional parameter before a required one is sent as JSON
  * `null` when it is null. A trailing optional one is sent when it or a later one is set, as
- * `null` if it isn't; trailing ones that are all null are left off, as before. A method whose
+ * `null` if it isn't; trailing ones that are all null are left off. A method whose
  * only optional parameter is its last is unchanged.
  */
 class OptionalParameterPositionTest : FunSpec({

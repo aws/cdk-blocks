@@ -32,9 +32,6 @@ const appStrict = app.node.tryGetContext('blocksAppStrict') === 'true';
 // `.cdk-blocks-sandbox/sandbox-id.txt` is regenerated on every fresh CI
 // checkout, giving each run a unique stack name so a stuck
 // DELETE_FAILED stack from a prior run can't block a fresh deploy.
-// (The scheduled cleanup workflow can't unstick stacks blocked on
-// non-empty S3 buckets — its async delete-stack fails again on the
-// same buckets — so each push needs its own name.)
 const id = getSandboxId(projectRoot);
 // The production name keeps only the random half of `<user>-<random>`:
 // the stack name prefixes every derived resource name, and with CI's
@@ -51,9 +48,8 @@ export const blocksStack = await BlocksStack.create(app, stackName, {
   backendHandlerPath: join(__dirname, 'index.handler.ts'),
   backendCDKPath: join(__dirname, 'index.ts'),
   // E2E test stacks must be fully deletable regardless of deploy mode, so pass
-  // the sandbox preset (DESTROY + no deletion protection) unconditionally. This
-  // replaces the previous `RemovalPolicies.of(...).destroy()` +
-  // `SandboxDisableDeletionProtection` mixin. A production app would use
+  // the sandbox preset (DESTROY + no deletion protection) unconditionally. A
+  // production app would use
   // `sandboxMode ? BlocksPresets.sandbox : BlocksPresets.production`.
   //
   // Outside sandbox mode (E2E Production), store the keys CDK Blocks generates in

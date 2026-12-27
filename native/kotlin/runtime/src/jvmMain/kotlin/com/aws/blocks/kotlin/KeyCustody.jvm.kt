@@ -94,12 +94,9 @@ internal fun selectKeyCustody(
  * Runs the self-test against a candidate built over a scratch directory rather than the real
  * store's directory, so the probe cannot touch anything the store will later rely on.
  *
- * Not every custody keeps the key apart from other aliases: `FileKeyCustody` holds one key per
- * directory, and `DpapiKeyCustody` wraps its blob into the same `.key`. Probing the real candidate
- * would run `storeIfAbsent(probeAlias, …)` against a `.key` that already holds the real key, fail
- * to unwrap it, and then `delete(probeAlias)` would remove the real key. Isolating the probe by
- * location sidesteps the whole class of cases — the invariant is that whatever the probe candidate
- * touches lives in the scratch directory, which is cleaned up on exit.
+ * `FileKeyCustody` and `DpapiKeyCustody` each hold one key file per directory, whatever the alias, so
+ * a probe of the real directory would collide with the real key: `delete(probeAlias)` removes it, and
+ * DPAPI's `storeIfAbsent` already replaces one it cannot unwrap under the probe's alias.
  *
  * Every throwable is treated as a failed probe, not only every exception. Reaching an OS store
  * means loading a native library, and a library that is missing or cannot be loaded is reported as

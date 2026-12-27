@@ -15,8 +15,6 @@ import { BB_NAME, BB_VERSION } from './version.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
-// ── Helpers ─────────────────────────────────────────────────────────────────
-
 let stdoutLines: string[] = [];
 let stderrLines: string[] = [];
 let origStdoutWrite: typeof process.stdout.write;
@@ -51,8 +49,6 @@ function getStderrEntry(index = 0): LogEntry {
 }
 
 const fakeScope = { id: 'root' } as any;
-
-// ── Basic Output ────────────────────────────────────────────────────────────
 
 describe('basic logging', () => {
 	test('info() writes structured JSON to stdout', () => {
@@ -92,8 +88,6 @@ describe('basic logging', () => {
 	});
 });
 
-// ── Log Entry Structure ─────────────────────────────────────────────────────
-
 describe('log entry structure', () => {
 	test('includes timestamp (ISO 8601 string)', () => {
 		const log = new Logger(fakeScope, 'test-logger');
@@ -111,8 +105,6 @@ describe('log entry structure', () => {
 		assert.strictEqual(getStdoutEntry().logger, 'my-service');
 	});
 });
-
-// ── Level Filtering ─────────────────────────────────────────────────────────
 
 describe('level filtering', () => {
 	test('default level is info — debug is suppressed', () => {
@@ -275,8 +267,6 @@ describe('level filtering', () => {
 	});
 });
 
-// ── Context ─────────────────────────────────────────────────────────────────
-
 describe('context', () => {
 	test('per-call context is included in entry', () => {
 		const log = new Logger(fakeScope, 'app');
@@ -304,8 +294,6 @@ describe('context', () => {
 		assert.strictEqual(getStdoutEntry().env, 'prod');
 	});
 });
-
-// ── child() ChildLogger ──────────────────────────────────────────────────────────
 
 describe('child logger', () => {
 	test('child() returns a ChildLogger (not a Scope)', () => {
@@ -380,8 +368,6 @@ describe('child logger', () => {
 	});
 });
 
-// ── Error Object Handling ───────────────────────────────────────────────────
-
 describe('error object handling', () => {
 	test('Error objects in context are extracted', () => {
 		const log = new Logger(fakeScope, 'app');
@@ -406,8 +392,6 @@ describe('error object handling', () => {
 		assert.ok(entry.nested);
 	});
 });
-
-// ── Serialization Safety ────────────────────────────────────────────────────
 
 describe('serialization safety', () => {
 	test('circular references produce [Circular]', () => {
@@ -607,8 +591,6 @@ describe('safeStringify', () => {
 	});
 });
 
-// ── buildEntry ──────────────────────────────────────────────────────────────
-
 describe('buildEntry', () => {
 	test('produces valid JSON with all required fields', () => {
 		const result = buildEntry('info', 'hello', 'my-app', [{ key: 'val' }]);
@@ -682,8 +664,6 @@ describe('buildEntry', () => {
 	});
 });
 
-// ── Scope Integration ───────────────────────────────────────────────────────
-
 describe('scope integration', () => {
 	test('Logger extends Scope (has id and parent)', () => {
 		const log = new Logger(fakeScope, 'logger-id');
@@ -697,20 +677,9 @@ describe('scope integration', () => {
 	});
 });
 
-// ── Telemetry Registration ──────────────────────────────────────────────────
-
-/**
- * `Scope.getRegisteredBlocks()` only names a block whose `bbName` is in
- * OFFICIAL_BB_NAMES, and that set is generated from the umbrella's
- * `aws-blocks.vendorize` map. These tests pin the three coupled artifacts to
- * each other: the block's generated BB_NAME, its vendorize entry, and the
- * generated name set. A block that omits `bbMeta` still constructs fine and
- * every other test still passes, so that gap is only visible here.
- *
- * Imported through `./index.mock.js`, the package's default entry, which
- * re-exports the AWS runtime class — so both conditions resolve to the class
- * asserted here.
- */
+// Telemetry only names a block whose `bbName` is in OFFICIAL_BB_NAMES, which is generated from the
+// `aws-blocks.vendorize` map in packages/blocks/package.json. A block that omits `bbName` still constructs
+// and passes every other test, so that gap is only visible here.
 describe('telemetry registration', () => {
 	beforeEach(() => {
 		Scope._resetRegistry();

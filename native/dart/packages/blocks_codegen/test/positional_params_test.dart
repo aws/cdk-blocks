@@ -10,12 +10,9 @@ import 'support/source_matchers.dart';
 /// JSON-RPC params are positional on a CDK Blocks server: `parseRpcRequest`
 /// (`packages/core`) passes an array as the method's argument list, and reads
 /// an object's values in order (`Object.values()`), so a by-name key that is
-/// left out moves every later value up a slot. A generated client used to
-/// send a by-name map that skipped unset optionals, so
-/// `echoArgs(first: 'a', last: 'c')` reached the server as
-/// `echoArgs('a', 'c')`: `middle = 'c'`.
+/// left out moves every later value up a slot.
 ///
-/// A call now sends its arguments as the TypeScript client does
+/// A call sends its arguments as the TypeScript client does
 /// (`encodeRpcRequest`), and as the Kotlin client does: an array in the
 /// spec's parameter order, `null` in the slot of an unset optional that comes
 /// before a set or required argument, and trailing unset optionals left off.

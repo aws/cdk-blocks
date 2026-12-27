@@ -15,8 +15,6 @@ import { SSR_CACHE_GUARD_ENTRY_FILE, SSR_CACHE_GUARD_FILE } from './ssr_cache_gu
 import { HostingError } from '../hosting_error.js';
 import type { ComputeResource, DeployManifest } from '../manifest/types.js';
 
-// ---- Helpers ----
-
 let tmpDir: string;
 
 const createEnvStack = (region = 'us-east-1'): Stack => {
@@ -68,10 +66,6 @@ const webFunctionHosting = (
     compute: { type: 'web-function', ...compute },
   });
 };
-
-// ================================================================
-// HostingConstruct with compute.type: 'web-function'
-// ================================================================
 
 void describe('HostingConstruct — compute.type web-function', () => {
   afterEach(() => {

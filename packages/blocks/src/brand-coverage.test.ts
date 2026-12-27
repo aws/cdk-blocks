@@ -6,10 +6,9 @@
  *
  * BB error names cross the RPC wire only when the thrown error carries the
  * non-enumerable brand (D-003). The brand is opt-in at ~40 producer sites, and
- * nothing at the type level goes red when one is missed — the branding sweep
- * took several passes and STILL missed class-field errors (`BatchSubmitFailedError`,
- * `InvalidRelayError`), because a `.name =` grep never touches an
- * `override readonly name =` class field. Those regress ONLY on the deployed AWS
+ * nothing at the type level goes red when one is missed. A `.name =` grep never
+ * touches an `override readonly name =` class field, such as the one of
+ * `BatchSubmitFailedError`. Those regress ONLY on the deployed AWS
  * path (the mock never throws them), so a unit test on the mock stays green.
  *
  * This source-scan closes that gap in two tiers:
@@ -19,24 +18,17 @@
  *     without `override`) MUST brand itself — `brandBlocksError(this)` in its
  *     constructor. This is
  *     checked per-class, so an unbranded class-field error is caught even when the
- *     same file also contains other, branded producers (which is exactly why the
- *     original `BatchSubmitFailedError` / `InvalidRelayError` misses slipped a
- *     file-level check).
+ *     same file also contains other, branded producers.
  *
  *  2. SITE granularity: every place that assigns a BB `*Exception` / `*Errors.*`
  *     name to an error object's `.name` must carry a wire-safe marker
  *     (`brandBlocksError` / `blocksError(` / `new ApiError` / `reTagged`) within a
  *     small window of that assignment — i.e. the SAME throw/reject site must brand
  *     the error it just named. This catches a NEW unbranded `throw`/`reject` added
- *     to a file that already contains OTHER branded producers (the per-file check
- *     this replaced stayed green in that case, because the file still carried a
- *     marker somewhere else). A local-helper `err.name = name` that forwards to a
+ *     to a file that already contains OTHER branded producers. A local-helper
+ *     `err.name = name` that forwards to a
  *     branded minting path (e.g. core's `blocksError`) likewise satisfies the
  *     window.
- *
- *     The companion dedup — routing the per-package `blocksError`-style mint copies
- *     through core's one `blocksError` so there is a single wire-safe minting path
- *     — shrinks the surface this must police.
  *
  * It is intentionally a TEXT scan, not a runtime import: it must catch a
  * never-instantiated class-field error, and must not need every BB's runtime deps

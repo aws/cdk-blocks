@@ -46,8 +46,6 @@ export type {
 	WaitUntilSyncedOptions,
 } from './types.js';
 
-// ── Helpers ─────────────────────────────────────────────────────────────────
-
 const SUPPORTED_EXTENSIONS = new Set(['.md', '.txt', '.html', '.htm', '.csv', '.json']);
 
 interface Chunk {
@@ -142,8 +140,6 @@ function matchesFilter(metadata: Record<string, string>, filter: MetadataFilter)
 	}
 	return true;
 }
-
-// ── KnowledgeBase (mock) ────────────────────────────────────────────────────
 
 /**
  * Semantic document retrieval backed by a local TF-IDF engine.
@@ -356,8 +352,6 @@ export class KnowledgeBase extends Scope {
 	async waitUntilSynced(_options?: WaitUntilSyncedOptions): Promise<void> {
 		// No-op: the local corpus loads synchronously, so there is nothing to wait for.
 	}
-
-	// ── Lazy loading ──────────────────────────────────────────────────────
 
 	private ensureLoaded(): Promise<void> {
 		if (this.chunks && this.index) return Promise.resolve();

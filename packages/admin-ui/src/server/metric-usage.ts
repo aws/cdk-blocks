@@ -507,8 +507,6 @@ export function toGetMetricDataInput(
 	return {
 		StartTime: start,
 		EndTime: end,
-		// Ascending so pagination truncates the OLDEST data rather than the
-		// newest, which is the half a usage view actually needs.
 		ScanBy: 'TimestampAscending',
 		MetricDataQueries: queries.map((query) => ({
 			Id: query.id,

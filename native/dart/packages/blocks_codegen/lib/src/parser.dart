@@ -276,7 +276,6 @@ class OpenRpcParser {
   }
 
   TypeRef _parseTypeRef(Map<String, dynamic> schema) {
-    // Check for transferable
     if (schema.containsKey('x-blocks-transferable')) {
       final transferableKey = 'x-blocks-transferable';
       final typeArgsKey = 'x-blocks-type-args';
@@ -291,7 +290,6 @@ class OpenRpcParser {
       );
     }
 
-    // Check for $ref
     if (schema.containsKey(r'$ref')) {
       final ref = schema[r'$ref'] as String;
       final name = ref.split('/').last;
@@ -310,15 +308,8 @@ class OpenRpcParser {
 
     final type = schema['type'] as String?;
 
-    // Check for enum. Only a *string* enum becomes a Dart enum
-    // (`UnionLiteralRef`). An `enum` constraint on a non-string primitive —
-    // most commonly a boolean discriminator arm like
-    // `{"type":"boolean","enum":[true]}` — is just a value restriction on that
-    // primitive, NOT a distinct type. Turning it into a Dart enum would emit
-    // `enum Foo { true }` / `enum Foo { false }`, and `true`/`false` are
-    // reserved words that don't compile. Fall through to the primitive mapping
-    // instead (a plain `bool`), matching the Swift and Kotlin generators which
-    // both ignore the enum constraint on non-string primitives.
+    // Only a string or untyped enum becomes a Dart enum: `true` and `false` are
+    // reserved words, so a boolean enum falls through to a plain `bool`.
     if (schema.containsKey('enum') && (type == null || type == 'string')) {
       return UnionLiteralRef(
         (schema['enum'] as List<dynamic>).map((v) => v.toString()).toList(),
@@ -410,7 +401,6 @@ class OpenRpcParser {
       );
     }
 
-    // Primitives
     return PrimitiveRef(
       _mapPrimitive(type),
       constraints: _parseConstraints(schema),
@@ -448,9 +438,7 @@ class OpenRpcParser {
         )) {
       final discriminant = _findDiscriminant(nonNull);
       if (discriminant != null) {
-        // A boolean-enum discriminant (`{"type":"boolean","enum":[true|false]}`)
-        // is handled distinctly from the usual string enum: its JSON value is a
-        // real bool, not a quoted string.
+        // Its JSON value is a real bool, not a quoted string.
         final discriminantIsBoolean = nonNull.every((v) {
           final p =
               (v['properties'] as Map<String, dynamic>)[discriminant]
@@ -470,7 +458,6 @@ class OpenRpcParser {
               ((v['properties'] as Map<String, dynamic>)[discriminant]
                       as Map<String, dynamic>)['enum'][0]
                   .toString();
-          // Remove discriminant from properties
           final filteredProps = Map<String, TypeRef>.from(props)
             ..remove(discriminant);
           final filteredRequired = Set<String>.from(required)
@@ -516,9 +503,7 @@ class OpenRpcParser {
     final firstProps = (variants.first['properties'] as Map<String, dynamic>)
         .keys
         .toList();
-    // A discriminant is a required-shaped single-value enum field shared by
-    // every arm. String discriminants are the classic case; a boolean-enum
-    // field (`{"type":"boolean","enum":[true|false]}`) also discriminates.
+    // A single-value enum field of the given `type` that every arm has.
     bool isDiscriminantField(String field, String type) {
       return variants.every((v) {
         final props = v['properties'] as Map<String, dynamic>;

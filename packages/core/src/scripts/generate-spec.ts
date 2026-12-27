@@ -37,8 +37,6 @@ import { validateSpec } from './validate-spec.js';
 import { deployedConfigFile } from './deployed-config.js';
 import { trackCommand } from '../telemetry/trackCommand.js';
 
-// ── OpenRPC types (subset) ──────────────────────────────────────────────────
-
 interface OpenRpcDocument {
 	openrpc: string;
 	info: { title: string; version: string };
@@ -71,8 +69,6 @@ interface JsonSchema {
 	$ref?: string;
 	[key: string]: unknown;
 }
-
-// ── Zod detection ───────────────────────────────────────────────────────────
 
 /**
  * Check if a value is a Zod schema (Zod 4+).
@@ -165,8 +161,6 @@ function escapeRegex(s: string): string {
 	return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-// ── Param name extraction ───────────────────────────────────────────────────
-
 /**
  * Extract parameter names from a function using `Function.toString()`.
  *
@@ -233,8 +227,6 @@ function extractParamNames(fn: Function): string[] {
 		return raw.trim();
 	});
 }
-
-// ── Spec generation ─────────────────────────────────────────────────────────
 
 /**
  * Discover all `ApiNamespace` exports from the backend module and build
@@ -419,16 +411,6 @@ export async function generateSpec(
 			// keys and could overwrite each other here — same class as #445, but rare.
 			const tsInfo = tsTypes.get(qualifiedName) ?? tsTypes.get(methodName);
 
-			// `@blocksSkipCodegen` is a JSDoc tag the customer puts on a method
-			// they want callable from the generated TS client (Proxy-based,
-			// doesn't enumerate) but absent from the OpenRPC spec — so native
-			// generators (Swift / Kotlin) never emit a binding for it.
-			// Mock-only / dev-only helpers like `getLastCode` use this.
-			//
-			// Two sources because `extractMethodTypes` can fail-soft on
-			// type-resolution errors and silently empty its Map — we always
-			// want the JSDoc tag to be honored, so the AST-only scan acts as
-			// a safety net.
 			// The skip set is namespace-qualified too (with a bare fallback), so a
 			// `@blocksSkipCodegen` tag on one namespace's method doesn't drop another
 			// namespace's same-named method.
@@ -1218,8 +1200,6 @@ async function writeSpecUntracked(
 	mkdirSync(dirname(outputPath), { recursive: true });
 	writeFileSync(outputPath, JSON.stringify(doc, null, '\t'));
 }
-
-// ── Stub context ────────────────────────────────────────────────────────────
 
 /**
  * Create a minimal stub `BlocksContext` so that `ApiNamespace` handler functions

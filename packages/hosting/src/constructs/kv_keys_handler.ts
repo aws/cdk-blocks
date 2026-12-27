@@ -17,13 +17,9 @@
  * only AFTER that build's assets are uploaded to S3 — preserving the
  * atomic-deploy cutover guarantee.
  *
- * Bundling: pre-bundled at BUILD time via `scripts/bundle-handlers.mjs`
- * (esbuild → `kv_keys_handler_bundle.mjs`) and shipped through
- * `Code.fromAsset`, NOT bundled at synth via `NodejsFunction`. Reason:
- * `@aws-sdk/client-cloudfront-keyvaluestore` is NOT in the Lambda runtime
- * baseline (it requires SigV4a signing), and a synth-time `NodejsFunction`
- * would resolve `projectRoot`/lockfile under `node_modules/` once this package
- * is installed from npm and fail. See `kv_keys.ts` for the asset wiring.
+ * Bundling: pre-bundled by `scripts/bundle-handlers.mjs` (which says why not
+ * `NodejsFunction`), because `@aws-sdk/client-cloudfront-keyvaluestore` is NOT in
+ * the Lambda runtime baseline and needs SigV4a. Asset wiring: `kv_keys.ts`.
  */
 import {
   CloudFrontKeyValueStoreClient,
@@ -326,13 +322,8 @@ export async function handler(event: Event): Promise<{ PhysicalResourceId: strin
 
   await applyUpdate(KvsArn, desired, previous);
 
-  // #480: after the KVS pointer has flipped to the new build, tag the OUTGOING
-  // build's objects as superseded so the `DeleteOldBuilds` lifecycle rule can
-  // expire them. Order matters: we tag ONLY after applyUpdate() has committed
-  // the flip, so a failure here can never affect the build that is now live
-  // (the new build is never tagged). Best-effort — a failure leaves the old
-  // build untagged (not expired), which is safe; we log and continue so a
-  // transient S3 error never fails an otherwise-successful deploy.
+  // #480: tag the outgoing build only after applyUpdate() has committed the flip,
+  // so a failure here can never affect the build that is now live.
   if (event.RequestType === 'Update' && event.ResourceProperties.BucketName) {
     const oldBuildId = activeBuildId(event.OldResourceProperties?.Entries);
     const newBuildId = activeBuildId(entriesJson);
@@ -346,11 +337,6 @@ export async function handler(event: Event): Promise<{ PhysicalResourceId: strin
             `the DeleteOldBuilds lifecycle rule until re-tagged. ${String(err)}`,
         );
       }
-      // Symmetric to the supersede tagging above: clear the build-state tag on
-      // the INCOMING build so a rollback that flips the pointer back to it can
-      // never hand a live build to `DeleteOldBuilds` (#480 F1). Best-effort for
-      // the same reason — a stale tag on the live build is not expired while
-      // deploys keep clearing it, so never fail the deploy over it.
       if (newBuildId) {
         try {
           await clearBuildState(event.ResourceProperties.BucketName, newBuildId);

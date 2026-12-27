@@ -299,8 +299,6 @@ class OidcClient implements AuthProvider {
     _controller.add(state);
   }
 
-  // --- PKCE ---
-
   static String generateVerifier() {
     final random = Random.secure();
     final bytes = List<int>.generate(32, (_) => random.nextInt(256));
@@ -322,8 +320,6 @@ class OidcClient implements AuthProvider {
     final digest = sha256.convert(bytes);
     return base64Url.encode(digest.bytes).replaceAll('=', '');
   }
-
-  // --- Sign in (requires BrowserLauncher) ---
 
   /// Signs in with [provider] through the direct custom-scheme flow, with
   /// [redirectUri] as the IdP `redirect_uri`. Most IdPs reject a custom-scheme
@@ -422,8 +418,6 @@ class OidcClient implements AuthProvider {
       nonce: storedNonce,
     );
   }
-
-  // --- Server-relay sign in (matches Kotlin PR 477) ---
 
   /// Server-relay sign-in flow (aligns with the Kotlin Android SDK).
   ///
@@ -666,8 +660,6 @@ class OidcClient implements AuthProvider {
     }
   }
 
-  // --- Token exchange ---
-
   /// Exchanges an authorization [code] from [provider] for the signed-in
   /// user, at [exchangePath]. [signInDirect] and [signIn] call it; call it
   /// directly only when the app ran the authorize step itself.
@@ -770,8 +762,6 @@ class OidcClient implements AuthProvider {
     return user;
   }
 
-  // --- Token refresh ---
-
   /// Exchanges the stored refresh token for a new access token.
   ///
   /// - 200: stores the new access token, its expiry and, when the response
@@ -858,8 +848,6 @@ class OidcClient implements AuthProvider {
       _refreshCompleter = null;
     }
   }
-
-  // --- Sign out ---
 
   /// Signs out on the backend and locally, and returns the identity
   /// provider's logout URL, or null when the provider has none.
@@ -1005,8 +993,6 @@ class OidcClient implements AuthProvider {
     return {'Content-Type': 'application/json', 'cookie': ?cookie};
   }
 
-  // --- Restore session ---
-
   /// Restores the signed-in user from the backend's session, as an app does
   /// on launch, and returns it, or null when there is no session.
   ///
@@ -1141,8 +1127,6 @@ class OidcClient implements AuthProvider {
     }
   }
 
-  // --- AuthProvider implementation ---
-
   @override
   Future<String?> getAccessToken() async {
     await _ready;
@@ -1163,8 +1147,6 @@ class OidcClient implements AuthProvider {
     await _ready;
     await refresh();
   }
-
-  // --- Factory ---
 
   /// A client for the `{"__blocks": "oidc/client", …}` descriptor a block's
   /// `getClient()` returns. It stores its tokens and sign-in state under
@@ -1257,8 +1239,6 @@ class OidcClient implements AuthProvider {
     final slash = path.lastIndexOf('/');
     return slash < 0 ? '' : path.substring(0, slash);
   }
-
-  // --- Private helpers ---
 
   Future<bool> _isExpired() async {
     final expiresAt = await tokenStore.get(_key('expires_at'));

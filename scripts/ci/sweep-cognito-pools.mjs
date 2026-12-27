@@ -108,9 +108,8 @@ export function isMissingStackError(err, id) {
  * describe-stack-resources --physical-resource-id names the (nested) stack that
  * holds the pool, and fails with a ValidationError "Stack for <id> does not
  * exist" when no live stack does, including after the owning stack was deleted.
- * Only that error counts as "no owner"; every other failure skips the pool, as
- * does a successful call that names no stack (no resources, or output that
- * can't be parsed).
+ * Every other failure skips the pool, as does a successful call that names no
+ * stack (no resources, or output that can't be parsed).
  */
 function ownerOf(poolId) {
 	const r = aws('cloudformation', 'describe-stack-resources', '--physical-resource-id', poolId);

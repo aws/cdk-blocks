@@ -11,9 +11,7 @@ import XCTest
 /// JSON-RPC params are positional: the server calls the method with `params` as its argument list
 /// (`parseRpcRequest` in `packages/core`). The TypeScript client sends an optional argument that's left out before a
 /// set one as `null` in its slot, and leaves trailing unset ones off: `f('a', undefined, 'c')` sends `["a",null,"c"]`,
-/// `f('a')` sends `["a"]`. The Swift client appended only the trailing optional arguments that were set
-/// (`if let b { _params.append(b) }`), so `send(a: "a", c: "c")` sent `["a","c"]`, which the server read as
-/// `b = "c"`. Each argument now keeps its slot, with `JSONValue.null` for a left-out one before a set one.
+/// `f('a')` sends `["a"]`. The Swift client does the same, with `JSONValue.null` for a left-out one before a set one.
 final class OptionalParameterSlotTests: XCTestCase {
 
     private func generate(methods: [String]) throws -> String {
@@ -90,9 +88,7 @@ final class OptionalParameterSlotTests: XCTestCase {
     }
 
     /// The spec generator writes every TypeScript `x?: T` as an optional parameter whose schema is nullable
-    /// (`oneOf [T, null]`), so its Swift type is already `T?`. It had no `= nil` default, unlike an optional parameter
-    /// whose schema isn't nullable, so a caller couldn't leave it out (`echoArgs(first: "a", middle: nil, last: "c")`).
-    /// An optional parameter now defaults to `nil` whatever its schema; passing `nil` still compiles.
+    /// (`oneOf [T, null]`). An optional parameter defaults to `nil` whatever its schema.
     func testOptionalNullableParameterDefaultsToNil() throws {
         let api = try generate(methods: [
             method("echo", params: [

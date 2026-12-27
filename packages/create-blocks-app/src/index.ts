@@ -777,10 +777,8 @@ async function tailorTaskExamples(dir: string, scripts: Record<string, string>, 
 // rejects it up front. A folder whose package.json can't be read is still shown
 // in --help (flagged) but excluded from `--template` validation.
 //
-// Display order below is preserved from the previous hardcoded list so that
-// `--help` reads in the intended progression (default → bare → richer variants
-// → framework variants → overlays → demos). New templates default to
-// alphabetical after known ones. Update this array to reorder.
+// `--help` follows the order below: default → bare → richer variants → framework variants →
+// overlays → demos. Templates not listed sort alphabetically after these.
 
 type TemplateInfo = {
   name: string;
@@ -871,13 +869,7 @@ async function validateTemplateName(templateName: string): Promise<void> {
 async function createFreshProject(targetDir: string, templateName: string, skipInstall = false) {
   await validateTemplateName(templateName);
 
-  // Overlay templates (e.g. `amplify`, detected via `isAmplifyGen2Project()`)
-  // are auto-selected when the CLI finds a matching existing project and are
-  // flagged `blocksTemplateOverlayOnly` in their package.json. They ship only an
-  // overlay snippet — not a full standalone project (no `src/`, no `index.html`,
-  // no `gitignore`) — so a fresh scaffold would fail partway through the copy.
-  // Reject up front. Keying off the catalog flag (not a hardcoded name) means a
-  // new overlay template needs no change here — just the flag in its package.json.
+  // An overlay has no `src/`, `index.html` or `gitignore`, so a fresh scaffold would fail partway through the copy.
   const overlayEntry = (await loadTemplateCatalog()).find(t => t.name === templateName);
   if (overlayEntry?.overlayOnly) {
     console.error(`Error: The \`${templateName}\` template is an overlay that's auto-selected`);
@@ -907,8 +899,7 @@ async function createFreshProject(targetDir: string, templateName: string, skipI
     // resolve() ensures "." becomes the actual directory name (e.g., "my-app" instead of ".")
     appName = basename(resolve(targetDir));
   }
-  // Sanitize appName for use as CDK construct ID / CloudFormation stack name.
-  // CDK rejects names not matching /^[A-Za-z][A-Za-z0-9-]*$/ — it does NOT sanitize.
+  // Reduce the directory name to /^[A-Za-z][A-Za-z0-9-]*$/: it becomes the package name and seeds the stackId.
   appName = appName
     .replace(/[^A-Za-z0-9-]/g, '-')
     .replace(/^[^A-Za-z]+/, 'app-')
@@ -948,11 +939,7 @@ async function createFreshProject(targetDir: string, templateName: string, skipI
   // Record the template version that scaffolded this project
   pkg.blocksTemplateVersion = templatePkg.version;
   
-  // When running from the local monorepo, rewrite @aws-cdk-blocks/* deps
-  // to file: paths so they resolve to sibling packages. When running from
-  // the published registry (via npx), the sibling packages won't exist on
-  // disk, so the `*` placeholders are stamped with the caret ranges this CLI
-  // release ships and resolve from the registry instead.
+  // `file:` paths in the monorepo, caret ranges otherwise: see the version stamping section above.
   if (localMonorepo) {
     const parentDir = MONOREPO_PACKAGES_DIR;
     const seed = Object.keys(pkg.dependencies ?? {}).filter((d) =>
@@ -1346,7 +1333,7 @@ async function integrateWithExistingProject(targetDir: string, templateName = 'd
   await writeBackendTsconfig(awsBlocksDest, existingPkg);
   await fitHostingToFramework(join(awsBlocksDest, 'index.cdk.ts'), detectProjectFramework(existingPkg));
 
-  // Generate blocks/config.json with a unique stackId
+  // Generate .cdk-blocks/config.json with a unique stackId
   const baseName = (existingPkg.name || basename(resolve(targetDir)));
   const stackId = generateStackId(baseName);
   const blocksConfigDir = join(targetDir, '.cdk-blocks');

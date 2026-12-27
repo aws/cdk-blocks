@@ -74,9 +74,6 @@ fi
 
 seen=" "
 for bin in $candidates; do
-  # readlink's non-zero exit on an unresolvable path is intentionally swallowed here: under set -e
-  # a command substitution's exit status does not trip the shell, and the [ -n ] / [ -e ] guards
-  # below handle the empty/missing case. Keep the readlink inside the $(...) if refactoring.
   real="$(readlink -f "$bin")"
   [ -n "$real" ] || continue
   [ -e "$real" ] || continue   # skip a resolved-but-missing target so wrap_real's mv can't act on a stale path

@@ -6,12 +6,8 @@
  * Run with `--conditions=aws-runtime`, so every Building Block here is its
  * AWS-runtime layer, as in the deployed AgentCore container.
  *
- * Regression (FX58): `FileBucket` shortens a derived name over S3's 63
- * characters (`deriveBucketName`, FX11), but the deployed Agent handed Strands'
- * `S3Storage` the session bucket's raw `fullId`. In a production stack the
- * preset agents' `sn` bucket has a 64-character `fullId`, so every snapshot
- * write addressed a bucket that doesn't exist (`StreamFailedException: Failed
- * to write S3 object …/snapshot_latest.json`).
+ * FX58: the deployed Agent must hand Strands' `S3Storage` the name `FileBucket`
+ * shortens over S3's 63 characters (`deriveBucketName`), not the raw `fullId`.
  *
  * `index.cdk.test.ts` pins that the CDK layer provisions — and grants the
  * shared role on — the bucket named {@link SHORTENED}; this file pins that the

@@ -114,8 +114,7 @@ function copyWithoutOverwriting(from: string, to: string): void {
 		// `lstatSync`, not `statSync`: a dangling symlink in `.bb-data/<fullId>/`
 		// would otherwise throw ENOENT and stop the block from starting, and a
 		// symlink to a parent directory would recurse until ELOOP. Anything that is
-		// neither a regular file nor a real directory is skipped — the rule the
-		// root path already follows.
+		// neither a regular file nor a real directory is skipped.
 		let stats: Stats;
 		try {
 			stats = lstatSync(source);
@@ -282,11 +281,9 @@ export function getMockDataDir(scope: Scope, options?: MockDataDirOptions): stri
 		throw new MockDataDirError(`Cannot create the mock data directory ${dir}: ${(error as Error).message}`);
 	}
 
-	// Called on every call, but the per-unit marker returns immediately for a unit already
-	// carried, so the copy itself runs once per unit. Gating the CALL on "did I
-	// just create this directory" would not work: a per-block call creates the data
-	// root as a side effect of `recursive: true`, which marked the root migrated
-	// and skipped every shared file.
+	// Don't gate this on "did this call just create the directory": a per-block call
+	// creates the data root too, as a side effect of `recursive: true`, so every shared
+	// root file would be skipped.
 	try {
 		carryOverLegacyData(scope, dir, root);
 	} catch (error) {

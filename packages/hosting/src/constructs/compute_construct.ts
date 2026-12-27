@@ -22,8 +22,6 @@ import type { ComputeResource } from '../manifest/types.js';
 import { SSR_DEFAULT_PORT } from '../defaults.js';
 import { LAMBDA_WEB_ADAPTER_SUPPORTED_REGIONS } from '../adapters/shared/web_adapter_regions.js';
 
-// ---- Constants ----
-
 /**
  * Account ID for the public Lambda Web Adapter layer.
  * Maintained by AWS Labs: https://github.com/awslabs/aws-lambda-web-adapter
@@ -45,9 +43,6 @@ const DEFAULT_LAMBDA_MEMORY_MB = 1024;
 
 /** Default Lambda timeout in seconds */
 const DEFAULT_LAMBDA_TIMEOUT_SECONDS = 30;
-
-
-// ---- Public types ----
 
 /**
  * Props for the ComputeConstruct.
@@ -105,8 +100,6 @@ export type ComputeConstructProps = {
    */
   edgeStackId?: string;
 };
-
-// ---- Construct ----
 
 /**
  * Lambda compute construct — creates Lambda functions from manifest compute resources.
@@ -179,18 +172,8 @@ export class ComputeConstruct extends Construct {
 
     const architecture = props.architecture ?? Architecture.X86_64;
 
-    // Pre-create the Lambda log group with the desired retention. Replaces
-    // the deprecated `Function#logRetention` prop (which transitively
-    // creates a singleton custom-resource Lambda + log group); CDK warns
-    // on every synth that the prop will be removed in the next major.
-    // The explicit `LogGroup` lives at the canonical /aws/lambda/<fn>
-    // path Lambda would default to, so wiring is byte-identical from
-    // Lambda's POV — only the CFN graph changes shape.
-    // 30-day default trades off CloudWatch storage cost (cheap; logs
-    // are <$0.50/GB/month) against debugability of past incidents.
-    // The previous TWO_WEEKS default routinely deleted the build that
-    // first introduced a regression by the time the regression report
-    // landed. Users can still override via `compute.logRetention`.
+    // Explicit LogGroup: `Function#logRetention` is deprecated and adds a singleton custom-resource Lambda.
+    // 30 days, so the logs of the build that introduced a regression outlive a late report.
     const retention = props.logRetention ?? RetentionDays.ONE_MONTH;
     // Lambda@Edge does NOT get an explicit LogGroup: `experimental.EdgeFunction`
     // hoists into the us-east-1 edge-lambda-stack, but this LogGroup lives in
@@ -204,8 +187,6 @@ export class ComputeConstruct extends Construct {
         ? undefined
         : new LogGroup(this, 'FunctionLogGroup', {
             retention,
-            // Match the prior `logRetention`-driven default — the singleton
-            // log-retention provider didn't retain log groups on stack delete.
             removalPolicy: RemovalPolicy.DESTROY,
           });
 

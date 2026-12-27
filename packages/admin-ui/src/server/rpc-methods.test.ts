@@ -210,10 +210,6 @@ describe('a stale spec', () => {
 	});
 
 	it('LISTS a namespace the spec declares and the source does not, and notes it', async () => {
-		// Originally this asserted the namespace was dropped with a note. Running
-		// the catalogue against the real testbed app showed why that is wrong: a
-		// namespace built by `auth.createApi()` is invisible to a source scan and
-		// still answers real calls, so dropping it hides working methods.
 		const spec = specDocument([
 			{ name: 'blog.getPost', params: [{ name: 'slug', required: true, schema: { type: 'string' } }] },
 			{ name: 'ghost.vanished', params: [] },
@@ -569,18 +565,6 @@ describe('the default reader', () => {
 });
 
 describe('a namespace the spec declares and the source scan cannot see', () => {
-	/**
-	 * Found by running the catalogue against the real testbed app, not by any unit
-	 * test. `export const authApi = auth.createApi();` builds a namespace from a
-	 * FACTORY METHOD, so block discovery — which resolves constructor calls —
-	 * cannot see it, while the generated OpenRPC spec, which introspects the
-	 * running backend, lists it with both its methods.
-	 *
-	 * It was being dropped from the catalogue with a note claiming the spec was
-	 * stale. It is not stale: `authApi.getAuthState` was verified returning a real
-	 * result against a live dev server. Hiding a working namespace AND blaming the
-	 * user's spec for our own blind spot is the worst of both outcomes.
-	 */
 	const factorySpec = specDocument([
 		{ name: 'posts.list', params: [] },
 		{ name: 'authApi.getAuthState', params: [] },

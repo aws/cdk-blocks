@@ -6,12 +6,8 @@ import { Stack, Token } from 'aws-cdk-lib';
 import { CfnWebACL } from 'aws-cdk-lib/aws-wafv2';
 import { HostingError } from '../hosting_error.js';
 
-// ---- Constants ----
-
 /** Default rate limit: requests per 5-minute window per IP. */
 export const DEFAULT_WAF_RATE_LIMIT = 1000;
-
-// ---- Public types ----
 
 /**
  * Props for the WafConstruct.
@@ -52,8 +48,6 @@ export type WafConstructProps = {
    */
   sampledRequests?: boolean;
 };
-
-// ---- Construct ----
 
 /**
  * WAFv2 WebACL for CloudFront protection.

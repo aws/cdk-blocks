@@ -3,14 +3,7 @@
 
 @import 'tailwindcss';
 
-/*
- * Documentation is not a template. Tailwind's automatic content detection scans
- * every project file, so prose that *names* a class emits a rule for it -- and
- * DESIGN.md names the palette classes this codebase migrated away from. That is
- * worse than the wasted bytes: a doc mention keeps a utility alive in the bundle
- * after its last real usage is deleted, so an audit that greps the built CSS to
- * prove a class is gone would be told it is still there.
- */
+/* Prose that names a class would emit a rule for it and keep it in the built CSS (D38). */
 @source not '../**/*.md';
 
 /*
@@ -49,10 +42,6 @@
  *                          more again than a chip label does
  *   on-danger / on-brand   text on a *filled* danger/brand button, where the
  *                          fill is the same in both themes so this is too
- *
- * Dark values deliberately reference Tailwind's own palette variables wherever
- * the pre-theme code used a palette class (`text-red-400` → `--color-red-400`),
- * so the dark theme is provably byte-identical rather than re-eyeballed.
  */
 @theme inline {
 	/* surfaces */
@@ -169,12 +158,9 @@ html[data-theme='light'] {
 
 	--tone-fg: hsl(240 10% 11%);
 	/*
-	 * Measured, not eyeballed. A rendered-DOM contrast audit over all eight pages
-	 * found `fg-dim` at 48% failing WCAG AA at 131 sites: 4.50 on a white card,
-	 * 4.20 on the canvas, 3.88 on a hover surface. 40% clears 4.5 on every surface
-	 * this theme has (worst case 4.63 on `active`). `fg-soft` moves with it, from
-	 * 36% to 30%, because 40% next to 36% collapses the three-step text ramp the
-	 * roles exist to express -- so the ramp is now fg 11% / soft 30% / dim 40%.
+	 * Measured, not eyeballed (D44): `fg-dim` at 40% clears 4.5:1 on every surface this
+	 * theme has (worst case 4.63 on `active`), and `fg-soft` at 30% keeps the three-step
+	 * text ramp distinct.
 	 */
 	--tone-fg-soft: hsl(240 5% 30%);
 	--tone-fg-dim: hsl(240 4% 40%);

@@ -1,12 +1,6 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-/**
- * CDK-side tests for AppSetting.
- *
- * Verifies that the Custom Resource Lambda's IAM policy is scoped to specific
- * parameter ARNs (not a wildcard) — regression test for #598.
- */
 import { test } from 'node:test';
 import assert from 'node:assert';
 import * as cdk from 'aws-cdk-lib';
@@ -48,8 +42,7 @@ test('CDK: the secret-init Lambda log group adopts defaults.logRetention', () =>
 	const { stack, parent } = setup(BlocksPresets.sandbox, 'SecretRetentionStack');
 	new AppSetting(parent, 'my-secret', { secret: true, name: '/myapp/secret-key' });
 	const template = Template.fromStack(stack);
-	// The secret-init Lambda now owns an explicit log group whose retention
-	// follows the stack-wide default (sandbox → one week) instead of infinite.
+	// BlocksPresets.sandbox.logRetention is one week.
 	template.hasResourceProperties('AWS::Logs::LogGroup', { RetentionInDays: 7 });
 });
 
@@ -226,10 +219,7 @@ test('CDK: the internal external guard requires a name and forbids a value', () 
 });
 
 test('CDK: fromExisting still registers the runtime config key (BLOCKS_SSM_PARAM_*)', () => {
-	// BLOCKS_SSM_PARAM_DB_URL is the config key that carries an external setting's
-	// deployed parameter name to the runtime. If config registration ever moved inside
-	// the non-external branch, an external setting would stop registering it — and
-	// nothing else would catch it. This pins the contract.
+	// Config registration must stay outside the non-external branch, or external settings stop registering this key.
 	const { stack, parent } = setup();
 	AppSetting.fromExisting(parent, 'db-url', { name: '/blocks/sandbox/db-abc-connection-string', secret: true });
 
@@ -394,9 +384,6 @@ test('CDK: the secret-init Lambda sets an explicit timeout (not the 3 s Lambda d
 	new AppSetting(parent, 'my-secret', { secret: true, name: '/myapp/secret-key' });
 	const template = Template.fromStack(stack);
 
-	// Regression: without an explicit timeout the function ran with Lambda's 3 s
-	// default, and a slow cold start failed BlocksSecretsBulk ("Task timed out
-	// after 3.00 seconds"), rolling back the whole deploy.
 	const lambdas = template.findResources('AWS::Lambda::Function');
 	const initFns = Object.entries(lambdas)
 		.filter(([logicalId]) => logicalId.startsWith('BlocksSecretInitFn'))

@@ -23,9 +23,6 @@ export class Tracer extends Scope {
 		super(id, { parent: scope, bbName: BB_NAME });
 
 		if (options?.enabled !== false) {
-			// Tracing is presence-gated: creating a Tracer signals that the app
-			// wants tracing. At finalize, every compute in the stack is enabled.
-			// The Tracer never pokes an individual compute directly.
 			registerTracer(this);
 		}
 	}

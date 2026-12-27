@@ -6,13 +6,9 @@ package com.aws.blocks.kotlin.model
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
 
-// ── Primitive Kind ────────────────────────────────────────────────
-
 enum class PrimitiveKind {
     STRING, BOOLEAN, INTEGER, NUMBER, VOID, UNKNOWN
 }
-
-// ── Format Kind ──────────────────────────────────────────────────
 
 enum class FormatKind {
     DATE_TIME,  // kotlinx.datetime.Instant
@@ -20,8 +16,6 @@ enum class FormatKind {
     TIME,       // kotlinx.datetime.LocalTime
     UUID,       // kotlin.uuid.Uuid
 }
-
-// ── ResolvedType Sealed Hierarchy ─────────────────────────────────
 
 /** A fully resolved, language-independent type ready for translation to any target language. */
 sealed interface ResolvedType {
@@ -75,8 +69,6 @@ sealed interface ResolvedType {
     /** A transferable type that maps to a hydrated live object (e.g., RealtimeChannel, FileDownloadHandle). */
     data class Transferable(val transferableName: String, val typeArgs: List<ResolvedType>) : ResolvedType
 }
-
-// ── Supporting Types ──────────────────────────────────────────────
 
 data class ResolvedField(
     val name: String,
@@ -134,8 +126,6 @@ data class ServerDefinition(
     val name: String,
     val url: String,
 )
-
-// ── Root Model and Structure ──────────────────────────────────────
 
 data class CodegenModel(
     val apiNamespaces: List<ApiNamespace>,

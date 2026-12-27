@@ -246,9 +246,7 @@ describe(`${APP_ROLE_PLACEHOLDER} in a migration file`, () => {
 		assert.strictEqual(plan.files[0].hash, buildMigrationPlan({ '001.sql': file }, 'aurora').files[0].hash);
 	});
 
-	// On an existing database the role is the connection's, a name the block does not choose. A `$` pattern in
-	// a replacement string (`$$`, `$&`, `` $` ``, `$'`) once changed the name, and a `'` or `;` in it once reached
-	// the statement splitter.
+	// On an existing database the role is the connection's, a name the block does not choose.
 	test('a role name with $, a quote or a semicolon is inserted as it is', () => {
 		for (const name of ['svc$$app', 'a$&b', 'a$`b', "a$'b", 'a;b', "it's"]) {
 			const plan = buildMigrationPlan(

@@ -229,7 +229,6 @@ const DOCS_RESULT: JsonObjectShape = {
 };
 
 export const COMMANDS: readonly CommandSpec[] = [
-	// ── Develop ──────────────────────────────────────────────────────────────
 	{
 		path: ['dev'],
 		group: 'Develop',
@@ -438,7 +437,6 @@ export const COMMANDS: readonly CommandSpec[] = [
 		operandsAfterDashDash: true,
 		handler: docs,
 	},
-	// ── Deploy ───────────────────────────────────────────────────────────────
 	{
 		path: ['deploy'],
 		group: 'Deploy',
@@ -513,7 +511,6 @@ export const COMMANDS: readonly CommandSpec[] = [
 		aws: true,
 		handler: commands.whoami,
 	},
-	// ── Configure ────────────────────────────────────────────────────────────
 	{
 		path: ['secret'],
 		group: 'Configure',
@@ -559,7 +556,6 @@ export const COMMANDS: readonly CommandSpec[] = [
 		aws: true,
 		handler: commands.config,
 	},
-	// ── Generate ─────────────────────────────────────────────────────────────
 	{
 		path: ['generate'],
 		group: 'Generate',
@@ -612,7 +608,6 @@ export const COMMANDS: readonly CommandSpec[] = [
 		],
 		handler: commands.generateTypes,
 	},
-	// ── Data and blocks ──────────────────────────────────────────────────────
 	{
 		path: ['db'],
 		group: 'Data and blocks',
@@ -654,7 +649,6 @@ export const COMMANDS: readonly CommandSpec[] = [
 		aws: true,
 		handler: commands.db,
 	},
-	// ── Project ──────────────────────────────────────────────────────────────
 	{
 		path: ['vendorize'],
 		group: 'Project',

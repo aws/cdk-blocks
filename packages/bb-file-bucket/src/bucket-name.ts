@@ -8,18 +8,9 @@ import { blocksError } from '@aws-cdk-blocks/core';
  * entry points so a name that would be rejected by CloudFormation fails the
  * same way during `bb dev` — long before a deploy is attempted.
  *
- * Bucket names are derived from the scope chain (`scope.fullId`) by
- * {@link deriveBucketName}. Because S3 bucket names are globally unique and
- * immutable, a name must never shift between deploys — that would orphan or
- * replace the customer's data. So a `fullId` that already fits in 63
- * characters is used byte-identical, and only an over-long `fullId` is
- * shortened, deterministically: a truncated prefix plus a short hash of the
- * whole `fullId`. Plain truncation could collide; the hash keeps distinct
- * scope chains distinct. (Over-long names used to be rejected at synth, so no
- * deployed bucket carries one and the shortened form changes no existing name.)
- * Every other naming rule is still an error — the fix for those belongs in the
- * developer's hands: shorten or rename a scope id once and the name is stable
- * forever.
+ * {@link deriveBucketName} derives the name from the scope chain (`scope.fullId`) and shortens only an over-long
+ * one (D-FB-18 in DESIGN.md). Every other naming rule is an error: the developer shortens or renames a scope id
+ * once and the name is stable.
  *
  * Rules enforced (AWS general-purpose bucket naming):
  * - 3–63 characters

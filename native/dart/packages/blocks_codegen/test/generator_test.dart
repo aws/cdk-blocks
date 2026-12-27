@@ -871,7 +871,6 @@ void main() {
       expect(rawOps, isEmpty);
       expect(model.warnings, isEmpty);
       expect(allOps.length, 8);
-      // The primitive, list and enum shapes main's Map-only runtime left raw.
       for (final decode in [
         '(payload) => payload as String)',
         '(payload) => (payload as List<dynamic>).cast<String>())',
@@ -915,8 +914,7 @@ void main() {
     });
 
     // An optional element (TypeScript `[string, number?]`) may be missing
-    // from a shorter array (`["c"]`): it decodes as null. Reading it as
-    // `list[1]` threw a RangeError.
+    // from a shorter array (`["c"]`): it decodes as null.
     test('decodes a missing optional element as null', () {
       final output = gen.generate(
         CodegenModel(
@@ -1476,9 +1474,6 @@ void main() {
   });
 
   group('realtime channels are hydrated and typed wherever they appear', () {
-    // A record field used to pass the raw descriptor (`dynamic`) where a
-    // `RealtimeChannel<…>` was expected, and a channel whose message type
-    // isn't an object generated `List<String>.fromJson(json)`.
     Map<String, dynamic> channelOf(Map<String, dynamic> message) => {
       'x-blocks-transferable': 'realtime/channel',
       'x-blocks-type-args': [message],
@@ -1695,8 +1690,6 @@ void main() {
   });
 
   group('map-valued model fields decode their values', () {
-    // A model field `Map<String, Record>` cast each value with `v as Record`,
-    // which compiles but throws at runtime: the value is a JSON object.
     const entry = {
       'type': 'object',
       'properties': {

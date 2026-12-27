@@ -287,8 +287,6 @@ for (const [label, generate, event] of variants) {
   });
 }
 
-// ── Request paths, compression, validators, the error-page cache ───────────
-
 const BIG_JS = `export const data = ${JSON.stringify('x'.repeat(4096))};`;
 const PATH_OBJECTS: Record<string, StoredObject> = {
   ...RULE_OBJECTS,
@@ -480,8 +478,6 @@ for (const [label, generate, event] of variants) {
     });
   });
 }
-
-// ── Byte ranges (media seeking, resumable downloads) ───────────────────────
 
 const VIDEO = Buffer.from(Array.from({ length: 4096 }, (_v, i) => i % 128)).toString('latin1'); // ASCII: the stub stores strings as UTF-8
 const RANGE_OBJECTS: Record<string, StoredObject> = {
@@ -854,11 +850,6 @@ describe('API Gateway asset proxy — image endpoints without an image function'
     assert.equal(res.statusCode, 404);
   });
 });
-
-// ── Slash trimming stays linear on a long run of slashes ───────────────────
-// A `/\/+$/` regex backtracks quadratically on a long run of `/` that is not at
-// the end of the string; the image prefixes and the API Gateway door's basePath
-// trim trailing slashes with a linear scan instead.
 
 describe('trailing-slash trimming is linear', () => {
   // A slash run inside the value (after a leading character, so a leading

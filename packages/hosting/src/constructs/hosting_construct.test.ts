@@ -22,8 +22,6 @@ import {
   SSR_CACHE_GUARD_NODE_OPTION,
 } from './ssr_cache_guard.js';
 
-// ---- Helpers ----
-
 const createStack = (): Stack => {
   const app = new App();
   return new Stack(app, 'TestStack');
@@ -75,10 +73,6 @@ const ssrManifest = (staticDir: string, bundleDir: string): DeployManifest => ({
   ],
   buildId: 'ssr-test-1',
 });
-
-// ================================================================
-// SPA mode
-// ================================================================
 
 void describe('HostingConstruct — SPA mode', () => {
   afterEach(() => {
@@ -149,10 +143,6 @@ void describe('HostingConstruct — SPA mode', () => {
     Annotations.fromStack(stack).hasWarning('/TestStack/Hosting', Match.stringLikeRegexp('next@15\\.5\\.7 is outside the range'));
   });
 });
-
-// ================================================================
-// SSR mode
-// ================================================================
 
 void describe('HostingConstruct — SSR mode', () => {
   afterEach(() => {
@@ -515,11 +505,7 @@ void describe('HostingConstruct — SSR mode', () => {
   });
 
   void it('accepts compute.timeout as a plain number (seconds) and coerces to Duration', () => {
-    // Regression: CDK Blocks bug-bash repro showed `timeout: 30`
-    // (a plain number) reaching the L3 from a permissive JS-compiled
-    // wrapper and crashing synth deep in aws-cdk-lib with
-    // `props.timeout.toSeconds is not a function`. The L3 surface
-    // now accepts `Duration | number` and normalizes once.
+    // JS callers pass a plain number of seconds, which aws-cdk-lib would crash on.
     const staticDir = createStaticDir();
     const bundleDir = createBundleDir();
     const stack = createStack();
@@ -588,10 +574,7 @@ void describe('HostingConstruct — SSR mode', () => {
   });
 
   void it('wires compute.provisionedConcurrency into a live alias on the SSR Lambda', () => {
-    // Regression for the silently-dropped prop: the L3 used to forward only
-    // memory/timeout/reserved to the SSR ComputeConstruct, so
-    // compute.provisionedConcurrency was inert. Now it creates a `live`
-    // alias the REST integration targets.
+    // The REST integration targets the `live` alias.
     const staticDir = createStaticDir();
     const bundleDir = createBundleDir();
     const stack = createStack();
@@ -646,10 +629,6 @@ void describe('HostingConstruct — SSR mode', () => {
     );
   });
 });
-
-// ================================================================
-// Cache infrastructure (ISR)
-// ================================================================
 
 void describe('HostingConstruct — Cache/ISR', () => {
   afterEach(() => {
@@ -1124,10 +1103,6 @@ void describe('HostingConstruct — Cache/ISR', () => {
   });
 });
 
-// ================================================================
-// Image optimization
-// ================================================================
-
 void describe('HostingConstruct — Image optimization', () => {
   afterEach(() => {
     if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -1170,9 +1145,7 @@ void describe('HostingConstruct — Image optimization', () => {
   });
 
   void it('does not reserve concurrency on the image optimization Lambda by default', () => {
-    // Regression: a hardcoded reservedConcurrency of 10 broke `cdk deploy`
-    // on fresh AWS accounts (account-level unreserved limit is also 10).
-    // No reservation must be emitted unless the user opts in.
+    // A fresh AWS account's unreserved limit is 10, so a default reservation would fail the deploy.
     const staticDir = createStaticDir();
     const bundleDir = createBundleDir();
     const imgDir = path.join(tmpDir, 'image-fn');
@@ -1337,10 +1310,6 @@ void describe('HostingConstruct — Image optimization', () => {
   });
 });
 
-// ================================================================
-// getResources
-// ================================================================
-
 void describe('HostingConstruct — getResources', () => {
   afterEach(() => {
     if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -1359,10 +1328,6 @@ void describe('HostingConstruct — getResources', () => {
     assert.ok(resources.distributionUrl);
   });
 });
-
-// ================================================================
-// Multi-compute
-// ================================================================
 
 void describe('HostingConstruct — Multi-compute', () => {
   afterEach(() => {
@@ -1465,10 +1430,6 @@ void describe('HostingConstruct — Multi-compute', () => {
     );
   });
 });
-
-// ================================================================
-// WAF Integration (hosted construct level)
-// ================================================================
 
 void describe('HostingConstruct — WAF integration', () => {
   afterEach(() => {
@@ -1580,10 +1541,6 @@ void describe('HostingConstruct — WAF integration', () => {
     });
   });
 });
-
-// ================================================================
-// Domain / Custom Domain (hosted construct level)
-// ================================================================
 
 void describe('HostingConstruct — Custom domain integration', () => {
   afterEach(() => {
@@ -1718,10 +1675,6 @@ void describe('HostingConstruct — Custom domain integration', () => {
   });
 });
 
-// ================================================================
-// Error Paths
-// ================================================================
-
 void describe('HostingConstruct — Error paths', () => {
   afterEach(() => {
     if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -1843,10 +1796,6 @@ void describe('HostingConstruct — Error paths', () => {
   });
 });
 
-// ================================================================
-// CSP / Security Headers (via hosting construct)
-// ================================================================
-
 void describe('HostingConstruct — CSP / Security Headers', () => {
   afterEach(() => {
     if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -1922,10 +1871,6 @@ void describe('HostingConstruct — CSP / Security Headers', () => {
     );
   });
 });
-
-// ================================================================
-// CDN Edge Cases (via hosting construct)
-// ================================================================
 
 void describe('HostingConstruct — CDN edge cases', () => {
   afterEach(() => {
@@ -2093,10 +2038,6 @@ void describe('HostingConstruct — CDN edge cases', () => {
     });
   });
 });
-
-// ================================================================
-// Storage (via hosting construct)
-// ================================================================
 
 void describe('HostingConstruct — Storage', () => {
   afterEach(() => {
@@ -2269,10 +2210,6 @@ void describe('HostingConstruct — Storage', () => {
   });
 });
 
-// ================================================================
-// KMS Key Policy Grants
-// ================================================================
-
 void describe('HostingConstruct — KMS Key Policy', () => {
   afterEach(() => {
     if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -2432,8 +2369,6 @@ void describe('HostingConstruct — KMS Key Policy', () => {
     });
   });
 
-  // ---- cdn.ssrDefaultTtl ----
-
   void describe('cdn.ssrDefaultTtl prop', () => {
     void it('sets CachePolicy DefaultTTL when provided', () => {
       const staticDir = createStaticDir();
@@ -2482,8 +2417,6 @@ void describe('HostingConstruct — KMS Key Policy', () => {
     });
   });
 
-  // ---- cdn.webAclArn ----
-
   void describe('cdn.webAclArn prop', () => {
     void it('uses provided ARN on the distribution WebACLId', () => {
       const staticDir = createStaticDir();
@@ -2528,10 +2461,6 @@ void describe('HostingConstruct — KMS Key Policy', () => {
     });
   });
 });
-
-// ================================================================
-// M4: Custom environment variables
-// ================================================================
 
 void describe('HostingConstruct — custom environment variables (M4)', () => {
   afterEach(() => {
@@ -2772,10 +2701,6 @@ void describe('HostingConstruct — custom environment variables (M4)', () => {
     );
   });
 });
-
-// ================================================================
-// M5: Custom error pages
-// ================================================================
 
 void describe('HostingConstruct — custom error pages (M5)', () => {
   afterEach(() => {
@@ -3138,10 +3063,6 @@ void describe('HostingConstruct — custom error pages (M5)', () => {
   });
 });
 
-// ================================================================
-// N6: Multi-domain + www redirect
-// ================================================================
-
 void describe('HostingConstruct — N6: Multi-domain + www redirect', () => {
   afterEach(() => {
     if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -3284,10 +3205,6 @@ void describe('HostingConstruct — N6: Multi-domain + www redirect', () => {
   });
 });
 
-// ================================================================
-// P7: Build cache bucket
-// ================================================================
-
 void describe('HostingConstruct — P7: Build cache bucket', () => {
   afterEach(() => {
     if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -3389,10 +3306,6 @@ void describe('HostingConstruct — P7: Build cache bucket', () => {
   });
 });
 
-// ================================================================
-// P11: Cross-region WAF
-// ================================================================
-
 void describe('HostingConstruct — P11: Cross-region WAF', () => {
   afterEach(() => {
     if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -3468,10 +3381,6 @@ void describe('HostingConstruct — P11: Cross-region WAF', () => {
     });
   });
 });
-
-// ================================================================
-// BYO domain + hostedZoneId
-// ================================================================
 
 void describe('HostingConstruct — BYO domain + hostedZoneId', () => {
   afterEach(() => {
@@ -3618,9 +3527,6 @@ void describe('HostingConstruct — static asset Cache-Control split (G19)', () 
     if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  // The BucketDeployment custom resource carries the Cache-Control in its
-  // `SystemMetadata.cacheControl` (CDK lowercases the metadata key but the
-  // string is what we assert).
   const cacheControlValues = (template: Template): string[] => {
     const deployments = template.findResources('Custom::CDKBucketDeployment');
     const values: string[] = [];
@@ -3762,10 +3668,6 @@ void describe('HostingConstruct — static asset Cache-Control split (G19)', () 
     }
   });
 });
-
-// ================================================================
-// Teardown safety — CDKBucketDeployment CRs must be RETAINed
-// ================================================================
 
 void describe('HostingConstruct — teardown safety', () => {
 	afterEach(() => {

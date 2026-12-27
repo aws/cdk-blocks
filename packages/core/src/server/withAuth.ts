@@ -35,10 +35,6 @@ function getRequestCookieStore(): AsyncLocalStorage<string> {
   return store;
 }
 
-// ---------------------------------------------------------------------------
-// Cookie Provider Registry
-// ---------------------------------------------------------------------------
-
 /**
  * A function that attempts to detect cookies from a specific framework's
  * request context. Returns the cookie string if available, or `undefined`
@@ -110,29 +106,11 @@ registerCookieProvider('nextjs', async () => {
   }
 });
 
-// Built-in Nuxt/Nitro provider — requires `nitro.experimental.asyncContext: true`
-//
-// Reads the active request event from Nitro's async context, keyed
-// `'nitro-app'` in `unctx`. Nitro's *documented* entry point for this is
-// `useEvent()` from `nitropack/runtime` — but we deliberately do NOT use
-// it here, and reach into `unctx.getContext('nitro-app')` directly instead.
-//
-// WHY (do not "fix" this back to `nitropack/runtime`): `@aws-cdk-blocks/core`
-// is framework-agnostic. `withAuth` is re-exported through
-// `aws-cdk-blocks/server` and gets transitively imported by Next.js
-// apps (and any other framework). `nitropack/runtime`'s entrypoint pulls
-// in `#nitro-internal-virtual/*` subpath imports that ONLY resolve inside
-// a Nitro build — webpack/Next.js can't resolve them and the consumer's
-// `next build` fails with "Module not found: Can't resolve
-// '#nitro-internal-virtual/error-handler'". `unctx` is a standalone leaf
-// utility with no virtual imports, so it bundles cleanly from any
-// framework. The documented-vs-internal-key trade-off loses to the
-// bundler-safety requirement for a cross-framework package.
-//
-// Both approaches ride the same experimental async-context machinery and
-// both require `experimental.asyncContext: true`. `nitroApp.use()` throws
-// when no context instance is bound (the flag-off signature), which we
-// distinguish from "not a Nitro app at all" below.
+// Built-in Nuxt/Nitro provider — requires `nitro.experimental.asyncContext: true`, as would
+// Nitro's documented `useEvent()` from `nitropack/runtime`. Do NOT switch to that entry: it imports
+// `#nitro-internal-virtual/*`, which resolves only inside a Nitro build, so a Next.js app that
+// imports `aws-cdk-blocks/server` fails `next build` with "Module not found: Can't resolve
+// '#nitro-internal-virtual/error-handler'". `unctx` has no virtual imports.
 /** Minimal shape of the h3 `H3Event` we read from (Nitro v2 / Nuxt 4). */
 type NitroH3Event = { node?: { req?: { headers?: { cookie?: string } } } };
 
@@ -151,13 +129,9 @@ registerCookieProvider('nuxt', async () => {
   let bound: { event?: NitroH3Event; request?: Request } | undefined;
   try {
     // `.use()` returns the bound NitroApp or throws.
-    //
-    // TODO(nitro-v3 / nuxt-5): Nitro v3 swaps h3 for srvx, so the bound
-    // context shape changes from `{ event }` (h3 `H3Event`, read below via
-    // `event.node.req.headers.cookie`) to `{ request }` (a standard Web
-    // `Request`, read via `request.headers.get('cookie')`). We read both
-    // shapes below so the provider keeps working across the cutover; revisit
-    // and drop the h3 branch once Nuxt 5 / Nitro v3 is the floor.
+    // TODO(nitro-v3 / nuxt-5): Nitro v3 swaps h3 for srvx and binds `{ request }` (a Web
+    // `Request`) instead of `{ event }`. We read both shapes below; drop the h3 branch once
+    // Nuxt 5 / Nitro v3 is the floor.
     bound = nitroAsyncContext.use() as typeof bound;
   } catch {
     // In a Nitro runtime but no context bound for this call — almost
@@ -180,9 +154,7 @@ registerCookieProvider('nuxt', async () => {
     return undefined;
   }
 
-  // h3 (Nitro v2): cookie lives on the Node request headers.
-  // srvx (Nitro v3): cookie lives on the Web `Request` headers. See the
-  // TODO above — the `request` branch future-proofs this for Nuxt 5.
+  // `event` is h3 (Nitro v2), `request` is srvx (Nitro v3).
   const cookie =
     bound?.event?.node?.req?.headers?.cookie ??
     bound?.request?.headers?.get('cookie') ??

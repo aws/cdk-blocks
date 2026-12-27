@@ -35,8 +35,6 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 // runtime baseline. Dotless basename: see kv_keys.ts.
 const POLICY_HANDLER_BUNDLE = join(__dirname, 'web_function_policy_handler_bundle.mjs');
 
-// ---- Constants ----
-
 /**
  * Regions where Lambda Web Functions are available (launch set, Oct 2026).
  * Synth fails fast outside this set instead of surfacing a CloudFormation
@@ -106,8 +104,6 @@ process.chdir(dirname(entry));
 await import(pathToFileURL(entry).href);
 `;
 
-// ---- Public types ----
-
 /**
  * Tuning for Lambda Web Function compute (`compute.type: 'web-function'`).
  */
@@ -148,8 +144,6 @@ export type WebFunctionConstructProps = WebFunctionOptions & {
   /** Additional environment variables (merged over the manifest's). */
   environment?: Record<string, string>;
 };
-
-// ---- Construct ----
 
 /**
  * SSR compute on **AWS Lambda Web Functions** — the framework's own Node.js HTTP
@@ -238,20 +232,17 @@ export class WebFunctionConstruct extends Construct implements iam.IGrantable {
       );
     }
 
-    // ---- Entry shim ----
     const serverEntry = resolveServerEntry(props.name, computeResource);
     writeFileSync(join(computeResource.bundle, WEB_FUNCTION_ENTRY_SHIM), renderEntryShim(serverEntry), 'utf-8');
 
     this.functionName = Names.uniqueResourceName(this, { maxLength: 64, separator: '-' });
 
-    // ---- Execution role ----
     this.role = new iam.Role(this, 'FunctionRole', {
       assumedBy: new iam.ServicePrincipal('lambda.amazonaws.com'),
       managedPolicies: [iam.ManagedPolicy.fromAwsManagedPolicyName('service-role/AWSLambdaBasicExecutionRole')],
     });
     this.grantPrincipal = this.role;
 
-    // ---- Log groups ----
     // Lambda writes in-Region logs to `<group>.local` and centralizes them into
     // `<group>` in the home Region. Pre-create both so the retention applies
     // (the service would otherwise create them with infinite retention). The
@@ -268,7 +259,6 @@ export class WebFunctionConstruct extends Construct implements iam.IGrantable {
       removalPolicy: RemovalPolicy.DESTROY,
     });
 
-    // ---- Code ----
     // Every deploy copies the bundle zip onto ONE stable key and the revision
     // pins the object version that copy returns. Overwriting a key leaves
     // existing revisions untouched (they pin a version), and the superseded
@@ -330,7 +320,6 @@ export class WebFunctionConstruct extends Construct implements iam.IGrantable {
     });
     const codeVersionId = codeUpload.getResponseField('VersionId');
 
-    // ---- Web Function, revision, endpoint ----
     this.cfnWebFunction = new CfnResource(this, 'WebFunction', {
       type: 'AWS::Lambda::WebFunction',
       properties: { FunctionName: this.functionName },
@@ -507,8 +496,6 @@ export class WebFunctionConstruct extends Construct implements iam.IGrantable {
     this.policyResource.node.addDependency(this.cfnEndpoint);
   }
 }
-
-// ---- Validation helpers ----
 
 /** ELF `e_machine` value for x86-64. */
 const ELF_MACHINE_X86_64 = 0x3e;

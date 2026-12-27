@@ -191,10 +191,7 @@ export const cloudFrontEdgeDoor = defineFrontDoor<CloudFrontEdgeDoorInput, Cloud
     // :80, or HTTPS :443 when the router has a certificate. (For HTTPS, the
     // certificate must cover the name CloudFront connects to.)
     const https = handle.protocol === 'https';
-    // The headers the router requires on every request (its origin-verify
-    // secret). Over plain HTTP to an internet-facing router they would cross
-    // the internet in cleartext, so that hop fails synth (see
-    // `assertSecretHopEncrypted`). A router that requires none has nothing to protect.
+    // A router that requires no headers has nothing to protect.
     if (Object.keys(handle.customHeaders ?? {}).length > 0) assertSecretHopEncrypted(scope, handle, input.allowPlainHttp === true);
     const customHeaders = handle.customHeaders ? { ...handle.customHeaders } : undefined;
     const protocolPolicy = https ? OriginProtocolPolicy.HTTPS_ONLY : OriginProtocolPolicy.HTTP_ONLY;
@@ -341,9 +338,6 @@ export const cloudFrontEdgeDoor = defineFrontDoor<CloudFrontEdgeDoorInput, Cloud
       webAclId: input.webAclArn,
     });
     if (s3Behavior) {
-      // LIST only turns a missing file into a 404: the static function maps
-      // every request to a file key under the build prefix, so no request
-      // reaches a bucket listing.
       Annotations.of(distribution).acknowledgeWarning(
         '@aws-cdk/aws-cloudfront-origins:listBucketSecurityRisk',
         "The stacked edge's viewer-request function maps every path to a file key under /builds/<buildId>/.",
@@ -519,16 +513,10 @@ const planEdgeBehaviors = (
   if (behaviors.length > MAX_EDGE_BEHAVIORS) {
     truncated = true;
     defaultTarget = 'router';
-    // The API behaviors no kept S3 pattern can shadow are dropped (the router default reaches them).
     const fit = (list: Array<[string, EdgeTarget]>) => {
       const s3Patterns = list.filter(([, t]) => t === 's3').map(([p]) => p);
       return trim(list.filter(([p, t]) => t !== 'api' || s3Patterns.some((s) => mayOverlap(p, s))), 'router');
     };
-    // Still over: single-file S3 routes (`/robots.txt`) give way first, last
-    // first, so a prefix serving many files (`/_astro/*`) keeps its S3
-    // behavior. Dropping an S3 behavior is always safe: its requests reach a
-    // later behavior or the router default, and the router serves the file.
-    // The error pages are the exception (the router can't serve them), so they stay.
     let list = [...wanted];
     let kept = fit(list);
     for (let i = list.length - 1; i >= 0 && kept.length > MAX_EDGE_BEHAVIORS; i--) {

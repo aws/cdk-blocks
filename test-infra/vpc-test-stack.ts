@@ -47,7 +47,6 @@ function createTestVpcStack(stackId: string, purpose: string, consumer: string):
     env,
   });
 
-  // ── VPC ─────────────────────────────────────────────────────────────────
   const vpc = new ec2.Vpc(stack, 'TestVpc', {
     maxAzs: 2,
     natGateways: 1,
@@ -70,24 +69,18 @@ function createTestVpcStack(stackId: string, purpose: string, consumer: string):
     ],
   });
 
-  // ── Outputs ───────────────────────────────────────────────────────────────
   new cdk.CfnOutput(stack, 'VpcId', {
     value: vpc.vpcId,
     description: 'VPC ID for downstream test stacks. Set VPC_TEST_VPC_ID env var to this value.',
     exportName: `${stackId}Id`,
   });
 
-  // Prevent accidental deletion
   cdk.Tags.of(stack).add('blocks:purpose', purpose);
   cdk.Tags.of(stack).add('blocks:do-not-delete', 'true');
 }
 
-// VPC smoke suite (test-apps/vpc-smoke) — references BlocksTestVpc.
 createTestVpcStack('BlocksTestVpc', 'persistent-test-vpc', 'VPC smoke tests');
 
-// Compute smoke suite (test-apps/compute-smoke) — references BlocksComputeTestVpc.
-// A separate VPC so the two suites don't contend for one VPC's per-service
-// private-DNS interface endpoints.
 createTestVpcStack('BlocksComputeTestVpc', 'persistent-compute-test-vpc', 'Compute smoke tests');
 
 app.synth();

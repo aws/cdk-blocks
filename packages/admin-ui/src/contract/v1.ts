@@ -514,17 +514,6 @@ export type TailMessage =
 			code: 'SESSION_LIMIT' | 'CREDENTIALS_EXPIRED' | 'CREDENTIALS_MISSING' | 'UNKNOWN';
 	  };
 
-/*
- * ---------------------------------------------------------------------------
- * Developer pillars: blocks, data, writes, rpc, doctor.
- *
- * Everything above this line answers "what is deployed and how is it behaving"
- * from CloudFormation/CloudWatch/Cost Explorer. Everything below answers "what
- * did I declare, what is in it, and does it work" — the developer axis. See
- * DESIGN.md for the capability map and the decisions behind these shapes.
- * ---------------------------------------------------------------------------
- */
-
 /**
  * The AWS-failure classification shared by every pillar that calls AWS.
  * The pillars above predate this alias and keep their inline unions; new
@@ -663,22 +652,6 @@ export interface DiscoveredBlock {
 	/** AppSetting only. */
 	setting?: BlockSettingDeclaration;
 }
-
-/*
- * A note on what is deliberately NOT here: a `resourceGroupIds` field.
- *
- * One existed, documented as "resource-group ids from GET /api/v1/resources this
- * block was matched to". Nothing ever wrote it and nothing ever read it, because
- * the deployed-vs-declared join belongs on the resources side: `/api/v1/blocks`
- * is a pure source scan that needs no credentials and works with nothing
- * deployed, which is what lets the Blocks page and the doctor function offline.
- * `ResourceGroup.blockFullId` carries the join, and the client correlates the two.
- *
- * It was removed rather than left in place because of the standard the write
- * contract already sets for itself: a field that advertises a value the server
- * never sends is a lie in the type, and this one invited a future reader to wire
- * a feature to a field that would always be undefined.
- */
 
 /**
  * A construct that pattern-matches a block declaration but was not recognised.

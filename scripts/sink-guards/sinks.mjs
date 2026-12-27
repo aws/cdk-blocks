@@ -405,8 +405,6 @@ function isConstant(node, ctx, depth = 0) {
 	return false;
 }
 
-// ─── Regex ───────────────────────────────────────────────────────────────────
-
 /** Calls whose result is a regex-safe fragment. */
 export const REGEX_SAFE_CALLS = /^(?:escapeRegExp|escapeRegex)$/;
 
@@ -432,8 +430,6 @@ export function findRegexSinks(file, text) {
 	});
 	return found;
 }
-
-// ─── Shell ───────────────────────────────────────────────────────────────────
 
 const CHILD_PROCESS = /^(?:node:)?child_process$/;
 const COMMAND_STRING_FNS = new Set(['exec', 'execSync']);
@@ -583,8 +579,6 @@ export function findShellSinks(file, text) {
 	});
 	return found;
 }
-
-// ─── HTML ────────────────────────────────────────────────────────────────────
 
 /** Calls whose result is safe to place in HTML text or a quoted attribute. */
 export const HTML_SAFE_CALLS = /^(?:escapeHtml|escapeHTML|escapeAttr|esc|encodeURIComponent)$/;
@@ -742,8 +736,6 @@ export function findHtmlSinks(file, text) {
 	return found;
 }
 
-// ─── GitHub Actions ──────────────────────────────────────────────────────────
-
 // Expression contexts a contributor can't influence (or that are a fixed set of
 // values). Anything else inside `${{ }}` in a `run:` script must go through
 // `env:` and be quoted as a shell variable.
@@ -865,8 +857,6 @@ export function listWorkflowFiles() {
 	return out.split('\0').filter((f) => /\.ya?ml$/.test(f) && (f.startsWith('.github/workflows/') || /\/action\.ya?ml$/.test(f)));
 }
 
-// ─── Codegen ─────────────────────────────────────────────────────────────────
-
 /**
  * Generator sources: the code that turns an OpenRPC spec into Kotlin, Swift
  * and Dart source. Spec values (names, enum values, URLs, descriptions) reach
@@ -934,8 +924,6 @@ export function findCodegenSinks(file, text) {
 	return found;
 }
 
-// ─── Escape helpers ──────────────────────────────────────────────────────────
-
 const HTML_REFERENCES = [/&amp;/, /&lt;/, /&gt;/, /&quot;|&#34;|&#x22;/i, /&#39;|&#x27;|&apos;/i];
 
 function declaredName(name) {
@@ -996,8 +984,6 @@ export function findWeakEscapeHelpers(file, text) {
 	}
 	return found;
 }
-
-// ─── Allowlist ───────────────────────────────────────────────────────────────
 
 /**
  * Compares detected sites with an allowlist of `{ at: 'file', in, site, reason }`.

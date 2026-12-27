@@ -19,28 +19,14 @@
  *
  * Checking ({@link unresolvedServerImports}): the server files of `build/` are
  * parsed (not pattern-matched, so text in a string or a comment is no import),
- * and every module they load is resolved the way Node.js does, staying inside
- * `build/`: relative paths, exact built-ins only (`buffer/` is the npm
- * package), a package's `exports` (with the `import` or `require` condition)
- * or `imports` for `#` specifiers, else the ESM legacy `main` or the CommonJS
- * file and directory lookup, and the target file has to exist. Imports
- * resolve from the importing file's path inside `build/`, where the ZIP
- * stores it (a symlinked file is stored as a copy there), and a target whose
- * real path is outside `build/` (a relative path or a symlink leading out)
- * counts as missing, as the function doesn't ship it; for the same reason the
- * server files themselves are only those whose real path is inside `build/`.
- * A resolved file inside `build/` is checked in turn, so a shipped package
- * that imports a missing one is caught too. An `@aws-sdk/*` package that the
- * Lambda runtime ships ({@link LAMBDA_RUNTIME_SDK_PACKAGES}) is accepted for
- * an `import` and a `require()` alike: the runtime's Node.js falls back to
- * `NODE_PATH`, which includes the runtime's `node_modules`, for ESM as well as
- * CommonJS. A dynamic `import()` or a `require()` that the code handles
- * failing is an optional load: a `require()` inside a `try` with a `catch`,
- * or an `import()` awaited there or given a `.catch()`/rejection handler (a
- * `require()` throws before any promise handler attaches). An optional load
- * never fails the check, and neither does what only optional loads reach: a
- * missing dependency of such a file makes the load fail, which the code
- * handles.
+ * and every module they load has to resolve, the way Node.js does, inside
+ * `build/`, unless Node.js or the Lambda runtime provides it. Imports resolve
+ * from the importing file's path inside `build/`, where the ZIP stores it (a
+ * symlinked file is stored as a copy there). An optional load is a dynamic
+ * `import()` or a `require()` that the code handles failing (see
+ * {@link isHandledLoad}). It never fails the check, and neither does what only
+ * optional loads reach: a missing dependency of such a file makes the load
+ * fail, which the code handles.
  */
 
 import * as fs from 'node:fs';

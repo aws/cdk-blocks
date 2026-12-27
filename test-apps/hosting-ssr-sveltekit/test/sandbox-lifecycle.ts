@@ -6,15 +6,11 @@
  * as `globalSetup` / `globalTeardown`. Identical in every hosting test app.
  *
  * Why not `test.beforeAll` / `test.afterAll`: Playwright runs a hook under the test
- * timeout (60–90s here), and a CloudFront deploy takes ~10 minutes. The deploy blocks
- * the worker's event loop in `execFileSync`, so the timeout timer only fires once the
- * hook next yields — the hook "passes" if it never awaits after the deploy and fails
- * if it does (an awaited read after the deploy does). Worse, a file-level hook
- * runs once per worker: a test retry starts a fresh worker, so `retries: 1` destroyed
- * and redeployed the whole stack before retrying. Global setup runs once per
- * `playwright test` invocation, in the runner, outside any test timeout; retries reuse
- * the deployed stack. Global teardown is scheduled before global setup runs, so it
- * still runs when the deploy fails part-way (a half-created stack is destroyed).
+ * timeout (60–90s here) and once per worker, and a retry starts a fresh worker; a
+ * CloudFront deploy takes ~10 minutes. A deploy that blocks the event loop times out only
+ * when the hook next awaits, so such a hook can appear to pass. Global setup runs once per
+ * `playwright test` invocation, outside any test timeout. Global teardown is scheduled
+ * before it, so a stack left half-created by a failed deploy is still destroyed.
  */
 
 import { spawn } from 'node:child_process';

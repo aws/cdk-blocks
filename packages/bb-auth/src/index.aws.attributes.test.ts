@@ -6,16 +6,11 @@
  * the SDK call, against a spied Cognito client (no network).
  *
  * An untyped client (JSON-RPC, a native app) can send any JSON as an attribute
- * value. The AWS JS SDK does not validate input: it serializes a number, an
- * object, an array or a boolean `Value` as-is (and drops a `null` one), so the
- * call reaches Cognito, whose JSON protocol answers a wrong-typed member with
- * `SerializationException` — outside the `AuthErrors` vocabulary, so a client
- * saw 500 `InternalErrorException` where the local engine answers 400
- * `InvalidParameterException`. The engine now applies the rules
- * that need no pool schema itself (`engines/attribute-write-rules.ts`, shared
- * with the local engine): the value is a string of at most 2,048 characters,
- * `sub` is never written, and the `*_verified` flags are not client-writable.
- * Every such rejection is asserted to send **no** Cognito command.
+ * value. The AWS JS SDK does not validate input, and Cognito answers a
+ * wrong-typed member with `SerializationException`, which a client would see as
+ * a 500. So the engine applies the rules that need no pool schema itself
+ * (`engines/attribute-write-rules.ts`), and every such rejection is asserted to
+ * send **no** Cognito command.
  *
  * The rules that need the deployed schema (an unknown name, an undeclared
  * `custom:` attribute, an immutable attribute) stay Cognito's: those writes
@@ -84,11 +79,6 @@ function nextStepOf(r: SignInResult): SignInNextStep {
 	return r.nextStep;
 }
 
-/**
- * What Cognito's JSON protocol does with a wrong-typed `Value`: answer
- * `SerializationException` (the SDK sends it as-is). Without the engine's
- * check, this is what a non-string value met — and the client saw a 500.
- */
 function serializationFailure(): never {
 	throw cognitoError('SerializationException', 'class java.lang.Integer can not be converted to an String');
 }

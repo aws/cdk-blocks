@@ -485,12 +485,8 @@ describe('readLocalData — pagination', () => {
 	});
 });
 
-/**
- * Regression suite from a live run against a real AuthBasic `state.json`: the
- * object-map flattening had moved the field name out of the value, so a short
- * secret under a telling name came back in clear. The scoping matters in both
- * directions — see the pair-format case.
- */
+// Flattening an object map moves the field name out of the value, so the key takes part in redaction there.
+// A pair-format key is user data and does not: see `RawRecord.keyIsFieldName`.
 describe('readLocalData — the record key is a field name only for object maps', () => {
 	it('masks an object-map property whose NAME looks secret', () => {
 		const root = makeRoot();
@@ -567,16 +563,8 @@ describe('readLocalData — the record key is a field name only for object maps'
 });
 
 describe('the display unwrap must not round-trip into the store', () => {
-	/**
-	 * Found by an audit, not by a test: the reader parses a string field that looks
-	 * like JSON into a real object one level deep so it renders as a tree. The
-	 * record editor seeded its textarea from what it was shown and the writer
-	 * persists what it is handed — so saving ANY edit to such a record rewrote that
-	 * field from a string to an object on disk. A user changing a title changed the
-	 * field's type with it. This is the value-side twin of the key-side hazard D19
-	 * names: the record the browser displays and the record an edit writes stop
-	 * being the same record.
-	 */
+	// The record the browser displays must stay the record an edit writes: seeding the editor from the
+	// unwrapped value would change the field from a string to an object on disk (DESIGN.md D30).
 	const NESTED = JSON.stringify({ theme: 'dark', tabs: 3 });
 
 	it('still unwraps for display, so the tree stays readable', () => {

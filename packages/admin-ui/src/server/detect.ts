@@ -91,9 +91,8 @@ export function resolveLocalPort(projectRoot: string): {
 		// — is a port this parse cannot read, and a dev server there would be missed.
 		// NO `port` key is a different thing: `startDevServer` destructures
 		// `port = 3000` (see core's dev-server.ts), so 3000 really is the port.
-		// Conflating the two refused every local write for an app whose server.ts
-		// just says `startDevServer({ backendPath })`, telling the developer to stop
-		// a dev server that was not running.
+		// Treating it as indeterminate too would make local-writes.ts refuse every local
+		// write for an app whose server.ts just says `startDevServer({ backendPath })`.
 		if (PORT_KEY_PATTERN.test(script)) {
 			return { port: DEFAULT_LOCAL_PORT, source: 'indeterminate' };
 		}

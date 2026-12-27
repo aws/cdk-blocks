@@ -33,11 +33,8 @@
  *    invent its own error wording for cases this module already knows how to
  *    describe.
  *
- * Writes are ATOMIC (temp file + `renameSync`). The implementation we model on
- * rewrote the store in place, which means an interruption part-way through
- * `writeFileSync` leaves a truncated file — and a truncated `.cdk-blocks/local/data` store is
- * indistinguishable from an empty one, so the failure mode of "editing one
- * record" was "silently losing all of them".
+ * Writes are ATOMIC (temp file + `renameSync`): an interrupted in-place write
+ * would leave a truncated store, which is indistinguishable from an empty one.
  */
 
 import { readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -210,8 +207,8 @@ function contentOf(opened: OpenStore): unknown {
  * Resolves and reads the store to write, or the refusal that stops us.
  *
  * Store selection mirrors the reader: a named store must exist (never a silent
- * fallback to a different one), and with no name the reader's first store wins,
- * so "the store the browser was showing" is the store that gets written.
+ * fallback to a different one). With no name it is stricter: only the block's
+ * own store is accepted, never just the first candidate.
  */
 function openStore(context: LocalWriteContext): OpenStore | LocalWriteResult {
 	const stores = listLocalStores(context.projectRoot, context.blockFullId);
@@ -377,10 +374,7 @@ function validateItem(item: unknown, keySchema: BlockKeySchema): ValidatedItem {
 }
 
 /**
- * The two checks that must happen before anything touches the filesystem, in
- * that order.
- *
- * The id guard is first because it is the one check whose whole value is being
+ * The id guard, run before anything touches the filesystem: its value is being
  * ahead of a syscall. The rejected value is not echoed back: it is unvalidated
  * input that may carry a NUL or a traversal, and repeating it into a message
  * bound for a UI or a log serves an attacker rather than a reader.

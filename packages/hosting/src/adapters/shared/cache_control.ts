@@ -4,10 +4,7 @@
 import parseCacheControl from 'parse-cache-control';
 import { HostingError } from '../../hosting_error.js';
 
-// RFC 7234 § 5.2 — known directives. parse-cache-control accepts
-// unknown identifiers as boolean directives (so `'foo'` parses as
-// `{foo: true}`), which is too permissive to catch user typos. Cross-
-// check against this allowlist after parse to reject unknown tokens.
+// RFC 7234 § 5.2 — known directives.
 const KNOWN_DIRECTIVES = new Set([
   'max-age',
   'max-stale',

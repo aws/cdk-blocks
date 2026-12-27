@@ -80,7 +80,7 @@ const ASTRO_SERVER_PORT = 3000;
 const BRIDGE_DIR_REL = path.posix.join('.hosting', 'astro');
 const BRIDGE_CONFIG_FILE = 'config-bridge.mjs';
 
-/** Pinned to match astro@^5/^6 peer-dep. Bump in lockstep on Astro majors. */
+/** Pinned to match the astro@^5 peer-dep. Bump in lockstep on Astro majors. */
 const ASTROJS_NODE_PIN = '@astrojs/node@^9';
 
 /**
@@ -238,14 +238,8 @@ export const astroAdapter = (options: AstroAdapterOptions): DeployManifest => {
   // are translated to the doors' `/*` form or left to Astro's router (see
   // `liftAstroRedirects`).
   //
-  // No count cap: under KVS edge routing redirects are DATA (chunked `d{n}`
-  // KVS entries the viewer-request function reads at runtime), not literals
-  // inlined into the function source — so the old 10 KB-CloudFront-Function
-  // code limit that motivated the cap no longer applies. The authoritative
-  // bound is the KVS store/chunk budget enforced centrally in
-  // `buildKvsEntries` (kvs_router.ts), which throws a friendly
-  // `TooManyRoutesError` / `RouteTableTooLargeError` if the tables genuinely
-  // exceed the safe per-request read budget.
+  // No count cap here: `buildKvsEntries` (kvs_router.ts) enforces the budget and
+  // throws `TooManyRoutesError` / `RouteTableTooLargeError`.
   if (liftedRedirects.length > 0) {
     manifest.redirects = liftedRedirects;
   }
@@ -292,9 +286,6 @@ export const astroAdapter = (options: AstroAdapterOptions): DeployManifest => {
     for (const f of compressed) fs.rmSync(f);
   }
 
-  // Note: Injecting config files into server bundles is an integration-layer
-  // concern, not an adapter concern. If a consumer needs files copied into
-  // Lambda bundles, handle it in the orchestration layer that calls the adapter.
   if (output !== 'static') {
     writeRunShWrapper(serverDir);
     // Defensive: a previous tool (or an older adapter version) may have
@@ -519,8 +510,7 @@ const detectPackageManagerInstallCommand = (
       args: ['add', packageSpec],
     };
   }
-  // npm default. `--save` is the npm default since v5; we keep it
-  // explicit for clarity vs. the prior `--no-save` form.
+  // npm default.
   return {
     command: 'npm',
     args: [
@@ -542,18 +532,9 @@ const installAstroJsNode = (projectDir: string): void => {
   if (userHasAstroJsNode(projectDir)) {
     return;
   }
-  // Save into the user's package.json (instead of the prior `--no-save`)
-  // so the dependency is pinned. Without that pin, an incremental
-  // redeploy that runs `pnpm install` / `yarn install` / `npm ci` on a
-  // fresh checkout (CI/CD, container builds) reinstates node_modules
-  // without @astrojs/node, and the next `astro build` fails with
-  // `[NoAdapterInstalled]`.
-  //
-  // Detect the user's package manager from their lockfile so we don't
-  // corrupt it (pnpm/yarn lockfiles can't be touched by `npm install`).
-  // The user will see a NEW entry in their package.json + their
-  // lockfile after this install — they should commit both for
-  // reproducibility.
+  // Saved into package.json so a fresh-checkout install (CI) keeps @astrojs/node;
+  // without it the next `astro build` fails with `[NoAdapterInstalled]`. The package
+  // manager comes from the lockfile: `npm install` can't update a pnpm/yarn one.
   const install = detectPackageManagerInstallCommand(
     projectDir,
     ASTROJS_NODE_PIN,
@@ -1219,11 +1200,7 @@ const buildSsrManifest = (input: {
   /** The project's `src/pages` folder, for {@link publicFileRoutes}. */
   pagesDir: string;
 }): DeployManifest => {
-  // P1.6: bare and subtree forms are emitted unconditionally for
-  // prerendered routes; the `emitTrailingSlashRedirects` post-pass
-  // produces the canonical 308 if the user wants one. The
-  // `trailingSlash` mode is read at the top-level adapter and used
-  // there, not here.
+  // `trailingSlash` is handled by the caller, not here.
   const { distDir, clientDir, serverDir, output, pagesDir } = input;
 
   // bundle: dist/  — so the Lambda zip has `server/` and `client/` as
@@ -1259,19 +1236,12 @@ const buildSsrManifest = (input: {
   // which would (a) double-invoke (one Lambda@Edge + one regional
   // Lambda) and (b) collide with the CloudFront Function the L3 already
   // attaches to viewer-request for asset-prefix / build-id rewrites.
-  // The middleware bundle is still inspected later for diagnostics.
 
   // NOTE: Astro's image endpoint (`/_image`) is served by the standalone
   // server inside the SSR Lambda (it lives in `entry.mjs` alongside every
   // other route), so we deliberately do NOT set `manifest.imageOptimization`.
   //
-  // We used to: it pointed a `type:'handler'` image Lambda at Astro's
-  // `entry.handler` (an HTTP-server listener, not a native handler) and
-  // emitted no route targeting `/_image`. The result was a fully dead
-  // Lambda (1024 MB, reserved-concurrency 10) that received zero traffic —
-  // CloudFront sent `/_image` to the catch-all SSR Lambda anyway — and that
-  // would have crashed on the wrong invocation contract if it ever had been
-  // wired. Letting `/_image` ride the SSR Lambda is correct: Astro applies
+  // Letting `/_image` ride the SSR Lambda is correct: Astro applies
   // its own `image.domains` / `image.remotePatterns` there at runtime.
 
   const errorPages = detectErrorPages(clientDir);
@@ -1281,28 +1251,9 @@ const buildSsrManifest = (input: {
 
   const routes: RouteBehavior[] = [{ pattern: '/_astro/*', target: 'static' }];
 
-  // Route prerendered HTML pages to the static (S3) origin so the SSR
-  // Lambda doesn't burn invocations rendering frozen content.
-  //
-  // This runs for BOTH `hybrid` AND `server` output. Astro 5 deprecated
-  // `output: 'hybrid'` — the modern way to mix static + dynamic is
-  // `output: 'server'` with per-page `export const prerender = true`.
-  // Such a build still emits the prerendered pages' HTML into
-  // `dist/client/` (same as hybrid did), so gating this on `=== 'hybrid'`
-  // missed every prerendered page in a `server` build, sending them all
-  // through the catch-all Lambda. Walking `clientDir` for `*.html` works
-  // for both modes: if there are no prerendered pages, the walk is empty
-  // and we just emit the catch-all. (`static` mode never reaches here —
-  // it uses `buildStaticManifest`.)
-  //
-  // Emit a `<urlPath>/*` static (S3) route per prerendered page, matching
-  // the Nitro adapter. We do NOT cap the count here: the CloudFront
-  // 24-additional-behavior budget is enforced centrally by the L3
-  // (`CdnConstruct`) so both adapters share one consistent limit check,
-  // rather than each adapter applying its own divergent cap. The L3 also
-  // derives the bare `<urlPath>` behavior from each `<urlPath>/*` route, so
-  // both the bare and trailing-slash forms hit S3 (the bare path is needed
-  // because CloudFront `/about/*` does NOT match `/about`).
+  // Route prerendered HTML to S3, not the SSR Lambda. `server` output emits it into
+  // `dist/client/` too (per-page `export const prerender = true`), not only `hybrid`.
+  // No count cap on these routes here: `buildKvsEntries` enforces the budget.
   if (output !== 'static') {
     const prerendered = fg.sync('**/*.html', {
       cwd: clientDir,

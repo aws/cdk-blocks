@@ -639,14 +639,8 @@ void describe('withViteBundlePreload — a real `vite build`', { skip: viteBin ?
 });
 
 /**
- * The preload's config selection, against a stand-in `vite/bin/vite.js` that
- * prints the arguments it gets and the bridge config they point at. Vite's own
- * rules (vite/src/node/config.ts `loadConfigFromFile`, constants.ts
- * `DEFAULT_CONFIG_FILES`, cli.ts with cac): an explicit `--config` resolves from
- * the working directory; otherwise the first of vite.config.{js,mjs,ts,cjs,mts,cts}
- * in the root, which is the first positional after `build` (else the working
- * directory); a `.js`/`.ts` config is CommonJS unless the nearest package.json
- * says `"type": "module"`.
+ * Runs against a stand-in `vite/bin/vite.js` that prints the arguments it gets and
+ * the bridge config they point at. Vite's own rules: see `buildVitePreloadSource`.
  */
 void describe('the bundling preload wraps the config Vite would load', () => {
   let tmp: string;

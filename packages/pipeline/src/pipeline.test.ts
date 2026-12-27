@@ -19,13 +19,6 @@ import { config, secret } from './index.js';
 import { Pipeline, validateAppFilePath } from './pipeline-construct.js';
 import type { PipelineProps, PipelineStageConfig } from './types.js';
 
-// ================================================================
-// Pipeline construct tests
-//
-// Validate that the Pipeline L3 construct produces the expected
-// CloudFormation resources for a multi-branch CDK Pipelines setup.
-// ================================================================
-
 const MOCK_CONNECTION_ARN = 'arn:aws:codeconnections:us-east-1:123456789012:connection/test-connection-id';
 const MOCK_REPO = 'my-org/my-app';
 
@@ -2234,7 +2227,6 @@ describe('_sourceOverride (internal test hook)', () => {
     );
   });
 
-  // ── connectionArn as a secret() (Phase 3) ───────────────────────
   describe('connectionArn secret()', () => {
     it('rejects a secret() connectionArn on the sync constructor', () => {
       const stack = new Stack(new App(), 'SyncSecretStack');

@@ -33,8 +33,7 @@ private data class LoginMenu(
 )
 
 /**
- * [OidcClient.json] decodes an `oidc/client` transferable wherever it sits in a model. A model
- * holding one used to throw `Unknown transferable: oidc/client`.
+ * [OidcClient.json] decodes an `oidc/client` transferable wherever it sits in a model.
  */
 class OidcClientJsonTest {
 

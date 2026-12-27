@@ -13,10 +13,7 @@
 // account, so there is no AWS deploy and no credentials are needed. The real
 // deploy/sandbox smoke stays in windows-e2e.yml (scheduled).
 //
-// This is the single harness for the per-PR template suite (it replaced a
-// bash-only script that could not run on Windows), so the same check runs
-// identically on every OS — the OS fork is confined to spawn/kill/path
-// mechanics here, instead of two separate harnesses that drift apart.
+// The same check runs on every OS: the OS fork is confined to spawn/kill/path mechanics.
 //
 // Usage:  node scripts/ci/templates-e2e.mjs [--skip-publish]
 //   --skip-publish   reuse an existing dist-registry (CI packs it in an
@@ -39,8 +36,7 @@ const skipPublish = process.argv.includes('--skip-publish');
 
 const children = [];
 // The scratch work dir, created in main(). Module-scoped so shutdown() can
-// remove it on every exit path (success, failure, or SIGINT/SIGTERM), the way
-// the removed bash harness did with `trap cleanup EXIT`.
+// remove it on every exit path (success, failure, or SIGINT/SIGTERM).
 let work;
 
 /** Reap spawned children and remove the scratch dir. Safe to call more than once. */
@@ -70,8 +66,7 @@ function shutdown() {
 }
 
 // An interrupted local run (Ctrl-C during `npm run test:templates`) must still
-// tear down the detached registry child and the scratch dir; CI kills the whole
-// job, but the package.json script now exposes this driver to local devs.
+// tear down the detached registry child and the scratch dir; CI kills the whole job.
 for (const signal of ['SIGINT', 'SIGTERM']) {
 	process.on(signal, () => {
 		shutdown();
@@ -140,7 +135,6 @@ function assertLocalRegistry(dir, name) {
 }
 
 async function main() {
-	// ── Step 1: publish to the local registry (unless reusing dist-registry) ──
 	if (skipPublish && existsSync(join(ROOT, 'dist-registry'))) {
 		console.log('=== Step 1: Skipping publish (using existing dist-registry) ===');
 	} else {
@@ -152,12 +146,10 @@ async function main() {
 		}
 	}
 
-	// ── Step 2: start the local registry (node --experimental-strip-types) ──
 	console.log('\n=== Step 2: Start local registry ===');
 	await startRegistry({ root: ROOT, registryUrl: REGISTRY_URL, children });
 	console.log('  Registry ready.');
 
-	// ── Step 3: isolate npm (temp user config + cache; scoped registry) ───────
 	// RUNNER_TEMP is a long path; os.tmpdir() on Windows runners is the 8.3 short
 	// path (C:\Users\RUNNER~1\...), which breaks some tooling.
 	const baseTmp = process.env.RUNNER_TEMP || tmpdir();
@@ -189,7 +181,6 @@ async function main() {
 	}
 	const createBin = join(work, 'node_modules', '.bin', isWin ? 'create-blocks-app.cmd' : 'create-blocks-app');
 
-	// ── Step 4: per-template loop (scaffold → test:e2e → synth warnings → vendorize) ──
 	const templates = discoverTemplates();
 	if (templates.length === 0) throw new Error(`no scaffoldable templates found under ${TEMPLATES_DIR}`);
 	console.log(`\nTemplates under e2e: ${templates.join(' ')}`);

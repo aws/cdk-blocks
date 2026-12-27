@@ -1,25 +1,6 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-/**
- * CDK-side tests for KnowledgeBase.
- *
- * Teardown: the data `s3.Bucket` paired `RemovalPolicy.DESTROY` with
- * `autoDeleteObjects` on a `destroy`/sandbox teardown, but the S3 Vectors L1
- * resources (`CfnVectorBucket` + `CfnIndex`) relied solely on their default
- * CloudFormation `DeletionPolicy` and leaked. Those tests pin the fix: the
- * vector resources now mirror the data bucket's removal policy.
- *
- * Ingestion sync: the execution role must be able to read ingestion-job
- * status (`bedrock:GetIngestionJob` / `bedrock:ListIngestionJobs`) — scoped to
- * the KB ARN like the existing `bedrock:Retrieve` grant — and the
- * `DATA_SOURCE_ID` config the runtime sync checks rely on must be
- * registered and surface in the synthesized template.
- *
- * Synth guards: the runtime methods (`retrieve` / `isSynced` / `waitUntilSynced`)
- * are stubbed on the CDK construct so an accidental synth-time call throws an
- * actionable error instead of a cryptic `TypeError: not a function`.
- */
 import { test } from 'node:test';
 import assert from 'node:assert';
 import { fileURLToPath } from 'node:url';

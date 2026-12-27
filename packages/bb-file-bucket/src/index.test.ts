@@ -23,8 +23,6 @@ beforeEach(() => {
 	} catch {}
 });
 
-// ── Basic CRUD ──────────────────────────────────────────────────────────────
-
 test('put and get', async () => {
 	const bucket = new FileBucket(scope, 'test');
 	await bucket.put('hello.txt', 'hello world', { contentType: 'text/plain' });
@@ -58,8 +56,6 @@ test('put overwrites existing file', async () => {
 	assert.strictEqual(file.body.toString(), 'v2');
 });
 
-// ── Delete ──────────────────────────────────────────────────────────────────
-
 test('delete removes file', async () => {
 	const bucket = new FileBucket(scope, 'test');
 	await bucket.put('file.txt', 'data');
@@ -72,8 +68,6 @@ test('delete non-existent file is no-op', async () => {
 	await bucket.delete('nonexistent.txt'); // should not throw
 });
 
-// ── deleteBatch ─────────────────────────────────────────────────────────────
-
 test('deleteBatch removes multiple files', async () => {
 	const bucket = new FileBucket(scope, 'test');
 	await bucket.put('a.txt', 'a');
@@ -84,8 +78,6 @@ test('deleteBatch removes multiple files', async () => {
 	assert.strictEqual(await bucket.get('b.txt'), null);
 	assert.ok(await bucket.get('c.txt'));
 });
-
-// ── Metadata ────────────────────────────────────────────────────────────────
 
 test('metadata is preserved', async () => {
 	const bucket = new FileBucket(scope, 'test');
@@ -107,8 +99,6 @@ test('default contentType is application/octet-stream', async () => {
 	assert.strictEqual(file.contentType, 'application/octet-stream');
 });
 
-// ── Nested paths ────────────────────────────────────────────────────────────
-
 test('nested paths work', async () => {
 	const bucket = new FileBucket(scope, 'test');
 	await bucket.put('a/b/c/file.txt', 'nested');
@@ -122,8 +112,6 @@ test('get on a key that is a prefix of another key returns null', async () => {
 	await bucket.put('prefix-docs/readme.txt', 'nested');
 	assert.strictEqual(await bucket.get('prefix-docs'), null);
 });
-
-// ── scan() ──────────────────────────────────────────────────────────────────
 
 test('scan yields all files', async () => {
 	const bucket = new FileBucket(scope, 'scantest');
@@ -162,8 +150,6 @@ test('scan returns size and lastModified', async () => {
 	}
 });
 
-// ── Presigned URLs ──────────────────────────────────────────────────────────
-
 test('getUrl returns a token-bearing URL', async () => {
 	const bucket = new FileBucket(scope, 'urls');
 	const url = await bucket.getUrl('file.txt');
@@ -179,8 +165,6 @@ test('putUrl returns a token-bearing URL', async () => {
 	assert.ok(url.includes('file.txt'));
 	assert.ok(url.includes('token='));
 });
-
-// ── Transferable handles ────────────────────────────────────────────────────
 
 test('getFileHandle returns a download handle with toJSON', async () => {
 	const bucket = new FileBucket(scope, 'handles');
@@ -205,21 +189,15 @@ test('createUploadHandle returns an upload handle with toJSON', async () => {
 	assert.strictEqual(json.contentType, 'text/plain');
 });
 
-// ── fromExisting ────────────────────────────────────────────────────────────
-
 test('fromExisting returns ExternalBucketRef', () => {
 	const ref = FileBucket.fromExisting('my-bucket');
 	assert.strictEqual(ref.bucketName, 'my-bucket');
 });
 
-// ── fullId ──────────────────────────────────────────────────────────────────
-
 test('fullId generation with parent', () => {
 	const bucket = new FileBucket(scope, 'child');
 	assert.ok(bucket.fullId.endsWith('idx-child'));
 });
-
-// ── Disk persistence ────────────────────────────────────────────────────────
 
 test('data persists across instances', async () => {
 	const bucket1 = new FileBucket(scope, 'persist');
@@ -230,8 +208,6 @@ test('data persists across instances', async () => {
 	assert.ok(file);
 	assert.strictEqual(file.body.toString(), 'saved');
 });
-
-// ── Versioned bucket ────────────────────────────────────────────────────────
 
 test('versioned: put creates versions', async () => {
 	const bucket = new FileBucket(scope, 'versioned', { versioned: true });
@@ -422,8 +398,6 @@ function _conditionalVersionTypeChecks() {
 	dflt.getUrl('file.txt', { versionId: 'v1', expiresIn: 600 });
 }
 
-// ── Versioning on by default (new secure default) ───────────────────────────
-
 test('default (no options) bucket is versioned: put creates versions', async () => {
 	const bucket = new FileBucket(scope, 'default-versioned');
 	await bucket.put('file.txt', 'v1');
@@ -444,10 +418,8 @@ test('versioned:false opt-out disables versioning at runtime', async () => {
 	assert.strictEqual(file.body.toString(), 'v2');
 });
 
-// ── Synth-time validation parity (mock mirrors the CDK's index.cdk.ts guards) ─
-// The mock reproduces the CDK's two synth-time guards VERBATIM so a local/unit
-// run fails the same way `cdk synth` would (mock↔cdk parity). Mirrors the
-// corresponding cases in index.cdk.test.ts.
+// ── Synth-time validation parity (the mock and the CDK share validateFileBucketOptions) ──
+// A local/unit run fails the same way `cdk synth` would. Mirrors the corresponding cases in index.cdk.test.ts.
 
 test('mock: noncurrentVersionExpirationDays of 0 throws', () => {
 	assert.throws(

@@ -204,18 +204,11 @@ export function candidateFromTrigger(options: ResolvedAuthOptions, event: PreSig
 	return passwordSignUpCandidate(mode, loginOf(mode, event), event.userAttributes);
 }
 
-// ── The "validated in-process" marker ───────────────────────────────────────
-
 /**
  * The marker's HMAC key: HKDF-derived from the session secret with its own
  * `info` label ({@link MARKER_KEY_INFO}), so a marker and a session cookie —
  * both HMAC-SHA256 tags — are made under unrelated keys, not merely over
  * differently formatted messages.
- *
- * Markers minted before this key was introduced were HMAC-ed with the raw
- * secret and no longer verify. That is safe: a marker lives five minutes, and
- * a marker that does not verify only means the trigger runs `validateUser`
- * itself — the default, never a bypass.
  */
 function markerKey(secret: string): Buffer {
 	return deriveKey(secret, MARKER_KEY_INFO);
@@ -267,8 +260,6 @@ export function verifyValidatedMarker(
 	const known = [event.userName, event.userAttributes.email, event.userAttributes.phone_number];
 	return known.some((v) => v !== undefined && v.toLowerCase() === lower);
 }
-
-// ── The trigger handler ─────────────────────────────────────────────────────
 
 /** What the trigger handler needs from `AuthBase`. */
 export interface PreSignUpTriggerDeps {

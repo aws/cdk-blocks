@@ -3,10 +3,6 @@
 
 /**
  * CDK-side regression tests for FileBucket.
- *
- * History: FileBucket.fromExisting was advertised in types but the CDK
- * constructor unconditionally provisioned a new S3 bucket. These tests pin
- * the fix.
  */
 import { test } from 'node:test';
 import assert from 'node:assert';
@@ -137,7 +133,7 @@ test('CDK: versioned:false opt-out disables versioning', () => {
   assert.strictEqual((props as any).VersioningConfiguration, undefined);
 });
 
-// ── Posture routed through BlocksDefaults (PR review comment C) ──────────────
+// ── Posture routed through BlocksDefaults ────────────────────────────────────
 
 test('CDK: default FileBucket adopts the SANDBOX removal posture (DESTROY + autoDelete)', () => {
   const { stack, parent } = setup(BlocksPresets.sandbox);
@@ -288,7 +284,7 @@ test('CDK: per-block accessLogging:false overrides a defaults-enabled preset (??
   template.resourceCountIs('AWS::S3::Bucket', 1);
 });
 
-// ── Noncurrent-version expiration (PR review comment A) ──────────────────────
+// ── Noncurrent-version expiration ────────────────────────────────────────────
 
 test('CDK: versioned bucket expires noncurrent versions after the default 90 days', () => {
   const { stack, parent } = setup();
@@ -395,7 +391,7 @@ test('CDK: versioned:false with NO noncurrent option does not throw and adds no 
   );
 });
 
-// ── CORS synth guard (unchanged behavior) ───────────────────────────────────
+// ── CORS synth guard ─────────────────────────────────────────────────────────
 
 test('CDK: wildcard-origin CORS with a mutating method throws at synth', () => {
   const { parent } = setup();

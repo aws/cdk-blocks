@@ -120,15 +120,6 @@ export interface BlocksAuth {
 	requireRole(context: BlocksContext, role: string): Promise<AuthUser>;
 }
 
-// ---------------------------------------------------------------------------
-// Auth State Machine Types
-//
-// These types drive the Authenticator component. The server returns an
-// AuthState describing what the client should render and which actions
-// are available. The client calls setAuthState({ action, ...fields }) to advance
-// the state machine. This loop continues until state === 'signedIn'.
-// ---------------------------------------------------------------------------
-
 /**
  * A form field that the Authenticator component should render.
  */

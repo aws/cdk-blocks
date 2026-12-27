@@ -41,13 +41,9 @@ new Hosting(blocksStack, 'Hosting', {
   ...(process.env.HOSTING_FRONT_DOOR === 'alb' ? { frontDoor: { kind: 'alb' as const } } : {}),
 });
 
-// Sandbox e2e only — see "Sandbox e2e test support" in `index.ts`. The flag
-// is read here at synth and registered as config (`registerConfig`, which
-// every compute loads into `process.env` before the backend module is
-// imported), so the deployed backend builds the same `testSupport` namespace
-// that synth did. The run's test-support secret travels the same way: the
-// e2e `globalSetup` (or the CI workflow) sets `BLOCKS_TEST_SUPPORT_SECRET`
-// before synth, and the deployed backend reads it from config.
+// Sandbox e2e only — see "Sandbox e2e test support" in `index.ts`. Registered as
+// config because every compute loads config into `process.env` before the backend
+// module is imported, and `index.ts` reads both values at module load.
 if (process.env.BLOCKS_TEST_ENV === 'sandbox') {
   registerConfig(blocksStack, 'BLOCKS_TEST_ENV', 'sandbox');
   // `index.ts` already refused to load without it, so it is set here.

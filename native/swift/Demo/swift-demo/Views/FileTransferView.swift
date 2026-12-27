@@ -10,7 +10,6 @@ import UniformTypeIdentifiers
 import BlocksRuntime
 
 // MARK: - File Transfer View
-// File transfer demo view.
 // Upload/download files via presigned URLs using FileUploadHandle/FileDownloadHandle.
 
 struct FileTransferView: View {
@@ -24,14 +23,12 @@ struct FileTransferView: View {
 
     var body: some View {
         List {
-            // Path input
             Section("File Path") {
                 TextField("e.g. uploads/photo.jpg", text: $path)
                     .autocapitalization(.none)
                     .disableAutocorrection(true)
             }
 
-            // Upload section
             Section("Upload") {
                 Button {
                     showFilePicker = true
@@ -58,7 +55,6 @@ struct FileTransferView: View {
                 }
             }
 
-            // Download section
             Section("Download") {
                 Button {
                     Task { await download() }
@@ -68,7 +64,6 @@ struct FileTransferView: View {
                 .disabled(path.isEmpty)
             }
 
-            // Status
             if !status.isEmpty {
                 Section("Status") {
                     Text(status)
@@ -77,7 +72,6 @@ struct FileTransferView: View {
                 }
             }
 
-            // Preview
             if let content = downloadedContent {
                 Section("Preview") {
                     switch content {

@@ -51,8 +51,6 @@ import { BB_NAME, BB_VERSION } from './version.js';
 import { FileBucketErrors } from './errors.js';
 export { FileBucketErrors } from './errors.js';
 
-// ── Helpers ─────────────────────────────────────────────────────────────────
-
 const MAX_KEY_BYTES = 1024; // S3 key limit
 
 interface SidecarMeta {
@@ -65,8 +63,6 @@ function getDevBaseUrl(): string {
 	const port = (globalThis as any).__BLOCKS_DEV_SERVER_PORT__ ?? 3001;
 	return `http://localhost:${port}`;
 }
-
-// ── FileBucket (mock) ───────────────────────────────────────────────────────
 
 /**
  * File storage backed by Amazon S3.
@@ -579,8 +575,6 @@ export class FileBucket<O extends FileBucketOptions = FileBucketOptions> extends
 	static fromKmsKey(keyArn: string): ExternalKmsKeyRef {
 		return { __brand: 'ExternalKmsKeyRef' as const, keyArn };
 	}
-
-	// ── Internal helpers ──────────────────────────────────────────────────
 
 	private readVersions(path: string): FileVersionInfo[] {
 		const versionsDir = versionsDirFor(this.dataDir, path);

@@ -78,16 +78,12 @@ const ddbError = (name: string, message = name) => {
 	return e;
 };
 
-// ── Browser entry ───────────────────────────────────────────────────────────
-
 describe('browser entry exports error constants', () => {
 	test('browser entry exports KVStoreErrors matching the mock', async () => {
 		const browser = await import('./index.browser.js');
 		assert.deepEqual(browser.KVStoreErrors, KVStoreErrors);
 	});
 });
-
-// ── Item layout ─────────────────────────────────────────────────────────────
 
 describe('AWS put writes the flat item layout', () => {
 	test('a string value goes in _bkv_value under _bkv_pk', async () => {
@@ -156,8 +152,6 @@ describe('AWS put writes the flat item layout', () => {
 	});
 });
 
-// ── Key types ───────────────────────────────────────────────────────────────
-
 describe('a key field has one type in both runtimes', () => {
 	test('both runtimes reject a key of the other type with the same message, before any call', async () => {
 		const options = {
@@ -178,8 +172,6 @@ describe('a key field has one type in both runtimes', () => {
 		assert.deepEqual(aws.input().Item, { id: 1, label: 'l' });
 	});
 });
-
-// ── Reads ───────────────────────────────────────────────────────────────────
 
 describe('AWS get', () => {
 	test('is strongly consistent by default and opts out with consistentRead: false', async () => {
@@ -203,8 +195,6 @@ describe('AWS get', () => {
 		assert.equal(await store.get('a'), null);
 	});
 });
-
-// ── Conditions ──────────────────────────────────────────────────────────────
 
 describe('conditional-write composition (AWS PutCommand shape)', () => {
 	test('ifNotExists alone → attribute_not_exists(#pk) on _bkv_pk', async () => {
@@ -348,8 +338,6 @@ describe('conditional-delete composition (AWS DeleteCommand shape)', () => {
 		);
 	});
 });
-
-// ── Query and scan ──────────────────────────────────────────────────────────
 
 describe('AWS query', () => {
 	const options = {
@@ -523,8 +511,6 @@ describe('AWS query', () => {
 	});
 
 	test('both runtimes reject a cursor of another store with the same key shape, and accept an untagged cursor', async () => {
-		// Two stores with the same key shape: before cursors named their store,
-		// a cursor of one read on in the other.
 		const other = mockStore('t-other', options);
 		await other.put({ pk: 'p', sk: 1 }, { n: 'a' });
 		await other.put({ pk: 'p', sk: 2 }, { n: 'b' });
@@ -592,8 +578,6 @@ describe('AWS scan', () => {
 		);
 	});
 });
-
-// ── Batches ─────────────────────────────────────────────────────────────────
 
 describe('AWS batch calls retry unprocessed entries', () => {
 	const options = { schema: z.object({ id: z.string(), value: z.number() }), key: { partitionKey: 'id' } };
@@ -674,8 +658,6 @@ describe('AWS batch calls retry unprocessed entries', () => {
 	});
 });
 
-// ── Errors ──────────────────────────────────────────────────────────────────
-
 describe('the 400 KB overflow is a distinct ItemTooLarge error', () => {
 	test("AWS: put re-maps DynamoDB's oversized ValidationException to ItemTooLarge; an unrelated one passes through", async () => {
 		const big = awsStore('kv', undefined, () =>
@@ -721,10 +703,6 @@ describe('readValidation behaves identically on the mock and the AWS runtime', (
 		await rejects(strict.store.get({ id: 'o1' }), KVStoreErrors.ValidationFailed);
 	});
 });
-
-// A bad `order`, an unknown index, a bad `indexes` option, a batch with one bad
-// key, and the message of a failed condition. Each fails the same way in both
-// runtimes, and the AWS runtime fails before it calls DynamoDB.
 
 describe('a bad order, an unknown index and a bad indexes option fail the same way in both runtimes', () => {
 	const schema = z.object({ handle: z.string(), postId: z.string(), status: z.string().optional() });
@@ -1324,8 +1302,6 @@ describe('the mock measures item size the way DynamoDB does', () => {
 	});
 });
 
-// ── Increment ───────────────────────────────────────────────────────────────
-
 describe('increment', () => {
 	const counters = { schema: z.object({ id: z.string(), count: z.number() }), key: { partitionKey: 'id' } };
 	const orders = {
@@ -1512,8 +1488,6 @@ describe('increment', () => {
 		await rejects(store.increment('a', 'count'), KVStoreErrors.ItemTooLarge);
 	});
 });
-
-// ── appendToList ────────────────────────────────────────────────────────────
 
 describe('appendToList', () => {
 	const options = {

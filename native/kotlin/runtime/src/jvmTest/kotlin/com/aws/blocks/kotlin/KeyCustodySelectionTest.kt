@@ -121,11 +121,8 @@ class KeyCustodySelectionTest {
 
     @Test
     fun probesAgainstAScratchDirectoryRatherThanTheRealOne() {
-        // The real fear is a custody whose delete doesn't honour the alias — one shared `.key`,
-        // like DPAPI, or a tier whose delete removes the key file outright. If the probe ran
-        // against the real directory, the self-test's clean-up would wipe the live key and the
-        // session would stop surviving a restart. Pinning with a file-backed OS candidate:
-        // without the scratch directory the probe would create and then delete `.key` here.
+        // `delete` ignores the alias on a file-backed custody, so a probe in the real directory would delete
+        // the live key. A file-backed candidate stands in for such an OS tier.
         val key = ByteArray(32) { 42 }
         FileKeyCustody(root.toPath()).storeIfAbsent("cookies:com.example.app", key)
 

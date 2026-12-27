@@ -7,12 +7,8 @@ import type { LogLevel, LoggingOptions, ChildLogger } from './types.js';
 import { ChildLoggerImpl, resolveLevel, writeLog } from './emitter.js';
 import { BB_NAME, BB_VERSION } from './version.js';
 
-// ── Public types ────────────────────────────────────────────────────────────
-
 export { LoggingErrors } from './errors.js';
 export type { LogLevel, LoggingOptions, LogEntry, ChildLogger } from './types.js';
-
-// ── Logger (AWS runtime) ──────────────────────────────────────────────────────────
 
 /**
  * Structured logging with consistent format, log levels, and contextual metadata.

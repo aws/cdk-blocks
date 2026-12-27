@@ -7,13 +7,6 @@ import assert from 'node:assert';
  * CDK Provider framework drives them: `handler` (onEvent) once, then
  * `isCompleteHandler` with `{ ...request, ...onEventResult }` until it reports
  * `IsComplete: true`. DynamoDB and CloudFormation are faked at the SDK client.
- *
- * History: a Delete always dropped every GSI. That is right when `indexes` is
- * removed from the config (the custom resource is deleted in the update's
- * cleanup phase), but when the table itself leaves the stack (stack delete, or
- * the table removed from the app) it is retained by default in production, so
- * the surviving table lost all its indexes. A Delete also failed outright when
- * the table no longer existed.
  */
 import { afterEach, beforeEach, mock, type TestContext, test } from 'node:test';
 import { CloudFormationClient, DescribeStacksCommand, GetTemplateCommand } from '@aws-sdk/client-cloudformation';
@@ -434,12 +427,6 @@ test('GSI manager: Create and Update never read the stack, and ignore a stray Ke
 });
 
 // --- Sandbox fast path: the recreated table keeps the settings of the old one ---
-//
-// History: the sandbox fast path deletes the table and creates it again with
-// every index. CreateTable got only the keys, the billing mode and the
-// indexes, so a store with `indexes` lost its encryption (AWS-managed or
-// customer key), its TTL, its tags and point-in-time recovery on every deploy
-// that changed its indexes.
 
 const ACCOUNT_KEY_PREFIX = 'arn:aws:kms:us-east-1:111111111111:key';
 const AWS_MANAGED_KEY_ARN = `${ACCOUNT_KEY_PREFIX}/aws-dynamodb-managed`;
@@ -728,9 +715,6 @@ test('GSI manager (sandbox): a table with deletion protection is not recreated; 
 	assert.strictEqual(fake.live()?.deletionProtection, true);
 });
 
-// History: the settings were set again before the items were written back, and
-// a failure there threw with the items only in the function's memory. The
-// items go back first now, and the failure is reported after.
 for (const failing of ['UpdateTimeToLive', 'UpdateContinuousBackups']) {
 	test(`GSI manager (sandbox): if ${failing} fails on the new table, the items are still written back`, async () => {
 		const fake = fakeSandboxTable(deployedTable());
@@ -741,9 +725,6 @@ for (const failing of ['UpdateTimeToLive', 'UpdateContinuousBackups']) {
 	});
 }
 
-// History: the restore sent each batch once and ignored UnprocessedItems. A
-// sandbox run with 1,600 items of about 12 KB lost 418 of them on the new
-// on-demand table, and the handler logged that all were restored.
 test('GSI manager (sandbox): items that DynamoDB leaves unprocessed are sent again until all are written', async (t) => {
 	const fake = fakeSandboxTable(deployedTable());
 	withoutWaits(t);
@@ -761,12 +742,6 @@ test('GSI manager (sandbox): the handler fails when items stay unprocessed, and 
 });
 
 // --- Sandbox: a table that lacks what its stack declares is recreated with it ---
-//
-// History: 1.0.0-rc.0 recreated a sandbox table with `indexes` without its
-// encryption, TTL and point-in-time recovery. The fast path copies the live
-// table's settings, so on its own it would carry that state forward. The CDK
-// layer now passes what it declares, in sandbox, and the handler gives a
-// table what it lacks, also when its indexes did not change.
 
 const DECLARED = { TimeToLiveAttribute: '_bkv_ttl', PointInTimeRecovery: 'true', RecoveryPeriodInDays: '7' };
 const STRIPPED = { gsis: ALL_INDEXES, kmsKeyArn: undefined, ttlAttribute: undefined, pitr: undefined };

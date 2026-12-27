@@ -8,12 +8,10 @@ import { dirname, join } from 'node:path';
 /**
  * CDK-side tests for CronJob: compute targeting + synth-time schedule validation.
  *
- * CronJob points its EventBridge Scheduler target at `this.compute`'s function
- * rather than the stack's shared handler. By default `this.compute` resolves to
- * the stack's default LambdaCompute, so the schedule targets the same function
- * as before. When a nearer scope assigns a different compute (internal
- * `_compute`, the seam a future customer-facing option will drive), the
- * schedule target follows it to that compute's function.
+ * The EventBridge Scheduler target follows `this.compute`: the function of a
+ * Lambda compute, or the runner queue of a container compute. By default that is
+ * the stack's default LambdaCompute; the `compute` option, or a nearer scope's
+ * internal `_compute`, moves it.
  *
  * It also validates the schedule/timezone at synth (before resolving the
  * compute), so an invalid expression fails fast rather than minutes into the
@@ -375,11 +373,6 @@ describe('CronJob runner marker', () => {
 		);
 	});
 });
-
-// ── defaults.permissionsBoundary guard ───────────────────────────────────────
-// Every AWS::IAM::Role in every synthesized template (custom-resource provider
-// roles and any other stack or helper stack's roles included) must carry the
-// configured boundary and be listed in the synth-time IAM report.
 
 describe('CronJob under defaults.permissionsBoundary', () => {
 	test('every role it creates (scheduler role included) carries the boundary and is in blocks-iam.json', async () => {

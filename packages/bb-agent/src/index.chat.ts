@@ -516,13 +516,8 @@ export function createChat(options: CreateChatOptions): ChatController {
 			// contract holds uniformly: if a send-rejection already reported onError for this
 			// turn, a re-sync throw here won't emit a second one.
 			reportError(err instanceof Error ? err.message : String(err), err);
-			// Arm the failsafe so the non-hang guarantee is LOCAL — independent of whether the
-			// transport happened to fire onDisconnect before this onReconnect. We used to skip
-			// arming here to avoid a second 'Timed out' onError ~11min later, relying on the
-			// PRECEDING onDisconnect having armed it; that reasoning is now stale. The
-			// errorReported latch (set by the reportError above) already suppresses that second
-			// onError, and armFailsafe is idempotent + re-armed by any later chunk, so a
-			// still-live turn on the resubscribed channel is unaffected.
+			// Arm here so the non-hang guarantee does not depend on onDisconnect having fired first.
+			// The errorReported latch (set by the reportError above) already suppresses a second onError.
 			armFailsafe();
 		}
 	}
@@ -624,14 +619,7 @@ export function createChat(options: CreateChatOptions): ChatController {
 			// unaffected) and otherwise clears loading + surfaces onError, so the spinner can
 			// never hang. 'client' (our own unsubscribe) is ignored.
 			onDisconnect: (reason) => {
-				// Arm on ANY non-'client' reason while loading, not just 'error': 'client' is our
-				// own unsubscribe (newConversation/destroy) so we never arm on it, but any other
-				// terminal reason ('error'/'timeout'/'unknown') can leave an in-flight turn with no
-				// live channel and no onReconnect. This is self-correcting — a turn that actually
-				// reconnects re-arms on its next chunk and clears on the terminal chunk / onReconnect
-				// re-sync, so a spurious arm on a reason later followed by onReconnect does no harm,
-				// while a genuinely terminal 'timeout'/'unknown' drop (which fires no onReconnect) can
-				// no longer leave the spinner stuck.
+				// Any non-'client' reason, not just 'error': a 'timeout' or 'unknown' drop can be terminal too.
 				if (reason !== 'client' && loading) armFailsafe();
 			},
 			// Pure pass-through: the transport/channel invokes this before each reconnect to
@@ -740,13 +728,9 @@ export function createChat(options: CreateChatOptions): ChatController {
 		},
 
 		async run(input: SendInput): Promise<{ channelId: string }> {
-			// run() deliberately has NO `if (loading) return` guard (unlike sendMessage /
-			// respondToInterrupt): its contract is to return a channelId, so there is no coherent
-			// early-return value. run() and sendMessage are therefore an EITHER-OR contract on a
-			// single instance — do NOT interleave them. Interleaving would let this errorReported
-			// reset (and the clearFailsafe below) disturb an in-flight sendMessage turn's shared
-			// single-turn state. The errorReported reset is kept (added defensively for
-			// f_3076d418) for the standalone run() path.
+			// No `if (loading) return` guard, unlike sendMessage: run() has to return a channelId. So run()
+			// and sendMessage are an EITHER-OR contract on a single instance — do NOT interleave them: the
+			// errorReported reset and the clearFailsafe below would disturb an in-flight sendMessage turn.
 			errorReported = false; // fresh turn — allow one onError report (mirrors sendMessage)
 			// Turn-start cleanup: clear a failsafe left armed by a prior abandoned turn (see
 			// sendMessage) so a stale timer can't fire during this run.

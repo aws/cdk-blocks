@@ -11,14 +11,9 @@ import XCTest
 /// The generator declares names of its own next to the spec's: an operation's locals (`_params`, `request`,
 /// `result`, `descriptor`), the API class's `client` property, an open record's `attributes`, a hybrid arm's
 /// `challenge`, the types a method body spells (`BlocksRequest`, `JSONDecoder`, …), the API classes and the
-/// `Servers` enum. A spec name equal to one of them didn't compile: a parameter named `client` hid the property
-/// (`value of type 'String' has no member 'execute'`), and an open record's property `attributes` was declared twice.
-/// A spec name that isn't a Swift identifier (`back\slash`) was sanitized but spliced unescaped into string literals
-/// (`invalid escape sequence in literal`), and two names that sanitize alike (`a.b`, `a_b`) were declared twice.
-///
-/// Generated names now step aside (`request_2`, `self.client`, `attributes_2`, `Servers_2`), names Swift can't
-/// declare are sanitized and kept unique in their scope, and every wire name keeps its spelling through `CodingKeys`
-/// and escaped literals. A name that collides with nothing is unchanged.
+/// `Servers` enum. On a collision the generated name steps aside (`request_2`, `self.client`, `attributes_2`,
+/// `Servers_2`). Spec names Swift can't declare are sanitized and kept unique in their scope, and every wire name
+/// keeps its spelling through `CodingKeys` and escaped literals. A name that collides with nothing is unchanged.
 final class GeneratedNameCollisionTests: XCTestCase {
 
     private func generate(

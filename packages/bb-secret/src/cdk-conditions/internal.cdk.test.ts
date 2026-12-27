@@ -112,8 +112,6 @@ function actionsOf(statements: { Action: string | string[] }[]): string[] {
 	return statements.flatMap((s) => (Array.isArray(s.Action) ? s.Action : [s.Action]));
 }
 
-// ── Secrets Manager mode (production preset) ────────────────────────────────
-
 test('production preset: one Secrets Manager secret with a generated value, no Name, DeletionPolicy Delete', () => {
 	const { stack, parent } = setup(BlocksPresets.production);
 	frameworkKey(parent, 'signing-key');
@@ -309,8 +307,6 @@ test('no warning in Secrets Manager mode', () => {
 	Annotations.fromStack(stack).hasNoWarning('*', Match.stringLikeRegexp(SSM_SECRETS_STORE_WARNING_ID));
 });
 
-// ── SSM mode (sandbox preset) ───────────────────────────────────────────────
-
 test("sandbox preset: template is identical to today's AppSetting({ secret: true })", () => {
 	const viaHelper = setup(BlocksPresets.sandbox, SANDBOX_CONTEXT);
 	frameworkKey(viaHelper.parent, 'signing-key');
@@ -341,8 +337,6 @@ test('sandbox preset with sandboxMode=true: no warning', () => {
 	frameworkKey(parent, 'signing-key');
 	Annotations.fromStack(stack).hasNoWarning('*', Match.stringLikeRegexp(SSM_SECRETS_STORE_WARNING_ID));
 });
-
-// ── Production-like warning ─────────────────────────────────────────────────
 
 const warningCases: { name: string; defaults: BlocksDefaults; context: Record<string, string> }[] = [
 	{ name: 'sandboxMode context missing', defaults: BlocksPresets.sandbox, context: {} },
@@ -390,8 +384,6 @@ test('the warning can be acknowledged on the stack after the key is created', ()
 	cdk.Annotations.of(stack).acknowledgeWarning(SSM_SECRETS_STORE_WARNING_ID);
 	Annotations.fromStack(stack).hasNoWarning('*', Match.stringLikeRegexp(SSM_SECRETS_STORE_WARNING_ID));
 });
-
-// ── Misc ────────────────────────────────────────────────────────────────────
 
 test('an unknown secretsStore value fails synth', () => {
 	const bad = { ...BlocksPresets.production, secretsStore: 'secretsmanager' } as unknown as BlocksDefaults;

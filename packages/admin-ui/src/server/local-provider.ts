@@ -177,10 +177,8 @@ function toContractErrorCode(errorCode: NonNullable<DataPage['errorCode']>): Dat
  *
  * Never the SDK's message. An AccessDenied from `DescribeStacks` reads
  * "User: arn:aws:sts::<account>:assumed-role/… is not authorized to perform …",
- * so echoing it puts an account id and a role ARN in the response body. Every
- * other pillar already substitutes its own text for this reason; `EnvironmentInfo`
- * carries only an `error` string and no code field, which is how the raw message
- * kept reaching a client here.
+ * so echoing it puts an account id and a role ARN in the response body. It is
+ * prose because `EnvironmentInfo` has an `error` string and no code field.
  */
 function describeStackFailure(error: unknown): string {
 	switch (classifyEventsError(error)) {
@@ -426,10 +424,7 @@ export class LocalDataProvider implements DataProvider {
 		const records: DeploymentRecord[] = [];
 		for (const stage of STAGES) {
 			// Through the same resolution every other path uses, so the stack and
-			// its REGION come from the stage outputs. Deriving the name locally and
-			// querying without a region sent the call to the profile's default
-			// region, so a stack deployed elsewhere showed no backfilled history,
-			// and a missing sandbox-id.txt yielded no name at all.
+			// its REGION come from the stage outputs.
 			const target = this.resolveStackTarget(stage);
 			if (!target.stackName) continue;
 			try {
@@ -837,11 +832,6 @@ export class LocalDataProvider implements DataProvider {
 					return {
 						...base,
 						state: 'unknown',
-						// Our own wording, not the SDK's. A DescribeStacks denial reads
-						// "User: arn:aws:sts::<account>:assumed-role/… is not authorized
-						// to perform …", which puts an account id and a role ARN into the
-						// payload. Every other pillar substitutes its own text for exactly
-						// this reason; this one echoed the raw message through.
 						error: describeStackFailure(error),
 					};
 				}
@@ -865,9 +855,7 @@ export class LocalDataProvider implements DataProvider {
 		const profile = resolveProfile();
 		const awsContext = {
 			...(profile ? { profile } : {}),
-			// Cost Explorer is global (us-east-1 endpoint), so no stage region was
-			// resolved and none applies — 'none' says that, where 'ambient' used to
-			// imply a region had been picked up from somewhere.
+			// Cost Explorer is global (us-east-1 endpoint), so no stage region applies.
 			regionSource: 'none' as const,
 		};
 
@@ -1321,8 +1309,6 @@ export class LocalDataProvider implements DataProvider {
 	 */
 	async invokeRpc(params: RpcInvokeParams): Promise<RpcInvokeResult> {
 		const { stage, mode, method } = params;
-		// Region comes from the deploy record for this stage when there is one,
-		// exactly as the cloud read and write paths resolve it.
 		const { region } = this.resolveStackTarget(stage);
 		const resolution = await this.resolveRpcEndpointImpl({
 			projectRoot: this.projectRoot,

@@ -72,8 +72,7 @@ export class ApiError extends Error {
 		// `instanceof ApiError` check fails. `brandBlocksError` keys the brand on
 		// `Symbol.for(...)`, which is stable across bundles. The brand makes an
 		// `ApiError`'s `message` wire-visible, so BB code MUST construct `ApiError`
-		// with its own authored text, never raw driver/SDK/IdP text; the Cognito
-		// `asApiError` path is the known exception, tracked as a follow-up.
+		// with its own authored text, never raw driver/SDK/IdP text.
 		brandBlocksError(this);
 	}
 }

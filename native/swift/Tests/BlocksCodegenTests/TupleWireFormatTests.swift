@@ -9,10 +9,8 @@ import XCTest
 @testable import BlocksCodegen
 
 /// A tuple (`prefixItems`, TypeScript `[number, number]`) is a struct with one property per element (`item0`,
-/// `item1`, …), but on the wire it is a JSON array of their values. Synthesized `Codable` read and wrote an object
-/// keyed `item0`, `item1`, so a generated client could neither decode a tuple the server sent nor send one it
-/// could read. Generated from fixture `11-tuples`, which holds tuples as results, parameters, an object's
-/// property and a list's elements.
+/// `item1`, …), but on the wire it is a JSON array of their values. Generated from fixture `11-tuples`, which holds
+/// tuples as results, parameters, an object's property and a list's elements.
 final class TupleWireFormatTests: XCTestCase {
 
     private func fixtureSources() throws -> GeneratedSources {

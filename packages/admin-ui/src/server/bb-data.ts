@@ -40,7 +40,7 @@ import { isAncillaryStoreName, redactRecordValue, redactValue } from './redact.j
 
 /** The on-disk root a locally-run blocks app writes its stores into. */
 const BB_DATA_DIRNAME = '.cdk-blocks/local/data';
-/** Read-only fallback: a project upgraded but not yet run still holds its data here. */
+/** A project upgraded but not yet run still holds its data here. */
 const LEGACY_BB_DATA_DIRNAME = '.bb-data';
 
 /**
@@ -369,9 +369,8 @@ function unwrapJsonString(value: string): unknown {
  */
 function unwrapForDisplay(item: unknown): { value: unknown; valueAsStored?: unknown } {
 	const unwrapped = unwrapJsonStringFields(item);
-	// Reference equality is enough: `unwrapJsonStringFields` returns the input
-	// itself when it is not a plain object, and otherwise always a new object —
-	// so compare the serialised forms to know whether a field actually moved.
+	// `unwrapJsonStringFields` returns the input itself when it is not a plain object, and otherwise
+	// always a new object, so compare the serialised forms to know whether a field actually moved.
 	if (unwrapped === item) return { value: item };
 	const changed = JSON.stringify(unwrapped) !== JSON.stringify(item);
 	return changed ? { value: unwrapped, valueAsStored: item } : { value: unwrapped };
@@ -396,10 +395,6 @@ function unwrapJsonStringFields(value: unknown): unknown {
  * schema, as the pair format is: the fields are in each item, but only the
  * schema says which of them are the key. Without the schema the records are
  * numbered, and no key is invented.
- *
- * The string key of a store with no declared key takes part in redaction as a
- * field name does (see `RawRecord.keyIsFieldName`). A declared key is user
- * data, as in the pair format, and does not.
  */
 function normaliseKvStoreItems(items: unknown[], keySchema?: BlockKeySchema): ParsedStore {
 	const keys = describeKvStoreKeys(items, keySchemaFields(keySchema));
@@ -608,18 +603,9 @@ export function readLocalData(options: ReadLocalDataOptions): LocalDataPage {
 	const totalRecords = parsedStore.records.length;
 	const slice = parsedStore.records.slice(offset, offset + limit);
 
-	// Redaction: the flag on each record and on the page is what redaction
-	// COMPUTED, never something set here. The reference hardcoded `redacted:
-	// false` while applying no redaction at all, which made the flag a claim by
-	// the caller instead of a fact about the data.
-	//
-	// The record KEY is fed in as well, but ONLY for the object-map format, where
-	// it is a property name: flattening an object into one record per property
-	// moves the field name out of the value, so `{ sessionSecret: 's3cr3t' }`
-	// would otherwise come back in clear — its name no longer visible to the
-	// name-based layer and its value too short for shape detection. A pair-format
-	// key is user data, so it is deliberately NOT used this way. The string key of
-	// a `KVStore` with no declared key is used this way: see `keyIsFieldName`.
+	// Redaction: the flag on each record and on the page is what redaction COMPUTED,
+	// never something set here. The key takes part only where it acts as a field name:
+	// see `RawRecord.keyIsFieldName`.
 	let redacted = false;
 	const records: DataRecord[] = slice.map((raw) => {
 		const outcome = raw.keyIsFieldName ? redactRecordValue(raw.key, raw.value) : redactValue(raw.value);

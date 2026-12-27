@@ -35,21 +35,8 @@ function clear(el: HTMLElement) {
   el.replaceChildren();
 }
 
-// Render a themed status line (success/error/idle) into `el`, driven by the
-// shared `StatusMessage` primitive — themed `--bb-*` tokens + a polite ARIA live
-// region, consistent with the CDK Blocks UI components.
-//
-// For a status-only container (pre-mounted in bindUi), the handle is still
-// mounted in `el`, so set() mutates the live region in place (e.g. repeated
-// validation errors) — the announce-heavy path where a persistent
-// `role="status"` region keeps screen-reader announcements reliable. If the
-// container was repurposed for other content (a shared surface cleared by a list
-// renderer), the status node is detached and a fresh region is mounted instead.
-//
-// `kind` is required (not defaulted) so an argument-less showMessage(el, text)
-// is a compile error rather than silently implying success-green — a future
-// caller must state the intent. Use showError for the error case, or pass
-// 'idle' for a neutral result that is neither success nor failure.
+// Render a themed status line into `el`. 'idle' is for a neutral result that is
+// neither success nor failure; use showError for failures.
 function showMessage(el: HTMLElement, text: string, kind: 'success' | 'error' | 'idle') {
   const existing = statusHandles.get(el);
   // Reuse the handle only while its element is still mounted in this container.
@@ -118,9 +105,7 @@ async function refreshTodos(): Promise<boolean> {
   const todoList = document.getElementById('todo-list');
   const errorDiv = document.getElementById('todo-error');
   if (!todoList) return false;
-  // todo-error is status-only: reset it to an empty idle region rather than
-  // clear(), so the persistent `role="status"` live region stays mounted and a
-  // subsequent showError() mutates it in place (reliably announced).
+  // Reset, don't clear(): the live region must stay mounted (see statusHandles).
   if (errorDiv) showMessage(errorDiv, '', 'idle');
 
   // Rely on the server to decide "are you signed in?" — `listTodos` is a
@@ -155,8 +140,6 @@ async function addTodo() {
   const errorDiv = document.getElementById('todo-error');
   const title = input.value.trim();
   if (!title) return;
-  // todo-error is status-only: reset to an empty idle region (keeps the live
-  // region mounted) rather than clear().
   if (errorDiv) showMessage(errorDiv, '', 'idle');
 
   try {
@@ -264,15 +247,8 @@ function bindUi() {
   document.getElementById('devices-refresh-btn')?.addEventListener('click', listDevices);
   document.getElementById('devices-forget-btn')?.addEventListener('click', forgetCurrentDevice);
 
-  // Mount an empty idle live region once for every STATUS-ONLY container, so the
-  // FIRST message into each surface mutates a `role="status"` region that is
-  // already in the DOM (reliably announced) rather than inserting a region with
-  // its text already set. devices-result, profile-attrs and last-code-result are
-  // intentionally excluded: each primarily renders non-status DOM (listDevices,
-  // renderAttrs, the assembled last-code span), so they stay on
-  // clear()/replaceChildren and their occasional error line falls outside the
-  // pre-mounted-region guarantee rather than pointlessly pre-mounting a region
-  // we would immediately clear for the common non-status render.
+  // devices-result, profile-attrs and last-code-result are deliberately not
+  // pre-mounted: they mostly render non-status content, which replaces the region.
   for (const id of ['kv-result', 'role-result', 'profile-result', 'todo-error']) {
     const el = document.getElementById(id);
     if (el) showMessage(el, '', 'idle');
@@ -399,9 +375,6 @@ async function updateDepartment() {
   const dept = (document.getElementById('profile-department') as HTMLInputElement).value;
   try {
     await api.updateDepartment(dept);
-    // A human-readable confirmation: this success text is announced by the
-    // polite live region, so a serialized object (JSON.stringify(r)) would read
-    // poorly aloud. `dept` is the value the user just entered.
     showMessage(out, dept ? `Department updated to "${dept}".` : 'Department cleared.', 'success');
     await refreshProfile();
   } catch (e) {
@@ -420,8 +393,6 @@ async function updateEmail() {
       if (row) row.style.display = 'flex';
       showMessage(out, 'Verification code sent to the new email. Check the one-liner at the top, then confirm below.', 'success');
     } else {
-      // Direct update (no verification step). A human-readable confirmation for
-      // the polite live region rather than a serialized object.
       showMessage(out, `Email updated to "${email}".`, 'success');
     }
     await refreshProfile();

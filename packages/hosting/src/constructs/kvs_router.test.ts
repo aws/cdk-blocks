@@ -169,7 +169,6 @@ void describe('buildKvsEntries — atomicity & guards', () => {
     );
   });
 
-  // ── Tunable route-chunk budget via quotas.maxRouteChunks (issue #8) ──────
   void it('a RAISED maxChunksPerTable lets a larger table synth (issue #8)', () => {
     const routes = Array.from({ length: 3000 }, (_, i) => ({
       pattern: `/section-${i}/page-${i}/item`,
@@ -512,10 +511,6 @@ void describe('generated request fn — caller-defined header of the image key n
 });
 
 void describe('request fn — F8 consolidated basePath strip (consistent boundary guard)', () => {
-  // Finding 8: the static (4c) / image (4a) basePath strips used a bare
-  // `indexOf(bp) === 0` guard while the canonical 308 used `=== bp ||
-  // startsWith(bp + '/')`. They now share one `stripBasePath` with the
-  // boundary guard. These cases pin the strip → build-id rewrite mapping.
   const entries = buildKvsEntries({
     manifest: baseManifest({
       basePath: '/myapp',
@@ -908,14 +903,6 @@ void describe('generateEdgeBasePathStripCode', () => {
     assert.equal(run('/app', '/application/edge'), '/application/edge');
   });
 });
-
-// ──────────────────────────────────────────────────────────────────────────
-// Added routing/caching/headers coverage (G1–G18). These EXECUTE the generated
-// CloudFront Function against a KVS seeded from buildKvsEntries, covering the
-// runtime branches where live bugs have occurred (assetPrefix, basePath 308,
-// redirects, www↔apex, x-forwarded-host, SPA/directory-index, skew cookie) and
-// the data layer (chunking, classification).
-// ──────────────────────────────────────────────────────────────────────────
 
 const reqCode = generateKvsRouterRequestCode();
 
@@ -1770,10 +1757,9 @@ void describe('coalesceRoutes — bound SSG fan-out for the edge scan', () => {
     assert.deepEqual(out, [['/stress/*', 's']]);
   });
 
-  // ── ISR/SWR active: static groups must NOT coalesce (issue #7) ──────────
-  // With Nitro ISR/SWR (manifest.cache), a non-prebuilt child of a prerendered
-  // group must render on-demand at compute, not 404 from the coalesced S3
-  // wildcard. So static groups stay as individual rows when isrActive.
+  // ISR/SWR (manifest.cache), issue #7: a non-prebuilt child of a prerendered
+  // group must render at compute, not 404 from the coalesced S3 wildcard, so
+  // static groups coalesce into one compute wildcard.
 
   void it('coalesces a STATIC group into a COMPUTE wildcard when ISR is active (bounded + on-demand)', () => {
     const rows: [string, 's'][] = [

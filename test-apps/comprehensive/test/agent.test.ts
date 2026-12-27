@@ -200,10 +200,7 @@ export function agentTests(getApi: () => typeof apiType) {
             await new Promise(r => setTimeout(r, 100));
           }
 
-          // PR503 assertion: the refresh path IS exercised on the AGENT chunks channel —
-          // agentGetRawDescriptor is invoked to re-mint credentials before the reconnect.
-          // (Post-reconnect transport-level delivery with fresh creds is covered by the
-          // realtime.test.ts refresh e2e — same transport + refresh mechanism.)
+          // Delivery after the reconnect is covered by the refresh test in realtime.test.ts (same transport).
           assert.ok(refreshCalls >= 1, `refresh callback should be invoked on the agent-channel reconnect, got ${refreshCalls}`);
           assert.ok(reconnects >= 1, 'onReconnect should fire on the agent channel after the forced close');
         } finally {
@@ -286,8 +283,7 @@ export function agentTests(getApi: () => typeof apiType) {
       });
     });
 
-    // TODO: Realtime streaming e2e — test when useChat() hook is built (M7)
-    // TODO: Token usage — delivered via Realtime done chunk, test with useChat()
+    // TODO: Token usage e2e — delivered via Realtime done chunk
 
     describe('Tool Calling', () => {
       test('tool call persists to conversation history', async () => {
@@ -591,8 +587,7 @@ export function agentTests(getApi: () => typeof apiType) {
         await assertSubAReceivesOwnTurn(api);
       });
 
-      // On AWS a turn without a conversationId used to take its channelId as its AgentCore
-      // session and conversation, i.e. it ran inside user A's session. Locally it never did.
+      // Only AWS can fail here: a turn taking its channelId as its AgentCore session would run in user A's session.
       test("user B's turn without a conversation doesn't land in user A's conversation", { timeout: 150_000 }, async () => {
         const api = getApi();
         await signInAs(api, userA);
@@ -938,10 +933,7 @@ export function agentTests(getApi: () => typeof apiType) {
         assert.strictEqual(second.getConversationId(), conversationId, 'conversationId is set after load');
         const approval = loaded.find(m => m.role === 'approval');
         assert.ok(approval, 'approval message should be present in loaded history');
-        // `/client` now re-exports the discriminated-union ChatMessage, so narrowing on
-        // role === 'approval' types `metadata` as ApprovalMetadata — reading `.approved`
-        // here needs no cast. This both proves the persisted decision survives
-        // loadConversation's projection AND exercises the compile-time union.
+        // No cast on purpose: this also checks that `/client` types `metadata` by `role` in the ChatMessage union.
         assert.ok(approval!.role === 'approval', 'loaded message narrows to the approval variant');
         if (approval!.role === 'approval') {
           assert.strictEqual(approval!.metadata?.approved, true, 'approval metadata.approved round-trips as true');

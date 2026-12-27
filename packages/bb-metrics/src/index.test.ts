@@ -13,8 +13,6 @@ import { BB_NAME, BB_VERSION } from './version.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
-// ── Helpers ─────────────────────────────────────────────────────────────────
-
 let stdoutLines: string[] = [];
 let origStdoutWrite: typeof process.stdout.write;
 
@@ -36,8 +34,6 @@ function getEmfDoc(index = 0): Record<string, any> {
 }
 
 const fakeScope = { id: 'root' } as any;
-
-// ── Basic Emit ──────────────────────────────────────────────────────────────
 
 describe('basic emit', () => {
 	test('emit writes valid EMF JSON to stdout', () => {
@@ -110,8 +106,6 @@ describe('basic emit', () => {
 	});
 });
 
-// ── Dimensions ──────────────────────────────────────────────────────────────
-
 describe('dimensions', () => {
 	test('emit with dimensions embeds them as top-level keys', () => {
 		const m = new Metrics(fakeScope, 'app');
@@ -168,8 +162,6 @@ describe('dimensions', () => {
 		assert.deepStrictEqual(doc._aws.CloudWatchMetrics[0].Dimensions, [[]]);
 	});
 });
-
-// ── emitBatch ───────────────────────────────────────────────────────────────
 
 describe('emitBatch', () => {
 	test('emitBatch writes multiple metrics in one EMF doc (same dimensions)', () => {
@@ -240,8 +232,6 @@ describe('emitBatch', () => {
 	});
 });
 
-// ── child() ─────────────────────────────────────────────────────────────────
-
 describe('child metrics', () => {
 	test('child returns a MetricsEmitter (not a Metrics instance)', () => {
 		const m = new Metrics(fakeScope, 'app');
@@ -311,8 +301,6 @@ describe('child metrics', () => {
 		assert.strictEqual(doc.Latency, 50);
 	});
 });
-
-// ── Validation ──────────────────────────────────────────────────────────────
 
 describe('validation', () => {
 	test('emit rejects empty metric name', () => {
@@ -398,8 +386,6 @@ describe('validation', () => {
 	});
 });
 
-// ── Namespace ───────────────────────────────────────────────────────────────
-
 describe('namespace', () => {
 	test('default namespace is derived from scope fullId', () => {
 		const m = new Metrics({ id: 'myapp' } as any, 'metrics');
@@ -432,8 +418,6 @@ describe('namespace', () => {
 		assert.strictEqual(doc._aws.CloudWatchMetrics[0].Namespace, 'OptionNS');
 	});
 });
-
-// ── Namespace Validation ────────────────────────────────────────────────────
 
 describe('namespace validation', () => {
 	test('rejects empty namespace', () => {
@@ -535,8 +519,6 @@ describe('namespace validation', () => {
 	});
 });
 
-// ── fromExisting ────────────────────────────────────────────────────────────
-
 describe('fromExisting', () => {
 	test('returns ExternalMetricsRef with namespace', () => {
 		const ref = Metrics.fromExisting('MyApp/Production');
@@ -545,16 +527,12 @@ describe('fromExisting', () => {
 	});
 });
 
-// ── flush ───────────────────────────────────────────────────────────────────
-
 describe('flush', () => {
 	test('flush does not throw', () => {
 		const m = new Metrics(fakeScope, 'app');
 		m.flush(); // no-op
 	});
 });
-
-// ── EMF Format Correctness ──────────────────────────────────────────────────
 
 describe('EMF format', () => {
 	test('EMF document has correct _aws.CloudWatchMetrics structure', () => {
@@ -605,8 +583,6 @@ describe('EMF format', () => {
 	});
 });
 
-// ── Scope Integration ───────────────────────────────────────────────────────
-
 describe('scope integration', () => {
 	test('Metrics extends Scope (has id and parent)', () => {
 		const m = new Metrics(fakeScope, 'metrics-id');
@@ -620,20 +596,10 @@ describe('scope integration', () => {
 	});
 });
 
-// ── Telemetry Registration ──────────────────────────────────────────────────
-
-/**
- * `Scope.getRegisteredBlocks()` only names a block whose `bbName` is in
- * OFFICIAL_BB_NAMES, and that set is generated from the umbrella's
- * `aws-blocks.vendorize` map. These tests pin the three coupled artifacts to
- * each other: the block's generated BB_NAME, its vendorize entry, and the
- * generated name set. A block that omits `bbMeta` still constructs fine and
- * every other test still passes, so that gap is only visible here.
- *
- * Imported through `./index.mock.js`, the package's default entry, which
- * re-exports the AWS runtime class — so both conditions resolve to the class
- * asserted here.
- */
+// Telemetry only names a block whose `bbName` is in OFFICIAL_BB_NAMES, which is generated from the
+// `aws-blocks.vendorize` map in packages/blocks/package.json. A block that omits `bbName`/`bbVersion` still
+// constructs and passes every other test, so that gap is only visible here. `./index.mock.js` re-exports the
+// AWS runtime class, so this suite covers both conditions.
 describe('telemetry registration', () => {
 	beforeEach(() => {
 		Scope._resetRegistry();
@@ -669,7 +635,6 @@ describe('telemetry registration', () => {
 	});
 });
 
-// ── EMF key safety ──────────────────────────────────────────────────────────
 // Metric values and dimension values share the top level of the EMF document
 // with the `_aws` envelope, so names must not collide with each other.
 

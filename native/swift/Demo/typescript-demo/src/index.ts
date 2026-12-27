@@ -16,7 +16,6 @@ function esc(str: string): string {
 let currentUser: { username: string } | null = null;
 let currentSort: 'priority' | 'title' | 'createdAt' | undefined = undefined;
 
-// Refresh todo list
 async function refreshTodos() {
   const todoList = document.getElementById('todo-list');
   const errorDiv = document.getElementById('todo-error');
@@ -58,7 +57,6 @@ async function refreshTodos() {
   }
 }
 
-// Add todo
 (window as any).addTodo = async () => {
   const input = document.getElementById('todo-input') as HTMLInputElement;
   const prioritySelect = document.getElementById('todo-priority') as HTMLSelectElement;
@@ -77,13 +75,11 @@ async function refreshTodos() {
   }
 };
 
-// Change sort order
 (window as any).changeSort = async (sortBy: string) => {
   currentSort = sortBy === 'none' ? undefined : sortBy as 'priority' | 'title' | 'createdAt';
   await refreshTodos();
 };
 
-// Toggle todo completion
 (window as any).toggleTodo = async (todoId: string, completed: boolean) => {
   const errorDiv = document.getElementById('todo-error');
   if (errorDiv) errorDiv.innerHTML = '';
@@ -97,7 +93,6 @@ async function refreshTodos() {
   }
 };
 
-// Change priority
 (window as any).changePriority = async (todoId: string, priority: number) => {
   const errorDiv = document.getElementById('todo-error');
   if (errorDiv) errorDiv.innerHTML = '';
@@ -111,7 +106,6 @@ async function refreshTodos() {
   }
 };
 
-// Update title
 (window as any).updateTitle = async (todoId: string, title: string) => {
   const errorDiv = document.getElementById('todo-error');
   if (errorDiv) errorDiv.innerHTML = '';
@@ -131,7 +125,6 @@ async function refreshTodos() {
   }
 };
 
-// Delete todo
 (window as any).deleteTodo = async (todoId: string) => {
   const errorDiv = document.getElementById('todo-error');
   if (errorDiv) errorDiv.innerHTML = '';
@@ -235,10 +228,6 @@ document.addEventListener('DOMContentLoaded', async () => {
 
 console.log('AWS CDK Blocks Demo loaded - using direct backend imports with Proxy');
 
-// ============================================================================
-// File Storage
-// ============================================================================
-
 function setFileResult(text: string, type: 'success' | 'error' | 'info') {
   const el = document.getElementById('file-result')!;
   if (type === 'info') {
@@ -304,9 +293,7 @@ function setFileResult(text: string, type: 'success' | 'error' | 'info') {
   }
 };
 
-// ============================================================================
 // Realtime Cursors
-// ============================================================================
 
 const userId = crypto.randomUUID().slice(0, 8);
 const COLORS = ['#ff6b6b', '#4ecdc4', '#45b7d1', '#f9ca24', '#6c5ce7', '#a29bfe', '#fd79a8', '#00b894'];

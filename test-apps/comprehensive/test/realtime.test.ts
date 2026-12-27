@@ -428,26 +428,18 @@ export function realtimeTests(getApi: () => typeof apiType) {
 					// Force a mid-stream drop of the underlying socket (guard undefined).
 					sub.connection?.close();
 
-					// Wait for the transparent reconnect + resubscribe. Against the REAL AWS
-					// transport this is a full round-trip after backoff: >=1s reconnect
-					// backoff -> $connect handshake -> $default Lambda (possible cold start)
-					// -> Secrets Manager token-secret fetch -> token validation -> DynamoDB
-					// put -> PostToConnection subscribe_success back to the client. That
-					// comfortably exceeds the mock's ~instant reconnect, so allow 60s here
-					// (the mock still fires onReconnect in well under a second). Fails clearly
-					// on timeout.
+					// Wait for the reconnect + resubscribe. On AWS this is a full round-trip after >=1s of
+					// backoff ($connect, a possible Lambda cold start, token-secret fetch, token validation), so
+					// allow 60s; the mock fires onReconnect in well under a second.
 					const reconnectDeadline = Date.now() + 60_000;
 					while (reconnects < 1) {
 						if (Date.now() > reconnectDeadline) throw new Error('onReconnect did not fire within 60s of the forced close');
 						await setTimeout(200);
 					}
 
-					// A message published AFTER the reconnect proves the resubscribe worked —
-					// it is delivered on the fresh socket, not the closed one. Republish while
-					// polling: the mock fires onReconnect when the resubscribe frame is SENT (it
-					// does not track per-channel server confirmation), so the server may not have
-					// re-registered this subscriber on the very first publish. Retry-publishing
-					// mirrors the server-side-subscribe test's handling of the same race.
+					// Delivery after the reconnect proves the resubscribe worked. Republish while polling: the
+					// mock fires onReconnect when the resubscribe frame is SENT, so the server may not have
+					// re-registered this subscriber on the very first publish.
 					const c2Deadline = Date.now() + 30_000;
 					while (!received.some((m) => m.x === c2.x && m.y === c2.y)) {
 						if (Date.now() > c2Deadline) throw new Error('c2 not delivered after reconnect within 30s');
@@ -474,20 +466,11 @@ export function realtimeTests(getApi: () => typeof apiType) {
 				let reconnects = 0;
 				let refreshCalls = 0;
 
-				// The reconnect path awaits refresh() BEFORE reopening the socket and
-				// applies the returned descriptor's fresh connect+channel tokens, so a
-				// subscription can outlive the token TTLs (channel ~1h / connect ~2h).
-				// The 1h TTL can't be waited out in a test — this proves the PATH:
-				// refresh IS invoked on reconnect and post-reconnect delivery still works.
-				//
-				// realtimeGetChannel hydrates into a subscribe-only client (no descriptor
-				// fields are reachable on it), so refresh re-mints via
-				// realtimeGetRawDescriptor: that call mints a FRESH channel+connect token
-				// server-side and returns the raw wire fields (it strips __blocks so the
-				// response middleware won't hydrate it into a channel). We re-add the
-				// __blocks discriminant to reconstruct the RealtimeChannelDescriptor the
-				// reconnect path expects. Cast-free: the returned object literal is
-				// contextually typed against SubscribeOptions.refresh's return type.
+				// The reconnect path awaits refresh() BEFORE reopening the socket, so a subscription can
+				// outlive the token TTLs (channel ~1h / connect ~2h). Those can't be waited out in a test, so
+				// this proves the PATH: refresh is invoked and post-reconnect delivery still works.
+				// realtimeGetRawDescriptor mints fresh tokens and strips __blocks (so the response middleware
+				// won't hydrate it into a channel); refresh adds it back for the reconnect path.
 				const sub = channel.subscribe({
 					onMessage: (msg) => { received.push(msg); },
 					onReconnect: () => { reconnects++; },
@@ -520,13 +503,9 @@ export function realtimeTests(getApi: () => typeof apiType) {
 						await setTimeout(200);
 					}
 
-					// PR3-specific assertion: refresh WAS invoked on the reconnect path.
 					assert.ok(refreshCalls >= 1, `refresh callback should be invoked on reconnect, got ${refreshCalls}`);
 
-					// Resubscribe-with-fresh-creds worked: a post-reconnect publish is
-					// delivered. Republish in a poll loop — the mock fires onReconnect on
-					// frame-send, so the server may not have re-registered the subscription
-					// at the instant reconnects reaches 1.
+					// Republish in a poll loop: same race as in the reconnect test above.
 					const before = received.length;
 					const deliverDeadline = Date.now() + 30_000;
 					while (received.length <= before) {

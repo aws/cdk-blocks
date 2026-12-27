@@ -13,9 +13,7 @@ import 'support/source_matchers.dart';
 // A component schema that isn't a model, an enum or a discriminated union —
 // a string, an array, a map, a nullable, or a union the generator types as
 // `dynamic` (one discriminated by `const`, as in fixture 10) — has no Dart
-// declaration. A `$ref` to one used to emit the schema's name anyway
-// (`final Shape one`, `Shape.fromJson(…)`), so the client didn't analyze. A
-// `$ref` to such a schema now stands for the type the schema resolves to.
+// declaration. A `$ref` to one stands for the type the schema resolves to.
 
 Map<String, dynamic> _ref(String name) => {
   r'$ref': '#/components/schemas/$name',

@@ -229,12 +229,6 @@ final class OpenRPCParserTests: XCTestCase {
     }
 
     // MARK: - const + tuple support
-    //
-    // `const` and multi-element `prefixItems` were previously rejected with
-    // `CodegenError.unsupportedSchema`; they are
-    // now first-class. `z.literal("foo")` collapses to a single-value enum
-    // (so it can participate in discriminator detection); a multi-element
-    // `prefixItems` array becomes an `inlineObject` with positional fields.
 
     func testParsesConstAsSingleValueEnum() throws {
         let spec = Data("""

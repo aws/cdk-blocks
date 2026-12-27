@@ -108,17 +108,11 @@ class HttpRelayLauncher implements BrowserLauncher {
   }
 }
 
-/// Strip the JSON-RPC suffix to derive the API origin the OIDC relay routes
-/// (/cdk-blocks/auth/*) resolve against. Handles both the deployed
-/// (`/cdk-blocks/api`) and the local dev (`/cdk-blocks`) layouts.
+/// The API origin the `/cdk-blocks/auth/*` routes resolve against, with any API
+/// Gateway stage prefix (`/prod`) kept. Cuts at the first `/cdk-blocks`, which the
+/// routes carry themselves, so a doubled BLOCKS_URL gives the same origin.
 String _deriveOidcBase(String blocksUrl) {
   final uri = Uri.parse(blocksUrl.trim());
-  // The auth routes (/cdk-blocks/auth/*) resolve against the API *origin*
-  // (scheme://host plus any API Gateway stage prefix like `/prod`), NOT the
-  // JSON-RPC path; the route paths carry the `/cdk-blocks` prefix. Strip
-  // everything from the first `/cdk-blocks` segment onward, so this is robust to
-  // a path containing `/cdk-blocks/api` once, multiple times (a doubled
-  // BLOCKS_URL), or just `/cdk-blocks` — all collapse to the same origin+stage.
   final idx = uri.path.indexOf('/cdk-blocks');
   final stagePath = idx >= 0 ? uri.path.substring(0, idx) : uri.path;
   final base = '${uri.scheme}://${uri.authority}$stagePath';

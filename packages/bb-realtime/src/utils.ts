@@ -188,7 +188,6 @@ export function validatePrincipal(principal: unknown): asserts principal is stri
  * @throws {RealtimeErrors.ValidationFailed} If it is missing, or fails {@link validatePrincipal}.
  */
 export function validateRevokePrincipal(principal: unknown): asserts principal is string {
-	// validatePrincipal() intentionally allows undefined (valid for getChannel()), so reject it separately here.
 	validatePrincipal(principal);
 	if (principal === undefined) throw blocksError(RealtimeErrors.ValidationFailed, 'revokeAccess() requires a principal');
 }

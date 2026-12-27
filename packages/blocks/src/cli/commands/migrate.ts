@@ -23,13 +23,7 @@
  * - The options of a generated `server.ts` move to `package.json#blocks.dev`.
  * - A generated wrapper is deleted once nothing references it any more.
  *
- * Exit codes: 0 when the app is fully migrated (or there was nothing to do);
- * 1 when kept items remain for the user to finish by hand (a report, not a
- * crash: everything that could be migrated was migrated), or when migrate
- * refused and wrote nothing, which `--output json` tells apart by printing
- * `{"error": {"message", "hint"}}` instead of the result (as it does when
- * wrappers could not be deleted after the `package.json` rewrite, which the
- * message says); 2 for a usage error.
+ * Exit codes: see the `migrate` help in `../registry.ts`.
  */
 
 import { spawnSync } from 'node:child_process';

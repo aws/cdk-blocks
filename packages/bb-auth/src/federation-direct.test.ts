@@ -488,8 +488,7 @@ describe('DirectFederationEngine', () => {
 		);
 	});
 
-	// Port of main's #231 OIDC wire guard (`bb-auth-oidc` `oidc-client-engine.test.ts`): an
-	// `ApiError`'s `name` and `message` cross the RPC wire, so the IdP's response body and a
+	// An `ApiError`'s `name` and `message` cross the RPC wire, so the IdP's response body and a
 	// secret resolver's error (endpoints, client ids, ARNs, account ids) must stay server-side.
 	test('IdP and secret-resolver failures never put their raw text in the wire message (#231)', async () => {
 		const RAW = 'client 1234567890.apps.googleusercontent.com at https://idp.internal/token is not authorized';
@@ -546,10 +545,6 @@ describe('DirectFederationEngine', () => {
 		await assert.rejects(signIn(idp, noSecret), assertWireSafe(AuthErrors.ProviderUnavailable, 502, RAW_ARN));
 	});
 
-	// The callback's own OAuth error response was the last path that still
-	// quoted external text in the wire message, which is what the
-	// `<Authenticator>` renders. Now it gets the fixed message and the text is
-	// logged — the engine-level mirror of the `#231` guard above.
 	test('an error callback never puts the IdP’s text in the wire message; it is logged at the right level', async () => {
 		const cases = [
 			{

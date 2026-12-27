@@ -194,17 +194,10 @@ export class ApiGatewayConstruct extends Construct {
       : kind === 'image' ? (imageIntegration ?? assetIntegration)
       : assetIntegration;
 
-    // Same-origin backend routing (native HTTP proxy — HTTP API can proxy an
-    // external HTTPS URL directly, no forwarder Lambda). Each backend origin
-    // path-routes its namespace to that compute's ingress. A lone `'*'` origin
-    // is the single-compute case: every API path (`/cdk-blocks/*`, which covers
-    // sign-in at `/cdk-blocks/auth/*`, plus the backend's raw routes) → one
-    // backend; a named namespace routes `/cdk-blocks/api/{ns}/*` and its `/aws-blocks/` twin.
+    // A lone `'*'` origin is the single-compute case: every API path goes to one
+    // backend. A named namespace routes only its own `/api/{ns}/*` paths.
     const backendPaths = new Set<string>();
     for (const origin of plan.backend?.origins ?? []) {
-      // Split the ingress URL on the `/cdk-blocks/api` suffix (token-safe) to get
-      // the backend base — the same URL shape whether it is a Lambda API Gateway,
-      // a container ALB, or a BYOC endpoint.
       const base = backendBaseUrl(origin.ingress.url); // https://…/prod
       if (origin.namespace === '*') {
         let i = 0;

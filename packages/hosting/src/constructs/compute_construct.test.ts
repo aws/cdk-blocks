@@ -13,8 +13,6 @@ import { ComputeConstruct } from './compute_construct.js';
 import { HostingError } from '../hosting_error.js';
 import type { ComputeResource } from '../manifest/types.js';
 
-// ---- Test helpers ----
-
 const createStack = (): Stack => {
   const app = new App();
   return new Stack(app, 'TestStack');
@@ -67,18 +65,12 @@ const edgeResource = (bundle: string): ComputeResource => ({
   runtime: 'nodejs24.x',
 });
 
-// ================================================================
-// ComputeConstruct — unit tests
-// ================================================================
-
 void describe('ComputeConstruct', () => {
   afterEach(() => {
     if (tmpDir) {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
-
-  // ---- Handler type ----
 
   void describe('handler compute type', () => {
     void it('creates Lambda with handler directly (no Web Adapter)', () => {
@@ -171,8 +163,6 @@ void describe('ComputeConstruct', () => {
     });
   });
 
-  // ---- HTTP Server type ----
-
   void describe('http-server compute type', () => {
     void it('creates Lambda with Web Adapter layer', () => {
       const bundle = createBundleDir();
@@ -254,8 +244,6 @@ void describe('ComputeConstruct', () => {
       assert.ok(compute.function);
     });
   });
-
-  // ---- Runtime resolution ----
 
   void describe('runtime resolution', () => {
     void it('defaults to nodejs24.x when no runtime is declared', () => {
@@ -344,8 +332,6 @@ void describe('ComputeConstruct', () => {
       Annotations.fromStack(stack).hasNoWarning('*', Match.stringLikeRegexp('end-of-life|deprecation'));
     });
   });
-
-  // ---- Edge type ----
 
   void describe('edge compute type', () => {
     void it('creates Lambda for edge functions', () => {
@@ -468,8 +454,6 @@ void describe('ComputeConstruct', () => {
     });
   });
 
-  // ---- Custom overrides ----
-
   void describe('custom overrides', () => {
     void it('overrides memorySize', () => {
       const bundle = createBundleDir();
@@ -504,12 +488,7 @@ void describe('ComputeConstruct', () => {
     });
 
     void it('throws InvalidTimeoutError when timeout is not a Duration', () => {
-      // Regression: CDK Blocks bug-bash repro showed `timeout: 30` (a
-      // plain number) flowing through a permissive JS-compiled wrapper
-      // and crashing deep in aws-cdk-lib with `props.timeout.toSeconds
-      // is not a function`. We now coerce at the L3 surface, but
-      // ComputeConstruct also fails fast for any internal caller that
-      // bypasses normalization.
+      // A permissive JS caller can pass a plain number past the type.
       const bundle = createBundleDir();
       const stack = createStack();
 
@@ -543,8 +522,6 @@ void describe('ComputeConstruct', () => {
     });
   });
 
-  // ---- IAM role ----
-
   void describe('IAM role', () => {
     void it('has AWSLambdaBasicExecutionRole managed policy', () => {
       const bundle = createBundleDir();
@@ -570,8 +547,6 @@ void describe('ComputeConstruct', () => {
     });
   });
 
-  // ---- Log retention ----
-
   void describe('logRetention', () => {
     void it('uses custom logRetention when provided', () => {
       const bundle = createBundleDir();
@@ -583,11 +558,7 @@ void describe('ComputeConstruct', () => {
         logRetention: RetentionDays.ONE_MONTH,
       });
 
-      // `logRetention` is mapped to an explicit `AWS::Logs::LogGroup`
-      // (the deprecated `Function#logRetention` prop emitted a
-      // `Custom::LogRetention` singleton custom resource and triggered
-      // a `will be removed in the next major release` warning on every
-      // synth — gone after R4-#9).
+      // An explicit LogGroup, not the `Custom::LogRetention` singleton custom resource.
       const template = Template.fromStack(stack);
       template.hasResourceProperties('AWS::Logs::LogGroup', {
         RetentionInDays: 30,
@@ -595,9 +566,6 @@ void describe('ComputeConstruct', () => {
     });
 
     void it('defaults to ONE_MONTH when logRetention is not set', () => {
-      // P3.3: bumped from TWO_WEEKS to ONE_MONTH so a regression
-      // reported >2 weeks after introduction still has logs to debug
-      // it. Customers can still override via `compute.logRetention`.
       const bundle = createBundleDir();
       const stack = createStack();
 
@@ -612,8 +580,6 @@ void describe('ComputeConstruct', () => {
       });
     });
   });
-
-  // ---- Provisioned Concurrency ----
 
   void describe('provisioned concurrency', () => {
     void it('creates Function URL on alias when provisionedConcurrency is set', () => {
@@ -699,8 +665,6 @@ void describe('ComputeConstruct', () => {
       template.resourceCountIs('AWS::Lambda::Url', 0);
     });
   });
-
-  // ---- environment passthrough ----
 
   void describe('environment passthrough', () => {
     void it('passes props.environment values to Lambda environment variables', () => {

@@ -41,8 +41,6 @@ import {
 } from './test-support/cdk-synth.js';
 import type { AuthOptions } from './types.js';
 
-// ── Synth harness ────────────────────────────────────────────────────────────
-
 /** Real `secret: true` AppSettings, declared before `Auth` as an app would. */
 const SECRETS = `
 const googleSecret = new AppSetting(stack, 'google-secret', { secret: true });
@@ -163,8 +161,6 @@ function idpRegistration(template: CfnTemplateJson, id: string): Record<string, 
 	return props(mustByPath(template, `idp-${id}/Default`));
 }
 
-// ── No federation → nothing new ──────────────────────────────────────────────
-
 describe('Auth federation — provisions nothing without a Cognito-federated provider', () => {
 	for (const name of ['default', 'directOnly'] as const) {
 		test(`${name}: no domain, hosted-UI client, IdP, registration Lambda or custom resource`, () => {
@@ -198,8 +194,6 @@ describe('Auth federation — provisions nothing without a Cognito-federated pro
 		assert.strictEqual(props(clients[0]).AllowedOAuthFlowsUserPoolClient, false);
 	});
 });
-
-// ── The provisioning matrix ──────────────────────────────────────────────────
 
 describe('Auth federation — provisioning matrix', () => {
 	const matrix: {
@@ -313,8 +307,6 @@ describe('Auth federation — provisioning matrix', () => {
 	});
 });
 
-// ── Coexistence with the immutability guard ─────────────────────────────
-
 describe('Auth federation — coexists with the immutability guard', () => {
 	for (const name of ['socialOnly', 'samlOnly', 'cognitoOidcOnly', 'mixed'] as const) {
 		test(`${name}: the pool guard and the federation resources are synthesized together`, () => {
@@ -334,8 +326,6 @@ describe('Auth federation — coexists with the immutability guard', () => {
 		});
 	}
 });
-
-// ── The hosted-UI client ─────────────────────────────────────────────────────
 
 describe('Auth federation — the hosted-UI app client', () => {
 	test('a separate client: public (no secret), authorization-code grant, OIDC scopes, no SDK flows (rotation removes the refresh flow)', () => {
@@ -358,8 +348,6 @@ describe('Auth federation — the hosted-UI app client', () => {
 		assert.deepStrictEqual(deps, idps.sort());
 	});
 });
-
-// ── Callback / logout URLs ───────────────────────────────────────────────────
 
 describe('Auth federation — callback and logout URLs are the real front doors', () => {
 	const API_BASE = HARNESS_API_URL.slice(0, -'/cdk-blocks/api'.length);
@@ -430,8 +418,6 @@ describe('Auth federation — callback and logout URLs are the real front doors'
 		assert.strictEqual(DEFAULT_SIGNOUT_PATH, `${BLOCKS_AUTH_PREFIX}/signout`);
 	});
 });
-
-// ── IdP registration ─────────────────────────────────────────────────────────
 
 describe('Auth federation — identity-provider registration', () => {
 	const all = () => synth(CONFIGS.allSocial).template;
@@ -635,8 +621,6 @@ describe('Auth federation — identity-provider registration', () => {
 	});
 });
 
-// ── Provider secrets resolve through AppSetting.parameterName ────────────────
-
 describe('Auth federation — a provider secret resolves to its AppSetting parameterName', () => {
 	const withSecret = (secretExpr: string) =>
 		`new Auth(stack, 'auth', { providers: { google: { type: 'google', clientId: 'g', clientSecret: ${secretExpr} } } })`;
@@ -702,8 +686,6 @@ describe('Auth federation — a provider secret resolves to its AppSetting param
 		);
 	});
 });
-
-// ── Provider secrets given as a `Secret` (Secrets Manager) ──────────────────
 
 describe('Auth federation — a provider secret given as a Secret', () => {
 	const withSecret = (secretExpr: string) =>
@@ -819,8 +801,6 @@ describe('Auth federation — a provider secret given as a Secret', () => {
 	});
 });
 
-// ── Domain prefix ────────────────────────────────────────────────────────────
-
 describe('Auth federation — the hosted-UI domain prefix', () => {
 	test('derived deterministically from fullId (pinned: changing it replaces the domain in every deployment)', () => {
 		assert.strictEqual(deriveDomainPrefix('TestStack-auth'), 'teststack-auth-fe925894');
@@ -872,8 +852,6 @@ describe('Auth federation — the hosted-UI domain prefix', () => {
 	});
 });
 
-// ── emailPassword: false hardening ───────────────────────────────────────────
-
 describe('Auth federation — emailPassword: false leaves no password flow on `client`', () => {
 	const clientOf = (construct: string) => mustByPath(synth(construct).template, 'client/Resource');
 
@@ -903,8 +881,6 @@ describe('Auth federation — emailPassword: false leaves no password flow on `c
 		assert.deepStrictEqual(p.ExplicitAuthFlows, []);
 	});
 });
-
-// ── Synth-time checks (in process) ───────────────────────────────────────────
 
 /** A bare stack that the CDK `Scope` accepts as a parent (test plumbing). */
 function newStack(): ScopeParent {
@@ -1210,8 +1186,6 @@ describe('Auth federation — two blocks with providers on one backend cannot sh
 	});
 });
 
-// ── The contract the runtime shares ──────────────────────────────────────────
-
 describe('Auth federation — contract helpers', () => {
 	test('cognitoProviderName: fixed names for social providers, the id otherwise', () => {
 		assert.strictEqual(cognitoProviderName('social', 'google'), 'Google');
@@ -1267,8 +1241,6 @@ describe('Auth federation — contract helpers', () => {
 		});
 	});
 });
-
-// ── Write attributes of both app clients ─────────────────────────────────────
 
 describe('Auth federation — both app clients write only what end users may set', () => {
 	const STANDARD = [

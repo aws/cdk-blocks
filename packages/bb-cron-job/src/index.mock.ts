@@ -206,10 +206,6 @@ export class CronJob<T = void> extends Scope {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// Cron next-fire-time calculation
-// ---------------------------------------------------------------------------
-
 /** Largest delay `setTimeout` accepts; longer delays fire immediately. */
 const MAX_TIMEOUT_MS = 2_147_483_647;
 
@@ -284,10 +280,6 @@ function getComponents(date: Date, timezone?: string): { minute: number; hour: n
 
 	return { minute: get('minute'), hour: get('hour'), day: get('day'), month: get('month') - 1, dow: dowMap[dowStr] ?? 0 };
 }
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
 
 function formatMs(ms: number): string {
 	if (ms >= 86_400_000) return `${ms / 86_400_000} day(s)`;

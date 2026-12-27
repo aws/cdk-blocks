@@ -294,10 +294,9 @@ export function createDispatcher(backend: unknown, options: DispatcherOptions = 
           return dispatchRawRoute(request, matched.route, matched.params, corsHeaders, logHandlerError, runHandler);
         }
         // No RawRoute matched and the path is not under the RPC endpoint — 404.
-        // Log it: an unmatched route used to be entirely silent, which is what
-        // made a split route registry (duplicate @aws-cdk-blocks/core copies)
-        // undiagnosable from CloudWatch alone. The path is already in the front
-        // door's access logs, so this adds no new category of data.
+        // Log it: otherwise a split route registry (duplicate @aws-cdk-blocks/core
+        // copies) can't be diagnosed from CloudWatch alone. The path is already in the
+        // front door's access logs, so this adds no new category of data.
         const copies = getLoadedCoreCopies();
         const copiesNote = copies > 1 ? ` — ${copies} copies of @aws-cdk-blocks/core are loaded` : '';
         const requestNote = request.requestId === undefined ? '' : ` [request ${request.requestId}]`;

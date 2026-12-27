@@ -79,9 +79,8 @@ const BAKE_TIMEOUT_BUFFER_MINUTES = 10;
  * Default partial CodeBuild BuildSpec applied to the synth step when
  * `synth.partialBuildSpec` is omitted. Pins the synth runtime to Node.js 22.
  *
- * Hoisted to module scope so the consuming site and tests share a single
- * source of truth. `BuildSpec.fromObject` does not require a construct scope,
- * so it is safe to construct once at module load.
+ * `BuildSpec.fromObject` does not require a construct scope, so one instance
+ * is safe to construct at module load and share.
  */
 const DEFAULT_SYNTH_PARTIAL_BUILD_SPEC = codebuild.BuildSpec.fromObject({
   phases: { install: { 'runtime-versions': { nodejs: 22 } } },
@@ -235,7 +234,6 @@ export class Pipeline<TConfig = Record<string, unknown>> extends Construct {
     id: string,
     props: PipelineProps<TConfig>,
   ): Promise<Pipeline<TConfig>> {
-    // Default appFile to './index.cdk.ts' when neither stageFactory nor appFile is provided
     const effectiveAppFile = props.appFile ?? (props.stageFactory ? undefined : './index.cdk.ts');
 
     // Resolve appFile relative to caller BEFORE any async operations (stack trace needs caller frame)
@@ -257,11 +255,9 @@ export class Pipeline<TConfig = Record<string, unknown>> extends Construct {
       actualScope = new cdk.Stack(scope, id);
     }
 
-    // Resolve a secret() connectionArn at SYNTH time (before validation/use).
-    // CodeBuild has no `.env`, so a store-backed secret is the right mechanism.
+    // Resolve a secret() / config() connectionArn first: validateProps throws on an unresolved marker.
     const resolvedProps = await resolveSourceSecrets(props);
 
-    // Create the Pipeline instance in async-init mode (skips sync pipeline building)
     const instance = new Pipeline<TConfig>(actualScope, id, resolvedProps, {
       marker: Pipeline._ASYNC_INIT,
       pipelines: new Map(),
@@ -282,8 +278,6 @@ export class Pipeline<TConfig = Record<string, unknown>> extends Construct {
     return instance;
   }
 }
-
-// ─── Shared helpers ──────────────────────────────────────────────
 
 /**
  * Resolve a `secret()`/`config()` marker on `source.connectionArn` to a plaintext
@@ -517,17 +511,11 @@ function buildCodePipeline<TConfig>(
     primaryOutputDirectory: props.synth?.primaryOutputDirectory,
   });
 
-  // partialBuildSpec opt-out semantics:
-  //   undefined (omitted) -> apply the Node.js 22 default
-  //   null                -> opt out entirely (no partialBuildSpec injected; bring your own via installCommands)
-  //   a BuildSpec value    -> use it as-is
   const partial =
     props.synth?.partialBuildSpec === null
       ? undefined
       : (props.synth?.partialBuildSpec ?? DEFAULT_SYNTH_PARTIAL_BUILD_SPEC);
 
-  // buildSecrets → CodeBuild env vars fetched from the store at build time
-  // (SECRETS_MANAGER / PARAMETER_STORE). CodeBuild grants read + masks logs.
   const secretEnvVars = buildSecretEnvVars(props);
 
   const codePipeline = new CodePipeline(construct, branchId, {
@@ -651,8 +639,6 @@ function validateStageStacks(stage: cdk.Stage, stageName: string, source: 'stage
   }
 }
 
-// ─── Sync path ───────────────────────────────────────────────────
-
 function createBranchPipelineSync<TConfig>(
   construct: Construct,
   id: string,
@@ -685,8 +671,6 @@ function createBranchPipelineSync<TConfig>(
 
   return codePipeline;
 }
-
-// ─── Async path ──────────────────────────────────────────────────
 
 async function createBranchPipelineAsync<TConfig>(
   construct: Construct,
@@ -723,8 +707,6 @@ async function createBranchPipelineAsync<TConfig>(
   return codePipeline;
 }
 
-// ─── appFile import helper ───────────────────────────────────────
-
 async function importAppFileForStage<TConfig>(
   stage: cdk.Stage,
   stageConfig: PipelineStageConfig<TConfig>,
@@ -753,10 +735,8 @@ async function importAppFileForStage<TConfig>(
     }
   }
 
-  // Set ambient scope for BlocksStack.create() to pick up
   (globalThis as any)[__PIPELINE_STAGE_SCOPE__] = stage;
 
-  // Capture current beforeExit listeners before import
   const listenersBefore = process.listeners('beforeExit').slice();
 
   try {
@@ -776,10 +756,8 @@ async function importAppFileForStage<TConfig>(
       }
     }
 
-    // Clean up ambient scope
     delete (globalThis as any)[__PIPELINE_STAGE_SCOPE__];
 
-    // Restore process.env
     for (const key of Object.keys(importEnv)) {
       if (savedEnv[key] === undefined) {
         delete process.env[key];
@@ -818,8 +796,6 @@ function addTriggerFilters<TConfig>(
     },
   });
 }
-
-// ─── DeployStage ─────────────────────────────────────────────────
 
 /**
  * Props for the {@link DeployStage} construct.

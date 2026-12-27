@@ -445,8 +445,6 @@ function updateState(api: AuthStateApi, announced?: AuthState): void {
 	const { session } = cache;
 	const flow = cache.flows.at(-1);
 	const signedIn = session?.state.state === 'signedIn';
-	// A flow under a signed-in answer is ambiguous until the re-read lands:
-	// keep showing the flow if it is what the store shows, else the session.
 	const holdFlow = signedIn && flow !== undefined && cache.showingFlow;
 	const shown = holdFlow ? flow.state : signedIn ? session.state : (flow?.state ?? session?.state ?? null);
 	cache.showingFlow = flow !== undefined && shown === flow.state;
@@ -551,10 +549,6 @@ function subscribe(api: AuthStateApi, listener: ((state: AuthState) => void) | S
 		}
 	};
 }
-
-// ---------------------------------------------------------------------------
-// Public store + the single client-side notifier
-// ---------------------------------------------------------------------------
 
 /**
  * Submit an auth action and drive the same client-side notifications the
@@ -726,10 +720,6 @@ export function getAuthStateSnapshot<A extends AuthStateApi<never>>(api: A): Aut
 	return state ? stateOf(api, state) : null;
 }
 
-// ---------------------------------------------------------------------------
-// Auth Change Broadcasting
-// ---------------------------------------------------------------------------
-
 /**
  * What the UI shows for the signed-in user: the block's `displayName` (e.g.
  * the email address on a pool whose usernames are generated ids), else the
@@ -853,8 +843,6 @@ export function onAuthChange<A extends AuthStateApi<never>>(
 	// a cross-tab message is the other tab's news, and the refetch it triggers
 	// (or the store's own re-read) is this tab's answer. A write that
 	// `submitAuthAction` broadcasts next arrives through the window event above.
-	// An answer older than the last broadcast never replaces it: when the
-	// refetch fails, the broadcast stands.
 	const unsubscribe = subscribe(api, {
 		write: (state, announced, at) => {
 			if (!announced) follow(state, at);
@@ -889,10 +877,6 @@ export function onAuthChange<A extends AuthStateApi<never>>(
 		window.removeEventListener(AUTH_LOCAL_EVENT, localHandler);
 	};
 }
-
-// ---------------------------------------------------------------------------
-// AuthenticatedContent
-// ---------------------------------------------------------------------------
 
 /**
  * Container that renders content only when the user is signed in.
@@ -947,10 +931,6 @@ export function AuthenticatedContent<A extends AuthStateApi<never>>(
 	});
 	return container;
 }
-
-// ---------------------------------------------------------------------------
-// Authenticator overrides
-// ---------------------------------------------------------------------------
 
 /**
  * Per-field override applied at render time. Keys are the field-name
@@ -1061,10 +1041,6 @@ export interface AuthenticatorOptions {
 	 */
 	actions?: Record<string, AuthActionOverride>;
 }
-
-// ---------------------------------------------------------------------------
-// Authenticator
-// ---------------------------------------------------------------------------
 
 /**
  * Generic Authenticator component driven by the auth state machine.
@@ -1212,10 +1188,6 @@ export function Authenticator(api: AuthStateApi, options?: AuthenticatorOptions)
 
 /** States whose `autoSignIn` has already been submitted (see `Authenticator`). */
 const autoSubmitted = new WeakSet<AuthState>();
-
-// ---------------------------------------------------------------------------
-// Internal rendering helpers
-// ---------------------------------------------------------------------------
 
 function renderState(
 	api: AuthStateApi,
@@ -1522,9 +1494,6 @@ function renderInternalAction(
 	// rather than left to the browser's implicit submission, so it behaves the
 	// same everywhere (test DOMs and detached forms included);
 	// `preventDefault` stops the browser submitting the form a second time.
-	// Binding only the last input meant Enter did nothing in an earlier field
-	// (e.g. username in a username+password sign-in, or the code in a
-	// code+newPassword confirm-reset form).
 	const visibleInputs = Object.values(inputs).filter((i) => i.type !== 'hidden');
 	for (const vi of visibleInputs) {
 		vi.addEventListener('keydown', (e) => {
@@ -1555,10 +1524,6 @@ function defaultAutocomplete(actionName: string, field: AuthAction['fields'][num
 	if (field.name === 'phone_number') return 'tel';
 	return undefined;
 }
-
-// ---------------------------------------------------------------------------
-// WebAuthn helpers
-// ---------------------------------------------------------------------------
 
 /**
  * Run the WebAuthn ceremony named by `capability` against the JSON options
@@ -1743,10 +1708,6 @@ function renderExternalAction(action: AuthAction): Node {
 
 	return form;
 }
-
-// ---------------------------------------------------------------------------
-// MfaSettings
-// ---------------------------------------------------------------------------
 
 /** Options for {@link MfaSettings}. */
 export interface MfaSettingsOptions {
@@ -2021,10 +1982,6 @@ export function MfaSettings(api: AuthStateApi, options?: MfaSettingsOptions): HT
 	return container;
 }
 
-// ---------------------------------------------------------------------------
-// AccountMenuBar
-// ---------------------------------------------------------------------------
-
 /**
  * Compact account bar for the top of the page.
  *
@@ -2133,10 +2090,6 @@ export function AccountMenuBar(api: AuthStateApi): HTMLElement {
 	return container;
 }
 
-// ---------------------------------------------------------------------------
-// StatusMessage
-// ---------------------------------------------------------------------------
-
 /**
  * The lifecycle state a {@link StatusMessage} renders. Each maps to a
  * `.bb-status-*` modifier class and the matching semantic token:
@@ -2231,12 +2184,7 @@ export function StatusMessage(options?: StatusMessageOptions): StatusMessageHand
 	element.setAttribute('role', 'status');
 	element.setAttribute('aria-live', 'polite');
 
-	// Stable children, created once and reused: set() updates the label's text
-	// and re-attaches the children list rather than recreating the nodes. The
-	// role="status" region itself stays mounted across every transition (and
-	// the label node is reused, not respawned), which is what makes a screen
-	// reader announce each change reliably — the point of a persistent live
-	// region.
+	// Created once and reused by set(); see `StatusMessageHandle.set`.
 	const spinner = document.createElement('span');
 	spinner.className = 'bb-spinner';
 	// Decorative: the adjacent text carries the meaning for AT.

@@ -85,11 +85,8 @@ describe('the local database moves with the mock data directory', () => {
 		assert.deepStrictEqual(await engine.query('SELECT id, item FROM orders ORDER BY id'), [{ id: 9, item: 'keep-me' }]);
 	});
 
-	// The reviewer's point: the refusal above calls `sharedPgliteCluster` directly, which the
-	// real flow never does. Through `getMockDataDir` the copy completes first and the unit is
-	// recorded only after it returns, so a partial directory is FILLED IN rather than refused.
-	// That is the safe outcome, and this pins it so the refusal is not mistaken for the
-	// carry-over's first line of defence.
+	// `getMockDataDir` completes the copy before it records the unit, so a partial directory is filled in. The refusal
+	// below applies only to a directory that is opened directly.
 	void it('fills a partial copy in through the real getMockDataDir path, rather than refusing', async () => {
 		await seedLegacyDatabase();
 

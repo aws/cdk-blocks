@@ -10,9 +10,7 @@
  * `UserNotFoundException` (e.g. adopted via `fromExisting` without
  * `PreventUserExistenceErrors`). `auth.admin.*` may still report UserNotFound.
  *
- * Ported from `bb-auth-cognito/src/index.aws.enumeration.test.ts`. Where
- * an expectation differs it says why, inline (`Auth:`). Harness:
- * `test-support/aws-harness.ts`.
+ * Harness: `test-support/aws-harness.ts`.
  */
 
 import assert from 'node:assert';
@@ -110,8 +108,6 @@ describe('AWS enumeration: sign-in is uniform', () => {
 			}));
 			const pick = await b.request((ctx) => h.auth.signIn('someone', '', ctx));
 			const s1 = pick.status === 'continueSignIn' && 'session' in pick.nextStep ? pick.nextStep.session : '';
-			// Auth: `confirmSignIn` takes the answer as a string; AuthCognito
-			// also took `{ firstFactor }` / `{ password }` objects.
 			const pw = await b.request((ctx) => h.auth.confirmSignIn(s1, 'PASSWORD', ctx));
 			const s2 = pw.status === 'continueSignIn' && 'session' in pw.nextStep ? pw.nextStep.session : '';
 			h.on('RespondToAuthChallengeCommand', () => {
@@ -291,14 +287,12 @@ describe('AWS enumeration: admin.* is inside the trust boundary', () => {
 	});
 });
 
-// ─────────────────────────────────────────────────────────────────────────────
 // Account *state* — unknown vs unconfirmed vs already-confirmed — on
 // every public email + password step, not only `signUp`. Each table row is what
 // Cognito answers for that kind of user (with and without
 // PreventUserExistenceErrors; `bb-auth`'s own client enables it, an adopted pool
 // may not). With `revealExistingUsers` off (the default) every row must reach
 // the client byte-identically; with it on, today's informative answers stay.
-// ─────────────────────────────────────────────────────────────────────────────
 
 type Answer = () => unknown;
 const fail =
@@ -408,7 +402,6 @@ describe('AWS enumeration: confirmSignUp hides the account state', () => {
 		h.on('ConfirmSignUpCommand', CONFIRM_SIGN_UP_ANSWERS['already-confirmed user']);
 		assert.deepStrictEqual(wireView(await rejection(h.auth.confirmSignUp(EMAIL, '000000'))), {
 			code: 401,
-			// the name's fixed message; Cognito's text is logged server-side.
 			message: clientMessageFor(AuthErrors.NotAuthorized),
 			name: AuthErrors.NotAuthorized,
 			retriable: false,
@@ -444,7 +437,6 @@ describe('AWS enumeration: resendSignUpCode hides the account state', () => {
 		h.on('ResendConfirmationCodeCommand', RESEND_ANSWERS['already-confirmed user']);
 		assert.deepStrictEqual(wireView(await rejection(h.auth.resendSignUpCode(EMAIL))), {
 			code: 400,
-			// the name's fixed message; Cognito's text is logged server-side.
 			message: clientMessageFor(AuthErrors.InvalidParameter),
 			name: AuthErrors.InvalidParameter,
 			retriable: true,

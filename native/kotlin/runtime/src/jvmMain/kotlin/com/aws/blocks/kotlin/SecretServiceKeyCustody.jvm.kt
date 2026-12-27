@@ -135,8 +135,7 @@ internal class SecretServiceKeyCustody(
          *
          * Every one of these calls signals failure in two places: the return value, and an out
          * parameter that is left untouched on success. Reading only the return value makes a failed
-         * call indistinguishable from an empty result — which for a lookup means "no key is held",
-         * and that answer sends the caller on to store one over the key that is really there.
+         * call indistinguishable from an empty result.
          */
         fun <T> reportingErrors(call: (PointerByReference) -> T): Pair<T, String?> {
             val slot = PointerByReference()
@@ -187,8 +186,6 @@ internal class SecretServiceKeyCustody(
      */
     override fun storeIfAbsent(alias: String, key: ByteArray): ByteArray =
         withDirectoryLock(directory) {
-            // Throws rather than returning null if the keyring cannot be read, so a failed lookup
-            // never reaches the unconditional overwrite below.
             load(alias)?.let { return@withDirectoryLock it }
             val (stored, failure) = reportingErrors { error ->
                 libsecret.secret_password_store_sync(

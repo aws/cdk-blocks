@@ -4,29 +4,7 @@
 /**
  * Compute Test — every compute kind and workload behind one deployment.
  *
- * Scenarios (one test module each under `test/`):
- * - Container `AsyncJob`s: a `Compute` of `type: 'container'` (AWS Fargate) backs
- *   an `AsyncJob`, and the container reaches CDK Blocks resources (KVStore +
- *   FileBucket) exactly as a Lambda handler would. A second job proves the
- *   per-handler wall-clock limit is enforced by hard-terminating the worker
- *   thread.
- * - API namespace on its own compute: `reports` runs on a serverless `Compute`
- *   (512 MB), so a call through the front door must be served by that function,
- *   while `api` stays on the default compute.
- * - API namespace on a container compute: `containerApi` is served by the
- *   `worker` container's tasks (which also run the container AsyncJob and
- *   CronJob), behind the same front door as the Lambda-hosted namespaces.
- * - Scope-level compute: everything created under the `placed` scope, with no
- *   `compute` of its own — an API namespace, an AsyncJob, a CronJob, and an API
- *   namespace in a child scope — runs on the scope's serverless `Compute`
- *   (640 MB); a namespace that passes its own `compute` runs on that one instead.
- * - CronJob on its own compute: `tick-own` passes `compute` (the reports
- *   compute). With the scope's CronJob on a third function, the two jobs also
- *   show that the shared scheduler role may invoke every job's target.
- * - Container `CronJob`: a `rate(1 minute)` CronJob on the container compute;
- *   its ticks must run on the container.
- * - Scale from zero: an AsyncJob on a container compute with `minInstances: 0`
- *   must still complete — autoscaling has to start a task for it.
+ * Scenarios: one test module each under `test/`.
  *
  * The front door is the suite's variant axis: each CI leg deploys this same app
  * with one `COMPUTE_API_FRONT_DOOR` value (see `index.cdk.ts`).

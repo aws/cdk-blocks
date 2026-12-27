@@ -54,12 +54,10 @@ private val authInput = """
 
 /**
  * An open record (an object schema with `properties` and `additionalProperties`, TypeScript
- * `T & Record<string, V>`) collects its extra keys in `attributes: Map<String, V>`. The class
- * used the plugin's serializer, so the extra keys went out nested under an `"attributes"` key
- * (the server reads them as one attribute named `attributes`) and the response's extra keys
- * were ignored. Fixture 18's `SignUp` (`Auth`'s custom sign-up attributes) is one. Each open
- * record now has a custom serializer that writes and reads them flat; see the round trip
- * against the real `Auth` block in the Kotlin e2e suite (`AuthSignUpAttributesE2ETest`).
+ * `T & Record<string, V>`) collects its extra keys in `attributes: Map<String, V>`. Its custom
+ * serializer writes and reads them flat, beside its own keys. Fixture 18's `SignUp` (`Auth`'s
+ * custom sign-up attributes) is one; see the round trip against the real `Auth` block in the
+ * Kotlin e2e suite (`AuthSignUpAttributesE2ETest`).
  */
 class OpenRecordSerializerTest : FunSpec({
 

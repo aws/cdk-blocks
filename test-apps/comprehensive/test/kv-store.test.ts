@@ -6,9 +6,7 @@ import assert from 'node:assert';
 import { isBlocksError, ApiError } from '@aws-cdk-blocks/core';
 import type { api as apiType } from 'cdk-blocks';
 
-// Error name constants — match KVStoreErrors.*. Written as strings here
-// because the test runs under the `browser` condition where bb-kv-store only
-// exports a stub and the constants.
+// Error name constants — match KVStoreErrors.*.
 const ConditionalCheckFailed = 'ConditionalCheckFailedException';
 const ValidationFailed = 'ValidationFailedException';
 

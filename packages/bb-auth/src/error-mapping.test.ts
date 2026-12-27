@@ -114,8 +114,6 @@ describe('toAuthApiError', () => {
 		for (const message of [`Role ${ARN} cannot do that`, 'Account 123456789012 is over its limit']) {
 			const { logger, entries } = captureLogger();
 			const e = toAuthApiError(sdkError('LimitExceededException', message), logger);
-			// Every engine error now gets its name's fixed message (#678),
-			// not only the ones that name AWS resources.
 			assert.strictEqual(e.message, clientMessageFor(AuthErrors.LimitExceeded));
 			assert.strictEqual(e.name, AuthErrors.LimitExceeded);
 			assertClientSafe(e);

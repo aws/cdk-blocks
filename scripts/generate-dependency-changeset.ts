@@ -18,11 +18,9 @@
  * when nothing is left (only test-apps/private tooling changed, or every
  * changed package is covered).
  *
- * Two callers:
- *   - Release (publish-packages.yml), with the last `chore: version packages`
- *     commit as base: covers Dependabot bumps, which merge without a changeset
- *     (see verify-coverage in changeset-guard.ts).
- *   - The weekly ncu job (dependency-update.yml), with the branch it bumps.
+ * Release (publish-packages.yml) calls it with the last `chore: version packages`
+ * commit as base: covers Dependabot bumps, which merge without a changeset
+ * (see verify-coverage in changeset-guard.ts).
  *
  * Usage: node --experimental-strip-types scripts/generate-dependency-changeset.ts [base-ref] [trigger]
  *   trigger: a word describing how the run was triggered (e.g. 'scheduled' |

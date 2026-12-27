@@ -49,8 +49,7 @@ private fun withServer(results: Map<String, String>, block: (BlocksClient) -> Un
 
 /**
  * Fixture 40: objects with no properties (`{ "type": "object" }`, `"properties": {}`, and a
- * component schema that is one). The base generator declared a `data class X()` for each, which
- * doesn't compile; here each is a `Map<String, JsonElement>` that keeps every field it carries.
+ * component schema that is one). Each is a `Map<String, JsonElement>` that keeps every field it carries.
  */
 class EmptyObjectSchemasRoundTripTest : FunSpec({
 

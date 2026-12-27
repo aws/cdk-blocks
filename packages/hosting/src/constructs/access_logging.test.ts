@@ -69,8 +69,6 @@ void describe('access logging', () => {
     });
   });
 
-  // ---- v1 (default) ----
-
   void describe('v1 (default legacy logging)', () => {
     void it('enables inline distribution logging and no delivery pipeline', () => {
       const stack = envStack();
@@ -89,8 +87,6 @@ void describe('access logging', () => {
       template.resourceCountIs('AWS::Logs::Delivery', 0);
     });
   });
-
-  // ---- v2 ----
 
   void describe('v2 (standard logging v2)', () => {
     void it('provisions the delivery pipeline and omits inline logging', () => {
@@ -264,8 +260,6 @@ void describe('access logging', () => {
       );
     });
   });
-
-  // ---- storage bucket ownership ----
 
   void describe('StorageConstruct access-log bucket ownership', () => {
     // The access-log bucket is uniquely identified by its `ExpireAccessLogs`

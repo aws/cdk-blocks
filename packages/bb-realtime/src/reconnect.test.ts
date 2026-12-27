@@ -332,8 +332,6 @@ describe('AWS (production) middleware: reconnect + resubscribe (PR1)', () => {
 		assert.ok(pings.length >= 1, 'keep-alive ping should be sent on the reconnected socket');
 	});
 
-	// (a) BLOCKING 1: onclose must not self-clear disconnectHandlers on the
-	// reconnect branch, or only the first drop would ever notify.
 	it('onDisconnect fires on every drop, not just the first', () => {
 		const client = hydrateClient();
 		let disconnects = 0;
@@ -368,9 +366,7 @@ describe('AWS (production) middleware: reconnect + resubscribe (PR1)', () => {
 		);
 	});
 
-	// (b) SUGGESTION 5: a flapping socket that opens then immediately closes must
-	// still exhaust the cap. This only holds if reconnectAttempts is NOT reset on
-	// every onopen (it is reset only once a resubscribe is confirmed).
+	// Holds only because reconnectAttempts resets once a resubscribe is confirmed, not on every onopen.
 	it('flapping socket (open then immediate close) still hits the retry cap', () => {
 		const client = hydrateClient();
 		// Give-up at the cap rejects the pending establishment; swallow it.
@@ -447,10 +443,7 @@ describe('AWS (production) middleware: reconnect + resubscribe (PR1)', () => {
 		assert.strictEqual(events[events.length - 1], 'reconn', 'onReconnect fires after A re-confirms');
 	});
 
-	// (c') onReconnect must NOT fire when EVERY channel's resubscribe is rejected
-	// (all replayed tokens stale — the 8h-session vs ~1h/2h-TTL case). The set
-	// still drains, but nothing is live, so onReconnect would be a false signal;
-	// the per-channel onDisconnect('error') is the correct notification instead.
+	// The resubscribe set still drains, but nothing is live, so onReconnect would be a false signal.
 	it('onReconnect does NOT fire when every channel resubscribe is rejected (all-stale)', () => {
 		const clientA = hydrateClientFor('my-app-rt/chat/room-A', 'token-A');
 		const clientB = hydrateClientFor('my-app-rt/chat/room-B', 'token-B');
@@ -534,11 +527,7 @@ describe('AWS (production) middleware: reconnect + resubscribe (PR1)', () => {
 		assert.ok(reasons.includes('error'), 'a channel-less error frame must surface onDisconnect(\'error\')');
 	});
 
-	// (c'') Per-channel routing: the FAILED channel must NOT receive onReconnect.
-	// This is the precise stuck-stream class the PR prevents — a channel whose own
-	// resubscribe was rejected should get onDisconnect('error') only, NOT a false
-	// onReconnect that would make its owner backfill once then go silent. Callbacks
-	// live on channel B, the one that FAILS; channel A succeeds independently.
+	// Callbacks live on channel B, the one that fails; channel A succeeds independently.
 	it('the channel whose resubscribe is rejected gets onDisconnect(error) but NOT onReconnect', () => {
 		const clientA = hydrateClientFor('my-app-rt/chat/room-A', 'token-A');
 		const clientB = hydrateClientFor('my-app-rt/chat/room-B', 'token-B');
@@ -582,8 +571,6 @@ describe('AWS (production) middleware: reconnect + resubscribe (PR1)', () => {
 		);
 	});
 
-	// (d) BLOCKING 3: onerror must not reject an in-flight established promise —
-	// a transient drop should be resolved by the resubscribe on reconnect.
 	it('onerror during a transient drop does not reject an in-flight established promise', async () => {
 		const client = hydrateClient();
 		const sub = client.subscribe(() => {});
@@ -605,8 +592,6 @@ describe('AWS (production) middleware: reconnect + resubscribe (PR1)', () => {
 		await sub.established;
 	});
 
-	// (e) BLOCKING 4: giving up at the cap must delete the pool entry so a later
-	// subscribe() rebuilds a fresh connection instead of reusing a dead one.
 	it('giving up at MAX_RECONNECT removes the connection so a later subscribe rebuilds', () => {
 		const client = hydrateClient();
 		const sub = client.subscribe(() => {});
@@ -640,8 +625,6 @@ describe('AWS (production) middleware: reconnect + resubscribe (PR1)', () => {
 		);
 	});
 
-	// (f) MEDIUM give-up: an UNCONFIRMED subscription whose retry cap is exhausted
-	// must REJECT `established` (not hang), with the name the give-up path sets.
 	it('sub.established rejects with ConnectionFailedException after the retry cap is exhausted', async () => {
 		const client = hydrateClient();
 		const sub = client.subscribe(() => {});
@@ -668,13 +651,9 @@ describe('AWS (production) middleware: reconnect + resubscribe (PR1)', () => {
 		);
 	});
 
-	// ── Intent-based terminal classification (PR1) ────────────────────────────
-	// The middleware no longer treats close CODE as the terminal signal. A drop
-	// the client did not initiate reconnects on ANY code (clean 1000/1005 and GW
-	// timeouts 1001/1006 alike); only a client-initiated teardown is terminal.
+	// A drop the client did not initiate reconnects on ANY close code (1000/1005 and 1001/1006 alike); only a
+	// client-initiated teardown is terminal.
 
-	// A no-status close (1005) used to be classified TERMINAL by close code. It is
-	// now an unexpected drop and MUST reconnect + resubscribe with the replayed token.
 	it('reconnects and resubscribes after an unexpected 1005 (no-status) close', () => {
 		const client = hydrateClient();
 		client.subscribe(() => {});
@@ -683,7 +662,6 @@ describe('AWS (production) middleware: reconnect + resubscribe (PR1)', () => {
 		first.emitOpen();
 		first.emitMessage({ type: 'subscribe_success', channel: CHANNEL });
 
-		// 1005 was terminal under the old code-based rule; it must now reconnect.
 		first.emitServerClose(1005);
 		mock.timers.tick(60_000);
 
@@ -697,8 +675,6 @@ describe('AWS (production) middleware: reconnect + resubscribe (PR1)', () => {
 		assert.strictEqual(resubs[0].token, CHANNEL_TOKEN, 'the stored channel token must be replayed on a 1005 reconnect');
 	});
 
-	// A normal (1000) close that the client did NOT initiate is also an unexpected
-	// drop under the intent-based rule and must reconnect.
 	it('reconnects after an unexpected 1000 (normal) close the client did not initiate', () => {
 		const client = hydrateClient();
 		client.subscribe(() => {});
@@ -778,15 +754,10 @@ describe('AWS (production) middleware: reconnect + resubscribe (PR1)', () => {
 		);
 	});
 
-	// ── PR3: token refresh on reconnect ───────────────────────────────────────
-
 	const FRESH_WS_URL = 'wss://fresh.execute-api.us-west-2.amazonaws.com/prod';
 	const FRESH_CONNECT_TOKEN = 'connect-token-fresh';
 	const FRESH_CHANNEL_TOKEN = 'channel-token-fresh';
 
-	// PR3 core: a reconnect must re-mint via refresh() BEFORE opening the socket,
-	// so the new socket carries the fresh connect token (in the URL) and the
-	// resubscribe carries the fresh channel token — not the stale stored ones.
 	it('reconnect uses refresh() to open with a fresh wsUrl and resubscribe with a fresh token', async () => {
 		const refresh = mock.fn(async () => ({
 			__blocks: 'realtime/channel' as const,
@@ -940,10 +911,6 @@ describe('AWS (production) middleware: reconnect + resubscribe (PR1)', () => {
 		assert.strictEqual(refresh.mock.callCount(), 2, 'refresh is retried on the next backoff tick (no crash)');
 	});
 
-	// Finding #5 (LOW): refresh() RESOLVES, but with a malformed descriptor (missing
-	// connect/channel token) that fails the isRealtimeDescriptor guard. The middleware
-	// must NOT fall through and reopen with the STALE stored tokens — it treats this
-	// like a refresh failure: surface onDisconnect('error') and fall back to backoff.
 	it('refresh resolving a malformed descriptor does not open a socket with stale tokens; surfaces error + backoff', async () => {
 		// Well-formed enough to satisfy the RealtimeChannelDescriptor param type
 		// ({ __blocks, channel }), but MISSING wsUrl/connectToken/token — so the
@@ -987,10 +954,6 @@ describe('AWS (production) middleware: reconnect + resubscribe (PR1)', () => {
 		assert.strictEqual(refresh.mock.callCount(), 2, 'refresh is retried on the next backoff tick (no crash, no stale-token socket)');
 	});
 
-	// PR3 guard #1 (BLOCKING): a teardown landing while refresh() is in flight
-	// must WIN the race — the awaited continuation must not reopen a zombie
-	// socket or leak a keep-alive interval once unsubscribe has torn the
-	// connection down.
 	it('unsubscribe during a pending refresh does not open a socket', async () => {
 		type FreshDescriptor = {
 			__blocks: 'realtime/channel';
@@ -1043,10 +1006,7 @@ describe('AWS (production) middleware: reconnect + resubscribe (PR1)', () => {
 		assert.strictEqual(first.framesFor('ping').length, 0, 'keep-alive interval must not survive teardown');
 	});
 
-	// PR3 guard #2: a persistently REJECTING refresh must fall back to backoff and
-	// give up at MAX_RECONNECT rather than looping forever. Since refresh rejects
-	// before any `new WebSocket(...)`, no reconnect socket is ever constructed, so
-	// the socket count stays bounded and the loop terminates.
+	// refresh rejects before any `new WebSocket(...)`, so no reconnect socket is ever constructed.
 	it('persistently rejecting refresh stops after MAX_RECONNECT', async () => {
 		const refresh = mock.fn(async (): Promise<never> => { throw new Error('mint always fails'); });
 		const client = hydrateClient();
@@ -1079,12 +1039,8 @@ describe('AWS (production) middleware: reconnect + resubscribe (PR1)', () => {
 		);
 	});
 
-	// ── PR #503 BLOCKING B2: per-channel refreshers ───────────────────────────
-	// `refresh` is per-channel, not per-connection. The pool is keyed by wsUrl and
-	// ALL channels of a Realtime instance multiplex onto one connection, so a
-	// single last-writer-wins fn would re-mint only one channel's token and leave
-	// its siblings replaying a stale one (rejected after ~1h). Each channel keeps
-	// its OWN refresher; a reconnect re-mints EVERY live channel in parallel.
+	// All channels of a Realtime instance share one connection, so each channel keeps its own refresher and a
+	// reconnect re-mints every live channel's token.
 
 	const CHANNEL_A = 'my-app-rt/chat/room-A';
 	const CHANNEL_B = 'my-app-rt/chat/room-B';
@@ -1180,12 +1136,9 @@ describe('AWS (production) middleware: reconnect + resubscribe (PR1)', () => {
 		assert.strictEqual(resubs[0].token, 'fresh-token-A', 'A re-mints its OWN fresh token — it is NOT left replaying its stale token');
 	});
 
-	// ── PR #503 BLOCKING B3: .catch / failure-path pool-ownership guard ───────
-	// A refresh that settles on a torn-down conn must not scheduleReconnect it: that
-	// path tears a subscriber-less conn down via connections.delete(wsUrl), which
-	// would evict whatever LIVE connection has since taken over the same wsUrl key.
-	// Repro: drop, refresh pending, unsub A (old conn removed), sub B (new conn,
-	// same wsUrl), refresh rejects → must NOT evict B; a later sub C reuses B.
+	// Scheduling a reconnect on a torn-down conn would evict the LIVE connection that has since taken over its key.
+	// Sequence: drop, refresh pending, unsub A (old conn removed), sub B (new conn, same wsUrl), refresh rejects.
+	// B must stay pooled, so a later sub C reuses it.
 	it('a refresh settling on a torn-down conn does not evict the live connection on the same wsUrl', async () => {
 		type Fresh = { __blocks: 'realtime/channel'; channel: string; wsUrl: string; connectToken: string; token: string };
 		let rejectRefresh: () => void = () => {};
@@ -1229,14 +1182,6 @@ describe('AWS (production) middleware: reconnect + resubscribe (PR1)', () => {
 		);
 	});
 
-	// ── PR #503 robustness #1: channel-membership validation ──────────────────
-	// A fulfilled refresh whose descriptor is for a DIFFERENT channel than the one
-	// it was fetched for (e.g. the short conversationId instead of the full
-	// `{fullId}/chunks/{id}` path) must NOT store a token under that dead/foreign
-	// key — doing so would leave the real channel replaying its stale token and
-	// silently going dead ~1h later. It is treated as THIS channel's refresh
-	// failure instead: all-failed → onDisconnect('error') + backoff, NOT a reopen
-	// with a dead-key/stale token.
 	it('a fulfilled refresh for a DIFFERENT channel is treated as a failure (no dead-key token, no stale replay)', async () => {
 		const FULL = 'my-app-rt/conv-1/chunks/abc';
 		// refresh resolves a descriptor for the SHORT conversationId, not the FULL
@@ -1286,13 +1231,8 @@ describe('AWS (production) middleware: reconnect + resubscribe (PR1)', () => {
 		assert.strictEqual(refresh.mock.callCount(), 2, 'refresh is retried on the next backoff tick');
 	});
 
-	// ── PR #503 robustness #2: bound refresh() with a timeout ─────────────────
-	// A refresh fetch that HANGS at the moment reconnect fires would, without a
-	// timeout, leave the connection with no socket and no reconnect timer — wedged
-	// forever (a later subscribe() joining it never settles `established`). The
-	// per-call timeout turns the hang into a per-channel rejection that feeds the
-	// all-failed → backoff path, so MAX_RECONNECT bounds it and the conn is never
-	// left 1-socket-forever-pending.
+	// Without a timeout, a hung refresh leaves the connection with no socket and no reconnect timer, and a later
+	// subscribe() joining it never settles `established`.
 	it('a never-settling refresh is bounded by REFRESH_TIMEOUT_MS and does not wedge the connection', async () => {
 		const refresh = mock.fn(() => new Promise<never>(() => {}));
 		const client = hydrateClient();
@@ -1442,10 +1382,7 @@ describe('Mock (local-dev) middleware: token refresh on reconnect', () => {
 		assert.strictEqual(refresh.mock.callCount(), 2, 'refresh is retried on the next backoff tick (no crash, no stale-token socket)');
 	});
 
-	// PR3 guard #3 (BLOCKING, mock): a reset landing while refresh() is in flight
-	// must not let the continuation resurrect a fresh pooled entry via
-	// openMockSocket → getOrCreateConnection (tornDown unset), which would re-arm
-	// timers and hang `node --test` — the exact leak PR1's teardown guard fixed.
+	// A resurrected pooled entry would re-arm timers and hang `node --test`.
 	it('reset during a pending refresh does not open a socket (mock)', async () => {
 		type MockFreshDescriptor = { __blocks: 'realtime/channel'; channel: string; wsUrl: string; token: string };
 		let resolveRefresh: (d: MockFreshDescriptor) => void = () => {};
@@ -1564,14 +1501,9 @@ describe('Mock (local-dev) middleware: token refresh on reconnect', () => {
 		assert.strictEqual(resubs[0].token, 'fresh-A', 'A re-mints its OWN fresh token — not its stale one');
 	});
 
-	// ── PR #503 BLOCKING B3 (mock mirror): refresh-failure pool-ownership guard ──
-	// A refresh that settles on a torn-down conn must not fire disconnect('error')
-	// or scheduleReconnect against whatever LIVE conn has since taken over the same
-	// wsUrl key. The mock keeps a conn pooled across unsubscribe, so the key can only
-	// be re-owned by a different conn via __resetConnectionsForTest + a new subscribe —
-	// the mock analogue of the AWS "unsub A → sub B on the same wsUrl" eviction repro.
-	// Without the identity guard the stale refresh would bump the live conn's
-	// reconnectAttempts, arm a reconnect (3rd socket) and fan a spurious error at it.
+	// The mock keeps a conn pooled across unsubscribe, so a different conn can only take over the wsUrl key through
+	// __resetConnectionsForTest and a new subscribe. The stale refresh must not bump the live conn's
+	// reconnectAttempts, arm a reconnect (3rd socket) or report an error on it.
 	it('a refresh settling on a torn-down conn does not corrupt the live connection on the same wsUrl (mock)', async () => {
 		type MockFresh = { __blocks: 'realtime/channel'; channel: string; wsUrl: string; token: string };
 		let rejectRefresh: () => void = () => {};

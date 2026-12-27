@@ -63,8 +63,6 @@ beforeEach(() => {
 	setupTestFixtures();
 });
 
-// ── sourceFormat ───────────────────────────────────────────────────────────
-
 describe('sourceFormat', () => {
 	test("'relative' returns the same document path the default does (the mock never has a bucket)", async () => {
 		const plain = new KnowledgeBase({ id: 'test' }, 'kb', { source: 'test-knowledge-tmp' });
@@ -85,8 +83,6 @@ describe('sourceFormat', () => {
 	});
 });
 
-// ── Basic retrieve ─────────────────────────────────────────────────────────
-
 test('retrieve returns results matching query terms', async () => {
 	const kb = new KnowledgeBase({ id: 'test' }, 'kb', { source: 'test-knowledge-tmp' });
 	const results = await kb.retrieve('password reset');
@@ -106,8 +102,6 @@ test('retrieve returns results for billing query', async () => {
 	);
 });
 
-// ── Score ordering ─────────────────────────────────────────────────────────
-
 test('results are sorted by score descending', async () => {
 	const kb = new KnowledgeBase({ id: 'test' }, 'kb', { source: 'test-knowledge-tmp' });
 	const results = await kb.retrieve('API authentication token');
@@ -120,8 +114,6 @@ test('results are sorted by score descending', async () => {
 		);
 	}
 });
-
-// ── maxResults ─────────────────────────────────────────────────────────────
 
 test('maxResults limits number of returned results', async () => {
 	const kb = new KnowledgeBase({ id: 'test' }, 'kb', { source: 'test-knowledge-tmp' });
@@ -152,16 +144,12 @@ test('rejects a fractional or non-finite maxResults with ValidationError (parity
 	}
 });
 
-// ── Empty results ──────────────────────────────────────────────────────────
-
 test('unrelated query returns empty array', async () => {
 	const kb = new KnowledgeBase({ id: 'test' }, 'kb', { source: 'test-knowledge-tmp' });
 	const results = await kb.retrieve('xyzzy quantum entanglement supercalifragilistic');
 
 	assert.strictEqual(results.length, 0, 'should return no results');
 });
-
-// ── Subfolder → folder metadata ────────────────────────────────────────────
 
 test('faq files get folder metadata "faq"', async () => {
 	const kb = new KnowledgeBase({ id: 'test' }, 'kb', { source: 'test-knowledge-tmp' });
@@ -193,8 +181,6 @@ test('root-level files have no folder metadata', async () => {
 	assert.ok(rootResult, 'should have result from root file');
 	assert.strictEqual(rootResult.metadata.folder, undefined, 'root file should have no folder metadata');
 });
-
-// ── Metadata filter ────────────────────────────────────────────────────────
 
 test('metadata filter restricts results to matching folder', async () => {
 	const kb = new KnowledgeBase({ id: 'test' }, 'kb', { source: 'test-knowledge-tmp' });
@@ -261,8 +247,6 @@ test('a null, empty or malformed filter is rejected with ValidationError instead
 	}
 });
 
-// ── RetrieveResult shape ───────────────────────────────────────────────────
-
 test('RetrieveResult has all required fields with correct types', async () => {
 	const kb = new KnowledgeBase({ id: 'test' }, 'kb', { source: 'test-knowledge-tmp' });
 	const results = await kb.retrieve('password');
@@ -278,8 +262,6 @@ test('RetrieveResult has all required fields with correct types', async () => {
 	assert.strictEqual(typeof r.metadata, 'object', 'metadata should be object');
 	assert.ok(r.metadata !== null, 'metadata should not be null');
 });
-
-// ── Persistence ────────────────────────────────────────────────────────────
 
 test('second instance reuses chunks.json cache when the source is unchanged', async () => {
 	const kb1 = new KnowledgeBase({ id: 'test' }, 'persist', { source: 'test-knowledge-tmp' });
@@ -305,8 +287,6 @@ test('second instance reuses chunks.json cache when the source is unchanged', as
 	);
 });
 
-// ── S3 URI source ──────────────────────────────────────────────────────────
-
 test('S3 URI source throws InvalidSource with actionable message', async () => {
 	const kb = new KnowledgeBase({ id: 'test' }, 's3kb', {
 		source: 's3://my-docs-bucket/prefix/',
@@ -321,8 +301,6 @@ test('S3 URI source throws InvalidSource with actionable message', async () => {
 		},
 	);
 });
-
-// ── Validation ─────────────────────────────────────────────────────────────
 
 test('empty query throws ValidationError', async () => {
 	const kb = new KnowledgeBase({ id: 'test' }, 'kb', { source: 'test-knowledge-tmp' });
@@ -350,8 +328,6 @@ test('non-string runtime query throws ValidationError', async () => {
 	}
 });
 
-// ── Unsupported file types ─────────────────────────────────────────────────
-
 test('unsupported file types are skipped without error', async () => {
 	// Add an unsupported binary file to the test knowledge dir
 	writeFileSync(join(TEST_KNOWLEDGE, 'image.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
@@ -366,8 +342,6 @@ test('unsupported file types are skipped without error', async () => {
 		'should not include unsupported file results',
 	);
 });
-
-// ── Invalid source ─────────────────────────────────────────────────────────
 
 test('missing source folder throws InvalidSource', async () => {
 	const kb = new KnowledgeBase({ id: 'test' }, 'kb', { source: 'nonexistent-folder-xyz' });
@@ -384,8 +358,6 @@ test('fullId generation matches scope pattern', () => {
 	assert.strictEqual(kb.fullId, 'myapp-docs');
 });
 
-// ── Empty source folder ────────────────────────────────────────────────────
-
 test('empty source folder returns empty results', async () => {
 	const emptyDir = join(process.cwd(), 'test-empty-knowledge-tmp');
 	if (existsSync(emptyDir)) rmSync(emptyDir, { recursive: true, force: true });
@@ -399,8 +371,6 @@ test('empty source folder returns empty results', async () => {
 		rmSync(emptyDir, { recursive: true, force: true });
 	}
 });
-
-// ── Folder with only unsupported files ─────────────────────────────────────
 
 test('folder with only unsupported files returns empty results', async () => {
 	const unsupportedDir = join(process.cwd(), 'test-unsupported-knowledge-tmp');
@@ -418,8 +388,6 @@ test('folder with only unsupported files returns empty results', async () => {
 		rmSync(unsupportedDir, { recursive: true, force: true });
 	}
 });
-
-// ── Short paragraphs filtered ──────────────────────────────────────────────
 
 test('short paragraphs under 20 chars are filtered out', async () => {
 	const shortDir = join(process.cwd(), 'test-short-knowledge-tmp');
@@ -441,8 +409,6 @@ test('short paragraphs under 20 chars are filtered out', async () => {
 		rmSync(shortDir, { recursive: true, force: true });
 	}
 });
-
-// ── Multiple metadata filters (AND semantics) ─────────────────────────────
 
 test('multiple metadata filters use AND semantics', async () => {
 	const kb = new KnowledgeBase({ id: 'test' }, 'andfilt', { source: 'test-knowledge-tmp' });
@@ -473,8 +439,6 @@ test('maxResults clamped to maximum 100', async () => {
 	assert.ok(results.length <= 100);
 });
 
-// ── Concurrent retrieve calls ──────────────────────────────────────────────
-
 test('concurrent retrieve calls work correctly', async () => {
 	const kb = new KnowledgeBase({ id: 'test' }, 'concurrent', { source: 'test-knowledge-tmp' });
 	const [r1, r2, r3] = await Promise.all([kb.retrieve('password'), kb.retrieve('billing'), kb.retrieve('API')]);
@@ -482,8 +446,6 @@ test('concurrent retrieve calls work correctly', async () => {
 	assert.ok(r2.length > 0, 'billing query should return results');
 	assert.ok(r3.length > 0, 'API query should return results');
 });
-
-// ── Cache corruption recovery ──────────────────────────────────────────────
 
 test('rebuilds index when cache is corrupted', async () => {
 	const kb = new KnowledgeBase({ id: 'test' }, 'corrupt-test', { source: 'test-knowledge-tmp' });
@@ -498,8 +460,6 @@ test('rebuilds index when cache is corrupted', async () => {
 	const results = await kb2.retrieve('password');
 	assert.ok(results.length > 0, 'Should recover from corrupt cache and return results');
 });
-
-// ── Customer-provided .metadata.json sidecar ───────────────────────────────
 
 test('customer-provided metadata.json is used instead of auto-generated folder', async () => {
 	const kb = new KnowledgeBase({ id: 'test' }, 'custmeta', { source: 'test-knowledge-tmp' });

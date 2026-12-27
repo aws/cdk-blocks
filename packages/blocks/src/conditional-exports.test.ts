@@ -323,8 +323,7 @@ test('bb-* discovery floor', () => {
 // `*Errors` constant the default entry has, with the same values: a frontend
 // typechecks against the default entry's `.d.ts`, so a missing key is `undefined`
 // at runtime and the match silently fails. Re-export them from `errors.js` rather
-// than copying literals. The rest of a BB is server-side, so other exports are
-// not compared.
+// than copying literals. Other browser exports are compared by name only.
 //
 // A BB with error constants but no "browser" condition fails too: a frontend
 // import would resolve the server entry. Packages without an aws-runtime entry

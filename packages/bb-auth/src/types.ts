@@ -18,10 +18,6 @@ import type { AuthActionInput, AuthStateApi, AuthUser, BlocksAuth } from '@aws-c
 import type { ChildLogger } from '@aws-cdk-blocks/bb-logger';
 import type { ApiNamespaceOptions, BlocksContext, ScopeParent } from '@aws-cdk-blocks/core';
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Options
-// ─────────────────────────────────────────────────────────────────────────────
-
 /**
  * Options for the `Auth` Building Block.
  *
@@ -1764,11 +1760,7 @@ export interface BearerAuthOptions {
 	clientIds?: readonly string[];
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Options-literal projections
-// ─────────────────────────────────────────────────────────────────────────────
-//
-// These project `O` (the options literal captured by `Auth<const O>`) into the
+// The types below project `O` (the options literal captured by `Auth<const O>`) into the
 // narrow unions individual methods accept. Each falls back to a wide type when
 // `O` is the wide `AuthOptions` (or was widened by a `: AuthOptions` variable),
 // so `Auth` with no type argument stays a supertype of every configured
@@ -1876,10 +1868,6 @@ export type ReadAttrOf<O extends AuthOptions> = O extends { users: { attributes:
 	? StandardUserAttributeKey | `custom:${CustomAttrNames<O>}`
 	: string;
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Mode gates
-// ─────────────────────────────────────────────────────────────────────────────
-//
 // A gated method takes a trailing rest parameter typed by a gate. When the mode
 // is enabled the gate resolves to the method's ordinary trailing parameters, so
 // the method reads and calls normally. When it is disabled the gate resolves to
@@ -2383,10 +2371,6 @@ export interface OidcClientApiOf<O extends AuthOptions> {
 	getClient(): Promise<OidcClientHandle<ProviderIdOf<O>>>;
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Users and sessions
-// ─────────────────────────────────────────────────────────────────────────────
-
 /**
  * The signed-in user, as returned by `requireAuth`, `requireRole`,
  * `getCurrentUser` and a completed `signIn`.
@@ -2528,10 +2512,6 @@ export interface RequireAuthOptions {
 	fresh?: boolean;
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Deny-by-default API namespaces (`protect`)
-// ─────────────────────────────────────────────────────────────────────────────
-
 /**
  * The method map an API handler returns: the same shape an `ApiNamespace`
  * handler returns (`{ async listNotes() { … }, … }`).
@@ -2619,10 +2599,6 @@ export interface SignInUrlOptions {
 	/** Opaque application state, returned unchanged after the redirect. */
 	state?: string;
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Email + password results
-// ─────────────────────────────────────────────────────────────────────────────
 
 /** Where a verification code was sent. */
 export interface CodeDeliveryDetails {
@@ -2732,10 +2708,6 @@ export interface CompletePasskeyRegistrationResult {
 	/** Server-assigned credential identifier, base64url-encoded. */
 	credentialId: string;
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// User attributes, MFA, devices
-// ─────────────────────────────────────────────────────────────────────────────
 
 /**
  * Per-attribute result of {@link AuthShape.updateUserAttributes}. Changing a
@@ -2851,10 +2823,6 @@ export interface DeviceRecord {
 	lastAuthenticatedDate?: string;
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Local development (mock runtime only)
-// ─────────────────────────────────────────────────────────────────────────────
-
 /** Which flow a locally generated verification code belongs to. */
 export type CodeDeliveryPurpose = 'signUp' | 'resetPassword' | 'mfa' | 'attribute';
 
@@ -2931,23 +2899,6 @@ export interface BuiltinAuthMockOptions extends BuiltinAuthOptions {
 	/** @deprecated The mock-only `totpVerification` needs `store: 'cognito'`: a `'builtin'` block has no MFA. */
 	totpVerification?: ERROR_needs_store_cognito<'totpVerification'>;
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Admin surface (opt-in `auth.admin` handle)
-// ─────────────────────────────────────────────────────────────────────────────
-//
-// The server-side admin operations (group membership + user lifecycle) live on
-// an opt-in handle, `auth.admin`, rather than a separate class/package. The
-// handle is gated by the `admin` options object so:
-//
-//   - a pool that never opts in gets NO `Admin*` IAM grant (least privilege),
-//     and `auth.admin` is a compile error whose message names the fix;
-//   - `admin.actions` scopes the IAM grant (CDK) to just the group or just the
-//     lifecycle actions.
-//
-// Group names on the admin methods narrow via `GroupOf<O>`, mirroring the
-// literal-tuple projection style of `GroupOf` / `MfaTypeOf` above. Carried over
-// from `AuthCognito`.
 
 /**
  * Whether options `O` grant admin action group `A`. An omitted
@@ -3524,10 +3475,6 @@ export interface ResetPasswordResult {
 	};
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// The class shape
-// ─────────────────────────────────────────────────────────────────────────────
-
 /**
  * The public instance surface of `Auth<O>`, implemented by every entry point.
  *
@@ -3549,8 +3496,6 @@ export interface ResetPasswordResult {
  * `setUpTotp` / `verifyTotpSetup` / `updateMfaPreference`.
  */
 export interface AuthShape<O extends AuthOptions = AuthOptions> extends BlocksAuth {
-	// ── Session & identity — every configuration ────────────────────────────
-
 	/**
 	 * Require a signed-in user, or throw 401.
 	 *
@@ -3631,8 +3576,6 @@ export interface AuthShape<O extends AuthOptions = AuthOptions> extends BlocksAu
 		options?: ProtectOptions<O>,
 	): ProtectedApi<P & M>;
 
-	// ── Federated sign-in ───────────────────────────────────────────────────
-
 	/**
 	 * Build the IdP authorize URL for `provider`. *Federated.* Most apps never
 	 * call this — the `signIn:<id>` action in `getAuthState()` carries the URL.
@@ -3686,8 +3629,6 @@ export interface AuthShape<O extends AuthOptions = AuthOptions> extends BlocksAu
 		context: BlocksContext,
 		...ERROR_no_verified_provider_is_configured: VerifiedGate<O>
 	): Promise<AuthenticatedUser<O>>;
-
-	// ── Email + password ────────────────────────────────────────────────────
 
 	/** Register a user. An emailed confirmation code follows. *Email + password.* */
 	signUp(
@@ -3786,8 +3727,6 @@ export interface AuthShape<O extends AuthOptions = AuthOptions> extends BlocksAu
 		...ERROR_emailPassword_is_disabled_on_this_Auth_instance: PasswordGate<O>
 	): Promise<void>;
 
-	// ── User attributes & account — every configuration ─────────────────────
-
 	/**
 	 * Read the signed-in user's attributes directly from the user pool
 	 * (Cognito `GetUser`). Costs one extra call per invocation but always
@@ -3847,8 +3786,6 @@ export interface AuthShape<O extends AuthOptions = AuthOptions> extends BlocksAu
 	 * @throws {ApiError} 400 `InvalidParameterException` for a directly federated user (no pool record to delete).
 	 */
 	deleteUser(context: BlocksContext): Promise<void>;
-
-	// ── MFA — email + password, `mfa` on ────────────────────────────────────
 
 	/**
 	 * Start authenticator-app (TOTP) enrolment for the signed-in user: returns
@@ -3914,8 +3851,6 @@ export interface AuthShape<O extends AuthOptions = AuthOptions> extends BlocksAu
 		...ERROR_mfa_is_off_on_this_Auth_instance: MfaGate<O>
 	): Promise<MfaPreference<O>>;
 
-	// ── Devices — email + password ──────────────────────────────────────────
-
 	/**
 	 * The signed-in user's remembered devices (Cognito `ListDevices`), paged
 	 * lazily. *Email + password.*
@@ -3951,8 +3886,6 @@ export interface AuthShape<O extends AuthOptions = AuthOptions> extends BlocksAu
 		deviceKey: string,
 		...ERROR_emailPassword_is_disabled_on_this_Auth_instance: PasswordGate<O>
 	): Promise<void>;
-
-	// ── Passkeys — email + password, `passkeys` set ─────────────────────────
 
 	/**
 	 * Begin a passkey enrolment. The signed-in user proves session ownership
@@ -4003,8 +3936,6 @@ export interface AuthShape<O extends AuthOptions = AuthOptions> extends BlocksAu
 		...ERROR_passkeys_are_not_enabled_on_this_Auth_instance: PasskeyGate<O>
 	): Promise<void>;
 
-	// ── Admin — opt-in ──────────────────────────────────────────────────────
-
 	/**
 	 * Opt-in server-side admin surface (group membership + user lifecycle).
 	 *
@@ -4029,10 +3960,6 @@ export interface AuthShape<O extends AuthOptions = AuthOptions> extends BlocksAu
 	 */
 	readonly admin: AdminGetterOf<O>;
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Browser redirect client (`@aws-cdk-blocks/bb-auth/browser-client`)
-// ─────────────────────────────────────────────────────────────────────────────
 
 /**
  * The signed-in user as a browser sees it: the same fields `getAuthState()`

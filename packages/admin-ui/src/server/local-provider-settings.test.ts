@@ -70,9 +70,8 @@ const DISCOVERY: BlocksResult = {
 
 /**
  * The deployed template, carrying the parameter paths in the STACK-PREFIXED
- * form a real deploy produces. An earlier version of this fixture used the bare
- * `/shop-flag`, which is the mock's shape, and that is precisely what hid a bug
- * where every deployed setting read as absent.
+ * form a real deploy produces. The bare `/shop-flag` is the mock's shape, and would
+ * hide every deployed setting reading as absent.
  */
 const TEMPLATE: RawTemplate = {
 	Resources: {

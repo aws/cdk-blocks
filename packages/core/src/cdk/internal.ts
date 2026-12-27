@@ -6,24 +6,14 @@
  * intentionally NOT part of the public API (`@aws-cdk-blocks/core` /
  * `@aws-cdk-blocks/core/cdk`).
  *
- * The compute abstraction lives behind this path while it has no public,
- * customer-facing surface. Importing from here is a signal that you are inside
- * the framework or a test, not a customer.
+ * Importing from here is a signal that you are inside the framework or a test,
+ * not a customer. Everything here is unstable: no backward-compatibility guarantee.
  *
- * Planned removal: once a customer can assign a compute and have it actually
- * take effect — i.e. `this.compute` resolution and request routing to the
- * chosen compute both exist, plus a synth-time guard that rejects an assignment
- * with no route — the COMPUTE exports move to the public CDK entry point
- * (`@aws-cdk-blocks/core/cdk`, re-exported from `index.cdk.ts`). It must NOT be made
- * public before then: a compute a customer can declare but that is silently
- * ignored is a worse experience than not having the feature. Until that flip,
- * treat everything here as unstable — no backward-compatibility guarantee.
- *
- * Not everything here is temporary: this file also holds permanently-internal
- * framework seams (e.g. the shared DynamoDB protection resolver) that are NOT
- * destined for the public barrel. The compute flip moves only the compute
- * exports; the permanently-internal seams stay here, and the file is deleted
- * only once nothing permanently-internal remains.
+ * `Compute` and the compute option types are public (`aws-cdk-blocks`), but the
+ * framework side of the abstraction (`ComputeBase`, `ComputeProvider`,
+ * `getComputes`, `DefaultComputeFactory`) is exported only here. This file also
+ * holds permanently-internal framework seams (e.g. the shared DynamoDB protection
+ * resolver) that are NOT destined for the public barrel.
  *
  * @internal
  */
@@ -63,10 +53,10 @@ export {
 	initializeVpc,
 	isVpcInitialized,
 } from './vpc.js';
+export { registerSharedConfig } from './config-registry.js';
 // Resolve the owning backend root (BlocksStack/BlocksBackend), so a container
 // compute can create the shared VPC + ECS cluster once per backend at a fixed id
 // rather than once per compute or per stack.
-export { registerSharedConfig } from './config-registry.js';
 export { getBlocksRoot, getOrCreateOnRoot } from './root-registry.js';
 
 // Shared DynamoDB protection resolver for the CDK Blocks-provisioned DynamoDB
@@ -116,7 +106,7 @@ export {
 // bb-kv-store) or carry no official bbName at synth (the
 // `DatabaseCluster` of bb-database).
 export { markAddedChildrenBlocksOwned, markBlocksOwned } from './blocks-roles.js';
-// The service-agnostic half of the above: the `encryption` option parser, also
+// The `encryption` option parser that `resolveDynamoDbProtection` builds on, also
 // used by bb-file-bucket (S3) so every CDK Blocks storage resource accepts the same
 // `'aws-managed' | 'customer-managed' | fromKmsKey(arn)` values.
 export {

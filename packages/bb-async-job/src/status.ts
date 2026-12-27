@@ -22,11 +22,7 @@ const DEFAULT_POLL_INTERVAL_MS = 250;
 const MAX_CAS_ATTEMPTS = 5;
 const CAS_BACKOFF_MS = 20;
 
-/**
- * How many `queued` writes {@link JobStatusTracker.recordQueuedBatch} issues in
- * parallel per group. Mirrors DynamoDB's `BatchWriteItem` limit of 25 so a large
- * `submitBatch` fan-out does not fire an unbounded number of writes at once.
- */
+/** Parallel writes per `recordQueuedBatch` group; mirrors DynamoDB's `BatchWriteItem` limit of 25. */
 const STATUS_WRITE_GROUP = 25;
 
 /** Stored shape: the public record plus bookkeeping the caller never sees. */

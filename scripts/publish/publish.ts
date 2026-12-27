@@ -20,8 +20,6 @@ const REGISTRY_PREFIX = "registry/";
 const ROOT = resolve(import.meta.dirname, "../..");
 const PACKAGES_DIR = join(ROOT, "packages");
 
-// ── Package discovery ──────────────────────────────────────────────
-
 async function discoverPackages(): Promise<PackageInfo[]> {
 	const entries = await readdir(PACKAGES_DIR, { withFileTypes: true });
 	const packages: PackageInfo[] = [];
@@ -77,8 +75,6 @@ async function discoverTemplatePackageJsons(): Promise<string[]> {
 	return paths;
 }
 
-// ── Topological sort ───────────────────────────────────────────────
-
 function topoSort(packages: PackageInfo[]): PackageInfo[] {
 	const byName = new Map(packages.map((p) => [p.name, p]));
 	const visited = new Set<string>();
@@ -99,8 +95,6 @@ function topoSort(packages: PackageInfo[]): PackageInfo[] {
 	for (const pkg of packages) visit(pkg);
 	return sorted;
 }
-
-// ── Pack + hash ────────────────────────────────────────────────────
 
 async function packPackage(pkg: PackageInfo): Promise<PackResult> {
 	// npm >= 10 forwards lifecycle-script (prepack) stdout into `npm pack`'s stdout,
@@ -151,13 +145,9 @@ async function packPackage(pkg: PackageInfo): Promise<PackResult> {
 	};
 }
 
-// ── Cleanup ────────────────────────────────────────────────────────
-
 async function cleanupTarballs(results: PackResult[]): Promise<void> {
 	await Promise.allSettled(results.map((r) => unlink(r.tarballPath)));
 }
-
-// ── Branch name sanitization ───────────────────────────────────────
 
 /**
  * Sanitize a git branch name for use in npm dist-tags and semver pre-release identifiers.
@@ -176,8 +166,6 @@ function sanitizeBranchName(branch: string): string {
 		.slice(0, 50);
 	return sanitized || "branch";
 }
-
-// ── CLI arg parsing ────────────────────────────────────────────────
 
 interface ParsedArgs {
 	distTag: string;
@@ -211,8 +199,6 @@ function parseArgs(): ParsedArgs {
 
 	return { distTag: "latest", canaryVersion: null, packOnlyDir: null };
 }
-
-// ── Publish orchestrator ───────────────────────────────────────────
 
 async function publish(publisher: Publisher | null, distTag: string, canaryVersion: string | null, packOnlyDir: string | null) {
 	console.log("Discovering packages...");
@@ -314,7 +300,6 @@ async function publish(publisher: Publisher | null, distTag: string, canaryVersi
 		}
 	}
 
-	// Pack each package
 	console.log("\nPacking packages...");
 	const results: PackResult[] = [];
 	try {
@@ -347,7 +332,6 @@ async function publish(publisher: Publisher | null, distTag: string, canaryVersi
 	}
 	if (!publisher) throw new Error("publisher is required unless --pack-only is set");
 
-	// Upload tarballs (atomic strategy)
 	// ── Version-exists guard ───────────────────────────────────
 	// Check metadata for each package. If the version already exists:
 	//   - Compare the integrity hash in metadata against the newly packed tarball
@@ -405,10 +389,8 @@ async function publish(publisher: Publisher | null, distTag: string, canaryVersi
 	);
 	await publisher.upload(tarballFiles);
 
-	// Clean up local .tgz files left by npm pack
 	await cleanupTarballs(results);
 
-	// Generate and upload metadata
 	console.log("Generating registry metadata...");
 	const baseUrl = publisher.getBaseUrl();
 	const metadataFiles = [];
@@ -427,17 +409,14 @@ async function publish(publisher: Publisher | null, distTag: string, canaryVersi
 
 	await publisher.upload(metadataFiles);
 
-	// Cache invalidation
 	const invalidationPaths = metadataFiles.map((f) => `/${f.key}`);
 	await publisher.invalidateCache(invalidationPaths);
 
-	// Summary
 	console.log("\n✓ Published successfully:");
 	for (const r of toUpload) {
 		console.log(`  ${r.packageName}@${r.version}`);
 	}
 
-	// Write manifest
 	const manifest = {
 		publishedAt: new Date().toISOString(),
 		distTag,
@@ -455,8 +434,6 @@ async function publish(publisher: Publisher | null, distTag: string, canaryVersi
 
 	return manifest;
 }
-
-// ── CLI entry point ────────────────────────────────────────────────
 
 const { distTag, canaryVersion, packOnlyDir } = parseArgs();
 
@@ -491,7 +468,6 @@ console.log(`AWS CDK Blocks Publish — ${modeLabel} (dist-tag: ${distTag})\n`);
 
 const manifest = await publish(publisher, distTag, canaryVersion, packOnlyDir);
 
-// Write manifest
 const manifestDir = packOnlyDir ?? (mode === "s3" ? ROOT : localRegistryDir(ROOT));
 await mkdir(manifestDir, { recursive: true });
 const manifestPath = join(manifestDir, "publish-manifest.json");

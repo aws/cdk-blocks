@@ -5,8 +5,6 @@ import { test } from 'node:test';
 import assert from 'node:assert';
 import { buildIndex, search } from './tfidf.js';
 
-// ── Exact match ranking ────────────────────────────────────────────────────
-
 test('most relevant document ranks first', () => {
 	const docs = [
 		'The cat sat on the mat near the window',
@@ -33,8 +31,6 @@ test('query matching multiple docs returns them ranked', () => {
 	assert.ok(results[0].score >= results[1].score, 'sorted descending by score');
 });
 
-// ── Unrelated query ────────────────────────────────────────────────────────
-
 test('unrelated query returns empty results', () => {
 	const docs = [
 		'The cat sat on the mat',
@@ -45,8 +41,6 @@ test('unrelated query returns empty results', () => {
 
 	assert.strictEqual(results.length, 0, 'no docs should match');
 });
-
-// ── Score normalization ────────────────────────────────────────────────────
 
 test('all scores are in [0, 1] range', () => {
 	const docs = [
@@ -64,8 +58,6 @@ test('all scores are in [0, 1] range', () => {
 	assert.ok(results.some(r => r.score === 1), 'top result should have score 1.0');
 });
 
-// ── maxResults ─────────────────────────────────────────────────────────────
-
 test('maxResults limits output size', () => {
 	const docs = [
 		'alpha beta gamma delta',
@@ -79,16 +71,12 @@ test('maxResults limits output size', () => {
 	assert.strictEqual(results.length, 2, 'should return at most 2');
 });
 
-// ── Empty corpus ───────────────────────────────────────────────────────────
-
 test('empty corpus returns empty results', () => {
 	const index = buildIndex([]);
 	const results = search(index, 'anything', 5);
 
 	assert.strictEqual(results.length, 0);
 });
-
-// ── Empty query ────────────────────────────────────────────────────────────
 
 test('empty query returns empty results', () => {
 	const docs = ['some document content'];
@@ -106,8 +94,6 @@ test('whitespace-only query returns empty results', () => {
 	assert.strictEqual(results.length, 0);
 });
 
-// ── Single-char tokens dropped ─────────────────────────────────────────────
-
 test('single-char tokens are dropped during tokenization', () => {
 	const docs = ['ab cd ef gh'];
 	const index = buildIndex(docs);
@@ -118,8 +104,6 @@ test('single-char tokens are dropped during tokenization', () => {
 	const resultsBad = search(index, 'a b c', 5);
 	assert.strictEqual(resultsBad.length, 0, 'single-char tokens should not match');
 });
-
-// ── IDF weighting ──────────────────────────────────────────────────────────
 
 test('rare terms boost relevance over common terms', () => {
 	const docs = [
@@ -133,8 +117,6 @@ test('rare terms boost relevance over common terms', () => {
 	assert.strictEqual(results.length, 1, 'only one doc has unicorn');
 	assert.strictEqual(results[0].docIndex, 0);
 });
-
-// ── Single document corpus ─────────────────────────────────────────────────
 
 test('single document corpus returns that document on match', () => {
 	const index = buildIndex(['The quick brown fox jumps over the lazy dog']);
@@ -152,8 +134,6 @@ test('single document corpus returns empty on no match', () => {
 	assert.strictEqual(results.length, 0);
 });
 
-// ── Empty string document ──────────────────────────────────────────────────
-
 test('empty string document handled gracefully', () => {
 	const index = buildIndex(['', 'actual content here with words']);
 	const results = search(index, 'content words', 5);
@@ -168,8 +148,6 @@ test('corpus of only empty strings returns empty results', () => {
 
 	assert.strictEqual(results.length, 0);
 });
-
-// ── maxResults=0 ───────────────────────────────────────────────────────────
 
 test('maxResults=0 returns empty array', () => {
 	const docs = ['alpha beta gamma', 'alpha delta epsilon'];
@@ -189,8 +167,6 @@ test('query with only single-char tokens returns empty', () => {
 	assert.strictEqual(results.length, 0, 'single-char tokens are filtered by tokenizer');
 });
 
-// ── Unicode handling ───────────────────────────────────────────────────────
-
 test('handles unicode characters gracefully', () => {
 	const index = buildIndex(['café résumé naïve', 'coffee resume naive']);
 	const results = search(index, 'café', 5);
@@ -209,8 +185,6 @@ test('accent-insensitive matching: unaccented query matches accented document', 
 	assert.ok(results.length > 0, 'unaccented query should match the accented document');
 	assert.strictEqual(results[0].docIndex, 0, 'the accented document should rank first');
 });
-
-// ── Single-character CJK ───────────────────────────────────────────────────
 
 test('single-character CJK string is searchable', () => {
 	// A lone CJK character produces no bigram; the unigram fallback keeps it

@@ -6,11 +6,8 @@ import { fromIni } from '@aws-sdk/credential-providers';
 /**
  * One place that decides which AWS identity and region every SDK client uses.
  *
- * Before this module the dashboard read `AWS_PROFILE` only to *display* it and
- * handed every client an empty config, so a `--profile` flag would have been a
- * lie: the SDK's ambient chain decided, and the reported profile could differ
- * from the credentials actually used. Now the profile is resolved to an explicit
- * `fromIni` provider, which is also what makes `awsContext.profile` truthful.
+ * The profile is resolved to an explicit `fromIni` provider, not left to the SDK's
+ * ambient chain, so `awsContext.profile` names the credentials actually used.
  *
  * The dashboard's own variables win over the ambient ones so a `--profile` on
  * the command line beats a stale `AWS_PROFILE` in the developer's shell.

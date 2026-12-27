@@ -225,12 +225,9 @@ updates:
         update-types: ["version-update:semver-minor"]
       - dependency-name: "org.jetbrains.kotlinx:atomicfu"
         update-types: ["version-update:semver-minor"]
-      # Capped below their current heads in libs.versions.toml: the next minor of
-      # each is built with Kotlin 2.3+, whose metadata/klib ABI the SDK's Kotlin
-      # 2.2 toolchain can't read (see
-      # native/kotlin/.changeset/kotlin-ktor-serialization-bump.md). Hold the
-      # minors so the weekly run stops re-proposing the heads this PR had to cap;
-      # take them with a Kotlin 2.3+ toolchain migration. Patches still arrive.
+      # The next minor of each is built with Kotlin 2.3+, whose metadata/klib ABI the
+      # SDK's Kotlin 2.2 toolchain can't read. Take them with a Kotlin 2.3+ toolchain
+      # migration. Patches still arrive.
       - dependency-name: "io.ktor:*"
         update-types: ["version-update:semver-minor"]
       - dependency-name: "org.jetbrains.kotlinx:kotlinx-serialization-json"

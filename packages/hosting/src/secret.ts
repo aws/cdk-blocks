@@ -16,9 +16,6 @@
  * CLI; it never appears in source, the CloudFormation template, or the browser.
  * At runtime the app reads it with `getSecret('KEY')` / `getConfig('KEY')`.
  *
- * The developer never picks a *store* — it is implied by the function called.
- * This is the "two intent functions" model (I1, Approach B).
- *
  * This module is **framework-neutral and dependency-free** (no CDK, no AWS SDK,
  * no `@aws-cdk-blocks/*`), so any consumer — the `Hosting` construct, a plain
  * framework app, or `@aws-cdk-blocks/pipeline` — imports the same markers.
@@ -168,20 +165,9 @@ export function isManagedValue(v: unknown): v is ManagedValue {
 
 // ── JSON transport codec ─────────────────────────────────────────────────────
 //
-// A marker is branded with a `Symbol` and may carry a non-serializable `schema`,
-// so it does NOT survive `JSON.stringify`/`JSON.parse`: the symbol brand is
-// dropped and `isManagedValue()` then returns false on the far side. Any consumer
-// that carries a config object containing markers across a JSON boundary — e.g. an
-// orchestrator that serializes per-stage config into a build environment variable
-// and reads it back in a later phase — needs a lossless round-trip. This codec
-// provides one: markers encode to a tagged plain object and decode back into real
-// branded markers.
-//
-// The wire form is *versioned* (a `v` field) and self-describing (a namespaced
-// tag), so producers and consumers on different package versions fail predictably
-// rather than silently misreading each other: `decodeManagedValue` throws a typed
-// `ManagedValueCodecError` on an unknown version/kind or a malformed value, and the
-// reviver leaves anything that is not an exact wire value untouched (never throws).
+// A marker's `Symbol` brand does not survive `JSON.stringify`/`JSON.parse`, so `isManagedValue()` returns false on
+// the far side. For consumers that carry markers across a JSON boundary, this codec encodes them to a tagged plain
+// object and decodes them back into branded markers.
 //
 // A marker's optional `schema` object is not serializable, so it is not transported.
 // What IS transported is the schema's *operational* consequence — a `json` bit — so
@@ -319,13 +305,8 @@ export function decodeManagedValue(v: unknown): ManagedValue {
 }
 
 /**
- * Sentinel Standard Schema attached to a marker revived from a wire value whose
- * `json` bit was set. The origin's real schema is not serializable and does not
- * cross the boundary, and the runtime getter never deep-validates (it is parse-only
- * — see `secret-runtime`'s `finalizeValue`). This passthrough therefore reproduces
- * exactly the operational effect of "a schema was declared": synth emits the
- * per-key JSON-parse flag, so the stored value is `JSON.parse`d on read as at the
- * origin. It is a valid, callable Standard Schema (returns its input unchanged).
+ * Passthrough schema for a marker revived with the `json` bit set: it makes synth emit the per-key JSON-parse flag.
+ * It never validates, and neither does the runtime getter (see `secret-runtime`'s `finalizeValue`).
  */
 const JSON_PASSTHROUGH_SCHEMA: StandardSchemaV1<unknown> = {
 	'~standard': {
@@ -361,8 +342,6 @@ export function managedValueReplacer(_key: string, value: unknown): unknown {
 export function managedValueReviver(_key: string, value: unknown): unknown {
 	return isManagedValueJSON(value) ? decodeManagedValue(value) : value;
 }
-
-// ── store path convention (single source of truth) ──────────────────────────
 
 /** Framework-neutral default prefix for **secrets** (Secrets Manager). */
 export const DEFAULT_SECRET_PARAMETER_PREFIX = '/hosting/secrets';
@@ -400,8 +379,6 @@ export function secretStoreLocator(key: string, opts: { prefix: string; store: S
 	const path = parameterName(key, prefix);
 	return opts.store === 'secrets-manager' ? path.replace(/^\//, '') : path;
 }
-
-// ── runtime env var naming (separate per kind) ──────────────────────────────
 
 /** Env var carrying a **secret**'s Secrets Manager locator to the compute runtime. */
 export function secretEnvVarName(key: string): string {

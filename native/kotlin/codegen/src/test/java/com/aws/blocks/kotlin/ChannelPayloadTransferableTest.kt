@@ -73,14 +73,12 @@ private fun Map<String, String>.shouldDeclareEveryReferencedSerializer() {
 }
 
 /**
- * A realtime channel decodes each message with a lambda over its payload type. That lambda
- * was always `BlocksJson.decodeFromJsonElement<Payload>(it)`, so a payload that is or holds a
- * transferable through lists and maps only (`RealtimeChannel<List<FileDownloadHandle>>`), which
- * a reified decode can't find a serializer for, threw on every message; and a payload holding an
- * `oidc/client` anywhere threw because plain `BlocksJson` can't bind it to a client.
- * Separately, an `oidc/client` reached only through a `$ref`'d schema's
- * `additionalProperties` wasn't seen, so the operation decoded with plain `BlocksJson` and wasn't
- * gated on a relay target.
+ * A realtime channel decodes each message with a lambda over its payload type. A payload that is or
+ * holds a transferable through lists and maps only (`RealtimeChannel<List<FileDownloadHandle>>`)
+ * needs explicit serializers, because a reified decode finds none for it; one holding an
+ * `oidc/client` anywhere needs the OIDC Json, because plain `BlocksJson` can't bind it to a client.
+ * An `oidc/client` reached only through a `$ref`'d schema's `additionalProperties` counts too: the
+ * operation decodes with the OIDC Json and is gated on a relay target.
  */
 class ChannelPayloadTransferableTest : FunSpec({
 

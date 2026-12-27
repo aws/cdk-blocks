@@ -6,20 +6,14 @@ name: PR Checks
 # finishes. The notes below on the trigger, the checkout and the concurrency
 # group hold for all four.
 #
-# Originally used pull_request_target so fork PRs get secrets and OIDC access.
-# Workflow YAML is always sourced from the default branch (main) with that
-# trigger, so checkout steps referenced the PR head SHA.
-#
-# Security: this is a private repo. Gate 1 (Settings → Actions → General)
+# Security: Gate 1 (Settings → Actions → General)
 # requires approval for fork PRs from users without write access.
 #
-# Switched to `pull_request` so PRs can test their own workflow changes.
 # On a PR, E2E jobs additionally check github.event.pull_request.head.repo.full_name
 # to skip for fork PRs (defense in depth — pull_request already blocks secrets).
 # In the merge queue they run for every PR, fork PRs included, with the e2e
 # environment: a PR joins the queue only once it is reviewed and approved, the
 # same point at which its code reaches main.
-# TODO: Verify with AppSec before making this repo public.
 #
 # With `pull_request`, GitHub reads this file from the PR's merge commit
 # (refs/pull/N/merge), and jobs check out that same commit (actions/checkout's
@@ -424,16 +418,14 @@ jobs:
       - name: Check no reference to the old hidden folder remains
         run: npm run check:dot-folder
 
-      # `.gitignore` negates test-apps/**/.cdk-blocks/** so each test app's
-      # committed config.json stays tracked. Asserted in a throwaway fixture, not
-      # also un-ignores the Building Block data now nested under it, which the
-      # flat `.bb-data/` rule used to keep out.
+      # The `.gitignore` negation that keeps each test app's config.json tracked also
+      # un-ignores the Building Block data nested under it. Asserted in a throwaway
+      # repo, because in this one the root `.cdk-blocks/` rule would answer first.
       - name: Check the consolidated data directory stays git-ignored
         run: npm run check:data-ignored
 
-      # The four mistakes this rename made more than once: a multi-segment path
-      # compared against a single path segment, a LEGACY constant holding the new
-      # name, and a reflow merging one documented command into the next.
+      # The four mistakes the folder rename made more than once, listed in
+      # scripts/dot-folder-guard.ts.
       - name: Check the rename traps
         run: npm run check:rename-traps
 

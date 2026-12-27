@@ -132,9 +132,7 @@ describe('Secret (mock)', () => {
 
 	test("generate:true seeds a value from Secrets Manager's default character set", async () => {
 		// Secrets Manager's generator defaults: 32 characters, upper and lower case
-		// letters, digits and punctuation, with at least one of each. A URL-safe
-		// value locally let code that skips encoding work in `npm run dev` and fail
-		// on AWS.
+		// letters, digits and punctuation, with at least one of each.
 		const punctuation = '!"#$%&\'()*+,-./:;<=>?@[\\]^_`{|}~';
 		const scope = freshScope();
 		const seenPunctuation = new Set<string>();
@@ -345,9 +343,7 @@ describe('Secret (mock)', () => {
 			assert.deepStrictEqual(parsed, { 'test-app-alpha': 'a', 'test-app-beta': 'b' });
 		});
 
-		// settings.json holds every setting and secret, and the sidecar holds every
-		// secret's history; reading a corrupt file as `{}` let the next put() drop
-		// all other keys. A corrupt file must throw and stay unchanged.
+		// These files hold every setting, secret and version history, so a corrupt one must never read as `{}`.
 		test('put() on a corrupt settings.json throws and leaves it unchanged', async () => {
 			const secret = writable(freshScope(), 'api-key');
 			mkdirSync(BB_DATA, { recursive: true });

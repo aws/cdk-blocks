@@ -65,12 +65,8 @@ const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
  *    `Aborted(OOM)`), which is exactly the case this retry exists for, so we
  *    match the `Aborted(` prefix rather than only the empty `Aborted()` form.
  *
- * Deliberately narrower than a bare `/unreachable/i`: the word "unreachable" is
- * common (helpers like `assertUnreachable`, "unreachable host" messages), so we
- * require it next to a trap-context token. This keeps a stray "unreachable" in
- * an unrelated failure's message or stack from being misclassified as retryable.
- * (Matching the `Aborted(` prefix is safe here because this only ever runs
- * against the fixed `SELECT 1` init probe, never arbitrary user-query errors.)
+ * Narrower than a bare `/unreachable/i`: `assertUnreachable` frames and "unreachable
+ * host" text also hold the word, so it must be next to a trap-context token.
  */
 const PGLITE_INIT_TRAP_RE = /RuntimeError:\s*unreachable\b|wasm trap:\s*unreachable\b|\bAborted\(/i;
 
@@ -159,10 +155,8 @@ export async function initializePgliteWithRetry<T extends PgliteLike>(
       await instance.query('SELECT 1');
       return instance;
     } catch (error) {
-      // Classify BEFORE consulting the attempt budget, so cleanup is uniform:
-      // a non-retryable error is always rethrown untouched (we never close an
-      // instance we haven't diagnosed as a dead WASM trap). This also means
-      // maxAttempts === 1 no longer closes on an unrelated, non-trap failure.
+      // Classify BEFORE consulting the attempt budget: a non-retryable error is always rethrown
+      // untouched, and we never close an instance we haven't diagnosed as a dead WASM trap.
       if (!isRetryable(error)) throw error;
       // Retryable init trap: the WASM instance is aborted and unrecoverable, so
       // close it (best effort) to free its memory — whether or not we retry.
@@ -175,11 +169,8 @@ export async function initializePgliteWithRetry<T extends PgliteLike>(
       if (attempt >= maxAttempts) throw error;
       options.onRetry?.(attempt, error);
       if (backoffMs > 0) await delay(backoffMs * attempt);
-      // The factory does real work (mkdirSync, new PGlite(...)), so it can throw
-      // (ENOSPC/EACCES/construction failure). If it does, surface it as a
-      // recreate failure while preserving the original init trap as the cause,
-      // so debugging reflects "PGlite kept trapping" rather than only the
-      // secondary recreate error.
+      // The factory does real work (mkdirSync, new PGlite(...)), so it can throw. Keep the
+      // original init trap as the cause, not only the secondary recreate error.
       try {
         instance = await recreate();
       } catch (recreateError) {

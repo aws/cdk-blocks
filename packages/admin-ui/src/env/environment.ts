@@ -5,13 +5,7 @@
  * The environment axis — the rules, with no React, `window` or `document` in
  * sight.
  *
- * The dashboard used to carry TWO selectors: a global `stage` in the header, and
- * a per-page `local | cloud` switch on the two developer pages. They were never
- * independent (D75). In cloud mode the stage picks the stack; in local mode the
- * server ignores the stage outright — the local read path and the local writer
- * context are handed no stage at all, and `rpc-endpoint` resolves a localhost
- * port from the project. So the 2x2 had only three reachable meanings, and this
- * module models exactly those three as one value:
+ * One value with exactly three reachable meanings (D75):
  *
  *     local            → the dev server and `.cdk-blocks/local/data` on this machine
  *     sandbox          → the per-developer deployed stack
@@ -24,9 +18,7 @@
  * `mode=local` that already exists.
  *
  * Everything lives in a plain module because the package has no component tests
- * at all (D81): the rules this replaces — a duplicated `cloudBlockedReason`, a
- * mode `useState` and the effect that forced it back — were untestable where
- * they sat.
+ * at all (D81): rules inside a component could not be tested.
  */
 
 import type { DataMode, EnvironmentInfo } from '../contract/v1.js';

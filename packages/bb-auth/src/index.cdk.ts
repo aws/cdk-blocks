@@ -253,19 +253,18 @@ export class Auth<const O extends AuthOptions = AuthOptions> extends BuildingBlo
 				);
 			}
 
-			// ── 1. User pool ─────────────────────────────────────────────────
 			const signInAliases = mapSignInWith(opts.users?.signInWith);
 			const pool: cognito.IUserPool = opts.userPool
 				? cognito.UserPool.fromUserPoolId(this, 'pool', opts.userPool.userPoolId)
 				: new cognito.UserPool(this, 'pool', {
+						// Of the props below, `signInCaseSensitive`, `standardThreatProtectionMode`, `email` and
+						// `signInPolicy` emit nothing when unset, so the zero-config pool stays identical to `AuthCognito`'s.
 						userPoolName: this.fullId,
 						// `emailPassword: false` with a hosted-UI provider (social, SAML,
 						// `federateVia: 'cognito'`) still needs the pool, but nobody may
 						// register a password account in it.
 						selfSignUpEnabled: selfSignUpEnabled(opts),
 						signInAliases,
-						// Unset emits no `UsernameConfiguration` (Cognito: case-sensitive), so
-						// the zero-config pool stays byte-identical to `AuthCognito`'s.
 						signInCaseSensitive: opts.users?.caseSensitive,
 						autoVerify: mapAutoVerify(signInAliases),
 						passwordPolicy: mapPasswordPolicy(emailPasswordOpts?.passwordPolicy),
@@ -284,17 +283,14 @@ export class Auth<const O extends AuthOptions = AuthOptions> extends BuildingBlo
 							: undefined,
 						// Pinned explicitly — see `mapFeaturePlan`.
 						featurePlan: mapFeaturePlan(opts.featurePlan),
-						// Audit-only with `activityLog`; unset emits no `UserPoolAddOns`, so the
-						// zero-config pool stays `AuthCognito`'s.
+						// Audit-only with `activityLog`.
 						standardThreatProtectionMode: mapThreatProtection(opts),
-						// SES sender. Unset emits no `EmailConfiguration` (Cognito's
-						// default sender), so the zero-config pool stays `AuthCognito`'s.
+						// SES sender.
 						email: mapEmailSender(opts.email, cdk.Stack.of(this).region),
 						// USER_AUTH first factors. As in `AuthCognito`, the OTP factors
 						// follow the second factors the caller *listed* (not the defaulted
 						// `mfa.types`), plus the pool's `users.preferredChallenge` (
-						// `AuthCognito`'s `preferredChallenge`). Unset, the template is
-						// byte-identical to `AuthCognito`'s.
+						// `AuthCognito`'s `preferredChallenge`).
 						signInPolicy:
 							authFlow === 'USER_AUTH'
 								? {
@@ -339,7 +335,7 @@ export class Auth<const O extends AuthOptions = AuthOptions> extends BuildingBlo
 				});
 			}
 
-			// ── 1b. validateUser's PreSignUp trigger ────────────────────
+			// ── validateUser's PreSignUp trigger ───────────────────────
 			// Only when the option is set and the pool is ours; otherwise nothing
 			// is added and the template is unchanged. See src/cdk/pre-sign-up.ts.
 			if (preSignUpTrigger) {
@@ -349,7 +345,7 @@ export class Auth<const O extends AuthOptions = AuthOptions> extends BuildingBlo
 				this.registerLambdaEventHandler(EventSourceMapping.COGNITO_USER_POOL, pool.userPoolId);
 			}
 
-			// ── 2. Native app client — FROZEN: never set `generateSecret: true` ──
+			// ── Native app client — FROZEN: never set `generateSecret: true` ─────
 			// (replace-only: it would replace `client` and invalidate every refresh
 			// token in the session store). Hosted-UI federation gets its own client.
 			this.userPoolClient = new cognito.UserPoolClient(this, 'client', {
@@ -377,7 +373,6 @@ export class Auth<const O extends AuthOptions = AuthOptions> extends BuildingBlo
 				...clientLifetimes(opts),
 			});
 
-			// ── Hosted-UI federation ────────────────────────────────────────
 			// Only when a provider federates through Cognito (social, SAML,
 			// `federateVia: 'cognito'` OIDC); otherwise nothing is added and the
 			// template is exactly the email + password one. Adds a `UserPoolDomain`,
@@ -390,7 +385,6 @@ export class Auth<const O extends AuthOptions = AuthOptions> extends BuildingBlo
 				this.hostedUiClient = federation.hostedUiClient;
 			}
 
-			// ── 3. Groups ────────────────────────────────────────────────────
 			// Cognito groups exist only in a pool. Directly federated users get
 			// their groups from the provider's `groupsClaim` instead.
 			for (const g of opts.users?.groups ?? []) {
@@ -410,7 +404,6 @@ export class Auth<const O extends AuthOptions = AuthOptions> extends BuildingBlo
 		// existing custom attributes) and, at synth, a change that drops the pool.
 		guardUserPool(this, this.userPool);
 
-		// ── Stub IdP on a sandbox deployment ─────────────────────────────────
 		// `validateOptions` refused every stub outside a sandbox. In a sandbox the
 		// deployed backend serves the stub (index.aws.ts), so say loudly what that
 		// exposes, and hand the runtime the gateway URL its issuer is built from.
@@ -446,7 +439,7 @@ export class Auth<const O extends AuthOptions = AuthOptions> extends BuildingBlo
 			registerConfig(this, stubIdpConfigKeys(this.fullId).API_URL, apiUrl);
 		}
 
-		// ── 4. Session HMAC secret via frameworkKey ──────────────────────────
+		// ── Session HMAC secret via frameworkKey ─────────────────────────────
 		// Needed in every configuration: directly federated sessions are signed
 		// with it too. The store follows `defaults.secretsStore`: a Secrets
 		// Manager secret (read-only grant, ARN also on every compute's
@@ -454,7 +447,7 @@ export class Auth<const O extends AuthOptions = AuthOptions> extends BuildingBlo
 		// `kms:Decrypt`).
 		frameworkKey(this, 'session-secret');
 
-		// ── 5. Session store ─────────────────────────────────────────────────
+		// ── Session store ────────────────────────────────────────────────────
 		// Durability options propagate through the store's one `protection`
 		// setting; with neither option set, KVStore follows the stack defaults.
 		// Each option resolves against the stack default first, as for the pool:
@@ -472,7 +465,6 @@ export class Auth<const O extends AuthOptions = AuthOptions> extends BuildingBlo
 						: 'disposable';
 		new KVStore(this, SESSION_STORE_ID, { protection: sessionProtection });
 
-		// ── 6. Config + IAM — only when a pool exists ────────────────────────
 		// A pool-less configuration registers no `BLOCKS_AUTH_COGNITO_*` key; the
 		// runtime tells it has no pool via `requiresUserPool()` (see DESIGN.md).
 		if (this.userPool && this.userPoolClient) {
@@ -560,8 +552,6 @@ export class Auth<const O extends AuthOptions = AuthOptions> extends BuildingBlo
 		const guard = (): P & M => synthGuard('Auth', 'protect');
 		return new ApiNamespace(scope, name, guard, apiNamespaceOptionsOf(options));
 	}
-
-	// ── IAM ─────────────────────────────────────────────────────────────────
 
 	/**
 	 * @param detached - With the PreSignUp trigger: put the grants in a

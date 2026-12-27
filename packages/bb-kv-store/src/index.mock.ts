@@ -68,13 +68,9 @@ import { BB_NAME, BB_VERSION } from './version.js';
 // Fail closed if this mock entry loads in a deployed env — see assertNotMockInDeployedEnv.
 assertNotMockInDeployedEnv('bb-kv-store');
 
-// ── Public types ────────────────────────────────────────────────────────────
-
 export { KVStoreErrors } from './errors.js';
 export { LegacyKVStore } from './legacy/mock.js';
 export type * from './types.js';
-
-// ── Helpers ─────────────────────────────────────────────────────────────────
 
 const MAX_ITEM_BYTES = 400 * 1024; // DynamoDB 400 KB limit
 
@@ -92,8 +88,6 @@ function marshalledCopy(item: Item): Item {
 function readCopy(item: Item | undefined): Item | undefined {
 	return item === undefined ? undefined : structuredClone(item);
 }
-
-// ── KVStore (mock) ──────────────────────────────────────────────────────────
 
 /**
  * Key-value and document storage backed by DynamoDB, with optional secondary
@@ -153,9 +147,7 @@ export class KVStore<
 
 	constructor(scope: ScopeParent, id: string, options?: KVStoreOptions<In, Out, K, I>) {
 		super(id, { parent: scope, bbName: BB_NAME, bbVersion: BB_VERSION });
-		// Default level is 'warn' (not 'error') so the readValidation='coerce'
-		// raw-fallback warning actually surfaces — it's the only log the block
-		// emits, so this doesn't add noise. Callers can pass their own logger.
+		// 'warn', not 'error', so that the readValidation='coerce' raw-fallback warning surfaces.
 		this.log = options?.logger ?? new Logger(this, 'logger', { level: 'warn' });
 		this.dataDir = getMockDataDir(this);
 		this.model = resolveKeyModel(options, this.fullId);
@@ -257,13 +249,7 @@ export class KVStore<
 		const present = presentOptions(options);
 		const { keyStr, item } = await this.prepareWrite(key, value, present);
 
-		// Conditional write. `ifNotExists` and a value check compose with OR
-		// (mirrors the AWS `attribute_not_exists(pk) OR <value check>`): the write
-		// succeeds when the key is absent OR its current value matches, and fails
-		// only when the key exists AND the value differs. Retriability comes from
-		// the shared derivation in item.ts so mock and aws agree for identical
-		// inputs (incl. the combined case). Conditions see an expired item until
-		// DynamoDB deletes it, as on AWS.
+		// Conditions see an expired item until DynamoDB deletes it, as on AWS.
 		const condition = putCondition(this.model, present);
 		if (condition.existence || condition.check) {
 			const existing = this.data.get(keyStr);
@@ -302,8 +288,6 @@ export class KVStore<
 	 */
 	async delete(key: KeyOf<Out, K>, conditions?: ConditionalDeleteOptions<Out>): Promise<void> {
 		const keyStr = serializeKey(this.model, normalizeKey(this.model, key));
-		// Existence assertion wins (see put): `ifExists` makes a conflict
-		// non-retriable even when combined with a value check.
 		const condition = deleteCondition(this.model, presentOptions(conditions));
 		const existing = this.data.get(keyStr);
 		if (condition.existence && existing === undefined) throw conditionalCheckFailed(condition.retriable);
@@ -671,8 +655,6 @@ export class KVStore<
 		return { __brand: 'ExternalKmsKeyRef' as const, keyArn };
 	}
 
-	// ── Internal ────────────────────────────────────────────────────────────
-
 	/**
 	 * Validate a write and build its stored item. Schema validation runs first
 	 * (matches the AWS entry, which validates client-side before sending), then
@@ -713,8 +695,6 @@ export class KVStore<
 			compare,
 		);
 	}
-
-	// ── Disk persistence ──────────────────────────────────────────────────
 
 	/** Every item in base-key order. A full sort for each `scan` is wasted work when nothing was written in between. */
 	private inBaseKeyOrder(compare: (a: Item, b: Item) => number): Item[] {

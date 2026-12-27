@@ -43,13 +43,6 @@ import { buildEventUrl } from './lambda-handler.js';
 import { clearRouteRegistry, compilePath, registerRoute, type RegisteredRoute } from './raw-route.js';
 import { HTTP_ERROR_STATUS_EXPORTS } from './rpc-dispatch.js';
 
-// ================================================================
-// Hosting construct tests
-//
-// These validate that the CDK Blocks wrapper around HostingConstruct
-// produces the expected CloudFormation resources for SPA and SSR.
-// ================================================================
-
 const MOCK_API: BlocksStackApi = {
   apiUrl: 'https://abc123.execute-api.us-east-1.amazonaws.com/prod/cdk-blocks/api',
 };
@@ -120,8 +113,6 @@ function createNextjsFixtureAdapter(root: string, opts: { streaming?: boolean } 
   });
 }
 
-// ----------------------------------------------------------------
-
 describe('Hosting', () => {
   let tmpDir: string;
 
@@ -133,8 +124,6 @@ describe('Hosting', () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
     clearRouteRegistry();
   });
-
-	// ── Deploy-time existence check (key change 4) ───────────────
 
 	describe('environment marker existence check (Hosting.create)', () => {
 		it('rejects at deploy when a declared environment secret has no value', async () => {
@@ -162,8 +151,6 @@ describe('Hosting', () => {
 			}
 		});
 	});
-
-  // ── immutablePaths ───────────────────────────────────────────
 
   describe('immutablePaths', () => {
     /** The `Include` lists of the asset uploads whose files get the immutable `Cache-Control`. */
@@ -230,8 +217,6 @@ describe('Hosting', () => {
       assert.deepStrictEqual(validateImmutablePaths(['static/*'], ['docs/a/index.html', 'index.html']), ['static/*']);
     });
   });
-
-  // ── SPA tests ────────────────────────────────────────────────
 
   describe('SPA mode', () => {
     it('creates S3 bucket and CloudFront distribution', () => {
@@ -467,8 +452,6 @@ describe('Hosting', () => {
     });
   });
 
-  // ── Next.js SSR tests ────────────────────────────────────────
-
   describe('Next.js SSR mode', () => {
     it('creates Lambda function fronted by API Gateway REST for SSR compute', () => {
       createNextjsBuildOutput(tmpDir);
@@ -580,8 +563,6 @@ describe('Hosting', () => {
     });
   });
 
-  // ── Infrastructure options tests ─────────────────────────────
-
   describe('Infrastructure options', () => {
     it('enables WAF when waf config is provided', () => {
       createSpaBuildOutput(tmpDir);
@@ -666,9 +647,7 @@ describe('Hosting', () => {
       });
 
       const template = Template.fromStack(stack);
-      // Before the fix, core dropped buildRetentionDays (only retainOnDelete was
-      // forwarded), so this asserted 30. It must now reach the DeleteOldBuilds
-      // rule as 90.
+      // Must reach the DeleteOldBuilds rule as 90.
       template.hasResourceProperties('AWS::S3::Bucket', {
         LifecycleConfiguration: Match.objectLike({
           Rules: Match.arrayWith([
@@ -886,8 +865,6 @@ describe('Hosting', () => {
     });
   });
 
-  // ── cloudfront front door + Hosting coexistence (P2) ─────────────────
-  //
   // When the app sets apiFrontDoor: 'cloudfront' AND fronts its frontend with Hosting in
   // the same stack, the API belongs on Hosting's distribution — the standalone
   // managed cloudfront distribution must stand down so there is exactly one.
@@ -1035,8 +1012,6 @@ describe('Hosting', () => {
       assert.strictEqual(warnings.length, 1);
     });
   });
-
-  // ── API integration tests ────────────────────────────────────
 
   describe('API integration', () => {
     it(`creates ${BLOCKS_RPC_PREFIX} and ${BLOCKS_RPC_PREFIX}/* CloudFront behaviors when api prop is provided`, () => {
@@ -1348,8 +1323,7 @@ describe('Hosting', () => {
       // multi-stack synth. Three routes: one owned by THIS distribution's
       // backend root, one owned by a DIFFERENT backend, and one owner-less
       // (a framework built-in / the runtime path). Only the first and the
-      // owner-less one may reach this distribution — before ownership tagging,
-      // every stack's CloudFront picked up every other stack's routes.
+      // owner-less one may reach this distribution.
       const thisBackendId = 'OwnerFilterStack'; // a top-level stack's node.path == its id
       registerRoute({ method: 'GET', path: '/mine', handler: async () => {}, ownerRootId: thisBackendId });
       registerRoute({ method: 'GET', path: '/theirs', handler: async () => {}, ownerRootId: 'OtherBackend' });
@@ -1548,8 +1522,6 @@ describe('Hosting', () => {
     });
   });
 
-  // ── Issue #728: SSR cache policy honors origin Cache-Control ──
-
   describe('SSR cache policy (issue #728)', () => {
     it('uses a cache policy with minTTL=0, defaultTTL=0, maxTTL=86400 for compute behaviors', () => {
       createNextjsBuildOutput(tmpDir);
@@ -1654,8 +1626,6 @@ describe('Hosting', () => {
     });
   });
 
-  // ── Issue #729: timeout accepts number or Duration ──────────
-
   describe('Compute timeout normalization (issue #729)', () => {
     it('accepts timeout as a plain number (seconds)', () => {
       createNextjsBuildOutput(tmpDir);
@@ -1726,8 +1696,6 @@ describe('Hosting', () => {
     });
   });
 
-  // ── CORS hosting origin registration tests ─────────────────────
-
   describe('CORS hosting origin registration', () => {
     it('registers CORS_HOSTING_ORIGINS via registerConfig when api prop is provided', () => {
       createSpaBuildOutput(tmpDir);
@@ -1793,9 +1761,8 @@ describe('Hosting', () => {
       const stack = new Stack(app, 'TwoBackendHostingStack');
 
       // Two branded backend roots sharing one stack. `A` is what the distribution
-      // fronts; `B` is created last, so it is the ambient CURRENT_BLOCKS_STACK that
-      // the previous `registerConfig(this, …)` path would have resolved to — the
-      // bug this test guards against (both keys landing in B, A getting neither).
+      // fronts; `B` is created last, so it is the ambient CURRENT_BLOCKS_STACK and
+      // must not receive the keys.
       const BRAND = Symbol.for('blocks:BackendRoot');
       const makeBackend = (id: string): BlocksStackApi => {
         const backend = new Construct(stack, id);
@@ -1889,8 +1856,6 @@ describe('Hosting', () => {
     });
   });
 
-  // ── Multi-domain support ────────────────────────────────────────
-
   describe('Multi-domain support', () => {
     it('accepts an array of domain names', () => {
       createSpaBuildOutput(tmpDir);
@@ -1948,8 +1913,6 @@ describe('Hosting', () => {
     });
   });
 
-  // ── www redirect ────────────────────────────────────────────────
-
   describe('www redirect', () => {
     it('passes wwwRedirect config to the underlying construct', () => {
       createSpaBuildOutput(tmpDir);
@@ -1976,8 +1939,6 @@ describe('Hosting', () => {
     });
   });
 
-  // ── hostedZoneId ────────────────────────────────────────────────
-
   describe('hostedZoneId support', () => {
     it('accepts hostedZoneId to skip hosted zone lookup', () => {
       createSpaBuildOutput(tmpDir);
@@ -2003,8 +1964,6 @@ describe('Hosting', () => {
       template.resourceCountIs('AWS::CloudFront::Distribution', 1);
     });
   });
-
-  // ── BYO domain (no hostedZone) ─────────────────────────────────
 
   describe('BYO domain (external DNS)', () => {
     it('works without hostedZone when user manages DNS externally', () => {
@@ -2045,8 +2004,6 @@ describe('Hosting', () => {
     });
   });
 
-  // ── BYO WAF (webAclArn) ────────────────────────────────────────
-
   describe('BYO WAF', () => {
     it('uses existing WebACL ARN instead of creating a new one', () => {
       createSpaBuildOutput(tmpDir);
@@ -2083,8 +2040,6 @@ describe('Hosting', () => {
 			);
     });
   });
-
-  // ── Build cache ────────────────────────────────────────────────
 
   describe('Build cache', () => {
     it('provisions build cache bucket when enabled', () => {
@@ -2123,8 +2078,6 @@ describe('Hosting', () => {
       assert.strictEqual(hosting.buildCacheBucket, undefined, 'Should not have buildCacheBucket by default');
     });
   });
-
-  // ── Error pages ────────────────────────────────────────────────
 
   describe('Custom error pages', () => {
     it('passes errorPages config to the construct', () => {
@@ -2234,8 +2187,6 @@ describe('Hosting', () => {
     });
   });
 
-  // ── Geo-restriction ────────────────────────────────────────────
-
   describe('Geo-restriction', () => {
     it('passes geo-restriction whitelist to CloudFront', () => {
       createSpaBuildOutput(tmpDir);
@@ -2262,8 +2213,6 @@ describe('Hosting', () => {
     });
   });
 
-  // ── Logging ────────────────────────────────────────────────────
-
   describe('Access logging', () => {
     it('enables CloudFront access logging when configured', () => {
       createSpaBuildOutput(tmpDir);
@@ -2286,8 +2235,6 @@ describe('Hosting', () => {
       assert.ok(distConfig.Logging, 'Distribution should have Logging config');
     });
   });
-
-  // ── Monitoring ─────────────────────────────────────────────────
 
   describe('Monitoring', () => {
     it('exposes monitoring surface (alarms + alarmTopics) when enabled', () => {
@@ -2314,8 +2261,6 @@ describe('Hosting', () => {
       );
     });
   });
-
-  // ── Skew protection ─────────────────────────────────────────────
 
   describe('Skew protection', () => {
     it('passes skewProtection config through to L3 construct', () => {
@@ -2358,11 +2303,8 @@ describe('Hosting', () => {
     });
   });
 
-  // ── basePath prop (caller-declared source of truth) ─────────
-  // Under KVS edge routing, basePath is no longer expressed as a per-behavior
-  // PathPattern prefix — it lives in the KVS route table's `meta.bp`, which the
-  // edge router uses for the canonical 308 + static strip. So these tests read
-  // the basePath out of the RouteStoreKeys custom resource's Entries.
+  // basePath lives in the KVS route table's `meta.bp`, so these tests read it out of
+  // the RouteStoreKeys custom resource's Entries.
   describe('basePath prop', () => {
     const metaBasePath = (root: string, basePath?: string): string => {
       const app = new App();
@@ -2403,15 +2345,12 @@ describe('Hosting', () => {
     });
   });
 
-  // ── P0.4: config.json ordering dependency ────────────────────
   describe('config.json deploy ordering (P0.4)', () => {
     it('BlocksConfigDeployment depends on the asset deployments', () => {
       // The asset deployments upload the whole static dir — including the
       // placeholder `.blocks-sandbox/config.json` — to the same key the
       // resolved config writes to. Without an ordering dependency the
-      // placeholder can clobber the real config. The previous
-      // `tryFindChild('AssetDeployment')` never matched the real child ids
-      // (AssetDeploymentImmutable/Html/Mutable), so the dep was never wired.
+      // placeholder can clobber the real config.
       createSpaBuildOutput(tmpDir);
       const app = new App();
       const stack = new Stack(app, 'ConfigOrderStack');
@@ -2449,7 +2388,6 @@ describe('Hosting', () => {
     });
   });
 
-  // ── What a deployed origin serves at /.blocks-sandbox/config.json ──
   describe('the runtime config.json a deployed origin serves', () => {
     const ACCOUNT = '111111111111';
     const REGION = 'eu-west-3';
@@ -2586,8 +2524,6 @@ describe('Hosting', () => {
     });
   });
 
-  // ── value() integration ─────────────────────────────────────────
-  //
   // Runtime values: the store LOCATOR (never the value) is injected as a Lambda
   // env var, and the role is granted read + kms:Decrypt. The store is derived from
   // the marker's type — secret → Secrets Manager, config → SSM Parameter Store.
@@ -4196,11 +4132,9 @@ describe('Hosting', () => {
   });
 });
 
-// ================================================================
 // frontDoor.features on Hosting: each kind's settings reach its door, the
 // deprecated top-level props merge into them, and the stacked door scopes its
 // settings per layer.
-// ================================================================
 describe('Hosting — frontDoor.features', () => {
   let tmpDir: string;
   beforeEach(() => {

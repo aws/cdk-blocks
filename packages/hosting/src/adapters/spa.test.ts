@@ -41,16 +41,11 @@ void describe('spaAdapter', () => {
   });
 
   void it('marks Vite `assets/*` hashed bundles immutable', () => {
-    // Content-hashed SPA bundles must be cached forever with `immutable`,
-    // not fall into the default revalidation-only tier (issue #6).
     const manifest = spaAdapter(tmpDir);
     assert.deepStrictEqual(manifest.staticAssets.immutablePaths, ['assets/*']);
   });
 
-  // ── spaFallback comes from the framework contract, NOT filesystem sniffing ──
-  // Sniffing misclassified both a SPA shipping a nested index.html and a
-  // flat-file SSG. The routing model is now declared by the `framework`
-  // string via getAdapter: 'spa' → true, 'static' → false.
+  // spaFallback comes from the `framework` string, never from the output tree.
 
   void it('framework "spa" → spaFallback:true (single-page contract)', () => {
     const adapter = getAdapter('spa');
@@ -65,9 +60,7 @@ void describe('spaAdapter', () => {
   });
 
   void it('SPA shipping a nested index.html STAYS spaFallback:true (no misclassification)', () => {
-    // Scenario: a real SPA with a nested static page (e.g. public/legal/
-    // index.html). Old sniffing flipped this to false and broke client-side
-    // deep-linking. The framework contract keeps it true.
+    // `false` would break client-side deep links.
     fs.mkdirSync(path.join(buildDir, 'legal'), { recursive: true });
     fs.writeFileSync(path.join(buildDir, 'legal', 'index.html'), '<html></html>');
     const manifest = getAdapter('spa')(tmpDir);
@@ -75,18 +68,13 @@ void describe('spaAdapter', () => {
   });
 
   void it('flat-file SSG (about.html, no nested index) → spaFallback:false (no misclassification)', () => {
-    // Scenario: a flat-file SSG (Astro build.format 'file', Hugo uglyURLs)
-    // emits about.html, not about/index.html. Old sniffing found no nested
-    // index.html and wrongly chose SPA fallback — the exact bug this change
-    // fixes. The framework contract keeps it false.
+    // Astro (build.format 'file') and Hugo (uglyURLs) emit flat files like this.
     fs.writeFileSync(path.join(buildDir, 'about.html'), '<html>about</html>');
     const manifest = getAdapter('static')(tmpDir);
     assert.strictEqual(manifest.staticAssets.spaFallback, false);
   });
 
   void it('default (no framework signal, direct spaAdapter) → spaFallback:true', () => {
-    // Back-compat: a caller invoking spaAdapter directly without declaring a
-    // model keeps the historical SPA behavior.
     const manifest = spaAdapter(tmpDir);
     assert.strictEqual(manifest.staticAssets.spaFallback, true);
   });

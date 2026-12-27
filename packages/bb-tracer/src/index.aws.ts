@@ -11,8 +11,6 @@ import { BB_NAME, BB_VERSION } from './version.js';
 
 export type { TracerOptions, Segment, AnnotationValue } from './types.js';
 
-// ── X-Ray Segment Adapter ───────────────────────────────────────────────────
-
 class XRaySegment implements ISegment {
 
 	constructor(private subsegment: AWSXRay.Subsegment) {}
@@ -42,8 +40,6 @@ class XRaySegment implements ISegment {
 		}
 	}
 }
-
-// ── Tracer (AWS runtime) ───────────────────────────────────────────────────
 
 export class Tracer extends Scope {
 	private enabled: boolean;

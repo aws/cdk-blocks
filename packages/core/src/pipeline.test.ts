@@ -16,10 +16,8 @@ function minimalStageFactory(scope: cdk.Stage, stageConfig: PipelineStageConfig)
 	new Stack(scope, 'AppStack', { env: stageConfig.env });
 }
 
-// B2: the core Pipeline wrapper must resolve values from the SAME namespace the
-// CDK Blocks CLI writes (`/blocks/*`), not the leaf-neutral `/hosting/*` — otherwise
-// `npm run config -- set CONNECTION_ARN` writes one name and the deploy reads
-// another. The leaf default is `/hosting/config`; the wrapper must pin `/blocks/config`.
+// The core Pipeline wrapper must read config where the CDK Blocks CLI (`npm run config -- set`)
+// writes it, `/blocks/config`, not under the leaf package's default, `/hosting/config`.
 void describe('core Pipeline pins the CDK Blocks namespace', () => {
 	afterEach(() => _setSynthSecretFetcher(null));
 
@@ -34,7 +32,6 @@ void describe('core Pipeline pins the CDK Blocks namespace', () => {
 			branches: [{ branch: 'main', stages: [{ name: 'prod' }] }],
 			stageFactory: minimalStageFactory,
 		});
-		// The CDK Blocks CLI writes /blocks/config/CONNECTION_ARN; the wrapper must read it there.
 		assert.deepStrictEqual(seen, ['/blocks/config/CONNECTION_ARN']);
 	});
 

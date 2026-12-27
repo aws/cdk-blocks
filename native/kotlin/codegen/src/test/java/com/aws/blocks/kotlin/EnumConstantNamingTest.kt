@@ -41,8 +41,7 @@ private fun generate(spec: String): String =
         .files.joinToString("\n") { it.toString() }
 
 /**
- * Enum constant naming for values no identifier can hold. Each of these previously failed code
- * generation inside KotlinPoet, naming its own internals rather than the value responsible.
+ * Enum constant naming for values no identifier can hold.
  */
 class EnumConstantNamingTest : FunSpec({
 
@@ -124,7 +123,7 @@ class EnumConstantNamingTest : FunSpec({
         source shouldContain "@SerialName(\"18+\")\n      _18"
         source shouldContain "@SerialName(\"1-week\")\n      `1Week`"
         source shouldNotContain "1Week2"
-        // `1.0` and `16:9` aren't declarable in Kotlin at all, so they take their words, as on main.
+        // `1.0` and `16:9` aren't declarable in Kotlin at all, so they take their words.
         source shouldContain "@SerialName(\"1.0\")\n      `10`"
         source shouldContain "@SerialName(\"16:9\")\n      `169`"
         source shouldContain "@SerialName(\"10\")\n      `102`"

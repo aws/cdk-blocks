@@ -18,8 +18,6 @@ assertNotMockInDeployedEnv('bb-tracer');
 
 export type { TracerOptions, Segment, AnnotationValue } from './types.js';
 
-// ── Internal Types ──────────────────────────────────────────────────────────
-
 interface TraceRecord {
 	traceId: string;
 	segment: string;
@@ -129,8 +127,6 @@ function toRecordedError(error: unknown): { name: string; message: string } | un
 	}
 }
 
-// ── Mock Segment ────────────────────────────────────────────────────────────
-
 class MockSegment implements ISegment {
 	public annotations: Record<string, AnnotationValue> = {};
 	public metadata: Record<string, unknown> = {};
@@ -157,8 +153,6 @@ class MockSegment implements ISegment {
 		this.httpStatus = statusCode;
 	}
 }
-
-// ── Tracer (mock) ──────────────────────────────────────────────────────────
 
 /**
  * Distributed tracing backed by AWS X-Ray.
@@ -239,11 +233,7 @@ export class Tracer extends Scope {
 			return fn(NO_OP_SEGMENT);
 		}
 
-		// Sampling is a per-trace decision: roll it once at the root segment and
-		// have every subsegment inherit it, so a trace is recorded whole or not
-		// at all. Rolling per subsegment (the previous behavior) would randomly
-		// drop children from a sampled trace, or promote a subsegment of an
-		// unsampled trace into its own orphan root trace.
+		// Sampling is rolled once at the root and inherited, so a trace is recorded whole or not at all.
 		const parentContext = this.context.getStore();
 		const isTopLevel = parentContext === undefined;
 		const trace = parentContext?.trace ?? this.beginTrace(this.shouldSample());
@@ -349,8 +339,6 @@ export class Tracer extends Scope {
 		}
 		return this.currentTraceId;
 	}
-
-	// ── Private helpers ─────────────────────────────────────────────────────
 
 	private shouldSample(): boolean {
 		return Math.random() < this.samplingRate;

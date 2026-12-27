@@ -25,8 +25,6 @@ class FakePglite implements PgliteLike {
 
 const NO_BACKOFF = { backoffMs: 0 } as const;
 
-// --- isPgliteUnreachableTrap ---
-
 test('isPgliteUnreachableTrap matches an unreachable message', () => {
   assert.strictEqual(isPgliteUnreachableTrap(new Error('RuntimeError: unreachable')), true);
 });
@@ -90,8 +88,6 @@ test('isPgliteUnreachableTrap terminates on a cyclic cause chain', () => {
   a.cause = b;
   assert.strictEqual(isPgliteUnreachableTrap(a), false);
 });
-
-// --- initializePgliteWithRetry ---
 
 test('returns the initial instance when the probe succeeds first try', async () => {
   const initial = new FakePglite(0);
@@ -243,10 +239,7 @@ test('invokes onRetry with the failed attempt number before each recreate', asyn
 });
 
 test('does not invoke onRetry on the final, exhausting attempt', async () => {
-  // Pins the reorder: onRetry must fire only for attempts that actually recreate,
-  // not the terminal give-up attempt. With maxAttempts=2 the trap on attempt 2 is
-  // the exhausting one, so onRetry should see [1] only. Guards against a future
-  // regression that moves onRetry back above the attempt-budget check.
+  // With maxAttempts=2 the trap on attempt 2 is the exhausting one, so onRetry should see [1] only.
   const attempts: number[] = [];
   await assert.rejects(
     () =>
@@ -283,10 +276,7 @@ test('wraps a recreate() failure while preserving the original trap as the cause
 });
 
 test('a non-retryable failure on a later attempt is rethrown without closing that instance', async () => {
-  // Locks in the per-iteration independence the reorder fixes: attempt 1 traps
-  // (recreates), attempt 2 fails with an unrelated, non-retryable error — that
-  // error must propagate untouched and the second instance must NOT be closed
-  // (only a diagnosed trap is ever closed).
+  // Attempt 1 traps (recreates), attempt 2 fails with an unrelated, non-retryable error.
   const first = new FakePglite(1); // traps once with the default unreachable error
   const second = new FakePglite(1, new Error('syntax error')); // non-retryable on its probe
   let idx = 0;

@@ -10,13 +10,6 @@ import { isBlocksError } from '@aws-cdk-blocks/core';
 import type { api as apiType } from 'cdk-blocks';
 import { signInPoller } from './poll-for-signin.js';
 
-// The `oidc-auth*` instances were `AuthOIDC`; they are now the unified `Auth`
-// block (same ids, `store: 'builtin'`, stub-IdP `providers`). What
-// changed on the wire, and is asserted below:
-//   - the session cookie is `auth_<fullId>` (was `oidc_<…>_session`);
-//   - the user's provider is `signInProvider`, email/name are `attributes`;
-//   - federated sign-in actions are named `signIn:<provider id>`.
-// `userId` is unchanged: `${iss}:${sub}`.
 const NotAuthenticated = AuthErrors.NotAuthenticated;
 
 /** `auth_<fullId>` session cookie of the instance whose id is `instanceId`. */
@@ -118,10 +111,6 @@ async function signInVia(
   return { userId, sessionCookies };
 }
 
-// Runs locally and against a sandbox alike: a sandbox deployment serves the
-// stub IdP too (see `e2eOidcProvider()` in `cdk-blocks/index.ts`), as
-// `AuthOIDC`'s does. In production the app configures placeholder real
-// providers instead, so the suites that drive the stub are skipped there.
 export function oidcAuthTests(getApi: () => typeof apiType) {
 
   describe('Auth (OIDC, formerly AuthOIDC)', () => {
@@ -343,14 +332,6 @@ export function oidcAuthTests(getApi: () => typeof apiType) {
           headers: { cookie: sessionCookies.join('; ') },
         });
       });
-
-      // ── Sign-in read-back durability (regression, #284) ──────────────────
-      //
-      // The record used to live in a module-level variable, so only the Lambda
-      // instance that served the callback could see it. A reader on any other
-      // instance got its own `null`, or the previous sign-in it had handled —
-      // and because the assertions only checked `provider`, a leftover record
-      // from the same provider would pass while proving nothing.
 
       test('sign-in record is keyed per user, not a shared "last sign-in" slot', async () => {
         const baseUrl = getBaseUrl();
@@ -1215,8 +1196,6 @@ export function oidcAuthTests(getApi: () => typeof apiType) {
         );
       });
 
-      // --- Negative tests: authorize-params ---
-
       test('negative: relay not in allowlist → 400 unknown-origin', async () => {
         const baseUrl = getBaseUrl();
         const resp = await fetch(`${baseUrl}/cdk-blocks/auth/relay/authorize-params/google-relay`, {
@@ -1294,8 +1273,6 @@ export function oidcAuthTests(getApi: () => typeof apiType) {
         assert.strictEqual(body.reason, 'malformed');
       });
 
-      // --- Negative tests: callback ---
-
       test('negative: tampered state → 400 invalid_state', async () => {
         const baseUrl = getBaseUrl();
         // Hit callback directly with a tampered state (no pending-auth cookie).
@@ -1351,8 +1328,6 @@ export function oidcAuthTests(getApi: () => typeof apiType) {
         });
         assert.ok(exchangeResp.status >= 400, `Expected error, got ${exchangeResp.status}`);
       });
-
-      // --- Stub IdP scheme rejection (Phase 5) ---
 
       test('stub IdP rejects custom-scheme redirect_uri', async () => {
         const baseUrl = getBaseUrl();

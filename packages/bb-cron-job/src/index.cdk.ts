@@ -127,8 +127,6 @@ export class CronJob<T = void> extends Scope {
 	}
 }
 
-// ── Shared Scheduler Role (one per backend root) ─────────────────────────────
-
 const SCHEDULER_ROLE_KEY = Symbol.for('BLOCKS_SCHEDULER_ROLE');
 
 // Keyed on (and parented under) the owning backend root, so two BlocksBackends in

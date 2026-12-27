@@ -21,10 +21,8 @@ import {
 export const INVOKE_MAX_ATTEMPTS = 5;
 export const INVOKE_BACKOFF_MS = [5_000, 15_000, 40_000, 90_000];
 
-// Backoff (ms) before the given 1-based retry: the exponential base (last value once exhausted)
-// spread across a FULL base-wide jitter window [0.5·base, 1.5·base). Equal jitter (half fixed, half
-// random) de-correlates concurrent cells that throttle together far better than the old +25% window
-// (which barely spread them); the mean stays at base and the half-base floor stops a near-instant retry.
+// Equal jitter: the base (last value once exhausted) spread over [0.5·base, 1.5·base), so concurrent cells that
+// throttle together de-correlate. The mean stays at base and the half-base floor stops a near-instant retry.
 /**
  * @param {number} attempt 1-based attempt number that is about to be retried
  * @returns {number}

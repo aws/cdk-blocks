@@ -8,14 +8,11 @@ import 'harness.dart';
 ///
 /// A rest parameter typed as a tuple (`...args: [label: string, count?:
 /// number]`, or `...args: Parameters<typeof describeKey>`) takes one
-/// positional param per element. The spec used to describe it as one param
-/// holding the tuple, so the client sent `[["x", 2]]` and the method's `args`
-/// was `[["x", 2]]`.
+/// positional param per element.
 ///
 /// A one-element tuple is a one-element list (`["abc"]`), and an optional
 /// element left out of a shorter array (`["abc"]` for `[string, number?]`)
-/// decodes as null. The client used to send the one element bare and throw a
-/// `RangeError` on the short array.
+/// decodes as null.
 void main() async {
   final blocks = createBlocks();
 

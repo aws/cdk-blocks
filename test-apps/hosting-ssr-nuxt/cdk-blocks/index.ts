@@ -195,10 +195,7 @@ export const authApi = auth.createApi();
 
 // The secret guarding `testSupport`: a random value made fresh for each e2e run
 // and handed to the deploy and the tests through `BLOCKS_TEST_SUPPORT_SECRET`.
-// In CI the workflow generates it (masked in the logs); otherwise the
-// Playwright `globalSetup` does, before it deploys. `index.cdk.ts` registers it
-// as config, so the deployed backend reads the same value and the tests never
-// fetch it from AWS. Like every config value it is in the stack's config
+// Like every config value it is in the stack's config
 // deployment, readable by principals in the stack's account; it is never in the
 // repo or the CI logs, and it dies with the run's stack.
 const testSupportSecret = sandboxE2e ? requireTestSupportSecret() : null;

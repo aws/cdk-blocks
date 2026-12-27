@@ -8,8 +8,6 @@
 import type { ChildLogger } from '@aws-cdk-blocks/bb-logger';
 import type { z } from 'zod';
 
-// ── Source Configuration ────────────────────────────────────────────────────
-
 /**
  * Defines where the knowledge base sources its documents.
  *
@@ -48,8 +46,6 @@ export type SourceConfig = string;
  */
 export type SourceFormat = 'uri' | 'relative';
 
-// ── Chunking Configuration ─────────────────────────────────────────────────
-
 /**
  * Strategy for splitting documents into searchable chunks.
  *
@@ -83,8 +79,6 @@ export interface ChunkingConfig {
 	/** Breakpoint percentile threshold for topic boundary detection (0–100). Only used with `'semantic'` strategy. Higher values = fewer, larger chunks. Default: 95. (No effect in local dev / mock.) */
 	breakpointPercentile?: number;
 }
-
-// ── Constructor Options ────────────────────────────────────────────────────
 
 /**
  * Constructor options for `KnowledgeBase`.
@@ -129,8 +123,6 @@ export interface KnowledgeBaseOptions {
 	/** Optional logger for internal operations. When omitted, a default Logger at error level is created. */
 	logger?: ChildLogger;
 }
-
-// ── Retrieve Options & Results ─────────────────────────────────────────────
 
 /**
  * Tagged-union filter structure for metadata-based retrieval filtering.
@@ -194,8 +186,6 @@ export interface RetrieveResult {
 	/** Document metadata key-value pairs. Includes auto-populated `folder` key derived from subfolder structure. */
 	metadata: Record<string, string>;
 }
-
-// ── Agent Tool ─────────────────────────────────────────────────────────────
 
 /**
  * Options for `KnowledgeBase.asAgentTool()`.
@@ -267,8 +257,6 @@ export type KnowledgeBaseAgentTool<TContext> = {
 	/** Runs the scoped search. Called by the agent with the model's input and the per-call context. */
 	handler: (args: { input: { query: string }; context: TContext }) => Promise<KnowledgeBaseAgentToolResult[]>;
 };
-
-// ── Sync Options ───────────────────────────────────────────────────────────
 
 /**
  * Options for the `waitUntilSynced()` method.

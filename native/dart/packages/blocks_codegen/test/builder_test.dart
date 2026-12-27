@@ -114,7 +114,6 @@ void main() {
 
   group('ported dedup (from #682)', () {
     test('structurally identical sealed unions dedup to a single type', () {
-      // Main lacks sealed-class dedup entirely; the port merges identical unions.
       const union = DiscriminatedUnionRef(
         discriminant: 'type',
         variants: [
@@ -161,7 +160,6 @@ void main() {
 
   group('declared result name', () {
     test('honors declared result name as the inline result type identity', () {
-      // Bug repro: api.get with result content-descriptor named "Todo".
       final model = CodegenModelBuilder().build(
         RpcModel(
           title: 't',
@@ -242,7 +240,7 @@ void main() {
     });
 
     test('distinct declared names keep cross-namespace results distinct', () {
-      // On main (no namespace prefix) both would synthesize "ListResult".
+      // Without declared names both would synthesize "ListResult".
       final model = CodegenModelBuilder().build(
         RpcModel(
           title: 't',

@@ -103,10 +103,7 @@ export function redactForLogging(value: unknown, seen: WeakSet<object> = new Wea
   } else {
     const obj = value as Record<string, unknown>;
 
-    // Rule 2: form-field descriptor `{ name: <sensitive>, defaultValue: <secret> }`.
-    // The secret hides under `defaultValue` while the sensitive word is the value
-    // of `name` — so the direct-key pass below never sees it. Detect the shape and
-    // redact `defaultValue` explicitly.
+    // Rule 2, see the module header.
     const masksDefaultValue =
       typeof obj.name === 'string'
       && isSensitiveKey(obj.name)
@@ -126,8 +123,6 @@ export function redactForLogging(value: unknown, seen: WeakSet<object> = new Wea
     out = result;
   }
 
-  // Pop this node off the ancestor path now that its subtree is fully walked,
-  // so sibling branches can reference the same object without false `[Circular]`.
   seen.delete(value);
   return out;
 }

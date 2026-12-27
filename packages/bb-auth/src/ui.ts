@@ -75,10 +75,6 @@ export {
 	THEME_STYLE_ID,
 } from '@aws-cdk-blocks/auth-common/ui';
 
-// ---------------------------------------------------------------------------
-// Auth's UI vocabulary
-// ---------------------------------------------------------------------------
-
 /**
  * Federated sign-in action names: one `signIn:<id>` action per configured
  * social, OIDC or SAML provider, where `<id>` is the provider's key in

@@ -84,8 +84,7 @@ function setup(id: string) {
 let scopeCount = 0;
 /**
  * A real `ApiNamespace` constructed as `name` in a fresh scope, assigned to
- * `compute` through the internal `_compute` seam (exactly what the future
- * compute-assignment surface will do). Returns the namespace object a backend
+ * `compute` through the internal `_compute` field. Returns the namespace object a backend
  * module would export.
  */
 function namespaceOn(stack: cdk.Stack, compute: ComputeBase, name: string): object {

@@ -93,18 +93,11 @@ internal class EncryptedFileKeyValueStore(
     internal val keyTier: KeyTier get() = custody.tier
 
     /**
-     * The one attempt this store makes to reach its key, successful or not.
-     *
-     * A failure is memoized as deliberately as a success, because asking the custody again cannot
-     * help and is not free. A Keychain item this process is not allowed to read prompts the user on
-     * every attempt, and the jar calls [get] and [put] for every request, so retrying would put a
-     * dialog in front of the user indefinitely. `by lazy` alone does not do this: it caches the
-     * value a successful block returned and re-runs the block after one that threw. Wrapping the
-     * attempt in a [Result] makes the failure the cached value.
-     *
-     * [runCatching] takes [Throwable] rather than [Exception] for the same reason the self-test
-     * does: an unloadable native library arrives as an [Error], on the first call rather than at
-     * construction. Retrying that is equally hopeless.
+     * The one attempt this store makes to reach its key, successful or not. A failure is memoized too:
+     * asking again cannot help, and a Keychain item this process may not read prompts the user on every
+     * attempt, while the jar calls [get] and [put] for every request. The [Result] is what caches it,
+     * because `by lazy` re-runs a block that threw. [runCatching] takes [Throwable] because an unloadable
+     * native library arrives as an [Error], on the first call rather than at construction.
      */
     private val keyAttempt: Result<SecretKey> by lazy { runCatching { resolveKey() } }
 
@@ -122,21 +115,14 @@ internal class EncryptedFileKeyValueStore(
     }
 
     /**
-     * A short digest of the key in hand, written into every entry this store encrypts so that a
-     * reader can tell an entry written under some other key from one written under this one.
+     * A short digest of the key in hand, written into every entry so that a reader can tell an entry
+     * written under another key from one written under this one. It has to be a property of the entry:
+     * "did I mint the key?" finds orphans only when the key is newer than the entries. An older key,
+     * loaded from a tier that went away and came back while a different key wrote the entries, looks
+     * like an intact directory from the store's point of view.
      *
-     * This is the whole of how an orphan is recognised, and it has to be a property of the entry
-     * rather than of the store, because the two directions are otherwise not symmetric. Asking
-     * "did I mint the key?" identifies orphans only when the key is newer than the entries. The
-     * mirror case — a key that is *older*, loaded from a store whose tier went away and came back
-     * while a different key wrote the entries in between — looks identical to an intact directory
-     * from the store's point of view, and the entries it cannot read are not corrupt but simply
-     * someone else's. Comparing fingerprints answers both with one question.
-     *
-     * Publishing it alongside the ciphertext reveals nothing: it is a truncated digest of 256 bits
-     * of entropy, so recovering the key from it is not a shortcut over guessing the key. What an
-     * observer can tell is whether two entries share a key, which on the file tier is already
-     * evident from the key sitting next to them.
+     * Publishing it reveals nothing about the key: it is a truncated digest of 256 bits of entropy. An
+     * observer can tell only whether two entries share a key.
      */
     private val keyFingerprint: ByteArray by lazy { fingerprintOf(secretKey.encoded) }
 
@@ -146,31 +132,17 @@ internal class EncryptedFileKeyValueStore(
             .copyOf(FINGERPRINT_SIZE)
 
     /**
-     * Removes the entries that some earlier key wrote, after this store has minted a replacement.
-     * Reached when a key is lost between launches — a Keychain item deleted, a keyring recreated
-     * after a password change, a directory restored onto a machine the old key is not on.
+     * Removes the entries an earlier key wrote, after this store minted a replacement for a lost one.
+     * Tidying only, and best-effort: [keyFingerprint] already keeps such an entry from being mistaken
+     * for a corrupt one.
      *
-     * Tidying rather than correctness: [keyFingerprint] is what keeps an entry written under
-     * another key from being mistaken for a corrupt one, and it does so without this sweep having
-     * run. What the sweep adds is that a directory does not accumulate entries no key on the
-     * machine can read, waiting for a write to the same name to displace them.
+     * A deletion needs a fingerprint mismatch, not only a minted key: the key is published before this
+     * runs, so a second instance can adopt it and write an entry meanwhile. A staging file, or one that
+     * does not decode or is too short to carry a fingerprint, is left alone.
      *
-     * Minting is not on its own a licence to delete, which is why a deletion is justified by the
-     * fingerprint the file itself carries rather than by having minted. The key is published
-     * before this runs, so a second instance created at the same moment adopts it and can write an
-     * entry while the sweep is in progress — an entry belonging to the key in hand, which deleting
-     * would discard a session the caller believes was saved. Anything that cannot be read as
-     * another key's is left alone: a staging file a concurrent writer has not finished, a file
-     * whose contents do not decode, one too short to carry a fingerprint.
-     *
-     * One window stays open: the check and the delete both go by path, so an entry renamed into
-     * place between them is deleted along with the stale one it replaced. The jar writes a single
-     * name, so after a lost key that is the same name twice, which is where this is reachable.
-     * Closing it means holding [withDirectoryLock] across every key resolution, a plain load
-     * included, and that lock does not time out.
-     *
-     * Best-effort: a failure here leaves unreadable entries in place, which the fingerprint check
-     * already copes with, so it does not deserve to fail the call that provoked it.
+     * One window stays open: an entry renamed into place between the check and the delete is deleted too.
+     * Closing it means holding [withDirectoryLock] across every key resolution, a plain load included,
+     * and that lock does not time out.
      */
     private fun discardEntriesWrittenUnderAnOlderKey(fingerprint: ByteArray) {
         runCatching {
@@ -229,9 +201,9 @@ internal class EncryptedFileKeyValueStore(
      * Whether [envelope] carries a fingerprint other than [fingerprint].
      *
      * An envelope too short to hold one is left for [decrypt] to reject: it cannot have come from
-     * this store and cannot be attributed to any key, so it is damage rather than another key's
-     * entry. An entry written before fingerprints existed is long enough to reach the comparison
-     * and fail it, which is the answer that gets it replaced.
+     * this store and cannot be attributed to any key, so it is damage, not another key's entry.
+     * An entry without a fingerprint is long enough to reach the comparison and fail it, so it
+     * counts as another key's.
      */
     private fun wasWrittenUnderAnotherKey(envelope: ByteArray, fingerprint: ByteArray): Boolean {
         if (envelope.size < CIPHERTEXT_OFFSET) return false
@@ -246,14 +218,10 @@ internal class EncryptedFileKeyValueStore(
         runCatching { Base64.getDecoder().decode(stored) }.getOrNull()
 
     /**
-     * Deletes every entry and leaves this library's own files alone. Dropping the key would leave
-     * this instance writing with the key it already memoized while another process installed a
-     * different one, so neither could read the other's entries.
-     *
-     * Dropping the lock file would be worse than it looks: unlinking it does not block, so the
-     * process holding the lock keeps it on an inode nothing can reach any more while the next
-     * process creates a fresh file and locks that. Both would then believe they hold the directory,
-     * which is the race the lock exists to prevent.
+     * Deletes every entry and leaves this library's own files alone. Without the key file, this instance
+     * would keep writing with the key it memoized while another process installed a different one.
+     * Unlinking the lock file does not block: its holder keeps a lock on an unreachable inode while the
+     * next process locks a fresh file, so both believe they hold the directory.
      */
     override suspend fun clear() {
         withContext(Dispatchers.IO) {

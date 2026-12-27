@@ -15,8 +15,6 @@ import {
 import type { IKey } from 'aws-cdk-lib/aws-kms';
 import { BUILD_STATE_TAG_KEY, BUILD_STATE_SUPERSEDED } from './build_tags.js';
 
-// ---- Constants ----
-
 /**
  * Retain build artifacts for 30 days by default.
  *
@@ -42,8 +40,6 @@ const DEFAULT_ACCESS_LOG_RETENTION_DAYS = 90;
 
 /** The resource type of aws-cdk-lib's `autoDeleteObjects`, handled by one provider per stack. */
 const AUTO_DELETE_OBJECTS_TYPE = 'Custom::S3AutoDeleteObjects';
-
-// ---- Public types ----
 
 /**
  * Props for the StorageConstruct.
@@ -87,8 +83,6 @@ export type StorageConstructProps = {
    */
   inventoryEnabled?: boolean;
 };
-
-// ---- Construct ----
 
 /**
  * S3 storage for hosting assets: the primary hosting bucket and an optional
@@ -201,12 +195,8 @@ export class StorageConstruct extends Construct {
           noncurrentVersionExpiration: Duration.days(30),
           enabled: true,
         },
-        // 3.2 — Adapter-supplied lifecycle rules. Frameworks that
-        // emit per-build data outside `builds/` (Next's
-        // `_next/data/<id>/...`) declare expiration here. Previously
-        // hardcoded as `_next/data/` with 30 days; now the adapter
-        // owns it so Astro/Nuxt deploys don't carry a Next-specific
-        // dead-weight rule.
+        // Adapters declare expiration here for per-build data outside `builds/`
+        // (e.g. Next's `_next/data/<id>/`).
         ...(props.extraLifecycleRules ?? []).map((rule, idx) => ({
           id: `AdapterLifecycle${idx}`,
           prefix: rule.prefix,

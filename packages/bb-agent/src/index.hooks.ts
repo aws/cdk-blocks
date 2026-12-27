@@ -634,14 +634,7 @@ export function useChat(options: UseChatOptions): ChatInstance {
 			// and otherwise clears loading + surfaces onError, so the spinner can never hang.
 			// 'client' (our own unsubscribe) is ignored.
 			onDisconnect: (reason) => {
-				// Arm on ANY non-'client' reason while loading, not just 'error': 'client' is our
-				// own unsubscribe (newConversation/destroy) so we never arm on it, but any other
-				// terminal reason ('error'/'timeout'/'unknown') can leave an in-flight turn with no
-				// live channel and no onReconnect. This is self-correcting — a turn that actually
-				// reconnects re-arms on its next chunk and clears on the terminal chunk / onReconnect
-				// re-sync, so a spurious arm on a reason later followed by onReconnect does no harm,
-				// while a genuinely terminal 'timeout'/'unknown' drop (which fires no onReconnect) can
-				// no longer leave the spinner stuck.
+				// Any non-'client' reason, not just 'error': a 'timeout' or 'unknown' drop can be terminal too.
 				if (reason !== 'client' && loading) { armFailsafe(); }
 			},
 			// Bind the consumer-supplied re-mint callback to THIS channelId (where the channel
@@ -688,12 +681,8 @@ export function useChat(options: UseChatOptions): ChatInstance {
 			assistantText = '';
 			messages = [...messages, userMsg, aMsg];
 			options.onMessagesChange?.(messages);
-			// Turn-start cleanup: bind the failsafe timer's lifecycle to the turn, exactly like
-			// errorReported/assistantText. handleSendFailure() and a mid-turn newConversation-style
-			// teardown can end a loading turn WITHOUT a terminal chunk, leaving a failsafe armed by
-			// an onDisconnect. Clearing it here stops a STALE timer from an abandoned turn firing
-			// during this healthy turn — which would clear loading and latch a bogus 'Timed out'
-			// onError, suppressing this turn's real error.
+			// handleSendFailure() can end a loading turn WITHOUT a terminal chunk, leaving a failsafe armed by an
+			// onDisconnect. That STALE timer would end this turn with a bogus 'Timed out' and hide its real error.
 			clearFailsafe();
 			errorReported = false; // fresh turn — allow one onError report
 			loading = true;

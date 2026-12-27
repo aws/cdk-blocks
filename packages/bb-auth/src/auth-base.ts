@@ -182,10 +182,6 @@ const DEFAULT_SIGN_OUT_PATH = '/cdk-blocks/auth/signout';
 /** The per-factor settings `updateMfaPreference` accepts. */
 const MFA_SETTINGS: readonly MfaSetting[] = ['ENABLED', 'DISABLED', 'PREFERRED', 'NOT_PREFERRED'];
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Pure helpers (exported for tests and for the CDK layer to share the rules)
-// ─────────────────────────────────────────────────────────────────────────────
-
 /** An error's name for a log or audit record: never its message, which can quote user input. */
 function errorName(e: unknown): string {
 	return e instanceof Error ? e.name : typeof e;
@@ -383,10 +379,6 @@ function notAuthenticated(): ApiError {
 	return new ApiError('Authentication required', 401, { name: AuthErrors.NotAuthenticated });
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// AuthBase
-// ─────────────────────────────────────────────────────────────────────────────
-
 /** The runtime layer registered for each concrete `Auth` class (see {@link defineAuthLayer}). */
 const LAYERS = new WeakMap<object, AuthLayer>();
 
@@ -527,8 +519,6 @@ export class AuthBase<const O extends AuthOptions = AuthOptions> extends Scope i
 		// and only by a layer that serves them (the runtime entries do).
 		if (providers.size > 0) layer.routes?.(this.federationRouteHost());
 	}
-
-	// ── Session & identity ──────────────────────────────────────────────────
 
 	/**
 	 * Require a signed-in user, or throw 401.
@@ -942,8 +932,6 @@ export class AuthBase<const O extends AuthOptions = AuthOptions> extends Scope i
 		);
 	}
 
-	// ── Federated sign-in ───────────────────────────────────────────────────
-
 	/**
 	 * Build the IdP authorize URL for `provider` and set the pending-auth cookie.
 	 * Most apps never call this — the `signIn:<id>` action carries the URL.
@@ -1028,8 +1016,6 @@ export class AuthBase<const O extends AuthOptions = AuthOptions> extends Scope i
 		});
 		return this.issueSession(context, record, idpClaims);
 	}
-
-	// ── Email + password ────────────────────────────────────────────────────
 
 	/**
 	 * Register a user; an emailed confirmation code follows. With a `context` and
@@ -1370,8 +1356,6 @@ export class AuthBase<const O extends AuthOptions = AuthOptions> extends Scope i
 		}
 	}
 
-	// ── User attributes & account ───────────────────────────────────────────
-
 	/**
 	 * Read the signed-in user's attributes directly from the user pool
 	 * (Cognito `GetUser`). Costs one extra call per invocation but always
@@ -1466,8 +1450,6 @@ export class AuthBase<const O extends AuthOptions = AuthOptions> extends Scope i
 			reason: 'account-deleted',
 		});
 	}
-
-	// ── MFA ─────────────────────────────────────────────────────────────────
 
 	/**
 	 * Start authenticator-app (TOTP) enrolment for the signed-in user: returns
@@ -1581,8 +1563,6 @@ export class AuthBase<const O extends AuthOptions = AuthOptions> extends Scope i
 		return { enabled };
 	}
 
-	// ── Devices ─────────────────────────────────────────────────────────────
-
 	/**
 	 * The signed-in user's remembered devices (Cognito `ListDevices`), paged
 	 * lazily. *Email + password.*
@@ -1641,8 +1621,6 @@ export class AuthBase<const O extends AuthOptions = AuthOptions> extends Scope i
 		const account = await this.account(context, 'password');
 		await this.onAccount(account, context, (n, t) => n.forgetDevice(t, deviceKey));
 	}
-
-	// ── Passkeys ────────────────────────────────────────────────────────────
 
 	/**
 	 * Begin a passkey enrolment. The signed-in user proves session ownership
@@ -1705,8 +1683,6 @@ export class AuthBase<const O extends AuthOptions = AuthOptions> extends Scope i
 		await this.passkeyDelete(context, credentialId);
 	}
 
-	// ── Admin ───────────────────────────────────────────────────────────────
-
 	/**
 	 * Opt-in server-side admin surface (group membership + user lifecycle).
 	 *
@@ -1764,8 +1740,6 @@ export class AuthBase<const O extends AuthOptions = AuthOptions> extends Scope i
 		if (!this.adminEnabled(surface)) throw new Error('admin not enabled: construct Auth with { admin: {} }');
 		return surface;
 	}
-
-	// ── Hooks for the federation routes ────────────────────────────────
 
 	/**
 	 * Complete a federated sign-in on the callback route: the provider's engine
@@ -1852,8 +1826,6 @@ export class AuthBase<const O extends AuthOptions = AuthOptions> extends Scope i
 		);
 		return { user, identity };
 	}
-
-	// ── Internals ───────────────────────────────────────────────────────────
 
 	private get passwordEnabled(): boolean {
 		return this.config.emailPassword !== false;
@@ -2584,8 +2556,6 @@ export class AuthBase<const O extends AuthOptions = AuthOptions> extends Scope i
 		return prefixed ?? name;
 	}
 
-	// ── Account plumbing ───────────────────────────────────────────────────
-
 	/**
 	 * The signed-in user's pool account, for an account call: the native engine,
 	 * the session's access token and its id. `scope: 'password'` also refuses a
@@ -2727,8 +2697,6 @@ export class AuthBase<const O extends AuthOptions = AuthOptions> extends Scope i
 		}
 		return out;
 	}
-
-	// ── The state machine (createApi) ──────────────────────────────────────
 
 	private signedOutState(error?: string, errorName?: string): AuthState<never> {
 		const callbackPath = this.config.redirects?.callbackPath ?? DEFAULT_CALLBACK_PATH;

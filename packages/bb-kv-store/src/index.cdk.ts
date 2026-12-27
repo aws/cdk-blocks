@@ -120,28 +120,13 @@ export class KVStore<
 		const isSandbox = isSandboxContext(this);
 		const { schema } = config;
 
-		// Probe the schema's validate() to determine if a key field or an index
-		// field is numeric. `probeKeyType` sends the test values 0, 1 and -1 for
-		// the field — if validation doesn't flag one of them, the field accepts
-		// numbers. Uses only the StandardSchemaV1 interface. A schema that
-		// validates asynchronously cannot be probed at synth, and its field counts
-		// as numeric, as before. The runtimes call the same function, so they
-		// accept exactly the type that this construct provisions.
+		// The runtimes call the same `probeKeyType`, so they accept exactly the key type provisioned here.
 		const getDdbType = (fieldName: string): AttributeType =>
 			probeKeyType(schema, fieldName) === 'N' ? AttributeType.NUMBER : AttributeType.STRING;
 
 		// Secure-by-default durability & encryption.
-		// The posture — removal policy, deletion protection, PITR — comes from the
-		// stack-wide `defaults` (BlocksPresets, #302): production retains + protects
-		// + backs up; sandbox is disposable so `sandbox:destroy` stays a one-command
-		// teardown and throwaway stacks don't accrue backup cost. A per-block
-		// `protection`/`pointInTimeRecovery`/`encryption` option always wins.
-		//
-		// `protection` is a single knob (disposable | retained | locked) spanning
-		// removal policy + deletion protection, so the contradictory
-		// "protect + destroy" state can't be expressed. Guard against an
-		// unrecognized string (a typo through JavaScript) rather than silently
-		// falling through to the stack default.
+		// Guard against an unrecognized `protection` string (a typo through JavaScript) rather than silently falling
+		// through to the stack default.
 		const protectionValue = config.protection as string | undefined;
 		if (protectionValue !== undefined && !(PROTECTION_VALUES as readonly string[]).includes(protectionValue)) {
 			Annotations.of(this).addWarningV2(
@@ -159,12 +144,7 @@ export class KVStore<
 			fromKmsKeyHint: 'KVStore.fromKmsKey',
 		});
 
-		// Resolve durability into the two CDK properties. The `protection` option
-		// is the per-block override: when set it fully determines removal policy +
-		// deletion protection. When omitted, fall back to the stack-wide
-		// `defaults` (BlocksPresets, #302): production → RETAIN + protected,
-		// sandbox → DESTROY + unprotected. Read `deletionProtection` independently
-		// from `defaults`, never derived.
+		// Read `deletionProtection` independently from `defaults`, never derived.
 		let removalPolicy: RemovalPolicy;
 		let deletionProtection: boolean;
 		if (protectionValue !== undefined && (PROTECTION_VALUES as readonly string[]).includes(protectionValue)) {
@@ -201,15 +181,8 @@ export class KVStore<
 
 		// Align an auto-created CMK's removal policy with the table's so the key
 		// is never less durable than the table it encrypts.
-		//
-		// Tradeoff when PITR is on (production + `protection: 'disposable'`, or
-		// sandbox + `pointInTimeRecovery: true`): CloudFormation keeps DynamoDB's
-		// system backup for 35 days and any on-demand/AWS Backup copies outlive
-		// the table, all encrypted under this CMK. A DESTROY key goes into
-		// `PendingDeletion` in the same stack delete, so those backups can't be
-		// restored once the 30-day KMS window elapses. This is intentional — a
-		// `disposable` table opts out of durable backups by definition. See
-		// DESIGN.md.
+		// With PITR on, the backups of a table that is destroyed with its key become unrestorable once the key is
+		// deleted. This is intended: see D-KV-11 in DESIGN.md.
 		protection.applyKeyRemovalPolicy(this.table, removalPolicy);
 
 		this.table.grantReadWriteData(this.executionRole);

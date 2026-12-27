@@ -227,9 +227,7 @@ describe('Secret.get() version handle parity: mock vs AWS', () => {
 		});
 	}
 
-	// A handle without a string versionId can only arrive over RPC (the type
-	// forbids it). The AWS entry used to drop the missing id and read the
-	// current value; both entries now return null without a call.
+	// A handle without a string versionId can only arrive over RPC (the type forbids it).
 	test('a handle without a string versionId returns null', async () => {
 		const handle = JSON.parse('{"versionId":42}') as SecretVersion;
 		const mockSecret = new MockSecret(new Scope('app'), uniqueId(), { allowRuntimeWrite: true });

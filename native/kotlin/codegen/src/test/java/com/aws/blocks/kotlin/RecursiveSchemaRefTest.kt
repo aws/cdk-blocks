@@ -31,9 +31,7 @@ private fun generate(spec: String): Map<String, String> {
 }
 
 /**
- * The parser expanded every `$ref` in place, so a schema that refers to itself (directly or through
- * another schema) expanded without end: a `StackOverflowError`. A reference back to a schema being
- * parsed now names its type.
+ * A reference back to a schema being parsed, directly or through another schema, names its type.
  */
 class RecursiveSchemaRefTest : FunSpec({
 

@@ -5,8 +5,6 @@ import { execSync } from "child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import { resolve } from "path";
 
-// ── Config ──────────────────────────────────────────────────
-
 const PROJECT_NUMBER = 141;
 const VIEW_NUMBER = 11;
 const ORG = "aws-amplify";
@@ -14,8 +12,6 @@ const ITERATIONS = 100;
 const PERCENTILE = 0.8;
 const CACHE_DIR = resolve(import.meta.dirname, "..", ".cache");
 const CACHE_FILE = resolve(CACHE_DIR, "gh-project-data.json");
-
-// ── Types ───────────────────────────────────────────────────
 
 interface CacheData {
 	fetchedAt: string;
@@ -47,8 +43,6 @@ interface MilestoneReport {
 	devDays: number | null;
 	skipped: { title: string; status: string; reason: string }[];
 }
-
-// ── GitHub Data ─────────────────────────────────────────────
 
 function gh(cmd: string): string {
 	return execSync(`gh ${cmd}`, { encoding: "utf-8" });
@@ -105,8 +99,6 @@ function loadOrFetch(useCache: boolean): CacheData {
 	writeFileSync(CACHE_FILE, JSON.stringify(data, null, 2));
 	return data;
 }
-
-// ── View Filtering ──────────────────────────────────────────
 
 interface FilterRule {
 	field: string;
@@ -174,8 +166,6 @@ function groupAndSort(
 		: [...grouped.entries()];
 }
 
-// ── Task Extraction ─────────────────────────────────────────
-
 function extractTasks(sortedGroups: [string, Item[]][]): {
 	tasks: SimTask[];
 	skippedByMilestone: Map<
@@ -225,8 +215,6 @@ function extractTasks(sortedGroups: [string, Item[]][]): {
 
 	return { tasks, skippedByMilestone };
 }
-
-// ── Monte Carlo Simulation ──────────────────────────────────
 
 function addBusinessDays(from: Date, days: number): Date {
 	const d = new Date(from);
@@ -316,8 +304,6 @@ function runSimulation(
 	return { results, devDaysByMilestone };
 }
 
-// ── Report ──────────────────────────────────────────────────
-
 function buildReport(
 	sortedGroups: [string, Item[]][],
 	results: SimResult[],
@@ -390,8 +376,6 @@ function printReport(
 	);
 }
 
-// ── CLI Args ────────────────────────────────────────────────
-
 interface CliArgs {
 	useCache: boolean;
 	overrideConcurrency: number | null;
@@ -408,8 +392,6 @@ function parseArgs(): CliArgs {
 		overrideEfficiency: eff ? parseFloat(eff.split("=")[1]) : null,
 	};
 }
-
-// ── View Config ─────────────────────────────────────────────
 
 function resolveViewConfig(cache: CacheData): {
 	filter: string;
@@ -437,8 +419,6 @@ function resolveViewConfig(cache: CacheData): {
 
 	return { filter, groupByField: groupByFields[0], fieldOptions };
 }
-
-// ── Simulation Parameters ───────────────────────────────────
 
 function resolveSimParams(
 	items: Item[],
@@ -471,8 +451,6 @@ function resolveSimParams(
 
 	return { concurrency, efficiency };
 }
-
-// ── Main ────────────────────────────────────────────────────
 
 function main() {
 	const args = parseArgs();

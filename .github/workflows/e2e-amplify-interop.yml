@@ -67,9 +67,6 @@ jobs:
           node-version-file: '.nvmrc'
           cache: npm
 
-      # Pin a fixed CDK Blocks CLI telemetry installation ID for CI e2e runs so this
-      # traffic is consistent and identifiable (and can be excluded from product
-      # usage metrics).
       - uses: ./.github/actions/seed-telemetry-id
 
       - run: npm ci
@@ -89,28 +86,12 @@ jobs:
           npm create amplify@latest -- --yes
           node $GITHUB_WORKSPACE/packages/create-blocks-app/dist/index.js --yes .
 
-      # De-skew the sandbox typecheck against the drifting Amplify scaffold.
-      #
-      # `npm create amplify@latest` installs its OWN aws-cdk-lib/constructs at
-      # whatever versions it currently ships, which drift from the versions this
-      # repo builds against. The generated cdk-blocks/index.cdk.ts resolves
-      # aws-cdk-lib (Stack/Mixins) from THIS scaffold's tree, while the CDK Blocks
-      # packages — linked in as `file:` deps (symlinks) — resolve their own
-      # constructs/aws-cdk-lib from the REPO's tree via the symlink realpath.
-      # tsc dedups modules by package id (name@version), so when the two trees
-      # are DIFFERENT versions it treats them as distinct declarations and the
-      # nominally-private Construct#host member no longer matches — failing with
-      # TS2345 "separate declarations of a private property 'host'".
-      #
-      # Fix: pin the scaffold's constructs/aws-cdk-lib to the repo's EXACT
-      # installed versions (read from node_modules, not the package.json semver
-      # range, so the ids match precisely — a range could resolve to a newer
-      # patch and re-drift). The scaffold lists both as DIRECT devDependencies,
-      # and npm refuses an `overrides` entry for a directly-depended package
-      # unless the direct spec matches the override exactly (EOVERRIDE) — so pin
-      # the direct dep specs to those same exact versions AND set the overrides
-      # (the latter also dedupes any transitive copies), then reinstall. Matching
-      # versions => matching package ids => tsc dedups to one declaration.
+      # The scaffold installs its own constructs/aws-cdk-lib; the `file:`-linked CDK
+      # Blocks packages use the repo's. tsc dedups by name@version, so different
+      # versions fail with TS2345 on the private Construct#host. Pin the repo's exact
+      # installed versions (a range could resolve to a newer patch), as direct specs
+      # and as overrides: npm refuses an override that differs from the direct spec
+      # (EOVERRIDE), and the overrides also dedupe transitive copies.
       - name: Pin constructs/aws-cdk-lib to the repo's versions
         run: |
           cd /tmp/amplify-interop-test
@@ -184,9 +165,6 @@ jobs:
           node-version-file: '.nvmrc'
           cache: npm
 
-      # Pin a fixed CDK Blocks CLI telemetry installation ID for CI e2e runs so this
-      # traffic is consistent and identifiable (and can be excluded from product
-      # usage metrics).
       - uses: ./.github/actions/seed-telemetry-id
 
       - run: npm ci
@@ -221,13 +199,7 @@ jobs:
           cd test-apps/amplify-gen2
           npm run test:e2e
 
-      # e2e-cleanup.mjs first stops what earlier steps left running (after a
-      # cancel, their ampx holds the cdk.out lock), then runs the teardown,
-      # which retries a delete that fails because CloudFormation gave up on a
-      # throttled REST API delete; see scripts/ci/amplify-sandbox-teardown.mjs.
-      # timeout-minutes stays as a backstop for the teardown's own budget. It
-      # runs only once AWS credentials were set up: before that nothing was
-      # deployed, and there is nothing to destroy it with.
+      # See the "Cleanup sandbox" step of the job above.
       - name: Cleanup sandbox
         if: always() && steps.aws-creds.outcome == 'success'
         timeout-minutes: 12

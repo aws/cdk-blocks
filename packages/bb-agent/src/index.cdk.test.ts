@@ -24,15 +24,7 @@ import type { DefaultComputeFactory } from '@aws-cdk-blocks/core/cdk/internal';
 import { LambdaCompute } from '@aws-cdk-blocks/bb-lambda-compute/cdk';
 import { Agent } from './index.cdk.js';
 
-/**
- * Inject LambdaCompute as the stack's default compute, the same way
- * `aws-cdk-blocks` does for real apps. `main` (PR #459) made the Agent
- * resolve the stack's `defaultCompute` at construction (the Realtime/AgentCore
- * wiring reads it), so a bare handler-only stub stack (no default compute) can
- * no longer synthesize it — `BlocksStack.create` initializes the default
- * compute the getter resolves to. (`root as never` is core's existing plumbing
- * pattern for the factory signature.)
- */
+/** The Agent's Realtime child requires a Lambda default compute at construction, so the test injects one. */
 const lambdaFactory: DefaultComputeFactory = (root) => new LambdaCompute(root as never, 'DefaultCompute');
 
 /** A real directory to hand fromCodeAsset (any existing dir works for a synth-only test). */

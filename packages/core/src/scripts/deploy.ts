@@ -143,17 +143,9 @@ export function resolveHostingOutputs(
   earlyHostingUrl?: string,
 ): ResolvedHostingOutputs {
   const keys = Object.keys(stackOutputs);
-  // Anchor on the first output whose id contains `HostingUrl`. CDK suffixes a
-  // nested construct's CfnOutput id with a hash, so the real key looks like
-  // `HostingHostingUrl1A2B3C4D`.
   const urlKey = keys.find((k) => k.includes('HostingUrl'));
   const hostingUrl = urlKey ? stackOutputs[urlKey] : earlyHostingUrl;
 
-  // Derive the group prefix from the matched Url key (everything up to and
-  // including `Hosting`, i.e. the part before `Url`). Sibling ids must share
-  // this exact prefix AND end in only the CDK hash (hex) — anchoring on the
-  // hex tail rather than a loose `startsWith` is what stops a `Web`/`WebAdmin`
-  // pair from colliding (their prefixes differ, so neither matches the other).
   const prefix = urlKey ? urlKey.slice(0, urlKey.indexOf('HostingUrl') + 'Hosting'.length) : undefined;
   const siblingFor = (suffix: string): string | undefined => {
     const k = keys.find((key) =>
@@ -477,10 +469,7 @@ async function runDeploy(options: DeployOptions) {
     let assemblyDir: string;
     try {
       // Generate client code FIRST (before cdk deploy triggers the Vite build).
-      // This also populates the BB registry for telemetry — from a child process,
-      // never by importing the backend here: an in-process import loads the local
-      // mock layer, whose runtimes (PGlite, CronJob schedulers, …) kept this
-      // process alive forever after the deploy finished.
+      // Never import the backend in this process: its local mocks would keep it alive (see generateDeployClient).
       const foundationPath = resolve(options.projectRoot, 'cdk-blocks/index.ts');
       const clientPath = join(dirname(foundationPath), 'client.js');
       log.progress('📝 Generating client code...');
@@ -575,13 +564,9 @@ async function runDeploy(options: DeployOptions) {
       );
       runOutputs = readFileSync(runOutputsFile, 'utf-8');
     } catch (error) {
-      // Terminal verdict on stdout: a caller that only captures stdout (the case
-      // that produced phantom failures) must still be able to tell a failed
-      // deploy from a killed process. This banner deliberately moved off stderr,
-      // so grepping stderr for this exact string no longer matches — the failure
-      // *reason* is still there. The CDK CLI keeps error-level output on stderr
-      // even under `--ci`, and the entrypoint prints the error itself with
-      // `console.error(error)`.
+      // Verdict on stdout, not stderr, so a stdout-only capture can tell a failed deploy from a
+      // killed process. The reason stays on stderr: the CDK CLI writes errors there even under
+      // `--ci`, and the entrypoint prints the error itself with `console.error(error)`.
       if (phase !== 'bootstrap') cdkOutput.printRetained();
       console.log('\n❌ Deployment failed.');
       // A first deploy that failed and rolled back keeps the resources with a RETAIN removal
@@ -626,9 +611,6 @@ async function runDeploy(options: DeployOptions) {
     const [stack, stackOutputs] = stackGroups.find(([, group]) => group?.[BACKEND_OUTPUT_KEY]) ?? stackGroups[0] ?? ['', {}];
     const apiUrl = stackOutputs[BACKEND_OUTPUT_KEY];
 
-    // Pair the frontend URL, build id, and invalidation id from the SAME
-    // Hosting output group (see resolveHostingOutputs). `--wait-live` targets a
-    // single-frontend stack; the first Hosting group is that frontend.
     const { hostingUrl, expectedBuildId, invalidationId } = resolveHostingOutputs(
       stackOutputs,
       earlyHostingUrl,

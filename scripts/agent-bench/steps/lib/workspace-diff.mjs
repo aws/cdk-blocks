@@ -146,9 +146,7 @@ export function parseChurn(numstat, namestat) {
 	for (const line of numstat.split('\n')) {
 		if (!line.trim()) continue;
 		const [addRaw, delRaw, ...pathParts] = line.split('\t');
-		// A rename numstat row is `<add>\t<del>\told => new` OR `<add>\t<del>\told\tnew` (with -M and
-		// path rewriting); the last field is normalized to the new path via `renameNewPath` (handling the
-		// inline `old => new` and `{old => new}` brace forms), which is how `status` is keyed.
+		// Normalize a rename's inline `old => new` form to the new path, which is how `status` is keyed.
 		const rawPath = pathParts[pathParts.length - 1];
 		if (!rawPath) continue;
 		const path = renameNewPath(rawPath);

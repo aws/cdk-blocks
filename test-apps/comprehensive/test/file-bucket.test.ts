@@ -370,11 +370,6 @@ export function fileBucketTests(getApi: () => typeof apiType) {
       });
     });
 
-    // Note: path-traversal rejection (e.g. put('../escape.txt')) is a mock-only
-    // guard — S3 accepts ".." as a literal key segment — so it is covered by the
-    // unit tests (src/path-containment.test.ts), not here, to keep this suite's
-    // behavior identical across local/sandbox/production. See DESIGN.md parity gaps.
-
     // ── Versioned FileBucket ──────────────────────────────────────────────
 
     describe('Versioned', () => {

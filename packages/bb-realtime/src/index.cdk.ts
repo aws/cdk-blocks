@@ -157,15 +157,10 @@ function getOrCreateSharedInfra(handler: cdk.aws_lambda.IFunction, parent: Build
 export class Realtime extends BuildingBlockScope {
 	constructor(scope: ScopeParent, id: string, options: RealtimeOptions<NamespaceDefs>) {
 		super(id, { parent: scope, bbName: BB_NAME, vpc: { interfaceEndpoints: [ec2.InterfaceVpcEndpointAwsService.APIGATEWAY] } });
-		// The WebSocket routes are a stack-level singleton (one WS API per stack)
-		// that integrates to a single Lambda target, so bind them to the stack's
-		// DEFAULT compute deterministically — not this block's resolved compute.
-		// Connection bookkeeping is compute-agnostic (it only touches the shared
-		// connections table), and publish() works from any compute via the
-		// shared-role grant in getOrCreateSharedInfra. Realtime currently requires
-		// the default compute to be Lambda; container WebSocket integration is a
-		// later track. The brand check (not `instanceof`) survives duplicate
-		// bb-lambda-compute copies in one dependency tree.
+		// One WebSocket API per backend root, with a single Lambda target, so bind its routes to the DEFAULT compute,
+		// not this block's resolved compute. publish() still works from any compute through the shared-role grant in
+		// getOrCreateSharedInfra. The brand check (not `instanceof`) survives duplicate bb-lambda-compute copies in
+		// one dependency tree.
 		const compute = this.defaultCompute;
 		if (!LambdaCompute.isLambdaCompute(compute)) {
 			throw blocksError(

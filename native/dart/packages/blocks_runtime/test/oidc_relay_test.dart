@@ -332,10 +332,6 @@ void main() {
 
     test('defaults the authorize-params and callback routes to the auth '
         "block's /cdk-blocks/auth/* routes", () async {
-      // Regression: the defaults were `/auth/authorize-params` and
-      // `/auth/callback`, which no auth block serves — the block mounts every
-      // federation route under `/cdk-blocks/auth/`. A client built without the
-      // two paths must hit the routes the backend actually serves.
       final authParamsUrls = <String>[];
       final exchangeUrls = <String>[];
       Map<String, dynamic>? exchangeBody;

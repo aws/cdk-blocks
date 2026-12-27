@@ -110,8 +110,6 @@ describe('built-in doors — raw routes, server response mode, REST addressabili
 
   const DOMAIN = { domainName: 'app.example.com', hostedZoneId: 'Z1234567890ABC', hostedZone: 'example.com' };
 
-  // ── A. Raw routes reach the backend ──────────────────────────────────────
-
   describe('A — every origins.api.paths entry reaches the backend', () => {
     it('ALB: one rule carries /cdk-blocks/* plus each raw route', () => {
       const { t } = synth(spaManifest(), { kind: 'alb' }, { backendApi: { url: API_URL, paths: RAW_ROUTES } });
@@ -189,8 +187,6 @@ describe('built-in doors — raw routes, server response mode, REST addressabili
     });
   });
 
-  // ── B. Server response mode follows the door ─────────────────────────────
-
   describe('B — the server answers in the mode the door can carry', () => {
     const cases: Array<[string, HostingConstructProps['frontDoor'], 'buffered' | 'response_stream']> = [
       ['CloudFront (default)', undefined, 'response_stream'],
@@ -246,8 +242,6 @@ describe('built-in doors — raw routes, server response mode, REST addressabili
     });
   });
 
-  // ── D. A bare REST door is not addressable from the root ─────────────────
-
   describe('D — REST door without a custom domain', () => {
     it('fails synth with an actionable error', () => {
       assert.throws(
@@ -264,8 +258,6 @@ describe('built-in doors — raw routes, server response mode, REST addressabili
       assert.equal(hosting.distributionUrl, 'https://app.example.com');
     });
   });
-
-  // ── E. The build cutover waits for the uploads ───────────────────────────
 
   describe('E — the asset proxy switches to the new build only after every upload', () => {
     /** The asset-proxy function's logical id and its `DependsOn`. */
@@ -328,8 +320,6 @@ describe('built-in doors — raw routes, server response mode, REST addressabili
     });
   });
 
-  // ── F. API Gateway route shapes and resource policies ────────────────────
-
   describe('F — API Gateway routes and permissions', () => {
     it('a wildcard prefix route also gets its bare path (`/users/*` serves `/users` and `/users/`)', () => {
       const { t } = synth(spaManifest(), { kind: 'apiGateway' }, { backendApi: { url: API_URL, paths: RAW_ROUTES } });
@@ -379,8 +369,6 @@ describe('built-in doors — raw routes, server response mode, REST addressabili
       assert.match(String(warnings[0]?.entry.data), /defines 302 resources/);
     });
   });
-
-  // ── G. The door's kind, address and transport ────────────────────────────
 
   describe("G — frontDoorKind, loadBalancerDnsName, plain HTTP", () => {
     const namedCloudFront = defineFrontDoor({

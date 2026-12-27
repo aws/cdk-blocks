@@ -49,8 +49,7 @@ class OidcUser {
     return OidcUser(
       userId: json['userId'] as String,
       username: json['username'] as String,
-      // The server-relay exchange returns `{userId, username}` only (no groups),
-      // so tolerate a missing/absent groups field.
+      // `groups` may be absent.
       groups: (json['groups'] as List<dynamic>?)?.cast<String>() ?? const [],
       displayName: json['displayName'] as String?,
       userSub: json['userSub'] as String?,

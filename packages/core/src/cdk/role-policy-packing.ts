@@ -156,10 +156,8 @@ export function enableRolePolicyPacking(role: iam.Role, root: Construct = cdk.St
  * `_splitDocument()` and `resolve()`. Setting that field to `true` is what passing
  * `minimize: true` to the constructor would have done. There is no public way to
  * change it after construction, and the feature flag can't be scoped to the role
- * (`node.setContext` is refused once a construct has children). If a CDK upgrade
- * removes the field or makes it read-only, merging is skipped with an info
- * annotation and CDK still packs the unmerged statements. A CDK that keeps the
- * field but stops reading it isn't detected here (see the module docs).
+ * (`node.setContext` is refused once a construct has children). The module docs
+ * cover a CDK upgrade that removes, freezes or stops reading the field.
  */
 function requestMerging(role: iam.Role): void {
 	if (mergedRoles.has(role)) return;
@@ -219,11 +217,8 @@ function resolveQuota(role: iam.Role): number | string {
 }
 
 /**
- * Fail synth when `role` would carry more managed policies than IAM allows: the
- * ARNs in the role's `ManagedPolicyArns` plus every `AWS::IAM::ManagedPolicy` in
- * the role's stack that lists the role in `Roles` (CDK's `OverflowPolicyN`, and any
- * customer managed policy attached that way). Counted by identity, so a policy
- * attached both ways counts once.
+ * Fail synth when `role` would carry more managed policies than IAM allows, as
+ * counted by {@link attachedManagedPolicyCount}.
  *
  * Only checked when CDK's split actually created `OverflowPolicyN` policies on the
  * role, i.e. when the grants themselves need managed policies. A role without
@@ -234,12 +229,8 @@ function resolveQuota(role: iam.Role): number | string {
  * The error lists the Building Blocks granting the most, because this runs in
  * CDK's validation phase, before synthesis writes the IAM report.
  *
- * The count is the role's steady state. While a deploy replaces changed overflow
- * policies (see {@link StableOverflowPolicyIds}), the role briefly carries both
- * the old and the new copy of each one, so a role at or near the quota can fail
- * that deploy in CloudFormation. This check doesn't add headroom for that (it
- * stays an error only for the steady state); {@link warnReplacementHeadroom}
- * adds a synth warning instead, and the README documents it.
+ * The count is the steady state, with no headroom for a deploy that replaces overflow
+ * policies: {@link warnReplacementHeadroom} warns about that, and the README documents it.
  */
 function validateManagedPolicyQuota(role: iam.Role, root: Construct): string[] {
 	// An unusable value for this context key is reported regardless of packing.
@@ -408,11 +399,7 @@ class StableOverflowPolicyIds implements cdk.IAspect {
 			cfn.overrideLogicalId(id);
 			byLogicalId.set(id, cfn);
 			if (!(defaultCfn instanceof cdk.CfnResource)) continue;
-			// The DefaultPolicy keeps its logical ID and is updated in place. Ordering its
-			// update after every overflow policy means a statement moving from it into a
-			// new overflow policy is attached there before it is removed here; a statement
-			// moving the other way is removed only when the old overflow policy is deleted,
-			// in CloudFormation's cleanup phase, after the DefaultPolicy update.
+			// So a statement moving between policies is attached to its new one first (see the module docs).
 			defaultCfn.node.addDependency(cfn);
 		}
 		warnReplacementHeadroom(this.role, overflow.length);

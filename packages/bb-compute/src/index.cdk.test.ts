@@ -68,11 +68,6 @@ describe('Compute — explicit type selection', () => {
 	});
 });
 
-// ── defaults.permissionsBoundary guard ───────────────────────────────────────
-// Every AWS::IAM::Role in every synthesized template (custom-resource provider
-// roles and any other stack or helper stack's roles included) must carry the
-// configured boundary and be listed in the synth-time IAM report.
-
 describe('Compute under defaults.permissionsBoundary', () => {
 	test('every role a serverless and a container Compute create carries the boundary and is in blocks-iam.json', async () => {
 		const outdir = mkdtempSync(join(tmpdir(), 'compute-boundary-'));

@@ -130,9 +130,6 @@ describe('getMockDataDir', () => {
 	});
 
 	void it('carries a shared root file across even after a per-block call ran first', () => {
-		// The regression this exists for: a per-block call creates the data root as
-		// a side effect of `recursive: true`, so a carry-over gated on "did I just
-		// create this directory" skipped every shared file.
 		seedLegacy();
 		getMockDataDir(scope('app-todos'));
 		const root = getMockDataDir(scope('app-todos'), { root: true });
@@ -190,10 +187,7 @@ describe('getMockDataDir', () => {
 		assert.ok(existsSync(dir));
 		assert.ok(!existsSync(LEGACY_MOCK_DATA_DIR));
 	});
-	// A delete is indistinguishable from "never carried": both leave the
-	// destination missing. Copying whatever is missing therefore undid deletions
-	// — a FileBucket object unlinked by `delete()` reappeared on the next call,
-	// and every PGlite open restored the files Postgres had removed.
+
 	void it('does not bring a deleted unit file back on the next call', () => {
 		const legacyUnit = join(project, LEGACY_MOCK_DATA_DIR, 'app-todos');
 		mkdirSync(legacyUnit, { recursive: true });

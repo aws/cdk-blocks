@@ -8,19 +8,7 @@
  * (`COMPUTE_API_FRONT_DOOR`, see cdk-blocks/index.cdk.ts), with or without
  * `defaults.strictNamespacePlacement` (`COMPUTE_STRICT_NAMESPACE_PLACEMENT`), waits until the API
  * answers through it, and runs each scenario module against the same stack, the
- * way `comprehensive`'s e2e.test.ts does:
- * - container-jobs.test.ts — container-backed AsyncJobs in the VPC
- * - api-namespace-compute.test.ts — an API namespace on its own serverless compute
- * - container-api-namespace.test.ts — an API namespace on a container compute
- * - hosting-container-api.test.ts — the same namespace through a Hosting
- *   distribution (`cloudfront` leg only)
- * - scope-compute.test.ts — blocks placed by their scope's compute (a namespace, a
- *   child scope's namespace, an AsyncJob, a CronJob), and a block's own compute
- *   winning over its scope's
- * - cron-job-compute.test.ts — a CronJob on its own compute, and two CronJobs on two
- *   computes both running
- * - container-cron.test.ts — a CronJob whose ticks run on a container
- * - scale-from-zero.test.ts — a container compute with `minInstances: 0` wakes for a job
+ * way `comprehensive`'s e2e.test.ts does.
  *
  * A new scenario is a new module registered below; a module that only applies
  * to some front doors skips the others.

@@ -678,8 +678,7 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 				toolCallCount: Number(strandsAgent.appState.get(TOOL_CALL_COUNT_KEY)) || 0,
 			});
 			if (conversationId && this.messages) {
-				// Record why the turn stopped, mirroring the AsyncJob error handler — a
-				// reloaded conversation would otherwise just end without explanation.
+				// Record why the turn stopped: a reloaded conversation would otherwise just end without explanation.
 				// The cancelled tool call itself stays paired: Strands still emits
 				// AfterToolCallEvent for a call cancelled via `event.cancel` (carrying the
 				// cancellation as the result), which the loop above persists as
@@ -788,11 +787,7 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 
 		const agent = new StrandsAgent({
 			model,
-			// Forward the optional agent identity from AgentConfig. Strands' Agent
-			// supports name/description (e.g. for multi-agent routing and tracing);
-			// previously these AgentConfig fields were accepted but never passed
-			// through, so they silently had no effect. Spread conditionally so we
-			// don't override Strands defaults with `undefined` when unset.
+			// Spread conditionally so we don't override Strands defaults with `undefined` when unset.
 			...(this.config.name !== undefined && { name: this.config.name }),
 			...(this.config.description !== undefined && { description: this.config.description }),
 			systemPrompt: untrustedNonce ? this.config.systemPrompt + untrustedDataInstructions(untrustedNonce) : this.config.systemPrompt,
@@ -1044,14 +1039,9 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 		if (this.config.inferenceOnly && !this.scopesSessionsToUser) {
 			throw blocksAgentError(AgentErrors.InvalidUsage, "resume() is not available on an inferenceOnly agent with sessionScope: 'shared': its sessions have no owner, so anyone who knows the conversationId could approve the pending tool calls. Use sessionScope: 'user' (the default) and pass the caller's userId, or enable persistence.");
 		}
-		// Resuming an interrupted agent requires restoring its paused state, which
-		// only the SessionManager (keyed by conversationId) holds. Without a
-		// conversationId there is no session to restore, so the resume job would run
-		// with a fresh agent and the interrupt responses would have nothing to apply
-		// to. Fail fast with a clear error instead of silently submitting a job that
-		// can't honor the responses. An inferenceOnly agent only keeps a session for a
-		// turn that passed a conversationId, so call that out explicitly: the fix is to
-		// pass the same conversationId to stream() and resume().
+		// Only the SessionManager (keyed by conversationId) holds an interrupted agent's paused
+		// state. Without a conversationId a fresh agent would run and the interrupt responses
+		// would have nothing to apply to, so fail fast.
 		if (!conversationId) {
 			const reason = this.config.inferenceOnly
 				? 'An agent with inferenceOnly: true keeps a session only for a turn that passed a conversationId: pass the same options.conversationId to stream() and resume().'
@@ -1323,19 +1313,12 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 	async getConversation(id: string, options: { userId: string; limit?: number }): Promise<Message[]> {
 		if (!this.messages) throw blocksAgentError(AgentErrors.PersistenceRequired, 'getConversation() requires persistence. Set inferenceOnly: false (default).');
 		const userId = this.requireUserId(options, 'getConversation', 'getConversation(id, { userId, limit? })');
-		// A message count has to be an integer. Without this check `1.5` capped at the first
-		// count >= 1.5 (2 messages) and NaN never compared true, so the whole history came
-		// back; an untyped RPC caller's string was coerced. Checked before the ownership
-		// lookup so the error doesn't depend on whose conversation it is.
+		// Checked before the ownership lookup so the error doesn't depend on whose conversation it is.
 		if (options.limit !== undefined && !Number.isInteger(options.limit)) {
 			throw blocksAgentError(AgentErrors.InvalidUsage, `getConversation() limit must be an integer, got ${String(options.limit)}. Omit limit to return all messages.`);
 		}
 		if (!(await this.ownsConversation(id, userId))) return [];
-		// A limit of 0 means "zero messages", and a negative limit is nonsensical
-		// for a message count. The previous `options?.limit && ...` guard treated 0
-		// (and never reached the negative case usefully) as falsy, so the cap was
-		// ignored and ALL messages were returned. Treat any limit <= 0 as "return no
-		// messages" so neither 0 nor a negative value is silently read as "no limit".
+		// A limit <= 0 returns no messages; it must not be read as "no limit".
 		if (options?.limit !== undefined && options.limit <= 0) return [];
 		const result: Message[] = [];
 		for await (const { value: item } of this.messages.query({ where: { conversationId: { equals: id } }, order: 'desc' })) {
@@ -1347,8 +1330,6 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 				createdAt: item.createdAt,
 				metadata: JSON.parse(item.metadata),
 			});
-			// Explicit undefined check so a valid positive limit caps results; 0 and
-			// negatives are already handled above.
 			if (options?.limit !== undefined && result.length >= options.limit) break;
 		}
 		return result.reverse();

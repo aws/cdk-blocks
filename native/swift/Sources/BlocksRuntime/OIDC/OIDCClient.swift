@@ -130,8 +130,6 @@ public actor OIDCClient<Provider: OIDCProviderName>: AuthProvider {
         self.providerConfigs = providerConfigs
         self.baseUrl = baseUrl
         self.client = client
-        // A descriptor without these fields predates them, and `init` may omit them: derive them from
-        // `exchangePath`, as before.
         self.callbackPath = callbackPath ?? exchangePath.replacingOccurrences(of: "/exchange", with: "/callback")
         self.authorizeParamsBasePath = authorizeParamsBasePath
             ?? exchangePath.replacingOccurrences(of: "/exchange", with: "/authorize-params")
@@ -291,7 +289,6 @@ public actor OIDCClient<Provider: OIDCProviderName>: AuthProvider {
             callbackScheme: relayScheme
         )
 
-        // Step 4: Parse callback
         let resultComponents = URLComponents(url: resultURL, resolvingAgainstBaseURL: false)
         let resultParams = Dictionary(
             uniqueKeysWithValues: (resultComponents?.queryItems ?? []).compactMap { item in
@@ -325,7 +322,6 @@ public actor OIDCClient<Provider: OIDCProviderName>: AuthProvider {
             throw OIDCError.missingAuthorizationCode
         }
 
-        // Step 6: Exchange code for tokens
         let iss = resultParams["iss"]
         return try await exchange(
             code: code,
@@ -412,7 +408,6 @@ public actor OIDCClient<Provider: OIDCProviderName>: AuthProvider {
     /// cancelled throws `CancellationError` at once and leaves the shared refresh running, so other callers
     /// still get its result and whatever it stores is kept.
     public func refresh() async throws {
-        // Dedupe concurrent refresh requests: only one network call in flight.
         let task: Task<Void, Error>
         if let existing = inflightRefresh {
             task = existing

@@ -16,10 +16,7 @@
 // is outside what it can see; route those through the wrappers above instead.
 //
 // Scans every tracked production TypeScript/JavaScript file (tests excluded) on
-// the TypeScript AST. Allowlist entries name a site by file, enclosing function
-// (`in`) and full code (`site`), as the failure report prints them, not by
-// line, with a reason; an entry that stops matching a site fails the test, so
-// the list only shrinks.
+// the TypeScript AST. Allowlist entries: see compareWithAllowlist in sinks.mjs.
 //
 // Run: node --test scripts/sink-guards/shell.test.mjs
 

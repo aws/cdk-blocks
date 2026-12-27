@@ -188,8 +188,6 @@ describe('LambdaCompute', () => {
 	});
 });
 
-// The compute reads its allowed CORS origins from the stack's `defaults`
-// (item 3), replacing the old `sandboxMode` context read.
 describe('LambdaCompute CORS origins from defaults', () => {
 	test('sandbox posture sets CORS_ALLOWED_ORIGINS to the allowed origins (comma-joined)', () => {
 		const { stack, parent } = setup('LambdaComputeCorsSandbox', BlocksPresets.sandbox);
@@ -313,9 +311,6 @@ describe('LambdaCompute VPC placement (stack VPC context)', () => {
 	});
 });
 
-// The compute owns the handler log group, so the stack-wide logRetention
-// default is adopted here (throttling / access logging now live on the shared
-// REST API gateway at the stack level).
 describe('LambdaCompute handler log-group retention (defaults.logRetention)', () => {
 	test('production keeps handler logs for a year (365 days)', () => {
 		const { stack, parent } = setup('LambdaComputeLogProd', BlocksPresets.production);
@@ -361,10 +356,6 @@ describe('LambdaCompute logRetention prop', () => {
 		Template.fromStack(stack).hasResourceProperties('AWS::Logs::LogGroup', { RetentionInDays: 7 });
 	});
 });
-
-// Stage throttling and access logging moved from the per-compute REST stage to
-// the stack-level shared REST API gateway — covered in
-// packages/core/src/cdk/shared-gateway.test.ts.
 
 // Observability surface the Dashboard reads off the compute. Logging is always
 // on: the compute owns one handler log group (created in its constructor with

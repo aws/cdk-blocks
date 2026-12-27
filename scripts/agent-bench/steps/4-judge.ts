@@ -4,8 +4,7 @@
 /**
  * Judge step: grade the agent's implementation on the source code only.
  *
- * Fairness: a different model from the builder by default (Opus 4.8 vs Sonnet 4.6); determinism rests
- * on the structured-output schema + deterministic hard caps (the judge rejects `temperature`);
+ * Determinism rests on the structured-output schema + deterministic hard caps (the judge rejects `temperature`);
  * evidence (build/test/scaffold) is NOT shown to the judge — the orchestrator applies it as hard caps
  * after the model returns.
  *

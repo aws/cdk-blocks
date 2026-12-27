@@ -1,22 +1,12 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-// Real-deploy coverage for the KVStore secure defaults. Synth tests already
-// assert the CloudFormation template shape (PITR + recovery window, SSE-KMS,
-// deletion protection, the GSI). This exercises the actual AWS deploy path: the
-// `secure-items` store carries the durability props (PITR + a narrowed recovery
-// window) *and* an index, so the GSI custom resource's UpdateTable and the
-// table's durability configuration must provision together on a live table.
-//
-// The strongest signal here is structural: if that CloudFormation interaction
-// failed, the sandbox/production *deploy* step fails before this file ever
-// runs. Reaching these tests at all means the durable+indexed table deployed
-// cleanly; the assertions below then prove the deployed table is actually
-// functional (reads/writes + an index query).
-//
-// Deliberately API-only — no direct AWS SDK client in the test. The exact
-// on-table values (RecoveryPeriodInDays, SSEType, GSI status) are asserted at
-// synth level in packages/bb-kv-store/src/index.cdk.test.ts.
+// Real-deploy coverage for the KVStore secure defaults: the `secure-items` store carries PITR
+// with a narrowed recovery window *and* an index, so the GSI custom resource's UpdateTable and
+// the durability settings must provision together on a live table. If they don't, the deploy
+// fails before this file runs; these tests prove the deployed table and index are usable.
+// Deliberately API-only: the exact on-table values (RecoveryPeriodInDays, SSEType, GSI status)
+// are asserted at synth level in packages/bb-kv-store/src/index.cdk.test.ts.
 
 import { describe, test } from 'node:test';
 import assert from 'node:assert';
@@ -43,10 +33,7 @@ export function kvStoreSecureDefaultsTests(getApi: () => typeof apiType) {
 			const pk = uid();
 			await api.secureTablePut({ pk, sk: 'x' }, { data: 'first', timestamp: 100 });
 			await api.secureTablePut({ pk, sk: 'y' }, { data: 'second', timestamp: 200 });
-			// Query the byTimestamp index provisioned alongside PITR — proves the GSI
-			// custom resource's UpdateTable and the durability configuration
-			// deployed together and left the index usable. Index reads are eventually
-			// consistent, so poll briefly for both writes to reach the index.
+			// Index reads are eventually consistent, so poll briefly for both writes to reach the index.
 			const query = () => api.secureTableQuery({ index: 'byTimestamp', where: { pk: { equals: pk } } });
 			let rows = await query();
 			for (let attempt = 0; rows.length < 2 && attempt < 20; attempt++) {

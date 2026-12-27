@@ -71,8 +71,6 @@ import { HTTP_ERROR_STATUS_EXPORTS } from './rpc-dispatch.js';
 import { writeFrameworkSink } from './telemetry/framework-sink.js';
 import { REUSE_FRONTEND_BUILD_CONTEXT, SKIP_FRONTEND_BUILD_ENV, frontendBuildReuse } from './common/frontend-build.js';
 
-// ─── Public types ────────────────────────────────────────────────
-
 /**
  * Lambda compute configuration for SSR frameworks.
  *
@@ -256,7 +254,6 @@ export interface BlocksStackApi {
  *     through the same domain (single-origin architecture)
  */
 export interface HostingProps {
-  // ── Build ──────────────────────────────────────────────────────
   /** Absolute or relative path to the frontend app root directory. */
   root: string;
 
@@ -359,7 +356,6 @@ export interface HostingProps {
    */
   basePath?: string;
 
-  // ── CDK Blocks backend integration ────────────────────────────────────
   /**
    * The CDK Blocks backend stack (or any object with `apiUrl`).
    *
@@ -381,7 +377,6 @@ export interface HostingProps {
    */
   backendConfig?: Record<string, unknown>;
 
-  // ── Infrastructure options ─────────────────────────────────────
   /** Lambda compute configuration for SSR frameworks. */
   compute?: ComputeConfig;
 
@@ -1119,8 +1114,6 @@ function contentBuildId(manifest: DeployManifest, errorPageFiles: readonly strin
   return `${FIXED_BUILD_ID}-${hash.digest('hex').slice(0, 16)}`;
 }
 
-// ─── Default build output directories per framework ──────────────
-
 /**
  * The path whose existence means a reusable build exists, for a destroy's
  * `if-present` reuse. It must be the marker the framework adapter itself checks
@@ -1259,8 +1252,6 @@ const runAdapterNamingSkippedBuild = (
     throw new Error(message, { cause: error });
   }
 };
-
-// ─── Construct ───────────────────────────────────────────────────
 
 /**
  * CDK Blocks hosting construct backed by the L3 {@link HostingConstruct}.
@@ -1531,11 +1522,7 @@ export class Hosting extends Construct {
     );
 
     // ── 4b. Ensure buildId is set on the manifest ────────────────
-    // `buildId: 'fixed'`: the per-deploy random id drives the atomic
-    // `builds/<id>/` cutover a long-lived site needs, but it changes the asset
-    // prefix, the function code and the API name on every deploy, so no
-    // re-deploy could skip the upload or hotswap. A throwaway environment
-    // keys the build on its content instead (see `contentBuildId`).
+    // The random per-deploy id also changes the function code and the API name (see `contentBuildId`).
     if (fixedBuildId) {
       manifest.buildId = contentBuildId(
         manifest,
@@ -1546,11 +1533,6 @@ export class Hosting extends Construct {
     }
 
     // ── 4b'. basePath: prop is the source of truth ───────────────
-    //    A caller-declared `basePath` overrides whatever the adapter
-    //    detected from build output. This is the robust path: the value
-    //    is provided rather than reverse-engineered from framework/bundler
-    //    internals (which drift across versions). When the prop is omitted,
-    //    the adapter's detected `manifest.basePath` (if any) stands.
     if (props.basePath !== undefined) {
       const normalized = normalizeBasePath(props.basePath);
       if (normalized) {
@@ -1763,11 +1745,6 @@ export class Hosting extends Construct {
       // CloudFront default door: proxy the same-origin API subtree (`/cdk-blocks/*`,
       // the auth subtree, RawRoutes) as CloudFront behaviors → the backend API
       // Gateway, and claim the API front-door role for this distribution.
-      // Resolve the backend root this distribution fronts, so we only add its own
-      // RawRoute behaviors. `props.api` is the backend in the canonical usage
-      // (`new Hosting(stack, 'Hosting', { api: stack })`); when it's a branded
-      // BlocksStack/BlocksBackend use its node.path directly, else walk up from
-      // this Hosting construct to the owning root.
       this.addApiBehaviors(hosting, props.api, this.ownerRootIdFor(props.api), doorSettings.quotas?.cacheBehaviors);
     } else if (props.api && cfOverRouter) {
       // The stacked door's CloudFront edge routes the API through its router:
@@ -1877,9 +1854,7 @@ export class Hosting extends Construct {
       // We depend on EVERY BucketDeployment under the hosting construct
       // rather than a single hard-coded child id: the real children are
       // `AssetDeploymentImmutable` / `AssetDeploymentHtml` / `...Mutable`
-      // (and vary by deploy shape), so the previous
-      // `tryFindChild('AssetDeployment')` never matched and the dependency
-      // was silently never wired.
+      // (and vary by deploy shape).
       const assetDeployments = hosting.node
         .findAll()
         .filter((c): c is s3deploy.BucketDeployment => c instanceof s3deploy.BucketDeployment);
@@ -1910,14 +1885,9 @@ export class Hosting extends Construct {
     //    `https://<customDomain>` when configured), or the stacked door's edge,
     //    so a custom-domain deploy gets the right public origin and CORS allow.
     if (props.api) {
-      // Register the origin config against the backend this distribution FRONTS —
-      // the same owner resolved for the route behaviors above — not `this`. When two
-      // backends share one stack, `registerConfig(this, …)` would resolve the owner
-      // via `getBlocksRoot(this)`, which (Hosting is parented under the stack, not a
-      // backend) falls back to the ambient CURRENT_BLOCKS_STACK = the last backend
-      // created, landing both keys in the wrong backend's config registry. `props.api`
-      // names the intended backend; fall back to `this` only for a bare `{ apiUrl }`
-      // reference (e.g. a cross-stack api handle that isn't a branded backend root).
+      // Register on the backend this distribution FRONTS, not `this`: with two backends in one
+      // stack, `this` resolves to the ambient last-created one, so both keys would land in the
+      // wrong registry. `this` is only for a bare `{ apiUrl }`, which is no backend root.
       const configOwner = isBlocksBackendRoot(props.api) ? props.api : this;
       // BLOCKS_PUBLIC_ORIGIN: trusted public origin the app is served from. The
       // auth BB (`Auth`, bb-auth) reads `process.env.BLOCKS_PUBLIC_ORIGIN` to build
@@ -2184,16 +2154,11 @@ export class Hosting extends Construct {
     ownerRootId: string,
     cacheBehaviorLimit: number | undefined,
   ): void {
-    // Only called for the CloudFront front door (the caller checks
-    // `hosting.frontDoor.service`), so the distribution exists.
+    // Only called when `isCloudFrontDoor` is true, so `hosting.distribution` exists.
     const distribution = hosting.distribution;
     const apiUrl = api.apiUrl;
-    // `distributionUrl` is custom-domain-aware (custom domain when configured,
-    // else the CloudFront default), so clients are pointed at the domain the app
-    // is actually served from. The claim is recorded on the backend object
-    // (`props.api`) itself — a live reference Hosting holds — so it suppresses
-    // that backend's managed `cloudfront` distribution. Optional: a bare
-    // `{ apiUrl }` origin simply isn't claimed.
+    // `distributionUrl` is the custom domain when one is configured, else the CloudFront
+    // default. Optional call: a bare `{ apiUrl }` origin simply isn't claimed.
     api.claimApiFrontDoor?.(hosting.distributionUrl);
 
     // The REST API URL embeds its `/{stage}` prefix, which the origin carries as
@@ -2204,9 +2169,7 @@ export class Hosting extends Construct {
 
     // Attach the same security-headers / CSP policy the distribution's static,
     // SSR and image behaviors carry. Without it the API and auth responses go
-    // to the viewer with no security headers, while the static root has them —
-    // the gap reported for the proxied `/cdk-blocks/api` and `/cdk-blocks/auth/*`
-    // behaviors.
+    // to the viewer with no security headers, while the static root has them.
     // The viewer-request function stamps the viewer's host for the handlers behind
     // the gateway (CloudFront forwards the gateway's own `Host`): they take it when
     // it is one of this distribution's hosts, registered on the backend it fronts —
@@ -2274,9 +2237,8 @@ export class Hosting extends Construct {
  * 403 / 404 (whichever codes are mapped) reaches the browser as the error page
  * instead of the JSON-RPC body, and the typed client cannot read it.
  *
- * This was a synth warning; it is an error because a warning still deploys a
- * client that receives HTML where it expects a JSON-RPC body, and CloudFront
- * cannot scope error responses away from `/cdk-blocks/*`.
+ * An error, not a warning: a warning still deploys a client that receives HTML where it
+ * expects a JSON-RPC body, and CloudFront cannot scope error responses away from `/cdk-blocks/*`.
  *
  * @throws HostingError('HttpErrorStatusErrorPagesError') naming the namespaces and the mapped codes.
  */

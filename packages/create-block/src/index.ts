@@ -26,8 +26,6 @@ export interface CliOptions {
 	help: boolean;
 }
 
-// ─── Pure helpers (unit-tested) ──────────────────────────────────────────────
-
 /**
  * Normalize a user-supplied block name into a PascalCase class name and validate
  * it. A leading `BB`/`Bb` prefix is stripped (the naming convention forbids it —
@@ -96,8 +94,6 @@ export function substituteTokens(content: string, tokens: { className: string; p
 }
 
 export type Mode = 'contributor' | 'customer' | 'external';
-
-// ─── Filesystem helpers ──────────────────────────────────────────────────────
 
 async function exists(path: string): Promise<boolean> {
 	return access(path).then(
@@ -224,8 +220,6 @@ async function listFiles(root: string): Promise<string[]> {
 	await walk(root);
 	return out;
 }
-
-// ─── Scaffolding ─────────────────────────────────────────────────────────────
 
 interface PlannedWrite {
 	path: string;
@@ -417,8 +411,6 @@ async function repinContributorDeps(root: string, targetDir: string, dryRun: boo
 	}
 	if (changed && !dryRun) await writeFile(pkgPath, `${JSON.stringify(pkg, null, 2)}\n`);
 }
-
-// ─── Contributor-mode monorepo wiring ────────────────────────────────────────
 
 const BEGIN_MARKER = '// <!-- BEGIN:generated-block-exports -->';
 const END_MARKER = '// <!-- END:generated-block-exports -->';
@@ -626,8 +618,6 @@ test('${className}: scaffolded placeholder — replace with real e2e coverage', 
 `;
 }
 
-// ─── Verification ────────────────────────────────────────────────────────────
-
 function verify(root: string, pkgName: string): boolean {
 	try {
 		// argv array (no interpolation) + shell only on Windows, where `npm` is an
@@ -649,8 +639,6 @@ function verify(root: string, pkgName: string): boolean {
 		return false;
 	}
 }
-
-// ─── Arg parsing ─────────────────────────────────────────────────────────────
 
 export function parseArgs(argv: string[]): CliOptions {
 	const opts: CliOptions = { yes: false, skipInstall: false, skipVerify: false, dryRun: false, help: false };
@@ -754,8 +742,6 @@ Examples:
   npx @aws-cdk-blocks/create-block SearchIndex --scope acme --dir ./bb-search-index
 `);
 }
-
-// ─── Main ────────────────────────────────────────────────────────────────────
 
 export async function run(argv: string[], cwd: string): Promise<number> {
 	let opts: CliOptions;

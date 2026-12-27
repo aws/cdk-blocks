@@ -70,16 +70,11 @@ export function attach(httpServer: Server) {
 
 		// CORS for browser uploads/downloads
 		const origin = req.headers.origin || '*';
-		// Reflecting the request Origin (falling back to '*') is intentional: it
-		// lets a localhost cross-port dev server (e.g. Vite/webpack on a different
-		// port) call this local file-server. This dev file-server is local tooling
-		// only and NEVER deploys to AWS / production.
-		// It is safe because Access-Control-Allow-Credentials is deliberately NOT
-		// set, so the reflected origin carries no ambient credentials: presigned-URL
-		// auth is a query-string token, not a cookie / ambient session. That is what
-		// makes reflecting an arbitrary origin here safe.
-		// WARNING: do not re-add Access-Control-Allow-Credentials and do not
-		// 'tighten' this reflection without understanding the above.
+		// Reflecting any Origin lets a dev server on another localhost port (e.g. Vite) call this local-only server.
+		// It is safe because Access-Control-Allow-Credentials is deliberately NOT set: presigned-URL auth is a
+		// query-string token, not a cookie, so the reflected origin carries no ambient credentials.
+		// WARNING: do not add Access-Control-Allow-Credentials and do not 'tighten' this reflection without
+		// understanding the above.
 		res.setHeader('Access-Control-Allow-Origin', origin);
 		res.setHeader('Access-Control-Allow-Methods', 'GET, PUT, OPTIONS');
 		res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
@@ -149,23 +144,10 @@ export function attach(httpServer: Server) {
 			}
 
 			const body = readFileSync(readPath);
-			// The stored object body and its Content-Type are attacker-controlled
-			// (any client with a presigned PUT can upload arbitrary bytes under an
-			// arbitrary content type). Serving that back inline turns the dev file
-			// server into a stored-XSS vector: an uploaded `text/html` (or sniffed
-			// HTML/SVG) payload would execute in the origin of the local app.
-			// `nosniff` stops the browser from MIME-sniffing octet-streams into
-			// HTML, and `Content-Disposition: attachment` forces a download rather
-			// than inline rendering — so an uploaded document can never run as a
-			// page. This is dev-server hardening only. Deployed FileBucket content
-			// is served via S3 presigned URLs, where the stored Content-Type is
-			// the one signed into the upload URL (or passed to put()), no nosniff
-			// is applied, and a Content-Disposition is only sent when the URL was
-			// created with the `attachment` option — do not assume this
-			// dev-server behavior reflects the deployed path.
-			// When the URL was created with `attachment`, serve the exact signed
-			// disposition (e.g. with a filename), as S3 does for a signed
-			// `response-content-disposition`.
+			// The body and its Content-Type are uploader-controlled, so rendering them inline would be stored XSS in the
+			// local app's origin; `nosniff` and `attachment` prevent it. This is dev-server hardening only: S3 presigned
+			// URLs send no `nosniff`, and a Content-Disposition only when the URL was created with `attachment`. That
+			// signed disposition (e.g. with a filename) is served exactly, as S3 does.
 			res.writeHead(200, {
 				'Content-Type': contentType,
 				'Content-Length': body.length.toString(),
@@ -192,13 +174,8 @@ export function attach(httpServer: Server) {
 				return;
 			}
 
-			// Content-Type parity with real S3: when a presigned PUT URL is
-			// minted with a contentType, the AWS SDK adds `content-type` to the
-			// signed headers, so S3 returns 403 SignatureDoesNotMatch if the
-			// uploaded request's Content-Type differs from (or omits) the signed
-			// value. The mock used to ignore the request header entirely and
-			// accept any upload, masking a failure that only surfaced in prod.
-			// Enforce the same check here so a mismatch fails loudly in local dev.
+			// Parity with S3: a presigned PUT URL minted with a contentType has `content-type` in its signed headers, so
+			// S3 returns 403 SignatureDoesNotMatch if the upload's Content-Type differs from (or omits) the signed value.
 			const requestContentType = req.headers['content-type'];
 			if (valid.contentType !== undefined && requestContentType !== valid.contentType) {
 				sendError(

@@ -204,9 +204,7 @@ type ResolvedCluster =
 export const defaultSchemaName = (blockId: string, shared: boolean): string =>
 	shared ? sanitizeSchemaName(blockId) : DEFAULT_SCHEMA;
 
-// A block that names no schema is in `public` on its own cluster and on an existing database, and in a schema
-// named after it on a shared cluster. The Data API has no session, so a schema cannot be put on a search path:
-// a database behind it is in `public` only.
+// The Data API has no session, so a schema cannot be put on a search path: a database behind it is in `public` only.
 function schemaOn(
 	cluster: { dataApi?: unknown } | undefined,
 	shared: boolean,

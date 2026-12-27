@@ -39,49 +39,13 @@
  *
  * ## What it does (real mode)
  *
- * 1. Checks out the pre-refactor revision in a `git worktree`, refuses it (exit
- *    2) unless it ships `@aws-blocks/bb-auth-cognito`, builds it, and `deploy()`s
- *    a small dedicated app using `AuthCognito` to `bb-test-<suffix>`; the app must
- *    resolve `AuthCognito` inside that checkout.
- * 2. Seeds a user (AdminCreateUser + permanent password), signs in through the
- *    app and keeps the session cookie and the `userSub` it returns; records the
- *    physical ids CloudFormation reports for the pool, client and sessions
- *    table, and the session-secret parameter name.
- * 3. Switches the same app to `Auth` (same scope id, same block id) in this
- *    checkout. The live template must be `AuthCognito`'s (a user pool and no
- *    `Auth` immutability guard) and the new one `Auth`'s (the guard), so the
- *    proof can never pass by comparing `Auth` with itself. `cdk diff` against
- *    the live stack must show no replacement, removal or addition of the
- *    `UserPool` / `UserPoolClient` or the secret; it must show the old
- *    `sessions` table removed and the `session-store` table added; and the
- *    live template must pass the continuity comparator.
- * 4. `deploy()`s again — same suffix, no `destroy()` in between. The stack must
- *    reach `UPDATE_COMPLETE`; on a rollback the `UpdateUserPool` error is pulled
- *    from the stack events (what `cdk diff` cannot show).
- * 5. Asserts:
- *    - the pool id, the client id and the secret's parameter name are unchanged
- *      (a replaced pool or client gets a new id). The secret is an SSM
- *      parameter on both sides because the app deploys with
- *      `BlocksPresets.sandbox`, whose `secretsStore` is `'ssm'`. Under
- *      `'secrets-manager'` `Auth` keeps the secret in Secrets Manager; this
- *      harness does not cover that move;
- *    - the sessions are in a NEW physical table, named `…-session-store`;
- *    - the old `sessions` table is no longer a resource of the stack, and the
- *      stack events show it deleted. The app deploys with
- *      `BlocksPresets.sandbox`, whose removal policy is `Delete`, so "deleted"
- *      is the outcome that applies; under a `Retain` policy the table would
- *      stay in the account, outside the stack;
- *    - the seeded user still signs in directly against Cognito;
- *    - the PRE-UPGRADE cookie no longer authenticates: `requireAuth` answers
- *      401 `NotAuthenticatedException` (the signed-out answer, not a 5xx), and
- *      the response clears the cookie;
- *    - a fresh sign-in through the `Auth` app works, returns the same
- *      `userSub`, and its cookie authenticates.
- * 6. `destroy()`s the stack in a `finally`. Nothing else is left to clean up:
- *    the update itself deleted the old table (asserted in step 5). If the
- *    events show the table retained instead, the harness fails and prints the
- *    table's name and the command that deletes it; it has no DynamoDB
- *    permission of its own.
+ * (1) Deploys `AuthCognito`, (2) seeds a user and signs in, (3) switches the app to `Auth` and checks
+ * `cdk diff`, (4) deploys `Auth` in place, (5) checks what was kept, (6) destroys the stack.
+ *
+ * Not covered: the app deploys with `BlocksPresets.sandbox`, so the secret is an SSM parameter on both
+ * sides; under `secretsStore: 'secrets-manager'` `Auth` keeps it in Secrets Manager, and this harness
+ * does not test that move. The harness has no DynamoDB permission of its own: if the old `sessions`
+ * table is retained, it fails and prints the table's name and the command that deletes it.
  *
  * The dry-run does everything except touch AWS: it builds both revisions,
  * synthesizes both templates under `--conditions=cdk`, checks the pair really is
@@ -163,10 +127,6 @@ const MATERIALIZED_DIR = join('test-apps', '.upgrade-in-place');
 
 type Variant = 'auth-cognito' | 'auth';
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Output
-// ─────────────────────────────────────────────────────────────────────────────
-
 function heading(text: string): void {
 	console.log(`\n━━━ ${text} ${'━'.repeat(Math.max(3, 76 - text.length))}`);
 }
@@ -209,10 +169,6 @@ function printChecks(): void {
 	heading('Summary');
 	for (const c of checks) console.log(`${c.ok ? '  ✔' : '  ✘'} ${c.name}`);
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Child processes
-// ─────────────────────────────────────────────────────────────────────────────
 
 let currentChild: ChildProcess | undefined;
 
@@ -275,10 +231,6 @@ function run(label: string, command: string, args: readonly string[], options: R
 function bin(treeRoot: string, name: 'cdk' | 'tsx'): string {
 	return join(treeRoot, 'node_modules', '.bin', name);
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Checkouts and the fixture app
-// ─────────────────────────────────────────────────────────────────────────────
 
 interface BaseTree {
 	root: string;
@@ -547,10 +499,6 @@ function assertNoReplacement(before: CfnTemplate, after: CfnTemplate, diffText: 
 	}
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Dry-run
-// ─────────────────────────────────────────────────────────────────────────────
-
 async function runDryRun(opts: HarnessOptions): Promise<number> {
 	const env = offlineEnv(process.env);
 	const synthEnv = cdkEnv(env, opts.suffix);
@@ -587,10 +535,6 @@ async function runDryRun(opts: HarnessOptions): Promise<number> {
 	console.log(`\nUPGRADE_IN_PLACE_DRY_RUN=${failed ? 'FAIL' : 'PASS'}`);
 	return failed ? 1 : 0;
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Real mode: AWS
-// ─────────────────────────────────────────────────────────────────────────────
 
 /** The AWS calls the real mode makes. SDKs load lazily, so the dry-run never imports them. */
 async function createAws(region: string) {
@@ -925,7 +869,6 @@ async function runReal(opts: HarnessOptions): Promise<number> {
 		const beforeApp = materializeApp(base.root, 'auth-cognito');
 		const afterApp = materializeApp(PR_ROOT, 'auth');
 
-		// ── Step 1 ──────────────────────────────────────────────────────────
 		heading('Step 1: deploy the pre-refactor app (AuthCognito)');
 		destroyApp = afterApp;
 		await run('deploy AuthCognito', bin(base.root, 'tsx'), [join(beforeApp, 'scripts', 'deploy.ts')], {
@@ -936,7 +879,6 @@ async function runReal(opts: HarnessOptions): Promise<number> {
 		must('pre-refactor stack is CREATE_COMPLETE', createStatus === 'CREATE_COMPLETE', `status: ${createStatus}`);
 		const apiBefore = readApiUrl(beforeApp, stackName);
 
-		// ── Step 2 ──────────────────────────────────────────────────────────
 		heading('Step 2: seed a user, sign in, keep the cookie');
 		const liveBefore = await aws.liveTemplate(stackName);
 		const prot = protectedResources(liveBefore);
@@ -976,13 +918,11 @@ async function runReal(opts: HarnessOptions): Promise<number> {
 				`secret ${identityBefore.sessionSecretParameterName}, cookie ${sessionCookie.name}`,
 		);
 
-		// ── Step 3 ──────────────────────────────────────────────────────────
 		heading('Step 3: switch to Auth; cdk diff against the live stack keeps pool, client and secret, and replaces the sessions table');
 		const after = await synth('synth Auth', afterApp, PR_ROOT, opts.suffix, env);
 		const diffText = await cdkDiff(afterApp, opts.suffix, env);
 		assertNoReplacement(liveBefore, after.template, diffText);
 
-		// ── Step 4 ──────────────────────────────────────────────────────────
 		heading('Step 4: deploy Auth in place (same suffix, no destroy)');
 		let upgradeError: unknown;
 		await run('deploy Auth', bin(PR_ROOT, 'tsx'), [join(afterApp, 'scripts', 'deploy.ts')], {
@@ -1004,7 +944,6 @@ async function runReal(opts: HarnessOptions): Promise<number> {
 		must('upgrade deploy() exited cleanly', upgradeError === undefined, String(upgradeError ?? ''));
 		const apiAfter = readApiUrl(afterApp, stackName);
 
-		// ── Step 5 ──────────────────────────────────────────────────────────
 		heading('Step 5: pool, client, secret and users kept; a new session store; the old cookie is signed out');
 		const identityAfter = await aws.readIdentity(stackName, await aws.liveTemplate(stackName));
 		const identityDiff = compareDeployedIdentity(identityBefore, identityAfter);
@@ -1107,10 +1046,6 @@ async function runReal(opts: HarnessOptions): Promise<number> {
 	if (orphaned) return 3;
 	return failed ? 1 : 0;
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Main
-// ─────────────────────────────────────────────────────────────────────────────
 
 async function main(): Promise<number> {
 	let opts: HarnessOptions;

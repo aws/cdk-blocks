@@ -2,14 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * Integration test for `generateSpec`. Builds a tiny backend file with one
- * normal method and one `@blocksSkipCodegen`-tagged method, runs the spec
- * emitter, and asserts the tagged method is dropped from the OpenRPC
- * document.
+ * Tests for `generateSpec` over small backend files.
  *
- * Uses a `.js` foundation file so plain `node --test dist/...` can run the
- * test without a TypeScript loader. The TS compiler still parses JSDoc on
- * the `.js` file when `allowJs` is enabled in the synthetic tsconfig.
+ * The tests that let `generateSpec` import the foundation file itself write a `.js` one, so
+ * plain `node --test dist/...` can run them without a TypeScript loader. The TS compiler still
+ * parses JSDoc on the `.js` file when `allowJs` is enabled in the synthetic tsconfig.
  */
 
 import { describe, it } from 'node:test';

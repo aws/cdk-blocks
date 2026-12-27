@@ -8,8 +8,7 @@
 import XCTest
 
 // Compiles generated code as its own module, the way an app that keeps its generated client in a separate
-// Swift package builds it, then type-checks a consumer module against it (or builds and runs one). Shared by
-// `PublicInitTests`, `TransferableTypeArgumentTests` and `NestedTypeNameCollisionTests`. macOS only: it runs
+// Swift package builds it, then type-checks a consumer module against it (or builds and runs one). macOS only: it runs
 // the host toolchain (`xcrun swiftc`).
 #if os(macOS)
 extension XCTestCase {

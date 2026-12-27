@@ -47,8 +47,7 @@ describe('deploy-history', () => {
 	});
 
 	it('appendDeployHistoryRecord never throws when the path is unwritable', () => {
-		// A file where the .cdk-blocks DIRECTORY should be makes mkdirSync
-		// fail.
+		// The NUL byte in the path makes mkdirSync throw.
 		const root = makeProjectRoot();
 		appendDeployHistoryRecord(join(root, 'nope', '\0invalid'), {
 			id: 'a',

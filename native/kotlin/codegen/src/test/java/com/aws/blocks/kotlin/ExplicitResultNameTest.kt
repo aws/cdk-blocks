@@ -32,13 +32,8 @@ private fun generate(vararg methods: String): Map<String, String> {
 }
 
 /**
- * An inline result named by the spec (`"result": { "name": "Same", … }`) was registered as
- * `explicit:Same`, not per method, so a second method whose result has the same `name` reused the
- * first one's registration: its own `Result` was never declared, and its signature named a
- * top-level `Result` that doesn't exist (it resolved to `kotlin.Result<T>`: "One type argument
- * expected"). A result without a `name` is named `result` by the parser, so every such method
- * shared one too. The spec generator names results `<Namespace><Method>Result`, so real specs
- * didn't meet it. The registration is now per method (`explicit:<method>:<name>`).
+ * An inline result is registered per method (`explicit:<method>:<name>`), so methods whose results
+ * have the same `name`, or none (the parser names those `result`), each declare their own type.
  */
 class ExplicitResultNameTest : FunSpec({
 

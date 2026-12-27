@@ -1114,14 +1114,6 @@ void describe('patchStreamingWrapperForApiGateway — brittleness gating', () =>
     fs.rmSync(empty, { recursive: true, force: true });
   });
 
-  // U31: snapshot test against the canonical OpenNext aws-lambda-streaming
-  // wrapper shape. We synthesize a bundle that contains the four signatures
-  // the patcher recognizes (setContentType + the three Accept-Encoding
-  // checks) and assert the patcher applies exactly the expected number of
-  // edits AND produces byte-stable post-patch content. If a future OpenNext
-  // upgrade reshuffles either the function-call form or the encoding-check
-  // form, this test fails BEFORE a real customer deploy hits the same drift
-  // — at which point the patcher needs updating to match.
   void it('canonical wrapper bundle: applies expected edits + post-patch is byte-stable', () => {
     // Synthetic bundle modeled on @opennextjs/aws@3.10.x's emitted
     // aws-lambda-streaming wrapper. Every line below maps to one of the
@@ -1165,14 +1157,8 @@ void describe('patchStreamingWrapperForApiGateway — brittleness gating', () =>
     }
     assert.match(post, /\/\*hosting:accepts-gzip\*\/.*\(acceptEncoding\)/);
     assert.doesNotMatch(post, /__hosting_no_gzip__/);
-    // Snapshot: re-running the patcher against the post-patch bundle must
-    // be a no-op (the regexes don't match anymore) — proves the patcher
-    // is idempotent and not partially-undoing prior runs.
     const stat1 = fs.statSync(bundle).size;
-    // Second run on the now-patched bundle: nothing left to match, but
-    // because some other bundle in the tree DID match on the first run,
-    // we don't expect a throw. Reset the dir + re-run on the patched
-    // content alone to assert idempotency.
+    // Re-run on the patched content alone, in a fresh tree.
     const tmp2 = fs.mkdtempSync(path.join(os.tmpdir(), 'hosting-patch-idem-'));
     const dir2 = path.join(tmp2, 'server-functions', 'default');
     fs.mkdirSync(dir2, { recursive: true });
@@ -1492,8 +1478,7 @@ void describe('patchImageOptimizerForNext16 — fetchInternalImage arity', () =>
     return bundle;
   };
 
-  // Write a fake project whose node_modules/next reports `version`, so the
-  // adapter's version gate (semver.major(next) < 16 ⇒ skip) can be exercised.
+  // Write a fake project whose node_modules/next reports `version`.
   const writeProjectWithNext = (version: string): string => {
     const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hosting-proj-'));
     const nextPkgDir = path.join(projectDir, 'node_modules', 'next');
@@ -1537,10 +1522,7 @@ void describe('patchImageOptimizerForNext16 — fetchInternalImage arity', () =>
     assert.doesNotThrow(() => patchImageOptimizerForNext16(tmp));
   });
 
-  // ── Version gate (regression: Next 15.x must NOT be patched) ──────────
-  // The maximumResponseBody arg was added in Next 16, not 15.5. On Next 15.x
-  // OpenNext's 4-arg call is already correct; inserting `void 0` there broke
-  // every local image (500 TypeError). See patchImageOptimizerForNext16.
+  // On a 4-arg Next, inserting `void 0` breaks every local image (500 TypeError).
 
   void it('does NOT patch on Next 15.x (4-arg signature is already correct)', () => {
     const bundle = writeBundle(

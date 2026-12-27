@@ -10,16 +10,8 @@ import 'package:test/test.dart';
 
 import 'support/source_matchers.dart';
 
-// A generated model's `==` and `hashCode` used to compare list and map fields
-// with `==` and `hashCode`, which Dart's `List` and `Map` implement by
-// identity. So two models decoded from the same JSON weren't equal as soon as
-// they had a list or map field. Those fields now go through the runtime's
-// `blocksDeepEquals` / `blocksDeepHash`; every other field is unchanged.
-//
-// And the generated library only re-exported `RealtimeChannel`, the file
-// handles and `OidcClient` when one was a top-level type or a direct
-// operation result, so a client couldn't name the type of a transferable
-// nested in a model, a list or a parameter without importing blocks_runtime.
+// Dart's `List` and `Map` compare by identity, so a model's `==` and `hashCode`
+// compare those fields through `blocksDeepEquals` and `blocksDeepHash`.
 
 const _note = {r'$ref': '#/components/schemas/Note'};
 

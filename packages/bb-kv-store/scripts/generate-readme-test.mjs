@@ -48,14 +48,8 @@ const MIN_CLAIMS = 4;
 /** Module specifiers the generated file resolves differently from an app. */
 const MODULE_ALIASES = { '@aws-cdk-blocks/bb-kv-store': './index.mock.js' };
 
-/**
- * The README imports from the umbrella, as an app does, but the umbrella depends on
- * this package, so the generated file cannot import it. Each name is resolved where
- * the umbrella re-exports it from: a name this package exports (from the mock entry
- * or `types.ts`) to the mock entry, a name with a stand-in to the stand-in, and every
- * other name to `@aws-cdk-blocks/core`, which the umbrella re-exports whole. A name
- * resolved to the wrong module fails the build.
- */
+// An umbrella name that has no stand-in and is not exported here resolves to `@aws-cdk-blocks/core`, which the
+// umbrella re-exports whole. A name resolved to the wrong module fails the build.
 const UMBRELLA = 'aws-cdk-blocks';
 const UMBRELLA_STAND_INS = { Auth: '@aws-cdk-blocks/bb-auth' };
 const ownNames = new Set(

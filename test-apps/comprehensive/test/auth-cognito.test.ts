@@ -9,9 +9,6 @@ import { isBlocksError } from '@aws-cdk-blocks/core';
 import type { api as apiType } from 'cdk-blocks';
 import { codePoller, type PollForCodeOptions } from './poll-for-code.js';
 
-// The `authC` / `authCMfa` instances were `AuthCognito`; they are now the
-// unified `Auth` block with the same ids. AuthCognito's error names were
-// already canonical, so the names below are unchanged.
 const NotAuthorized = AuthErrors.NotAuthorized;
 const InvalidPassword = AuthErrors.InvalidPassword;
 const CodeMismatch = AuthErrors.CodeMismatch;
@@ -34,12 +31,7 @@ function uniqueUser() {
  * records the verification code against the username, which the demo
  * exposes via `authCGetLastCode(username)`. Real Cognito emails the code out
  * of band and there is no backdoor for the test to read it, so against
- * sandbox/production this helper returns `null` and every caller fails.
- *
- * When a dedicated admin Building Block lands, these tests can be
- * re-enabled in sandbox/production by provisioning users via
- * `AdminCreateUser(SUPPRESS) + AdminSetUserPassword(permanent)` — no
- * email round-trip required.
+ * sandbox/production the code poll times out and every caller fails.
  */
 
 type CognitoCode = { username: string; code: string; purpose: string };
@@ -68,8 +60,6 @@ async function createConfirmedUser(
 
 export function authCognitoTests(getApi: () => typeof apiType) {
 	describe('Auth (authC, formerly AuthCognito)', { skip: !isLocal && 'verification-code flow needs a mailbox; re-enable when the admin BB lands' }, () => {
-		// ── Sign-up ──────────────────────────────────────────────────────────
-
 		describe('signUp', () => {
 			test('signUp + confirmSignUp + signIn', async () => {
 				const api = getApi();
@@ -114,8 +104,6 @@ export function authCognitoTests(getApi: () => typeof apiType) {
 				}
 			});
 		});
-
-		// ── Sign-in / session ────────────────────────────────────────────────
 
 		describe('signIn + session', () => {
 			async function createUser(api: typeof apiType, username = uniqueUser()) {
@@ -181,8 +169,6 @@ export function authCognitoTests(getApi: () => typeof apiType) {
 			});
 		});
 
-		// ── Profile ──────────────────────────────────────────────────────────
-
 		describe('profile', () => {
 			async function signedIn(api: typeof apiType) {
 				const username = uniqueUser();
@@ -212,7 +198,6 @@ export function authCognitoTests(getApi: () => typeof apiType) {
 				await api.authCSignOut();
 			});
 
-			// A4 — updateUserAttributes round-trips a custom attr.
 			test('updateUserAttributes(department) updates the value fetchUserAttributes sees', async () => {
 				const api = getApi();
 				await signedIn(api);
@@ -222,7 +207,6 @@ export function authCognitoTests(getApi: () => typeof apiType) {
 				await api.authCSignOut();
 			});
 
-			// A5 — updateUserAttributes(email) returns CONFIRM_ATTRIBUTE_WITH_CODE.
 			test('updateUserAttributes(email) requires a verification code', async () => {
 				const api = getApi();
 				await signedIn(api);
@@ -237,7 +221,6 @@ export function authCognitoTests(getApi: () => typeof apiType) {
 				await api.authCSignOut();
 			});
 
-			// A6 — updatePassword + re-signin.
 			test('updatePassword lets the user sign in with the new password', async () => {
 				const api = getApi();
 				const username = uniqueUser();
@@ -261,10 +244,7 @@ export function authCognitoTests(getApi: () => typeof apiType) {
 			});
 		});
 
-		// ── RBAC (requireRole) ──────────────────────────────────────────────
-
 		describe('requireRole', () => {
-			// A3 — unauthenticated requireRole rejects as 401 (NotAuthenticated).
 			test('requireRole without session throws NotAuthenticated', async () => {
 				const api = getApi();
 				await api.authCSignOut();
@@ -276,10 +256,6 @@ export function authCognitoTests(getApi: () => typeof apiType) {
 				}
 			});
 
-			// A2 — signed-in user not in group → 403 NotAuthorized.
-			// (The test user is freshly signed up and hasn't been added to any
-			// group — the mock has no admin API exposed to addUserToGroup, so
-			// every role check fails with NotAuthorized.)
 			test('requireRole for a group the user is not in throws NotAuthorized', async () => {
 				const api = getApi();
 				const username = uniqueUser();
@@ -295,10 +271,7 @@ export function authCognitoTests(getApi: () => typeof apiType) {
 			});
 		});
 
-		// ── Sign-up resend ──────────────────────────────────────────────────
-
 		describe('resendSignUpCode', () => {
-			// A8 — resend issues a new code distinct from the original.
 			test('resendSignUpCode produces a new code', async () => {
 				const api = getApi();
 				const username = uniqueUser();
@@ -339,10 +312,7 @@ export function authCognitoTests(getApi: () => typeof apiType) {
 			});
 		});
 
-		// ── Password reset round-trip ───────────────────────────────────────
-
 		describe('resetPassword + confirmResetPassword', () => {
-			// A7 — full forgot-password round trip.
 			test('reset + confirm + signIn with new password', async () => {
 				const api = getApi();
 				const username = uniqueUser();
@@ -373,10 +343,7 @@ export function authCognitoTests(getApi: () => typeof apiType) {
 			});
 		});
 
-		// ── fetchAuthSession ────────────────────────────────────────────────
-
 		describe('fetchAuthSession', () => {
-			// A10 — signed-out session returns tokens: undefined.
 			test('signed-out session returns signedIn=false', async () => {
 				const api = getApi();
 				await api.authCSignOut();
@@ -384,7 +351,6 @@ export function authCognitoTests(getApi: () => typeof apiType) {
 				assert.strictEqual(s.status, 'signedOut');
 			});
 
-			// A9 — signed-in session returns real tokens + userSub + narrowed sub claim.
 			test('signed-in session returns idToken/accessToken/userSub with narrowed claims', async () => {
 				const api = getApi();
 				const username = uniqueUser();
@@ -408,10 +374,7 @@ export function authCognitoTests(getApi: () => typeof apiType) {
 			});
 		});
 
-		// ── confirmSignIn edge cases (Phase B: envelope validation) ─────────
-
 		describe('confirmSignIn', () => {
-			// B1 — malformed session envelope is rejected with ExpiredCode.
 			test('confirmSignIn with a garbage session rejects as ExpiredCode', async () => {
 				const api = getApi();
 				try {
@@ -426,10 +389,7 @@ export function authCognitoTests(getApi: () => typeof apiType) {
 			});
 		});
 
-		// ── deleteUser + idempotent sign-out ────────────────────────────────
-
 		describe('destructive + idempotent flows', () => {
-			// A13 — signing out twice is safe.
 			test('signOut is idempotent', async () => {
 				const api = getApi();
 				await api.authCSignOut();
@@ -437,7 +397,6 @@ export function authCognitoTests(getApi: () => typeof apiType) {
 				assert.strictEqual(await api.authCCheckAuth(), false);
 			});
 
-			// A12 — deleteUser removes the user; re-signin fails.
 			test('deleteUser removes the user; subsequent signIn fails', async () => {
 				const api = getApi();
 				const username = uniqueUser();
@@ -456,8 +415,6 @@ export function authCognitoTests(getApi: () => typeof apiType) {
 				}
 			});
 		});
-
-		// ── Phase G: device lifecycle (mock path) ──────────────────────────
 
 		describe('devices (list / remember / forget) [mock-only]', () => {
 			async function signedIn(api: typeof apiType) {
@@ -506,8 +463,6 @@ export function authCognitoTests(getApi: () => typeof apiType) {
 				await api.authCSignOut();
 			});
 		});
-
-		// ── Phase D: updateMFAPreference (per-factor delta) ─────────────────
 
 		describe('updateMFAPreference (per-factor Amplify v6 shape)', () => {
 			// authCMfa pool is `mfa: 'optional'` + `mfaTypes: ['TOTP']`.
@@ -604,7 +559,6 @@ export function authCognitoTests(getApi: () => typeof apiType) {
 				await api.authCMfaSignOut();
 			});
 
-			// Phase D — NOT_PREFERRED setting round-trip.
 			test('NOT_PREFERRED removes preferred status but keeps TOTP enabled', async () => {
 				const api = getApi();
 				await signedInMfaUser(api);
@@ -619,7 +573,6 @@ export function authCognitoTests(getApi: () => typeof apiType) {
 				await api.authCMfaSignOut();
 			});
 
-			// Phase D — reading preference before any write returns default state.
 			test('fetchMFAPreference before any enrollment returns empty state', async () => {
 				const api = getApi();
 				await signedInMfaUser(api, { enrollTotp: false });
@@ -629,7 +582,6 @@ export function authCognitoTests(getApi: () => typeof apiType) {
 				await api.authCMfaSignOut();
 			});
 
-			// Phase D — empty object is a no-op.
 			test('updateMFAPreference with empty object is a no-op', async () => {
 				const api = getApi();
 				await signedInMfaUser(api);
@@ -657,7 +609,6 @@ export function authCognitoTests(getApi: () => typeof apiType) {
 				await api.authCMfaSignOut();
 			});
 
-			// Phase E — TOTP enroll → verify → enabled.
 			test('setUpTOTP + verifyTOTPSetup enrolls TOTP in the user preference', async () => {
 				const api = getApi();
 				await signedInMfaUser(api, { enrollTotp: false });
@@ -674,11 +625,8 @@ export function authCognitoTests(getApi: () => typeof apiType) {
 				await api.authCMfaSignOut();
 			});
 
-			// Phase E — a bad code during TOTP *setup* is Cognito's
-			// EnableSoftwareTokenMFAException (VerifySoftwareToken's error), which
-			// the `Auth` mock now reproduces; AuthCognito's mock said
-			// CodeMismatchException, which only the post-enrolment sign-in
-			// challenge throws.
+			// Cognito rejects a bad code during TOTP *setup* (VerifySoftwareToken) with
+			// EnableSoftwareTokenMFAException; only the sign-in challenge throws CodeMismatchException.
 			test('verifyTOTPSetup with invalid code throws EnableSoftwareTokenMFAException', async () => {
 				const api = getApi();
 				await signedInMfaUser(api, { enrollTotp: false });

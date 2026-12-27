@@ -2,8 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * Changeset guards used in CI. All subcommands share one changeset frontmatter
- * parser; their logic is otherwise independent:
+ * Changeset guards used in CI:
  *
  *   verify-coverage Exit non-zero if any publishable package with file changes
  *                   (vs origin/main) has no changeset entry. Prevents the root
@@ -15,8 +14,7 @@
  *                   generate-dependency-changeset.ts).
  *
  *   block-major     Exit non-zero if any changeset declares a `major` bump.
- *                   A `major` (0.x → 1.0.0) means leaving pre-release, which
- *                   requires explicit sign-off, so CI hard-blocks it.
+ *                   A `major` requires explicit sign-off, so CI hard-blocks it.
  *
  *   validate-structure  Exit non-zero if any changeset on disk is malformed:
  *                   broken frontmatter, an unparseable entry line, an invalid
@@ -40,7 +38,7 @@
  *                   release rather than only this PR's.
  *                   Only the entry's presence is checked, never its bump level.
  *                   A `patch` on the umbrella satisfies the guard even when a
- *                   sibling ships `minor` (a pre-1.0 break), because deciding
+ *                   sibling ships `minor`, because deciding
  *                   how breakage should propagate through re-exports is a
  *                   versioning-policy question, separate from the publish
  *                   failure this guard exists to prevent.
@@ -56,11 +54,6 @@
  * Guards fail loudly. When one cannot read what it asserts against (a missing
  * or malformed package.json, say) it exits non-zero with the reason instead of
  * printing a green line it did not earn.
- *
- * Pre-1.0 semver convention:
- *   - `patch` (0.1.1 → 0.1.2): non-breaking change
- *   - `minor` (0.1.x → 0.2.0): BREAKING change (the pre-release breaking channel)
- *   - `major` (0.x   → 1.0.0): leaving pre-release / committing to a stable API
  *
  * Usage:
  *   node --experimental-strip-types scripts/changeset-guard.ts verify-coverage
@@ -265,10 +258,6 @@ function verifyCoverage(): number {
  * dependencies. Releasing any of them can change what the umbrella's tarball
  * ships without touching a single file the umbrella owns, which is why a file
  * diff can't be the signal here.
- *
- * An unreadable, malformed or sibling-less package.json fails the guard. With an
- * empty sibling set every PR would sail through the check while printing the
- * green line, so the one thing this must not do is carry on quietly.
  */
 function getUmbrellaSiblings(): Set<string> {
 	const pkgJsonPath = join(PACKAGES_DIR, "blocks", "package.json");
@@ -341,8 +330,7 @@ function parseChangesetAtMergeBase(file: string): Entry[] {
 /**
  * Changesets this PR takes the umbrella entry away from: they declared
  * `aws-cdk-blocks` at the merge base and no longer do, whether the line was
- * deleted or the whole file was. Coverage can be withdrawn as easily as it can
- * be forgotten, and the release aborts either way.
+ * deleted or the whole file was.
  */
 function getWithdrawnUmbrellaFiles(pending: Entry[]): string[] {
 	const stillDeclaring = new Set(
@@ -537,16 +525,10 @@ function getWorkspacePackageNames(): Set<string> {
 /**
  * Validate every changeset .md in one directory: frontmatter present, each
  * entry line parseable, bump in VALID_BUMPS, and package name in `validNames`.
- * Extracted so the same rules apply to the root .changeset dir and to each
- * native/<x>/.changeset dir (see validateStructure). `label` is the dir's
- * repo-relative name, used as the file-path prefix in error messages;
- * `scopeDesc` names where valid package names come from (e.g. "the workspace").
- * Regex/parsing is identical to the original inline root-dir loop.
- *
- * Returns both the `count` of .md files it actually iterated (README.md
- * excluded) and the `errors` it found, from ONE readdir. Deriving the count and
- * the errors from the same listing means a zero-count shortcut can never mask
- * an error a separately-filtered count missed.
+ * `label` is the dir's repo-relative name, used as the file-path prefix in
+ * error messages; `scopeDesc` names where valid package names come from (e.g.
+ * "the workspace"). The returned `count` (README.md excluded) and `errors` come
+ * from ONE readdir, so they cannot disagree about which files exist.
  */
 function validateChangesetDir(dir: string, validNames: Set<string>, label: string, scopeDesc: string): { count: number; errors: string[] } {
 	const errors: string[] = [];
@@ -618,8 +600,7 @@ function validateStructure(): number {
 	const errors: string[] = [];
 	let validated = 0;
 
-	// Root changesets: validated against the JS workspace package names,
-	// exactly as before.
+	// Root changesets validate against the JS workspace package names.
 	if (hasRoot) {
 		const result = validateChangesetDir(CHANGESET_DIR, getWorkspacePackageNames(), ".changeset", "the workspace");
 		validated += result.count;
@@ -641,10 +622,7 @@ function validateStructure(): number {
 		}
 	}
 
-	// Check for errors BEFORE the zero-count shortcut. Counting and validation
-	// now come from the same readdir per dir, but ordering the errors check
-	// first guarantees a non-empty errors list can never be masked by a
-	// (correct or not) zero count.
+	// Check for errors BEFORE the zero-count shortcut, so a zero count can never mask one.
 	if (errors.length > 0) {
 		console.error("\n❌ Changeset structural validation failed:\n");
 		for (const e of errors) {

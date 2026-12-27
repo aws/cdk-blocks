@@ -317,12 +317,9 @@ export const renderKvsEntries = (
     });
   }
 
-  // Insertion order matters for atomicity: `meta` (which carries the active
-  // buildId + chunk counts) MUST be the last key written. The KvKeys handler
-  // batches UpdateKeys in ≤50-key groups; if `meta` landed in an early batch a
-  // concurrent request could read the new buildId/chunk-counts against
-  // still-stale r*/d*/h* chunks mid-deploy. Writing meta last means readers see
-  // a coherent (old) view until every data chunk is in place, then flip.
+  // `meta` (active buildId + chunk counts) MUST be the last key inserted: the
+  // KvKeys handler sends UpdateKeys in ≤50-key batches in insertion order, so
+  // the new meta never goes live before the chunks it counts.
   const entries: Record<string, string> = {};
   routeChunks.forEach((c, i) => {
     entries[`r${i}`] = c;
@@ -380,23 +377,12 @@ export const buildKvsEntries = (input: BuildKvsInput): Record<string, string> =>
 /**
  * Shared CloudFront-Function helper source, concatenated VERBATIM into BOTH the
  * viewer-request and viewer-response function bodies so there is ONE definition
- * of the KVS reader + the pattern matcher (Finding 7: these used to be copied
- * into each function and `matchPattern` had already diverged — request returned
- * `{tail}` while response returned a boolean — so a fix to one silently desynced
- * the other; Findings 2/3 touched exactly this matcher).
+ * of the KVS reader + the pattern matcher.
  *
  * Unified on the OBJECT-returning form: `matchPattern` returns `{tail}` on a
  * match else `null`. The request fn reads `.tail` (for wildcard-redirect tail
  * splicing); the response fn only needs a yes/no, and `if (matchPattern(...))`
  * is truthy for the object / falsy for `null`, so the same function serves both.
- *
- * `stripBasePath` is the SINGLE basePath-strip used by every strip site
- * (Finding 8: the strip was reimplemented inline with INCONSISTENT guards — the
- * canonical 308 used `=== bp || startsWith(bp + '/')` but the image/static
- * strips used a bare `indexOf(bp) === 0`, so a false-prefix path like
- * `/myapp-extra` was "inside /myapp" for the strips but not the 308; today the
- * 308 masks it, but the divergent guards are a latent footgun). This helper uses
- * the exact-or-`bp + '/'` boundary everywhere.
  *
  * Plain JS only — no backticks (this is itself inside a template literal) and no
  * `${}` (no interpolation needed). Requires `cf` to be in scope (each generated

@@ -65,10 +65,6 @@ const {
 	submitAuthAction,
 } = await import('./ui.js');
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
 function signedOutState(actions?: AuthAction[]): AuthState {
 	return {
 		state: 'signedOut',
@@ -123,10 +119,6 @@ async function flush() {
 	// Let microtasks (promises) and happy-dom async operations settle
 	await new Promise((r) => setTimeout(r, 10));
 }
-
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
 
 describe('Authenticator', () => {
 	test('renders sign-in form when signed out', async () => {
@@ -262,10 +254,6 @@ describe('Authenticator', () => {
 		assert.strictEqual(hidden.value, 'https://myapp.com/callback');
 		assert.strictEqual(hidden.type, 'hidden');
 	});
-
-	// ---------------------------------------------------------------------
-	// Override surface (formFields-style customization)
-	// ---------------------------------------------------------------------
 
 	test('hideActions filters whole actions out of the DOM', async () => {
 		const api = mockApi(signedOutState());
@@ -567,10 +555,6 @@ describe('Authenticator', () => {
 		assert.ok(inputs.length >= 2);
 	});
 
-	// ---------------------------------------------------------------------
-	// Synchronous first paint (regression guards)
-	// ---------------------------------------------------------------------
-
 	test('paints the sign-in form synchronously from a warm cache (signed out)', async () => {
 		const api = mockApi(signedOutState());
 		// Warm the shared cache for this api (async hydration on first mount).
@@ -824,9 +808,6 @@ describe('onAuthChange', () => {
 		unsub();
 	});
 
-	// Regression guard: the FIRST emit must be synchronous (no await). Before
-	// the fix the only emit was deferred behind `ensureState().then(...)`, so a
-	// signed-out UI never painted a first frame and CI harnesses timed out.
 	test('emits synchronously on subscribe (signed out)', () => {
 		const api = mockApi(signedOutState());
 		let called = false;

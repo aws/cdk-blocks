@@ -16,16 +16,12 @@ import { readFileSync } from 'node:fs';
 
 const outputs = JSON.parse(readFileSync('amplify_outputs.json', 'utf-8'));
 
-// ── Test 1: blocks_api_url in outputs ────────────────────────────────────────
-
 console.log('── Test 1: amplify_outputs.json has blocks_api_url ──');
 const apiUrl = outputs.custom?.blocks_api_url;
 if (!apiUrl) {
   throw new Error('blocks_api_url not found in amplify_outputs.json custom section');
 }
 console.log(`  ✅ ${apiUrl}\n`);
-
-// ── Test 2: Public API responds ──────────────────────────────────────────────
 
 console.log('── Test 2: AWS CDK Blocks public API responds ──');
 const res = await fetch(apiUrl, {

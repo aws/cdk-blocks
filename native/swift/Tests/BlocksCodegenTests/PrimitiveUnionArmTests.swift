@@ -8,11 +8,8 @@
 import XCTest
 @testable import BlocksCodegen
 
-/// A union arm that isn't an object (a string, a number, a boolean, an array, a map) used to become a
-/// payload-less case: fixture 09's `anyOf [string, {text, fuzzy}]` decoded `"abc"` to `.query_Variant0`, which
-/// encoded back as `{}`. Every value was lost, and the first such case was the fallback that accepted anything.
-/// Such an arm now carries its value (`case query_Variant0(String)`), decoded and encoded as a bare JSON value.
-/// A `null` arm makes the union optional, as before.
+/// A union arm that isn't an object (a string, a number, a boolean, an array, a map) carries its value
+/// (`case query_Variant0(String)`), coded as a bare JSON value. A `null` arm makes the union optional.
 final class PrimitiveUnionArmTests: XCTestCase {
 
     private func generate(schemas: String = "{}", methods: [String]) throws -> GeneratedSources {
@@ -141,7 +138,6 @@ final class PrimitiveUnionArmTests: XCTestCase {
     }
 
     func testUnionsThatDifferOnlyInAValueArmAreNotMerged() throws {
-        // Both shapes used to be `{}|{x}`, so the second schema field reused the first's union.
         let pair = object(["a": anyOf(string, object(["x": string])), "b": anyOf(number, object(["x": string]))])
         let output = try generate(
             schemas: #"{ "Pair": \#(pair) }"#,

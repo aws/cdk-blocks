@@ -107,14 +107,9 @@ function legacyCounterpart(dataDir: string): string | undefined {
 
 // A carry-over that did not finish must fail rather than be reset to an empty database: an empty one looks like
 // a fresh project, so the next write would start a second copy of rows the project already had.
-//
-// REACHABILITY. In the carry-over path this is now defence in depth, not the first line: every caller resolves
-// `dataDir` through `getMockDataDir`, whose copy fills in whatever the new directory lacks and which records the
-// unit only AFTER that copy returns, so an interrupted copy is simply retried on the next call and never reaches
-// here looking initialized-but-partial. What does still reach here is a directory a PERSON made partial — a
-// hand-copied `.bb-data/<id>/pglite`, an interrupted `cp -r`, or a restore from a partial backup — which is the
-// case this refuses. Verified by `local-data-carry-over.test.ts`, which exercises both the real
-// `getMockDataDir` path (self-healing) and a hand-made partial copy (refused).
+// Callers that resolve `dataDir` through `getMockDataDir` never bring a partial copy here: it records the unit only
+// after its copy returns, so an interrupted copy is retried. A hand copy, an interrupted `cp -r` or a restore from a
+// partial backup still arrives. `local-data-carry-over.test.ts` covers both.
 function assertNotAHalfCopy(dataDir: string): void {
 	const legacy = legacyCounterpart(dataDir);
 	if (legacy === undefined || !hasInitializedPgliteDataDir(legacy)) return;

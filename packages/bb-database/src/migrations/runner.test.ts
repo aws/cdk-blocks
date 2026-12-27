@@ -129,7 +129,6 @@ describe('migration runner', () => {
 		assert.ok(engine.statements.includes('DROP INDEX IF EXISTS "public"."t_n"'), 'the INVALID index is dropped');
 		assert.ok(!engine.indexes.has('public.t_n'));
 
-		// Every redeploy before the fix re-read the same failed job; now the statement runs again.
 		const before = engine.statements.length;
 		const retry = await run(engine, plan);
 		assert.deepStrictEqual(retry.waitingOn, { file: '001_t.sql', step: 2, jobId: 'job2' });

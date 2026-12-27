@@ -160,8 +160,6 @@ const cloudFrontAlarmRegionNote = (
   };
 };
 
-// ---- Public types ----
-
 /**
  * Domain configuration for custom domain support.
  * Supports multiple domains and optional www redirect.
@@ -697,8 +695,6 @@ export type HostingConstructProps = {
   // (`s3WebsiteDoor`), never part of this public union.
 };
 
-// ---- Main construct ----
-
 /**
  * Unified, manifest-driven hosting construct.
  *
@@ -913,10 +909,6 @@ export class HostingConstruct extends Construct {
     const buildId = manifest.buildId ?? generateBuildId();
     this.buildId = buildId;
 
-    // A bare REST API URL carries its stage (`https://{id}.execute-api…/prod/`),
-    // but an app links from the root (`/assets/…`, `/cdk-blocks/api`,
-    // `/.blocks-sandbox/config.json`), and those miss the stage (403). A
-    // custom domain's base-path mapping serves the stage at the domain root.
     // The door's effective settings: `frontDoor.features` plus the deprecated
     // top-level aliases (`domain`, `waf`, `cdn.*`, `logging`, `monitoring`,
     // `skewProtection`). Everything below reads the settings from here.
@@ -927,6 +919,10 @@ export class HostingConstruct extends Construct {
     // The stacked door's router: the ALB, locked to the CloudFront edge in front.
     const stackedRouter = typeof props.frontDoor === 'object' && props.frontDoor?.kind === 'stackedRouter';
 
+    // A bare REST API URL carries its stage (`https://{id}.execute-api…/prod/`),
+    // but an app links from the root (`/assets/…`, `/cdk-blocks/api`,
+    // `/.blocks-sandbox/config.json`), and those miss the stage (403). A
+    // custom domain's base-path mapping serves the stage at the domain root.
     assertRestDoorAddressable(props.frontDoor, f.domain);
     assertAlbCertificateHasDomain(props.frontDoor, f.domain);
     assertComputeReachableByDoor(props.compute?.type, resolved.kind, stackedRouter ? 'stacked' : resolved.kind);
@@ -980,15 +976,9 @@ export class HostingConstruct extends Construct {
       }
     }
 
-    // Normalize `compute.timeout` once: callers consuming the L3 from
-    // JS-compiled wrappers (or strict TS users who write
-    // `timeout: 30`) often pass a plain number, which then crashes
-    // deep inside aws-cdk-lib with `props.timeout.toSeconds is not a
-    // function`. Accepting a number here and coercing to `Duration`
-    // turns that into a forgiving, well-typed surface.
+    // aws-cdk-lib accepts only a `Duration` (see the `compute.timeout` prop).
     const computeTimeout = normalizeTimeout(props.compute?.timeout);
 
-    // ---- 1. Storage (S3 buckets) ----
     const storage = new StorageConstruct(this, 'Storage', {
       retainOnDelete: props.storage?.retainOnDelete,
       accessLogging: f.logging?.enabled ?? true,
@@ -1007,7 +997,6 @@ export class HostingConstruct extends Construct {
     });
     this.bucket = storage.bucket;
 
-    // ---- 2. Compute resources ----
     const computeEntries = Object.entries(manifest.compute);
     const hasCompute = computeEntries.length > 0;
     // How the selected door invokes the server, known before the compute is
@@ -1130,10 +1119,6 @@ export class HostingConstruct extends Construct {
         memorySize: props.compute?.memorySize,
         timeout: computeTimeout,
         reservedConcurrency: props.compute?.reservedConcurrency,
-        // Forward the L3 user-facing provisioned-concurrency knob to the SSR
-        // compute. Previously this was silently dropped — only a
-        // manifest-level value (which adapters don't set from user input) was
-        // honored, so `compute.provisionedConcurrency` was inert.
         provisionedConcurrency: isSsrCompute ? props.compute?.provisionedConcurrency : undefined,
         logRetention: props.compute?.logRetention,
         skipRegionValidation: props.skipRegionValidation,
@@ -1151,7 +1136,6 @@ export class HostingConstruct extends Construct {
       }
     }
 
-    // ---- 3. Cache infrastructure (ISR) ----
     if (manifest.cache && manifest.cache.driver === 'nitro-s3') {
       // Nitro path: a single S3 bucket fronts Nitro's `useStorage('cache')`
       // mount via the plugin the adapter injected at build time. No DDB,
@@ -1318,7 +1302,6 @@ export class HostingConstruct extends Construct {
         }
       }
 
-      // ---- 3b. Seed the ISR cache (S3 + DynamoDB tag table) ----
       // Without seeding, every prerendered ISR/SSG page is a cold
       // on-demand render on first request (cache MISS) and tag-based
       // revalidation can't purge a page until it's been hit once. We
@@ -1344,8 +1327,7 @@ export class HostingConstruct extends Construct {
           // (low memory → low network throughput) and the sync times out at
           // 900 s mid-upload, hanging the stack on the custom resource. More
           // memory yields proportionally more CPU + network bandwidth, so the
-          // upload completes well within the window. Memory + timeout track
-          // the seed size; cap timeout at the 15-min Lambda max.
+          // upload completes well within the window.
           memoryLimit: 1024,
           ephemeralStorageSize: Size.gibibytes(2),
         });
@@ -1381,9 +1363,7 @@ export class HostingConstruct extends Construct {
         // without a delete-time provider invoke. This is the same teardown-wedge
         // guard applied to the Custom::CDKBucketDeployment CRs below: a
         // provider-backed CR whose delete invoke can hang will wedge the whole
-        // stack in DELETE_FAILED. Observed on long-lived e2e stacks whose seed CR
-        // sat DELETE_IN_PROGRESS until the 30-min custom-resource timeout while
-        // every other stack resource had already reached DELETE_COMPLETE.
+        // stack in DELETE_FAILED.
         // Safe to retain: the seed only writes build-time tag->path rows into
         // the cache table, and that table is RemovalPolicy.DESTROY (above), so it
         // is destroyed with the stack regardless -- skipping the delete invoke
@@ -1394,7 +1374,6 @@ export class HostingConstruct extends Construct {
       }
     }
 
-    // ---- 4. Image optimization Lambda ----
     if (manifest.imageOptimization && !props.skipImageOptimization) {
       const imageConstruct = new ComputeConstruct(this, 'ImageOptimization', {
         name: 'image-optimization',
@@ -1407,10 +1386,7 @@ export class HostingConstruct extends Construct {
           memorySize: 1024,
           timeout: 25,
         },
-        // No reservation by default. Reserving concurrency here used to be
-        // hardcoded to 10, which made deploys fail on fresh accounts whose
-        // account-level unreserved limit is also 10. Operators who need to
-        // cap image-opt can set `compute.imageOptimization.reservedConcurrency`.
+        // No reservation by default (see the `imageOptimization.reservedConcurrency` prop).
         reservedConcurrency: props.compute?.imageOptimization?.reservedConcurrency,
         // Propagate the SSR Lambda's logRetention to image-opt so a
         // user who bumped retention for debugability gets the same
@@ -1439,12 +1415,10 @@ export class HostingConstruct extends Construct {
           }
         }
 
-        // Image-opt safety knobs (Piece 4). These mirror the
-        // user-facing names from Next.js / Astro. OpenNext's image-opt
-        // adapter reads its config from a bundled `nextConfig` rather
-        // than process env, so these env vars are written here for
-        // forward-compat — the framework-side runtime can pick them up
-        // when it migrates to env-based config.
+        // Image-opt safety knobs, named after the Next.js / Astro settings. The
+        // IPX runtime reads IMAGE_ALLOW_SVG, IMAGE_REMOTE_PATTERNS and
+        // IMAGE_ALLOWED_HOSTNAMES. OpenNext's image adapter reads its bundled
+        // `nextConfig` instead of env; IMAGE_MIN_CACHE_TTL is forward-compat only.
         if (manifest.imageOptimization.dangerouslyAllowSVG !== undefined) {
           imageConstruct.function.addEnvironment(
             'IMAGE_ALLOW_SVG',
@@ -1489,7 +1463,6 @@ export class HostingConstruct extends Construct {
       }
     }
 
-    // ---- 5. Middleware (Lambda@Edge) ----
     let middlewareEdgeVersion: IVersion | undefined;
     if (manifest.middleware) {
       const middlewareConstruct = new ComputeConstruct(this, 'Middleware', {
@@ -1514,7 +1487,6 @@ export class HostingConstruct extends Construct {
       middlewareEdgeVersion = middlewareConstruct.function.currentVersion;
     }
 
-    // ---- 5a. User-provided environment variables (applied to ALL compute functions) ----
     const RESERVED_PREFIXES = ['AWS_', 'HOSTING_', 'OPEN_NEXT_', 'CACHE_', 'REVALIDATION_', 'NODE_', 'LAMBDA_'];
     const RESERVED_EXACT_KEYS = new Set(['_HANDLER', 'LD_PRELOAD', '_X_AMZN_TRACE_ID']);
     const KEY_PATTERN = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
@@ -1576,7 +1548,6 @@ export class HostingConstruct extends Construct {
       }
     }
 
-    // ---- 5b. OpenTelemetry env hooks (4.1) ----
     // When the user opts into `compute.tracing`, stamp the OTEL_*
     // env vars onto every regional Lambda the construct created.
     // The construct does NOT install any OTel SDK — instrumentation
@@ -1605,7 +1576,6 @@ export class HostingConstruct extends Construct {
       }
     }
 
-    // ---- 5c. Synthetic warmup schedule (2.1) ----
     // EventBridge schedule → SSR Lambda invoke every N. Customers
     // using `provisionedConcurrency` are already warm, so we skip
     // the warmup wiring there to avoid double-paying. Image-opt and
@@ -1660,11 +1630,10 @@ export class HostingConstruct extends Construct {
       }
     }
 
-    // ---- Front-door selection ----
     // Which front door serves the deploy: CloudFront (the default: `undefined`,
     // `'cloudfront'`, `{ features }`) or any other door. Storage, compute,
-    // cache, image (sections 1-5) and the error-page and asset uploads
-    // (sections 11-12) are built for every door; section 12 is skipped for a
+    // cache, image, and the error-page and asset uploads below are built for
+    // every door; the asset uploads are skipped for a
     // door that serves its own public bucket (`'none'`). The CloudFront branch
     // below builds the WAF, DNS, the security-headers policy, the CDN
     // distribution and OPEN_NEXT_ORIGIN; every other door is a free-form door
@@ -1672,13 +1641,12 @@ export class HostingConstruct extends Construct {
     const isCloudFront = resolved.kind === 'cloudfront';
     let cdn: CdnConstruct | undefined;
     // A door's post-upload hook (`FrontDoorResult.onUpload`), called once every
-    // asset upload below has been declared (section 12d).
+    // asset upload below has been declared.
     let onUpload: FrontDoorResult['onUpload'];
     // The constructs that switch traffic to the new build (`FrontDoorResult.cutover`).
     let cutover: readonly IConstruct[] = [];
 
     if (isCloudFront) {
-      // ---- 6. WAF (conditional) ----
       // Determine effective WebACL ARN: waf.webAclArn > cdn.webAclArn > create new
       const effectiveWebAclArn = f.waf?.webAclArn ?? cdnWebAclArn;
       if (!effectiveWebAclArn) {
@@ -1690,7 +1658,6 @@ export class HostingConstruct extends Construct {
         this.webAcl = wafConstruct.webAcl;
       }
 
-      // ---- 7. Custom domain resources (conditional) ----
       const dnsConstructs: DnsConstruct[] = [];
       let resolvedDomainNames: string[] = [];
       const domain = f.domain;
@@ -1726,7 +1693,6 @@ export class HostingConstruct extends Construct {
         }
       }
 
-      // ---- 8. Security headers ----
       // Policy selection priority:
       //   1. BYO policy via `cdn.responseHeadersPolicy` — share across stacks.
       //   2. Custom policy when `cdn.contentSecurityPolicy` is configured.
@@ -1766,7 +1732,6 @@ export class HostingConstruct extends Construct {
         });
       }
 
-      // ---- 9. CloudFront distribution ----
       const manifestWithBuildId: DeployManifest = { ...manifest, buildId };
 
       // Per-route Lambda@Edge function versions (OpenNext edge routes). Only
@@ -1852,7 +1817,6 @@ export class HostingConstruct extends Construct {
       this._distribution = cdn.distribution;
       this.distributionUrl = cdn.distributionUrl;
 
-      // ---- 9d. On-demand revalidation → CloudFront invalidation ----
       // ISR pages reach the edge with `s-maxage=<remaining revalidate>`, so a
       // `revalidateTag` / `revalidatePath` is only visible there once the
       // server invalidates the distribution. The adapter sets
@@ -1880,7 +1844,6 @@ export class HostingConstruct extends Construct {
         });
       }
 
-      // ---- Deletion ordering: Distribution before AccessLogBucket cleanup ----
       // CloudFront delivers access logs asynchronously. During stack deletion,
       // CDK's autoDeleteObjects Lambda can empty the bucket, but if the
       // distribution is still alive it writes MORE logs before being fully
@@ -1895,7 +1858,6 @@ export class HostingConstruct extends Construct {
         }
       }
 
-      // ---- 9c. Default CloudWatch alarms (P3.1 + P3.2) ----
       // Enabled by default — alarms cost cents/month idle and the
       // out-of-the-box visibility (CloudFront 5xx, Lambda errors/throttles,
       // image-opt errors, revalidation DLQ depth) is high-value during
@@ -1973,10 +1935,7 @@ export class HostingConstruct extends Construct {
             // cross-region export machinery, and Aws.ACCOUNT_ID / Ref is
             // rejected. See docs/DECISIONS.md D-016.
             //
-            // Rather than hard-throw (which forced monitoring.enabled:false
-            // and took down the working regional SSR/image/DLQ alarms too),
-            // skip ONLY the CloudFront alarm and warn loudly. A visible
-            // synth warning is not the silent-alarm failure #481 is about.
+            // Skip ONLY the CloudFront alarm and warn.
             // The operator is told, in build output, exactly what is missing
             // and how to get it (set env: { account, region }).
             Annotations.of(this).addWarningV2(
@@ -2026,7 +1985,6 @@ export class HostingConstruct extends Construct {
         this.monitoring = { alarms, alarmTopics };
       }
 
-      // ---- 9a. OPEN_NEXT_ORIGIN env var for URL construction ----
       // OpenNext's origin resolver (pattern-env) reads OPEN_NEXT_ORIGIN as a JSON
       // map of origin names → {host, protocol, port}. Only the primary server
       // function needs this — it enables internal routing to resolve origins for
@@ -2065,24 +2023,21 @@ export class HostingConstruct extends Construct {
         }
       }
 
-      // ---- 9b. KMS decrypt for CloudFront OAC ----
       // No explicit key-policy statement is added here: `S3BucketOrigin.withOriginAccessControl`
       // (cdn_construct.ts) grants `kms:Decrypt` on the bucket's key — including a BYO
       // `storage.encryptionKey`, which is set as the bucket's encryption key — conditioned on
       // `AWS:SourceArn` matching this account's CloudFront distributions.
 
-      // ---- 10. DNS records ----
       if (f.domain && dnsConstructs.length > 0) {
         for (const dns of dnsConstructs) {
           dns.createDnsRecords(cdn.distribution);
         }
       }
     } else {
-      // ---- Front door: non-CloudFront (dispatch by kind) ----
       // Storage + compute are already built above (front-door-agnostic). Every
       // door is a free-form door: one `build`, called once here with the
       // DoorInput (plus a built-in's internal extras). Static assets are uploaded
-      // to `builds/<buildId>/` by the shared section 12 below and read by each
+      // to `builds/<buildId>/` by the shared asset deployments below and read by each
       // door's asset-proxy. Skew-pin is a CloudFront-edge feature, so the plan
       // these doors render carries it off.
       // `'none'` (bare string) → serve S3 directly; otherwise an object door.
@@ -2142,7 +2097,7 @@ export class HostingConstruct extends Construct {
             ...this.doorInput,
             plan,
             // The website bucket gets the same cache tiers and upload sizing as
-            // the private uploads below (which `'none'` doesn't need: section 12
+            // the private uploads below (which `'none'` doesn't need: that step
             // is skipped for a door that serves its own public bucket).
             upload: {
               immutablePaths: manifest.staticAssets.immutablePaths,
@@ -2345,12 +2300,8 @@ export class HostingConstruct extends Construct {
       if (built.publicBucket) this.websiteBucket = built.publicBucket;
     }
 
-    // ---- 11. Error page deployment (SSR only) ----
-    // Every BucketDeployment that writes to the new build's
-    // `builds/${buildId}/` prefix is collected here. After they are all
-    // declared, the CloudFront build-id functions are made to depend on
-    // them (see `cdn.addBuildAssetDependency` at the end of this method) so
-    // the buildId cutover never races ahead of the asset uploads.
+    // Every BucketDeployment that writes to the new build's `builds/${buildId}/`
+    // prefix MUST be pushed here: the buildId cutover waits for all of them.
     const buildAssetDeployments: BucketDeployment[] = [];
     if (hasCompute && cdn) {
       buildAssetDeployments.push(
@@ -2363,8 +2314,7 @@ export class HostingConstruct extends Construct {
       );
     }
 
-    // ---- 11-bis. Default 404 page (multi-page static only) ----
-    // For multi-page static sites (spaFallback === false) that shipped no
+    // Default 404 page for multi-page static sites (spaFallback === false) that shipped no
     // 404.html and got no user-supplied notFound page. Deploy it so the page
     // every door serves for a miss resolves from S3: the CloudFront door's
     // wired 403/404 → /builds/<id>/_not_found.html responses (decided by the
@@ -2388,7 +2338,6 @@ export class HostingConstruct extends Construct {
       );
     }
 
-    // ---- 11a. Custom error pages ----
     if (props.errorPages?.notFound) {
       if (!fs.existsSync(props.errorPages.notFound)) {
         throw new HostingError('CustomErrorPageNotFoundError', {
@@ -2454,7 +2403,6 @@ export class HostingConstruct extends Construct {
       );
     }
 
-    // ---- 11b. Build cache bucket ----
     if (props.buildCache?.enabled) {
       if (props.buildCache.bucket) {
         this.buildCacheBucket = props.buildCache.bucket as Bucket;
@@ -2479,14 +2427,10 @@ export class HostingConstruct extends Construct {
       }
     }
 
-    // ---- 12. Atomic Deployment (static assets) ----
     // Atomicity: every object below is written under a brand-new, immutable
     // `builds/${buildId}/` prefix that was never requested before, so there
-    // is nothing stale to invalidate. The CloudFront build-id functions are
-    // gated on these uploads (`cdn.addBuildAssetDependency`, end of method)
-    // so the distribution only starts routing at the new buildId AFTER the
-    // assets land - closing the window where new/cookieless visitors would
-    // otherwise hit 403 Access Denied on the not-yet-uploaded prefix.
+    // is nothing stale to invalidate. The buildId cutover waits for these uploads
+    // (`cdn.addBuildAssetDependency` below), so no visitor is routed to it early.
     //
     // This is also why these deployments deliberately carry NO
     // `distribution` / `distributionPaths: ['/*']` invalidation: with
@@ -2518,7 +2462,7 @@ export class HostingConstruct extends Construct {
     //      new objects are cold-fetched on first request with no
     //      invalidation needed; browsers always revalidate.
     //
-    // Font MIME pass (12b below): aws s3 sync (driver inside
+    // Font MIME pass (below): aws s3 sync (driver inside
     // BucketDeployment) infers Content-Type via Python's mimetypes which
     // lacks `font/woff*` on the Lambda runtime — fonts ship as
     // `binary/octet-stream` and browsers reject them under CORS. We
@@ -2545,9 +2489,7 @@ export class HostingConstruct extends Construct {
       // Type deployments can declare an explicit `addDependency` —
       // without this, CDK is free to reorder them and a font deployment
       // that runs BEFORE the matching asset deployment is silently
-      // overwritten with `binary/octet-stream` from the next pass. We
-      // observed this on a live deploy where the font deployment ran 1
-      // minute before the asset deployment that overwrote it.
+      // overwritten with `binary/octet-stream` from the next pass.
       const assetDeployments: BucketDeployment[] = [];
 
       // Sizing for the asset-upload Lambda (CDK's BucketDeployment custom
@@ -2644,15 +2586,11 @@ export class HostingConstruct extends Construct {
 
       buildAssetDeployments.push(...assetDeployments);
 
-      // ---- 12b. Font Content-Type pass ----
       // S3's `binary/octet-stream` default for font extensions makes
       // browsers reject fonts under CORS. We re-deploy *only* font
       // files with `contentType` set explicitly so the right MIME wires
       // through to the viewer. One BucketDeployment per extension —
-      // each is a CDK custom resource. Failure here would leave fonts
-      // with the wrong Content-Type, but the default monitoring
-      // construct (P3.1, opt-in) alarms on Lambda errors so silent
-      // failures surface in CloudWatch.
+      // each is a CDK custom resource.
       //
       // We reuse the same `staticSource` Source.asset declared above —
       // CDK dedups the staged asset zip across all BucketDeployments
@@ -2674,8 +2612,7 @@ export class HostingConstruct extends Construct {
       //     (they must stay bustable across deploys).
       //   - hashed fonts (`_next/static/media/…`): CloudFront still edge-
       //     caches for 1y via `s-maxage`; the browser just revalidates
-      //     (cheap 304). Strictly better than the no-header state this
-      //     pass previously left them in.
+      //     (cheap 304).
       const FONT_TYPES: Array<[string, string]> = [
         ['.woff2', 'font/woff2'],
         ['.woff', 'font/woff'],
@@ -2713,7 +2650,6 @@ export class HostingConstruct extends Construct {
       }
     }
 
-    // ---- 12b-bis. No upload before the bucket can be emptied ----
     // Every upload waits for the resource that empties the bucket (see
     // `StorageConstruct.bucketAutoDelete`), so a failed deploy can roll back.
     //
@@ -2729,14 +2665,9 @@ export class HostingConstruct extends Construct {
       }
     }
 
-    // ---- 12c. Gate the build-id cutover on the asset uploads ----
-    // Make the CloudFront build-id functions (viewer-request, and the
-    // Next.js assetPrefix strip function) depend on every BucketDeployment
-    // that writes the new build's `builds/${buildId}/` prefix. CloudFormation
-    // therefore uploads all assets FIRST and only then publishes the
-    // functions / updates the distribution to route at the new buildId.
-    // Without this, the buildId could propagate globally before the assets
-    // landed, 403-ing new/cookieless visitors for the deploy window.
+    // CloudFormation must finish every upload before the KvKeys custom resource
+    // (`UpdateKeys`) flips the route table to the new buildId. Otherwise
+    // new/cookieless visitors get 403s for assets that have not landed yet.
     if (cdn) {
       for (const dep of buildAssetDeployments) {
         cdn.addBuildAssetDependency(dep);
@@ -2755,7 +2686,6 @@ export class HostingConstruct extends Construct {
       this.postUploadConstructs.push(c);
     }
 
-    // ---- 12d. The front door's post-upload hook ----
     // Every asset upload for this build is declared now, so a door can declare
     // resources that must run after them (e.g. a CloudFront invalidation via
     // `cf.invalidate`). Like the door itself, it only declares resources.
@@ -2778,7 +2708,6 @@ export class HostingConstruct extends Construct {
       }
     }
 
-    // ---- CloudFormation resource-count guard ----
     // Retain the CDKBucketDeployment custom resources so they are skipped on
     // stack DELETE. A BucketDeployment CR runs a delete-time handler (object
     // cleanup and, when configured, a CloudFront invalidation — aws-cdk#15891 /
@@ -2788,9 +2717,7 @@ export class HostingConstruct extends Construct {
     // CloudFront distribution. Retaining the CR removes it from the teardown
     // path entirely, so the stack (and its distribution) can delete cleanly.
     // Safe because the bucket's own autoDeleteObjects / the sandbox teardown
-    // empties the objects — the CR isn't needed to clean them up. This was
-    // observed leaking distributions on the high-volume Amplify SSR-adapter e2e
-    // (deployment-type=standalone), which consumes this construct.
+    // empties the objects — the CR isn't needed to clean them up.
     //
     // We deliberately do NOT retain the bucket's Custom::S3AutoDeleteObjects CR,
     // even though it's also a delete-time handler on the teardown path: it only
@@ -2930,11 +2857,6 @@ export class HostingConstruct extends Construct {
   }
 
   /**
-   * Assemble the {@link DoorInput} from the plan, the resources this construct
-   * provisioned, and the feature props. Has no effect on the template unless a
-   * door reads `origins.server.url` (created on first read).
-   */
-  /**
    * Whether this deploy serves CDK Blocks' default 404 page
    * (`needsDefaultNotFoundPage`): a multi-page static site with no 404 page of
    * its own. Not behind `'none'`: an S3 website answers a miss from its own
@@ -2945,6 +2867,11 @@ export class HostingConstruct extends Construct {
     return needsDefaultNotFoundPage(manifest, { userNotFound: !!props.errorPages?.notFound });
   }
 
+  /**
+   * Assemble the {@link DoorInput} from the plan, the resources this construct
+   * provisioned, and the feature props. Has no effect on the template unless a
+   * door reads `origins.server.url` (created on first read).
+   */
   private assembleDoorInput(
     plan: import('../plan/types.js').HostingPlan,
     manifest: DeployManifest,
@@ -3447,6 +3374,15 @@ const assertAlbCertificateHasDomain = (
 };
 
 /**
+ * Coerce a `Duration | number` (seconds) into `Duration | undefined`.
+ */
+const normalizeTimeout = (t?: Duration | number): Duration | undefined => {
+  if (t === undefined) return undefined;
+  if (typeof t === 'number') return Duration.seconds(t);
+  return t;
+};
+
+/**
  * Walk a directory looking for files matching any of the given
  * extensions. Returns the set of extensions actually present so the
  * caller can skip emitting empty-on-arrival BucketDeployments.
@@ -3456,25 +3392,6 @@ const assertAlbCertificateHasDomain = (
  * an empty set: the worst case is a missing font MIME pass, which is
  * the pre-fix behavior.
  */
-/**
- * Coerce a `Duration | number` (seconds) into `Duration | undefined`.
- *
- * Public-API ergonomics: callers consuming the L3 from JS-compiled
- * wrappers (or strict TS users who write `timeout: 30`) often pass a
- * plain number. Without this coercion the value flows into
- * aws-cdk-lib's Lambda construct and crashes synth deep in framework
- * code with `props.timeout.toSeconds is not a function` — surfaced
- * by the CDK Blocks bug-bash repro (`aws-cdk-blocks` Hosting
- * wrapper passing `timeout: 30` straight through). Normalize once
- * here so both shapes work and the type stays well-defined inside
- * the L3.
- */
-const normalizeTimeout = (t?: Duration | number): Duration | undefined => {
-  if (t === undefined) return undefined;
-  if (typeof t === 'number') return Duration.seconds(t);
-  return t;
-};
-
 const detectFontExtensions = (rootDir: string, extensions: readonly string[]): Set<string> => {
   const found = new Set<string>();
   const exts = new Set(extensions.map((e) => e.toLowerCase()));

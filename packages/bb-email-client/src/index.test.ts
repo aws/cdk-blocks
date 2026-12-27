@@ -15,8 +15,6 @@ beforeEach(() => {
 	} catch {}
 });
 
-// ── Single recipient ────────────────────────────────────────────────────────
-
 test('send to single recipient returns messageId', async () => {
 	const emailClient = new EmailClient({ id: 'root' } as any, 'test', {
 		fromAddress: 'noreply@example.com',
@@ -39,8 +37,6 @@ test('send to single recipient returns messageId', async () => {
 	assert.strictEqual(stored[0].messageId, result.messageId);
 });
 
-// ── Multiple recipients ─────────────────────────────────────────────────────
-
 test('send to multiple recipients', async () => {
 	const emailClient = new EmailClient({ id: 'root' } as any, 'multi', {
 		fromAddress: 'noreply@example.com',
@@ -56,8 +52,6 @@ test('send to multiple recipients', async () => {
 	assert.strictEqual(stored.length, 1);
 	assert.deepStrictEqual(stored[0].to, ['alice@example.com', 'bob@example.com']);
 });
-
-// ── HTML email support ──────────────────────────────────────────────────────
 
 test('send HTML email', async () => {
 	const emailClient = new EmailClient({ id: 'root' } as any, 'html', {
@@ -154,8 +148,6 @@ test('allows message with exactly 50 recipients', async () => {
 	assert.strictEqual(stored.length, 1);
 });
 
-// ── Batch: per-message recipient limit ──────────────────────────────────────
-
 test('sendBatch marks message with more than 50 recipients as failed', async () => {
 	const emailClient = new EmailClient({ id: 'root' } as any, 'batchrecip', {
 		fromAddress: 'noreply@example.com',
@@ -166,8 +158,6 @@ test('sendBatch marks message with more than 50 recipients as failed', async () 
 	assert.strictEqual(result.results[0].status, 'failed');
 	assert.ok(result.results[0].error!.includes('50'));
 });
-
-// ── Batch: returns SendBatchResult ──────────────────────────────────────────
 
 test('sendBatch returns SendBatchResult with results array in input order', async () => {
 	const emailClient = new EmailClient({ id: 'root' } as any, 'batchresult', {
@@ -221,8 +211,6 @@ test('sendBatch returns all failures without throwing when ALL messages fail', a
 	assert.ok(result.results[1].error!.includes('Invalid'));
 });
 
-// ── Batch: many messages succeeds ───────────────────────────────────────────
-
 test('sendBatch sends a batch of 100 messages (the default maxBatchSize)', async () => {
 	const emailClient = new EmailClient({ id: 'root' } as any, 'bigbatch', {
 		fromAddress: 'noreply@example.com',
@@ -262,8 +250,6 @@ test('sendBatch sends all messages within small batch', async () => {
 	assert.strictEqual(stored.length, 3);
 });
 
-// ── File persistence ────────────────────────────────────────────────────────
-
 test('emails persist across instances', async () => {
 	const emailClient1 = new EmailClient({ id: 'root' } as any, 'persist', {
 		fromAddress: 'noreply@example.com',
@@ -296,16 +282,12 @@ test('rejects messages exceeding 40 MB', async () => {
 	);
 });
 
-// ── fullId generation ───────────────────────────────────────────────────────
-
 test('fullId generation with parent', () => {
 	const emailClient = new EmailClient({ id: 'parent' } as any, 'child', {
 		fromAddress: 'noreply@example.com',
 	});
 	assert.strictEqual(emailClient.fullId, 'parent-child');
 });
-
-// ── messageId uniqueness ────────────────────────────────────────────────────
 
 test('each send returns a unique messageId', async () => {
 	const emailClient = new EmailClient({ id: 'root' } as any, 'unique', {

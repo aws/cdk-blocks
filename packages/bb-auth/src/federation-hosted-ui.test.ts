@@ -213,8 +213,6 @@ function scriptUsers() {
 	]);
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-
 describe('HostedUiFederationEngine — the authorize URL', () => {
 	test('managed login on the domain, hosted-UI client, code + PKCE S256, state in the pending cookie', async () => {
 		const { engine } = makeEngine('google');
@@ -639,10 +637,6 @@ describe('HostedUiFederationEngine — pool-less safety', () => {
 		);
 	});
 });
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Through the real routes of the AWS entry
-// ─────────────────────────────────────────────────────────────────────────────
 
 interface SentCommand {
 	name: string;

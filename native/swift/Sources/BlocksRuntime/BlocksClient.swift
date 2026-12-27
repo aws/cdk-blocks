@@ -160,7 +160,6 @@ public final class BlocksClient: Sendable {
             )
         }
 
-        // Process Set-Cookie headers
         let httpResponse = response as? HTTPURLResponse
         if let httpResponse {
             processCookies(from: httpResponse, requestURL: requestURL)
@@ -204,9 +203,8 @@ public final class BlocksClient: Sendable {
             throw TransportError(message: "Response was not a JSON-RPC envelope", statusCode: status)
         }
 
-        // An explicit `null` result, or none at all: a void handler answers
-        // `{"jsonrpc":"2.0","id":1}` because `JSON.stringify` drops `result: undefined`. Both are
-        // `nil`; a method that returns a value fails on that through the generated null guard.
+        // `nil` for an explicit `null` and for no `result` at all, which an older core sends for a method that
+        // returns nothing. A method that returns a value fails on `nil` through the generated null guard.
         guard let result = json["result"], !(result is NSNull) else {
             return nil
         }
@@ -246,7 +244,6 @@ public final class BlocksClient: Sendable {
     /// Characters allowed in a single path segment: a path's characters, without its `/` separator.
     private static let pathSegmentAllowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/"))
 
-    /// Base URL for raw routes — strips the RPC path suffix but keeps the stage prefix.
     /// Base URL for raw routes. Raw routes share the same origin and stage
     /// prefix as the RPC endpoint but sit outside the RPC path (`/cdk-blocks/api`).
     /// Derived by stripping the RPC path segments from the end of the URL.
@@ -338,7 +335,6 @@ public final class BlocksClient: Sendable {
             )
         }
 
-        // Store Set-Cookie headers
         var cookieNames: [String] = []
         if let httpResponse = response as? HTTPURLResponse {
             cookieNames = processCookies(from: httpResponse, requestURL: requestURL)
@@ -436,8 +432,6 @@ public final class BlocksClient: Sendable {
     }
 
 }
-
-// MARK: - (BlocksError moved to BlocksError.swift)
 
 /// Thrown by a request made after `BlocksClient.close()` or the generated `Blocks.close()`.
 public struct ClientClosedError: BlocksError {

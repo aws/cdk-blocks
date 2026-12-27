@@ -22,8 +22,7 @@ import kotlin.test.Test
  * Params are positional: the server calls the method with `params` as its argument list. A
  * generated call that leaves out an optional argument before a set one sends `null` in its slot,
  * as the TypeScript client does, so `echoArgs("a", last = "c")` reaches the server as
- * `echoArgs("a", null, "c")`. The base generator sent `["a","c"]`, which the server read as
- * `middle = "c"`.
+ * `echoArgs("a", null, "c")`.
  */
 class RpcWireE2ETest {
 
@@ -56,8 +55,7 @@ class RpcWireE2ETest {
     }
 
     /**
-     * The server answers a method that returns nothing with `"result": null`. A response with no
-     * `result` field made the client throw "Missing result field in JSON-RPC response".
+     * The server answers a method that returns nothing with `"result": null`.
      */
     @Test
     fun voidMethodReturns() = runTest {

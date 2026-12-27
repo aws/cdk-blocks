@@ -180,9 +180,7 @@ export class AsyncJob<T = unknown> extends BuildingBlockScope {
 		// reconstruct a byte-identical key (see index.aws.ts).
 		const idKey = sanitizeConfigKey(this.fullId);
 		registerConfig(this, `BLOCKS_QUEUE_URL_${idKey}`, this.queue.queueUrl);
-		// Phase-2 owner-match seam: records which compute owns this handler. Nothing
-		// reads it until the container poller lands; same sanitized key so that
-		// future reader matches.
+		// The container poller starts only in the compute whose BLOCKS_COMPUTE_ID matches this value.
 		registerConfig(this, `BLOCKS_HANDLER_OWNER_${idKey}`, compute.fullId);
 
 		// The event source attaches to the compute's own function (guaranteed a
@@ -241,8 +239,7 @@ export class AsyncJob<T = unknown> extends BuildingBlockScope {
 		}
 	}
 
-	// ── Runtime methods are not available during CDK synth ────────────────
-
+	// Runtime-only methods throw during synth (see `synthGuard` in `@aws-cdk-blocks/core/cdk`).
 	getStatus(_jobId: string): Promise<AsyncJobStatus | null> {
 		return synthGuard('AsyncJob', 'getStatus');
 	}
@@ -251,7 +248,6 @@ export class AsyncJob<T = unknown> extends BuildingBlockScope {
 		return synthGuard('AsyncJob', 'waitUntilComplete');
 	}
 
-	// Runtime-only methods throw during synth (see `synthGuard` in `@aws-cdk-blocks/core/cdk`).
 	submit(..._args: unknown[]): never { return synthGuard('AsyncJob', 'submit'); }
 	submitBatch(..._args: unknown[]): never { return synthGuard('AsyncJob', 'submitBatch'); }
 }

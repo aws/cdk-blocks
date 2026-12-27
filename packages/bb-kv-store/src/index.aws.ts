@@ -78,9 +78,6 @@ export type * from './types.js';
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
 // DynamoDB batch retry tuning. The per-request sizes are shared with the mock in item.ts.
-// Both batch APIs can return UnprocessedKeys/UnprocessedItems on partial success (e.g. throttling
-// or the 16 MB response cap), which the caller must resubmit with backoff.
-// See: https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Programming.Errors.html#Programming.Errors.BatchOperations
 const MAX_BATCH_ATTEMPTS = 5;
 const BASE_BACKOFF_MS = 50;
 const MAX_BACKOFF_MS = 5000;
@@ -261,11 +258,6 @@ export class KVStore<
 		const present = presentOptions(options);
 		const { item } = await prepareItem(this.model, key, value, present);
 
-		// `ifNotExists` and a value check compose with OR: write when the key is
-		// absent OR its current value matches — the optimistic "create it, or update
-		// it only if unchanged" pattern. (AND would be unsatisfiable: a key can't be
-		// both absent and have a matching value.) The expression and the
-		// retriability come from item.ts, shared with the mock.
 		const condition = putCondition(this.model, present);
 		try {
 			await this.docClient.send(
@@ -276,14 +268,6 @@ export class KVStore<
 				}),
 			);
 		} catch (err: unknown) {
-			// A failed conditional write is a Conflict, not an InternalServerError:
-			// map DynamoDB's raw ConditionalCheckFailedException to an ApiError with
-			// status 409 so the JSON-RPC serializer emits code 409 instead of 500.
-			// Preserve the name (== KVStoreErrors.ConditionalCheckFailed) so
-			// isBlocksError() keeps matching, and keep the driver error as `cause`
-			// (server-side). DynamoDB collapses every conditional failure under one
-			// exception with no sub-reason, so retriability is derived from the
-			// conditions THIS call set, matching the mock branch-for-branch.
 			if (err instanceof Error && err.name === KVStoreErrors.ConditionalCheckFailed) {
 				throw conditionalCheckFailed(condition.retriable, err);
 			}
@@ -317,8 +301,6 @@ export class KVStore<
 	 */
 	async delete(key: KeyOf<Out, K>, conditions?: ConditionalDeleteOptions<Out>): Promise<void> {
 		const keyAttrs = normalizeKey(this.model, key);
-		// Delete conditions are conjunctive — both `ifExists` and the value check
-		// must hold — so they compose with AND, matching the mock.
 		const condition = deleteCondition(this.model, presentOptions(conditions));
 		try {
 			await this.docClient.send(
@@ -329,9 +311,6 @@ export class KVStore<
 				}),
 			);
 		} catch (err: unknown) {
-			// Retriability is derived from the conditions THIS call set (see the
-			// put path): existence assertion wins — retriable only for a pure value
-			// check and NOT when `ifExists` is also set. Matches the mock path.
 			if (err instanceof Error && err.name === KVStoreErrors.ConditionalCheckFailed) {
 				throw conditionalCheckFailed(condition.retriable, err);
 			}
@@ -779,7 +758,6 @@ export class KVStore<
 		// randomise the other half. Full jitter (random * cap) can collapse to ~0ms
 		// and lets concurrent callers re-collide; equal jitter preserves a minimum
 		// spacing while still de-synchronising retries under shared throttling.
-		// See: https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Programming.Errors.html#Programming.Errors.BatchOperations
 		const capped = Math.min(BASE_BACKOFF_MS * 2 ** attempt, MAX_BACKOFF_MS);
 		const ms = capped / 2 + Math.random() * (capped / 2);
 		return new Promise((resolve) => setTimeout(resolve, ms));

@@ -60,11 +60,7 @@ export class LambdaCompute extends ComputeBase {
 	constructor(scope: ScopeParent, id: string, options?: LambdaComputeProps) {
 		super(id, { parent: scope, bbName: BB_NAME });
 
-		// The single CloudWatch log group for the handler. Owning it (a real
-		// LogGroup passed as the function's `logGroup`) makes its retention follow
-		// this compute's setting instead of AWS's infinite default. Retention is a
-		// compute-level prop (per-compute override) falling back to the stack-wide
-		// default. Torn down with the stack (logs are not durable state).
+		// Owned so retention is not AWS's infinite default; torn down with the stack, as logs are not durable state.
 		this.logGroup = new LogGroup(this, 'HandlerLogGroup', {
 			retention: options?.logRetention ?? this.defaults.logRetention,
 			removalPolicy: cdk.RemovalPolicy.DESTROY,
@@ -78,10 +74,6 @@ export class LambdaCompute extends ComputeBase {
 		// permissions (AWSLambdaVPCAccessExecutionRole) in that case.
 		const vpcContext = getVpcContext(this);
 
-		// Entry + BLOCKS_STACK_NAME are derived from the owning stack/backend
-		// (resolved by Compute) — never caller-supplied — so every compute in an
-		// app runs the same backend and agrees on the resource-name namespace the
-		// runtime rebuilds from BLOCKS_STACK_NAME.
 		this.fn = new lambda.NodejsFunction(this, 'Handler', {
 			entry: this.backendHandlerPath,
 			runtime: DEFAULT_NODE_RUNTIME,

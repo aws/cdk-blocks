@@ -4,13 +4,10 @@
 /**
  * The deployed E2E suites resolve the app under test from the stage config a
  * deploy records (`.cdk-blocks-sandbox/config.<stage>.json`), never from the dev
- * server's `config.json`, which a deploy no longer writes. The sandbox and
- * production E2E jobs broke with ENOENT when new suites read `config.json`
- * directly, so:
+ * server's `config.json`, which a deploy never writes:
  *
  * 1. `callRpc` is exercised, per deployed stage, in a child process whose
- *    working directory holds only that stage's config, pointing at a loopback
- *    stub; before the migration it threw ENOENT there.
+ *    working directory holds only that stage's config, pointing at a loopback stub.
  * 2. A source guard keeps every test file on the `api-url.js` helpers: only
  *    `api-url.ts` may name the dev server's config file under .cdk-blocks-sandbox.
  */

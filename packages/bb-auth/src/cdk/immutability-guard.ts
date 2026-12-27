@@ -113,8 +113,6 @@ export function guardUserPool(block: BuildingBlockScope, pool: cognito.IUserPool
 	addBaselineCheck(block, cfnPool);
 }
 
-// ── Layer 1 ─────────────────────────────────────────────────────────────────
-
 /** The app's `cdk-blocks/` directory and stack name, or `undefined` outside a CDK Blocks stack/backend. */
 function baselineLocation(block: BuildingBlockScope): { appDir: string; stack: string } | undefined {
 	let handlerPath: unknown;
@@ -196,8 +194,6 @@ function addBaselineCheck(block: BuildingBlockScope, cfnPool: cognito.CfnUserPoo
 		},
 	});
 }
-
-// ── Layer 2 ─────────────────────────────────────────────────────────────────
 
 function addDeployTimeGuard(block: BuildingBlockScope, cfnPool: cognito.CfnUserPool): void {
 	const stack = cdk.Stack.of(cfnPool);

@@ -15,17 +15,8 @@
  * construction, so the same configuration fails the same way in `npm run dev`,
  * at synth and in Lambda.
  *
- * **Boolean options are type-checked too**. Each layer reads a boolean
- * option by truthiness or by `!== false`, so a non-boolean value from an
- * untyped caller decided the setting by accident: `selfSignUp: 0` enabled
- * self-service sign-up (`0 !== false`), `passkeys: 'false'` enabled passkeys.
- * Every option typed `boolean` must be `true`, `false` or omitted; a group
- * with a boolean shorthand (`emailPassword`, `passkeys`) must be a boolean or
- * an options object. Other values (strings, numbers, references) are not
- * type-checked. `providers` must be a plain object (an array, a `Map` or `true`
- * would register the wrong providers or none), each entry an object (or
- * omitted), and no provider id may be `__proto__` (it would vanish from the
- * resolved map).
+ * **Boolean options and `providers` are type-checked too**; other values
+ * (strings, numbers, references) are not. See DESIGN.md, "Unknown options".
  *
  * **One source of truth.** The known keys are the {@link AUTH_OPTIONS_SHAPE}
  * tree below. Each node is declared with `satisfies ShapeOf<T>` against the
@@ -34,17 +25,12 @@
  * the build (missing key → TS1360, stray key → TS1360 / excess property).
  *
  * **Per-store rules.** A provider entry's accepted keys depend on its `type`
- * *and* the block's `store`: a `type: 'oidc'` entry takes `groupsClaim` only
- * with `store: 'builtin'`, `attributesRequestMethod` only on the default
- * Cognito store, and needs a `clientSecret` there. A key the same `type`
- * accepts on the other store is reported as a store conflict naming the store
- * it needs. A removed key (`socialProviders`, `oidcProviders`, `samlProviders`,
- * `federateVia`) is reported as unknown, with what replaced it as the hint.
- * The store value itself, a `type` the store does not accept and the
- * user-pool options a `'builtin'` block refuses are `resolveOptions()`'s to
- * reject (it runs right after this check, in every layer); the walk skips an
- * entry whose `type` its store does not accept, so the resolver's message is
- * the one reported.
+ * *and* the block's `store`; a key the same `type` accepts on the other store is
+ * reported as a store conflict naming the store it needs. A removed key
+ * (`socialProviders`, `oidcProviders`, `samlProviders`, `federateVia`) is
+ * reported as unknown, with what replaced it as the hint. `resolveOptions()`,
+ * which runs right after this check, rejects the store value, a `type` the store
+ * does not accept and the user-pool options a `'builtin'` block refuses.
  *
  * Pure and dependency-free.
  *
@@ -87,10 +73,6 @@ import type {
 	UserPoolOptions,
 	VerifiedProvider,
 } from './types.js';
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Shape tree
-// ─────────────────────────────────────────────────────────────────────────────
 
 /**
  * How the validator treats one option's value.
@@ -465,10 +447,6 @@ export const AUTH_OPTIONS_SHAPE = {
 	codeDelivery: 'value',
 	totpVerification: 'value',
 } as const satisfies ShapeOf<AuthMockOptions>;
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Walk
-// ─────────────────────────────────────────────────────────────────────────────
 
 /** One unknown option found in a configuration. */
 export interface UnknownOption {

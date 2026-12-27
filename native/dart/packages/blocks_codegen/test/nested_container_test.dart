@@ -10,12 +10,8 @@ import 'package:test/test.dart';
 
 import 'support/source_matchers.dart';
 
-// Containers (lists, maps, nullables, tuples, and any nesting of them) whose
-// elements need converting used to decode with a bare cast: `v as List<Note>`,
-// `.cast<RealtimeChannel<Note>>()`, `.cast<Level>()`. That compiles but throws
-// at runtime, since the element is still a JSON map, list or string. And
-// `toJson()` left such elements as Dart objects, so `fromJson(x.toJson())`
-// failed too. Every element now goes through its own decoder and encoder.
+// Every element of a list, map, nullable or tuple, at any nesting, goes through
+// its own decoder and encoder: a bare cast compiles but throws at runtime.
 
 const _note = {r'$ref': '#/components/schemas/Note'};
 const _level = {r'$ref': '#/components/schemas/Level'};

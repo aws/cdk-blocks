@@ -165,10 +165,6 @@ final class CodegenModelBuilderTests: XCTestCase {
         """)
 
         let operation = model.apiNamespaces[0].operations[0]
-        // After dropping structural deduplication,
-        // a $ref resolves to a typeReference pointing at the component
-        // schema's declared name. The component itself is registered as a
-        // top-level TypeDefinition under that name.
         if case .typeReference(let name) = operation.result.type {
             XCTAssertEqual(name, "Todo")
         } else {

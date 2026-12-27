@@ -4,9 +4,6 @@
 /**
  * Integration tests for the local-dev WebSocket server.
  *
- * Regression coverage for BUG-1: a client that connected directly to the
- * WebSocket and sent a `subscribe` message without a token used to fall
- * through to `subscribe_success`, bypassing the API's requireAuth() gate.
  * The server must reject subscribe requests that omit a token, mirroring the
  * AWS Lambda authorizer.
  */
@@ -150,10 +147,6 @@ describe('WebSocket server: subscribe authorization', () => {
 	});
 });
 
-// Parity with the deployed WebSocket handler (index.aws.ts), which accepts only
-// subscribe / unsubscribe / ping. A client-originated `publish` used to be
-// broadcast locally with NO authorization of any kind, so any connected client
-// could inject payloads into any channel.
 describe('WebSocket server: channel token scope', () => {
 	const anySchema: StandardSchemaV1<unknown> = {
 		'~standard': { version: 1, vendor: 'test', validate: (value: unknown) => ({ value }) },
@@ -330,8 +323,6 @@ describe('Mock middleware: token replay on reconnect (regression)', () => {
 
 		// Force a reconnect by closing the underlying socket. The middleware's
 		// onclose handler schedules a reconnect that resubscribes every channel.
-		// Before the fix, that resubscribe omitted the token and the server
-		// rejected it as "missing token", silently dropping the subscription.
 		sub.connection.close();
 
 		// Wait for the middleware to reconnect and resubscribe (backoff starts ~1s).
@@ -421,9 +412,6 @@ describe('Mock middleware: several subscribers on one channel (regression)', () 
 		const sub1 = hydrateChannel().subscribe((m) => onFirst(m));
 		await sub1.established;
 
-		// Before the fix the mock sent a subscribe frame only for a channel it had not
-		// seen yet, so this `established` never resolved (the AWS middleware sends one
-		// frame per subscriber and resolves it).
 		const sub2 = hydrateChannel().subscribe((m) => onSecond(m));
 		await sub2.established;
 		assert.strictEqual(sub2.connection, sub1.connection, 'both subscribers share one socket');

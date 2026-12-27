@@ -7,14 +7,10 @@
  * `federation-hosted-ui.ts` (Cognito managed login's own text) and
  * `federation-direct.ts` (the external IdP's).
  *
- * Both used to quote that text in the `IdpErrorException` they throw, and
  * `ApiError.message` crosses the RPC wire verbatim and is what the
- * `<Authenticator>` shows — so a redirect chose the words the app answered
- * with. That contradicted the error policy (the port of `AuthCognito` #678): every
- * other engine error already reaches the client as a fixed, block-authored
- * message per error name, its own text logged server-side only. The callbacks
- * now take the same route: {@link idpRefusedMessage} is all the client gets,
- * and {@link maskIdpCallbackError} logs `error` / `error_description`.
+ * `<Authenticator>` shows, so, as for every other engine error, the client gets
+ * only a fixed message ({@link idpRefusedMessage}), and
+ * {@link maskIdpCallbackError} logs `error` / `error_description`.
  *
  * Neither path is injectable: both run only after the returned `state` has been
  * matched against this browser's pending-auth cookie, so only the IdP

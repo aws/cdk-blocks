@@ -18,9 +18,6 @@
 // There is no Kotlin/Swift/Dart parser in the Node toolchain, so this is a
 // line scan: a line that hands text to the generated source and opens a quoted
 // literal right before a raw interpolation (`"\"$x"`, `"\"\(x)"`, `"'$x"`).
-// Allowlist entries name a site by file and full code (`site`, as the failure
-// report prints it), not line, with a reason; an entry that stops matching a
-// site fails the test, so the list only shrinks.
 //
 // Run: node --test scripts/sink-guards/codegen.test.mjs
 

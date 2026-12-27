@@ -110,8 +110,8 @@ type NitroBuildInfo = {
      * Nitro WebSocket runtime. Lambda Function URLs and API Gateway
      * HTTP/REST cannot complete the WS upgrade (no persistent socket;
      * Nitro itself only lists Node/Bun/Deno/Cloudflare as WS-capable
-     * targets, not AWS Lambda) — we throw at adapter time rather than ship
-     * a runtime that silently 200s instead of 101s.
+     * targets, not AWS Lambda) — we warn at adapter time, since the
+     * runtime silently 200s instead of 101s.
      *
      * The flag was renamed across Nitro majors: Nitro 2.x used
      * `experimental.websocket`; Nitro 3 / the `nitro` package uses
@@ -122,7 +122,7 @@ type NitroBuildInfo = {
     /**
      * Cron-like tasks. Vercel/Cloudflare wire these to platform schedulers;
      * the managed hosting service has no EventBridge wiring today, so they would
-     * silently never fire. Throw at adapter time.
+     * silently never fire. We warn at adapter time.
      */
     scheduledTasks?: Record<string, string[]> | string[];
   };
@@ -318,12 +318,7 @@ type NitroRouteRule = {
   cache?: { swr?: boolean; maxAge?: number };
   /**
    * `routeRules.proxy: 'https://upstream.example/**'` — Nitro's
-   * upstream-proxy rule. Today the SSR Lambda relays this on every hit
-   * (paid Lambda invocation). The adapter lifts the rule into
-   * `manifest.rewrites[]`; the L3 will route it via CloudFront's
-   * origin-rewrite path once that's wired (tracked separately). Until then
-   * the proxy still works via the SSR Lambda runtime — the L3 warns that it
-   * isn't edge-optimized rather than failing the deploy.
+   * upstream-proxy rule, lifted into `manifest.rewrites[]` (see `buildRewrites`).
    */
   proxy?: string | { to: string };
 };
@@ -446,15 +441,7 @@ export const nitroAdapter = (options: NitroAdapterOptions): DeployManifest => {
   }
 
   // Materialise Nitro's pnpm-style isolated dep store. Nitro 2.13.4+
-  // emits `node_modules/.nitro/<pkg>@<ver>/` and uses relative symlinks
-  // from `node_modules/<pkg>/` into the store. The store contains cyclic
-  // symlinks that crash CDK's asset hasher on macOS with ENAMETOOLONG
-  // once the cycle exhausts PATH_MAX, so we have to remove `.nitro/` —
-  // but the Lambda bundle DOES resolve transitive deps (e.g.
-  // @smithy/util-utf8 from @aws-crypto/util) through those symlinks at
-  // runtime, so we must dereference them into real copies before
-  // removing the store. See `materializeNitroDepStore` doc for the full
-  // failure mode this prevents.
+  // emits one that breaks CDK packaging (see the `materializeNitroDepStore` doc).
   materializeNitroDepStore(serverDir);
 
   // Note: Injecting config files into server bundles is an integration-layer
@@ -906,22 +893,12 @@ const prunePreCompressedAssets = (publicDir: string): void => {
  * `ENAMETOOLONG: name too long, scandir` — that's why we need to remove
  * the store before CDK packages.
  *
- * The previous implementation just deleted `.nitro/` outright with the
- * comment "Nitro's server bundle inlines every import it needs at build
- * time, so nothing in the runtime path resolves through node_modules/."
- * That is FALSE for the `aws-lambda` preset: Nitro emits real CommonJS
- * files into `<serverDir>/node_modules/<pkg>/...` (e.g.
- * `@aws-crypto/util/build/main/convertToBuffer.js`) that DO `require()`
- * other transitive deps at runtime — `@smithy/util-utf8`,
- * `@smithy/util-buffer-from`, etc. Those transitive deps live under
- * `node_modules/@smithy/util-utf8 -> ../.nitro/@smithy/util-utf8@3.0.0`
- * (a relative symlink into the store). Deleting `.nitro/` left the
- * symlinks dangling, CDK packaged the broken zip, and the Lambda
- * crashed on init with `Cannot find module '@smithy/util-utf8'` —
- * surfaced loudest by the cache plugin's `import '@aws-sdk/client-s3'`,
- * but the bug was inherent to the dep layout for any nuxt SSR app.
+ * Removing it alone would break the `aws-lambda` preset: Nitro emits real
+ * CommonJS files under `node_modules/<pkg>/` that `require()` other packages at
+ * runtime through relative symlinks into `.nitro/`, so dangling links crash the
+ * Lambda on init with `Cannot find module`.
  *
- * The fix: walk `<serverDir>/node_modules/` recursively, find every
+ * So walk `<serverDir>/node_modules/` recursively, find every
  * symlink whose realpath points into `.nitro/`, and replace the symlink
  * with a deferenced copy of the target. Once every dep has been
  * materialised, remove `.nitro/`. The asset hasher gets its
@@ -1692,12 +1669,6 @@ const buildRoutes = (
     //     which is exactly how Nuxt prerenders `/about` → `about/index.html`).
     //   - `/<route>/*` → so sibling assets the framework prefetches
     //     (`_payload.json`, etc.) also resolve from S3.
-    //
-    // (Historically only `/<route>/*` was emitted and bare `/<route>` fell
-    // through to the SSR Lambda — which re-rendered a `prerender: true` page on
-    // every request, breaking the "frozen, served from S3, no Lambda" contract.
-    // The router's directory-index rewrite now handles bare extensionless paths,
-    // so the bare route resolves correctly from S3.)
     for (const htmlFile of walkHtmlFiles(publicDir)) {
       const rel = path.relative(publicDir, htmlFile).replace(/\\/g, '/');
       const urlPath = htmlFileToUrlPath(rel);
@@ -1715,11 +1686,7 @@ const buildRoutes = (
   }
 
   // Honour route rules with `prerender: true` even if the build hasn't
-  // emitted a file at that path yet. Emit BOTH the bare route and its subtree
-  // as static (the router's directory-index rewrite resolves the bare
-  // extensionless path to its `index.html` on S3 — see the filesystem walk
-  // above), so a `prerender: true` page is served frozen from S3 rather than
-  // re-rendered by the SSR Lambda.
+  // emitted a file at that path yet: both the bare route and its subtree, as above.
   for (const [routePattern, rule] of Object.entries(routeRules)) {
     if (rule.prerender) {
       const normalized = normalizeRulePattern(routePattern);
@@ -2016,15 +1983,6 @@ const buildHeaders = (
  * @internal
  */
 export const patchNitroHandlerForApiGateway = (serverDir: string): void => {
-  // The aws-lambda preset's request-shape calls (`event.rawPath`,
-  // `event.requestContext?.http?.method`) live in Nitro's compiled
-  // `nitro.mjs` on Linux/macOS. On Windows, Nitro v2's `getChunkName`
-  // prefix match (`id.startsWith(runtimeDir)`) fails because Rollup
-  // module ids use POSIX separators while `runtimeDir` uses OS separators
-  // — the runtime ends up grouped into `index.mjs` or another chunk.
-  // Walk every `.mjs` under serverDir and patch wherever the patterns
-  // appear; idempotent because we only rewrite when a regex matches.
-
   const rawPathRe = /withQuery\(\s*event\.rawPath\s*,\s*query\s*\)/g;
   const rawPathReplacement = 'withQuery(event.rawPath || event.path, query)';
   // The method falls through payload 2.0 (`requestContext.http.method`), the
@@ -2078,15 +2036,7 @@ export const patchNitroHandlerForApiGateway = (serverDir: string): void => {
   }
 
   if (totalPatches === 0) {
-    // Zero patches is NOT an error. Two benign causes:
-    //   1. Nitro v3 (and any release with a REST-compatible request shape)
-    //      needs no patch — upstream reads both v1/v2 fields, so there's
-    //      nothing to rewrite. Verified working with no patching.
-    //   2. The handler is already patched (idempotent re-run).
-    // A genuine signature drift on an OLDER Nitro that DID need patching is
-    // surfaced separately by `warnIfNitroOutOfRange` (the installed nitropack
-    // would be outside the verified range). We deliberately do not throw here
-    // — doing so would break the working v3 path.
+    // Not an error, so don't throw: see VERIFIED_NITRO_RANGE.
     process.stderr.write(
       `ℹ️  Nitro handler patch found nothing to change under ${serverDir} — ` +
         `expected on Nitro v3+ (no patch needed) or a re-run. If you see broken ` +

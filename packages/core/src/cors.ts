@@ -544,19 +544,11 @@ export function getCorsPatterns(): RegExp[] | null {
   const envOrigins = process.env.CORS_ALLOWED_ORIGINS ?? '';
   const hostingOrigins = process.env.CORS_HOSTING_ORIGINS ?? '';
 
-  // User channel: plain origins (exact, case-insensitive) and anchored regex
-  // patterns; invalid regex entries are dropped (see parseCorsPatterns).
   const regexPatterns = envOrigins ? parseCorsPatterns(envOrigins) : [];
-  // Literal channel: framework-injected resolved origins, escaped so regex
-  // metacharacters (notably dots) match literally rather than as wildcards.
-  // Case-INSENSITIVE (`i`): an Origin's scheme and host are case-insensitive per
-  // the URL spec, and some AWS hostnames are case-preserving but resolved
-  // case-insensitively — notably an Application Load Balancer's DNS name
-  // (`blocks-Hosti-AbCd….elb.amazonaws.com`), which the browser lowercases in
-  // the `Origin` header. A case-sensitive match would then reject the very
-  // origin the deploy configured. The user's `CORS_ALLOWED_ORIGINS` regex
-  // patterns keep their own case sensitivity (its plain origins are also `i`).
-  // Canonicalized like a plain user entry (see literalOriginPattern).
+  // Case-INSENSITIVE: an Application Load Balancer's DNS name is mixed-case
+  // (`blocks-Hosti-AbCd….elb.amazonaws.com`) and the browser lowercases it in the
+  // `Origin` header, so a case-sensitive match would reject the very origin the
+  // deploy configured.
   const hostingPatterns = splitOrigins(hostingOrigins).map(literalOriginPattern);
 
   const all = [...regexPatterns, ...hostingPatterns];

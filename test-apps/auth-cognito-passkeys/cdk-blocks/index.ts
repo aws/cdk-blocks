@@ -1,8 +1,7 @@
 import { ApiNamespace, Scope } from 'aws-cdk-blocks';
 import { Auth } from '@aws-cdk-blocks/bb-auth';
 
-// Manual test app for `Auth` passkeys (originally written for `AuthCognito`,
-// PR #708 / passkeys-investigation.md).
+// Manual test app for `Auth` passkeys.
 //
 // Local (mock): `npm run dev` boots an in-memory pool. The mock's loose
 // verifier accepts any well-formed credential whose `id` matches a
@@ -12,8 +11,8 @@ import { Auth } from '@aws-cdk-blocks/bb-auth';
 // Sandbox (real Cognito): `npm run sandbox` deploys a User Pool with
 // `WebAuthnRelyingPartyID: localhost` + `WebAuthnUserVerification:
 // preferred` (CDK 2.246+ native L2 props — same shape Amplify's
-// `auth-construct` uses). The browser still hits `http://localhost:3000`
-// so the rpId resolves correctly without a real domain. Sign-up codes
+// `auth-construct` uses). Serve the page from localhost so the rpId
+// resolves correctly without a real domain. Sign-up codes
 // land in the mailbox of the address you register with.
 //
 // `signInWith: ['email']` is required for the sandbox flow because Cognito
@@ -37,9 +36,8 @@ const auth = new Auth(scope, 'auth', {
   },
   passkeys: {
     relyingPartyId: 'localhost',
-    // `npm run sandbox` defaults vite to localhost:3000. `npm run dev`
-    // uses :5173 (Vite's default). List both so the deployed pool
-    // accepts assertions from either dev mode.
+    // `npm run sandbox` serves on :3000 and `npm run dev` on :5173. The deployed
+    // pool accepts assertions only from the origins listed here.
     origins: ['http://localhost:3000', 'http://localhost:5173'],
     userVerification: 'preferred',
   },

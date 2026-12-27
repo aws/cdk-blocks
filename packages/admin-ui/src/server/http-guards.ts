@@ -6,17 +6,10 @@
  *
  * The session token is the primary defence and it is already sufficient: an
  * attacker's page cannot read it, so it cannot forge an authorised request.
- * This module is the belt to that braces, and it exists because of exactly how
- * the reference implementation fails.
- *
- * That console binds loopback and carries no auth at all, checking neither
- * `Origin` nor `Content-Type`. Any page the developer visits in the same
- * browser can therefore `POST /console-api/unlock` and then
- * `POST /console-api/write/cloud-delete` against their live stack — and because
- * the body's content type is never checked, the attacker can send it as a CORS
- * *simple* request, which needs no preflight. The same-origin policy stops them
- * reading the response; it does not stop the write. Loopback binding is not a
- * mitigation against an attacker who is inside the browser.
+ * This module is the belt to that braces. Loopback binding does not stop a page
+ * the developer visits in the same browser: it can POST here, and with a
+ * CORS-simple content type that needs no preflight. The same-origin policy stops
+ * it reading the response; it does not stop the write.
  *
  * So: a mutating request must look like it came from our own page rather than
  * from a form or an `<img>` on someone else's.

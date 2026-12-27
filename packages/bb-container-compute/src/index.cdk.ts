@@ -321,16 +321,9 @@ export class ContainerCompute extends ComputeBase {
 
 		const { bucketName: configBucketName, key: configKey } = getConfigLocation(this);
 
-		// Upload the co-bundled app code as S3 assets (plain file upload — NO
-		// Docker). The container pulls a stock Node image and fetches these bundles
-		// at boot via bootstrap.mjs, so there is no local image build. CDK
-		// asset-hashing tracks code changes and re-uploads on change automatically.
-		//
-		// IMPORTANT: each file is its OWN Asset. A directory Asset is archived into
-		// a single `.zip` object (not individually-keyed files), and the stock Node
-		// image has no `unzip`/zip reader — so the dependency-free bootstrap could
-		// not extract it. Uploading each file as a regular-file Asset keys them
-		// individually (`<hash>.js`), so the bootstrap can GET each one directly.
+		// Each file is its OWN Asset: a directory Asset is archived into a single `.zip`
+		// object, and the stock Node image has no zip reader, so the dependency-free
+		// bootstrap could not extract it.
 		const mainAsset = new s3assets.Asset(this, 'CodeMain', { path: join(assetPath, 'main.js') });
 		const workerAsset = new s3assets.Asset(this, 'CodeWorker', { path: join(assetPath, 'worker.js') });
 		const pkgAsset = new s3assets.Asset(this, 'CodePackageJson', { path: join(assetPath, 'package.json') });
@@ -340,31 +333,18 @@ export class ContainerCompute extends ComputeBase {
 		workerAsset.grantRead(taskRole);
 		pkgAsset.grantRead(taskRole);
 
-		// The default image runs as its unprivileged `node` user, booting from a
-		// directory that user owns. A custom image keeps its own default user (it
-		// may need root, or already run as a user of its own) and the `/app` boot
-		// directory, so existing custom images behave exactly as before.
+		// A custom image keeps its own default user (it may need root) and the `/app` boot directory.
 		const usesDefaultImage = options?.image === undefined;
 		const appDir = usesDefaultImage ? DEFAULT_CONTAINER_APP_DIR : CUSTOM_IMAGE_APP_DIR;
 
 		this.container = this.taskDefinition.addContainer('Backend', {
-			// Stock public Node image by default, or the customer's image verbatim —
-			// either way via fromRegistry (a remote pull, never a local build). The
-			// image supplies the runtime environment (it must provide Node 24 on
-			// PATH); CDK Blocks injects the app code at boot via the command override.
+			// A remote pull, never a local build. A custom image must provide Node 24 on PATH.
 			image: ecs.ContainerImage.fromRegistry(options?.image ?? DEFAULT_CONTAINER_IMAGE),
-			// Override the image's entrypoint/command: write the bootstrap to disk
-			// from a base64 arg (so no extra object to fetch), then run it. The
-			// bootstrap fetches main.js/worker.js/package.json from the S3 assets'
-			// exact keys using the task role and execs the parent. This is the
-			// sanctioned ECS "generic image + command override" pattern; see
-			// bootstrap.mjs.
+			// Write the inlined bootstrap to disk, then run it (see buildBootstrapLauncher).
 			entryPoint: ['node', '-e'],
 			command: [this.buildBootstrapLauncher(assetPath, appDir)],
-			// Not root: ports 8080/8081 aren't privileged and the boot dir is owned
-			// by this user. The image sets no WORKDIR, so start in the user's home
-			// rather than the root-owned `/`, so relative writes work. Both are
-			// omitted for a custom image (its own USER and WORKDIR apply).
+			// Not root. The image sets no WORKDIR, so start in the user's home, not the root-owned `/`.
+			// Both are omitted for a custom image (its own USER and WORKDIR apply).
 			...(usesDefaultImage ? { user: DEFAULT_CONTAINER_USER, workingDirectory: DEFAULT_CONTAINER_WORKDIR } : {}),
 			logging: ecs.LogDrivers.awsLogs({ streamPrefix: 'blocks', logGroup: this.logGroup }),
 			environment: {
@@ -723,13 +703,8 @@ export class ContainerCompute extends ComputeBase {
 				const per = signal.backlogPerInstance;
 				scalable.scaleOnMetric(`QueueDepthScaling`, {
 					metric: backlog,
-					// Steps are relative to the current task count (CHANGE_IN_CAPACITY).
-					// An empty backlog removes a task per interval (scale toward min);
-					// each additional `per` messages of backlog adds instances. Without
-					// the `{ upper: 0, change: -1 }` step the service would never scale
-					// in — step scaling only removes capacity when a `change < 0` step
-					// exists — leaving tasks pinned at the scaled-out count (full Fargate
-					// cost) long after the queue drains.
+					// Step scaling only removes capacity when a `change < 0` step exists: without the
+					// `{ upper: 0, change: -1 }` step, tasks stay at the scaled-out count after the queue drains.
 					scalingSteps: [
 						...(queueScaleIn ? [{ upper: 0, change: -1 }] : []),
 						{ upper: per, change: 0 },

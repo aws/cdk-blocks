@@ -32,8 +32,6 @@ export { AppSettingErrors } from './errors.js';
 export type { AppSettingOptions } from './types.js';
 export { SECRETS_BULK_CONSTRUCT_ID } from './secrets-bulk.js';
 
-// ── Helpers ─────────────────────────────────────────────────────────────────
-
 // The file holds every AppSetting AND Secret in the project (bb-secret reads and
 // writes the same map), so an unparseable file must never read as `{}`: the next
 // write would rewrite it with one key and drop the rest, including Auth's session
@@ -86,11 +84,6 @@ function writeSetting(path: string, json: string, id: string, serialized: string
 	writeMockFileAtomic(path, members.length === 0 ? '{}' : `{\n${members.join(',\n')}\n}`);
 }
 
-// Uses core's prefixing `blocksError` (message prefixed with the error `name`).
-// The `blocksError` in validation.ts is deliberately UNPREFIXED to preserve the
-// CDK synth error text — keep that one local; do not route it through core.
-// @see validation.ts
-
 async function validateSchema<T>(schema: StandardSchemaV1<T> | undefined, value: unknown): Promise<void> {
 	if (!schema) return;
 	const result = schema['~standard'].validate(value);
@@ -99,8 +92,6 @@ async function validateSchema<T>(schema: StandardSchemaV1<T> | undefined, value:
 		throw blocksError(AppSettingErrors.ValidationFailed, resolved.issues[0].message);
 	}
 }
-
-// ── AppSetting (mock) ───────────────────────────────────────────────────────
 
 /**
  * A single application configuration value backed by SSM Parameter Store.

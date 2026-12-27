@@ -23,10 +23,8 @@ import {
 // API Gateway allows one DeleteRestApi per 30s per account (a fixed quota), so
 // parallel teardowns in one account fail with `Too Many Requests (Service:
 // ApiGateway, Status Code: 429)` once CloudFormation's own SDK retries run out.
-// The old fixed [60s, 120s] schedule gave up after 3 attempts, and parallel
-// destroys retried in lockstep, colliding again. These pin the throttle path:
-// jittered exponential backoff, bounded by a wall-clock budget, and ONLY for
-// throttle-caused failures.
+// These pin the throttle path: jittered exponential backoff, bounded by a
+// wall-clock budget, and ONLY for throttle-caused failures.
 
 const MIN = 60_000;
 
@@ -386,8 +384,7 @@ describe('runDestroyWithRetries (throttled destroy)', () => {
 	});
 
 	// In CI the check's own DescribeStackEvents call is often throttled too: the
-	// account is under the same API pressure that failed the delete. Falling back
-	// to the short ordinary schedule then gave up on a throttled delete.
+	// account is under the same API pressure that failed the delete.
 	for (const [what, error] of [
 		[
 			'CloudFormation `Throttling: Rate exceeded`',

@@ -127,37 +127,13 @@ export interface CoreBlocksBackendProps extends BlocksBackendProps {
 }
 
 /**
- * Emit a synth-time info when the stack is deployed with a durable removal
- * policy but API Gateway access logging is off — so the tradeoff is visible at
- * `cdk synth` rather than discovered as a missing audit trail later.
+ * Emit a synth-time info when the stack has a durable removal policy but API
+ * Gateway access logging is off. {@link BlocksDefaults.accessLogging} and D-033 say
+ * why it is off by default and why this is not a warning.
  *
- * An info, not a warning: the condition is `BlocksPresets.production`'s own
- * default (D-033).
- *
- * `accessLogging` is deliberately off by default in BOTH presets (see the
- * {@link BlocksDefaults.accessLogging} field doc): enabling it provisions the
- * account/region-level API Gateway CloudWatch Logs role, an AWS-side singleton a
- * second CDK Blocks stack can repoint on deploy or break on teardown. We must NOT
- * flip that default, but a durable deployment silently having no request-level
- * audit trail is worth surfacing.
- *
- * The gap is detected from the resolved defaults rather than by identity to a
- * preset object (which any per-field override would break): the trigger is a
- * durable removal policy (any removal policy other than DESTROY) with access
- * logging off. Keying on durability alone also covers postures the old RETAIN +
- * deletion-protection check missed — a durable stack that turns deletion
- * protection off (`{ ...BlocksPresets.production, deletionProtection: false }`),
- * and the SNAPSHOT and RETAIN_ON_UPDATE_OR_DELETE removal policies. The sandbox
- * posture (DESTROY) and any explicit `accessLogging: true` override are correctly
- * excluded; any other falsy `accessLogging` still gets the info, so a plain-JS
- * caller who omits the field gets both the default-off behavior AND this info
- * (the truthiness check matches how consumer blocks read
- * `defaults.accessLogging`). Info only — never throws — and emitted at most once
- * per BlocksStack/BlocksBackend (so multiple backends in one stack each get it
- * for their own posture).
- *
- * To silence it deliberately, acknowledge the info on the stack or backend
- * returned by `create()` after it resolves — see the message for the exact call.
+ * Durable means any removal policy other than DESTROY, read from the resolved
+ * defaults: a per-field override would break identity with a preset object. The
+ * truthiness check on `accessLogging` also covers a plain-JS caller who omits it.
  */
 function infoIfDurableWithoutAccessLogging(scope: Construct, defaults: BlocksDefaults): void {
 	const isDurableAuditGap = defaults.removalPolicy !== cdk.RemovalPolicy.DESTROY && !defaults.accessLogging;
@@ -180,11 +156,6 @@ function infoIfDurableWithoutAccessLogging(scope: Construct, defaults: BlocksDef
 	);
 }
 
-/**
- * Shared infra setup — provisions the stack-level resources that are NOT owned
- * by a compute: the shared execution role, resource groups, and console-redirect
- * routes.
- */
 /** Guide for apps scaffolded from older templates; linked from the missing-`defaults` error. */
 const UPGRADE_GUIDE_URL =
 	'https://github.com/aws-devtools-labs/aws-blocks/blob/main/docs/guides/upgrading-older-apps.md';

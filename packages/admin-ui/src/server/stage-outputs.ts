@@ -17,21 +17,11 @@
  * resolvable (i.e. inside this monorepo), and skips that check rather than
  * failing when it is not.
  *
- * ## Why this file exists at all
- *
- * The dashboard used to take a stage's region from the deploy *record*
- * (`.cdk-blocks/deploy-history.jsonl`), which re-derives the region at deploy time
- * through `resolveRegion()` — env, then `aws configure get region`, then a
- * hardcoded `us-east-1`. That resolution can disagree with the region CDK
- * actually deployed to, and once written, a wrong region is indistinguishable
- * from a right one: the dashboard then queries a region the stack is not in,
+ * The region is read from the stage's CDK outputs document, which the CDK CLI
+ * writes from the stack's real CloudFormation outputs, so `ApiUrl`'s own
+ * hostname carries the region the stack is in. With a wrong region,
  * CloudFormation answers "does not exist", and that gets rendered as
  * **"not deployed"** about a stack that is standing.
- *
- * A CDK outputs document is not a re-derivation. It is written by the CDK CLI
- * from the real CloudFormation outputs of the stack it just created, so
- * `ApiUrl`'s own hostname carries the region that stack is in. That is why the
- * region is read from the outputs rather than resolved again here.
  */
 
 import { readFileSync } from 'node:fs';

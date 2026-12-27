@@ -94,9 +94,7 @@ void describe('UsEast1MonitoringStack', () => {
 
   void it('adds an info when its own topic has the 5xx alarm but no subscriber', () => {
     // Off-region the 5xx alarm lives HERE, not in the regional construct, so
-    // this stack must flag its own undeliverable topic — the zero-subscriber
-    // scenario an earlier revision let slip through once the regional gate
-    // went quiet.
+    // this stack must flag its own undeliverable topic.
     const app = new App();
     const stack = new UsEast1MonitoringStack(app, 'CfMon', {
       env: { account: '123456789012', region: 'us-east-1' },

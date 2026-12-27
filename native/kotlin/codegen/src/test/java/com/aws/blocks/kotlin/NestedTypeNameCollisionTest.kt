@@ -47,13 +47,10 @@ private fun String.count(needle: String): Int = windowed(needle.length).count { 
 
 /**
  * An operation's nested types live in one object (`Api.Check`), named after the parameter or
- * property that declares them, and the inline result is `Result`. Nothing checked a name against
- * its siblings, so a parameter named `result` declared a second `Result` next to the result's
- * ("Conflicting declarations"), and so did two properties whose names differ only in their
- * separators (`user_name`, `userName`). Names are now allocated per scope (the operation's
- * root, an inline object, a union variant): the first declaration keeps its name (the result,
- * which is collected first, keeps `Result`), and a later sibling with the same name gets `_2`,
- * `_3`, ..., as Swift does. A name that didn't collide is unchanged.
+ * property that declares them, and the inline result is `Result`. Names are allocated per scope
+ * (the operation's root, an inline object, a union variant): the first declaration keeps its name
+ * (the result, which is collected first, keeps `Result`), and a later sibling with the same name
+ * gets `_2`, `_3`, ..., as Swift does. A name that doesn't collide is unchanged.
  */
 class NestedTypeNameCollisionTest : FunSpec({
 

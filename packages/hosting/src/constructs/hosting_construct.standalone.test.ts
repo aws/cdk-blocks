@@ -13,8 +13,6 @@ import type { DeployManifest } from '../manifest/types.js';
 import { config, secret } from '../secret.js';
 import { HostingConstruct } from './hosting_construct.js';
 
-// ---- Test helpers ----
-
 const createStack = (): Stack => {
   const app = new App();
   return new Stack(app, 'TestStack');
@@ -24,10 +22,6 @@ const createEnvStack = (region = 'us-east-1', account = '123456789012'): Stack =
   const app = new App();
   return new Stack(app, 'TestStack', { env: { account, region } });
 };
-
-// ================================================================
-// Standalone CDK usage (standalone CDK)
-// ================================================================
 
 void describe('Standalone CDK usage (standalone CDK)', () => {
   let tmpDir: string;
@@ -83,8 +77,6 @@ void describe('Standalone CDK usage (standalone CDK)', () => {
     ],
     buildId: 'standalone-ssr-1',
   });
-
-  // ---- SPA hosting ----
 
   void describe('SPA hosting', () => {
     void it('synthesizes a valid CloudFormation template', () => {
@@ -162,8 +154,6 @@ void describe('Standalone CDK usage (standalone CDK)', () => {
       );
     });
   });
-
-  // ---- SSR hosting ----
 
   void describe('SSR hosting', () => {
     void it('creates Lambda function for handler type (no Web Adapter)', () => {
@@ -458,7 +448,6 @@ void describe('Standalone CDK usage (standalone CDK)', () => {
     });
   });
 
-	// ---- secret() / config() markers in environment (any framework-neutral consumer) ----
 	void describe('environment secret()/config() markers', () => {
 		void it('config() → SSM: HOSTING_CONFIG_PARAM_* (leading slash) + ssm:GetParameter, no value leak', () => {
 			const stack = createEnvStack();

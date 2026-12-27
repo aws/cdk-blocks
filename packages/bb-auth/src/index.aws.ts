@@ -13,14 +13,10 @@
  * Cognito managed login (`engines/federation-hosted-ui.ts`); a `stubIdp()`
  * provider answers 501 outside a sandbox.
  *
- * A `stubIdp()` provider runs in local development and sandbox deployments
- * only: when `getDeploymentType()` is `'sandbox'` this entry serves the stub IdP
- * too, loading `engines/stub-idp.js` with a dynamic import on that path only —
- * so any other deployed app's module graph never contains it. (The CDK entry
- * refuses a stub provider at synth outside a sandbox; this check covers runtime
- * code paired with an older config, e.g. a `cdk watch` hotswap.) Its keys derive from the
- * session secret (every Lambda instance signs with the same key) and its issuer
- * is the API Gateway URL the CDK layer registers (`stubIdpConfigKeys`).
+ * A `stubIdp()` provider is served on a sandbox deployment only (`deployedStubIdp`).
+ * Synth refuses it elsewhere; the runtime check covers code paired with an older
+ * config, e.g. a `cdk watch` hotswap. The stub's keys derive from the session
+ * secret, so every Lambda instance signs with the same key.
  *
  * With `validateUser` set, the pool's Cognito PreSignUp trigger invokes this
  * same Lambda; the layer routes it to the block (`presignup-trigger.ts`).
@@ -142,11 +138,9 @@ const AWS_LAYER: AuthLayer = {
 	// points the pool's PreSignUp trigger at this Lambda; core routes the event by
 	// user pool id. Registered only by the block the CDK layer wired the
 	// trigger for — it says so with the `preSignUpTriggerConfigKey` flag — never
-	// inferred here from the pool id alone. Otherwise a second `Auth` wrapping the
-	// same pool (`userPool: Auth.fromExisting(…)`, e.g. for `admin`) would claim
-	// the same key; core refuses a second registration, and before it did, the
-	// later block silently replaced the owner's handler and accepted every
-	// sign-up unchecked. The pool id is empty during client code generation.
+	// inferred here from the pool id alone: a second `Auth` wrapping the same pool
+	// (`userPool: Auth.fromExisting(…)`, e.g. for `admin`) would claim the same key,
+	// which core refuses. The pool id is empty during client code generation.
 	//
 	// While a deploy adds or removes `validateUser`, the code and the config can
 	// briefly disagree; every mix fails closed or runs the current code's check:

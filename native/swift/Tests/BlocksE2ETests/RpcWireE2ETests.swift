@@ -13,9 +13,7 @@ import XCTest
 ///
 /// Params are positional: the server calls the method with `params` as its argument list. A generated call that
 /// leaves out an optional argument before a set one sends `null` in its slot, as the TypeScript client does, so
-/// `echoArgs(first: "a", middle: nil, last: "c")` reaches the server as `echoArgs("a", null, "c")`. The base
-/// generator appended only the optional arguments that were set and sent `["a","c"]`, which the server read as
-/// `middle = "c"`.
+/// `echoArgs(first: "a", middle: nil, last: "c")` reaches the server as `echoArgs("a", null, "c")`.
 ///
 /// An optional parameter defaults to `nil` even when its schema is nullable (the spec generator writes every
 /// TypeScript `x?: T` as `oneOf [T, null]`), so a call can leave `middle` out: `echoArgs(first: "a", last: "c")`
@@ -51,8 +49,7 @@ final class RpcWireE2ETests: BlocksE2ETestCase {
         XCTAssertNil(firstTwo.last)
     }
 
-    /// The server answers a method that returns nothing with `"result": null`. A response with no `result` field
-    /// made the client throw "Missing result field in JSON-RPC response".
+    /// The server answers a method that returns nothing with `"result": null`.
     func testVoidMethodReturns() async throws {
         try await api.voidResult()
     }

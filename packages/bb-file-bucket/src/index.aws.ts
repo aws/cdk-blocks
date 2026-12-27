@@ -133,14 +133,9 @@ export class FileBucket<O extends FileBucketOptions = FileBucketOptions> extends
 				// A missing object is "not found" — return null per get()'s
 				// documented contract, matching the mock.
 				if (e.name === 'NoSuchKey') return null;
-				// An unknown `versionId` is also "not found" (the mock returns null
-				// for it), but S3 does NOT signal it as NoSuchVersion: an id S3
-				// cannot resolve is rejected up front with `InvalidArgument`
-				// ("Invalid version id specified", 400) — verified against real S3 —
-				// while a well-formed id that no longer exists surfaces as
-				// `NoSuchVersion`. Fold both to null, but only when the caller
-				// actually supplied a versionId, so an InvalidArgument raised by
-				// anything else still propagates.
+				// An unknown `versionId` is also "not found" (null, as in the mock). S3 raises `InvalidArgument` for an id
+				// it cannot resolve and `NoSuchVersion` for a well-formed id that no longer exists. Fold them only when the
+				// caller supplied a versionId, so an InvalidArgument raised by anything else still propagates.
 				if (versionId !== undefined && (e.name === 'InvalidArgument' || e.name === 'NoSuchVersion')) return null;
 			}
 			throw e;
@@ -156,12 +151,8 @@ export class FileBucket<O extends FileBucketOptions = FileBucketOptions> extends
 				...(versionId !== undefined ? { VersionId: versionId } : {}),
 			}));
 		} catch (e: unknown) {
-			// The mock deletes a specific version with `try { unlink } catch {}` — a
-			// silent no-op for an unknown version. Match that: S3 rejects an
-			// unresolvable versionId with `InvalidArgument` (or `NoSuchVersion` for a
-			// well-formed id that no longer exists), and DeleteObject is already a
-			// no-op for a missing key. Only swallow when a versionId was supplied, so
-			// an InvalidArgument from anything else still surfaces.
+			// An unknown version is a silent no-op, as in the mock. Only swallow when a versionId was supplied, so an
+			// InvalidArgument from anything else still surfaces.
 			if (
 				versionId !== undefined &&
 				e instanceof Error &&
@@ -286,15 +277,10 @@ export class FileBucket<O extends FileBucketOptions = FileBucketOptions> extends
 				CopySource: `${getSdkIdentifiers(this).bucketName}/${encodedPath}?versionId=${encodeURIComponent(versionId)}`,
 			}));
 		} catch (e: unknown) {
-			// An unknown version (or a missing key) is a violated precondition.
-			// Match the mock exactly: throw via core's `blocksError('NoSuchVersion',
-			// …)` — the same producer the mock uses — so both `.name` (matchable via
-			// `isBlocksError(e, 'NoSuchVersion')`) AND the name-prefixed `.message`
-			// agree across runtimes, instead of the raw S3 error whose enumerable
-			// `$metadata`/ARNs would leak to the client if serialized (Core rule 5).
-			// S3 spells an unresolvable version id as `InvalidRequest` on CopyObject
-			// (verified against real S3), `InvalidArgument` for a malformed id, or
-			// `NoSuchVersion` for a well-formed id that no longer exists.
+			// An unknown version or a missing key: throw the same `blocksError` as the mock, so `.name` and `.message`
+			// agree across runtimes and the raw S3 error (`$metadata`, ARNs) never reaches the client (Core rule 5).
+			// CopyObject raises `InvalidRequest` for an unresolvable version id, `InvalidArgument` for a malformed one
+			// and `NoSuchVersion` for a well-formed one that no longer exists.
 			if (
 				e instanceof Error &&
 				(e.name === 'NoSuchVersion' ||

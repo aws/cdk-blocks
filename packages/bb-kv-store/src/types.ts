@@ -8,8 +8,6 @@
 import type { ChildLogger } from '@aws-cdk-blocks/bb-logger';
 import type { StandardSchemaV1 } from '@standard-schema/spec';
 
-// ── Keys ────────────────────────────────────────────────────────────────────
-
 /** True for a plain object type. An array or a scalar is not a record. */
 export type IsRecord<T> = T extends readonly unknown[] ? false : T extends object ? true : false;
 
@@ -107,8 +105,6 @@ export interface Entry<T, K> {
 	value: T;
 	expiresAt?: number;
 }
-
-// ── Conditions and expiry ───────────────────────────────────────────────────
 
 /** Exactly one of the properties of `M`. */
 export type OneOf<M> = { [P in keyof M]: { [Q in P]: M[Q] } & { [Q in Exclude<keyof M, P>]?: never } }[keyof M];
@@ -267,8 +263,6 @@ export type ListItemOf<T, F> = F extends keyof T ? (NonNullable<T[F]> extends re
 /** The type of the list field `F` of `T`: what `appendToList` returns. */
 export type ListOf<T, F> = F extends keyof T ? NonNullable<T[F]> : never;
 
-// ── Reads ───────────────────────────────────────────────────────────────────
-
 /** Options for `get()`. */
 export interface GetOptions {
 	/**
@@ -311,8 +305,6 @@ export interface ScanOptions {
 	 */
 	includeExpired?: boolean;
 }
-
-// ── Query ───────────────────────────────────────────────────────────────────
 
 /**
  * Sort key condition: exactly one of the comparisons. `beginsWith` is for a
@@ -395,8 +387,6 @@ export type QueryOptions<T, K, I> =
 	| ([K] extends [undefined] ? never : { index?: undefined; where: Where<T, K> } & Page)
 	| { [N in keyof I & string]: { index: N; where: Where<T, I[N]> } & Page }[keyof I & string];
 
-// ── Read validation ─────────────────────────────────────────────────────────
-
 /**
  * Controls how reads reconcile a stored item with the schema. See
  * {@link SchemaOptions.readValidation} for full semantics.
@@ -408,8 +398,6 @@ export type QueryOptions<T, K, I> =
  * - `'off'`: return the raw stored value with no validation.
  */
 export type ReadValidationMode = 'off' | 'coerce' | 'strict';
-
-// ── Options ─────────────────────────────────────────────────────────────────
 
 /**
  * A reference to an existing DynamoDB table, produced by

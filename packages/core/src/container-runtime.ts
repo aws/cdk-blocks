@@ -29,8 +29,7 @@
  *
  * **Cost levers.** Two knobs bound spend: the poller's concurrency cap (how many
  * workers run at once → task sizing) and the per-handler timeout (kills runaway
- * CPU). Task-count autoscaling is a future, additive layer on the Fargate
- * service and needs no change here.
+ * CPU). Task-count autoscaling (in `bb-container-compute`) needs no change here.
  */
 
 import { createServer } from 'node:http';

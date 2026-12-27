@@ -26,34 +26,8 @@ env:
   NODE_OPTIONS: '--test-reporter=spec'
 
 jobs:
-  # Picks the E2E jobs to run. By default that is every E2E job when the PR
-  # changes packages/ or test-apps/, and none otherwise. An E2E trailer on the
-  # PR's head commit overrides it, so a PR that only changes CI (this workflow,
-  # .github/actions/) or one E2E suite can run just the jobs it affects:
-  #
-  #   git commit --trailer 'E2E: all'               every E2E job
-  #   git commit --trailer 'E2E: sandbox, hosting'  only these (job ids without the e2e- prefix)
-  #
-  # Only the head commit counts: a later commit without the trailer goes back
-  # to the default. Each PR uses a fixed E2E account from the pool (PR number
-  # mod the pool size, see .github/actions/e2e-slot), so parallel PRs spread
-  # across it. The E2E Hosting legs spread one run over the pool too, each at
-  # a fixed offset from the PR's account (see e2e-hosting).
-  #
-  # A job the changes call for is never skipped: if the trailer leaves it out,
-  # or names an unknown job, it fails in its first step instead. E2E Sandbox
-  # and E2E Production are required checks, and GitHub counts a skipped job as
-  # passing, so a skip would let the trailer merge a PR past E2E. Push a
-  # commit without the trailer before merging. For the same reason those two
-  # also start when this job fails or is cancelled, and fail in their first step.
-  #
-  # E2E VPC Smoke is left out while test-apps/vpc-smoke's tests are switched
-  # off (its test:e2e:sandbox script only echoes), since it would test nothing.
-  #
-  # The logic lives in scripts/ci/e2e-selection.sh, tested by
-  # scripts/ci/e2e-selection.test.mjs (in Local Build and Checks).
-  # scripts/ci/required-checks.test.mjs checks that no required check passes
-  # when a job it depends on fails or is cancelled.
+  # Same job as in pr-checks.yml, which documents it (E2E trailer, E2E account,
+  # merge queue).
   detect-changes:
     name: Detect Changes
     runs-on: ubuntu-latest
@@ -62,39 +36,21 @@ jobs:
       e2e-index: ${{ steps.e2e-slot.outputs.index }}
       # JSON array of the E2E jobs to run, e.g. ["sandbox","hosting"]
       e2e: ${{ steps.event.outputs.e2e }}
-      # JSON array of the E2E jobs the changes call for but the trailer left
-      # out. Each fails in its first step.
       e2e-blocked: ${{ steps.event.outputs.blocked }}
-      # e2e + e2e-blocked: the E2E jobs that start. Each E2E job's `if:` checks
-      # this one, so a blocked job can't be skipped by checking only `e2e`.
       e2e-run: ${{ steps.event.outputs.run }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # On a PR, the head commit, not the merge commit: its E2E trailer
-          # counts. In the merge queue, the merge group's commit: main plus a
-          # squash commit for its PR and each PR ahead of it, with no trailer
-          # (the repository's squash setting leaves the body blank).
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
       - id: e2e-slot
         uses: ./.github/actions/e2e-slot
-      # In the merge queue, the changes are the merge group's: its PR and the
-      # PRs ahead of it in the queue, against the main commit it starts from.
-      # The script reads the E2E trailers from those PRs' head commits.
       - id: check
         env:
           E2E_ACCOUNT: ${{ steps.e2e-slot.outputs.account }}
           MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
           MERGE_GROUP_REF: ${{ github.event.merge_group.head_ref }}
         run: scripts/ci/e2e-selection.sh "${MERGE_GROUP_BASE:-origin/main}"
-      # The E2E jobs that deploy to AWS run in the merge queue, on the merge
-      # result, once the AWS_E2E_IN_MERGE_QUEUE repository variable is true.
-      # Then a PR keeps only the local ones (E2E Templates and E2E Templates
-      # (Windows)), the others skip, and E2E Sandbox and E2E Production report
-      # as skipped on the PR, which lets it join the queue. Without the
-      # variable the PR runs them as before, so turning on the merge queue
-      # comes first. Tested in scripts/ci/e2e-selection.test.mjs.
       - id: event
         env:
           EVENT: ${{ github.event_name }}
@@ -138,8 +94,6 @@ jobs:
         with:
           persist-credentials: false
 
-      # node_modules from main's cache for this lockfile and these manifests, or
-      # npm ci on a miss (.github/actions/npm-install).
       - uses: ./.github/actions/npm-install
 
       # build:e2e leaves out the scaffolders and the admin UI, which no deploy
@@ -275,13 +229,8 @@ jobs:
         with:
           persist-credentials: false
 
-      # Pin a fixed CDK Blocks CLI telemetry installation ID for CI e2e runs so this
-      # traffic is consistent and identifiable (and can be excluded from product
-      # usage metrics).
       - uses: ./.github/actions/seed-telemetry-id
 
-      # node_modules from main's cache for this lockfile and these manifests, or
-      # npm ci on a miss (.github/actions/npm-install).
       - uses: ./.github/actions/npm-install
       # The Build job's output (.github/actions/restore-build), not a build of its own.
       - uses: ./.github/actions/restore-build

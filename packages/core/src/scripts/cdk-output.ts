@@ -101,8 +101,6 @@ export function formatRetainedOutput(ring: OutputRing, label: string, level: Blo
   ].join('\n');
 }
 
-// ── Line classification (ported from the original CLI prototype's stream filter) ──
-
 /** Runtime/SDK chatter that is never worth showing, even as a milestone. */
 const NOISE_LINE =
   /NodeVersionSupportWarning|trace-warnings|^\(node:\d+\)|AWS SDK for JavaScript|^\s*More information can be found|require node >=|security updates please upgrade|versions published after/;

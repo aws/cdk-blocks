@@ -420,7 +420,6 @@ async function recreateTableWithIndexes(
 	const settings = await readTableSettings(tableName, table, customerKeyArn, declared);
 	console.log(`Keeping table settings: ${JSON.stringify({ ...settings, tags: settings.tags.map((t) => t.Key) })}`);
 
-	// Backup data
 	const items: Record<string, AttributeValue>[] = [];
 	let lastKey: any;
 	do {
@@ -430,7 +429,6 @@ async function recreateTableWithIndexes(
 	} while (lastKey);
 	console.log(`Backed up ${items.length} items`);
 
-	// Delete table
 	await dynamodb.send(new DeleteTableCommand({ TableName: tableName }));
 	while (true) {
 		try {
@@ -487,7 +485,6 @@ async function recreateTableWithIndexes(
 		}),
 	);
 
-	// Wait for active
 	while (true) {
 		const t = await describeTable(tableName);
 		if (!isTableBusy(t)) break;
@@ -635,13 +632,11 @@ export async function isCompleteHandler(event: any) {
 	const table = await describeForRequest(event.RequestType, TableName);
 	if (!table) return { IsComplete: true };
 
-	// If a GSI operation is in progress, wait for it
 	if (isTableBusy(table)) {
 		console.log('Table busy, waiting...');
 		return { IsComplete: false };
 	}
 
-	// If we match the desired state, we're done
 	if (gsiMatchesDesired(table, desired)) {
 		console.log('✅ All GSIs match desired state');
 		return { IsComplete: true };
@@ -651,15 +646,6 @@ export async function isCompleteHandler(event: any) {
 	if (!(await initiateNextChangeTolerant(event.RequestType, TableName, table, desired))) return { IsComplete: true };
 	return { IsComplete: false };
 }
-
-// ── Initiate next GSI change ────────────────────────────────────────────────
-// Performs creations before deletions when possible.
-//
-// Edge case where deletion must happen first: if a desired GSI has the same
-// name as an existing GSI but different key schema. DynamoDB doesn't support
-// in-place GSI modification — the old one must be deleted before the new one
-// can be created. We detect this by checking if a current GSI name exists in
-// desired but with a different key schema.
 
 async function initiateNextChange(tableName: string, table: any, desired: Record<string, IndexConfig>) {
 	const current = getCurrentGSIs(table);

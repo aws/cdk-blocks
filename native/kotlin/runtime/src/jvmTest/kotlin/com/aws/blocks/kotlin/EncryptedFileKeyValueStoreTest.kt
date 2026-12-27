@@ -369,10 +369,9 @@ class EncryptedFileKeyValueStoreTest {
 
     @Test
     fun recoversWhenTheKeyItLoadsIsOlderThanTheEntries() = runTest {
-        // The mirror of the test above, and the one a minting check cannot answer. A tier that goes
-        // away and comes back while a different key wrote the entries in between leaves this store
-        // loading a key older than what is on disk — so it mints nothing, sweeps nothing, and used
-        // to throw for the one entry that matters on every launch from here on.
+        // The mirror of the test above, which a minting check cannot answer: a tier that goes away and comes
+        // back while a different key wrote the entries leaves this store loading a key older than what is on
+        // disk. It mints and sweeps nothing, so `get` itself has to read the entry as absent.
         val keyring = InMemoryKeyCustody(ByteArray(32) { 1 })
         val onTheKeyring = { EncryptedFileKeyValueStore("cookies", root, "a") { keyring } }
         val besideTheEntries =
@@ -391,11 +390,9 @@ class EncryptedFileKeyValueStoreTest {
 
     @Test
     fun stillReportsCorruptionAfterMintingItsOwnKey() = runTest {
-        // An instance that minted the key used to report every undecryptable entry as absent for
-        // the rest of its life, which switched off the guarantee
-        // `reportsAnUnreadableEntryRatherThanCallingItAbsent` makes — on the first launch on a
-        // fresh machine, where the store mints. Damage to an entry written under the key in hand
-        // has to surface however that key was obtained.
+        // Damage to an entry written under the key in hand has to surface however that key was obtained. Here
+        // the instance that minted the key reads it; in `reportsAnUnreadableEntryRatherThanCallingItAbsent` a
+        // fresh instance that loaded the key does.
         val store = store()
         store.put("jar", "hello")
 

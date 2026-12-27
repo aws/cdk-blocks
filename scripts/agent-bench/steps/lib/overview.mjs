@@ -24,7 +24,6 @@ export const cellKey = (c) => `${c?.task ?? ''}/${c?.template ?? ''}`;
 const round1 = (n) => Math.round(n * 10) / 10;
 const numOrNull = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 
-// ── Indicator engine ─────────────────────────────────────────────────────────
 // Emoji indicators chosen for DISTINCT shape recognition (colorblind-safe, no colored dots):
 //   ✨ = noticeably improved   ✅ = OK / no significant change   ⚠️ = slight regression
 //   ❌ = serious regression    🆕 = new (no baseline value for this field/cell)
@@ -42,8 +41,6 @@ const SCORE_DIR = SCORE_HIGHER_BETTER ? 'up' : 'down';
 
 // ── Delta thresholds: rationale ──────────────────────────────────────────────
 // WHY these values? Agent-bench runs N=1 per cell, so run-to-run model variance dominates small deltas.
-// The thresholds below define the "noise band" — a change WITHIN ±threshold is labeled ✅ (OK);
-// beyond it, ✨ (improved) or ⚠️/❌ (regressed) depending on direction.
 //
 // Chosen empirically from ~20 consecutive main-branch baseline runs (same prompt, same model):
 //   • composite/score ±5 — observed main-to-main variance is ~3-4 pts; 5 catches real signal.
@@ -62,11 +59,8 @@ const SCORE_DIR = SCORE_HIGHER_BETTER ? 'up' : 'down';
 //
 // To re-calibrate: run 5+ back-to-back main benches on the same SHA + model and measure the p95
 // delta per metric. Set the threshold at or slightly above that p95.
-// ─────────────────────────────────────────────────────────────────────────────
 
-// Per-metric significance thresholds for the delta indicators — the ONE place they live. A change
-// within ±threshold reads as ✅ (OK/noise, since N=1); beyond it, ✨ (improved) / ⚠️ (slight
-// regression) / ❌ (serious regression, >2× threshold) by direction.
+// Per-metric significance thresholds for the delta indicators — the ONE place they live.
 // Absolute units unless the key ends in `Pct` (then it's a fraction of |baseline|).
 export const DELTA_THRESHOLDS = {
 	composite: 5, // composite points — also the headline mean-delta band (deltaBall)
@@ -78,8 +72,6 @@ export const DELTA_THRESHOLDS = {
 	costAbs: 0.02, // absolute $ floor for the cost band — a near-zero baseline mustn't make pct·|bv|≈0 over-color
 };
 
-// Multiplier for the "serious regression" threshold (❌ vs ⚠️). A delta beyond
-// SERIOUS_MULTIPLIER × threshold in the worsening direction is flagged ❌.
 const SERIOUS_MULTIPLIER = 2;
 
 /**
@@ -104,7 +96,6 @@ export function deltaColor(baseline, pr, threshold, direction = 'up') {
 	return YELLOW;
 }
 
-// ── Cell scoring (shared with the mean/headline) ─────────────────────────────
 /**
  * Composite (0..100) for a cell, or `null` when unscored (harness_error, or gradeable but ran no tests).
  * @param {object} r a finalized result.json cell
@@ -127,7 +118,6 @@ export function meanComposite(cells) {
 	return round1(sum / scored.length);
 }
 
-// ── Aggregate (schema 2) ─────────────────────────────────────────────────────
 /**
  * Build the compact schema-2 aggregate persisted to S3 as the commit-keyed baseline: per-cell
  * composite/verdict/klass, test counts, judge overall + per-dimension, tokens, $ cost, score-per-$,
@@ -275,7 +265,6 @@ export function diffAgainstBaseline(current, baseline) {
 	return { rows, meanCurrent, meanBaseline, meanDelta, hasBaseline: !!baseline };
 }
 
-// ── Formatters ───────────────────────────────────────────────────────────────
 /** Compact token count: 3456 → "3.5K", 3000 → "3K", 800 → "800", null → "—". */
 export function humanTokens(n) {
 	if (n === null || n === undefined || Number.isNaN(n)) return NONE;
@@ -315,7 +304,6 @@ const signed1 = (d) => {
 const signedCost = (d) => `${signOf(d)}${fmtCost(Math.abs(d))}`;
 const wholeNum = (v) => String(Math.round(v));
 
-// ── Metric cells ──────────────────────────────────────────────────────────────
 // Every metric cell — scalars AND judge — is ONE inline line: `<indicator> <value> (<Δ>)`. The current
 // value is ALWAYS shown; a metric the baseline lacks reads `🆕 … (new)`; no current value at all → NONE.
 
@@ -393,7 +381,6 @@ function scoreCell(base, pr) {
 // separator, the per-row cells, and the removed-row padding can't drift out of sync.
 const METRIC_COLUMNS = ['Tests', 'Judge', 'Cost', 'Turns', 'Score', 'Stop reason'];
 
-// ── Render: single results table ──────────────────────────────────────────────
 /**
  * The one results table: TASK | TEMPLATE | TESTS | JUDGE | COST | TURNS | SCORE | STOP REASON. Every
  * metric cell — tests/judge/cost/turns/score — is inline `<indicator> <value> (<Δ>)`; the JUDGE cell
@@ -442,7 +429,6 @@ export function renderDetailed(diff, opts = {}) {
 	return lines;
 }
 
-// ── Preword: aggregated run summary (bullets above the table) ───────────────────
 /**
  * Bulleted headline summary rendered ABOVE the table: mean composite + Δ vs main (with the judge mean),
  * the verdict tally, run totals (cost / tokens / turns), the biggest composite movers vs the baseline,

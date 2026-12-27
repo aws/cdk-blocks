@@ -12,20 +12,12 @@ import {
   BUILD_STATE_SUPERSEDED,
 } from './storage_construct.js';
 
-// ---- Test helpers ----
-
 const createStack = (): Stack => {
   const app = new App();
   return new Stack(app, 'TestStack');
 };
 
-// ================================================================
-// StorageConstruct — isolated unit tests
-// ================================================================
-
 void describe('StorageConstruct', () => {
-  // ---- Default bucket security ----
-
   void describe('default S3 bucket', () => {
     void it('creates bucket with BlockPublicAccess.BLOCK_ALL', () => {
       const stack = createStack();
@@ -92,16 +84,8 @@ void describe('StorageConstruct', () => {
     });
   });
 
-  // ---- Lifecycle rules ----
-
   void describe('lifecycle rules', () => {
     void it('sets default build retention of 30 days', () => {
-      // P2.1: default lowered from 365 → 30 days. Customers who need
-      // longer rollback windows must opt in via
-      // `storage.buildRetentionDays`. The previous default produced
-      // ~50 MB × hundreds of builds/year of S3 with negligible
-      // practical value (rollback >30 days back is rare and the
-      // back-end has usually moved on).
       const stack = createStack();
       new StorageConstruct(stack, 'Storage');
       const template = Template.fromStack(stack);
@@ -141,8 +125,6 @@ void describe('StorageConstruct', () => {
     });
   });
 
-  // ---- Retain on delete ----
-
   void describe('retainOnDelete', () => {
     void it('sets RemovalPolicy.RETAIN when retainOnDelete is true', () => {
       const stack = createStack();
@@ -179,8 +161,6 @@ void describe('StorageConstruct', () => {
       );
     });
   });
-
-  // ---- Access logging ----
 
   void describe('access logging', () => {
     void it('creates access log bucket when accessLogging is true', () => {
@@ -237,8 +217,6 @@ void describe('StorageConstruct', () => {
       );
     });
   });
-
-  // ---- KMS encryption ----
 
   void describe('encryption', () => {
     void it('uses S3_MANAGED encryption when explicitly set', () => {
@@ -301,8 +279,6 @@ void describe('StorageConstruct', () => {
     });
   });
 
-  // ---- buildRetentionDays ----
-
   void describe('buildRetentionDays', () => {
     void it('uses custom build retention days', () => {
       const stack = createStack();
@@ -324,8 +300,6 @@ void describe('StorageConstruct', () => {
     });
 
     void it('defaults to 30 days when not specified', () => {
-      // P2.1 default. See "sets default build retention of 30 days"
-      // above for the rationale.
       const stack = createStack();
       new StorageConstruct(stack, 'Storage');
       const template = Template.fromStack(stack);
@@ -342,8 +316,6 @@ void describe('StorageConstruct', () => {
       });
     });
   });
-
-  // ---- logRetentionDays ----
 
   void describe('logRetentionDays', () => {
     void it('uses custom log retention days for access log bucket', () => {
@@ -425,14 +397,8 @@ void describe('StorageConstruct', () => {
     });
   });
 
-  // ---- ISR lifecycle rule ----
-
   void describe('adapter-supplied lifecycle (3.2)', () => {
     void it('emits adapter lifecycle rules from extraLifecycleRules', () => {
-      // 3.2: framework-specific orphan-data rules are now declared
-      // by the adapter (Next: `_next/data/`), not hardcoded in the
-      // storage construct. The construct emits one
-      // `AdapterLifecycle<idx>` rule per entry.
       const stack = createStack();
       new StorageConstruct(stack, 'Storage', {
         extraLifecycleRules: [{ prefix: '_next/data/', days: 30 }],
@@ -466,8 +432,6 @@ void describe('StorageConstruct', () => {
       assert.strictEqual(matches.length, 0);
     });
   });
-
-  // ---- Access log bucket security ----
 
   void describe('access log bucket security', () => {
     void it('access log bucket has BlockPublicAccess.BLOCK_ALL', () => {

@@ -952,8 +952,6 @@ function decodeEntities(text: string): string {
 		.replace(/&amp;/g, '&');
 }
 
-// ── Lookup ───────────────────────────────────────────────────────────────────
-
 /**
  * A block by folder name, folder without `bb-`, the class that names it, or a root doc's name; a doc path names its
  * folder (`bb-cron-job/DESIGN.md`, `node_modules/aws-cdk-blocks/docs/bb-kv-store/README.md`), and a root doc's
@@ -1300,8 +1298,6 @@ function unknownName(index: DocsIndex, name: string): UsageError {
 		{ hint: `npm run docs:search ${JSON.stringify(name)}, or ${CLI} for the list of blocks` },
 	);
 }
-
-// ── Output ───────────────────────────────────────────────────────────────────
 
 /** `name` among `names`, exact case first: the spelling the package exports it under. */
 function exportName(names: Iterable<string>, name: string): string | undefined {
@@ -2180,8 +2176,6 @@ function searchHits(
 	}
 	return { hits, total, filesHit };
 }
-
-// ── Parsing ──────────────────────────────────────────────────────────────────
 
 /** Headings outside code fences, each with the lines it spans (subsections included). */
 export function parseSections(text: string): Section[] {

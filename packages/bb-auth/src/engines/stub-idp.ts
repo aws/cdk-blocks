@@ -51,9 +51,7 @@
  * The user directory: the provider's inline `users` → `.cdk-blocks/local/data/<fullId>/users.json`
  * (the `bb-auth-oidc` fixture file) → one deterministic default user.
  *
- * Not a security boundary — a test double. `bb-auth-oidc`'s keys and refresh
- * tokens lived in process memory, so a dev-server restart signed stub sessions
- * out; these keys derive from the session secret, so a restart no longer does.
+ * Not a security boundary — a test double.
  * Deployed on a sandbox, it is still not a security boundary: its account
  * picker signs anyone in as the stub's users.
  *

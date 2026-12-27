@@ -140,7 +140,6 @@ void main() async {
     label: 'listTodos throws again after sign out',
   );
 
-  // Keep t3 referenced so analyzer doesn't flag it as unused.
   check(t3.todoId.isNotEmpty, 'third todo exists (id: ${t3.todoId})');
 
   printResults();

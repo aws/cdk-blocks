@@ -11,8 +11,6 @@
  * mock objects.
  */
 
-// ── Observability BB structural interfaces ──────────────────────────────────
-
 /**
  * Structural interface satisfied by `@aws-cdk-blocks/bb-metrics` instances.
  * Requires `namespace` which is the resolved CloudWatch namespace
@@ -27,8 +25,6 @@ export interface MetricsBBRef {
 	 */
 	readonly defaultDimensions?: Record<string, string>;
 }
-
-// ── Metric configuration types ──────────────────────────────────────────────
 
 /**
  * Configuration for a single CloudWatch metric.
@@ -107,8 +103,6 @@ export interface MetricsSource {
 	metricConfigs?: MetricConfig[];
 }
 
-// ── Dashboard configuration types ───────────────────────────────────────────
-
 /**
  * Configuration options for the Dashboard Building Block.
  *
@@ -129,14 +123,6 @@ export interface DashboardOptions {
 	 */
 	title?: string;
 
-	// ── Display toggles ───────────────────────────────────────────────────────
-
-	// NOTE: there is intentionally no `computes` option yet. The dashboard always
-	// covers every compute in the app (resolved at finalize). A compute selector
-	// would leak the internal `Compute` type into the public API before customers
-	// can construct a compute to pass — it arrives with the multi-compute surface.
-	// See the TODO in `index.cdk.ts` for the intended behavior when it lands.
-
 	/**
 	 * Whether to render the **logs** section for each compute. Logs are always
 	 * captured, so this is purely a display choice, applied uniformly to every
@@ -153,8 +139,6 @@ export interface DashboardOptions {
 	 * @default true
 	 */
 	traces?: boolean;
-
-	// ── Observability BB composition ────────────────────────────────────────
 
 	/**
 	 * Metrics source(s) — a Metrics Building Block paired with its metric configs
@@ -176,8 +160,6 @@ export interface DashboardOptions {
 	 * ```
 	 */
 	metrics?: MetricsSource | MetricsSource[];
-
-	// ── Dashboard-specific config ──────────────────────────────────────────
 
 	/**
 	 * Default time range for the dashboard view.

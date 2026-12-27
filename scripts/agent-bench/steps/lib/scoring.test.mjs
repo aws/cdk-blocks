@@ -36,9 +36,6 @@ import {
 	verdict,
 	verdictOf,
 } from './scoring.mjs';
-// The real producer of the `builder_error` string the carve-out matches. Imported so a drift-guard
-// test can feed describeModelError's ACTUAL output into isProviderServerFault — pinning the format
-// contract between the two sibling .mjs modules (see the "drift guard" test below).
 import { describeModelError } from './bedrock-retry.mjs';
 
 describe('composite(tr, j) == round(60*tr + 4*j*min(1, 4*tr), 1)', () => {
@@ -188,12 +185,6 @@ describe('classifyCell(result)', () => {
 });
 
 describe('harness-integrity: ungraceful 2-agent teardown is reclassified harness_error (issue #183)', () => {
-	// The bug: the agent's bash pkill storm tears down the harness (npx tsx) with an ungraceful exit
-	// (143/137) that BYPASSES the SIGTERM flush, leaving step-0 zeros. That self-inflicted kill must be
-	// EXCLUDED (harness_error), not scored as a composite-0 agent_fail — BUT only when agent-shell
-	// isolation was ACTIVE (isolation_active === true). With isolation on, cross-uid EPERM means the
-	// only ungraceful deaths left are genuine infra; with it OFF the pkill-storm is the agent's own
-	// doing and must stay agent_fail (see the isolation-gate tests below).
 	it('exit-143 / no-flush death UNDER ISOLATION (baseline zeros, no stop_reason) → harness_error, EXCLUDED', () => {
 		const cell = {
 			failed_at: AGENT_FAIL_AT,
@@ -369,12 +360,8 @@ describe('provider-5xx carve-out: a 2-agent failure caused by a Bedrock SERVER f
 		assert.notEqual(classifyCell(cell).klass, 'harness_error');
 	});
 
-	// Drift guard: the carve-out matches a FLATTENED string, but the only thing that produces that
-	// string in production is describeModelError (bedrock-retry.mjs), written onto result.json by
-	// 2-agent-run.ts. BEDROCK_503 above is hand-written to look like that output; if describeModelError's
-	// format ever changes (drops `$fault=` / `httpStatusCode:`), the hand-written literal would keep
-	// passing while the REAL gate silently goes dark. So feed describeModelError's actual output through
-	// the predicate here: a describer format change breaks THIS test instead of disabling the gate unseen.
+	// BEDROCK_503 is hand-written, so it keeps passing if describeModelError's format changes; this test
+	// feeds the describer's real output so that change fails here (COUPLING note in scoring.mjs).
 	it('drift guard: describeModelError on a real 503 cause-chain is matched by isProviderServerFault', () => {
 		// A synthetic cause chain shaped exactly like the AWS SDK v3 error the invoke layer sees: an outer
 		// ModelError wrapper ← the Bedrock ServiceUnavailableException carrying $fault/$metadata.
@@ -528,11 +515,6 @@ describe('agent_fail end-to-end invariant: verdict fail, composite 0, INCLUDED',
 });
 
 describe('dead_server: a crashed/never-served dev-server is a REAL fail (composite 0, INCLUDED — issue #188)', () => {
-	// The over-correction being reversed: an empty APP_BASE_URL / crashed backend makes step 3 skip
-	// Playwright, leaving tests 0/0/0. As a plain 'scored' cell that read verdict 'unknown' and was
-	// EXCLUDED, masking the PGlite backend crash from the mean. dev_server_status='dead' now classifies
-	// it as dead_server — verdict 'fail', composite 0, INCLUDED — so the crash HURTS the score, while a
-	// DISTINCT klass keeps the failure root-cause free to attribute owner=framework (not the agent).
 	const deadCell = { task: 'sql-notes', template: 'nextjs', dev_server_status: 'dead', tests_passed: 0, tests_failed: 0 };
 
 	it("classifyCell → { klass: 'dead_server', reason: 'dev_server_dead' }", () => {

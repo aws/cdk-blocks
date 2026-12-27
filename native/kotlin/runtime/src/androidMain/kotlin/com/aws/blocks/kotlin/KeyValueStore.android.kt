@@ -72,15 +72,10 @@ internal interface LegacyFile {
  * Entry names are stored as they are given, where the `EncryptedSharedPreferences` this replaces
  * encrypted them too, so a name must not itself carry anything secret.
  *
- * A file that `EncryptedSharedPreferences` wrote for an earlier version is deleted on first access
- * and its entries are not imported: the cookie jar 1.0.0 introduced never read what 0.2.0 stored
- * there, so it holds no session this store could give back. The deletion is best-effort: a failure
- * is reported through [warn] and retried by the next instance, never thrown, since that file has no
- * bearing on whether this store's own entries can be read.
- *
- * The memoized key is resolved under this instance's lock and the cleanup under the `lazy`, so a
- * second caller cannot corrupt either. [clear] edits the file outside both, so an instance expects
- * the serialized calls its caller makes; two instances for one name would each hold a key.
+ * The memoized key is resolved under this instance's lock and the removal of an earlier version's
+ * file under the `lazy`, so a second caller cannot corrupt either. [clear] edits the file outside
+ * both, so an instance expects the serialized calls its caller makes; two instances for one name
+ * would each hold a key.
  *
  * @param prefs the entry file, which must return the same instance for a name on every call:
  * [clear] reaches it directly, so a fresh instance each call would clear a file the lazy `store`

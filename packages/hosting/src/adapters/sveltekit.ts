@@ -25,14 +25,9 @@
  * Server dependencies: the server function's bundle is `build/`, without the
  * app's `node_modules`. adapter-node leaves every package in the app's
  * `dependencies` as a bare import (its docs expect `node_modules` next to the
- * server), so the build always runs with a Node.js preload that gives
- * `vite build` a bridge config (in a temporary directory, never in the project)
- * importing the app's own and appending a build-only Vite plugin setting
- * `ssr.noExternal: true`: the server output then carries its dependencies,
- * whichever adapter config the app has. After the build, a module the server
- * needs that `build/` can't provide fails synth
- * (`SvelteKitUnbundledDependencyError`) instead of deploying a server that
- * crashes on its first request. See `sveltekit-server-deps.ts`.
+ * server), so the build bundles them, whichever adapter config the app has, and
+ * synth fails on a module the server needs that `build/` still can't provide.
+ * See `sveltekit-server-deps.ts`.
  *
  * Inputs read from the project after build (`build/` — adapter-node's default
  * `out`):
@@ -225,10 +220,7 @@ export const sveltekitAdapter = (
   // under build/prerendered/ for the Lambda catch-all, so this is additive.
   mergePrerenderedIntoClient(prerenderedDir, clientDir);
 
-  // adapter-node's `precompress` defaults to true → it writes `.gz`/`.br`
-  // siblings. Strip them: CloudFront re-compresses on the edge based on
-  // Accept-Encoding, and shipping the pre-compressed copies bypasses that
-  // negotiation. Same rationale as the Astro/Nitro adapters.
+  // adapter-node's `precompress` defaults to true → it writes `.gz`/`.br` siblings.
   prunePreCompressedAssets(clientDir);
 
   // LWA runs `run.sh`, which execs `node index.js` from the bundle root.
@@ -251,8 +243,6 @@ export const sveltekitAdapter = (
 
   return manifest;
 };
-
-// ---- version guard ----
 
 /** Public issue tracking SvelteKit 3 support; named in the refusal so users can follow it. */
 const SVELTEKIT_3_ISSUE_URL = 'https://github.com/aws/cdk-blocks/issues/984';
@@ -284,11 +274,6 @@ export const preflightSvelteKitVersion = (projectDir: string): void => {
 const assertSvelteKitVersion = (projectDir: string): void => {
   const info = getProjectPackageInfo('@sveltejs/kit', projectDir);
   const version = info?.version;
-  // Enforce the FULL verified range — both the floor (< 2.0 rejected) and the
-  // upper bound. A new major (e.g. 3.x) can silently change the adapter-node
-  // `build/` layout the manifest builder depends on, so we refuse it until the
-  // range is deliberately bumped after re-verification. `satisfies` honors the
-  // `<` bound the version_pins.test.ts asserts on.
   if (version && semver.valid(version) && semver.major(version) >= 3) {
     // SvelteKit 3 (what `npx sv create` scaffolds) moved its config into the
     // `sveltekit()` Vite plugin and needs Vite 8; the bridge and the build
@@ -316,8 +301,6 @@ const assertSvelteKitVersion = (projectDir: string): void => {
     });
   }
 };
-
-// ---- transparent bridge ----
 
 const findSvelteConfigPath = (projectDir: string): string | undefined =>
   SVELTE_CONFIG_FILES.map((f) => path.join(projectDir, f)).find((p) =>
@@ -636,8 +619,6 @@ const installAdapterNode = (projectDir: string): void => {
   }
 };
 
-// ---- build ----
-
 const projectHasBuildScript = (projectDir: string): boolean => {
   const pkgPath = path.join(projectDir, 'package.json');
   if (!fs.existsSync(pkgPath)) return false;
@@ -684,8 +665,6 @@ const runSvelteKitBuild = (
     );
   }
 };
-
-// ---- config reading (best-effort) ----
 
 type SvelteConfigShape = {
   kit?: {
@@ -747,8 +726,6 @@ const readBasePath = (config: SvelteConfigShape): string | undefined => {
   return typeof base === 'string' ? base : undefined;
 };
 
-// ---- filesystem helpers ----
-
 const directoryHasFiles = (dir: string): boolean => {
   if (!fs.existsSync(dir)) return false;
   return fs.readdirSync(dir).length > 0;
@@ -780,10 +757,6 @@ const ROOT_AND_ERROR_HTML = new Set(['index.html', '404.html', '500.html']);
  *   index.html (root) → index.html      (unchanged — the catch-all serves `/`)
  *   404.html/500.html → unchanged       (CloudFront error pages)
  *   <non-html assets> → unchanged       (e.g. prerendered __data.json)
- *
- * adapter-node keeps its own copy under build/prerendered/ for the Lambda
- * catch-all, so this only adds to the S3 side. Existing files in client/ (real
- * assets) are never overwritten.
  */
 const mergePrerenderedIntoClient = (
   prerenderedDir: string,
@@ -858,8 +831,6 @@ const writeRunShWrapper = (buildDir: string): void => {
   const dest = path.join(buildDir, RUN_SH_FILENAME);
   fs.writeFileSync(dest, RUN_SH_SOURCE, { encoding: 'utf-8', mode: 0o755 });
 };
-
-// ---- manifest ----
 
 const buildManifest = (input: {
   buildDir: string;

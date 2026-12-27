@@ -18,19 +18,8 @@ import { DEFAULT_LOCAL_PORT, detectLocalDevServer, type LocalDevServerStatus, st
 /**
  * `blocks doctor` / GET /api/v1/doctor — reports what was detected, changes nothing.
  *
- * The report's whole reason for existing is ONE distinction that a naive
- * implementation collapses:
- *
- *   "credentials are fine, and nothing is deployed"   → a normal state
- *   "we could not look, because credentials are broken" → a thing to fix
- *
- * Both leave cloud mode empty, and a report that renders them identically
- * ("no stacks found") sends the user to deploy something that is already
- * deployed, or to debug a deployment when the real problem is an expired token.
- * {@link StackProbe} makes the two separate variants — `nothing-deployed`
- * versus `could-not-look` — so conflating them is not something the code can do
- * by accident, and {@link probeStages} refuses to even ASK CloudFormation when
- * the credentials check already failed.
+ * "Nothing is deployed" and "we could not look" are kept apart: see
+ * {@link StackProbe} and {@link probeStages}.
  *
  * Structure: `runDoctor` does the async probing and holds all the I/O;
  * {@link buildDoctorChecks} is pure and holds all the judgement. The tests drive
@@ -275,8 +264,7 @@ function deployedStackChecks(input: DoctorCheckInput): DoctorCheck[] {
 			);
 		}
 
-		// could-not-look: NOT the same as nothing-deployed. We learned nothing,
-		// so the report must not imply an empty account.
+		// could-not-look: we learned nothing, so the report must not imply an empty account.
 		return actionableCheck(
 			id,
 			label,

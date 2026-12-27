@@ -304,27 +304,10 @@ const CASES: Record<string, Case> = {
 };
 
 // The dev server answers RawRoute and JSON-RPC requests through the same
-// dispatcher as the deployed handlers, so these responses match theirs where
-// local dev used to differ:
-// - RPC and RawRoute responses carry the no-store Cache-Control / Pragma /
-//   Expires headers.
-// - Handlers see the request cookies and the validated client user agent
-//   through requestCookies / requestClientUserAgent ("cookie", "userAgent");
-//   a request without a Cookie header reads as "" rather than null.
-// - A request header Node delivers as several values (Set-Cookie) reaches the
-//   handler with all of them, not only the first.
-// - A RawRoute that sets a Content-Type and then throws keeps that Content-Type.
-// - ctx.request.url re-serializes the query string ("b=x+y&a=1&flag=").
-// - ctx.request.url takes its host from a loopback X-Forwarded-Host (a frontend
-//   dev server proxying to this one), as in the sandbox Lambda and container
-//   handlers; a non-loopback X-Forwarded-Host and the front-door-stamped
-//   x-blocks-forwarded-* headers are ignored.
-// - A request body is decoded as UTF-8 once it is complete, so a multi-byte
-//   character split across two chunks reaches the handler intact rather than
-//   as replacement characters.
-// - A RawRoute that sets an out-of-range status gets a plain 500, still with the
-//   dev CORS headers: its body is {"error":"Internal Server Error"} rather than
-//   {"error":"Internal error"}.
+// dispatcher as the deployed handlers, so these responses must match theirs,
+// including the no-store Cache-Control / Pragma / Expires headers on RPC and
+// RawRoute responses. A request without a Cookie header reads as "" rather than
+// null.
 const EXPECTED: Record<string, unknown> = {
   "rpc success with a localhost origin, cookie and client user agent": {
     "status": 200,

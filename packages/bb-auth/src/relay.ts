@@ -2,9 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * Relay-target validation for the native / CLI relay sign-in, ported from
- * `bb-auth-oidc/src/relay.ts` (same rules, so the native SDKs see the same
- * accept/reject decisions and the same `reason` strings).
+ * Relay-target validation for the native / CLI relay sign-in. The rules and the
+ * `reason` strings are the ones `AuthOIDC` shipped: the native SDKs depend on them.
  *
  * `POST /cdk-blocks/auth/authorize-params/<id>` is unauthenticated, so a
  * `relayTo` URI is checked against an allowlist to prevent open redirects:
@@ -84,8 +83,7 @@ export function relayOrigin(uri: string): RelayOrigin {
 	if (isRelayOrigin(uri)) return uri;
 	const err = new Error(relayOriginProblem(uri) ?? `relayOrigin: invalid entry ${uri}`);
 	err.name = 'RelayConfigError';
-	// Branded like `bb-auth-oidc`'s `relayConfigError` (main #231): if it ever reaches the
-	// RPC serializer, its name and its message (which names only the app's own entry) cross.
+	// Branded so its name and its message (which names only the app's own entry) cross the RPC serializer.
 	throw brandBlocksError(err);
 }
 

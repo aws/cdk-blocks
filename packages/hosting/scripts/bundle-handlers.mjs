@@ -71,9 +71,7 @@ const results = await Promise.all(
       // `module` is kept so esbuild still prefers packages' ESM builds: passing
       // custom conditions otherwise drops esbuild's implicit `module` condition
       // and would pull CJS AWS SDK builds. (`node` is already implied by
-      // platform: 'node'.) bb-container-compute/src/bundle.ts and
-      // bb-agent/src/agentcore-bundle.ts still use ['aws-runtime', 'node'] —
-      // aligning them is a follow-up.
+      // platform: 'node'.)
       conditions: ['aws-runtime', 'module'],
       // Match the Lambda runtime (DEFAULT_NODE_RUNTIME). Bump together.
       target: 'node24',
@@ -102,5 +100,4 @@ writeFileSync(
   ),
 );
 
-// eslint-disable-next-line no-console
 console.log(`✓ bundled ${handlers.length} hosting handler(s) for Lambda`);

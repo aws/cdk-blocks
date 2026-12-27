@@ -5,17 +5,11 @@
  * AWS↔mock parity for an unknown `versionId` on a versioned bucket, plus the
  * `restoreVersion()` CopySource encoding.
  *
- * History: AWS `get()` mapped only `NoSuchKey` → null, so an unknown `versionId`
- * threw while the mock returned null; AWS `restoreVersion()` let the raw S3 error
- * propagate (leaking `$metadata`), whereas the mock throws a clean,
- * `NoSuchVersion`-named error.
- *
  * The subtlety this file exists to pin down: S3 does **not** signal an unknown
  * `versionId` as `NoSuchVersion`. Verified against real S3 (us-west-2), an id S3
  * cannot resolve comes back as `InvalidArgument` on GetObject ("Invalid version
  * id specified", 400) and `InvalidRequest` on CopyObject — `NoSuchVersion` is
- * reserved for a well-formed id that no longer exists. An earlier guard that only
- * matched `NoSuchVersion` was therefore a no-op for its own motivating input.
+ * reserved for a well-formed id that no longer exists.
  *
  * Following `bb-kv-store/parity.test.ts`, each case instantiates the mock *and*
  * the AWS runtime and asserts they agree — and captures the SDK input so a
@@ -229,10 +223,7 @@ describe('object-key validation has mock↔AWS parity', () => {
 
 describe('deleteBatch rejects a mixed valid/invalid batch atomically on both layers', () => {
 	// A batch that mixes a valid key BEFORE an invalid one. Both layers must
-	// reject the whole batch without deleting the valid key — AWS validates the
-	// whole batch before any S3 send, and the mock now validates every key up
-	// front before deleting any (rather than deleting the valid key then throwing
-	// on the invalid one).
+	// reject the whole batch without deleting the valid key.
 	const batch = ['keep/me.txt', '../bad'];
 
 	test('the mock leaves the valid key in place', async () => {

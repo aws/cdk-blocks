@@ -5,14 +5,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Badge } from '@/components/ui/badge';
 import type { ResourceInfo } from '@/contract/v1';
 
-/**
- * The deployed CloudFormation resources of one group.
- *
- * Extracted from the Resources page unchanged, because the block detail page now
- * shows the same table for the block's own group. Two views rendering AWS state
- * from two copies of this markup is how they come to disagree about what a
- * status badge means or which link a resource gets.
- */
+// The deployed CloudFormation resources of one group, shared by the Resources pages and the block detail page (D57).
 
 function resourceStatusVariant(status?: string): 'success' | 'destructive' | 'warning' | 'outline' {
 	if (!status) return 'outline';
@@ -50,19 +43,9 @@ export function ConsoleLinkNote({ region }: { region?: string }) {
 
 export function ResourceTable({ resources }: { resources: ResourceInfo[] }) {
 	return (
-		/*
-		 * `table-fixed` with explicit column widths, because the merge put this
-		 * table in a much narrower column: at ~710px it measured 992px wide, of
-		 * which the physical id alone took 432px, so Status and Open sat outside the
-		 * scroll viewport. Nothing was lost — the wrapper scrolls — but with no
-		 * visible scrollbar those two columns simply looked absent.
-		 *
-		 * Fixed proportions keep all five visible at any width and put the
-		 * truncation where it costs least: a physical id is long and opaque, and its
-		 * full value is on the cell's `title` and behind the console link. Hiding a
-		 * column or dropping one would trade real information for the appearance of
-		 * fitting.
-		 */
+		// `table-fixed` with explicit column widths keeps all five columns visible at any
+		// width. The physical id truncates; its full value is on the cell's `title` and
+		// behind the console link (D66).
 		<Table className="table-fixed">
 			<colgroup>
 				<col className="w-[21%]" />

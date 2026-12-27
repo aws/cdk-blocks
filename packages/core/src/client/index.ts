@@ -177,8 +177,6 @@ async function resolveApiUrl(): Promise<string> {
   );
 }
 
-// --- Middleware ---
-
 /**
  * A CDK Blocks request object passed through middleware before being sent.
  * Middleware can inspect or modify any of these properties before the
@@ -431,9 +429,6 @@ export function ApiNamespaceClient<T extends ApiMethodMap<T>>(
           }
         }
         
-        // A connection that closes before the response headers arrive (usually a pooled
-        // keep-alive socket the server closed while idle) is resent once, unless
-        // `retryStaleConnection: false` (see stale-connection.ts).
         const response = await send(requestUrl, {
           method: 'POST',
           headers: request.headers,
@@ -450,7 +445,6 @@ export function ApiNamespaceClient<T extends ApiMethodMap<T>>(
         } catch {
           rpcBody = undefined;
         }
-        // Throws ApiError on an RPC error or a body that is not a JSON-RPC envelope.
         const result = decodeRpcResponse(rpcBody, response.status);
         return processResponse(result);
       };

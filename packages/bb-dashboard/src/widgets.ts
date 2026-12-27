@@ -14,8 +14,6 @@ import type { ResolvedDashboardConfig, ResolvedMetricsSource, DashboardOptions, 
 import { DashboardErrors } from './errors.js';
 import { deriveDashboardName } from './naming.js';
 
-// ── Helpers ─────────────────────────────────────────────────────────────────
-
 function validateMetricConfig(metric: MetricConfig): void {
 	if (!metric.name || metric.name.trim().length === 0) {
 		throw blocksError(DashboardErrors.InvalidMetricConfig, "Metric name cannot be empty");
@@ -26,8 +24,6 @@ function validateMetricConfig(metric: MetricConfig): void {
 		throw blocksError(DashboardErrors.InvalidMetricConfig, `Metric period must be >= 1 seconds, got: ${period}`);
 	}
 }
-
-// ── Metrics widgets ─────────────────────────────────────────────────────────
 
 /**
  * Build custom metrics widgets: individual GraphWidget for each metric.
@@ -47,9 +43,7 @@ export function buildMetricsWidgets(
 	if (metricConfigs.length > 0) {
 		const widgets: IWidget[] = [];
 
-		// Create an individual widget for each metric
 		for (const metric of metricConfigs) {
-			// Validate metric configuration
 			validateMetricConfig(metric);
 
 			const stat = metric.stat ?? 'Sum';
@@ -78,7 +72,6 @@ export function buildMetricsWidgets(
 			widgets.push(widget);
 		}
 
-		// Chunk widgets into pairs for side-by-side display
 		const rows: IWidget[][] = [];
 		for (let i = 0; i < widgets.length; i += 2) {
 			rows.push(widgets.slice(i, i + 2));
@@ -107,8 +100,6 @@ export function buildMetricsWidgets(
 	return [[placeholder]];
 }
 
-// ── Section headers ─────────────────────────────────────────────────────
-
 function sectionHeader(text: string): IWidget[] {
 	return [
 		new TextWidget({
@@ -118,8 +109,6 @@ function sectionHeader(text: string): IWidget[] {
 		}),
 	];
 }
-
-// ── Main builder ────────────────────────────────────────────────────────
 
 /**
  * Build the complete set of dashboard widget rows.

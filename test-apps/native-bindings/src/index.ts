@@ -38,10 +38,6 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 });
 
-// ============================================================================
-// Todos
-// ============================================================================
-
 async function refreshTodos() {
   const todoList = document.getElementById('todo-list');
   const errorDiv = document.getElementById('todo-error');
@@ -143,10 +139,6 @@ async function refreshTodos() {
   }
 };
 
-// ============================================================================
-// Realtime Cursors
-// ============================================================================
-
 const myUserId = crypto.randomUUID().slice(0, 8);
 const COLORS = ['#ff6b6b', '#4ecdc4', '#45b7d1', '#f9ca24', '#6c5ce7', '#a29bfe', '#fd79a8', '#00b894'];
 const myColor = COLORS[Math.floor(Math.random() * COLORS.length)];
@@ -218,10 +210,6 @@ setInterval(() => {
   }
 })();
 
-// ============================================================================
-// File Storage
-// ============================================================================
-
 function setFileResult(text: string, type: 'success' | 'error' | 'info') {
   const el = document.getElementById('file-result')!;
   el.className = `result ${type === 'info' ? '' : type}`;
@@ -283,10 +271,6 @@ function setFileResult(text: string, type: 'success' | 'error' | 'info') {
     previewDiv.textContent = '';
   }
 };
-
-// ============================================================================
-// KV Store
-// ============================================================================
 
 (window as any).testKvSet = async () => {
   const key = (document.getElementById('kv-key') as HTMLInputElement).value;

@@ -20,11 +20,8 @@
  * The runners pass the same `tsx` loader to core's client-generation worker
  * through `BLOCKS_TSX_IMPORT`, so an app without its own `tsx` works there too.
  *
- * `tsx` compiles a file with the options of the `tsconfig.json` in the working
- * directory, and only when that config lists the file. A root that only lists
- * project references (the Vite templates, create-vite apps) lists none, so when
- * the backend is a project of its own (`cdk-blocks/tsconfig.json`), the runners
- * point `tsx` at it through `TSX_TSCONFIG_PATH` (see {@link tsxTsconfigEnv}).
+ * `tsx` applies the working directory's `tsconfig.json` only to the files that
+ * config lists, hence {@link tsxTsconfigEnv}.
  */
 
 import { existsSync } from 'node:fs';

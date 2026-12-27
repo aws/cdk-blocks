@@ -22,11 +22,6 @@ import { z } from 'zod';
 
 const scope = new Scope('native-bindings');
 
-// ============================================================================
-// Building Block Instances
-// ============================================================================
-
-// --- KVStore -----------------------------------------------------------------
 const store = new KVStore(scope, 'store', {});
 
 // --- Verification codes (local dev only) --------------------------------------
@@ -60,7 +55,6 @@ function codeInbox() {
 const e2eEmail = process.env.E2E_FROM_EMAIL ? { email: { fromAddress: process.env.E2E_FROM_EMAIL } } : {};
 
 // --- Auth: email + password ----------------------------------------------------
-// Block id kept from the `AuthBasic` instance this replaces.
 const basicCodes = codeInbox();
 const authBasic = new Auth(scope, 'auth-basic', {
   ...e2eEmail,
@@ -70,7 +64,6 @@ const authBasic = new Auth(scope, 'auth-basic', {
 });
 
 // --- Auth: Cognito-style configuration -----------------------------------------
-// Block id and options kept from the `AuthCognito` instance this replaces.
 // `email` is a built-in standard attribute, so it is not declared under
 // `users.attributes` (only custom attributes are).
 const cognitoCodes = codeInbox();
@@ -87,7 +80,7 @@ const authCognito = new Auth(scope, 'auth-cognito', {
 });
 
 // --- Auth: OIDC through the local stub IdP --------------------------------------
-// Block id kept from the `AuthOIDC` instance this replaces. No email + password,
+// No email + password,
 // so no Cognito user pool is provisioned for this block.
 //
 // The stub IdP runs in local development and sandbox deployments only. This
@@ -147,7 +140,6 @@ const ssoAuth = new Auth(scope, 'auth-sso', {
   },
 });
 
-// --- Realtime ----------------------------------------------------------------
 const cursorSchema = z.object({
   userId: z.string(),
   x: z.number(),
@@ -208,12 +200,7 @@ const todos = new KVStore(scope, 'todos', {
   },
 });
 
-// --- FileBucket --------------------------------------------------------------
 const bucket = new FileBucket(scope, 'files', { removalPolicy: 'destroy' });
-
-// ============================================================================
-// Shapes returned to native clients
-// ============================================================================
 
 /** The signed-in user, as the native suites read it. */
 export interface NativeUser {
@@ -262,14 +249,9 @@ function oidcUserInfo(user: AuthenticatedUser): OidcUserInfo {
   };
 }
 
-// ============================================================================
-// API
-// ============================================================================
-
 export const authBasicApi = authBasic.createApi();
 export const authCognitoApi = authCognito.createApi();
-// The native SDKs' OIDC client (`getClient()` → the `oidc/client` transferable),
-// under the export name the native suites have always used.
+// The native SDKs' OIDC client (`getClient()` → the `oidc/client` transferable).
 export const oidcAuthApi = oidcAuth.createOidcApi();
 // The OIDC block's sign-in state machine, for the web demo's Authenticator.
 export const oidcAuthStateApi = oidcAuth.createApi();
@@ -278,11 +260,6 @@ export const ssoOidcApi = ssoAuth.createOidcApi();
 export const ssoAuthStateApi = ssoAuth.createApi();
 
 export const api = new ApiNamespace(scope, 'api', (context) => ({
-
-  // --------------------------------------------------------------------------
-  // KVStore
-  // --------------------------------------------------------------------------
-
   async kvGet(key: string) {
     return await store.get(key);
   },
@@ -504,10 +481,6 @@ export const api = new ApiNamespace(scope, 'api', (context) => ({
     return user ? oidcUserInfo(user) : null;
   },
 
-  // --------------------------------------------------------------------------
-  // Realtime
-  // --------------------------------------------------------------------------
-
   async realtimeGetChannel(channel?: string): Promise<RealtimeChannel<Cursor>> {
     return realtime.getChannel('cursors', channel ?? 'default');
   },
@@ -578,10 +551,6 @@ export const api = new ApiNamespace(scope, 'api', (context) => ({
     return { success: true };
   },
 
-  // --------------------------------------------------------------------------
-  // FileBucket
-  // --------------------------------------------------------------------------
-
   async fileCreateUploadHandle(path: string, contentType?: string) {
     return await bucket.createUploadHandle(path, contentType ? { contentType } : undefined);
   },
@@ -621,10 +590,6 @@ export const api = new ApiNamespace(scope, 'api', (context) => ({
     }
     return files;
   },
-
-  // --------------------------------------------------------------------------
-  // Wire contract
-  // --------------------------------------------------------------------------
 
   /**
    * Echoes its arguments as the server received them; one left out is `null`. JSON-RPC params

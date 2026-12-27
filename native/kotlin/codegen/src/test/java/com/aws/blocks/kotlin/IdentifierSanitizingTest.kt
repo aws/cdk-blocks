@@ -52,13 +52,10 @@ private fun generate(methods: List<String>, schemas: Map<String, String> = empty
 /**
  * Kotlin can escape most spec names with backticks (`content-type`, `class`), but not one holding
  * `.`, `;`, `[`, `]`, `/`, `<`, `>`, `:` or `\` (rejected on the JVM), a backtick or a control
- * character such as a line break (which end a backticked name). KotlinPoet threw "Can't escape
- * identifier" on the first kind, so a spec with a key `back\slash`, or a method `a.b.ping`
- * (namespace `a`, operation `b.ping`), got no Kotlin client at all; the others it wrote
- * into a backticked name they broke.
+ * character such as a line break (which end a backticked name).
  *
- * Such a name is now sanitized to its words, camel-cased (`back\slash` -> `backSlash`, `b.ping`
- * -> `bPing`, PascalCase `BackSlash` for a type), and the wire keeps the original: a property gets
+ * Such a name is sanitized to its words, camel-cased (`back\slash` -> `backSlash`, `a.b.ping`'s
+ * operation `b.ping` -> `bPing`, PascalCase `BackSlash` for a type), and the wire keeps the original: a property gets
  * `@SerialName`, an enum constant or variant its `@SerialName`, and an operation sends its spec
  * method name. A sanitized name never takes a name the spec already uses in that scope (it gets
  * `_2`). Every name Kotlin can declare is unchanged, backticks included.

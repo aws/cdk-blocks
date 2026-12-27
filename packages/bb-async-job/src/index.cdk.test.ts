@@ -6,19 +6,13 @@
  *
  * Compute targeting: AsyncJob attaches its SQS event source to `this.compute`'s
  * function rather than the stack's shared handler. By default `this.compute`
- * resolves to the stack's default LambdaCompute, so the event source lands on
- * the same function as before. When a nearer scope assigns a different compute
- * (internal `_compute`, the seam a future customer-facing option will drive),
- * the event source follows it to that compute's function.
+ * resolves to the stack's default LambdaCompute; a nearer scope's `_compute` (the
+ * slot the `compute` option sets, assigned directly here) takes precedence.
  *
- * Mapping regressions: the event source shipped with BatchSize 1 and no
- * partial-batch reporting, so every message cost a full Lambda invocation.
- * Raising the batch size alone is unsafe — without FunctionResponseTypes
- * containing ReportBatchItemFailures, SQS deletes an entire batch when any
- * single record fails. These tests pin both halves of the fix together.
- * (Ported onto the BlocksStack harness: under compute targeting, AsyncJob
- * resolves `this.compute`, so a handler-only stub stack can no longer
- * synthesize it.)
+ * Without FunctionResponseTypes containing ReportBatchItemFailures, SQS deletes an
+ * entire batch when any single record fails, so it must stay on.
+ *
+ * AsyncJob resolves `this.compute`, so a handler-only stub stack cannot synthesize it.
  */
 
 import assert from 'node:assert';

@@ -6,9 +6,7 @@
 import { installClientUserAgent } from '@aws-cdk-blocks/core';
 import type { Model, BaseModelConfig } from '@strands-agents/sdk';
 import type { ChildLogger } from '@aws-cdk-blocks/bb-logger';
-// `./providers/canned` and `./providers/throwing` extend Strands' `Model`, so importing
-// them would evaluate `@strands-agents/sdk` at load time — hence they're also loaded
-// lazily inside createStrandsModel(). See issue #153.
+// The local `./providers/*` modules extend Strands' `Model`, so importing them statically would load Strands too.
 import type { CannedToolHints, ModelConfig } from './types.js';
 import { AgentErrors, blocksAgentError } from './errors.js';
 import { getMantleApiKeyResolver, mintedMantleRegion } from './mantle.js';
@@ -88,9 +86,7 @@ export async function checkModelHealth(config: ModelConfig, log: ChildLogger, cu
 		const baseUrl = endpoint.endsWith('/') ? endpoint.slice(0, -1) : endpoint;
 		const url = `${baseUrl}/models`;
 
-		// A Bedrock Mantle endpoint without an explicit apiKey (an empty string counts as omitted)
-		// authenticates with a short-term Bedrock API key minted from the AWS credentials;
-		// OPENAI_API_KEY is never sent there.
+		// OPENAI_API_KEY is never sent to a Bedrock Mantle endpoint.
 		const mantleRegion = mintedMantleRegion(config);
 		let resolvedKey: string | undefined;
 		if (mantleRegion) {
@@ -143,15 +139,8 @@ export async function checkModelHealth(config: ModelConfig, log: ChildLogger, cu
 		// 2. Endpoint is up — check if specified model exists
 		if (!config.modelId) return true;
 
-		// Parse the model list defensively. A 200 response is not a guarantee of a
-		// JSON body: misconfigured proxies, captive portals, or a non-OpenAI server
-		// sharing the URL can return HTML or plain text. JSON.parse throws on such
-		// bodies — if that escaped, it would abort the model fallback loop in
-		// createStrandsAgent() and prevent the implicit canned fallback from ever
-		// running. Treat an unparseable response as "unhealthy" (return false) so the
-		// next candidate is tried, matching the fetch-failure handling above. Read the
-		// raw text first so we can log a short snippet of the offending body, which
-		// makes a misconfigured proxy / captive portal obvious during debugging.
+		// A 200 can carry a non-JSON body (a misconfigured proxy, a captive portal). Return false for it:
+		// a throw here would abort the model fallback loop in createStrandsAgent().
 		let body: { data?: Array<{ id: string }> };
 		let text = '';
 		try {
@@ -270,10 +259,8 @@ export async function createStrandsModel(config?: ModelConfig, log?: ChildLogger
 		if (!config.modelId) {
 			throw blocksAgentError(AgentErrors.InvalidModelConfig, "Model provider 'openai-api' requires modelId.");
 		}
-		// A Bedrock Mantle endpoint without an explicit apiKey (an empty string counts as omitted)
-		// authenticates with short-term Bedrock API keys minted from the AWS credentials. The
-		// resolver is handed to the OpenAI client as a function, which calls it before each request, so keys are refreshed over a
-		// long session. OPENAI_API_KEY is not used for Mantle: an OpenAI key is never valid there.
+		// The OpenAI client calls the resolver before each request, so keys are refreshed over a long session.
+		// OPENAI_API_KEY is not used for Mantle: an OpenAI key is never valid there.
 		const mantleRegion = mintedMantleRegion(config);
 		let apiKey: string | (() => Promise<string>) | undefined;
 		if (mantleRegion) {

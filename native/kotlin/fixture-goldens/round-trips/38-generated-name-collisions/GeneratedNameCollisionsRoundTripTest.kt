@@ -52,10 +52,7 @@ private fun withServer(results: Map<String, String>, block: (BlocksClient) -> Un
 
 /**
  * Fixture 36: names from the spec that met each other, or names the generator declares, in the
- * Kotlin client. On the base generator this fixture doesn't generate (KotlinPoet throws on
- * `a.b.ping`'s operation `b.ping`); without that method its golden doesn't compile (`Profile`
- * declares a property and a nested class `Meta`, and two `State.InProgress`), and `two()` names a
- * `Result` that doesn't exist. Here every one round-trips its wire JSON.
+ * Kotlin client. Every one round-trips its wire JSON.
  */
 class GeneratedNameCollisionsRoundTripTest : FunSpec({
 
@@ -86,8 +83,7 @@ class GeneratedNameCollisionsRoundTripTest : FunSpec({
     }
 
     // Params are positional on the server, so a left-out optional argument before a
-    // set one is null in its slot, as the TypeScript client sends it. The base sent ["r","c","j"]:
-    // the server read json's value as args.
+    // set one is null in its slot, as the TypeScript client sends it.
     test("send() keeps json in its slot when args is left out, and leaves off trailing unset arguments") {
         val received = withServer(mapOf("api.send" to """{"sent":"ok"}""")) { client ->
             runBlocking {

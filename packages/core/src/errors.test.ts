@@ -56,8 +56,6 @@ describe('ApiError constructor', () => {
     // The brand is stamped...
     assert.strictEqual((e as { [BLOCKS_ERROR_BRAND]?: true })[BLOCKS_ERROR_BRAND], true);
     // ...but must be NON-ENUMERABLE so it never surfaces in JSON / log dumps.
-    // Object.keys / spread never expose symbol keys regardless of enumerability,
-    // so pin the descriptor directly (that is what actually catches a regression).
     assert.strictEqual(Object.getOwnPropertyDescriptor(e, BLOCKS_ERROR_BRAND)?.enumerable, false);
     assert.strictEqual(Object.getOwnPropertySymbols({ ...e }).length, 0);
   });

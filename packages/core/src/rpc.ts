@@ -21,8 +21,6 @@ import { ApiError, DEFAULT_API_ERROR_NAME, isApiErrorLike, isWireSafeError, toAp
  */
 const DEFAULT_ERROR_NAME = 'Error';
 
-// ── Types ───────────────────────────────────────────────────────────────────
-
 /** The pieces every server-side handler needs after parsing a request. */
 export interface RpcParsedRequest {
   apiNamespace: string;
@@ -48,8 +46,6 @@ export interface RpcParseOptions {
    */
   pathname?: string;
 }
-
-// ── Constants ───────────────────────────────────────────────────────────────
 
 const VERSION = '2.0' as const;
 
@@ -95,8 +91,6 @@ export const RpcErrorCode = {
   InvalidParams:  -32602,
   InternalError:  -32603,
 } as const;
-
-// ── Client helpers (encode request, decode response) ────────────────────────
 
 let _nextId = 1;
 
@@ -164,8 +158,6 @@ export function decodeRpcResponse(body: unknown, httpStatus?: number): unknown {
   }
   return rpc.result;
 }
-
-// ── Server helpers (parse request, encode response) ─────────────────────────
 
 /**
  * The JSON-RPC error envelope for a request body over `limitBytes` (default
@@ -269,11 +261,7 @@ export function parseRpcRequest(bodyText: string, options: RpcParseOptions = {})
   // Reject oversized bodies before parsing or dispatch. See MAX_RPC_BODY_BYTES
   // for the limit and its rationale.
   if (Buffer.byteLength(bodyText, 'utf8') > MAX_RPC_BODY_BYTES) {
-    // Emit the real HTTP status (413) as the error code, not a reserved -32xxx:
-    // `decodeRpcResponse` maps a code from 200 to 599 straight to `ApiError.status`
-    // (reserved codes and anything else collapse to 500), mirroring the 504 handler-timeout path,
-    // so a caller's `e.status === 413` works. `name` (which crosses the wire,
-    // not the code) lets callers match with `isBlocksError(e, 'PayloadTooLarge')`.
+    // 413, not a reserved -32xxx code: `decodeRpcResponse` turns a reserved code into status 500.
     return { ok: false, response: payloadTooLargeResponse() };
   }
 
@@ -426,18 +414,8 @@ export function sanitizeCaughtError(error: unknown): SanitizedError {
     if (error.retriable) safe.retriable = true;
     return safe;
   }
-  // A named Building Block error thrown via blocksError() carries the wire-safe
-  // brand: forward BOTH its BB `name` AND its `message` over the wire (D-003: the
-  // wire carries `name` alongside `message`). A branded error's message is
-  // BB-authored on purpose — e.g. "Batch contains 150 payloads, exceeds the 100
-  // limit" — and dropping it to a generic string is a DX regression, so it is
-  // preserved. The invariant this relies on: a branded error's message must never
-  // embed raw driver/SDK text (see brandBlocksError). The brand — not a
-  // non-generic `.name` — is the signal, so raw driver/SDK exceptions
-  // (PostgresError, …) are NOT branded and still collapse to a nameless 500 with a
-  // generic message, so their class name and raw text never leak.
-  // (Every ApiError is wire-safe too, but branch 1 already returned for those, so
-  // this arm only ever sees the branded plain-Error case.)
+  // Case 2 of `errorResponseFromCatch`: `name` and `message` both cross the wire. Every ApiError
+  // is wire-safe too, but branch 1 already returned for those.
   if (isWireSafeError(error) && error.name && error.name !== DEFAULT_ERROR_NAME) {
     return { status: 500, message: error.message, name: error.name };
   }
@@ -465,8 +443,6 @@ export function rawRouteErrorFromCatch(error: unknown): { status: number; body: 
 export function methodNotFoundResponse(detail: string, id: string | number | null): string {
   return errorResponse(RpcErrorCode.MethodNotFound, `Method not found: ${detail}`, id);
 }
-
-// ── Internal ────────────────────────────────────────────────────────────────
 
 /** Longest caller-supplied name echoed back in an error message. */
 const MAX_ECHOED_NAME_LENGTH = 64;

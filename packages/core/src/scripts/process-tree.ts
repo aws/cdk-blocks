@@ -54,10 +54,6 @@ export function windowsTreeKill(
     const { status, error } = runner('taskkill', ['/T', '/F', '/PID', String(pid)]);
     // Couldn't even spawn taskkill (e.g. not on PATH) → not handled; fall back.
     if (error) return false;
-    // taskkill ran: only exit 0 (reaped the tree) or 128 ("process not found",
-    // already gone) mean the tree is handled. Any other non-null status (e.g.
-    // 1 = access denied) means taskkill ran but did NOT reap the tree, so report
-    // not-handled and let the caller fall back to a direct child.kill.
     return status === 0 || status === 128;
   } catch {
     return false;
@@ -421,20 +417,8 @@ export async function terminateProcessTree(
   isGroupAlive: (pid: number) => boolean = isProcessGroupAlive,
 ): Promise<boolean> {
   if (child.exitCode !== null || child.signalCode !== null) {
-    // ── POST-EXIT GROUP-KILL (scoped) ──────────────────────────────────────
-    // The direct child has already exited, but a detached *grandchild* (e.g. an
-    // orphaned Vite) may still be alive in its process group, still holding a
-    // port — reap it with one best-effort group SIGKILL.
-    //
-    // SCOPING: only reap when the group still has a live member. killFrontendTree's
-    // `-pid` group signal is PID-reuse-safe ONLY while a member keeps `pid`
-    // reserved as the group id; once the whole group has drained `pid` can be
-    // recycled and a blind `process.kill(-pid)` could hit an unrelated group. So
-    // we probe first (isProcessGroupAlive; POSIX signal 0) and skip when already
-    // drained — there is then nothing of ours to reap. The residual synchronous
-    // probe→kill window is the accepted trade-off documented in dev-server.ts
-    // "POST-EXIT GROUP-KILL POLICY", cross-referenced here so the risk is
-    // discoverable at this shared primitive.
+    // POST-EXIT GROUP-KILL (scoped): reap only while the group has a live member, or `-pid` could hit a
+    // recycled pid. See "POST-EXIT GROUP-KILL POLICY" in dev-server.ts.
     const { pid } = child;
     if (pid && pid > 1 && isGroupAlive(pid)) {
       killTree(child, 'SIGKILL');
@@ -449,8 +433,6 @@ export async function terminateProcessTree(
   ]);
   if (exitedCleanly) return true;
   killTree(child, 'SIGKILL');
-  // Shorter, fixed grace after SIGKILL (vs. the injectable SIGTERM graceMs):
-  // SIGKILL is uncatchable, so we only need a brief beat to observe `exit`.
   await Promise.race([exited, sleep(KILL_GRACE_MS)]);
   return child.exitCode !== null || child.signalCode !== null;
 }

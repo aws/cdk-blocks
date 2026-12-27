@@ -4,16 +4,8 @@
 /**
  * CDK-side tests for Logger.
  *
- * Logger owns **no** deploy-time infrastructure. Logging is always on — every
- * compute captures stdout to its own log group, retention is a compute-level
- * setting (`logRetention` → `defaults.logRetention`), and the log level is
- * per-instance runtime behavior (a `Logger`'s `level`, defaulting to `'info'`).
- * A `Logger`'s `level` / `defaultContext` are per-instance *runtime* behavior,
- * not deploy config. So
- * the CDK construct is a no-op placeholder that only lets `new Logger(scope, id)`
- * resolve in a CDK app, and any number of Loggers coexist freely. These tests
- * assert exactly that: construction succeeds, provisions nothing, and does not
- * touch the compute.
+ * The CDK construct provisions nothing and never touches the compute; the
+ * `Logger` JSDoc in index.cdk.ts says why.
  */
 import assert from 'node:assert';
 import { describe, test } from 'node:test';

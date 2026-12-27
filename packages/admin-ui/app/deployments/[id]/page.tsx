@@ -49,10 +49,7 @@ export default function DeploymentDetailPage({ params }: { params: Promise<{ id:
 	// A local run is not a deployment (D77), so a local run has no deployment
 	// detail either. This route is reachable directly even though the list links
 	// nowhere in local: a bookmark, a shared URL, or a reload with `local`
-	// selected all land here. Unguarded it issued a cloud read — and this route's
-	// backfill path calls DescribeStackEvents for EVERY stage — then rendered the
-	// raw failure, telling the reader the deployment could not be read when the
-	// truth is that there is none to read.
+	// selected all land here (D90).
 	if (cloudStage === undefined) {
 		return (
 			<div className="space-y-6">

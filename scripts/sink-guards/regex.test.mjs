@@ -8,9 +8,7 @@
 //
 // Scans every tracked production TypeScript/JavaScript file (tests excluded) on
 // the TypeScript AST. A site that is safe for a reason the scan can't see goes
-// in ALLOWLIST by file, enclosing function (`in`) and full code (`site`), as the
-// failure report prints them, not by line, with that reason; an entry that
-// stops matching a site fails the test, so the list only shrinks.
+// in ALLOWLIST with that reason: see compareWithAllowlist in sinks.mjs.
 //
 // Run: node --test scripts/sink-guards/regex.test.mjs
 

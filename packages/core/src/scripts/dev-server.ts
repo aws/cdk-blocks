@@ -1206,36 +1206,17 @@ export async function startDevServer(options: DevServerOptions) {
   // respawn it on unexpected death and suppress all of this during shutdown.
   //
   // ── POST-EXIT GROUP-KILL POLICY ─────────────────────────────────────────
-  // The exact bug this supervisor fixes is the shell *exiting* while the
-  // detached grandchild survives, orphaned, still holding `:3100`. Reaping that
-  // orphan REQUIRES a group kill (`process.kill(-pid, …)`) issued *after* the
-  // shell has already exited — so all three post-exit kill sites below agree:
-  // the respawn path, `terminateFrontend`, and the `process.on('exit')` net all
-  // group-kill rather than skip when the shell is already gone.
-  //
-  // Why this is safe against the classic `-pid` PID-reuse hazard:
-  //   1. A surviving grandchild keeps the process group non-empty, so POSIX
-  //      keeps `pid` reserved as the group id — it cannot be recycled as a new
-  //      process id while it is still a live group's id. Hence `-pid` is
-  //      guaranteed to target *our* group precisely when it matters (an orphan
-  //      is still alive in it).
-  //   2. We only ever issue the kill synchronously, the instant we observe the
-  //      shell's exit — there is no intervening `await` that could let the group
-  //      drain and the pid be recycled — so the residual window is minimal.
-  // Residual accepted risk: if the ENTIRE group is already gone *and* `pid` has
-  // since been recycled into a brand-new group leader, `-pid` could signal an
-  // unrelated group. This is an accepted best-effort trade-off — there is then
-  // nothing of ours left to reap, whereas skipping the kill would otherwise
-  // leave `:3100` wedged, which is the failure this PR exists to prevent.
-  //
-  // Where each post-exit kill site lands on this trade-off: the two sites *in
-  // this file* — the respawn reap (in the child's `exit` handler) and the
-  // `process.on('exit')` net — fire synchronously the instant we observe the
-  // exit, so they lean on point (2) above and stay unconditional. The third
-  // path, `terminateFrontend` → `terminateProcessTree` (process-tree.ts), can
-  // run outside that minimal synchronous window, so it additionally PROBES group
-  // liveness (POSIX signal 0) and skips the reap once the group has fully
-  // drained — see its "POST-EXIT GROUP-KILL (scoped)" comment.
+  // The shell can exit while the detached grandchild survives, orphaned, still
+  // holding `:3100`. Reaping it REQUIRES a group kill (`process.kill(-pid, …)`)
+  // after the shell has exited, so every post-exit kill site group-kills.
+  // PID reuse: while a group member lives, POSIX keeps `pid` reserved as the
+  // group id, so `-pid` targets our group whenever there is an orphan to reap.
+  // The respawn reap (in the child's `exit` handler) and the `process.on('exit')`
+  // net kill synchronously, with no `await` after the exit is observed.
+  // `terminateFrontend` → `terminateProcessTree` (process-tree.ts) can run later,
+  // so it probes group liveness first — see its "POST-EXIT GROUP-KILL (scoped)"
+  // comment. Accepted residual: if the whole group is gone and `pid` was recycled
+  // into a new group leader, `-pid` could signal an unrelated group.
   const usePosixProcessGroups = process.platform !== 'win32';
   let isShuttingDown = false;
   let frontendRestarts: number[] = [];
@@ -1261,15 +1242,8 @@ export async function startDevServer(options: DevServerOptions) {
   const announceFrontendReady = async (child: ChildProcess | null, suffix = ''): Promise<void> => {
     try {
       await waitForPort(frontendPort);
-      // Reset the restart budget only when OUR child is the one now bound to
-      // `:3100`. `waitForPort` is a liveness-only probe — it cannot tell our
-      // Vite from a foreign listener (a leftover Vite or a second dev server),
-      // and crediting a foreign listener would make every `--strictPort`-failing
-      // respawn look successful, neutralizing the `maxRestarts` cap and
-      // hot-looping forever (see {@link shouldCreditFrontendReady}). Only
-      // *consecutive failing* restarts should count toward the give-up
-      // threshold, so a frontend that legitimately restarts many times (e.g.
-      // editor-triggered Vite full reloads) still never gets left down.
+      // Only OUR child resets the restart budget: `waitForPort` also succeeds for a
+      // foreign listener (see {@link shouldCreditFrontendReady}).
       if (shouldCreditFrontendReady(child, frontendProcess)) {
         frontendRestarts = [];
         if (!usePosixProcessGroups && child) void recordWindowsFrontend(child);
@@ -1304,12 +1278,9 @@ export async function startDevServer(options: DevServerOptions) {
       if (child !== frontendProcess) return;
       frontendProcess = null;
       if (isShuttingDown) return;
-      // Reap any orphaned grandchild left in this child's group so `:3100` is
-      // free before we respawn — otherwise `--strictPort` makes the new Vite
-      // exit on bind and we'd spin until the restart budget is gone. The shell
-      // has already exited here (we are inside its `exit` handler), so this is a
-      // post-exit group kill; it is issued synchronously in this handler and is
-      // safe against PID reuse — see POST-EXIT GROUP-KILL POLICY above.
+      // Reap any orphaned grandchild so `:3100` is free before we respawn; otherwise
+      // `--strictPort` makes the new Vite exit on bind until the restart budget is
+      // gone. Synchronous on purpose — see POST-EXIT GROUP-KILL POLICY above.
       killFrontendTree(child, 'SIGKILL');
 
       const decision = evaluateFrontendRespawn(frontendRestarts, Date.now());
@@ -1328,15 +1299,10 @@ export async function startDevServer(options: DevServerOptions) {
       respawnTimer = setTimeout(() => {
         respawnTimer = null;
         if (isShuttingDown) return;
-        // Before relaunching, wait (bounded) for `:3100` to actually free —
-        // mirroring the graceful `terminateFrontend` path. The synchronous
-        // post-exit SIGKILL above only *initiates* teardown of the orphaned
-        // group; the kernel can still hold the listening socket for a beat, and a
-        // relaunched `--strictPort` Vite would then hit `EADDRINUSE` and burn a
-        // restart-budget slot on a race that isn't a real crash. The budget was
-        // already debited above, so this never double-counts a restart; re-check
-        // `isShuttingDown` after the await, since a shutdown signal can land while
-        // we wait (`waitForPortFree` is bounded, so it can't deadlock shutdown).
+        // The SIGKILL above only *initiates* teardown: the kernel can hold the
+        // listening socket for a beat, and a relaunched `--strictPort` Vite would hit
+        // `EADDRINUSE` and burn a restart-budget slot. Re-check `isShuttingDown` after
+        // this bounded wait, since a shutdown signal can land during it.
         void (async () => {
           await waitForPortFree(frontendPort);
           if (isShuttingDown) return;
@@ -1344,14 +1310,10 @@ export async function startDevServer(options: DevServerOptions) {
           await announceFrontendReady(next, '  (frontend restarted)');
         })();
       }, decision.delayMs);
-      // INTENTIONAL unref: the listening HTTP `server` (created below) owns this
-      // process's lifetime — the backoff timer must NOT, by itself, keep the
-      // event loop alive. Without unref a pending respawn timer would hold the
-      // process up during shutdown (or after the server has closed), delaying or
-      // blocking a clean exit. This never drops a legitimately-needed respawn:
-      // `cleanup` explicitly clears this timer, and both the timer body and the
-      // awaited relaunch re-check `isShuttingDown`. Do NOT remove the unref to
-      // "fix" a perceived missed restart — it would reintroduce that shutdown hang.
+      // INTENTIONAL unref: the HTTP `server` owns this process's lifetime, and a
+      // pending backoff timer would delay or block a clean exit. Do NOT remove it to
+      // "fix" a missed restart: `cleanup` clears this timer, and the timer body and
+      // the awaited relaunch re-check `isShuttingDown`.
       respawnTimer.unref?.();
     });
 
@@ -1383,9 +1345,7 @@ export async function startDevServer(options: DevServerOptions) {
       killFrontendTree(child, 'SIGKILL');
       await waitForProcessGroupExit(child.pid, KILL_GRACE_MS);
     }
-    // Then wait (bounded) for `:3100` to be released. The old post-exit branch
-    // returned right after SIGKILL with no port poll, so a relaunch could race
-    // the kernel's socket teardown and hit `--strictPort` `EADDRINUSE`.
+    // Bounded wait: until `:3100` is released, a `--strictPort` relaunch hits `EADDRINUSE`.
     await waitForPortFree(frontendPort);
   };
 
@@ -1526,8 +1486,6 @@ export async function startDevServer(options: DevServerOptions) {
   (globalThis as any).__BLOCKS_REALTIME_WS_URL__ = `ws://${devUrlHost(host)}:${port}/realtime`;
   (globalThis as any).__BLOCKS_DEV_SERVER_PORT__ = port;
 
-  // Config already written during startup (local mode overwrites, sandbox mode preserves).
-
   // Generate client code — skip in sandbox mode because sandbox.ts already
   // generated it with --conditions=aws-runtime (correct aws-middleware).
   // Re-generating here without that condition would overwrite with mock-middleware.
@@ -1542,10 +1500,7 @@ export async function startDevServer(options: DevServerOptions) {
     }
   }
 
-  // Type-safe getSecret/getConfig: generate + watch the key augmentation so the
-  // getters autocomplete and reject typos, regenerating on save — all under this
-  // one `npm run dev`. Auto-detected (no-op unless the app uses secret()/config())
-  // and non-fatal.
+  // Auto-detected (no-op unless the app uses secret()/config()) and non-fatal.
   const stopTypegen = options.typegen === false ? undefined : await startTypegenWatch();
 
   // ── Startup reclaim ──────────────────────────────────────────────────────
@@ -1694,16 +1649,11 @@ export async function startDevServer(options: DevServerOptions) {
     process.on(sig, cleanup);
   }
 
-  // Last-resort safety net for paths that bypass `cleanup` (e.g. an uncaught
-  // exception terminating the process): synchronously reap the frontend tree so
-  // a `detached` Vite is never left orphaned on `:3100`. Reuses
-  // `killFrontendTree`, so unlike the old hand-rolled `process.kill(-pid)` it
-  // also reaps on Windows (via `taskkill`) instead of early-returning and
-  // leaking the Vite tree, and stays in lockstep with the other kill sites. Both
-  // the POSIX group kill and the Windows `taskkill` are synchronous, so this is
-  // legal in an `exit` handler; it reaps even when the shell has already exited
-  // (a surviving grandchild keeps the group alive) — see POST-EXIT GROUP-KILL
-  // POLICY above.
+  // Last-resort net for paths that bypass `cleanup` (e.g. an uncaught exception):
+  // reap the frontend tree so a `detached` Vite is never orphaned on `:3100`, even
+  // when the shell has already exited — see POST-EXIT GROUP-KILL POLICY above. An
+  // `exit` handler can only do synchronous work: the POSIX group kill and the
+  // Windows `taskkill` both are.
   process.once('exit', () => {
     frontendAgent?.destroy();
     // Release our singleton pidfile on any exit path (crash, uncaught exception)
@@ -1716,20 +1666,6 @@ export async function startDevServer(options: DevServerOptions) {
 }
 
 // ── Stop / status (`npm run dev:stop`) ──────────────────────────────────────
-// A sanctioned way to stop a dev server started with `npm run dev` — so an
-// operator (or an agent) never reaches for `pkill -f tsx`/`killall node`, which
-// matches by process NAME and also kills the caller's own shell/agent process.
-//
-// Ownership is proven, never guessed. We act ONLY on the supervisor identity the
-// dev server itself recorded in its per-port pidfile ({pid, ppid, port}) — we
-// never scan a port and signal whatever happens to be listening, so a stale
-// pidfile or a same-port process from an unrelated project is never touched. The
-// `ppid` is the stable `tsx watch` watcher; SIGTERM-ing it is what actually stops
-// `npm run dev` (tsx relays the signal to its child, whose own `cleanup()` drains
-// the frontend and removes the pidfile). Killing only the listener child would
-// leave the watcher alive to relaunch on the next file edit — so the watcher is
-// the primary target, and the recorded child's listener tree is only a fallback
-// when the watcher is already gone.
 
 /** Outcome of {@link stopDevServer}. */
 export interface StopResult {

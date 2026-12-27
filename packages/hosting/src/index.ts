@@ -15,7 +15,6 @@
  * @module
  */
 
-// Two intent functions (I1, Approach B): secret() → Secrets Manager, config() → SSM.
 export {
 	type ConfigValue,
 	cacheTtlEnvVarName,

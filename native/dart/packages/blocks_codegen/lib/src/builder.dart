@@ -438,7 +438,6 @@ class CodegenModelBuilder {
   // Every `$ref` SchemaReference the build creates, with the name of the
   // schema it points at, so that the schema's final Dart name reaches it.
   final List<(SchemaReference, String)> _refs = [];
-  // Non-fatal diagnostics produced during the build.
   final List<String> _warnings = [];
   // Each param union named by its spec name (`x-blocks-type-name`), with the
   // name it had before (`<Namespace><Method><Param>`).
@@ -1002,7 +1001,6 @@ class CodegenModelBuilder {
   ]) {
     final name = hint ?? '_Union${_anonCounter++}';
 
-    // Group variants by discriminant value
     final groups = <String, List<UnionVariant>>{};
     for (final v in ref.variants) {
       groups.putIfAbsent(v.discriminantValue, () => []).add(v);
@@ -1064,7 +1062,6 @@ class CodegenModelBuilder {
         }).toList();
       }
 
-      // Resolve embedded union if present
       SealedClassType? embeddedUnion;
       if (group.length == 1 && group.first.embeddedUnion != null) {
         final nestedName =
@@ -1122,7 +1119,6 @@ class CodegenModelBuilder {
     );
 
     // Structural dedup: reuse an existing sealed class with the same shape
-    // (ported from #682 — recursive structural + sealed-class dedup).
     final sealedKey = _structuralKeyOfSealed(sealed);
     for (final entry in _types.entries) {
       if (entry.value is SealedClassType &&
@@ -1165,12 +1161,8 @@ class CodegenModelBuilder {
   /// characters Dart can't (`my-doc`, `HeadersContent-type`), start with `_`
   /// (a library-private class, which no caller can name), or be a type the
   /// library already uses (`String`, `Map`, `Blocks`), which it would shadow
-  /// or duplicate. Each name goes through `dartIdentifiers`, as the
-  /// generator's member names do: it is camel-cased (`myDoc`,
-  /// `HeadersContentType`), each leading `_` becomes `$` (`$Doc`), and a
-  /// reserved name gets a trailing `$` (`String$`). A name that is already a
-  /// usable identifier is unchanged, and two names that would land on one
-  /// identifier get distinct ones. Names are keyed by the name, not the
+  /// or duplicate. Each name goes through `dartIdentifiers`, whose doc has
+  /// the escaping rules. Names are keyed by the name, not the
   /// object, since two objects of one name are emitted as one class.
   ///
   /// This is the one place a reference gets its name, so every earlier
@@ -1290,7 +1282,6 @@ class CodegenModelBuilder {
       type is RecordType || type is EnumType || type is SealedClassType;
 
   String _inferSuffix(String baseName) {
-    // If the base name ends with "Input", use "Input" as suffix for variants
     if (baseName.endsWith('Input')) return 'Input';
     return baseName;
   }

@@ -130,18 +130,9 @@ const gateResult = evaluateGates(
 		// between both harness checks.
 		harnessErrors: harnessErrors.length + errorCells.length,
 		totalCells: cells.length,
-		// The upstream job results, passed by the workflow (success | failure | cancelled | skipped |
-		// ''). benchJobFailed is true when EITHER the bench matrix OR its build-blocks dependency
-		// genuinely FAILED. This is load-bearing: `bench` has `needs: build-blocks` with no `if:`, so
-		// once the workflow is triggered `bench` is only ever 'skipped' because build-blocks
-		// failed/skipped — never a per-cell path filter (the path allowlist gates the whole workflow at
-		// the caller, before any job runs). So when build-blocks FAILS, GitHub SKIPS bench and
-		// BENCH_JOB_RESULT is 'skipped', not 'failure' — the BUILD result is the only signal that the
-		// skip was a failure, which is why a failed build-blocks alone trips the whole-run gate (with
-		// zero cells). 'cancelled' is NOT a failure: a user-initiated or superseding-commit cancellation
-		// left nothing measured on purpose, and reddening it with "nothing was measured" is misleading
-		// (the superseding run re-gates). Computed once as benchJobFailedEnv near the top (also gates
-		// the comment write).
+		// Why the build result counts too: see BENCH_BUILD_RESULT in agent-bench.yml. 'cancelled' is NOT a
+		// failure: a user-initiated or superseding-commit cancellation left nothing measured on purpose
+		// (the superseding run re-gates).
 		benchJobFailed: benchJobFailedEnv,
 	},
 	{
@@ -277,9 +268,6 @@ if (enabledGates.length > 0) {
 		const label = g.name === 'floor' ? 'Absolute floor' : g.name === 'regression' ? 'Regression vs `main`' : 'Harness (infra) failures';
 		md.push(`- ${icon} **${label}** — ${g.reason}`);
 	}
-	// The Δ-vs-base ball in the tables is a FIXED ±5-pt cosmetic band; the regression GATE uses the
-	// configurable BENCH_MAX_REGRESSION. They can disagree (a 🟡 "flat" ball with a failing gate at a
-	// tighter limit) — the ball is display, the gate threshold is what blocks.
 	if (enabledGates.some((g) => g.name === 'regression')) {
 		md.push('', '_The `Δ vs base` ball above is a fixed ±5-pt display band; the regression gate uses `BENCH_MAX_REGRESSION`. The ball is cosmetic — the gate threshold is what blocks._');
 	}

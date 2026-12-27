@@ -9,11 +9,10 @@ import XCTest
 @testable import BlocksCodegen
 
 /// A nested type's name is derived from its property: `item: {…}` declares `Item`, and so does `items: [{…}]`
-/// (the element, singularized), as do `feed: channel<{…}>` and `feeds: [channel<{…}>]` (`FeedMessage`). Two
-/// siblings that derive one name used to declare the type twice, so the parent didn't compile. Names are now
+/// (the element, singularized), as do `feed: channel<{…}>` and `feeds: [channel<{…}>]` (`FeedMessage`). Names are
 /// allocated per scope: the property whose own type it is keeps the name, and a derived sibling takes the name
-/// without singularizing (`Items`, `FeedsMessage`), else a numeric suffix (`TagsValue_2`). Inline types
-/// registered at the top level of Models.swift no longer silently share a name with a different type.
+/// without singularizing (`Items`, `FeedsMessage`), else a numeric suffix (`TagsValue_2`). An inline type registered
+/// at the top level of Models.swift never shares a name with a different type.
 final class NestedTypeNameCollisionTests: XCTestCase {
 
     private func generate(
@@ -305,8 +304,6 @@ final class NestedTypeNameCollisionTests: XCTestCase {
         """
         let output = try generate(schemas: schemas, methods: ["Alpha", "Kind", "Status", "Zed"].map(returning))
 
-        // Before, `Alpha`'s inline enums took the names and the component schemas were lost: `Status` (a struct)
-        // wasn't generated at all, and `Kind` had `Alpha.kind`'s cases.
         assertContains(output.models, "public nonisolated enum AlphaKind: RawRepresentable, Codable, Hashable, Sendable {\n    case a\n    case b\n")
         assertContains(output.models, "public nonisolated enum AlphaStatus: RawRepresentable, Codable, Hashable, Sendable {\n    case on\n    case off\n")
         assertContains(output.models, "public nonisolated enum Kind: RawRepresentable, Codable, Hashable, Sendable {\n    case x\n    case y\n")
@@ -367,7 +364,6 @@ final class NestedTypeNameCollisionTests: XCTestCase {
         let params = "[\(param("item", object(["a": string])))]"
         let output = try generate(methods: [method("swap", params: params, result: object(["item": object(["b": number])]))])
 
-        // Before, the parameter was typed `Swap.Result.Item`, the result's property type.
         assertContains(output.api, "public func swap(item: Swap.Item) async throws -> Swap.Result {")
     }
 

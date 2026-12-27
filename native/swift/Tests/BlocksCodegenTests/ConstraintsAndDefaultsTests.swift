@@ -8,9 +8,6 @@
 import XCTest
 @testable import BlocksCodegen
 
-/// Coverage for the constraint / format-type / default-value / const / tuple
-/// Constraint and default-value tests. These assert the IR
-/// shape and the generated Swift output against fixture specs.
 final class ConstraintsAndDefaultsTests: XCTestCase {
 
     private func generate(_ spec: String) throws -> GeneratedSources {

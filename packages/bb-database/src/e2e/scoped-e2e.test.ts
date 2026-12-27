@@ -5,8 +5,8 @@
  * E2E test: a `Database` on an existing PostgreSQL, against a real Supabase database, with rows scoped to two
  * real Supabase Auth users.
  *
- * Ports the 14 cases of `packages/bb-data/src/crud/crud-e2e.test.ts` (list, where, orderBy, limit, select,
- * like, get, create, update, delete, and the isolation of the two users). Each `db.crud()` call is the
+ * Covers what `db.crud()` of the released `@aws-blocks/bb-data` did (list, where, orderBy, limit, select, like,
+ * get, create, update, delete, and the isolation of the two users), for apps that upgrade from it. Each call is the
  * equivalent Kysely statement on `new Kysely({ dialect: new DatabaseDialect(db.asRole('authenticated', claims)) })`.
  * The fixture's `todos` policy is `auth.uid() = user_id`, so the claims are the token's claims with the
  * Supabase user id as `sub`.
@@ -124,7 +124,7 @@ for (const { id, label, port } of MODES) {
 
 		let user1: SupabaseUser;
 		let user2: SupabaseUser;
-		// A Kysely instance on each user's scoped database: what `db.crud()` with the `auth` callback was.
+		// A Kysely instance on each user's scoped database: replaces bb-data's `db.crud()` with the `auth` callback.
 		let todos1: Kysely<Tables>;
 		let todos2: Kysely<Tables>;
 		// [0] 'Seed alpha' and [1] 'Seed beta' belong to user 1, [2] 'Seed gamma' to user 2.
@@ -179,8 +179,6 @@ for (const { id, label, port } of MODES) {
 		test('db.cluster is the external cluster reference', () => {
 			assert.deepStrictEqual(db.cluster, { kind: 'external', id: 'external' });
 		});
-
-		// ─── The 14 cases of crud-e2e.test.ts ───────────────────────────────────
 
 		test('list returns rows for user-1 only', async () => {
 			const rows = await todos1.selectFrom('todos').selectAll().execute();
@@ -331,8 +329,6 @@ for (const { id, label, port } of MODES) {
 				'user-2 sees its seed row',
 			);
 		});
-
-		// ─── Cases the design adds ──────────────────────────────────────────────
 
 		test('the block API without Kysely: asRole().query(), queryOne() and transaction() read as the user', async () => {
 			const rows = await scoped(user1).query<Todo>(sql`SELECT id, user_id, content, done FROM todos`);

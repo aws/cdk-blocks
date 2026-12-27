@@ -5,8 +5,6 @@ import { createHmac, randomBytes } from 'node:crypto';
 import { constantTimeEquals } from '@aws-cdk-blocks/core/bb-utils';
 import { validatePresignedUrlExpiry } from './presigned-url.js';
 
-// ── Token helpers ───────────────────────────────────────────────────────────
-
 /**
  * Per-process HMAC secret for signing local presigned-URL tokens.
  *

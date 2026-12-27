@@ -8,8 +8,6 @@ import { BedrockAgentClient } from '@aws-sdk/client-bedrock-agent';
 import { isBlocksError } from '@aws-cdk-blocks/core';
 import { KnowledgeBaseErrors, KnowledgeBase, type IngestionFailureCause } from './index.aws.js';
 
-// ── SDK mock helpers ───────────────────────────────────────────────────────
-
 function mockRuntimeSend(fn: (cmd: unknown) => unknown) {
 	return mock.method(BedrockAgentRuntimeClient.prototype, 'send', fn);
 }
@@ -48,8 +46,6 @@ function setSyncEnv(
 	};
 }
 
-// ── Constructor validation ─────────────────────────────────────────────────
-
 describe('KnowledgeBase constructor validation', () => {
 	test('constructor succeeds without env var but retrieve() throws NotReady', async () => {
 		const origKb = process.env.BLOCKS_TEST_KB_KB_ID;
@@ -72,8 +68,6 @@ describe('KnowledgeBase constructor validation', () => {
 		}
 	});
 });
-
-// ── Retrieve validation ────────────────────────────────────────────────────
 
 describe('retrieve validation', () => {
 	test('empty query throws ValidationError', async () => {
@@ -459,8 +453,6 @@ describe('retrieve (SDK-mocked)', () => {
 	});
 });
 
-// ── Error classification — ValidationException ─────────────────────────────
-//
 // SDK exceptions are mapped to CDK Blocks error constants based on the actual
 // cause, not just the exception name. ValidationException is especially
 // ambiguous — Bedrock throws it for invalid filters, over-long queries, and
@@ -557,8 +549,6 @@ describe('error classification — ValidationException', () => {
 	});
 });
 
-// ── Error classification — other SDK exceptions ────────────────────────────
-
 describe('error classification — other SDK exceptions', () => {
 	test('ResourceNotFoundException maps to NotReady (actionable hint; raw SDK message on cause)', async () => {
 		const cleanup = setKbEnv('TEST', 'ERR4');
@@ -652,8 +642,6 @@ describe('error classification — other SDK exceptions', () => {
 	});
 });
 
-// ── Sync — isSynced() ────────────────────────────────────────────────────────
-//
 // Ingestion runs asynchronously after deploy, so isSynced() inspects the data
 // source's most recent ingestion job: COMPLETE → synced, FAILED → throws,
 // anything else (or no jobs / no data source) → not-synced (or synced when there
@@ -904,8 +892,6 @@ describe('isSynced', () => {
 		}
 	});
 });
-
-// ── Sync — waitUntilSynced() ─────────────────────────────────────────────────
 
 describe('waitUntilSynced', () => {
 	test('resolves immediately when ingestion is already COMPLETE', async () => {
@@ -1361,8 +1347,6 @@ describe('waitUntilSynced', () => {
 		}
 	});
 });
-
-// ── asAgentTool() ──────────────────────────────────────────────────────────
 
 describe('asAgentTool()', () => {
 	test('sends the filter derived from the tool context to Bedrock, never one from the tool input', async () => {

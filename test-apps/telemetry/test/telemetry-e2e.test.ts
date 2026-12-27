@@ -13,9 +13,8 @@
  * - Network access to the telemetry endpoint
  * - `npm run build` must have been run first
  *
- * The suite runs three groups concurrently (see the README's "Concurrent groups"):
- * the local commands, the sandbox lifecycle and the production lifecycle.
- * Inside each group the cases run one after another, as before.
+ * The suite runs four groups concurrently (see the README's "Concurrent groups").
+ * Inside each group the cases run one after another.
  */
 
 import { describe, test, before, after, afterEach } from 'node:test';
@@ -57,8 +56,6 @@ const SENT_REGEX = /BLOCKS-TELEMETRY: sent \(status=200\)/;
 const SEND_ATTEMPT_REGEX = /BLOCKS-TELEMETRY \d+: sending event to \S+ \(\d+ bytes\)/;
 /** The send worker finished: the collector answered, the request timed out, or it failed. */
 const SEND_OUTCOME_REGEX = /BLOCKS-TELEMETRY: (?:sent \(status=\d+\)|timed out|error: [^\n]*)/;
-
-// ─── Helpers ─────────────────────────────────────────────────────────────────
 
 let fileCounter = 0;
 
@@ -115,12 +112,6 @@ const TERMINATION_GRACE_MS = 8_000;
  * Terminate a detached child process (and its group) gracefully, giving it a
  * chance to flush telemetry before escalating to SIGKILL.
  *
- * Sends SIGINT to the child's process group so the CLI's signal handlers run
- * their graceful-abort path (which flushes telemetry via `trackCommand`'s
- * `finally`). If the process has not exited within {@link TERMINATION_GRACE_MS},
- * escalates to SIGKILL on the group as a hard fallback so a wedged child can
- * never hang the suite.
- *
  * Safe on a process that has already exited (the kills are best-effort and
  * swallow ESRCH). The child is spawned `detached`, so `-pid` targets its group,
  * never the test runner's.
@@ -131,8 +122,6 @@ function gracefulTerminate(child: ChildProcess): void {
   let exited = false;
   child.once('exit', () => { exited = true; });
 
-  // Polite first: SIGINT is aborted-on-first-delivery by the deploy/sandbox
-  // runner, triggering the telemetry flush before the process exits.
   try { process.kill(-pid, 'SIGINT'); } catch {}
 
   // Hard fallback: if the graceful path did not exit in time, kill the group.
@@ -182,8 +171,6 @@ function runCommand(
     child.stderr?.on('data', (d: Buffer) => { stderr += d.toString(); });
 
     const timer = globalThis.setTimeout(() => {
-      // Graceful abort (SIGINT) so the CLI flushes telemetry before it exits;
-      // escalates to SIGKILL only if it doesn't exit within the grace window.
       // The child's `close` handler below still resolves the promise.
       gracefulTerminate(child);
     }, timeoutMs);
@@ -250,8 +237,6 @@ function spawnDevServer(options: {
 async function killProcess(proc: ChildProcess): Promise<void> {
   const pid = proc.pid;
   if (!pid) return;
-  // Graceful abort first (SIGINT) so a long-lived dev server can flush its
-  // telemetry before exiting; escalates to SIGKILL after the grace window.
   // Process is detached (own group), so -pid targets the child's group, not
   // the test runner's. Note: we intentionally do NOT removeAllListeners here —
   // gracefulTerminate registers an 'exit' listener it uses to skip the SIGKILL
@@ -310,8 +295,6 @@ function assertNotSent(stderr: string): void {
   assert.doesNotMatch(stderr, SEND_OUTCOME_REGEX, `No telemetry send worker should run when disabled.${context}`);
 }
 
-// --- AWS lifecycle groups ---------------------------------------------------
-
 /**
  * Where an AWS lifecycle group runs its commands, so it can run while the
  * other groups do.
@@ -320,9 +303,7 @@ function assertNotSent(stderr: string): void {
  *   root (`cdk.out`, `.cdk-blocks-sandbox/` with the cdk assembly, outputs.json
  *   and the sandbox id, the generated `cdk-blocks/client.js`, the project
  *   config), and two cdk processes in one `cdk.out` fail on its lock.
- * - `home` is its own HOME, seeded with the pinned installation-id. The local
- *   group writes `telemetry.enabled=false` to the real HOME's global config
- *   in some tests; a cloud command reading it then would send no telemetry.
+ * - `home` is its own HOME, seeded with the pinned installation-id.
  *   AWS credentials must come from the environment or `~/.aws` (linked in);
  *   a credential helper that keeps its state elsewhere in HOME won't find it.
  */
@@ -557,8 +538,6 @@ function prepareCloudGroup(group: CloudGroup, sandboxId: string): void {
   }
 }
 
-// ─── Test Suites ─────────────────────────────────────────────────────────────
-
 describe('Telemetry E2E', { timeout: SUITE_TIMEOUT_MS, concurrency: true }, () => {
 
   // Seed pinned installation-id in real HOME (no HOME override needed).
@@ -587,7 +566,7 @@ describe('Telemetry E2E', { timeout: SUITE_TIMEOUT_MS, concurrency: true }, () =
     rmSync(CLOUD_GROUPS_DIR, { recursive: true, force: true });
   });
 
-  // The three groups run concurrently; the cases inside a group run in order.
+  // The four groups run concurrently; the cases inside a group run in order.
   describe('local commands', { concurrency: false }, localCommandSuites);
   describe('CLI commands', { concurrency: false }, cliCommandSuites);
   describe('AWS sandbox lifecycle', { concurrency: false }, sandboxLifecycleSuites);
@@ -596,13 +575,10 @@ describe('Telemetry E2E', { timeout: SUITE_TIMEOUT_MS, concurrency: true }, () =
 
 /**
  * Commands that need no AWS account, run from APP_ROOT. Unless a case sets its
- * own HOME they use the real one. They run one after another: several write
- * the project config or the real HOME's global config.
+ * own HOME they use the real one. They run one after another: one case rewrites
+ * APP_ROOT's cdk.context.json, and the dev task allows one dev server per app.
  */
 function localCommandSuites(): void {
-
-  // ── 1. Payload structure & Building Block filtering ─────────────────────────
-
   describe('payload structure', () => {
     let devProcess: ChildProcess | null = null;
     let tmpHome: string;
@@ -691,8 +667,6 @@ function localCommandSuites(): void {
     });
   });
 
-  // ── 2. Identifier creation & stability ───────────────────────────────────────
-
   describe('identifiers', () => {
     let devProcess: ChildProcess | null = null;
     let tmpHome: string;
@@ -748,8 +722,6 @@ function localCommandSuites(): void {
       assert.notStrictEqual(body1.identifiers.eventId, body2.identifiers.eventId, 'eventIds should be unique');
     });
   });
-
-  // ── 3. Per-command real invocations ──────────────────────────────────────────
 
   describe('command: dev', () => {
     let devProcess: ChildProcess | null = null;
@@ -872,8 +844,6 @@ function localCommandSuites(): void {
     });
   });
 
-  // ── 5. Disable mechanisms ────────────────────────────────────────────────────
-
   describe('disable mechanisms', () => {
     let devProcess: ChildProcess | null = null;
     let tmpHome: string;
@@ -965,8 +935,6 @@ function localCommandSuites(): void {
     });
 
   });
-
-  // ── 6. Network resilience ──────────────────────────────────────────────────
 
   describe('network resilience', () => {
     let devProcess: ChildProcess | null = null;
@@ -1076,8 +1044,6 @@ function localCommandSuites(): void {
       assert.ok(body.product, 'product required');
     });
   });
-
-  // ── 8. Environment metadata ────────────────────────────────────────────────
 
   describe('environment metadata', () => {
     let devProcess: ChildProcess | null = null;
@@ -1224,8 +1190,6 @@ function localCommandSuites(): void {
     });
   });
 
-  // ── 10. Consent notice ─────────────────────────────────────────────────────
-
   describe('consent notice', () => {
     let devProcess: ChildProcess | null = null;
     let tmpHome: string;
@@ -1250,8 +1214,6 @@ function localCommandSuites(): void {
   });
 
 }
-
-// ── 3b. CLI commands (no AWS) ───────────────────────────────────────────────
 
 function prepareCliGroup(): void {
   const generatedClient = join(APP_ROOT, 'cdk-blocks', 'client.js');
@@ -1325,8 +1287,6 @@ function cliCommandSuites(): void {
     }
   });
 }
-
-// ── 4. AWS commands (require valid credentials) ─────────────────────────────
 
 /**
  * The sandbox commands, in their own app copy and HOME (see {@link CloudGroup}).

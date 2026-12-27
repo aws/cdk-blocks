@@ -41,11 +41,7 @@ private fun generate(spec: String): Map<String, String> {
 
 private fun String.count(needle: String): Int = windowed(needle.length).count { it == needle }
 
-/**
- * The parser accepted a `$ref` only to an object schema and threw
- * `$ref '#/components/schemas/Level' resolved to non-object type` for anything else, such as
- * an enum. Dart and Swift accept such a `$ref`.
- */
+/** A `$ref` may name any schema, not only an object, as in Dart and Swift. */
 class NonObjectSchemaRefTest : FunSpec({
 
     test("a \$ref to an enum generates one top-level enum named after the schema") {

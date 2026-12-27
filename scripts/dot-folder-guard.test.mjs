@@ -154,10 +154,8 @@ describe("dot-folder-guard verify-dot-folder", () => {
 	});
 
 	void it("leaves a property read written inside a regex literal alone", (t) => {
-		// `\.blocks` after an escaped `)` is the `package.json` key read, matched
-		// as generated source text. Flagging it renamed a test's regex and broke
-		// what it matched, which is why the leading boundary looks past the
-		// backslash. Caught in review of the rename this guard protects.
+		// An escaped `)` before `\.blocks` makes it a property read, matched as source
+		// text, so the leading boundary looks past the backslash.
 		const dir = repo(t, {
 			"a.test.ts": String.raw`const m = source.match(/JSON\.parse\(readFileSync\(p\)\)\.blocks\?\.dev\?\.port/);` + "\n",
 			"b.test.ts": String.raw`assert.match(x, /apps\[0\]\.blocks/);` + "\n",
@@ -181,9 +179,7 @@ describe("dot-folder-guard verify-dot-folder", () => {
 	});
 
 	void it("leaves optional chaining and a spread of a variable named blocks alone", (t) => {
-		// Both renamed real code during review: `data?.blocks` became
-		// `data?.cdk-blocks`, which parses as a subtraction, and `[...blocks]`
-		// became `[...cdk-blocks]`. The build caught them; the guard had not.
+		// Renaming either would break the code: `data?.cdk-blocks` is a subtraction.
 		const dir = repo(t, {
 			"a.ts": "const list = data?.blocks ?? [];\nconst n = discovery?.blocks;\n",
 			"b.ts": "const reversed = [...blocks].reverse();\n",
@@ -210,12 +206,8 @@ describe("dot-folder-guard verify-dot-folder", () => {
 	});
 
 	void it("flags a tracked file still at the old path, whose content names nothing", (t) => {
-		// The silent half of the rename. A committed test-app config pins an e2e
-		// projectId in the all-zero space and holds no text naming the folder, so
-		// a content-only scan calls the tree clean while the file sits where
-		// nothing reads it; getProjectId() then mints a v4 UUID, which can never
-		// start with 00000000-0000-0000-0000-, and e2e traffic stops being
-		// excluded. The suite still passes, so only the guard catches this.
+		// This config holds no text naming the folder, so a content-only scan would
+		// call the tree clean; only the path check catches it.
 		const dir = repo(t, {
 			"test-apps/comprehensive/.blocks/config.json":
 				'{\n  "telemetry": {\n    "projectId": "00000000-0000-0000-0000-000000000e2e"\n  }\n}\n',
@@ -258,8 +250,7 @@ describe("dot-folder-guard verify-dot-folder", () => {
 	void it("fails rather than skipping when a tracked file cannot be read", (t) => {
 		// The fail-loud promise in the guard's header: an unreadable file is a
 		// file whose references were not checked, so it must not be reported as
-		// clean. Without this, turning the throw into a `continue` left the
-		// suite green while CI would print the guard's success line.
+		// clean.
 		if (typeof process.getuid === "function" && process.getuid() === 0) {
 			t.skip("root bypasses file permissions, so the file stays readable");
 			return;
@@ -291,9 +282,8 @@ describe("dot-folder-guard verify-dot-folder", () => {
 	});
 
 	void it("scopes each allowlist entry, so a sibling file or a wider directory is not exempt", (t) => {
-		// All three were proven to escape while the entries were inferred rather
-		// than declared: `native/` exempted ~1,100 files, `CHANGELOG.md` was a
-		// bare suffix, and a file entry was a prefix so its `.old` sibling passed.
+		// Each file is a near miss of an entry: `native/` is not exempt as a whole,
+		// `CHANGELOG.md` is a basename, not a suffix, and a file entry is not a prefix.
 		const dir = repo(t, {
 			"native/x/leak.ts": 'readFileSync(join(homedir(), ".blocks", "telemetry", "installation-id"));\n',
 			"packages/core/src/MY-CHANGELOG.md": 'join(home, ".blocks/config.json")\n',
@@ -345,7 +335,6 @@ describe("dot-folder-guard verify-dot-folder", () => {
 	});
 
 	void it("still scans a text file that holds a stray NUL past the sniff window", (t) => {
-		// Testing the whole string for NUL let one byte disable a file's scan.
 		const dir = repo(t, {
 			"a.ts": `const p = join(home, ".blocks", "c.json");\n${"x".repeat(9000)}\0\n`,
 		});

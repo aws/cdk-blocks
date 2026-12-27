@@ -19,8 +19,6 @@ import type { DeployManifest } from '../manifest/types.js';
 import { ORIGIN_ID, buildKvsEntries } from './kvs_router.js';
 import { SSR_CACHE_GUARD_HANDLER } from './ssr_cache_guard.js';
 
-// ---- Helpers ----
-
 const createStack = (): Stack => {
   const app = new App();
   return new Stack(app, 'TestStack');
@@ -51,10 +49,6 @@ const createBundleDir = (name = 'bundle'): string => {
   );
   return dir;
 };
-
-// ================================================================
-// Middleware → Lambda@Edge viewer-request
-// ================================================================
 
 void describe('Middleware provisioning', () => {
   afterEach(() => {
@@ -156,10 +150,6 @@ void describe('Middleware provisioning', () => {
     });
   });
 });
-
-// ================================================================
-// Cache (ISR) → S3 bucket + DynamoDB + SQS + env vars
-// ================================================================
 
 void describe('Cache (ISR) provisioning', () => {
   afterEach(() => {
@@ -339,10 +329,6 @@ void describe('Cache (ISR) provisioning', () => {
   });
 });
 
-// ================================================================
-// Image Optimization → separate Lambda + CloudFront behavior
-// ================================================================
-
 void describe('Image Optimization provisioning', () => {
   afterEach(() => {
     if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -426,10 +412,6 @@ void describe('Image Optimization provisioning', () => {
     ]);
   });
 });
-
-// ================================================================
-// Multi-compute → per-origin routing
-// ================================================================
 
 void describe('Multi-compute provisioning', () => {
   afterEach(() => {
@@ -574,10 +556,6 @@ void describe('Multi-compute provisioning', () => {
     template.resourceCountIs('AWS::ApiGateway::RestApi', 1);
   });
 });
-
-// ================================================================
-// Edge compute — no Function URL
-// ================================================================
 
 void describe('Edge compute type safety', () => {
   afterEach(() => {

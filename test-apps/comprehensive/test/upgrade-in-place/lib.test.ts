@@ -87,8 +87,6 @@ function renameLogicalId(t: CfnTemplate, from: string, to: string, newPath?: str
 	return t;
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-
 describe('parseHarnessArgs', () => {
 	test('real mode by default; CI suffix from GITHUB_RUN_ID; defaults', () => {
 		const o = parseHarnessArgs([], { GITHUB_RUN_ID: '987', GITHUB_RUN_ATTEMPT: '2' });
@@ -309,8 +307,6 @@ describe('offlineEnv — dry-run children cannot find a credential', () => {
 		assert.strictEqual(env.AWS_EC2_METADATA_DISABLED, 'true');
 	});
 });
-
-// ─────────────────────────────────────────────────────────────────────────────
 
 describe('protectedResources', () => {
 	test('finds the pool, client, group, sessions table and the session-secret in the recorded template', () => {
@@ -546,8 +542,6 @@ describe('compareContinuity', () => {
 	});
 });
 
-// ─────────────────────────────────────────────────────────────────────────────
-
 describe('parseCdkDiff + findDiffViolations', () => {
 	const protection = { types: DIFF_PROTECTED_TYPES, logicalIds: ['BlocksSecretsBulk'] };
 
@@ -650,8 +644,6 @@ describe('parseCdkDiff + findDiffViolations', () => {
 	});
 });
 
-// ─────────────────────────────────────────────────────────────────────────────
-
 describe('classifyStackStatus', () => {
 	test('classifies terminal and in-progress statuses', () => {
 		const cases: Record<string, string> = {
@@ -736,8 +728,6 @@ describe('extractUpdateFailures — surfacing the UpdateUserPool error', () => {
 		assert.ok(!text.includes('Resource update cancelled'), 'cascades are omitted');
 	});
 });
-
-// ─────────────────────────────────────────────────────────────────────────────
 
 describe('compareDeployedIdentity', () => {
 	const before: DeployedIdentity = {

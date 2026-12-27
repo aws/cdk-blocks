@@ -81,15 +81,9 @@ export function useCloudWriteLock(enabled: boolean): CloudWriteLock {
 	// and a suspended laptop stops them altogether; both resume here with the
 	// correct remaining time — or with zero, which triggers the resync below.
 	//
-	// Clamped to `windowMs` at the top as well as to zero at the bottom. Without
-	// the upper bound the countdown could show MORE time than the server granted,
-	// which is the one direction that matters: it promises a window the server
-	// will refuse writes in. That happened for real — `now` is only advanced by
-	// the tick below, so on the first paint after an unlock lands it was still the
-	// mount time while `anchor` had jumped forward to the moment of the unlock,
-	// making the elapsed term negative. A 15-minute window rendered as 15:22 on a
-	// page that had been open 22 seconds. The re-anchor effect removes that skew;
-	// this bound also covers the general case of a server clock ahead of ours.
+	// Clamped to `windowMs` at the top as well as to zero at the bottom: `now` trails
+	// `anchor` on the render where a new answer lands, before the re-anchor effect runs,
+	// and showing more time than the server granted promises writes it will refuse.
 	const remainingMs =
 		unlockedAtAnchor && anchor > 0 ? Math.min(windowMs, Math.max(0, windowMs - (now - anchor))) : 0;
 

@@ -44,7 +44,6 @@ class HarborBlocksClaude(ClaudeCode):
 
     async def setup(self, environment):
         await super().setup(environment)
-        # The skill arrives through Harbor's `skills` injection, not a fixed path.
         await self.exec_as_root(environment, command=(
             'mkdir -p /logs/agent; chown -R node:node /logs/agent; '
             'nohup node /opt/bench/registry.mjs </dev/null '

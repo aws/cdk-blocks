@@ -31,8 +31,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { checkTemplateSynthWarnings } from "../ci/template-synth-warnings.mjs";
 
-// ── CLI args ────────────────────────────────────────────────────────
-
 interface Args {
   template: string;
   registry: string;
@@ -86,8 +84,6 @@ function fail(msg: string): never {
   process.exit(2);
 }
 
-// ── Shell helpers ───────────────────────────────────────────────────
-
 /** Run a command, inheriting stdio, with the canary's isolated npm env. */
 function run(
   cmd: string,
@@ -118,8 +114,6 @@ function installedPaths(appDir: string, name: string): string[] {
   };
   return Object.keys(lock.packages ?? {}).filter((path) => path.endsWith(`node_modules/${name}`));
 }
-
-// ── Main ────────────────────────────────────────────────────────────
 
 function main(): void {
   const args = parseArgs();
@@ -161,7 +155,6 @@ function main(): void {
   const appDir = join(workDir, "canary-app");
 
   try {
-    // ── Verify registry access ──────────────────────────────
     console.log("\n=== Verify registry access ===");
     const cliVersion = capture(
       "npm",
@@ -170,7 +163,6 @@ function main(): void {
     );
     console.log(`  @aws-cdk-blocks/create-blocks-app@${cliVersion}`);
 
-    // ── Install the CLI from the published registry ─────────
     console.log("\n=== Install create-blocks-app from published registry ===");
     run("npm", ["install", "@aws-cdk-blocks/create-blocks-app@latest", "--silent"], {
       cwd: workDir,
@@ -183,7 +175,6 @@ function main(): void {
       "create-blocks-app",
     );
 
-    // ── Scaffold ────────────────────────────────────────────
     console.log(`\n=== Scaffold app (template: ${args.template}) ===`);
     const scaffoldArgs = [appDir];
     if (args.template !== "default") {
@@ -191,7 +182,6 @@ function main(): void {
     }
     run(createCmd, scaffoldArgs, { cwd: workDir, env });
 
-    // ── One copy of @aws-cdk-blocks/core ────────────────────────
     // core keeps module-level registries (SDK identifiers, the branded-error
     // class), so a second copy splits them: getSdkIdentifiers() returns {} and
     // `instanceof ApiError` fails. npm nests core under every block when a
@@ -206,15 +196,12 @@ function main(): void {
     }
     console.log(`  ${corePaths[0]}`);
 
-    // ── Build ───────────────────────────────────────────────
     console.log("\n=== Build scaffolded app ===");
     run("npm", ["run", "build"], { cwd: appDir, env });
 
-    // ── Local e2e (mocks) ───────────────────────────────────
     console.log("\n=== Run local e2e (mocks, no AWS account) ===");
     run("npm", ["run", "test:e2e"], { cwd: appDir, env });
 
-    // ── CDK synth warnings (no AWS account) ─────────────────
     // The e2e above runs on mocks, so it never loads the CDK entry points.
     // Synth does: it resolves the scaffold's fresh aws-cdk-lib range and
     // builds every block's construct, catching a CDK-layer break (a new CDK

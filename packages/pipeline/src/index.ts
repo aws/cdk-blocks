@@ -1,9 +1,7 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-// Shared secret marker — re-exported so `definePipeline`/`Pipeline` users import
-// `secret` from one place. connectionArn accepts `secret('CONNECTION_ARN')`,
-// resolved at synth time via the async `Pipeline.create()`.
+// Re-exported so `Pipeline` users can import the marker helpers from this package.
 export {
   type ConfigValue,
   config,

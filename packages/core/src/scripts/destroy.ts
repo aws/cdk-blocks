@@ -294,11 +294,8 @@ export async function destroy(options: DestroyOptions) {
 
     // Fail fast on a missing/expired credential BEFORE entering the retry loop:
     // a credential error is deterministic, so retrying it only burns the full
-    // [60s, 120s] backoff (the Telemetry E2E timeout this guards against). The
-    // retry loop is for transient teardown blockers (bucket-blocked delete,
-    // DeleteRestApi 429 throttle, ENI detach), never auth. A missing Region
-    // stops it too: the check would otherwise be skipped, and CDK's failure
-    // (`UnresolvedAccount`) retried.
+    // [60s, 120s] backoff. A missing Region stops it too: the check would
+    // otherwise be skipped, and CDK's failure (`UnresolvedAccount`) retried.
     const verified = await assertAwsCredentials({
       command: 'destroy',
       invocation: options.invocation,
@@ -354,14 +351,7 @@ export async function destroy(options: DestroyOptions) {
       // The order CDK deletes in: a stack that depends on another goes first.
       log.progress(`   Deleting ${[...monitoring, app].map(place).join(', then ')}`);
 
-      // Reuse the sandbox path's shipped teardown-retry machinery: on a failed
-      // destroy, empty the stacks' versioned S3 buckets (the autoDeleteObjects
-      // Lambda never provisions on a failed CREATE, so the bucket blocks the
-      // delete and the stack + its IAM roles leak) and back off before retrying.
-      // The backoff also rides out a transient API Gateway control-plane throttle
-      // (DeleteRestApi 429), which single-shot `cdk destroy` surfaced as a hard
-      // teardown failure with no recovery. A failure whose stack events show such
-      // a throttle gets a longer, jittered backoff (see runDestroyWithRetries).
+      // Retries a failed destroy: see runDestroyWithRetries and productionDestroyDeps.
       const clients = await destroyRetryClients(options.projectRoot);
       await runDestroyWithRetries(
         productionDestroyDeps(options, cdkEnv, { assemblyDir, stacks: selection.stacks, account }, clients),

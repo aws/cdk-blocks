@@ -5,8 +5,6 @@ import type { BlocksContext } from './api.js';
 import type { ScopeParent } from './common/index.js';
 import { BLOCKS_NAMESPACE, BLOCKS_RPC_PREFIX, canonicalBlocksPath } from './constants.js';
 
-// ── Public types ────────────────────────────────────────────────────────────
-
 export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH' | 'HEAD' | 'OPTIONS';
 
 export interface RawRouteOptions {
@@ -45,8 +43,6 @@ export interface RawRouteOptions {
 export const RawRouteErrors = {
   DuplicateRoute: 'DuplicateRouteException',
 } as const;
-
-// ── Scope-chain path derivation ─────────────────────────────────────────────
 
 /**
  * Derive a URL path from the scope chain.
@@ -91,8 +87,6 @@ export function derivePathFromScope(scope: ScopeParent, id: string): string {
 export function resolveRoutePath(scope: ScopeParent, id: string, options: RawRouteOptions): string {
   return options.path ?? derivePathFromScope(scope, id);
 }
-
-// ── Route registry ──────────────────────────────────────────────────────────
 
 export interface RegisteredRoute {
   method: string;
@@ -175,10 +169,8 @@ let thisCopyCounted = false;
  * happens to carry. Bundled code is where duplicate copies occur, and a copy
  * that is imported but never routes is not what the diagnostic is about.
  *
- * Tree-shaking is not the reason. `sideEffects` in package.json lets a bundler
- * drop this module whole when nothing it exports is used, but a module that
- * *is* used keeps its top-level statements — measured with esbuild under
- * `--bundle --minify`, and covered by the bundling test in `raw-route.test.ts`.
+ * Tree-shaking is not the reason: esbuild keeps the top-level statements of a module
+ * that is used, also under `--bundle --minify`.
  */
 function getState(): RawRouteRegistryState {
   const g = globalThis as GlobalWithRegistry;
@@ -370,8 +362,6 @@ function extractParams(route: RegisteredRoute, match: RegExpExecArray): Record<s
   });
   return params;
 }
-
-// ── Path compilation ────────────────────────────────────────────────────────
 
 const REGEX_SPECIAL = new Set(['.', '+', '?', '^', '$', '|', '(', ')', '[', ']', '\\']);
 const BLOCKED_PARAM_NAMES = new Set(['__proto__', 'constructor', 'prototype']);

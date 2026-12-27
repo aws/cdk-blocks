@@ -60,8 +60,6 @@ function withAllowPlainHttp(value: string | undefined, fn: () => void): void {
 	}
 }
 
-// ─── resolveCookieSecurity ───────────────────────────────────────────────────
-
 describe('resolveCookieSecurity', () => {
 	test('same-origin prod → Lax; Secure; no Partitioned', () => {
 		assert.deepStrictEqual(
@@ -207,8 +205,6 @@ describe('resolveCookieSecurity', () => {
 	});
 });
 
-// ─── isInsecurePublicOrigin ──────────────────────────────────────────────────
-
 describe('isInsecurePublicOrigin', () => {
 	const withOrigin = (value: string | undefined, run: () => void) => {
 		const previous = process.env.BLOCKS_PUBLIC_ORIGIN;
@@ -236,8 +232,6 @@ describe('isInsecurePublicOrigin', () => {
 		);
 	});
 });
-
-// ─── buildCookieSecurityAttrs ────────────────────────────────────────────────
 
 describe('buildCookieSecurityAttrs', () => {
 	test('same-origin prod', () => {
@@ -268,8 +262,6 @@ describe('buildCookieSecurityAttrs', () => {
 		);
 	});
 });
-
-// ─── isLoopbackRequest ───────────────────────────────────────────────────────
 
 describe('isLoopbackRequest', () => {
 	function ctxWith(headers: Record<string, string>) {
@@ -302,8 +294,6 @@ describe('isLoopbackRequest', () => {
 		assert.strictEqual(isLoopbackRequest(ctxWith({})), false);
 	});
 });
-
-// ─── isLocalDevRequest ───────────────────────────────────────────────────────
 
 describe('isLocalDevRequest', () => {
 	function ctxWith(headers: Record<string, string>): BlocksContext {

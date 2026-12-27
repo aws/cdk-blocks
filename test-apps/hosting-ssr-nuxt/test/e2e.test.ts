@@ -38,15 +38,6 @@ async function gotoHydrated(page: Page, url: string, opts?: { timeout?: number }
  * exercises the full `#btn-login` → `fetch()` → `Set-Cookie` → redirect path
  * end-to-end against the deployed gateway, so this helper does not hide the
  * sign-in pipeline from the suite.
- *
- * Background: the comment originally noted Set-Cookie "may not surface"
- * through API Gateway REST → CloudFront. This is **test-only**: Playwright's
- * `APIRequestContext` and the headless Chromium it drives both observe the
- * Set-Cookie reliably; the symptom we hit was a timing race in the page
- * navigation that followed login (the redirect fired before the cookie was
- * persisted to the browser context). The dedicated real-login test waits on
- * the post-login `#dashboard` URL transition, which removes the race —
- * production users follow that same path with the same outcome.
  */
 async function loginViaApi(
   request: APIRequestContext,

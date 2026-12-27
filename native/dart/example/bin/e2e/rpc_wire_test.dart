@@ -15,9 +15,7 @@ import 'harness.dart';
 /// generated call that leaves out an optional argument before a set one sends
 /// `null` in its slot, as the TypeScript client does, so
 /// `echoArgs(first: 'a', last: 'c')` reaches the server as
-/// `echoArgs('a', null, 'c')`. The base generator sent the by-name map
-/// `{first: 'a', last: 'c'}`, which the server read as `middle = 'c'` (see
-/// also Kotlin's `RpcWireE2ETest`).
+/// `echoArgs('a', null, 'c')`.
 void main() async {
   final blocks = createBlocks();
 
@@ -50,8 +48,7 @@ void main() async {
     'first two: last is null (got: ${firstTwo.last})',
   );
 
-  // The server answers a method that returns nothing with `"result": null`;
-  // the Kotlin and Swift clients threw on a response with no `result` field.
+  // The server answers a method that returns nothing with `"result": null`.
   // The client reads a missing key as null too, so check the raw response.
   group('RPC wire: a void method answers "result": null');
   await blocks.api.voidResult();

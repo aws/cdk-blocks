@@ -56,8 +56,7 @@ describe('discoverBlocks — a simple project', () => {
 		assert.deepStrictEqual(result.scope, { id: 'shop', file: 'cdk-blocks/index.ts', line: 3 });
 		assert.strictEqual(result.projectName, 'shop');
 		assert.deepStrictEqual(result.unknownConstructs, []);
-		// Whole-shape assertion on purpose: it is what caught `description` being
-		// added. The description itself comes from the catalog rather than a
+		// Whole-shape assertion on purpose. The description itself comes from the catalog rather than a
 		// literal sentence, so editing bb-kv-store's README cannot fail this.
 		assert.deepStrictEqual(result.blocks, [
 			{
@@ -835,8 +834,6 @@ describe('discoverBlocks — AppSetting.fromExisting', () => {
 
 		const result = discoverBlocks({ projectRoot: root });
 
-		// Before this, the walk only visited `new` expressions, so an external
-		// setting was absent from the inventory entirely.
 		assert.strictEqual(result.blocks.length, 1);
 		assert.strictEqual(result.blocks[0]?.type, 'AppSetting');
 		assert.strictEqual(result.blocks[0]?.fullId, 'shop-db-url');

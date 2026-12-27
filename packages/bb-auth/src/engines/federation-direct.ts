@@ -218,8 +218,6 @@ export class DirectFederationEngine implements FederationEngine {
 		this.stub = isStubProvider(provider.config);
 	}
 
-	// ── FederationEngine ────────────────────────────────────────────────────
-
 	async buildSignInUrl(context: BlocksContext, options: SignInUrlOptions): Promise<string> {
 		// Validated and normalised up front: the stored form is what the callback emits.
 		const redirectPath = signInRedirectPath(options.redirectPath);
@@ -277,10 +275,6 @@ export class DirectFederationEngine implements FederationEngine {
 		if (!pendingStateMatches(returnedState, pending)) throw invalidState('state mismatch');
 		const idpErr = params.get('error');
 		if (idpErr) {
-			// `error_description` is the IdP's own text — it can name an internal
-			// endpoint or echo the login — and `ApiError.message` is what the
-			// `<Authenticator>` renders. So the client gets the fixed message and the
-			// text goes to the log only, as the error policy does for every other engine error.
 			throw idpError(
 				maskIdpCallbackError(
 					this.host.log,
@@ -469,8 +463,6 @@ export class DirectFederationEngine implements FederationEngine {
 			return null;
 		}
 	}
-
-	// ── Internals ───────────────────────────────────────────────────────────
 
 	private get scopes(): string[] {
 		return [...(this.config.scopes ?? DEFAULT_SCOPES)];

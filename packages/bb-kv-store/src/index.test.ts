@@ -42,8 +42,6 @@ const orderSchema = z.object({
 	note: z.string().optional(),
 });
 
-// ── 1. A string key ─────────────────────────────────────────────────────────
-
 describe('a store with no options (string key, string value)', () => {
 	test('put and get', async () => {
 		const store = new KVStore(testScope(), 'kv');
@@ -199,8 +197,6 @@ describe('a store with no options (string key, string value)', () => {
 		await rejects(store.put('big', 'x'.repeat(400 * 1024 + 1)), KVStoreErrors.ItemTooLarge, /400 KB/);
 	});
 });
-
-// ── Conditions ──────────────────────────────────────────────────────────────
 
 describe('conditions on a string value', () => {
 	test('ifNotExists succeeds when the key is absent and fails when it exists', async () => {
@@ -399,8 +395,6 @@ describe('a conflict is an ApiError with status 409 and the right retriable flag
 	});
 });
 
-// ── 2. A schema and indexes, string key ─────────────────────────────────────
-
 describe('a store with a schema and indexes (string key)', () => {
 	const userSchema = z.object({ name: z.string(), email: z.string(), age: z.number().optional() });
 	function users() {
@@ -474,8 +468,6 @@ describe('a store with a schema and indexes (string key)', () => {
 		);
 	});
 });
-
-// ── 3. A declared key ───────────────────────────────────────────────────────
 
 describe('a store with a declared key', () => {
 	function orders() {
@@ -645,8 +637,6 @@ describe('a store with a declared key', () => {
 	});
 });
 
-// ── Query ───────────────────────────────────────────────────────────────────
-
 describe('query', () => {
 	const eventSchema = z.object({ pk: z.string(), at: z.number(), name: z.string(), path: z.string() });
 	async function seeded() {
@@ -784,8 +774,6 @@ describe('query', () => {
 		);
 	});
 });
-
-// ── Pages ───────────────────────────────────────────────────────────────────
 
 describe('pages', () => {
 	const schema = z.object({ pk: z.string(), sk: z.number(), n: z.string() });
@@ -1028,8 +1016,6 @@ describe('pages', () => {
 	});
 });
 
-// ── Expiry ──────────────────────────────────────────────────────────────────
-
 describe('expiry', () => {
 	test('every read hides an expired item; includeExpired shows it on scan', async () => {
 		const store = new KVStore(testScope(), 'orders', {
@@ -1141,8 +1127,6 @@ describe('expiry', () => {
 	});
 });
 
-// ── Reads and schema changes ────────────────────────────────────────────────
-
 describe('readValidation', () => {
 	const v1 = z.object({ id: z.string(), total: z.number() });
 	const v2 = z.object({ id: z.string(), total: z.number(), currency: z.string().default('USD') });
@@ -1210,8 +1194,6 @@ describe('readValidation', () => {
 	});
 });
 
-// ── The key type probe ──────────────────────────────────────────────────────
-
 describe('the key type probe', () => {
 	test('a field is a number if the schema accepts 0, 1 or -1 for it; in all other cases it is a string', () => {
 		const schema = z.object({
@@ -1252,8 +1234,6 @@ describe('the key type probe', () => {
 		assert.strictEqual(probeKeyType(asyncSchema, 'id'), 'N');
 	});
 });
-
-// ── Statics and constants ───────────────────────────────────────────────────
 
 describe('statics and constants', () => {
 	test('fromExisting and fromKmsKey return branded refs', () => {

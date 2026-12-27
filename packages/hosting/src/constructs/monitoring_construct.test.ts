@@ -4,8 +4,7 @@
 /**
  * MonitoringConstruct — alarm-wiring assertions.
  *
- * The construct is 177 lines of CDK plumbing with ~5 conditional
- * branches (one per alarm category). What we want from tests:
+ * What we want from tests:
  *
  *   - When `enabled: false`, NO alarms or topic are created.
  *   - When `enabled: true` with no resources, an SNS topic is created
@@ -15,13 +14,9 @@
  *     ones it shouldn't.
  *   - Thresholds and metric dimensions are correct (CloudFront metrics
  *     in `us-east-1`, the right namespaces, threshold values).
- *   - BYO SNS topic skips topic creation and reuses the supplied one.
  *   - The auto-created topic is KMS-encrypted and its key policy
  *     grants CloudWatch `kms:Decrypt` + `kms:GenerateDataKey*` —
  *     without that grant alarm notifications are dropped silently.
- *
- * Driven by review feedback on PR #3220 — a 177-line construct with
- * zero tests.
  */
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
@@ -69,8 +64,6 @@ const NO_SUBSCRIBER_INFO_ID = '@aws-cdk-blocks/hosting:MonitoringAlarmTopicHasNo
 const NO_SUBSCRIBER_ACK_TAG = Match.stringLikeRegexp(`\\[ack: ${NO_SUBSCRIBER_INFO_ID}\\]$`);
 
 void describe('MonitoringConstruct', () => {
-  // ---- Disabled path ----
-
   void describe('when `enabled: false`', () => {
     void it('creates no SNS topic', () => {
       const stack = createStack();
@@ -105,8 +98,6 @@ void describe('MonitoringConstruct', () => {
       assert.strictEqual(m.alarms.length, 0);
     });
   });
-
-  // ---- Enabled path: topic provisioning ----
 
   void describe('SNS topic provisioning when enabled', () => {
     void it('creates an SNS topic when none is supplied', () => {
@@ -244,8 +235,6 @@ void describe('MonitoringConstruct', () => {
       template.resourceCountIs('AWS::CloudWatch::Alarm', 0);
     });
   });
-
-  // ---- Enabled path: per-resource alarm wiring ----
 
   void describe('CloudFront 5xx alarm', () => {
     void it('is created when a distribution is supplied', () => {
@@ -413,8 +402,6 @@ void describe('MonitoringConstruct', () => {
     });
   });
 
-  // ---- Comprehensive wiring ----
-
   void describe('full prop set', () => {
     void it('creates 5 alarms (1 CF + 2 SSR + 1 image + 1 DLQ) all pointing at the same topic', () => {
       const stack = createStack();
@@ -453,8 +440,6 @@ void describe('MonitoringConstruct', () => {
       }
     });
   });
-
-  // ---- Alarm topic encryption (KMS) ----
 
   // A CloudWatch alarm publishing to a KMS-encrypted SNS topic calls
   // KMS *directly*; if the key policy has no `cloudwatch.amazonaws.com`
@@ -580,8 +565,6 @@ void describe('MonitoringConstruct', () => {
       template.resourceCountIs('AWS::KMS::Key', 0);
     });
   });
-
-  // ---- Threshold / period regression guards ----
 
   void describe('alarm thresholds and periods', () => {
     void it('uses 5-minute evaluation periods by default', () => {

@@ -8,11 +8,9 @@
  * Why this exists
  * ---------------
  * The hosting solution bumps up against a handful of CloudFront / Lambda@Edge
- * quotas as a site grows. Each limit used to be a hardcoded `const` pinned to
- * the AWS *default*, so a customer granted a quota increase still hit the
- * synth-time throw — the code couldn't be told their real ceiling. `QuotaBudget`
- * is the one place that resolves, for each tracked quota, the effective limit
- * (caller-supplied override if present, else the AWS default).
+ * quotas as a site grows. `QuotaBudget` resolves the effective limit of each:
+ * the caller's override if present (AWS can grant an account a higher limit),
+ * else the AWS default.
  *
  * Scope: this models ONLY the adjustable Service Quotas the code actively
  * enforces and that a real app realistically reaches. True hard limits (the CF
@@ -20,17 +18,6 @@
  * payload, CloudFormation's 500 resources) are deliberately NOT modelled here —
  * a number a customer can never raise is a guard, not a knob, and exposing it
  * as configurable would only relocate the failure and mislead the operator.
- *
- * History: the KVS single-behavior migration eliminated the per-route
- * cache-behavior and per-pattern response-headers-policy caps (route tables +
- * header rules are now KVS DATA, not CloudFront resources), so those quotas no
- * longer need running-total accounting. An earlier version carried a
- * consume/used/remaining/assertWithinLimits ledger for that; it was never on
- * the live enforcement path after the migration and has been removed. Today the
- * only consumer is the override-aware {@link QuotaBudget.limit} lookup (the
- * Lambda@Edge function-count and cache-behavior caps in `cdn_construct.ts`,
- * which compare against a known up-front count). Reintroduce a ledger only if a
- * future quota again needs incremental, multi-consumer accounting.
  */
 
 /** A tracked, adjustable quota. */

@@ -1432,8 +1432,6 @@ export function decodeCursor(
 	if (!isPlainObject(payload) || payload.v !== 1 || !isPlainObject(payload.key)) {
 		throw blocksError(KVStoreErrors.InvalidQuery, KVStoreMessages.cursorInvalid);
 	}
-	// A tag that is present must be this store's. A missing tag is a cursor of an
-	// earlier version, accepted so that a cursor held across an upgrade still works.
 	if (payload.store !== undefined && model.cursorTag !== undefined && payload.store !== model.cursorTag) {
 		throw blocksError(KVStoreErrors.InvalidQuery, KVStoreMessages.cursorInvalid);
 	}

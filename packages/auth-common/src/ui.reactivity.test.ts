@@ -87,10 +87,6 @@ Object.assign(globalThis, {
 const { Authenticator, AccountMenuBar, onAuthChange, submitAuthAction, subscribeAuthState, getAuthStateSnapshot } =
 	await import('./ui.js');
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
 const signInAction: AuthAction = {
 	name: 'signIn',
 	label: 'Sign In',
@@ -225,10 +221,6 @@ function fillSignIn(el: HTMLElement) {
 	(testId(signIn, 'authenticator-password') as HTMLInputElement).value = 'secret';
 	return signIn;
 }
-
-// ---------------------------------------------------------------------------
-// submitAuthAction
-// ---------------------------------------------------------------------------
 
 describe('submitAuthAction', () => {
 	test('R2: calls setAuthState exactly once with the input unchanged, and resolves to the same object', async () => {
@@ -474,10 +466,6 @@ describe('submitAuthAction', () => {
 		okta.stop();
 	});
 });
-
-// ---------------------------------------------------------------------------
-// The built-in components submit only through submitAuthAction
-// ---------------------------------------------------------------------------
 
 describe('built-in components use submitAuthAction (R11–R14)', () => {
 	test('R11: Authenticator form submit (click) — one RPC, one broadcast, signed-in view', async () => {
@@ -819,10 +807,6 @@ describe('built-in components use submitAuthAction (R11–R14)', () => {
 		assert.ok(testId(b, 'authenticator-signed-in'));
 	});
 });
-
-// ---------------------------------------------------------------------------
-// The store
-// ---------------------------------------------------------------------------
 
 describe('subscribeAuthState / getAuthStateSnapshot', () => {
 	test('S2: the snapshot is a pure read — null when cold, no network call', async () => {

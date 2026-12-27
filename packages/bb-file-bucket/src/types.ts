@@ -7,8 +7,6 @@
  */
 import type { ChildLogger } from '@aws-cdk-blocks/bb-logger';
 
-// ── Constructor options ─────────────────────────────────────────────────────
-
 export interface FileBucketOptions {
 	/**
 	 * Enable object versioning. Default: true. Pass `false` to opt out.
@@ -261,8 +259,6 @@ export interface FileBucketOptions {
 	logger?: ChildLogger;
 }
 
-// ── Method options ──────────────────────────────────────────────────────────
-
 export interface PutOptions {
 	/**
 	 * MIME type of the file (e.g., `image/png`). Default: `application/octet-stream`.
@@ -353,8 +349,6 @@ export interface ScanOptions {
 	prefix?: string;
 }
 
-// ── Versioning options (extend base options with versionId) ─────────────────
-
 /** Options for get on versioned buckets. */
 export interface VersionedGetOptions {
 	/** Retrieve a specific version. Omit to get the latest. */
@@ -372,8 +366,6 @@ export interface VersionedGetUrlOptions extends GetUrlOptions {
 	/** Generate URL for a specific version. */
 	versionId?: string;
 }
-
-// ── Conditional type helpers ────────────────────────────────────────────────
 
 /**
  * Resolves the get options type based on whether versioning is enabled.
@@ -403,8 +395,6 @@ export type DeleteOptionsFor<O extends FileBucketOptions> =
  */
 export type GetUrlOptionsFor<O extends FileBucketOptions> =
 	O extends { versioned: false } ? GetUrlOptions : VersionedGetUrlOptions;
-
-// ── Return types ────────────────────────────────────────────────────────────
 
 export interface FileContent {
 	/** The file body as a Buffer. */
@@ -437,8 +427,6 @@ export interface FileVersionInfo {
 	/** Whether this is the current (latest) version. */
 	isCurrent: boolean;
 }
-
-// ── Infrastructure types ────────────────────────────────────────────────────
 
 export interface CorsRule {
 	allowedOrigins: string[];
@@ -486,8 +474,6 @@ export interface ObjectLockOptions {
 	retentionDays: number;
 }
 
-// ── Client handle types (hydrated by middleware) ────────────────────────────
-
 /** Client-side download handle. Works server-side and serializes via toJSON() for the wire. */
 export interface FileDownloadClient {
 	/** Download the file as a Blob (server) or via fetch (client). */
@@ -507,8 +493,6 @@ export interface FileUploadClient {
 	/** @internal Transferable serialization — called automatically by JSON.stringify(). */
 	toJSON(): FileUploadDescriptor;
 }
-
-// ── Wire descriptor types ───────────────────────────────────────────────────
 
 export interface FileDownloadDescriptor {
 	readonly __blocks: 'file-bucket/download';

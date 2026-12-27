@@ -10,10 +10,7 @@ import XCTest
 
 final class RealtimeChannelTests: XCTestCase {
 
-    // Server frame parsing. The AWS server sends the payload under `data`; the
-    // mock sends `payload`. Reading only `payload` drops every AWS message, so
-    // subscribe worked against the mock and silently received nothing from a
-    // deployed backend.
+    // Server frame parsing. The AWS server sends the payload under `data`; the mock sends `payload`.
 
     private func decoded(_ data: Data?) -> [String: Int]? {
         guard let data else { return nil }

@@ -57,10 +57,6 @@ function pageId(html: string): string | null {
   return m ? m[1].trim() : null;
 }
 
-// ════════════════════════════════════════════════════════════════
-// Multi-page routing — the core of this suite
-// ════════════════════════════════════════════════════════════════
-
 test.describe('Astro static multi-page — routing', () => {
   // M1.2 / AS1.1 — the catch-all on a static site serves the home page's
   // own index.html, and the home page is distinct.
@@ -142,10 +138,6 @@ test.describe('Astro static multi-page — routing', () => {
     }
   });
 });
-
-// ════════════════════════════════════════════════════════════════
-// Error pages (M7) — BUILT-IN default 404 (no custom 404.astro)
-// ════════════════════════════════════════════════════════════════
 
 test.describe('Astro static multi-page — built-in default 404', () => {
   // M7 (default-404 variant) — with no framework-emitted or user 404, an

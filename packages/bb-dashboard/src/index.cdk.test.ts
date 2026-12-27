@@ -325,11 +325,6 @@ describe('several Dashboards in one app (synth)', () => {
 	});
 });
 
-// ── defaults.permissionsBoundary guard ───────────────────────────────────────
-// Every AWS::IAM::Role in every synthesized template (custom-resource provider
-// roles and any other stack or helper stack's roles included) must carry the
-// configured boundary and be listed in the synth-time IAM report.
-
 describe('Dashboard under defaults.permissionsBoundary', () => {
 	test('every role in the stack carries the boundary and is in blocks-iam.json', async () => {
 		const outdir = mkdtempSync(join(tmpdir(), 'dashboard-boundary-'));

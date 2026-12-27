@@ -173,7 +173,6 @@ public struct SwiftCodeGenerator {
         warnings += entryPoint.warnings
         warnings += specWarnings(for: model)
 
-        // Generate one class per namespace
         for (namespace, names) in zip(model.apiNamespaces, entryPoint.names) {
             let nsName = names.className
             let memberNames = classMemberNames[namespace.name] ?? apiClassMemberNames(namespace)
@@ -201,7 +200,6 @@ public struct SwiftCodeGenerator {
                 )
             }
 
-            // Emit nested types as operation enums inside the class
             for operation in namespace.operations where operation.declaresNestedTypes || oidcProviderEnum(operation) != nil {
                 apiLines.append("")
                 emitOperationEnum(
@@ -227,9 +225,6 @@ public struct SwiftCodeGenerator {
 
         emitServers(model.servers, lines: &apiLines)
 
-        // `JSONValue` (an `unknown` value), the transferable types (a model can hold a channel, a file
-        // handle or an OIDC client) and `CodegenError` (a constrained model's init throws it) live in BlocksRuntime,
-        // which Models.swift otherwise doesn't need: import it when Models.swift names any runtime type.
         let runtimeTypes = #"\b("# + Self.blocksRuntimeTypeNames.sorted().joined(separator: "|") + #")\b"#
         if modelLines.contains(where: { $0.range(of: runtimeTypes, options: .regularExpression) != nil }) {
             modelLines.insert("import BlocksRuntime", at: 1)
@@ -460,7 +455,6 @@ public struct SwiftCodeGenerator {
         }
         lines.append("\(indent)}")
 
-        // Emit children
         if !sharedTopLevel {
             for child in children {
                 emitNestedTypeNode(child, indent: indent + "    ", lines: &lines)
@@ -784,7 +778,6 @@ public struct SwiftCodeGenerator {
             // the variant name is already a known type (because the spec
             // referenced an existing component schema for that variant), we
             // reuse that type directly instead of synthesizing a new one.
-            // Without a discriminator the arms are tried in turn, so their types are closed.
             openEnums.with(open: openEnums.isOpen && discriminator != nil) {
                 for variant in variants {
                     // A variant needs a synthesized struct when it has fields,
@@ -815,8 +808,6 @@ public struct SwiftCodeGenerator {
                         lines: &lines
                     )
                 }
-                // A value arm's own types (the element of `[{…}]`) are declared beside the enum, like the variant
-                // structs.
                 for variant in variants {
                     guard let valueType = variant.valueType else { continue }
                     emitDependentTypes(valueType, emitted: &emitted, lines: &lines)
@@ -1037,7 +1028,6 @@ public struct SwiftCodeGenerator {
         fields: [ResolvedField], additionalPropertiesType: ResolvedType, excludedKeys: [String] = []
     ) -> [String] {
         var body: [String] = []
-        // Memberwise init so customers can construct values directly.
         body.append("")
         body.append("    public init(\(memberwiseInitParams(fields: fields, additionalPropertiesType: additionalPropertiesType))) {")
         for field in fields {
@@ -1067,7 +1057,6 @@ public struct SwiftCodeGenerator {
         }
         body.append("    ]")
         body.append("")
-        // encode
         body.append("    public func encode(to encoder: Encoder) throws {")
         body.append("        var c = encoder.container(keyedBy: DynamicKey.self)")
         for field in fields {
@@ -1083,7 +1072,6 @@ public struct SwiftCodeGenerator {
         body.append("            try c.encode(v, forKey: DynamicKey(stringValue: k)!)")
         body.append("        }")
         body.append("    }")
-        // decode
         let valueType = swiftTypeNameNoEmit(additionalPropertiesType)
         body.append("")
         body.append("    public init(from decoder: Decoder) throws {")
@@ -1403,7 +1391,6 @@ public struct SwiftCodeGenerator {
         )
         let client = names.client
 
-        // Build parameter list
         var paramList: [String] = []
         for (index, param) in operation.parameters.enumerated() {
             let swType = qualifiedSwiftTypeName(param.type, qualifiedNames: qualifiedNames)
@@ -1435,7 +1422,6 @@ public struct SwiftCodeGenerator {
         lines.append("    /// Calls `\(docName)`.")
         lines.append("    public func \(funcName)(\(paramStr)) async throws -> \(returnType) {")
 
-        // Build request
         lines.append(contentsOf: requestLines(operation, names: names, methodLiteral: methodLiteral))
 
         // Execute and deserialize. A `Void` method has no result to read, so it discards it: an unused `let`
@@ -1452,7 +1438,6 @@ public struct SwiftCodeGenerator {
             ? "guard let \(result) else { return nil }"
             : "guard let \(result) else { throw \(runtimePrefix)TransportError(message: \"Unexpected null result for \(methodLiteral)\") }"
         if isTransferable {
-            // Hydrate transferable from the raw JSON descriptor
             if let transferable {
                 lines.append(contentsOf: transferableResultLines(
                     transferable.type, operation: operation, names: names, messageType: messageType,
@@ -1638,7 +1623,6 @@ private extension SwiftCodeGenerator {
                 embeddedUnion: embeddedUnion, children: node.children, indent: indent, lines: &lines
             )
         case .union(_, let variants, let discriminator):
-            // Without a discriminator the arms are tried in turn, so their types are closed.
             openEnums.with(open: openEnums.isOpen && discriminator != nil) {
                 for variant in variants {
                     guard !variant.fields.isEmpty
@@ -1652,8 +1636,6 @@ private extension SwiftCodeGenerator {
                         indent: indent, lines: &lines
                     )
                 }
-                // A value arm's own types (the element of `[{…}]`, an enum arm's enum) are declared beside the enum,
-                // like the variant structs.
                 for variant in variants where variant.valueType != nil {
                     for node in valueArmTypes(variant) {
                         emitValueArmType(node) { emitSchemaNestedType(node, indent: indent, lines: &lines) }

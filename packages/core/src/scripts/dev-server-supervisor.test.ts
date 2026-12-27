@@ -76,7 +76,6 @@ async function staysOpen(port: number, windowMs: number): Promise<boolean> {
   return true;
 }
 
-// ── evaluateFrontendRespawn ────────────────────────────────────────────────
 describe('evaluateFrontendRespawn — bounded auto-respawn policy', () => {
   it('allows the first restart with the base backoff', () => {
     const now = 1_000_000;
@@ -136,7 +135,6 @@ describe('evaluateFrontendRespawn — bounded auto-respawn policy', () => {
   });
 });
 
-// ── killFrontendTree (unit, injected spies) ─────────────────────────────────
 describe('killFrontendTree — signal routing', () => {
   function makeChild(pid: number | undefined) {
     const calls: Array<NodeJS.Signals | number | undefined> = [];
@@ -200,7 +198,6 @@ describe('killFrontendTree — signal routing', () => {
   });
 });
 
-// ── windowsTreeKill (unit, injected runner) ─────────────────────────────────
 describe('windowsTreeKill — taskkill tree-kill command', () => {
   it('invokes `taskkill /T /F /PID <pid>` and reports success', () => {
     const runs: Array<[string, readonly string[]]> = [];
@@ -235,7 +232,6 @@ describe('windowsTreeKill — taskkill tree-kill command', () => {
   });
 });
 
-// ── isProcessGroupAlive (unit, injected kill + platform) ────────────────────
 // Scopes the post-exit group SIGKILL: a `-pid` signal is only PID-reuse-safe
 // while a group member is still alive, so terminateProcessTree probes here and
 // skips the reap once the group has drained.
@@ -266,7 +262,6 @@ describe('isProcessGroupAlive — group-liveness probe (signal 0)', () => {
   });
 });
 
-// ── waitForProcessGroupExit (unit, injected probe + sleep) ──────────────────
 // The frontend's shell or `npx` can exit before the dev server under it, so the
 // dev server waits for the whole group before it exits itself.
 describe('waitForProcessGroupExit — bounded wait for a group to drain', () => {
@@ -492,7 +487,6 @@ describe('group SIGTERM reaches a nested node child and runs its SIGTERM handler
     });
 });
 
-// ── shouldCreditFrontendReady (unit) ────────────────────────────────────────
 // Guards the restart-budget reset: a liveness-only port probe must not credit a
 // foreign listener, or the maxRestarts cap is neutralized and Vite hot-loops.
 describe('shouldCreditFrontendReady — credit only our own live child', () => {
@@ -521,7 +515,6 @@ describe('shouldCreditFrontendReady — credit only our own live child', () => {
   });
 });
 
-// ── terminateProcessTree (unit, injected killTree + sleep) ──────────────────
 // The shared SIGTERM->SIGKILL escalation used by both the dev server and the
 // sandbox entrypoint. Dependencies are injected so the policy is exercised
 // without spawning real processes or real timers.

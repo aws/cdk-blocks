@@ -13,10 +13,6 @@
  * identity comparison.
  */
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Constants
-// ─────────────────────────────────────────────────────────────────────────────
-
 /** The env var that must be exactly `'1'` before the harness touches AWS. */
 export const OPT_IN_ENV = 'BLOCKS_UPGRADE_E2E';
 
@@ -108,10 +104,6 @@ export const AUTH_POOL_GUARD_TYPE = 'Custom::BlocksAuthPoolGuard';
 
 /** Suffix used by the dry-run (it never deploys, so it needs no uniqueness). */
 export const DRY_RUN_SUFFIX = 'upgrade-dryrun';
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Arguments and environment
-// ─────────────────────────────────────────────────────────────────────────────
 
 export type HarnessMode = 'dry-run' | 'real';
 
@@ -309,10 +301,6 @@ export function offlineEnv(env: Readonly<Record<string, string | undefined>>): R
 	out.CDK_DISABLE_CLI_TELEMETRY = 'true';
 	return out;
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// CloudFormation templates — continuity comparator
-// ─────────────────────────────────────────────────────────────────────────────
 
 export interface CfnResource {
 	Type: string;
@@ -759,10 +747,6 @@ export function stableStringify(value: unknown): string {
 	return JSON.stringify(value) ?? 'null';
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// `cdk diff` — replacement parser
-// ─────────────────────────────────────────────────────────────────────────────
-
 export type DiffAction = 'add' | 'remove' | 'update' | 'import' | 'unknown';
 export type DiffImpact = 'replace' | 'may-replace' | 'destroy' | 'orphan' | 'import' | 'none';
 
@@ -917,10 +901,6 @@ export function sessionStoreDiffErrors(
 	return out;
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Stack status and stack events
-// ─────────────────────────────────────────────────────────────────────────────
-
 /** The subset of a CloudFormation `StackEvent` the parser reads. */
 export interface StackEventLike {
 	EventId?: string;
@@ -1038,10 +1018,6 @@ export function formatUpdateFailureReport(report: UpdateFailureReport, stackName
 	return lines.join('\n');
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Deployed identity — the step-5 comparison
-// ─────────────────────────────────────────────────────────────────────────────
-
 /**
  * What the harness reads of the deployed auth block: the physical ids CloudFormation reports
  * (`ListStackResources`), plus the secret's parameter name from the template. Nothing here needs a
@@ -1128,10 +1104,6 @@ export const HARNESS_AWS_ACTIONS: readonly string[] = [
 
 /** Actions IAM does not authorize: Cognito's public client API, and the caller-identity lookup. */
 export const UNAUTHENTICATED_AWS_ACTIONS: readonly string[] = ['cognito-idp:InitiateAuth', 'sts:GetCallerIdentity'];
-
-// ─────────────────────────────────────────────────────────────────────────────
-// HTTP: JSON-RPC and the session cookie
-// ─────────────────────────────────────────────────────────────────────────────
 
 /** A JSON-RPC 2.0 request body for `<namespace>.<method>(...args)`. */
 export function encodeRpcRequest(namespace: string, method: string, args: readonly unknown[], id = 1): string {

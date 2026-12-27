@@ -34,8 +34,6 @@ export type {
 	SecretVersionInfo,
 } from './types.js';
 
-// ── Helpers ─────────────────────────────────────────────────────────────────
-
 // Secrets share the same local store as AppSetting — `.cdk-blocks/local/data/settings.json`,
 // a flat `{ key: value }` map at the project root — so the `/cdk-blocks/settings`
 // route surfaces settings AND secrets in one place, locally and when deployed.
@@ -157,8 +155,6 @@ function generateMockValue(): string {
 // once per process so developers never mistake it for a secure store — real
 // credentials must never be used in local development.
 let plaintextWarningLogged = false;
-
-// ── Secret (mock) ─────────────────────────────────────────────────────────
 
 /** @internal Implementation backing the public {@link Secret} constructor. */
 class SecretImpl<T = string> extends Scope {

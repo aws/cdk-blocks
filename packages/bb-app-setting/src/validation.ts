@@ -5,15 +5,8 @@ import { blocksError as prefixedBlocksError, brandBlocksError } from '@aws-cdk-b
 import { AppSettingErrors } from './errors.js';
 import type { InternalAppSettingOptions } from './types.js';
 
-// The index.aws.ts / index.mock.ts error paths use core's prefixing
-// `blocksError` (message becomes `${name}: ${message}`). This helper stays
-// local and deliberately leaves the message UNPREFIXED: these checks moved out
-// of the CDK constructor, which threw a plain message, so keeping it unprefixed
-// preserves the exact pre-refactor CDK synth error text.
-//
-// NOTE: do not re-prefix this one or route it through core's `blocksError` —
-// adding the `${name}: ` prefix would change the CDK synth text that existing
-// behavior pins.
+// Unprefixed on purpose: this is the shipped CDK synth error text. Do not route it through
+// core's `blocksError`, which prepends `${name}: `.
 function blocksError(name: string, message: string): Error {
 	const err = new Error(message);
 	err.name = name;

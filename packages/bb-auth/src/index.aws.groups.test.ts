@@ -5,11 +5,8 @@
  * AWS runtime — live-group authorization (`requireRole`, #583) and attribute
  * filtering, against a spied Cognito client (no network).
  *
- * Ported from `bb-auth-cognito/src/index.aws.groups.test.ts`. Where an
- * expectation differs it says why, inline (`Auth:`). Renames: `groups` →
- * `users.groups`, `userAttributes` → `users.attributes`. The attribute
- * read/write and admin tests were `todo` until the engine implemented those
- * members. Harness: `test-support/aws-harness.ts`.
+ * Where an expectation differs from `AuthCognito`'s, an inline `Auth:` comment
+ * says why. Harness: `test-support/aws-harness.ts`.
  */
 
 import assert from 'node:assert';
@@ -189,11 +186,9 @@ describe('AWS requireRole — live group reads', () => {
 		await assert.rejects(
 			() => b.request((ctx) => h.auth.requireRole(ctx, 'admins')),
 			(e: Error & { status?: number }) => {
-				// Auth: the generic InternalError message (`userPoolNotProvisioned`,
-				// detail in the log) — AuthCognito said 'Cognito user pool not configured'.
 				assert.strictEqual(e.message, INTERNAL_ERROR_MESSAGE);
 				assert.strictEqual(e.name, AuthErrors.InternalError);
-				// A server misconfiguration stays a 500 (was re-wrapped into a 400).
+				// A server misconfiguration (`userPoolNotProvisioned`, detail in the log) stays a 500.
 				assert.strictEqual(e.status, 500);
 				return true;
 			},
@@ -231,7 +226,6 @@ describe('AWS attribute filtering', () => {
 			userSub: 'sub-alice',
 			groups: ['admins'],
 			attributes: { email: 'alice@example.com', 'custom:department': 'eng' },
-			// Auth: `AuthenticatedUser` adds `signInProvider`.
 			signInProvider: 'password',
 		});
 	});

@@ -2,11 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * `GET /cdk-blocks/settings` with no BB_SETTINGS_GROUP_URL used to shell out to
- * open an editor and echo the working directory in the page — and the built-in
- * routes are registered by the deployed Lambda too, so an anonymous GET could
- * trigger a process spawn there. Opening an editor is now opt-in by the dev
- * server only, and the deployed page never discloses a filesystem path.
+ * The deployed Lambda registers the built-in routes too, so an anonymous GET of
+ * `/cdk-blocks/settings` must never spawn a process or disclose a filesystem path:
+ * only the local dev server may open an editor.
  */
 import { describe, it, beforeEach } from 'node:test';
 import assert from 'node:assert';

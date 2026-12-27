@@ -6,9 +6,7 @@ import { api, oidcAuthApi } from 'cdk-blocks';
 
 const w = window as any;
 
-// ============================================================================
 // Helpers
-// ============================================================================
 
 function show(id: string, text: string, ok = true) {
   const el = document.getElementById(id);
@@ -52,9 +50,7 @@ async function run(id: string, fn: () => Promise<unknown>) {
   }
 }
 
-// ============================================================================
 // KVStore
-// ============================================================================
 
 w.kvPut = () => {
   const key = (document.getElementById('kv-key') as HTMLInputElement).value;
@@ -72,9 +68,7 @@ w.kvDelete = () => {
   run('kv-result', () => api.kvDelete(key));
 };
 
-// ============================================================================
 // KVStore with a declared key (documents)
-// ============================================================================
 
 w.dtPut = () => {
   const pk = (document.getElementById('dt-pk') as HTMLInputElement).value;
@@ -102,23 +96,17 @@ w.dtDelete = () => {
   run('dt-result', () => api.tableDelete({ pk, sk }));
 };
 
-// ============================================================================
 // API Context
-// ============================================================================
 
 w.echoHeaders = () => run('ctx-result', () => api.echoHeaders());
 w.echoData = () => run('ctx-result', () => api.echoData({ test: true, n: 42, arr: [1, 2] }));
 w.testError = () => run('ctx-result', () => api.throwError('intentional test error'));
 
-// ============================================================================
 // Auth
-// ============================================================================
 
 w.authRequired = () => run('auth-result', () => api.authRequired());
 
-// ============================================================================
 // Auth — OIDC (server-initiated sign-in against the stub IdP)
-// ============================================================================
 //
 // Each federated provider is a `signIn:<id>` action in the auth state, and the
 // action carries the sign-in URL. The backend handles the IdP callback, sets
@@ -141,9 +129,7 @@ w.oidcGetUser = () => run('oidc-result', () => api.oidcGetCurrentUser());
 
 w.oidcSignOut = () => run('oidc-result', () => api.oidcSignOut());
 
-// ============================================================================
 // AsyncJob
-// ============================================================================
 
 w.jobSubmit = () => {
   const key = (document.getElementById('job-key') as HTMLInputElement).value;
@@ -197,9 +183,7 @@ w.jobSubmitInvalid = () => {
   run('job-validated-result', () => api.asyncJobSubmitValidated('not-an-email', 'Subject', 'Body'));
 };
 
-// ============================================================================
 // Realtime Cursors
-// ============================================================================
 
 const userId = crypto.randomUUID().slice(0, 8);
 const COLORS = ['#ff6b6b', '#4ecdc4', '#45b7d1', '#f9ca24', '#6c5ce7', '#a29bfe', '#fd79a8', '#00b894'];
@@ -280,9 +264,7 @@ try {
 
 console.log('[Comprehensive Test App] Loaded — all Building Blocks wired up');
 
-// ============================================================================
 // Agent Chat
-// ============================================================================
 
 import { createChat, realtimeTransport } from '@aws-cdk-blocks/bb-agent/client';
 

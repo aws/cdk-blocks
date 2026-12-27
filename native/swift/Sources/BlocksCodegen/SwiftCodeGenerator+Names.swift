@@ -288,9 +288,6 @@ extension SwiftCodeGenerator {
             let reqElems = names.values[0 ... lastRequiredIdx].joined(separator: ", ")
             lines.append("        var \(params): [any Encodable] = [\(reqElems)]")
         }
-        // Append optional params in order, stopping at the first nil from the end
-        // We must append in order (can't skip a middle one), so append all non-nil
-        // trailing params up to the last non-nil one.
         let trailing = Array(names.values[(lastRequiredIdx + 1)...])
         for (offset, safe) in trailing.enumerated() {
             let later = trailing[(offset + 1)...]

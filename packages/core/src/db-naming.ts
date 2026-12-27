@@ -10,12 +10,9 @@
  * deployment's stack name), so two CDK Blocks apps in the same account + region +
  * stage get distinct names and cannot overwrite each other's credentials.
  *
- * One call site computes the name: the sandbox cleanup (`deleteSandboxSecrets`
- * in `scripts/ensure-secrets.ts`). It passes the result of
- * `getStackName({ sandbox: true, projectRoot })` into this function. The
- * `Database` block derives the same string for the default connection name
- * (`/<stackName>-<name>` with the name `db-url`), and `npm run db -- connect
- * --stage` writes it. The runtime Lambda does not call this function.
+ * The sandbox cleanup (`scripts/ensure-secrets.ts`) passes it `getStackName({ sandbox:
+ * true, projectRoot })`; `bb-database` calls it as `connectionParameterName` from its
+ * CDK layer, its CLI (`npm run db -- connect --stage`) and its Lambda runtime.
  */
 
 /**

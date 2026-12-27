@@ -25,7 +25,6 @@ struct TodoSectionView: View {
                         .foregroundStyle(.secondary)
                 }
             } else {
-                // Add todo
                 Section {
                     HStack {
                         TextField("New todo...", text: $newTitle)
@@ -49,7 +48,6 @@ struct TodoSectionView: View {
                     }
                 }
 
-                // Sort
                 Section {
                     Picker("Sort by", selection: $sortBy) {
                         Text("Todo ID").tag(Api.ListTodos.SortBy?.none)
@@ -63,7 +61,6 @@ struct TodoSectionView: View {
                     }
                 }
 
-                // Error
                 if let error {
                     Section {
                         Text(error)
@@ -72,7 +69,6 @@ struct TodoSectionView: View {
                     }
                 }
 
-                // Todo list
                 Section {
                     if isLoading {
                         ProgressView()
@@ -238,7 +234,6 @@ struct TodoRowView: View {
                     }
             }
 
-            // Priority picker
             Picker("Priority", selection: Binding(
                 get: { priorityInt },
                 set: { newVal in Task { await onChangePriority(newVal) } }
@@ -250,7 +245,6 @@ struct TodoRowView: View {
             .labelsHidden()
             .pickerStyle(.menu)
 
-            // Delete
             Button(role: .destructive) {
                 Task { await onDelete() }
             } label: {

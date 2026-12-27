@@ -22,8 +22,6 @@ function setText(id: string, text: string) { $(id).textContent = text; }
 let currentUsername = '';
 let pendingSignUpUsername = '';
 
-// ── View switching ──────────────────────────────────────────────────────────
-
 function showLanding() {
   show('view-landing');
   hide('view-dashboard');
@@ -41,8 +39,6 @@ function showDashboard(username: string) {
   loadNotes();
 }
 
-// ── Public stats ────────────────────────────────────────────────────────────
-
 async function loadPublicStats() {
   try {
     const stats = await api.getPublicStats();
@@ -51,8 +47,6 @@ async function loadPublicStats() {
     setText('stat-total', '0');
   }
 }
-
-// ── Auth flow ───────────────────────────────────────────────────────────────
 
 window.doSignUp = async () => {
   const username = ($('login-username') as HTMLInputElement).value.trim();
@@ -108,8 +102,6 @@ window.doLogout = async () => {
   currentUsername = '';
   showLanding();
 };
-
-// ── Notes CRUD ──────────────────────────────────────────────────────────────
 
 window.doCreateNote = async () => {
   const title = ($('note-title') as HTMLInputElement).value.trim();
@@ -175,8 +167,6 @@ function escapeHtml(str: string) {
 function escapeAttr(str: string) {
   return str.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/'/g, '&#39;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
-
-// ── Init ────────────────────────────────────────────────────────────────────
 
 async function init() {
   setText('app-status', 'Ready');

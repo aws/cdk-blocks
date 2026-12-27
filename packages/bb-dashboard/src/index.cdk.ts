@@ -103,17 +103,8 @@ export class Dashboard extends Scope {
 			// always, plus logs/traces per the compute's state and this dashboard's
 			// display toggles. Metrics are app-wide (rendered once per namespace,
 			// after the compute groups).
-			//
-			// TODO(multi-compute): the dashboard currently always covers EVERY compute
-			// in the app (`getComputes(this)`), which is complete today because there
-			// is exactly one (the default) compute and no customer surface to create
-			// more. When `Compute` becomes a public, customer-instantiable type, add a
-			// `computes?: Compute[]` option to `DashboardOptions` and resolve it here
-			// as `options.computes ?? getComputes(this)` — an explicit list restricts
-			// the dashboard to just those computes (in the given order); omitting it
-			// keeps the "cover every compute" default. It is left out of the public
-			// API until then so we don't leak the internal `Compute` type before a
-			// customer can construct one to pass.
+			// TODO(multi-compute): a `computes` option would resolve here as
+			// `options.computes ?? getComputes(this)`; it is undecided (DESIGN.md, D-DB-10).
 			const computes = getComputes(this);
 			const computeSections: ComputeDashboardSection[] = computes.map((compute) => {
 				const section = compute.dashboardSection(region);
@@ -135,11 +126,6 @@ export class Dashboard extends Scope {
 		});
 
 		this.url = dashboardConsoleUrl(Fn.ref('AWS::Region'), config.dashboardName);
-
-		// No config is passed to the runtime: the AWS runtime derives this same URL
-		// from its own dashboard name (the `dashboardName` option, else `fullId`) and
-		// the compute's AWS_REGION (else AWS_DEFAULT_REGION), so each of an app's dashboards (DESIGN.md) keeps
-		// its own URL at runtime as well as at synth.
 
 		// Register the redirect route so the Lambda handler dispatches it.
 		const routePath = options?.routePath;

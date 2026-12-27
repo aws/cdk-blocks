@@ -20,12 +20,10 @@
  *   `.cdk-blocks/local/data/<fullId>-session-store/store.json`).
  * - Keys are `AuthCognito`'s: 24 random bytes, base64url.
  * - A **pool session** (email + password, or any provider federated through
- *   Cognito) is stored exactly as `AuthCognito` stores it:
- *   `{ idToken, accessToken, refreshToken }` with **no discriminator**. A row
- *   `AuthCognito` wrote is therefore read as a pool session unchanged. Its user
- *   is decoded from the ID token, its validity is the access token's `exp`.
- *   `Auth` adds one optional field, `provider`, only for sessions that came
- *   through a hosted-UI federated provider; `AuthCognito` ignores it.
+ *   Cognito) holds `{ idToken, accessToken, refreshToken }`, as in `AuthCognito`,
+ *   with **no discriminator**. Its user is decoded from the ID token, its validity
+ *   is the access token's `exp`. `Auth` stamps `issuedAt` at sign-in, and adds
+ *   `provider` only for sessions that came through a hosted-UI federated provider.
  * - The stored row also has a numeric `version`, which is not part of the
  *   record: `1` for a new session, one more for each later write. A
  *   conditional write compares that field alone ({@link SessionStore.read}).

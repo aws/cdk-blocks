@@ -55,8 +55,6 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   main();
 }
 
-// ─── Modes ───────────────────────────────────────────────────────────────────
-
 function main() {
   const mode = process.argv.includes('--check') ? 'check' : 'write';
   const packages = getBlockPackages();
@@ -123,8 +121,6 @@ function runWrite(catalog, table) {
   console.log(`Synced ${catalog.length} blocks → packages/blocks/README.md catalog`);
 }
 
-// ─── Catalog ─────────────────────────────────────────────────────────────────
-
 function buildCatalog(pkgs) {
   const entries = pkgs.map((pkg) => {
     const readme = readFileSync(join(packagesDir, pkg, 'README.md'), 'utf-8');
@@ -147,8 +143,6 @@ export function escapeCell(value) {
   return (value || '').replace(/\\/g, '\\\\').replace(/\|/g, '\\|');
 }
 
-// ─── Marker helpers ──────────────────────────────────────────────────────────
-
 export function injectCatalog(readme, catalogTable) {
   const begin = readme.indexOf(BEGIN_MARKER);
   const end = readme.indexOf(END_MARKER);
@@ -169,8 +163,6 @@ export function extractBetweenMarkers(readme) {
   if (begin === -1 || end === -1 || end < begin) return null;
   return readme.slice(begin + BEGIN_MARKER.length, end);
 }
-
-// ─── README parsing ──────────────────────────────────────────────────────────
 
 export function extractBlurb(content) {
   const lines = content.split('\n');
@@ -195,8 +187,6 @@ export function extractServices(content) {
   const match = content.match(/^\*\*AWS services:\*\*[ \t]*(.+?)[ \t]*$/m);
   return match ? match[1] : '';
 }
-
-// ─── package.json parsing ────────────────────────────────────────────────────
 
 /**
  * The Keywords cell for a package.json `keywords` value: every keyword but the

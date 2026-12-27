@@ -50,22 +50,10 @@ import { type BootstrapVersionReader, type CdkBootstrapCheckOptions, cdkBootstra
  * and continues. The warning says whether an AWS Organizations policy explicitly
  * denied the request, without the error details.
  *
- * Before the deploy continues, the check prints the deployment target: the
- * credentials that CDK deploys with (a profile, environment access keys or
- * workload credentials) and the configured Region. With verified credentials it
- * also reads the account name and the AWS account plan, which are optional: any
- * failure only makes them unavailable. When the caller's role is the AWS-managed
- * role of the new AWS sign-up experience, it then links to the AWS Settings billing page, where those
- * accounts set their spend limit, and asks the user to check that the project
- * selected there is the deployment target. The Region is the configured one, not discovered.
- *
  * CDK deploys with access keys from the environment before `AWS_PROFILE`; only a
  * `profile` in `cdk.json` or `~/.cdk.json` overrides them. SDK clients do the
  * opposite when `AWS_PROFILE` is set, so the check passes those keys explicitly.
  * Otherwise it would verify and describe a different account from the deploy.
- *
- * With `checkBootstrap`, the verified credentials also check that CDK has been
- * bootstrapped in the account and Region; see `preflight-bootstrap.ts`.
  */
 
 /**

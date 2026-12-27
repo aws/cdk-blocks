@@ -38,17 +38,8 @@ import { OUTPUTS_FILE } from './deploy-outputs.js';
 // Prevent an inherited CDK telemetry opt-out from disabling enabled-path tests.
 delete process.env.CDK_DISABLE_CLI_TELEMETRY;
 
-/**
- * Return the value that follows `flag` in `args`, failing with a clear message
- * if the flag is absent. Reading `args[indexOf(flag) + 1]` directly silently
- * reads `args[0]` when the flag is missing (indexOf returns -1), which turns a
- * dropped flag into a confusing value mismatch instead of a "flag missing".
- *
- * NOTE: resolves only the FIRST occurrence of `flag`. `--context` legitimately
- * appears twice in this argv (projectRoot, then sandboxMode=true), so do not
- * use `valueAfter(args, '--context')` expecting the second value — it silently
- * returns the first. Assert repeated flags with `args.includes(...)` instead.
- */
+// The value after the FIRST `flag` in `args`; fails if it is absent. `--context` repeats in these
+// argvs: assert a repeated flag with `args.includes(...)`.
 function valueAfter(args: string[], flag: string): string {
   const i = args.indexOf(flag);
   assert.ok(i !== -1, `expected ${flag} in: ${args.join(' ')}`);

@@ -49,9 +49,6 @@ afterEach(() => {
 	server.close();
 });
 
-
-// ── CORS headers ────────────────────────────────────────────────────────────
-
 describe('file-server: CORS headers', () => {
 	test('OPTIONS preflight does NOT send Access-Control-Allow-Credentials', async () => {
 		// Reflecting an arbitrary Origin together with credentials:true is an
@@ -71,7 +68,6 @@ describe('file-server: CORS headers', () => {
 		assert.ok(res.headers.get('access-control-allow-methods'));
 	});
 });
-// ── Basic presigned URL round-trip ──────────────────────────────────────────
 
 describe('file-server: basic GET/PUT', () => {
 	test('PUT then GET via presigned URLs', async () => {
@@ -174,8 +170,6 @@ describe('file-server: basic GET/PUT', () => {
 		assert.strictEqual(res.status, 500, `Expected 500 for unregistered bucket, got ${res.status}`);
 	});
 });
-
-// ── Content-Type parity with S3 presigned PUT ───────────────────────────────
 
 describe('file-server: Content-Type signing parity', () => {
 	test('PUT with a Content-Type that differs from the signed value returns 403', async () => {
@@ -373,8 +367,6 @@ describe('file-server: Content-Disposition', () => {
 	});
 });
 
-// ── Path encoding/decoding ──────────────────────────────────────────────────
-
 describe('file-server: URL-encoded paths', () => {
 	test('GET with spaces in path (encoded as %20)', async () => {
 		const bucket = new FileBucket(scope, 'fs-enc1');
@@ -445,8 +437,6 @@ describe('file-server: URL-encoded paths', () => {
 		assert.strictEqual(file.body.toString(), 'uploaded with spaces');
 	});
 });
-
-// ── Versioning integration ──────────────────────────────────────────────────
 
 describe('file-server: versioning', () => {
 	test('current download serves the previous version after deleting the latest version', async () => {

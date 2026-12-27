@@ -39,8 +39,6 @@ function envKey(fullId: string, suffix: string): string {
 	return `BLOCKS_${fullId.toUpperCase().replace(ENV_SANITIZE, '_')}_${suffix}`;
 }
 
-// ── Chunking config builder ────────────────────────────────────────────────
-
 /**
  * Convert the CDK Blocks `ChunkingConfig` to the Bedrock `ChunkingConfigurationProperty`.
  * Maps strategy names and default values to the Bedrock-specific format.
@@ -85,8 +83,6 @@ function buildChunkingConfig(config?: ChunkingConfig): bedrock.CfnDataSource.Chu
 			};
 	}
 }
-
-// ── Sidecar metadata generation ────────────────────────────────────────────
 
 const SUPPORTED_DOC_EXTENSIONS = new Set([
 	'.md', '.txt', '.html', '.htm', '.csv', '.json',
@@ -165,8 +161,6 @@ function generateMetadataSidecars(sourceDir: string): string | undefined {
 
 	return tempDir;
 }
-
-// ── CDK KnowledgeBase ──────────────────────────────────────────────────────
 
 /**
  * CDK infrastructure for KnowledgeBase. Provisions all AWS resources needed
@@ -275,15 +269,8 @@ export class KnowledgeBase extends BuildingBlockScope {
 			},
 		});
 
-		// Mirror the data bucket's teardown behavior on the S3 Vectors L1
-		// resources. Unlike the L2 s3.Bucket — which defaults to RETAIN and can
-		// auto-empty via autoDeleteObjects — these CfnVectorBucket/CfnIndex
-		// resources rely solely on their CloudFormation DeletionPolicy (default:
-		// Delete). Without an explicit policy they'd be inconsistent with the
-		// data bucket on teardown. applyRemovalPolicy sets both DeletionPolicy
-		// and UpdateReplacePolicy. RETAIN by default (parity with the data
-		// bucket); DELETE only when a `removalPolicy:'destroy'` / sandbox
-		// teardown is requested, so the vector store is dropped alongside it.
+		// These L1 resources default to DeletionPolicy Delete, while the L2 data bucket defaults to RETAIN: set the
+		// policy explicitly so the vector store and the data bucket agree on teardown.
 		const vectorRemovalPolicy = destroy ? cdk.RemovalPolicy.DESTROY : cdk.RemovalPolicy.RETAIN;
 		vectorBucket.applyRemovalPolicy(vectorRemovalPolicy);
 		vectorIndex.applyRemovalPolicy(vectorRemovalPolicy);
@@ -397,10 +384,8 @@ export class KnowledgeBase extends BuildingBlockScope {
 			const resolvedSource = path.resolve(options.source);
 			const sources: s3deploy.ISource[] = [s3deploy.Source.asset(resolvedSource)];
 
-			// Generate .metadata.json sidecars for documents missing them.
-			// Sidecars go to a temp dir layered on top so customer-provided
-			// sidecars are never overwritten (BucketDeployment merges sources
-			// in order, but we already skip files that have a sidecar).
+			// BucketDeployment merges sources in order and the sidecars are layered on top, so generateMetadataSidecars
+			// must skip files that already have a sidecar, or it would overwrite the customer's.
 			const sidecarDir = generateMetadataSidecars(resolvedSource);
 			if (sidecarDir) {
 				sources.push(s3deploy.Source.asset(sidecarDir));
@@ -418,8 +403,7 @@ export class KnowledgeBase extends BuildingBlockScope {
 		// Ingestion runs asynchronously — no deploy-time wait.
 
 		// Stable physical resource ID: ingestion only re-triggers when KB or DataSource
-		// changes, not on every deploy. Use BucketDeployment's prune option to detect
-		// content changes if needed.
+		// changes, not on every deploy.
 		const stableIngestId = `${knowledgeBase.attrKnowledgeBaseId}-${dataSource.attrDataSourceId}-ingest`;
 		const startIngestion = new cr.AwsCustomResource(this, 'StartIngestion', {
 			onCreate: {

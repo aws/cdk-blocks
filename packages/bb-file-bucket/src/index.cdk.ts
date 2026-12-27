@@ -80,14 +80,8 @@ export class FileBucket<O extends FileBucketOptions = FileBucketOptions> extends
 			return;
 		}
 
-		// Resolve durability from the per-block option (a `'destroy'|'retain'`
-		// string, normalized to a CDK RemovalPolicy) falling back to the
-		// stack-wide `defaults`. This replaces the old `sandboxMode` context
-		// read — the sandbox posture now flows in through the chosen preset,
-		// exactly like bb-kv-store. Explicit `removalPolicy` from the customer
-		// still takes precedence. `autoDeleteObjects: true` is only valid paired
-		// with DESTROY (CDK validates this at construct time), so we derive the
-		// two from the same resolved policy.
+		// The per-block option wins over the stack-wide `defaults`. `autoDeleteObjects: true` is only valid paired with
+		// DESTROY (CDK validates this at construct time), so both derive from this one policy.
 		const removalPolicy =
 			options?.removalPolicy === 'destroy'
 				? RemovalPolicy.DESTROY
@@ -145,11 +139,7 @@ export class FileBucket<O extends FileBucketOptions = FileBucketOptions> extends
 					})
 					: undefined;
 
-		// Versioning stays on by default (secure default): a posture-driven
-		// `versioned` default would require a new `BlocksDefaults` field in
-		// core, which is out of scope for this change, so we keep the
-		// default-on and bound its cost with a noncurrent-version expiration
-		// below.
+		// Versioning is on by default (secure default); the noncurrent-version expiration below bounds its cost.
 		const versioned = options?.versioned ?? true;
 
 		// Opt-in server access logging: provision a dedicated, locked-down log

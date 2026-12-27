@@ -53,10 +53,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-          # Don't persist the token into .git/config. A dedicated "Configure git
-          # auth" step wires up the gh credential helper for the git operations
-          # that need it, so the token is neither stored on disk nor placed in a
-          # git command's argv.
           persist-credentials: false
 
       - name: Configure git auth
@@ -173,10 +169,8 @@ jobs:
           git checkout -b "$BRANCH"
           git add -A
           git commit -m "chore(swift): release ${VERSION}"
-          # Credentials come from the gh credential helper configured in
-          # "Configure git auth", so `origin` (which the checkout set to this
-          # repo) pushes without the token appearing in argv, and the
-          # remote-tracking ref that `gh pr create --head` relies on is written.
+          # Push through `origin`, not a tokenised URL: the token stays out of argv and
+          # the remote-tracking ref that `gh pr create --head` relies on is written.
           git push origin "$BRANCH"
 
           # The PR body is rendered by the tested script

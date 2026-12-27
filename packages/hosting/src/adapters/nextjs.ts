@@ -186,12 +186,7 @@ export const nextjsAdapter = (
       restoreBuildId?.();
     }
 
-    // Warn when the installed @opennextjs/aws is outside the version
-    // range these patches were tested against. We don't fail because
-    // the patcher itself already throws `UpstreamPatchPatternChangedError`
-    // on no-match — this warning gives a head's-up *before* the patcher
-    // fires, so users hitting a fresh OpenNext version know to expect a
-    // possible patch break and can pin back if needed.
+    // Must precede the patchers, so the version warning comes before their error.
     warnIfOpenNextOutOfRange(projectDir);
 
     // Patch OpenNext's bundled aws-lambda-streaming wrapper for API Gateway
@@ -201,11 +196,7 @@ export const nextjsAdapter = (
     // `aws-lambda` wrapper, so in both cases there is nothing to patch.
     if (targetCompute() !== 'web-function' && !httpApi) patchStreamingWrapperForApiGateway(openNextDir);
 
-    // Patch each edge bundle's process import banner for Lambda@Edge
-    // compatibility. See patchEdgeBundleForLambdaEdge for the mechanics, and
-    // the FRAMEWORK_EDGE_COMPUTE_RUNTIME doc comment in framework_runtime.ts
-    // for why this patch is runtime-independent (ES Module namespace exports
-    // are non-writable per spec — it is not a Node-version quirk).
+    // Runtime-independent: see FRAMEWORK_EDGE_COMPUTE_RUNTIME in framework_runtime.ts.
     patchEdgeBundlesForLambdaEdge(openNextDir);
 
     // Ship the CloudFront invalidation handler the generated config loads.
@@ -289,11 +280,9 @@ export const nextjsAdapter = (
   // works fine — flagging it would false-positive on legitimate apps.
   warnIfVercelCron(projectDir);
 
-  // 3.2 — Next-specific orphaned-data lifecycle. `_next/data/<id>/...`
-  // JSON files live OUTSIDE the build prefix and survive across
-  // builds; without an explicit rule the bucket accumulates them
-  // indefinitely. Previously hardcoded in storage_construct.ts; now
-  // declared by the adapter so non-Next deploys don't carry a
+  // `_next/data/<id>/...` JSON files live OUTSIDE the build prefix and survive
+  // across builds; without an explicit rule the bucket accumulates them
+  // indefinitely. Declared by the adapter so non-Next deploys don't carry a
   // dead-weight rule.
   manifest.lifecycle = [
     ...(manifest.lifecycle ?? []),
@@ -529,18 +518,17 @@ const applyNextImageConfig = (
  * setting. User-declared redirects from `liftSimpleRoutesManifest` are
  * already present and these are appended afterwards.
  *
- * No count cap: under KVS edge routing redirects are DATA (chunked `d{n}`
+ * No count cap here: under KVS edge routing redirects are DATA (chunked `d{n}`
  * KVS entries the viewer-request function reads at runtime), not literals
- * inlined into the function source — so the old 10 KB-CloudFront-Function
- * code limit no longer applies. The real bound is the KVS store/chunk budget
- * enforced centrally in `buildKvsEntries` (kvs_router.ts), which throws a
- * friendly `TooManyRoutesError` / `RouteTableTooLargeError` if a deploy's
- * tables genuinely exceed the safe per-request read budget.
+ * inlined into the function source. The bound is the KVS store/chunk budget
+ * enforced in `buildKvsEntries` (kvs_router.ts), which throws
+ * `TooManyRoutesError` / `RouteTableTooLargeError` if a deploy's tables exceed
+ * the safe per-request read budget.
  *
- * Sources read (P1.8 — previously only prerender-manifest):
+ * Sources read:
  *   - `.next/prerender-manifest.json#routes` — pages prerendered via
  *     `generateStaticParams` with known params, plus Pages Router
- *     `getStaticProps`. The original implementation only read this.
+ *     `getStaticProps`.
  *   - `.next/routes-manifest.json#staticRoutes[].page` — Pages Router
  *     pages with no dynamic segments (covers static pages even when
  *     they use `getServerSideProps`, where prerender-manifest is
@@ -646,8 +634,6 @@ const applyTrailingSlashRedirects = (
   const ts = emitTrailingSlashRedirects(Array.from(allPaths), mode);
   if (ts.length === 0) return;
   const existing = manifest.redirects ?? [];
-  // Append ALL trailing-slash redirects — no count cap. The KVS store/chunk
-  // budget in buildKvsEntries is the authoritative limit (see comment above).
   manifest.redirects = [...existing, ...ts];
 };
 
@@ -1016,17 +1002,9 @@ export const detectEdgeRoutes = (projectDir: string): EdgeRoute[] => {
 };
 
 /**
- * Strip JS line + block comments + string literals from source so a
- * subsequent token scan sees only executable code. Without this, a
- * `// TODO: switch to aws-apigw-v1` comment would falsely satisfy the
- * presence check, and a string like `const NOTE = 'aws-apigw-v1'` in
- * an unrelated context would too.
- *
- * We replace strings with empty quotes (preserving outer structure) so
- * the resulting source still parses for our anchored regex matches —
- * those expect to find the override values *inside* `'...'` or `"..."`.
- * Therefore we apply a *separate* pass that preserves only the relevant
- * key:value pairs (see `findOverride`).
+ * Strip JS line and block comments, so that a `// TODO: switch to aws-apigw-v1`
+ * comment can't satisfy the presence check. String literals are kept:
+ * `findOverride` matches the quoted override values.
  */
 const stripCommentsForScan = (source: string): string => {
   // Block comments first (greedy multi-line), then line comments. Order
@@ -1379,11 +1357,9 @@ const installGeneratedOpenNextConfig = (
   // `npm install`.)
   const imageBlock = profile.skipImageOptimization ? `\n  imageOptimization: {\n    install: false,\n  },` : '';
   // `minify: true` shrinks the SSR Lambda bundle ~30-50% (esbuild flags
-  // unminified bundles >5MB with a scary "⚠️" — the CDK Blocks bug-bash
-  // saw 34-35 MB and 19/20 testers thought the build was failing). The
-  // semantically-equivalent fix would be externalizing `@aws-sdk/*`
-  // (Lambda runtime ships AWS SDK v3), but OpenNext does not yet expose
-  // an `external` knob in its public config.
+  // unminified bundles >5MB). The semantically-equivalent fix would be
+  // externalizing `@aws-sdk/*` (Lambda runtime ships AWS SDK v3), but OpenNext
+  // does not expose an `external` knob in its public config.
   // Lambda Web Functions (compute.type: 'web-function') run the server as a
   // plain Node.js HTTP server: OpenNext's `node` wrapper/converter, emitted as
   // a container (`ecs`) origin so it maps to http-server compute. (The
@@ -1568,8 +1544,7 @@ export const bundleHasCdnInvalidation = (bundleDir: string): boolean => {
  *
  * Patterns are CloudFront cache-behavior patterns and require a leading
  * slash (per the SplittedFunctionOptions.patterns JSDoc in OpenNext:
- * "Cloudfront compatible patterns. i.e. /api/*"). The detection code
- * stores them slash-less for ergonomics, so we prepend here.
+ * "Cloudfront compatible patterns. i.e. /api/*"); `detectEdgeRoutes` adds it.
  *
  * Per OpenNext docs, `placement: 'global'` deploys to Lambda@Edge in
  * us-east-1 and replicates to CloudFront PoPs. The Lambda@Edge converter
@@ -1629,19 +1604,7 @@ ${entries}
  * Bump the upper bound once a new OpenNext version is verified (run
  * the integration deploy + the brittleness-gating tests against it).
  */
-// Exported so the X.1 cross-adapter version-pin test can reach it
-// without dynamic imports / scraping. Bump together with the actual
-// verification work.
-//
-// Verified against 3.10.x, 4.0.x AND 4.1.x: an OpenNext 4.0.3 integration deploy
-// (next-app-router) confirmed all four bundle patches still apply cleanly —
-// the streaming-wrapper (`setContentType` + br/gzip/deflate identity
-// branch), the edge-bundle process banner, the `fetchInternalImage` arity
-// insertion, and the SVG-status catch rewrite all matched the 4.0.x
-// minified shape, and the live app served optimized rasters (200 image/webp),
-// a fail-closed SVG (400), edge routes, and redirects with no regressions.
-// 4.1.14 passed the E2E Hosting (nextjs, nextjs-web-function) deploys of
-// test-apps/hosting-ssr.
+// Exported for version_pins.test.ts.
 // The two windows are called out explicitly (rather than a single
 // `>=3.10.0 <4.2.0`) because the intervening 3.11–3.x minors were never
 // exercised; each upper bound stays exclusive of the next unverified minor so
@@ -1854,7 +1817,7 @@ export const patchStreamingWrapperForApiGateway = (
     //   else { identity }
     // Neuter the br and deflate checks so a request that accepts gzip takes
     // the gzip branch and anything else takes the identity branch. The gzip
-    // check is left alone: the server must compress (see the doc comment).
+    // check is rewritten separately below.
     for (const algo of ['br', 'deflate']) {
       const re = new RegExp(`\\.includes\\("${algo}"\\)`, 'g');
       if (re.test(src)) {
@@ -2136,11 +2099,6 @@ export const patchImageOptimizerForNext16 = (
   const root = path.join(openNextDir, 'image-optimization-function');
   if (!fs.existsSync(root)) return; // image optimization disabled for this app
 
-  // Arity gate: the `void 0` insertion is ONLY correct for a Next.js whose
-  // `fetchInternalImage` takes 5 args. On a 4-arg Next the OpenNext call is
-  // already correct, so patching would corrupt it. The 5-arg signature
-  // arrived in patch releases (15.5.16, 16.2.5), not at a major, so read it
-  // from the installed `next` and fall back to the published boundaries.
   const nextVersion = projectDir ? detectNextVersion(projectDir) : undefined;
   const arity = projectDir ? detectFetchInternalImageArity(projectDir, nextVersion) : undefined;
   if (arity === 4) {
@@ -2152,9 +2110,6 @@ export const patchImageOptimizerForNext16 = (
     return;
   }
   if (arity === undefined) {
-    // Version unknown (e.g. a pre-built `.open-next/` with no resolvable
-    // `next` in scope). Default to patching, since Next 16 (5-arg) is the
-    // common case — log it so the build output explains the choice.
     process.stderr.write(
       `ℹ️  Could not detect the installed Next.js version; applying the ` +
         `fetchInternalImage arity patch (correct for Next ≥ 16, the common case).\n`,
@@ -2604,11 +2559,6 @@ const runNextBuild = (projectDir: string): void => {
  * A failed build names it in the error's resolution instead.
  */
 const runOpenNextBuild = (projectDir: string, configPath?: string): string | undefined => {
-  // Hosting declares `@opennextjs/aws` as an optional peer, so nothing
-  // installs it for the app. Without a local install, a bare
-  // `npx @opennextjs/aws` fetches the newest release — outside the verified
-  // range more often than not. Build with the verified fallback version
-  // instead, and say so.
   const installed = findInstalledOpenNext(projectDir);
   const openNextVersion = installed?.version ?? OPENNEXT_FALLBACK_VERSION;
   if (!installed) {
@@ -2630,45 +2580,16 @@ const runOpenNextBuild = (projectDir: string, configPath?: string): string | und
     : ['--yes', `@opennextjs/aws@${OPENNEXT_FALLBACK_VERSION}`, 'build'];
   if (configPath) args.push('--config-path', configPath);
 
-  // `@opennextjs/aws` refuses to build a Next.js major that has aged out of
-  // the Next.js team's 2-year support window: `checkNextVersionSupport` prints
-  // `Next.js version X is not supported by the Next.js team` and calls
-  // `process.exit(1)` unless `--dangerously-use-unsupported-next-version` is
-  // set. That window is a wall-clock deadline, so a deploy that worked
-  // yesterday starts hard-failing the day the major expires — with no change
-  // on the user's side. We'd rather let the deploy proceed (the app still runs
-  // fine; the policy is about upstream security patches) than break it on a
-  // date.
-  //
-  // We pass the flag UNCONDITIONALLY rather than mirror OpenNext's release-date
-  // table and decide ourselves (which we'd have to keep in sync). It is inert
-  // on a supported version — OpenNext only reads the flag inside its
-  // `if (!isSupported)` branch, so a supported build ignores it entirely — and
-  // on an unsupported version it downgrades OpenNext's `exit(1)` to a
-  // `logger.warn` ("Continuing build due to … flag") and continues. OpenNext's
-  // own `isNextVersionSupported` stays the single source of truth for the
-  // supported/unsupported decision, and its warning is the one the user sees.
-  //
-  // The explicit `'true'` value is REQUIRED, not cosmetic: OpenNext's CLI
-  // `parseArgs` only records a `--flag` when a following non-`-` token exists
-  // (otherwise it stores `undefined`), and `build()` then applies the override
-  // only when the value `!== undefined`. A bare trailing `--flag` would parse
-  // as `undefined` and the override would silently NOT apply, so the value
-  // token is what makes it take effect.
+  // `@opennextjs/aws` exits with an error for a Next.js major past the Next.js
+  // team's support window. That is a wall-clock deadline, so without this flag a
+  // deploy would start failing with no change in the app. Passed unconditionally:
+  // OpenNext reads it only for an unsupported version, where it warns and continues.
+  // The explicit `'true'` is required: OpenNext ignores a flag without a value.
   args.push('--dangerously-use-unsupported-next-version', 'true');
 
   process.stderr.write(
     `\u{1F528} Running OpenNext build: npx ${args.join(' ')}\n`,
   );
-  // OpenNext emits a stderr line that reads as a fatal error during this
-  // build:
-  //   ERROR Wrapper aws-lambda-streaming and converter aws-apigw-v1 are not compatible.
-  //   For the wrapper aws-lambda-streaming you should only use the following converters: aws-apigw-v2.
-  // It is not fatal — the hosting stack fronts the SSR Lambda with API Gateway
-  // v1 (REST API) for `response-streaming-invocations`, and the bundle is
-  // patched after this build finishes (see `patchStreamingWrapperForApiGateway`).
-  // Pre-announce so users running `ampx deploy` for the first time don't think
-  // OpenNext failed.
   process.stderr.write(
     `\u{2139}\u{FE0F}  OpenNext may print "Wrapper aws-lambda-streaming and converter aws-apigw-v1 are not compatible" — this is expected. The hosting stack fronts the SSR Lambda with API Gateway v1 (REST API) and patches the bundled streaming wrapper after the build.\n`,
   );

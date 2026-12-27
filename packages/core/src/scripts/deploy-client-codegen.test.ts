@@ -11,17 +11,8 @@ import { after, before, describe, it } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 /**
- * Regression test: `deploy()` (production mode) never exited after a successful
- * deploy. Its client-generation step imported the app IN-PROCESS under default
- * conditions, which loads every Building Block's local MOCK layer — and mocks
- * own long-lived, ref'd handles (e.g. the PGlite engine behind `Database`
- * re-arms an emulated `setitimer`; `CronJob` fires on schedule). Those kept the
- * deploy CLI's event loop alive forever, so a caller blocked on it never resumed.
- *
- * The fixture app imports a fake Building Block whose mock layer starts a
- * ref'd interval (a stand-in for any mock runtime). Its aws-runtime layer holds
- * a ref'd handle too, so the client-generation worker must also exit on its own. The step runs in a child process; a hang shows up as a
- * timeout instead of hanging this suite.
+ * The step runs in a child process, so a handle that keeps the deploy CLI alive (see
+ * `generateDeployClient`) shows up as a timeout instead of hanging this suite.
  */
 
 const distScripts = dirname(fileURLToPath(import.meta.url));

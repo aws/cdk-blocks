@@ -147,10 +147,7 @@ test.describe('Notes Manager — SPA Hosting', () => {
     // The deployed run provisions its user instead of signing up (Cognito emails
     // the code and the mock-only hook never runs), so there is no code to read.
     test.skip(ENV === 'sandbox', 'no delivered code on AWS: test 4 provisions the user');
-    // Pins the contract this fix introduces: the delivered-code read is scoped
-    // to the username, so a code is never returned for a user who never signed
-    // up, and the record returned belongs to the user asked for. Called over
-    // JSON-RPC directly — testUser signed up in the previous serial test.
+    // Called over JSON-RPC directly — testUser signed up in the previous serial test.
     const rpc = async (method: string, args: unknown[]) => {
       const resp = await request.post(`${hostingUrl}/cdk-blocks/api`, {
         headers: { 'Content-Type': 'application/json' },

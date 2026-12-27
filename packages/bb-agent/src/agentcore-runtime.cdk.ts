@@ -64,12 +64,6 @@ export class AgentCoreRuntime extends Scope {
 		const stack = cdk.Stack.of(this);
 		const root = getBlocksRoot(this);
 
-		// Run the loop AS the shared CDK Blocks execution role (`role: this.executionRole`) — the same
-		// role the Lambda handler runs as. Because every Building Block grants its runtime permissions
-		// to this role (a tool that uses KVStore/tables/etc. grants there too), the AgentCore
-		// container inherits them all automatically — no bespoke, under-granted role, and no need to
-		// mirror each BB's grants. One shared role that any compute can assume keeps this a drop-in
-		// for a future per-BB compute abstraction.
 		const role = this.executionRole;
 
 		// Add the agent's shared-role trust + grants ONCE per backend root. Every agent instance would
@@ -89,10 +83,6 @@ export class AgentCoreRuntime extends Scope {
 		const SHARED_GRANTS_KEY = Symbol.for('BLOCKS_AGENT_RUNTIME_SHARED_ROLE_GRANTS');
 		const rootAny = root as unknown as Record<symbol, boolean | undefined>;
 		if (!rootAny[SHARED_GRANTS_KEY]) {
-			// The container publishes to Realtime AS this shared role, which already holds the publish
-			// grants (the Realtime BB grants postToConnection + the connections table to the handler on
-			// the same role) — so no Realtime IAM grant is needed here; it's inherited by running as the role.
-
 			// Trust: let the AgentCore Runtime assume this shared role (it runs AS the role). Added here
 			// rather than in core, so the role only trusts `bedrock-agentcore` when an Agent exists.
 			// Scope it to this account/region with aws:SourceAccount + aws:SourceArn — AWS's recommended
@@ -160,7 +150,6 @@ export class AgentCoreRuntime extends Scope {
 			}),
 			executionRole: role,
 			// Inbound auth defaults to IAM (SigV4): the RPC handler invokes with its own creds.
-			// The browser never invokes the runtime directly (it subscribes to Realtime).
 			environmentVariables: {
 				// The Agent's fullId so the container's getAgentInstance(BB_AGENT_ID) matches the
 				// Agent the co-bundled backend registers at import.
@@ -173,9 +162,6 @@ export class AgentCoreRuntime extends Scope {
 				// is the customer stack name; using the latter would make the container derive names from
 				// the wrong namespace and miss its own tables/bucket/config.
 				BLOCKS_STACK_NAME: this.backendStackName,
-				// Config location so the container's loadConfigToProcessEnv() loads the full app config
-				// (same as the handler) — this delivers BLOCKS_RT_CALLBACK_URL and every other
-				// registerConfig() value a tool's BB may read. IAM to read it is inherited (shared role).
 				BLOCKS_CONFIG_BUCKET: configBucketName,
 				BLOCKS_CONFIG_KEY: configKey,
 			},

@@ -182,10 +182,7 @@ export function attach(httpServer: Server) {
 				} else if (msg.action === 'ping') {
 					revalidateSubscriptions(subscription);
 				} else if (msg.action === 'publish') {
-					// Parity with the deployed handler (index.aws.ts), which has no client
-					// publish: publishing is server-side only (`Realtime.publish`). This arm
-					// used to broadcast with no authorization, letting any connected client
-					// inject payloads into any channel.
+					// Publishing is server-side only: nothing authorizes a client publish. Same reply as index.aws.ts.
 					ws.send(JSON.stringify({
 						type: 'error',
 						...(typeof msg.channel === 'string' ? { channel: msg.channel } : {}),

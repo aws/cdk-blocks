@@ -8,13 +8,9 @@
 import XCTest
 @testable import BlocksCodegen
 
-/// An open record (an object schema with `properties` and `additionalProperties`, TypeScript
-/// `T & Record<string, V>`) collects its extra keys in `attributes`, and they go on the wire flat, beside the
-/// properties. Only component schemas did that. An operation-scoped record (fixture 07's `Api.SignUp.Input`) or a
-/// union variant (fixture 18's `AuthApi.SetAuthState.SignUp`, the `Auth` block's `signUp` action) used
-/// synthesized `Codable`, which nested the extra keys under an `"attributes"` key, and had no `public init`, so an
-/// app couldn't construct one. The server reads sign-up attributes with a rest spread, so it stored one attribute
-/// named `attributes` holding an object, and the user had no email.
+/// An open record (an object schema with `properties` and `additionalProperties`, TypeScript `T & Record<string, V>`)
+/// collects its extra keys in `attributes` and sends them flat, beside the properties, in every scope: the server
+/// reads sign-up attributes with a rest spread.
 final class OpenRecordFlatteningTests: XCTestCase {
 
     private var fixturesURL: URL {

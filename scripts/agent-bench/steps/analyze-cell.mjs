@@ -33,8 +33,7 @@ import { stringifyRedacted } from './lib/secrets.mjs';
 const RESULT_PATH = process.env.RESULT_PATH ?? '/tmp/result.json';
 const TRACE_PATH = process.env.TRACE ?? '/tmp/trace.json';
 const METRICS_PATH = process.env.METRICS ?? '/tmp/metrics.json';
-// Deep-failure evidence, staged to STABLE paths by 3-build-and-test.sh (its own CELL_TMP uses $$ and is
-// gone by the time this step runs). Missing files degrade to null — the deep pass simply has less data.
+// Deep-failure evidence, staged to these stable paths by 3-build-and-test.sh. A missing file degrades to null.
 const PW_RESULTS_PATH = process.env.PW_RESULTS ?? '/tmp/pw-results.json';
 const DEV_LOG_PATH = process.env.DEV_LOG ?? '/tmp/dev.log';
 const BUILD_LOG_PATH = process.env.BUILD_LOG ?? '/tmp/build.log';

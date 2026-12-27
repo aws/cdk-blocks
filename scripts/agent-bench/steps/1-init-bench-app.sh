@@ -105,7 +105,4 @@ fi
 mv bench-app "$WORKSPACE"
 cd "$WORKSPACE"
 
-# Scaffold complete. No dev server is started here — the verifier (step 3) frees
-# the candidate ports, launches `npm run dev` fresh, and discovers the bound
-# port itself. Keeping the server out of the agent's edit phase is deliberate.
 echo "bench-app scaffolded at $WORKSPACE (no dev server started — verifier owns that)"

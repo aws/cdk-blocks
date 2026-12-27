@@ -12,7 +12,6 @@
  * These assert on the `user-agent` header the SDK built, not on the pair array
  * `buildUserAgentChain()` returns: the escaping and the join happen on the way to
  * the header, so a chain that never reaches it would still satisfy the pairs.
- * The `AuthOIDC` counterpart is `main`'s #746.
  */
 
 import assert from 'node:assert';

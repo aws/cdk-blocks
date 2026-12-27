@@ -13,8 +13,6 @@ import { spawn } from 'node:child_process';
 import { join, dirname, resolve } from 'node:path';
 import { homedir, platform } from 'node:os';
 import { randomUUID } from 'node:crypto';
-
-/** The hidden folder's pre-rename name. Mirrored from `@aws-cdk-blocks/core`, which this package does not depend on. */
 import { fileURLToPath } from 'node:url';
 import { debuglog } from 'node:util';
 
@@ -28,8 +26,6 @@ const TELEMETRY_VERSION = '1.0.0';
 const blocksVersion: string = JSON.parse(
   readFileSync(new URL('../package.json', import.meta.url), 'utf-8'),
 ).version;
-
-// ─── Consent ─────────────────────────────────────────────────────────────────
 
 // Keep behaviorally identical to packages/core/src/telemetry/environment.ts.
 
@@ -116,8 +112,6 @@ export function isTelemetryEnabled(): boolean {
   return !isCdkTelemetryDisabled();
 }
 
-// ─── Identifiers ─────────────────────────────────────────────────────────────
-
 const FIRST_RUN_NOTICE = `
 AWS CDK Blocks collects usage data to improve the product. Each event can include:
   random installation and project IDs, and an event ID and timestamp;
@@ -153,8 +147,6 @@ function getInstallationId(): string {
   return id;
 }
 
-// ─── Environment ─────────────────────────────────────────────────────────────
-
 function collectEnvironment(): {
   os: string;
   nodeVersion: string;
@@ -177,8 +169,6 @@ function collectEnvironment(): {
   return env;
 }
 
-// ─── Error classification ────────────────────────────────────────────────────
-
 function classifyError(error: unknown): { code: string; phase: string } {
   if (!(error instanceof Error)) return { code: 'UNKNOWN', phase: 'unknown' };
   const msg = error.message.toLowerCase();
@@ -188,8 +178,6 @@ function classifyError(error: unknown): { code: string; phase: string } {
   if (msg.includes('argument') || msg.includes('parse')) return { code: 'ARG_PARSE_FAILED', phase: 'init' };
   return { code: 'UNKNOWN', phase: 'unknown' };
 }
-
-// ─── Telemetry File Sink ─────────────────────────────────────────────────────
 
 /**
  * Parse `--telemetry-file=/path/to/file.json` from process.argv.
@@ -250,8 +238,6 @@ function appendToTelemetryFile(filePath: string, event: Record<string, unknown>)
   }
 }
 
-// ─── Send ────────────────────────────────────────────────────────────────────
-
 function sendEvent(event: Record<string, unknown>): void {
   try {
     const endpoint = process.env.BLOCKS_TELEMETRY_ENDPOINT || DEFAULT_ENDPOINT;
@@ -278,8 +264,6 @@ function sendEvent(event: Record<string, unknown>): void {
     debug('spawned telemetry subprocess (pid=%d)', child.pid);
   } catch { /* telemetry must never throw */ }
 }
-
-// ─── Public API ──────────────────────────────────────────────────────────────
 
 export interface TrackCommandOptions {
   template?: string;

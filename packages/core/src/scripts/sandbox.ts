@@ -854,11 +854,8 @@ async function runStartSandbox(options: SandboxOptions, history: SandboxHistory)
   const watchSpawn = buildSandboxWatchSpawn({ outDir, projectRoot: process.cwd(), backendPath });
   const cdkWatch = spawnCommand("npx", watchSpawn.args, {
     stdio: ["ignore", "pipe", "pipe"],
-    // Own process group on POSIX so cleanup can reap the whole `cdk watch` tree
-    // (npx → cdk → node) via terminateProcessTree, not just the npx shell — a
-    // bare kill() would orphan the real cdk-watch node process, the same
-    // shell-only-kill leak this PR eliminates for the dev server. Windows has no
-    // groups; terminateProcessTree reaps the tree via taskkill.
+    // Own process group on POSIX, as for the dev server below: a bare kill() stops only npx
+    // and orphans the cdk → node processes that do the watching.
     detached: process.platform !== 'win32',
     env: watchSpawn.env,
   });

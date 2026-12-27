@@ -323,8 +323,6 @@ export function kvStoreDocumentsTests(getApi: () => typeof apiType) {
       });
     });
 
-    // ── Query: string sort key (bySk index) ─────────────────────────────
-
     describe('query (string sort key)', () => {
       async function seed(api: typeof apiType, pk: string) {
         await api.tablePut({ pk, sk: '/docs/a.txt' }, { data: 'a', timestamp: 1 });
@@ -372,8 +370,6 @@ export function kvStoreDocumentsTests(getApi: () => typeof apiType) {
         await clean(api, pk);
       });
     });
-
-    // ── Pages ────────────────────────────────────────────────────────────
 
     describe('pages', () => {
       test('a cursor continues the query in a later request and is undefined at the end', async () => {
@@ -448,8 +444,6 @@ export function kvStoreDocumentsTests(getApi: () => typeof apiType) {
       });
     });
 
-    // ── Query by the declared key ─────────────────────────────────────────
-
     describe('query by the declared key', () => {
       test('returns items by partition key', async () => {
         const api = getApi(); const pk = uid();
@@ -482,8 +476,6 @@ export function kvStoreDocumentsTests(getApi: () => typeof apiType) {
         assert.strictEqual(desc[0].value.sk, 'c');
       });
     });
-
-    // ── A ttl field ───────────────────────────────────────────────────────
 
     describe('ttl field', () => {
       test('the expiry lives in the named field: a read keeps it in the value and reports it as expiresAt', async () => {

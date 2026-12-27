@@ -43,9 +43,6 @@ jobs:
           node-version-file: '.nvmrc'
           cache: npm
 
-      # Pin a fixed CDK Blocks CLI telemetry installation ID for CI e2e runs so this
-      # traffic is consistent and identifiable (and can be excluded from product
-      # usage metrics).
       - name: Seed fixed e2e telemetry installation ID
         shell: pwsh
         run: |

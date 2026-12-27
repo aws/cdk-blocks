@@ -11,8 +11,6 @@ import { BB_NAME, BB_VERSION } from './version.js';
 // Fail closed if this mock entry loads in a deployed env — see assertNotMockInDeployedEnv.
 assertNotMockInDeployedEnv('bb-email-client');
 
-// ── Public types ────────────────────────────────────────────────────────────
-
 export {
 	EmailErrors,
 } from './errors.js';
@@ -27,8 +25,6 @@ import type { EmailOptions, EmailMessage, SendResult, SendBatchResult } from './
 import { resolveMaxBatchSize, validateBatchSize, validateMessage } from './validation.js';
 import { Logger } from '@aws-cdk-blocks/bb-logger';
 import type { ChildLogger } from '@aws-cdk-blocks/bb-logger';
-
-// ── Helpers ─────────────────────────────────────────────────────────────────
 
 const LOG_TRUNCATE_LENGTH = 80;
 
@@ -51,8 +47,6 @@ interface StoredEmail {
 	messageId: string;
 	timestamp: string;
 }
-
-// ── Email (mock) ────────────────────────────────────────────────────────────
 
 /**
  * Send transactional emails via Amazon SES.
@@ -168,8 +162,6 @@ export class EmailClient extends Scope {
 
 		return { results };
 	}
-
-	// ── Disk persistence ──────────────────────────────────────────────────
 
 	private loadFromDisk(): StoredEmail[] {
 		if (!existsSync(this.filePath)) return [];

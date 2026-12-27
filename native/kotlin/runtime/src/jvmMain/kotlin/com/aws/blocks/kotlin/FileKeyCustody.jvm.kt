@@ -37,10 +37,7 @@ internal class FileKeyCustody(private val directory: Path) : KeyCustody {
 
     override fun storeIfAbsent(alias: String, key: ByteArray): ByteArray {
         if (file.installIfAbsent(key)) return key
-        // The file exists but is not a whole key. Usually a truncated write from the no-link
-        // fallback, or a different custody's blob on top of a shared `.key`. The old error named
-        // another process, which points at the wrong fix; name the file so the next reader knows
-        // where to look.
+        // The file exists but is not a whole key, as an interrupted write from the no-link fallback leaves.
         return file.read(isWholeKey)
             ?: throw KeyValueStoreException(
                 "Could not read the encryption key at ${directory.resolve(KeyFile.KEY_FILE)}",

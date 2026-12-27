@@ -644,7 +644,7 @@ describe('lifecycle commands', () => {
 		const recorded = await runCli(['sandbox', 'console', '--region', 'us-west-2'], { cwd: root, core });
 		assert.strictEqual(recorded.code, 0, recorded.stderr);
 		assert.deepStrictEqual(opened.pop(), { stackId: 'demo-jdoe-abc123', region: 'eu-west-1' });
-		// Watch mode records no result: the sandbox's own outputs and its stage Region.
+		// Without a recorded result: the sandbox's own outputs and its stage Region.
 		rmSync(join(sandboxFile, 'last-deploy.json'));
 		writeFileSync(join(sandboxFile, 'outputs.json'), JSON.stringify({ 'demo-jdoe-abc123': { ApiUrl: 'https://s' } }));
 		writeFileSync(join(root, '.env.local'), 'AWS_REGION=ap-south-1\n');
@@ -1991,7 +1991,7 @@ describe('JSON output', () => {
 			region: 'eu-west-3',
 			live: null,
 		});
-		// The other direction: a production deploy rewrote outputs.json after the sandbox runner recorded.
+		// The other direction: outputs.json holds only production's stack after the sandbox runner recorded.
 		const sandbox = await runCli(['sandbox', 'deploy', '--query', 'apiUrl'], {
 			cwd: root,
 			env: AWS_ENV,

@@ -9,18 +9,6 @@ import type { api as apiType } from 'cdk-blocks';
 import { codePoller, type PollForCodeOptions } from './poll-for-code.js';
 import { getTestSupport } from './test-support.js';
 
-// Ported from AuthBasic to the unified `Auth` block (instance id `auth`).
-// Error names follow the canonical `AuthErrors` vocabulary:
-//   InvalidCredentialsException → NotAuthorizedException
-//   UserAlreadyExistsException  → UsernameExistsException
-//   SessionExpiredException     → NotAuthenticatedException
-//   InvalidCodeException        → CodeMismatchException (wrong code, or no
-//                                 outstanding code) | ExpiredCodeException
-//                                 (code past its lifetime); reviewed per test
-//   InvalidPasswordException    → unchanged
-// and an unconfirmed user who signs in with the right password now gets
-// UserNotConfirmedException (Cognito's behaviour) instead of a credential error.
-
 const ENV = process.env.BLOCKS_TEST_ENV || 'local';
 const isLocal = ENV === 'local';
 
@@ -111,7 +99,7 @@ export function basicAuthTests(getApi: () => typeof apiType) {
         const delivered = await pollForCode(api, username);
         const wrong = delivered.code === '000000' ? '111111' : '000000';
 
-        // InvalidCode split: a wrong code is CodeMismatch.
+        // A wrong code is CodeMismatch.
         try {
           await api.authConfirmSignUp(username, wrong);
           assert.fail('Expected error');
@@ -394,7 +382,7 @@ export function basicAuthTests(getApi: () => typeof apiType) {
         const resetCode = await pollForCode(api, username, { not: code.code });
         const wrong = resetCode.code === '000000' ? '111111' : '000000';
 
-        // InvalidCode split: a wrong code for an outstanding reset is CodeMismatch.
+        // A wrong code for an outstanding reset is CodeMismatch.
         try {
           await api.authConfirmResetPassword(username, wrong, 'newpass123');
           assert.fail('Expected error');
@@ -410,7 +398,7 @@ export function basicAuthTests(getApi: () => typeof apiType) {
         const code = await pollForCode(api, username);
         await api.authConfirmSignUp(username, code!.code);
 
-        // InvalidCode split: with no reset outstanding there is nothing to
+        // With no reset outstanding there is nothing to
         // match, which Cognito (and the mock) report as CodeMismatch — the same
         // answer as a wrong code, so the flow does not reveal account state.
         try {
@@ -424,14 +412,8 @@ export function basicAuthTests(getApi: () => typeof apiType) {
 
     // ── Code read-back durability (regression, #172) ─────────────────────
     //
-    // The delivered code used to be held in a module-level variable. Only the
-    // instance that ran `codeDelivery` could see it, so in a deployed
-    // environment the request serving `authGetLastCode` often read its own
-    // `null` — or a leftover code from an earlier user it had handled — which
-    // made every code-confirmed auth test intermittently red.
-    //
-    // Codes now live in the shared KVStore under one key per user, and
-    // `authGetLastCode` requires the username, so neither half can come back.
+    // Codes live in the shared KVStore under one key per user, and `authGetLastCode`
+    // requires the username, so any instance can serve the read and only for that user.
 
     describe('verification code read-back', () => {
       test('delivered code is readable from shared state, not just process memory', async () => {
@@ -492,10 +474,7 @@ export function basicAuthTests(getApi: () => typeof apiType) {
         await pollForCode(api, username);
 
         // Exactly one key for this user, and no record keyed by anything but
-        // its own username. An unkeyed "latest code" slot is what made this
-        // flaky in the first place: whoever delivered last owned it, so a
-        // reader could be handed another user's code. Nothing reads one, so
-        // nothing writes one — and that also halves the writes per delivery.
+        // its own username.
         //
         // Checked as an invariant over every code record rather than "this is
         // the only key": the store also holds other users' records, from the

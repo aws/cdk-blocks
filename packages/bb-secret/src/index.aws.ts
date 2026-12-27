@@ -29,8 +29,6 @@ export type {
 	SecretVersionInfo,
 } from './types.js';
 
-// ── Helpers ─────────────────────────────────────────────────────────────────
-
 /**
  * Map a {@link SecretReadOptions.version} selector to the SDK's GetSecretValue
  * version params. `'current'`/undefined → none (AWSCURRENT); `'previous'` →
@@ -75,8 +73,6 @@ function cacheKey(version?: 'current' | 'previous' | SecretVersion): string {
  * to apply the optional `cacheTtlSeconds` expiry.
  */
 type CachedRead = { raw: string | null; fetchedAt: number };
-
-// ── Secret (AWS runtime) ────────────────────────────────────────────────────
 
 /**
  * A single application secret backed by AWS Secrets Manager.
@@ -291,24 +287,13 @@ class SecretImpl<T = string> extends Scope {
 		if (namesNoVersion(version)) return null;
 		const key = cacheKey(version);
 
-		// Serve the cached raw value when present and not expired; otherwise fetch
-		// from Secrets Manager and (re)populate the entry. The cache holds the raw
-		// string (or null for not-found), never the validated value, so schema
-		// parsing/validation below still runs on every call. `cacheTtlMs` bounds
-		// how long an entry is reused (default 5 min; `0` disables caching so every
-		// read re-fetches).
 		let cached = this.readCache.get(key);
 		if (cached !== undefined && Date.now() - cached.fetchedAt >= this.cacheTtlMs) {
 			cached = undefined;
 		}
 		if (cached === undefined) {
-			// Map the version selector to the SDK's VersionStage / VersionId params.
-			// 'current' (default) → omit (AWSCURRENT); 'previous' → AWSPREVIOUS stage;
-			// a SecretVersion → its versionId.
 			const selector = versionSelector(version);
-			// Snapshot the invalidation generation: if a put() clears the cache while
-			// this fetch is in flight, the result predates the write and is returned
-			// to this caller but not cached.
+			// If a put() changes the generation during this fetch, the result is returned but not cached.
 			const generation = this.cacheGeneration;
 			try {
 				const result = await this.client.send(new GetSecretValueCommand({ SecretId: secretArn, ...selector }));
@@ -403,9 +388,7 @@ class SecretImpl<T = string> extends Scope {
 
 		// A write advances the AWSCURRENT/AWSPREVIOUS labels, so every cached read
 		// (current, previous, and any specific version) is now potentially stale —
-		// drop them all; the next get() re-fetches and repopulates. Bumping the
-		// generation also stops a get() already in flight from caching its
-		// pre-write result after this clear.
+		// drop them all. The new generation stops an in-flight get() from caching its pre-write result.
 		this.readCache.clear();
 		this.cacheGeneration++;
 	}

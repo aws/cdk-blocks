@@ -99,10 +99,8 @@ export function authCognitoAdminTests(getApi: () => typeof apiType) {
 				'a non-member must be 403 before the grant',
 			);
 
-			// Grant membership on the already-signed-in session. requireRole reads
-			// AdminListGroupsForUser live, so it must pass with NO re-login — this is
-			// the fix (previously the stale cognito:groups claim kept returning 403).
-			// The live read itself can lag the grant for a moment, hence the poll.
+			// requireRole reads AdminListGroupsForUser live, so the grant must take effect with
+			// NO re-login. The live read can lag the grant for a moment, hence the poll.
 			await admin.authCAdminAddToGroup(secret, u, 'admins');
 			const granted = await pollForCognitoRead(() => roleCheck(api, 'admins'), (r) => r !== null);
 			assert.ok(granted, 'requireRole(admins) still answered 403 after the grant');
@@ -157,15 +155,9 @@ export function authCognitoAdminTests(getApi: () => typeof apiType) {
 			await api.authCSignIn(u, PW);
 			assert.strictEqual(await api.authCCheckAuth(), true);
 
-			// AdminUserGlobalSignOut revokes the user's REFRESH tokens at Cognito.
-			// The CDK Blocks session's already-issued ACCESS token stays valid until
-			// it expires, so `checkAuth` (which validates the access token) does
-			// NOT flip to false immediately — this differs from the mock, which
-			// deletes the server-side session record. The immediate-revocation
-			// guarantee is "no new tokens can be minted", not "current request
-			// 401s instantly". We assert the call succeeds end-to-end (the IAM
-			// grant + AdminUserGlobalSignOut path work); the forced-refresh
-			// failure is covered separately.
+			// Asserts only that the call succeeds end-to-end (the IAM grant +
+			// AdminUserGlobalSignOut path work). revokeUserSessions also deletes the
+			// user's sessions, which this test does not check.
 			await admin.authCAdminRevokeSessions(secret, u);
 
 			await admin.authCAdminDeleteUser(secret, u);
@@ -203,7 +195,6 @@ export function authCognitoAdminTests(getApi: () => typeof apiType) {
 			await assert.rejects(() => api.authCSignIn(u, PW));
 		});
 
-		// ── Gap 1: typed reads round-trip real Cognito data ──────────────────
 		test('admin.getUser round-trips custom attribute + group membership', async () => {
 			const api = getApi();
 			const { testSupport: admin, secret } = await getTestSupport();
@@ -224,7 +215,6 @@ export function authCognitoAdminTests(getApi: () => typeof apiType) {
 			await admin.authCAdminDeleteUser(secret, u);
 		});
 
-		// ── Gap 4: scan filter is executed by Cognito (ListUsers Filter) ─────
 		test('admin.scan with a startsWith filter narrows to matching users', async () => {
 			const api = getApi();
 			const { testSupport: admin, secret } = await getTestSupport();

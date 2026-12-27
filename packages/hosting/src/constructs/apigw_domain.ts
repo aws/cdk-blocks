@@ -71,8 +71,6 @@ export const resolveApiGwDomain = (scope: Construct, id: string, domain: ApiGwCu
 	if (domain.certificate) {
 		certificate = domain.certificate;
 	} else if (hostedZone) {
-		// Regional (stack-region) cert, DNS-validated against the zone. Not the
-		// deprecated DnsValidatedCertificate/us-east-1 path the CloudFront door uses.
 		certificate = new Certificate(scope, `${id}Cert`, {
 			domainName: names[0],
 			subjectAlternativeNames: names.length > 1 ? names.slice(1) : undefined,

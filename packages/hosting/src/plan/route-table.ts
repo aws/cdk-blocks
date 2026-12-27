@@ -112,23 +112,12 @@ export const coalesceRoutes = (
   rows: [string, TerseRouteKind][],
   options: { isrActive?: boolean } = {},
 ): [string, TerseRouteKind][] => {
-  // When ISR/SWR is active on a compute deploy (`manifest.cache` set), a
-  // non-prebuilt child of a coalesced STATIC group must render on-demand at the
-  // SSR Lambda — not 404 from S3 (issue #7). Nitro/Nuxt DOES support on-demand
-  // ISR (`routeRules` `isr`/`swr` → `manifest.cache = nitro-s3`), so the
-  // "frozen prerender only" assumption does NOT hold for that subtree.
-  //
-  // A naive fix (don't coalesce static groups under ISR) keeps them as N
-  // individual rows — which EXPLODES the route table for a large SSG+ISR site
-  // (hundreds of rows → many KVS chunks → the per-request edge scan, DOUBLED
-  // for a trailing-slash URI, trips the CloudFront Function compute limit →
-  // FunctionExecutionError 503). So instead we STILL coalesce the fan-out into
-  // ONE `parent/*` row (table stays bounded), but under ISR we flip that
-  // wildcard's kind from static→COMPUTE. The SSR Lambda then serves the whole
-  // subtree: prebuilt children from its ISR cache, non-prebuilt children
-  // on-demand — never a hard S3 404. (Deploy-wide `isrActive` is the only
-  // signal available here; sending genuinely-frozen prerendered pages through
-  // the Lambda's cache is a minor efficiency tradeoff, not a correctness one.)
+  // Under ISR/SWR (`manifest.cache` set; Nitro/Nuxt `routeRules` can enable it), a
+  // non-prebuilt child of a STATIC group must render at the SSR Lambda, not 404 from S3.
+  // Such groups still coalesce, as a COMPUTE wildcard: N separate rows would exceed the
+  // CloudFront Function compute limit (the scan doubles for a trailing-slash URI).
+  // Deploy-wide `isrActive` is the only signal here, so frozen prerendered pages also
+  // go through the Lambda's cache: less efficient, still correct.
   const isrActive = options.isrActive === true;
   // Group by parent directory: strip a trailing '/*', then take everything up
   // to the last '/'. Both `/blog/p` and `/blog/p/*` → parent `/blog`.

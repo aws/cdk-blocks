@@ -32,20 +32,12 @@ export function getStackId(projectRoot?: string): string {
       `For an app that is already deployed, <id>-prod must be the name of its existing production stack ` +
       `(the stack that cdk-blocks/index.cdk.ts names); any other id makes the next deploy create a second production stack.`
     );
-  // An app that has not renamed its folder yet still has a stackId, and the
-  // prefix helpers in secret-naming.ts answer an unresolved id with the UNSCOPED
-  // `/blocks/secrets` and `/blocks/config` namespaces rather than refusing. Read
-  // the pre-rename file so `secret` and `config` stay scoped to this app; when
-  // neither file exists the loud error below still stands.
+  // An app that has not renamed its folder yet keeps its stackId in the legacy file. Read per KEY,
+  // not per file: a `.cdk-blocks/config.json` holding only telemetry's `projectId` must not shadow
+  // it. Without a stackId, `resolveStackId` in secret-naming.ts swallows the throw and falls back,
+  // without a word, to the UNSCOPED `/blocks/secrets` and `/blocks/config` namespaces.
   const legacyPath = join(root, LEGACY_BLOCKS_DIR, 'config.json');
 
-  // Per KEY, not per file. Telemetry's `getProjectId` creates
-  // `.cdk-blocks/config.json` holding only a `projectId` on the first tracked
-  // command, so choosing the file by existence would then read a file with no
-  // `stackId` and throw, and `resolveStackId` in secret-naming.ts swallows that
-  // throw and falls back to the UNSCOPED `/blocks/secrets` and `/blocks/config`
-  // namespaces without a word. Reading the key from whichever file has it keeps
-  // `secret` and `config` scoped to this app for its whole upgrade window.
   const read = (path: string): BlocksConfig | null => {
     try {
       return JSON.parse(readFileSync(path, 'utf-8')) as BlocksConfig;

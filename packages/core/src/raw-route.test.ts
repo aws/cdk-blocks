@@ -36,8 +36,6 @@ beforeEach(() => {
   clearRouteRegistry();
 });
 
-// ── compilePath ─────────────────────────────────────────────────────────────
-
 describe('compilePath', () => {
   it('compiles exact path', () => {
     const { pattern, paramNames } = compilePath('/health');
@@ -103,8 +101,6 @@ describe('compilePath', () => {
     assert.ok(!pattern.test('/fileXjson'));
   });
 });
-
-// ── registerRoute + getRegisteredRoutes ─────────────────────────────────────
 
 describe('registerRoute', () => {
   it('registers a route', () => {
@@ -179,8 +175,6 @@ describe('registerRoute', () => {
   });
 });
 
-// ── matchRoute ──────────────────────────────────────────────────────────────
-
 describe('matchRoute', () => {
   it('matches exact path', () => {
     registerRoute({ method: 'GET', path: '/health', handler: noop });
@@ -239,8 +233,6 @@ describe('matchRoute', () => {
   });
 });
 
-// ── clearRouteRegistry ──────────────────────────────────────────────────────
-
 describe('clearRouteRegistry', () => {
   it('removes all registered routes', () => {
     registerRoute({ method: 'GET', path: '/a', handler: noop });
@@ -250,8 +242,6 @@ describe('clearRouteRegistry', () => {
     assert.strictEqual(getRegisteredRoutes().length, 0);
   });
 });
-
-// ── FIX 1: Path traversal via wildcard decoding ─────────────────────────────
 
 describe('path traversal prevention', () => {
   it('wildcard params are NOT decoded (%2F stays as %2F)', () => {
@@ -275,8 +265,6 @@ describe('path traversal prevention', () => {
     assert.strictEqual(result.params.id, '%ZZ');
   });
 });
-
-// ── FIX 2: Wildcard matches empty path ──────────────────────────────────────
 
 describe('wildcard empty path matching', () => {
   it('/files/* matches /files/ (empty wildcard → "")', () => {
@@ -309,8 +297,6 @@ describe('wildcard empty path matching', () => {
   });
 });
 
-// ── FIX 3: Registry lock ────────────────────────────────────────────────────
-
 describe('registry lock', () => {
   it('registerRoute() after lockRouteRegistry() throws', () => {
     lockRouteRegistry();
@@ -339,8 +325,6 @@ describe('registry lock', () => {
     });
   });
 });
-
-// ── FIX 4: Path normalization ───────────────────────────────────────────────
 
 describe('path normalization', () => {
   it('/health/ matches route registered as /health', () => {
@@ -378,8 +362,6 @@ describe('path normalization', () => {
   });
 });
 
-// ── FIX 5: Runtime HTTP method validation ───────────────────────────────────
-
 describe('HTTP method validation', () => {
   it('rejects invalid HTTP method', () => {
     assert.throws(
@@ -400,8 +382,6 @@ describe('HTTP method validation', () => {
     });
   });
 });
-
-// ── FIX 6: Reserve /cdk-blocks namespace (and its legacy /aws-blocks alias) ──
 
 describe('/cdk-blocks namespace reservation', () => {
   it('rejects /CDK-BLOCKS/API and the exact /cdk-blocks namespace', () => {
@@ -522,8 +502,6 @@ describe('/cdk-blocks namespace reservation', () => {
   });
 });
 
-// ── FIX 3 (review): Root path rejection ─────────────────────────────────────
-
 describe('root path rejection', () => {
   it("registering '/' throws", () => {
     assert.throws(
@@ -545,8 +523,6 @@ describe('root path rejection', () => {
     );
   });
 });
-
-// ── FIX 5 (review): Unclosed brace validation ──────────────────────────────
 
 describe('malformed path patterns', () => {
   it("unclosed brace '/users/{id' throws", () => {
@@ -586,8 +562,6 @@ describe('malformed path patterns', () => {
   });
 });
 
-// ── Verify #2: Path separator injection ─────────────────────────────────────
-
 describe('path separator injection', () => {
   it('named param regex rejects literal / in segment', () => {
     registerRoute({ method: 'GET', path: '/users/{id}', handler: noop });
@@ -603,8 +577,6 @@ describe('path separator injection', () => {
   });
 });
 
-// ── Verify #8: Double encoding bypass ───────────────────────────────────────
-
 describe('double encoding bypass', () => {
   it('%252F decodes to %2F (not /), no path traversal', () => {
     registerRoute({ method: 'GET', path: '/users/{id}', handler: noop });
@@ -613,8 +585,6 @@ describe('double encoding bypass', () => {
     assert.strictEqual(result.params.id, '%2F', 'Single decode of %252F yields %2F');
   });
 });
-
-// ── Parameter name validation ───────────────────────────────────────────────
 
 describe('parameter name validation', () => {
   it('rejects empty braces {}', () => {
@@ -672,8 +642,6 @@ describe('parameter name validation', () => {
     assert.deepStrictEqual(paramNames, ['userId123']);
   });
 });
-
-// ── Multiple wildcards validation ───────────────────────────────────────────
 
 describe('multiple wildcards validation', () => {
   it('rejects multiple wildcards /a/*/b/*', () => {
@@ -757,8 +725,6 @@ describe('multiple wildcards validation', () => {
   });
 });
 
-// ── FIX 7: Prototype pollution prevention ───────────────────────────────────
-
 describe('prototype pollution prevention', () => {
   it('rejects __proto__ as param name at registration', () => {
     assert.throws(
@@ -808,8 +774,6 @@ describe('prototype pollution prevention', () => {
     assert.strictEqual(Object.getPrototypeOf(result.params), null);
   });
 });
-
-// ── Scope-chain path derivation ─────────────────────────────────────────────
 
 describe('derivePathFromScope', () => {
   // Chain model: root → topScope → [childScopes...] → RawRoute
@@ -972,11 +936,8 @@ describe('registry state is shared across core copies', () => {
     assert.strictEqual(sharedState().copies, before, 'copies counts module loads, not routes');
   });
 
-  // Behavior change, deliberately kept: with a shared registry, duplicate
-  // detection reaches across copies for the first time. An app with two core
-  // copies AND two instances of the same Building Block used to split the
-  // routes silently (half of them 404ing); it now fails loudly at startup.
-  // The app was already broken — this only makes it say so.
+  // Intended: an app with two core copies that each hold an instance of the same Building
+  // Block is broken, so it fails at startup instead of silently splitting its routes.
   it('rejects a duplicate of a route another core copy registered', () => {
     const { pattern, paramNames } = compilePath('/shared-path');
     sharedState().routes.push({
@@ -1085,20 +1046,10 @@ describe('registry state from a peer copy is adopted, not trusted', () => {
   });
 });
 
-// ── A real duplicate install: two physical copies of the package ────────────
-//
-// Everything above stands in for a second core copy by writing to globalThis
-// directly. That pins the contract, but it cannot tell a working fix apart
-// from one that only appears to work because both "copies" were the same
-// module instance all along — which is precisely the mistake that produced the
-// original defect. This block loads two genuinely separate copies (two
-// directory trees, two module instances, the shape a bundler emits from a
-// nested `node_modules/@aws-cdk-blocks/core`) and replays the production sequence:
-// a Building Block registers its route through one copy, the dispatcher looks
-// it up through the other.
-//
-// Against the pre-fix implementation this returns no match and an empty route
-// table — the silent 404 reported in aws-blocks#355.
+// The suites above stand in for a second core copy by writing to globalThis, which
+// can't show that two separate module instances meet. This loads two physical copies
+// of the package: a Building Block registers its route through one, the dispatcher
+// looks it up through the other.
 
 interface TwoCopyProbe {
   /** Whether the two imports really produced separate module instances. */
@@ -1238,32 +1189,10 @@ describe('two physical core copies share one registry', () => {
   });
 });
 
-// ── The same thing, but bundled ─────────────────────────────────────────────
-//
-// Duplicate copies are a bundling phenomenon: the reported defect was found in
-// a deployed bundle, not in a node_modules tree at rest. A deployed handler is
-// built by `NodejsFunction`, which runs esbuild with `--conditions=aws-runtime`
-// (see cdk/blocks-backend.ts), so this repeats that step and then runs the
-// result. Minified on purpose — it is the harsher case, and passing it implies
-// the unminified one.
-//
-// What this pins down that the unbundled probe cannot:
-//
-//   - that a bundler keeps two copies of the same file at different paths
-//     rather than collapsing them, i.e. that the failure mode reaches the
-//     deployed artifact at all;
-//   - that reaching the registry through `globalThis[<string key>]` survives
-//     minification, so the two copies still meet;
-//   - that the key stays a greppable literal, which is the documented way to
-//     diagnose a duplicate install in a deployed bundle (and the reason it is
-//     a plain string rather than a `Symbol.for()` key).
-//
-// What it deliberately does *not* claim: that counting copies on first use
-// rather than at module load is required to survive tree-shaking. That was
-// measured — with `sideEffects` honoured and `--minify` on, esbuild retains a
-// top-level counter here, because a module whose exports are used is kept
-// whole. Counting on first use stands on its other stated reason: it counts the
-// copies that take part in routing, not the ones merely imported.
+// The same probe, bundled the way a deployed handler is, and minified (the harsher
+// case): the bundler must keep the two copies apart, they must still meet through
+// `globalThis`, and the registry key must stay a greppable literal, the documented way
+// to diagnose a duplicate install in a deployed bundle.
 
 describe('the shared registry survives bundling', () => {
   let probe: TwoCopyProbe;

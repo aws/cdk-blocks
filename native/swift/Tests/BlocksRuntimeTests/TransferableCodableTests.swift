@@ -9,8 +9,7 @@ import XCTest
 @testable import BlocksRuntime
 
 /// Transferables decode from their wire descriptor through `Codable`, so a generated model can hold one at any
-/// depth (a field, an array, a dictionary, an optional, a nested model), and encode back to the descriptor the
-/// server sent (the TypeScript `toJSON()` form).
+/// depth (a field, an array, a dictionary, an optional, a nested model). Encoding one throws.
 final class TransferableCodableTests: XCTestCase {
 
     private struct Note: Codable, Equatable {

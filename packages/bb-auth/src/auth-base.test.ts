@@ -55,8 +55,6 @@ function authBasicJwt(): string {
 	return jwt({ sub: 'alice', username: 'alice', iat: 1, exp: 4102444800 }).replace(/\.sig$/, '.c2lnbmF0dXJl');
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-
 describe('requireAuth truth table', () => {
 	test('no cookie → 401 NotAuthenticated, no Set-Cookie', async () => {
 		const h = makeAuth();

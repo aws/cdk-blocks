@@ -9,9 +9,8 @@ import XCTest
 @testable import BlocksCodegen
 
 /// The server sends a `Date` as its ISO 8601 string (`JSON.stringify` → `toISOString()`), and the spec says
-/// `format: date-time`, which generates a `Date`. Every generated decode used a plain `JSONDecoder()`, which
-/// expects a number, so no such result decoded, and requests sent a number. A result or a channel message that
-/// holds a `Date` at any depth now decodes with `client.makeDecoder()`, which reads ISO 8601, and requests encode
+/// `format: date-time`, which generates a `Date`. A plain `JSONDecoder()` expects a number, so a result or a channel
+/// message that holds a `Date` at any depth decodes with `client.makeDecoder()`, which reads ISO 8601; requests encode
 /// with the client's encoder (BlocksRuntime). A union's `Date` arm encodes through a single-value container, so
 /// the encoder's strategy applies. `format: date` (a calendar day, `"2026-10-05"`) is a `String`: a `Date` can't
 /// tell a day from a date-time, and would be sent as one.

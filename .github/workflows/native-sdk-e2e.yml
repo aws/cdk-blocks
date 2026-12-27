@@ -173,9 +173,6 @@ jobs:
         with:
           sdk: '3.13.0'
 
-      # Pin a fixed CDK Blocks CLI telemetry installation ID for CI e2e runs so this
-      # traffic is consistent and identifiable (and can be excluded from product
-      # usage metrics).
       - uses: ./.github/actions/seed-telemetry-id
 
       - run: npm ci
@@ -215,9 +212,8 @@ jobs:
       - name: Run Dart codegen
         working-directory: native/dart/packages/blocks_codegen
         run: |
-          # blocks_codegen resolves blocks_runtime via a gitignored
-          # pubspec_overrides.yaml in local dev; recreate it so `dart pub get`
-          # finds the sibling package in CI (blocks_runtime isn't on pub.dev).
+          # Use the in-repo blocks_runtime, not the one on pub.dev. The override file
+          # is gitignored, so recreate it here.
           printf 'dependency_overrides:\n  blocks_runtime:\n    path: ../blocks_runtime\n' > pubspec_overrides.yaml
           dart pub get
           dart run bin/blocks_codegen.dart \
@@ -367,9 +363,6 @@ jobs:
           node-version-file: '.nvmrc'
           cache: npm
 
-      # Pin a fixed CDK Blocks CLI telemetry installation ID for CI e2e runs so this
-      # traffic is consistent and identifiable (and can be excluded from product
-      # usage metrics).
       - uses: ./.github/actions/seed-telemetry-id
 
       - run: npm ci
@@ -383,11 +376,7 @@ jobs:
 
       - name: Pick a free port for the local server
         run: |
-          # Pick a free port so the local server never collides on the runner.
-          # python3 bind-to-0 is portable (the macOS runner ships python3);
-          # fall back to 3001 if it fails. Thread the value to later steps via
-          # $GITHUB_ENV so the server (reads PORT) and the suite (reads
-          # BLOCKS_URL) agree on it without a hardcoded literal.
+          # As in the Dart job above; the macOS runner ships python3 too.
           PORT="$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()' 2>/dev/null || echo 3001)"
           echo "PORT=${PORT}" >> "$GITHUB_ENV"
           echo "BLOCKS_URL=http://localhost:${PORT}/cdk-blocks/api" >> "$GITHUB_ENV"
@@ -500,22 +489,16 @@ jobs:
       (github.event_name == 'workflow_dispatch' ||
        github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
-    # Deploy sandbox used to take ~21 min (sequential DynamoDB GSI custom-resource
-    # backfill); 30 min left too little headroom (the job tripped the wall and
-    # Destroy could be skipped -> leaked stacks).
-    # test-apps/native-bindings/cdk-blocks/index.cdk.ts now defaults sandboxMode
-    # on, so the GSIs are built with the table and the deploy takes about 3
-    # minutes. 45 stays until this job has 10 green runs with sandboxMode on,
-    # then drops to 30 unless the slowest of them came within 5 min of that
-    # (https://github.com/aws-devtools-labs/aws-blocks/issues/986).
+    # A tripped timeout can skip Destroy and leak the stack. 45 stays until this job
+    # has 10 green runs with sandboxMode on, then drops to 30 unless the slowest came
+    # within 5 min of that (https://github.com/aws-devtools-labs/aws-blocks/issues/986).
     timeout-minutes: 45
     environment: e2e
     env:
       # Unique per run: the PR number (d<run number> for manual runs), then the
       # run number, then the attempt. Every push starts a new run with a new run
-      # number, and a re-run keeps it and bumps the attempt. Without the run
-      # number, the first attempt of every push reused the previous push's stack
-      # and bucket names and the deploy failed with AlreadyExists. The run number,
+      # number, and a re-run keeps it and bumps the attempt. A reused suffix fails
+      # the deploy with AlreadyExists on stack and bucket names. The run number,
       # not the 11-digit run id, keeps the derived bucket name short (see
       # kotlin-e2e-sandbox).
       BLOCKS_STACK_SUFFIX: native-${{ github.event.pull_request.number || format('d{0}', github.run_number) }}-${{ github.run_number }}-${{ github.run_attempt }}
@@ -546,9 +529,6 @@ jobs:
       - name: Remove setup-dart's pub.dev OIDC token
         run: dart pub token remove https://pub.dev || true
 
-      # Pin a fixed CDK Blocks CLI telemetry installation ID for CI e2e runs so this
-      # traffic is consistent and identifiable (and can be excluded from product
-      # usage metrics).
       - uses: ./.github/actions/seed-telemetry-id
 
       - run: npm ci
@@ -580,28 +560,18 @@ jobs:
         working-directory: test-apps/native-bindings
         run: |
           URL=$(python3 -c "import json; print(json.load(open('.cdk-blocks-sandbox/config.sandbox.json'))['apiUrl'])")
-          # apiUrl is already the full JSON-RPC endpoint (…/prod/cdk-blocks/api),
-          # so emit it as-is. (Appending /cdk-blocks/api here previously doubled
-          # the path: the non-OIDC suites still worked because API Gateway routes
-          # /prod/cdk-blocks/api/* to the JSON-RPC Lambda, but the OIDC suite
-          # derived a wrong origin and misrouted its /auth/* relay request.)
+          # apiUrl is already the full JSON-RPC endpoint (…/prod/cdk-blocks/api): append
+          # nothing to it. The OIDC suite derives its /auth/* origin from this URL.
           echo "blocks_url=${URL}" >> $GITHUB_OUTPUT
 
       - name: Warm up sandbox API (post-deploy readiness gate)
         env:
           BLOCKS_URL: ${{ steps.url.outputs.blocks_url }}
         run: |
-          # A freshly-deployed per-run stack's Lambda/API Gateway can cold-start:
-          # the very first request against a brand-new sandbox intermittently
-          # fails before the function is warm. That is what made the OIDC suite's
-          # first raw `POST /authorize-params` (assertion A1) flaky in CI while it
-          # passed 5/5 against already-warm sandboxes. Poll the JSON-RPC endpoint
-          # until it answers HTTP 200 (it returns 200 with a JSON-RPC error body
-          # for any payload, which proves the Lambda is up and serving) BEFORE
-          # running the suite, so no suite eats the cold-start on its first call.
-          # This hits the same Lambda that serves the /auth/* OIDC routes, so it
-          # protects the OIDC suite's first request too. Bounded backoff; fails
-          # loudly if the API never becomes ready.
+          # A new stack can cold-start and fail a suite's first request. Poll until HTTP
+          # 200, which the endpoint returns (with a JSON-RPC error body) for any payload
+          # once the Lambda is serving. The same Lambda serves the /auth/* OIDC routes.
+          # Bounded: fails if the API never becomes ready.
           attempts=24
           delay=2
           for i in $(seq 1 "$attempts"); do
@@ -629,9 +599,8 @@ jobs:
       - name: Run Dart codegen
         working-directory: native/dart/packages/blocks_codegen
         run: |
-          # blocks_codegen resolves blocks_runtime via a gitignored
-          # pubspec_overrides.yaml in local dev; recreate it so `dart pub get`
-          # finds the sibling package in CI (blocks_runtime isn't on pub.dev).
+          # Use the in-repo blocks_runtime, not the one on pub.dev. The override file
+          # is gitignored, so recreate it here.
           printf 'dependency_overrides:\n  blocks_runtime:\n    path: ../blocks_runtime\n' > pubspec_overrides.yaml
           dart pub get
           dart run bin/blocks_codegen.dart \
@@ -652,7 +621,7 @@ jobs:
 
       # e2e-cleanup.mjs first stops what earlier steps left running (after a
       # cancel, a deploy:sandbox could otherwise submit its stack after the
-      # destroy), and reports a failed destroy as a warning. It runs only once AWS credentials were set up: before that
+      # destroy), and reports a failed destroy as an error annotation. It runs only once AWS credentials were set up: before that
       # nothing was deployed, and there is nothing to destroy it with.
       - name: Destroy sandbox
         if: always() && steps.aws-creds.outcome == 'success'
@@ -670,11 +639,9 @@ jobs:
       (github.event_name == 'workflow_dispatch' ||
        github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: macos-26
-    # Same deploy history as dart-e2e-sandbox; with the old ~27-min deploy+build
-    # the slower xcodebuild blew past 30 (and skipped Destroy -> leaked stack).
-    # 45 stays until this job has 10 green runs with sandboxMode on, then drops
-    # to 35 unless the slowest of them came within 5 min of that
-    # (https://github.com/aws-devtools-labs/aws-blocks/issues/986).
+    # A tripped timeout can skip Destroy, as in dart-e2e-sandbox. 45 stays until this
+    # job has 10 green runs with sandboxMode on, then drops to 35 (xcodebuild is
+    # slower) unless the slowest came within 5 min of that (#986).
     timeout-minutes: 45
     environment: e2e
     env:
@@ -699,9 +666,6 @@ jobs:
           node-version-file: '.nvmrc'
           cache: npm
 
-      # Pin a fixed CDK Blocks CLI telemetry installation ID for CI e2e runs so this
-      # traffic is consistent and identifiable (and can be excluded from product
-      # usage metrics).
       - uses: ./.github/actions/seed-telemetry-id
 
       - run: npm ci
@@ -779,10 +743,7 @@ jobs:
             -scheme BlocksE2ETests \
             -destination "platform=iOS Simulator,id=${SIM_UDID}"
 
-      # e2e-cleanup.mjs first stops what earlier steps left running (after a
-      # cancel, a deploy:sandbox could otherwise submit its stack after the
-      # destroy), and reports a failed destroy as a warning. It runs only once AWS credentials were set up: before that
-      # nothing was deployed, and there is nothing to destroy it with.
+      # Same cleanup as in dart-e2e-sandbox.
       - name: Destroy sandbox
         if: always() && steps.aws-creds.outcome == 'success'
         working-directory: test-apps/native-bindings
@@ -799,9 +760,7 @@ jobs:
       (github.event_name == 'workflow_dispatch' ||
        github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ${{ matrix.runs-on }}
-    # Per-leg: iOS deploy + simulator build exceeded a flat 30 min with the
-    # serial GSI deploy. For now the same 45 as the Swift sandbox job; see each
-    # leg's note for when it drops.
+    # Per leg; each leg's note says when its timeout drops.
     timeout-minutes: ${{ matrix.timeout }}
     environment: e2e
     strategy:
@@ -812,10 +771,8 @@ jobs:
             suffix: jvm
             runs-on: ubuntu-latest
             gradle-task: jvmTest
-            # The sandbox deploy took 19-25 min before sandboxMode (serial GSI
-            # custom resources), so 30 min left no room for the build, tests and
-            # destroy. 45 stays until this leg has 10 green runs with
-            # sandboxMode on, then drops to 30 by the rule in #986.
+            # 45 stays until this leg has 10 green runs with sandboxMode on, then
+            # drops to 30 by the rule in #986.
             timeout: 45
           - label: iOS
             suffix: ios
@@ -888,9 +845,6 @@ jobs:
 
       - name: Seed returning-customer test user
         working-directory: test-apps/native-bindings
-        # `Auth` confirms every sign-up with an emailed code, so against a
-        # deployed pool the auth + todos suites sign in this pre-provisioned
-        # user instead (see seed-cognito-user.ts).
         run: npm run seed:cognito
 
       - name: Resolve BLOCKS_URL
@@ -898,10 +852,7 @@ jobs:
         working-directory: test-apps/native-bindings
         run: |
           URL=$(python3 -c "import json; print(json.load(open('.cdk-blocks-sandbox/config.sandbox.json'))['apiUrl'])")
-          # apiUrl is already the full JSON-RPC endpoint (…/prod/cdk-blocks/api),
-          # so emit it as-is. Appending /cdk-blocks/api here doubled the path;
-          # API Gateway still routed /prod/cdk-blocks/api/* to the JSON-RPC Lambda
-          # so the suite "worked", but keeping the URL clean avoids surprises.
+          # apiUrl is already the full JSON-RPC endpoint (…/prod/cdk-blocks/api).
           echo "blocks_url=${URL}" >> $GITHUB_OUTPUT
 
       - name: Warm up sandbox API
@@ -970,10 +921,7 @@ jobs:
             ${{ runner.temp }}/android-e2e-diagnostics/
           if-no-files-found: ignore
 
-      # e2e-cleanup.mjs first stops what earlier steps left running (after a
-      # cancel, a deploy:sandbox could otherwise submit its stack after the
-      # destroy), and reports a failed destroy as a warning. It runs only once AWS credentials were set up: before that
-      # nothing was deployed, and there is nothing to destroy it with.
+      # Same cleanup as in dart-e2e-sandbox.
       - name: Destroy sandbox
         if: always() && steps.aws-creds.outcome == 'success'
         working-directory: test-apps/native-bindings

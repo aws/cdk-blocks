@@ -7,8 +7,6 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
-// ── Info Object Hierarchy ─────────────────────────────────────────
-
 data class Contact(
     val name: String? = null,
     val url: String? = null,
@@ -28,8 +26,6 @@ data class Info(
     val contact: Contact? = null,
     val license: License? = null,
 )
-
-// ── Server Objects ────────────────────────────────────────────────
 
 data class ServerVariable(
     val default: String,
@@ -83,8 +79,6 @@ data class ExamplePairing(
     val result: JsonElement? = null,
 )
 
-// ── ContentDescriptor (replaces Parameter) ────────────────────────
-
 data class ContentDescriptor(
     val name: String,
     val schema: TypeRef,
@@ -94,8 +88,6 @@ data class ContentDescriptor(
     val deprecated: Boolean = false,
 )
 
-// ── Field (modified: optional → required) ─────────────────────────
-
 data class Field(
     val name: String,
     val type: TypeRef,
@@ -103,8 +95,6 @@ data class Field(
     val description: String? = null,
     val defaultValue: JsonElement? = null,
 )
-
-// ── Method (was MethodSignature) ──────────────────────────────────
 
 data class Method(
     val name: String,
@@ -120,8 +110,6 @@ data class Method(
     val deprecated: Boolean = false,
     val paramStructure: String? = null,
 )
-
-// ── Native binding catalogs ───────────────────────────────────────
 
 /**
  * An `x-blocks-native-bindings` entry of kind `transferable`, joined to its package's
@@ -152,8 +140,6 @@ data class NativeCatalogs(
         val EMPTY = NativeCatalogs()
     }
 }
-
-// ── Root Model ────────────────────────────────────────────────────
 
 /** Root model produced by the parser. */
 data class RpcModel(

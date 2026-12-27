@@ -13,18 +13,9 @@ import type { IBucket } from 'aws-cdk-lib/aws-s3';
 import { DEFAULT_NODE_RUNTIME } from './node_runtime.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-// The handler is PRE-BUNDLED at build time (scripts/bundle-handlers.mjs →
-// `kv_keys_handler.bundle.mjs`, with the kvs SDK + signature-v4a inlined into a
-// single self-contained file). We ship that asset and use a plain
-// `Code.fromAsset` instead of `NodejsFunction`.
-//
-// Why not NodejsFunction: it re-bundles `entry` at SYNTH time and requires the
-// entry to sit under a `projectRoot` that also has a lockfile. That only holds
-// inside this monorepo — once @aws-cdk-blocks/hosting is installed from npm this
-// file lives under the consumer's `node_modules/`, projectRoot resolves into
-// `node_modules/` (no package-lock), and synth fails with PathNotUnderRoot.
-// Pre-bundling removes that dependency entirely: the consumer ships a ready
-// asset and CDK just zips the directory.
+// Pre-bundled by scripts/bundle-handlers.mjs: its outfile must match this name,
+// the `exclude` and the `handler` string below. Not `NodejsFunction`, whose
+// synth-time bundling fails once this package is installed from npm.
 // Dotless basename: Lambda's `handler` string is `<file>.<export>`, split on
 // the FIRST dot — a dotted filename would mis-resolve the module.
 const HANDLER_BUNDLE = join(__dirname, 'kv_keys_handler_bundle.mjs');
@@ -63,9 +54,6 @@ export class KvKeys extends Construct {
   constructor(scope: Construct, id: string, props: KvKeysProps) {
     super(scope, id);
 
-    // Pre-bundled, self-contained ESM handler (kvs SDK + signature-v4a inlined
-    // at build time). `Code.fromAsset` on the single file → CDK zips it; no
-    // synth-time bundling, no projectRoot/lockfile dependency.
     const handler = new LambdaFunction(this, 'Fn', {
       code: Code.fromAsset(dirname(HANDLER_BUNDLE), {
         // Ship only the bundled handler, not the sibling source/maps in dist/.

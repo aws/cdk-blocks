@@ -20,8 +20,6 @@ beforeEach(() => {
 	} catch {}
 });
 
-// ── Basic tracing ───────────────────────────────────────────────────────────
-
 test('startSegment executes fn and returns its result', async () => {
 	const tracer = new Tracer({ id: 'root' } as any, 'test');
 	const result = await tracer.startSegment('op', async (segment) => {
@@ -67,8 +65,6 @@ test('nested startSegment calls both execute correctly', async () => {
 	assert.deepStrictEqual(results, ['outer', 'inner']);
 });
 
-// ── Annotations & Metadata ──────────────────────────────────────────────────
-
 test('segment.addAnnotation stores annotation', async () => {
 	const tracer = new Tracer({ id: 'root' } as any, 'test');
 	await tracer.startSegment('annotated', async (segment) => {
@@ -90,8 +86,6 @@ test('segment.addMetadata stores metadata', async () => {
 	const traces = JSON.parse(readFileSync('.cdk-blocks/local/data/root-test/traces.json', 'utf8'));
 	assert.deepStrictEqual(traces[0].metadata.request, { url: '/api/test', method: 'GET' });
 });
-
-// ── Error handling ──────────────────────────────────────────────────────────
 
 test('segment.addError records error without throwing', async () => {
 	const tracer = new Tracer({ id: 'root' } as any, 'test');
@@ -116,8 +110,6 @@ test('startSegment re-throws application errors unchanged', async () => {
 		assert.strictEqual(e, originalError);
 	}
 });
-
-// ── Disabled tracing ────────────────────────────────────────────────────────
 
 test('enabled: false still executes fn', async () => {
 	const tracer = new Tracer({ id: 'root' } as any, 'test', { enabled: false });
@@ -144,8 +136,6 @@ test('getTraceId returns null when disabled', () => {
 	const tracer = new Tracer({ id: 'root' } as any, 'test', { enabled: false });
 	assert.strictEqual(tracer.getTraceId(), null);
 });
-
-// ── Sampling ────────────────────────────────────────────────────────────────
 
 test('samplingRate: 0 produces no traces but executes fn', async () => {
 	const tracer = new Tracer({ id: 'root' } as any, 'test', { samplingRate: 0 });
@@ -206,8 +196,6 @@ test('an unsampled trace never promotes a subsegment into its own root trace', a
 	assert.strictEqual(existsSync('.cdk-blocks/local/data/root-test/traces.json'), false);
 });
 
-// ── getTraceId ──────────────────────────────────────────────────────────────
-
 test('getTraceId returns an X-Ray format id', () => {
 	const tracer = new Tracer({ id: 'root' } as any, 'test');
 	const id = tracer.getTraceId();
@@ -221,8 +209,6 @@ test('recorded traces use X-Ray format ids', async () => {
 	const traces = JSON.parse(readFileSync('.cdk-blocks/local/data/root-test/traces.json', 'utf8'));
 	assert.match(traces[0].traceId, /^1-[0-9a-f]{8}-[0-9a-f]{24}$/);
 });
-
-// ── Annotation filtering (matches X-Ray) ────────────────────────────────────
 
 describe('annotations follow the X-Ray SDK check', () => {
 	const dropped: [string, unknown][] = [
@@ -325,8 +311,6 @@ describe('annotations follow the X-Ray SDK check', () => {
 	}
 });
 
-// ── Logger correlation ──────────────────────────────────────────────────────
-
 describe('local log entries carry the active trace id', () => {
 	async function captureEntries(run: () => void | Promise<void>): Promise<Record<string, unknown>[]> {
 		const lines: string[] = [];
@@ -413,8 +397,6 @@ describe('local log entries carry the active trace id', () => {
 	});
 });
 
-// ── Persistence ─────────────────────────────────────────────────────────────
-
 test('traces persist to .cdk-blocks/local/data/{fullId}/traces.json', async () => {
 	const tracer = new Tracer({ id: 'root' } as any, 'test');
 	await tracer.startSegment('persisted', async () => {});
@@ -432,8 +414,6 @@ test('traces file is capped at 100 entries', async () => {
 	const traces = JSON.parse(readFileSync('.cdk-blocks/local/data/root-test/traces.json', 'utf8'));
 	assert.strictEqual(traces.length, 100);
 });
-
-// ── setHttpStatus ───────────────────────────────────────────────────────────
 
 test('segment.setHttpStatus records status code', async () => {
 	const tracer = new Tracer({ id: 'root' } as any, 'test');
@@ -453,8 +433,6 @@ test('status code appears in persisted trace', async () => {
 	assert.strictEqual(traces[0].httpStatus, 500);
 });
 
-// ── samplingRate validation ─────────────────────────────────────────────────
-
 test('samplingRate below 0 throws RangeError', () => {
 	assert.throws(
 		() => new Tracer({ id: 'root' } as any, 'test', { samplingRate: -0.1 }),
@@ -468,8 +446,6 @@ test('samplingRate above 1 throws RangeError', () => {
 		(e: Error) => e instanceof RangeError && e.message === 'samplingRate must be between 0 and 1',
 	);
 });
-
-// ── Nested segment hierarchy ────────────────────────────────────────────────
 
 test('nested segments are stored as children of the outer segment', async () => {
 	const tracer = new Tracer({ id: 'root' } as any, 'test');
@@ -502,8 +478,6 @@ test('deeply nested segments form a tree', async () => {
 	assert.strictEqual(traces[0].children[0].children[0].segment, 'level-2');
 });
 
-// ── Root annotations/metadata in persisted records ──────────────────────────
-
 test('root annotations and metadata are included in persisted trace', async () => {
 	const tracer = new Tracer({ id: 'root' } as any, 'test');
 	tracer.addAnnotation('endpoint', '/api/users');
@@ -513,8 +487,6 @@ test('root annotations and metadata are included in persisted trace', async () =
 	assert.strictEqual(traces[0].rootAnnotations.endpoint, '/api/users');
 	assert.strictEqual(traces[0].rootMetadata.requestId, 'req-abc');
 });
-
-// ── Trace ID uniqueness (regression: trace ID reuse) ────────────────────────
 
 test('different top-level segments get different trace IDs', async () => {
 	const tracer = new Tracer({ id: 'root' } as any, 'test');
@@ -564,8 +536,6 @@ test('trace ID resets after error in top-level segment', async () => {
 	assert.strictEqual(traces.length, 2);
 	assert.notStrictEqual(traces[0].traceId, traces[1].traceId, 'Trace ID must reset after error in top-level segment');
 });
-
-// ── Concurrent top-level segments ───────────────────────────────────────────
 
 /** A promise plus the function that settles it, so a test can order overlapping segments. */
 function deferred(): { promise: Promise<void>; resolve: () => void } {
@@ -685,8 +655,6 @@ test('parallel nested segments attach to their own parent', async () => {
 	);
 });
 
-// ── Non-Error thrown values ─────────────────────────────────────────────────
-
 const NON_ERROR_THROWS: { label: string; value: unknown }[] = [
 	{ label: 'undefined', value: undefined },
 	{ label: 'null', value: null },
@@ -755,20 +723,10 @@ test('a nested segment that throws undefined lets the parent continue', async ()
 	assert.strictEqual(traces[0].children[0].segment, 'inner');
 });
 
-// ── Telemetry Registration ──────────────────────────────────────────────────
-
-/**
- * `Scope.getRegisteredBlocks()` only names a block whose `bbName` is in
- * OFFICIAL_BB_NAMES, and that set is generated from the umbrella's
- * `aws-blocks.vendorize` map. These tests pin the three coupled artifacts to
- * each other: the block's generated BB_NAME, its vendorize entry, and the
- * generated name set. A block that omits `bbMeta` still constructs fine and
- * every other test still passes, so that gap is only visible here.
- *
- * Unlike Logger/Metrics, bb-tracer ships a distinct mock implementation (the
- * default entry does not re-export the AWS class), so both `index.aws.ts` and
- * `index.mock.ts` carry the `super()` change; this suite exercises the mock.
- */
+// Telemetry only names a block whose `bbName` is in OFFICIAL_BB_NAMES, which is generated from the
+// `aws-blocks.vendorize` map in packages/blocks/package.json. A block that omits `bbName` still constructs
+// and passes every other test, so that gap is only visible here. This suite covers the mock only:
+// `index.aws.ts` has its own `super()` call that passes `bbName`.
 describe('telemetry registration', () => {
 	beforeEach(() => {
 		Scope._resetRegistry();

@@ -76,7 +76,6 @@ fun CursorTracker(api: Api) {
     var channel by remember { mutableStateOf<RealtimeChannel<Cursor>?>(null) }
     var lastPublish by remember { mutableStateOf(0L) }
 
-    // Subscribe to cursor channel
     DisposableEffect(Unit) {
         val job = scope.launch {
             try {
@@ -189,12 +188,9 @@ private fun DrawScope.drawCursor(cursor: RemoteCursor) {
         lineTo(cursor.x + 26f, cursor.y + 10f)
         close()
     }
-    // Black border
     drawPath(path, Color.Black, style = Stroke(width = 3f))
-    // Filled interior
     drawPath(path, cursor.color)
 
-    // Draw userId label (75% of previous size)
     val labelX = cursor.x + 24f
     val labelY = cursor.y + 36f
     val textPaint = Paint().apply {
@@ -206,7 +202,6 @@ private fun DrawScope.drawCursor(cursor: RemoteCursor) {
     val textWidth = textPaint.measureText(cursor.userId)
     val padding = 6f
 
-    // Label background
     drawRoundRect(
         color = cursor.color,
         topLeft = Offset(labelX - padding, labelY - 21f),
@@ -214,7 +209,6 @@ private fun DrawScope.drawCursor(cursor: RemoteCursor) {
         cornerRadius = androidx.compose.ui.geometry.CornerRadius(6f, 6f),
     )
 
-    // Label text
     drawContext.canvas.nativeCanvas.drawText(
         cursor.userId,
         labelX,

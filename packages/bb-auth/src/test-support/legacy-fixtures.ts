@@ -26,17 +26,15 @@
  *   `packages/bb-auth-cognito/src/ui.ts` at the parent of the deletion commit
  *   (the file's only import is `@aws-blocks/auth-common/ui`'s types).
  *
- * The capture and its one-time equality proof against the live packages
- * (`legacy-fixtures.proof.test.ts`) ran in the commit that froze them, the
- * parent of the commit that deleted `packages/bb-auth-cognito`. To regenerate,
- * check that revision out (`git log -1 --format=%H -- packages/bb-auth-cognito/package.json`
- * names the deletion commit; use its parent), `npm ci && npm run build`, then
- * in `packages/bb-auth`: `UPDATE_LEGACY_FIXTURES=1 node --test dist/legacy-fixtures.proof.test.js`,
- * and copy the rewritten fixtures here. There is no other source for them.
+ * The one-time equality proof of the capture against the live packages
+ * (`legacy-fixtures.proof.test.ts`) is not in this repository's history, so the
+ * fixtures cannot be regenerated, and there is no other source for them. The source
+ * of `bb-auth-cognito` is at the parent of the commit that
+ * `git log -1 --format=%H -- packages/bb-auth-cognito/package.json` names.
  *
  * Specifiers of this repo's own packages were later rewritten to the
  * `@aws-cdk-blocks` names so they resolve in this checkout, so the fixtures are
- * no longer byte-equal to the capture. Regenerate, then apply the same rewrite.
+ * no longer byte-equal to the capture.
  */
 
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';

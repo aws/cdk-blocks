@@ -21,16 +21,7 @@ import { fileURLToPath } from 'node:url';
  * (not via CDK's `NodejsFunction`) to avoid the `PathNotUnderRoot` failure it
  * hits for npm-installed packages; `buildSync` because CDK synth is synchronous.
  *
- * ─── No local Docker ────────────────────────────────────────────────────────
- * The output dir is NOT a Docker build context — it is an **S3 asset** directory
- * (`main.js` the CJS parent bundle, `worker.js` the per-job worker bundle,
- * `bootstrap.mjs` the dependency-free fetch-and-run entry). The container runs a
- * stock public Node image directly (`fromRegistry`, no image build), and a task
- * command override runs `bootstrap.mjs`, which downloads `main.js`/`worker.js`
- * from this asset's S3 location at boot and execs them. Nothing here needs the
- * Docker daemon — synth only shells out to esbuild. See `index.cdk.ts` for how
- * the asset + command override are wired, and `bootstrap.mjs` for the fetch.
- * ─────────────────────────────────────────────────────────────────────────────
+ * The output is shipped as S3 assets, not a Docker build context: see `bootstrap.mjs`.
  */
 import { CONTAINER_SERVES_API_ENV } from '@aws-cdk-blocks/core/cdk/internal';
 import { buildSync } from 'esbuild';
@@ -109,7 +100,6 @@ export function bundleContainerAsset(backendModulePath: string, outDir: string):
 		...shared,
 	});
 
-	// ── Job worker entry (worker.js) ────────────────────────────────────────
 	// Spawned per job by the parent. Loads config, re-imports the backend (so the
 	// AsyncJob registers itself and its handler closure is reconstructed in this
 	// thread), then runs the single job the parent handed it via workerData,
@@ -134,11 +124,7 @@ export function bundleContainerAsset(backendModulePath: string, outDir: string):
 	// ambient "type":"module" in a parent package.json.
 	writeFileSync(join(outDir, 'package.json'), '{"type":"commonjs"}');
 
-	// Ship the fetch-and-run bootstrap alongside the bundles. It is a committed,
-	// dependency-free ESM script (see bootstrap.mjs) — copied verbatim so the
-	// container's command override can run it from the pulled asset. No esbuild:
-	// it must use ONLY Node built-ins (no @aws-cdk-blocks/*, no SDK), because it runs
-	// before the app bundles exist on disk.
+	// Copied verbatim, never bundled: it may use only Node built-ins (see bootstrap.mjs).
 	copyFileSync(join(PKG_ROOT, 'src', 'bootstrap.mjs'), join(outDir, 'bootstrap.mjs'));
 
 	return outDir;

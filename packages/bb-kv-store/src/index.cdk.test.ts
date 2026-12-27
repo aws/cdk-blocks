@@ -605,9 +605,8 @@ test('CDK: in sandbox, the GSI manager is told the TTL field and point-in-time r
 	);
 });
 
-// History: the sandbox fast path creates the table again from what it reads off the live one, and it lost every
-// setting it did not read. A new property on the table needs `readTableSettings` (gsi-manager-lambda.ts) to keep
-// it, or the fast path to skip that table, before it is added to this list.
+// The sandbox fast path recreates the table from what it reads off the live one. A new table property needs
+// `readTableSettings` (gsi-manager-lambda.ts) to keep it, or the fast path to skip that table, to join this list.
 test('CDK: every property of a table with indexes is one the sandbox recreate keeps', () => {
 	const { stack, parent } = setup(BlocksPresets.sandbox, { sandboxMode: 'true' });
 	new KVStore(parent, 'users', {

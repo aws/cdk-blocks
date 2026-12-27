@@ -345,8 +345,6 @@ export function umbrellaBlockFor(name: string): OldBlock | undefined {
 	return UMBRELLA_SPECIFIC.get(name);
 }
 
-// ─── Methods ───────────────────────────────────────────────────────────────
-
 /** Plain method renames on an `AuthCognito` instance (API guideline G14: avoid `fetch`). */
 export const COGNITO_METHOD_RENAMES: Readonly<Record<string, string>> = {
 	fetchAuthSession: 'getAuthSession',
@@ -390,8 +388,6 @@ export const DISTINCTIVE_OLD_METHODS: ReadonlySet<string> = new Set([
 	...Object.keys(COGNITO_METHOD_RENAMES),
 	'updateUserAttribute',
 ]);
-
-// ─── Errors ────────────────────────────────────────────────────────────────
 
 /** A renamed error-constant key. `split` marks one name that became two. */
 export interface ErrorKeyRule {
@@ -504,8 +500,6 @@ export const ERROR_CHECK_TODO =
 /** Functions whose calls are auth error checks. */
 export const ERROR_CHECK_FUNCTIONS: ReadonlySet<string> = new Set(['hasAuthError', 'isBlocksError', 'isAuthError']);
 
-// ─── Social providers (cognitoFederated) ──────────────────────────────────
-
 /** `cognitoFederated({ identityProvider })` values that are Cognito social providers. */
 export const SOCIAL_IDPS: Readonly<Record<string, 'google' | 'facebook' | 'amazon' | 'apple'>> = {
 	Google: 'google',
@@ -513,8 +507,6 @@ export const SOCIAL_IDPS: Readonly<Record<string, 'google' | 'facebook' | 'amazo
 	LoginWithAmazon: 'amazon',
 	SignInWithApple: 'apple',
 };
-
-// ─── Warnings repeated in the printed summary ─────────────────────────────
 
 /** Printed once at the end of a run, for anything that can delete user data on deploy. */
 export const SUMMARY_WARNINGS = {
@@ -524,8 +516,6 @@ export const SUMMARY_WARNINGS = {
 		'  the pool from the stack, and the deploy deletes it and every user in it (MIGRATION.md, "AuthCognito").',
 	],
 } as const;
-
-// ─── Standard TODO texts ──────────────────────────────────────────────────
 
 export const TODOS = {
 	authBasic: [

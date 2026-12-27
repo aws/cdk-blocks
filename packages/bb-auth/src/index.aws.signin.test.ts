@@ -8,9 +8,7 @@
  *
  * Ported from `bb-auth-cognito/src/index.aws.signin.test.ts` so `Auth`
  * is held to `AuthCognito`'s behaviour. Where an expectation differs it says
- * why, inline (`Auth:`). Option renames: `sessionTtlSeconds` →
- * `session.ttlSeconds`, `authFlowType` → `users.authFlow`, `userAttributes` →
- * `users.attributes`. Harness: `test-support/aws-harness.ts`.
+ * why, inline (`Auth:`). Harness: `test-support/aws-harness.ts`.
  */
 
 import assert from 'node:assert';
@@ -147,8 +145,6 @@ describe('AWS signIn (USER_PASSWORD_AUTH)', () => {
 				userSub: 'sub-alice',
 				groups: ['admins'],
 				attributes: { email: 'alice@example.com' },
-				// Auth: `AuthenticatedUser` adds `signInProvider` — always
-				// 'password' for a native sign-in.
 				signInProvider: 'password',
 			},
 		});
@@ -191,7 +187,7 @@ describe('AWS signIn (USER_PASSWORD_AUTH)', () => {
 				assert.strictEqual(e.message, 'Cognito returned no tokens');
 				assert.strictEqual(e.name, AuthErrors.NotAuthorized);
 				// An error the block raised itself keeps its status: the SDK-error
-				// mapper must not re-derive it from the name (was 401).
+				// mapper must not re-derive it from the name.
 				assert.strictEqual(e.status, 500);
 				return true;
 			},
@@ -239,8 +235,6 @@ describe('AWS signIn (USER_AUTH)', () => {
 	});
 
 	test('preferredChallenge PASSWORD → PASSWORD bundled into InitiateAuth', async () => {
-		// Auth: AuthCognito's pool-wide `preferredChallenge` is `users.preferredChallenge`
-		// (renamed; restored).
 		const h = makeAwsAuth({ users: { authFlow: 'USER_AUTH', preferredChallenge: 'PASSWORD' } });
 		const b = new Browser();
 		h.on('InitiateAuthCommand', () => ({ AuthenticationResult: h.idp.authResult('alice') }));
@@ -336,8 +330,7 @@ describe('AWS challenge round-trip (signIn → confirmSignIn)', () => {
 			(e: Error & { status?: number; retriable?: boolean }) => {
 				assert.strictEqual(e.name, AuthErrors.InvalidParameter);
 				assert.match(e.message, /requires the SRP flow/);
-				// "Not implemented" stays a non-retriable 501 (was re-wrapped into a
-				// retriable 400 that invited a retry that could never succeed).
+				// "Not implemented" stays a non-retriable 501: a retry could never succeed.
 				assert.strictEqual(e.status, 501);
 				assert.strictEqual(e.retriable, false);
 				return true;
@@ -389,8 +382,6 @@ describe('AWS signUp / confirmSignUp', () => {
 		const h = makeAwsAuth();
 		h.on('SignUpCommand', () => ({ UserConfirmed: true, UserSub: 'sub-x' }));
 		const r = await h.auth.signUp('x', 'Password!1');
-		// Auth: `nextStep` is omitted rather than present-and-undefined (same
-		// JSON on the wire; deepStrictEqual distinguishes the two).
 		assert.deepStrictEqual(r, { isSignUpComplete: true, userId: 'sub-x' });
 	});
 
@@ -421,8 +412,7 @@ describe('AWS auto-sign-in bridge (signUp → confirmSignUp → autoSignIn)', ()
 		const b = new Browser();
 		const bridge = `autosignin_${h.fullId}`;
 		h.on('SignUpCommand', () => ({ UserConfirmed: false, UserSub: 'sub-n', Session: 'signup-session' }));
-		// Auth: `emailPassword.autoSignIn` defaults on, so a sign-up with a
-		// context sets the bridge — AuthCognito needed `{ autoSignIn: true }` per call.
+		// Auth: `emailPassword.autoSignIn` defaults on, so a sign-up with a context sets the bridge.
 		await b.request((ctx) => h.auth.signUp('newbie', 'Password!1', {}, ctx));
 		return { h, b, bridge };
 	}

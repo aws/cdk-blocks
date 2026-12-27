@@ -104,8 +104,6 @@ async function rejects(run: () => unknown, name: string): Promise<Error> {
 	assert.fail(`expected ${name}`);
 }
 
-// ── The local mock ──────────────────────────────────────────────────────────
-
 describe('mock: reads the data file of a release up to 0.4.0', () => {
 	test('get returns each value, and null for a key that is absent or expired', async () => {
 		const scope = testScope();
@@ -363,8 +361,6 @@ describe('mock: delete takes the conditions of a release up to 0.4.0', () => {
 	});
 });
 
-// ── The AWS runtime ─────────────────────────────────────────────────────────
-
 describe('aws: reads the table of a release up to 0.4.0', () => {
 	test('get reads by pk, strongly consistent by default, and parses the JSON text', async () => {
 		const { store, input, sent, tableName } = awsStore(undefined, () => ({ Item: releaseItem('a', { n: 1 }) }));
@@ -508,8 +504,6 @@ describe('aws: reads the table of a release up to 0.4.0', () => {
 		assert.equal(sent[0].input.TableName, 'my-table');
 	});
 });
-
-// ── Mock and AWS, side by side ──────────────────────────────────────────────
 
 describe('parity: the mock and the AWS runtime agree', () => {
 	/** A mock over a data file, and an AWS store over the same items. */
@@ -681,8 +675,6 @@ describe('parity: the mock and the AWS runtime agree', () => {
 		}
 	});
 });
-
-// ── The deprecation ─────────────────────────────────────────────────────────
 
 describe('LegacyKVStore is deprecated in every entry point', () => {
 	const dist = join(import.meta.dirname, '..');

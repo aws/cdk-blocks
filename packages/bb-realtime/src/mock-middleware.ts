@@ -48,25 +48,16 @@ const connections = new Map<string, {
 	/** Registered onReconnect callbacks (called after a reconnect resubscribes). */
 	reconnectHandlers: Set<() => void>;
 	/**
-	 * Per-channel token-refresh fns, set from `SubscribeOptions.refresh`. Keyed by
-	 * channel because the local dev server multiplexes several channels on one
-	 * connection, each with its OWN refresh fn. Called before each reconnect (never
-	 * on the initial connect) to re-mint a fresh channel descriptor so every live
-	 * subscription outlives the channel-token TTL (~1h). Mirrors aws-middleware's
-	 * per-channel refreshers; the fresh token is applied to `channelTokens` on
-	 * reconnect. Set in `subscribeTo` when a channel provides a refresh; DELETED when
-	 * that channel's last handler unsubscribes (or its resubscribe is rejected).
+	 * Per-channel token-refresh fns, set from `SubscribeOptions.refresh`, because channels share one connection.
+	 * Called before each reconnect, never on the initial connect. Deleted when the channel's last handler
+	 * unsubscribes or the server rejects the channel.
 	 */
 	refreshers: Map<string, () => Promise<RealtimeChannelDescriptor>>;
 	/** Pending reconnect timer, tracked so it can be cleared on teardown. */
 	reconnectTimer?: ReturnType<typeof setTimeout>;
 	/**
-	 * Set on a deliberate teardown (`__resetConnectionsForTest`). A torn-down
-	 * connection must never reconnect: `scheduleReconnect` short-circuits on it
-	 * so the deliberate `.close()` below cannot re-arm a timer or resurrect a
-	 * pooled entry (which would keep the Node event loop alive and hang
-	 * `node --test`). Only an UNEXPECTED server drop — where this stays false and
-	 * subscriptions remain — reconnects.
+	 * Set by `__resetConnectionsForTest`. A torn-down connection must never reconnect: a re-armed timer or a
+	 * resurrected pool entry would keep the event loop alive and hang `node --test`.
 	 */
 	tornDown?: boolean;
 	/**
@@ -133,33 +124,17 @@ function getOrCreateConnection(wsUrl: string, url?: string, connectToken?: strin
 
 function doConnect(wsUrl: string, isReconnect = false) {
 	const conn = getOrCreateConnection(wsUrl);
-	// Refresh-before-open on reconnect: mirror aws-middleware. The local dev
-	// server validates the channel token on (re)subscribe, so a reconnect after
-	// the channel-token TTL (~1h) must resubscribe with a freshly-minted token.
-	// Each live channel has its OWN refresher (the connection multiplexes several
-	// channels), so re-mint EVERY still-subscribed channel in parallel and apply
-	// the fresh tokens to channelTokens BEFORE opening the socket, so each
-	// resubscribe frame carries its fresh token. Never called on the initial
-	// connect. A channel whose refresh rejects (or resolves malformed) falls back
-	// to its stored token; only when EVERY channel fails do we surface
-	// onDisconnect('error') and back off.
+	// As in aws-middleware, a reconnect re-mints every live channel's token BEFORE opening the socket. A failed
+	// refresh falls back to the stored token; only when all fail, report 'error' and back off.
 	const channelsToRefresh = isReconnect
 		? [...conn.subscriptions.keys()].filter((ch) => conn.refreshers.has(ch))
 		: [];
 	if (channelsToRefresh.length > 0) {
 		Promise.allSettled(channelsToRefresh.map((ch) => withRefreshTimeout(conn.refreshers.get(ch)!())))
 			.then((results) => {
-				// GUARD (BLOCKING): re-fetch the pooled connection and verify THIS conn
-				// still owns the wsUrl key by IDENTITY (mirrors aws-middleware's
-				// `connections.get(conn.wsUrl) !== conn`). A teardown (unsubscribe of the
-				// last handler, or __resetConnectionsForTest) can land while the refreshes
-				// are in flight, and the key may since have been taken over by a DIFFERENT
-				// live conn (e.g. a reset followed by a new subscribe). If the connection
-				// is gone, is no longer the pooled owner, has been torn down, or has no
-				// subscribers, do NOT proceed: reopening would resurrect a fresh pooled
-				// entry (tornDown unset) and re-arm timers — the exact leak PR1's teardown
-				// guard fixed — and the all-failed path below must not fire disconnect or
-				// scheduleReconnect against a live conn this stale refresh has no claim to.
+				// A teardown can land while the refreshes are in flight, and a DIFFERENT live conn may own the key by
+				// now (a reset followed by a new subscribe), so compare by identity. Going on would resurrect a pooled
+				// entry and re-arm timers, or report a disconnect on a conn this stale refresh has no claim to.
 				const c = connections.get(wsUrl);
 				if (!c || c !== conn || c.tornDown || c.subscriptions.size === 0) { return; }
 				// Apply every FULFILLED, well-formed descriptor's token. A channel whose
@@ -168,15 +143,8 @@ function doConnect(wsUrl: string, isReconnect = false) {
 				let anyApplied = false;
 				for (let i = 0; i < results.length; i++) {
 					const result = results[i];
-					// `results` is positionally aligned with `channelsToRefresh`, so
-					// channelsToRefresh[i] is the channel this descriptor was fetched FOR.
-					// Channel-membership validation (mirrors aws-middleware's applyFreshDescriptor):
-					// a descriptor for a DIFFERENT channel (e.g. the short conversationId instead of
-					// the full `{fullId}/chunks/{id}` path, or another conversation) must NOT write a
-					// token under a dead/foreign key — that would leave the real channel replaying its
-					// stale token. The mock matters MORE here: a misconfigured refresh should blow up
-					// before deploy, not silently work locally. Treat a mismatch as this channel's
-					// refresh failure (stored-token fallback / counts toward all-failed).
+					// `results` is aligned by position with `channelsToRefresh`. As in aws-middleware, a descriptor for
+					// a DIFFERENT channel counts as a failed refresh, so a misconfigured `refresh` fails locally.
 					if (
 						result.status === 'fulfilled'
 						&& isRealtimeDescriptor(result.value)
@@ -191,9 +159,7 @@ function doConnect(wsUrl: string, isReconnect = false) {
 					}
 				}
 				if (!anyApplied) {
-					// EVERY channel's refresh failed — mirror aws-middleware's all-failed path:
-					// surface the drop and back off rather than reopening + resubscribing with the
-					// STALE tokens (which would mask the production error path — T4).
+					// Reopening with only stale tokens would hide the error that production reports.
 					for (const hs of c.disconnectHandlers.values()) { hs.forEach(h => { try { h('error'); } catch {} }); }
 					scheduleReconnect(wsUrl);
 					return;
@@ -234,11 +200,8 @@ function openMockSocket(wsUrl: string, isReconnect = false) {
 			conn.pendingSubs.length = 0;
 			for (const msg of conn.pendingMessages) { conn.ws!.send(msg); }
 			conn.pendingMessages.length = 0;
-			// After a reconnect (not the initial connect), the stored channels have
-			// just been resubscribed above — notify onReconnect once, mirroring the
-			// AWS middleware's post-resubscribe semantics. The mock does not track
-			// per-channel resubscribe confirmation, so "resubscribe complete" is the
-			// point at which every resubscribe frame has been sent.
+			// Unlike aws-middleware, the mock does not track resubscribe confirmation: onReconnect fires once every
+			// resubscribe frame has been sent.
 			if (isReconnect) {
 				conn.reconnectHandlers.forEach(h => { try { h(); } catch {} });
 			}
@@ -304,24 +267,10 @@ function openMockSocket(wsUrl: string, isReconnect = false) {
 			} catch (e) { console.error('[Realtime] Parse error:', e); }
 		};
 		conn.ws.onclose = () => {
-			// Reconnect on ANY close, regardless of code. The mock is the reference
-			// intent-based model: it does not inspect the close code (a legitimate
-			// mid-connection drop can arrive as 1000/1005 as well as 1001/1006), and
-			// the reconnect-vs-terminal decision lives entirely in scheduleReconnect's
-			// tornDown/subscriptions.size guard. A client-initiated teardown
-			// (__resetConnectionsForTest sets tornDown and detaches this handler;
-			// unsubscribe of the last channel leaves subscriptions.size === 0) is
-			// therefore suppressed there. aws-middleware.ts now mirrors this via its
-			// intentionalClose flag instead of the old close-code classification.
+			// Reconnect on ANY close code: a drop can arrive as 1000/1005 as well as 1001/1006. scheduleReconnect
+			// tells a teardown from a drop.
 			conn.isConnected = false;
-			// Fire onDisconnect for this drop (deduped per-socket via notifyDisconnect, so an
-			// abnormal drop that also fired onerror('error') is not double-reported) but KEEP
-			// the handlers registered, so a SECOND drop on the same logical subscription
-			// notifies again — matching aws-middleware.ts's every-drop contract (its onclose
-			// keeps disconnectHandlers intact on the reconnecting branch and clears them only
-			// on a terminal close). Genuine teardown still clears these elsewhere:
-			// scheduleReconnect's tornDown/subscriptions.size guard stops the reconnect,
-			// unsubscribe() removes the handler, and __resetConnectionsForTest() clears the set.
+			// Keep the handlers registered, so a second drop on the same subscription notifies again.
 			notifyDisconnect('unknown');
 			scheduleReconnect(wsUrl);
 		};
@@ -333,24 +282,13 @@ function openMockSocket(wsUrl: string, isReconnect = false) {
 }
 
 function scheduleReconnect(wsUrl: string) {
-	// Look up the EXISTING connection rather than creating one: a stale timer or
-	// an onclose firing after teardown must not resurrect a just-deleted pooled
-	// entry from within scheduleReconnect.
+	// Look the connection up, never create it: a stale timer or a late onclose must not resurrect a deleted entry.
 	const conn = connections.get(wsUrl);
-	// Teardown guard (mirrors aws-middleware, which short-circuits when
-	// subscriptions.size === 0): never reconnect a connection that is gone, has
-	// been deliberately torn down, or has no subscribers left. A client-initiated
-	// close (unsubscribe of the last handler) or the `__resetConnectionsForTest`
-	// teardown closes the socket ON PURPOSE; without this guard its onclose would
-	// arm a fresh setTimeout — and recreate a pooled entry — that keeps the event
-	// loop alive and hangs `node --test`. Only an UNEXPECTED drop (connection
-	// still present, not torn down, subscriptions still live) reconnects.
 	if (!conn || conn.tornDown || conn.subscriptions.size === 0) return;
 	if (conn.reconnectAttempts >= MAX_RECONNECT) return;
 	conn.reconnectAttempts++;
 	const delay = Math.min(1000 * 2 ** (conn.reconnectAttempts - 1), MAX_DELAY_MS);
-	// Clear any timer still armed from a previous schedule before arming a new one,
-	// so a stale setTimeout can never fire a duplicate reconnect (mirrors aws-middleware).
+	// A timer still armed from a previous schedule would fire a duplicate reconnect.
 	if (conn.reconnectTimer) { clearTimeout(conn.reconnectTimer); }
 	conn.reconnectTimer = setTimeout(() => doConnect(wsUrl, true), delay);
 }
@@ -362,14 +300,8 @@ function scheduleReconnect(wsUrl: string) {
  */
 export function __resetConnectionsForTest(): void {
 	for (const conn of connections.values()) {
-		// Mark torn down and detach the close handler BEFORE closing the socket.
-		// Order matters: the deliberate `.close()` below fires onclose
-		// asynchronously, and if that handler were still attached it would call
-		// scheduleReconnect → arm a fresh timer / recreate a pooled entry AFTER
-		// the map is cleared, leaving a live setTimeout that keeps `node --test`
-		// from ever exiting. Flagging tornDown (the guard's belt) and detaching
-		// onclose (the suspenders) makes the reset fully quiescent — no timers and
-		// no sockets survive it.
+		// Set tornDown and detach onclose BEFORE close(), which fires onclose asynchronously: an attached handler
+		// would schedule a reconnect after the map is cleared, and that timer would keep `node --test` from exiting.
 		conn.tornDown = true;
 		if (conn.reconnectTimer) { clearTimeout(conn.reconnectTimer); conn.reconnectTimer = undefined; }
 		conn.subscriptions.clear();
@@ -407,10 +339,6 @@ function subscribeTo(wsUrl: string, channel: string, handler: MessageHandler, to
 		conn.disconnectHandlers.get(channel)!.add(onDisconnect);
 	}
 	if (onReconnect) conn.reconnectHandlers.add(onReconnect);
-	// Store the token-refresh fn PER-CHANNEL so a reconnect can re-mint a fresh
-	// channel token for every live channel before reopening (not just the last
-	// writer). Only set when provided so a subscriber without `refresh` never
-	// registers one for its channel.
 	if (refresh) conn.refreshers.set(channel, refresh);
 
 	let establishedResolve: () => void;
@@ -425,11 +353,9 @@ function subscribeTo(wsUrl: string, channel: string, handler: MessageHandler, to
 		conn.subscriptions.set(channel, new Set());
 		conn.channelTokens.set(channel, token);
 	}
-	// Like aws-middleware: on an open socket EVERY subscriber sends its own subscribe
-	// frame, so each `established` gets its own subscribe_success. Sending only for a
-	// new channel left a second subscriber to an already-confirmed channel waiting
-	// forever. Before the socket opens, onopen subscribes each stored channel once and
-	// that reply resolves all of the channel's pending subscribers.
+	// As in aws-middleware, on an open socket EVERY subscriber sends its own subscribe frame, or a second
+	// subscriber's `established` would never resolve. Before the socket opens, onopen subscribes each stored channel
+	// once and that reply resolves all of the channel's pending subscribers.
 	if (conn.isConnected && conn.ws?.readyState === WebSocket.OPEN) {
 		conn.ws.send(JSON.stringify({ action: 'subscribe', channel, token }));
 	} else if (isNewChannel) {
@@ -457,8 +383,6 @@ function subscribeTo(wsUrl: string, channel: string, handler: MessageHandler, to
 				if (handlers.size === 0) {
 					conn.subscriptions.delete(channel);
 					conn.channelTokens.delete(channel);
-					// Last handler for this channel is gone — drop its refresher so a
-					// later reconnect does not re-mint a token for a dead channel.
 					conn.refreshers.delete(channel);
 					if (conn.isConnected && conn.ws?.readyState === WebSocket.OPEN) {
 						conn.ws!.send(JSON.stringify({ action: 'unsubscribe', channel }));
@@ -467,10 +391,7 @@ function subscribeTo(wsUrl: string, channel: string, handler: MessageHandler, to
 			}
 		},
 		established,
-		// Live getter, not a snapshot: doConnect assigns a fresh conn.ws on every
-		// reconnect, so reading conn.ws here means `.connection` always reflects the
-		// current socket rather than the stale one captured at subscribe time.
-		// Coalesce undefined-through to match the optional `connection?: WebSocket` type.
+		// A getter, not a snapshot: every reconnect assigns a fresh conn.ws.
 		get connection() { return conn.ws ?? undefined; },
 	};
 }

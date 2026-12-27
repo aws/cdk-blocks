@@ -1,12 +1,8 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-// Shared cross-platform process + local-registry mechanics for the CI template
-// drivers (templates-e2e.mjs, the per-PR local loop; windows-template-e2e.mjs,
-// the scheduled deploy smoke). Both forked the same spawn/kill/registry logic;
-// this is the single definition so the OS-specific plumbing can't drift between
-// them. Behaviour that legitimately differs between the two drivers is an
-// explicit argument here, never a second copy.
+// Cross-platform process and local-registry helpers shared by the CI drivers.
+// A difference between drivers is an explicit argument, never a second copy.
 
 import { spawn, spawnSync } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';

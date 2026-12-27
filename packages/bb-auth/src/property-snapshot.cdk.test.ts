@@ -19,12 +19,9 @@
  *
  * The `Auth` side is synthesized live under `--conditions=cdk` in the harness
  * stack. The `AuthCognito` side was synthesized the same way, in the same
- * harness, from the real `bb-auth-cognito` and frozen into
- * `__fixtures__/authcognito-templates.json` when the package was deleted at the
- * cutover — proven equal to the live package in the commit that froze it
- * (see `test-support/legacy-fixtures.ts` for how to regenerate it). The
- * comparisons themselves are unchanged; only the source of the expected side
- * moved. One adjustment keeps the frozen side comparable as dependencies move
+ * harness, from the real `bb-auth-cognito`, and is frozen in
+ * `__fixtures__/authcognito-templates.json` (see `test-support/legacy-fixtures.ts`).
+ * One adjustment keeps the frozen side comparable as dependencies move
  * on: content-addressed asset hashes (aws-cdk-lib's own custom-resource
  * handlers, and the config bundle) are masked on both sides of the
  * whole-template comparison, and in exchange the full config registry — the

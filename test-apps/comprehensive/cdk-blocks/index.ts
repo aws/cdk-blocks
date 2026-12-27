@@ -55,16 +55,11 @@ function logCodeLocally(message: string): void {
   if (!isDeployedLambda) console.log(message);
 }
 
-// Shared by the record readers below. A record we cannot parse is worth no more
-// than a missing one: report it as absent so the caller's poller keeps waiting
-// and times out on its own message, rather than failing the test with a JSON
-// syntax error. An empty string is treated the same way.
-//
-// Absent is not silent though: a corrupt record means a bad write, which is a
-// real bug and not the race the pollers exist to absorb, so warn with the key
-// that failed. The value and the parser message are deliberately left out — the
-// message quotes the input it choked on, and these records hold verification
-// codes, which must never reach CloudWatch (see `logCodeLocally` above).
+// Shared by the record readers below. An empty or unparseable record counts as
+// absent, so the caller's poller keeps waiting and times out on its own message.
+// An unparseable one still means a bad write, so warn with its key, but never with
+// the value or the parser message: that message quotes its input, and these records
+// hold verification codes, which must never reach CloudWatch (see `logCodeLocally`).
 function parseStoredRecord<T>(key: string, raw: string | null): T | null {
   if (!raw) return null;
   try {
@@ -75,9 +70,7 @@ function parseStoredRecord<T>(key: string, raw: string | null): T | null {
   }
 }
 
-// ============================================================================
 // Building Block Instances
-// ============================================================================
 
 // KVStore - Simple key-value storage
 const store = new KVStore(scope, 'store', {});
@@ -323,16 +316,10 @@ const authCMfa = new Auth(scope, 'authCMfa', {
 //
 // ── Sign-in records (e2e read-back) ─────────────────────────────────────────
 //
-// `onSignIn` runs while the OIDC callback is being served; the e2e reads the
-// result back over a later, separate request. A module-level variable cannot
-// carry it: in a deployed environment those two requests may be served by
-// different Lambda instances, so the reader either sees its own `null` or the
-// record of whoever signed in last, on either instance. The second case is
-// worse than a failure because it can pass by accident.
-//
-// Persist to the shared KVStore keyed by `userId` and scoped per OIDC
-// instance, and require `userId` on the read, so a test can only ask for the
-// sign-in it is actually waiting on.
+// `onSignIn` runs while the OIDC callback is being served; the e2e reads the result
+// in a later request, which another Lambda instance may serve. So persist it to the
+// shared KVStore, keyed by `userId` and scoped per OIDC instance, and require `userId`
+// on the read, so a test can only ask for the sign-in it is actually waiting on.
 //
 // These keys are bounded, unlike the verification codes: the stub IdP returns a
 // fixed user per provider, so each sign-in overwrites its own record.
@@ -593,18 +580,11 @@ const ttlTable = new KVStore(scope, 'ttl-items', {
   // Durability follows the stack `defaults` (sandbox preset) — see 'items' above.
 });
 
-// Secure-defaults coverage on a REAL deploy (review comment #6): a table that
-// carries PITR (with a narrowed window) + SSE alongside a GSI, so the GSI
-// custom resource's UpdateTable and the table's durability configuration
-// provision together on AWS — not just in a synth template.
-//
-// Durability (removal policy + deletion protection) follows the stack `defaults`
-// (this E2E app's sandbox preset → DESTROY + unprotected), so the table tears
-// down cleanly — no orphaned `test-app-secure-items` blocking the next run.
-// Only PITR is overridden per-block, since that's the durability prop we're
-// exercising on the deploy path. (The 'locked'/deletion-protection case is
-// covered by the CDK synth tests — a deletion-protected table would by design
-// block `cdk destroy`, so it can't live in an auto-torn-down E2E stack.)
+// Secure-defaults coverage on a REAL deploy: PITR (with a narrowed window) + SSE must
+// provision together with a GSI, whose custom resource calls UpdateTable. Only PITR is
+// overridden here; the removal policy and deletion protection follow the stack `defaults`
+// (sandbox preset), so the table tears down. A deletion-protected table would block
+// `cdk destroy`, so that case stays in the CDK synth tests.
 const secureTable = new KVStore(scope, 'secure-items', {
   schema: itemSchema,
   key: { partitionKey: 'pk', sortKey: 'sk' },
@@ -614,7 +594,7 @@ const secureTable = new KVStore(scope, 'secure-items', {
   pointInTimeRecovery: { retentionDays: 7 },
 });
 
-// Realtime - Typed pub/sub channels (same as template-default cursor demo)
+// Realtime - Typed pub/sub channels
 const cursorSchema = z.object({ userId: z.string(), x: z.number(), y: z.number(), color: z.string() });
 export const realtime = new Realtime(scope, 'collab', {
   namespaces: {
@@ -1155,9 +1135,7 @@ const metrics = new Metrics(scope, 'appMetrics', {
 
 const metricsNoDefaults = new Metrics(scope, 'bareMetrics');
 
-// ============================================================================
 // RawRoute - Raw HTTP endpoints
-// ============================================================================
 
 // Simple GET — exact path match
 new RawRoute(scope, 'HelloRoute', {
@@ -1226,9 +1204,7 @@ new RawRoute(nestedScope, 'info', {
   },
 });
 
-// ============================================================================
 // Test API - Exposes all Building Block operations for testing
-// ============================================================================
 
 // ============================================================================
 // Exported Zod Input Schemas (for native client codegen — Phase 2)
@@ -1262,9 +1238,7 @@ export const api = new ApiNamespace(scope, 'api', (context) => ({
   /** Returns nothing: the response carries `"result": null` (test/void-result.test.ts). */
   async voidResult(): Promise<void> {},
   
-  // ------------------------------------------------------------------------
   // KVStore Tests
-  // ------------------------------------------------------------------------
   
   async kvPut(key: string, value: string, options?: ConditionalWriteOptions<string>) {
     await store.put(key, value, options);
@@ -1303,9 +1277,7 @@ export const api = new ApiNamespace(scope, 'api', (context) => ({
     return await store.get(key);
   },
 
-  // ------------------------------------------------------------------------
   // LegacyKVStore Tests
-  // ------------------------------------------------------------------------
 
   async legacyGet(key: string) {
     return await legacyStore.get(key);
@@ -1335,9 +1307,7 @@ export const api = new ApiNamespace(scope, 'api', (context) => ({
     return { success: true };
   },
 
-  // ------------------------------------------------------------------------
   // KVStore<number> Tests (typed generic)
-  // ------------------------------------------------------------------------
 
   async kvNumPut(key: string, value: number, options?: ConditionalWriteOptions<number>) {
     await numStore.put(key, value, options);
@@ -1353,9 +1323,7 @@ export const api = new ApiNamespace(scope, 'api', (context) => ({
     return { success: true };
   },
 
-  // ------------------------------------------------------------------------
   // KVStore<Profile> Tests (typed object)
-  // ------------------------------------------------------------------------
 
   async kvObjPut(key: string, value: Profile, options?: ConditionalWriteOptions<Profile>) {
     await objStore.put(key, value, options);
@@ -1375,9 +1343,7 @@ export const api = new ApiNamespace(scope, 'api', (context) => ({
     return await objStore.increment(...args);
   },
 
-  // ------------------------------------------------------------------------
   // KVStore with schema validation
-  // ------------------------------------------------------------------------
 
   async kvValidatedPut(key: string, value: unknown) {
     await validatedStore.put(key, value as any);
@@ -1397,7 +1363,6 @@ export const api = new ApiNamespace(scope, 'api', (context) => ({
     return await Array.fromAsync(validatedStore.query({ index: 'byName', where: { name: { equals: name } } }));
   },
 
-  // ------------------------------------------------------------------------
   // KVStore with a declared key (documents) Tests
   //
   // Query/scan wrappers use Parameters<typeof table.query> so the BB's
@@ -1405,7 +1370,6 @@ export const api = new ApiNamespace(scope, 'api', (context) => ({
   // transformation is collecting the Results AsyncIterable into an array for
   // the wire. This is NOT typical for a real app — it exists so e2e tests
   // exercise the actual BB type signatures, not hand-written intermediaries.
-  // ------------------------------------------------------------------------
   
   async tablePut(...args: Parameters<typeof table.put>) {
     await table.put(...args);
@@ -1487,9 +1451,7 @@ export const api = new ApiNamespace(scope, 'api', (context) => ({
     return await Array.fromAsync(secureTable.query(...args));
   },
 
-  // ------------------------------------------------------------------------
   // Auth Tests
-  // ------------------------------------------------------------------------
   
   /**
    * `email`, when given, is stored on the user and verified by the sign-up
@@ -1587,10 +1549,7 @@ export const api = new ApiNamespace(scope, 'api', (context) => ({
     return await readDeliveredCode<DeliveredCode>(instance, username);
   },
 
-  // ------------------------------------------------------------------------
-  // ------------------------------------------------------------------------
   // Auth (authC, formerly AuthCognito) Tests
-  // ------------------------------------------------------------------------
 
   async authCSignUp(username: string, password: string, email: string, department?: string) {
     const attrs: Record<string, string> = { email };
@@ -1675,7 +1634,7 @@ export const api = new ApiNamespace(scope, 'api', (context) => ({
     return await readDeliveredCode<DeliveredCode>('authC', username);
   },
 
-  // Phase G — devices: list + remember + forget.
+  // Devices: list + remember + forget.
   async authCFetchDevices() {
     const out = [];
     for await (const d of authC.scanDevices(context)) out.push(d);
@@ -1694,10 +1653,9 @@ export const api = new ApiNamespace(scope, 'api', (context) => ({
   // `updateMfaPreference` / `getMfaPreference` compile errors there (see
   // `_authTypeChecks` below). MFA preferences are exercised on `authCMfa`.
 
-  // Phase A: fetchAuthSession exposes `{ tokens: { idToken, accessToken }, userSub }`
-  // with `payload: Record<string, unknown>`. The raw JWT strings are not
-  // JSON-serializable by default (they're functions with a toString), so
-  // project to strings + narrowed claims for the RPC boundary.
+  // `tokens.idToken` / `tokens.accessToken` are objects whose raw JWT comes from
+  // `toString()`, which JSON serialization does not call, so project to strings +
+  // narrowed claims for the RPC boundary.
   async authCFetchAuthSession() {
     const session = await authC.getAuthSession(context);
     if (!session.tokens) return { status: 'signedOut' as const };
@@ -1730,8 +1688,8 @@ export const api = new ApiNamespace(scope, 'api', (context) => ({
     };
   },
 
-  // Phase D1: MFA round-trip tests use a separate BB instance with
-  // `mfa: 'optional'`. These endpoints talk to `authCMfa`, not `authC`.
+  // MFA round-trip tests use a separate BB instance with `mfa: 'optional'`.
+  // These endpoints talk to `authCMfa`, not `authC`.
   async authCMfaSignUp(username: string, password: string, email: string) {
     return await authCMfa.signUp(username, password, { attributes: { email } });
   },
@@ -1771,7 +1729,7 @@ export const api = new ApiNamespace(scope, 'api', (context) => ({
     return { success: true };
   },
 
-  // Phase E: TOTP associate/verify. Pool is `authCMfa` so the enrollment
+  // TOTP associate/verify. Pool is `authCMfa` so the enrollment
   // flips the factor into the user's mfaPreference.enabled array.
   async authCMfaSetUpTOTP() {
     return await authCMfa.setUpTotp(context);
@@ -1781,9 +1739,7 @@ export const api = new ApiNamespace(scope, 'api', (context) => ({
     return { success: true };
   },
 
-  // ------------------------------------------------------------------------
   // Auth (oidc-auth, formerly AuthOIDC) Tests
-  // ------------------------------------------------------------------------
 
   // `provider` arrives over the wire as any string, but `getSignInUrl` accepts
   // only configured ids (a compile-time check). Narrow at the boundary and
@@ -1854,9 +1810,7 @@ export const api = new ApiNamespace(scope, 'api', (context) => ({
     await authVerified.signOut(context);
   },
 
-  // ------------------------------------------------------------------------
   // Auth (auth-gated) Tests — validateUser on sign-up and sign-in
-  // ------------------------------------------------------------------------
 
   async gatedSignUp(username: string, password: string, email: string) {
     const r = await authGated.signUp(username, password, { attributes: { email } });
@@ -1868,9 +1822,7 @@ export const api = new ApiNamespace(scope, 'api', (context) => ({
     return { userId: user.userId };
   },
 
-  // ------------------------------------------------------------------------
   // Auth (oidc-auth-extras) Tests (onSignIn hook + profile upsert)
-  // ------------------------------------------------------------------------
 
   async oidcExtrasRequireAuth() {
     const user = await oidcAuthExtras.requireAuth(context);
@@ -1893,9 +1845,7 @@ export const api = new ApiNamespace(scope, 'api', (context) => ({
     return raw ? JSON.parse(raw) : null;
   },
 
-  // ------------------------------------------------------------------------
   // Context Tests
-  // ------------------------------------------------------------------------
   
   async echoHeaders() {
     const headers: Record<string, string> = {};
@@ -1955,9 +1905,7 @@ export const api = new ApiNamespace(scope, 'api', (context) => ({
     return { success: true };
   },
   
-  // ------------------------------------------------------------------------
   // Realtime Tests
-  // ------------------------------------------------------------------------
   
   async realtimePublishCursor(cursor: { userId: string; x: number; y: number; color: string }) {
     await realtime.publish('cursors', 'default', cursor);
@@ -2113,9 +2061,7 @@ export const api = new ApiNamespace(scope, 'api', (context) => ({
     return { success: true };
   },
   
-  // ------------------------------------------------------------------------
   // Error Handling Tests
-  // ------------------------------------------------------------------------
   
   async throwError(message: string) {
     throw new Error(message);
@@ -2134,9 +2080,7 @@ export const api = new ApiNamespace(scope, 'api', (context) => ({
     return { slept: ms };
   },
   
-  // ------------------------------------------------------------------------
   // Data Type Tests
-  // ------------------------------------------------------------------------
   
   async echoData(data: any) {
     return data;
@@ -2146,9 +2090,7 @@ export const api = new ApiNamespace(scope, 'api', (context) => ({
     return { data: 'x'.repeat(size) };
   },
 
-  // ------------------------------------------------------------------------
   // bb-database Tests (Database + DatabaseCluster)
-  // ------------------------------------------------------------------------
 
   async dbxInfo() {
     return {
@@ -2685,9 +2627,7 @@ export const api = new ApiNamespace(scope, 'api', (context) => ({
     return { dbxa: a?.n ?? 0, dbxb: b?.n ?? 0 };
   },
 
-  // ------------------------------------------------------------------------
   // AsyncJob Tests
-  // ------------------------------------------------------------------------
 
   async asyncJobSubmit(key: string, value: string) {
     const { jobId } = await testJob.submit({ key, value });
@@ -2752,9 +2692,7 @@ export const api = new ApiNamespace(scope, 'api', (context) => ({
     return { jobIds };
   },
 
-  // ------------------------------------------------------------------------
   // AsyncJob status tracking (trackStatus) Tests
-  // ------------------------------------------------------------------------
 
   async asyncJobStatusSubmit(key: string, value: string) {
     const { jobId } = await trackedJob.submit({ key, value });
@@ -2783,9 +2721,7 @@ export const api = new ApiNamespace(scope, 'api', (context) => ({
     return trackedFailingJob.waitUntilComplete(jobId, { timeoutMs });
   },
 
-  // ------------------------------------------------------------------------
   // Agent BB Tests
-  // ------------------------------------------------------------------------
 
   async agentCreateConversationId() {
     const user = await auth.getCurrentUser(context);
@@ -2910,9 +2846,8 @@ export const api = new ApiNamespace(scope, 'api', (context) => ({
     return { text: done.text ?? '' };
   },
 
-  // complete() called only after the turn has published its final chunk. It used to subscribe
-  // too late to see that chunk and wait forever. On AWS the turn runs on the AgentCore Runtime
-  // and complete() reads the outcome the turn recorded in the agent's session bucket.
+  // complete() called only after the turn has published its final chunk. On AWS the turn runs on the
+  // AgentCore Runtime and complete() reads the outcome the turn recorded in the agent's session bucket.
   async cannedCompleteAfterTurnEnded(message: string) {
     const conversationId = await cannedAgent.createConversationId('test-user');
     const channel = await cannedAgent.getChannel(conversationId, { userId: 'test-user' });
@@ -2946,9 +2881,7 @@ export const api = new ApiNamespace(scope, 'api', (context) => ({
     return { resolved: resolved === 'sk-test-12345' };
   },
 
-  // ------------------------------------------------------------------------
   // FileBucket Tests
-  // ------------------------------------------------------------------------
 
   async filePut(path: string, content: string, contentType?: string) {
     await bucket.put(path, content, contentType ? { contentType } : undefined);
@@ -3026,9 +2959,7 @@ export const api = new ApiNamespace(scope, 'api', (context) => ({
     return { body: file.body.toString(), contentType: file.contentType, size: file.size };
   },
 
-  // ------------------------------------------------------------------------
   // Versioned FileBucket Tests
-  // ------------------------------------------------------------------------
 
   async vFilePut(path: string, content: string, contentType?: string) {
     await versionedBucket.put(path, content, contentType ? { contentType } : undefined);
@@ -3075,9 +3006,7 @@ export const api = new ApiNamespace(scope, 'api', (context) => ({
     return { deleted: versions.length };
   },
 
-  // ------------------------------------------------------------------------
   // AppSetting Tests
-  // ------------------------------------------------------------------------
 
   async settingGetString() {
     return { value: await stringSetting.get() };
@@ -3112,7 +3041,6 @@ export const api = new ApiNamespace(scope, 'api', (context) => ({
   },
 
   // CronJob Tests
-  // ------------------------------------------------------------------------
 
   async cronJobGetResult(key: string) {
     const raw = await cronResults.get(key);
@@ -3124,9 +3052,7 @@ export const api = new ApiNamespace(scope, 'api', (context) => ({
     return { success: true };
   },
 
-  // ------------------------------------------------------------------------
   // KnowledgeBase Tests
-  // ------------------------------------------------------------------------
 
   async kbRetrieve(query: string, options?: RetrieveOptions) {
     return await kb.retrieve(query, options);
@@ -3145,16 +3071,13 @@ export const api = new ApiNamespace(scope, 'api', (context) => ({
   },
 
   async kbAgentToolSearch(message: string) {
-    // A real app takes the scope from the session (e.g. a tenant id looked up for the user that
-    // `auth.requireAuth(context)` returns, which carries only `userId`, `username` and `createdAt`).
+    // A real app takes the scope from the session, e.g. a tenant id looked up for the signed-in user.
     const result = await kbToolAgent.stream(message, { userId: 'test-user', context: { folder: 'faq' } });
     const done = await result.complete();
     return { text: done.text ?? '' };
   },
 
-  // ------------------------------------------------------------------------
   // EmailClient Tests
-  // ------------------------------------------------------------------------
 
   async emailSend(message: EmailMessage) {
     return await email.send(message);
@@ -3164,9 +3087,7 @@ export const api = new ApiNamespace(scope, 'api', (context) => ({
     return await email.sendBatch(messages);
   },
 
-  // ------------------------------------------------------------------------
   // Metrics Tests
-  // ------------------------------------------------------------------------
 
   metricsEmit(name: string, value: number, options?: { unit?: string; dimensions?: Record<string, string>; resolution?: string }) {
     metrics.emit(name, value, options as any);
@@ -3194,9 +3115,7 @@ export const api = new ApiNamespace(scope, 'api', (context) => ({
     return { success: true };
   },
 
-  // ------------------------------------------------------------------------
   // Tracer Tests
-  // ------------------------------------------------------------------------
 
   async tracerStartSegment(name: string) {
     const result = await tracer.startSegment(name, async (segment) => {
@@ -3275,9 +3194,7 @@ export const api = new ApiNamespace(scope, 'api', (context) => ({
     return { rowCount };
   },
 
-  // ------------------------------------------------------------------------
   // Logging BB Tests
-  // ------------------------------------------------------------------------
 
   async logTestAllLevels() {
     const captured = captureLogOutput(() => {
@@ -3375,16 +3292,13 @@ export const api = new ApiNamespace(scope, 'api', (context) => ({
     return { stdout: captured.stdout, stderr: captured.stderr };
   },
 
-  // ------------------------------------------------------------------------
   // Multi-compute — which function served this call (see isolatedApi below)
-  // ------------------------------------------------------------------------
 
   async whereAmI() {
     return lambdaIdentity();
   },
 }));
 
-// ============================================================================
 // Multi-compute — a namespace on its own compute
 //
 // `isolatedApi` runs on a separate serverless compute with less memory than the
@@ -3392,7 +3306,6 @@ export const api = new ApiNamespace(scope, 'api', (context) => ({
 // different function and the compute's own memory size. The export name differs
 // from the constructor name ('isolated'), as with `auth.createApi()`, because
 // the gateway routes on the export name the client calls.
-// ============================================================================
 
 function lambdaIdentity() {
   return {
@@ -3483,15 +3396,10 @@ export const authSocialApi = authSocial?.createApi();
 
 // ── e2e test support (only when `e2eBuild`) ────────────────────────────────
 
-// The secret guarding `testSupport`: a random value made fresh for each e2e run
-// and handed to everything in that run through `BLOCKS_TEST_SUPPORT_SECRET`. In
-// CI the workflow generates it (masked in the logs); otherwise the harness
-// (`test/e2e.test.ts`) generates it before it starts the dev server or deploys.
-// Deployed, `index.cdk.ts` registers it as config, so the Lambda reads the same
-// value and the harness never fetches it from AWS. Like every config value it
-// is in the stack's config deployment, readable by principals in the stack's
-// account; it is never in the repo or the CI logs, and it dies with the run's
-// stack.
+// The secret guarding `testSupport`: a random value made fresh for each e2e run by the
+// CI workflow (masked in the logs) or the harness (`test/e2e.test.ts`). `index.cdk.ts`
+// registers it as config, so principals in the stack's account can read it; it is never
+// in the repo or the CI logs, and it dies with the run's stack.
 const testSupportSecret = e2eBuild ? requireTestSupportSecret() : null;
 
 /** This e2e build's test-support secret; an e2e build without one is refused. */
@@ -3731,7 +3639,7 @@ export const testSupport = testSupportSecret
         async secretListApiKeyVersions(secret: string) {
           await requireSecret(secret);
           const versions = await apiKeySecret.listVersions();
-          // Return client-safe metadata (versionId + stages count), never values.
+          // Return client-safe metadata (versionId + stages), never values.
           return versions.map((v) => ({ versionId: v.versionId, stages: v.stages }));
         },
 
@@ -3753,7 +3661,7 @@ export const testSupport = testSupportSecret
           return { value: await generatedSecret.get() };
         },
 
-        // allowRuntimeWrite matrix (#842) — runtime behavior probes. Each reports
+        // allowRuntimeWrite matrix — runtime behavior probes. Each reports
         // whether `put` exists on the object, and what happens when it's invoked.
         // For the read-only secrets the call is forced through a minimal callable
         // view (the only cast — a customer bypassing the types) and must fail

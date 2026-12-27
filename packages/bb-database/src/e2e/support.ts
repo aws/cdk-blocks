@@ -143,8 +143,6 @@ export async function columnsOf(db: Plumbing, table: string, schema = 'public'):
 	return rows.map((r) => r.column_name);
 }
 
-// ─── Secrets ─────────────────────────────────────────────────────────────────
-
 const secrets = new Map<string, 'the connection string' | 'the password'>();
 
 /** Registers a connection string and its password as text that no output and no message may contain. */
@@ -172,8 +170,6 @@ export function leaksIn(text: string): string[] {
 	for (const [secret, label] of secrets) if (text.includes(secret)) found.add(label);
 	return [...found].sort();
 }
-
-// ─── Child processes ─────────────────────────────────────────────────────────
 
 /** One finished child process. */
 export interface Run {
@@ -328,8 +324,6 @@ export interface StatusReport {
 	applied: string[];
 	pending: string[];
 }
-
-// ─── Working directories ─────────────────────────────────────────────────────
 
 /** A temp directory for one `describe`: an empty project directory to run the CLI in, and the CA as a file beside it. */
 export interface Workspace {

@@ -28,7 +28,6 @@ class _RedirectLauncher implements BrowserLauncher {
 
   final String redirect;
 
-  // `cancel` is optional here, so this fits a launch() with or without it.
   @override
   Future<Uri> launch(
     Uri authorizeUrl, {
@@ -69,8 +68,7 @@ Future<http.StreamedResponse> _brokenBody(http.BaseRequest request) async =>
       request: request,
     );
 
-/// Every OIDC call, run on a client whose route [failing] gets [fail] and
-/// whose other routes answer as a working backend does.
+/// Every OIDC call.
 final Map<String, Future<Object?> Function(OidcClient client)> _calls = {
   'restore': (c) => c.restore(),
   'signOut': (c) => c.signOut(),

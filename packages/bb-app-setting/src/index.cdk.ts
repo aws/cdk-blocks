@@ -89,7 +89,6 @@ export class AppSetting<T = string> extends BuildingBlockScope {
 		const internalOptions = options as InternalAppSettingOptions<T>;
 		const external = internalOptions.external ?? false;
 
-		// ── Validation ──────────────────────────────────────────────────────
 		// Synchronous option-combination checks are shared with the mock variant
 		// (see validation.ts) so local dev fails fast with the same error CDK
 		// synth would throw. Async schema value validation stays per-variant.
@@ -112,7 +111,6 @@ export class AppSetting<T = string> extends BuildingBlockScope {
 		});
 
 		if (options.secret) {
-			// ── SecureString ────────────────────────────────────────────────
 			// Externally-owned secrets (e.g. a connection string stored before
 			// the deploy) are NOT enrolled in the bulk-init: it would
 			// PutParameter a random placeholder over a parameter we don't own and
@@ -147,7 +145,6 @@ export class AppSetting<T = string> extends BuildingBlockScope {
 				}));
 			}
 		} else if (!external) {
-			// ── String parameter via CDK construct ──────────────────────────
 			const param = new ssm.StringParameter(this, 'Param', {
 				parameterName,
 				stringValue: initialValue ?? '',
@@ -178,8 +175,6 @@ export class AppSetting<T = string> extends BuildingBlockScope {
 	get(..._args: unknown[]): never { return synthGuard('AppSetting', 'get'); }
 	put(..._args: unknown[]): never { return synthGuard('AppSetting', 'put'); }
 }
-
-// ── Bulk Secret Initialization (one CustomResource per stack) ───────────────
 
 const SECRET_BULK_KEY = Symbol.for('BLOCKS_SECRET_BULK_INIT');
 

@@ -208,8 +208,6 @@ class KotlinCodeGenerator(
         }
     }
 
-    // ── Main entry point ─────────────────────────────────────────────
-
     fun generate(model: CodegenModel): GeneratorResult {
         val index = buildTypeIndex(model)
         openTypeNames = OpenEnumGenerator.reachableNames(
@@ -269,7 +267,6 @@ class KotlinCodeGenerator(
             )
         }
 
-        // Emit shared Types.kt
         val typesFile = generateTypesFile(index, serializerRegistry)
         if (typesFile != null) files.add(typesFile)
 
@@ -279,7 +276,6 @@ class KotlinCodeGenerator(
             generateApiGroupFile(group, apiClassNames[i], index, serializerRegistry, bound)
         }
 
-        // Emit Serializers.kt for the transferables referenced by generated annotations.
         if (serializerRegistry.entries.isNotEmpty()) {
             val serializerGenerator = TransferableSerializerGenerator()
             val serializersFile = FileSpec.builder(packageName, "Serializers")
@@ -289,12 +285,10 @@ class KotlinCodeGenerator(
             files.add(serializersFile.build())
         }
 
-        // Emit Servers.kt
         if (model.servers.isNotEmpty()) {
             files.add(generateServersFile(model.servers, serverProperties))
         }
 
-        // Emit per-API-group files (interface + impl)
         files.addAll(apiFiles)
 
         for ((i, namespace) in model.apiNamespaces.withIndex()) {
@@ -514,8 +508,6 @@ class KotlinCodeGenerator(
         return builder.build()
     }
 
-    // ── Type index ───────────────────────────────────────────────────
-
     /**
      * Builds a lookup index from the CodegenModel's type definitions.
      * Types with a parentSchema are nested under their parent; all others are top-level.
@@ -568,8 +560,6 @@ class KotlinCodeGenerator(
         val sealedClasses = LinkedHashMap<String, TypeEntry>()
         val sealedDiscriminators = LinkedHashMap<String, DiscriminatorInfo>()
     }
-
-    // ── Types.kt generation ──────────────────────────────────────────
 
     private fun generateTypesFile(index: TypeIndex, serializerRegistry: TransferableSerializerRegistry): FileSpec? {
         if (index.dataClasses.isEmpty() && index.enumClasses.isEmpty() && index.sealedClasses.isEmpty()) {
@@ -643,8 +633,6 @@ class KotlinCodeGenerator(
 
         return typesBuilder.build()
     }
-
-    // ── Data class generation ─────────────────────────────────────────
 
     private fun generateDataClass(
         name: String,
@@ -813,8 +801,6 @@ class KotlinCodeGenerator(
         return parts.joinToString("\n")
     }
 
-    // ── Init block validation generation ─────────────────────────────────
-
     private fun generateInitValidation(fields: List<ResolvedField>, names: List<String>): CodeBlock? {
         val statements = mutableListOf<CodeBlock>()
         for ((i, field) in fields.withIndex()) {
@@ -867,7 +853,6 @@ class KotlinCodeGenerator(
             }
         }
 
-        // Number constraints
         if (type is ResolvedType.Primitive && (type.kind == PrimitiveKind.NUMBER || type.kind == PrimitiveKind.INTEGER)) {
             constraints.minimum?.let { min ->
                 val minVal = if (type.kind == PrimitiveKind.INTEGER) min.toInt().toString() else min.toString()
@@ -897,7 +882,6 @@ class KotlinCodeGenerator(
             }
         }
 
-        // List/array constraints
         if (type is ResolvedType.ListType) {
             type.constraints.minItems?.let { min ->
                 stmts.add(wrapOptional(propertyName, isOptional,
@@ -952,8 +936,6 @@ class KotlinCodeGenerator(
      */
     private fun messageLiteral(text: String): String = kotlinMessageLiteral(text)
 
-    // ── Default value conversion ─────────────────────────────────────────
-
     private fun jsonElementToKotlinDefault(element: kotlinx.serialization.json.JsonElement, type: ResolvedType): CodeBlock? {
         val primitive = element as? JsonPrimitive ?: return null
         return when {
@@ -978,8 +960,6 @@ class KotlinCodeGenerator(
             else -> null
         }
     }
-
-    // ── Enum class generation ─────────────────────────────────────────
 
     /**
      * A top-level type, or one nested in a component schema, is open when a result reaches it or
@@ -1074,8 +1054,6 @@ class KotlinCodeGenerator(
             else -> segments
         }
     }
-
-    // ── Sealed class generation ───────────────────────────────────────
 
     private fun generateSealedClass(
         name: String,
@@ -1177,7 +1155,6 @@ class KotlinCodeGenerator(
     ): TypeSpec {
         val sealedClassName = ClassName("", sealedName)
 
-        // Compute the discriminator wire value for this variant
         val discValue = variant.discriminatorValue
             ?: discriminator?.variants?.entries?.find { it.value == variant.name }?.key
             ?: variant.name.lowercase()
@@ -1296,7 +1273,6 @@ class KotlinCodeGenerator(
             )
         }
 
-        // Add embedded union field if present
         if (variant.embeddedUnion != null && embeddedProperty != null) {
             val embeddedName = variant.embeddedUnion.name
             val embeddedClassName = ClassName("", embeddedName)
@@ -1311,7 +1287,6 @@ class KotlinCodeGenerator(
                     .build(),
             )
 
-            // Generate the embedded sealed class and nest it inside the variant
             val embeddedSpec = generateSealedClass(
                 embeddedName,
                 variant.embeddedUnion,
@@ -1380,8 +1355,6 @@ class KotlinCodeGenerator(
         return variantBuilder.build()
     }
 
-    // ── Servers.kt generation ─────────────────────────────────────────
-
     /**
      * A generated constant is the server's full RPC URL, path included, because the runtime never
      * sees the spec: `Blocks(Servers.local)` has to reach the right URL from the constant alone.
@@ -1391,7 +1364,6 @@ class KotlinCodeGenerator(
     private fun generateServersFile(servers: List<ServerDefinition>, propertyNames: List<String>): FileSpec {
         val serverFileBuilder = FileSpec.builder(packageName, "Servers")
 
-        // Servers object using BlocksServer from the runtime
         val serversObjectBuilder = TypeSpec.objectBuilder("Servers")
         for ((i, entry) in servers.withIndex()) {
             serversObjectBuilder.addProperty(
@@ -1458,15 +1430,11 @@ class KotlinCodeGenerator(
             )
             .build()
 
-    // ── API naming ────────────────────────────────────────────────────
-
     /**
      * The `Blocks` accessor for an API class: the class name in lowerCamelCase (`AuthApi` ->
      * `authApi`, `TypesApi` -> `typesApi`). Class names are unique, so accessors are too.
      */
     private fun apiPropertyName(className: String): String = className.replaceFirstChar { it.lowercaseChar() }
-
-    // ── Per-API-group file generation ─────────────────────────────────
 
     private fun generateApiGroupFile(
         group: ApiNamespace,
@@ -1533,8 +1501,6 @@ class KotlinCodeGenerator(
         }
         return node.children.any { hasDiscriminatorInTree(it) }
     }
-
-    // ── API class generation ─────────────────────────────────────────
 
     /**
      * Maps short type names to their relative ClassName path within an operation object.
@@ -1614,7 +1580,6 @@ class KotlinCodeGenerator(
             }
         }
 
-        // Add nested operation objects for operations that have nested types
         for ((i, operation) in operations.withIndex()) {
             if (operation.nestedTypes.isNotEmpty() || narrowedTypeArgs(operation).isNotEmpty()) {
                 classBuilder.addType(
@@ -1668,7 +1633,6 @@ class KotlinCodeGenerator(
                 if (node.children.isNotEmpty()) {
                     walkNodes(node.children, currentPath, currentQualifiedPath)
                 }
-                // Walk into variant-scoped nested types for union nodes
                 val type = node.type
                 if (type is ResolvedType.Union) {
                     for (variant in type.variants) {
@@ -1758,7 +1722,6 @@ class KotlinCodeGenerator(
                 }
             }
             registerChildren(node.children, listOf(node.name))
-            // Register variant-scoped nested types
             if (node.type is ResolvedType.Union) {
                 for (variant in node.type.variants) {
                     if (variant.nestedTypes.isNotEmpty()) {
@@ -1793,7 +1756,6 @@ class KotlinCodeGenerator(
             else -> throw IllegalStateException("Unexpected nested type kind: ${type::class.simpleName}")
         }
 
-        // If there are children, add them as nested types inside this TypeSpec
         if (node.children.isNotEmpty()) {
             val currentPath = parentPath + node.name
             return spec.toBuilder().apply {
@@ -2166,8 +2128,6 @@ class KotlinCodeGenerator(
         return builder.build()
     }
 
-    // ── Type resolution ──────────────────────────────────────────────
-
     private fun resolveResolvedType(
         type: ResolvedType,
         index: TypeIndex,
@@ -2217,14 +2177,12 @@ class KotlinCodeGenerator(
         opContext: OperationTypeContext?,
         qualified: Boolean,
     ): ClassName {
-        // Check operation context first (inline nested types)
         if (opContext != null) {
             opContext.resolve(type, qualified)?.let { return it }
             namedType(type)?.let { name ->
                 opContext.resolveByName(name, qualified)?.let { return it }
             }
         }
-        // Fall back to global type index (component schemas)
         val name = namedType(type).orEmpty()
         return findClassNameByTypeName(name, index)
             ?: if (name.isNotEmpty()) ClassName(packageName, name)
@@ -2681,8 +2639,6 @@ class KotlinCodeGenerator(
         return null
     }
 
-    // ── toJson code generation helpers ─────────────────────────────────
-
     /**
      * Generates a KotlinPoet [CodeBlock] for serializing a value expression of a given [ResolvedType] to JsonElement.
      *
@@ -2871,8 +2827,6 @@ class KotlinCodeGenerator(
         }
         return null
     }
-
-    // ── Naming utilities ──────────────────────────────────────────────
 
     /**
      * How generated code reads the parameter or property [name] in an expression: as written when

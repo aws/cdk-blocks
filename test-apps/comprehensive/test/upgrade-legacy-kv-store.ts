@@ -88,8 +88,6 @@ const EVIDENCE = resolve(evidenceDir);
 mkdirSync(EVIDENCE, { recursive: true });
 const stackName = stackNameFor(suffix);
 
-// ── Output ───────────────────────────────────────────────────────────────────
-
 const checks: { name: string; ok: boolean; detail?: string }[] = [];
 class HarnessFailure extends Error {}
 const heading = (text: string) => console.log(`\n━━━ ${text} ${'━'.repeat(Math.max(3, 76 - text.length))}`);
@@ -108,8 +106,6 @@ function save(name: string, content: unknown): void {
 }
 const same = (a: unknown, b: unknown) => stableStringify(a) === stableStringify(b);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-// ── Child processes ──────────────────────────────────────────────────────────
 
 let currentChild: ChildProcess | undefined;
 let interrupted = false;
@@ -141,8 +137,6 @@ function run(label: string, command: string, args: readonly string[], options: {
 	});
 }
 const bin = (treeRoot: string, name: 'cdk' | 'tsx') => join(treeRoot, 'node_modules', '.bin', name);
-
-// ── The fixture app ──────────────────────────────────────────────────────────
 
 /** The fixture apps of this run, in both checkouts. */
 const fixtureApps: string[] = [];
@@ -231,8 +225,6 @@ const declaration = (resource: unknown) => {
 	return { Properties, DeletionPolicy, UpdateReplacePolicy };
 };
 
-// ── Mode options: the old table for each option combination, offline ─────────
-
 async function runOptions(): Promise<number> {
 	const result: Record<string, unknown> = {};
 	for (const preset of ['sandbox', 'production'] as const) {
@@ -279,8 +271,6 @@ async function runOptions(): Promise<number> {
 	save('options.json', result);
 	return checks.some((c) => !c.ok) ? 1 : 0;
 }
-
-// ── AWS ──────────────────────────────────────────────────────────────────────
 
 async function createAws(region: string) {
 	const cfn = await import('@aws-sdk/client-cloudformation');
@@ -423,8 +413,6 @@ function readApiUrl(appDir: string): string {
 	throw new HarnessFailure(`no ApiUrl output for ${stackName} in ${appDir}`);
 }
 
-// ── Deploys ──────────────────────────────────────────────────────────────────
-
 interface Ctx {
 	aws: Aws;
 	env: Env;
@@ -484,8 +472,6 @@ async function destroy(aws: Aws, appDir: string, deployEnv: Env): Promise<boolea
 	}
 	return gone;
 }
-
-// ── Mode: upgrade ────────────────────────────────────────────────────────────
 
 type Dump = Record<string, { key: string; value: unknown }[]>;
 
@@ -588,8 +574,6 @@ async function runUpgrade(ctx: Ctx): Promise<void> {
 	const expectedFinal: Dump = { ...expected, docs: expected.docs.filter((e) => e.key !== 'object') };
 	record('the app reads every value from the new stores', same(expectedFinal, await rpc(ctx.apiUrl, 'dump')));
 }
-
-// ── Main ─────────────────────────────────────────────────────────────────────
 
 async function runReal(): Promise<number> {
 	if (process.env.BLOCKS_UPGRADE_E2E !== '1') {

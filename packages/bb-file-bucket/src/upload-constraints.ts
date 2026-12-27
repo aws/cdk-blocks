@@ -133,14 +133,7 @@ interface ParsedUploadContentType {
 	readonly type: string;
 	/** The lowercased subtype. */
 	readonly subtype: string;
-	/**
-	 * The value in canonical form: `type/subtype` as written, then each
-	 * parameter as `; name=value` — exactly one space after each `;` and none
-	 * around `=`. Names and values keep their case. A quoted-string value is
-	 * unescaped and, when its content is a token, written without quotes;
-	 * otherwise it is re-quoted with only `"` and `\\` escaped (see
-	 * {@link renderParameterValue}).
-	 */
+	/** The value in canonical form (see {@link resolveUploadContentType}). */
 	readonly normalized: string;
 }
 
@@ -212,11 +205,7 @@ function isActiveContentType(type: string, subtype: string): boolean {
 	return ACTIVE_CONTENT_TYPES.has(`${type}/${subtype}`) || subtype.endsWith('+xml');
 }
 
-/**
- * True when the parsed media type matches an exact `type/subtype` entry, or a
- * `type/*` entry whose type part is exactly the parsed type and the media type
- * is not active ({@link isActiveContentType}).
- */
+/** True for an exact `type/subtype` entry, or a `type/*` entry of the same type unless the media type is active. */
 function isAllowedMediaType(allowed: readonly string[], mediaType: { type: string; subtype: string }): boolean {
 	const full = `${mediaType.type}/${mediaType.subtype}`;
 	return allowed.some((entry) =>

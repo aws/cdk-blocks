@@ -46,10 +46,6 @@ const configSchema = makeSchema<{ maxRetries: number; timeout: number }>((v) => 
 	return null;
 });
 
-// ═══════════════════════════════════════════════════════════════════════════
-// Plain string settings
-// ═══════════════════════════════════════════════════════════════════════════
-
 describe('Plain string settings', () => {
 	test('get returns provided value when no stored value exists', async () => {
 		const setting = new AppSetting({ id: 'root' } as any, 'test', {
@@ -117,10 +113,6 @@ describe('Plain string settings', () => {
 		assert.strictEqual(typeof v, 'number');
 	});
 });
-
-// ═══════════════════════════════════════════════════════════════════════════
-// Typed object settings with schema
-// ═══════════════════════════════════════════════════════════════════════════
 
 describe('Typed object settings with schema', () => {
 	test('get returns initial object value', async () => {
@@ -209,10 +201,6 @@ describe('Typed object settings with schema', () => {
 	});
 });
 
-// ═══════════════════════════════════════════════════════════════════════════
-// Secret settings
-// ═══════════════════════════════════════════════════════════════════════════
-
 describe('Secret settings', () => {
 	test('secret without value generates a random initial value', async () => {
 		const setting = new AppSetting({ id: 'root' } as any, 'secret', {
@@ -256,10 +244,6 @@ describe('Secret settings', () => {
 		assert.notStrictEqual(await setting.get(), randomValue);
 	});
 });
-
-// ═══════════════════════════════════════════════════════════════════════════
-// Secret empty-string rejection
-// ═══════════════════════════════════════════════════════════════════════════
 
 describe('Secret empty-string rejection', () => {
 	test('get() throws when secret parameter value is empty string', async () => {
@@ -330,10 +314,6 @@ describe('Secret empty-string rejection', () => {
 		);
 	});
 });
-
-// ═══════════════════════════════════════════════════════════════════════════
-// 4 KB size limit
-// ═══════════════════════════════════════════════════════════════════════════
 
 describe('4 KB size limit', () => {
 	test('put rejects values exceeding 4 KB for non-secret parameters', async () => {
@@ -411,10 +391,6 @@ describe('4 KB size limit', () => {
 		assert.strictEqual(await setting.get(), 'original');
 	});
 });
-
-// ═══════════════════════════════════════════════════════════════════════════
-// Disk persistence
-// ═══════════════════════════════════════════════════════════════════════════
 
 describe('Disk persistence', () => {
 	const deepJson = `${'['.repeat(2_000)}0${']'.repeat(2_000)}`;
@@ -574,10 +550,6 @@ describe('Error constants', () => {
 	});
 });
 
-// ═══════════════════════════════════════════════════════════════════════════
-// Scope integration
-// ═══════════════════════════════════════════════════════════════════════════
-
 describe('Scope integration', () => {
 	test('fullId generation with parent', () => {
 		const setting = new AppSetting({ id: 'parent' } as any, 'child', {
@@ -596,10 +568,6 @@ describe('Scope integration', () => {
 		assert.ok('id' in setting);
 	});
 });
-
-// ═══════════════════════════════════════════════════════════════════════════
-// Default name (omitted name option)
-// ═══════════════════════════════════════════════════════════════════════════
 
 describe('Default name (omitted name option)', () => {
 	test('constructor works without name option', () => {
@@ -660,10 +628,6 @@ describe('Default name (omitted name option)', () => {
 	});
 });
 
-// ═══════════════════════════════════════════════════════════════════════════
-// Edge cases
-// ═══════════════════════════════════════════════════════════════════════════
-
 describe('Edge cases', () => {
 	test('multiple puts in sequence all succeed', async () => {
 		const setting = new AppSetting({ id: 'root' } as any, 'multi', {
@@ -706,12 +670,6 @@ describe('Edge cases', () => {
 		assert.strictEqual(await setting.get(), value);
 	});
 });
-
-// ═══════════════════════════════════════════════════════════════════════════
-// Option validation — local mock rejects the same invalid combinations the
-// CDK constructor rejects at synth (issue #577). These are synchronous option
-// checks, so mock and CDK must throw identically.
-// ═══════════════════════════════════════════════════════════════════════════
 
 describe('Option validation (parity with CDK)', () => {
 	function rejectsValidation(fn: () => unknown, msgIncludes?: string) {
@@ -781,7 +739,6 @@ describe('Option validation (parity with CDK)', () => {
 		);
 	});
 
-	// ── Valid combinations must NOT throw ──────────────────────────────────
 	test('secret with a valid kmsKeyArn is valid', () => {
 		assert.doesNotThrow(
 			() =>

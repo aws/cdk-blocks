@@ -136,8 +136,6 @@ async function withStored<T>(
 	}
 }
 
-// ── connect ──────────────────────────────────────────────────────────────────
-
 export interface ConnectFlags extends CommonFlags {
 	stage?: Stage;
 	ca?: string;
@@ -310,8 +308,6 @@ export function linesToPaste(
 		'});',
 	].join('\n');
 }
-
-// ── migrate, types, status ───────────────────────────────────────────────────
 
 function migrationsDir(dir: string | undefined): string {
 	const path = resolve(dir ?? DEFAULT_MIGRATIONS_DIR);

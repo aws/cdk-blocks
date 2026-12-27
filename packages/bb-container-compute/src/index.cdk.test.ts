@@ -11,7 +11,7 @@ import { dirname, join } from 'node:path';
  * central lazy VPC, runs AS the shared execution role, and appends the
  * `ecs-tasks` trust principal. Runs under `--conditions=cdk` for real constructs.
  *
- * A tiny co-bundled backend is written to a temp dir so the image asset builds
+ * A tiny co-bundled backend is written to a temp dir so the code assets bundle
  * (the container skips provisioning when no backend module is discoverable).
  */
 import { after, before, describe, test } from 'node:test';
@@ -116,12 +116,10 @@ describe('ContainerCompute — Fargate in the shared VPC', () => {
 			defaultComputeFactory: (root: unknown) => new LambdaCompute(root as never, 'DefaultCompute'),
 		} as never);
 
+		// No finalize(): its endpoint wiring needs route-table IDs, which an attribute-imported VPC lacks.
 		const compute = new ContainerCompute(stack as never, 'worker', {
 			size: { vcpu: 0.5, memory: 1024 },
 		});
-		// Note: VPC selection happens in the constructor, so we don't call
-		// finalize() here — its endpoint wiring needs route-table IDs that an
-		// attribute-imported test VPC doesn't carry (a real fromLookup VPC does).
 
 		const template = Template.fromStack(stack as unknown as cdk.Stack);
 		// The provided VPC is imported (not owned by this stack), so this stack must
@@ -990,11 +988,6 @@ describe('ContainerCompute — ecs-tasks trust on the shared role', () => {
 		assert.strictEqual(ecs.length, 1, 'one ecs-tasks trust statement across three computes');
 	});
 });
-
-// ── defaults.permissionsBoundary guard ───────────────────────────────────────
-// Every AWS::IAM::Role in every synthesized template (custom-resource provider
-// roles and any other stack or helper stack's roles included) must carry the
-// configured boundary and be listed in the synth-time IAM report.
 
 describe('ContainerCompute under defaults.permissionsBoundary', () => {
 	test('every role it creates (the task execution role) carries the boundary and is in blocks-iam.json', async () => {

@@ -37,8 +37,6 @@ class TestBB extends Scope {
 	}
 }
 
-// ── buildUserAgentChain: standalone BB (no BB parent) ───────────────────────
-
 describe('buildUserAgentChain', () => {
 	test('standalone BB returns [aws-blocks, bb] pair', () => {
 		const root = { id: 'my-app' };
@@ -55,8 +53,6 @@ describe('buildUserAgentChain', () => {
 			['bb', 'KVStore/0.4.0'],
 		]);
 	});
-
-	// ── Nested BB (one level) ─────────────────────────────────────────────
 
 	test('BB nested inside another BB includes parent BB in chain', () => {
 		const root = { id: 'my-app' };
@@ -79,8 +75,6 @@ describe('buildUserAgentChain', () => {
 			['bb', 'KVStore/0.4.0'],
 		]);
 	});
-
-	// ── Deeply nested BB (2+ levels) ──────────────────────────────────────
 
 	test('BB nested 2+ levels deep builds the full chain in root-to-leaf order', () => {
 		const root = { id: 'my-app' };
@@ -109,8 +103,6 @@ describe('buildUserAgentChain', () => {
 			['bb', 'KVStore/0.4.0'],
 		]);
 	});
-
-	// ── Parent without BB metadata (non-BB scope in the chain) ────────────
 
 	test('parent scope without bbName/bbVersion is skipped in chain', () => {
 		const root = { id: 'my-app' };
@@ -160,8 +152,6 @@ describe('buildUserAgentChain', () => {
 		]);
 	});
 
-	// ── Edge case: bbName set but bbVersion missing ───────────────────────
-
 	test('self not added to chain when bbVersion is missing', () => {
 		const root = { id: 'my-app' };
 		const bb = new TestBB('store', {
@@ -176,8 +166,6 @@ describe('buildUserAgentChain', () => {
 			['aws-blocks', CORE_VERSION],
 		]);
 	});
-
-	// ── Edge case: bbVersion set but bbName missing ───────────────────────
 
 	test('self not added to chain when bbName is missing', () => {
 		const root = { id: 'my-app' };
@@ -208,8 +196,6 @@ describe('buildUserAgentChain', () => {
 			['aws-blocks', CORE_VERSION],
 		]);
 	});
-
-	// ── Edge case: parent with only bbName (no bbVersion) is skipped ──────
 
 	test('parent with bbName but no bbVersion is skipped', () => {
 		const root = { id: 'my-app' };
@@ -248,8 +234,6 @@ describe('buildUserAgentChain', () => {
 		assert.strictEqual(chain[0][1], CORE_VERSION);
 	});
 });
-
-// ── registerLambdaEventHandler: one handler per event key ───────────────────
 
 describe('registerLambdaEventHandler', () => {
 	type Handlers = Map<string, (record: unknown) => Promise<void>>;
@@ -301,8 +285,6 @@ describe('registerLambdaEventHandler', () => {
 		Reflect.deleteProperty(globalThis, GLOBAL_KEY);
 	});
 });
-
-// ── formatUserAgentString: string rendering + Postgres 63-byte limit ────────
 
 describe('formatUserAgentString', () => {
 	test('renders the chain as a space-delimited string', () => {
@@ -466,8 +448,6 @@ describe('formatUserAgentString', () => {
 		}
 	});
 });
-
-// ── buildingBlockParent: a hand-built parent for the pre-super() window ─────
 
 describe('buildingBlockParent', () => {
 	const root = { id: 'my-app' };

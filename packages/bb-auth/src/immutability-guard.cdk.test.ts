@@ -113,8 +113,6 @@ const POOL_REMOVED: Record<string, string> = {
 		"new Auth(stack, 'auth', { userPool: Auth.fromExisting('us-east-1_existing') })",
 };
 
-// ── Harness ───────────────────────────────────────────────────────────────
-
 const tempDirs: string[] = [];
 after(() => {
 	for (const d of tempDirs) rmSync(d, { recursive: true, force: true });
@@ -269,8 +267,6 @@ function createEvent(props: Record<string, unknown>): GuardEvent {
 	return { RequestType: 'Create', StackId: STACK_ID, ResourceProperties: props };
 }
 
-// ── Paired negative tests: permitted changes pass BOTH layers ──────────────
-
 describe('permitted changes pass both layers', () => {
 	for (const [name, build] of Object.entries(PERMITTED)) {
 		describe(name, () => {
@@ -343,8 +339,6 @@ describe('permitted changes pass both layers', () => {
 		assert.deepStrictEqual(calls.names, ['DescribeStacksCommand', 'DescribeStackResourceCommand']);
 	});
 });
-
-// ── Guarded changes fail BOTH layers ───────────────────────────────────────
 
 describe('each service-immutable property is refused by both layers', () => {
 	for (const [name, scenario] of Object.entries(GUARDED)) {
@@ -583,8 +577,6 @@ describe('reverting a change that was synthesized but never deployed', () => {
 	});
 });
 
-// ── The baseline file ──────────────────────────────────────────────────────
-
 describe('the baseline file', () => {
 	test('first synth writes it next to the backend handler, says to commit it, and passes', () => {
 		const { dir, result } = baseSynth();
@@ -705,8 +697,6 @@ describe('the baseline file', () => {
 		assert.ok(result.ok, result.stderr);
 	});
 });
-
-// ── Layer 2 wiring and handler semantics ───────────────────────────────────
 
 describe('the deploy-time guard: wiring', () => {
 	const template = () => baseSynth().result.template as CfnTemplateJson;

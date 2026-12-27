@@ -99,8 +99,6 @@ import {
   PhysicalResourceId,
 } from 'aws-cdk-lib/custom-resources';
 
-// ---- Constants ----
-
 /** Runtime version used for all CloudFront Functions in this construct. */
 const CLOUDFRONT_FUNCTION_RUNTIME = FunctionRuntime.JS_2_0;
 
@@ -119,9 +117,6 @@ const SSR_ERROR_PAGE_HTML = `<!DOCTYPE html>
 <style>body{font-family:-apple-system,BlinkMacSystemFont,sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;background:#f9fafb;color:#374151}
 .c{text-align:center;max-width:480px;padding:2rem}h1{font-size:1.5rem;margin-bottom:.5rem}p{color:#6b7280}</style></head>
 <body><div class="c"><h1>Service Temporarily Unavailable</h1><p>We're working on it. Please try again in a few moments.</p></div></body></html>`;
-
-
-// ---- Public types ----
 
 /**
  * Props for the CdnConstruct.
@@ -284,8 +279,6 @@ export type CdnConstructProps = {
   originWafRateLimit?: number;
 };
 
-// ---- Construct ----
-
 /**
  * CloudFront distribution with cache behaviors derived from the DeployManifest.
  *
@@ -401,12 +394,8 @@ export class CdnConstruct extends Construct {
     assertCacheGuardIgnoredCookies(props.cacheKeyCookies, props.cacheGuardIgnoredCookies);
 
     // ---- Lambda@Edge function-count validation ----
-    // The KVS single-behavior model removed the per-route cache-behavior and
-    // response-headers-policy caps that used to need running-total accounting,
-    // so the ONLY adjustable quota this construct still enforces is the
-    // Lambda@Edge function count. We read its (possibly overridden) limit and
-    // check eagerly — the count is known up front. `QuotaBudget` is used purely
-    // for the override-aware `limit()` lookup here.
+    // The route count is known up front, so check it eagerly against the
+    // (possibly overridden) Lambda@Edge function-count limit.
     const budget = new QuotaBudget(props.quotas);
     const edgeRouteCount = props.routeEdgeFunctions?.size ?? 0;
     const edgeLimit = budget.limit('edgeFunctions');
@@ -432,11 +421,8 @@ export class CdnConstruct extends Construct {
 
     const skewEnabled = props.skewProtection?.enabled === true;
     const skewMaxAge = props.skewProtection?.maxAge ?? 86400;
-    // Redirects (basePath-prefixed) are written into the KVS route table by
-    // buildKvsEntries(); the edge router evaluates them per request. No CF
-    // Function redirect table or 100-entry cap anymore.
 
-    // ---- Build ID rewrite function ----
+    // ---- Default 404 page ----
     // Multi-page static site (not SPA) that emitted no 404.html of its
     // own AND whose user supplied no custom notFound page → fill the gap
     // with a built-in default 404 so missing paths render a branded page
@@ -452,20 +438,11 @@ export class CdnConstruct extends Construct {
       ? DEFAULT_NOT_FOUND_PAGE_HTML
       : undefined;
 
-    // NOTE: routing/build-id/skew/forwarded-host/assetPrefix are now all
-    // handled by the single KVS edge router (see the "KVS edge routing"
-    // section below). The legacy per-behavior CloudFront Functions
-    // (createViewerRequestFunction / createViewerResponseFunction /
-    // forwardedHostFunction) are no longer created.
-    // `manifestRedirects`, `skewEnabled`, `skewMaxAge`, and `wwwRedirect`
-    // flow into the router's KVS data instead.
-
     // ---- Origins ----
     // Every origin gets a STABLE origin id so the KVS edge router can target
     // it with cf.selectRequestOriginById(). The S3 origin backs the single
-    // default behavior; the server + image origins are attached to the
-    // distribution via an L1 override (CloudFront allows origins that no
-    // behavior references — they're reachable only via the router).
+    // default behavior; never-routed sentinel behaviors (below) bind the
+    // server + image origins to the distribution.
     const s3Origin = S3BucketOrigin.withOriginAccessControl(bucket, {
       originId: ORIGIN_ID.s3,
     });
@@ -764,10 +741,6 @@ export class CdnConstruct extends Construct {
         ]
       : undefined;
 
-    // x-forwarded-host: now set by the KVS router on compute-bound requests
-    // (the router copies Host → x-forwarded-host before selecting the server
-    // origin). Redirects + build-id rewrite are likewise handled by the router.
-
     // ── Fail-closed cache-key guard ─────────────────────────────────
     // The origin-request policy forwards Cookie + Authorization to the
     // origin, but the SSR cache key below keys only on Next.js router
@@ -865,8 +838,6 @@ export class CdnConstruct extends Construct {
     let ssrDefaultTtlIsPositive = false;
     if (props.ssrDefaultTtl) {
       const secs = props.ssrDefaultTtl.toSeconds({ integral: false });
-      // An unresolved (token) TTL cannot be proven <= 0, so treat it as
-      // positive — fail closed rather than silently skip the guard.
       ssrDefaultTtlIsPositive = Token.isUnresolved(secs) || secs > 0;
     }
     if (hasCompute && ssrDefaultTtlIsPositive && !hasCacheKeyCredentials) {
@@ -894,10 +865,6 @@ export class CdnConstruct extends Construct {
         resolution: 'Remove it — encoding is handled automatically.',
       });
     }
-    // CloudFront caps cookies in the cache key at CLOUDFRONT_CACHE_KEY_COOKIE_CAP
-    // total; the Next.js preview cookies below are reserved, leaving the rest
-    // for callers. Deriving the reserved count from the array keeps this in
-    // sync with RESERVED_SSR_CACHE_COOKIES if it ever changes.
     if (
       hasCompute &&
       extraCacheKeyCookies.length + RESERVED_SSR_CACHE_COOKIES.length >
@@ -915,11 +882,6 @@ export class CdnConstruct extends Construct {
           'caching with `Cache-Control: private`.',
       });
     }
-    // CloudFront caps headers in the cache key at CLOUDFRONT_CACHE_KEY_HEADER_CAP
-    // total; the Next.js router headers below (rsc, next-router-prefetch,
-    // next-router-state-tree, next-router-segment-prefetch, next-action) are
-    // reserved, leaving the rest for callers. Deriving the reserved count from
-    // the array keeps this in sync with RESERVED_SSR_CACHE_HEADERS.
     if (
       hasCompute &&
       extraCacheKeyHeaders.length + RESERVED_SSR_CACHE_HEADERS.length >
@@ -938,14 +900,9 @@ export class CdnConstruct extends Construct {
       });
     }
     // ---- SSR cache policy (B21) ----
-    // CACHING_DISABLED used to short-circuit caching on every compute
-    // behavior, which silently broke ISR/SWR: the framework's
-    // `Cache-Control: s-max-age=N` header was emitted by the origin but
-    // CloudFront never honored it. Every request hit Lambda regardless
-    // of origin caching directives. This policy honors origin
-    // Cache-Control while including the headers App Router needs to
-    // separate RSC payloads from HTML responses (otherwise an RSC
-    // prefetch's payload would be served to a full-page request).
+    // Honors the origin's Cache-Control: CACHING_DISABLED ignores it, so ISR/SWR
+    // `s-maxage` responses would never be edge-cached. The key includes the App
+    // Router headers so an RSC payload is never served to a full-page request.
     //
     // Min/default/max TTL bounds:
     // - minTtl: 0 — origin can opt out via `Cache-Control: no-store`
@@ -1000,24 +957,14 @@ export class CdnConstruct extends Construct {
             // so authenticated SSR responses vary per credential in the key.
             ...extraCacheKeyHeaders,
           ),
-          // Allowlist Next.js's two preview-mode cookies so requests
-          // carrying them cache-miss and re-render fresh from the SSR
-          // Lambda. With the previous `none()` behavior, CloudFront
-          // stripped the cookies and served the cached anonymous
-          // response — Draft Mode silently broke.
-          //
-          // Hit-rate impact: requests WITHOUT these cookies (the vast
-          // majority) cache-key the same as before, so normal-traffic
-          // hit rate is unchanged. Requests WITH the cookies (CMS
-          // preview sessions) cache-miss by design — that's the whole
-          // point of Draft Mode.
+          // Next.js's two preview-mode cookies are in the key so requests
+          // carrying them miss the cache and render fresh from the SSR Lambda;
+          // otherwise Draft Mode would get the cached anonymous response.
           //
           // Cookie names verified from Next.js source:
           //   node_modules/next/dist/server/api-utils/index.js:113-114
           //     COOKIE_NAME_PRERENDER_BYPASS = '__prerender_bypass'
           //     COOKIE_NAME_PRERENDER_DATA   = '__next_preview_data'
-          // CloudFront supports up to 10 cookies per cache policy; we
-          // use 2.
           cookieBehavior: CacheCookieBehavior.allowList(
             '__prerender_bypass',
             '__next_preview_data',
@@ -1049,9 +996,7 @@ export class CdnConstruct extends Construct {
     //     fall back to `CACHING_DISABLED`, which ignores the origin's
     //     `Cache-Control` and turns every immutable hashed asset
     //     (`/_next/static/*`, `/_astro/*`, `/_nuxt/*`, carrying
-    //     `max-age=31536000, immutable`) into an edge MISS to S3. This restores
-    //     the edge caching the pre-KVS model gave via `makeStaticBehavior`,
-    //     which also used `CACHING_OPTIMIZED`.
+    //     `max-age=31536000, immutable`) into an edge MISS to S3.
     //
     // Why the AWS-MANAGED `CACHING_OPTIMIZED` and not a custom `minTtl: 0`
     // policy: AWS-managed policies don't count against the per-account
@@ -1068,10 +1013,9 @@ export class CdnConstruct extends Construct {
     const defaultCachePolicy =
       ssrCachePolicy ?? CachePolicy.CACHING_OPTIMIZED;
 
-    // ════════════════════════════════════════════════════════════════
     // KVS edge routing (single behavior + CloudFront Function + KVS).
     //
-    // Instead of one CloudFront cache behavior per route (capped at 75/dist),
+    // Instead of one CloudFront cache behavior per route (default cap 25/dist),
     // the distribution has ONE default behavior whose viewer-request function
     // reads the route table from a KeyValueStore and routes each request to the
     // right origin via cf.selectRequestOriginById(). Route count no longer
@@ -1080,12 +1024,11 @@ export class CdnConstruct extends Construct {
     // Origins reachable from the router (by stable origin id):
     //   - ORIGIN_ID.s3      → static assets (the default behavior's origin)
     //   - ORIGIN_ID.server  → SSR Lambda via REST API GW (if compute)
-    //   - ORIGIN_ID.image   → image-opt Lambda Function URL (if present)
+    //   - ORIGIN_ID.image   → image-opt Lambda via Function URL or REST API GW (if present)
     // The server/image origins are bound to the distribution via sentinel
     // behaviors on never-routed patterns (so CDK materializes them + their OAC
     // correctly); the router, not those behaviors, is what actually directs
     // traffic to them.
-    // ════════════════════════════════════════════════════════════════
 
     const imageOrigin = computeOrigins.get('image-optimization');
     const serverOrigin = ssrComputeName
@@ -1180,10 +1123,7 @@ export class CdnConstruct extends Construct {
       bucket, // #480: handler tags the outgoing build superseded at cutover
       entries: kvsEntries,
     });
-    // The KV write that flips buildId/routes to the new build must happen only
-    // AFTER the new build's assets are in S3 — same invariant the build-id
-    // functions enforced. Register the custom resource so the hosting construct
-    // wires it via addBuildAssetDependency().
+    // Registered so addBuildAssetDependency() makes it wait for the asset uploads.
     this.buildAssetGatedResources.push(kvKeys.resource);
 
     // ---- Origin-request / cache policies for the single behavior ----
@@ -1328,14 +1268,9 @@ export class CdnConstruct extends Construct {
           // function computes the response per request, so edge routes opt OUT
           // of the SSR s-maxage caching. Keep this — don't restore ssrCachePolicy.
           cachePolicy: CachePolicy.CACHING_DISABLED,
-          // This behavior's origin is S3 (line above), so it CANNOT use the
-          // managed ALL_VIEWER_EXCEPT_HOST_HEADER — CloudFront rejects that
-          // managed policy on any S3 origin (400 InvalidRequest at create).
-          // Reuse the synthesized custom policy (same forwarding, allowed on S3
-          // origins). An edge route implies a compute route, so hasCompute is
-          // true and forwardAllOriginRequestPolicy is defined (and even if it
-          // were undefined, the Lambda@Edge function generates the response, so
-          // forwarded origin data is immaterial here anyway).
+          // The origin is S3, so this can't be the managed
+          // ALL_VIEWER_EXCEPT_HOST_HEADER (see forwardAllOriginRequestPolicy). An edge
+          // route implies a compute route, so hasCompute is true and the policy is defined.
           originRequestPolicy: forwardAllOriginRequestPolicy,
           responseHeadersPolicy: props.securityHeadersPolicy,
           edgeLambdas: [
@@ -1348,9 +1283,7 @@ export class CdnConstruct extends Construct {
               includeBody: true,
             },
           ],
-          // Strip basePath at viewer-request (before the Lambda@Edge) so the
-          // OpenNext edge bundle's basePath-relative route regex matches. Only
-          // attached when a basePath is configured (see edgeBasePathStripFn).
+          // Strips basePath before the Lambda@Edge (see edgeBasePathStripFn).
           ...(edgeBasePathStripFn
             ? {
                 functionAssociations: [
@@ -1510,8 +1443,6 @@ export class CdnConstruct extends Construct {
     // 500-504, keeping each response's page (see withServerErrorsNotCached).
     const distributionErrorResponses = hasCompute ? withServerErrorsNotCached(errorResponses) : errorResponses;
 
-
-    // ---- Distribution ----
     this.distribution = new Distribution(this, 'HostingDistribution', {
       defaultBehavior,
       additionalBehaviors:
@@ -1539,9 +1470,7 @@ export class CdnConstruct extends Construct {
         : props.webAcl
           ? { webAclId: props.webAcl.attrArn }
           : {}),
-      // v1 (legacy) logging is enabled inline on the distribution. v2 logging
-      // is provisioned separately via the delivery pipeline after the
-      // distribution exists (see below), so it must NOT set enableLogging here.
+      // v1 logging only: v2 is provisioned below and must NOT set enableLogging here.
       ...(props.accessLogBucket && props.accessLogVersion !== 'v2'
         ? { enableLogging: true, logBucket: props.accessLogBucket }
         : {}),
@@ -1672,7 +1601,6 @@ export class CdnConstruct extends Construct {
       ssrWebFunction.allowCloudFrontInvoke(this.distribution.distributionId);
     }
 
-    // ---- Distribution URL ----
     const domainNames = Array.isArray(props.domainName)
       ? props.domainName
       : props.domainName
@@ -1683,7 +1611,6 @@ export class CdnConstruct extends Construct {
       ? `https://${primaryDomain}`
       : `https://${this.distribution.distributionDomainName}`;
 
-    // ---- Outputs ----
     new CfnOutput(this, 'DistributionUrl', {
       value: this.distributionUrl,
       description: 'URL for the hosted site',
@@ -1697,16 +1624,8 @@ export class CdnConstruct extends Construct {
     }
 
     // ---- Deploy-time CloudFront invalidation (adapter-declared) ----
-    // Scoped on `hasCompute`, NOT on the framework. Any compute-backed deploy
-    // can edge-cache HTML that goes stale after a redeploy: the shared SSR
-    // cache policy honors the origin's `Cache-Control`, so HTML served by the
-    // compute origin with a long `s-maxage` is edge-cached keyed on the viewer
-    // path (not the build-id prefix) and ends up referencing the previous
-    // build's hashed assets → 403. This is not Next-specific — it also hits
-    // Nuxt `routeRules` swr/isr and Astro SSR (see the field doc in
-    // manifest/types.ts). Pure-static deploys (no compute) serve HTML from S3
-    // with `max-age=0, must-revalidate` under the build's own key, so they
-    // need no invalidation and get none.
+    // Scoped on `hasCompute`, NOT on the framework: see `invalidationPaths` in
+    // manifest/types.ts for the stale-HTML → 403 problem it prevents.
     //
     // Default: `['/*']` for any deploy with compute; nothing for pure-static.
     // `manifest.invalidationPaths` OVERRIDES the default — set explicit
@@ -1769,16 +1688,7 @@ export class CdnConstruct extends Construct {
     }
 
     // ---- Self-enforcing atomic-deploy guard ----
-    // The KVS router rewrites every static request to `/builds/<buildId>/...`
-    // where `buildId` comes from the KVS route table. The KvKeys custom
-    // resource writes that table; if it runs before the new build's assets are
-    // uploaded to the OAC-protected bucket, new/cookieless visitors get 403 for
-    // the whole deploy window. `addBuildAssetDependency` wires each asset
-    // BucketDeployment as a dependency of the KvKeys resource so CloudFormation
-    // uploads first. This validation fails synth if the gated cutover resource
-    // exists alongside asset deployments but NONE were registered — i.e. the
-    // wiring loop in the hosting construct was removed/broken, silently
-    // re-opening the 403 window.
+    // See addBuildAssetDependency() for the 403 window this keeps closed.
     this.node.addValidation({
       validate: (): string[] => {
         // No gated cutover resource -> nothing to gate.

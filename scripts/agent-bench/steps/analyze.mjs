@@ -161,11 +161,6 @@ function main() {
 	});
 }
 
-// Badge per failure category (falls back to a generic marker for unknown categories).
-// The failure roll-up helpers (fdisp / summarizeFailures / renderFailureAnalyses) and their constants
-// (FAILURE_CATEGORY_BADGE / MAX_EVIDENCE_CHARS) live in lib/analysis.mjs, colocated with the other pure
-// helpers so they are unit-tested; imported above.
-
 // Deterministic "Potential issues": harness/agent failures + low/regressed composites first, then
 // every per-cell issue, each attributed to its cell.
 function collectPotentialIssues(rows) {

@@ -1,9 +1,5 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
-//
-// Astro adapter internals — focused on the image-service / sharp-bundling
-// logic added for issue #3 (`/_image` → `content-type: image/null` on the
-// noop passthrough service).
 
 import { describe, it, beforeEach, afterEach, mock } from 'node:test';
 import assert from 'node:assert';
@@ -312,10 +308,6 @@ void describe('ensureSsrBuildOutput — empty dist/client is valid for pure SSR'
   });
 });
 
-// Adapter-level regression for the reported symptom: `astroAdapter` (not just
-// the helper) threw AstroBuildOutputMissingError for a pure-SSR build whose
-// dist/client is absent/empty. This drives the whole adapter (skipBuild) and
-// asserts the manifest is still valid (SSR route + a real staticAssets.directory).
 void describe('astroAdapter — pure-SSR build with empty dist/client (regression: #537)', () => {
   let tmp: string;
   beforeEach(() => {
@@ -340,8 +332,6 @@ void describe('astroAdapter — pure-SSR build with empty dist/client (regressio
     const clientDir = path.join(tmp, 'dist', 'client');
     assert.equal(fs.existsSync(clientDir), false, 'precondition: no dist/client');
 
-    // Before the fix this threw AstroBuildOutputMissingError; a throw here fails
-    // the test (the customer-observable symptom).
     const manifest = astroAdapter({ projectDir: tmp, skipBuild: true });
 
     // The SSR catch-all route is present and the client dir is a real path that

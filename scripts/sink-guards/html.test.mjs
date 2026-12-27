@@ -14,17 +14,10 @@
 // `encodeURIComponent(...)` in a URL and `jsArg(...)`-style JSON-then-escape
 // literals in an event handler. Anything else is allowlisted below.
 //
-// Escape helpers are trusted by name (`escapeHtml(x)`, `esc(x)`), which is safe
-// only because every declaration of those names in the tree is checked to
-// escape `& < > " '`. So only a bare call, or one on a namespace import of
-// `@aws-cdk-blocks/core/bb-utils`, is trusted; `util.esc(x)` is not.
-//
 // Scans every tracked production TypeScript/JavaScript file (tests excluded) on
 // the TypeScript AST. A template counts as HTML when its text has an HTML
 // element tag, comment or doctype. Allowlist entries name a site by file,
-// enclosing function (`in`) and full code (`site`), as the failure report
-// prints them, not by line, with a reason; an entry that stops matching a site
-// fails the test, so the list only shrinks.
+// enclosing function and code, with a reason: see compareWithAllowlist in sinks.mjs.
 //
 // Run: node --test scripts/sink-guards/html.test.mjs
 

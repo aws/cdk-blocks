@@ -338,34 +338,24 @@ authTotpEnrolmentTests(() => authTotpApis);
 const background = backgroundSuites(['agent', 'async-job', 'async-job-status']);
 test('Background suites - start Agent, AsyncJob, AsyncJob status', () => background.start());
 
-// KVStore tests (separate file)
 kvStoreTests(() => api);
 
-// LegacyKVStore tests (separate file)
 legacyKvStoreTests(() => api);
 
-// KVStore with a declared key (documents) tests (separate file)
 kvStoreDocumentsTests(() => api);
 
-// KVStore secure-defaults deploy coverage (separate file)
 kvStoreSecureDefaultsTests(() => api);
 
-// Database tests (separate file)
 databaseBlockTests(() => api);
 
-// AppSetting tests (separate file)
 appSettingTests(() => api);
 
-// Secret tests (separate file)
 secretTests(() => api);
 
-// Realtime tests (separate file)
 realtimeTests(() => api);
 
-// Auth email + password tests, formerly AuthBasic (separate file)
 basicAuthTests(() => api);
 
-// Auth cookie-attribute convergence tests (separate file)
 authCookieAttrsTests(() => api);
 
 // Multiple Set-Cookie values from one API method (separate file)
@@ -377,16 +367,12 @@ testSupportGateTests();
 // The deployed suites resolve their target from the stage config, never config.json (separate file)
 apiUrlStageTests();
 
-// CORS preflight allow-list tests (separate file)
 corsPreflightTests(() => api);
 
-// Auth (Cognito user pool) tests, formerly AuthCognito (separate file)
 authCognitoTests(() => api);
 
-// Auth (Cognito user pool) sandbox tests (separate file)
 authCognitoSandboxTests(() => api);
 
-// Auth admin-surface sandbox tests (separate file)
 authCognitoAdminTests(() => api);
 authAdminScanFilterTests();
 
@@ -395,37 +381,26 @@ authValidateUserTests(() => api);
 
 authVerifiedTests(() => api);
 
-// CronJob tests (separate file)
 cronJobTests(() => api);
 
-// FileBucket tests (separate file)
 fileBucketTests(() => api);
 
-// KnowledgeBase tests (separate file)
 knowledgeBaseTests(() => api);
 
-// Logging BB tests (separate file)
 loggingTests(() => api);
 
-// Multi-compute
 multiComputeTests(() => api, () => isolatedApi);
 
-// EmailClient tests (separate file)
 emailClientTests(() => api);
 
-// Metrics tests (separate file)
 metricsTests(() => api);
 
-// RawRoute tests (separate file)
 rawRouteTests();
 
-// Console shortcut tests (separate file)
 consoleShortcutTests();
 
-// CLI client tests (separate file)
 cliClientTests(() => api);
 
-// Tracer tests (separate file)
 tracerTests(() => api);
 
 test('Context - access headers', { timeout: 10_000 }, async () => {

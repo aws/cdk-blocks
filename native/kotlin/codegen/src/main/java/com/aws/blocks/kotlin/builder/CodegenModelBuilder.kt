@@ -97,8 +97,6 @@ class CodegenModelBuilder {
         return names.zip(NamingUtils.allocate(names, reserved = setOf(SERVERS_OBJECT), candidate = NamingUtils::memberName)).toMap()
     }
 
-    // ── Method grouping ──────────────────────────────────────────────
-
     private fun groupMethods(methods: List<Method>, collector: TypeCollector): List<ApiNamespace> {
         val grouped = LinkedHashMap<String, MutableList<Operation>>()
         for (method in methods) {
@@ -138,8 +136,6 @@ class CodegenModelBuilder {
         }
         return grouped.map { (name, ops) -> ApiNamespace(name = name, operations = ops) }
     }
-
-    // ── Narrowed type arguments ──────────────────────────────────────
 
     /**
      * Names the values each narrowed ([TransferableTypeArg.In]) type argument of an
@@ -256,8 +252,6 @@ class CodegenModelBuilder {
         }
     }
 
-    // ── Type resolution (used after collection is complete) ───────────
-
     private fun resolveType(typeRef: TypeRef, collector: TypeCollector, explicitName: String? = null): ResolvedType =
         when (typeRef) {
             is TypeRef.Primitive -> {
@@ -371,8 +365,6 @@ class CodegenModelBuilder {
         "uuid" -> FormatKind.UUID
         else -> null
     }
-
-    // ── Union resolution with discriminator detection ─────────────────
 
     private fun resolveUnion(union: TypeRef.Union, collector: TypeCollector): ResolvedType.Union {
         val name = collector.nameForTypeRef(union) ?: ""
@@ -648,8 +640,6 @@ class CodegenModelBuilder {
         val shortName: String,
         val parentNodeId: String?,
     )
-
-    // ── Type collection (no structural deduplication) ──────────────────
 
     /**
      * Encapsulates mutable state for type collection during a single build pass.
@@ -1135,8 +1125,6 @@ class CodegenModelBuilder {
             }
         }
     }
-
-    // ── Naming utilities ─────────────────────────────────────────────
 
     companion object {
         /**

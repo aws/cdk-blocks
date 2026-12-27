@@ -172,7 +172,7 @@ EOF
 # moment it binds), which finds the port independent of banner text/parse timing — its drift-proof win.
 # config.json is a discovery signal only (it answers before the proxied app on :3100 is up), so Path B
 # still confirms readiness with the same root `/` probe. If neither confirms, APP_BASE_URL stays empty
-# and we proceed (the cell fails honestly rather than hanging). See the inline block at the launch site.
+# and we proceed (the cell fails honestly rather than hanging).
 agent_run -- 'rm -f .cdk-blocks-sandbox/dev-server.*.pid' || true
 
 # The front-door ports the dev server may bind (3000/3001 only, never :3100). Single source of truth:
@@ -189,16 +189,6 @@ for i in $(seq 1 10); do
   sleep 1
 done
 
-# Dev-server stability: readiness is detected two INDEPENDENT ways, so a slow or
-# mismatched startup banner no longer false-negatives `dev_server_started` (which hard-caps
-# selector_contract + functional_completeness in scoring.mjs — a flaky miss was punishing apps that
-# were actually up). Both paths use the SAME readiness bar — the app root `/` answers non-5xx (`< 500`)
-# — and differ only in how they find the port. Path A: parse the port from the startup banner. Path B:
-# probe the candidate ports for `/.blocks-sandbox/config.json`, which OUR front door serves the moment
-# it binds; a hit identifies our port WITHOUT depending on the banner text or grep/parse timing (its
-# win — it survives a banner-string change or a slow/garbled log write). config.json is a PORT-DISCOVERY
-# signal, not a readiness one: it answers 200 before spawnFrontend() brings up the proxied app on :3100
-# (dev-server.ts:1024-1034), so both paths still confirm on the root `/` probe before accepting a port.
 # No NODE_OPTIONS heap cap: an OOM fix needs a repro (none yet), and guessing one could mask it.
 # The server runs as the agent user; its log is a supervisor-opened (runner-owned) file. The EXIT trap
 # reaps it.
@@ -212,11 +202,8 @@ APP_BASE_URL=""
 # iteration well past a few seconds, so worst-case wall clock exceeds 90s. The iteration cap, not a
 # timer, is what bounds the loop.
 for i in $(seq 1 90); do
-  # Path A — banner-derived port (exact port, when the banner shows up). Readiness = the app ROOT `/`
-  # answers non-5xx (`< 500`): `/` proxies to the frontend on :3100, so a `< 500` means the proxied app
-  # is actually up (a 502 = front door bound but frontend still booting). Path B below reuses this exact
-  # root check as its readiness bar, so the two paths agree on "ready" — they differ only in how the
-  # port is found (banner grep vs config.json probe).
+  # Path A: `/` proxies to the frontend on :3100, so a 502 means the front door is bound but the frontend
+  # is still booting. That is why the readiness bar is `< 500`.
   port=$(grep -oE 'AWS CDK Blocks local server running on http://localhost:[0-9]+' "${CELL_TMP}/dev.log" 2>/dev/null | grep -oE '[0-9]+$' | head -1 || true)
   if [ -n "${port:-}" ]; then
     code=$(curl -s -o /dev/null -m 5 -w '%{http_code}' "http://localhost:${port}") || code=000
@@ -226,14 +213,8 @@ for i in $(seq 1 90); do
       break
     fi
   fi
-  # Path B — drift-proof port DISCOVERY, then the SAME readiness bar as Path A. config.json is served
-  # by OUR front door synchronously (dev-server.ts), so it identifies the right port without depending
-  # on the banner text or grep/parse timing (its real win). But it answers 200 the instant the front
-  # door binds — BEFORE spawnFrontend() brings up the proxied app on :3100 (dev-server.ts:1024-1034),
-  # during which `/` still 502s. So config.json alone is a LAXER "ready" than Path A and would let
-  # dev_server_started=true fire while the app isn't serving. Fix: on a config.json hit (`< 400` =
-  # our app is on this port), confirm readiness with Path A's own root probe (`/` returns `< 500`)
-  # before accepting. Banner-text drift stays covered; the gate is never weaker than Path A.
+  # Path B: `< 400` on config.json means our app is on this port, but it answers before the frontend on
+  # :3100 is up, so confirm with Path A's root probe before accepting.
   for p in $DEV_PORTS; do
     ccode=$(curl -s -o /dev/null -m 5 -w '%{http_code}' "http://localhost:${p}/.blocks-sandbox/config.json") || ccode=000
     if [ "$ccode" != "000" ] && [ "$ccode" -lt 400 ]; then
@@ -284,13 +265,7 @@ fi
 
 # Only run Playwright when the dev server actually came up. If APP_BASE_URL is empty the server is
 # dead / the backend crashed (see the dead-server branch above) — launching Playwright with an empty
-# BLOCKS_URL would surface as bogus "invalid URL" test failures, so skip Playwright entirely and let
-# the recorded dev_server_status=dead signal drive the score instead. That signal classifies the cell
-# as a real FAIL — verdict 'fail', composite 0, and INCLUDED in the mean (DEAD_SERVER_KLASS in
-# lib/scoring.mjs) — so a backend crash HURTS the score rather than hiding as an excluded 'unknown',
-# while the failure root-cause still attributes owner=framework. The pessimistic defaults (tests 0/0/0,
-# dev_server_started=false) carry the honest signal and control still falls through to the
-# stable-evidence copy below.
+# BLOCKS_URL would surface as bogus "invalid URL" test failures. dev_server_status=dead drives the score.
 
 # Clear any stale /tmp evidence copies from a PRIOR cell BEFORE the Playwright guard below, so this
 # always runs even when a Playwright-install/chromium early-exit fires inside the guard (those `exit 0`

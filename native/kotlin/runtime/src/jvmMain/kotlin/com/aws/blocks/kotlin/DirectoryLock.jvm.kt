@@ -27,12 +27,6 @@ private val processLock = ReentrantLock()
  * Runs [block] with an exclusive lock on [directory], held against other threads in this process
  * and other processes alike.
  *
- * This exists for a secret store with no create-if-absent operation. Such a store overwrites
- * unconditionally, so two processes each minting a key can leave one of them having written entries
- * under a key that is no longer the stored one — and reading the key back after storing it does not
- * help, because the overwrite happens afterwards. Serialising the whole look-up-then-store sequence
- * is what closes that.
- *
  * Two layers are needed because they cover different contenders. [FileChannel.lock] waits for
  * another *process* but throws for an overlapping lock held by another thread of this one, so the
  * file lock alone would reject concurrent callers instead of queueing them.

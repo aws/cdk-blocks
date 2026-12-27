@@ -47,8 +47,6 @@ import { cloudFrontEdgeDoor } from './cloudfront_edge_door.js';
 import { buildFrontDoor } from './custom_door.js';
 import { HostingConstruct, type HostingConstructProps } from './hosting_construct.js';
 
-// ── The shared plans ────────────────────────────────────────────────────────
-
 const BUILD_ID = 'conf1';
 const PREFIX = `builds/${BUILD_ID}`;
 
@@ -142,8 +140,6 @@ const bodyName = (text: string | undefined): string | null => {
   return null;
 };
 
-// ── The normalized row every door is compared on ───────────────────────────
-
 type Row = {
   status: number;
   location?: string;
@@ -167,8 +163,6 @@ const toRow = (status: number, rawHeaders: Record<string, unknown>, body: string
   }
   return { status, ...(location !== undefined ? { location } : {}), headers, body: bodyName(body) };
 };
-
-// ── Template access ─────────────────────────────────────────────────────────
 
 type CfnResource = { Type: string; Properties?: Record<string, unknown> };
 type FnAssociation = { EventType: string; FunctionARN: { 'Fn::GetAtt': [string, string] } };
@@ -210,8 +204,6 @@ const behaviorMatches = (pattern: string, uri: string): boolean =>
 const behaviorFor = (config: DistributionConfig, uri: string): CacheBehavior =>
   (config.CacheBehaviors ?? []).find((b) => b.PathPattern !== undefined && behaviorMatches(b.PathPattern, uri)) ??
   config.DefaultCacheBehavior;
-
-// ── CloudFront execution ────────────────────────────────────────────────────
 
 type CfValue = { value: string };
 type CfRequest = {
@@ -300,8 +292,6 @@ const runCloudFront = async (
   return toRow(response.statusCode, response.headers, hit.body);
 };
 
-// ── Asset-proxy execution ───────────────────────────────────────────────────
-
 type ProxyResponse = {
   statusCode: number;
   headers?: Record<string, string>;
@@ -359,8 +349,6 @@ const runProxy = async (handler: ProxyHandler, event: Record<string, unknown>): 
   const text = res.isBase64Encoded ? Buffer.from(res.body, 'base64').toString('utf8') : res.body;
   return toRow(res.statusCode, { ...(res.multiValueHeaders ?? {}), ...(res.headers ?? {}) }, text);
 };
-
-// ── The doors ───────────────────────────────────────────────────────────────
 
 type DoorId = 'cloudfront' | 'stacked' | 'alb' | 'apigw-http' | 'apigw-rest';
 const DOORS: DoorId[] = ['cloudfront', 'stacked', 'alb', 'apigw-http', 'apigw-rest'];
@@ -458,14 +446,11 @@ const runnerFor = (plan: PlanId, door: DoorId): DoorRunner => {
   return runner;
 };
 
-// ── The table ───────────────────────────────────────────────────────────────
-
 type Case = {
   name: string;
   plan: PlanId;
   path: string;
   expect: Row;
-  /** A known divergence: `'<door>: <what differs>'`. */
 };
 
 const redirect = (status: number, location: string): Row => ({ status, location, headers: {}, body: null });

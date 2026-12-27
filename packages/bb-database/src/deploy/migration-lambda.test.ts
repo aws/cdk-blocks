@@ -1,8 +1,7 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-// DSQL rejects a schema-level grant on `public` (a system entity): the deploy that pinned this ran
-// `GRANT USAGE ON SCHEMA "public"`.
+// DSQL rejects a schema-level grant on `public` (a system entity).
 import assert from 'node:assert';
 import { after, afterEach, before, beforeEach, describe, test } from 'node:test';
 import { sql } from '../common/sql.js';
@@ -122,9 +121,7 @@ describe('isRetryableMigrationError', () => {
 	});
 });
 
-// The deploy that pinned this: on the first deploy of an aurora cluster, a migration that granted a role to the
-// app role found no app role, because the Lambda created it after the migrations; every asRole() call then
-// failed until a second deploy.
+// A migration can grant a role to the app role, so the app role must exist before the files run.
 describe('migrateCluster on a first deploy', () => {
 	const APP_ROLE = 'blocks_app_main';
 	const role = { dbRole: APP_ROLE, appRoleArn: ARN };
@@ -198,8 +195,7 @@ describe('migrateCluster on a first deploy', () => {
 	});
 });
 
-// What the app role is given, statement for statement: the same set as before the role was created ahead of the
-// migrations. Only the order changed: the role and its IAM mapping first, the schema grants after the files.
+// The role and its IAM mapping come first, the schema grants after the files.
 describe('migrateCluster gives the app role the same privileges', () => {
 	const role = { dbRole: 'blocks_app_x', appRoleArn: ARN };
 	const files = { '001_notes.sql': 'CREATE TABLE notes (id INT PRIMARY KEY);' };

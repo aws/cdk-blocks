@@ -10,14 +10,6 @@
  * a socket the server has already closed, and `fetch` rejects with
  * `TypeError: fetch failed` whose `cause` is `SocketError: other side closed`
  * (`UND_ERR_SOCKET`) or `ECONNRESET` / `EPIPE`. undici does not resend it, for any method.
- *
- * Browsers already resend a request whose reused connection closed before any response
- * byte arrived (that is why a deployed frontend never sees this); this module gives Node
- * callers of the API client (CLIs, SSR, scripts) the same single resend.
- *
- * Node's `fetch` doesn't report whether the socket was reused, so the match is on the
- * error alone: the same error on a fresh connection is resent too. That makes delivery
- * at-least-once; `ApiNamespaceClient`'s `retryStaleConnection: false` turns the resend off.
  */
 
 /** Socket error codes a request written to an already-closed pooled socket fails with. */

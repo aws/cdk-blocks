@@ -27,10 +27,6 @@ import type { AuthOptions, PasskeyDescription, SignInNextStep } from './types.js
 
 export const TEST_SECRET = 'test-session-secret-0123456789abcdef';
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Context + browser
-// ─────────────────────────────────────────────────────────────────────────────
-
 /** A minimal `BlocksContext` for a request carrying `cookie`. */
 export function makeContext(cookie?: string, host = 'app.example.com'): BlocksContext {
 	const headers = new Headers({ host });
@@ -86,10 +82,6 @@ export function setCookieFor(lines: readonly string[], name: string): string | u
 	return lines.find((l) => l.startsWith(`${name}=`));
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Tokens
-// ─────────────────────────────────────────────────────────────────────────────
-
 /** An unsigned JWT-shaped token (what the mocks mint; the session layer only decodes). */
 export function jwt(payload: Record<string, unknown>): string {
 	const b64 = (o: unknown) => Buffer.from(JSON.stringify(o)).toString('base64url');
@@ -136,10 +128,6 @@ export function sdkError(name: string, message: string, httpStatusCode = 400): E
 	});
 	return err;
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Fake native engine (an in-memory user pool)
-// ─────────────────────────────────────────────────────────────────────────────
 
 interface FakeUser {
 	password: string;
@@ -340,10 +328,6 @@ export class FakeNativeEngine implements NativeEngine {
 	async deletePasskey(): Promise<void> {}
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Fake federation engine
-// ─────────────────────────────────────────────────────────────────────────────
-
 /** A scriptable federation engine for one provider. */
 export class FakeFederationEngine implements FederationEngine {
 	readonly calls: string[] = [];
@@ -375,10 +359,6 @@ export class FakeFederationEngine implements FederationEngine {
 		return this.logoutUrl ? { logoutUrl: this.logoutUrl } : {};
 	}
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Logger + harness
-// ─────────────────────────────────────────────────────────────────────────────
 
 export interface LogEntry {
 	level: 'debug' | 'info' | 'warn' | 'error';

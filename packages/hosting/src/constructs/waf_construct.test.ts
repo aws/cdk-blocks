@@ -8,8 +8,6 @@ import { Match, Template } from 'aws-cdk-lib/assertions';
 import { WafConstruct } from './waf_construct.js';
 import { HostingError } from '../hosting_error.js';
 
-// ---- Test helpers ----
-
 const createStack = (): Stack => {
   const app = new App();
   return new Stack(app, 'TestStack');
@@ -23,13 +21,7 @@ const createEnvStack = (
   return new Stack(app, 'TestStack', { env: { account, region } });
 };
 
-// ================================================================
-// WafConstruct — isolated unit tests
-// ================================================================
-
 void describe('WafConstruct', () => {
-  // ---- Disabled ----
-
   void describe('enabled: false', () => {
     void it('does not create WebACL when disabled', () => {
       const stack = createStack();
@@ -40,8 +32,6 @@ void describe('WafConstruct', () => {
       template.resourceCountIs('AWS::WAFv2::WebACL', 0);
     });
   });
-
-  // ---- Enabled (defaults) ----
 
   void describe('enabled: true (defaults)', () => {
     void it('creates WebACL with CLOUDFRONT scope', () => {
@@ -55,8 +45,6 @@ void describe('WafConstruct', () => {
       });
     });
   });
-
-  // ---- Managed rule groups ----
 
   void describe('managed rule groups', () => {
     void it('includes AWSManagedRulesCommonRuleSet', () => {
@@ -113,8 +101,6 @@ void describe('WafConstruct', () => {
       assert.strictEqual(rules.length, 3, 'Should have exactly 3 rules');
     });
   });
-
-  // ---- Rate limiting ----
 
   void describe('rate limiting', () => {
     void it('creates rate limit rule with default limit of 1000', () => {
@@ -197,8 +183,6 @@ void describe('WafConstruct', () => {
     });
   });
 
-  // ---- Custom metric name ----
-
   void describe('custom metricName', () => {
     void it('uses custom metric name prefix', () => {
       const stack = createStack();
@@ -227,8 +211,6 @@ void describe('WafConstruct', () => {
       });
     });
   });
-
-  // ---- Region validation ----
 
   void describe('region validation', () => {
     void it('throws HostingError for non-us-east-1 region', () => {

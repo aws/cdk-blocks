@@ -259,8 +259,6 @@ class OidcClientTest {
         client.authState.value shouldBe OidcAuthState.Loading
     }
 
-    // --- signIn tests ---
-
     @Test
     fun `signIn fetches authorize params and builds correct URL`() = runTest {
         var capturedUrl: String? = null
@@ -726,8 +724,6 @@ class OidcClientTest {
 
         capturedRelayTo shouldBe "http://127.0.0.1:9999/oidc/callback"
     }
-
-    // --- typed providers ---
 
     /** Stands in for the enum a spec that named its providers generates. */
     private enum class GeneratedProvider(override val providerName: String) : OidcProvider {

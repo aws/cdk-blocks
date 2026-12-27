@@ -60,8 +60,6 @@ function envKey(fullId: string, suffix: string): string {
 	return `BLOCKS_${fullId.toUpperCase().replace(ENV_SANITIZE, '_')}_${suffix}`;
 }
 
-// ── Error helpers ──────────────────────────────────────────────────────────
-
 /**
  * Resolve after `ms` milliseconds. Used to space out the sync polls in
  * `waitUntilSynced()`. If an {@link AbortSignal} is supplied and fires (or is
@@ -106,13 +104,8 @@ function jitterInterval(ms: number): number {
 // block → "your filter is wrong").
 const FILTER_ERROR_PATTERNS = [
 	/field\b.*\bnot found/i,
-	// Intentionally loose. This only ever matches retrieve-time ValidationExceptions,
-	// where the user-controllable inputs reaching Bedrock are the (already non-empty)
-	// query text and the metadata filter — so a "metadata attribute" mention is almost
-	// always a filter problem (e.g. "metadata attribute ... not found"). A stricter
-	// "not found"/"key" anchor was considered but rejected: Bedrock's exact wording
-	// varies by vector store and version, so tightening risks dropping real filter
-	// errors. Anything unmatched already falls through to ValidationError below.
+	// Intentionally loose: Bedrock's exact wording varies by vector store and version, so a stricter "not found"/"key"
+	// anchor risks dropping real filter errors. A "metadata attribute" mention is almost always a filter problem.
 	/metadata.*attribute/i,
 	/invalid.*filter|filter.*invalid/i,
 	/filter\b.*\bkey\b.*\bnot/i,
@@ -214,16 +207,11 @@ function ingestionFailed(reasons: string[]): Error {
 function isTransientControlPlaneError(err: unknown): boolean {
 	if (!(err instanceof Error)) return false;
 	if (err.name === KnowledgeBaseErrors.RetrievalFailed) return true;
-	// A control-plane ResourceNotFoundException is mapped to NotReady WITH the SDK
-	// error attached as `cause`; the unset-KB_ID NotReady is thrown directly and has
-	// none. Only the former — a KB not yet visible post-deploy — is transient.
 	return (
 		err.name === KnowledgeBaseErrors.NotReady &&
 		(err.cause as Error | undefined)?.name === 'ResourceNotFoundException'
 	);
 }
-
-// ── Filter builder ─────────────────────────────────────────────────────────
 
 function buildFilter(filter?: MetadataFilter): RetrievalFilter | undefined {
 	if (!filter) return undefined;
@@ -238,8 +226,6 @@ function buildFilter(filter?: MetadataFilter): RetrievalFilter | undefined {
 	if (filters.length === 1) return filters[0];
 	return { andAll: filters };
 }
-
-// ── AWS Runtime KnowledgeBase ──────────────────────────────────────────────
 
 /**
  * Production KnowledgeBase implementation backed by Amazon Bedrock Knowledge Bases.
@@ -272,9 +258,6 @@ export class KnowledgeBase extends Scope {
 	readonly bbName = BB_NAME;
 	private readonly fullIdCached: string;
 	private readonly runtimeClient: BedrockAgentRuntimeClient;
-	// Control-plane client for ingestion-job status (sync checks). Created
-	// lazily on first sync call via getAgentClient() so instances that only
-	// ever retrieve() (or never check sync state) don't allocate it.
 	private agentClient?: BedrockAgentClient;
 	private readonly kbDescription?: string;
 	private readonly source: string;
@@ -590,15 +573,7 @@ export class KnowledgeBase extends Scope {
 			// already-aborted signal throws here on the very first pass (no poll).
 			signal?.throwIfAborted();
 			try {
-				// isSynced() resolves true (synced) / false (not synced yet), throws
-				// IngestionFailedException on a FAILED job, NotReady when the KB is
-				// not deployed (or briefly not-yet-visible), or RetrievalFailedException
-				// for transient blips.
 				if (await this.isSynced()) return;
-				// A clean poll clears any transient-error streak — reset the remembered
-				// error alongside the counter so a later Timeout can only ever fold in a
-				// transient from the streak still in flight at the deadline, never a stale
-				// one from an earlier streak that clean polls already rode out.
 				consecutiveTransientErrors = 0;
 				lastTransient = undefined;
 			} catch (err) {
@@ -611,10 +586,6 @@ export class KnowledgeBase extends Scope {
 				consecutiveTransientErrors += 1;
 				lastTransient = err;
 				if (consecutiveTransientErrors > maxConsecutiveTransientErrors) {
-					// Distinct from a Timeout on a healthy-but-still-ingesting KB: log that
-					// the transient tolerance was exhausted before rethrowing, so "gave up
-					// after N consecutive control-plane errors" is greppable in CloudWatch
-					// and not mistaken for a KB that simply never finished syncing.
 					this.log.warn(
 						`waitUntilSynced: giving up after ${consecutiveTransientErrors} consecutive transient ` +
 							`control-plane error(s) — tolerance (${maxConsecutiveTransientErrors}) exhausted: ${err.message}`,
@@ -627,14 +598,8 @@ export class KnowledgeBase extends Scope {
 				);
 			}
 			if (Date.now() >= deadline) {
-				// If the budget ran out while we were still absorbing transient
-				// control-plane errors, fold the most recent one into the message.
-				// Otherwise a timeout reads like a healthy KB that just never finished
-				// ingesting, hiding that the final polls were actually failing transiently.
-				// Surface the mapped error's stable NAME (e.g. RetrievalFailedException),
-				// never its message: `lastTransient` is a mapped KB error whose message is
-				// a stable BB string, and this Timeout error crosses the RPC wire, so
-				// interpolating raw driver/SDK text here would re-open the leak.
+				// Name the last transient error, so this does not read like a healthy KB that never finished ingesting. Use
+				// its stable NAME, never its message: this error crosses the RPC wire, so no raw SDK text may reach it.
 				const base = `Knowledge base did not sync within ${timeoutMs}ms`;
 				throw blocksError(
 					KnowledgeBaseErrors.Timeout,
@@ -689,13 +654,8 @@ export class KnowledgeBase extends Scope {
 			return response.ingestionJobSummaries?.[0];
 		} catch (err) {
 			const mapped = mapSdkError(err);
-			// Logged at debug, not error: this path fires for the transient control-plane
-			// blips (throttling → RetrievalFailed, a not-yet-visible KB → NotReady) that
-			// waitUntilSynced() is designed to absorb and retry during the post-deploy
-			// warm-up window — emitting them at error produced spurious CloudWatch ERROR
-			// entries during expected behavior. waitUntilSynced() owns the operator signal
-			// (its own warn at the retry/give-up sites); a direct isSynced() caller receives
-			// the thrown mapped error and owns how to surface it.
+			// Debug, not error: waitUntilSynced() absorbs transient failures and owns the operator signal (its own warn),
+			// and a direct isSynced() caller receives the thrown error.
 			this.log.debug(mapped.message);
 			throw mapped;
 		}
@@ -740,8 +700,6 @@ export class KnowledgeBase extends Scope {
 		}
 	}
 }
-
-// ── Result mapping ─────────────────────────────────────────────────────────
 
 function mapResultItem(item: KnowledgeBaseRetrievalResult): RetrieveResult {
 	const text = item.content?.text ?? '';

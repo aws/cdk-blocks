@@ -2,11 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * CDK-side tests for Realtime synth guards.
- *
- * Validates that calling runtime data methods (publish/subscribe/getChannel)
- * on the CDK construct throws an actionable error instead of a cryptic
- * `X is not a function` TypeError.
+ * CDK-side tests for Realtime: synth guards, WebSocket stage, handler keys and connections table.
  */
 import { test, before, after } from 'node:test';
 import assert from 'node:assert';
@@ -23,11 +19,7 @@ import type { StandardSchemaV1 } from '@standard-schema/spec';
 import { Realtime } from './index.cdk.js';
 
 test('CDK: calling a runtime method throws an actionable error (not a cryptic TypeError)', () => {
-	// Unlike the KVStore tests which instantiate the construct directly,
-	// Realtime's constructor requires complex shared infrastructure (WebSocket API,
-	// DynamoDB connections table, AppSetting) that is impractical to stand up in a
-	// unit test. We access the prototype directly instead — the synth-guard stubs
-	// are plain methods and don't depend on instance state.
+	// Called on the prototype: the synth-guard stubs don't depend on instance state, so no stack is needed.
 	for (const method of ['publish', 'subscribe', 'getChannel']) {
 		assert.throws(
 			() => (Realtime.prototype as any)[method]('arg'),

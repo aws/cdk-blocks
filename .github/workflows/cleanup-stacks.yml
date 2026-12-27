@@ -11,18 +11,16 @@ permissions:
 
 # Never let two cleanup runs overlap (a slow drain + the next scheduled tick
 # would double-trigger deletes and race on the same buckets). Let the in-flight
-# run finish rather than cancelling it — cancellation is what made the old runs
-# show up as "cancelled" and never complete.
+# run finish rather than cancelling it, so that it completes.
 concurrency:
   group: cleanup-stale-stacks
   cancel-in-progress: false
 
 jobs:
   # One cleanup leg per E2E account (count from .github/actions/e2e-slot). There
-  # is no publish leg any more: no E2E job has deployed to publish since #878,
-  # and its role can't list REST APIs or IAM roles, so that leg could only fail
-  # (or, before, pass while counting nothing). The stacks left there from
-  # before the move are cleaned up by hand, tracked in #1036.
+  # is no publish leg: no E2E job deploys to publish, and its role can't list
+  # REST APIs or IAM roles, so the leg could only fail. The stacks left there
+  # from earlier runs are cleaned up by hand, tracked in #1036.
   legs:
     runs-on: ubuntu-latest
     outputs:
@@ -258,30 +256,18 @@ jobs:
           # DELETE_FAILED, and rejects it ("A delete stack operation is already in
           # progress") once a plain delete has started.
           #
-          # Guardrail: retaining a resource ORPHANS it — it survives the stack delete
-          # with nothing left to reclaim it, UNLESS a targeted sweep in this job later
-          # collects it. So we only ever retain types that HAVE such a sweep. Today
-          # that is exactly AWS::ApiGateway::RestApi (the REST-API sweep step below
-          # deletes a stack-less DefaultComputeAPI). Everything else — IAM roles,
-          # Lambdas, custom resources, log groups, a directly-declared AppSync API,
-          # and (always) S3 buckets and nested CloudFormation stacks — is NOT retained:
-          #   * A bucket blocker means "not emptied yet"; empty it and retry plainly.
-          #   * A nested data/API stack is the AppSync-bearing child we are trying to
-          #     reclaim; retaining it leaks the very quota this job frees.
-          #   * A retained IAM role is the worst case: IAM-role-quota exhaustion is the
-          #     root cause of this backlog (see the scan_stack comment), so
-          #     orphaning a failed role would directly WORSEN the quota this job exists
-          #     to relieve.
-          # And that sweep only deletes a REST API whose name passes its name gate,
-          # so a REST API is retained only when its name passes the same gate (the
-          # `case "$API_NAME"` patterns below are kept identical to the sweep's, see
+          # Guardrail: a retained resource survives the stack delete as an ORPHAN, so
+          # only retain types that a sweep in this job reclaims. Today that is only
+          # AWS::ApiGateway::RestApi (the REST-API sweep step below). Never retain:
+          #   * S3 buckets: a blocker means "not emptied yet"; empty and retry plainly.
+          #   * Nested stacks: they hold the AppSync API whose quota this job frees.
+          #   * IAM roles: IAM-role-quota exhaustion is the root cause of this backlog
+          #     (see the scan_stack comment), and an orphaned role makes it worse.
+          # The sweep only deletes a REST API whose name passes its name gate, so the
+          # `case "$API_NAME"` patterns below are kept identical to the sweep's (see
           # scripts/ci/e2e-stack-prefixes.test.mjs). Hosting's SSR origin API
-          # (`SsrRestApi`) and a `blocks-<buildId>` API do not, so retaining them
-          # would orphan them for good; they get the plain retry. If any name lookup
-          # fails, nothing is retained this run.
-          # If the only blockers are non-reclaimable we skip the retain (a
-          # ::warning:: surfaces them) and let the plain retry-after-empty handle what
-          # it can — never orphaning a resource no sweep can pick up.
+          # (`SsrRestApi`) and a `blocks-<buildId>` API don't pass, so they get the
+          # plain retry. If any name lookup fails, nothing is retained this run.
           #
           # Sets RETAIN_IDS (space-separated logical ids; empty = plain delete).
           RETAINABLE_TYPES='["AWS::ApiGateway::RestApi"]'
@@ -460,10 +446,8 @@ jobs:
 
             # Empty the versioned buckets (incl. nested children — see
             # scan_stack), then trigger the delete WITHOUT waiting.
-            # Fire-and-forget lets CloudFormation delete asynchronously —
-            # CloudFront-backed hosting stacks take 15-20 min each, and waiting
-            # serially is what blew past the 60-min timeout; anything that doesn't
-            # finish is retried on the next run.
+            # CloudFront-backed hosting stacks take 15-20 min each, too long to await one
+            # by one in the 60-min job; what doesn't finish is retried on the next run.
             echo "🧹 Emptying buckets for $STACK"
             for B in $_BUCKETS; do
               _empty_one_bucket "$B"
@@ -702,32 +686,17 @@ jobs:
             # next one. Every sandbox holds a REST API, and API Gateway allows about
             # one REST API delete per 30 seconds per account: triggered together,
             # the deletes throttle each other until CloudFormation gives up (after
-            # about 4.5 minutes) and leaves the stack DELETE_FAILED. One at a time,
-            # each delete has the quota to itself. The wait is bounded per stack
-            # (PER_STACK_WAIT) and in total (WAIT_DEADLINE) so the steps after this
-            # one keep the shared job budget; whatever is left is deferred, never
-            # triggered alongside a delete still in progress.
+            # about 4.5 minutes) and leaves the stack DELETE_FAILED. The wait is
+            # bounded per stack (PER_STACK_WAIT) and in total (WAIT_DEADLINE) so the
+            # steps after this one keep the shared job budget; whatever is left is
+            # deferred, never triggered alongside a delete still in progress.
             #
-            # We intentionally do NOT retry the ROOT with --retain-resources: at the
-            # root level the only stuck child is the nested data stack, which
-            # *contains* the AppSync GraphQLApi we are trying to reclaim — retaining
-            # it would orphan that API (and the managed DynamoDB table), leaking the
-            # very quota this job exists to free. The correct unblock is emptying the
-            # nested buckets above so the plain delete succeeds; a persistent failure
-            # after that is usually the Amplify managed DynamoDB table (its
-            # table-manager Lambda role lacks dynamodb:DescribeTable) — a real
-            # upstream bug surfaced by the warning below. The one shape of it that
-            # never clears is handled by the nested retain that follows.
-            #
-            # That shape: the deploy failed while the table was being created, so
-            # CloudFormation holds a placeholder id that the table manager may not
-            # describe. For such a stack, amplify-stuck-delete.sh deletes the nested
-            # model stack retaining only that table resource, and the root is
-            # deleted on the next run. The real table survives the retain and no
-            # sweep deletes tables, so it is named in a warning and the step summary
-            # for deletion by hand, on this run and every later one (--leftovers
-            # below). The script runs from the job's checkout, which includes
-            # scripts/ci on every leg.
+            # Never retry the ROOT with --retain-resources: that would orphan the
+            # nested data stack and the AppSync API this job exists to free. For a
+            # stack stuck on Amplify's managed DynamoDB table, amplify-stuck-delete.sh
+            # (see its header) deletes the nested model stack retaining only the
+            # table; the root is deleted on the next run. The table is reported for
+            # deletion by hand, here and later by the --leftovers call above.
             #
             # It runs behind the one-at-a-time gate above, so it never starts while
             # an earlier root delete may still be running. Its own nested delete is
@@ -815,9 +784,7 @@ jobs:
           fi
           rm -f "$RETAINED_FILE"
           if [ "$TRIGGER_FAILED" -gt 0 ]; then
-            # A delete-stack call that keeps failing (e.g. AccessDenied for a stack
-            # prefix the CI role can't delete) never self-heals, and every such
-            # stack keeps holding its REST API against the account quota.
+            # A failing delete-stack call never self-heals (see the e2e step).
             echo "::warning::$TRIGGER_FAILED delete-stack call(s) failed — see the log for the stacks and errors"
           fi
           echo "" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -865,22 +832,12 @@ jobs:
           # (any non-terminal status, INCLUDING IMPORT_COMPLETE and the IMPORT_*
           # transitional states — an imported stack is fully healthy and still owns
           # its RestApi) and pull the PhysicalResourceId of each
-          # AWS::ApiGateway::RestApi it owns. This is exact: it matches on the API's
-          # own id, not a guess from its name. The prior name-vs-stackname check was
-          # unsound — a REST API is named for its construct ("DefaultComputeAPI"),
-          # never identically to its stack, so it read as unowned even when live, and
-          # the destructive gate collapsed to name-prefix + age. Matching by id closes
-          # that: "orphan" now means genuinely stack-less.
+          # AWS::ApiGateway::RestApi it owns. Match by id, never by name: a REST API is
+          # named for its construct ("DefaultComputeAPI"), never for its stack.
           #
-          # FAIL-SAFE ON A DESCRIBE ERROR. ListStackResources is one call per
-          # stack. This job runs precisely under quota/throttle pressure (that is why
-          # it exists), so a throttled describe on a LIVE stack is likely, not
-          # hypothetical — and if we treated an errored describe as "unowned", that
-          # stack's live API would be absent from OWNED_IDS, pass the name shape, and
-          # be deleted out from under a running stack. So instead: if ANY per-stack
-          # describe errors, we record it and SKIP all REST-API deletes this run
-          # (the summary still prints; the next scheduled run retries with a complete
-          # ownership set). Correctness over throughput on a shared account.
+          # FAIL-SAFE ON A DESCRIBE ERROR: this job runs under throttling, so a describe
+          # of a LIVE stack can fail. Read as "unowned", its API would be deleted, so if
+          # ANY per-stack describe errors, all REST-API deletes are skipped this run.
           OWNED_IDS=""
           OWNERSHIP_INCOMPLETE=0
           # The same fail-safe covers the stack listing itself: if it fails, no
@@ -987,15 +944,10 @@ jobs:
               continue
             fi
 
-            # (a) test-artifact name shape only. These are the prefixes CI apps use.
-            # NOTE: DefaultCompute* / *DefaultComputeAPI* / 'Blocks API' are ALSO
-            # default API names on LIVE blocks stacks — 'Blocks API' is the hardcoded
-            # restApiName of the bb-lambda-compute construct, so EVERY blocks-compute
-            # deploy (live or orphaned) creates a REST API with that exact name. So a
-            # name match is NOT a safety signal for these — a live one is protected
-            # SOLELY by the OWNED_IDS id-ownership check above (gate (c), which runs
-            # first). Do not weaken or reorder that id gate on the assumption this
-            # name list only ever matches abandoned artifacts; it does not.
+            # (a) test-artifact name shape only: the prefixes CI apps use.
+            # DefaultCompute* / *DefaultComputeAPI* / 'Blocks API' are ALSO default API
+            # names on LIVE blocks stacks, which only the OWNED_IDS check above (gate
+            # (c), which runs first) protects. Do not weaken or reorder that gate.
             case "$NAME" in
               blocks-test-* | blocks-hosting-* | bb-test-* | bb-telemetry-* | bb-vpc-smoke-* | my-app-* | *-e2e-* | DefaultCompute* | *DefaultComputeAPI* | 'Blocks API') ;;
               *)

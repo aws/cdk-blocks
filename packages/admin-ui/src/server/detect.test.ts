@@ -60,10 +60,7 @@ describe('resolveLocalPort', () => {
 
 	/**
 	 * No `port` key at all is KNOWABLE, not indeterminate: `startDevServer`
-	 * destructures `port = 3000`, so 3000 really is the port. An earlier version of
-	 * this guard called it indeterminate, which refused every local write for any
-	 * app whose server.ts just says `startDevServer({ backendPath })` — telling the
-	 * developer to stop a dev server that was not running. Raised in review on #843.
+	 * destructures `port = 3000`, so 3000 really is the port.
 	 */
 	it('reports source "default" when server.ts states no port at all', () => {
 		const root = makeProject({ 'cdk-blocks/scripts/server.ts': 'startDevServer({ backendPath: x });\n' });
@@ -169,8 +166,6 @@ describe('stackNameCandidates', () => {
 		assert.deepStrictEqual(stackNameCandidates(root), ['my-app-prod']);
 	});
 
-	// REGRESSION: an unguarded package.json parse rejected the whole cloud probe
-	// instead of producing a status, so a mid-edit package.json blanked the report.
 	it('returns [] and does not throw when package.json is corrupt', () => {
 		const root = makeProject({ 'package.json': '{ "name": ' });
 		assert.doesNotThrow(() => stackNameCandidates(root));

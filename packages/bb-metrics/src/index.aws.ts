@@ -38,8 +38,6 @@ export type {
 	MetricsEmitter,
 } from './types.js';
 
-// ── Metrics (AWS runtime via EMF) ───────────────────────────────────────────
-
 /**
  * Custom application metrics backed by Amazon CloudWatch (via EMF).
  *
@@ -210,8 +208,6 @@ export class Metrics extends Scope implements MetricsEmitter {
 	}
 }
 
-// ── ChildMetrics ────────────────────────────────────────────────────────────
-
 class ChildMetrics implements MetricsEmitter {
 	constructor(
 		private namespace: string,
@@ -239,8 +235,6 @@ class ChildMetrics implements MetricsEmitter {
 		);
 	}
 }
-
-// ── EMF Writer ──────────────────────────────────────────────────────────────
 
 interface ResolvedMetric {
 	name: string;

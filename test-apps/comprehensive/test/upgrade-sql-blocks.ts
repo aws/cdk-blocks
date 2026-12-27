@@ -143,8 +143,6 @@ const EVIDENCE = resolve(evidenceDir);
 mkdirSync(EVIDENCE, { recursive: true });
 const stackName = stackNameFor(suffix);
 
-// ── Output ───────────────────────────────────────────────────────────────────
-
 const checks: { name: string; ok: boolean; detail?: string }[] = [];
 class HarnessFailure extends Error {}
 const heading = (text: string) => console.log(`\n━━━ ${text} ${'━'.repeat(Math.max(3, 76 - text.length))}`);
@@ -163,8 +161,6 @@ function save(name: string, content: unknown): void {
 }
 const same = (a: unknown, b: unknown) => stableStringify(a) === stableStringify(b);
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-// ── Child processes ──────────────────────────────────────────────────────────
 
 let currentChild: ChildProcess | undefined;
 let interrupted = false;
@@ -189,8 +185,6 @@ function run(label: string, command: string, args: readonly string[], options: {
 	});
 }
 const bin = (treeRoot: string, name: 'cdk' | 'tsx') => join(treeRoot, 'node_modules', '.bin', name);
-
-// ── The fixture app ──────────────────────────────────────────────────────────
 
 /** The fixture apps of this run, in both checkouts. */
 const fixtureApps: string[] = [];
@@ -313,8 +307,6 @@ const unsignedMethods = (template: CfnTemplate) =>
 		.filter(([, method]) => (method.Properties as { AuthorizationType?: string }).AuthorizationType !== 'AWS_IAM')
 		.map(([logicalId]) => logicalId);
 
-// ── Mode diff: the database's resources in the two templates, offline ─────────────────────
-
 async function runDiff(): Promise<number> {
 	const result: Record<string, unknown> = {};
 	for (const preset of ['sandbox', 'production'] as const) {
@@ -350,8 +342,6 @@ async function runDiff(): Promise<number> {
 	save('diff.json', result);
 	return checks.some((c) => !c.ok) ? 1 : 0;
 }
-
-// ── AWS ──────────────────────────────────────────────────────────────────────
 
 async function createAws(region: string) {
 	const cfn = await import('@aws-sdk/client-cloudformation');
@@ -494,8 +484,6 @@ const failedResources = (events: { status: string; id: string; reason?: string }
 		.filter((e) => e.status.endsWith('FAILED') && !/cancelled|following resource/.test(e.reason ?? ''))
 		.map((e) => `${e.id}: ${e.reason}`);
 
-// ── Mode: upgrade ────────────────────────────────────────────────────────────
-
 async function runUpgrade(aws: Aws, baseEnv: Env, upgradedApp: string): Promise<void> {
 	const deployEnv = driverEnv(baseEnv);
 	const releaseApp = materialize(BASE_ROOT, 'release', 'release');
@@ -600,8 +588,6 @@ async function destroy(aws: Aws, appDir: string, deployEnv: Env): Promise<boolea
 	console.log(gone ? `  ✔ ${stackName} is deleted.` : `  ✘ STACK LEFT BEHIND: ${stackName}, status ${status}`);
 	return gone;
 }
-
-// ── Main ─────────────────────────────────────────────────────────────────────
 
 async function runReal(): Promise<number> {
 	const refusal = realModeRefusal(process.env);

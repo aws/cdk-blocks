@@ -40,9 +40,6 @@ if (!vpcId) {
   );
 }
 
-// fromLookup needs a Stack scope. We use the BlocksStack itself by creating
-// it without VPC first, then looking up the VPC inside it.
-// NOTE: BlocksStack.create() returns the stack — we pass VPC separately.
 const env = { account: process.env.CDK_DEFAULT_ACCOUNT, region: process.env.CDK_DEFAULT_REGION || 'us-east-1' };
 
 export const blocksStack = await BlocksStack.create(app, stackName, {
@@ -68,9 +65,6 @@ export const blocksStack = await BlocksStack.create(app, stackName, {
   },
   },
 });
-
-// The vpc-ref stack is a pure context-lookup container with no stateful
-// resources — no removal policy or defaults needed.
 
 // Tag the whole app, so the vpc-ref stack carries the purpose tag too:
 // cleanup-stacks.yml skips any stack without an e2e blocks:purpose tag.

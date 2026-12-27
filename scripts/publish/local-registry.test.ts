@@ -191,9 +191,6 @@ describe("upstreamRegistryUrl", () => {
 		["the server root", "/"],
 		["an authority that would move the request to another host", "/registry//evil.example.com/zod"],
 		["an encoded authority", "/registry/%2f%2fevil.example.com%2fzod"],
-		// A backslash authority is why the origin is checked rather than a set of
-		// forbidden characters: URL resolves `\\host` to that host, so a blocklist
-		// of `/` and `..` forwarded the request off the upstream registry.
 		["a backslash authority", "/registry/\\\\evil.example.com/zod"],
 		["an encoded backslash authority", "/registry/%5c%5cevil.example.com%2fzod"],
 		["a traversal segment", "/registry/../zod"],

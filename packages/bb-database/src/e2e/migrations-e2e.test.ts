@@ -4,7 +4,7 @@
 /**
  * E2E test: `bb-database migrate`, `status` and `types` against a real Supabase database.
  *
- * Ports `packages/bb-data/src/crud/migrations-e2e.test.ts`. Everything under test goes through the block's CLI
+ * Everything under test goes through the block's CLI
  * as a child process (`dist/cli.js`, `--output json`), in a fresh project directory per `describe`:
  * `connect --name e2e` stores the connection string locally, then `migrate <dir> --name e2e --yes`.
  *
@@ -14,17 +14,8 @@
  *     file shows the new column, applying again applies nothing.
  *   - "run-all baseline": a real `pg_dump --schema-only` baseline rebuilds a schema on an empty target.
  *
- * Not ported: "refresh preserves a hand-edited singular". The singular was metadata of bb-data's `crud()`
- * (`database.meta.ts`); this block generates one `Tables` interface and has no such file.
- * The original's "session port + advisory lock" wording does not apply: the runner takes no lock, and connects
- * to the port of the string it is given.
- *
- * Added: `status` before and after each step; `migrate` refuses to run when it cannot ask; the ledger keeps the
- * columns the bb-data runner gave it; nothing of a baseline file is left on a later connection.
- *
- * Tables, schema and file names are the originals', so the cleanup of either suite removes what the other left
- * behind. For the same reason the two suites must not run at the same time on one project: the root
- * `test:e2e:supabase` script runs its files one after the other.
+ * Table, schema and file names are fixed and the runner takes no lock, so two runs must not share a project at the
+ * same time: the root `test:e2e:supabase` script runs its files one after the other.
  *
  * Direct SQL (`pg`, TLS verified against the pinned CA) is used for setup, cleanup and for reading what the CLI
  * did. Requires env var SUPABASE_DB_URL; skips when it is not set.
@@ -62,7 +53,7 @@ const skip = !env.dbUrl;
 /** The name of the connection in the local settings store of each project directory. */
 const NAME = 'e2e';
 
-/** The ledger as the bb-data runner creates it (`packages/data-common/src/migrations.ts`). */
+/** The ledger as the runner of the released `@aws-blocks/bb-data` creates it. */
 const LEGACY_LEDGER = `
 	CREATE TABLE IF NOT EXISTS public._migrations (
 		id SERIAL PRIMARY KEY,
@@ -134,8 +125,8 @@ describe('bb-database migrate E2E: Supabase', { skip }, () => {
 		dir = join(ws.cwd, 'migrations');
 		mkdirSync(dir);
 		db = openDb(url);
-		// The project of the suite has the ledger of the bb-data runner, with its `id` column. Created here
-		// when it is absent, so the upgrade case below does not depend on which suite ran first.
+		// Before the first CLI run: the runner creates a ledger without the `id` column when there is none, and the
+		// upgrade case below would then prove nothing.
 		await db.exec(LEGACY_LEDGER);
 		// What a run that died left behind.
 		await cleanup();
@@ -224,8 +215,7 @@ describe('bb-database migrate E2E: Supabase', { skip }, () => {
 	});
 
 	test('rolls back on failure', async () => {
-		// The first statement is valid, so there is something to roll back; the original's first statement was
-		// not (`ADD COLUMN oops` with no type), which left the rollback itself unproven.
+		// The first statement is valid, so there is something to roll back.
 		writeFileSync(join(dir, BAD_FILE), `ALTER TABLE ${TABLE} ADD COLUMN oops text; THIS IS INVALID SQL;`);
 		const run = await migrate(ws, dir, '--no-types');
 		const error = failure(run, 1);
@@ -261,8 +251,7 @@ describe('bb-database migrate E2E: Supabase', { skip }, () => {
  * Asserts the customer-visible promise: after a migration, the generated `cdk-blocks/database.types.ts`
  * reflects the new schema. Idempotent re-application applies nothing.
  *
- * Uses the originals' non-underscore table name with a distinctive prefix, and high migration numbers, cleaned
- * up in after().
+ * Uses a non-underscore table name with a distinctive prefix, and high migration numbers, cleaned up in after().
  */
 describe('bb-database migrate + types E2E: Supabase', { skip }, () => {
 	const url = need(env.dbUrl, 'SUPABASE_DB_URL');

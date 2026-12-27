@@ -675,7 +675,6 @@ export const Realtime: {
 	}
 
 	async revokeAccess(principal: string): Promise<void> {
-		// validatePrincipal() allows undefined (valid for getChannel()), so the shared helper rejects it separately.
 		validateRevokePrincipal(principal);
 		const now = Math.floor(Date.now() / 1000);
 		await connectionsTable().put(revocationKey(principal), { revokedAt: now, expiresAt: now + REVOCATION_RETENTION_SECONDS });

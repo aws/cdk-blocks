@@ -287,13 +287,7 @@ export function buildRollupUserText(input) {
 	].join('\n'));
 }
 
-// ---------------------------------------------------------------------------
-// DEEP FAILURE ANALYSIS — a second, richer pass that runs ONLY on failing cells
-// (see isFailureCell). Motivated by the shallow per-cell pass misdiagnosing an
-// auth-notes 0/11 as a "scoring/harness mismatch" because it never saw the
-// actual failing-test output. This pass ingests the quoted test failures + dev/
-// build logs and emits a STRUCTURED root cause. Best-effort: never gates a cell.
-// ---------------------------------------------------------------------------
+// ── Deep failure analysis: a second pass, as the per-cell pass never sees the failing-test output ──
 
 // Output budget for the deeper pass (a touch larger than CELL_MAX_TOKENS — it emits a small JSON object).
 export const FAILURE_MAX_TOKENS = 600;

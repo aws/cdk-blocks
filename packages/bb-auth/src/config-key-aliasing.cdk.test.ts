@@ -3,11 +3,9 @@
 
 /**
  * Two `Auth` blocks whose ids fold to one config key (`auth-a` and `auth_a` both
- * become `…_AUTH_A`) used to synthesize two user pools but register one
- * `USER_POOL_ID` config entry, the second silently replacing the first. At
- * runtime both blocks then read the same pool, and with `validateUser` the
- * second PreSignUp registration threw on every cold start. `registerConfig` now
- * refuses the conflicting registration, so synth fails naming the key.
+ * become `…_AUTH_A`) would register one `USER_POOL_ID` entry for two pools: both would
+ * read the same pool at runtime and, with `validateUser`, register its PreSignUp
+ * handler twice. `registerConfig` refuses it: synth fails naming the key.
  */
 import assert from 'node:assert';
 import { describe, test } from 'node:test';

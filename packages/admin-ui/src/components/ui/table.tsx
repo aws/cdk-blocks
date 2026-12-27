@@ -26,11 +26,8 @@ function TableRow({ className, ...props }: React.ComponentProps<'tr'>) {
 
 function TableHead({ className, scope, ...props }: React.ComponentProps<'th'>) {
 	return (
-		// `scope` defaults to 'col' rather than being left to each caller. Three
-		// pages passed it and four did not, so 20 headers across Cost, Deployments
-		// and Logs were announced as plain cells — a screen reader then reads a row
-		// without saying which column each value belongs to. Still overridable for
-		// a row header.
+		// `scope` defaults to 'col' so a screen reader says which column each value
+		// belongs to. Still overridable for a row header.
 		<th
 			scope={scope ?? 'col'}
 			className={cn('h-8 px-2.5 text-left align-middle text-xs font-medium text-fg-dim', className)}

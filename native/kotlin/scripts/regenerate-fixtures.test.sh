@@ -6,11 +6,9 @@
 # `:codegen:regenerateFixtures`, and for the golden check `:codegen:test`. Run from
 # anywhere; needs a JDK 17 (JAVA_HOME).
 #
-# A regenerate must always run the generator. Gradle used to consider the task up to date
-# after one successful run (it declared neither the fixtures nor the goldens), so a second
-# regenerate silently skipped Kotlin: a deleted golden stayed deleted, and a golden left
-# stale by a generator change stayed stale. Each case runs against a scratch copy of one
-# fixture (`-PfixtureGoldensDir`), so the real goldens are never touched.
+# A regenerate must always run the generator, or a deleted or stale golden stays as it is.
+# Each case runs against a scratch copy of one fixture (`-PfixtureGoldensDir`), so the real
+# goldens are never touched.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

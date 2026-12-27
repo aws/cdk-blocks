@@ -32,12 +32,8 @@ const REFERENCE = /(?<![\p{L}\p{N}_)\]?.])(?<![)\]]\\)\.blocks(?![-\p{L}\p{N}_]|
  * Paths that legitimately still name `.blocks`, each for a reason that does not
  * go away when the rename lands.
  *
- * `match` is explicit rather than inferred from the string, because inferring it
- * made every entry far wider than intended: a `prefix` entry naming a FILE also
- * exempted its siblings (`dot-folder-guard.ts` exempted `dot-folder-guard.ts.old`)
- * and a `suffix` entry matched any path merely ending in those characters
- * (`CHANGELOG.md` exempted `MY-CHANGELOG.md`). Use `dir` only for a directory,
- * and write the trailing slash so it cannot match a sibling file.
+ * `match` is explicit so an entry cannot exempt more than it names. Use `dir` only
+ * for a directory, and write the trailing slash so it cannot match a sibling file.
  */
 const ALLOWED: ReadonlyArray<{
 	readonly path: string;
@@ -267,10 +263,8 @@ interface Reference {
 function findReferences(): Reference[] {
 	const found: Reference[] = [];
 	for (const path of trackedFiles()) {
-		// The PATH check runs before the allowlist and is never waived by it. Every
-		// entry exists because a file's CONTENT has to name the old folder; none of
-		// them is a reason to COMMIT a file at the old path, and short-circuiting
-		// here let a directory entry disable both checks at once.
+		// The PATH check runs before the allowlist and is never waived by it: an entry
+		// exempts a file's CONTENT, never a file COMMITTED at the old path.
 		if (PATH_REFERENCE.test(path)) {
 			found.push({ path, line: 0, text: "this file is still at the old path" });
 		}
@@ -294,8 +288,7 @@ function findReferences(): Reference[] {
 		} catch (err) {
 			throw new GuardError(`Cannot read the tracked file ${path}: ${(err as Error).message}`);
 		}
-		// Binary is decided from the head, as git does. Testing the whole string
-		// let one stray NUL anywhere in a text file disable its entire scan.
+		// Binary is decided from the head, as git does, so a stray NUL further in cannot disable the scan.
 		if (contents.slice(0, BINARY_SNIFF_BYTES).includes("\0")) continue;
 		if (!contents.includes(OLD_FOLDER)) continue;
 
@@ -484,31 +477,16 @@ function verifyCodegenExtension(): number {
 }
 
 /**
- * LIFETIME. Two of these outlive the rename and two do not, which is why they
- * are one command rather than four:
- *   - trap 1 (a multi-segment path compared against single path segments) and
- *     trap 4 (a doc naming a generated-file extension that disagrees with the
- *     builder) are not about `.blocks` at all. They are shape errors any later
- *     path or codegen change can reintroduce, and trap 1 has already caught two
- *     live instances nobody was looking for, so they stay.
- *   - trap 2 (a `LEGACY*` constant holding the NEW name) and trap 3 (a comment
- *     reflow merging two commands onto one line) are specific to this migration.
- *     Delete them with `LEGACY_BLOCKS_DIR`, once no constant names the old folder.
- * Keeping all four until then costs one CI step that runs in well under a second.
+ * Traps 1-3 of a folder rename; trap 4 is `verifyCodegenExtension`.
  *
- * The four mistakes this rename made more than once, each asserted rather than
- * left to review.
+ *  1. A MULTI-SEGMENT path where a single path SEGMENT is compared: `.cdk-blocks/local/data`
+ *     is three segments, so `parts.includes(...)` or `Set.has(seg)` can never match it.
+ *  2. A LEGACY constant holding the NEW name, so every fallback that reads it looks in a
+ *     directory that does not exist on the app it is for.
+ *  3. A comment reflow that merges one documented command into the next.
  *
- *  1. A MULTI-SEGMENT path used where a single path SEGMENT is compared. The data
- *     directory used to be one segment (`.bb-data`), so `parts.includes(...)` and
- *     `Set.has(seg)` worked; `.cdk-blocks/local/data` is three and can never match.
- *     It silently disabled a bench persistence check and an agent-bench exclusion.
- *  2. A LEGACY constant holding the NEW name. The whole point of such a constant is
- *     the pre-rename value, and a blanket rename rewrote two of them — which makes
- *     every fallback that reads it look in a directory that by definition does not
- *     exist on the app it is for.
- *  3. A pre-formatted, indented comment block reflowed as prose, which merges one
- *     documented command into the next.
+ * Traps 1 and 4 are not about `.blocks` and stay after the rename. Delete 2 and 3 with
+ * `LEGACY_BLOCKS_DIR`, once no constant names the old folder.
  */
 function verifyRenameTraps(): number {
 	const offenders: string[] = [];

@@ -8,8 +8,7 @@
 import XCTest
 @testable import BlocksCodegen
 
-/// A union arm that is a transferable (`anyOf [channel<Note>, {…}]`) was a payload-less case: it decoded to a
-/// case without the channel, and encoded `{}`. It now carries the transferable (`case result_Variant0(
+/// A union arm that is a transferable (`anyOf [channel<Note>, {…}]`) carries it (`case result_Variant0(
 /// RealtimeChannel<Note>)`), decoded from its descriptor like a transferable in a field. A result with an OIDC
 /// client arm decodes with `client.makeDecoder()`. In a discriminated union, a transferable arm (an object on the
 /// wire, like a map arm) is tried only when the discriminator is missing.

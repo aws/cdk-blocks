@@ -416,8 +416,6 @@ function grantKmsDecrypt(fn: EnvGrantTarget, store: SecretStore): void {
 
 const kmsDecryptGranted = new WeakMap<EnvGrantTarget, Set<string>>();
 
-// ── SDK seam (store-aware; overridable for tests) ───────────────────────────
-
 export type SecretFetcher = (locator: string) => Promise<string>;
 let synthFetcherOverride: SecretFetcher | null = null;
 

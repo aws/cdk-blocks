@@ -1,15 +1,7 @@
 name: Upgrade-in-place E2E
 
 # Proves an existing `AuthCognito` deployment upgrades to the unified `Auth`
-# block with one successful deploy: deploys the pre-refactor revision, seeds a
-# user and a session, deploys the PR revision ON TOP OF THE SAME STACK (no
-# destroy in between), then asserts the stack reached UPDATE_COMPLETE, the user
-# pool / client / session secret keep their CloudFormation physical ids, and the
-# seeded user signs in with the same userSub. The session store is a clean
-# break: the sessions are in a NEW table, the old sessions table is no longer a
-# resource of the stack (deleted: the app deploys with a Delete removal policy),
-# the pre-upgrade session cookie gets the signed-out answer (401, not a server
-# error) and is cleared, and a fresh sign-in works.
+# block with one successful deploy on top of the same stack.
 # Harness: test-apps/comprehensive/test/upgrade-in-place.ts (its
 # header lists the AWS actions it needs; all are in the e2e role's grants).
 #
@@ -79,11 +71,8 @@ jobs:
       BLOCKS_UPGRADE_E2E: '1'
       # Dedicated, per-run stack: bb-test-upgrade-<run id>-<attempt>.
       BLOCKS_STACK_SUFFIX: upgrade-${{ github.run_id }}-${{ github.run_attempt }}
-      # What existing deployments run: the last release that ships AuthCognito — not
-      # `main` (after the cutover it has no AuthCognito) and not the PR's base branch
-      # (a stacked PR's base is not what customers run). Empty lets the harness use
-      # its pinned tag (one source of truth); the harness refuses any revision that
-      # doesn't ship packages/bb-auth-cognito.
+      # Not the PR's base branch: a stacked PR's base is not what customers run.
+      # Empty lets the harness use its pinned tag, the last AuthCognito release.
       BLOCKS_UPGRADE_BASE_REF: ${{ inputs.base_ref || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -104,9 +93,6 @@ jobs:
           node-version-file: '.nvmrc'
           cache: npm
 
-      # Pin a fixed CDK Blocks CLI telemetry installation ID for CI e2e runs so this
-      # traffic is consistent and identifiable (and can be excluded from product
-      # usage metrics).
       - uses: ./.github/actions/seed-telemetry-id
 
       - run: npm ci

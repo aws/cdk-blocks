@@ -11,9 +11,8 @@ import XCTest
 /// Tuples on the wire, against the real server, which calls a method with its params spread (`method(...params)`).
 ///
 /// A rest parameter typed as a tuple (`...args: [label: string, count?: number]`, or
-/// `...args: Parameters<typeof describeKey>`) takes one positional param per element. The spec used to describe it
-/// as one param holding the tuple, so the client sent `[["x", 2]]` and the method's `args` was `[["x", 2]]`. A tuple
-/// is a JSON array (`["abc", 3]`), never an object keyed `item0`, `item1`.
+/// `...args: Parameters<typeof describeKey>`) takes one positional param per element: `["x", 2]`, never one param
+/// holding the tuple (`[["x", 2]]`). A tuple is a JSON array (`["abc", 3]`), never an object keyed `item0`, `item1`.
 final class RestTupleParamsE2ETests: BlocksE2ETestCase {
 
     func testRestTupleElementsArePositionalParams() async throws {

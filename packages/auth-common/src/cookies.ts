@@ -4,19 +4,8 @@
 /**
  * Shared session-cookie security policy for all CDK Blocks auth Building Blocks.
  *
- * Historically each of the three auth BBs that `Auth` (`bb-auth`) has since
- * replaced — the removed `bb-auth-basic`, `bb-auth-cognito` and
- * `bb-auth-oidc` — hand-rolled its own `SameSite` / `Secure` / `Partitioned`
- * selection. They drifted: basic and cognito defaulted to `SameSite=None`
- * (chosen to survive the legacy cross-port dev setup, frontend :3000 +
- * API :3001), while oidc defaulted to `SameSite=Lax`.
- *
- * With the single-origin dev proxy the API and frontend share one origin in
- * local dev, so the cross-port reason for `None` is gone. All three BBs then
- * defaulted to `SameSite=Lax` and routed every cookie set/clear through the
- * helpers in this module so they converged **structurally** rather than by
- * coincidence of matching strings. `Auth` (`bb-auth`), which replaced all
- * three, does the same.
+ * `Auth` (`bb-auth`) builds every session cookie through the helpers in this
+ * module; the default is `SameSite=Lax`.
  *
  * @module
  */
@@ -120,26 +109,16 @@ export function resolveCookieSecurity(input: CookieSecurityInput): CookieSecurit
 	// carry a `Secure` cookie.
 	const plainHttp = input.isLocalhost || input.plainHttpOrigin === true;
 	if (input.crossDomain) {
-		// `SameSite=None` is only honored with `Secure` (all browsers), so it stays
-		// `Secure`. The cookie is set by the API's own response on the API's origin
-		// (HTTPS when deployed), whatever the page's scheme — so a plain-HTTP front
-		// door doesn't change it. `Partitioned` (CHIPS) requires `Secure` over
-		// HTTPS, so it is dropped on plain-HTTP localhost only.
 		return {
 			sameSite: 'None',
 			secure: true,
 			partitioned: !input.isLocalhost,
 		};
 	}
-	// Same-origin default (incl. the local dev proxy and a same-origin HTTP door
-	// like an ALB with no TLS listener). `Lax` does not require `Secure`, so we
-	// omit it over plain HTTP and keep it on HTTPS for defense-in-depth.
-	// `Partitioned` is unnecessary for a same-site cookie.
 	// Outside a sandbox a plain-HTTP front door gets no session at all (synth
 	// already fails for that door; this is the runtime backstop). Deployed
 	// compute with no deployment type in its config reports `'production'`, so
 	// this fails closed.
-	// A clearing cookie (`clearing`) carries no value, so it is let through.
 	if (
 		!input.isLocalhost &&
 		input.plainHttpOrigin === true &&

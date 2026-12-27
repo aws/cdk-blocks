@@ -97,8 +97,7 @@ final class DateCodingTests: XCTestCase {
         XCTAssertEqual(try client.makeDecoder().decode(Event.self, from: try encoder.encode(event)), event)
     }
 
-    /// A parameter that is itself a `Date` used to encode as a number even with a date strategy: the positional
-    /// params called the value's `encode(to:)` directly, which bypasses the encoder's strategies.
+    /// A parameter can itself be a `Date`: calling its `encode(to:)` directly bypasses the encoder's strategies.
     func testRequestParamsEncodeDatesAsISOStrings() throws {
         let request = BlocksRequest(method: "api.schedule", params: [instant, [instant], "x"], id: 7)
         let encoder = client.makeEncoder()

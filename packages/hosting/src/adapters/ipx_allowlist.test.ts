@@ -1,28 +1,6 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-/**
- * Edge-case coverage for the IPX image-optimization Lambda allowlist
- * matchers. Driven by review feedback on PR #3220 — the
- * `startsWith` path-prefix bug + the absence of any tests for ~90
- * lines of security-critical URL parsing.
- *
- * What's covered:
- *   - Path-prefix segment boundary: `/images` MUST NOT match
- *     `/images-secret/anything` (the original bug).
- *   - Hostname spoofing via `@` userinfo
- *     (`https://allowed.com@evil.com/...`).
- *   - Wildcard hostname semantics: `*.example.com` matches
- *     subdomains but NOT the bare apex.
- *   - Protocol-relative URLs (`//allowed.com/...`) — should fail
- *     `new URL()` parse and reject.
- *   - Encoded-slash paths (`/images%2F../etc`) — `URL.pathname` does
- *     NOT decode, so the pattern still matches at the literal
- *     boundary, which is the intent.
- *   - Disallowed protocols (`file:`, `data:`, `javascript:`).
- *   - Patterns without trailing path separators
- *     (`/images` and `/images/` should behave identically).
- */
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import {
@@ -75,8 +53,6 @@ void describe('matchPathPrefix', () => {
   });
 
   void it('does NOT match across a segment boundary (the original bug)', () => {
-    // The exact bypass Josh flagged: a `startsWith('/images')` check
-    // would let this through. Anchor on the segment boundary instead.
     assert.strictEqual(
       matchPathPrefix('/images-secret/anything', '/images'),
       false,
@@ -159,8 +135,6 @@ void describe('isRemoteSourceAllowed', () => {
   });
 
   void it('rejects path-prefix bypass attempt (the original bug)', () => {
-    // Pre-fix, `startsWith('/images')` would let `/images-secret`
-    // pass when the pattern is `{ hostname: 'cdn.com', pathname: '/images/**' }`.
     assert.strictEqual(
       isRemoteSourceAllowed(
         'https://cdn.com/images-secret/leak.png',

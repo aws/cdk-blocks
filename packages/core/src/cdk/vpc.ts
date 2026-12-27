@@ -105,13 +105,10 @@ export function anyRequirementNeedsVpc(scope: Construct): boolean {
  */
 export function getOrCreateVpc(scope: Construct): ec2.IVpc {
 	// Key and construct on the owning backend ROOT (BlocksStack/BlocksBackend), not
-	// the passed scope, so every caller shares one VPC and its logical id is stable
-	// regardless of which block triggers creation or in what order. The finalize
-	// path and a container compute (constructed mid-import) both resolve to the same
-	// root holder, so there is exactly one `BlocksVpc` per backend — never one per
-	// container (which would multiply NAT gateways and hit the default-VPC quota) and
-	// never dependent on declaration order. getBlocksRoot collapses to the stack for
-	// the common single-BlocksStack app, so this matches main's behavior there.
+	// the passed scope: callers pass different scopes, and the `BlocksVpc` logical id
+	// must not depend on which block triggers creation or in what order. One VPC per
+	// backend, never one per container, which would multiply NAT gateways and hit the
+	// default-VPC quota.
 	const root = getBlocksRoot(scope);
 	const holder = root as unknown as Record<symbol, ec2.IVpc | undefined>;
 	const existing = holder[LAZY_VPC_KEY];
@@ -201,13 +198,6 @@ export function initializeVpc(
 export function finalizeVpc(scope: Construct, options: BlocksVpcOptions): void {
 	const { network: vpc, subnets } = options;
 
-	// Whether the runtime's placement provides egress (outbound internet). This is
-	// the only capability the requirement check needs — a BB either needs egress
-	// or it doesn't. Resolved from the actual selected subnets rather than guessed
-	// from a subnet role, so an explicit subnet *list* (no subnetType) is handled
-	// correctly. `undefined` = couldn't determine (e.g. an imported VPC whose
-	// subnets aren't known at synth) → we skip validation with a warning rather
-	// than fabricate an answer.
 	const placementHasEgress: boolean | undefined = placementProvidesEgress(vpc, subnets);
 
 	const gatewayEndpoints: ec2.GatewayVpcEndpointAwsService[] = [];
@@ -398,11 +388,8 @@ export function finalizeVpc(scope: Construct, options: BlocksVpcOptions): void {
 			service,
 			privateDnsEnabled: true,
 			securityGroups: [endpointSecurityGroup],
-			// `open: false` suppresses CDK's default "allow 443 from the whole VPC
-			// CIDR" ingress rule. Our dedicated SG already allows 443 from the CDK Blocks
-			// Lambda SG and the registered client SGs; without this, CDK would
-			// re-widen access to the entire VPC — the exact broadening this dedicated
-			// SG exists to prevent.
+			// Without `open: false`, CDK allows 443 from the whole VPC CIDR even on a
+			// security group supplied here.
 			open: false,
 		});
 		for (const dependent of endpointClientDependents) {

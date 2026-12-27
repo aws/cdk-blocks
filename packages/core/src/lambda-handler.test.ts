@@ -35,8 +35,6 @@ async function invoke(backend: any, event: any): Promise<any> {
   return handler(event) as any;
 }
 
-// ── init self-heal (retry on failed initialization) ─────────────────────────
-
 describe('createLambdaHandler — init self-heal', () => {
   it('retries initialize() on a later request instead of caching a failed init', async () => {
     let initCalls = 0;
@@ -173,8 +171,6 @@ describe('createLambdaHandler — init self-heal', () => {
     }
   });
 });
-
-// ── RPC body tests ──────────────────────────────────────────────────────────
 
 describe('createLambdaHandler — RPC body handling', () => {
   it('populates ctx.request.body as a ReadableStream for RPC calls', async () => {
@@ -436,8 +432,6 @@ describe('createLambdaHandler — named params (JSON-RPC 2.0 §4.2)', () => {
   });
 });
 
-// ── per-namespace RPC path dispatch ──────────────────────────────────────────
-
 describe('createLambdaHandler — per-namespace RPC path dispatch', () => {
   it('dispatches a call sent to /cdk-blocks/api/{namespace}', async () => {
     const backend = {
@@ -497,8 +491,6 @@ describe('createLambdaHandler — per-namespace RPC path dispatch', () => {
     assert.strictEqual(called, false, 'neither namespace is dispatched');
   });
 });
-
-// ── RawRoute body tests ─────────────────────────────────────────────────────
 
 describe('createLambdaHandler — RawRoute body handling', () => {
   it('populates ctx.request.body as a ReadableStream for RawRoute POST', async () => {
@@ -626,8 +618,6 @@ describe('createLambdaHandler — RawRoute body handling', () => {
   });
 });
 
-// ── RPC errors never carry ARNs / AWS SDK detail ────────────────────────────
-
 describe('createLambdaHandler — AWS SDK AccessDenied detail never reaches the RPC client', () => {
   it('collapses an AccessDenied (role + resource ARNs in the message, $metadata attached) to a generic error', async () => {
     const roleArn = 'arn:aws:sts::123456789012:assumed-role/app-backend-HandlerRole-ABC123/app-backend-handler';
@@ -654,8 +644,6 @@ describe('createLambdaHandler — AWS SDK AccessDenied detail never reaches the 
     assert.ok(JSON.parse(body).error, 'the call must still fail');
   });
 });
-
-// ── RawRoute uncaught-exception sanitization ────────────────────────────────
 
 describe('createLambdaHandler — RawRoute uncaught exceptions', () => {
   it('collapses an uncaught raw SDK exception to a generic 500 without leaking its name or message', async () => {
@@ -752,13 +740,6 @@ describe('createLambdaHandler — RawRoute uncaught exceptions', () => {
     assert.deepStrictEqual(JSON.parse(result.body), { error: 'upstream said: ResourceNotFoundException' });
   });
 });
-
-// ── Cookie extraction tests ─────────────────────────────────────────────────
-
-// ── Unmatched RawRoute diagnostics ──────────────────────────────────────────
-//
-// A request that matches no RawRoute used to return 404 without a trace in
-// CloudWatch, which is what made the duplicate-core-copy bug invisible.
 
 describe('createLambdaHandler — unmatched RawRoute diagnostics', () => {
   /** Run `fn` with console.error captured; returns the collected lines. */
@@ -1765,8 +1746,6 @@ describe('createLambdaHandler — timeout produces 504 and aborts signal', () =>
   });
 });
 
-// ── classifyEvent tests ─────────────────────────────────────────────────────
-
 describe('classifyEvent — event source classification', () => {
   it('classifies API Gateway v1 REST event as http', () => {
     assert.strictEqual(classifyEvent(makeEvent()), 'http');
@@ -1870,8 +1849,6 @@ describe('createLambdaHandler — Cognito user pool triggers', () => {
   });
 });
 
-// ── Decode-path test (ensures client can decode the 504 JSON-RPC envelope) ──
-
 describe('createLambdaHandler — 504 response is decodable by RPC client', () => {
   it('decodeRpcResponse throws ApiError with message and status 504', async () => {
     const backend = {
@@ -1900,8 +1877,6 @@ describe('createLambdaHandler — 504 response is decodable by RPC client', () =
   });
 });
 
-// ── Non-RPC path timeout returns plain JSON ─────────────────────────────────
-
 describe('createLambdaHandler — timeout on non-RPC path returns plain JSON', () => {
   it('returns plain JSON body (not JSON-RPC envelope) for RawRoute timeout', async () => {
     registerRoute({
@@ -1927,8 +1902,6 @@ describe('createLambdaHandler — timeout on non-RPC path returns plain JSON', (
     assert.strictEqual(body.jsonrpc, undefined, 'Non-RPC path should not use JSON-RPC envelope');
   });
 });
-
-// ── AbortSignal threading tests ─────────────────────────────────────────────
 
 describe('createLambdaHandler — AbortSignal threading', () => {
   it('signal is available in RPC handler context and not aborted for fast requests', async () => {
@@ -1975,8 +1948,6 @@ describe('createLambdaHandler — AbortSignal threading', () => {
     assert.strictEqual(capturedSignal!.aborted, true, 'signal should be aborted after timeout');
   });
 });
-
-// ── buildEventUrl host resolution ───────────────────────────────────────────
 
 describe('buildEventUrl — X-Forwarded-Host (sandbox front door)', () => {
   const EXECUTE_API = 'abc123.execute-api.us-east-1.amazonaws.com';
@@ -2353,15 +2324,8 @@ describe('createLambdaHandler — RawRoute ctx.request.url on a deployed stage',
   });
 });
 
-// ── SQS partial batch failure tests ─────────────────────────────────────────
-
-/**
- * These pin the runtime half of the bb-async-job BatchSize fix: with a batch
- * larger than 1, failing records must be reported individually via
- * `batchItemFailures` so SQS retries only those messages. If this response
- * shape regresses, every successful sibling message in a partially-failing
- * batch would be redelivered (or, worse, the failures silently dropped).
- */
+// bb-async-job sets ReportBatchItemFailures: each failed record must be listed in
+// `batchItemFailures`, or SQS redelivers its successful siblings (or drops the failure).
 function makeSqsBatchEvent(count: number) {
   return {
     Records: Array.from({ length: count }, (_, i) => ({
@@ -2426,8 +2390,6 @@ describe('handleEventSourceRecords — SQS partial batch responses', () => {
     }
   });
 });
-
-// ── Native client user-agent forwarding (end-to-end, through the real handler) ──
 
 describe('createLambdaHandler — native client user-agent forwarding', () => {
   // API method: drives a Building-Block-style SDK client and returns the
@@ -2519,8 +2481,6 @@ describe('createLambdaHandler — native client user-agent forwarding', () => {
   });
 
 });
-
-// ── RPC dispatch surface (only the methods the API defines) ──────────────────
 
 /**
  * Every member a plain object inherits from `Object.prototype`. A client must

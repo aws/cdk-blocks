@@ -35,8 +35,6 @@ import {
 } from './inventory-tree.js';
 import type { NavSection, ResourcesState } from './inventory-tree.js';
 
-// ─── Fixtures ────────────────────────────────────────────────────────────────
-
 function block(overrides: Partial<DiscoveredBlock> = {}): DiscoveredBlock {
 	return {
 		type: 'KVStore',
@@ -88,8 +86,6 @@ const loaded = (groups: ResourceGroup[]): ResourcesState => ({
 const section = (tree: ReturnType<typeof buildInventoryTree>, id: string) =>
 	tree.sections.find((candidate) => candidate.id === id);
 
-// ─── The four-way reason, which is the whole point of not collapsing states ───
-
 describe('stageUnmatchedReason', () => {
 	it('is unknown while the request is in flight', () => {
 		assert.equal(stageUnmatchedReason({ state: 'pending' }), 'unknown');
@@ -100,10 +96,7 @@ describe('stageUnmatchedReason', () => {
 	});
 
 	it('is not-applicable when there was nothing to ask', () => {
-		// The local environment has no stack, so the request is never issued. A
-		// disabled query reported as `pending` mapped to `unknown`, which told every
-		// reader "the deployed resources could not be read" about a read that was
-		// never attempted.
+		// The local environment has no stack, so the request is never issued.
 		assert.equal(stageUnmatchedReason({ state: 'not-applicable' }), 'not-applicable');
 	});
 
@@ -123,10 +116,7 @@ describe('stageUnmatchedReason', () => {
 	});
 
 	it('is not-deployed for STACK_NOT_FOUND, which positively says there is no stack', () => {
-		// Not an unreadable stack: the provider raises this code only for `does not
-		// exist` / `StackNotFound`. Routing it to `unknown` told someone whose stage
-		// was simply never deployed that we could not read it, and left the
-		// `not-deployed` branch reachable only via a stack holding zero resources.
+		// The provider raises this code only for `does not exist` / `StackNotFound`.
 		assert.equal(
 			stageUnmatchedReason({
 				state: 'loaded',
@@ -175,8 +165,6 @@ describe('reasonForBlock', () => {
 		}
 	});
 });
-
-// ─── Correlation ─────────────────────────────────────────────────────────────
 
 describe('groupsByBlock', () => {
 	it('ignores a group with no block label', () => {
@@ -248,8 +236,6 @@ describe('typeSummary', () => {
 		assert.deepEqual(typeSummary(group({ resources }), 3), ['A', 'B', 'C', '+2 more']);
 	});
 });
-
-// ─── Cards ───────────────────────────────────────────────────────────────────
 
 describe('blockCard', () => {
 	it('carries the catalog description when the block has one', () => {
@@ -513,9 +499,6 @@ describe('filterTree', () => {
 	});
 
 	it('counts every card that matched, so a hit is never reported as no hits', () => {
-		// Without this, `matched` could be pinned at 0 and the nav would say
-		// "Nothing matches" over a list of results — and every other assertion here
-		// would still pass. Found by mutation testing.
 		assert.equal(filterTree(all, 'kvstore', '/blocks').matched, 1);
 		assert.equal(filterTree(all, 'my-app', '/blocks').matched, 3);
 	});
@@ -625,8 +608,6 @@ describe('isCardActive', () => {
 		assert.equal(isCardActive({ ...card, href: undefined }, '/blocks/my-app-todos'), false);
 	});
 });
-
-// ─── The tree, and every way the inputs can be missing ───────────────────────
 
 describe('buildInventoryTree — the happy path', () => {
 	const tree = buildInventoryTree({

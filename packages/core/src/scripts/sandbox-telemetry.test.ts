@@ -21,13 +21,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { buildSandboxDeployArgs, buildSandboxSynthArgs } from './sandbox.js';
 
 /**
- * Regression test (L68 (a)): sandbox telemetry always reported no blocks.
- * `startSandbox` filled the Scope BB registry by importing the CDK entry
- * (`index.cdk.ts`) in-process without `--conditions=cdk`; that import hit the
- * CDK guard, the error was swallowed, and no block ever registered. It now
- * gathers the registry the way `deploy()` does (FX55): from the aws-runtime
- * client-generation worker, before the deploy, so both the SUCCESS and the FAIL
- * events report the app's blocks.
+ * `startSandbox` must gather the block registry from the aws-runtime client-generation worker,
+ * before the deploy, so both the SUCCESS and the FAIL events report the app's blocks: the CDK
+ * entry (`index.cdk.ts`) refuses to load in-process without `--conditions=cdk`.
  *
  * Runs the real `startSandbox({ deployOnly: true })` in a child process against
  * a fixture app, fully offline: no AWS region is set (the credential pre-check
@@ -211,8 +207,7 @@ try {
 	});
 
 	it('a watch-mode sandbox ends, and stops its cdk watch, when its dev server ends (U2)', () => {
-		// `npm run dev:stop` stops the sandbox's dev server; the sandbox used to stay up, headless, its
-		// `cdk watch` hotswapping every save into AWS, with no command left that could find or stop it.
+		// Without its dev server, a sandbox left up would keep hotswapping every save into AWS.
 		const watchPid = join(tmp, 'watch.pid');
 		writeFileSync(
 			join(tmp, 'bin', 'npx'),
@@ -272,8 +267,7 @@ await startSandbox({ backendPath: ${JSON.stringify(BACKEND_PATH)}, devCommand: $
 	});
 
 	it('deploys as `sandbox` does: `cdk synth`, then `cdk deploy` of that assembly, both under `--conditions=cdk`', () => {
-		// Since #778 the sandbox synthesizes first (to check the assembly for
-		// resources Express Mode can't update), then deploys the assembly.
+		// The sandbox synthesizes first, to check the assembly for resources Express Mode can't update.
 		const options = { outDir: '.cdk-blocks-sandbox', projectRoot: appDir };
 		assert.strictEqual(success.npmCalls.length, 2);
 		const [synth, deploy] = success.npmCalls;

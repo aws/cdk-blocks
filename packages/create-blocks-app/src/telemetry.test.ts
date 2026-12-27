@@ -671,7 +671,6 @@ describe('create-blocks-app telemetry/first-run notice', () => {
   });
 
   it('describes collection and retention the same way as the core notice', () => {
-    // Opt-out instructions differ: the generator can run before an app exists.
     const extract = (url: URL): string => {
       const match = /const FIRST_RUN_NOTICE = `([^`]*)`;/.exec(readFileSync(url, 'utf-8'));
       assert.ok(match, `FIRST_RUN_NOTICE not found in ${url.pathname}`);

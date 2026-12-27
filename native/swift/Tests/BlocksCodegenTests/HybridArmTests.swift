@@ -9,8 +9,7 @@ import XCTest
 @testable import BlocksCodegen
 
 /// End-to-end coverage for the regrouped `confirmSignIn` arm produced by the
-/// spec emitter's `regroupSharedDiscriminator` pass. Tests the
-/// `HybridArmTest` in #511 so both codegen targets stay in lock-step.
+/// spec emitter's `regroupSharedDiscriminator` pass.
 final class HybridArmTests: XCTestCase {
 
     private func loadSpec() throws -> Data {

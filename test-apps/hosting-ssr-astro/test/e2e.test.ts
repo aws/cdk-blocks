@@ -6,8 +6,7 @@
 // Focus: MULTI-PAGE routing — the behavior that regressed when a static
 // multi-page site with no custom 404 was misclassified as a SPA (every
 // extensionless path rewritten to /index.html, so /about rendered the
-// home page). Each test is annotated with the Report-1 test-matrix ID it
-// covers (see 01-test-matrix.md).
+// home page). Each test is annotated with the test-matrix ID it covers.
 
 import { test, expect, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
@@ -52,10 +51,6 @@ function pageId(html: string): string | null {
   const m = html.match(/data-testid="page-id"[^>]*>([^<]*)</);
   return m ? m[1].trim() : null;
 }
-
-// ════════════════════════════════════════════════════════════════
-// Multi-page routing — the core of this suite
-// ════════════════════════════════════════════════════════════════
 
 test.describe('Astro static multi-page — routing', () => {
   // M1.2 / AS1.1 — the catch-all on a static site serves the home page's
@@ -136,10 +131,6 @@ test.describe('Astro static multi-page — routing', () => {
   });
 });
 
-// ════════════════════════════════════════════════════════════════
-// Error pages (M7) — real 404, not SPA-fallback 200
-// ════════════════════════════════════════════════════════════════
-
 test.describe('Astro static multi-page — error pages', () => {
   // M7.1 — unknown path returns a REAL 404 status with the custom 404
   // body. A SPA-fallback misclassification would return 200 + home page.
@@ -151,10 +142,6 @@ test.describe('Astro static multi-page — error pages', () => {
     expect(html).toContain('data-testid="notfound-marker"');
   });
 });
-
-// ════════════════════════════════════════════════════════════════
-// Redirects (M4 / AS6.3) — lifted to the edge CF Function
-// ════════════════════════════════════════════════════════════════
 
 test.describe('Astro static multi-page — redirects', () => {
   // AS6.3 / M4.1 — astro.config `redirects: { '/old-home': '/' }` is lifted
@@ -169,10 +156,6 @@ test.describe('Astro static multi-page — redirects', () => {
     expect(location.replace(hostingUrl, '') || '/').toMatch(/^\/?$/);
   });
 });
-
-// ════════════════════════════════════════════════════════════════
-// Islands architecture (AS) — selective hydration
-// ════════════════════════════════════════════════════════════════
 
 test.describe('Astro Islands — selective hydration', () => {
   // client:load island hydrates immediately and is interactive.
@@ -195,10 +178,6 @@ test.describe('Astro Islands — selective hydration', () => {
     expect(assetResp.headers()['cache-control']).toContain('immutable');
   });
 });
-
-// ════════════════════════════════════════════════════════════════
-// Cache-Control split (M3) + single-origin API (M11.5 cousin)
-// ════════════════════════════════════════════════════════════════
 
 test.describe('Astro static multi-page — caching & API', () => {
   // M3.2 — HTML is edge-cacheable but browser-revalidated each deploy.
@@ -243,10 +222,6 @@ test.describe('Astro static multi-page — caching & API', () => {
     expect((resp.headers()['x-frame-options'] ?? '').toUpperCase()).toBe('SAMEORIGIN');
   });
 });
-
-// ════════════════════════════════════════════════════════════════
-// Browser navigation — clicking nav links lands on distinct pages
-// ════════════════════════════════════════════════════════════════
 
 test.describe('Astro static multi-page — browser navigation', () => {
   test('nav links land on distinct pages', async ({ page }: { page: Page }) => {

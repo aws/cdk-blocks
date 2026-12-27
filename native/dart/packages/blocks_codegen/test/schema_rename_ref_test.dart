@@ -14,11 +14,6 @@ import 'support/source_matchers.dart';
 // has a generic shape (`{value}`) takes a generic name (`ValueResult`), Pass 3
 // suffixes types that collide (`MakeResult2`), and Pass 4 makes names Dart
 // identifiers. A `$ref` names a schema, so every rename has to reach it.
-// Before this, only Pass 4 renames did: a `$ref` to a generically renamed
-// schema, or to a schema Pass 3 suffixed, still named the schema, so its type
-// was undeclared or another type. Pass 3 also rebuilt the type table from the
-// named types only, so an alias schema (`UserId: string`) dropped out of it,
-// and so did a nullable object schema's own class.
 
 Map<String, dynamic> _ref(String name) => {
   r'$ref': '#/components/schemas/$name',
@@ -227,8 +222,7 @@ void main() {
   test('a `\$ref` to a schema Pass 3 renamed follows the schema', () {
     // The schema `MakeResult` (`{z}`) collides with both inline results; the
     // smallest source key (`a.make (result)`) keeps the base name, so the
-    // schema becomes `MakeResult3`. Its `$ref` used to name `MakeResult`:
-    // `a.make`'s result, a different type.
+    // schema is `MakeResult3`; `MakeResult` is `a.make`'s result, another type.
     final model = _build(_spec(collide: true, schemaNamedLikeResult: true));
     final output = _generate(model);
     final param = model.namespaces

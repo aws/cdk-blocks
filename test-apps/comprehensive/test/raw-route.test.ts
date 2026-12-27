@@ -11,16 +11,12 @@ export function rawRouteTests() {
 
   describe('RawRoute', () => {
 
-    // ── Exact path match ──────────────────────────────────────────────────
-
     test('GET /hello — simple exact route', async () => {
       const res = await fetch(`${getBaseUrl()}/hello`);
       assert.strictEqual(res.status, 200);
       const body = await res.json();
       assert.deepStrictEqual(body, { message: 'Hello from RawRoute!' });
     });
-
-    // ── Named path parameter ──────────────────────────────────────────────
 
     test('GET /greet/{name} — named path parameter', async () => {
       const res = await fetch(`${getBaseUrl()}/greet/world`);
@@ -35,8 +31,6 @@ export function rawRouteTests() {
       const body = await res.json();
       assert.deepStrictEqual(body, { message: 'Hello, John Doe!' });
     });
-
-    // ── Wildcard ──────────────────────────────────────────────────────────
 
     test('GET /files/* — wildcard captures rest of path', async () => {
       const res = await fetch(`${getBaseUrl()}/files/docs/readme.md`);
@@ -61,8 +55,6 @@ export function rawRouteTests() {
       assert.strictEqual(body.pathname, '/files/docs/readme.md');
     });
 
-    // ── POST with body ────────────────────────────────────────────────────
-
     test('POST /echo — reads and echoes JSON body', async () => {
       const payload = { hello: 'world', num: 42 };
       const res = await fetch(`${getBaseUrl()}/echo`, {
@@ -75,8 +67,6 @@ export function rawRouteTests() {
       assert.deepStrictEqual(body, payload);
     });
 
-    // ── PUT with named parameter ──────────────────────────────────────────
-
     test('PUT /items/{id} — different HTTP method with param and body', async () => {
       const res = await fetch(`${getBaseUrl()}/items/abc-123`, {
         method: 'PUT',
@@ -88,14 +78,10 @@ export function rawRouteTests() {
       assert.deepStrictEqual(body, { id: 'abc-123', name: 'Widget', updated: true });
     });
 
-    // ── 404 for unregistered route ────────────────────────────────────────
-
     test('GET /nonexistent — returns 404 for unregistered path', async () => {
       const res = await fetch(`${getBaseUrl()}/nonexistent`);
       assert.strictEqual(res.status, 404);
     });
-
-    // ── Scope-chain path derivation ───────────────────────────────────────
 
     test('GET /status — derived path from direct child of scope', async () => {
       const res = await fetch(`${getBaseUrl()}/status`);

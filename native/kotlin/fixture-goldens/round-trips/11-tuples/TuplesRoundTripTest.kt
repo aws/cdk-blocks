@@ -55,8 +55,7 @@ private fun withServer(results: Map<String, String>, block: (BlocksClient) -> Un
 /**
  * Fixture 11: tuples (`prefixItems`, TypeScript `[number, number]`) as results, parameters, an
  * object's property and a list's elements. Each is a data class with `item0`, `item1`, …, and on
- * the wire a JSON array of their values. The plugin serializer the base generator used read and
- * wrote `{"item0":…,"item1":…}`, which the server neither sends nor reads.
+ * the wire a JSON array of their values.
  */
 class TuplesRoundTripTest : FunSpec({
 

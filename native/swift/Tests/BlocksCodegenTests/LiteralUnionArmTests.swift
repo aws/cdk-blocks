@@ -8,13 +8,9 @@
 import XCTest
 @testable import BlocksCodegen
 
-/// The parser turned every `const` (and a one-value boolean `enum`) into a string, so a literal lost its JSON
-/// type before the builder saw it. Fixture 24's boolean discriminator encoded as the string `"true"` and decoded
-/// with `decode(String.self, forKey: .isUpdated)`, which fails on the JSON `true` the server sends; a numeric
-/// `const` declared `enum X: String { case 5 }`, which doesn't compile; and a literal arm of a union without a
-/// discriminator was a payload-less fallback that encoded `{}` and decoded from any value. A literal now keeps
-/// its JSON type: a discriminator encodes and decodes as that type, a literal arm is a payload-less case that
-/// encodes as the bare value and decodes only from it, and an arm of several string values carries its enum.
+/// A literal keeps its JSON type: a discriminator encodes and decodes as that type, a literal arm is a payload-less
+/// case that encodes as the bare value and decodes only from it, and an arm of several string values carries its
+/// enum.
 final class LiteralUnionArmTests: XCTestCase {
 
     private func generate(schemas: String = "{}", methods: [String]) throws -> GeneratedSources {

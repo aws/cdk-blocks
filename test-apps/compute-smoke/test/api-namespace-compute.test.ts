@@ -92,7 +92,6 @@ export function apiNamespaceComputeTests(ctx: ComputeTestContext) {
 
     test('a path naming a different namespace than the body is rejected', async () => {
       // The path names `reports`, the body asks for `api.whereAmI`: neither is run.
-      // (That `/reports` reaches the reports compute is proven by the previous test.)
       const reply = await rpcCall(ctx.apiUrl(), 'api.whereAmI', [], 'reports');
       assert.strictEqual(reply.error?.code, -32600);
       assert.strictEqual(reply.error?.data?.name, 'InvalidRequest');

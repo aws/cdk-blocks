@@ -12,18 +12,12 @@
  *   a `TypeError`, a network failure — becomes `InternalErrorException`, HTTP
  *   500, `retriable: true`, with a generic message. The original name and
  *   message are logged server-side only.
- * - **No engine text reaches a client** (the guarantee `AuthCognito`
- *   0.1.11 shipped in #678). An error an engine throws — Cognito's, or the
- *   local engine's stand-in for it — gets the fixed, BB-authored message for
- *   its name ({@link CLIENT_ERROR_MESSAGES}); its own text is logged
- *   server-side with the login redacted ({@link withoutLogin}), at `error` for
- *   a 5xx name or text naming AWS resources and at `info` otherwise.
- * - **One exception, written by the block: a weak password**. An
- *   `InvalidPasswordException` gets {@link passwordPolicyMessage}, built from
- *   the password policy this block configured, so a user can see what a
- *   password needs. It never carries Cognito's text. An imported pool
- *   (`userPool: Auth.fromExisting(…)`) has a policy the block does not know,
- *   so it keeps the fixed message.
+ * - **No engine text reaches a client**: an engine's error gets the fixed
+ *   message for its name ({@link CLIENT_ERROR_MESSAGES}). Its own text is
+ *   logged server-side with the login redacted ({@link withoutLogin}), at
+ *   `error` for a 5xx name or text naming AWS resources and at `info` otherwise.
+ * - **One exception: a weak password** gets {@link passwordPolicyMessage},
+ *   built from this block's password policy, never Cognito's text.
  * - **No AWS identifiers reach a client.** AWS access/credential failures (the
  *   function role's IAM policy, not the end user) and any message naming an
  *   ARN or a 12-digit account id are replaced by a generic message; the detail

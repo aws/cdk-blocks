@@ -34,18 +34,9 @@ private fun generate(methods: List<String>, schemas: String = "{}", relayTo: Str
 private fun api(vararg methods: String): String = generate(methods.toList()).getValue("Api")
 
 /**
- * Names the generator declares next to names from the spec, and the user names that met them.
- *
- * In an operation's method: the `request`, `args`, `result` and `json` locals, and the API
- * class's `client` property, which every method reads. A parameter named `client` shadowed the
- * property, so `client.execute(request)` didn't compile; one named `args` (beside another
- * optional parameter) did the same to `args.add(…)`; `request`, `result`, `json` and a single
- * optional `args` compiled with a shadowing warning. The body also read every parameter with
- * `%L`, so a keyword parameter (`class`) was written unescaped and didn't parse, and so did a
- * keyword property's validation (`require(in.length …)`). In a model: an open record's
- * `attributes` property met a property of that name ("Conflicting declarations"), a nested type
- * `Companion` met the serialization plugin's companion, and a hybrid arm's decoder declared a
- * local named after its nested union, which met its own `input`, `flat` or `fields`.
+ * Names the generator declares next to names from the spec: a method's `request`, `args`, `result`
+ * and `json` locals, the API class's `client` property, an open record's `attributes`, the
+ * serialization plugin's `Companion`, and a hybrid arm's `input`, `flat` and `fields`.
  *
  * Generated names now step aside: a local becomes `result_2` (`_3`, … if that is taken too) only
  * when a parameter has its name; the property is read as `this.client` only when a parameter is

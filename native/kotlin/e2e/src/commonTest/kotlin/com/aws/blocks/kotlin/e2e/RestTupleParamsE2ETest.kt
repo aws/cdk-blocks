@@ -15,9 +15,8 @@ import kotlin.test.Test
  * (`method(...params)`).
  *
  * A rest parameter typed as a tuple (`...args: [label: string, count?: number]`, or
- * `...args: Parameters<typeof describeKey>`) takes one positional param per element. The spec
- * used to describe it as one param holding the tuple, so the client sent `[["x", 2]]` and the
- * method's `args` was `[["x", 2]]`. A tuple is a JSON array: `["abc"]`, never `{"item0":"abc"}`.
+ * `...args: Parameters<typeof describeKey>`) takes one positional param per element.
+ * A tuple is a JSON array: `["abc"]`, never `{"item0":"abc"}`.
  */
 class RestTupleParamsE2ETest {
 

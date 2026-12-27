@@ -23,13 +23,6 @@ export { AppSettingErrors } from './errors.js';
 export type { AppSettingOptions } from './types.js';
 export { SECRETS_BULK_CONSTRUCT_ID } from './secrets-bulk.js';
 
-// ── Helpers ─────────────────────────────────────────────────────────────────
-
-// Uses core's prefixing `blocksError` (message prefixed with the error `name`).
-// The `blocksError` in validation.ts is deliberately UNPREFIXED to preserve the
-// CDK synth error text — keep that one local; do not route it through core.
-// @see validation.ts
-
 async function validateSchema<T>(schema: StandardSchemaV1<T> | undefined, value: unknown): Promise<void> {
 	if (!schema) return;
 	const result = schema['~standard'].validate(value);
@@ -38,8 +31,6 @@ async function validateSchema<T>(schema: StandardSchemaV1<T> | undefined, value:
 		throw blocksError(AppSettingErrors.ValidationFailed, resolved.issues[0].message);
 	}
 }
-
-// ── AppSetting (AWS runtime) ────────────────────────────────────────────────
 
 /**
  * A single application configuration value backed by SSM Parameter Store.

@@ -76,7 +76,6 @@ void describe('HostingConstruct — CloudFront alarm region (#481)', () => {
     if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  // ---- (iv) In-region: unchanged single-stack behavior ----
   void it('creates the CloudFront alarm locally in a single stack when region is us-east-1', () => {
     const staticDir = createStaticDir();
     const app = new App();
@@ -99,7 +98,6 @@ void describe('HostingConstruct — CloudFront alarm region (#481)', () => {
     );
   });
 
-  // ---- (i) Off-region: two stacks, CF alarm in us-east-1 stack ----
   void it('places the CloudFront alarm in a us-east-1 support stack when off-region', () => {
     const staticDir = createStaticDir();
     const app = new App();
@@ -158,7 +156,6 @@ void describe('HostingConstruct — CloudFront alarm region (#481)', () => {
     regional.resourceCountIs('Custom::CrossRegionExportWriter', 1);
   });
 
-  // ---- (v) Off-region: endpoint subscriptions reach BOTH topics ----
   // A single email/URL subscription entry applied to both the regional
   // and us-east-1 topics must land on each, with no synth collision.
   void it('applies email + URL subscriptions to both topics off-region', () => {
@@ -207,7 +204,6 @@ void describe('HostingConstruct — CloudFront alarm region (#481)', () => {
     });
   });
 
-  // ---- (ii) Off-region + unresolved account → warn-and-skip ----
   // We can't build the us-east-1 support stack without a concrete account
   // (cross-region synth needs it), but hard-throwing would take down the
   // working regional alarms too. So skip ONLY the CloudFront alarm and warn
@@ -246,7 +242,6 @@ void describe('HostingConstruct — CloudFront alarm region (#481)', () => {
     );
   });
 
-  // ---- (iii) Environment-agnostic: alarm local, level by the CLI's region ----
   // The stack does not say where it deploys, so the alarm is created in the
   // stack itself. The CDK CLI exports CDK_DEFAULT_REGION and deploys an
   // environment-agnostic stack to that same region, so that variable decides

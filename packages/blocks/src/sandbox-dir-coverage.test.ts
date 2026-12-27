@@ -15,12 +15,6 @@
  * reaches for a constant, and only two declarations may name the old string: the
  * migration's source directory and the published directory.
  *
- * The rename itself was never type-checked. The overwhelming majority of references
- * were hardcoded literals in templates, test apps, gitignores, `cdk.json`
- * watch-excludes and CI workflows, so renaming the constants compiled clean while
- * hundreds of literals still said the old name. The `aws-blocks/` → `cdk-blocks/`
- * rename broke 24 tests the same way.
- *
  * It checks two things:
  *
  *  1. No filesystem path in shipped source still names the old directory. A missed

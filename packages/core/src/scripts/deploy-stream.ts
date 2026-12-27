@@ -6,38 +6,11 @@ import { progressToStderr } from './log.js';
 import { spawnCommand } from './run-command.js';
 import { terminateProcessTree } from './process-tree.js';
 
-// Streaming, signal-resilient runner for the long CloudFormation phase of
-// `npm run deploy`.
-//
-// Two failures made a production deploy unobservable and, worse, made a
-// SUCCESSFUL deploy look like a failure (callers re-ran it, paying for the same
-// stack two or three times):
-//
-//  1. ZERO BYTES ON STDOUT. The CDK CLI sends every non-error message —
-//     including all CloudFormation stack activity — to *stderr* unless CI mode
-//     is on: its io host resolves the target stream as
-//     `isCI ? process.stdout : process.stderr`. So `npm run deploy > deploy.log`
-//     captured nothing at all for the entire (multi-minute) CloudFormation
-//     phase, leaving callers to poll `describe-stacks` by hand.
-//  2. A BACKGROUNDED DEPLOY DIED ON SIGTERM. The old code ran `cdk deploy`
-//     through a *synchronous* spawn, so the event loop was blocked for the whole
-//     deploy: signals could not be handled, the default SIGTERM disposition
-//     killed the CLI (exit 143), and CloudFormation — which executes
-//     server-side once the change set is executing — carried on and finished.
-//     The caller saw a dead process with no output and assumed failure.
-//
-// The fix streams the child's output line by line as it arrives (so stdout is
-// never silent), emits an idle heartbeat so a slow resource still produces
-// progress, and puts the deploy's lifecycle under this CLI's control: the child
-// runs in its own process group and a single SIGTERM/SIGHUP no longer abandons
-// an in-flight deploy.
-//
-// The signal half of that is POSIX-only. It relies on process groups (`detached`)
-// and on real SIGTERM/SIGHUP delivery, neither of which Windows has: `detached`
-// is passed only when `process.platform !== 'win32'`, and on Windows nothing
-// outside the process delivers those signals (a `taskkill` on the tree still
-// ends the deploy). Streaming, the heartbeat and the argv contract are
-// cross-platform; only "survives a stray reap" is POSIX.
+// Streaming, signal-resilient runner for the long CloudFormation phase of `npm run deploy`.
+// It prevents two failures: the 0-byte stdout (without CI mode the CDK CLI logs to stderr) and the
+// phantom failures (a signal kills this CLI while CloudFormation finishes the deploy server-side).
+// The child must be spawned asynchronously: a synchronous spawn blocks the event loop, so no
+// signal handler can run and the default SIGTERM ends this process.
 
 /** What to do with a signal that arrives while a deploy is in flight. */
 export type DeploySignalAction = 'defer' | 'abort';
@@ -308,12 +281,8 @@ export function createResourceTracker(): {
   };
 }
 
-// CDK prints the stack's CloudFront/hosting URL as an Outputs line once the
-// distribution is created, e.g.  `Foo.HostingDistributionUrl = https://d123.cloudfront.net`
-// — which lands on stdout well BEFORE full CREATE_COMPLETE and the post-run
-// outputs.json read. Matching it lets deploy() surface the URL early, so a
-// deploy that is still converging (or gets killed at a caller timeout) has
-// already told the agent where the app lives.
+// Matches an Outputs line such as `Foo.HostingDistributionUrl = https://d123.cloudfront.net`. The CDK CLI
+// prints it once that stack's deploy has returned: before later `--all` stacks and the outputs.json read.
 const CDK_HOSTING_URL_LINE = /(?:Hosting|Cdn|Distribution)\w*Url\s*[:=]\s*(https:\/\/[^\s]+)/i;
 
 /**

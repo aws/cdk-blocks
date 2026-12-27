@@ -3,8 +3,7 @@
 
 /**
  * User-enumeration safety, shared by every native engine so the mock and the
- * Cognito engine answer an unknown username the same way. Ported from
- * `bb-auth-cognito/src/enumeration.ts` with its security fixes.
+ * Cognito engine answer an unknown username the same way.
  *
  * Rules: sign-in failures are uniform; password reset and
  * code resend always report success with plausible delivery details; confirm-

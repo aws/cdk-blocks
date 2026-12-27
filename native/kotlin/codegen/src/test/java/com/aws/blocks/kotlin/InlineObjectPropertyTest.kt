@@ -44,8 +44,7 @@ private fun String.count(needle: String): Int = windowed(needle.length).count { 
 
 /**
  * A component schema's inline-object property is referenced as a nested type of the schema
- * (`Holder.Payload`). It used to be emitted only when its name happened to sort before the
- * schema's, so most such schemas generated a client that didn't compile.
+ * (`Holder.Payload`), and emitted there whatever the two names' sort order.
  */
 class InlineObjectPropertyTest : FunSpec({
 

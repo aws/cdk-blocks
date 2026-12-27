@@ -63,7 +63,6 @@ function envFlag(value: string | undefined): boolean {
   return value !== undefined && value !== '' && value !== '0' && value !== 'false';
 }
 
-// ── signal policy ───────────────────────────────────────────────────────────
 // The "decouple the CLI lifecycle from the in-flight deploy" rule, asserted
 // directly: which signals abandon a converging CloudFormation deploy and which
 // only warn.
@@ -117,7 +116,6 @@ describe('decideSignalResponse — a converging deploy is not abandoned by one s
   });
 });
 
-// ── line assembly ───────────────────────────────────────────────────────────
 // Pipe chunks split wherever the kernel felt like it; a naive split emits torn
 // CloudFormation event lines and drops the final one.
 describe('createLineAssembler — whole lines across chunk boundaries', () => {
@@ -158,7 +156,6 @@ describe('formatElapsed', () => {
   });
 });
 
-// ── cdk argv contract ───────────────────────────────────────────────────────
 // `--ci` is what moves CloudFormation events off stderr and onto stdout (the CDK
 // CLI picks its stream as `isCI ? stdout : stderr`), and `--progress events`
 // keeps them line-oriented when there is no TTY. Dropping either flag restores
@@ -226,7 +223,6 @@ describe('buildCdkSynthArgs — the synth the production deploy runs first', () 
   });
 });
 
-// ── streaming ───────────────────────────────────────────────────────────────
 // Real child processes throughout: the proof that output is relayed *while the
 // deploy is still running* is causal, not timing-based — the child only exits
 // after the test has already seen its first line.
@@ -421,10 +417,7 @@ describe('runStreaming — relays output while the child is still running', () =
     }
   });
 
-  // A hangup is delivered twice for the same reason a SIGTERM is (the group hangs
-  // up, then a wrapper relays it), and it used to print the deferral line once per
-  // delivery. One hangup is one line; a later hangup is a new event and reports
-  // again rather than being muted for the rest of a multi-minute deploy.
+  // One hangup is delivered twice (the group, then a wrapper) and logs one line; a later one reports again.
   it('logs one line for a duplicated SIGHUP and reports a later one again', { timeout: 30_000 }, async () => {
     const stdout = collectingSink();
     const signals = new EventEmitter();
@@ -455,9 +448,7 @@ describe('runStreaming — relays output while the child is still running', () =
     await run; // resolves ⇒ no number of hangups abandons the deploy
   });
 
-  // Each signal gets its own deferral window. A SIGHUP used to share the SIGTERM's
-  // window, so a hangup landing just after a deferred SIGTERM was swallowed with
-  // no line at all — and the operator lost the one hint that it had been ignored.
+  // Each signal has its own deferral window, so a deferred SIGTERM does not swallow a SIGHUP.
   it('reports a SIGHUP that lands right after a deferred SIGTERM, and still defers', { timeout: 30_000 }, async () => {
     const stdout = collectingSink();
     const signals = new EventEmitter();
@@ -515,12 +506,8 @@ describe('runStreaming — relays output while the child is still running', () =
     assert.match(stdout.text(), /CREATE_IN_PROGRESS/, 'progress still streams to stdout');
   });
 
-  // The pure helpers (parseCdkEventLine / describeConvergingResource /
-  // extractHostingUrlFromLine) are unit-tested above, but their WIRING inside
-  // runStreaming — onHostingUrl firing at most once and the idle heartbeat
-  // naming the converging resource — was previously only exercised by hand.
-  // This drives a real child that emits CDK-event-shaped lines then idles, and
-  // asserts both behaviours end to end.
+  // Covers the wiring of the pure helpers inside runStreaming: a real child emits CDK-event-shaped
+  // lines, then idles.
   it('fires onHostingUrl once and names the converging resource in the heartbeat', { timeout: 30_000 }, async () => {
     const stdout = collectingSink();
     const hostingUrls: string[] = [];
@@ -564,7 +551,6 @@ describe('runStreaming — relays output while the child is still running', () =
   });
 });
 
-// ── the root cause, verified against the real CDK CLI ───────────────────────
 // `buildCdkDeployArgs` passing `--ci` is load-bearing, so the routing is checked
 // against the actual CLI rather than trusted: a `cdk deploy` writes NOTHING to
 // stdout by default (every line goes to stderr) and writes to stdout once CI mode
@@ -725,9 +711,7 @@ describe('the real CDK CLI: --ci moves logs to stdout and keeps failures on stde
         rmSync(assembly, { recursive: true, force: true });
       }
     }
-    // Stopping anywhere other than the credential check means the CLI changed or
-    // the environment leaked credentials, and either invalidates the probe. This
-    // used to skip, which is exactly how a probe rots into a no-op.
+    // Stopping anywhere else means the CLI changed or credentials leaked in: fail, never skip.
     for (const [flag, run] of [
       ['--ci', probes.withCi],
       ['--no-ci', probes.withoutCi],
@@ -918,7 +902,6 @@ describe('a failed deploy reports its reason on stderr and its verdict on stdout
   });
 });
 
-// ── end-to-end: a backgrounded deploy reaped by its parent shell ────────────
 // The issue #222 repro, with real OS signals and three real processes:
 //
 //   test ──spawn(detached)──▶ deploy wrapper ──runStreaming──▶ fake cdk
@@ -1142,9 +1125,7 @@ describe('a backgrounded deploy survives the group SIGTERM that killed it before
   });
 });
 
-// ── Converging-resource attribution (Part A: name what the deploy waits on) ──
-// The heartbeat used to print a bare "CloudFormation is converging"; these cover
-// the pure pieces that let it say WHICH resource instead.
+// The pure pieces that let the heartbeat say WHICH resource CloudFormation is converging.
 
 describe('parseCdkEventLine — reads a `cdk deploy --progress events` line', () => {
   it('parses the STATUS | TYPE | LOGICALID triple from a padded CDK line', (t: TestContext) => {
@@ -1186,17 +1167,10 @@ describe('parseCdkEventLine — reads a `cdk deploy --progress events` line', ()
   });
 });
 
-// The single-line cases above are hand-written. The whole feature depends on
-// the exact shape of real `cdk deploy --progress events --ci` stdout (column
-// spacing, timestamp/locale prefix, the Outputs URL line), which is
-// CDK-CLI-version-dependent. This fixture is a transcript captured from an
-// actual `--progress events --ci` deploy of a hosting-enabled stack, run
-// through the parser + tracker + hosting-URL matcher exactly as runStreaming
-// feeds them. If a CDK bump shifts the format, this fails here rather than
-// silently disabling the heartbeat and the early URL in production.
+// The cases above are single lines. This multi-line transcript has the counter and timestamp columns
+// of `cdk deploy --progress events --ci` and goes through the helpers as runStreaming feeds them.
 describe('the real --progress events --ci transcript: parser + tracker + URL over a captured run', () => {
-  // Trimmed from a real `cdk deploy --progress events --ci` run; line shape,
-  // spacing and the Outputs URL line are as CDK emitted them.
+  // Unlike the output ids of a deployed Hosting construct, `HostingDistributionUrl` has no CDK hash suffix.
   const TRANSCRIPT = [
     'ProbeStack: deploying... [1/1]',
     'ProbeStack | 0/6 | 1:23:45 PM | REVIEW_IN_PROGRESS      | AWS::CloudFormation::Stack | ProbeStack',

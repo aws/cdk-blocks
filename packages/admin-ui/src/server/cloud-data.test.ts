@@ -160,9 +160,7 @@ describe('resolveCloudStores — attribution from labelled groups', () => {
 		assert.deepStrictEqual(resolved.stores, []);
 	});
 
-	// REGRESSION: the reference matched with squash(logicalId).startsWith(squash(fullId)),
-	// so `users` claimed `usersessions`'s resources — and because userPoolId is
-	// single-valued it adopted whichever pool matched last in stack order.
+	// The logical ids are squashed fullIds on purpose: a name-prefix matcher would collide on them.
 	it('does not let a block "users" claim a sibling "usersessions" resources', () => {
 		const users = makeBlock({ type: 'KVStore', id: 'users', fullId: 'my-app-users' });
 		const userSessions = makeBlock({ type: 'KVStore', id: 'usersessions', fullId: 'my-app-usersessions' });
@@ -409,9 +407,6 @@ describe('readCloudData — Cognito path', () => {
 		assert.deepStrictEqual(value.attributes, { email: 'alice@example.test' });
 	});
 
-	// THE REFERENCE'S WORST DEFECT: it hardcoded `redacted: false` on this path
-	// and applied no redaction at all, shipping custom-attribute tokens to the
-	// browser under a flag that claimed nothing had been masked.
 	it('redacts a credential-shaped custom attribute and reports redacted: true', async () => {
 		const jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhbGljZSJ9.s1gnatureBytes';
 		const page = await readCloudData({
@@ -683,12 +678,6 @@ describe('readCloudData — AWS error classification', () => {
 });
 
 describe('tableStoreLabel — a store label must not duplicate its id', () => {
-	/**
-	 * Found by running the data browser against a REAL deployed stack, not a
-	 * fixture: the label was the full physical table name, identical to the id, so
-	 * the store picker showed two 56-character strings differing only in their last
-	 * word — exactly where the user has to tell them apart.
-	 */
 	const STACK = 'dashboard-testbe-9dddfb-dev-0f1b3b';
 
 	it('reduces a real deployed table name to its distinguishing suffix', () => {

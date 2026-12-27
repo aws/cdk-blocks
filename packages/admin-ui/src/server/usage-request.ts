@@ -2,11 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * Request parsing for the usage view, kept out of the route for the reason
- * every other pillar's logic is: the route handlers in `app/` are compiled by
- * Next and are not part of the server build, so logic placed there cannot be
- * unit tested. A route stays a thin shell (authorise, parse, delegate), and the
- * decisions it makes live here where they are assertable.
+ * Request parsing for the usage view, kept out of the route because handlers in
+ * `app/` are not part of the server build and so cannot be unit tested.
  *
  * The consent check is the one piece of this dashboard where a parsing mistake
  * spends the user's money, so it is a named function with its own tests rather

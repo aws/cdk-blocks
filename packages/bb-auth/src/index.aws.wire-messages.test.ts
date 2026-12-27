@@ -5,14 +5,10 @@
  * AWS runtime — Cognito's error text never reaches a client, against a
  * spied Cognito client (no network). Harness: `test-support/aws-harness.ts`.
  *
- * Ports `AuthCognito` #678 (`bb-auth-cognito` 0.1.11, "stop leaking raw
- * Cognito SDK text in ApiError"): every Cognito failure reaches the client
- * with a BB-authored message chosen by its `AuthErrors` name
- * (`clientMessageFor`), or with the enumeration-masked answer; Cognito's own
- * message goes to the server log only, the login redacted. Before the fixed messages, `Auth`
- * withheld only messages naming an ARN or an account id
- * (`index.aws.errors.test.ts`), so an app moving from `AuthCognito` 0.1.11 to
- * `Auth` would have undone #678.
+ * Ports `AuthCognito` #678: every Cognito failure reaches the client with a
+ * BB-authored message chosen by its `AuthErrors` name (`clientMessageFor`), or
+ * with the enumeration-masked answer; Cognito's own message goes to the server
+ * log only, the login redacted.
  *
  * Every public path that sends a Cognito call is driven with every name in the
  * vocabulary (and two outside it); each client-observable projection — the

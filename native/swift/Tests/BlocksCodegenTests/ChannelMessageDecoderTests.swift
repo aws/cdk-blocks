@@ -8,11 +8,7 @@
 import XCTest
 @testable import BlocksCodegen
 
-/// An operation that returns a realtime channel directly decodes each message with the closure it passes to
-/// `RealtimeChannel.fromJSON`. That closure always used `JSONDecoder()`, so a message holding an OIDC client
-/// (fixture 32's `getSignInFeed`, `RealtimeChannel<SignInOption>`) threw on every message: an `OIDCClient`
-/// decodes only with the calling `BlocksClient` in `userInfo`. Such a message now decodes with
-/// `client.makeDecoder()`, as a result holding an OIDC client already did. A channel inside a model was fine.
+/// An `OIDCClient` in a channel message decodes only with the calling `BlocksClient` in the decoder's `userInfo`.
 final class ChannelMessageDecoderTests: XCTestCase {
 
     private func generate(methods: [String]) throws -> GeneratedSources {

@@ -8,11 +8,8 @@
 import XCTest
 @testable import BlocksCodegen
 
-/// `Models.swift` imports BlocksRuntime when it names anything declared there. It used to look only for
-/// `JSONValue` and the transferable types, but a component schema with a constraint validates in its init and throws
-/// `CodegenError`, which is BlocksRuntime's too, so such a schema didn't compile when the generated code is its own
-/// module (`cannot find 'CodegenError' in scope`). Fixtures 13–15 put their constraints in operation scope, in
-/// `Api.swift`, which always imports the runtime, so no golden showed it.
+/// `Models.swift` imports BlocksRuntime when it names anything declared there, including the `CodegenError` that a
+/// component schema with a constraint throws from its init.
 final class ModelsRuntimeImportTests: XCTestCase {
 
     private func generate(schemas: String, result: String) throws -> GeneratedSources {

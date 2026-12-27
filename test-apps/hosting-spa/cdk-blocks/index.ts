@@ -21,11 +21,7 @@ const scope = new Scope('hosting-spa-test');
 const sandboxE2e = process.env.BLOCKS_TEST_ENV === 'sandbox';
 const isDeployedLambda = !!process.env.AWS_LAMBDA_FUNCTION_NAME;
 
-// ── Data stores ─────────────────────────────────────────────────────────────
-
 const notes = new KVStore(scope, 'notes', {});
-
-// ── Auth ────────────────────────────────────────────────────────────────────
 
 // Delivered sign-up codes are persisted in the notes store keyed by username
 // (a distinct key prefix keeps them out of the notes keyspace), with a short
@@ -82,8 +78,6 @@ function profileOf(user: { userSub: string; username: string; attributes: { emai
 
 const notesByUser = new KVStore(scope, 'notes-by-user', {});
 const globalStats = new KVStore(scope, 'stats', {});
-
-// ── API ─────────────────────────────────────────────────────────────────────
 
 export const api = new ApiNamespace(scope, 'api', (context) => ({
   // Public
@@ -201,13 +195,10 @@ export const authApi = auth.createApi();
 // ── Sandbox e2e test support (only when `sandboxE2e`) ──────────────────────
 
 // The secret guarding `testSupport`: a random value made fresh for each e2e run
-// and handed to the deploy and the tests through `BLOCKS_TEST_SUPPORT_SECRET`.
-// In CI the workflow generates it (masked in the logs); otherwise the
-// Playwright `globalSetup` does, before it deploys. `index.cdk.ts` registers it
-// as config, so the deployed backend reads the same value and the tests never
-// fetch it from AWS. Like every config value it is in the stack's config
-// deployment, readable by principals in the stack's account; it is never in the
-// repo or the CI logs, and it dies with the run's stack.
+// and handed to the deploy and the tests through `BLOCKS_TEST_SUPPORT_SECRET`, so
+// the tests never fetch it from AWS. Like every config value it is in the stack's
+// config deployment, readable by principals in the stack's account; it is never in
+// the repo or the CI logs, and it dies with the run's stack.
 const testSupportSecret = sandboxE2e ? requireTestSupportSecret() : null;
 
 /** This sandbox e2e build's test-support secret; an e2e build without one is refused. */

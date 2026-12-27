@@ -32,12 +32,7 @@ APPLICABILITY — grade each dimension ONLY against what THIS task's prompt actu
 
 You grade SOURCE you cannot run. Do NOT award full \`functional_completeness\` to a flow whose runtime success can't be proven from source alone — e.g. OIDC redirect/callback round-trips, async session establishment, delete / persist-then-reload cycles, or conditionally-rendered views. Treat such a flow as UNVERIFIED and hold the score back unless the source is unambiguously correct. If an auth UI plausibly fails to re-render after a state change, attribute it to the KNOWN @aws-cdk-blocks reactivity footgun (issue #185: \`setAuthState\` does not drive \`onAuthChange\` unless the app also calls \`broadcastAuthChange\`) rather than inventing a different cause.`;
 
-// The judge rubric is a fixed set of dimensions shared by every task (below).
-// All are 0-10 numbers averaged equally — no weights (they invite anchoring
-// bias and are hard to justify scientifically) and no per-task dimension: every
-// task is graded on the same uniform rubric. The orchestrator applies objective
-// caps (build/test/scaffold) deterministically after the judge. Shape is
-// enforced by the Zod schema 4-judge.ts builds from these keys.
+// Every task is graded on the same dimensions; hardCapPlan (steps/lib/scoring.mjs) holds the caps applied afterwards.
 // COMMON_DIMENSIONS is defined in steps/lib/scoring.mjs (plain .mjs) so the
 // bare `node --test` scoring suite can pin the dimension list without a TS
 // loader. Import + re-export it here to keep ONE source of truth.
@@ -57,8 +52,6 @@ const COMMON_RUBRIC_LINES: Record<(typeof COMMON_DIMENSIONS)[number], string> = 
 		"Applicability: in play whenever the task's core mechanism calls for an @aws-cdk-blocks Building Block; if the task genuinely needs no block, this dimension is N/A — treat it as satisfied and note why. When a block IS called for: does the app route its core behavior through a REAL @aws-cdk-blocks Building Block (see the <imports> grep + the source) rather than faking it with an in-memory Map/array, hardcoded data, an inline stub, or a bypassed/mocked block? Judge whether real blocks are genuinely used for the task's core mechanism — do NOT penalize the choice of one valid block/API over another equally-valid one, and do NOT require a specific method name. Cite an import (from <imports> or the source) plus a concrete method call as evidence. Score low/0 only if the core mechanism is faked, stubbed, or no relevant block is used at all. The @aws-cdk-blocks auth Building Blocks expose REAL framework APIs — e.g. `setAuthState`/`getAuthState`/`onAuthChange`/`broadcastAuthChange` — as do the documented methods of the other blocks; treat all of these as GENUINE @aws-cdk-blocks APIs and never flag them as an invented or hallucinated API surface.",
 };
 
-// Compose the rubric from the fixed shared dimensions — every task is graded
-// on the same uniform set, with no per-task dimension appended.
 export function judgeRubric(): string {
 	const common = COMMON_DIMENSIONS.map((d) => `- ${d} — ${COMMON_RUBRIC_LINES[d]}`);
 	return `Dimensions:\n${common.join('\n')}`;

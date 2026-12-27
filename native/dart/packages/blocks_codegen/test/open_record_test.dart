@@ -13,13 +13,9 @@ import 'support/source_matchers.dart';
 
 // An open record is an object schema with `properties` and
 // `additionalProperties` (TS `T & Record<string, V>`). Its extra keys sit flat
-// beside its own keys on the wire. A model or an operation-scoped object kept
-// them in `additionalProperties`, but a union variant dropped them: the `Auth`
-// block's `setAuthState` `signUp` action (`{action, username, password}` plus
-// the user's attributes) had no field for them, so a Dart app couldn't send
-// sign-up attributes. Every open record now keeps its extra keys, a variant
-// excluding its discriminator, and a typed key wins over an extra of the same
-// name when encoding.
+// beside its own keys on the wire. Every open record keeps its extra keys, a
+// variant excluding its discriminator, and a typed key wins over an extra of
+// the same name when encoding.
 
 const _string = {'type': 'string'};
 const _note = {r'$ref': '#/components/schemas/Note'};
