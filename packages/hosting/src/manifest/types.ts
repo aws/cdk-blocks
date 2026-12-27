@@ -168,7 +168,11 @@ export type DeployManifest = {
    */
   errorPages?: Partial<Record<404 | 500, string>>;
 
-  /** Build ID for atomic deployments. */
+  /**
+   * Build ID for atomic deployments. Leave it unset for a new id on every
+   * deploy. With an id you supply, CloudFront does not keep HTML for a day,
+   * because the same id can be deployed again with other content.
+   */
   buildId?: string;
 
   /**
@@ -181,9 +185,8 @@ export type DeployManifest = {
    *
    * Atomic deploys write every object under a brand-new immutable
    * `builds/<buildId>/` prefix, so there is nothing stale to invalidate, and
-   * HTML served from S3 carries `max-age=0, must-revalidate`, so CloudFront
-   * revalidates it on every request (the Cache-Control split in
-   * hosting_construct), and its cache key is build-scoped. So a PURE-STATIC deploy (no compute) needs no
+   * the edge cache key of HTML served from S3 holds that prefix, so a deploy
+   * changes the key. So a PURE-STATIC deploy (no compute) needs no
    * invalidation — Astro/Nuxt static pages prerender to S3 and propagate on
    * the next request.
    *

@@ -10,6 +10,7 @@ import {
   CustomResource,
   Duration,
   Fn,
+  Lazy,
   RemovalPolicy,
   Size,
   Stack,
@@ -44,7 +45,7 @@ import { Queue, QueueEncryption } from 'aws-cdk-lib/aws-sqs';
 import type { CfnWebACL } from 'aws-cdk-lib/aws-wafv2';
 import { Provider } from 'aws-cdk-lib/custom-resources';
 import { Construct, type IConstruct, type IDependable } from 'constructs';
-import { ERROR_PAGE_KEY, generateBuildId, NOT_FOUND_PAGE_KEY } from '../defaults.js';
+import { ERROR_PAGE_KEY, generateBuildId, isGeneratedBuildId, NOT_FOUND_PAGE_KEY } from '../defaults.js';
 import { HostingError } from '../hosting_error.js';
 import { isSandboxDeploy, PLAIN_HTTP_ALLOWED_IN_PRODUCTION_WARNING_ID } from './deploy_stage.js';
 import type { ComputeResource, DeployManifest } from '../manifest/types.js';
@@ -2523,18 +2524,25 @@ export class HostingConstruct extends Construct {
     // Cache-Control split (3 tiers):
     //
     //   1. Hashed assets (`immutablePaths`): `max-age=31536000, immutable`
-    //   2. HTML files: `max-age=0, must-revalidate` — browsers and
-    //      CloudFront must revalidate on every request, so a new deploy's
-    //      HTML is served on the first request after it. No `no-store`: with
-    //      the SSR cache policy's minimum TTL of 0, CloudFront honors
-    //      `no-store`/`no-cache` by never keeping the object, so it could not
-    //      answer a viewer's `If-None-Match` with 304 and every repeat visit
-    //      downloaded the full page. `max-age=0` lets the edge keep a copy and
-    //      revalidate it against S3 each time. This cannot serve a previous
-    //      build's HTML: the router rewrites every HTML request to the CURRENT
-    //      build's `builds/<id>/` key before the cache lookup (HTML ignores the
-    //      skew cookie), so a deploy changes the cache key, and these objects
-    //      are prerendered, public files (never per-user responses).
+    //   2. HTML files: `max-age=0, must-revalidate`, so browsers revalidate
+    //      every view. No `no-store`: with the SSR cache policy's minimum TTL
+    //      of 0, CloudFront honors `no-store`/`no-cache` by never keeping the
+    //      object, so it could not answer a viewer's `If-None-Match` with 304.
+    //      Behind the CloudFront door, `s-maxage=86400` on top lets the edge
+    //      answer without S3. This cannot serve a previous build's HTML: the
+    //      router rewrites every HTML request to the CURRENT build's
+    //      `builds/<id>/` key before the cache lookup (HTML ignores the skew
+    //      cookie), so a deploy changes the cache key, and these objects are
+    //      prerendered, public files (never per-user responses). A day, not a
+    //      year: the header reaches the viewer, so another cache in front of
+    //      the distribution, whose key has no build id, keeps the page too.
+    //      Without `s-maxage` (kept only for the cache policy's minimum TTL):
+    //        - every other door, whose URLs or edge keys can lack the build id;
+    //        - a build id the caller supplied (see `isGeneratedBuildId`);
+    //        - a distribution that checks views itself, for example an auth
+    //          function at origin-request (see `CdnConstruct.checksViews`);
+    //        - the distribution's error pages: while a deploy spreads, an edge
+    //          can answer a miss in one build with the other build's page.
     //      `noCachePaths` keep `no-cache, no-store, must-revalidate`.
     //   3. Other mutable assets (images, JSON, etc.):
     //      `s-maxage=31536000, max-age=0, must-revalidate` — CloudFront
@@ -2562,7 +2570,25 @@ export class HostingConstruct extends Construct {
       const noCachePaths = manifest.staticAssets.noCachePaths;
       const mutableCacheControl =
         manifest.staticAssets.cacheControl ?? 'public, s-maxage=31536000, max-age=0, must-revalidate';
-      const htmlCacheControl = 'max-age=0, must-revalidate';
+      const revalidatedHtml = 'max-age=0, must-revalidate';
+      const suppliedErrorPages = [
+        ...(props.errorPages?.notFound ? ['404.html'] : []),
+        ...(props.errorPages?.serverError ? ['500.html'] : []),
+      ];
+      const builtErrorPages = [...new Set(cdn?.errorPagePaths)].filter(
+        (page) => page.endsWith('.html') && fs.existsSync(path.join(manifest.staticAssets.directory, page)),
+      );
+      // A page both supplied and built has two uploads in no fixed order, so
+      // the error-page pass below could replace the supplied one.
+      const edgeCachedHtml =
+        cdn !== undefined &&
+        isGeneratedBuildId(buildId) &&
+        !builtErrorPages.some((page) => suppliedErrorPages.includes(page));
+      const htmlCacheControl = edgeCachedHtml
+        ? Lazy.uncachedString({
+            produce: () => (cdn?.checksViews() === false ? `s-maxage=86400, ${revalidatedHtml}` : revalidatedHtml),
+          })
+        : revalidatedHtml;
       const noStoreCacheControl = 'no-cache, no-store, must-revalidate';
       const htmlGlobs = ['*.html', '**/*.html'];
       const staticSource = Source.asset(manifest.staticAssets.directory);
@@ -2645,6 +2671,21 @@ export class HostingConstruct extends Construct {
             ...deploymentSizing,
           }),
         );
+      }
+      // After the HTML pass, which uploads these files too.
+      if (edgeCachedHtml && builtErrorPages.length > 0) {
+        const errorPageDeployment = new BucketDeployment(this, 'AssetDeploymentErrorPages', {
+          sources: [staticSource],
+          destinationBucket: this.bucket,
+          destinationKeyPrefix: `builds/${buildId}/`,
+          exclude: ['*'],
+          include: builtErrorPages,
+          cacheControl: [CacheControl.fromString(revalidatedHtml)],
+          prune: false,
+          ...deploymentSizing,
+        });
+        for (const dep of assetDeployments) errorPageDeployment.node.addDependency(dep);
+        assetDeployments.push(errorPageDeployment);
       }
       // Deploy no-cache paths (e.g. config.json) — never stored, always revalidate.
       // The HTML pass includes every `*.html`, so a `noCachePaths` entry that is

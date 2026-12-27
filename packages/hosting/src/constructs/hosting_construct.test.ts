@@ -6,10 +6,12 @@ import assert from 'node:assert';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import { Annotations as CdkAnnotations, App, AssetStaging, CfnResource, Duration, Stack } from 'aws-cdk-lib';
+import { Annotations as CdkAnnotations, App, Aspects, AssetStaging, CfnResource, Duration, Stack } from 'aws-cdk-lib';
 import { Annotations, Match, Template } from 'aws-cdk-lib/assertions';
 import { Certificate } from 'aws-cdk-lib/aws-certificatemanager';
-import type { CfnFunction } from 'aws-cdk-lib/aws-lambda';
+import { type Distribution, LambdaEdgeEventType } from 'aws-cdk-lib/aws-cloudfront';
+import { HttpOrigin } from 'aws-cdk-lib/aws-cloudfront-origins';
+import { type CfnFunction, Version } from 'aws-cdk-lib/aws-lambda';
 import { RetentionDays } from 'aws-cdk-lib/aws-logs';
 import * as subs from 'aws-cdk-lib/aws-sns-subscriptions';
 import { HostingConstruct, type HostingConstructProps } from './hosting_construct.js';
@@ -3787,7 +3789,8 @@ void describe('HostingConstruct — BYO domain + hostedZoneId', () => {
 // regression here silently collapses cache hit-rate. These assert the 3-tier
 // split documented in hosting_construct.ts:
 //   1. immutablePaths → `max-age=31536000, immutable`
-//   2. *.html         → `max-age=0, must-revalidate` (noCachePaths: no-store)
+//   2. *.html         → `max-age=0, must-revalidate`, plus `s-maxage=86400`
+//                       behind CloudFront (noCachePaths: no-store)
 //   3. mutable assets → `s-maxage=31536000, max-age=0, must-revalidate`
 // ================================================================
 
@@ -3873,7 +3876,7 @@ void describe('HostingConstruct — static asset Cache-Control split (G19)', () 
     ['static site', (dir: string) => spaManifest(dir)],
     ['compute app (prerendered pages)', (dir: string) => ssrManifest(dir, createBundleDir())],
   ] as const) {
-    void it(`uploads HTML as max-age=0, must-revalidate, without no-store (${label})`, () => {
+    void it(`uploads HTML under a caller-supplied build id as max-age=0, must-revalidate, without no-store (${label})`, () => {
       const staticDir = createStaticDir();
       fs.writeFileSync(path.join(staticDir, 'about.html'), '<h1>about</h1>');
       const stack = createStack();
@@ -3884,6 +3887,122 @@ void describe('HostingConstruct — static asset Cache-Control split (G19)', () 
       assert.deepEqual(html[0].Properties.Include, ['*.html', '**/*.html']);
     });
   }
+
+  // With a generated build id every deploy has new keys, so the CloudFront door
+  // may keep HTML at the edge. `buildId: undefined` lets the construct generate it.
+  const EDGE_CACHED = 's-maxage=86400, max-age=0, must-revalidate';
+  const REVALIDATED = 'max-age=0, must-revalidate';
+  /** The `Cache-Control` a static file ends up with: that of the last pass that uploads it. */
+  const uploadedCacheControl = (template: Template, file: string): string | undefined => {
+    const all = template.findResources('Custom::CDKBucketDeployment');
+    const passes = Object.entries(all).filter(([, d]) => (d.Properties.Include ?? []).some((g: string) => g === file || (g === '*.html' && file.endsWith('.html'))));
+    const last = passes.filter(([id]) => !passes.some(([, other]) => [other.DependsOn ?? []].flat().includes(id)));
+    assert.equal(last.length, 1, `one pass uploads ${file} last`);
+    return last[0][1].Properties.SystemMetadata?.['cache-control'];
+  };
+  const writePages = (...pages: string[]): string => {
+    const staticDir = createStaticDir();
+    for (const page of pages) fs.writeFileSync(path.join(staticDir, page), `<html>${page}</html>`);
+    return staticDir;
+  };
+  const synthHtml = (
+    manifest: DeployManifest,
+    props: Partial<HostingConstructProps> = {},
+    afterwards?: (distribution: Distribution) => void,
+  ): Template => {
+    const stack = new Stack(new App(), 'HtmlStack', { env: { account: '111111111111', region: 'us-west-2' } });
+    const hosting = new HostingConstruct(stack, 'Hosting', { manifest: { ...manifest, buildId: undefined }, ...props });
+    afterwards?.(hosting.distribution);
+    return Template.fromStack(stack);
+  };
+
+  void it('lets the CloudFront door keep HTML at the edge for a day (static site and compute app)', () => {
+    const dir = writePages();
+    assert.equal(uploadedCacheControl(synthHtml(spaManifest(dir)), 'index.html'), EDGE_CACHED);
+    assert.equal(uploadedCacheControl(synthHtml(ssrManifest(dir, createBundleDir())), 'index.html'), EDGE_CACHED);
+  });
+
+  for (const [label, frontDoor] of [
+    ['ALB', { kind: 'alb' }],
+    ['API Gateway', { kind: 'apiGateway' }],
+    ['stacked router', { kind: 'stackedRouter' }],
+    ['custom', { kind: 'custom', door: { service: 'mine', build: () => ({ url: 'https://example.com' }) }, wiringCheck: false }],
+  ] as Array<[string, HostingConstructProps['frontDoor']]>) {
+    void it(`uploads HTML without s-maxage behind the ${label} door`, () => {
+      assert.equal(uploadedCacheControl(synthHtml(spaManifest(writePages()), { frontDoor }), 'index.html'), REVALIDATED);
+    });
+  }
+
+  // A copy at the edge answers without the function an app put at origin-request,
+  // so a page it guards would reach a visitor it refuses.
+  const ORIGIN_CHECK = [{ EventType: 'origin-request', LambdaFunctionARN: 'arn:aws:lambda:us-east-1:111111111111:function:auth:1' }];
+  const behaviorOverride = (value: unknown, property: string) => (d: Distribution) =>
+    (d.node.defaultChild as CfnResource).addPropertyOverride(`DistributionConfig.DefaultCacheBehavior.${property}`, value);
+  for (const [label, attach] of [
+    ['an origin-request function on a behavior the app adds', (d) => {
+      const version = Version.fromVersionArn(d, 'Auth', ORIGIN_CHECK[0].LambdaFunctionARN);
+      d.addBehavior('/members/*', new HttpOrigin('example.com'), { edgeLambdas: [{ functionVersion: version, eventType: LambdaEdgeEventType.ORIGIN_REQUEST }] });
+    }],
+    ['an origin-request function set with a property override', behaviorOverride(ORIGIN_CHECK, 'LambdaFunctionAssociations')],
+    ['a trusted key group set with a property override', behaviorOverride(['key-group'], 'TrustedKeyGroups')],
+    ['an origin-request function set by an Aspect', (d) => Aspects.of(d).add({
+      visit: (node) => { if (node === d.node.defaultChild) behaviorOverride(ORIGIN_CHECK, 'LambdaFunctionAssociations')(d); },
+    })],
+  ] as Array<[string, (distribution: Distribution) => void]>) {
+    void it(`uploads HTML without s-maxage with ${label} after construction`, () => {
+      assert.equal(uploadedCacheControl(synthHtml(spaManifest(writePages()), {}, attach), 'index.html'), REVALIDATED);
+    });
+  }
+
+  void it('keeps HTML at the edge when the app adds a behavior or an override that checks nothing', () => {
+    const template = synthHtml(spaManifest(writePages()), {}, (d) => {
+      d.addBehavior('/other/*', new HttpOrigin('example.com'));
+      behaviorOverride([], 'LambdaFunctionAssociations')(d);
+      behaviorOverride(false, 'SmoothStreaming')(d);
+    });
+    assert.equal(uploadedCacheControl(template, 'index.html'), EDGE_CACHED);
+  });
+
+  void it('uploads HTML without s-maxage with a middleware edge function', () => {
+    const manifest = ssrManifest(writePages(), createBundleDir());
+    manifest.middleware = { bundle: createBundleDir(), handler: 'index.handler', matchers: ['/*'] };
+    assert.equal(uploadedCacheControl(synthHtml(manifest), 'index.html'), REVALIDATED);
+  });
+
+  void it('uploads the pages the distribution serves as errors without s-maxage, and only those', () => {
+    const template = synthHtml({ ...spaManifest(writePages('404.html', '500.html', 'about.html')), errorPages: { 404: '/404.html', 500: '/500.html' } });
+    assert.equal(uploadedCacheControl(template, '404.html'), REVALIDATED);
+    assert.equal(uploadedCacheControl(template, '500.html'), REVALIDATED);
+    assert.equal(uploadedCacheControl(template, 'about.html'), EDGE_CACHED);
+    assert.equal(uploadedCacheControl(template, 'index.html'), EDGE_CACHED);
+  });
+
+  void it('uploads an SPA shell that is also the distribution\'s 403 page without s-maxage', () => {
+    const manifest = spaManifest(writePages('500.html', 'about.html'));
+    manifest.staticAssets.spaFallback = true;
+    manifest.errorPages = { 500: '/500.html' };
+    const template = synthHtml(manifest);
+    template.hasResourceProperties('AWS::CloudFront::Distribution', {
+      DistributionConfig: { CustomErrorResponses: Match.arrayWith([Match.objectLike({ ErrorCode: 403, ResponsePagePath: Match.stringLikeRegexp('/index\\.html$') })]) },
+    });
+    assert.equal(uploadedCacheControl(template, 'index.html'), REVALIDATED);
+    assert.equal(uploadedCacheControl(template, 'about.html'), EDGE_CACHED);
+  });
+
+  void it('adds no upload over an errorPages file the build ships too', () => {
+    const dir = writePages('404.html');
+    const template = synthHtml({ ...spaManifest(dir), errorPages: { 404: '/404.html' } }, { errorPages: { notFound: path.join(dir, '404.html') } });
+    assert.equal(uploadedCacheControl(template, '404.html'), REVALIDATED);
+    assert.equal(deploymentsByInclude(template)('404.html').length, 0);
+  });
+
+  void it('keeps an HTML file listed in noCachePaths at no-store behind the CloudFront door', () => {
+    const manifest = { ...spaManifest(writePages('404.html', 'live.html')), errorPages: { 404: '/404.html' } };
+    manifest.staticAssets.noCachePaths = ['live.html', '404.html'];
+    const template = synthHtml(manifest);
+    assert.equal(uploadedCacheControl(template, 'live.html'), 'no-cache, no-store, must-revalidate');
+    assert.equal(uploadedCacheControl(template, '404.html'), 'no-cache, no-store, must-revalidate');
+  });
 
   void it('keeps noCachePaths at no-cache, no-store, must-revalidate and uploads them after the HTML', () => {
     const staticDir = createStaticDir();

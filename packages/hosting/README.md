@@ -1617,7 +1617,10 @@ values (the `'none'` door uses its own tiers, see
 | Files | `Cache-Control` |
 |---|---|
 | Hashed assets (`staticAssets.immutablePaths`) | `public, max-age=31536000, immutable` |
-| HTML (`*.html`, prerendered pages included) | `max-age=0, must-revalidate` |
+| HTML (`*.html`, prerendered pages included), CloudFront door | `s-maxage=86400, max-age=0, must-revalidate` |
+| The same HTML when the distribution has a Lambda@Edge function or a trusted key group | `max-age=0, must-revalidate` |
+| HTML, ALB, API Gateway, stacked and custom doors | `max-age=0, must-revalidate` |
+| HTML the CloudFront door also serves as an error page: the build's `404.html` or `500.html`, and the `index.html` of a single-page app that ships a `500.html` but no `404.html` | `max-age=0, must-revalidate` |
 | `staticAssets.noCachePaths` | `no-cache, no-store, must-revalidate` |
 | Fonts (`.woff2`, `.woff`, `.ttf`, `.otf`, `.eot`), hashed ones included | `staticAssets.cacheControl`, else `public, s-maxage=31536000, max-age=0, must-revalidate` |
 | Everything else | `staticAssets.cacheControl`, else `public, s-maxage=31536000, max-age=0, must-revalidate` |
@@ -1630,14 +1633,49 @@ one day on an app with a server, and the browser revalidates it. The error
 pages the construct uploads itself (`errorPages.notFound`,
 `errorPages.serverError` and the default 404 page) carry no `Cache-Control`.
 
-HTML is revalidated on every request, and because it carries no `no-store`,
-the CloudFront door keeps a copy at the edge and answers a repeat visit's
-`If-None-Match` with `304 Not Modified`. The first request after a deploy
-still gets the new build's HTML: every HTML request resolves to the current
-build's `builds/<buildId>/` key before the cache lookup, so a deploy changes
-the cache key. These files are the build's prerendered, public pages; a
-signed-in or per-user page comes from the server, whose own `Cache-Control`
-applies. On the ALB and API Gateway doors, the asset proxy answers a repeat
+Browsers revalidate HTML on every view, on every door. The CloudFront door keeps
+each page at the edge for up to a day and answers from there, also a repeat
+visit's `If-None-Match` with `304 Not Modified`, without a request to S3. A
+deploy still shows as soon as its route table has reached the edge: every HTML
+request resolves to the current build's `builds/<buildId>/` key before the cache
+lookup, so a deploy changes the cache key. These files are the build's prerendered,
+public pages; a signed-in or per-user page comes from the server, whose own
+`Cache-Control` applies.
+
+On the CloudFront door:
+
+- **An `origin-request` function is no access control for a cached page.**
+  CloudFront runs it
+  [only when it forwards the request to the origin](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/lambda-cloudfront-trigger-events.html),
+  so not for a page it answers from the edge. If the app's CDK code gives any
+  behavior of the distribution a Lambda@Edge function (`runtime: 'edge'` routes
+  included) or a trusted key group, also later through `hosting.distribution`, all
+  HTML keeps `max-age=0, must-revalidate`. On a site without a server the edge can
+  still answer for about a second after a view: its cache policy has a
+  [minimum TTL of 1 second](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/using-managed-cache-policies.html),
+  whatever the `Cache-Control` says. A function attached outside the app's CDK
+  code and a check in the asset bucket's policy are not seen, so a page can be
+  served for up to a day without them. A page that depends on who is signed in
+  belongs on the server.
+- **A web ACL rule and `geoRestriction`** run on every request that reaches
+  CloudFront, before the cache. A caching proxy in front can still share a page
+  they let through: list it in the manifest's `staticAssets.noCachePaths`, whose
+  `no-store` tells that proxy not to keep it.
+- **Counting page views.** The asset bucket's access logs no longer have a line
+  per view. Use the CloudFront access logs (`logging: { enabled: true }`).
+- **An object edited by hand in S3** under the current build can take a day to
+  show. Deploy instead, or invalidate `/builds/<buildId>/*`.
+- **Another CDN or caching proxy in front of the distribution** also reads
+  `s-maxage` and can keep a page for up to a day, across a deploy. Have it ignore
+  `s-maxage` for HTML, or purge it after each deploy.
+- **A `manifest.buildId` you supply yourself** keeps HTML at
+  `max-age=0, must-revalidate`, because the same id can be deployed again with
+  other content. Leave it unset (core `Hosting` does) for edge-cached HTML.
+- **A page in both the build and `errorPages`** (the build ships a `404.html` and
+  you set `errorPages.notFound`, or the same for `500.html`) keeps all HTML at
+  `max-age=0, must-revalidate`.
+
+On the ALB and API Gateway doors, the asset proxy answers a repeat
 visit's `If-None-Match` for HTML with `304 Not Modified` too, and that 304
 carries the same header rules as the 200, so a browser's stored copy keeps the
 app's headers. The `'none'` door has no CDN in front of its S3 website and keeps

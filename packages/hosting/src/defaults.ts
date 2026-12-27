@@ -65,11 +65,24 @@ export const generateBuildIdFunctionCode = (buildId: string): string => {
 }`;
 };
 
+const generatedBuildIds = new Set<string>();
+
 /**
  * Generate a unique Build ID based on the current timestamp.
  */
 export const generateBuildId = (): string => {
   const timestamp = Date.now().toString(36);
   const unique = randomUUID().split('-')[0];
-  return `${timestamp}-${unique}`;
+  const buildId = `${timestamp}-${unique}`;
+  generatedBuildIds.add(buildId);
+  return buildId;
 };
+
+/**
+ * Whether {@link generateBuildId} made this id in this synth. Only then is
+ * `builds/<buildId>/` known to be new: an id the caller supplies can be
+ * deployed again with other content.
+ *
+ * @internal Framework-only.
+ */
+export const isGeneratedBuildId = (buildId: string): boolean => generatedBuildIds.has(buildId);
