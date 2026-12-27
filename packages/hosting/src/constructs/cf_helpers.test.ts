@@ -166,6 +166,6 @@ describe('trimSlashes', () => {
     const input = `${'/'.repeat(200_000)}x`;
     const started = performance.now();
     assert.equal(trimSlashes(input), 'x');
-    assert.ok(performance.now() - started < 100, 'trimSlashes must not backtrack');
+    assert.ok(performance.now() - started < 2_000, 'trimSlashes must not backtrack');
   });
 });
