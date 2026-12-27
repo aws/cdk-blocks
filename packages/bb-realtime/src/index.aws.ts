@@ -77,6 +77,15 @@ const SWEEP_INTERVAL = 1800; // 30 minutes
 const INDEX_VISIBLE_TIMEOUT_MS = 3000;
 const INDEX_POLL_DELAYS_MS = [20, 40, 80, 160, 320];
 
+/** Posts one `publish()` has under way at a time, including those the SDK is about to retry. */
+const PUBLISH_WINDOW = 200;
+
+/** Posts `publish()` starts together. Starting them one by one costs about 40% more CPU per post. */
+const PUBLISH_GROUP = 50;
+
+/** The keys one DynamoDB BatchWriteItem takes. */
+const DELETE_BATCH_SIZE = 25;
+
 /**
  * When a subscription record leaves the table (unix seconds). KVStore hides a record from every read once
  * its `expiresAt` has passed, so the record outlives its channel token by `CHANNEL_TTL`: the ping after the
@@ -295,15 +304,41 @@ async function waitForChannelIndex(connectionId: string, channel: string, subscr
 	}
 }
 
+/** The key of one row of the connections table. */
+type ConnectionKey = Pick<ConnectionRecord, 'connectionId' | 'channel'>;
+
+/** The keys of every record of `connectionId`: its connection record and all its subscriptions. */
+function connectionKeys(connectionId: string): Promise<ConnectionKey[]> {
+	return Array.fromAsync(
+		connectionsTable().query({ where: { connectionId: { equals: connectionId } } }),
+		(entry) => entry.key,
+	);
+}
+
 async function deleteConnectionRecords(connectionId: string): Promise<void> {
-	const table = connectionsTable();
-	const records = await Array.fromAsync(table.query({
-		where: { connectionId: { equals: connectionId } },
-	}));
-	const keys = records.map(r => r.key);
+	const keys = await connectionKeys(connectionId);
 	if (keys.length > 0) {
-		await table.deleteBatch(keys);
+		await connectionsTable().deleteBatch(keys);
 	}
+}
+
+/**
+ * A function that deletes every record of a gone connection, best effort: it never rejects. Calls that
+ * overlap share their batch writes, so the records are deleted once all of the calls have settled.
+ * A write never waits for more keys when no lookup is running.
+ */
+function goneConnectionCleanup(): (connectionId: string) => Promise<void> {
+	const keys: ConnectionKey[] = [];
+	let lookups = 0;
+	return async (connectionId) => {
+		lookups++;
+		const found = await connectionKeys(connectionId).catch(() => []);
+		lookups--;
+		keys.push(...found);
+		while (keys.length >= DELETE_BATCH_SIZE || (lookups === 0 && keys.length > 0)) {
+			await connectionsTable().deleteBatch(keys.splice(0, DELETE_BATCH_SIZE)).catch(() => {});
+		}
+	};
 }
 
 /** When access for `principal` was last revoked (unix seconds), or `undefined` if it never was (or the record has aged out). */
@@ -576,7 +611,9 @@ export const Realtime: {
 			.map(r => r.connectionId);
 		const client = getApigw(undefined, this._customUserAgent);
 
-		await Promise.all(connectionIds.map(async (connectionId) => {
+		const removeGone = goneConnectionCleanup();
+		const cleanups: Promise<void>[] = [];
+		const deliver = async (connectionId: string) => {
 			try {
 				await client.send(new PostToConnectionCommand({
 					ConnectionId: connectionId,
@@ -584,12 +621,25 @@ export const Realtime: {
 				}));
 			} catch (err: any) {
 				if (err instanceof GoneException || err.statusCode === 410) {
-					await deleteConnectionRecords(connectionId).catch(() => {});
+					// Not awaited here: a cleanup must not hold up the posts to live connections.
+					cleanups.push(removeGone(connectionId));
 				} else {
 					console.warn(`[Realtime] publish delivery failed for connection ${connectionId}: ${err.message ?? err}`);
 				}
 			}
-		}));
+		};
+		let underway = 0;
+		let postEnded = () => {};
+		const posts: Promise<void>[] = [];
+		for (let i = 0; i < connectionIds.length; i += PUBLISH_GROUP) {
+			while (underway > PUBLISH_WINDOW - PUBLISH_GROUP) await new Promise<void>(resolve => { postEnded = resolve; });
+			for (const connectionId of connectionIds.slice(i, i + PUBLISH_GROUP)) {
+				underway++;
+				posts.push(deliver(connectionId).finally(() => { underway--; postEnded(); }));
+			}
+		}
+		await Promise.all(posts);
+		await Promise.all(cleanups);
 
 		// Same-process subscribers get their own JSON copy, like the socket delivers.
 		emitCopies(this._localEmitter, fullChannel, data);
