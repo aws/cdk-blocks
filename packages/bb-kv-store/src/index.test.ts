@@ -73,11 +73,11 @@ describe('a store with no options (string key, string value)', () => {
 	test('scan yields { key, value } entries, with expiresAt only when set', async () => {
 		const store = new KVStore(testScope(), 'kv');
 		await store.put('a', 'one');
-		await store.put('b', 'two', { expiresAt: 1800000000 });
+		await store.put('b', 'two', { expiresAt: 4102444800 });
 		const entries = await Array.fromAsync(store.scan());
 		assert.deepStrictEqual(entries, [
 			{ key: 'a', value: 'one' },
-			{ key: 'b', value: 'two', expiresAt: 1800000000 },
+			{ key: 'b', value: 'two', expiresAt: 4102444800 },
 		]);
 	});
 
@@ -1114,11 +1114,11 @@ describe('expiry', () => {
 		});
 		// The value holds a number that the schema rejects. The option replaces it,
 		// and the schema validates the number that is stored.
-		await store.put({ sessionId: 's1' }, { userId: 'a', expiresAt: 1 }, { expiresAt: 1_800_000_000 });
+		await store.put({ sessionId: 's1' }, { userId: 'a', expiresAt: 1 }, { expiresAt: 4_102_444_800 });
 		assert.deepStrictEqual(await store.get({ sessionId: 's1' }), {
 			sessionId: 's1',
 			userId: 'a',
-			expiresAt: 1_800_000_000,
+			expiresAt: 4_102_444_800,
 		});
 		// A JavaScript caller can leave the field out when the call gives the expiry.
 		await store.put({ sessionId: 's2' }, { userId: 'b' } as never, { ttlSeconds: 60 });
@@ -1131,12 +1131,12 @@ describe('expiry', () => {
 
 	test('a rewrite can pass expiresAt from scan back into put', async () => {
 		const store = new KVStore(testScope(), 'kv');
-		await store.put('a', ' padded ', { expiresAt: 1800000000 });
+		await store.put('a', ' padded ', { expiresAt: 4102444800 });
 		for await (const { key, value, expiresAt } of store.scan()) {
 			await store.put(key, value.trim(), { ifValueEquals: value, expiresAt });
 		}
 		assert.deepStrictEqual(await Array.fromAsync(store.scan()), [
-			{ key: 'a', value: 'padded', expiresAt: 1800000000 },
+			{ key: 'a', value: 'padded', expiresAt: 4102444800 },
 		]);
 	});
 });
