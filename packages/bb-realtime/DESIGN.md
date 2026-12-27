@@ -265,11 +265,18 @@ API Gateway WebSocket has a hard 2-hour max connection duration plus a 10-minute
 
 The client transport (aws-middleware.ts, mirrored by mock-middleware.ts) reconnects on its own; the application does NOT re-subscribe manually. On an unexpected close it:
 
-1. **Reconnects with exponential backoff** (`min(1000·2^(n-1), MAX_DELAY_MS)`), capped at `MAX_RECONNECT` attempts. The attempt counter is reset per-outage (only once a resubscribe settles), not per socket-open, so a flapping socket still exhausts the cap.
+1. **Reconnects with a quick attempt, then exponential backoff** (`reconnect.ts`), capped at `MAX_RECONNECT` attempts. The first attempt comes at a random moment in the first 500 ms: most drops hit one socket while the server is up, and every message published during the wait is lost. The next five wait `1000·2^n` ms (n = 0 to 4) plus up to 50% of jitter, so clients that a throttled API Gateway turned away together (500 new connections per second by default) do not come back together. Jitter only adds to the wait: a shorter one would give up sooner on a server that is down. A connection gets one quick attempt per 30 seconds, because a server that confirms the resubscribe and then drops the socket resets the attempt counter each time. The attempt counter is reset per-outage (only once a resubscribe settles), not per socket-open, so a flapping socket still exhausts the cap.
 2. **Resubscribes every stored channel** by replaying its stored channel token, and re-arms the ~9-minute keep-alive ping on the fresh socket.
 3. **Fires `onReconnect`** per-channel: each channel's `onReconnect` fires once THAT channel's resubscribe is re-confirmed by the server. A channel whose resubscribe is rejected gets `onDisconnect('error')` and NOT `onReconnect` (see below).
 
 **Intent-based terminal classification.** Whether a close is terminal is decided by *intent*, not the close code: the transport reconnects on ANY unexpected close (a legitimate mid-connection drop can arrive as a clean `1000`/`1005` just as easily as `1001`/`1006`), and treats a close as terminal only when the client initiated it (`intentionalClose`: unsubscribe of the last channel, `__resetConnectionsForTest`, or the give-up path) or nothing remains to reconnect for (`subscriptions.size === 0`). On give-up (retries exhausted) it tears the pool entry down — rejecting pending establishments and firing a terminal `onDisconnect('error')` — so a later `subscribe()` rebuilds a fresh connection rather than reusing a zombie.
+
+**Offline pages.** While `navigator.onLine` is `false` the client waits: no `refresh`, no socket, no give-up and no final `onDisconnect('error')`. An `online` event starts a new round on every connection that waits, for the network or for its next attempt, and the first attempt is a quick one with the same random wait. When the page is shown again, a connection that waits for the network checks `navigator.onLine` once more, in case the event was missed. A connection that gave up while online is not brought back: its final `onDisconnect('error')` tells the app to subscribe again, and both subscriptions would then deliver every message.
+
+- `navigator.onLine` can be `true` without a working connection (a captive portal, a dead router). Attempts are then made and used up as usual, up to the final error.
+- It can also be `false` on a working connection. A socket that opened in that state proves it, and the connection then ignores the report.
+- Without `window` or `navigator.onLine` (Node, React Native, workers) nothing listens and no attempt is skipped.
+- `mock-middleware.ts` keeps trying while offline, because a dev server on the same machine stays reachable. When its attempts run out offline, it waits for the same events.
 
 ```typescript
 channel.subscribe({

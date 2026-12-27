@@ -9,6 +9,7 @@
  * live channel clients over the local dev server's WebSocket.
  */
 
+import { MAX_RECONNECT, nextReconnectDelay, onReturn, reportsOffline } from './reconnect.js';
 import { registerMiddleware } from '@aws-cdk-blocks/core/client';
 import { blocksError, brandBlocksError } from '@aws-cdk-blocks/core';
 import { poolKey, principalOfToken } from './pool-key.js';
@@ -37,6 +38,10 @@ const connections = new Map<string, {
 	ws: WebSocket | undefined;
 	isConnected: boolean;
 	reconnectAttempts: number;
+	/** See {@link nextReconnectDelay}. */
+	quickRetryAt?: number;
+	/** The attempts are used up and there is no network: {@link retryNow} or a new subscribe starts over. */
+	waitsForNetwork?: boolean;
 	subscriptions: Map<string, Set<MessageHandler>>;
 	/** Channel token per channel, replayed on (re)subscribe so the server can authorize. */
 	channelTokens: Map<string, string | undefined>;
@@ -58,7 +63,7 @@ const connections = new Map<string, {
 	 * that channel's last handler unsubscribes (or its resubscribe is rejected).
 	 */
 	refreshers: Map<string, () => Promise<RealtimeChannelDescriptor>>;
-	/** Pending reconnect timer, tracked so it can be cleared on teardown. */
+	/** Pending reconnect timer, tracked so it can be cleared on teardown. `undefined` once it has fired. */
 	reconnectTimer?: ReturnType<typeof setTimeout>;
 	/**
 	 * Set on a deliberate teardown (`__resetConnectionsForTest`). A torn-down
@@ -78,8 +83,6 @@ const connections = new Map<string, {
 	url?: string;
 }>();
 
-const MAX_RECONNECT = 5;
-const MAX_DELAY_MS = 30_000;
 /**
  * Per-channel refresh deadline (mirrors aws-middleware). A refresh fetch that
  * HANGS at the moment a reconnect fires would otherwise leave the connection
@@ -127,9 +130,26 @@ function getOrCreateConnection(wsUrl: string, url?: string, connectToken?: strin
 			tornDown: false,
 		};
 		connections.set(wsUrl, conn);
+		onReturn(onOnline, onVisible);
 	}
 	return conn;
 }
+
+/**
+ * Mirrors aws-middleware, except that attempts go on while the browser reports no network: the dev server usually
+ * runs on the same machine and stays reachable.
+ */
+function retryNow(online: boolean): void {
+	for (const [wsUrl, conn] of connections) {
+		if (!conn.waitsForNetwork && !(online && conn.reconnectTimer)) continue;
+		conn.waitsForNetwork = false;
+		conn.reconnectAttempts = 0;
+		conn.quickRetryAt = undefined;
+		scheduleReconnect(wsUrl);
+	}
+}
+const onOnline = () => { retryNow(true); };
+const onVisible = () => { if (document.visibilityState === 'visible') { retryNow(false); } };
 
 function doConnect(wsUrl: string, isReconnect = false) {
 	const conn = getOrCreateConnection(wsUrl);
@@ -346,13 +366,15 @@ function scheduleReconnect(wsUrl: string) {
 	// loop alive and hangs `node --test`. Only an UNEXPECTED drop (connection
 	// still present, not torn down, subscriptions still live) reconnects.
 	if (!conn || conn.tornDown || conn.subscriptions.size === 0) return;
-	if (conn.reconnectAttempts >= MAX_RECONNECT) return;
-	conn.reconnectAttempts++;
-	const delay = Math.min(1000 * 2 ** (conn.reconnectAttempts - 1), MAX_DELAY_MS);
+	if (conn.reconnectAttempts >= MAX_RECONNECT) { conn.waitsForNetwork = reportsOffline(); return; }
+	const delay = nextReconnectDelay(conn);
 	// Clear any timer still armed from a previous schedule before arming a new one,
 	// so a stale setTimeout can never fire a duplicate reconnect (mirrors aws-middleware).
 	if (conn.reconnectTimer) { clearTimeout(conn.reconnectTimer); }
-	conn.reconnectTimer = setTimeout(() => doConnect(wsUrl, true), delay);
+	conn.reconnectTimer = setTimeout(() => {
+		conn.reconnectTimer = undefined;
+		doConnect(wsUrl, true);
+	}, delay);
 }
 
 /**
@@ -392,6 +414,7 @@ function ensureConnected(wsUrl: string) {
 	if (conn.ws && (conn.isConnected || conn.reconnectAttempts < MAX_RECONNECT)) return;
 	if (conn.reconnectAttempts >= MAX_RECONNECT) {
 		conn.reconnectAttempts = 0;
+		conn.waitsForNetwork = false;
 		conn.ws = undefined;
 	}
 	doConnect(wsUrl);
