@@ -1697,9 +1697,10 @@ ACM certificates in us-east-1.
 ### Route 53 (automatic)
 
 Provide `hostedZone` (the zone domain name) or `hostedZoneId`. The construct
-provisions a DNS-validated ACM certificate and creates the A and AAAA alias
-records for you. Validation is automatic when the hosted zone is in the same
-account as the deployment, because the construct writes the ACM validation
+provisions one DNS-validated ACM certificate that covers every name in
+`domainName`, and creates the A and AAAA alias records for you. Every name must
+be in that hosted zone. Validation is automatic when the hosted zone is in the
+same account as the deployment, because the construct writes the ACM validation
 records into the zone itself.
 
 ```ts
