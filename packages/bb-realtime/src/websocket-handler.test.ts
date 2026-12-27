@@ -356,6 +356,77 @@ describe('WebSocket handler: subscribe confirmation and the channel index', () =
 		});
 	});
 
+	it('confirms every one of several simultaneous subscribes to one channel once the index shows the record that remained', async () => {
+		const warnings = await capturingWarnings(() => withReplicatedChannelIndex({ putLagMs: 100, deleteLagMs: 100 }, async (index) => {
+			const { connectionId, descriptor } = await connected('room-shared');
+			const shownWhenConfirmed: number[] = [];
+			const send = ApiGatewayManagementApiClient.prototype.send;
+			ApiGatewayManagementApiClient.prototype.send = function (this: ApiGatewayManagementApiClient, command: { input: Posted }) {
+				if (JSON.parse(command.input.Data).type === 'subscribe_success') shownWhenConfirmed.push(index.visibleWrite(connectionId, descriptor.channel));
+				return (send as (c: unknown) => Promise<unknown>).call(this, command);
+			} as typeof send;
+			try {
+				await Promise.all([1, 2, 3].map(() =>
+					wsHandler()(messageEvent(connectionId, { action: 'subscribe', channel: descriptor.channel, token: descriptor.token }))));
+			} finally {
+				ApiGatewayManagementApiClient.prototype.send = send;
+			}
+			const remained = index.lastPut(connectionId, descriptor.channel);
+			assert.deepStrictEqual(shownWhenConfirmed, [remained, remained, remained]);
+		}));
+		assert.deepStrictEqual(warnings, [], 'no subscribe waits out its budget');
+	});
+
+	it('keeps waiting when the table read for a replaced record fails', async () => {
+		const { connectionId, descriptor } = await connected('room-replaced-read-fails');
+		const { get, put } = KVStore.prototype;
+		const originalPut = put as (...args: unknown[]) => Promise<void>;
+		let reads = 0;
+		// Another subscribe replaces the record before this one first looks at the index.
+		KVStore.prototype.put = async function (this: unknown, key: { channel?: unknown }, value: Record<string, unknown>, ...rest: unknown[]) {
+			await originalPut.call(this, key, value, ...rest);
+			if (key.channel === descriptor.channel) await originalPut.call(this, key, { ...value, subscribeId: 'later-subscribe' }, ...rest);
+		} as unknown as typeof put;
+		KVStore.prototype.get = async function (this: unknown, key: { channel?: unknown }, ...rest: unknown[]) {
+			if (key.channel === descriptor.channel && ++reads === 1) throw new Error('throttled');
+			return (get as (...args: unknown[]) => Promise<unknown>).call(this, key, ...rest);
+		} as unknown as typeof get;
+		let warnings: string[];
+		try {
+			warnings = await capturingWarnings(async () => {
+				await wsHandler()(messageEvent(connectionId, { action: 'subscribe', channel: descriptor.channel, token: descriptor.token }));
+			});
+		} finally {
+			Object.assign(KVStore.prototype, { get, put });
+		}
+		assert.strictEqual(reads, 2, 'the read after the failed one confirms the subscribe');
+		assert.deepStrictEqual(warnings, []);
+		assert.deepStrictEqual(repliesTo(connectionId), [{ type: 'subscribe_success', channel: descriptor.channel }]);
+	});
+
+	it('does not confirm simultaneous re-subscribes while the index still shows the previous subscription', async () => {
+		await withReplicatedChannelIndex({ putLagMs: 600, deleteLagMs: 250 }, async (index) => {
+			const { connectionId, descriptor } = await connected('room-shared-again');
+			const subscribe = () => wsHandler()(messageEvent(connectionId, { action: 'subscribe', channel: descriptor.channel, token: descriptor.token }));
+			await subscribe();
+			const previous = index.lastPut(connectionId, descriptor.channel);
+			await wsHandler()(messageEvent(connectionId, { action: 'unsubscribe', channel: descriptor.channel }));
+			const shownWhenConfirmed: number[] = [];
+			const send = ApiGatewayManagementApiClient.prototype.send;
+			ApiGatewayManagementApiClient.prototype.send = function (this: ApiGatewayManagementApiClient, command: { input: Posted }) {
+				if (JSON.parse(command.input.Data).type === 'subscribe_success') shownWhenConfirmed.push(index.visibleWrite(connectionId, descriptor.channel));
+				return (send as (c: unknown) => Promise<unknown>).call(this, command);
+			} as typeof send;
+			try {
+				await Promise.all([subscribe(), subscribe()]);
+			} finally {
+				ApiGatewayManagementApiClient.prototype.send = send;
+			}
+			assert.strictEqual(shownWhenConfirmed.length, 2);
+			assert.ok(shownWhenConfirmed.every(write => write > previous), `confirmed on writes ${shownWhenConfirmed}, the previous one was ${previous}`);
+		});
+	});
+
 	it('still confirms, with a warning, a subscribe the index has not shown after its wait', async () => {
 		const warnings = await capturingWarnings(() => withLaggingChannelIndex(Number.POSITIVE_INFINITY, async () => {
 			const { connectionId, descriptor } = await connected('room-never');

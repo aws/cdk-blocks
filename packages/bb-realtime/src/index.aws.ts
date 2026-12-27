@@ -267,6 +267,11 @@ async function beforeDeadline<T>(work: Promise<T>, deadline: number): Promise<T 
  * to the channel: until the unsubscribe's delete reaches the index, the index can still show the
  * previous subscription's record, which is about to disappear.
  *
+ * Two subscribes of one connection to one channel share a key, so the later one replaces the record of
+ * the earlier one, which then never shows up. The earlier one therefore also accepts another
+ * `subscribeId`, if a strongly consistent read after the lookup finds it in the table: then the index
+ * shows the current record of this subscription, not one that is about to disappear.
+ *
  * Never throws, and settles within {@link INDEX_VISIBLE_TIMEOUT_MS}: a lookup still running at
  * the deadline is abandoned, and a lookup that fails (e.g. read throttling that outlasted the SDK's
  * retries) ends the wait. Either way it resolves `{ visible: false }` with the reason.
@@ -276,19 +281,25 @@ async function waitForChannelIndex(connectionId: string, channel: string, subscr
 	const deadline = Date.now() + INDEX_VISIBLE_TIMEOUT_MS;
 	const notVisible = { visible: false, reason: `not visible after ${INDEX_VISIBLE_TIMEOUT_MS}ms` } as const;
 	for (let attempt = 0; ; attempt++) {
-		let found: ConnectionRecord[] | typeof OUT_OF_BUDGET;
 		try {
-			found = await beforeDeadline(Array.fromAsync(table.query({
+			const found = await beforeDeadline(Array.fromAsync(table.query({
 				index: 'channel-index',
 				where: { channel: { equals: channel }, connectionId: { equals: connectionId } },
 				limit: 1,
 			}), (entry) => entry.value), deadline);
+			if (found === OUT_OF_BUDGET) return notVisible;
+			const shown = found[0]?.subscribeId;
+			if (shown === subscribeId) return { visible: true };
+			if (shown !== undefined) {
+				// A failed read proves nothing, so the wait goes on.
+				const current = await beforeDeadline(table.get({ connectionId, channel }, { consistentRead: true }).catch(() => null), deadline);
+				if (current === OUT_OF_BUDGET) return notVisible;
+				if (current?.subscribeId === shown) return { visible: true };
+			}
 		} catch (error) {
 			const detail = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
 			return { visible: false, reason: `the lookup failed (${detail})` };
 		}
-		if (found === OUT_OF_BUDGET) return notVisible;
-		if (found.some(r => r.subscribeId === subscribeId)) return { visible: true };
 		const delay = INDEX_POLL_DELAYS_MS[Math.min(attempt, INDEX_POLL_DELAYS_MS.length - 1)];
 		if (Date.now() + delay >= deadline) return notVisible;
 		await sleep(delay);
