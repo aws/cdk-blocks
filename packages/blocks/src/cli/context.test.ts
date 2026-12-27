@@ -471,9 +471,27 @@ setInterval(() => {}, 1000);
 		);
 		mkdirSync(join(root, 'cdk-blocks'));
 		writeFileSync(join(root, 'cdk-blocks', 'index.ts'), 'export {};\n');
+		// Loaded into every Node process of the session: records each SIGKILL that one of them sends.
+		const killLog = join(root, 'sigkill.log');
+		const recorder = join(root, 'record-sigkill.cjs');
+		writeFileSync(
+			recorder,
+			[
+				"const { appendFileSync } = require('node:fs');",
+				"const { ChildProcess } = require('node:child_process');",
+				'for (const target of [process, ChildProcess.prototype]) {',
+				'	const kill = target.kill;',
+				'	target.kill = function (...args) {',
+				`		if (args.includes('SIGKILL')) appendFileSync(${JSON.stringify(killLog)}, process.argv.join(' ') + '\\n');`,
+				'		return kill.apply(this, args);',
+				'	};',
+				'}',
+			].join('\n'),
+		);
 		const entry = ['--input-type=module', '-e', `import ${JSON.stringify(new URL('./run.js', import.meta.url).href)}`, '--'];
 		const cli = spawn(process.execPath, [...entry, 'dev'], {
 			cwd: root,
+			env: { ...process.env, NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --require=${recorder}` },
 			detached: true,
 			stdio: ['ignore', 'pipe', 'pipe'],
 		});
@@ -508,6 +526,10 @@ setInterval(() => {}, 1000);
 			assert.strictEqual(isGroupRunning(frontendGroup), false, `the frontend outlived npm run dev\n${output}`);
 			assert.strictEqual(isGroupRunning(cli.pid ?? 0), false, `a process of npm run dev outlived it\n${output}`);
 			assert.ok(took <= withinMs, `stopped after ${took} ms, not within ${withinMs} ms\n${output}`);
+			if (target === 'pid') {
+				const killed = existsSync(killLog) ? readFileSync(killLog, 'utf-8') : '';
+				assert.strictEqual(killed, '', `the stop needed a SIGKILL, sent by:\n${killed}\n${output}`);
+			}
 			return code as number | null;
 		} finally {
 			if (frontendGroup && isGroupRunning(frontendGroup)) process.kill(-frontendGroup, 'SIGKILL');
@@ -523,13 +545,13 @@ setInterval(() => {}, 1000);
 		assert.strictEqual(await stopDev('group', 'SIGTERM', 3000), 0);
 	});
 
-	it('stops `npm run dev` and its frontend within 1.5 s on a SIGTERM or SIGHUP to its pid alone', {
+	it('stops `npm run dev` and its frontend without a SIGKILL on a SIGTERM or SIGHUP to its pid alone', {
 		timeout: 60_000,
 	}, async () => {
 		// As `kill <pid>`, an IDE's stop button or a harness that kills a background job sends it.
 		// A stop the CLI requested is a success, whether `tsx watch` exits 0 or, with no runner left, 143.
-		assert.strictEqual(await stopDev('pid', 'SIGTERM', 1500), 0);
-		assert.strictEqual(await stopDev('pid', 'SIGHUP', 1500), 0);
+		assert.strictEqual(await stopDev('pid', 'SIGTERM', 15_000), 0);
+		assert.strictEqual(await stopDev('pid', 'SIGHUP', 15_000), 0);
 	});
 
 	/**
