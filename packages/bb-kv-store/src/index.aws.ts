@@ -821,10 +821,12 @@ export class KVStore<
 	 * Send the requests of a batch call, at most BATCH_CONCURRENCY at a time.
 	 *
 	 * When DynamoDB leaves entries unprocessed, or a request fails with a retryable
-	 * error while others are in flight, no new request starts. What is left is then sent again one request
+	 * error while others are in flight, new requests start only one at a time, each
+	 * after a complete one, until the others are answered: the SDK can wait for
+	 * seconds before it retries those. What is left is then sent again one request
 	 * at a time, because parallel requests use up the table's throughput and the
 	 * SDK client's retry budget against each other. The rest of the batch goes on
-	 * with half as many requests in flight.
+	 * with two requests in flight, and after the next throttle with one.
 	 *
 	 * A request that fails on its own, or with an error that another attempt cannot
 	 * fix, ends the call with its error once no request is in flight. DynamoDB can
@@ -866,15 +868,29 @@ export class KVStore<
 				const senders = Math.min(width, requests.length - next);
 				const unprocessed: E[][] = [];
 				const errors: unknown[] = [];
+				let inFlight = 0;
+				let wait = false;
+				let probing = false;
 				const sendNext = async () => {
-					while (next < requests.length && unprocessed.length === 0 && errors.length === 0) {
+					while (next < requests.length && errors.length === 0) {
+						const throttled = unprocessed.length > 0;
+						if (throttled && (probing || inFlight === 0)) return;
+						if (throttled) probing = true;
 						const request = requests[next++];
+						let left: E[] = [];
+						inFlight++;
 						try {
-							const left = await attempt(request);
-							if (left.length > 0) unprocessed.push(left);
+							left = await attempt(request);
 						} catch (err: unknown) {
-							if (senders > 1 && isRetryable(err)) unprocessed.push(request);
+							if (senders > 1 && isRetryable(err)) left = request;
 							else errors.push(err);
+						}
+						inFlight--;
+						if (throttled) probing = false;
+						wait = left.length > 0;
+						if (left.length > 0) {
+							unprocessed.push(left);
+							return;
 						}
 					}
 				};
@@ -883,15 +899,17 @@ export class KVStore<
 				if (unprocessed.length === 0) continue;
 
 				for (const entries of unprocessed) {
+					const retries: number | undefined = await this.retryUnprocessed(entries, wait, attempt);
 					// Once the call is sure to fail, more retries would only take throughput from other callers.
-					if (!(await this.retryUnprocessed(entries, attempt))) {
+					if (retries === undefined) {
 						throw blocksError(
 							KVStoreErrors.BatchIncomplete,
 							KVStoreMessages.batchIncomplete(operation, unconfirmed, MAX_BATCH_ATTEMPTS),
 						);
 					}
+					wait = retries > 1;
 				}
-				width = Math.max(1, Math.floor(width / 2));
+				width = width > 2 ? 2 : 1;
 			}
 		}
 	}
@@ -903,16 +921,23 @@ export class KVStore<
 	 * response cap, so the caller must retry the entries that are left.
 	 *
 	 * @param initial Entries that the first attempt left unprocessed.
+	 * @param wait Whether to wait before the first retry. The other retries always wait.
 	 * @param send Performs one batch call and returns the entries DynamoDB did not
 	 *   process.
-	 * @returns Whether DynamoDB processed every entry within MAX_BATCH_ATTEMPTS.
+	 * @returns The number of retries, or undefined when entries are still unprocessed
+	 *   after MAX_BATCH_ATTEMPTS.
 	 */
-	private async retryUnprocessed<E>(initial: E[], send: (pending: E[]) => Promise<E[]>): Promise<boolean> {
+	private async retryUnprocessed<E>(
+		initial: E[],
+		wait: boolean,
+		send: (pending: E[]) => Promise<E[]>,
+	): Promise<number | undefined> {
 		let pending = initial;
-		for (let attempt = 1; attempt < MAX_BATCH_ATTEMPTS && pending.length > 0; attempt++) {
-			await this.backoff(attempt);
+		for (let attempt = 1; attempt < MAX_BATCH_ATTEMPTS; attempt++) {
+			if (wait || attempt > 1) await this.backoff(attempt);
 			pending = await send(pending);
+			if (pending.length === 0) return attempt;
 		}
-		return pending.length === 0;
+		return undefined;
 	}
 }

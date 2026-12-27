@@ -790,7 +790,7 @@ describe('AWS batch calls send their requests in parallel', () => {
 		assert.deepEqual(trips, [2, 2], 'the request that repeats a key waits, and the one after it does not');
 	});
 
-	test('a throttled batch retries one request at a time, then goes on with half the requests in flight', async () => {
+	test('a throttled batch retries one request at a time, then goes on with two requests in flight', async () => {
 		const written = new Set<string>();
 		const { store, trips } = roundTripStore((c, index) => {
 			const { table, requests } = batchOf(c);
@@ -801,9 +801,124 @@ describe('AWS batch calls send their requests in parallel', () => {
 				written.add(PutRequest.Item.id);
 			return { UnprocessedItems: { [table]: left } };
 		});
+		const waits: number[] = [];
+		store.backoff = async (attempt: number) => void waits.push(attempt);
 		await store.putBatch(entries(32 * 25));
-		assert.deepEqual(trips, [16, ...Array(16).fill(1), 8, 8]);
+		assert.deepEqual(trips, [16, ...Array(16).fill(1), ...Array(8).fill(2)]);
 		assert.equal(written.size, 32 * 25);
+		assert.deepEqual(waits, [1], 'a retry does not wait when the retry before it completed at once');
+	});
+
+	test('a batch throttled twice goes on with one request in flight', async () => {
+		const { store, trips } = roundTripStore((c, index) => {
+			const { table, requests } = batchOf(c);
+			return {
+				UnprocessedItems: { [table]: index < 16 || index === 32 || index === 33 ? requests.slice(10) : [] },
+			};
+		});
+		await store.putBatch(entries(22 * 25));
+		assert.deepEqual(trips, [16, ...Array(16).fill(1), 2, 1, 1, 1, 1, 1, 1]);
+	});
+
+	test('a retry waits again after a request that needed more than one', async () => {
+		const attempts = new Map<string, number>();
+		const { store } = roundTripStore((c) => {
+			const { table, requests } = batchOf(c);
+			const { id } = requests[0].DeleteRequest.Key;
+			const attempt = (attempts.get(id) ?? 0) + 1;
+			attempts.set(id, attempt);
+			// The last request is retried first, and needs two retries.
+			return { UnprocessedItems: { [table]: attempt < (id === 'k75' ? 3 : 2) ? requests : [] } };
+		});
+		const waits: number[] = [];
+		store.backoff = async (attempt: number) => void waits.push(attempt);
+		await store.deleteBatch(keys(4 * 25));
+		assert.deepEqual(waits, [1, 2, 1]);
+	});
+
+	/** A store whose requests stay in flight until the test answers them, by position in the order they were sent. */
+	function heldStore() {
+		const held: { command: any; resolve: (out: object) => void; reject: (err: unknown) => void }[] = [];
+		const { store } = awsStore('t', options, (command) => {
+			return new Promise((resolve, reject) => held.push({ command, resolve, reject }));
+		});
+		store.backoff = async () => {};
+		const settle = () => new Promise((resolve) => setImmediate(resolve));
+		return {
+			store,
+			held,
+			complete: (i: number) => {
+				held[i].resolve({});
+				return settle();
+			},
+			throttle: (i: number) => {
+				const { table, requests } = batchOf(held[i].command);
+				held[i].resolve({ UnprocessedItems: { [table]: requests } });
+				return settle();
+			},
+			fail: (i: number, err: unknown) => {
+				held[i].reject(err);
+				return settle();
+			},
+			settle,
+		};
+	}
+
+	test('while throttled requests are in flight, one new request at a time follows each complete one', async () => {
+		const { store, held, complete, throttle, settle } = heldStore();
+		const call = store.putBatch(entries(24 * 25));
+		await settle();
+		assert.equal(held.length, 16);
+		await throttle(1);
+		assert.equal(held.length, 16, 'nothing starts after a throttled request');
+		await complete(2);
+		assert.equal(held.length, 17);
+		await complete(3);
+		assert.equal(held.length, 17, 'one at a time');
+		await complete(16);
+		assert.equal(held.length, 18);
+		await throttle(17);
+		assert.equal(held.length, 18, 'a throttled request stops it');
+		for (let i = 4; i < 16; i++) await complete(i);
+		assert.equal(held.length, 19);
+		await complete(0);
+		await complete(18);
+		assert.equal(
+			held.length,
+			20,
+			'the last answer ends the phase, and the first of the two leftovers is sent again',
+		);
+		assert.deepEqual(batchOf(held[19].command).requests, batchOf(held[1].command).requests);
+		for (let i = 19; i < held.length; i++) await complete(i);
+		await call;
+		assert.equal(held.length, 26);
+	});
+
+	test('no new request starts after an error that no retry can fix', async () => {
+		for (const throttled of [false, true]) {
+			const { store, held, complete, throttle, fail, settle } = heldStore();
+			const call = assert.rejects(store.putBatch(entries(40 * 25)), { name: 'AccessDeniedException' });
+			await settle();
+			if (throttled) await throttle(0);
+			else await complete(0);
+			await complete(1);
+			const started = held.length;
+			await fail(started - 1, sentError('AccessDeniedException', 400));
+			for (let i = 2; i < started - 1; i++) await complete(i);
+			await call;
+			await settle();
+			assert.equal(held.length, started);
+		}
+	});
+
+	test('no new request starts after the call gave up', async () => {
+		const { store, held, throttle, settle } = heldStore();
+		const call = rejects(store.putBatch(entries(40 * 25)), KVStoreErrors.BatchIncomplete);
+		await settle();
+		for (let i = 0; i < 20; i++) await throttle(i);
+		await call;
+		await settle();
+		assert.equal(held.length, 20, '16 requests, and 4 retries of one of them');
 	});
 
 	test('a throttling error of a single request reaches the caller', async () => {
@@ -821,7 +936,7 @@ describe('AWS batch calls send their requests in parallel', () => {
 			return index % 2 === 0 ? {} : sentError('InternalServerError', 500);
 		});
 		await assert.rejects(store.putBatch(entries(1000)), { name: 'TimeoutError' });
-		assert.deepEqual(trips, [16, 1]);
+		assert.deepEqual(trips, [16, 1, 1], '16 requests, a new one beside them, and the one sent again');
 		assert.equal(answered, sent.length, 'the call waits for every request in flight');
 	});
 
@@ -830,7 +945,8 @@ describe('AWS batch calls send their requests in parallel', () => {
 			index < 16 && index % 2 === 1 ? sentError('TimeoutError') : {},
 		);
 		await store.putBatch(entries(32 * 25));
-		assert.deepEqual(trips, [16, ...Array(8).fill(1), 8, 8]);
+		// One new request beside the failed ones, 8 requests again, and the last 15 two at a time.
+		assert.deepEqual(trips, [16, 1, ...Array(8).fill(1), ...Array(7).fill(2), 1]);
 	});
 
 	test('a batch gives up when one request stays unprocessed, and the error counts all entries not confirmed', async () => {
