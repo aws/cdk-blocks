@@ -358,15 +358,186 @@ describe('Lambda bundle: a block value used by the handler file', () => {
 	}
 });
 
-/** Built files that act when imported and are not in `sideEffects`, with the reason. A stale entry fails the test. */
-const NOT_LISTED: Record<string, string> = {
-	'bb-auth/dist/index.aws.js': 'registers the layer of its own `Auth` class, which only a user of `Auth` needs',
-	'bb-auth/dist/idp-registration-lambda/index.js': 'the entry of its own Lambda; no module imports it',
-	'bb-auth/dist/immutability-guard-lambda/index.js': 'the entry of its own Lambda; no module imports it',
-	'bb-kv-store/dist/gsi-manager-lambda/index.js': 'the entry of its own Lambda; no module imports it',
-	'bb-realtime/dist/ws-server.js': 'configures its own exported event bus',
-	'bb-secret/dist/index.aws.js': 'adds `fromExisting` to its own `Secret` class',
+/**
+ * Callees that only create a value: they change nothing outside it and run no callback while the module loads.
+ * A global goes by its name, an import by `<specifier>#<export>`, and `()` stands for the result of a call.
+ */
+const PURE_CALLS = new Set([
+	'Object.entries',
+	'Object.fromEntries',
+	'Object.keys',
+	'Object.values',
+	'String.raw',
+	'Symbol',
+	'Symbol.for',
+	'new Map',
+	'new RegExp',
+	'new Set',
+	'new TextEncoder',
+	'new WeakMap',
+	'new WeakSet',
+	'new events#EventEmitter',
+	'new node:async_hooks#AsyncLocalStorage',
+	'node:crypto#randomBytes',
+	'node:crypto#randomBytes().toString',
+	'node:module#createRequire',
+	'node:path#dirname',
+	'node:path#join',
+	'node:url#fileURLToPath',
+	'new @aws-sdk/client-cloudformation#CloudFormationClient',
+	'new @aws-sdk/client-cognito-identity-provider#CognitoIdentityProviderClient',
+	'new @aws-sdk/client-dynamodb#DynamoDBClient',
+	'new @aws-sdk/client-ssm#SSMClient',
+	'aws-cdk-lib#Duration.seconds',
+	'defu#createDefu',
+	'ulid#monotonicFactory',
+	'zod#z.any',
+	'zod#z.any().optional',
+	'zod#z.array',
+	'zod#z.array().optional',
+	'zod#z.enum',
+	'zod#z.number',
+	'zod#z.object',
+	'zod#z.object().optional',
+	'zod#z.string',
+	'zod#z.string().default',
+	'zod#z.string().optional',
+	'zod#z.unknown',
+	'zod#z.unknown().optional',
+]);
+
+/** Built files that act when imported and are not in `sideEffects`: what they run, and why no other file needs it. */
+const NOT_LISTED: Record<string, { runs: string[]; why: string }> = {
+	'bb-auth/dist/cdk/immutability-guard-lambda.js': {
+		runs: ['#createGuardHandler'],
+		why: 'creates its own exported handler',
+	},
+	'bb-auth/dist/idp-registration-lambda.js': { runs: ['#createHandler'], why: 'creates its own exported handler' },
+	'bb-auth/dist/index.aws.js': {
+		runs: ['./auth-base.js#defineAuthLayer'],
+		why: 'registers the layer of its own `Auth` class, which only a user of `Auth` needs',
+	},
+	'bb-auth/dist/migrate/rules.js': {
+		runs: [
+			'#same',
+			'[].map',
+			'[].flatMap',
+			'Object.entries().filter',
+			'Object.entries().filter().map',
+			'#AUTH_COMMON_NAMES.has',
+		],
+		why: 'computes its own tables',
+	},
+	'bb-auth/dist/migrate/transform.js': { runs: ['Object.values().flatMap'], why: 'computes its own table' },
+	'bb-database/dist/engines/pg-engine.js': { runs: ['../errors.js#translated'], why: 'creates its own function' },
+	'bb-database/dist/engines/pglite-cluster.js': {
+		runs: ['../constants.js#quoteIdent', '../errors.js#translated'],
+		why: 'creates its own SQL string and function',
+	},
+	'bb-realtime/dist/ws-server.js': {
+		runs: ['#localRealtimeBus.setMaxListeners'],
+		why: 'configures its own exported event bus',
+	},
+	'bb-secret/dist/index.aws.js': {
+		runs: ['Object.assign'],
+		why: 'adds `fromExisting` to its own `Secret` class',
+	},
 };
+
+/** Bundles that are the entry of their own Lambda; no module imports them. */
+const LAMBDA_ENTRIES = new Set([
+	'bb-auth/dist/idp-registration-lambda/index.js',
+	'bb-auth/dist/immutability-guard-lambda/index.js',
+	'bb-kv-store/dist/gsi-manager-lambda/index.js',
+]);
+
+/** The names that `source` binds at top level: an import as `<specifier>#<export>`, a declaration as `#<name>`. */
+function bindingsOf(source: ts.SourceFile): Map<string, string> {
+	const bindings = new Map<string, string>();
+	const declare = (node: ts.Node): void => {
+		if (ts.isIdentifier(node)) bindings.set(node.text, `#${node.text}`);
+		else ts.forEachChild(node, declare);
+	};
+	for (const statement of source.statements) {
+		if (ts.isVariableStatement(statement)) {
+			for (const { name } of statement.declarationList.declarations) declare(name);
+		} else if (ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement)) {
+			if (statement.name) declare(statement.name);
+		} else if (ts.isImportDeclaration(statement) && statement.importClause) {
+			const from = (statement.moduleSpecifier as ts.StringLiteral).text;
+			const { name, namedBindings } = statement.importClause;
+			if (name) bindings.set(name.text, `${from}#default`);
+			if (namedBindings && ts.isNamespaceImport(namedBindings))
+				bindings.set(namedBindings.name.text, `${from}#*`);
+			else if (namedBindings) {
+				for (const e of namedBindings.elements)
+					bindings.set(e.name.text, `${from}#${(e.propertyName ?? e.name).text}`);
+			}
+		}
+	}
+	return bindings;
+}
+
+const isAssignment = (kind: ts.SyntaxKind): boolean =>
+	kind >= ts.SyntaxKind.FirstAssignment && kind <= ts.SyntaxKind.LastAssignment;
+
+/** Everything `source` runs when it is imported that is not in PURE_CALLS, with its line. */
+function effectsOf(source: ts.SourceFile): { what: string; line: number }[] {
+	const bindings = bindingsOf(source);
+	const effects: { what: string; line: number }[] = [];
+	const textOf = (node: ts.Node): string => node.getText(source).replace(/\s+/g, ' ').slice(0, 60);
+	const report = (node: ts.Node, what = textOf(node)): void => {
+		effects.push({ what, line: source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1 });
+	};
+	const nameOf = (node: ts.Expression): string => {
+		if (ts.isIdentifier(node)) return bindings.get(node.text) ?? node.text;
+		if (ts.isPropertyAccessExpression(node))
+			return `${nameOf(node.expression)}.${node.name.text}`.replace('#*.', '#');
+		if (ts.isCallExpression(node)) return `${nameOf(node.expression)}()`;
+		if (ts.isArrayLiteralExpression(node)) return '[]';
+		return textOf(node);
+	};
+	const call = (node: ts.Node, name: string, args: readonly ts.Expression[] = []): void => {
+		if (PURE_CALLS.has(name)) return;
+		report(node, name);
+		// An impure callee may run the functions it is given.
+		for (const arg of args) if (ts.isArrowFunction(arg) || ts.isFunctionExpression(arg)) visit(arg.body);
+	};
+	const visit = (node: ts.Node): void => {
+		if (ts.isFunctionLike(node)) {
+			if (node.name) visit(node.name);
+			return;
+		}
+		if (
+			ts.isPropertyDeclaration(node) &&
+			!ts.getModifiers(node)?.some((m) => m.kind === ts.SyntaxKind.StaticKeyword)
+		) {
+			visit(node.name);
+			return;
+		}
+		if (ts.isImportDeclaration(node)) {
+			if (!node.importClause) report(node);
+			return;
+		}
+		if (ts.isCallExpression(node)) call(node, nameOf(node.expression), node.arguments);
+		else if (ts.isNewExpression(node)) call(node, `new ${nameOf(node.expression)}`, node.arguments);
+		else if (ts.isTaggedTemplateExpression(node)) call(node, nameOf(node.tag));
+		else if (
+			ts.isAwaitExpression(node) ||
+			ts.isDeleteExpression(node) ||
+			ts.isThrowStatement(node) ||
+			ts.isPostfixUnaryExpression(node) ||
+			(ts.isPrefixUnaryExpression(node) &&
+				(node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken)) ||
+			(ts.isBinaryExpression(node) && isAssignment(node.operatorToken.kind))
+		) {
+			report(node);
+		}
+		ts.forEachChild(node, visit);
+	};
+	visit(source);
+	return effects;
+}
 
 describe('sideEffects lists', () => {
 	const files = allBlocks.flatMap((name) => {
@@ -379,43 +550,45 @@ describe('sideEffects lists', () => {
 			.map((f) => join(dir, 'dist', f))
 			.map((path) => ({ path, name: relative(join(repoRoot, 'packages'), path), listed: listed.has(path) }));
 	});
-	const statementsOf = (path: string): readonly ts.Statement[] =>
-		ts.createSourceFile(path, readFileSync(path, 'utf-8'), ts.ScriptTarget.Latest, true).statements;
-
-	const isAssignment = (kind: ts.SyntaxKind): boolean =>
-		kind >= ts.SyntaxKind.FirstAssignment && kind <= ts.SyntaxKind.LastAssignment;
-
-	/** Whether `statement` calls or assigns something when its module is imported. */
-	function acts(statement: ts.Statement): boolean {
-		if (ts.isImportDeclaration(statement)) return !statement.importClause;
-		if (ts.isDeclarationStatement(statement) || ts.isVariableStatement(statement)) return false;
-		let found = false;
-		const visit = (node: ts.Node): void => {
-			if (ts.isFunctionLike(node)) return;
-			found ||=
-				ts.isCallExpression(node) ||
-				ts.isAwaitExpression(node) ||
-				(ts.isBinaryExpression(node) && isAssignment(node.operatorToken.kind));
-			ts.forEachChild(node, visit);
-		};
-		visit(statement);
-		return found;
-	}
+	const unlisted = files
+		.filter((f) => !f.listed)
+		.map(({ path, name }) => ({
+			name,
+			source: ts.createSourceFile(path, readFileSync(path, 'utf-8'), ts.ScriptTarget.Latest, true),
+		}));
 
 	test('every built file that acts when imported is listed', () => {
 		assert.ok(files.length >= 300, `expected the built files of every block, found ${files.length}`);
-		const unlisted = files.filter((f) => !f.listed && statementsOf(f.path).some(acts)).map((f) => f.name);
+		const unexplained: string[] = [];
+		const stale = new Set(LAMBDA_ENTRIES);
+		for (const [name, { runs }] of Object.entries(NOT_LISTED))
+			for (const what of runs) stale.add(`${name} ${what}`);
+		for (const { name, source } of unlisted) {
+			if (LAMBDA_ENTRIES.has(name)) {
+				stale.delete(name);
+				continue;
+			}
+			for (const { what, line } of effectsOf(source)) {
+				if (NOT_LISTED[name]?.runs.includes(what)) stale.delete(`${name} ${what}`);
+				else unexplained.push(`${name}:${line} ${what}`);
+			}
+		}
 		assert.deepStrictEqual(
-			unlisted.sort(),
-			Object.keys(NOT_LISTED).sort(),
-			'a bundler drops the import of an unlisted file: add it to `sideEffects` in the package.json of its block, or to NOT_LISTED with the reason',
+			unexplained,
+			[],
+			`These run when their file is imported, but a bundler drops the import of an unlisted file without an error:
+  ${unexplained.join('\n  ')}
+If anything outside the file can see the effect, add the file to \`sideEffects\` in the package.json of its block.
+If the call only creates a value, add it to PURE_CALLS in bundle-side-effects.test.ts.
+If only this file sees the effect, add it to NOT_LISTED there, with the reason.`,
 		);
+		assert.deepStrictEqual([...stale], [], 'these exceptions match nothing: remove them');
 	});
 
 	test('no unlisted file uses `export *`', () => {
 		// esbuild can skip initializing the module behind it (see the bb-database test above).
-		const stars = files.filter(
-			(f) => !f.listed && statementsOf(f.path).some((s) => ts.isExportDeclaration(s) && !s.exportClause),
+		const stars = unlisted.filter(({ source }) =>
+			source.statements.some((s) => ts.isExportDeclaration(s) && !s.exportClause),
 		);
 		assert.deepStrictEqual(
 			stars.map((f) => f.name),
