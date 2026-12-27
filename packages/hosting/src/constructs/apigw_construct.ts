@@ -55,6 +55,7 @@ import {
   DEFAULT_API_PATHS,
   globToProxyPath,
   hasInnerWildcard,
+  withExactImagePath,
 } from './apigw_routes.js';
 import { assetProxyEnvironment } from './asset_proxy_core.js';
 import { DEFAULT_NODE_RUNTIME } from './node_runtime.js';
@@ -287,7 +288,7 @@ export class ApiGatewayConstruct extends Construct {
       seen.add(path);
       this.api.addRoutes({ path, methods: [HttpMethod.ANY], integration: assetIntegration });
     }
-    for (const entry of plan.routes.entries) {
+    for (const entry of plan.routes.entries.map(withExactImagePath)) {
       // A wildcard inside a segment (`/*.js`) has no route form: the default serves it.
       if (hasInnerWildcard(entry.pattern)) {
         // `/_next/image*` with no image function: its endpoint is already

@@ -75,6 +75,7 @@ import {
 	DEFAULT_API_PATHS,
 	globToProxyPath,
 	hasInnerWildcard,
+	withExactImagePath,
 } from './apigw_routes.js';
 import { warnInexpressibleRoutes, warnUnroutedRedirects } from './apigw_construct.js';
 import { assetProxyEnvironment } from './asset_proxy_core.js';
@@ -283,7 +284,7 @@ export class ApiGatewayRestConstruct extends Construct {
 			this.api.root.resourceForPath(path).addMethod('ANY', assetIntegration);
 		}
 		const inexpressible: string[] = [];
-		for (const entry of plan.routes.entries) {
+		for (const entry of plan.routes.entries.map(withExactImagePath)) {
 			// A wildcard inside a segment (`/*.js`) has no resource form: the default serves it.
 			if (hasInnerWildcard(entry.pattern)) {
 				inexpressible.push(entry.pattern);

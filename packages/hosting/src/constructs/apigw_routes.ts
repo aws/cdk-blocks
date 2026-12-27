@@ -11,6 +11,7 @@
 import { Annotations, Fn } from 'aws-cdk-lib';
 import type { IConstruct } from 'constructs';
 import { HostingError } from '../hosting_error.js';
+import type { RouteEntry } from '../plan/types.js';
 
 /**
  * Convert a route-table glob pattern to an API Gateway proxy path, or `null` for
@@ -70,6 +71,16 @@ export const hasInnerWildcard = (pattern: string): boolean => {
 	const body = pattern.endsWith('/*') ? pattern.slice(0, -2) : pattern;
 	return body.includes('*');
 };
+
+/**
+ * An image function's `/_next/image*` entry (OpenNext's pattern for the Next.js
+ * image endpoint) as the exact path `/_next/image`: the endpoint is one path,
+ * its parameters are in the query string. Any other entry is unchanged.
+ */
+export const withExactImagePath = (entry: RouteEntry): RouteEntry =>
+	entry.kind === 'image' && entry.pattern.endsWith('/_next/image*')
+		? { ...entry, pattern: entry.pattern.slice(0, -1) }
+		: entry;
 
 /**
  * One backend API path as API Gateway routes: each route path, and the

@@ -627,7 +627,9 @@ still reaches the backend at its public endpoint.
 route with a wildcard inside a segment (`/files*`) has no API Gateway form and
 fails synth (`UnsupportedRoutePatternError`); a route-table pattern of that
 shape is served by the default integration, with a synth warning
-(`@aws-cdk-blocks/hosting:RouteNotExpressible`). A REST API allows 300 resources
+(`@aws-cdk-blocks/hosting:RouteNotExpressible`). The Next.js image endpoint
+(`/_next/image*` in the build output) is routed to the image function as the
+exact path `/_next/image`. A REST API allows 300 resources
 by default (every path segment is one); synth warns above that.
 Each function gets one API-scoped invoke permission, not one per route, so
 adding routes doesn't fill Lambda's 20 KB resource policy.
