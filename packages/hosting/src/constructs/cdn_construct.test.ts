@@ -2451,7 +2451,7 @@ void describe('CdnConstruct', () => {
           DistributionConfig: {
             Origins: {
               Id: string;
-              CustomOriginConfig?: unknown;
+              CustomOriginConfig?: { OriginKeepaliveTimeout?: number };
               OriginCustomHeaders?: { HeaderName: string }[];
             }[];
           };
@@ -2467,6 +2467,7 @@ void describe('CdnConstruct', () => {
         img!.CustomOriginConfig,
         'image origin must be a custom (HTTP) origin → the shared API GW',
       );
+      assert.equal(img!.CustomOriginConfig!.OriginKeepaliveTimeout, 60);
       assert.ok(
         (img!.OriginCustomHeaders ?? []).some((h) => h.HeaderName === 'Referer'),
         'image origin must carry the origin-verify Referer header',

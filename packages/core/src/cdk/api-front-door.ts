@@ -63,6 +63,20 @@ const FRONT_DOOR_ID = 'ApiFrontDoor';
 const API_FRONT_DOOR_TIERS: readonly ApiFrontDoorTier[] = ['apigateway', 'cloudfront'];
 
 /**
+ * How long CloudFront keeps an idle connection to a REGIONAL gateway open for the
+ * next request (its default is 5 s). It must stay below API Gateway's own idle
+ * connection timeout (310 s, fixed), or CloudFront can send a request on a
+ * connection the gateway is closing, and it does not retry every method. 60 s is
+ * the highest value the oldest supported aws-cdk-lib documents without a quota
+ * increase.
+ *
+ * An edge-optimized gateway keeps the 5 s default: the connection ends at an
+ * AWS-managed CloudFront location near the edge, whose idle timeout is not
+ * documented, and a new one costs little.
+ */
+const REGIONAL_GATEWAY_ORIGIN_KEEPALIVE = cdk.Duration.seconds(60);
+
+/**
  * CloudFront behavior settings for API traffic.
  *
  * No caching, and forward everything except `Host` — an API response is
@@ -185,13 +199,24 @@ export interface ApiFrontDoorOwner {
  * gateway. The URL is a CloudFormation token, so host and stage are sliced out
  * in-template via `Fn::Split` rather than in JS — string methods here would
  * operate on the unresolved placeholder text.
+ *
+ * @param options.regional whether the gateway is a `REGIONAL` endpoint (the
+ *   `cloudfront` tier), which gets a longer origin keep-alive
  */
-export function httpOriginFromEndpoint(gatewayUrl: string, customHeaders?: Record<string, string>): IOrigin {
+export function httpOriginFromEndpoint(
+	gatewayUrl: string,
+	options: { customHeaders?: Record<string, string>; regional?: boolean } = {},
+): IOrigin {
+	const { customHeaders, regional } = options;
 	const baseUrl = cdk.Fn.select(0, cdk.Fn.split(BLOCKS_RPC_PREFIX, gatewayUrl));
 	const withoutScheme = cdk.Fn.select(1, cdk.Fn.split('https://', baseUrl));
 	const hostname = cdk.Fn.select(0, cdk.Fn.split('/', withoutScheme));
 	const stage = cdk.Fn.select(1, cdk.Fn.split('/', withoutScheme));
-	return new HttpOrigin(hostname, { originPath: `/${stage}`, ...(customHeaders ? { customHeaders } : {}) });
+	return new HttpOrigin(hostname, {
+		originPath: `/${stage}`,
+		...(regional ? { keepaliveTimeout: REGIONAL_GATEWAY_ORIGIN_KEEPALIVE } : {}),
+		...(customHeaders ? { customHeaders } : {}),
+	});
 }
 
 /**
@@ -351,7 +376,7 @@ class ApiFrontDoorAspect implements cdk.IAspect {
 		// the default behavior.
 		if (!this.gatewayUrl) return;
 
-		const origin = httpOriginFromEndpoint(this.gatewayUrl);
+		const origin = httpOriginFromEndpoint(this.gatewayUrl, { regional: true });
 		// Security headers for the API responses. Use the AWS-managed
 		// `SECURITY_HEADERS` policy (HSTS, X-Content-Type-Options, X-Frame-Options,
 		// X-XSS-Protection, Referrer-Policy): without it the API responses reach the

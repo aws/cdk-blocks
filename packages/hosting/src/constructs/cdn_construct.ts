@@ -61,6 +61,7 @@ import type { DeployManifest } from '../manifest/types.js';
 import { ERROR_PAGE_KEY, NOT_FOUND_PAGE_KEY } from '../defaults.js';
 import { DEFAULT_NOT_FOUND_PAGE_HTML, needsDefaultNotFoundPage } from './default_not_found.js';
 import { customErrorResponses, withServerErrorsNotCached } from './error_responses.js';
+import { REST_API_ORIGIN_KEEPALIVE } from './origin_keepalive.js';
 import { assertCacheGuardIgnoredCookies } from './ssr_cache_guard.js';
 import type { SkewProtectionConfig } from './skew_protection.js';
 import { QuotaBudget, type QuotaOverrides } from './quota_budget.js';
@@ -655,6 +656,7 @@ export class CdnConstruct extends Construct {
         new HttpOrigin(apiHostname, {
           originPath: `/${restApi.deploymentStage.stageName}`,
           customHeaders: verifyHeaders(ssrVerify),
+          keepaliveTimeout: REST_API_ORIGIN_KEEPALIVE,
         }),
       );
     }
@@ -736,6 +738,7 @@ export class CdnConstruct extends Construct {
         new HttpOrigin(Fn.select(2, Fn.split('/', ipxApi.url)), {
           originPath: `/${ipxApi.deploymentStage.stageName}`,
           customHeaders: verifyHeaders(ipxVerify),
+          keepaliveTimeout: REST_API_ORIGIN_KEEPALIVE,
         }),
       );
     }

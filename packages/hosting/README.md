@@ -1188,11 +1188,12 @@ Reservations aren't applied to:
 
 ### The server origin's REST API (`compute.type: 'lambda'`)
 
-CloudFront reaches the SSR Lambda through a regional API Gateway REST API. Its
-`execute-api` URL is public, so the API is locked to the distribution. A Nuxt
-IPX image optimizer gets a REST API of its own with either compute type, so
-with `compute.type: 'web-function'` everything below, including the
-`serverOrigin` settings, applies to that image REST API.
+CloudFront reaches the SSR Lambda through a regional API Gateway REST API, and
+keeps an idle connection to it for 60 seconds. Its `execute-api` URL is public,
+so the API is locked to the distribution. A Nuxt IPX image optimizer gets a
+REST API of its own with either compute type, so with `compute.type:
+'web-function'` everything below, including the `serverOrigin` settings,
+applies to that image REST API.
 
 The REST API invokes the server the way it was built:
 

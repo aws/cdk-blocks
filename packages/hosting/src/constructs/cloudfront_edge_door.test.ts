@@ -99,11 +99,12 @@ describe('cloudFrontEdgeDoor — edge → router hop follows the router listener
       listenerPort(t);
       const dist = Object.values(t.findResources('AWS::CloudFront::Distribution'))[0];
       const origins = dist.Properties.DistributionConfig.Origins as Array<{
-        CustomOriginConfig?: { OriginProtocolPolicy: string };
+        CustomOriginConfig?: { OriginProtocolPolicy: string; OriginKeepaliveTimeout?: number };
       }>;
       const router = origins.find((o) => o.CustomOriginConfig);
       assert.ok(router, 'the public ALB is a custom origin');
       assert.equal(router.CustomOriginConfig?.OriginProtocolPolicy, https ? 'https-only' : 'http-only');
+      assert.equal(router.CustomOriginConfig?.OriginKeepaliveTimeout, 50, 'below the ALB idle timeout (60 s)');
       // The ALB admits the CloudFront origin-facing prefix list on the listener's port only.
       const sg = Object.values(t.findResources('AWS::EC2::SecurityGroupIngress'))
         .map((r) => r.Properties as { SourcePrefixListId?: unknown; FromPort: number; ToPort: number })
