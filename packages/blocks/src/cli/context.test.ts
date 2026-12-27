@@ -491,7 +491,7 @@ setInterval(() => {}, 1000);
 		const entry = ['--input-type=module', '-e', `import ${JSON.stringify(new URL('./run.js', import.meta.url).href)}`, '--'];
 		const cli = spawn(process.execPath, [...entry, 'dev'], {
 			cwd: root,
-			env: { ...process.env, NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --require=${recorder}` },
+			env: { ...process.env, NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --require=${JSON.stringify(recorder)}` },
 			detached: true,
 			stdio: ['ignore', 'pipe', 'pipe'],
 		});
