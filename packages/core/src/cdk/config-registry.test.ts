@@ -17,7 +17,13 @@ import type { IWidget } from 'aws-cdk-lib/aws-cloudwatch';
 import { Construct } from 'constructs';
 import { type BlocksDefaults, BlocksPresets } from './blocks-defaults.js';
 import { ComputeBase } from './compute/compute.js';
-import { finalizeConfigRegistry, getConfigLocation, getRegisteredConfigValue, registerConfig } from './config-registry.js';
+import {
+	finalizeConfigRegistry,
+	getConfigRevision,
+	getConfigLocation,
+	getRegisteredConfigValue,
+	registerConfig,
+} from './config-registry.js';
 import { DEFAULT_NODE_RUNTIME } from './node-version.js';
 
 // getConfigLocation reads globalThis.CURRENT_BLOCKS_STACK to place the bucket under the owning
@@ -400,4 +406,19 @@ test('getRegisteredConfigValue reads a registered value, read-only, and sees lat
 	// Reading a missing key creates no entry and no resources.
 	assert.strictEqual(getRegisteredConfigValue(stack, 'MISSING'), undefined);
 	assert.strictEqual(Object.keys(Template.fromStack(stack).toJSON().Resources ?? {}).length, 0);
+});
+
+test('getConfigRevision is an opaque hash that changes with any entry, late ones included', () => {
+	const revisionOf = (late: string) => {
+		const { stack } = stackWithCompute(`ConfigRevision${late}`);
+		registerConfig(stack, 'BLOCKS_SOMETHING', 'value');
+		const revision = getConfigRevision(stack);
+		registerConfig(stack, 'APP_LATE_SETTING', late);
+		return stack.resolve(revision) as string;
+	};
+	const first = revisionOf('one');
+	assert.match(first, /^[0-9a-f]{16}$/);
+	assert.ok(!first.includes('value'), 'carries no config value');
+	assert.strictEqual(revisionOf('one'), first, 'the same config gives the same revision');
+	assert.notStrictEqual(revisionOf('two'), first, 'a changed late entry changes it');
 });
