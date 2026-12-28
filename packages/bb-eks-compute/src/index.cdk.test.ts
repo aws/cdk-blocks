@@ -95,7 +95,7 @@ describe('EksCompute — Auto Mode cluster in the backend VPC', () => {
 		const first = new EksCompute(stack as never, 'worker', { cpu: 1, memoryMiB: 2048 });
 		const second = new EksCompute(stack as never, 'reports');
 		assert.ok(EksCompute.isEksCompute(first));
-		assert.strictEqual(first.type, 'container');
+		assert.strictEqual(first.type, 'kubernetes');
 		assert.strictEqual(first.vcpu, 1);
 		assert.strictEqual(first.cluster, second.cluster);
 
@@ -750,8 +750,8 @@ describe('EksCompute — Auto Mode cluster in the backend VPC', () => {
 
 	test('rejects pod sizes Kubernetes would refuse', async () => {
 		const stack = await makeStack('EksSizing');
-		assert.throws(() => new EksCompute(stack as never, 'zero', { cpu: 0 }), /cpu must be a number above 0/);
-		assert.throws(() => new EksCompute(stack as never, 'mem', { memoryMiB: 1.5 }), /memoryMiB must be an integer/);
+		assert.throws(() => new EksCompute(stack as never, 'zero', { cpu: 0 }), /cpu \(size.vcpu\) must be a number of 0.001 or more/);
+		assert.throws(() => new EksCompute(stack as never, 'mem', { memoryMiB: 1.5 }), /memoryMiB \(size.memory\) must be an integer/);
 		assert.throws(() => new EksCompute(stack as never, 'rep', { replicas: -1 }), /replicas must be an integer/);
 	});
 });

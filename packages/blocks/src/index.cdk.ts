@@ -100,6 +100,8 @@ export type {
 	ContainerComputeOptions,
 	ContainerScaling,
 	ContainerSize,
+	KubernetesComputeOptions,
+	KubernetesSize,
 	ScalingSignal,
 	ServerlessComputeOptions,
 } from '@aws-cdk-blocks/core';

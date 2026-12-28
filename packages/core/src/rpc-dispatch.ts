@@ -182,7 +182,8 @@ export function rpcPathComputeType(backend: unknown, pathname: string): ComputeT
     return 'serverless';
   }
   const type = typeof compute === 'object' && compute !== null ? Reflect.get(compute, 'type') : undefined;
-  return type === 'container' ? 'container' : 'serverless';
+  // A long-running compute (a container or Kubernetes pods) takes the larger body limit.
+  return type === 'container' || type === 'kubernetes' ? type : 'serverless';
 }
 
 /**

@@ -44,10 +44,10 @@ export interface ScopeOptions {
    * scope that sets `compute`, then the app's default compute.
    *
    * What follows it:
-   * - `AsyncJob` and `CronJob`: a serverless or container compute.
-   * - `ApiNamespace`: a serverless or container compute. A container serves
-   *   it through its load balancer, so it needs at least one running task
-   *   (`scaling.minInstances: 0` fails synth).
+   * - `AsyncJob` and `CronJob`: a serverless, container or kubernetes compute.
+   * - `ApiNamespace`: a serverless, container or kubernetes compute. A container
+   *   or kubernetes compute serves it through its load balancer, so it needs at
+   *   least one running task or pod (`scaling.minInstances: 0` fails synth).
    * - `Realtime` and `RawRoute` always run on the default compute, inside such
    *   a scope too.
    *

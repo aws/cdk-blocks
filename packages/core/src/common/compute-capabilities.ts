@@ -16,14 +16,15 @@
  *
  * - `serverless` — pay-as-you-go, per-request, short-lived (Lambda today).
  * - `container` — a long-running / long-lived process (Fargate today).
+ * - `kubernetes` — long-running pods on a Kubernetes cluster CDK Blocks creates
+ *   (Amazon EKS Auto Mode today).
  *
- * `vm` (an instance you manage) and `kubernetes` (container orchestration) are
- * reserved for future release.
+ * `vm` (an instance you manage) is reserved for a future release.
  *
  * NOTE: these names are provisional; a forward-compatible naming axis across all
  * types is still being settled (see the design doc).
  */
-export type ComputeType = 'serverless' | 'container';
+export type ComputeType = 'serverless' | 'container' | 'kubernetes';
 
 /** AWS Lambda's maximum function timeout (15 minutes), in seconds. */
 export const LAMBDA_MAX_TIMEOUT_SECONDS = 900;
@@ -190,7 +191,48 @@ export interface ContainerComputeOptions {
  */
 export type ComputeOptions =
 	| ({ type: 'serverless' } & ServerlessComputeOptions)
-	| ({ type: 'container' } & ContainerComputeOptions);
+	| ({ type: 'container' } & ContainerComputeOptions)
+	| ({ type: 'kubernetes' } & KubernetesComputeOptions);
+
+/**
+ * Pod size for a `kubernetes` compute: what each pod requests and is limited to.
+ * Kubernetes takes any amount, so unlike {@link ContainerSize} the values are not
+ * a fixed list.
+ */
+export interface KubernetesSize {
+	/** vCPUs per pod, for example `0.5`. At least `0.001` (one millicore, the smallest CPU amount Kubernetes takes). */
+	vcpu: number;
+	/** Memory per pod, in MB (MiB). A whole number of 1 or more. */
+	memory: number;
+}
+
+/**
+ * Options for a `kubernetes` compute: long-running pods on a Kubernetes cluster
+ * that CDK Blocks creates in the backend's VPC (Amazon EKS Auto Mode today).
+ * Works like a `container` compute: the same code delivery, the same scaling
+ * option, AsyncJob and CronJob drained by the pods, and API namespaces behind
+ * an internal load balancer.
+ *
+ * Deploying one needs the `@aws-cdk/lambda-layer-kubectl-v35` package installed
+ * in the app (the tool CDK applies Kubernetes manifests with); synth names it
+ * when it is missing.
+ */
+export interface KubernetesComputeOptions {
+	/** What each pod requests and is limited to. Defaults to 0.5 vCPU and 1024 MB. */
+	size?: KubernetesSize;
+	/**
+	 * Pod-count bounds and scaling strategy, with the same defaults and rules as a
+	 * `container` compute. Applied with KEDA, which CDK Blocks installs in the cluster.
+	 * Defaults to one pod.
+	 */
+	scaling?: ContainerScaling;
+	/**
+	 * The container image the pods run, used verbatim, as for a `container`
+	 * compute: it must provide a Node 24 runtime on `PATH`, and should be pinned by
+	 * digest. Defaults to the same digest-pinned stock Node 24 image.
+	 */
+	image?: string;
+}
 
 /**
  * Per-instance concurrency for a job on a container: `maxConcurrencyPerCPU`

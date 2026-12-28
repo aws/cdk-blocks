@@ -6,8 +6,9 @@ import type { ContainerScaling } from '@aws-cdk-blocks/core';
 /**
  * Options for constructing an internal `EksCompute`.
  *
- * An `EksCompute` is not part of the customer surface yet: nothing resolves to
- * it, and it is built only by direct construction (tests and the framework).
+ * Customers don't construct an `EksCompute`: `Compute({ type: 'kubernetes' })`
+ * (`@aws-cdk-blocks/bb-compute`) builds one from its `size`, `scaling` and
+ * `image` options.
  *
  * @internal
  */

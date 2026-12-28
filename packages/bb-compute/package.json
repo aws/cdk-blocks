@@ -6,7 +6,9 @@
     "compute",
     "serverless",
     "container",
-    "fargate"
+    "fargate",
+    "kubernetes",
+    "eks"
   ],
   "repository": {
     "type": "git",
@@ -51,7 +53,8 @@
   "dependencies": {
     "@aws-cdk-blocks/core": "^1.0.0",
     "@aws-cdk-blocks/bb-lambda-compute": "^1.0.0",
-    "@aws-cdk-blocks/bb-container-compute": "^1.0.0"
+    "@aws-cdk-blocks/bb-container-compute": "^1.0.0",
+    "@aws-cdk-blocks/bb-eks-compute": "^1.0.0"
   },
   "devDependencies": {
     "@types/node": "^20.0.0",

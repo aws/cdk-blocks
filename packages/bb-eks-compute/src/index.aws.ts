@@ -18,10 +18,10 @@ export type { EksComputeProps } from './types.js';
 
 export class EksCompute extends Scope {
 	/**
-	 * The compute type, as on the CDK `EksCompute`: a long-running container, so
-	 * local dev gives the namespaces on this compute the container request limit.
+	 * The compute type, as on the CDK `EksCompute`: long-running pods, so local dev
+	 * gives the namespaces on this compute the larger request limit.
 	 */
-	readonly type = 'container' as const;
+	readonly type = 'kubernetes' as const;
 
 	constructor(scope: ScopeParent, id: string, _options?: EksComputeProps) {
 		super(id, { parent: scope });

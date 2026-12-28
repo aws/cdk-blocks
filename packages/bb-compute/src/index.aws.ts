@@ -13,6 +13,7 @@ import { Scope } from '@aws-cdk-blocks/core';
 import type { ComputeBase, ComputeProvider } from '@aws-cdk-blocks/core/cdk/internal';
 import { LambdaCompute } from '@aws-cdk-blocks/bb-lambda-compute';
 import { ContainerCompute } from '@aws-cdk-blocks/bb-container-compute';
+import { EksCompute } from '@aws-cdk-blocks/bb-eks-compute';
 import type { ComputeProps } from './types.js';
 
 export type { ComputeProps } from './types.js';
@@ -25,7 +26,9 @@ export class Compute<K extends ComputeType = ComputeType> extends Scope implemen
 		this.#backing =
 			props.type === 'container'
 				? new ContainerCompute(this, 'backing')
-				: new LambdaCompute(this, 'backing');
+				: props.type === 'kubernetes'
+					? new EksCompute(this, 'backing')
+					: new LambdaCompute(this, 'backing');
 	}
 
 	resolve(): ComputeBase & { readonly type: K } {

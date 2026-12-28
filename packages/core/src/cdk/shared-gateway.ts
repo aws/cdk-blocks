@@ -245,7 +245,7 @@ export function createSharedGateway(scope: Construct, props: SharedGatewayProps)
 		if (!ingress) {
 			throw new Error(
 				`Compute '${compute.node.path}' hosts API namespaces (${exportNames.join(', ')}) but accepts no API traffic. ` +
-					'Give each one a serverless or container `compute`, or create it outside the scope that sets this compute.',
+					'Give each one a serverless, container or kubernetes `compute`, or create it outside the scope that sets this compute.',
 			);
 		}
 		for (const name of exportNames) {

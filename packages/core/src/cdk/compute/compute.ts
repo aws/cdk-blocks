@@ -22,9 +22,9 @@ import { registerCompute } from './compute-registry.js';
  * raw backing.
  *
  * The type parameter `K` carries the compute *kind* (`'serverless'` |
- * `'container'`) at the type level, so a workload's options can be
+ * `'container'` | `'kubernetes'`) at the type level, so a workload's options can be
  * **compute-conditional** — e.g. `AsyncJob` exposes `maxConcurrencyPerCPU` only
- * when `K` is `'container'`, making it a compile error on a serverless compute
+ * when `K` is `'container'` or `'kubernetes'`, making it a compile error on a serverless compute
  * rather than a silently-ignored property. Defaults to the full `ComputeType`
  * union when the kind isn't tracked.
  */
@@ -99,8 +99,8 @@ export type ComputeApiIngress =
  */
 export abstract class ComputeBase extends Scope implements ComputeProvider {
 	/**
-	 * The compute type — `'serverless'` (per-invocation function) or `'container'`
-	 * (long-running task). Set by the concrete subclass and read by delivery logic
+	 * The compute type — `'serverless'` (per-invocation function), `'container'`
+	 * (long-running task) or `'kubernetes'` (long-running pods). Set by the concrete subclass and read by delivery logic
 	 * that branches on the runtime model (e.g. AsyncJob wires a native SQS event
 	 * source on serverless but leaves a container to self-poll). Matches the
 	 * `type` discriminant customers state in `ComputeOptions`, so the name is

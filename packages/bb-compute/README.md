@@ -1,8 +1,8 @@
 # @aws-cdk-blocks/bb-compute
 
-The `Compute` Building Block selects where a workload runs: `type: 'serverless'` (AWS Lambda) or `type: 'container'` (AWS Fargate).
+The `Compute` Building Block selects where a workload runs: `type: 'serverless'` (AWS Lambda), `type: 'container'` (AWS Fargate) or `type: 'kubernetes'` (pods on Amazon EKS Auto Mode).
 
-**AWS services:** AWS Lambda for `type: 'serverless'`; Amazon ECS on AWS Fargate behind an internal Application Load Balancer for `type: 'container'`. The API Gateway in front belongs to the app's API, not to `Compute`.
+**AWS services:** AWS Lambda for `type: 'serverless'`; Amazon ECS on AWS Fargate behind an internal Application Load Balancer for `type: 'container'`; pods on an Amazon EKS Auto Mode cluster behind an internal Application Load Balancer for `type: 'kubernetes'`, with Amazon CloudWatch Container Insights for its logs and metrics. The API Gateway in front belongs to the app's API, not to `Compute`.
 
 **When to use:** A workload needs a runtime other than the app's default compute
 (serverless): a background job that runs longer than 15 minutes, needs more
@@ -31,6 +31,18 @@ const worker = new Compute(scope, 'worker', {
   size: { vcpu: 1, memory: 2048 },
   scaling: { minInstances: 1, maxInstances: 10 },
 });
+
+const pods = new Compute(scope, 'pods', {
+  type: 'kubernetes',
+  size: { vcpu: 1, memory: 2048 },
+});
+```
+
+A `kubernetes` compute needs one more package in the app (see
+[Kubernetes](#kubernetes)):
+
+```bash
+npm install --save-dev @aws-cdk/lambda-layer-kubectl-v35
 ```
 
 Hand a `Compute` to a workload that supports it:
@@ -45,10 +57,10 @@ new CronJob(scope, 'nightly', { compute: api, schedule: 'cron(0 2 * * ? *)', han
 
 | Workload | Option | Compute types |
 | --- | --- | --- |
-| `AsyncJob` | `compute` | `serverless`, `container` |
-| `ApiNamespace` | `compute` (4th argument) | `serverless`, `container` |
-| `CronJob` | `compute` | `serverless`, `container` |
-| `Scope` (everything under it) | `compute` | `serverless`, `container` (see [Placing a whole scope](#placing-a-whole-scope)) |
+| `AsyncJob` | `compute` | `serverless`, `container`, `kubernetes` |
+| `ApiNamespace` | `compute` (4th argument) | `serverless`, `container`, `kubernetes` |
+| `CronJob` | `compute` | `serverless`, `container`, `kubernetes` |
+| `Scope` (everything under it) | `compute` | `serverless`, `container`, `kubernetes` (see [Placing a whole scope](#placing-a-whole-scope)) |
 
 ## API
 
@@ -58,6 +70,7 @@ new CronJob(scope, 'nightly', { compute: api, schedule: 'cron(0 2 * * ? *)', han
 | --- | --- | --- |
 | `serverless` | Pay-as-you-go, per-request, short-lived | Lambda |
 | `container` | Long-running / long-lived process | Fargate |
+| `kubernetes` | Long-running pods on a cluster AWS CDK Blocks creates | EKS Auto Mode |
 
 ### Options
 
@@ -85,6 +98,64 @@ The tasks run in the app's VPC (the one you provide via `defaults.vpc.network`,
 or the shared AWS CDK Blocks VPC), in the private-with-egress subnets by default (or
 the `defaults.vpc.subnets` you choose).
 
+#### `kubernetes`
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `size` | `KubernetesSize` | `{ vcpu: 0.5, memory: 1024 }` | `{ vcpu, memory }` each pod requests and is limited to, memory in MB. Any `vcpu` above 0 and any whole `memory` of 1 or more; there is no fixed list of pairs as on Fargate. |
+| `scaling` | `ContainerScaling` | one pod, no autoscaling | The same `{ minInstances, maxInstances, strategy? }` as a `container` compute, counted in pods. See [Scaling](#scaling). |
+| `image` | `string` | the same digest-pinned `node:24-trixie-slim` image as `container` | Image URI, used verbatim. See [Container image](#container-image). |
+
+A `kubernetes` compute has no `logRetention` option: see
+[Kubernetes](#kubernetes).
+
+## Choosing a type
+
+- **`serverless`** for short request/response work and spiky traffic. It has
+  no idle cost.
+- **`container`** for long-running work, more memory or CPU, always-warm
+  processes or system libraries in the image. It is the simpler long-running
+  choice: no cluster to pay for or upgrade.
+- **`kubernetes`** for the same kinds of work as `container`, when you want
+  them on Kubernetes: pod sizes that aren't a Fargate pair, or a cluster your
+  team already knows how to operate and inspect with `kubectl`. The cluster
+  adds an hourly EKS charge and a longer first deploy, and it needs the
+  [kubectl layer](#kubernetes) package.
+
+## Kubernetes
+
+A `kubernetes` compute runs the backend as pods on an Amazon EKS Auto Mode
+cluster:
+
+- One cluster per backend, shared by every `kubernetes` compute in it, in the
+  backend's VPC (the same one as a `container` compute). Auto Mode runs the
+  nodes. The cluster runs Kubernetes 1.35 and its API endpoint is private.
+- The pods reach AWS with the app's execution role through EKS Pod Identity,
+  so every Building Block's grants apply to them.
+- `scaling` is applied by KEDA, which AWS CDK Blocks installs in the cluster.
+- API namespaces on it are served through their own internal Application Load
+  Balancer, separate from the one `container` computes share.
+- Deploys restart running jobs as on a `container` compute: a stopping pod
+  gives running jobs up to 2 minutes to finish.
+
+**Install the kubectl layer.** CDK deploys the cluster's Kubernetes manifests
+with kubectl, which the `@aws-cdk/lambda-layer-kubectl-v35` package provides.
+AWS CDK Blocks doesn't install it for you, because it is about 36 MB and only
+apps with a `kubernetes` compute need it. Add it to the app:
+
+```bash
+npm install --save-dev @aws-cdk/lambda-layer-kubectl-v35
+```
+
+Without it, synth throws an error that names this command.
+
+**Log retention.** The pods' logs go through the CloudWatch Observability
+add-on to one log group per cluster,
+`/aws/containerinsights/<cluster>/application`, shared by every `kubernetes`
+compute in the backend. It keeps logs for the stack's `defaults.logRetention`.
+A per-compute `logRetention` doesn't apply: setting it on this type is a
+type error (it is typed `never`), and a synth error from plain JavaScript.
+
 ## Errors
 
 The following conditions throw an error at synth (`cdk synth` / deploy):
@@ -94,6 +165,8 @@ The following conditions throw an error at synth (`cdk synth` / deploy):
 - `scaling.minInstances: 0` on a compute with no `AsyncJob` or `CronJob`, or
   with a `cpu`/`memory` strategy.
 - `scaling.minInstances: 0` on a compute that serves an `ApiNamespace`.
+- A `kubernetes` compute without the `@aws-cdk/lambda-layer-kubectl-v35`
+  package installed in the app (see [Kubernetes](#kubernetes)).
 - A placed namespace's export name does not match `[A-Za-z0-9:._$-]+`.
   Rename it so API Gateway can use it as a path segment.
 - With `strictNamespacePlacement: true`, the JSON placement map exceeds 2048
@@ -124,7 +197,8 @@ Synth warnings:
 ## Scaling
 
 `scaling` on a `container` compute wires Application Auto Scaling between
-`minInstances` and `maxInstances`.
+`minInstances` and `maxInstances`. On a `kubernetes` compute the same option
+scales the pod count with KEDA; read "task" below as "pod".
 
 `strategy` is one signal or an array of them:
 
@@ -157,6 +231,8 @@ Without `scaling.strategy`, CDK Blocks picks one by what the compute runs:
 
 ## Container image
 
+This section applies to `container` and `kubernetes` computes alike.
+
 CDK Blocks builds no image and deploying needs no local Docker. Your application
 code is shipped separately as an S3 asset and fetched at every task start, so
 `image` only supplies the runtime environment.
@@ -172,8 +248,13 @@ changes only with a CDK Blocks release.
 
 A custom `image`:
 
-- must be arm64-compatible and provide a Node 24 runtime on `PATH`, plus any
-  system libraries your handlers need (e.g. media tooling);
+- must be built for the architecture the compute runs on: arm64 (linux/arm64)
+  for `container`, which runs on Fargate's arm64 platform, and amd64
+  (linux/amd64) for `kubernetes`, whose pods run on the EKS Auto Mode
+  general-purpose node pool, which has only amd64 nodes. A multi-architecture
+  image works on both, as the default image does;
+- must provide a Node 24 runtime on `PATH`, plus any system libraries your
+  handlers need (e.g. media tooling);
 - is used exactly as written: CDK Blocks doesn't add a digest to it or change its
   user. It runs as the image's own default user and starts in its own `WORKDIR`;
 - is pulled by ECS at every task start, and the container runs with the stack's
@@ -223,12 +304,12 @@ new CronJob(reports, 'nightly', { schedule: 'cron(0 2 * * ? *)', handler: async 
   both are child constructs of it.
 - **Nearest wins.** A block's own `compute` option, then the nearest scope that
   sets `compute`, then the app's default compute.
-- **A container scope** places its `AsyncJob`s, `CronJob`s and `ApiNamespace`s
+- **A container scope** (or a `kubernetes` one) places its `AsyncJob`s, `CronJob`s and `ApiNamespace`s
   on the container. Its namespaces are served through the container's load
   balancer (see [Container namespaces](#container-namespaces)), so the
   container needs at least one running task. Setting an `AsyncJob`'s
-  `maxConcurrencyPerCPU` requires the container passed as the job's own
-  `compute`; a scope-inherited container does not type-check.
+  `maxConcurrencyPerCPU` requires the container (or `kubernetes` compute)
+  passed as the job's own `compute`; a scope-inherited one does not type-check.
 - **`Realtime` and `RawRoute` stay on the default compute**, inside such a scope
   too. `Realtime`'s `publish()` works from any compute.
 
@@ -289,7 +370,7 @@ on the stack or backend returned by `create()`.
 ### Time limits
 
 - API Gateway allows about 29 seconds. On Lambda, the handler returns a timeout after 28 seconds or one second before the function deadline, whichever comes first. Run longer work in an `AsyncJob`.
-- A call to a `container` namespace on the `apiFrontDoor: 'cloudfront'` tier
+- A call to a `container` (or `kubernetes`) namespace on the `apiFrontDoor: 'cloudfront'` tier
   can run up to 60 seconds if the load balancer's VPC has public subnets:
   the managed distribution or `Hosting`'s default CloudFront door routes the
   namespace's path straight to the load balancer. Without public subnets,
@@ -313,6 +394,8 @@ no cold starts and with CPU and memory sized for the workload.
   (or custom-domain) URL in a container namespace and in a namespace on a
   Lambda compute alike. Called at the gateway's `execute-api` URL directly,
   both report the gateway's host.
+- A `kubernetes` compute serves its namespaces the same way, from its pods,
+  through its own internal load balancer.
 
 ## Local development
 

@@ -59,7 +59,7 @@ export const AsyncJobErrors: {
 
 // @public
 export type AsyncJobOptions<T> = AsyncJobBaseOptions<T> & ({
-    compute: ComputeProvider<'container'>;
+    compute: ComputeProvider<'container'> | ComputeProvider<'kubernetes'>;
     maxConcurrencyPerCPU?: number;
 } | {
     compute?: ComputeProvider<'serverless'>;

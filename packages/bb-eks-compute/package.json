@@ -1,7 +1,6 @@
 {
   "name": "@aws-cdk-blocks/bb-eks-compute",
   "version": "1.0.0",
-  "private": true,
   "keywords": [
     "cdk-blocks",
     "compute",
@@ -46,20 +45,26 @@
   "scripts": {
     "prebuild": "node ../../scripts/generate-version.mjs EksCompute",
     "build": "tsc --build",
-    "test": "node --conditions=cdk --test dist/index.cdk.test.js"
+    "test": "node --conditions=cdk --test dist/index.cdk.test.js dist/kubectl-layer.test.js"
   },
   "dependencies": {
-    "@aws-cdk-blocks/core": "^1.0.0",
-    "@aws-cdk/lambda-layer-kubectl-v35": "^2.2.2"
+    "@aws-cdk-blocks/core": "^1.0.0"
   },
   "devDependencies": {
     "@aws-cdk-blocks/bb-async-job": "^1.0.0",
     "@aws-cdk-blocks/bb-lambda-compute": "^1.0.0",
+    "@aws-cdk/lambda-layer-kubectl-v35": "^2.2.2",
     "@types/node": "^20.0.0",
     "typescript": "^5.3.0"
   },
   "peerDependencies": {
+    "@aws-cdk/lambda-layer-kubectl-v35": "^2.2.2",
     "aws-cdk-lib": "^2.257.0",
     "constructs": "^10.6.0"
+  },
+  "peerDependenciesMeta": {
+    "@aws-cdk/lambda-layer-kubectl-v35": {
+      "optional": true
+    }
   }
 }

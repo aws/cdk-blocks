@@ -193,6 +193,12 @@ describe('rpcPathComputeType', () => {
     assert.strictEqual(rpcPathComputeType(backend, '/cdk-blocks/api/ownWins'), 'serverless');
   });
 
+  it('reports a Kubernetes compute as kubernetes, a long-running compute like a container', () => {
+    const kubernetes = { resolve: () => ({ type: 'kubernetes' as const }) };
+    const pods = { pods: new ApiNamespace({ id: 'app' }, 'pods', () => ({}), { compute: kubernetes }) };
+    assert.strictEqual(rpcPathComputeType(pods, '/cdk-blocks/api/pods'), 'kubernetes');
+  });
+
   it('counts a compute that names no type, or fails to resolve, as serverless', () => {
     const odd = {
       untyped: new ApiNamespace({ id: 'app' }, 'untyped', () => ({}), { compute: { resolve: () => ({}) } as never }),

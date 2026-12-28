@@ -99,6 +99,8 @@ import { KnowledgeBaseAgentToolOptions } from '@aws-cdk-blocks/bb-knowledge-base
 import { KnowledgeBaseAgentToolResult } from '@aws-cdk-blocks/bb-knowledge-base';
 import { KnowledgeBaseErrors } from '@aws-cdk-blocks/bb-knowledge-base';
 import { KnowledgeBaseOptions } from '@aws-cdk-blocks/bb-knowledge-base';
+import { KubernetesComputeOptions } from '@aws-cdk-blocks/core';
+import { KubernetesSize } from '@aws-cdk-blocks/core';
 import { PutOptions as KVPutOptions } from '@aws-cdk-blocks/bb-kv-store';
 import { ScanOptions as KVScanOptions } from '@aws-cdk-blocks/bb-kv-store';
 import { KVStore } from '@aws-cdk-blocks/bb-kv-store';
@@ -450,6 +452,10 @@ export { KnowledgeBaseAgentToolResult }
 export { KnowledgeBaseErrors }
 
 export { KnowledgeBaseOptions }
+
+export { KubernetesComputeOptions }
+
+export { KubernetesSize }
 
 export { KVPutOptions }
 

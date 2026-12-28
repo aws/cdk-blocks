@@ -1,6 +1,6 @@
 # EksCompute design
 
-`EksCompute` follows the container compute (`bb-container-compute`, see its DESIGN.md) and differs only where Kubernetes needs it.
+`EksCompute` backs `Compute({ type: 'kubernetes' })`, so its `type` is `'kubernetes'`. It follows the container compute (`bb-container-compute`, see its DESIGN.md) and differs only where Kubernetes needs it. Local dev treats it as a long-running compute, as it does a container.
 
 ## Cluster
 
@@ -11,6 +11,7 @@
 - **Kubernetes 1.35**, with the matching `@aws-cdk/lambda-layer-kubectl-v35` layer. Bump both together, one minor version at a time.
 - **Its own cluster role.** The compute creates the cluster role, with the cluster policy and Auto Mode's four managed policies, and hands the construct an immutable reference to it, so the construct adds no unconditioned trust statement of its own.
 - **L1 resources from `aws-cdk-lib/aws-eks`.** `aws-eks-v2` exports its L1s (`CfnPodIdentityAssociation`, `CfnAddon`) only from `aws-cdk-lib` 2.268.0, above this package's peer floor (`^2.257.0`), so they are imported from `aws-eks`.
+- **The kubectl layer is an optional peer dependency.** The package holds about 36 MB of binaries, so it is not a dependency of every app that installs AWS CDK Blocks. `EksCompute` loads it with `require` only when it creates the cluster, and throws an error naming `npm install --save-dev @aws-cdk/lambda-layer-kubectl-v35` when it is missing.
 - **Trust policies.** The cluster role trusts `eks.amazonaws.com` limited by `aws:SourceAccount` and `aws:SourceArn` (clusters in this account and region) on its one `sts:AssumeRole` and `sts:TagSession` statement. The Auto Mode node role trusts `ec2.amazonaws.com` without a condition, because EC2 assumes it through an instance profile and sends neither key; core's service-principal trust check accepts EC2 only on a role an `AWS::EKS::Cluster` names as its node role.
 
 ## Workload
