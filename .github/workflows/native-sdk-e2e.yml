@@ -122,8 +122,9 @@ jobs:
           persist-credentials: false
 
       # node_modules from main's cache for this lockfile and these manifests, or
-      # npm ci on a miss (.github/actions/npm-install). The cache holds Linux
-      # installs only, so the macOS jobs keep setup-node and npm ci.
+      # npm ci on a miss (.github/actions/npm-install). main saves the cache on
+      # Linux only, so a macOS leg always misses, and the Swift jobs, which have
+      # no Linux leg, keep setup-node and npm ci.
       - uses: ./.github/actions/npm-install
       # build:e2e leaves out the scaffolders and the admin UI, which no job here uses.
       - run: npm run build:e2e
@@ -267,17 +268,13 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version-file: '.nvmrc'
-          cache: npm
+      - uses: ./.github/actions/npm-install
 
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: 17
 
-      - run: npm ci
       - run: npm run build:e2e
 
       - name: Download spec
@@ -851,17 +848,13 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version-file: '.nvmrc'
-          cache: npm
+      - uses: ./.github/actions/npm-install
 
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: 17
 
-      - run: npm ci
       - run: npm run build:e2e
 
       - name: Configure AWS credentials
