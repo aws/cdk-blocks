@@ -7233,8 +7233,10 @@ describe('AgentCore: a turn is sent again only after a throttle', () => {
 			AWS_MAX_ATTEMPTS: '3',
 			[`BB_AGENT_${agent.fullId}_RUNTIME_ARN`]: 'arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/test-runtime',
 		};
-		const saved = Object.keys(env).map((key) => [key, process.env[key]] as const);
+		// With a profile set, the SDK skips the access keys above.
+		const saved = [...Object.keys(env), 'AWS_PROFILE'].map((key) => [key, process.env[key]] as const);
 		Object.assign(process.env, env);
+		delete process.env.AWS_PROFILE;
 		t.after(() => {
 			server.closeAllConnections();
 			server.close();
