@@ -405,15 +405,16 @@ export async function scanValueKeys(options: TypegenOptions = {}): Promise<ScanR
 		ignore: ['**/node_modules/**', '**/dist/**', '**/.cdk-blocks/**', '**/*.d.ts'],
 	});
 
+	// A parsed specifier ends at its closing quote, or at the end of the line when the quote is
+	// missing, so a slash after it means a different module (`aws-cdk-blocks/ui`).
+	const specifiers = markerModules.map((specifier) => specifier.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&'));
+	const markerModule = new RegExp(`['"](?:${specifiers.join('|')})(?!/)`);
 	const candidates: { file: string; text: string }[] = [];
 	for (const file of files) {
 		const text = await readFile(file, 'utf-8');
 		// An escape (`s\u0065cret`, `'\x40aws-cdk-blocks'`) spells a name that is not in the raw
 		// text, so a file with a backslash is always parsed.
-		if (
-			text.includes('\\') ||
-			(/\b(?:secret|config)\b/.test(text) && markerModules.some((specifier) => text.includes(specifier)))
-		) {
+		if (text.includes('\\') || (/\b(?:secret|config)\b/.test(text) && markerModule.test(text))) {
 			candidates.push({ file, text });
 		}
 	}
