@@ -326,7 +326,8 @@ async function main() {
 		// Windows only: the user's `npm run dev` → edit → `npm run dev:stop` session, which `test:e2e`'s
 		// `taskkill /T` teardown does not exercise (see windows-dev-lifecycle.mjs).
 		if (isWin && template === 'default') {
-			// That teardown leaves the pidfile, and on Windows a reused pid makes it look like a running server.
+			// That teardown leaves the pidfile, and on Windows a reused pid makes it look like a running server:
+			// https://github.com/aws/cdk-blocks/issues/2117
 			rmSync(join(app, '.cdk-blocks-sandbox', 'dev-server.3000.pid'), { force: true });
 			try {
 				await checkDevLifecycle(app, env, work);
