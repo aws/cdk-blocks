@@ -67,7 +67,7 @@ Returned by `subscribe()` on a channel handle:
 
 | Property | Type | Description |
 |----------|------|-------------|
-| `unsubscribe()` | `() => void` | Stop receiving messages. |
+| `unsubscribe()` | `() => void` | Stop receiving messages. If other subscriptions on the channel use the same callback, it is still called once per message until all of them have unsubscribed. |
 | `established` | `Promise<void>` | Resolves when the server confirms the subscription. Rejects on auth failure (e.g., invalid token). |
 | `connection` | `WebSocket \| undefined` | The underlying WebSocket. Present on client-side subscriptions. Multiple channels on the same endpoint share a single connection. |
 

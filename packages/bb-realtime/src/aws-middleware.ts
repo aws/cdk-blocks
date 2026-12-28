@@ -13,6 +13,7 @@
  * keep-alive pings to prevent the 10-minute idle timeout.
  */
 
+import { CountedSet } from './counted-set.js';
 import { MAX_RECONNECT, MAX_RECONNECT_OFFLINE, nextReconnectDelay, onReturn, reportsOffline } from './reconnect.js';
 import { registerMiddleware } from '@aws-cdk-blocks/core/client';
 import { blocksError, brandBlocksError } from '@aws-cdk-blocks/core';
@@ -76,7 +77,7 @@ interface Connection {
 	/** Connection-level auth token, replayed in the URL on every (re)connect. */
 	connectToken: string;
 	/** Per-channel message handlers. */
-	subscriptions: Map<string, Set<MessageHandler>>;
+	subscriptions: Map<string, CountedSet<MessageHandler>>;
 	/** Per-channel auth token, replayed on resubscribe after a reconnect. */
 	channelTokens: Map<string, string>;
 	/** Per-channel established promise callbacks. */
@@ -84,9 +85,9 @@ interface Connection {
 	/** Keep-alive interval handle. */
 	keepAliveTimer: ReturnType<typeof setInterval> | null;
 	/** Per-channel onDisconnect callbacks — keyed by channel so a drop/rejection notifies only that channel's owners. */
-	disconnectHandlers: Map<string, Set<(reason: DisconnectReason) => void>>;
+	disconnectHandlers: Map<string, CountedSet<(reason: DisconnectReason) => void>>;
 	/** Per-channel onReconnect callbacks — keyed by channel so only a channel that actually re-confirmed fires its own onReconnect. */
-	reconnectHandlers: Map<string, Set<() => void>>;
+	reconnectHandlers: Map<string, CountedSet<() => void>>;
 	/**
 	 * Per-channel token-refresh fns, set from `SubscribeOptions.refresh`. Keyed by
 	 * channel because the pool is keyed by `wsUrl` and ALL conversations of a
@@ -633,7 +634,8 @@ function scheduleReconnect(conn: Connection): void {
 		const err = new Error('WebSocket reconnect failed after maximum attempts');
 		err.name = 'ConnectionFailedException';
 		brandBlocksError(err);
-		const awaited = [...conn.pendingEstablished.values()].flat();
+		// Newest first, so that each one puts back what its own subscribe replaced.
+		const awaited = [...conn.pendingEstablished.values()].flat().reverse();
 		conn.pendingEstablished.clear();
 		for (const pending of awaited) { pending.drop(err); }
 	}
@@ -751,19 +753,21 @@ function subscribeTo(
 	const conn = getOrCreateConnection(wsUrl, connectToken);
 
 	if (!conn.subscriptions.has(channel)) {
-		conn.subscriptions.set(channel, new Set());
+		conn.subscriptions.set(channel, new CountedSet());
 	}
 	conn.subscriptions.get(channel)!.add(handler);
+	const replacedToken = conn.channelTokens.get(channel);
+	const replacedRefresh = conn.refreshers.get(channel);
 	// Store the channel token so it can be replayed on resubscribe after a reconnect.
 	conn.channelTokens.set(channel, token);
 	// Register callbacks PER-CHANNEL so a drop/rejection/reconnect notifies only this
 	// channel's owners, never a sibling multiplexed on the same connection.
 	if (onDisconnect) {
-		if (!conn.disconnectHandlers.has(channel)) { conn.disconnectHandlers.set(channel, new Set()); }
+		if (!conn.disconnectHandlers.has(channel)) { conn.disconnectHandlers.set(channel, new CountedSet()); }
 		conn.disconnectHandlers.get(channel)!.add(onDisconnect);
 	}
 	if (onReconnect) {
-		if (!conn.reconnectHandlers.has(channel)) { conn.reconnectHandlers.set(channel, new Set()); }
+		if (!conn.reconnectHandlers.has(channel)) { conn.reconnectHandlers.set(channel, new CountedSet()); }
 		conn.reconnectHandlers.get(channel)!.add(onReconnect);
 	}
 	// Store the token-refresh fn PER-CHANNEL so a reconnect can re-mint fresh tokens
@@ -817,6 +821,12 @@ function subscribeTo(
 			establishedReject(err);
 			if (removed) { return; }
 			remove();
+			if (conn.subscriptions.has(channel)) {
+				if (replacedToken !== undefined && conn.channelTokens.get(channel) === token) { conn.channelTokens.set(channel, replacedToken); }
+				if (refresh && conn.refreshers.get(channel) === refresh) {
+					if (replacedRefresh) { conn.refreshers.set(channel, replacedRefresh); } else { conn.refreshers.delete(channel); }
+				}
+			}
 			try { onDisconnect?.('error'); } catch {}
 		},
 	});

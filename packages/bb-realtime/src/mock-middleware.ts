@@ -9,6 +9,7 @@
  * live channel clients over the local dev server's WebSocket.
  */
 
+import { CountedSet } from './counted-set.js';
 import { MAX_RECONNECT, nextReconnectDelay, onReturn, reportsOffline } from './reconnect.js';
 import { registerMiddleware } from '@aws-cdk-blocks/core/client';
 import { blocksError, brandBlocksError } from '@aws-cdk-blocks/core';
@@ -42,16 +43,16 @@ const connections = new Map<string, {
 	quickRetryAt?: number;
 	/** The attempts are used up and there is no network: {@link retryNow} or a new subscribe starts over. */
 	waitsForNetwork?: boolean;
-	subscriptions: Map<string, Set<MessageHandler>>;
+	subscriptions: Map<string, CountedSet<MessageHandler>>;
 	/** Channel token per channel, replayed on (re)subscribe so the server can authorize. */
 	channelTokens: Map<string, string | undefined>;
 	pendingSubs: { channel: string; token?: string }[];
 	pendingMessages: string[];
 	pendingEstablished: Map<string, PendingSubscribe[]>;
 	/** onDisconnect handlers per channel, as in aws-middleware, so one channel ending notifies only its own handlers. */
-	disconnectHandlers: Map<string, Set<(reason: DisconnectReason) => void>>;
+	disconnectHandlers: Map<string, CountedSet<(reason: DisconnectReason) => void>>;
 	/** Registered onReconnect callbacks (called after a reconnect resubscribes). */
-	reconnectHandlers: Set<() => void>;
+	reconnectHandlers: CountedSet<() => void>;
 	/**
 	 * Per-channel token-refresh fns, set from `SubscribeOptions.refresh`. Keyed by
 	 * channel because the local dev server multiplexes several channels on one
@@ -125,7 +126,7 @@ function getOrCreateConnection(wsUrl: string, url?: string, connectToken?: strin
 			pendingMessages: [],
 			pendingEstablished: new Map(),
 			disconnectHandlers: new Map(),
-			reconnectHandlers: new Set(),
+			reconnectHandlers: new CountedSet(),
 			refreshers: new Map(),
 			tornDown: false,
 		};
@@ -426,7 +427,7 @@ function subscribeTo(wsUrl: string, channel: string, handler: MessageHandler, to
 	const conn = getOrCreateConnection(key, wsUrl, connectToken);
 	ensureConnected(key);
 	if (onDisconnect) {
-		if (!conn.disconnectHandlers.has(channel)) conn.disconnectHandlers.set(channel, new Set());
+		if (!conn.disconnectHandlers.has(channel)) conn.disconnectHandlers.set(channel, new CountedSet());
 		conn.disconnectHandlers.get(channel)!.add(onDisconnect);
 	}
 	if (onReconnect) conn.reconnectHandlers.add(onReconnect);
@@ -445,7 +446,7 @@ function subscribeTo(wsUrl: string, channel: string, handler: MessageHandler, to
 
 	const isNewChannel = !conn.subscriptions.has(channel);
 	if (isNewChannel) {
-		conn.subscriptions.set(channel, new Set());
+		conn.subscriptions.set(channel, new CountedSet());
 		conn.channelTokens.set(channel, token);
 	}
 	// Like aws-middleware: on an open socket EVERY subscriber sends its own subscribe
@@ -465,11 +466,15 @@ function subscribeTo(wsUrl: string, channel: string, handler: MessageHandler, to
 	conn.pendingEstablished.get(channel)!.push({ resolve: establishedResolve!, reject: establishedReject! });
 
 	conn.subscriptions.get(channel)!.add(handler);
+	let removed = false;
 
 	return {
 		unsubscribe() {
+			if (onDisconnect) { try { onDisconnect('client'); } catch {} }
+			// A second call must not remove a function that another subscription shares.
+			if (removed) return;
+			removed = true;
 			if (onDisconnect) {
-				try { onDisconnect('client'); } catch {}
 				const ds = conn.disconnectHandlers.get(channel);
 				if (ds) { ds.delete(onDisconnect); if (ds.size === 0) conn.disconnectHandlers.delete(channel); }
 			}

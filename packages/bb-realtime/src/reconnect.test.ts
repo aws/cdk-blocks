@@ -1907,13 +1907,16 @@ for (const [name, hydrateDescriptor, reset] of [
 			socket.emitOpen();
 			for (const { channel } of socket.framesFor('subscribe')) socket.emitMessage({ type: 'subscribe_success', channel });
 		};
-		function subscribe(refresh?: SubscribeOptions['refresh'], { channel = CHANNEL, connectToken = CONNECT_TOKEN } = {}) {
+		function subscribe(
+			refresh?: SubscribeOptions['refresh'],
+			{ channel = CHANNEL, connectToken = CONNECT_TOKEN, token = CHANNEL_TOKEN, shared = {} as Partial<SubscribeOptions> } = {},
+		) {
 			const client = hydrateDescriptor({
 				__blocks: 'realtime/channel',
 				channel,
 				wsUrl: WS_URL,
 				connectToken,
-				token: CHANNEL_TOKEN,
+				token,
 			});
 			assert.ok(isChannelClient(client), 'hydrate should return a channel client');
 			const events: string[] = [];
@@ -1922,10 +1925,11 @@ for (const [name, hydrateDescriptor, reset] of [
 				onDisconnect: (reason: string) => { events.push(reason); },
 				onReconnect: () => { events.push('reconnected'); },
 				refresh,
+				...shared,
 			};
 			const sub = client.subscribe(options);
 			sub.established.catch(() => { events.push('rejected'); });
-			return { sub, events, subscribeAgain: () => client.subscribe(options) };
+			return { sub, events, options, subscribeAgain: () => client.subscribe(options) };
 		}
 		/** Run the clock and answer new sockets; returns how many were opened. */
 		function run(ms: number): number {
@@ -2068,6 +2072,21 @@ for (const [name, hydrateDescriptor, reset] of [
 			assert.strictEqual(run(60_000), 0);
 		});
 
+		it('keeps a subscription when another one with the same functions is unsubscribed, even twice', () => {
+			const { events, options } = subscribe();
+			confirm(latestSocket());
+			const second = subscribe(undefined, { shared: options });
+			latestSocket().emitMessage({ type: 'subscribe_success', channel: CHANNEL });
+			publish('once');
+			second.sub.unsubscribe();
+			second.sub.unsubscribe();
+			publish('still');
+			latestSocket().emitServerClose(1000);
+			run(510);
+			publish('after');
+			assert.deepStrictEqual(events, ['once', 'client', 'client', 'still', 'unknown', 'reconnected', 'after']);
+		});
+
 		if (!deployed) return;
 
 		it('rejects a subscription that started offline after the attempts it gets online', async () => {
@@ -2130,6 +2149,41 @@ for (const [name, hydrateDescriptor, reset] of [
 			for (const { events } of [confirmed, late]) {
 				assert.deepStrictEqual(events.filter((e) => e === 'hello'), ['hello']);
 			}
+		});
+
+		it('keeps the functions and the token of a confirmed subscription when one that shares them is rejected', async () => {
+			const { events, options } = subscribe();
+			confirm(latestSocket());
+			loseNetwork();
+			const late = subscribe(undefined, { token: 'late-token', shared: options });
+			run(48_000);
+			await new Promise((resolve) => setImmediate(resolve));
+			assert.deepStrictEqual(late.events, ['rejected']);
+			setOnline(true);
+			run(510);
+			publish('hello');
+			assert.deepStrictEqual(events, [...Array(1 + MAX_RECONNECT + 1).fill('error'), 'reconnected', 'hello']);
+			assert.strictEqual(latestSocket().framesFor('subscribe')[0].token, CHANNEL_TOKEN);
+		});
+
+		it('goes back to the refresh of the confirmed subscription after rejecting others', async () => {
+			const offline = () => mock.fn(async (): Promise<never> => { throw new Error('offline'); });
+			const own = offline();
+			subscribe(own);
+			confirm(latestSocket());
+			loseNetwork();
+			const others = [offline(), offline()];
+			for (const refresh of others) subscribe(refresh);
+			for (let attempt = 0; attempt < MAX_RECONNECT; attempt++) {
+				run(24_000);
+				await new Promise((resolve) => setImmediate(resolve));
+			}
+			const before = others.map((refresh) => refresh.mock.callCount());
+			assert.strictEqual(own.mock.callCount(), 0);
+			setOnline(true);
+			run(510);
+			assert.strictEqual(own.mock.callCount(), 1);
+			assert.deepStrictEqual(others.map((refresh) => refresh.mock.callCount()), before);
 		});
 
 		it('does not give up when the network goes away during the last attempt', () => {
