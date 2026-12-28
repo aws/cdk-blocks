@@ -344,6 +344,11 @@ attached as is, from any region.
   with `Path=/` and no `Domain`). Turning it on or off drops existing pins
   once. On a custom door, `input.features.skewProtection.hostPrefix` tells the
   door to do the same.
+- On the CloudFront door, the `monitoring` alarms notify no one until you
+  set `monitoring.subscriptions` (for example an on-call email). See
+  [CloudFront 5xx alarm outside us-east-1](#cloudfront-5xx-alarm-outside-us-east-1)
+  for an example, and [Alarm topic cost](#alarm-topic-cost) for what the
+  alarm topic costs.
 - `geoRestriction.type` is `'allowlist'` or `'denylist'`. The legacy
   `'whitelist'` / `'blacklist'` mean the same. Any other value fails synth
   with `InvalidFrontDoorSettingError`.
@@ -1895,6 +1900,17 @@ endpoint to subscribe yet. To clear it, do one of these:
     );
   }
   ```
+
+### Alarm topic cost
+
+Each alarm topic is encrypted with its own customer-managed KMS key
+(`Monitoring/AlarmTopicKey`), which costs about $1 a month whether or not an
+alarm ever fires. Outside `us-east-1` the companion
+`<stackName>-CfMonitoring-<addr>` stack has a second topic and a second key.
+The topic can't use the AWS-managed key `alias/aws/sns` instead: its key
+policy can't be edited and doesn't let CloudWatch publish, so every
+notification would be dropped. `frontDoor.features.monitoring: { enabled: false }`
+removes the topics, the keys and the alarms.
 
 ## Secrets & config
 
