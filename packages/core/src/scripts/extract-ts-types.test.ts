@@ -7,6 +7,7 @@
  */
 import { before, describe, it } from 'node:test';
 import assert from 'node:assert';
+import * as ts from 'typescript';
 import { CodegenTagError, describeOrWarn, extractMethodTypes, extractSkipCodegenMethods, type JsonSchema } from './extract-ts-types.js';
 import { writeFileSync, mkdirSync, rmSync } from 'fs';
 import { join } from 'path';
@@ -1906,6 +1907,62 @@ describe('extractMethodTypes — the exports of the entry module', () => {
 		assert.deepStrictEqual(paramTypes(types.get('drafts.place')), [['count', 'number']]);
 		assert.ok(types.has('drafts.discard'));
 	});
+
+	const shadowing: [form: string, remote: string, local: string][] = [
+		[
+			'a namespace constructed in the entry',
+			'createOrders()',
+			`const orders = new ApiNamespace(null, 'drafts', () => ({
+				async place(count: number): Promise<Draft> { return { count }; },
+			}));`,
+		],
+		[
+			'an optional namespace, for an optional export',
+			'enabled ? createOrders() : undefined',
+			'const orders = enabled ? createDrafts() : undefined;',
+		],
+		['a destructured namespace', 'createOrders()', 'const { orders } = { orders: createDrafts() };'],
+	];
+	for (const [form, remote, local] of shadowing) {
+		it(`types an export whose name is also that of a local binding that cannot be described: ${form}`, (t) => {
+			// Describing a named type (`Draft`) reads the working directory, so it fails while that
+			// throws. TypeScript also reads it: once per process, done here before the mock, and to
+			// expand a tsconfig without `files`.
+			ts.sys.getCurrentDirectory();
+			t.mock.method(process, 'cwd', () => {
+				throw new Error('no cwd');
+			});
+			const warn = t.mock.method(console, 'warn', () => {});
+			const types = typesOf({
+				'orders.ts': `${API_NS_MOCK}
+					declare const enabled: boolean;
+					const createOrders = () => new ApiNamespace(null, 'orders', () => ({
+						async place(sku: string): Promise<{ id: string }> { return { id: sku }; },
+					}));
+					export const orders = ${remote};
+				`,
+				'tsconfig.json': JSON.stringify({
+					files: ['index.ts'],
+					compilerOptions: { target: 'ESNext', module: 'ESNext', moduleResolution: 'bundler', strict: true },
+				}),
+				'index.ts': `${API_NS_MOCK}
+					import { orders as remote } from './orders.js';
+					interface Draft { count: number }
+					declare const enabled: boolean;
+					declare function createDrafts(): { place(count: number): Promise<Draft> };
+					${local}
+					export { remote as orders, orders as drafts };
+				`,
+			});
+			assert.deepStrictEqual(paramTypes(types.get('orders.place')), [['sku', 'string']]);
+			assert.strictEqual(types.get('orders.place')?.returnType.properties?.id?.type, 'string');
+			// The failure is reported once, under the name the local binding is served as.
+			assert.deepStrictEqual(
+				warn.mock.calls.map((call) => String(call.arguments[0]).match(/the types of (\S+) \(no cwd\)/)?.[1]),
+				['drafts.place'],
+			);
+		});
+	}
 
 	it('describes a method written as a function-valued property of a directly constructed namespace', () => {
 		const types = typesOf({

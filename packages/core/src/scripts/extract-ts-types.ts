@@ -471,13 +471,47 @@ function extractFromProgram(
 		);
 	}
 
+	// The namespaces an app serves are the entry module's exports, under their export
+	// names, wherever they are declared. The first two passes read only the statements of
+	// this file and key by local binding name, so they miss
+	// `export { orders } from './orders.js'`, `export * from './orders.js'`,
+	// `import { orders } from './orders.js'; export { orders }` and a rename
+	// (`export { orders as shop }`), which the third pass describes. The checker resolves
+	// each export to the variable it names; only a variable or a default-exported
+	// expression can hold a namespace. An entry may re-export other values
+	// (`export * from './schemas.js'`), whose methods are costly to describe and never
+	// read: `exportNames` leaves them out.
+	const served = new Map<string, ts.Symbol>();
+	// The served names that a local binding may also have without being that export
+	// (`const orders = …; export { remote as orders }`): the first two passes skip a
+	// binding of that name, whose types and warnings would be taken for the export's.
+	const shadowed = new Set<string>();
+	const moduleSymbol = checker.getSymbolAtLocation(sourceFile);
+	for (const exported of moduleSymbol ? checker.getExportsOfModule(moduleSymbol) : []) {
+		const exportName = exported.getName();
+		if (exportNames && !exportNames.has(exportName)) continue;
+		const target = exported.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(exported) : exported;
+		if (!(target.flags & (ts.SymbolFlags.Variable | ts.SymbolFlags.Property))) continue;
+		// A rest binding is never a namespace (see `attributeBindingPattern`).
+		const declaration = target.valueDeclaration;
+		if (declaration && ts.isBindingElement(declaration) && declaration.dotDotDotToken) continue;
+		served.set(exportName, target);
+		// Its methods are keyed `${exportName}.…`, or not at all: a bare key is not this
+		// export's (see `MethodTypes.of`).
+		result.resolvedExports.add(exportName);
+		if (target.getName() !== exportName || declaration?.getSourceFile() !== sourceFile) shadowed.add(exportName);
+	}
+
 	// Find new ApiNamespace(scope, label, handler) and extract methods using the type checker
 	ts.forEachChild(sourceFile, function visit(node) {
 		if (ts.isNewExpression(node)) {
 			const fnName = node.expression;
 			if (ts.isIdentifier(fnName) && fnName.text === 'ApiNamespace' && node.arguments && node.arguments.length >= 2) {
 				const handlerArg = apiNamespaceHandlerArg(node);
-				if (handlerArg) extractMethodsFromHandler(handlerArg, checker, sourceFile!, result, enclosingBindingName(node));
+				const bindingName = enclosingBindingName(node);
+				if (handlerArg && !(bindingName && shadowed.has(bindingName))) {
+					extractMethodsFromHandler(handlerArg, checker, sourceFile!, result, bindingName);
+				}
 			}
 		}
 		ts.forEachChild(node, visit);
@@ -498,6 +532,7 @@ function extractFromProgram(
 			// rest binding, so skip it and keep the map tight.
 			if (element.dotDotDotToken) continue;
 			if (ts.isIdentifier(element.name)) {
+				if (shadowed.has(element.name.text)) continue;
 				const elementType = checker.getTypeAtLocation(element.name);
 				extractMethodsFromResolvedType(elementType, checker, result, element.name.text);
 			} else {
@@ -518,6 +553,7 @@ function extractFromProgram(
 			// (a) Simple binding: `const api = auth.createApi()` /
 			//     `export const api = backend.namespace`.
 			if (ts.isIdentifier(decl.name)) {
+				if (shadowed.has(decl.name.text)) continue;
 				// Skip if we already extracted methods for this via the AST walk
 				if (ts.isNewExpression(decl.initializer)) {
 					const callee = decl.initializer.expression;
@@ -558,38 +594,8 @@ function extractFromProgram(
 		}
 	});
 
-	// Third pass: the namespaces an app serves are the entry module's exports, under
-	// their export names, wherever they are declared. The passes above read only the
-	// statements of this file and key by local binding name, so they miss
-	// `export { orders } from './orders.js'`, `export * from './orders.js'`,
-	// `import { orders } from './orders.js'; export { orders }` and a rename
-	// (`export { orders as shop }`). The checker resolves each export to the variable
-	// it names; only a variable or a default-exported expression can hold a namespace.
-	// An entry may re-export other values (`export * from './schemas.js'`), whose
-	// methods are costly to describe and never read: `exportNames` leaves them out.
-	const moduleSymbol = checker.getSymbolAtLocation(sourceFile);
-	for (const exported of moduleSymbol ? checker.getExportsOfModule(moduleSymbol) : []) {
-		const exportName = exported.getName();
-		if (exportNames && !exportNames.has(exportName)) continue;
-		const target = exported.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(exported) : exported;
-		if (!(target.flags & (ts.SymbolFlags.Variable | ts.SymbolFlags.Property))) continue;
-		// A rest binding is never a namespace (see `attributeBindingPattern`).
-		const declaration = target.valueDeclaration;
-		if (declaration && ts.isBindingElement(declaration) && declaration.dotDotDotToken) continue;
-		// Its methods are keyed `${exportName}.…` from here on, or not at all: a bare key
-		// is not this export's (see `MethodTypes.of`).
-		result.resolvedExports.add(exportName);
-		// Keys the passes above filed under this name are this export's only when it is
-		// the binding they read: declared in this file, under this name. Otherwise they
-		// describe another binding (`const orders = …; export { remote as orders }`),
-		// and `generate-spec` would give this export that binding's types.
-		const isLocalBinding = target.getName() === exportName && declaration?.getSourceFile() === sourceFile;
-		if (!isLocalBinding) {
-			for (const key of [...result.keys()]) {
-				if (key.startsWith(`${exportName}.`)) result.delete(key);
-			}
-		}
-		// Adds only the methods not already keyed (see `extractMethodsFromResolvedType`).
+	// Third pass: adds only the methods not already keyed (see `extractMethodsFromResolvedType`).
+	for (const [exportName, target] of served) {
 		extractMethodsFromResolvedType(checker.getTypeOfSymbol(target), checker, result, exportName);
 	}
 
