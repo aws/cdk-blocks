@@ -65,7 +65,7 @@ describe('retrieve() after throttling', () => {
 		const first = kb.retrieve('q');
 		await advance(5_000);
 		await first;
-		await advance(30_000);
+		await advance(26_000);
 
 		server.calls = 1;
 		const burst = Promise.all(Array.from({ length: 20 }, () => kb.retrieve('q')));
@@ -74,11 +74,12 @@ describe('retrieve() after throttling', () => {
 		await burst;
 	});
 
-	test('a parallel burst soon after a throttle is still paced', async () => {
+	test('a parallel burst 29 s after a throttle is still paced', async () => {
 		const { kb, server } = await knowledgeBase(1);
 		const first = kb.retrieve('q');
 		await advance(5_000);
 		await first;
+		await advance(24_000);
 
 		server.calls = 1;
 		const burst = Promise.all(Array.from({ length: 20 }, () => kb.retrieve('q')));
