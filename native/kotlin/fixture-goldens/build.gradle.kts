@@ -65,62 +65,43 @@ val compileTasks = fixtures.map { (name, fixtureDir) ->
 }
 
 // d8 runs standalone, from the r8 artifact (no Android SDK needed), with the JDK as its library.
-val d8: Configuration = configurations.create("d8") {
-    isCanBeConsumed = false
+// `dexer/` holds the small program that runs it once per fixture, all in one JVM.
+val dexer: SourceSet = sourceSets.create("dexer") {
+    java.setSrcDirs(emptyList<File>())
+    kotlin.setSrcDirs(listOf(file("dexer")))
+    resources.setSrcDirs(emptyList<File>())
 }
-dependencies.add(d8.name, libs.r8)
+dependencies.add(dexer.implementationConfigurationName, libs.r8)
 
 // The runtime's Android `minSdk` (runtime/build.gradle.kts): the oldest API a customer's app
 // dexes its generated client for.
 val dexMinApi = 23
-val javaHome: String = providers.systemProperty("java.home").get()
 
-val dexTasks = fixtures.map { (name, fixtureDir) ->
-    val sourceSet = sourceSets.getByName(name)
-    val fixtureName = fixtureDir.name
-    val classes = sourceSet.output.classesDirs.asFileTree.matching { include("**/*.class") }
-    val compileClasspath = sourceSet.compileClasspath
-    val outputDir = layout.buildDirectory.dir("dex/$fixtureName")
-    // Locals, so the task captures no script object (configuration cache).
-    val minApi = dexMinApi
-    val libJdk = javaHome
-    tasks.register<JavaExec>("dex${name.replaceFirstChar(Char::uppercaseChar)}") {
-        description = "Dexes the $fixtureName golden with d8 at min API $minApi"
-        group = "verification"
-        dependsOn(sourceSet.classesTaskName)
-        inputs.files(classes).withPropertyName("classes")
-        inputs.files(compileClasspath).withPropertyName("compileClasspath")
-        outputs.dir(outputDir).withPropertyName("dex")
-        classpath = d8
-        mainClass.set("com.android.tools.r8.D8")
-        isIgnoreExitValue = true
-        argumentProviders.add(
-            CommandLineArgumentProvider {
-                listOf("--min-api", "$minApi", "--output", outputDir.get().asFile.path, "--lib", libJdk) +
-                    compileClasspath.filter { it.exists() }.flatMap { listOf("--classpath", it.path) } +
-                    classes.files.map { it.path }.sorted()
-            },
-        )
-        doFirst {
-            outputDir.get().asFile.apply { deleteRecursively(); mkdirs() }
-        }
-        doLast {
-            val exit = executionResult.get().exitValue
-            if (exit != 0) {
-                // One line per rejected fixture, which scripts/compile-fixture-goldens.sh counts.
-                logger.error("d8 rejected fixture golden: $fixtureName")
-                throw GradleException("d8 rejected the $fixtureName golden at min API $minApi (exit $exit)")
-            }
-        }
-    }
-}
-
-tasks.register("dexFixtureGoldens") {
+tasks.register<JavaExec>("dexFixtureGoldens") {
     description = "Dexes every codegen fixture's compiled Kotlin golden with d8 at the runtime's minSdk, one run per fixture"
     group = "verification"
-    dependsOn(dexTasks)
-    val count = fixtures.size
+    // Locals, so the task captures no script object (configuration cache).
     val minApi = dexMinApi
+    val libJdk = providers.systemProperty("java.home").get()
+    val outputDir = layout.buildDirectory.dir("dex")
+    val goldens = fixtures.map { (name, dir) -> dir.name to sourceSets.getByName(name).output.classesDirs }
+    // Every fixture has the same dependencies: the runtime.
+    val goldenClasspath = files(fixtures.take(1).map { (name, _) -> sourceSets.getByName(name).compileClasspath })
+    goldens.forEach { (_, classes) -> inputs.files(classes) }
+    inputs.files(goldenClasspath).withPropertyName("goldenClasspath")
+    outputs.dir(outputDir).withPropertyName("dex")
+    classpath = dexer.runtimeClasspath
+    mainClass.set("DexFixtureGoldensKt")
+    argumentProviders.add(
+        CommandLineArgumentProvider {
+            listOf("$minApi", libJdk, outputDir.get().asFile.path, goldenClasspath.filter { it.exists() }.asPath) +
+                goldens.flatMap { (fixture, classes) -> classes.filter { it.exists() }.map { "$fixture=${it.path}" } }
+        },
+    )
+    doFirst {
+        outputDir.get().asFile.apply { deleteRecursively(); mkdirs() }
+    }
+    val count = fixtures.size
     doLast {
         println("Dexed $count Kotlin fixture golden(s) at min API $minApi")
     }
