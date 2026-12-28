@@ -127,7 +127,11 @@ With `'relative'`, the bucket is dropped, and for an `s3://bucket/prefix/` sourc
 
 ### Sync
 
-`cdk deploy` starts Bedrock ingestion and does not wait for it. Until the first ingestion job completes, `retrieve()` returns an empty array, even for queries that match later. Gate on `isSynced()` or `waitUntilSynced()`:
+`cdk deploy` starts Bedrock ingestion and does not wait for it. Until the first ingestion job completes, `retrieve()` returns an empty array, even for queries that match later.
+
+For a local folder source, a deploy that adds, edits or deletes a document starts a new ingestion job, and a deploy with unchanged documents starts none. Bedrock runs one ingestion job per data source at a time, so if the previous job is still running, the deploy can fail at the `StartIngestion` resource; deploy again once that job finishes. For an `s3://` source the deploy can't see your objects, so it starts a job only when the knowledge base or data source is created or replaced; after you change the objects, start a sync yourself (for example `aws bedrock-agent start-ingestion-job`).
+
+Gate on `isSynced()` or `waitUntilSynced()`:
 
 ```typescript
 // Block until the KB is synced with your latest data (e.g. right after deploy), then query

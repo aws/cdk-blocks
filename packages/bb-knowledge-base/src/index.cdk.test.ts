@@ -23,7 +23,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert';
 import { fileURLToPath } from 'node:url';
-import { dirname, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import * as cdk from 'aws-cdk-lib';
 import type { Construct } from 'constructs';
 import { Template, Match } from 'aws-cdk-lib/assertions';
@@ -358,4 +360,45 @@ test('CDK: an unknown sourceFormat fails at synth; a supported one synthesizes',
     (err: Error) => err.name === 'KnowledgeBaseValidationError',
   );
   assert.ok(new KnowledgeBase(parent, 'good', { source: FIXTURES, sourceFormat: 'relative' }));
+});
+
+// Re-ingestion on content change: CloudFormation only sends the StartIngestion
+// custom resource an Update when its properties change, so the properties must
+// follow the documents. Identical content must keep them identical, or every
+// deploy would start a job.
+test('CDK: StartIngestion properties change when the source documents change, and only then', (t) => {
+  const source = mkdtempSync(join(tmpdir(), 'blocks-kb-reingest-'));
+  t.after(() => rmSync(source, { recursive: true, force: true }));
+  mkdirSync(join(source, 'billing'));
+  writeFileSync(join(source, 'billing', 'refunds.md'), 'Refunds take 30 days.');
+
+  const ingestionProps = (): string => {
+    const resources = Template.fromStack(buildStack({ source }).stack).findResources('Custom::AWS');
+    const entries = Object.values(resources);
+    assert.strictEqual(entries.length, 1, 'StartIngestion is the only Custom::AWS resource');
+    return JSON.stringify(entries[0].Properties);
+  };
+
+  const first = ingestionProps();
+  assert.strictEqual(ingestionProps(), first, 'unchanged documents keep StartIngestion identical');
+
+  writeFileSync(join(source, 'billing', 'refunds.md'), 'Refunds take 5 days.');
+  const edited = ingestionProps();
+  assert.notStrictEqual(edited, first, 'editing a document changes StartIngestion');
+
+  writeFileSync(join(source, 'shipping.md'), 'We ship to Canada.');
+  const added = ingestionProps();
+  assert.notStrictEqual(added, edited, 'adding a document changes StartIngestion');
+
+  rmSync(join(source, 'shipping.md'));
+  const deleted = ingestionProps();
+  assert.notStrictEqual(deleted, added, 'deleting a document changes StartIngestion');
+  assert.strictEqual(deleted, edited, 'the same documents give the same StartIngestion');
+});
+
+test('CDK: an s3:// source keeps StartIngestion free of a content fingerprint', () => {
+  const template = Template.fromStack(buildStack({ source: 's3://existing-bucket/docs/' }).stack);
+  const [resource] = Object.values(template.findResources('Custom::AWS'));
+  assert.ok(resource, 'StartIngestion exists');
+  assert.doesNotMatch(JSON.stringify(resource.Properties), /description/);
 });

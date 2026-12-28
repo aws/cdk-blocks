@@ -393,9 +393,14 @@ export class KnowledgeBase extends BuildingBlockScope {
 		// before files land in S3 — otherwise ingestion might miss them.
 
 		let deployment: s3deploy.BucketDeployment | undefined;
+		// Fingerprint of the uploaded content (documents plus generated sidecars).
+		// It goes into the StartIngestion call below so a content change changes
+		// that resource's properties and CloudFormation starts a new ingestion job.
+		let contentFingerprint: string | undefined;
 		if (typeof options.source === 'string' && !options.source.startsWith('s3://')) {
 			const resolvedSource = path.resolve(options.source);
 			const sources: s3deploy.ISource[] = [s3deploy.Source.asset(resolvedSource)];
+			const fingerprints = [cdk.FileSystem.fingerprint(resolvedSource)];
 
 			// Generate .metadata.json sidecars for documents missing them.
 			// Sidecars go to a temp dir layered on top so customer-provided
@@ -404,7 +409,9 @@ export class KnowledgeBase extends BuildingBlockScope {
 			const sidecarDir = generateMetadataSidecars(resolvedSource);
 			if (sidecarDir) {
 				sources.push(s3deploy.Source.asset(sidecarDir));
+				fingerprints.push(cdk.FileSystem.fingerprint(sidecarDir));
 			}
+			contentFingerprint = fingerprints.join('-');
 
 			deployment = new s3deploy.BucketDeployment(this, 'Deploy', {
 				sources,
@@ -417,27 +424,29 @@ export class KnowledgeBase extends BuildingBlockScope {
 		// AwsCustomResource calls StartIngestionJob on Create/Update.
 		// Ingestion runs asynchronously — no deploy-time wait.
 
-		// Stable physical resource ID: ingestion only re-triggers when KB or DataSource
-		// changes, not on every deploy. Use BucketDeployment's prune option to detect
-		// content changes if needed.
+		// Stable physical resource ID: CloudFormation sends an Update only when the
+		// call's parameters change. For a local folder the parameters carry the content
+		// fingerprint as the job description, so adding, editing or deleting a document
+		// starts a new job, and a deploy with unchanged documents leaves the template
+		// (and the index) as it is. An s3:// source has no fingerprint: its jobs start
+		// only when the KB or data source changes.
 		const stableIngestId = `${knowledgeBase.attrKnowledgeBaseId}-${dataSource.attrDataSourceId}-ingest`;
+		const ingestionParameters = {
+			knowledgeBaseId: knowledgeBase.attrKnowledgeBaseId,
+			dataSourceId: dataSource.attrDataSourceId,
+			...(contentFingerprint && { description: `CDK Blocks deploy of content ${contentFingerprint}`.substring(0, 200) }),
+		};
 		const startIngestion = new cr.AwsCustomResource(this, 'StartIngestion', {
 			onCreate: {
 				service: 'BedrockAgent',
 				action: 'startIngestionJob',
-				parameters: {
-					knowledgeBaseId: knowledgeBase.attrKnowledgeBaseId,
-					dataSourceId: dataSource.attrDataSourceId,
-				},
+				parameters: ingestionParameters,
 				physicalResourceId: cr.PhysicalResourceId.of(stableIngestId),
 			},
 			onUpdate: {
 				service: 'BedrockAgent',
 				action: 'startIngestionJob',
-				parameters: {
-					knowledgeBaseId: knowledgeBase.attrKnowledgeBaseId,
-					dataSourceId: dataSource.attrDataSourceId,
-				},
+				parameters: ingestionParameters,
 				physicalResourceId: cr.PhysicalResourceId.of(stableIngestId),
 			},
 			// Stable BedrockAgent API bundled in the Lambda runtime's SDK v3 — skip the
