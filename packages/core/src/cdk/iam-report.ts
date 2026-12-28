@@ -123,7 +123,7 @@ function owningBlock(node: IConstruct, root: Construct): OwningBlock | undefined
 	return undefined;
 }
 
-/** Every logical id referenced by `Ref` / `Fn::GetAtt` anywhere inside `value`. */
+/** Every logical id referenced by `Ref` / `Fn::GetAtt` (as an array or as `"Id.Attribute"`) anywhere inside `value`. */
 export function referencedLogicalIds(value: unknown, out = new Set<string>()): Set<string> {
 	if (Array.isArray(value)) {
 		for (const v of value) referencedLogicalIds(v, out);
@@ -131,7 +131,8 @@ export function referencedLogicalIds(value: unknown, out = new Set<string>()): S
 		const obj = value as Record<string, unknown>;
 		if (typeof obj.Ref === 'string') out.add(obj.Ref);
 		const getAtt = obj['Fn::GetAtt'];
-		if (Array.isArray(getAtt) && typeof getAtt[0] === 'string') out.add(getAtt[0]);
+		if (typeof getAtt === 'string') out.add(getAtt.split('.', 1)[0]);
+		else if (Array.isArray(getAtt) && typeof getAtt[0] === 'string') out.add(getAtt[0]);
 		for (const v of Object.values(obj)) referencedLogicalIds(v, out);
 	}
 	return out;

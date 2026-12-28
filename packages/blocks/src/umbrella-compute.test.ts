@@ -1301,7 +1301,7 @@ describe('CloudFormation handles the Lambda permissions of one function one at a
 	const permissionsByFunction = (template: Template) => {
 		const resources: Record<string, Entry> = template.toJSON().Resources;
 		const references = (value: unknown): string[] =>
-			[...JSON.stringify(value).matchAll(/"(?:Ref":|Fn::GetAtt":\[)"([^"]+)"/g)]
+			[...JSON.stringify(value).matchAll(/"(?:Ref":|Fn::GetAtt":\[?)"([^".]+)/g)]
 				.map(([, id]) => id)
 				.filter((id) => id in resources);
 		const reachable = (start: string) => {
@@ -1417,11 +1417,18 @@ describe('CloudFormation handles the Lambda permissions of one function one at a
 				principal: 'sns.amazonaws.com',
 				sourceArn: topic.topicArn,
 			});
-		// The first permission waits for the second, through the topic it names.
+		// The first and the third permission wait for the second, through the topic they name.
 		const first = new Topic(parent, 'First');
 		const second = new Topic(parent, 'Second');
+		const third = new Topic(parent, 'Third');
 		grant(handler, 'FirstGrant', first);
-		first.node.addDependency(grant(handler, 'SecondGrant', second));
+		grant(handler, 'ThirdGrant', third);
+		const secondGrant = grant(handler, 'SecondGrant', second);
+		first.node.addDependency(secondGrant);
+		// CloudFormation also accepts `Fn::GetAtt` as one dotted string.
+		(third.node.defaultChild as cdk.CfnResource).addPropertyOverride('DisplayName', {
+			'Fn::GetAtt': `${parent.resolve(secondGrant.logicalId)}.Id`,
+		});
 		handler.currentVersion.grantInvoke(new ServicePrincipal('events.amazonaws.com'));
 		const other = new lambda.Function(parent, 'Other', {
 			runtime: lambda.Runtime.NODEJS_22_X,
@@ -1434,7 +1441,7 @@ describe('CloudFormation handles the Lambda permissions of one function one at a
 		const template = Template.fromStack(parent);
 		const functions = permissionsByFunction(template);
 		assert.deepStrictEqual(functions[logicalId(handler)].unordered, []);
-		assert.strictEqual(functions[logicalId(handler)].permissions.length, 4);
+		assert.strictEqual(functions[logicalId(handler)].permissions.length, 5);
 		for (const id of ['OtherFirst', 'OtherSecond']) {
 			assert.strictEqual(template.toJSON().Resources[id].DependsOn, undefined, id);
 		}
