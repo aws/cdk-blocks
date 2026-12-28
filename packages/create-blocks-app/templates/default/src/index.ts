@@ -120,16 +120,46 @@ document.getElementById('app')!.appendChild(
       await load();
     }
 
-    // Realtime: listen for changes from other tabs/users
-    (async () => {
+    // Realtime: listen for changes from other tabs/users. Access to the channel ends after about
+    // an hour, and a connection can fail. Then ask for the channel again, and wait longer each time
+    // unless the last subscription held for a minute.
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    let retryDelay = 1000;
+
+    function retry() {
+      // A refused subscribe reports its failure twice: through `established` and through `onDisconnect`.
+      if (retryTimer) return;
+      // The random part keeps pages that lost their connection together from coming back together.
+      retryTimer = setTimeout(() => {
+        retryTimer = undefined;
+        if (container.isConnected) listen(true);
+      }, Math.random() * retryDelay);
+      retryDelay = Math.min(retryDelay * 2, 60_000);
+    }
+
+    async function listen(reload = false) {
       try {
         const channel = await api.subscribeTodos();
-        // Messages sent while the connection is down are lost, so load again once it is back.
-        const sub = channel.subscribe({ onMessage: load, onReconnect: load });
+        const startedAt = Date.now();
+        const sub = channel.subscribe({
+          onMessage: load,
+          // Messages sent while the connection is down are lost, so load again once it is back.
+          onReconnect: load,
+          onDisconnect: (reason) => {
+            if (reason !== 'error') return;
+            sub.unsubscribe();
+            if (Date.now() - startedAt > 60_000) retryDelay = 1000;
+            retry();
+          },
+        });
         await sub.established;
-      } catch { /* realtime not available in local dev */ }
-    })();
+        if (reload) await load();
+      } catch {
+        retry();
+      }
+    }
 
+    listen();
     load();
     return container;
   }, signInMessage)

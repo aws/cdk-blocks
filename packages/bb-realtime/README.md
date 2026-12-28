@@ -233,7 +233,7 @@ If the stored channel token has expired or the user's access was revoked, the se
 
 This time counts only the waits between attempts. Each attempt adds the time it takes to fail, including up to 15 seconds for `refresh`. The client sets no time limit for a connection that stalls without failing, or for a server that never answers a subscribe: `established` then stays pending.
 
-Without a `refresh` callback, re-fetch the channel from your API and subscribe again if the user still has access.
+Without a `refresh` callback, re-fetch the channel from your API and subscribe again if the user still has access. Call `unsubscribe()` on the old subscription first: `'error'` also reports a dropped connection that the client would bring back by itself. Wait longer after each failed attempt.
 
 ### Outliving the token TTLs with `refresh`
 

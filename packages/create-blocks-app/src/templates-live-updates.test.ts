@@ -3,7 +3,8 @@
 
 /**
  * What the todo page of the `default` and `react` templates shows after a
- * dropped connection and after a change that was not saved. Runs each
+ * dropped connection, after its access to the channel ended, and after a
+ * change that was not saved. Runs each
  * template's real frontend in happy-dom; only the generated `cdk-blocks`
  * client is replaced, by an in-memory backend.
  */
@@ -12,7 +13,7 @@ import assert from 'node:assert';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { after, afterEach, before, describe, it } from 'node:test';
+import { after, afterEach, before, describe, it, type TestContext } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Window } from 'happy-dom';
 import { type ComponentType, createElement } from 'react';
@@ -20,12 +21,25 @@ import ts from 'typescript';
 
 const templatesDir = join(dirname(fileURLToPath(import.meta.url)), '../templates');
 
-type Options = { onMessage: () => void; onReconnect?: () => void };
+type Options = { onMessage: () => void; onReconnect?: () => void; onDisconnect?: (reason: string) => void };
 
 function fakeBackend() {
 	const todo = { todoId: 't1', title: 'apple', completed: false, priority: 2, version: 1 };
 	const subscribers = new Set<Options>();
-	const backend = { todo, subscribers, offline: false };
+	const backend = {
+		todo,
+		subscribers,
+		offline: false,
+		subscribeCalls: 0,
+		/** What the server does with a new subscription: keep it, end it once it is established, or refuse it. */
+		answer: 'keep' as 'keep' | 'end' | 'refuse',
+		/** The server ends every subscription, as it does when the channel token has expired. */
+		endSubscriptions() {
+			const ended = [...subscribers];
+			subscribers.clear();
+			for (const s of ended) s.onDisconnect?.('error');
+		},
+	};
 	const change = async (fields: Partial<typeof todo>) => {
 		if (backend.offline) throw new Error('offline');
 		Object.assign(todo, fields);
@@ -33,11 +47,16 @@ function fakeBackend() {
 	};
 	const api = {
 		async subscribeTodos() {
+			backend.subscribeCalls++;
 			return {
 				subscribe(handler: Options['onMessage'] | Options) {
 					const options = typeof handler === 'function' ? { onMessage: handler } : handler;
 					subscribers.add(options);
-					return { established: Promise.resolve(), unsubscribe: () => subscribers.delete(options) };
+					if (backend.answer !== 'keep') setImmediate(backend.endSubscriptions);
+					return {
+						established: backend.answer === 'refuse' ? Promise.reject(new Error('refused')) : Promise.resolve(),
+						unsubscribe: () => subscribers.delete(options),
+					};
 				},
 			};
 		},
@@ -157,6 +176,47 @@ for (const template of ['default', 'react']) {
 			await settle();
 			assert.deepStrictEqual(shown(), { completed: true, priority: 1 });
 		});
+
+		/** Puts the page on a fake clock with every random wait at half its maximum; returns how to advance it. */
+		function fakeClock(t: TestContext) {
+			t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+			t.mock.method(Math, 'random', () => 0.5);
+			return async (seconds: number) => {
+				t.mock.timers.tick(seconds * 1000);
+				await settle();
+			};
+		}
+
+		it('subscribes again within a second each time its access to the channel ends', async (t) => {
+			const advance = fakeClock(t);
+			const backend = await open();
+			for (let hour = 1; hour <= 8; hour++) {
+				await advance(3600);
+				backend.endSubscriptions();
+				const missed = { completed: hour % 2 === 1, priority: 1 };
+				Object.assign(backend.todo, missed);
+				await advance(1);
+				assert.strictEqual(backend.subscribers.size, 1, `subscriptions after hour ${hour}`);
+				assert.deepStrictEqual(shown(), missed);
+
+				backend.todo.priority = 3;
+				for (const s of backend.subscribers) s.onMessage();
+				await settle();
+				assert.deepStrictEqual(shown(), { ...missed, priority: 3 });
+			}
+		});
+
+		for (const answer of ['end', 'refuse'] as const) {
+			it(`doubles the wait while the server's answer to every new subscription is "${answer}"`, async (t) => {
+				const advance = fakeClock(t);
+				const backend = await open();
+				backend.answer = answer;
+				backend.endSubscriptions();
+				for (let second = 0; second < 120; second++) await advance(1);
+				// The first page load, then retries after waits of 0.5, 1, 2, 4, 8, 16, 30 and 30 seconds.
+				assert.strictEqual(backend.subscribeCalls, 9);
+			});
+		}
 
 		it('goes back to the saved values when a change fails, and saves the next one', async () => {
 			const backend = await open();
