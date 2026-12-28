@@ -10,9 +10,9 @@
 import assert from 'node:assert';
 import { rmSync } from 'node:fs';
 import { afterEach, beforeEach, describe, test } from 'node:test';
-import { _resetHostPrefixWarnings, signSessionId } from './cookies.js';
+import { _resetHostPrefixWarnings } from './cookies.js';
 import { AuthErrors } from './errors.js';
-import { Browser, makeAuth, makeContext, setCookieFor, TEST_SECRET } from './test-helpers.js';
+import { Browser, makeAuth, makeContext, setCookieFor } from './test-helpers.js';
 
 let before: string | undefined;
 beforeEach(() => {
@@ -70,9 +70,27 @@ describe('session.hostPrefix: true', () => {
 	});
 
 	test('a session from before the switch (plain name) is signed out, not read', async () => {
-		const h = makeAuth({ session: { hostPrefix: true } });
-		const ctx = makeContext(`${h.cookieName}=${signSessionId('old-session', TEST_SECRET)}`);
-		await assert.rejects(h.auth.requireAuth(ctx), { name: AuthErrors.NotAuthenticated });
+		// Sign in with the option off, then turn it on over the same session store.
+		const rootId = `t${process.pid}switch`;
+		const off = makeAuth({ session: { hostPrefix: false } }, { rootId });
+		off.native.addUser('alice', 'Passw0rd!', [], { email: 'alice@example.com' });
+		const b = new Browser();
+		assert.strictEqual((await b.request((ctx) => off.auth.signIn('alice', 'Passw0rd!', ctx))).status, 'signedIn');
+		const value = b.jar.get(off.cookieName);
+		assert.ok(value, [...b.jar.keys()].join(', '));
+		assert.strictEqual((await off.auth.requireAuth(makeContext(`${off.cookieName}=${value}`))).username, 'alice');
+
+		const on = makeAuth({ session: { hostPrefix: true } }, { rootId });
+		assert.strictEqual(on.cookieName, off.cookieName, 'same block, same store');
+		// The session row is still live: under the prefixed name the same value is accepted…
+		assert.strictEqual(
+			(await on.auth.requireAuth(makeContext(`__Host-${on.cookieName}=${value}`))).username,
+			'alice',
+		);
+		// …so the rejection under the plain name comes from the name alone.
+		await assert.rejects(on.auth.requireAuth(makeContext(`${on.cookieName}=${value}`)), {
+			name: AuthErrors.NotAuthenticated,
+		});
 	});
 });
 
