@@ -1043,18 +1043,6 @@ function toAssemblyStack(id: string, artifact: StackArtifact): AssemblyStack {
 }
 
 /**
- * The top-level stacks of the synthesized assembly at `assemblyDir`, by
- * CloudFormation stack name and Region: the stacks `cdk deploy --all` and
- * `cdk destroy --all` select. Unlike `cdk ls`, which prints construct paths
- * (`Parent/Nested`) and also lists stacks inside a CDK `Stage`, these are the
- * names CloudFormation knows, each with its own Region (a Lambda@Edge
- * `edge-lambda-stack-*` is always in us-east-1). [] if the assembly can't be read.
- */
-export function topLevelStacks(assemblyDir: string): AssemblyStack[] {
-	return readStackArtifacts(assemblyDir).map(([id, artifact]) => toAssemblyStack(id, artifact));
-}
-
-/**
  * A top-level stack of a cloud assembly, with what the CDK CLI selects it by
  * and the stacks it depends on.
  */
@@ -1073,10 +1061,14 @@ export interface AssemblyStackNode extends AssemblyStack {
 }
 
 /**
- * The top-level stacks of the synthesized assembly at `assemblyDir` (see
- * {@link topLevelStacks}), each with its artifact id, its account and the
- * stacks it depends on. A stack's other dependencies (its asset manifest) are
- * left out. [] if the assembly can't be read.
+ * The top-level stacks of the synthesized assembly at `assemblyDir`, by
+ * CloudFormation stack name and Region: the stacks `cdk deploy --all` and
+ * `cdk destroy --all` select. Unlike `cdk ls`, which prints construct paths
+ * (`Parent/Nested`) and also lists stacks inside a CDK `Stage`, these are the
+ * names CloudFormation knows, each with its own Region (a Lambda@Edge
+ * `edge-lambda-stack-*` is always in us-east-1). Each has its artifact id, its
+ * account and the stacks it depends on; a stack's other dependencies (its
+ * asset manifest) are left out. [] if the assembly can't be read.
  */
 export function topLevelStackNodes(assemblyDir: string): AssemblyStackNode[] {
 	const artifacts = readStackArtifacts(assemblyDir);
@@ -1265,7 +1257,7 @@ export function outOfAccountWarning(stacks: AssemblyStackNode[], account: string
  * {@link emptyUndeletedBuckets}.
  *
  * Each stack's resources are listed in that stack's own Region (see
- * {@link topLevelStacks}), so a stack outside the default Region, such as a
+ * {@link topLevelStackNodes}), so a stack outside the default Region, such as a
  * us-east-1 Lambda@Edge `edge-lambda-stack-*`, is not skipped as "not found".
  * `expectedBucketOwner` is passed to {@link emptyBucket}.
  */
