@@ -19,7 +19,7 @@
 "@aws-cdk-blocks/bb-secret": patch
 "@aws-cdk-blocks/bb-tracer": patch
 "@aws-cdk-blocks/create-block": patch
-"aws-cdk-blocks": patch
+"aws-cdk-blocks": minor
 ---
 
 An app's Lambda now bundles and loads only the Building Blocks it uses: each block declares `sideEffects` in its `package.json`, so an app without a `Tracer` no longer loads the X-Ray SDK or pays for its async hook on every request.
