@@ -74,13 +74,18 @@ export const hasInnerWildcard = (pattern: string): boolean => {
 
 /**
  * An image function's `/_next/image*` entry (OpenNext's pattern for the Next.js
- * image endpoint) as the exact path `/_next/image`: the endpoint is one path,
- * its parameters are in the query string. Any other entry is unchanged.
+ * image endpoint) as `/_next/image` and `/_next/image/*`: with
+ * `trailingSlash: true` Next.js requests `/_next/image/`, which an HTTP API
+ * doesn't match to the exact path. Any other entry is unchanged.
  */
-export const withExactImagePath = (entry: RouteEntry): RouteEntry =>
-	entry.kind === 'image' && entry.pattern.endsWith('/_next/image*')
-		? { ...entry, pattern: entry.pattern.slice(0, -1) }
-		: entry;
+export const expandImageEntry = (entry: RouteEntry): RouteEntry[] => {
+	if (entry.kind !== 'image' || !entry.pattern.endsWith('/_next/image*')) return [entry];
+	const path = entry.pattern.slice(0, -1);
+	return [
+		{ ...entry, pattern: path },
+		{ ...entry, pattern: `${path}/*` },
+	];
+};
 
 /**
  * One backend API path as API Gateway routes: each route path, and the

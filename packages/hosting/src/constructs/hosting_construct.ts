@@ -3265,6 +3265,12 @@ const frameworkErrorPagesOf = (
   return { ...(notFound ? { notFound } : {}), ...(serverError ? { serverError } : {}) };
 };
 
+/** Write a generated shim into a function's bundle, unless it is already there with the same content. */
+const writeShim = (bundle: string, file: string, code: string): void => {
+  const shimPath = path.join(bundle, file);
+  if (!fs.existsSync(shimPath) || fs.readFileSync(shimPath, 'utf-8') !== code) fs.writeFileSync(shimPath, code);
+};
+
 /**
  * Fit the server to the door it is behind (see `alb_lambda_event.ts`):
  *
@@ -3309,8 +3315,7 @@ const withDoorEventShim = (
   const [shimFile, shimHandler, code] = isAlb
     ? [ALB_EVENT_SHIM_FILE, ALB_EVENT_SHIM_HANDLER, generateAlbEventShimCode(`./${moduleFile}`, exportName, { forwardedHostFromHost })]
     : [FORWARDED_HOST_SHIM_FILE, FORWARDED_HOST_SHIM_HANDLER, generateForwardedHostShimCode(`./${moduleFile}`, exportName)];
-  const shimPath = path.join(resource.bundle, shimFile);
-  if (!fs.existsSync(shimPath) || fs.readFileSync(shimPath, 'utf-8') !== code) fs.writeFileSync(shimPath, code);
+  writeShim(resource.bundle, shimFile, code);
   return { ...resource, handler: shimHandler };
 };
 
@@ -3331,7 +3336,7 @@ const imageHandlerFor = (
   if (!isRest || image.baseURL) return image.handler;
   const { exportName, moduleFile } = resolveHandlerModule(image.bundle, image.handler) ?? {};
   if (!moduleFile) return image.handler;
-  fs.writeFileSync(path.join(image.bundle, PAYLOAD_V2_SHIM_FILE), generatePayloadV2ShimCode(`./${moduleFile}`, exportName));
+  writeShim(image.bundle, PAYLOAD_V2_SHIM_FILE, generatePayloadV2ShimCode(`./${moduleFile}`, exportName));
   return PAYLOAD_V2_SHIM_HANDLER;
 };
 

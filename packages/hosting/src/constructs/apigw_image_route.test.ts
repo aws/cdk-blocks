@@ -25,7 +25,7 @@ const IMAGE_HANDLER = `export const handler = async (event) => ({
     method: event.requestContext.http.method,
     path: event.rawPath,
     query: [...new URLSearchParams(event.rawQueryString)],
-    accept: event.headers.accept ?? event.headers.Accept,
+    accept: event.headers.accept,
   }),
   isBase64Encoded: false,
 });
@@ -72,7 +72,12 @@ describe('the Next.js image endpoint behind the API Gateway doors', () => {
 	});
 	afterEach(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
-	const synth = (door: (typeof DOORS)[number], extra: Partial<HostingConstructProps> = {}, basePath?: string) => {
+	const synth = (
+		door: (typeof DOORS)[number],
+		extra: Partial<HostingConstructProps> = {},
+		basePath?: string,
+		baseURL?: string,
+	) => {
 		const stack = new Stack(new App(), 'S', { env: { account: '111111111111', region: 'us-west-2' } });
 		new HostingConstruct(stack, 'Hosting', {
 			manifest: {
@@ -88,7 +93,13 @@ describe('the Next.js image endpoint behind the API Gateway doors', () => {
 						streaming: false,
 					},
 				},
-				imageOptimization: { bundle: imageBundle, handler: 'index.handler', formats: ['webp'], sizes: [640] },
+				imageOptimization: {
+					bundle: imageBundle,
+					handler: 'index.handler',
+					formats: ['webp'],
+					sizes: [640],
+					baseURL,
+				},
 				staticAssets: { directory: path.join(tmp, 'static') },
 				routes: [
 					{ pattern: '/_next/image*', target: 'image-optimization' },
@@ -112,12 +123,15 @@ describe('the Next.js image endpoint behind the API Gateway doors', () => {
 
 	for (const door of DOORS) {
 		for (const basePath of [undefined, '/app']) {
-			it(`${JSON.stringify(door.frontDoor)}, basePath ${basePath}: routes the exact path to the image function`, () => {
+			it(`${JSON.stringify(door.frontDoor)}, basePath ${basePath}: routes the endpoint to the image function`, () => {
 				const { stack, t } = synth(door, {}, basePath);
 				const image = imageFunction(t);
 				const routes = routesOf(t);
 				const base = basePath ?? '';
-				assert.ok(routes.get(`${base}/_next/image`)?.includes(`"${image.id}"`), [...routes.keys()].join(', '));
+				// With `trailingSlash: true`, Next.js requests `/_next/image/`: only the greedy route matches it on an HTTP API.
+				for (const route of ['/_next/image', '/_next/image/{proxy+}']) {
+					assert.ok(routes.get(`${base}${route}`)?.includes(`"${image.id}"`), [...routes.keys()].join(', '));
+				}
 				assert.match(routes.get(`${base}/_next/{proxy+}`) ?? '', /AssetProxy/);
 				const permissions = Object.values(
 					t.findResources('AWS::Lambda::Permission', {
@@ -173,5 +187,9 @@ describe('the Next.js image endpoint behind the API Gateway doors', () => {
 
 	it('HTTP: the image function keeps its own handler', () => {
 		assert.equal(imageFunction(synth(HTTP).t).handler, 'index.handler');
+	});
+
+	it('REST: the IPX image function keeps its own handler', () => {
+		assert.equal(imageFunction(synth(REST, {}, undefined, '/_ipx').t).handler, 'index.handler');
 	});
 });
