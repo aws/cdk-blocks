@@ -37,13 +37,14 @@ const KEEP_ALIVE_MS = 9 * 60 * 1000;
 // MAX_RECONNECT is PER-OUTAGE, not per-session: reconnectAttempts resets once a
 // resubscribe settles (see settleResubscribe), so an 8h agent stream that drops
 // and cleanly recovers many times is never itself capped — the cap only bounds a
-// single unrecoverable outage. The attempts span 31 to 48s before the client gives
-// up, which is tuned for a transient blip (GW recycle, brief network flap):
+// single unrecoverable outage. The waits between the attempts add up to 31 to 48s,
+// which is tuned for a transient blip (GW recycle, brief network flap):
 // recovery within seconds is the norm, and a longer partition is better surfaced
 // to the app (terminal onDisconnect('error') + pool teardown, so a later
 // subscribe() rebuilds fresh) than hidden behind minutes of silent backoff. A
 // longer partition on a live stream is the app's cue to re-fetch the channel and
-// re-subscribe. While the browser reports no network, MAX_RECONNECT_OFFLINE applies.
+// re-subscribe. While the browser reports no network, MAX_RECONNECT_OFFLINE applies
+// to a connection whose subscriptions were all confirmed.
 /**
  * Per-channel refresh deadline. A refresh fetch that HANGS at the moment a
  * reconnect fires (never resolving or rejecting) would otherwise leave the
@@ -131,17 +132,32 @@ interface Connection {
 
 const connections = new Map<string, Connection>();
 
+/** Give the connection all its attempts again, the first one quick. If an attempt is in flight, the round starts when it fails. */
+function startRound(conn: Connection): void {
+	conn.reconnectAttempts = 0;
+	conn.quickRetryAt = undefined;
+	if (conn.reconnectTimer) { scheduleReconnect(conn); }
+}
+
 /**
- * The network may be back: start a new round of attempts, the first one quick, on every connection that waits for
- * its next attempt. Without an `online` event only on those that are past the attempts they get online.
+ * The network may be back: start a new round of attempts on every connection that waits for its next attempt.
+ * Without an `online` event only on those that are past the attempts they get online.
  */
 function retryNow(online: boolean): void {
 	for (const conn of connections.values()) {
-		if (!online && conn.reconnectAttempts <= MAX_RECONNECT) { continue; }
-		// Also with an attempt in flight: if it fails, the new round starts then.
-		conn.reconnectAttempts = 0;
-		conn.quickRetryAt = undefined;
-		if (conn.reconnectTimer) { scheduleReconnect(conn); }
+		if (online || conn.reconnectAttempts > MAX_RECONNECT) { startRound(conn); }
+	}
+}
+
+/**
+ * Tell every channel that the connection dropped or an attempt failed. Attempts past MAX_RECONNECT, which are made
+ * only while the browser reports no network, fail silently: useChat and createChat restart the timer that ends a
+ * stuck turn on every call.
+ */
+function notifyAll(conn: Connection, reason: DisconnectReason): void {
+	if (conn.reconnectAttempts > MAX_RECONNECT) { return; }
+	for (const handlers of conn.disconnectHandlers.values()) {
+		handlers.forEach(h => { try { h(reason); } catch {} });
 	}
 }
 const onOnline = () => { retryNow(true); };
@@ -326,7 +342,7 @@ function openSocket(conn: Connection, isReconnect: boolean): void {
 				// surface onDisconnect('error') and fall back to backoff so a later attempt
 				// can re-mint (mirrors the no-fresh-descriptor failure path).
 				if (!anyApplied) {
-					for (const hs of conn.disconnectHandlers.values()) { hs.forEach(h => { try { h('error'); } catch {} }); }
+					notifyAll(conn, 'error');
 					scheduleReconnect(conn);
 					return;
 				}
@@ -369,9 +385,7 @@ function constructSocket(conn: Connection, isReconnect: boolean): void {
 	const notifyDisconnect = (reason: DisconnectReason): void => {
 		if (disconnectNotified) { return; }
 		disconnectNotified = true;
-		for (const handlers of conn.disconnectHandlers.values()) {
-			handlers.forEach(h => { try { h(reason); } catch {} });
-		}
+		notifyAll(conn, reason);
 	};
 	// Channel-scoped disconnect: notify ONLY the given channel's handlers. Used for a
 	// per-channel resubscribe rejection (a stale token), which must not fan a spurious
@@ -607,9 +621,10 @@ function constructSocket(conn: Connection, isReconnect: boolean): void {
 
 /**
  * Schedule a reconnect after an unexpected drop (see `nextReconnectDelay` for
- * the wait), giving up after MAX_RECONNECT attempts, or MAX_RECONNECT_OFFLINE
- * while the browser reports no network, so a persistently-failing endpoint does
- * not spin forever.
+ * the wait), giving up after MAX_RECONNECT attempts so a persistently-failing
+ * endpoint does not spin forever. While the browser reports no network it gives
+ * up after MAX_RECONNECT_OFFLINE, unless a caller still awaits `established`,
+ * which must settle after as many failed attempts as online.
  */
 function scheduleReconnect(conn: Connection): void {
 	// Nothing to reconnect for: no channels remain (e.g. every channel's token
@@ -635,7 +650,9 @@ function scheduleReconnect(conn: Connection): void {
 		if (connections.get(conn.key) === conn) { connections.delete(conn.key); }
 		return;
 	}
-	if (conn.reconnectAttempts >= (reportsOffline() ? MAX_RECONNECT_OFFLINE : MAX_RECONNECT)) {
+	// A rejected `established` tells the caller that the subscription is dead, so the attempts end with it.
+	const awaited = [...conn.pendingEstablished.keys()].some((channel) => conn.subscriptions.has(channel));
+	if (conn.reconnectAttempts >= (reportsOffline() && !awaited ? MAX_RECONNECT_OFFLINE : MAX_RECONNECT)) {
 		// Give up: all consecutive attempts have failed. Rather than
 		// leaving a zombie pool entry that a later subscribe() would keep reusing
 		// (and never reconnecting), tear the connection down completely — reject
@@ -758,6 +775,11 @@ function subscribeTo(
 		conn.pendingEstablished.set(channel, []);
 	}
 	conn.pendingEstablished.get(channel)!.push({ resolve: establishedResolve!, reject: establishedReject! });
+	// Settle this one within a round of its own, with its fresh connect token (same principal: it is part of the pool key).
+	if (conn.reconnectAttempts > MAX_RECONNECT) {
+		conn.connectToken = connectToken;
+		startRound(conn);
+	}
 
 	// Subscribe now if the socket is open; otherwise onopen resubscribes every stored
 	// channel from `subscriptions`/`channelTokens` (covers initial connect + reconnect),

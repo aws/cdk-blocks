@@ -1907,12 +1907,12 @@ for (const [name, hydrateDescriptor, reset] of [
 			socket.emitOpen();
 			for (const { channel } of socket.framesFor('subscribe')) socket.emitMessage({ type: 'subscribe_success', channel });
 		};
-		function subscribe(refresh?: SubscribeOptions['refresh']) {
+		function subscribe(refresh?: SubscribeOptions['refresh'], { channel = CHANNEL, connectToken = CONNECT_TOKEN } = {}) {
 			const client = hydrateDescriptor({
 				__blocks: 'realtime/channel',
-				channel: CHANNEL,
+				channel,
 				wsUrl: WS_URL,
-				connectToken: CONNECT_TOKEN,
+				connectToken,
 				token: CHANNEL_TOKEN,
 			});
 			assert.ok(isChannelClient(client), 'hydrate should return a channel client');
@@ -2069,16 +2069,33 @@ for (const [name, hydrateDescriptor, reset] of [
 
 		if (!deployed) return;
 
-		it('keeps a subscription that started offline pending until the network is back', async () => {
+		it('rejects a subscription that started offline after the attempts it gets online', async () => {
 			setOnline(false);
-			const { sub, events } = subscribe();
+			const { events } = subscribe();
 			latestSocket().emitServerClose(1006);
-			run(60_000);
+			assert.strictEqual(run(48_000), MAX_RECONNECT);
 			await new Promise((resolve) => setImmediate(resolve));
-			assert.ok(!events.includes('rejected'));
-			setOnline(true);
-			run(510);
-			await sub.established;
+			assert.deepStrictEqual(events, [...Array(1 + MAX_RECONNECT + 1).fill('error'), 'rejected']);
+		});
+
+		it('rejects a subscription made late in an offline time as soon, after trying its own connect token', async () => {
+			subscribe();
+			confirm(latestSocket());
+			loseNetwork();
+			run(1_800_000);
+			const { events } = subscribe(undefined, { connectToken: 'fresh-connect' });
+			assert.strictEqual(run(48_000), MAX_RECONNECT);
+			assert.ok(latestSocket().url.endsWith('?token=fresh-connect'));
+			await new Promise((resolve) => setImmediate(resolve));
+			assert.deepStrictEqual(events, [...Array(MAX_RECONNECT + 1).fill('error'), 'rejected']);
+		});
+
+		it('keeps trying for a confirmed subscription when an unconfirmed one was unsubscribed', () => {
+			subscribe();
+			confirm(latestSocket());
+			loseNetwork();
+			subscribe(undefined, { channel: `${CHANNEL}-2` }).sub.unsubscribe();
+			assert.strictEqual(run(80_000), 7);
 		});
 
 		it('does not give up when the network goes away during the last attempt', () => {
@@ -2108,7 +2125,7 @@ for (const [name, hydrateDescriptor, reset] of [
 			page.navigator.onLine = true;
 			page.window.dispatchEvent(new Event('online'));
 			assert.strictEqual(run(60_000), MAX_RECONNECT, 'a whole new round');
-			assert.strictEqual(events.filter((e) => e === 'error').length, 1 + 5 + 2 + MAX_RECONNECT + 1);
+			assert.strictEqual(events.filter((e) => e === 'error').length, 1 + 5 + 1 + MAX_RECONNECT + 1);
 		});
 
 		it('starts a new round when the network returns during an attempt', () => {
@@ -2132,14 +2149,27 @@ for (const [name, hydrateDescriptor, reset] of [
 			assert.strictEqual(events[events.length - 1], 'reconnected');
 		});
 
-		it('gives up in the end when the browser keeps reporting no network', async () => {
-			page.navigator.onLine = false;
-			serverUp = false;
+		it('waits at most 7.5 minutes for the next attempt when neither the report nor an event says that the network is back', () => {
 			const { events } = subscribe();
-			latestSocket().emitServerClose(1006);
-			assert.strictEqual(run(103 * 60_000), 13);
-			await new Promise((resolve) => setImmediate(resolve));
-			assert.deepStrictEqual(events, [...Array(1 + 13 + 1).fill('error'), 'rejected']);
+			confirm(latestSocket());
+			loseNetwork();
+			run(3_600_000);
+			serverUp = true;
+			assert.strictEqual(run(450_000), 1);
+			assert.strictEqual(events[events.length - 1], 'reconnected');
 		});
+
+		for (const [waits, value, from, to] of [['shortest', 0, 68, 69], ['longest', 0.999999, 102, 103]] as const) {
+			it(`with the ${waits} waits, gives up offline once the waits add up to ${from} to ${to} minutes, with no more errors than online`, () => {
+				mock.method(Math, 'random', () => value);
+				const { events } = subscribe();
+				confirm(latestSocket());
+				loseNetwork();
+				const early = run(from * 60_000);
+				assert.deepStrictEqual(events, Array(1 + MAX_RECONNECT).fill('error'));
+				assert.strictEqual(early + run((to - from) * 60_000), 22);
+				assert.deepStrictEqual(events, Array(1 + MAX_RECONNECT + 1).fill('error'));
+			});
+		}
 	});
 }

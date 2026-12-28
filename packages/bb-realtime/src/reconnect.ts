@@ -8,16 +8,20 @@
 
 /**
  * Reconnect attempts within one outage before the client gives up: a quick one,
- * then five that back off over 31 to 46.5 seconds. Without the quick one, all
- * six back off, over 32 to 48 seconds.
+ * then five after waits of 31 to 46.5 seconds in total. Without the quick one,
+ * all six back off, with waits of 32 to 48 seconds. The time each attempt takes
+ * to fail comes on top, and nothing limits it for a socket that stalls.
  */
 export const MAX_RECONNECT = 6;
 
 /**
  * The same while the browser reports no network. The report can be wrong, so attempts go on and end, but only after
- * 68 to 103 minutes. The waits double, so one more attempt doubles that time and adds one failed attempt.
+ * waits of 68 to 103 minutes in total.
  */
-export const MAX_RECONNECT_OFFLINE = 13;
+export const MAX_RECONNECT_OFFLINE = 22;
+
+/** Longest backoff before jitter: it bounds the wait for the next attempt when no `online` event comes. Only attempts past {@link MAX_RECONNECT} reach it. */
+const MAX_BACKOFF_MS = 300_000;
 
 /** The quick attempt is spread over this window, so clients cut together do not all connect at once. */
 const QUICK_RETRY_WINDOW_MS = 500;
@@ -62,6 +66,6 @@ export function nextReconnectDelay(state: ReconnectState): number {
 			return Math.random() * QUICK_RETRY_WINDOW_MS;
 		}
 	}
-	const backoffMs = 1000 * 2 ** Math.max(0, attemptsBefore - 1);
+	const backoffMs = Math.min(1000 * 2 ** Math.max(0, attemptsBefore - 1), MAX_BACKOFF_MS);
 	return backoffMs * (1 + Math.random() / 2);
 }
