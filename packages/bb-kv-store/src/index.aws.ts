@@ -445,7 +445,8 @@ export class KVStore<
 	 * @param key - The key of the stored value.
 	 * @param field - The list field to append to.
 	 * @param items - The items to append, in order.
-	 * @returns The list after the append.
+	 * @returns The list after the append, as stored: the type of the field in the input type of the
+	 *   schema. A transform of the schema is not applied to it, so read the value with `get` for the output.
 	 * @throws {KVStoreErrors.ConditionalCheckFailed} If the key has no value.
 	 *   Serializes to HTTP 409 (Conflict). Not retriable: create the value with `put`
 	 *   first.
@@ -471,7 +472,7 @@ export class KVStore<
 		key: KeyOf<Out, K>,
 		field: F,
 		items: ListItemOf<In, F>[],
-	): Promise<ListOf<Out, F>> {
+	): Promise<ListOf<In, F>> {
 		const plan = await planAppendToList(this.model, key, field, items);
 		try {
 			const result = await this.docClient.send(
@@ -480,7 +481,7 @@ export class KVStore<
 					...appendToListInput(this.model, plan),
 				}),
 			);
-			return (result.Attributes?.[plan.field] ?? []) as ListOf<Out, F>;
+			return (result.Attributes?.[plan.field] ?? []) as ListOf<In, F>;
 		} catch (err: unknown) {
 			const failure = appendToListFailure(err, plan.field);
 			// No value at the key: an existence precondition, as `ifExists` on delete, so not retriable.

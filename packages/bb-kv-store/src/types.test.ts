@@ -398,6 +398,16 @@ async function _contract() {
 	const scores: number[] = await posts.appendToList(postKey, 'scores', [1, 2]);
 	void tags;
 	void scores;
+	// With a transforming schema the list comes back as stored: the input type, not the output type.
+	const coerced = new KVStore(scope, 'coerced', {
+		schema: schemaOf<{ id: string; scores: string[] }, { id: string; scores: number[] }>(),
+		key: { partitionKey: 'id' },
+	});
+	const stored: string[] = await coerced.appendToList({ id: 'a' }, 'scores', ['1']);
+	// @ts-expect-error the stored list holds strings, not the numbers of the output type
+	const notNumbers: number[] = await coerced.appendToList({ id: 'a' }, 'scores', ['1']);
+	void stored;
+	void notNumbers;
 	// @ts-expect-error title is not a list field
 	await posts.appendToList(postKey, 'title', ['x']);
 	// @ts-expect-error the items of tags are strings
@@ -413,7 +423,7 @@ async function _contract() {
 	void user;
 }
 
-test('the public types compile with their 54 rejections', () => {
+test('the public types compile with their 55 rejections', () => {
 	// The contract above is checked by the compiler; this test only records that the file built.
 	assert.strictEqual(typeof _contract, 'function');
 });
