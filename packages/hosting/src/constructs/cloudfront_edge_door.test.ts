@@ -83,6 +83,12 @@ describe('cloudFrontEdgeDoor — edge → router hop follows the router listener
       const endpoint = vpcOrigins[0].Properties.VpcOriginEndpointConfig;
       assert.equal(endpoint.OriginProtocolPolicy, https ? 'https-only' : 'http-only');
       assert.equal((https ? endpoint.HTTPSPort : endpoint.HTTPPort) ?? (https ? 443 : 80), port);
+      const [dist] = Object.values(t.findResources('AWS::CloudFront::Distribution'));
+      const origins = dist.Properties.DistributionConfig.Origins as Array<{
+        VpcOriginConfig?: { OriginKeepaliveTimeout?: number };
+      }>;
+      const router = origins.find((o) => o.VpcOriginConfig);
+      assert.equal(router?.VpcOriginConfig?.OriginKeepaliveTimeout, 50, 'below the ALB idle timeout (60 s)');
 
       const ingress = Object.values(t.findResources('AWS::EC2::SecurityGroupIngress')).filter(
         (r) => r.Properties.Description === 'CloudFront VPC origin only',
