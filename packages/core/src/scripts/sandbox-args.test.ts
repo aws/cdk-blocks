@@ -110,6 +110,7 @@ describe('sandboxFailureRecoveryHint — no silent dead-end after a failed expre
   it('points to the repo-native destroy + redeploy recovery', () => {
     assert.match(hint, /npm run sandbox:destroy/);
     assert.match(hint, /npm run sandbox\b/);
+    assert.match(hint, /also deletes a database connection string saved with `npm run db -- connect --stage sandbox`:\n {3}save it again before you redeploy/);
   });
 
   it('covers the manual UPDATE_ROLLBACK_FAILED escape hatch', () => {

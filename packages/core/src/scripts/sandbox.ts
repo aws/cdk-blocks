@@ -418,6 +418,9 @@ export function sandboxFailureRecoveryHint(
     `     ${destroyInvocation.padEnd(width)}   # tears the failed stack down (handles ROLLBACK_COMPLETE)`,
     `     ${invocation.padEnd(width)}   # redeploy from a clean slate`,
     "",
+    "   The destroy also deletes a database connection string saved with `npm run db -- connect --stage sandbox`:",
+    "   save it again before you redeploy.",
+    "",
     "   If destroy reports UPDATE_ROLLBACK_FAILED, first run:",
     "     aws cloudformation continue-update-rollback --stack-name <your-sandbox-stack>",
   ].join("\n");
@@ -525,7 +528,9 @@ export async function sandboxFailureKind({ phase, lines, stacks, account, cfnFor
  * The recovery guidance for a failed sandbox deploy of `kind` (see
  * {@link sandboxFailureKind}). Only a failed stack, or one whose state is
  * unknown, gets the destroy advice, and only with `isNew`: no stack of the
- * sandbox existed before this deploy, so a destroy deletes no earlier data.
+ * sandbox existed before this deploy, so a destroy deletes no data of an earlier
+ * one. It does delete a connection string saved before the first deploy (see
+ * {@link deleteSandboxSecrets}), which the advice says.
  * `invocation` and `destroyInvocation` are how the user runs the deploy and the
  * destroy. Kept pure so it can be asserted in a unit test.
  */
