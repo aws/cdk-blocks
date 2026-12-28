@@ -3,6 +3,7 @@
 ## Guides
 
 - [guides/extending-with-existing-aws-resources.md](./guides/extending-with-existing-aws-resources.md) — Brownfield interop: `BlocksStack`, `BlocksBackend`, `fromExisting`, custom BBs, vendorize
+- [guides/compliance-checks.md](./guides/compliance-checks.md) — Run cdk-nag, other CDK Aspects or validation plugins, and CloudFormation Guard template scans on a CDK Blocks app, and record suppressions
 - [guides/upgrading-older-apps.md](./guides/upgrading-older-apps.md) — Upgrade an app scaffolded from an older `create-blocks-app` template: synth fixes, the `KVStore` `custom-named resource requires replacing` error (release 0.4.0 or earlier), a separate TypeScript project for the backend
 
 ## Design
