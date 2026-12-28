@@ -107,9 +107,6 @@ export function cookieModeOf(session: { crossDomain?: boolean; hostPrefix?: bool
 	return { crossDomain: session?.crossDomain ?? false, hostPrefix: session?.hostPrefix ?? false };
 }
 
-/** Neither option set: today's names and the same-origin recipe. */
-const DEFAULT_COOKIE_MODE: CookieMode = { crossDomain: false, hostPrefix: false };
-
 /** The name prefix a browser accepts only on a `Secure`, `Path=/` cookie with no `Domain`. */
 const HOST_PREFIX = '__Host-';
 
@@ -165,7 +162,7 @@ function cookieNamePrefix(fullId: string, mode: CookieMode): string {
  *
  * @internal
  */
-export function sessionCookieNameFor(fullId: string, mode: CookieMode = DEFAULT_COOKIE_MODE): string {
+export function sessionCookieNameFor(fullId: string, mode: CookieMode): string {
 	return `${cookieNamePrefix(fullId, mode)}${sessionCookieName(fullId)}`;
 }
 
@@ -268,7 +265,7 @@ export function setSessionCookie(
 	fullId: string,
 	signedSessionId: string,
 	maxAgeSeconds: number,
-	mode: CookieMode = DEFAULT_COOKIE_MODE,
+	mode: CookieMode,
 ): void {
 	const name = sessionCookieNameFor(fullId, mode);
 	putSetCookie(
@@ -285,7 +282,7 @@ export function setSessionCookie(
  *
  * @internal
  */
-export function clearSessionCookie(ctx: BlocksContext, fullId: string, mode: CookieMode = DEFAULT_COOKIE_MODE): void {
+export function clearSessionCookie(ctx: BlocksContext, fullId: string, mode: CookieMode): void {
 	const name = sessionCookieNameFor(fullId, mode);
 	putSetCookie(ctx, name, `${name}=; ${cookieAttrsForRequest(ctx, mode.crossDomain, true)}; Max-Age=0`);
 }
@@ -296,11 +293,7 @@ export function clearSessionCookie(ctx: BlocksContext, fullId: string, mode: Coo
  *
  * @internal
  */
-export function readSessionCookie(
-	ctx: BlocksContext,
-	fullId: string,
-	mode: CookieMode = DEFAULT_COOKIE_MODE,
-): string | null {
+export function readSessionCookie(ctx: BlocksContext, fullId: string, mode: CookieMode): string | null {
 	return readCookie(ctx, sessionCookieNameFor(fullId, mode));
 }
 
@@ -411,7 +404,7 @@ export function setAutoSignInCookie(
 	fullId: string,
 	encrypted: string,
 	maxAgeSeconds: number,
-	mode: CookieMode = DEFAULT_COOKIE_MODE,
+	mode: CookieMode,
 ): void {
 	const name = autoSignInCookieName(fullId, mode);
 	putSetCookie(
@@ -427,11 +420,7 @@ export function setAutoSignInCookie(
  *
  * @internal
  */
-export function readAutoSignInCookie(
-	ctx: BlocksContext,
-	fullId: string,
-	mode: CookieMode = DEFAULT_COOKIE_MODE,
-): string | null {
+export function readAutoSignInCookie(ctx: BlocksContext, fullId: string, mode: CookieMode): string | null {
 	return readCookie(ctx, autoSignInCookieName(fullId, mode));
 }
 
@@ -442,11 +431,7 @@ export function readAutoSignInCookie(
  *
  * @internal
  */
-export function clearAutoSignInCookie(
-	ctx: BlocksContext,
-	fullId: string,
-	mode: CookieMode = DEFAULT_COOKIE_MODE,
-): void {
+export function clearAutoSignInCookie(ctx: BlocksContext, fullId: string, mode: CookieMode): void {
 	const name = autoSignInCookieName(fullId, mode);
 	putSetCookie(ctx, name, `${name}=; ${cookieAttrsForRequest(ctx, mode.crossDomain, true)}; Max-Age=0`);
 }
@@ -473,7 +458,7 @@ export function setPendingAuthCookie(
 	fullId: string,
 	value: string,
 	maxAgeSeconds: number,
-	mode: CookieMode = DEFAULT_COOKIE_MODE,
+	mode: CookieMode,
 ): void {
 	const name = pendingAuthCookieName(fullId, mode);
 	putSetCookie(
@@ -488,11 +473,7 @@ export function setPendingAuthCookie(
  *
  * @internal
  */
-export function readPendingAuthCookie(
-	ctx: BlocksContext,
-	fullId: string,
-	mode: CookieMode = DEFAULT_COOKIE_MODE,
-): string | null {
+export function readPendingAuthCookie(ctx: BlocksContext, fullId: string, mode: CookieMode): string | null {
 	return readCookie(ctx, pendingAuthCookieName(fullId, mode));
 }
 
@@ -502,11 +483,7 @@ export function readPendingAuthCookie(
  *
  * @internal
  */
-export function clearPendingAuthCookie(
-	ctx: BlocksContext,
-	fullId: string,
-	mode: CookieMode = DEFAULT_COOKIE_MODE,
-): void {
+export function clearPendingAuthCookie(ctx: BlocksContext, fullId: string, mode: CookieMode): void {
 	const name = pendingAuthCookieName(fullId, mode);
 	putSetCookie(ctx, name, `${name}=; ${cookieAttrsForRequest(ctx, mode.crossDomain, true)}; Max-Age=0`);
 }
