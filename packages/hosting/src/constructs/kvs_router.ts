@@ -30,7 +30,7 @@ import { VIEWER_IP_JS } from './forwarded_headers.js';
 import { buildHostingPlan } from '../plan/hosting-plan.js';
 import { toTerseRows } from '../plan/route-table.js';
 import type { HostingPlan } from '../plan/types.js';
-import { SKEW_COOKIE, SKEW_COOKIE_HOST, skewCookieName } from './skew_cookie.js';
+import { SKEW_COOKIE, SKEW_COOKIE_HOST } from './skew_cookie.js';
 
 // The pure routing helpers moved to the service-agnostic plan layer (so every
 // front-door adapter shares one implementation). Re-export them here for
@@ -96,8 +96,9 @@ type BuildKvsInput = {
    */
   skewEnabled?: boolean;
   /**
-   * `skewProtection.hostPrefix`: the router reads the build pin as
-   * `__Host-dpl` instead of `__dpl` (KVS meta `skh`).
+   * `skewProtection.hostPrefix`: the router reads and stamps the build pin
+   * as `__Host-dpl` instead of `__dpl` (KVS meta `skh`, read by both the
+   * request and the response function).
    */
   skewHostPrefix?: boolean;
   /**
@@ -868,16 +869,16 @@ export const generateEdgeBasePathStripCode = (basePath: string): string => {
  *      matching the request URI against the header table in KVS (the
  *      single-behavior replacement for per-pattern ResponseHeadersPolicies).
  *
- * With `opts.hostPrefix` (`skewProtection.hostPrefix`) the pin is
- * `__Host-dpl` and carries `Secure`, so a sibling subdomain can't plant it.
+ * With `skewProtection.hostPrefix` (KVS meta `skh`) the pin is `__Host-dpl`
+ * and carries `Secure`, so a sibling subdomain can't plant it. The name is
+ * read from the same KVS meta as the request function's, not baked in at
+ * synth: the two functions deploy separately, and a toggle that reached one
+ * before the other would stamp a name the other doesn't read, leaving a stale
+ * pin in force. Through `meta.skh` the switch is a single KVS write.
  *
  * @param skewMaxAge cookie Max-Age in seconds; 0 disables the cookie set.
- * @param opts.hostPrefix name the pin `__Host-dpl` and add `Secure`. Default: false.
  */
-export const generateKvsRouterResponseCode = (
-  skewMaxAge: number,
-  opts: { readonly hostPrefix?: boolean } = {},
-): string => `import cf from 'cloudfront';
+export const generateKvsRouterResponseCode = (skewMaxAge: number): string => `import cf from 'cloudfront';
 ${SHARED_CF_HELPERS}
 async function handler(event) {
   var request = event.request;
@@ -898,7 +899,7 @@ ${headerRowsJs('hrows', '    ')}
       ? `if (response.statusCode < 400) {
     var ct = response.headers['content-type'] ? response.headers['content-type'].value : '';
     if (ct.indexOf('text/html') >= 0 || (response.statusCode === 304 && request.uri.slice(-5) === '.html')) {
-      response.cookies['${skewCookieName(opts.hostPrefix === true)}'] = { value: meta.b, attributes: '${opts.hostPrefix ? 'Secure; ' : ''}Path=/; SameSite=Lax; Max-Age=${skewMaxAge}' };
+      response.cookies[meta.skh ? '${SKEW_COOKIE_HOST}' : '${SKEW_COOKIE}'] = { value: meta.b, attributes: (meta.skh ? 'Secure; ' : '') + 'Path=/; SameSite=Lax; Max-Age=${skewMaxAge}' };
     }
   }`
       : `// skew cookie disabled`

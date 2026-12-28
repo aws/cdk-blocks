@@ -630,7 +630,7 @@ void describe('HostingConstruct — SSR mode', () => {
     );
   });
 
-  void it('skewProtection.hostPrefix: the router stamps the pin as __Host-dpl with Secure', () => {
+  void it('skewProtection.hostPrefix: the response function picks the pin name and Secure from KVS meta', () => {
     const responseCode = (skewProtection?: { enabled: boolean; hostPrefix?: boolean }) => {
       const stack = createStack();
       new HostingConstruct(stack, 'Hosting', {
@@ -643,11 +643,13 @@ void describe('HostingConstruct — SSR mode', () => {
       assert.ok(fn, 'KVS router response function');
       return String(fn.Properties.FunctionCode);
     };
+    // The name and `Secure` come from KVS meta `skh` at run time, so the function body is the same either way.
     const prefixed = responseCode({ enabled: true, hostPrefix: true });
-    assert.match(prefixed, /response\.cookies\['__Host-dpl'\] = \{ value: meta\.b, attributes: 'Secure; Path=\/; SameSite=Lax; Max-Age=86400' \}/);
-    assert.doesNotMatch(prefixed, /cookies\['__dpl'\]/);
-    const plain = responseCode();
-    assert.match(plain, /response\.cookies\['__dpl'\] = \{ value: meta\.b, attributes: 'Path=\/; SameSite=Lax; Max-Age=86400' \}/);
+    assert.match(
+      prefixed,
+      /response\.cookies\[meta\.skh \? '__Host-dpl' : '__dpl'\] = \{ value: meta\.b, attributes: \(meta\.skh \? 'Secure; ' : ''\) \+ 'Path=\/; SameSite=Lax; Max-Age=86400' \}/,
+    );
+    assert.equal(responseCode({ enabled: true }), prefixed);
   });
 
   void it('allows skewProtection.maxAge within storage.buildRetentionDays', () => {

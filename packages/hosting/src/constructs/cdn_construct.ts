@@ -1151,7 +1151,7 @@ export class CdnConstruct extends Construct {
     // function publish. The function itself is build-independent.
     const routerResponseFn = new CloudFrontFunction(this, 'KvsRouterResponse', {
       code: FunctionCode.fromInline(
-        generateKvsRouterResponseCode(skewEnabled ? skewMaxAge : 0, { hostPrefix: skewHostPrefix }),
+        generateKvsRouterResponseCode(skewEnabled ? skewMaxAge : 0),
       ),
       runtime: CLOUDFRONT_FUNCTION_RUNTIME,
       keyValueStore: routeStore,

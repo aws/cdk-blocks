@@ -26,6 +26,3 @@ export const SKEW_COOKIE_HOST = '__Host-dpl';
  * nothing, and neither needs to know the option.
  */
 export const SKEW_COOKIE_NAMES: readonly string[] = [SKEW_COOKIE, SKEW_COOKIE_HOST];
-
-/** The build-pin cookie's name for `skewProtection.hostPrefix`. */
-export const skewCookieName = (hostPrefix: boolean): string => (hostPrefix ? SKEW_COOKIE_HOST : SKEW_COOKIE);

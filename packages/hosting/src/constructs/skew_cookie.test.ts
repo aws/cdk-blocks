@@ -13,7 +13,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildKvsEntries, generateKvsRouterRequestCode, generateKvsRouterResponseCode } from './kvs_router.js';
-import { SKEW_COOKIE, SKEW_COOKIE_HOST, SKEW_COOKIE_NAMES, skewCookieName } from './skew_cookie.js';
+import { SKEW_COOKIE, SKEW_COOKIE_HOST, SKEW_COOKIE_NAMES } from './skew_cookie.js';
 import type { DeployManifest } from '../manifest/types.js';
 
 const manifest = {
@@ -50,9 +50,7 @@ const asset = (cookies: Record<string, { value: string }>) => ({
 });
 
 void describe('skew cookie names', () => {
-  void it('resolves the name from the option', () => {
-    assert.equal(skewCookieName(false), SKEW_COOKIE);
-    assert.equal(skewCookieName(true), SKEW_COOKIE_HOST);
+  void it('names the prefixed pin after the plain one', () => {
     assert.equal(SKEW_COOKIE_HOST, `__Host-${SKEW_COOKIE.replace(/^__/, '')}`);
     assert.deepEqual([...SKEW_COOKIE_NAMES], [SKEW_COOKIE, SKEW_COOKIE_HOST]);
   });
@@ -81,7 +79,7 @@ void describe('router with skewProtection.hostPrefix', () => {
   });
 
   void it('stamps __Host-dpl with Secure; Path=/ and no Domain on HTML', async () => {
-    const out = await run(generateKvsRouterResponseCode(86400, { hostPrefix: true }), entriesFor(true), {
+    const out = await run(generateKvsRouterResponseCode(86400), entriesFor(true), {
       request: { uri: '/' },
       response: { statusCode: 200, headers: { 'content-type': { value: 'text/html' } }, cookies: {} },
     });
@@ -99,6 +97,22 @@ void describe('router with skewProtection.hostPrefix', () => {
       response: { statusCode: 200, headers: { 'content-type': { value: 'text/html' } }, cookies: {} },
     });
     assert.equal(out.cookies[SKEW_COOKIE].attributes, 'Path=/; SameSite=Lax; Max-Age=86400');
+  });
+
+  void it('the response picks the name from the same KVS meta as the request, so a toggle is one write', async () => {
+    // One function body for both settings: only the KVS meta (written with the
+    // build) switches the name, so the two functions can't disagree mid-deploy.
+    const code = generateKvsRouterResponseCode(86400);
+    const html = {
+      request: { uri: '/' },
+      response: { statusCode: 200, headers: { 'content-type': { value: 'text/html' } }, cookies: {} },
+    };
+    const on = await run(code, entriesFor(true), structuredClone(html));
+    assert.deepEqual(Object.keys(on.cookies), [SKEW_COOKIE_HOST]);
+    assert.match(on.cookies[SKEW_COOKIE_HOST].attributes, /^Secure; /);
+    const off = await run(code, entriesFor(false), structuredClone(html));
+    assert.deepEqual(Object.keys(off.cookies), [SKEW_COOKIE]);
+    assert.doesNotMatch(off.cookies[SKEW_COOKIE].attributes, /Secure/);
   });
 });
 
