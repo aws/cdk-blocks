@@ -8,9 +8,16 @@
 
 /**
  * Reconnect attempts within one outage before the client gives up: a quick one,
- * then five that back off over 31 to 46.5 seconds.
+ * then five that back off over 31 to 46.5 seconds. Without the quick one, all
+ * six back off, over 32 to 48 seconds.
  */
 export const MAX_RECONNECT = 6;
+
+/**
+ * The same while the browser reports no network. The report can be wrong, so attempts go on and end, but only after
+ * 68 to 103 minutes. The waits double, so one more attempt doubles that time and adds one failed attempt.
+ */
+export const MAX_RECONNECT_OFFLINE = 13;
 
 /** The quick attempt is spread over this window, so clients cut together do not all connect at once. */
 const QUICK_RETRY_WINDOW_MS = 500;
@@ -47,15 +54,14 @@ export function onReturn(online: () => void, visible: () => void): void {
  * server that is down, and try it more often.
  */
 export function nextReconnectDelay(state: ReconnectState): number {
-	if (state.reconnectAttempts === 0) {
-		state.reconnectAttempts = 1;
+	const attemptsBefore = state.reconnectAttempts++;
+	if (attemptsBefore === 0) {
 		const now = Date.now();
 		if (state.quickRetryAt === undefined || now - state.quickRetryAt >= QUICK_RETRY_EVERY_MS) {
 			state.quickRetryAt = now;
 			return Math.random() * QUICK_RETRY_WINDOW_MS;
 		}
 	}
-	const backoffMs = 1000 * 2 ** (state.reconnectAttempts - 1);
-	state.reconnectAttempts++;
+	const backoffMs = 1000 * 2 ** Math.max(0, attemptsBefore - 1);
 	return backoffMs * (1 + Math.random() / 2);
 }

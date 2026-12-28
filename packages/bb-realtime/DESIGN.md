@@ -271,12 +271,11 @@ The client transport (aws-middleware.ts, mirrored by mock-middleware.ts) reconne
 
 **Intent-based terminal classification.** Whether a close is terminal is decided by *intent*, not the close code: the transport reconnects on ANY unexpected close (a legitimate mid-connection drop can arrive as a clean `1000`/`1005` just as easily as `1001`/`1006`), and treats a close as terminal only when the client initiated it (`intentionalClose`: unsubscribe of the last channel, `__resetConnectionsForTest`, or the give-up path) or nothing remains to reconnect for (`subscriptions.size === 0`). On give-up (retries exhausted) it tears the pool entry down — rejecting pending establishments and firing a terminal `onDisconnect('error')` — so a later `subscribe()` rebuilds a fresh connection rather than reusing a zombie.
 
-**Offline pages.** While `navigator.onLine` is `false` the client waits: no `refresh`, no socket, no give-up and no final `onDisconnect('error')`. An `online` event starts a new round on every connection that waits, for the network or for its next attempt, and the first attempt is a quick one with the same random wait. When the page is shown again, a connection that waits for the network checks `navigator.onLine` once more, in case the event was missed. A connection that gave up while online is not brought back: its final `onDisconnect('error')` tells the app to subscribe again, and both subscriptions would then deliver every message.
+**Offline pages.** While `navigator.onLine` is `false` the client goes on with the same doubling waits, but gives up only after `MAX_RECONNECT_OFFLINE` (13) attempts, 68 to 103 minutes after the drop. The report can be wrong (some VPNs and network managers), so it must neither stop the attempts nor put off the final `onDisconnect('error')` for good. An `online` event starts a new round on every connection that is not connected, and the first attempt is a quick one with the same random wait. When the page is shown again and the browser is online, a connection that is past its first `MAX_RECONNECT` attempts does the same, in case the event was missed. A connection that gave up is not brought back: its final `onDisconnect('error')` tells the app to subscribe again, and both subscriptions would then deliver every message.
 
-- `navigator.onLine` can be `true` without a working connection (a captive portal, a dead router). Attempts are then made and used up as usual, up to the final error.
-- It can also be `false` on a working connection. A socket that opened in that state proves it, and the connection then ignores the report.
-- Without `window` or `navigator.onLine` (Node, React Native, workers) nothing listens and no attempt is skipped.
-- `mock-middleware.ts` keeps trying while offline, because a dev server on the same machine stays reachable. When its attempts run out offline, it waits for the same events.
+- `navigator.onLine` can be `true` without a working connection (a captive portal, a dead router). Attempts are then used up as usual, up to the final error.
+- Without `window` or `navigator.onLine` (Node, React Native, workers) nothing listens and `MAX_RECONNECT` applies.
+- `mock-middleware.ts` stops after `MAX_RECONNECT` attempts also while offline, and then waits for the same events.
 
 ```typescript
 channel.subscribe({

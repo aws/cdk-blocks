@@ -1812,6 +1812,16 @@ for (const [name, hydrateDescriptor, reset] of [
 			});
 		}
 
+		it('makes as many attempts when the server goes down right after a quick reconnect', () => {
+			connect();
+			latestSocket().emitServerClose(1006);
+			assert.strictEqual(socketsOpenedIn(5_000, confirm).length, 1);
+			latestSocket().emitServerClose(1006);
+			const openedAt = socketsOpenedIn(120_000, (socket) => socket.emitServerClose(1006));
+			assert.strictEqual(openedAt.length, MAX_RECONNECT, `attempts at ${openedAt}`);
+			assert.ok(openedAt[0] >= 1_000, `no second quick attempt, saw ${openedAt[0]}ms`);
+		});
+
 		it('does not hammer a server that confirms the subscription and drops it again', () => {
 			connect();
 			latestSocket().emitServerClose(1006);
@@ -1948,19 +1958,12 @@ for (const [name, hydrateDescriptor, reset] of [
 			latestSocket().emitServerClose(1006);
 		};
 
-		for (const [time, offlineMs] of [['5 s', 5_000], ['40 s', 40_000], ['10 min', 600_000], ['3 h', 10_800_000]] as const) {
+		for (const [time, offlineMs] of [['5 s', 5_000], ['40 s', 40_000], ['10 min', 600_000], ['1 h', 3_600_000]] as const) {
 			it(`reconnects within half a second of coming back online after ${time}`, () => {
 				const { events } = subscribe();
 				confirm(latestSocket());
 				loseNetwork();
-				const drop = events.length;
-				const before = FakeWebSocket.instances.length;
-				run(Math.min(offlineMs, 60_000));
-				if (offlineMs > 60_000) mock.timers.tick(offlineMs - 60_000);
-				if (deployed) {
-					assert.strictEqual(FakeWebSocket.instances.length, before, 'no attempt while the browser is offline');
-					assert.strictEqual(events.length, drop, 'and no error after the one for the drop');
-				}
+				run(offlineMs);
 				setOnline(true);
 				assert.strictEqual(run(510), 1, 'one attempt after the online event');
 				publish('hello');
@@ -1969,26 +1972,27 @@ for (const [name, hydrateDescriptor, reset] of [
 			});
 		}
 
-		it('refreshes the token first after 3 h offline', async () => {
-			const refresh = mock.fn(async () => ({
-				__blocks: 'realtime/channel' as const,
-				channel: CHANNEL,
-				wsUrl: WS_URL,
-				connectToken: 'fresh-connect',
-				token: 'fresh-channel',
-			}));
+		it('refreshes the token first after an offline time', async () => {
+			const refresh = mock.fn(async () => {
+				if (!page.navigator.onLine) throw new Error('offline');
+				return {
+					__blocks: 'realtime/channel' as const,
+					channel: CHANNEL,
+					wsUrl: WS_URL,
+					connectToken: 'fresh-connect',
+					token: 'fresh-channel',
+				};
+			});
 			const { events } = subscribe(refresh);
 			confirm(latestSocket());
 			loseNetwork();
-			if (deployed) {
-				mock.timers.tick(10_800_000);
-				await new Promise((resolve) => setImmediate(resolve));
-				assert.strictEqual(refresh.mock.callCount(), 0, 'no refresh while offline');
-			}
+			run(510);
+			await new Promise((resolve) => setImmediate(resolve));
+			assert.strictEqual(refresh.mock.callCount(), 1, 'the attempt while offline');
 			setOnline(true);
 			assert.strictEqual(run(510), 0, 'no socket before the refresh is done');
 			await new Promise((resolve) => setImmediate(resolve));
-			assert.strictEqual(refresh.mock.callCount(), 1);
+			assert.strictEqual(refresh.mock.callCount(), 2);
 			assert.ok(latestSocket().url.endsWith('?token=fresh-connect'));
 			confirm(latestSocket());
 			assert.strictEqual(latestSocket().framesFor('subscribe')[0].token, 'fresh-channel');
@@ -2041,8 +2045,7 @@ for (const [name, hydrateDescriptor, reset] of [
 			run(60_000);
 			if (deployed) {
 				show('visible');
-				assert.strictEqual(run(60_000), 0, 'still offline');
-				assert.deepStrictEqual(events, ['error']);
+				assert.strictEqual(run(10_000), 0, 'still offline: the attempt due at 79s does not come sooner');
 			}
 			page.navigator.onLine = true;
 			serverUp = true;
@@ -2072,7 +2075,7 @@ for (const [name, hydrateDescriptor, reset] of [
 			latestSocket().emitServerClose(1006);
 			run(60_000);
 			await new Promise((resolve) => setImmediate(resolve));
-			assert.deepStrictEqual(events, ['error']);
+			assert.ok(!events.includes('rejected'));
 			setOnline(true);
 			run(510);
 			await sub.established;
@@ -2087,6 +2090,7 @@ for (const [name, hydrateDescriptor, reset] of [
 				if (attempt === MAX_RECONNECT) setOnline(false);
 				latestSocket().emitServerClose(1006);
 			}
+			assert.ok(!events.includes('rejected'));
 			assert.strictEqual(events.length, 1 + MAX_RECONNECT, 'no final error');
 			setOnline(true);
 			assert.strictEqual(run(510), 1);
@@ -2100,31 +2104,42 @@ for (const [name, hydrateDescriptor, reset] of [
 			latestSocket().emitServerClose(1006);
 			assert.strictEqual(run(38_000), 5);
 			setOnline(false);
-			run(120_000);
+			assert.strictEqual(run(120_000), 2, 'the attempts at 39 and 79s');
 			page.navigator.onLine = true;
 			page.window.dispatchEvent(new Event('online'));
 			assert.strictEqual(run(60_000), MAX_RECONNECT, 'a whole new round');
-			assert.strictEqual(events.filter((e) => e === 'error').length, 1 + 5 + MAX_RECONNECT + 1);
+			assert.strictEqual(events.filter((e) => e === 'error').length, 1 + 5 + 2 + MAX_RECONNECT + 1);
 		});
 
-		it('without refresh, reports tokens that expired during 3 h offline', () => {
+		it('starts a new round when the network returns during an attempt', () => {
 			const { events } = subscribe();
 			confirm(latestSocket());
 			loseNetwork();
-			mock.timers.tick(10_800_000);
+			run(60_000);
+			mock.timers.tick(20_000); // the attempt at 79s, not answered yet
 			setOnline(true);
-			serverUp = false; // $connect refuses the expired connect token
-			assert.strictEqual(run(60_000), MAX_RECONNECT);
-			assert.deepStrictEqual(events, Array(1 + MAX_RECONNECT + 1).fill('error'));
-		});
-
-		it('keeps trying when the browser wrongly reports no network', () => {
-			page.navigator.onLine = false;
-			const { events } = subscribe();
-			confirm(latestSocket());
 			latestSocket().emitServerClose(1006);
 			assert.strictEqual(run(510), 1);
 			assert.strictEqual(events[events.length - 1], 'reconnected');
+		});
+
+		it('reconnects as usual when the browser wrongly reports no network', () => {
+			const { events } = subscribe();
+			confirm(latestSocket());
+			page.navigator.onLine = false;
+			latestSocket().emitServerClose(1006);
+			assert.strictEqual(run(510), 1);
+			assert.strictEqual(events[events.length - 1], 'reconnected');
+		});
+
+		it('gives up in the end when the browser keeps reporting no network', async () => {
+			page.navigator.onLine = false;
+			serverUp = false;
+			const { events } = subscribe();
+			latestSocket().emitServerClose(1006);
+			assert.strictEqual(run(103 * 60_000), 13);
+			await new Promise((resolve) => setImmediate(resolve));
+			assert.deepStrictEqual(events, [...Array(1 + 13 + 1).fill('error'), 'rejected']);
 		});
 	});
 }

@@ -13,7 +13,7 @@
  * keep-alive pings to prevent the 10-minute idle timeout.
  */
 
-import { MAX_RECONNECT, nextReconnectDelay, onReturn, reportsOffline } from './reconnect.js';
+import { MAX_RECONNECT, MAX_RECONNECT_OFFLINE, nextReconnectDelay, onReturn, reportsOffline } from './reconnect.js';
 import { registerMiddleware } from '@aws-cdk-blocks/core/client';
 import { blocksError, brandBlocksError } from '@aws-cdk-blocks/core';
 import type { RealtimeChannelDescriptor, RealtimeSubscription, SubscribeOptions, DisconnectReason } from './types.js';
@@ -37,13 +37,13 @@ const KEEP_ALIVE_MS = 9 * 60 * 1000;
 // MAX_RECONNECT is PER-OUTAGE, not per-session: reconnectAttempts resets once a
 // resubscribe settles (see settleResubscribe), so an 8h agent stream that drops
 // and cleanly recovers many times is never itself capped — the cap only bounds a
-// single unrecoverable outage. The attempts span 31 to 47s before the client gives
+// single unrecoverable outage. The attempts span 31 to 48s before the client gives
 // up, which is tuned for a transient blip (GW recycle, brief network flap):
 // recovery within seconds is the norm, and a longer partition is better surfaced
 // to the app (terminal onDisconnect('error') + pool teardown, so a later
 // subscribe() rebuilds fresh) than hidden behind minutes of silent backoff. A
 // longer partition on a live stream is the app's cue to re-fetch the channel and
-// re-subscribe. Time without a network does not count (see `retryNow`).
+// re-subscribe. While the browser reports no network, MAX_RECONNECT_OFFLINE applies.
 /**
  * Per-channel refresh deadline. A refresh fetch that HANGS at the moment a
  * reconnect fires (never resolving or rejecting) would otherwise leave the
@@ -102,10 +102,6 @@ interface Connection {
 	reconnectAttempts: number;
 	/** See {@link nextReconnectDelay}. */
 	quickRetryAt?: number;
-	/** No network: no attempt is due until {@link retryNow}. */
-	waitsForNetwork?: boolean;
-	/** The current socket opened while the browser reported no network, so that report is wrong here. */
-	ignoreOffline?: boolean;
 	/** Pending reconnect timer, tracked so it can be cleared on teardown. `null` once it has fired. */
 	reconnectTimer: ReturnType<typeof setTimeout> | null;
 	/** Channels awaiting resubscribe confirmation after a reconnect; when it drains, onReconnect fires. `null` outside a reconnect. */
@@ -137,19 +133,19 @@ const connections = new Map<string, Connection>();
 
 /**
  * The network may be back: start a new round of attempts, the first one quick, on every connection that waits for
- * it. After an `online` event also on those that wait for their next attempt.
+ * its next attempt. Without an `online` event only on those that are past the attempts they get online.
  */
 function retryNow(online: boolean): void {
 	for (const conn of connections.values()) {
-		if (!conn.waitsForNetwork && !(online && conn.reconnectTimer)) { continue; }
-		conn.waitsForNetwork = false;
+		if (!online && conn.reconnectAttempts <= MAX_RECONNECT) { continue; }
+		// Also with an attempt in flight: if it fails, the new round starts then.
 		conn.reconnectAttempts = 0;
 		conn.quickRetryAt = undefined;
-		scheduleReconnect(conn);
+		if (conn.reconnectTimer) { scheduleReconnect(conn); }
 	}
 }
 const onOnline = () => { retryNow(true); };
-const onVisible = () => { if (document.visibilityState === 'visible') { retryNow(false); } };
+const onVisible = () => { if (document.visibilityState === 'visible' && !reportsOffline()) { retryNow(false); } };
 
 function getOrCreateConnection(wsUrl: string, connectToken: string): Connection {
 	const key = poolKey(wsUrl, connectToken);
@@ -440,7 +436,6 @@ function constructSocket(conn: Connection, isReconnect: boolean): void {
 
 	ws.onopen = () => {
 		conn.connected = true;
-		conn.ignoreOffline = reportsOffline();
 		// NOTE: reconnectAttempts is intentionally NOT reset here. A flapping
 		// socket that opens then immediately drops again must still count toward
 		// the cap; the counter is reset only once a resubscribe is confirmed
@@ -612,8 +607,9 @@ function constructSocket(conn: Connection, isReconnect: boolean): void {
 
 /**
  * Schedule a reconnect after an unexpected drop (see `nextReconnectDelay` for
- * the wait), giving up after MAX_RECONNECT attempts so a persistently-failing
- * endpoint does not spin forever.
+ * the wait), giving up after MAX_RECONNECT attempts, or MAX_RECONNECT_OFFLINE
+ * while the browser reports no network, so a persistently-failing endpoint does
+ * not spin forever.
  */
 function scheduleReconnect(conn: Connection): void {
 	// Nothing to reconnect for: no channels remain (e.g. every channel's token
@@ -639,13 +635,8 @@ function scheduleReconnect(conn: Connection): void {
 		if (connections.get(conn.key) === conn) { connections.delete(conn.key); }
 		return;
 	}
-	// An attempt without a network would fail, and giving up would tell the app to subscribe again just as uselessly.
-	if (reportsOffline() && !conn.ignoreOffline) {
-		conn.waitsForNetwork = true;
-		return;
-	}
-	if (conn.reconnectAttempts >= MAX_RECONNECT) {
-		// Give up: MAX_RECONNECT consecutive attempts have failed. Rather than
+	if (conn.reconnectAttempts >= (reportsOffline() ? MAX_RECONNECT_OFFLINE : MAX_RECONNECT)) {
+		// Give up: all consecutive attempts have failed. Rather than
 		// leaving a zombie pool entry that a later subscribe() would keep reusing
 		// (and never reconnecting), tear the connection down completely — reject
 		// any still-pending establishments so awaiting callers fail fast, fire a
@@ -684,7 +675,7 @@ function scheduleReconnect(conn: Connection): void {
 	if (conn.reconnectTimer) { clearTimeout(conn.reconnectTimer); }
 	conn.reconnectTimer = setTimeout(() => {
 		conn.reconnectTimer = null;
-		if (reportsOffline() && !conn.ignoreOffline) { conn.waitsForNetwork = true; } else { openSocket(conn, true); }
+		openSocket(conn, true);
 	}, delay);
 }
 

@@ -229,9 +229,9 @@ const sub = channel.subscribe({
 });
 ```
 
-If the stored channel token has expired or the user's access was revoked, the server can reject the resubscribe and the client reports `onDisconnect('error')`. A reconnect can also fail before resubscription: without `refresh`, the client reuses its stored connect token, which expires after 2 hours. When the reconnect attempts have failed for 31 to 47 seconds, the client gives up and reports a final `onDisconnect('error')`.
+If the stored channel token has expired or the user's access was revoked, the server can reject the resubscribe and the client reports `onDisconnect('error')`. A reconnect can also fail before resubscription: without `refresh`, the client reuses its stored connect token, which expires after 2 hours. When the reconnect attempts have failed for 31 to 48 seconds, the client gives up and reports a final `onDisconnect('error')`.
 
-In a browser page, the deployed client doesn't give up while the browser reports that it is offline (`navigator.onLine`): it makes no attempts, sends no final `onDisconnect('error')`, and an `established` promise that is pending stays pending. It tries again within half a second of the `online` event, with all its attempts. After an offline time longer than the token lifetimes this needs `refresh`; without it the server refuses the expired token and you get `onDisconnect('error')`.
+In a browser page, the deployed client keeps trying for longer while the browser reports that it is offline (`navigator.onLine`): up to 13 attempts, further and further apart, over 68 to 103 minutes. Each failed attempt calls `onDisconnect('error')`, and an `established` promise that is pending stays pending until the client connects or gives up. On the `online` event the client tries again within half a second, with all its attempts. After an offline time longer than the token lifetimes this needs `refresh`; without it the server refuses the expired token and you get `onDisconnect('error')`.
 
 Without a `refresh` callback, re-fetch the channel from your API and subscribe again if the user still has access.
 

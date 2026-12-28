@@ -136,8 +136,8 @@ function getOrCreateConnection(wsUrl: string, url?: string, connectToken?: strin
 }
 
 /**
- * Mirrors aws-middleware, except that attempts go on while the browser reports no network: the dev server usually
- * runs on the same machine and stays reachable.
+ * Mirrors aws-middleware, except that attempts end after MAX_RECONNECT also while the browser reports no network. A
+ * connection stopped that way starts over here.
  */
 function retryNow(online: boolean): void {
 	for (const [wsUrl, conn] of connections) {
