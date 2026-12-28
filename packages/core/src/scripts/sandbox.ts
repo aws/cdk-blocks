@@ -10,6 +10,7 @@ import { join, resolve, dirname } from "node:path";
 import { deleteSandboxSecrets, loadEnvFile } from './ensure-secrets.js';
 import { assertAwsCredentials, type AssertAwsCredentialsOptions, type VerifiedDeploymentTarget } from './preflight-credentials.js';
 import { deploymentClientCredentials, resolveDeploymentTarget } from './deployment-target.js';
+import { denialNotice } from './denial-guidance.js';
 import { trackCommand } from '../telemetry/trackCommand.js';
 import { buildAndSendEvent } from '../telemetry/client.js';
 import { classifyError } from '../telemetry/trackCommand.js';
@@ -156,7 +157,7 @@ export interface SandboxDeployArgsOptions {
   /**
    * Use CloudFormation Express Mode (`--express`). Default `true`. Turned off
    * when the deployed sandbox contains a resource Express Mode can't update —
-   * see {@link findExpressUnsafeStacks}.
+   * see {@link EXPRESS_UNSAFE_RESOURCE_TYPES}.
    */
   express?: boolean;
   /**
@@ -422,6 +423,22 @@ export function sandboxFailureRecoveryHint(
   ].join("\n");
 }
 
+/**
+ * The recovery guidance instead of {@link sandboxFailureRecoveryHint} when the
+ * sandbox existed before the failed deploy, or may have: a destroy would delete
+ * its data. Kept pure so it can be asserted in a unit test.
+ */
+export function existingSandboxRecoveryHint(invocation = "npm run sandbox"): string {
+  return [
+    "",
+    `ℹ️  Fix the error above, then re-run \`${invocation}\`.`,
+    "   Don't destroy the sandbox to recover: that deletes its data.",
+    "",
+    "   If a stack is in UPDATE_ROLLBACK_FAILED, first run:",
+    "     aws cloudformation continue-update-rollback --stack-name <your-sandbox-stack>",
+  ].join("\n");
+}
+
 /** The sandbox step that failed: the synth, or the deploy of its assembly. */
 export type SandboxFailurePhase = 'synth' | 'deploy';
 
@@ -498,15 +515,17 @@ export async function sandboxFailureKind({ phase, lines, stacks, cfnFor }: Sandb
 /**
  * The recovery guidance for a failed sandbox deploy of `kind` (see
  * {@link sandboxFailureKind}). Only a failed stack, or one whose state is
- * unknown, gets the destroy advice: destroying a healthy sandbox throws its
- * data away and fixes nothing. `invocation` and `destroyInvocation` are how the
- * user runs the deploy and the destroy. Kept pure so it can be asserted in a unit test.
+ * unknown, gets the destroy advice, and only with `isNew`: no stack of the
+ * sandbox existed before this deploy, so a destroy deletes no earlier data.
+ * `invocation` and `destroyInvocation` are how the user runs the deploy and the
+ * destroy. Kept pure so it can be asserted in a unit test.
  */
 export function sandboxFailureHint(
   kind: SandboxFailureKind,
   stackNames: readonly string[] = [],
   invocation = "npm run sandbox",
   destroyInvocation = "npm run sandbox:destroy",
+  isNew = false,
 ): string {
   const stacks = stackNames.length > 0 ? stackNames.join(', ') : 'the sandbox stack';
   switch (kind) {
@@ -537,7 +556,7 @@ export function sandboxFailureHint(
       ].join("\n");
     case 'failed-stack':
     case 'unknown':
-      return sandboxFailureRecoveryHint(invocation, destroyInvocation);
+      return isNew ? sandboxFailureRecoveryHint(invocation, destroyInvocation) : existingSandboxRecoveryHint(invocation);
   }
 }
 
@@ -738,6 +757,8 @@ async function runStartSandbox(options: SandboxOptions, history: SandboxHistory)
 
   // Which step failed, for the recovery hint: a failed synth never touched a stack.
   let phase: SandboxFailurePhase = 'synth';
+  // The sandbox's stacks from before this deploy; unset until they are read.
+  let existingStacks: string[] | undefined;
   try {
     // Synthesize once, so the deploy decision is based on what is about to be
     // deployed (not on local state that may be missing — a fresh clone, a
@@ -755,7 +776,12 @@ async function runStartSandbox(options: SandboxOptions, history: SandboxHistory)
     // Express Mode can't UPDATE some resources (see EXPRESS_UNSAFE_RESOURCE_TYPES);
     // creating them is fine. Fall back to a full deploy when a stack about to be
     // deployed has one and already exists — or can't be inspected (fail closed).
-    const expressUnsafe = await findExpressUnsafeStacks(stacksWithExpressUnsafeResources(assemblyDir));
+    const { cfnFor } = await destroyRetryClients(process.cwd());
+    const existing = await findExistingStacks(topLevelStacks(assemblyDir), cfnFor);
+    existingStacks = existing;
+    const expressUnsafe = stacksWithExpressUnsafeResources(assemblyDir)
+      .map((s) => s.stackName)
+      .filter((name) => existing.includes(name));
     if (expressUnsafe.length > 0) {
       log.progress(
         `ℹ️  Express Mode off for this deploy: ${expressUnsafe.join(', ')} has a Lambda Web Function endpoint, ` +
@@ -782,6 +808,8 @@ async function runStartSandbox(options: SandboxOptions, history: SandboxHistory)
     // Read before printRetained, which clears the retained lines.
     const failureLines = cdkOutput.lastRunOutput();
     cdkOutput.printRetained();
+    const denial = phase === 'deploy' ? denialNotice(failureLines, invocation) : undefined;
+    if (denial) console.error(`\n${denial}`);
     const stoppedBy = error instanceof DeployProcessError && error.aborted ? error.operatorSignal : null;
     console.error(stoppedBy ? `\n🛑 The sandbox deploy was stopped by ${stoppedBy}.` : "\n❌ Deployment failed.");
     const stacks = phase === 'deploy' ? topLevelStacks(assemblyDir) : [];
@@ -791,7 +819,9 @@ async function runStartSandbox(options: SandboxOptions, history: SandboxHistory)
       stacks,
       cfnFor: async () => (await destroyRetryClients(process.cwd())).cfnFor,
     });
-    console.error(sandboxFailureHint(kind, stacks.map((s) => s.stackName), invocation, destroyInvocation));
+    // No stack list means that nothing shows whether the sandbox is new.
+    const isNew = stacks.length > 0 && existingStacks?.length === 0;
+    console.error(sandboxFailureHint(kind, stacks.map((s) => s.stackName), invocation, destroyInvocation, isNew));
     throw error;
   }
 
@@ -1075,31 +1105,30 @@ export function stacksWithExpressUnsafeResources(assemblyDir: string): AssemblyS
 }
 
 /**
- * The stacks (of `stacks`, each containing a resource Express Mode can't
- * update) that already exist — so this deploy would UPDATE them. Fails closed:
- * any error other than "stack does not exist" (credentials, throttling, access)
- * counts as existing, so a deploy never risks Express Mode's unrecoverable
- * UPDATE_FAILED state on a guess.
+ * The stacks of `stacks` that already exist, so this deploy would UPDATE them.
+ * Fails closed: any error other than "stack does not exist" (credentials,
+ * throttling, access) counts as existing, so a deploy never risks Express
+ * Mode's unrecoverable UPDATE_FAILED state on a guess, and a failed one never
+ * suggests destroying a sandbox that may hold data.
  */
-export async function findExpressUnsafeStacks(
+export async function findExistingStacks(
 	stacks: AssemblyStack[],
-	cfnFor?: (region: string | undefined) => CloudFormationClient,
+	cfnFor: (region: string | undefined) => CloudFormationClient,
 ): Promise<string[]> {
 	if (stacks.length === 0) return [];
-	const { CloudFormationClient: Client, DescribeStacksCommand } = await import('@aws-sdk/client-cloudformation');
-	const clientFor = cfnFor ?? ((region: string | undefined) => new Client(region ? { region } : {}));
-	const unsafe: string[] = [];
+	const { DescribeStacksCommand } = await import('@aws-sdk/client-cloudformation');
+	const existing: string[] = [];
 	for (const { stackName, region } of stacks) {
 		try {
-			const res = await clientFor(region).send(new DescribeStacksCommand({ StackName: stackName }));
+			const res = await cfnFor(region).send(new DescribeStacksCommand({ StackName: stackName }));
 			const status = res.Stacks?.[0]?.StackStatus;
-			if (status && status !== 'DELETE_COMPLETE') unsafe.push(stackName);
+			if (status && status !== 'DELETE_COMPLETE') existing.push(stackName);
 		} catch (e) {
 			const message = (e as Error).message ?? '';
-			if (!/does not exist/i.test(message)) unsafe.push(stackName);
+			if (!/does not exist/i.test(message)) existing.push(stackName);
 		}
 	}
-	return unsafe;
+	return existing;
 }
 
 /** Empty a versioned bucket: delete every object version + delete marker in

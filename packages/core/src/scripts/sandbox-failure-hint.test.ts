@@ -99,9 +99,13 @@ describe('sandboxFailureKind', () => {
 });
 
 describe('sandboxFailureHint', () => {
-	it('recommends a destroy only for a failed stack or an unknown state', () => {
+	it('recommends a destroy only for a new sandbox with a failed stack or an unknown state', () => {
 		for (const kind of ['failed-stack', 'unknown'] as const) {
-			assert.match(sandboxFailureHint(kind), /npm run sandbox:destroy\s+# tears the failed stack down/);
+			const hintFor = (isNew: boolean) => sandboxFailureHint(kind, [], 'npm run sandbox', 'npm run sandbox:destroy', isNew);
+			assert.match(hintFor(true), /npm run sandbox:destroy\s+# tears the failed stack down/);
+			assert.doesNotMatch(hintFor(false), /sandbox:destroy/);
+			assert.match(hintFor(false), /Don't destroy the sandbox to recover: that deletes its data/);
+			assert.match(hintFor(false), /continue-update-rollback/);
 		}
 		for (const kind of ['synth', 'locked', 'in-progress', 'healthy'] as const) {
 			assert.doesNotMatch(sandboxFailureHint(kind), /tears the failed stack down|redeploy from a clean slate/, kind);

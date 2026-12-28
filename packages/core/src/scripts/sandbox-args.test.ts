@@ -18,7 +18,7 @@ import {
   findHostingUrl,
   previewRemovalWarning,
   PREVIEW_MODE_CONTEXT,
-  findExpressUnsafeStacks,
+  findExistingStacks,
   sandboxFailureRecoveryHint,
   CDK_APP_ENTRY_ENV,
   cdkAppCommand,
@@ -187,8 +187,8 @@ describe('sandbox Express Mode fallback (Lambda Web Function endpoints)', () => 
       },
     }) as unknown as CloudFormationClient;
 
-  it('turns Express off for an existing stack, keeps it for a create, and fails closed on errors', async () => {
-    const unsafe = await findExpressUnsafeStacks(
+  it('finds the stacks that exist, not a new or deleted one, and fails closed on errors', async () => {
+    const existing = await findExistingStacks(
       [{ stackName: 'existing' }, { stackName: 'new' }, { stackName: 'throttled' }, { stackName: 'deleted' }],
       fakeCfn({
         existing: 'UPDATE_COMPLETE',
@@ -197,11 +197,7 @@ describe('sandbox Express Mode fallback (Lambda Web Function endpoints)', () => 
         deleted: 'DELETE_COMPLETE',
       }),
     );
-    assert.deepStrictEqual(unsafe, ['existing', 'throttled']);
-  });
-
-  it('keeps Express Mode when no stack has an unsafe resource', async () => {
-    assert.deepStrictEqual(await findExpressUnsafeStacks([], fakeCfn({})), []);
+    assert.deepStrictEqual(existing, ['existing', 'throttled']);
   });
 });
 
