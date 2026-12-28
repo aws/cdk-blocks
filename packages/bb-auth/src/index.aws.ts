@@ -96,26 +96,32 @@ function deployedStubIdp(
  * under `'secrets-manager'` (the production preset) it is a new Secrets Manager
  * secret, chosen from the ARN that arrives on the compute's environment.
  *
- * Only a successful read is cached. A failed read (throttling, a network blip,
- * IAM still propagating at cold start) is retried on the next request instead
- * of breaking the container for its lifetime. The native engine
+ * Concurrent callers share one read, and only a successful read is cached. A
+ * failed read (throttling, a network blip, IAM still propagating at cold start)
+ * is retried on the next request instead of breaking the container for its
+ * lifetime. The native engine
  * drives Cognito through the SDK; it is built only when the configuration has a
  * user pool, and creates its SDK client lazily.
  */
 const AWS_LAYER: AuthLayer = {
 	sessionSecret(auth) {
 		const setting = frameworkKey(auth, 'session-secret');
-		let cached: string | undefined;
-		return async () => {
-			if (cached) return cached;
+		let secretPromise: Promise<string> | undefined;
+		const read = async () => {
 			const value = await setting.get();
 			if (!value) {
 				throw new ApiError('The authentication service is not configured.', 500, {
 					name: AuthErrors.InternalError,
 				});
 			}
-			cached = value;
 			return value;
+		};
+		return () => {
+			secretPromise ??= read().catch((err: unknown) => {
+				secretPromise = undefined;
+				throw err;
+			});
+			return secretPromise;
 		};
 	},
 	native: (host) => new NativeCognitoEngine(host),
