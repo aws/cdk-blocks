@@ -176,8 +176,8 @@ describe('ApiUrl output and the Hosting front-door claim', () => {
 });
 
 describe('app-level Aspects (cdk-nag and similar checks)', () => {
-	// docs/guides/compliance-checks.md tells apps to add a check such as cdk-nag's
-	// `AwsSolutionsChecks` with `Aspects.of(app).add(...)` after `BlocksStack.create`.
+	// docs/guides/compliance-checks.md says that a check an app adds with
+	// `Aspects.of(app).add(...)` after `BlocksStack.create` sees every resource.
 	// The `cloudfront` front-door Distribution is created by CDK Blocks' own Aspect
 	// during synthesis, so the guide's claim that the check still sees it rests on
 	// this test.
