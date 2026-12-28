@@ -6,7 +6,7 @@ import assert from 'node:assert';
 import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
-import { BedrockModel, ContextWindowOverflowError, type ModelStreamEvent } from '@strands-agents/sdk';
+import { BedrockModel, ContextWindowOverflowError, type Message as StrandsMessage, type ModelStreamEvent } from '@strands-agents/sdk';
 import { Scope, getSdkIdentifiers, isBlocksError } from '@aws-cdk-blocks/core';
 import { Agent, AgentErrors, InterruptError, BedrockModels, OllamaModels } from './index.mock.js';
 import { createChat, realtimeTransport } from './index.chat.js';
@@ -19,7 +19,7 @@ import { CannedProvider } from './providers/canned.js';
 import { AgentBase, type AgentTurnPayload } from './agent.js';
 import { checkModelHealth } from './model-factory.js';
 import { _setMantleResolverForTest } from './mantle.js';
-import type { Message as StrandsMessage, StreamOptions as StrandsStreamOptions } from '@strands-agents/sdk';
+import type { StreamOptions as StrandsStreamOptions } from '@strands-agents/sdk';
 import type { AgentConfig } from './types.js';
 import { BedrockClient, GetInferenceProfileCommand } from '@aws-sdk/client-bedrock';
 import { z } from 'zod';
@@ -3200,6 +3200,129 @@ describe('sliding window trimming', () => {
 
 		// The failed call, the call that writes the summary, and the retry with the summary in place of the oldest messages.
 		assert.deepStrictEqual(calls.slice(3).map((c) => c.length), [7, 3, 6]);
+	});
+});
+
+describe('system prompt across the turns of a conversation', () => {
+	type ModelCall = { systemPrompt: unknown; messages: StrandsMessage[] };
+	type CannedStream = CannedProvider['stream'];
+
+	/**
+	 * Records the system prompt and messages of every model call, then answers like the canned
+	 * model. `before` can emit extra events (e.g. a reasoning block) ahead of the canned answer.
+	 */
+	function recordModelCalls(t: TestContext, before?: (call: number) => ModelStreamEvent[]): ModelCall[] {
+		const calls: ModelCall[] = [];
+		const original = CannedProvider.prototype.stream;
+		const stream: CannedStream = async function* (this: CannedProvider, messages, options) {
+			calls.push({ systemPrompt: options?.systemPrompt, messages: [...messages] });
+			const extra = before?.(calls.length) ?? [];
+			let started = extra.length === 0;
+			for await (const event of original.call(this, messages, options)) {
+				// Put the extra blocks after the canned answer's message start.
+				yield event;
+				if (!started && event.type === 'modelMessageStartEvent') {
+					started = true;
+					yield* extra;
+				}
+			}
+		};
+		t.mock.method(CannedProvider.prototype, 'stream', stream);
+		return calls;
+	}
+
+	const canned = { deployed: { provider: 'canned' }, local: { provider: 'canned' } } as const;
+	const nonceIn = (text: unknown): string | undefined => String(text).match(/<untrusted-data id="([0-9a-f]{18})"/)?.[1];
+
+	test('a changed systemPrompt reaches the next turn of an existing conversation', async (t) => {
+		const calls = recordModelCalls(t);
+		const first = new Agent(new Scope('test-sp-change'), 'spc', { systemPrompt: 'PROMPT A', model: canned });
+		const conversationId = await first.createConversationId('u-1');
+		await (await first.stream('hi', { conversationId, userId: 'u-1' })).complete();
+		// A redeploy with a new prompt: a new Agent instance over the same stored session.
+		const second = new Agent(new Scope('test-sp-change'), 'spc', { systemPrompt: 'PROMPT B', model: canned });
+		await (await second.stream('hi again', { conversationId, userId: 'u-1' })).complete();
+		assert.deepStrictEqual(calls.map((c) => c.systemPrompt), ['PROMPT A', 'PROMPT B']);
+		// History still comes from the session.
+		assert.ok((calls[1]?.messages.length ?? 0) > 1, 'the second turn carries the first turn\'s messages');
+	});
+
+	test('the system prompt and the wrapped tool output name the same nonce on a later turn', async (t) => {
+		const calls = recordModelCalls(t);
+		const agent = new Agent(new Scope('test-sp-nonce-match'), 'spn', {
+			systemPrompt: 'test',
+			model: canned,
+			tools: (tool) => ({ searchDocs: tool({ description: 'searches docs', parameters: z.object({}), untrustedOutput: true, handler: async () => 'doc text' }) }),
+		});
+		const conversationId = await agent.createConversationId('u-1');
+		await (await agent.stream('use searchDocs', { conversationId, userId: 'u-1' })).complete();
+		const done = await (await agent.stream('use searchDocs again', { conversationId, userId: 'u-1' })).complete();
+		const wrapped = nonceIn(done.text);
+		assert.ok(wrapped, `expected a wrapped tool result, got ${done.text}`);
+		assert.strictEqual(nonceIn(calls.at(-1)?.systemPrompt), wrapped, 'the prompt names the nonce the output is wrapped with');
+	});
+
+	test('the untrusted nonce is stable within a conversation and differs between conversations', async (t) => {
+		const calls = recordModelCalls(t);
+		const agent = new Agent(new Scope('test-sp-nonce-stable'), 'sps', {
+			systemPrompt: 'test',
+			model: canned,
+			tools: (tool) => ({ searchDocs: tool({ description: 'searches docs', parameters: z.object({}), untrustedOutput: true, handler: async () => 'doc text' }) }),
+		});
+		const one = await agent.createConversationId('u-1');
+		const two = await agent.createConversationId('u-1');
+		const turn = async (conversationId: string) => {
+			const done = await (await agent.stream('use searchDocs', { conversationId, userId: 'u-1' })).complete();
+			// Two model calls per turn (tool call, then the answer); both get the same prompt.
+			return { wrapped: nonceIn(done.text), prompt: calls.at(-1)?.systemPrompt };
+		};
+		const a1 = await turn(one);
+		const a2 = await turn(one);
+		const b1 = await turn(two);
+		assert.ok(a1.wrapped, 'expected a wrapped tool result');
+		assert.strictEqual(a2.wrapped, a1.wrapped, 'tool output is wrapped with the same nonce on every turn of one conversation');
+		assert.strictEqual(a2.prompt, a1.prompt, 'the prompt is byte-identical across turns of one conversation');
+		assert.notStrictEqual(b1.wrapped, a1.wrapped, 'another conversation gets its own nonce');
+		assert.strictEqual(nonceIn(b1.prompt), b1.wrapped);
+	});
+
+	test('an inference-only agent gets a fresh nonce on every call', async (t) => {
+		const calls = recordModelCalls(t);
+		const agent = new Agent(new Scope('test-sp-nonce-io'), 'spio', {
+			systemPrompt: 'test',
+			inferenceOnly: true,
+			model: canned,
+			tools: (tool) => ({ searchDocs: tool({ description: 'searches docs', parameters: z.object({}), untrustedOutput: true, handler: async () => 'doc text' }) }),
+		});
+		await (await agent.stream('hello', { userId: 'u-1' })).complete();
+		await (await agent.stream('hello', { userId: 'u-1' })).complete();
+		const [first, second] = calls.map((c) => nonceIn(c.systemPrompt));
+		assert.ok(first && second);
+		assert.notStrictEqual(first, second);
+	});
+
+	const reasoning: ModelStreamEvent[] = [
+		{ type: 'modelContentBlockStartEvent' },
+		{ type: 'modelContentBlockDeltaEvent', delta: { type: 'reasoningContentDelta', text: 'thinking about it', signature: 'sig' } },
+		{ type: 'modelContentBlockStopEvent' },
+	];
+	const reasoningBlocks = (call: ModelCall | undefined): number => (call?.messages ?? []).flatMap((m) => m.content).filter((b) => b.type === 'reasoningBlock').length;
+
+	test('drops earlier reasoning blocks on the turn the system prompt changes, and only then', async (t) => {
+		const calls = recordModelCalls(t, (call) => (call === 1 ? reasoning : []));
+		const first = new Agent(new Scope('test-sp-reasoning'), 'spr', { systemPrompt: 'PROMPT A', model: canned });
+		const conversationId = await first.createConversationId('u-1');
+		await (await first.stream('hi', { conversationId, userId: 'u-1' })).complete();
+		// Same prompt: the reasoning from turn 1 is sent back unchanged.
+		await (await first.stream('hi again', { conversationId, userId: 'u-1' })).complete();
+		assert.strictEqual(reasoningBlocks(calls[1]), 1, 'an unchanged prompt keeps earlier reasoning');
+		// Changed prompt: reasoning produced under the old prompt is left out.
+		const second = new Agent(new Scope('test-sp-reasoning'), 'spr', { systemPrompt: 'PROMPT B', model: canned });
+		await (await second.stream('and again', { conversationId, userId: 'u-1' })).complete();
+		assert.strictEqual(calls[2]?.systemPrompt, 'PROMPT B');
+		assert.strictEqual(reasoningBlocks(calls[2]), 0, 'reasoning made under the old prompt is dropped');
+		const texts = (calls[2]?.messages ?? []).flatMap((m) => m.content).filter((b) => b.type === 'textBlock');
+		assert.ok(texts.length >= 4, 'the rest of the history is kept');
 	});
 });
 

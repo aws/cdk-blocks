@@ -72,7 +72,7 @@ const channel = await agent.getChannel(conversationId, { userId }); // too late!
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
-| `systemPrompt` | `string` | (required) | System prompt for the agent. |
+| `systemPrompt` | `string` | (required) | System prompt for the agent. Applies to every turn, so a changed prompt also reaches conversations that started under an earlier one. |
 | `model` | `{ deployed?, local? }` | `BedrockModels.BALANCED` deployed, canned provider locally | Model configuration. See [Model Configuration](#model-configuration). |
 | `tools` | `(tool) => Record<string, AgentTool>` | — | Tools the agent can call during reasoning. See [Tools](#tools). |
 | `toolContextSchema` | `z.ZodType` | — | Schema for per-call tool context. When set, `context` is required and typed. |

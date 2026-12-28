@@ -150,6 +150,11 @@ export interface AgentConfig<TContext = DefaultToolContext> {
 		/** Model(s) for local development. Tries candidates in order; canned is implicit last fallback. */
 		local?: ModelConfig | ModelConfig[];
 	};
+	/**
+	 * System prompt for the agent. It applies to every turn, including the next turn of a
+	 * conversation that started under an earlier prompt: a changed prompt reaches existing
+	 * conversations after a deploy.
+	 */
 	systemPrompt: string;
 	name?: string;
 	description?: string;
