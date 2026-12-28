@@ -36,7 +36,8 @@ describe('attribute', () => {
 			{ dispatchId: 'u', resumedInterruptIds: ['a', 'a'] },
 			'foreign',
 		],
-		['no answers', resume, { dispatchId: 'u' }, 'foreign'],
+		['no answers', resume, { dispatchId: 'u', resumedInterruptIds: [] }, 'foreign'],
+		['a runtime that does not say what a turn answers', resume, { dispatchId: 'u' }, 'unknown'],
 		['the same answers, a known turn', resume, { dispatchId: 'known', resumedInterruptIds: ['a', 'b'] }, 'foreign'],
 	];
 	for (const [name, turn, tag, expected] of cases) test(name, () => assert.equal(attribute(turn, tag), expected));
@@ -173,7 +174,7 @@ describe('what a turn writes', () => {
 
 		const resumedId = chunks.at(-1)?.dispatchId;
 		assert.ok(resumedId && resumedId !== dispatchId);
-		const first = { dispatchId, resumedInterruptIds: undefined };
+		const first = { dispatchId, resumedInterruptIds: [] };
 		const second = { dispatchId: resumedId, resumedInterruptIds: answers };
 		const tags = (list: readonly TurnTag[]) =>
 			list.map((t) => ({ dispatchId: t.dispatchId, resumedInterruptIds: t.resumedInterruptIds }));

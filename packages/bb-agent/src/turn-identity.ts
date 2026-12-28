@@ -18,7 +18,7 @@ import { persistedTurnError, rowContinuesTurn } from './errors.js';
 export interface TurnTag {
 	/** The `stream()` or `resume()` dispatch that runs the turn. Minted on the server, never taken from a caller. */
 	dispatchId?: string;
-	/** The interrupts the turn answers, when it is a resume. */
+	/** The interrupts the turn answers; empty when it is not a resume. */
 	resumedInterruptIds?: string[];
 }
 
@@ -44,6 +44,8 @@ export interface SentTurn {
 	others: ReadonlySet<string>;
 }
 
+export type Attribution = 'own' | 'foreign' | 'unknown';
+
 /**
  * Whether a chunk or row belongs to the turn. `unknown` when nothing says so: the fallback then is
  * to take it for the turn's, as the clients did before anything carried an id.
@@ -54,17 +56,18 @@ export interface SentTurn {
  * | known | has that id / another one | own / foreign |
  * | not known | has the id of a turn known before the send | foreign |
  * | not known, a message (older app method) | has any other id | unknown |
+ * | not known, a resume | has another id, not what it answers (older runtime: final chunks only) | unknown |
  * | not known, a resume | answers exactly the same interrupts / does not | own / foreign |
  *
  * The answered interrupts identify a resume because only its sender knows them. They are not enough
  * alone: an interrupt's id is built from the model's tool-call id, which a provider can repeat, so a
  * turn that was known before is ruled out first.
  */
-export function attribute(turn: SentTurn, { dispatchId, resumedInterruptIds }: TurnTag): 'own' | 'foreign' | 'unknown' {
+export function attribute(turn: SentTurn, { dispatchId, resumedInterruptIds }: TurnTag): Attribution {
 	if (!dispatchId) return 'unknown';
 	if (turn.dispatchId) return dispatchId === turn.dispatchId ? 'own' : 'foreign';
 	if (turn.others.has(dispatchId)) return 'foreign';
-	if (!turn.answers) return 'unknown';
+	if (!turn.answers || !resumedInterruptIds) return 'unknown';
 	const answered = new Set(resumedInterruptIds);
 	return answered.size === new Set(turn.answers).size && turn.answers.every((id) => answered.has(id))
 		? 'own'
@@ -163,11 +166,10 @@ export function persistedInterrupts({ metadata }: HistoryRow): { id: string }[] 
 	return interrupts.filter((i): i is { id: string } => typeof i === 'object' && typeof i?.id === 'string');
 }
 
-/** Whether a pending interrupt was raised by another turn than this one, according to its row. */
-export function isAnothersInterrupt(turn: SentTurn, history: readonly HistoryRow[], interruptId: string): boolean {
+/** Which turn raised a pending interrupt, according to its row. */
+export function interruptOwner(turn: SentTurn, history: readonly HistoryRow[], interruptId: string): Attribution {
 	const raised = history.filter(
 		(row) => row.role === 'interrupt' && persistedInterrupts(row).some((i) => i.id === interruptId),
 	);
-	const last = raised.at(-1);
-	return last !== undefined && attribute(turn, last) === 'foreign';
+	return attribute(turn, raised.at(-1) ?? {});
 }

@@ -268,15 +268,20 @@ export function useChat(options: UseChatOptions): ChatInstance {
 	 * A session's subscription to its channel, opened once and kept from turn to turn. `confirmed`
 	 * settles when the subscription is confirmed or closed.
 	 */
-	type Subscription = { lifetime: Lifetime; confirmed: Promise<void> };
+	type Subscription = { lifetime: Lifetime; confirmed: Promise<void>; isConfirmed: boolean };
 	const subscriptions = new WeakMap<ChatSession, Subscription>();
 
 	/** Subscribe to the session's channel, in place of the subscription it has. */
 	function subscribe(session: ChatSession, channelId: string): Promise<void> {
 		subscriptions.get(session)?.lifetime.close();
 		const lifetime = session.child();
-		const confirmed = lifetime.run(() => confirm(session, lifetime, channelId)).then(() => {});
-		subscriptions.set(session, { lifetime, confirmed });
+		const confirmed = lifetime
+			.run(() => confirm(session, lifetime, channelId))
+			.then(() => {
+				subscription.isConfirmed = true;
+			});
+		const subscription: Subscription = { lifetime, confirmed, isConfirmed: false };
+		subscriptions.set(session, subscription);
 		// The caller reports the failure; the next send or load subscribes again.
 		confirmed.catch(() => {
 			lifetime.close();
@@ -335,7 +340,8 @@ export function useChat(options: UseChatOptions): ChatInstance {
 		while (!subscription || subscription.lifetime.closed) {
 			if (!subscriptions.has(session)) void subscribe(session, conversationId);
 			subscription = subscriptions.get(session);
-			yield* step(() => subscription?.confirmed);
+			// Without a wait, the turn starts before sendMessage() returns, so a second call is refused.
+			if (!subscription?.isConfirmed) yield* step(() => subscription?.confirmed);
 		}
 		yield* step(() => submit(session, text, () => api.sendMessage(conversationId, text, conversationId)));
 	}

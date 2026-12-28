@@ -107,7 +107,7 @@ Each chunk published to the Realtime channel has a `type` and type-specific fiel
 | `error` | `error: string`, `errorName?: string` | Agent encountered an error. `errorName` is set when the failure was classified — e.g. `ModelUnavailableException` when Bedrock refuses to invoke the model for this account. |
 | `interrupt` | `interrupts: Array<{ id, name, reason }>` | Agent paused for approval. See [Tool Approval](#tool-approval-human-in-the-loop). |
 
-Every chunk also carries an opaque `dispatchId?: string` naming the `stream()` or `resume()` call that published it. A chunk of a resumed turn adds `resumedInterruptIds?: string[]`, the interrupts that `resume()` answered. The turns of a conversation share a channel, so `complete()` and `createChat` use them to ignore a late chunk of another turn. If you consume the channel yourself, do the same: compare with the `dispatchId` that `stream()` returned.
+Every chunk also carries an opaque `dispatchId?: string` naming the `stream()` or `resume()` call that published it, and `resumedInterruptIds?: string[]`, the interrupts that a `resume()` answered (empty for a `stream()`). The turns of a conversation share a channel, so `complete()` and `createChat` use them to ignore a late chunk of another turn. If you consume the channel yourself, do the same: compare with the `dispatchId` that `stream()` returned.
 
 ## Errors
 
@@ -182,8 +182,8 @@ export const api = new ApiNamespace(scope, 'api', (context) => ({
   },
   async ask(message: string, conversationId: string) {
     const user = await auth.requireAuth(context);
-    // Serializes to its channelId and dispatchId.
-    return assistant.stream(message, { conversationId, userId: user.userSub });
+    const { channelId, dispatchId } = await assistant.stream(message, { conversationId, userId: user.userSub });
+    return { channelId, dispatchId };
   },
 }));
 ```
@@ -291,7 +291,7 @@ Each `Message` returned by `getConversation()` carries a `metadata` object. The 
 | `error` | `string` | any row where the turn errored. |
 | `errorName` | `string` | a row where the turn errored and the failure was classified — the `AgentErrors` name (for example `ModelUnavailableException`). |
 
-A `Message` also has `dispatchId?: string`, the `stream()` or `resume()` call whose turn wrote it, and `resumedInterruptIds?: string[]` when that turn is a resumed one. `approval` messages have neither, because `resume()` saves them before its turn runs. Messages saved by an earlier version of the block have neither.
+A `Message` also has `dispatchId?: string`, the `stream()` or `resume()` call whose turn wrote it, and `resumedInterruptIds?: string[]`, the interrupts that a `resume()` answered (empty for a `stream()`). `approval` messages have neither, because `resume()` saves them before its turn runs. Messages saved by an earlier version of the block have neither.
 
 #### Tool-approval (HITL) row sequence
 
@@ -726,8 +726,9 @@ export const api = new ApiNamespace(scope, 'api', (context) => ({
   },
   async agentStream(message: string, conversationId?: string, channelId?: string) {
     const user = await auth.requireAuth(context);
-    // Return the result: the client tells this turn from the others by its dispatchId.
-    return agent.stream(message, { conversationId, channelId, userId: user.userSub });
+    const turn = await agent.stream(message, { conversationId, channelId, userId: user.userSub });
+    // The client tells this turn from the others by its dispatchId.
+    return { channelId: turn.channelId, dispatchId: turn.dispatchId };
   },
   // InterruptResponse[] (its `approved` is optional) lets the client's responses pass through unchanged.
   async agentResume(channelId: string, responses: InterruptResponse[], conversationId?: string) {
@@ -821,7 +822,7 @@ export function sendGreeting() {
 | Method of `chat` | Returns | Description |
 |--------|---------|-------------|
 | `sendMessage(input)` | `Promise<boolean>` | Starts a turn (`input` is a string) or resumes a paused one (`{ interruptResponses }`), and consumes its chunks. Resolves `false` when a turn is already in flight and the input was dropped. |
-| `run(input)` | `Promise<{ channelId }>` | Starts or resumes a turn without consuming its chunks. |
+| `run(input)` | `Promise<{ channelId, dispatchId? }>` | Starts or resumes a turn without consuming its chunks. |
 | `subscribe({ channelId?, observer? })` | `ChunkStream` | An async iterable of live chunks; `channelId` defaults to the current conversation. A late subscriber only receives future chunks. |
 | `loadConversation(conversationId)` | `Promise<void>` | Switches to an existing conversation and loads its history and pending interrupts. It does not subscribe to the channel. See the rules under this table. |
 | `newConversation()` | `void` | Starts a fresh conversation; the next turn creates it. |
@@ -852,7 +853,7 @@ With `realtimeTransport`, `createChat` recovers from a Realtime WebSocket discon
 
 The turns of a conversation share a channel and a history, so the client has to tell the current turn's chunks and messages from an earlier turn's. For that:
 
-- **Return the result of `agent.stream()`** from your backend method, and return the method's result from the `sendMessage` callback of `realtimeTransport`, as the samples above do. The client reads its `dispatchId`. `resume()` returns nothing: the client recognizes a resumed turn by the interrupts it answers.
+- **Return the `dispatchId` of `agent.stream()`** from your backend method, and return the method's result from the `sendMessage` callback of `realtimeTransport`, as the samples above do. `resume()` returns nothing: the client recognizes a resumed turn by the interrupts it answers.
 - **Pass the messages of `agent.getConversation()` on unchanged.** They carry the same ids. If you map them, keep `dispatchId` and `resumedInterruptIds`.
 
 An app that does neither keeps working. The client then goes by the text of the messages, and can take a late chunk or an outdated read of an earlier turn for the current turn's.
