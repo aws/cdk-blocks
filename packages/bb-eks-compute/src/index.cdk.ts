@@ -23,8 +23,11 @@
  *   an AsyncJob or CronJob on this compute is drained by an owner-matched poller
  *   in the pods, as on a container compute.
  *
- * Not yet: API ingress (an internal load balancer and a `TargetGroupBinding`),
- * scaling, and logs, traces and dashboard widgets. Not reachable from the
+ * - **API namespaces** through an internal load balancer core builds for EKS
+ *   computes, beside the container compute's, with pods registered by an Auto
+ *   Mode `TargetGroupBinding` (see {@link EksCompute.apiIngress}).
+ *
+ * Not yet: scaling, and logs, traces and dashboard widgets. Not reachable from the
  * customer surface: only direct construction builds one.
  *
  * @internal
@@ -35,9 +38,13 @@ import { KubectlV35Layer } from '@aws-cdk/lambda-layer-kubectl-v35';
 import type { ScopeParent } from '@aws-cdk-blocks/core';
 import { getConfigDeployment, getConfigLocation } from '@aws-cdk-blocks/core/cdk';
 import {
+	addApiRoute,
 	bootstrapLauncher,
 	bundleBackendCode,
 	CONTAINER_HTTP_PORT,
+	CONTAINER_READINESS_PORT,
+	CONTAINER_SERVES_API_ENV,
+	type ComputeApiIngress,
 	ComputeBase,
 	CUSTOM_IMAGE_APP_DIR,
 	DEFAULT_CONTAINER_APP_DIR,
@@ -45,6 +52,7 @@ import {
 	DEFAULT_CONTAINER_WORKDIR,
 	getBlocksRoot,
 	getConfigRevision,
+	getOrCreateApiLoadBalancer,
 	getOrCreateOnRoot,
 	getOrCreateVpc,
 	getVpcContext,
@@ -55,11 +63,12 @@ import {
 } from '@aws-cdk-blocks/core/cdk/internal';
 import * as cdk from 'aws-cdk-lib';
 import type { IWidget } from 'aws-cdk-lib/aws-cloudwatch';
-import type * as ec2 from 'aws-cdk-lib/aws-ec2';
+import * as ec2 from 'aws-cdk-lib/aws-ec2';
 // The L1s come from aws-eks: aws-eks-v2 exports them only from aws-cdk-lib 2.268.0,
 // above this package's peer floor.
 import { CfnPodIdentityAssociation } from 'aws-cdk-lib/aws-eks';
 import * as eks from 'aws-cdk-lib/aws-eks-v2';
+import * as elbv2 from 'aws-cdk-lib/aws-elasticloadbalancingv2';
 import type { IRole } from 'aws-cdk-lib/aws-iam';
 import {
 	Effect,
@@ -85,6 +94,8 @@ const EKS_COMPUTE_BRAND: unique symbol = Symbol.for('blocks:EksCompute');
 /** Per-root registry keys for the backend's cluster, its namespace and the role's Pod Identity trust. */
 const EKS_CLUSTER: unique symbol = Symbol.for('BLOCKS_EKS_CLUSTER');
 const EKS_NAMESPACE: unique symbol = Symbol.for('BLOCKS_EKS_NAMESPACE');
+/** Key of the cluster's network policy controller switch. */
+const EKS_NETWORK_POLICY: unique symbol = Symbol.for('BLOCKS_EKS_NETWORK_POLICY');
 /** Key of the backend's Kubernetes names and the compute that has each. */
 const EKS_NAMES: unique symbol = Symbol.for('BLOCKS_EKS_NAMES');
 const POD_IDENTITY_TRUST: unique symbol = Symbol.for('BLOCKS_EKS_POD_IDENTITY_TRUST');
@@ -109,6 +120,28 @@ const DEFAULT_MEMORY_MIB = 1024;
 const TERMINATION_GRACE_SECONDS = 120;
 /** How long the runtime waits for in-flight jobs on SIGTERM: a margin under the grace period. */
 const DRAIN_GRACE_SECONDS = TERMINATION_GRACE_SECONDS - 10;
+
+/**
+ * How long the load balancer lets a stopping pod's in-flight requests finish
+ * after it is deregistered: the API Gateway VPC link cuts every call off at its
+ * 29 s integration timeout, plus a margin (the container compute's value).
+ */
+const API_DEREGISTRATION_DELAY = cdk.Duration.seconds(35);
+
+/**
+ * How long a new API pod must be ready before the old one stops: longer than the
+ * target group's two 10-second health checks plus the registration of its IP.
+ */
+const API_MIN_READY_SECONDS = 30;
+
+/**
+ * How long a stopping API pod keeps serving after it is removed from the
+ * Service, so the load balancer has deregistered it before the runtime closes.
+ */
+const API_PRE_STOP_SECONDS = 10;
+
+/** Priority of the Admin-tier policy that keeps pods off an API pod's API port. */
+const API_POLICY_PRIORITY = 100;
 
 /** The uid and gid the default image's unprivileged `node` user has. */
 const DEFAULT_IMAGE_USER_ID = 1000;
@@ -194,6 +227,12 @@ export class EksCompute extends ComputeBase {
 	private readonly environment = new Map<string, string>();
 	/** The SQS queues an AsyncJob on this compute registered, for queue-depth scaling (later). */
 	private readonly ownedQueues: sqs.IQueue[] = [];
+	/** Whether {@link apiIngress} provisioned API traffic, which adds the pods' readiness and rollout settings. */
+	private servesApi = false;
+	/** Number of pods (from `replicas`). */
+	private readonly replicas: number;
+	/** The API ingress, provisioned on the first {@link apiIngress} call. */
+	private apiIngressInfo?: ComputeApiIngress;
 
 	constructor(scope: ScopeParent, id: string, options?: EksComputeProps) {
 		super(id, { parent: scope });
@@ -201,6 +240,7 @@ export class EksCompute extends ComputeBase {
 		this.workloadName = kubernetesName(this.fullId);
 		claimKubernetesName(this, this.node.path, this.fullId, this.workloadName);
 		validateSizing(this.node.path, this.vcpu, options?.memoryMiB, options?.replicas);
+		this.replicas = options?.replicas ?? 1;
 
 		// The cluster's nodes and pods live in a VPC. Declare the requirement
 		// centrally, then reuse the backend's VPC (the app's `defaults.vpc`), or
@@ -283,8 +323,21 @@ export class EksCompute extends ComputeBase {
 					kind: 'Deployment',
 					metadata: { name: this.workloadName, namespace: NAMESPACE, labels },
 					spec: {
-						replicas: options?.replicas ?? 1,
+						replicas: this.replicas,
 						selector: { matchLabels: { 'app.kubernetes.io/name': this.workloadName } },
+						// A compute that serves API traffic keeps its old pods until a new pod
+						// has been ready for longer than the load balancer takes to mark it
+						// healthy, so a rollout never leaves the target group without a
+						// healthy target. Rendered at synth, once apiIngress() has run.
+						strategy: cdk.Lazy.any({
+							produce: () =>
+								this.servesApi
+									? { type: 'RollingUpdate', rollingUpdate: { maxUnavailable: 0, maxSurge: 1 } }
+									: undefined,
+						}),
+						minReadySeconds: cdk.Lazy.any({
+							produce: () => (this.servesApi ? API_MIN_READY_SECONDS : undefined),
+						}),
 						template: {
 							metadata: {
 								labels,
@@ -322,8 +375,33 @@ export class EksCompute extends ComputeBase {
 											produce: () =>
 												[...this.environment].map(([name, value]) => ({ name, value })),
 										}),
-										ports: [{ containerPort: CONTAINER_HTTP_PORT }],
+										// The API (or a plain health check) and the readiness port the
+										// load balancer health-checks; the runtime opens the second only
+										// when the compute serves API traffic.
+										ports: [
+											{ name: 'http', containerPort: CONTAINER_HTTP_PORT },
+											{ name: 'ready', containerPort: CONTAINER_READINESS_PORT },
+										],
 										resources: { requests: { cpu, memory }, limits: { cpu, memory } },
+										// An API pod is ready once its readiness port answers, which the
+										// runtime opens after the backend has loaded. On stop it waits for
+										// the load balancer to deregister it before the runtime closes.
+										readinessProbe: cdk.Lazy.any({
+											produce: () =>
+												this.servesApi
+													? {
+															httpGet: { path: '/', port: 'ready' },
+															periodSeconds: 5,
+															failureThreshold: 2,
+														}
+													: undefined,
+										}),
+										lifecycle: cdk.Lazy.any({
+											produce: () =>
+												this.servesApi
+													? { preStop: { sleep: { seconds: API_PRE_STOP_SECONDS } } }
+													: undefined,
+										}),
 									},
 								],
 							},
@@ -338,6 +416,181 @@ export class EksCompute extends ComputeBase {
 		registerVpcRequirements(this as unknown as { readonly fullId: string } & typeof this, {
 			endpointClientDependents: [this.workload],
 		});
+	}
+
+	/**
+	 * Serve this compute's API namespaces through an internal Application Load
+	 * Balancer: the gateway calls this (once the backend is imported) for a
+	 * compute that hosts an API namespace, and the load balancer resources are
+	 * provisioned then — a compute that only runs jobs gets none.
+	 *
+	 * - One internal load balancer for every EKS compute in the backend, from
+	 *   core's per-compute-kind factory (`BlocksEksApiLoadBalancer`), in the
+	 *   backend's VPC beside the container compute's, with one listener for all
+	 *   their API namespaces: a rule per namespace path forwards to its compute.
+	 * - A target group per compute of pod IPs on the API port (8080),
+	 *   health-checked on the readiness port (8081). EKS Auto Mode registers the
+	 *   pods in it through a `TargetGroupBinding` on a Service for the
+	 *   Deployment; the target group carries the cluster-name tag Auto Mode's
+	 *   permissions require.
+	 * - The load balancer reaches the pods through the cluster security group,
+	 *   which Auto Mode nodes (and so their pods) use, on 8080–8081.
+	 *
+	 * Returns `undefined` when the compute isn't provisioned (no backend module
+	 * discoverable, as in an isolated unit test).
+	 *
+	 * @internal
+	 */
+	override apiIngress(): ComputeApiIngress | undefined {
+		if (!this.apiIngressInfo) {
+			const vpcContext = getVpcContext(this);
+			if (!this.cluster || !this.workload || !vpcContext) return undefined;
+			// The load balancer forwards only to running pods: with none, its rules
+			// forward every call to an empty target group, which answers 503.
+			if (this.replicas === 0) {
+				throw new Error(
+					`Compute '${this.node.path}' serves API namespaces, so it needs a running pod: set replicas to 1 or ` +
+						'more, or give the namespace its own compute.',
+				);
+			}
+			this.apiIngressInfo = this.provisionApiIngress(this.cluster, vpcContext.vpc, vpcContext.computeSubnets);
+		}
+		return this.apiIngressInfo;
+	}
+
+	private provisionApiIngress(cluster: eks.Cluster, vpc: ec2.IVpc, subnets: ec2.SubnetSelection): ComputeApiIngress {
+		const api = getOrCreateApiLoadBalancer(this, {
+			id: 'BlocksEksApiLoadBalancer',
+			vpc,
+			subnets,
+			description: 'Blocks EKS API load balancer',
+			computeKind: 'EKS',
+			ruleQuotaWarningId: '@aws-cdk-blocks/bb-eks-compute:api-rule-quota',
+		});
+		// Tells the image entry to serve the backend's API (see containerMainEntry).
+		this.environment.set(CONTAINER_SERVES_API_ENV, 'true');
+		this.servesApi = true;
+
+		const targetGroup = new elbv2.ApplicationTargetGroup(this, 'ApiTargets', {
+			vpc,
+			port: CONTAINER_HTTP_PORT,
+			protocol: elbv2.ApplicationProtocol.HTTP,
+			targetType: elbv2.TargetType.IP,
+			healthCheck: {
+				port: String(CONTAINER_READINESS_PORT),
+				path: '/',
+				healthyHttpCodes: '200',
+				interval: cdk.Duration.seconds(10),
+				healthyThresholdCount: 2,
+			},
+			// A stopping pod is deregistered and its in-flight requests finish for this
+			// long; the API Gateway VPC link cuts every call off at 29 s.
+			deregistrationDelay: API_DEREGISTRATION_DELAY,
+		});
+		// Auto Mode's load balancing permissions (AmazonEKSLoadBalancingPolicy) only
+		// cover a target group tagged with the cluster's name.
+		cdk.Tags.of(targetGroup).add('eks:eks-cluster-name', cluster.clusterName);
+
+		// The load balancer reaches the pods' IPs through the cluster security group
+		// on the API and readiness ports, in one rule. Added here rather than through
+		// the binding's `networking` field, which the Auto Mode docs disagree on.
+		api.loadBalancer.connections.allowTo(
+			new ec2.Connections({ securityGroups: [cluster.clusterSecurityGroup] }),
+			ec2.Port.tcpRange(CONTAINER_HTTP_PORT, CONTAINER_READINESS_PORT),
+			'AWS CDK Blocks EKS API traffic and readiness',
+		);
+
+		// A Service for the Deployment's pods, and the binding that registers their
+		// IPs in the target group. The binding names the Service's port; with IP
+		// targets the load balancer sends to the pod's container port directly.
+		const selector = { 'app.kubernetes.io/name': this.workloadName };
+		const binding = new eks.KubernetesManifest(this, 'ApiBinding', {
+			cluster,
+			manifest: [
+				{
+					apiVersion: 'v1',
+					kind: 'Service',
+					metadata: { name: this.workloadName, namespace: NAMESPACE },
+					spec: {
+						type: 'ClusterIP',
+						selector,
+						ports: [{ name: 'http', port: CONTAINER_HTTP_PORT, targetPort: 'http' }],
+					},
+				},
+				{
+					apiVersion: 'eks.amazonaws.com/v1',
+					kind: 'TargetGroupBinding',
+					metadata: { name: this.workloadName, namespace: NAMESPACE },
+					spec: {
+						serviceRef: { name: this.workloadName, port: CONTAINER_HTTP_PORT },
+						targetGroupARN: targetGroup.targetGroupArn,
+						targetType: 'ip',
+					},
+				},
+			],
+		});
+		binding.node.addDependency(this.workload as eks.KubernetesManifest);
+
+		// The runtime builds request URLs from the headers the front door stamps,
+		// which holds only if every request reaches the API port through the load
+		// balancer. Pods share the cluster security group, so a security group rule
+		// can't keep other pods out: an Admin-tier cluster network policy denies the
+		// API port to every pod, and a namespace policy admits everything else, so
+		// the load balancer (not a pod) still reaches it. The pods start only after
+		// both exist.
+		const policies = new eks.KubernetesManifest(this, 'ApiIngressPolicy', {
+			cluster,
+			manifest: [
+				{
+					apiVersion: 'networking.k8s.aws/v1alpha1',
+					kind: 'ClusterNetworkPolicy',
+					metadata: { name: `${NAMESPACE}-${this.workloadName}-api` },
+					spec: {
+						tier: 'Admin',
+						priority: API_POLICY_PRIORITY,
+						subject: {
+							pods: {
+								namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': NAMESPACE } },
+								podSelector: { matchLabels: selector },
+							},
+						},
+						ingress: [
+							{
+								name: 'no-pod-to-api',
+								action: 'Deny',
+								from: [{ namespaces: {} }],
+								ports: [{ portNumber: { protocol: 'TCP', port: CONTAINER_HTTP_PORT } }],
+							},
+						],
+					},
+				},
+				{
+					apiVersion: 'networking.k8s.io/v1',
+					kind: 'NetworkPolicy',
+					metadata: { name: `${this.workloadName}-ingress`, namespace: NAMESPACE },
+					spec: {
+						podSelector: { matchLabels: selector },
+						policyTypes: ['Ingress'],
+						ingress: [{ from: [{ ipBlock: { cidr: '0.0.0.0/0' } }] }],
+					},
+				},
+			],
+		});
+		// The namespaced NetworkPolicy needs its namespace, and both need the
+		// controller switch.
+		policies.node.addDependency(
+			this.getOrCreateNamespace(cluster),
+			this.getOrCreateNetworkPolicyController(cluster),
+		);
+		(this.workload as eks.KubernetesManifest).node.addDependency(policies);
+
+		const routePath = (path: string) => {
+			// Named after the path alone on this load balancer's listener (see core's addApiRoute).
+			const rule = addApiRoute(this, api, path, targetGroup);
+			// Register pods only into a target group a rule forwards to.
+			binding.node.addDependency(rule);
+		};
+		return { kind: 'load-balancer', loadBalancer: api.loadBalancer, port: api.port, vpc, subnets, routePath };
 	}
 
 	/** Pods start only after blocks-config.json is in S3. Runs after finalizeConfigRegistry. */
@@ -447,6 +700,31 @@ export class EksCompute extends ComputeBase {
 			});
 			return cluster;
 		});
+	}
+
+	/**
+	 * Turn on network policy enforcement in the Auto Mode cluster, once per
+	 * cluster: Auto Mode enforces policies only after this ConfigMap is applied.
+	 */
+	private getOrCreateNetworkPolicyController(cluster: eks.Cluster): eks.KubernetesManifest {
+		return getOrCreateOnRoot(
+			this,
+			EKS_NETWORK_POLICY,
+			(root) =>
+				new eks.KubernetesManifest(root, 'BlocksEksNetworkPolicy', {
+					cluster,
+					// Apply over a ConfigMap of that name that may already exist.
+					overwrite: true,
+					manifest: [
+						{
+							apiVersion: 'v1',
+							kind: 'ConfigMap',
+							metadata: { name: 'amazon-vpc-cni', namespace: 'kube-system' },
+							data: { 'enable-network-policy-controller': 'true' },
+						},
+					],
+				}),
+		);
 	}
 
 	/** The namespace every EKS compute's workload runs in, created once per cluster. */

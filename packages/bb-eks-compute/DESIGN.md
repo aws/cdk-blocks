@@ -32,8 +32,18 @@ The pods run as the shared execution role through EKS Pod Identity: the role tru
 
 The pods run the container runtime in worker mode (`BLOCKS_SERVICE_MODE=worker`, `BLOCKS_COMPUTE_ID`), so an AsyncJob or CronJob on this compute is drained by an owner-matched poller in the pods. `registerOwnedQueue` collects the queues for queue-depth scaling later.
 
+## API namespaces
+
+- **One internal load balancer for every EKS compute** in the backend, from core's per-compute-kind factory (`getOrCreateApiLoadBalancer`, ID `BlocksEksApiLoadBalancer`), in the backend's VPC next to the container compute's. One listener on port 10000 and a path rule per namespace (`addApiRoute`), so rule priorities and collisions work as for containers. The API Gateway VPC link (one per VPC) and CloudFront's VPC origins (one per load balancer) reach it with no change.
+- **A target group per compute** of pod IPs on 8080, health-checked on the readiness port 8081. It carries the `eks:eks-cluster-name` tag, which Auto Mode's load-balancing permissions require.
+- **Registration through Auto Mode's `TargetGroupBinding`** (`eks.amazonaws.com/v1`, `targetType: ip`) on a `ClusterIP` Service for the Deployment. No Ingress and no AWS Load Balancer Controller: CDK owns the load balancer, so its ARN is known at synth and no public load balancer or origin secret is needed. The binding depends on the listener rule.
+- **Security group.** The load balancer may reach the cluster security group, which Auto Mode nodes and their pods use, on 8080–8081. The rule is set in CDK rather than in the binding's `networking` field.
+- A compute with `replicas: 0` that serves API namespaces fails synth.
+- **Rollouts.** An API pod has a readiness probe on 8081, which the runtime opens once the backend has loaded. The Deployment rolls with `maxUnavailable: 0`, `maxSurge: 1` and `minReadySeconds: 30`, longer than the target group takes to mark a new pod healthy (two 10-second checks plus registration), so the old pod keeps serving until then. A stopping pod sleeps 10 seconds in `preStop`, so the load balancer deregisters it before the runtime closes.
+- **Only the load balancer reaches the API port.** The runtime trusts the headers the front door stamps, which holds only for traffic that came through the load balancer. Pods share the cluster security group with the load balancer's targets, so a security group rule can't tell them apart. The cluster turns on Auto Mode's network policy controller (the `amazon-vpc-cni` ConfigMap), and each API compute gets an Admin-tier `ClusterNetworkPolicy` that denies port 8080 to every pod, plus a `NetworkPolicy` that admits everything else. The pods start after both exist.
+- **To verify on a live cluster:** Auto Mode deletes a bound target group when the binding or the cluster is deleted. Teardown order and a CloudFormation update that replaces the target group need an end-to-end run.
+
 ## Not yet
 
-- API namespaces: an internal load balancer per compute kind from core, an IP target group, and an Auto Mode `TargetGroupBinding` (`eks.amazonaws.com/v1`).
 - Scaling (CPU and queue depth).
 - Logs, traces and dashboard widgets.
