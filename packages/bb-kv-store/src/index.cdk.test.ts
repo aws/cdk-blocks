@@ -343,7 +343,7 @@ test('CDK: the execution role can read/write the table and query its indexes', (
 
 // ── Indexes ─────────────────────────────────────────────────────────────────
 
-type CfnResource = { Type: string; Properties?: any; DependsOn?: string[] };
+type CfnResource = { Type: string; Properties?: any; DependsOn?: string[]; DeletionPolicy?: string };
 
 function gsiTemplate(defaults: BlocksDefaults = BlocksPresets.production): Record<string, CfnResource> {
 	const { stack, parent } = setup(defaults);
@@ -414,6 +414,9 @@ test('CDK: the GSI provider framework Lambdas log to a log group with defaults.l
 	const logGroups = Object.fromEntries(Object.entries(resources).filter(([, r]) => r.Type === 'AWS::Logs::LogGroup'));
 	for (const [id, group] of Object.entries(logGroups)) {
 		assert.ok(group.Properties?.RetentionInDays, `log group ${id} has no RetentionInDays`);
+		// Every group, not only the ones the framework functions reference: a retained
+		// group (for example a waiter state machine's) would outlive the stack.
+		assert.strictEqual(group.DeletionPolicy, 'Delete', `log group ${id} is not deleted with the stack`);
 	}
 	// Without an explicit log group, Lambda creates `/aws/lambda/<fn>` on first
 	// invoke with no retention, so the provider's own logs would never expire.

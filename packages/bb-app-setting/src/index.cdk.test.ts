@@ -76,6 +76,9 @@ test('CDK: the secret provider framework Lambda logs to a log group with default
 	const logGroups = template.findResources('AWS::Logs::LogGroup');
 	for (const [id, group] of Object.entries(logGroups)) {
 		assert.ok(group.Properties?.RetentionInDays, `log group ${id} has no RetentionInDays`);
+		// Every group, not only the ones the framework functions reference: a retained
+		// group (for example a waiter state machine's) would outlive the stack.
+		assert.strictEqual(group.DeletionPolicy, 'Delete', `log group ${id} is not deleted with the stack`);
 	}
 	// Without an explicit log group, Lambda creates `/aws/lambda/<fn>` on first
 	// invoke with no retention, so the provider's own logs would never expire.
