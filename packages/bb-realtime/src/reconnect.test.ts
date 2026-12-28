@@ -1917,14 +1917,15 @@ for (const [name, hydrateDescriptor, reset] of [
 			});
 			assert.ok(isChannelClient(client), 'hydrate should return a channel client');
 			const events: string[] = [];
-			const sub = client.subscribe({
-				onMessage: (message) => { events.push(String(message)); },
-				onDisconnect: (reason) => { events.push(reason); },
+			const options = {
+				onMessage: (message: unknown) => { events.push(String(message)); },
+				onDisconnect: (reason: string) => { events.push(reason); },
 				onReconnect: () => { events.push('reconnected'); },
 				refresh,
-			});
+			};
+			const sub = client.subscribe(options);
 			sub.established.catch(() => { events.push('rejected'); });
-			return { sub, events };
+			return { sub, events, subscribeAgain: () => client.subscribe(options) };
 		}
 		/** Run the clock and answer new sockets; returns how many were opened. */
 		function run(ms: number): number {
@@ -2076,6 +2077,7 @@ for (const [name, hydrateDescriptor, reset] of [
 			assert.strictEqual(run(48_000), MAX_RECONNECT);
 			await new Promise((resolve) => setImmediate(resolve));
 			assert.deepStrictEqual(events, [...Array(1 + MAX_RECONNECT + 1).fill('error'), 'rejected']);
+			assert.strictEqual(run(600_000), 0, 'and nothing is left running');
 		});
 
 		it('rejects a subscription made late in an offline time as soon, after trying its own connect token', async () => {
@@ -2090,12 +2092,44 @@ for (const [name, hydrateDescriptor, reset] of [
 			assert.deepStrictEqual(events, [...Array(MAX_RECONNECT + 1).fill('error'), 'rejected']);
 		});
 
-		it('keeps trying for a confirmed subscription when an unconfirmed one was unsubscribed', () => {
-			subscribe();
+		it('keeps a confirmed channel when a subscribe on another channel is rejected offline', async () => {
+			const confirmed = subscribe();
 			confirm(latestSocket());
 			loseNetwork();
-			subscribe(undefined, { channel: `${CHANNEL}-2` }).sub.unsubscribe();
-			assert.strictEqual(run(80_000), 7);
+			const refresh = mock.fn(async () => { throw new Error('offline'); });
+			const late = subscribe(refresh, { channel: `${CHANNEL}-2` });
+			for (let attempt = 0; attempt < MAX_RECONNECT; attempt++) {
+				run(24_000);
+				await new Promise((resolve) => setImmediate(resolve));
+			}
+			assert.deepStrictEqual(late.events, [...Array(MAX_RECONNECT + 1).fill('error'), 'rejected']);
+			assert.deepStrictEqual(confirmed.events, Array(1 + MAX_RECONNECT).fill('error'), 'no final error');
+			const refreshes = refresh.mock.callCount();
+			run(600_000);
+			setOnline(true);
+			assert.strictEqual(run(510), 1);
+			assert.strictEqual(confirmed.events[confirmed.events.length - 1], 'reconnected');
+			assert.deepStrictEqual(latestSocket().framesFor('subscribe').map(({ channel }) => channel), [CHANNEL]);
+			assert.strictEqual(refresh.mock.callCount(), refreshes, 'no refresh for the rejected channel');
+		});
+
+		it('rejects only the new subscriber of a confirmed channel, and a later subscribe gets each message once', async () => {
+			const confirmed = subscribe();
+			confirm(latestSocket());
+			loseNetwork();
+			const late = subscribe();
+			run(48_000);
+			await new Promise((resolve) => setImmediate(resolve));
+			assert.strictEqual(late.events[late.events.length - 1], 'rejected');
+			const again = late.subscribeAgain();
+			late.sub.unsubscribe();
+			setOnline(true);
+			assert.strictEqual(run(510), 1);
+			await again.established;
+			publish('hello');
+			for (const { events } of [confirmed, late]) {
+				assert.deepStrictEqual(events.filter((e) => e === 'hello'), ['hello']);
+			}
 		});
 
 		it('does not give up when the network goes away during the last attempt', () => {

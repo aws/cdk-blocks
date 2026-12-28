@@ -43,8 +43,8 @@ const KEEP_ALIVE_MS = 9 * 60 * 1000;
 // to the app (terminal onDisconnect('error') + pool teardown, so a later
 // subscribe() rebuilds fresh) than hidden behind minutes of silent backoff. A
 // longer partition on a live stream is the app's cue to re-fetch the channel and
-// re-subscribe. While the browser reports no network, MAX_RECONNECT_OFFLINE applies
-// to a connection whose subscriptions were all confirmed.
+// re-subscribe. While the browser reports no network, MAX_RECONNECT_OFFLINE applies,
+// except to a subscription that was never confirmed.
 /**
  * Per-channel refresh deadline. A refresh fetch that HANGS at the moment a
  * reconnect fires (never resolving or rejecting) would otherwise leave the
@@ -62,6 +62,8 @@ const REFRESH_TIMEOUT_MS = 15_000;
 interface PendingSubscribe {
 	resolve: () => void;
 	reject: (err: Error) => void;
+	/** Rejects and takes the subscriber off the connection, which goes on for the others. */
+	drop: (err: Error) => void;
 }
 
 interface Connection {
@@ -622,11 +624,19 @@ function constructSocket(conn: Connection, isReconnect: boolean): void {
 /**
  * Schedule a reconnect after an unexpected drop (see `nextReconnectDelay` for
  * the wait), giving up after MAX_RECONNECT attempts so a persistently-failing
- * endpoint does not spin forever. While the browser reports no network it gives
- * up after MAX_RECONNECT_OFFLINE, unless a caller still awaits `established`,
- * which must settle after as many failed attempts as online.
+ * endpoint does not spin forever. While the browser reports no network, only the
+ * subscribers that still await `established` are given up then, and the
+ * connection after MAX_RECONNECT_OFFLINE.
  */
 function scheduleReconnect(conn: Connection): void {
+	if (conn.reconnectAttempts >= MAX_RECONNECT && reportsOffline()) {
+		const err = new Error('WebSocket reconnect failed after maximum attempts');
+		err.name = 'ConnectionFailedException';
+		brandBlocksError(err);
+		const awaited = [...conn.pendingEstablished.values()].flat();
+		conn.pendingEstablished.clear();
+		for (const pending of awaited) { pending.drop(err); }
+	}
 	// Nothing to reconnect for: no channels remain (e.g. every channel's token
 	// went stale and was dropped in the resubscribe-error path, or all were
 	// unsubscribed). Since reconnectAttempts only resets once resubscribePending
@@ -650,9 +660,7 @@ function scheduleReconnect(conn: Connection): void {
 		if (connections.get(conn.key) === conn) { connections.delete(conn.key); }
 		return;
 	}
-	// A rejected `established` tells the caller that the subscription is dead, so the attempts end with it.
-	const awaited = [...conn.pendingEstablished.keys()].some((channel) => conn.subscriptions.has(channel));
-	if (conn.reconnectAttempts >= (reportsOffline() && !awaited ? MAX_RECONNECT_OFFLINE : MAX_RECONNECT)) {
+	if (conn.reconnectAttempts >= (reportsOffline() ? MAX_RECONNECT_OFFLINE : MAX_RECONNECT)) {
 		// Give up: all consecutive attempts have failed. Rather than
 		// leaving a zombie pool entry that a later subscribe() would keep reusing
 		// (and never reconnecting), tear the connection down completely — reject
@@ -770,11 +778,48 @@ function subscribeTo(
 		establishedResolve = resolve;
 		establishedReject = reject;
 	});
+	let removed = false;
+	// Runs once: after a rejection the app may subscribe again with the same functions, which a late unsubscribe() must not remove.
+	const remove = (): void => {
+		if (removed) { return; }
+		removed = true;
+		if (onDisconnect) {
+			const ds = conn.disconnectHandlers.get(channel);
+			if (ds) { ds.delete(onDisconnect); if (ds.size === 0) { conn.disconnectHandlers.delete(channel); } }
+		}
+		if (onReconnect) {
+			const rs = conn.reconnectHandlers.get(channel);
+			if (rs) { rs.delete(onReconnect); if (rs.size === 0) { conn.reconnectHandlers.delete(channel); } }
+		}
+		const handlers = conn.subscriptions.get(channel);
+		if (handlers) {
+			handlers.delete(handler);
+			if (handlers.size === 0) {
+				conn.subscriptions.delete(channel);
+				conn.channelTokens.delete(channel);
+				// Last handler for this channel is gone — drop its refresher so a
+				// later reconnect does not re-mint a token for a dead channel.
+				conn.refreshers.delete(channel);
+				if (conn.connected && conn.ws?.readyState === WebSocket.OPEN) {
+					conn.ws.send(JSON.stringify({ action: 'unsubscribe', channel }));
+				}
+			}
+		}
+	};
 
 	if (!conn.pendingEstablished.has(channel)) {
 		conn.pendingEstablished.set(channel, []);
 	}
-	conn.pendingEstablished.get(channel)!.push({ resolve: establishedResolve!, reject: establishedReject! });
+	conn.pendingEstablished.get(channel)!.push({
+		resolve: establishedResolve!,
+		reject: establishedReject!,
+		drop(err) {
+			establishedReject(err);
+			if (removed) { return; }
+			remove();
+			try { onDisconnect?.('error'); } catch {}
+		},
+	});
 	// Settle this one within a round of its own, with its fresh connect token (same principal: it is part of the pool key).
 	if (conn.reconnectAttempts > MAX_RECONNECT) {
 		conn.connectToken = connectToken;
@@ -790,29 +835,8 @@ function subscribeTo(
 
 	return {
 		unsubscribe() {
-			if (onDisconnect) {
-				try { onDisconnect('client'); } catch {}
-				const ds = conn.disconnectHandlers.get(channel);
-				if (ds) { ds.delete(onDisconnect); if (ds.size === 0) { conn.disconnectHandlers.delete(channel); } }
-			}
-			if (onReconnect) {
-				const rs = conn.reconnectHandlers.get(channel);
-				if (rs) { rs.delete(onReconnect); if (rs.size === 0) { conn.reconnectHandlers.delete(channel); } }
-			}
-			const handlers = conn.subscriptions.get(channel);
-			if (handlers) {
-				handlers.delete(handler);
-				if (handlers.size === 0) {
-					conn.subscriptions.delete(channel);
-					conn.channelTokens.delete(channel);
-					// Last handler for this channel is gone — drop its refresher so a
-					// later reconnect does not re-mint a token for a dead channel.
-					conn.refreshers.delete(channel);
-					if (conn.connected && conn.ws?.readyState === WebSocket.OPEN) {
-						conn.ws.send(JSON.stringify({ action: 'unsubscribe', channel }));
-					}
-				}
-			}
+			if (onDisconnect) { try { onDisconnect('client'); } catch {} }
+			remove();
 			// Close shared connection if no subscriptions remain
 			if (conn.subscriptions.size === 0 && conn.ws) {
 				if (conn.keepAliveTimer) { clearInterval(conn.keepAliveTimer); conn.keepAliveTimer = null; }

@@ -233,7 +233,7 @@ If the stored channel token has expired or the user's access was revoked, the se
 
 In a browser page, the deployed client keeps trying for longer while the browser reports that it is offline (`navigator.onLine`): up to 22 attempts, with waits of at most 7.5 minutes each and 68 to 103 minutes in total. Attempts after the sixth fail without a further `onDisconnect('error')`; the final one comes when the client gives up. On the `online` event it tries again within half a second, with all its attempts. After an offline time longer than the token lifetimes this needs `refresh`; without it the server refuses the expired token and you get `onDisconnect('error')`.
 
-The longer time applies while every subscription on the connection has been confirmed. If you subscribe while offline and the network does not come back, `established` rejects after six failed attempts, as it does online. The connection then gives up for all its subscriptions, each with a final `onDisconnect('error')`.
+The longer time applies to subscriptions that have been confirmed. If you subscribe while offline and the network does not come back, `established` rejects after at most six failed attempts, as it does online, with a final `onDisconnect('error')` for that subscription only. Subscribe again when the network is back. The confirmed subscriptions on the connection keep trying. Such a subscribe can start their attempts again, with up to six more `onDisconnect('error')` calls.
 
 These times count only the waits between attempts. Each attempt adds the time it takes to fail, including up to 15 seconds for `refresh`. The client sets no time limit for a connection that stalls without failing, or for a server that never answers a subscribe: `established` then stays pending.
 
