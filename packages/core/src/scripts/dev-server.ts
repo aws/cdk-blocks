@@ -1191,6 +1191,9 @@ export async function startDevServer(options: DevServerOptions) {
     ? new Agent({
         keepAlive: true,
         autoSelectFamily: true,
+        // Backend code can block this process longer than Node's default 250 ms. The timer then
+        // fires before the event of a dial that connected, and Node drops that connection.
+        autoSelectFamilyAttemptTimeout: 10_000,
         lookup: (_hostname, _options, callback) =>
           callback(null, [
             { address: '127.0.0.1', family: 4 },

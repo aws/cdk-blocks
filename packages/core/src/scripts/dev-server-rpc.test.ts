@@ -207,6 +207,38 @@ createServer((request, response) => response.end('frontend'))
     assert.strictEqual(upgradeStatus, 101);
   });
 
+  it('reaches a 127.0.0.1 frontend when backend code blocks the process during the dial', async () => {
+    const [port, frontendPort] = await Promise.all([getAvailablePort(), getAvailablePort()]);
+    // `Connection: close` makes every page request dial the frontend again.
+    writeFileSync(join(tempDir, 'frontend.mjs'), `
+import { createServer } from 'node:http';
+createServer((request, response) => response.setHeader('Connection', 'close').end('frontend'))
+  .listen(${frontendPort}, '127.0.0.1');
+`);
+    // `net.client.socket` fires in the tick that dials, and `setImmediate` runs before Node polls
+    // for the connect event, so the block always falls between the two.
+    writeFileSync(join(tempDir, 'backend.ts'), `
+import { subscribe } from 'node:diagnostics_channel';
+const block = () => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 400); };
+export const testApi = {
+  blockOnDial: async () => { subscribe('net.client.socket', () => { setImmediate(block); }); },
+};
+`);
+    startDevProcess(port, { frontendPort, env: { BLOCKS_API_URL: '' } });
+    await fetchWhenReady(`http://127.0.0.1:${port}/`, {}, async response =>
+      response.status === 200 && await response.text() === 'frontend');
+    const armed = await fetch(`http://127.0.0.1:${port}/cdk-blocks/api`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', method: 'testApi.blockOnDial', params: [], id: 1 }),
+    });
+    assert.strictEqual(armed.status, 200);
+    await armed.arrayBuffer();
+
+    const response = await fetch(`http://127.0.0.1:${port}/`);
+    assert.deepStrictEqual([response.status, await response.text()], [200, 'frontend']);
+  });
+
   it('returns success for a void handler in verbose mode', async () => {
     const port = await getAvailablePort();
     // Empty is falsy, keeping verbose logging on even if the parent sets quiet mode.
