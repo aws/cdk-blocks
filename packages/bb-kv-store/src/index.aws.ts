@@ -17,7 +17,7 @@ import {
 	ScanCommand,
 	UpdateCommand,
 } from '@aws-sdk/lib-dynamodb';
-import { appendToListFailure, appendToListInput, planAppendToList } from './append-to-list.js';
+import { appendedList, appendToListFailure, appendToListInput, planAppendToList } from './append-to-list.js';
 import { blocksError, conditionalCheckFailed, KVStoreErrors, KVStoreMessages, remapItemTooLarge } from './errors.js';
 import {
 	assertNoDuplicateKeys,
@@ -445,7 +445,9 @@ export class KVStore<
 	 * @param key - The key of the stored value.
 	 * @param field - The list field to append to.
 	 * @param items - The items to append, in order.
-	 * @returns The list after the append.
+	 * @returns The list after the append, as `get()` returns it: the store's
+	 *   `readValidation` applies, so a schema that transforms its input gives the
+	 *   list of its output type.
 	 * @throws {KVStoreErrors.ConditionalCheckFailed} If the key has no value.
 	 *   Serializes to HTTP 409 (Conflict). Not retriable: create the value with `put`
 	 *   first.
@@ -459,6 +461,8 @@ export class KVStore<
 	 *   cannot send to DynamoDB (`NaN`, an infinite number, a number outside the
 	 *   safe integer range, a `Date`, a symbol, a class instance, an empty Set).
 	 * @throws {KVStoreErrors.ItemTooLarge} If the item would exceed 400 KB.
+	 * @throws {KVStoreErrors.ValidationFailed} With `readValidation: 'strict'`, if the
+	 *   stored value after the append fails the schema. The append is written.
 	 *
 	 * @example
 	 * ```typescript
@@ -480,7 +484,8 @@ export class KVStore<
 					...appendToListInput(this.model, plan),
 				}),
 			);
-			return (result.Attributes?.[plan.field] ?? []) as ListOf<Out, F>;
+			// The whole new item (`ALL_NEW`) goes through the reader, so the list is the one `get()` returns.
+			return (await appendedList(this.reader, result.Attributes ?? {}, plan.field)) as ListOf<Out, F>;
 		} catch (err: unknown) {
 			const failure = appendToListFailure(err, plan.field);
 			// No value at the key: an existence precondition, as `ifExists` on delete, so not retriable.
