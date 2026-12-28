@@ -118,7 +118,17 @@ A page of a read with a `limit` asks DynamoDB for the entries still missing, so 
 
 For small items the larger pages cost less, because DynamoDB rounds each call up to 4 KB: 1,000 calls that read one small item each cost 500 read units, and one call that reads the same 1,000 items of 130 bytes costs 16.
 
-An entry shows the item as it was when its page was read, and its expiry is checked at that moment, once for the page. A consumer that works between entries can so get an entry that was deleted, changed, or expired after that. With a `limit`, an entry waits behind at most `limit - 1` others. The block does not check the expiry again when it hands out an entry: the page still holds the old expiry of an item that was renewed after the page was read, so the check would leave out a live entry with no sign of it. A consumer that needs the check has `expiresAt` in the entry.
+The larger pages can also cost more. The second rule counts items, not bytes, so when small expired items come before large live ones, the last page can read far more bytes than the read needs. This was measured in an in-memory stand-in for DynamoDB, not on DynamoDB. The factor compares with pages that ask only for the entries still missing:
+
+| Read | Calls | Read units |
+|---|---|---|
+| `limit: 1`, 15 expired items of 4,000 bytes, live items of 60 KB | 16 → 5 | 15 → 127.5 (8.5 times) |
+| `limit: 20`, 300 expired items of 200 bytes, live items of 3 KB | 16 → 5 | 15 → 127.5 (8.5 times) |
+| `limit: 20`, 60 expired items of 200 bytes, live items of 8 KB | 4 → 3 | 21.5 → 81.5 (3.8 times) |
+
+8.5 is the highest factor among the combinations measured, not a proven maximum. With expired and live items of one size, the highest was 2.0. The block accepts this cost for the fewer calls.
+
+An entry shows the item as it was when its page was read, and its expiry is checked at that moment, once for the page. A consumer that works between entries can therefore get an entry that was deleted, changed, or expired after that. With a `limit`, an entry waits behind at most `limit - 1` others. The block does not check the expiry again when it hands out an entry: the page still holds the old expiry of an item that was renewed after the page was read, so the check would leave out a live entry with no sign of it. A consumer that needs the check has `expiresAt` in the entry.
 
 The mock sorts a query by the sort key and breaks ties on the base-table key. So an index whose sort key is not unique has a deterministic order, and that order matches the order observed on DynamoDB. `order: 'desc'` reverses the whole order, ties included. A scan is ordered by the base key so a cursor resumes at the same position after a restart. String comparisons use DynamoDB's UTF-8 byte order, so a non-ASCII key sorts and matches a range condition the same way on both.
 
