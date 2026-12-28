@@ -6,7 +6,7 @@
  * rather than string-matching it. The handler is written to a temp dir next to
  * stub `ipx` and `@aws-sdk/client-s3` modules:
  *
- * - the S3 stub serves whatever bytes a case sets, and records the calls;
+ * - the S3 stub serves whatever bytes a case sets, and records the calls and the bodies opened and read;
  * - the `ipx` stub calls the configured storage's `getMeta`, then `getData` (as IPX does), and maps
  *   ANY thrown storage error to a 500 — deliberately the worst case, so these tests
  *   prove the SVG 415 comes from the handler itself and does not depend on how IPX
@@ -32,6 +32,8 @@ type Control = {
   s3Missing?: boolean;
   s3LastModified: Date;
   s3Calls: string[];
+  bodiesOpened: number;
+  bodiesRead: number;
   lastMeta?: { mtime?: number; size?: number };
 };
 
@@ -42,7 +44,7 @@ let dir: string;
 let control: Control;
 
 const STUB_CONTROL =
-  'export const control = { s3Bytes: new Uint8Array(), s3LastModified: new Date(0), s3Calls: [], remoteBytes: new Uint8Array(), outputType: "image/png" };\n';
+  'export const control = { s3Bytes: new Uint8Array(), s3LastModified: new Date(0), s3Calls: [], bodiesOpened: 0, bodiesRead: 0, remoteBytes: new Uint8Array(), outputType: "image/png" };\n';
 
 const STUB_IPX = `import { control } from '../../control.mjs';
 export const createIPX = (opts) => opts;
@@ -86,7 +88,9 @@ export class S3Client {
     // S3 answers a HEAD without a body, so the SDK has no error code to read and names the error after the status.
     if (control.s3Missing) throw Object.assign(new Error('The specified key does not exist.'), { name: head ? 'NotFound' : 'NoSuchKey' });
     const meta = { LastModified: control.s3LastModified, ContentLength: control.s3Bytes.length };
-    return head ? meta : { ...meta, Body: { transformToByteArray: async () => control.s3Bytes } };
+    if (head) return meta;
+    control.bodiesOpened++;
+    return { ...meta, Body: { transformToByteArray: async () => { control.bodiesRead++; return control.s3Bytes; } } };
   }
 }
 `;
@@ -209,7 +213,14 @@ void describe('generated IPX handler — S3 reads (executed)', () => {
     control.s3LastModified = T1;
     control.outputType = 'image/png';
     control.s3Calls = [];
-    return handler;
+    control.bodiesOpened = 0;
+    control.bodiesRead = 0;
+    return async (request) => {
+      const res = await handler(request);
+      // An unread body keeps its S3 connection open; the SDK allows 50, then every request waits.
+      assert.strictEqual(control.bodiesRead, control.bodiesOpened, 'every S3 body handed out is read');
+      return res;
+    };
   };
 
   void it('downloads the original once: the metadata comes from a HEAD', async () => {
@@ -236,6 +247,7 @@ void describe('generated IPX handler — S3 reads (executed)', () => {
     const handler = await load();
     const revalidate = { ...event('pic.png'), headers: { 'if-modified-since': T1.toUTCString() } };
     assert.strictEqual((await handler(revalidate)).statusCode, 304);
+    assert.deepStrictEqual(control.s3Calls, ['HEAD builds/b1/pic.png']);
 
     const changed = new Uint8Array([...PNG, 1, 2, 3]);
     control.s3Bytes = changed;
