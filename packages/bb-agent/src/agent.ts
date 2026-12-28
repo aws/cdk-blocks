@@ -689,8 +689,12 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 				await this.rt.publish('chunks', channelId, { type: 'text-delta', text: blockBuffer });
 				blockBuffer = '';
 			}
-			// This turn skipped the check, so report a missing model as the check does.
-			if (skipModelCheck && isModelGoneError(err)) throw this.modelUnavailableError(err);
+			// Run the check this turn skipped, so the error does not depend on whether a pass was remembered.
+			// Only for a missing model: a throttled check would report any other failure as one.
+			const [config] = [this.modelConfig].flat();
+			if (skipModelCheck && config && isModelGoneError(err) && !await checkModelHealth(config, this.log, this.buildUserAgentChain())) {
+				throw this.modelUnavailableError(err);
+			}
 			throw err;
 		}
 		// Normal flush (stream completed successfully)
@@ -825,7 +829,8 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 		for (const config of configs) {
 			if (skipModelCheck || await checkModelHealth(config, this.log, this.buildUserAgentChain())) {
 				// With a fallback list, a remembered pass would fail the turn on a withdrawn model instead of falling back.
-				this.modelCheckPassed = configs.length === 1 && config.provider === 'bedrock';
+				// A turn that skipped the check must not write: another turn may have failed since it started.
+				if (!skipModelCheck) this.modelCheckPassed = configs.length === 1 && config.provider === 'bedrock';
 				resolvedConfig = config;
 				break;
 			}

@@ -5030,14 +5030,53 @@ describe('remembering a passed Bedrock model check', () => {
 			assert.ok(isBlocksError(failedCheck, AgentErrors.ModelUnavailable));
 			assert.strictEqual(withdrawn.message, failedCheck.message);
 			assert.deepStrictEqual(loggedCauses, [gone.message, undefined]);
-			assert.strictEqual(checks.length, 2);
+			assert.strictEqual(checks.length, 3);
 		});
 	}
 
-	test('a turn that ran the check itself keeps the error of the model call', async (t) => {
-		const { failingStreams } = fakeBedrock(t);
+	test('a model reported gone while its check still passes fails with the same error whether the check ran or was skipped', async (t) => {
+		const { checks, failingStreams } = fakeBedrock(t);
+		const agent = agentWith('gone-but-listed', A);
+		await turn(agent);
 		failingStreams.set(A.modelId, endOfLife);
-		await assert.rejects(() => turn(agentWith('first-turn', A)), (err: unknown) => isBlocksError(err, AgentErrors.StreamFailed));
+		const skipped = await turn(agent).catch((err: Error) => err);
+		const checked = await turn(agent).catch((err: Error) => err);
+		assert.ok(isBlocksError(skipped, AgentErrors.StreamFailed));
+		assert.ok(isBlocksError(checked, AgentErrors.StreamFailed));
+		assert.strictEqual(skipped.message, checked.message);
+		assert.strictEqual(checks.length, 3, 'the skipped check ran after the failure');
+	});
+
+	test('a turn that skipped the check does not undo the reset of a turn that failed meanwhile', async (t) => {
+		const { checks, failingStreams } = fakeBedrock(t);
+		const agent = agentWith('interleaved', A);
+		await turn(agent);
+
+		// Hold the next turn after it decided to skip the check and before it builds its Strands agent.
+		const internals = agent as unknown as { createStrandsAgent: (...args: unknown[]) => Promise<unknown> };
+		const createStrandsAgent = internals.createStrandsAgent.bind(agent);
+		let release!: () => void;
+		const released = new Promise<void>((resolve) => { release = resolve; });
+		let skipping!: ReturnType<typeof turn>;
+		await new Promise<void>((held) => {
+			internals.createStrandsAgent = async (...args) => {
+				internals.createStrandsAgent = createStrandsAgent;
+				held();
+				await released;
+				return createStrandsAgent(...args);
+			};
+			skipping = turn(agent);
+		});
+
+		failingStreams.set(A.modelId, new Error('model call failed'));
+		await assert.rejects(() => turn(agent), (err: unknown) => isBlocksError(err, AgentErrors.StreamFailed));
+		failingStreams.clear();
+		release();
+		assert.strictEqual(await skipping, 'ok');
+		assert.strictEqual(checks.length, 1, 'no turn ran the check again so far');
+
+		assert.strictEqual(await turn(agent), 'ok');
+		assert.strictEqual(checks.length, 2, 'the turn after the failure checks again');
 	});
 
 	const tools: AgentConfig['tools'] = (tool) => ({
