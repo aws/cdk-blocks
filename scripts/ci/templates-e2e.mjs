@@ -59,11 +59,11 @@ const WEIGHTS = {
 
 /** The templates of the `--shard <i>/<n>` this run was given, or all of them. */
 function inShard(templates) {
-	const at = process.argv.indexOf('--shard');
+	const at = process.argv.findIndex((arg) => arg.startsWith('--shard'));
 	if (at === -1) return templates;
 	const [, shard, count] = /^(\d+)\/(\d+)$/.exec(process.argv[at + 1] ?? '') ?? [];
 	const selected = count && partition(templates, Number(count), WEIGHTS)[shard - 1];
-	if (!selected) throw new Error('--shard takes <i>/<n>, with 1 <= i <= n');
+	if (!selected) throw new Error('use --shard <i>/<n>, with 1 <= i <= n');
 	return selected;
 }
 

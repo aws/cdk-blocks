@@ -21,6 +21,7 @@ import {
 	PromptInterrupted,
 	promptLine,
 	resultFormat,
+	STOP_GRACE_MS,
 } from './context.js';
 import { CliError } from './errors.js';
 import { Output, type OutputStream } from './output.js';
@@ -550,8 +551,9 @@ setInterval(() => {}, 1000);
 	}, async () => {
 		// As `kill <pid>`, an IDE's stop button or a harness that kills a background job sends it.
 		// A stop the CLI requested is a success, whether `tsx watch` exits 0 or, with no runner left, 143.
-		assert.strictEqual(await stopDev('pid', 'SIGTERM', 15_000), 0);
-		assert.strictEqual(await stopDev('pid', 'SIGHUP', 15_000), 0);
+		// A stop that waits out the grace period takes at least STOP_GRACE_MS.
+		assert.strictEqual(await stopDev('pid', 'SIGTERM', STOP_GRACE_MS), 0);
+		assert.strictEqual(await stopDev('pid', 'SIGHUP', STOP_GRACE_MS), 0);
 	});
 
 	/**

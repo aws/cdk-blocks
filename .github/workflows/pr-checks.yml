@@ -909,9 +909,10 @@ jobs:
       - name: Check that every shard succeeded
         if: always() && needs.templates-linux.result != 'success'
         env:
+          PACK: ${{ needs.local-pack.result }}
           RESULT: ${{ needs.templates-linux.result }}
         run: |
-          echo "::error::The template shards ended $RESULT."
+          echo "::error::The template shards ended $RESULT, and Pack for Local Registry, which they need, ended $PACK."
           exit 1
 
   e2e-templates-windows:
@@ -947,7 +948,8 @@ jobs:
       - name: Check that every shard succeeded
         if: always() && needs.templates-windows.result != 'success'
         env:
+          PACK: ${{ needs.local-pack.result }}
           RESULT: ${{ needs.templates-windows.result }}
         run: |
-          echo "::error::The template shards ended $RESULT."
+          echo "::error::The template shards ended $RESULT, and Pack for Local Registry, which they need, ended $PACK."
           exit 1
