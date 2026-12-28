@@ -71,7 +71,7 @@ const results = await Promise.all(
       // `module` is kept so esbuild still prefers packages' ESM builds: passing
       // custom conditions otherwise drops esbuild's implicit `module` condition
       // and would pull CJS AWS SDK builds. (`node` is already implied by
-      // platform: 'node'.) bb-container-compute/src/bundle.ts and
+      // platform: 'node'.) core's src/cdk/container-code/bundle.ts and
       // bb-agent/src/agentcore-bundle.ts still use ['aws-runtime', 'node'] —
       // aligning them is a follow-up.
       conditions: ['aws-runtime', 'module'],

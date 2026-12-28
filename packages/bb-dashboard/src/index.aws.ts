@@ -61,7 +61,7 @@ export class Dashboard extends Scope {
 		this.dashboardName = deriveDashboardName(id, options?.dashboardName, this.fullId);
 		// The compute runs in the stack's region, so AWS_REGION is the region the
 		// CDK layer's `AWS::Region` URL resolves to. Fall back to AWS_DEFAULT_REGION
-		// as bb-container-compute's bootstrap does (src/bootstrap.mjs).
+		// as the container bootstrap does (core's src/cdk/container-code/bootstrap.mjs).
 		const region = process.env.AWS_REGION || process.env.AWS_DEFAULT_REGION;
 		this.url = region ? dashboardConsoleUrl(region, this.dashboardName) : null;
 		registerSdkIdentifiers(this.fullId, { dashboardName: this.dashboardName });
