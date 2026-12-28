@@ -383,6 +383,19 @@ function resolveSchemaTypesIn(
 	}
 }
 
+function escapeRegExp(text: string): string {
+	return text.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&');
+}
+
+/**
+ * Matches the raw text of an import from one of `markerModules`. A parsed specifier ends at its
+ * closing quote, or at the end of the line when the quote is missing, so a slash after it means a
+ * different module (`aws-cdk-blocks/ui`).
+ */
+function markerModulePattern(markerModules: string[]): RegExp {
+	return new RegExp(`['"](?:${markerModules.map(escapeRegExp).join('|')})(?!/)`);
+}
+
 /**
  * Statically scan the app for `secret()` / `config()` string-literal keys.
  *
@@ -405,10 +418,7 @@ export async function scanValueKeys(options: TypegenOptions = {}): Promise<ScanR
 		ignore: ['**/node_modules/**', '**/dist/**', '**/.cdk-blocks/**', '**/*.d.ts'],
 	});
 
-	// A parsed specifier ends at its closing quote, or at the end of the line when the quote is
-	// missing, so a slash after it means a different module (`aws-cdk-blocks/ui`).
-	const specifiers = markerModules.map((specifier) => specifier.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&'));
-	const markerModule = new RegExp(`['"](?:${specifiers.join('|')})(?!/)`);
+	const markerModule = markerModulePattern(markerModules);
 	const candidates: { file: string; text: string }[] = [];
 	for (const file of files) {
 		const text = await readFile(file, 'utf-8');
