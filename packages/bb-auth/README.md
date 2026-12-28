@@ -698,6 +698,10 @@ export const api = new ApiNamespace(scope, 'api', (context) => ({
   async deleteMyAccount() {
     const user = await auth.requireAuth(context);
     const sealed = await appleTokens.get(user.userId);
+    if (!sealed && user.signInProvider === 'apple') {
+      // Signed in before exposeProviderTokens was on: no token to revoke yet.
+      throw new ApiError('Sign in with Apple again, then delete your account.', 409);
+    }
     if (sealed) {
       const res = await fetch('https://appleid.apple.com/auth/revoke', {
         method: 'POST',
@@ -720,7 +724,8 @@ export const api = new ApiNamespace(scope, 'api', (context) => ({
 
 - **Opt-in, per provider.** Without `exposeProviderTokens: true`, `providerTokens` is `undefined`, and a callback that takes only `(user, context)` keeps working. It applies to a `store: 'builtin'` block's `type: 'oidc'` entries, and to `github()`, `customOauth2()` and `stubIdp()` ones spread with it (`{ ...stubIdp(), exposeProviderTokens: true }`); a default-store block's providers are federated through Cognito, which keeps the provider's tokens to itself (the block refuses the option there).
 - **What you get.** `refreshToken` and `accessToken` when the provider issued them, with `refreshTokenExpiresAt` and `accessTokenExpiresAt` (ms since the epoch) when it stated a lifetime. Apple issues a refresh token with no stated lifetime.
-- **Server-side only.** The tokens reach `onSignIn` and nothing else: never an RPC response, the auth state, a redirect or a cookie, never a log line or an audit record. `providerTokens` is not enumerable, so `JSON.stringify` or logging the third argument leaves it out. Never return the tokens from an API method or log them yourself.
+- **Server-side only.** This option hands the tokens to `onSignIn` and nothing else: never an RPC response, the auth state, a redirect or a cookie, never a log line or an audit record. `providerTokens` is not enumerable, so `JSON.stringify` or logging the third argument leaves it out. Never return the tokens from an API method or log them yourself. One exception, independent of this option: with `allowBearerAuth: true`, `/cdk-blocks/auth/exchange` returns the provider's access token and refresh token to the native client that signed in, as its bearer tokens ([Bearer tokens](#bearer-tokens-allowbearerauth)), unless that client sends `tokens: false`; `/cdk-blocks/auth/exchange/refresh` returns the renewed ones.
+- **Users who signed in before you turned it on have no stored token.** `onSignIn` runs at sign-in, so a user whose current session started before `exposeProviderTokens` was on has nothing in `appleTokens`, and the example would delete the account without revoking at Apple. The example refuses that case instead: a user signed in with Apple and without a stored token gets a 409 asking them to sign in again, which runs `onSignIn` and stores the token. Handle it the same way in your own method, or at least don't skip the revoke silently.
 - **Keep them encrypted.** The example encrypts with AES-256-GCM under a key in a `Secret`, on top of the encryption at rest a `KVStore` already has, so a copy of the table alone reveals no token.
 - **The block keeps its own copy.** As before, the session row holds the tokens to refresh the session and to revoke them at sign-out. With a provider that rotates refresh tokens, the copy you kept can go stale; a provider whose discovery advertises a `revocation_endpoint` (Apple's does) has revoked it already when the user signed out of that session. A revocation of an already-revoked token succeeds (RFC 7009), so the example works either way.
 

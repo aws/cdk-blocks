@@ -1214,11 +1214,17 @@ export interface DirectOidcProvider extends OidcProviderBase {
 	 * server-side, and use it at erase (README: "Revoke a provider's tokens at
 	 * account deletion").
 	 *
-	 * The tokens reach `onSignIn` only. They are never sent to the client
-	 * (not in an RPC response, the auth state, a callback redirect or a
-	 * cookie), never logged, and never in an audit record. `providerTokens` is
-	 * not enumerable, so `JSON.stringify` or logging the `details` argument
-	 * leaves them out.
+	 * This option hands the tokens to `onSignIn` only. It sends none of them
+	 * to the client (not in an RPC response, the auth state, a callback
+	 * redirect or a cookie), logs none of them, and puts none in an audit
+	 * record. `providerTokens` is not enumerable, so `JSON.stringify` or
+	 * logging the `details` argument leaves them out.
+	 *
+	 * One exception, independent of this option: with `allowBearerAuth: true`,
+	 * `/cdk-blocks/auth/exchange` returns the provider's access token and
+	 * refresh token to the native client that signed in, as its bearer tokens,
+	 * unless that client sends `tokens: false` (and
+	 * `/cdk-blocks/auth/exchange/refresh` returns the renewed ones).
 	 *
 	 * The block also keeps these tokens in its session row, as before, to
 	 * refresh the session and to revoke the token at sign-out. So a provider
