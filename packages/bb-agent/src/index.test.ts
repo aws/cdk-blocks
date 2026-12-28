@@ -814,7 +814,7 @@ describe('complete() after the turn already ended', () => {
 		assert.strictEqual(done.dispatchId, result.dispatchId);
 		assert.deepStrictEqual(chunks.filter(c => c.type !== 'text-delta'), [done], 'a browser subscriber sees the same done chunk');
 		assert.ok(chunks.some(c => c.type === 'text-delta'));
-		assert.ok(chunks.every(c => c.dispatchId === result.dispatchId && c.resumedInterruptIds === undefined));
+		assert.ok(chunks.every(c => c.dispatchId === result.dispatchId && c.resumedInterruptIds?.length === 0));
 	});
 
 	test('a final chunk without a dispatch id, from a runtime that predates it, still settles complete()', TIMEOUT, async () => {

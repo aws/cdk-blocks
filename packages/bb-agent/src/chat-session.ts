@@ -21,7 +21,7 @@ import {
 	attribute,
 	type HistoryRow,
 	identify,
-	isAnothersInterrupt,
+	interruptOwner,
 	persistedInterrupts,
 	readOutcome,
 	type SentTurn,
@@ -577,7 +577,7 @@ export class ChatSession extends Lifetime {
 
 			const pending = yield* this.pendingInterrupts(conversationId);
 			// The read can be behind and still list the interrupt that this turn answers.
-			const interrupts = pending.filter(({ id }) => !isAnothersInterrupt(turn.sent, history, id));
+			const interrupts = pending.filter(({ id }) => interruptOwner(turn.sent, history, id) !== 'foreign');
 			// Again only for a turn still in flight: this read can list an interrupt that was resolved
 			// since, and showing it would reopen a turn that already ended.
 			if (interrupts.length && wasInFlight && turn.inFlight) this.pauseTurn(turn, interrupts, true);
@@ -603,13 +603,24 @@ export class ChatSession extends Lifetime {
 	private *loadSteps(prepare?: () => PromiseLike<unknown>): Operation<void> {
 		const { conversationId } = this;
 		if (!conversationId) return;
-		if (prepare) yield* step(prepare);
+		if (prepare) {
+			// It can replace the subscription of the turn in flight, whose final chunk is then lost when it
+			// comes in between or when this fails. The read below can be too old to tell.
+			this.expectSignOfLife(this.#turn);
+			yield* step(prepare);
+		}
 		const turnBefore = this.#turn;
+		const wasInFlight = turnBefore.inFlight;
 		const { messages: history } = yield* step(() => this.api.getConversation(conversationId));
 		this.recordHistory(history);
-		this.showHistory(history, turnBefore);
+		const isNewer = this.#turn !== turnBefore || (wasInFlight && !turnBefore.inFlight);
+		this.showHistory(history, isNewer);
 		const interrupts = yield* this.pendingInterrupts(conversationId);
-		if (interrupts.length) this.notifyInterrupts(interrupts);
+		if (!interrupts.length) return;
+		const turn = this.#turn;
+		const isPaused = interrupts.some(({ id }) => interruptOwner(turn.sent, history, id) === 'own');
+		if (turn.inFlight && isPaused) this.pauseTurn(turn, interrupts, true);
+		else this.notifyInterrupts(interrupts);
 	}
 
 	private *pendingInterrupts(conversationId: string): Operation<PendingInterrupt[]> {
@@ -620,20 +631,23 @@ export class ChatSession extends Lifetime {
 	}
 
 	/**
-	 * Show the persisted conversation. A turn that is in flight, or that was sent after this read
-	 * started (`turnBefore` was the current one then), stays in view: the read can be behind it.
+	 * Show the persisted conversation. The current turn stays in view when it is in flight, or when it
+	 * was sent or ended after this read started (`isNewer`): the read can be behind it. A turn in flight
+	 * whose outcome is in the read ends here, because its final chunk can have been missed.
 	 */
-	private showHistory(history: readonly HistoryRow[], turnBefore: Turn): void {
+	private showHistory(history: readonly HistoryRow[], isNewer: boolean): void {
 		const turn = this.#turn;
 		let rendered = renderHistory(history);
-		if (turn.inFlight || turn !== turnBefore) {
+		let outcome: TurnOutcome = { state: 'running' };
+		if (turn.inFlight || isNewer) {
 			const own = this.#messages.filter((m) => turn.messageIds.has(m.id));
 			const sent = own.find((m) => m.role === 'user');
 			const lastSaved = rendered.filter((m) => m.role === 'user').at(-1);
 			const isSaved = !sent || lastSaved?.content === sent.content;
+			if (isSaved && !turn.submitting) outcome = this.outcome(turn, history);
 			// When the read has the turn's outcome, the persisted rows show it. The chunks that are
 			// still on their way then have nothing to add to them.
-			if (!isSaved || turn.submitting || this.outcome(turn, history).state === 'running') {
+			if (outcome.state === 'running') {
 				const { dispatchId } = turn.sent;
 				const others = history.filter((row) => !dispatchId || row.dispatchId !== dispatchId);
 				if (others.length < history.length) rendered = renderHistory(others);
@@ -641,13 +655,20 @@ export class ChatSession extends Lifetime {
 				rendered.push(...own);
 			}
 		}
-		// The outcome of a turn that was sent and ended meanwhile is newer than the read.
-		if (turn === turnBefore || turn.bubble) {
+		// The outcome of a turn that was sent or ended meanwhile is newer than the read.
+		if (!isNewer || turn.bubble) {
 			this.#priorTurnMayHaveFailed = persistedTurnError(history[history.length - 1]) !== undefined;
 		}
 		this.#showsPreviousConversation = false;
 		this.#messages = rendered;
 		this.notifyMessages();
+		if (!turn.inFlight || outcome.state === 'running') return;
+		if (outcome.state === 'failed') {
+			this.failTurn(turn, outcome.failure);
+		} else {
+			this.endTurn(turn, { failed: false, keepEmpty: true });
+			this.notifyLoading();
+		}
 	}
 
 	/** How many rows at the end of `rendered` are the turn's `own` messages, already persisted. */

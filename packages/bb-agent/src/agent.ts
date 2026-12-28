@@ -61,7 +61,7 @@ export interface AgentTurnPayload<TContext = DefaultToolContext> {
  */
 function turnTag({ dispatchId, interruptResponses }: Pick<AgentTurnPayload, 'dispatchId' | 'interruptResponses'>): TurnTag {
 	if (!dispatchId) return {};
-	return { dispatchId, ...(interruptResponses && { resumedInterruptIds: interruptResponses.map((r) => r.interruptId) }) };
+	return { dispatchId, resumedInterruptIds: (interruptResponses ?? []).map((r) => r.interruptId) };
 }
 
 /**
@@ -898,7 +898,7 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 	/**
 	 * Submit a message to the agent. Returns immediately with a channelId.
 	 *
-	 * Flow: stream() → dispatchTurn() → returns { channelId }
+	 * Flow: stream() → dispatchTurn() → returns { channelId, dispatchId }
 	 * dispatchTurn runs the loop where the compute lives (in-process locally; on the AgentCore
 	 * Runtime on AWS) and publishes chunks to Realtime on the returned channelId.
 	 *

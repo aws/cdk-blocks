@@ -22,7 +22,7 @@ export const messageSchema = z.object({
 	userId: z.string(),
 	createdAt: z.number(),
 	dispatchId: z.string().optional(), // the stream()/resume() dispatch that wrote the row; absent on approval rows and on rows saved before it existed
-	resumedInterruptIds: z.array(z.string()).optional(), // the interrupts that dispatch answers, when it is a resume()
+	resumedInterruptIds: z.array(z.string()).optional(), // the interrupts that dispatch answers; empty when it is not a resume()
 	metadata: z.string(), // JSON: { toolName?, toolInput?, toolOutput?, usage?, latencyMs?, error?, confirmationStatus? }
 });
 

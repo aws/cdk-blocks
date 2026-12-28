@@ -564,8 +564,9 @@ export interface AgentStreamChunk {
 	 */
 	dispatchId?: string;
 	/**
-	 * On a chunk of a resumed turn, the ids of the interrupts its `resume()` answered. The client
-	 * that sent the answers recognizes the turn by them.
+	 * The ids of the interrupts that the turn's `resume()` answered; empty for a turn of `stream()`. The
+	 * client that sent the answers recognizes the turn by them. Absent on chunks from an agent runtime
+	 * that predates it.
 	 */
 	resumedInterruptIds?: string[];
 }
@@ -604,7 +605,10 @@ export interface Message {
 	 * resumed turn runs, and on messages saved before this field existed. Pass it on to the chat client.
 	 */
 	dispatchId?: string;
-	/** On a message a resumed turn wrote, the ids of the interrupts its `resume()` answered. */
+	/**
+	 * The ids of the interrupts that the turn's `resume()` answered; empty for a turn of `stream()`.
+	 * Absent on the same messages as `dispatchId`.
+	 */
 	resumedInterruptIds?: string[];
 	metadata: MessageMetadata;
 }

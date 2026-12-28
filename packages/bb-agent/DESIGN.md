@@ -56,7 +56,7 @@ replace, not reuse.)
 
 ```
   CLIENT (browser) — compute-agnostic          BACKEND (Agent BB) — current runtime
-  createChat({ transport, api })               stream() → dispatch turn → { channelId }
+  createChat({ transport, api })               stream() → dispatch turn → { channelId, dispatchId }
     └─ sendMessage(msg)                         getChannel() → Realtime channel handle
          fuses subscribe + run                  resume() → dispatch resume turn
          (no subscribe-before-send race)        runAgent() (private) → publishes chunks
@@ -110,9 +110,13 @@ before, and `onMessagesChange` is not called, so the UI does not flash empty. `l
 turn, so leaving a conversation with a turn in flight clears it at once.
 
 **Loading the conversation that is already open** reuses its session, so a turn in flight in it keeps
-its subscription and `loading`. When the history arrives, the turn's own messages are kept after it,
-without the rows that are already saved. If the history already holds the turn's answer, only the
-history is shown. A message sent before the first load finishes is kept in the same way.
+its `loading`. When the history arrives, the turn's own messages are kept after it, without the rows
+that are already saved; also when the turn ended while the history was read, which can be behind. If
+the history already holds the turn's outcome, only the history is shown and the turn ends; if it holds
+the turn's interrupt, the turn pauses. That matters for `useChat`, which subscribes again on a reload:
+the turn's final chunk is lost when it is published in between. The failsafe is armed before it
+subscribes, for a read that is behind and for a subscription that fails. A message sent before the
+first load finishes is kept in the same way.
 
 The server methods (`stream()`/`getChannel()`/`resume()` and the private
 `runAgent()`) are the Realtime path itself and remain the app's backend contract.
@@ -340,10 +344,12 @@ new turn's chunks came. A history read can be behind and end at an earlier turn.
 id, in `turn-identity.ts`.
 
 **What a turn writes.** `stream()` and `resume()` mint a `dispatchId` on the server for every dispatch;
-no caller can choose it. The turn puts it on every chunk (`publishChunk`) and every row it writes. A
-resumed turn adds `resumedInterruptIds`, the interrupts its `resume()` answered. Both come from the turn's
-payload, not from the restored session, so a turn that fails before it starts tags its error too. The
-fields are optional: older rows, and the chunks of an agent runtime that predates them, have neither.
+no caller can choose it. The turn puts it on every chunk (`publishChunk`) and every row it writes, with
+`resumedInterruptIds`, the interrupts its `resume()` answered: empty for a turn of `stream()`. Both come
+from the turn's payload, not from the restored session, so a turn that fails before it starts tags its
+error too. The fields are optional: older rows and the chunks of an older agent runtime have neither,
+and a runtime from before `resumedInterruptIds` puts a `dispatchId` on final chunks only. The empty list
+tells a message's turn from a turn of such a runtime.
 
 **What the client knows.**
 
@@ -369,6 +375,7 @@ dispatch that failed leaves one that belongs to no turn. That is also why it car
 | known | has the same id / another id | the turn's / dropped |
 | not known | has the id of a turn known before the send | dropped |
 | not known, a message: the app's method returned no id | has any other id | taken for the turn's, as before |
+| not known, a resume | has another id, but not what it answers: older agent runtime | taken for the turn's, as before |
 | not known, a resume | answers exactly the same interrupts / does not | the turn's / dropped |
 
 **Before anything else.** A chunk is attributed before it reaches `onChunk`, restarts the failsafe or
