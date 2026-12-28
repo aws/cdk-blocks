@@ -13,8 +13,14 @@
 // No opt-ins or compiler flags are added: a golden must compile the way a customer's
 // generated client does. Warnings are advisory; only errors fail the build.
 //
-// Run through `scripts/compile-fixture-goldens.sh` (which summarizes per fixture), or
-// directly: `./gradlew :fixture-goldens:compileFixtureGoldens --continue`.
+// Compiling isn't enough for Android: kotlinc accepts names the dex format can't hold below
+// API 30 (an enum constant or class named `C#`, `1 week`, `18+`), and an app only finds out
+// when d8 rejects it (`Field name 'C#' cannot be represented in dex format`). So each fixture's
+// compiled classes are also run through d8 at the runtime's minSdk (23), one d8 run per
+// fixture: `./gradlew :fixture-goldens:dexFixtureGoldens --continue`.
+//
+// Run through `scripts/compile-fixture-goldens.sh` (which compiles and dexes, and summarizes
+// per fixture), or directly: `./gradlew :fixture-goldens:compileFixtureGoldens --continue`.
 // `-PfixtureGoldensDir=<dir>` points it at another fixtures directory (used by the
 // script's test). settings.gradle.kts includes this module only when that directory
 // exists, so a checkout without the fixtures still builds and publishes the SDK.
@@ -56,6 +62,68 @@ val compileTasks = fixtures.map { (name, fixtureDir) ->
     }
     dependencies.add(sourceSet.implementationConfigurationName, project(":runtime"))
     sourceSet.getCompileTaskName("kotlin")
+}
+
+// d8 runs standalone, from the r8 artifact (no Android SDK needed), with the JDK as its library.
+val d8: Configuration = configurations.create("d8") {
+    isCanBeConsumed = false
+}
+dependencies.add(d8.name, libs.r8)
+
+// The runtime's Android `minSdk` (runtime/build.gradle.kts): the oldest API a customer's app
+// dexes its generated client for.
+val dexMinApi = 23
+val javaHome: String = providers.systemProperty("java.home").get()
+
+val dexTasks = fixtures.map { (name, fixtureDir) ->
+    val sourceSet = sourceSets.getByName(name)
+    val fixtureName = fixtureDir.name
+    val classes = sourceSet.output.classesDirs.asFileTree.matching { include("**/*.class") }
+    val compileClasspath = sourceSet.compileClasspath
+    val outputDir = layout.buildDirectory.dir("dex/$fixtureName")
+    // Locals, so the task captures no script object (configuration cache).
+    val minApi = dexMinApi
+    val libJdk = javaHome
+    tasks.register<JavaExec>("dex${name.replaceFirstChar(Char::uppercaseChar)}") {
+        description = "Dexes the $fixtureName golden with d8 at min API $minApi"
+        group = "verification"
+        dependsOn(sourceSet.classesTaskName)
+        inputs.files(classes).withPropertyName("classes")
+        inputs.files(compileClasspath).withPropertyName("compileClasspath")
+        outputs.dir(outputDir).withPropertyName("dex")
+        classpath = d8
+        mainClass.set("com.android.tools.r8.D8")
+        isIgnoreExitValue = true
+        argumentProviders.add(
+            CommandLineArgumentProvider {
+                listOf("--min-api", "$minApi", "--output", outputDir.get().asFile.path, "--lib", libJdk) +
+                    compileClasspath.filter { it.exists() }.flatMap { listOf("--classpath", it.path) } +
+                    classes.files.map { it.path }.sorted()
+            },
+        )
+        doFirst {
+            outputDir.get().asFile.apply { deleteRecursively(); mkdirs() }
+        }
+        doLast {
+            val exit = executionResult.get().exitValue
+            if (exit != 0) {
+                // One line per rejected fixture, which scripts/compile-fixture-goldens.sh counts.
+                logger.error("d8 rejected fixture golden: $fixtureName")
+                throw GradleException("d8 rejected the $fixtureName golden at min API $minApi (exit $exit)")
+            }
+        }
+    }
+}
+
+tasks.register("dexFixtureGoldens") {
+    description = "Dexes every codegen fixture's compiled Kotlin golden with d8 at the runtime's minSdk, one run per fixture"
+    group = "verification"
+    dependsOn(dexTasks)
+    val count = fixtures.size
+    val minApi = dexMinApi
+    doLast {
+        println("Dexed $count Kotlin fixture golden(s) at min API $minApi")
+    }
 }
 
 tasks.register("compileFixtureGoldens") {
