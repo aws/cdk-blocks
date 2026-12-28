@@ -87,8 +87,13 @@ const BASE_BACKOFF_MS = 50;
 const MAX_BACKOFF_MS = 5000;
 
 // Most requests one batch call has in flight. All calls of a store share the 50 sockets and the
-// retry budget of one SDK client.
+// retry budget of one SDK client, so its batch calls also share the slots: each call has one of its
+// own, so that a small call never waits for a large one, and all calls together have the other 15.
 const BATCH_CONCURRENCY = 16;
+const SHARED_BATCH_SLOTS = BATCH_CONCURRENCY - 1;
+// Requests that must complete without a throttle before a batch call that slowed down doubles its
+// requests in flight.
+const BATCH_RECOVERY_REQUESTS = 32;
 
 /** Whether the SDK retries a request that failed with this error, by the SDK's own classification. */
 function isRetryable(err: unknown): boolean {
@@ -183,6 +188,8 @@ export class KVStore<
 	private model: KeyModel;
 	private reader: Reader<Out, Entry<Out, K>>;
 	private docClient: DynamoDBDocumentClient;
+	private sharedSlotsTaken = 0;
+	private readonly slotWaiters = new Set<() => void>();
 	/** @internal Logger for internal operations. Defaults to warn-level when not provided. */
 	protected log: ChildLogger;
 
@@ -818,7 +825,9 @@ export class KVStore<
 	}
 
 	/**
-	 * Send the requests of a batch call, at most BATCH_CONCURRENCY at a time.
+	 * Send the requests of a batch call, at most BATCH_CONCURRENCY at a time. A
+	 * request beside another one of the same call takes a slot that all batch calls
+	 * of the store share.
 	 *
 	 * When DynamoDB leaves entries unprocessed, or a request fails with a retryable
 	 * error while others are in flight, new requests start only one at a time, each
@@ -826,10 +835,12 @@ export class KVStore<
 	 * seconds before it retries those. What is left is then sent again one request
 	 * at a time, because parallel requests use up the table's throughput and the
 	 * SDK client's retry budget against each other. The rest of the batch goes on
-	 * with two requests in flight, and after the next throttle with one.
+	 * with two requests in flight, and after the next throttle with one. The number
+	 * doubles each time BATCH_RECOVERY_REQUESTS complete without a throttle.
 	 *
 	 * A request that fails on its own, or with an error that another attempt cannot
-	 * fix, ends the call with its error once no request is in flight. DynamoDB can
+	 * fix, ends the call with its error once no request is in flight. When several
+	 * fail, the error is that of the earliest request in the batch. DynamoDB can
 	 * still complete a request whose connection was lost, so a write of this call
 	 * can land after the caller sees the error.
 	 *
@@ -862,40 +873,65 @@ export class KVStore<
 		};
 
 		let width = BATCH_CONCURRENCY;
+		let completeInRow = 0;
 		for (const requests of groups) {
 			let next = 0;
 			while (next < requests.length) {
-				const senders = Math.min(width, requests.length - next);
+				const alone = requests.length - next === 1;
 				const unprocessed: E[][] = [];
-				const errors: unknown[] = [];
+				const failures: { index: number; error: unknown }[] = [];
 				let inFlight = 0;
+				let ownSlotTaken = false;
 				let wait = false;
 				let probing = false;
-				const sendNext = async () => {
-					while (next < requests.length && errors.length === 0) {
-						const throttled = unprocessed.length > 0;
-						if (throttled && (probing || inFlight === 0)) return;
-						if (throttled) probing = true;
-						const request = requests[next++];
-						let left: E[] = [];
+
+				await new Promise<void>((resolve) => {
+					const canSend = () => next < requests.length && failures.length === 0;
+					const slotFree = () => !ownSlotTaken || this.sharedSlotsTaken < SHARED_BATCH_SLOTS;
+					const fill = () => {
+						while (canSend() && unprocessed.length === 0 && inFlight < width) {
+							if (!slotFree()) {
+								this.slotWaiters.add(fill);
+								return;
+							}
+							void sendNext(false);
+						}
+					};
+					const sendNext = async (probe: boolean) => {
+						const index = next++;
+						const request = requests[index];
+						const shared = ownSlotTaken;
+						if (shared) this.sharedSlotsTaken++;
+						else ownSlotTaken = true;
 						inFlight++;
+						let left: E[] = [];
 						try {
 							left = await attempt(request);
-						} catch (err: unknown) {
-							if (senders > 1 && isRetryable(err)) left = request;
-							else errors.push(err);
+						} catch (error: unknown) {
+							if (width > 1 && !alone && isRetryable(error)) left = request;
+							else failures.push({ index, error });
 						}
 						inFlight--;
-						if (throttled) probing = false;
+						if (probe) probing = false;
 						wait = left.length > 0;
-						if (left.length > 0) {
-							unprocessed.push(left);
-							return;
+						if (wait) unprocessed.push(left);
+						else if (unprocessed.length === 0 && ++completeInRow === BATCH_RECOVERY_REQUESTS) {
+							width = Math.min(width * 2, BATCH_CONCURRENCY);
+							completeInRow = 0;
 						}
-					}
-				};
-				await Promise.all(Array.from({ length: senders }, sendNext));
-				if (errors.length > 0) throw errors[0];
+						if (shared) this.releaseSharedSlot();
+						else ownSlotTaken = false;
+
+						if (unprocessed.length === 0) fill();
+						else if (!wait && !probing && inFlight > 0 && canSend() && slotFree()) {
+							probing = true;
+							void sendNext(true);
+						}
+						if (inFlight === 0) resolve();
+					};
+					fill();
+				});
+				if (failures.length > 0) throw failures.sort((a, b) => a.index - b.index)[0].error;
 				if (unprocessed.length === 0) continue;
 
 				for (const entries of unprocessed) {
@@ -910,7 +946,18 @@ export class KVStore<
 					wait = retries > 1;
 				}
 				width = width > 2 ? 2 : 1;
+				completeInRow = 0;
 			}
+		}
+	}
+
+	/** Give back a shared slot, and let the calls that wait for one go on, the longest wait first. */
+	private releaseSharedSlot(): void {
+		this.sharedSlotsTaken--;
+		for (const fill of this.slotWaiters) {
+			if (this.sharedSlotsTaken >= SHARED_BATCH_SLOTS) return;
+			this.slotWaiters.delete(fill);
+			fill();
 		}
 	}
 

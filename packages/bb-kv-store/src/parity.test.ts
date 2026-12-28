@@ -763,6 +763,28 @@ describe('AWS batch calls send their requests in parallel', () => {
 		}
 	});
 
+	test('parallel batch calls on one store share 15 requests in flight beside one of each call', async () => {
+		const { store, trips } = roundTripStore();
+		await Promise.all(Array.from({ length: 4 }, () => store.getBatch(keys(20 * 100))));
+		assert.equal(sum(trips), 80);
+		assert.equal(Math.max(...trips), 19);
+
+		trips.length = 0;
+		await Promise.all(Array.from({ length: 40 }, () => store.putBatch(entries(25))));
+		assert.deepEqual(trips, [40], 'a call of one request does not wait for the other calls');
+	});
+
+	test('a batch call that starts beside a larger one gets shared requests before that one ends', async () => {
+		const { store, sent, trips } = roundTripStore();
+		const large = store.putBatch(entries(200 * 25));
+		while (sent.length < 16) await new Promise((resolve) => setImmediate(resolve));
+		const before = trips.length;
+		await store.putBatch(entries(10 * 25));
+		assert.ok(trips.length - before < 6, `${trips.length - before} round trips for 10 requests`);
+		await large;
+		assert.equal(sum(trips), 210);
+	});
+
 	test('getBatch returns the order of the keys when a later request is answered first', async () => {
 		const { store } = roundTripStore((c) => {
 			const { table, requests } = batchOf(c);
@@ -818,6 +840,18 @@ describe('AWS batch calls send their requests in parallel', () => {
 		});
 		await store.putBatch(entries(22 * 25));
 		assert.deepEqual(trips, [16, ...Array(16).fill(1), 2, 1, 1, 1, 1, 1, 1]);
+	});
+
+	test('a batch that slowed down doubles its requests in flight after 32 complete requests', async () => {
+		const { store, trips } = roundTripStore((c, index) => {
+			const { table, requests } = batchOf(c);
+			return { UnprocessedItems: { [table]: index === 15 ? requests.slice(10) : [] } };
+		});
+		await store.putBatch(entries(200 * 25));
+		const widths = trips.filter((n, i) => n !== trips[i - 1]);
+		assert.deepEqual(widths.slice(0, 6), [16, 1, 2, 4, 8, 16]);
+		assert.equal(trips.filter((n) => n === 2).length, 16);
+		assert.equal(sum(trips), 201);
 	});
 
 	test('a retry waits again after a request that needed more than one', async () => {
@@ -897,17 +931,37 @@ describe('AWS batch calls send their requests in parallel', () => {
 	test('no new request starts after an error that no retry can fix', async () => {
 		for (const throttled of [false, true]) {
 			const { store, held, complete, throttle, fail, settle } = heldStore();
-			const call = assert.rejects(store.putBatch(entries(40 * 25)), { name: 'AccessDeniedException' });
+			let settled = false;
+			const call = assert
+				.rejects(store.putBatch(entries(40 * 25)), { name: 'AccessDeniedException' })
+				.finally(() => {
+					settled = true;
+				});
 			await settle();
 			if (throttled) await throttle(0);
 			else await complete(0);
 			await complete(1);
 			const started = held.length;
 			await fail(started - 1, sentError('AccessDeniedException', 400));
+			assert.equal(settled, false, 'the call waits for the requests in flight');
 			for (let i = 2; i < started - 1; i++) await complete(i);
 			await call;
 			await settle();
 			assert.equal(held.length, started);
+		}
+	});
+
+	test('when several requests fail, the error is that of the earliest one, in any order of the answers', async () => {
+		for (const order of [
+			[2, 5],
+			[5, 2],
+		]) {
+			const { store, held, complete, fail, settle } = heldStore();
+			const call = assert.rejects(store.putBatch(entries(16 * 25)), { name: 'Error2' });
+			await settle();
+			for (const i of order) await fail(i, sentError(`Error${i}`, 400));
+			for (let i = 0; i < held.length; i++) if (!order.includes(i)) await complete(i);
+			await call;
 		}
 	});
 
