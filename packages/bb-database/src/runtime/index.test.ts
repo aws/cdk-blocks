@@ -223,10 +223,12 @@ describe('a single auto-commit statement backs off between conflict retries', ()
 		const waits: number[] = [];
 		const engine = new RecordingEngine();
 		let attempts = 0;
-		engine.execute = async () => {
+		const conflict = async (): Promise<never> => {
 			attempts++;
 			throw serializationConflict(new Error('conflict'));
 		};
+		engine.execute = conflict;
+		engine.query = conflict;
 		const core = new DatabaseCore({
 			engine: async () => engine,
 			sleep: async (ms) => {
@@ -237,12 +239,18 @@ describe('a single auto-commit statement backs off between conflict retries', ()
 		return { core, waits, attempts: () => attempts };
 	};
 
-	test('it runs again three times, waits 350 ms at most in all, then throws SerializationFailure', async () => {
-		const { core, waits, attempts } = conflicting(() => ALMOST_ONE);
-		await assert.rejects(core.execute(sql`UPDATE t SET n = n + 1`), isConflict);
-		assert.strictEqual(attempts(), 4, 'the first run and three retries');
-		assert.deepStrictEqual(waits, [50, 100, 200]);
-	});
+	const statements: Record<string, (core: DatabaseCore) => Promise<unknown>> = {
+		'execute()': (core) => core.execute(sql`UPDATE t SET n = n + 1`),
+		'query()': (core) => core.query(sql`SELECT 1`),
+	};
+	for (const [name, run] of Object.entries(statements)) {
+		test(`${name} runs again three times, waits 350 ms at most in all, then throws SerializationFailure`, async () => {
+			const { core, waits, attempts } = conflicting(() => ALMOST_ONE);
+			await assert.rejects(run(core), isConflict);
+			assert.strictEqual(attempts(), 4, 'the first run and three retries');
+			assert.deepStrictEqual(waits, [50, 100, 200]);
+		});
+	}
 
 	test('ten writers that conflict on one row at the same moment all succeed', async () => {
 		const clock = virtualClock();
