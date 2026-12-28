@@ -30,7 +30,9 @@ import {
 	type WriteRequest,
 } from '@aws-sdk/client-dynamodb';
 
-const dynamodb = new DynamoDBClient({});
+// The SDK retries throttling errors, among them the LimitExceededException that
+// CreateTable returns while too many table operations run in the account.
+const dynamodb = new DynamoDBClient({ maxAttempts: 8 });
 // Many tables' resources can read the same stack at once during a stack delete.
 const cloudformation = new CloudFormationClient({ maxAttempts: 8 });
 
@@ -271,12 +273,16 @@ const RESTORE_ATTEMPTS = 12;
 const RESTORE_FIRST_DELAY_MS = 100;
 const RESTORE_MAX_DELAY_MS = 5000;
 const RETRY_DELAY_MS = 3000;
-/**
- * CreateTable attempts while DynamoDB answers that too many table operations
- * run at once in the account. The SDK does not retry that error.
- */
+/** CreateTable attempts while the name is still taken by the table being deleted. */
 const CREATE_TABLE_ATTEMPTS = 5;
-const CREATE_TABLE_RETRYABLE = new Set(['LimitExceededException']);
+/**
+ * DescribeTable attempts on an error other than not found (throttling, a 5xx)
+ * while the fast path waits for a delete or a create, on top of the retries of
+ * the SDK.
+ */
+const DESCRIBE_ATTEMPTS = 20;
+/** Clock difference allowed between this function and DynamoDB when a creation time is compared. */
+const CLOCK_SKEW_MS = 60_000;
 /** DynamoDB's rule for an index name: 3 to 255 letters, digits, `_`, `-` and `.`. */
 const INDEX_NAME = /^[A-Za-z0-9_.-]{3,255}$/;
 
@@ -314,13 +320,15 @@ const kmsEncryption = (customerKeyArn?: string): SSESpecification =>
  *   an ARN for the AWS-managed key too, so only this property tells the two apart.
  * @param declared - the `DeclaredSettings` property. A setting it names that the
  *   live table lacks is taken from it and listed in `added`.
+ * @returns `settings`, for the new table, and `live`: the settings of the live
+ *   table alone, without the declared ones, for a fallback to the table as it was.
  */
 async function readTableSettings(
 	tableName: string,
 	table: TableDescription,
 	customerKeyArn: string | undefined,
 	declared: DeclaredSettings | undefined,
-): Promise<TableSettings> {
+): Promise<{ settings: TableSettings; live: TableSettings }> {
 	const settings: TableSettings = { tags: [], added: [] };
 
 	if (table.SSEDescription?.SSEType === 'KMS') {
@@ -355,6 +363,7 @@ async function readTableSettings(
 		settings.pitr = { recoveryPeriodInDays: pitr.RecoveryPeriodInDays };
 	}
 
+	const live = structuredClone(settings);
 	if (declared) {
 		if (!settings.sse) {
 			settings.sse = kmsEncryption(customerKeyArn);
@@ -370,7 +379,7 @@ async function readTableSettings(
 			settings.added.push('point-in-time recovery');
 		}
 	}
-	return settings;
+	return { settings, live };
 }
 
 /** Turn TTL and point-in-time recovery back on. Both need an ACTIVE table. */
@@ -423,7 +432,12 @@ async function applySettingsAfterCreate(tableName: string, settings: TableSettin
  * If DynamoDB refuses the CreateTable anyway, the table is created again with
  * its previous keys, indexes and settings, the items are written back to it,
  * and the handler then fails with the refusal. So a refused index change
- * leaves a table in place, and the next deploy finds it.
+ * leaves a table in place, and the next deploy finds it. The fallback uses
+ * the settings of the live table only, not the declared ones, in case one of
+ * those is what DynamoDB refused. The same fallback runs when the wait for the
+ * delete fails. Status checks after the delete are tried again on throttling
+ * and 5xx errors, and a CreateTable answered with `ResourceInUseException`
+ * is checked with DescribeTable before anything else is created or written.
  */
 async function recreateTableWithIndexes(
 	tableName: string,
@@ -442,7 +456,7 @@ async function recreateTableWithIndexes(
 	}
 
 	const table = await describeTable(tableName);
-	const settings = await readTableSettings(tableName, table, customerKeyArn, declared);
+	const { settings, live: liveSettings } = await readTableSettings(tableName, table, customerKeyArn, declared);
 	console.log(`Keeping table settings: ${JSON.stringify({ ...settings, tags: settings.tags.map((t) => t.Key) })}`);
 
 	const wanted: GlobalSecondaryIndex[] = Object.entries(desired).map(([name, cfg]) => ({
@@ -472,23 +486,30 @@ async function recreateTableWithIndexes(
 	} while (lastKey);
 	console.log(`Backed up ${items.length} items`);
 
-	// Delete table
+	// Delete table. From here on the items are only in this invocation's
+	// memory, so every failure ends in the fallback below or names what is lost.
+	const deleted: DeletedTable = { tableId: table.TableId, deletedAt: Date.now() };
 	await dynamodb.send(new DeleteTableCommand({ TableName: tableName }));
-	while (true) {
-		try {
-			await dynamodb.send(new DescribeTableCommand({ TableName: tableName }));
-			await sleep(RETRY_DELAY_MS);
-		} catch (e: any) {
-			if (e.name === 'ResourceNotFoundException') break;
-			throw e;
-		}
-	}
 
 	// Recreate with all GSIs and the settings read above
+	let step = 'wait for the delete of';
 	try {
-		await createTable(createTableInput(tableName, table, wanted, desired, settings));
-	} catch (refused) {
-		await restorePreviousTable(tableName, table, previous, desired, settings, items, refused);
+		await waitUntilDeleted(tableName);
+		step = 'create';
+		await createTable(createTableInput(tableName, table, wanted, desired, settings), deleted);
+	} catch (failure) {
+		const what =
+			step === 'create'
+				? `DynamoDB refused to create table ${tableName} with the indexes ${Object.keys(desired).join(', ')}`
+				: `The GSI manager could not wait for the delete of table ${tableName}`;
+		if (failure instanceof TableNotCreatedError) {
+			throw new Error(`${what}: ${failure.message} Its ${items.length} items were not written back.`);
+		}
+		// The fallback is the table as it was: its own settings, without the declared ones.
+		await restorePreviousTable(tableName, table, previous, desired, liveSettings, items, deleted, {
+			what,
+			error: failure,
+		});
 	}
 
 	await fillNewTable(tableName, settings, items);
@@ -538,15 +559,92 @@ function createTableInput(
 	};
 }
 
-/** CreateTable, tried again while the account has too many table operations running. */
-async function createTable(input: CreateTableCommandInput) {
+/** The table that the fast path deleted: its id, and when the delete was sent. */
+interface DeletedTable {
+	tableId?: string;
+	deletedAt: number;
+}
+
+/**
+ * CreateTable did not create the table and the fast path must not write the
+ * items: a table with the name exists that this run did not create, or its
+ * state could not be read.
+ */
+class TableNotCreatedError extends Error {}
+
+/**
+ * DescribeTable, tried again on an error other than not found (throttling, a
+ * 5xx): a failed status check after the delete would otherwise cost the table.
+ * Undefined when the table does not exist.
+ */
+async function describeTableOrNone(tableName: string): Promise<TableDescription | undefined> {
+	for (let attempt = 1; ; attempt++) {
+		try {
+			return await describeTable(tableName);
+		} catch (e) {
+			if (isTableNotFound(e)) return undefined;
+			if (attempt >= DESCRIBE_ATTEMPTS) throw e;
+			await sleep(RETRY_DELAY_MS);
+		}
+	}
+}
+
+async function waitUntilDeleted(tableName: string) {
+	while ((await describeTableOrNone(tableName)) !== undefined) await sleep(RETRY_DELAY_MS);
+}
+
+/**
+ * Whether `table` is the table that `input` asked for: a new table (not the
+ * deleted one, and created after its delete) with the requested keys and
+ * index names, being created or ACTIVE.
+ */
+function isRequestedTable(table: TableDescription, input: CreateTableCommandInput, deleted: DeletedTable): boolean {
+	const keys = (schema: KeySchemaElement[] | undefined) =>
+		JSON.stringify((schema ?? []).map((k) => [k.AttributeName, k.KeyType]));
+	const names = (indexes: { IndexName?: string }[] | undefined) =>
+		JSON.stringify((indexes ?? []).map((g) => g.IndexName).sort());
+	return (
+		(table.TableStatus === 'CREATING' || table.TableStatus === 'ACTIVE') &&
+		table.TableId !== undefined &&
+		table.TableId !== deleted.tableId &&
+		(table.CreationDateTime?.getTime() ?? 0) >= deleted.deletedAt - CLOCK_SKEW_MS &&
+		keys(table.KeySchema) === keys(input.KeySchema) &&
+		names(table.GlobalSecondaryIndexes) === names(input.GlobalSecondaryIndexes)
+	);
+}
+
+/**
+ * CreateTable. `ResourceInUseException` only says that the name is taken, so
+ * DescribeTable tells what took it: the table being deleted (CreateTable is
+ * tried again), the table that this call created when its response was lost
+ * and the SDK sent it again (it counts as created), or another table
+ * ({@link TableNotCreatedError}).
+ */
+async function createTable(input: CreateTableCommandInput, deleted: DeletedTable) {
+	const tableName = input.TableName ?? '';
 	for (let attempt = 1; ; attempt++) {
 		try {
 			await dynamodb.send(new CreateTableCommand(input));
 			return;
 		} catch (e) {
-			const retryable = e instanceof Error && CREATE_TABLE_RETRYABLE.has(e.name);
-			if (!retryable || attempt >= CREATE_TABLE_ATTEMPTS) throw e;
+			if (!(e instanceof Error) || e.name !== 'ResourceInUseException') throw e;
+			let table: TableDescription | undefined;
+			try {
+				table = await describeTableOrNone(tableName);
+			} catch (d) {
+				throw new TableNotCreatedError(
+					`CreateTable answered that the name is taken, and the table could not be read (${describeError(d)}). ` +
+						'The state of the table is unknown.',
+				);
+			}
+			if (table && table.TableStatus !== 'DELETING') {
+				if (isRequestedTable(table, input, deleted)) return;
+				throw new TableNotCreatedError(
+					`a table named ${tableName} exists (${table.TableStatus}, created ` +
+						`${table.CreationDateTime?.toISOString() ?? 'at an unknown time'}) that is not the one requested.`,
+				);
+			}
+			if (attempt >= CREATE_TABLE_ATTEMPTS) throw e;
 			await sleep(RETRY_DELAY_MS);
 		}
 	}
@@ -558,10 +656,17 @@ async function createTable(input: CreateTableCommandInput) {
  */
 async function fillNewTable(tableName: string, settings: TableSettings, items: Record<string, AttributeValue>[]) {
 	// Wait for active
-	while (true) {
-		const t = await describeTable(tableName);
-		if (!isTableBusy(t)) break;
-		await sleep(RETRY_DELAY_MS);
+	try {
+		while (true) {
+			const t = await describeTableOrNone(tableName);
+			if (t && !isTableBusy(t)) break;
+			await sleep(RETRY_DELAY_MS);
+		}
+	} catch (e) {
+		throw new Error(
+			`the wait for table ${tableName} to be ACTIVE failed (${describeError(e)}), ` +
+				`so its ${items.length} items were not written back`,
+		);
 	}
 
 	// Until they are written back, the items are only in this invocation's
@@ -592,21 +697,26 @@ async function restorePreviousTable(
 	desired: Record<string, IndexConfig>,
 	settings: TableSettings,
 	items: Record<string, AttributeValue>[],
-	refused: unknown,
+	deleted: DeletedTable,
+	failure: { what: string; error: unknown },
 ): Promise<never> {
-	const refusal =
-		`DynamoDB refused to create table ${tableName} with the indexes ${Object.keys(desired).join(', ')} ` +
-		`(${describeError(refused)})`;
+	const refusal = `${failure.what} (${describeError(failure.error)})`;
 	const previousNames = previous.map((g) => g.IndexName).join(', ') || 'none';
 	console.error(`${refusal}. Creating it again with its previous indexes (${previousNames})`);
 
 	try {
-		await createTable(createTableInput(tableName, table, previous, desired, settings));
+		await createTable(createTableInput(tableName, table, previous, desired, settings), deleted);
 	} catch (e) {
+		if (e instanceof TableNotCreatedError) {
+			throw new Error(
+				`${refusal}. When it was created again with its previous definition, ${e.message} ` +
+					`Its ${items.length} items were not written back.`,
+			);
+		}
 		throw new Error(
-			`${refusal}, and then to create it again with its previous definition (${describeError(e)}). ` +
+			`${refusal}. Creating it again with its previous definition failed too (${describeError(e)}). ` +
 				`The table no longer exists and its ${items.length} items are lost. ` +
-				'Run `npm run destroy` and deploy the sandbox again.',
+				'Run `npm run sandbox:destroy` and deploy the sandbox again.',
 		);
 	}
 	try {
@@ -619,7 +729,7 @@ async function restorePreviousTable(
 	}
 	throw new Error(
 		`${refusal}. The table was created again with its previous indexes (${previousNames}) and its ` +
-			`${items.length} items were written back. Correct the indexes and deploy again.`,
+			`${items.length} items were written back. Fix the cause above and deploy again.`,
 	);
 }
 
@@ -664,7 +774,7 @@ async function lackingSettings(
 ): Promise<string[]> {
 	if (!declared) return [];
 	try {
-		return (await readTableSettings(tableName, table, customerKeyArn, declared)).added;
+		return (await readTableSettings(tableName, table, customerKeyArn, declared)).settings.added;
 	} catch (e) {
 		console.warn('Could not read the table settings; leaving the table as it is:', e);
 		return [];
