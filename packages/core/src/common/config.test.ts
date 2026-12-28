@@ -3,7 +3,10 @@
 
 import { describe, it, beforeEach, afterEach, mock } from 'node:test';
 import assert from 'node:assert';
-import { createServer, type AddressInfo } from 'node:net';
+import '@aws-sdk/client-s3'; // loaded up front: config.ts imports it lazily, which would eat into the loop bounds
+import { once } from 'node:events';
+import { createServer, type Server, type ServerResponse } from 'node:http';
+import { type AddressInfo, Socket } from 'node:net';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import {
 	getConfig,
@@ -422,50 +425,79 @@ describe('config: refreshConfig (internal)', () => {
 	});
 });
 
-describe('config: S3 accepts the connection and never answers', () => {
-	it('fails the load after three attempts of 5 s instead of waiting', async () => {
-		let connections = 0;
-		const server = createServer((socket) => {
-			connections++;
-			socket.on('error', () => {}).resume();
+describe('config: S3 does not send a complete answer', () => {
+	const envBackup = { ...process.env };
+	let server: Server;
+	let requests: number;
+
+	async function startS3(answer: (res: ServerResponse) => void): Promise<void> {
+		requests = 0;
+		server = createServer((_req, res) => {
+			requests++;
+			answer(res);
 		});
-		await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-		const env = {
+		await once(server.listen(0, '127.0.0.1'), 'listening');
+		delete process.env.AWS_PROFILE; // it wins over the key pair below
+		Object.assign(process.env, {
+			AWS_CONFIG_FILE: '/dev/null',
+			AWS_SHARED_CREDENTIALS_FILE: '/dev/null',
 			AWS_REGION: 'us-east-1',
 			AWS_ACCESS_KEY_ID: 'AKIDTEST',
 			AWS_SECRET_ACCESS_KEY: 'secret',
 			AWS_ENDPOINT_URL_S3: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
 			BLOCKS_CONFIG_BUCKET: 'bucket',
 			BLOCKS_CONFIG_KEY: 'config.json',
-		};
-		const previous = Object.keys(env).map((key) => [key, process.env[key]] as const);
-		Object.assign(process.env, env);
-		await import('@aws-sdk/client-s3');
+		});
+	}
+
+	afterEach(() => {
+		mock.timers.reset();
+		mock.restoreAll();
+		process.env = { ...envBackup };
+		server.closeAllConnections();
+		server.close();
+	});
+
+	it('fails the load after three attempts of 5 s when no answer starts', async () => {
+		await startS3(() => {});
+		mock.method(Socket.prototype, 'setTimeout', function (this: Socket) {
+			return this; // only the request timeout may end an attempt here
+		});
 		mock.timers.enable({ apis: ['setTimeout'] });
-		try {
-			let outcome: unknown;
-			void preloadConfig().then(
-				() => (outcome = 'loaded'),
-				(error: unknown) => (outcome = error),
-			);
-			for (let attempt = 1; attempt <= 3; attempt++) {
-				while (connections < attempt) {
-					mock.timers.tick(10); // the backoff between attempts
-					await nextTurn();
-				}
-				assert.strictEqual(outcome, undefined);
-				mock.timers.tick(5000);
+		let outcome: unknown;
+		void preloadConfig().then(
+			() => (outcome = 'loaded'),
+			(error: unknown) => (outcome = error),
+		);
+		// The test runner's own timeout cannot stop a loop, so the loops carry the bound.
+		const deadline = performance.now() + 10_000;
+		for (let attempt = 1; attempt <= 3; attempt++) {
+			while (requests < attempt) {
+				assert.ok(performance.now() < deadline, `attempt ${attempt} never started: ${outcome}`);
+				mock.timers.tick(1); // the backoff between attempts
+				await nextTurn();
 			}
-			while (outcome === undefined) await nextTurn();
-			assert.match(String(outcome), /Failed to load config from S3 .*exceeded the configured 5000 ms/);
-			assert.strictEqual(connections, 3);
-		} finally {
-			mock.timers.reset();
-			for (const [key, value] of previous) {
-				if (value === undefined) delete process.env[key];
-				else process.env[key] = value;
-			}
-			server.close();
+			assert.strictEqual(outcome, undefined);
+			mock.timers.tick(5000);
 		}
+		while (outcome === undefined) {
+			assert.ok(performance.now() < deadline, 'the load did not end after attempt 3');
+			await nextTurn();
+		}
+		assert.match(
+			String(outcome),
+			/Failed to load config from S3 \(bucket\/config\.json\): S3 sent no complete answer .*VPC endpoint/,
+		);
+		assert.strictEqual(requests, 3);
+	});
+
+	it('fails the load, without a retry, when the body stalls for 5 s', { timeout: 10_000 }, async () => {
+		await startS3((res) => res.writeHead(200, { 'Content-Length': 100 }).write('{"KEY":'));
+		const setIdleTimeout = Socket.prototype.setTimeout;
+		mock.method(Socket.prototype, 'setTimeout', function (this: Socket, ms: number, onIdle?: () => void) {
+			return setIdleTimeout.call(this, ms / 10, onIdle);
+		});
+		await assert.rejects(preloadConfig(), /Failed to load config from S3 .*S3 sent no complete answer/);
+		assert.strictEqual(requests, 1);
 	});
 });
