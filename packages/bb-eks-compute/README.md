@@ -12,4 +12,6 @@ Internal package. You don't construct `EksCompute` yourself, and nothing resolve
 
 - `scaling` takes the same bounds and strategy as a container compute. AWS CDK Blocks installs KEDA in the cluster to apply them, and metrics-server when CPU or memory drives scaling.
 
-Not yet: logs, traces and dashboard widgets. See [DESIGN.md](./DESIGN.md).
+- Container logs and pod metrics go to CloudWatch through the CloudWatch Observability add-on, and the compute's dashboard section shows its pods, API and recent errors.
+
+Not yet: traces. See [DESIGN.md](./DESIGN.md).
