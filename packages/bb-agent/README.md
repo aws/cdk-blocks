@@ -858,6 +858,8 @@ The turns of a conversation share a channel and a history, so the client has to 
 
 An app that does neither keeps working. The client then goes by the text of the messages, and can take a late chunk or an outdated read of an earlier turn for the current turn's.
 
+**Make tools with side effects idempotent.** If a `resume()` call fails but its turn did start (a gateway timeout, for example) and the user approves again, the approved tool can run twice.
+
 See [DESIGN.md](./DESIGN.md#reconnect-recovery-createchat--usechat) for the internals.
 
 ### React: hold the instance once, drive `useState` from the callbacks

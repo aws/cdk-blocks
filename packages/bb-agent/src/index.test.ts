@@ -2763,7 +2763,9 @@ describe('token usage of a turn that does not finish', () => {
 		const result = await agent.stream('hello', { conversationId, userId: 'test-user' });
 		await assert.rejects(() => result.complete());
 		const history = await agent.getConversation(conversationId, { userId: 'test-user' });
-		return history.filter((m) => m.role === 'assistant');
+		const rows = history.filter((m) => m.role === 'assistant');
+		assert.ok(rows.every((m) => m.dispatchId === result.dispatchId), 'every row names its turn');
+		return rows;
 	}
 
 	async function failedTurnMetadata(agent: Agent, beforeTurn?: () => void) {
