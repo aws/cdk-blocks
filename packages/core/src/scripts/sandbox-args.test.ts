@@ -196,8 +196,22 @@ describe('sandbox Express Mode fallback (Lambda Web Function endpoints)', () => 
         throttled: new Error('Rate exceeded'),
         deleted: 'DELETE_COMPLETE',
       }),
+      '123456789012',
     );
     assert.deepStrictEqual(existing, ['existing', 'throttled']);
+  });
+
+  it('counts a stack as existing, without a lookup, when it is in another account or no account was verified', async () => {
+    let lookups = 0;
+    const cfnFor = () => {
+      lookups++;
+      return fakeCfn({ pinned: new Error('Stack with id pinned does not exist'), agnostic: new Error('Stack with id agnostic does not exist') })();
+    };
+    assert.deepStrictEqual(await findExistingStacks([{ stackName: 'pinned', account: '210987654321' }], cfnFor, '123456789012'), ['pinned']);
+    assert.deepStrictEqual(await findExistingStacks([{ stackName: 'agnostic' }], cfnFor, undefined), ['agnostic']);
+    assert.strictEqual(lookups, 0);
+    assert.deepStrictEqual(await findExistingStacks([{ stackName: 'agnostic' }], cfnFor, '123456789012'), []);
+    assert.strictEqual(lookups, 1);
   });
 });
 

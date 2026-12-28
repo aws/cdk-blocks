@@ -469,12 +469,17 @@ const FAILED_STACK_STATUS = /_FAILED$|^ROLLBACK_COMPLETE$/;
  */
 const sandboxSynthWarnings = new Set<string>();
 
+/** A stack to look up, with the account it is pinned to, if any. */
+type AccountStack = AssemblyStack & Pick<AssemblyStackNode, 'account'>;
+
 export interface SandboxFailureInput {
   phase: SandboxFailurePhase;
   /** The failed step's retained CDK output ([] when the output was not retained). */
   lines: readonly string[];
   /** The stacks the failed deploy targeted ([] after a failed synth). */
-  stacks: readonly AssemblyStack[];
+  stacks: readonly AccountStack[];
+  /** The account STS verified; the status of a stack outside it (see {@link inVerifiedAccount}) is not read. */
+  account?: string;
   /** CloudFormation clients for those stacks; only called when there are stacks to read. */
   cfnFor: () => Promise<(region: string | undefined) => CloudFormationClient>;
 }
@@ -484,7 +489,7 @@ export interface SandboxFailureInput {
  * step, its stacks' current status. Never throws: a status it can't read
  * makes the result `unknown` unless the output already settles it.
  */
-export async function sandboxFailureKind({ phase, lines, stacks, cfnFor }: SandboxFailureInput): Promise<SandboxFailureKind> {
+export async function sandboxFailureKind({ phase, lines, stacks, account, cfnFor }: SandboxFailureInput): Promise<SandboxFailureKind> {
   if (lines.some((line) => CDK_LOCK_LINE.test(line))) return 'locked';
   if (lines.some((line) => STACK_BUSY_LINE.test(line))) return 'in-progress';
   if (phase === 'synth') return 'synth';
@@ -494,9 +499,13 @@ export async function sandboxFailureKind({ phase, lines, stacks, cfnFor }: Sandb
   try {
     const { DescribeStacksCommand } = await import('@aws-sdk/client-cloudformation');
     const clientFor = await cfnFor();
-    for (const { stackName, region } of stacks) {
+    for (const stack of stacks) {
+      if (!inVerifiedAccount(stack, account)) {
+        statuses.push(undefined);
+        continue;
+      }
       try {
-        const res = await clientFor(region).send(new DescribeStacksCommand({ StackName: stackName }));
+        const res = await clientFor(stack.region).send(new DescribeStacksCommand({ StackName: stack.stackName }));
         statuses.push(res.Stacks?.[0]?.StackStatus ?? null);
       } catch (e) {
         // A stack that doesn't exist is no obstacle to the next deploy.
@@ -680,8 +689,9 @@ async function runStartSandbox(options: SandboxOptions, history: SandboxHistory)
   // error. Unlike deploy(), startSandbox isn't wrapped in trackCommand, so emit the
   // FAIL event manually (mirroring the CDK-deploy failure path below) before
   // rethrowing — otherwise a no-creds abort sends no telemetry.
+  let verified: VerifiedDeploymentTarget | undefined;
   try {
-    await assertAwsCredentials({
+    verified = await assertAwsCredentials({
       command: 'sandbox',
       invocation,
       projectRoot: process.cwd(),
@@ -777,7 +787,7 @@ async function runStartSandbox(options: SandboxOptions, history: SandboxHistory)
     // creating them is fine. Fall back to a full deploy when a stack about to be
     // deployed has one and already exists — or can't be inspected (fail closed).
     const { cfnFor } = await destroyRetryClients(process.cwd());
-    const existing = await findExistingStacks(topLevelStacks(assemblyDir), cfnFor);
+    const existing = await findExistingStacks(topLevelStackNodes(assemblyDir), cfnFor, verified?.account);
     existingStacks = existing;
     const expressUnsafe = stacksWithExpressUnsafeResources(assemblyDir)
       .map((s) => s.stackName)
@@ -812,11 +822,12 @@ async function runStartSandbox(options: SandboxOptions, history: SandboxHistory)
     if (denial) console.error(`\n${denial}`);
     const stoppedBy = error instanceof DeployProcessError && error.aborted ? error.operatorSignal : null;
     console.error(stoppedBy ? `\n🛑 The sandbox deploy was stopped by ${stoppedBy}.` : "\n❌ Deployment failed.");
-    const stacks = phase === 'deploy' ? topLevelStacks(assemblyDir) : [];
+    const stacks = phase === 'deploy' ? topLevelStackNodes(assemblyDir) : [];
     const kind = await sandboxFailureKind({
       phase,
       lines: failureLines,
       stacks,
+      account: verified?.account,
       cfnFor: async () => (await destroyRetryClients(process.cwd())).cfnFor,
     });
     // No stack list means that nothing shows whether the sandbox is new.
@@ -1109,16 +1120,24 @@ export function stacksWithExpressUnsafeResources(assemblyDir: string): AssemblyS
  * Fails closed: any error other than "stack does not exist" (credentials,
  * throttling, access) counts as existing, so a deploy never risks Express
  * Mode's unrecoverable UPDATE_FAILED state on a guess, and a failed one never
- * suggests destroying a sandbox that may hold data.
+ * suggests destroying a sandbox that may hold data. A stack outside `account`,
+ * the account STS verified (see {@link inVerifiedAccount}), counts as existing
+ * without a lookup: these credentials would not find it.
  */
 export async function findExistingStacks(
-	stacks: AssemblyStack[],
+	stacks: readonly AccountStack[],
 	cfnFor: (region: string | undefined) => CloudFormationClient,
+	account: string | undefined,
 ): Promise<string[]> {
 	if (stacks.length === 0) return [];
 	const { DescribeStacksCommand } = await import('@aws-sdk/client-cloudformation');
 	const existing: string[] = [];
-	for (const { stackName, region } of stacks) {
+	for (const stack of stacks) {
+		const { stackName, region } = stack;
+		if (!inVerifiedAccount(stack, account)) {
+			existing.push(stackName);
+			continue;
+		}
 		try {
 			const res = await cfnFor(region).send(new DescribeStacksCommand({ StackName: stackName }));
 			const status = res.Stacks?.[0]?.StackStatus;

@@ -26,6 +26,7 @@ const noAws: SandboxFailureInput['cfnFor'] = async () => {
 };
 
 const STACK = [{ stackName: 'zz-app-dev-1' }];
+const account = '123456789012';
 
 describe('sandboxFailureKind', () => {
 	it('a failed synth touched no stack', async () => {
@@ -56,6 +57,7 @@ describe('sandboxFailureKind', () => {
 				phase: 'deploy',
 				lines: ['ValidationError: Stack:arn:aws:cloudformation:… is in UPDATE_IN_PROGRESS state and can not be updated.'],
 				stacks: STACK,
+				account,
 				cfnFor: noAws,
 			}),
 			'in-progress',
@@ -65,6 +67,7 @@ describe('sandboxFailureKind', () => {
 				phase: 'deploy',
 				lines: [],
 				stacks: STACK,
+				account,
 				cfnFor: cfnFor({ 'zz-app-dev-1': 'UPDATE_IN_PROGRESS' }),
 			}),
 			'in-progress',
@@ -73,7 +76,7 @@ describe('sandboxFailureKind', () => {
 
 	for (const status of ['CREATE_FAILED', 'UPDATE_FAILED', 'ROLLBACK_COMPLETE', 'UPDATE_ROLLBACK_FAILED']) {
 		it(`a stack in ${status} is a failed stack`, async () => {
-			const kind = await sandboxFailureKind({ phase: 'deploy', lines: [], stacks: STACK, cfnFor: cfnFor({ 'zz-app-dev-1': status }) });
+			const kind = await sandboxFailureKind({ phase: 'deploy', lines: [], stacks: STACK, account, cfnFor: cfnFor({ 'zz-app-dev-1': status }) });
 			assert.strictEqual(kind, 'failed-stack');
 		});
 	}
@@ -83,6 +86,7 @@ describe('sandboxFailureKind', () => {
 			phase: 'deploy',
 			lines: [],
 			stacks: [{ stackName: 'a' }, { stackName: 'b' }],
+			account,
 			cfnFor: cfnFor({ a: 'UPDATE_ROLLBACK_COMPLETE', b: new Error('Stack with id b does not exist') }),
 		});
 		assert.strictEqual(kind, 'healthy');
@@ -90,10 +94,10 @@ describe('sandboxFailureKind', () => {
 
 	it('a status it cannot read, or no stack list, is unknown', async () => {
 		assert.strictEqual(
-			await sandboxFailureKind({ phase: 'deploy', lines: [], stacks: STACK, cfnFor: cfnFor({ 'zz-app-dev-1': new Error('AccessDenied') }) }),
+			await sandboxFailureKind({ phase: 'deploy', lines: [], stacks: STACK, account, cfnFor: cfnFor({ 'zz-app-dev-1': new Error('AccessDenied') }) }),
 			'unknown',
 		);
-		assert.strictEqual(await sandboxFailureKind({ phase: 'deploy', lines: [], stacks: STACK, cfnFor: noAws }), 'unknown');
+		assert.strictEqual(await sandboxFailureKind({ phase: 'deploy', lines: [], stacks: STACK, account, cfnFor: noAws }), 'unknown');
 		assert.strictEqual(await sandboxFailureKind({ phase: 'deploy', lines: [], stacks: [], cfnFor: noAws }), 'unknown');
 	});
 });
