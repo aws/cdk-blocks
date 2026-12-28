@@ -7,8 +7,7 @@ import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFile
 import { join, relative } from 'node:path';
 import { after, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { blocksNodejsBundling } from '@aws-cdk-blocks/core/cdk';
-import { type BuildOptions, buildSync } from 'esbuild';
+import { type BuildOptions, buildSync, type Metafile } from 'esbuild';
 import ts from 'typescript';
 
 /**
@@ -30,8 +29,9 @@ import ts from 'typescript';
 const blocksDir = join(fileURLToPath(import.meta.url), '..', '..');
 const repoRoot = join(blocksDir, '..', '..');
 const nodeModules = join(repoRoot, 'node_modules');
-// Inside the package, so a bundle resolves the external `@aws-sdk/*` packages.
-const outDir = mkdtempSync(join(blocksDir, 'dist', 'bundle-side-effects-'));
+// Inside the package, so a bundle resolves the external `@aws-sdk/*` packages, but not in a published folder:
+// an interrupted run leaves it behind.
+const outDir = mkdtempSync(join(blocksDir, '.bundle-side-effects.'));
 after(() => rmSync(outDir, { recursive: true, force: true }));
 
 interface Manifest {
@@ -56,53 +56,80 @@ function withDependencies(name: string, seen = new Set<string>()): Set<string> {
 
 let bundleCount = 0;
 
-/** Bundle `contents` (resolved as a file of this package) and return the output file and the modules in it. */
-function bundle(contents: string, options: BuildOptions): { outfile: string; modules: string[] } {
+/** Bundle `contents` (resolved as a file of this package) and return the output file. */
+function bundle(contents: string, options: BuildOptions): string {
 	const outfile = join(outDir, `bundle-${bundleCount++}.cjs`);
-	const { metafile } = buildSync({
+	buildSync({
 		...options,
 		stdin: { contents, resolveDir: blocksDir },
-		// The metafile names each module relative to this directory.
-		absWorkingDir: repoRoot,
 		bundle: true,
 		format: 'cjs',
 		outfile,
 		logLevel: 'silent',
-		metafile: true,
 	});
-	const [output] = Object.values(metafile.outputs);
-	return { outfile, modules: Object.keys(output.inputs) };
+	return outfile;
 }
 
-/** The esbuild options `LambdaCompute` gives its `NodejsFunction`, plus the ones `NodejsFunction` adds. */
-function lambdaOptions(): BuildOptions {
-	const { minify, banner, esbuildArgs } = blocksNodejsBundling({
-		minify: true,
-		esbuildArgs: { '--conditions': 'aws-runtime' },
-	});
-	const define: Record<string, string> = {};
-	for (const [flag, value] of Object.entries(esbuildArgs ?? {})) {
-		if (flag.startsWith('--define:')) define[flag.slice('--define:'.length)] = String(value);
-	}
-	return {
-		platform: 'node',
-		target: 'node24',
-		external: ['@aws-sdk/*'],
-		minify,
-		banner: { js: banner ?? '' },
-		conditions: [String(esbuildArgs?.['--conditions'])],
-		define,
-	};
+/** The esbuild arguments, without entry and output file, that CDK runs for the default compute of a `BlocksStack`. */
+function lambdaBundlingArgs(): string[] {
+	const handler = join(outDir, 'handler.mjs');
+	const backend = join(outDir, 'backend.mjs');
+	writeFileSync(handler, 'export const handler = async () => {};');
+	writeFileSync(backend, 'export {};');
+	const commands = run<string[][]>(
+		`
+		const childProcess = require('node:child_process');
+		const { spawnSync } = childProcess;
+		const commands = [];
+		childProcess.spawnSync = (command, args, options) => {
+			commands.push(args ?? []);
+			return spawnSync(command, args, options);
+		};
+		(async () => {
+			const { App } = require('aws-cdk-lib');
+			const { BlocksPresets, BlocksStack } = await import('aws-cdk-blocks/cdk');
+			await BlocksStack.create(new App({ outdir: 'cdk.out' }), 'Stack', {
+				backendHandlerPath: ${JSON.stringify(handler)},
+				backendCDKPath: ${JSON.stringify(backend)},
+				defaults: BlocksPresets.production,
+			});
+			console.log('\\n' + JSON.stringify(commands));
+		})();`,
+		{ NODE_OPTIONS: '--conditions=cdk' },
+	);
+	const command = commands.find((args) => args.includes('--bundle') && args.includes(handler));
+	assert.ok(command, `CDK ran no esbuild command for the handler: ${JSON.stringify(commands)}`);
+	return command.slice(command.indexOf('--bundle')).filter((arg) => arg !== handler && !arg.startsWith('--outfile='));
+}
+
+let lambdaArgs: string[] | undefined;
+
+/** Bundle `contents` as CDK bundles the handler file of an app, and return the output file and the modules in it. */
+function bundleHandler(contents: string, extraArgs: string[] = []): { outfile: string; modules: string[] } {
+	lambdaArgs ??= lambdaBundlingArgs();
+	const name = `lambda-${bundleCount++}`;
+	const entry = join(outDir, `${name}-entry.mjs`);
+	const outfile = join(outDir, `${name}.${lambdaArgs.includes('--format=esm') ? 'mjs' : 'cjs'}`);
+	const metafile = join(outDir, `${name}.meta.json`);
+	writeFileSync(entry, contents);
+	// The metafile names each module relative to the working directory.
+	execFileSync(
+		join(nodeModules, '.bin', 'esbuild'),
+		[...lambdaArgs, entry, `--outfile=${outfile}`, `--metafile=${metafile}`, ...extraArgs],
+		{ cwd: repoRoot, stdio: 'pipe' },
+	);
+	const { outputs }: Metafile = JSON.parse(readFileSync(metafile, 'utf-8'));
+	return { outfile, modules: Object.keys(outputs[relative(repoRoot, outfile)].inputs) };
 }
 
 /** Bundle an app's Lambda: `backend` is the source of its `cdk-blocks/index.ts`. */
-function bundleLambda(backend: string, options: BuildOptions = {}): ReturnType<typeof bundle> {
+function bundleLambda(backend: string, extraArgs: string[] = []): ReturnType<typeof bundleHandler> {
 	const backendFile = join(outDir, `backend-${bundleCount}.mjs`);
 	writeFileSync(backendFile, backend);
-	return bundle(
+	return bundleHandler(
 		`import { createLambdaHandler } from 'aws-cdk-blocks/lambda-handler';
 		export const handler = createLambdaHandler(() => import(${JSON.stringify(backendFile)}));`,
-		{ ...lambdaOptions(), ...options },
+		extraArgs,
 	);
 }
 
@@ -267,8 +294,8 @@ describe('Lambda bundle: used blocks', () => {
 		}
 		assert.deepStrictEqual(registered.xrayNamespaces, ['AWSXRay']);
 		assert.deepStrictEqual(registered.rpc, { job: { n: 1 }, cron: 'stack-app-cron' });
-		// ignoreAnnotations makes esbuild keep every imported module, whatever `sideEffects` says.
-		assert.deepStrictEqual(registered, probe(bundleLambda(source, { ignoreAnnotations: true }).outfile));
+		// --ignore-annotations makes esbuild keep every imported module, whatever `sideEffects` says.
+		assert.deepStrictEqual(registered, probe(bundleLambda(source, ['--ignore-annotations']).outfile));
 	});
 });
 
@@ -295,7 +322,7 @@ describe('browser bundle: client middleware', () => {
 	for (const { specifiers, descriptor, method } of cases) {
 		for (const specifier of specifiers) {
 			test(`${shortName(specifier)} still hydrates a response`, () => {
-				const { outfile } = bundle(
+				const outfile = bundle(
 					`import { ApiNamespaceClient } from 'aws-cdk-blocks/client';
 					import '${specifier}';
 					export const api = ApiNamespaceClient('api', { url: 'https://api.example.com' });`,
@@ -321,7 +348,7 @@ describe('bundle without the aws-runtime condition', () => {
 				platform: 'node',
 				external: ['@aws-sdk/*'],
 				define: { 'import.meta.url': '"file:///bundle.js"' },
-			}).outfile,
+			}),
 		}));
 		const loaded = run<string[]>(
 			`
@@ -343,12 +370,11 @@ describe('Lambda bundle: a block value used by the handler file', () => {
 		test(`the values bb-database re-exports are initialized when imported from ${from}`, () => {
 			const backendFile = join(outDir, 'kysely-backend.mjs');
 			writeFileSync(backendFile, "export { DatabaseDialect } from '@aws-cdk-blocks/bb-database/kysely';");
-			const { outfile } = bundle(
+			const { outfile } = bundleHandler(
 				`import { DatabaseErrors, sql } from '${from}';
 				const { UniqueConstraintViolation } = DatabaseErrors;
 				export const used = [sql\`SELECT \${1}\`, UniqueConstraintViolation];
 				export const backend = () => import(${JSON.stringify(backendFile)});`,
-				lambdaOptions(),
 			);
 			const used = run<unknown[]>(`
 				const { used, backend } = require(${JSON.stringify(outfile)});
