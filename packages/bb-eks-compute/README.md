@@ -10,4 +10,6 @@ Internal package. You don't construct `EksCompute` yourself, and nothing resolve
 - AsyncJob and CronJob work on it as on a container compute: the pods drain the jobs' queues.
 - API namespaces on it are served through an internal load balancer AWS CDK Blocks creates for EKS computes, beside the container compute's, with the pods registered by an EKS Auto Mode `TargetGroupBinding`.
 
-Not yet: scaling, and logs, traces and dashboard widgets. See [DESIGN.md](./DESIGN.md).
+- `scaling` takes the same bounds and strategy as a container compute. AWS CDK Blocks installs KEDA in the cluster to apply them, and metrics-server when CPU or memory drives scaling.
+
+Not yet: logs, traces and dashboard widgets. See [DESIGN.md](./DESIGN.md).
