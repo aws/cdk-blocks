@@ -2357,7 +2357,8 @@ export interface OidcClientDescriptor<P extends string = string> {
 	/** `<base>/exchange/refresh`: renews bearer tokens from `{ refreshToken }`. Served only with `allowBearerAuth`. */
 	refreshPath: string;
 	/**
-	 * The name of the session cookie `/exchange` sets for this block (`auth_<fullId>`). A native client that
+	 * The name of the session cookie `/exchange` sets for this block (`auth_<fullId>`, or `__Host-auth_<fullId>`
+	 * with `session.hostPrefix`; see `sessionCookieNameFor()`). A native client that
 	 * signs out locally after a failed sign-out removes only this cookie, so another block's session survives.
 	 * Always sent by this block; optional so a client reading an older backend's descriptor still works.
 	 */

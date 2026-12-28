@@ -335,6 +335,7 @@ const auth = new Auth(scope, 'auth', {
     accessTokenValiditySeconds: 3_600,
     idTokenValiditySeconds: 3_600,
     refreshTokenRotation: true,
+    hostPrefix: true, // `__Host-` cookie names; see "Cookie names on sibling subdomains" below
   },
 });
 export const authApi = auth.createApi();
@@ -355,11 +356,7 @@ The two limits work together: the session ends at the earlier of `ttlSeconds` wi
 
 #### Cookie names on sibling subdomains
 
-When apps are served at sibling addresses under one registrable domain (`a.example.com` and `b.example.com`), a page on one of them can set a cookie with `Domain=example.com`, and the browser sends it to every sibling under whatever name the page chose. `session: { hostPrefix: true }` gives the block's three cookies the `__Host-` prefix. A browser accepts a `__Host-` cookie only from the exact host, over HTTPS, with `Path=/` and no `Domain`, so no sibling can set one under these names. The block reads only the prefixed names, so a cookie planted under the plain name is never read.
-
-```ts
-const auth = new Auth(scope, 'auth', { session: { hostPrefix: true } });
-```
+When apps are served at sibling addresses under one registrable domain (`a.example.com` and `b.example.com`), a page on one of them can set a cookie with `Domain=example.com`, and the browser sends it to every sibling under whatever name the page chose. `session: { hostPrefix: true }` gives the block's three cookies the `__Host-` prefix. A browser accepts a `__Host-` cookie only from the exact host, over HTTPS, with `Path=/` and no `Domain`, so no sibling can set one under these names. The block reads only the prefixed names, so a cookie planted under the plain name is never read. The example [above](#session-lifetime-and-refresh-tokens) turns it on.
 
 - Turning it on (or off) signs everyone out once, and drops federated sign-ins in progress.
 - The prefix needs `Secure`. In local dev, and (without `crossDomain`) behind a front door served over plain HTTP, such as a sandbox ALB without a certificate or a door with `allowPlainHttp: true`, the cookies aren't `Secure`. There they keep their plain names and the block logs a warning once.
