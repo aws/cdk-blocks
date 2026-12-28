@@ -1016,17 +1016,9 @@ export const detectEdgeRoutes = (projectDir: string): EdgeRoute[] => {
 };
 
 /**
- * Strip JS line + block comments + string literals from source so a
- * subsequent token scan sees only executable code. Without this, a
- * `// TODO: switch to aws-apigw-v1` comment would falsely satisfy the
- * presence check, and a string like `const NOTE = 'aws-apigw-v1'` in
- * an unrelated context would too.
- *
- * We replace strings with empty quotes (preserving outer structure) so
- * the resulting source still parses for our anchored regex matches —
- * those expect to find the override values *inside* `'...'` or `"..."`.
- * Therefore we apply a *separate* pass that preserves only the relevant
- * key:value pairs (see `findOverride`).
+ * Strip JS line and block comments, so that a `// TODO: switch to aws-apigw-v1`
+ * comment can't satisfy the presence check. String literals are kept:
+ * `findOverride` matches the quoted override values.
  */
 const stripCommentsForScan = (source: string): string => {
   // Block comments first (greedy multi-line), then line comments. Order
@@ -1568,8 +1560,7 @@ export const bundleHasCdnInvalidation = (bundleDir: string): boolean => {
  *
  * Patterns are CloudFront cache-behavior patterns and require a leading
  * slash (per the SplittedFunctionOptions.patterns JSDoc in OpenNext:
- * "Cloudfront compatible patterns. i.e. /api/*"). The detection code
- * stores them slash-less for ergonomics, so we prepend here.
+ * "Cloudfront compatible patterns. i.e. /api/*"); `detectEdgeRoutes` adds it.
  *
  * Per OpenNext docs, `placement: 'global'` deploys to Lambda@Edge in
  * us-east-1 and replicates to CloudFront PoPs. The Lambda@Edge converter
@@ -1854,7 +1845,7 @@ export const patchStreamingWrapperForApiGateway = (
     //   else { identity }
     // Neuter the br and deflate checks so a request that accepts gzip takes
     // the gzip branch and anything else takes the identity branch. The gzip
-    // check is left alone: the server must compress (see the doc comment).
+    // check is rewritten separately below.
     for (const algo of ['br', 'deflate']) {
       const re = new RegExp(`\\.includes\\("${algo}"\\)`, 'g');
       if (re.test(src)) {
