@@ -462,7 +462,7 @@ Behaviour that changes for your users and your code:
 | `enablePasskeys: true` + `webAuthnRelyingParty: { id, origins, userVerification }` | `passkeys: { relyingPartyId, origins, userVerification }` |
 | `sessionTtlSeconds` | `session.ttlSeconds` |
 | `crossDomain` | `session.crossDomain` |
-| `featurePlan` | unchanged; with `'lite'`, also set `session: { refreshTokenRotation: false }`. `Auth` turns refresh token rotation on by default, and Cognito does not offer it on Lite |
+| `featurePlan` | unchanged; with `'lite'` on a pool the block creates, also set `session: { refreshTokenRotation: false }` (the codemod does not add it). `Auth` turns refresh token rotation on by default, and Cognito does not offer it on Lite. For a wrapped pool on Lite, see [README](./README.md#the-sign-in-methods) |
 | `admin`, `removalPolicy`, `userPool`, `logger`, `codeDelivery` | unchanged |
 | `AuthCognito.fromExisting(…)` | `Auth.fromExisting(…)` |
 

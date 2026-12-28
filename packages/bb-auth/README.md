@@ -142,7 +142,9 @@ MAU = monthly active user. Prices are from [Amazon Cognito pricing](https://aws.
 | `'lite'` | $0.0055 | 10,000 MAUs | Passkeys, passwordless sign-in, email MFA, refresh token rotation |
 | `'plus'` | $0.020 | None | None |
 
-**Choosing `'lite'`.** Refresh token rotation is on by default, so `featurePlan: 'lite'` also needs `session: { refreshTokenRotation: false }`; synth fails without it. Without rotation, a stolen refresh token works until it expires or is revoked. To move a deployed app to `'lite'`, use two deploys: turn rotation off in the first and set `featurePlan: 'lite'` in the second. Cognito refuses the plan change while an app client still rotates.
+**Choosing `'lite'`.** On a pool the block creates, refresh token rotation is on by default, so `featurePlan: 'lite'` also needs `session: { refreshTokenRotation: false }`; synth fails without it, even if a CDK override removes rotation from the app clients. Without rotation, a stolen refresh token works until it expires or is revoked. To move a deployed app to `'lite'`, use two deploys: turn rotation off in the first and set `featurePlan: 'lite'` in the second. Cognito refuses the plan change while an app client still rotates. This order follows from Cognito's API and was not tested through CloudFormation.
+
+**Wrapping a pool that is on Lite.** `featurePlan` does not change the plan of a pool you wrap with `userPool`, and synth does not check that plan. The block still creates its own app client there with rotation on, and refuses `refreshTokenRotation`. Cognito does not offer rotation on Lite, so expect the deploy to fail on a Lite pool.
 
 Every option also stores sessions in the block's DynamoDB table.
 
