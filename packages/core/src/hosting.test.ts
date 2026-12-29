@@ -435,6 +435,12 @@ describe('Hosting', () => {
       Annotations.fromStack(stack).findWarning('*', STATIC_SITE_WARNING).length;
     const writesDist = `node -e "fs.mkdirSync('dist');fs.writeFileSync('dist/index.html','x')"`;
 
+    const BUILDS_BOTH_OUTPUTS = `const fs = require('node:fs');
+for (const [file, content] of [['.output/server/index.mjs', 'export const handler = () => {};'], ['.output/public/a.txt', 'a'], ['dist/index.html', 'x']]) {
+  fs.mkdirSync(require('node:path').dirname(file), { recursive: true });
+  fs.writeFileSync(file, content);
+}`;
+
     it('deploys the static site of an app that declares nitro and sets buildOutputDir, without a warning', () => {
       writeProject('nitro', { '.output/public/index.html': '<html></html>', '.output/server/index.mjs': '' });
       assert.strictEqual(staticSiteWarnings(synthNitroApp('NitroStatic', { buildOutputDir: '.output/public' })), 0);
@@ -459,6 +465,32 @@ describe('Hosting', () => {
     it('a destroy reuses dist/ of an app that declares nitro instead of running buildCommand', () => {
       writeProject('nitro', { 'dist/index.html': '<html></html>' });
       assert.doesNotThrow(() => synthNitroApp('NitroDestroy', { buildCommand: 'exit 1' }, { reuseFrontendBuild: 'true' }));
+    });
+
+    it('asks for the framework when the nitro adapter builds the app and the build also writes dist/index.html', () => {
+      const reset = () => {
+        for (const dir of ['dist', '.output']) fs.rmSync(path.join(tmpDir, dir), { recursive: true, force: true });
+        fs.writeFileSync(
+          path.join(tmpDir, 'package.json'),
+          JSON.stringify({ name: 'test', scripts: { build: 'node build.cjs' }, dependencies: { nitro: '*' } }),
+        );
+      };
+      writeProject('nitro', { 'build.cjs': BUILDS_BOTH_OUTPUTS });
+      reset();
+      assert.throws(
+        () => synthNitroApp('NitroBuildsBoth', {}),
+        (err: Error) => {
+          assert.strictEqual(err.name, 'AmbiguousBuildOutputError');
+          assert.match(err.message, /\.output.*dist\/index\.html/);
+          assert.match((err as HostingError).resolution, /`framework: 'nitro'`.*`framework: 'spa'`/);
+          return true;
+        },
+      );
+      reset();
+      assert.doesNotThrow(() => synthNitroApp('NitroBuildsBothNamed', { framework: 'nitro' }));
+      // A destroy deploys nothing, so it must not fail on the choice.
+      reset();
+      assert.doesNotThrow(() => synthNitroApp('NitroBuildsBothDestroy', {}, { reuseFrontendBuild: 'true' }));
     });
 
     it('names dist as the missing output of a customAdapter in an app that declares nitro', () => {

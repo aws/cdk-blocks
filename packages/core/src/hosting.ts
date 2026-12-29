@@ -1567,6 +1567,15 @@ export class Hosting extends Construct {
       ),
     );
 
+    // The adapter's own build can write the static site that makes the next
+    // synth of this directory deploy `spa`. A destroy deploys neither.
+    if (!reuseBuild && framework === 'nitro' && resolveFramework(props, root).framework === 'spa') {
+      throw new HostingError('AmbiguousBuildOutputError', {
+        message: `The build of this app writes both a Nitro server (.output/) and a static site (${DEFAULT_BUILD_DIRS.spa}/index.html), and Hosting can't tell which one to deploy.`,
+        resolution: "Set `framework: 'nitro'` to deploy the server, or `framework: 'spa'` and `buildCommand` to deploy the static site. Without `framework`, the next synth finds dist/ and deploys the static site.",
+      });
+    }
+
     // ── 4b. Ensure buildId is set on the manifest ────────────────
     // `buildId: 'fixed'`: the per-deploy random id drives the atomic
     // `builds/<id>/` cutover a long-lived site needs, but it changes the asset
