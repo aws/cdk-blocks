@@ -14,7 +14,7 @@ import type { Agent as StrandsAgent, ConversationManagerReduceOptions, LocalAgen
 import type { z } from 'zod';
 import { createStrandsModel, checkModelHealth } from './model-factory.js';
 import { type messageSchema, type conversationSchema, agentStreamChunkSchema, conversationsTableOptions, messagesTableOptions } from './schemas.js';
-import type { AgentConfig, AgentStreamChunk, AgentStreamResult, StreamOptions, Message, MessageMetadata, Conversation, TokenUsage, ConversationManagerConfig, ModelConfig, JSONValue, InterruptResponse, DefaultToolContext, AgentTool, ToolDefinition, ToolHandlerArgs, CannedToolHints } from './types.js';
+import type { AppendedMessage, AgentConfig, AgentStreamChunk, AgentStreamResult, StreamOptions, Message, MessageMetadata, Conversation, TokenUsage, ConversationManagerConfig, ModelConfig, JSONValue, InterruptResponse, DefaultToolContext, AgentTool, ToolDefinition, ToolHandlerArgs, CannedToolHints } from './types.js';
 import { AgentErrors, agentErrorFromChunk, blocksAgentError, brandedModelUnavailableMessage, classifyModelAccessError, InterruptError, isModelGoneError, walkCauseChain } from './errors.js';
 import { createUntrustedNonce, untrustedDataInstructions, wrapUntrustedToolError, wrapUntrustedToolOutput } from './untrusted.js';
 import type { TurnTag } from './turn-identity.js';
@@ -53,6 +53,49 @@ export interface AgentTurnPayload<TContext = DefaultToolContext> {
 	 * older caller, in which case no outcome is recorded and nothing is tagged.
 	 */
 	dispatchId?: string;
+	/** `false` runs the turn on the conversation's saved history without writing to it. Absent means persist. */
+	persist?: boolean;
+}
+
+/**
+ * The id Strands gives an agent that is built without one; it names the agent's scope in a session.
+ * Strands sets an agent's id from `config.id` alone (`this.id = config?.id ?? DEFAULT_AGENT_ID` in its
+ * agent class). `createStrandsAgent` forwards `name` and `description` but never `id`, so the agent's
+ * name does not change this scope.
+ */
+const STRANDS_AGENT_ID = 'agent';
+
+/** The schema version Strands writes into its session snapshots. */
+const SNAPSHOT_SCHEMA_VERSION = '1.0';
+
+type Snapshot = NonNullable<Awaited<ReturnType<SnapshotStorage['loadSnapshot']>>>;
+
+/** Throws InvalidUsage unless `messages` can be added to a conversation (see `appendMessages()`). */
+function validateAppendedMessages(messages: unknown): asserts messages is AppendedMessage[] {
+	const invalid = (why: string): never => { throw blocksAgentError(AgentErrors.InvalidUsage, `appendMessages() messages ${why}.`); };
+	if (!Array.isArray(messages) || messages.length === 0) return invalid('must be a non-empty array');
+	messages.forEach((m: unknown, i) => {
+		if (typeof m !== 'object' || m === null || !('role' in m) || (m.role !== 'user' && m.role !== 'assistant')) return invalid(`must each have a role of 'user' or 'assistant' (message ${i})`);
+		if (!('content' in m) || typeof m.content !== 'string' || m.content.trim() === '') return invalid(`must each have non-empty text content (message ${i})`);
+		if (m.role !== (i % 2 === 0 ? 'user' : 'assistant')) return invalid(`must alternate between 'user' and 'assistant', starting with 'user' (message ${i})`);
+	});
+	const last: unknown = messages.at(-1);
+	if (typeof last === 'object' && last !== null && 'role' in last && last.role !== 'assistant') invalid("must end with an 'assistant' message");
+}
+
+/**
+ * A view of the snapshot storage that reads as usual and writes nothing, so a turn can start from a
+ * conversation's saved session without changing it.
+ */
+function readOnlySnapshots(storage: SnapshotStorage): SnapshotStorage {
+	return {
+		saveSnapshot: async () => {},
+		saveManifest: async () => {},
+		loadSnapshot: p => storage.loadSnapshot(p),
+		listSnapshotIds: p => storage.listSnapshotIds(p),
+		loadManifest: p => storage.loadManifest(p),
+		deleteSession: async () => {},
+	};
 }
 
 /**
@@ -434,7 +477,7 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 		try {
 			this.assertUserIdForUserScope(payload.userId, 'invokeTurn');
 			channel = this.chunksChannel(payload.channelId, userId);
-			await this.runAgent(payload.message, payload.conversationId, channel, userId, tag, payload.interruptResponses, payload.context, unsavedUsage);
+			await this.runAgent(payload.message, payload.conversationId, channel, userId, tag, payload.interruptResponses, payload.context, unsavedUsage, payload.persist !== false);
 		} catch (err) {
 			const errorMessage = err instanceof Error ? err.message : String(err);
 			// Same rule as core's RPC serializer: only a branded error's message is client-safe.
@@ -462,7 +505,7 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 			if (modelAccessMessage) clientMessage = modelAccessMessage;
 			// Best-effort: persist error to conversation history (don't let DB failure block error chunk)
 			try {
-				if (payload.conversationId && this.messages) {
+				if (payload.persist !== false && payload.conversationId && this.messages) {
 					const { finalRow } = unsavedUsage;
 					// Keep the answer's text, unless it is what made the final row too large to save.
 					const content = finalRow && !isBlocksError(err, KVStoreErrors.ItemTooLarge) ? finalRow.content : '';
@@ -561,11 +604,12 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 	 * @param interruptResponses - approval responses when resuming a turn paused on a HITL interrupt
 	 * @param context - per-call tool context, threaded to tool handlers via Strands invocationState
 	 * @param unsavedUsage - lets the caller read the tokens spent so far when this throws (see {@link UnsavedUsage})
+	 * @param persist - false runs the turn on the conversation's saved history without writing to it: no messages, no session snapshot, no `updatedAt` change
 	 */
-	private async runAgent(message: string, conversationId: string | undefined, channelId: string, userId: string, tag: TurnTag, interruptResponses?: Array<{ interruptId: string; response: string }>, context?: TContext, unsavedUsage: UnsavedUsage = {}): Promise<void> {
+	private async runAgent(message: string, conversationId: string | undefined, channelId: string, userId: string, tag: TurnTag, interruptResponses?: Array<{ interruptId: string; response: string }>, context?: TContext, unsavedUsage: UnsavedUsage = {}, persist = true): Promise<void> {
 		const { InterruptResponseContent, ModelStreamUpdateEvent, BeforeModelCallEvent, BeforeToolCallEvent, AfterToolCallEvent, AgentResultEvent } = await loadStrands();
 		const skipModelCheck = this.modelCheckPassed;
-		const strandsAgent = await this.createStrandsAgent(conversationId ? this.sessionIdFor(conversationId, userId) : undefined, context, skipModelCheck);
+		const strandsAgent = await this.createStrandsAgent(conversationId ? this.sessionIdFor(conversationId, userId) : undefined, context, skipModelCheck, !persist);
 		unsavedUsage.read = () => reportedUsage(strandsAgent);
 		const startTime = Date.now();
 
@@ -635,7 +679,7 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 		});
 
 		// Only persist user message on initial path (not resume)
-		if (!interruptResponses && conversationId && this.messages) {
+		if (!interruptResponses && persist && conversationId && this.messages) {
 			await this.saveMessage({ conversationId, messageId: nextMessageId(), role: 'user' as const, content: message, contentType: 'text' as const, userId, createdAt: Date.now(), ...tag, metadata: '{}' });
 		}
 
@@ -684,14 +728,14 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 					}
 					// History keeps the paired tool-call/tool-result rows for a cancelled call too: the
 					// tool-result row records the denial for audit (see the README's HITL row sequence).
-					if (conversationId && this.messages) {
+					if (persist && conversationId && this.messages) {
 						await this.saveMessage({ conversationId, messageId: nextMessageId(), role: 'tool-call' as const, content: '', contentType: 'text' as const, userId, createdAt: Date.now(), ...tag, metadata: JSON.stringify({ toolName: event.toolUse.name, toolInput: event.toolUse.input }) });
 					}
 				} else if (event instanceof AfterToolCallEvent) {
 					if (!cancelledToolUseIds.has(event.toolUse.toolUseId)) {
 						await this.publishChunk(channelId, tag, { type: 'tool-result', toolName: event.toolUse.name });
 					}
-					if (conversationId && this.messages) {
+					if (persist && conversationId && this.messages) {
 						await this.saveMessage({ conversationId, messageId: nextMessageId(), role: 'tool-result' as const, content: '', contentType: 'text' as const, userId, createdAt: Date.now(), ...tag, metadata: JSON.stringify({ toolName: event.toolUse.name, toolOutput: event.result?.content }) });
 					}
 				} else if (event instanceof AgentResultEvent) {
@@ -699,6 +743,8 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 					if (u) usage = { inputTokens: u.inputTokens, outputTokens: u.outputTokens, totalTokens: u.totalTokens };
 					// Check if agent was interrupted
 					if (event.result.stopReason === 'interrupt' && event.result.interrupts?.length) {
+						// A paused turn is resumed from its saved session, which this turn does not write.
+						if (!persist) throw blocksAgentError(AgentErrors.InvalidUsage, 'A turn run with persist: false cannot pause for approval, because its session is not saved to resume from. Run it without persist: false, or use tools that need no approval.');
 						interrupted = true;
 						// Flush partial block buffer before publishing interrupt
 						if (blockBuffer) {
@@ -709,7 +755,7 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 						// Persist the interrupt (reload/audit) before its outcome can be seen: a caller that
 						// resumes as soon as complete() rejects must find the row already written, or
 						// getPendingInterrupts() could see the approvals without the interrupt they answer.
-						if (conversationId && this.messages) {
+						if (persist && conversationId && this.messages) {
 							await this.saveMessage({ conversationId, messageId: nextMessageId(), role: 'interrupt' as const, content: '', contentType: 'text' as const, userId, createdAt: Date.now(), ...tag, metadata: JSON.stringify({ interrupts: pendingInterrupts }) });
 						}
 						// Publish interrupt chunk with pending approvals
@@ -763,7 +809,7 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 				modelCallCount: Number(strandsAgent.appState.get(MODEL_CALL_COUNT_KEY)) || 0,
 				toolCallCount: Number(strandsAgent.appState.get(TOOL_CALL_COUNT_KEY)) || 0,
 			});
-			if (conversationId && this.messages) {
+			if (persist && conversationId && this.messages) {
 				// Record why the turn stopped, mirroring the AsyncJob error handler — a
 				// reloaded conversation would otherwise just end without explanation.
 				// The cancelled tool call itself stays paired: Strands still emits
@@ -779,12 +825,12 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 		// If interrupted, don't persist final message or publish done — agent is paused
 		if (interrupted) return;
 
-		if (conversationId && this.messages) {
+		if (persist && conversationId && this.messages) {
 			await saveFinalRow(conversationId, { usage, latencyMs });
 		}
 
 		// TODO: use partial update when KVStore supports it (DynamoDB UpdateItem)
-		if (conversationId && this.conversations) {
+		if (persist && conversationId && this.conversations) {
 			const existing = await this.conversations.get({ userId, conversationId });
 			if (existing) {
 				await this.conversations.put({ userId, conversationId }, { ...existing, updatedAt: Date.now() });
@@ -803,7 +849,7 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 		return err;
 	}
 
-	private async createStrandsAgent(sessionId?: string, fallbackContext?: TContext, skipModelCheck = false): Promise<StrandsAgent> {
+	private async createStrandsAgent(sessionId?: string, fallbackContext?: TContext, skipModelCheck = false, readOnlySession = false): Promise<StrandsAgent> {
 		const { Agent: StrandsAgent, tool, SessionManager, BeforeToolCallEvent, InterruptError: StrandsInterruptError } = await loadStrands();
 		const toolDefs = [...this.toolMap.values()];
 		// Validate mutual exclusivity of needsApproval/trustable and interrupt
@@ -881,7 +927,7 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 		// undefined when no conversationId (inference-only calls — no state to persist).
 		// The session id is the conversationId, or an owner-scoped key (see sessionIdFor).
 		const sessionManager = sessionId
-			? new SessionManager({ sessionId, storage: { snapshot: this.snapshotStorage } })
+			? new SessionManager({ sessionId, storage: { snapshot: readOnlySession ? readOnlySnapshots(this.snapshotStorage) : this.snapshotStorage } })
 			: undefined;
 
 		const agent = new StrandsAgent({
@@ -994,7 +1040,7 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 		if (conversationId) await this.assertOwnsConversation(conversationId, userId);
 		const context = this.resolveContext(options?.context);
 		const dispatchId = crypto.randomUUID();
-		await this.dispatchTurn({ message, conversationId, channelId, userId, context, dispatchId });
+		await this.dispatchTurn({ message, conversationId, channelId, userId, context, dispatchId, ...(options?.persist === false && { persist: false }) });
 		// Only a turn with a conversation has a session, which is what can pause and be resumed.
 		const sessionId = conversationId ? this.sessionIdFor(conversationId, userId) : undefined;
 		// Exact scope: the handle may reach the client, and must not open sub-channels of this one.
@@ -1485,6 +1531,75 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 		// Delete agent session data
 		await this.snapshotStorage.deleteSession({ sessionId: id });
 	}
+
+	/**
+	 * Adds messages to the end of a conversation, as if a turn had produced them: they appear in
+	 * `getConversation()` and the model sees them on the next turn. Use it to keep a reply that was
+	 * prepared with `stream(..., { persist: false })`.
+	 *
+	 * `messages` alternate between `'user'` and `'assistant'`, start with `'user'` and end with
+	 * `'assistant'`, and the conversation's last message must not be a user message (the model
+	 * rejects two in a row). Only text is supported. Throws `InvalidUsage` for anything else, and
+	 * `ConversationNotFound` for a conversation `userId` does not own.
+	 *
+	 * Do not call it while a turn of the same conversation is running: that turn saves its own copy of
+	 * the history when it ends and would drop the appended messages.
+	 */
+	async appendMessages(conversationId: string, messages: AppendedMessage[], options: { userId: string }): Promise<void> {
+		if (!this.messages || !this.conversations) throw blocksAgentError(AgentErrors.PersistenceRequired, 'appendMessages() requires persistence. Set inferenceOnly: false (default).');
+		const userId = this.requireUserId(options, 'appendMessages', 'appendMessages(conversationId, messages, { userId })');
+		await this.assertOwnsConversation(conversationId, userId);
+		validateAppendedMessages(messages);
+
+		// The model reads the session snapshot, not the message rows, so both are written.
+		const location = { sessionId: this.sessionIdFor(conversationId, userId), scope: 'agent' as const, scopeId: STRANDS_AGENT_ID };
+		const latest = await this.snapshotStorage.loadSnapshot({ location });
+		const stored = latest?.data.messages;
+		const history = Array.isArray(stored) ? stored : [];
+		const lastStored = history.at(-1);
+		if (typeof lastStored === 'object' && lastStored !== null && !Array.isArray(lastStored) && lastStored.role === 'user') {
+			throw blocksAgentError(AgentErrors.InvalidUsage, "appendMessages() can't follow a conversation whose last message is from the user: the model rejects two user messages in a row. Wait for the turn to finish, or resume it first.");
+		}
+
+		const rows = messages.map(m => ({ conversationId, messageId: nextMessageId(), role: m.role, content: m.content, contentType: 'text' as const, userId, createdAt: Date.now(), metadata: '{}' }));
+		for (const row of rows) await this.saveMessage(row);
+		try {
+			const snapshot: Snapshot = latest ?? { scope: 'agent', schemaVersion: SNAPSHOT_SCHEMA_VERSION, createdAt: new Date().toISOString(), data: { messages: [], state: {}, systemPrompt: null }, appData: {} };
+			const appended = messages.map(m => ({ role: m.role, content: [{ text: m.content }] }));
+			await this.snapshotStorage.saveSnapshot({ location, snapshotId: 'latest', isLatest: true, snapshot: { ...snapshot, data: { ...snapshot.data, messages: [...history, ...appended] } } });
+		} catch (err) {
+			// Keep the rows and the session in step: rows the model will never see would mislead the reader.
+			await this.messages.deleteBatch(rows.map(r => ({ conversationId: r.conversationId, messageId: r.messageId }))).catch(e => this.log.error('Failed to remove messages after a failed append', { error: e }));
+			throw err;
+		}
+
+		const existing = await this.conversations.get({ userId, conversationId });
+		if (existing) await this.conversations.put({ userId, conversationId }, { ...existing, updatedAt: Date.now() });
+	}
+
+	/**
+	 * Ends the conversation's AgentCore runtime session, so its microVM is released at once instead of
+	 * idling until AgentCore's timeout. On AWS this calls `StopRuntimeSession`; locally there is no
+	 * session to stop and it does nothing. The conversation and its history are kept: a later
+	 * `stream()` on it starts a fresh microVM and restores its state from the saved session.
+	 *
+	 * Throws `ConversationNotFound` for a conversation `userId` does not own. Stopping a session
+	 * that has already ended is not an error.
+	 */
+	async stopSession(conversationId: string, options: { userId: string }): Promise<void> {
+		const userId = this.requireUserId(options, 'stopSession', 'stopSession(conversationId, { userId })');
+		await this.assertOwnsConversation(conversationId, userId);
+		await this.stopRuntimeSession(this.sessionIdFor(conversationId, userId));
+	}
+
+	/**
+	 * Releases the compute session identified by `sessionId` (the conversation's Strands session id).
+	 * The mock has no separate compute session, so the default does nothing; the deployed Agent
+	 * overrides it.
+	 *
+	 * @internal Internal compute seam; not customer API.
+	 */
+	protected async stopRuntimeSession(_sessionId: string): Promise<void> {}
 
 	/** Persist one message under its `{ conversationId, messageId }` key. A no-op without persistence. */
 	private async saveMessage(record: z.infer<typeof messageSchema>): Promise<void> {

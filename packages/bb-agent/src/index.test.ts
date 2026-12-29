@@ -449,6 +449,82 @@ describe('complete() after the turn already ended', () => {
 		assert.deepStrictEqual(later, first);
 	});
 
+	describe('persist: false', () => {
+		/** Counts the writes the agent makes to its session storage. */
+		const countSessionWrites = (agent: object): { count: number } => {
+			const writes = { count: 0 };
+			const real = (agent as any).snapshotStorage;
+			const counted = Object.create(real);
+			for (const method of ['saveSnapshot', 'saveManifest']) {
+				counted[method] = (...args: unknown[]) => {
+					writes.count++;
+					return real[method](...args);
+				};
+			}
+			(agent as any).snapshotStorage = counted;
+			return writes;
+		};
+
+		test('answers the turn and writes nothing to the conversation', TIMEOUT, async () => {
+			const agent = new FinishBeforeReturnAgent(new Scope('test-no-persist'), 'np', { systemPrompt: 'test', model: canned });
+			const conversationId = await agent.createConversationId(userId);
+			const writes = countSessionWrites(agent);
+			await (await agent.stream('first', { conversationId, userId })).complete();
+			const messagesBefore = await agent.getConversation(conversationId, { userId });
+			const updatedBefore = (await agent.listConversations(userId))[0].updatedAt;
+			const writesBefore = writes.count;
+			assert.ok(writesBefore > 0, 'the first turn saved a session');
+
+			const done = await (await agent.stream('speculative', { conversationId, userId, persist: false })).complete();
+
+			assert.strictEqual(done.type, 'done', 'the turn still answers');
+			assert.deepStrictEqual(await agent.getConversation(conversationId, { userId }), messagesBefore);
+			assert.strictEqual(writes.count, writesBefore, 'no session writes');
+			assert.strictEqual((await agent.listConversations(userId))[0].updatedAt, updatedBefore);
+		});
+
+		test('a later turn without it saves as usual', TIMEOUT, async () => {
+			const agent = new FinishBeforeReturnAgent(new Scope('test-no-persist-after'), 'npa', { systemPrompt: 'test', model: canned });
+			const conversationId = await agent.createConversationId(userId);
+			await (await agent.stream('speculative', { conversationId, userId, persist: false })).complete();
+			assert.deepStrictEqual(await agent.getConversation(conversationId, { userId }), []);
+
+			await (await agent.stream('real', { conversationId, userId })).complete();
+			const roles = (await agent.getConversation(conversationId, { userId })).map(m => m.role);
+			assert.deepStrictEqual(roles, ['user', 'assistant']);
+		});
+
+		test('still checks that the caller owns the conversation', TIMEOUT, async () => {
+			const agent = new FinishBeforeReturnAgent(new Scope('test-no-persist-owner'), 'npo', { systemPrompt: 'test', model: canned });
+			const conversationId = await agent.createConversationId(userId);
+			await assert.rejects(
+				() => agent.stream('hi', { conversationId, userId: 'someone-else', persist: false }),
+				(err: any) => err.name === AgentErrors.ConversationNotFound,
+			);
+		});
+
+		test('a turn that would pause for approval fails and saves nothing', TIMEOUT, async () => {
+			let handlerCalls = 0;
+			const agent = new FinishBeforeReturnAgent(new Scope('test-no-persist-interrupt'), 'npi', {
+				systemPrompt: 'test',
+				model: canned,
+				tools: (tool) => ({
+					getWeather: tool({ description: 'weather', parameters: z.object({ city: z.string() }), needsApproval: true, handler: async () => { handlerCalls++; return { temp: 22 }; } }),
+				}),
+			});
+			const conversationId = await agent.createConversationId(userId);
+			const result = await agent.stream('what is the weather?', { conversationId, userId, persist: false });
+
+			const err = await result.complete().then(() => undefined, (e: unknown) => e);
+
+			assert.ok(err instanceof Error && !(err instanceof InterruptError), 'the turn fails instead of pausing');
+			assert.match(err.message, /persist: false/);
+			assert.strictEqual(handlerCalls, 0);
+			assert.deepStrictEqual(await agent.getConversation(conversationId, { userId }), []);
+			assert.deepStrictEqual(await agent.getPendingInterrupts(conversationId, { userId }), []);
+		});
+	});
+
 	test('a result keeps its own outcome after a later turn of the conversation is resumed', TIMEOUT, async () => {
 		// Every turn of a conversation shares one channel, so the resume() of a later turn must not
 		// redirect complete() on an earlier result: neither one that already returned its outcome,
@@ -1223,6 +1299,15 @@ describe("inferenceOnly sessionScope: 'user'", () => {
 		assert.strictEqual(received.length, 0, "the refused turn must not run in the shared 'anonymous' scope");
 	});
 
+	test('the runtime invocation forwards persist: false to the turn', () => {
+		const seen: unknown[] = [];
+		const runner = { invokeTurn: async (payload: { persist?: boolean }) => { seen.push(payload.persist); } };
+		const tasks = { addAsyncTask: () => 1, completeAsyncTask: () => true };
+		handleInvocation(runner, tasks, requestSchema.parse({ channelId: 'c', conversationId: 'conv', userId: 'u', persist: false }), {});
+		handleInvocation(runner, tasks, requestSchema.parse({ channelId: 'c', conversationId: 'conv', userId: 'u' }), {});
+		assert.deepStrictEqual(seen, [false, undefined]);
+	});
+
 	test('the constructor rejects an unknown sessionScope', () => {
 		assert.throws(
 			// @ts-expect-error -- exercising the runtime guard for an untyped config
@@ -1434,6 +1519,238 @@ describe('deleteConversation ownership scoping', () => {
 
 		const after = await agent.getConversation(convId, { userId: ownerId });
 		assert.strictEqual(after.length, 0, 'owner delete should remove all messages');
+	});
+});
+
+// ── stopSession ──────────────────────────────────────────────────────────────
+
+describe('stopSession', () => {
+	const model = { deployed: { provider: 'canned' }, local: { provider: 'canned' } } as const;
+
+	/** Records the compute sessions the agent is asked to stop. */
+	class RecordingAgent extends Agent {
+		stopped: string[] = [];
+		protected override async stopRuntimeSession(sessionId: string): Promise<void> {
+			this.stopped.push(sessionId);
+		}
+	}
+
+	test('stops the conversation session for its owner and keeps the history', async () => {
+		const agent = new RecordingAgent(new Scope('test-stop-owner'), 'so', { systemPrompt: 'test', model });
+		const convId = await agent.createConversationId('owner-1');
+		await (await agent.stream('hello', { conversationId: convId, userId: 'owner-1' })).complete();
+
+		await agent.stopSession(convId, { userId: 'owner-1' });
+
+		assert.deepStrictEqual(agent.stopped, [convId]);
+		assert.ok((await agent.getConversation(convId, { userId: 'owner-1' })).length > 0, 'stopping a session keeps the history');
+	});
+
+	test("refuses another user's conversation without stopping anything", async () => {
+		const agent = new RecordingAgent(new Scope('test-stop-foreign'), 'sf', { systemPrompt: 'test', model });
+		const convId = await agent.createConversationId('owner-1');
+
+		await assert.rejects(
+			() => agent.stopSession(convId, { userId: 'attacker-2' }),
+			(err: any) => err.name === AgentErrors.ConversationNotFound,
+		);
+		assert.deepStrictEqual(agent.stopped, []);
+	});
+
+	test('requires a userId', async () => {
+		const agent = new RecordingAgent(new Scope('test-stop-nouser'), 'sn', { systemPrompt: 'test', model });
+		const convId = await agent.createConversationId('owner-1');
+
+		await assert.rejects(
+			() => agent.stopSession(convId, {} as { userId: string }),
+			(err: any) => err.name === AgentErrors.InvalidUsage,
+		);
+		assert.deepStrictEqual(agent.stopped, []);
+	});
+
+	test('does nothing locally', async () => {
+		const agent = new Agent(new Scope('test-stop-local'), 'sl', { systemPrompt: 'test', model });
+		const convId = await agent.createConversationId('owner-1');
+		await agent.stopSession(convId, { userId: 'owner-1' });
+	});
+
+	test('an inferenceOnly agent stops the owner-scoped session', async () => {
+		const agent = new RecordingAgent(new Scope('test-stop-inference'), 'si', { systemPrompt: 'test', model, inferenceOnly: true });
+		await agent.stopSession('conv-1', { userId: 'user-1' });
+		assert.strictEqual(agent.stopped.length, 1);
+		assert.notStrictEqual(agent.stopped[0], 'conv-1', 'an owner-scoped key, so two users never share a session');
+	});
+});
+
+// ── appendMessages ───────────────────────────────────────────────────────────
+
+describe('appendMessages', () => {
+	const model = { deployed: { provider: 'canned' }, local: { provider: 'canned' } } as const;
+	const pair = [{ role: 'user', content: 'guess' }, { role: 'assistant', content: 'prepared reply' }] as const;
+	const snapshotLocation = (sessionId: string) => ({ sessionId, scope: 'agent' as const, scopeId: 'agent' });
+	const sessionTexts = async (agent: object, sessionId: string): Promise<string[]> => {
+		const snapshot = await (agent as any).snapshotStorage.loadSnapshot({ location: snapshotLocation(sessionId) });
+		return (snapshot?.data.messages ?? []).map((m: { role: string; content: Array<{ text?: string }> }) => `${m.role}:${m.content[0]?.text}`);
+	};
+	const newAgent = (name: string, config: object = {}) => new Agent(new Scope(`test-append-${name}`), name, { systemPrompt: 'test', model, ...config });
+
+	test('adds the messages to the history and the model sees them on the next turn', async () => {
+		const agent = newAgent('ok');
+		const convId = await agent.createConversationId('owner-1');
+		await (await agent.stream('hello', { conversationId: convId, userId: 'owner-1' })).complete();
+		const before = (await agent.getConversation(convId, { userId: 'owner-1' })).length;
+
+		await agent.appendMessages(convId, [...pair], { userId: 'owner-1' });
+
+		const history = await agent.getConversation(convId, { userId: 'owner-1' });
+		assert.deepStrictEqual(history.slice(before).map(m => `${m.role}:${m.content}`), ['user:guess', 'assistant:prepared reply']);
+		const texts = await sessionTexts(agent, convId);
+		assert.deepStrictEqual(texts.slice(-2), ['user:guess', 'assistant:prepared reply']);
+
+		await (await agent.stream('next', { conversationId: convId, userId: 'owner-1' })).complete();
+		const after = await sessionTexts(agent, convId);
+		assert.deepStrictEqual(after.slice(0, texts.length), texts, 'the next turn restored the appended messages');
+		assert.strictEqual(after[texts.length], 'user:next');
+	});
+
+	test('an agent configured with a name and description keeps the same session scope', async () => {
+		const agent = newAgent('named', { name: 'Support assistant', description: 'answers support questions' });
+		const convId = await agent.createConversationId('owner-1');
+		await (await agent.stream('hello', { conversationId: convId, userId: 'owner-1' })).complete();
+		const before = await sessionTexts(agent, convId);
+		assert.ok(before.length > 0, 'the turn saved its session under the default scope');
+
+		await agent.appendMessages(convId, [...pair], { userId: 'owner-1' });
+		await (await agent.stream('next', { conversationId: convId, userId: 'owner-1' })).complete();
+
+		const after = await sessionTexts(agent, convId);
+		assert.deepStrictEqual(after.slice(0, before.length + 2), [...before, 'user:guess', 'assistant:prepared reply']);
+		assert.strictEqual(after[before.length + 2], 'user:next', 'the next turn restored the appended messages');
+	});
+
+	test('the appended session survives a JSON round trip through S3Storage and is restored by the next turn', async () => {
+		const { S3Storage } = await import('@strands-agents/sdk/session/s3-storage');
+		const objects = new Map<string, string>();
+		const s3Client = {
+			send: async (command: { constructor: { name: string }; input: { Key?: string; Body?: string; Prefix?: string; Delete?: { Objects: Array<{ Key: string }> } } }) => {
+				const { input } = command;
+				switch (command.constructor.name) {
+					case 'PutObjectCommand': objects.set(input.Key ?? '', input.Body ?? ''); return {};
+					case 'GetObjectCommand': {
+						const body = objects.get(input.Key ?? '');
+						if (body === undefined) throw Object.assign(new Error('missing'), { name: 'NoSuchKey' });
+						return { Body: { transformToString: async () => body } };
+					}
+					case 'ListObjectsV2Command': return { Contents: [...objects.keys()].filter(k => k.startsWith(input.Prefix ?? '')).map(Key => ({ Key })), IsTruncated: false };
+					case 'DeleteObjectsCommand': for (const o of input.Delete?.Objects ?? []) objects.delete(o.Key); return {};
+					default: throw new Error(`unexpected S3 command ${command.constructor.name}`);
+				}
+			},
+		};
+		const agent = newAgent('s3');
+		(agent as any).snapshotStorage = new S3Storage({ bucket: 'sessions', s3Client: s3Client as never });
+		const convId = await agent.createConversationId('owner-1');
+		await (await agent.stream('hello', { conversationId: convId, userId: 'owner-1' })).complete();
+		const before = await sessionTexts(agent, convId);
+
+		await agent.appendMessages(convId, [...pair], { userId: 'owner-1' });
+		assert.ok([...objects.keys()].some(key => key.includes(convId)), 'the session was written through S3Storage');
+		assert.ok([...objects.values()].every(body => typeof body === 'string'), 'the snapshot was stored as serialized text');
+		await (await agent.stream('next', { conversationId: convId, userId: 'owner-1' })).complete();
+
+		const after = await sessionTexts(agent, convId);
+		assert.deepStrictEqual(after.slice(0, before.length + 2), [...before, 'user:guess', 'assistant:prepared reply']);
+		assert.strictEqual(after[before.length + 2], 'user:next');
+	});
+
+	test('works on a conversation with no turns yet', async () => {
+		const agent = newAgent('empty');
+		const convId = await agent.createConversationId('owner-1');
+		await agent.appendMessages(convId, [...pair], { userId: 'owner-1' });
+		assert.deepStrictEqual(await sessionTexts(agent, convId), ['user:guess', 'assistant:prepared reply']);
+		assert.strictEqual((await agent.getConversation(convId, { userId: 'owner-1' })).length, 2);
+	});
+
+	test('keeps a turn that ran with persist: false by appending it', async () => {
+		const agent = newAgent('spec');
+		const convId = await agent.createConversationId('owner-1');
+		const result = await (await agent.stream('guess', { conversationId: convId, userId: 'owner-1', persist: false })).complete();
+		assert.deepStrictEqual(await agent.getConversation(convId, { userId: 'owner-1' }), []);
+		const reply = result.type === 'done' && result.text ? result.text : 'reply';
+
+		await agent.appendMessages(convId, [{ role: 'user', content: 'guess' }, { role: 'assistant', content: reply }], { userId: 'owner-1' });
+		assert.strictEqual((await agent.getConversation(convId, { userId: 'owner-1' })).length, 2);
+	});
+
+	test("refuses another user's conversation and writes nothing", async () => {
+		const agent = newAgent('foreign');
+		const convId = await agent.createConversationId('owner-1');
+		await assert.rejects(
+			() => agent.appendMessages(convId, [...pair], { userId: 'attacker-2' }),
+			(err: any) => err.name === AgentErrors.ConversationNotFound,
+		);
+		assert.deepStrictEqual(await agent.getConversation(convId, { userId: 'owner-1' }), []);
+		assert.deepStrictEqual(await sessionTexts(agent, convId), []);
+	});
+
+	test('checks ownership before the messages, like stopSession', async () => {
+		const agent = newAgent('order');
+		const convId = await agent.createConversationId('owner-1');
+		await assert.rejects(
+			() => agent.appendMessages(convId, [], { userId: 'attacker-2' }),
+			(err: any) => err.name === AgentErrors.ConversationNotFound,
+		);
+	});
+
+	test('rejects messages the model would refuse', async () => {
+		const agent = newAgent('invalid');
+		const convId = await agent.createConversationId('owner-1');
+		const isInvalid = (err: any) => err.name === AgentErrors.InvalidUsage;
+		const bad: unknown[] = [
+			[],
+			'text',
+			[{ role: 'user', content: 'only a user' }],
+			[{ role: 'assistant', content: 'starts with the assistant' }],
+			[{ role: 'user', content: 'a' }, { role: 'user', content: 'b' }, { role: 'assistant', content: 'c' }],
+			[{ role: 'user', content: '   ' }, { role: 'assistant', content: 'reply' }],
+			[{ role: 'system', content: 'x' }, { role: 'assistant', content: 'reply' }],
+			[{ role: 'user', content: 5 }, { role: 'assistant', content: 'reply' }],
+		];
+		for (const messages of bad) {
+			await assert.rejects(() => agent.appendMessages(convId, messages as never, { userId: 'owner-1' }), isInvalid, JSON.stringify(messages));
+		}
+		await assert.rejects(() => agent.appendMessages(convId, [...pair], {} as { userId: string }), isInvalid);
+		assert.deepStrictEqual(await agent.getConversation(convId, { userId: 'owner-1' }), []);
+	});
+
+	test('refuses to follow a conversation that ends on a user message', async () => {
+		const agent = newAgent('lastuser');
+		const convId = await agent.createConversationId('owner-1');
+		await (agent as any).snapshotStorage.saveSnapshot({
+			location: snapshotLocation(convId), snapshotId: 'latest', isLatest: true,
+			snapshot: { scope: 'agent', schemaVersion: '1.0', createdAt: new Date().toISOString(), data: { messages: [{ role: 'user', content: [{ text: 'unanswered' }] }] }, appData: {} },
+		});
+		await assert.rejects(
+			() => agent.appendMessages(convId, [...pair], { userId: 'owner-1' }),
+			(err: any) => err.name === AgentErrors.InvalidUsage,
+		);
+		assert.deepStrictEqual(await agent.getConversation(convId, { userId: 'owner-1' }), []);
+	});
+
+	test('removes the messages again when the session cannot be saved', async () => {
+		const agent = newAgent('rollback');
+		const convId = await agent.createConversationId('owner-1');
+		(agent as any).snapshotStorage.saveSnapshot = async () => { throw new Error('storage down'); };
+		await assert.rejects(() => agent.appendMessages(convId, [...pair], { userId: 'owner-1' }), /storage down/);
+		assert.deepStrictEqual(await agent.getConversation(convId, { userId: 'owner-1' }), []);
+	});
+
+	test('requires persistence', async () => {
+		const agent = newAgent('inference', { inferenceOnly: true });
+		await assert.rejects(
+			() => agent.appendMessages('conv-1', [...pair], { userId: 'owner-1' }),
+			(err: any) => err.name === AgentErrors.PersistenceRequired,
+		);
 	});
 });
 
@@ -8335,6 +8652,69 @@ describe('AgentCore: every session id is mapped into the 33 to 256 character ran
 			assert.strictEqual(toRuntimeSessionId(id), hashed(id));
 		}
 		assert.notStrictEqual(toRuntimeSessionId('a'.repeat(257)), toRuntimeSessionId('a'.repeat(258)));
+	});
+});
+
+// ── AgentCore: stopSession and persist ───────────────────────────────────────
+
+describe('AgentCore: stopSession and persist', () => {
+	const arn = 'arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/test-runtime';
+	const withArn = async (agent: AwsAgent, run: () => Promise<void>): Promise<void> => {
+		const arnKey = `BB_AGENT_${agent.fullId}_RUNTIME_ARN`;
+		process.env[arnKey] = arn;
+		try { await run(); } finally { delete process.env[arnKey]; }
+	};
+	const fakeClient = (agent: AwsAgent, send: (command: { input: object; constructor: { name: string } }) => Promise<object>): void => {
+		(agent as unknown as { _agentCore: { send: typeof send } })._agentCore = { send };
+	};
+
+	test('stopSession stops the runtime session the conversation runs in', async () => {
+		const agent = new AwsAgent(new Scope('test-ac-stop'), 'acstop', { systemPrompt: 'test' });
+		const sent: Array<{ name: string; input: object }> = [];
+		fakeClient(agent, async command => { sent.push({ name: command.constructor.name, input: command.input }); return {}; });
+		const convId = await agent.createConversationId('owner-1');
+		await withArn(agent, () => agent.stopSession(convId, { userId: 'owner-1' }));
+		assert.deepStrictEqual(sent, [{ name: 'StopRuntimeSessionCommand', input: { agentRuntimeArn: arn, runtimeSessionId: toRuntimeSessionId(convId) } }]);
+	});
+
+	test('stopSession treats a session that is already gone as stopped', async () => {
+		const agent = new AwsAgent(new Scope('test-ac-stop-gone'), 'acstopgone', { systemPrompt: 'test' });
+		fakeClient(agent, async () => { throw Object.assign(new Error('no session'), { name: 'ResourceNotFoundException' }); });
+		const convId = await agent.createConversationId('owner-1');
+		await withArn(agent, () => agent.stopSession(convId, { userId: 'owner-1' }));
+	});
+
+	test('stopSession surfaces any other failure', async () => {
+		const agent = new AwsAgent(new Scope('test-ac-stop-fail'), 'acstopfail', { systemPrompt: 'test' });
+		fakeClient(agent, async () => { throw Object.assign(new Error('denied'), { name: 'AccessDeniedException' }); });
+		const convId = await agent.createConversationId('owner-1');
+		await withArn(agent, () => assert.rejects(() => agent.stopSession(convId, { userId: 'owner-1' }), /denied/));
+	});
+
+	test("stopSession does not reach AgentCore for another user's conversation", async () => {
+		const agent = new AwsAgent(new Scope('test-ac-stop-foreign'), 'acstopforeign', { systemPrompt: 'test' });
+		let calls = 0;
+		fakeClient(agent, async () => { calls++; return {}; });
+		const convId = await agent.createConversationId('owner-1');
+		await withArn(agent, () => assert.rejects(() => agent.stopSession(convId, { userId: 'attacker-2' }), (err: { name?: string }) => err.name === AgentErrors.ConversationNotFound));
+		assert.strictEqual(calls, 0);
+	});
+
+	test('a turn with persist: false carries the flag to the runtime, and a normal turn does not', async () => {
+		const agent = new AwsAgent(new Scope('test-ac-persist'), 'acpersist', { systemPrompt: 'test' });
+		const bodies: Array<Record<string, unknown>> = [];
+		fakeClient(agent, async command => {
+			const { payload } = command.input as { payload: Uint8Array };
+			bodies.push(JSON.parse(new TextDecoder().decode(payload)));
+			return {};
+		});
+		const convId = await agent.createConversationId('owner-1');
+		await withArn(agent, async () => {
+			await agent.stream('speculative', { conversationId: convId, userId: 'owner-1', persist: false });
+			await agent.stream('real', { conversationId: convId, userId: 'owner-1' });
+		});
+		assert.strictEqual(bodies[0].persist, false);
+		assert.strictEqual('persist' in bodies[1], false);
 	});
 });
 

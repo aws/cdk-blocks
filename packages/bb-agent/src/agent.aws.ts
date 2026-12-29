@@ -6,7 +6,7 @@ import { getConfig, getSdkIdentifiers, installClientUserAgent } from '@aws-cdk-b
 import type { ScopeParent } from '@aws-cdk-blocks/core';
 import type { FileBucket } from '@aws-cdk-blocks/bb-file-bucket';
 import type { ChildLogger } from '@aws-cdk-blocks/bb-logger';
-import { BedrockAgentCoreClient, BedrockAgentCoreServiceException, InvokeAgentRuntimeCommand } from '@aws-sdk/client-bedrock-agentcore';
+import { BedrockAgentCoreClient, BedrockAgentCoreServiceException, InvokeAgentRuntimeCommand, StopRuntimeSessionCommand } from '@aws-sdk/client-bedrock-agentcore';
 import type { SnapshotStorage } from '@strands-agents/sdk';
 import { S3Storage } from '@strands-agents/sdk/session/s3-storage';
 import type { S3StorageConfig } from '@strands-agents/sdk/session/s3-storage';
@@ -44,6 +44,11 @@ export function toRuntimeSessionId(base: string): string {
 function runtimeSessionIdFor(payload: { conversationId?: string }, sessionId?: string): string {
 	if (payload.conversationId) return toRuntimeSessionId(sessionId ?? payload.conversationId);
 	return `turn-${randomUUID()}`;
+}
+
+/** A stop on a session AgentCore no longer has: nothing is left to stop. */
+function isMissingSession(err: unknown): boolean {
+	return err instanceof Error && err.name === 'ResourceNotFoundException';
 }
 
 /**
@@ -138,19 +143,8 @@ export class Agent<TContext = DefaultToolContext> extends AgentBase<TContext> {
 		super(scope, id, config, config.model?.deployed ?? BedrockModels.BALANCED, createDeployedSnapshotStorage);
 	}
 
-	/**
-	 * Run the turn on the AgentCore Runtime that hosts this agent's loop.
-	 *
-	 * Returns as soon as the runtime has ACCEPTED the turn: `agentcore-entry` starts `runAgent()`
-	 * as a background async task (which streams chunks to Realtime under the runtime's own role)
-	 * and responds immediately, so this `InvokeAgentRuntime` call does NOT hold the connection for
-	 * the turn's duration — the loop keeps running server-side for up to the 8h session lifetime.
-	 * `runtimeSessionId` is keyed by conversationId so a conversation's turns/resumes reuse one
-	 * warm microVM; a turn without a conversation gets its own session (see runtimeSessionIdFor).
-	 *
-	 * @internal Internal compute seam; not customer API.
-	 */
-	protected override async dispatchTurn(payload: AgentTurnPayload<TContext>): Promise<void> {
+	/** The AgentCore client and this agent's runtime ARN, resolved on first use. */
+	private async agentCore(): Promise<{ client: BedrockAgentCoreClient; runtimeArn: string }> {
 		const runtimeArnKey = `BB_AGENT_${this.fullId}_RUNTIME_ARN`;
 		const runtimeArn = await getConfig(runtimeArnKey);
 		if (!runtimeArn) {
@@ -166,6 +160,41 @@ export class Agent<TContext = DefaultToolContext> extends AgentBase<TContext> {
 			installClientUserAgent(this._agentCore);
 			retryOnlyThrottles(this._agentCore);
 		}
+		return { client: this._agentCore, runtimeArn };
+	}
+
+	/**
+	 * Stops the AgentCore runtime session a conversation's turns run in. A session that is already
+	 * gone (never started, expired or stopped) is not an error.
+	 *
+	 * @internal Internal compute seam; not customer API.
+	 */
+	protected override async stopRuntimeSession(sessionId: string): Promise<void> {
+		const { client, runtimeArn } = await this.agentCore();
+		try {
+			await client.send(new StopRuntimeSessionCommand({ agentRuntimeArn: runtimeArn, runtimeSessionId: toRuntimeSessionId(sessionId) }));
+		} catch (err) {
+			// retryOnlyThrottles wraps every non-throttle failure of this client in SentOnce.
+			const failure = err instanceof SentOnce ? err.failure : err;
+			if (isMissingSession(failure)) return;
+			throw failure;
+		}
+	}
+
+	/**
+	 * Run the turn on the AgentCore Runtime that hosts this agent's loop.
+	 *
+	 * Returns as soon as the runtime has ACCEPTED the turn: `agentcore-entry` starts `runAgent()`
+	 * as a background async task (which streams chunks to Realtime under the runtime's own role)
+	 * and responds immediately, so this `InvokeAgentRuntime` call does NOT hold the connection for
+	 * the turn's duration — the loop keeps running server-side for up to the 8h session lifetime.
+	 * `runtimeSessionId` is keyed by conversationId so a conversation's turns/resumes reuse one
+	 * warm microVM; a turn without a conversation gets its own session (see runtimeSessionIdFor).
+	 *
+	 * @internal Internal compute seam; not customer API.
+	 */
+	protected override async dispatchTurn(payload: AgentTurnPayload<TContext>): Promise<void> {
+		const { client, runtimeArn } = await this.agentCore();
 		const body = {
 			prompt: payload.message,
 			channelId: payload.channelId,
@@ -174,11 +203,12 @@ export class Agent<TContext = DefaultToolContext> extends AgentBase<TContext> {
 			interruptResponses: payload.interruptResponses,
 			context: payload.context,
 			dispatchId: payload.dispatchId,
+			persist: payload.persist,
 		};
 		const ackTimeout = new AbortController();
 		const timer = setTimeout(() => ackTimeout.abort(), ACK_TIMEOUT_MS);
 		try {
-			await this._agentCore.send(
+			await client.send(
 				new InvokeAgentRuntimeCommand({
 					agentRuntimeArn: runtimeArn,
 					runtimeSessionId: runtimeSessionIdFor(payload, payload.conversationId ? this.sessionIdFor(payload.conversationId, payload.userId) : undefined),

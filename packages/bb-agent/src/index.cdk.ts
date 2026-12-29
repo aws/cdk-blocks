@@ -19,7 +19,7 @@ import { BB_NAME } from './version.js';
 export { AgentErrors, InterruptError } from './errors.js';
 export { BedrockModels, OllamaModels } from './models.js';
 export type { AgentBase, AgentTurnPayload } from './agent.js';
-export type { AgentConfig, AgentResult, AgentStreamChunk, AgentStreamResult, ToolDefinition, AgentTool, ToolFactory, ToolsConfig, ToolHandlerArgs, DefaultToolContext, InterruptResponse, ToolCallRecord, ModelConfig, BedrockGuardrail, StreamOptions, Message, Conversation, JSONValue, TokenUsage, ConversationManagerConfig, MessageMetadata, GuardrailsConfig, InferenceConfig } from './types.js';
+export type { AgentConfig, AgentResult, AgentStreamChunk, AgentStreamResult, ToolDefinition, AgentTool, ToolFactory, ToolsConfig, ToolHandlerArgs, DefaultToolContext, InterruptResponse, ToolCallRecord, ModelConfig, BedrockGuardrail, StreamOptions, Message, AppendedMessage, Conversation, JSONValue, TokenUsage, ConversationManagerConfig, MessageMetadata, GuardrailsConfig, InferenceConfig } from './types.js';
 
 export class Agent extends BuildingBlockScope {
 	/**
@@ -130,4 +130,6 @@ export class Agent extends BuildingBlockScope {
 	listConversations(..._args: unknown[]): never { return synthGuard('Agent', 'listConversations'); }
 	getConversation(..._args: unknown[]): never { return synthGuard('Agent', 'getConversation'); }
 	deleteConversation(..._args: unknown[]): never { return synthGuard('Agent', 'deleteConversation'); }
+	stopSession(..._args: unknown[]): never { return synthGuard('Agent', 'stopSession'); }
+	appendMessages(..._args: unknown[]): never { return synthGuard('Agent', 'appendMessages'); }
 }

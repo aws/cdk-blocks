@@ -17,11 +17,16 @@ export class Agent<TContext = DefaultToolContext> extends AgentBase<TContext> {
     constructor(scope: ScopeParent, id: string, config: AgentConfig<TContext>);
     // @internal
     protected dispatchTurn(payload: AgentTurnPayload<TContext>): Promise<void>;
+    // @internal
+    protected stopRuntimeSession(sessionId: string): Promise<void>;
 }
 
 // @public
 export class AgentBase<TContext = DefaultToolContext> extends Scope {
     constructor(scope: ScopeParent, id: string, config: AgentConfig<TContext>, modelConfig: ModelConfig | ModelConfig[] | undefined, createSnapshotStorage: (bucket: FileBucket, log: ChildLogger) => SnapshotStorage);
+    appendMessages(conversationId: string, messages: AppendedMessage[], options: {
+        userId: string;
+    }): Promise<void>;
     createConversationId(userId: string): Promise<string>;
     deleteConversation(id: string, userId: string): Promise<void>;
     // @internal
@@ -54,6 +59,11 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
     }): Promise<void>;
     // @internal
     protected sessionIdFor(conversationId: string, userId: string): string;
+    // @internal
+    protected stopRuntimeSession(_sessionId: string): Promise<void>;
+    stopSession(conversationId: string, options: {
+        userId: string;
+    }): Promise<void>;
     stream(message: string, options?: StreamOptions<TContext>): Promise<AgentStreamResult>;
 }
 
@@ -162,7 +172,15 @@ export interface AgentTurnPayload<TContext = DefaultToolContext> {
         response: string;
     }>;
     message: string;
+    persist?: boolean;
     userId: string;
+}
+
+// @public
+export interface AppendedMessage {
+    content: string;
+    // (undocumented)
+    role: 'user' | 'assistant';
 }
 
 // @public
@@ -367,6 +385,7 @@ export interface StreamOptions<TContext = DefaultToolContext> {
     channelId?: string;
     context?: TContext;
     conversationId?: string;
+    persist?: boolean;
     userId?: string;
 }
 

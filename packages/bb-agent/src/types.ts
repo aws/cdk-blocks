@@ -491,6 +491,14 @@ export interface StreamOptions<TContext = DefaultToolContext> {
 	 * Required when the Agent declares a `toolContextSchema`; validated against it at call time.
 	 */
 	context?: TContext;
+	/**
+	 * `false` runs the turn on the conversation's saved history without changing it: no messages are
+	 * saved, the session is not updated and the conversation's `updatedAt` is left alone. The turn's
+	 * chunks and `complete()` work as usual, so the reply can be shown now and discarded later.
+	 * A turn that would pause for approval fails instead, since its session is not saved to resume
+	 * from. Defaults to `true`. Has no effect without a `conversationId`, which keeps no history anyway.
+	 */
+	persist?: boolean;
 }
 
 /**
@@ -617,6 +625,13 @@ export interface Message {
 	 */
 	resumedInterruptIds?: string[];
 	metadata: MessageMetadata;
+}
+
+/** A message to add to a conversation with `appendMessages()`. */
+export interface AppendedMessage {
+	role: 'user' | 'assistant';
+	/** The message text. Must not be empty. */
+	content: string;
 }
 
 export interface Conversation {
