@@ -334,6 +334,16 @@ own (with `crossRegionReferences: true` on both stacks, or by passing the ARN as
 a string) and pass its ARN as `waf: { enabled: true, webAclArn }`: an ARN is
 attached as is, from any region.
 
+- `skewProtection` keeps a returning visitor on the build their page came
+  from, through a build-pin cookie (`__dpl`) that the edge router sets on HTML
+  responses and reads on asset requests. `maxAge` (default 86400 seconds) is
+  how long a pin holds. `hostPrefix: true` names the pin `__Host-dpl` and sets
+  it with `Secure`, so when apps are served at sibling addresses under one
+  registrable domain, a page on one of them can't plant a pin for another (a
+  browser accepts a `__Host-` cookie only from the exact host, over HTTPS,
+  with `Path=/` and no `Domain`). Turning it on or off drops existing pins
+  once. On a custom door, `input.features.skewProtection.hostPrefix` tells the
+  door to do the same.
 - `geoRestriction.type` is `'allowlist'` or `'denylist'`. The legacy
   `'whitelist'` / `'blacklist'` mean the same. Any other value fails synth
   with `InvalidFrontDoorSettingError`.
@@ -627,10 +637,14 @@ still reaches the backend at its public endpoint.
 route with a wildcard inside a segment (`/files*`) has no API Gateway form and
 fails synth (`UnsupportedRoutePatternError`); a route-table pattern of that
 shape is served by the default integration, with a synth warning
-(`@aws-cdk-blocks/hosting:RouteNotExpressible`). A REST API allows 300 resources
-by default (every path segment is one); synth warns above that.
-Each function gets one API-scoped invoke permission, not one per route, so
-adding routes doesn't fill Lambda's 20 KB resource policy.
+(`@aws-cdk-blocks/hosting:RouteNotExpressible`). The Next.js image endpoint
+(`/_next/image*` in the build output) is routed to the image function as
+`/_next/image` and `/_next/image/{proxy+}`; the second one takes the
+`/_next/image/` that Next.js requests with `trailingSlash: true`. With no edge
+cache, every image request that reaches these doors runs the image function.
+A REST API allows 300 resources by default (every path segment is one); synth
+warns above that. Each function gets one API-scoped invoke permission, not one
+per route, so adding routes doesn't fill Lambda's 20 KB resource policy.
 
 **The server behind the HTTP API.** An HTTP API Lambda integration sends the
 payload format 2.0 event and can't stream. `Hosting` from `@aws-cdk-blocks/core`
@@ -981,6 +995,61 @@ const blocksStack = await BlocksStack.create(app, stackName, {
   until then Lambda rejects the delete, so wait a few hours after the deploy
   that replaced it and try again. That rejection also protects a version that
   another distribution still uses.
+
+## Astro: the server adapter
+
+A server-rendered Astro app runs on
+[`@astrojs/node`](https://docs.astro.build/en/guides/integrations-guide/node/)
+in `standalone` mode: the server function starts `dist/server/entry.mjs` as an
+HTTP server. Only the build output (`dist/`) is uploaded for that function,
+without the app's `node_modules`, so the Astro adapter makes the build bundle
+the app's dependencies into the server output. What it does depends on the
+`adapter` field of your `astro.config`:
+
+- **No `adapter`**, with `output: 'server'`: the build installs
+  `@astrojs/node`, saves it to your `package.json`, and builds with it in
+  `standalone` mode. You don't configure anything.
+- **`adapter: node({ mode: 'standalone' })`**: your adapter and the rest of
+  your config are used as written, and the build also sets Vite's
+  `ssr.noExternal: true`. This applies to the build that `Hosting` runs only,
+  so `astro dev` and your own `astro build` behave as before. It also covers a config
+  without `output: 'server'` whose pages opt out of prerendering
+  (`export const prerender = false`). A `dist/` you built yourself with
+  `astro build` and deploy with `BLOCKS_SKIP_FRONTEND_BUILD=1` isn't bundled,
+  so let `Hosting` build before such a deploy. `mode: 'middleware'` fails
+  synth with `AstroNodeMiddlewareModeError`: in that mode
+  `dist/server/entry.mjs` exports a request handler and starts no server, so
+  use `mode: 'standalone'`.
+- **Any other adapter**: the app is built from its config as written, and
+  nothing is bundled for you. With `output: 'server'`, a build that doesn't
+  emit `dist/server/entry.mjs` fails synth with `AstroBuildOutputMissingError`.
+
+In the first two cases, the build passes a build-only config to Astro with
+`--config <file>`. With a `build` script in your `package.json`, it runs
+`npm run build -- --config <file>`, so that script must end with
+`astro build`. With no `build` script, it runs
+`npx astro build --config <file>`. If
+the build doesn't use that config (for example, a `build` script that runs
+another command after `astro build`), synth fails with
+`AstroBuildConfigNotAppliedError` instead of deploying a server that can't
+start. An app that configures `@astrojs/node` and sets
+`vite.ssr.noExternal: true` itself is exempt, because its own build bundles
+the dependencies.
+
+Two kinds of packages stay out of the bundle:
+
+- `sharp`, the native module behind Astro's default image service, is installed
+  for the function's platform into `dist/server/node_modules` after the build.
+- A package you list in `vite.ssr.external` stays an import, because Vite gives
+  that list priority over `ssr.noExternal: true`. It isn't uploaded, so a
+  server that imports it at start exits with `ERR_MODULE_NOT_FOUND` and every
+  request fails. Don't list a package the server needs at runtime there.
+
+A package that can't be bundled, for example one that reads files next to its
+own code through `__dirname`, fails the build with `AstroBuildError`, often
+while Astro prerenders a page. If only prerendered pages use it, list it in
+`vite.ssr.external`: prerendering runs during the build, where `node_modules`
+is installed.
 
 ## SvelteKit: the supported version
 
@@ -1518,7 +1587,7 @@ are cached as its `Cache-Control` says. The guard sends
   it on every hit; or
 - the request carries `Authorization` (unless `'authorization'` is in
   `cacheKeyHeaders`) or a cookie whose name is not in the cache key (the Next.js
-  preview cookies, the skew-protection `__dpl` cookie and `cacheKeyCookies`),
+  preview cookies, the skew-protection `__dpl` / `__Host-dpl` cookie and `cacheKeyCookies`),
   and the response is shared-cacheable: `s-maxage`, `public`, `max-age` without
   `private`, a future `Expires`, no caching headers while `ssrDefaultTtl > 0`,
   or an error status CloudFront caches without caching headers (404, 414 and
@@ -1697,10 +1766,18 @@ ACM certificates in us-east-1.
 ### Route 53 (automatic)
 
 Provide `hostedZone` (the zone domain name) or `hostedZoneId`. The construct
-provisions a DNS-validated ACM certificate and creates the A and AAAA alias
-records for you. Validation is automatic when the hosted zone is in the same
-account as the deployment, because the construct writes the ACM validation
-records into the zone itself.
+provisions one DNS-validated ACM certificate that covers every name in
+`domainName`, and creates the A and AAAA alias records for you. Validation is
+automatic when the hosted zone is in the same account as the deployment, because
+the construct writes the ACM validation records into the zone itself.
+
+Every name must be in that hosted zone. With `hostedZone`, a name that doesn't
+end with the zone name fails synth with `InvalidDomainConfigError`. With
+`hostedZoneId` alone, synth doesn't check the names and a wrong one fails during
+the deploy, so pass `hostedZone` too. A subdomain delegated to another
+hosted zone passes the check but still fails during the deploy. If your names
+are in more than one zone, follow
+[Bring your own DNS](#bring-your-own-dns-manual) instead.
 
 ```ts
 new HostingConstruct(stack, 'Hosting', {
@@ -1899,6 +1976,10 @@ const flags = await getConfig('FEATURE_FLAGS'); // SSM
 - On a deployed function the getter fetches and decrypts the value from its
   store and caches it for the life of the process, or for `cacheTtlSeconds`
   (a rotated value is then read without a redeploy).
+- When the store does not answer, the getter throws an error that names the
+  key, after three attempts that each end after 5 seconds without data. A
+  function in a VPC needs a route to the store: a NAT gateway or a VPC
+  endpoint.
 - Only the SSR/server functions Hosting deploys for your site get the store
   locator and the read grant. The AWS CDK Blocks API backend
   (`cdk-blocks/index.ts`) does not, and a sandbox does not deploy Hosting, so

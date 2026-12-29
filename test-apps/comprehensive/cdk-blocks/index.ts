@@ -139,7 +139,7 @@ async function readDeliveredCode<T extends DeliveredCode>(channel: string, usern
 }
 
 /** Every channel that records delivered codes (the `recordDeliveredCode` callers below). */
-const CODE_CHANNELS = ['auth', 'auth-same-origin', 'auth-cross-domain', 'authC', 'authCMfa', 'auth-gated'] as const;
+const CODE_CHANNELS = ['auth', 'auth-same-origin', 'auth-cross-domain', 'auth-host-prefix', 'authC', 'authCMfa', 'auth-gated'] as const;
 
 async function purgeDeliveredCodes(username?: string): Promise<number> {
   const keys: string[] = [];
@@ -222,9 +222,25 @@ const authCrossDomain = new Auth(scope, 'auth-cross-domain', {
   },
 });
 
+// `session.hostPrefix`: the `__Host-` cookie names over HTTPS; the plain names
+// (and one warning) in local dev.
+const authHostPrefix = new Auth(scope, 'auth-host-prefix', {
+  ...sameOriginOptions,
+  session: { hostPrefix: true },
+  codeDelivery: async (username, code, purpose) => {
+    await recordDeliveredCode('auth-host-prefix', { username, code, purpose });
+    logCodeLocally(`[Auth auth-host-prefix] ${purpose} code for "${username}": ${code}`);
+  },
+});
+
 // The cookie instances by id. The id doubles as the delivered-code channel.
-const cookieAuth = { 'auth-same-origin': authSameOrigin, 'auth-cross-domain': authCrossDomain };
+const cookieAuth = {
+  'auth-same-origin': authSameOrigin,
+  'auth-cross-domain': authCrossDomain,
+  'auth-host-prefix': authHostPrefix,
+};
 type CookieAuthId = keyof typeof cookieAuth;
+type CookieAuth = (typeof cookieAuth)[CookieAuthId];
 
 // An `Auth` block whose `codeDelivery` fails, to pin what a client sees when a
 // sign-up hits a backend fault. A `raw-` username throws the kind of error an
@@ -248,14 +264,15 @@ const authDeliveryFails = new Auth(scope, 'auth-delivery-fails', {
 });
 
 /** Narrow an over-the-wire instance id; anything else is a 400. */
-function cookieAuthFor(id: string): typeof authSameOrigin | typeof authCrossDomain {
+function cookieAuthFor(id: string): CookieAuth {
   if (!Object.hasOwn(cookieAuth, id)) throw new ApiError(`Unknown cookie auth instance "${id}"`, 400);
-  return id === 'auth-same-origin' ? authSameOrigin : authCrossDomain;
+  if (id === 'auth-same-origin') return authSameOrigin;
+  return id === 'auth-host-prefix' ? authHostPrefix : authCrossDomain;
 }
 
 /** Sign an existing, confirmed user in. Creates no account. */
 async function signInExisting(
-  instance: typeof authSameOrigin | typeof authCrossDomain,
+  instance: CookieAuth,
   username: string,
   password: string,
   context: BlocksContext,
@@ -339,7 +356,14 @@ const authCMfa = new Auth(scope, 'authCMfa', {
 
 const oidcProfiles = new KVStore(scope, 'oidc-profiles');
 
-type SignInRecord = { userId: string; email: string | null; provider: string };
+// `providerTokens` records only which provider tokens `onSignIn` received
+// (`exposeProviderTokens`), never the tokens themselves.
+type SignInRecord = {
+  userId: string;
+  email: string | null;
+  provider: string;
+  providerTokens?: { refreshToken: boolean; accessToken: boolean } | null;
+};
 
 const signInKey = (instance: string, userId: string) => `signin:${instance}:${userId}`;
 
@@ -362,16 +386,17 @@ async function readSignIn(instance: string, userId: string): Promise<SignInRecor
 const stubsAllowed = getDeploymentType() !== 'production';
 
 /** The OIDC provider of every e2e instance: the stub IdP, or a placeholder real provider in production. */
-function e2eOidcProvider(): BuiltinProvider {
+function e2eOidcProvider(options: { exposeProviderTokens?: boolean } = {}): BuiltinProvider {
   return stubsAllowed
-    ? stubIdp({ onAuthorize: (req) => req.users[0] })
-    : { type: 'oidc', issuer: 'https://accounts.google.com', clientId: 'e2e-placeholder' };
+    ? { ...stubIdp({ onAuthorize: (req) => req.users[0] }), ...options }
+    : { type: 'oidc', issuer: 'https://accounts.google.com', clientId: 'e2e-placeholder', ...options };
 }
 
 // The record key is the provider id on both the server and the client.
+// `corporate` hands its tokens to `onSignIn` (`exposeProviderTokens`); `google` does not.
 const oidcAuthProviders = {
   google: e2eOidcProvider(),
-  corporate: e2eOidcProvider(),
+  corporate: e2eOidcProvider({ exposeProviderTokens: true }),
 };
 
 function isOidcProvider(id: string): id is keyof typeof oidcAuthProviders {
@@ -381,8 +406,15 @@ function isOidcProvider(id: string): id is keyof typeof oidcAuthProviders {
 const oidcAuth = new Auth(scope, 'oidc-auth', {
   store: 'builtin',
   providers: oidcAuthProviders,
-  onSignIn: async (user) => {
-    await recordSignIn('oidc-auth', { userId: user.userId, email: user.attributes.email ?? null, provider: user.signInProvider });
+  onSignIn: async (user, _context, { providerTokens }) => {
+    await recordSignIn('oidc-auth', {
+      userId: user.userId,
+      email: user.attributes.email ?? null,
+      provider: user.signInProvider,
+      providerTokens: providerTokens
+        ? { refreshToken: Boolean(providerTokens.refreshToken), accessToken: Boolean(providerTokens.accessToken) }
+        : null,
+    });
   },
 });
 
@@ -1566,6 +1598,16 @@ export const api = new ApiNamespace(scope, 'api', (context) => ({
   async authCrossDomainSignInSetsCookie(username: string, password: string) {
     await signInExisting(authCrossDomain, username, password, context);
     return { success: true };
+  },
+
+  async authHostPrefixSignInSetsCookie(username: string, password: string) {
+    await signInExisting(authHostPrefix, username, password, context);
+    return { success: true };
+  },
+
+  async authHostPrefixWhoAmI() {
+    const user = await authHostPrefix.requireAuth(context);
+    return { username: user.username };
   },
 
   // Code-confirmed sign-up on the cookie instances — the same flow a user goes

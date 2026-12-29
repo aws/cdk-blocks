@@ -324,15 +324,17 @@ export function buildBlocksConfig(port: number, isSandbox: boolean, host = '127.
 
 /**
  * The runtime config the dev server answers at `${BLOCKS_SANDBOX_PREFIX}/config.json`:
- * {@link buildBlocksConfig}, except that a server bound to all interfaces (`0.0.0.0`, `::`)
- * serves the same-origin `apiUrl` `/cdk-blocks/api`. A browser can load the app at any of
- * the machine's addresses, and the absolute `http://localhost:<port>` would send it to
- * another origin, or to another machine. The `.cdk-blocks-sandbox/config.json` file keeps the
- * absolute URL: Node.js reads it, and a relative URL has no origin there.
+ * {@link buildBlocksConfig}, except that it serves the same-origin `apiUrl` `/cdk-blocks/api`
+ * for every bind. Only a browser fetches this config, and it reached the dev server at the
+ * origin it loaded the page from: `http://127.0.0.1:<port>`, `http://localhost:<port>`, or,
+ * for a server bound to all interfaces (`0.0.0.0`, `::`), any of the machine's addresses.
+ * The absolute `http://localhost:<port>` would send a page on any other of those origins
+ * to another origin, or to another machine. The `.cdk-blocks-sandbox/config.json` file and
+ * `BLOCKS_API_URL` keep the absolute URL: Node.js reads them, and a relative URL has no
+ * origin there.
  */
 export function buildServedBlocksConfig(port: number, isSandbox: boolean, host = '127.0.0.1'): BlocksRuntimeConfig {
-  const config = buildBlocksConfig(port, isSandbox, host);
-  return isWildcardHost(host) ? { ...config, apiUrl: BLOCKS_RPC_PREFIX } : config;
+  return { ...buildBlocksConfig(port, isSandbox, host), apiUrl: BLOCKS_RPC_PREFIX };
 }
 
 /**
@@ -696,6 +698,8 @@ export async function reclaimPort(port: number, deps: Partial<ReclaimPortDeps> =
   const foreignOf = (pids: number[]): PortHolder[] =>
     pids.filter((pid) => !owned(pid)).map((pid) => ({ pid, command: commandOf(pid) }));
   const pids = listPids(port);
+  // Its holder can exit between the probe and the listing.
+  if (pids.length === 0 && !(await probe(port))) return { wasOpen: false, reclaimed: true, pids: [], foreign: [] };
   const foreign = foreignOf(pids);
   if (pids.length === 0 || foreign.length > 0) return { wasOpen: true, reclaimed: false, pids: [], foreign };
 

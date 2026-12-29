@@ -275,7 +275,7 @@ const auth = new Auth(scope, 'auth', {
 export const authApi = auth.createApi();
 ```
 
-The `Authenticator` asks for the 6-digit code at sign-in once a user is enrolled. With `mode: 'required'` it also walks a user with no factor through TOTP setup mid-sign-in.
+The `Authenticator` asks for the 6-digit code at sign-in once a user is enrolled. With `mode: 'required'` it also walks a user with no factor through TOTP setup mid-sign-in: it shows the setup key to enter in the app, then asks for the code.
 
 `MfaSettings` is the enrolment panel for your account page: it shows the setup key, an `otpauth://` link and, if you pass `renderQrCode`, a QR code from the library of your choice, then asks for the code from the app. Once enrolled, the user can make the authenticator app the default or turn it off ([details](./CUSTOMIZING-AUTH-UI.md#mfa-settings)):
 
@@ -335,6 +335,7 @@ const auth = new Auth(scope, 'auth', {
     accessTokenValiditySeconds: 3_600,
     idTokenValiditySeconds: 3_600,
     refreshTokenRotation: true,
+    hostPrefix: true, // `__Host-` cookie names; see "Cookie names on sibling subdomains" below
   },
 });
 export const authApi = auth.createApi();
@@ -349,8 +350,17 @@ export const authApi = auth.createApi();
 | `refreshTokenRotation` | `true` | Cognito issues a new refresh token on each refresh and revokes the old one, after a 10-second grace period that lets a concurrent request retry. |
 | `freshAgeSeconds` | 15 minutes (`900`) | How recently the user must have signed in for `requireAuth(context, { fresh: true })`, and to replace or turn off an MFA factor. An older sign-in answers 401 `ReauthenticationRequiredException`. |
 | `crossDomain` | `false` | Set `true` only when the frontend and the API are on different registrable domains. The cookie becomes `SameSite=None; Secure; Partitioned`. |
+| `hostPrefix` | `false` | Name the block's cookies `__Host-auth_<id>`, `__Host-autosignin_<id>` and `__Host-authpending_<id>`, so a page on a sibling subdomain can't plant a cookie under those names. See [Cookie names on sibling subdomains](#cookie-names-on-sibling-subdomains). |
 
 The two limits work together: the session ends at the earlier of `ttlSeconds` without use and `refreshTokenValiditySeconds` since sign-in. Both app clients (`client` and the hosted-UI client) get the same settings. Changing them updates the clients in place; it does not replace a client or sign anyone out. Tokens already issued keep the lifetime they were issued with.
+
+#### Cookie names on sibling subdomains
+
+When apps are served at sibling addresses under one registrable domain (`a.example.com` and `b.example.com`), a page on one of them can set a cookie with `Domain=example.com`, and the browser sends it to every sibling under whatever name the page chose. `session: { hostPrefix: true }` gives the block's three cookies the `__Host-` prefix. A browser accepts a `__Host-` cookie only from the exact host, over HTTPS, with `Path=/` and no `Domain`, so no sibling can set one under these names. The block reads only the prefixed names, so a cookie planted under the plain name is never read. The example [above](#session-lifetime-and-refresh-tokens) turns it on.
+
+- Turning it on (or off) signs everyone out once, and drops federated sign-ins in progress.
+- The prefix needs `Secure`. In local dev, and (without `crossDomain`) behind a front door served over plain HTTP, such as a sandbox ALB without a certificate or a door with `allowPlainHttp: true`, the cookies aren't `Secure`. There they keep their plain names and the block logs a warning once.
+- `getClient()` reports the prefixed name as `sessionCookieName`, so the native SDKs clear the right cookie.
 
 **Rotation and other clients.** Cognito does not allow the `REFRESH_TOKEN_AUTH` flow on a client with rotation on, so the block removes `ALLOW_REFRESH_TOKEN_AUTH` from its clients and refreshes with `GetTokensFromRefreshToken`. If another app refreshes against the same client with `REFRESH_TOKEN_AUTH`, move it to `GetTokensFromRefreshToken` or set `refreshTokenRotation: false`. With `userPool`, configure token lifetimes and rotation on your existing app client; the block refuses those four options. `ttlSeconds`, `freshAgeSeconds` and `crossDomain` still apply to the block's own sessions.
 
@@ -627,6 +637,98 @@ Then:
 - **After a flaw in your verification, set `sessionsValidFrom`.** Keep the provider id (so users keep their ids), fix the check, and set `sessionsValidFrom` on the provider to the time of the fix, as an ISO 8601 string in the past that ends in `Z` or an offset (`providers: { appleNative: { type: 'verified', sessionsValidFrom: '2026-12-15T09:00:00Z' } }`). Every session of that provider signed in before it ends on its next request, whether or not its cookie was used while the provider was out, and users sign in again. The comparison is to the second. Leave it set until those sessions would have expired (`session.ttlSeconds`).
 - **No route or UI action.** A `type: 'verified'` provider mounts no sign-in route, has no `signIn:<id>` action, and `getSignInUrl()` does not accept its id. A block may mix it with redirect providers.
 
+### Revoke a provider's tokens at account deletion
+
+An app that offers Sign in with Apple must revoke the user's Apple tokens when the user deletes their account (App Store Review Guideline 5.1.1(v)), and Apple's revoke endpoint takes the refresh token from the sign-in. On a `store: 'builtin'` block, set `exposeProviderTokens: true` on the provider: `onSignIn` then gets that sign-in's tokens as `providerTokens` in its third argument. Keep the refresh token, encrypted, and revoke it when the account is deleted:
+
+```ts
+// cdk-blocks/index.ts
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
+import { ApiError, ApiNamespace, Auth, KVStore, Scope, Secret } from 'aws-cdk-blocks';
+
+const scope = new Scope('my-app');
+const APPLE_CLIENT_ID = 'com.example.myapp.web'; // your Services ID
+// The client secret JWT you sign with your Sign in with Apple key.
+const appleClientSecret = new Secret(scope, 'apple-client-secret');
+// The key that encrypts the refresh tokens you keep.
+const tokenKey = new Secret(scope, 'apple-token-key', { generate: true });
+const appleTokens = new KVStore<string>(scope, 'apple-refresh-tokens');
+
+const auth = new Auth(scope, 'auth', {
+  store: 'builtin',
+  providers: {
+    apple: {
+      type: 'oidc',
+      issuer: 'https://appleid.apple.com',
+      clientId: APPLE_CLIENT_ID,
+      clientSecret: appleClientSecret,
+      scopes: ['openid'],
+      exposeProviderTokens: true,
+    },
+  },
+  onSignIn: async (user, _context, { providerTokens }) => {
+    if (user.signInProvider === 'apple' && providerTokens?.refreshToken) {
+      await appleTokens.put(user.userId, await seal(providerTokens.refreshToken));
+    }
+  },
+});
+export const authApi = auth.createApi();
+
+async function aesKey(): Promise<Buffer> {
+  const secret = await tokenKey.get();
+  if (!secret) throw new Error('apple-token-key has no value');
+  return createHash('sha256').update(secret).digest();
+}
+
+async function seal(plain: string): Promise<string> {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', await aesKey(), iv);
+  const data = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()]);
+  return [iv, cipher.getAuthTag(), data].map((b) => b.toString('base64url')).join('.');
+}
+
+async function unseal(sealed: string): Promise<string> {
+  const [iv, tag, data] = sealed.split('.').map((part) => Buffer.from(part, 'base64url'));
+  const decipher = createDecipheriv('aes-256-gcm', await aesKey(), iv);
+  decipher.setAuthTag(tag);
+  return Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8');
+}
+
+export const api = new ApiNamespace(scope, 'api', (context) => ({
+  async deleteMyAccount() {
+    const user = await auth.requireAuth(context);
+    const sealed = await appleTokens.get(user.userId);
+    if (!sealed && user.signInProvider === 'apple') {
+      // Signed in before exposeProviderTokens was on: no token to revoke yet.
+      throw new ApiError('Sign in with Apple again, then delete your account.', 409);
+    }
+    if (sealed) {
+      const res = await fetch('https://appleid.apple.com/auth/revoke', {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          client_id: APPLE_CLIENT_ID,
+          client_secret: (await appleClientSecret.get()) ?? '',
+          token: await unseal(sealed),
+          token_type_hint: 'refresh_token',
+        }),
+      });
+      if (!res.ok) throw new ApiError('Could not revoke the Apple sign-in. Try again.', 502);
+      await appleTokens.delete(user.userId);
+    }
+    // ... delete the rest of the user's data ...
+    await auth.signOut(context);
+  },
+}));
+```
+
+- **Opt-in, per provider.** Without `exposeProviderTokens: true`, `providerTokens` is `undefined`, and a callback that takes only `(user, context)` keeps working. It applies to a `store: 'builtin'` block's `type: 'oidc'` entries, and to `github()`, `customOauth2()` and `stubIdp()` ones spread with it (`{ ...stubIdp(), exposeProviderTokens: true }`); a default-store block's providers are federated through Cognito, which keeps the provider's tokens to itself (the block refuses the option there).
+- **What you get.** `refreshToken` and `accessToken` when the provider issued them, with `refreshTokenExpiresAt` and `accessTokenExpiresAt` (ms since the epoch) when it stated a lifetime. Apple issues a refresh token with no stated lifetime.
+- **Server-side only.** This option hands the tokens to `onSignIn` and nothing else: never an RPC response, the auth state, a redirect or a cookie, never a log line or an audit record. `providerTokens` is not enumerable, so `JSON.stringify` or logging the third argument leaves it out. Never return the tokens from an API method or log them yourself. One exception, independent of this option: with `allowBearerAuth: true`, `/cdk-blocks/auth/exchange` returns the provider's access token and refresh token to the native client that signed in, as its bearer tokens ([Bearer tokens](#bearer-tokens-allowbearerauth)), unless that client sends `tokens: false`; `/cdk-blocks/auth/exchange/refresh` returns the renewed ones.
+- **Users who signed in before you turned it on have no stored token.** `onSignIn` runs at sign-in, so a user whose current session started before `exposeProviderTokens` was on has nothing in `appleTokens`, and the example would delete the account without revoking at Apple. The example refuses that case instead: a user signed in with Apple and without a stored token gets a 409 asking them to sign in again, which runs `onSignIn` and stores the token. Handle it the same way in your own method, or at least don't skip the revoke silently.
+- **Keep them encrypted.** The example encrypts with AES-256-GCM under a key in a `Secret`, on top of the encryption at rest a `KVStore` already has, so a copy of the table alone reveals no token.
+- **The block keeps its own copy.** As before, the session row holds the tokens to refresh the session and to revoke them at sign-out. With a provider that rotates refresh tokens, the copy you kept can go stale; a provider whose discovery advertises a `revocation_endpoint` (Apple's does) has revoked it already when the user signed out of that session. A revocation of an already-revoked token succeeds (RFC 7009), so the example works either way.
+
 ### End-to-end tests: emailed codes and two users at once
 
 Against the local pool (`npm run dev`), a test reads the code a user was "sent" with `getLastAuthCode`, and acts as several users at once with `createTestClient`, which gives each user the app's typed clients with their own cookie jar. Both come from `aws-cdk-blocks/utils` (`getLastAuthCode` also from `@aws-cdk-blocks/bb-auth/testing`), are Node-only, and belong in test code:
@@ -766,7 +868,7 @@ The guards (`requireAuth`, `requireRole`, `checkAuth`, `getCurrentUser`, `getAut
 | `featurePlan` | `'lite' \| 'essentials' \| 'plus'` | `'essentials'` | The Cognito feature plan, a pricing decision ([The sign-in methods](#the-sign-in-methods)). Default store only. |
 | `email` | `EmailSenderOptions` | Cognito's default sender | Send the pool's email through Amazon SES ([Sign-up and email delivery](#sign-up-and-email-delivery)). Default store only. |
 | `validateUser` | `(candidate) => Promise<void>` | none | Policy hook for every sign-up and sign-in ([Reject sign-ups and sign-ins](#reject-sign-ups-and-sign-ins-with-validateuser)). |
-| `onSignIn` | `(user, context) => Promise<void>` | none | Called after a successful sign-in. Throwing rolls the sign-in back. |
+| `onSignIn` | `(user, context, details) => Promise<void>` | none | Called after a successful sign-in. Throwing rolls the sign-in back. `details.providerTokens` holds the provider's tokens for a provider with `exposeProviderTokens: true` ([Revoke a provider's tokens at account deletion](#revoke-a-providers-tokens-at-account-deletion)). |
 | `onSignOut` | `(user, context) => Promise<void>` | none | Called before the session is destroyed. Errors are logged and never block sign-out. |
 | `removalPolicy` | `'destroy' \| 'retain'` | the stack's `defaults.removalPolicy` | What happens to the user pool and the session table when the block leaves the stack. |
 | `deletionProtection` | `boolean` | the stack's `defaults.deletionProtection` | Deletion protection on the user pool and the session table. |

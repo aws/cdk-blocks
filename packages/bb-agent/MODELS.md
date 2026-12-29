@@ -67,7 +67,7 @@ model: { local: { provider: 'openai-api', modelId: 'llama3.1:8b', endpoint: 'htt
 
 ## Bedrock Guardrails
 
-Attach an existing [Amazon Bedrock guardrail](https://docs.aws.amazon.com/bedrock/latest/userguide/guardrails.html) to a Bedrock model with `guardrail`. Bedrock then evaluates every model call, including tool results, against the guardrail's content filters, denied topics and prompt-attack filter. The deployed agent is granted `bedrock:ApplyGuardrail` on that guardrail only.
+Attach an existing [Amazon Bedrock guardrail](https://docs.aws.amazon.com/bedrock/latest/userguide/guardrails.html) to a Bedrock model with `guardrail`. Bedrock then evaluates the prompts and model responses of every model call against the guardrail's content filters, denied topics and prompt-attack filter. Bedrock [does not evaluate tool results](https://docs.aws.amazon.com/bedrock/latest/userguide/guardrails-use-converse-api.html) (`toolResult` content blocks), and the [prompt-attack filter does not evaluate them either](https://docs.aws.amazon.com/bedrock/latest/userguide/guardrails-prompt-attack.html), so a guardrail does not catch an injection that arrives in a tool's output. Set [`untrustedOutput: true`](./README.md#retrieved-content-is-untrusted) on a tool that returns content you don't control. The deployed agent is granted `bedrock:ApplyGuardrail` on that guardrail only.
 
 ```typescript
 const agent = new Agent(scope, 'agent', {
@@ -89,6 +89,8 @@ Before selecting a model, the agent verifies its availability:
 - **Bedrock:** Verifies model availability via `@aws-sdk/client-bedrock` (free, no inference cost).
 - **OpenAI-compatible:** Pings `GET /v1/models` and checks if the specified model ID is in the response.
 - **Canned:** Always available (no external dependency).
+
+The check runs before every turn, with one exception: when a single Bedrock model is configured, the running agent process remembers that it passed and checks again only after a turn fails. If Bedrock reports in between that the model no longer exists, the agent runs the skipped check then, and the turn fails with `AgentErrors.ModelUnavailable` if the check fails. If the check still passes, the turn fails with `AgentErrors.StreamFailed`, as it does when the check runs before the turn.
 
 A passing health check shows that the model exists, not that the account may invoke it (for example EULA not accepted, quota limits, or one of the cases in [Bedrock model access](#bedrock-model-access)). If all candidates fail, the agent throws `AgentErrors.ModelUnavailable`. Check logs for details.
 

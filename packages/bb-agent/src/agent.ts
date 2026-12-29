@@ -1,9 +1,9 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { Scope, registerSdkIdentifiers, getSdkIdentifiers, isWireSafeError } from '@aws-cdk-blocks/core';
+import { Scope, registerSdkIdentifiers, getSdkIdentifiers, isBlocksError, isWireSafeError } from '@aws-cdk-blocks/core';
 import type { ScopeParent } from '@aws-cdk-blocks/core';
-import { KVStore } from '@aws-cdk-blocks/bb-kv-store';
+import { KVStore, KVStoreErrors } from '@aws-cdk-blocks/bb-kv-store';
 import { Realtime } from '@aws-cdk-blocks/bb-realtime';
 import { FileBucket } from '@aws-cdk-blocks/bb-file-bucket';
 import { Logger } from '@aws-cdk-blocks/bb-logger';
@@ -14,10 +14,11 @@ import type { Agent as StrandsAgent, SnapshotStorage } from '@strands-agents/sdk
 import type { z } from 'zod';
 import { createStrandsModel, checkModelHealth } from './model-factory.js';
 import { type messageSchema, type conversationSchema, agentStreamChunkSchema, conversationsTableOptions, messagesTableOptions } from './schemas.js';
-import type { AgentConfig, AgentStreamChunk, AgentStreamResult, StreamOptions, Message, Conversation, TokenUsage, ConversationManagerConfig, ModelConfig, JSONValue, InterruptResponse, DefaultToolContext, AgentTool, ToolDefinition, ToolHandlerArgs, CannedToolHints } from './types.js';
-import { AgentErrors, agentErrorFromChunk, blocksAgentError, brandedModelUnavailableMessage, classifyModelAccessError, InterruptError, walkCauseChain } from './errors.js';
+import type { AgentConfig, AgentStreamChunk, AgentStreamResult, StreamOptions, Message, MessageMetadata, Conversation, TokenUsage, ConversationManagerConfig, ModelConfig, JSONValue, InterruptResponse, DefaultToolContext, AgentTool, ToolDefinition, ToolHandlerArgs, CannedToolHints } from './types.js';
+import { AgentErrors, agentErrorFromChunk, blocksAgentError, brandedModelUnavailableMessage, classifyModelAccessError, InterruptError, isModelGoneError, walkCauseChain } from './errors.js';
 import { createUntrustedNonce, untrustedDataInstructions, wrapUntrustedToolError, wrapUntrustedToolOutput } from './untrusted.js';
 import { TurnOutcomes } from './turn-outcomes.js';
+import { validateSharedSessionId } from './validation.js';
 import { BB_NAME, BB_VERSION } from './version.js';
 import { monotonicFactory, ulid } from 'ulid';
 import { createHash } from 'node:crypto';
@@ -77,6 +78,28 @@ const TOOL_CONTEXT_KEY = '__bbAgentToolContext';
  */
 const DEFAULT_MAX_LLM_CALLS = 20;
 const DEFAULT_MAX_TOOL_ITERATIONS = 20;
+
+/**
+ * Reads the token usage of a running turn that none of its saved rows carries yet. runAgent sets
+ * `read` once the turn has a Strands agent and clears it when a row with the usage is saved, so
+ * invokeTurn can put the usage of a failed turn on its error row, and never on a second row.
+ */
+interface UnsavedUsage {
+	read?: () => TokenUsage | undefined;
+	/**
+	 * The turn's final row, set until its save resolves. A save that rejects may still have written
+	 * the row (e.g. a timeout), so the error row overwrites it instead of adding a second one.
+	 */
+	finalRow?: { messageId: string; content: string; createdAt: number; latencyMs: number };
+}
+
+/** Tokens of the model calls `agent` completed; undefined when none of them reported any. */
+function reportedUsage(agent: StrandsAgent): TokenUsage | undefined {
+	const { accumulatedUsage: u, latestContextSize } = agent.metrics;
+	// Strands starts the totals at 0, and sets latestContextSize with the first usage it records.
+	if (latestContextSize === undefined) return undefined;
+	return { inputTokens: u.inputTokens, outputTokens: u.outputTokens, totalTokens: u.totalTokens };
+}
 
 /** `appState` keys holding the per-turn cap counters, so they survive `resume()`. */
 const MODEL_CALL_COUNT_KEY = '__bbAgentModelCallCount';
@@ -259,6 +282,8 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 	private rt: InstanceType<typeof Realtime>;
 	/** Which model provider to use. */
 	private modelConfig: ModelConfig | ModelConfig[] | undefined;
+	/** The only configured model, a Bedrock one, passed its health check and no turn has failed on it since. */
+	private modelCheckPassed = false;
 	/** Where to persist Strands agent state (snapshots). */
 	private snapshotStorage: SnapshotStorage;
 	/** Internal FileBucket for session storage. */
@@ -375,10 +400,11 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 		// A request that reaches the runtime without a userId: refused for `sessionScope: 'user'`
 		// (as stream()/resume() refuse it), since 'anonymous' would put every such turn in one scope.
 		const userId = payload.userId ?? 'anonymous';
+		const unsavedUsage: UnsavedUsage = {};
 		try {
 			this.assertUserIdForUserScope(payload.userId, 'invokeTurn');
 			channel = this.chunksChannel(payload.channelId, userId);
-			await this.runAgent(payload.message, payload.conversationId, channel, userId, payload.interruptResponses, payload.context, payload.dispatchId);
+			await this.runAgent(payload.message, payload.conversationId, channel, userId, payload.interruptResponses, payload.context, payload.dispatchId, unsavedUsage);
 		} catch (err) {
 			const errorMessage = err instanceof Error ? err.message : String(err);
 			// Same rule as core's RPC serializer: only a branded error's message is client-safe.
@@ -407,7 +433,10 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 			// Best-effort: persist error to conversation history (don't let DB failure block error chunk)
 			try {
 				if (payload.conversationId && this.messages) {
-					await this.saveMessage({ conversationId: payload.conversationId, messageId: nextMessageId(), role: 'assistant' as const, content: '', contentType: 'text' as const, userId, createdAt: Date.now(), metadata: JSON.stringify({ error: clientMessage, ...(errorName && { errorName }) }) });
+					const { finalRow } = unsavedUsage;
+					// Keep the answer's text, unless it is what made the final row too large to save.
+					const content = finalRow && !isBlocksError(err, KVStoreErrors.ItemTooLarge) ? finalRow.content : '';
+					await this.saveMessage({ conversationId: payload.conversationId, messageId: finalRow?.messageId ?? nextMessageId(), role: 'assistant' as const, content, contentType: 'text' as const, userId, createdAt: finalRow?.createdAt ?? Date.now(), metadata: JSON.stringify({ error: clientMessage, ...(errorName && { errorName }), usage: unsavedUsage.read?.(), latencyMs: finalRow?.latencyMs }) });
 				}
 			} catch (persistErr) {
 				this.log.error('Failed to persist error to history', { error: persistErr });
@@ -493,10 +522,13 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 	 * @param interruptResponses - approval responses when resuming a turn paused on a HITL interrupt
 	 * @param context - per-call tool context, threaded to tool handlers via Strands invocationState
 	 * @param dispatchId - id the terminal chunk is recorded under for complete() (see {@link publishTerminal})
+	 * @param unsavedUsage - lets the caller read the tokens spent so far when this throws (see {@link UnsavedUsage})
 	 */
-	private async runAgent(message: string, conversationId: string | undefined, channelId: string, userId: string, interruptResponses?: Array<{ interruptId: string; response: string }>, context?: TContext, dispatchId?: string): Promise<void> {
+	private async runAgent(message: string, conversationId: string | undefined, channelId: string, userId: string, interruptResponses?: Array<{ interruptId: string; response: string }>, context?: TContext, dispatchId?: string, unsavedUsage: UnsavedUsage = {}): Promise<void> {
 		const { InterruptResponseContent, ModelStreamUpdateEvent, BeforeModelCallEvent, BeforeToolCallEvent, AfterToolCallEvent, AgentResultEvent } = await loadStrands();
-		const strandsAgent = await this.createStrandsAgent(conversationId ? this.sessionIdFor(conversationId, userId) : undefined, context);
+		const skipModelCheck = this.modelCheckPassed;
+		const strandsAgent = await this.createStrandsAgent(conversationId ? this.sessionIdFor(conversationId, userId) : undefined, context, skipModelCheck);
+		unsavedUsage.read = () => reportedUsage(strandsAgent);
 		const startTime = Date.now();
 
 		// Runaway-protection caps (see AgentConfig.maxLlmCalls / maxToolIterations).
@@ -651,10 +683,18 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 				}
 			}
 		} catch (err) {
+			// The model may have been withdrawn since its check passed: check it again next turn.
+			this.modelCheckPassed = false;
 			// Flush partial block buffer so client gets whatever text was generated before the error
 			if (blockBuffer) {
 				await this.rt.publish('chunks', channelId, { type: 'text-delta', text: blockBuffer });
 				blockBuffer = '';
+			}
+			// Run the check this turn skipped, so the error does not depend on whether a pass was remembered.
+			// Only for a missing model: a throttled check would report any other failure as one.
+			const [config] = [this.modelConfig].flat();
+			if (skipModelCheck && config && isModelGoneError(err) && !await checkModelHealth(config, this.log, this.buildUserAgentChain())) {
+				throw this.modelUnavailableError(err);
 			}
 			throw err;
 		}
@@ -665,6 +705,14 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 
 		const latencyMs = Date.now() - startTime;
 		this.log.info('runAgent done', { textLength: fullText.length, latencyMs, interrupted });
+
+		const saveFinalRow = async (conversationId: string, metadata: MessageMetadata): Promise<void> => {
+			const row = { messageId: nextMessageId(), content: fullText, createdAt: Date.now() };
+			unsavedUsage.finalRow = { ...row, latencyMs };
+			await this.saveMessage({ ...row, conversationId, role: 'assistant', contentType: 'text', userId, metadata: JSON.stringify(metadata) });
+			unsavedUsage.finalRow = undefined;
+			unsavedUsage.read = undefined;
+		};
 
 		// A runaway-protection cap (maxLlmCalls / maxToolIterations) cancelled the turn.
 		// Cancellation ends the stream normally (no throw, stopReason 'cancelled'), and
@@ -684,7 +732,7 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 				// AfterToolCallEvent for a call cancelled via `event.cancel` (carrying the
 				// cancellation as the result), which the loop above persists as
 				// 'tool-result', so no dangling tool_use is left behind for the next turn.
-				await this.saveMessage({ conversationId, messageId: nextMessageId(), role: 'assistant' as const, content: fullText, contentType: 'text' as const, userId, createdAt: Date.now(), metadata: JSON.stringify({ error: stoppedError, latencyMs }) });
+				await saveFinalRow(conversationId, { error: stoppedError, usage, latencyMs });
 			}
 			await this.publishTerminal(channelId, dispatchId, { type: 'error', error: stoppedError });
 			return;
@@ -694,7 +742,7 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 		if (interrupted) return;
 
 		if (conversationId && this.messages) {
-			await this.saveMessage({ conversationId, messageId: nextMessageId(), role: 'assistant' as const, content: fullText, contentType: 'text' as const, userId, createdAt: Date.now(), metadata: JSON.stringify({ usage, latencyMs }) });
+			await saveFinalRow(conversationId, { usage, latencyMs });
 		}
 
 		// TODO: use partial update when KVStore supports it (DynamoDB UpdateItem)
@@ -708,7 +756,16 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 		await this.publishTerminal(channelId, dispatchId, { type: 'done', text: fullText, usage });
 	}
 
-	private async createStrandsAgent(sessionId?: string, fallbackContext?: TContext): Promise<StrandsAgent> {
+	/** No configured model can be used. `cause` is the provider error, when the model call reported it. */
+	private modelUnavailableError(cause?: unknown): Error {
+		const configs = Array.isArray(this.modelConfig) ? this.modelConfig : this.modelConfig ? [this.modelConfig] : [];
+		const tried = configs.map(c => `${c.provider}${c.modelId ? ` (${c.modelId})` : ''}`).join(', ');
+		const err = blocksAgentError(AgentErrors.ModelUnavailable, `No model available. Tried: ${tried}. Check logs for details.`);
+		if (cause !== undefined) Object.defineProperty(err, 'cause', { value: cause, enumerable: false, writable: true, configurable: true });
+		return err;
+	}
+
+	private async createStrandsAgent(sessionId?: string, fallbackContext?: TContext, skipModelCheck = false): Promise<StrandsAgent> {
 		const { Agent: StrandsAgent, tool, SessionManager, BeforeToolCallEvent, InterruptError: StrandsInterruptError } = await loadStrands();
 		const toolDefs = [...this.toolMap.values()];
 		// Validate mutual exclusivity of needsApproval/trustable and interrupt
@@ -771,12 +828,15 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 		const configs = Array.isArray(this.modelConfig) ? this.modelConfig : this.modelConfig ? [this.modelConfig] : [];
 		let resolvedConfig: ModelConfig | undefined;
 		for (const config of configs) {
-			if (await checkModelHealth(config, this.log, this.buildUserAgentChain())) { resolvedConfig = config; break; }
+			if (skipModelCheck || await checkModelHealth(config, this.log, this.buildUserAgentChain())) {
+				// With a fallback list, a remembered pass would fail the turn on a withdrawn model instead of falling back.
+				// A turn that skipped the check must not write: another turn may have failed since it started.
+				if (!skipModelCheck) this.modelCheckPassed = configs.length === 1 && config.provider === 'bedrock';
+				resolvedConfig = config;
+				break;
+			}
 		}
-		if (!resolvedConfig && configs.length > 0) {
-			const tried = configs.map(c => `${c.provider}${c.modelId ? ` (${c.modelId})` : ''}`).join(', ');
-			throw blocksAgentError(AgentErrors.ModelUnavailable, `No model available. Tried: ${tried}. Check logs for details.`);
-		}
+		if (!resolvedConfig && configs.length > 0) throw this.modelUnavailableError();
 		const model = await createStrandsModel(resolvedConfig, this.log, cannedHints, this.buildUserAgentChain());
 
 		// SessionManager restores/saves agent state across invocations.
@@ -875,12 +935,17 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 	 * @throws InvalidUsage when the agent is `inferenceOnly` with `sessionScope: 'user'` (the default) and
 	 *   `options.userId` is missing.
 	 * @throws InvalidModelConfig when the agent declares a `toolContextSchema` and `options.context` doesn't match it.
+	 * @throws InvalidUsage when the agent is `inferenceOnly` with `sessionScope: 'shared'` and `options.conversationId`
+	 *   isn't 1 to 256 characters of `[a-z0-9_-]`: that mode uses the conversationId itself as the session id.
+	 *   Checked before anything is dispatched.
 	 */
 	async stream(message: string, options?: StreamOptions<TContext>): Promise<AgentStreamResult> {
 		const conversationId = options?.conversationId;
 		const channelId = options?.channelId || conversationId || crypto.randomUUID();
 		if (!options?.userId && !this.config.inferenceOnly) throw blocksAgentError(AgentErrors.PersistenceRequired, 'userId is required when persistence is enabled. Pass it via options.userId.');
 		this.assertUserIdForUserScope(options?.userId, 'stream');
+		// sessionScope: 'shared' uses the caller's conversationId as the session id as it is.
+		if (conversationId && this.config.inferenceOnly && !this.scopesSessionsToUser) validateSharedSessionId(conversationId, 'stream');
 		const userId = options?.userId ?? 'anonymous';
 		const rtChannel = this.chunksChannel(channelId, userId);
 		if (conversationId) await this.assertOwnsConversation(conversationId, userId);

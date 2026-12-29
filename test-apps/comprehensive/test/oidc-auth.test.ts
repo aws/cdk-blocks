@@ -344,6 +344,23 @@ export function oidcAuthTests(getApi: () => typeof apiType) {
         });
       });
 
+      test("onSignIn gets the provider's tokens only from a provider with exposeProviderTokens", async () => {
+        const baseUrl = getBaseUrl();
+        const api = getApi();
+
+        const exposed = await signInVia(baseUrl, 'signin', 'corporate', 'oidcRequireAuth');
+        const exposedRecord = await pollOidcSignIn(api, exposed.userId);
+        assert.deepStrictEqual(exposedRecord.providerTokens, { refreshToken: true, accessToken: true });
+
+        const plain = await signInVia(baseUrl, 'signin', 'google', 'oidcRequireAuth');
+        const plainRecord = await pollOidcSignIn(api, plain.userId);
+        assert.strictEqual(plainRecord.providerTokens, null, 'google does not set exposeProviderTokens');
+
+        for (const cookies of [exposed.sessionCookies, plain.sessionCookies]) {
+          await fetch(`${baseUrl}/cdk-blocks/auth/signout`, { method: 'POST', headers: { cookie: cookies.join('; ') } });
+        }
+      });
+
       // ── Sign-in read-back durability (regression, #284) ──────────────────
       //
       // The record used to live in a module-level variable, so only the Lambda
@@ -1184,35 +1201,6 @@ export function oidcAuthTests(getApi: () => typeof apiType) {
         const relayUrl = new URL(cbResp.headers.get('location')!);
         // State param is the full envelope — SDK decodes it to get appState.
         assert.strictEqual(relayUrl.searchParams.get('state'), params.state);
-      });
-
-      test('wire-shape assertion: redirect_uri sent to IdP is the backend HTTPS URL, never relayTo', async () => {
-        const baseUrl = getBaseUrl();
-        const csrf = generateCsrf();
-        const { challenge } = await generatePkce();
-
-        const paramsResp = await fetch(`${baseUrl}/cdk-blocks/auth/relay/authorize-params/google-relay`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ csrf, relayTo: 'testapp://auth' }),
-        });
-        const params = await paramsResp.json() as any;
-
-        // The authorize URL the SDK builds must have redirect_uri = backend callback.
-        const callbackUrl = `${baseUrl}/cdk-blocks/auth/relay/callback`;
-        const authorizeUrl = new URL(params.authorizeUrl);
-        authorizeUrl.searchParams.set('redirect_uri', callbackUrl);
-
-        // Verify the redirect_uri is the backend URL, not the relay target.
-        assert.strictEqual(
-          authorizeUrl.searchParams.get('redirect_uri'),
-          callbackUrl,
-          'redirect_uri must be the backend callback URL, not the relay target',
-        );
-        assert.ok(
-          !authorizeUrl.searchParams.get('redirect_uri')!.includes('testapp://'),
-          'redirect_uri must never be the custom scheme',
-        );
       });
 
       // --- Negative tests: authorize-params ---
