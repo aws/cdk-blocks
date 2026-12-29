@@ -89,7 +89,7 @@ The S3 bucket name is derived from the scope chain: the FileBucket id joined to 
 | Option | Type | Description |
 |--------|------|-------------|
 | `contentType` | `string` | MIME type (e.g., `image/png`). Default: `application/octet-stream`. Must be in `allowedContentTypes` when the bucket sets it. |
-| `metadata` | `Record<string, string>` | Custom metadata key-value pairs, set when the object is written. It can't be edited in place: each `put()` replaces it, so a `put()` without `metadata` leaves none. See [Changing Metadata](#changing-metadata). S3 stores the keys in lowercase and the local mock keeps the case you wrote, so use lowercase keys. |
+| `metadata` | `Record<string, string>` | Custom metadata key-value pairs, set when the object is written. It can't be edited in place: each `put()` replaces it, so a `put()` without `metadata` leaves none. See [Changing Metadata](#changing-metadata). S3 stores the keys in lowercase and the local mock keeps the case you wrote, so use lowercase keys. Keys and values together may be at most 2,048 bytes as sent to S3, keys must be HTTP header tokens (ASCII letters, digits, `-`, `_`, `.` and a few other symbols, with no spaces, `:` or `/`), and values may be any Unicode text without control characters (tab is allowed); otherwise `put()` throws `ValidationFailed`, locally and on AWS. A value that isn't printable US-ASCII is sent in the form S3 uses for such text, an RFC 2047 encoded word (base64, so about a third larger), and `get()` decodes it. Another S3 client reads the encoded word. |
 | `cacheControl` | `string` | Cache-Control header value. |
 
 ### Presigned URL options

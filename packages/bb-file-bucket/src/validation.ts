@@ -1,6 +1,7 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { encodeMetadataValue } from './metadata.js';
 import type { CorsRule, FileBucketOptions } from './types.js';
 import { validateUploadConstraintOptions } from './upload-constraints.js';
 import { validationFailed } from './validation-error.js';
@@ -209,6 +210,64 @@ export function assertValidPrefix(prefix: string | undefined): void {
 		throw validationFailed('Invalid prefix: must be a string');
 	}
 	assertKeyShape(prefix, 'prefix', true);
+}
+
+/**
+ * S3's limit on user-defined metadata, in bytes: the sum of the byte lengths of
+ * every key and value, here with each value as it is sent (`encodeMetadataValue`).
+ */
+export const MAX_USER_METADATA_BYTES = 2048;
+
+/** An HTTP header token character (RFC 7230 `tchar`). */
+const HEADER_TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+
+/** A control character other than tab (C0, DEL, C1), or half of a surrogate pair, which UTF-8 can't encode. */
+// biome-ignore lint/suspicious/noControlCharactersInRegex: matching control characters is the point.
+const UNSENDABLE_VALUE = /[\x00-\x08\x0a-\x1f\x7f-\x9f]|\p{Surrogate}/u;
+
+/**
+ * Validate `put({ metadata })` against the rules S3 and its HTTP transport
+ * apply, so metadata rejected on AWS is rejected identically in local dev.
+ *
+ * S3 sends each entry as an `x-amz-meta-{key}: {value}` request header, so:
+ * - `undefined` and `{}` are accepted (no metadata);
+ * - every key must be a non-empty HTTP header token (RFC 7230 `tchar`): a
+ *   space, `:`, `/`, a quote, a non-ASCII character and the like can't appear
+ *   in a header name;
+ * - every value must be a string without control characters other than tab. S3
+ *   doesn't return a value with unprintable characters. Other Unicode text is
+ *   fine: it is sent as an RFC 2047 encoded word (`metadata.ts`);
+ * - the keys and values together may be at most {@link MAX_USER_METADATA_BYTES}
+ *   bytes, S3's user-defined metadata limit (`MetadataTooLarge`), without the
+ *   `x-amz-meta-` prefix. Values count in the form they are sent in, which is
+ *   never shorter than their UTF-8 bytes, so the check holds whichever S3 counts.
+ *
+ * Runs in both the mock and the AWS runtime before anything is written or sent.
+ * Error messages are static and never include a key or value.
+ *
+ * @param metadata - The user metadata passed to `put()`.
+ * @throws {Error} With name `ValidationFailed` (an `ApiError` with status 400) if the metadata violates any rule.
+ */
+export function assertValidMetadata(metadata: Record<string, string> | undefined): void {
+	if (metadata === undefined) return;
+	if (typeof metadata !== 'object' || metadata === null || Array.isArray(metadata)) {
+		throw validationFailed('Invalid metadata: must be an object of string values');
+	}
+	let bytes = 0;
+	for (const [key, value] of Object.entries(metadata)) {
+		if (!HEADER_TOKEN.test(key)) {
+			throw validationFailed('Invalid metadata key: must be a non-empty HTTP header token');
+		}
+		if (typeof value !== 'string' || UNSENDABLE_VALUE.test(value)) {
+			throw validationFailed('Invalid metadata value: must be a string without control characters');
+		}
+		bytes += UTF8.encode(key).length + UTF8.encode(encodeMetadataValue(value)).length;
+	}
+	if (bytes > MAX_USER_METADATA_BYTES) {
+		throw validationFailed(
+			`Invalid metadata: larger than ${MAX_USER_METADATA_BYTES} bytes (keys and values combined, as sent to S3)`,
+		);
+	}
 }
 
 /**

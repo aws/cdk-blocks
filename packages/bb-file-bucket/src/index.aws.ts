@@ -24,7 +24,8 @@ import type {
 } from './types.js';
 import { Logger } from '@aws-cdk-blocks/bb-logger';
 import type { ChildLogger } from '@aws-cdk-blocks/bb-logger';
-import { VERSION_NOT_FOUND_MESSAGE, assertValidKey, assertValidPrefix, presignedUploadUnsupportedMessage } from './validation.js';
+import { VERSION_NOT_FOUND_MESSAGE, assertValidKey, assertValidMetadata, assertValidPrefix, presignedUploadUnsupportedMessage } from './validation.js';
+import { decodeMetadata, encodeMetadata } from './metadata.js';
 import {
 	resolvePresignedUpload, resolvePutUpload, uploadConstraintsFrom, validateUploadConstraintOptions,
 } from './upload-constraints.js';
@@ -99,6 +100,7 @@ export class FileBucket<O extends FileBucketOptions = FileBucketOptions> extends
 
 	async put(path: string, body: Buffer | string, options?: PutOptions): Promise<void> {
 		assertValidKey(path);
+		assertValidMetadata(options?.metadata);
 		const buf = typeof body === 'string' ? Buffer.from(body) : body;
 		// Resolve the stored content type (default application/octet-stream, as
 		// the mock stores) and enforce allowedContentTypes / maxUploadBytes.
@@ -108,7 +110,7 @@ export class FileBucket<O extends FileBucketOptions = FileBucketOptions> extends
 			Key: path,
 			Body: buf,
 			ContentType: contentType,
-			Metadata: options?.metadata,
+			Metadata: options?.metadata && encodeMetadata(options.metadata),
 			CacheControl: options?.cacheControl,
 		}));
 	}
@@ -125,7 +127,7 @@ export class FileBucket<O extends FileBucketOptions = FileBucketOptions> extends
 			return {
 				body: Buffer.from(bytes),
 				contentType: result.ContentType ?? 'application/octet-stream',
-				metadata: result.Metadata ?? {},
+				metadata: decodeMetadata(result.Metadata ?? {}),
 				size: result.ContentLength ?? bytes.length,
 			};
 		} catch (e: unknown) {

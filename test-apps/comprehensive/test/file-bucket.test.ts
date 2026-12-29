@@ -19,6 +19,14 @@ export function fileBucketTests(getApi: () => typeof apiType) {
       assert.strictEqual(file.size, 11);
     });
 
+    test('FileBucket - Unicode metadata reads back unchanged', async () => {
+      const api = getApi();
+      // The long value is close to the 2 KB limit once encoded.
+      const metadata = { accent: 'é', cjk: '日本 語', emoji: '\u{1F600}', plain: 'plain', long: '日'.repeat(440) };
+      await api.filePut('test/unicode-metadata.txt', 'x', 'text/plain', metadata);
+      assert.deepStrictEqual((await api.fileGet('test/unicode-metadata.txt'))?.metadata, metadata);
+    });
+
     test('FileBucket - get non-existent returns null', async () => {
       const api = getApi();
       const file = await api.fileGet('test/nonexistent.txt');

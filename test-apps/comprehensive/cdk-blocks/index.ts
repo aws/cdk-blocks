@@ -2992,8 +2992,8 @@ export const api = new ApiNamespace(scope, 'api', (context) => ({
   // FileBucket Tests
   // ------------------------------------------------------------------------
 
-  async filePut(path: string, content: string, contentType?: string) {
-    await bucket.put(path, content, contentType ? { contentType } : undefined);
+  async filePut(path: string, content: string, contentType?: string, metadata?: Record<string, string>) {
+    await bucket.put(path, content, { ...(contentType && { contentType }), ...(metadata && { metadata }) });
     return { success: true };
   },
 

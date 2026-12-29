@@ -18,8 +18,9 @@ import { mintFileToken, LOCAL_FILE_SECRET } from './tokens.js';
 import { validatePresignedUrlExpiry } from './presigned-url.js';
 import { deriveBucketName, validateBucketName } from './bucket-name.js';
 import {
-	validateFileBucketOptions, assertValidKey, assertValidPrefix, presignedUploadUnsupportedMessage, VERSION_NOT_FOUND_MESSAGE,
+	validateFileBucketOptions, assertValidKey, assertValidMetadata, assertValidPrefix, presignedUploadUnsupportedMessage, VERSION_NOT_FOUND_MESSAGE,
 } from './validation.js';
+import { decodeMetadata, encodeMetadata } from './metadata.js';
 import {
 	resolvePresignedUpload, resolvePutUpload, uploadConstraintsFrom, validateUploadConstraintOptions,
 } from './upload-constraints.js';
@@ -149,8 +150,10 @@ export class FileBucket<O extends FileBucketOptions = FileBucketOptions> extends
 	 * @param path - The object key (e.g., `uploads/photo.jpg`).
 	 * @param body - The file content.
 	 * @param options - Optional metadata and content settings.
-	 * @throws `ValidationFailed` for an invalid key, a content type not in
-	 *   `allowedContentTypes`, or a body larger than `maxUploadBytes`.
+	 * @throws `ValidationFailed` for an invalid key, invalid metadata (over 2 KB
+	 *   of keys and values, a key that isn't an HTTP header token, or a value that
+	 *   holds a control character), a content type not in `allowedContentTypes`, or
+	 *   a body larger than `maxUploadBytes`.
 	 *
 	 * @example
 	 * ```typescript
@@ -161,13 +164,15 @@ export class FileBucket<O extends FileBucketOptions = FileBucketOptions> extends
 	 */
 	async put(path: string, body: Buffer | string, options?: PutOptions): Promise<void> {
 		this.validateKey(path);
+		assertValidMetadata(options?.metadata);
 		const buf = typeof body === 'string' ? Buffer.from(body) : body;
 		// Same resolution and checks as the AWS runtime (upload-constraints.ts),
 		// before anything touches disk.
 		const contentType = resolvePutUpload(this.uploadConstraints, options?.contentType, buf.length);
 		this.writeObject(path, buf, {
 			contentType,
-			metadata: options?.metadata ?? {},
+			// What get() returns on AWS after the trip through S3's headers.
+			metadata: decodeMetadata(encodeMetadata(options?.metadata ?? {})),
 			cacheControl: options?.cacheControl,
 		});
 	}
