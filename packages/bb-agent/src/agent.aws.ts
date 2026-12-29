@@ -6,7 +6,7 @@ import { getConfig, getSdkIdentifiers, installClientUserAgent } from '@aws-cdk-b
 import type { ScopeParent } from '@aws-cdk-blocks/core';
 import type { FileBucket } from '@aws-cdk-blocks/bb-file-bucket';
 import type { ChildLogger } from '@aws-cdk-blocks/bb-logger';
-import { BedrockAgentCoreClient, InvokeAgentRuntimeCommand } from '@aws-sdk/client-bedrock-agentcore';
+import { BedrockAgentCoreClient, InvokeAgentRuntimeCommand, StopRuntimeSessionCommand } from '@aws-sdk/client-bedrock-agentcore';
 import type { SnapshotStorage } from '@strands-agents/sdk';
 import { S3Storage } from '@strands-agents/sdk/session/s3-storage';
 import type { S3StorageConfig } from '@strands-agents/sdk/session/s3-storage';
@@ -92,6 +92,17 @@ export class Agent<TContext = DefaultToolContext> extends AgentBase<TContext> {
 		super(scope, id, config, config.model?.deployed ?? BedrockModels.BALANCED, createDeployedSnapshotStorage);
 	}
 
+	/** The AgentCore client, created on first use and shared by every runtime call. */
+	private get agentCore(): BedrockAgentCoreClient {
+		if (!this._agentCore) {
+			this._agentCore = new BedrockAgentCoreClient({
+				customUserAgent: this.buildUserAgentChain(),
+			});
+			installClientUserAgent(this._agentCore);
+		}
+		return this._agentCore;
+	}
+
 	/**
 	 * Run the turn on the AgentCore Runtime that hosts this agent's loop.
 	 *
@@ -113,12 +124,6 @@ export class Agent<TContext = DefaultToolContext> extends AgentBase<TContext> {
 				`AgentCore Runtime ARN not found (config key ${runtimeArnKey}). Ensure the app build produced the AgentCore asset and the stack deployed the Runtime.`,
 			);
 		}
-		if (!this._agentCore) {
-			this._agentCore = new BedrockAgentCoreClient({
-				customUserAgent: this.buildUserAgentChain(),
-			});
-			installClientUserAgent(this._agentCore);
-		}
 		const body = {
 			prompt: payload.message,
 			channelId: payload.channelId,
@@ -128,7 +133,7 @@ export class Agent<TContext = DefaultToolContext> extends AgentBase<TContext> {
 			context: payload.context,
 			dispatchId: payload.dispatchId,
 		};
-		await this._agentCore.send(
+		await this.agentCore.send(
 			new InvokeAgentRuntimeCommand({
 				agentRuntimeArn: runtimeArn,
 				runtimeSessionId: runtimeSessionIdFor(payload, payload.conversationId ? this.sessionIdFor(payload.conversationId, payload.userId) : undefined),
@@ -137,5 +142,29 @@ export class Agent<TContext = DefaultToolContext> extends AgentBase<TContext> {
 				payload: new TextEncoder().encode(JSON.stringify(body)),
 			}),
 		);
+	}
+
+	/**
+	 * End a conversation's AgentCore Runtime session, so its microVM stops now instead of at the
+	 * idle timeout. The `runtimeSessionId` is derived exactly as {@link dispatchTurn} derives it
+	 * for the conversation's turns. A session that is already gone (`ResourceNotFoundException`)
+	 * counts as stopped. Without a runtime ARN no turn can have run, so there is nothing to stop.
+	 *
+	 * @internal Internal compute seam; not customer API.
+	 */
+	protected override async stopRuntimeSession(sessionId: string): Promise<void> {
+		const runtimeArn = await getConfig(`BB_AGENT_${this.fullId}_RUNTIME_ARN`);
+		if (!runtimeArn) return;
+		try {
+			await this.agentCore.send(
+				new StopRuntimeSessionCommand({
+					agentRuntimeArn: runtimeArn,
+					runtimeSessionId: toRuntimeSessionId(sessionId),
+				}),
+			);
+		} catch (err) {
+			if (err instanceof Error && err.name === 'ResourceNotFoundException') return;
+			throw err;
+		}
 	}
 }

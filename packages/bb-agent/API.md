@@ -17,6 +17,8 @@ export class Agent<TContext = DefaultToolContext> extends AgentBase<TContext> {
     constructor(scope: ScopeParent, id: string, config: AgentConfig<TContext>);
     // @internal
     protected dispatchTurn(payload: AgentTurnPayload<TContext>): Promise<void>;
+    // @internal
+    protected stopRuntimeSession(sessionId: string): Promise<void>;
 }
 
 // @public
@@ -54,6 +56,8 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
     }): Promise<void>;
     // @internal
     protected sessionIdFor(conversationId: string, userId: string): string;
+    // @internal
+    protected stopRuntimeSession(_sessionId: string): Promise<void>;
     stream(message: string, options?: StreamOptions<TContext>): Promise<AgentStreamResult>;
 }
 

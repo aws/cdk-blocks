@@ -508,6 +508,17 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 	}
 
 	/**
+	 * End the compute session a conversation's turns run in. `sessionId` is the conversation's
+	 * Strands session id (see {@link sessionIdFor}).
+	 *
+	 * Base (local/mock): a no-op, since the loop runs in-process and there is no microVM to stop.
+	 * The deployed (AWS) subclass overrides this to call `StopRuntimeSession` on the AgentCore Runtime.
+	 *
+	 * @internal Internal compute seam (overridden by the AWS subclass); not customer API.
+	 */
+	protected async stopRuntimeSession(_sessionId: string): Promise<void> {}
+
+	/**
 	 * Executes the Strands agent, publishes chunks to Realtime, persists messages to DynamoDB.
 	 *
 	 * Called by {@link invokeTurn} (wherever the loop runs — locally in-process, or inside the
@@ -1419,7 +1430,14 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 		return result.reverse();
 	}
 
-	/** Delete a conversation and its agent state. */
+	/**
+	 * Delete a conversation and its agent state.
+	 *
+	 * On AWS this also ends the conversation's AgentCore Runtime session, so its microVM stops
+	 * at once instead of waiting for the idle timeout. A turn still running in it ends without a
+	 * final chunk, so a pending `complete()` on that turn does not settle. The stop is best-effort:
+	 * if it fails, the failure is logged and the delete still succeeds.
+	 */
 	async deleteConversation(id: string, userId: string): Promise<void> {
 		if (!this.messages || !this.conversations) throw blocksAgentError(AgentErrors.PersistenceRequired, 'deleteConversation() requires persistence. Set inferenceOnly: false (default).');
 		// Verify ownership before any destructive work: deleting messages and session
@@ -1429,6 +1447,14 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 		if (!(await this.ownsConversation(id, userId))) return;
 		// Delete conversation record first — if it fails mid-way, orphaned messages are invisible (better than broken conversation with missing messages)
 		await this.conversations.delete({ userId, conversationId: id });
+		// End the runtime session too (a no-op locally). Before the messages go, so a turn
+		// still running in it can't write new ones afterwards. Best-effort: a failure here must not
+		// keep the data from being deleted.
+		try {
+			await this.stopRuntimeSession(this.sessionIdFor(id, userId));
+		} catch (err) {
+			this.log.warn('Failed to stop the runtime session of a deleted conversation', { conversationId: id, error: err instanceof Error ? err.message : String(err) });
+		}
 		// Delete all messages in batch
 		const toDelete: { conversationId: string; messageId: string }[] = [];
 		for await (const { key } of this.messages.query({ where: { conversationId: { equals: id } } })) {

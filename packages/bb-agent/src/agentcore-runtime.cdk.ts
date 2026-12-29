@@ -128,12 +128,13 @@ export class AgentCoreRuntime extends Scope {
 				}),
 			);
 			// Let the app's RPC handler (also the shared role) invoke the runtimes — stream()/resume()
-			// call InvokeAgentRuntime. Scope to a wildcard runtime ARN rather than a specific runtime's
+			// call InvokeAgentRuntime, and deleteConversation() calls StopRuntimeSession. Scope to a
+			// wildcard runtime ARN rather than a specific runtime's
 			// ARN: the runtime uses this same shared role as its executionRole, so referencing its ARN
 			// here would create a Role→Runtime→Role dependency cycle. (Same wildcard style as Bedrock.)
 			role.addToPrincipalPolicy(
 				new PolicyStatement({
-					actions: ['bedrock-agentcore:InvokeAgentRuntime'],
+					actions: ['bedrock-agentcore:InvokeAgentRuntime', 'bedrock-agentcore:StopRuntimeSession'],
 					resources: [
 						`arn:${stack.partition}:bedrock-agentcore:${stack.region}:${stack.account}:runtime/*`,
 						`arn:${stack.partition}:bedrock-agentcore:${stack.region}:${stack.account}:runtime/*/*`,

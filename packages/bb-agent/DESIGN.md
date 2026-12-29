@@ -182,7 +182,12 @@ The CDK class provisions:
     policy). Added here — not in core — so a Realtime-only app never trusts AgentCore.
   - **Bedrock:** `InvokeModel` + `InvokeModelWithResponseStream` on all foundation models and inference profiles
 - **Handler grant:** the shared role is granted `bedrock-agentcore:InvokeAgentRuntime` (wildcard runtime
-  ARN, to avoid a role↔runtime dependency cycle) so the RPC handler can start the loop.
+  ARN, to avoid a role↔runtime dependency cycle) so the RPC handler can start the loop, and
+  `bedrock-agentcore:StopRuntimeSession` on the same resources, in the same statement, so
+  `deleteConversation()` can end the conversation's runtime session. That stop is best-effort: it runs
+  after the conversation record is deleted and before its messages are, so a turn still running can't
+  write new ones afterwards. It treats `ResourceNotFoundException` (a session that already
+  ended) as success, and logs any other failure at `warn` without failing the delete.
 
 The container gets four environment variables: `BB_AGENT_ID`, `BLOCKS_STACK_NAME`, and the config
 location `BLOCKS_CONFIG_BUCKET` / `BLOCKS_CONFIG_KEY`. `BB_AGENT_ID` + `BLOCKS_STACK_NAME` let the

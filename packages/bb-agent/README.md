@@ -46,7 +46,7 @@ const agent = new Agent(scope, id, config)
 | `createConversationId(userId)` | `Promise<string>` | Generate a new conversation ID (UUID). |
 | `getConversation(id, { userId, limit? })` | `Promise<Message[]>` | Get messages in a conversation, oldest first. `{ limit }` returns only the most recent N, still oldest first; a `limit` of 0 or less returns `[]`, and a `limit` that isn't an integer throws `AgentErrors.InvalidUsage`. Empty unless `userId` owns the conversation. |
 | `listConversations(userId)` | `Promise<Conversation[]>` | List the conversations a user owns, newest-updated first. |
-| `deleteConversation(id, userId)` | `Promise<void>` | Delete a conversation and its session data. The final chunk each of its turns recorded for `complete()` is not deleted: it expires on its own (see [Headless Usage](#headless-usage-no-ui)). |
+| `deleteConversation(id, userId)` | `Promise<void>` | Delete a conversation and its session data. On AWS it also ends the conversation's AgentCore Runtime session (best-effort), so a turn still running in it stops without a final chunk and a pending `complete()` on it does not settle. The final chunk each of its turns recorded for `complete()` is not deleted: it expires on its own (see [Headless Usage](#headless-usage-no-ui)). |
 | `getPendingInterrupts(conversationId, { userId })` | `Promise<Array<...>>` | Get unanswered interrupts (for reload support). Empty unless `userId` owns the conversation. |
 | `getChannel(channelId, { userId })` | `Promise<RealtimeChannel>` | Get a Realtime channel for subscribing to chunks. It carries only `userId`'s turns, and its token authorizes this channel only, not sub-channels under it. See [Authorization](#authorization). |
 
@@ -927,7 +927,7 @@ Like `createChat`, `useChat` is a factory, not a React hook (call it once), subs
 | `KVStore` × 2 | DynamoDB | Conversations table + messages table |
 | `Realtime` | API Gateway WebSocket | Streaming chunks to connected clients |
 
-The streaming loop itself runs on a **Bedrock AgentCore Runtime** (provisioned by `AgentCoreRuntime` — not a composed BB). It's invoked via `InvokeAgentRuntime`, runs the loop for the length of the session (up to 8h), and publishes chunks over the Realtime BB above.
+The streaming loop itself runs on a **Bedrock AgentCore Runtime** (provisioned by `AgentCoreRuntime` — not a composed BB). It's invoked via `InvokeAgentRuntime`, runs the loop for the length of the session (up to 8h), and publishes chunks over the Realtime BB above. `deleteConversation()` ends the conversation's runtime session with `StopRuntimeSession`, so its microVM stops at once instead of waiting for the idle timeout.
 
 When `inferenceOnly: true`, the two `KVStore`s are skipped (no conversation persistence).
 

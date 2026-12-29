@@ -7206,3 +7206,105 @@ describe('AgentCore: a turn without a conversation never runs in another session
 		assert.strictEqual(turns[0].dispatchId, bodies[0].dispatchId);
 	});
 });
+
+// ── deleteConversation ends the AgentCore runtime session ────────────────────
+
+describe('deleteConversation and the AgentCore runtime session', () => {
+	const runtimeArn = 'arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/test-runtime';
+	type SentCommand = { name: string; input: { agentRuntimeArn?: string; runtimeSessionId?: string } };
+
+	/**
+	 * The deployed class with the AgentCore client replaced: InvokeAgentRuntime is recorded and the
+	 * turn then runs in-process (so it persists messages as it would on AWS), and StopRuntimeSession
+	 * is recorded and answered by `onStop`.
+	 */
+	function deployedAgent(scopeName: string, onStop: () => Promise<object> = async () => ({})) {
+		const warnings: Array<{ message: string; fields: Record<string, unknown> }> = [];
+		// Test plumbing: only `warn` is exercised; the rest of ChildLogger is stubbed.
+		const logger = { info: () => {}, warn: (message: string, fields: Record<string, unknown>) => { warnings.push({ message, fields }); }, error: () => {}, debug: () => {}, child: () => logger } as unknown as ChildLogger;
+		class InProcessDeployedAgent extends AwsAgent {
+			protected override async dispatchTurn(payload: AgentTurnPayload): Promise<void> {
+				await super.dispatchTurn(payload);
+				await this.invokeTurn(payload);
+			}
+		}
+		const agent = new InProcessDeployedAgent(new Scope(scopeName), 'dcs', { systemPrompt: 'test', logger, model: { deployed: { provider: 'canned' } } });
+		// Test plumbing: the deployed snapshot store is S3; keep the snapshots in the mock session bucket instead.
+		const storage = agent as unknown as { sessionBucket: FileBucket; snapshotStorage: FileBucketSnapshotStorage };
+		storage.snapshotStorage = new FileBucketSnapshotStorage(storage.sessionBucket);
+		const sent: SentCommand[] = [];
+		// Test plumbing: replace the AgentCore client so no request leaves the process.
+		const internals = agent as unknown as { _agentCore: { send(command: { constructor: { name: string }; input: SentCommand['input'] }): Promise<object> } };
+		internals._agentCore = {
+			send: async (command) => {
+				sent.push({ name: command.constructor.name, input: command.input });
+				return command.constructor.name === 'StopRuntimeSessionCommand' ? onStop() : {};
+			},
+		};
+		const arnKey = `BB_AGENT_${agent.fullId}_RUNTIME_ARN`;
+		process.env[arnKey] = runtimeArn;
+		return { agent, sent, warnings, cleanup: () => { delete process.env[arnKey]; } };
+	}
+
+	test('deleteConversation stops the AgentCore runtime session on AWS', async () => {
+		const { agent, sent, cleanup } = deployedAgent('test-del-stop');
+		try {
+			const conv = await agent.createConversationId('owner-1');
+			await (await agent.stream('hello', { conversationId: conv, userId: 'owner-1' })).complete();
+			await agent.deleteConversation(conv, 'owner-1');
+		} finally {
+			cleanup();
+		}
+		const invoke = sent.find(c => c.name === 'InvokeAgentRuntimeCommand');
+		const stops = sent.filter(c => c.name === 'StopRuntimeSessionCommand');
+		assert.ok(invoke, 'the turn invoked the runtime');
+		assert.strictEqual(stops.length, 1, 'one StopRuntimeSession call');
+		assert.strictEqual(stops[0].input.agentRuntimeArn, runtimeArn);
+		assert.strictEqual(stops[0].input.runtimeSessionId, invoke.input.runtimeSessionId, 'the session the turns ran in is the one stopped');
+	});
+
+	test('deleteConversation succeeds when StopRuntimeSession fails', async () => {
+		const { agent, sent, warnings, cleanup } = deployedAgent('test-del-stop-fails', async () => {
+			throw Object.assign(new Error('the runtime is unavailable'), { name: 'ServiceUnavailableException' });
+		});
+		const conv = await agent.createConversationId('owner-1');
+		try {
+			await (await agent.stream('hello', { conversationId: conv, userId: 'owner-1' })).complete();
+			assert.ok((await agent.getConversation(conv, { userId: 'owner-1' })).length > 0);
+			await agent.deleteConversation(conv, 'owner-1');
+		} finally {
+			cleanup();
+		}
+		assert.strictEqual(sent.filter(c => c.name === 'StopRuntimeSessionCommand').length, 1);
+		assert.deepStrictEqual(await agent.getConversation(conv, { userId: 'owner-1' }), [], 'the messages are still deleted');
+		const listed = (await agent.listConversations('owner-1')).map(c => c.conversationId);
+		assert.ok(!listed.includes(conv), 'the conversation record is still deleted');
+		assert.strictEqual(warnings.length, 1, 'the failed stop is logged');
+		assert.match(String(warnings[0].fields.error), /the runtime is unavailable/);
+	});
+
+	test('deleteConversation treats a session that is already gone as stopped', async () => {
+		const { agent, warnings, cleanup } = deployedAgent('test-del-stop-gone', async () => {
+			throw Object.assign(new Error('session not found'), { name: 'ResourceNotFoundException' });
+		});
+		try {
+			const conv = await agent.createConversationId('owner-1');
+			await agent.deleteConversation(conv, 'owner-1');
+		} finally {
+			cleanup();
+		}
+		assert.deepStrictEqual(warnings, []);
+	});
+
+	test('deleteConversation by a non-owner does not stop the session', async () => {
+		const { agent, sent, cleanup } = deployedAgent('test-del-stop-nonowner');
+		try {
+			const conv = await agent.createConversationId('owner-1');
+			await (await agent.stream('hello', { conversationId: conv, userId: 'owner-1' })).complete();
+			await agent.deleteConversation(conv, 'other-user');
+		} finally {
+			cleanup();
+		}
+		assert.deepStrictEqual(sent.filter(c => c.name === 'StopRuntimeSessionCommand'), []);
+	});
+});

@@ -107,6 +107,8 @@ test('CDK: the loop runs as the shared execution role, which carries everything 
 	assert.ok(json.includes('s3:GetObject'), 'session-bucket access (via FileBucket)');
 	// The RPC handler (also the shared role) can start the loop.
 	assert.ok(json.includes('bedrock-agentcore:InvokeAgentRuntime'), 'InvokeAgentRuntime');
+	// deleteConversation() ends the conversation's runtime session, granted once on the same statement.
+	assert.strictEqual(json.split('bedrock-agentcore:StopRuntimeSession').length - 1, 1, 'StopRuntimeSession granted once');
 	// The runtime runs AS the shared BlocksRole — not a bespoke per-runtime role. Its RoleArn
 	// should reference BlocksRole, and there should be no `RuntimeRole` construct anywhere.
 	const runtime = Object.values(template.findResources('AWS::BedrockAgentCore::Runtime'))[0] as { Properties?: Record<string, unknown> };
