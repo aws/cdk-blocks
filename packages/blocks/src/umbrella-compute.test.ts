@@ -1401,6 +1401,26 @@ describe('CloudFormation handles the Lambda permissions of one function one at a
 		assert.deepStrictEqual(functions.map((fn) => fn.permissions.length).sort((a, b) => a - b), [1, 3]);
 	});
 
+	test('gives the same order on an aws-cdk-lib that has no addResourceDependency', () => {
+		const [current, old] = [0, 1].map(() => {
+			const stack = new cdk.Stack(new cdk.App(), 'PermissionOrderOldCdk');
+			addHosting(stack, {});
+			return stack;
+		});
+		const expected = Template.fromStack(current).findResources('AWS::Lambda::Permission');
+		const prototype: Partial<cdk.CfnResource> = cdk.CfnResource.prototype;
+		const { addDependency, addResourceDependency } = prototype;
+		// Before 2.262.0 this method was called `addDependency`. Only synthesis runs
+		// without it: CDK's own constructs call it while they are created.
+		prototype.addDependency = addResourceDependency;
+		delete prototype.addResourceDependency;
+		try {
+			assert.deepStrictEqual(Template.fromStack(old).findResources('AWS::Lambda::Permission'), expected);
+		} finally {
+			Object.assign(prototype, { addDependency, addResourceDependency });
+		}
+	});
+
 	test('an embedded backend keeps the order the app already set, and leaves other functions alone', async () => {
 		const parent = new cdk.Stack(new cdk.App(), 'PermissionOrderParent');
 		const backend = await BlocksBackend.create(parent, 'Blocks', {

@@ -78,7 +78,11 @@ function orderStackPermissions(stack: cdk.Stack, isCovered: (node: IConstruct) =
 		);
 		permissions.sort((a, b) => reached.get(a)! - reached.get(b)!);
 		for (let i = 1; i < permissions.length; i++) {
-			resources.get(permissions[i])!.addResourceDependency(resources.get(permissions[i - 1])!);
+			const permission = resources.get(permissions[i])!;
+			const previous = resources.get(permissions[i - 1])!;
+			// aws-cdk-lib before 2.262.0 has only `addDependency`, which later versions deprecate.
+			if (typeof permission.addResourceDependency === 'function') permission.addResourceDependency(previous);
+			else permission.addDependency(previous);
 			dependenciesOf(permissions[i]).add(permissions[i - 1]);
 		}
 	}
