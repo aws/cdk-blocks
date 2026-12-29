@@ -492,6 +492,13 @@ export type Redirect = {
   source: string;
   destination: string;
   statusCode: 301 | 302 | 307 | 308;
+  /**
+   * Send `destination` as written, without the query string of the request. By
+   * default the query is added to the destination, and the request's value wins
+   * for a key both have.
+   * @default false
+   */
+  dropQuery?: boolean;
 };
 
 export type Rewrite = {

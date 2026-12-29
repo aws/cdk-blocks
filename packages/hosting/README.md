@@ -56,6 +56,8 @@ router: the server answers it in `output: 'server'`, and Astro's generated
 redirect pages in `output: 'static'`. A rest-parameter redirect whose prefix
 also has pages or `public/` files of its own (`src/pages/blog/index.astro`) is
 left to Astro as well, since Astro serves those pages before the redirect.
+A redirect from this table drops the query string of the request, as Astro
+does; a `trailingSlash` redirect keeps it.
 
 ### Entry points
 
@@ -496,12 +498,19 @@ semantics, using the same matching code:
 - redirects: first match wins, a wildcard destination gets the matched tail
   (`/old/*` → `/new/*`), and the status is kept exactly (301, 302, 307, 308).
   A spliced target's leading slashes or backslashes collapse to one slash,
-  so `/old//evil.example` never becomes `Location: //evil.example`. Each
+  so `/old//evil.example` never becomes `Location: //evil.example`. The
+  query string of the request is kept: `/old?code=1` goes to `/new?code=1`,
+  before any `#`. When the destination has a query of its own the two are
+  merged, and for a key in both the request's value wins, as in Nitro. (A
+  Next.js redirect whose destination has a query is left to the Next.js
+  server, where the destination's value wins.) A redirect in `astro.config`
+  drops the query, as Astro does. Behind an ALB (the stacked door's router
+  too), a repeated query key keeps only its last value. Each
   redirect source routes to the asset proxy through an ALB listener rule,
   an HTTP API route or a REST resource. A Nuxt / Nitro `redirect` route
   rule sends what Nitro sends: `'/blog/**': { redirect: '/posts/**' }`
   redirects `/blog/a/b` to `/posts/a/b`, a destination without `/**` is
-  sent as written, and the status defaults to 307. A rule the door can't
+  sent as written plus the query, and the status defaults to 307. A rule the door can't
   reproduce (a destination ending in a single `*`) is left to the Nitro
   server;
 - header rules: every matching rule is added to a successful response, a

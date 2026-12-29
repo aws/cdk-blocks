@@ -94,6 +94,7 @@ export const buildHostingPlan = (input: BuildHostingPlanInput): HostingPlan => {
     // An absolute destination (`https://example.org/moved`) is another site's URL, not a path under ours.
     destination: ABSOLUTE_URL.test(r.destination) ? r.destination : prependBasePath(basePath, r.destination),
     statusCode: r.statusCode,
+    ...(r.dropQuery ? { dropQuery: true } : {}),
   }));
 
   const headers: HeaderRule[] = (manifest.headers ?? []).map((h) => ({

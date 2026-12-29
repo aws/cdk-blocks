@@ -82,6 +82,7 @@ import type { Construct } from 'constructs';
 import { ASSET_BEHAVIOR_OPTIONS, assetsS3Origin, cf, inlineFunction, trimSlashes } from './cf_helpers.js';
 import { customErrorResponses, withServerErrorsNotCached } from './error_responses.js';
 import { type DoorInput, type DoorUpstream, defineFrontDoor, type FrontDoorResult } from './front_door.js';
+import { CF_QUERY_STRING_JS } from './kvs_router.js';
 import { proxyRulesJs } from './proxy_rules.js';
 import { VIEWER_IP_JS } from './forwarded_headers.js';
 import { defaultSecurityHeadersPolicy } from './security_headers.js';
@@ -572,12 +573,13 @@ const staticRequestCode = (input: DoorInput): string => {
   const strip = app.basePath ?? app.assetPrefix ?? '';
   const spa = app.spaFallback && !origins.server;
   return `${proxyRulesJs({ redirects: app.redirects })}
+${CF_QUERY_STRING_JS}
 var STRIP_PREFIX = ${JSON.stringify(strip)};
 var SPA_FALLBACK = ${spa ? 'true' : 'false'};
 var BUILD_PREFIX = ${JSON.stringify(buildPrefix(input))};
 function handler(event) {
   var request = event.request;
-  var redirect = blocksRedirectResponse(request.uri);
+  var redirect = blocksRedirectResponse(request.uri, buildQueryString(request));
   if (redirect) return redirect;
   // The viewer's URI, for the header rules at viewer-response (see VIEWER_URI_HEADER).
   request.headers['x-blocks-viewer-uri'] = { value: request.uri };

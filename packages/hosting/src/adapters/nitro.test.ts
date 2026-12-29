@@ -1476,6 +1476,14 @@ void describe('nitroAdapter — routeRules redirect lift', () => {
     assert.deepStrictEqual(manifest.redirects, [{ source: '/old', destination: '/new/old', statusCode: 307 }]);
   });
 
+  void it("lets the request's value win over the destination's own query, as Nitro does", () => {
+    const manifest = build({ '/old': { redirect: '/new?a=fixed' } });
+    // The source is the repo's own generated proxy code, not external input.
+    const redirect = new Function(`${proxyRulesJs({ redirects: manifest.redirects ?? [] })}\nreturn blocksRedirect;`)();
+    assert.strictEqual(redirect('/old', '?a=viewer&b=1').location, '/new?a=viewer&b=1');
+    assert.strictEqual(redirect('/old', '?b=1').location, '/new?a=fixed&b=1');
+  });
+
   void it('leaves a redirect the edge table cannot express to the Nitro server', () => {
     // `/posts/*` is a literal destination in Nitro, but the doors would splice
     // into a trailing `*`; a `/**` destination under a non-`/**` wildcard

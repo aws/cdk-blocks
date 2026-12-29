@@ -27,7 +27,10 @@ import { type DoorInput, defineFrontDoor } from './front_door.js';
 import { HostingConstruct } from './hosting_construct.js';
 import { CF_MATCH_HELPERS, generateKvsRouterRequestCode, generateKvsRouterResponseCode, headerRowsJs, redirectRowsJs } from './kvs_router.js';
 
-type CfEvent = { request: { uri: string; headers: Record<string, unknown> }; response?: { headers: Record<string, { value: string }> } };
+type CfEvent = {
+  request: { uri: string; headers: Record<string, unknown>; querystring?: Record<string, { value: string }> };
+  response?: { headers: Record<string, { value: string }> };
+};
 type Handler = (event: CfEvent) => unknown;
 
 /** Load a generated CloudFront Function's `handler` (the code is plain JS 2.0). */
@@ -81,15 +84,29 @@ describe('cf.redirects', () => {
     assert.equal(go('/old/docs/a'), '/docs/a');
   });
 
+  it('keeps the query of the request, except on a `dropQuery` redirect', () => {
+    const stack = newStack();
+    cf.redirects(stack, [
+      { source: '/old', destination: '/new?lang=en#part', statusCode: 301 },
+      { source: '/drop', destination: '/new', statusCode: 301, dropQuery: true },
+    ]);
+    const handler = loadHandler(functionCode(stack));
+    const go = (uri: string) =>
+      (handler({ request: { uri, headers: {}, querystring: { code: { value: 'a%2Fb' } } } }) as { headers: { location: { value: string } } })
+        .headers.location.value;
+    assert.equal(go('/old'), '/new?lang=en&code=a%2Fb#part');
+    assert.equal(go('/drop'), '/new');
+  });
+
   it('ships the same matcher and redirect loop as the built-in CloudFront door', () => {
     const stack = newStack();
     cf.redirects(stack, [{ source: '/a', destination: '/b', statusCode: 301 }]);
     const code = functionCode(stack);
     assert.ok(code.includes(CF_MATCH_HELPERS));
     // The same loop (with the same-site guard on a spliced target) on every door.
-    assert.ok(code.includes(redirectRowsJs('REDIRECTS', '  ')));
+    assert.ok(code.includes(redirectRowsJs('REDIRECTS', '  ', 'buildQueryString(request)')));
     assert.ok(generateKvsRouterRequestCode().includes(CF_MATCH_HELPERS));
-    assert.ok(generateKvsRouterRequestCode().includes(redirectRowsJs('drows', '    ')));
+    assert.ok(generateKvsRouterRequestCode().includes(redirectRowsJs('drows', '    ', 'buildQueryString(request)')));
   });
 
   it('fails synth when the rules exceed the 10 KB CloudFront Function limit', () => {

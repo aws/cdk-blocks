@@ -154,6 +154,8 @@ export type DoorRedirect = {
   readonly source: string;
   readonly destination: string;
   readonly statusCode: 301 | 302 | 307 | 308;
+  /** Send the destination without the query string of the request (added by default). */
+  readonly dropQuery?: boolean;
 };
 
 /** A per-pattern response-header rule the app declared (basePath-resolved). */

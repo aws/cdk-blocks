@@ -29,7 +29,7 @@ import { HostingError } from '../hosting_error.js';
 import { VIEWER_IP_JS } from './forwarded_headers.js';
 import { buildHostingPlan } from '../plan/hosting-plan.js';
 import { toTerseRows } from '../plan/route-table.js';
-import type { HostingPlan } from '../plan/types.js';
+import type { HostingPlan, RedirectRule } from '../plan/types.js';
 import { SKEW_COOKIE, SKEW_COOKIE_HOST } from './skew_cookie.js';
 
 // The pure routing helpers moved to the service-agnostic plan layer (so every
@@ -190,7 +190,8 @@ const chunkRows = (rows: unknown[]): string[] => {
  *   - `meta`  : metadata blob (buildId, basePath, spaFallback, image prefix,
  *               origin ids, chunk counts).
  *   - `r{n}`  : route-table chunks — JSON `[[pattern, kind], ...]`.
- *   - `d{n}`  : redirect chunks    — JSON `[[source, dest, status], ...]`.
+ *   - `d{n}`  : redirect chunks    — JSON `[[source, dest, status], ...]`, with a
+ *               fourth element `1` on a `dropQuery` redirect.
  *   - `h{n}`  : header chunks      — JSON `[[pattern, {name:value}], ...]`.
  *
  * @param opts.maxChunksPerTable Override the per-table chunk budget (a
@@ -215,9 +216,7 @@ export const renderKvsEntries = (
   // basePath-resolved.
   const coalesced: [string, RouteKind][] = toTerseRows(routes.entries);
 
-  const redirectRows: [string, string, number][] = routes.redirects.map(
-    (r): [string, string, number] => [r.source, r.destination, r.statusCode],
-  );
+  const redirectRows = routes.redirects.map(redirectRow);
 
   const headerRows: [string, Record<string, string>][] = routes.headers.map(
     (h): [string, Record<string, string>] => [h.pattern, h.headers],
@@ -494,6 +493,56 @@ export const VIEWER_URI_JS = `var vu = request.uri.indexOf('/builds/') === 0 && 
   var uri = vu ? vu.value : request.uri;`;
 
 /**
+ * JS 2.0 source: `buildQueryString(request)` = the query string of a
+ * CloudFront Functions request, percent-encoded as the viewer sent it, with
+ * its `?` (`''` without a query).
+ *
+ * @internal Framework-only.
+ */
+export const CF_QUERY_STRING_JS = `function buildQueryString(request) {
+  return request.querystring && Object.keys(request.querystring).length > 0
+    ? '?' + Object.keys(request.querystring).map(function(k){ var v = request.querystring[k]; return v.multiValue ? v.multiValue.map(function(mv){ return k + '=' + mv.value; }).join('&') : k + '=' + v.value; }).join('&')
+    : '';
+}`;
+
+/**
+ * JS 2.0 source: `withQuery(dest, qs)` = a redirect destination with the query
+ * string of the request (`?a=1`, or empty) added, before any `#`. For a key in
+ * both only the request's values are kept, as in Nitro; keys are compared
+ * decoded. Needed by {@link redirectRowsJs}.
+ *
+ * @internal Framework-only.
+ */
+export const REDIRECT_QUERY_JS = `function queryKey(pair) {
+  var key = pair.split('=')[0];
+  try { return decodeURIComponent(key.replace(/\\+/g, ' ')); } catch (e) { return key; }
+}
+function withQuery(dest, qs) {
+  if (!qs) { return dest; }
+  var h = dest.indexOf('#'), hash = '';
+  if (h !== -1) { hash = dest.substring(h); dest = dest.substring(0, h); }
+  var q = dest.indexOf('?');
+  if (q === -1) { return dest + qs + hash; }
+  qs = qs.substring(1);
+  var keys = qs.split('&').map(queryKey);
+  var own = dest.substring(q + 1).split('&').filter(function(p){ return keys.indexOf(queryKey(p)) === -1; });
+  return dest.substring(0, q + 1) + own.concat(qs).join('&') + hash;
+}`;
+
+/**
+ * A redirect as the row {@link redirectRowsJs} reads: `[source, destination,
+ * status]`, plus `1` when the query string of the request is dropped.
+ *
+ * @internal Framework-only.
+ */
+export const redirectRow = (r: RedirectRule): (string | number)[] => [
+  r.source,
+  r.destination,
+  r.statusCode,
+  ...(r.dropQuery ? [1] : []),
+];
+
+/**
  * The first-match redirect over a `[[source, destination, status], …]` rows
  * array (JS 2.0 source): returns the redirect response from the enclosing
  * function. Shared by the edge router (per KVS chunk) and `cf.redirects`.
@@ -516,11 +565,16 @@ export const VIEWER_URI_JS = `var vu = request.uri.indexOf('/builds/') === 0 && 
  * is spliced as written. Every door emits the same rows code, so a
  * redirect gives the same `Location` on each.
  *
- * @param rows the JS expression holding the rows.
+ * The query string of the request is added to the destination
+ * ({@link REDIRECT_QUERY_JS}, which the enclosing source must include), unless
+ * the row drops it.
+ *
+ * @param rows the JS expression holding the rows ({@link redirectRow}).
  * @param indent the indentation of the emitted lines.
+ * @param query the JS expression for the query string of the request, with its `?`; evaluated only on a match.
  * @internal Framework-only.
  */
-export const redirectRowsJs = (rows: string, indent: string): string =>
+export const redirectRowsJs = (rows: string, indent: string, query: string): string =>
   [
     `for (var j = 0; j < ${rows}.length; j++) {`,
     `  var m = matchPattern(uri, ${rows}[j][0]);`,
@@ -531,6 +585,7 @@ export const redirectRowsJs = (rows: string, indent: string): string =>
     "      dest = dest.substring(0, dest.length - 1) + (m.tail || '');",
     "      if (!abs) { var t = dest.replace(/^[\\/\\\\\\s]+/, ''); if (t !== dest || /^[a-z][a-z0-9+.-]*:/i.test(t)) dest = '/' + t; }",
     '    }',
+    `    if (!${rows}[j][3]) dest = withQuery(dest, ${query});`,
     `    return { statusCode: ${rows}[j][2], statusDescription: 'Redirect', headers: { location: { value: dest } } };`,
     '  }',
     '}',
@@ -670,11 +725,8 @@ export const generateKvsRouterRequestCode = (
   } = {},
 ): string => `import cf from 'cloudfront';
 ${opts.imageAcceptKey ? "import crypto from 'crypto';\n" : ''}${SHARED_CF_HELPERS}
-function buildQueryString(request) {
-  return request.querystring && Object.keys(request.querystring).length > 0
-    ? '?' + Object.keys(request.querystring).map(function(k){ var v = request.querystring[k]; return v.multiValue ? v.multiValue.map(function(mv){ return k + '=' + mv.value; }).join('&') : k + '=' + v.value; }).join('&')
-    : '';
-}
+${CF_QUERY_STRING_JS}
+${REDIRECT_QUERY_JS}
 function stripCred(request, meta) {
   var ck = meta.ck; if (ck) for (var i = 0; i < ck.length; i++) delete request.cookies[ck[i]];
   var hh = meta.hh; if (hh) for (var j = 0; j < hh.length; j++) delete request.headers[hh[j]];
@@ -711,7 +763,7 @@ ${opts.imageAcceptKey ? `  delete request.headers['${IMAGE_ACCEPT_CACHE_KEY_HEAD
   // 1. redirects (chunked, first match wins)
   for (var di = 0; di < meta.dc; di++) {
     var drows = await getJson('d' + di, []);
-${redirectRowsJs('drows', '    ')}
+${redirectRowsJs('drows', '    ', 'buildQueryString(request)')}
   }
 
   var bp = meta.bp;

@@ -62,7 +62,15 @@ import type {
   DoorRedirect,
   DoorRoute,
 } from './front_door.js';
-import { CF_MATCH_HELPERS, headerRowsJs, redirectRowsJs, VIEWER_URI_JS } from './kvs_router.js';
+import {
+  CF_MATCH_HELPERS,
+  CF_QUERY_STRING_JS,
+  headerRowsJs,
+  REDIRECT_QUERY_JS,
+  redirectRow,
+  redirectRowsJs,
+  VIEWER_URI_JS,
+} from './kvs_router.js';
 
 // ── Wiring record ───────────────────────────────────────────────────────────
 
@@ -229,7 +237,8 @@ export interface CloudFrontHelpers {
   /**
    * The app's redirects (`app.redirects`, first match wins), as a viewer-request
    * CloudFront Function association — the same matching and wildcard splice as
-   * the built-in CloudFront door. Attach it to every behavior a redirect source
+   * the built-in CloudFront door, and the query string of the request kept the
+   * same way. Attach it to every behavior a redirect source
    * can reach (usually `defaultBehavior`). Records the redirects as wired.
    * Returns `[]` when the app has none, so it can be spread unconditionally.
    * A behavior takes ONE viewer-request function.
@@ -442,13 +451,15 @@ export const cf: CloudFrontHelpers = {
   redirects(scope, redirects) {
     markRule(redirects);
     if (redirects.length === 0) return [];
-    const rows = JSON.stringify(redirects.map((r) => [r.source, r.destination, r.statusCode]));
+    const rows = JSON.stringify(redirects.map(redirectRow));
     const code = `${CF_MATCH_HELPERS}
+${CF_QUERY_STRING_JS}
+${REDIRECT_QUERY_JS}
 var REDIRECTS = ${rows};
 function handler(event) {
   var request = event.request;
   var uri = request.uri;
-${redirectRowsJs('REDIRECTS', '  ')}
+${redirectRowsJs('REDIRECTS', '  ', 'buildQueryString(request)')}
   return request;
 }`;
     const fn = inlineFunction(scope, 'BlocksRedirects', 'redirects', code);

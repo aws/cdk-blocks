@@ -983,6 +983,9 @@ const loadAstroConfig = (projectDir: string): AstroConfigShape => {
  * redirect pages in static output). Every door then sees only patterns it
  * can express: exact paths and a trailing `/*`.
  *
+ * Every lifted redirect drops the query: Astro sends a configured destination
+ * without the request's query string.
+ *
  * Order: Astro matches a static route before a dynamic one, and the doors
  * match first-to-last, so exact sources come first, then wildcard sources by
  * longest prefix, each group in declared order.
@@ -1034,7 +1037,7 @@ export const liftAstroRedirects = (
       continue;
     }
     for (const r of translated) {
-      (r.source.endsWith('/*') ? wildcard : exact).push({ ...r, statusCode });
+      (r.source.endsWith('/*') ? wildcard : exact).push({ ...r, statusCode, dropQuery: true });
     }
   }
   if (keptInAstro.length > 0) {

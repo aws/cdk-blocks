@@ -32,6 +32,8 @@ export type RedirectRule = {
   source: string;
   destination: string;
   statusCode: 301 | 302 | 307 | 308;
+  /** Send the destination without the query string of the request. */
+  dropQuery?: boolean;
 };
 
 /** A per-pattern response-header rule (basePath-resolved). */
