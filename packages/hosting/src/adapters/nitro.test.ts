@@ -1392,6 +1392,39 @@ void describe('nitroAdapter — which paths a prerender rule sends to S3', () =>
     });
   }
 
+  void it("a rule on '/' keeps every public file on S3", async () => {
+    const manifest = build(
+      { '/': { prerender: true } },
+      {
+        'index.html': '<html></html>',
+        'google123.html': 'google-site-verification',
+        'my page.html': '<html></html>',
+        'My Resume.pdf': 'pdf',
+        '100% #1.txt': 'txt',
+        'über/index.html': '<html></html>',
+        'über/_payload.json': '{}',
+      },
+    );
+    for (const url of [
+      '/index.html',
+      '/google123.html',
+      '/my%20page.html',
+      '/My%20Resume.pdf',
+      '/100%25%20%231.txt',
+      '/%C3%BCber',
+      '/%C3%BCber/_payload.json',
+    ]) {
+      assert.strictEqual(await originFor(manifest, url), ORIGIN_ID.s3, url);
+    }
+  });
+
+  void it("without a rule on '/', top-level HTML files are static and server pages stay on the server", async () => {
+    const manifest = build({}, { 'google123.html': 'google-site-verification', 'über/index.html': '<html></html>' });
+    assert.strictEqual(await originFor(manifest, '/google123.html'), ORIGIN_ID.s3);
+    assert.strictEqual(await originFor(manifest, '/google123'), ORIGIN_ID.server);
+    assert.strictEqual(await originFor(manifest, '/%C3%BCber/live'), ORIGIN_ID.server);
+  });
+
   void it("a rule on '/**' claims the catch-all as static", () => {
     const manifest = build({ '/**': { prerender: true } }, {});
     assert.deepStrictEqual(manifest.routes, [{ pattern: '/*', target: 'static' }]);
