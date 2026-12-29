@@ -14,7 +14,7 @@
  */
 
 import { CountedSet } from './counted-set.js';
-import { MAX_RECONNECT, nextReconnectDelay } from './reconnect.js';
+import { MAX_RECONNECT, MAX_RECONNECT_OFFLINE, nextReconnectDelay, onReturn, reportsOffline } from './reconnect.js';
 import { registerMiddleware } from '@aws-cdk-blocks/core/client';
 import { blocksError, brandBlocksError } from '@aws-cdk-blocks/core';
 import type { RealtimeChannelDescriptor, RealtimeSubscription, SubscribeOptions, DisconnectReason } from './types.js';
@@ -44,7 +44,8 @@ const KEEP_ALIVE_MS = 9 * 60 * 1000;
 // to the app (terminal onDisconnect('error') + pool teardown, so a later
 // subscribe() rebuilds fresh) than hidden behind minutes of silent backoff. A
 // longer partition on a live stream is the app's cue to re-fetch the channel and
-// re-subscribe.
+// re-subscribe. While the browser reports no network, MAX_RECONNECT_OFFLINE applies,
+// except to a subscription that was never confirmed.
 /**
  * Per-channel refresh deadline. A refresh fetch that HANGS at the moment a
  * reconnect fires (never resolving or rejecting) would otherwise leave the
@@ -62,6 +63,8 @@ const REFRESH_TIMEOUT_MS = 15_000;
 interface PendingSubscribe {
 	resolve: () => void;
 	reject: (err: Error) => void;
+	/** Rejects and takes the subscriber off the connection, which goes on for the others. */
+	drop: (err: Error) => void;
 }
 
 interface Connection {
@@ -103,7 +106,7 @@ interface Connection {
 	reconnectAttempts: number;
 	/** See {@link nextReconnectDelay}. */
 	quickRetryAt?: number;
-	/** Pending reconnect timer, tracked so it can be cleared on teardown. */
+	/** Pending reconnect timer, tracked so it can be cleared on teardown. `null` once it has fired. */
 	reconnectTimer: ReturnType<typeof setTimeout> | null;
 	/** Channels awaiting resubscribe confirmation after a reconnect; when it drains, onReconnect fires. `null` outside a reconnect. */
 	resubscribePending: Set<string> | null;
@@ -132,6 +135,36 @@ interface Connection {
 
 const connections = new Map<string, Connection>();
 
+/** Give the connection all its attempts again, the first one quick. If an attempt is in flight, the round starts when it fails. */
+function startRound(conn: Connection): void {
+	conn.reconnectAttempts = 0;
+	conn.quickRetryAt = undefined;
+	if (conn.reconnectTimer) { scheduleReconnect(conn); }
+}
+
+/**
+ * The network may be back: start a new round of attempts on every connection that waits for its next attempt.
+ * Without an `online` event only on those that are past the attempts they get online.
+ */
+function retryNow(online: boolean): void {
+	for (const conn of connections.values()) {
+		if (online || conn.reconnectAttempts > MAX_RECONNECT) { startRound(conn); }
+	}
+}
+
+/**
+ * Tell every channel that the connection dropped or an attempt failed. Attempts past MAX_RECONNECT, which are made
+ * only while the browser reports no network, fail silently: useChat and createChat restart the timer that ends a
+ * stuck turn on every call.
+ */
+function notifyAll(conn: Connection, reason: DisconnectReason): void {
+	if (conn.reconnectAttempts > MAX_RECONNECT) { return; }
+	for (const handlers of conn.disconnectHandlers.values()) {
+		handlers.forEach(h => { try { h(reason); } catch {} });
+	}
+}
+const onOnline = () => { retryNow(true); };
+const onVisible = () => { if (document.visibilityState === 'visible' && !reportsOffline()) { retryNow(false); } };
 
 function getOrCreateConnection(wsUrl: string, connectToken: string): Connection {
 	const key = poolKey(wsUrl, connectToken);
@@ -161,6 +194,7 @@ function getOrCreateConnection(wsUrl: string, connectToken: string): Connection 
 		tornDown: false,
 	};
 	connections.set(key, conn);
+	onReturn(onOnline, onVisible);
 
 	openSocket(conn, false);
 	return conn;
@@ -311,7 +345,7 @@ function openSocket(conn: Connection, isReconnect: boolean): void {
 				// surface onDisconnect('error') and fall back to backoff so a later attempt
 				// can re-mint (mirrors the no-fresh-descriptor failure path).
 				if (!anyApplied) {
-					for (const hs of conn.disconnectHandlers.values()) { hs.forEach(h => { try { h('error'); } catch {} }); }
+					notifyAll(conn, 'error');
 					scheduleReconnect(conn);
 					return;
 				}
@@ -354,9 +388,7 @@ function constructSocket(conn: Connection, isReconnect: boolean): void {
 	const notifyDisconnect = (reason: DisconnectReason): void => {
 		if (disconnectNotified) { return; }
 		disconnectNotified = true;
-		for (const handlers of conn.disconnectHandlers.values()) {
-			handlers.forEach(h => { try { h(reason); } catch {} });
-		}
+		notifyAll(conn, reason);
 	};
 	// Channel-scoped disconnect: notify ONLY the given channel's handlers. Used for a
 	// per-channel resubscribe rejection (a stale token), which must not fan a spurious
@@ -593,9 +625,20 @@ function constructSocket(conn: Connection, isReconnect: boolean): void {
 /**
  * Schedule a reconnect after an unexpected drop (see `nextReconnectDelay` for
  * the wait), giving up after MAX_RECONNECT attempts so a persistently-failing
- * endpoint does not spin forever.
+ * endpoint does not spin forever. While the browser reports no network, only the
+ * subscribers that still await `established` are given up then, and the
+ * connection after MAX_RECONNECT_OFFLINE.
  */
 function scheduleReconnect(conn: Connection): void {
+	if (conn.reconnectAttempts >= MAX_RECONNECT && reportsOffline()) {
+		const err = new Error('WebSocket reconnect failed after maximum attempts');
+		err.name = 'ConnectionFailedException';
+		brandBlocksError(err);
+		// Newest first, so that each one puts back what its own subscribe replaced.
+		const awaited = [...conn.pendingEstablished.values()].flat().reverse();
+		conn.pendingEstablished.clear();
+		for (const pending of awaited) { pending.drop(err); }
+	}
 	// Nothing to reconnect for: no channels remain (e.g. every channel's token
 	// went stale and was dropped in the resubscribe-error path, or all were
 	// unsubscribed). Since reconnectAttempts only resets once resubscribePending
@@ -619,8 +662,8 @@ function scheduleReconnect(conn: Connection): void {
 		if (connections.get(conn.key) === conn) { connections.delete(conn.key); }
 		return;
 	}
-	if (conn.reconnectAttempts >= MAX_RECONNECT) {
-		// Give up: MAX_RECONNECT consecutive attempts have failed. Rather than
+	if (conn.reconnectAttempts >= (reportsOffline() ? MAX_RECONNECT_OFFLINE : MAX_RECONNECT)) {
+		// Give up: all consecutive attempts have failed. Rather than
 		// leaving a zombie pool entry that a later subscribe() would keep reusing
 		// (and never reconnecting), tear the connection down completely — reject
 		// any still-pending establishments so awaiting callers fail fast, fire a
@@ -657,7 +700,10 @@ function scheduleReconnect(conn: Connection): void {
 	// NIT: clear any timer still armed from a previous schedule before arming a
 	// new one, so a stale setTimeout can never fire a duplicate reconnect.
 	if (conn.reconnectTimer) { clearTimeout(conn.reconnectTimer); }
-	conn.reconnectTimer = setTimeout(() => openSocket(conn, true), delay);
+	conn.reconnectTimer = setTimeout(() => {
+		conn.reconnectTimer = null;
+		openSocket(conn, true);
+	}, delay);
 }
 
 /**
@@ -710,6 +756,7 @@ function subscribeTo(
 		conn.subscriptions.set(channel, new CountedSet());
 	}
 	conn.subscriptions.get(channel)!.add(handler);
+	const replacedRefresh = conn.refreshers.get(channel);
 	// Store the channel token so it can be replayed on resubscribe after a reconnect. All subscribers of the channel
 	// share it, and a handle the app kept can carry an older one than the channel already has. The same goes for the
 	// connect token, which all subscribers of the connection share.
@@ -737,11 +784,58 @@ function subscribeTo(
 		establishedResolve = resolve;
 		establishedReject = reject;
 	});
+	let removed = false;
+	// Runs once: after a rejection the app may subscribe again with the same functions, which a late unsubscribe() must not remove.
+	const remove = (): void => {
+		if (removed) { return; }
+		removed = true;
+		if (onDisconnect) {
+			const ds = conn.disconnectHandlers.get(channel);
+			if (ds) { ds.delete(onDisconnect); if (ds.size === 0) { conn.disconnectHandlers.delete(channel); } }
+		}
+		if (onReconnect) {
+			const rs = conn.reconnectHandlers.get(channel);
+			if (rs) { rs.delete(onReconnect); if (rs.size === 0) { conn.reconnectHandlers.delete(channel); } }
+		}
+		const handlers = conn.subscriptions.get(channel);
+		if (handlers) {
+			handlers.delete(handler);
+			if (handlers.size === 0) {
+				conn.subscriptions.delete(channel);
+				conn.channelTokens.delete(channel);
+				// Last handler for this channel is gone — drop its refresher so a
+				// later reconnect does not re-mint a token for a dead channel.
+				conn.refreshers.delete(channel);
+				if (conn.connected && conn.ws?.readyState === WebSocket.OPEN) {
+					conn.ws.send(JSON.stringify({ action: 'unsubscribe', channel }));
+				}
+			}
+		}
+	};
+
+	// Settle this one within a round of its own. While the last attempt is due or under way, only if no other subscriber
+	// awaits it: a new round would put off their rejection.
+	if (conn.reconnectAttempts > MAX_RECONNECT
+		|| (conn.reconnectAttempts === MAX_RECONNECT && reportsOffline() && conn.pendingEstablished.size === 0)) {
+		startRound(conn);
+	}
 
 	if (!conn.pendingEstablished.has(channel)) {
 		conn.pendingEstablished.set(channel, []);
 	}
-	conn.pendingEstablished.get(channel)!.push({ resolve: establishedResolve!, reject: establishedReject! });
+	conn.pendingEstablished.get(channel)!.push({
+		resolve: establishedResolve!,
+		reject: establishedReject!,
+		drop(err) {
+			establishedReject(err);
+			if (removed) { return; }
+			remove();
+			if (refresh && conn.refreshers.get(channel) === refresh) {
+				if (replacedRefresh) { conn.refreshers.set(channel, replacedRefresh); } else { conn.refreshers.delete(channel); }
+			}
+			try { onDisconnect?.('error'); } catch {}
+		},
+	});
 
 	// Subscribe now if the socket is open; otherwise onopen resubscribes every stored
 	// channel from `subscriptions`/`channelTokens` (covers initial connect + reconnect),
@@ -750,36 +844,10 @@ function subscribeTo(
 		conn.ws.send(JSON.stringify({ action: 'subscribe', channel, token }));
 	}
 
-	let removed = false;
-
 	return {
 		unsubscribe() {
 			if (onDisconnect) { try { onDisconnect('client'); } catch {} }
-			// A second call must not remove a function that another subscription shares.
-			if (removed) { return; }
-			removed = true;
-			if (onDisconnect) {
-				const ds = conn.disconnectHandlers.get(channel);
-				if (ds) { ds.delete(onDisconnect); if (ds.size === 0) { conn.disconnectHandlers.delete(channel); } }
-			}
-			if (onReconnect) {
-				const rs = conn.reconnectHandlers.get(channel);
-				if (rs) { rs.delete(onReconnect); if (rs.size === 0) { conn.reconnectHandlers.delete(channel); } }
-			}
-			const handlers = conn.subscriptions.get(channel);
-			if (handlers) {
-				handlers.delete(handler);
-				if (handlers.size === 0) {
-					conn.subscriptions.delete(channel);
-					conn.channelTokens.delete(channel);
-					// Last handler for this channel is gone — drop its refresher so a
-					// later reconnect does not re-mint a token for a dead channel.
-					conn.refreshers.delete(channel);
-					if (conn.connected && conn.ws?.readyState === WebSocket.OPEN) {
-						conn.ws.send(JSON.stringify({ action: 'unsubscribe', channel }));
-					}
-				}
-			}
+			remove();
 			// Close shared connection if no subscriptions remain
 			if (conn.subscriptions.size === 0 && conn.ws) {
 				if (conn.keepAliveTimer) { clearInterval(conn.keepAliveTimer); conn.keepAliveTimer = null; }
