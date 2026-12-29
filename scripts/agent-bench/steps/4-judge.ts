@@ -4,13 +4,14 @@
 /**
  * Judge step: grade the agent's implementation on the source code only.
  *
- * Fairness: a different model from the builder by default (Opus 4.8 vs Sonnet 4.6); determinism rests
- * on the structured-output schema + deterministic hard caps (the judge rejects `temperature`);
+ * Fairness: a different model from the builder by default (Sonnet 5.6 grades Opus 5.6's work), so a model
+ * doesn't grade its own output (#193); determinism rests on the structured-output schema + deterministic
+ * hard caps (the judge models reject a non-default `temperature`);
  * evidence (build/test/scaffold) is NOT shown to the judge — the orchestrator applies it as hard caps
  * after the model returns.
  *
  * Inputs (env): WORKSPACE, TASK_PROMPT, BUILDER_RESULT, EVIDENCE (caps only, never sent to judge),
- * OUTPUT, BENCH_JUDGE_MODEL (default us.anthropic.claude-opus-4-8).
+ * OUTPUT, BENCH_JUDGE_MODEL (default us.anthropic.claude-sonnet-5-6).
  */
 import { execSync } from 'node:child_process';
 import { cpSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
@@ -50,7 +51,7 @@ const TASK_PROMPT_PATH = required('TASK_PROMPT', '[judge]');
 const BUILDER_RESULT = required('BUILDER_RESULT', '[judge]');
 const EVIDENCE = parseJsonEnv('EVIDENCE');
 const OUTPUT = required('OUTPUT', '[judge]');
-const MODEL_ID = process.env.BENCH_JUDGE_MODEL ?? 'us.anthropic.claude-opus-4-8';
+const MODEL_ID = process.env.BENCH_JUDGE_MODEL ?? 'us.anthropic.claude-sonnet-5-6';
 
 // Equal-weighted shared dimensions (prompts.ts COMMON_DIMENSIONS) — every task graded on the same
 // rubric, no per-task dimension, no weights (they invite anchoring bias).
@@ -139,7 +140,7 @@ function assertNoSpecLeak(dir: string): void {
 // Judge-call robustness against throttling under ~8 concurrent matrix cells: (1) SDK-layer adaptive
 // retry (client-side rate limiter) absorbs a transient throttle inside one invoke(); (2) the invoke
 // loop below re-invokes on a throttle/transient that still exhausts the SDK, with longer backoff. A
-// fresh agent per attempt avoids a half-built conversation. Opus 4.8 REJECTS `temperature` — don't re-add it.
+// fresh agent per attempt avoids a half-built conversation. Sonnet 5.6 (like Opus 4.7 and later) REJECTS a non-default `temperature` — don't re-add it.
 function makeJudgeAgent(): Agent {
 	return new Agent({
 		model: new BedrockModel({
