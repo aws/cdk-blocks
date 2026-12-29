@@ -1225,7 +1225,7 @@ backend:
   phases:
     build:
       commands:
-        - export NODE_OPTIONS="--conditions=cdk"
+        - ${cdkNodeOptionsCommand}
         - npx ampx pipeline-deploy --branch $AWS_BRANCH --app-id $AWS_APP_ID
 frontend:
   phases:

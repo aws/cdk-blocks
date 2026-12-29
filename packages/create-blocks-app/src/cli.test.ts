@@ -666,6 +666,10 @@ describe('create-blocks-app auto-detection', () => {
       // The CLI name as a command, not the `.cdk-blocks*` directories or the `/cdk-blocks/` URL path the rebrand
       // introduced: a next step must say `npm run <task>`, never invoke the binary.
       assert.doesNotMatch(result.stdout.replace(sandboxScript, ''), /(?<![\w.-])cdk-blocks\b(?![-/])/);
+      assert.match(
+        readFileSync(join(tmpDir, 'amplify.yml'), 'utf-8'),
+        /export NODE_OPTIONS="\$\{NODE_OPTIONS:-\} --conditions=cdk"/,
+      );
     } finally {
       rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
     }
