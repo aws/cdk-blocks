@@ -80,6 +80,7 @@ const REDIRECTS: NonNullable<DeployManifest['redirects']> = [
   { source: '/callback', destination: 'https://example.org/callback?client=1#top', statusCode: 302 },
   { source: '/ext/*', destination: 'HTTPS://example.org/*', statusCode: 307 },
   { source: '/send', destination: 'https://example.org/in?lang=en', statusCode: 307, dropQuery: false },
+  { source: '/tab', destination: '/\t/example.org/x', statusCode: 302 },
 ];
 
 const HEADERS: NonNullable<DeployManifest['headers']> = [
@@ -566,6 +567,7 @@ const CASES: Case[] = [
   },
   { name: 'another site, wildcard: the tail is spliced, without the query', plan: 'spa', path: '/ext/a/b?code=abc', expect: redirect(307, 'HTTPS://example.org/a/b') },
   { name: 'dropQuery: false sends the query to another site', plan: 'spa', path: '/send?a=1', expect: redirect(307, 'https://example.org/in?lang=en&a=1') },
+  { name: 'a tab that a browser strips hides no other site', plan: 'spa', path: '/tab?code=abc', expect: redirect(302, '/\t/example.org/x') },
   {
     name: 'a specific rule with its own query answers before a general one',
     plan: 'spa',

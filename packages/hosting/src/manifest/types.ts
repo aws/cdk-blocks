@@ -496,8 +496,9 @@ export type Redirect = {
    * Whether to send `destination` as written, without the query string of the
    * request. When kept, the query is added to the destination, and the
    * request's value wins for a key both have.
-   * @default true when the destination has a scheme (also on the app's own
-   * domain) or starts with `//`, else false
+   * @default true when a browser may resolve the destination to another origin
+   * (any URL with a scheme, also on the app's own domain, or one that starts
+   * with `//`), else false
    */
   dropQuery?: boolean;
 };

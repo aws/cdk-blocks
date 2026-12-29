@@ -20,8 +20,15 @@ import type { BackendOrigin, HostingPlan, HeaderRule, Origin, RedirectRule } fro
 /** A URL with a scheme (`https://…`): left as is, never prefixed or slash-collapsed. */
 const ABSOLUTE_URL = /^[a-z][a-z0-9+.-]*:\/\//i;
 
-/** A destination a browser may resolve to another host: one with a scheme, or two leading slashes or backslashes. */
-const OTHER_SITE = /^\s*(?:[a-z][a-z0-9+.-]*:|[\\/]{2})/i;
+/**
+ * Stand-ins for the app's origin. Both schemes, because `https:/x` is a path on
+ * the same host for a page with that scheme and another host for any other.
+ */
+const APP_ORIGINS = ['https://app.invalid', 'http://app.invalid'];
+
+/** Whether a browser may resolve `destination` to another origin than the app's, or can't parse it. */
+const leavesSite = (destination: string): boolean =>
+  APP_ORIGINS.some((origin) => !URL.canParse(destination, origin) || new URL(destination, origin).origin !== origin);
 
 /**
  * Whether a redirect leaves out the query string of the request: `dropQuery`
@@ -32,7 +39,7 @@ const OTHER_SITE = /^\s*(?:[a-z][a-z0-9+.-]*:|[\\/]{2})/i;
  * @internal Framework-only.
  */
 export const dropsQuery = (r: Pick<RedirectRule, 'destination' | 'dropQuery'>): boolean =>
-  r.dropQuery ?? OTHER_SITE.test(r.destination);
+  r.dropQuery ?? leavesSite(r.destination);
 
 /** Stable origin ids shared by every renderer (a CloudFront behavior, an ALB target, …). */
 export const ORIGIN_IDS = {

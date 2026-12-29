@@ -509,7 +509,8 @@ semantics, using the same matching code:
   front door answers another redirect that also matches: with `/shop/sale` →
   `/store?view=sale` and then `/shop/:path*` → `/store/:path*`, `/shop/sale`
   goes to `/store/sale`.) A redirect to another site drops the query, because
-  it can hold a sign-in code or a token. Another site is a destination with a
+  it can hold a sign-in code or a token. Another site is a destination that a
+  browser may resolve to another origin. That includes every destination with a
   scheme (`https://…`, in any case), so an absolute URL on your own domain
   drops it too: write the path instead. (Don't write `//example.org/…`: it
   drops the query, but becomes the path `/example.org/…` on your site.) In a
