@@ -320,7 +320,9 @@ const warnIgnoredIsrRules = (routeRules: Record<string, NitroRouteRule>): void =
  *
  * What the app declares decides, because either package can also be installed
  * as another package's dependency. An app that declares both counts as Nitro 3:
- * a missing plugin costs the shared cache, a wrong one breaks the server.
+ * a missing plugin costs the shared cache, a wrong one breaks the server. If
+ * such an app builds with `nitropack`, it loses the S3 cache without a warning:
+ * {@link warnNitro3CacheNotShared} knows only the rules of a Nitro 3 build.
  * Installed packages decide only when the app declares none of them (a
  * monorepo that declares them at its root).
  */

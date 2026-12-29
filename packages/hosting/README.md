@@ -1579,6 +1579,17 @@ those routes. To share the cache between instances, set `cache.driver: 'kv'`,
 in a Nitro version that has it, with a storage they can all reach. The warning
 can still appear then: a minified build hides the driver.
 
+An app without Nuxt that declares both `nitropack` and `nitro` counts as a
+Nitro 3 app. If it builds with `nitropack`, it gets no S3 cache either, and no
+warning says so. Remove `nitro` from its `package.json` to keep the S3 cache.
+
+For an app that builds with Nitro 3 and without Nuxt, `Hosting` does not read
+the `baseURL` or the route rules, except `swr` and `cache` for the cache
+warning. So the front door does not apply its `headers`, `cors`, `redirect`
+and `proxy` rules, which leaves them to the Nitro server, and has no routes
+for the `baseURL` prefix. A route whose only caching rule is `isr` gets no
+warning.
+
 Synth checks only `ssrDefaultTtl`. It does not see routes the origin makes
 cacheable (`s-maxage`, Next.js `revalidate`, Nuxt `routeRules`, Astro SSR).
 For those, the construct installs a runtime cache guard in front of the SSR
