@@ -299,30 +299,28 @@ Building Blocks with custom client protocols (WebSocket, etc.):
 
 **index.ts:**
 ```typescript
-import {
-  ApiGatewayManagementApiClient,
-  PostToConnectionCommand,
-} from '@aws-sdk/client-apigatewaymanagementapi';
+import { IoTDataPlaneClient, PublishCommand } from '@aws-sdk/client-iot-data-plane';
 
 export class Realtime {
-  constructor(
-    private connections: {
-      forChannel(channel: string): Promise<string[]>;
-    },
-  ) {}
+  private client?: IoTDataPlaneClient;
+  private endpoint?: string;
 
-  async publish(channel: string, message: unknown) {
-    const client = new ApiGatewayManagementApiClient({
-      endpoint: process.env.BLOCKS_RT_CALLBACK_URL,
-    });
-    const connectionIds = await this.connections.forChannel(channel);
+  constructor(public name: string, public options: any) {}
 
-    await Promise.all(connectionIds.map((connectionId) =>
-      client.send(new PostToConnectionCommand({
-        ConnectionId: connectionId,
-        Data: JSON.stringify(message),
-      })),
-    ));
+  private getClient() {
+    if (!this.client) {
+      this.endpoint = process.env[`BLOCKS_${this.name}_ENDPOINT`];
+      this.client = new IoTDataPlaneClient({ endpoint: this.endpoint });
+    }
+    return this.client;
+  }
+
+  async publish(channel: string, message: any) {
+    const client = this.getClient();
+    await client.send(new PublishCommand({
+      topic: channel,
+      payload: Buffer.from(JSON.stringify(message))
+    }));
   }
 }
 ```
@@ -331,7 +329,7 @@ export class Realtime {
 ```typescript
 import { Construct } from 'constructs';
 import { CfnOutput } from 'aws-cdk-lib';
-// API Gateway WebSocket API, route integrations, and a DynamoDB connection registry.
+// AppSync or IoT Core setup...
 
 export function materialize(scope: Construct, name: string, options: any) {
   // Create WebSocket API infrastructure
