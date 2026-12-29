@@ -105,8 +105,22 @@ function functionKey(functionName: unknown, resources: ReadonlyMap<string, cdk.C
 function templateReferences(entry: { DependsOn?: string | string[] }): Set<string> {
 	const ids = referencedLogicalIds(entry);
 	for (const id of [entry.DependsOn ?? []].flat()) ids.add(id);
-	for (const [, id] of JSON.stringify(entry).matchAll(/\$\{([A-Za-z0-9]+)[.}]/g)) ids.add(id);
+	addSubReferences(entry, ids);
 	return ids;
+}
+
+/** Adds the ids that `Fn::Sub` placeholders name, except the variables an `Fn::Sub` defines itself. */
+function addSubReferences(value: unknown, ids: Set<string>): void {
+	if (!value || typeof value !== 'object') return;
+	for (const [key, child] of Object.entries(value)) {
+		if (key === 'Fn::Sub') {
+			const [text, variables = {}] = [child].flat();
+			for (const [, name] of String(text).matchAll(/\$\{([^!}][^}]*)\}/g)) {
+				if (!Object.hasOwn(variables, name)) ids.add(name.split('.', 1)[0]);
+			}
+		}
+		addSubReferences(child, ids);
+	}
 }
 
 function reachableFrom(start: string, dependenciesOf: (id: string) => ReadonlySet<string>): Set<string> {

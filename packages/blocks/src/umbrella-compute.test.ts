@@ -1446,6 +1446,53 @@ describe('CloudFormation handles the Lambda permissions of one function one at a
 			assert.strictEqual(template.toJSON().Resources[id].DependsOn, undefined, id);
 		}
 	});
+
+	// `early` waits for `late` through a topic, and the topic of `late` holds a text
+	// that names `early` without referencing it.
+	const placeholderCases: Record<string, (early: string, late: string) => { lateText: unknown; earlyText: unknown }> = {
+		'a literal string': (early, late) => ({ lateText: `\${${early}}`, earlyText: { 'Fn::Sub': `\${${late}}` } }),
+		'a variable of the Fn::Sub': (early, late) => ({
+			lateText: { 'Fn::Sub': [`\${${early}}`, { [early]: 'text' }] },
+			earlyText: { 'Fn::Sub': [`\${${late}.Id} \${Name}`, { Name: 'text' }] },
+		}),
+		'an escaped placeholder': (early, late) => ({
+			lateText: { 'Fn::Sub': `\${!${early}}` },
+			earlyText: { 'Fn::Sub': ['${Name}', { Name: { 'Fn::Sub': `\${${late}}` } }] },
+		}),
+	};
+	for (const [name, texts] of Object.entries(placeholderCases)) {
+		test(`${name} that spells a permission's logical id is not a dependency`, async () => {
+			const parent = new cdk.Stack(new cdk.App(), 'PermissionOrderPlaceholder');
+			const backend = await BlocksBackend.create(parent, 'Blocks', {
+				backendHandlerPath: handlerPath,
+				backendCDKPath: backendPath,
+				defaults: BlocksPresets.sandbox,
+			});
+			const fn = new lambda.Function(backend, 'Own', {
+				runtime: lambda.Runtime.NODEJS_22_X,
+				handler: 'index.handler',
+				code: lambda.Code.fromInline('exports.handler = async () => {};'),
+			});
+			const [early, late] = ['Early', 'Late'].map((id) => {
+				const topic = new Topic(backend, `${id}Topic`);
+				const permission = new lambda.CfnPermission(backend, id, {
+					action: 'lambda:InvokeFunction',
+					functionName: fn.functionArn,
+					principal: 'sns.amazonaws.com',
+					sourceArn: topic.topicArn,
+				});
+				return { topic: topic.node.defaultChild as cdk.CfnResource, id: parent.getLogicalId(permission) };
+			});
+			const { lateText, earlyText } = texts(early.id, late.id);
+			late.topic.addPropertyOverride('DisplayName', lateText);
+			early.topic.addPropertyOverride('DisplayName', earlyText);
+
+			// CDK's own cycle check counts a variable of the `Fn::Sub` as a reference.
+			const { Resources } = Template.fromStack(parent, { skipCyclicalDependenciesCheck: true }).toJSON();
+			assert.deepStrictEqual([Resources[early.id].DependsOn].flat(), [late.id]);
+			assert.strictEqual(Resources[late.id].DependsOn, undefined);
+		});
+	}
 });
 
 // Compile-time only (never called): a scope, and a CronJob's own `compute`,
