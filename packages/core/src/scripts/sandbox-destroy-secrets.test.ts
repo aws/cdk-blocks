@@ -77,7 +77,7 @@ describe('sandbox destroy deletes the sandbox SSM secrets', () => {
 		);
 		const signedBy: string[] = [];
 		const ssm = createServer((req, res) => {
-			signedBy.push(/Credential=([^/]+)\//.exec(req.headers.authorization ?? '')?.[1] ?? 'unsigned');
+			signedBy.push((req.headers.authorization ?? '').split('Credential=')[1]?.split('/')[0] ?? 'unsigned');
 			res.writeHead(200, { 'Content-Type': 'application/x-amz-json-1.1' });
 			res.end('{}');
 		});
