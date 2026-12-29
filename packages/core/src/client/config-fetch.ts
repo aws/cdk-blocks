@@ -93,6 +93,7 @@ function ask(url: string): void {
  * answer settles them all: with its JSON, or with `undefined` when it is not a 2xx or not JSON.
  * Also `undefined` when the network fails and no other request is open. Nothing is kept for later
  * calls, and a call never waits only for requests that were already overdue when it was made.
+ * Every call must pass the same `url`: the requests are shared without comparing it.
  *
  * @throws Error when no request was answered within {@link ASK_AGAIN_MS} + {@link GIVE_UP_MS}.
  */
