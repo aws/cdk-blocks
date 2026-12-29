@@ -56,7 +56,8 @@ export type BlocksContext = {
      * in-flight work is cancelled rather than continuing to run (and bill)
      * after the client has already received a timeout.
      *
-     * `undefined` in local dev or when no deadline is configured.
+     * In local dev, an RPC method on a serverless compute gets the same
+     * deadline. The signal also fires when the client disconnects.
      *
      * On a container compute there is no deadline: it fires when the client
      * disconnects before the response is written.

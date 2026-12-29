@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createServer } from 'node:http';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -44,7 +44,10 @@ export const testApi = {
 `);
   });
 
-  function startDevProcess(port: number, options: { frontendPort?: number; env?: NodeJS.ProcessEnv } = {}) {
+  function startDevProcess(
+    port: number,
+    options: { frontendPort?: number; env?: NodeJS.ProcessEnv; rpcDeadlineMs?: number } = {},
+  ) {
     writeFileSync(join(tempDir, 'run-dev.ts'), `
 import { startDevServer } from ${JSON.stringify(join(__dirname, 'dev-server.js'))};
 startDevServer(${JSON.stringify({
@@ -54,6 +57,7 @@ startDevServer(${JSON.stringify({
       frontendCommand: options.frontendPort === undefined
         ? undefined : `'${process.execPath.replace(/'/g, "'\\''")}' frontend.mjs`,
       typegen: false,
+      rpcDeadlineMs: options.rpcDeadlineMs,
     })});
 `);
     const tsxBin = join(__dirname, '..', '..', '..', '..', 'node_modules', '.bin', 'tsx');
@@ -526,6 +530,125 @@ export const scopedApi = new ApiNamespace(workers, 'scopedApi', () => methods())
     const bare = await call('/cdk-blocks/api', 'containerApi.size', sevenMiB);
     assert.strictEqual(bare.error?.data?.name, 'PayloadTooLarge');
     assert.match(bare.error?.message, /Lambda invoke payload limit/);
+  });
+
+  describe('the deployed handler deadline and response limit', () => {
+    function writeLimitsBackend(): void {
+      tempDir = join(tmpdir(), `dev-rpc-deadline-test-${process.pid}-${Date.now()}`);
+      mkdirSync(tempDir, { recursive: true });
+      const apiModule = join(__dirname, '..', 'api.js').replace(/\\/g, '/');
+      const abortedFile = join(tempDir, 'aborted.txt').replace(/\\/g, '/');
+      writeFileSync(join(tempDir, 'backend.ts'), `
+import { writeFileSync } from 'node:fs';
+import { ApiNamespace } from '${apiModule}';
+const container = { resolve: () => ({ type: 'container' as const }) };
+const methods = (ctx: any) => ({
+  async slow() {
+    ctx.request.signal?.addEventListener('abort', () => writeFileSync('${abortedFile}', 'aborted'));
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    return 'done';
+  },
+  async quick() { return 'quick'; },
+  async big() { return 'a'.repeat(7 * 1024 * 1024); },
+  // Under the limit as sent to the browser, over it once Lambda escapes the quotes.
+  async quoted() { return Array.from({ length: 1_000_000 }, () => 'ab'); },
+});
+export const lambdaApi = new ApiNamespace({ id: 'app' }, 'lambdaApi', (ctx: any) => methods(ctx));
+export const containerApi = new ApiNamespace({ id: 'app' }, 'containerApi', (ctx: any) => methods(ctx), { compute: container });
+`);
+    }
+
+    async function call(port: number, path: string, method: string) {
+      const response = await fetchWhenReady(`http://127.0.0.1:${port}${path}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: `http://localhost:${port}` },
+        body: JSON.stringify({ jsonrpc: '2.0', method, params: [], id: 1 }),
+      });
+      return { status: response.status, headers: response.headers, body: JSON.parse(await response.text()) };
+    }
+
+    it('answers a serverless RPC call past the deadline with 504 HandlerTimeoutError', async () => {
+      const port = await getAvailablePort();
+      writeLimitsBackend();
+      const output = startDevProcess(port, { rpcDeadlineMs: 300 });
+      // A call that settles before the deadline is answered as usual.
+      assert.strictEqual((await call(port, '/cdk-blocks/api/lambdaApi', 'lambdaApi.quick')).body.result, 'quick');
+
+      const timedOut = await call(port, '/cdk-blocks/api/lambdaApi', 'lambdaApi.slow');
+      assert.strictEqual(timedOut.status, 504);
+      assert.match(timedOut.headers.get('content-type') ?? '', /application\/json/);
+      assert.strictEqual(timedOut.headers.get('access-control-allow-origin'), `http://localhost:${port}`);
+      assert.deepStrictEqual(timedOut.body, {
+        jsonrpc: '2.0',
+        error: { code: 504, message: 'Request timed out', data: { name: 'HandlerTimeoutError' } },
+        id: null,
+      });
+      assert.match(output.stdout + output.stderr, /lambdaApi\.slow ran past the 0\.3 s deadline/);
+    });
+
+    it('aborts the dispatch signal at the deadline', async () => {
+      const port = await getAvailablePort();
+      writeLimitsBackend();
+      startDevProcess(port, { rpcDeadlineMs: 300 });
+      assert.strictEqual((await call(port, '/cdk-blocks/api/lambdaApi', 'lambdaApi.slow')).status, 504);
+      // The handler saw the abort: it wrote the marker before its own work ended.
+      const until = Date.now() + 5_000;
+      while (!existsSync(join(tempDir, 'aborted.txt')) && Date.now() < until) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      assert.ok(existsSync(join(tempDir, 'aborted.txt')), 'the method signal was not aborted');
+    });
+
+    it('does not hold a container namespace to the deadline', async () => {
+      const port = await getAvailablePort();
+      writeLimitsBackend();
+      startDevProcess(port, { rpcDeadlineMs: 300 });
+      const answered = await call(port, '/cdk-blocks/api/containerApi', 'containerApi.slow');
+      assert.strictEqual(answered.status, 200);
+      assert.strictEqual(answered.body.result, 'done');
+      assert.ok(!existsSync(join(tempDir, 'aborted.txt')));
+    });
+
+    it('has no deadline while the Node.js inspector is open, so a breakpoint does not time out the call', async () => {
+      const port = await getAvailablePort();
+      writeLimitsBackend();
+      startDevProcess(port, { rpcDeadlineMs: 300, env: { NODE_OPTIONS: '--inspect=127.0.0.1:0' } });
+      const answered = await call(port, '/cdk-blocks/api/lambdaApi', 'lambdaApi.slow');
+      assert.strictEqual(answered.status, 200);
+      assert.strictEqual(answered.body.result, 'done');
+    });
+
+    it('warns when a serverless response is over the Lambda payload limit', async () => {
+      const port = await getAvailablePort();
+      writeLimitsBackend();
+      const output = startDevProcess(port);
+      const big = await call(port, '/cdk-blocks/api/lambdaApi', 'lambdaApi.big');
+      // The response itself is unchanged.
+      assert.strictEqual(big.status, 200);
+      assert.strictEqual(big.body.result.length, 7 * 1024 * 1024);
+      const until = Date.now() + 2_000;
+      while (!/lambdaApi\.big/.test(output.stdout + output.stderr) && Date.now() < until) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      const logged = output.stdout + output.stderr;
+      assert.match(logged, /lambdaApi\.big/);
+      assert.match(logged, /502/);
+      assert.match(logged, /FileBucket/);
+
+      // The limit applies to the body as a JSON string: 5 MB of rows become 7 MB with their quotes escaped.
+      const quoted = await call(port, '/cdk-blocks/api/lambdaApi', 'lambdaApi.quoted');
+      assert.ok(JSON.stringify(quoted.body).length < 6 * 1024 * 1024);
+      const quotedUntil = Date.now() + 2_000;
+      while (!/lambdaApi\.quoted/.test(output.stdout + output.stderr) && Date.now() < quotedUntil) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      assert.match(output.stdout + output.stderr, /lambdaApi\.quoted returned \d+ bytes/);
+
+      // A container namespace has no Lambda payload limit, so it is not warned about.
+      assert.strictEqual((await call(port, '/cdk-blocks/api/containerApi', 'containerApi.big')).status, 200);
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      assert.doesNotMatch(output.stdout + output.stderr, /containerApi\.big/);
+    });
   });
 
   it('dispatches only to the methods an API defines — never inherited members or exported blocks', async () => {

@@ -10,6 +10,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
 import { createConnection, type Socket } from 'node:net';
 import type { Duplex } from 'node:stream';
+import { url as inspectorUrl } from 'node:inspector';
 import httpProxy from 'http-proxy';
 import { writeClientCode } from './generate-client.js';
 import { BLOCKS_RPC_PREFIX, BLOCKS_SANDBOX_PREFIX, CLIENT_USER_AGENT_HEADER, isRpcPath } from '../constants.js';
@@ -28,8 +29,12 @@ import {
   writeResponse,
 } from '../http-server.js';
 import {
+  APIGW_TIMEOUT_MS,
+  LAMBDA_INVOKE_PAYLOAD_LIMIT_BYTES,
   MAX_RPC_BODY_BYTES,
   errorResponse,
+  handlerTimeoutResponse,
+  oversizedLambdaResponseBytes,
   exceedsLambdaInvokeLimit,
   lambdaPayloadTooLargeResponse,
   payloadTooLargeResponse,
@@ -398,6 +403,13 @@ export interface DevServerOptions {
    * working directory); default `true`. See {@link readDevGenerateClient}.
    */
   generateClient?: boolean;
+  /**
+   * Deadline for a serverless JSON-RPC call, in milliseconds. Default:
+   * `APIGW_TIMEOUT_MS` (28 s), the deadline the deployed Lambda handler applies.
+   *
+   * @internal For tests, which can't wait 28 s.
+   */
+  rpcDeadlineMs?: number;
 }
 
 /**
@@ -1487,7 +1499,11 @@ export async function startDevServer(options: DevServerOptions) {
         res.end(JSON.stringify({ error: 'Bad Request' }));
         return;
       }
-      handleApiRequest(req, res, url, method, dispatch, bound, (pathname) => rpcPathComputeType(backend, pathname));
+      handleApiRequest(
+        req, res, url, method, dispatch, bound,
+        (pathname) => rpcPathComputeType(backend, pathname),
+        options.rpcDeadlineMs ?? APIGW_TIMEOUT_MS,
+      );
       return;
     }
 
@@ -2365,6 +2381,33 @@ function refuseProxiedApiRequest(
   return true;
 }
 
+/** The `namespace.method` an RPC request body calls, for a log line; a generic name when it can't be read. */
+function rpcMethodName(requestBody: Buffer): string {
+  try {
+    const method: unknown = JSON.parse(requestBody.toString('utf-8'))?.method;
+    if (typeof method === 'string') return method;
+  } catch {
+    // The dispatcher already answers a malformed body; keep the generic name.
+  }
+  return 'an RPC call';
+}
+
+/**
+ * Warn when a serverless RPC response is over Lambda's invoke payload limit
+ * (see {@link oversizedLambdaResponseBytes}): the local call succeeds,
+ * but deployed, API Gateway answers it with a 502. The response is not changed.
+ * Logged whatever the log level, as it predicts a deployed failure.
+ */
+function warnOnLambdaResponseLimit(requestBody: Buffer, responseBody: string): void {
+  const bytes = oversizedLambdaResponseBytes(responseBody);
+  if (bytes === undefined) return;
+  console.warn(
+    `⚠️  ${rpcMethodName(requestBody)} returned ${bytes} bytes (as the JSON string Lambda sends), over the ${LAMBDA_INVOKE_PAYLOAD_LIMIT_BYTES} byte (6 MiB) Lambda ` +
+      'response payload limit. Deployed, this call fails with a 502 from API Gateway. ' +
+      'Return large results through a FileBucket (for example a download URL) instead.',
+  );
+}
+
 function handleApiRequest(
   req: IncomingMessage,
   res: ServerResponse,
@@ -2373,10 +2416,11 @@ function handleApiRequest(
   dispatch: Dispatcher,
   bound: DevServerAddress,
   rpcComputeType: (pathname: string) => ApiComputeType,
+  rpcDeadlineMs: number,
 ): void {
   const isRpc = method === 'POST' && isRpcPath(url.pathname);
   if (isRpc || matchRoute(method, url.pathname)) {
-    const signal = clientGoneSignal(res);
+    const clientGone = clientGoneSignal(res);
     // The server's request handler set these on `res`; a dispatcher 500 clears every header
     // set so far, so it is handed them again to keep the answer readable by the
     // browser.
@@ -2400,7 +2444,8 @@ function handleApiRequest(
       // never invokes the function with it (see exceedsLambdaInvokeLimit). A
       // container namespace keeps MAX_RPC_BODY_BYTES. Checked before the
       // content type, as the deployed function never sees the request at all.
-      if (isRpc && rpcComputeType(url.pathname) === 'serverless' && exceedsLambdaInvokeLimit(body, req.headers)) {
+      const serverlessRpc = isRpc && rpcComputeType(url.pathname) === 'serverless';
+      if (serverlessRpc && exceedsLambdaInvokeLimit(body, req.headers)) {
         const envelope = lambdaPayloadTooLargeResponse();
         if (devRequestLogging().traffic) console.log('[rpc-out parse-error]', envelope);
         writeResponse(res, { status: 200, headers: rpcResponseHeaders(corsHeaders), cookies: [], body: envelope }, undefined, corsHeaders);
@@ -2433,9 +2478,41 @@ function handleApiRequest(
         }
         console.log('[rpc-in]', inLog.length > 800 ? inLog.slice(0, 800) + '…' : inLog);
       }
-      dispatch(toDispatchRequest(req, body, { path: url.pathname, signal })).then(
-        (response) => writeResponse(res, response, undefined, corsHeaders),
+      // A serverless RPC call is held to the deadline the deployed Lambda
+      // handler applies (see createLambdaHandler): past it, the method's signal
+      // is aborted and the caller gets the same 504 HandlerTimeoutError
+      // envelope. A container namespace and a RawRoute have no deadline. Off
+      // while a debugger can attach: a method paused on a breakpoint isn't slow.
+      const deadline = serverlessRpc && inspectorUrl() === undefined ? new AbortController() : undefined;
+      const signal = deadline ? AbortSignal.any([clientGone, deadline.signal]) : clientGone;
+      const dispatched = dispatch(toDispatchRequest(req, body, { path: url.pathname, signal }));
+      let timedOut = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      if (deadline) {
+        timer = setTimeout(() => {
+          timedOut = true;
+          deadline.abort();
+          if (res.headersSent || res.writableEnded) return;
+          const envelope = handlerTimeoutResponse();
+          if (devRequestLogging().traffic) console.log('[rpc-out timeout]', envelope);
+          console.warn(
+            `⚠️  ${rpcMethodName(body)} ran past the ${rpcDeadlineMs / 1000} s deadline of a serverless API call and was ` +
+              'answered with a 504 HandlerTimeoutError, as it would be deployed. Run longer work in an AsyncJob.',
+          );
+          writeResponse(res, { status: 504, headers: rpcResponseHeaders(corsHeaders), cookies: [], body: envelope }, undefined, corsHeaders);
+        }, rpcDeadlineMs);
+        timer.unref();
+      }
+      dispatched.then(
+        (response) => {
+          clearTimeout(timer);
+          if (timedOut) return;
+          if (serverlessRpc) warnOnLambdaResponseLimit(body, response.body);
+          writeResponse(res, response, undefined, corsHeaders);
+        },
         (error: unknown) => {
+          clearTimeout(timer);
+          if (timedOut) return;
           console.error('Dev server error:', error);
           if (res.headersSent) res.destroy();
           else writeInternalServerError(res, corsHeaders);

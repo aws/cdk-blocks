@@ -8,7 +8,7 @@ import { lockRouteRegistry } from './raw-route.js';
 import { registerBuiltinRoutes } from './builtin-routes.js';
 import { apiNamespaceFilterFromEnv } from './api-placement.js';
 import { loadConfigToProcessEnv, isConfigResolved } from './common/config.js';
-import { errorResponse } from './rpc.js';
+import { APIGW_TIMEOUT_MS, handlerTimeoutResponse } from './rpc.js';
 import { buildCorsHeaders } from './cors.js';
 import { createDispatcher } from './dispatch.js';
 import type { DispatchRequest, DispatchResponse } from './dispatch.js';
@@ -210,15 +210,6 @@ function singleEventHeader(
   }
   return found;
 }
-
-/**
- * Default timeout for API Gateway HTTP requests (28s).
- *
- * API Gateway has a 29-second hard timeout for HTTP integrations.
- * We self-terminate at 28s (1s safety margin) to return a proper 504
- * before APIGW cuts the connection and returns its own opaque 504.
- */
-const APIGW_TIMEOUT_MS = 28_000;
 
 /**
  * Safety buffer subtracted from `context.getRemainingTimeInMillis()` to
@@ -441,7 +432,7 @@ export function createLambdaHandler(backendFactory: () => Promise<any>) {
         const origin = event.headers?.origin || event.headers?.Origin || '';
         const requestPath = getRequestPath(event);
         const body = isRpcPath(requestPath)
-          ? errorResponse(504, 'Request timed out', null, { name: 'HandlerTimeoutError' })
+          ? handlerTimeoutResponse()
           : JSON.stringify({ error: 'Request timed out', code: 'HANDLER_TIMEOUT' });
         if (isRpcPath(requestPath)) emitRpcErrorMetric({ status: 504 });
         return {
