@@ -53,6 +53,18 @@ export {
 	getOrCreateApiLoadBalancer,
 } from './api-load-balancer.js';
 export { CONTAINER_HTTP_PORT, CONTAINER_READINESS_PORT, CONTAINER_SERVES_API_ENV } from '../constants.js';
+// How every container-based compute (ECS, EKS) runs the backend without a local
+// image build: the synth-time bundle, its S3 upload, the boot command, and the
+// digest-pinned stock image that runs it.
+export { containerMainEntry } from './container-code/bundle.js';
+export { bootstrapLauncher, bundleBackendCode, uploadCodeAssets } from './container-code/code-delivery.js';
+export {
+	CUSTOM_IMAGE_APP_DIR,
+	DEFAULT_CONTAINER_APP_DIR,
+	DEFAULT_CONTAINER_IMAGE,
+	DEFAULT_CONTAINER_USER,
+	DEFAULT_CONTAINER_WORKDIR,
+} from './container-code/default-image.js';
 export { ComputeBase } from './compute/compute.js';
 // Enumerate the computes registered on a stack — the Dashboard BB's default
 // compute selection resolves through this at finalize.
