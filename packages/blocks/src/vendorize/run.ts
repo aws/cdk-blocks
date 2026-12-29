@@ -5,7 +5,7 @@ import { execFileSync, execSync } from 'node:child_process';
 import {
   cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync,
 } from 'node:fs';
-import { dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { resolveInput, findPackageJson } from './resolve.js';
 import { generateBinShim, generatePackageJson, generateTsconfig, vendorBins } from './generate.js';
 import { addToWorkspaces } from './workspace.js';
@@ -110,7 +110,7 @@ function locateSource(projectRoot: string, packageName: string, packageJsonPath:
  */
 function downloadPublished(projectRoot: string, packageName: string, version: string, shortName: string): PackageSource {
   const tempDir = mkdtempSync(join(projectRoot, VENDOR_DIR, `${WORK_DIR_PREFIX}download-`));
-  const cleanup = () => rmSync(tempDir, { recursive: true, force: true });
+  const cleanup = () => removeWorkDir(tempDir);
   try {
     // Run from the app so its .npmrc (registry, auth) applies. Arguments go to
     // npm as an argv array; Windows needs a shell to run the `npm.cmd` shim,
@@ -192,22 +192,47 @@ function copyIntoVendor(projectRoot: string, sourceDir: string, packageName: str
     installing = true;
     execSync('npm install', { cwd: projectRoot, stdio: 'inherit' });
   } catch (err) {
-    if (movedNew) rmSync(destDir, { recursive: true, force: true });
-    if (movedOld) renameSync(backupDir, destDir);
-    writeFileSync(appPkgPath, appPkgBefore);
-    rmSync(workDir, { recursive: true, force: true });
+    // Each step runs even when an earlier one fails: a locked file in the new
+    // copy must not also leave package.json changed.
+    const undoErrors: string[] = [];
+    const undo = (step: () => void) => {
+      try {
+        step();
+      } catch (undoErr) {
+        undoErrors.push(...errorDetail(undoErr));
+      }
+    };
+    if (movedNew) undo(() => rmSync(destDir, { recursive: true, force: true }));
+    if (movedOld) undo(() => renameSync(backupDir, destDir));
+    undo(() => writeFileSync(appPkgPath, appPkgBefore));
+    const stranded = existsSync(backupDir);
+    if (!stranded) removeWorkDir(workDir);
+    const outcome = movedOld
+      ? `Restored the previous ${VENDOR_DIR}/${shortName}/ and package.json.`
+      : movedNew
+        ? `Removed the partial ${VENDOR_DIR}/${shortName}/ and restored package.json.`
+        : `Nothing was changed${hadOld ? `: ${VENDOR_DIR}/${shortName}/ is untouched` : ''}.`;
     throw new VendorizeError([
       `Error: Could not vendorize ${packageName}.`,
       ...errorDetail(err),
-      movedOld
-        ? `Restored the previous ${VENDOR_DIR}/${shortName}/ and package.json.`
-        : movedNew
-          ? `Removed the partial ${VENDOR_DIR}/${shortName}/ and restored package.json.`
-          : `Nothing was changed${hadOld ? `: ${VENDOR_DIR}/${shortName}/ is untouched` : ''}.`,
+      ...(undoErrors.length > 0 ? ['Undoing the change also failed:', ...undoErrors] : [outcome]),
+      ...(stranded
+        ? [`The previous copy is in ${relative(projectRoot, backupDir)}. Move it back to ${VENDOR_DIR}/${shortName}/, replacing what is there.`]
+        : []),
       ...(installing ? ['Run `npm install` to re-link node_modules.'] : []),
     ]);
   }
-  rmSync(workDir, { recursive: true, force: true });
+  removeWorkDir(workDir);
+}
+
+/** Delete a working directory. A failure is only a warning, so it can't hide the result of the run. */
+function removeWorkDir(dir: string): void {
+  try {
+    rmSync(dir, { recursive: true, force: true });
+  } catch (err) {
+    console.warn(`Warning: could not delete ${VENDOR_DIR}/${basename(dir)}/; delete it yourself.`);
+    for (const line of errorDetail(err)) console.warn(line);
+  }
 }
 
 /** Run a step; on a {@link VendorizeError}, run `cleanup`, print the error and exit with code 1. */
@@ -223,15 +248,20 @@ function orExit<T>(step: () => T, cleanup?: () => void): T {
 }
 
 /**
- * Warn about previous copies that an interrupted run (a crash or kill during
- * `npm install`) moved aside to `vendor/.vendorize-<id>/old/` and never put back.
+ * Warn about working directories that an interrupted run left under vendor/:
+ * a previous copy that was moved aside to `.vendorize-<id>/old/` and never put
+ * back, or a download or unfinished copy that can be deleted.
  */
 function reportStrandedCopies(projectRoot: string): void {
   const vendorRoot = join(projectRoot, VENDOR_DIR);
   if (!existsSync(vendorRoot)) return;
   for (const entry of readdirSync(vendorRoot)) {
+    if (!entry.startsWith(WORK_DIR_PREFIX)) continue;
     const oldDir = join(vendorRoot, entry, 'old');
-    if (!entry.startsWith(WORK_DIR_PREFIX) || !existsSync(oldDir)) continue;
+    if (!existsSync(oldDir)) {
+      console.warn(`Warning: ${VENDOR_DIR}/${entry}/ is left over from an interrupted vendorize. Delete it if no other vendorize is running.`);
+      continue;
+    }
     const name = packageNameAt(oldDir);
     const target = name ? `${VENDOR_DIR}/${name.replace(/^@[^/]+\//, '')}/` : `${VENDOR_DIR}/<package>/`;
     console.warn(`Warning: ${VENDOR_DIR}/${entry}/old/ holds the previous vendorized copy${name ? ` of ${name}` : ''}, which an interrupted vendorize moved aside.`);

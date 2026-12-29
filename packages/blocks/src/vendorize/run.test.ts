@@ -11,7 +11,7 @@ import { after, describe, test } from 'node:test';
 import assert from 'node:assert';
 import { spawnSync } from 'node:child_process';
 import {
-  appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync,
+  appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync,
 } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -27,12 +27,13 @@ const root = mkdtempSync(join(tmpdir(), 'vendorize-run-test-'));
 after(() => rmSync(root, { recursive: true, force: true }));
 
 const FAKE_NPM = `#!/usr/bin/env node
-const { appendFileSync, mkdirSync, readFileSync, rmSync, symlinkSync } = require('node:fs');
+const { appendFileSync, chmodSync, mkdirSync, readFileSync, rmSync, symlinkSync } = require('node:fs');
 const { execFileSync } = require('node:child_process');
 const { dirname, join, relative, resolve } = require('node:path');
 const [cmd, ...args] = process.argv.slice(2);
 appendFileSync(process.env.FAKE_NPM_LOG, [cmd, ...args].join(' ') + '\\n');
 if (cmd === 'install') {
+  if (process.env.FAKE_NPM_LOCK_VENDOR) { chmodSync('vendor', 0o555); process.exit(1); }
   if (process.env.FAKE_NPM_INSTALL_FAIL) { console.error('npm error install failed'); process.exit(1); }
   for (const ws of JSON.parse(readFileSync('package.json', 'utf-8')).workspaces) {
     const name = JSON.parse(readFileSync(join(ws, 'package.json'), 'utf-8')).name;
@@ -185,6 +186,24 @@ describe('vendorize', () => {
     assert.deepStrictEqual(vendorEntries(app), ['bb-fake']);
   });
 
+  // The superuser ignores directory permissions.
+  test('--force says where the previous copy is when it cannot be put back', { skip: process.getuid?.() === 0 }, () => {
+    const app = vendorizedApp();
+    const appPkgPath = join(app, 'package.json');
+    // Without the vendor/bb-fake workspace, so that the run changes package.json.
+    writeFileSync(appPkgPath, JSON.stringify({ ...JSON.parse(readFileSync(appPkgPath, 'utf-8')), workspaces: ['cdk-blocks'] }));
+    const appPkg = read(app, 'package.json');
+    const { status, stderr } = runVendorize(app, { force: true, env: { FAKE_NPM_LOCK_VENDOR: '1' } });
+    chmodSync(join(app, 'vendor'), 0o755);
+
+    assert.strictEqual(status, 1);
+    assert.doesNotMatch(stderr, /Restored the previous/);
+    const old = /The previous copy is in (vendor[\\/]\.vendorize-\w+[\\/]old)\. Move it back to vendor\/bb-fake\//.exec(stderr)?.[1];
+    assert.ok(old, stderr);
+    assert.match(read(app, join(old, 'src', 'index.ts')), /my customization/);
+    assert.strictEqual(read(app, 'package.json'), appPkg);
+  });
+
   test('--force reports nothing changed when building the new copy fails before the swap', () => {
     const app = vendorizedApp();
     const appPkg = read(app, 'package.json');
@@ -228,6 +247,15 @@ describe('vendorize', () => {
     assert.match(stderr, /vendor\/\.vendorize-abc123\/old\/ holds the previous vendorized copy of @aws-cdk-blocks\/bb-fake/);
     assert.match(stderr, /move it back to vendor\/bb-fake\/ \(replacing the copy there\)\. Otherwise delete vendor\/\.vendorize-abc123\//);
     assert.ok(existsSync(stranded));
+  });
+
+  test('points out a download that an interrupted run left under vendor/', () => {
+    const app = vendorizedApp();
+    mkdirSync(join(app, 'vendor', '.vendorize-download-abc123'));
+    const { stderr } = runVendorize(app);
+
+    assert.match(stderr, /vendor\/\.vendorize-download-abc123\/ is left over from an interrupted vendorize/);
+    assert.doesNotMatch(stderr, /holds the previous vendorized copy/);
   });
 
   test('without --force refuses and changes nothing', () => {
