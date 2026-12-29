@@ -59,7 +59,7 @@ after(() => {
 	rmSync(tmpDir, { recursive: true, force: true });
 });
 
-async function synth(): Promise<Template> {
+async function synth(config: Partial<ConstructorParameters<typeof Agent>[2]> = {}): Promise<Template> {
 	const app = new cdk.App();
 	// Real BlocksStack (with the shared executionRole/BlocksRole + a LambdaCompute default compute)
 	// so the Agent can resolve its default compute. `id` === 'teststack' so BLOCKS_STACK_NAME (derived
@@ -71,9 +71,36 @@ async function synth(): Promise<Template> {
 		defaultComputeFactory: lambdaFactory,
 	});
 	// agentcoreAssetPath bypasses the synth-time co-bundle (which needs a BlocksStack backend path).
-	new Agent(stack, 'agent', { systemPrompt: 'You are a test agent.', agentcoreAssetPath: ASSET_DIR });
+	new Agent(stack, 'agent', { systemPrompt: 'You are a test agent.', agentcoreAssetPath: ASSET_DIR, ...config });
 	return Template.fromStack(stack);
 }
+
+test('CDK: runs add a run table and a 30-day expiry of run results, only when enabled', async () => {
+	const runResultRule = (template: Template) => Object.values(template.findResources('AWS::S3::Bucket')).filter((bucket) =>
+		((bucket.Properties?.LifecycleConfiguration?.Rules ?? []) as Array<{ Prefix?: string; ExpirationInDays?: number }>)
+			.some((rule) => rule.Prefix === 'bb-agent.runs/' && rule.ExpirationInDays === 30),
+	).length;
+	const without = await synth();
+	const withRuns = await synth({ runs: {} });
+	const tables = (template: Template) => Object.keys(template.findResources('AWS::DynamoDB::Table')).length;
+	assert.strictEqual(tables(withRuns), tables(without) + 1, 'one more table: the run records');
+	assert.strictEqual(runResultRule(without), 0);
+	assert.strictEqual(runResultRule(withRuns), 1);
+	await assert.rejects(synth({ runs: { heartbeatSeconds: 60, lostAfterSeconds: 30 } }), /lostAfterSeconds/);
+	// checkOutput is a runtime function (like tools): synth ignores it, so it changes no resource.
+	const withCheck = await synth({ runs: { checkOutput: () => ({ failed: 'never called at synth' }) } });
+	assert.strictEqual(Object.keys(withCheck.toJSON().Resources).length, Object.keys(withRuns.toJSON().Resources).length);
+});
+
+test('CDK: run methods throw during synth', async () => {
+	const app = new cdk.App();
+	const stack = await BlocksStack.create(app, 'teststack', { backendHandlerPath: handlerPath, backendCDKPath: backendPath, defaults: BlocksPresets.production, defaultComputeFactory: lambdaFactory });
+	const agent = new Agent(stack, 'agent', { systemPrompt: 'test', agentcoreAssetPath: ASSET_DIR, runs: {} });
+	assert.throws(() => agent.submit('hi'));
+	assert.throws(() => agent.getRun('run-x'));
+	assert.throws(() => agent.cancelRun('run-x'));
+	assert.throws(() => agent.listRuns());
+});
 
 test('CDK: Agent provisions an AgentCore Runtime for the loop', async () => {
 	const template = await synth();
