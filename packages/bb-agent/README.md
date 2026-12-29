@@ -103,9 +103,13 @@ Each chunk published to the Realtime channel has a `type` and type-specific fiel
 | `text-delta` | `text: string` | Incremental text token (in `'token'` streaming mode) or full block (in `'block'` mode). |
 | `tool-call` | `toolName: string`, `input: JSONValue` | Agent is calling a tool. Published only for a call that runs: not for a tool the user denied, nor for one stopped by `maxToolIterations`. A tool that needs approval publishes it after the approval, once the turn resumes. |
 | `tool-result` | `toolName: string` | The tool finished. Read its output from `metadata.toolOutput` in the persisted conversation history, not from the chunk. |
-| `done` | `text: string`, `usage: TokenUsage` | Agent finished. `text` contains the full response. `usage` has `{ inputTokens, outputTokens, totalTokens }`. |
-| `error` | `error: string`, `errorName?: string` | Agent encountered an error. `errorName` is set when the failure was classified — e.g. `ModelUnavailableException` when Bedrock refuses to invoke the model for this account. |
+| `done` | `text: string`, `usage: TokenUsage`, `stopReason?: string` | Agent finished. `text` contains the full response. `usage` has `{ inputTokens, outputTokens, totalTokens }`. |
+| `error` | `error: string`, `errorName?: string`, `stopReason?: string` | Agent encountered an error. `errorName` is set when the failure was classified — e.g. `ModelUnavailableException` when Bedrock refuses to invoke the model for this account. |
 | `interrupt` | `interrupts: Array<{ id, name, reason }>` | Agent paused for approval. See [Tool Approval](#tool-approval-human-in-the-loop). |
+
+Read `stopReason` on the `done` chunk or on the saved assistant message's `metadata` to see why the final model call ended. For example, `endTurn` means the model finished its turn and `stopSequence` means it matched a stop sequence. Earlier tool calls do not determine this value.
+
+When Strands throws `MaxTokensError`, the `error` chunk and saved assistant metadata carry `stopReason: 'maxTokens'`. `complete()` still rejects. Subscribe to the channel or read the conversation history to detect that limit. Older messages and runtimes may omit the field.
 
 Every chunk also carries an opaque `dispatchId?: string` naming the `stream()` or `resume()` call that published it, and `resumedInterruptIds?: string[]`, the interrupts that a `resume()` answered (empty for a `stream()`). The turns of a conversation share a channel, so `complete()` and `createChat` use them to ignore a late chunk of another turn. If you consume the channel yourself, do the same: compare with the `dispatchId` that `stream()` returned.
 
@@ -298,6 +302,7 @@ Each `Message` returned by `getConversation()` carries a `metadata` object. The 
 | `toolOutput` | `JSONValue` | `tool-result` — the Strands tool-result **content** (an array of content blocks that wraps the handler's return), parsed from JSON — not the handler's raw return value directly. |
 | `usage` | `{ inputTokens, outputTokens, totalTokens }` | `assistant` — token usage for the turn. A turn stopped by a cap or failed records the model calls that completed; a turn that failed before any did has no `usage`. |
 | `latencyMs` | `number` | `assistant` — turn latency. |
+| `stopReason` | `string` | `assistant` — the final model call's stop reason, when available. |
 | `error` | `string` | any row where the turn errored. |
 | `errorName` | `string` | a row where the turn errored and the failure was classified — the `AgentErrors` name (for example `ModelUnavailableException`). |
 

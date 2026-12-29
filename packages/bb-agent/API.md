@@ -120,6 +120,7 @@ export interface AgentStreamChunk {
         reason?: any;
     }>;
     resumedInterruptIds?: string[];
+    stopReason?: string;
     // (undocumented)
     text?: string;
     // (undocumented)
@@ -300,6 +301,7 @@ export interface MessageMetadata {
     errorName?: string;
     // (undocumented)
     latencyMs?: number;
+    stopReason?: string;
     // (undocumented)
     toolInput?: JSONValue;
     // (undocumented)
