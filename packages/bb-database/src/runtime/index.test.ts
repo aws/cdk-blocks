@@ -203,8 +203,14 @@ function virtualClock() {
 		};
 		work.then(settle, settle);
 		const idle = () => new Promise((resolve) => setImmediate(resolve));
+		let quietTurns = 0;
 		for (await idle(); !settled; await idle()) {
-			if (sleeping.length === 0) continue;
+			if (sleeping.length === 0) {
+				// `setImmediate` keeps the process alive, so a writer that never settles would hang the test run.
+				if (++quietTurns > 1000) throw new Error(`nothing sleeps at ${now} ms, and the work has not settled`);
+				continue;
+			}
+			quietTurns = 0;
 			now = Math.min(...sleeping.map((s) => s.at));
 			const due = sleeping.filter((s) => s.at === now);
 			sleeping = sleeping.filter((s) => s.at !== now);
