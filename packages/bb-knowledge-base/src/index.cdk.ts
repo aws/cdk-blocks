@@ -187,7 +187,7 @@ function generateMetadataSidecars(sourceDir: string): string | undefined {
  * 4. Bedrock CfnKnowledgeBase — with Amazon Titan Text Embeddings V2
  * 5. Bedrock CfnDataSource — connects the data bucket to the knowledge base
  * 6. BucketDeployment — syncs local folder contents to S3 (folder source only)
- * 7. AwsCustomResource — fires StartIngestionJob on Create/Update (fire-and-forget)
+ * 7. Custom resource — starts an ingestion job on Create/Update once none is running (doesn't wait for the job it starts)
  *
  * **Environment variables injected into the handler:**
  * - `BLOCKS_{FULLID}_KB_ID` — Bedrock Knowledge Base ID (used by the AWS runtime)
@@ -471,6 +471,13 @@ export class KnowledgeBase extends BuildingBlockScope {
 		if (deployment) {
 			startIngestion.node.addDependency(deployment);
 		}
+
+		// A deploy that gave up waiting succeeds without a job, and deploying the
+		// same documents again sends no Update. Show that in the stack outputs.
+		new cdk.CfnOutput(this, 'IngestionStatus', {
+			value: startIngestion.getAttString('IngestionStatus'),
+			description: 'Whether the last deploy that changed the documents started an ingestion job',
+		});
 
 		// ── 8. Handler config (read by the AWS runtime) ───────────────────
 		// Registered via registerConfig (not addEnvironment) so the runtime can

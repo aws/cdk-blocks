@@ -343,6 +343,20 @@ test('CDK: StartIngestion is a waiting provider resource, not a fire-once AwsCus
   }
 });
 
+test('CDK: a stack output per knowledge base says whether its last deploy started an ingestion job', () => {
+  const app = new cdk.App();
+  const stack = new StubBlocksStack(app, 'teststack');
+  const parent = new Scope('app');
+  new KnowledgeBase(parent, 'one', { source: FIXTURES });
+  new KnowledgeBase(parent, 'two', { source: FIXTURES });
+  const template = Template.fromStack(stack);
+  const reported = Object.values(template.findOutputs('*'))
+    .map((o) => o.Value?.['Fn::GetAtt'])
+    .filter((att) => att?.[1] === 'IngestionStatus')
+    .map((att) => att[0]);
+  assert.deepStrictEqual(reported.sort(), Object.keys(template.findResources(INGESTION_TYPE)).sort());
+});
+
 test('CDK: the ingestion starter may list and start jobs on this knowledge base only', () => {
   const template = synth();
   const policies = Object.values(template.findResources('AWS::IAM::Policy'));

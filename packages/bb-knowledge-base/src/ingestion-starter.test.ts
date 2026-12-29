@@ -113,7 +113,10 @@ test('isComplete: no running job starts one with the content description', async
 		ResourceProperties: PROPS,
 		Data: { WaitStartedAt: String(Date.now()) },
 	});
-	assert.deepStrictEqual(JSON.parse(JSON.stringify(out)), { IsComplete: true, Data: { IngestionJobId: 'NEW' } });
+	assert.deepStrictEqual(JSON.parse(JSON.stringify(out)), {
+		IsComplete: true,
+		Data: { IngestionJobId: 'NEW', IngestionStatus: 'STARTED: ingestion job NEW' },
+	});
 	assert.deepStrictEqual(
 		sent.map((s) => s.command),
 		['ListIngestionJobs', 'StartIngestionJob'],
@@ -177,6 +180,62 @@ test('isComplete: a job started between the check and the start (ConflictExcepti
 	}
 });
 
+test('isComplete: throttling on the job list is retried, and starts nothing', async () => {
+	let throttled = true;
+	const { handlers, sent } = load((command) => {
+		if (command !== 'ListIngestionJobs') return { ingestionJob: { ingestionJobId: 'NEW' } };
+		if (throttled) throw new BedrockError('ThrottlingException');
+		return jobs();
+	});
+	const event = {
+		RequestType: 'Update',
+		ResourceProperties: PROPS,
+		Data: { WaitStartedAt: String(Date.now()) },
+	};
+	assert.deepStrictEqual(JSON.parse(JSON.stringify(await handlers.isComplete(event))), { IsComplete: false });
+	assert.deepStrictEqual(
+		sent.map((s) => s.command),
+		['ListIngestionJobs'],
+	);
+	throttled = false;
+	assert.strictEqual((await handlers.isComplete(event)).IsComplete, true);
+	assert.strictEqual(sent.at(-1)?.command, 'StartIngestionJob');
+});
+
+test('isComplete: a retried error past MaxWaitSeconds completes without a job, before the provider times out', async () => {
+	for (const failing of ['ListIngestionJobs', 'StartIngestionJob']) {
+		const { handlers, warnings } = load(
+			(command) => {
+				if (command === failing) throw new BedrockError('ThrottlingException');
+				return jobs();
+			},
+			() => 600_000,
+		);
+		const out = await handlers.isComplete({
+			RequestType: 'Update',
+			ResourceProperties: PROPS,
+			Data: { WaitStartedAt: '0' },
+		});
+		assert.strictEqual(out.IsComplete, true, failing);
+		assert.match((out.Data as Record<string, string>).IngestionStatus, /^NOT_STARTED: .*ThrottlingException/);
+		assert.strictEqual(warnings.length, 1, failing);
+	}
+});
+
+test('isComplete: any other error from the job list fails the deploy', async () => {
+	const { handlers } = load(() => {
+		throw new BedrockError('AccessDeniedException');
+	});
+	await assert.rejects(
+		handlers.isComplete({
+			RequestType: 'Update',
+			ResourceProperties: PROPS,
+			Data: { WaitStartedAt: String(Date.now()) },
+		}),
+		{ name: 'AccessDeniedException' },
+	);
+});
+
 test('isComplete: any other Bedrock error fails the deploy as before', async () => {
 	const { handlers } = load((command) => {
 		if (command === 'ListIngestionJobs') return jobs();
@@ -203,7 +262,15 @@ test('isComplete: past MaxWaitSeconds it stops waiting, warns, and lets the depl
 	assert.strictEqual((await handlers.isComplete(event)).IsComplete, false, 'still inside the wait');
 	clock = 600_000;
 	const out = await handlers.isComplete(event);
-	assert.deepStrictEqual(JSON.parse(JSON.stringify(out)), { IsComplete: true, Data: { IngestionJobId: '' } });
+	assert.strictEqual(out.IsComplete, true);
+	const data = out.Data as Record<string, string>;
+	assert.strictEqual(data.IngestionJobId, '');
+	// The stack output shows this, so the skipped job is visible without the Lambda log.
+	assert.match(data.IngestionStatus, /^NOT_STARTED: .*J0.* is still running after 600 s/);
+	assert.match(
+		data.IngestionStatus,
+		/aws bedrock-agent start-ingestion-job --knowledge-base-id KB1 --data-source-id DS1$/,
+	);
 	assert.ok(!sent.some((s) => s.command === 'StartIngestionJob'), 'no job is started');
 	assert.strictEqual(warnings.length, 1);
 	assert.match(String(warnings[0][0]), /start-ingestion-job/);

@@ -18,10 +18,12 @@
  * - `isComplete` lists the data source's newest jobs. While one runs it answers
  *   `IsComplete: false`, so the provider polls again. Once none runs it starts a
  *   job (with the content fingerprint as `description`) and completes; a
- *   `ConflictException` (a job started in between) or throttling is retried.
- *   After `MaxWaitSeconds` it stops waiting, logs a warning with the command to
- *   run, and completes without starting a job, so a deploy never fails on
- *   Bedrock's job timing. Any other error fails the deploy, as before.
+ *   `ConflictException` (a job started in between) or throttling, on either
+ *   call, is retried. After `MaxWaitSeconds` it stops waiting and completes
+ *   without starting a job, so a deploy never fails on Bedrock's job timing.
+ *   `Data.IngestionStatus`, which `index.cdk.ts` exposes as a stack output, then
+ *   reads `NOT_STARTED: …` with the command to run (also logged as a warning);
+ *   otherwise it reads `STARTED: …`. Any other error fails the deploy, as before.
  *
  * It does not wait for the job it starts: ingestion stays asynchronous
  * (`isSynced()` / `waitUntilSynced()`).
@@ -51,38 +53,41 @@ exports.onEvent = async (event) => {
 	};
 };
 
+// Not complete, so the provider polls again; past MaxWaitSeconds, complete without a job and say so.
+function waitOrGiveUp(event, reason) {
+	const p = event.ResourceProperties || {};
+	const { knowledgeBaseId, dataSourceId } = ids(event);
+	const startedAt = Number((event.Data && event.Data.WaitStartedAt) || Date.now());
+	if (Date.now() - startedAt < Number(p.MaxWaitSeconds || 0) * 1000) return { IsComplete: false };
+	const status = 'NOT_STARTED: ' + reason + ' after ' + p.MaxWaitSeconds + ' s, so this deploy did not start an ' +
+		'ingestion job, and deploying the same documents again does not start one. Once no job is running, run: ' +
+		'aws bedrock-agent start-ingestion-job --knowledge-base-id ' + knowledgeBaseId + ' --data-source-id ' + dataSourceId;
+	console.warn(status);
+	return { IsComplete: true, Data: { IngestionJobId: '', IngestionStatus: status } };
+}
+
 exports.isComplete = async (event) => {
 	if (event.RequestType === 'Delete') return { IsComplete: true };
 	const p = event.ResourceProperties || {};
 	const { knowledgeBaseId, dataSourceId } = ids(event);
-	const listed = await client.send(new ListIngestionJobsCommand({
-		knowledgeBaseId,
-		dataSourceId,
-		sortBy: { attribute: 'STARTED_AT', order: 'DESCENDING' },
-		maxResults: 10,
-	}));
-	const running = (listed.ingestionJobSummaries || []).filter((j) => RUNNING.includes(j.status));
-	if (running.length > 0) {
-		const startedAt = Number((event.Data && event.Data.WaitStartedAt) || Date.now());
-		const maxWaitMs = Number(p.MaxWaitSeconds || 0) * 1000;
-		if (Date.now() - startedAt < maxWaitMs) return { IsComplete: false };
-		console.warn(
-			'Ingestion job ' + running[0].ingestionJobId + ' of knowledge base ' + knowledgeBaseId +
-			' is still running after ' + p.MaxWaitSeconds + ' s, so this deploy did not start a new one. ' +
-			'Once it finishes, run: aws bedrock-agent start-ingestion-job --knowledge-base-id ' + knowledgeBaseId +
-			' --data-source-id ' + dataSourceId,
-		);
-		return { IsComplete: true, Data: { IngestionJobId: '' } };
-	}
 	try {
+		const listed = await client.send(new ListIngestionJobsCommand({
+			knowledgeBaseId,
+			dataSourceId,
+			sortBy: { attribute: 'STARTED_AT', order: 'DESCENDING' },
+			maxResults: 10,
+		}));
+		const running = (listed.ingestionJobSummaries || []).find((j) => RUNNING.includes(j.status));
+		if (running) return waitOrGiveUp(event, 'ingestion job ' + running.ingestionJobId + ' is still running');
 		const started = await client.send(new StartIngestionJobCommand({
 			knowledgeBaseId,
 			dataSourceId,
 			...(p.Description ? { description: p.Description } : {}),
 		}));
-		return { IsComplete: true, Data: { IngestionJobId: (started.ingestionJob && started.ingestionJob.ingestionJobId) || '' } };
+		const jobId = (started.ingestionJob && started.ingestionJob.ingestionJobId) || '';
+		return { IsComplete: true, Data: { IngestionJobId: jobId, IngestionStatus: 'STARTED: ingestion job ' + jobId } };
 	} catch (e) {
-		if (e && RETRY.includes(e.name)) return { IsComplete: false };
+		if (e && RETRY.includes(e.name)) return waitOrGiveUp(event, 'Bedrock still answers ' + e.name);
 		throw e;
 	}
 };
