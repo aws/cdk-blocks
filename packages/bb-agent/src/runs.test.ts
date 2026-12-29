@@ -218,6 +218,75 @@ describe('headless runs: lifecycle', () => {
 		assert.ok(schema.safeParse(run.output).success, `output matches the schema: ${JSON.stringify(run.output)}`);
 	});
 
+	test('outputSchema types the output of getRun, waitForRun and cancelRun', TIMEOUT, async () => {
+		const schema = z.object({ city: z.string(), celsius: z.number() });
+		const agent = new Agent(scope(), 'ot', { systemPrompt: 'test', inferenceOnly: true, model: canned, runs: { ...fastRuns, outputSchema: schema } });
+		const { runId } = await agent.submit('what is the weather in Berlin');
+		const run = await agent.waitForRun(runId, { timeoutSeconds: 8, pollIntervalSeconds: 0.02 });
+		assert.ok(run);
+		assert.strictEqual(run.status, 'succeeded', JSON.stringify(run));
+		// Compiles without a cast: `output` has the schema's type.
+		const output: z.infer<typeof schema> | undefined = run.output;
+		assert.strictEqual(typeof output?.city, 'string');
+		assert.strictEqual(typeof output?.celsius, 'number');
+		const read: z.infer<typeof schema> | undefined = (await agent.getRun(runId))?.output;
+		assert.deepStrictEqual(read, output);
+		const afterCancel: z.infer<typeof schema> | undefined = (await agent.cancelRun(runId))?.output;
+		assert.deepStrictEqual(afterCancel, output);
+		assert.strictEqual(run.outputInvalid, undefined);
+	});
+
+	test('a stored output that no longer matches outputSchema is flagged, not returned', TIMEOUT, async () => {
+		const agent = new Agent(scope(), 'oi', { systemPrompt: 'test', inferenceOnly: true, model: canned, runs: { ...fastRuns, outputSchema: z.object({ city: z.string(), celsius: z.number() }) } });
+		const { runId } = await agent.submit('what is the weather in Berlin');
+		assert.strictEqual((await agent.waitForRun(runId, { timeoutSeconds: 8, pollIntervalSeconds: 0.02 }))?.status, 'succeeded');
+		// A later deploy changed the schema (test plumbing: the config is private).
+		const config = (agent as unknown as { config: { runs: { outputSchema: z.ZodType } } }).config;
+		config.runs.outputSchema = z.object({ city: z.string(), fahrenheit: z.number() });
+		const run = await agent.getRun(runId);
+		assert.strictEqual(run?.status, 'succeeded');
+		assert.strictEqual(run?.output, undefined);
+		assert.strictEqual(run?.outputInvalid, true);
+		assert.ok(run?.text !== undefined, 'the text stays readable');
+	});
+
+	test('waitForRun returns the run once final, null for an unknown run, and the current run at its timeout', TIMEOUT, async () => {
+		const agent = new Agent(scope(), 'wf', { systemPrompt: 'test', inferenceOnly: true, model: canned, runs: fastRuns });
+		const { runId } = await agent.submit('hello');
+		const done = await agent.waitForRun(runId, { pollIntervalSeconds: 0.02 });
+		assert.strictEqual(done?.status, 'succeeded', JSON.stringify(done));
+		assert.ok(done?.text);
+		assert.strictEqual(await agent.waitForRun(runIdFor(DEFAULT_RUN_OWNER, `none-${randomUUID()}`), { timeoutSeconds: 1 }), null);
+		assert.strictEqual(await agent.waitForRun('not-a-run-id', { timeoutSeconds: 1 }), null);
+
+		// A run nothing starts stays queued: the wait returns it as it is once the timeout passes.
+		const idle = new NoDispatchAgent(scope(), 'wq', { systemPrompt: 'test', inferenceOnly: true, model: canned, runs: fastRuns });
+		const queued = await idle.submit('hi');
+		const started = Date.now();
+		const waited = await idle.waitForRun(queued.runId, { timeoutSeconds: 0.3, pollIntervalSeconds: 0.05 });
+		const elapsed = Date.now() - started;
+		assert.strictEqual(waited?.status, 'queued');
+		assert.ok(elapsed >= 280 && elapsed < 2000, `returned at its timeout (${elapsed} ms)`);
+	});
+
+	test('waitForRun returns a run that died as lost', TIMEOUT, async () => {
+		const agent = new NoDispatchAgent(scope(), 'wl', { systemPrompt: 'test', inferenceOnly: true, model: canned, runs: { heartbeatSeconds: 0.05, lostAfterSeconds: 0.2 } });
+		const { runId } = await agent.submit('hi');
+		const run = await agent.waitForRun(runId, { timeoutSeconds: 5, pollIntervalSeconds: 0.05 });
+		assert.strictEqual(run?.status, 'failed');
+		assert.strictEqual(run?.cause, 'lost');
+	});
+
+	test('waitForRun rejects bad options, and throws without runs', async () => {
+		const agent = new NoDispatchAgent(scope(), 'wv', { systemPrompt: 'test', inferenceOnly: true, model: canned, runs: fastRuns });
+		const { runId } = await agent.submit('hi');
+		for (const options of [{ timeoutSeconds: 0 }, { timeoutSeconds: -1 }, { timeoutSeconds: Number.NaN }, { timeoutSeconds: 480 * 60 + 1 }, { pollIntervalSeconds: 0 }, { pollIntervalSeconds: Number.POSITIVE_INFINITY }]) {
+			await assert.rejects(agent.waitForRun(runId, options), (e: unknown) => isBlocksError(e, AgentErrors.InvalidUsage), JSON.stringify(options));
+		}
+		const plain = new Agent(scope(), 'wn', { systemPrompt: 'test', inferenceOnly: true, model: canned });
+		await assert.rejects(plain.waitForRun(runId), (e: unknown) => isBlocksError(e, AgentErrors.InvalidUsage));
+	});
+
 	test('cancelRun stops a running run after the tool call in progress', TIMEOUT, async () => {
 		let toolRan = false;
 		const agent = new Agent(scope(), 'cx', {

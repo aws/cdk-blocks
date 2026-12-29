@@ -135,8 +135,9 @@ function retryOnlyThrottles(client: BedrockAgentCoreClient): void {
 	);
 }
 
-// `TRunOutput` only types `config.runs` (inferred from `runs.outputSchema`, so `checkOutput` gets a typed value).
-export class Agent<TContext = DefaultToolContext, TRunOutput = unknown> extends AgentBase<TContext> {
+// `TRunOutput` types `config.runs` (inferred from `runs.outputSchema`, so `checkOutput` gets a typed
+// value) and the `output` of the runs getRun()/waitForRun()/cancelRun() return.
+export class Agent<TContext = DefaultToolContext, TRunOutput = unknown> extends AgentBase<TContext, TRunOutput> {
 	private _agentCore?: BedrockAgentCoreClient;
 
 	constructor(scope: ScopeParent, id: string, config: AgentConfig<TContext, TRunOutput>) {

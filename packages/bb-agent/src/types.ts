@@ -662,8 +662,11 @@ export interface SubmitResult {
 	created: boolean;
 }
 
-/** A headless run, as returned by `getRun()` and `cancelRun()`. Times are epoch milliseconds. */
-export interface AgentRun {
+/**
+ * A headless run, as returned by `getRun()`, `waitForRun()` and `cancelRun()`. Times are epoch
+ * milliseconds. `TOutput` is the type of `runs.outputSchema` (`unknown` without one).
+ */
+export interface AgentRun<TOutput = unknown> {
 	/** Id of the run, as returned by `submit()`. */
 	runId: string;
 	/** The `owner` the run was submitted with. Absent for a run submitted without one. */
@@ -716,13 +719,43 @@ export interface AgentRun {
 	/**
 	 * The value matching `runs.outputSchema`, once the run succeeded with a schema configured, or
 	 * failed with cause `'output'` (the value `runs.checkOutput` rejected).
+	 *
+	 * Checked against the agent's current `runs.outputSchema` on every read, so the type holds even
+	 * for a run recorded before the schema changed: a stored value that no longer matches is left
+	 * out and `outputInvalid` is set. The check parses the stored value again, so a schema that
+	 * transforms its input (for example `z.string().transform(Number)`) must also accept its own
+	 * output.
 	 */
-	output?: unknown;
+	output?: TOutput;
+	/**
+	 * True when the run has a stored `output` that does not match the agent's current
+	 * `runs.outputSchema` (typically a run recorded before the schema changed). `output` is then
+	 * absent; `text` is still there.
+	 */
+	outputInvalid?: boolean;
 	/**
 	 * True when the run succeeded but its stored result is gone (for example, deleted from the
 	 * session bucket before the record expired). `text` and `output` are then absent.
 	 */
 	resultMissing?: boolean;
+}
+
+/** Options of `waitForRun()`. */
+export interface WaitForRunOptions {
+	/**
+	 * How long to wait for the run to reach a final status, in seconds. When it passes first,
+	 * `waitForRun()` returns the run as it is then. At most 480 minutes (28,800 seconds).
+	 *
+	 * @defaultValue 600
+	 */
+	timeoutSeconds?: number;
+	/**
+	 * How often to read the run, in seconds. Each read is a `getRun()`, so it also records a run
+	 * that died as lost.
+	 *
+	 * @defaultValue 2
+	 */
+	pollIntervalSeconds?: number;
 }
 
 /** Options of `listRuns()`. */

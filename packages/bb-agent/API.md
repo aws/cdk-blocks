@@ -13,16 +13,16 @@ import type { SnapshotStorage } from '@strands-agents/sdk';
 import type { z } from 'zod';
 
 // @public (undocumented)
-export class Agent<TContext = DefaultToolContext, TRunOutput = unknown> extends AgentBase<TContext> {
+export class Agent<TContext = DefaultToolContext, TRunOutput = unknown> extends AgentBase<TContext, TRunOutput> {
     constructor(scope: ScopeParent, id: string, config: AgentConfig<TContext, TRunOutput>);
     // @internal
     protected dispatchTurn(payload: AgentTurnPayload<TContext>): Promise<void>;
 }
 
 // @public
-export class AgentBase<TContext = DefaultToolContext> extends Scope {
+export class AgentBase<TContext = DefaultToolContext, TRunOutput = unknown> extends Scope {
     constructor(scope: ScopeParent, id: string, config: AgentConfig<TContext>, modelConfig: ModelConfig | ModelConfig[] | undefined, createSnapshotStorage: (bucket: FileBucket, log: ChildLogger) => SnapshotStorage);
-    cancelRun(runId: string): Promise<AgentRun | null>;
+    cancelRun(runId: string): Promise<AgentRun<TRunOutput> | null>;
     createConversationId(userId: string): Promise<string>;
     deleteConversation(id: string, userId: string): Promise<void>;
     // @internal
@@ -41,7 +41,7 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
         name: string;
         reason?: any;
     }>>;
-    getRun(runId: string): Promise<AgentRun | null>;
+    getRun(runId: string): Promise<AgentRun<TRunOutput> | null>;
     // @internal
     invokeTurn(payload: Omit<AgentTurnPayload<TContext>, 'userId'> & {
         userId?: string;
@@ -59,6 +59,7 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
     protected sessionIdFor(conversationId: string, userId: string): string;
     stream(message: string, options?: StreamOptions<TContext>): Promise<AgentStreamResult>;
     submit(input: string, options?: SubmitOptions<TContext>): Promise<SubmitResult>;
+    waitForRun(runId: string, options?: WaitForRunOptions): Promise<AgentRun<TRunOutput> | null>;
 }
 
 // @public
@@ -114,7 +115,7 @@ export interface AgentResult {
 }
 
 // @public
-export interface AgentRun {
+export interface AgentRun<TOutput = unknown> {
     attempt: number;
     cancelRequested: boolean;
     cause?: AgentRunCause;
@@ -127,7 +128,8 @@ export interface AgentRun {
     heartbeatAt?: number;
     idempotencyKey?: string;
     input: string;
-    output?: unknown;
+    output?: TOutput;
+    outputInvalid?: boolean;
     owner?: string;
     resultMissing?: boolean;
     retryable?: boolean;
@@ -531,6 +533,12 @@ export interface ToolHandlerArgs<TInput = any, TContext = DefaultToolContext> {
 
 // @public
 export type ToolsConfig<TContext = DefaultToolContext> = (tool: ToolFactory<TContext>) => Record<string, AgentTool<TContext>>;
+
+// @public
+export interface WaitForRunOptions {
+    pollIntervalSeconds?: number;
+    timeoutSeconds?: number;
+}
 
 // (No @packageDocumentation comment for this package)
 

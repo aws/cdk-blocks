@@ -7,7 +7,7 @@ import { FileBucketSnapshotStorage } from './file-bucket-snapshot-storage.js';
 import type { AgentConfig, DefaultToolContext } from './types.js';
 
 // `TRunOutput` only types `config.runs` (inferred from `runs.outputSchema`, so `checkOutput` gets a typed value).
-export class Agent<TContext = DefaultToolContext, TRunOutput = unknown> extends AgentBase<TContext> {
+export class Agent<TContext = DefaultToolContext, TRunOutput = unknown> extends AgentBase<TContext, TRunOutput> {
 	constructor(scope: ScopeParent, id: string, config: AgentConfig<TContext, TRunOutput>) {
 		// Canned provider is appended as implicit last fallback for local dev
 		const local = config.model?.local;

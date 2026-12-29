@@ -220,7 +220,7 @@ A call to `complete()` adds one server-side subscription and the reads of the re
 - `complete()` has no internal timeout, because a turn can run for up to the 8h AgentCore session. Adding one would reject long turns that resolve today, so the JSDoc and README tell callers to bound it themselves.
 - A failed subscription doesn't reject `complete()`: the record still delivers the outcome. Only a turn that records nothing and whose live chunk the subscription misses is never seen, as before.
 
-## Headless runs (`submit` / `getRun` / `cancelRun` / `listRuns`)
+## Headless runs (`submit` / `getRun` / `waitForRun` / `cancelRun` / `listRuns`)
 
 Opt-in with `AgentConfig.runs`. A run is a turn dispatched through the same `dispatchTurn()` seam as `stream()`, with `run: { runId, attempt }` on the payload. `invokeTurn` hands such a payload to `executeRun`, which calls `runAgent` with a run option: no Realtime publishes, no message rows, the run's own Strands session (`r-<sha256>` of `[owner, sessionKey]`, or none), a cancel signal, and `runs.outputSchema` as the per-invocation `structuredOutputSchema`. On AWS the run gets its own AgentCore session per attempt (`run-<runId>-a<attempt>`).
 
@@ -239,7 +239,11 @@ A runner that finds its record no longer `running` under its claim (recorded los
 
 **Listing.** The `byOwner` index (partition `owner`, sort `createdAt`) backs `listRuns()`, read newest first. A `status` filter is applied to the entries read (status changes on every transition, so it is not in the index key); a filtered page reads at most 10 × `limit` entries and returns the KVStore cursor of the last entry it consumed. The list shows the recorded status and does no lost detection.
 
-**Not in this version:** a lock on `sessionKey` (overlapping runs on one key race on the session snapshot), a per-run IAM role (tools run as the shared execution role as in `stream()`), and a typed `output` on `getRun()` (it is `unknown`; only `checkOutput` gets it typed).
+**Typed output.** `Agent<TContext, TRunOutput>` passes `TRunOutput` (inferred from `runs.outputSchema`) to `AgentBase`, so `getRun()`, `waitForRun()` and `cancelRun()` return `AgentRun<TRunOutput>`. A result outlives deploys (30 days), so `toAgentRun` parses the stored `output` with the schema configured now: a value that no longer matches is dropped and `outputInvalid` is set, so the type never claims a shape the data lacks. The parse runs on the stored (already parsed) value, so a schema that transforms must also accept its own output.
+
+**Waiting.** `waitForRun()` is a poll of `getRun()` on the caller's side (default every 2 s, up to 600 s), so it adds no state and also records a run that died as lost. On its timeout it returns the run as read, not final; it never cancels the run. There is no blocking `run()` on the server: a run can outlive the request that started it, and `run()` is already the client's streaming call.
+
+**Not in this version:** a lock on `sessionKey` (overlapping runs on one key race on the session snapshot), and a per-run IAM role (tools run as the shared execution role as in `stream()`).
 
 ## Runaway-protection caps
 

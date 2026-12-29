@@ -20,7 +20,7 @@ import { BB_NAME } from './version.js';
 export { AgentErrors, InterruptError } from './errors.js';
 export { BedrockModels, OllamaModels } from './models.js';
 export type { AgentBase, AgentTurnPayload } from './agent.js';
-export type { AgentConfig, AgentResult, AgentStreamChunk, AgentStreamResult, ToolDefinition, AgentTool, ToolFactory, ToolsConfig, ToolHandlerArgs, DefaultToolContext, InterruptResponse, ToolCallRecord, ModelConfig, BedrockGuardrail, StreamOptions, Message, Conversation, JSONValue, TokenUsage, ConversationManagerConfig, MessageMetadata, GuardrailsConfig, InferenceConfig, AgentRunsConfig, AgentRun, AgentRunStatus, AgentRunCause, AgentRunOutputCheck, AgentRunOutputVerdict, SubmitOptions, SubmitResult, ListRunsOptions, ListRunsResult, AgentRunSummary } from './types.js';
+export type { AgentConfig, AgentResult, AgentStreamChunk, AgentStreamResult, ToolDefinition, AgentTool, ToolFactory, ToolsConfig, ToolHandlerArgs, DefaultToolContext, InterruptResponse, ToolCallRecord, ModelConfig, BedrockGuardrail, StreamOptions, Message, Conversation, JSONValue, TokenUsage, ConversationManagerConfig, MessageMetadata, GuardrailsConfig, InferenceConfig, AgentRunsConfig, AgentRun, AgentRunStatus, AgentRunCause, AgentRunOutputCheck, AgentRunOutputVerdict, SubmitOptions, SubmitResult, ListRunsOptions, ListRunsResult, AgentRunSummary, WaitForRunOptions } from './types.js';
 
 export class Agent extends BuildingBlockScope {
 	/**
@@ -144,6 +144,7 @@ export class Agent extends BuildingBlockScope {
 	deleteConversation(..._args: unknown[]): never { return synthGuard('Agent', 'deleteConversation'); }
 	submit(..._args: unknown[]): never { return synthGuard('Agent', 'submit'); }
 	getRun(..._args: unknown[]): never { return synthGuard('Agent', 'getRun'); }
+	waitForRun(..._args: unknown[]): never { return synthGuard('Agent', 'waitForRun'); }
 	cancelRun(..._args: unknown[]): never { return synthGuard('Agent', 'cancelRun'); }
 	listRuns(..._args: unknown[]): never { return synthGuard('Agent', 'listRuns'); }
 }

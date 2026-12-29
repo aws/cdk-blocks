@@ -642,10 +642,18 @@ else if (run?.status === 'failed') console.log(run.cause, run.error, run.retryab
     checkOutput: (output) => (output.status === 'failed' ? { failed: output.summary } : undefined),
   },
   ```
+- `run.output` has the type of `outputSchema` in `getRun()`, `waitForRun()` and `cancelRun()`. It is checked against the schema configured now, so a run recorded under an older schema that no longer matches has `outputInvalid: true` and no `output` (`text` is still there).
+- `waitForRun(runId, { timeoutSeconds, pollIntervalSeconds })` polls `getRun()` (default every 2 seconds) until the run is final and returns it. When `timeoutSeconds` (default 600) passes first, it returns the run as it is then, so check `status`. Use it in scripts, tests and jobs; a request handler should return the `runId` and let its caller poll.
+
+  ```typescript
+  const { runId } = await triage.submit('Customer cannot sign in since the last update.');
+  const done = await triage.waitForRun(runId, { timeoutSeconds: 300 });
+  if (done?.status === 'succeeded') console.log(done.output?.priority); // typed from outputSchema
+  ```
 - `sessionKey` lets runs share one agent session. Runs with the same key must not overlap.
 - A run publishes no chunks and keeps no conversation history. A tool with `needsApproval` fails the run with cause `'interrupt'`.
 - Run records and results expire 30 days after submission. A succeeded run whose result is already gone has `resultMissing: true`. A stored run that can't be read throws `AgentErrors.RunDataCorrupt`.
-- `submit()`, `getRun()`, `cancelRun()` and `listRuns()` do no authorization. If you expose them through an API, check that the caller may see the run.
+- `submit()`, `getRun()`, `waitForRun()`, `cancelRun()` and `listRuns()` do no authorization. If you expose them through an API, check that the caller may see the run.
 
 #### Listing runs
 

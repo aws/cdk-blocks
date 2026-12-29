@@ -38,6 +38,12 @@ export const MAX_RUN_PAYLOAD_BYTES = 64 * 1024;
 /** Largest `timeoutMinutes`: the 8-hour AgentCore session a run executes in. */
 export const MAX_RUN_TIMEOUT_MINUTES = 480;
 
+/** Default of `WaitForRunOptions.timeoutSeconds`. */
+export const DEFAULT_WAIT_TIMEOUT_SECONDS = 600;
+
+/** Default of `WaitForRunOptions.pollIntervalSeconds`. */
+export const DEFAULT_WAIT_POLL_SECONDS = 2;
+
 /** Longest `idempotencyKey`, `sessionKey` and `owner`. */
 export const MAX_RUN_KEY_LENGTH = 512;
 

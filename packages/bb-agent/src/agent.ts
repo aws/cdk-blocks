@@ -14,8 +14,8 @@ import type { Agent as StrandsAgent, ConversationManagerReduceOptions, LocalAgen
 import type { z } from 'zod';
 import { createStrandsModel, checkModelHealth } from './model-factory.js';
 import { type messageSchema, type conversationSchema, type runRecordSchema, agentStreamChunkSchema, conversationsTableOptions, messagesTableOptions, runStatusValues, runsTableOptions } from './schemas.js';
-import type { AgentConfig, AgentStreamChunk, AgentStreamResult, StreamOptions, Message, MessageMetadata, Conversation, TokenUsage, ConversationManagerConfig, ModelConfig, JSONValue, InterruptResponse, DefaultToolContext, AgentTool, ToolDefinition, ToolHandlerArgs, CannedToolHints, AgentRun, AgentRunCause, AgentRunSummary, ListRunsOptions, ListRunsResult, SubmitOptions, SubmitResult } from './types.js';
-import { DEFAULT_LIST_RUNS_LIMIT, DEFAULT_RUN_OWNER, FINAL_WRITE_BACKOFF_MS, isRunId, MAX_LIST_RUNS_LIMIT, MAX_RUN_KEY_LENGTH, MAX_RUN_PAYLOAD_BYTES, MAX_RUN_TIMEOUT_MINUTES, RESERVED_OWNER_PREFIX, resolveRunsConfig, runIdFor, runPayloadHash, runResultKey, runSessionId, RUN_RETENTION_MS, withoutUndefined, type ResolvedRunsConfig } from './runs.js';
+import type { AgentConfig, AgentStreamChunk, AgentStreamResult, StreamOptions, Message, MessageMetadata, Conversation, TokenUsage, ConversationManagerConfig, ModelConfig, JSONValue, InterruptResponse, DefaultToolContext, AgentTool, ToolDefinition, ToolHandlerArgs, CannedToolHints, AgentRun, AgentRunCause, AgentRunSummary, ListRunsOptions, ListRunsResult, SubmitOptions, SubmitResult, WaitForRunOptions } from './types.js';
+import { DEFAULT_LIST_RUNS_LIMIT, DEFAULT_RUN_OWNER, DEFAULT_WAIT_POLL_SECONDS, DEFAULT_WAIT_TIMEOUT_SECONDS, FINAL_WRITE_BACKOFF_MS, isRunId, MAX_LIST_RUNS_LIMIT, MAX_RUN_KEY_LENGTH, MAX_RUN_PAYLOAD_BYTES, MAX_RUN_TIMEOUT_MINUTES, RESERVED_OWNER_PREFIX, resolveRunsConfig, runIdFor, runPayloadHash, runResultKey, runSessionId, RUN_RETENTION_MS, withoutUndefined, type ResolvedRunsConfig } from './runs.js';
 import { AgentErrors, agentErrorFromChunk, blocksAgentError, brandedModelUnavailableMessage, classifyModelAccessError, InterruptError, isModelGoneError, walkCauseChain } from './errors.js';
 import { createUntrustedNonce, untrustedDataInstructions, wrapUntrustedToolError, wrapUntrustedToolOutput } from './untrusted.js';
 import type { TurnTag } from './turn-identity.js';
@@ -404,7 +404,8 @@ async function createConversationManager(config?: ConversationManagerConfig) {
  * AgentCore Runtime on AWS (the deployed subclass overrides dispatchTurn to invoke it). The
  * AgentCore Runtime itself is provisioned by the CDK layer (index.cdk.ts → AgentCoreRuntime).
  */
-export class AgentBase<TContext = DefaultToolContext> extends Scope {
+// `TRunOutput` types the `output` of the runs getRun()/waitForRun()/cancelRun() return (see toAgentRun).
+export class AgentBase<TContext = DefaultToolContext, TRunOutput = unknown> extends Scope {
 	/** Developer-facing agent configuration. */
 	private config: AgentConfig<TContext>;
 	/** Tools resolved from the `tools` callback into a name→tool map (name = Record key). */
@@ -1862,14 +1863,15 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 	 * recorded as `stopped` with cause `'timeout'`. Otherwise the record is only read.
 	 *
 	 * A succeeded run whose stored result is gone is returned with `resultMissing: true` and no
-	 * `text` or `output`.
+	 * `text` or `output`. `output` is checked against the current `runs.outputSchema`; a stored value
+	 * that no longer matches is left out and `outputInvalid` is set.
 	 *
 	 * Run records and results expire 30 days after the run was submitted.
 	 *
 	 * @throws InvalidUsage when runs are not enabled.
 	 * @throws RunDataCorrupt when the stored context or result of the run is not valid JSON.
 	 */
-	async getRun(runId: string): Promise<AgentRun | null> {
+	async getRun(runId: string): Promise<AgentRun<TRunOutput> | null> {
 		const runs = this.requireRuns('getRun');
 		if (!isRunId(runId)) return null;
 		let record = await runs.get({ runId }, { consistentRead: true });
@@ -1879,6 +1881,50 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 			record = (await this.transitionRun(runId, (current) => this.staleRunPatch(current, Date.now()))).record ?? record;
 		}
 		return this.toAgentRun(record);
+	}
+
+	/**
+	 * Wait for a headless run to reach a final status (`succeeded`, `failed`, `stopped` or
+	 * `cancelled`) and return it, or null when no run has this id. Requires `AgentConfig.runs`.
+	 *
+	 * Reads the run with `getRun()` every `pollIntervalSeconds` (default 2), so a run that died
+	 * is recorded as lost and returned. When `timeoutSeconds` (default 600) passes first, returns the
+	 * run as it is then: check `status` before reading `text` or `output`. Waiting does not stop the
+	 * run; call `cancelRun()` for that.
+	 *
+	 * This is for scripts, tests and jobs. A request handler should return the run id and let the
+	 * caller poll: a run can last longer than the request (API Gateway ends one after 29 seconds).
+	 *
+	 * @example
+	 * ```typescript
+	 * const { runId } = await agent.submit('Summarize the open incidents');
+	 * const run = await agent.waitForRun(runId, { timeoutSeconds: 300 });
+	 * if (run?.status === 'succeeded') console.log(run.output);
+	 * ```
+	 *
+	 * @throws InvalidUsage when runs are not enabled, or when `timeoutSeconds` or
+	 *   `pollIntervalSeconds` is not a positive number (`timeoutSeconds` at most 480 minutes).
+	 * @throws RunDataCorrupt when the stored context or result of the run is not valid JSON.
+	 */
+	async waitForRun(runId: string, options?: WaitForRunOptions): Promise<AgentRun<TRunOutput> | null> {
+		this.requireRuns('waitForRun');
+		const timeoutSeconds = options?.timeoutSeconds ?? DEFAULT_WAIT_TIMEOUT_SECONDS;
+		const pollSeconds = options?.pollIntervalSeconds ?? DEFAULT_WAIT_POLL_SECONDS;
+		if (typeof timeoutSeconds !== 'number' || !(timeoutSeconds > 0) || timeoutSeconds > MAX_RUN_TIMEOUT_MINUTES * 60) {
+			throw blocksAgentError(AgentErrors.InvalidUsage, `waitForRun() timeoutSeconds must be a number above 0 and at most ${MAX_RUN_TIMEOUT_MINUTES * 60}, got ${String(timeoutSeconds)}.`);
+		}
+		if (typeof pollSeconds !== 'number' || !(pollSeconds > 0) || !Number.isFinite(pollSeconds)) {
+			throw blocksAgentError(AgentErrors.InvalidUsage, `waitForRun() pollIntervalSeconds must be a number above 0, got ${String(pollSeconds)}.`);
+		}
+		const end = Date.now() + timeoutSeconds * 1000;
+		for (;;) {
+			const run = await this.getRun(runId);
+			if (!run || TERMINAL_RUN_STATUSES.has(run.status)) return run;
+			const left = end - Date.now();
+			if (left <= 0) return run;
+			// The last sleep is cut short so the call returns at its timeout, not up to one interval later.
+			await new Promise<void>((resolve) => setTimeout(resolve, Math.min(pollSeconds * 1000, left)));
+		}
 	}
 
 	/**
@@ -1896,7 +1942,7 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 	 *
 	 * @throws InvalidUsage when runs are not enabled, or when `runId` is not a run id.
 	 */
-	async cancelRun(runId: string): Promise<AgentRun | null> {
+	async cancelRun(runId: string): Promise<AgentRun<TRunOutput> | null> {
 		this.requireRuns('cancelRun');
 		if (!isRunId(runId)) throw blocksAgentError(AgentErrors.InvalidUsage, 'cancelRun() requires a run id returned by submit().');
 		const { record } = await this.transitionRun(runId, (current) => {
@@ -2045,17 +2091,28 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 	}
 
 	/** The public view of a run record, with the stored result of a run that succeeded. */
-	private async toAgentRun(record: RunRecord): Promise<AgentRun> {
+	private async toAgentRun(record: RunRecord): Promise<AgentRun<TRunOutput>> {
 		// The claim, the payload hash and the attempt's queue time are bookkeeping, not part of the view.
 		const { resultRef, context, owner, claimId: _claimId, payloadHash: _payloadHash, queuedAt: _queuedAt, ...rest } = record;
-		const run: AgentRun = { ...rest, ...(owner !== DEFAULT_RUN_OWNER && { owner }) };
+		const run: AgentRun<TRunOutput> = { ...rest, ...(owner !== DEFAULT_RUN_OWNER && { owner }) };
 		if (context !== undefined) run.context = parseRunJson<JSONValue>(context, 'context', record.runId);
 		if (resultRef) {
 			const file = await this.sessionBucket.get(resultRef);
 			if (file) {
 				const result = parseRunJson<{ text?: string; output?: unknown }>(file.body.toString(), 'result', record.runId);
 				run.text = result.text;
-				if (result.output !== undefined) run.output = result.output;
+				if (result.output !== undefined) {
+					// A result outlives deploys (30 days), so it is checked against the schema configured
+					// now: a value written under an older schema is flagged instead of returned with a type
+					// it no longer has.
+					const schema = this.config.runs?.outputSchema;
+					const checked = schema ? schema.safeParse(result.output) : undefined;
+					if (checked && !checked.success) run.outputInvalid = true;
+					// The config is stored as AgentConfig<TContext>, so the schema's type is `unknown` here;
+					// the subclass constructor took AgentConfig<TContext, TRunOutput>, so the parsed value
+					// is a TRunOutput. Without a schema TRunOutput is `unknown` (see AgentConfig).
+					else run.output = (checked ? checked.data : result.output) as TRunOutput;
+				}
 			} else {
 				// The record can outlive its result object (S3 and DynamoDB expire on their own clocks):
 				// say so instead of returning a succeeded run that silently has no text.
