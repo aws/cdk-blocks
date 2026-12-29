@@ -30,6 +30,7 @@ import * as path from 'path';
 import fg from 'fast-glob';
 import semver from 'semver';
 import { getProjectPackageInfo, projectHasPackage } from './shared/package_info.js';
+import { readProjectDeps } from './shared/project_deps.js';
 import { HostingError } from '../hosting_error.js';
 import { FRAMEWORK_COMPUTE_RUNTIME } from '../framework_runtime.js';
 import type {
@@ -310,6 +311,61 @@ const warnIgnoredIsrRules = (routeRules: Record<string, NitroRouteRule>): void =
   );
 };
 
+/**
+ * Whether the app builds with Nitro 3 (the `nitro` package) directly, not
+ * through Nuxt. Such a build has no `#imports` module, which the cache plugin
+ * imports. Nuxt provides `#imports` on every Nitro version, and Nitro 2
+ * (`nitropack`) has it built in.
+ *
+ * What the app declares decides, because either package can also be installed
+ * as another package's dependency. An app that declares both counts as Nitro 3:
+ * a missing plugin costs the shared cache, a wrong one breaks the server.
+ * Installed packages decide only when the app declares none of them (a
+ * monorepo that declares them at its root).
+ */
+const usesNitro3WithoutNuxt = (projectDir: string): boolean => {
+  const deps = readProjectDeps(projectDir);
+  if ('nuxt' in deps) return false;
+  if ('nitro' in deps) return true;
+  if ('nitropack' in deps) return false;
+  return (
+    projectHasPackage('nitro', projectDir) &&
+    !projectHasPackage('nitropack', projectDir) &&
+    !projectHasPackage('nuxt', projectDir)
+  );
+};
+
+/**
+ * Matches a `swr` or `cache` route rule in Nitro 3's server code, compiled to
+ * `{ name: "cache", route: "/blog/**", handler: cache, options: {…} }`. A
+ * minified build writes the strings with backticks. Some versions compile
+ * `cache: false` to a rule with `options: false`.
+ */
+const NITRO3_CACHE_RULE_RE =
+  /\bname:\s*["'`]cache["'`],\s*route:\s*["'`]([^"'`]+)["'`],(?![^{}]*\boptions:\s*(?:false|!1))/g;
+
+/**
+ * Warn when a Nitro 3 build has `swr` or `cache` route rules, which it caches
+ * in the memory of each server instance: the S3 cache plugin isn't installed
+ * (see {@link usesNitro3WithoutNuxt}). `.output/nitro.json` doesn't list the
+ * rules, so they are read from the server code. Silent when the app chose
+ * Nitro's `kv` cache driver, whose storage can be shared.
+ */
+const warnNitro3CacheNotShared = (serverDir: string): void => {
+  const routes = new Set<string>();
+  for (const file of fg.sync('**/*.mjs', { cwd: serverDir, absolute: true, ignore: ['**/node_modules/**'] })) {
+    const source = fs.readFileSync(file, 'utf-8');
+    if (source.includes('createKVCacheStorage')) return;
+    for (const match of source.matchAll(NITRO3_CACHE_RULE_RE)) routes.add(match[1]);
+  }
+  if (routes.size === 0) return;
+  process.stderr.write(
+    `⚠️  These routes have an \`swr\` or \`cache\` rule, but Hosting has no shared server cache for Nitro 3: ${[...routes].join(', ')}. ` +
+      'Each server instance caches them in its own memory, so a new instance renders them again. ' +
+      "To share the cache, set Nitro's `cache.driver: 'kv'` with a storage that all instances can reach.\n",
+  );
+};
+
 type NitroRouteRule = {
   prerender?: boolean;
   redirect?: string | { to: string; statusCode?: 301 | 302 | 307 | 308 };
@@ -358,6 +414,7 @@ export const nitroAdapter = (options: NitroAdapterOptions): DeployManifest => {
   let serverDir = path.join(outputDir, 'server');
   let publicDir = path.join(outputDir, 'public');
 
+  const nitro3 = usesNitro3WithoutNuxt(projectDir);
   if (!skipBuild) {
     // Wipe Nuxt/Nitro build caches before each build so the file-system
     // auto-scan re-discovers nested `server/api/<subdir>/*` handlers.
@@ -373,11 +430,11 @@ export const nitroAdapter = (options: NitroAdapterOptions): DeployManifest => {
     // Nitro picks it up at build time. Always remove it after the
     // build completes (even on failure) so we never leave artefacts
     // in the user's repo.
-    const cachePluginCleanup = installNitroCachePlugin(projectDir);
+    const cachePluginCleanup = nitro3 ? undefined : installNitroCachePlugin(projectDir);
     try {
       runNitroBuild(projectDir, effectivePreset, buildCommand);
     } finally {
-      cachePluginCleanup();
+      cachePluginCleanup?.();
     }
   }
 
@@ -507,6 +564,7 @@ export const nitroAdapter = (options: NitroAdapterOptions): DeployManifest => {
   validateNitroPreset(resolvedPreset);
   warnNitroUnsupportedFeatures(nitroInfo);
   warnIgnoredIsrRules(mergedRouteRules);
+  if (nitro3) warnNitro3CacheNotShared(serverDir);
   // Nuxt/Nitro projects can also carry a vercel.json with crons (e.g. set up
   // for a Vercel preview) — warn for parity with the Next/Astro path.
   warnIfVercelCron(projectDir);

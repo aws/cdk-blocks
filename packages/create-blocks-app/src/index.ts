@@ -1426,7 +1426,7 @@ function usesNext(pkg: PackageDeps): boolean {
 export type ProjectFramework = 'nextjs' | 'nitro' | 'astro' | 'sveltekit' | 'spa';
 
 /** The packages that make a project a Nitro app (Nuxt and the other Nitro frameworks), in the order Hosting checks them. */
-const NITRO_PACKAGES = ['nuxt', 'nitropack', '@solidjs/start', '@analogjs/platform-server', '@tanstack/start'];
+const NITRO_PACKAGES = ['nuxt', 'nitropack', 'nitro', '@solidjs/start', '@analogjs/platform-server', '@tanstack/start'];
 
 /**
  * The framework `Hosting` detects for a project from its package.json, by the rules of

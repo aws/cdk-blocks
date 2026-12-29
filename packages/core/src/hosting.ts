@@ -14,6 +14,7 @@ import {
   getAdapter,
   lambdaWebAdapterAvailableIn,
   normalizeBasePath,
+  tanStackStartWithoutNitroHint,
   withBuildProfile,
   withComputeTarget,
 } from '@aws-cdk-blocks/hosting/adapters';
@@ -285,9 +286,10 @@ export interface HostingProps {
    *
    * Also `'nitro'` (or `'nuxt'`), `'astro'` and `'sveltekit'`. Auto-detection
    * reads the app's own `package.json`, first match wins: `next` → `'nextjs'`;
-   * `nuxt`, `nitropack`, `@solidjs/start`, `@analogjs/platform-server` or
-   * `@tanstack/start` → `'nitro'`; `astro` → `'astro'`; `@sveltejs/kit` →
-   * `'sveltekit'`; otherwise `'spa'`.
+   * `nuxt`, `nitropack`, `nitro`, `@solidjs/start`, `@analogjs/platform-server`
+   * or `@tanstack/start` → `'nitro'`; `astro` → `'astro'`; `@sveltejs/kit` →
+   * `'sveltekit'`; otherwise `'spa'`. A TanStack Start app is detected by its
+   * `nitro` dependency.
    */
   framework?: FrameworkType;
 
@@ -1486,11 +1488,16 @@ export class Hosting extends Construct {
       reuseBuild !== 'required' &&
       SELF_BUILDING_FRAMEWORKS.has(framework);
     if (!adapterBuilds && !existsSync(expectedOutputDir)) {
+      const startHint =
+        !props.customAdapter && (framework === 'spa' || framework === 'static')
+          ? tanStackStartWithoutNitroHint(root)
+          : undefined;
       throw new Error(
         `Build output directory not found: ${expectedOutputDir}\n` +
           (reuseBuild === 'required'
             ? `${SKIP_FRONTEND_BUILD_ENV} is set, so the frontend build is skipped: build the frontend first or unset it.`
-            : `Provide a buildCommand or ensure the directory exists before synthesis.`),
+            : `Provide a buildCommand or ensure the directory exists before synthesis.`) +
+          (startHint ? `\n${startHint}` : ''),
       );
     }
 

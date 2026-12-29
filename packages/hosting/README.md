@@ -565,7 +565,8 @@ guard has no shared cache to protect. Per framework:
 
 | Framework | Behind the ALB and API Gateway doors |
 |---|---|
-| Nuxt / Nitro | `routeRules` `swr` and `cache` still cache server-side in Hosting's S3 cache, so a cached route is served from the server function without re-rendering; `defineCachedEventHandler` uses that cache too when a route rule turns it on, otherwise it caches in memory per instance. No edge copy. |
+| Nuxt / Nitro 2 | `routeRules` `swr` and `cache` still cache server-side in Hosting's S3 cache, so a cached route is served from the server function without re-rendering; `defineCachedEventHandler` uses that cache too when a route rule turns it on, otherwise it caches in memory per instance. No edge copy. |
+| Nitro 3 without Nuxt (the `nitro` package, TanStack Start) | `swr` and `cache` rules cache in memory per instance, unless you set Nitro's `cache.driver: 'kv'` with a shared storage. No edge copy. |
 | Next.js | ISR (`revalidate`) still regenerates through OpenNext's incremental cache (unless `incrementalRegeneration: false`), but every request reaches the server function. No edge copy. |
 | Astro, SvelteKit | No server cache: every request renders. |
 
@@ -1570,6 +1571,12 @@ Of Nuxt's caching `routeRules`, `swr` and `cache` work: the server sends
 and Zeabur presets, not in the `aws-lambda` and `node-server` presets that
 `Hosting` builds. A route whose only caching rule is `isr` is not cached, and
 the build prints a warning naming it. Use `swr: <seconds>` instead.
+
+An app that uses Nitro 3 without Nuxt (the `nitro` package, as TanStack Start
+does) gets no S3 cache from `Hosting`: each server instance keeps what `swr`
+and `cache` rules cache in its own memory. The build prints a warning naming
+those routes. To share the cache between instances, set Nitro's
+`cache.driver: 'kv'` with a storage they can all reach.
 
 Synth checks only `ssrDefaultTtl`. It does not see routes the origin makes
 cacheable (`s-maxage`, Next.js `revalidate`, Nuxt `routeRules`, Astro SSR).

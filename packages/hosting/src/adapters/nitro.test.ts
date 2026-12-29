@@ -940,6 +940,98 @@ void describe('nitroAdapter — materializeNitroDepStore', () => {
   });
 });
 
+void describe('nitroAdapter — cache plugin per Nitro version', () => {
+  let tmpDir: string;
+  let stderr: string;
+  let pluginDuringBuild: boolean | undefined;
+  let serverCode: string;
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hosting-nitro-version-'));
+    stderr = '';
+    serverCode = '';
+    pluginDuringBuild = undefined;
+    mock.method(process.stderr, 'write', (chunk: string | Uint8Array) => {
+      stderr += chunk.toString();
+      return true;
+    });
+    mock.method(spawn, 'sync', () => {
+      pluginDuringBuild = fs.existsSync(path.join(tmpDir, 'server', 'plugins', '_hosting-cache.mjs'));
+      writeMinimalNitroOutput(tmpDir, { nitroJson: { preset: 'aws-lambda' } });
+      fs.writeFileSync(path.join(tmpDir, '.output', 'server', 'index.mjs'), serverCode);
+    });
+  });
+
+  afterEach(() => {
+    mock.restoreAll();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  /** Declares `deps` and installs them plus `transitive`, which package.json doesn't list. */
+  const writeApp = (deps: Record<string, string>, transitive: Record<string, string> = {}): void => {
+    writePackageJson(tmpDir, { ...deps, ...transitive });
+    fs.writeFileSync(path.join(tmpDir, 'package.json'), JSON.stringify({ name: 'fixture', dependencies: deps }));
+  };
+
+  const NITRO_3 = { nitro: '3.0.0' };
+  const NITRO_2 = { nitropack: '2.14.0' };
+  const cases: { name: string; deps: Record<string, string>; transitive?: Record<string, string>; plugin: boolean }[] = [
+    { name: 'nitro 3', deps: NITRO_3, plugin: false },
+    { name: 'nitro 3 with a transitive nitropack', deps: NITRO_3, transitive: NITRO_2, plugin: false },
+    { name: 'both declared', deps: { ...NITRO_3, ...NITRO_2 }, plugin: false },
+    { name: 'nitro 3 installed but not declared', deps: {}, transitive: NITRO_3, plugin: false },
+    { name: 'nitropack', deps: NITRO_2, plugin: true },
+    { name: 'nitropack with a transitive nitro 3', deps: NITRO_2, transitive: NITRO_3, plugin: true },
+    { name: 'neither declared, both installed', deps: {}, transitive: { ...NITRO_3, ...NITRO_2 }, plugin: true },
+    { name: 'Nuxt with a transitive nitro 3', deps: { nuxt: '5.0.0' }, transitive: NITRO_3, plugin: true },
+    { name: 'Nuxt that also declares nitro 3', deps: { nuxt: '5.0.0', ...NITRO_3 }, plugin: true },
+  ];
+  for (const { name, deps, transitive, plugin } of cases) {
+    void it(`${plugin ? 'installs' : 'does not install'} the cache plugin: ${name}`, () => {
+      writeApp(deps, transitive);
+      nitroAdapter({ projectDir: tmpDir });
+      assert.strictEqual(pluginDuringBuild, plugin);
+    });
+  }
+
+  const RULES = `var findRouteRules = (() => { const $0 = { route: "/blog/**", rules: [{
+    name: "cache",
+    route: "/blog/**",
+    handler: cache,
+    options: { "swr": true, "maxAge": 60 }
+  }] }, $1 = { rules: [{ name: "cache", route: "/live", handler: cache, options: false }] },
+  $2 = { rules: [{ name: "headers", route: "/assets/**", handler: headers, options: { "x": "y" } }] }; })();`;
+
+  void it('warns once, naming the cached routes, when a Nitro 3 build has cache rules', () => {
+    serverCode = RULES;
+    writeApp(NITRO_3);
+    nitroAdapter({ projectDir: tmpDir });
+    const lines = stderr.split('\n').filter((line) => line.includes('no shared server cache'));
+    assert.strictEqual(lines.length, 1);
+    assert.match(lines[0], /for Nitro 3: \/blog\/\*\*\. /);
+  });
+
+  void it('reads the cache rules of a minified Nitro 3 build', () => {
+    serverCode = 'r={rules:[{name:`cache`,route:`/blog/**`,handler:g,options:{swr:!0,maxAge:60}}]}';
+    writeApp(NITRO_3);
+    nitroAdapter({ projectDir: tmpDir });
+    assert.match(stderr, /no shared server cache for Nitro 3: \/blog\/\*\*\. /);
+  });
+
+  void it('does not warn without cache rules, with the kv cache driver, or on Nitro 2', () => {
+    for (const [deps, code] of [
+      [NITRO_3, 'export const handler = () => {};'],
+      [NITRO_3, `function createKVCacheStorage() {}\n${RULES}`],
+      [NITRO_2, RULES],
+    ] as const) {
+      serverCode = code;
+      writeApp(deps);
+      nitroAdapter({ projectDir: tmpDir });
+    }
+    assert.doesNotMatch(stderr, /no shared server cache/);
+  });
+});
+
 void describe('nitroAdapter — _hosting-cache.mjs collision protection', () => {
   let tmpDir: string;
 

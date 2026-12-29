@@ -146,9 +146,10 @@ void describe('detectFramework', () => {
     assert.strictEqual(detectFramework(tmpDir), 'nitro');
   });
 
-  void it('detects nitro from nuxt / @solidjs/start / @analogjs/platform-server / @tanstack/start', () => {
+  void it('detects nitro from nuxt / nitro / @solidjs/start / @analogjs/platform-server / @tanstack/start', () => {
     for (const pkg of [
       'nuxt',
+      'nitro',
       '@solidjs/start',
       '@analogjs/platform-server',
       '@tanstack/start',
@@ -161,6 +162,14 @@ void describe('detectFramework', () => {
         fs.rmSync(dir, { recursive: true, force: true });
       }
     }
+  });
+
+  void it('detects TanStack Start by its nitro dependency, and as spa without one', () => {
+    writePackageJson(tmpDir, { dependencies: { '@tanstack/react-start': '^1.170.0' } });
+    installFakePackage(tmpDir, 'nitro', '3.0.0');
+    assert.strictEqual(detectFramework(tmpDir), 'spa');
+    writePackageJson(tmpDir, { dependencies: { '@tanstack/react-start': '^1.170.0', nitro: '^3.0.0' } });
+    assert.strictEqual(detectFramework(tmpDir), 'nitro');
   });
 
   void it('detects nuxt as nitro when nuxt is in node_modules AND in project deps', () => {

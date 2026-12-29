@@ -1456,6 +1456,8 @@ describe('create-blocks-app auto-detection', () => {
       const projects: Record<string, unknown>[] = [
         ...SELF_BUILDING_PROJECTS.map(({ framework: _framework, ...deps }) => deps),
         { dependencies: { nitropack: '*' } },
+        { dependencies: { nitro: '*' } },
+        { dependencies: { '@tanstack/react-start': '*' } },
         { dependencies: { '@solidjs/start': '*' } },
         { dependencies: { '@analogjs/platform-server': '*' } },
         { dependencies: { '@tanstack/start': '*' } },

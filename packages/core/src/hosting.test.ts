@@ -416,6 +416,15 @@ describe('Hosting', () => {
       );
     });
 
+    it('names the Nitro plugin when a TanStack Start app without nitro has no build output', () => {
+      writeProject('@tanstack/react-start');
+      const stack = new Stack(new App(), 'NoBuildOutput-tanstack-start');
+      assert.throws(
+        () => new Hosting(stack, 'Hosting', { root: tmpDir, buildCommand: 'node -e ""', api: MOCK_API }),
+        /Build output directory not found[\s\S]*nitro\/vite[\s\S]*framework: 'nitro'/,
+      );
+    });
+
     it('still requires the build output of a self-building framework with a customAdapter', () => {
       writeProject('astro');
       const stack = new Stack(new App(), 'NoBuildOutput-astro-customAdapter');

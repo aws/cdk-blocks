@@ -11,6 +11,7 @@ import { nuxtAdapter } from './nuxt.js';
 import { astroAdapter } from './astro.js';
 import { preflightSvelteKitVersion, sveltekitAdapter } from './sveltekit.js';
 import type { DeployManifest } from '../manifest/types.js';
+import { readProjectDeps } from './shared/project_deps.js';
 
 export { spaAdapter } from './spa.js';
 export {
@@ -40,6 +41,7 @@ export { normalizeBasePath } from './shared/basepath.js';
 // Re-exported so core `Hosting` runs its `buildCommand` with the same
 // environment the adapters give the app's own build.
 export { appBuildEnv } from './shared/app_build_env.js';
+export { readProjectDeps, tanStackStartWithoutNitroHint } from './shared/project_deps.js';
 
 /**
  * A framework adapter function that produces a DeployManifest from a project.
@@ -106,34 +108,6 @@ export const assertFrameworkSupported = (
 };
 
 /**
- * Read the merged dependency map from the project's `package.json`.
- *
- * Merges `dependencies` + `devDependencies` + `peerDependencies` (later
- * sources win, matching install resolution order). Returns `{}` for any
- * read or parse failure — callers that need a hard error on syntax
- * problems should use {@link readProjectDepsStrict} instead.
- * @param projectDir - absolute path to the project root
- */
-export const readProjectDeps = (projectDir: string): Record<string, string> => {
-  const pkgPath = path.join(projectDir, 'package.json');
-  if (!fs.existsSync(pkgPath)) return {};
-  try {
-    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8')) as {
-      dependencies?: Record<string, string>;
-      devDependencies?: Record<string, string>;
-      peerDependencies?: Record<string, string>;
-    };
-    return {
-      ...pkg.dependencies,
-      ...pkg.devDependencies,
-      ...pkg.peerDependencies,
-    };
-  } catch {
-    return {};
-  }
-};
-
-/**
  * Strict variant of {@link readProjectDeps}: throws
  * {@link HostingError} `PackageJsonParseError` on syntactically invalid
  * JSON. Returns `{}` only when `package.json` is absent.
@@ -175,6 +149,7 @@ export const readProjectDepsStrict = (
 const NITRO_PACKAGES = [
   'nuxt',
   'nitropack',
+  'nitro',
   '@solidjs/start',
   '@analogjs/platform-server',
   '@tanstack/start',
