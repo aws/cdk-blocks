@@ -20,12 +20,12 @@ import { Code, Function as LambdaFunction, Runtime } from 'aws-cdk-lib/aws-lambd
 import { Bucket } from 'aws-cdk-lib/aws-s3';
 import type { DeployManifest } from '../manifest/types.js';
 import type { HostingPlan } from '../plan/types.js';
-import { cf } from './cf_helpers.js';
+import { cf, compactJs } from './cf_helpers.js';
 import { buildDoorInput } from './door_input.js';
 import { customErrorResponses } from './error_responses.js';
-import { type DoorInput, defineFrontDoor } from './front_door.js';
+import { type DoorInput, type DoorRedirect, defineFrontDoor } from './front_door.js';
 import { HostingConstruct } from './hosting_construct.js';
-import { CF_MATCH_HELPERS, generateKvsRouterRequestCode, generateKvsRouterResponseCode, headerRowsJs, redirectRowsJs } from './kvs_router.js';
+import { CF_MATCH_HELPERS, CF_MATCH_PATTERN_JS, generateKvsRouterRequestCode, generateKvsRouterResponseCode, headerRowsJs, redirectRowsJs } from './kvs_router.js';
 
 type CfEvent = {
   request: { uri: string; headers: Record<string, unknown>; querystring?: Record<string, { value: string }> };
@@ -98,15 +98,48 @@ describe('cf.redirects', () => {
     assert.equal(go('/drop'), '/new');
   });
 
+  it('keeps the query when no destination has one, and drops it when every redirect does', () => {
+    const go = (dropQuery: boolean) => {
+      const stack = newStack();
+      cf.redirects(stack, [{ source: '/old', destination: '/new', statusCode: 301, dropQuery }]);
+      const querystring = { tag: { value: 'a', multiValue: [{ value: 'a' }, { value: 'b' }] }, x: { value: '%20' } };
+      return loadHandler(functionCode(stack))({ request: { uri: '/old', headers: {}, querystring } });
+    };
+    const answer = (location: string) => ({ statusCode: 301, statusDescription: 'Redirect', headers: { location: { value: location } } });
+    assert.deepEqual(go(false), answer('/new?tag=a&tag=b&x=%20'));
+    assert.deepEqual(go(true), answer('/new'));
+  });
+
   it('ships the same matcher and redirect loop as the built-in CloudFront door', () => {
     const stack = newStack();
     cf.redirects(stack, [{ source: '/a', destination: '/b', statusCode: 301 }]);
     const code = functionCode(stack);
-    assert.ok(code.includes(CF_MATCH_HELPERS));
+    assert.ok(code.includes(compactJs(CF_MATCH_PATTERN_JS)));
     // The same loop (with the same-site guard on a spliced target) on every door.
-    assert.ok(code.includes(redirectRowsJs('REDIRECTS', '  ', 'buildQueryString(request)')));
-    assert.ok(generateKvsRouterRequestCode().includes(CF_MATCH_HELPERS));
+    assert.ok(code.includes(compactJs(redirectRowsJs('RULES', '  '))));
+    assert.ok(generateKvsRouterRequestCode().includes(CF_MATCH_PATTERN_JS));
     assert.ok(generateKvsRouterRequestCode().includes(redirectRowsJs('drows', '    ', 'buildQueryString(request)')));
+  });
+
+  it('the query handling takes no room from the rules: no larger than the plain redirect function without it', () => {
+    const plain: DoorRedirect = { source: '/page', destination: '/page/', statusCode: 308 };
+    const drop: DoorRedirect = { source: '/drop', destination: '/new', statusCode: 301, dropQuery: true };
+    const own: DoorRedirect = { source: '/own', destination: '/new?lang=en', statusCode: 307 };
+    // A rule adds the same bytes to both functions, so one set per shape of the generated code covers every length.
+    for (const rules of [[plain], [drop], [own], [plain, drop], [own, drop]]) {
+      const stack = newStack();
+      cf.redirects(stack, rules);
+      const withoutQuery = `${CF_MATCH_HELPERS}
+var REDIRECTS = ${JSON.stringify(rules.map((r) => [r.source, r.destination, r.statusCode]))};
+function handler(event) {
+  var request = event.request;
+  var uri = request.uri;
+${redirectRowsJs('REDIRECTS', '  ')}
+  return request;
+}`;
+      const bytes = Buffer.byteLength(functionCode(stack));
+      assert.ok(bytes <= Buffer.byteLength(withoutQuery), `${JSON.stringify(rules)}: ${bytes} > ${Buffer.byteLength(withoutQuery)}`);
+    }
   });
 
   it('fails synth when the rules exceed the 10 KB CloudFront Function limit', () => {

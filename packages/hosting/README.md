@@ -503,7 +503,10 @@ semantics, using the same matching code:
   before any `#`. When the destination has a query of its own the two are
   merged, and for a key in both the request's value wins, as in Nitro. (A
   Next.js redirect whose destination has a query is left to the Next.js
-  server, where the destination's value wins.) A redirect in `astro.config`
+  server, where the destination's value wins, unless the front door answers
+  another redirect that also matches: with `/shop/sale` → `/store?view=sale`
+  and then `/shop/:path*` → `/store/:path*`, `/shop/sale` goes to
+  `/store/sale`.) A redirect in `astro.config`
   drops the query, as Astro does. Behind an ALB (the stacked door's router
   too), a repeated query key keeps only its last value. Each
   redirect source routes to the asset proxy through an ALB listener rule,

@@ -417,13 +417,11 @@ async function getJson(key, dflt) {
 }`;
 
 /**
- * The pattern matcher and basePath strip of {@link SHARED_CF_HELPERS}, without
- * the KVS reader — also shipped by the `cf.redirects` / `cf.headers` functions
- * of a bring-your-own door, so both match a pattern the same way.
+ * JS 2.0 source: `matchPattern(uri, pattern)` = `{ tail }` on a match, else `null`.
  *
  * @internal Framework-only.
  */
-export const CF_MATCH_HELPERS = `function matchPattern(uri, pattern) {
+export const CF_MATCH_PATTERN_JS = `function matchPattern(uri, pattern) {
   // Fast path: no wildcard → exact match.
   if (pattern.indexOf('*') === -1) {
     return uri === pattern ? { tail: '' } : null;
@@ -456,8 +454,14 @@ function globMatch(uri, pattern) {
     }
   }
   return ui === uri.length ? { tail: '' } : null;
-}
-function stripBasePath(uri, bp) {
+}`;
+
+/**
+ * JS 2.0 source: `stripBasePath(uri, bp)` = the URI without the basePath.
+ *
+ * @internal Framework-only.
+ */
+export const CF_STRIP_BASE_PATH_JS = `function stripBasePath(uri, bp) {
   // Consistent boundary guard: strip ONLY an exact basePath or a 'bp/' prefix,
   // so '/myapp-extra' is NOT treated as under '/myapp'. Empty result → '/'.
   if (!bp) { return uri; }
@@ -468,6 +472,16 @@ function stripBasePath(uri, bp) {
   }
   return uri;
 }`;
+
+/**
+ * The pattern matcher and basePath strip of {@link SHARED_CF_HELPERS}, without
+ * the KVS reader — also shipped by the `cf.redirects` / `cf.headers` functions
+ * of a bring-your-own door, so both match a pattern the same way.
+ *
+ * @internal Framework-only.
+ */
+export const CF_MATCH_HELPERS = `${CF_MATCH_PATTERN_JS}
+${CF_STRIP_BASE_PATH_JS}`;
 
 const SHARED_CF_HELPERS = `${CF_KVS_HELPERS}
 ${CF_MATCH_HELPERS}`;
@@ -500,9 +514,9 @@ export const VIEWER_URI_JS = `var vu = request.uri.indexOf('/builds/') === 0 && 
  * @internal Framework-only.
  */
 export const CF_QUERY_STRING_JS = `function buildQueryString(request) {
-  return request.querystring && Object.keys(request.querystring).length > 0
-    ? '?' + Object.keys(request.querystring).map(function(k){ var v = request.querystring[k]; return v.multiValue ? v.multiValue.map(function(mv){ return k + '=' + mv.value; }).join('&') : k + '=' + v.value; }).join('&')
-    : '';
+  var q = request.querystring, out = [];
+  for (var k in q) (q[k].multiValue || [q[k]]).forEach(function(v){ out.push(k + '=' + v.value); });
+  return out.length ? '?' + out.join('&') : '';
 }`;
 
 /**
@@ -513,20 +527,16 @@ export const CF_QUERY_STRING_JS = `function buildQueryString(request) {
  *
  * @internal Framework-only.
  */
-export const REDIRECT_QUERY_JS = `function queryKey(pair) {
-  var key = pair.split('=')[0];
-  try { return decodeURIComponent(key.replace(/\\+/g, ' ')); } catch (e) { return key; }
+export const REDIRECT_QUERY_JS = `function queryKey(p) {
+  p = p.split('=')[0];
+  try { return decodeURIComponent(p.replace(/\\+/g, ' ')); } catch (e) { return p; }
 }
 function withQuery(dest, qs) {
-  if (!qs) { return dest; }
-  var h = dest.indexOf('#'), hash = '';
-  if (h !== -1) { hash = dest.substring(h); dest = dest.substring(0, h); }
-  var q = dest.indexOf('?');
-  if (q === -1) { return dest + qs + hash; }
+  if (!qs) return dest;
+  var d = /^([^?#]*)\\??([^#]*)([\\s\\S]*)/.exec(dest);
   qs = qs.substring(1);
   var keys = qs.split('&').map(queryKey);
-  var own = dest.substring(q + 1).split('&').filter(function(p){ return keys.indexOf(queryKey(p)) === -1; });
-  return dest.substring(0, q + 1) + own.concat(qs).join('&') + hash;
+  return d[1] + '?' + d[2].split('&').filter(function(p){ return p && keys.indexOf(queryKey(p)) < 0; }).concat(qs).join('&') + d[3];
 }`;
 
 /**
@@ -571,10 +581,10 @@ export const redirectRow = (r: RedirectRule): (string | number)[] => [
  *
  * @param rows the JS expression holding the rows ({@link redirectRow}).
  * @param indent the indentation of the emitted lines.
- * @param query the JS expression for the query string of the request, with its `?`; evaluated only on a match.
+ * @param query the JS expression for the query string of the request, with its `?`; evaluated only on a match. Omit it when the caller adds the query itself.
  * @internal Framework-only.
  */
-export const redirectRowsJs = (rows: string, indent: string, query: string): string =>
+export const redirectRowsJs = (rows: string, indent: string, query?: string): string =>
   [
     `for (var j = 0; j < ${rows}.length; j++) {`,
     `  var m = matchPattern(uri, ${rows}[j][0]);`,
@@ -585,7 +595,7 @@ export const redirectRowsJs = (rows: string, indent: string, query: string): str
     "      dest = dest.substring(0, dest.length - 1) + (m.tail || '');",
     "      if (!abs) { var t = dest.replace(/^[\\/\\\\\\s]+/, ''); if (t !== dest || /^[a-z][a-z0-9+.-]*:/i.test(t)) dest = '/' + t; }",
     '    }',
-    `    if (!${rows}[j][3]) dest = withQuery(dest, ${query});`,
+    ...(query ? [`    if (!${rows}[j][3]) dest = withQuery(dest, ${query});`] : []),
     `    return { statusCode: ${rows}[j][2], statusDescription: 'Redirect', headers: { location: { value: dest } } };`,
     '  }',
     '}',

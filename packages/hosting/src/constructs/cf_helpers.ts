@@ -64,10 +64,10 @@ import type {
 } from './front_door.js';
 import {
   CF_MATCH_HELPERS,
+  CF_MATCH_PATTERN_JS,
   CF_QUERY_STRING_JS,
   headerRowsJs,
   REDIRECT_QUERY_JS,
-  redirectRow,
   redirectRowsJs,
   VIEWER_URI_JS,
 } from './kvs_router.js';
@@ -152,6 +152,57 @@ export const inlineFunction = (scope: Construct, baseId: string, helper: string,
   for (let n = 2; scope.node.tryFindChild(id); n++) id = `${baseId}${n}`;
   return new CloudFrontFunction(scope, id, { code: FunctionCode.fromInline(code), runtime: FunctionRuntime.JS_2_0 });
 };
+
+/**
+ * The redirects as the source of a CloudFront Function that carries its rules
+ * inline: the pattern matcher, and `redirectFor(request)`, which returns the
+ * response of the first matching redirect, or `null`.
+ *
+ * The rules share the function's 10 KB with this code, so it holds only what
+ * they need: the query merge when a destination has a `?` or `#` of its own,
+ * and no query code when every redirect drops the query. Among redirects that
+ * keep it, one that drops it is marked by 100 added to its status, which takes
+ * no space.
+ *
+ * @internal Framework-only (`cf.redirects`, the stacked door's edge).
+ */
+export const inlineRedirectsJs = (redirects: readonly DoorRedirect[]): string => {
+  const kept = redirects.filter((r) => !r.dropQuery);
+  const keepsQuery = kept.length > 0;
+  const mixed = keepsQuery && kept.length < redirects.length;
+  const merge = kept.some((r) => /[?#]/.test(r.destination));
+  const rows = redirects.map((r) => [r.source, r.destination, r.statusCode + (mixed && r.dropQuery ? 100 : 0)]);
+  const matched = `${CF_MATCH_PATTERN_JS}
+var RULES = ${JSON.stringify(rows)};
+function ${keepsQuery ? 'first(uri)' : 'redirectFor(request)'} {
+${keepsQuery ? '' : '  var uri = request.uri;'}
+${redirectRowsJs('RULES', '  ')}
+  return null;
+}`;
+  if (!keepsQuery) return matched;
+  return `${matched}
+${CF_QUERY_STRING_JS}
+${merge ? REDIRECT_QUERY_JS : ''}
+function redirectFor(request) {
+  var res = first(request.uri);
+  ${mixed ? 'if (res && res.statusCode > 400) res.statusCode -= 100; else' : ''}
+  if (res) res.headers.location.value ${merge ? '= withQuery(res.headers.location.value, buildQueryString(request))' : '+= buildQueryString(request)'};
+  return res;
+}`;
+};
+
+/**
+ * Function source without its comment lines, blank lines and indentation. Only
+ * for source with no string or template literal that spans lines.
+ *
+ * @internal Framework-only (`cf.redirects`, the stacked door's edge).
+ */
+export const compactJs = (code: string): string =>
+  code
+    .split('\n')
+    .map((line) => line.trimStart())
+    .filter((line) => line !== '' && !line.startsWith('//'))
+    .join('\n');
 
 /** Build id for a set of uploads handed to `onUpload` (so `cf.invalidate` can key its caller reference). */
 const buildIdByUploads = new WeakMap<object, string>();
@@ -451,17 +502,10 @@ export const cf: CloudFrontHelpers = {
   redirects(scope, redirects) {
     markRule(redirects);
     if (redirects.length === 0) return [];
-    const rows = JSON.stringify(redirects.map(redirectRow));
-    const code = `${CF_MATCH_HELPERS}
-${CF_QUERY_STRING_JS}
-${REDIRECT_QUERY_JS}
-var REDIRECTS = ${rows};
+    const code = compactJs(`${inlineRedirectsJs(redirects)}
 function handler(event) {
-  var request = event.request;
-  var uri = request.uri;
-${redirectRowsJs('REDIRECTS', '  ', 'buildQueryString(request)')}
-  return request;
-}`;
+  return redirectFor(event.request) || event.request;
+}`);
     const fn = inlineFunction(scope, 'BlocksRedirects', 'redirects', code);
     return [{ function: fn, eventType: FunctionEventType.VIEWER_REQUEST }];
   },

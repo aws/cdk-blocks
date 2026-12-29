@@ -40,8 +40,10 @@ export type ProxyRules = {
  * single-page app (except under `/.well-known/`), and to its directory index
  * (`/about` → `/about/index.html`) otherwise; a path with an extension is
  * looked up as-is.
+ *
+ * @internal Framework-only.
  */
-const STATIC_RESOLVE_JS = `function resolveIndex(uri, spa) {
+export const STATIC_RESOLVE_JS = `function resolveIndex(uri, spa) {
   var seg = uri.substring(uri.lastIndexOf('/') + 1);
   if (spa) {
     return seg.indexOf('.') === -1 && uri.indexOf('/.well-known/') !== 0 ? '/index.html' : uri;
