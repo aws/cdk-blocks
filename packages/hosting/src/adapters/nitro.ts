@@ -1729,7 +1729,11 @@ const buildRoutes = (
         addRoute({ pattern: normalized, target: 'static', ...flag });
       } else {
         addRoute({ pattern: normalized, target: 'static', ...flag });
-        addRoute({ pattern: `${normalized}/*`, target: 'static', ...flag });
+        // The root's subtree is the whole site, so `/` gets no subtree row; its
+        // payload is a top-level public file with a row of its own.
+        if (normalized !== '/') {
+          addRoute({ pattern: `${normalized}/*`, target: 'static', ...flag });
+        }
       }
     }
   }

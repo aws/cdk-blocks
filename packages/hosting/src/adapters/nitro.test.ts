@@ -16,6 +16,7 @@ import {
   ORIGIN_ID,
 } from '../constructs/kvs_router.js';
 import { proxyRulesJs } from '../constructs/proxy_rules.js';
+import type { DeployManifest } from '../manifest/types.js';
 
 /**
  * Build a minimal `.output/` layout that nitroAdapter accepts. Caller
@@ -1339,6 +1340,61 @@ void describe('nitroAdapter — a public folder under an ISR/SWR rule', () => {
     assert.ok(manifest.routes.some((r) => r.pattern === '/blog/*' && r.target === 'static'));
     assert.ok(manifest.routes.every((r) => r.exact !== true));
     assert.strictEqual(await originFor(manifest, '/blog/hero.png'), ORIGIN_ID.s3);
+  });
+});
+
+void describe('nitroAdapter — which paths a prerender rule sends to S3', () => {
+  let tmpDir: string;
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hosting-nitro-prerender-'));
+    mock.method(spawn, 'sync', () => undefined);
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    mock.restoreAll();
+  });
+
+  const build = (
+    bundledRouteRules: Record<string, unknown>,
+    publicFiles: Record<string, string>,
+    baseURL?: string,
+  ): DeployManifest => {
+    writeMinimalNitroOutput(tmpDir, { bundledRouteRules, publicFiles, baseURL });
+    writePackageJson(tmpDir, { nuxt: '^4.0.0' });
+    return nitroAdapter({ projectDir: tmpDir, skipBuild: true });
+  };
+
+  for (const [name, baseURL, base] of [
+    ['at the root', undefined, ''],
+    ['under app.baseURL', '/myapp/', '/myapp'],
+  ] as const) {
+    void it(`a rule on '/' freezes the home page and its payload only (${name})`, async () => {
+      const manifest = build(
+        { '/': { prerender: true } },
+        { 'index.html': '<html></html>', '_payload.json': '{}', '_nuxt/app.js': 'js' },
+        baseURL,
+      );
+      assert.strictEqual(manifest.basePath, base || undefined);
+      assert.strictEqual(await originFor(manifest, `${base}/`), ORIGIN_ID.s3);
+      assert.strictEqual(await originFor(manifest, `${base}/_payload.json`), ORIGIN_ID.s3);
+      assert.strictEqual(await originFor(manifest, `${base}/_nuxt/app.js`), ORIGIN_ID.s3);
+      assert.strictEqual(await originFor(manifest, `${base}/api/x`), ORIGIN_ID.server);
+      assert.strictEqual(await originFor(manifest, `${base}/blog/y`), ORIGIN_ID.server);
+    });
+
+    void it(`a rule on '/docs' freezes the page and its subtree (${name})`, async () => {
+      const manifest = build({ '/docs': { prerender: true } }, {}, baseURL);
+      assert.strictEqual(await originFor(manifest, `${base}/docs`), ORIGIN_ID.s3);
+      assert.strictEqual(await originFor(manifest, `${base}/docs/_payload.json`), ORIGIN_ID.s3);
+      assert.strictEqual(await originFor(manifest, `${base}/api/x`), ORIGIN_ID.server);
+    });
+  }
+
+  void it("a rule on '/**' claims the catch-all as static", () => {
+    const manifest = build({ '/**': { prerender: true } }, {});
+    assert.deepStrictEqual(manifest.routes, [{ pattern: '/*', target: 'static' }]);
   });
 });
 
