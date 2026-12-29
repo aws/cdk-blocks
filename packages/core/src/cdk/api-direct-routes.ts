@@ -1,6 +1,7 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { ALB_ORIGIN_KEEPALIVE } from '@aws-cdk-blocks/hosting/constructs';
 import * as cdk from 'aws-cdk-lib';
 import * as cloudfront from 'aws-cdk-lib/aws-cloudfront';
 import * as origins from 'aws-cdk-lib/aws-cloudfront-origins';
@@ -37,14 +38,6 @@ const CLOUDFRONT_ORIGIN_FACING_PREFIX_LIST = 'com.amazonaws.global.cloudfront.or
  * together (CloudFront allows up to 120 s per origin by default).
  */
 const DIRECT_ORIGIN_READ_TIMEOUT = cdk.Duration.seconds(60);
-
-/**
- * How long CloudFront keeps an idle connection to the load balancer open for the
- * next request (its default is 5 s). It must stay below the load balancer's
- * (default) 60 s idle timeout, or CloudFront can send a request on a connection
- * the load balancer is closing, and it does not retry every method.
- */
-const DIRECT_ORIGIN_KEEPALIVE = cdk.Duration.seconds(50);
 
 /** Synth-warning id emitted when a distribution routes container namespaces directly but has no web ACL. */
 const DIRECT_ROUTES_WITHOUT_WAF_WARNING = 'blocks:api:direct-routes-without-waf';
@@ -194,7 +187,7 @@ export function addDirectApiBehaviors(
 				httpPort: ingress.port,
 				protocolPolicy: cloudfront.OriginProtocolPolicy.HTTP_ONLY,
 				readTimeout: DIRECT_ORIGIN_READ_TIMEOUT,
-				keepaliveTimeout: DIRECT_ORIGIN_KEEPALIVE,
+				keepaliveTimeout: ALB_ORIGIN_KEEPALIVE,
 			});
 			originsByListener.set(key, origin);
 		}

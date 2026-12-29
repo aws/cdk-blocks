@@ -211,7 +211,7 @@ export const cloudFrontEdgeDoor = defineFrontDoor<CloudFrontEdgeDoorInput, Cloud
       : new HttpOrigin(handle.domainName, {
           protocolPolicy,
           customHeaders,
-          keepaliveTimeout: ALB_ORIGIN_KEEPALIVE,
+          ...(router.service === 'alb' ? { keepaliveTimeout: ALB_ORIGIN_KEEPALIVE } : {}),
         });
     // Server routes: the origin's TTLs, clamped to a day (as the SSR cache
     // policy behind the CloudFront door), so a long origin `s-maxage` on a

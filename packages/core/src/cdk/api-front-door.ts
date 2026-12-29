@@ -23,6 +23,7 @@
  * distribution stands down (see `claimApiFrontDoor`).
  */
 
+import { REST_API_ORIGIN_KEEPALIVE } from '@aws-cdk-blocks/hosting/constructs';
 import * as cdk from 'aws-cdk-lib';
 import {
 	type AddBehaviorOptions,
@@ -61,20 +62,6 @@ const FRONT_DOOR_ID = 'ApiFrontDoor';
 
 /** Every valid `apiFrontDoor` value. */
 const API_FRONT_DOOR_TIERS: readonly ApiFrontDoorTier[] = ['apigateway', 'cloudfront'];
-
-/**
- * How long CloudFront keeps an idle connection to a REGIONAL gateway open for the
- * next request (its default is 5 s). It must stay below API Gateway's own idle
- * connection timeout (310 s, fixed), or CloudFront can send a request on a
- * connection the gateway is closing, and it does not retry every method. 60 s is
- * the highest value the oldest supported aws-cdk-lib documents without a quota
- * increase.
- *
- * An edge-optimized gateway keeps the 5 s default: the connection ends at an
- * AWS-managed CloudFront location near the edge, whose idle timeout is not
- * documented, and a new one costs little.
- */
-const REGIONAL_GATEWAY_ORIGIN_KEEPALIVE = cdk.Duration.seconds(60);
 
 /**
  * CloudFront behavior settings for API traffic.
@@ -214,7 +201,7 @@ export function httpOriginFromEndpoint(
 	const stage = cdk.Fn.select(1, cdk.Fn.split('/', withoutScheme));
 	return new HttpOrigin(hostname, {
 		originPath: `/${stage}`,
-		...(regional ? { keepaliveTimeout: REGIONAL_GATEWAY_ORIGIN_KEEPALIVE } : {}),
+		...(regional ? { keepaliveTimeout: REST_API_ORIGIN_KEEPALIVE } : {}),
 		...(customHeaders ? { customHeaders } : {}),
 	});
 }
