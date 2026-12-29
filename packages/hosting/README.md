@@ -1011,8 +1011,13 @@ the app's dependencies into the server output. What it does depends on the
   your `package.json`, and builds with it in `standalone` mode. Commit that
   change and the lockfile. An older Astro can get an older `@astrojs/node`, and
   some older versions fail to build or to serve, so use the newest release of
-  your Astro major. If the install fails, synth fails with
-  `AstroBridgeInstallError`. An `@astrojs/node` that is already installed is
+  your Astro major. On Astro 7.0.0 to 7.2.2, synth fails with
+  `AstroBridgeInstallError` before anything is installed, because no
+  `@astrojs/node` release with the current security fixes runs there. The error
+  gives the command that updates both packages. If the registry lookup for the
+  release fails, a later Astro 7 gets 11.1.15, and the build prints a warning
+  with the command that updates to the newest release. If the install fails,
+  synth also fails with `AstroBridgeInstallError`. An `@astrojs/node` that is already installed is
   kept. If it is made for another Astro major, for example after an Astro
   upgrade, the build prints a warning with the command that installs a matching
   release.

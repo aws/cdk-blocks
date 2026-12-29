@@ -1027,7 +1027,7 @@ void describe('astroAdapter — the @astrojs/node release for an app without an 
     it(`installs the newest 9.x on Astro 5 with ${command[0]}, and looks the release up on other majors`, () => {
       fs.writeFileSync(path.join(tmp, lockfile), '');
       assert.deepStrictEqual(installsFor('5.14.0'), [[...command, '@astrojs/node@^9']]);
-      assert.deepStrictEqual(installsFor('7.0.0'), [[...command, ...exact, '@astrojs/node@11.1.2']]);
+      assert.deepStrictEqual(installsFor('7.4.14'), [[...command, ...exact, '@astrojs/node@11.1.15']]);
     });
   }
 
@@ -1052,6 +1052,46 @@ void describe('astroAdapter — the @astrojs/node release for an app without an 
     // A registry that serves no peer ranges can't say which release fits either.
     registryAnswer = JSON.stringify([{ version: '10.1.4' }]);
     assert.deepStrictEqual(installsFor('6.4.8'), [npmInstall('@astrojs/node@^10')]);
+  });
+
+  for (const { lockfile, install, update } of [
+    { lockfile: 'package-lock.json', install: npmInstall('--save-exact'), update: 'npm install --save --no-audit --no-fund' },
+    { lockfile: 'pnpm-lock.yaml', install: ['pnpm', 'add', '--silent', '--save-exact'], update: 'pnpm add' },
+  ]) {
+    const updateCommand = `\`${update} astro@^7.5.0 @astrojs/node@^11.2.0\``;
+
+    it(`pins @astrojs/node 11.1.15 on Astro 7.2.3 and later when the lookup fails (${lockfile})`, () => {
+      fs.writeFileSync(path.join(tmp, lockfile), '');
+      registryAnswer = new Error('Command failed (exit code 1): npm view');
+      for (const astro of ['7.2.3', '7.5.5']) {
+        stderr = '';
+        assert.deepStrictEqual(installsFor(astro), [[...install, '@astrojs/node@11.1.15']]);
+        assert.ok(stderr.includes(updateCommand), stderr);
+      }
+    });
+
+    it(`stops before the install on Astro 7.0.0 to 7.2.2 (${lockfile})`, () => {
+      fs.writeFileSync(path.join(tmp, lockfile), '');
+      for (const astro of ['7.0.0', '7.2.2']) {
+        const error = errorFor(astro);
+        assert.strictEqual(error.code, 'AstroBridgeInstallError');
+        assert.ok(error.message.includes(`current security fixes runs on the installed Astro ${astro}`), error.message);
+        assert.ok(error.resolution.includes(updateCommand), error.resolution);
+        assert.deepStrictEqual(commands, []);
+      }
+    });
+  }
+
+  it('builds with the @astrojs/node 11.1.2 an Astro 7.0.0 app already has', () => {
+    installPackage('@astrojs/node', { version: '11.1.2', peerDependencies: { astro: '^7.0.0' } });
+    assert.deepStrictEqual(installsFor('7.0.0'), []);
+    assert.doesNotMatch(stderr, /accepts Astro/);
+  });
+
+  it('names the update of both packages when Astro 7.0.0 has an @astrojs/node 9', () => {
+    installPackage('@astrojs/node', { version: '9.5.5', peerDependencies: { astro: '^5.17.3' } });
+    assert.deepStrictEqual(installsFor('7.0.0'), []);
+    assert.ok(stderr.includes('astro@^7.5.0 @astrojs/node@^11.2.0`'), stderr);
   });
 
   it('suggests the command for the installed Astro when the install fails', () => {
