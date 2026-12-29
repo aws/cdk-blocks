@@ -220,13 +220,13 @@ const behaviorFor = (config: DistributionConfig, uri: string): CacheBehavior =>
 
 // ── CloudFront execution ────────────────────────────────────────────────────
 
-type CfValue = { value: string; multiValue?: { value: string }[] };
+type CfValue = { value: string };
 type CfRequest = {
   uri: string;
   method: string;
   headers: Record<string, CfValue>;
   cookies: Record<string, CfValue>;
-  querystring: Record<string, CfValue>;
+  rawQueryString: () => string | undefined;
 };
 type CfResponse = { statusCode: number; headers: Record<string, CfValue>; cookies: Record<string, CfValue> };
 type CfHandler = (event: { request: CfRequest; response?: CfResponse }) => CfRequest | CfResponse | Promise<CfRequest | CfResponse>;
@@ -266,15 +266,6 @@ const queryByKey = (pairs: [string, string][]): Record<string, string[]> => {
   return out;
 };
 
-/** The query as a CloudFront Functions event carries it. */
-const cfQuery = (target: string): Record<string, CfValue> =>
-  Object.fromEntries(
-    Object.entries(queryByKey(queryPairs(target))).map(([key, values]) => [
-      key,
-      { value: values[0], ...(values.length > 1 ? { multiValue: values.map((value) => ({ value })) } : {}) },
-    ]),
-  );
-
 const isResponse = (out: CfRequest | CfResponse): out is CfResponse => 'statusCode' in out;
 
 /**
@@ -298,7 +289,7 @@ const runCloudFront = async (
     method: 'GET',
     headers: { host: { value: 'app.example.com' } },
     cookies: {},
-    querystring: cfQuery(target),
+    rawQueryString: () => target.split('?')[1],
   });
   const selected: { origin: string | null } = { origin: null };
   let request = viewerRequest();

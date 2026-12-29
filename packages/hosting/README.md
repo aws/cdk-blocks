@@ -501,8 +501,10 @@ semantics, using the same matching code:
   so `/old//evil.example` never becomes `Location: //evil.example`. The
   query string of the request is kept: `/old?code=1` goes to `/new?code=1`,
   before any `#`. When the destination has a query of its own the two are
-  merged, and for a key in both the request's value wins, as in Nitro. (A
-  Next.js redirect whose destination has a query is left to the Next.js
+  merged, and for a key in both the request's value wins, as in Nitro. When the
+  request's query is too long to compare (its length in characters times the
+  number of parameters in the destination is over 2,000), both values are
+  kept. (A Next.js redirect whose destination has a query is left to the Next.js
   server, where the destination's value wins, unless the front door answers
   another redirect that also matches: with `/shop/sale` → `/store?view=sale`
   and then `/shop/:path*` → `/store/:path*`, `/shop/sale` goes to

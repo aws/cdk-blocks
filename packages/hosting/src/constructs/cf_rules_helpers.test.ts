@@ -28,7 +28,7 @@ import { HostingConstruct } from './hosting_construct.js';
 import { CF_MATCH_HELPERS, CF_MATCH_PATTERN_JS, generateKvsRouterRequestCode, generateKvsRouterResponseCode, headerRowsJs, redirectRowsJs } from './kvs_router.js';
 
 type CfEvent = {
-  request: { uri: string; headers: Record<string, unknown>; querystring?: Record<string, { value: string }> };
+  request: { uri: string; headers: Record<string, unknown>; rawQueryString?: () => string | undefined };
   response?: { headers: Record<string, { value: string }> };
 };
 type Handler = (event: CfEvent) => unknown;
@@ -67,7 +67,7 @@ describe('cf.redirects', () => {
     assert.equal(assoc.length, 1);
     assert.equal(assoc[0]?.eventType, FunctionEventType.VIEWER_REQUEST);
     const handler = loadHandler(functionCode(stack));
-    const go = (uri: string) => handler({ request: { uri, headers: {} } }) as { statusCode?: number; headers?: { location: { value: string } }; uri?: string };
+    const go = (uri: string) => handler({ request: { uri, headers: {}, rawQueryString: () => undefined } }) as { statusCode?: number; headers?: { location: { value: string } }; uri?: string };
     assert.deepEqual([go('/old').statusCode, go('/old').headers?.location.value], [301, '/new']);
     assert.deepEqual([go('/blog/a').statusCode, go('/blog/a').headers?.location.value], [308, '/posts/a']);
     assert.equal(go('/blog/').headers?.location.value, '/posts/', 'an empty tail never leaks a literal *');
@@ -78,7 +78,7 @@ describe('cf.redirects', () => {
     const stack = newStack();
     cf.redirects(stack, [{ source: '/old/*', destination: '/*', statusCode: 301 }]);
     const handler = loadHandler(functionCode(stack));
-    const go = (uri: string) => (handler({ request: { uri, headers: {} } }) as { headers: { location: { value: string } } }).headers.location.value;
+    const go = (uri: string) => (handler({ request: { uri, headers: {}, rawQueryString: () => undefined } }) as { headers: { location: { value: string } } }).headers.location.value;
     assert.equal(go('/old//evil.example'), '/evil.example');
     assert.equal(go('/old/\\\\evil.example'), '/evil.example');
     assert.equal(go('/old/docs/a'), '/docs/a');
@@ -92,7 +92,7 @@ describe('cf.redirects', () => {
     ]);
     const handler = loadHandler(functionCode(stack));
     const go = (uri: string) =>
-      (handler({ request: { uri, headers: {}, querystring: { code: { value: 'a%2Fb' } } } }) as { headers: { location: { value: string } } })
+      (handler({ request: { uri, headers: {}, rawQueryString: () => 'code=a%2Fb' } }) as { headers: { location: { value: string } } })
         .headers.location.value;
     assert.equal(go('/old'), '/new?lang=en&code=a%2Fb#part');
     assert.equal(go('/drop'), '/new');
@@ -102,12 +102,25 @@ describe('cf.redirects', () => {
     const go = (dropQuery: boolean) => {
       const stack = newStack();
       cf.redirects(stack, [{ source: '/old', destination: '/new', statusCode: 301, dropQuery }]);
-      const querystring = { tag: { value: 'a', multiValue: [{ value: 'a' }, { value: 'b' }] }, x: { value: '%20' } };
-      return loadHandler(functionCode(stack))({ request: { uri: '/old', headers: {}, querystring } });
+      return loadHandler(functionCode(stack))({ request: { uri: '/old', headers: {}, rawQueryString: () => 'tag=a&x=%20&tag=b' } });
     };
     const answer = (location: string) => ({ statusCode: 301, statusDescription: 'Redirect', headers: { location: { value: location } } });
-    assert.deepEqual(go(false), answer('/new?tag=a&tag=b&x=%20'));
+    assert.deepEqual(go(false), answer('/new?tag=a&x=%20&tag=b'));
     assert.deepEqual(go(true), answer('/new'));
+  });
+
+  it('keeps every parameter of a query as long as a URL can be', () => {
+    const stack = newStack();
+    cf.redirects(stack, [
+      { source: '/old', destination: '/new', statusCode: 301 },
+      { source: '/own', destination: '/new?lang=en&b=2#part', statusCode: 301 },
+    ]);
+    const handler = loadHandler(functionCode(stack));
+    const query = `${Array.from({ length: 4000 }, () => 'a').join('&')}&lang=fr`;
+    const go = (uri: string) =>
+      (handler({ request: { uri, headers: {}, rawQueryString: () => query } }) as { headers: { location: { value: string } } }).headers.location.value;
+    assert.equal(go('/old'), `/new?${query}`);
+    assert.equal(go('/own'), `/new?lang=en&b=2&${query}#part`);
   });
 
   it('ships the same matcher and redirect loop as the built-in CloudFront door', () => {
@@ -116,9 +129,9 @@ describe('cf.redirects', () => {
     const code = functionCode(stack);
     assert.ok(code.includes(compactJs(CF_MATCH_PATTERN_JS)));
     // The same loop (with the same-site guard on a spliced target) on every door.
-    assert.ok(code.includes(compactJs(redirectRowsJs('RULES', '  '))));
+    assert.ok(code.includes(compactJs(redirectRowsJs('RULES', '  ', 'dest + buildQueryString(request)'))));
     assert.ok(generateKvsRouterRequestCode().includes(CF_MATCH_PATTERN_JS));
-    assert.ok(generateKvsRouterRequestCode().includes(redirectRowsJs('drows', '    ', 'buildQueryString(request)')));
+    assert.ok(generateKvsRouterRequestCode().includes(redirectRowsJs('drows', '    ', 'withQuery(dest, request.rawQueryString())')));
   });
 
   it('the query handling takes no room from the rules: no larger than the plain redirect function without it', () => {

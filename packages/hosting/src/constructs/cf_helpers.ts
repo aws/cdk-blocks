@@ -168,26 +168,17 @@ export const inlineFunction = (scope: Construct, baseId: string, helper: string,
  */
 export const inlineRedirectsJs = (redirects: readonly DoorRedirect[]): string => {
   const kept = redirects.filter((r) => !r.dropQuery);
-  const keepsQuery = kept.length > 0;
-  const mixed = keepsQuery && kept.length < redirects.length;
+  const marked = kept.length > 0 && kept.length < redirects.length;
   const merge = kept.some((r) => /[?#]/.test(r.destination));
-  const rows = redirects.map((r) => [r.source, r.destination, r.statusCode + (mixed && r.dropQuery ? 100 : 0)]);
-  const matched = `${CF_MATCH_PATTERN_JS}
+  const rows = redirects.map((r) => [r.source, r.destination, r.statusCode + (marked && r.dropQuery ? 100 : 0)]);
+  const withQuery = merge ? 'withQuery(dest, request.rawQueryString())' : 'dest + buildQueryString(request)';
+  return `${CF_MATCH_PATTERN_JS}
+${merge ? REDIRECT_QUERY_JS : kept.length > 0 ? CF_QUERY_STRING_JS : ''}
 var RULES = ${JSON.stringify(rows)};
-function ${keepsQuery ? 'first(uri)' : 'redirectFor(request)'} {
-${keepsQuery ? '' : '  var uri = request.uri;'}
-${redirectRowsJs('RULES', '  ')}
-  return null;
-}`;
-  if (!keepsQuery) return matched;
-  return `${matched}
-${CF_QUERY_STRING_JS}
-${merge ? REDIRECT_QUERY_JS : ''}
 function redirectFor(request) {
-  var res = first(request.uri);
-  ${mixed ? 'if (res && res.statusCode > 400) res.statusCode -= 100; else' : ''}
-  if (res) res.headers.location.value ${merge ? '= withQuery(res.headers.location.value, buildQueryString(request))' : '+= buildQueryString(request)'};
-  return res;
+  var uri = request.uri;
+${redirectRowsJs('RULES', '  ', kept.length > 0 ? withQuery : undefined, marked)}
+  return null;
 }`;
 };
 

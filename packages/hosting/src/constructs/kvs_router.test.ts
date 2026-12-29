@@ -107,7 +107,7 @@ const req = (uri: string, extra: Record<string, unknown> = {}) => ({
   method: 'GET',
   headers: { host: { value: 'example.com' } },
   cookies: {},
-  querystring: {},
+  rawQueryString: () => undefined,
   ...extra,
 });
 
@@ -377,7 +377,7 @@ void describe('generated request fn — image Accept in the cache key', () => {
   const imageRequest = (headers: Record<string, Header>, fnCode = code, fnEntries = entries) =>
     runRequestFn(fnCode, fnEntries, {
       uri: '/_next/image',
-      querystring: { url: { value: '%2Fphoto.png' }, w: { value: '640' }, q: { value: '75' } },
+      rawQueryString: () => 'url=%2Fphoto.png&w=640&q=75',
       headers: { host: { value: 'x.test' }, ...headers },
       cookies: {},
     });
@@ -996,7 +996,7 @@ void describe('request fn — G2 basePath canonical 308', () => {
       reqCode,
       entries,
       req('/_next/image', {
-        querystring: { url: { value: '%2Fphoto.png' }, w: { value: '64' } },
+        rawQueryString: () => 'url=%2Fphoto.png&w=64',
       }),
     );
     assert.equal(output.statusCode, 308);
@@ -1241,6 +1241,50 @@ void describe('request fn — G3 redirects (exact + wildcard tail splice)', () =
   });
 });
 
+void describe('request fn — the query of a redirect', () => {
+  const locationOf = async (destination: string, query: string): Promise<string> => {
+    const entries = buildKvsEntries({
+      manifest: baseManifest({ redirects: [{ source: '/old', destination, statusCode: 307 }] }),
+      buildId: 'b1',
+      hasServer: false,
+      hasImage: false,
+    });
+    const { output } = await runRequestFn(reqCode, entries, req('/old', { rawQueryString: () => query }));
+    return output.headers.location.value;
+  };
+
+  void it('is sent as the visitor sent it, before a hash', async () => {
+    assert.equal(await locationOf('/new#part?', 't=a&x=1&t=b&flag'), '/new?t=a&x=1&t=b&flag#part?');
+  });
+
+  for (const [name, destination, query, expected] of [
+    ['only a whole key counts', 'lang=en', 'slang=1&language=2&x=lang', 'lang=en&slang=1&language=2&x=lang'],
+    ['a key without a value counts', 'lang=en', 'a=1&lang', 'a=1&lang'],
+    ['an encoded key counts', 'my%20lang=en&b=1', 'm%79+lang=fr', 'b=1&m%79+lang=fr'],
+    ['an encoded separator inside a value or key is not one', 'lang=en', 'a=%26lang%3Dfr&lang%3Dx=1&lang%3dy=1', 'lang=en&a=%26lang%3Dfr&lang%3Dx=1&lang%3dy=1'],
+    ['a key with encoded separators counts', 'a%26b%3Dc%25=1', 'a%26b%3dc%25=2', 'a%26b%3dc%25=2'],
+    ['a malformed escape in the query keeps the merge', 'lang=en&b=1', 'q=100%&lang=fr', 'b=1&q=100%&lang=fr'],
+  ] as const) {
+    void it(`merge: ${name}`, async () => {
+      assert.equal(await locationOf(`/new?${destination}`, query), `/new?${expected}`);
+    });
+  }
+
+  void it('merge: with a query too long to compare, both values are kept', async () => {
+    const query = (length: number) => `lang=fr&x=${'y'.repeat(length - 'lang=fr&x='.length)}`;
+    assert.equal(await locationOf('/new?lang=en', query(2000)), `/new?${query(2000)}`);
+    assert.equal(await locationOf('/new?lang=en', query(2001)), `/new?lang=en&${query(2001)}`);
+    assert.equal(await locationOf('/new?lang=en&b=1', query(1000)), `/new?b=1&${query(1000)}`);
+    assert.equal(await locationOf('/new?lang=en&b=1', query(1001)), `/new?lang=en&b=1&${query(1001)}`);
+  });
+
+  void it('keeps every parameter of a query as long as a URL can be', async () => {
+    const query = Array.from({ length: 4000 }, () => 'a').join('&');
+    assert.equal(await locationOf('/new', query), `/new?${query}`);
+    assert.equal(await locationOf('/new?lang=en', query), `/new?lang=en&${query}`);
+  });
+});
+
 void describe('request fn — G4 www↔apex canonical 301', () => {
   const toApex = buildKvsEntries({
     manifest: baseManifest({ routes: [{ pattern: '/*', target: 'static' }] }),
@@ -1261,7 +1305,7 @@ void describe('request fn — G4 www↔apex canonical 301', () => {
     const { output } = await runRequestFn(reqCode, toApex, {
       ...req('/p'),
       headers: { host: { value: 'www.example.com' } },
-      querystring: { a: { value: '1' } },
+      rawQueryString: () => 'a=1',
     });
     assert.equal(output.statusCode, 301);
     assert.equal(output.headers.location.value, 'https://example.com/p?a=1');

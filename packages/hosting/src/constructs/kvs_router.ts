@@ -422,17 +422,11 @@ async function getJson(key, dflt) {
  * @internal Framework-only.
  */
 export const CF_MATCH_PATTERN_JS = `function matchPattern(uri, pattern) {
-  // Fast path: no wildcard → exact match.
-  if (pattern.indexOf('*') === -1) {
-    return uri === pattern ? { tail: '' } : null;
-  }
-  // Fast path: single trailing '*' → prefix match, capturing the tail (used to
-  // splice into wildcard redirect destinations).
-  if (pattern.indexOf('*') === pattern.length - 1 && pattern.lastIndexOf('*') === pattern.length - 1) {
-    var prefix = pattern.substring(0, pattern.length - 1);
-    if (uri.indexOf(prefix) === 0) return { tail: uri.substring(prefix.length) };
-    return null;
-  }
+  var star = pattern.indexOf('*');
+  if (star < 0) return uri === pattern ? { tail: '' } : null;
+  // A single trailing '*': prefix match, capturing the tail (used to splice
+  // into wildcard redirect destinations).
+  if (star === pattern.length - 1) return uri.startsWith(pattern.substring(0, star)) ? { tail: uri.substring(star) } : null;
   // Glob with '*' anywhere: a non-trailing '*' matches one segment (no '/'),
   // a trailing '*' matches the rest. Literal scan (no dynamic RegExp).
   return globMatch(uri, pattern);
@@ -508,35 +502,55 @@ export const VIEWER_URI_JS = `var vu = request.uri.indexOf('/builds/') === 0 && 
 
 /**
  * JS 2.0 source: `buildQueryString(request)` = the query string of a
- * CloudFront Functions request, percent-encoded as the viewer sent it, with
- * its `?` (`''` without a query).
+ * CloudFront Functions request, as the viewer sent it, with its `?` (`''`
+ * without a query). A walk over `request.querystring` would run into the
+ * function's compute limit on a long query.
  *
  * @internal Framework-only.
  */
 export const CF_QUERY_STRING_JS = `function buildQueryString(request) {
-  var q = request.querystring, out = [];
-  for (var k in q) (q[k].multiValue || [q[k]]).forEach(function(v){ out.push(k + '=' + v.value); });
-  return out.length ? '?' + out.join('&') : '';
+  var q = request.rawQueryString();
+  return q ? '?' + q : '';
 }`;
 
 /**
- * JS 2.0 source: `withQuery(dest, qs)` = a redirect destination with the query
- * string of the request (`?a=1`, or empty) added, before any `#`. For a key in
+ * Most work {@link REDIRECT_QUERY_JS} does to look for the parameters of the
+ * destination in the query string of the request: the length of that string
+ * times the number of parameters in the destination. Its compute grows with
+ * both, and CloudFront answers 503 for a function that uses too much.
+ */
+const MAX_QUERY_MERGE = 2000;
+
+/**
+ * JS 2.0 source: `withQuery(dest, q)` = a redirect destination with the query
+ * string of the request (`a=1`, or none) added, before any `#`. For a key in
  * both only the request's values are kept, as in Nitro; keys are compared
- * decoded. Needed by {@link redirectRowsJs}.
+ * decoded (as sent, when the request's query has a malformed escape). Above
+ * {@link MAX_QUERY_MERGE} both values are kept. Needed by
+ * {@link redirectRowsJs}.
+ *
+ * No loop over the request's parameters, for the same compute limit: the query
+ * is decoded as a whole, with the escapes of `%`, `&` and `=` kept.
  *
  * @internal Framework-only.
  */
-export const REDIRECT_QUERY_JS = `function queryKey(p) {
-  p = p.split('=')[0];
-  try { return decodeURIComponent(p.replace(/\\+/g, ' ')); } catch (e) { return p; }
+export const REDIRECT_QUERY_JS = `function plain(q) {
+  q = q.split('+').join(' ');
+  if (q.indexOf('%') < 0) return q;
+  ['25', '26', '3D', '3d'].forEach(e => { q = q.split('%' + e).join('%25' + e.toUpperCase()); });
+  try { return decodeURIComponent(q); } catch (e) { return q; }
 }
-function withQuery(dest, qs) {
-  if (!qs) return dest;
-  var d = /^([^?#]*)\\??([^#]*)([\\s\\S]*)/.exec(dest);
-  qs = qs.substring(1);
-  var keys = qs.split('&').map(queryKey);
-  return d[1] + '?' + d[2].split('&').filter(function(p){ return p && keys.indexOf(queryKey(p)) < 0; }).concat(qs).join('&') + d[3];
+function withQuery(dest, q) {
+  if (!q) return dest;
+  var d = dest.split('#'), i = d[0].indexOf('?') + 1;
+  if (!i) d[0] += '?' + q;
+  else {
+    var own = d[0].slice(i), keys = plain(own).split('&');
+    own = own.split('&');
+    var sent = q.length * own.length > ${MAX_QUERY_MERGE} ? '' : '&' + plain(q).split('&').join('=&') + '=';
+    d[0] = d[0].slice(0, i) + own.filter((p, n) => p && sent.indexOf('&' + keys[n].split('=')[0] + '=') < 0).concat(q).join('&');
+  }
+  return d.join('#');
 }`;
 
 /**
@@ -575,28 +589,28 @@ export const redirectRow = (r: RedirectRule): (string | number)[] => [
  * is spliced as written. Every door emits the same rows code, so a
  * redirect gives the same `Location` on each.
  *
- * The query string of the request is added to the destination
- * ({@link REDIRECT_QUERY_JS}, which the enclosing source must include), unless
- * the row drops it.
+ * The query string of the request is added to the destination, unless the row
+ * drops it.
  *
  * @param rows the JS expression holding the rows ({@link redirectRow}).
  * @param indent the indentation of the emitted lines.
- * @param query the JS expression for the query string of the request, with its `?`; evaluated only on a match. Omit it when the caller adds the query itself.
+ * @param withQuery the JS expression for `dest` with the query string of the request, evaluated only on a match (see {@link REDIRECT_QUERY_JS}). Omit it when every row drops the query.
+ * @param marked a row that drops the query has 100 added to its status, instead of a fourth item.
  * @internal Framework-only.
  */
-export const redirectRowsJs = (rows: string, indent: string, query?: string): string =>
+export const redirectRowsJs = (rows: string, indent: string, withQuery?: string, marked = false): string =>
   [
-    `for (var j = 0; j < ${rows}.length; j++) {`,
-    `  var m = matchPattern(uri, ${rows}[j][0]);`,
+    `for (var j = 0, r; (r = ${rows}[j]); j++) {`,
+    '  var m = matchPattern(uri, r[0]);',
     '  if (m) {',
-    `    var dest = ${rows}[j][1];`,
+    '    var dest = r[1];',
     "    if (dest.charAt(dest.length - 1) === '*') {",
     "      var abs = /^[a-z][a-z0-9+.-]*:/i.test(dest);",
     "      dest = dest.substring(0, dest.length - 1) + (m.tail || '');",
     "      if (!abs) { var t = dest.replace(/^[\\/\\\\\\s]+/, ''); if (t !== dest || /^[a-z][a-z0-9+.-]*:/i.test(t)) dest = '/' + t; }",
     '    }',
-    ...(query ? [`    if (!${rows}[j][3]) dest = withQuery(dest, ${query});`] : []),
-    `    return { statusCode: ${rows}[j][2], statusDescription: 'Redirect', headers: { location: { value: dest } } };`,
+    ...(withQuery ? [`    if (${marked ? 'r[2] < 400' : '!r[3]'}) dest = ${withQuery};`] : []),
+    `    return { statusCode: r[2]${marked ? ' % 100 + 300' : ''}, statusDescription: 'Redirect', headers: { location: { value: dest } } };`,
     '  }',
     '}',
   ]
@@ -773,7 +787,7 @@ ${opts.imageAcceptKey ? `  delete request.headers['${IMAGE_ACCEPT_CACHE_KEY_HEAD
   // 1. redirects (chunked, first match wins)
   for (var di = 0; di < meta.dc; di++) {
     var drows = await getJson('d' + di, []);
-${redirectRowsJs('drows', '    ', 'buildQueryString(request)')}
+${redirectRowsJs('drows', '    ', 'withQuery(dest, request.rawQueryString())')}
   }
 
   var bp = meta.bp;

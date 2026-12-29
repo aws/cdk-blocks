@@ -75,7 +75,7 @@ ${STATIC_RESOLVE_JS}
 var BLOCKS_REDIRECTS = ${redirects};
 var BLOCKS_HEADER_RULES = ${headers};
 function blocksRedirectResponse(uri, qs) {
-${redirectRowsJs('BLOCKS_REDIRECTS', '  ', 'qs')}
+${redirectRowsJs('BLOCKS_REDIRECTS', '  ', 'withQuery(dest, qs.substring(1))')}
   return null;
 }
 function blocksRedirect(uri, qs) {
