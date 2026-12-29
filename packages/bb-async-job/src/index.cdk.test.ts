@@ -35,6 +35,7 @@ import { ComputeBase } from '@aws-cdk-blocks/core/cdk/internal';
 import * as cdk from 'aws-cdk-lib';
 import { Template } from 'aws-cdk-lib/assertions';
 import type { IWidget } from 'aws-cdk-lib/aws-cloudwatch';
+import type { IQueue } from 'aws-cdk-lib/aws-sqs';
 import { AsyncJob, AsyncJobErrors } from './index.cdk.js';
 
 const lambdaFactory: DefaultComputeFactory = (root) => new LambdaCompute(root as never, 'DefaultCompute');
@@ -52,6 +53,14 @@ class FakeCompute extends ComputeBase {
 	}
 	protected tracingWidgets(): IWidget[][] {
 		return [];
+	}
+}
+
+/** A non-Lambda compute that drains its own queues, as a container compute does. */
+class FakePollingCompute extends FakeCompute {
+	readonly ownedQueues: IQueue[] = [];
+	override registerOwnedQueue(queue: IQueue): void {
+		this.ownedQueues.push(queue);
 	}
 }
 
@@ -121,6 +130,16 @@ describe('AsyncJob compute targeting', () => {
 			!eventSourceTargets(template, fnLogicalId(stack, stack._defaultCompute as LambdaCompute)),
 			'event source does NOT target the default compute',
 		);
+	});
+
+	test('hands its queue to any compute that polls its own queues, with no event source', async () => {
+		const stack = await makeStack('AsyncPollingCompute');
+		const scoped = new Scope('scoped', { parent: stack });
+		const polling = new FakePollingCompute('polling', { parent: stack });
+		scoped._compute = polling;
+		const job = new AsyncJob(scoped, 'jobs', { handler: async () => {}, trackStatus: false });
+		assert.deepStrictEqual(polling.ownedQueues, [job.queue], 'the job registers its queue with the compute');
+		Template.fromStack(stack).resourceCountIs('AWS::Lambda::EventSourceMapping', 0);
 	});
 
 	test('rejects a non-Lambda compute at synth', async () => {
