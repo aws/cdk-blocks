@@ -1905,7 +1905,9 @@ endpoint to subscribe yet. To clear it, do one of these:
 
 Each alarm topic is encrypted with its own customer-managed KMS key
 (`Monitoring/AlarmTopicKey`), which costs about $1 a month whether or not an
-alarm ever fires. Outside `us-east-1` the companion
+alarm ever fires. The key rotates every year, and AWS KMS adds about $1 a month
+after each of the first two rotations, so it costs about $3 a month from the
+third year (see [AWS KMS pricing](https://aws.amazon.com/kms/pricing/)). Outside `us-east-1` the companion
 `<stackName>-CfMonitoring-<addr>` stack has a second topic and a second key.
 The topic can't use the AWS-managed key `alias/aws/sns` instead: its key
 policy can't be edited and doesn't let CloudWatch publish, so every
