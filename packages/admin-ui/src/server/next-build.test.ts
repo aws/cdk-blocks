@@ -50,10 +50,11 @@ process.exit(readFileSync('app/page.tsx', 'utf8').includes('broken') ? 1 : 0);
 	});
 	afterEach(() => rmSync(root, { recursive: true, force: true }));
 
-	it('skips next build when nothing changed, or only Markdown and build info did', () => {
+	it('skips next build when nothing changed, or only Markdown, build info and next-env.d.ts did', () => {
 		assert.deepStrictEqual(build(), { built: false, status: 0 });
 		write('README.md', 'docs');
 		write('dist/.tsbuildinfo', '{}');
+		write('next-env.d.ts', 'import "./.next/dev/types/routes.d.ts";');
 		assert.deepStrictEqual(build(), { built: false, status: 0 });
 	});
 

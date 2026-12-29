@@ -3,8 +3,10 @@
 
 /**
  * Runs `next build`, unless `.next` was already built from the same inputs:
- * every file of this package except its Markdown, the installed dependency
- * tree, the Node version and the environment variables Next.js reads.
+ * every file of this package except its Markdown and `next-env.d.ts`, the
+ * installed dependency tree, the Node version and the environment variables
+ * Next.js reads. `next build` and `next dev` each write their own
+ * `next-env.d.ts`, whatever it held before.
  *
  * Other workspace packages are not inputs. Only a test imports one, and tests
  * are not bundled; the root `tsc --build` and `tsc` here still type-check it.
@@ -28,7 +30,7 @@ function listFiles(dir) {
 	return readdirSync(join(root, dir), { withFileTypes: true }).flatMap((entry) => {
 		const path = join(dir, entry.name);
 		if (entry.isDirectory()) return entry.name === 'node_modules' || path === '.next' ? [] : listFiles(path);
-		return /\.(md|tsbuildinfo)$/.test(entry.name) ? [] : [path];
+		return /\.(md|tsbuildinfo)$/.test(entry.name) || path === 'next-env.d.ts' ? [] : [path];
 	});
 }
 
