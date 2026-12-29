@@ -91,6 +91,7 @@ export type AsyncAPI<T extends ApiMethodMap<T>> = {
 /** Marker symbol to identify ApiNamespace instances during discovery. */
 export const API_NAMESPACE_MARKER = Symbol.for('blocks:ApiNamespace');
 
+import type { ComputeType } from './common/compute-capabilities.js';
 import type { ScopeParent } from './common/index.js';
 
 /**
@@ -222,7 +223,7 @@ export interface ApiNamespaceOptions {
    * Typed structurally — anything whose `resolve()` yields a compute, which is
    * what a `Compute` block is — so this entry carries no CDK types.
    */
-  compute?: { resolve(): { readonly type: 'serverless' | 'container' } };
+  compute?: { resolve(): { readonly type: ComputeType } };
 
   /**
    * Send a failed call with the HTTP status of its error instead of `200`.
