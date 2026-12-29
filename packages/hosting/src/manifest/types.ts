@@ -250,6 +250,17 @@ export type DeployManifest = {
    * routes too.
    */
   basePath?: string;
+
+  /**
+   * Problems the adapter found that don't stop the build. `HostingConstruct`
+   * adds each one as a synth warning, which `npm run deploy` shows. Text an
+   * adapter prints itself is build output, which it hides by default.
+   */
+  warnings?: Array<{
+    /** Stable id to acknowledge the warning by, e.g. `@aws-cdk-blocks/hosting:NextVersionUnsupported`. */
+    id: string;
+    message: string;
+  }>;
 };
 
 export type ComputeResource = {

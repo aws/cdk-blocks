@@ -139,7 +139,7 @@ async function readDeliveredCode<T extends DeliveredCode>(channel: string, usern
 }
 
 /** Every channel that records delivered codes (the `recordDeliveredCode` callers below). */
-const CODE_CHANNELS = ['auth', 'auth-same-origin', 'auth-cross-domain', 'authC', 'authCMfa', 'auth-gated'] as const;
+const CODE_CHANNELS = ['auth', 'auth-same-origin', 'auth-cross-domain', 'auth-host-prefix', 'authC', 'authCMfa', 'auth-gated'] as const;
 
 async function purgeDeliveredCodes(username?: string): Promise<number> {
   const keys: string[] = [];
@@ -222,9 +222,25 @@ const authCrossDomain = new Auth(scope, 'auth-cross-domain', {
   },
 });
 
+// `session.hostPrefix`: the `__Host-` cookie names over HTTPS; the plain names
+// (and one warning) in local dev.
+const authHostPrefix = new Auth(scope, 'auth-host-prefix', {
+  ...sameOriginOptions,
+  session: { hostPrefix: true },
+  codeDelivery: async (username, code, purpose) => {
+    await recordDeliveredCode('auth-host-prefix', { username, code, purpose });
+    logCodeLocally(`[Auth auth-host-prefix] ${purpose} code for "${username}": ${code}`);
+  },
+});
+
 // The cookie instances by id. The id doubles as the delivered-code channel.
-const cookieAuth = { 'auth-same-origin': authSameOrigin, 'auth-cross-domain': authCrossDomain };
+const cookieAuth = {
+  'auth-same-origin': authSameOrigin,
+  'auth-cross-domain': authCrossDomain,
+  'auth-host-prefix': authHostPrefix,
+};
 type CookieAuthId = keyof typeof cookieAuth;
+type CookieAuth = (typeof cookieAuth)[CookieAuthId];
 
 // An `Auth` block whose `codeDelivery` fails, to pin what a client sees when a
 // sign-up hits a backend fault. A `raw-` username throws the kind of error an
@@ -248,14 +264,15 @@ const authDeliveryFails = new Auth(scope, 'auth-delivery-fails', {
 });
 
 /** Narrow an over-the-wire instance id; anything else is a 400. */
-function cookieAuthFor(id: string): typeof authSameOrigin | typeof authCrossDomain {
+function cookieAuthFor(id: string): CookieAuth {
   if (!Object.hasOwn(cookieAuth, id)) throw new ApiError(`Unknown cookie auth instance "${id}"`, 400);
-  return id === 'auth-same-origin' ? authSameOrigin : authCrossDomain;
+  if (id === 'auth-same-origin') return authSameOrigin;
+  return id === 'auth-host-prefix' ? authHostPrefix : authCrossDomain;
 }
 
 /** Sign an existing, confirmed user in. Creates no account. */
 async function signInExisting(
-  instance: typeof authSameOrigin | typeof authCrossDomain,
+  instance: CookieAuth,
   username: string,
   password: string,
   context: BlocksContext,
@@ -339,7 +356,14 @@ const authCMfa = new Auth(scope, 'authCMfa', {
 
 const oidcProfiles = new KVStore(scope, 'oidc-profiles');
 
-type SignInRecord = { userId: string; email: string | null; provider: string };
+// `providerTokens` records only which provider tokens `onSignIn` received
+// (`exposeProviderTokens`), never the tokens themselves.
+type SignInRecord = {
+  userId: string;
+  email: string | null;
+  provider: string;
+  providerTokens?: { refreshToken: boolean; accessToken: boolean } | null;
+};
 
 const signInKey = (instance: string, userId: string) => `signin:${instance}:${userId}`;
 
@@ -362,16 +386,17 @@ async function readSignIn(instance: string, userId: string): Promise<SignInRecor
 const stubsAllowed = getDeploymentType() !== 'production';
 
 /** The OIDC provider of every e2e instance: the stub IdP, or a placeholder real provider in production. */
-function e2eOidcProvider(): BuiltinProvider {
+function e2eOidcProvider(options: { exposeProviderTokens?: boolean } = {}): BuiltinProvider {
   return stubsAllowed
-    ? stubIdp({ onAuthorize: (req) => req.users[0] })
-    : { type: 'oidc', issuer: 'https://accounts.google.com', clientId: 'e2e-placeholder' };
+    ? { ...stubIdp({ onAuthorize: (req) => req.users[0] }), ...options }
+    : { type: 'oidc', issuer: 'https://accounts.google.com', clientId: 'e2e-placeholder', ...options };
 }
 
 // The record key is the provider id on both the server and the client.
+// `corporate` hands its tokens to `onSignIn` (`exposeProviderTokens`); `google` does not.
 const oidcAuthProviders = {
   google: e2eOidcProvider(),
-  corporate: e2eOidcProvider(),
+  corporate: e2eOidcProvider({ exposeProviderTokens: true }),
 };
 
 function isOidcProvider(id: string): id is keyof typeof oidcAuthProviders {
@@ -381,8 +406,15 @@ function isOidcProvider(id: string): id is keyof typeof oidcAuthProviders {
 const oidcAuth = new Auth(scope, 'oidc-auth', {
   store: 'builtin',
   providers: oidcAuthProviders,
-  onSignIn: async (user) => {
-    await recordSignIn('oidc-auth', { userId: user.userId, email: user.attributes.email ?? null, provider: user.signInProvider });
+  onSignIn: async (user, _context, { providerTokens }) => {
+    await recordSignIn('oidc-auth', {
+      userId: user.userId,
+      email: user.attributes.email ?? null,
+      provider: user.signInProvider,
+      providerTokens: providerTokens
+        ? { refreshToken: Boolean(providerTokens.refreshToken), accessToken: Boolean(providerTokens.accessToken) }
+        : null,
+    });
   },
 });
 
@@ -868,6 +900,53 @@ const constrainedBucket = new FileBucket(scope, 'constrained-files', {
 
 // FileBucket with versioning enabled
 const versionedBucket = new FileBucket(scope, 'versioned-files', { versioned: true, removalPolicy: 'destroy' });
+
+// FileBucket onObjectCreated - each handler records what it was notified of, so
+// e2e tests can see uploads (including direct presigned ones) trigger it.
+interface ObjectCreatedRecord {
+  path: string;
+  size: number;
+  versionId?: string;
+  receiveCount: number;
+  body: string | null;
+}
+const inboxEvents = new KVStore<ObjectCreatedRecord>(scope, 'inbox-events');
+const plainInboxEvents = new KVStore<ObjectCreatedRecord>(scope, 'plain-inbox-events');
+
+// Filters with characters S3 only matches once URL-encoded (space, `=`, parentheses, `!`).
+const inbox = new FileBucket(scope, 'inbox', {
+  removalPolicy: 'destroy',
+  onObjectCreated: {
+    prefix: 'in box=1 (new)/',
+    handler: async (event, ctx) => {
+      // Read the notified version, not whatever is current now; key the record
+      // per upload so a duplicate delivery rewrites the same entry.
+      const file = await inbox.get(event.path, { versionId: event.versionId });
+      await inboxEvents.put(`${event.path}@${event.versionId}`, {
+        ...event,
+        receiveCount: ctx.receiveCount,
+        body: file ? file.body.toString() : null,
+      });
+    },
+  },
+});
+
+// A dotted id: its notification queues need names SQS accepts (no `.`).
+const plainInbox = new FileBucket(scope, 'plain.inbox', {
+  versioned: false,
+  removalPolicy: 'destroy',
+  onObjectCreated: {
+    suffix: ' done!.txt',
+    handler: async (event, ctx) => {
+      const file = await plainInbox.get(event.path);
+      await plainInboxEvents.put(event.path, {
+        ...event,
+        receiveCount: ctx.receiveCount,
+        body: file ? file.body.toString() : null,
+      });
+    },
+  },
+});
 
 // AppSetting - Single configuration values backed by SSM Parameter Store
 // Scope SSM names by stack identity so parallel deploys don't collide.
@@ -1578,6 +1657,16 @@ export const api = new ApiNamespace(scope, 'api', (context) => ({
   async authCrossDomainSignInSetsCookie(username: string, password: string) {
     await signInExisting(authCrossDomain, username, password, context);
     return { success: true };
+  },
+
+  async authHostPrefixSignInSetsCookie(username: string, password: string) {
+    await signInExisting(authHostPrefix, username, password, context);
+    return { success: true };
+  },
+
+  async authHostPrefixWhoAmI() {
+    const user = await authHostPrefix.requireAuth(context);
+    return { username: user.username };
   },
 
   // Code-confirmed sign-up on the cookie instances — the same flow a user goes
@@ -2813,7 +2902,8 @@ export const api = new ApiNamespace(scope, 'api', (context) => ({
     const user = await auth.getCurrentUser(context);
     const userId = user?.userSub ?? 'anonymous';
     const result = await agent.stream(message, conversationId ? { conversationId, channelId, userId } : { channelId, userId });
-    return { channelId: result.channelId };
+    // The chat client tells this turn's chunks and messages from other turns' by its dispatchId.
+    return { channelId: result.channelId, dispatchId: result.dispatchId };
   },
 
   async agentGetChannel(channelId: string) {
@@ -2888,7 +2978,7 @@ export const api = new ApiNamespace(scope, 'api', (context) => ({
   async cannedStream(message: string, conversationId?: string, channelId?: string) {
     // cannedAgent declares a toolContextSchema, so context is required and type-checked.
     const result = await cannedAgent.stream(message, { conversationId, channelId, userId: 'test-user', context: { userId: 'test-user' } });
-    return { channelId: result.channelId };
+    return { channelId: result.channelId, dispatchId: result.dispatchId };
   },
   async cannedCreateConversationId() {
     const conversationId = await cannedAgent.createConversationId('test-user');
@@ -3085,6 +3175,38 @@ export const api = new ApiNamespace(scope, 'api', (context) => ({
       await versionedBucket.delete(path, { versionId: v.versionId });
     }
     return { deleted: versions.length };
+  },
+
+  // ------------------------------------------------------------------------
+  // FileBucket onObjectCreated Tests
+  // ------------------------------------------------------------------------
+
+  async inboxPut(path: string, content: string) {
+    await inbox.put(path, content);
+    const [latest] = await inbox.listVersions(path);
+    return { versionId: latest.versionId };
+  },
+
+  async inboxPutUrl(path: string) {
+    return await inbox.putUrl(path);
+  },
+
+  async inboxLatestVersionId(path: string) {
+    const [latest] = await inbox.listVersions(path);
+    return latest ? latest.versionId : null;
+  },
+
+  async inboxEvent(path: string, versionId: string) {
+    return await inboxEvents.get(`${path}@${versionId}`);
+  },
+
+  async plainInboxPut(path: string, content: string) {
+    await plainInbox.put(path, content);
+    return { success: true };
+  },
+
+  async plainInboxEvent(path: string) {
+    return await plainInboxEvents.get(path);
   },
 
   // ------------------------------------------------------------------------

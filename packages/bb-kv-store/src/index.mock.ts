@@ -55,7 +55,6 @@ import type {
 	KVStoreOptions,
 	ListField,
 	ListItemOf,
-	ListOf,
 	PutBatchEntry,
 	PutOptions,
 	QueryOptions,
@@ -405,7 +404,8 @@ export class KVStore<
 	 * @param key - The key of the stored value.
 	 * @param field - The list field to append to.
 	 * @param items - The items to append, in order.
-	 * @returns The list after the append.
+	 * @returns The list after the append, as stored. Its items have the type of `items`, the input type
+	 *   of the schema. A transform or a brand of the schema is not applied to them.
 	 * @throws {KVStoreErrors.ConditionalCheckFailed} If the key has no value.
 	 *   Serializes to HTTP 409 (Conflict). Not retriable: create the value with `put`
 	 *   first.
@@ -431,7 +431,7 @@ export class KVStore<
 		key: KeyOf<Out, K>,
 		field: F,
 		items: ListItemOf<In, F>[],
-	): Promise<ListOf<Out, F>> {
+	): Promise<ListItemOf<In, F>[]> {
 		const plan = await planAppendToList(this.model, key, field, items);
 		// From here to the write there is no `await`, so the append is atomic for the item.
 		const keyStr = serializeKey(this.model, plan.keyAttrs);
@@ -445,7 +445,7 @@ export class KVStore<
 		}
 		this.data.set(keyStr, stored);
 		this.flushToDisk();
-		return structuredClone(stored[plan.field]) as ListOf<Out, F>;
+		return structuredClone(stored[plan.field]) as ListItemOf<In, F>[];
 	}
 
 	/**
@@ -585,12 +585,17 @@ export class KVStore<
 	 * Write multiple values. Each entry is `{ key, value }` plus an optional
 	 * expiry (`ttlSeconds` or `expiresAt`). Every value is validated first, so
 	 * nothing is written when one entry fails. Batch writes take no conditions.
+	 * On AWS the writes run in no fixed order, except that the later write of a
+	 * repeated key wins. When a DynamoDB request fails there, any of the other
+	 * entries can be written.
 	 *
 	 * @throws {KVStoreErrors.ValidationFailed} As for `put`.
 	 * @throws {KVStoreErrors.ItemTooLarge} If an item exceeds 400 KB.
 	 * @throws {KVStoreErrors.BatchIncomplete} (AWS runtime only) If DynamoDB
 	 *   leaves writes unprocessed after the retry budget is exhausted, typically under
-	 *   sustained throttling. The local mock never throttles, so it does not throw this.
+	 *   sustained throttling. The message counts the entries that DynamoDB has not
+	 *   confirmed. Some of them can be written already, so send the whole batch again.
+	 *   The local mock never throttles, so it does not throw this.
 	 *
 	 * @example
 	 * ```typescript
@@ -615,12 +620,15 @@ export class KVStore<
 	}
 
 	/**
-	 * Delete multiple values by key.
+	 * Delete multiple values by key. On AWS the deletes run in no fixed order, and
+	 * when a DynamoDB request fails, any of the other keys can be deleted.
 	 *
 	 * @throws {KVStoreErrors.InvalidQuery} If a key has the wrong shape for this store.
 	 * @throws {KVStoreErrors.BatchIncomplete} (AWS runtime only) If DynamoDB
 	 *   leaves deletes unprocessed after the retry budget is exhausted, typically under
-	 *   sustained throttling. The local mock never throttles, so it does not throw this.
+	 *   sustained throttling. The message counts the entries that DynamoDB has not
+	 *   confirmed. Some of them can be deleted already, so send the whole batch again.
+	 *   The local mock never throttles, so it does not throw this.
 	 *
 	 * @example
 	 * ```typescript
