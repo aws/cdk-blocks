@@ -3,8 +3,8 @@
 
 /**
  * Caller-input checks shared by the mock (`index.mock.ts`), the AWS runtime
- * (`index.aws.ts`) and `asAgentTool()` (`agent-tool.ts`), so a filter is accepted
- * or rejected the same way on every path. See "Mock and AWS validation parity"
+ * (`index.aws.ts`) and `asAgentTool()` (`agent-tool.ts`), so a query or filter is
+ * accepted or rejected the same way on every path. See "Mock and AWS validation parity"
  * in `docs/reference/building-block-structure.md`.
  */
 import { blocksError, KnowledgeBaseErrors } from './errors.js';
@@ -47,8 +47,8 @@ const SUPPORTED_OPERATORS: ReadonlySet<string> = new Set(['equals']);
  * A valid filter is a non-empty plain object whose every key is a string of 1 to 100 characters
  * (Bedrock's limit for a filter key) mapped to a
  * condition object with exactly one supported operator (`equals`) holding a non-empty string.
- * Every other shape is reported, because each one would otherwise widen the search instead of
- * narrowing it: `null` and `{}` ran an unfiltered search on both runtimes, and a condition
+ * A key over 100 characters is reported because Bedrock rejects it. Every other shape is
+ * reported because it would otherwise widen the search instead of narrowing it: `null` and `{}` ran an unfiltered search on both runtimes, and a condition
  * without a string `equals` matched every document lacking the key in the mock and reached
  * Bedrock as `{ equals: { key } }` with no value.
  *
