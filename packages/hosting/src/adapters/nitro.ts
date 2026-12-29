@@ -1863,7 +1863,8 @@ const buildRewrites = (
  *   - Any other destination is sent as written (`'/blog/**'` → `'/posts'`
  *     redirects every post to `/posts`).
  *   - The query of the request is added; for a key the destination also sets,
- *     the request's value wins.
+ *     the request's value wins. Unlike Nitro, the doors leave it out when the
+ *     destination is on another site.
  *   - The status defaults to 307.
  * A rule the edge can't reproduce (a destination ending in a single `*`,
  * which Nitro sends literally; a `/**` destination under a source with a

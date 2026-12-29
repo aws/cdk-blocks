@@ -1311,13 +1311,14 @@ void describe('request fn — G4 www↔apex canonical 301', () => {
     assert.equal(output.headers.location.value, 'https://example.com/p?a=1');
   });
 
-  void it('toWww: example.com → www.example.com (301)', async () => {
+  void it('toWww: example.com → www.example.com (301), preserves path + query', async () => {
     const { output } = await runRequestFn(reqCode, toWww, {
       ...req('/p'),
       headers: { host: { value: 'example.com' } },
+      rawQueryString: () => 'code=abc&state=xyz',
     });
     assert.equal(output.statusCode, 301);
-    assert.equal(output.headers.location.value, 'https://www.example.com/p');
+    assert.equal(output.headers.location.value, 'https://www.example.com/p?code=abc&state=xyz');
   });
 
   void it('toApex: an apex request is NOT redirected', async () => {

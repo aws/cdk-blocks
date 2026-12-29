@@ -62,6 +62,7 @@ import type {
   DoorRedirect,
   DoorRoute,
 } from './front_door.js';
+import { dropsQuery } from '../plan/hosting-plan.js';
 import {
   CF_MATCH_HELPERS,
   CF_MATCH_PATTERN_JS,
@@ -167,10 +168,10 @@ export const inlineFunction = (scope: Construct, baseId: string, helper: string,
  * @internal Framework-only (`cf.redirects`, the stacked door's edge).
  */
 export const inlineRedirectsJs = (redirects: readonly DoorRedirect[]): string => {
-  const kept = redirects.filter((r) => !r.dropQuery);
+  const kept = redirects.filter((r) => !dropsQuery(r));
   const marked = kept.length > 0 && kept.length < redirects.length;
   const merge = kept.some((r) => /[?#]/.test(r.destination));
-  const rows = redirects.map((r) => [r.source, r.destination, r.statusCode + (marked && r.dropQuery ? 100 : 0)]);
+  const rows = redirects.map((r) => [r.source, r.destination, r.statusCode + (marked && dropsQuery(r) ? 100 : 0)]);
   const withQuery = merge ? 'withQuery(dest, request.rawQueryString())' : 'dest + buildQueryString(request)';
   return `${CF_MATCH_PATTERN_JS}
 ${merge ? REDIRECT_QUERY_JS : kept.length > 0 ? CF_QUERY_STRING_JS : ''}

@@ -493,10 +493,11 @@ export type Redirect = {
   destination: string;
   statusCode: 301 | 302 | 307 | 308;
   /**
-   * Send `destination` as written, without the query string of the request. By
-   * default the query is added to the destination, and the request's value wins
-   * for a key both have.
-   * @default false
+   * Whether to send `destination` as written, without the query string of the
+   * request. When kept, the query is added to the destination, and the
+   * request's value wins for a key both have.
+   * @default true when the destination has a scheme (also on the app's own
+   * domain) or starts with `//`, else false
    */
   dropQuery?: boolean;
 };

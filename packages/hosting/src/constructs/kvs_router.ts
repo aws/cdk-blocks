@@ -27,7 +27,7 @@
 import type { DeployManifest } from '../manifest/types.js';
 import { HostingError } from '../hosting_error.js';
 import { VIEWER_IP_JS } from './forwarded_headers.js';
-import { buildHostingPlan } from '../plan/hosting-plan.js';
+import { buildHostingPlan, dropsQuery } from '../plan/hosting-plan.js';
 import { toTerseRows } from '../plan/route-table.js';
 import type { HostingPlan, RedirectRule } from '../plan/types.js';
 import { SKEW_COOKIE, SKEW_COOKIE_HOST } from './skew_cookie.js';
@@ -524,9 +524,10 @@ const MAX_QUERY_MERGE = 2000;
 /**
  * JS 2.0 source: `withQuery(dest, q)` = a redirect destination with the query
  * string of the request (`a=1`, or none) added, before any `#`. For a key in
- * both only the request's values are kept, as in Nitro; keys are compared
- * decoded (as sent, when the request's query has a malformed escape). Above
- * {@link MAX_QUERY_MERGE} both values are kept. Needed by
+ * both only the request's values are kept, as in Nitro. Keys are compared
+ * decoded. A malformed escape anywhere in the request's query leaves that query
+ * undecoded, so a key it sends with an escape is not recognised and both values
+ * are kept. Above {@link MAX_QUERY_MERGE} both values are kept too. Needed by
  * {@link redirectRowsJs}.
  *
  * No loop over the request's parameters, for the same compute limit: the query
@@ -563,7 +564,7 @@ export const redirectRow = (r: RedirectRule): (string | number)[] => [
   r.source,
   r.destination,
   r.statusCode,
-  ...(r.dropQuery ? [1] : []),
+  ...(dropsQuery(r) ? [1] : []),
 ];
 
 /**

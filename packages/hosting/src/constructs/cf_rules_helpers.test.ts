@@ -84,11 +84,12 @@ describe('cf.redirects', () => {
     assert.equal(go('/old/docs/a'), '/docs/a');
   });
 
-  it('keeps the query of the request, except on a `dropQuery` redirect', () => {
+  it('keeps the query of the request, except on a `dropQuery` redirect or one to another site', () => {
     const stack = newStack();
     cf.redirects(stack, [
       { source: '/old', destination: '/new?lang=en#part', statusCode: 301 },
       { source: '/drop', destination: '/new', statusCode: 301, dropQuery: true },
+      { source: '/ext', destination: 'https://example.org/new', statusCode: 302 },
     ]);
     const handler = loadHandler(functionCode(stack));
     const go = (uri: string) =>
@@ -96,6 +97,7 @@ describe('cf.redirects', () => {
         .headers.location.value;
     assert.equal(go('/old'), '/new?lang=en&code=a%2Fb#part');
     assert.equal(go('/drop'), '/new');
+    assert.equal(go('/ext'), 'https://example.org/new');
   });
 
   it('keeps the query when no destination has one, and drops it when every redirect does', () => {

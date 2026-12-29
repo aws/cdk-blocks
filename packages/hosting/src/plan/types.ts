@@ -32,7 +32,7 @@ export type RedirectRule = {
   source: string;
   destination: string;
   statusCode: 301 | 302 | 307 | 308;
-  /** Send the destination without the query string of the request. */
+  /** Send the destination without the query string of the request. Set by the plan for a destination on another site. */
   dropQuery?: boolean;
 };
 

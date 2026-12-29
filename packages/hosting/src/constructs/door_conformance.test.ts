@@ -77,6 +77,9 @@ const REDIRECTS: NonNullable<DeployManifest['redirects']> = [
   { source: '/shop/sale', destination: '/store?view=sale', statusCode: 307 },
   { source: '/shop/*', destination: '/store/*', statusCode: 307 },
   { source: '/drop', destination: '/new', statusCode: 301, dropQuery: true },
+  { source: '/callback', destination: 'https://example.org/callback?client=1#top', statusCode: 302 },
+  { source: '/ext/*', destination: 'HTTPS://example.org/*', statusCode: 307 },
+  { source: '/send', destination: 'https://example.org/in?lang=en', statusCode: 307, dropQuery: false },
 ];
 
 const HEADERS: NonNullable<DeployManifest['headers']> = [
@@ -554,7 +557,15 @@ const CASES: Case[] = [
   { name: 'query placed before a hash', plan: 'spa', path: '/hash?a=1', expect: redirect(308, '/new?a=1#part') },
   { name: "query placed after the destination's own, before a hash", plan: 'spa', path: '/own-hash?a=1', expect: redirect(308, '/new?lang=en&a=1#part') },
   { name: 'trailing-slash redirect keeps the query', plan: 'spa', path: '/page?code=abc', expect: redirect(308, '/page/?code=abc') },
-  { name: 'external destination gets the query', plan: 'spa', path: '/moved?a=1', expect: redirect(301, 'https://example.org/moved?a=1') },
+  { name: 'another site does not get the query', plan: 'spa', path: '/moved?a=1', expect: redirect(301, 'https://example.org/moved') },
+  {
+    name: 'a sign-in code and state do not leave the site',
+    plan: 'spa',
+    path: '/callback?code=abc&state=xyz&client=2',
+    expect: redirect(302, 'https://example.org/callback?client=1#top'),
+  },
+  { name: 'another site, wildcard: the tail is spliced, without the query', plan: 'spa', path: '/ext/a/b?code=abc', expect: redirect(307, 'HTTPS://example.org/a/b') },
+  { name: 'dropQuery: false sends the query to another site', plan: 'spa', path: '/send?a=1', expect: redirect(307, 'https://example.org/in?lang=en&a=1') },
   {
     name: 'a specific rule with its own query answers before a general one',
     plan: 'spa',
