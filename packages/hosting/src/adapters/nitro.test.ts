@@ -6,6 +6,7 @@ import assert from 'node:assert';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
+import { HostingError } from '../hosting_error.js';
 import { spawn } from './spawn.js';
 import { nitroAdapter } from './nitro.js';
 import { withComputeTarget } from './shared/compute_target.js';
@@ -1043,6 +1044,26 @@ void describe('nitroAdapter — cache plugin per Nitro version', () => {
       nitroAdapter({ projectDir: tmpDir });
     }
     assert.doesNotMatch(stderr, /no shared server cache/);
+  });
+});
+
+void describe('nitroAdapter — no server output', () => {
+  void it('says how to deploy a static site', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hosting-nitro-static-'));
+    const staticAlternative = (error: unknown): boolean => {
+      assert.ok(error instanceof HostingError);
+      assert.strictEqual(error.code, 'NitroOutputNotFoundError');
+      assert.match(error.resolution, /replace `framework: 'nitro'` with `'spa'`.*set `buildOutputDir`/);
+      return true;
+    };
+    try {
+      writePackageJson(tmpDir, { nitro: '3.0.0' });
+      assert.throws(() => nitroAdapter({ projectDir: tmpDir, skipBuild: true }), staticAlternative);
+      fs.mkdirSync(path.join(tmpDir, '.output', 'public'), { recursive: true });
+      assert.throws(() => nitroAdapter({ projectDir: tmpDir, skipBuild: true }), staticAlternative);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });
 

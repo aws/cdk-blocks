@@ -290,7 +290,8 @@ export interface HostingProps {
    * `@tanstack/start` → `'nitro'`; `astro` → `'astro'`; `@sveltejs/kit` →
    * `'sveltekit'`; `nitro` (Nitro 3, which TanStack Start apps use) →
    * `'nitro'`; otherwise `'spa'`. An app that has only `nitro` is `'spa'` when
-   * it sets `buildOutputDir`, or has a `dist/index.html` and no `.output`.
+   * it sets `buildOutputDir` or `customAdapter`, or has a `dist/index.html`
+   * once `buildCommand` has run; that last case gets a synth warning.
    */
   framework?: FrameworkType;
 
@@ -1223,6 +1224,24 @@ const DEFAULT_BUILD_DIRS: Record<string, string> = {
 };
 
 /**
+ * The framework `Hosting` deploys (the one the app names, else the detected
+ * one) and the dir that has to exist when its build has run. An app that
+ * declares `nitro` can build a static site into the default dir, with or
+ * without a Nitro server next to it, and only that site tells. So the answer
+ * can change when `buildCommand` has run. A custom adapter deploys the output
+ * itself, so for it the `nitro` package says nothing.
+ */
+function resolveFramework(props: HostingProps, root: string): { framework: string; expectedOutputDir: string } {
+  const hasStaticSite = Boolean(props.customAdapter) || existsSync(join(root, DEFAULT_BUILD_DIRS.spa, 'index.html'));
+  const framework =
+    props.framework ??
+    detectFramework(root, {
+      buildOutputDir: props.buildOutputDir || (hasStaticSite ? DEFAULT_BUILD_DIRS.spa : undefined),
+    });
+  return { framework, expectedOutputDir: resolve(root, props.buildOutputDir || (DEFAULT_BUILD_DIRS[framework] ?? 'dist')) };
+}
+
+/**
  * The frameworks whose built-in adapter builds the app itself (OpenNext for
  * Next.js, `nuxt build`/`nitro build`, `astro build`, `vite build` for
  * SvelteKit), with what its deploy needs: Astro's and SvelteKit's Node server
@@ -1422,7 +1441,7 @@ export class Hosting extends Construct {
     const doorSettings = resolveBlocksDoorSettings(props, cfOverRouter);
 
     // ── 1. Detect framework ──────────────────────────────────────
-    let framework = props.framework ?? detectFramework(root, { buildOutputDir: props.buildOutputDir });
+    let { framework, expectedOutputDir } = resolveFramework(props, root);
 
     // Framework resolves here in the synth subprocess; hand it to the parent
     // orchestrator (which emits telemetry) through the sink file it named. Runs before
@@ -1440,9 +1459,6 @@ export class Hosting extends Construct {
     // makes a deploy reuse it (see common/frontend-build.ts). The adapter gets
     // the same decision through the build profile below.
     const reuseBuild = frontendBuildReuse(this.node.tryGetContext(REUSE_FRONTEND_BUILD_CONTEXT));
-    let expectedOutputDir = props.buildOutputDir
-      ? resolve(root, props.buildOutputDir)
-      : resolve(root, DEFAULT_BUILD_DIRS[framework] ?? 'dist');
     // A destroy reuses a build only when the adapter will too, so it checks the
     // adapter's own marker (OpenNext's output for Next.js), not just the dir.
     const reuseMarker = frontendReuseMarker(framework, root, expectedOutputDir, Boolean(props.customAdapter));
@@ -1475,24 +1491,24 @@ export class Hosting extends Construct {
             `Ensure the build command is correct and all dependencies are installed.`,
         );
       }
+      ({ framework, expectedOutputDir } = resolveFramework(props, root));
     }
 
     // ── 3. Validate the build output dir ─────────────────────────
     const buildOutputDir = props.buildOutputDir;
 
-    // An app can declare `nitro` and still build a static site into the default
-    // dir. Only the output tells, so this waits for `buildCommand`. A custom
-    // adapter needs no index.html there.
-    const spaOutputDir = resolve(root, DEFAULT_BUILD_DIRS.spa);
     if (
       props.framework === undefined &&
-      framework === 'nitro' &&
-      !existsSync(expectedOutputDir) &&
-      existsSync(props.customAdapter ? spaOutputDir : join(spaOutputDir, 'index.html')) &&
-      detectFramework(root, { buildOutputDir: spaOutputDir }) === 'spa'
+      !props.buildOutputDir &&
+      !props.customAdapter &&
+      framework === 'spa' &&
+      detectFramework(root) === 'nitro'
     ) {
-      framework = 'spa';
-      expectedOutputDir = spaOutputDir;
+      cdk.Annotations.of(this).addWarningV2(
+        '@aws-cdk-blocks/core:NitroAppDeployedAsStaticSite',
+        `This app depends on \`nitro\`, but Hosting deploys ${relative(root, expectedOutputDir)}/ as a static site, because it has an ` +
+          "index.html. To deploy the Nitro server, set `framework: 'nitro'`. To keep the static site, set `framework: 'spa'`.",
+      );
     }
 
     // A built-in adapter that builds the app runs even when its output isn't
