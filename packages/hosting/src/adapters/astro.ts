@@ -115,11 +115,17 @@ const BRIDGE_NODE_MODE_FILE = 'node-mode';
 const ASTRO_NODE_CONFIG_MODULE_ID = '\0virtual:astro-node:config';
 
 /**
- * `@astrojs/node` range per Astro major, for when the registry can't be asked
- * which releases accept the installed Astro (see {@link astroNodeSpec}). An
- * Astro major that isn't listed gets `latest`.
+ * `@astrojs/node` major made for each Astro major. An Astro major that isn't
+ * listed gets `latest` (see {@link astroNodeSpec}).
  */
-const ASTROJS_NODE_FALLBACK: Record<number, string> = { 4: '^8', 5: '^9', 6: '^10', 7: '^11' };
+const ASTROJS_NODE_MAJOR: Record<number, number | undefined> = { 4: 8, 5: 9, 6: 10, 7: 11 };
+
+/**
+ * Its peer range accepts Astro 5.7.0 and later, but its server calls
+ * `app.getAllowedDomains`, which Astro has only from 5.14.3, so every
+ * request fails there.
+ */
+const BROKEN_ASTROJS_NODE = '9.4.5';
 
 /**
  * `sharp` version installed into the SSR bundle for Astro's default image
@@ -621,10 +627,14 @@ const detectPackageManagerInstallCommand = (
 ): PackageManagerInstall => {
   const has = (file: string): boolean =>
     fs.existsSync(path.join(projectDir, file));
+  // For an exact version, npm saves `^version` otherwise, and so does pnpm
+  // over a caret range that is already in package.json. A later install
+  // without a lockfile could then pick a release that rejects the app's Astro.
+  const saveExact = /@\d/.test(packageSpec) ? ['--save-exact'] : [];
   if (has('pnpm-lock.yaml')) {
     return {
       command: 'pnpm',
-      args: ['add', '--silent', packageSpec],
+      args: ['add', '--silent', ...saveExact, packageSpec],
     };
   }
   if (has('yarn.lock')) {
@@ -649,10 +659,7 @@ const detectPackageManagerInstallCommand = (
       '--no-audit',
       '--no-fund',
       '--silent',
-      // npm saves an exact version as `^version` otherwise, and a later
-      // install without a lockfile could then pick a release that rejects
-      // the app's Astro. The other managers save it as given.
-      ...(/@\d/.test(packageSpec) ? ['--save-exact'] : []),
+      ...saveExact,
       packageSpec,
     ],
   };
@@ -667,13 +674,21 @@ const acceptsAstro = (peerRange: string, astroVersion: string): boolean =>
 
 /**
  * Package spec of the newest `@astrojs/node` whose `astro` peer range
- * contains the installed Astro, or `undefined` when no release accepts it.
+ * contains the installed Astro, except {@link BROKEN_ASTROJS_NODE}, or
+ * `undefined` when no release accepts it.
  *
  * The Astro major alone doesn't decide it: a minor or patch release of
  * `@astrojs/node` can raise its minimum Astro version. `npm view` reads the
  * ranges with the app's own `.npmrc` (registry, credentials, proxy).
  */
 const astroNodeSpec = (projectDir: string, astroVersion: string): string | undefined => {
+  const major = ASTROJS_NODE_MAJOR[semver.major(astroVersion)];
+  const majorSpec = `@astrojs/node@${major ? `^${major}` : 'latest'}`;
+  // Only npm refuses a peer mismatch, and the newest 9.x runs on Astro 5.7 and
+  // later, also outside its peer range. The lookup would pick an older 9.x for
+  // an older Astro 5, without the security fixes of 9.5.4.
+  if (major === 9 && detectPackageManagerInstallCommand(projectDir, majorSpec).command !== 'npm') return majorSpec;
+
   let releases: { version: string; astroRange: string }[];
   try {
     const stdout = spawn.output(
@@ -689,33 +704,37 @@ const astroNodeSpec = (projectDir: string, astroVersion: string): string | undef
     );
     if (releases.length === 0) throw new Error('the registry returned no peer dependency ranges');
   } catch (error) {
-    const range = ASTROJS_NODE_FALLBACK[semver.major(astroVersion)] ?? 'latest';
     process.stderr.write(
       `⚠️  Could not look up which @astrojs/node releases accept Astro ${astroVersion} ` +
-        `(${(error as Error).message}); using ${range}.\n`,
+        `(${(error as Error).message}); using ${majorSpec}.\n`,
     );
-    return `@astrojs/node@${range}`;
+    return majorSpec;
   }
   const versions = releases.map(({ version }) => version);
   const newest = semver.maxSatisfying(
-    releases.filter(({ astroRange }) => acceptsAstro(astroRange, astroVersion)).map(({ version }) => version),
+    releases
+      .filter(({ version, astroRange }) => version !== BROKEN_ASTROJS_NODE && acceptsAstro(astroRange, astroVersion))
+      .map(({ version }) => version),
     '*',
   );
   if (!newest) return undefined;
   const majorRange = `^${semver.major(newest)}`;
-  // A caret range would resolve to a newer release that rejects this Astro.
+  // A caret range would resolve to a newer release that can't be used with this Astro.
   const pinned = semver.maxSatisfying(versions, majorRange) !== newest;
   return `@astrojs/node@${pinned ? newest : majorRange}`;
 };
 
 /**
- * What to tell a user whose installed `@astrojs/node` doesn't accept the
- * installed Astro. Not an error by itself: some such pairs build and run.
+ * What to tell a user whose installed `@astrojs/node` is made for another
+ * Astro major and doesn't accept the installed Astro. A release of the right
+ * major is left alone: it often runs on an Astro older than its peer range.
+ * Not an error by itself: some pairs of different majors build and run too.
  */
 const astroNodeMismatch = (projectDir: string, astroVersion: string): string | undefined => {
   const node = getProjectPackageInfo('@astrojs/node', projectDir);
   const astroRange = node?.packageJson.peerDependencies?.astro;
-  if (!node || !astroRange || acceptsAstro(astroRange, astroVersion)) return undefined;
+  if (!node?.version || !astroRange || acceptsAstro(astroRange, astroVersion)) return undefined;
+  if (semver.major(node.version) === ASTROJS_NODE_MAJOR[semver.major(astroVersion)]) return undefined;
   const spec = astroNodeSpec(projectDir, astroVersion);
   return (
     `The installed @astrojs/node ${node.version} accepts Astro ${astroRange}, but Astro ${astroVersion} is ` +
