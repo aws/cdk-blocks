@@ -2,6 +2,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
+ * File at the root of the server bundle that holds the build id of the deployed
+ * assets. It ships with the code, not in an environment variable, because
+ * Lambda updates code and environment in separate steps: between them, the
+ * previous code would fill the new build's cache.
+ */
+export const NITRO_CACHE_BUILD_ID_FILE = 'blocks_cache_build_id';
+
+/**
  * Source for the S3 cache plugin written into the user's
  * `server/plugins/_hosting-cache.mjs` before `nuxt build`. Inlined as
  * a string so it ships inside the compiled package (TypeScript only
@@ -18,11 +26,18 @@
  *   - `HOSTING_NITRO_CACHE_BUCKET` — S3 bucket name
  *   - `HOSTING_NITRO_CACHE_REGION` — bucket region
  *
+ * Every object key starts with the build id the L3 construct writes to
+ * {@link NITRO_CACHE_BUILD_ID_FILE}, because cached HTML references script
+ * files that exist only in its own build. Without the bucket, the region or
+ * the build id, the plugin leaves Nitro's in-memory cache in place.
+ *
  * Honours user-defined cache mounts: if anything is already mounted
  * at `cache`, this plugin no-ops so it never overrides user choice.
  */
 export const NITRO_CACHE_PLUGIN_SOURCE = `import { defineNitroPlugin, useStorage } from '#imports';
+import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { join } from 'node:path';
 
 // 2.3 — externalize @aws-sdk/client-s3 from Nitro's bundle. The
 // Lambda Node 20 runtime ships @aws-sdk/* under /var/runtime/node_modules
@@ -48,7 +63,18 @@ const lazyRequireS3 = () => createRequire(import.meta.url)('@aws-sdk/client-s3')
 const bucket = process.env.HOSTING_NITRO_CACHE_BUCKET;
 const region = process.env.HOSTING_NITRO_CACHE_REGION;
 
-const keyToS3 = (key) => key.replace(/:/g, '/');
+// Nitro loads plugins before import.meta.url is set to a real path. A Web
+// Function may not set LAMBDA_TASK_ROOT; its entry shim changes to the
+// server's directory.
+const readBuildId = () => {
+  const file = join(process.env.LAMBDA_TASK_ROOT || process.cwd(), '${NITRO_CACHE_BUILD_ID_FILE}');
+  return existsSync(file) ? readFileSync(file, 'utf-8') : undefined;
+};
+const buildId = bucket ? readBuildId() : undefined;
+
+const buildPrefix = \`\${buildId}/\`;
+const keyToS3 = (key) => buildPrefix + key.replace(/:/g, '/');
+const s3ToKey = (s3Key) => s3Key.slice(buildPrefix.length).replace(/\\//g, ':');
 const log = (msg) =>
   process.stderr.write(\`[hosting:cache] \${msg}\\n\`);
 
@@ -107,7 +133,7 @@ const makeDriver = ({ client, S3Cmds }) => ({
     // with ContinuationToken so a cache larger than 1000 entries
     // doesn't silently truncate (which would make getKeys/clear miss
     // objects and leak storage).
-    const prefix = base ? keyToS3(base) : undefined;
+    const prefix = keyToS3(base ?? '');
     const keys = [];
     let continuationToken;
     do {
@@ -119,7 +145,7 @@ const makeDriver = ({ client, S3Cmds }) => ({
         }),
       );
       for (const obj of res.Contents ?? []) {
-        keys.push(obj.Key.replace(/\\//g, ':'));
+        keys.push(s3ToKey(obj.Key));
       }
       continuationToken = res.IsTruncated
         ? res.NextContinuationToken
@@ -150,6 +176,13 @@ export default defineNitroPlugin((nitroApp) => {
   if (!bucket || !region) {
     log(
       'HOSTING_NITRO_CACHE_BUCKET / _REGION not set — cache stays in-memory ' +
+        '(per-Lambda-container, not shared)',
+    );
+    return;
+  }
+  if (!buildId) {
+    log(
+      '${NITRO_CACHE_BUILD_ID_FILE} not found in the server bundle — cache stays in-memory ' +
         '(per-Lambda-container, not shared)',
     );
     return;
