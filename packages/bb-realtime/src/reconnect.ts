@@ -14,15 +14,6 @@
  */
 export const MAX_RECONNECT = 6;
 
-/**
- * The same while the browser reports no network. The report can be wrong, so attempts go on and end, but only after
- * waits of 68 to 103 minutes in total.
- */
-export const MAX_RECONNECT_OFFLINE = 22;
-
-/** Longest backoff before jitter: it bounds the wait for the next attempt when no `online` event comes. Only attempts past {@link MAX_RECONNECT} reach it. */
-const MAX_BACKOFF_MS = 300_000;
-
 /** The quick attempt is spread over this window, so clients cut together do not all connect at once. */
 const QUICK_RETRY_WINDOW_MS = 500;
 
@@ -34,22 +25,6 @@ export interface ReconnectState {
 	reconnectAttempts: number;
 	/** When the last quick attempt was scheduled (epoch milliseconds). */
 	quickRetryAt?: number;
-}
-
-/** Whether the browser says the page has no network. False where nothing says so (Node, React Native, workers). */
-export function reportsOffline(): boolean {
-	return typeof window !== 'undefined' && typeof navigator !== 'undefined' && navigator.onLine === false;
-}
-
-/**
- * Calls `online` when the page gets its network back and `visible` when it is shown again. Does nothing outside a
- * browser page. Calling it again with the same functions adds nothing.
- */
-export function onReturn(online: () => void, visible: () => void): void {
-	if (typeof window === 'undefined' || typeof document === 'undefined') return;
-	if (typeof navigator === 'undefined' || typeof navigator.onLine !== 'boolean') return;
-	window.addEventListener('online', online);
-	document.addEventListener('visibilitychange', visible);
 }
 
 /**
@@ -66,6 +41,6 @@ export function nextReconnectDelay(state: ReconnectState): number {
 			return Math.random() * QUICK_RETRY_WINDOW_MS;
 		}
 	}
-	const backoffMs = Math.min(1000 * 2 ** Math.max(0, attemptsBefore - 1), MAX_BACKOFF_MS);
+	const backoffMs = 1000 * 2 ** Math.max(0, attemptsBefore - 1);
 	return backoffMs * (1 + Math.random() / 2);
 }

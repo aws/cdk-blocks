@@ -10,7 +10,7 @@
  */
 
 import { CountedSet } from './counted-set.js';
-import { MAX_RECONNECT, nextReconnectDelay, onReturn, reportsOffline } from './reconnect.js';
+import { MAX_RECONNECT, nextReconnectDelay } from './reconnect.js';
 import { registerMiddleware } from '@aws-cdk-blocks/core/client';
 import { blocksError, brandBlocksError } from '@aws-cdk-blocks/core';
 import { poolKey, principalOfToken } from './pool-key.js';
@@ -41,8 +41,6 @@ const connections = new Map<string, {
 	reconnectAttempts: number;
 	/** See {@link nextReconnectDelay}. */
 	quickRetryAt?: number;
-	/** The attempts are used up and there is no network: {@link retryNow} or a new subscribe starts over. */
-	waitsForNetwork?: boolean;
 	subscriptions: Map<string, CountedSet<MessageHandler>>;
 	/** Channel token per channel, replayed on (re)subscribe so the server can authorize. */
 	channelTokens: Map<string, string | undefined>;
@@ -64,7 +62,7 @@ const connections = new Map<string, {
 	 * that channel's last handler unsubscribes (or its resubscribe is rejected).
 	 */
 	refreshers: Map<string, () => Promise<RealtimeChannelDescriptor>>;
-	/** Pending reconnect timer, tracked so it can be cleared on teardown. `undefined` once it has fired. */
+	/** Pending reconnect timer, tracked so it can be cleared on teardown. */
 	reconnectTimer?: ReturnType<typeof setTimeout>;
 	/**
 	 * Set on a deliberate teardown (`__resetConnectionsForTest`). A torn-down
@@ -131,26 +129,9 @@ function getOrCreateConnection(wsUrl: string, url?: string, connectToken?: strin
 			tornDown: false,
 		};
 		connections.set(wsUrl, conn);
-		onReturn(onOnline, onVisible);
 	}
 	return conn;
 }
-
-/**
- * Mirrors aws-middleware, except that attempts end after MAX_RECONNECT also while the browser reports no network. A
- * connection stopped that way starts over here.
- */
-function retryNow(online: boolean): void {
-	for (const [wsUrl, conn] of connections) {
-		if (!conn.waitsForNetwork && !(online && conn.reconnectTimer)) continue;
-		conn.waitsForNetwork = false;
-		conn.reconnectAttempts = 0;
-		conn.quickRetryAt = undefined;
-		scheduleReconnect(wsUrl);
-	}
-}
-const onOnline = () => { retryNow(true); };
-const onVisible = () => { if (document.visibilityState === 'visible') { retryNow(false); } };
 
 function doConnect(wsUrl: string, isReconnect = false) {
 	const conn = getOrCreateConnection(wsUrl);
@@ -367,15 +348,12 @@ function scheduleReconnect(wsUrl: string) {
 	// loop alive and hangs `node --test`. Only an UNEXPECTED drop (connection
 	// still present, not torn down, subscriptions still live) reconnects.
 	if (!conn || conn.tornDown || conn.subscriptions.size === 0) return;
-	if (conn.reconnectAttempts >= MAX_RECONNECT) { conn.waitsForNetwork = reportsOffline(); return; }
+	if (conn.reconnectAttempts >= MAX_RECONNECT) return;
 	const delay = nextReconnectDelay(conn);
 	// Clear any timer still armed from a previous schedule before arming a new one,
 	// so a stale setTimeout can never fire a duplicate reconnect (mirrors aws-middleware).
 	if (conn.reconnectTimer) { clearTimeout(conn.reconnectTimer); }
-	conn.reconnectTimer = setTimeout(() => {
-		conn.reconnectTimer = undefined;
-		doConnect(wsUrl, true);
-	}, delay);
+	conn.reconnectTimer = setTimeout(() => doConnect(wsUrl, true), delay);
 }
 
 /**
@@ -415,7 +393,6 @@ function ensureConnected(wsUrl: string) {
 	if (conn.ws && (conn.isConnected || conn.reconnectAttempts < MAX_RECONNECT)) return;
 	if (conn.reconnectAttempts >= MAX_RECONNECT) {
 		conn.reconnectAttempts = 0;
-		conn.waitsForNetwork = false;
 		conn.ws = undefined;
 	}
 	doConnect(wsUrl);
