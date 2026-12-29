@@ -114,8 +114,12 @@ const BRIDGE_NODE_MODE_FILE = 'node-mode';
 /** Resolved id of `@astrojs/node`'s options module (10 or later). */
 const ASTRO_NODE_CONFIG_MODULE_ID = '\0virtual:astro-node:config';
 
-/** Pinned to match astro@^5/^6 peer-dep. Bump in lockstep on Astro majors. */
-const ASTROJS_NODE_PIN = '@astrojs/node@^9';
+/**
+ * `@astrojs/node` range per Astro major, for when the registry can't be asked
+ * which releases accept the installed Astro (see {@link astroNodeSpec}). An
+ * Astro major that isn't listed gets `latest`.
+ */
+const ASTROJS_NODE_FALLBACK: Record<number, string> = { 4: '^8', 5: '^9', 6: '^10', 7: '^11' };
 
 /**
  * `sharp` version installed into the SSR bundle for Astro's default image
@@ -172,7 +176,7 @@ export const astroAdapter = (options: AstroAdapterOptions): DeployManifest => {
   const skipBuild = shouldSkipBuild(options.skipBuild, () => fs.existsSync(path.join(projectDir, 'dist')));
   const bodySizeLimit = options.bodySizeLimit ?? DEFAULT_BODY_SIZE_LIMIT_BYTES;
 
-  assertAstroVersion(projectDir);
+  const astroVersion = assertAstroVersion(projectDir);
 
   // Load the user's config BEFORE the build — we need the output mode
   // to decide whether the bridge should run, and so the post-build
@@ -210,16 +214,16 @@ export const astroAdapter = (options: AstroAdapterOptions): DeployManifest => {
     const useBridge = userOutput !== 'static' && !userConfiguredAdapter;
     let bridge: AstroBridge | undefined;
     if (useBridge) {
-      bridge = installAstroBridge(projectDir, { adapter: 'node', bodySizeLimit });
+      bridge = installAstroBridge(projectDir, astroVersion, { adapter: 'node', bodySizeLimit });
     } else if (userNodeAdapter) {
-      bridge = installAstroBridge(projectDir, { adapter: 'user' });
+      bridge = installAstroBridge(projectDir, astroVersion, { adapter: 'user' });
     } else if (userOutput !== 'static') {
       process.stderr.write(
         '✨ Detected user-configured adapter in astro.config; using user config as-is.\n',
       );
     }
     try {
-      const cmd = runAstroBuild(projectDir, buildCommand, bridge?.mode);
+      const cmd = runAstroBuild(projectDir, astroVersion, buildCommand, bridge?.mode);
       if (bridge) {
         // A build command that drops `--config` builds the app's own config
         // and exits 0, and its server would fail at start once deployed,
@@ -455,7 +459,8 @@ const astroImageRemoteSources = (config: AstroConfigShape): DeployManifest['imag
 
 // ---- pipeline steps ----
 
-const assertAstroVersion = (projectDir: string): void => {
+/** @returns the installed Astro version */
+const assertAstroVersion = (projectDir: string): string => {
   // Read the version from `node_modules/astro/package.json` rather than
   // the project's own `package.json` spec range. This matters when:
   //   - the user declared `^4.0.0` but never ran `npm install` (no
@@ -477,6 +482,7 @@ const assertAstroVersion = (projectDir: string): void => {
         'If you are on Astro 3.x, follow the upgrade guide at https://docs.astro.build/en/upgrade-astro/.',
     });
   }
+  return version;
 };
 
 const userHasAstroJsNode = (projectDir: string): boolean =>
@@ -510,6 +516,7 @@ type AstroBridge = {
 
 const installAstroBridge = (
   projectDir: string,
+  astroVersion: string,
   mode: AstroBridgeMode,
 ): AstroBridge => {
   const userConfigPath = findAstroConfigPath(projectDir);
@@ -552,7 +559,7 @@ const installAstroBridge = (
   );
 
   if (mode.adapter === 'node') {
-    installAstroJsNode(projectDir);
+    installAstroJsNode(projectDir, astroVersion);
     process.stderr.write(
       '✨ Installed Astro bridge (transparent build)\n',
     );
@@ -600,8 +607,8 @@ const installAstroBridge = (
  * `bun.lockb`); we treat that as bun.
  *
  * Return shape: { command, args } so the caller can spawn directly.
- * We pin the package version via `ASTROJS_NODE_PIN` (e.g.
- * `@astrojs/node@^9`); each manager's CLI accepts that same form.
+ * The package spec carries a version or range (e.g. `@astrojs/node@^9`);
+ * each manager's CLI accepts that same form.
  */
 type PackageManagerInstall = {
   command: 'pnpm' | 'yarn' | 'bun' | 'npm';
@@ -642,12 +649,84 @@ const detectPackageManagerInstallCommand = (
       '--no-audit',
       '--no-fund',
       '--silent',
+      // npm saves an exact version as `^version` otherwise, and a later
+      // install without a lockfile could then pick a release that rejects
+      // the app's Astro. The other managers save it as given.
+      ...(/@\d/.test(packageSpec) ? ['--save-exact'] : []),
       packageSpec,
     ],
   };
 };
 
-const installAstroJsNode = (projectDir: string): void => {
+/** The install command as the user should type it: with its output visible. */
+const installCommandText = ({ command, args }: PackageManagerInstall): string =>
+  [command, ...args.filter((arg) => arg !== '--silent')].join(' ');
+
+const acceptsAstro = (peerRange: string, astroVersion: string): boolean =>
+  semver.satisfies(astroVersion, peerRange, { includePrerelease: true });
+
+/**
+ * Package spec of the newest `@astrojs/node` whose `astro` peer range
+ * contains the installed Astro, or `undefined` when no release accepts it.
+ *
+ * The Astro major alone doesn't decide it: a minor or patch release of
+ * `@astrojs/node` can raise its minimum Astro version. `npm view` reads the
+ * ranges with the app's own `.npmrc` (registry, credentials, proxy).
+ */
+const astroNodeSpec = (projectDir: string, astroVersion: string): string | undefined => {
+  let releases: { version: string; astroRange: string }[];
+  try {
+    const stdout = spawn.output(
+      'npm',
+      // npm's default retries take over a minute when the registry is unreachable.
+      ['view', '@astrojs/node@>=7', 'version', 'peerDependencies.astro', '--json', '--fetch-retries=1'],
+      { cwd: projectDir, stdio: ['ignore', 'pipe', 'ignore'], timeout: 30_000 },
+    );
+    // A single match is printed as an object rather than an array.
+    const found = [JSON.parse(stdout)].flat() as { version: string; 'peerDependencies.astro'?: string }[];
+    releases = found.flatMap(({ version, 'peerDependencies.astro': astroRange }) =>
+      astroRange ? [{ version, astroRange }] : [],
+    );
+    if (releases.length === 0) throw new Error('the registry returned no peer dependency ranges');
+  } catch (error) {
+    const range = ASTROJS_NODE_FALLBACK[semver.major(astroVersion)] ?? 'latest';
+    process.stderr.write(
+      `⚠️  Could not look up which @astrojs/node releases accept Astro ${astroVersion} ` +
+        `(${(error as Error).message}); using ${range}.\n`,
+    );
+    return `@astrojs/node@${range}`;
+  }
+  const versions = releases.map(({ version }) => version);
+  const newest = semver.maxSatisfying(
+    releases.filter(({ astroRange }) => acceptsAstro(astroRange, astroVersion)).map(({ version }) => version),
+    '*',
+  );
+  if (!newest) return undefined;
+  const majorRange = `^${semver.major(newest)}`;
+  // A caret range would resolve to a newer release that rejects this Astro.
+  const pinned = semver.maxSatisfying(versions, majorRange) !== newest;
+  return `@astrojs/node@${pinned ? newest : majorRange}`;
+};
+
+/**
+ * What to tell a user whose installed `@astrojs/node` doesn't accept the
+ * installed Astro. Not an error by itself: some such pairs build and run.
+ */
+const astroNodeMismatch = (projectDir: string, astroVersion: string): string | undefined => {
+  const node = getProjectPackageInfo('@astrojs/node', projectDir);
+  const astroRange = node?.packageJson.peerDependencies?.astro;
+  if (!node || !astroRange || acceptsAstro(astroRange, astroVersion)) return undefined;
+  const spec = astroNodeSpec(projectDir, astroVersion);
+  return (
+    `The installed @astrojs/node ${node.version} accepts Astro ${astroRange}, but Astro ${astroVersion} is ` +
+    'installed. The build can fail, or the server can fail at start. ' +
+    (spec
+      ? `Run \`${installCommandText(detectPackageManagerInstallCommand(projectDir, spec))}\`.`
+      : 'No @astrojs/node release accepts this Astro version, so install another Astro version.')
+  );
+};
+
+const installAstroJsNode = (projectDir: string, astroVersion: string): void => {
   // Re-check presence right before install: when a user runs the same
   // adapter twice in a single Node process (rare but observed in test
   // harnesses), the first call already installed the dep — skip the
@@ -667,12 +746,19 @@ const installAstroJsNode = (projectDir: string): void => {
   // The user will see a NEW entry in their package.json + their
   // lockfile after this install — they should commit both for
   // reproducibility.
-  const install = detectPackageManagerInstallCommand(
-    projectDir,
-    ASTROJS_NODE_PIN,
-  );
+  const spec = astroNodeSpec(projectDir, astroVersion);
+  if (!spec) {
+    const upgrade = detectPackageManagerInstallCommand(projectDir, 'astro@latest');
+    throw new HostingError('AstroBridgeInstallError', {
+      message: `No @astrojs/node release accepts the installed Astro ${astroVersion}, and the Astro SSR bridge needs one.`,
+      resolution:
+        `Install an Astro version that @astrojs/node accepts, for example with \`${installCommandText(upgrade)}\`, ` +
+        'and re-run.',
+    });
+  }
+  const install = detectPackageManagerInstallCommand(projectDir, spec);
   process.stderr.write(
-    `\u{1F4E6} Installing ${ASTROJS_NODE_PIN} via ${install.command} ` +
+    `\u{1F4E6} Installing ${spec} via ${install.command} ` +
       `(saved to package.json — commit the change so CI rebuilds reproduce)\n`,
   );
   try {
@@ -687,8 +773,9 @@ const installAstroJsNode = (projectDir: string): void => {
         message:
           'Failed to install @astrojs/node — required for the Astro SSR bridge.',
         resolution:
-          `Try \`${install.command} ${install.args.join(' ')}\` in your project to diagnose, ` +
-          'or pin @astrojs/node yourself in package.json and re-run.',
+          `Run \`${installCommandText(install)}\` in your project to see why, then re-run. ` +
+          'If it reports a peer dependency conflict, install a release that accepts ' +
+          `Astro ${astroVersion}: \`npm view "@astrojs/node@>=7" version peerDependencies.astro\` lists them.`,
       },
       error as Error,
     );
@@ -808,6 +895,7 @@ export default {
  */
 const runAstroBuild = (
   projectDir: string,
+  astroVersion: string,
   buildCommand: string[] | undefined,
   bridge: AstroBridgeMode['adapter'] | undefined,
 ): string[] => {
@@ -826,6 +914,9 @@ const runAstroBuild = (
         path.posix.join(BRIDGE_DIR_REL, BRIDGE_CONFIG_FILE),
       ]
     : baseCmd;
+
+  const nodeMismatch = bridge && astroNodeMismatch(projectDir, astroVersion);
+  if (nodeMismatch) process.stderr.write(`⚠️  ${nodeMismatch}\n`);
 
   process.stderr.write(`\u{1F528} Running Astro build: ${cmd.join(' ')}\n`);
   try {
@@ -854,6 +945,7 @@ const runAstroBuild = (
         message: 'Astro build failed.',
         resolution:
           'Check the build output above. ' +
+          (nodeMismatch ? `${nodeMismatch}\n` : '') +
           bundlingCause +
           'Common causes:\n' +
           '  - Missing dependencies (run: npm install)\n' +

@@ -1006,9 +1006,16 @@ without the app's `node_modules`, so the Astro adapter makes the build bundle
 the app's dependencies into the server output. What it does depends on the
 `adapter` field of your `astro.config`:
 
-- **No `adapter`**, with `output: 'server'`: the build installs
-  `@astrojs/node`, saves it to your `package.json`, and builds with it in
-  `standalone` mode. You don't configure anything.
+- **No `adapter`**, with `output: 'server'`: the build installs the newest
+  `@astrojs/node` that accepts your installed Astro version (4 to 7), saves it
+  to your `package.json`, and builds with it in `standalone` mode. Commit that
+  change and the lockfile. It asks your npm registry with `npm view`, which
+  reads your `.npmrc`; if that fails, it uses the `@astrojs/node` major made
+  for your Astro major. If the install fails, or no release accepts your Astro
+  version, synth fails with `AstroBridgeInstallError`. An `@astrojs/node` that
+  is already installed is kept. If it doesn't accept your Astro version, for
+  example after an Astro upgrade, the build prints a warning with the command
+  that installs a matching release.
 - **`adapter: node({ mode: 'standalone' })`**: your adapter and the rest of
   your config are used as written, and the build also sets Vite's
   `ssr.noExternal: true`. This applies to the build that `Hosting` runs only,
