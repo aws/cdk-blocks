@@ -601,6 +601,7 @@ export const nitroAdapter = (options: NitroAdapterOptions): DeployManifest => {
     serverDir,
     publicDir,
     routeRules: mergedRouteRules,
+    hasCachePlugin: !nitro3,
     awsLambdaStreaming,
     imageOptBundle,
     imageEndpointWithoutFunction,
@@ -1397,6 +1398,8 @@ const buildManifest = (input: {
   serverDir: string;
   publicDir: string;
   routeRules: Record<string, NitroRouteRule>;
+  /** Whether the build has the S3 cache plugin (see {@link usesNitro3WithoutNuxt}). */
+  hasCachePlugin: boolean;
   awsLambdaStreaming: boolean;
   imageOptBundle?: string;
   /**
@@ -1421,6 +1424,7 @@ const buildManifest = (input: {
     serverDir,
     publicDir,
     routeRules,
+    hasCachePlugin,
     awsLambdaStreaming,
     imageOptBundle,
     imageEndpointWithoutFunction,
@@ -1484,7 +1488,7 @@ const buildManifest = (input: {
   // If any route rule uses SWR / ISR / cache, ask the L3 to provision
   // a shared S3-backed cache. Nitro's `useStorage('cache')` reads/writes
   // through the S3 cache plugin we injected into the build.
-  if (usesIsrFeatures(routeRules)) {
+  if (hasCachePlugin && usesIsrFeatures(routeRules)) {
     manifest.cache = {
       computeResource: 'default',
       driver: 'nitro-s3',

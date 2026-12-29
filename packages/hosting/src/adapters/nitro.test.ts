@@ -1011,6 +1011,18 @@ void describe('nitroAdapter — cache plugin per Nitro version', () => {
     assert.match(lines[0], /for Nitro 3: \/blog\/\*\*\. /);
   });
 
+  void it('asks for the S3 cache only where the plugin that uses it is installed', () => {
+    const bundledRouteRules = { '/blog/**': { swr: true } };
+    for (const [deps, cache] of [
+      [NITRO_3, undefined],
+      [NITRO_2, { computeResource: 'default', driver: 'nitro-s3' }],
+    ] as const) {
+      writeApp(deps);
+      writeMinimalNitroOutput(tmpDir, { bundledRouteRules, nitroJson: { preset: 'aws-lambda' } });
+      assert.deepStrictEqual(nitroAdapter({ projectDir: tmpDir, skipBuild: true }).cache, cache);
+    }
+  });
+
   void it('reads the cache rules of a minified Nitro 3 build', () => {
     serverCode = 'r={rules:[{name:`cache`,route:`/blog/**`,handler:g,options:{swr:!0,maxAge:60}}]}';
     writeApp(NITRO_3);
