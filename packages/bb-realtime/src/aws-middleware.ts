@@ -18,7 +18,7 @@ import { MAX_RECONNECT, nextReconnectDelay } from './reconnect.js';
 import { registerMiddleware } from '@aws-cdk-blocks/core/client';
 import { blocksError, brandBlocksError } from '@aws-cdk-blocks/core';
 import type { RealtimeChannelDescriptor, RealtimeSubscription, SubscribeOptions, DisconnectReason } from './types.js';
-import { poolKey, principalOfToken } from './pool-key.js';
+import { newerToken, poolKey, principalOfToken } from './pool-key.js';
 
 /** Callback for receiving realtime messages. */
 export type MessageHandler<T = unknown> = (message: T) => void;
@@ -710,8 +710,11 @@ function subscribeTo(
 		conn.subscriptions.set(channel, new CountedSet());
 	}
 	conn.subscriptions.get(channel)!.add(handler);
-	// Store the channel token so it can be replayed on resubscribe after a reconnect.
-	conn.channelTokens.set(channel, token);
+	// Store the channel token so it can be replayed on resubscribe after a reconnect. All subscribers of the channel
+	// share it, and a handle the app kept can carry an older one than the channel already has. The same goes for the
+	// connect token, which all subscribers of the connection share.
+	conn.channelTokens.set(channel, newerToken(conn.channelTokens.get(channel), token));
+	conn.connectToken = newerToken(conn.connectToken, connectToken);
 	// Register callbacks PER-CHANNEL so a drop/rejection/reconnect notifies only this
 	// channel's owners, never a sibling multiplexed on the same connection.
 	if (onDisconnect) {

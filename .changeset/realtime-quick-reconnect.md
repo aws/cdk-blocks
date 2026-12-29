@@ -8,3 +8,5 @@ A Realtime client tries to reconnect within half a second after its WebSocket dr
 The waits count only the time between attempts. Each attempt adds the time it takes to fail, and as before the client sets no time limit for a connection that stalls without failing.
 
 When two subscriptions on a channel use the same callback function, unsubscribing one no longer silences the other. The function is still called once per message, until every subscription that uses it has unsubscribed.
+
+The subscriptions of a channel share one stored token. A subscribe from a handle that the app kept no longer replaces it with an older one, and a reconnect of the deployed client uses the newest connect token that a subscribe brought.

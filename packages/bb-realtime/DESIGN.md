@@ -275,6 +275,8 @@ The times here count only the waits between attempts. Each attempt adds the time
 
 Subscriptions of one channel can share a callback. It is called once per message or event, and counted (`counted-set.ts`, both clients), so that removing one subscription leaves it in place for the others.
 
+They also share one stored channel token, and all subscriptions of a connection share its connect token. A subscribe of the deployed client stores its tokens only if they were not issued before the stored ones: a handle that the app kept can carry older ones, and for the same channel and principal the newer one is valid for longer.
+
 ```typescript
 channel.subscribe({
   onMessage: (msg) => { ... },

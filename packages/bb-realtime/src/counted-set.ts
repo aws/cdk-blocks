@@ -6,21 +6,31 @@
  * often it was added, and drops it when it was deleted as often as added. No Node-only imports: both client
  * middlewares, which also run in the browser, share this.
  */
-export class CountedSet<T> extends Set<T> {
+export class CountedSet<T> {
 	private readonly counts = new Map<T, number>();
 
-	override add(value: T): this {
-		this.counts.set(value, (this.counts.get(value) ?? 0) + 1);
-		return super.add(value);
+	get size(): number {
+		return this.counts.size;
 	}
 
-	override delete(value: T): boolean {
+	add(value: T): void {
+		this.counts.set(value, (this.counts.get(value) ?? 0) + 1);
+	}
+
+	delete(value: T): void {
 		const left = (this.counts.get(value) ?? 0) - 1;
 		if (left > 0) {
 			this.counts.set(value, left);
-			return false;
+		} else {
+			this.counts.delete(value);
 		}
-		this.counts.delete(value);
-		return super.delete(value);
+	}
+
+	clear(): void {
+		this.counts.clear();
+	}
+
+	forEach(callback: (value: T) => void): void {
+		for (const value of this.counts.keys()) callback(value);
 	}
 }

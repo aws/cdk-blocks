@@ -30,6 +30,7 @@ import type { RealtimeChannelClient } from './aws-middleware.js';
 // wiring can be asserted alongside the production one in this file.
 import { hydrate as mockHydrate, __resetConnectionsForTest as mockReset } from './mock-middleware.js';
 import type { SubscribeOptions } from './types.js';
+import { mintChannelToken, mintConnectToken } from './utils.js';
 
 // Mirror the mock's caps so the intended production behavior is asserted 1:1.
 const MAX_RECONNECT = 6;
@@ -1864,6 +1865,45 @@ for (const [name, hydrateDescriptor, reset] of [
 		});
 	});
 }
+
+describe('AWS (production) middleware: subscribes with tokens of different ages', () => {
+	beforeEach(() => {
+		FakeWebSocket.reset();
+		Object.defineProperty(globalThis, 'WebSocket', {
+			value: FakeWebSocket,
+			configurable: true,
+			writable: true,
+		});
+		mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: 1_700_000_000_000 });
+	});
+
+	afterEach(() => {
+		mock.timers.reset();
+		__resetConnectionsForTest();
+	});
+
+	for (const newest of ['first', 'second'] as const) {
+		it(`reconnects with the newest tokens when the ${newest} subscribe brought them`, () => {
+			const mint = () => ({ connectToken: mintConnectToken('my-app-rt', 'secret'), token: mintChannelToken(CHANNEL, 'secret') });
+			const older = mint();
+			mock.timers.tick(60_000);
+			const newer = mint();
+			for (const tokens of newest === 'first' ? [newer, older] : [older, newer]) {
+				const client = hydrate({ __blocks: 'realtime/channel', channel: CHANNEL, wsUrl: WS_URL, ...tokens });
+				assert.ok(isChannelClient(client), 'hydrate should return a channel client');
+				client.subscribe(() => {});
+				if (FakeWebSocket.instances[0].readyState !== FakeWebSocket.OPEN) FakeWebSocket.instances[0].emitOpen();
+				FakeWebSocket.instances[0].emitMessage({ type: 'subscribe_success', channel: CHANNEL });
+			}
+			FakeWebSocket.instances[0].emitServerClose(1006);
+			mock.timers.tick(500);
+			const socket = FakeWebSocket.instances[1];
+			socket.emitOpen();
+			assert.strictEqual(new URL(socket.url).searchParams.get('token'), newer.connectToken);
+			assert.strictEqual(socket.framesFor('subscribe')[0].token, newer.token);
+		});
+	}
+});
 
 describe('AWS (production) middleware: unsubscribe while waiting to reconnect', () => {
 	beforeEach(() => {
