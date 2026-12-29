@@ -204,6 +204,8 @@ export function createSharedGateway(scope: Construct, props: SharedGatewayProps)
 	// API, instead of CDK's default two per method (stage + test-invoke), so the
 	// function's resource policy stays flat however many routes reach it. The
 	// catch-alls already send every method and path of the stage to this function.
+	// The permission also covers every other stage of this API, and those don't
+	// get this stage's throttling, access logs or web ACL.
 	const defaultIntegration = new apigateway.LambdaIntegration(defaultHandler, {
 		scopePermissionToMethod: false,
 		timeout: cdk.Duration.seconds(API_GATEWAY_INTEGRATION_TIMEOUT_SECONDS),
