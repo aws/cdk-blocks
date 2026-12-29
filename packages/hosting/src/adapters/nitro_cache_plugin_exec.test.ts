@@ -167,7 +167,9 @@ void describe('Nitro S3 cache plugin (executed)', () => {
 
 		await newBuild.clear('nitro:routes');
 		assert.deepStrictEqual(await newBuild.getKeys(), ['nitro:functions:f.json']);
-		await newBuild.clear();
+		// unstorage, behind `useStorage('cache').clear()`, calls the driver's `clear` without `this`.
+		const { clear } = newBuild;
+		await clear();
 		assert.deepStrictEqual(await newBuild.getKeys(), []);
 		assert.deepStrictEqual(await oldBuild.getKeys(), ['nitro:routes:a.json']);
 	});
