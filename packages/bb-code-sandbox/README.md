@@ -60,6 +60,7 @@ Never pass a secret into a session, as a file, an `env` value or part of a comma
 | `open({ timeoutMinutes? })` | `Promise<CodeSandboxSession>` | Start a session. |
 | `attach(sessionId)` | `Promise<CodeSandboxSession \| null>` | Use a session another request or process opened. `null` when it ended. |
 | `withSession(fn, { timeoutMinutes? })` | `Promise<T>` | Open a session, run `fn`, and close the session, also when `fn` throws. |
+| `isolation()` | `Promise<SandboxIsolation>` | Whether commands run isolated from the machine: always `{ isolated: true }` on AWS; in local dev, `{ isolated: false, reason }` when the [local sandbox](#isolating-local-commands) can't be used. |
 | `asAgentTools({ session, workingDirectory?, maxOutputChars?, maxCommandSeconds? })` | `CodeSandboxAgentTools` | Tools for the `Agent` block that work in one session. See [Agent tools](#agent-tools). |
 
 ### `CodeSandboxSession`
@@ -217,7 +218,7 @@ With it, a command:
 - can write only in its session;
 - has no network with `network: 'none'`. With `'public'` it reaches only common package registries and git hosts (npm, PyPI, GitHub, Go, crates.io, Maven Central), through a proxy that programs must honor through `HTTPS_PROXY`. Node's built-in `fetch` doesn't, so it gets no network.
 
-The mock checks once per process that the package, its system tools and the OS let it create a sandbox. If any of them is missing, for example inside Docker or on Ubuntu 24.04 without the AppArmor change the package documents, it runs commands unsandboxed and its warning says why.
+The mock checks once per process that the package, its system tools and the OS let it create a sandbox. If any of them is missing, for example inside Docker or on Ubuntu 24.04 without the AppArmor change the package documents, it runs commands unsandboxed and its warning says why. `sandbox.isolation()` returns the same answer to code, so a caller such as the `Agent` block can refuse to run what it can't isolate.
 
 ### Differences from AWS
 

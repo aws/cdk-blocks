@@ -13,13 +13,16 @@ import { AgentCoreRuntime } from './agentcore-runtime.cdk.js';
 import { mintedMantleRegion } from './mantle.js';
 import { agentStreamChunkSchema, conversationsTableOptions, messagesTableOptions } from './schemas.js';
 import type { AgentConfig } from './types.js';
+import { loadSkillCatalog, skillSources, validateSkillsConfig } from './skills.js';
+import type { ResolvedSkill } from './skills.js';
 import { TURN_OUTCOME_EXPIRATION_DAYS, TURN_OUTCOME_PREFIX } from './turn-outcomes.js';
 import { BB_NAME } from './version.js';
 
 export { AgentErrors, InterruptError } from './errors.js';
 export { BedrockModels, OllamaModels } from './models.js';
 export type { AgentBase, AgentTurnPayload } from './agent.js';
-export type { AgentConfig, AgentResult, AgentStreamChunk, AgentStreamResult, ToolDefinition, AgentTool, ToolFactory, ToolsConfig, ToolHandlerArgs, DefaultToolContext, InterruptResponse, ToolCallRecord, ModelConfig, BedrockGuardrail, StreamOptions, Message, Conversation, JSONValue, TokenUsage, ConversationManagerConfig, MessageMetadata, GuardrailsConfig, InferenceConfig } from './types.js';
+export type { ResolvedSkill, SkillCatalog } from './skills.js';
+export type { AgentConfig, AgentResult, AgentStreamChunk, AgentStreamResult, ToolDefinition, AgentTool, ToolFactory, ToolsConfig, ToolHandlerArgs, DefaultToolContext, InterruptResponse, ToolCallRecord, ModelConfig, BedrockGuardrail, StreamOptions, Message, Conversation, JSONValue, TokenUsage, ConversationManagerConfig, MessageMetadata, GuardrailsConfig, InferenceConfig, SkillsConfig, SkillScriptsConfig, SkillScriptsSandbox, SkillScriptsSession, SkillScriptsTool } from './types.js';
 
 export class Agent extends BuildingBlockScope {
 	/**
@@ -71,9 +74,25 @@ export class Agent extends BuildingBlockScope {
 		// injects the config location so the container loads the same app config as the handler
 		// (the session bucket/tables and Realtime publish are already granted to that role). Kept
 		// self-contained so it can later fold into a per-BB compute abstraction.
+		// Skills are checked at synth, so a broken skill fails the deploy, and their files ship in the
+		// AgentCore asset. Paths are relative to the project folder synth runs in.
+		let skills: ResolvedSkill[] | undefined;
+		if (config?.skills !== undefined) {
+			validateSkillsConfig(config.skills);
+			const catalog = loadSkillCatalog(skillSources(config.skills.source), process.cwd(), { includeScripts: config.skills.scripts !== undefined });
+			skills = [...catalog.skills.values()];
+			if (catalog.skipped.length > 0) {
+				cdk.Annotations.of(this).addInfoV2(
+					'@aws-cdk-blocks/bb-agent:skillFilesSkipped',
+					`These files are not shipped with the agent's skills, and the model can't read them (dotfiles, files outside a skill folder, and scripts/ folders unless skills.scripts is set): ${catalog.skipped.join(', ')}`,
+				);
+			}
+		}
+
 		new AgentCoreRuntime(this, 'runtime', {
 			agentFullId: this.fullId,
 			agentcoreAssetPath: config?.agentcoreAssetPath,
+			skills,
 		});
 
 		// Bedrock evaluates `ModelConfig.guardrail` on each model call, which needs ApplyGuardrail on

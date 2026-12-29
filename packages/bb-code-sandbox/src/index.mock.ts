@@ -21,6 +21,7 @@ import type {
 	ExecResult,
 	OpenSessionOptions,
 	SandboxFile,
+	SandboxIsolation,
 } from './types.js';
 import {
 	buildShellCommand,
@@ -53,6 +54,7 @@ export type {
 	ReadFileToolResult,
 	RunCommandToolResult,
 	SandboxFile,
+	SandboxIsolation,
 	WriteFileToolResult,
 } from './types.js';
 
@@ -352,6 +354,23 @@ export class CodeSandbox extends Scope {
 		} finally {
 			await session.close();
 		}
+	}
+
+	/**
+	 * Whether this sandbox runs commands isolated from the machine. On AWS, always. On the local
+	 * development server, only when `@anthropic-ai/sandbox-runtime` and its system tools are
+	 * installed; otherwise `reason` says what is missing. The Agent block uses this to refuse
+	 * skill scripts it can't isolate.
+	 *
+	 * @example
+	 * ```typescript
+	 * const isolation = await sandbox.isolation();
+	 * if (!isolation.isolated) console.warn(isolation.reason);
+	 * ```
+	 */
+	async isolation(): Promise<SandboxIsolation> {
+		const local = await getLocalSandbox();
+		return local.sandboxed ? { isolated: true } : { isolated: false, reason: local.reason };
 	}
 
 	/**

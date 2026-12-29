@@ -31,6 +31,11 @@ export const AgentErrors = {
 	ConversationNotFound: 'ConversationNotFoundException',
 	/** A usage precondition was violated (e.g. subscribe() with no channel, or a server method called without the caller's userId). */
 	InvalidUsage: 'InvalidUsageException',
+	/**
+	 * A skill in `AgentConfig.skills` broke a rule (its `SKILL.md`, its name, a size limit or a
+	 * symbolic link), or a turn's `skills.select` returned a name that isn't one of the agent's skills.
+	 */
+	InvalidSkill: 'InvalidSkillException',
 } as const;
 
 /** One of the `name` values in {@link AgentErrors}. */

@@ -134,6 +134,7 @@ test('CDK: runtime methods throw during synth (synthGuard)', () => {
 	assert.throws(() => sandbox.open(), /synth/i);
 	assert.throws(() => sandbox.attach('x'), /synth/i);
 	assert.throws(() => sandbox.withSession(), /synth/i);
+	assert.throws(() => sandbox.isolation(), /synth/i);
 });
 
 test('CDK: asAgentTools works at synth, and its handlers only at runtime', async () => {

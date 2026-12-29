@@ -39,6 +39,12 @@ export interface CodeSandboxOptions {
 	sessionTimeoutMinutes?: number;
 }
 
+/**
+ * Whether a sandbox runs its sessions' commands isolated from the machine it runs on, from
+ * {@link CodeSandbox.isolation}. On AWS this is always `isolated: true`.
+ */
+export type SandboxIsolation = { isolated: true } | { isolated: false; reason: string };
+
 /** Options for {@link CodeSandbox.open}. */
 export interface OpenSessionOptions {
 	/**

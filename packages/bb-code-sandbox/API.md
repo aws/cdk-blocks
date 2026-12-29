@@ -17,6 +17,7 @@ export class CodeSandbox extends Scope {
     attach(sessionId: string): Promise<CodeSandboxSession | null>;
     // (undocumented)
     readonly bbName = "CodeSandbox";
+    isolation(): Promise<SandboxIsolation>;
     // (undocumented)
     open(options?: OpenSessionOptions): Promise<CodeSandboxSession>;
     // (undocumented)
@@ -130,6 +131,14 @@ export interface SandboxFile {
     content: string | Uint8Array;
     path: string;
 }
+
+// @public
+export type SandboxIsolation = {
+    isolated: true;
+} | {
+    isolated: false;
+    reason: string;
+};
 
 // @public
 export type WriteFileToolResult = {

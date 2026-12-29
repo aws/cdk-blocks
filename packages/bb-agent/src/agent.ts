@@ -14,12 +14,15 @@ import type { Agent as StrandsAgent, ConversationManagerReduceOptions, LocalAgen
 import type { z } from 'zod';
 import { createStrandsModel, checkModelHealth } from './model-factory.js';
 import { type messageSchema, type conversationSchema, agentStreamChunkSchema, conversationsTableOptions, messagesTableOptions } from './schemas.js';
-import type { AgentConfig, AgentStreamChunk, AgentStreamResult, StreamOptions, Message, MessageMetadata, Conversation, TokenUsage, ConversationManagerConfig, ModelConfig, JSONValue, InterruptResponse, DefaultToolContext, AgentTool, ToolDefinition, ToolHandlerArgs, CannedToolHints } from './types.js';
+import type { AgentConfig, AgentStreamChunk, AgentStreamResult, StreamOptions, Message, MessageMetadata, Conversation, TokenUsage, ConversationManagerConfig, ModelConfig, JSONValue, InterruptResponse, DefaultToolContext, AgentTool, ToolDefinition, ToolHandlerArgs, CannedToolHints, SkillsConfig } from './types.js';
 import { AgentErrors, agentErrorFromChunk, blocksAgentError, brandedModelUnavailableMessage, classifyModelAccessError, InterruptError, isModelGoneError, walkCauseChain } from './errors.js';
 import { createUntrustedNonce, untrustedDataInstructions, wrapUntrustedToolError, wrapUntrustedToolOutput } from './untrusted.js';
 import type { TurnTag } from './turn-identity.js';
 import { TurnOutcomes } from './turn-outcomes.js';
 import { validateSharedSessionId } from './validation.js';
+import { assertNoReservedToolNames, createSkillsToolkit, loadSkillCatalog, prepareSkillsPrompt, selectSkills, skillScriptsMode, skillSources, skillsPromptNote, SKILLS_TOOL_NAME, validateSkillsConfig } from './skills.js';
+import type { SkillCatalog, SkillScriptsMode } from './skills.js';
+import { assertScriptsIsolated, SkillScriptsTurn } from './skill-scripts.js';
 import { BB_NAME, BB_VERSION } from './version.js';
 import { monotonicFactory, ulid } from 'ulid';
 import { createHash } from 'node:crypto';
@@ -334,6 +337,24 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 	private resumedInterrupts = new Map<string, string>();
 	/** @internal Logger for internal operations. Defaults to error-level when not provided. */
 	protected log: ChildLogger;
+	/** The checked skills, read once by {@link skillCatalogForTurn}. */
+	private skillCatalog?: SkillCatalog;
+	/** Who runs skill scripts, from `skills.scripts` (see {@link skillScriptsMode}). */
+	private readonly skillScripts: SkillScriptsMode;
+
+	/**
+	 * @internal Find and check the agent's skills. The default reads `skills.source` relative to the
+	 * working directory; the deployed agent reads the copy in its asset instead.
+	 */
+	protected readSkillCatalog(skills: SkillsConfig<TContext>): SkillCatalog {
+		return loadSkillCatalog(skillSources(skills.source), process.cwd(), { includeScripts: skills.scripts !== undefined });
+	}
+
+	/** @internal The skills a turn picks from. Read once and kept; local dev reads them every turn. */
+	protected skillCatalogForTurn(skills: SkillsConfig<TContext>): SkillCatalog {
+		this.skillCatalog ??= this.readSkillCatalog(skills);
+		return this.skillCatalog;
+	}
 
 	/**
 	 * @param scope - CDK Blocks scope parent (determines resource naming and CDK discovery)
@@ -352,6 +373,13 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 			throw blocksAgentError(AgentErrors.InvalidModelConfig, `sessionScope must be 'shared' or 'user', got ${JSON.stringify(config.sessionScope)}.`);
 		}
 		this.toolMap = resolveTools<TContext>(config.tools);
+		if (config.skills !== undefined) validateSkillsConfig(config.skills);
+		this.skillScripts = skillScriptsMode(config.skills);
+		if (config.skills !== undefined) {
+			// The skills plugin adds these tools, and so does an agent-owned script session;
+			// Strands would keep the first one registered.
+			assertNoReservedToolNames(this.toolMap.keys(), this.skillScripts);
+		}
 		// resume() refuses an inferenceOnly agent with sessionScope: 'shared' (its sessions have no
 		// owner to approve a pending tool call), so a tool that declares an approval step could only
 		// ever pause on a prompt nobody can answer. Reject that configuration up front.
@@ -804,8 +832,49 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 	}
 
 	private async createStrandsAgent(sessionId?: string, fallbackContext?: TContext, skipModelCheck = false): Promise<StrandsAgent> {
-		const { Agent: StrandsAgent, tool, SessionManager, BeforeToolCallEvent, InterruptError: StrandsInterruptError } = await loadStrands();
-		const toolDefs = [...this.toolMap.values()];
+		const { Agent: StrandsAgent, tool, SessionManager, BeforeToolCallEvent, AfterToolCallEvent, BeforeInvocationEvent, AfterInvocationEvent, HookOrder, InterruptError: StrandsInterruptError } = await loadStrands();
+		const toolDefs: ToolDefinition<TContext>[] = [...this.toolMap.values()];
+		const skillsNote = skillsPromptNote(this.skillScripts);
+
+		// Skills: the turn's selection is checked before the model is, so a bad `select` fails fast.
+		const skillsConfig = this.config.skills;
+		const selectedSkills = skillsConfig ? selectSkills(this.skillCatalogForTurn(skillsConfig), skillsConfig.select, fallbackContext ?? ({} as TContext)) : [];
+		const skillsToolkit = skillsConfig ? await createSkillsToolkit(selectedSkills) : undefined;
+
+		// Skill scripts: the sandbox sessions the model runs them in (see SkillsConfig.scripts). The
+		// Strands agent doesn't exist yet when the tools are built; the session state is read from it
+		// when a session is first used.
+		const scripts = skillsConfig?.scripts;
+		let strandsAgentRef: StrandsAgent | undefined;
+		let scriptsTurn: SkillScriptsTurn | undefined;
+		if (scripts && skillsToolkit) {
+			await assertScriptsIsolated(scripts.sandbox);
+			const { plugin } = skillsToolkit;
+			const currentAgent = (): StrandsAgent => {
+				if (!strandsAgentRef) throw new Error('Skill scripts were used before the agent was created.');
+				return strandsAgentRef;
+			};
+			scriptsTurn = new SkillScriptsTurn({
+				sandbox: scripts.sandbox,
+				skills: new Map(selectedSkills.map((s) => [s.name, s])),
+				activated: () => plugin.getActivatedSkills(currentAgent()),
+				state: () => currentAgent().appState,
+			});
+			if (this.skillScripts === 'agent') {
+				const turn = scriptsTurn;
+				const sandboxTools = scripts.sandbox.asAgentTools({ session: () => turn.ownSessionId() });
+				for (const [name, t] of Object.entries(sandboxTools)) {
+					toolDefs.push({
+						name,
+						description: t.description,
+						parameters: t.parameters,
+						untrustedOutput: t.untrustedOutput,
+						// The sandbox tools return JSON results; they reach the model as such.
+						handler: async ({ input, context }) => (await t.handler({ input, context })) as JSONValue,
+					});
+				}
+			}
+		}
 		// Validate mutual exclusivity of needsApproval/trustable and interrupt
 		for (const t of toolDefs) {
 			if ((t.needsApproval !== undefined || t.trustable !== undefined) && t.interrupt) {
@@ -893,12 +962,45 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 			// don't override Strands defaults with `undefined` when unset.
 			...(this.config.name !== undefined && { name: this.config.name }),
 			...(this.config.description !== undefined && { description: this.config.description }),
-			systemPrompt: untrustedNonce ? this.config.systemPrompt + untrustedDataInstructions(untrustedNonce) : this.config.systemPrompt,
-			tools: strandsTools,
+			systemPrompt: (untrustedNonce ? this.config.systemPrompt + untrustedDataInstructions(untrustedNonce) : this.config.systemPrompt) + (skillsToolkit ? skillsNote : ''),
+			tools: skillsToolkit ? [...strandsTools, skillsToolkit.readTool] : strandsTools,
+			// The skills plugin lists a skill's files through the agent's sandbox, the read-only
+			// skills view. Without skills the Strands default applies.
+			...(skillsToolkit && { sandbox: skillsToolkit.sandbox, plugins: [skillsToolkit.plugin] }),
 			conversationManager: await createConversationManager(this.config.conversation),
 			sessionManager,
 			printer: false, //disable Strands automatic printing
 		});
+
+		// The session restores the system prompt and state on InitializedEvent. Before the skills
+		// plugin's own BeforeInvocationEvent hook (default order) swaps its skills list, repair what
+		// an older snapshot left behind (see prepareSkillsPrompt).
+		if (skillsToolkit) {
+			agent.addHook(BeforeInvocationEvent, (event) => prepareSkillsPrompt(event.agent, skillsNote), { order: HookOrder.DEFAULT - 1 });
+		}
+
+		strandsAgentRef = agent;
+		const scriptsSession = skillsConfig?.scripts?.session;
+		if (scriptsTurn && scriptsSession) {
+			// The app's session: copy each skill the model activates into it, right after activation.
+			const turn = scriptsTurn;
+			agent.addHook(AfterToolCallEvent, async (event) => {
+				if (event.toolUse.name !== SKILLS_TOOL_NAME || event.result?.status === 'error') return;
+				await turn.copyInto(scriptsSession(readContext(event)));
+			});
+		}
+		if (scriptsTurn && !sessionId) {
+			// Without a conversation nothing keeps the session id, so the session this turn opened
+			// ends with the turn. Strands fires AfterInvocationEvent on errors too.
+			const turn = scriptsTurn;
+			agent.addHook(AfterInvocationEvent, async () => {
+				try {
+					await turn.close();
+				} catch (err) {
+					this.log.warn('Closing the skill scripts session failed', errorCauseShape(err));
+				}
+			});
+		}
 
 		// Register interrupt hook for HITL — checks needsApproval or custom interrupt function before execution
 		const toolConfigs = this.toolMap;

@@ -220,6 +220,68 @@ A call to `complete()` adds one server-side subscription and the reads of the re
 - `complete()` has no internal timeout, because a turn can run for up to the 8h AgentCore session. Adding one would reject long turns that resolve today, so the JSDoc and README tell callers to bound it themselves.
 - A failed subscription doesn't reject `complete()`: the record still delivers the outcome. Only a turn that records nothing and whose live chunk the subscription misses is never seen, as before.
 
+## Skills
+
+`AgentConfig.skills` gives the model [Agent Skills](https://agentskills.io): folders with a `SKILL.md` and the files it points to. The code is in `src/skills.ts`.
+
+**The model side is Strands.** Each turn of an agent with skills gets three things from `createSkillsToolkit`:
+
+- the Strands `AgentSkills` plugin, which appends the skills list (name, description, path) to the system prompt and adds the `skills` tool that returns a skill's instructions and file list;
+- `readSkillFile`, the Strands read tool (`makeRead`) with its own name and description;
+- `SkillsSandbox`, a Strands `Sandbox` over `SkillsView`, set as the agent's `sandbox`. The plugin lists a skill's files through the agent's sandbox, and `readSkillFile` reads through it.
+
+The view serves only the files the skill check listed for the turn's skills, at `/skills/<name>/<file>`. It refuses a path before it touches the filesystem when the path isn't under `/skills`, has an empty, `.` or `..` segment, a backslash or a NUL byte, or names a skill or file that isn't listed; names compare exactly, so a case-insensitive filesystem can't widen it. Before reading a listed file it checks again that the file is a regular file within the size limit whose real path is still inside the skill folder, because locally the files can change during a turn. Every refusal reads as "file not found" and echoes at most 300 characters of the path. Writing, removing and running code throw. A skill's `scripts/` folder is listed only when `skills.scripts` is set (see "Skill scripts" below); otherwise the system prompt says scripts can't be run (`SKILLS_PROMPT_NOTE`). The view itself never runs code, with or without `scripts`.
+
+**bb-agent parses `SKILL.md` itself.** The CDK layer checks the skills in the `Agent` constructor, which is synchronous, and Strands is loaded lazily at the first turn (issue #153) and parses asynchronously. `parseSkillMd` follows the Strands parser in strict mode (same `yaml` library, same name pattern and folder-name rule, same fallback for unquoted colons) and adds the description length and the size limits. The Strands `Skill` objects are built from its result at run time, so both parse the same frontmatter the same way.
+
+**Where each layer reads the skills.**
+
+| Layer | When | From |
+|-------|------|------|
+| CDK | Synth, in the constructor | `skills.source`, relative to the working folder. The listed files are copied to `<asset>/skills/<name>/` (`copySkillsIntoAsset`), replacing an earlier copy. A skipped file is named in one `addInfoV2` annotation. |
+| AWS runtime | First turn, then kept | `<asset>/skills/`, found from `import.meta.url` of the bundle (`agentCoreAssetDir`). A missing folder throws `InvalidSkill`. |
+| Local (mock) | Constructor (to fail early), then every turn | `skills.source`, relative to the working folder, so an edit shows up on the next message. Skipped files are logged at `info`. |
+
+`copySkillsIntoAsset` also runs for a bundle synth built when the agent has no skills, so a removed `skills` setting doesn't leave an old copy in the asset. It doesn't touch a pre-built `agentcoreAssetPath` unless the agent has skills.
+
+### Skill scripts
+
+`skills.scripts` runs a skill's scripts in a [CodeSandbox](../bb-code-sandbox/DESIGN.md) session. The code is in `src/skill-scripts.ts`. bb-agent doesn't depend on bb-code-sandbox: `SkillScriptsSandbox` and `SkillScriptsSession` in `types.ts` are the small structural part of `CodeSandbox` it uses (`open`, `attach`, `asAgentTools`, `isolation`, and a session's `id`, `writeFiles` and `close`).
+
+**Two modes.** `skillScriptsMode` picks one per agent:
+
+| Mode | Set by | Session | Tools bb-agent adds |
+|------|--------|---------|---------------------|
+| `agent` | `scripts: { sandbox }` | bb-agent opens one per conversation | `runCommand`, `readFile`, `writeFile`, `editFile` from `sandbox.asAgentTools`, with a resolver that returns the conversation's session id |
+| `app` | `scripts: { sandbox, session }` | the app's, named by `session(context)` | none; the app adds its own sandbox tools |
+
+In `agent` mode the four names are reserved: a tool of the same name in `tools` fails the constructor with `InvalidModelConfig` (`assertNoReservedToolNames`). The system prompt note (`skillsPromptNote`) says where the copies are and that they aren't executable, so the model runs a script with its interpreter. `prepareSkillsPrompt` replaces the note of another mode rather than adding a second one, so a restored conversation that changed mode doesn't carry two notes that contradict each other.
+
+**When skills are copied.** A skill's folder (the files the skill check listed, `scripts/` included) is copied to `skills/<name>/` in the session, relative to its home directory, with one `writeFiles` call. The copy happens only for skills the model activated, so a turn that runs no script pays nothing:
+
+- `agent` mode copies lazily, in the session resolver, the first time the model calls one of the four tools in a conversation, and then for each skill activated since. The session doesn't exist until then.
+- `app` mode copies from an `AfterToolCallEvent` hook on the `skills` tool, right after the model activates a skill, because bb-agent can't see the app's tool calls. A failed `skills` call copies nothing.
+
+Copies keep content only. `writeFiles` doesn't set modes, so scripts lose their exec bit; the prompt note covers it.
+
+**Session state.** The session id and the skills already copied into it are kept in the conversation's appState under `agent_skill_scripts` (`{ sessionId, copied }`), so later turns reattach (`sandbox.attach`) instead of opening a new session and copying again. When `attach` returns `null` (the session was closed or expired), `agent` mode opens a new session and copies every activated skill into it. In `app` mode the session belongs to the app, so a `null` from `attach` throws `InvalidUsage`. In `agent` mode a failed open or copy fails that tool call, which the model sees, and the next call retries it. In `app` mode the error comes from the hook, so it fails the turn. Copies run one after another, so two tool calls in one batch don't copy the same skill twice.
+
+**Headless turns.** A turn with no `sessionId` or `conversationId` has no appState to keep the session id in. In `agent` mode it closes the session it opened from an `AfterInvocationEvent` hook, which Strands fires on errors too. A failed close is logged at `warn` (with `errorCauseShape`, not the message) and doesn't change the turn's result; the session's own idle timeout ends it anyway.
+
+**Local isolation.** Locally a CodeSandbox isolates commands only with `@anthropic-ai/sandbox-runtime`, and runs them directly on the host otherwise. A skill's scripts are code the app didn't write, so the turn throws `InvalidUsage` when `sandbox.isolation()` reports `isolated: false`, unless `BLOCKS_ALLOW_UNSANDBOXED_SKILL_SCRIPTS=1` is set. The check is in shared code; on AWS `isolation()` always reports isolated (each session is a microVM), so it never throws there.
+
+**IAM.** None is added. The AgentCore runtime runs as the stack's shared execution role, which the CodeSandbox Block already grants its session permissions.
+
+**CDK.** With `scripts` set, the skill check lists `scripts/` folders and `copySkillsIntoAsset` ships them; without it they are skipped and named in the `addInfoV2` annotation, as before.
+
+**Shipping in the code asset.** The skills go into the same asset as the code, so a deploy ships code and skills together and a rollback takes both back. Rejected: a JSON pack (one more format to version), an S3 bucket (another resource and grant, and skills that can drift from the code), and URLs (network at run time, and content that changes outside a deploy). The limits (100 files and 20 MB per skill, 5 MB per file, 50 MB per agent) bound how much a skill adds to the asset.
+
+**`select`.** `selectSkills` runs with the turn's tool context before the Strands agent is built, so the prompt list, the `skills` tool and the view all hold only the chosen skills. A name that isn't one of the agent's skills throws `InvalidSkill` before the model is called.
+
+**Restored sessions.** The plugin removes the list it added on the last turn by matching the text it saved in `appState` (`agent_skills.lastInjectedXml`). A session restored from another release, or whose system prompt changed, doesn't hold that text, and the plugin would warn and append. `prepareSkillsPrompt` runs as a `BeforeInvocationEvent` hook at `HookOrder.DEFAULT - 1`, before the plugin's hook and after the session restore. It drops saved text the prompt no longer holds, and adds `SKILLS_PROMPT_NOTE` to a prompt restored from before the agent had skills.
+
+**Reserved tool names.** The plugin's `skills` tool and `readSkillFile` would collide with a developer tool of the same name (Strands keeps the first one registered), so the constructor refuses those names on an agent with `skills`.
+
 ## Runaway-protection caps
 
 `AgentConfig.maxLlmCalls` / `maxToolIterations` (default 20, `false` disables) bound runaway cost. They're enforced in `runAgent` by counting Strands' `BeforeModelCallEvent` / `BeforeToolCallEvent` hooks and calling `agent.cancel()` once a cap is exceeded; cancellation ends the stream normally (`stopReason: 'cancelled'`), which `runAgent` surfaces as an `error` chunk and then skips the final persist + `done`.

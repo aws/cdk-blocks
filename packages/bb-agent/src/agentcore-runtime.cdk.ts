@@ -23,8 +23,8 @@
  * invokes with its own credentials; the browser never talks to the runtime directly.
  */
 
-import { mkdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { copyFileSync, mkdirSync, rmSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import * as cdk from 'aws-cdk-lib';
 import { AgentCoreRuntime as AgentCoreRuntimeVersion, AgentRuntimeArtifact, Runtime } from 'aws-cdk-lib/aws-bedrockagentcore';
 import { Effect, PolicyStatement, Role, ServicePrincipal } from 'aws-cdk-lib/aws-iam';
@@ -32,6 +32,8 @@ import { getBlocksRoot, getConfigLocation, registerConfig, Scope } from '@aws-cd
 import { sourceScopedConditions } from '@aws-cdk-blocks/core/cdk/internal';
 import type { ScopeParent } from '@aws-cdk-blocks/core';
 import { bundleAgentCoreAsset } from './agentcore-bundle.js';
+import { SKILLS_ASSET_DIR } from './skills.js';
+import type { ResolvedSkill } from './skills.js';
 
 /** References the agent loop needs, handed in by the Agent CDK constructor. */
 export interface AgentCoreRuntimeProps {
@@ -42,6 +44,32 @@ export interface AgentCoreRuntimeProps {
 	 * that pre-bundle; when omitted, the backend module is co-bundled from the BlocksStack.
 	 */
 	agentcoreAssetPath?: string;
+	/**
+	 * The agent's checked skills. Their files are copied to `skills/<name>/` in the asset (a
+	 * pre-built one too), where the deployed agent reads them. The asset's `skills/` folder is
+	 * replaced, so a removed skill or file doesn't linger from an earlier synth.
+	 */
+	skills?: readonly ResolvedSkill[];
+}
+
+/**
+ * Copy the listed files of `skills` to `<assetDir>/skills/<name>/`, replacing what was there.
+ * Only the files the skill check listed are copied, so dotfiles never ship, and `scripts/` ships
+ * only when `skills.scripts` is set.
+ *
+ * @internal
+ */
+export function copySkillsIntoAsset(assetDir: string, skills: readonly ResolvedSkill[]): void {
+	const target = join(assetDir, SKILLS_ASSET_DIR);
+	rmSync(target, { recursive: true, force: true });
+	if (skills.length === 0) return;
+	for (const skill of skills) {
+		for (const rel of skill.files.keys()) {
+			const to = join(target, skill.name, ...rel.split('/'));
+			mkdirSync(dirname(to), { recursive: true });
+			copyFileSync(join(skill.dir, ...rel.split('/')), to);
+		}
+	}
 }
 
 export class AgentCoreRuntime extends Scope {
@@ -60,6 +88,10 @@ export class AgentCoreRuntime extends Scope {
 			this.runtimeArn = '';
 			return;
 		}
+		// Before the Runtime reads the asset folder, so its hash covers the skills. A bundle built
+		// here is cleared of skills an earlier synth copied even when the agent has none now; a
+		// pre-built asset is only touched when the agent has skills.
+		if (props.skills || !props.agentcoreAssetPath) copySkillsIntoAsset(assetPath, props.skills ?? []);
 
 		const stack = cdk.Stack.of(this);
 		const root = getBlocksRoot(this);

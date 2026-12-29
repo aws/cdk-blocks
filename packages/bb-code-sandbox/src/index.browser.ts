@@ -20,6 +20,7 @@ export type {
 	ReadFileToolResult,
 	RunCommandToolResult,
 	SandboxFile,
+	SandboxIsolation,
 	WriteFileToolResult,
 } from './types.js';
 

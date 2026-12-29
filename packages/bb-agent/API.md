@@ -17,6 +17,8 @@ export class Agent<TContext = DefaultToolContext> extends AgentBase<TContext> {
     constructor(scope: ScopeParent, id: string, config: AgentConfig<TContext>);
     // @internal
     protected dispatchTurn(payload: AgentTurnPayload<TContext>): Promise<void>;
+    // @internal
+    protected readSkillCatalog(skills: SkillsConfig<TContext>): SkillCatalog;
 }
 
 // @public
@@ -47,6 +49,8 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
     listConversations(userId: string): Promise<Conversation[]>;
     // @internal
     protected log: ChildLogger;
+    // @internal
+    protected readSkillCatalog(skills: SkillsConfig<TContext>): SkillCatalog;
     resume(channelId: string, responses: Array<InterruptResponse>, options?: {
         conversationId?: string;
         userId?: string;
@@ -54,6 +58,8 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
     }): Promise<void>;
     // @internal
     protected sessionIdFor(conversationId: string, userId: string): string;
+    // @internal
+    protected skillCatalogForTurn(skills: SkillsConfig<TContext>): SkillCatalog;
     stream(message: string, options?: StreamOptions<TContext>): Promise<AgentStreamResult>;
 }
 
@@ -78,6 +84,7 @@ export interface AgentConfig<TContext = DefaultToolContext> {
     name?: string;
     removalPolicy?: 'destroy' | 'retain';
     sessionScope?: 'shared' | 'user';
+    skills?: SkillsConfig<TContext>;
     streamingMode?: 'token' | 'block';
     // (undocumented)
     systemPrompt: string;
@@ -95,6 +102,7 @@ export const AgentErrors: {
     readonly InterruptRequired: "InterruptRequiredException";
     readonly ConversationNotFound: "ConversationNotFoundException";
     readonly InvalidUsage: "InvalidUsageException";
+    readonly InvalidSkill: "InvalidSkillException";
 };
 
 // @public (undocumented)
@@ -361,6 +369,84 @@ export const OllamaModels: {
         readonly apiKey: "ollama";
     };
 };
+
+// Warning: (ae-internal-missing-underscore) The name "ResolvedSkill" should be prefixed with an underscore because the declaration is marked as @internal
+//
+// @internal
+export interface ResolvedSkill {
+    // (undocumented)
+    readonly compatibility?: string;
+    // (undocumented)
+    readonly description: string;
+    readonly dir: string;
+    readonly displayDir: string;
+    readonly files: ReadonlyMap<string, number>;
+    // (undocumented)
+    readonly instructions: string;
+    // (undocumented)
+    readonly license?: string;
+    // (undocumented)
+    readonly metadata: Record<string, unknown>;
+    // (undocumented)
+    readonly name: string;
+}
+
+// Warning: (ae-internal-missing-underscore) The name "SkillCatalog" should be prefixed with an underscore because the declaration is marked as @internal
+//
+// @internal
+export interface SkillCatalog {
+    readonly skills: ReadonlyMap<string, ResolvedSkill>;
+    readonly skipped: readonly string[];
+}
+
+// @public
+export interface SkillsConfig<TContext = DefaultToolContext> {
+    scripts?: SkillScriptsConfig<TContext>;
+    select?: (context: TContext) => readonly string[];
+    source: string | readonly string[];
+}
+
+// @public
+export interface SkillScriptsConfig<TContext = DefaultToolContext> {
+    sandbox: SkillScriptsSandbox;
+    session?: (context: TContext) => string;
+}
+
+// @public
+export interface SkillScriptsSandbox {
+    asAgentTools(options: {
+        session: (context: unknown) => string | Promise<string>;
+    }): Record<'runCommand' | 'readFile' | 'writeFile' | 'editFile', SkillScriptsTool>;
+    attach(sessionId: string): Promise<SkillScriptsSession | null>;
+    isolation(): Promise<{
+        isolated: true;
+    } | {
+        isolated: false;
+        reason: string;
+    }>;
+    open(): Promise<SkillScriptsSession>;
+}
+
+// @public
+export interface SkillScriptsSession {
+    close(): Promise<void>;
+    readonly id: string;
+    writeFiles(files: {
+        path: string;
+        content: string | Uint8Array;
+    }[]): Promise<void>;
+}
+
+// @public
+export interface SkillScriptsTool {
+    description: string;
+    handler(args: {
+        input: unknown;
+        context: unknown;
+    }): Promise<unknown>;
+    parameters: z.ZodType;
+    untrustedOutput?: boolean;
+}
 
 // @public (undocumented)
 export interface StreamOptions<TContext = DefaultToolContext> {

@@ -88,7 +88,9 @@ so the mock decides once per process: the package loads, the platform is
 supported, `checkDependencies()` reports no errors, `initialize()` succeeds,
 and a probe command (`true`) exits 0. If any step fails, it runs commands
 unsandboxed and its warning names the step. It never falls back for a single
-command: once sandboxed, a failed wrap is an `OperationFailed`.
+command: once sandboxed, a failed wrap is an `OperationFailed`. `isolation()`
+exposes this decision, so a caller can refuse work it can't isolate; on AWS it
+is always isolated, and at synth it throws like the other runtime methods.
 
 The per-process policy denies network and writes. Each command widens it to its
 session: reads of the home directory are denied except the session's

@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { createHash, randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { getConfig, getSdkIdentifiers, installClientUserAgent } from '@aws-cdk-blocks/core';
 import type { ScopeParent } from '@aws-cdk-blocks/core';
 import type { FileBucket } from '@aws-cdk-blocks/bb-file-bucket';
@@ -12,9 +15,26 @@ import { S3Storage } from '@strands-agents/sdk/session/s3-storage';
 import type { S3StorageConfig } from '@strands-agents/sdk/session/s3-storage';
 import { AgentBase, errorCauseShape, type AgentTurnPayload } from './agent.js';
 import { AgentErrors, blocksAgentError } from './errors.js';
-import type { AgentConfig, DefaultToolContext } from './types.js';
+import type { AgentConfig, DefaultToolContext, SkillsConfig } from './types.js';
 import { BedrockModels } from './models.js';
 import { MAX_SESSION_ID_LENGTH } from './validation.js';
+import { loadSkillCatalog, SKILLS_ASSET_DIR } from './skills.js';
+import type { SkillCatalog } from './skills.js';
+
+/**
+ * The AgentCore asset folder: the folder of the bundled `main.js`, whose URL `moduleUrl` is
+ * (agentcore-bundle defines `import.meta.url` as it). Throws `AgentErrors.InvalidSkill` when the
+ * folder holds no `skills/` copy.
+ *
+ * @internal
+ */
+export function agentCoreAssetDir(moduleUrl: string | undefined): string {
+	const dir = typeof moduleUrl === 'string' && moduleUrl.startsWith('file:') ? dirname(fileURLToPath(moduleUrl)) : undefined;
+	if (!dir || !existsSync(join(dir, SKILLS_ASSET_DIR))) {
+		throw blocksAgentError(AgentErrors.InvalidSkill, "The agent's skills are not in its AgentCore asset. Deploy again so synth copies them in.");
+	}
+	return dir;
+}
 
 /**
  * AgentCore requires a `runtimeSessionId` of 33 to 256 characters. Conversation/channel ids
@@ -136,6 +156,17 @@ export class Agent<TContext = DefaultToolContext> extends AgentBase<TContext> {
 
 	constructor(scope: ScopeParent, id: string, config: AgentConfig<TContext>) {
 		super(scope, id, config, config.model?.deployed ?? BedrockModels.BALANCED, createDeployedSnapshotStorage);
+	}
+
+	/**
+	 * The deployed agent reads the copy of its skills that synth put in its AgentCore asset, next
+	 * to `main.js` (see AgentCoreRuntime). It runs at the first turn with skills, so the Lambda
+	 * that dispatches turns never reads it.
+	 *
+	 * @internal
+	 */
+	protected override readSkillCatalog(skills: SkillsConfig<TContext>): SkillCatalog {
+		return loadSkillCatalog([SKILLS_ASSET_DIR], agentCoreAssetDir(import.meta.url), { includeScripts: skills.scripts !== undefined });
 	}
 
 	/**

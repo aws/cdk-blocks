@@ -20,6 +20,7 @@ import { CodeSandbox as AwsSandbox } from './index.aws.js';
 import { CodeSandboxErrors as BrowserErrors, CodeSandbox as BrowserSandbox } from './index.browser.js';
 import { CodeSandboxErrors as CdkErrors } from './index.cdk.js';
 import { CodeSandboxErrors, CodeSandbox as MockSandbox } from './index.mock.js';
+import { getLocalSandbox } from './local-sandbox.js';
 import type { CodeSandboxSession } from './types.js';
 import { buildShellCommand, codeInterpreterIdConfigKey } from './validation.js';
 
@@ -96,6 +97,15 @@ function happyPath(task: { stdout?: string; stderr?: string; exitCode: number })
 const mockSandbox = () => new MockSandbox(new Scope('root'), uniqueId());
 
 afterEach(() => mock.restoreAll());
+
+test('isolation: AWS is always isolated; the mock matches what local dev can isolate', async () => {
+	const { sandbox } = awsSandbox(happyPath({ exitCode: 0 }));
+	assert.deepEqual(await sandbox.isolation(), { isolated: true });
+	const local = await getLocalSandbox();
+	const isolation = await mockSandbox().isolation();
+	assert.equal(isolation.isolated, local.sandboxed);
+	if (!isolation.isolated) assert.ok(isolation.reason.length > 0);
+});
 
 test('error constants are identical across mock / aws / cdk / browser', async () => {
 	const { CodeSandboxErrors: AwsErrors } = await import('./index.aws.js');

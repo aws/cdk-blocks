@@ -78,6 +78,7 @@ const channel = await agent.getChannel(conversationId, { userId }); // too late!
 | `toolContextSchema` | `z.ZodType` | — | Schema for per-call tool context. When set, `context` is required and typed. |
 | `inferenceOnly` | `boolean` | `false` | Keep no conversation history: the conversation and message tables are not created. See [Inference-Only](#inference-only-no-conversation-history). |
 | `sessionScope` | `'shared' \| 'user'` | `'user'` | How an `inferenceOnly` agent keys the session a `conversationId` selects: by the `userId` plus the id, with user-scoped channels (`'user'`), or by the id alone (`'shared'`, only safe when callers can't choose the `conversationId` or `channelId`; `resume()` is refused). Ignored with persistence. See [Authorization](#authorization). |
+| `skills` | `{ source, select? }` | — | [Agent Skills](https://agentskills.io) the model can load and read. See [Skills](#skills). |
 | `conversation` | `ConversationManagerConfig` | sliding window | How the agent trims message history. See [Conversation Management](#conversation-management). |
 | `streamingMode` | `'token' \| 'block'` | `'block'` | How text is published to the client. `'block'` buffers text and publishes when a full content block completes. `'token'` publishes every text delta as it arrives; use it for typewriter-style UIs. |
 | `maxLlmCalls` | `number \| false` | `20` | Max model invocations per turn before the turn is stopped; `false` disables. See [Limiting runaway cost](#limiting-runaway-cost). |
@@ -127,11 +128,13 @@ import { AgentErrors, isBlocksError } from 'aws-cdk-blocks';
 | `AgentErrors.BrowserNotSupported` | `BrowserNotSupportedException` | Agent instantiated in the browser (server-side only). |
 | `AgentErrors.ConversationNotFound` | `ConversationNotFoundException` | `stream()`/`resume()` with a `conversationId` the `userId` doesn't own (or that was never created). See [Authorization](#authorization). |
 | `AgentErrors.InvalidUsage` | `InvalidUsageException` | A call lacks the caller's `userId`, or its ids can't form a channel name. See the cases under this table. |
+| `AgentErrors.InvalidSkill` | `InvalidSkillException` | A skill breaks a rule of [Skills](#skills). Synth and the local constructor throw it, with the skill folder and the rule in the message. A turn whose `skills.select` returns a name that isn't one of the agent's skills fails with it, and `complete()` rejects with `StreamFailed`. |
 
 `InvalidModelConfig` cases:
 
 - The constructor throws when `maxLlmCalls` or `maxToolIterations` is not a positive integer or `false`, or when `sessionScope` is not `'shared'` or `'user'`.
 - The constructor of an `inferenceOnly` agent with `sessionScope: 'shared'` throws when a tool sets `needsApproval` or `interrupt`.
+- The constructor throws when `skills` has no `source`, an empty `source` list, a `select` that isn't a function, or an option other than `source` and `select`, and when an agent with `skills` has a tool named `skills` or `readSkillFile`.
 - `stream()` and `resume()` throw when the agent declares a `toolContextSchema` and `options.context` is missing or doesn't match it.
 - The turn fails when an `openai-api` model whose endpoint passed the health check has no `modelId`, or has neither an `apiKey` nor `OPENAI_API_KEY` (a [Bedrock Mantle](./MODELS.md#bedrock-via-mantle) endpoint needs neither).
 - The turn fails when `guardrail` is set on a model that passed the health check and whose provider is not `bedrock`.
@@ -551,6 +554,122 @@ tools: (tool) => ({
   }),
 })
 ```
+
+## Skills
+
+An [Agent Skill](https://agentskills.io) is a folder with a `SKILL.md` file: YAML frontmatter with a `name` and a `description`, then instructions in Markdown. Other files in the folder (references, templates, images) are read by the model when the instructions point to them. Point `skills.source` at a skill folder, or at a folder of skill folders, relative to the project root:
+
+```text
+skills/
+  pdf-forms/
+    SKILL.md
+    references/field-rules.md
+  csv-cleanup/
+    SKILL.md
+```
+
+```markdown
+---
+name: pdf-forms
+description: Fill in PDF forms. Use when the user asks to complete a form.
+---
+
+Read references/field-rules.md before you fill in a field.
+```
+
+```typescript
+const agent = new Agent(scope, 'assistant', {
+  systemPrompt: 'You help with paperwork.',
+  skills: { source: 'skills' },
+});
+```
+
+The system prompt lists each skill's name and description. The model loads a skill's instructions with the `skills` tool, and reads its other files with the `readSkillFile` tool, at `/skills/<name>/<file>`. Both tools only read: they serve the skill files and nothing else on the host. The [Strands Agents](https://strandsagents.com) `AgentSkills` plugin provides the prompt list and the `skills` tool.
+
+`source` also takes a list of paths. Each skill's `name` must match its folder name and be unique across the list.
+
+### Choosing a turn's skills
+
+`select` gets the turn's tool `context` (the one passed to `stream()` or `resume()`) and returns the names of the skills the turn may use. The prompt then lists only those, and the tools serve only those:
+
+```typescript
+const agent = new Agent(scope, 'assistant', {
+  systemPrompt: 'You help with paperwork.',
+  toolContextSchema: z.object({ plan: z.enum(['free', 'pro']) }),
+  skills: {
+    source: 'skills',
+    select: (context) => (context.plan === 'pro' ? ['pdf-forms', 'csv-cleanup'] : ['csv-cleanup']),
+  },
+});
+```
+
+A name that isn't one of the agent's skills fails the turn before the model is called (see [Errors](#errors)).
+
+### What is shipped
+
+`cdk synth` checks the skills and copies them into the AgentCore code asset; the deployed agent reads that copy. Locally, the constructor checks them, and every turn reads them from the project again, so an edit to a skill shows up on the next message.
+
+These files are left out, locally and on AWS, and the model can't read them: dotfiles and dot folders, a skill's top-level `scripts/` folder unless [`scripts`](#running-skill-scripts) is set, file names that contain `\`, and, in a folder of skills, any file or folder without a `SKILL.md`. Synth lists them in an info annotation, and the local server logs them at `info`.
+
+### Running skill scripts
+
+Without `scripts`, a skill's scripts can't be run, and the prompt tells the model so. Set `scripts.sandbox` to a [CodeSandbox](../bb-code-sandbox/README.md) and the model runs them in sandbox sessions:
+
+```typescript
+import { CodeSandbox } from '@aws-cdk-blocks/bb-code-sandbox';
+
+const skillSandbox = new CodeSandbox(scope, 'skill-sandbox', { sessionTimeoutMinutes: 15 });
+
+const agent = new Agent(scope, 'assistant', {
+  systemPrompt: 'You help with paperwork.',
+  skills: { source: 'skills', scripts: { sandbox: skillSandbox } },
+});
+```
+
+`scripts/` is then shipped and readable at `/skills/<name>/scripts/`. The agent adds the sandbox's `runCommand`, `readFile`, `writeFile` and `editFile` tools. When the model first uses one in a turn, the agent opens a session, or attaches to the conversation's session, and copies each activated skill's folder to `skills/<name>/` in it, relative to the session's home directory where commands start. A conversation keeps its session until the session's timeout; once it has ended, the next turn opens a new one and copies the skills again. A turn without a `conversationId` closes its session when it ends.
+
+To use a session of your own instead, for example one that holds the user's repository, return its id from `scripts.session`. The agent then adds no tools: it copies each skill the model activates into that session, and you add the sandbox tools for the same session:
+
+```typescript
+const sandboxTools = skillSandbox.asAgentTools<{ sandboxSessionId: string }>({
+  session: (context) => context.sandboxSessionId,
+});
+
+const agent = new Agent(scope, 'assistant', {
+  systemPrompt: 'You fix bugs in the repository.',
+  toolContextSchema: z.object({ sandboxSessionId: z.string() }),
+  skills: { source: 'skills', scripts: { sandbox: skillSandbox, session: (context) => context.sandboxSessionId } },
+  tools: (tool) => ({
+    runCommand: tool(sandboxTools.runCommand),
+    readFile: tool(sandboxTools.readFile),
+    writeFile: tool(sandboxTools.writeFile),
+    editFile: tool(sandboxTools.editFile),
+  }),
+});
+```
+
+The skills are copied relative to the session's home directory, not to the tools' `workingDirectory`.
+
+Locally, CodeSandbox isolates commands only with `@anthropic-ai/sandbox-runtime` (see [Isolating local commands](../bb-code-sandbox/README.md#isolating-local-commands)). Without it, a turn of an agent with `scripts` fails with `InvalidUsage`, and the message says why. Set `BLOCKS_ALLOW_UNSANDBOXED_SKILL_SCRIPTS=1` to run the scripts on your machine anyway, with your files, credentials and network. The deployed agent always runs them in isolated sessions.
+
+### Limits
+
+A skill that breaks one of these rules fails synth (and the local constructor) with `InvalidSkill`:
+
+| Rule | Limit |
+|------|-------|
+| `name` | Lowercase letters, digits and single hyphens, at most 64 characters, the same as the folder name |
+| `description` | Required, at most 1,024 characters |
+| `SKILL.md` | Starts with a `---` frontmatter block, at most 100 KB |
+| Files per skill | 100, `SKILL.md` included |
+| Size of a file | 5 MB |
+| Size of a skill | 20 MB |
+| Size of all an agent's skills | 50 MB |
+| Paths | Inside the project; no symbolic links |
+
+The tool names `skills` and `readSkillFile` are reserved on an agent with `skills`, and so are `runCommand`, `readFile`, `writeFile` and `editFile` when `scripts` is set without `session`: a tool of yours with one of these names fails the constructor with `InvalidModelConfig`.
+
+Files in a skill are instructions to the model. Ship only skills you wrote or reviewed.
 
 ## Headless Usage (No UI)
 

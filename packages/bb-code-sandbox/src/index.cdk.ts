@@ -27,6 +27,7 @@ export type {
 	ReadFileToolResult,
 	RunCommandToolResult,
 	SandboxFile,
+	SandboxIsolation,
 	WriteFileToolResult,
 } from './types.js';
 
@@ -96,6 +97,9 @@ export class CodeSandbox extends BuildingBlockScope {
 	}
 	withSession(..._args: unknown[]): never {
 		return synthGuard('CodeSandbox', 'withSession');
+	}
+	isolation(..._args: unknown[]): never {
+		return synthGuard('CodeSandbox', 'isolation');
 	}
 
 	/**

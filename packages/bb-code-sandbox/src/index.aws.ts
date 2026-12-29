@@ -26,6 +26,7 @@ import type {
 	ExecResult,
 	OpenSessionOptions,
 	SandboxFile,
+	SandboxIsolation,
 } from './types.js';
 import {
 	buildShellCommand,
@@ -55,6 +56,7 @@ export type {
 	ReadFileToolResult,
 	RunCommandToolResult,
 	SandboxFile,
+	SandboxIsolation,
 	WriteFileToolResult,
 } from './types.js';
 
@@ -299,6 +301,11 @@ export class CodeSandbox extends Scope {
 		} finally {
 			await session.close();
 		}
+	}
+
+	/** On AWS every session runs in an AgentCore Code Interpreter, so commands are always isolated. */
+	async isolation(): Promise<SandboxIsolation> {
+		return { isolated: true };
 	}
 
 	asAgentTools<TContext = Record<string, any>>(
