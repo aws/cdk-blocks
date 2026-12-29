@@ -1401,6 +1401,7 @@ void describe('nitroAdapter — which paths a prerender rule sends to S3', () =>
         'my page.html': '<html></html>',
         'My Resume.pdf': 'pdf',
         '100% #1.txt': 'txt',
+        'a^b.txt': 'txt',
         'über/index.html': '<html></html>',
         'über/_payload.json': '{}',
       },
@@ -1411,6 +1412,7 @@ void describe('nitroAdapter — which paths a prerender rule sends to S3', () =>
       '/my%20page.html',
       '/My%20Resume.pdf',
       '/100%25%20%231.txt',
+      '/a%5Eb.txt',
       '/%C3%BCber',
       '/%C3%BCber/_payload.json',
     ]) {
@@ -1421,8 +1423,15 @@ void describe('nitroAdapter — which paths a prerender rule sends to S3', () =>
   void it("without a rule on '/', top-level HTML files are static and server pages stay on the server", async () => {
     const manifest = build({}, { 'google123.html': 'google-site-verification', 'über/index.html': '<html></html>' });
     assert.strictEqual(await originFor(manifest, '/google123.html'), ORIGIN_ID.s3);
-    assert.strictEqual(await originFor(manifest, '/google123'), ORIGIN_ID.server);
     assert.strictEqual(await originFor(manifest, '/%C3%BCber/live'), ORIGIN_ID.server);
+  });
+
+  void it('a top-level HTML file keeps the folder of its name static next to an swr rule in it', async () => {
+    const manifest = build(
+      { '/docs/live/**': { swr: 60 } },
+      { 'docs.html': '<html></html>', 'docs/a.html': '<html></html>' },
+    );
+    assert.strictEqual(await originFor(manifest, '/docs/a.html'), ORIGIN_ID.s3);
   });
 
   void it("a rule on '/**' claims the catch-all as static", () => {

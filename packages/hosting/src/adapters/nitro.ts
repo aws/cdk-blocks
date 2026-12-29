@@ -1621,7 +1621,7 @@ const buildRoutes = (
   const encodeNames = routeRules['/']?.prerender === true;
   const addRoute = (route: RouteBehavior): void => {
     const pattern = encodeNames
-      ? route.pattern.replace(/[^\x21-\x7e]+|["#<>?`{}]|%(?![\da-f]{2})/gi, encodeURIComponent)
+      ? route.pattern.replace(/[^\x21-\x7e]+|["#<>?^`{}]|%(?![\da-f]{2})/gi, encodeURIComponent)
       : route.pattern;
     if (seenPatterns.has(pattern)) return;
     routes.push({ ...route, pattern });
@@ -1706,11 +1706,7 @@ const buildRoutes = (
     for (const htmlFile of walkHtmlFiles(publicDir)) {
       const rel = path.relative(publicDir, htmlFile).replace(/\\/g, '/');
       const urlPath = htmlFileToUrlPath(rel);
-      // A top-level file has its own row above. Its extensionless URL resolves
-      // to `<name>/index.html`, which this file isn't, so S3 can't answer it.
-      // Under an ISR/SWR rule, `/<name>/*` is the only row for the HTML files
-      // in the folder of that name.
-      if (!rel.includes('/') && !isUnderIsr(urlPath)) continue;
+      if (urlPath === '/') continue;
       // Inside an ISR/SWR subtree, a page an explicit `prerender: true` rule
       // freezes keeps its own rows (`exact`), so it's still served frozen from
       // S3 and isn't merged into a server wildcard. Pages prerendered only
