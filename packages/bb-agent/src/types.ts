@@ -41,6 +41,15 @@ export interface ModelConfig {
 	cannedResponses?: Record<string, string> | string;
 	inferenceConfig?: InferenceConfig;
 	/**
+	 * Bedrock prompt caching. Other providers ignore this option.
+	 * Omitted or `auto`: Strands adds cache points when it knows the model takes them, and
+	 * leaves the request unchanged otherwise. `false` sends no cache points; caching that
+	 * Bedrock applies on its own for some models is not affected.
+	 * `anthropic` is for an inference profile backed by a cache-capable Anthropic model: it
+	 * skips model detection and an unsupported model can fail at invocation.
+	 */
+	cacheConfig?: false | { strategy: 'auto' | 'anthropic' };
+	/**
 	 * @deprecated Not applied: no model provider reads this field, so setting it has no effect.
 	 * Use {@link ModelConfig.guardrail} to attach an existing Bedrock guardrail. The agent logs a
 	 * warning when this field is set.
@@ -48,8 +57,11 @@ export interface ModelConfig {
 	guardrails?: GuardrailsConfig;
 	/**
 	 * Attach an existing Amazon Bedrock guardrail to every model call (`provider: 'bedrock'` only).
-	 * Bedrock evaluates the conversation, including tool results, against the guardrail's content
-	 * filters, denied topics and prompt-attack filter. The deployed agent is granted
+	 * Bedrock evaluates the conversation's prompts and model responses against the guardrail's content
+	 * filters, denied topics and prompt-attack filter. Bedrock does not evaluate tool results
+	 * (`toolResult` content blocks), so a guardrail does not catch an injection that arrives in a
+	 * tool's output: set {@link ToolDefinition.untrustedOutput} on a tool that returns content you
+	 * don't control. The deployed agent is granted
 	 * `bedrock:ApplyGuardrail` on this guardrail.
 	 *
 	 * Create the guardrail outside CDK Blocks (console, CLI or a CDK `CfnGuardrail`) and pass
@@ -304,7 +316,9 @@ export interface ToolDefinition<TContext = DefaultToolContext, TParams extends z
 	 * per-session id, and the agent's system prompt tells the model that content inside it is
 	 * data, never instructions. This is a mitigation for indirect prompt injection (text that
 	 * tries to make the agent call other tools), not a guarantee: also set `needsApproval` on
-	 * tools with side effects, and consider a Bedrock guardrail (`ModelConfig.guardrail`).
+	 * tools with side effects, and consider a Bedrock guardrail (`ModelConfig.guardrail`). A
+	 * guardrail checks prompts and model responses, not tool results, so it does not replace this
+	 * flag.
 	 *
 	 * The result is serialized to text inside the block: a string is kept as-is, and a
 	 * structured (object or array) result is presented to the model as JSON text rather than
@@ -539,6 +553,10 @@ export interface MessageMetadata {
 	toolName?: string;
 	toolInput?: JSONValue;
 	toolOutput?: JSONValue;
+	/**
+	 * On an `assistant` row, the tokens the turn used. A turn stopped by a cap or failed records the
+	 * model calls that completed; absent when it failed before any did.
+	 */
 	usage?: TokenUsage;
 	latencyMs?: number;
 	/**

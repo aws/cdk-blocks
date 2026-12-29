@@ -196,10 +196,13 @@ import { FileBucketErrors, isBlocksError } from 'aws-cdk-blocks';
 | None; match it with `isBlocksError(e, 'ValidationFailed')` | `ValidationFailed` | Any method: a key or `scan()` prefix breaks the [key rules](#object-keys). The URL and handle methods: `expiresIn` is out of range, or `attachment` is invalid. `put()`, `putUrl()`, `createUploadHandle()`: the content type or size is malformed or one the bucket does not accept. |
 | `FileBucketErrors.VersionNotFound` | `NoSuchVersion` | Thrown by `restoreVersion()` when the target `versionId` cannot be resolved. |
 | `FileBucketErrors.PresignedUploadUnsupported` | `PresignedUploadUnsupported` | Thrown by `putUrl()` and `createUploadHandle()` on a bucket with `objectLock` — see [Object Lock](./PRODUCTION.md#object-lock). |
+| `FileBucketErrors.BatchIncomplete` | `BatchIncompleteException` | `deleteBatch()` received per-object deletion errors from S3. The message gives the failed count, chunk size, zero-based start index in `paths`, and completed chunk count. AWS runtime only. |
 | `FileBucketErrors.FileNotFound` | `NoSuchKey` | No FileBucket method throws it: `get()` returns `null` for a missing file. It is the error code of the HTTP 404 that a presigned download URL returns for a missing or deleted file, on AWS and locally. |
 | `FileBucketErrors.FileTooLarge` | `EntityTooLarge` | No FileBucket method throws it: an upload over `maxUploadBytes` throws `ValidationFailed`. |
 
 `ValidationFailed` is an `ApiError` with status `400`, so an API method that lets it propagate answers the client with HTTP 400. Its message is fixed text and never includes the key or other input.
+
+When `deleteBatch()` throws `BatchIncomplete`, earlier chunks completed and later chunks were left unattempted. Use the start index and chunk size to identify the affected slice of `paths`. Check that slice before retrying, since S3 may already have deleted some of its objects.
 
 ## Object keys
 
@@ -259,6 +262,7 @@ await slot.upload(file);
 - The content type is signed, stored and returned in canonical form: each parameter as `; name=value`, with one space after `;` and none around `=` (`text/plain;charset=utf-8` becomes `text/plain; charset=utf-8`). A quoted parameter value is written without quotes when its content is a token (`charset="utf-8"` becomes `charset=utf-8`), and otherwise stays quoted with only `"` and `\` escaped (`name="a b"` is unchanged). An upload to a `putUrl()` URL must send that canonical value; `createUploadHandle().upload()` and the native clients send it for you.
 - An upload to a URL or handle signed with `contentLength` must send exactly that many bytes with a `Content-Length` header. Browsers and `fetch` set it from the body. With the native Kotlin client, pass the same `contentLength` to `uploadFrom(source, contentLength)`: without it the stream is sent with no `Content-Length` and the upload is rejected. The native Swift `uploadFrom(fileURL:)` sends the file's size, so the file must be exactly `contentLength` bytes.
 - The checks run in the API method, before a URL is signed, identically in local dev and on AWS — including for a bucket wrapped with `FileBucket.fromExisting`. The local dev server also rejects an upload whose `Content-Type` or size differs from the signed values with `403`, as S3 does.
+- The constraints apply to new uploads only. `restoreVersion()` can restore a stored version whose content type or size no longer fits the bucket's current constraints, in local dev and on AWS alike.
 
 ## Serving user uploads
 

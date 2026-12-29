@@ -1,10 +1,12 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { test, describe, afterEach } from 'node:test';
+import { test, describe, afterEach, type TestContext } from 'node:test';
 import assert from 'node:assert';
 import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { createHash } from 'node:crypto';
+import { BedrockModel, type ModelStreamEvent } from '@strands-agents/sdk';
 import { Scope, getSdkIdentifiers, isBlocksError } from '@aws-cdk-blocks/core';
 import { Agent, AgentErrors, InterruptError, BedrockModels, OllamaModels } from './index.mock.js';
 import { createChat, realtimeTransport } from './index.chat.js';
@@ -17,6 +19,9 @@ import { CannedProvider } from './providers/canned.js';
 import { AgentBase, type AgentTurnPayload } from './agent.js';
 import { checkModelHealth } from './model-factory.js';
 import { _setMantleResolverForTest } from './mantle.js';
+import type { Message as StrandsMessage, StreamOptions as StrandsStreamOptions } from '@strands-agents/sdk';
+import type { AgentConfig } from './types.js';
+import { BedrockClient, GetInferenceProfileCommand } from '@aws-sdk/client-bedrock';
 import { z } from 'zod';
 import { createStrandsModel } from './model-factory.js';
 
@@ -2712,6 +2717,143 @@ describe('runaway protection caps', () => {
 	});
 });
 
+// ── token usage of a turn that doesn't finish ────────────────────────────────
+
+describe('token usage of a turn that does not finish', () => {
+	/**
+	 * Make the canned model report tokens: call n asks for the `getStatus` tool and reports 100n
+	 * input and n output tokens. Call `failOn` throws instead, and call `answerOn` ends the turn.
+	 */
+	function meterModel(t: TestContext, { failOn, answerOn, answer = ['All good.'] }: { failOn?: number; answerOn?: number; answer?: string[] } = {}): void {
+		let call = 0;
+		t.mock.method(CannedProvider.prototype, 'stream', async function* (): AsyncIterable<ModelStreamEvent> {
+			const n = ++call;
+			if (n === failOn) throw new Error('simulated model failure');
+			yield { type: 'modelMessageStartEvent', role: 'assistant' };
+			if (n === answerOn) {
+				yield { type: 'modelContentBlockStartEvent' };
+				for (const text of answer) yield { type: 'modelContentBlockDeltaEvent', delta: { type: 'textDelta', text } };
+			} else {
+				yield { type: 'modelContentBlockStartEvent', start: { type: 'toolUseStart', name: 'getStatus', toolUseId: `metered-${n}` } };
+				yield { type: 'modelContentBlockDeltaEvent', delta: { type: 'toolUseInputDelta', input: '{}' } };
+			}
+			yield { type: 'modelContentBlockStopEvent' };
+			yield { type: 'modelMessageStopEvent', stopReason: n === answerOn ? 'endTurn' : 'toolUse' };
+			yield { type: 'modelMetadataEvent', usage: { inputTokens: 100 * n, outputTokens: n, totalTokens: 101 * n } };
+		});
+	}
+
+	function meteredAgent(scopeId: string, maxLlmCalls?: number) {
+		return new Agent(new Scope(scopeId), 'usage', {
+			systemPrompt: 'test',
+			// Publish each delta on its own: a long answer in one chunk is over the Realtime message limit.
+			streamingMode: 'token',
+			maxLlmCalls,
+			model: { local: { provider: 'canned' } },
+			tools: (tool) => ({ getStatus: tool({ description: 'status', parameters: z.object({}), handler: async () => ({ ok: true }) }) }),
+		});
+	}
+
+	/** Run one turn that ends in an error and return its assistant rows. */
+	async function failedTurnRows(agent: Agent, beforeTurn?: () => void) {
+		const conversationId = await agent.createConversationId('test-user');
+		beforeTurn?.();
+		const result = await agent.stream('hello', { conversationId, userId: 'test-user' });
+		await assert.rejects(() => result.complete());
+		const history = await agent.getConversation(conversationId, { userId: 'test-user' });
+		return history.filter((m) => m.role === 'assistant');
+	}
+
+	async function failedTurnMetadata(agent: Agent, beforeTurn?: () => void) {
+		return (await failedTurnRows(agent, beforeTurn)).map((m) => m.metadata);
+	}
+
+	/** Make the first save of an assistant row reject, after writing the row when `written`. */
+	function rejectFinalSave(t: TestContext, agent: Agent, written: boolean): void {
+		const store = (agent as any).messages;
+		const put = store.put.bind(store);
+		let rejected = false;
+		t.mock.method(store, 'put', async (key: unknown, row: { role: string }) => {
+			if (row.role !== 'assistant' || rejected) return put(key, row);
+			rejected = true;
+			if (written) await put(key, row);
+			throw new Error('simulated storage timeout');
+		});
+	}
+
+	test('a turn stopped by a cap keeps the usage of its model calls', async (t) => {
+		meterModel(t);
+		const rows = await failedTurnMetadata(meteredAgent('test-usage-cap', 2));
+
+		assert.strictEqual(rows.length, 1);
+		assert.match(rows[0].error ?? '', /maxLlmCalls \(2\)/);
+		assert.deepStrictEqual(rows[0].usage, { inputTokens: 300, outputTokens: 3, totalTokens: 303 });
+	});
+
+	test('a failed turn keeps the usage of the model calls that completed', async (t) => {
+		meterModel(t, { failOn: 3 });
+		const rows = await failedTurnMetadata(meteredAgent('test-usage-failed'));
+
+		assert.deepStrictEqual(rows, [{ error: 'Internal error', usage: { inputTokens: 300, outputTokens: 3, totalTokens: 303 } }]);
+	});
+
+	test('a turn that failed before a model call completed has no usage', async (t) => {
+		meterModel(t, { failOn: 1 });
+		const rows = await failedTurnMetadata(meteredAgent('test-usage-none'));
+
+		assert.deepStrictEqual(rows, [{ error: 'Internal error' }]);
+	});
+
+	test('a failure after the finished row was saved does not record the usage twice', async (t) => {
+		meterModel(t, { answerOn: 2 });
+		const agent = meteredAgent('test-usage-once');
+		// The turn touches the conversation record right after it saves its finished row.
+		const rows = await failedTurnMetadata(agent, () => {
+			t.mock.method((agent as any).conversations, 'put', async () => { throw new Error('simulated storage failure'); });
+		});
+
+		assert.strictEqual(rows.length, 2, 'the finished row, then the error row');
+		assert.deepStrictEqual(rows[0].usage, { inputTokens: 300, outputTokens: 3, totalTokens: 303 });
+		assert.deepStrictEqual(rows[1], { error: 'Internal error' });
+	});
+
+	for (const written of [true, false]) {
+		const outcome = written ? 'was written' : 'was not written';
+
+		test(`a finished row whose save rejected but ${outcome} leaves one row with the usage and the answer`, async (t) => {
+			meterModel(t, { answerOn: 2 });
+			const agent = meteredAgent(`test-usage-reject-finished-${written}`);
+			const rows = await failedTurnRows(agent, () => rejectFinalSave(t, agent, written));
+
+			assert.strictEqual(rows.length, 1);
+			assert.strictEqual(rows[0].content, 'All good.');
+			assert.strictEqual(rows[0].metadata.error, 'Internal error');
+			assert.strictEqual(typeof rows[0].metadata.latencyMs, 'number');
+			assert.deepStrictEqual(rows[0].metadata.usage, { inputTokens: 300, outputTokens: 3, totalTokens: 303 });
+		});
+
+		test(`a cap row whose save rejected but ${outcome} leaves one row with the usage`, async (t) => {
+			meterModel(t);
+			const agent = meteredAgent(`test-usage-reject-cap-${written}`, 2);
+			const rows = await failedTurnRows(agent, () => rejectFinalSave(t, agent, written));
+
+			assert.strictEqual(rows.length, 1);
+			assert.strictEqual(rows[0].metadata.error, 'Internal error');
+			assert.deepStrictEqual(rows[0].metadata.usage, { inputTokens: 300, outputTokens: 3, totalTokens: 303 });
+		});
+	}
+
+	test('an answer too large to save still leaves an error row with the usage', async (t) => {
+		meterModel(t, { answerOn: 2, answer: Array.from({ length: 410 }, () => 'x'.repeat(1024)) });
+		const rows = await failedTurnRows(meteredAgent('test-usage-too-large'));
+
+		assert.strictEqual(rows.length, 1);
+		assert.strictEqual(rows[0].content, '');
+		assert.match(rows[0].metadata.error ?? '', /400 KB/);
+		assert.deepStrictEqual(rows[0].metadata.usage, { inputTokens: 300, outputTokens: 3, totalTokens: 303 });
+	});
+});
+
 // ── tool-call chunks for approval-gated tools ────────────────────────────────
 
 /**
@@ -3193,6 +3335,20 @@ describe('model-factory', () => {
 		// This will create an OpenAIModel — we just verify it doesn't throw
 		const model = await createStrandsModel({ provider: 'openai-api', modelId: 'gpt-4', apiKey: resolver });
 		assert.ok(model);
+	});
+
+	test('Bedrock prompt caching defaults to auto, turns off with false, and keeps an explicit strategy', async () => {
+		const cases: [ModelConfig, { strategy: 'auto' | 'anthropic' } | undefined][] = [
+			[BedrockModels.BALANCED, { strategy: 'auto' }],
+			[{ provider: 'bedrock', modelId: 'amazon.nova-pro-v1:0' }, { strategy: 'auto' }],
+			[{ ...BedrockModels.BALANCED, cacheConfig: false }, undefined],
+			[{ ...BedrockModels.BALANCED, cacheConfig: { strategy: 'anthropic' } }, { strategy: 'anthropic' }],
+		];
+		for (const [config, expected] of cases) {
+			const model = await createStrandsModel(config);
+			assert.ok(model instanceof BedrockModel);
+			assert.deepStrictEqual(model.getConfig().cacheConfig, expected, JSON.stringify(config));
+		}
 	});
 
 	test('passes ModelConfig.guardrail to the Bedrock model', async () => {
@@ -4775,6 +4931,204 @@ describe('checkModelHealth', () => {
 	});
 });
 
+describe('remembering a passed Bedrock model check', () => {
+	const A: ModelConfig = { provider: 'bedrock', modelId: 'us.model-a' };
+	const B: ModelConfig = { provider: 'bedrock', modelId: 'us.model-b' };
+	const originalRegion = process.env.AWS_REGION;
+	afterEach(() => {
+		if (originalRegion === undefined) delete process.env.AWS_REGION;
+		else process.env.AWS_REGION = originalRegion;
+	});
+
+	function fakeBedrock(t: TestContext) {
+		process.env.AWS_REGION = 'us-east-1';
+		/** `region/modelId` of every check. */
+		const checks: string[] = [];
+		/** Model ids whose check fails, as it does when Bedrock throttles it or the model is gone. */
+		const failingChecks = new Set<string | undefined>();
+		/** What invoking a model id fails with. */
+		const failingStreams = new Map<string | undefined, Error>();
+		/** Model id of every invocation. */
+		const invoked: (string | undefined)[] = [];
+		t.mock.method(BedrockClient.prototype, 'send', async function (this: BedrockClient, command: unknown) {
+			if (!(command instanceof GetInferenceProfileCommand)) throw new Error('not a foundation model');
+			const modelId = command.input.inferenceProfileIdentifier;
+			checks.push(`${await this.config.region()}/${modelId}`);
+			if (failingChecks.has(modelId)) throw new Error('Too many requests');
+			return { inferenceProfileName: modelId };
+		});
+		t.mock.method(BedrockModel.prototype, 'stream', async function* (this: BedrockModel, messages: StrandsMessage[], options?: StrandsStreamOptions) {
+			const { modelId } = this.getConfig();
+			invoked.push(modelId);
+			const failure = failingStreams.get(modelId);
+			if (failure) throw failure;
+			// An agent with a tool calls it once per turn, then answers.
+			const toolName = options?.toolSpecs?.[0]?.name;
+			if (toolName && !messages.at(-1)?.content.some((block) => block.type === 'toolResultBlock')) {
+				yield { type: 'modelMessageStartEvent', role: 'assistant' };
+				yield { type: 'modelContentBlockStartEvent', start: { type: 'toolUseStart', name: toolName, toolUseId: `t${invoked.length}` } };
+				yield { type: 'modelContentBlockDeltaEvent', delta: { type: 'toolUseInputDelta', input: '{}' } };
+				yield { type: 'modelContentBlockStopEvent' };
+				yield { type: 'modelMessageStopEvent', stopReason: 'toolUse' };
+				return;
+			}
+			yield { type: 'modelMessageStartEvent', role: 'assistant' };
+			yield { type: 'modelContentBlockStartEvent' };
+			yield { type: 'modelContentBlockDeltaEvent', delta: { type: 'textDelta', text: 'ok' } };
+			yield { type: 'modelContentBlockStopEvent' };
+			yield { type: 'modelMessageStopEvent', stopReason: 'endTurn' };
+		});
+		return { checks, failingChecks, failingStreams, invoked };
+	}
+
+	// AgentBase directly: the mock Agent appends a canned fallback, so it never has a single model.
+	function agentWith(id: string, model: ModelConfig | ModelConfig[], config: Partial<AgentConfig> = {}) {
+		return new AgentBase(new Scope('test-model-check'), id, { systemPrompt: 'test', inferenceOnly: true, ...config }, model, (bucket) => new FileBucketSnapshotStorage(bucket));
+	}
+	/** An error as the AWS SDK throws it. */
+	function awsError(name: string, httpStatusCode: number, message: string) {
+		return Object.assign(new Error(message), { name, $metadata: { httpStatusCode } });
+	}
+	const endOfLife = awsError('ResourceNotFoundException', 404, 'This model version has reached the end of its life.');
+	const unresolved = awsError('ResourceNotFoundException', 404, 'Could not resolve the foundation model from the provided model identifier.');
+	async function turn(agent: AgentBase) {
+		const result = await agent.stream('hello', { userId: 'test-user' });
+		return (await result.complete()).text;
+	}
+
+	test('a single model is checked once, so a throttled check no longer fails a later turn', async (t) => {
+		const { checks, failingChecks } = fakeBedrock(t);
+		const agent = agentWith('single', A);
+		assert.strictEqual(await turn(agent), 'ok');
+		failingChecks.add(A.modelId);
+		assert.strictEqual(await turn(agent), 'ok');
+		assert.strictEqual(await turn(agent), 'ok');
+		assert.deepStrictEqual(checks, ['us-east-1/us.model-a']);
+	});
+
+	test('a failed check is not remembered', async (t) => {
+		const { checks, failingChecks } = fakeBedrock(t);
+		const agent = agentWith('failed', A);
+		failingChecks.add(A.modelId);
+		await assert.rejects(() => turn(agent), (err: unknown) => isBlocksError(err, AgentErrors.ModelUnavailable));
+		failingChecks.clear();
+		assert.strictEqual(await turn(agent), 'ok');
+		assert.strictEqual(checks.length, 2);
+	});
+
+	for (const [i, gone] of [endOfLife, unresolved].entries()) {
+		test(`a model withdrawn after its check fails that same turn as a failed check does: ${gone.message}`, async (t) => {
+			const { checks, failingChecks, failingStreams } = fakeBedrock(t);
+			const loggedCauses: unknown[] = [];
+			const logger = { info: () => {}, warn: () => {}, debug: () => {}, error: (_message: string, data?: Record<string, unknown>) => loggedCauses.push(data?.cause) } as unknown as ChildLogger;
+			const agent = agentWith(`withdrawn-${i}`, A, { logger });
+			await turn(agent);
+			failingChecks.add(A.modelId);
+			failingStreams.set(A.modelId, gone);
+			const withdrawn = await turn(agent).catch((err: Error) => err);
+			const failedCheck = await turn(agent).catch((err: Error) => err);
+			assert.ok(isBlocksError(withdrawn, AgentErrors.ModelUnavailable));
+			assert.ok(isBlocksError(failedCheck, AgentErrors.ModelUnavailable));
+			assert.strictEqual(withdrawn.message, failedCheck.message);
+			assert.deepStrictEqual(loggedCauses, [gone.message, undefined]);
+			assert.strictEqual(checks.length, 3);
+		});
+	}
+
+	test('a model reported gone while its check still passes fails with the same error whether the check ran or was skipped', async (t) => {
+		const { checks, failingStreams } = fakeBedrock(t);
+		const agent = agentWith('gone-but-listed', A);
+		await turn(agent);
+		failingStreams.set(A.modelId, endOfLife);
+		const skipped = await turn(agent).catch((err: Error) => err);
+		const checked = await turn(agent).catch((err: Error) => err);
+		assert.ok(isBlocksError(skipped, AgentErrors.StreamFailed));
+		assert.ok(isBlocksError(checked, AgentErrors.StreamFailed));
+		assert.strictEqual(skipped.message, checked.message);
+		assert.strictEqual(checks.length, 3, 'the skipped check ran after the failure');
+	});
+
+	test('a turn that skipped the check does not undo the reset of a turn that failed meanwhile', async (t) => {
+		const { checks, failingStreams } = fakeBedrock(t);
+		const agent = agentWith('interleaved', A);
+		await turn(agent);
+
+		// Hold the next turn after it decided to skip the check and before it builds its Strands agent.
+		const internals = agent as unknown as { createStrandsAgent: (...args: unknown[]) => Promise<unknown> };
+		const createStrandsAgent = internals.createStrandsAgent.bind(agent);
+		let release!: () => void;
+		const released = new Promise<void>((resolve) => { release = resolve; });
+		let skipping!: ReturnType<typeof turn>;
+		await new Promise<void>((held) => {
+			internals.createStrandsAgent = async (...args) => {
+				internals.createStrandsAgent = createStrandsAgent;
+				held();
+				await released;
+				return createStrandsAgent(...args);
+			};
+			skipping = turn(agent);
+		});
+
+		failingStreams.set(A.modelId, new Error('model call failed'));
+		await assert.rejects(() => turn(agent), (err: unknown) => isBlocksError(err, AgentErrors.StreamFailed));
+		failingStreams.clear();
+		release();
+		assert.strictEqual(await skipping, 'ok');
+		assert.strictEqual(checks.length, 1, 'no turn ran the check again so far');
+
+		assert.strictEqual(await turn(agent), 'ok');
+		assert.strictEqual(checks.length, 2, 'the turn after the failure checks again');
+	});
+
+	const tools: AgentConfig['tools'] = (tool) => ({
+		lookup: tool({ description: 'fails', parameters: z.object({}), handler: async () => { throw endOfLife; } }),
+	});
+	const unrelated: { name: string; failure?: Error; config?: Partial<AgentConfig> }[] = [
+		{ name: 'a throttled model call', failure: awsError('ThrottlingException', 429, 'Too many requests, please wait before trying again.') },
+		{ name: 'an access denial', failure: awsError('AccessDeniedException', 403, "You don't have access to the model with the specified model ID.") },
+		{ name: 'lost access to a legacy model', failure: awsError('ResourceNotFoundException', 404, 'Access denied. This Model is marked by provider as Legacy.') },
+		{ name: 'a model identifier the account may not use', failure: awsError('ValidationException', 400, 'The provided model identifier is invalid.') },
+		{ name: 'a timeout', failure: awsError('ModelTimeoutException', 408, 'The request took too long to process.') },
+		{ name: 'a tool error', config: { tools } },
+		{ name: 'a turn cancelled by its cap', config: { tools, maxLlmCalls: 1 } },
+	];
+	for (const [i, { name, failure, config }] of unrelated.entries()) {
+		test(`${name} gives the same result whether the check ran or was skipped`, async (t) => {
+			const { checks, failingChecks, failingStreams } = fakeBedrock(t);
+			const outcome = (agent: AgentBase) => turn(agent).catch((err: Error) => ({ name: err.name, message: err.message }));
+			const checked = agentWith(`checked-${i}`, A, config);
+			const skipped = agentWith(`skipped-${i}`, A, config);
+			await outcome(skipped);
+			if (failure) failingStreams.set(A.modelId, failure);
+			const expected = await outcome(checked);
+			failingChecks.add(A.modelId);
+			assert.deepStrictEqual(await outcome(skipped), expected);
+			assert.strictEqual(checks.length, 2, 'the skipped check did not run again');
+		});
+	}
+
+	test('a fallback list is checked every turn and falls back at once', async (t) => {
+		const { checks, failingChecks, failingStreams, invoked } = fakeBedrock(t);
+		const agent = agentWith('list', [A, B]);
+		await turn(agent);
+		await turn(agent);
+		failingChecks.add(A.modelId);
+		failingStreams.set(A.modelId, endOfLife);
+		assert.strictEqual(await turn(agent), 'ok');
+		assert.deepStrictEqual(checks, ['us-east-1/us.model-a', 'us-east-1/us.model-a', 'us-east-1/us.model-a', 'us-east-1/us.model-b']);
+		assert.deepStrictEqual(invoked, ['us.model-a', 'us.model-a', 'us.model-b']);
+	});
+
+	test('agents with a different model or region do not share a result', async (t) => {
+		const { checks } = fakeBedrock(t);
+		await turn(agentWith('agent-a', A));
+		await turn(agentWith('agent-b', B));
+		process.env.AWS_REGION = 'eu-west-1';
+		await turn(agentWith('agent-a-eu', A));
+		assert.deepStrictEqual(checks, ['us-east-1/us.model-a', 'us-east-1/us.model-b', 'eu-west-1/us.model-a']);
+	});
+});
+
 // ── Model Presets ─────────────────────────────────────────────────────────────
 
 describe('default model', () => {
@@ -4786,11 +5140,6 @@ describe('default model', () => {
 });
 
 describe('BedrockModels presets', () => {
-	test('BALANCED resolves to a bedrock provider', async () => {
-		assert.strictEqual(BedrockModels.BALANCED.provider, 'bedrock');
-		assert.ok(BedrockModels.BALANCED.modelId);
-	});
-
 	test('all presets have provider bedrock and a modelId', () => {
 		for (const [name, config] of Object.entries(BedrockModels)) {
 			assert.strictEqual(config.provider, 'bedrock', `${name} should have provider bedrock`);
@@ -4817,7 +5166,7 @@ describe('OllamaModels presets', () => {
 // drives the mock/local path, so this covers agent.aws.ts by spying the S3Storage ctor.
 
 import { Agent as DeployedAgent } from './index.aws.js';
-import { createDeployedSnapshotStorage, Agent as AwsAgent } from './agent.aws.js';
+import { createDeployedSnapshotStorage, toRuntimeSessionId, Agent as AwsAgent } from './agent.aws.js';
 import { backendLoader, ConfigNotReadyError, handleInvocation, requestSchema } from './agentcore-invocation.js';
 import { errorCauseShape } from './agent.js';
 import { SessionManager } from '@strands-agents/sdk';
@@ -6692,6 +7041,24 @@ describe('invokeTurn error redaction', () => {
 		} finally {
 			rmSync(filePath, { force: true });
 		}
+	});
+});
+
+// ── AgentCore runtimeSessionId range ───────────────────────────────────────
+
+describe('AgentCore: every session id is mapped into the 33 to 256 character range', () => {
+	// Regression (#1271): ids of 33 characters or more passed through unchanged, so an id over
+	// 256 characters reached InvokeAgentRuntime and was rejected with a ValidationException.
+	const hashed = (id: string) => createHash('sha256').update(id).digest('hex');
+	test('an id of 33 to 256 characters passes through unchanged', () => {
+		for (const length of [33, 36, 256]) assert.strictEqual(toRuntimeSessionId('a'.repeat(length)), 'a'.repeat(length));
+	});
+	test('an id outside that range becomes its SHA-256 hex, stable per input', () => {
+		for (const length of [1, 32, 257, 2000]) {
+			const id = 'a'.repeat(length);
+			assert.strictEqual(toRuntimeSessionId(id), hashed(id));
+		}
+		assert.notStrictEqual(toRuntimeSessionId('a'.repeat(257)), toRuntimeSessionId('a'.repeat(258)));
 	});
 });
 

@@ -39,6 +39,7 @@ import {
 	VALUE_ATTRIBUTE,
 } from './ttl.js';
 import type { Expiry, ReadValidationMode, TableOptions } from './types.js';
+import { validateIndexNames } from './validation.js';
 
 /** A stored item: one DynamoDB attribute per top-level field, plus the block's `_bkv_` attributes. */
 export type Item = Record<string, unknown>;
@@ -179,14 +180,22 @@ function keyType(model: KeyModel, field: string): 'S' | 'N' {
 
 /**
  * Build the key model from the constructor options. `storeId` is the `fullId`
- * of the store; when given, the cursors of the store are tagged with it.
+ * of the store; the cursors of the store are tagged with it, and an invalid
+ * index name error names it.
+ *
+ * Every entry (local, AWS and CDK) builds its model here, so the checks on
+ * `indexes`, including the DynamoDB index naming rules, run in all of them.
+ *
+ * @throws {KVStoreErrors.InvalidQuery} If `indexes` is not an object, or an index name breaks the
+ *   DynamoDB naming rules.
  */
-export function resolveKeyModel(options: unknown, storeId?: string): KeyModel {
+export function resolveKeyModel(options: unknown, storeId: string): KeyModel {
 	const { schema, key, indexes, ttl } = looseOptions(options);
 	// An array of index configs would declare indexes named '0', '1', and so on.
 	if (indexes !== undefined && indexes !== null && !isPlainObject(indexes)) {
 		throw blocksError(KVStoreErrors.InvalidQuery, KVStoreMessages.indexesMustBeObject(describe(indexes)));
 	}
+	validateIndexNames(indexes ?? {}, storeId);
 	return {
 		table: key ? { partitionKey: key.partitionKey, sortKey: key.sortKey } : { partitionKey: PK_ATTRIBUTE },
 		declared: key !== undefined,
@@ -194,7 +203,7 @@ export function resolveKeyModel(options: unknown, storeId?: string): KeyModel {
 		ttlAttribute: ttl ?? TTL_ATTRIBUTE,
 		ttlInValue: ttl !== undefined,
 		schema,
-		cursorTag: storeId === undefined ? undefined : cursorStoreTag(storeId),
+		cursorTag: cursorStoreTag(storeId),
 		keyTypes: new Map(key ? [] : [[PK_ATTRIBUTE, 'S']]),
 	};
 }

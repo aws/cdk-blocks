@@ -512,6 +512,32 @@ describe('WebSocket handler: unsubscribe', () => {
 	});
 });
 
+describe('WebSocket handler: client publish', () => {
+	it('answers a client publish with the same error frame as the local server and publishes nothing', async () => {
+		const { connectionId, descriptor } = await connected();
+		const { connectionId: other, descriptor: otherDescriptor } = await connected();
+		await wsHandler()(messageEvent(other, { action: 'subscribe', channel: otherDescriptor.channel, token: otherDescriptor.token }));
+		posted.length = 0;
+
+		const res = await wsHandler()(messageEvent(connectionId, { action: 'publish', channel: descriptor.channel, data: { text: 'x' } }));
+		assert.strictEqual(res.statusCode, 200);
+		assert.deepStrictEqual(repliesTo(connectionId), [{
+			type: 'error',
+			channel: descriptor.channel,
+			message: 'Client publish is not supported; publish from the server with Realtime.publish()',
+		}]);
+		assert.deepStrictEqual(repliesTo(other), []);
+	});
+
+	it('omits the channel from the error frame when the client sent none or a non-string', async () => {
+		const { connectionId } = await connected();
+		await wsHandler()(messageEvent(connectionId, { action: 'publish', channel: { S: 'x' } }));
+		await wsHandler()(messageEvent(connectionId, { action: 'publish' }));
+		const message = 'Client publish is not supported; publish from the server with Realtime.publish()';
+		assert.deepStrictEqual(repliesTo(connectionId), [{ type: 'error', message }, { type: 'error', message }]);
+	});
+});
+
 describe('connections table: one schema for synth and run time', () => {
 	const issuePaths = (value: unknown) => {
 		const result = connectionsSchema['~standard'].validate(value) as { issues?: Array<{ path?: unknown[] }> };

@@ -2,7 +2,7 @@
 
 ## Quick Reference
 
-- **Backend:** `cdk-blocks/index.ts` — APIs, auth, data models
+- **Backend:** `cdk-blocks/`, entry `index.ts` — APIs, auth, data models
 - **Frontend:** `src/` — imports backend APIs via `import { api } from 'cdk-blocks'`
 - **Imports:** backend code imports `Scope`, `ApiNamespace`, `ApiError`, `isBlocksError` and every Building Block class from `aws-cdk-blocks`, along with the block's errors constant where it has one there (e.g. `KVStore`, `KVStoreErrors`; `Realtime`, `Compute` and `Tracer` come without one); browser code and tests import client helpers from `aws-cdk-blocks/client`.
 - **Tests:** Run `test/e2e.test.ts` with `npm run test:e2e`. When the API changes, update the tests to exercise the new behavior; keep the `test/` directory and the `test:e2e` script.
@@ -26,11 +26,60 @@ These are the load-bearing facts about how a CDK Blocks app fits together. Knowi
   At runtime that import resolves to an auto-generated **client proxy** (`cdk-blocks/client.js`), not the server module — the types come from your backend, the transport is injected. **The JSON-RPC transport is invisible: never build request payloads by hand or `fetch()` the API directly** (only for one-off connectivity troubleshooting — see **Calling the API directly** below). Just import the namespace and call the method.
 - **Pitfall:** do not `import ... from '../cdk-blocks/index.ts'` in a script/test to call the API — that gives you the *server* definition object, which behaves differently from the client. Import from `'cdk-blocks'` (the package name) so you get the client, exactly as `src/` does.
 
+### What runs when
+
+`cdk-blocks/index.ts` is imported in three places, and its top-level statements run in each of them:
+
+- **CDK synth** (`npm run deploy`, `npm run sandbox`): `BlocksStack.create()` in `cdk-blocks/index.cdk.ts` imports it through `backendCDKPath`. Blocks are CDK constructs here; they declare infrastructure, and their data methods throw.
+- **Lambda, once per cold start**: `createLambdaHandler(() => import('./index.js'))` in `cdk-blocks/index.handler.ts` imports it after loading the app's config. Blocks are AWS SDK clients here.
+- **The local dev server** (`npm run dev`): imports it each time it starts or reloads. Blocks are local mocks here.
+
+So module scope is for declarations only: the `Scope`, the blocks and the API namespaces. Put data calls and I/O inside API methods, where they run per request, or start them lazily on first use. A `process.env` value read at module scope comes from the deploying shell at synth and from the function's configuration on Lambda, so the two can differ.
+
+```ts
+// ❌ Module scope: runs at synth, on every cold start and in the dev server.
+const settings = new KVStore(scope, 'settings');
+const theme = await settings.get('theme');   // synth fails: "KVStore.get() cannot be called during CDK synth"
+const banner = await fetch('https://example.com/banner.txt').then((res) => res.text()); // I/O before any request
+```
+
+```ts
+// ✅ Declare at module scope; do the work per request, or lazily on first use.
+const settings = new KVStore(scope, 'settings');
+let banner: Promise<string> | undefined;
+function getBanner(): Promise<string> {
+  banner ??= fetch('https://example.com/banner.txt')
+    .then((res) => res.text())
+    .catch((error: unknown) => {
+      banner = undefined;                       // let the next request retry
+      throw error;
+    });
+  return banner;                                // reused while the Lambda stays warm
+}
+export const api = new ApiNamespace(scope, 'api', (context) => ({
+  async getHome() {
+    return { theme: await settings.get('theme'), banner: await getBanner() };
+  },
+}));
+```
+
 ### Methods are namespaced
 
 A call is always `namespace.method(...)` — e.g. `api.createTodo(title)`, `api.listTodos()`. The namespace is the **exported variable name** in `cdk-blocks/index.ts` (`export const api = …` → `api`; `export const authApi = auth.createApi()` → `authApi`), not the 2nd `ApiNamespace` argument. A bare method name with no namespace will not resolve. (Auth is the same shape but pre-built: `authApi` exposes `getAuthState`/`setAuthState` — sign-up is `authApi.setAuthState({ action: 'signUp', … })`, not a bare `signUp`. In browser code, send it as `submitAuthAction(authApi, { action: 'signUp', … })` instead, so the rest of the page sees the result; see **Auth on the frontend**.)
 
 When a request names a call such as `orders.create(...)`, export `const orders = new ApiNamespace(scope, 'orders', …)` and define `create` there. Adding `create` to `api`, or exporting `ordersApi`, does not provide `orders.create`. Update frontend callers and tests to the requested name; keep existing methods unless the request replaces them.
+
+### The backend is a set of modules; `index.ts` is its entry
+
+`cdk-blocks/index.ts` is the file the dev server, the deployed backend and `cdk synth` load. Other files under `cdk-blocks/` are ordinary TypeScript it imports, in any layout, with no config change.
+
+- **Its exports are the API.** A namespace defined in another file is served once the entry exports it (`export { orders } from './orders.js'`). An exported plain object or function is served too, so keep helpers out of the entry's exports and avoid `export *` there.
+- **Other modules cannot take the `Scope` or a shared block (`auth`) from `index.ts`**: that is an import cycle. Pass them in (`export const orders = createOrdersApi(scope)`), or define them in a module that both import.
+- **Its imports decide which blocks exist.** A block is created when its `new KVStore(scope, …)` line runs; a file nothing imports creates no blocks, locally or on AWS.
+- **Its exported types are what the frontend sees.** `import type { Order } from 'cdk-blocks'` resolves against `index.ts`, so re-export shared types there (`export type { Order } from './orders.js'`). Only the API namespaces exist at runtime in the browser.
+- **Moving a block to another file changes nothing deployed.** Its resources are named from the scope ids and its own id, not the file. Changing its id, or putting it under a new nested `Scope`, creates new, empty resources.
+
+One file suits a small backend. When it holds unrelated things, the seams are: a namespace with the stores only it uses; shared blocks; code that touches no block (third-party clients, prompts, parsing); CDK-only code imported by `index.cdk.ts`.
 
 ### Errors that reach the client
 
@@ -202,7 +251,7 @@ Call `const stop = pollDashboard(render)` when the view mounts, and `stop()` whe
 
 ## Workflow
 
-1. Make changes to backend (`cdk-blocks/index.ts`) or frontend (`src/`)
+1. Make changes to backend (`cdk-blocks/`) or frontend (`src/`)
 2. Test with `npm run test:e2e`. Add tests to `test/e2e.test.ts` that call the API the way its existing tests do, and keep its `test.before`/`test.after`: they start a dev server only when nothing answers on the dev port (`package.json` `"blocks.dev.port"`, see step 3), wait until it is ready, and stop only a server they started. For API-only work this replaces a manual dev server plus curl probes. When a test run started its own server, it has stopped it by the time it exits, so there is nothing to stop or check afterwards. Run the local tests before `npm run deploy`; the scaffolded suite uses mocks without AWS credentials when `TEST_URL` is unset. If you added tests that require external access and cannot run them, tell the user what was not verified before deploying. After a frontend change, also check the page in a browser.
 3. For faster iteration, keep one dev server running and rerun tests against it:
    - Start `npm run dev` as a background process — use your harness's background-process feature if it has one, otherwise `npm run dev > dev.log 2>&1 &`. Keep the redirect: without it the background dev server still writes to your shell's output, and it stops at its next log line once that shell or pipe closes. Read `dev.log` for its output.

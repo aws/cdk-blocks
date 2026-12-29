@@ -302,13 +302,15 @@ export interface MessageMetadata {
     toolName?: string;
     // (undocumented)
     toolOutput?: JSONValue;
-    // (undocumented)
     usage?: TokenUsage;
 }
 
 // @public (undocumented)
 export interface ModelConfig {
     apiKey?: string | (() => Promise<string>);
+    cacheConfig?: false | {
+        strategy: 'auto' | 'anthropic';
+    };
     cannedResponses?: Record<string, string> | string;
     endpoint?: string;
     guardrail?: BedrockGuardrail;

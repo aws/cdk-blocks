@@ -41,8 +41,6 @@ const ALLOWLIST = [
 	{ at: 'native/kotlin/example/typescript/cdk-blocks/scripts/cleanup.ts', in: '(top level)', site: 'execSync(`kill ${pid}`)', reason: LSOF_CLEANUP },
 	{ at: 'native/swift/Demo/typescript-demo/cdk-blocks/scripts/cleanup.ts', in: '(top level)', site: "execSync(`lsof -ti:${port}`, { encoding: 'utf-8' })", reason: LSOF_CLEANUP },
 	{ at: 'native/swift/Demo/typescript-demo/cdk-blocks/scripts/cleanup.ts', in: '(top level)', site: 'execSync(`kill ${pid}`)', reason: LSOF_CLEANUP },
-	{ at: 'packages/core/src/scripts/cleanup.ts', in: 'cleanup', site: "execSync(`lsof -ti:${port}`, { encoding: 'utf-8' })", reason: LSOF_CLEANUP },
-	{ at: 'packages/core/src/scripts/cleanup.ts', in: 'cleanup', site: 'execSync(`kill ${pid}`)', reason: LSOF_CLEANUP },
 	{ at: 'test-apps/native-bindings/cdk-blocks/scripts/cleanup.ts', in: '(top level)', site: "execSync(`lsof -ti:${port}`, { encoding: 'utf-8' })", reason: LSOF_CLEANUP },
 	{ at: 'test-apps/native-bindings/cdk-blocks/scripts/cleanup.ts', in: '(top level)', site: 'execSync(`kill ${pid}`)', reason: LSOF_CLEANUP },
 	{ at: 'packages/core/src/hosting.ts', in: 'Hosting.constructor', site: "execSync(props.buildCommand, { cwd: root, stdio: 'inherit', env: buildEnv, })", reason: `Hosting buildCommand. ${APP_COMMAND}` },
