@@ -3324,6 +3324,34 @@ describe('system prompt across the turns of a conversation', () => {
 		const texts = (calls[2]?.messages ?? []).flatMap((m) => m.content).filter((b) => b.type === 'textBlock');
 		assert.ok(texts.length >= 4, 'the rest of the history is kept');
 	});
+
+	test('a turn paused on an approval finishes on its own prompt and reasoning, and the next turn gets the changed prompt', async (t) => {
+		const calls = recordModelCalls(t, (call) => (call === 1 ? reasoning : []));
+		const make = (systemPrompt: string) => new Agent(new Scope('test-sp-resume'), 'sprs', {
+			systemPrompt,
+			model: canned,
+			tools: (tool) => ({ deleteItem: tool({ description: 'deletes an item', parameters: z.object({}), needsApproval: true, handler: async () => 'deleted' }) }),
+		});
+		const first = make('PROMPT A');
+		const conversationId = await first.createConversationId('u-1');
+		const options = { conversationId, userId: 'u-1' };
+		const paused = await first.stream('use deleteItem', options);
+		const err = await paused.complete().then(() => undefined, (e: unknown) => e);
+		assert.ok(err instanceof InterruptError, 'the turn paused for approval');
+		// A redeploy with a new prompt while the turn waits for its approval.
+		const second = make('PROMPT B');
+		// The first instance didn't dispatch this resume, so wait for its outcome from before it starts.
+		const done = paused.complete();
+		await second.resume(paused.channelId, err.interrupts.map((i) => ({ interruptId: i.id, approved: true })), options);
+		assert.strictEqual((await done).type, 'done');
+		assert.strictEqual(calls.length, 2, 'one model call before the pause, one after the resume');
+		assert.strictEqual(calls[1]?.systemPrompt, 'PROMPT A', 'the resumed turn keeps the prompt its reasoning was produced under');
+		const pending = calls[1]?.messages.find((m) => m.content.some((b) => b.type === 'toolUseBlock'));
+		assert.deepStrictEqual(pending?.content.map((b) => b.type).filter((type) => type !== 'textBlock'), ['reasoningBlock', 'toolUseBlock'], 'the tool call goes back with its reasoning');
+		await (await second.stream('hello', options)).complete();
+		assert.strictEqual(calls[2]?.systemPrompt, 'PROMPT B', 'the changed prompt applies from the next turn');
+		assert.strictEqual(reasoningBlocks(calls[2]), 0, 'reasoning made under the old prompt is dropped then');
+	});
 });
 
 describe('tool context', () => {

@@ -569,7 +569,7 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 	private async runAgent(message: string, conversationId: string | undefined, channelId: string, userId: string, interruptResponses?: Array<{ interruptId: string; response: string }>, context?: TContext, dispatchId?: string, unsavedUsage: UnsavedUsage = {}): Promise<void> {
 		const { InterruptResponseContent, ModelStreamUpdateEvent, BeforeModelCallEvent, BeforeToolCallEvent, AfterToolCallEvent, AgentResultEvent } = await loadStrands();
 		const skipModelCheck = this.modelCheckPassed;
-		const strandsAgent = await this.createStrandsAgent(conversationId ? this.sessionIdFor(conversationId, userId) : undefined, context, skipModelCheck);
+		const strandsAgent = await this.createStrandsAgent(conversationId ? this.sessionIdFor(conversationId, userId) : undefined, context, skipModelCheck, interruptResponses !== undefined);
 		unsavedUsage.read = () => reportedUsage(strandsAgent);
 		const startTime = Date.now();
 
@@ -807,7 +807,7 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 		return err;
 	}
 
-	private async createStrandsAgent(sessionId?: string, fallbackContext?: TContext, skipModelCheck = false): Promise<StrandsAgent> {
+	private async createStrandsAgent(sessionId?: string, fallbackContext?: TContext, skipModelCheck = false, resuming = false): Promise<StrandsAgent> {
 		const { Agent: StrandsAgent, tool, SessionManager, BeforeInvocationEvent, BeforeToolCallEvent, InterruptError: StrandsInterruptError, Message: StrandsMessage } = await loadStrands();
 		const toolDefs = [...this.toolMap.values()];
 		// Validate mutual exclusivity of needsApproval/trustable and interrupt
@@ -918,12 +918,15 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 			printer: false, //disable Strands automatic printing
 		});
 
-		// The configured system prompt always applies. Strands' `session` snapshot preset includes
+		// The configured system prompt applies to every new turn. Strands' `session` snapshot preset includes
 		// `systemPrompt`, and the SessionManager restores it when the agent initializes, which would
 		// keep a conversation on the prompt of its first turn forever, even after the app changes it.
 		// BeforeInvocationEvent fires after that restore and before the first model call of every
 		// invocation, so the prompt set here is the one the model gets and the next snapshot stores.
-		agent.addHook(BeforeInvocationEvent, (event) => {
+		// A resume continues a turn that paused on a tool call. The model has to get that call back
+		// with the reasoning that led to it, and that reasoning is tied to the prompt the turn started
+		// with, so the turn finishes on the restored prompt and the next one picks up the change.
+		if (!resuming) agent.addHook(BeforeInvocationEvent, (event) => {
 			const target = event.agent;
 			const systemPrompt = hasUntrustedTools ? this.config.systemPrompt + untrustedDataInstructions(untrustedNonceOf(target.appState)) : this.config.systemPrompt;
 			if (target.systemPrompt === systemPrompt) return;
