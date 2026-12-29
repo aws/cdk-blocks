@@ -27,18 +27,22 @@
  *   computes, beside the container compute's, with pods registered by an Auto
  *   Mode `TargetGroupBinding` (see {@link EksCompute.apiIngress}).
  *
- * Not yet: scaling, and logs, traces and dashboard widgets. Not reachable from the
- * customer surface: only direct construction builds one.
+ * - **Scaling** with KEDA on CPU, memory and queue depth, from the same
+ *   `scaling` option and rules as the container compute.
+ *
+ * Not yet: logs, traces and dashboard widgets. Not reachable from the customer
+ * surface: only direct construction builds one.
  *
  * @internal
  */
 
 import { createHash } from 'node:crypto';
 import { KubectlV35Layer } from '@aws-cdk/lambda-layer-kubectl-v35';
-import type { ScopeParent } from '@aws-cdk-blocks/core';
+import type { ContainerScaling, ScopeParent } from '@aws-cdk-blocks/core';
 import { getConfigDeployment, getConfigLocation } from '@aws-cdk-blocks/core/cdk';
 import {
 	addApiRoute,
+	assertSafeScaleToZero,
 	bootstrapLauncher,
 	bundleBackendCode,
 	CONTAINER_HTTP_PORT,
@@ -58,8 +62,11 @@ import {
 	getVpcContext,
 	initializeVpc,
 	registerVpcRequirements,
+	resolveScalingSignals,
+	type ScalingSubject,
 	sourceScopedConditions,
 	uploadCodeAssets,
+	validateScaling,
 } from '@aws-cdk-blocks/core/cdk/internal';
 import * as cdk from 'aws-cdk-lib';
 import type { IWidget } from 'aws-cdk-lib/aws-cloudwatch';
@@ -99,6 +106,21 @@ const EKS_NETWORK_POLICY: unique symbol = Symbol.for('BLOCKS_EKS_NETWORK_POLICY'
 /** Key of the backend's Kubernetes names and the compute that has each. */
 const EKS_NAMES: unique symbol = Symbol.for('BLOCKS_EKS_NAMES');
 const POD_IDENTITY_TRUST: unique symbol = Symbol.for('BLOCKS_EKS_POD_IDENTITY_TRUST');
+const KEDA: unique symbol = Symbol.for('BLOCKS_EKS_KEDA');
+const METRICS_SERVER: unique symbol = Symbol.for('BLOCKS_EKS_METRICS_SERVER');
+
+/**
+ * The KEDA Helm chart that scales EKS computes. 2.21 is tested on Kubernetes
+ * 1.34–1.36 (KEDA's compatibility matrix), so it covers {@link KUBERNETES_VERSION};
+ * bump the two together.
+ */
+const KEDA_CHART_REPOSITORY = 'https://kedacore.github.io/charts';
+const KEDA_CHART_VERSION = '2.21.1';
+/** How long the HPA waits for a steady lower count before it removes a pod. */
+const SCALE_DOWN_STABILIZATION_SECONDS = 300;
+/** Where the chart installs KEDA, and its operator's service account (the chart's default name). */
+const KEDA_NAMESPACE = 'keda';
+const KEDA_OPERATOR_SERVICE_ACCOUNT = 'keda-operator';
 
 /** The Kubernetes namespace every EKS compute's workload runs in. */
 const NAMESPACE = 'cdk-blocks';
@@ -229,8 +251,19 @@ export class EksCompute extends ComputeBase {
 	private readonly ownedQueues: sqs.IQueue[] = [];
 	/** Whether {@link apiIngress} provisioned API traffic, which adds the pods' readiness and rollout settings. */
 	private servesApi = false;
-	/** Number of pods (from `replicas`). */
+	/** Number of pods (from `replicas`), or the fewest pods (`scaling.minInstances`). */
 	private readonly replicas: number;
+	/** The scaling config, retained so finalize can wire queue depth once queues are known. */
+	private readonly scalingConfig?: ContainerScaling;
+	/** Whether KEDA owns the pod count (scaling with more than one pod, or down to zero). */
+	private readonly autoscaled: boolean;
+	/** Whether {@link wireScaling} created a ScaledObject, which then owns the pod count. */
+	private scaledByKeda = false;
+
+	/** How scaling errors name this compute. */
+	private get scalingSubject(): ScalingSubject {
+		return { path: this.node.path, kind: 'EKS compute', instance: 'pod' };
+	}
 	/** The API ingress, provisioned on the first {@link apiIngress} call. */
 	private apiIngressInfo?: ComputeApiIngress;
 
@@ -240,13 +273,23 @@ export class EksCompute extends ComputeBase {
 		this.workloadName = kubernetesName(this.fullId);
 		claimKubernetesName(this, this.node.path, this.fullId, this.workloadName);
 		validateSizing(this.node.path, this.vcpu, options?.memoryMiB, options?.replicas);
-		this.replicas = options?.replicas ?? 1;
+		if (options?.replicas !== undefined && options.scaling !== undefined) {
+			throw new Error(`EKS compute '${this.node.path}': set replicas or scaling, not both.`);
+		}
+		this.scalingConfig = options?.scaling;
+		if (this.scalingConfig) validateScaling(this.scalingSubject, this.scalingConfig);
+		// KEDA owns the pod count when the compute scales: the Deployment then
+		// declares no replicas, so a redeploy doesn't reset the scaled count (the
+		// same reason the container compute leaves DesiredCount out).
+		const cfg = this.scalingConfig;
+		this.autoscaled = cfg !== undefined && (cfg.maxInstances > 1 || cfg.minInstances === 0);
+		this.replicas = cfg?.minInstances ?? options?.replicas ?? 1;
 
 		// The cluster's nodes and pods live in a VPC. Declare the requirement
 		// centrally, then reuse the backend's VPC (the app's `defaults.vpc`), or
 		// derive the one shared CDK Blocks VPC — exactly as the container compute
 		// does, so both computes and any in-VPC Lambda share one VPC.
-		registerVpcRequirements(this as unknown as { readonly fullId: string } & typeof this, {
+		registerVpcRequirements(this, {
 			requiresVpc: true,
 			requiresEgress: true,
 		});
@@ -270,7 +313,7 @@ export class EksCompute extends ComputeBase {
 		// Auto Mode nodes, and so the pods, use the cluster security group. Admit it
 		// to the VPC's interface endpoints (SQS for AsyncJob, CloudWatch Logs and the
 		// rest), which otherwise admit only the shared compute security group.
-		registerVpcRequirements(this as unknown as { readonly fullId: string } & typeof this, {
+		registerVpcRequirements(this, {
 			endpointClientSecurityGroups: [cluster.clusterSecurityGroup],
 		});
 		const namespace = this.getOrCreateNamespace(cluster);
@@ -323,7 +366,10 @@ export class EksCompute extends ComputeBase {
 					kind: 'Deployment',
 					metadata: { name: this.workloadName, namespace: NAMESPACE, labels },
 					spec: {
-						replicas: this.replicas,
+						// No `replicas` here, ever: `kubectl apply` would then remove it from
+						// the live object when a compute moves to KEDA, which resets the
+						// Deployment to one pod. The count is patched in finalize() when KEDA
+						// doesn't own it, and the patch isn't part of the applied manifest.
 						selector: { matchLabels: { 'app.kubernetes.io/name': this.workloadName } },
 						// A compute that serves API traffic keeps its old pods until a new pod
 						// has been ready for longer than the load balancer takes to mark it
@@ -413,7 +459,7 @@ export class EksCompute extends ComputeBase {
 		this.workload.node.addDependency(namespace, association);
 		// The pods call the endpoints as soon as they start, so they wait for the
 		// endpoints and the rule admitting the cluster security group.
-		registerVpcRequirements(this as unknown as { readonly fullId: string } & typeof this, {
+		registerVpcRequirements(this, {
 			endpointClientDependents: [this.workload],
 		});
 	}
@@ -445,12 +491,13 @@ export class EksCompute extends ComputeBase {
 		if (!this.apiIngressInfo) {
 			const vpcContext = getVpcContext(this);
 			if (!this.cluster || !this.workload || !vpcContext) return undefined;
-			// The load balancer forwards only to running pods: with none, its rules
-			// forward every call to an empty target group, which answers 503.
+			// The load balancer forwards only to running pods, and nothing starts one
+			// on a request: with none, its rules forward every call to an empty target
+			// group, which answers 503.
 			if (this.replicas === 0) {
 				throw new Error(
-					`Compute '${this.node.path}' serves API namespaces, so it needs a running pod: set replicas to 1 or ` +
-						'more, or give the namespace its own compute.',
+					`Compute '${this.node.path}' serves API namespaces, so it needs a running pod: set replicas or ` +
+						'scaling.minInstances to 1 or more, or give the namespace its own compute.',
 				);
 			}
 			this.apiIngressInfo = this.provisionApiIngress(this.cluster, vpcContext.vpc, vpcContext.computeSubnets);
@@ -593,10 +640,203 @@ export class EksCompute extends ComputeBase {
 		return { kind: 'load-balancer', loadBalancer: api.loadBalancer, port: api.port, vpc, subnets, routePath };
 	}
 
-	/** Pods start only after blocks-config.json is in S3. Runs after finalizeConfigRegistry. */
+	/**
+	 * Pods start only after blocks-config.json is in S3 (runs after
+	 * finalizeConfigRegistry), and scaling is wired once every AsyncJob has
+	 * registered its queue.
+	 */
 	override finalize(): void {
 		const configDeployment = getConfigDeployment(this);
 		if (this.workload && configDeployment) this.workload.node.addDependency(configDeployment);
+		if (this.cluster && this.workload && this.autoscaled) this.wireScaling(this.cluster, this.workload);
+		if (this.cluster && this.workload && !this.scaledByKeda) this.patchReplicas(this.cluster, this.workload);
+	}
+
+	/**
+	 * Set the pod count when no ScaledObject owns it: the fixed `replicas`, or
+	 * the scaling minimum when the strategy has no trigger to follow. A patch, not
+	 * part of the applied manifest, so moving the compute to KEDA later removes
+	 * only this resource (its restore patch is empty) and the running count
+	 * carries over to the HPA. Applied after the Deployment, which starts with
+	 * one pod.
+	 */
+	private patchReplicas(cluster: eks.Cluster, workload: eks.KubernetesManifest): void {
+		const replicas = new eks.KubernetesPatch(this, 'Replicas', {
+			cluster,
+			resourceName: `deployment/${this.workloadName}`,
+			resourceNamespace: NAMESPACE,
+			applyPatch: { spec: { replicas: this.replicas } },
+			restorePatch: {},
+		});
+		replicas.node.addDependency(workload);
+	}
+
+	/**
+	 * Scale the Deployment with a KEDA `ScaledObject` between the scaling bounds,
+	 * on the signals core's shared rule picks (the container compute's defaults).
+	 *
+	 * - `cpu` / `memory` become KEDA's `cpu` / `memory` triggers (utilization of
+	 *   the pods' requests), which need metrics-server.
+	 * - `queue-depth` becomes one `aws-sqs-queue` trigger per owned queue, counting
+	 *   in-flight messages too, so running jobs keep pods. Scale-in removes at most
+	 *   one pod a minute; a removed pod stops polling and finishes its jobs within
+	 *   the drain grace period, as a stopping ECS task does. KEDA's operator
+	 *   reads the queues with its own Pod Identity role (`identityOwner: keda`).
+	 *   KEDA also wakes a compute at zero pods when a message waits, so there is no
+	 *   separate wake policy.
+	 *
+	 * The HPA KEDA creates follows whichever trigger asks for the most pods, so a
+	 * compute that serves API traffic keeps the pods its CPU needs while its queues
+	 * are empty: the queue then only adds pods, as on a container compute.
+	 */
+	private wireScaling(cluster: eks.Cluster, workload: eks.KubernetesManifest): void {
+		const cfg = this.scalingConfig as ContainerScaling;
+		if (cfg.minInstances === 0) assertSafeScaleToZero(this.scalingSubject, cfg, this.ownedQueues.length);
+		const { signals } = resolveScalingSignals(cfg, {
+			queueCount: this.ownedQueues.length,
+			servesApi: this.servesApi,
+		});
+		const stack = cdk.Stack.of(this);
+
+		const triggers: Record<string, unknown>[] = [];
+		// The queues a queue-depth trigger reads: only those get KEDA's read grant.
+		const triggerQueues: sqs.IQueue[] = [];
+		for (const signal of signals) {
+			if (signal.on === 'cpu' || signal.on === 'memory') {
+				triggers.push({
+					type: signal.on,
+					metricType: 'Utilization',
+					metadata: { value: String(signal.targetPercent) },
+				});
+			} else {
+				for (const queue of this.ownedQueues) {
+					triggerQueues.push(queue);
+					triggers.push({
+						type: 'aws-sqs-queue',
+						authenticationRef: { name: this.workloadName },
+						metadata: {
+							queueURL: queue.queueUrl,
+							queueLength: String(signal.backlogPerInstance),
+							awsRegion: stack.region,
+							// Count in-flight messages too, so running jobs keep pods. KEDA divides
+							// by `queueLength`, so this slows scale-in rather than stopping it: a
+							// removed pod drains its jobs for the grace period, as on ECS.
+							scaleOnInFlight: 'true',
+						},
+					});
+				}
+			}
+		}
+		// No trigger (an empty strategy, or queue depth on a compute with no
+		// queues): nothing would change the count, so the Deployment keeps the
+		// minimum itself (see patchReplicas). At a minimum of 0 nothing would ever
+		// start a pod.
+		if (triggers.length === 0) {
+			if (cfg.minInstances === 0) {
+				throw new Error(
+					`EKS compute '${this.node.path}': scaling.minInstances is 0, but its scaling strategy gives KEDA no ` +
+						'trigger, so nothing would ever start a pod. Omit strategy, or use queue-depth with an AsyncJob or CronJob on it.',
+				);
+			}
+			return;
+		}
+		this.scaledByKeda = true;
+
+		const keda = this.getOrCreateKeda(cluster);
+		if (triggers.some((t) => t.type === 'cpu' || t.type === 'memory')) this.getOrCreateMetricsServer(cluster);
+		for (const queue of triggerQueues) queue.grant(keda.operatorRole, 'sqs:GetQueueAttributes');
+
+		const scaler = new eks.KubernetesManifest(this, 'Scaling', {
+			cluster,
+			manifest: [
+				...(triggerQueues.length > 0
+					? [
+							{
+								apiVersion: 'keda.sh/v1alpha1',
+								kind: 'TriggerAuthentication',
+								metadata: { name: this.workloadName, namespace: NAMESPACE },
+								spec: { podIdentity: { provider: 'aws', identityOwner: 'keda' } },
+							},
+						]
+					: []),
+				{
+					apiVersion: 'keda.sh/v1alpha1',
+					kind: 'ScaledObject',
+					metadata: { name: this.workloadName, namespace: NAMESPACE },
+					spec: {
+						scaleTargetRef: { name: this.workloadName },
+						minReplicaCount: cfg.minInstances,
+						maxReplicaCount: cfg.maxInstances,
+						advanced: {
+							horizontalPodAutoscalerConfig: {
+								// KEDA names its HPA `keda-hpa-<name>` by default, which can pass the
+								// 63-character limit; the workload name is already within it.
+								name: this.workloadName,
+								// Remove at most one pod a minute, after five steady minutes, so a
+								// burst of jobs isn't cut off at once when the queue empties.
+								behavior: {
+									scaleDown: {
+										stabilizationWindowSeconds: SCALE_DOWN_STABILIZATION_SECONDS,
+										policies: [{ type: 'Pods', value: 1, periodSeconds: 60 }],
+									},
+								},
+							},
+						},
+						triggers,
+					},
+				},
+			],
+		});
+		// KEDA's CRDs and operator must exist, and the Deployment it scales.
+		scaler.node.addDependency(keda.chart, workload);
+	}
+
+	/**
+	 * KEDA in the backend's cluster, installed once: the Helm chart in the `keda`
+	 * namespace, and a role its operator gets through Pod Identity to read queue
+	 * attributes (each scaling compute grants it its own queues). The role trusts
+	 * `pods.eks.amazonaws.com` limited to this account and region, like the shared
+	 * execution role. The association exists before the chart, because the Pod
+	 * Identity agent reads it when the operator's pod starts.
+	 */
+	private getOrCreateKeda(cluster: eks.Cluster): { chart: eks.HelmChart; operatorRole: Role } {
+		return getOrCreateOnRoot(this, KEDA, (root) => {
+			const operatorRole = new Role(root, 'BlocksEksKedaOperatorRole', {
+				description: 'KEDA operator in the AWS CDK Blocks EKS cluster: reads SQS queue attributes for scaling',
+				assumedBy: new SessionTagsPrincipal(
+					new ServicePrincipal('pods.eks.amazonaws.com', {
+						conditions: sourceScopedConditions(cdk.Stack.of(root), 'eks', 'cluster/*'),
+					}),
+				),
+			});
+			const association = new eks.CfnPodIdentityAssociation(root, 'BlocksEksKedaPodIdentity', {
+				clusterName: cluster.clusterName,
+				namespace: KEDA_NAMESPACE,
+				serviceAccount: KEDA_OPERATOR_SERVICE_ACCOUNT,
+				roleArn: operatorRole.roleArn,
+			});
+			const chart = cluster.addHelmChart('BlocksEksKeda', {
+				chart: 'keda',
+				repository: KEDA_CHART_REPOSITORY,
+				version: KEDA_CHART_VERSION,
+				release: 'keda',
+				namespace: KEDA_NAMESPACE,
+				createNamespace: true,
+				// Wait for the operator, so ScaledObjects apply against its CRDs and webhook.
+				wait: true,
+			});
+			chart.node.addDependency(association);
+			return { chart, operatorRole };
+		});
+	}
+
+	/** metrics-server, which KEDA's cpu and memory triggers read, as an EKS add-on, installed once. */
+	private getOrCreateMetricsServer(cluster: eks.Cluster): eks.Addon {
+		return getOrCreateOnRoot(
+			this,
+			METRICS_SERVER,
+			(root) => new eks.Addon(root, 'BlocksEksMetricsServer', { cluster, addonName: 'metrics-server' }),
+		);
 	}
 
 	/**
