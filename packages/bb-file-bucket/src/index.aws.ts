@@ -173,15 +173,26 @@ export class FileBucket<O extends FileBucketOptions = FileBucketOptions> extends
 		}
 	}
 
+	/**
+	 * @throws {FileBucketErrors.BatchIncomplete} If S3 reports failed deletions.
+	 * The message reports the failing chunk's zero-based start index, size, and completed chunk count.
+	 * Successful deletions remain applied. Subsequent chunks are left unattempted.
+	 */
 	async deleteBatch(paths: string[]): Promise<void> {
 		for (const path of paths) assertValidKey(path);
 		const CHUNK_SIZE = 1000;
 		for (let i = 0; i < paths.length; i += CHUNK_SIZE) {
 			const chunk = paths.slice(i, i + CHUNK_SIZE);
-			await this.s3.send(new DeleteObjectsCommand({
+			const result = await this.s3.send(new DeleteObjectsCommand({
 				Bucket: getSdkIdentifiers(this).bucketName,
 				Delete: { Objects: chunk.map(Key => ({ Key })), Quiet: true },
 			}));
+			if (result.Errors?.length) {
+				throw blocksError(
+					FileBucketErrors.BatchIncomplete,
+					`deleteBatch failed to delete ${result.Errors.length} of ${chunk.length} objects in the chunk starting at path index ${i} (completed chunks ${i / CHUNK_SIZE})`,
+				);
+			}
 		}
 	}
 
@@ -266,7 +277,10 @@ export class FileBucket<O extends FileBucketOptions = FileBucketOptions> extends
 			}
 			keyMarker = result.NextKeyMarker;
 			versionIdMarker = result.NextVersionIdMarker;
-		} while (keyMarker);
+			// S3 lists keys in UTF-8 binary order, so every version of `path` comes
+			// before any longer key that starts with it: once the marker names
+			// another key, no later page can hold a version of `path`.
+		} while (keyMarker === path);
 		// Newest first
 		versions.sort((a, b) => b.lastModified.getTime() - a.lastModified.getTime());
 		return versions;

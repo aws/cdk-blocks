@@ -36,7 +36,7 @@ function runScript(scriptBody: string, env: Record<string, string>, cwd?: string
     return execSync(`node ${scriptPath}`, {
       cwd: cwd ?? tmp,
       encoding: 'utf-8',
-      env: { PATH: process.env.PATH, HOME: process.env.HOME, ...env },
+      env: { PATH: process.env.PATH, HOME: process.env.HOME, CDK_DISABLE_CLI_TELEMETRY: '1', ...env },
       timeout: 10000,
     }).trim();
   } finally {
@@ -142,6 +142,25 @@ console.log(JSON.stringify({ result: await api.hello(), calls }));
       result: 'ok',
       calls: ['/.blocks-sandbox/config.json', '/cdk-blocks/api/greet'],
     });
+  });
+
+  it('fetches config.json once for concurrent first calls, and not at all with a url or BLOCKS_API_URL', () => {
+    const script = (options: string) => `
+const calls = [];
+globalThis.fetch = async (input) => {
+  calls.push(String(input));
+  const body = String(input).endsWith('config.json') ? { apiUrl: '/cdk-blocks/api' } : { jsonrpc: '2.0', result: 'ok', id: 1 };
+  return new Response(JSON.stringify(body), { status: 200 });
+};
+const api = ApiNamespaceClient('greet'${options});
+await Promise.all([api.a(), api.b(), api.c()]);
+console.log(JSON.stringify(calls));
+`;
+    const calls = (options: string, env: Record<string, string>) => JSON.parse(runScript(script(options), env).split('\n').at(-1) ?? '');
+    const [fetched, override, ssr] = ['/cdk-blocks/api', 'https://native.example.com', 'https://ssr.example.com'].map((base) => Array(3).fill(`${base}/greet`));
+    assert.deepStrictEqual(calls('', {}), ['/.blocks-sandbox/config.json', ...fetched]);
+    assert.deepStrictEqual(calls(`, { url: 'https://native.example.com' }`, {}), override);
+    assert.deepStrictEqual(calls('', { BLOCKS_API_URL: 'https://ssr.example.com' }), ssr);
   });
 });
 
@@ -534,7 +553,7 @@ describe('Node.js client and a config.json an older deploy wrote', () => {
       );
       const { stdout } = await promisify(execFile)(process.execPath, ['test.mjs'], {
         cwd: dir,
-        env: { PATH: process.env.PATH, HOME: process.env.HOME, ...env(stub) },
+        env: { PATH: process.env.PATH, HOME: process.env.HOME, CDK_DISABLE_CLI_TELEMETRY: '1', ...env(stub) },
         timeout: 10_000,
       });
       return { stdout, calls };

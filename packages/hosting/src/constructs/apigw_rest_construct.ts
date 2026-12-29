@@ -47,6 +47,7 @@ import {
 	BasePathMapping,
 	ConnectionType,
 	DomainName,
+	EndpointAccessMode,
 	EndpointType,
 	Integration,
 	IntegrationType,
@@ -72,6 +73,7 @@ import {
 	backendBaseUrl,
 	BLOCKS_PATH_PREFIXES,
 	DEFAULT_API_PATHS,
+	expandImageEntry,
 	globToProxyPath,
 	hasInnerWildcard,
 } from './apigw_routes.js';
@@ -282,7 +284,7 @@ export class ApiGatewayRestConstruct extends Construct {
 			this.api.root.resourceForPath(path).addMethod('ANY', assetIntegration);
 		}
 		const inexpressible: string[] = [];
-		for (const entry of plan.routes.entries) {
+		for (const entry of plan.routes.entries.flatMap(expandImageEntry)) {
 			// A wildcard inside a segment (`/*.js`) has no resource form: the default serves it.
 			if (hasInnerWildcard(entry.pattern)) {
 				inexpressible.push(entry.pattern);
@@ -332,7 +334,11 @@ export class ApiGatewayRestConstruct extends Construct {
 					domainName: name,
 					certificate,
 					endpointType: EndpointType.REGIONAL,
-					securityPolicy: SecurityPolicy.TLS_1_2,
+					// TLS 1.2+, preferring hybrid post-quantum key exchange (ML-KEM) with
+					// the clients that offer it. `BASIC` keeps the access checks of the
+					// legacy `TLS_1_2` policy this replaced (an enhanced policy needs a mode).
+					securityPolicy: SecurityPolicy.TLS13_1_2_PQ_2025_09,
+					endpointAccessMode: EndpointAccessMode.BASIC,
 				});
 				new BasePathMapping(this, `DomainMap${i}`, { domainName: dn, restApi: this.api });
 				if (hostedZone) {

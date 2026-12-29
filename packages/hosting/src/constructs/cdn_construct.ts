@@ -63,6 +63,7 @@ import { DEFAULT_NOT_FOUND_PAGE_HTML, needsDefaultNotFoundPage } from './default
 import { customErrorResponses, withServerErrorsNotCached } from './error_responses.js';
 import { assertCacheGuardIgnoredCookies } from './ssr_cache_guard.js';
 import type { SkewProtectionConfig } from './skew_protection.js';
+import { SKEW_COOKIE_NAMES } from './skew_cookie.js';
 import { QuotaBudget, type QuotaOverrides } from './quota_budget.js';
 import {
   IMAGE_ACCEPT_CACHE_KEY_HEADER,
@@ -432,30 +433,12 @@ export class CdnConstruct extends Construct {
 
     const skewEnabled = props.skewProtection?.enabled === true;
     const skewMaxAge = props.skewProtection?.maxAge ?? 86400;
+    const skewHostPrefix = skewEnabled && props.skewProtection?.hostPrefix === true;
     // Redirects (basePath-prefixed) are written into the KVS route table by
     // buildKvsEntries(); the edge router evaluates them per request. No CF
     // Function redirect table or 100-entry cap anymore.
 
     // ---- Build ID rewrite function ----
-    // SPA fallback: when true, navigation requests (no file extension) are
-    // rewritten to /index.html so a client-side router can deep-link any
-    // path. When false, each path resolves to its own <path>/index.html
-    // (directory-index) — correct for multi-page static sites. Asset
-    // requests (.js, .css) pass through unchanged either way so missing
-    // assets correctly 403/404 instead of serving HTML.
-    //
-    // Prefer the adapter's explicit `staticAssets.spaFallback` signal (the
-    // adapter is the only layer that knows the framework's routing model).
-    // Fall back to the legacy heuristic — static-only AND no errorPages —
-    // for adapters that don't yet declare it. This coupling of "has error
-    // pages" to "is a SPA" was the original misclassification: a multi-page
-    // static site with no custom 404 was wrongly treated as a SPA.
-    const isSpaFallback =
-      manifest.staticAssets.spaFallback ??
-      (!hasCompute &&
-        (manifest.errorPages === undefined ||
-          Object.keys(manifest.errorPages).length === 0));
-
     // Multi-page static site (not SPA) that emitted no 404.html of its
     // own AND whose user supplied no custom notFound page → fill the gap
     // with a built-in default 404 so missing paths render a branded page
@@ -475,7 +458,7 @@ export class CdnConstruct extends Construct {
     // handled by the single KVS edge router (see the "KVS edge routing"
     // section below). The legacy per-behavior CloudFront Functions
     // (createViewerRequestFunction / createViewerResponseFunction /
-    // forwardedHostFunction) are no longer created. `isSpaFallback`,
+    // forwardedHostFunction) are no longer created.
     // `manifestRedirects`, `skewEnabled`, `skewMaxAge`, and `wwwRedirect`
     // flow into the router's KVS data instead.
 
@@ -841,7 +824,7 @@ export class CdnConstruct extends Construct {
     // are already in the SSR cache key. A caller cannot opt any of these into
     // (or, for `__dpl`, have the router strip it out from under itself) the
     // cache key.
-    const ROUTER_RESERVED_COOKIES = [...RESERVED_SSR_CACHE_COOKIES, '__dpl'];
+    const ROUTER_RESERVED_COOKIES = [...RESERVED_SSR_CACHE_COOKIES, ...SKEW_COOKIE_NAMES];
     // CloudFront caps the SSR cache key at 10 cookies and 10 headers total by
     // default (raisable via quotas.cacheKeyCookies/cacheKeyHeaders); the
     // reserved names above consume some of each, leaving the remainder for
@@ -1142,6 +1125,7 @@ export class CdnConstruct extends Construct {
       hasImage: Boolean(taggedImageOrigin),
       wwwRedirect: props.wwwRedirect,
       skewEnabled,
+      skewHostPrefix,
       edgeTargets,
     });
     const kvsEntries = renderKvsEntries(plan, {

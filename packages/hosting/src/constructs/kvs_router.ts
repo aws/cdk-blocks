@@ -30,6 +30,7 @@ import { VIEWER_IP_JS } from './forwarded_headers.js';
 import { buildHostingPlan } from '../plan/hosting-plan.js';
 import { toTerseRows } from '../plan/route-table.js';
 import type { HostingPlan } from '../plan/types.js';
+import { SKEW_COOKIE, SKEW_COOKIE_HOST } from './skew_cookie.js';
 
 // The pure routing helpers moved to the service-agnostic plan layer (so every
 // front-door adapter shares one implementation). Re-export them here for
@@ -94,6 +95,12 @@ type BuildKvsInput = {
    * deploy would otherwise pin a visitor to a now-deleted build → 403).
    */
   skewEnabled?: boolean;
+  /**
+   * `skewProtection.hostPrefix`: the router reads and stamps the build pin
+   * as `__Host-dpl` instead of `__dpl` (KVS meta `skh`, read by both the
+   * request and the response function).
+   */
+  skewHostPrefix?: boolean;
   /**
    * Compute names that are Lambda@Edge route functions (OpenNext `runtime:
    * 'edge'` split bundles, e.g. `edge1`/`edge2`). Routes targeting these are
@@ -252,6 +259,8 @@ export const renderKvsEntries = (
     // cookie (a stale cookie from a previously-enabled deploy must not pin a
     // visitor to a now-deleted build).
     sk: policies.skewEnabled ? 1 : 0,
+    // skew pin named `__Host-dpl` (skewProtection.hostPrefix)? Omitted when off.
+    ...(policies.skewHostPrefix ? { skh: 1 } : {}),
     oS3: ORIGIN_ID.s3,
     oSrv: ORIGIN_ID.server,
     oImg: ORIGIN_ID.image,
@@ -368,6 +377,7 @@ export const buildKvsEntries = (input: BuildKvsInput): Record<string, string> =>
       hasImage: input.hasImage,
       wwwRedirect: input.wwwRedirect,
       skewEnabled: input.skewEnabled,
+      skewHostPrefix: input.skewHostPrefix,
       edgeTargets: input.edgeTargets,
     }),
     {
@@ -589,6 +599,18 @@ export const headerRowsJs = (rows: string, indent: string): string =>
  * asset onto the current build, skipping its `__dpl` pin — the exact #245 bug,
  * inverted. `slice(-5)` on a <5-char string returns the whole string, never `.html`.
  *
+ * No `meta` (the route table has not reached this edge yet, or the KVS read
+ * failed) answers `503` with `Cache-Control: no-store` and `Retry-After`, and
+ * selects no origin, rather than forwarding the request unchanged. It runs before
+ * every routing step, so it also covers the `/builds/` short-circuit (step 0), the
+ * redirects, the basePath 308 and the route-table scan, which all read `meta`. On
+ * a first deploy the distribution serves for tens of seconds before the gated
+ * KvKeys write, which then takes seconds to propagate. An unchanged request
+ * reaches the default S3 origin at the bucket root: `/` is answered
+ * `200 application/xml` instead of the site's page, cacheable for the default
+ * behavior's TTL, and every other path is a missing key. A response generated
+ * here is never cached, so the site serves normally once `meta` arrives.
+ *
  * assetPrefix (step 2) is stripped BEFORE the basePath 308. Next.js does NOT
  * prefix assetPrefix with basePath: with basePath='/app' and
  * assetPrefix='/cdn-static' the browser fetches /cdn-static/_next/static/*
@@ -609,6 +631,19 @@ export const headerRowsJs = (rows: string, indent: string): string =>
  * required" (and any ?ms=/?tag= API param is likewise lost). It mirrors the www
  * 301 and appends the rebuilt query string.
  *
+ * Origin selection (step 3) also tries the trailing-slash-normalized form, so a
+ * route stored as exact '/about' still matches a '/about/' request (the old
+ * per-behavior model emitted derived bare-path behaviors for this; here it
+ * normalizes at match time). Without this, '/about/' would miss and default to
+ * the SSR origin on compute deploys, re-rendering a page that should be served
+ * statically from S3.
+ *
+ * The image-opt origin (step 4a) strips basePath first. The image optimizer
+ * (Next /_next/image, Nuxt IPX /_ipx) parses the source path relative to its OWN
+ * base (e.g. IPX baseURL '/_ipx'), so a deployed basePath like '/myapp' must be
+ * removed: otherwise the optimizer sees '/myapp/_ipx/...', fails to match its
+ * prefix, and 404s. (Mirrors the static branch's basePath strip.)
+ *
  * On image routes (step 4a) the router joins the viewer's `Accept` fields with
  * `,` and sends that value as the only `Accept` field, read before the
  * credential strip so a `cacheKeyHeaders` entry for `Accept` doesn't remove it:
@@ -620,9 +655,13 @@ export const headerRowsJs = (rows: string, indent: string): string =>
  * so an app that keys pages on a header of the same name through
  * `cacheKeyHeaders` keeps its cache key.
  *
+ * On the static origin (step 4c) the `__dpl` skew cookie is honored only when
+ * skew protection is enabled: a stale `__dpl` from a previously-enabled deploy
+ * must not pin a visitor to a deleted build.
+ *
  * NOTE: this function source ships to CloudFront, which enforces a 10 KB code
- * limit — keep in-function comments terse (the rationale lives here in the
- * JSDoc, which does NOT ship).
+ * limit — keep in-function comments to one-line step labels (the rationale
+ * lives here in the JSDoc, which does NOT ship).
  */
 export const generateKvsRouterRequestCode = (
   opts: {
@@ -644,7 +683,7 @@ async function handler(event) {
   var request = event.request;
   var uri = request.uri;
 ${opts.imageAcceptKey ? `  delete request.headers['${IMAGE_ACCEPT_CACHE_KEY_HEADER}'];\n` : ''}  var meta = await getJson('meta', null);
-  if (!meta) { return request; }
+  if (!meta) { return { statusCode: 503, statusDescription: 'Service Unavailable', headers: { 'cache-control': { value: 'no-store' }, 'retry-after': { value: '5' } } }; }
 
   // 0. Already-prefixed asset fetches (CloudFront custom-error responses
   // re-request /builds/<id>/<page> through this same behavior). Send straight
@@ -694,12 +733,7 @@ ${redirectRowsJs('drows', '    ')}
     }
   }
 
-  // 3. origin selection: scan route table for first match. Also try the
-  // trailing-slash-normalized form so a route stored as exact '/about' still
-  // matches a '/about/' request (the old per-behavior model emitted derived
-  // bare-path behaviors for this; here we normalize at match time). Without
-  // this, '/about/' would miss → default to the SSR origin on compute deploys,
-  // re-rendering a page that should be served statically from S3.
+  // 3. origin selection: first route-table match, also on the URI without its trailing slash (see JSDoc).
   var altUri = (uri.length > 1 && uri.charAt(uri.length - 1) === '/')
     ? uri.substring(0, uri.length - 1)
     : null;
@@ -720,12 +754,7 @@ ${redirectRowsJs('drows', '    ')}
   var ac = request.headers.accept;
   if (kind !== 'c') { stripCred(request, meta); }
 
-  // 4a. image-opt origin — strip basePath, then keep URI (no build-id prefix).
-  // The image optimizer (Next /_next/image, Nuxt IPX /_ipx) parses the source
-  // path relative to its OWN base (e.g. IPX baseURL '/_ipx'), so a deployed
-  // basePath like '/myapp' must be removed first — otherwise the optimizer
-  // sees '/myapp/_ipx/...' , fails to match its prefix, and 404s. (Mirrors the
-  // basePath strip the static branch already does.)
+  // 4a. image-opt origin — strip basePath, then keep URI (no build-id prefix; see JSDoc).
   if (kind === 'i') {
     uri = stripBasePath(uri, bp);
     request.uri = uri;
@@ -753,12 +782,10 @@ ${
   // prefix. (assetPrefix was already stripped up front in step 2b.)
   cf.selectRequestOriginById(meta.oS3);
   uri = stripBasePath(uri, bp);
-  // resolve build-id from skew cookie (__dpl) if valid, else metadata default.
-  // Only honor the cookie when skew protection is enabled — a stale __dpl from
-  // a previously-enabled deploy must not pin a visitor to a deleted build.
+  // build-id: the valid __dpl skew cookie when skew protection is on, else meta.b (see JSDoc).
   var buildId = meta.b;
   if (meta.sk) {
-    var cookie = request.cookies['__dpl'];
+    var cookie = request.cookies[meta.skh ? '${SKEW_COOKIE_HOST}' : '${SKEW_COOKIE}'];
     if (cookie) { var v = cookie.value; if (/^[a-zA-Z0-9-]{1,64}$/.test(v)) { buildId = v; } }
   }
   if (meta.spa) {
@@ -842,6 +869,13 @@ export const generateEdgeBasePathStripCode = (basePath: string): string => {
  *      matching the request URI against the header table in KVS (the
  *      single-behavior replacement for per-pattern ResponseHeadersPolicies).
  *
+ * With `skewProtection.hostPrefix` (KVS meta `skh`) the pin is `__Host-dpl`
+ * and carries `Secure`, so a sibling subdomain can't plant it. The name is
+ * read from the same KVS meta as the request function's, not baked in at
+ * synth: the two functions deploy separately, and a toggle that reached one
+ * before the other would stamp a name the other doesn't read, leaving a stale
+ * pin in force. Through `meta.skh` the switch is a single KVS write.
+ *
  * @param skewMaxAge cookie Max-Age in seconds; 0 disables the cookie set.
  */
 export const generateKvsRouterResponseCode = (skewMaxAge: number): string => `import cf from 'cloudfront';
@@ -865,7 +899,7 @@ ${headerRowsJs('hrows', '    ')}
       ? `if (response.statusCode < 400) {
     var ct = response.headers['content-type'] ? response.headers['content-type'].value : '';
     if (ct.indexOf('text/html') >= 0 || (response.statusCode === 304 && request.uri.slice(-5) === '.html')) {
-      response.cookies['__dpl'] = { value: meta.b, attributes: 'Path=/; SameSite=Lax; Max-Age=${skewMaxAge}' };
+      response.cookies[meta.skh ? '${SKEW_COOKIE_HOST}' : '${SKEW_COOKIE}'] = { value: meta.b, attributes: (meta.skh ? 'Secure; ' : '') + 'Path=/; SameSite=Lax; Max-Age=${skewMaxAge}' };
     }
   }`
       : `// skew cookie disabled`

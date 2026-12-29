@@ -109,6 +109,7 @@ export interface AgentResult {
 
 // @public (undocumented)
 export interface AgentStreamChunk {
+    dispatchId?: string;
     error?: string;
     errorName?: string;
     // (undocumented)
@@ -152,6 +153,7 @@ export interface AgentTurnPayload<TContext = DefaultToolContext> {
     channelId: string;
     context?: TContext;
     conversationId?: string;
+    dispatchId?: string;
     interruptResponses?: Array<{
         interruptId: string;
         response: string;
@@ -209,7 +211,7 @@ export interface Conversation {
 
 // @public
 export type ConversationManagerConfig = {
-    strategy?: 'sliding-window'; /** Number of messages to keep */
+    strategy?: 'sliding-window';
     windowSize?: number;
 } | {
     strategy: 'summarizing'; /** Fraction of messages to summarize */
@@ -300,13 +302,15 @@ export interface MessageMetadata {
     toolName?: string;
     // (undocumented)
     toolOutput?: JSONValue;
-    // (undocumented)
     usage?: TokenUsage;
 }
 
 // @public (undocumented)
 export interface ModelConfig {
     apiKey?: string | (() => Promise<string>);
+    cacheConfig?: false | {
+        strategy: 'auto' | 'anthropic';
+    };
     cannedResponses?: Record<string, string> | string;
     endpoint?: string;
     guardrail?: BedrockGuardrail;

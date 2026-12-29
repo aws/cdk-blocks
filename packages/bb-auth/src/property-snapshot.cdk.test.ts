@@ -37,8 +37,8 @@ import { createRequire } from 'node:module';
 import { describe, test } from 'node:test';
 import { PASSWORD_RESET_IAM_ACTIONS } from './cdk/mappers.js';
 import { PAIRS } from './test-support/authcognito-pairs.js';
-import type { CfnResourceJson, CfnTemplateJson } from './test-support/cdk-synth.js';
-import { type SynthesizedAuth, synthIdentity } from './test-support/identity.js';
+import { type CfnResourceJson, type CfnTemplateJson, hasExplicitCdkOutput } from './test-support/cdk-synth.js';
+import { type SynthesizedAuth, synthIdentities, synthIdentity } from './test-support/identity.js';
 import { frozenAuthCognitoSynths } from './test-support/legacy-fixtures.js';
 
 /**
@@ -302,6 +302,65 @@ function stripAllowlistedClientProperties(
 	return copy;
 }
 
+/**
+ * THE SECRET-PROVIDER LOG ALLOWLIST — the log group `AppSetting` now gives the
+ * framework Lambda of its shared `BlocksSecretProvider`, so that Lambda's logs
+ * expire with the stack's `logRetention` instead of never. `AuthCognito` was
+ * frozen before that change. The allowed difference is exactly one new
+ * `AWS::Logs::LogGroup` under `BlocksSecretProviderLogs` and the
+ * `LoggingConfig` that points the framework function at it; the function is
+ * not replaced (a `LoggingConfig` change is an in-place update). Both roles
+ * (the secret-init handler's and the framework function's) also gain one
+ * `Deny logs:CreateLogGroup` statement, so a late flush during `destroy()`
+ * can't recreate the stack-owned groups outside the stack.
+ */
+const SECRET_PROVIDER_LOG_ALLOWLIST = {
+	/** Construct path of the new log group (stack root). */
+	logGroupPath: 'TestStack/BlocksSecretProviderLogs/',
+	/** Construct-path prefix of the provider's framework Lambda. */
+	frameworkPathPrefix: 'TestStack/BlocksSecretProvider/framework',
+	/** Construct-path prefixes of the two roles' default policies that gain the deny. */
+	denyPolicyPathPrefixes: ['TestStack/BlocksSecretInitFn/', 'TestStack/BlocksSecretProvider/framework'],
+} as const;
+
+/** The statement {@link SECRET_PROVIDER_LOG_ALLOWLIST} allows on the secret provider's roles. */
+function isLogGroupCreationDeny(statement: unknown): boolean {
+	const s = statement as { Effect?: unknown; Action?: unknown; Resource?: unknown } | undefined;
+	return s?.Effect === 'Deny' && s.Action === 'logs:CreateLogGroup' && s.Resource === '*';
+}
+
+/** Removes the secret provider's log group and its `LoggingConfig` from `Auth`'s side ({@link SECRET_PROVIDER_LOG_ALLOWLIST}). */
+function withoutSecretProviderLogs(cognito: CfnTemplateJson, auth: CfnTemplateJson): void {
+	const pathOf = (r: CfnResourceJson) => String(r.Metadata?.['aws:cdk:path'] ?? '');
+	const logIds = Object.entries(auth.Resources)
+		.filter(([, r]) => r.Type === 'AWS::Logs::LogGroup' && pathOf(r).startsWith(SECRET_PROVIDER_LOG_ALLOWLIST.logGroupPath))
+		.map(([id]) => id);
+	for (const id of logIds) delete auth.Resources[id];
+	for (const [id, r] of Object.entries(auth.Resources)) {
+		if (r.Type !== 'AWS::Lambda::Function' || !pathOf(r).startsWith(SECRET_PROVIDER_LOG_ALLOWLIST.frameworkPathPrefix)) continue;
+		const props = r.Properties as Record<string, unknown> | undefined;
+		const logging = props?.LoggingConfig as { LogGroup?: { Ref?: string } } | undefined;
+		const cognitoLogging = (cognito.Resources[id]?.Properties as Record<string, unknown> | undefined)
+			?.LoggingConfig as { LogGroup?: unknown } | undefined;
+		if (props && logging?.LogGroup?.Ref && logIds.includes(logging.LogGroup.Ref) && cognitoLogging?.LogGroup === undefined) {
+			delete logging.LogGroup;
+			if (Object.keys(logging).length === 0) delete props.LoggingConfig;
+		}
+	}
+	for (const [id, r] of Object.entries(auth.Resources)) {
+		if (r.Type !== 'AWS::IAM::Policy') continue;
+		if (!SECRET_PROVIDER_LOG_ALLOWLIST.denyPolicyPathPrefixes.some((prefix) => pathOf(r).startsWith(prefix))) continue;
+		const doc = (r.Properties as Record<string, unknown> | undefined)?.PolicyDocument as
+			| { Statement?: unknown[] }
+			| undefined;
+		const cognitoDoc = (cognito.Resources[id]?.Properties as Record<string, unknown> | undefined)?.PolicyDocument as
+			| { Statement?: unknown[] }
+			| undefined;
+		if (!doc?.Statement || cognitoDoc?.Statement?.some(isLogGroupCreationDeny)) continue;
+		doc.Statement = doc.Statement.filter((statement) => !isLogGroupCreationDeny(statement));
+	}
+}
+
 function isGuardResource(resource: CfnResourceJson): boolean {
 	return String(resource.Metadata?.['aws:cdk:path'] ?? '').startsWith(GUARD_ALLOWLIST.pathPrefix);
 }
@@ -340,12 +399,28 @@ function withoutAssetHashes(template: CfnTemplateJson): CfnTemplateJson {
 	return JSON.parse(JSON.stringify(template).replace(/\b[0-9a-f]{64}\b/g, '<asset-hash>'));
 }
 
+const EXTRA = {
+	userAuth: "new Auth(stack, 'auth', { users: { authFlow: 'USER_AUTH' } })",
+	password: "new Auth(stack, 'auth', { users: { authFlow: 'USER_AUTH', preferredChallenge: 'PASSWORD' } })",
+	unprotected: "new Auth(stack, 'auth', { deletionProtection: false })",
+	protected: "new Auth(stack, 'auth', { deletionProtection: true })",
+} as const;
+
+type Scenario = { construct: string; preset: Preset };
+const scenarios: Scenario[] = [
+	...PRESETS.flatMap((preset) => Object.values(PAIRS).map(({ auth: construct }) => ({ construct, preset }))),
+	{ construct: EXTRA.userAuth, preset: 'production' },
+	{ construct: EXTRA.password, preset: 'production' },
+	{ construct: EXTRA.unprotected, preset: 'production' },
+	{ construct: EXTRA.protected, preset: 'sandbox' },
+];
 const cache: Record<string, SynthesizedAuth> = {};
-/** `preset: 'production'` synthesizes with the harness default (no preset line), sharing the cache with the identity runs. */
-function synth(construct: string, preset?: Preset): SynthesizedAuth {
-	const effective = preset === 'production' ? undefined : preset;
-	const key = `${effective ?? ''}|${construct}`;
-	cache[key] ??= synthIdentity(construct, effective);
+// Omit the production preset so the harness tests the stack's actual fallback.
+const harnessPreset = (preset: Preset) => (preset === 'production' ? undefined : preset);
+
+function synth(construct: string, preset: Preset = 'production'): SynthesizedAuth {
+	const key = `${preset}|${construct}`;
+	cache[key] ??= synthIdentity(construct, harnessPreset(preset));
 	return cache[key];
 }
 
@@ -371,6 +446,7 @@ function withoutAllowlisted(
 	withoutResetGrant(auth);
 	auth = withoutSessionStore(cognito, auth);
 	withoutAdminUpdateGrant(auth);
+	withoutSecretProviderLogs(cognito, auth);
 	const authClient = resourceOfType(auth, 'AWS::Cognito::UserPoolClient');
 	if (authClient?.[1].Properties) {
 		authClient[1].Properties = stripAllowlistedClientProperties(
@@ -425,6 +501,20 @@ function assertSame(expected: unknown, actual: unknown, what: string): void {
 }
 
 describe('Auth — property-level snapshot vs AuthCognito', () => {
+	// node:test forwards CLI filters to file workers. Filters from NODE_OPTIONS or a programmatic
+	// runner need not appear in execArgv; a missed filter costs synth time, not coverage.
+	const filtered = process.execArgv.some((arg) => /^--test-(?:name-pattern|skip-pattern|only)/.test(arg));
+	// A test, not a before hook: if the batch fails it stays red, and the comparisons below
+	// still call synth() independently with an empty cache.
+	test('the snapshot scenarios synthesize together', { skip: filtered || hasExplicitCdkOutput() }, () => {
+		const results = synthIdentities(
+			scenarios.map(({ construct, preset }) => ({ construct, preset: harnessPreset(preset) })),
+		);
+		scenarios.forEach(({ construct, preset }, i) => {
+			cache[`${preset}|${construct}`] = results[i];
+		});
+	});
+
 	test('the frozen AuthCognito side covers exactly these pairs, under both presets', (t) => {
 		for (const preset of PRESETS) {
 			assert.deepStrictEqual(Object.keys(FROZEN.presets[preset]).sort(), Object.keys(PAIRS).sort(), preset);
@@ -552,15 +642,8 @@ describe('Auth — property-level snapshot vs AuthCognito', () => {
 			assert.deepStrictEqual(firstFactors(PAIRS.preferredChallengeSmsOtp.auth), ['PASSWORD', 'SMS_OTP']);
 		});
 		test('unset (or PASSWORD), USER_AUTH offers only PASSWORD — the default template is unchanged', () => {
-			assert.deepStrictEqual(firstFactors("new Auth(stack, 'auth', { users: { authFlow: 'USER_AUTH' } })"), [
-				'PASSWORD',
-			]);
-			assert.deepStrictEqual(
-				firstFactors(
-					"new Auth(stack, 'auth', { users: { authFlow: 'USER_AUTH', preferredChallenge: 'PASSWORD' } })",
-				),
-				['PASSWORD'],
-			);
+			assert.deepStrictEqual(firstFactors(EXTRA.userAuth), ['PASSWORD']);
+			assert.deepStrictEqual(firstFactors(EXTRA.password), ['PASSWORD']);
 		});
 	});
 
@@ -640,19 +723,13 @@ describe('Auth — property-level snapshot vs AuthCognito', () => {
 		});
 
 		test("deletionProtection: false under the production preset omits the property (never 'INACTIVE')", () => {
-			const authPool = resourceOfType(
-				synth("new Auth(stack, 'auth', { deletionProtection: false })").template,
-				'AWS::Cognito::UserPool',
-			);
+			const authPool = resourceOfType(synth(EXTRA.unprotected).template, 'AWS::Cognito::UserPool');
 			assert.ok(authPool);
 			assert.ok(!('DeletionProtection' in (authPool[1].Properties ?? {})));
 		});
 
 		test("deletionProtection: true under the sandbox preset emits 'ACTIVE' (explicit opt-in)", () => {
-			const authPool = resourceOfType(
-				synth("new Auth(stack, 'auth', { deletionProtection: true })", 'sandbox').template,
-				'AWS::Cognito::UserPool',
-			);
+			const authPool = resourceOfType(synth(EXTRA.protected, 'sandbox').template, 'AWS::Cognito::UserPool');
 			assert.ok(authPool);
 			assert.strictEqual(authPool[1].Properties?.DeletionProtection, 'ACTIVE');
 		});

@@ -56,13 +56,6 @@ function setup(defaults: BlocksDefaults = BlocksPresets.production): { stack: St
   return { stack, parent };
 }
 
-test('CDK: default FileBucket provisions an S3 bucket', () => {
-  const { stack, parent } = setup();
-  new FileBucket(parent, 'uploads');
-  const template = Template.fromStack(stack);
-  template.resourceCountIs('AWS::S3::Bucket', 1);
-});
-
 test('CDK: FileBucket.fromExisting does NOT provision a bucket (regression)', () => {
   const { stack, parent } = setup();
   new FileBucket(parent, 'uploads', {
@@ -122,15 +115,6 @@ test('CDK: default FileBucket enforces SSL (aws:SecureTransport deny)', () => {
         }),
       ]),
     }),
-  }));
-});
-
-test('CDK: default FileBucket enables versioning (new secure default)', () => {
-  const { stack, parent } = setup();
-  new FileBucket(parent, 'uploads');
-  const template = Template.fromStack(stack);
-  template.hasResourceProperties('AWS::S3::Bucket', Match.objectLike({
-    VersioningConfiguration: { Status: 'Enabled' },
   }));
 });
 

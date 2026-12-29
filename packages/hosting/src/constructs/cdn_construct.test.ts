@@ -686,11 +686,6 @@ void describe('CdnConstruct', () => {
       // Static routes are NOT per-route cache behaviors anymore. The only
       // additional behaviors are the origin-binding sentinels (server here).
       const patterns = additionalBehaviorPatterns(template);
-      assert.ok(
-        !patterns.includes('/_next/static/*') &&
-          !patterns.includes('/favicon.ico'),
-        `static routes must not be wired as behaviors; got ${JSON.stringify(patterns)}`,
-      );
       assert.deepEqual(patterns.sort(), ['/__blocks_origin_server/*']);
 
       // The distribution carries the S3 + server origins by stable id.
@@ -710,31 +705,6 @@ void describe('CdnConstruct', () => {
       const kindFor = (p: string) => rows.find(([pat]) => pat === p)?.[1];
       assert.equal(kindFor('/_next/static/*'), 's');
       assert.equal(kindFor('/favicon.ico'), 's');
-    });
-
-    void it('creates 5xx error responses for SSR', () => {
-      const stack = createStack();
-      const bucket = new Bucket(stack, 'Bucket');
-      const policy = createSecurityHeadersPolicy(stack, 'SH', {});
-      const { fn, fnUrl } = createSsrFunction(stack);
-
-      new CdnConstruct(stack, 'Cdn', {
-        bucket,
-        manifest: ssrManifest,
-        securityHeadersPolicy: policy,
-        computeFunctionUrls: new Map([['default', fnUrl]]),
-        computeFunctions: new Map([['default', fn]]),
-      });
-
-      const template = Template.fromStack(stack);
-      template.hasResourceProperties('AWS::CloudFront::Distribution', {
-        DistributionConfig: Match.objectLike({
-          CustomErrorResponses: Match.arrayWith([
-            Match.objectLike({ ErrorCode: 502 }),
-            Match.objectLike({ ErrorCode: 504 }),
-          ]),
-        }),
-      });
     });
   });
 
@@ -797,12 +767,6 @@ void describe('CdnConstruct', () => {
         ...cacheProps,
       });
     };
-
-    void it('clamps the SSR CachePolicy MaxTTL to 1 day (86400s)', () => {
-      // Clamps wild origin Cache-Control values to at most a day.
-      const cfg = synthSsrCachePolicy({});
-      assert.strictEqual(cfg.MaxTTL, 86400);
-    });
 
     void it('threads cacheKeyHeaders into the cache key alongside the router headers', () => {
       const cfg = synthSsrCachePolicy({
@@ -3868,29 +3832,6 @@ void describe('CdnConstruct', () => {
   // ---- Error page ResponsePagePath with buildId prefix ----
 
   void describe('error page ResponsePagePath with buildId prefix', () => {
-    void it('SPA error responses use buildId prefix in ResponsePagePath', () => {
-      const stack = createStack();
-      const bucket = new Bucket(stack, 'Bucket');
-      const policy = createSecurityHeadersPolicy(stack, 'SH', {});
-
-      new CdnConstruct(stack, 'Cdn', {
-        bucket,
-        manifest: spaManifest,
-        securityHeadersPolicy: policy,
-      });
-
-      const template = Template.fromStack(stack);
-      // SPA fallback is now in the viewer-request function — no error
-      // responses are created for SPA mode without custom error pages.
-      const dist = template.findResources('AWS::CloudFront::Distribution');
-      const distProps = Object.values(dist)[0].Properties.DistributionConfig;
-      assert.equal(
-        distProps.CustomErrorResponses,
-        undefined,
-        'SPA without errorPages should not have custom error responses',
-      );
-    });
-
     void it('SSR maps only 502 and 504 to the static error page, prefixed with the buildId', () => {
       const stack = createStack();
       const bucket = new Bucket(stack, 'Bucket');

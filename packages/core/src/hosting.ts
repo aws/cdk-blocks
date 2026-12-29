@@ -4,7 +4,7 @@
 import { execSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { basename, join, relative, resolve } from 'node:path';
+import { basename, join, relative, resolve, sep } from 'node:path';
 import type { DeployManifest, FrameworkType, KindStoreOptions, RouteBehavior } from '@aws-cdk-blocks/hosting/constructs';
 import {
   appBuildEnv,
@@ -37,6 +37,7 @@ import {
   removeUnusedAwsCliLayers,
   type StackedDoorFeatures,
   type HostingWafConfig,
+  type HostingWafSettings,
   type SkewProtectionConfig,
   type WebFunctionConstruct,
   type WebFunctionOptions,
@@ -151,11 +152,34 @@ export type ComputeConfig = {
     /** Reserved concurrent executions. Default: undefined (no reservation). */
     reservedConcurrency?: number;
   };
+  /**
+   * Overrides for the ISR revalidation worker, the SQS-triggered Lambda that
+   * refreshes stale pages. It's deployed only when the build emits one
+   * (Next.js ISR, for example).
+   *
+   * `reservedConcurrency` defaults to undefined (no reservation), for the same
+   * fresh-account reason as {@link ComputeConfig.imageOptimization}. While the
+   * worker is throttled, revalidation messages go back to the queue and land
+   * in its dead-letter queue after 3 receives. A reservation of 2 or more also
+   * caps the SQS event source's maximum concurrency at the reservation (at most
+   * 1000), so messages beyond it wait in the queue instead of being throttled.
+   *
+   * @example
+   * ```ts
+   * compute: {
+   *   revalidation: { reservedConcurrency: 2 },
+   * }
+   * ```
+   */
+  revalidation?: {
+    /** Reserved concurrent executions. Default: undefined (no reservation). */
+    reservedConcurrency?: number;
+  };
   /** CloudWatch log retention for the SSR Lambda. Default: TWO_WEEKS. */
   logRetention?: cdk.aws_logs.RetentionDays;
 };
 
-export type { FrameworkType, HostingDomainConfig, HostingWafConfig, SkewProtectionConfig };
+export type { FrameworkType, HostingDomainConfig, HostingWafConfig, HostingWafSettings, SkewProtectionConfig };
 
 /**
  * Custom-domain config for the CDK Blocks {@link Hosting} block — the leaf
@@ -258,6 +282,12 @@ export interface HostingProps {
   /**
    * Framework type: `'nextjs'`, `'spa'`, or `'static'`.
    * Auto-detected from `package.json` when omitted.
+   *
+   * Also `'nitro'` (or `'nuxt'`), `'astro'` and `'sveltekit'`. Auto-detection
+   * reads the app's own `package.json`, first match wins: `next` → `'nextjs'`;
+   * `nuxt`, `nitropack`, `@solidjs/start`, `@analogjs/platform-server` or
+   * `@tanstack/start` → `'nitro'`; `astro` → `'astro'`; `@sveltejs/kit` →
+   * `'sveltekit'`; otherwise `'spa'`.
    */
   framework?: FrameworkType;
 
@@ -275,6 +305,38 @@ export interface HostingProps {
 
   /** Supply a custom adapter when using an unsupported framework. */
   customAdapter?: FrameworkAdapterFn;
+
+  /**
+   * Build-output paths whose file names carry a content hash, so they can be
+   * cached for a year with `immutable` (`Cache-Control: public,
+   * max-age=31536000, immutable`). Globs relative to the build output
+   * directory, added to the ones the framework adapter already marks
+   * (`assets/*` for a Vite SPA, `_next/static/*`, `_nuxt/*`, `_astro/*`).
+   *
+   * Set it when your bundler writes hashed files somewhere else: Bun
+   * (`bun build ./index.html`) and Parcel write them at the build root, for
+   * example `index-a1b2c3d4.js`. Every other file is revalidated on each load.
+   * Name only files whose name changes when their content does: a browser
+   * keeps a file marked `immutable` for a year without asking again.
+   *
+   * A pattern is relative (no leading `/`, no `..`) and can't match an HTML
+   * page: one ending in `.html`, or one that matches the root `index.html`
+   * (`*`, `**`) or an HTML file in the build output (`docs/*` when the build
+   * writes `docs/a/index.html`; `*` also matches `/`, as in the upload) fails
+   * synth with `InvalidImmutablePathError`.
+   *
+   * @example
+   * ```ts
+   * new Hosting(stack, 'Web', {
+   *   root,
+   *   framework: 'spa',
+   *   buildCommand: 'bun run build',
+   *   buildOutputDir: 'dist',
+   *   immutablePaths: ['*-????????.js', '*-????????.css', 'chunk-*.js'],
+   * });
+   * ```
+   */
+  immutablePaths?: string[];
 
   /**
    * URL prefix the whole site is served under (Next.js `basePath`, Astro
@@ -378,7 +440,7 @@ export interface HostingProps {
    * WAF protection configuration.
    * @deprecated Use `frontDoor.features.waf` (CloudFront, ALB, custom doors).
    */
-  waf?: HostingWafConfig;
+  waf?: HostingWafSettings;
 
   /** Retain the S3 bucket when the stack is deleted. Default: false. */
   retainOnDelete?: boolean;
@@ -771,6 +833,7 @@ const HOSTING_PROP_KEYS = {
   incrementalRegeneration: true,
   edgeRoutes: true,
   buildId: true,
+  immutablePaths: true,
 } as const satisfies Record<keyof HostingProps, true>;
 
 /**
@@ -1076,6 +1139,74 @@ export function frontendReuseMarker(
 ): string {
   if (framework === 'nextjs' && !hasCustomAdapter) return join(root, '.open-next', 'open-next.output.json');
   return expectedOutputDir;
+}
+
+/**
+ * Whether the glob `pattern` matches the build-output-relative `path` the way
+ * the asset upload's `aws s3 sync --include` filter does: `*` matches any run
+ * of characters and `?` any one character, `/` included, so `**` is the same
+ * as `*`. Everything else is literal (unlike the upload, `[...]` is not a
+ * character class here).
+ */
+function globMatches(pattern: string, path: string): boolean {
+  let source = '';
+  for (const c of pattern) {
+    if (c === '*') source += '.*';
+    else if (c === '?') source += '.';
+    else source += c.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+  }
+  return new RegExp(`^${source}$`, 's').test(path);
+}
+
+/** Every `.html`/`.htm` file under `dir`, as `/`-separated paths relative to it. */
+function htmlFilesUnder(dir: string): string[] {
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir, { recursive: true, withFileTypes: true })
+    .filter((e) => e.isFile() && /\.html?$/i.test(e.name))
+    .map((e) => relative(dir, join(e.parentPath, e.name)).split(sep).join('/'));
+}
+
+/**
+ * Check the `immutablePaths` an app adds: relative globs that can't reach an
+ * HTML page, which must always be revalidated (it names the build's hashed
+ * files). A pattern fails when it ends in `.html`/`.htm`, matches the root
+ * `index.html` or a page one directory down (`*`, `**`), or matches one of
+ * `htmlFiles`, the HTML pages actually in the build output. Returns the
+ * patterns, each trimmed.
+ *
+ * @param htmlFiles - the build output's HTML files, relative to its root
+ * @throws HostingError('InvalidImmutablePathError') for an empty, absolute or
+ *   `..` pattern, or one that would cover HTML.
+ */
+export function validateImmutablePaths(patterns: readonly string[], htmlFiles: readonly string[] = []): string[] {
+  return patterns.map((raw) => {
+    const pattern = typeof raw === 'string' ? raw.trim() : '';
+    // The root `index.html` and a page one directory down stand in for the
+    // pages any build can have, so `*`, `**` and `**/*` fail even before a build.
+    const coversAnyPage = pattern !== '' && ['index.html', 'page/index.html'].some((f) => globMatches(pattern, f));
+    const coveredPage = pattern === '' ? undefined : htmlFiles.find((file) => globMatches(pattern, file));
+    const reason =
+      pattern === ''
+        ? 'is empty'
+        : pattern.startsWith('/')
+          ? 'starts with `/` (patterns are relative to the build output directory)'
+          : pattern.split('/').includes('..')
+            ? 'contains `..`'
+            : /\.html?$/i.test(pattern) || coversAnyPage
+              ? 'would cover HTML pages, which must be revalidated on every load'
+              : coveredPage !== undefined
+                ? `would cover the HTML page \`${coveredPage}\`, which must be revalidated on every load`
+                : undefined;
+    if (reason) {
+      throw new HostingError('InvalidImmutablePathError', {
+        message: `immutablePaths entry ${JSON.stringify(raw)} ${reason}.`,
+        resolution:
+          'List only build-output files whose name carries a content hash, as globs relative to the build ' +
+          "output directory (e.g. `'*-????????.js'` or `'static/*'`).",
+      });
+    }
+    return pattern;
+  });
 }
 
 const DEFAULT_BUILD_DIRS: Record<string, string> = {
@@ -1429,6 +1560,15 @@ export class Hosting extends Construct {
         // the adapter may have detected so the prop genuinely wins.
         delete manifest.basePath;
       }
+    }
+
+    // ── 4b''. Extra content-hashed paths: the app's own, on top of the adapter's.
+    //    Checked against the HTML pages in the build output, which is on disk
+    //    by now, so a directory pattern can't cover a nested page.
+    if (props.immutablePaths !== undefined && props.immutablePaths.length > 0) {
+      const extra = validateImmutablePaths(props.immutablePaths, htmlFilesUnder(manifest.staticAssets.directory));
+      const own = manifest.staticAssets.immutablePaths ?? [];
+      manifest.staticAssets.immutablePaths = [...own, ...extra.filter((p) => !own.includes(p))];
     }
 
     // ── 4c. Prevent duplicate error pages ────────────────────────

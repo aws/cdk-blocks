@@ -329,8 +329,10 @@ composite = round( 60*tr + 4*judge*min(1, 4*tr) , 1 )
 ### Cost and score, per cell
 
 - COST is the builder's token spend priced at Bedrock Claude Opus 4.8 rates:
-  `$5` / 1M input, `$25` / 1M output. Edit `PRICING` / `BUILDER_PRICING` in
-  `steps/lib/scoring.mjs` when AWS pricing or the builder model changes.
+  `$5` / 1M input, `$25` / 1M output. Cached input counts at the full input
+  rate, so COST does not move with cache hits. Edit `PRICING` /
+  `BUILDER_PRICING` in `steps/lib/scoring.mjs` when AWS pricing or the builder
+  model changes.
 - Judge and analysis spend is not counted.
 - SCORE = `composite ÷ cost`: composite points per dollar, higher is better.
 - A composite 0 cell scores 0 whatever it cost.
@@ -549,6 +551,8 @@ The numbered scripts in `steps/` are the workflow's numbered steps. The
 | `steps/finalize-result.mjs` | Run with `if: always()`; stamps `status` + `failed_at` from per-step outcomes, then `klass`, `test_rate`, `verdict`, `composite` via `steps/lib/scoring.mjs` |
 | `steps/summary.mjs` | Renders the report to `$GITHUB_STEP_SUMMARY` and to a file for the sticky PR comment, including a Merge verdict section (each enabled gate's decision) and a deterministic caveats block. Reads one `result.json` per cell. Writes the run's schema-2 aggregate (+ Athena NDJSON) for the S3 baseline. Runs the three gates via `steps/lib/gates.mjs` and exits non-zero when any trips |
 | `package.json` | Workspace metadata; `private: true` |
+| `steps/lib/spec-leak.mjs` | Spec-blinding helpers for the judge copy: `EXCLUDED_FILE_RE` (the objective `*.spec.*` code files) and `findSpecLeaks` (a `find` for a `bench-tests` entry or a spec file). Imported by `4-judge.ts` |
+| `tsconfig.json` | Type-check settings for `prompts.ts` and `steps/*.ts` (`npm run typecheck`) |
 
 Failure handling: each successful step augments the baseline `result.json`
 that step 0 wrote. `finalize-result.mjs` stamps `status: scored` when all tracked

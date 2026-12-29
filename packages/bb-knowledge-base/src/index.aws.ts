@@ -25,11 +25,11 @@ import type {
 	IngestionFailureCause,
 	KnowledgeBaseAgentToolOptions,
 	KnowledgeBaseAgentTool,
-	KnowledgeBaseAgentToolResult,
 } from './types.js';
 import { blocksError, KnowledgeBaseErrors } from './errors.js';
 import { createAgentTool } from './agent-tool.js';
 import { normalizeMaxResults, normalizeSourceFormat, relativeSourceKey } from './normalize.js';
+import { QuietResetRetryStrategy } from './retry.js';
 import { validateRetrieveFilter, validateRetrieveQuery } from './validation.js';
 import { BB_NAME, BB_VERSION } from './version.js';
 import { Logger } from '@aws-cdk-blocks/bb-logger';
@@ -55,6 +55,7 @@ export { KnowledgeBaseErrors } from './errors.js';
 // ── Env var sanitization ───────────────────────────────────────────────────
 
 const ENV_SANITIZE = /[^A-Z0-9]/g;
+const RETRIEVE_MAX_ATTEMPTS = 4;
 
 // Env var names must be [A-Z0-9_]. The fullId may contain hyphens/dots (e.g., "my-app.docs").
 function envKey(fullId: string, suffix: string): string {
@@ -292,8 +293,8 @@ export class KnowledgeBase extends Scope {
 		this.source = _options?.source ?? '';
 		this.sourceFormat = normalizeSourceFormat(_options?.sourceFormat);
 		this.runtimeClient = new BedrockAgentRuntimeClient({
-			maxAttempts: 3,
-			retryMode: 'adaptive',
+			maxAttempts: RETRIEVE_MAX_ATTEMPTS,
+			retryStrategy: new QuietResetRetryStrategy(RETRIEVE_MAX_ATTEMPTS),
 			customUserAgent: this.buildUserAgentChain(),
 		});
 		installClientUserAgent(this.runtimeClient);

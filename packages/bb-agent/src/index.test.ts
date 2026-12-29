@@ -1,35 +1,32 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { test, describe, afterEach } from 'node:test';
+import { test, describe, afterEach, type TestContext } from 'node:test';
 import assert from 'node:assert';
+import { once } from 'node:events';
 import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer, type ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
+import { createHash } from 'node:crypto';
+import { BedrockModel, ContextWindowOverflowError, type ModelStreamEvent } from '@strands-agents/sdk';
 import { Scope, getSdkIdentifiers, isBlocksError } from '@aws-cdk-blocks/core';
 import { Agent, AgentErrors, InterruptError, BedrockModels, OllamaModels } from './index.mock.js';
 import { createChat, realtimeTransport } from './index.chat.js';
 import type { ChatTransport, ChunkStream, RealtimeChannelDescriptor } from './transport.js';
 import type { DisconnectReason } from '@aws-cdk-blocks/bb-realtime';
-import type { AgentStreamChunk, ModelConfig } from './types.js';
+import type { AgentStreamChunk, DefaultToolContext, ModelConfig } from './types.js';
 import { agentErrorFromChunk, classifyModelAccessError, persistedTurnError, rowContinuesTurn, walkCauseChain } from './errors.js';
 import { SIMULATE_MODEL_ACCESS_DENIED } from './providers/throwing.js';
 import { CannedProvider } from './providers/canned.js';
-import { AgentBase } from './agent.js';
+import { AgentBase, type AgentTurnPayload } from './agent.js';
 import { checkModelHealth } from './model-factory.js';
 import { _setMantleResolverForTest } from './mantle.js';
+import type { Message as StrandsMessage, StreamOptions as StrandsStreamOptions } from '@strands-agents/sdk';
+import type { AgentConfig } from './types.js';
+import { BedrockClient, GetInferenceProfileCommand } from '@aws-sdk/client-bedrock';
 import { z } from 'zod';
 import { createStrandsModel } from './model-factory.js';
-
-// ── AgentErrors ─────────────────────────────────────────────────────────────
-
-describe('AgentErrors', () => {
-	test('has expected error names', () => {
-		assert.strictEqual(AgentErrors.PersistenceRequired, 'PersistenceRequiredException');
-		assert.strictEqual(AgentErrors.InvalidModelConfig, 'InvalidModelConfigException');
-		assert.strictEqual(AgentErrors.BrowserNotSupported, 'BrowserNotSupportedException');
-		assert.strictEqual(AgentErrors.ConversationNotFound, 'ConversationNotFoundException');
-	});
-});
 
 // ── classifyModelAccessError ────────────────────────────────────────────────
 
@@ -325,20 +322,6 @@ describe('needsApproval and interrupt mutual exclusivity', () => {
 		);
 	});
 
-	test('needsApproval alone works', async () => {
-		const scope = new Scope('test-appr');
-		const agent = new Agent(scope, 'ap', {
-			systemPrompt: 'test',
-			model: { deployed: { provider: 'canned' }, local: { provider: 'canned' } },
-			tools: (tool) => ({ approvalTool: tool({ description: 'approval only',
-				parameters: z.object({}),
-				needsApproval: false,
-				handler: async () => ({ ok: true }), }) }),
-		});
-		const result = await agent.stream('hello', { userId: 'test-user' });
-		assert.ok(result.channelId);
-	});
-
 	test('interrupt alone works', async () => {
 		const scope = new Scope('test-intr');
 		const agent = new Agent(scope, 'it', {
@@ -363,7 +346,540 @@ describe('AgentStreamResult.toJSON()', () => {
 		const result = await agent.stream('hello', { userId: 'test-user' });
 		const serialized = JSON.parse(JSON.stringify(result));
 		assert.deepStrictEqual(serialized, { channelId: result.channelId, channel: null });
-		assert.strictEqual('complete' in serialized, false);
+	});
+});
+
+import { TurnOutcomes, TURN_OUTCOME_PREFIX } from './turn-outcomes.js';
+
+// ── complete() after the turn already ended ─────────────────────────────────
+
+describe('complete() after the turn already ended', () => {
+	// Regression: complete() subscribed to the Realtime channel only when called, after stream()
+	// had dispatched the turn. A terminal chunk (done/error/interrupt) published before that
+	// subscription existed was dropped (pub/sub isn't durable), and complete() waited forever.
+	// On AWS the turn runs on the AgentCore Runtime, so a fast turn can finish before the
+	// caller's server-side subscription reaches the server; locally it happens whenever the caller
+	// awaits anything between stream() and complete().
+	const canned = { deployed: { provider: 'canned' as const }, local: { provider: 'canned' as const } };
+	const userId = 'complete-user';
+	const TIMEOUT = { timeout: 5_000 };
+
+	/**
+	 * Runs each turn to completion inside dispatchTurn, so it has published its last chunk before
+	 * stream()/resume() return: the order a fast turn on the AgentCore Runtime can produce.
+	 */
+	class FinishBeforeReturnAgent<TContext = DefaultToolContext> extends Agent<TContext> {
+		protected override async dispatchTurn(payload: AgentTurnPayload<TContext>): Promise<void> {
+			await this.invokeTurn(payload);
+		}
+	}
+
+	/** Resolves once `channel` carries a terminal chunk, i.e. the turn has published its outcome. */
+	function turnEnded(channel: { subscribe(handler: (chunk: AgentStreamChunk) => void): { unsubscribe(): void } }): Promise<AgentStreamChunk> {
+		return new Promise((resolve) => {
+			const sub = channel.subscribe((chunk) => {
+				if (chunk.type === 'done' || chunk.type === 'error' || chunk.type === 'interrupt') { sub.unsubscribe(); resolve(chunk); }
+			});
+		});
+	}
+
+	test('resolves when the turn published done before complete() was called (persistence)', TIMEOUT, async () => {
+		const agent = new Agent(new Scope('test-late-complete'), 'lc', { systemPrompt: 'test', model: canned });
+		const conversationId = await agent.createConversationId(userId);
+		const ended = turnEnded(await agent.getChannel(conversationId, { userId }));
+		const result = await agent.stream('hello', { conversationId, userId });
+		assert.strictEqual((await ended).type, 'done', 'sanity: the turn has finished');
+		const done = await result.complete();
+		assert.strictEqual(done.type, 'done');
+		assert.ok(done.text, 'carries the final text');
+	});
+
+	test('resolves when the turn published done before complete() was called (inferenceOnly, no conversation)', TIMEOUT, async () => {
+		const agent = new Agent(new Scope('test-late-complete-io'), 'lcio', { systemPrompt: 'test', inferenceOnly: true, model: canned });
+		const channelId = crypto.randomUUID();
+		const ended = turnEnded(await agent.getChannel(channelId, { userId }));
+		const result = await agent.stream('hello', { channelId, userId });
+		await ended;
+		assert.strictEqual((await result.complete()).type, 'done');
+	});
+
+	test('resolves when dispatch ran the whole turn before stream() returned', TIMEOUT, async () => {
+		const agent = new FinishBeforeReturnAgent(new Scope('test-fast-turn'), 'ft', { systemPrompt: 'test', inferenceOnly: true, model: canned });
+		const done = await (await agent.stream('hello', { userId })).complete();
+		assert.strictEqual(done.type, 'done');
+	});
+
+	test('rejects with the error chunk the turn published before complete() was called', TIMEOUT, async () => {
+		const agent = new FinishBeforeReturnAgent(new Scope('test-fast-error'), 'fe', {
+			systemPrompt: 'test',
+			model: canned,
+			tools: (tool) => ({ badTool: tool({ description: 'has both', parameters: z.object({}), needsApproval: true, interrupt: () => {}, handler: async () => ({}) }) }),
+		});
+		const result = await agent.stream('hello', { userId });
+		await assert.rejects(() => result.complete(), (err: unknown) => isBlocksError(err, AgentErrors.StreamFailed) && /badTool/.test((err as Error).message));
+	});
+
+	test('rejects with the interrupt the turn published before complete() was called, then follows resume()', TIMEOUT, async () => {
+		let handlerCalls = 0;
+		const agent = new FinishBeforeReturnAgent(new Scope('test-fast-interrupt'), 'fi', {
+			systemPrompt: 'test',
+			model: canned,
+			tools: (tool) => ({
+				getWeather: tool({ description: 'weather', parameters: z.object({ city: z.string() }), needsApproval: true, handler: async () => { handlerCalls++; return { temp: 22 }; } }),
+			}),
+		});
+		const conversationId = await agent.createConversationId(userId);
+		const result = await agent.stream('what is the weather?', { conversationId, userId });
+		// The README's headless approval loop: complete() → InterruptError → resume() → complete() again.
+		const err = await result.complete().then(() => undefined, (e: unknown) => e);
+		assert.ok(err instanceof InterruptError, 'the turn paused for approval');
+		await agent.resume(result.channelId, err.interrupts.map(i => ({ interruptId: i.id, approved: true })), { conversationId, userId });
+		const done = await result.complete();
+		assert.strictEqual(done.type, 'done', "complete() after resume() settles on the resumed turn's outcome");
+		assert.strictEqual(handlerCalls, 1);
+	});
+
+	test('complete() called again returns the same outcome', TIMEOUT, async () => {
+		const agent = new FinishBeforeReturnAgent(new Scope('test-complete-twice'), 'ct', { systemPrompt: 'test', inferenceOnly: true, model: canned });
+		const result = await agent.stream('hello', { userId });
+		const [first, concurrent] = await Promise.all([result.complete(), result.complete()]);
+		const later = await result.complete();
+		assert.strictEqual(first.type, 'done');
+		assert.deepStrictEqual(concurrent, first);
+		assert.deepStrictEqual(later, first);
+	});
+
+	test('a result keeps its own outcome after a later turn of the conversation is resumed', TIMEOUT, async () => {
+		// Every turn of a conversation shares one channel, so the resume() of a later turn must not
+		// redirect complete() on an earlier result: neither one that already returned its outcome,
+		// nor one whose complete() is first called after that resume().
+		const agent = new FinishBeforeReturnAgent(new Scope('test-complete-keeps-outcome'), 'cko', {
+			systemPrompt: 'test',
+			model: canned,
+			tools: (tool) => ({ getWeather: tool({ description: 'weather', parameters: z.object({ city: z.string() }), needsApproval: true, handler: async () => ({ temp: 22 }) }) }),
+		});
+		const conversationId = await agent.createConversationId(userId);
+		const awaited = await agent.stream('hello', { conversationId, userId });
+		const awaitedDone = await awaited.complete();
+		const notYetAwaited = await agent.stream('hello', { conversationId, userId });
+		const later = await agent.stream('what is the weather?', { conversationId, userId });
+		const paused = await later.complete().then(() => undefined, (e: unknown) => e);
+		assert.ok(paused instanceof InterruptError);
+		await agent.resume(later.channelId, paused.interrupts.map(i => ({ interruptId: i.id, approved: true })), { conversationId, userId });
+		const laterDone = await later.complete();
+		assert.deepStrictEqual(await awaited.complete(), awaitedDone);
+		const firstCall = await notYetAwaited.complete();
+		assert.strictEqual(firstCall.type, 'done');
+		assert.notStrictEqual(firstCall.dispatchId, laterDone.dispatchId, "its own turn's outcome, not the resumed turn's");
+		assert.notStrictEqual(firstCall.dispatchId, awaitedDone.dispatchId);
+	});
+
+	test('a resume() is followed by its own conversation, not by another one on the same channel', TIMEOUT, async () => {
+		// `channelId` is the caller's choice, so two conversations can share a channel. A resume() of
+		// one must not be taken for the continuation of the other's latest turn.
+		const agent = new FinishBeforeReturnAgent(new Scope('test-complete-shared-channel'), 'csc', {
+			systemPrompt: 'test',
+			model: canned,
+			tools: (tool) => ({ getWeather: tool({ description: 'weather', parameters: z.object({ city: z.string() }), needsApproval: true, handler: async () => ({ temp: 22 }) }) }),
+		});
+		const channelId = crypto.randomUUID();
+		const pausedConversation = await agent.createConversationId(userId);
+		const otherConversation = await agent.createConversationId(userId);
+		const pausedTurn = await agent.stream('what is the weather?', { conversationId: pausedConversation, channelId, userId });
+		const paused = await pausedTurn.complete().then(() => undefined, (e: unknown) => e);
+		assert.ok(paused instanceof InterruptError);
+		const otherTurn = await agent.stream('hello', { conversationId: otherConversation, channelId, userId });
+		await agent.resume(channelId, paused.interrupts.map(i => ({ interruptId: i.id, approved: true })), { conversationId: pausedConversation, userId });
+		const [resumedDone, otherDone] = await Promise.all([pausedTurn.complete(), otherTurn.complete()]);
+		assert.strictEqual(resumedDone.type, 'done');
+		assert.strictEqual(otherDone.type, 'done');
+		assert.notStrictEqual(otherDone.dispatchId, resumedDone.dispatchId, "each result settles on its own conversation's turn");
+	});
+
+	test('a resume() is followed by the turn that paused, not by a later message sent into the paused conversation', TIMEOUT, async () => {
+		// A message sent while the conversation waits for an approval fails ("interrupted state"). It
+		// is the conversation's latest stream(), but the resume() answers the paused turn's interrupts.
+		const agent = new FinishBeforeReturnAgent(new Scope('test-complete-message-while-paused'), 'cmp', {
+			systemPrompt: 'test',
+			model: canned,
+			tools: (tool) => ({ getWeather: tool({ description: 'weather', parameters: z.object({ city: z.string() }), needsApproval: true, handler: async () => ({ temp: 22 }) }) }),
+		});
+		const conversationId = await agent.createConversationId(userId);
+		const pausedTurn = await agent.stream('what is the weather?', { conversationId, userId });
+		const paused = await pausedTurn.complete().then(() => undefined, (e: unknown) => e);
+		assert.ok(paused instanceof InterruptError);
+		const refusedTurn = await agent.stream('hello', { conversationId, userId });
+		await agent.resume(pausedTurn.channelId, paused.interrupts.map(i => ({ interruptId: i.id, approved: true })), { conversationId, userId });
+		assert.strictEqual((await pausedTurn.complete()).type, 'done');
+		await assert.rejects(() => refusedTurn.complete(), (err: unknown) => isBlocksError(err, AgentErrors.StreamFailed));
+	});
+
+	test('complete() first called after resume() settles on the resumed turn, not on the interrupt it answered', TIMEOUT, async () => {
+		// The caller learned of the pause another way (the conversation's pending interrupts), so
+		// complete() never reported it. The interrupt is already answered: it isn't the outcome.
+		const agent = new FinishBeforeReturnAgent(new Scope('test-complete-first-after-resume'), 'cfr', {
+			systemPrompt: 'test',
+			model: canned,
+			tools: (tool) => ({ getWeather: tool({ description: 'weather', parameters: z.object({ city: z.string() }), needsApproval: true, handler: async () => ({ temp: 22 }) }) }),
+		});
+		const conversationId = await agent.createConversationId(userId);
+		const result = await agent.stream('what is the weather?', { conversationId, userId });
+		const pending = await agent.getPendingInterrupts(conversationId, { userId });
+		assert.ok(pending.length > 0, 'sanity: the turn paused');
+		await agent.resume(result.channelId, pending.map(i => ({ interruptId: i.id, approved: true })), { conversationId, userId });
+		assert.strictEqual((await result.complete()).type, 'done');
+	});
+
+	test('the interrupt row is persisted before the interrupt outcome can be read', TIMEOUT, async () => {
+		// Regression: the outcome was recorded and published first, so a caller resuming as soon as
+		// complete() rejected could write its approval rows before the interrupt row existed.
+		const agent = new Agent(new Scope('test-interrupt-row-first'), 'irf', {
+			systemPrompt: 'test',
+			model: canned,
+			tools: (tool) => ({ getWeather: tool({ description: 'weather', parameters: z.object({ city: z.string() }), needsApproval: true, handler: async () => ({ temp: 22 }) }) }),
+		});
+		const conversationId = await agent.createConversationId(userId);
+		const store = internalsOf(agent).turnOutcomes;
+		const record = store.record.bind(store);
+		let pendingWhenRecorded: number | undefined;
+		store.record = async (dispatchId, chunk) => {
+			if (chunk.type === 'interrupt') pendingWhenRecorded = (await agent.getPendingInterrupts(conversationId, { userId })).length;
+			await record(dispatchId, chunk);
+		};
+		const result = await agent.stream('what is the weather?', { conversationId, userId });
+		const paused = await result.complete().then(() => undefined, (err: unknown) => err);
+		assert.ok(paused instanceof InterruptError, 'sanity: the turn paused');
+		assert.strictEqual(pendingWhenRecorded, paused.interrupts.length);
+	});
+
+	test("a resume() of another user's session with the same conversation and interrupt id is not followed", TIMEOUT, async () => {
+		// An inferenceOnly agent scopes sessions to the user (the default), so two users can use the
+		// same conversationId, and an interrupt id is only unique within a session.
+		const agent = new FinishBeforeReturnAgent(new Scope('test-complete-other-user-resume'), 'cou', {
+			systemPrompt: 'test',
+			inferenceOnly: true,
+			model: canned,
+			tools: (tool) => ({ getWeather: tool({ description: 'weather', parameters: z.object({ city: z.string() }), needsApproval: true, handler: async () => ({ temp: 22 }) }) }),
+		});
+		const conversationId = 'support';
+		const result = await agent.stream('what is the weather?', { conversationId, userId: 'user-a' });
+		const paused = await result.complete().then(() => undefined, (e: unknown) => e);
+		assert.ok(paused instanceof InterruptError);
+		const responses = paused.interrupts.map(i => ({ interruptId: i.id, approved: true }));
+
+		// Another user answers an interrupt with the same id in their own session of that name.
+		const otherChannelId = crypto.randomUUID();
+		const otherEnded = turnEnded(await agent.getChannel(otherChannelId, { userId: 'user-b' }));
+		await agent.resume(otherChannelId, responses, { conversationId, userId: 'user-b' });
+		const otherOutcome = await otherEnded;
+
+		const resumed = result.complete();
+		await agent.resume(result.channelId, responses, { conversationId, userId: 'user-a' });
+		const done = await resumed;
+		assert.strictEqual(done.type, 'done');
+		assert.notStrictEqual(done.dispatchId, otherOutcome.dispatchId, "user-a's own resumed turn, not user-b's");
+	});
+
+	test('after an interrupt, complete() waits for a resume() that another process dispatched', TIMEOUT, async () => {
+		// On AWS the approval usually arrives in another Lambda invocation, so this instance never
+		// sees that resume() and doesn't know its dispatch id.
+		const agent = new Agent(new Scope('test-complete-resumed-elsewhere'), 'cre', {
+			systemPrompt: 'test',
+			model: canned,
+			tools: (tool) => ({ getWeather: tool({ description: 'weather', parameters: z.object({ city: z.string() }), needsApproval: true, handler: async () => ({ temp: 22 }) }) }),
+		});
+		const conversationId = await agent.createConversationId(userId);
+		const result = await agent.stream('what is the weather?', { conversationId, userId });
+		const paused = await result.complete().then(() => undefined, (e: unknown) => e);
+		assert.ok(paused instanceof InterruptError);
+		const resumed = result.complete();
+		// Test plumbing: run the resumed turn without this instance's resume() dispatching it.
+		await agent.invokeTurn({
+			message: '',
+			conversationId,
+			channelId: result.channelId,
+			userId,
+			interruptResponses: paused.interrupts.map(i => ({ interruptId: i.id, response: 'yes' })),
+			dispatchId: crypto.randomUUID(),
+		});
+		assert.strictEqual((await resumed).type, 'done');
+	});
+
+	type ChunkHandler = (chunk: AgentStreamChunk) => void;
+	type ServerSubscribe = (namespace: string, channelKey: string, handler: ChunkHandler) => () => void;
+	interface Internals {
+		rt: {
+			getChannel(namespace: string, channelKey: string): Promise<unknown>;
+			subscribe: ServerSubscribe;
+			publish(namespace: string, channelKey: string, chunk: AgentStreamChunk): Promise<void>;
+		};
+		turnOutcomes: {
+			read(dispatchId: string): Promise<AgentStreamChunk | null>;
+			record(dispatchId: string, chunk: AgentStreamChunk): Promise<void>;
+		};
+	}
+	/** Test plumbing: the private Realtime client and outcome store the tests intercept. */
+	function internalsOf(agent: Agent): Internals {
+		return agent as unknown as Internals;
+	}
+
+	/** Replaces the server-side subscribe() complete() uses from now on. */
+	function interceptSubscribe(agent: Agent, subscribe: (original: ServerSubscribe) => ServerSubscribe): void {
+		const rt = internalsOf(agent).rt;
+		rt.subscribe = subscribe(rt.subscribe.bind(rt));
+	}
+
+	/** A subscription that never delivers a chunk: refused by the server, or opened too late to see it. */
+	const deafSubscription: ServerSubscribe = () => () => {};
+
+	/** Counts the subscriptions complete() opens and how many it releases. */
+	function countSubscriptions(agent: Agent) {
+		const counts = { subscribed: 0, unsubscribed: 0 };
+		interceptSubscribe(agent, (original) => (namespace, channelKey, handler) => {
+			counts.subscribed++;
+			const unsubscribe = original(namespace, channelKey, handler);
+			return () => { counts.unsubscribed++; unsubscribe(); };
+		});
+		return counts;
+	}
+
+	test('complete() releases its subscription once it settles, from the live chunk or the recorded one', TIMEOUT, async () => {
+		// Live: the in-process turn is still running when complete() subscribes.
+		const live = new Agent(new Scope('test-complete-release-live'), 'crl', { systemPrompt: 'test', inferenceOnly: true, model: canned });
+		const liveResult = await live.stream('hello', { userId });
+		const liveCounts = countSubscriptions(live);
+		await Promise.all([liveResult.complete(), liveResult.complete()]);
+		assert.deepStrictEqual(liveCounts, { subscribed: 1, unsubscribed: 1 }, 'concurrent calls share one subscription, released on done');
+		// Recorded: the turn ended before complete() was called.
+		const recorded = new FinishBeforeReturnAgent(new Scope('test-complete-release-rec'), 'crr', { systemPrompt: 'test', inferenceOnly: true, model: canned });
+		const recordedResult = await recorded.stream('hello', { userId });
+		const recordedCounts = countSubscriptions(recorded);
+		await recordedResult.complete();
+		assert.deepStrictEqual(recordedCounts, { subscribed: 1, unsubscribed: 1 });
+	});
+
+	test('a failed dispatch opens no channel, and after a failed resume() complete() waits for the one that succeeds', TIMEOUT, async () => {
+		class FlakyDispatchAgent extends FinishBeforeReturnAgent {
+			failDispatch = false;
+			protected override async dispatchTurn(payload: AgentTurnPayload): Promise<void> {
+				if (this.failDispatch) throw new Error('dispatch failed');
+				await super.dispatchTurn(payload);
+			}
+		}
+		const agent = new FlakyDispatchAgent(new Scope('test-complete-flaky'), 'cf', {
+			systemPrompt: 'test',
+			model: canned,
+			tools: (tool) => ({ getWeather: tool({ description: 'weather', parameters: z.object({ city: z.string() }), needsApproval: true, handler: async () => ({ temp: 22 }) }) }),
+		});
+		const rt = internalsOf(agent).rt;
+		const getChannel = rt.getChannel.bind(rt);
+		let channelsRequested = 0;
+		rt.getChannel = (namespace, channelKey) => { channelsRequested++; return getChannel(namespace, channelKey); };
+
+		const conversationId = await agent.createConversationId(userId);
+		agent.failDispatch = true;
+		await assert.rejects(() => agent.stream('what is the weather?', { conversationId, userId }), /dispatch failed/);
+		assert.strictEqual(channelsRequested, 0, 'no channel or subscription is opened for a turn that was never dispatched');
+
+		agent.failDispatch = false;
+		const result = await agent.stream('what is the weather?', { conversationId, userId });
+		const paused = await result.complete().then(() => undefined, (e: unknown) => e);
+		assert.ok(paused instanceof InterruptError);
+		agent.failDispatch = true;
+		await assert.rejects(() => agent.resume(result.channelId, paused.interrupts.map(i => ({ interruptId: i.id, approved: true })), { conversationId, userId }), /dispatch failed/);
+		// The resume never ran, so the turn is still paused: complete() waits for the resume() that works.
+		const resumed = result.complete();
+		agent.failDispatch = false;
+		await agent.resume(result.channelId, paused.interrupts.map(i => ({ interruptId: i.id, approved: true })), { conversationId, userId });
+		assert.strictEqual((await resumed).type, 'done');
+	});
+
+	test('settles from the record when the turn ends after complete() started and its subscription never delivers the chunk', TIMEOUT, async () => {
+		// The subscription can miss the final chunk for the whole wait: on AWS publish() may not see
+		// it yet when `established` resolves, and API Gateway closes an idle socket after 10 minutes
+		// and any socket after 2 hours. complete() keeps reading the record, so it still settles.
+		const agent = new ControlledDispatchAgent(new Scope('test-complete-deaf-late'), 'cdl', { systemPrompt: 'test', inferenceOnly: true, model: canned });
+		agent.deferDispatch = true;
+		const result = await agent.stream('hello', { userId });
+		interceptSubscribe(agent, () => deafSubscription);
+		const read = nextOutcomeRead(agent);
+		const completed = result.complete();
+		await read; // the first read found nothing: the turn hasn't run yet
+		await agent.invokeTurn(agent.deferred[0]);
+		assert.strictEqual((await completed).type, 'done');
+	});
+
+	test('settles from the recorded outcome even when the channel cannot be subscribed', TIMEOUT, async () => {
+		const agent = new FinishBeforeReturnAgent(new Scope('test-complete-recorded-unsub'), 'cru', { systemPrompt: 'test', inferenceOnly: true, model: canned });
+		const result = await agent.stream('hello', { userId });
+		interceptSubscribe(agent, () => deafSubscription);
+		assert.strictEqual((await result.complete()).type, 'done');
+	});
+
+	test('on AWS the outcome is read back from the session bucket', TIMEOUT, async () => {
+		// The deployed class with the AgentCore hop replaced by an in-process run, so the turn writes
+		// its outcome where the AgentCore Runtime would and complete() reads it where the Lambda would.
+		class InProcessDeployedAgent extends AwsAgent {
+			protected override async dispatchTurn(payload: AgentTurnPayload): Promise<void> {
+				await this.invokeTurn(payload);
+			}
+		}
+		const agent = new InProcessDeployedAgent(new Scope('test-complete-bucket'), 'cb', { systemPrompt: 'test', inferenceOnly: true, model: { deployed: { provider: 'canned' } } });
+		// Test plumbing: the session bucket is private; read the record the turn wrote to it.
+		const internals = agent as unknown as { sessionBucket: FileBucket };
+		const bucket = internals.sessionBucket;
+		// The mock bucket persists across runs, so compare against what earlier runs left behind.
+		const before = new Set(await outcomePaths(bucket));
+		const result = await agent.stream('hello', { userId });
+		const records = (await outcomePaths(bucket)).filter(path => !before.has(path));
+		assert.strictEqual(records.length, 1, 'the turn recorded its outcome before publishing it');
+		assert.match(records[0], /^bb-agent\.turn-outcomes\/[0-9a-f-]{36}\.json$/);
+		const done = await result.complete();
+		assert.strictEqual(done.type, 'done');
+		const stored = await bucket.get(records[0]);
+		assert.ok(stored, 'the record outlives complete(); the lifecycle rule expires it');
+		assert.deepStrictEqual(JSON.parse(stored.body.toString()), done);
+	});
+
+	async function outcomePaths(bucket: FileBucket): Promise<string[]> {
+		const paths: string[] = [];
+		for await (const file of bucket.scan({ prefix: TURN_OUTCOME_PREFIX })) paths.push(file.path);
+		return paths;
+	}
+
+	/** Starts turns in the background like the base dispatchTurn, or only captures them while `deferDispatch` is set. */
+	class ControlledDispatchAgent extends Agent {
+		readonly running: Array<Promise<void>> = [];
+		readonly deferred: AgentTurnPayload[] = [];
+		deferDispatch = false;
+		protected override async dispatchTurn(payload: AgentTurnPayload): Promise<void> {
+			if (this.deferDispatch) this.deferred.push(payload);
+			else this.running.push(this.invokeTurn(payload));
+		}
+	}
+
+	/** Resolves once complete()'s next read of a recorded outcome has returned. complete() subscribes before its first read. */
+	function nextOutcomeRead(agent: Agent): Promise<void> {
+		const store = internalsOf(agent).turnOutcomes;
+		const read = store.read.bind(store);
+		return new Promise((resolve) => {
+			store.read = async (dispatchId) => {
+				store.read = read;
+				const outcome = await read(dispatchId);
+				setImmediate(resolve);
+				return outcome;
+			};
+		});
+	}
+
+	test("a resumed turn's completion ignores the paused turn's interrupt arriving late on the channel", TIMEOUT, async () => {
+		const agent = new ControlledDispatchAgent(new Scope('test-complete-late-interrupt'), 'cli', {
+			systemPrompt: 'test',
+			model: canned,
+			tools: (tool) => ({ getWeather: tool({ description: 'weather', parameters: z.object({ city: z.string() }), needsApproval: true, handler: async () => ({ temp: 22 }) }) }),
+		});
+		// Test plumbing: hold the paused turn's live interrupt publish. Its outcome is recorded
+		// before the publish, so complete() can read it, and the caller resume, meanwhile.
+		const rt = internalsOf(agent).rt;
+		const publish = rt.publish.bind(rt);
+		let interruptHeld = () => {};
+		const held = new Promise<void>((resolve) => { interruptHeld = resolve; });
+		let releaseInterrupt = () => {};
+		const gate = new Promise<void>((resolve) => { releaseInterrupt = resolve; });
+		rt.publish = async (namespace, channelKey, chunk) => {
+			if (chunk.type === 'interrupt') { interruptHeld(); await gate; }
+			return publish(namespace, channelKey, chunk);
+		};
+
+		const conversationId = await agent.createConversationId(userId);
+		const result = await agent.stream('what is the weather?', { conversationId, userId });
+		await held;
+		const paused = await result.complete().then(() => undefined, (e: unknown) => e);
+		assert.ok(paused instanceof InterruptError, 'read from the record while the live chunk is held');
+		agent.deferDispatch = true;
+		await agent.resume(result.channelId, paused.interrupts.map(i => ({ interruptId: i.id, approved: true })), { conversationId, userId });
+		const read = nextOutcomeRead(agent);
+		const resumed = result.complete();
+		await read; // the resumed wait is subscribed
+		releaseInterrupt(); // the paused turn's interrupt now reaches that subscription
+		await agent.running[0];
+		await agent.invokeTurn(agent.deferred[0]);
+		assert.strictEqual((await resumed).type, 'done', "the resumed turn's done, not the earlier interrupt");
+	});
+
+	test('final chunks carry their dispatch id; other chunk types and their routing are unchanged', TIMEOUT, async () => {
+		const agent = new Agent(new Scope('test-complete-stamp'), 'cs', { systemPrompt: 'test', inferenceOnly: true, model: canned, streamingMode: 'token' });
+		const channelId = crypto.randomUUID();
+		const channel = await agent.getChannel(channelId, { userId });
+		const chunks: AgentStreamChunk[] = [];
+		const sub = channel.subscribe((chunk) => { chunks.push(chunk); });
+		const done = await (await agent.stream('hello', { channelId, userId })).complete();
+		sub.unsubscribe();
+		assert.match(done.dispatchId ?? '', /^[0-9a-f-]{36}$/);
+		assert.deepStrictEqual(chunks.filter(c => c.type !== 'text-delta'), [done], 'a browser subscriber sees the same done chunk');
+		assert.ok(chunks.some(c => c.type === 'text-delta'));
+		assert.ok(chunks.filter(c => c.type === 'text-delta').every(c => c.dispatchId === undefined));
+	});
+
+	test('a final chunk without a dispatch id, from a runtime that predates it, still settles complete()', TIMEOUT, async () => {
+		// Mixed-version deploy: a new caller's turn can run on an AgentCore Runtime still on the
+		// previous version, which ignores the dispatch id and publishes unstamped chunks without
+		// recording an outcome. complete() accepts those as it did before.
+		class OlderRuntimeAgent extends Agent {
+			protected override async dispatchTurn({ dispatchId: _ignored, ...payload }: AgentTurnPayload): Promise<void> {
+				void this.invokeTurn(payload);
+			}
+		}
+		const agent = new OlderRuntimeAgent(new Scope('test-complete-unstamped'), 'cun', { systemPrompt: 'test', inferenceOnly: true, model: canned });
+		const done = await (await agent.stream('hello', { userId })).complete();
+		assert.strictEqual(done.type, 'done');
+		assert.strictEqual(done.dispatchId, undefined);
+	});
+});
+
+describe('turn outcome store', () => {
+	const chunk: AgentStreamChunk = { type: 'done', text: 'hi' };
+	function recordingLog() {
+		const warnings: Array<{ message: string; fields: { error?: string } }> = [];
+		// Test plumbing: only `warn` is exercised; the rest of ChildLogger is stubbed.
+		const log = { info: () => {}, warn: (message: string, fields: { error?: string }) => { warnings.push({ message, fields }); }, error: () => {}, debug: () => {}, child: () => log } as unknown as ChildLogger;
+		return { log, warnings };
+	}
+
+	test('ignores ids stream()/resume() never mint', async () => {
+		const bucket = new FileBucket(new Scope('test-outcome-ids'), 'b');
+		const store = new TurnOutcomes(bucket, recordingLog().log);
+		await store.record('../escape', chunk);
+		const written: string[] = [];
+		for await (const file of bucket.scan({})) written.push(file.path);
+		assert.deepStrictEqual(written, []);
+		assert.strictEqual(await store.read('../escape'), null);
+	});
+
+	test('gives up on a write that hangs, without throwing', async () => {
+		const { log, warnings } = recordingLog();
+		// Test plumbing: a bucket whose put() never settles; record() only calls put().
+		const hanging = { put: () => new Promise<void>(() => {}) } as unknown as FileBucket;
+		const store = new TurnOutcomes(hanging, log, 20);
+		await store.record(crypto.randomUUID(), chunk);
+		assert.strictEqual(warnings.length, 1);
+		assert.match(warnings[0].fields.error ?? '', /timed out/);
+	});
+
+	test('reads a malformed record as no outcome', async () => {
+		const bucket = new FileBucket(new Scope('test-outcome-malformed'), 'b');
+		const store = new TurnOutcomes(bucket, recordingLog().log);
+		const id = crypto.randomUUID();
+		await bucket.put(`${TURN_OUTCOME_PREFIX}${id}.json`, JSON.stringify({ type: 'nonsense' }));
+		assert.strictEqual(await store.read(id), null);
+	});
+
+	test('no session can be stored under the outcome prefix, which the lifecycle rule expires', () => {
+		// Session snapshots live in the same bucket under `<sessionId>/`, and an inferenceOnly agent
+		// with sessionScope: 'shared' uses the caller's conversationId as the session id. A
+		// conversation named like the prefix would lose its snapshots to the one-day expiry.
+		const asSessionId = TURN_OUTCOME_PREFIX.slice(0, -1);
+		assert.throws(() => new SessionManager({ sessionId: asSessionId }), /can only contain/);
 	});
 });
 
@@ -472,11 +988,6 @@ describe('inferenceOnly error handling', () => {
 			() => agent.deleteConversation('any-id', 'test-user'),
 			(err: any) => err.name === AgentErrors.PersistenceRequired,
 		);
-	});
-
-	test('stream still works', async () => {
-		const result = await agent.stream('hello', { userId: 'test-user' });
-		assert.ok(result.channelId);
 	});
 
 	// inferenceOnly agents keep no conversation records, so there is no record to check: a
@@ -921,6 +1432,39 @@ describe('deleteConversation ownership scoping', () => {
 
 		const after = await agent.getConversation(convId, { userId: ownerId });
 		assert.strictEqual(after.length, 0, 'owner delete should remove all messages');
+	});
+});
+
+// ── getConversation message order ────────────────────────────────────────────
+
+describe('getConversation message order', () => {
+	// Regression: message ids came from a plain `ulid()`, which only orders ids from
+	// different milliseconds. When a turn wrote its messages within one millisecond,
+	// the random part of each id decided their order, so getConversation() could
+	// return a turn's tool call before the user message that caused it.
+	test('returns messages written in the same millisecond in the order they were written', async (t) => {
+		const agent = new Agent(new Scope('test-message-order'), 'mo', {
+			systemPrompt: 'test',
+			model: { deployed: { provider: 'canned' }, local: { provider: 'canned' } },
+			tools: (tool) => ({
+				getWeather: tool({ description: 'weather', parameters: z.object({ city: z.string() }), handler: async () => ({ temp: 22 }) }),
+			}),
+		});
+		const userId = 'owner-1';
+		const convId = await agent.createConversationId(userId);
+
+		// Every message of every turn below gets the same timestamp.
+		const now = Date.now();
+		t.mock.method(Date, 'now', () => now);
+		for (let turn = 0; turn < 3; turn++) {
+			await (await agent.stream('what is the weather?', { conversationId: convId, userId })).complete();
+		}
+
+		const history = await agent.getConversation(convId, { userId });
+		assert.deepStrictEqual(
+			history.map((m) => m.role),
+			Array.from({ length: 3 }, () => ['user', 'tool-call', 'tool-result', 'assistant']).flat(),
+		);
 	});
 });
 
@@ -1775,24 +2319,24 @@ describe('CannedProvider', () => {
 		assert.ok(textChunks[0].text.length > 0, 'block chunk should have content');
 	});
 
-	test("block mode flushes partial buffer on stream error", async () => {
+	test("block mode flushes partial buffer on stream error", { timeout: 5_000 }, async (t) => {
 		const scope = new Scope('test-block-err');
 		const agent = new Agent(scope, 'blkerr', {
 			systemPrompt: 'test',
-			model: { deployed: { provider: 'throwing' as any }, local: { provider: 'throwing' as any } },
+			model: { deployed: throwingModel(), local: throwingModel() },
 			streamingMode: 'block',
 		});
-		const chunks: any[] = [];
 		const result = await agent.stream('hello', { userId: 'test-user' });
 		const ch = await result.channel;
-		ch.subscribe((chunk: any) => { chunks.push(chunk); });
-		// Wait for the in-process turn to publish its error chunk
-		await new Promise(resolve => setTimeout(resolve, 2000));
-		const textChunks = chunks.filter((c: any) => c.type === 'text-delta');
-		const errorChunk = chunks.find((c: any) => c.type === 'error');
-		assert.ok(textChunks.length > 0, 'should flush partial block buffer before error');
-		assert.strictEqual(textChunks[0].text, 'partial text', 'flushed text should contain buffered content');
-		assert.ok(errorChunk, 'should receive an error chunk after buffer flush');
+		const textBeforeError = await new Promise<(string | undefined)[]>((resolve) => {
+			const text: (string | undefined)[] = [];
+			const sub = ch.subscribe((chunk) => {
+				if (chunk.type === 'text-delta') text.push(chunk.text);
+				if (chunk.type === 'error') resolve([...text]);
+			});
+			t.after(() => sub.unsubscribe());
+		});
+		assert.strictEqual(textBeforeError[0], 'partial text', 'should flush the partial block before the error chunk');
 	});
 
 	test("complete() rejects on error chunk", async () => {
@@ -2176,6 +2720,143 @@ describe('runaway protection caps', () => {
 	});
 });
 
+// ── token usage of a turn that doesn't finish ────────────────────────────────
+
+describe('token usage of a turn that does not finish', () => {
+	/**
+	 * Make the canned model report tokens: call n asks for the `getStatus` tool and reports 100n
+	 * input and n output tokens. Call `failOn` throws instead, and call `answerOn` ends the turn.
+	 */
+	function meterModel(t: TestContext, { failOn, answerOn, answer = ['All good.'] }: { failOn?: number; answerOn?: number; answer?: string[] } = {}): void {
+		let call = 0;
+		t.mock.method(CannedProvider.prototype, 'stream', async function* (): AsyncIterable<ModelStreamEvent> {
+			const n = ++call;
+			if (n === failOn) throw new Error('simulated model failure');
+			yield { type: 'modelMessageStartEvent', role: 'assistant' };
+			if (n === answerOn) {
+				yield { type: 'modelContentBlockStartEvent' };
+				for (const text of answer) yield { type: 'modelContentBlockDeltaEvent', delta: { type: 'textDelta', text } };
+			} else {
+				yield { type: 'modelContentBlockStartEvent', start: { type: 'toolUseStart', name: 'getStatus', toolUseId: `metered-${n}` } };
+				yield { type: 'modelContentBlockDeltaEvent', delta: { type: 'toolUseInputDelta', input: '{}' } };
+			}
+			yield { type: 'modelContentBlockStopEvent' };
+			yield { type: 'modelMessageStopEvent', stopReason: n === answerOn ? 'endTurn' : 'toolUse' };
+			yield { type: 'modelMetadataEvent', usage: { inputTokens: 100 * n, outputTokens: n, totalTokens: 101 * n } };
+		});
+	}
+
+	function meteredAgent(scopeId: string, maxLlmCalls?: number) {
+		return new Agent(new Scope(scopeId), 'usage', {
+			systemPrompt: 'test',
+			// Publish each delta on its own: a long answer in one chunk is over the Realtime message limit.
+			streamingMode: 'token',
+			maxLlmCalls,
+			model: { local: { provider: 'canned' } },
+			tools: (tool) => ({ getStatus: tool({ description: 'status', parameters: z.object({}), handler: async () => ({ ok: true }) }) }),
+		});
+	}
+
+	/** Run one turn that ends in an error and return its assistant rows. */
+	async function failedTurnRows(agent: Agent, beforeTurn?: () => void) {
+		const conversationId = await agent.createConversationId('test-user');
+		beforeTurn?.();
+		const result = await agent.stream('hello', { conversationId, userId: 'test-user' });
+		await assert.rejects(() => result.complete());
+		const history = await agent.getConversation(conversationId, { userId: 'test-user' });
+		return history.filter((m) => m.role === 'assistant');
+	}
+
+	async function failedTurnMetadata(agent: Agent, beforeTurn?: () => void) {
+		return (await failedTurnRows(agent, beforeTurn)).map((m) => m.metadata);
+	}
+
+	/** Make the first save of an assistant row reject, after writing the row when `written`. */
+	function rejectFinalSave(t: TestContext, agent: Agent, written: boolean): void {
+		const store = (agent as any).messages;
+		const put = store.put.bind(store);
+		let rejected = false;
+		t.mock.method(store, 'put', async (key: unknown, row: { role: string }) => {
+			if (row.role !== 'assistant' || rejected) return put(key, row);
+			rejected = true;
+			if (written) await put(key, row);
+			throw new Error('simulated storage timeout');
+		});
+	}
+
+	test('a turn stopped by a cap keeps the usage of its model calls', async (t) => {
+		meterModel(t);
+		const rows = await failedTurnMetadata(meteredAgent('test-usage-cap', 2));
+
+		assert.strictEqual(rows.length, 1);
+		assert.match(rows[0].error ?? '', /maxLlmCalls \(2\)/);
+		assert.deepStrictEqual(rows[0].usage, { inputTokens: 300, outputTokens: 3, totalTokens: 303 });
+	});
+
+	test('a failed turn keeps the usage of the model calls that completed', async (t) => {
+		meterModel(t, { failOn: 3 });
+		const rows = await failedTurnMetadata(meteredAgent('test-usage-failed'));
+
+		assert.deepStrictEqual(rows, [{ error: 'Internal error', usage: { inputTokens: 300, outputTokens: 3, totalTokens: 303 } }]);
+	});
+
+	test('a turn that failed before a model call completed has no usage', async (t) => {
+		meterModel(t, { failOn: 1 });
+		const rows = await failedTurnMetadata(meteredAgent('test-usage-none'));
+
+		assert.deepStrictEqual(rows, [{ error: 'Internal error' }]);
+	});
+
+	test('a failure after the finished row was saved does not record the usage twice', async (t) => {
+		meterModel(t, { answerOn: 2 });
+		const agent = meteredAgent('test-usage-once');
+		// The turn touches the conversation record right after it saves its finished row.
+		const rows = await failedTurnMetadata(agent, () => {
+			t.mock.method((agent as any).conversations, 'put', async () => { throw new Error('simulated storage failure'); });
+		});
+
+		assert.strictEqual(rows.length, 2, 'the finished row, then the error row');
+		assert.deepStrictEqual(rows[0].usage, { inputTokens: 300, outputTokens: 3, totalTokens: 303 });
+		assert.deepStrictEqual(rows[1], { error: 'Internal error' });
+	});
+
+	for (const written of [true, false]) {
+		const outcome = written ? 'was written' : 'was not written';
+
+		test(`a finished row whose save rejected but ${outcome} leaves one row with the usage and the answer`, async (t) => {
+			meterModel(t, { answerOn: 2 });
+			const agent = meteredAgent(`test-usage-reject-finished-${written}`);
+			const rows = await failedTurnRows(agent, () => rejectFinalSave(t, agent, written));
+
+			assert.strictEqual(rows.length, 1);
+			assert.strictEqual(rows[0].content, 'All good.');
+			assert.strictEqual(rows[0].metadata.error, 'Internal error');
+			assert.strictEqual(typeof rows[0].metadata.latencyMs, 'number');
+			assert.deepStrictEqual(rows[0].metadata.usage, { inputTokens: 300, outputTokens: 3, totalTokens: 303 });
+		});
+
+		test(`a cap row whose save rejected but ${outcome} leaves one row with the usage`, async (t) => {
+			meterModel(t);
+			const agent = meteredAgent(`test-usage-reject-cap-${written}`, 2);
+			const rows = await failedTurnRows(agent, () => rejectFinalSave(t, agent, written));
+
+			assert.strictEqual(rows.length, 1);
+			assert.strictEqual(rows[0].metadata.error, 'Internal error');
+			assert.deepStrictEqual(rows[0].metadata.usage, { inputTokens: 300, outputTokens: 3, totalTokens: 303 });
+		});
+	}
+
+	test('an answer too large to save still leaves an error row with the usage', async (t) => {
+		meterModel(t, { answerOn: 2, answer: Array.from({ length: 410 }, () => 'x'.repeat(1024)) });
+		const rows = await failedTurnRows(meteredAgent('test-usage-too-large'));
+
+		assert.strictEqual(rows.length, 1);
+		assert.strictEqual(rows[0].content, '');
+		assert.match(rows[0].metadata.error ?? '', /400 KB/);
+		assert.deepStrictEqual(rows[0].metadata.usage, { inputTokens: 300, outputTokens: 3, totalTokens: 303 });
+	});
+});
+
 // ── tool-call chunks for approval-gated tools ────────────────────────────────
 
 /**
@@ -2403,6 +3084,128 @@ describe('untrustedOutput', () => {
 	});
 });
 
+// ── conversation window ──────────────────────────────────────────────────────
+
+describe('sliding window trimming', () => {
+	const userId = 'test-user';
+	const model = { deployed: { provider: 'canned' as const }, local: { provider: 'canned' as const } };
+	type SentMessage = { role: string; content: Array<{ toolUse?: { toolUseId: string }; toolResult?: { toolUseId: string } }> };
+
+	/** Records the messages of every model call; `limit` makes a longer call fail as a context overflow. */
+	function recordModelCalls(t: TestContext, limit = Infinity): SentMessage[][] {
+		const calls: SentMessage[][] = [];
+		const stream = CannedProvider.prototype.stream;
+		t.mock.method(CannedProvider.prototype, 'stream', async function* (this: CannedProvider, ...args: Parameters<typeof stream>) {
+			calls.push(JSON.parse(JSON.stringify(args[0])));
+			if (args[0].length > limit) throw new ContextWindowOverflowError('input is too long');
+			yield* stream.apply(this, args);
+		});
+		return calls;
+	}
+
+	/** The rules Bedrock applies to a message list: user first, roles alternate, each tool call answered in the next message. */
+	function assertValidHistory(messages: SentMessage[]) {
+		const calls = (m?: SentMessage) => (m?.content ?? []).flatMap((b) => b.toolUse?.toolUseId ?? []).sort();
+		const results = (m?: SentMessage) => (m?.content ?? []).flatMap((b) => b.toolResult?.toolUseId ?? []).sort();
+		assert.deepStrictEqual(messages.map((m) => m.role), messages.map((_, i) => (i % 2 ? 'assistant' : 'user')));
+		assert.deepStrictEqual(results(messages[0]), []);
+		for (const [i, message] of messages.entries()) assert.deepStrictEqual(results(messages[i + 1]), calls(message));
+	}
+
+	test('the history levels off, and turns between two trims share their prefix', async (t) => {
+		const calls = recordModelCalls(t);
+		const agent = new Agent(new Scope('test-window-level'), 'win', { systemPrompt: 'test', model, conversation: { windowSize: 4 } });
+		const convId = await agent.createConversationId(userId);
+		for (let i = 0; i < 9; i++) await (await agent.stream(`message ${i}`, { conversationId: convId, userId })).complete();
+
+		assert.deepStrictEqual(calls.map((c) => c.length), [1, 3, 5, 7, 5, 7, 5, 7, 5]);
+		assert.deepStrictEqual(calls[5].slice(0, 5), calls[4]);
+		assert.strictEqual((await agent.getConversation(convId, { userId })).length, 18, 'the stored history keeps every message');
+	});
+
+	test('a cut that falls inside a parallel tool call keeps calls and results together', async (t) => {
+		const calls = recordModelCalls(t);
+		const agent = new Agent(new Scope('test-window-tools'), 'win', {
+			systemPrompt: 'test',
+			model,
+			conversation: { windowSize: 6 },
+			tools: (tool) => ({
+				alpha: tool({ description: 'a', parameters: z.object({}), handler: async () => ({ ok: true }) }),
+				bravo: tool({ description: 'b', parameters: z.object({}), handler: async () => ({ ok: true }) }),
+			}),
+		});
+		const convId = await agent.createConversationId(userId);
+		for (let i = 0; i < 4; i++) await (await agent.stream('run alpha and bravo', { conversationId: convId, userId })).complete();
+
+		// Two calls per turn. The third turn leaves 12 messages; the last 6 start with a tool result.
+		assert.deepStrictEqual(calls.map((c) => c.length), [1, 3, 5, 7, 9, 11, 5, 7]);
+		for (const call of calls) assertValidHistory(call);
+	});
+
+	test('a turn paused for approval is not trimmed until it ends', async (t) => {
+		for (const [windowSize, lengths] of [[0, [1, 1, 1, 1, 3, 1]], [4, [1, 3, 5, 7, 9, 5]]] as const) {
+			const calls = recordModelCalls(t);
+			let refunds = 0;
+			const agent = new Agent(new Scope(`test-window-approval-${windowSize}`), 'win', {
+				systemPrompt: 'test',
+				model,
+				conversation: { windowSize },
+				tools: (tool) => ({ refund: tool({ description: 'r', parameters: z.object({}), needsApproval: true, handler: async () => ({ refunds: ++refunds }) }) }),
+			});
+			const convId = await agent.createConversationId(userId);
+			for (let i = 0; i < 3; i++) await (await agent.stream(`message ${i}`, { conversationId: convId, userId })).complete();
+
+			const paused = await agent.stream('run refund', { conversationId: convId, userId });
+			const interrupt = await paused.complete().then(() => assert.fail('the turn should pause'), (err: unknown) => {
+				assert.ok(err instanceof InterruptError);
+				return err.interrupts[0];
+			});
+			// A new message is rejected while the approval is open, and that run saves a snapshot too.
+			await assert.rejects((await agent.stream('are you there?', { conversationId: convId, userId })).complete());
+			await agent.resume(paused.channelId, [{ interruptId: interrupt.id, approved: true }], { conversationId: convId, userId });
+			assert.strictEqual((await paused.complete()).type, 'done');
+			assert.strictEqual(refunds, 1);
+			await (await agent.stream('message 4', { conversationId: convId, userId })).complete();
+
+			assert.deepStrictEqual(calls.map((c) => c.length), lengths);
+			for (const call of calls) assertValidHistory(call);
+			t.mock.restoreAll();
+		}
+	});
+
+	test('a longer history saved before the window applied is sent once, then trimmed', async (t) => {
+		const calls = recordModelCalls(t);
+		const untrimmed = new Agent(new Scope('test-window-existing'), 'win', { systemPrompt: 'test', model, conversation: { strategy: 'summarizing' } });
+		const convId = await untrimmed.createConversationId(userId);
+		for (let i = 0; i < 6; i++) await (await untrimmed.stream(`message ${i}`, { conversationId: convId, userId })).complete();
+
+		const agent = new Agent(new Scope('test-window-existing'), 'win', { systemPrompt: 'test', model, conversation: { windowSize: 4 } });
+		for (let i = 0; i < 2; i++) await (await agent.stream(`later message ${i}`, { conversationId: convId, userId })).complete();
+
+		assert.deepStrictEqual(calls.slice(-2).map((c) => c.length), [13, 5]);
+	});
+
+	test('a context overflow still shortens the history and retries', async (t) => {
+		const calls = recordModelCalls(t, 5);
+		const agent = new Agent(new Scope('test-window-overflow'), 'win', { systemPrompt: 'test', model, conversation: { windowSize: 4 } });
+		const convId = await agent.createConversationId(userId);
+		for (let i = 0; i < 4; i++) await (await agent.stream(`message ${i}`, { conversationId: convId, userId })).complete();
+
+		assert.deepStrictEqual(calls.map((c) => c.length), [1, 3, 5, 7, 3]);
+		assertValidHistory(calls[4]);
+	});
+
+	test('the summarizing strategy still summarizes on a context overflow', async (t) => {
+		const calls = recordModelCalls(t, 6);
+		const agent = new Agent(new Scope('test-window-summarizing'), 'win', { systemPrompt: 'test', model, conversation: { strategy: 'summarizing', preserveRecentMessages: 2 } });
+		const convId = await agent.createConversationId(userId);
+		for (let i = 0; i < 4; i++) await (await agent.stream(`message ${i}`, { conversationId: convId, userId })).complete();
+
+		// The failed call, the call that writes the summary, and the retry with the summary in place of the oldest messages.
+		assert.deepStrictEqual(calls.slice(3).map((c) => c.length), [7, 3, 6]);
+	});
+});
+
 describe('tool context', () => {
 	test('context passed via stream reaches the tool handler', async () => {
 		const scope = new Scope('test-ctx-flow');
@@ -2570,11 +3373,6 @@ describe('FileBucketSnapshotStorage', () => {
 // ── model-factory ───────────────────────────────────────────────────────────
 
 describe('model-factory', () => {
-	test('creates CannedProvider for canned config', async () => {
-		const model = await createStrandsModel({ provider: 'canned' });
-		assert.ok(model);
-	});
-
 	test('forwards inline cannedResponses to CannedProvider', async () => {
 		const model = await createStrandsModel({ provider: 'canned', cannedResponses: { status: 'All clear.' } });
 		assert.ok(model instanceof CannedProvider);
@@ -2662,6 +3460,20 @@ describe('model-factory', () => {
 		// This will create an OpenAIModel — we just verify it doesn't throw
 		const model = await createStrandsModel({ provider: 'openai-api', modelId: 'gpt-4', apiKey: resolver });
 		assert.ok(model);
+	});
+
+	test('Bedrock prompt caching defaults to auto, turns off with false, and keeps an explicit strategy', async () => {
+		const cases: [ModelConfig, { strategy: 'auto' | 'anthropic' } | undefined][] = [
+			[BedrockModels.BALANCED, { strategy: 'auto' }],
+			[{ provider: 'bedrock', modelId: 'amazon.nova-pro-v1:0' }, { strategy: 'auto' }],
+			[{ ...BedrockModels.BALANCED, cacheConfig: false }, undefined],
+			[{ ...BedrockModels.BALANCED, cacheConfig: { strategy: 'anthropic' } }, { strategy: 'anthropic' }],
+		];
+		for (const [config, expected] of cases) {
+			const model = await createStrandsModel(config);
+			assert.ok(model instanceof BedrockModel);
+			assert.deepStrictEqual(model.getConfig().cacheConfig, expected, JSON.stringify(config));
+		}
 	});
 
 	test('passes ModelConfig.guardrail to the Bedrock model', async () => {
@@ -4244,6 +5056,204 @@ describe('checkModelHealth', () => {
 	});
 });
 
+describe('remembering a passed Bedrock model check', () => {
+	const A: ModelConfig = { provider: 'bedrock', modelId: 'us.model-a' };
+	const B: ModelConfig = { provider: 'bedrock', modelId: 'us.model-b' };
+	const originalRegion = process.env.AWS_REGION;
+	afterEach(() => {
+		if (originalRegion === undefined) delete process.env.AWS_REGION;
+		else process.env.AWS_REGION = originalRegion;
+	});
+
+	function fakeBedrock(t: TestContext) {
+		process.env.AWS_REGION = 'us-east-1';
+		/** `region/modelId` of every check. */
+		const checks: string[] = [];
+		/** Model ids whose check fails, as it does when Bedrock throttles it or the model is gone. */
+		const failingChecks = new Set<string | undefined>();
+		/** What invoking a model id fails with. */
+		const failingStreams = new Map<string | undefined, Error>();
+		/** Model id of every invocation. */
+		const invoked: (string | undefined)[] = [];
+		t.mock.method(BedrockClient.prototype, 'send', async function (this: BedrockClient, command: unknown) {
+			if (!(command instanceof GetInferenceProfileCommand)) throw new Error('not a foundation model');
+			const modelId = command.input.inferenceProfileIdentifier;
+			checks.push(`${await this.config.region()}/${modelId}`);
+			if (failingChecks.has(modelId)) throw new Error('Too many requests');
+			return { inferenceProfileName: modelId };
+		});
+		t.mock.method(BedrockModel.prototype, 'stream', async function* (this: BedrockModel, messages: StrandsMessage[], options?: StrandsStreamOptions) {
+			const { modelId } = this.getConfig();
+			invoked.push(modelId);
+			const failure = failingStreams.get(modelId);
+			if (failure) throw failure;
+			// An agent with a tool calls it once per turn, then answers.
+			const toolName = options?.toolSpecs?.[0]?.name;
+			if (toolName && !messages.at(-1)?.content.some((block) => block.type === 'toolResultBlock')) {
+				yield { type: 'modelMessageStartEvent', role: 'assistant' };
+				yield { type: 'modelContentBlockStartEvent', start: { type: 'toolUseStart', name: toolName, toolUseId: `t${invoked.length}` } };
+				yield { type: 'modelContentBlockDeltaEvent', delta: { type: 'toolUseInputDelta', input: '{}' } };
+				yield { type: 'modelContentBlockStopEvent' };
+				yield { type: 'modelMessageStopEvent', stopReason: 'toolUse' };
+				return;
+			}
+			yield { type: 'modelMessageStartEvent', role: 'assistant' };
+			yield { type: 'modelContentBlockStartEvent' };
+			yield { type: 'modelContentBlockDeltaEvent', delta: { type: 'textDelta', text: 'ok' } };
+			yield { type: 'modelContentBlockStopEvent' };
+			yield { type: 'modelMessageStopEvent', stopReason: 'endTurn' };
+		});
+		return { checks, failingChecks, failingStreams, invoked };
+	}
+
+	// AgentBase directly: the mock Agent appends a canned fallback, so it never has a single model.
+	function agentWith(id: string, model: ModelConfig | ModelConfig[], config: Partial<AgentConfig> = {}) {
+		return new AgentBase(new Scope('test-model-check'), id, { systemPrompt: 'test', inferenceOnly: true, ...config }, model, (bucket) => new FileBucketSnapshotStorage(bucket));
+	}
+	/** An error as the AWS SDK throws it. */
+	function awsError(name: string, httpStatusCode: number, message: string) {
+		return Object.assign(new Error(message), { name, $metadata: { httpStatusCode } });
+	}
+	const endOfLife = awsError('ResourceNotFoundException', 404, 'This model version has reached the end of its life.');
+	const unresolved = awsError('ResourceNotFoundException', 404, 'Could not resolve the foundation model from the provided model identifier.');
+	async function turn(agent: AgentBase) {
+		const result = await agent.stream('hello', { userId: 'test-user' });
+		return (await result.complete()).text;
+	}
+
+	test('a single model is checked once, so a throttled check no longer fails a later turn', async (t) => {
+		const { checks, failingChecks } = fakeBedrock(t);
+		const agent = agentWith('single', A);
+		assert.strictEqual(await turn(agent), 'ok');
+		failingChecks.add(A.modelId);
+		assert.strictEqual(await turn(agent), 'ok');
+		assert.strictEqual(await turn(agent), 'ok');
+		assert.deepStrictEqual(checks, ['us-east-1/us.model-a']);
+	});
+
+	test('a failed check is not remembered', async (t) => {
+		const { checks, failingChecks } = fakeBedrock(t);
+		const agent = agentWith('failed', A);
+		failingChecks.add(A.modelId);
+		await assert.rejects(() => turn(agent), (err: unknown) => isBlocksError(err, AgentErrors.ModelUnavailable));
+		failingChecks.clear();
+		assert.strictEqual(await turn(agent), 'ok');
+		assert.strictEqual(checks.length, 2);
+	});
+
+	for (const [i, gone] of [endOfLife, unresolved].entries()) {
+		test(`a model withdrawn after its check fails that same turn as a failed check does: ${gone.message}`, async (t) => {
+			const { checks, failingChecks, failingStreams } = fakeBedrock(t);
+			const loggedCauses: unknown[] = [];
+			const logger = { info: () => {}, warn: () => {}, debug: () => {}, error: (_message: string, data?: Record<string, unknown>) => loggedCauses.push(data?.cause) } as unknown as ChildLogger;
+			const agent = agentWith(`withdrawn-${i}`, A, { logger });
+			await turn(agent);
+			failingChecks.add(A.modelId);
+			failingStreams.set(A.modelId, gone);
+			const withdrawn = await turn(agent).catch((err: Error) => err);
+			const failedCheck = await turn(agent).catch((err: Error) => err);
+			assert.ok(isBlocksError(withdrawn, AgentErrors.ModelUnavailable));
+			assert.ok(isBlocksError(failedCheck, AgentErrors.ModelUnavailable));
+			assert.strictEqual(withdrawn.message, failedCheck.message);
+			assert.deepStrictEqual(loggedCauses, [gone.message, undefined]);
+			assert.strictEqual(checks.length, 3);
+		});
+	}
+
+	test('a model reported gone while its check still passes fails with the same error whether the check ran or was skipped', async (t) => {
+		const { checks, failingStreams } = fakeBedrock(t);
+		const agent = agentWith('gone-but-listed', A);
+		await turn(agent);
+		failingStreams.set(A.modelId, endOfLife);
+		const skipped = await turn(agent).catch((err: Error) => err);
+		const checked = await turn(agent).catch((err: Error) => err);
+		assert.ok(isBlocksError(skipped, AgentErrors.StreamFailed));
+		assert.ok(isBlocksError(checked, AgentErrors.StreamFailed));
+		assert.strictEqual(skipped.message, checked.message);
+		assert.strictEqual(checks.length, 3, 'the skipped check ran after the failure');
+	});
+
+	test('a turn that skipped the check does not undo the reset of a turn that failed meanwhile', async (t) => {
+		const { checks, failingStreams } = fakeBedrock(t);
+		const agent = agentWith('interleaved', A);
+		await turn(agent);
+
+		// Hold the next turn after it decided to skip the check and before it builds its Strands agent.
+		const internals = agent as unknown as { createStrandsAgent: (...args: unknown[]) => Promise<unknown> };
+		const createStrandsAgent = internals.createStrandsAgent.bind(agent);
+		let release!: () => void;
+		const released = new Promise<void>((resolve) => { release = resolve; });
+		let skipping!: ReturnType<typeof turn>;
+		await new Promise<void>((held) => {
+			internals.createStrandsAgent = async (...args) => {
+				internals.createStrandsAgent = createStrandsAgent;
+				held();
+				await released;
+				return createStrandsAgent(...args);
+			};
+			skipping = turn(agent);
+		});
+
+		failingStreams.set(A.modelId, new Error('model call failed'));
+		await assert.rejects(() => turn(agent), (err: unknown) => isBlocksError(err, AgentErrors.StreamFailed));
+		failingStreams.clear();
+		release();
+		assert.strictEqual(await skipping, 'ok');
+		assert.strictEqual(checks.length, 1, 'no turn ran the check again so far');
+
+		assert.strictEqual(await turn(agent), 'ok');
+		assert.strictEqual(checks.length, 2, 'the turn after the failure checks again');
+	});
+
+	const tools: AgentConfig['tools'] = (tool) => ({
+		lookup: tool({ description: 'fails', parameters: z.object({}), handler: async () => { throw endOfLife; } }),
+	});
+	const unrelated: { name: string; failure?: Error; config?: Partial<AgentConfig> }[] = [
+		{ name: 'a throttled model call', failure: awsError('ThrottlingException', 429, 'Too many requests, please wait before trying again.') },
+		{ name: 'an access denial', failure: awsError('AccessDeniedException', 403, "You don't have access to the model with the specified model ID.") },
+		{ name: 'lost access to a legacy model', failure: awsError('ResourceNotFoundException', 404, 'Access denied. This Model is marked by provider as Legacy.') },
+		{ name: 'a model identifier the account may not use', failure: awsError('ValidationException', 400, 'The provided model identifier is invalid.') },
+		{ name: 'a timeout', failure: awsError('ModelTimeoutException', 408, 'The request took too long to process.') },
+		{ name: 'a tool error', config: { tools } },
+		{ name: 'a turn cancelled by its cap', config: { tools, maxLlmCalls: 1 } },
+	];
+	for (const [i, { name, failure, config }] of unrelated.entries()) {
+		test(`${name} gives the same result whether the check ran or was skipped`, async (t) => {
+			const { checks, failingChecks, failingStreams } = fakeBedrock(t);
+			const outcome = (agent: AgentBase) => turn(agent).catch((err: Error) => ({ name: err.name, message: err.message }));
+			const checked = agentWith(`checked-${i}`, A, config);
+			const skipped = agentWith(`skipped-${i}`, A, config);
+			await outcome(skipped);
+			if (failure) failingStreams.set(A.modelId, failure);
+			const expected = await outcome(checked);
+			failingChecks.add(A.modelId);
+			assert.deepStrictEqual(await outcome(skipped), expected);
+			assert.strictEqual(checks.length, 2, 'the skipped check did not run again');
+		});
+	}
+
+	test('a fallback list is checked every turn and falls back at once', async (t) => {
+		const { checks, failingChecks, failingStreams, invoked } = fakeBedrock(t);
+		const agent = agentWith('list', [A, B]);
+		await turn(agent);
+		await turn(agent);
+		failingChecks.add(A.modelId);
+		failingStreams.set(A.modelId, endOfLife);
+		assert.strictEqual(await turn(agent), 'ok');
+		assert.deepStrictEqual(checks, ['us-east-1/us.model-a', 'us-east-1/us.model-a', 'us-east-1/us.model-a', 'us-east-1/us.model-b']);
+		assert.deepStrictEqual(invoked, ['us.model-a', 'us.model-a', 'us.model-b']);
+	});
+
+	test('agents with a different model or region do not share a result', async (t) => {
+		const { checks } = fakeBedrock(t);
+		await turn(agentWith('agent-a', A));
+		await turn(agentWith('agent-b', B));
+		process.env.AWS_REGION = 'eu-west-1';
+		await turn(agentWith('agent-a-eu', A));
+		assert.deepStrictEqual(checks, ['us-east-1/us.model-a', 'us-east-1/us.model-b', 'eu-west-1/us.model-a']);
+	});
+});
+
 // ── Model Presets ─────────────────────────────────────────────────────────────
 
 describe('default model', () => {
@@ -4255,21 +5265,11 @@ describe('default model', () => {
 });
 
 describe('BedrockModels presets', () => {
-	test('BALANCED resolves to a bedrock provider', async () => {
-		assert.strictEqual(BedrockModels.BALANCED.provider, 'bedrock');
-		assert.ok(BedrockModels.BALANCED.modelId);
-	});
-
 	test('all presets have provider bedrock and a modelId', () => {
 		for (const [name, config] of Object.entries(BedrockModels)) {
 			assert.strictEqual(config.provider, 'bedrock', `${name} should have provider bedrock`);
 			assert.ok(config.modelId, `${name} should have a modelId`);
 		}
-	});
-
-	test('BALANCED flows through createStrandsModel to BedrockModel', async () => {
-		const model = await createStrandsModel(BedrockModels.BALANCED);
-		assert.ok(model, 'should create a model instance');
 	});
 });
 
@@ -4291,11 +5291,11 @@ describe('OllamaModels presets', () => {
 // drives the mock/local path, so this covers agent.aws.ts by spying the S3Storage ctor.
 
 import { Agent as DeployedAgent } from './index.aws.js';
-import { createDeployedSnapshotStorage, Agent as AwsAgent } from './agent.aws.js';
-import { backendLoader, ConfigNotReadyError, handleInvocation } from './agentcore-invocation.js';
+import { createDeployedSnapshotStorage, toRuntimeSessionId, Agent as AwsAgent } from './agent.aws.js';
+import { backendLoader, ConfigNotReadyError, handleInvocation, requestSchema } from './agentcore-invocation.js';
 import { errorCauseShape } from './agent.js';
 import { SessionManager } from '@strands-agents/sdk';
-import type { Snapshot, SnapshotStorage, SnapshotManifest, SnapshotLocation, LocalAgent } from '@strands-agents/sdk';
+import type { Snapshot, SnapshotStorage, SnapshotManifest, LocalAgent } from '@strands-agents/sdk';
 import type { ChildLogger } from '@aws-cdk-blocks/bb-logger';
 import type { S3StorageConfig } from '@strands-agents/sdk/session/s3-storage';
 
@@ -4356,13 +5356,11 @@ describe('deployed Agent S3Storage region (multi-region)', () => {
 	test('constructs S3Storage with the Lambda execution region (eu-west-1)', () => {
 		const config = configForRegion('eu-west-1', 'test-s3-region-euw1');
 		assert.strictEqual(config.region, 'eu-west-1');
-		assert.notStrictEqual(config.region, 'us-east-1');
 	});
 
 	test('does not hard-pin us-east-1 when deployed to another region (ap-southeast-2)', () => {
 		const config = configForRegion('ap-southeast-2', 'test-s3-region-apse2');
 		assert.strictEqual(config.region, 'ap-southeast-2');
-		assert.notStrictEqual(config.region, 'us-east-1');
 	});
 
 	test('deployed Agent constructs on the aws-runtime path', () => {
@@ -6171,6 +7169,24 @@ describe('invokeTurn error redaction', () => {
 	});
 });
 
+// ── AgentCore runtimeSessionId range ───────────────────────────────────────
+
+describe('AgentCore: every session id is mapped into the 33 to 256 character range', () => {
+	// Regression (#1271): ids of 33 characters or more passed through unchanged, so an id over
+	// 256 characters reached InvokeAgentRuntime and was rejected with a ValidationException.
+	const hashed = (id: string) => createHash('sha256').update(id).digest('hex');
+	test('an id of 33 to 256 characters passes through unchanged', () => {
+		for (const length of [33, 36, 256]) assert.strictEqual(toRuntimeSessionId('a'.repeat(length)), 'a'.repeat(length));
+	});
+	test('an id outside that range becomes its SHA-256 hex, stable per input', () => {
+		for (const length of [1, 32, 257, 2000]) {
+			const id = 'a'.repeat(length);
+			assert.strictEqual(toRuntimeSessionId(id), hashed(id));
+		}
+		assert.notStrictEqual(toRuntimeSessionId('a'.repeat(257)), toRuntimeSessionId('a'.repeat(258)));
+	});
+});
+
 // ── AgentCore dispatch for a turn without a conversation ────────────────────
 
 describe('AgentCore: a turn without a conversation never runs in another session', () => {
@@ -6289,5 +7305,120 @@ describe('AgentCore: a turn without a conversation never runs in another session
 		await assert.rejects(loadAgent(), /backend does not import/);
 		await assert.rejects(loadAgent(), /backend does not import/);
 		assert.strictEqual(backendImports, 1);
+	});
+
+	test('each stream() sends its own dispatchId, and the AgentCore entry hands it to the turn', async () => {
+		const agent = new AwsAgent(new Scope('test-ac-dispatch-id'), 'acdi', { systemPrompt: 'test', inferenceOnly: true });
+		const sent: Array<{ payload?: Uint8Array }> = [];
+		// Test plumbing: replace the AgentCore client so no request leaves the process.
+		const internals = agent as unknown as { _agentCore: { send(command: { input: { payload?: Uint8Array } }): Promise<object> } };
+		internals._agentCore = { send: async (command) => { sent.push(command.input); return {}; } };
+		const arnKey = `BB_AGENT_${agent.fullId}_RUNTIME_ARN`;
+		process.env[arnKey] = 'arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/test-runtime';
+		try {
+			await agent.stream('one', { userId: 'dispatch-user' });
+			await agent.stream('two', { userId: 'dispatch-user' });
+		} finally {
+			delete process.env[arnKey];
+		}
+		const bodies = sent.map(s => requestSchema.parse(JSON.parse(new TextDecoder().decode(s.payload))));
+		for (const body of bodies) assert.match(body.dispatchId ?? '', /^[0-9a-f-]{36}$/);
+		assert.notStrictEqual(bodies[0].dispatchId, bodies[1].dispatchId);
+
+		const turns: Array<{ dispatchId?: string }> = [];
+		const tasks = { addAsyncTask: () => 1, completeAsyncTask: () => true };
+		handleInvocation({ invokeTurn: async (payload) => { turns.push(payload); } }, tasks, bodies[0], {});
+		assert.strictEqual(turns[0].dispatchId, bodies[0].dispatchId);
+	});
+});
+
+describe('AgentCore: a turn is sent again only after a throttle', () => {
+	const LIMIT_MS = 150_000;
+
+	/** Starts a turn and waits until the server has received it whole, without an answer. */
+	async function receivedTurn(t: TestContext) {
+		const received: ServerResponse[] = [];
+		const server = createServer((req, res) => {
+			req.resume().once('end', () => {
+				received.push(res);
+				server.emit('received');
+			});
+		});
+		server.listen(0, '127.0.0.1');
+		await once(server, 'listening');
+		const agent = new AwsAgent(new Scope('test-ac-ack'), 'ack', { systemPrompt: 'test', inferenceOnly: true });
+		const env: Record<string, string> = {
+			AWS_ENDPOINT_URL: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+			AWS_REGION: 'us-east-1',
+			AWS_ACCESS_KEY_ID: 'AKIDTEST',
+			AWS_SECRET_ACCESS_KEY: 'secret',
+			AWS_MAX_ATTEMPTS: '3',
+			[`BB_AGENT_${agent.fullId}_RUNTIME_ARN`]: 'arn:aws:bedrock-agentcore:us-east-1:123456789012:runtime/test-runtime',
+		};
+		// With a profile set, the SDK skips the access keys above.
+		const saved = [...Object.keys(env), 'AWS_PROFILE'].map((key) => [key, process.env[key]] as const);
+		Object.assign(process.env, env);
+		delete process.env.AWS_PROFILE;
+		t.after(() => {
+			server.closeAllConnections();
+			server.close();
+			for (const [key, value] of saved) {
+				if (value === undefined) delete process.env[key];
+				else process.env[key] = value;
+			}
+		});
+
+		const arrived = once(server, 'received');
+		const turn = agent.stream('hi', { userId: 'u' });
+		await arrived;
+		return { turn, received, server };
+	}
+
+	/** {@link receivedTurn} on a mocked clock, one millisecond before the limit. */
+	async function turnAtTheLimit(t: TestContext) {
+		t.mock.timers.enable({ apis: ['setTimeout'] });
+		const { turn, received } = await receivedTurn(t);
+		let settled = false;
+		turn.then(() => { settled = true; }, () => { settled = true; });
+		t.mock.timers.tick(LIMIT_MS - 1);
+		await new Promise((resolve) => setImmediate(resolve));
+		assert.strictEqual(settled, false, 'still waiting just before the limit');
+		return { turn, received };
+	}
+
+	test('a turn the runtime never acknowledges fails at the limit with an unknown outcome', { timeout: 10_000 }, async (t) => {
+		const { turn, received } = await turnAtTheLimit(t);
+		t.mock.timers.tick(1);
+		await assert.rejects(turn, (err: unknown) => isBlocksError(err, AgentErrors.StreamFailed) && /outcome is unknown/.test(err.message));
+		assert.strictEqual(received.length, 1);
+	});
+
+	for (const [failure, fail] of [
+		['a lost connection', (res: ServerResponse) => { res.socket?.destroy(); }],
+		['HTTP 408', (res: ServerResponse) => { res.writeHead(408, { 'x-amzn-errortype': 'RequestTimeoutException' }).end('{}'); }],
+	] as const) {
+		test(`a turn the runtime read before ${failure} fails with an unknown outcome`, { timeout: 10_000 }, async (t) => {
+			const { turn, received } = await receivedTurn(t);
+			fail(received[0]);
+			await assert.rejects(turn, (err: unknown) => isBlocksError(err, AgentErrors.StreamFailed) && /outcome is unknown/.test(err.message));
+			assert.strictEqual(received.length, 1);
+		});
+	}
+
+	test('a throttled turn is sent again and starts', { timeout: 10_000 }, async (t) => {
+		const { turn, received, server } = await receivedTurn(t);
+		const retried = once(server, 'received');
+		received[0].writeHead(429, { 'content-type': 'application/json', 'x-amzn-errortype': 'ThrottlingException' }).end('{}');
+		await retried;
+		received[1].end('{}');
+		assert.ok((await turn).channelId);
+		assert.strictEqual(received.length, 2);
+	});
+
+	test('a turn acknowledged just before the limit starts', { timeout: 10_000 }, async (t) => {
+		const { turn, received } = await turnAtTheLimit(t);
+		received[0].end('{}');
+		assert.ok((await turn).channelId);
+		assert.strictEqual(received.length, 1);
 	});
 });

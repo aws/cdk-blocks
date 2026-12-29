@@ -2,6 +2,8 @@
 
 AI agent with streaming, tool calling, and conversation persistence. Powered by [Strands Agents SDK](https://strandsagents.com/).
 
+**AWS services:** Amazon Bedrock AgentCore Runtime and Amazon Bedrock. Composes KVStore (Amazon DynamoDB), Realtime (Amazon API Gateway WebSocket) and FileBucket (Amazon S3).
+
 **When to use:** Conversational AI experiences — chatbots, copilots, data extraction, or any LLM-powered feature.
 
 **Requires:** `zod` ^4.0.0 as a peer dependency. Tool parameters use Zod schemas for validation. If you see `ZodType missing properties` errors, check your zod version.
@@ -44,7 +46,7 @@ const agent = new Agent(scope, id, config)
 | `createConversationId(userId)` | `Promise<string>` | Generate a new conversation ID (UUID). |
 | `getConversation(id, { userId, limit? })` | `Promise<Message[]>` | Get messages in a conversation, oldest first. `{ limit }` returns only the most recent N, still oldest first; a `limit` of 0 or less returns `[]`, and a `limit` that isn't an integer throws `AgentErrors.InvalidUsage`. Empty unless `userId` owns the conversation. |
 | `listConversations(userId)` | `Promise<Conversation[]>` | List the conversations a user owns, newest-updated first. |
-| `deleteConversation(id, userId)` | `Promise<void>` | Delete a conversation and its session data. |
+| `deleteConversation(id, userId)` | `Promise<void>` | Delete a conversation and its session data. The final chunk each of its turns recorded for `complete()` is not deleted: it expires on its own (see [Headless Usage](#headless-usage-no-ui)). |
 | `getPendingInterrupts(conversationId, { userId })` | `Promise<Array<...>>` | Get unanswered interrupts (for reload support). Empty unless `userId` owns the conversation. |
 | `getChannel(channelId, { userId })` | `Promise<RealtimeChannel>` | Get a Realtime channel for subscribing to chunks. It carries only `userId`'s turns, and its token authorizes this channel only, not sub-channels under it. See [Authorization](#authorization). |
 
@@ -74,7 +76,7 @@ const channel = await agent.getChannel(conversationId, { userId }); // too late!
 | `model` | `{ deployed?, local? }` | `BedrockModels.BALANCED` deployed, canned provider locally | Model configuration. See [Model Configuration](#model-configuration). |
 | `tools` | `(tool) => Record<string, AgentTool>` | — | Tools the agent can call during reasoning. See [Tools](#tools). |
 | `toolContextSchema` | `z.ZodType` | — | Schema for per-call tool context. When set, `context` is required and typed. |
-| `inferenceOnly` | `boolean` | `false` | Skip persistence infra. See [Inference-Only](#inference-only-no-persistence). |
+| `inferenceOnly` | `boolean` | `false` | Keep no conversation history: the conversation and message tables are not created. See [Inference-Only](#inference-only-no-conversation-history). |
 | `sessionScope` | `'shared' \| 'user'` | `'user'` | How an `inferenceOnly` agent keys the session a `conversationId` selects: by the `userId` plus the id, with user-scoped channels (`'user'`), or by the id alone (`'shared'`, only safe when callers can't choose the `conversationId` or `channelId`; `resume()` is refused). Ignored with persistence. See [Authorization](#authorization). |
 | `conversation` | `ConversationManagerConfig` | sliding window | How the agent trims message history. See [Conversation Management](#conversation-management). |
 | `streamingMode` | `'token' \| 'block'` | `'block'` | How text is published to the client. `'block'` buffers text and publishes when a full content block completes. `'token'` publishes every text delta as it arrives; use it for typewriter-style UIs. |
@@ -89,7 +91,7 @@ const channel = await agent.getChannel(conversationId, { userId }); // too late!
 |--------|------|-------------|
 | `channelId` | `string` | Realtime channel where chunks are published. |
 | `channel` | `Promise<RealtimeChannel>` | Realtime channel handle — `await` it, then call `.subscribe(handler)`. |
-| `complete()` | `Promise<AgentStreamChunk>` | Wait for the done chunk (full text + token usage). |
+| `complete()` | `Promise<AgentStreamChunk>` | Wait for the done chunk (full text + token usage). Rejects on an `error` chunk, and with an `InterruptError` on an `interrupt`. Can be called after the turn has finished. No timeout; see [Headless Usage](#headless-usage-no-ui). |
 
 ### AgentStreamChunk
 
@@ -104,6 +106,8 @@ Each chunk published to the Realtime channel has a `type` and type-specific fiel
 | `error` | `error: string`, `errorName?: string` | Agent encountered an error. `errorName` is set when the failure was classified — e.g. `ModelUnavailableException` when Bedrock refuses to invoke the model for this account. |
 | `interrupt` | `interrupts: Array<{ id, name, reason }>` | Agent paused for approval. See [Tool Approval](#tool-approval-human-in-the-loop). |
 
+`done`, `error` and `interrupt` chunks also carry an opaque `dispatchId?: string` naming the `stream()` or `resume()` call they end. `complete()` uses it to ignore another call's final chunk on the same channel. You don't need it to route chunks.
+
 ## Errors
 
 Match an error by name with `isBlocksError(e, AgentErrors.<Name>)`:
@@ -117,7 +121,7 @@ import { AgentErrors, isBlocksError } from 'aws-cdk-blocks';
 | `AgentErrors.PersistenceRequired` | `PersistenceRequiredException` | `createConversationId()`, `listConversations()`, `getConversation()` or `deleteConversation()` is called on an `inferenceOnly` agent, or `stream()` or `resume()` is called without `options.userId` on an agent with persistence. |
 | `AgentErrors.InvalidModelConfig` | `InvalidModelConfigException` | The model, agent or tool configuration is invalid. See the cases under this table. |
 | `AgentErrors.ModelUnavailable` | `ModelUnavailableException` | All model candidates failed health checks, or Bedrock refused to invoke the model for an account-level reason (see [Bedrock model access](./MODELS.md#bedrock-model-access)). The message says what to do; check logs for details. |
-| `AgentErrors.StreamFailed` | `StreamFailedException` | Agent encountered an error during execution. The `error` chunk, the persisted `metadata.error`, and this error's message carry a branded Building Block error's message, or `Internal error` for any other failure (e.g. a Bedrock or AWS SDK error); the original error is logged server-side. |
+| `AgentErrors.StreamFailed` | `StreamFailedException` | Agent encountered an error during execution. The `error` chunk, the persisted `metadata.error`, and this error's message carry a branded Building Block error's message, or `Internal error` for any other failure (e.g. a Bedrock or AWS SDK error); the original error is logged server-side. Also thrown by `stream()` and `resume()` on AWS when the runtime doesn't acknowledge the turn. See [Turns without an acknowledgement](#turns-without-an-acknowledgement). |
 | `AgentErrors.InterruptRequired` | `InterruptRequiredException` | Agent paused for approval: `complete()` rejects with an `InterruptError`, whose `interrupts` property lists the pending interrupts. Also thrown by `resume()` with an empty `responses` array or without `options.conversationId`. |
 | `AgentErrors.BrowserNotSupported` | `BrowserNotSupportedException` | Agent instantiated in the browser (server-side only). |
 | `AgentErrors.ConversationNotFound` | `ConversationNotFoundException` | `stream()`/`resume()` with a `conversationId` the `userId` doesn't own (or that was never created). See [Authorization](#authorization). |
@@ -142,8 +146,19 @@ A `bedrock` model without a `modelId` and a model with an unknown `provider` fai
 - With persistence enabled: `getConversation()`, `getPendingInterrupts()` or `getChannel()` is called without an options object containing the caller's `userId`.
 - On an `inferenceOnly` agent with `sessionScope: 'user'` (the default): `stream()`, `resume()` or `getChannel()` is called without a `userId`.
 - On an `inferenceOnly` agent with `sessionScope: 'shared'`: `resume()` with nonempty `responses`. Empty `responses` are rejected first with `InterruptRequired`.
+- On an `inferenceOnly` agent with `sessionScope: 'shared'`: `stream()` with a `conversationId` that isn't 1 to 256 characters of lowercase letters, digits, `-` and `_`. That mode uses the `conversationId` itself as the session id, and those are the characters and the length a session id may have on AWS. Checked before the turn is dispatched, locally and on AWS alike.
 - `stream()`, `resume()` or `getChannel()` is called with a `userId` that can't be encoded into a channel key (an unpaired surrogate), or with a `channelId` and `userId` that don't form a valid Realtime channel name (an empty, `.` or `..` segment, or a leading or trailing `/`).
 - `chat.subscribe()` of `createChat` is called without a `channelId` before a conversation exists.
+
+### Turns without an acknowledgement
+
+On AWS, `stream()` and `resume()` wait up to 150 seconds for the AgentCore Runtime to acknowledge the turn. They throw `AgentErrors.StreamFailed` when that time is over, when the request fails first, for example because the connection is lost, or when AgentCore answers with HTTP 408 or 5xx. The outcome is unknown: the turn may already be running, so sending it again can run it twice. An `AsyncJob` handler that lets this error escape is retried like any other failed job, so catch it there if a second run would do harm.
+
+The limit covers the wait for the runtime's answer to the request. It doesn't end a call that is still waiting for the AWS SDK to get credentials.
+
+An API request ends before this limit, after about 28 seconds, and its outcome is just as unknown.
+
+Only throttled requests (`ThrottlingException`) are sent again automatically. If those retries run out, `stream()` and `resume()` throw that error. Other errors AgentCore answers with, such as `AccessDeniedException` or `RetryableConflictException`, are thrown at once as the AWS SDK error. A server-side `catch` sees the AWS name of these errors; over the RPC wire they reach the client as a `500` without a name.
 
 ## Authorization
 
@@ -186,6 +201,7 @@ export const api = new ApiNamespace(scope, 'api', (context) => ({
 
 - The session is keyed by the `conversationId` alone and the channel by the bare `channelId`. Anyone who passes the same `conversationId` continues that session, and anyone who passes the same `channelId` receives its chunks.
 - Use it only when your app never lets a caller choose the `conversationId` or `channelId` (for example, the server generates them and keeps them to itself).
+- The `conversationId` is used as the session id as it is, so it must be 1 to 256 characters of `[a-z0-9_-]`; `stream()` throws `AgentErrors.InvalidUsage` otherwise. A `crypto.randomUUID()` fits.
 - `stream()` doesn't need a `userId`, and `getChannel()` ignores it. Pass the session's `userId` to `getChannel()` anyway, not a placeholder.
 - A shared session can't resume a turn: it has no owner to authorize an approval. See [Errors](#errors) for the validation order.
 - For the same reason, the constructor throws `AgentErrors.InvalidModelConfig` when a tool sets `needsApproval` or `interrupt`. An agent with approval steps needs `'user'` or persistence.
@@ -210,6 +226,7 @@ The backend under [Client API](#client-api--createchat-recommended) applies thes
 | `endpoint` | `string` | API endpoint. For openai-api (defaults to api.openai.com). |
 | `apiKey` | `string \| () => Promise<string>` | API key for openai-api. Accepts a string or async resolver. Falls back to `OPENAI_API_KEY` env var. For a Mantle endpoint, see [Bedrock via Mantle](./MODELS.md#bedrock-via-mantle). |
 | `inferenceConfig` | `{ temperature?, topP?, maxTokens?, stopSequences? }` | Optional inference parameters. |
+| `cacheConfig` | `false \| { strategy: 'auto' \| 'anthropic' }` | [Bedrock prompt caching](./MODELS.md#prompt-caching). On by default (`auto`); `false` sends no cache points. Ignored by other providers. |
 | `cannedResponses` | `Record<string, string> \| string` | Canned-provider response dictionary, or path to a JSON dictionary. Ignored by real model providers. |
 | `guardrail` | `{ identifier, version, trace? }` | Bedrock only. Attach an existing Amazon Bedrock guardrail to every model call. See [Bedrock Guardrails](./MODELS.md#bedrock-guardrails). |
 
@@ -278,7 +295,7 @@ Each `Message` returned by `getConversation()` carries a `metadata` object. The 
 | `toolName` | `string` | `tool-call`, `tool-result` — the tool invoked. |
 | `toolInput` | `JSONValue` | `tool-call` — the tool's parsed arguments (same shape as the tool's `parameters` schema). |
 | `toolOutput` | `JSONValue` | `tool-result` — the Strands tool-result **content** (an array of content blocks that wraps the handler's return), parsed from JSON — not the handler's raw return value directly. |
-| `usage` | `{ inputTokens, outputTokens, totalTokens }` | `assistant` — token usage for the turn. |
+| `usage` | `{ inputTokens, outputTokens, totalTokens }` | `assistant` — token usage for the turn. A turn stopped by a cap or failed records the model calls that completed; a turn that failed before any did has no `usage`. |
 | `latencyMs` | `number` | `assistant` — turn latency. |
 | `error` | `string` | any row where the turn errored. |
 | `errorName` | `string` | a row where the turn errored and the failure was classified — the `AgentErrors` name (for example `ModelUnavailableException`). |
@@ -317,11 +334,15 @@ interface Conversation {
 | Field | Type | Applies to | Description |
 |-------|------|------------|-------------|
 | `strategy` | `'sliding-window' \| 'summarizing'` | all | `'sliding-window'` (the default) keeps the most recent messages and drops older ones. `'summarizing'` summarizes older messages and keeps recent ones intact. |
-| `windowSize` | `number` | `'sliding-window'` | Number of messages to keep. |
+| `windowSize` | `number` | `'sliding-window'` | Number of messages to keep after a trim (default `40`). A turn can start with up to 1.5 times this many; see below. |
 | `summaryRatio` | `number` | `'summarizing'` | Fraction of messages to summarize. |
 | `preserveRecentMessages` | `number` | `'summarizing'` | Recent messages to always preserve. |
 
 A field that is not set uses the default of the Strands [conversation manager](https://strandsagents.com/docs/user-guide/concepts/agents/conversation-management/).
+
+The sliding window trims in batches. After a turn that leaves more than 1.5 times `windowSize` messages (60 by default), the agent drops the oldest ones and keeps the last `windowSize`. The number kept can differ a little, because the history must start at a user message and every tool call must stay with its result. Between trims the start of the history does not change, so [prompt caching](./MODELS.md#prompt-caching) can reuse it. When the cache has expired before the next turn, or caching is off, the extra messages cost more than a trim on every turn would; set a smaller `windowSize` to send less.
+
+Trimming removes messages from the agent's session, which is what the model sees. `getConversation()` still returns every message. An `inferenceOnly` agent has no message table: its session is the only copy of the history, so messages trimmed from it are lost.
 
 ```typescript
 // Summarizing — summarizes older messages, preserves 5 most recent
@@ -532,6 +553,8 @@ tools: (tool) => ({
 
 The Agent BB works without a frontend — for scripts, background jobs, or server-to-server flows. Skip the channel subscription and await `result.complete()` for the full response. For UI-based flows, see [Client API — createChat](#client-api--createchat-recommended).
 
+You don't have to call `complete()` before the turn ends. The turn records its final chunk in the agent's session bucket before publishing it, and `complete()` reads that record as well as listening on the channel, so it still settles if the turn finished first or its subscription missed the chunk. On AWS `complete()` can read the record for a day; locally it stays in `.cdk-blocks/local/data`. If recording fails, `complete()` falls back to the live chunk alone. Once the turn has ended with `done` or an error, calling `complete()` again returns the same result. After an `InterruptError`, calling it again waits for the turn that resumes this one. It has no timeout, because a turn can run for hours. Inside an API method, bound the wait yourself: API Gateway ends a request after about 29 seconds.
+
 ### With tool approval
 
 When tools have `needsApproval: true`, `complete()` throws an `InterruptError`. Handle it programmatically:
@@ -576,9 +599,13 @@ while (true) {
 }
 ```
 
-## Inference-Only (No Persistence)
+<a id="inference-only-no-persistence"></a>
 
-Set `inferenceOnly: true` for stateless tasks that don't need conversation history — classification, extraction, summarization. The conversation and message tables are not created. The agent's S3 session bucket is still created; it holds session snapshots for turns that pass a `conversationId`.
+## Inference-Only (No Conversation History)
+
+Set `inferenceOnly: true` for stateless tasks that don't need conversation history — classification, extraction, summarization. The conversation and message tables are not created.
+
+The flag skips conversation history, not all storage. The agent's S3 session bucket is still created. It holds session snapshots for turns that pass a `conversationId`, and the final chunk of every turn (the full response text), which `complete()` reads. A lifecycle rule expires each final chunk after a day; the bucket is versioned, so S3 keeps the expired object as a noncurrent version until the bucket's noncurrent-version retention removes it (90 days by default).
 
 ```typescript
 const classifier = new Agent(scope, 'classifier', {
@@ -910,7 +937,7 @@ Like `createChat`, `useChat` is a factory, not a React hook (call it once), subs
 
 | BB | AWS Resource | Purpose |
 |----|-------------|---------|
-| `FileBucket` | S3 | Session snapshot storage (Strands agent state between turns) |
+| `FileBucket` | S3 | Session snapshot storage (Strands agent state between turns), and each turn's final chunk for `complete()` (expired after a day) |
 | `KVStore` × 2 | DynamoDB | Conversations table + messages table |
 | `Realtime` | API Gateway WebSocket | Streaming chunks to connected clients |
 

@@ -100,6 +100,18 @@ The method stubs are consistent with construction: `retrieve()`, `asAgentTool()`
 
 **Rationale:** The stack-level aspect flips every resource's `DeletionPolicy` to `Delete`, **but it cannot enable `autoDeleteObjects`** on a bucket — `autoDeleteObjects` is a constructor behavior (it provisions a custom resource + Lambda that empties the bucket on delete), not a CloudFormation attribute an aspect can toggle after the fact. Consequence: if you rely solely on the stack-level aspect and do **not** pass `removalPolicy: 'destroy'` to the KnowledgeBase, the data bucket's `DeletionPolicy` becomes `Delete` but it still has objects in it, so CloudFormation's `DELETE` fails with `BucketNotEmpty` and the teardown stalls. Passing `removalPolicy: 'destroy'` (or running in sandbox mode) pairs `RemovalPolicy.DESTROY` with `autoDeleteObjects` on the data bucket and `DeletionPolicy: Delete` on the S3 Vectors resources (see D-KB-10), so the bucket is emptied and every resource is removed without manual intervention.
 
+### D-KB-12: retrieve() paces calls after a throttle, for a limited time
+
+**Decision:** The client behind `retrieve()` uses the SDK's adaptive retry, wrapped by `QuietResetRetryStrategy` (`src/retry.ts`), which starts a new adaptive strategy once 30 seconds have passed without a throttle and no call is waiting. A throttled call is tried up to 4 times.
+
+**Rationale:** The Bedrock `Retrieve` quota counts requests per second for the whole account, so parallel searches can exceed it.
+
+- **Not `standard` retry.** Under sustained overload its retries exceed the quota as well and use up the client's retry budget. More attempts do not help: 100 parallel calls against a quota of 10 per second fail about two times in three.
+- **Not plain `adaptive` retry.** Its rate limiter stays on for the life of the process after one throttle and lets about one call through at a time, so five parallel calls take seconds even an hour later.
+- **Four attempts.** After a reset, a burst above the quota is not paced until its first throttle. With three attempts, about 1% more of such calls failed than with plain `adaptive`; with four, fewer fail.
+
+The client that `isSynced()` uses keeps plain `adaptive` retry: it polls one call at a time, which the limiter does not delay.
+
 ## Infrastructure (CDK)
 
 Creates the following resources:
@@ -127,7 +139,7 @@ Creates the following resources:
 - Text files chunked per the configured strategy: `'fixed'` uses overlapping word windows (`chunkSize` words, `chunkOverlap` percent overlap), `'none'` keeps each document whole, and `'semantic'`/`'hierarchical'` split on blank-line paragraphs. Chunks under 20 characters are dropped (except the final `'fixed'` window).
 - Relevance scoring via TF-IDF (term frequency–inverse document frequency) — not real embeddings. Algorithm: tokenize → normalized TF → smoothed IDF (`log((N+1)/(df+1)) + 1`) → scores normalized to [0, 1].
 - Chunks cached to `.cdk-blocks/local/data/{fullId}/chunks.json` via `getMockDataDir()` from core. Data persists across dev server restarts. Wipe with `rm -rf .cdk-blocks/local/data .bb-data`.
-- Folder metadata derived from directory structure (top-level subfolder name). Customer-provided `.metadata.json` sidecar files take precedence.
+- Folder metadata derived from directory structure (top-level subfolder name). Customer-provided `.metadata.json` sidecar files take precedence. The mock reads string attributes in both Bedrock formats: `"key": "value"` and `"key": { "value": { "type": "STRING", "stringValue": "value" } }`. It drops number, boolean, and list attributes.
 - Metadata filtering via in-memory equality check with AND semantics. A chunk that lacks a filtered key never matches. The filter's shape is checked first by `validateRetrieveFilter()` in `src/validation.ts`, which the AWS entry and `asAgentTool()` share, so a malformed filter fails with `KnowledgeBaseValidationError` on both runtimes. The same file holds `validateRetrieveQuery()` and the two Bedrock request limits both runtimes enforce before searching: a query of at most 20,000 characters (`KnowledgeBaseQuery.text`) and filter keys of 1 to 100 characters (`FilterAttribute.key`). The checks count by Unicode code point, which never outnumbers UTF-16 code units, so they never reject what Bedrock accepts.
 - Supported formats: `.md`, `.txt`, `.html`, `.htm`, `.csv`, `.json`.
 - S3 URI sources throw `InvalidSourceConfigException` — they require AWS infrastructure not available locally.
