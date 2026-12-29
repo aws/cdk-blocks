@@ -1053,7 +1053,7 @@ void describe('nitroAdapter — no server output', () => {
     const staticAlternative = (error: unknown): boolean => {
       assert.ok(error instanceof HostingError);
       assert.strictEqual(error.code, 'NitroOutputNotFoundError');
-      assert.match(error.resolution, /replace `framework: 'nitro'` with `'spa'`.*set `buildOutputDir`/);
+      assert.match(error.resolution, /replace `framework: 'nitro'` with `'spa'`.*set `buildCommand` and `buildOutputDir`/);
       return true;
     };
     try {

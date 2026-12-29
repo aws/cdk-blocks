@@ -388,7 +388,7 @@ type NitroRouteRule = {
 
 /** For an app whose settings name `nitro` but whose build has no server. */
 const STATIC_SITE_HINT =
-  "If the app deploys a static site instead, replace `framework: 'nitro'` with `'spa'` (or `'static'` for a multi-page site) and set `buildOutputDir` to the directory that has its index.html.";
+  "If the app deploys a static site instead, replace `framework: 'nitro'` with `'spa'` (or `'static'` for a multi-page site), and set `buildCommand` and `buildOutputDir`, the directory that has its index.html.";
 
 /**
  * Run the framework's build (unless skipped) and translate `.output/`
