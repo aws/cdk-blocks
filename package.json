@@ -62,7 +62,8 @@
     "test-apps/pipeline",
     "scripts/agent-bench",
     "test-apps/telemetry",
-    "test-infra"
+    "test-infra",
+    "packages/bb-code-sandbox"
   ],
   "scripts": {
     "prepare": "husky && bash scripts/setup-git-secrets.sh",

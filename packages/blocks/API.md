@@ -38,6 +38,14 @@ import { ChunkingConfig } from '@aws-cdk-blocks/bb-knowledge-base';
 import { ChunkingStrategy } from '@aws-cdk-blocks/bb-knowledge-base';
 import { ClusterKind } from '@aws-cdk-blocks/bb-database';
 import { ClusterType } from '@aws-cdk-blocks/bb-database';
+import { CodeSandbox } from '@aws-cdk-blocks/bb-code-sandbox';
+import { CodeSandboxAgentTool } from '@aws-cdk-blocks/bb-code-sandbox';
+import { CodeSandboxAgentTools } from '@aws-cdk-blocks/bb-code-sandbox';
+import { CodeSandboxAgentToolsOptions } from '@aws-cdk-blocks/bb-code-sandbox';
+import { CodeSandboxErrors } from '@aws-cdk-blocks/bb-code-sandbox';
+import { CodeSandboxNetwork } from '@aws-cdk-blocks/bb-code-sandbox';
+import { CodeSandboxOptions } from '@aws-cdk-blocks/bb-code-sandbox';
+import { CodeSandboxSession } from '@aws-cdk-blocks/bb-code-sandbox';
 import { Compute } from '@aws-cdk-blocks/bb-compute';
 import { ComputeOptions } from '@aws-cdk-blocks/core';
 import { ComputeProps } from '@aws-cdk-blocks/bb-compute';
@@ -71,6 +79,8 @@ import { EmailMessage } from '@aws-cdk-blocks/bb-email-client';
 import { EmailOptions } from '@aws-cdk-blocks/bb-email-client';
 import { EmitOptions } from '@aws-cdk-blocks/bb-metrics';
 import { Entry } from '@aws-cdk-blocks/bb-kv-store';
+import { ExecOptions } from '@aws-cdk-blocks/bb-code-sandbox';
+import { ExecResult } from '@aws-cdk-blocks/bb-code-sandbox';
 import { ExistingClusterOptions } from '@aws-cdk-blocks/bb-database';
 import { ExistingClusterRef } from '@aws-cdk-blocks/bb-database';
 import { ExternalKmsKeyRef } from '@aws-cdk-blocks/bb-kv-store';
@@ -130,9 +140,11 @@ import { MetricUnit } from '@aws-cdk-blocks/bb-metrics';
 import { ModelConfig } from '@aws-cdk-blocks/bb-agent';
 import { ObjectLockOptions } from '@aws-cdk-blocks/bb-file-bucket';
 import { OllamaModels } from '@aws-cdk-blocks/bb-agent';
+import { OpenSessionOptions } from '@aws-cdk-blocks/bb-code-sandbox';
 import { PutBatchEntry } from '@aws-cdk-blocks/bb-kv-store';
 import { PutUrlOptions } from '@aws-cdk-blocks/bb-file-bucket';
 import { QueryOptions } from '@aws-cdk-blocks/bb-kv-store';
+import { ReadFileToolResult } from '@aws-cdk-blocks/bb-code-sandbox';
 import { ReadValidationMode } from '@aws-cdk-blocks/bb-kv-store';
 import { Realtime } from '@aws-cdk-blocks/bb-realtime';
 import { RealtimeChannel } from '@aws-cdk-blocks/bb-realtime';
@@ -142,6 +154,8 @@ import { relayOrigin } from '@aws-cdk-blocks/bb-auth';
 import { Results } from '@aws-cdk-blocks/bb-kv-store';
 import { RetrieveOptions } from '@aws-cdk-blocks/bb-knowledge-base';
 import { RetrieveResult } from '@aws-cdk-blocks/bb-knowledge-base';
+import { RunCommandToolResult } from '@aws-cdk-blocks/bb-code-sandbox';
+import { SandboxFile } from '@aws-cdk-blocks/bb-code-sandbox';
 import { ScalingSignal } from '@aws-cdk-blocks/core';
 import { ScopedDatabase } from '@aws-cdk-blocks/bb-database';
 import { Secret } from '@aws-cdk-blocks/bb-secret';
@@ -176,6 +190,7 @@ import { ValueOf } from '@aws-cdk-blocks/bb-kv-store';
 import { WaitUntilCompleteOptions } from '@aws-cdk-blocks/bb-async-job';
 import { WaitUntilSyncedOptions } from '@aws-cdk-blocks/bb-knowledge-base';
 import { Where } from '@aws-cdk-blocks/bb-kv-store';
+import { WriteFileToolResult } from '@aws-cdk-blocks/bb-code-sandbox';
 
 export { Agent }
 
@@ -245,6 +260,22 @@ export { ClusterKind }
 
 export { ClusterType }
 
+export { CodeSandbox }
+
+export { CodeSandboxAgentTool }
+
+export { CodeSandboxAgentTools }
+
+export { CodeSandboxAgentToolsOptions }
+
+export { CodeSandboxErrors }
+
+export { CodeSandboxNetwork }
+
+export { CodeSandboxOptions }
+
+export { CodeSandboxSession }
+
 export { Compute }
 
 export { ComputeOptions }
@@ -310,6 +341,10 @@ export { EmailOptions }
 export { EmitOptions }
 
 export { Entry }
+
+export { ExecOptions }
+
+export { ExecResult }
 
 export { ExistingClusterOptions }
 
@@ -513,11 +548,15 @@ export { ObjectLockOptions }
 
 export { OllamaModels }
 
+export { OpenSessionOptions }
+
 export { PutBatchEntry }
 
 export { PutUrlOptions }
 
 export { QueryOptions }
+
+export { ReadFileToolResult }
 
 export { ReadValidationMode }
 
@@ -536,6 +575,10 @@ export { Results }
 export { RetrieveOptions }
 
 export { RetrieveResult }
+
+export { RunCommandToolResult }
+
+export { SandboxFile }
 
 export { ScalingSignal }
 
@@ -604,6 +647,8 @@ export { WaitUntilCompleteOptions }
 export { WaitUntilSyncedOptions }
 
 export { Where }
+
+export { WriteFileToolResult }
 
 
 export * from "@aws-cdk-blocks/bb-auth";

@@ -4,28 +4,75 @@
     "outDir": "./dist",
     "rootDir": "./src"
   },
-  "include": ["src/**/*"],
+  "include": [
+    "src/**/*"
+  ],
   "references": [
-    { "path": "../core" },
-    { "path": "../auth-common" },
-    { "path": "../bb-auth" },
-    { "path": "../bb-kv-store" },
-    { "path": "../bb-database" },
-    { "path": "../bb-realtime" },
-    { "path": "../bb-async-job" },
-    { "path": "../bb-agent" },
-    { "path": "../bb-app-setting" },
-    { "path": "../bb-secret" },
-    { "path": "../bb-knowledge-base" },
-    { "path": "../bb-cron-job" },
-    { "path": "../bb-file-bucket" },
-    { "path": "../bb-email-client" },
-    { "path": "../bb-metrics" },
-    { "path": "../bb-logger" },
-    { "path": "../bb-tracer" },
-    { "path": "../bb-dashboard" },
-    { "path": "../bb-lambda-compute" },
-    { "path": "../bb-container-compute" },
-    { "path": "../bb-compute" }
+    {
+      "path": "../core"
+    },
+    {
+      "path": "../auth-common"
+    },
+    {
+      "path": "../bb-auth"
+    },
+    {
+      "path": "../bb-kv-store"
+    },
+    {
+      "path": "../bb-database"
+    },
+    {
+      "path": "../bb-realtime"
+    },
+    {
+      "path": "../bb-async-job"
+    },
+    {
+      "path": "../bb-agent"
+    },
+    {
+      "path": "../bb-app-setting"
+    },
+    {
+      "path": "../bb-secret"
+    },
+    {
+      "path": "../bb-knowledge-base"
+    },
+    {
+      "path": "../bb-cron-job"
+    },
+    {
+      "path": "../bb-file-bucket"
+    },
+    {
+      "path": "../bb-email-client"
+    },
+    {
+      "path": "../bb-metrics"
+    },
+    {
+      "path": "../bb-logger"
+    },
+    {
+      "path": "../bb-tracer"
+    },
+    {
+      "path": "../bb-dashboard"
+    },
+    {
+      "path": "../bb-lambda-compute"
+    },
+    {
+      "path": "../bb-container-compute"
+    },
+    {
+      "path": "../bb-compute"
+    },
+    {
+      "path": "../bb-code-sandbox"
+    }
   ]
 }
