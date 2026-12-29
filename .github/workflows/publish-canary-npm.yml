@@ -1,0 +1,184 @@
+name: Publish Canary (npm)
+
+# Publishes a canary build of the selected branch to public npm under the
+# `canary-<branch>` dist-tag (version 0.0.0-canary.<branch>.<sha>.<ts>), for
+# people to try a branch with a plain `npm install pkg@canary-<branch>`.
+# It never touches `latest`: releases are publish-packages.yml's, from main.
+# The canary in the S3 registry is publish-canary.yml's.
+#
+# Two jobs. `pack` builds, tests and packs, with no credentials. `publish`
+# runs no code from the repository (no checkout, no npm ci): it checks the
+# packed tarballs and publishes them through npm trusted publishing (OIDC),
+# with provenance, so there is no npm token anywhere. Each package lists this
+# workflow and the `publish` environment as a trusted publisher on npmjs.com.
+#
+# npm versions are permanent and public (unpublish only works for 72 hours).
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: publish-canary-npm
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  pack:
+    name: Build, test & pack
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      NODE_OPTIONS: '--test-reporter=spec'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: '.nvmrc'
+          cache: npm
+
+      # Pin a fixed CDK Blocks CLI telemetry installation ID for CI e2e runs so this
+      # traffic is consistent and identifiable (and can be excluded from product
+      # usage metrics).
+      - uses: ./.github/actions/seed-telemetry-id
+
+      - run: npm ci
+
+      - name: Build
+        run: npm run build
+
+      - name: E2E Test Local
+        run: npm run test:e2e:local
+
+      - name: Pack canary
+        env:
+          BRANCH_NAME: ${{ github.ref_name }}
+        run: |
+          if [[ ! "$BRANCH_NAME" =~ ^[a-zA-Z0-9/_.-]+$ ]]; then
+            echo "::error::Branch name contains unsafe characters"
+            exit 1
+          fi
+          npx tsx scripts/publish/publish.ts --canary "$BRANCH_NAME" --pack-only dist-npm
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: canary-npm-tarballs
+          path: dist-npm/
+          retention-days: 1
+          if-no-files-found: error
+
+  publish:
+    name: Publish to npm
+    needs: pack
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: publish
+    permissions:
+      contents: read
+      id-token: write # npm trusted publishing (OIDC) + provenance
+    steps:
+      # No checkout here, so no .nvmrc: keep this in step with it. No registry-url:
+      # with it, setup-node writes an .npmrc with `_authToken=${NODE_AUTH_TOKEN}`,
+      # and that empty token gets in the way of the OIDC exchange npm does for
+      # trusted publishing (see publish-packages.yml).
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+
+      # Trusted publishing needs npm >= 11.5.1; Node 22 ships npm 10.x. The same
+      # pinned version as publish-packages.yml.
+      - name: Install npm 11 (trusted publishing)
+        run: |
+          npm install -g npm@11.21.3
+          npm --version
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: canary-npm-tarballs
+          path: dist-npm
+
+      # What the trusted publisher can't check: npm accepts any version and dist-tag
+      # from this workflow, so these checks are what keep a canary from being a release.
+      - name: Verify tarballs
+        working-directory: dist-npm
+        run: |
+          set -euo pipefail
+          DIST_TAG=$(jq -r .distTag publish-manifest.json)
+          if [[ ! "$DIST_TAG" =~ ^canary-[a-z0-9-]+$ ]]; then
+            echo "::error::Refusing dist-tag '$DIST_TAG' (must be canary-*)"
+            exit 1
+          fi
+          jq -c '.packages[]' publish-manifest.json | while read -r pkg; do
+            name=$(jq -r .name <<<"$pkg")
+            version=$(jq -r .version <<<"$pkg")
+            file=$(jq -r .file <<<"$pkg")
+            expected=$(jq -r .integrity <<<"$pkg")
+            if [[ ! "$name" =~ ^(@aws-cdk-blocks/[a-z0-9-]+|aws-cdk-blocks)$ ]]; then
+              echo "::error::Unexpected package name '$name'"
+              exit 1
+            fi
+            if [[ ! "$version" =~ ^0\.0\.0-canary\. ]]; then
+              echo "::error::$name: refusing non-canary version '$version'"
+              exit 1
+            fi
+            if [[ ! "$file" =~ ^[a-z0-9.-]+\.tgz$ ]]; then
+              echo "::error::$name: unexpected tarball file name '$file'"
+              exit 1
+            fi
+            actual="sha512-$(openssl dgst -sha512 -binary "$file" | base64 -w0)"
+            if [[ "$actual" != "$expected" ]]; then
+              echo "::error::$name: integrity mismatch for $file"
+              exit 1
+            fi
+            # The version inside the tarball, which is what npm publishes.
+            packed=$(tar -xOzf "$file" package/package.json | jq -r '.name + "@" + .version')
+            if [[ "$packed" != "$name@$version" ]]; then
+              echo "::error::$file contains $packed, not $name@$version"
+              exit 1
+            fi
+          done
+          echo "DIST_TAG=$DIST_TAG" >> "$GITHUB_ENV"
+
+      - name: Publish
+        working-directory: dist-npm
+        run: |
+          set -euo pipefail
+          # The manifest is in topological order, so dependencies publish first.
+          # Versions already on npm are skipped, so a rerun after a partial failure is safe.
+          jq -c '.packages[]' publish-manifest.json | while read -r pkg; do
+            name=$(jq -r .name <<<"$pkg")
+            version=$(jq -r .version <<<"$pkg")
+            file=$(jq -r .file <<<"$pkg")
+            if npm view "$name@$version" version >/dev/null 2>&1; then
+              echo "$name@$version already on npm, skipping"
+              continue
+            fi
+            npm publish "./$file" --tag "$DIST_TAG" --access public --provenance --ignore-scripts
+          done
+
+      - name: Summary
+        working-directory: dist-npm
+        run: |
+          {
+            echo "## Canary Published to npm 🐤"
+            echo ""
+            echo "**Dist tag:** \`$DIST_TAG\`"
+            echo ""
+            echo "### Packages"
+            jq -r '.packages[] | "- `\(.name)@\(.version)`"' publish-manifest.json
+            echo ""
+            echo "### Install"
+            echo '```bash'
+            echo "npm install aws-cdk-blocks@$DIST_TAG"
+            echo '```'
+            echo ""
+            echo "### Create an app"
+            echo '```bash'
+            echo "npx @aws-cdk-blocks/create-blocks-app@$DIST_TAG my-app"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

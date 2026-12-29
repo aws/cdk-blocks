@@ -15,7 +15,10 @@ import {
 	PutCommand,
 	QueryCommand,
 	ScanCommand,
+	UpdateCommand,
 } from '@aws-sdk/lib-dynamodb';
+import { isThrottlingError, isTransientError } from '@smithy/core/retry';
+import { appendToListFailure, appendToListInput, planAppendToList } from './append-to-list.js';
 import { blocksError, conditionalCheckFailed, KVStoreErrors, KVStoreMessages, remapItemTooLarge } from './errors.js';
 import {
 	assertNoDuplicateKeys,
@@ -24,6 +27,7 @@ import {
 	createReader,
 	decodeCursor,
 	deleteCondition,
+	incrementFailure,
 	type Item,
 	type KeyModel,
 	type KeyValue,
@@ -32,6 +36,7 @@ import {
 	MARSHALL_OPTIONS,
 	normalizeKey,
 	normalizeLimit,
+	planIncrement,
 	planQuery,
 	prepareItem,
 	presentOptions,
@@ -48,10 +53,14 @@ import type {
 	ExternalKmsKeyRef,
 	ExternalTableRef,
 	GetOptions,
+	IncrementField,
+	IncrementOptions,
 	IndexConfig,
 	KeyConfig,
 	KeyOf,
 	KVStoreOptions,
+	ListField,
+	ListItemOf,
 	PutBatchEntry,
 	PutOptions,
 	QueryOptions,
@@ -76,6 +85,22 @@ const MAX_BATCH_ATTEMPTS = 5;
 const BASE_BACKOFF_MS = 50;
 const MAX_BACKOFF_MS = 5000;
 
+// Most requests one batch call has in flight. All calls of a store share the 50 sockets and the
+// retry budget of one SDK client, so its batch calls also share the slots: each call has one of its
+// own, so that a small call never waits for a large one, and all calls together have the other 15.
+const BATCH_CONCURRENCY = 16;
+const SHARED_BATCH_SLOTS = BATCH_CONCURRENCY - 1;
+// Requests that must complete without a throttle before a batch call that slowed down doubles its
+// requests in flight.
+const BATCH_RECOVERY_REQUESTS = 32;
+
+/** Whether the SDK retries a request that failed with this error, by the SDK's own classification. */
+function isRetryable(err: unknown): boolean {
+	if (!(err instanceof Error)) return false;
+	const error = err as Parameters<typeof isTransientError>[0];
+	return isThrottlingError(error) || isTransientError(error);
+}
+
 /** Split an array into chunks of at most `size` elements. */
 function chunked<U>(items: U[], size: number): U[][] {
 	const chunks: U[][] = [];
@@ -83,6 +108,32 @@ function chunked<U>(items: U[], size: number): U[][] {
 		chunks.push(items.slice(i, i + size));
 	}
 	return chunks;
+}
+
+/**
+ * Split writes into requests of at most `BATCH_WRITE_MAX_REQUESTS`, in groups
+ * where no two requests share a key. The requests of a group can run at the
+ * same time. The groups must run in order, so that the later write of a
+ * repeated key wins.
+ *
+ * @param writes The writes of the batch.
+ * @param keys The key attributes of each write, by index.
+ */
+function groupWrites<W>(model: KeyModel, writes: W[], keys: Record<string, KeyValue>[]): W[][][] {
+	const requests = chunked(writes, BATCH_WRITE_MAX_REQUESTS);
+	if (requests.length < 2) return [requests];
+	const groups: W[][][] = [[]];
+	let seen = new Set<string>();
+	for (const [i, requestKeys] of chunked(keys, BATCH_WRITE_MAX_REQUESTS).entries()) {
+		const ids = requestKeys.map((key) => serializeKey(model, key));
+		if (ids.some((id) => seen.has(id))) {
+			groups.push([]);
+			seen = new Set();
+		}
+		for (const id of ids) seen.add(id);
+		groups[groups.length - 1].push(requests[i]);
+	}
+	return groups;
 }
 
 /**
@@ -136,6 +187,8 @@ export class KVStore<
 	private model: KeyModel;
 	private reader: Reader<Out, Entry<Out, K>>;
 	private docClient: DynamoDBDocumentClient;
+	private sharedSlotsTaken = 0;
+	private readonly slotWaiters = new Set<() => void>();
 	/** @internal Logger for internal operations. Defaults to warn-level when not provided. */
 	protected log: ChildLogger;
 
@@ -331,6 +384,158 @@ export class KVStore<
 	}
 
 	/**
+	 * Add a number to one field of a value, atomically, and return the new value
+	 * of the field. Concurrent calls never lose an update, so `increment` is the
+	 * way to keep a counter: a `get` followed by a `put` can lose the increments
+	 * of other callers in between.
+	 *
+	 * The field is a top-level number field of an object value, other than a
+	 * field of the declared key. An absent field counts as `0`. An indexed field
+	 * can be incremented when the index types it as a number, and the index then
+	 * reads the new value.
+	 *
+	 * When the key is absent, `increment` creates the item with the key fields and
+	 * the field alone (`by`), if the schema accepts that as a value. A store with
+	 * no schema always creates the item. When the schema needs more fields, or
+	 * with `{ ifExists: true }`, `increment` only updates an item that exists.
+	 *
+	 * The schema checks that the field holds a number. It does not validate the
+	 * whole value after the change, so a refinement such as a maximum is not
+	 * enforced: a read reconciles the value with the schema (`readValidation`).
+	 * The expiry of the item stays as it is. An item whose expiry has passed is
+	 * updated where it is stored, and reads still hide it.
+	 *
+	 * @param key - The key of the item.
+	 * @param field - The number field to change.
+	 * @param options - `by` (default `1`, a safe integer, negative to subtract)
+	 *   and `ifExists`.
+	 * @returns The value of the field after the change.
+	 * @throws {KVStoreErrors.InvalidQuery} If the key has the wrong shape, the field
+	 *   is a key field, starts with `_bkv_`, is named `__proto__`, or does not hold
+	 *   a number in the schema or in an index, or if `by` is not a safe integer.
+	 * @throws {KVStoreErrors.ValidationFailed} If the stored field is not a number,
+	 *   or the stored value is not an object.
+	 * @throws {KVStoreErrors.ConditionalCheckFailed} If the key is absent and the
+	 *   item may not be created (`ifExists`, or a schema that needs more fields).
+	 *   Serializes to HTTP 409 (Conflict). Not retriable.
+	 * @throws {KVStoreErrors.ItemTooLarge} If the item would exceed the 400 KB
+	 *   DynamoDB per-item size limit.
+	 *
+	 * @example
+	 * ```typescript
+	 * const views = new KVStore<{ count: number }>(scope, 'views');
+	 * const count = await views.increment('page:home', 'count'); // 1, then 2, ...
+	 *
+	 * // Subtract from a field of a record that exists.
+	 * await stock.increment({ sku: 'A-1' }, 'available', { by: -1, ifExists: true });
+	 * ```
+	 */
+	async increment(
+		key: KeyOf<Out, K>,
+		field: IncrementField<In, Out, K>,
+		options?: IncrementOptions,
+	): Promise<number> {
+		// One UpdateItem with ADD: DynamoDB applies it atomically. The checks and the
+		// expressions come from item.ts, shared with the mock.
+		const plan = await planIncrement(this.model, key, field, presentOptions(options));
+		try {
+			const result = await this.docClient.send(
+				new UpdateCommand({
+					TableName: getSdkIdentifiers(this).tableName,
+					Key: plan.keyAttrs,
+					...plan.expression,
+					ReturnValues: 'UPDATED_NEW',
+					ReturnValuesOnConditionCheckFailure: 'ALL_OLD',
+				}),
+			);
+			return result.Attributes?.[plan.field] as number;
+		} catch (err: unknown) {
+			// The condition failed. The item that DynamoDB returns with the failure
+			// tells which check: no item (it must exist), a stored value that is not
+			// an object, or a stored field that is not a number. The mock names the
+			// same cause for the same item. The document client does not unmarshall
+			// the item of an error, so its attributes are raw (`{ S: 'x' }`): a field
+			// that is not a plain number reads as a field that is not a number, which
+			// is the only way the field arm of the condition fails.
+			if (err instanceof Error && err.name === KVStoreErrors.ConditionalCheckFailed) {
+				const stored = (err as { Item?: Item }).Item;
+				throw (
+					incrementFailure(plan, stored, err) ??
+					blocksError(KVStoreErrors.ValidationFailed, KVStoreMessages.incrementStoredNotNumber(plan.field))
+				);
+			}
+			throw remapItemTooLarge(err);
+		}
+	}
+
+	/**
+	 * Append items to the end of a list field of a stored object value, in one
+	 * atomic step, and return the new list. Use it in place of a `get` and a `put`
+	 * of the whole value, where two callers that append at the same time would lose
+	 * one of the appends.
+	 *
+	 * The key must hold an object value: `appendToList` changes a stored value and
+	 * does not create one, so the stored value keeps passing the schema. A field
+	 * that is absent starts as an empty list. The field is a top-level field, and
+	 * cannot be a key field, an indexed field, or the `ttl` field. With a `schema`,
+	 * the items are checked against the schema of the field before the call, as a
+	 * list of their own: a rule on the whole list, such as a maximum length, applies
+	 * to the items and not to the list that results. The expiry of the value does
+	 * not change. `undefined` items are left out.
+	 *
+	 * On AWS, the call is one DynamoDB `UpdateItem` with
+	 * `SET #f = list_append(if_not_exists(#f, :empty), :items)`.
+	 *
+	 * @param key - The key of the stored value.
+	 * @param field - The list field to append to.
+	 * @param items - The items to append, in order.
+	 * @returns The list after the append, as stored. Its items have the type of `items`, the input type
+	 *   of the schema. A transform or a brand of the schema is not applied to them.
+	 * @throws {KVStoreErrors.ConditionalCheckFailed} If the key has no value.
+	 *   Serializes to HTTP 409 (Conflict). Not retriable: create the value with `put`
+	 *   first.
+	 * @throws {KVStoreErrors.InvalidQuery} If the key has the wrong shape, the field
+	 *   is not a non-empty string or is a key field, an indexed field, or the `ttl`
+	 *   field, or the items are not an array.
+	 * @throws {KVStoreErrors.ValidationFailed} If the items fail the schema of the
+	 *   field, an item has a field named `__proto__` at any depth, the field starts
+	 *   with `_bkv_` or is `__proto__`, the field holds a value that is not a list,
+	 *   or the stored value is not an object. Also if an item holds data the AWS SDK
+	 *   cannot send to DynamoDB (`NaN`, an infinite number, a number outside the
+	 *   safe integer range, a `Date`, a symbol, a class instance, an empty Set).
+	 * @throws {KVStoreErrors.ItemTooLarge} If the item would exceed 400 KB.
+	 *
+	 * @example
+	 * ```typescript
+	 * await posts.put({ userId: 'alice', postId: 'p1' }, { title: 'Hello' });
+	 * const tags = await posts.appendToList({ userId: 'alice', postId: 'p1' }, 'tags', ['news']);
+	 * // ['news']
+	 * ```
+	 */
+	async appendToList<F extends ListField<In, Out>>(
+		key: KeyOf<Out, K>,
+		field: F,
+		items: ListItemOf<In, F>[],
+	): Promise<ListItemOf<In, F>[]> {
+		const plan = await planAppendToList(this.model, key, field, items);
+		try {
+			const result = await this.docClient.send(
+				new UpdateCommand({
+					TableName: getSdkIdentifiers(this).tableName,
+					...appendToListInput(this.model, plan),
+				}),
+			);
+			return (result.Attributes?.[plan.field] ?? []) as ListItemOf<In, F>[];
+		} catch (err: unknown) {
+			const failure = appendToListFailure(err, plan.field);
+			// No value at the key: an existence precondition, as `ifExists` on delete, so not retriable.
+			if (failure === 'absent') throw conditionalCheckFailed(false, err);
+			if (failure) throw failure;
+			throw remapItemTooLarge(err);
+		}
+	}
+
+	/**
 	 * Read the items of one partition, of the declared key or of an index, in sort
 	 * order, as an async stream with automatic pagination over DynamoDB's
 	 * `LastEvaluatedKey`. The `where` clause names the partition field with
@@ -451,19 +656,17 @@ export class KVStore<
 		const keyAttrs = keys.map((key) => normalizeKey(this.model, key));
 		assertNoDuplicateKeys(this.model, 'getBatch', keyAttrs, BATCH_GET_MAX_KEYS);
 
-		for (const chunk of chunked(keyAttrs, BATCH_GET_MAX_KEYS)) {
-			await this.retryUnprocessed('getBatch', chunk, async (pendingKeys) => {
-				const resp = await this.docClient.send(
-					new BatchGetCommand({
-						RequestItems: { [tableName]: { Keys: pendingKeys } },
-					}),
-				);
-				for (const item of resp.Responses?.[tableName] ?? []) {
-					results.set(serializeKey(this.model, keyOfItem(this.model, item as Item)), item as Item);
-				}
-				return resp.UnprocessedKeys?.[tableName]?.Keys as Record<string, KeyValue>[] | undefined;
-			});
-		}
+		await this.sendBatch('getBatch', [chunked(keyAttrs, BATCH_GET_MAX_KEYS)], async (pendingKeys) => {
+			const resp = await this.docClient.send(
+				new BatchGetCommand({
+					RequestItems: { [tableName]: { Keys: pendingKeys } },
+				}),
+			);
+			for (const item of resp.Responses?.[tableName] ?? []) {
+				results.set(serializeKey(this.model, keyOfItem(this.model, item as Item)), item as Item);
+			}
+			return resp.UnprocessedKeys?.[tableName]?.Keys as Record<string, KeyValue>[] | undefined;
+		});
 		const now = nowEpochSeconds();
 		return Promise.all(
 			keyAttrs.map((attrs) => this.reader.value(results.get(serializeKey(this.model, attrs)), now)),
@@ -475,11 +678,15 @@ export class KVStore<
 	 * optional expiry (`ttlSeconds` or `expiresAt`). Every value is validated
 	 * first, so nothing is written when one entry fails. Batch writes take no
 	 * conditions (DynamoDB's `BatchWriteItem` cannot carry a condition expression).
+	 * The writes run in no fixed order, except that the later write of a repeated
+	 * key wins. When a DynamoDB request fails, any of the other entries can be written.
 	 *
 	 * @throws {KVStoreErrors.ValidationFailed} As for `put`.
 	 * @throws {KVStoreErrors.ItemTooLarge} If an item exceeds 400 KB.
 	 * @throws {KVStoreErrors.BatchIncomplete} If DynamoDB leaves writes unprocessed after the retry budget
 	 *   is exhausted, typically under sustained throttling.
+	 *   The message counts the entries that DynamoDB has not confirmed. Some of them can be written already,
+	 *   so send the whole batch again.
 	 *
 	 * @example
 	 * ```typescript
@@ -489,42 +696,39 @@ export class KVStore<
 	 * ```
 	 */
 	async putBatch(entries: PutBatchEntry<In, Out, K>[]): Promise<void> {
-		const items: Item[] = [];
+		const writes: { PutRequest: { Item: Item } }[] = [];
 		const keyAttrs: Record<string, KeyValue>[] = [];
 		for (const entry of entries) {
 			const prepared = await prepareItem(this.model, entry.key, entry.value, presentOptions(entry));
-			items.push(prepared.item);
+			writes.push({ PutRequest: { Item: prepared.item } });
 			keyAttrs.push(prepared.keyAttrs);
 		}
 		assertNoDuplicateKeys(this.model, 'putBatch', keyAttrs, BATCH_WRITE_MAX_REQUESTS);
 		const tableName = getSdkIdentifiers(this).tableName;
 
-		for (const chunk of chunked(items, BATCH_WRITE_MAX_REQUESTS)) {
-			await this.retryUnprocessed(
-				'putBatch',
-				chunk.map((item) => ({ PutRequest: { Item: item } })),
-				async (requests) => {
-					try {
-						const resp = await this.docClient.send(
-							new BatchWriteCommand({
-								RequestItems: { [tableName]: requests },
-							}),
-						);
-						return resp.UnprocessedItems?.[tableName] as typeof requests | undefined;
-					} catch (err: unknown) {
-						throw remapItemTooLarge(err);
-					}
-				},
-			);
+		try {
+			await this.sendBatch('putBatch', groupWrites(this.model, writes, keyAttrs), async (requests) => {
+				const resp = await this.docClient.send(
+					new BatchWriteCommand({
+						RequestItems: { [tableName]: requests },
+					}),
+				);
+				return resp.UnprocessedItems?.[tableName] as typeof requests | undefined;
+			});
+		} catch (err: unknown) {
+			throw remapItemTooLarge(err);
 		}
 	}
 
 	/**
-	 * Delete multiple values by key in batches.
+	 * Delete multiple values by key in batches. The deletes run in no fixed order.
+	 * When a DynamoDB request fails, any of the other keys can be deleted.
 	 *
 	 * @throws {KVStoreErrors.InvalidQuery} If a key has the wrong shape for this store.
 	 * @throws {KVStoreErrors.BatchIncomplete} If DynamoDB leaves deletes unprocessed after the retry budget
 	 *   is exhausted, typically under sustained throttling.
+	 *   The message counts the entries that DynamoDB has not confirmed. Some of them can be deleted already,
+	 *   so send the whole batch again.
 	 *
 	 * @example
 	 * ```typescript
@@ -536,20 +740,15 @@ export class KVStore<
 		const keyAttrs = keys.map((key) => normalizeKey(this.model, key));
 		assertNoDuplicateKeys(this.model, 'deleteBatch', keyAttrs, BATCH_WRITE_MAX_REQUESTS);
 
-		for (const chunk of chunked(keyAttrs, BATCH_WRITE_MAX_REQUESTS)) {
-			await this.retryUnprocessed(
-				'deleteBatch',
-				chunk.map((attrs) => ({ DeleteRequest: { Key: attrs } })),
-				async (requests) => {
-					const resp = await this.docClient.send(
-						new BatchWriteCommand({
-							RequestItems: { [tableName]: requests },
-						}),
-					);
-					return resp.UnprocessedItems?.[tableName] as typeof requests | undefined;
-				},
+		const writes = keyAttrs.map((attrs) => ({ DeleteRequest: { Key: attrs } }));
+		await this.sendBatch('deleteBatch', [chunked(writes, BATCH_WRITE_MAX_REQUESTS)], async (requests) => {
+			const resp = await this.docClient.send(
+				new BatchWriteCommand({
+					RequestItems: { [tableName]: requests },
+				}),
 			);
-		}
+			return resp.UnprocessedItems?.[tableName] as typeof requests | undefined;
+		});
 	}
 
 	/**
@@ -626,37 +825,166 @@ export class KVStore<
 	}
 
 	/**
-	 * Run a DynamoDB batch operation, resubmitting any unprocessed entries with
+	 * Send the requests of a batch call, at most BATCH_CONCURRENCY at a time. A
+	 * request beside another one of the same call takes a slot that all batch calls
+	 * of the store share.
+	 *
+	 * When DynamoDB leaves entries unprocessed, or a request fails with a retryable
+	 * error while others are in flight, new requests start only one at a time, each
+	 * after a complete one, until the others are answered: the SDK can wait for
+	 * seconds before it retries those. What is left is then sent again one request
+	 * at a time, because parallel requests use up the table's throughput and the
+	 * SDK client's retry budget against each other. The rest of the batch goes on
+	 * with two requests in flight, and after the next throttle with one. The number
+	 * doubles each time BATCH_RECOVERY_REQUESTS complete without a throttle.
+	 *
+	 * A request that fails on its own, or with an error that another attempt cannot
+	 * fix, ends the call with its error once no request is in flight. When several
+	 * fail, the error is that of the earliest request in the batch. DynamoDB can
+	 * still complete a request whose connection was lost, so a write of this call
+	 * can land after the caller sees the error.
+	 *
+	 * If the entries of one request remain unprocessed after MAX_BATCH_ATTEMPTS,
+	 * this throws a BatchIncomplete error rather than returning quietly. For writes
+	 * and deletes a silent return would drop data, and for reads it would be
+	 * indistinguishable from a missing item. The error counts the entries that
+	 * DynamoDB has not confirmed. A write that DynamoDB completed before its
+	 * connection was lost is one of them, so callers should back off and send the
+	 * whole batch again, and not take the number as what is missing.
+	 * See: https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Programming.Errors.html#Programming.Errors.BatchOperations
+	 *
+	 * @param operation Human-readable operation name used in the exhaustion error.
+	 * @param groups The requests to send. A group starts when the group before it
+	 *   is complete.
+	 * @param send Performs one batch call and returns the entries DynamoDB did not
+	 *   process.
+	 */
+	private async sendBatch<E>(
+		operation: string,
+		groups: E[][][],
+		send: (entries: E[]) => Promise<E[] | undefined>,
+	): Promise<void> {
+		let unconfirmed = 0;
+		for (const requests of groups) for (const request of requests) unconfirmed += request.length;
+		const attempt = async (entries: E[]): Promise<E[]> => {
+			const left = (await send(entries)) ?? [];
+			unconfirmed -= entries.length - left.length;
+			return left;
+		};
+
+		let width = BATCH_CONCURRENCY;
+		let completeInRow = 0;
+		for (const requests of groups) {
+			let next = 0;
+			while (next < requests.length) {
+				const alone = requests.length - next === 1;
+				const unprocessed: E[][] = [];
+				const failures: { index: number; error: unknown }[] = [];
+				let inFlight = 0;
+				let ownSlotTaken = false;
+				let wait = false;
+				let probing = false;
+
+				await new Promise<void>((resolve) => {
+					const canSend = () => next < requests.length && failures.length === 0;
+					const slotFree = () => !ownSlotTaken || this.sharedSlotsTaken < SHARED_BATCH_SLOTS;
+					const fill = () => {
+						while (canSend() && unprocessed.length === 0 && inFlight < width) {
+							if (!slotFree()) {
+								this.slotWaiters.add(fill);
+								return;
+							}
+							void sendNext(false);
+						}
+					};
+					const sendNext = async (probe: boolean) => {
+						const index = next++;
+						const request = requests[index];
+						const shared = ownSlotTaken;
+						if (shared) this.sharedSlotsTaken++;
+						else ownSlotTaken = true;
+						inFlight++;
+						let left: E[] = [];
+						try {
+							left = await attempt(request);
+						} catch (error: unknown) {
+							if (width > 1 && !alone && isRetryable(error)) left = request;
+							else failures.push({ index, error });
+						}
+						inFlight--;
+						if (probe) probing = false;
+						wait = left.length > 0;
+						if (wait) unprocessed.push(left);
+						else if (unprocessed.length === 0 && ++completeInRow === BATCH_RECOVERY_REQUESTS) {
+							width = Math.min(width * 2, BATCH_CONCURRENCY);
+							completeInRow = 0;
+						}
+						if (shared) this.releaseSharedSlot();
+						else ownSlotTaken = false;
+
+						if (unprocessed.length === 0) fill();
+						else if (!wait && !probing && inFlight > 0 && canSend() && slotFree()) {
+							probing = true;
+							void sendNext(true);
+						}
+						if (inFlight === 0) resolve();
+					};
+					fill();
+				});
+				if (failures.length > 0) throw failures.sort((a, b) => a.index - b.index)[0].error;
+				if (unprocessed.length === 0) continue;
+
+				for (const entries of unprocessed) {
+					const retries: number | undefined = await this.retryUnprocessed(entries, wait, attempt);
+					// Once the call is sure to fail, more retries would only take throughput from other callers.
+					if (retries === undefined) {
+						throw blocksError(
+							KVStoreErrors.BatchIncomplete,
+							KVStoreMessages.batchIncomplete(operation, unconfirmed, MAX_BATCH_ATTEMPTS),
+						);
+					}
+					wait = retries > 1;
+				}
+				width = width > 2 ? 2 : 1;
+				completeInRow = 0;
+			}
+		}
+	}
+
+	/** Give back a shared slot, and let the calls that wait for one go on, the longest wait first. */
+	private releaseSharedSlot(): void {
+		this.sharedSlotsTaken--;
+		for (const fill of this.slotWaiters) {
+			if (this.sharedSlotsTaken >= SHARED_BATCH_SLOTS) return;
+			this.slotWaiters.delete(fill);
+			fill();
+		}
+	}
+
+	/**
+	 * Resubmit the entries that the first attempt of a batch request left, with
 	 * exponential backoff. DynamoDB batch APIs can succeed partially (HTTP 200 with
 	 * `UnprocessedKeys` or `UnprocessedItems`) under throttling or the 16 MB
 	 * response cap, so the caller must retry the entries that are left.
 	 *
-	 * If entries remain unprocessed after MAX_BATCH_ATTEMPTS, this throws a
-	 * BatchIncomplete error rather than returning quietly. For writes and deletes a
-	 * silent return would drop data, and for reads it would be indistinguishable
-	 * from a missing item. Callers should back off and resubmit.
-	 * See: https://docs.aws.amazon.com/amazondynamodb/latest/developerguide/Programming.Errors.html#Programming.Errors.BatchOperations
-	 *
-	 * @param operation Human-readable operation name used in the exhaustion error.
-	 * @param initial Entries to submit on the first attempt.
+	 * @param initial Entries that the first attempt left unprocessed.
+	 * @param wait Whether to wait before the first retry. The other retries always wait.
 	 * @param send Performs one batch call and returns the entries DynamoDB did not
 	 *   process.
+	 * @returns The number of retries, or undefined when entries are still unprocessed
+	 *   after MAX_BATCH_ATTEMPTS.
 	 */
 	private async retryUnprocessed<E>(
-		operation: string,
 		initial: E[],
-		send: (pending: E[]) => Promise<E[] | undefined>,
-	): Promise<void> {
-		let pending: E[] | undefined = initial;
-		for (let attempt = 0; attempt < MAX_BATCH_ATTEMPTS && pending && pending.length > 0; attempt++) {
-			if (attempt > 0) await this.backoff(attempt);
+		wait: boolean,
+		send: (pending: E[]) => Promise<E[]>,
+	): Promise<number | undefined> {
+		let pending = initial;
+		for (let attempt = 1; attempt < MAX_BATCH_ATTEMPTS; attempt++) {
+			if (wait || attempt > 1) await this.backoff(attempt);
 			pending = await send(pending);
+			if (pending.length === 0) return attempt;
 		}
-		if (pending && pending.length > 0) {
-			throw blocksError(
-				KVStoreErrors.BatchIncomplete,
-				KVStoreMessages.batchIncomplete(operation, pending.length, MAX_BATCH_ATTEMPTS),
-			);
-		}
+		return undefined;
 	}
 }

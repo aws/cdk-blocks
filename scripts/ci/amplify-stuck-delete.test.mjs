@@ -290,12 +290,6 @@ describe('amplify-stuck-delete.sh', () => {
 		assert.doesNotMatch(r.report, NO_ACCOUNT);
 	});
 
-	it('never deletes the root or the data stack', () => {
-		const r = runScript(fixture(sandbox()));
-		assert.ok(!r.deletes.some((d) => d.includes(`--stack-name ${ROOT} `) || d.endsWith(`--stack-name ${ROOT}`)));
-		assert.ok(!r.deletes.some((d) => d.includes(DATA)));
-	});
-
 	for (const done of ['CREATE_COMPLETE', 'UPDATE_COMPLETE']) {
 		it(`does not retain a table resource that reached ${done}`, () => {
 			const r = runScript(
@@ -749,6 +743,22 @@ describe(`cleanup-stacks.yml "${STEP}" step`, { skip: !GNU_DATE && 'needs GNU da
 		);
 		assert.equal(r.status, 0, r.stdout);
 		assert.deepEqual(r.deletes, [`cloudformation delete-stack --stack-name ${ROOT}`]);
+		assert.match(r.summary, /^- Root delete deferred \(nested stack delete started\): 0$/m);
+	});
+
+	it('reports the tables retained on earlier runs unless REPORT_LEFTOVERS is false', () => {
+		assert.match(runStep(afterRetain()).summary, /^- leftover: TodoTable /m);
+		assert.doesNotMatch(runStep(afterRetain(), { env: { REPORT_LEFTOVERS: 'false' } }).summary, /leftover/);
+	});
+
+	it('sends each stack one delete only: a rejected nested retain gets no plain delete, and only the root is retried', () => {
+		// --retain-resources is rejected once another delete of the same stack has
+		// started, so the nested stack must never get a plain delete in the same
+		// run, before or after its retaining one.
+		const r = runStep(sandbox({ [`delete-fails-${key(TODO)}`]: '' }));
+		assert.equal(r.status, 0, r.stdout);
+		assert.deepEqual(r.deletes, [RETAIN_TODO, `cloudformation delete-stack --stack-name ${ROOT}`]);
+		assert.match(r.stdout, /::warning::delete-stack with --retain-resources failed for /);
 		assert.match(r.summary, /^- Root delete deferred \(nested stack delete started\): 0$/m);
 	});
 

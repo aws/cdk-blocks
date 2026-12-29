@@ -22,7 +22,6 @@ import {
   experimental,
   type IResponseHeadersPolicy,
   type PriceClass,
-  ResponseHeadersPolicy,
 } from 'aws-cdk-lib/aws-cloudfront';
 import { AttributeType, BillingMode, Table } from 'aws-cdk-lib/aws-dynamodb';
 import { Rule, RuleTargetInput, Schedule } from 'aws-cdk-lib/aws-events';
@@ -72,6 +71,9 @@ import {
   FORWARDED_HOST_SHIM_HANDLER,
   generateAlbEventShimCode,
   generateForwardedHostShimCode,
+  generatePayloadV2ShimCode,
+  PAYLOAD_V2_SHIM_FILE,
+  PAYLOAD_V2_SHIM_HANDLER,
 } from './alb_lambda_event.js';
 import {
   assertCacheGuardIgnoredCookies,
@@ -82,6 +84,7 @@ import {
   withSsrCacheGuardNodeOption,
 } from './ssr_cache_guard.js';
 import { resolveHandlerModule } from './handler_module.js';
+import { forwardedHeadersTrustFor, withoutForwardedClientAddress } from './forwarded_headers.js';
 import { apiGatewayDoor } from './apigw_door.js';
 import { registerUploads } from './cf_helpers.js';
 import { ALB_LAMBDA_RESPONSE_LIMIT, LAMBDA_SYNC_RESPONSE_LIMIT, warnOversizedProxyAssets } from './proxy_limits.js';
@@ -107,7 +110,8 @@ import { MonitoringConstruct } from './monitoring_construct.js';
 import { UsEast1MonitoringStack } from './us_east_1_monitoring_stack.js';
 import { DEFAULT_NODE_RUNTIME } from './node_runtime.js';
 import type { QuotaOverrides } from './quota_budget.js';
-import { createManagedEquivalentSecurityHeadersPolicy, createSecurityHeadersPolicy } from './security_headers.js';
+import { defaultSecurityHeadersPolicy } from './security_headers.js';
+import { keepProviderLogGroupsOwned } from './owned_log_group.js';
 import { StorageConstruct, DEFAULT_BUILD_RETENTION_DAYS } from './storage_construct.js';
 import { DEFAULT_WAF_RATE_LIMIT, WafConstruct } from './waf_construct.js';
 import { WEB_FUNCTION_INTERNAL_HEADERS, WebFunctionConstruct, type WebFunctionOptions } from './web_function_construct.js';
@@ -204,6 +208,40 @@ export type HostingWafConfig = {
 };
 
 /**
+ * The `waf` setting a front door takes: a {@link HostingWafConfig}, or your own
+ * web ACL's ARN alone.
+ *
+ * Either `enabled` (a rate-limited web ACL built for you) or `webAclArn` (your
+ * own web ACL) is required. With `webAclArn`, `enabled` is not needed: the
+ * CloudFront and ALB doors attach your ACL and build none, whatever `enabled`
+ * says. A custom door (`defineFrontDoor`) receives `enabled` as written
+ * (`false` when omitted) in `features.waf`.
+ *
+ * @example
+ * ```ts
+ * waf: { enabled: true, rateLimit: 2000 } // a web ACL built for you
+ * waf: { webAclArn: myWebAcl.attrArn }     // your own web ACL
+ * ```
+ */
+export type HostingWafSettings =
+  | HostingWafConfig
+  | {
+      /**
+       * Not needed with `webAclArn`. The CloudFront and ALB doors ignore it (your
+       * ACL is attached and none is built); a custom door receives it as written.
+       */
+      enabled?: boolean;
+      /** Requests per 5-minute window per IP. Default: 1000 */
+      rateLimit?: number;
+      /**
+       * ARN of an existing WAFv2 WebACL in us-east-1. When provided, the
+       * construct uses this ACL directly instead of creating a new one.
+       * Enables cross-region deployments.
+       */
+      webAclArn: string;
+    };
+
+/**
  * Props for the HostingConstruct.
  *
  * This construct is FRAMEWORK-AGNOSTIC. It reads a DeployManifest and
@@ -241,7 +279,7 @@ export type HostingConstructProps = {
    * WAF configuration.
    * @deprecated Use `frontDoor.features.waf` (CloudFront, ALB, custom doors).
    */
-  waf?: HostingWafConfig;
+  waf?: HostingWafSettings;
   /** Compute (Lambda) overrides for all compute resources. */
   compute?: {
     /**
@@ -277,6 +315,20 @@ export type HostingConstructProps = {
      * while still letting operators cap image-opt explicitly.
      */
     imageOptimization?: {
+      reservedConcurrency?: number;
+    };
+    /**
+     * Reserved concurrent executions for the ISR revalidation worker (the
+     * SQS-triggered Lambda that refreshes stale pages; only deployed when the
+     * build emits one, e.g. Next.js ISR). Default: undefined (no reservation),
+     * for the same fresh-account reason as `imageOptimization`.
+     *
+     * A reservation is both a cap and a claim: it also takes that many
+     * executions out of the account's unreserved pool. While throttled, SQS
+     * messages return to the queue and move to the DLQ after 3 receives, so
+     * pages stay stale until traffic triggers another revalidation.
+     */
+    revalidation?: {
       reservedConcurrency?: number;
     };
     /**
@@ -841,6 +893,9 @@ export class HostingConstruct extends Construct {
     super(scope, id);
 
     const { manifest } = props;
+    for (const { id: warningId, message } of manifest.warnings ?? []) {
+      Annotations.of(this).addWarningV2(warningId, message);
+    }
     // Rewrites (upstream proxy): adapters lift `routeRules.proxy` (Nitro) and
     // similar upstream-proxy rules into `manifest.rewrites[]`. The L3 doesn't
     // yet provision the edge-optimized path (per-pattern `HttpOrigin` +
@@ -994,6 +1049,16 @@ export class HostingConstruct extends Construct {
               'otherwise send `Cache-Control: private` for that response.',
           }
         : {}),
+      // The forwarded headers the door sets (see forwarded_headers.ts): the
+      // server sees the public host, scheme and client address. A
+      // bring-your-own door and 'none' leave requests as they arrive.
+      forwarded: forwardedHeadersTrustFor(
+        typeof props.frontDoor === 'object' && props.frontDoor !== null
+          ? props.frontDoor.kind
+          : props.frontDoor === 'none'
+            ? 'none'
+            : undefined,
+      ),
     };
     // The computes the manifest routes requests to, other than the image
     // function: they render server responses (e.g. a Next.js split function
@@ -1191,6 +1256,8 @@ export class HostingConstruct extends Construct {
           code: Code.fromAsset(manifest.cache.revalidationFunction.bundle),
           timeout: Duration.seconds(30),
           memorySize: 256,
+          // No reservation by default; see `compute.revalidation.reservedConcurrency`.
+          reservedConcurrentExecutions: props.compute?.revalidation?.reservedConcurrency,
           logGroup: revalidationLogGroup,
           environment: {
             CACHE_BUCKET_NAME: this.cacheBucket.bucketName,
@@ -1205,7 +1272,19 @@ export class HostingConstruct extends Construct {
           this.cacheTable.grantReadWriteData(revalidationFn);
         }
 
-        revalidationFn.addEventSource(new SqsEventSource(this.revalidationQueue, { batchSize: 5 }));
+        // Cap the SQS poller at the reservation so messages beyond it wait in the
+        // queue instead of being throttled into the DLQ. SQS maximum concurrency
+        // is 2-1000: a reservation of 0 or 1 leaves the poller uncapped, and one
+        // above 1000 caps it at 1000.
+        const revalidationReservation = props.compute?.revalidation?.reservedConcurrency;
+        revalidationFn.addEventSource(
+          new SqsEventSource(this.revalidationQueue, {
+            batchSize: 5,
+            ...(revalidationReservation !== undefined && revalidationReservation >= 2
+              ? { maxConcurrency: Math.min(revalidationReservation, 1000) }
+              : {}),
+          }),
+        );
 
         this.computeFunctions.set('revalidation', revalidationFn);
       }
@@ -1280,12 +1359,20 @@ export class HostingConstruct extends Construct {
         // OpenNext's dynamodb-provider is a CloudFormation custom-resource
         // handler: it reads its bundled `dynamodb-cache.json` and writes the
         // build's tag→path rows into CACHE_DYNAMO_TABLE on create/update.
+        // One explicit log group for the handler and the provider framework,
+        // with the revalidation worker's retention: the Lambda default
+        // (`/aws/lambda/<fn>`, created on first invoke) never expires.
+        const initLogGroup = new LogGroup(this, 'IsrTagTableSeedLogGroup', {
+          retention: props.compute?.logRetention ?? RetentionDays.TWO_WEEKS,
+          removalPolicy: RemovalPolicy.DESTROY,
+        });
         const initFn = new LambdaFunction(this, 'IsrTagTableSeedFn', {
           runtime: DEFAULT_NODE_RUNTIME,
           handler: manifest.cache.initFunction.handler,
           code: Code.fromAsset(manifest.cache.initFunction.bundle),
           timeout: Duration.minutes(5),
           memorySize: 512,
+          logGroup: initLogGroup,
           environment: {
             CACHE_DYNAMO_TABLE: this.cacheTable.tableName,
             CACHE_BUCKET_REGION: Stack.of(this).region,
@@ -1295,7 +1382,10 @@ export class HostingConstruct extends Construct {
 
         const initProvider = new Provider(this, 'IsrTagTableSeedProvider', {
           onEventHandler: initFn,
+          logGroup: initLogGroup,
         });
+        // Its roles may not recreate the owned log group after `destroy()`.
+        keepProviderLogGroupsOwned(initProvider, initFn);
         // `buildId` in the properties makes the custom resource re-run on
         // every new build (new prerendered tag set), not just on create.
         const initSeed = new CustomResource(this, 'IsrTagTableSeed', {
@@ -1326,7 +1416,7 @@ export class HostingConstruct extends Construct {
         computeResource: {
           type: 'handler',
           bundle: manifest.imageOptimization.bundle,
-          handler: manifest.imageOptimization.handler,
+          handler: imageHandlerFor(manifest.imageOptimization, props.frontDoor),
           placement: 'regional',
           streaming: false,
           memorySize: 1024,
@@ -1629,6 +1719,7 @@ export class HostingConstruct extends Construct {
         const primaryDomain = resolvedDomainNames[0];
         const primaryDns = new DnsConstruct(this, 'Dns', {
           domainName: primaryDomain,
+          certificateDomainNames: resolvedDomainNames,
           hostedZone: domain.hostedZone,
           hostedZoneId: domain.hostedZoneId,
           certificate: domain.certificate,
@@ -1683,15 +1774,12 @@ export class HostingConstruct extends Construct {
               '(a shared policy like this avoids one Hosting-created policy per stack).',
           );
         }
-      } else if (f.contentSecurityPolicy) {
-        securityHeadersPolicy = createSecurityHeadersPolicy(this, 'SecurityHeaders', {
+      } else {
+        // Shared with the stacked door's edge (`cloudFrontEdgeDoor`).
+        securityHeadersPolicy = defaultSecurityHeadersPolicy(this, 'SecurityHeaders', {
           contentSecurityPolicy: f.contentSecurityPolicy,
           removeHeaders: removeOriginHeaders,
         });
-      } else if (removeOriginHeaders.length > 0) {
-        securityHeadersPolicy = createManagedEquivalentSecurityHeadersPolicy(this, 'SecurityHeaders', removeOriginHeaders);
-      } else {
-        securityHeadersPolicy = ResponseHeadersPolicy.SECURITY_HEADERS;
       }
 
       // ---- 9. CloudFront distribution ----
@@ -1768,6 +1856,7 @@ export class HostingConstruct extends Construct {
         hasServer: Boolean(cfServerName),
         hasImage: this.computeFunctions.has('image-optimization'),
         skewEnabled: (f.skewProtection ?? { enabled: true }).enabled !== false,
+        skewHostPrefix: f.skewProtection?.hostPrefix === true,
         wwwRedirect: f.domain?.wwwRedirect,
       });
       this.doorInput = this.assembleDoorInput(cfPlan, manifest, props, resolved, cfServerName);
@@ -2641,6 +2730,22 @@ export class HostingConstruct extends Construct {
       }
     }
 
+    // ---- 12b-bis. No upload before the bucket can be emptied ----
+    // Every upload waits for the resource that empties the bucket (see
+    // `StorageConstruct.bucketAutoDelete`), so a failed deploy can roll back.
+    //
+    // On the CloudFront door the upload handler's role waits instead. A
+    // cancelled upload keeps running, so on a rollback CloudFormation deletes
+    // the handler and its role (about 20 seconds) before it empties the
+    // bucket. An upload that runs much longer can still leave objects behind.
+    // Only there: it delays the uploads of a first deploy by about 40 seconds,
+    // which only a distribution hides.
+    if (storage.bucketAutoDelete) {
+      for (const upload of buildAssetDeployments) {
+        (cdn ? upload.handlerRole : upload).node.addDependency(storage.bucketAutoDelete);
+      }
+    }
+
     // ---- 12c. Gate the build-id cutover on the asset uploads ----
     // Make the CloudFront build-id functions (viewer-request, and the
     // Next.js assetPrefix strip function) depend on every BucketDeployment
@@ -2792,10 +2897,15 @@ export class HostingConstruct extends Construct {
         `The SSR cache guard is not installed in front of compute '${name}': ${result.skipped}. ` +
           'Its responses are cached as their Cache-Control says, so routes that set cookies or depend on ' +
           "the request's cookies or Authorization should send `Cache-Control: private`, or list those " +
-          'credentials in cdn.cacheKeyCookies/cdn.cacheKeyHeaders.',
+          'credentials in cdn.cacheKeyCookies/cdn.cacheKeyHeaders. ' +
+          "Its requests' forwarded headers are not rewritten either: it sees the door's own Host, " +
+          'X-Forwarded-For and x-forwarded-proto, so read the public host and the client address with care.',
       );
     }
-    return { resource: result.resource, installed: result.resource !== resource };
+    const installed = result.resource !== resource;
+    // Without the rewrite, SvelteKit's getClientAddress() keeps reading the socket.
+    const out = installed && config.forwarded ? result.resource : withoutForwardedClientAddress(result.resource);
+    return { resource: out, installed };
   }
 
   /**
@@ -3157,6 +3267,12 @@ const frameworkErrorPagesOf = (
   return { ...(notFound ? { notFound } : {}), ...(serverError ? { serverError } : {}) };
 };
 
+/** Write a generated shim into a function's bundle, unless it is already there with the same content. */
+const writeShim = (bundle: string, file: string, code: string): void => {
+  const shimPath = path.join(bundle, file);
+  if (!fs.existsSync(shimPath) || fs.readFileSync(shimPath, 'utf-8') !== code) fs.writeFileSync(shimPath, code);
+};
+
 /**
  * Fit the server to the door it is behind (see `alb_lambda_event.ts`):
  *
@@ -3201,9 +3317,29 @@ const withDoorEventShim = (
   const [shimFile, shimHandler, code] = isAlb
     ? [ALB_EVENT_SHIM_FILE, ALB_EVENT_SHIM_HANDLER, generateAlbEventShimCode(`./${moduleFile}`, exportName, { forwardedHostFromHost })]
     : [FORWARDED_HOST_SHIM_FILE, FORWARDED_HOST_SHIM_HANDLER, generateForwardedHostShimCode(`./${moduleFile}`, exportName)];
-  const shimPath = path.join(resource.bundle, shimFile);
-  if (!fs.existsSync(shimPath) || fs.readFileSync(shimPath, 'utf-8') !== code) fs.writeFileSync(shimPath, code);
+  writeShim(resource.bundle, shimFile, code);
   return { ...resource, handler: shimHandler };
+};
+
+/**
+ * The image function's `handler` setting. Behind the API Gateway REST door the
+ * OpenNext image function gets the payload 2.0 shim (see `alb_lambda_event.ts`).
+ * The IPX function (`baseURL`) reads payload 1.0 and 2.0 itself.
+ *
+ * @param image the manifest's image function.
+ * @param frontDoor the door.
+ * @returns the handler setting to deploy.
+ */
+const imageHandlerFor = (
+  image: NonNullable<DeployManifest['imageOptimization']>,
+  frontDoor: HostingConstructProps['frontDoor'],
+): string => {
+  const isRest = typeof frontDoor === 'object' && frontDoor?.kind === 'apiGateway' && frontDoor.api === 'rest';
+  if (!isRest || image.baseURL) return image.handler;
+  const { exportName, moduleFile } = resolveHandlerModule(image.bundle, image.handler) ?? {};
+  if (!moduleFile) return image.handler;
+  writeShim(image.bundle, PAYLOAD_V2_SHIM_FILE, generatePayloadV2ShimCode(`./${moduleFile}`, exportName));
+  return PAYLOAD_V2_SHIM_HANDLER;
 };
 
 /**
@@ -3242,6 +3378,12 @@ const assertComputeReachableByDoor = (
  * deploy with its middleware — often its auth gate or redirects — silently
  * skipped.
  *
+ * Only an external middleware bundle (`.open-next/middleware`, from
+ * `middleware: { external: true }` in a hand-written `open-next.config.ts`)
+ * sets `manifest.middleware`. By default OpenNext bundles the middleware into
+ * the server function, which runs it behind every door, so this check doesn't
+ * fire.
+ *
  * @param manifest the deploy manifest.
  * @param kind the resolved door kind.
  * @param label the door as the app wrote it, for the message. @default kind
@@ -3251,11 +3393,14 @@ const assertMiddlewareReachableByDoor = (manifest: DeployManifest, kind: string,
   if (!manifest.middleware || kind === 'cloudfront') return;
   throw new HostingError('MiddlewareNeedsCloudFrontDoorError', {
     message:
-      `The app has middleware (Next.js \`middleware.ts\`), which only the CloudFront door runs; the '${label}' front ` +
-      'door would deploy the app with its middleware never running — and with it any route gating or redirects it does.',
+      `The app's Next.js middleware (\`middleware.ts\`) is built as a separate Lambda@Edge function ` +
+      "(`middleware: { external: true }` in open-next.config.ts), which only the CloudFront door runs; the " +
+      `'${label}' front door would deploy the app with its middleware never running — and with it any route ` +
+      'gating or redirects it does.',
     resolution:
-      "Use the CloudFront door (omit `frontDoor`, or `'cloudfront'`), or move the middleware's logic into the pages " +
-      'or route handlers before choosing another door.',
+      "Use the CloudFront door (omit `frontDoor`, or `'cloudfront'`), or remove `middleware: { external: true }` " +
+      'from open-next.config.ts so OpenNext bundles the middleware into the server function, which runs it behind ' +
+      "every door. Otherwise move the middleware's logic into the pages or route handlers.",
   });
 };
 

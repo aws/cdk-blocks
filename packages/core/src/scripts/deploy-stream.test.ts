@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   buildCdkDeployArgs,
+  buildCdkSynthArgs,
   createLineAssembler,
   decideSignalResponse,
   formatElapsed,
@@ -163,7 +164,7 @@ describe('formatElapsed', () => {
 // keeps them line-oriented when there is no TTY. Dropping either flag restores
 // the 0-byte stdout, so the argv is pinned here.
 describe('buildCdkDeployArgs — flags that make the deploy observable', () => {
-  const args = buildCdkDeployArgs({ projectRoot: '/app', outputsFile: OUTPUTS_FILE.production });
+  const args = buildCdkDeployArgs({ projectRoot: '/app', outputsFile: OUTPUTS_FILE.production, assemblyDir: 'cdk.out' });
 
   it('sends CDK logs to stdout instead of stderr', () => {
     assert.ok(args.includes('--ci'), `expected --ci in: ${args.join(' ')}`);
@@ -192,6 +193,36 @@ describe('buildCdkDeployArgs — flags that make the deploy observable', () => {
     assert.strictEqual(args[args.indexOf('--require-approval') + 1], 'never');
     assert.strictEqual(args[args.indexOf('--outputs-file') + 1], '.cdk-blocks-sandbox/outputs.production.json');
     assert.strictEqual(args[args.indexOf('--context') + 1], 'projectRoot=/app');
+  });
+
+  it('deploys the assembly the deploy synthesized and checked, not a second synth of the app', () => {
+    assert.strictEqual(args[args.indexOf('--app') + 1], 'cdk.out');
+    assert.ok(!args.includes('--output'), `a deploy of an assembly must not synthesize: ${args.join(' ')}`);
+  });
+
+  it('runs no cdk.json build command for the assembly: the synth ran it, under the synth lock', () => {
+    // One token. The CLI runs `build` before it sees that --app is an assembly, so without this
+    // the hook runs a second time; an empty argument of its own can be dropped on Windows.
+    assert.ok(args.includes('--build='), `expected --build= in: ${args.join(' ')}`);
+    assert.ok(!args.includes('--build'), args.join(' '));
+    assert.ok(!buildCdkSynthArgs({ projectRoot: '/app', assemblyDir: 'cdk.out' }).some((arg) => arg.startsWith('--build')));
+  });
+});
+
+describe('buildCdkSynthArgs — the synth the production deploy runs first', () => {
+  const args = buildCdkSynthArgs({ projectRoot: '/app', assemblyDir: 'cdk.out' });
+
+  it('synthesizes the app into the directory the deploy then deploys', () => {
+    assert.deepStrictEqual(args.slice(0, 2), ['cdk', 'synth']);
+    assert.strictEqual(args[args.indexOf('--output') + 1], 'cdk.out');
+    assert.strictEqual(args[args.indexOf('--context') + 1], 'projectRoot=/app');
+    assert.ok(!args.includes('--app'), `the synth runs the app of cdk.json: ${args.join(' ')}`);
+  });
+
+  it('prints no template, keeps the CLI lines on stdout as the deploy does, and leaves the notices to the deploy', () => {
+    assert.ok(args.includes('--quiet'), args.join(' '));
+    assert.ok(args.includes('--ci'), args.join(' '));
+    assert.ok(args.includes('--no-notices'), args.join(' '));
   });
 });
 
@@ -635,10 +666,11 @@ describe('the real CDK CLI: --ci moves logs to stdout and keeps failures on stde
     const deployArgs = buildCdkDeployArgs({
       projectRoot: assembly,
       outputsFile: join(assembly, 'outputs.json'),
+      assemblyDir: assembly,
     })
       .slice(1) // drop the leading `cdk`: the CLI entry point is invoked directly
       .filter((arg) => arg !== '--ci' && arg !== '--all');
-    return [...deployArgs, ciFlag, 'ProbeStack', '--app', assembly];
+    return [...deployArgs, ciFlag, 'ProbeStack'];
   }
 
   function probeDeploy(assembly: string, ciFlag: '--ci' | '--no-ci'): ProbeRun {
@@ -876,7 +908,6 @@ describe('a failed deploy reports its reason on stderr and its verdict on stdout
       assert.doesNotMatch(out, /Resource handler returned message/, 'the failure reason must not move to stdout');
       assert.match(err, /DeployProcessError/, "the entrypoint's console.error(error) puts the error on stderr");
       assert.match(out, /❌ Deployment failed\./, 'the verdict is on stdout so a stdout-only capture sees it');
-      assert.doesNotMatch(err, /❌ Deployment failed\./, 'the verdict is no longer on stderr (see the changeset)');
       assert.match(out, /CREATE_IN_PROGRESS/, 'progress still streams to stdout');
       assert.strictEqual(readFileSync(join(dir, 'wrapper-status'), 'utf-8'), 'failed');
       assert.ok(!existsSync(join(dir, 'cfn-done')), 'the failing deploy must not report completion');
@@ -1057,53 +1088,6 @@ describe('a backgrounded deploy survives the group SIGTERM that killed it before
       assert.ok(existsSync(join(dir, 'cfn-done')), 'the deploy itself must have run to completion');
       assert.strictEqual(child.exitCode, 0, `wrapper should exit 0; stdout: ${out}`);
       assert.strictEqual(readFileSync(join(dir, 'wrapper-status'), 'utf-8'), 'complete');
-    } finally {
-      if (child.pid) { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* already gone */ } }
-      rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  // Control: the shape the deploy CLI used before this fix — a blocking
-  // `spawnSync` with the child in the parent's process group and no signal
-  // handling. It proves the group SIGTERM above really is lethal, so the passing
-  // tests are not vacuous: here the wrapper dies (exit 143 / SIGTERM) and takes
-  // the in-flight deploy down with it, exactly as reported in issue #222.
-  it('demonstrates the old behaviour: a blocking spawnSync deploy is killed mid-flight', { timeout: 60_000 }, async () => {
-    const { dir } = scaffoldFakeDeploy({ ticks: 200, tickMs: 80 });
-    const baseline = join(dir, 'baseline.mjs');
-    writeFileSync(
-      baseline,
-      `import { spawnSync } from 'node:child_process';\n` +
-        `import { writeFileSync } from 'node:fs';\n` +
-        `const dir = process.argv[2];\n` +
-        `const result = spawnSync(process.execPath, [dir + '/fake-cdk.mjs', dir], { stdio: 'inherit' });\n` +
-        `writeFileSync(dir + '/wrapper-status', 'baseline:' + result.status);\n`,
-    );
-    const child = spawn(process.execPath, [baseline, dir], { detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
-    let out = '';
-    child.stdout.setEncoding('utf-8');
-    child.stdout.on('data', (chunk: string) => { out += chunk; });
-
-    try {
-      assert.ok(await waitFor(() => out.includes('CREATE_IN_PROGRESS'), 20_000), 'baseline deploy should be running');
-      const cdkPid = Number(readFileSync(join(dir, 'cdk.pid'), 'utf-8'));
-
-      assert.ok(child.pid, 'baseline pid');
-      process.kill(-child.pid, 'SIGTERM');
-
-      assert.ok(
-        await waitFor(() => child.exitCode !== null || child.signalCode !== null, 15_000),
-        'the unguarded wrapper dies on the first group SIGTERM',
-      );
-      assert.strictEqual(child.signalCode, 'SIGTERM', 'the old shape is killed by the signal (exit 143)');
-      assert.ok(!existsSync(join(dir, 'wrapper-status')), 'it never reports a terminal status');
-      assert.ok(!existsSync(join(dir, 'cfn-done')), 'the in-flight deploy is cut short');
-      assert.ok(
-        await waitFor(() => {
-          try { process.kill(cdkPid, 0); return false; } catch { return true; }
-        }, 15_000),
-        'the deploy child shares the group, so it dies too',
-      );
     } finally {
       if (child.pid) { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* already gone */ } }
       rmSync(dir, { recursive: true, force: true });

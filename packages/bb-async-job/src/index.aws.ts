@@ -16,7 +16,6 @@ import type {
 	AsyncJobOptions,
 	SubmitOptions,
 	BatchSubmitResult,
-	AsyncJobState,
 	AsyncJobStatus,
 	WaitUntilCompleteOptions,
 } from './types.js';
@@ -431,7 +430,7 @@ export class AsyncJob<T = unknown> extends Scope {
 			}
 		}
 
-		// Throws ValidationFailed for a value JSON cannot encode (shared with the mock).
+		// Throws ValidationFailed for a value JSON cannot encode or a body SQS rejects (shared with the mock).
 		const serialized = serializePayload(payload);
 		const bytes = Buffer.byteLength(serialized, 'utf8');
 		if (bytes > MAX_PAYLOAD_BYTES) {

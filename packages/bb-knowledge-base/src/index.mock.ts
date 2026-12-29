@@ -11,7 +11,7 @@ import { registerSdkIdentifiers, Scope } from '@aws-cdk-blocks/core';
 import { assertNotMockInDeployedEnv, getMockDataDir } from '@aws-cdk-blocks/core/bb-utils';
 import { createAgentTool } from './agent-tool.js';
 import { blocksError, KnowledgeBaseErrors } from './errors.js';
-import { normalizeMaxResults } from './normalize.js';
+import { normalizeMaxResults, normalizeSourceFormat } from './normalize.js';
 import { buildIndex, search, type TfIdfIndex } from './tfidf.js';
 import { validateRetrieveFilter } from './validation.js';
 import type {
@@ -42,6 +42,7 @@ export type {
 	RetrieveOptions,
 	RetrieveResult,
 	SourceConfig,
+	SourceFormat,
 	WaitUntilSyncedOptions,
 } from './types.js';
 
@@ -110,6 +111,8 @@ function chunkByFixedSize(text: string, maxTokens: number, overlapPct: number): 
 
 /**
  * Parse a Bedrock `.metadata.json` sidecar file into a flat key-value map.
+ * Bedrock accepts an attribute as `{ value: { type, stringValue } }` or, in its
+ * simplified format, as a plain value. Only string attributes are kept.
  * Returns `undefined` if the file doesn't exist or cannot be parsed.
  */
 function parseSidecarMetadata(sidecarPath: string): Record<string, string> | undefined {
@@ -120,6 +123,10 @@ function parseSidecarMetadata(sidecarPath: string): Record<string, string> | und
 		if (!attrs || typeof attrs !== 'object') return undefined;
 		const metadata: Record<string, string> = {};
 		for (const [key, def] of Object.entries(attrs)) {
+			if (typeof def === 'string') {
+				metadata[key] = def;
+				continue;
+			}
 			const val = (def as any)?.value;
 			if (val?.type === 'STRING' && typeof val.stringValue === 'string') {
 				metadata[key] = val.stringValue;
@@ -198,6 +205,9 @@ export class KnowledgeBase extends Scope {
 	constructor(scope: ScopeParent, id: string, options: KnowledgeBaseOptions) {
 		super(id, { parent: scope, bbName: BB_NAME, bbVersion: BB_VERSION });
 		this.log = options?.logger ?? new Logger(this, 'logger', { level: 'error' });
+		// Validated for parity with AWS. The mock's sources are already relative to the
+		// source folder, so both formats return the same path locally.
+		normalizeSourceFormat(options?.sourceFormat);
 		this.options = options;
 		this.kbDescription = options?.description;
 		this.dataDir = getMockDataDir(this);
@@ -435,11 +445,11 @@ export class KnowledgeBase extends Scope {
 		// 'semantic' strategy splits purely on blank-line paragraphs and never reads
 		// it, so it cannot change the produced chunks.
 		//
-		// Hash only the files that are actually indexed (supported extensions,
-		// excluding `.metadata.json` sidecars) so adding an unsupported file
-		// (e.g. a .png) doesn't force a needless rebuild.
+		// Hash only the files the index is built from (supported extensions, which
+		// include `.metadata.json` sidecars: their values are cached with the chunks)
+		// so adding an unsupported file (e.g. a .png) doesn't force a needless rebuild.
 		const files = walkDir(sourceDir)
-			.filter((f) => SUPPORTED_EXTENSIONS.has(extname(f).toLowerCase()) && !f.endsWith('.metadata.json'))
+			.filter((f) => SUPPORTED_EXTENSIONS.has(extname(f).toLowerCase()))
 			.sort();
 		for (const f of files) {
 			hash.update(f);

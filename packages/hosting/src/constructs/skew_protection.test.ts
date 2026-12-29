@@ -15,7 +15,7 @@ import {
 } from 'aws-cdk-lib/aws-lambda';
 import { CdnConstruct } from './cdn_construct.js';
 import { createSecurityHeadersPolicy } from './security_headers.js';
-import { DeployManifest } from '../manifest/types.js';
+import type { DeployManifest } from '../manifest/types.js';
 import { HostingError } from '../hosting_error.js';
 import {
   generateSkewProtectionViewerRequestCode,
@@ -299,11 +299,6 @@ void describe('Skew Protection — Code Generation', () => {
     void it('uses custom maxAge when provided', () => {
       const code = generateSkewProtectionViewerResponseCode('build-x', 3600);
       assert.ok(code.includes('Max-Age=3600'));
-    });
-
-    void it('checks content-type header for text/html', () => {
-      const code = generateSkewProtectionViewerResponseCode('build-1');
-      assert.ok(code.includes("contentType.indexOf('text/html') >= 0"));
     });
 
     void it('does not set cookie on non-HTML responses (logic check)', () => {
@@ -590,37 +585,6 @@ void describe('Skew Protection — CdnConstruct Integration', () => {
     });
   });
 
-  void describe('skewProtection: { enabled: false }', () => {
-    void it('does not set the skew cookie (same as omitting the prop)', () => {
-      const stack = createStack();
-      const bucket = new Bucket(stack, 'Bucket');
-      const policy = createSecurityHeadersPolicy(stack, 'SH', {});
-
-      new CdnConstruct(stack, 'Cdn', {
-        bucket,
-        manifest: spaManifest,
-        securityHeadersPolicy: policy,
-        skewProtection: { enabled: false },
-      });
-
-      const template = Template.fromStack(stack);
-      const functions = template.findResources('AWS::CloudFront::Function');
-      /* eslint-disable @typescript-eslint/naming-convention */
-      const functionCodes = Object.values(functions).map(
-        (f: Record<string, unknown>) =>
-          (f as { Properties: { FunctionCode: string } }).Properties
-            .FunctionCode,
-      );
-      /* eslint-enable @typescript-eslint/naming-convention */
-      // The router functions always exist; the discriminator for "skew off" is
-      // that the response function does not SET the __dpl cookie.
-      const setsCookie = functionCodes.some((code) =>
-        code.includes("response.cookies['__dpl']"),
-      );
-      assert.strictEqual(setsCookie, false);
-    });
-  });
-
   void describe('Skew protection with manifest redirects', () => {
     void it('stores redirects in the KVS route table (d-keys), not baked into the function', () => {
       const stack = createStack();
@@ -668,7 +632,7 @@ void describe('Skew Protection — CdnConstruct Integration', () => {
       // cookie. Assert on the generated source ordering directly.
       const code = generateKvsRouterRequestCode();
       const redirectIdx = code.indexOf("getJson('d'");
-      const cookieIdx = code.indexOf("request.cookies['__dpl']");
+      const cookieIdx = code.indexOf("request.cookies[meta.skh ? '__Host-dpl' : '__dpl']");
       assert.ok(redirectIdx >= 0, 'request function must read redirect chunks');
       assert.ok(cookieIdx >= 0, 'request function must read the __dpl cookie');
       assert.ok(

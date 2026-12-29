@@ -22,6 +22,7 @@ import type { StandardSchemaV1 } from '@standard-schema/spec';
 import {
 	applyReadValidation,
 	blocksError,
+	conditionalCheckFailed,
 	isPlainObject,
 	KVStoreErrors,
 	KVStoreMessages,
@@ -38,6 +39,7 @@ import {
 	VALUE_ATTRIBUTE,
 } from './ttl.js';
 import type { Expiry, ReadValidationMode, TableOptions } from './types.js';
+import { validateIndexNames } from './validation.js';
 
 /** A stored item: one DynamoDB attribute per top-level field, plus the block's `_bkv_` attributes. */
 export type Item = Record<string, unknown>;
@@ -58,7 +60,7 @@ const MAX_SORT_KEY_BYTES = 1024;
  * levels counting the top-level attribute itself, so an attribute holding 32
  * nested maps is rejected.
  */
-const MAX_NESTING_DEPTH = 31;
+export const MAX_NESTING_DEPTH = 31;
 
 /**
  * Most keys one `BatchGetItem` request takes, and most writes one
@@ -178,14 +180,22 @@ function keyType(model: KeyModel, field: string): 'S' | 'N' {
 
 /**
  * Build the key model from the constructor options. `storeId` is the `fullId`
- * of the store; when given, the cursors of the store are tagged with it.
+ * of the store; the cursors of the store are tagged with it, and an invalid
+ * index name error names it.
+ *
+ * Every entry (local, AWS and CDK) builds its model here, so the checks on
+ * `indexes`, including the DynamoDB index naming rules, run in all of them.
+ *
+ * @throws {KVStoreErrors.InvalidQuery} If `indexes` is not an object, or an index name breaks the
+ *   DynamoDB naming rules.
  */
-export function resolveKeyModel(options: unknown, storeId?: string): KeyModel {
+export function resolveKeyModel(options: unknown, storeId: string): KeyModel {
 	const { schema, key, indexes, ttl } = looseOptions(options);
 	// An array of index configs would declare indexes named '0', '1', and so on.
 	if (indexes !== undefined && indexes !== null && !isPlainObject(indexes)) {
 		throw blocksError(KVStoreErrors.InvalidQuery, KVStoreMessages.indexesMustBeObject(describe(indexes)));
 	}
+	validateIndexNames(indexes ?? {}, storeId);
 	return {
 		table: key ? { partitionKey: key.partitionKey, sortKey: key.sortKey } : { partitionKey: PK_ATTRIBUTE },
 		declared: key !== undefined,
@@ -193,7 +203,7 @@ export function resolveKeyModel(options: unknown, storeId?: string): KeyModel {
 		ttlAttribute: ttl ?? TTL_ATTRIBUTE,
 		ttlInValue: ttl !== undefined,
 		schema,
-		cursorTag: storeId === undefined ? undefined : cursorStoreTag(storeId),
+		cursorTag: cursorStoreTag(storeId),
 		keyTypes: new Map(key ? [] : [[PK_ATTRIBUTE, 'S']]),
 	};
 }
@@ -326,14 +336,14 @@ const UNSTORABLE_FIELD = '__proto__';
  * mock. An object that `JSON.parse` built can have a field of that name. An
  * object literal `{ __proto__: x }` sets the prototype and has no such field.
  */
-function hasUnstorableField(value: unknown): boolean {
+export function hasUnstorableField(value: unknown): boolean {
 	if (Array.isArray(value)) return value.some(hasUnstorableField);
 	if (!isPlainObject(value)) return false;
 	return Object.keys(value).some((field) => field === UNSTORABLE_FIELD || hasUnstorableField(value[field]));
 }
 
-/** Whether a list or map nests deeper than {@link MAX_NESTING_DEPTH}, where `depth` 1 is a top-level attribute. */
-function nestsTooDeep(value: unknown, depth: number): boolean {
+/** @internal Whether a list or map nests deeper than {@link MAX_NESTING_DEPTH}, where `depth` 1 is a top-level attribute. */
+export function nestsTooDeep(value: unknown, depth: number): boolean {
 	let children: unknown[];
 	if (Array.isArray(value)) children = value;
 	else if (value instanceof Map) children = [...value.values()];
@@ -938,6 +948,149 @@ export function valueCheckHolds(check: Exclude<ValueCheckPlan, undefined>, exist
 	if (check.kind === 'value')
 		return VALUE_ATTRIBUTE in existing && deepEqual(existing[VALUE_ATTRIBUTE], check.expected);
 	return check.entries.every(([field, value]) => deepEqual(existing[field], value));
+}
+
+// ── Increment ───────────────────────────────────────────────────────────────
+
+/** The options of an `increment`, as the shared helpers read them. */
+interface LooseIncrementOptions {
+	by?: unknown;
+	ifExists?: boolean;
+}
+
+/** One `increment` call, checked and resolved: what the mock applies and what AWS sends. */
+export interface IncrementPlan {
+	/** The key attributes of the item. */
+	keyAttrs: Record<string, KeyValue>;
+	/** The field to change. */
+	field: string;
+	/** The amount to add. */
+	by: number;
+	/**
+	 * Whether the item must exist already. True for `ifExists`, and for a store
+	 * whose schema refuses the key fields and the field alone as a value: an
+	 * `increment` creates no item that a `put` would refuse.
+	 */
+	mustExist: boolean;
+	/** The `UpdateItem` expressions that the AWS runtime sends. */
+	expression: {
+		UpdateExpression: string;
+		ConditionExpression: string;
+		ExpressionAttributeNames: Record<string, string>;
+		ExpressionAttributeValues: Record<string, unknown>;
+	};
+}
+
+/**
+ * Whether `field` can hold a number: an index field when the index types it as a
+ * number ({@link keyType}), any other field when the schema accepts a number in
+ * it (the samples of {@link probeKeyType}). A store with no schema can hold a
+ * number in any field that no index names.
+ */
+function holdsNumber(model: KeyModel, field: string): boolean {
+	if (Object.values(model.indexes).some((index) => keyFields(index).includes(field))) {
+		return keyType(model, field) === 'N';
+	}
+	const schema = model.schema;
+	return !schema || NUMBER_SAMPLES.some((sample) => schemaAccepts(schema, field, sample) !== false);
+}
+
+/** Whether the schema of the store (if any) accepts `value`. */
+async function schemaAcceptsValue(model: KeyModel, value: unknown): Promise<boolean> {
+	if (!model.schema) return true;
+	const result = await model.schema['~standard'].validate(value);
+	return !result.issues;
+}
+
+/**
+ * Check an `increment` call and resolve it, the same way in both runtimes. The
+ * steps are the key check, the field check, the `by` check, and then whether
+ * the call may create the item.
+ *
+ * The `UpdateItem` adds `by` to the field (`ADD`), under a condition that holds
+ * when the field is absent or holds a number, and (on a store with no declared
+ * key) when the stored value is an object. For `mustExist`, the condition also
+ * requires the item.
+ *
+ * @throws {KVStoreErrors.InvalidQuery} If the key has the wrong shape, the field
+ *   is not a number field of the store, or `by` is not a safe integer.
+ * @throws {KVStoreErrors.ValidationFailed} If a key field is an empty string.
+ */
+export async function planIncrement(
+	model: KeyModel,
+	key: unknown,
+	field: unknown,
+	options: LooseIncrementOptions | undefined,
+): Promise<IncrementPlan> {
+	const keyAttrs = normalizeKey(model, key);
+	if (typeof field !== 'string' || field === '') {
+		const received = typeof field === 'string' ? 'an empty string' : describe(field);
+		throw blocksError(KVStoreErrors.InvalidQuery, KVStoreMessages.incrementFieldInvalid(received));
+	}
+	if (keyFields(model.table).includes(field)) {
+		throw blocksError(KVStoreErrors.InvalidQuery, KVStoreMessages.incrementKeyField(field));
+	}
+	if (field.startsWith(RESERVED_PREFIX)) {
+		throw blocksError(KVStoreErrors.InvalidQuery, KVStoreMessages.reservedField(field));
+	}
+	if (field === UNSTORABLE_FIELD) {
+		throw blocksError(KVStoreErrors.InvalidQuery, KVStoreMessages.unstorableField(UNSTORABLE_FIELD));
+	}
+	if (!holdsNumber(model, field)) {
+		throw blocksError(KVStoreErrors.InvalidQuery, KVStoreMessages.incrementNotNumberField(field));
+	}
+	const by = options?.by ?? 1;
+	if (typeof by !== 'number' || !Number.isSafeInteger(by)) {
+		const received = typeof by === 'number' ? String(by) : describe(by);
+		throw blocksError(KVStoreErrors.InvalidQuery, KVStoreMessages.incrementByInvalid(received));
+	}
+	const mustExist =
+		options?.ifExists === true ||
+		!(await schemaAcceptsValue(model, mergeKeyIntoValue(model, keyAttrs, { [field]: by })));
+
+	const names: Record<string, string> = { '#field': field };
+	const arms = ['(attribute_not_exists(#field) OR attribute_type(#field, :number))'];
+	if (!model.declared) {
+		names['#value'] = VALUE_ATTRIBUTE;
+		arms.push('attribute_not_exists(#value)');
+	}
+	if (mustExist) {
+		names['#pk'] = model.table.partitionKey;
+		arms.unshift('attribute_exists(#pk)');
+	}
+	return {
+		keyAttrs,
+		field,
+		by,
+		mustExist,
+		expression: {
+			UpdateExpression: 'ADD #field :by',
+			ConditionExpression: arms.join(' AND '),
+			ExpressionAttributeNames: names,
+			ExpressionAttributeValues: { ':by': by, ':number': 'N' },
+		},
+	};
+}
+
+/**
+ * The error for an `increment` whose condition does not hold on the item that
+ * is stored (`undefined` when there is none). The mock calls this on its own
+ * item. The AWS runtime calls it on the item that DynamoDB returns with a
+ * failed condition (`ReturnValuesOnConditionCheckFailure: 'ALL_OLD'`), so the
+ * two name the same cause.
+ *
+ * @returns `undefined` when the condition holds.
+ */
+export function incrementFailure(plan: IncrementPlan, existing: Item | undefined, cause?: unknown): Error | undefined {
+	if (existing === undefined) return plan.mustExist ? conditionalCheckFailed(false, cause) : undefined;
+	if (VALUE_ATTRIBUTE in existing) {
+		return blocksError(KVStoreErrors.ValidationFailed, KVStoreMessages.incrementStoredNotObject);
+	}
+	const current = existing[plan.field];
+	if (current !== undefined && typeof current !== 'number') {
+		return blocksError(KVStoreErrors.ValidationFailed, KVStoreMessages.incrementStoredNotNumber(plan.field));
+	}
+	return undefined;
 }
 
 // ── Query ───────────────────────────────────────────────────────────────────

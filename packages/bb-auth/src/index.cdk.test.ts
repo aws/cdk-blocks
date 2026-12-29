@@ -32,6 +32,7 @@ const RUNTIME_METHODS = [
 	'getAuthSession',
 	'signOut',
 	'getSignInUrl',
+	'signInVerified',
 	'signUp',
 	'confirmSignUp',
 	'resendSignUpCode',
@@ -389,14 +390,6 @@ describe('Auth (CDK) — synth-time option checks', () => {
 			assert.match(message, /sandboxMode=true/);
 			assert.match(message, /select providers with getDeploymentType\(\)/);
 		}
-	});
-
-	test('emailPassword: false with no provider at all throws (no way to sign in)', () => {
-		// The resolver's message (it names the block), as in the mock and AWS entries.
-		assert.match(
-			constructError({ emailPassword: false }),
-			/^Auth 'auth': `emailPassword: false` .*leaves no way to sign in/,
-		);
 	});
 
 	test("store: 'builtin' with no provider throws the resolver's message (names the block)", () => {

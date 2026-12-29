@@ -51,6 +51,65 @@ const value = await api.getValue('greeting'); // typed: string | null
 
 Calls travel as JSON-RPC `POST`s under `/cdk-blocks/api`. Use the typed import: there are no REST paths such as `GET /api/getValue`.
 
+## What runs when
+
+`cdk-blocks/index.ts` is imported in three places, and its top-level statements run in each of them:
+
+| Where | What imports `index.ts` | What a Building Block is there |
+|---|---|---|
+| CDK synth (`npm run deploy`, `npm run sandbox`) | `BlocksStack.create()` in `index.cdk.ts`, through `backendCDKPath` | the CDK construct: it declares infrastructure, and its data methods throw |
+| Lambda, once per cold start | `createLambdaHandler(() => import('./index.js'))` in `index.handler.ts`, after it loads the app's config | the AWS SDK client |
+| Local dev server (`npm run dev`) | the dev server, each time it starts or reloads | the local mock |
+
+So module scope is for declarations: the `Scope`, the blocks and the API namespaces. Data calls and I/O go inside API methods, where they run per request, or are started lazily on first use. A `process.env` value read at module scope also differs by place: at synth it comes from the shell that deploys, on Lambda from the function's configuration.
+
+```typescript
+// cdk-blocks/index.ts
+import { Scope, ApiNamespace, KVStore } from 'aws-cdk-blocks';
+
+const scope = new Scope('my-app');
+const settings = new KVStore(scope, 'settings');
+
+// ❌ Module scope: runs at synth, on every cold start and in the dev server.
+// Synth fails with "KVStore.get() cannot be called during CDK synth".
+const theme = await settings.get('theme');
+// A network call before any request, at synth too.
+const banner = await fetch('https://example.com/banner.txt').then((res) => res.text());
+
+export const api = new ApiNamespace(scope, 'api', (context) => ({
+  async getHome() {
+    return { theme, banner };
+  },
+}));
+```
+
+```typescript
+// cdk-blocks/index.ts
+import { Scope, ApiNamespace, KVStore } from 'aws-cdk-blocks';
+
+const scope = new Scope('my-app');
+const settings = new KVStore(scope, 'settings'); // ✅ declaring a block belongs at module scope
+
+// ✅ Fetched on first use, then reused while the Lambda stays warm.
+let banner: Promise<string> | undefined;
+function getBanner(): Promise<string> {
+  banner ??= fetch('https://example.com/banner.txt')
+    .then((res) => res.text())
+    .catch((error: unknown) => {
+      banner = undefined; // let the next request retry
+      throw error;
+    });
+  return banner;
+}
+
+export const api = new ApiNamespace(scope, 'api', (context) => ({
+  async getHome() {
+    // ✅ Data calls run per request, inside the method.
+    return { theme: await settings.get('theme'), banner: await getBanner() };
+  },
+}));
+```
+
 ## Adding auth and data
 
 The same API with sign-in and a queryable store:
@@ -161,29 +220,29 @@ MFA and passkeys apply only to email + password users; federated users get MFA f
 Run `npm run docs` in the app to list the Building Blocks shipped with its installed version of `aws-cdk-blocks`. `npm run docs KVStore` reads a block's README; `npm run docs:api KVStore` reads its API report. Look up an export such as `ApiError` or `ifFieldEquals` for its import line, declaration and docs, or run `npm run docs:search "sign in"` to search across the docs. `npm run docs -- --help` lists the other options.
 
 <!-- BEGIN:block-catalog -->
-| Block | What it does | Keywords |
-|-------|--------------|----------|
-| auth-common | Shared interfaces and UI components for CDK Blocks authentication: the `BlocksAuth` contract that `Auth` implements, the `AuthErrors` vocabulary, and the provider-agnostic sign-in UI. | authentication, auth-ui |
-| bb-agent | AI agent with streaming, tool calling, and conversation persistence. | ai, agent, llm, bedrock, chatbot |
-| bb-app-setting | A single application configuration value backed by SSM Parameter Store. | configuration, ssm, parameter-store, secrets |
-| bb-async-job | Background job processing backed by SQS, run on Lambda or a container. | background-jobs, queue, sqs, lambda, job, background, async, worker, submit, batch, retry, status, transitions |
-| bb-auth | `Auth` is the single authentication Building Block for CDK Blocks: one import and one options object for email + password, social sign-in, generic OIDC and SAML. | authentication, auth, cognito, oidc |
-| bb-compute | The `Compute` Building Block selects where a workload runs: `type: 'serverless'` (AWS Lambda) or `type: 'container'` (AWS Fargate). | compute, serverless, container, fargate |
-| bb-cron-job | Scheduled task execution backed by EventBridge Scheduler and Lambda, or a container compute for long-running jobs. | cron, scheduler, eventbridge, lambda, schedule, timer, periodic, recurring, rate, background, interval |
-| bb-dashboard | Auto-generated CloudWatch Dashboard for application observability. | cloudwatch, dashboard, observability |
-| bb-database | `Database` is a PostgreSQL schema on a cluster: Aurora DSQL by default, or Aurora PostgreSQL Serverless v2 created with the express configuration. | database, postgresql, sql, aurora, dsql, serverless |
-| bb-email-client | Transactional email sending via Amazon SES. | email, ses, transactional-email |
-| bb-file-bucket | File storage backed by Amazon S3. | storage, s3, file-upload |
-| bb-knowledge-base | Semantic document retrieval backed by Amazon Bedrock Knowledge Bases. | knowledge-base, bedrock, semantic-search |
-| bb-kv-store | Key-value and document storage backed by DynamoDB, with optional secondary indexes. | key-value, document, dynamodb, nosql, storage |
-| bb-logger | Structured logging with consistent JSON format, log levels, and contextual metadata. | logging, structured-logging, observability |
-| bb-metrics | Custom application metrics backed by Amazon CloudWatch (via Embedded Metric Format). | metrics, cloudwatch, observability, emf |
-| bb-realtime | Real-time pub/sub messaging backed by API Gateway WebSocket + DynamoDB. | realtime, websocket, pubsub, api-gateway |
-| bb-secret | A single application secret backed by AWS Secrets Manager. | secret, secrets-manager, credentials |
-| bb-tracer | Distributed tracing backed by AWS X-Ray. | tracing, distributed-tracing, xray, observability |
-| core | Core primitives for building full-stack applications with CDK Blocks. | framework, typescript, backend, primitives |
-| hosting | Low-level CDK L3 constructs for deploying web applications on AWS | hosting, cloudfront, s3, static-site, ssr |
-| pipeline | CDK Pipelines-based CI/CD construct for CDK Blocks applications. | ci-cd, pipelines, deployment, codepipeline |
+| Block | What it does | AWS services | Keywords |
+|-------|--------------|--------------|----------|
+| auth-common | Shared interfaces and UI components for CDK Blocks authentication: the `BlocksAuth` contract that `Auth` implements, the `AuthErrors` vocabulary, and the provider-agnostic sign-in UI. | None. This package defines the shared `BlocksAuth` contract and sign-in UI; it provisions no AWS resources. | authentication, auth-ui |
+| bb-agent | AI agent with streaming, tool calling, and conversation persistence. | Amazon Bedrock AgentCore Runtime and Amazon Bedrock. Composes KVStore (Amazon DynamoDB), Realtime (Amazon API Gateway WebSocket) and FileBucket (Amazon S3). | ai, agent, llm, bedrock, chatbot |
+| bb-app-setting | A single application configuration value backed by SSM Parameter Store. | AWS Systems Manager Parameter Store (String or SecureString). | configuration, ssm, parameter-store, secrets |
+| bb-async-job | Background job processing backed by SQS, run on Lambda or a container. | Amazon SQS, consumed by AWS Lambda or, on a container `Compute`, by Amazon ECS on AWS Fargate. | background-jobs, queue, sqs, lambda, job, background, async, worker, submit, batch, retry, status, transitions |
+| bb-auth | `Auth` is the single authentication Building Block for CDK Blocks: one import and one options object for email + password, social sign-in, generic OIDC and SAML. | Amazon Cognito user pool with the default store (none with `store: 'builtin'`), plus an Amazon DynamoDB session table and a session secret in AWS Secrets Manager or Parameter Store. Amazon SES only when `email` is configured. | authentication, auth, cognito, oidc |
+| bb-compute | The `Compute` Building Block selects where a workload runs: `type: 'serverless'` (AWS Lambda) or `type: 'container'` (AWS Fargate). | AWS Lambda for `type: 'serverless'`; Amazon ECS on AWS Fargate behind an internal Application Load Balancer for `type: 'container'`. The API Gateway in front belongs to the app's API, not to `Compute`. | compute, serverless, container, fargate |
+| bb-cron-job | Scheduled task execution backed by EventBridge Scheduler and Lambda, or a container compute for long-running jobs. | Amazon EventBridge Scheduler invoking AWS Lambda, or an Amazon SQS queue feeding a container `Compute`. | cron, scheduler, eventbridge, lambda, schedule, timer, periodic, recurring, rate, background, interval |
+| bb-dashboard | Auto-generated CloudWatch Dashboard for application observability. | Amazon CloudWatch dashboards. | cloudwatch, dashboard, observability |
+| bb-database | `Database` is a PostgreSQL schema on a cluster: Aurora DSQL by default, or Aurora PostgreSQL Serverless v2 created with the express configuration. | Amazon Aurora DSQL (default) or Amazon Aurora PostgreSQL Serverless v2. A database that already exists adds no cluster. | database, postgresql, sql, aurora, dsql, serverless |
+| bb-email-client | Transactional email sending via Amazon SES. | Amazon SES. | email, ses, transactional-email |
+| bb-file-bucket | File storage backed by Amazon S3. | Amazon S3. | storage, s3, file-upload |
+| bb-knowledge-base | Semantic document retrieval backed by Amazon Bedrock Knowledge Bases. | Amazon Bedrock Knowledge Bases, Amazon S3 and Amazon S3 Vectors. | knowledge-base, bedrock, semantic-search |
+| bb-kv-store | Key-value and document storage backed by DynamoDB, with optional secondary indexes. | Amazon DynamoDB. | key-value, document, dynamodb, nosql, storage |
+| bb-logger | Structured logging with consistent JSON format, log levels, and contextual metadata. | Amazon CloudWatch Logs. Logger provisions nothing itself; each compute creates its own log group. | logging, structured-logging, observability |
+| bb-metrics | Custom application metrics backed by Amazon CloudWatch (via Embedded Metric Format). | Amazon CloudWatch Metrics, through Embedded Metric Format. Metrics provisions no resources of its own. | metrics, cloudwatch, observability, emf |
+| bb-realtime | Real-time pub/sub messaging backed by API Gateway WebSocket + DynamoDB. | Amazon API Gateway WebSocket and Amazon DynamoDB, plus a token secret in AWS Secrets Manager or Parameter Store. | realtime, websocket, pubsub, api-gateway |
+| bb-secret | A single application secret backed by AWS Secrets Manager. | AWS Secrets Manager. | secret, secrets-manager, credentials |
+| bb-tracer | Distributed tracing backed by AWS X-Ray. | AWS X-Ray. Tracer provisions no resources of its own; it turns on active tracing for the app's Lambda computes. | tracing, distributed-tracing, xray, observability |
+| core | Core primitives for building full-stack applications with CDK Blocks. | Varies with the application. Hosting and the API use Amazon S3, Amazon CloudFront, Amazon API Gateway and AWS Lambda by default; each block you add provisions its own services. | framework, typescript, backend, primitives |
+| hosting | Low-level CDK L3 constructs for deploying web applications on AWS | Amazon CloudFront, Amazon S3, AWS Lambda and Amazon CloudWatch by default; AWS WAF when `waf` is enabled and Amazon Route 53 when `domain` is set. The front door can instead be an Application Load Balancer, Amazon API Gateway or an S3 website. | hosting, cloudfront, s3, static-site, ssr |
+| pipeline | CDK Pipelines-based CI/CD construct for CDK Blocks applications. | AWS CodePipeline and AWS CodeBuild, through CDK Pipelines. | ci-cd, pipelines, deployment, codepipeline |
 <!-- END:block-catalog -->
 
 ## Testing
@@ -275,8 +334,11 @@ See [VPC.md](./VPC.md) for usage, configuration options, cost details, and guida
 `npm run dev` needs no AWS credentials. `npm run sandbox` and `npm run deploy` create AWS resources and need them.
 
 - Configure credentials with `aws login` (AWS CLI 2.32.0 or later), `aws configure sso` + `aws sso login`, or `aws configure`. Verify them with `aws sts get-caller-identity`.
+- New to AWS? With AWS CLI 2.41.0 or later, `aws signup` opens the sign-up page in your browser, then saves credentials for your new project to your profile and sets the profile Region to the Region of that project. See [Sign up using the AWS CLI](https://docs.aws.amazon.com/accounts/latest/reference/sign-in-new.html#sign-up-cli).
 - Use least-privilege credentials scoped to the services your app deploys, not broad `Administrator` access.
 - If the credentials are missing or expired, both commands stop before synthesizing and print the sign-in or refresh command for the profile they use, with that profile and the deployment Region.
+- If no credentials are configured, they also print `aws signup --profile <name>` when your AWS CLI has that command, and the sign-up page otherwise. They print it; they never run it.
+- If no Region is set, both commands skip the credentials check with a warning and continue. When no credentials are configured either, the warning has the same sign-up line.
 - When the fix is `aws login` and the profile has no Region or another one, they first print `aws configure set region <region> --profile <name>`, so that you sign in to the Region you deploy to. After a later Region change, sign in again.
 - When `AWS_REGION` or `AWS_DEFAULT_REGION` names another Region, the printed `aws login` includes `--region <region>`.
 - If AWS denies the credentials check, for example because an AWS Organizations policy explicitly denies it, they warn and continue, and the deploy reports any error.
@@ -295,6 +357,7 @@ Before they deploy, `npm run sandbox` and `npm run deploy` print the deployment 
 
 - With verified credentials, `npm run sandbox`, `npm run sandbox:deploy` and `npm run deploy` check that CDK is bootstrapped in the account and Region. They read the SSM parameter `/cdk-bootstrap/<qualifier>/version`, where the qualifier is `@aws-cdk/core:bootstrapQualifier` from the `cdk.json` context, or CDK's default.
 - When the parameter does not exist, deploy stops before synthesizing. Copy the bootstrap command it prints, including `--profile` if present, and run it from the project directory. `--app=` keeps CDK from synthesizing the app first.
+- `npm run deploy` then synthesizes the app and runs the same check for every other Region that a stack of the app deploys to, before it deploys anything. `Hosting` on CloudFront in an app outside `us-east-1` adds a stack in `us-east-1` for the CloudFront alarm, so that Region needs a bootstrap as well.
 - Bootstrapping is needed once per account and Region. It creates the `CDKToolkit` CloudFormation stack, including IAM roles that CDK deploys with, so the commands never bootstrap for you.
 - Any other result of the read, such as a denied read or a timeout, does not stop the deploy.
 
@@ -314,6 +377,8 @@ With npm, put positional arguments directly after the task name. Use `--` before
 
 ```bash
 npm run help deploy                         # help for one task
+npm run help docs:api                       # help for a documentation task
+npm run docs:search -- --help               # search options, without a search term
 npm run docs Auth KVStore                   # two positional names
 npm run docs Auth -- --section "which option"
 npm run dev -- --port 4000
@@ -434,6 +499,8 @@ npm run -s whoami -- --query stacks.production
 Errors print as `Error: <what failed>`, then where it failed and a `Try:` line with the next step. A command in the `Try:` line, or in the "re-run" guidance of a deploy, uses the app's package scripts so it can be run from the app directory. An unknown command or option suggests the closest name. Colour is used only on a terminal, and never when `NO_COLOR` is set.
 
 `npm run destroy` prints the stack it deletes, then asks for confirmation in a terminal. Without a terminal (no TTY, `--no-input`, or `CI` set) it needs `--yes`, and exits 2 otherwise: `npm run destroy -- --yes`. `npm run sandbox:destroy` asks only in a terminal; `npm run sandbox:destroy -- --yes` skips the question.
+
+Together with the production stack, `npm run destroy` deletes the `us-east-1` stack that `Hosting` adds for its CloudFront alarm (`<stack>-CfMonitoring-<hash>`), and prints both before it deletes them. It deletes no other stack of the CDK app: it lists the stacks the production stack depended on that are still deployed, and stops, before deleting anything, when another stack depends on the production stack.
 
 ### Per-app configuration
 

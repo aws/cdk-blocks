@@ -29,7 +29,11 @@ import type { ReadValidationMode } from './types.js';
  * ```
  */
 export const KVStoreErrors = {
-	/** A condition on `put` or `delete` failed. Serializes to HTTP 409 (Conflict). */
+	/**
+	 * A condition on `put` or `delete` failed, or `increment` found no item where
+	 * it may only update one. Serializes to HTTP 409 (Conflict). Also thrown, not
+	 * retriable, when `appendToList` finds no value at the key.
+	 */
 	ConditionalCheckFailed: 'ConditionalCheckFailedException',
 	/**
 	 * A value fails the schema, disagrees with its key, has a top-level field
@@ -39,7 +43,10 @@ export const KVStoreErrors = {
 	 * indexed field over DynamoDB's size limit (2,048 bytes for a partition key,
 	 * 1,024 bytes for a sort key), lists or maps nested more than 32 levels deep,
 	 * and a bad expiry (`ttlSeconds` together with `expiresAt`, or a time that is
-	 * not usable).
+	 * not usable). Also an `increment` of a stored field that does not hold a
+	 * number, or of a stored value that is not an object, and an `appendToList` to
+	 * a field that holds a value that is not a list, or to a stored value that is
+	 * not an object.
 	 */
 	ValidationFailed: 'ValidationFailedException',
 	/**
@@ -53,6 +60,8 @@ export const KVStoreErrors = {
 	 * - an unknown index
 	 * - an `order` other than `'asc'` or `'desc'`
 	 * - `indexes` declared as something other than an object keyed by index name
+	 * - an index name that DynamoDB rejects (not 3 to 255 characters from
+	 *   `a-z`, `A-Z`, `0-9`, `_`, `-` and `.`)
 	 * - a `limit` that is not a positive integer
 	 * - more than one sort-key condition
 	 * - a sort condition that does not exist
@@ -61,6 +70,11 @@ export const KVStoreErrors = {
 	 *   reads)
 	 * - an empty `ifFieldEquals`
 	 * - `ifValueEquals` with an object value
+	 * - an `increment` of a field that is not a number field of the store (a key
+	 *   field, a field with the reserved prefix `_bkv_`, or a field that the schema
+	 *   or an index types as something else), or a `by` that is not a safe integer
+	 * - an `appendToList` field that is not a non-empty string, or that is a key
+	 *   field, an indexed field, or the `ttl` field, and items that are not an array
 	 * - a cursor that does not decode or belongs to another store, index, or
 	 *   partition
 	 *
@@ -95,6 +109,11 @@ export const KVStoreErrors = {
 	 * under sustained throttling. When retries are exhausted the block throws this
 	 * error, so callers can back off and resubmit. Without it, a caller would lose
 	 * writes with no error, or mistake a throttled read for a missing item.
+	 *
+	 * The message counts the entries that DynamoDB has not confirmed. Some of those
+	 * writes can be complete already, because a connection can be lost after
+	 * DynamoDB wrote the entries. Send the whole batch again, and do not take the
+	 * number as what is missing.
 	 *
 	 * The in-memory mock never throttles, so it never produces this error. The
 	 * constant is shared only so that the code that catches the error is the same
@@ -163,6 +182,8 @@ export const KVStoreMessages = {
 		`Index '${index}' not found; declared indexes: ${declared.length > 0 ? declared.map((name) => `'${name}'`).join(', ') : 'none'}`,
 	indexesMustBeObject: (received: string) =>
 		`indexes must be an object keyed by index name, for example indexes: { byStatus: { partitionKey: 'status', sortKey: 'createdAt' } } (received ${received})`,
+	indexNameInvalid: (store: string, name: string, problem: string) =>
+		`KVStore '${store}': index name '${name}' is not valid in DynamoDB: an index name must be 3 to 255 characters, each a letter, a digit, '_', '-' or '.' (${problem})`,
 	orderInvalid: (received: string) => `query() order must be 'asc' or 'desc' (received ${received})`,
 	whereRequired: (pkField: string) => `query() requires a 'where' clause with partition key field '${pkField}'`,
 	partitionKeyEqualsRequired: (pkField: string) =>
@@ -213,6 +234,14 @@ export const KVStoreMessages = {
 				: `${subject} field '${path}' holds ${part}, which DynamoDB cannot store`,
 	keyValueDisagree: (field: string) => `value field '${field}' does not equal the key`,
 	valueMustBeObject: 'a store with a declared key takes an object value',
+	incrementFieldInvalid: (received: string) =>
+		`increment() takes the name of a top-level field (received ${received})`,
+	incrementKeyField: (field: string) => `increment() cannot change key field '${field}'`,
+	incrementNotNumberField: (field: string) => `increment() needs a number field; '${field}' does not hold a number`,
+	incrementByInvalid: (received: string) => `increment() 'by' must be a safe integer (received ${received})`,
+	incrementStoredNotNumber: (field: string) =>
+		`the stored field '${field}' is not a number, so it cannot be incremented`,
+	incrementStoredNotObject: 'the stored value is not an object, so it has no field to increment',
 	limitInvalid: (received: string) => `limit must be a positive integer (received ${received})`,
 	cursorInvalid: 'cursor is not a cursor of this store',
 	cursorIndexMismatch: (expected: string | undefined, got: string | undefined) =>
@@ -220,9 +249,10 @@ export const KVStoreMessages = {
 	cursorKeyMismatch: (expected: string[]) => `cursor must hold exactly the key attributes ${expected.join(', ')}`,
 	cursorPartitionMismatch: (field: string) => `cursor belongs to another '${field}' partition than the where clause`,
 	itemTooLarge: (bytes: number) => `Item size has exceeded the maximum allowed size of 400 KB (got ${bytes} bytes)`,
-	batchIncomplete: (operation: string, remaining: number, attempts: number) =>
-		`${operation} did not complete: ${remaining} entr${remaining === 1 ? 'y' : 'ies'} still unprocessed ` +
-		`after ${attempts} attempts (DynamoDB throttling or response-size limits). Retry with backoff.`,
+	batchIncomplete: (operation: string, unconfirmed: number, attempts: number) =>
+		`${operation} did not complete: DynamoDB has not confirmed ${unconfirmed} entr${unconfirmed === 1 ? 'y' : 'ies'}. ` +
+		`It left entries unprocessed after ${attempts} attempts (throttling or response-size limits). ` +
+		'Send the whole batch again, with backoff: a write that is not confirmed can be complete already.',
 } as const;
 
 /**
@@ -263,7 +293,8 @@ export function normalizeSortKeyCondition<C extends Record<string, unknown>>(con
  * raised for an oversized item.
  *
  * DynamoDB raises a single `ValidationException` for many unrelated conditions,
- * so we match the size-specific message ("size has exceeded") before re-mapping.
+ * so we match the size-specific message ("size has exceeded", or "size to update
+ * has exceeded" for an `UpdateItem`) before re-mapping.
  * Other `ValidationException` causes (malformed expressions, type mismatches)
  * are left untouched and propagate unchanged. This matches the mock's
  * client-side size check, so both layers are catchable with
@@ -274,7 +305,11 @@ export function normalizeSortKeyCondition<C extends Record<string, unknown>>(con
  * so its stack and requestId remain available for debugging.
  */
 export function remapItemTooLarge(err: unknown): unknown {
-	if (err instanceof Error && err.name === 'ValidationException' && /size has exceeded/i.test(err.message)) {
+	if (
+		err instanceof Error &&
+		err.name === 'ValidationException' &&
+		/size (to update )?has exceeded/i.test(err.message)
+	) {
 		const remapped = new Error(
 			`${KVStoreErrors.ItemTooLarge}: Item size has exceeded the maximum allowed size of 400 KB`,
 			{ cause: err },

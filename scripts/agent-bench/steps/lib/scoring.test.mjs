@@ -30,6 +30,7 @@ import {
 	isScoredCell,
 	isUngracefulStepTwoDeath,
 	PROVIDER_UNAVAILABLE_REASON,
+	promptTokens,
 	scorePerDollar,
 	testRate,
 	testStats,
@@ -209,7 +210,7 @@ describe('harness-integrity: ungraceful 2-agent teardown is reclassified harness
 		assert.equal(verdictOf(cell), 'harness_error');
 	});
 
-	it('the isolation-active teardown reason is the concrete WALL-CLOCK-TIMEOUT label, not the old agent-teardown one', () => {
+	it('the isolation-active teardown reason is the concrete WALL-CLOCK-TIMEOUT label', () => {
 		// Under active isolation the death is an infra wall-clock timeout, NOT an agent pkill-storm, so the
 		// reason must read as a timeout. Still harness_error, still EXCLUDED — only the label changed.
 		const cell = { failed_at: AGENT_FAIL_AT, status: 'error', stop_reason: '', isolation_active: true };
@@ -217,7 +218,6 @@ describe('harness-integrity: ungraceful 2-agent teardown is reclassified harness
 		assert.equal(klass, 'harness_error');
 		assert.equal(reason, 'wall_clock_timeout');
 		assert.equal(reason, AGENT_HARNESS_TIMEOUT_REASON);
-		assert.notEqual(reason, 'agent_harness_teardown'); // the old, misleading label is gone
 		assert.equal(isScoredCell(cell), false); // still EXCLUDED from the headline mean
 	});
 
@@ -841,6 +841,26 @@ describe('cellCost(r) — builder token spend priced at BUILDER_PRICING', () => 
 	it('accepts a custom pricing table', () => {
 		// A custom table overrides the Opus 4.8 default — Sonnet: (1e6*3 + 1e6*15)/1e6 = 18
 		assert.equal(cellCost({ tokens_in: 1_000_000, tokens_out: 1_000_000 }, PRICING['claude-sonnet']), 18);
+	});
+});
+
+describe('promptTokens(usage) — cached and uncached input of a model call', () => {
+	it('adds cache reads and writes to inputTokens', () => {
+		assert.equal(promptTokens({ inputTokens: 10, cacheReadInputTokens: 900, cacheWriteInputTokens: 90 }), 1000);
+	});
+	it('is inputTokens when the usage has no cache fields', () => {
+		assert.equal(promptTokens({ inputTokens: 1000 }), 1000);
+	});
+	it('is 0 without usage', () => {
+		assert.equal(promptTokens(undefined), 0);
+	});
+	it('gives the same cellCost whether a prompt was sent uncached, written to the cache or read from it', () => {
+		const costOf = (usage) => cellCost({ tokens_in: promptTokens(usage), tokens_out: 1000 });
+		// (100000*5 + 1000*25)/1e6 = 0.525
+		assert.equal(costOf({ inputTokens: 100_000 }), 0.525);
+		assert.equal(costOf({ inputTokens: 0, cacheWriteInputTokens: 100_000 }), 0.525);
+		assert.equal(costOf({ inputTokens: 0, cacheReadInputTokens: 100_000 }), 0.525);
+		assert.equal(costOf({ inputTokens: 2, cacheReadInputTokens: 99_000, cacheWriteInputTokens: 998 }), 0.525);
 	});
 });
 

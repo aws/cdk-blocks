@@ -4,7 +4,7 @@
 import { Agent, createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { pathToFileURL, URL } from 'node:url';
 import { resolve, dirname, join } from 'node:path';
-import { writeFileSync, mkdirSync, readFileSync, unlinkSync, renameSync } from 'node:fs';
+import { writeFileSync, mkdirSync, readFileSync, renameSync } from 'node:fs';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
@@ -27,7 +27,15 @@ import {
   writeInternalServerError,
   writeResponse,
 } from '../http-server.js';
-import { MAX_RPC_BODY_BYTES, errorResponse, payloadTooLargeResponse } from '../rpc.js';
+import {
+  MAX_RPC_BODY_BYTES,
+  errorResponse,
+  exceedsLambdaInvokeLimit,
+  lambdaPayloadTooLargeResponse,
+  payloadTooLargeResponse,
+} from '../rpc.js';
+import { type ApiComputeType, rpcPathComputeType } from '../rpc-dispatch.js';
+
 import { redactToJson } from '../redact.js';
 import { isIpLiteral, isLoopbackHost, isWildcardHost } from '../common/loopback.js';
 import { buildAndSendEvent } from '../telemetry/client.js';
@@ -316,15 +324,17 @@ export function buildBlocksConfig(port: number, isSandbox: boolean, host = '127.
 
 /**
  * The runtime config the dev server answers at `${BLOCKS_SANDBOX_PREFIX}/config.json`:
- * {@link buildBlocksConfig}, except that a server bound to all interfaces (`0.0.0.0`, `::`)
- * serves the same-origin `apiUrl` `/cdk-blocks/api`. A browser can load the app at any of
- * the machine's addresses, and the absolute `http://localhost:<port>` would send it to
- * another origin, or to another machine. The `.cdk-blocks-sandbox/config.json` file keeps the
- * absolute URL: Node.js reads it, and a relative URL has no origin there.
+ * {@link buildBlocksConfig}, except that it serves the same-origin `apiUrl` `/cdk-blocks/api`
+ * for every bind. Only a browser fetches this config, and it reached the dev server at the
+ * origin it loaded the page from: `http://127.0.0.1:<port>`, `http://localhost:<port>`, or,
+ * for a server bound to all interfaces (`0.0.0.0`, `::`), any of the machine's addresses.
+ * The absolute `http://localhost:<port>` would send a page on any other of those origins
+ * to another origin, or to another machine. The `.cdk-blocks-sandbox/config.json` file and
+ * `BLOCKS_API_URL` keep the absolute URL: Node.js reads them, and a relative URL has no
+ * origin there.
  */
 export function buildServedBlocksConfig(port: number, isSandbox: boolean, host = '127.0.0.1'): BlocksRuntimeConfig {
-  const config = buildBlocksConfig(port, isSandbox, host);
-  return isWildcardHost(host) ? { ...config, apiUrl: BLOCKS_RPC_PREFIX } : config;
+  return { ...buildBlocksConfig(port, isSandbox, host), apiUrl: BLOCKS_RPC_PREFIX };
 }
 
 /**
@@ -688,6 +698,8 @@ export async function reclaimPort(port: number, deps: Partial<ReclaimPortDeps> =
   const foreignOf = (pids: number[]): PortHolder[] =>
     pids.filter((pid) => !owned(pid)).map((pid) => ({ pid, command: commandOf(pid) }));
   const pids = listPids(port);
+  // Its holder can exit between the probe and the listing.
+  if (pids.length === 0 && !(await probe(port))) return { wasOpen: false, reclaimed: true, pids: [], foreign: [] };
   const foreign = foreignOf(pids);
   if (pids.length === 0 || foreign.length > 0) return { wasOpen: true, reclaimed: false, pids: [], foreign };
 
@@ -1475,7 +1487,7 @@ export async function startDevServer(options: DevServerOptions) {
         res.end(JSON.stringify({ error: 'Bad Request' }));
         return;
       }
-      handleApiRequest(req, res, url, method, dispatch, bound);
+      handleApiRequest(req, res, url, method, dispatch, bound, (pathname) => rpcPathComputeType(backend, pathname));
       return;
     }
 
@@ -2360,6 +2372,7 @@ function handleApiRequest(
   method: string,
   dispatch: Dispatcher,
   bound: DevServerAddress,
+  rpcComputeType: (pathname: string) => ApiComputeType,
 ): void {
   const isRpc = method === 'POST' && isRpcPath(url.pathname);
   if (isRpc || matchRoute(method, url.pathname)) {
@@ -2378,6 +2391,17 @@ function handleApiRequest(
         await discardRemainingBody(req);
         if (!req.complete) res.setHeader('Connection', 'close');
         const envelope = payloadTooLargeResponse();
+        if (devRequestLogging().traffic) console.log('[rpc-out parse-error]', envelope);
+        writeResponse(res, { status: 200, headers: rpcResponseHeaders(corsHeaders), cookies: [], body: envelope }, undefined, corsHeaders);
+        return;
+      }
+      // A call a serverless compute would serve is also held to Lambda's invoke
+      // payload limit, lower than MAX_RPC_BODY_BYTES: deployed, the gateway
+      // never invokes the function with it (see exceedsLambdaInvokeLimit). A
+      // container namespace keeps MAX_RPC_BODY_BYTES. Checked before the
+      // content type, as the deployed function never sees the request at all.
+      if (isRpc && rpcComputeType(url.pathname) === 'serverless' && exceedsLambdaInvokeLimit(body, req.headers)) {
+        const envelope = lambdaPayloadTooLargeResponse();
         if (devRequestLogging().traffic) console.log('[rpc-out parse-error]', envelope);
         writeResponse(res, { status: 200, headers: rpcResponseHeaders(corsHeaders), cookies: [], body: envelope }, undefined, corsHeaders);
         return;

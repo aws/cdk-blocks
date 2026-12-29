@@ -49,6 +49,11 @@
  *
  * The router still sees `x-forwarded-proto: http` on the edge → router hop
  * when that hop is plain HTTP (the ALB sets the header from its listener).
+ * The server doesn't: every router behavior redirects HTTP to HTTPS, so
+ * Hosting sets it to `https`, and sets `X-Forwarded-For` to the viewer's
+ * address the edge function put in `x-blocks-viewer-ip` (never an entry the
+ * client sent), before the server sees the request (see
+ * `forwarded_headers.ts`).
  */
 import { Annotations, Duration } from 'aws-cdk-lib';
 import { AWS_DEFAULT_QUOTAS } from './quota_budget.js';
@@ -78,7 +83,8 @@ import { ASSET_BEHAVIOR_OPTIONS, assetsS3Origin, cf, inlineFunction, trimSlashes
 import { customErrorResponses, withServerErrorsNotCached } from './error_responses.js';
 import { type DoorInput, type DoorUpstream, defineFrontDoor, type FrontDoorResult } from './front_door.js';
 import { proxyRulesJs } from './proxy_rules.js';
-import { createSecurityHeadersPolicy } from './security_headers.js';
+import { VIEWER_IP_JS } from './forwarded_headers.js';
+import { defaultSecurityHeadersPolicy } from './security_headers.js';
 
 /** The edge's input: the {@link DoorInput} plus the router it fronts (`upstream`) and internal-only edge settings. */
 export type CloudFrontEdgeDoorInput = DoorInput & {
@@ -217,7 +223,10 @@ export const cloudFrontEdgeDoor = defineFrontDoor<CloudFrontEdgeDoorInput, Cloud
       enableAcceptEncodingGzip: true,
       enableAcceptEncodingBrotli: true,
     });
-    const securityHeaders = createSecurityHeadersPolicy(scope, 'CfOverAlbSecurityHeaders', {
+    // The CloudFront door's security headers: the AWS-managed policy (no CSP,
+    // and a header the server sets itself, such as `X-Frame-Options`, wins),
+    // or the custom policy when the edge has a `contentSecurityPolicy`.
+    const securityHeaders = defaultSecurityHeadersPolicy(scope, 'CfOverAlbSecurityHeaders', {
       contentSecurityPolicy: input.contentSecurityPolicy,
     });
     const { app, origins } = input;
@@ -419,7 +428,7 @@ type EdgeTarget = 's3' | 'router' | 'api' | 'routerAsset';
  * default behavior: the additional behaviors an edge can have (as the
  * CloudFront door counts them, see `quota_budget.ts`).
  */
-export const MAX_EDGE_BEHAVIORS = AWS_DEFAULT_QUOTAS.cacheBehaviors - 1;
+const MAX_EDGE_BEHAVIORS = AWS_DEFAULT_QUOTAS.cacheBehaviors - 1;
 
 /** The path-pattern characters CloudFront accepts (and at most 255 of them). */
 const CLOUDFRONT_PATH_PATTERN = /^[A-Za-z0-9_\-.*$/~"'@:+&]{1,255}$/;
@@ -537,12 +546,14 @@ const planEdgeBehaviors = (
 /**
  * The viewer-request function of the router behaviors (CloudFront Functions,
  * JS 2.0): the viewer's `Host` as `x-forwarded-host` (the origin request
- * carries the router's host).
+ * carries the router's host), and the viewer's address as
+ * `x-blocks-viewer-ip` (see `forwarded_headers.ts`).
  */
 const FORWARDED_HOST_CODE = `function handler(event) {
   var request = event.request;
   var host = request.headers.host && request.headers.host.value;
   if (host) { request.headers['x-forwarded-host'] = { value: host }; }
+  ${VIEWER_IP_JS}
   return request;
 }`;
 

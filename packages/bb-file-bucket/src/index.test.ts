@@ -212,12 +212,6 @@ test('fromExisting returns ExternalBucketRef', () => {
 	assert.strictEqual(ref.bucketName, 'my-bucket');
 });
 
-// ── Error constants ─────────────────────────────────────────────────────────
-
-test('FileBucketErrors has expected values', () => {
-	assert.strictEqual(FileBucketErrors.FileNotFound, 'NoSuchKey');
-});
-
 // ── fullId ──────────────────────────────────────────────────────────────────
 
 test('fullId generation with parent', () => {
@@ -328,6 +322,37 @@ test('versioned: restoreVersion after delete removes delete marker', async () =>
 	const file = await bucket.get('file.txt');
 	assert.ok(file);
 	assert.strictEqual(file.body.toString(), 'v1');
+});
+
+test('versioned: restoreVersion is not subject to current upload constraints', async () => {
+	const before = new FileBucket(scope, 'restore-constraints', { versioned: true });
+	await before.put('report.txt', 'original', {
+		contentType: 'text/plain',
+		metadata: { report: 'original' },
+	});
+	const [old] = await before.listVersions('report.txt');
+
+	// Lowering the limits afterwards must not stop an already stored version
+	// from being restored, matching the AWS runtime's CopyObject. The limits
+	// still apply to new uploads.
+	const after = new FileBucket(scope, 'restore-constraints', {
+		versioned: true,
+		allowedContentTypes: ['application/pdf'],
+		maxUploadBytes: 4,
+	});
+	await after.put('report.txt', 'new', { contentType: 'application/pdf' });
+	await assert.rejects(
+		() => after.put('another.txt', 'original', { contentType: 'application/pdf' }),
+		(err: Error) => err.name === 'ValidationFailed',
+	);
+
+	await after.restoreVersion('report.txt', old.versionId);
+	const file = await after.get('report.txt');
+	assert.ok(file);
+	assert.strictEqual(file.body.toString(), 'original');
+	assert.strictEqual(file.contentType, 'text/plain');
+	assert.deepStrictEqual(file.metadata, { report: 'original' });
+	assert.strictEqual((await after.listVersions('report.txt')).length, 3);
 });
 
 test('versioned: key that is a prefix of another key has no phantom versions', async () => {

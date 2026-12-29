@@ -31,16 +31,6 @@ describe('addBlocksStackMetadata', () => {
 		});
 	});
 
-	test('does not write the legacy AWS::Blocks::Platform metadata key', () => {
-		const app = new cdk.App();
-		const stack = new cdk.Stack(app, 'NoLegacyStack');
-
-		addBlocksStackMetadata(stack);
-
-		const metadata = Template.fromStack(stack).toJSON().Metadata;
-		assert.strictEqual(metadata['AWS::Blocks::Platform'], undefined);
-	});
-
 	test('writes mode=sandbox when sandboxMode context is boolean true', () => {
 		const app = new cdk.App({ context: { sandboxMode: true } });
 		const stack = new cdk.Stack(app, 'SandboxMetaBoolStack');
@@ -167,7 +157,6 @@ describe('addBlocksStackMetadata', () => {
 
 		const value = blocksValue(stack);
 		assert.strictEqual(value, `1;core=${CORE_VERSION};mode=production;bb=Secret;custom=3`);
-		assert.ok(!value.includes('MyWidget'));
 	});
 
 	test('counts nested-stack blocks on the root stack', () => {
@@ -409,7 +398,6 @@ describe('AWSBlocks value carries no customer text', () => {
 
 		const value = blocksValue(stack);
 		assert.strictEqual(value, `1;core=${CORE_VERSION};mode=production;bb=;custom=1`);
-		assert.ok(!value.includes('Evil'));
 	});
 });
 

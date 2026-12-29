@@ -5,6 +5,7 @@ import type { ScopeParent } from '@aws-cdk-blocks/core';
 import { BuildingBlockScope, DEFAULT_NODE_RUNTIME, isSandboxContext, synthGuard } from '@aws-cdk-blocks/core/cdk';
 import {
 	deployTimeLambdaCode,
+	keepProviderLogGroupsOwned,
 	markAddedChildrenBlocksOwned,
 	resolveDynamoDbProtection,
 	scopeProviderWaiterTrust,
@@ -177,7 +178,7 @@ export class KVStore<
 
 		// The key schema: the declared key fields, or the block's own `_bkv_pk`
 		// string attribute. A store fixes its key when it creates its table.
-		const model = resolveKeyModel(options);
+		const model = resolveKeyModel(options, this.fullId);
 		const keyAttribute = (name: string) => ({
 			name,
 			type: model.declared ? getDdbType(name) : AttributeType.STRING,
@@ -287,6 +288,12 @@ export class KVStore<
 	}
 	delete(..._args: unknown[]): never {
 		return synthGuard('KVStore', 'delete');
+	}
+	increment(..._args: unknown[]): never {
+		return synthGuard('KVStore', 'increment');
+	}
+	appendToList(..._args: unknown[]): never {
+		return synthGuard('KVStore', 'appendToList');
 	}
 	query(..._args: unknown[]): never {
 		return synthGuard('KVStore', 'query');
@@ -402,8 +409,16 @@ function getOrCreateGsiProvider(stack: cdk.Stack, logRetention: RetentionDays): 
 		isCompleteHandler: gsiIsCompleteLambda,
 		queryInterval: Duration.seconds(10),
 		totalTimeout: Duration.hours(2),
+		// The provider's own framework Lambdas (onEvent, isComplete, onTimeout):
+		// without a log group Lambda creates `/aws/lambda/<fn>` with no retention.
+		logGroup: new LogGroup(stack, 'BlocksGsiProviderLogs', {
+			retention: logRetention,
+			removalPolicy: cdk.RemovalPolicy.DESTROY,
+		}),
 	});
 	scopeProviderWaiterTrust(provider);
+	// Its roles may not recreate the owned log groups after `destroy()`.
+	keepProviderLogGroupsOwned(provider, gsiManagerLambda, gsiIsCompleteLambda);
 
 	const shared: SharedGsiProvider = {
 		serviceToken: provider.serviceToken,
