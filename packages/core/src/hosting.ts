@@ -13,8 +13,8 @@ import {
   type FrameworkAdapterFn,
   getAdapter,
   lambdaWebAdapterAvailableIn,
+  nitroServerHint,
   normalizeBasePath,
-  tanStackStartWithoutNitroHint,
   withBuildProfile,
   withComputeTarget,
 } from '@aws-cdk-blocks/hosting/adapters';
@@ -286,10 +286,11 @@ export interface HostingProps {
    *
    * Also `'nitro'` (or `'nuxt'`), `'astro'` and `'sveltekit'`. Auto-detection
    * reads the app's own `package.json`, first match wins: `next` → `'nextjs'`;
-   * `nuxt`, `nitropack`, `nitro`, `@solidjs/start`, `@analogjs/platform-server`
-   * or `@tanstack/start` → `'nitro'`; `astro` → `'astro'`; `@sveltejs/kit` →
-   * `'sveltekit'`; otherwise `'spa'`. A TanStack Start app is detected by its
-   * `nitro` dependency.
+   * `nuxt`, `nitropack`, `@solidjs/start`, `@analogjs/platform-server` or
+   * `@tanstack/start` → `'nitro'`; `astro` → `'astro'`; `@sveltejs/kit` →
+   * `'sveltekit'`; `nitro` (Nitro 3, which TanStack Start apps use) →
+   * `'nitro'`; otherwise `'spa'`. An app that has only `nitro` is `'spa'` when
+   * it sets `buildOutputDir`, or has a `dist/index.html` and no `.output`.
    */
   framework?: FrameworkType;
 
@@ -1421,7 +1422,7 @@ export class Hosting extends Construct {
     const doorSettings = resolveBlocksDoorSettings(props, cfOverRouter);
 
     // ── 1. Detect framework ──────────────────────────────────────
-    const framework = props.framework ?? detectFramework(root);
+    let framework = props.framework ?? detectFramework(root, { buildOutputDir: props.buildOutputDir });
 
     // Framework resolves here in the synth subprocess; hand it to the parent
     // orchestrator (which emits telemetry) through the sink file it named. Runs before
@@ -1439,7 +1440,7 @@ export class Hosting extends Construct {
     // makes a deploy reuse it (see common/frontend-build.ts). The adapter gets
     // the same decision through the build profile below.
     const reuseBuild = frontendBuildReuse(this.node.tryGetContext(REUSE_FRONTEND_BUILD_CONTEXT));
-    const expectedOutputDir = props.buildOutputDir
+    let expectedOutputDir = props.buildOutputDir
       ? resolve(root, props.buildOutputDir)
       : resolve(root, DEFAULT_BUILD_DIRS[framework] ?? 'dist');
     // A destroy reuses a build only when the adapter will too, so it checks the
@@ -1479,6 +1480,21 @@ export class Hosting extends Construct {
     // ── 3. Validate the build output dir ─────────────────────────
     const buildOutputDir = props.buildOutputDir;
 
+    // An app can declare `nitro` and still build a static site into the default
+    // dir. Only the output tells, so this waits for `buildCommand`. A custom
+    // adapter needs no index.html there.
+    const spaOutputDir = resolve(root, DEFAULT_BUILD_DIRS.spa);
+    if (
+      props.framework === undefined &&
+      framework === 'nitro' &&
+      !existsSync(expectedOutputDir) &&
+      existsSync(props.customAdapter ? spaOutputDir : join(spaOutputDir, 'index.html')) &&
+      detectFramework(root, { buildOutputDir: spaOutputDir }) === 'spa'
+    ) {
+      framework = 'spa';
+      expectedOutputDir = spaOutputDir;
+    }
+
     // A built-in adapter that builds the app runs even when its output isn't
     // there yet; under BLOCKS_SKIP_FRONTEND_BUILD=1 it doesn't build, so the
     // output has to be there.
@@ -1488,16 +1504,14 @@ export class Hosting extends Construct {
       reuseBuild !== 'required' &&
       SELF_BUILDING_FRAMEWORKS.has(framework);
     if (!adapterBuilds && !existsSync(expectedOutputDir)) {
-      const startHint =
-        !props.customAdapter && (framework === 'spa' || framework === 'static')
-          ? tanStackStartWithoutNitroHint(root)
-          : undefined;
+      const serverHint =
+        !props.customAdapter && (framework === 'spa' || framework === 'static') ? nitroServerHint(root) : undefined;
       throw new Error(
         `Build output directory not found: ${expectedOutputDir}\n` +
           (reuseBuild === 'required'
             ? `${SKIP_FRONTEND_BUILD_ENV} is set, so the frontend build is skipped: build the frontend first or unset it.`
             : `Provide a buildCommand or ensure the directory exists before synthesis.`) +
-          (startHint ? `\n${startHint}` : ''),
+          (serverHint ? `\n${serverHint}` : ''),
       );
     }
 

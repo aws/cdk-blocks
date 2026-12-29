@@ -34,22 +34,27 @@ export const readProjectDeps = (projectDir: string): Record<string, string> => {
 };
 
 /**
- * How to deploy a TanStack Start app that has no `nitro` dependency, or
- * `undefined` for any other app. For the errors about a missing static build:
- * TanStack Start alone isn't detected as a Nitro app, because its SPA mode
- * builds a static site.
+ * How to deploy the server of an app that declares `nitro` or TanStack Start,
+ * or `undefined` for any other app. For the errors about a missing static
+ * build: such an app can also build a static site, so it is treated as `spa`
+ * when it sets `buildOutputDir`, or has TanStack Start without `nitro`.
  * @param projectDir - absolute path to the project root
  */
-export const tanStackStartWithoutNitroHint = (projectDir: string): string | undefined => {
+export const nitroServerHint = (projectDir: string): string | undefined => {
 	const deps = readProjectDeps(projectDir);
-	if ('nitro' in deps) return undefined;
+	if ('nitro' in deps) {
+		return (
+			"This app depends on `nitro`. To deploy its server, set `framework: 'nitro'` and remove `buildCommand` and " +
+			'`buildOutputDir`. To deploy a static build, set `buildOutputDir` to the directory that has its index.html.'
+		);
+	}
 	const start = ['@tanstack/react-start', '@tanstack/solid-start', '@tanstack/vue-start'].find(
 		(name) => name in deps,
 	);
 	if (!start) return undefined;
 	return (
 		`This app uses ${start}, whose server Hosting deploys through Nitro. Install \`nitro\`, add the Nitro plugin ` +
-		"(`nitro()` from `nitro/vite`) to the Vite config, set `framework: 'nitro'` and leave out `buildCommand` and " +
+		"(`nitro()` from `nitro/vite`) to the Vite config, set `framework: 'nitro'` and remove `buildCommand` and " +
 		'`buildOutputDir`. For a TanStack Start SPA-mode build, set `buildOutputDir` to the directory that has its index.html.'
 	);
 };

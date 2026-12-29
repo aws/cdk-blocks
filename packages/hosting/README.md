@@ -1575,8 +1575,9 @@ the build prints a warning naming it. Use `swr: <seconds>` instead.
 An app that uses Nitro 3 without Nuxt (the `nitro` package, as TanStack Start
 does) gets no S3 cache from `Hosting`: each server instance keeps what `swr`
 and `cache` rules cache in its own memory. The build prints a warning naming
-those routes. To share the cache between instances, set Nitro's
-`cache.driver: 'kv'` with a storage they can all reach.
+those routes. To share the cache between instances, set `cache.driver: 'kv'`,
+in a Nitro version that has it, with a storage they can all reach. The warning
+can still appear then: a minified build hides the driver.
 
 Synth checks only `ssrDefaultTtl`. It does not see routes the origin makes
 cacheable (`s-maxage`, Next.js `revalidate`, Nuxt `routeRules`, Astro SSR).

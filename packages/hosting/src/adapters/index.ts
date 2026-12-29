@@ -41,7 +41,7 @@ export { normalizeBasePath } from './shared/basepath.js';
 // Re-exported so core `Hosting` runs its `buildCommand` with the same
 // environment the adapters give the app's own build.
 export { appBuildEnv } from './shared/app_build_env.js';
-export { readProjectDeps, tanStackStartWithoutNitroHint } from './shared/project_deps.js';
+export { nitroServerHint, readProjectDeps } from './shared/project_deps.js';
 
 /**
  * A framework adapter function that produces a DeployManifest from a project.
@@ -145,11 +145,11 @@ export const readProjectDepsStrict = (
 /**
  * Frameworks built on Nitro (covers Nuxt, SolidStart, Analog,
  * TanStack Start, and standalone Nitro projects with one adapter).
+ * Nitro 3's own package, `nitro`, is checked apart (see {@link detectFramework}).
  */
 const NITRO_PACKAGES = [
   'nuxt',
   'nitropack',
-  'nitro',
   '@solidjs/start',
   '@analogjs/platform-server',
   '@tanstack/start',
@@ -164,10 +164,15 @@ const NITRO_PACKAGES = [
  * transitive and peer dependencies installed by other packages — leading
  * to false positives (e.g. a Vite SPA being detected as Next.js because
  * another package declares `next` as a peer dep).
+ *
+ * A `nitro` dependency (Nitro 3) counts only when no other framework is
+ * declared and no `buildOutputDir` is set: the Nitro adapter doesn't deploy
+ * from that dir, so an app that sets it deploys a static site.
  * @param projectDir - absolute path to the project root
+ * @param options - `buildOutputDir`: the build output directory the app sets, if any
  * @returns the detected framework type
  */
-export const detectFramework = (projectDir: string): string => {
+export const detectFramework = (projectDir: string, options: { buildOutputDir?: string } = {}): string => {
   const deps = readProjectDeps(projectDir);
 
   if ('next' in deps) {
@@ -193,6 +198,10 @@ export const detectFramework = (projectDir: string): string => {
   // plain Svelte + Vite SPA, so we key on `@sveltejs/kit` specifically.
   if ('@sveltejs/kit' in deps) {
     return 'sveltekit';
+  }
+
+  if ('nitro' in deps && !options.buildOutputDir) {
+    return 'nitro';
   }
 
   return 'spa';

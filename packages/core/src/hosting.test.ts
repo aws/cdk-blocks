@@ -425,6 +425,40 @@ describe('Hosting', () => {
       );
     });
 
+    const synthNitroApp = (id: string, props: Partial<ConstructorParameters<typeof Hosting>[2]>) => {
+      const stack = new Stack(new App(), id);
+      return new Hosting(stack, 'Hosting', { root: tmpDir, api: MOCK_API, ...props });
+    };
+
+    it('deploys the static site of an app that declares nitro and sets buildOutputDir', () => {
+      writeProject('nitro', { '.output/public/index.html': '<html></html>', '.output/server/index.mjs': '' });
+      assert.doesNotThrow(() => synthNitroApp('NitroStaticOutput', { buildOutputDir: '.output/public' }));
+    });
+
+    it('deploys dist/ of an app that declares nitro but builds without it', () => {
+      writeProject('nitro', { 'dist/index.html': '<html></html>' });
+      assert.doesNotThrow(() => synthNitroApp('NitroUnusedPrebuilt', {}));
+      fs.rmSync(path.join(tmpDir, 'dist'), { recursive: true });
+      assert.doesNotThrow(() =>
+        synthNitroApp('NitroUnusedBuildCommand', {
+          buildCommand: `node -e "fs.mkdirSync('dist');fs.writeFileSync('dist/index.html','x')"`,
+        }),
+      );
+    });
+
+    it('runs the nitro adapter when dist/ has no index.html', () => {
+      writeProject('nitro', { 'dist/client/app.js': '' });
+      assert.throws(() => synthNitroApp('NitroServer', {}), { name: 'NitroBuildError' });
+    });
+
+    it('tells an app that depends on nitro to remove old static build settings', () => {
+      writeProject('nitro');
+      assert.throws(
+        () => synthNitroApp('NitroOldDist', { buildCommand: 'node -e ""', buildOutputDir: 'dist' }),
+        /Build output directory not found[\s\S]*framework: 'nitro'` and remove `buildCommand` and `buildOutputDir`/,
+      );
+    });
+
     it('still requires the build output of a self-building framework with a customAdapter', () => {
       writeProject('astro');
       const stack = new Stack(new App(), 'NoBuildOutput-astro-customAdapter');

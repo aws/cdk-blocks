@@ -1028,6 +1028,8 @@ void describe('nitroAdapter — cache plugin per Nitro version', () => {
     writeApp(NITRO_3);
     nitroAdapter({ projectDir: tmpDir });
     assert.match(stderr, /no shared server cache for Nitro 3: \/blog\/\*\*\. /);
+    // Minifying hides the kv driver, so the claim has to be conditional.
+    assert.match(stderr, /Unless the app sets Nitro's `cache\.driver: 'kv'`[^.]*each server instance caches them in its own memory/);
   });
 
   void it('does not warn without cache rules, with the kv cache driver, or on Nitro 2', () => {

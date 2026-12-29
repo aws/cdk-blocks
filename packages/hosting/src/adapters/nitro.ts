@@ -313,9 +313,10 @@ const warnIgnoredIsrRules = (routeRules: Record<string, NitroRouteRule>): void =
 
 /**
  * Whether the app builds with Nitro 3 (the `nitro` package) directly, not
- * through Nuxt. Such a build has no `#imports` module, which the cache plugin
- * imports. Nuxt provides `#imports` on every Nitro version, and Nitro 2
- * (`nitropack`) has it built in.
+ * through Nuxt. Such a build has no `#imports` module, from which the cache
+ * plugin imports `defineNitroPlugin` and `useStorage`. Nitro 2 (`nitropack`)
+ * and Nuxt 4 provide both, Nuxt 4 also on its Nitro 3 server. The `#imports`
+ * of the Nuxt 5 alpha has neither, so the plugin breaks its build.
  *
  * What the app declares decides, because either package can also be installed
  * as another package's dependency. An app that declares both counts as Nitro 3:
@@ -346,10 +347,11 @@ const NITRO3_CACHE_RULE_RE =
 
 /**
  * Warn when a Nitro 3 build has `swr` or `cache` route rules, which it caches
- * in the memory of each server instance: the S3 cache plugin isn't installed
- * (see {@link usesNitro3WithoutNuxt}). `.output/nitro.json` doesn't list the
- * rules, so they are read from the server code. Silent when the app chose
- * Nitro's `kv` cache driver, whose storage can be shared.
+ * in the memory of each server instance by default: the S3 cache plugin isn't
+ * installed (see {@link usesNitro3WithoutNuxt}). `.output/nitro.json` doesn't
+ * list the rules, so they are read from the server code. Silent when that code
+ * shows Nitro's `kv` cache driver. Minifying hides the driver, so the text has
+ * to hold for an app that uses it too.
  */
 const warnNitro3CacheNotShared = (serverDir: string): void => {
   const routes = new Set<string>();
@@ -361,8 +363,8 @@ const warnNitro3CacheNotShared = (serverDir: string): void => {
   if (routes.size === 0) return;
   process.stderr.write(
     `⚠️  These routes have an \`swr\` or \`cache\` rule, but Hosting has no shared server cache for Nitro 3: ${[...routes].join(', ')}. ` +
-      'Each server instance caches them in its own memory, so a new instance renders them again. ' +
-      "To share the cache, set Nitro's `cache.driver: 'kv'` with a storage that all instances can reach.\n",
+      "Unless the app sets Nitro's `cache.driver: 'kv'` with a storage that all instances can reach, " +
+      'each server instance caches them in its own memory, and a new instance renders them again.\n',
   );
 };
 
