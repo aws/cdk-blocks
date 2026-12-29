@@ -373,6 +373,64 @@ describe('file-server: Content-Disposition', () => {
 	});
 });
 
+// ── Cache-Control ───────────────────────────────────────────────────────────
+
+describe('file-server: Cache-Control', () => {
+	test('GET serves the Cache-Control stored by put()', async () => {
+		const bucket = new FileBucket(scope, 'fs-cc');
+		await bucket.put('a.txt', '0123456789', { contentType: 'text/plain', cacheControl: 'max-age=60' });
+		const url = (await bucket.getUrl('a.txt')).replace(/localhost:\d+/, `localhost:${port}`);
+		const res = await fetch(url);
+		assert.strictEqual(res.status, 200);
+		assert.strictEqual(res.headers.get('cache-control'), 'max-age=60');
+		assert.strictEqual(await res.text(), '0123456789');
+	});
+
+	test('GET sends no Cache-Control for an object stored without one', async () => {
+		const bucket = new FileBucket(scope, 'fs-cc-none');
+		await bucket.put('a.txt', 'x', { contentType: 'text/plain' });
+		const url = (await bucket.getUrl('a.txt')).replace(/localhost:\d+/, `localhost:${port}`);
+		const res = await fetch(url);
+		assert.strictEqual(res.status, 200);
+		assert.strictEqual(res.headers.get('cache-control'), null);
+		await res.arrayBuffer();
+	});
+
+	test('GET serves an object whose stored Cache-Control is not a valid header value', async () => {
+		const bucket = new FileBucket(scope, 'fs-cc-invalid');
+		await bucket.put('a.txt', 'x', { contentType: 'text/plain', cacheControl: 'max-age=60\nno-store' });
+		const url = (await bucket.getUrl('a.txt')).replace(/localhost:\d+/, `localhost:${port}`);
+		const res = await fetch(url);
+		assert.strictEqual(res.status, 200);
+		assert.strictEqual(res.headers.get('content-type'), 'text/plain');
+		assert.strictEqual(res.headers.get('cache-control'), null);
+		assert.strictEqual(await res.text(), 'x');
+	});
+
+	test("GET on a versionId serves that version's Cache-Control", async () => {
+		const bucket = new FileBucket(scope, 'fs-cc-ver', { versioned: true });
+		await bucket.put('doc.txt', 'v1', { contentType: 'text/plain', cacheControl: 'max-age=60' });
+		await bucket.put('doc.txt', 'v2', { contentType: 'text/plain', cacheControl: 'no-store' });
+
+		const versions = await bucket.listVersions('doc.txt');
+		const oldVersion = versions[versions.length - 1];
+
+		const oldUrl = (await bucket.getUrl('doc.txt', { versionId: oldVersion.versionId })).replace(
+			/localhost:\d+/,
+			`localhost:${port}`,
+		);
+		const oldRes = await fetch(oldUrl);
+		assert.strictEqual(oldRes.status, 200);
+		assert.strictEqual(await oldRes.text(), 'v1');
+		assert.strictEqual(oldRes.headers.get('cache-control'), 'max-age=60');
+
+		const curUrl = (await bucket.getUrl('doc.txt')).replace(/localhost:\d+/, `localhost:${port}`);
+		const curRes = await fetch(curUrl);
+		assert.strictEqual(await curRes.text(), 'v2');
+		assert.strictEqual(curRes.headers.get('cache-control'), 'no-store');
+	});
+});
+
 // ── Path encoding/decoding ──────────────────────────────────────────────────
 
 describe('file-server: URL-encoded paths', () => {

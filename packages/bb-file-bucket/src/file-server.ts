@@ -13,7 +13,7 @@
  * there is no direct-write fallback.
  */
 
-import type { Server, IncomingMessage, ServerResponse } from 'node:http';
+import { validateHeaderValue, type Server, type IncomingMessage, type ServerResponse } from 'node:http';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isBlocksError } from '@aws-cdk-blocks/core';
@@ -141,10 +141,18 @@ export function attach(httpServer: Server) {
 			}
 
 			let contentType = 'application/octet-stream';
+			// S3 stores Cache-Control as system metadata and returns it on GET;
+			// serve the value put() recorded in the same sidecar.
+			let cacheControl: string | undefined;
 			if (existsSync(metaFilePath)) {
 				try {
 					const meta = JSON.parse(readFileSync(metaFilePath, 'utf8'));
 					contentType = meta.contentType ?? contentType;
+					if (typeof meta.cacheControl === 'string' && meta.cacheControl !== '') {
+						// Throws for a value that can't be a header, which is then left out.
+						validateHeaderValue('Cache-Control', meta.cacheControl);
+						cacheControl = meta.cacheControl;
+					}
 				} catch {}
 			}
 
@@ -171,6 +179,7 @@ export function attach(httpServer: Server) {
 				'Content-Length': body.length.toString(),
 				'X-Content-Type-Options': 'nosniff',
 				'Content-Disposition': valid.contentDisposition ?? 'attachment',
+				...(cacheControl !== undefined ? { 'Cache-Control': cacheControl } : {}),
 			});
 			res.end(body);
 		} else if (req.method === 'PUT') {
