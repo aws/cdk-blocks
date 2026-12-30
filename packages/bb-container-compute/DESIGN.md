@@ -97,7 +97,10 @@ with readiness on port **8081** (503 while draining).
   namespaces** on port 10000. Each namespace gets an exact-path rule
   (`/cdk-blocks/api/{name}` → its compute's target group); any other path gets a
   404 from the load balancer. The gateway's VPC link integration targets the
-  load balancer's ARN on that port.
+  load balancer's ARN on that port. Core builds the load balancer, its listener
+  and the rules (`getOrCreateApiLoadBalancer` and `addApiRoute` in
+  `@aws-cdk-blocks/core/cdk/internal`), one load balancer per compute kind, and
+  this compute asks for the one with the `BlocksApiLoadBalancer` ID.
   - A rule belongs to the shared listener and is named after its path, so moving
     a namespace to another container compute updates its target in place.
   - Its priority is derived from the path, so it is stable across deploys
