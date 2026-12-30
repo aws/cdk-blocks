@@ -121,24 +121,26 @@ const ASTRO_NODE_CONFIG_MODULE_ID = '\0virtual:astro-node:config';
 const ASTROJS_NODE_MAJOR: Record<number, number | undefined> = { 4: 8, 5: 9, 6: 10, 7: 11 };
 
 /**
- * Astro 7 versions without `app.getLogger`, which `@astrojs/node` calls from
- * 11.1.3 on, although its peer range accepts Astro 7.2.1: the build passes and
- * the server crashes at start. 11.1.2 runs there but has GHSA-qh8j-hqjv-7m4x.
+ * Astro versions (`below`, per major) on which every `@astrojs/node` release
+ * that runs lacks security fixes, although an Astro update within the major
+ * brings a release that has them. `update` raises both minimums, because pnpm
+ * keeps an installed version that a wider range accepts.
+ *
+ * The peer ranges don't show it for Astro 6 and 7: from 10.0.3 on
+ * `@astrojs/node` can't build below Astro 6.0.7, and from 11.1.3 on its server
+ * crashes at start below Astro 7.2.3, which added `app.getLogger`.
  */
-const UNSUPPORTED_ASTRO_7 = '>=7.0.0-0 <7.2.3';
+const ASTRO_WITHOUT_FIXES: Record<number, { below: string; update: string } | undefined> = {
+  5: { below: '5.17.3', update: 'astro@^5.17.3 @astrojs/node@^9.5.4' },
+  6: { below: '6.0.7', update: 'astro@^6.4.0 @astrojs/node@^10.1.4' },
+  7: { below: '7.2.3', update: 'astro@^7.5.0 @astrojs/node@^11.2.0' },
+};
 
-/** For later Astro 7 versions when the lookup fails: its peer range accepts them. */
-const ASTROJS_NODE_11_FALLBACK = '11.1.15';
+/** Their peer range accepts Astro 6.3, but they can't build below Astro 6.4.0. */
+const ASTROJS_NODE_NEEDS_ASTRO_6_4 = '>=10.1.2 <11';
 
-/** Raises both minimums: pnpm keeps an installed version that `^7` accepts. */
-const ASTRO_7_UPDATE = 'astro@^7.5.0 @astrojs/node@^11.2.0';
-
-/**
- * Its peer range accepts Astro 5.7.0 and later, but its server calls
- * `app.getAllowedDomains`, which Astro has only from 5.14.3, so every
- * request fails there.
- */
-const BROKEN_ASTROJS_NODE = '9.4.5';
+/** Releases covered by GHSA-r3h5-4585-7x3w; GHSA-qh8j-hqjv-7m4x covers 11.1.2 and older. */
+const ASTROJS_NODE_WITH_ADVISORY = '<=11.1.11';
 
 /**
  * `sharp` version installed into the SSR bundle for Astro's default image
@@ -281,6 +283,9 @@ export const astroAdapter = (options: AstroAdapterOptions): DeployManifest => {
     }
   } else {
     ensureSsrBuildOutput(clientDir, serverDir, serverEntry, output);
+    if (!skipBuild && (userNodeAdapter || config.adapter === undefined)) {
+      assertAstroNodeStarts(projectDir, astroVersion);
+    }
     if (userNodeAdapter && (builtNodeMode ?? readAstroNodeEntryMode(serverEntry)) === 'middleware') {
       throw nodeMiddlewareModeError();
     }
@@ -685,23 +690,30 @@ const installCommandText = ({ command, args }: PackageManagerInstall): string =>
 const acceptsAstro = (peerRange: string, astroVersion: string): boolean =>
   semver.satisfies(astroVersion, peerRange, { includePrerelease: true });
 
-/** What to do when {@link astroNodeSpec} finds no release for the installed Astro. */
-const noAstroNodeRelease = (projectDir: string, astroVersion: string): { reason: string; command: string } => {
-  const unsupported = acceptsAstro(UNSUPPORTED_ASTRO_7, astroVersion);
-  return {
-    reason: unsupported
-      ? `No @astrojs/node release with the current security fixes runs on the installed Astro ${astroVersion}`
-      : `No @astrojs/node release accepts the installed Astro ${astroVersion}`,
-    command: installCommandText(
-      detectPackageManagerInstallCommand(projectDir, unsupported ? ASTRO_7_UPDATE : 'astro@latest'),
-    ),
-  };
+const lacksFixes = (astroVersion: string): boolean => {
+  const entry = ASTRO_WITHOUT_FIXES[semver.major(astroVersion)];
+  return entry !== undefined && semver.lt(astroVersion, entry.below);
 };
 
+/** The command that updates Astro and `@astrojs/node` within the installed Astro major, if one is known. */
+const astroUpdateCommand = (projectDir: string, astroVersion: string): string =>
+  installCommandText(
+    detectPackageManagerInstallCommand(
+      projectDir,
+      ASTRO_WITHOUT_FIXES[semver.major(astroVersion)]?.update ?? 'astro@latest @astrojs/node@latest',
+    ),
+  );
+
+/** Why Hosting installs no `@astrojs/node` for the installed Astro. */
+const noAstroNodeReason = (astroVersion: string): string =>
+  lacksFixes(astroVersion)
+    ? `The @astrojs/node releases that support the installed Astro ${astroVersion} lack security fixes ` +
+      `that a newer Astro ${semver.major(astroVersion)} brings`
+    : `No @astrojs/node release accepts the installed Astro ${astroVersion}`;
+
 /**
- * Package spec of the newest `@astrojs/node` whose `astro` peer range
- * contains the installed Astro, except {@link BROKEN_ASTROJS_NODE}, or
- * `undefined` when no release accepts it or Astro is {@link UNSUPPORTED_ASTRO_7}.
+ * Package spec of the newest `@astrojs/node` that runs on the installed Astro,
+ * or `undefined` when there is none or it {@link lacksFixes}.
  *
  * The Astro major alone doesn't decide it: a minor or patch release of
  * `@astrojs/node` can raise its minimum Astro version. `npm view` reads the
@@ -710,12 +722,11 @@ const noAstroNodeRelease = (projectDir: string, astroVersion: string): { reason:
 const astroNodeSpec = (projectDir: string, astroVersion: string): string | undefined => {
   const major = ASTROJS_NODE_MAJOR[semver.major(astroVersion)];
   const majorSpec = `@astrojs/node@${major ? `^${major}` : 'latest'}`;
-  // Only npm refuses a peer mismatch, and the newest 9.x runs on Astro 5.7 and
-  // later, also outside its peer range. The lookup would pick an older 9.x for
-  // an older Astro 5, without the security fixes of 9.5.4.
-  if (major === 9 && detectPackageManagerInstallCommand(projectDir, majorSpec).command !== 'npm') return majorSpec;
+  // The newest 9.x runs on Astro 5.7 and later, also outside its peer range.
+  // npm updates Astro when package.json allows it, and refuses otherwise.
+  if (major === 9) return majorSpec;
 
-  if (acceptsAstro(UNSUPPORTED_ASTRO_7, astroVersion)) return undefined;
+  if (lacksFixes(astroVersion)) return undefined;
 
   let releases: { version: string; astroRange: string }[];
   try {
@@ -732,20 +743,26 @@ const astroNodeSpec = (projectDir: string, astroVersion: string): string | undef
     );
     if (releases.length === 0) throw new Error('the registry returned no peer dependency ranges');
   } catch (error) {
-    const fallback = major === 11 ? `@astrojs/node@${ASTROJS_NODE_11_FALLBACK}` : majorSpec;
+    // Where the newest release of the major doesn't run on every Astro of its major.
+    const fallback =
+      major === 11 ? '@astrojs/node@11.1.15'
+      : major === 10 && semver.lt(astroVersion, '6.3.0') ? '@astrojs/node@10.0.6'
+      : major === 10 && semver.lt(astroVersion, '6.4.0') ? '@astrojs/node@10.1.1'
+      : majorSpec;
     process.stderr.write(
       `⚠️  Could not look up which @astrojs/node releases accept Astro ${astroVersion} ` +
-        `(${(error as Error).message}); using ${fallback}.` +
-        (major === 11 ? ` This is an older release. To get the newest one, run ` +
-            `\`${installCommandText(detectPackageManagerInstallCommand(projectDir, ASTRO_7_UPDATE))}\`.` : '') +
-        '\n',
+        `(${(error as Error).message}); using ${fallback}.\n`,
     );
     return fallback;
   }
   const versions = releases.map(({ version }) => version);
   const newest = semver.maxSatisfying(
     releases
-      .filter(({ version, astroRange }) => version !== BROKEN_ASTROJS_NODE && acceptsAstro(astroRange, astroVersion))
+      .filter(
+        ({ version, astroRange }) =>
+          acceptsAstro(astroRange, astroVersion) &&
+          !(semver.lt(astroVersion, '6.4.0') && semver.satisfies(version, ASTROJS_NODE_NEEDS_ASTRO_6_4)),
+      )
       .map(({ version }) => version),
     '*',
   );
@@ -767,18 +784,44 @@ const astroNodeMismatch = (projectDir: string, astroVersion: string): string | u
   const astroRange = node?.packageJson.peerDependencies?.astro;
   if (!node?.version || !astroRange || acceptsAstro(astroRange, astroVersion)) return undefined;
   if (semver.major(node.version) === ASTROJS_NODE_MAJOR[semver.major(astroVersion)]) return undefined;
-  const spec = astroNodeSpec(projectDir, astroVersion);
-  let fix: string;
-  if (spec) {
-    fix = `Run \`${installCommandText(detectPackageManagerInstallCommand(projectDir, spec))}\`.`;
-  } else {
-    const { reason, command } = noAstroNodeRelease(projectDir, astroVersion);
-    fix = `${reason}. Run \`${command}\` to install a newer Astro.`;
-  }
+  const spec = lacksFixes(astroVersion) ? undefined : astroNodeSpec(projectDir, astroVersion);
+  const fix = spec
+    ? `Run \`${installCommandText(detectPackageManagerInstallCommand(projectDir, spec))}\`.`
+    : `${noAstroNodeReason(astroVersion)}. Run \`${astroUpdateCommand(projectDir, astroVersion)}\`.`;
   return (
     `The installed @astrojs/node ${node.version} accepts Astro ${astroRange}, but Astro ${astroVersion} is ` +
     `installed. The build can fail, or the server can fail at start. ${fix}`
   );
+};
+
+/** The build passes with this pair, and the server crashes before it listens. */
+const assertAstroNodeStarts = (projectDir: string, astroVersion: string): void => {
+  const node = getProjectPackageInfo('@astrojs/node', projectDir)?.version;
+  if (!node || semver.major(astroVersion) !== 7 || !lacksFixes(astroVersion) || semver.lt(node, '11.1.3')) return;
+  throw new HostingError('AstroNodeVersionError', {
+    message: `The server can't start: @astrojs/node ${node} needs Astro 7.2.3 or later, but Astro ${astroVersion} is installed.`,
+    resolution: `Run \`${astroUpdateCommand(projectDir, astroVersion)}\` and re-run.`,
+  });
+};
+
+/** Warns when the release that was just installed is not the newest one, or an advisory covers it. */
+const warnAboutInstalledAstroNode = (projectDir: string, astroVersion: string, spec: string): void => {
+  const node = getProjectPackageInfo('@astrojs/node', projectDir)?.version;
+  if (!node) return;
+  if (semver.satisfies(node, ASTROJS_NODE_WITH_ADVISORY)) {
+    const command = installCommandText(
+      detectPackageManagerInstallCommand(projectDir, 'astro@latest @astrojs/node@latest'),
+    );
+    process.stderr.write(
+      `⚠️  Published security advisories cover @astrojs/node ${node}, and no release for Astro ` +
+        `${semver.major(astroVersion)} fixes them all. To get one that does, follow Astro's upgrade guide and run \`${command}\`.\n`,
+    );
+  } else if (/@\d/.test(spec)) {
+    process.stderr.write(
+      `⚠️  @astrojs/node ${node} is not the newest release, which needs a newer Astro than ${astroVersion}. ` +
+        `To get it, run \`${astroUpdateCommand(projectDir, astroVersion)}\`.\n`,
+    );
+  }
 };
 
 const installAstroJsNode = (projectDir: string, astroVersion: string): void => {
@@ -803,10 +846,9 @@ const installAstroJsNode = (projectDir: string, astroVersion: string): void => {
   // reproducibility.
   const spec = astroNodeSpec(projectDir, astroVersion);
   if (!spec) {
-    const { reason, command } = noAstroNodeRelease(projectDir, astroVersion);
     throw new HostingError('AstroBridgeInstallError', {
-      message: `${reason}, and the Astro SSR bridge needs one.`,
-      resolution: `Install an Astro version that @astrojs/node supports, for example with \`${command}\`, and re-run.`,
+      message: `${noAstroNodeReason(astroVersion)}, so Hosting did not install one for the Astro SSR bridge.`,
+      resolution: `Run \`${astroUpdateCommand(projectDir, astroVersion)}\` and re-run.`,
     });
   }
   const install = detectPackageManagerInstallCommand(projectDir, spec);
@@ -827,12 +869,17 @@ const installAstroJsNode = (projectDir: string, astroVersion: string): void => {
           'Failed to install @astrojs/node — required for the Astro SSR bridge.',
         resolution:
           `Run \`${installCommandText(install)}\` in your project to see why, then re-run. ` +
-          'If it reports a peer dependency conflict, install a release that accepts ' +
-          `Astro ${astroVersion}: \`npm view "@astrojs/node@>=7" version peerDependencies.astro\` lists them.`,
+          'If it reports a peer dependency conflict, ' +
+          (lacksFixes(astroVersion)
+            ? `update Astro with \`${astroUpdateCommand(projectDir, astroVersion)}\`. ` +
+              `${noAstroNodeReason(astroVersion)}, so Hosting does not install one of those.`
+            : `install a release that accepts Astro ${astroVersion}: ` +
+              '`npm view "@astrojs/node@>=7" version peerDependencies.astro` lists them.'),
       },
       error as Error,
     );
   }
+  warnAboutInstalledAstroNode(projectDir, astroVersion, spec);
 };
 
 /**

@@ -1009,18 +1009,30 @@ the app's dependencies into the server output. What it does depends on the
 - **No `adapter`**, with `output: 'server'`: the build installs an
   `@astrojs/node` release that fits your installed Astro version, saves it to
   your `package.json`, and builds with it in `standalone` mode. Commit that
-  change and the lockfile. An older Astro can get an older `@astrojs/node`, and
-  some older versions fail to build or to serve, so use the newest release of
-  your Astro major. On Astro 7.0.0 to 7.2.2, synth fails with
-  `AstroBridgeInstallError` before anything is installed, because no
-  `@astrojs/node` release with the current security fixes runs there. The error
-  gives the command that updates both packages. If the registry lookup for the
-  release fails, a later Astro 7 gets 11.1.15, and the build prints a warning
-  with the command that updates to the newest release. If the install fails,
-  synth also fails with `AstroBridgeInstallError`. An `@astrojs/node` that is already installed is
-  kept. If it is made for another Astro major, for example after an Astro
-  upgrade, the build prints a warning with the command that installs a matching
-  release.
+  change and the lockfile. In a pnpm workspace whose lockfile is not in the
+  app's directory, the build installs with npm, and the next
+  `pnpm install --frozen-lockfile` fails. There, add an `@astrojs/node` release
+  that fits your Astro to the app with `pnpm add` before the first deploy.
+
+  Use the newest release of your Astro major, and update `@astrojs/node`
+  together with Astro: some older versions fail to build. Synth stops with
+  `AstroBridgeInstallError` and the command that updates both packages when the
+  `@astrojs/node` releases that support your Astro lack security fixes that a
+  newer version of the same Astro major brings: on Astro 6.0.0 to 6.0.6, on
+  Astro 7.0.0 to 7.2.2, and on Astro 5 before 5.17.3 when the package manager
+  refuses `@astrojs/node` 9.5.4 or later. In other cases the build installs the
+  newest release that runs, and prints a warning with an update command when it
+  isn't the newest one or a security advisory covers it. That is always so on
+  Astro 4, 5 and 6, which have no `@astrojs/node` release without a known
+  advisory. If the registry lookup fails, the build prints a warning and can
+  install an older release.
+
+  An `@astrojs/node` that is already installed is kept. If it is made for
+  another Astro major, for example after an Astro upgrade, the build prints a
+  warning with the command that installs a matching release. With
+  `@astrojs/node` 11.1.3 or later on Astro 7.0.0 to 7.2.2, whether Hosting or
+  you configured it, synth fails with `AstroNodeVersionError`, because that
+  server crashes at start.
 - **`adapter: node({ mode: 'standalone' })`**: your adapter and the rest of
   your config are used as written, and the build also sets Vite's
   `ssr.noExternal: true`. This applies to the build that `Hosting` runs only,
