@@ -41,7 +41,7 @@ const agent = new Agent(scope, id, config)
 
 | Method | Returns | Description |
 |--------|---------|-------------|
-| `stream(message, options?)` | `Promise<AgentStreamResult>` | Submit a message. Returns immediately with `{ channelId, channel, complete }`. |
+| `stream(message, options?)` | `Promise<AgentStreamResult>` | Submit a message. Returns immediately with `{ channelId, dispatchId, channel, complete }`. |
 | `resume(channelId, responses, options?)` | `Promise<void>` | Resume an interrupted agent with user responses. Chunks publish to the same channel. |
 | `createConversationId(userId)` | `Promise<string>` | Generate a new conversation ID (UUID). |
 | `getConversation(id, { userId, limit? })` | `Promise<Message[]>` | Get messages in a conversation, oldest first. `{ limit }` returns only the most recent N, still oldest first; a `limit` of 0 or less returns `[]`, and a `limit` that isn't an integer throws `AgentErrors.InvalidUsage`. Empty unless `userId` owns the conversation. |
@@ -72,7 +72,7 @@ const channel = await agent.getChannel(conversationId, { userId }); // too late!
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
-| `systemPrompt` | `string` | (required) | System prompt for the agent. |
+| `systemPrompt` | `string` | (required) | System prompt for the agent. Applies to every new turn, so a changed prompt also reaches conversations that started under an earlier one. A turn paused on an approval finishes on the prompt it started with. |
 | `model` | `{ deployed?, local? }` | `BedrockModels.BALANCED` deployed, canned provider locally | Model configuration. See [Model Configuration](#model-configuration). |
 | `tools` | `(tool) => Record<string, AgentTool>` | — | Tools the agent can call during reasoning. See [Tools](#tools). |
 | `toolContextSchema` | `z.ZodType` | — | Schema for per-call tool context. When set, `context` is required and typed. |
@@ -90,6 +90,7 @@ const channel = await agent.getChannel(conversationId, { userId }); // too late!
 | Property/Method | Type | Description |
 |--------|------|-------------|
 | `channelId` | `string` | Realtime channel where chunks are published. |
+| `dispatchId` | `string` (optional in the type, always set by `stream()`) | Id of the turn. Its chunks and the messages it saves carry it. Return it to a `createChat` client (see [Reconnect recovery](#reconnect-recovery)). |
 | `channel` | `Promise<RealtimeChannel>` | Realtime channel handle — `await` it, then call `.subscribe(handler)`. |
 | `complete()` | `Promise<AgentStreamChunk>` | Wait for the done chunk (full text + token usage). Rejects on an `error` chunk, and with an `InterruptError` on an `interrupt`. Can be called after the turn has finished. No timeout; see [Headless Usage](#headless-usage-no-ui). |
 
@@ -106,7 +107,7 @@ Each chunk published to the Realtime channel has a `type` and type-specific fiel
 | `error` | `error: string`, `errorName?: string` | Agent encountered an error. `errorName` is set when the failure was classified — e.g. `ModelUnavailableException` when Bedrock refuses to invoke the model for this account. |
 | `interrupt` | `interrupts: Array<{ id, name, reason }>` | Agent paused for approval. See [Tool Approval](#tool-approval-human-in-the-loop). |
 
-`done`, `error` and `interrupt` chunks also carry an opaque `dispatchId?: string` naming the `stream()` or `resume()` call they end. `complete()` uses it to ignore another call's final chunk on the same channel. You don't need it to route chunks.
+Every chunk also carries an opaque `dispatchId?: string` naming the `stream()` or `resume()` call that published it, and `resumedInterruptIds?: string[]`, the interrupts that a `resume()` answered (empty for a `stream()`). The turns of a conversation share a channel, so `complete()` and `createChat` use them to ignore a late chunk of another turn. If you consume the channel yourself, do the same: compare with the `dispatchId` that `stream()` returned.
 
 ## Errors
 
@@ -121,7 +122,7 @@ import { AgentErrors, isBlocksError } from 'aws-cdk-blocks';
 | `AgentErrors.PersistenceRequired` | `PersistenceRequiredException` | `createConversationId()`, `listConversations()`, `getConversation()` or `deleteConversation()` is called on an `inferenceOnly` agent, or `stream()` or `resume()` is called without `options.userId` on an agent with persistence. |
 | `AgentErrors.InvalidModelConfig` | `InvalidModelConfigException` | The model, agent or tool configuration is invalid. See the cases under this table. |
 | `AgentErrors.ModelUnavailable` | `ModelUnavailableException` | All model candidates failed health checks, or Bedrock refused to invoke the model for an account-level reason (see [Bedrock model access](./MODELS.md#bedrock-model-access)). The message says what to do; check logs for details. |
-| `AgentErrors.StreamFailed` | `StreamFailedException` | Agent encountered an error during execution. The `error` chunk, the persisted `metadata.error`, and this error's message carry a branded Building Block error's message, or `Internal error` for any other failure (e.g. a Bedrock or AWS SDK error); the original error is logged server-side. |
+| `AgentErrors.StreamFailed` | `StreamFailedException` | Agent encountered an error during execution. The `error` chunk, the persisted `metadata.error`, and this error's message carry a branded Building Block error's message, or `Internal error` for any other failure (e.g. a Bedrock or AWS SDK error); the original error is logged server-side. Also thrown by `stream()` and `resume()` on AWS when the runtime doesn't acknowledge the turn. See [Turns without an acknowledgement](#turns-without-an-acknowledgement). |
 | `AgentErrors.InterruptRequired` | `InterruptRequiredException` | Agent paused for approval: `complete()` rejects with an `InterruptError`, whose `interrupts` property lists the pending interrupts. Also thrown by `resume()` with an empty `responses` array or without `options.conversationId`. |
 | `AgentErrors.BrowserNotSupported` | `BrowserNotSupportedException` | Agent instantiated in the browser (server-side only). |
 | `AgentErrors.ConversationNotFound` | `ConversationNotFoundException` | `stream()`/`resume()` with a `conversationId` the `userId` doesn't own (or that was never created). See [Authorization](#authorization). |
@@ -149,6 +150,16 @@ A `bedrock` model without a `modelId` and a model with an unknown `provider` fai
 - On an `inferenceOnly` agent with `sessionScope: 'shared'`: `stream()` with a `conversationId` that isn't 1 to 256 characters of lowercase letters, digits, `-` and `_`. That mode uses the `conversationId` itself as the session id, and those are the characters and the length a session id may have on AWS. Checked before the turn is dispatched, locally and on AWS alike.
 - `stream()`, `resume()` or `getChannel()` is called with a `userId` that can't be encoded into a channel key (an unpaired surrogate), or with a `channelId` and `userId` that don't form a valid Realtime channel name (an empty, `.` or `..` segment, or a leading or trailing `/`).
 - `chat.subscribe()` of `createChat` is called without a `channelId` before a conversation exists.
+
+### Turns without an acknowledgement
+
+On AWS, `stream()` and `resume()` wait up to 150 seconds for the AgentCore Runtime to acknowledge the turn. They throw `AgentErrors.StreamFailed` when that time is over, when the request fails first, for example because the connection is lost, or when AgentCore answers with HTTP 408 or 5xx. The outcome is unknown: the turn may already be running, so sending it again can run it twice. An `AsyncJob` handler that lets this error escape is retried like any other failed job, so catch it there if a second run would do harm.
+
+The limit covers the wait for the runtime's answer to the request. It doesn't end a call that is still waiting for the AWS SDK to get credentials.
+
+An API request ends before this limit, after about 28 seconds, and its outcome is just as unknown.
+
+Only throttled requests (`ThrottlingException`) are sent again automatically. If those retries run out, `stream()` and `resume()` throw that error. Other errors AgentCore answers with, such as `AccessDeniedException` or `RetryableConflictException`, are thrown at once as the AWS SDK error. A server-side `catch` sees the AWS name of these errors; over the RPC wire they reach the client as a `500` without a name.
 
 ## Authorization
 
@@ -181,8 +192,8 @@ export const api = new ApiNamespace(scope, 'api', (context) => ({
   },
   async ask(message: string, conversationId: string) {
     const user = await auth.requireAuth(context);
-    const result = await assistant.stream(message, { conversationId, userId: user.userSub });
-    return { channelId: result.channelId };
+    const { channelId, dispatchId } = await assistant.stream(message, { conversationId, userId: user.userSub });
+    return { channelId, dispatchId };
   },
 }));
 ```
@@ -290,6 +301,8 @@ Each `Message` returned by `getConversation()` carries a `metadata` object. The 
 | `error` | `string` | any row where the turn errored. |
 | `errorName` | `string` | a row where the turn errored and the failure was classified — the `AgentErrors` name (for example `ModelUnavailableException`). |
 
+A `Message` also has `dispatchId?: string`, the `stream()` or `resume()` call whose turn wrote it, and `resumedInterruptIds?: string[]`, the interrupts that a `resume()` answered (empty for a `stream()`). `approval` messages have neither, because `resume()` saves them before its turn runs. Messages saved by an earlier version of the block have neither.
+
 #### Tool-approval (HITL) row sequence
 
 A single human-in-the-loop turn that calls an approved tool persists this sequence of rows (oldest-first, as `getConversation()` returns them):
@@ -324,11 +337,15 @@ interface Conversation {
 | Field | Type | Applies to | Description |
 |-------|------|------------|-------------|
 | `strategy` | `'sliding-window' \| 'summarizing'` | all | `'sliding-window'` (the default) keeps the most recent messages and drops older ones. `'summarizing'` summarizes older messages and keeps recent ones intact. |
-| `windowSize` | `number` | `'sliding-window'` | Number of messages to keep. |
+| `windowSize` | `number` | `'sliding-window'` | Number of messages to keep after a trim (default `40`). A turn can start with up to 1.5 times this many; see below. |
 | `summaryRatio` | `number` | `'summarizing'` | Fraction of messages to summarize. |
 | `preserveRecentMessages` | `number` | `'summarizing'` | Recent messages to always preserve. |
 
 A field that is not set uses the default of the Strands [conversation manager](https://strandsagents.com/docs/user-guide/concepts/agents/conversation-management/).
+
+The sliding window trims in batches. After a turn that leaves more than 1.5 times `windowSize` messages (60 by default), the agent drops the oldest ones and keeps the last `windowSize`. The number kept can differ a little, because the history must start at a user message and every tool call must stay with its result. Between trims the start of the history does not change, so [prompt caching](./MODELS.md#prompt-caching) can reuse it. When the cache has expired before the next turn, or caching is off, the extra messages cost more than a trim on every turn would; set a smaller `windowSize` to send less.
+
+Trimming removes messages from the agent's session, which is what the model sees. `getConversation()` still returns every message. An `inferenceOnly` agent has no message table: its session is the only copy of the history, so messages trimmed from it are lost.
 
 ```typescript
 // Summarizing — summarizes older messages, preserves 5 most recent
@@ -719,7 +736,9 @@ export const api = new ApiNamespace(scope, 'api', (context) => ({
   },
   async agentStream(message: string, conversationId?: string, channelId?: string) {
     const user = await auth.requireAuth(context);
-    await agent.stream(message, { conversationId, channelId, userId: user.userSub });
+    const turn = await agent.stream(message, { conversationId, channelId, userId: user.userSub });
+    // The client tells this turn from the others by its dispatchId.
+    return { channelId: turn.channelId, dispatchId: turn.dispatchId };
   },
   // InterruptResponse[] (its `approved` is optional) lets the client's responses pass through unchanged.
   async agentResume(channelId: string, responses: InterruptResponse[], conversationId?: string) {
@@ -760,7 +779,7 @@ const transport = realtimeTransport({
       ? channel.subscribe(handlerOrOptions)
       : channel.subscribe(handlerOrOptions);
   },
-  // Start a new turn.
+  // Start a new turn. Return what the backend returned: it carries the turn's dispatchId.
   sendMessage: (channelId, message, conversationId) =>
     api.agentStream(message, conversationId ?? undefined, channelId),
   // Resume a paused turn with the user's interrupt responses.
@@ -813,16 +832,25 @@ export function sendGreeting() {
 | Method of `chat` | Returns | Description |
 |--------|---------|-------------|
 | `sendMessage(input)` | `Promise<boolean>` | Starts a turn (`input` is a string) or resumes a paused one (`{ interruptResponses }`), and consumes its chunks. Resolves `false` when a turn is already in flight and the input was dropped. |
-| `run(input)` | `Promise<{ channelId }>` | Starts or resumes a turn without consuming its chunks. |
+| `run(input)` | `Promise<{ channelId, dispatchId? }>` | Starts or resumes a turn without consuming its chunks. |
 | `subscribe({ channelId?, observer? })` | `ChunkStream` | An async iterable of live chunks; `channelId` defaults to the current conversation. A late subscriber only receives future chunks. |
-| `loadConversation(conversationId)` | `Promise<void>` | Switches to an existing conversation and loads its history and pending interrupts. It does not subscribe to the channel. |
+| `loadConversation(conversationId)` | `Promise<void>` | Switches to an existing conversation and loads its history and pending interrupts. It does not subscribe to the channel. See the rules under this table. |
 | `newConversation()` | `void` | Starts a fresh conversation; the next turn creates it. |
 | `getMessages()` | `ChatMessage[]` | The messages to render. |
 | `isLoading()` | `boolean` | Whether a turn is in flight. |
 | `getConversationId()` | `string \| null` | The current conversation id; `null` until the first turn. |
-| `destroy()` | `void` | Tears down the controller and its active turn subscription. Create a new controller to chat again. |
+| `destroy()` | `void` | Tears down the controller and its active turn subscription. No callback fires afterwards. Create a new controller to chat again. |
+
+`loadConversation()`, `newConversation()` and `destroy()` can be called at any time, also from a callback. Whatever the chat was still doing for the conversation it leaves is dropped:
+
+- **A turn in flight is abandoned.** `isLoading()` is `false` at once, and its chunks, errors and interrupts are no longer reported. If it was not submitted yet it is not submitted, and its `sendMessage()` call resolves `true`. A turn the backend already accepted is not cancelled: it is saved to its conversation.
+- **A load in flight is abandoned.** Its history and interrupts are not applied, and its promise resolves at once.
+- **While a conversation loads**, `getMessages()` still returns the messages shown before, until the history arrives. A message you send before that starts a turn in the new conversation, and stays in view after its history.
+- **Loading the conversation that is already open** reloads it. A turn in flight in it keeps running.
 
 For fan-out, attach observers to a known channel and await `stream.established` before starting the turn with `run()`. When the channel ID isn't known until the turn starts, use `sendMessage()` on the sending client: it establishes the subscription before dispatch. Subscribing after `run()` returns can miss even the final chunk.
+
+With `realtimeTransport`, if you unsubscribe before the transport receives the subscription handle, it detaches the handle when it arrives and `stream.established` rejects with `AbortError`. If the lookup itself fails, you get its original error. Once the handle is installed, `established` follows the channel's confirmation promise. Unsubscribing closes the iterator independently of that promise.
 
 ### Reconnect recovery
 
@@ -832,6 +860,15 @@ With `realtimeTransport`, `createChat` recovers from a Realtime WebSocket discon
 - `loading` stays `true` while the turn is still running.
 - `onError` fires at most once per turn.
 - If no chunk arrives for 11 minutes after a reconnect, `loading` is cleared and `onError` reports a timeout, also when no channel comes back.
+
+The turns of a conversation share a channel and a history, so the client has to tell the current turn's chunks and messages from an earlier turn's. For that:
+
+- **Return the `dispatchId` of `agent.stream()`** from your backend method, and return the method's result from the `sendMessage` callback of `realtimeTransport`, as the samples above do. `resume()` returns nothing: the client recognizes a resumed turn by the interrupts it answers.
+- **Pass the messages of `agent.getConversation()` on unchanged.** They carry the same ids. If you map them, keep `dispatchId` and `resumedInterruptIds`.
+
+An app that does neither keeps working. The client then goes by the text of the messages, and can take a late chunk or an outdated read of an earlier turn for the current turn's.
+
+**Make tools with side effects idempotent.** If a `resume()` call fails but its turn did start (a gateway timeout, for example) and the user approves again, the approved tool can run twice.
 
 See [DESIGN.md](./DESIGN.md#reconnect-recovery-createchat--usechat) for the internals.
 
@@ -912,11 +949,11 @@ Like `createChat`, `useChat` is a factory, not a React hook (call it once), subs
 | | `useChat` | `createChat` |
 |---|---|---|
 | Channel wiring | A `subscribe(channelId, sub)` callback that you write. `sub` is an options object (`onMessage`, `onReconnect`, `onDisconnect`, `refresh`). Forward it to `channel.subscribe()` unchanged, as the `subscribe` callback of `realtimeTransport` does: passing only a handler disables reconnect recovery. | `transport` |
-| Backend calls | `api.sendMessage(conversationId, message, channelId)` and the optional `api.resume(channelId, responses, conversationId)` | `sendMessage` and `resume` of `realtimeTransport` |
+| Backend calls | `api.sendMessage(conversationId, message, channelId)`, which returns the result of `agent.stream()`, and the optional `api.resume(channelId, responses, conversationId)` | `sendMessage` and `resume` of `realtimeTransport` |
 | Answering an interrupt | `chat.respondToInterrupt(responses)`. Throws when `api.resume` is not set. | `chat.sendMessage({ interruptResponses })` |
 | Interrupts passed to `onInterrupt` | `{ id, name, reason }`. The same interrupt can be passed more than once (by `loadConversation()` and after a reconnect), so dedupe by `id`. | `{ interruptId, name, reason }` |
 | `run()`, `subscribe()`, `newConversation()` | Not available. | Available. |
-| `loadConversation(id)` | Subscribes to the conversation's channel, then loads its history, so the chunks of a turn in flight arrive. | Loads the history and the pending interrupts; it does not subscribe. |
+| `loadConversation(id)` | Subscribes to the conversation's channel, then loads its history, so the chunks of a turn in flight arrive. The [rules for a turn or load in flight](#client-api--createchat-recommended) are the same. | Loads the history and the pending interrupts; it does not subscribe. |
 | `eslint-plugin-react-hooks` | The `use` prefix makes it flag a call inside `if (!chatRef.current)` as a conditional hook. Silence it with `// eslint-disable-next-line react-hooks/rules-of-hooks`. | Not flagged. |
 
 ## What it provisions (AWS)
