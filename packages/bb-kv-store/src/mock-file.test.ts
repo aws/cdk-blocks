@@ -165,6 +165,49 @@ describe('BLOCKS_KV_MOCK_IN_MEMORY turns the writes of the file off', () => {
 		assert.equal(readFileSync(join(dataDir(scope, 'kv'), 'store.json'), 'utf8'), before);
 	});
 
+	test('a file that needs conversion gets one copy, however often a store loads it', async () => {
+		const scope = testScope();
+		const dir = dataDir(scope, 'kv');
+		mkdirSync(dir, { recursive: true });
+		const versionOne = JSON.stringify({ greeting: JSON.stringify('hello') });
+		writeFileSync(join(dir, 'store.json'), versionOne);
+
+		process.env.BLOCKS_KV_MOCK_IN_MEMORY = '1';
+		for (let i = 0; i < 5; i++) assert.equal(await new KVStore(scope, 'kv').get('greeting'), 'hello');
+		assert.deepEqual(readdirSync(dir).sort(), ['store.json', 'store.json.bak']);
+		assert.equal(readFileSync(join(dir, 'store.json'), 'utf8'), versionOne);
+		assert.equal(readFileSync(join(dir, 'store.json.bak'), 'utf8'), versionOne);
+
+		// A file with other content is not the file of the copy, so it gets its own.
+		const changed = JSON.stringify({ greeting: JSON.stringify('hi') });
+		writeFileSync(join(dir, 'store.json'), changed);
+		for (let i = 0; i < 2; i++) assert.equal(await new KVStore(scope, 'kv').get('greeting'), 'hi');
+		assert.deepEqual(readdirSync(dir).sort(), ['store.json', 'store.json.bak', 'store.json.bak.2']);
+		assert.equal(readFileSync(join(dir, 'store.json.bak.2'), 'utf8'), changed);
+	});
+
+	test('a file with a corrupt entry gets one copy, and each load reports that copy', async () => {
+		const scope = testScope();
+		await new KVStore(scope, 'kv').put('a', 'x');
+		const dir = dataDir(scope, 'kv');
+		const file = readJson(dir);
+		file.items.push('not an item');
+		const damaged = JSON.stringify(file);
+		writeFileSync(join(dir, 'store.json'), damaged);
+
+		process.env.BLOCKS_KV_MOCK_IN_MEMORY = '1';
+		for (let i = 0; i < 5; i++) {
+			const { warnings, logger } = recorder();
+			const store = new KVStore(scope, 'kv', { logger });
+			assert.deepEqual(await Array.fromAsync(store.scan()), [{ key: 'a', value: 'x' }]);
+			assert.equal(warnings.length, 1);
+			assert.ok(warnings[0].includes(join(dir, 'store.json.bak')));
+			assert.ok(!warnings[0].includes('store.json.bak.'));
+		}
+		assert.deepEqual(readdirSync(dir).sort(), ['store.json', 'store.json.bak']);
+		assert.equal(readFileSync(join(dir, 'store.json'), 'utf8'), damaged);
+	});
+
 	test('the next write after it is turned off puts the whole store in the file', async () => {
 		const scope = testScope();
 		const store = new KVStore(scope, 'kv');
