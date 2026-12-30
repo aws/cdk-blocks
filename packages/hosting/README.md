@@ -2222,7 +2222,11 @@ const { beta } = await getConfig(featureFlags); // boolean
   development, and returns the schema's output: defaults and transforms apply.
   A value that does not match throws an error that names the key. For
   `config()` it also gives the failing field and the schema's message; for `secret()` it does not,
-  because a message can quote the value.
+  because a message can quote the value. An error that a secret's schema throws
+  is replaced for the same reason.
+- Do not throw an error that contains the value from an async zod transform or
+  refinement of a `secret()`. zod 4 runs it twice and leaves one rejection
+  unhandled, which the getter cannot catch, so Node.js prints the error.
 - Import `secret` and `config` in that module from `@aws-cdk-blocks/hosting`.
   `aws-cdk-blocks/cdk` would bring the CDK into the server bundle. The schema
   library is part of that bundle too.

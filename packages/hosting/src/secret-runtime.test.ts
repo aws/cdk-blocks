@@ -10,6 +10,7 @@ import { setImmediate as nextTurn } from 'node:timers/promises';
 // Loaded up front: secret-runtime.ts imports them lazily, which would eat into the loop bounds.
 import '@aws-sdk/client-secrets-manager';
 import '@aws-sdk/client-ssm';
+import type { StandardSchemaV1 } from '@standard-schema/spec';
 import { z } from 'zod';
 import { type ConfigValue, config, configEnvVarName, jsonFlagEnvVarName, secret, secretEnvVarName } from './secret.js';
 import { _resetSecretCache, _setSecretFetcher, getConfig, getSecret } from './secret-runtime.js';
@@ -95,6 +96,26 @@ void describe('getSecret() / getConfig() runtime resolvers', () => {
 			assert.strictEqual(err.cause, undefined);
 			return true;
 		});
+	});
+
+	void it('hides what a secret schema throws, sync or async, and passes on what a config schema throws', async () => {
+		process.env.TOKEN = '"s3cr3t"';
+		const throwing = z.string().refine((value) => {
+			throw new Error(value);
+		});
+		// Not a zod async transform: zod itself also leaves an unhandled rejection for that one.
+		const rejecting: StandardSchemaV1<unknown, string> = {
+			'~standard': { version: 1, vendor: 'test', validate: (value) => Promise.reject(new Error(String(value))) },
+		};
+		for (const schema of [throwing, rejecting]) {
+			await assert.rejects(getSecret(secret('TOKEN', { schema })), (err: Error) => {
+				assert.strictEqual(err.message, '[hosting] getSecret("TOKEN"): its schema threw an error.');
+				assert.strictEqual(err.cause, undefined);
+				assert.ok(!String(err.stack).includes('s3cr3t'));
+				return true;
+			});
+			await assert.rejects(getConfig(config('TOKEN', { schema })), { message: 's3cr3t' });
+		}
 	});
 
 	void it('fetches again after a value that does not match, and once for a marker and a string key', async () => {

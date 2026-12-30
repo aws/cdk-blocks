@@ -101,7 +101,15 @@ async function finalizeBySchema(
 	raw: string,
 	schema: StandardSchemaV1<unknown>,
 ): Promise<unknown> {
-	const result = await schema['~standard'].validate(parseJson(kind, key, raw));
+	const parsed = parseJson(kind, key, raw);
+	let result: StandardSchemaV1.Result<unknown>;
+	try {
+		result = await schema['~standard'].validate(parsed);
+	} catch (error) {
+		if (kind === 'config') throw error;
+		// No `cause`: a refinement or transform can throw an error that quotes the secret.
+		throw new Error(`[hosting] ${GETTER_NAME[kind]}(${JSON.stringify(key)}): its schema threw an error.`);
+	}
 	if (!result.issues) return result.value;
 	// Schema libraries can quote the received value in an issue, so a secret's issues are not reported.
 	const detail = kind === 'config' ? `: ${result.issues.map(describeIssue).join('; ')}` : '';
