@@ -1596,6 +1596,11 @@ for the app's scripts and styles. Synth warns with
 and no `basePath`; it can't find the `baseURL` of an app that replaces Nitro's
 default error handler.
 
+Browsers revalidate the files in such an app's `assets/` on each load, because
+Vite also copies unhashed files from `public/assets/` there. If every file in
+it has a content hash in its name, set `immutablePaths: ['assets/*']` on
+`Hosting` to have browsers keep them for a year.
+
 Synth checks only `ssrDefaultTtl`. It does not see routes the origin makes
 cacheable (`s-maxage`, Next.js `revalidate`, Nuxt `routeRules`, Astro SSR).
 For those, the construct installs a runtime cache guard in front of the SSR

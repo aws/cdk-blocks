@@ -317,8 +317,7 @@ export interface HostingProps {
    * cached for a year with `immutable` (`Cache-Control: public,
    * max-age=31536000, immutable`). Globs relative to the build output
    * directory, added to the ones the framework adapter already marks
-   * (`assets/*` for a Vite SPA, `assets/*-????????.*` for Nitro 3,
-   * `_next/static/*`, `_nuxt/*`, `_astro/*`).
+   * (`assets/*` for a Vite SPA, `_next/static/*`, `_nuxt/*`, `_astro/*`).
    *
    * Set it when your bundler writes hashed files somewhere else: Bun
    * (`bun build ./index.html`) and Parcel write them at the build root, for

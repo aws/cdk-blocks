@@ -55,8 +55,7 @@ export type DeployManifest = {
      *
      *   Next.js / OpenNext: `['_next/static/*']`
      *   Astro:              `['_astro/*']`
-     *   Nuxt / Nitro 2:     `['_nuxt/*']`
-     *   Nitro 3:            `['assets/*-????????.*']`
+     *   Nuxt / Nitro:       `['_nuxt/*']`
      *
      * When omitted, all assets receive the single `cacheControl` value
      * above (back-compat with adapters that don't yet declare hashed

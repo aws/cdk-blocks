@@ -1073,18 +1073,6 @@ void describe('nitroAdapter — cache plugin per Nitro version', () => {
     assert.match(stderr, /`isr` route rule does not cache on AWS for these routes: \/isr, \/object\. /);
   });
 
-  void it('marks only the hashed files of a Nitro 3 build immutable', () => {
-    const immutablePaths = () => nitroAdapter({ projectDir: tmpDir }).staticAssets.immutablePaths;
-    writeApp(NITRO_3);
-    assert.deepStrictEqual(immutablePaths(), ['assets/*-????????.*']);
-    const copied = path.join(tmpDir, 'public', 'assets');
-    fs.mkdirSync(copied, { recursive: true });
-    fs.writeFileSync(path.join(copied, 'logo.png'), '');
-    assert.deepStrictEqual(immutablePaths(), ['assets/*-????????.*']);
-    fs.writeFileSync(path.join(copied, 'photo-20240101.png'), '');
-    assert.deepStrictEqual(immutablePaths(), [], 'the glob would also match an unhashed file');
-  });
-
   void it('reads the baseURL of a Nitro 3 build, also minified, and not one of the app', () => {
     const serverDir = path.join(tmpDir, 'server');
     fs.mkdirSync(serverDir);

@@ -411,17 +411,6 @@ export const nitroBaseURL = (serverDir: string): string | undefined => {
   return undefined;
 };
 
-/**
- * Vite adds an 8-character hash to the names it writes in `assets/`, where it
- * also copies the app's `public/assets/` with the names unchanged. A browser
- * keeps an immutable file for a year, so when a copied name looks hashed too
- * (`photo-20240101.png`), nothing is immutable.
- */
-const nitro3ImmutablePaths = (projectDir: string): string[] => {
-  const copied = fg.sync('assets/**/*-????????.*', { cwd: path.join(projectDir, 'public'), dot: true });
-  return copied.length === 0 ? ['assets/*-????????.*'] : [];
-};
-
 type NitroRouteRule = {
   prerender?: boolean;
   redirect?: string | { to: string; statusCode?: 301 | 302 | 307 | 308 };
@@ -672,7 +661,6 @@ export const nitroAdapter = (options: NitroAdapterOptions): DeployManifest => {
     publicDir,
     routeRules: mergedRouteRules,
     hasCachePlugin: !nitro3,
-    immutablePaths: nitro3Build ? nitro3ImmutablePaths(projectDir) : ['_nuxt/*'],
     awsLambdaStreaming,
     imageOptBundle,
     imageEndpointWithoutFunction,
@@ -1471,8 +1459,6 @@ const buildManifest = (input: {
   routeRules: Record<string, NitroRouteRule>;
   /** Whether the build has the S3 cache plugin (see {@link usesNitro3WithoutNuxt}). */
   hasCachePlugin: boolean;
-  /** Content-hashed files, as globs relative to `publicDir`. */
-  immutablePaths: string[];
   awsLambdaStreaming: boolean;
   imageOptBundle?: string;
   /**
@@ -1498,7 +1484,6 @@ const buildManifest = (input: {
     publicDir,
     routeRules,
     hasCachePlugin,
-    immutablePaths,
     awsLambdaStreaming,
     imageOptBundle,
     imageEndpointWithoutFunction,
@@ -1521,7 +1506,10 @@ const buildManifest = (input: {
     compute,
     staticAssets: {
       directory: publicDir,
-      immutablePaths,
+      // Nuxt content-hashes everything under `_nuxt/`; HTML, public/,
+      // and prerendered routes (e.g. `/about/index.html`) live elsewhere
+      // and must NOT be marked immutable.
+      immutablePaths: ['_nuxt/*'],
     },
     routes: buildRoutes(
       publicDir,
