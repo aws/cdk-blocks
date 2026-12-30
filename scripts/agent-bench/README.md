@@ -50,7 +50,7 @@ point `BENCH_AGENT_USER` at another unprivileged account.
 | `BENCH_ROLE_ARN` | `agent-bench` environment secret | The OIDC role the `bench` and `summary` jobs assume (see *Security*). |
 | `BENCH_BUCKET` | `agent-bench` environment variable | The bucket that holds per-cell results and the baseline. |
 | `BENCH_MODEL` | `bench` job `env` in `agent-bench.yml` | Builder model id. Default `us.anthropic.claude-opus-5-5`. Opus 5.6 needs 30-day data retention, which the bench account's default retention mode doesn't provide. |
-| `BENCH_JUDGE_MODEL` | `bench` job `env` and `summary` roll-up step in `agent-bench.yml` | Default `us.openai.gpt-5.6-luna` in each location. Set both so judging and roll-up analysis use the same judge model. Keep it a model from another provider than `BENCH_MODEL`, so no model grades its own work or its own family's (self-evaluation bias, #193). |
+| `BENCH_JUDGE_MODEL` | `bench` job `env` and `summary` roll-up step in `agent-bench.yml` | Default `us.openai.gpt-6.2-sol` in each location. Set both so judging and roll-up analysis use the same judge model. Keep it a model from another provider than `BENCH_MODEL`, so no model grades its own work or its own family's (self-evaluation bias, #193). |
 | `BENCH_MIN_SCORE`, `BENCH_MAX_REGRESSION`, `BENCH_MAX_HARNESS_ERRORS` | repo/org variables | Optional thresholds. An upstream failure with no artifacts can still fail the summary (see *Gating*). |
 | `BLOCKS_TELEMETRY_CANARY_ID` | workflow secret | Optional. Step 1 seeds the telemetry canary from it; unset skips the seed with a warning. |
 | `BENCH_AGENT_USER` | local env | The unprivileged account agent code runs as. Default `benchagent`. |
@@ -416,7 +416,7 @@ and the summary scores it directly.
 - The builder sets `temperature=0` only for models that accept it (the
   Claude 4 Sonnet and Haiku models). Opus 4.7 and later, and Sonnet 5 and
   later, reject a non-default `temperature`, so the builder (Opus 5.5) omits it. The
-  judge (GPT-5.6 Luna) rejects `temperature` too.
+  judge (GPT-6.2 Sol) rejects `temperature` too.
 - Model IDs are pinned snapshots (the Claude 4.x and 5.x IDs carry no date suffix).
 - Playwright is pinned to `1.64.1` and runs with `retries: 0`: a retry would
   mask realtime-propagation flake.

@@ -386,7 +386,7 @@ export const PRICING = {
 };
 
 // The builder (agent under test) runs on Opus 5.5, so a cell's cost is its builder tokens_in/out at
-// Opus rates. The judge/analysis run on GPT-5.6 Luna; that spend is the harness's, not counted here.
+// Opus rates. The judge/analysis run on GPT-6.2 Sol; that spend is the harness's, not counted here.
 // Point back at PRICING['claude-sonnet'] if the builder model ever reverts to Sonnet.
 export const BUILDER_PRICING = PRICING['claude-opus'];
 
