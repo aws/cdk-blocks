@@ -4,6 +4,7 @@
 import {
   closeSync,
   existsSync,
+  fchmodSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -112,9 +113,12 @@ export function getProjectId(): string {
     const config: BlocksConfig = existsSync(target) ? JSON.parse(readFileSync(target, 'utf-8')) : {};
     config.telemetry = { ...config.telemetry, projectId: id };
     const tmp = `${target}.${randomUUID()}.tmp`;
-    const fd = openSync(tmp, 'wx', statSync(target, { throwIfNoEntry: false })?.mode);
+    const mode = statSync(target, { throwIfNoEntry: false })?.mode;
+    const fd = openSync(tmp, 'wx', mode);
     try {
       try {
+        // The umask can clear bits of the mode given to `openSync`.
+        if (mode !== undefined) fchmodSync(fd, mode & 0o777);
         writeFileSync(fd, JSON.stringify(config, null, 2), 'utf-8');
       } finally {
         closeSync(fd);

@@ -464,6 +464,21 @@ describe('telemetry/identifiers', () => {
       getProjectId();
       assert.strictEqual(statSync(path).mode, mode);
     });
+
+    for (const mode of [0o600, 0o660, 0o664]) {
+      it(`keeps mode 0${mode.toString(8)} of config.json under umask 0022`, { skip: process.platform === 'win32' }, () => {
+        const path = writeConfig('.cdk-blocks', '{ "stackId": "my-app-1" }');
+        chmodSync(path, mode);
+        const umask = process.umask(0o022);
+        try {
+          getProjectId();
+        } finally {
+          process.umask(umask);
+        }
+        assert.ok(JSON.parse(readFileSync(path, 'utf-8')).telemetry.projectId);
+        assert.strictEqual(statSync(path).mode & 0o777, mode);
+      });
+    }
   });
 });
 
