@@ -1132,18 +1132,19 @@ export async function findExistingStacks(
 
 /** Empty a versioned bucket: delete every object version + delete marker in
  * pages of 1000 (the DeleteObjects limit). Stops if a page reports per-key
- * errors (object-lock / retention) so it can't loop forever.
+ * errors (object-lock / retention) so it can't loop forever. Resolves to
+ * whether the bucket ended up empty.
  *
  * With `expectedBucketOwner` (the account STS verified for the destroy), S3
  * refuses both requests for a bucket of any other account: a bucket name is
  * global, so a name read from a stack must still be this account's bucket. */
-export async function emptyBucket(s3: S3Client, bucket: string, expectedBucketOwner?: string): Promise<void> {
+export async function emptyBucket(s3: S3Client, bucket: string, expectedBucketOwner?: string): Promise<boolean> {
 	const { ListObjectVersionsCommand, DeleteObjectsCommand } = await import('@aws-sdk/client-s3');
 	const owner = expectedBucketOwner ? { ExpectedBucketOwner: expectedBucketOwner } : {};
 	while (true) {
 		const listed = await s3.send(new ListObjectVersionsCommand({ Bucket: bucket, MaxKeys: 1000, ...owner }));
 		const objects = toDeleteObjects(listed);
-		if (objects.length === 0) return;
+		if (objects.length === 0) return true;
 		const res = await s3.send(new DeleteObjectsCommand({ Bucket: bucket, Delete: { Objects: objects, Quiet: true }, ...owner }));
 		if (res.Errors && res.Errors.length > 0) {
 			// A bucket we can't fully empty (object-lock / retention / AccessDenied)
@@ -1156,7 +1157,7 @@ export async function emptyBucket(s3: S3Client, bucket: string, expectedBucketOw
 					`(e.g. ${first.Key}: ${first.Code}). This bucket will block stack teardown ` +
 					`until cleared manually.`,
 			);
-			return;
+			return false;
 		}
 	}
 }
@@ -1495,15 +1496,17 @@ export async function bucketsNotEmptyInDelete(
  * Nothing is emptied without `expectedBucketOwner`, the account STS verified,
  * which {@link emptyBucket} passes to S3, nor for a stack without a snapshot.
  * Best-effort: a stack whose events can't be read, or a bucket that can't be
- * emptied, is logged and skipped; the retry then runs without it.
+ * emptied, is logged and skipped; the retry then runs without it. Resolves to
+ * the buckets that are now empty, without one that was emptied only in part.
  */
 export async function emptyUndeletedBuckets(
 	stacks: AssemblyStack[],
 	eventsBefore: ReadonlyMap<string, string | Error>,
 	clients: Required<EmptyBucketsClients>,
 	expectedBucketOwner: string | undefined,
-): Promise<void> {
-	if (expectedBucketOwner === undefined) return;
+): Promise<string[]> {
+	const emptied: string[] = [];
+	if (expectedBucketOwner === undefined) return emptied;
 	for (const stack of stacks) {
 		const newestEventBefore = eventsBefore.get(stackEventsKey(stack));
 		if (newestEventBefore === undefined) continue;
@@ -1526,13 +1529,14 @@ export async function emptyUndeletedBuckets(
 		for (const bucket of buckets) {
 			log.progress(`   ${bucket}: CloudFormation could not delete it because it is not empty; emptying it for the retry`);
 			try {
-				await emptyBucket(clients.s3, bucket, expectedBucketOwner);
+				if (await emptyBucket(clients.s3, bucket, expectedBucketOwner)) emptied.push(bucket);
 			} catch (e) {
 				log.warn(`  ⚠️  could not empty ${bucket}: ${(e as Error).message}`);
 				log.debugError(e);
 			}
 		}
 	}
+	return emptied;
 }
 
 /**
@@ -1655,9 +1659,11 @@ export interface DestroyRetryDeps {
 	/**
 	 * Before a retry, empty the S3 buckets of `stacks` that would block it again:
 	 * those that the failed attempt could not delete because they hold objects
-	 * ({@link emptyUndeletedBuckets}).
+	 * ({@link emptyUndeletedBuckets}). Resolves to the buckets that are now
+	 * empty: a retry after one that this destroy had not emptied before does not
+	 * use up one of the `retryDelays`.
 	 */
-	emptyBuckets: (stacks: AssemblyStack[]) => Promise<void>;
+	emptyBuckets: (stacks: AssemblyStack[]) => Promise<string[]>;
 	/** Backoff between retries (VPC-ENI detach, bucket-block clearing, DeleteRestApi 429 throttle). */
 	sleep: (ms: number) => Promise<void>;
 	/** Backoff between retries. Default: 1min, then 2min. */
@@ -1733,12 +1739,19 @@ export interface DestroyRetryDeps {
  * `throttleBackoff.budgetMs` after the first failure is spent. Every other
  * failure keeps the `retryDelays` schedule: at most `retryDelays.length`
  * ordinary retries per call, whatever throttled retries came between them,
- * and none once a throttle backoff has used up the budget. A failure counts as
- * throttled when any resource delete in that attempt was throttled, so another
- * resource that failed for a different reason in the same attempt gets the
- * throttle schedule too: it is retried later, not hidden, and still fails the
- * call once the budget is spent. With 5-minute attempts a call can run for
- * about 30 minutes before it fails (about 18 with the ordinary schedule alone).
+ * and none once a throttle backoff has used up the budget. A retry before which
+ * `emptyBuckets` emptied a bucket for the first time in this call is not
+ * counted as one of them, though it waits as long: CloudFormation tries a
+ * bucket only after the buckets that depend on it are gone, so a chain of full
+ * buckets fails on one bucket per attempt. The number of buckets bounds these
+ * retries. No bucket is emptied once the ordinary retries have run out, because
+ * no retry would follow. A failure counts as throttled when any resource delete
+ * in that attempt was throttled, so another resource that failed for a
+ * different reason in the same attempt gets the throttle schedule too: it is
+ * retried later, not hidden, and still fails the call once the budget is spent.
+ * With 5-minute attempts a call can run for about 30 minutes before it fails
+ * (about 18 with the ordinary schedule alone, plus about 6 to 7 for each bucket
+ * emptied for the first time).
  * The attempt's captured CDK output (`attemptOutput`) is read for a throttle
  * first, so no extra API call is made when it already names one; a throttle
  * check that is itself throttled counts as a throttle.
@@ -1762,6 +1775,7 @@ export async function runDestroyWithRetries(deps: DestroyRetryDeps): Promise<voi
 	let lastFailureAt: number | undefined;
 	let throttleRetries = 0;
 	let ordinaryRetries = 0;
+	const emptiedBuckets = new Set<string>();
 	for (let attempt = 0; ; attempt++) {
 		let attemptStartedAt = now();
 		try {
@@ -1848,9 +1862,10 @@ export async function runDestroyWithRetries(deps: DestroyRetryDeps): Promise<voi
 				}
 				throw error;
 			}
+			const emptiedBefore = emptiedBuckets.size;
 			if (stacks.length > 0) {
 				log.progress('\n🧹 Checking for buckets that blocked the delete...');
-				await deps.emptyBuckets(stacks);
+				for (const bucket of await deps.emptyBuckets(stacks)) emptiedBuckets.add(bucket);
 			}
 			const delaySec = Math.round(delayMs / 1000);
 			if (throttled) {
@@ -1860,7 +1875,7 @@ export async function runDestroyWithRetries(deps: DestroyRetryDeps): Promise<voi
 						`(throttle retry ${throttleRetries}; backing off for up to ${Math.round(budgetMs / 60_000)} min)...`,
 				);
 			} else {
-				ordinaryRetries++;
+				if (emptiedBuckets.size === emptiedBefore) ordinaryRetries++;
 				log.progress(`\n⏳ Stack deletion failed. Retrying in ${delaySec}s (waiting for resource cleanup)...`);
 			}
 			await deps.sleep(delayMs);

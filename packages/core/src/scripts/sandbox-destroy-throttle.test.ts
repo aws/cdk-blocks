@@ -63,6 +63,7 @@ describe('runDestroyWithRetries (throttled destroy)', () => {
 			listStacks: () => [{ stackName: 'stackA' }],
 			emptyBuckets: async (stacks) => {
 				steps.push(`empty ${stacks.map((st) => st.stackName).join(',')}`);
+				return [];
 			},
 			isThrottled: async () => true,
 			sleep: async (ms) => {
@@ -114,7 +115,7 @@ describe('runDestroyWithRetries (throttled destroy)', () => {
 					throw new Error('Too Many Requests (Service: ApiGateway, Status Code: 429)');
 				},
 				listStacks: () => [{ stackName: 'stackA' }],
-				emptyBuckets: async () => {},
+				emptyBuckets: async () => [],
 				isThrottled: async () => true,
 				sleep: async (ms) => {
 					sleeps.push(ms);
@@ -147,7 +148,7 @@ describe('runDestroyWithRetries (throttled destroy)', () => {
 					throw new Error('Too Many Requests (Service: ApiGateway, Status Code: 429)');
 				},
 				listStacks: () => [{ stackName: 'stackA' }],
-				emptyBuckets: async () => {},
+				emptyBuckets: async () => [],
 				isThrottled: async () => true,
 				sleep: async (ms) => {
 					sleeps.push(ms);
@@ -173,7 +174,7 @@ describe('runDestroyWithRetries (throttled destroy)', () => {
 						throw new Error('Too Many Requests (Service: ApiGateway, Status Code: 429)');
 					},
 					listStacks: () => [{ stackName: 'stackA' }],
-					emptyBuckets: async () => {},
+					emptyBuckets: async () => [],
 					isThrottled: async () => true,
 					sleep: async (ms) => clock.advance(ms),
 					now: clock.now,
@@ -203,7 +204,7 @@ describe('runDestroyWithRetries (throttled destroy)', () => {
 						throw new Error('x');
 					},
 					listStacks: () => [{ stackName: 'stackA' }],
-					emptyBuckets: async () => {},
+					emptyBuckets: async () => [],
 					// Throttled 3 times (fail@5, 11, 18), then an ordinary failure at 27, past the budget.
 					isThrottled: async () => attempts <= 3,
 					sleep: async (ms) => clock.advance(ms),
@@ -236,7 +237,7 @@ describe('runDestroyWithRetries (throttled destroy)', () => {
 						throw new Error('distribution still deleting');
 					},
 					listStacks: () => [{ stackName: 'stackA' }],
-					emptyBuckets: async () => {},
+					emptyBuckets: async () => [],
 					isThrottled: async () => false,
 					sleep: async (ms) => {
 						sleeps.push(ms);
@@ -264,7 +265,7 @@ describe('runDestroyWithRetries (throttled destroy)', () => {
 						throw new Error('bucket not empty');
 					},
 					listStacks: () => [{ stackName: 'stackA' }],
-					emptyBuckets: async () => {},
+					emptyBuckets: async () => [],
 					isThrottled: async () => false,
 					sleep: async () => {},
 				}),
@@ -295,7 +296,7 @@ describe('runDestroyWithRetries (throttled destroy)', () => {
 						throw new Error('x');
 					},
 					listStacks: () => [{ stackName: 'stackA' }],
-					emptyBuckets: async () => {},
+					emptyBuckets: async () => [],
 					isThrottled: async () => {
 						lastThrottled = sequence[attempts - 1] ?? false;
 						return lastThrottled;
@@ -323,7 +324,7 @@ describe('runDestroyWithRetries (throttled destroy)', () => {
 					throw new Error('x');
 				},
 				listStacks: () => [{ stackName: 'stackA' }],
-				emptyBuckets: async () => {},
+				emptyBuckets: async () => [],
 				// Throttled 3 times, then (the RestApi gone) an ordinary failure past the budget.
 				isThrottled: async () => attempts <= 3,
 				sleep: async (ms) => {
@@ -349,7 +350,7 @@ describe('runDestroyWithRetries (throttled destroy)', () => {
 					throw new Error('bucket not empty');
 				},
 				listStacks: () => [{ stackName: 'stackA' }],
-				emptyBuckets: async () => {},
+				emptyBuckets: async () => [],
 				isThrottled: async () => false,
 				sleep: async (ms) => {
 					sleeps.push(ms);
@@ -372,7 +373,7 @@ describe('runDestroyWithRetries (throttled destroy)', () => {
 					throw new Error('boom');
 				},
 				listStacks: () => [{ stackName: 'stackA' }],
-				emptyBuckets: async () => {},
+				emptyBuckets: async () => [],
 				isThrottled: async () => {
 					throw new Error('AccessDenied: cloudformation:DescribeStackEvents');
 				},
@@ -416,7 +417,7 @@ describe('runDestroyWithRetries (throttled destroy)', () => {
 						if (attempts <= 3) throw new Error('cdk destroy exited with code 1');
 					},
 					listStacks: () => [{ stackName: 'stackA' }],
-					emptyBuckets: async () => {},
+					emptyBuckets: async () => [],
 					isThrottled: async () => {
 						throw error;
 					},
@@ -451,7 +452,7 @@ describe('runDestroyWithRetries (throttled destroy)', () => {
 			},
 			attemptOutput: () => outputs[attempts - 1] ?? [],
 			listStacks: () => [{ stackName: 'stackA' }],
-			emptyBuckets: async () => {},
+			emptyBuckets: async () => [],
 			isThrottled: async () => {
 				checks++;
 				return false;
@@ -478,7 +479,7 @@ describe('runDestroyWithRetries (throttled destroy)', () => {
 					'stackA | DELETE_FAILED | AWS::S3::Bucket | B The bucket you tried to delete is not empty',
 				],
 				listStacks: () => [{ stackName: 'stackA' }],
-				emptyBuckets: async () => {},
+				emptyBuckets: async () => [],
 				isThrottled: async () => {
 					checks++;
 					return false;
@@ -511,6 +512,7 @@ describe('runDestroyWithRetries (throttled destroy)', () => {
 					listStacks: () => [{ stackName: 'edge-lambda-stack-x', region: 'us-east-1' }],
 					emptyBuckets: async () => {
 						emptied = true;
+						return [];
 					},
 					isThrottled: async () => true,
 					edgeReplicaBlocked: async () => ['edge-lambda-stack-x'],
@@ -540,7 +542,7 @@ describe('runDestroyWithRetries (throttled destroy)', () => {
 					throw new Error('x');
 				},
 				listStacks: () => [{ stackName: 'stackA' }],
-				emptyBuckets: async () => {},
+				emptyBuckets: async () => [],
 				isThrottled: async (_stacks: AssemblyStack[], since: number, prev?: number) => {
 					seen.push(since);
 					previous.push(prev);
@@ -568,7 +570,7 @@ describe('runDestroyWithRetries (throttled destroy)', () => {
 					throw new Error('x');
 				},
 				listStacks: () => [{ stackName: 'stackA' }],
-				emptyBuckets: async () => {},
+				emptyBuckets: async () => [],
 				isThrottled: async (_stacks, since) => {
 					throttleSince.push(since);
 					return false;
