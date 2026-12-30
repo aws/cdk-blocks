@@ -69,7 +69,11 @@ export type SvelteKit3Bridge = {
  *
  * - adapter-node 6 lists the app's `dependencies` in `ssr.external`, minus
  *   what an array in `ssr.noExternal` matches when its `config` hook runs. So
- *   it has to be an array (`true` bundles nothing here), set before any plugin.
+ *   it has to be an array (`true` bundles nothing here), and a plugin sets it
+ *   right before that hook: another plugin's `true` would win over the config.
+ * - SvelteKit lists `@opentelemetry/api` in `ssr.external`, which wins over
+ *   `noExternal`. It only does so to have one instance of the package, which
+ *   one bundle has too. An entry in the app's own config stays.
  * - The adapter is an argument of the app's own `sveltekit()` call. SvelteKit
  *   reads it from its config object during the build, but took the adapter's
  *   Vite plugins from it inside that call, so they are added here.
@@ -88,15 +92,17 @@ const svelteKit3Wrap = ({ adapterNode }: SvelteKit3Bridge, reportFile: string): 
   'const wrap = async (env) => {',
   "  const config = (typeof userConfig === 'function' ? await userConfig(env) : await userConfig) ?? {};",
   '  const plugins = await flatten(config.plugins);',
-  `  const kit = plugins.find((p) => p.name === '${SVELTEKIT_SETUP_PLUGIN_NAME}')?.api?.options;`,
+  `  const setupIndex = plugins.findIndex((p) => p.name === '${SVELTEKIT_SETUP_PLUGIN_NAME}');`,
+  '  const kit = plugins[setupIndex]?.api?.options;',
   '  if (kit) {',
+  '    const injected = [];',
   ...(adapterNode === undefined
     ? []
     : [
         "    if (!kit.adapter || kit.adapter.name === '@sveltejs/adapter-auto') {",
         `      kit.adapter = (await load(${JSON.stringify(adapterNode)})).default();`,
         '      const own = kit.adapter.vite?.plugins;',
-        '      plugins.push(...(await flatten(Array.isArray(own) ? own : [own?.pre, own?.post])));',
+        '      injected.push(...(await flatten(Array.isArray(own) ? own : [own?.pre, own?.post])));',
         '    }',
       ]),
   '    const { adapter } = kit;',
@@ -108,8 +114,19 @@ const svelteKit3Wrap = ({ adapterNode }: SvelteKit3Bridge, reportFile: string): 
   '      };',
   '    }',
   `    writeFileSync(${JSON.stringify(reportFile)}, JSON.stringify({ adapter: adapter?.name ?? null, appDir: kit.appDir, base: kit.paths.base }));`,
+  "    const kitExternal = [config.ssr?.external ?? []].flat().includes('@opentelemetry/api') ? undefined : '@opentelemetry/api';",
+  '    const bundleServerDependencies = {',
+  `      name: '${SVELTEKIT_BUNDLE_PLUGIN_NAME}',`,
+  "      apply: 'build',",
+  '      config: (current) => {',
+  '        const ssr = (current.ssr ??= {});',
+  '        ssr.noExternal = [/./];',
+  '        if (Array.isArray(ssr.external)) ssr.external = ssr.external.filter((name) => name !== kitExternal);',
+  '      },',
+  '    };',
+  '    plugins.splice(setupIndex + 1, 0, bundleServerDependencies, ...injected);',
   '  }',
-  '  return { ...config, plugins, ssr: { ...config.ssr, noExternal: [/./] } };',
+  '  return { ...config, plugins };',
   '};',
 ];
 
@@ -462,6 +479,39 @@ export const moduleRefs = (source: string): ModuleRef[] | undefined => {
   };
   visit(program, []);
   return refs;
+};
+
+/**
+ * The scopes (`@img/`) of the native packages that a bundled source loads per
+ * platform: a `.node` file of a scoped package, or a scoped package whose name
+ * is completed at runtime in a load whose failure the code doesn't handle.
+ * Bundlers keep such a load, through a `createRequire()` function with a name
+ * of their own (`__require`, `require$2`), so {@link moduleRefs} doesn't see it.
+ */
+const nativePackageScopes = (source: string): Set<string> => {
+  const scopes = new Set<string>();
+  if (!/\.node["'`]|\(\s*`@/.test(source)) return scopes;
+  const visit = (node: AstNode, ancestors: AstNode[]): void => {
+    const callee = node.type === 'CallExpression' ? (node.callee as AstNode) : undefined;
+    const isRequire = callee?.type === 'Identifier' && /require/i.test(callee.name as string);
+    const loaded = isRequire ? (node.arguments as unknown[])[0] : node.type === 'ImportExpression' ? node.source : undefined;
+    const literal = staticString(loaded);
+    const start =
+      literal === undefined && isNode(loaded) && loaded.type === 'TemplateLiteral'
+        ? (loaded.quasis as { value: { cooked: string | null } }[])[0]?.value.cooked
+        : undefined;
+    const scope =
+      /^(@[^/\s:]+\/).*\.node$/.exec(literal ?? '')?.[1] ??
+      (isHandledLoad(node, ancestors) ? undefined : /^(@[^/\s:]+\/)[^/\s:]*$/.exec(start ?? '')?.[1]);
+    if (scope) scopes.add(scope);
+    const nextAncestors = [...ancestors, node];
+    for (const value of Object.values(node)) {
+      for (const item of Array.isArray(value) ? value : [value]) if (isNode(item)) visit(item, nextAncestors);
+    }
+  };
+  const program = parseModule(source);
+  if (program) visit(program, []);
+  return scopes;
 };
 
 /** The package a bare import specifier names (`@scope/pkg/sub` → `@scope/pkg`). */
@@ -822,4 +872,23 @@ export const unresolvedServerImports = (buildDir: string): Map<string, string> =
     }
   }
   return unresolved;
+};
+
+/**
+ * The native packages (`@img/*`) that server files in `build/` load per
+ * platform while `build/` ships no package of that scope, each with a file that
+ * loads it. For a warning only: it misses packages that find their binary in
+ * another way, and it includes code that only runs while prerendering.
+ */
+export const unshippedNativePackages = (buildDir: string): Map<string, string> => {
+  const root = realpath(path.resolve(buildDir)) ?? path.resolve(buildDir);
+  const isShipped = (scope: string, dir: string): boolean =>
+    isInside(root, dir) && (isDirectory(path.join(dir, 'node_modules', scope)) || isShipped(scope, path.dirname(dir)));
+  const packages = new Map<string, string>();
+  for (const file of serverFiles(root)) {
+    for (const scope of nativePackageScopes(fs.readFileSync(file, 'utf-8'))) {
+      if (!isShipped(scope, path.dirname(file))) packages.set(`${scope}*`, path.relative(root, file).replace(/\\/g, '/'));
+    }
+  }
+  return packages;
 };

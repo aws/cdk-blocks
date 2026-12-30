@@ -5,8 +5,8 @@
 // monorepo's real Vite on an app whose `@sveltejs/kit` and
 // `@sveltejs/adapter-node` are small stand-ins with the behavior the adapter
 // depends on: the setup plugin's `api.options`, adapter Vite plugins taken
-// inside the `sveltekit()` call, and dependencies left external unless an
-// array in `ssr.noExternal` matches them.
+// inside the `sveltekit()` call, `@opentelemetry/api` in `ssr.external`, and
+// dependencies left external unless an array in `ssr.noExternal` matches them.
 
 import { describe, it, beforeEach, afterEach, mock } from 'node:test';
 import assert from 'node:assert';
@@ -33,7 +33,7 @@ export async function sveltekit(config = {}) {
   const setup = {
     name: 'vite-plugin-sveltekit-setup',
     api: { options },
-    config: () => ({ build: { ssr: 'server.js', outDir: '.svelte-kit' } }),
+    config: () => ({ build: { ssr: 'server.js', outDir: '.svelte-kit' }, ssr: { external: ['@opentelemetry/api'] } }),
     async closeBundle() {
       await options.adapter?.adapt({ base: options.paths.base, appDir: options.appDir, compress: async () => ['robots.txt'] });
     },
@@ -160,6 +160,54 @@ void describe('sveltekitAdapter — SvelteKit 3', { skip: viteDir ? false : 'vit
     assert.equal(build().basePath, '/staging');
   });
 
+  /** The server loads `@opentelemetry/api`, which SvelteKit lists in `ssr.external`. */
+  const useOpenTelemetry = (): void => {
+    installPackage('@opentelemetry/api', '1.9.0', "export const trace = 'from-otel-api';\n");
+    write('server.js', "import { trace } from '@opentelemetry/api';\nconsole.log(trace);\n");
+  };
+
+  void it('bundles the @opentelemetry/api that SvelteKit keeps external', () => {
+    viteConfig('{}');
+    useOpenTelemetry();
+    quietBuilds();
+    build();
+    assert.ok(fs.readFileSync(path.join(tmp, 'build/server/server.js'), 'utf-8').includes('from-otel-api'));
+  });
+
+  void it("names a package that the app's own config keeps external", () => {
+    write(
+      'vite.config.js',
+      "import { sveltekit } from '@sveltejs/kit/vite';\nexport default { ssr: { external: ['@opentelemetry/api'] }, plugins: [sveltekit()] };\n",
+    );
+    useOpenTelemetry();
+    quietBuilds();
+    assert.throws(build, (err: Error) => err.name === 'SvelteKitUnbundledDependencyError' && err.message.includes('@opentelemetry/api'));
+  });
+
+  void it('bundles the dependencies when plugins of the app set ssr.noExternal to true', () => {
+    write(
+      'vite.config.js',
+      "import { sveltekit } from '@sveltejs/kit/vite';\nconst all = () => ({ ssr: { noExternal: true } });\n" +
+        "export default { plugins: [{ name: 'a', enforce: 'pre', config: all }, { name: 'b', config: all }, sveltekit()] };\n",
+    );
+    quietBuilds();
+    build();
+    assert.ok(fs.readFileSync(path.join(tmp, 'build/server/server.js'), 'utf-8').includes('from-dep-a'));
+  });
+
+  void it('warns about a native package that the server loads per platform, and still deploys', () => {
+    viteConfig('{}');
+    write(
+      'server.js',
+      "import { createRequire } from 'node:module';\nconst load = createRequire(import.meta.url);\n" +
+        "const __require = load;\n__require(`@libsql/${process.platform}-${process.arch}`);\n",
+    );
+    quietBuilds();
+    const { warnings } = build();
+    assert.deepEqual(warnings?.map(({ id }) => id), ['@aws-cdk-blocks/hosting:SvelteKitNativePackage']);
+    assert.match(warnings?.[0]?.message ?? '', /@libsql\/\* \(in build\/server\/server\.js\)/);
+  });
+
   void it('refuses another adapter before the build', () => {
     viteConfig("{ adapter: { name: 'svelte-adapter-bun', adapt() {} } }");
     const run = mock.method(spawn, 'sync', () => {});
@@ -175,6 +223,8 @@ void describe('sveltekitAdapter — SvelteKit 3', { skip: viteDir ? false : 'vit
     assert.throws(build, (err: Error & { resolution?: string }) => {
       assert.equal(err.name, 'SvelteKitAdapterNotWiredError');
       assert.match(err.resolution ?? '', /npm install --save-dev @sveltejs\/adapter-node@\^6/);
+      assert.match(err.resolution ?? '', /sets NODE_OPTIONS itself/);
+      assert.match(err.resolution ?? '', /bun --bun/);
       return true;
     });
   });

@@ -52,7 +52,12 @@ import { spawn } from './spawn.js';
 import { appBuildEnv } from './shared/app_build_env.js';
 import { normalizeBasePath } from './shared/basepath.js';
 import { warnIfVercelCron } from './shared/feature_warnings.js';
-import { unresolvedServerImports, withSvelteKit3Preload, withViteBundlePreload } from './sveltekit-server-deps.js';
+import {
+  unresolvedServerImports,
+  unshippedNativePackages,
+  withSvelteKit3Preload,
+  withViteBundlePreload,
+} from './sveltekit-server-deps.js';
 import { readSvelteKitViteConfig, type SvelteKitViteConfig } from './sveltekit-vite-config.js';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -259,6 +264,7 @@ export const sveltekitAdapter = (
   });
   // The server renders this module from its environment; the build has no file for it.
   if (kit3) manifest.routes.unshift({ pattern: `/${appDir}/env.js`, target: 'default' });
+  if (kit3) warnAboutNativePackages(manifest, buildDir);
 
   if (basePath) {
     manifest.basePath = basePath;
@@ -338,6 +344,10 @@ const loadSvelteKit3Config = (projectDir: string): SvelteKitViteConfig => {
   }
 };
 
+/** Why a build that ran `vite build` can still miss the preload. */
+const PRELOAD_LOST =
+  'the build script sets NODE_OPTIONS itself (keep the one Hosting passes: `NODE_OPTIONS="$NODE_OPTIONS …"`) or runs Vite with `bun --bun`';
+
 /** How to wire adapter-node by hand, for the errors that ask for it. */
 const wireAdapterNodeByHand = (projectDir: string): string => {
   const { command, args } = detectPackageManagerInstall(projectDir, `${ADAPTER_NODE}@${ADAPTER_NODE_RANGE[3]}`);
@@ -384,8 +394,10 @@ const buildSvelteKit3 = (
   if (!used && unchosen) {
     // `build/` may be there from an earlier build: deploying it would ship old code.
     throw new HostingError('SvelteKitAdapterNotWiredError', {
-      message: `The build did not run \`vite build\` in a way that lets Hosting wire ${ADAPTER_NODE}, and your Vite config has no adapter for a Node.js server.`,
-      resolution: `Wire the adapter yourself: ${wireAdapterNodeByHand(projectDir)}`,
+      message: `Hosting could not wire ${ADAPTER_NODE} into the build, and your Vite config has no adapter for a Node.js server.`,
+      resolution:
+        `Hosting wires it through NODE_OPTIONS into the \`vite build\` command. That is lost when ${PRELOAD_LOST}, ` +
+        `or when the script starts Vite through its JavaScript API. Change that, or wire the adapter yourself: ${wireAdapterNodeByHand(projectDir)}`,
     });
   }
   if (used) assertAdapterNode(projectDir, used.adapter);
@@ -603,9 +615,26 @@ const assertServerDependenciesBundled = (buildDir: string, major: SvelteKitMajor
       'Remove these packages from `ssr.external` in your Vite config so the build bundles them, ' +
       'and rebuild (a build reused with BLOCKS_SKIP_FRONTEND_BUILD may predate the bundling). ' +
       `The deploy builds the server with \`ssr.noExternal: ${noExternal}\` on the Vite config the build loads; ` +
-      'when the build command leaves that config unclear (the build log then says so), ' +
+      `when the build command leaves that config unclear (the build log then says so) or ${PRELOAD_LOST}, ` +
       `set \`ssr: { noExternal: ${noExternal} }\` in it yourself.`,
   });
+};
+
+const warnAboutNativePackages = (manifest: DeployManifest, buildDir: string): void => {
+  const packages = [...unshippedNativePackages(buildDir)];
+  if (packages.length === 0) return;
+  manifest.warnings = [
+    {
+      id: '@aws-cdk-blocks/hosting:SvelteKitNativePackage',
+      message:
+        `The SvelteKit server loads native packages that the build can't bundle: ${packages
+          .map(([name, file]) => `${name} (in build/${file})`)
+          .join(', ')}. The deployed function ships build/ without node_modules, so a route that loads them at runtime ` +
+        'will fail. A package that is used only while prerendering is fine. Otherwise use a package without native code ' +
+        'where there is one (for libSQL/Turso, `@libsql/client/web` or `drizzle-orm/libsql/web`), or copy the native ' +
+        "packages for the function's Linux architecture into `build/node_modules/` after `vite build` in your build script.",
+    },
+  ];
 };
 
 type PackageManager = 'pnpm' | 'yarn' | 'bun' | 'npm';
@@ -756,7 +785,8 @@ const runSvelteKitBuild = <T>(
           '  - Missing dependencies (run: npm install)\n' +
           '  - Invalid svelte.config.js (SvelteKit 2) or vite.config (SvelteKit 3)\n' +
           '  - TypeScript / Svelte compile errors in your routes or components\n' +
-          '  - A route that cannot be prerendered but is marked `prerender = true`',
+          '  - A route that cannot be prerendered but is marked `prerender = true`\n' +
+          `  - An error about @sveltejs/adapter-auto (SvelteKit 3): ${PRELOAD_LOST}`,
       },
       error as Error,
     );

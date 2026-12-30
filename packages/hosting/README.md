@@ -44,6 +44,10 @@ new HostingConstruct(stack, 'Hosting', { manifest });
 | `sveltekitAdapter` | `{ projectDir, buildCommand?, skipBuild?, bodySizeLimit? }` | A SvelteKit 2 or 3 app (see [SvelteKit: the supported versions](#sveltekit-the-supported-versions)). `bodySizeLimit` as for Astro. |
 | `spaAdapter` | `projectDir, { buildOutputDir?, spaFallback? }` | An already built single-page app in `dist/`, `build/` or `out/`. `spaFallback: false` declares a multi-page static site. |
 
+On a Lambda function (`compute.type: 'lambda'`), a binary request body above
+about 4.4 MiB gets a 413 whatever `bodySizeLimit` says: Lambda limits the
+request to 6 MB, and the body is base64-encoded in it.
+
 `skipBuild: true` reuses an existing build output.
 
 `astroAdapter` applies the `redirects:` table of `astro.config` at the front
@@ -1173,9 +1177,12 @@ the app's build.
   a dev dependency with your package manager. Commit that change to
   `package.json` and the lockfile. In a SvelteKit 3 app, nothing else in the
   project changes: the adapter is set on the loaded config, during the build.
-- Wiring needs a build command that runs the `vite build` CLI. If a SvelteKit 3
-  build starts Vite another way, synth fails with
-  `SvelteKitAdapterNotWiredError`. Wire the adapter yourself then:
+- Wiring needs a build command that runs the `vite build` CLI on Node.js with
+  the `NODE_OPTIONS` that Hosting passes. If a SvelteKit 3 build script starts
+  Vite another way, uses `bun --bun`, or replaces `NODE_OPTIONS`, synth fails
+  with `SvelteKitAdapterNotWiredError`. To add an option, write
+  `NODE_OPTIONS="$NODE_OPTIONS --max-old-space-size=8192" vite build`. Or wire
+  the adapter yourself:
 
   ```bash
   npm install -D @sveltejs/adapter-node@^6
@@ -1194,6 +1201,10 @@ the app's build.
   ```
 
   Keep adapter-node's default `out` (`build`).
+- With a `src/instrumentation.server.ts` file, `@sveltejs/adapter-auto` stops
+  the build, also without Hosting. Remove the adapter from your
+  `sveltekit({ … })` call then, and let Hosting wire adapter-node.
+- SvelteKit's experimental remote functions don't work behind Hosting yet.
 - A SvelteKit 3 server checks the variables in `src/env.ts` when it starts. One
   that is neither `static` nor given a `schema` that accepts a missing value
   has to be set on the deployed server too, or the server doesn't start.
@@ -1214,7 +1225,8 @@ dependencies bundled:
   command names, else in the working directory), in the same ESM or CommonJS
   format, and adds one build-only Vite plugin, which sets
   `ssr.noExternal: true`. For SvelteKit 3 it sets `ssr.noExternal: [/./]`
-  instead: adapter-node 6 bundles only the dependencies that an array matches.
+  instead (adapter-node 6 bundles only the dependencies that an array matches)
+  and takes SvelteKit's own `@opentelemetry/api` out of `ssr.external`.
   When the command leaves the config unclear (for
   example `--config` given twice, or an option the preload doesn't know), the
   build runs unchanged and says so. Nothing in your project is written or
@@ -1240,6 +1252,31 @@ dependencies bundled:
   `import()` awaited there or given a `.catch()`) is optional and doesn't fail
   synth, and neither does a missing dependency of a file that only optional
   loads reach, as the load then fails into the code's fallback.
+- Native packages can't be bundled, so a route that loads one at runtime fails
+  unless `build/` ships it. A package that you use only while prerendering is
+  fine. For a remote libSQL/Turso database, import `@libsql/client/web` or
+  `drizzle-orm/libsql/web`. For any other package, add its native packages to
+  `build/node_modules/` after `vite build`, in your build script:
+
+  ```bash
+  # sharp, for the default x86_64 function. Use the version of your sharp.
+  vite build && npm install --prefix build --no-save --no-package-lock --force \
+    --os=linux --cpu=x64 --libc=glibc @img/sharp-linux-x64@0.35.6
+  ```
+
+  A package that finds its binary by a path in its own folder, such as
+  `better-sqlite3`, has to be there whole: list it in `ssr.external` in your
+  Vite config and install the package itself with the command above, without
+  `@img/…`. Its install script downloads the binary for the machine that builds,
+  whatever `--cpu` says. When that isn't x86_64 Linux, put
+  `npm_config_platform=linux npm_config_arch=x64` before `npm install`.
+
+- In a SvelteKit 3 app, synth warns about some native packages that `build/`
+  doesn't ship (`@aws-cdk-blocks/hosting:SvelteKitNativePackage`), for example
+  `@libsql/client` and `sharp` 0.35. It doesn't notice others, such as older
+  `sharp` versions, `better-sqlite3` and Prisma's engines. It also doesn't check
+  that a package in `build/node_modules/` fits the function's CPU, which is
+  x86_64 by default.
 - `npm run destroy` skips this check, so a build left from before can't block
   deleting the stack.
 
