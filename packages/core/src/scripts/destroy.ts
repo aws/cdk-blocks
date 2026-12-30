@@ -12,6 +12,7 @@ import { migrateLegacySandboxDir } from './migrate-sandbox-dir.js';
 import { BLOCKS_SANDBOX_DIR } from '../common/constants.js';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 import { ignoreClosedOutput, log } from './log.js';
 import { runCapture } from './run-command.js';
 import { REUSE_FRONTEND_BUILD_CONTEXT } from '../common/frontend-build.js';
@@ -249,30 +250,44 @@ export function selectProductionStacks(
   return { stacks, upstream: nodes.filter((node) => upstreamIds.has(node.id)) };
 }
 
+/** Print what the CDK CLI wrote to stderr when it holds a warning annotation. */
+function printWarnings(stderr: string): void {
+  // `WARNING <message>` in current CLI versions, `[Warning at /Stack/Path] <message>` in older ones.
+  if (/^(?:WARNING\s|\[Warning at \/)/m.test(stripVTControlCharacters(stderr))) log.warn(stderr.trimEnd());
+}
+
 /**
  * Synthesize the production app once into `assemblyDir` and return its
- * top-level stacks.
+ * top-level stacks. A warning never stops the destroy, also in strict mode. An
+ * error annotation does: a failed context lookup is one, and the app then
+ * synthesizes with a placeholder value, so a stack that depends on the
+ * production stack can be missing from the assembly.
  */
 function synthesizeProductionStacks(options: DestroyOptions, cdkEnv: NodeJS.ProcessEnv, assemblyDir: string): AssemblyStackNode[] {
   // A synth stages the frontend in directories every command of the checkout shares (see synth-lock.ts).
   const synthLock = acquireSynthLock(options.projectRoot, options.invocation ?? 'npm run destroy');
   try {
     // runCapture (cross-platform, captures stderr): the synth's own output is not the destroy's.
-    runCapture(
+    const { stderr } = runCapture(
       'npx',
       [
         'cdk', 'synth',
         '--quiet',
+        '--strict=false',
         '--output', assemblyDir,
         '--context', `projectRoot=${options.projectRoot}`,
         ...DESTROY_SYNTH_CONTEXT,
       ],
       { cwd: options.projectRoot, env: cdkEnv },
     );
+    printWarnings(stderr);
   } catch (e) {
     const stderr = e instanceof Error && 'stderr' in e ? String(e.stderr ?? '') : '';
     const detail = stderr || (e instanceof Error ? e.message : String(e));
-    throw new Error(`Could not synthesize the CDK app with 'cdk synth' to find its stacks, so nothing was deleted: ${detail}`);
+    throw new Error(
+      `Could not synthesize the CDK app with 'cdk synth' to find its stacks, so nothing was deleted: ${detail.trimEnd()}\n` +
+        `Fix the error, then run \`${options.invocation ?? 'npm run destroy'}\` again.`,
+    );
   } finally {
     synthLock.release();
   }

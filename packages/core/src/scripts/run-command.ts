@@ -39,15 +39,16 @@ function checkSyncResult(command: string, args: string[], result: SpawnSyncRetur
 }
 
 /**
- * Run a command to completion and return its stdout — a cross-platform drop-in
- * for `execFileSync(command, args, { encoding: 'utf-8' })`. On failure it
- * throws with the captured stderr on `error.stderr`, as `execFileSync` does.
+ * Run a command to completion and return its stdout and stderr — a
+ * cross-platform `execFileSync(command, args, { encoding: 'utf-8' })` that also
+ * returns stderr. On failure it throws with the captured stderr on
+ * `error.stderr`, as `execFileSync` does.
  */
 export function runCapture(
   command: string,
   args: string[],
   options: SpawnSyncOptions = {},
-): string {
+): { stdout: string; stderr: string } {
   const result = spawn.sync(command, args, { stdio: ['ignore', 'pipe', 'pipe'], ...options, encoding: 'utf-8' });
 
   if (result.error) {
@@ -59,7 +60,7 @@ export function runCapture(
     error.stderr = String(result.stderr ?? '');
     throw error;
   }
-  return String(result.stdout ?? '');
+  return { stdout: String(result.stdout ?? ''), stderr: String(result.stderr ?? '') };
 }
 
 /** Spawn a long-running command and return the `ChildProcess` (e.g. `cdk watch`). */

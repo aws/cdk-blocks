@@ -19,8 +19,9 @@ function stdoutOf(child: ChildProcess): Promise<string> {
 }
 
 describe('runCapture', () => {
-  it('returns the command\'s stdout', () => {
-    assert.strictEqual(runCapture(process.execPath, ['-e', 'process.stdout.write("a\\nb")']), 'a\nb');
+  it('returns the command\'s stdout and stderr', () => {
+    const script = 'process.stdout.write("a\\nb"); process.stderr.write("c")';
+    assert.deepStrictEqual(runCapture(process.execPath, ['-e', script]), { stdout: 'a\nb', stderr: 'c' });
   });
 
   it('throws on a non-zero exit with the captured stderr on error.stderr', () => {

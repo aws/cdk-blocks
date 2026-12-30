@@ -57,7 +57,9 @@ before(() => {
       // record their argv, environment and working directory in synth.log, not in argv.log; synths.log gets a line per synth.
       `#!/bin/sh\ncase " $* " in *" synth "*|*" list "*) printf '%s\\n' "$@" "stage=$BLOCKS_STAGE mark=$ZZ_MARK" "app=$BLOCKS_CDK_APP_ENTRY" "cwd=$PWD" > "${synthLog}"\necho synth >> "${synthsLog}"\n` +
         `prev=\nfor a in "$@"; do if [ "$prev" = --output ]; then ` +
-        `/bin/mkdir -p "$a" && printf '%s' "$ZZ_MANIFEST" > "$a/manifest.json"; fi; prev=$a; done\nexit 0;;\nesac\n` +
+        `/bin/mkdir -p "$a" && printf '%s' "$ZZ_MANIFEST" > "$a/manifest.json"; fi; prev=$a; done\n` +
+        // What the synth writes to stderr, and its exit status.
+        `if [ -n "$ZZ_SYNTH_STDERR" ]; then printf '%s\\n' "$ZZ_SYNTH_STDERR" >&2; fi\nexit "\${ZZ_SYNTH_EXIT:-0}";;\nesac\n` +
         `prev=\nfor a in "$@"; do if [ "$prev" = --app ]; then ` +
         `{ /bin/cat "$a/manifest.json" 2>/dev/null || printf missing; echo; } >> "${deletedLog}"; fi; prev=$a; done\n` +
         `echo "cwd=$PWD" > "${cdkLog}"\n` +
@@ -514,6 +516,37 @@ describe('the production destroy', { skip }, () => {
       /reports-prod, live-prod-CfMonitoring-9f8e7d6c depend on live-prod, and `npm run destroy` deletes only live-prod and the CloudFront monitoring stack that Hosting adds for it; nothing was deleted\. Delete reports-prod, live-prod-CfMonitoring-9f8e7d6c first, then re-run `npm run destroy`\./,
     );
     assert.deepStrictEqual(lookups, [], 'no stack is looked up once the selection is refused');
+  });
+
+  it('prints the warnings of the synth, which do not stop it in strict mode', async () => {
+    const warning = 'WARNING the app is risky (Construct Annotations)\n   live-prod/Thing';
+    const run = await runDestroy('live-prod', undefined, { ZZ_SYNTH_STDERR: warning, BLOCKS_LOG_LEVEL: 'normal' });
+    assert.strictEqual(run.failed, false, run.output);
+    assert.strictEqual(run.cdkRan, true);
+    assert.ok(run.output.includes(warning), run.output);
+    const synth = readFileSync(synthLog, 'utf-8').split('\n');
+    assert.ok(synth.includes('--strict=false'), synth.join(' '));
+    // An error annotation must still fail the synth.
+    assert.ok(!synth.includes('--ignore-errors'), synth.join(' '));
+    // Colored, as with FORCE_COLOR.
+    const colored = await runDestroy('live-prod', undefined, { ZZ_SYNTH_STDERR: `\x1b[33m${warning}\x1b[39m` });
+    assert.ok(colored.output.includes(warning), colored.output);
+    const quiet = await runDestroy('live-prod', undefined, { ZZ_SYNTH_STDERR: warning, BLOCKS_LOG_LEVEL: 'quiet' });
+    assert.doesNotMatch(quiet.output, /WARNING/);
+    // Other output of the synth is not the destroy's.
+    const bundled = await runDestroy('live-prod', undefined, { ZZ_SYNTH_STDERR: 'Bundling asset live-prod/Fn...' });
+    assert.doesNotMatch(bundled.output, /Bundling/);
+  });
+
+  it('stops, deletes nothing and says what to do when the synth fails', async () => {
+    // The manifest is there and names a deployed stack: only the exit status stops the destroy.
+    const error = 'ERROR the app is wrong (Construct Annotations)\n   live-prod/Thing\nSynthesis finished with errors';
+    const run = await runDestroy('live-prod', undefined, { ZZ_SYNTH_STDERR: error, ZZ_SYNTH_EXIT: '1', BLOCKS_LOG_LEVEL: 'quiet' });
+    assert.strictEqual(run.failed, true, run.output);
+    assert.strictEqual(run.cdkRan, false);
+    assert.deepStrictEqual(lookups, []);
+    assert.ok(run.output.includes(`so nothing was deleted: ${error}\nFix the error, then run \`npm run destroy\` again.`), run.output);
+    assert.deepStrictEqual(assemblyDirs(), []);
   });
 
   it('finishes a teardown that left the monitoring stack behind', async () => {
