@@ -1029,10 +1029,12 @@ the app's dependencies into the server output. What it does depends on the
 
   An `@astrojs/node` that is already installed is kept. If it is made for
   another Astro major, for example after an Astro upgrade, the build prints a
-  warning with the command that installs a matching release. With
-  `@astrojs/node` 11.1.3 or later on Astro 7.0.0 to 7.2.2, whether Hosting or
-  you configured it, synth fails with `AstroNodeVersionError`, because that
-  server crashes at start.
+  warning with the command that installs a matching release. Synth fails with
+  `AstroNodeVersionError` and an update command when the installed pair builds
+  but its server crashes at start, whether Hosting or you configured the
+  adapter: `@astrojs/node` 11.1.3 or later on Astro 7.0.0 to 7.2.2, and
+  `@astrojs/node` 10.0.x on Astro 6 from 6.3.0 on. You can get the second pair
+  when you update Astro 6 and keep the version that Hosting saved.
 - **`adapter: node({ mode: 'standalone' })`**: your adapter and the rest of
   your config are used as written, and the build also sets Vite's
   `ssr.noExternal: true`. This applies to the build that `Hosting` runs only,

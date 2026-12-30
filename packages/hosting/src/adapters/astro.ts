@@ -794,13 +794,31 @@ const astroNodeMismatch = (projectDir: string, astroVersion: string): string | u
   );
 };
 
-/** The build passes with this pair, and the server crashes before it listens. */
+/**
+ * Fails on the pairs whose build passes and whose server crashes before it
+ * listens, although the peer ranges accept most of them: `@astrojs/node` calls
+ * `app.getLogger` from 11.1.3 on, which Astro 7 has from 7.2.3, and
+ * `app.getAdapterLogger` in 10.0.x, which Astro 6 has only before 6.3.0.
+ */
 const assertAstroNodeStarts = (projectDir: string, astroVersion: string): void => {
   const node = getProjectPackageInfo('@astrojs/node', projectDir)?.version;
-  if (!node || semver.major(astroVersion) !== 7 || !lacksFixes(astroVersion) || semver.lt(node, '11.1.3')) return;
+  if (!node) return;
+  let needs: string;
+  let command: string;
+  if (semver.major(astroVersion) === 7 && lacksFixes(astroVersion) && semver.gte(node, '11.1.3')) {
+    needs = 'Astro 7.2.3 or later';
+    command = astroUpdateCommand(projectDir, astroVersion);
+  } else if (semver.satisfies(astroVersion, '>=6.3.0 <7') && semver.satisfies(node, '~10.0.0')) {
+    needs = 'an Astro 6 before 6.3.0';
+    // A minimum, because a package manager can keep an installed 10.0.x for `^10`.
+    const spec = `@astrojs/node@${semver.lt(astroVersion, '6.4.0') ? '10.1.1' : '^10.1.4'}`;
+    command = installCommandText(detectPackageManagerInstallCommand(projectDir, spec));
+  } else {
+    return;
+  }
   throw new HostingError('AstroNodeVersionError', {
-    message: `The server can't start: @astrojs/node ${node} needs Astro 7.2.3 or later, but Astro ${astroVersion} is installed.`,
-    resolution: `Run \`${astroUpdateCommand(projectDir, astroVersion)}\` and re-run.`,
+    message: `The server can't start: @astrojs/node ${node} needs ${needs}, but Astro ${astroVersion} is installed.`,
+    resolution: `Run \`${command}\` and re-run.`,
   });
 };
 

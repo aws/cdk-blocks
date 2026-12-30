@@ -1125,17 +1125,25 @@ void describe('astroAdapter — the @astrojs/node release for an app without an 
   }
 
   for (const adapter of ['', "adapter: { name: '@astrojs/node' }, "]) {
-    it(`fails on Astro 7.2.1 with an installed @astrojs/node 11.1.3 (${adapter ? 'own' : 'no'} adapter)`, () => {
-      fs.writeFileSync(
-        path.join(tmp, 'astro.config.mjs'),
-        `export default { output: 'server', ${adapter}image: { service: { entrypoint: 'astro/assets/services/noop' } } };\n`,
-      );
-      installPackage('@astrojs/node', { version: '11.1.3', peerDependencies: { astro: '^7.2.1' } });
-      const error = errorFor('7.2.1');
-      assert.strictEqual(error.code, 'AstroNodeVersionError');
-      assert.ok(error.resolution.includes('astro@^7.5.0 @astrojs/node@^11.2.0`'), error.resolution);
-      assert.deepStrictEqual(installsFor('7.2.3'), []);
-    });
+    for (const { astro, node, update, serves } of [
+      { astro: '7.2.1', node: '11.1.3', update: 'astro@^7.5.0 @astrojs/node@^11.2.0', serves: ['7.2.3', '11.1.3'] },
+      { astro: '6.3.0', node: '10.0.6', update: '--save-exact @astrojs/node@10.1.1', serves: ['6.2.2', '10.0.6'] },
+      { astro: '6.4.8', node: '10.0.6', update: '@astrojs/node@^10.1.4', serves: ['6.4.8', '10.1.1'] },
+    ]) {
+      it(`fails on Astro ${astro} with an installed @astrojs/node ${node} (${adapter ? 'own' : 'no'} adapter)`, () => {
+        fs.writeFileSync(
+          path.join(tmp, 'astro.config.mjs'),
+          `export default { output: 'server', ${adapter}image: { service: { entrypoint: 'astro/assets/services/noop' } } };\n`,
+        );
+        installPackage('@astrojs/node', { version: node });
+        const error = errorFor(astro);
+        assert.strictEqual(error.code, 'AstroNodeVersionError');
+        assert.ok(error.resolution.includes(` ${update}\``), error.resolution);
+
+        installPackage('@astrojs/node', { version: serves[1] });
+        assert.deepStrictEqual(installsFor(serves[0]), []);
+      });
+    }
   }
 
   it('builds with the @astrojs/node 11.1.2 an Astro 7.0.0 app already has', () => {
