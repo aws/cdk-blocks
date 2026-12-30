@@ -1,6 +1,8 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { Socket } from 'node:net';
+import type { Duplex } from 'node:stream';
 import { DsqlSigner } from '@aws-sdk/dsql-signer';
 import { Signer as RdsSigner } from '@aws-sdk/rds-signer';
 import pg from 'pg';
@@ -26,6 +28,7 @@ import {
 } from '../errors.js';
 import type { ConnectionFields } from '../external/connection.js';
 import type { ClusterType } from '../types.js';
+import { connectionWatch } from './connection-watch.js';
 import {
 	type CountedRows,
 	EngineTransaction,
@@ -122,6 +125,8 @@ interface Queryable {
 
 /** @internal The part of `pg.PoolClient` the engine uses. */
 export interface PgPoolClient extends Queryable {
+	/** The driver's connection; its stream is replaced when TLS starts. */
+	readonly connection?: { readonly stream: Duplex };
 	release(err?: Error): void;
 	on?(event: 'error', listener: (e: Error) => void): unknown;
 	removeListener?(event: 'error', listener: (e: Error) => void): unknown;
@@ -149,6 +154,11 @@ const TRUSTED_IDLE_MS = 5 * 1000;
 // fails as ConnectionFailed (retriable) instead of running after the caller has already been answered.
 const CONNECT_TIMEOUT_MS = 25 * 1000;
 
+// Finds a server that is gone after it acknowledged a statement, and a dead connection that sits idle: Node probes
+// every second after the delay and closes the connection after ten probes with no answer. `ConnectionWatch` covers
+// the time when something sent is not acknowledged.
+const KEEP_ALIVE = { keepAlive: true, keepAliveInitialDelayMillis: 5 * 1000 };
+
 // An idle pooled client's error is re-emitted on the pool; unhandled, it would end the process.
 function watched(pool: pg.Pool): pg.Pool {
 	pool.on('error', (e) =>
@@ -172,6 +182,7 @@ export function externalPoolConfig(config: ExternalPgEngineConfig): pg.PoolConfi
 		max: config.poolSize ?? DEFAULT_POOL_SIZE,
 		idleTimeoutMillis: EXTERNAL_IDLE_TIMEOUT_MS,
 		connectionTimeoutMillis: EXTERNAL_CONNECT_TIMEOUT_MS,
+		...KEEP_ALIVE,
 		types: pgTypeParsers,
 		// A session setting: it holds on a direct connection and on a session pooler. A transaction pooler
 		// does not keep it (README, "Existing database"), which is why `public` needs none.
@@ -206,6 +217,7 @@ function createPool(config: PgEngineConfig): PgPool {
 			connectionTimeoutMillis: CONNECT_TIMEOUT_MS,
 			// DSQL ends a connection after 60 minutes, so the pool retires it first; harmless on Aurora.
 			maxLifetimeSeconds: 3300,
+			...KEEP_ALIVE,
 			password: config.getAuthToken,
 			types: pgTypeParsers,
 			// pg-pool awaits the hook: a SET that fails fails that connect, and the statement waiting on it reports it.
@@ -301,10 +313,16 @@ export class PgEngine implements RowCountingEngine {
 		this.pool = config.pool ?? createPool(config);
 		// On the pool's events, not once connect() has resolved: the pool stops listening before that, and an error
 		// in between would find no listener.
-		this.pool.on?.('acquire', watchClient);
+		this.pool.on?.('acquire', (client) => {
+			watchClient(client);
+			const socket = client.connection?.stream;
+			if (socket instanceof Socket) connectionWatch.add(socket);
+		});
 		this.pool.on?.('connect', (client) => this.lastUsed.set(client, Date.now()));
 		this.pool.on?.('release', (_e, client) => {
 			client.removeListener?.('error', onClientError);
+			const socket = client.connection?.stream;
+			if (socket instanceof Socket) connectionWatch.remove(socket);
 			this.lastUsed.set(client, Date.now());
 		});
 	}

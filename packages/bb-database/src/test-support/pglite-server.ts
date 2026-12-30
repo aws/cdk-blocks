@@ -41,6 +41,7 @@ export class PgliteServer {
 	/** The statements that arrived, one list per round trip. */
 	readonly roundTrips: string[][] = [];
 	private cut: { statements: number; fatal?: FatalError; roundTrips: number } | undefined;
+	private held: Promise<void> | undefined;
 	private replaced: { text: string; by: string } | undefined;
 	private readonly sockets = new Set<Socket>();
 
@@ -71,6 +72,18 @@ export class PgliteServer {
 	 */
 	loseConnectionAfter(statements: number, fatal?: FatalError, roundTrips = 0): void {
 		this.cut = { statements, fatal, roundTrips };
+	}
+
+	/**
+	 * The next round trip runs at once, and its answer waits until the returned function is called. Never called, the
+	 * server has gone silent on that connection.
+	 */
+	holdNextAnswer(): () => void {
+		let release = (): void => {};
+		this.held = new Promise((resolve) => {
+			release = resolve;
+		});
+		return release;
 	}
 
 	/** The next statement `text` reaches PostgreSQL as `by`. */
@@ -136,7 +149,11 @@ export class PgliteServer {
 		});
 		const { cut } = this;
 		if (!cut || cut.roundTrips-- > 0) {
-			socket.write(await this.db.execProtocolRaw(Buffer.concat(sent)));
+			const { held } = this;
+			this.held = undefined;
+			const answers = await this.db.execProtocolRaw(Buffer.concat(sent));
+			if (held) held.then(() => socket.write(answers));
+			else socket.write(answers);
 			return;
 		}
 		this.cut = undefined;
