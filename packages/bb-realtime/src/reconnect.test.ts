@@ -1882,12 +1882,24 @@ describe('AWS (production) middleware: subscribes with tokens of different ages'
 		__resetConnectionsForTest();
 	});
 
-	for (const newest of ['first', 'second'] as const) {
-		it(`reconnects with the newest tokens when the ${newest} subscribe brought them`, () => {
-			const mint = () => ({ connectToken: mintConnectToken('my-app-rt', 'secret'), token: mintChannelToken(CHANNEL, 'secret') });
-			const older = mint();
+	/** As a server that runs a version before 1.0 mints it. */
+	const withoutIat = (token: string) => {
+		const { iat: _iat, jti: _jti, ...payload } = JSON.parse(Buffer.from(token.split('.')[0], 'base64url').toString());
+		return `${Buffer.from(JSON.stringify(payload)).toString('base64url')}.sig`;
+	};
+	const asMinted = (token: string) => token;
+
+	for (const newest of ['first', 'second'] as const) for (const [tokensOf, old, current] of [
+		['', asMinted, asMinted],
+		[', the older ones without iat', withoutIat, asMinted],
+		[', all without iat', withoutIat, withoutIat],
+		[', the older ones unreadable', () => 'unreadable', asMinted],
+	] as const) {
+		it(`reconnects with the newest tokens when the ${newest} subscribe brought them${tokensOf}`, () => {
+			const mint = (as: (token: string) => string) => ({ connectToken: as(mintConnectToken('my-app-rt', 'secret')), token: as(mintChannelToken(CHANNEL, 'secret')) });
+			const older = mint(old);
 			mock.timers.tick(60_000);
-			const newer = mint();
+			const newer = mint(current);
 			for (const tokens of newest === 'first' ? [newer, older] : [older, newer]) {
 				const client = hydrate({ __blocks: 'realtime/channel', channel: CHANNEL, wsUrl: WS_URL, ...tokens });
 				assert.ok(isChannelClient(client), 'hydrate should return a channel client');

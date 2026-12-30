@@ -7,7 +7,7 @@
  */
 
 /** One claim of a token's payload, read without checking the signature. `undefined` when absent or unreadable. */
-function claimOfToken(token: string, claim: 'sub' | 'iat'): unknown {
+function claimOfToken(token: string, claim: 'sub' | 'exp'): unknown {
 	try {
 		// Browser-safe decode (this module also runs in the browser, where `Buffer` is absent).
 		const base64 = (token.split('.')[0] ?? '').replace(/-/g, '+').replace(/_/g, '/');
@@ -30,14 +30,15 @@ export function principalOfToken(token: string): string | undefined {
 }
 
 /**
- * Whichever of two tokens for the same purpose and principal was issued last: it expires last and is the last one a
- * revocation reaches. `candidate` if they are equally old or can't be compared.
+ * Whichever of two tokens for the same purpose and principal expires last. They have the same lifetime, so it is also
+ * the one issued last. Compares `exp`, because servers before 1.0 mint tokens without `iat`. A token whose `exp` can't
+ * be read loses to one whose can; `candidate` on a tie.
  */
 export function newerToken(current: string | undefined, candidate: string): string {
 	if (current === undefined) return candidate;
-	const currentIat = claimOfToken(current, 'iat');
-	const candidateIat = claimOfToken(candidate, 'iat');
-	return typeof currentIat === 'number' && typeof candidateIat === 'number' && currentIat > candidateIat ? current : candidate;
+	const currentExp = claimOfToken(current, 'exp');
+	const candidateExp = claimOfToken(candidate, 'exp');
+	return typeof currentExp === 'number' && !(typeof candidateExp === 'number' && candidateExp >= currentExp) ? current : candidate;
 }
 
 /**
