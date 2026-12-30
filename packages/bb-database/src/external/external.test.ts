@@ -202,14 +202,21 @@ class EmittingClient extends EventEmitter implements PgPoolClient {
 	}
 	release(): void {
 		this.released++;
+		this.emit('released');
 	}
 }
 
-class OneClientPool implements PgPool {
+// Announces what it does with its client, as pg-pool does.
+class OneClientPool extends EventEmitter implements PgPool {
 	readonly client = new EmittingClient();
 	queries = 0;
 	failQuery?: Error;
+	constructor() {
+		super();
+		this.client.on('released', () => this.emit('release', undefined, this.client));
+	}
 	async connect(): Promise<PgPoolClient> {
+		this.emit('acquire', this.client);
 		return this.client;
 	}
 	async query(sql: string, params?: unknown[]): Promise<pg.QueryResult> {
@@ -230,6 +237,7 @@ describe('PgEngine and a connection that ends', () => {
 		console.warn = () => {};
 		try {
 			const handle = await engine.beginTransaction();
+			assert.strictEqual(pool.client.listenerCount('error'), 1);
 			// Without a listener, emit() throws: that is how Node ends a process on an unhandled `error` event.
 			assert.doesNotThrow(() => pool.client.emit('error', driverError('57P01', 'terminating connection')));
 			await engine.rollbackTransaction(handle);
@@ -246,6 +254,34 @@ describe('PgEngine and a connection that ends', () => {
 		await engine.commitTransaction(await engine.beginTransaction());
 		assert.strictEqual(pool.client.listenerCount('error'), 0);
 	});
+
+	const silent: Record<string, (client: PgPoolClient) => PgPool> = {
+		'has no events': (client) => ({
+			connect: async () => client,
+			query: (text, params) => client.query(text, params),
+			end: async () => {},
+		}),
+		'does not announce a checkout': (client) =>
+			Object.assign(new EventEmitter(), {
+				connect: async () => client,
+				query: (text: string, params?: unknown[]) => client.query(text, params),
+				end: async () => {},
+			}),
+	};
+	for (const [name, poolOf] of Object.entries(silent)) {
+		test(`the same with a pool that ${name}, also when it hands the client out again`, async (t) => {
+			t.mock.method(console, 'warn', () => {});
+			const client = new EmittingClient();
+			const engine = new PgEngine({ kind: 'external', connection, pool: poolOf(client) });
+			for (let checkout = 0; checkout < 2; checkout++) {
+				const handle = await engine.beginTransaction();
+				assert.strictEqual(client.listenerCount('error'), 1);
+				client.emit('error', driverError('57P01', 'terminating connection'));
+				await engine.rollbackTransaction(handle);
+				assert.strictEqual(client.listenerCount('error'), 0);
+			}
+		});
+	}
 
 	test('a statement whose connect timed out is not sent again', async () => {
 		const pool = new OneClientPool();
@@ -562,8 +598,7 @@ describe('the Lambda entry on an existing database', () => {
 
 describe('asRole()', () => {
 	test('each statement is one transaction that starts with the role and the claims as bound parameters', async () => {
-		const pool = new OneClientPool();
-		const engine = new PgEngine({ kind: 'external', connection, pool });
+		const engine = new RecordingEngine();
 		const parent = {
 			cluster: { kind: 'external' as const, id: 'external' },
 			schemaName: 'public',
@@ -578,18 +613,19 @@ describe('asRole()', () => {
 			migrationsPath: undefined,
 		});
 		await roleDatabase(parent, 'authenticated', { sub: 'user-1' }).query(sql`SELECT ${1}::int AS n`);
-		assert.deepStrictEqual(pool.client.statements, [
-			{ sql: 'BEGIN', params: undefined },
+		const calls = engine.calls.map((call) => ({ sql: call.sql, params: call.params }));
+		assert.deepStrictEqual(calls, [
+			{ sql: 'BEGIN', params: [] },
 			{
 				sql: "SELECT set_config('role', $1, true), set_config('request.jwt.claims', $2, true)",
 				params: ['authenticated', '{"sub":"user-1"}'],
 			},
 			{ sql: 'SELECT $1::int AS n', params: [1] },
-			{ sql: 'COMMIT', params: undefined },
+			{ sql: 'COMMIT', params: [] },
 		]);
-		pool.client.statements.length = 0;
+		engine.calls.length = 0;
 		await roleDatabase(parent, 'anon').query(sql`SELECT 1`);
-		assert.deepStrictEqual(pool.client.statements[1].params, ['anon', '{}']);
+		assert.deepStrictEqual(engine.calls[1].params, ['anon', '{}']);
 	});
 
 	test('needs a role name, and is refused on a dsql cluster', () => {

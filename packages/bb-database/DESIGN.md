@@ -150,13 +150,14 @@ The ten seconds are a timer. A Lambda execution environment that is frozen after
 
 **`search_path`.** The pool sets `search_path` on each new connection through pg-pool's `onConnect` hook. The pool awaits the hook before it hands the connection out. A `SET` that fails therefore fails the checkout, and the statement that waits on it reports the error. A block in the `public` schema needs no `search_path`.
 
-**Connection lifetime.** The pool retires a connection after 55 minutes, inside DSQL's 60-minute limit. The pool handles its `error` event, so the failure of an idle client does not end the process.
+**Connection lifetime.** The pool retires a connection after 55 minutes, inside DSQL's 60-minute limit. The pool handles its `error` event, so the failure of an idle client does not end the process. pg-pool stops listening to a client while it is checked out, so the engine listens from the pool's `acquire` event to its `release` event. It does not wait for `connect()` to resolve: a connection that ends in between would find no listener, and Node ends the process for that. A transaction also makes sure of the listener itself, for a pool that does not announce its checkouts.
 
 **Which statements run again.**
 
 - An auto-commit statement runs once more on a fresh connection in two cases. The first is a stale catalog cache, which DSQL reports as SQLSTATE `40001` with `OC001` in the message. The second is a connection that the server closed while it sat idle: SQLSTATE class `08`, `57P01`, or pg's `Connection terminated` error, which has no code.
 - An auto-commit statement does not run again when the socket was reset under it (`ECONNRESET`, `EPIPE`). The server may have run the statement already.
-- A `BEGIN` runs once more on a fresh connection, because nothing has run yet.
+- A `BEGIN` that is sent alone runs once more on a fresh connection, because nothing has run yet.
+- A user-scoped statement that is sent together with its `BEGIN` (section 4.5) does not run again when the connection is lost, whether its `COMMIT` was sent or not. The server may have committed it, and a statement can have effects that a rollback does not undo, such as a call of a Lambda function or a sequence value. PostgreSQL's own `57P01` as the first answer makes no difference. On a direct connection it would mean that nothing ran, but the gateway of an `aurora` cluster or a pooler can be in between, and one that dropped the answers and passed on only that error would look the same.
 - A statement inside a transaction does not run again. The transaction is aborted, or gone with the connection.
 
 ### 4.3 Transaction handle lifecycle
@@ -183,7 +184,7 @@ Both engines settle a handle on the first of `commitTransaction()` and `rollback
 
 `asUser(user, claims?)` returns a `ScopedDatabase`. It has the block's four statement methods over a second `DatabaseCore`, whose only engine is a `ScopedEngine` (`src/runtime/scoped.ts`).
 
-**One way in.** The wrapper sets the user's claims at the start of every transaction it begins, with `SELECT set_config('request.jwt.claims', $1, true)` and `{ ...claims, sub: userId }`. The setting is transaction-local, so a single statement runs in a transaction of its own. Every path from the scoped object to the database goes through that engine's `beginTransaction`: an auto-commit statement, `transaction()`, and a Kysely connection, whose `Session` comes from the same core. The scoped object holds no reference to the unwrapped engine. Its entry in the internal access channel returns the wrapper.
+**One way in.** The wrapper sets the user's claims at the start of every transaction it begins, with `SELECT set_config('request.jwt.claims', $1, true)` and `{ ...claims, sub: userId }`. The setting is transaction-local, so a single statement runs in a transaction of its own. Every path from the scoped object to the database goes through that engine: an auto-commit statement, `transaction()`, and a Kysely connection, whose `Session` comes from the same core. It begins every transaction with the claims, either in `beginTransaction` or in one flight with the statement (below). The scoped object holds no reference to the unwrapped engine. Its entry in the internal access channel returns the wrapper.
 
 `as-user.test.ts` checks each path against PGlite. On a recording engine it also checks that no statement runs outside a transaction and that every transaction starts with the claims. `types.test.ts` pins the keys of `ScopedDatabase`, so a new path fails the build until it has a test.
 
@@ -195,7 +196,28 @@ Both engines settle a handle on the first of `commitTransaction()` and `rollback
 
 **Errors.** SQLSTATE `42501` from a statement of a scoped database is `PermissionDenied`, HTTP 403. A policy's `WITH CHECK` refused the row. From any other statement it stays `QueryFailed`, because there it is the application's own mistake, such as DDL in a handler. A row that a `USING` clause hides is not an error.
 
-**Cost and retries.** A scoped auto-commit statement takes four round trips. On a serialization conflict the whole statement is retried, as the block's own statements are. Every scoped statement begins a transaction, so the retry of `BEGIN` on a closed idle connection (section 4.2) covers it.
+**One flight.** On the `pg` engine a scoped auto-commit statement is written together with its `BEGIN` and the claims. `OneFlight` (`src/engines/one-flight.ts`) uses the extended protocol with a single `Sync` at the end. PostgreSQL skips every message between an error and the next `Sync`, so the statement runs only if the `BEGIN` and the claims (or the role) succeeded. pg's `pipeline` option is not used, because it writes a `Sync` after each query. Behind a `BEGIN` that fails, the claims would then apply to their own statement only, and the user's statement would run without them. After an error the engine sends a `ROLLBACK` before it returns the connection, as for the steps one by one. `one-flight.test.ts` runs both ways over the real driver and compares the answer, the stored rows and the connection afterwards.
+
+| Statement | Round trips | After more than five idle seconds |
+|---|---|---|
+| `INSERT`, `UPDATE`, `DELETE`, `MERGE` without `RETURNING` | 1: the `COMMIT` goes with it | 2 |
+| Any other that starts with `SELECT`, `WITH`, `VALUES`, `TABLE` or one of those four words | 2: the `COMMIT` follows when the rows are parsed | 3 |
+| Another text, or one without parameters that may hold several statements; every statement when pg lacks an internal that a flight uses, or the pool is not a `pg.Pool` | 4 | 4 |
+| Any statement through the Data API | 4 calls | 4 calls |
+
+**Why the `COMMIT` waits for the rows.** pg keeps its type parsers in one registry per process, which an application can change with `pg.types.setTypeParser()`. A parser that throws fails the statement, and what the statement wrote is then rolled back. A `SELECT` can write too, through a function. The engine cannot tell beforehand which parsers a statement needs, so only a statement that returns no rows takes its `COMMIT` along.
+
+**After a pause.** The server may have closed a connection while the function was frozen, and a lost flight is not sent again. The `BEGIN` then goes first and alone, so that it can be.
+
+**Texts that go step by step.** The extended protocol refuses some texts and answers others differently from the simple protocol, which pg uses for a text without parameters: several statements in one text, a `$1` with no value, `COPY`. One difference remains: on a table with a rewrite rule such as `ON INSERT DO ALSO SELECT`, a write without parameters no longer returns the rows of the rule, as a write with parameters never did. The write and the policies are not affected.
+
+**pg internals.** `OneFlight` uses methods of pg's `Query` and `Connection` and `pg.utils.prepareValue`, which `@types/pg` declares only in part. The block's dependency on pg is a caret range, so an application can install a later pg 8 than the one tested here. Before the first flight of a process, `canFly()` checks that each of them exists. When one is missing, every scoped statement goes step by step. So does every scoped statement on an injected pool that is not an instance of the block's own `pg.Pool`, also one from another copy of pg: the engine's pool interface promises only queries in text form, and a client that ignores anything else would leave the statement waiting forever. The pools that the block creates are always such instances. No flight is sent again (section 4.2), so a pg that behaves differently cannot make a statement run twice. The check does not notice a method that keeps its name and behaves differently; `one-flight.test.ts` is what covers that, for the version in this repository's lockfile. pg is not pinned: with a narrower range, an application that uses a later pg itself would get a second copy of it, and the range would still not cover a pg that runs on `pg-native`, whose `Query` has none of these methods.
+
+**`query_timeout`.** The block does not set this pg option, but an application can through `pg.defaults`. pg then starts a timer for each query and stops it in the query's `callback`, so a flight calls its `callback` when it ends.
+
+**Poolers.** One `Sync` gives one `ReadyForQuery`, and between two flights the transaction is open, so a pooler in transaction mode does not change servers inside it. Tested with PgBouncer 1.26 and Supavisor 2.10 (Supabase). Amazon RDS Proxy is not tested.
+
+**Retries.** On a serialization conflict the whole statement is retried, as the block's own statements are. A lost connection is covered in section 4.2.
 
 **Local nesting.** Locally, a statement of another database object inside a `transaction()` callback is a savepoint of the open transaction (section 4.1). A transaction-local setting made in a savepoint outlives its `RELEASE`. The `SchemaEngine` therefore reads the enclosing transaction's claims at the `SAVEPOINT`, sets `{}` for the nested work, and puts the claims back before the `RELEASE`. `ROLLBACK TO` restores them by itself. A nested statement carries its own database's user or none, as it does on AWS on its own connection.
 
