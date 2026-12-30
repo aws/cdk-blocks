@@ -1582,6 +1582,8 @@ outlive a deploy, use storage of your own. Entries are deleted after 7 days.
 With `buildId: 'fixed'` in the `@aws-cdk-blocks/core` `Hosting`, the id, and so
 the cache, changes only when the static files do: after a server-only change,
 a cached page stays until it expires.
+While a deploy is running, a cached page can briefly reference script files
+that are not reachable yet, as an uncached page already can.
 
 Synth checks only `ssrDefaultTtl`. It does not see routes the origin makes
 cacheable (`s-maxage`, Next.js `revalidate`, Nuxt `routeRules`, Astro SSR).

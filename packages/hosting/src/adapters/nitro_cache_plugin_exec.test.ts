@@ -32,10 +32,12 @@ export const useStorage = () => ({ getMounts: () => [], mount: (base, driver) =>
 
 // Lists at most two keys per page, so listing has to follow the continuation token.
 const STUB_S3 = `const objects = new Map();
+const undeletable = new Set();
 const missing = (name) => Object.assign(new Error(name), { name });
 const command = (run) => class { constructor(input) { this.run = () => run(input); } };
 module.exports = {
   objects,
+  undeletable,
   S3Client: class { async send(cmd) { return cmd.run(); } },
   HeadObjectCommand: command(({ Key }) => { if (!objects.has(Key)) throw missing('NotFound'); return {}; }),
   GetObjectCommand: command(({ Key }) => {
@@ -44,7 +46,14 @@ module.exports = {
   }),
   PutObjectCommand: command(({ Key, Body }) => { objects.set(Key, Body); }),
   DeleteObjectCommand: command(({ Key }) => { objects.delete(Key); }),
-  DeleteObjectsCommand: command(({ Delete }) => { for (const { Key } of Delete.Objects) objects.delete(Key); }),
+  DeleteObjectsCommand: command(({ Delete }) => {
+    const Errors = [];
+    for (const { Key } of Delete.Objects) {
+      if (undeletable.has(Key)) Errors.push({ Key, Code: 'SlowDown' });
+      else objects.delete(Key);
+    }
+    return Errors.length > 0 ? { Errors } : {};
+  }),
   ListObjectsV2Command: command(({ Prefix = '', ContinuationToken = '' }) => {
     const rest = [...objects.keys()].sort().filter((key) => key.startsWith(Prefix) && key > ContinuationToken);
     const page = rest.slice(0, 2);
@@ -58,6 +67,7 @@ const ENV = ['HOSTING_NITRO_CACHE_BUCKET', 'HOSTING_NITRO_CACHE_REGION', 'LAMBDA
 void describe('Nitro S3 cache plugin (executed)', () => {
 	let dir: string;
 	let objects: Map<string, string>;
+	let undeletable: Set<string>;
 	let mounts: Driver[];
 	let instance = 0;
 
@@ -70,11 +80,12 @@ void describe('Nitro S3 cache plugin (executed)', () => {
 		fs.writeFileSync(path.join(dir, 'plugin.mjs'), NITRO_CACHE_PLUGIN_SOURCE);
 		fs.writeFileSync(path.join(s3Dir, 'index.js'), STUB_S3);
 		({ mounts } = await import(pathToFileURL(path.join(dir, 'imports.mjs')).href));
-		({ objects } = (await import(pathToFileURL(path.join(s3Dir, 'index.js')).href)).default);
+		({ objects, undeletable } = (await import(pathToFileURL(path.join(s3Dir, 'index.js')).href)).default);
 	});
 
 	beforeEach(() => {
 		objects.clear();
+		undeletable.clear();
 		mounts.length = 0;
 	});
 
@@ -84,11 +95,13 @@ void describe('Nitro S3 cache plugin (executed)', () => {
 
 	/**
 	 * Start a server whose bundle holds `buildId`; returns the driver it mounted, if any.
-	 * A Lambda finds its bundle through LAMBDA_TASK_ROOT, a Web Function through its working directory.
+	 * A Lambda finds its bundle through LAMBDA_TASK_ROOT, a Web Function through its working directory;
+	 * `taskRoot` is the LAMBDA_TASK_ROOT a Web Function sees.
 	 */
 	const startServer = async (
 		buildId: string | undefined,
 		host: 'lambda' | 'web-function' = 'lambda',
+		taskRoot?: string,
 	): Promise<Driver | undefined> => {
 		const bundle = fs.mkdtempSync(path.join(dir, 'bundle-'));
 		if (buildId !== undefined) fs.writeFileSync(path.join(bundle, NITRO_CACHE_BUILD_ID_FILE), buildId);
@@ -99,7 +112,8 @@ void describe('Nitro S3 cache plugin (executed)', () => {
 		if (host === 'lambda') {
 			process.env.LAMBDA_TASK_ROOT = bundle;
 		} else {
-			delete process.env.LAMBDA_TASK_ROOT;
+			if (taskRoot === undefined) delete process.env.LAMBDA_TASK_ROOT;
+			else process.env.LAMBDA_TASK_ROOT = taskRoot;
 			process.chdir(bundle);
 		}
 		try {
@@ -174,9 +188,26 @@ void describe('Nitro S3 cache plugin (executed)', () => {
 		assert.deepStrictEqual(await oldBuild.getKeys(), ['nitro:routes:a.json']);
 	});
 
+	void it('clear rejects when S3 reports keys it could not delete', async () => {
+		const driver = await startBuild('b1');
+		await driver.setItem('nitro:routes:a.json', 1);
+		await driver.setItem('nitro:routes:b.json', 1);
+		undeletable.add('b1/nitro/routes/a.json');
+
+		await assert.rejects(driver.clear(), /1 of 2 .*SlowDown/);
+		assert.deepStrictEqual(await driver.getKeys(), ['nitro:routes:a.json']);
+	});
+
 	void it('reads the build id from the working directory on a Web Function', async () => {
 		const driver = await startServer('b1', 'web-function');
 		await driver?.setItem('nitro:routes:a.json', 1);
+		assert.deepStrictEqual([...objects.keys()], ['b1/nitro/routes/a.json']);
+	});
+
+	void it('reads the build id from the working directory when LAMBDA_TASK_ROOT is another directory', async () => {
+		const driver = await startServer('b1', 'web-function', path.join(dir, 'elsewhere'));
+		assert.ok(driver, 'the plugin mounts its S3 driver');
+		await driver.setItem('nitro:routes:a.json', 1);
 		assert.deepStrictEqual([...objects.keys()], ['b1/nitro/routes/a.json']);
 	});
 

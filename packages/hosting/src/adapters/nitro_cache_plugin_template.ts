@@ -64,11 +64,14 @@ const bucket = process.env.HOSTING_NITRO_CACHE_BUCKET;
 const region = process.env.HOSTING_NITRO_CACHE_REGION;
 
 // Nitro loads plugins before import.meta.url is set to a real path. A Web
-// Function may not set LAMBDA_TASK_ROOT; its entry shim changes to the
-// server's directory.
+// Function may not set LAMBDA_TASK_ROOT, or may set it to another directory;
+// its entry shim changes to the server's directory.
 const readBuildId = () => {
-  const file = join(process.env.LAMBDA_TASK_ROOT || process.cwd(), '${NITRO_CACHE_BUILD_ID_FILE}');
-  return existsSync(file) ? readFileSync(file, 'utf-8') : undefined;
+  const file = [process.env.LAMBDA_TASK_ROOT, process.cwd()]
+    .filter(Boolean)
+    .map((dir) => join(dir, '${NITRO_CACHE_BUILD_ID_FILE}'))
+    .find((candidate) => existsSync(candidate));
+  return file ? readFileSync(file, 'utf-8') : undefined;
 };
 const buildId = bucket ? readBuildId() : undefined;
 
@@ -164,12 +167,18 @@ const makeDriver = ({ client, S3Cmds }) => ({
     const keys = await listKeys({ client, S3Cmds }, base);
     for (let i = 0; i < keys.length; i += 1000) {
       const batch = keys.slice(i, i + 1000);
-      await client.send(
+      const { Errors } = await client.send(
         new S3Cmds.DeleteObjectsCommand({
           Bucket: bucket,
           Delete: { Objects: batch.map((k) => ({ Key: keyToS3(k) })) },
         }),
       );
+      // DeleteObjects answers 200 even when it could not delete some keys.
+      if (Errors?.length) {
+        throw new Error(
+          \`cache clear failed to delete \${Errors.length} of \${batch.length} keys (first: \${Errors[0].Code})\`,
+        );
+      }
     }
   },
 });
