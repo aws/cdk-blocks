@@ -11,7 +11,8 @@
  * `--config` at a bridge config in a fresh temporary directory; the bridge
  * loads the config Vite itself would load (see {@link buildVitePreloadSource})
  * in the same module format, and appends a build-only plugin setting
- * `ssr.noExternal: true`. Nothing in the project is written, renamed or
+ * `ssr.noExternal: true` (SvelteKit 3 needs more, see {@link SvelteKit3Bridge}).
+ * Nothing in the project is written, renamed or
  * restored, so two overlapping builds can't lose the app's config, a `cdk
  * watch` sees no change, and a type check in the build script never sees the
  * bridge. Any other process of the build (npm, `svelte-check`, the prerender)
@@ -50,11 +51,80 @@ import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parse, type Options as ParseOptions } from 'acorn';
 import { LAMBDA_RUNTIME_SDK_PACKAGES } from './lambda-runtime-sdk.js';
+import { SVELTEKIT_SETUP_PLUGIN_NAME, type SvelteKitViteConfig } from './sveltekit-vite-config.js';
 
 /** Name of the build-only Vite plugin that bundles the server's dependencies. */
 const SVELTEKIT_BUNDLE_PLUGIN_NAME = 'aws-blocks:sveltekit-bundle-server-dependencies';
 
 // ---- bundling ----
+
+/** What the bridge config does for a SvelteKit 3 app, besides loading the app's config. */
+export type SvelteKit3Bridge = {
+  /** `file:` URL of `@sveltejs/adapter-node`, used when the app's config has no adapter or adapter-auto. */
+  adapterNode?: string;
+};
+
+/**
+ * The bridge's `wrap` for SvelteKit 3:
+ *
+ * - adapter-node 6 lists the app's `dependencies` in `ssr.external`, minus
+ *   what an array in `ssr.noExternal` matches when its `config` hook runs. So
+ *   it has to be an array (`true` bundles nothing here), set before any plugin.
+ * - The adapter is an argument of the app's own `sveltekit()` call. SvelteKit
+ *   reads it from its config object during the build, but took the adapter's
+ *   Vite plugins from it inside that call, so they are added here.
+ * - adapter-node 6 records the size of every compressed file in its server,
+ *   which then expects the file. CloudFront compresses, so none are written.
+ * - The config that this build uses is written to `reportFile`: it can depend
+ *   on the mode the build command sets.
+ */
+const svelteKit3Wrap = ({ adapterNode }: SvelteKit3Bridge, reportFile: string): string[] => [
+  "import { writeFileSync } from 'node:fs';",
+  'const flatten = async (option) => {',
+  '  const value = await option;',
+  '  return Array.isArray(value) ? (await Promise.all(value.map(flatten))).flat() : value ? [value] : [];',
+  '};',
+  'const load = (url) => import(url);',
+  'const wrap = async (env) => {',
+  "  const config = (typeof userConfig === 'function' ? await userConfig(env) : await userConfig) ?? {};",
+  '  const plugins = await flatten(config.plugins);',
+  `  const kit = plugins.find((p) => p.name === '${SVELTEKIT_SETUP_PLUGIN_NAME}')?.api?.options;`,
+  '  if (kit) {',
+  ...(adapterNode === undefined
+    ? []
+    : [
+        "    if (!kit.adapter || kit.adapter.name === '@sveltejs/adapter-auto') {",
+        `      kit.adapter = (await load(${JSON.stringify(adapterNode)})).default();`,
+        '      const own = kit.adapter.vite?.plugins;',
+        '      plugins.push(...(await flatten(Array.isArray(own) ? own : [own?.pre, own?.post])));',
+        '    }',
+      ]),
+  '    const { adapter } = kit;',
+  '    if (adapter) {',
+  '      const adapt = adapter.adapt;',
+  '      adapter.adapt = (builder) => {',
+  '        builder.compress = async () => [];',
+  '        return adapt.call(adapter, builder);',
+  '      };',
+  '    }',
+  `    writeFileSync(${JSON.stringify(reportFile)}, JSON.stringify({ adapter: adapter?.name ?? null, appDir: kit.appDir, base: kit.paths.base }));`,
+  '  }',
+  '  return { ...config, plugins, ssr: { ...config.ssr, noExternal: [/./] } };',
+  '};',
+];
+
+const SVELTEKIT_2_WRAP = [
+  '// The server function ships build/ without node_modules, so its dependencies are bundled.',
+  'const bundleServerDependencies = {',
+  `  name: '${SVELTEKIT_BUNDLE_PLUGIN_NAME}',`,
+  "  apply: 'build',",
+  '  config: () => ({ ssr: { noExternal: true } }),',
+  '};',
+  'const wrap = async (env) => {',
+  "  const config = (typeof userConfig === 'function' ? await userConfig(env) : await userConfig) ?? {};",
+  '  return { ...config, plugins: [...(config.plugins ?? []), bundleServerDependencies] };',
+  '};',
+];
 
 /**
  * The `--import` preload. In a `vite build` process it finds the config file
@@ -84,7 +154,7 @@ const SVELTEKIT_BUNDLE_PLUGIN_NAME = 'aws-blocks:sveltekit-bundle-server-depende
  * then runs unchanged too.
  * @internal exported for unit tests.
  */
-export const buildVitePreloadSource = (): string => `// Written by @aws-cdk-blocks/hosting for one SvelteKit build; removed when it ends.
+export const buildVitePreloadSource = (wrap: string[] = SVELTEKIT_2_WRAP): string => `// Written by @aws-cdk-blocks/hosting for one SvelteKit build; removed when it ends.
 import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -154,18 +224,7 @@ const isEsm = (file) => {
   }
 };
 
-const PLUGIN = [
-  '// The server function ships build/ without node_modules, so its dependencies are bundled.',
-  'const bundleServerDependencies = {',
-  "  name: '${SVELTEKIT_BUNDLE_PLUGIN_NAME}',",
-  "  apply: 'build',",
-  '  config: () => ({ ssr: { noExternal: true } }),',
-  '};',
-  'const wrap = async (env) => {',
-  "  const config = (typeof userConfig === 'function' ? await userConfig(env) : await userConfig) ?? {};",
-  '  return { ...config, plugins: [...(config.plugins ?? []), bundleServerDependencies] };',
-  '};',
-];
+const WRAP = ${JSON.stringify(wrap)};
 
 const bridgeSource = (importPath, esm) => {
   const load = importPath === undefined
@@ -174,7 +233,7 @@ const bridgeSource = (importPath, esm) => {
       ? ['import userConfig from ' + JSON.stringify(importPath) + ';']
       : ['const userModule = require(' + JSON.stringify(importPath) + ');',
          'const userConfig = userModule && userModule.__esModule ? userModule.default : userModule;'];
-  return [...load, ...PLUGIN, esm ? 'export default wrap;' : 'module.exports = wrap;', ''].join('\\n');
+  return [...load, ...WRAP, esm ? 'export default wrap;' : 'module.exports = wrap;', ''].join('\\n');
 };
 
 try {
@@ -228,14 +287,42 @@ try {
  * @param baseEnv - the build environment to extend
  * @param fn - runs the build with the extended environment
  */
-export const withViteBundlePreload = <T>(baseEnv: NodeJS.ProcessEnv, fn: (env: NodeJS.ProcessEnv) => T): T => {
+export const withViteBundlePreload = <T>(baseEnv: NodeJS.ProcessEnv, fn: (env: NodeJS.ProcessEnv) => T): T =>
+  withPreload(baseEnv, () => SVELTEKIT_2_WRAP, fn);
+
+/**
+ * {@link withViteBundlePreload} for SvelteKit 3. Returns the SvelteKit config
+ * that the build used, `undefined` when no `vite build` loaded the bridge.
+ */
+export const withSvelteKit3Preload = (
+  baseEnv: NodeJS.ProcessEnv,
+  bridge: SvelteKit3Bridge,
+  fn: (env: NodeJS.ProcessEnv) => void,
+): SvelteKitViteConfig | undefined => {
+  const reportIn = (dir: string): string => path.join(dir, 'sveltekit-config.json');
+  return withPreload(
+    baseEnv,
+    (dir) => svelteKit3Wrap(bridge, reportIn(dir)),
+    (env, dir) => {
+      fn(env);
+      const report = reportIn(dir);
+      return fs.existsSync(report) ? (JSON.parse(fs.readFileSync(report, 'utf-8')) as SvelteKitViteConfig) : undefined;
+    },
+  );
+};
+
+const withPreload = <T>(
+  baseEnv: NodeJS.ProcessEnv,
+  wrap: (dir: string) => string[],
+  fn: (env: NodeJS.ProcessEnv, dir: string) => T,
+): T => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aws-blocks-sveltekit-'));
   try {
     const preload = path.join(dir, 'preload.mjs');
-    fs.writeFileSync(preload, buildVitePreloadSource(), 'utf-8');
+    fs.writeFileSync(preload, buildVitePreloadSource(wrap(dir)), 'utf-8');
     const importFlag = `--import=${pathToFileURL(preload).href}`;
     const nodeOptions = [baseEnv.NODE_OPTIONS, importFlag].filter((v) => v && v.length > 0).join(' ');
-    return fn({ ...baseEnv, NODE_OPTIONS: nodeOptions });
+    return fn({ ...baseEnv, NODE_OPTIONS: nodeOptions }, dir);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

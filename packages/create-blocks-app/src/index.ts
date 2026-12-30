@@ -1289,22 +1289,21 @@ async function svelteKitMajor(targetDir: string, pkg: PackageDeps): Promise<{ ma
 }
 
 /**
- * Stops before anything is written when the project uses a SvelteKit version
- * the Hosting construct can't deploy (SvelteKit 3, which `npx sv create`
- * scaffolds). Synth would refuse it too, so adding the backend now would only
- * leave the project half set up. Prints the versions to pin instead.
+ * Stops before anything is written when the project uses a SvelteKit major
+ * that the Hosting construct refuses because nobody verified it. Synth would
+ * refuse it too, so adding the backend now would only leave the project half
+ * set up. Prints the versions to pin instead.
  */
 async function refuseUnsupportedSvelteKit(targetDir: string): Promise<void> {
   const pkg: PackageDeps = JSON.parse(await readFile(join(targetDir, 'package.json'), 'utf-8'));
   const kit = await svelteKitMajor(targetDir, pkg);
-  if (!kit || kit.major < 3) return;
+  if (!kit || kit.major < 4) return;
   console.error(`Error: SvelteKit ${kit.major} is not supported yet${kit.installed ? ` (installed: ${kit.installed})` : ''}.`);
-  console.error('AWS CDK Blocks Hosting deploys SvelteKit 2 (@sveltejs/kit >=2.0.0 <3.0.0) with');
-  console.error('@sveltejs/adapter-node 5 and the SvelteKit config in svelte.config.js.');
+  console.error('AWS CDK Blocks Hosting deploys SvelteKit 2 and 3 (@sveltejs/kit >=2.0.0 <4.0.0).');
   console.error('');
-  console.error('Pin the SvelteKit 2 toolchain, move the config back to svelte.config.js, then run this command again:');
-  console.error('  npm install -D @sveltejs/kit@^2 @sveltejs/adapter-node@^5 @sveltejs/vite-plugin-svelte@^5 vite@^6');
-  console.error('SvelteKit 3 support is tracked in https://github.com/aws/cdk-blocks/issues/984. Nothing was written.');
+  console.error('Pin the SvelteKit 3 toolchain, then run this command again:');
+  console.error('  npm install -D @sveltejs/kit@^3 @sveltejs/adapter-node@^6 vite@^8');
+  console.error('Nothing was written.');
   process.exit(1);
 }
 

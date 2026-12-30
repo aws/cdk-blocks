@@ -1483,7 +1483,7 @@ export class Hosting extends Construct {
     const reuseBuild = frontendBuildReuse(this.node.tryGetContext(REUSE_FRONTEND_BUILD_CONTEXT));
 
     try {
-      // Refuse an unsupported framework version (e.g. SvelteKit 3) before the
+      // Refuse an unsupported framework version (e.g. SvelteKit 1) before the
       // build below, so the user doesn't wait for a build the adapter rejects.
       // A custom adapter owns its own checks.
       if (!props.customAdapter) assertFrameworkSupported(framework, root);

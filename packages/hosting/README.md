@@ -41,7 +41,7 @@ new HostingConstruct(stack, 'Hosting', { manifest });
 | `nextjsAdapter` | `{ projectDir, configPath?, skipBuild? }` | A Next.js app, built with OpenNext. `configPath` is a custom `open-next.config.ts`, relative to `projectDir`. |
 | `nuxtAdapter`, `nitroAdapter` | `{ projectDir, preset?, buildCommand?, skipBuild? }` | A Nuxt app, or another Nitro app. `preset` overrides the Nitro preset. |
 | `astroAdapter` | `{ projectDir, buildCommand?, skipBuild?, bodySizeLimit? }` | An Astro app. `bodySizeLimit` is the largest request body in bytes (default 20 MB). |
-| `sveltekitAdapter` | `{ projectDir, buildCommand?, skipBuild?, bodySizeLimit? }` | A SvelteKit 2 app (see [SvelteKit: the supported version](#sveltekit-the-supported-version)). `bodySizeLimit` as for Astro. |
+| `sveltekitAdapter` | `{ projectDir, buildCommand?, skipBuild?, bodySizeLimit? }` | A SvelteKit 2 or 3 app (see [SvelteKit: the supported versions](#sveltekit-the-supported-versions)). `bodySizeLimit` as for Astro. |
 | `spaAdapter` | `projectDir, { buildOutputDir?, spaFallback? }` | An already built single-page app in `dist/`, `build/` or `out/`. `spaFallback: false` declares a multi-page static site. |
 
 `skipBuild: true` reuses an existing build output.
@@ -1154,22 +1154,49 @@ while Astro prerenders a page. If only prerendered pages use it, list it in
 `vite.ssr.external`: prerendering runs during the build, where `node_modules`
 is installed.
 
-## SvelteKit: the supported version
+## SvelteKit: the supported versions
 
-The SvelteKit adapter supports **SvelteKit 2 only**: `@sveltejs/kit`
-`>=2.0.0 <3.0.0`, built with `@sveltejs/adapter-node` 5, with the SvelteKit
-config in `svelte.config.js`.
+The SvelteKit adapter supports **SvelteKit 2 and 3** (`@sveltejs/kit`
+`>=2.0.0 <4.0.0`) and runs the server of `@sveltejs/adapter-node`. Synth
+refuses any other major with `UnsupportedSvelteKitVersionError` before it runs
+the app's build.
 
-- SvelteKit 3, which `npx sv create` scaffolds today, is not supported yet.
-  Synth refuses it with `UnsupportedSvelteKitVersionError` before it runs the
-  app's build. Support is tracked in
-  [#984](https://github.com/aws/cdk-blocks/issues/984).
-- To deploy a project scaffolded with SvelteKit 3, pin the SvelteKit 2
-  toolchain and move the SvelteKit config back to `svelte.config.js`:
+| | SvelteKit 2 | SvelteKit 3 |
+|---|---|---|
+| SvelteKit config | `svelte.config.js` | the `sveltekit({ … })` call in the project root's `vite.config` (an object or a function) |
+| `@sveltejs/adapter-node` | 5 | 6 |
+| No adapter configured | Hosting wires adapter-node for the build | the same |
+| `@sveltejs/adapter-auto` (what `npx sv create` writes) | refused: remove it | treated as no adapter |
+| Another adapter | refused with `SvelteKitIncompatibleAdapterError` | the same |
+
+- When your app doesn't configure adapter-node, the first deploy installs it as
+  a dev dependency with your package manager. Commit that change to
+  `package.json` and the lockfile. In a SvelteKit 3 app, nothing else in the
+  project changes: the adapter is set on the loaded config, during the build.
+- Wiring needs a build command that runs the `vite build` CLI. If a SvelteKit 3
+  build starts Vite another way, synth fails with
+  `SvelteKitAdapterNotWiredError`. Wire the adapter yourself then:
 
   ```bash
-  npm install -D @sveltejs/kit@^2 @sveltejs/adapter-node@^5 @sveltejs/vite-plugin-svelte@^5 vite@^6
+  npm install -D @sveltejs/adapter-node@^6
   ```
+
+  <!-- doc-snippet: skip — the SvelteKit packages are not installed in this repository -->
+  ```ts
+  // vite.config.ts
+  import adapter from '@sveltejs/adapter-node';
+  import { sveltekit } from '@sveltejs/kit/vite';
+  import { defineConfig } from 'vite';
+
+  export default defineConfig({
+    plugins: [sveltekit({ adapter: adapter() })],
+  });
+  ```
+
+  Keep adapter-node's default `out` (`build`).
+- A SvelteKit 3 server checks the variables in `src/env.ts` when it starts. One
+  that is neither `static` nor given a `schema` that accepts a missing value
+  has to be set on the deployed server too, or the server doesn't start.
 
 ## SvelteKit: the server's dependencies
 
@@ -1186,7 +1213,9 @@ dependencies bundled:
   the first of `vite.config.{js,mjs,ts,cjs,mts,cts}` in the root that the
   command names, else in the working directory), in the same ESM or CommonJS
   format, and adds one build-only Vite plugin, which sets
-  `ssr.noExternal: true`. When the command leaves the config unclear (for
+  `ssr.noExternal: true`. For SvelteKit 3 it sets `ssr.noExternal: [/./]`
+  instead: adapter-node 6 bundles only the dependencies that an array matches.
+  When the command leaves the config unclear (for
   example `--config` given twice, or an option the preload doesn't know), the
   build runs unchanged and says so. Nothing in your project is written or
   renamed, so builds that overlap are safe and a `cdk watch` sees no change.
@@ -1206,7 +1235,7 @@ dependencies bundled:
   `SvelteKitUnbundledDependencyError`, naming each missing module with the file
   that imports it, for example a package you list in `ssr.external`. Remove it
   from `ssr.external`, or, for a build whose config the preload couldn't tell,
-  set `ssr: { noExternal: true }` yourself. A dynamic `import()` or `require()`
+  set `ssr: { noExternal: true }` (SvelteKit 3: `[/./]`) yourself. A dynamic `import()` or `require()`
   that the code handles failing (a `require()` in a `try` with a `catch`, or an
   `import()` awaited there or given a `.catch()`) is optional and doesn't fail
   synth, and neither does a missing dependency of a file that only optional
@@ -2378,7 +2407,7 @@ synth. `error.name` and `error.code` hold the name in the table, and
 | `UnsupportedComputeFrontDoorError` | `compute.type: 'web-function'` behind a door other than CloudFront. |
 | `UnsupportedFrontDoorError` | `frontDoor` is not a front door, `'none'` is set for an app with a server, or a custom door fails the wiring check. |
 | `UnsupportedFrontDoorSettingError` | The door kind doesn't implement a setting. |
-| `UnsupportedSvelteKitVersionError` | The installed `@sveltejs/kit` is not SvelteKit 2 (`>=2.0.0 <3.0.0`). Thrown before the app's build runs. |
+| `UnsupportedSvelteKitVersionError` | The installed `@sveltejs/kit` is not SvelteKit 2 or 3 (`>=2.0.0 <4.0.0`). Thrown before the app's build runs. |
 | `UnsupportedRoutePatternError` | ALB: one pattern has more than six wildcards. API Gateway: a backend route has a wildcard other than one trailing `/*`. |
 | `WafRegionError` | A CloudFront-scoped WAF is enabled in a known region outside us-east-1 and region validation isn't skipped. |
 | `WebFunctionPolicyAlreadySetError` | `allowCloudFrontInvoke()` was called twice on the same Web Function. |

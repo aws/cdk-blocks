@@ -90,7 +90,7 @@ const adapterRegistry = new Map<string, AdapterRegistryEntry>([
 
 /**
  * Fail fast when the project uses a framework version the built-in adapter
- * does not support (e.g. SvelteKit 3). Runs only the adapter's build-free
+ * does not support (e.g. SvelteKit 1). Runs only the adapter's build-free
  * checks and writes nothing, so call it before running the app's build:
  * otherwise the user waits for a full build that the adapter then refuses.
  * Unknown frameworks and frameworks with no such check pass through (the

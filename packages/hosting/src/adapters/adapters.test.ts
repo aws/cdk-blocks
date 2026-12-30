@@ -299,14 +299,14 @@ void describe('assertFrameworkSupported', () => {
     fs.rmSync(tmp, { recursive: true, force: true });
   });
 
-  void it('refuses SvelteKit 3 without building anything', () => {
-    writePackageJson(tmp, { devDependencies: { '@sveltejs/kit': '^3.2.0' } });
-    installFakePackage(tmp, '@sveltejs/kit', '3.3.1');
+  void it('refuses SvelteKit 4 without building anything', () => {
+    writePackageJson(tmp, { devDependencies: { '@sveltejs/kit': '^4.0.0' } });
+    installFakePackage(tmp, '@sveltejs/kit', '4.0.1');
     assert.throws(
       () => assertFrameworkSupported('sveltekit', tmp),
       (error: Error) => {
         assert.strictEqual(error.name, 'UnsupportedSvelteKitVersionError');
-        assert.match(error.message, /3\.3\.1/);
+        assert.match(error.message, /4\.0\.1/);
         return true;
       },
     );
@@ -317,11 +317,13 @@ void describe('assertFrameworkSupported', () => {
     );
   });
 
-  void it('accepts SvelteKit 2', () => {
-    writePackageJson(tmp, { devDependencies: { '@sveltejs/kit': '^2.15.0' } });
-    installFakePackage(tmp, '@sveltejs/kit', '2.15.0');
-    assert.doesNotThrow(() => assertFrameworkSupported('sveltekit', tmp));
-  });
+  for (const version of ['2.15.0', '3.7.0']) {
+    void it(`accepts SvelteKit ${version}`, () => {
+      writePackageJson(tmp, { devDependencies: { '@sveltejs/kit': `^${version}` } });
+      installFakePackage(tmp, '@sveltejs/kit', version);
+      assert.doesNotThrow(() => assertFrameworkSupported('sveltekit', tmp));
+    });
+  }
 
   void it('leaves a SvelteKit project that does not have @sveltejs/kit installed yet to the build', () => {
     // A buildCommand may install dependencies; the adapter checks again after it.
