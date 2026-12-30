@@ -1392,29 +1392,30 @@ void describe('nitroAdapter — which paths a prerender rule sends to S3', () =>
     });
   }
 
-  for (const [name, routeRules] of [
-    ["with a rule on '/'", { '/': { prerender: true } }],
-    ["without a rule on '/'", {}],
-  ] as const) {
-    void it(`serves top-level public files from S3 under the URL a browser sends (${name})`, async () => {
-      const urls = {
-        'google123.html': '/google123.html',
-        'my page.html': '/my%20page.html',
-        'über.txt': '/%C3%BCber.txt',
-        '100% #1.txt': '/100%25%20%231.txt',
-        'a^b.txt': '/a%5Eb.txt',
-        'my file.txt': '/my%20file.txt',
-        'my%20file.txt': '/my%2520file.txt',
-        'Q&A (1)+.pdf': '/Q&A%20(1)+.pdf',
-        'a"<b>`{c}?.txt': '/a%22%3Cb%3E%60%7Bc%7D%3F.txt',
-      };
-      const manifest = build(routeRules, Object.fromEntries(Object.keys(urls).map((file) => [file, 'x'])));
-      for (const url of Object.values(urls)) {
-        assert.strictEqual(await originFor(manifest, url), ORIGIN_ID.s3, url);
-      }
-      assert.strictEqual(await originFor(manifest, '/api/x'), ORIGIN_ID.server);
-    });
-  }
+  void it("a rule on '/' serves top-level public files from S3 under the URL a browser sends", async () => {
+    const urls = {
+      'google123.html': '/google123.html',
+      'my page.html': '/my%20page.html',
+      'über.txt': '/%C3%BCber.txt',
+      '100% #1.txt': '/100%25%20%231.txt',
+      'a^b.txt': '/a%5Eb.txt',
+      'my file.txt': '/my%20file.txt',
+      'my%20file.txt': '/my%2520file.txt',
+      'Q&A (1)+.pdf': '/Q&A%20(1)+.pdf',
+      'a"<b>`{c}?.txt': '/a%22%3Cb%3E%60%7Bc%7D%3F.txt',
+    };
+    const manifest = build({ '/': { prerender: true } }, Object.fromEntries(Object.keys(urls).map((file) => [file, 'x'])));
+    for (const url of Object.values(urls)) {
+      assert.strictEqual(await originFor(manifest, url), ORIGIN_ID.s3, url);
+    }
+    assert.strictEqual(await originFor(manifest, '/api/x'), ORIGIN_ID.server);
+  });
+
+  void it("without a rule on '/', top-level file names stay raw in the patterns", () => {
+    const files = ['my file.txt', 'my%20file.txt', 'Q&A (1)+.pdf', 'a"<b>`{c}?.txt', 'what?.txt', 'a"b.txt'];
+    const manifest = build({}, Object.fromEntries(files.map((file) => [file, 'x'])));
+    assert.deepStrictEqual(manifest.routes.map((route) => route.pattern).sort(), [...files.map((file) => `/${file}`), '/*'].sort());
+  });
 
   void it("a rule on '/' keeps folders and pages with encoded names on S3", async () => {
     const manifest = build(
