@@ -17,7 +17,10 @@
  * Except the static routes: the edge serves those itself, straight from the
  * private assets bucket (origin access control, the `cf` helpers' S3 origin
  * and asset behavior), so only the API and the dynamic routes reach the
- * router (see `planEdgeBehaviors`). A site without a server is served from S3
+ * router (see `planEdgeBehaviors`). A static route that the server also renders
+ * pages under (`DoorRoute.fallback`) has the router as its origin; its function
+ * selects the bucket for a file of the build, which it looks up in a
+ * KeyValueStore (see `sharedRoutes`). A site without a server is served from S3
  * entirely, but for its API.
  *
  * The router admits only this edge: it hands over (in its `originHandle`) the
@@ -57,7 +60,7 @@
  */
 import { Annotations, Duration } from 'aws-cdk-lib';
 import { AWS_DEFAULT_QUOTAS } from './quota_budget.js';
-import { ALB_LAMBDA_RESPONSE_LIMIT, warnOversizedProxyAssets } from './proxy_limits.js';
+import { ALB_LAMBDA_RESPONSE_LIMIT, listFiles, warnOversizedProxyAssets } from './proxy_limits.js';
 import { HostingError } from '../hosting_error.js';
 import { isSandboxDeploy, PLAIN_HTTP_ALLOWED_IN_PRODUCTION_WARNING_ID } from './deploy_stage.js';
 import {
@@ -70,8 +73,12 @@ import {
   Distribution,
   type Function as CloudFrontFunction,
   FunctionEventType,
+  KeyValueStore,
   OriginProtocolPolicy,
+  OriginRequestCookieBehavior,
+  OriginRequestHeaderBehavior,
   OriginRequestPolicy,
+  OriginRequestQueryStringBehavior,
   ViewerProtocolPolicy,
 } from 'aws-cdk-lib/aws-cloudfront';
 import { HttpOrigin, VpcOrigin } from 'aws-cdk-lib/aws-cloudfront-origins';
@@ -79,11 +86,13 @@ import * as ec2 from 'aws-cdk-lib/aws-ec2';
 import type { IApplicationLoadBalancer } from 'aws-cdk-lib/aws-elasticloadbalancingv2';
 import { AwsCustomResource, AwsCustomResourcePolicy, PhysicalResourceId } from 'aws-cdk-lib/custom-resources';
 import type { Construct } from 'constructs';
-import { ASSET_BEHAVIOR_OPTIONS, assetsS3Origin, cf, compactJs, inlineFunction, inlineRedirectsJs, trimSlashes } from './cf_helpers.js';
+import { ASSET_BEHAVIOR_OPTIONS, assetsS3Origin, cf, compactJs, inlineFunction, inlineRedirectsJs, MAX_FUNCTION_CODE_BYTES, trimSlashes } from './cf_helpers.js';
 import { customErrorResponses, withServerErrorsNotCached } from './error_responses.js';
 import { ALB_ORIGIN_KEEPALIVE } from './origin_keepalive.js';
+import type { RouteEntry } from '../plan/types.js';
 import { type DoorInput, type DoorUpstream, defineFrontDoor, type FrontDoorResult } from './front_door.js';
-import { CF_STRIP_BASE_PATH_JS } from './kvs_router.js';
+import { KvKeys } from './kv_keys.js';
+import { CF_KVS_HELPERS, CF_STRIP_BASE_PATH_JS, FIND_FILE_JS, listFallbackFiles, ORIGIN_ID, warnStaticOnly } from './kvs_router.js';
 import { STATIC_RESOLVE_JS } from './proxy_rules.js';
 import { VIEWER_IP_JS } from './forwarded_headers.js';
 import { defaultSecurityHeadersPolicy } from './security_headers.js';
@@ -201,10 +210,13 @@ export const cloudFrontEdgeDoor = defineFrontDoor<CloudFrontEdgeDoorInput, Cloud
     const customHeaders = handle.customHeaders ? { ...handle.customHeaders } : undefined;
     const protocolPolicy = https ? OriginProtocolPolicy.HTTPS_ONLY : OriginProtocolPolicy.HTTP_ONLY;
     const routerPort = https ? 443 : 80;
+    const shared = sharedRoutes(input);
+    const originId = shared?.code ? { originId: ROUTER_ORIGIN_ID } : {};
     const origin = handle.privateLoadBalancer
       ? VpcOrigin.withApplicationLoadBalancer(handle.privateLoadBalancer, {
           protocolPolicy,
           customHeaders,
+          ...originId,
           keepaliveTimeout: ALB_ORIGIN_KEEPALIVE,
           // Over HTTPS, the name the router's certificate covers (not the ALB's own).
           ...(https ? { domainName: handle.domainName } : {}),
@@ -212,6 +224,7 @@ export const cloudFrontEdgeDoor = defineFrontDoor<CloudFrontEdgeDoorInput, Cloud
       : new HttpOrigin(handle.domainName, {
           protocolPolicy,
           customHeaders,
+          ...originId,
           ...(router.service === 'alb' ? { keepaliveTimeout: ALB_ORIGIN_KEEPALIVE } : {}),
         });
     // Server routes: the origin's TTLs, clamped to a day (as the SSR cache
@@ -271,24 +284,44 @@ export const cloudFrontEdgeDoor = defineFrontDoor<CloudFrontEdgeDoorInput, Cloud
     // Static routes are served straight from the private bucket (Origin Access
     // Control, at the build prefix, as on the CloudFront door); a viewer-request
     // function resolves the path exactly as the router's asset proxy would.
-    const plan = planEdgeBehaviors(input);
+    const plan = planEdgeBehaviors(input, new Set(shared?.patterns));
+    // Not the ones the behavior budget left to the router: its asset proxy tells files and server routes apart.
+    if (shared) {
+      const onS3 = shared.staticOnly.filter((p) => plan.behaviors.some(([q, target]) => q === p && target === 's3'));
+      warnStaticOnly(scope, onS3, shared.reason);
+    }
     let s3Behavior: BehaviorOptions | undefined;
     let staticFn: CloudFrontFunction | undefined;
+    let sharedBehavior: BehaviorOptions | undefined;
     if (plan.usesS3) {
       staticFn = inlineFunction(scope, 'CfOverAlbStatic', 'stacked edge', staticRequestCode(input));
+      if (shared?.code) {
+        const store = new KeyValueStore(scope, 'CfOverAlbFiles', { comment: 'Files of the build under shared static routes' });
+        const keys = new KvKeys(scope, 'CfOverAlbFileKeys', { store, entries: shared.keys });
+        // A function of its own: until an update reaches the distribution, its
+        // existing behaviors run `staticFn`, and have no origin with this id.
+        const sharedFn = inlineFunction(scope, 'CfOverAlbShared', 'stacked edge', shared.code, store);
+        // It names the build, so it waits for its list and (through `staticFn`) its uploads.
+        sharedFn.node.addDependency(keys, staticFn);
+        sharedBehavior = {
+          ...routerBehavior,
+          functionAssociations: [{ function: sharedFn, eventType: FunctionEventType.VIEWER_REQUEST }, ...headerFunctions],
+        };
+      }
       s3Behavior = {
         ...ASSET_BEHAVIOR_OPTIONS,
         // `listable`: a missing file is S3's 404, not its 403. At the bucket
         // root: the function writes the build prefix into the URI, so the
         // build id is in the cache key (a new build never hits the previous
         // build's cached objects), as on the CloudFront door.
-        origin: assetsS3Origin(origins.assets, { listable: true, bucketRoot: true }),
+        origin: assetsS3Origin(origins.assets, { listable: true, bucketRoot: true, ...(shared?.code ? { originId: ORIGIN_ID.s3 } : {}) }),
         responseHeadersPolicy: securityHeaders,
         functionAssociations: [{ function: staticFn, eventType: FunctionEventType.VIEWER_REQUEST }, ...headerFunctions],
       };
     }
     const behaviorFor = (target: EdgeTarget): BehaviorOptions => {
       if (target === 's3' && s3Behavior) return s3Behavior;
+      if (target === 'shared' && sharedBehavior) return sharedBehavior;
       if (target === 'api') return apiBehavior;
       if (target === 'routerAsset') return routerAssetBehavior();
       return routerBehavior;
@@ -313,7 +346,7 @@ export const cloudFrontEdgeDoor = defineFrontDoor<CloudFrontEdgeDoorInput, Cloud
         limitLabel: '1 MB',
         staticDir: origins.assets.sourceDir,
         urlPrefix: app.basePath ?? '',
-        servedElsewhere: plan.behaviors.filter(([, t]) => t === 's3').map(([p]) => p),
+        servedElsewhere: plan.behaviors.filter(([, t]) => t === 's3' || (t === 'shared' && sharedBehavior)).map(([p]) => p),
       });
     }
 
@@ -329,6 +362,21 @@ export const cloudFrontEdgeDoor = defineFrontDoor<CloudFrontEdgeDoorInput, Cloud
 
     const additionalBehaviors: Record<string, BehaviorOptions> = {};
     for (const [pattern, target] of plan.behaviors) additionalBehaviors[pattern] = behaviorFor(target);
+    // A distribution has only the origins its behaviors name, and the shared
+    // function selects the bucket by id: when no behavior is S3's own, one shared
+    // behavior names it. (An S3 origin refuses the managed origin request policy.)
+    const lastShared = plan.behaviors.filter(([, target]) => target === 'shared').pop()?.[0];
+    if (sharedBehavior && s3Behavior && lastShared && !plan.behaviors.some(([, target]) => target === 's3')) {
+      additionalBehaviors[lastShared] = {
+        ...sharedBehavior,
+        origin: s3Behavior.origin,
+        originRequestPolicy: new OriginRequestPolicy(scope, 'CfOverAlbSharedRequest', {
+          headerBehavior: OriginRequestHeaderBehavior.denyList('host'),
+          cookieBehavior: OriginRequestCookieBehavior.all(),
+          queryStringBehavior: OriginRequestQueryStringBehavior.all(),
+        }),
+      };
+    }
     const distribution = new Distribution(scope, 'CfOverAlb', {
       comment: 'AWS CDK Blocks composed CF → ALB edge (static from S3, the rest through the ALB router)',
       // A site without a server has nothing per-visitor behind the router
@@ -421,11 +469,12 @@ const admitVpcOrigin = (
 
 /**
  * Where an edge behavior sends a request: the private bucket, or the ALB
- * router — for the API (never cached), a static or image route (the origin's
+ * router; `shared`, the bucket for a file of the build and the router for the
+ * rest; else the router — for the API (never cached), a static or image route (the origin's
  * TTLs, no cookies in the key), or anything else (the origin's TTLs, cookies
  * keyed).
  */
-type EdgeTarget = 's3' | 'router' | 'api' | 'routerAsset';
+type EdgeTarget = 's3' | 'shared' | 'router' | 'api' | 'routerAsset';
 
 /**
  * CloudFront's default quota of cache behaviors per distribution, less the
@@ -455,6 +504,41 @@ const mayOverlap = (apiPattern: string, s3Pattern: string): boolean => {
   return a.startsWith(b) || b.startsWith(a);
 };
 
+/** The router's origin id on a distribution whose shared function selects between the two origins. */
+const ROUTER_ORIGIN_ID = 'blocks-router';
+
+/**
+ * The static routes with a server fallback: `patterns`, which the edge serves
+ * a file of the build from and forwards to the router otherwise, with the
+ * function and the KeyValueStore entries that tell the two apart; and
+ * `staticOnly`, where it can't tell (for `reason`). Those stay S3 only: the
+ * router's asset proxy can't return the larger files.
+ */
+const sharedRoutes = (
+  input: DoorInput,
+): { patterns: string[]; code?: string; keys: Record<string, string>; staticOnly: string[]; reason: string } | undefined => {
+  const { app, origins } = input;
+  const routes = app.routes
+    .filter((r) => r.origin.kind === 'assets')
+    .map((r): RouteEntry => ({ pattern: r.pattern, kind: 'static', ...(r.fallback ? { fallback: 'server' } : {}) }));
+  if (!routes.some((r) => r.fallback)) return undefined;
+  const files = listFiles(origins.assets.sourceDir).map(([file]) => file);
+  const { entries, keys, index, dropped } = listFallbackFiles(routes, files, app.basePath, app.buildId);
+  const code = index && staticRequestCode(input, index);
+  if (code && Buffer.byteLength(code) > MAX_FUNCTION_CODE_BYTES) {
+    const staticOnly = routes.filter((r) => r.fallback).map((r) => r.pattern);
+    return { patterns: [], keys: {}, staticOnly, reason: 'the redirects leave no room in the edge function for a file lookup' };
+  }
+  return {
+    patterns: entries.filter((r) => r.fallback).map((r) => r.pattern),
+    code,
+    // `meta` names the active build, so the outgoing build's list is kept until its function is replaced.
+    keys: { ...keys, meta: JSON.stringify({ b: app.buildId }) },
+    staticOnly: dropped,
+    reason: 'the build has too many files there for the edge to list',
+  };
+};
+
 /**
  * The edge's behaviors, in the router's order of precedence (the ALB rules:
  * the API first, then the routes most-specific first), so a request reaches
@@ -462,7 +546,8 @@ const mayOverlap = (apiPattern: string, s3Pattern: string): boolean => {
  *
  * - the API paths → the router, uncached;
  * - the error-page paths → S3;
- * - each route: a static (assets) route → S3, an image route → the router
+ * - each route: a static (assets) route → S3, or `shared` when the server also
+ *   renders pages under it, an image route → the router
  *   (cookies not keyed), any other → the router;
  * - the default: S3 when the implicit catch-all is static (a site without a
  *   server), else the router.
@@ -479,6 +564,7 @@ const mayOverlap = (apiPattern: string, s3Pattern: string): boolean => {
  */
 const planEdgeBehaviors = (
   input: DoorInput,
+  shared: ReadonlySet<string>,
 ): {
   behaviors: Array<[string, EdgeTarget]>;
   defaultTarget: 's3' | 'router';
@@ -510,7 +596,7 @@ const planEdgeBehaviors = (
   const catchAll: 's3' | 'router' = origins.server ? 'router' : 's3';
   for (const route of app.routes) {
     const kind = route.origin.kind;
-    add(route.pattern, kind === 'assets' ? 's3' : kind === 'image' ? 'routerAsset' : 'router');
+    add(route.pattern, kind === 'assets' ? (shared.has(route.pattern) ? 'shared' : 's3') : kind === 'image' ? 'routerAsset' : 'router');
   }
   const trim = (list: Array<[string, EdgeTarget]>, dflt: EdgeTarget) => {
     const out = [...list];
@@ -525,7 +611,7 @@ const planEdgeBehaviors = (
     defaultTarget = 'router';
     // The API behaviors no kept S3 pattern can shadow are dropped (the router default reaches them).
     const fit = (list: Array<[string, EdgeTarget]>) => {
-      const s3Patterns = list.filter(([, t]) => t === 's3').map(([p]) => p);
+      const s3Patterns = list.filter(([, t]) => t === 's3' || t === 'shared').map(([p]) => p);
       return trim(list.filter(([p, t]) => t !== 'api' || s3Patterns.some((s) => mayOverlap(p, s))), 'router');
     };
     // Still over: single-file S3 routes (`/robots.txt`) give way first, last
@@ -537,15 +623,20 @@ const planEdgeBehaviors = (
     let kept = fit(list);
     for (let i = list.length - 1; i >= 0 && kept.length > MAX_EDGE_BEHAVIORS; i--) {
       const [p, t] = list[i];
-      if (t !== 's3' || p.includes('*') || errorPagePaths.has(p)) continue;
+      if ((t !== 's3' && t !== 'shared') || p.includes('*') || errorPagePaths.has(p)) continue;
       list = [...list.slice(0, i), ...list.slice(i + 1)];
       kept = fit(list);
     }
     behaviors = trim(kept.slice(0, MAX_EDGE_BEHAVIORS), 'router');
   }
-  const usesS3 = defaultTarget === 's3' || behaviors.some(([, t]) => t === 's3');
+  const usesS3 = defaultTarget === 's3' || behaviors.some(([, t]) => t === 's3' || t === 'shared');
   return { behaviors, defaultTarget, usesS3, truncated, wanted: trim(wanted, catchAll).length };
 };
+
+/** JS 2.0 source: what the server behind the router reads of the viewer's request (see {@link FORWARDED_HOST_CODE}). */
+const FORWARDED_HEADERS_JS = `var host = request.headers.host && request.headers.host.value;
+  if (host) { request.headers['x-forwarded-host'] = { value: host }; }
+  ${VIEWER_IP_JS}`;
 
 /**
  * The viewer-request function of the router behaviors (CloudFront Functions,
@@ -555,9 +646,7 @@ const planEdgeBehaviors = (
  */
 const FORWARDED_HOST_CODE = `function handler(event) {
   var request = event.request;
-  var host = request.headers.host && request.headers.host.value;
-  if (host) { request.headers['x-forwarded-host'] = { value: host }; }
-  ${VIEWER_IP_JS}
+  ${FORWARDED_HEADERS_JS}
   return request;
 }`;
 
@@ -570,24 +659,45 @@ const FORWARDED_HOST_CODE = `function handler(event) {
  * so the build id is in the edge cache key.
  * The same rule and resolution code as the router's asset proxy
  * (`proxy_rules.ts`).
+ *
+ * With `list` (the index of the build's file list), it is the function of the
+ * `shared` behaviors: a file of the build comes from S3, without the cookies and
+ * the query that the router's cache policy keys on and that the plain S3
+ * behaviors leave out, and any other request goes to the router unchanged.
  */
-const staticRequestCode = (input: DoorInput): string => {
+const staticRequestCode = (input: DoorInput, list?: readonly [string, number]): string => {
   const { app, origins } = input;
   const strip = app.basePath ?? app.assetPrefix ?? '';
   const spa = app.spaFallback && !origins.server;
-  return compactJs(`${inlineRedirectsJs(app.redirects)}
+  const imports = list ? `import cf from 'cloudfront';\nimport crypto from 'crypto';\n${CF_KVS_HELPERS}\n${FIND_FILE_JS}\n` : '';
+  return compactJs(`${imports}${inlineRedirectsJs(app.redirects)}
 ${CF_STRIP_BASE_PATH_JS}
 ${STATIC_RESOLVE_JS}
 var STRIP_PREFIX = ${JSON.stringify(strip)};
 var SPA_FALLBACK = ${spa ? 'true' : 'false'};
 var BUILD_PREFIX = ${JSON.stringify(buildPrefix(input))};
-function handler(event) {
+${list ? 'async ' : ''}function handler(event) {
   var request = event.request;
   var redirect = redirectFor(request);
   if (redirect) return redirect;
-  // The viewer's URI, for the header rules at viewer-response (see VIEWER_URI_HEADER).
+  var file = resolveIndex(stripBasePath(request.uri, STRIP_PREFIX), SPA_FALLBACK);
+${
+    list
+      ? `  if (/^(GET|HEAD)$/.test(request.method)) file = await findFile(${JSON.stringify(app.buildId)}, ${JSON.stringify(list)}, stripBasePath(request.uri, STRIP_PREFIX), file);
+  else file = null;
+  if (!file) {
+    cf.selectRequestOriginById('${ROUTER_ORIGIN_ID}');
+    ${FORWARDED_HEADERS_JS}
+    return request;
+  }
+  request.cookies = {};
+  request.querystring = {};
+  cf.selectRequestOriginById('${ORIGIN_ID.s3}');
+`
+      : ''
+  }  // The viewer's URI, for the header rules at viewer-response (see VIEWER_URI_HEADER).
   request.headers['x-blocks-viewer-uri'] = { value: request.uri };
-  request.uri = BUILD_PREFIX + resolveIndex(stripBasePath(request.uri, STRIP_PREFIX), SPA_FALLBACK);
+  request.uri = BUILD_PREFIX + file;
   return request;
 }`);
 };

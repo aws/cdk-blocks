@@ -202,6 +202,22 @@ describe('buildRouteTable — coalescing, basePath, ordering', () => {
     );
   });
 
+  it('keeps the server fallback of the merged routes, and only in a deploy with a server', () => {
+    const routes: RouteBehavior[] = [
+      { pattern: '/_nuxt/*', target: 'static' },
+      { pattern: '/blog/a', target: 'static', fallback: 'default' },
+      { pattern: '/blog/b', target: 'static', fallback: 'default' },
+      { pattern: '/*', target: 'default' },
+    ];
+    const table = (hasServer: boolean) => buildRouteTable({ manifest: manifestWith(routes), hasServer, hasImage: false });
+    assert.deepEqual(table(true), [
+      { pattern: '/_nuxt/*', kind: 'static' },
+      { pattern: '/blog/*', kind: 'static', fallback: 'server' },
+    ]);
+    assert.deepEqual(toTerseRows(table(true)), [['/_nuxt/*', 's'], ['/blog/*', 'f']]);
+    assert.ok(table(false).every((e) => e.fallback === undefined));
+  });
+
   it('without ISR, the same Nitro shape collapses to a single static /blog/* row', () => {
     const routes: RouteBehavior[] = [
       { pattern: '/blog/*', target: 'static' },

@@ -322,7 +322,12 @@ export type RouteBehavior = {
   /** Target compute resource name, or 'static' */
   target: string;
 
-  /** Fallback if target fails */
+  /**
+   * On a `static` route: the server compute that answers a URL the build has no
+   * file for, and every method but GET and HEAD. Without it, a missing file is
+   * a 404 and the server is not started. Set it where the app can also render
+   * pages or answer API calls; leave it out for a folder of hashed assets.
+   */
   fallback?: string;
 
   /**

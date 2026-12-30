@@ -89,7 +89,7 @@ import { resolveHandlerModule } from './handler_module.js';
 import { forwardedHeadersTrustFor, withoutForwardedClientAddress } from './forwarded_headers.js';
 import { apiGatewayDoor } from './apigw_door.js';
 import { registerUploads } from './cf_helpers.js';
-import { ALB_LAMBDA_RESPONSE_LIMIT, LAMBDA_SYNC_RESPONSE_LIMIT, warnOversizedProxyAssets } from './proxy_limits.js';
+import { ALB_LAMBDA_RESPONSE_LIMIT, LAMBDA_SYNC_RESPONSE_LIMIT, listFiles, warnOversizedProxyAssets } from './proxy_limits.js';
 import { cloudFrontDoor } from './cloudfront_door.js';
 import { buildFrontDoor } from './custom_door.js';
 import { buildDoorInput } from './door_input.js';
@@ -2709,14 +2709,22 @@ export class HostingConstruct extends Construct {
         manifest.staticAssets.directory,
         FONT_TYPES.map(([ext]) => ext),
       );
-      for (const [ext, mime] of FONT_TYPES) {
-        if (!fontExtensionsPresent.has(ext)) continue;
-        const fontDeployment = new BucketDeployment(this, `FontTypeDeployment${ext.replace('.', '')}`, {
+      const typedFiles = FONT_TYPES.filter(([ext]) => fontExtensionsPresent.has(ext)).map(([ext, mime]) => ({
+        id: `FontTypeDeployment${ext.replace('.', '')}`,
+        include: `*${ext}`,
+        mime,
+      }));
+      // No extension to infer from, and Apple requires JSON.
+      if (hasCompute && listFiles(manifest.staticAssets.directory).some(([file]) => file.endsWith('/apple-app-site-association'))) {
+        typedFiles.push({ id: 'AppleAppSiteAssociationDeployment', include: '*apple-app-site-association', mime: 'application/json' });
+      }
+      for (const { id, include, mime } of typedFiles) {
+        const fontDeployment = new BucketDeployment(this, id, {
           sources: [staticSource],
           destinationBucket: this.bucket,
           destinationKeyPrefix: `builds/${buildId}/`,
           exclude: ['*'],
-          include: [`*${ext}`],
+          include: [include],
           contentType: mime,
           cacheControl: [CacheControl.fromString(mutableCacheControl)],
           prune: false,

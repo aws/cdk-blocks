@@ -943,6 +943,9 @@ const buildRoutes = (
   // Hashed immutable assets first — always route to S3.
   add({ pattern: `/${appDir}/*`, target: 'static' });
 
+  // Everything below has the server as `fallback`: it answers a route rendered
+  // on demand in the same folder. The hashed assets above have none.
+
   // Every other top-level entry in client/ is a static asset (favicon.png,
   // robots.txt, user `static/` files, and any framework dir).
   if (fs.existsSync(clientDir)) {
@@ -954,13 +957,13 @@ const buildRoutes = (
       // through to the SSR Lambda on every hit.
       if (entry.isFile() && entry.name.endsWith('.html')) {
         if (ROOT_AND_ERROR_HTML.has(entry.name)) continue;
-        add({ pattern: `/${entry.name}`, target: 'static' });
+        add({ pattern: `/${entry.name}`, target: 'static', fallback: 'default' });
         continue;
       }
       const pattern = entry.isDirectory()
         ? `/${entry.name}/*`
         : `/${entry.name}`;
-      add({ pattern, target: 'static' });
+      add({ pattern, target: 'static', fallback: 'default' });
     }
   }
 
@@ -976,11 +979,11 @@ const buildRoutes = (
       // from S3 rather than letting every homepage request fall through to the
       // catch-all SSR Lambda. The bare `/` static route precedes the `/*`
       // catch-all added below; deeper paths still reach SSR via `/*`.
-      add({ pattern: '/', target: 'static' });
+      add({ pattern: '/', target: 'static', fallback: 'default' });
       continue;
     }
-    add({ pattern: urlPath, target: 'static' });
-    add({ pattern: `${urlPath}/*`, target: 'static' });
+    add({ pattern: urlPath, target: 'static', fallback: 'default' });
+    add({ pattern: `${urlPath}/*`, target: 'static', fallback: 'default' });
   }
 
   // Catch-all SSR route always last.

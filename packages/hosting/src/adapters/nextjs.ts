@@ -3150,10 +3150,14 @@ const mapBehaviorsToRoutes = (
     const target = behavior.edgeFunction
       ? behavior.edgeFunction
       : normalizeOriginName(behavior.origin ?? 'default');
+    const pattern = nextPatternToCloudFront(behavior.pattern);
     routes.push({
-      pattern: nextPatternToCloudFront(behavior.pattern),
+      pattern,
       target,
-      fallback: behavior.fallback,
+      // A folder of `public/` can also hold app routes. A missing hashed file
+      // (`/_next/*`) is a 404.
+      fallback:
+        behavior.fallback ?? (target === 's3' && !pattern.includes('/_next/') ? 'default' : undefined),
     });
   }
 

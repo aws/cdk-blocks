@@ -56,18 +56,26 @@ export const maxRangeBytes = (limitBytes: number): number => {
 /** The file extensions the asset proxy gzips for a browser (its compressible content types). */
 const COMPRESSIBLE_EXTENSIONS = new Set(['html', 'htm', 'js', 'mjs', 'cjs', 'css', 'json', 'map', 'svg', 'txt', 'xml', 'webmanifest']);
 
-/** Every file under `dir`, as `[urlPath, bytes, fullPath]` (`urlPath` starts with `/`). */
-const listFiles = (dir: string): Array<[string, number, string]> => {
+/**
+ * Every file under `dir`, as `[urlPath, bytes, fullPath]` (`urlPath` starts with `/`).
+ *
+ * Links are followed, as they are in the uploaded asset. A link to a folder the
+ * walk is already in is skipped, and so is a broken one.
+ */
+export const listFiles = (dir: string): Array<[string, number, string]> => {
   if (!fs.existsSync(dir)) return [];
   const out: Array<[string, number, string]> = [];
-  const walk = (current: string) => {
-    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
-      const full = path.join(current, entry.name);
-      if (entry.isDirectory()) walk(full);
-      else if (entry.isFile()) out.push([`/${path.relative(dir, full).split(path.sep).join('/')}`, fs.statSync(full).size, full]);
+  const walk = (current: string, inside: readonly string[]) => {
+    const real = fs.realpathSync(current);
+    if (inside.includes(real)) return;
+    for (const name of fs.readdirSync(current)) {
+      const full = path.join(current, name);
+      const stats = fs.statSync(full, { throwIfNoEntry: false });
+      if (stats?.isDirectory()) walk(full, [...inside, real]);
+      else if (stats?.isFile()) out.push([`/${path.relative(dir, full).split(path.sep).join('/')}`, stats.size, full]);
     }
   };
-  walk(dir);
+  walk(dir, []);
   return out;
 };
 

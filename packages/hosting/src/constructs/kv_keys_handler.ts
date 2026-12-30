@@ -28,6 +28,7 @@
 import {
   CloudFrontKeyValueStoreClient,
   DescribeKeyValueStoreCommand,
+  ListKeysCommand,
   UpdateKeysCommand,
 } from '@aws-sdk/client-cloudfront-keyvaluestore';
 // The cloudfront-keyvaluestore data-plane API signs with SigV4a (region-
@@ -44,6 +45,7 @@ import {
   DeleteObjectTaggingCommand,
 } from '@aws-sdk/client-s3';
 import { BUILD_STATE_TAG_KEY, BUILD_STATE_SUPERSEDED } from './build_tags.js';
+import { FILE_LIST_KEY_PREFIX } from './kv_file_list.js';
 
 type Entries = Record<string, string>;
 
@@ -215,6 +217,26 @@ export function computeDiff(
   return { puts, deletes };
 }
 
+const isFileListKey = (key: string): boolean => key.startsWith(FILE_LIST_KEY_PREFIX);
+
+/**
+ * Delete the file-list keys that `keep` refuses. The outgoing list outlives the
+ * cutover, and no later template names it, so the stale ones are found in the
+ * store itself.
+ */
+async function pruneFileLists(kvsArn: string, keep: (key: string) => boolean): Promise<void> {
+  const deletes: Delete[] = [];
+  let NextToken: string | undefined;
+  do {
+    const page = await client.send(new ListKeysCommand({ KvsARN: kvsArn, MaxResults: 50, NextToken }));
+    for (const { Key } of page.Items ?? []) {
+      if (Key && isFileListKey(Key) && !keep(Key)) deletes.push({ Key });
+    }
+    NextToken = page.NextToken;
+  } while (NextToken);
+  await update(kvsArn, [], deletes);
+}
+
 /**
  * Split desired puts + deletes into UpdateKeys batches that respect the
  * 50-key / 3 MB-per-request ceiling. Exported for unit testing of the batch
@@ -269,15 +291,7 @@ async function currentEtag(kvsArn: string): Promise<string> {
   return res.ETag;
 }
 
-async function applyUpdate(
-  kvsArn: string,
-  desired: Entries,
-  previous: Entries,
-): Promise<void> {
-  const { puts, deletes } = computeDiff(desired, previous);
-
-  if (puts.length === 0 && deletes.length === 0) return;
-
+async function update(kvsArn: string, puts: Put[], deletes: Delete[]): Promise<void> {
   // ETag changes after every UpdateKeys, so refetch per batch.
   for (const batch of batches(puts, deletes)) {
     const etag = await currentEtag(kvsArn);
@@ -309,7 +323,8 @@ export async function handler(event: Event): Promise<{ PhysicalResourceId: strin
   const physicalId = `kvkeys-${KvsArn.split('/').pop() ?? 'store'}`;
 
   if (event.RequestType === 'Delete') {
-    await applyUpdate(KvsArn, {}, deleteDrainSet(event));
+    const drain = computeDiff({}, deleteDrainSet(event));
+    await update(KvsArn, drain.puts, drain.deletes);
     return { PhysicalResourceId: physicalId };
   }
 
@@ -324,24 +339,39 @@ export async function handler(event: Event): Promise<{ PhysicalResourceId: strin
       ? (JSON.parse(event.OldResourceProperties.Entries) as Entries)
       : {};
 
-  await applyUpdate(KvsArn, desired, previous);
+  const oldBuild = activeBuildId(event.OldResourceProperties?.Entries);
+  const newBuild = activeBuildId(entriesJson);
+  const { puts, deletes } = computeDiff(desired, previous);
+  const listsFiles = Object.keys(desired).some(isFileListKey);
+  // The outgoing list stays: visitors pinned to its build are routed by it, and
+  // the stacked edge reads it until CloudFormation replaces its function.
+  await update(KvsArn, puts, listsFiles ? deletes.filter(({ Key }) => !isFileListKey(Key)) : deletes);
+  if (event.RequestType === 'Update' && listsFiles) {
+    // A deploy that keeps its build id keeps the previous build's list too.
+    const ownKeys = `${FILE_LIST_KEY_PREFIX}${newBuild}`;
+    const isOtherBuild = (key: string) => key !== ownKeys && !key.startsWith(`${ownKeys}:`);
+    try {
+      await pruneFileLists(KvsArn, (key) => key in desired || key in previous || (oldBuild === newBuild && isOtherBuild(key)));
+    } catch (err) {
+      // Unused keys only: they must not fail a deploy whose build is already live.
+      console.warn(`Failed to delete the file lists of older builds; the next deploy tries again. ${String(err)}`);
+    }
+  }
 
   // #480: after the KVS pointer has flipped to the new build, tag the OUTGOING
   // build's objects as superseded so the `DeleteOldBuilds` lifecycle rule can
-  // expire them. Order matters: we tag ONLY after applyUpdate() has committed
+  // expire them. Order matters: we tag ONLY after update() has committed
   // the flip, so a failure here can never affect the build that is now live
   // (the new build is never tagged). Best-effort — a failure leaves the old
   // build untagged (not expired), which is safe; we log and continue so a
   // transient S3 error never fails an otherwise-successful deploy.
   if (event.RequestType === 'Update' && event.ResourceProperties.BucketName) {
-    const oldBuildId = activeBuildId(event.OldResourceProperties?.Entries);
-    const newBuildId = activeBuildId(entriesJson);
-    if (oldBuildId && oldBuildId !== newBuildId) {
+    if (oldBuild && oldBuild !== newBuild) {
       try {
-        await supersedeBuild(event.ResourceProperties.BucketName, oldBuildId);
+        await supersedeBuild(event.ResourceProperties.BucketName, oldBuild);
       } catch (err) {
         console.warn(
-          `Failed to tag superseded build ${oldBuildId}; it will not be expired by ` +
+          `Failed to tag superseded build ${oldBuild}; it will not be expired by ` +
             `the DeleteOldBuilds lifecycle rule until re-tagged. ${String(err)}`,
         );
       }
@@ -350,12 +380,12 @@ export async function handler(event: Event): Promise<{ PhysicalResourceId: strin
       // never hand a live build to `DeleteOldBuilds` (#480 F1). Best-effort for
       // the same reason — a stale tag on the live build is not expired while
       // deploys keep clearing it, so never fail the deploy over it.
-      if (newBuildId) {
+      if (newBuild) {
         try {
-          await clearBuildState(event.ResourceProperties.BucketName, newBuildId);
+          await clearBuildState(event.ResourceProperties.BucketName, newBuild);
         } catch (err) {
           console.warn(
-            `Failed to clear the build-state tag on incoming build ${newBuildId}; ` +
+            `Failed to clear the build-state tag on incoming build ${newBuild}; ` +
               `a rollback to it could be expired by the DeleteOldBuilds lifecycle ` +
               `rule until the tag is cleared. ${String(err)}`,
           );

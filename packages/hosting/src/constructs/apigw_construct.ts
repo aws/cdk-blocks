@@ -57,7 +57,7 @@ import {
   globToProxyPath,
   hasInnerWildcard,
 } from './apigw_routes.js';
-import { assetProxyEnvironment } from './asset_proxy_core.js';
+import { assetProxyEnvironment, assetProxyTimeout, grantServerRelay } from './asset_proxy_core.js';
 import { DEFAULT_NODE_RUNTIME } from './node_runtime.js';
 
 export type ApiGatewayConstructProps = {
@@ -166,14 +166,16 @@ export class ApiGatewayConstruct extends Construct {
           redirects: plan.routes.redirects,
           headers: plan.routes.headers,
           errorPages: props.errorPages,
+          staticRoutes: serverFn ? plan.routes.entries : undefined,
           ...(props.imageFallback && !imageFn ? { imageFallback: props.imageFallback } : {}),
         }),
       ),
-      timeout: Duration.seconds(15),
+      timeout: assetProxyTimeout(serverFn, plan.routes.entries),
       memorySize: 256,
       environment: assetProxyEnvironment({ bucket, prefix: `builds/${buildId}` }),
     });
     bucket.grantRead(assetProxy);
+    grantServerRelay(assetProxy, serverFn, plan.routes.entries);
     this.assetProxy = assetProxy;
 
     // One API-wide invoke permission per function, not one per route: a

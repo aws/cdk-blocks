@@ -147,6 +147,12 @@ export type DoorRoute = {
   readonly pattern: string;
   /** The origin serving this route — one of the objects in {@link DoorInput.origins}. */
   readonly origin: DoorOrigin;
+  /**
+   * On an assets route: the server also renders pages or answers API calls
+   * under this pattern. It must get what the build has no file for, and every
+   * method but GET and HEAD. Absent: a missing file is a 404.
+   */
+  readonly fallback?: ServerOrigin;
 };
 
 /** A redirect rule the app declared (basePath-resolved). */

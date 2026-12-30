@@ -22,7 +22,7 @@ import { prependBasePath } from '../adapters/shared/basepath.js';
 /**
  * Neutral route kind — the semantic classification of a route, independent of
  * any wire encoding. A CloudFront renderer maps these to its terse codes
- * (`static → 's'`, `server → 'c'`, `image → 'i'`); an ALB renderer maps them to
+ * (`static → 's'`, or `'f'` with a server fallback, `server → 'c'`, `image → 'i'`); an ALB renderer maps them to
  * target groups.
  */
 export type RouteKind = 'static' | 'server' | 'image';
@@ -33,6 +33,11 @@ export type RouteEntry = {
   pattern: string;
   /** Which origin kind this pattern routes to. */
   kind: RouteKind;
+  /**
+   * On a static entry: the server answers what the build has no file for, and
+   * every method but GET and HEAD. Absent: a missing file is a 404.
+   */
+  fallback?: 'server';
 };
 
 /**
@@ -41,12 +46,13 @@ export type RouteEntry = {
  * but `coalesceRoutes` operates on it because it is the historical, well-tested
  * shape; {@link buildRouteTable} converts to/from the neutral {@link RouteKind}.
  */
-export type TerseRouteKind = 's' | 'c' | 'i';
+export type TerseRouteKind = 's' | 'f' | 'c' | 'i';
 
-const NEUTRAL_OF_TERSE: Record<TerseRouteKind, RouteKind> = {
-  s: 'static',
-  c: 'server',
-  i: 'image',
+const NEUTRAL_OF_TERSE: Record<TerseRouteKind, Omit<RouteEntry, 'pattern'>> = {
+  s: { kind: 'static' },
+  f: { kind: 'static', fallback: 'server' },
+  c: { kind: 'server' },
+  i: { kind: 'image' },
 };
 const TERSE_OF_NEUTRAL: Record<RouteKind, TerseRouteKind> = {
   static: 's',
@@ -80,29 +86,14 @@ const normalizePattern = (pattern: string, basePath?: string): string => {
  * (e.g. `/blog/post-5/admin` = compute) keeps its own row and still sorts
  * BEFORE the broader wildcard (more literal segments), so it matches first.
  *
- * Semantic note (intentional, documented): for a compute-backed deploy where
- * the unmatched default is the SSR origin, a request to a NON-existent child of
- * a coalesced STATIC group (e.g. `/blog/never-generated`) routes to S3 (→
- * 404/403 from the bucket) instead of the SSR Lambda. This is SAFE for FROZEN
- * prerendered content (Nuxt prerender / Astro `prerender = true`): those pages
- * are baked at build time with no on-demand render, so a non-built child
- * genuinely does not exist and S3-404 is the correct outcome.
+ * A coalesced row also covers URLs that have no file: pages rendered on demand
+ * next to prerendered ones. An adapter marks its static routes with a server
+ * `fallback` for that (terse kind `f`), and the coalesced row keeps it, so each
+ * front door sends a URL without a file to the server.
  *
- * It would be UNSAFE only for true on-demand fallback — Next ISR
- * `fallback: 'blocking'`/`true`, where a non-prerendered child is supposed to
- * render at the SSR Lambda, not 404. That combination is NOT reachable here,
- * verified live (2026-06-30): OpenNext does not emit one static route per
- * prerendered page — it routes `/products/*`, `/blog/*` etc. through the
- * catch-all to the SSR origin (the live KVS route table carries zero per-page
- * static rows for them). So an ISR child like `/app/products/99999` hits
- * compute and renders on demand (HTTP 200), never the coalesced wildcard. The
- * per-page static-row fan-out that coalescing bounds is a Nuxt/Astro trait, and
- * those frameworks have no on-demand fallback — see the regression test
- * `coalesceRoutes — preserves a dynamic sibling under a coalesced static parent`.
- *
- * (This is why coalescing is NOT gated on `!hasServer`: the confirmed live
+ * Coalescing is NOT gated on `!hasServer`: the confirmed live
  * instruction-limit 503 was a Nuxt deploy, which IS `hasServer` — gating it off
- * for compute deploys would re-open that 503 for the exact case it fixed.)
+ * for compute deploys would re-open that 503 for the exact case it fixed.
  *
  * Coalescing a COMPUTE group, or any group in a static-only deploy, is a pure
  * no-op (the wildcard kind equals the default), so this only affects static
@@ -113,10 +104,8 @@ export const coalesceRoutes = (
   options: { isrActive?: boolean } = {},
 ): [string, TerseRouteKind][] => {
   // When ISR/SWR is active on a compute deploy (`manifest.cache` set), a
-  // non-prebuilt child of a coalesced STATIC group must render on-demand at the
-  // SSR Lambda — not 404 from S3 (issue #7). Nitro/Nuxt DOES support on-demand
-  // ISR (`routeRules` `isr`/`swr` → `manifest.cache = nitro-s3`), so the
-  // "frozen prerender only" assumption does NOT hold for that subtree.
+  // coalesced STATIC group must render at the SSR Lambda, which revalidates its
+  // prebuilt children too (issue #7).
   //
   // A naive fix (don't coalesce static groups under ISR) keeps them as N
   // individual rows — which EXPLODES the route table for a large SSG+ISR site
@@ -155,7 +144,7 @@ export const coalesceRoutes = (
     // Under ISR, a coalesced STATIC group becomes a COMPUTE wildcard (see
     // note above) so non-prebuilt children render on-demand instead of
     // 404ing from S3. Compute/image groups keep their kind.
-    const kind: TerseRouteKind = isrActive && members[0][1] === 's' ? 'c' : members[0][1];
+    const kind: TerseRouteKind = isrActive && 'sf'.includes(members[0][1]) ? 'c' : members[0][1];
     // The table may already route `parent/*` itself, to another kind (Next.js
     // `/_next/*` → static, with `/_next/data/*` and `/_next/image*` → server
     // when no image origin exists). Its children are narrower exceptions to
@@ -206,6 +195,8 @@ export const routeSpecificity = (pattern: string): number => {
 /** Inputs to {@link buildRouteTable}. All service-agnostic. */
 export type BuildRouteTableInput = {
   manifest: DeployManifest;
+  /** Whether the deploy has a server (compute) origin: without one, a static route has no server fallback. */
+  hasServer?: boolean;
   /** Whether an image-optimization origin exists. */
   hasImage: boolean;
   /** basePath-relative image-opt prefix (e.g. Nuxt IPX `/_ipx`), or undefined. */
@@ -240,11 +231,11 @@ export type BuildRouteTableInput = {
  *   3. Prepend basePath ONCE (idempotent), after coalescing.
  *   4. Sort by descending specificity (first-match ordering).
  *
- * Returns neutral `{pattern, kind}` entries; a renderer maps `kind` to its own
+ * Returns neutral `{pattern, kind, fallback?}` entries; a renderer maps `kind` to its own
  * encoding.
  */
 export const buildRouteTable = (input: BuildRouteTableInput): RouteEntry[] => {
-  const { manifest, hasImage, imagePrefix, basePath } = input;
+  const { manifest, hasServer, hasImage, imagePrefix, basePath } = input;
   const edgeTargets = input.edgeTargets ?? new Set<string>();
   const isrActive = input.isrActive === true;
 
@@ -282,7 +273,7 @@ export const buildRouteTable = (input: BuildRouteTableInput): RouteEntry[] => {
       (route.target === 'image-optimization' ||
         (imagePrefix !== undefined &&
           rel === normalizePattern(`${imagePrefix}/*`)));
-    const kind: TerseRouteKind = isImage ? 'i' : isStatic ? 's' : 'c';
+    const kind: TerseRouteKind = isImage ? 'i' : isStatic ? (hasServer && route.fallback ? 'f' : 's') : 'c';
     (route.exact === true ? exactRows : rows).push([rel, kind]);
   }
 
@@ -301,9 +292,9 @@ export const buildRouteTable = (input: BuildRouteTableInput): RouteEntry[] => {
   // Sort by descending specificity (mirrors first-match ordering).
   coalesced.sort((a, b) => routeSpecificity(b[0]) - routeSpecificity(a[0]));
 
-  return coalesced.map(([pattern, k]) => ({ pattern, kind: NEUTRAL_OF_TERSE[k] }));
+  return coalesced.map(([pattern, k]) => ({ pattern, ...NEUTRAL_OF_TERSE[k] }));
 };
 
 /** Map a neutral route table to the terse `[pattern, code]` rows the KVS renderer chunks. */
 export const toTerseRows = (entries: RouteEntry[]): [string, TerseRouteKind][] =>
-  entries.map((e) => [e.pattern, TERSE_OF_NEUTRAL[e.kind]]);
+  entries.map((e) => [e.pattern, e.fallback ? 'f' : TERSE_OF_NEUTRAL[e.kind]]);

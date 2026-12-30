@@ -1757,6 +1757,9 @@ const buildSsrManifest = (input: {
   // and we just emit the catch-all. (`static` mode never reaches here —
   // it uses `buildStaticManifest`.)
   //
+  // The server `fallback` answers what is rendered on demand next to or under
+  // a prerendered page. `/_astro/*` has none: a missing hashed file is a 404.
+  //
   // Emit a `<urlPath>/*` static (S3) route per prerendered page, matching
   // the Nitro adapter. No count cap here: `renderKvsEntries` (kvs_router.ts)
   // enforces the route-table budget.
@@ -1770,7 +1773,7 @@ const buildSsrManifest = (input: {
       const urlPath = htmlToUrlPath(html);
       if (urlPath === '/' || seen.has(urlPath)) continue;
       seen.add(urlPath);
-      routes.push({ pattern: `${urlPath}/*`, target: 'static' });
+      routes.push({ pattern: `${urlPath}/*`, target: 'static', fallback: 'default' });
     }
   }
 
@@ -1836,13 +1839,13 @@ const publicFileRoutes = (clientDir: string, pagesDir: string, segments: Readonl
     if (entry.name === '_astro') continue;
     if (entry.isFile()) {
       if (ROOT_AND_ERROR_HTML.has(entry.name)) continue;
-      routes.push({ pattern: `/${entry.name}`, target: 'static' });
+      routes.push({ pattern: `/${entry.name}`, target: 'static', fallback: 'default' });
       continue;
     }
     if (!entry.isDirectory()) continue;
     const holdsHtml = fg.sync('**/*.html', { cwd: path.join(clientDir, entry.name), dot: true }).length > 0;
     if (holdsHtml || pageClaims(entry.name)) continue;
-    routes.push({ pattern: `/${entry.name}/*`, target: 'static' });
+    routes.push({ pattern: `/${entry.name}/*`, target: 'static', fallback: 'default' });
   }
   return routes;
 };
