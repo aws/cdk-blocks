@@ -3647,6 +3647,33 @@ describe('model-factory', () => {
 		assert.strictEqual(config.guardrailConfig, undefined);
 	});
 
+	test('createStrandsModel forwards additionalRequestFields to BedrockModel', async () => {
+		const additionalRequestFields = { thinking: { type: 'disabled' }, output_config: { effort: 'low' } };
+		const model = await createStrandsModel({ provider: 'bedrock', modelId: 'global.anthropic.claude-haiku-5-5', additionalRequestFields });
+		assert.ok(model instanceof BedrockModel);
+		assert.strictEqual(model.getConfig().additionalRequestFields, additionalRequestFields);
+	});
+
+	test('createStrandsModel omits additionalRequestFields when unset', async () => {
+		const model = await createStrandsModel(BedrockModels.FAST);
+		assert.ok(model instanceof BedrockModel);
+		assert.ok(!('additionalRequestFields' in model.getConfig()));
+	});
+
+	test('createStrandsModel rejects additionalRequestFields for non-bedrock providers', async () => {
+		const additionalRequestFields = { thinking: { type: 'disabled' } };
+		for (const config of [
+			{ provider: 'openai-api', modelId: 'gpt-4', apiKey: 'sk-test', additionalRequestFields },
+			{ provider: 'canned', additionalRequestFields },
+		] satisfies ModelConfig[]) {
+			await assert.rejects(
+				() => createStrandsModel(config),
+				(err: any) => err.name === AgentErrors.InvalidModelConfig && /additionalRequestFields/.test(err.message),
+				config.provider,
+			);
+		}
+	});
+
 	test('warns that the deprecated guardrails field is not applied', async () => {
 		const warnings: string[] = [];
 		const log = { warn: (msg: string) => warnings.push(msg), info() {}, error() {}, debug() {} } as never;

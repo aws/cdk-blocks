@@ -73,6 +73,22 @@ export interface ModelConfig {
 	 * ```
 	 */
 	guardrail?: BedrockGuardrail;
+	/**
+	 * Model-specific request fields for `provider: 'bedrock'` only. Forwarded unchanged as the
+	 * Bedrock Converse `additionalModelRequestFields`, so the accepted keys depend on the model:
+	 * see the model provider's documentation. Bedrock rejects the call when the model does not
+	 * accept a field. Setting it with another provider throws `AgentErrors.InvalidModelConfig`.
+	 *
+	 * Use it to set thinking and effort on Claude models that support them, for example to lower
+	 * the latency and cost of a chat agent with short replies.
+	 *
+	 * @example
+	 * ```ts
+	 * // Claude Haiku 5.5: turn thinking off and ask for low effort
+	 * model: { deployed: { provider: 'bedrock', modelId: 'global.anthropic.claude-haiku-5-5', additionalRequestFields: { thinking: { type: 'disabled' }, output_config: { effort: 'low' } } } }
+	 * ```
+	 */
+	additionalRequestFields?: { [key: string]: JSONValue };
 }
 
 /** An existing Amazon Bedrock guardrail to apply to model calls. See {@link ModelConfig.guardrail}. */
@@ -88,6 +104,11 @@ export interface BedrockGuardrail {
 export interface InferenceConfig {
 	temperature?: number;
 	topP?: number;
+	/**
+	 * Maximum number of output tokens per model call. On models that think by default, thinking
+	 * tokens count toward it, so a small value can be used up by thinking before the reply. Turn
+	 * thinking off or lower effort with {@link ModelConfig.additionalRequestFields}, or raise this value.
+	 */
 	maxTokens?: number;
 	stopSequences?: string[];
 }

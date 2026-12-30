@@ -236,7 +236,6 @@ export interface GuardrailsConfig {
 
 // @public (undocumented)
 export interface InferenceConfig {
-    // (undocumented)
     maxTokens?: number;
     // (undocumented)
     stopSequences?: string[];
@@ -311,6 +310,9 @@ export interface MessageMetadata {
 
 // @public (undocumented)
 export interface ModelConfig {
+    additionalRequestFields?: {
+        [key: string]: JSONValue;
+    };
     apiKey?: string | (() => Promise<string>);
     cacheConfig?: false | {
         strategy: 'auto' | 'anthropic';

@@ -37,6 +37,25 @@ model: { deployed: { provider: 'bedrock', modelId: profileArn, cacheConfig: { st
 - A cache hit needs an identical prefix. Calls without a conversation ID that use an `untrustedOutput` tool get a different system prompt each time, so they cannot reuse the system or message checkpoints of an earlier call. Identical tool definitions can still hit.
 - Bedrock's `usage.inputTokens` excludes cache reads and writes; check invocation metrics or logs for cache hits.
 
+## Thinking and effort
+
+Some models, such as Claude Haiku 5.5, think by default before they reply, and their thinking tokens count toward `inferenceConfig.maxTokens`. With a small `maxTokens`, thinking can use up the budget, and the turn fails instead of returning a short reply. Raising `maxTokens` makes room for the thinking but keeps its latency and cost.
+
+To change thinking or effort, set `additionalRequestFields` on a Bedrock model. It is forwarded unchanged as the Converse `additionalModelRequestFields`, so the accepted fields depend on the model: check the model provider's documentation. For example, a chat agent with short replies on Claude Haiku 5.5 can turn thinking off and ask for low effort:
+
+```typescript
+model: {
+  deployed: {
+    provider: 'bedrock',
+    modelId: 'global.anthropic.claude-haiku-5-5',
+    inferenceConfig: { maxTokens: 512 },
+    additionalRequestFields: { thinking: { type: 'disabled' }, output_config: { effort: 'low' } },
+  },
+}
+```
+
+Bedrock rejects the call when the model does not accept a field: Claude Haiku 4.5 (`BedrockModels.FAST`), for example, has no effort setting. If the selected provider isn't `bedrock`, `additionalRequestFields` fails the turn: `complete()` rejects with `StreamFailed`, carrying the configuration error's message.
+
 ## Ollama Presets
 
 Convenience shortcuts for local development using [Ollama](https://ollama.com/). Requires Ollama installed and running (`ollama serve`), model pulled (`ollama pull <model-id>`). Uses the default endpoint `http://localhost:11434/v1`.

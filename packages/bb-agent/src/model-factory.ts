@@ -218,6 +218,9 @@ export async function createStrandsModel(config?: ModelConfig, log?: ChildLogger
 	if (config?.guardrail && config.provider !== 'bedrock') {
 		throw blocksAgentError(AgentErrors.InvalidModelConfig, `ModelConfig.guardrail is only supported for provider 'bedrock' (got '${config.provider}').`);
 	}
+	if (config?.additionalRequestFields !== undefined && config.provider !== 'bedrock') {
+		throw blocksAgentError(AgentErrors.InvalidModelConfig, `ModelConfig.additionalRequestFields is only supported for provider 'bedrock' (got '${config.provider}').`);
+	}
 	// `guardrails` was declared on ModelConfig but never wired to any provider. Say so rather
 	// than let a developer believe content filtering is on. Once per config: the model is
 	// rebuilt every turn, and a per-turn warning would grow with traffic.
@@ -254,6 +257,7 @@ export async function createStrandsModel(config?: ModelConfig, log?: ChildLogger
 					...(config.guardrail.trace && { trace: config.guardrail.trace }),
 				},
 			}),
+			...(config.additionalRequestFields !== undefined && { additionalRequestFields: config.additionalRequestFields }),
 			...(customUserAgent && {
 				clientConfig: { customUserAgent: formatUserAgentChain(customUserAgent) },
 			}),

@@ -134,7 +134,7 @@ import { AgentErrors, isBlocksError } from 'aws-cdk-blocks';
 - The constructor of an `inferenceOnly` agent with `sessionScope: 'shared'` throws when a tool sets `needsApproval` or `interrupt`.
 - `stream()` and `resume()` throw when the agent declares a `toolContextSchema` and `options.context` is missing or doesn't match it.
 - The turn fails when an `openai-api` model whose endpoint passed the health check has no `modelId`, or has neither an `apiKey` nor `OPENAI_API_KEY` (a [Bedrock Mantle](./MODELS.md#bedrock-via-mantle) endpoint needs neither).
-- The turn fails when `guardrail` is set on a model that passed the health check and whose provider is not `bedrock`.
+- The turn fails when `guardrail` or `additionalRequestFields` is set on a model that passed the health check and whose provider is not `bedrock`.
 - The turn fails when a tool sets `needsApproval` or `trustable` together with `interrupt`.
 - The turn fails when a `cannedResponses` dictionary is invalid.
 
@@ -226,10 +226,11 @@ The backend under [Client API](#client-api--createchat-recommended) applies thes
 | `modelId` | `string` | Model ID. Required for bedrock and openai-api. |
 | `endpoint` | `string` | API endpoint. For openai-api (defaults to api.openai.com). |
 | `apiKey` | `string \| () => Promise<string>` | API key for openai-api. Accepts a string or async resolver. Falls back to `OPENAI_API_KEY` env var. For a Mantle endpoint, see [Bedrock via Mantle](./MODELS.md#bedrock-via-mantle). |
-| `inferenceConfig` | `{ temperature?, topP?, maxTokens?, stopSequences? }` | Optional inference parameters. |
+| `inferenceConfig` | `{ temperature?, topP?, maxTokens?, stopSequences? }` | Optional inference parameters. On models that think by default, thinking tokens count toward `maxTokens`. See [Thinking and effort](./MODELS.md#thinking-and-effort). |
 | `cacheConfig` | `false \| { strategy: 'auto' \| 'anthropic' }` | [Bedrock prompt caching](./MODELS.md#prompt-caching). On by default (`auto`); `false` sends no cache points. Ignored by other providers. |
 | `cannedResponses` | `Record<string, string> \| string` | Canned-provider response dictionary, or path to a JSON dictionary. Ignored by real model providers. |
 | `guardrail` | `{ identifier, version, trace? }` | Bedrock only. Attach an existing Amazon Bedrock guardrail to every model call. See [Bedrock Guardrails](./MODELS.md#bedrock-guardrails). |
+| `additionalRequestFields` | `{ [key: string]: JSONValue }` | Bedrock only. Model-specific request fields, forwarded unchanged as the Converse `additionalModelRequestFields`, for example thinking and effort. See [Thinking and effort](./MODELS.md#thinking-and-effort). |
 
 Set `model.local` to use a model in local development instead of the canned provider:
 
