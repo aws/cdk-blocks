@@ -1392,30 +1392,36 @@ void describe('nitroAdapter — which paths a prerender rule sends to S3', () =>
     });
   }
 
-  void it("a rule on '/' keeps every public file on S3", async () => {
+  for (const [name, routeRules] of [
+    ["with a rule on '/'", { '/': { prerender: true } }],
+    ["without a rule on '/'", {}],
+  ] as const) {
+    void it(`serves top-level public files from S3 under the URL a browser sends (${name})`, async () => {
+      const urls = {
+        'google123.html': '/google123.html',
+        'my page.html': '/my%20page.html',
+        'über.txt': '/%C3%BCber.txt',
+        '100% #1.txt': '/100%25%20%231.txt',
+        'a^b.txt': '/a%5Eb.txt',
+        'my file.txt': '/my%20file.txt',
+        'my%20file.txt': '/my%2520file.txt',
+        'Q&A (1)+.pdf': '/Q&A%20(1)+.pdf',
+        'a"<b>`{c}?.txt': '/a%22%3Cb%3E%60%7Bc%7D%3F.txt',
+      };
+      const manifest = build(routeRules, Object.fromEntries(Object.keys(urls).map((file) => [file, 'x'])));
+      for (const url of Object.values(urls)) {
+        assert.strictEqual(await originFor(manifest, url), ORIGIN_ID.s3, url);
+      }
+      assert.strictEqual(await originFor(manifest, '/api/x'), ORIGIN_ID.server);
+    });
+  }
+
+  void it("a rule on '/' keeps folders and pages with encoded names on S3", async () => {
     const manifest = build(
-      { '/': { prerender: true } },
-      {
-        'index.html': '<html></html>',
-        'google123.html': 'google-site-verification',
-        'my page.html': '<html></html>',
-        'My Resume.pdf': 'pdf',
-        '100% #1.txt': 'txt',
-        'a^b.txt': 'txt',
-        'über/index.html': '<html></html>',
-        'über/_payload.json': '{}',
-      },
+      { '/': { prerender: true }, '/release%20notes': { prerender: true } },
+      { 'index.html': '<html></html>', 'über/index.html': '<html></html>', 'über/_payload.json': '{}' },
     );
-    for (const url of [
-      '/index.html',
-      '/google123.html',
-      '/my%20page.html',
-      '/My%20Resume.pdf',
-      '/100%25%20%231.txt',
-      '/a%5Eb.txt',
-      '/%C3%BCber',
-      '/%C3%BCber/_payload.json',
-    ]) {
+    for (const url of ['/index.html', '/%C3%BCber', '/%C3%BCber/_payload.json', '/release%20notes']) {
       assert.strictEqual(await originFor(manifest, url), ORIGIN_ID.s3, url);
     }
   });

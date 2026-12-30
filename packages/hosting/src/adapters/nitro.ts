@@ -1615,12 +1615,13 @@ const buildRoutes = (
   const routes: RouteBehavior[] = [];
   const seenPatterns = new Set<string>();
 
-  // Doors match the path as sent, so a name a browser percent-encodes needs an
-  // encoded pattern. Only a prerendered `/` gets one: without that rule, the
-  // folder row would take server pages under the folder that the server answers.
+  // CloudFront matches the path as sent, so a name a browser percent-encodes
+  // needs an encoded pattern. An ALB, an HTTP API and a REST API reject `%` in a
+  // pattern. Folders, pages and rules are encoded only next to a prerendered `/`:
+  // without it, a folder's row would take server pages under the folder.
   const encodeNames = routeRules['/']?.prerender === true;
-  const addRoute = (route: RouteBehavior): void => {
-    const pattern = encodeNames
+  const addRoute = (route: RouteBehavior, encode = encodeNames): void => {
+    const pattern = encode
       ? route.pattern.replace(/[^\x21-\x7e]+|["#<>?^`{}]|%(?![\da-f]{2})/gi, encodeURIComponent)
       : route.pattern;
     if (seenPatterns.has(pattern)) return;
@@ -1683,10 +1684,12 @@ const buildRoutes = (
         addIsrFolderAssets(path.join(publicDir, entry.name), `/${entry.name}`, addRoute);
         continue;
       }
-      const pattern = entry.isDirectory()
-        ? `/${entry.name}/*`
-        : `/${entry.name}`;
-      addRoute({ pattern, target: 'static' });
+      if (entry.isDirectory()) {
+        addRoute({ pattern: `/${entry.name}/*`, target: 'static' });
+      } else {
+        // A `%` in a file name is literal; in a rule pattern it can start an escape.
+        addRoute({ pattern: `/${entry.name.replaceAll('%', '%25')}`, target: 'static' }, true);
+      }
     }
 
     // Walk for prerendered HTML pages and emit BOTH the bare route and its
