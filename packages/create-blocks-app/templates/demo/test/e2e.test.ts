@@ -294,7 +294,13 @@ test('AppSetting - set and get a flag', async () => {
   const setResult = await api.setFlag('on');
   assert.strictEqual(setResult.success, true);
 
-  const value = await api.getFlag();
+  // On AWS, a read right after the write may return the old value.
+  const deadline = Date.now() + 15_000;
+  let value = await api.getFlag();
+  while (value !== 'on' && Date.now() < deadline) {
+    await sleep(200);
+    value = await api.getFlag();
+  }
   assert.strictEqual(value, 'on');
 });
 
