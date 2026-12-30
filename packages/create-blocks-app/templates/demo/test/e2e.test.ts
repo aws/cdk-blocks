@@ -291,17 +291,24 @@ test('FileBucket - an unsupported content type is declined', async () => {
 // A runtime config value backed by SSM Parameter Store (local file in dev).
 test('AppSetting - set and get a flag', async () => {
   await signUp(`flag-${uniqueSuffix()}`);
-  const setResult = await api.setFlag('on');
-  assert.strictEqual(setResult.success, true);
+  const original = await api.getFlag();
+  // Unique, so a value left by an earlier run can't pass for this write.
+  const flag = `on-${uniqueSuffix()}`;
+  try {
+    const setResult = await api.setFlag(flag);
+    assert.strictEqual(setResult.success, true);
 
-  // On AWS, a read right after the write may return the old value.
-  const deadline = Date.now() + 15_000;
-  let value = await api.getFlag();
-  while (value !== 'on' && Date.now() < deadline) {
-    await sleep(200);
-    value = await api.getFlag();
+    // On AWS, a read right after the write may return the old value.
+    const deadline = Date.now() + 15_000;
+    let value = await api.getFlag();
+    while (value !== flag && Date.now() < deadline) {
+      await sleep(200);
+      value = await api.getFlag();
+    }
+    assert.strictEqual(value, flag);
+  } finally {
+    await api.setFlag(original);
   }
-  assert.strictEqual(value, 'on');
 });
 
 // ─── Secret ─────────────────────────────────────────────────────────────────
