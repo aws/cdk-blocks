@@ -932,8 +932,8 @@ void describe('astroAdapter — the @astrojs/node release for an app without an 
   /** What `npm view` prints; an `Error` makes it fail. */
   let registryAnswer: string | Error;
   let failingCommand: string | undefined;
-  /** The `@astrojs/node` version an install command puts in node_modules. */
-  let installedByCommand: string | undefined;
+  /** The package versions an install command puts in node_modules. */
+  let installedByCommand: Record<string, string>;
   let lookups: { command: string[]; options: Parameters<typeof spawn.output>[2] }[];
 
   const installPackage = (name: string, manifest: Record<string, unknown>): void => {
@@ -977,7 +977,7 @@ void describe('astroAdapter — the @astrojs/node release for an app without an 
     commands = [];
     stderr = '';
     failingCommand = undefined;
-    installedByCommand = undefined;
+    installedByCommand = {};
     lookups = [];
     registryAnswer = JSON.stringify(
       Object.entries(PUBLISHED).map(([version, range]) => ({ version, 'peerDependencies.astro': range })),
@@ -995,7 +995,7 @@ void describe('astroAdapter — the @astrojs/node release for an app without an 
       commands.push([bin, ...args]);
       if (args[0] === failingCommand) throw new Error('Command failed (exit code 1)');
       if (!args.includes('--config')) {
-        if (installedByCommand) installPackage('@astrojs/node', { version: installedByCommand });
+        for (const [name, version] of Object.entries(installedByCommand)) installPackage(name, { version });
         return;
       }
       fs.writeFileSync(path.join(tmp, '.hosting', 'astro', 'bundled'), '');
@@ -1046,21 +1046,24 @@ void describe('astroAdapter — the @astrojs/node release for an app without an 
 
   it('stops with the Astro update when npm refuses the newest 9.x on an older Astro 5', () => {
     failingCommand = 'install';
-    const error = errorFor('5.14.0');
-    assert.strictEqual(error.code, 'AstroBridgeInstallError');
-    assert.ok(error.resolution.includes('astro@^5.17.3 @astrojs/node@^9.5.4`'), error.resolution);
-    assert.deepStrictEqual(commands, [npmInstall('@astrojs/node@^9')]);
-
-    assert.doesNotMatch(errorFor('5.18.2').resolution, /astro@\^/);
+    for (const astro of ['5.14.0', '5.17.2']) {
+      const error = errorFor(astro);
+      assert.strictEqual(error.code, 'AstroBridgeInstallError');
+      assert.ok(error.resolution.includes('astro@^5.17.3 @astrojs/node@^9.5.4`'), error.resolution);
+      assert.deepStrictEqual(commands, [npmInstall('@astrojs/node@^9')]);
+    }
+    assert.doesNotMatch(errorFor('5.17.3').resolution, /astro@\^/);
   });
 
   for (const [astro, node, warning] of [
     ['6.4.8', '10.1.4', /advisories cover @astrojs\/node 10\.1\.4.*`npm install .*astro@latest @astrojs\/node@latest`/],
+    ['7.4.14', '11.1.11', /advisories cover @astrojs\/node 11\.1\.11/],
+    ['7.4.14', '11.1.12', /11\.1\.12 is not the newest release/],
     ['7.4.14', '11.1.15', /11\.1\.15 is not the newest release.*`npm install .*astro@\^7\.5\.0 @astrojs\/node@\^11\.2\.0`/],
     ['7.5.4', '11.2.3', undefined],
   ] as const) {
     it(`${warning ? 'warns' : 'does not warn'} after it installs @astrojs/node ${node} for Astro ${astro}`, () => {
-      installedByCommand = node;
+      installedByCommand = { '@astrojs/node': node };
       installsFor(astro);
       if (warning) assert.match(stderr, warning);
       else assert.doesNotMatch(stderr, /⚠️/);
@@ -1145,6 +1148,13 @@ void describe('astroAdapter — the @astrojs/node release for an app without an 
       });
     }
   }
+
+  it('fails when the install also updates Astro to a version the installed release cannot start on', () => {
+    installedByCommand = { '@astrojs/node': '10.0.6', astro: '6.4.8' };
+    const error = errorFor('6.2.2');
+    assert.strictEqual(error.code, 'AstroNodeVersionError');
+    assert.match(error.message, /Astro 6\.4\.8 is installed/);
+  });
 
   it('builds with the @astrojs/node 11.1.2 an Astro 7.0.0 app already has', () => {
     installPackage('@astrojs/node', { version: '11.1.2', peerDependencies: { astro: '^7.0.0' } });

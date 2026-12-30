@@ -284,7 +284,8 @@ export const astroAdapter = (options: AstroAdapterOptions): DeployManifest => {
   } else {
     ensureSsrBuildOutput(clientDir, serverDir, serverEntry, output);
     if (!skipBuild && (userNodeAdapter || config.adapter === undefined)) {
-      assertAstroNodeStarts(projectDir, astroVersion);
+      // Read again: installing @astrojs/node can also update Astro.
+      assertAstroNodeStarts(projectDir, assertAstroVersion(projectDir));
     }
     if (userNodeAdapter && (builtNodeMode ?? readAstroNodeEntryMode(serverEntry)) === 'middleware') {
       throw nodeMiddlewareModeError();
