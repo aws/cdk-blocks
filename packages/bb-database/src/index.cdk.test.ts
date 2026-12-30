@@ -324,9 +324,11 @@ describe('Database (CDK)', () => {
 	test('orders the migrations on an aws-cdk-lib that has no addResourceDependency', () => {
 		const prototype: Partial<cdk.CfnResource> = cdk.CfnResource.prototype;
 		const { addDependency, addResourceDependency } = prototype;
-		// Before 2.262.0 this method was called `addDependency`.
-		prototype.addDependency = addResourceDependency;
-		delete prototype.addResourceDependency;
+		// Before 2.262.0 this method was called `addDependency`, and there is nothing to swap.
+		if (addResourceDependency) {
+			prototype.addDependency = addResourceDependency;
+			delete prototype.addResourceDependency;
+		}
 		try {
 			const { stack, parent } = setup();
 			const shared = new DatabaseCluster(parent, 'shared', { type: 'dsql' });
@@ -348,7 +350,7 @@ describe('Database (CDK)', () => {
 			const app = functions.find(([id]) => id.startsWith('StubHandler'));
 			assert.ok(app?.[1].DependsOn?.includes(second.id), 'the app function waits for the last migration');
 		} finally {
-			Object.assign(prototype, { addDependency, addResourceDependency });
+			if (addResourceDependency) Object.assign(prototype, { addDependency, addResourceDependency });
 		}
 	});
 
