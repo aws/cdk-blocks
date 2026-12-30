@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import * as cdk from 'aws-cdk-lib';
-import { Hosting, BlocksStack, BlocksPresets, secret, config, registerConfig } from 'aws-cdk-blocks/cdk';
+import { Hosting, BlocksStack, BlocksPresets, registerConfig } from 'aws-cdk-blocks/cdk';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
+import { demoConfig, demoSecret } from '../src/values.js';
 import { getSandboxId } from './scripts/sandbox-id.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -53,8 +54,8 @@ new Hosting(blocksStack, 'Hosting', {
   // are written out of band by the CLI (see test/e2e.test.ts) and read at runtime
   // via getSecret/getConfig in /api/probe/secret.
   environment: {
-    DEMO_SECRET: secret('DEMO_SECRET'),
-    DEMO_CONFIG: config('DEMO_CONFIG'),
+    DEMO_SECRET: demoSecret,
+    DEMO_CONFIG: demoConfig,
   },
 });
 

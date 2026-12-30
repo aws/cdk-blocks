@@ -11,6 +11,7 @@
 import { createHash } from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { getConfig, getSecret } from '@aws-cdk-blocks/hosting';
+import { demoSecret } from '@/values';
 
 export const dynamic = 'force-dynamic';
 
@@ -20,7 +21,8 @@ function fingerprint(value: string) {
 
 export async function GET() {
   try {
-    const [secretValue, configValue] = await Promise.all([getSecret('DEMO_SECRET'), getConfig('DEMO_CONFIG')]);
+    // One read by marker and one by key, so the deployed test covers both.
+    const [secretValue, configValue] = await Promise.all([getSecret(demoSecret), getConfig('DEMO_CONFIG')]);
     return NextResponse.json({
       ok: true,
       runtime: 'nodejs',
