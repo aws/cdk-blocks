@@ -113,10 +113,8 @@ export interface ManagedValueOptions {
     readonly schema?: StandardSchemaV1<unknown>;
 }
 
-// Warning: (ae-forgotten-export) The symbol "SchemaOutput" needs to be exported by the entry point index.d.ts
-//
 // @public
-export type ManagedValueOutput<O extends ManagedValueOptions | undefined> = O extends ManagedValueOptions ? 'schema' extends keyof O ? SchemaOutput<O['schema']> : unknown : string;
+export type ManagedValueOutput<O extends ManagedValueOptions | undefined> = O extends ManagedValueOptions ? 'schema' extends keyof O ? O['schema'] extends infer S ? S extends StandardSchemaV1<unknown, infer T> ? T : string : never : unknown : string;
 
 // @public
 export function managedValueReplacer(_key: string, value: unknown): unknown;
