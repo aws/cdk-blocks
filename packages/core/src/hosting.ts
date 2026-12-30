@@ -1871,15 +1871,11 @@ export class Hosting extends Construct {
         configDeployment.node.addDependency(dep);
       }
 
-      // The CloudFront door's cutover waits for this upload, and through it for
-      // the distribution and the server its origins reference. Set on the upload
-      // resource only: the construct also holds an AWS CLI layer, which the
-      // upload handler can need and which must not wait for the distribution.
-      if (isCloudFrontDoor && publicDistribution) {
-        configDeployment.node.findChild('CustomResource').node.addDependency(publicDistribution);
+      if (isCloudFrontDoor) {
         // This upload does not use these actions. The rollback of an upgrade reruns
         // the previous version's upload, which needs them: without them the stack
-        // can end in UPDATE_ROLLBACK_FAILED.
+        // can end in UPDATE_ROLLBACK_FAILED. Remove them once upgrades from versions
+        // whose config upload invalidates CloudFront are no longer supported.
         configDeployment.handlerRole.addToPrincipalPolicy(
           new cdk.aws_iam.PolicyStatement({
             actions: ['cloudfront:GetInvalidation', 'cloudfront:CreateInvalidation'],

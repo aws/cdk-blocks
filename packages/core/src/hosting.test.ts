@@ -2822,7 +2822,7 @@ describe('Hosting', () => {
       ['SPA', createSpaBuildOutput, () => ({})],
       ['SSR', createNextjsBuildOutput, () => ({ framework: 'nextjs' as const, customAdapter: createNextjsFixtureAdapter(tmpDir) })],
     ] as const) {
-      it(`uploads config.json under the new build's key without a CloudFront invalidation, after the distribution (${label})`, () => {
+      it(`uploads config.json under the new build's key without a CloudFront invalidation, and switches to it after the distribution (${label})`, () => {
         createBuild(tmpDir);
         const stack = new Stack(new App(), 'ConfigUploadStack');
         new Hosting(stack, 'Hosting', { root: tmpDir, api: MOCK_API, ...props() });
@@ -2843,13 +2843,16 @@ describe('Hosting', () => {
         const [distributionId] = Object.keys(t.findResources('AWS::CloudFront::Distribution'));
         const assetUploads = Object.keys(uploads).filter((id) => id.includes('AssetDeployment'));
         assert.ok(assetUploads.length > 0);
-        for (const id of [distributionId, ...assetUploads]) {
+        for (const id of assetUploads) {
           assert.ok(config.DependsOn.includes(id), `the config upload waits for ${id}`);
         }
+        assert.ok(!config.DependsOn.includes(distributionId), 'the config upload runs while the distribution is created');
         const [cutoverId, cutover] = Object.entries(t.findResources('AWS::CloudFormation::CustomResource')).find(([id]) =>
           id.includes('RouteStoreKeys'),
         ) ?? [];
-        assert.ok(cutover?.DependsOn.includes(configId), `${cutoverId} waits for the config upload`);
+        for (const id of [distributionId, configId]) {
+          assert.ok(cutover?.DependsOn.includes(id), `${cutoverId} waits for ${id}`);
+        }
 
         // The role a rollback to an invalidating upload needs.
         t.hasResourceProperties('AWS::IAM::Policy', {
@@ -2860,11 +2863,6 @@ describe('Hosting', () => {
             ]),
           },
         });
-
-        // The layer is published while the distribution is still being created.
-        for (const [id, layer] of Object.entries(t.findResources('AWS::Lambda::LayerVersion'))) {
-          assert.ok(!layer.DependsOn?.includes(distributionId), `${id} must not wait for the distribution`);
-        }
       });
     }
   });

@@ -1622,6 +1622,12 @@ export class CdnConstruct extends Construct {
       }),
     );
 
+    // The cutover sends requests to the new build's origins, so it waits for the
+    // distribution and, here and below, for each grant that lets it reach an
+    // origin: before its grant, an origin answers CloudFront with 403.
+    kvKeys.resource.node.addDependency(this.distribution);
+    if (bucket.policy) kvKeys.resource.node.addDependency(bucket.policy);
+
     // ---- OAC: Lambda Function URL permissions ----
     if (hasCompute) {
       // Remove CDK auto-generated CfnPermission resources for Function URL origins.
@@ -1648,7 +1654,7 @@ export class CdnConstruct extends Construct {
       }
 
       for (const { name, fn } of computeFnsWithUrls) {
-        new CfnPermission(this, `LambdaUrlPermission-${name}`, {
+        const urlPermission = new CfnPermission(this, `LambdaUrlPermission-${name}`, {
           action: 'lambda:InvokeFunctionUrl',
           principal: 'cloudfront.amazonaws.com',
           functionName: fn.functionArn,
@@ -1656,19 +1662,23 @@ export class CdnConstruct extends Construct {
           sourceArn: `arn:aws:cloudfront::${account}:distribution/${this.distribution.distributionId}`,
         });
 
-        fn.addPermission(`CloudFrontOACInvoke-${name}`, {
+        const invokeGrantId = `CloudFrontOACInvoke-${name}`;
+        fn.addPermission(invokeGrantId, {
           principal: new iam.ServicePrincipal('cloudfront.amazonaws.com'),
           action: 'lambda:InvokeFunction',
           sourceArn: `arn:aws:cloudfront::${account}:distribution/${this.distribution.distributionId}`,
         });
+        kvKeys.resource.node.addDependency(urlPermission);
+        // An imported function gets no permission resource.
+        const invokeGrant = fn.permissionsNode.tryFindChild(invokeGrantId);
+        if (invokeGrant) kvKeys.resource.node.addDependency(invokeGrant);
       }
     }
 
     // ---- Web Function invoke grant ----
     // The endpoint is IamAuth: only principals its resource policy allows can
     // invoke it. Grant exactly this distribution (aws:SourceArn), which signs
-    // origin requests with the function's OAC. The cutover waits for the grant:
-    // before it, the endpoint answers the router's requests with 403.
+    // origin requests with the function's OAC.
     if (ssrWebFunction) {
       ssrWebFunction.allowCloudFrontInvoke(this.distribution.distributionId);
       kvKeys.resource.node.addDependency(ssrWebFunction.node.findChild('ResourcePolicy'));
