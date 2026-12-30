@@ -44,6 +44,11 @@ interface RunPlanOptions {
 	 * invocation's own timeout, which names nothing.
 	 */
 	boundToInvocation?: boolean;
+	/**
+	 * Epoch milliseconds. Until then the runner waits for a running DSQL job and goes on with the plan when the job
+	 * ends; after it, or without it, a running job ends the run with `waitingOn`.
+	 */
+	waitForJobsUntil?: number;
 }
 
 // PostgreSQL 17 reports a cancelled transaction (`transaction_timeout`) with this SQLSTATE.
@@ -406,11 +411,34 @@ async function resumedAsyncDdl(run: FileRun, target: ResolvedTarget): Promise<Re
 	return { kind: 'reissue' };
 }
 
+async function jobEndsBefore(engine: DatabaseEngine, jobId: string, deadline: number): Promise<boolean> {
+	while (Date.now() < deadline) {
+		await new Promise((resolve) => setTimeout(resolve, 1000));
+		if ((await jobStatus(engine, jobId)).status !== 'running') return true;
+	}
+	return false;
+}
+
 export async function runMigrationPlan(
 	engine: DatabaseEngine,
 	plan: MigrationPlan,
 	options: RunPlanOptions,
 ): Promise<RunPlanResult> {
+	const applied: string[] = [];
+	for (;;) {
+		const { jobEnded, ...result } = await runUntilJob(engine, plan, options);
+		applied.push(...result.applied);
+		// Another invocation can run the same plan during the wait, so the plan goes on from the rows as they are now.
+		if (!jobEnded) return { ...result, applied };
+	}
+}
+
+/** Runs the plan from its recorded state to its end or to a running job. `jobEnded`: the job ended during the wait. */
+async function runUntilJob(
+	engine: DatabaseEngine,
+	plan: MigrationPlan,
+	options: RunPlanOptions,
+): Promise<RunPlanResult & { jobEnded?: boolean }> {
 	const log = options.log ?? ((m: string) => console.log(m));
 	const ledger = ledgerTables(options.schemaName);
 	await ensureMigrationTables(engine, options.schemaName);
@@ -514,7 +542,8 @@ export async function runMigrationPlan(
 				const status = await jobStatus(engine, jobId);
 				if (status.status === 'running') {
 					log(`[bb-database] ${file.file}: waiting for DSQL job ${jobId}`);
-					return { applied: results, waitingOn: { file: file.file, step: i, jobId } };
+					const jobEnded = await jobEndsBefore(engine, jobId, options.waitForJobsUntil ?? 0);
+					return { applied: results, waitingOn: { file: file.file, step: i, jobId }, jobEnded };
 				}
 				const target = step.target && inSchema(step.target, options.schemaName);
 				const outcome = status.status === 'missing' ? await purgedJobOutcome(engine, target, jobId) : status;
