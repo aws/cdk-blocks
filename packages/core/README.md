@@ -263,6 +263,7 @@ When the URL is wrong or missing:
 - Over HTTP the config is at the dotted path `/.blocks-sandbox/config.json`. `/config.json` is not a route, locally or deployed, so a `404` there says nothing about your config.
 - `{"_placeholder":true}` is the expected body in the frontend build output (`dist/.blocks-sandbox/config.json`) and on the origin between synth and deploy: the deploy uploads the resolved config over it. A deployed origin that keeps serving it after a successful deploy is a bug: the config upload or the CloudFront invalidation did not land.
 - A missing config makes the client throw `Blocks API URL not configured` (or `... is not configured (source: ...)`).
+- When `/.blocks-sandbox/config.json` does not answer, a call asks for it a second time after 5 seconds and keeps the first request open. After 65 seconds without an answer it throws `Blocks API URL not loaded`; the next call asks again.
 - Under `apiFrontDoor: 'cloudfront'`, `config.production.json` holds the CloudFront domain + `/cdk-blocks/api`, not the `execute-api` URL.
 - `npm run docs troubleshooting` has the commands that print each target's config.
 
@@ -863,7 +864,7 @@ With the sandbox preset, the localhost pattern from `defaults.allowedOrigins` is
 
 ### Local development (`npm run dev`)
 
-The dev server automatically allows `localhost` / `127.0.0.1` origins. No configuration needed.
+The dev server automatically allows `localhost` / `127.0.0.1` origins. No configuration needed. Like the deployed API, it sends no `Access-Control-Allow-*` headers on a request without an `Origin` header (a same-origin `GET`, `curl`, a server-side call), only `Vary: Origin`; a preflight always lists the allowed methods and headers.
 
 ### Sandbox deployments
 

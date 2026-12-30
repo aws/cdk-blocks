@@ -61,6 +61,7 @@ import type { DeployManifest } from '../manifest/types.js';
 import { ERROR_PAGE_KEY, NOT_FOUND_PAGE_KEY } from '../defaults.js';
 import { DEFAULT_NOT_FOUND_PAGE_HTML, needsDefaultNotFoundPage } from './default_not_found.js';
 import { customErrorResponses, withServerErrorsNotCached } from './error_responses.js';
+import { REST_API_ORIGIN_KEEPALIVE } from './origin_keepalive.js';
 import { assertCacheGuardIgnoredCookies } from './ssr_cache_guard.js';
 import type { SkewProtectionConfig } from './skew_protection.js';
 import { SKEW_COOKIE_NAMES } from './skew_cookie.js';
@@ -641,6 +642,9 @@ export class CdnConstruct extends Construct {
       // every path.
       const integration = new LambdaIntegration(ssrFn, {
         proxy: true,
+        // One invoke permission for this API, not two per method: the two routes
+        // below already cover every method and path.
+        scopePermissionToMethod: false,
         ...(props.serverStreaming !== false ? { responseTransferMode: ResponseTransferMode.STREAM } : {}),
       });
       // Wire root + {proxy+} manually. CDK's addProxy({ anyMethod: true })
@@ -657,6 +661,7 @@ export class CdnConstruct extends Construct {
         new HttpOrigin(apiHostname, {
           originPath: `/${restApi.deploymentStage.stageName}`,
           customHeaders: verifyHeaders(ssrVerify),
+          keepaliveTimeout: REST_API_ORIGIN_KEEPALIVE,
         }),
       );
     }
@@ -711,7 +716,7 @@ export class CdnConstruct extends Construct {
         rotation,
       ).value;
       const ipxApi = createOriginRestApi('ImageRestApi', ipxVerify);
-      const ipxIntegration = new LambdaIntegration(ipxFn, { proxy: true });
+      const ipxIntegration = new LambdaIntegration(ipxFn, { proxy: true, scopePermissionToMethod: false });
       // e.g. baseURL '/_ipx' → resource path segments ['_ipx'] + '{proxy+}'.
       const segments = ipxBaseUrl.split('/').filter(Boolean);
       const addIpxRoutes = (api: RestApi): void => {
@@ -738,6 +743,7 @@ export class CdnConstruct extends Construct {
         new HttpOrigin(Fn.select(2, Fn.split('/', ipxApi.url)), {
           originPath: `/${ipxApi.deploymentStage.stageName}`,
           customHeaders: verifyHeaders(ipxVerify),
+          keepaliveTimeout: REST_API_ORIGIN_KEEPALIVE,
         }),
       );
     }
@@ -1747,13 +1753,22 @@ export class CdnConstruct extends Construct {
             `invalidation-${buildId}`,
           ),
         },
-        // createInvalidation is not resource-scopable in IAM; the action must
-        // be granted on `*` (the distribution ARN is not a valid resource for
-        // this action). Scope the policy to the single action.
+        // Scoped to the single action on this distribution: the grant lands on
+        // the stack's shared custom-resource role, which must not invalidate
+        // every distribution. CreateInvalidation requires the `distribution`
+        // resource type (arn:${Partition}:cloudfront::${Account}:distribution/${Id}),
+        // so the distribution ARN is a valid resource for it.
         policy: AwsCustomResourcePolicy.fromStatements([
           new iam.PolicyStatement({
             actions: ['cloudfront:CreateInvalidation'],
-            resources: ['*'],
+            resources: [
+              Stack.of(this).formatArn({
+                service: 'cloudfront',
+                region: '',
+                resource: 'distribution',
+                resourceName: this.distribution.distributionId,
+              }),
+            ],
           }),
         ]),
         // CloudFront.createInvalidation is a stable API bundled in the Lambda

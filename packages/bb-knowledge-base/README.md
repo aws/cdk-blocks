@@ -127,7 +127,11 @@ With `'relative'`, the bucket is dropped, and for an `s3://bucket/prefix/` sourc
 
 ### Sync
 
-`cdk deploy` starts Bedrock ingestion and does not wait for it. Until the first ingestion job completes, `retrieve()` returns an empty array, even for queries that match later. Gate on `isSynced()` or `waitUntilSynced()`:
+`cdk deploy` starts Bedrock ingestion and does not wait for it. Until the first ingestion job completes, `retrieve()` returns an empty array, even for queries that match later.
+
+For a local folder source, a deploy that adds, edits or deletes a document starts a new ingestion job, and a deploy with unchanged documents starts none. Bedrock runs one ingestion job per data source at a time, so if the previous job is still running, the deploy waits for it at the `StartIngestion` resource, then starts the new job. It waits up to 45 minutes; after that **the deploy succeeds without ingesting the new documents**, and deploying the same documents again doesn't start a job either. The knowledge base's `IngestionStatus` stack output, which `cdk deploy` prints, tells you: it reads `STARTED: …`, or `NOT_STARTED: …` with the `aws bedrock-agent start-ingestion-job` command to run once no job is running. It describes the last deploy that created or updated `StartIngestion`, so running the command yourself doesn't change it. A rollback waits the same way, so it can't collide with the running job either. The deploy never waits for the job it starts. For an `s3://` source the deploy can't see your objects, so it starts a job only when the knowledge base or data source is created or replaced; after you change the objects, start a sync yourself (for example `aws bedrock-agent start-ingestion-job`).
+
+Gate on `isSynced()` or `waitUntilSynced()`:
 
 ```typescript
 // Block until the KB is synced with your latest data (e.g. right after deploy), then query
@@ -171,7 +175,7 @@ import { isBlocksError, KnowledgeBaseErrors } from 'aws-cdk-blocks';
 
 | Constant | `error.name` | Thrown when |
 |---|---|---|
-| `KnowledgeBaseErrors.RetrievalFailed` | `RetrievalFailedException` | Bedrock retrieval call failed |
+| `KnowledgeBaseErrors.RetrievalFailed` | `RetrievalFailedException` | Bedrock retrieval call failed, for example because Bedrock still throttled the fourth attempt |
 | `KnowledgeBaseErrors.NotReady` | `KnowledgeBaseNotReadyException` | KB not deployed or env vars missing |
 | `KnowledgeBaseErrors.IngestionFailed` | `IngestionFailedException` | The most recent ingestion job failed. Thrown by `isSynced()` and `waitUntilSynced()` |
 | `KnowledgeBaseErrors.Timeout` | `KnowledgeBaseTimeoutException` | `waitUntilSynced()` exceeded its timeout before ingestion completed |
@@ -215,7 +219,9 @@ To set your own keys, put a [Bedrock metadata file](https://docs.aws.amazon.com/
 
 Locally, only string attributes are read: a number, boolean, or list attribute is missing from `metadata`, and a filter on it matches nothing.
 
-A document that has no value for a filtered key never matches. To search everything, omit `filter`. Any other value must narrow the search, so `retrieve()` throws `ValidationError` before searching, locally and on AWS, when `filter` is `null` or `{}`, when a key has no condition object, when a condition uses an operator other than `equals`, or when `equals` is missing, not a string, or empty.
+A document that has no value for a filtered key never matches. To search everything, omit `filter`. Any other value must narrow the search, so `retrieve()` throws `ValidationError` before searching, locally and on AWS, when `filter` is `null` or `{}`, when a key has no condition object, when a condition uses an operator other than `equals`, when `equals` is missing, not a string, or empty, or when a key is longer than 100 characters (Bedrock's limit for a filter key).
+
+The query itself must have a non-whitespace character and at most 20,000 characters, Bedrock's limit for the query text; `retrieve()` throws `ValidationError` otherwise, locally and on AWS. The check counts by Unicode code point, so it never rejects a query Bedrock accepts. When the query comes from user input (a pasted document, for example), shorten it before calling `retrieve()`.
 
 ## Use as an Agent tool
 
@@ -299,7 +305,8 @@ In local dev mode, KnowledgeBase reads documents from the source folder, splits 
 - Scoring uses TF-IDF (keyword-based) rather than real embeddings. Scores are relative within the mock and won't match production Bedrock scores exactly.
 - The TF-IDF tokenizer is Unicode-aware: accents are normalized (so `resume` matches `résumé`) and CJK text is matched via character bigrams.
 - Chunking is approximated locally: `'fixed'` uses word-count windows of `chunkSize` words that overlap by `chunkSize × chunkOverlap / 100` words, `'none'` keeps each document whole, and `'semantic'` (and `'hierarchical'`) split on paragraph boundaries.
-- `maxResults` and metadata filtering (`equals`, AND) behave as on AWS, including the `ValidationError` for a malformed filter, except for an unknown filter key: Bedrock can reject it with `InvalidFilterException`; the mock matches nothing and returns `[]`.
+- `maxResults` and metadata filtering (`equals`, AND) behave as on AWS, including the `ValidationError` for a malformed filter or a filter key over 100 characters, except for an unknown filter key: Bedrock can reject it with `InvalidFilterException`; the mock matches nothing and returns `[]`.
+- A query over 20,000 characters throws `ValidationError`, as on AWS.
 - `source` must be a relative path inside the project directory — absolute paths and paths that escape the project (via `..`) are rejected with `InvalidSourceConfigException`.
 
 Wipe cached data with `rm -rf .cdk-blocks/local/data .bb-data`.
