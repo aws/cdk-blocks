@@ -41,8 +41,12 @@ export type ValueKind = 'secret' | 'config';
 /** Unique brand. `Symbol.for` so it survives across module/realm copies. */
 export const MANAGED_BRAND: unique symbol = Symbol.for('@aws-cdk-blocks/hosting.ManagedValue');
 
-/** Marker returned by {@link secret} — a sensitive value in AWS Secrets Manager. */
-export interface SecretValue {
+/**
+ * Marker returned by {@link secret} — a sensitive value in AWS Secrets Manager.
+ *
+ * `T` is what `getSecret(marker)` returns: the schema's output type, or `string` without a schema.
+ */
+export interface SecretValue<T = unknown> {
 	readonly [MANAGED_BRAND]: true;
 	/** The logical name; the key you set with `secret set <key>` and read with `getSecret('<key>')`. */
 	readonly key: string;
@@ -53,12 +57,17 @@ export interface SecretValue {
 	 * `getSecret('<key>')` **returns the schema's output type** (typegen inlines it)
 	 * and the runtime **JSON-parses** the stored value. Carried for synth wiring
 	 * (the parse flag) and typegen type inference; never serialized to the template.
+	 * `getSecret(marker)` infers the type from the marker and also validates the value.
 	 */
-	readonly schema?: StandardSchemaV1<unknown>;
+	readonly schema?: StandardSchemaV1<unknown, T>;
 }
 
-/** Marker returned by {@link config} — a non-sensitive value in SSM Parameter Store. */
-export interface ConfigValue {
+/**
+ * Marker returned by {@link config} — a non-sensitive value in SSM Parameter Store.
+ *
+ * `T` is what `getConfig(marker)` returns: the schema's output type, or `string` without a schema.
+ */
+export interface ConfigValue<T = unknown> {
 	readonly [MANAGED_BRAND]: true;
 	/** The logical name; the key you set with `config set <key>` and read with `getConfig('<key>')`. */
 	readonly key: string;
@@ -69,19 +78,21 @@ export interface ConfigValue {
 	 * `getConfig('<key>')` **returns the schema's output type** (typegen inlines it)
 	 * and the runtime **JSON-parses** the stored value. Carried for synth wiring
 	 * (the parse flag) and typegen type inference; never serialized to the template.
+	 * `getConfig(marker)` infers the type from the marker and also validates the value.
 	 */
-	readonly schema?: StandardSchemaV1<unknown>;
+	readonly schema?: StandardSchemaV1<unknown, T>;
 }
 
 /** Options for {@link secret} / {@link config}. */
-export interface ManagedValueOptions {
+export interface ManagedValueOptions<T = unknown> {
 	/**
 	 * A Standard Schema (Zod, Valibot, ArkType, …) describing the value. Typing it
 	 * as {@link StandardSchemaV1} keeps this API library-neutral. When provided, the
 	 * runtime getter JSON-parses the stored value and (via typegen) returns the
-	 * schema's inferred output type instead of `string`.
+	 * schema's inferred output type instead of `string`. A getter that is given the
+	 * marker needs no typegen, and validates the parsed value with this schema.
 	 */
-	readonly schema?: StandardSchemaV1<unknown>;
+	readonly schema?: StandardSchemaV1<unknown, T>;
 }
 
 /** Either managed marker. */
@@ -127,7 +138,7 @@ function assertKey(fn: 'secret' | 'config', key: string): void {
  * const key = await getSecret('STRIPE_KEY');
  * ```
  */
-export function secret(key: string, options: ManagedValueOptions = {}): SecretValue {
+export function secret<T = string>(key: string, options: ManagedValueOptions<T> = {}): SecretValue<T> {
 	assertKey('secret', key);
 	return { [MANAGED_BRAND]: true, key, kind: 'secret', ...(options.schema ? { schema: options.schema } : {}) };
 }
@@ -146,7 +157,7 @@ export function secret(key: string, options: ManagedValueOptions = {}): SecretVa
  * const flags = await getConfig('FEATURE_FLAGS');
  * ```
  */
-export function config(key: string, options: ManagedValueOptions = {}): ConfigValue {
+export function config<T = string>(key: string, options: ManagedValueOptions<T> = {}): ConfigValue<T> {
 	assertKey('config', key);
 	return { [MANAGED_BRAND]: true, key, kind: 'config', ...(options.schema ? { schema: options.schema } : {}) };
 }

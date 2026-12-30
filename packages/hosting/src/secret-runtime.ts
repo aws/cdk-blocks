@@ -34,11 +34,14 @@
  * @module
  */
 
+import type { StandardSchemaV1 } from '@standard-schema/spec';
 import {
+	type ConfigValue,
 	cacheTtlEnvVarName,
 	envVarNameForKind,
 	fallbackEnvVarName,
 	jsonFlagEnvVarName,
+	type SecretValue,
 	storeForKind,
 	type ValueKind,
 } from './secret.js';
@@ -55,32 +58,56 @@ function isNoAnswerError(error: unknown): boolean {
 }
 
 interface CacheEntry {
-	/** The resolved value — the raw string, or the JSON-parsed value when a schema was declared. */
-	value: unknown;
+	/** The raw string. Readers of one key can want it parsed or not, so each read parses. */
+	value: string;
 	/** Epoch ms when this entry expires; `Infinity` = cache for the process life. */
 	expiresAt: number;
 }
 
 /** Cache keyed by `${kind}:${key}` (secret and config namespaces are distinct). */
 const cache = new Map<string, CacheEntry>();
-const inFlight = new Map<string, Promise<unknown>>();
+const inFlight = new Map<string, Promise<string>>();
+
+const GETTER_NAME: Record<ValueKind, string> = { secret: 'getSecret', config: 'getConfig' };
+
+function parseJson(kind: ValueKind, key: string, raw: string): unknown {
+	try {
+		return JSON.parse(raw);
+	} catch {
+		throw new Error(
+			`[hosting] ${GETTER_NAME[kind]}(${JSON.stringify(key)}): a schema was declared but the stored value is not valid JSON.`,
+		);
+	}
+}
 
 /**
  * When a marker declared a `schema`, the Hosting wiring sets a per-key JSON flag
  * env var; parse the stored string so the returned value matches the schema's
- * inferred type (parse-only — deep validation would need the schema at runtime,
- * which does not cross the synth→runtime bundle boundary).
+ * inferred type. Parse-only: a string key does not carry the schema to the runtime.
  */
-function finalizeValue(kind: ValueKind, key: string, raw: string): unknown {
-	if (process.env[jsonFlagEnvVarName(kind, key)] === undefined) return raw;
-	try {
-		return JSON.parse(raw);
-	} catch {
-		const getter = kind === 'secret' ? 'getSecret' : 'getConfig';
-		throw new Error(
-			`[hosting] ${getter}(${JSON.stringify(key)}): a schema was declared but the stored value is not valid JSON.`,
-		);
-	}
+function finalizeByKey(kind: ValueKind, key: string, raw: string): unknown {
+	return process.env[jsonFlagEnvVarName(kind, key)] === undefined ? raw : parseJson(kind, key, raw);
+}
+
+function describeIssue({ message, path }: StandardSchemaV1.Issue): string {
+	const at = path?.map((segment) => String(typeof segment === 'object' ? segment.key : segment)).join('.');
+	return at ? `${at}: ${message}` : message;
+}
+
+/** The marker carries the schema, so parse whether or not the JSON flag is set (it is not in local dev). */
+async function finalizeBySchema(
+	kind: ValueKind,
+	key: string,
+	raw: string,
+	schema: StandardSchemaV1<unknown>,
+): Promise<unknown> {
+	const result = await schema['~standard'].validate(parseJson(kind, key, raw));
+	if (!result.issues) return result.value;
+	// Schema libraries can quote the received value in an issue, so a secret's issues are not reported.
+	const detail = kind === 'config' ? `: ${result.issues.map(describeIssue).join('; ')}` : '';
+	throw new Error(
+		`[hosting] ${GETTER_NAME[kind]}(${JSON.stringify(key)}): the stored value does not match its schema${detail}.`,
+	);
 }
 
 function cacheTtlMs(kind: ValueKind): number {
@@ -130,8 +157,8 @@ async function defaultFetcher(locator: string, store: string): Promise<string> {
 	return value;
 }
 
-/** Shared resolver for both kinds. */
-async function resolveValue(kind: ValueKind, key: string): Promise<unknown> {
+/** Shared resolver for both kinds: the raw string, from the cache, the environment or the store. */
+async function resolveRaw(kind: ValueKind, key: string): Promise<string> {
 	const cacheKey = `${kind}:${key}`;
 	const cached = cache.get(cacheKey);
 	if (cached !== undefined && Date.now() < cached.expiresAt) return cached.value;
@@ -139,16 +166,15 @@ async function resolveValue(kind: ValueKind, key: string): Promise<unknown> {
 	// 1. Plaintext already in env (local dev).
 	const direct = process.env[key];
 	if (direct !== undefined) {
-		const value = finalizeValue(kind, key, direct);
-		cache.set(cacheKey, { value, expiresAt: Number.POSITIVE_INFINITY });
-		return value;
+		cache.set(cacheKey, { value: direct, expiresAt: Number.POSITIVE_INFINITY });
+		return direct;
 	}
 
 	// 2. Store locator injected by the Hosting wiring.
 	const envName = envVarNameForKind(kind, key);
 	const locator = process.env[envName];
 	if (!locator) {
-		const getter = kind === 'secret' ? 'getSecret' : 'getConfig';
+		const getter = GETTER_NAME[kind];
 		const block = kind === 'secret' ? 'Secret' : 'AppSetting';
 		throw new Error(
 			`[hosting] ${getter}(${JSON.stringify(key)}): no value found. ` +
@@ -173,7 +199,7 @@ async function resolveValue(kind: ValueKind, key: string): Promise<unknown> {
 		.catch((error: unknown) => {
 			if (!isNoAnswerError(error)) throw error;
 			// No `cause`: the SDK error carries `$metadata` and the raw response, which can hold part of the value.
-			const getter = kind === 'secret' ? 'getSecret' : 'getConfig';
+			const getter = GETTER_NAME[kind];
 			const service = kind === 'secret' ? 'AWS Secrets Manager' : 'SSM Parameter Store';
 			throw new Error(
 				`[hosting] ${getter}(${JSON.stringify(key)}): ${service} sent no complete answer in three attempts ` +
@@ -182,17 +208,30 @@ async function resolveValue(kind: ValueKind, key: string): Promise<unknown> {
 			);
 		})
 		.then((raw) => {
-			const value = finalizeValue(kind, key, raw);
 			const ttl = cacheTtlMs(kind);
 			const expiresAt = ttl === Number.POSITIVE_INFINITY ? Number.POSITIVE_INFINITY : Date.now() + ttl;
-			cache.set(cacheKey, { value, expiresAt });
-			return value;
+			cache.set(cacheKey, { value: raw, expiresAt });
+			return raw;
 		})
 		.finally(() => {
 			inFlight.delete(cacheKey);
 		});
 	inFlight.set(cacheKey, promise);
 	return promise;
+}
+
+/** Resolve a key or a marker to the value its getter returns. */
+async function readValue(kind: ValueKind, ref: string | SecretValue | ConfigValue): Promise<unknown> {
+	const key = typeof ref === 'string' ? ref : ref.key;
+	const raw = await resolveRaw(kind, key);
+	try {
+		if (typeof ref === 'string') return finalizeByKey(kind, key, raw);
+		return ref.schema ? await finalizeBySchema(kind, key, raw, ref.schema) : raw;
+	} catch (error) {
+		// Without this, a corrected value would not be read until the cache entry expires.
+		cache.delete(`${kind}:${key}`);
+		throw error;
+	}
 }
 
 /**
@@ -260,6 +299,29 @@ export type ConfigValueOf<K extends ConfigKey> = keyof HostingConfigRegistry ext
 		: string;
 
 /**
+ * Resolve a **secret** (AWS Secrets Manager) at runtime from the marker that declares it.
+ *
+ * The type comes from the marker, with no generated file: the schema's output type, or
+ * `string` without a schema. With a schema, the value is JSON-parsed and validated on
+ * each read, also in local development. The value is looked up as in the string-key form.
+ *
+ * Declare the marker in a module that both the infra and the server code import. Import
+ * `secret` there from `@aws-cdk-blocks/hosting`, not from a `/cdk` entry, which would
+ * bring the CDK into the server bundle.
+ *
+ * @param marker - The value returned by `secret('<key>')`. Also pass it to `Hosting` `environment`.
+ * @returns The validated value when the marker has a schema, else the decrypted string.
+ * @throws If no value is found, the store does not answer, or the value is not JSON that matches the schema.
+ *
+ * @example
+ * ```ts
+ * export const stripeKey = secret('STRIPE_KEY');   // values.ts
+ * environment: { STRIPE_KEY: stripeKey }           // infra
+ * const key = await getSecret(stripeKey);          // server code
+ * ```
+ */
+export function getSecret<T>(marker: SecretValue<T>): Promise<T>;
+/**
  * Resolve a **secret** (AWS Secrets Manager) at runtime.
  *
  * **Local development.** Reads `process.env.KEY` first, so a local env file supplies
@@ -279,12 +341,28 @@ export type ConfigValueOf<K extends ConfigKey> = keyof HostingConfigRegistry ext
  * @returns The value — parsed to the schema's type when a schema was declared, else the decrypted string.
  * @throws If the key is neither in `process.env` nor backed by an injected locator, or if the store does not answer.
  */
-export function getSecret<K extends SecretKey>(key: K): Promise<SecretValueOf<K>> {
-	// Runtime yields the parsed value or the raw string; the precise type comes from
-	// the typegen-augmented registry, so assert it here (framework-internal).
-	return resolveValue('secret', key) as Promise<SecretValueOf<K>>;
+export function getSecret<K extends SecretKey>(key: K): Promise<SecretValueOf<K>>;
+export function getSecret(ref: string | SecretValue): Promise<unknown> {
+	return readValue('secret', ref);
 }
 
+/**
+ * Resolve a **config** value (SSM Parameter Store) at runtime from the marker that declares
+ * it. The type comes from the marker, and a schema also validates the value: see the
+ * marker form of {@link getSecret}.
+ *
+ * @param marker - The value returned by `config('<key>')`. Also pass it to `Hosting` `environment`.
+ * @returns The validated value when the marker has a schema, else the string.
+ * @throws If no value is found, the store does not answer, or the value is not JSON that matches the schema.
+ *
+ * @example
+ * ```ts
+ * export const flags = config('FLAGS', { schema: z.object({ beta: z.boolean() }) }); // values.ts
+ * environment: { FLAGS: flags }                                                      // infra
+ * const { beta } = await getConfig(flags);                                           // server code
+ * ```
+ */
+export function getConfig<T>(marker: ConfigValue<T>): Promise<T>;
 /**
  * Resolve a **config** value (SSM Parameter Store) at runtime. Same resolution
  * order as {@link getSecret} (env-first for local dev, then the injected locator).
@@ -298,8 +376,9 @@ export function getSecret<K extends SecretKey>(key: K): Promise<SecretValueOf<K>
  * @returns The value — parsed to the schema's type when a schema was declared, else the string.
  * @throws If the key is neither in `process.env` nor backed by an injected locator, or if the store does not answer.
  */
-export function getConfig<K extends ConfigKey>(key: K): Promise<ConfigValueOf<K>> {
-	return resolveValue('config', key) as Promise<ConfigValueOf<K>>;
+export function getConfig<K extends ConfigKey>(key: K): Promise<ConfigValueOf<K>>;
+export function getConfig(ref: string | ConfigValue): Promise<unknown> {
+	return readValue('config', ref);
 }
 
 /** Reset cached values and any fetcher override. **For testing only.** */

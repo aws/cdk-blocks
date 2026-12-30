@@ -10,18 +10,18 @@ import type { StandardSchemaV1 } from '@standard-schema/spec';
 export function cacheTtlEnvVarName(kind: ValueKind): string;
 
 // @public
-export function config(key: string, options?: ManagedValueOptions): ConfigValue;
+export function config<T = string>(key: string, options?: ManagedValueOptions<T>): ConfigValue<T>;
 
 // @public
 export type ConfigKey = keyof HostingConfigRegistry extends never ? string : Extract<keyof HostingConfigRegistry, string>;
 
 // @public
-export interface ConfigValue {
+export interface ConfigValue<T = unknown> {
     // (undocumented)
     readonly [MANAGED_BRAND]: true;
     readonly key: string;
     readonly kind: 'config';
-    readonly schema?: StandardSchemaV1<unknown>;
+    readonly schema?: StandardSchemaV1<unknown, T>;
 }
 
 // @public
@@ -49,7 +49,13 @@ export function envVarNameForKind(kind: ValueKind, key: string): string;
 export function fallbackEnvVarName(envVarName: string): string;
 
 // @public
+export function getConfig<T>(marker: ConfigValue<T>): Promise<T>;
+
+// @public
 export function getConfig<K extends ConfigKey>(key: K): Promise<ConfigValueOf<K>>;
+
+// @public
+export function getSecret<T>(marker: SecretValue<T>): Promise<T>;
 
 // @public
 export function getSecret<K extends SecretKey>(key: K): Promise<SecretValueOf<K>>;
@@ -103,8 +109,8 @@ export interface ManagedValueJSON {
 }
 
 // @public
-export interface ManagedValueOptions {
-    readonly schema?: StandardSchemaV1<unknown>;
+export interface ManagedValueOptions<T = unknown> {
+    readonly schema?: StandardSchemaV1<unknown, T>;
 }
 
 // @public
@@ -114,7 +120,7 @@ export function managedValueReplacer(_key: string, value: unknown): unknown;
 export function managedValueReviver(_key: string, value: unknown): unknown;
 
 // @public
-export function secret(key: string, options?: ManagedValueOptions): SecretValue;
+export function secret<T = string>(key: string, options?: ManagedValueOptions<T>): SecretValue<T>;
 
 // @public
 export type SecretKey = keyof HostingSecretRegistry extends never ? string : Extract<keyof HostingSecretRegistry, string>;
@@ -130,12 +136,12 @@ export function secretStoreLocator(key: string, opts: {
 }): string;
 
 // @public
-export interface SecretValue {
+export interface SecretValue<T = unknown> {
     // (undocumented)
     readonly [MANAGED_BRAND]: true;
     readonly key: string;
     readonly kind: 'secret';
-    readonly schema?: StandardSchemaV1<unknown>;
+    readonly schema?: StandardSchemaV1<unknown, T>;
 }
 
 // @public

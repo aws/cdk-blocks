@@ -10,7 +10,8 @@ import { setImmediate as nextTurn } from 'node:timers/promises';
 // Loaded up front: secret-runtime.ts imports them lazily, which would eat into the loop bounds.
 import '@aws-sdk/client-secrets-manager';
 import '@aws-sdk/client-ssm';
-import { configEnvVarName, jsonFlagEnvVarName, secretEnvVarName } from './secret.js';
+import { z } from 'zod';
+import { type ConfigValue, config, configEnvVarName, jsonFlagEnvVarName, secret, secretEnvVarName } from './secret.js';
 import { _resetSecretCache, _setSecretFetcher, getConfig, getSecret } from './secret-runtime.js';
 
 void describe('getSecret() / getConfig() runtime resolvers', () => {
@@ -45,6 +46,68 @@ void describe('getSecret() / getConfig() runtime resolvers', () => {
 		process.env.BADJSON = 'not json';
 		process.env[jsonFlagEnvVarName('config', 'BADJSON')] = '1';
 		await assert.rejects(getConfig('BADJSON'), /not valid JSON/);
+	});
+
+	void it('a marker with a schema is parsed, validated and typed without the JSON flag', async () => {
+		const flags = config('FLAGS', { schema: z.object({ at: z.coerce.date(), beta: z.boolean().default(false) }) });
+		process.env.FLAGS = '{"at":"2026-01-02T00:00:00Z"}';
+		const value = await getConfig(flags);
+		const at: Date = value.at;
+		const beta: boolean = value.beta;
+		assert.deepStrictEqual([at, beta], [new Date('2026-01-02T00:00:00Z'), false]);
+		// @ts-expect-error the schema has no such property
+		void value.missing;
+	});
+
+	void it('a marker without a schema returns the string', async () => {
+		process.env.STRIPE_KEY = '123';
+		const value: string = await getSecret(secret('STRIPE_KEY'));
+		assert.strictEqual(value, '123');
+	});
+
+	void it('rejects a marker of the other store at compile time, and accepts an unparameterized one', () => {
+		// Never called: only the types matter.
+		const typeOnly = async () => {
+			// @ts-expect-error a config() marker is not a secret
+			await getSecret(config('FLAGS'));
+			// @ts-expect-error a secret() marker is not a config value
+			await getConfig(secret('STRIPE_KEY'));
+			const loose: ConfigValue = config('FLAGS', { schema: z.object({ beta: z.boolean() }) });
+			const value: unknown = await getConfig(loose);
+			return value;
+		};
+		assert.ok(typeOnly);
+	});
+
+	void it('reports a config schema mismatch, and never quotes a secret', async () => {
+		const quoting = z.string().refine(() => false, { error: (issue) => `received ${issue.input}` });
+		process.env.MODE = '"open"';
+		process.env.TOKEN = '"s3cr3t"';
+		await assert.rejects(
+			getConfig(config('MODE', { schema: quoting })),
+			/getConfig\("MODE"\): the stored value does not match its schema: received open\./,
+		);
+		await assert.rejects(getSecret(secret('TOKEN', { schema: quoting })), (err: Error) => {
+			assert.strictEqual(
+				err.message,
+				'[hosting] getSecret("TOKEN"): the stored value does not match its schema.',
+			);
+			assert.strictEqual(err.cause, undefined);
+			return true;
+		});
+	});
+
+	void it('fetches again after a value that does not match, and once for a marker and a string key', async () => {
+		delete process.env.FLAGS;
+		process.env[configEnvVarName('FLAGS')] = '/blocks/config/FLAGS';
+		const flags = config('FLAGS', { schema: z.object({ beta: z.boolean() }) });
+		const stored = ['{"beta":"yes"}', '{"beta":true}'];
+		let calls = 0;
+		_setSecretFetcher(async () => stored[calls++]);
+		await assert.rejects(getConfig(flags), /does not match its schema: beta: /);
+		assert.deepStrictEqual(await getConfig(flags), { beta: true });
+		assert.strictEqual(await getConfig('FLAGS'), '{"beta":true}');
+		assert.strictEqual(calls, 2);
 	});
 
 	void it('resolves from process.env first (local dev)', async () => {
