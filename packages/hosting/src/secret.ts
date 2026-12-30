@@ -84,7 +84,7 @@ export interface ConfigValue<T = unknown> {
 }
 
 /** Options for {@link secret} / {@link config}. */
-export interface ManagedValueOptions<T = unknown> {
+export interface ManagedValueOptions {
 	/**
 	 * A Standard Schema (Zod, Valibot, ArkType, …) describing the value. Typing it
 	 * as {@link StandardSchemaV1} keeps this API library-neutral. When provided, the
@@ -92,8 +92,22 @@ export interface ManagedValueOptions<T = unknown> {
 	 * schema's inferred output type instead of `string`. A getter that is given the
 	 * marker needs no typegen, and validates the parsed value with this schema.
 	 */
-	readonly schema?: StandardSchemaV1<unknown, T>;
+	readonly schema?: StandardSchemaV1<unknown>;
 }
+
+/**
+ * What a getter returns for a marker declared with options of type `O`: the schema's output
+ * type, `string` without a schema, and both when the schema is optional.
+ */
+export type ManagedValueOutput<O extends ManagedValueOptions | undefined> = O extends ManagedValueOptions
+	? 'schema' extends keyof O
+		? O['schema'] extends infer S
+			? S extends StandardSchemaV1<unknown, infer T>
+				? T
+				: string
+			: never
+		: unknown
+	: string;
 
 /** Either managed marker. */
 export type ManagedValue = SecretValue | ConfigValue;
@@ -138,9 +152,18 @@ function assertKey(fn: 'secret' | 'config', key: string): void {
  * const key = await getSecret('STRIPE_KEY');
  * ```
  */
-export function secret<T = string>(key: string, options: ManagedValueOptions<T> = {}): SecretValue<T> {
+export function secret<O extends ManagedValueOptions | undefined = undefined>(
+	key: string,
+	options?: O,
+): SecretValue<ManagedValueOutput<O>> {
 	assertKey('secret', key);
-	return { [MANAGED_BRAND]: true, key, kind: 'secret', ...(options.schema ? { schema: options.schema } : {}) };
+	const marker: SecretValue = {
+		[MANAGED_BRAND]: true,
+		key,
+		kind: 'secret',
+		...(options?.schema ? { schema: options.schema } : {}),
+	};
+	return marker as SecretValue<ManagedValueOutput<O>>;
 }
 
 /**
@@ -157,9 +180,18 @@ export function secret<T = string>(key: string, options: ManagedValueOptions<T> 
  * const flags = await getConfig('FEATURE_FLAGS');
  * ```
  */
-export function config<T = string>(key: string, options: ManagedValueOptions<T> = {}): ConfigValue<T> {
+export function config<O extends ManagedValueOptions | undefined = undefined>(
+	key: string,
+	options?: O,
+): ConfigValue<ManagedValueOutput<O>> {
 	assertKey('config', key);
-	return { [MANAGED_BRAND]: true, key, kind: 'config', ...(options.schema ? { schema: options.schema } : {}) };
+	const marker: ConfigValue = {
+		[MANAGED_BRAND]: true,
+		key,
+		kind: 'config',
+		...(options?.schema ? { schema: options.schema } : {}),
+	};
+	return marker as ConfigValue<ManagedValueOutput<O>>;
 }
 
 /** Type guard: a marker produced by {@link secret}. */

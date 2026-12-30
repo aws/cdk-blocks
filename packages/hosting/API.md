@@ -10,7 +10,7 @@ import type { StandardSchemaV1 } from '@standard-schema/spec';
 export function cacheTtlEnvVarName(kind: ValueKind): string;
 
 // @public
-export function config<T = string>(key: string, options?: ManagedValueOptions<T>): ConfigValue<T>;
+export function config<O extends ManagedValueOptions | undefined = undefined>(key: string, options?: O): ConfigValue<ManagedValueOutput<O>>;
 
 // @public
 export type ConfigKey = keyof HostingConfigRegistry extends never ? string : Extract<keyof HostingConfigRegistry, string>;
@@ -109,9 +109,14 @@ export interface ManagedValueJSON {
 }
 
 // @public
-export interface ManagedValueOptions<T = unknown> {
-    readonly schema?: StandardSchemaV1<unknown, T>;
+export interface ManagedValueOptions {
+    readonly schema?: StandardSchemaV1<unknown>;
 }
+
+// Warning: (ae-forgotten-export) The symbol "SchemaOutput" needs to be exported by the entry point index.d.ts
+//
+// @public
+export type ManagedValueOutput<O extends ManagedValueOptions | undefined> = O extends ManagedValueOptions ? 'schema' extends keyof O ? SchemaOutput<O['schema']> : unknown : string;
 
 // @public
 export function managedValueReplacer(_key: string, value: unknown): unknown;
@@ -120,7 +125,7 @@ export function managedValueReplacer(_key: string, value: unknown): unknown;
 export function managedValueReviver(_key: string, value: unknown): unknown;
 
 // @public
-export function secret<T = string>(key: string, options?: ManagedValueOptions<T>): SecretValue<T>;
+export function secret<O extends ManagedValueOptions | undefined = undefined>(key: string, options?: O): SecretValue<ManagedValueOutput<O>>;
 
 // @public
 export type SecretKey = keyof HostingSecretRegistry extends never ? string : Extract<keyof HostingSecretRegistry, string>;

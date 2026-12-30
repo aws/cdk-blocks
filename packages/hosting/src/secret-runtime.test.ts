@@ -12,7 +12,15 @@ import '@aws-sdk/client-secrets-manager';
 import '@aws-sdk/client-ssm';
 import type { StandardSchemaV1 } from '@standard-schema/spec';
 import { z } from 'zod';
-import { type ConfigValue, config, configEnvVarName, jsonFlagEnvVarName, secret, secretEnvVarName } from './secret.js';
+import {
+	type ConfigValue,
+	config,
+	configEnvVarName,
+	jsonFlagEnvVarName,
+	type ManagedValueOptions,
+	secret,
+	secretEnvVarName,
+} from './secret.js';
 import { _resetSecretCache, _setSecretFetcher, getConfig, getSecret } from './secret-runtime.js';
 
 void describe('getSecret() / getConfig() runtime resolvers', () => {
@@ -76,6 +84,30 @@ void describe('getSecret() / getConfig() runtime resolvers', () => {
 			const loose: ConfigValue = config('FLAGS', { schema: z.object({ beta: z.boolean() }) });
 			const value: unknown = await getConfig(loose);
 			return value;
+		};
+		assert.ok(typeOnly);
+	});
+
+	void it('types a marker as something other than a string only when a schema is passed', () => {
+		// Never called: only the types matter.
+		const typeOnly = async (
+			options: { schema?: StandardSchemaV1<unknown, Date> },
+			widened: ManagedValueOptions,
+		) => {
+			// @ts-expect-error a type argument is not a schema
+			config<Date>('X');
+			// @ts-expect-error a type argument is not a schema
+			secret<Date>('X');
+			// @ts-expect-error no schema, so the value is a string
+			const annotated: ConfigValue<Date> = config('X');
+			// @ts-expect-error the schema can be absent, so the value can be a string
+			const onlyDate: Date = await getConfig(config('X', options));
+			const either: Date | string = await getSecret(secret('X', options));
+			// @ts-expect-error the options can hold a schema of any type
+			const onlyString: string = await getConfig(config('X', widened));
+			const omitted: string = await getConfig(config('X', undefined));
+			const inline: Date = await getConfig(config('X', { schema: z.coerce.date() }));
+			return [annotated, onlyDate, either, onlyString, omitted, inline];
 		};
 		assert.ok(typeOnly);
 	});
