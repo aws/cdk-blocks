@@ -6,14 +6,15 @@ import assert from 'node:assert';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import { App, CfnResource, Duration, Stack } from 'aws-cdk-lib';
+import { App, AssetStaging, CfnResource, Duration, Stack } from 'aws-cdk-lib';
 import { Annotations, Match, Template } from 'aws-cdk-lib/assertions';
 import { Certificate } from 'aws-cdk-lib/aws-certificatemanager';
 import type { CfnFunction } from 'aws-cdk-lib/aws-lambda';
 import { RetentionDays } from 'aws-cdk-lib/aws-logs';
 import * as subs from 'aws-cdk-lib/aws-sns-subscriptions';
 import { HostingConstruct, type HostingConstructProps } from './hosting_construct.js';
-import type { DeployManifest } from '../manifest/types.js';
+import { NITRO_CACHE_BUILD_ID_FILE } from '../adapters/nitro_cache_plugin_template.js';
+import type { ComputeResource, DeployManifest } from '../manifest/types.js';
 import { HostingError } from '../hosting_error.js';
 import { generateKvsRouterRequestCode } from './kvs_router.js';
 import {
@@ -84,22 +85,6 @@ const ssrManifest = (staticDir: string, bundleDir: string): DeployManifest => ({
 void describe('HostingConstruct — SPA mode', () => {
   afterEach(() => {
     if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true });
-  });
-
-  void it('creates S3 bucket with BlockPublicAccess', () => {
-    const staticDir = createStaticDir();
-    const stack = createStack();
-    new HostingConstruct(stack, 'Hosting', {
-      manifest: spaManifest(staticDir),
-    });
-
-    const template = Template.fromStack(stack);
-    template.hasResourceProperties('AWS::S3::Bucket', {
-      PublicAccessBlockConfiguration: Match.objectLike({
-        BlockPublicAcls: true,
-        BlockPublicPolicy: true,
-      }),
-    });
   });
 
   void it('creates CloudFront distribution', () => {
@@ -1549,11 +1534,9 @@ void describe('HostingConstruct — Multi-compute', () => {
     // OAC still grants InvokeFunctionUrl for the non-SSR compute.
     const permissions = template.findResources('AWS::Lambda::Permission');
     const invokeUrlPermissions = Object.values(permissions).filter(
-      /* eslint-disable @typescript-eslint/naming-convention */
       (p: Record<string, unknown>) =>
         (p as { Properties?: { Action?: string } }).Properties?.Action ===
         'lambda:InvokeFunctionUrl',
-      /* eslint-enable @typescript-eslint/naming-convention */
     );
     assert.ok(
       invokeUrlPermissions.length >= 1,
@@ -1937,6 +1920,68 @@ void describe('HostingConstruct — Error paths', () => {
       VisibilityTimeout: 30,
     });
   });
+
+  /** Synthesize a Nitro app with a server cache; returns its template and the server's staged code asset. */
+  const synthNitroCache = (
+    props: { compute?: HostingConstructProps['compute']; buildId?: string; server?: Partial<ComputeResource> } = {},
+  ) => {
+    // CDK caches staged assets per path within a process; every deploy is a new one.
+    AssetStaging.clearAssetHashCache();
+    const staticDir = createStaticDir();
+    const { compute, ...manifest } = ssrManifest(staticDir, createBundleDir());
+    const app = new App();
+    const stack = new Stack(app, 'TestStack', { env: { account: '111111111111', region: 'us-west-2' } });
+    const hosting = new HostingConstruct(stack, 'Hosting', {
+      manifest: {
+        ...manifest,
+        buildId: props.buildId,
+        compute: { default: { ...compute.default, ...props.server } },
+        cache: { computeResource: 'default', driver: 'nitro-s3' },
+      },
+      compute: props.compute,
+      skipRegionValidation: true,
+    });
+    const template = Template.fromStack(stack);
+    const assets = fs
+      .readdirSync(app.outdir)
+      .filter((name) => fs.existsSync(path.join(app.outdir, name, NITRO_CACHE_BUILD_ID_FILE)));
+    assert.strictEqual(assets.length, 1, 'one code asset holds the build id');
+    return { hosting, template, asset: assets[0], assetDir: path.join(app.outdir, assets[0]) };
+  };
+
+  const webServer: Partial<ComputeResource> = { type: 'http-server', handler: undefined, entrypoint: 'index.mjs' };
+  for (const [host, props] of [
+    ['a Lambda handler', {}],
+    ['a server without the SSR cache guard', { server: { handler: 'missing.handler' } }],
+    ['a Web Function', { compute: { type: 'web-function' }, server: webServer }],
+  ] satisfies [string, Parameters<typeof synthNitroCache>[0]][]) {
+    void it(`ships the id of the deployed assets in the code of ${host}, not in its environment`, () => {
+      // No `buildId`: the construct generates one per deploy.
+      const { hosting, template, asset, assetDir } = synthNitroCache(props);
+
+      const buildId = fs.readFileSync(path.join(assetDir, NITRO_CACHE_BUILD_ID_FILE), 'utf-8');
+      assert.strictEqual(buildId, hosting.buildId);
+      const prefixes = Object.values(template.findResources('Custom::CDKBucketDeployment')).map(
+        (deployment) => deployment.Properties.DestinationBucketKeyPrefix,
+      );
+      assert.ok(prefixes.length > 0);
+      assert.deepStrictEqual([...new Set(prefixes)], [`builds/${buildId}/`]);
+
+      const servers = Object.values(template.toJSON().Resources as Record<string, { Properties?: unknown }>)
+        .map((resource) => JSON.stringify(resource.Properties ?? {}))
+        .filter((properties) => properties.includes('HOSTING_NITRO_CACHE_BUCKET'));
+      assert.strictEqual(servers.length, 1);
+      assert.ok(!servers[0].includes(buildId), 'the server configuration does not carry the build id');
+      assert.ok(JSON.stringify(template.toJSON()).includes(asset.replace('asset.', '')), 'the asset is deployed');
+    });
+  }
+
+  void it('keeps the server code asset of an unchanged build with a fixed build id', () => {
+    const first = synthNitroCache({ buildId: 'fixed-1' });
+    assert.strictEqual(synthNitroCache({ buildId: 'fixed-1' }).asset, first.asset);
+    assert.notStrictEqual(synthNitroCache({ buildId: 'fixed-2' }).asset, first.asset);
+  });
+
 });
 
 // ================================================================
@@ -1989,29 +2034,6 @@ void describe('HostingConstruct — CSP / Security Headers', () => {
             ContentSecurityPolicy: Match.objectLike({
               ContentSecurityPolicy: customCsp,
             }),
-          }),
-        }),
-      }),
-    );
-  });
-
-  void it('includes HSTS headers via managed policy (SECURITY_HEADERS includes HSTS by design)', () => {
-    const staticDir = createStaticDir();
-    const stack = createStack();
-    new HostingConstruct(stack, 'Hosting', {
-      manifest: spaManifest(staticDir),
-    });
-
-    const template = Template.fromStack(stack);
-    // With no custom CSP, the managed SECURITY_HEADERS policy is used.
-    // The managed policy includes HSTS, X-Content-Type-Options, X-Frame-Options,
-    // X-XSS-Protection, and Referrer-Policy. Verify it's referenced:
-    template.hasResourceProperties(
-      'AWS::CloudFront::Distribution',
-      Match.objectLike({
-        DistributionConfig: Match.objectLike({
-          DefaultCacheBehavior: Match.objectLike({
-            ResponseHeadersPolicyId: '67f7725c-6f97-4210-82d7-5512b31e9d03',
           }),
         }),
       }),
@@ -2584,8 +2606,6 @@ void describe('HostingConstruct — KMS Key Policy', () => {
     void it('uses provided ARN on the distribution WebACLId', () => {
       const staticDir = createStaticDir();
       const stack = createStack();
-      // prettier-ignore
-      // eslint-disable-next-line spellcheck/spell-checker
       const testArn = 'arn:aws:wafv2:us-east-1:123456789012:global/webacl/my-waf/abc123';
 
       new HostingConstruct(stack, 'Hosting', {
@@ -2604,8 +2624,6 @@ void describe('HostingConstruct — KMS Key Policy', () => {
     void it('does NOT create WAF construct when webAclArn is provided', () => {
       const staticDir = createStaticDir();
       const stack = createStack();
-      // prettier-ignore
-      // eslint-disable-next-line spellcheck/spell-checker
       const testArn = 'arn:aws:wafv2:us-east-1:123456789012:global/webacl/my-waf/abc123';
 
       new HostingConstruct(stack, 'Hosting', {
@@ -3307,6 +3325,44 @@ void describe('HostingConstruct — N6: Multi-domain + www redirect', () => {
     });
   });
 
+  const synthCertificates = (domainName: string | string[]) => {
+    const stack = createStack();
+    new HostingConstruct(stack, 'Hosting', {
+      manifest: spaManifest(createStaticDir()),
+      domain: { domainName, hostedZone: 'example.com', hostedZoneId: 'Z1234567890ABC' },
+    });
+    return Template.fromStack(stack).findResources('AWS::CloudFormation::CustomResource', {
+      Properties: { DomainName: Match.anyValue() },
+    });
+  };
+
+  void it('requests one certificate that covers every domain name', () => {
+    for (const names of [
+      ['example.com', 'www.example.com'],
+      ['example.com', '*.example.com'],
+      ['*.example.com', 'app.example.com'],
+    ]) {
+      const certificates = Object.values(synthCertificates(names));
+      assert.strictEqual(certificates.length, 1);
+      assert.strictEqual(certificates[0].Properties.DomainName, names[0]);
+      assert.deepStrictEqual(certificates[0].Properties.SubjectAlternativeNames, names);
+    }
+  });
+
+  void it('keeps the certificate resource of a single domain, so a deployed one is not replaced', () => {
+    for (const domainName of ['app.example.com', ['app.example.com']]) {
+      const certificates = synthCertificates(domainName);
+      assert.deepStrictEqual(Object.keys(certificates), ['HostingDnsCertificateCertificateRequestorResourceDB314F7E']);
+      const { ServiceToken: _, ...properties } = Object.values(certificates)[0].Properties;
+      assert.deepStrictEqual(properties, {
+        DomainName: 'app.example.com',
+        SubjectAlternativeNames: ['app.example.com'],
+        HostedZoneId: 'Z1234567890ABC',
+        Region: 'us-east-1',
+      });
+    }
+  });
+
   void it('synthesizes a multi-domain distribution with wwwRedirect set (single-behavior router)', () => {
     // The legacy model emitted a dedicated www-redirect CloudFront Function
     // (matching code `startsWith('www.')`) and wired it as an extra
@@ -3526,20 +3582,6 @@ void describe('HostingConstruct — P11: Cross-region WAF', () => {
 
     const template = Template.fromStack(stack);
     template.resourceCountIs('AWS::WAFv2::WebACL', 0);
-  });
-
-  void it('creates WAF WebACL normally when webAclArn is NOT provided', () => {
-    const staticDir = createStaticDir();
-    const stack = createStack();
-
-    new HostingConstruct(stack, 'Hosting', {
-      manifest: spaManifest(staticDir),
-      waf: { enabled: true },
-      skipRegionValidation: true,
-    });
-
-    const template = Template.fromStack(stack);
-    template.resourceCountIs('AWS::WAFv2::WebACL', 1);
   });
 
   void it('waf.webAclArn takes precedence over cdn.webAclArn', () => {

@@ -181,6 +181,7 @@ const INVALID_KEYS = [
 	'../etc/passwd', 'a/../../b', '/leading', 'foo\x00bar', 'ctrl\x01char', '.', 'a/./b', 'a//b', 'a/',
 	'a\\b', 'a/%2e%2e/b', '%2E', 'a/.%2e', 'nel\u0085x', 'c1\u009fx', 'ls\u2028x', 'ps\u2029x', 'rlo\u202ex', 'iso\u2066x',
 	'a/..%2f../b', 'a/%2e%2e%2fb', 'x'.repeat(1025), '\u00e9'.repeat(600),
+	'photo-\ud83d.jpg', 'photo-\ude00.jpg',
 ];
 
 // Every public method that accepts an object key. Each is invoked with a single
@@ -253,6 +254,74 @@ describe('deleteBatch rejects a mixed valid/invalid batch atomically on both lay
 			(err: Error) => err.name === 'ValidationFailed',
 		);
 		assert.strictEqual(sent().length, 0, 'no S3 command should have been sent');
+	});
+});
+
+describe('deleteBatch handles S3 per-object results', () => {
+	const paths = Array.from({ length: 2001 }, (_, i) => `files/${i}.txt`);
+	const partialFailure = {
+		$metadata: { httpStatusCode: 200 },
+		Errors: [{ Key: paths[0], Code: 'AccessDenied', Message: 'S3 refused the deletion' }],
+	};
+
+	test('rejects a successful HTTP response containing deletion errors', async () => {
+		const { bucket, sent } = awsBucket(() => partialFailure);
+		await assert.rejects(bucket.deleteBatch(paths), (err: Error) => {
+			assert.ok(isBlocksError(err, FileBucketErrors.BatchIncomplete));
+			assert.ok(isWireSafeError(err));
+			assert.match(err.message, /1 of 1000/);
+			assert.match(err.message, /path index 0 \(completed chunks 0\)/);
+			assert.ok(!err.message.includes(paths[0]));
+			assert.ok(!err.message.includes('S3 refused the deletion'));
+			return true;
+		});
+		assert.strictEqual(sent().length, 1);
+		assert.deepStrictEqual(sent()[0].input.Delete, {
+			Objects: paths.slice(0, 1000).map(Key => ({ Key })), Quiet: true,
+		});
+	});
+
+	test('rejects a failed later chunk without replaying earlier chunks or sending more', async () => {
+		let calls = 0;
+		const { bucket, sent } = awsBucket(() => ++calls === 1 ? {} : {
+			Errors: [{ Key: paths[1000], Code: 'AccessDenied' }, { Key: paths[1001], Code: 'InternalError' }],
+		});
+		await assert.rejects(bucket.deleteBatch(paths), (err: Error) => {
+			assert.ok(isBlocksError(err, FileBucketErrors.BatchIncomplete));
+			assert.match(err.message, /2 of 1000/);
+			assert.match(err.message, /path index 1000 \(completed chunks 1\)/);
+			assert.ok(!err.message.includes(paths[1000]));
+			return true;
+		});
+		assert.deepStrictEqual(sent().map(call => call.input.Delete.Objects), [
+			paths.slice(0, 1000).map(Key => ({ Key })),
+			paths.slice(1000, 2000).map(Key => ({ Key })),
+		]);
+	});
+
+	test('completes every chunk when the quiet-mode response has no errors', async () => {
+		let calls = 0;
+		const { bucket, sent } = awsBucket(() => ++calls === 1 ? {} : { Errors: [] });
+		await bucket.deleteBatch(paths);
+		assert.deepStrictEqual(sent().map(call => call.input.Delete.Objects), [
+			paths.slice(0, 1000).map(Key => ({ Key })),
+			paths.slice(1000, 2000).map(Key => ({ Key })),
+			paths.slice(2000).map(Key => ({ Key })),
+		]);
+		assert.ok(sent().every(call => call.input.Delete.Quiet));
+	});
+
+	test('preserves request-level errors', async () => {
+		const error = s3Error('AccessDenied', 'Denied');
+		const { bucket, sent } = awsBucket(() => { throw error; });
+		await assert.rejects(bucket.deleteBatch(paths), (err: Error) => err === error);
+		assert.strictEqual(sent().length, 1);
+	});
+
+	test('does not send an empty batch', async () => {
+		const { bucket, sent } = awsBucket(() => { throw new Error('should not reach S3'); });
+		await bucket.deleteBatch([]);
+		assert.strictEqual(sent().length, 0);
 	});
 });
 
@@ -681,7 +750,7 @@ describe('getUrl() validates in the same order in both runtimes', () => {
 
 describe('scan({ prefix }) validates the prefix identically', () => {
 	const VALID = [undefined, '', 'uploads/', 'uploads/user-1/', 'reports/2024-0', 'a.b/c..d', '100%done'];
-	const INVALID = ['/uploads', 'a//b', '../x', 'a/../', 'a/./', '.', '..', 'a/%2e%2e/', 'a\\b', 'a\x00', 'a\u0085', 'a\u2028', 'a\u202e'];
+	const INVALID = ['/uploads', 'a//b', '../x', 'a/../', 'a/./', '.', '..', 'a/%2e%2e/', 'a\\b', 'a\x00', 'a\u0085', 'a\u2028', 'a\u202e', 'a\ud83d/'];
 	for (const prefix of VALID) {
 		test(`accepts ${JSON.stringify(prefix)}`, async () => {
 			await collect(mockBucket().scan({ prefix }));

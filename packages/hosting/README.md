@@ -114,6 +114,8 @@ locked origin requires on every request, so it only answers its own door.
 | `apiGateway`, `api: 'rest'` | HTTPS only, at the required custom `domain` (TLS 1.2+, post-quantum key exchange preferred) | None on the network: API Gateway invokes Lambda through the Lambda service | None |
 | `'none'` | None: S3 website endpoints are HTTP only | None: the website bucket serves the files itself | None: the bucket is public read |
 
+Each REST API a door creates (the server-origin and image-optimizer REST APIs behind CloudFront, and the `apiGateway` door with `api: 'rest'`) also accepts only TLS 1.2 or later on its own `execute-api` endpoint, which stays reachable next to CloudFront or a custom domain: `SecurityPolicy_TLS13_1_2_PQ_2025_09` (post-quantum key exchange preferred) with the `BASIC` endpoint access mode. The HTTP API door's `execute-api` endpoint accepts only TLS 1.2 already.
+
 A bring-your-own door (`{ kind: 'custom', door }`) decides all three itself.
 
 **Sandbox-only options.** Some plain-HTTP shapes synthesize only in a sandbox
@@ -637,10 +639,14 @@ still reaches the backend at its public endpoint.
 route with a wildcard inside a segment (`/files*`) has no API Gateway form and
 fails synth (`UnsupportedRoutePatternError`); a route-table pattern of that
 shape is served by the default integration, with a synth warning
-(`@aws-cdk-blocks/hosting:RouteNotExpressible`). A REST API allows 300 resources
-by default (every path segment is one); synth warns above that.
-Each function gets one API-scoped invoke permission, not one per route, so
-adding routes doesn't fill Lambda's 20 KB resource policy.
+(`@aws-cdk-blocks/hosting:RouteNotExpressible`). The Next.js image endpoint
+(`/_next/image*` in the build output) is routed to the image function as
+`/_next/image` and `/_next/image/{proxy+}`; the second one takes the
+`/_next/image/` that Next.js requests with `trailingSlash: true`. With no edge
+cache, every image request that reaches these doors runs the image function.
+A REST API allows 300 resources by default (every path segment is one); synth
+warns above that. Each function gets one API-scoped invoke permission, not one
+per route, so adding routes doesn't fill Lambda's 20 KB resource policy.
 
 **The server behind the HTTP API.** An HTTP API Lambda integration sends the
 payload format 2.0 event and can't stream. `Hosting` from `@aws-cdk-blocks/core`
@@ -796,6 +802,11 @@ Annotations.of(stack).acknowledgeWarning('@aws-cdk-blocks/hosting:PlainHttpFront
     the origin-verify secret in cleartext: the sandbox-only options table
     under [Front doors](#front-doors) gives the production, sandbox and
     `allowPlainHttp` outcomes.
+  - CloudFront keeps an idle connection to the router for up to 50 seconds. If
+    you change the ALB's idle timeout (`idle_timeout.timeout_seconds`, 60
+    seconds by default), keep it above 50: otherwise CloudFront can send a
+    request on a connection the ALB has closed, and that request can fail.
+    Synth doesn't check this.
 - The stacked door's edge has no custom domain and no skew protection.
 
 ### Switching doors on a deployed app
@@ -1253,11 +1264,12 @@ Reservations aren't applied to:
 
 ### The server origin's REST API (`compute.type: 'lambda'`)
 
-CloudFront reaches the SSR Lambda through a regional API Gateway REST API. Its
-`execute-api` URL is public, so the API is locked to the distribution. A Nuxt
-IPX image optimizer gets a REST API of its own with either compute type, so
-with `compute.type: 'web-function'` everything below, including the
-`serverOrigin` settings, applies to that image REST API.
+CloudFront reaches the SSR Lambda through a regional API Gateway REST API, and
+keeps an idle connection to it for up to 60 seconds. Its `execute-api` URL is
+public, so the API is locked to the distribution. A Nuxt IPX image optimizer
+gets a REST API of its own with either compute type, so with `compute.type:
+'web-function'` everything below, including the `serverOrigin` settings,
+applies to that image REST API.
 
 The REST API invokes the server the way it was built:
 
@@ -1567,6 +1579,20 @@ and Zeabur presets, not in the `aws-lambda` and `node-server` presets that
 `Hosting` builds. A route whose only caching rule is `isr` is not cached, and
 the build prints a warning naming it. Use `swr: <seconds>` instead.
 
+The server keeps what `swr` and `cache` store in an S3 bucket, under the build
+id that also names the deployed assets, so a page cached by an earlier build,
+whose script files the new build doesn't have, is not served after a deploy.
+The cost is a cold cache after each deploy: the first request for each entry
+renders or computes it again. That holds for everything in Nitro's `cache`
+storage, so also for `defineCachedFunction`, `defineCachedEventHandler` and
+what the app itself writes to `useStorage('cache')`. For data that must
+outlive a deploy, use storage of your own. Entries are deleted after 7 days.
+With `buildId: 'fixed'` in the `@aws-cdk-blocks/core` `Hosting`, the id, and so
+the cache, changes only when the static files do: after a server-only change,
+a cached page stays until it expires.
+While a deploy is running, a cached page can briefly reference script files
+that are not reachable yet, as an uncached page already can.
+
 Synth checks only `ssrDefaultTtl`. It does not see routes the origin makes
 cacheable (`s-maxage`, Next.js `revalidate`, Nuxt `routeRules`, Astro SSR).
 For those, the construct installs a runtime cache guard in front of the SSR
@@ -1762,10 +1788,18 @@ ACM certificates in us-east-1.
 ### Route 53 (automatic)
 
 Provide `hostedZone` (the zone domain name) or `hostedZoneId`. The construct
-provisions a DNS-validated ACM certificate and creates the A and AAAA alias
-records for you. Validation is automatic when the hosted zone is in the same
-account as the deployment, because the construct writes the ACM validation
-records into the zone itself.
+provisions one DNS-validated ACM certificate that covers every name in
+`domainName`, and creates the A and AAAA alias records for you. Validation is
+automatic when the hosted zone is in the same account as the deployment, because
+the construct writes the ACM validation records into the zone itself.
+
+Every name must be in that hosted zone. With `hostedZone`, a name that doesn't
+end with the zone name fails synth with `InvalidDomainConfigError`. With
+`hostedZoneId` alone, synth doesn't check the names and a wrong one fails during
+the deploy, so pass `hostedZone` too. A subdomain delegated to another
+hosted zone passes the check but still fails during the deploy. If your names
+are in more than one zone, follow
+[Bring your own DNS](#bring-your-own-dns-manual) instead.
 
 ```ts
 new HostingConstruct(stack, 'Hosting', {
@@ -1964,6 +1998,10 @@ const flags = await getConfig('FEATURE_FLAGS'); // SSM
 - On a deployed function the getter fetches and decrypts the value from its
   store and caches it for the life of the process, or for `cacheTtlSeconds`
   (a rotated value is then read without a redeploy).
+- When the store does not answer, the getter throws an error that names the
+  key, after three attempts that each end after 5 seconds without data. A
+  function in a VPC needs a route to the store: a NAT gateway or a VPC
+  endpoint.
 - Only the SSR/server functions Hosting deploys for your site get the store
   locator and the read grant. The AWS CDK Blocks API backend
   (`cdk-blocks/index.ts`) does not, and a sandbox does not deploy Hosting, so
@@ -2127,7 +2165,7 @@ synth. `error.name` and `error.code` hold the name in the table, and
 | `InvalidCertificateRegionError` | The CloudFront door's `certificate` is not in us-east-1. |
 | `InvalidFrontDoorOptionError` | A door option is unknown for the kind or has the wrong type. |
 | `InvalidFrontDoorSettingError` | A `features` setting has an unknown key, an unknown `geoRestriction.type`, or a `serverOrigin.verifySecretRotation` that is not a non-negative integer. |
-| `InvalidSkewProtectionMaxAgeError` | `skewProtection.maxAge` is outside 0 to 2592000 seconds (30 days), or exceeds `storage.buildRetentionDays`. |
+| `InvalidSkewProtectionMaxAgeError` | `skewProtection.maxAge` exceeds `storage.buildRetentionDays`. |
 | `InvalidWebFunctionOptionError` | `maxConcurrencyPerEnvironment` is not an integer in 1–128, `maxEnvironments` is not an integer in 2–10000, or `rateLimit` is not 0, 100–1000 in steps of 100, or 2000–10000 in steps of 1000. |
 | `LoggingV2RegionError` | `logging.version: 'v2'` in a stack outside us-east-1. |
 | `MiddlewareNeedsCloudFrontDoorError` | The app's Next.js middleware is built as a separate Lambda@Edge function (`middleware: { external: true }` in a hand-written `open-next.config.ts`) and the door is not CloudFront. Middleware bundled into the server function (the default) works behind every door. |

@@ -21,6 +21,9 @@
   "author": "Amazon Web Services",
   "license": "Apache-2.0",
   "type": "module",
+  "sideEffects": [
+    "./dist/index.mock.js"
+  ],
   "files": [
     "dist",
     "README.md",
@@ -53,6 +56,7 @@
     "@aws-sdk/client-dynamodb": "^3.1185.0",
     "@aws-sdk/lib-dynamodb": "^3.1185.0",
     "@aws-sdk/util-dynamodb": "^3.996.9",
+    "@smithy/core": "^3.42.0",
     "@standard-schema/spec": "^1.1.0",
     "defu": "^6.1.7"
   },

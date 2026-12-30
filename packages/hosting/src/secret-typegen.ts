@@ -213,7 +213,6 @@ function collectFromSourceFile(
 	allowed: Set<string>,
 	secretKeys: Set<string>,
 	configKeys: Set<string>,
-	schemaKeys: { secret: Set<string>; config: Set<string> },
 	dynamicCallSites: DynamicCallSite[],
 ): boolean {
 	const bindings = buildMarkerBindings(ts, sourceFile, allowed);
@@ -230,7 +229,6 @@ function collectFromSourceFile(
 				if (arg && ts.isStringLiteralLike(arg)) {
 					(fn === 'secret' ? secretKeys : configKeys).add(arg.text);
 					if (schemaArgOf(ts, node)) {
-						schemaKeys[fn].add(arg.text);
 						hasSchema = true;
 					}
 				} else if (arg) {
@@ -383,8 +381,24 @@ function resolveSchemaTypesIn(
 	}
 }
 
+function escapeRegExp(text: string): string {
+	return text.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&');
+}
+
+/**
+ * Matches the raw text of an import from one of `markerModules`. A parsed specifier ends at its
+ * closing quote, or at the end of the line when the quote is missing, so a slash after it means a
+ * different module (`aws-cdk-blocks/ui`).
+ */
+function markerModulePattern(markerModules: string[]): RegExp {
+	return new RegExp(`['"](?:${markerModules.map(escapeRegExp).join('|')})(?!/)`);
+}
+
 /**
  * Statically scan the app for `secret()` / `config()` string-literal keys.
+ *
+ * TypeScript is loaded only when the text of some file could hold such a call, because
+ * loading it dominates the scan.
  *
  * @param options - See {@link TypegenOptions}.
  * @returns The de-duplicated, sorted keys per kind, plus any non-literal call sites.
@@ -393,7 +407,8 @@ function resolveSchemaTypesIn(
 export async function scanValueKeys(options: TypegenOptions = {}): Promise<ScanResult> {
 	const cwd = options.cwd ?? process.cwd();
 	const include = options.include ?? DEFAULT_TYPEGEN_INCLUDE;
-	const allowed = new Set(options.markerModules ?? DEFAULT_MARKER_MODULES);
+	const markerModules = options.markerModules ?? DEFAULT_MARKER_MODULES;
+	const allowed = new Set(markerModules);
 
 	const files = await fg(include, {
 		cwd,
@@ -401,19 +416,35 @@ export async function scanValueKeys(options: TypegenOptions = {}): Promise<ScanR
 		ignore: ['**/node_modules/**', '**/dist/**', '**/.cdk-blocks/**', '**/*.d.ts'],
 	});
 
+	const markerModule = markerModulePattern(markerModules);
+	const candidates: { file: string; text: string }[] = [];
+	for (const file of files) {
+		const text = await readFile(file, 'utf-8');
+		// An escape (`s\u0065cret`, `'\x40aws-cdk-blocks'`) spells a name that is not in the raw
+		// text, so a file with a backslash is always parsed.
+		if (text.includes('\\') || (/\b(?:secret|config)\b/.test(text) && markerModule.test(text))) {
+			candidates.push({ file, text });
+		}
+	}
+	if (candidates.length === 0) {
+		return {
+			secretKeys: [],
+			configKeys: [],
+			valueTypes: { secret: {}, config: {} },
+			dynamicCallSites: [],
+			scannedFiles: files.sort(),
+		};
+	}
+
 	const ts = await loadTypeScript();
 	const secretKeys = new Set<string>();
 	const configKeys = new Set<string>();
-	const schemaKeys = { secret: new Set<string>(), config: new Set<string>() };
 	const dynamicCallSites: DynamicCallSite[] = [];
 
 	const schemaFiles: string[] = [];
-	for (const file of files) {
-		const text = await readFile(file, 'utf-8');
+	for (const { file, text } of candidates) {
 		const sourceFile = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, /* setParentNodes */ true);
-		if (
-			collectFromSourceFile(ts, sourceFile, file, allowed, secretKeys, configKeys, schemaKeys, dynamicCallSites)
-		) {
+		if (collectFromSourceFile(ts, sourceFile, file, allowed, secretKeys, configKeys, dynamicCallSites)) {
 			schemaFiles.push(file);
 		}
 	}
@@ -609,7 +640,6 @@ export async function watchHostingValues(options: WatchOptions = {}): Promise<()
 	// Aborted during the first scan (Ctrl+C before it finished): an `abort` listener added
 	// now would never fire, so don't open any watchers at all.
 	if (options.signal?.aborted) {
-		if (timer) clearTimeout(timer);
 		return () => {};
 	}
 

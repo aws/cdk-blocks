@@ -37,7 +37,7 @@ import { looksLikeSvg } from './ipx_allowlist.js';
 import { SHARP_VERSION_RANGE } from './shared/sharp.js';
 
 export const IPX_LAMBDA_HANDLER_SOURCE = `import { createIPX, createIPXWebServer, ipxHttpStorage } from 'ipx';
-import { S3Client, GetObjectCommand } from '@aws-sdk/client-s3';
+import { S3Client, GetObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3';
 import { Buffer } from 'node:buffer';
 import { AsyncLocalStorage } from 'node:async_hooks';
 
@@ -211,7 +211,7 @@ const s3IpxStorage = {
   async getMeta(id) {
     try {
       const res = await s3.send(
-        new GetObjectCommand({ Bucket: bucket, Key: resolveKey(id) }),
+        new HeadObjectCommand({ Bucket: bucket, Key: resolveKey(id) }),
       );
       // IPX wants { mtime, maxAge?, size? }; mtime and size are
       // enough for ETag generation.
@@ -488,7 +488,7 @@ export const IPX_LAMBDA_PACKAGE_JSON = JSON.stringify(
       // The SVG gate also relies on ipx calling the storage adapters' getData for
       // every source (svgGuard wraps it); its 415 does NOT depend on ipx's error
       // mapping (the handler returns it). Re-run the executable handler tests in
-      // nitro_internal.test.ts when bumping this.
+      // ipx_handler_exec.test.ts when bumping this.
       ipx: '3.1.1',
       sharp: SHARP_VERSION_RANGE,
     },
@@ -496,7 +496,7 @@ export const IPX_LAMBDA_PACKAGE_JSON = JSON.stringify(
     // npm would nest a vulnerable sharp under ipx/node_modules and ipx would
     // load it (GHSA-wq5f-xc86-pv6w). Force ipx onto the root sharp above.
     overrides: { sharp: '$sharp' },
-    // @aws-sdk/client-s3 is provided by the Lambda Node 20 runtime;
+    // @aws-sdk/client-s3 is provided by the Lambda Node 24 runtime;
     // we don't bundle it (saves ~16 MB unzipped, keeps the bundle
     // under Lambda's 50 MB limit).
   },
