@@ -1,7 +1,7 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { Annotations } from 'aws-cdk-lib';
+import { Annotations, Aspects, type CfnResource, Stack } from 'aws-cdk-lib';
 import * as ec2 from 'aws-cdk-lib/aws-ec2';
 import { type Construct, type IConstruct, Node } from 'constructs';
 import { getBlocksRoot } from './root-registry.js';
@@ -311,6 +311,31 @@ export function finalizeVpc(scope: Construct, options: BlocksVpcOptions): void {
 	// normalize to the same id fail loudly with a duplicate construct id instead
 	// of one being skipped.
 
+	const endpoints: ec2.VpcEndpoint[] = [];
+
+	// In an aspect: `endpoints` is filled below, and the app overrides the logical ids after this function returns.
+	Aspects.of(scope).add({
+		visit(node) {
+			if (node !== scope) return;
+			const stack = Stack.of(scope);
+			const overridden = endpoints.some((endpoint) => {
+				const resource = endpoint.node.defaultChild as CfnResource;
+				return stack.resolve(resource.logicalId) !== stack.getLogicalId(resource);
+			});
+			if (overridden) return;
+			// An info: synth can't know whether the stack is deployed, and for a new stack nothing is wrong (D-033).
+			Annotations.of(scope).addInfoV2(
+				'blocks:vpc:endpoint-ids',
+				`The VPC endpoints of ${scope.node.path} have the logical ids of a new stack. If the stack was deployed ` +
+					'with an AWS CDK Blocks release that gave them other ids, keep those ids before you deploy, or ' +
+					'CloudFormation stops with "already has a route with destination-prefix-list-id" or "conflicting DNS ' +
+					'domain". `npm run deploy` compares the ids; `cdk deploy` does not. See ' +
+					'https://github.com/aws/cdk-blocks/blob/main/packages/blocks/VPC.md#keep-the-endpoint-ids-of-a-deployed-stack. ' +
+					"For a new stack, hide this with `Annotations.of(stack).acknowledgeInfo('blocks:vpc:endpoint-ids')`.",
+			);
+		},
+	});
+
 	// Provision gateway endpoints (deduplicated). Gateway endpoints attach to
 	// route tables, not ENIs, so they have no security-group layer.
 	const provisionedGateway = new Set<string>();
@@ -321,7 +346,7 @@ export function finalizeVpc(scope: Construct, options: BlocksVpcOptions): void {
 		provisionedGateway.add(key);
 
 		const constructId = `VpcGw${endpointServiceKey(service)}`;
-		new ec2.GatewayVpcEndpoint(scope, constructId, { vpc, service });
+		endpoints.push(new ec2.GatewayVpcEndpoint(scope, constructId, { vpc, service }));
 	}
 
 	// Always add CloudWatch Logs — every in-VPC Lambda needs it for log delivery,
@@ -398,6 +423,7 @@ export function finalizeVpc(scope: Construct, options: BlocksVpcOptions): void {
 			// SG exists to prevent.
 			open: false,
 		});
+		endpoints.push(endpoint);
 		for (const dependent of endpointClientDependents) {
 			Node.of(dependent).addDependency(endpoint);
 		}

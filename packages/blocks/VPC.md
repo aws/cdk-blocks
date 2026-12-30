@@ -149,6 +149,13 @@ CREATE_FAILED | AWS::EC2::VPCEndpoint | VpcIflogsC41AB1CD
 private-dns-enabled cannot be set because there is already a conflicting DNS domain for logs....amazonaws.com in the VPC vpc-...
 ```
 
+`npm run deploy` checks this before it deploys. When a deployed endpoint would get another
+id and cause one of these errors, it stops and prints the entries for step 2, so you can skip step 1. It skips a stack
+that it can't read with your credentials, a stack in another account, and a template
+that is YAML or has no path metadata. `cdk deploy`, a `Pipeline` and `npm run sandbox`
+don't check. Their synth reports the info `blocks:vpc:endpoint-ids` instead, which
+`npm run sandbox` shows only when it prints the full CDK output.
+
 The rollback leaves the deployed endpoints in place. Do these steps before you
 deploy, or after such a failure. Stacks you can delete, such as a sandbox, don't
 need them if you destroy and deploy them again. `npm run sandbox` normally deploys
@@ -186,9 +193,9 @@ stack, under the name of its top-level stack), because their ids differ. In a `c
 `my-app` in stage `prod` is `prod-my-app`. In a `Pipeline`, the stage id is
 `<pipeline id>-<branch>-Stage-<stage name>`, so the name is for example
 `Pipeline-main-Stage-prod-my-app`. A stack that isn't listed uses the short ids, and
-synth prints `has no deployed endpoint ids`. That is right for a new stack, and an
-empty entry (`'my-app-new': {}`) turns the message off. For a deployed stack, its name
-is missing or misspelled, and the deploy fails with the errors above.
+synth prints the info `blocks:vpc:endpoint-ids`. That is right for a new stack, and
+`cdk.Annotations.of(blocksStack).acknowledgeInfo('blocks:vpc:endpoint-ids')` hides it. For a
+deployed stack, its name is missing or misspelled, and the deploy fails with the errors above.
 
 With a VPC you pass:
 
@@ -213,7 +220,6 @@ const deployedEndpointIds: Record<string, Record<string, string>> = {
 };
 const stackKey = blocksStack.stackName;
 const endpointIds = deployedEndpointIds[stackKey];
-if (!endpointIds) console.warn(`WARNING ${stackKey} has no deployed endpoint ids: if it is already deployed, add it`);
 for (const [id, logicalId] of Object.entries(endpointIds ?? {})) {
   const endpoint = blocksStack.node.tryFindChild(id)?.node.defaultChild as cdk.CfnResource | undefined;
   if (endpoint) endpoint.overrideLogicalId(logicalId);
@@ -241,7 +247,6 @@ const deployedEndpointIds: Record<string, Record<string, string>> = {
 };
 const stackKey = blocksStack.stackName;
 const endpointIds = deployedEndpointIds[stackKey];
-if (!endpointIds) console.warn(`WARNING ${stackKey} has no deployed endpoint ids: if it is already deployed, add it`);
 for (const [id, logicalId] of Object.entries(endpointIds ?? {})) {
   const endpoint = blocksStack.node.tryFindChild(id)?.node.defaultChild as cdk.CfnResource | undefined;
   if (endpoint) endpoint.overrideLogicalId(logicalId);
@@ -339,7 +344,7 @@ stack (see the
 
 **3. Deploy.** The endpoints are not replaced.
 
-If synth prints `has no deployed endpoint ids` for a stack that is already deployed,
+If synth prints the info `blocks:vpc:endpoint-ids` for a stack that is already deployed,
 stop and correct its name in the table. Synth prints `has no endpoint` for an entry it
 did not apply:
 

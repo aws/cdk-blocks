@@ -711,6 +711,41 @@ describe('finalizeVpc — endpoint logical ids', () => {
 		);
 	});
 
+	it('says at synth that a deployed stack must keep its ids, until an id is overridden or the info acknowledged', () => {
+		const infos = (after: (stack: cdk.Stack) => void, provisionEndpoints?: boolean): number => {
+			const stack = new cdk.Stack(new cdk.App(), 'TestStack');
+			const options: BlocksVpcOptions = { network: new ec2.Vpc(stack, 'Vpc'), provisionEndpoints };
+			initializeVpc(stack, options);
+			finalizeVpc(stack, options);
+			after(stack);
+			const found = Annotations.fromStack(stack).findInfo(
+				'*',
+				Match.stringLikeRegexp('VPC\\.md#keep-the-endpoint-ids'),
+			);
+			return found.length;
+		};
+		assert.equal(
+			infos(() => {}),
+			1,
+		);
+		assert.equal(
+			infos(() => {}, false),
+			0,
+			'no endpoints',
+		);
+		assert.equal(
+			infos((stack) => cdk.Annotations.of(stack).acknowledgeInfo('blocks:vpc:endpoint-ids')),
+			0,
+		);
+		assert.equal(
+			infos((stack) => {
+				const endpoint = stack.node.findChild('VpcGws3').node.defaultChild as cdk.CfnResource;
+				endpoint.overrideLogicalId('VpcGwcomamazonawsTokenAWSRegion13s323FFB7BF');
+			}),
+			0,
+		);
+	});
+
 	it('provisions one endpoint for two instances of the same service', () => {
 		const ids = endpointIds(
 			synthWith((scope) => {

@@ -327,6 +327,7 @@ describe('topLevelStackNodes', () => {
 				stackName: 'my-app',
 				region: 'eu-west-1',
 				account: '111122223333',
+				templateFile: 'my-app.template.json',
 				dependencies: ['edge-lambda-stack-x'],
 			},
 			{
@@ -335,6 +336,7 @@ describe('topLevelStackNodes', () => {
 				stackName: 'my-app-CfMonitoring-0a1b2c3d',
 				region: 'us-east-1',
 				account: '111122223333',
+				templateFile: 'monitoring.template.json',
 				dependencies: ['my-app'],
 			},
 			{
@@ -343,6 +345,7 @@ describe('topLevelStackNodes', () => {
 				stackName: 'edge-lambda-stack-x',
 				region: 'us-east-1',
 				account: '111122223333',
+				templateFile: 'edge.template.json',
 				dependencies: [],
 			},
 			// The CLI selects a stack by its construct path, not by its artifact id or its stack name.
@@ -352,6 +355,7 @@ describe('topLevelStackNodes', () => {
 				stackName: 'main-prod',
 				region: undefined,
 				account: undefined,
+				templateFile: 'main.template.json',
 				dependencies: [],
 			},
 		]);

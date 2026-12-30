@@ -16,7 +16,7 @@ The logical ids of the VPC endpoints that CDK Blocks provisions are now fixed (`
      --output text
    ```
 
-2. After `BlocksStack.create()` in `index.cdk.ts`, give each endpoint its deployed id, with one set of entries per deployed stack, under its name in CloudFormation. In a `cdk.Stage` that name is `<stage id>-<stack id>`, and in a `Pipeline` it is `<pipeline id>-<branch>-Stage-<stage name>-<stack id>`. If the name of a deployed stack is missing or misspelled, synth prints `has no deployed endpoint ids`, and the deploy fails. The key of an entry is `VpcGw` (gateway) or `VpcIf` (interface) plus the service name after the region, letters and digits only:
+2. After `BlocksStack.create()` in `index.cdk.ts`, give each endpoint its deployed id, with one set of entries per deployed stack, under its name in CloudFormation. In a `cdk.Stage` that name is `<stage id>-<stack id>`, and in a `Pipeline` it is `<pipeline id>-<branch>-Stage-<stage name>-<stack id>`. If the name of a deployed stack is missing or misspelled, synth prints the info `blocks:vpc:endpoint-ids`, and the deploy fails. The key of an entry is `VpcGw` (gateway) or `VpcIf` (interface) plus the service name after the region, letters and digits only:
 
    ```typescript
    import * as cdk from 'aws-cdk-lib';
@@ -29,7 +29,6 @@ The logical ids of the VPC endpoints that CDK Blocks provisions are now fixed (`
    };
    const stackKey = blocksStack.stackName;
    const endpointIds = deployedEndpointIds[stackKey];
-   if (!endpointIds) console.warn(`WARNING ${stackKey} has no deployed endpoint ids: if it is already deployed, add it`);
    for (const [id, logicalId] of Object.entries(endpointIds ?? {})) {
      const endpoint = blocksStack.node.tryFindChild(id)?.node.defaultChild as cdk.CfnResource | undefined;
      if (endpoint) endpoint.overrideLogicalId(logicalId);
