@@ -55,7 +55,7 @@ const ALLOWLIST = [
 	},
 	{
 		at: 'packages/blocks/src/vendorize/run.ts', in: 'downloadPublished', site: "execFileSync('npm', ['pack', `${packageName}@${version}`, '--pack-destination', relative(projectRoot, tempDir)], { cwd: projectRoot, stdio: 'pipe', shell: process.platform === 'win32', })",
-		reason: 'npm pack of an installed package: shell only on Windows, for the npm.cmd shim. The name resolved to an installed package, the version matched VERSION_PATTERN, and the destination is a relative mkdtemp() path under vendor/.',
+		reason: 'npm pack of an installed package: shell only on Windows, for the npm.cmd shim. The name matched PACKAGE_NAME_PATTERN, the version VERSION_PATTERN, and the destination is a relative mkdtemp() path under vendor/.',
 	},
 	{ at: 'packages/create-block/src/index.ts', in: 'resolvePublishedRange', site: "execFileSync('npm', ['view', pkgName, 'version'], { encoding: 'utf-8', stdio: ['ignore', 'pipe', 'ignore'], shell: process.platform === 'win32', })", reason: `npm view of an @aws-cdk-blocks/* name: ${WINDOWS_NPM}` },
 	{ at: 'packages/create-block/src/index.ts', in: 'verify', site: "execFileSync('npm', ['run', 'build', '-w', pkgName], { cwd: root, stdio: 'inherit', shell: process.platform === 'win32', })", reason: `npm run build -w <validated name>: ${WINDOWS_NPM}` },

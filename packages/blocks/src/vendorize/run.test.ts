@@ -89,9 +89,9 @@ function makeApp(): string {
   return app;
 }
 
-function runVendorize(app: string, { force = false, env = {} }: { force?: boolean; env?: Record<string, string> } = {}) {
+function runVendorize(app: string, { force = false, env = {}, pkg = PKG }: { force?: boolean; env?: Record<string, string>; pkg?: string } = {}) {
   const script = `import { vendorize } from ${JSON.stringify(VENDORIZE_ENTRY)};
-vendorize(${JSON.stringify(PKG)}, { force: ${force} });`;
+vendorize(${JSON.stringify(pkg)}, { force: ${force} });`;
   const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
     cwd: app,
     encoding: 'utf-8',
@@ -235,6 +235,21 @@ describe('vendorize', () => {
     assert.strictEqual(existsSync(marker), false);
     assert.strictEqual(read(app, '.npm-log'), '');
     assert.match(read(app, 'vendor/bb-fake/src/index.ts'), /my customization/);
+  });
+
+  test('--force refuses a package name npm could not have published, without running npm', () => {
+    const app = makeApp();
+    const pkg = '@aws-cdk-blocks/bb-fake&calc';
+    const vendored = join(app, 'vendor', 'bb-fake&calc');
+    mkdirSync(vendored, { recursive: true });
+    writeFileSync(join(vendored, 'package.json'), JSON.stringify({ name: pkg, version: '1.2.3' }));
+    symlinkSync(vendored, join(app, 'node_modules', ...pkg.split('/')));
+    const { status, stderr } = runVendorize(app, { force: true, pkg });
+
+    assert.strictEqual(status, 1);
+    assert.match(stderr, /is not a published package name/);
+    assert.strictEqual(read(app, '.npm-log'), '');
+    assert.deepStrictEqual(vendorEntries(app), ['bb-fake&calc']);
   });
 
   test('points out a previous copy that an interrupted run left in vendor/.vendorize-*/old/', () => {

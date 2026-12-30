@@ -17,6 +17,8 @@ const VENDOR_DIR = 'vendor';
 const WORK_DIR_PREFIX = '.vendorize-';
 /** A published version: digits, dots and semver's prerelease/build characters only. */
 const VERSION_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+/** An npm package name: lowercase, with only the URL-safe punctuation npm allows. */
+const PACKAGE_NAME_PATTERN = /^(?:@[a-z0-9~-][a-z0-9._~-]*\/)?[a-z0-9~-][a-z0-9._~-]*$/;
 
 export interface VendorizeOptions {
   force?: boolean;
@@ -99,6 +101,12 @@ function locateSource(projectRoot: string, packageName: string, packageJsonPath:
       `Nothing was changed. Set "version" in ${VENDOR_DIR}/${shortName}/package.json to the published version it came from and run the command again.`,
     ]);
   }
+  if (!PACKAGE_NAME_PATTERN.test(packageName)) {
+    throw new VendorizeError([
+      `Error: ${JSON.stringify(packageName)} is not a published package name, so there is no published source to re-vendorize from.`,
+      `Nothing was changed: ${VENDOR_DIR}/${shortName}/ is untouched.`,
+    ]);
+  }
 
   console.log(`node_modules/${packageName} is the vendorized copy; downloading the published ${packageName}@${version}...`);
   return downloadPublished(projectRoot, packageName, version, shortName);
@@ -114,7 +122,7 @@ function downloadPublished(projectRoot: string, packageName: string, version: st
   try {
     // Run from the app so its .npmrc (registry, auth) applies. Arguments go to
     // npm as an argv array; Windows needs a shell to run the `npm.cmd` shim,
-    // which is safe because the package name resolved to an installed package,
+    // which is safe because the package name matched PACKAGE_NAME_PATTERN,
     // the version matched VERSION_PATTERN and the relative destination is
     // `vendor/.vendorize-download-<random>`, so none holds a space or a
     // shell-significant character.
