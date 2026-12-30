@@ -86,7 +86,7 @@ import {
   withSsrCacheGuardNodeOption,
 } from './ssr_cache_guard.js';
 import { resolveHandlerModule } from './handler_module.js';
-import { forwardedHeadersTrustFor, withoutForwardedClientAddress } from './forwarded_headers.js';
+import { forwardedHeadersTrustFor, WEB_FUNCTION_FORWARDED_TRUST, withoutForwardedClientAddress } from './forwarded_headers.js';
 import { apiGatewayDoor } from './apigw_door.js';
 import { registerUploads } from './cf_helpers.js';
 import { ALB_LAMBDA_RESPONSE_LIMIT, LAMBDA_SYNC_RESPONSE_LIMIT, warnOversizedProxyAssets } from './proxy_limits.js';
@@ -1122,7 +1122,12 @@ export class HostingConstruct extends Construct {
         this.warnInapplicableWebFunctionOptions(props.compute);
         const webFunction = new WebFunctionConstruct(this, `WebCompute-${name}`, {
           name,
-          computeResource: this.withSsrCacheGuard(name, resource, ssrCacheGuardConfig, 'web-function').resource,
+          computeResource: this.withSsrCacheGuard(
+            name,
+            resource,
+            { ...ssrCacheGuardConfig, forwarded: WEB_FUNCTION_FORWARDED_TRUST },
+            'web-function',
+          ).resource,
           timeout: computeTimeout,
           logRetention: props.compute.logRetention,
           skipRegionValidation: props.skipRegionValidation,
@@ -2900,7 +2905,10 @@ export class HostingConstruct extends Construct {
           "the request's cookies or Authorization should send `Cache-Control: private`, or list those " +
           'credentials in cdn.cacheKeyCookies/cdn.cacheKeyHeaders. ' +
           "Its requests' forwarded headers are not rewritten either: it sees the door's own Host, " +
-          'X-Forwarded-For and x-forwarded-proto, so read the public host and the client address with care.',
+          'X-Forwarded-For and x-forwarded-proto, so read the public host and the client address with care.' +
+          (config.forwarded?.refererHeader
+            ? " Its Referer header is CloudFront's origin-verify value, not the visitor's: don't log it or redirect to it."
+            : ''),
       );
     }
     const installed = result.resource !== resource;

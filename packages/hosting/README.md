@@ -403,6 +403,10 @@ or appends: `Host` and `x-forwarded-host` both name the public host,
 the viewer's scheme. Behind the CloudFront and stacked doors, a Lambda event's
 `requestContext.identity.sourceIp` (REST) or `requestContext.http.sourceIp`
 (HTTP API) is the client's address too; behind API Gateway it already is.
+`Referer` is the visitor's behind every built-in door, and absent when the
+visitor sent none. Behind the CloudFront door with Lambda compute it is also absent on a large
+request, for example one with more than about 4 KB of cookies, or less with a
+long `Referer` or query string: the server could refuse the request with it.
 What each door is trusted for:
 
 | Door | Public host from | Client address from | Scheme from |
@@ -413,7 +417,10 @@ What each door is trusted for:
 | API Gateway | `Host` (the API's domain or the custom domain) | the event's `sourceIp`, API Gateway's own peer (a Lambda Web Adapter server reads it from the adapter's `x-amzn-request-context` header) | `x-forwarded-proto` |
 
 Values a client sends in `X-Forwarded-For` (or `x-blocks-viewer-ip`) are never
-used, and `x-blocks-viewer-ip` never reaches the server. A client-sent
+used, and `x-blocks-viewer-ip` never reaches the server. Behind the CloudFront
+door with Lambda compute, the router copies the viewer's `Referer` to
+`x-blocks-viewer-referer`, over any value the client sent, and Hosting moves it
+back to `Referer` before the server sees the request. A client-sent
 `x-forwarded-host` never reaches the server behind the ALB and API Gateway
 doors. Each server origin admits only its door (the CloudFront door's
 origin-verify header and origin access control, the stacked router's edge
@@ -1375,7 +1382,7 @@ The REST API invokes the server the way it was built:
 | Buffered: Nitro's `aws-lambda` preset with `awsLambda.streaming` off (Nitro's default) | Lambda proxy, which reads the `{ statusCode, headers, body }` object the handler returns | Sent whole once the handler returns; Lambda limits it to 6 MB |
 
 - **Origin-verify secret.** CloudFront adds a secret as the `Referer` origin
-  custom header (a viewer's own `Referer` is replaced), and the REST API's
+  custom header (the viewer's own travels as `x-blocks-viewer-referer`), and the REST API's
   resource policy denies any request without it.
   - Secrets Manager generates the secret once per stack. The policy and the
     CloudFront origin read it through a CloudFormation
@@ -1384,9 +1391,11 @@ The REST API invokes the server the way it was built:
   - Anyone who can read the distribution's config
     (`cloudfront:GetDistributionConfig`), the API's policy (`apigateway:GET`)
     or the Secrets Manager secret can read it.
-  - Your SSR app receives it as the request's `Referer` header. Don't log
-    that header (for example with a `combined`-format request logger) or
-    redirect back to it.
+  - Your SSR app doesn't receive it: Hosting sets `Referer` back to the
+    visitor's value, or removes it when the visitor sent none. The exception is
+    a server with the `SsrCacheGuardNotInstalled` warning, which receives the
+    secret as `Referer` and the visitor's value as `x-blocks-viewer-referer`.
+    There, don't log `Referer` or redirect to it.
 - **A separate image origin.** A Nuxt IPX image optimizer (`imageOptimization.baseURL`)
   gets its own REST API with its own secret, so neither value reaches the other
   Lambda.
@@ -1436,8 +1445,8 @@ The REST API invokes the server the way it was built:
     stack's id), with or without a web ACL, which exempts them from the
     stage's rate rule.
   - It logs the requests a rule blocked or counted to a CloudWatch log group
-    named `aws-waf-logs-…`, with the `Referer`, `Cookie` and `Authorization`
-    headers redacted. It keeps no sampled requests, which AWS WAF doesn't
+    named `aws-waf-logs-…`, with the `Referer`, `x-blocks-viewer-referer`,
+    `Cookie` and `Authorization` headers redacted. It keeps no sampled requests, which AWS WAF doesn't
     redact.
   - Cost: each web ACL has a monthly charge, a charge per request it
     evaluates (every uncached SSR request is evaluated by two web ACLs), and

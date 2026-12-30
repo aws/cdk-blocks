@@ -336,6 +336,7 @@ void describe('server origin lock-down', () => {
       template.hasResourceProperties('AWS::WAFv2::LoggingConfiguration', {
         RedactedFields: [
           { SingleHeader: { Name: 'referer' } },
+          { SingleHeader: { Name: 'x-blocks-viewer-referer' } },
           { SingleHeader: { Name: 'cookie' } },
           { SingleHeader: { Name: 'authorization' } },
         ],

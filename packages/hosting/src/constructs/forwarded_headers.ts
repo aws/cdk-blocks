@@ -35,7 +35,10 @@
  * behind the CloudFront doors, a Lambda event's
  * `requestContext.identity.sourceIp` / `requestContext.http.sourceIp` are the
  * client address too (behind the direct doors they already are), and the
- * `x-blocks-viewer-ip` header is removed. A framework
+ * `x-blocks-viewer-ip` header is removed. Behind the CloudFront door with Lambda compute,
+ * `Referer` is the viewer's, from the `x-blocks-viewer-referer` header the
+ * router sets (which is removed), or absent when the viewer sent none; a Web
+ * Function and the other doors get the viewer's `Referer` as sent. A framework
  * then reads the right values whichever header it trusts (SvelteKit's
  * `HOST_HEADER`/`ADDRESS_HEADER` with `XFF_DEPTH=1`, Nitro's `Host` and
  * `getRequestIP(event, { xForwardedFor: true })`, Astro once
@@ -65,6 +68,23 @@ export const VIEWER_IP_HEADER = 'x-blocks-viewer-ip';
  */
 export const VIEWER_IP_JS = `if (event.viewer && event.viewer.ip) { request.headers['${VIEWER_IP_HEADER}'] = { value: event.viewer.ip }; } else { delete request.headers['${VIEWER_IP_HEADER}']; }`;
 
+/**
+ * The header the CloudFront door's router sets to the viewer's `Referer`, over
+ * any value the client sent. CloudFront sends its own `Referer` to a REST API
+ * origin (see `server_origin.ts`).
+ */
+export const VIEWER_REFERER_HEADER = 'x-blocks-viewer-referer';
+
+/**
+ * CloudFront Functions source (JS 2.0) that sets {@link VIEWER_REFERER_HEADER}
+ * on `request` from the viewer's `Referer`, and removes a client-sent one when
+ * the request has no `Referer`. A large request (8 KB of URL, headers and
+ * cookies as JSON) also goes without it: the server origin refuses large
+ * ones (Node.js at 16 KB, with what CloudFront and API Gateway add), and
+ * CloudFront's own short `Referer` takes no such room.
+ */
+export const VIEWER_REFERER_JS = `if (request.headers.referer && Buffer.byteLength(JSON.stringify([request.uri, request.querystring, request.headers, request.cookies])) < 8192) { request.headers['${VIEWER_REFERER_HEADER}'] = { value: request.headers.referer.value }; } else { delete request.headers['${VIEWER_REFERER_HEADER}']; }`;
+
 /** Which forwarded headers come from the door (see the module docs). */
 export interface ForwardedHeadersTrust {
   /**
@@ -83,10 +103,23 @@ export interface ForwardedHeadersTrust {
   readonly hostHeader: 'x-forwarded-host' | 'host';
   /** The viewer's scheme, when the door admits only that one (it redirects HTTP to HTTPS). */
   readonly proto?: 'https';
+  /**
+   * A header the door sets to the viewer's `Referer`, over any client value.
+   * When set, the request's own `Referer` is never the viewer's: it is
+   * replaced by this header's value, or removed when there is none.
+   */
+  readonly refererHeader?: string;
 }
 
-/** The CloudFront door (and a Web Function, which is only reachable through it). */
+/** The CloudFront door with Lambda compute, whose REST API origin gets CloudFront's own `Referer`. */
 export const CLOUDFRONT_FORWARDED_TRUST: ForwardedHeadersTrust = {
+  clientHeader: VIEWER_IP_HEADER,
+  hostHeader: 'x-forwarded-host',
+  proto: 'https',
+  refererHeader: VIEWER_REFERER_HEADER,
+};
+/** The CloudFront door with a Web Function, whose origin gets the viewer's own `Referer`. */
+export const WEB_FUNCTION_FORWARDED_TRUST: ForwardedHeadersTrust = {
   clientHeader: VIEWER_IP_HEADER,
   hostHeader: 'x-forwarded-host',
   proto: 'https',
@@ -137,7 +170,8 @@ export const generateForwardedHeadersCode = (trust: ForwardedHeadersTrust | unde
 const FORWARDED = ${JSON.stringify(trust ?? null)};
 const FORWARDED_INSTALLED = Symbol.for('aws-blocks.hosting.forwarded-headers');
 const FORWARDED_VIEWER_IP = ${JSON.stringify(VIEWER_IP_HEADER)};
-const FORWARDED_NAMES = ['host', 'x-forwarded-host', 'x-forwarded-for', 'x-forwarded-proto', FORWARDED_VIEWER_IP];
+const FORWARDED_VIEWER_REFERER = ${JSON.stringify(VIEWER_REFERER_HEADER)};
+const FORWARDED_NAMES = ['host', 'x-forwarded-host', 'x-forwarded-for', 'x-forwarded-proto', 'referer', FORWARDED_VIEWER_IP, FORWARDED_VIEWER_REFERER];
 
 function firstValue(value) {
   if (value == null) return undefined;
@@ -155,7 +189,8 @@ function addressValue(value) {
  * The values to set, from a header lookup (lower-case name -> value or
  * undefined) and what the server itself saw (peer.sourceIp: the event's or
  * the Lambda Web Adapter's sourceIp; peer.socket: the socket's peer):
- * { host?, 'x-forwarded-host'?, 'x-forwarded-for'?, 'x-forwarded-proto'?, 'x-blocks-viewer-ip'? },
+ * { host?, 'x-forwarded-host'?, 'x-forwarded-for'?, 'x-forwarded-proto'?, referer?,
+ *   'x-blocks-viewer-ip'?, 'x-blocks-viewer-referer'? },
  * where null removes the header and a missing key leaves it. Null when there
  * is nothing to rewrite.
  */
@@ -170,8 +205,9 @@ export function forwardedValues(get, peer) {
     // A client-sent x-forwarded-host never reaches the server.
     out['x-forwarded-host'] = null;
   }
-  // The door's own header never reaches the server (nor a client-sent one).
+  // The door's own headers never reach the server (nor client-sent ones).
   out[FORWARDED_VIEWER_IP] = null;
+  out[FORWARDED_VIEWER_REFERER] = null;
   const seen = peer && addressValue(peer.sourceIp);
   let client;
   if (FORWARDED.clientHeader) {
@@ -193,6 +229,10 @@ export function forwardedValues(get, peer) {
   const address = client ?? seen ?? (peer && addressValue(peer.socket));
   out['x-forwarded-for'] = address ?? null;
   if (FORWARDED.proto) out['x-forwarded-proto'] = FORWARDED.proto;
+  if (FORWARDED.refererHeader) {
+    // Not firstValue(): a URL can contain commas.
+    out.referer = [].concat(get(FORWARDED.refererHeader) ?? [])[0] ?? null;
+  }
   return out;
 }
 

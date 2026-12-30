@@ -23,6 +23,8 @@ import {
   STACKED_FORWARDED_TRUST,
   VIEWER_IP_HEADER,
   VIEWER_IP_JS,
+  VIEWER_REFERER_HEADER,
+  WEB_FUNCTION_FORWARDED_TRUST,
   forwardedHeadersTrustFor,
   withoutForwardedClientAddress,
 } from './forwarded_headers.js';
@@ -100,6 +102,8 @@ void describe('forwardedValues', () => {
       host: 'd111111abcdef8.cloudfront.net',
       'x-forwarded-host': 'd111111abcdef8.cloudfront.net',
       [VIEWER_IP_HEADER]: null,
+      [VIEWER_REFERER_HEADER]: null,
+      referer: null,
       'x-forwarded-for': '203.0.113.10',
       'x-forwarded-proto': 'https',
     });
@@ -136,6 +140,7 @@ void describe('forwardedValues', () => {
       host: 'd111111abcdef8.cloudfront.net',
       'x-forwarded-host': 'd111111abcdef8.cloudfront.net',
       [VIEWER_IP_HEADER]: null,
+      [VIEWER_REFERER_HEADER]: null,
       'x-forwarded-for': '203.0.113.10',
       'x-forwarded-proto': 'https',
     });
@@ -161,11 +166,12 @@ void describe('forwardedValues', () => {
           'x-forwarded-for': '6.6.6.6, 198.51.100.7',
         }),
       ),
-      { host: 'app.example.com', 'x-forwarded-host': 'app.example.com', [VIEWER_IP_HEADER]: null, 'x-forwarded-for': '198.51.100.7' },
+      { host: 'app.example.com', 'x-forwarded-host': 'app.example.com', [VIEWER_IP_HEADER]: null, [VIEWER_REFERER_HEADER]: null, 'x-forwarded-for': '198.51.100.7' },
     );
     assert.deepEqual(m.forwardedValues(lookup({ 'x-forwarded-host': 'evil.example' })), {
       'x-forwarded-host': null,
       [VIEWER_IP_HEADER]: null,
+      [VIEWER_REFERER_HEADER]: null,
       'x-forwarded-for': null,
     });
     assert.equal(
@@ -257,6 +263,39 @@ void describe('normalizeForwardedEvent', () => {
     });
     assert.deepEqual(event.headers, { Host: 'api.example.com', 'X-Forwarded-For': '198.51.100.1', 'x-forwarded-host': 'api.example.com' });
     assert.equal(event.requestContext?.identity?.sourceIp, '198.51.100.1');
+  });
+
+  void it('behind CloudFront: Referer is the viewer’s, or absent, in both header maps', async () => {
+    const m = await load<ForwardedModule>(CLOUDFRONT_FORWARDED_TRUST);
+    const page = 'https://app.example.com/list?ids=1,2';
+    const sent = m.normalizeForwardedEvent({
+      headers: { Referer: 'origin-value', 'X-Blocks-Viewer-Referer': page },
+      multiValueHeaders: { Referer: ['origin-value'], 'X-Blocks-Viewer-Referer': [page] },
+    });
+    assert.equal(sent.headers?.Referer, page);
+    assert.deepEqual(sent.multiValueHeaders?.Referer, [page]);
+    assert.ok(!/origin-value|viewer-referer/i.test(JSON.stringify(sent)), JSON.stringify(sent));
+
+    const single = m.normalizeForwardedEvent({ headers: { referer: 'origin-value', [VIEWER_REFERER_HEADER]: page } });
+    assert.equal(single.headers?.referer, page);
+
+    const none = m.normalizeForwardedEvent({
+      headers: { Referer: 'origin-value' },
+      multiValueHeaders: { Referer: ['origin-value'] },
+    });
+    assert.ok(!/origin-value|referer/i.test(JSON.stringify(none)), JSON.stringify(none));
+  });
+
+  void it('behind the other doors, and for a Web Function, Referer stays as it arrived', async () => {
+    for (const trust of [WEB_FUNCTION_FORWARDED_TRUST, STACKED_FORWARDED_TRUST, DIRECT_FORWARDED_TRUST, undefined]) {
+      const m = await load<ForwardedModule>(trust);
+      const event = m.normalizeForwardedEvent({
+        headers: { Referer: 'https://app.example.com/list', [VIEWER_REFERER_HEADER]: 'https://other.example/' },
+        multiValueHeaders: { Referer: ['https://app.example.com/list'] },
+      });
+      assert.equal(event.headers?.Referer, 'https://app.example.com/list');
+      assert.deepEqual(event.multiValueHeaders?.Referer, ['https://app.example.com/list']);
+    }
   });
 
   void it('runs in the handler wrapper before the handler', async () => {
@@ -351,6 +390,38 @@ void describe('Node HTTP server', () => {
     assert.deepEqual(seen.distinct?.host, ['d111111abcdef8.cloudfront.net']);
     assert.deepEqual(seen.distinct?.['x-forwarded-proto'], ['https']);
     assert.equal(seen.distinct?.[VIEWER_IP_HEADER], undefined);
+  });
+
+  void it('behind CloudFront: Referer is the viewer’s, or absent, in every view of the headers', async () => {
+    await load<ForwardedModule>(CLOUDFRONT_FORWARDED_TRUST);
+    const page = 'https://app.example.com/list?ids=1,2';
+    const sent = await serve([
+      ['host', 'origin.example'],
+      ['Referer', 'origin-value'],
+      ['X-Blocks-Viewer-Referer', page],
+    ]);
+    assert.equal(sent.headers.referer, page);
+    assert.deepEqual(sent.distinct?.referer, [page]);
+    assert.equal(sent.raw[sent.raw.findIndex((v) => v.toLowerCase() === 'referer') + 1], page);
+    assert.ok(!/origin-value|viewer-referer/i.test(JSON.stringify(sent)), JSON.stringify(sent));
+
+    const none = await serve([
+      ['host', 'origin.example'],
+      ['Referer', 'origin-value'],
+    ]);
+    assert.ok(!/origin-value|referer/i.test(JSON.stringify(none)), JSON.stringify(none));
+  });
+
+  void it('behind the other doors, and for a Web Function, Referer stays as it arrived', async () => {
+    for (const trust of [WEB_FUNCTION_FORWARDED_TRUST, STACKED_FORWARDED_TRUST, DIRECT_FORWARDED_TRUST]) {
+      await load<ForwardedModule>(trust);
+      const seen = await serve([
+        ['host', 'app.example.com'],
+        ['Referer', 'https://app.example.com/list'],
+      ]);
+      assert.equal(seen.headers.referer, 'https://app.example.com/list');
+      assert.deepEqual(seen.distinct?.referer, ['https://app.example.com/list']);
+    }
   });
 
   void it('keeps a header whose name is an Object.prototype key in headers and rawHeaders', async () => {
