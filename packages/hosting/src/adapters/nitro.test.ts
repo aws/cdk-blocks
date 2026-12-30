@@ -1050,7 +1050,10 @@ void describe('nitroAdapter — cache plugin per Nitro version', () => {
   void it('warns, naming the routes, when an app that declares both packages was built with nitropack', () => {
     writeApp({ ...NITRO_3, ...NITRO_2 });
     for (const [bundledRouteRules, expected] of [
-      [{ '/blog/**': { swr: true }, '/live': { cache: false } }, /built with Nitro 2 \(`nitropack`\).*these routes: \/blog\/\*\*\. Remove `nitro`/],
+      [
+        { '/blog/**': { swr: true }, '/live': { cache: false }, '/isr': { isr: 60 } },
+        /built with Nitro 2 \(`nitropack`\).*these routes: \/blog\/\*\*\. Remove `nitro`/,
+      ],
       [{ '/live': { cache: false } }, /^(?![\s\S]*built with Nitro 2)/],
     ] as const) {
       stderr = '';

@@ -495,6 +495,29 @@ for (const [file, content] of [['.output/server/index.mjs', 'export const handle
       assert.doesNotThrow(() => synthNitroApp('NitroBuildsBothDestroy', {}, { reuseFrontendBuild: 'true' }));
     });
 
+    it('asks for the framework when the build of a detected Nitro app writes dist/index.html and then fails', () => {
+      const failed = (id: string, props: Partial<HostingProps>, hint: boolean) => {
+        fs.rmSync(path.join(tmpDir, 'dist'), { recursive: true, force: true });
+        fs.writeFileSync(
+          path.join(tmpDir, 'package.json'),
+          JSON.stringify({ name: 'test', scripts: { build: 'node build.cjs' }, dependencies: { nitro: '*' } }),
+        );
+        assert.throws(
+          () => synthNitroApp(id, props),
+          (err: Error) => {
+            assert.strictEqual(err.name, 'NitroBuildError');
+            assert.strictEqual(/dist\/index\.html.*`framework: 'nitro'`/.test(err.message), hint, err.message);
+            return true;
+          },
+        );
+      };
+      writeProject('nitro', {
+        'build.cjs': "const fs = require('node:fs'); fs.mkdirSync('dist'); fs.writeFileSync('dist/index.html', 'x'); process.exit(1);",
+      });
+      failed('NitroFailsAfterDist', {}, true);
+      failed('NitroFailsAfterDistNamed', { framework: 'nitro' }, false);
+    });
+
     it('names dist as the missing output of a customAdapter in an app that declares nitro', () => {
       writeProject('nitro');
       assert.throws(
@@ -522,6 +545,9 @@ for (const [file, content] of [['.output/server/index.mjs', 'export const handle
         ).length;
       assert.strictEqual(warnings('NitroBaseUrl', {}), 1);
       assert.strictEqual(warnings('NitroBaseUrlBasePath', { basePath: '/app' }), 0);
+      // The adapter reads a Nitro 2 app's base path itself, so its routes are right without the prop.
+      fs.appendFileSync(path.join(tmpDir, '.output/server/index.mjs'), '\nconst config = {"app":{"baseURL":"/app/"}};');
+      assert.strictEqual(warnings('NitroBaseUrlDetected', {}), 0);
     });
 
     it('reports the framework it deploys to telemetry, also when the build fails', () => {

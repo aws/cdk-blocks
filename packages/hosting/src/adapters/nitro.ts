@@ -274,6 +274,10 @@ const rulePatternCovers = (broader: string, route: string): boolean => {
   return matchFrom(0, 0);
 };
 
+/** Whether a route rule caches on the presets that Hosting builds, which leave `isr` out. */
+const cachesOnAws = (rule: NitroRouteRule): boolean =>
+  Boolean(rule.cache) || Boolean((rule as Record<string, unknown>).swr);
+
 /**
  * Warn about each route rule that sets `isr` and nothing that caches. Nitro
  * implements `isr` only in its Vercel, Netlify and Zeabur presets; the
@@ -292,16 +296,14 @@ const rulePatternCovers = (broader: string, route: string): boolean => {
  */
 const warnIgnoredIsrRules = (routeRules: Record<string, NitroRouteRule>): void => {
   const entries = Object.entries(routeRules);
-  const caches = (rule: NitroRouteRule): boolean =>
-    Boolean(rule.cache) || Boolean((rule as Record<string, unknown>).swr);
   const ignored = entries
     .filter(([route, rule]) => {
-      if (!(rule as Record<string, unknown>).isr || caches(rule) || rule.prerender) return false;
+      if (!(rule as Record<string, unknown>).isr || cachesOnAws(rule) || rule.prerender) return false;
       if (route.endsWith('/_payload.json')) {
         const parent = route.slice(0, -'/_payload.json'.length) || '/';
         if (parent in routeRules) return false;
       }
-      return !entries.some(([other, otherRule]) => other !== route && caches(otherRule) && rulePatternCovers(other, route));
+      return !entries.some(([other, otherRule]) => other !== route && cachesOnAws(otherRule) && rulePatternCovers(other, route));
     })
     .map(([route]) => route);
   if (ignored.length === 0) return;
@@ -387,7 +389,7 @@ const warnNitro3CacheNotShared = (rules: Record<string, NitroRouteRule>): void =
 
 /** Warn when an app counted as Nitro 3 built with Nitro 2, which would have used the S3 cache. */
 const warnNitropackCacheNotShared = (routeRules: Record<string, NitroRouteRule>): void => {
-  const routes = Object.keys(routeRules).filter((route) => ruleUsesCache(routeRules[route]));
+  const routes = Object.keys(routeRules).filter((route) => cachesOnAws(routeRules[route]));
   if (routes.length === 0) return;
   process.stderr.write(
     `⚠️  This app was built with Nitro 2 (\`nitropack\`), but it also declares \`nitro\` (Nitro 3), so Hosting adds no shared S3 cache for these routes: ${routes.join(', ')}. ` +

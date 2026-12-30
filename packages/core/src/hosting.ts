@@ -1275,28 +1275,44 @@ const SELF_BUILDING_FRAMEWORKS: ReadonlySet<string> = new Set(['nextjs', 'nitro'
  */
 const MISSING_BUILD_OUTPUT_ERROR = /^[A-Za-z]*(?:OutputNotFound|OutputMissing)Error$/;
 
+/** `error` with `note` added to its message. Keeps an adapter's structured error (code, name, resolution) for callers that key on it. */
+const withNote = (error: Error, note: string): Error => {
+  const message = `${error.message}\n${note}`;
+  return error instanceof HostingError
+    ? new HostingError(error.code, { message, resolution: error.resolution }, error)
+    : new Error(message, { cause: error });
+};
+
 /**
  * Run the adapter. Under `BLOCKS_SKIP_FRONTEND_BUILD=1` the adapter doesn't
  * build either, and the output it deploys can differ from the dir checked
  * above (Next.js deploys `.open-next/`, not `.next/`). So a missing-output
  * error from the adapter also says the variable skipped the build.
+ * @param leavesStaticSite - whether the failed build wrote a static site that the next synth can deploy
  */
-const runAdapterNamingSkippedBuild = (
+const runAdapterNamingLeftovers = (
   run: () => DeployManifest,
   reuseBuild: ReturnType<typeof frontendBuildReuse>,
+  leavesStaticSite: () => boolean,
 ): DeployManifest => {
   try {
     return run();
   } catch (error) {
-    if (reuseBuild !== 'required' || !(error instanceof Error) || !MISSING_BUILD_OUTPUT_ERROR.test(error.name)) {
-      throw error;
+    if (!(error instanceof Error)) throw error;
+    if (reuseBuild === 'required' && MISSING_BUILD_OUTPUT_ERROR.test(error.name)) {
+      throw withNote(
+        error,
+        `${SKIP_FRONTEND_BUILD_ENV} is set, so the frontend build is skipped: build the frontend first or unset it.`,
+      );
     }
-    const message = `${error.message}\n${SKIP_FRONTEND_BUILD_ENV} is set, so the frontend build is skipped: build the frontend first or unset it.`;
-    // Keep the adapter's structured error (code, name, resolution) for callers that key on it.
-    if (error instanceof HostingError) {
-      throw new HostingError(error.code, { message, resolution: error.resolution }, error);
+    if (leavesStaticSite()) {
+      throw withNote(
+        error,
+        `The build wrote ${DEFAULT_BUILD_DIRS.spa}/index.html before it failed, and the next try can deploy that as a static site. ` +
+          "Before you try again, set `framework: 'nitro'` to deploy the server, or `framework: 'spa'` to deploy the static site.",
+      );
     }
-    throw new Error(message, { cause: error });
+    throw error;
   }
 };
 
@@ -1580,6 +1596,10 @@ export class Hosting extends Construct {
     // `env`, as in the templates) may be one of them, so it counts as one too.
     const region = cdk.Stack.of(this).region;
     const noWebAdapter = cdk.Token.isUnresolved(region) || !lambdaWebAdapterAvailableIn(region);
+    // The adapter's own build can write a static site, also when it fails, and
+    // the next synth then detects `spa`. A destroy deploys neither.
+    const adapterWroteStaticSite = () =>
+      !reuseBuild && framework === 'nitro' && resolveFramework(props, root).framework === 'spa';
     const manifest: DeployManifest = withComputeTarget(props.compute?.type ?? 'lambda', () =>
       withBuildProfile(
         {
@@ -1593,15 +1613,11 @@ export class Hosting extends Construct {
           ...(fixedBuildId ? { deterministicBuildId: FIXED_BUILD_ID } : {}),
           ...(reuseBuild ? { reuseBuild } : {}),
         },
-        () => runAdapterNamingSkippedBuild(() => adapter(root), reuseBuild),
+        () => runAdapterNamingLeftovers(() => adapter(root), reuseBuild, adapterWroteStaticSite),
       ),
     );
 
-    // The adapter's own build can write a static site next to the server. A
-    // destroy deploys neither.
-    if (!reuseBuild && framework === 'nitro' && resolveFramework(props, root).framework === 'spa') {
-      throw ambiguousBuildOutputError();
-    }
+    if (adapterWroteStaticSite()) throw ambiguousBuildOutputError();
 
     if (
       framework === 'nitro' &&
