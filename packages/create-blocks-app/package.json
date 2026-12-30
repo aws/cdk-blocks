@@ -24,13 +24,13 @@
     "create-blocks-app": "./dist/index.js"
   },
   "scripts": {
-    "build": "tsc",
+    "build": "tsc --build",
     "dev": "tsc --watch",
     "test": "node --test dist/**/*.test.js"
   },
   "dependencies": {
     "ci-info": "^4.4.0",
-    "minimatch": "^11.0.11"
+    "minimatch": "^11.0.25"
   },
   "devDependencies": {
     "aws-cdk-blocks": "^1.0.1",
@@ -45,6 +45,7 @@
   },
   "files": [
     "dist",
+    "!dist/.tsbuildinfo",
     "templates",
     "resources",
     "LICENSE"

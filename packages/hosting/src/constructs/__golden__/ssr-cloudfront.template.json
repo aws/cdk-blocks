@@ -614,6 +614,7 @@
         "BinaryMediaTypes": [
           "*/*"
         ],
+        "EndpointAccessMode": "BASIC",
         "EndpointConfiguration": {
           "Types": [
             "REGIONAL"
@@ -656,10 +657,11 @@
             }
           ],
           "Version": "2012-10-17"
-        }
+        },
+        "SecurityPolicy": "SecurityPolicy_TLS13_1_2_PQ_2025_09"
       }
     },
-    "HostingCdnSsrRestApiDeploymentD26CB3A90ec3e3c244a512882019d764c4adffc2": {
+    "HostingCdnSsrRestApiDeploymentD26CB3A957a3510b64edb08ac8331e3e8150bdd1": {
       "Type": "AWS::ApiGateway::Deployment",
       "Properties": {
         "Description": "Automatically created by the RestApi construct",
@@ -680,90 +682,12 @@
       "Type": "AWS::ApiGateway::Stage",
       "Properties": {
         "DeploymentId": {
-          "Ref": "HostingCdnSsrRestApiDeploymentD26CB3A90ec3e3c244a512882019d764c4adffc2"
+          "Ref": "HostingCdnSsrRestApiDeploymentD26CB3A957a3510b64edb08ac8331e3e8150bdd1"
         },
         "RestApiId": {
           "Ref": "HostingCdnSsrRestApi1DBCCCDD"
         },
         "StageName": "prod"
-      }
-    },
-    "HostingCdnSsrRestApiANYApiPermissionTestStackHostingCdnSsrRestApi42F95459ANYF9A31CB9": {
-      "Type": "AWS::Lambda::Permission",
-      "Properties": {
-        "Action": "lambda:InvokeFunction",
-        "FunctionName": {
-          "Fn::GetAtt": [
-            "HostingComputedefaultFunction8544222D",
-            "Arn"
-          ]
-        },
-        "Principal": "apigateway.amazonaws.com",
-        "SourceArn": {
-          "Fn::Join": [
-            "",
-            [
-              "arn:",
-              {
-                "Ref": "AWS::Partition"
-              },
-              ":execute-api:",
-              {
-                "Ref": "AWS::Region"
-              },
-              ":",
-              {
-                "Ref": "AWS::AccountId"
-              },
-              ":",
-              {
-                "Ref": "HostingCdnSsrRestApi1DBCCCDD"
-              },
-              "/",
-              {
-                "Ref": "HostingCdnSsrRestApiDeploymentStageprod01338099"
-              },
-              "/*/"
-            ]
-          ]
-        }
-      }
-    },
-    "HostingCdnSsrRestApiANYApiPermissionTestTestStackHostingCdnSsrRestApi42F95459ANY86C901A3": {
-      "Type": "AWS::Lambda::Permission",
-      "Properties": {
-        "Action": "lambda:InvokeFunction",
-        "FunctionName": {
-          "Fn::GetAtt": [
-            "HostingComputedefaultFunction8544222D",
-            "Arn"
-          ]
-        },
-        "Principal": "apigateway.amazonaws.com",
-        "SourceArn": {
-          "Fn::Join": [
-            "",
-            [
-              "arn:",
-              {
-                "Ref": "AWS::Partition"
-              },
-              ":execute-api:",
-              {
-                "Ref": "AWS::Region"
-              },
-              ":",
-              {
-                "Ref": "AWS::AccountId"
-              },
-              ":",
-              {
-                "Ref": "HostingCdnSsrRestApi1DBCCCDD"
-              },
-              "/test-invoke-stage/*/"
-            ]
-          ]
-        }
       }
     },
     "HostingCdnSsrRestApiANYF12B6E5D": {
@@ -825,84 +749,6 @@
         }
       }
     },
-    "HostingCdnSsrRestApiproxyANYApiPermissionTestStackHostingCdnSsrRestApi42F95459ANYproxy770FC1EB": {
-      "Type": "AWS::Lambda::Permission",
-      "Properties": {
-        "Action": "lambda:InvokeFunction",
-        "FunctionName": {
-          "Fn::GetAtt": [
-            "HostingComputedefaultFunction8544222D",
-            "Arn"
-          ]
-        },
-        "Principal": "apigateway.amazonaws.com",
-        "SourceArn": {
-          "Fn::Join": [
-            "",
-            [
-              "arn:",
-              {
-                "Ref": "AWS::Partition"
-              },
-              ":execute-api:",
-              {
-                "Ref": "AWS::Region"
-              },
-              ":",
-              {
-                "Ref": "AWS::AccountId"
-              },
-              ":",
-              {
-                "Ref": "HostingCdnSsrRestApi1DBCCCDD"
-              },
-              "/",
-              {
-                "Ref": "HostingCdnSsrRestApiDeploymentStageprod01338099"
-              },
-              "/*/*"
-            ]
-          ]
-        }
-      }
-    },
-    "HostingCdnSsrRestApiproxyANYApiPermissionTestTestStackHostingCdnSsrRestApi42F95459ANYproxy8618190D": {
-      "Type": "AWS::Lambda::Permission",
-      "Properties": {
-        "Action": "lambda:InvokeFunction",
-        "FunctionName": {
-          "Fn::GetAtt": [
-            "HostingComputedefaultFunction8544222D",
-            "Arn"
-          ]
-        },
-        "Principal": "apigateway.amazonaws.com",
-        "SourceArn": {
-          "Fn::Join": [
-            "",
-            [
-              "arn:",
-              {
-                "Ref": "AWS::Partition"
-              },
-              ":execute-api:",
-              {
-                "Ref": "AWS::Region"
-              },
-              ":",
-              {
-                "Ref": "AWS::AccountId"
-              },
-              ":",
-              {
-                "Ref": "HostingCdnSsrRestApi1DBCCCDD"
-              },
-              "/test-invoke-stage/*/*"
-            ]
-          ]
-        }
-      }
-    },
     "HostingCdnSsrRestApiproxyANYC0E7415D": {
       "Type": "AWS::ApiGateway::Method",
       "Properties": {
@@ -941,6 +787,43 @@
         },
         "RestApiId": {
           "Ref": "HostingCdnSsrRestApi1DBCCCDD"
+        }
+      }
+    },
+    "HostingCdnSsrRestApiApiPermissionApiScopedTestStackHostingComputedefaultFunction9DAEA890TestStackHostingCdnSsrRestApi42F95459135DA705": {
+      "Type": "AWS::Lambda::Permission",
+      "Properties": {
+        "Action": "lambda:InvokeFunction",
+        "FunctionName": {
+          "Fn::GetAtt": [
+            "HostingComputedefaultFunction8544222D",
+            "Arn"
+          ]
+        },
+        "Principal": "apigateway.amazonaws.com",
+        "SourceArn": {
+          "Fn::Join": [
+            "",
+            [
+              "arn:",
+              {
+                "Ref": "AWS::Partition"
+              },
+              ":execute-api:",
+              {
+                "Ref": "AWS::Region"
+              },
+              ":",
+              {
+                "Ref": "AWS::AccountId"
+              },
+              ":",
+              {
+                "Ref": "HostingCdnSsrRestApi1DBCCCDD"
+              },
+              "/*/*/*"
+            ]
+          ]
         }
       }
     },
@@ -1564,6 +1447,7 @@
             },
             {
               "CustomOriginConfig": {
+                "OriginKeepaliveTimeout": 60,
                 "OriginProtocolPolicy": "https-only",
                 "OriginSSLProtocols": [
                   "TLSv1.2"
@@ -1707,7 +1591,25 @@
             {
               "Action": "cloudfront:CreateInvalidation",
               "Effect": "Allow",
-              "Resource": "*"
+              "Resource": {
+                "Fn::Join": [
+                  "",
+                  [
+                    "arn:",
+                    {
+                      "Ref": "AWS::Partition"
+                    },
+                    ":cloudfront::",
+                    {
+                      "Ref": "AWS::AccountId"
+                    },
+                    ":distribution/",
+                    {
+                      "Ref": "HostingCdnHostingDistribution22864627"
+                    }
+                  ]
+                ]
+              }
             }
           ],
           "Version": "2012-10-17"

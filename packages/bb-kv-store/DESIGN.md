@@ -90,7 +90,7 @@ A store with a `schema` checks each item that it reads against the schema. The `
 - `'strict'` throws `ValidationFailedException` for an item that fails validation.
 - `'off'` returns the stored item with no validation.
 
-The merge replaces an array as a whole. `defu` concatenates arrays by default, and that would duplicate every element.
+During the read merge, an array from the schema output replaces the stored array as a whole, including inside nested objects. Concatenating them would duplicate elements; keeping the stored array would discard the schema's transformations. Undeclared stored fields outside the replaced array are still preserved.
 
 ## Query, scan, and pages
 
@@ -238,7 +238,9 @@ If the app ran once on this release with the old line unchanged, the mock of `KV
 
 ## Mock implementation
 
+- `put` updates the map before saving the whole store. If saving fails, it restores the previous entry or removes the new key before rethrowing the error. Otherwise the next write would persist the rejected value too.
 - Data is stored in `.cdk-blocks/local/data/{scope.fullId}/store.json` through `getMockDataDir()` from core, as `{ "version": 2, "items": [...] }`, where each entry of `items` is the exact DynamoDB item. The file format and its loader are in `src/mock-file.ts` (D-KV-19).
+- Each write puts the whole store in a temporary file in the same directory (`store.json.<random>.tmp`) and renames it over `store.json`, so a process killed during a write leaves the file from before the write. It can also leave the temporary file, which nothing reads. The file keeps its permissions. If `store.json` is a symbolic link, the file that it points to is replaced. The file is not forced to disk, so this does not cover a power cut.
 - The loader converts the two earlier formats, and keeps a copy of a version 1 `store.json` as `store.json.bak` before the store writes the file again. Version 1 is the `store.json` of `KVStore` before the merge: an object of key to JSON string, or of key to `{ value, ttl }`. The other is the `data.json` of `DistributedTable`, which the loader reads when the directory has no `store.json`. A conversion uses the layout of a write and is all or nothing. The store then writes `store.json` in the current format. A `data.json` stays where it is.
 - An entry of a current-format file that is not an item of the store (a corrupt entry) is left out. The mock keeps a copy of the file as `store.json.bak` and reports it once at warn level.
 - A file in any other shape is renamed to a `.bak` file and reported once at warn level, and the store starts empty. The mock does not write over a file that it cannot read.

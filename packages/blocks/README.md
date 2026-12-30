@@ -179,6 +179,7 @@ A frontend served from another origin than the API signs in with a federated pro
 - **Run work outside the request/response**
   - Fire-and-forget background jobs → `AsyncJob` (bb-async-job)
   - Scheduled / recurring tasks → `CronJob` (bb-cron-job)
+  - React to files uploaded to a bucket (imports, media processing) → `onObjectCreated` on `FileBucket` (bb-file-bucket)
 - **Push live updates to browsers** (chat, presence, dashboards) → `Realtime` (bb-realtime)
 - **Build AI features**
   - Agent with tool use + conversation → `Agent` (bb-agent)
@@ -365,6 +366,7 @@ Before they deploy, `npm run sandbox` and `npm run deploy` print the deployment 
 
 - `npm run deploy` streams CloudFormation events as they happen: `npm run -s deploy -- --output text 2>&1 | tee deploy.log` shows live progress.
 - In text mode, the events and other progress go to stderr. stdout keeps the results: the deployment target line, the `BLOCKS_DEPLOYED` line and the final URLs.
+- For a hosted frontend, `npm run deploy -- --wait-live --wait-live-timeout=30` waits for the new build after deployment. The config request and, when applicable, the CloudFront invalidation check share the same 30-second budget.
 - A deploy failure prints its reason on stderr: grep there for why a deploy failed.
 - To stop a deploy, press Ctrl-C or send `SIGTERM` twice.
 - On POSIX, a single `SIGTERM` or any `SIGHUP` (a closed terminal, a backgrounded `npm run deploy &`) logs a line and the deploy keeps streaming, so a stack update that CloudFormation is still applying is not abandoned. On Windows, a kill on the process tree ends the deploy.
