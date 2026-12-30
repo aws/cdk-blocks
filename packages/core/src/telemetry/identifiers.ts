@@ -5,6 +5,8 @@ import {
   closeSync,
   existsSync,
   fchmodSync,
+  fchownSync,
+  fstatSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -113,12 +115,17 @@ export function getProjectId(): string {
     const config: BlocksConfig = existsSync(target) ? JSON.parse(readFileSync(target, 'utf-8')) : {};
     config.telemetry = { ...config.telemetry, projectId: id };
     const tmp = `${target}.${randomUUID()}.tmp`;
-    const mode = statSync(target, { throwIfNoEntry: false })?.mode;
-    const fd = openSync(tmp, 'wx', mode);
+    const old = statSync(target, { throwIfNoEntry: false });
+    const fd = openSync(tmp, 'wx', old && 0o600);
     try {
       try {
-        // The umask can clear bits of the mode given to `openSync`.
-        if (mode !== undefined) fchmodSync(fd, mode & 0o777);
+        if (old) {
+          // Without the old owner and group, the same mode gives access to other users. A failure
+          // here leaves the target unchanged. `fchown` can clear mode bits, so `fchmod` comes last.
+          const { uid, gid } = fstatSync(fd);
+          if (uid !== old.uid || gid !== old.gid) fchownSync(fd, old.uid, old.gid);
+          fchmodSync(fd, old.mode & 0o777);
+        }
         writeFileSync(fd, JSON.stringify(config, null, 2), 'utf-8');
       } finally {
         closeSync(fd);

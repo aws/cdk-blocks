@@ -4,8 +4,10 @@
 import { describe, it, beforeEach, afterEach, type TestContext } from 'node:test';
 import assert from 'node:assert';
 import { createServer } from 'node:http';
-import {
+import { syncBuiltinESMExports } from 'node:module';
+import fs, {
   chmodSync,
+  chownSync,
   closeSync,
   existsSync,
   mkdirSync,
@@ -479,6 +481,42 @@ describe('telemetry/identifiers', () => {
         assert.strictEqual(statSync(path).mode & 0o777, mode);
       });
     }
+
+    const otherGroup = process.getgroups?.().find((gid) => gid !== process.getgid?.());
+    const needsOtherGroup = { skip: otherGroup === undefined && 'needs a user in two groups' };
+
+    it('keeps the group of config.json', needsOtherGroup, () => {
+      const path = writeConfig('.cdk-blocks', '{ "stackId": "my-app-1" }');
+      chownSync(path, -1, otherGroup!);
+      chmodSync(path, 0o660);
+      const id = getProjectId();
+      assert.strictEqual(JSON.parse(readFileSync(path, 'utf-8')).telemetry.projectId, id);
+      const { gid, mode } = statSync(path);
+      assert.deepStrictEqual({ gid, mode: mode & 0o777 }, { gid: otherGroup, mode: 0o660 });
+    });
+
+    it('leaves config.json unchanged when its owner and group cannot be kept', needsOtherGroup, () => {
+      const text = '{ "stackId": "my-app-1" }';
+      const path = writeConfig('.cdk-blocks', text);
+      chownSync(path, -1, otherGroup!);
+      chmodSync(path, 0o660);
+      const before = statSync(path);
+      const { fchownSync } = fs;
+      fs.fchownSync = () => {
+        throw Object.assign(new Error('EPERM: operation not permitted, fchown'), { code: 'EPERM' });
+      };
+      syncBuiltinESMExports();
+      try {
+        assert.match(getProjectId(), /^[0-9a-f-]{36}$/);
+      } finally {
+        fs.fchownSync = fchownSync;
+        syncBuiltinESMExports();
+      }
+      const after = statSync(path);
+      assert.strictEqual(readFileSync(path, 'utf-8'), text);
+      assert.deepStrictEqual([after.ino, after.mode, after.gid], [before.ino, before.mode, before.gid]);
+      assert.deepStrictEqual(readdirSync('.cdk-blocks'), ['config.json']);
+    });
   });
 });
 
