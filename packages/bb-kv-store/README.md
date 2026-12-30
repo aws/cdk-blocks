@@ -647,7 +647,7 @@ const audit = new KVStore(scope, 'audit', {
 
 ## Local development
 
-If the mock cannot save a `put`, the call rejects and the key keeps its previous value. A new key stays absent. A later write cannot save the rejected value.
+If the mock cannot save a write, the call rejects and each affected key keeps its previous value. New keys stay absent. A later write cannot save the rejected change. This also applies to local batch writes.
 
 The mock keeps data on disk in `.cdk-blocks/local/data/{fullId}/store.json`, so data stays across restarts of the dev server. To delete it, run `rm -rf .cdk-blocks/local/data .bb-data`. If the dev server is killed during a write, the file keeps the data from before that write. A `store.json.<random>.tmp` file can stay behind, and you can delete it.
 
