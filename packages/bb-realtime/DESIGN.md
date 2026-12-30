@@ -147,14 +147,17 @@ The WebSocket stage adopts the stack-wide `BlocksDefaults`:
   execution logging at `INFO` (`DefaultRouteSettings.LoggingLevel`), with data
   trace off so message bodies are not logged. It uses the same account-level
   CloudWatch Logs role as the access logs, so no second
-  `AWS::ApiGateway::Account` is created. API Gateway writes these logs to a
-  group it names `API-Gateway-Execution-Logs_{apiId}/rt` and would otherwise
-  create on first write, with no expiry and outside the stack. The block creates
-  that group itself (retention = `defaults.logRetention`, removal policy =
-  `defaults.removalPolicy`) and the stage depends on it. Its name includes the
-  API id, which is new on every create, so a RETAINed group from a deleted
-  stack can't collide with the next deploy. With `accessLogging` off, the stage
-  has neither.
+  `AWS::ApiGateway::Account` is created. API Gateway writes these logs to
+  `/aws/apigateway/{apiId}/rt`, a group it would otherwise create on first
+  write, with no expiry and outside the stack. The block manages that group with
+  CDK's `LogRetention` (retention = `defaults.logRetention`, removal policy =
+  `defaults.removalPolicy`), and the stage depends on it. `LogRetention` creates
+  the group if it is missing and reuses it if it exists. Do not replace it with
+  a `LogGroup`: the name stays the same for the life of the API, so a RETAINed
+  group would fail the deploy with "already exists" when `accessLogging` is
+  turned off and on again, or when a rolled-back deploy is retried. The cost is
+  one small custom-resource Lambda per stack, only while `accessLogging` is on.
+  With `accessLogging` off, the stage has neither kind of logging.
 
 ### Per Instance
 

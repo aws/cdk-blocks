@@ -18,7 +18,7 @@ import * as ec2 from 'aws-cdk-lib/aws-ec2';
 import { type CfnStage, WebSocketApi, WebSocketStage, LogGroupLogDestination } from 'aws-cdk-lib/aws-apigatewayv2';
 import { WebSocketLambdaIntegration } from 'aws-cdk-lib/aws-apigatewayv2-integrations';
 import { AccessLogFormat } from 'aws-cdk-lib/aws-apigateway';
-import { LogGroup } from 'aws-cdk-lib/aws-logs';
+import { LogGroup, LogRetention } from 'aws-cdk-lib/aws-logs';
 import { BuildingBlockScope, synthGuard, ensureApiGatewayAccount, blocksError, getOrCreateOnRoot } from '@aws-cdk-blocks/core/cdk';
 import { registerConfig } from '@aws-cdk-blocks/core/cdk';
 import { LambdaCompute } from '@aws-cdk-blocks/bb-lambda-compute/cdk';
@@ -132,17 +132,20 @@ function getOrCreateSharedInfra(handler: cdk.aws_lambda.IFunction, parent: Build
 			const cfnStage = stage.node.defaultChild as CfnStage;
 			cfnStage.addPropertyOverride('DefaultRouteSettings.LoggingLevel', 'INFO');
 			cfnStage.addPropertyOverride('DefaultRouteSettings.DataTraceEnabled', false);
-			// API Gateway writes execution logs to a group it names after the API
-			// and stage, and creates it on first write with no expiry and outside
-			// the stack. Create it here first, so it gets the stack's retention and
-			// removal policy. The API id is new on every create, so a RETAINed group
-			// from a deleted stack can't collide with the next one.
-			const executionLogGroup = new LogGroup(root, 'BlocksRtExecutionLogs', {
-				logGroupName: `API-Gateway-Execution-Logs_${wsApi.apiId}/${stage.stageName}`,
+			// API Gateway writes a WebSocket stage's execution logs to
+			// `/aws/apigateway/{apiId}/{stage}`, and creates that group on first
+			// write with no expiry and outside the stack. Give it the stack's
+			// retention and removal policy. `LogRetention` rather than a `LogGroup`:
+			// the name stays the same for the life of the API, so a RETAINed group
+			// is still there when `accessLogging` is turned off and on again, or
+			// when a rolled-back deploy is retried. A `LogGroup` would fail those
+			// deploys with "already exists"; `LogRetention` reuses the group.
+			const executionLogRetention = new LogRetention(root, 'BlocksRtExecutionLogRetention', {
+				logGroupName: `/aws/apigateway/${wsApi.apiId}/${stage.stageName}`,
 				retention: parent.defaults.logRetention,
 				removalPolicy: parent.defaults.removalPolicy,
 			});
-			stage.node.addDependency(executionLogGroup);
+			stage.node.addDependency(executionLogRetention);
 		}
 
 		// API Gateway Management API: postToConnection for fan-out + subscribe responses.
