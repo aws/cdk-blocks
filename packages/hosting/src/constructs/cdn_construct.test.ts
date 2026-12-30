@@ -1,11 +1,8 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { afterEach, beforeEach, describe, it } from 'node:test';
+import { describe, it } from 'node:test';
 import assert from 'node:assert';
-import * as fs from 'fs';
-import * as path from 'path';
-import * as os from 'os';
 import { createHash } from 'node:crypto';
 import { App, CfnParameter, Duration, Stack } from 'aws-cdk-lib';
 import { Annotations, Match, Template } from 'aws-cdk-lib/assertions';
@@ -139,16 +136,6 @@ const createSsrFunction = (stack: Stack) => {
 // ================================================================
 
 void describe('CdnConstruct', () => {
-  let tmpDir: string;
-
-  beforeEach(() => {
-    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cdn-construct-test-'));
-  });
-
-  afterEach(() => {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  });
-
   // ---- SPA mode ----
 
   void describe('SPA mode (no compute)', () => {
@@ -1122,6 +1109,24 @@ void describe('CdnConstruct', () => {
       });
     });
 
+    void it('RestApi refuses TLS 1.0 and 1.1 on its execute-api endpoint', () => {
+      const stack = createStack();
+      const bucket = new Bucket(stack, 'Bucket');
+      const policy = createSecurityHeadersPolicy(stack, 'SH', {});
+      const { fn } = createSsrFunction(stack);
+      new CdnConstruct(stack, 'Cdn', {
+        bucket,
+        manifest: ssrManifest,
+        securityHeadersPolicy: policy,
+        computeFunctions: new Map([['default', fn]]),
+      });
+      Template.fromStack(stack).hasResourceProperties('AWS::ApiGateway::RestApi', {
+        EndpointConfiguration: { Types: ['REGIONAL'] },
+        SecurityPolicy: 'SecurityPolicy_TLS13_1_2_PQ_2025_09',
+        EndpointAccessMode: 'BASIC',
+      });
+    });
+
     void it('RestApi does not provision a retained CloudWatch role / ApiGateway::Account', () => {
       // CDK's RestApi defaults `cloudWatchRole: true` with
       // `cloudWatchRoleRemovalPolicy: RETAIN`, so every destroyed SSR stack
@@ -2035,7 +2040,6 @@ void describe('CdnConstruct', () => {
       });
 
       const template = Template.fromStack(stack);
-      // eslint-disable-next-line @typescript-eslint/naming-convention
       const json = template.toJSON() as Record<string, unknown>;
       const resources = json['Resources'] as Record<
         string,
@@ -2398,6 +2402,15 @@ void describe('CdnConstruct', () => {
       template.hasResourceProperties('AWS::ApiGateway::Resource', {
         PathPart: '_ipx',
       });
+      // Both refuse TLS 1.0 and 1.1 on their execute-api endpoint.
+      const policies = Object.values(template.findResources('AWS::ApiGateway::RestApi')).map((r) => [
+        r.Properties.SecurityPolicy,
+        r.Properties.EndpointAccessMode,
+      ]);
+      assert.deepStrictEqual(policies, [
+        ['SecurityPolicy_TLS13_1_2_PQ_2025_09', 'BASIC'],
+        ['SecurityPolicy_TLS13_1_2_PQ_2025_09', 'BASIC'],
+      ]);
       // …with a `{proxy+}` catch-all under it.
       template.hasResourceProperties('AWS::ApiGateway::Resource', {
         PathPart: '{proxy+}',
@@ -2420,7 +2433,7 @@ void describe('CdnConstruct', () => {
           DistributionConfig: {
             Origins: {
               Id: string;
-              CustomOriginConfig?: unknown;
+              CustomOriginConfig?: { OriginKeepaliveTimeout?: number };
               OriginCustomHeaders?: { HeaderName: string }[];
             }[];
           };
@@ -2436,6 +2449,7 @@ void describe('CdnConstruct', () => {
         img!.CustomOriginConfig,
         'image origin must be a custom (HTTP) origin → the shared API GW',
       );
+      assert.equal(img!.CustomOriginConfig!.OriginKeepaliveTimeout, 60);
       assert.ok(
         (img!.OriginCustomHeaders ?? []).some((h) => h.HeaderName === 'Referer'),
         'image origin must carry the origin-verify Referer header',
@@ -3716,7 +3730,6 @@ void describe('CdnConstruct', () => {
           .Properties;
         const fnName = props.FunctionName as Record<string, unknown>;
 
-        // eslint-disable-next-line spellcheck/spell-checker
         // CDK uses { 'Fn::GetAtt': [logicalId, 'Arn'] } or { Ref: logicalId }
         const refId = fnName['Fn::GetAtt']
           ? (fnName['Fn::GetAtt'] as string[])[0]
@@ -3992,8 +4005,7 @@ void describe('CdnConstruct — header drop at behavior cap (P0.3)', () => {
     buildId: 'test-hdrcap-1',
   });
 
-  // 24 distinct header patterns fill the additional-behavior cap; the 25th
-  // overflows. (MAX_ADDITIONAL_BEHAVIORS = 24.)
+  // 25 rules: one more than the 24 additional cache behaviors CdnConstruct allows by default.
   const fill = (last: Record<string, string>) => {
     const rules: { source: string; headers: Record<string, string> }[] = [];
     for (let i = 0; i < 24; i++) {
@@ -4042,10 +4054,8 @@ void describe('CdnConstruct — header drop at behavior cap (P0.3)', () => {
     const stack = createStack();
     const bucket = new Bucket(stack, 'Bucket');
     const policy = createSecurityHeadersPolicy(stack, 'SH', {});
-    // Should synth fine (the cosmetic header is dropped with a warning).
-    // The 24 distinct filler policies would themselves exceed the default
-    // account RHP quota (20); raise headerPolicies so this test isolates the
-    // BEHAVIOR cap it actually exercises (the RHP quota has its own test).
+    // Should synth fine: header rules are KVS rows, so none is dropped.
+    // `headerPolicies` is still an accepted option; CdnConstruct does not read it.
     assert.doesNotThrow(
       () =>
         new CdnConstruct(stack, 'Cdn', {
@@ -4362,7 +4372,9 @@ void describe('CdnConstruct — deploy-time invalidation', () => {
     );
   });
 
-  void it('grants only cloudfront:CreateInvalidation to the invalidation resource', () => {
+  // The grant lands on the stack's shared AwsCustomResource role, so `*` would
+  // let every AWS SDK custom resource in the stack invalidate any distribution.
+  void it('grants only cloudfront:CreateInvalidation, on this distribution only', () => {
     const stack = createStack();
     const bucket = new Bucket(stack, 'Bucket');
     const policy = createSecurityHeadersPolicy(stack, 'SH', {});
@@ -4377,18 +4389,39 @@ void describe('CdnConstruct — deploy-time invalidation', () => {
     });
 
     const template = Template.fromStack(stack);
-    // The AwsCustomResource provider policy carries exactly the one action.
+    const [distributionId] = Object.keys(template.findResources('AWS::CloudFront::Distribution'));
+    assert.ok(distributionId, 'expected the distribution in the template');
+    // The AwsCustomResource provider policy carries exactly the one action,
+    // scoped to the ARN of the distribution this construct creates.
     template.hasResourceProperties('AWS::IAM::Policy', {
       PolicyDocument: Match.objectLike({
         Statement: Match.arrayWith([
           Match.objectLike({
             Action: 'cloudfront:CreateInvalidation',
             Effect: 'Allow',
-            Resource: '*',
+            Resource: {
+              'Fn::Join': [
+                '',
+                [
+                  'arn:',
+                  { Ref: 'AWS::Partition' },
+                  ':cloudfront::',
+                  { Ref: 'AWS::AccountId' },
+                  ':distribution/',
+                  { Ref: distributionId },
+                ],
+              ],
+            },
           }),
         ]),
       }),
     });
+    const statements = Object.values(template.findResources('AWS::IAM::Policy')).flatMap(
+      (p) => (p.Properties.PolicyDocument.Statement as { Action: unknown; Resource: unknown }[]),
+    );
+    const invalidationGrants = statements.filter((s) => JSON.stringify(s.Action).includes('cloudfront:CreateInvalidation'));
+    assert.strictEqual(invalidationGrants.length, 1);
+    assert.notStrictEqual(invalidationGrants[0].Resource, '*');
   });
 
   void it('honors an explicit invalidationPaths override on a compute deploy', () => {

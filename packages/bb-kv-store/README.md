@@ -459,7 +459,7 @@ A `put` always validates against `schema`. A stored item can still differ from t
 | `'strict'` | the output of the schema | the read throws `ValidationFailedException` |
 | `'off'` | the stored value, with no validation | the stored value |
 
-`'coerce'` keeps stored fields that the schema does not declare, so a read followed by a `put` does not delete them. A default reaches the table only when you `put` the value back.
+`'coerce'` keeps undeclared stored fields when merging objects outside arrays. When the schema returns a replacement for an array, the stored array is not merged element by element. A read followed by a `put` can therefore delete undeclared fields inside replaced arrays. A default reaches the table only when you `put` the value back.
 
 ## Use a table that exists
 
@@ -647,7 +647,9 @@ const audit = new KVStore(scope, 'audit', {
 
 ## Local development
 
-The mock keeps data on disk in `.cdk-blocks/local/data/{fullId}/store.json`, so data stays across restarts of the dev server. To delete it, run `rm -rf .cdk-blocks/local/data .bb-data`.
+If the mock cannot save a `put`, the call rejects and the key keeps its previous value. A new key stays absent. A later write cannot save the rejected value.
+
+The mock keeps data on disk in `.cdk-blocks/local/data/{fullId}/store.json`, so data stays across restarts of the dev server. To delete it, run `rm -rf .cdk-blocks/local/data .bb-data`. If the dev server is killed during a write, the file keeps the data from before that write. A `store.json.<random>.tmp` file can stay behind, and you can delete it.
 
 The mock applies the schema, the conditions, expiry, the 400 KB limit (measured the way DynamoDB measures it), DynamoDB's key and nesting limits, and the cursor checks as AWS does. It runs an index query in memory, so the result is correct and the speed differs from DynamoDB. The mock has no throughput limits and no IAM.
 

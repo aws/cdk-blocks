@@ -10,13 +10,14 @@ import { Logger } from '@aws-cdk-blocks/bb-logger';
 import type { ChildLogger } from '@aws-cdk-blocks/bb-logger';
 // Runtime values from `@strands-agents/sdk` are deferred to loadStrands(); only types
 // are imported here (erased at compile time). See loadStrands() / issue #153.
-import type { Agent as StrandsAgent, SnapshotStorage } from '@strands-agents/sdk';
+import type { Agent as StrandsAgent, ConversationManagerReduceOptions, LocalAgent, Message as StrandsMessageType, SnapshotStorage } from '@strands-agents/sdk';
 import type { z } from 'zod';
 import { createStrandsModel, checkModelHealth } from './model-factory.js';
 import { type messageSchema, type conversationSchema, agentStreamChunkSchema, conversationsTableOptions, messagesTableOptions } from './schemas.js';
 import type { AgentConfig, AgentStreamChunk, AgentStreamResult, StreamOptions, Message, MessageMetadata, Conversation, TokenUsage, ConversationManagerConfig, ModelConfig, JSONValue, InterruptResponse, DefaultToolContext, AgentTool, ToolDefinition, ToolHandlerArgs, CannedToolHints } from './types.js';
 import { AgentErrors, agentErrorFromChunk, blocksAgentError, brandedModelUnavailableMessage, classifyModelAccessError, InterruptError, isModelGoneError, walkCauseChain } from './errors.js';
 import { createUntrustedNonce, untrustedDataInstructions, wrapUntrustedToolError, wrapUntrustedToolOutput } from './untrusted.js';
+import type { TurnTag } from './turn-identity.js';
 import { TurnOutcomes } from './turn-outcomes.js';
 import { validateSharedSessionId } from './validation.js';
 import { BB_NAME, BB_VERSION } from './version.js';
@@ -47,10 +48,20 @@ export interface AgentTurnPayload<TContext = DefaultToolContext> {
 	/**
 	 * Unique id of this dispatch, minted by `stream()`/`resume()`. The turn records its terminal
 	 * chunk under it before publishing that chunk, so `complete()` still settles when the chunk
-	 * went out before its subscription existed (see turn-outcomes.ts). Absent on a payload from an
-	 * older caller, in which case no outcome is recorded.
+	 * went out before its subscription existed (see turn-outcomes.ts). It is also saved on every row
+	 * and published on every chunk the turn writes (see {@link TurnTag}). Absent on a payload from an
+	 * older caller, in which case no outcome is recorded and nothing is tagged.
 	 */
 	dispatchId?: string;
+}
+
+/**
+ * What every chunk and history row of the turn carries (see {@link TurnTag}). Taken from the payload
+ * alone, so a turn that fails before its session is restored tags its error the same way.
+ */
+function turnTag({ dispatchId, interruptResponses }: Pick<AgentTurnPayload, 'dispatchId' | 'interruptResponses'>): TurnTag {
+	if (!dispatchId) return {};
+	return { dispatchId, resumedInterruptIds: (interruptResponses ?? []).map((r) => r.interruptId) };
 }
 
 /**
@@ -107,6 +118,11 @@ const TOOL_CALL_COUNT_KEY = '__bbAgentToolCallCount';
 const COUNTED_TOOL_USE_IDS_KEY = '__bbAgentCountedToolUseIds';
 /** Id of the turn the counters belong to, so a new turn can zero them lazily. */
 const TURN_ID_KEY = '__bbAgentCapTurnId';
+/**
+ * `appState` key holding the conversation's untrusted-output nonce. The SessionManager persists
+ * it, so every turn of a conversation wraps tool output with the same nonce its system prompt names.
+ */
+const UNTRUSTED_NONCE_KEY = '__bbAgentUntrustedNonce';
 
 /**
  * Interrupts whose resume() an Agent instance remembers (see AgentBase.resumedInterrupts). One
@@ -186,6 +202,25 @@ function loadStrands(): Promise<typeof import('@strands-agents/sdk')> {
 	return strandsModulePromise;
 }
 
+/**
+ * Remove every reasoning block from a conversation's messages, in place. A message left with no
+ * content is removed too, as Strands' Bedrock formatter would skip it. Returns how many blocks were
+ * removed. Leaving out all earlier reasoning is always valid; leaving out only some of it is not.
+ */
+function dropReasoningBlocks(messages: StrandsMessageType[], MessageClass: typeof StrandsMessageType): number {
+	let dropped = 0;
+	for (let i = messages.length - 1; i >= 0; i--) {
+		const message = messages[i];
+		if (!message) continue;
+		const content = message.content.filter((block) => block.type !== 'reasoningBlock');
+		if (content.length === message.content.length) continue;
+		dropped += message.content.length - content.length;
+		if (content.length === 0) messages.splice(i, 1);
+		else messages[i] = new MessageClass({ role: message.role, content, trackingId: message.trackingId, ...(message.metadata && { metadata: message.metadata }) });
+	}
+	return dropped;
+}
+
 // ── Agent instance registry ──────────────────────────────────────────────────
 // A module-singleton map of fullId → live Agent instance. The AgentCore Runtime
 // entrypoint (agentcore-entry.ts) imports the app backend (which constructs the
@@ -236,10 +271,28 @@ function resolveTools<TContext>(
  * @see https://strandsagents.com/docs/user-guide/concepts/agents/conversation-management/
  */
 async function createConversationManager(config?: ConversationManagerConfig) {
-	const { SlidingWindowConversationManager, SummarizingConversationManager } = await loadStrands();
+	const { AfterInvocationEvent, ConversationManager, HookOrder, SlidingWindowConversationManager, SummarizingConversationManager } = await loadStrands();
 	if (!config || !config.strategy || config.strategy === 'sliding-window') {
-		const windowSize = config && 'windowSize' in config ? config.windowSize : undefined;
-		return new SlidingWindowConversationManager({ windowSize });
+		const windowSize = config?.windowSize ?? 40;
+		const trimAbove = windowSize + Math.ceil(windowSize / 2);
+		// Never registered with the agent: its own hook trims after every turn, which moves the start
+		// of the history each time and makes every turn miss the prompt cache.
+		const window = new SlidingWindowConversationManager({ windowSize });
+		class BatchedSlidingWindow extends ConversationManager {
+			readonly name = 'cdk-blocks:batched-sliding-window';
+			reduce(options: ConversationManagerReduceOptions) {
+				return window.reduce(options);
+			}
+			initAgent(agent: LocalAgent) {
+				super.initAgent(agent);
+				// SDK_FIRST: the trim must run before the session manager saves the snapshot, or it is lost.
+				agent.addHook(AfterInvocationEvent, () => {
+					// A turn paused on an approval ends with a user message, which resume() still needs.
+					if (agent.messages.length > trimAbove && agent.messages.at(-1)?.role === 'assistant') window.reduce({ agent, model: agent.model });
+				}, { order: HookOrder.SDK_FIRST });
+			}
+		}
+		return new BatchedSlidingWindow();
 	}
 	if (config.strategy === 'summarizing') {
 		return new SummarizingConversationManager({
@@ -397,6 +450,7 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 	 */
 	async invokeTurn(payload: Omit<AgentTurnPayload<TContext>, 'userId'> & { userId?: string }): Promise<void> {
 		let channel: string | undefined;
+		const tag = turnTag(payload);
 		// A request that reaches the runtime without a userId: refused for `sessionScope: 'user'`
 		// (as stream()/resume() refuse it), since 'anonymous' would put every such turn in one scope.
 		const userId = payload.userId ?? 'anonymous';
@@ -404,7 +458,7 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 		try {
 			this.assertUserIdForUserScope(payload.userId, 'invokeTurn');
 			channel = this.chunksChannel(payload.channelId, userId);
-			await this.runAgent(payload.message, payload.conversationId, channel, userId, payload.interruptResponses, payload.context, payload.dispatchId, unsavedUsage);
+			await this.runAgent(payload.message, payload.conversationId, channel, userId, tag, payload.interruptResponses, payload.context, unsavedUsage);
 		} catch (err) {
 			const errorMessage = err instanceof Error ? err.message : String(err);
 			// Same rule as core's RPC serializer: only a branded error's message is client-safe.
@@ -436,7 +490,7 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 					const { finalRow } = unsavedUsage;
 					// Keep the answer's text, unless it is what made the final row too large to save.
 					const content = finalRow && !isBlocksError(err, KVStoreErrors.ItemTooLarge) ? finalRow.content : '';
-					await this.saveMessage({ conversationId: payload.conversationId, messageId: finalRow?.messageId ?? nextMessageId(), role: 'assistant' as const, content, contentType: 'text' as const, userId, createdAt: finalRow?.createdAt ?? Date.now(), metadata: JSON.stringify({ error: clientMessage, ...(errorName && { errorName }), usage: unsavedUsage.read?.(), latencyMs: finalRow?.latencyMs }) });
+					await this.saveMessage({ conversationId: payload.conversationId, messageId: finalRow?.messageId ?? nextMessageId(), role: 'assistant' as const, content, contentType: 'text' as const, userId, createdAt: finalRow?.createdAt ?? Date.now(), ...tag, metadata: JSON.stringify({ error: clientMessage, ...(errorName && { errorName }), usage: unsavedUsage.read?.(), latencyMs: finalRow?.latencyMs }) });
 				}
 			} catch (persistErr) {
 				this.log.error('Failed to persist error to history', { error: persistErr });
@@ -449,7 +503,7 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 			if (channel === undefined) return;
 			const errorChunk: AgentStreamChunk = { type: 'error', error: clientMessage, ...(errorName && { errorName }) };
 			try {
-				await this.publishTerminal(channel, payload.dispatchId, errorChunk);
+				await this.publishTerminal(channel, tag, errorChunk);
 			} catch (publishErr) {
 				this.log.error('Failed to publish error chunk', { error: publishErr instanceof Error ? publishErr.message : String(publishErr) });
 			}
@@ -464,15 +518,23 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 	 * dropped. Without a dispatch id (a payload from an older caller) nothing is recorded and
 	 * complete() relies on the live chunk alone.
 	 *
-	 * The chunk carries the dispatch id, so a complete() waiting for one dispatch ignores another's
+	 * The chunk carries the dispatch id (see {@link publishChunk}), so a complete() waiting for one dispatch ignores another's
 	 * final chunk on the same channel. That matters because the record is readable before the
 	 * publish finishes: a caller can read a paused turn's interrupt, resume, and subscribe for the
 	 * resumed dispatch while the paused turn's interrupt is still on its way.
 	 */
-	private async publishTerminal(channel: string, dispatchId: string | undefined, chunk: AgentStreamChunk): Promise<void> {
-		const terminal: AgentStreamChunk = dispatchId ? { ...chunk, dispatchId } : chunk;
-		if (dispatchId) await this.turnOutcomes.record(dispatchId, terminal);
-		await this.rt.publish('chunks', channel, terminal);
+	private async publishTerminal(channel: string, tag: TurnTag, chunk: AgentStreamChunk): Promise<void> {
+		if (tag.dispatchId) await this.turnOutcomes.record(tag.dispatchId, { ...chunk, ...tag });
+		await this.publishChunk(channel, tag, chunk);
+	}
+
+	/**
+	 * Publish one chunk of a turn. Every chunk goes through here, so each one carries the turn's tag:
+	 * turns of a conversation share a channel, and a late chunk of an earlier turn must not pass for
+	 * the current one's.
+	 */
+	private async publishChunk(channel: string, tag: TurnTag, chunk: AgentStreamChunk): Promise<void> {
+		await this.rt.publish('chunks', channel, { ...chunk, ...tag });
 	}
 
 	/**
@@ -519,15 +581,15 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 	 * @param conversationId - conversation to load/persist history for; undefined means no history and no session are kept (the turn's final chunk is still recorded, see {@link publishTerminal})
 	 * @param channelId - Realtime channel the stream chunks are published to (already user-scoped by invokeTurn)
 	 * @param userId - owner of the conversation, stored on every persisted message
+	 * @param tag - ids written on every chunk and row of the turn; the terminal chunk is recorded under its dispatchId for complete() (see {@link publishTerminal})
 	 * @param interruptResponses - approval responses when resuming a turn paused on a HITL interrupt
 	 * @param context - per-call tool context, threaded to tool handlers via Strands invocationState
-	 * @param dispatchId - id the terminal chunk is recorded under for complete() (see {@link publishTerminal})
 	 * @param unsavedUsage - lets the caller read the tokens spent so far when this throws (see {@link UnsavedUsage})
 	 */
-	private async runAgent(message: string, conversationId: string | undefined, channelId: string, userId: string, interruptResponses?: Array<{ interruptId: string; response: string }>, context?: TContext, dispatchId?: string, unsavedUsage: UnsavedUsage = {}): Promise<void> {
+	private async runAgent(message: string, conversationId: string | undefined, channelId: string, userId: string, tag: TurnTag, interruptResponses?: Array<{ interruptId: string; response: string }>, context?: TContext, unsavedUsage: UnsavedUsage = {}): Promise<void> {
 		const { InterruptResponseContent, ModelStreamUpdateEvent, BeforeModelCallEvent, BeforeToolCallEvent, AfterToolCallEvent, AgentResultEvent } = await loadStrands();
 		const skipModelCheck = this.modelCheckPassed;
-		const strandsAgent = await this.createStrandsAgent(conversationId ? this.sessionIdFor(conversationId, userId) : undefined, context, skipModelCheck);
+		const strandsAgent = await this.createStrandsAgent(conversationId ? this.sessionIdFor(conversationId, userId) : undefined, context, skipModelCheck, interruptResponses !== undefined);
 		unsavedUsage.read = () => reportedUsage(strandsAgent);
 		const startTime = Date.now();
 
@@ -598,7 +660,7 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 
 		// Only persist user message on initial path (not resume)
 		if (!interruptResponses && conversationId && this.messages) {
-			await this.saveMessage({ conversationId, messageId: nextMessageId(), role: 'user' as const, content: message, contentType: 'text' as const, userId, createdAt: Date.now(), metadata: '{}' });
+			await this.saveMessage({ conversationId, messageId: nextMessageId(), role: 'user' as const, content: message, contentType: 'text' as const, userId, createdAt: Date.now(), ...tag, metadata: '{}' });
 		}
 
 		let fullText = '';
@@ -626,10 +688,10 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 						if (isBlockMode) {
 							blockBuffer += event.event.delta.text;
 						} else {
-							await this.rt.publish('chunks', channelId, { type: 'text-delta', text: event.event.delta.text });
+							await this.publishChunk(channelId, tag, { type: 'text-delta', text: event.event.delta.text });
 						}
 					} else if (isBlockMode && event.event.type === 'modelContentBlockStopEvent' && blockBuffer) {
-						await this.rt.publish('chunks', channelId, { type: 'text-delta', text: blockBuffer });
+						await this.publishChunk(channelId, tag, { type: 'text-delta', text: blockBuffer });
 						blockBuffer = '';
 					}
 				} else if (event instanceof BeforeToolCallEvent) {
@@ -642,19 +704,19 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 						cancelledToolUseIds.add(event.toolUse.toolUseId);
 					} else {
 						cancelledToolUseIds.delete(event.toolUse.toolUseId);
-						await this.rt.publish('chunks', channelId, { type: 'tool-call', toolName: event.toolUse.name, input: event.toolUse.input });
+						await this.publishChunk(channelId, tag, { type: 'tool-call', toolName: event.toolUse.name, input: event.toolUse.input });
 					}
 					// History keeps the paired tool-call/tool-result rows for a cancelled call too: the
 					// tool-result row records the denial for audit (see the README's HITL row sequence).
 					if (conversationId && this.messages) {
-						await this.saveMessage({ conversationId, messageId: nextMessageId(), role: 'tool-call' as const, content: '', contentType: 'text' as const, userId, createdAt: Date.now(), metadata: JSON.stringify({ toolName: event.toolUse.name, toolInput: event.toolUse.input }) });
+						await this.saveMessage({ conversationId, messageId: nextMessageId(), role: 'tool-call' as const, content: '', contentType: 'text' as const, userId, createdAt: Date.now(), ...tag, metadata: JSON.stringify({ toolName: event.toolUse.name, toolInput: event.toolUse.input }) });
 					}
 				} else if (event instanceof AfterToolCallEvent) {
 					if (!cancelledToolUseIds.has(event.toolUse.toolUseId)) {
-						await this.rt.publish('chunks', channelId, { type: 'tool-result', toolName: event.toolUse.name });
+						await this.publishChunk(channelId, tag, { type: 'tool-result', toolName: event.toolUse.name });
 					}
 					if (conversationId && this.messages) {
-						await this.saveMessage({ conversationId, messageId: nextMessageId(), role: 'tool-result' as const, content: '', contentType: 'text' as const, userId, createdAt: Date.now(), metadata: JSON.stringify({ toolName: event.toolUse.name, toolOutput: event.result?.content }) });
+						await this.saveMessage({ conversationId, messageId: nextMessageId(), role: 'tool-result' as const, content: '', contentType: 'text' as const, userId, createdAt: Date.now(), ...tag, metadata: JSON.stringify({ toolName: event.toolUse.name, toolOutput: event.result?.content }) });
 					}
 				} else if (event instanceof AgentResultEvent) {
 					const u = event.result.metrics?.toJSON()?.accumulatedUsage;
@@ -664,7 +726,7 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 						interrupted = true;
 						// Flush partial block buffer before publishing interrupt
 						if (blockBuffer) {
-							await this.rt.publish('chunks', channelId, { type: 'text-delta', text: blockBuffer });
+							await this.publishChunk(channelId, tag, { type: 'text-delta', text: blockBuffer });
 							blockBuffer = '';
 						}
 						const pendingInterrupts = event.result.interrupts.map(i => ({ id: i.id, name: i.name, reason: i.reason }));
@@ -672,10 +734,10 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 						// resumes as soon as complete() rejects must find the row already written, or
 						// getPendingInterrupts() could see the approvals without the interrupt they answer.
 						if (conversationId && this.messages) {
-							await this.saveMessage({ conversationId, messageId: nextMessageId(), role: 'interrupt' as const, content: '', contentType: 'text' as const, userId, createdAt: Date.now(), metadata: JSON.stringify({ interrupts: pendingInterrupts }) });
+							await this.saveMessage({ conversationId, messageId: nextMessageId(), role: 'interrupt' as const, content: '', contentType: 'text' as const, userId, createdAt: Date.now(), ...tag, metadata: JSON.stringify({ interrupts: pendingInterrupts }) });
 						}
 						// Publish interrupt chunk with pending approvals
-						await this.publishTerminal(channelId, dispatchId, {
+						await this.publishTerminal(channelId, tag, {
 							type: 'interrupt',
 							interrupts: pendingInterrupts,
 						});
@@ -687,7 +749,7 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 			this.modelCheckPassed = false;
 			// Flush partial block buffer so client gets whatever text was generated before the error
 			if (blockBuffer) {
-				await this.rt.publish('chunks', channelId, { type: 'text-delta', text: blockBuffer });
+				await this.publishChunk(channelId, tag, { type: 'text-delta', text: blockBuffer });
 				blockBuffer = '';
 			}
 			// Run the check this turn skipped, so the error does not depend on whether a pass was remembered.
@@ -700,7 +762,7 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 		}
 		// Normal flush (stream completed successfully)
 		if (blockBuffer) {
-			await this.rt.publish('chunks', channelId, { type: 'text-delta', text: blockBuffer });
+			await this.publishChunk(channelId, tag, { type: 'text-delta', text: blockBuffer });
 		}
 
 		const latencyMs = Date.now() - startTime;
@@ -709,7 +771,7 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 		const saveFinalRow = async (conversationId: string, metadata: MessageMetadata): Promise<void> => {
 			const row = { messageId: nextMessageId(), content: fullText, createdAt: Date.now() };
 			unsavedUsage.finalRow = { ...row, latencyMs };
-			await this.saveMessage({ ...row, conversationId, role: 'assistant', contentType: 'text', userId, metadata: JSON.stringify(metadata) });
+			await this.saveMessage({ ...row, conversationId, role: 'assistant', contentType: 'text', userId, ...tag, metadata: JSON.stringify(metadata) });
 			unsavedUsage.finalRow = undefined;
 			unsavedUsage.read = undefined;
 		};
@@ -734,7 +796,7 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 				// 'tool-result', so no dangling tool_use is left behind for the next turn.
 				await saveFinalRow(conversationId, { error: stoppedError, usage, latencyMs });
 			}
-			await this.publishTerminal(channelId, dispatchId, { type: 'error', error: stoppedError });
+			await this.publishTerminal(channelId, tag, { type: 'error', error: stoppedError });
 			return;
 		}
 
@@ -753,7 +815,7 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 			}
 		}
 
-		await this.publishTerminal(channelId, dispatchId, { type: 'done', text: fullText, usage });
+		await this.publishTerminal(channelId, tag, { type: 'done', text: fullText, usage });
 	}
 
 	/** No configured model can be used. `cause` is the provider error, when the model call reported it. */
@@ -765,8 +827,8 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 		return err;
 	}
 
-	private async createStrandsAgent(sessionId?: string, fallbackContext?: TContext, skipModelCheck = false): Promise<StrandsAgent> {
-		const { Agent: StrandsAgent, tool, SessionManager, BeforeToolCallEvent, InterruptError: StrandsInterruptError } = await loadStrands();
+	private async createStrandsAgent(sessionId?: string, fallbackContext?: TContext, skipModelCheck = false, resuming = false): Promise<StrandsAgent> {
+		const { Agent: StrandsAgent, tool, SessionManager, BeforeInvocationEvent, BeforeToolCallEvent, InterruptError: StrandsInterruptError, Message: StrandsMessage } = await loadStrands();
 		const toolDefs = [...this.toolMap.values()];
 		// Validate mutual exclusivity of needsApproval/trustable and interrupt
 		for (const t of toolDefs) {
@@ -783,7 +845,19 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 		// Tools flagged `untrustedOutput` return text the developer doesn't control (e.g.
 		// knowledge-base chunks). Their results are wrapped in a delimiter carrying a per-session
 		// nonce, and the system prompt tells the model that content is data, never instructions.
-		const untrustedNonce = toolDefs.some(t => t.untrustedOutput) ? createUntrustedNonce() : undefined;
+		// The nonce lives in the agent's appState, which the SessionManager persists: it is created on
+		// a conversation's first turn and reused after, so the prompt stays byte-identical across turns
+		// (the prompt cache keeps hitting) and always names the nonce the output is wrapped with. An
+		// agent without a session (inference-only) starts with empty appState, so it gets a fresh one.
+		// Read it only once the session is restored (from a hook or a tool callback, never here).
+		const hasUntrustedTools = toolDefs.some(t => t.untrustedOutput);
+		const untrustedNonceOf = (state: StrandsAgent['appState']): string => {
+			const stored = state.get(UNTRUSTED_NONCE_KEY);
+			if (typeof stored === 'string' && /^[0-9a-f]{18}$/.test(stored)) return stored;
+			const nonce = createUntrustedNonce();
+			state.set(UNTRUSTED_NONCE_KEY, nonce);
+			return nonce;
+		};
 
 		const strandsTools = toolDefs.map(t => tool({
 			// `name` is always set by resolveTools() from the Record key.
@@ -796,7 +870,8 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 					context: readContext(context),
 					interrupt: (params) => context!.interrupt(params),
 				};
-				if (!t.untrustedOutput || !untrustedNonce) return t.handler(handlerArgs);
+				if (!t.untrustedOutput) return t.handler(handlerArgs);
+				const untrustedNonce = untrustedNonceOf(agent.appState);
 				let result: JSONValue;
 				try {
 					result = await t.handler(handlerArgs);
@@ -855,11 +930,33 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 			// don't override Strands defaults with `undefined` when unset.
 			...(this.config.name !== undefined && { name: this.config.name }),
 			...(this.config.description !== undefined && { description: this.config.description }),
-			systemPrompt: untrustedNonce ? this.config.systemPrompt + untrustedDataInstructions(untrustedNonce) : this.config.systemPrompt,
+			// Final for the turn only once the session is restored: see the BeforeInvocationEvent hook below.
+			systemPrompt: this.config.systemPrompt,
 			tools: strandsTools,
 			conversationManager: await createConversationManager(this.config.conversation),
 			sessionManager,
 			printer: false, //disable Strands automatic printing
+		});
+
+		// The configured system prompt applies to every new turn. Strands' `session` snapshot preset includes
+		// `systemPrompt`, and the SessionManager restores it when the agent initializes, which would
+		// keep a conversation on the prompt of its first turn forever, even after the app changes it.
+		// BeforeInvocationEvent fires after that restore and before the first model call of every
+		// invocation, so the prompt set here is the one the model gets and the next snapshot stores.
+		// A resume continues a turn that paused on a tool call. The model has to get that call back
+		// with the reasoning that led to it, and that reasoning is tied to the prompt the turn started
+		// with, so the turn finishes on the restored prompt and the next one picks up the change.
+		if (!resuming) agent.addHook(BeforeInvocationEvent, (event) => {
+			const target = event.agent;
+			const systemPrompt = hasUntrustedTools ? this.config.systemPrompt + untrustedDataInstructions(untrustedNonceOf(target.appState)) : this.config.systemPrompt;
+			if (target.systemPrompt === systemPrompt) return;
+			// On models that keep earlier thinking (some Bedrock models think by default), a
+			// reasoning block is tied to the system prompt it was produced under: sending it back with
+			// a different prompt can make the request fail. Leave out the reasoning made under the old
+			// prompt. This runs only on the turn the prompt changes; after it the prompt is stable again.
+			const dropped = dropReasoningBlocks(target.messages, StrandsMessage);
+			if (dropped > 0) this.log.info('System prompt changed; dropped earlier reasoning blocks', { dropped });
+			target.systemPrompt = systemPrompt;
 		});
 
 		// Register interrupt hook for HITL — checks needsApproval or custom interrupt function before execution
@@ -901,7 +998,7 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 	/**
 	 * Submit a message to the agent. Returns immediately with a channelId.
 	 *
-	 * Flow: stream() → dispatchTurn() → returns { channelId }
+	 * Flow: stream() → dispatchTurn() → returns { channelId, dispatchId }
 	 * dispatchTurn runs the loop where the compute lives (in-process locally; on the AgentCore
 	 * Runtime on AWS) and publishes chunks to Realtime on the returned channelId.
 	 *
@@ -912,6 +1009,11 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 	 * when the AgentCore Runtime can't be invoked (unresolved runtime ARN, or an `InvokeAgentRuntime`
 	 * error) — rejects this `stream()` call itself rather than reaching the channel. Always `await`
 	 * `stream()` so a dispatch failure isn't lost.
+	 *
+	 * On AWS, `stream()` rejects with `StreamFailed` when the runtime doesn't acknowledge the turn within
+	 * 150 seconds, when the request fails before it does, or on a 408 or 5xx answer. The outcome is then
+	 * unknown: the turn may already be running, so sending it again can run it twice. The limit covers the
+	 * wait for the runtime's answer to the request, not the time the AWS SDK needs to get credentials.
 	 *
 	 * The `error` chunk (and the `StreamFailed` error `complete()` rejects with) carries the message
 	 * of a branded Building Block error, or `'Internal error'` for any other failure, so raw
@@ -977,6 +1079,7 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 			});
 		return {
 			channelId,
+			dispatchId,
 			/** Realtime channel handle — subscribe to streaming chunks or return to client as Transferable. */
 			channel,
 			/**
@@ -997,7 +1100,7 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 				waiting ??= wait(dispatchId);
 				return waiting;
 			},
-			toJSON() { return { channelId, channel: null }; },
+			toJSON() { return { channelId, channel: null, dispatchId }; },
 		};
 	}
 
@@ -1084,7 +1187,8 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 	 *
 	 * Like `stream()`, errors surface on two paths: loop failures arrive as an `error` chunk on the
 	 * channel once the turn is dispatched, while a failure to *dispatch* (e.g. on AWS when the AgentCore
-	 * Runtime can't be invoked) rejects this `resume()` call itself. Always `await` it.
+	 * Runtime can't be invoked) rejects this `resume()` call itself. Always `await` it. As for `stream()`,
+	 * a `StreamFailed` rejection for a missing acknowledgement leaves the outcome unknown.
 	 *
 	 * @throws ConversationNotFound when `options.conversationId` does not belong to `options.userId`,
 	 *   before any approval is persisted or the turn is dispatched. Not checked for `inferenceOnly` agents.
@@ -1410,6 +1514,8 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 				content: item.content,
 				contentType: item.contentType,
 				createdAt: item.createdAt,
+				...(item.dispatchId && { dispatchId: item.dispatchId }),
+				...(item.resumedInterruptIds && { resumedInterruptIds: item.resumedInterruptIds }),
 				metadata: JSON.parse(item.metadata),
 			});
 			// Explicit undefined check so a valid positive limit caps results; 0 and

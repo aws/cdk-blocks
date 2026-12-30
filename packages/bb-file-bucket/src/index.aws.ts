@@ -31,6 +31,9 @@ import {
 import type { UploadConstraints } from './upload-constraints.js';
 import { resolveContentDisposition } from './content-disposition.js';
 import { deriveBucketName } from './bucket-name.js';
+import { OBJECT_CREATED_JOB_ID, objectCreatedJobHandler } from './object-created.js';
+import type { S3NotificationMessage } from './object-created.js';
+import { AsyncJob } from '@aws-cdk-blocks/bb-async-job';
 
 /** Headers a presigned upload must sign in addition to the presigner's defaults. */
 const SIGNED_UPLOAD_HEADERS = new Set(['content-type']);
@@ -45,6 +48,7 @@ export type {
 	FileDownloadDescriptor, FileUploadDescriptor,
 	VersionedGetOptions, VersionedDeleteOptions, VersionedGetUrlOptions,
 	GetOptionsFor, DeleteOptionsFor, GetUrlOptionsFor,
+	ObjectCreatedOptions, ObjectCreatedEvent, ObjectCreatedContext,
 } from './types.js';
 
 /**
@@ -95,6 +99,16 @@ export class FileBucket<O extends FileBucketOptions = FileBucketOptions> extends
 			customUserAgent: this.buildUserAgentChain(),
 		});
 		installClientUserAgent(this.s3);
+
+		// The CDK layer provisions this child (and points the bucket's S3
+		// notifications at its queue) only for a bucket it owns. The job registers
+		// itself as that queue's consumer, so delivered events reach the handler.
+		if (options?.onObjectCreated && !options.bucket) {
+			new AsyncJob<S3NotificationMessage>(this, OBJECT_CREATED_JOB_ID, {
+				handler: objectCreatedJobHandler(options.onObjectCreated, this.log),
+				logger: options.logger,
+			});
+		}
 	}
 
 	async put(path: string, body: Buffer | string, options?: PutOptions): Promise<void> {
@@ -277,7 +291,10 @@ export class FileBucket<O extends FileBucketOptions = FileBucketOptions> extends
 			}
 			keyMarker = result.NextKeyMarker;
 			versionIdMarker = result.NextVersionIdMarker;
-		} while (keyMarker);
+			// S3 lists keys in UTF-8 binary order, so every version of `path` comes
+			// before any longer key that starts with it: once the marker names
+			// another key, no later page can hold a version of `path`.
+		} while (keyMarker === path);
 		// Newest first
 		versions.sort((a, b) => b.lastModified.getTime() - a.lastModified.getTime());
 		return versions;

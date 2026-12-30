@@ -1,9 +1,9 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import type { z } from 'zod';
-import type { RealtimeChannel } from '@aws-cdk-blocks/bb-realtime';
 import type { ChildLogger } from '@aws-cdk-blocks/bb-logger';
+import type { RealtimeChannel } from '@aws-cdk-blocks/bb-realtime';
+import type { z } from 'zod';
 
 /** Any JSON-serializable value. */
 export type JSONValue = string | number | boolean | null | { [key: string]: JSONValue } | JSONValue[];
@@ -150,6 +150,12 @@ export interface AgentConfig<TContext = DefaultToolContext> {
 		/** Model(s) for local development. Tries candidates in order; canned is implicit last fallback. */
 		local?: ModelConfig | ModelConfig[];
 	};
+	/**
+	 * System prompt for the agent. It applies to every new turn, including the next turn of a
+	 * conversation that started under an earlier prompt: a changed prompt reaches existing
+	 * conversations after a deploy. A turn paused on an approval finishes on the prompt it started
+	 * with.
+	 */
 	systemPrompt: string;
 	name?: string;
 	description?: string;
@@ -251,7 +257,23 @@ export interface AgentConfig<TContext = DefaultToolContext> {
  * - `'summarizing'` — summarizes older messages, keeps recent ones intact
  */
 export type ConversationManagerConfig =
-	| { strategy?: 'sliding-window'; /** Number of messages to keep */ windowSize?: number }
+	| {
+		strategy?: 'sliding-window';
+		/**
+		 * Number of messages to keep after a trim. Default 40.
+		 *
+		 * The agent trims in batches: only after a turn that leaves more than 1.5 times this many
+		 * messages, so a turn can start with up to 1.5 times `windowSize` messages of history. Between
+		 * trims the start of the history stays the same, which lets the model's prompt cache match.
+		 * The number kept can differ a little, because the history must start at a user message and
+		 * every tool call must stay with its result.
+		 *
+		 * A trim removes messages from the agent's session, which is what the model sees.
+		 * `getConversation()` still returns all of them, except for an `inferenceOnly` agent: it has no
+		 * message table, so its session is the only copy and trimmed messages are lost.
+		 */
+		windowSize?: number;
+	}
 	| { strategy: 'summarizing'; /** Fraction of messages to summarize */ summaryRatio?: number; /** Recent messages to always preserve */ preserveRecentMessages?: number };
 
 /** Context passed to tool handlers and interrupt functions. */
@@ -481,7 +503,7 @@ export interface StreamOptions<TContext = DefaultToolContext> {
  * Returned by stream(). Provides the channelId and server-side convenience methods.
  *
  * Safe to return directly from API methods — `toJSON()` serializes to
- * `{ channelId, channel: null }`. Only `channelId` is meaningful client-side;
+ * `{ channelId, channel: null, dispatchId }`. `channelId` and `dispatchId` are meaningful client-side;
  * `channel` is explicitly `null` to signal the live handle is server-side only,
  * and the `complete()` helper is dropped (functions don't serialize).
  */
@@ -491,6 +513,13 @@ export interface AgentStreamResult {
 	 * persistence it is scoped to the caller: subscribe with `getChannel(channelId, { userId })`.
 	 */
 	channelId: string;
+	/**
+	 * Id of this turn: the {@link AgentStreamChunk.dispatchId} of its chunks and the
+	 * {@link Message.dispatchId} of the messages it saves. Return it to the client with the rest of
+	 * this object, so `createChat` can tell this turn from the others of the conversation. Opaque.
+	 * `stream()` always sets it. Optional so that a result typed before it existed still type-checks.
+	 */
+	dispatchId?: string;
 	/**
 	 * Realtime channel handle (server-side only). Nulled by `toJSON()` — clients subscribe from `channelId` instead.
 	 *
@@ -516,8 +545,8 @@ export interface AgentStreamResult {
 	 * yourself: API Gateway ends a request after about 29 seconds.
 	 */
 	complete: () => Promise<AgentStreamChunk>;
-	/** Only `{ channelId, channel: null }` is serialized when this object crosses the RPC boundary. */
-	toJSON(): { channelId: string; channel: null };
+	/** Only `{ channelId, channel: null, dispatchId }` is serialized when this object crosses the RPC boundary. */
+	toJSON(): { channelId: string; channel: null; dispatchId?: string };
 }
 
 export interface AgentStreamChunk {
@@ -540,14 +569,19 @@ export interface AgentStreamChunk {
 	errorName?: string;
 	interrupts?: Array<{ id: string; name: string; reason?: any }>;
 	/**
-	 * On a `done`, `error` or `interrupt` chunk, the id of the `stream()` or `resume()` dispatch it
-	 * ends. `complete()` uses it to ignore another dispatch's final chunk on the same channel (for
-	 * example a paused turn's interrupt that arrives after `resume()`). Opaque; absent on other
-	 * chunk types and on chunks from an agent runtime that predates it.
+	 * The id of the `stream()` or `resume()` dispatch that published the chunk. The turns of a
+	 * conversation share a channel: `complete()` and the chat clients use it to ignore another
+	 * dispatch's chunks (for example a paused turn's interrupt that arrives after `resume()`).
+	 * Opaque; absent on chunks from an agent runtime that predates it.
 	 */
 	dispatchId?: string;
+	/**
+	 * The ids of the interrupts that the turn's `resume()` answered; empty for a turn of `stream()`. The
+	 * client that sent the answers recognizes the turn by them. Absent on chunks from an agent runtime
+	 * that predates it.
+	 */
+	resumedInterruptIds?: string[];
 }
-
 
 export interface MessageMetadata {
 	toolName?: string;
@@ -577,6 +611,17 @@ export interface Message {
 	content: string;
 	contentType: 'text' | 'image' | 'audio' | 'video' | 'document';
 	createdAt: number;
+	/**
+	 * The `stream()` or `resume()` dispatch that wrote this message (see
+	 * {@link AgentStreamResult.dispatchId}). Absent on `approval` messages, which are saved before the
+	 * resumed turn runs, and on messages saved before this field existed. Pass it on to the chat client.
+	 */
+	dispatchId?: string;
+	/**
+	 * The ids of the interrupts that the turn's `resume()` answered; empty for a turn of `stream()`.
+	 * Absent on the same messages as `dispatchId`.
+	 */
+	resumedInterruptIds?: string[];
 	metadata: MessageMetadata;
 }
 

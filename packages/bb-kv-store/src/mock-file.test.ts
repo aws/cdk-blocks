@@ -8,7 +8,19 @@
  * cases, with separate tests.
  */
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import fs, {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { beforeEach, describe, test } from 'node:test';
 import type { ChildLogger } from '@aws-cdk-blocks/bb-logger';
@@ -59,9 +71,57 @@ const orderOptions = {
 	key: { partitionKey: 'userId', sortKey: 'orderId' },
 } as const;
 
+/**
+ * Puts `a`, `b` and `lost` in the store `kv` under the scope of the first
+ * argument, and prints each key once its `put` has returned. The process kills
+ * itself when half of the file with `lost` is on disk.
+ */
+const KILLED_WRITER = `
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+const write = fs.writeFileSync;
+fs.writeFileSync = (path, data, options) => {
+	if (!String(data).includes('lost')) return write(path, data, options);
+	write(path, data.slice(0, data.length / 2), options);
+	process.kill(process.pid, 'SIGKILL');
+	Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+};
+syncBuiltinESMExports();
+const { KVStore } = await import(${JSON.stringify(new URL('./index.mock.js', import.meta.url).href)});
+const store = new KVStore({ id: process.argv[1] }, 'kv');
+for (const key of ['a', 'b', 'lost']) {
+	await store.put(key, 'value of ' + key);
+	fs.writeSync(1, key + ' ');
+}
+`;
+
 // ── The current format ──────────────────────────────────────────────────────
 
 describe('the current format', () => {
+	test('a failed overwrite leaves the previous value readable', async () => {
+		const scope = testScope();
+		const store = new KVStore(scope, 'kv');
+		await store.put('a', 'original');
+		const dir = dataDir(scope, 'kv');
+		renameSync(dir, `${dir}.away`);
+		await assert.rejects(store.put('a', 'replacement'), { code: 'ENOENT' });
+		renameSync(`${dir}.away`, dir);
+		assert.equal(await store.get('a'), 'original');
+	});
+
+	test('the next successful put does not persist a failed insert', async () => {
+		const scope = testScope();
+		const store = new KVStore(scope, 'kv');
+		const dir = dataDir(scope, 'kv');
+		renameSync(dir, `${dir}.away`);
+		await assert.rejects(store.put('a', 'rejected'), { code: 'ENOENT' });
+		renameSync(`${dir}.away`, dir);
+		await store.put('b', 'saved');
+		const reopened = new KVStore(scope, 'kv');
+		assert.equal(await reopened.get('b'), 'saved');
+		assert.equal(await reopened.get('a'), null);
+	});
+
 	test('a write gives { version: 2, items } with the exact DynamoDB items', async () => {
 		const scope = testScope();
 		const store = new KVStore(scope, 'kv');
@@ -89,6 +149,58 @@ describe('the current format', () => {
 		assert.deepEqual(warnings, []);
 		assert.equal(join('.cdk-blocks/local/data', reloaded.fullId), dataDir(scope, 'orders'));
 		assert.deepEqual(readdirSync(dataDir(scope, 'orders')), ['store.json']);
+	});
+});
+
+// ── A killed write, and the permissions ─────────────────────────────────────
+
+describe('a write replaces the file as a whole', () => {
+	test('a process killed in the middle of a write loses no item whose put had returned', async () => {
+		const scope = testScope();
+		const child = spawnSync(process.execPath, ['--input-type=module', '--eval', KILLED_WRITER, scope.id], {
+			encoding: 'utf8',
+		});
+		assert.equal(child.stdout, 'a b ', child.stderr);
+		if (process.platform !== 'win32') assert.equal(child.signal, 'SIGKILL');
+
+		assert.deepEqual(readJson(dataDir(scope, 'kv')).items, [
+			{ _bkv_pk: 'a', _bkv_value: 'value of a' },
+			{ _bkv_pk: 'b', _bkv_value: 'value of b' },
+		]);
+		const { warnings, logger } = recorder();
+		const restarted = new KVStore(scope, 'kv', { logger });
+		await restarted.put('c', 'value of c');
+		assert.equal(await restarted.get('a'), 'value of a');
+		assert.deepEqual(warnings, []);
+	});
+
+	test('the file keeps its permissions', { skip: process.platform === 'win32' }, async () => {
+		const scope = testScope();
+		const store = new KVStore(scope, 'kv');
+		await store.put('a', 'hello');
+		const path = join(dataDir(scope, 'kv'), 'store.json');
+		// One mode that a new file does not get, and one that the umask cuts.
+		for (const mode of [0o600, 0o666]) {
+			chmodSync(path, mode);
+			await store.put('a', 'world');
+			assert.equal(statSync(path).mode & 0o777, mode);
+		}
+	});
+
+	test('a put reports why the write failed, also when the temporary file cannot be removed', async (t) => {
+		const store = new KVStore(testScope(), 'kv');
+		const fail = (message: string) => () => {
+			throw new Error(message);
+		};
+		t.after(() => {
+			t.mock.restoreAll();
+			syncBuiltinESMExports();
+		});
+		t.mock.method(fs, 'renameSync', fail('rename failed'));
+		const remove = t.mock.method(fs, 'rmSync', fail('remove failed'));
+		syncBuiltinESMExports();
+		await assert.rejects(store.put('a', 'hello'), /rename failed/);
+		assert.equal(remove.mock.callCount(), 1);
 	});
 });
 

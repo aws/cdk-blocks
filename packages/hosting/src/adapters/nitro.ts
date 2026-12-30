@@ -110,8 +110,8 @@ type NitroBuildInfo = {
      * Nitro WebSocket runtime. Lambda Function URLs and API Gateway
      * HTTP/REST cannot complete the WS upgrade (no persistent socket;
      * Nitro itself only lists Node/Bun/Deno/Cloudflare as WS-capable
-     * targets, not AWS Lambda) — we throw at adapter time rather than ship
-     * a runtime that silently 200s instead of 101s.
+     * targets, not AWS Lambda) — we warn at adapter time, since the
+     * runtime silently 200s instead of 101s.
      *
      * The flag was renamed across Nitro majors: Nitro 2.x used
      * `experimental.websocket`; Nitro 3 / the `nitro` package uses
@@ -122,7 +122,7 @@ type NitroBuildInfo = {
     /**
      * Cron-like tasks. Vercel/Cloudflare wire these to platform schedulers;
      * the managed hosting service has no EventBridge wiring today, so they would
-     * silently never fire. Throw at adapter time.
+     * silently never fire. We warn at adapter time.
      */
     scheduledTasks?: Record<string, string[]> | string[];
   };
@@ -1615,10 +1615,19 @@ const buildRoutes = (
   const routes: RouteBehavior[] = [];
   const seenPatterns = new Set<string>();
 
+  // CloudFront matches the path as sent, so a name a browser percent-encodes
+  // needs an encoded pattern. An ALB, an HTTP API and a REST API reject `%` in a
+  // pattern. Only a prerendered `/` gets encoded patterns: without that rule, a
+  // folder's row would take server pages under the folder, and an ALB site with
+  // a `?` or `"` in a file name, which the ALB accepts, would no longer deploy.
+  const encodeNames = routeRules['/']?.prerender === true;
   const addRoute = (route: RouteBehavior): void => {
-    if (seenPatterns.has(route.pattern)) return;
-    routes.push(route);
-    seenPatterns.add(route.pattern);
+    const pattern = encodeNames
+      ? route.pattern.replace(/[^\x21-\x7e]+|["#<>?^`{}]|%(?![\da-f]{2})/gi, encodeURIComponent)
+      : route.pattern;
+    if (seenPatterns.has(pattern)) return;
+    routes.push({ ...route, pattern });
+    seenPatterns.add(pattern);
   };
 
   // Image optimization route must come BEFORE the catch-all and
@@ -1672,15 +1681,14 @@ const buildRoutes = (
     // `addIsrFolderAssets`), and requests for anything else fall through to
     // the server.
     for (const entry of fs.readdirSync(publicDir, { withFileTypes: true })) {
-      // Skip prerendered HTML routes — handled below as `<route>/*`.
-      if (entry.isFile() && entry.name.endsWith('.html')) continue;
       if (entry.isDirectory() && isUnderIsrFolder(`/${entry.name}`, isrPrefixes)) {
         addIsrFolderAssets(path.join(publicDir, entry.name), `/${entry.name}`, addRoute);
         continue;
       }
+      // A `%` in a file name is literal; in a rule pattern it can start an escape.
       const pattern = entry.isDirectory()
         ? `/${entry.name}/*`
-        : `/${entry.name}`;
+        : `/${encodeNames ? entry.name.replaceAll('%', '%25') : entry.name}`;
       addRoute({ pattern, target: 'static' });
     }
 
@@ -1729,7 +1737,11 @@ const buildRoutes = (
         addRoute({ pattern: normalized, target: 'static', ...flag });
       } else {
         addRoute({ pattern: normalized, target: 'static', ...flag });
-        addRoute({ pattern: `${normalized}/*`, target: 'static', ...flag });
+        // The root's subtree is the whole site, so `/` gets no subtree row; its
+        // payload is a top-level public file with a row of its own.
+        if (normalized !== '/') {
+          addRoute({ pattern: `${normalized}/*`, target: 'static', ...flag });
+        }
       }
     }
   }
@@ -1952,12 +1964,9 @@ const buildHeaders = (
     //    middleware applies; `cors: false` is a no-op (default behavior).
     if (rule.cors === true) {
       const corsHeaders = recordFor(source);
-      // eslint-disable-next-line @typescript-eslint/naming-convention
       corsHeaders['Access-Control-Allow-Origin'] = '*';
-      // eslint-disable-next-line @typescript-eslint/naming-convention
       corsHeaders['Access-Control-Allow-Methods'] =
         'GET, POST, PUT, DELETE, OPTIONS, PATCH, HEAD';
-      // eslint-disable-next-line @typescript-eslint/naming-convention
       corsHeaders['Access-Control-Allow-Headers'] =
         'Content-Type, Authorization';
     }
@@ -1978,7 +1987,6 @@ const buildHeaders = (
       const value = isSwr
         ? `public, s-maxage=${maxAge}, stale-while-revalidate=${SWR_STALE_WINDOW_SECONDS}`
         : `public, max-age=${maxAge}, s-maxage=${maxAge}`;
-      // eslint-disable-next-line @typescript-eslint/naming-convention
       cacheHeaders['Cache-Control'] = value;
     }
     // 3. User-declared `headers: { ... }` wins over the auto-emit
