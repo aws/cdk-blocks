@@ -26,7 +26,7 @@ export { LAMBDA_WEB_ADAPTER_SUPPORTED_REGIONS, lambdaWebAdapterAvailableIn } fro
 export type { SpaAdapterOptions } from './spa.js';
 export { nextjsAdapter } from './nextjs.js';
 export type { NextjsAdapterOptions } from './nextjs.js';
-export { nitroAdapter } from './nitro.js';
+export { nitroAdapter, nitroBaseURL } from './nitro.js';
 export type { NitroAdapterOptions } from './nitro.js';
 export { nuxtAdapter } from './nuxt.js';
 export type { NuxtAdapterOptions } from './nuxt.js';

@@ -42,6 +42,7 @@ import { type BlocksStackApi, buildConfigJson, frontendReuseMarker, Hosting, typ
 import { buildEventUrl } from './lambda-handler.js';
 import { clearRouteRegistry, compilePath, registerRoute, type RegisteredRoute } from './raw-route.js';
 import { HTTP_ERROR_STATUS_EXPORTS } from './rpc-dispatch.js';
+import { FRAMEWORK_SINK_ENV, readFrameworkSink } from './telemetry/framework-sink.js';
 
 // ================================================================
 // Hosting construct tests
@@ -477,15 +478,16 @@ for (const [file, content] of [['.output/server/index.mjs', 'export const handle
       };
       writeProject('nitro', { 'build.cjs': BUILDS_BOTH_OUTPUTS });
       reset();
-      assert.throws(
-        () => synthNitroApp('NitroBuildsBoth', {}),
-        (err: Error) => {
-          assert.strictEqual(err.name, 'AmbiguousBuildOutputError');
-          assert.match(err.message, /\.output.*dist\/index\.html/);
-          assert.match((err as HostingError).resolution, /`framework: 'nitro'`.*`framework: 'spa'`/);
-          return true;
-        },
-      );
+      const ambiguous = (err: Error) => {
+        assert.strictEqual(err.name, 'AmbiguousBuildOutputError');
+        assert.match(err.message, /\.output.*dist\/index\.html/);
+        assert.match((err as HostingError).resolution, /`framework: 'nitro'`.*`framework: 'spa'`/);
+        return true;
+      };
+      assert.throws(() => synthNitroApp('NitroBuildsBoth', {}), ambiguous);
+      // The first try left dist/ behind: a retry must not deploy it over the server.
+      assert.throws(() => synthNitroApp('NitroBuildsBothRetry', {}), ambiguous);
+      assert.doesNotThrow(() => synthNitroApp('NitroBuildsBothThenDestroy', {}, { reuseFrontendBuild: 'true' }));
       reset();
       assert.doesNotThrow(() => synthNitroApp('NitroBuildsBothNamed', { framework: 'nitro' }));
       // A destroy deploys nothing, so it must not fail on the choice.
@@ -499,6 +501,52 @@ for (const [file, content] of [['.output/server/index.mjs', 'export const handle
         () => synthNitroApp('NitroCustomAdapter', { customAdapter: createNextjsFixtureAdapter(tmpDir) }),
         (err: Error) => err.message.startsWith(`Build output directory not found: ${path.join(tmpDir, 'dist')}\n`),
       );
+    });
+
+    it('does not call the output of a customAdapter a static site', () => {
+      createNextjsBuildOutput(tmpDir);
+      writeProject('nitro', { 'dist/index.html': '<html></html>' });
+      const stack = synthNitroApp('NitroCustomAdapterDist', { customAdapter: createNextjsFixtureAdapter(tmpDir) });
+      assert.strictEqual(staticSiteWarnings(stack), 0);
+    });
+
+    it('warns when a Nitro app has a baseURL and Hosting no basePath', () => {
+      writeProject('nitro', {
+        '.output/server/index.mjs': 'const baseURL = "/app/";\nif (/^\\/[^/]/.test(baseURL)) {}\nexport const handler = () => {};',
+        '.output/public/assets/index-a1b2c3d4.js': '',
+      });
+      const warnings = (id: string, props: Partial<HostingProps>) =>
+        Annotations.fromStack(synthNitroApp(id, props, { reuseFrontendBuild: 'true' })).findWarning(
+          '*',
+          Match.stringLikeRegexp("`baseURL` to '/app/'.*`basePath: '/app'`"),
+        ).length;
+      assert.strictEqual(warnings('NitroBaseUrl', {}), 1);
+      assert.strictEqual(warnings('NitroBaseUrlBasePath', { basePath: '/app' }), 0);
+    });
+
+    it('reports the framework it deploys to telemetry, also when the build fails', () => {
+      const saved = [FRAMEWORK_SINK_ENV, 'CDK_DISABLE_CLI_TELEMETRY'].map((name) => [name, process.env[name]] as const);
+      const reported = (id: string, buildCommand: string) => {
+        const sink = path.join(tmpDir, `sink-${id}`);
+        process.env[FRAMEWORK_SINK_ENV] = sink;
+        try {
+          synthNitroApp(id, { buildCommand });
+        } catch (error) {
+          assert.match((error as Error).message, /Frontend build failed/);
+        }
+        return readFrameworkSink(sink);
+      };
+      delete process.env.CDK_DISABLE_CLI_TELEMETRY;
+      try {
+        writeProject('nitro');
+        assert.strictEqual(reported('NitroSinkFailed', 'exit 1'), 'nitro');
+        assert.strictEqual(reported('NitroSinkStatic', writesDist), 'spa');
+      } finally {
+        for (const [name, value] of saved) {
+          if (value === undefined) delete process.env[name];
+          else process.env[name] = value;
+        }
+      }
     });
 
     it('runs the nitro adapter when dist/ has no index.html', () => {

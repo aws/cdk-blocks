@@ -13,6 +13,7 @@ import {
   type FrameworkAdapterFn,
   getAdapter,
   lambdaWebAdapterAvailableIn,
+  nitroBaseURL,
   nitroServerHint,
   normalizeBasePath,
   withBuildProfile,
@@ -291,7 +292,8 @@ export interface HostingProps {
    * `'sveltekit'`; `nitro` (Nitro 3, which TanStack Start apps use) →
    * `'nitro'`; otherwise `'spa'`. An app that has only `nitro` is `'spa'` when
    * it sets `buildOutputDir` or `customAdapter`, or has a `dist/index.html`
-   * once `buildCommand` has run; that last case gets a synth warning.
+   * once `buildCommand` has run; that last case gets a synth warning, or an
+   * error when `.output/server` exists too and there is no `buildCommand`.
    */
   framework?: FrameworkType;
 
@@ -315,7 +317,8 @@ export interface HostingProps {
    * cached for a year with `immutable` (`Cache-Control: public,
    * max-age=31536000, immutable`). Globs relative to the build output
    * directory, added to the ones the framework adapter already marks
-   * (`assets/*` for a Vite SPA, `_next/static/*`, `_nuxt/*`, `_astro/*`).
+   * (`assets/*` for a Vite SPA, `assets/*-????????.*` for Nitro 3,
+   * `_next/static/*`, `_nuxt/*`, `_astro/*`).
    *
    * Set it when your bundler writes hashed files somewhere else: Bun
    * (`bun build ./index.html`) and Parcel write them at the build root, for
@@ -1241,6 +1244,14 @@ function resolveFramework(props: HostingProps, root: string): { framework: strin
   return { framework, expectedOutputDir: resolve(root, props.buildOutputDir || (DEFAULT_BUILD_DIRS[framework] ?? 'dist')) };
 }
 
+function ambiguousBuildOutputError(): HostingError {
+  return new HostingError('AmbiguousBuildOutputError', {
+    message: `This app has both a Nitro server (${DEFAULT_BUILD_DIRS.nitro}/) and a static site (${DEFAULT_BUILD_DIRS.spa}/index.html), and Hosting can't tell which one to deploy.`,
+    resolution:
+      "Set `framework: 'nitro'` to deploy the server, or `framework: 'spa'` and `buildCommand` to deploy the static site.",
+  });
+}
+
 /**
  * The frameworks whose built-in adapter builds the app itself (OpenNext for
  * Next.js, `nuxt build`/`nitro build`, `astro build`, `vite build` for
@@ -1443,55 +1454,58 @@ export class Hosting extends Construct {
     // ── 1. Detect framework ──────────────────────────────────────
     let { framework, expectedOutputDir } = resolveFramework(props, root);
 
-    // Framework resolves here in the synth subprocess; hand it to the parent
-    // orchestrator (which emits telemetry) through the sink file it named. Runs before
-    // the build and output-dir checks below, which can abort synth, so a failed deploy
-    // still reports the framework it was deploying.
-    writeFrameworkSink(framework);
-
-    // Refuse an unsupported framework version (e.g. SvelteKit 3) before the
-    // build below, so the user doesn't wait for a build the adapter rejects.
-    // A custom adapter owns its own checks.
-    if (!props.customAdapter) assertFrameworkSupported(framework, root);
-
-    // ── 2. Optionally run the build ──────────────────────────────
     // A destroy reuses an existing build, and `BLOCKS_SKIP_FRONTEND_BUILD=1`
     // makes a deploy reuse it (see common/frontend-build.ts). The adapter gets
     // the same decision through the build profile below.
     const reuseBuild = frontendBuildReuse(this.node.tryGetContext(REUSE_FRONTEND_BUILD_CONTEXT));
-    // A destroy reuses a build only when the adapter will too, so it checks the
-    // adapter's own marker (OpenNext's output for Next.js), not just the dir.
-    const reuseMarker = frontendReuseMarker(framework, root, expectedOutputDir, Boolean(props.customAdapter));
-    const skipBuildCommand =
-      reuseBuild === 'required' || (reuseBuild === 'if-present' && existsSync(reuseMarker));
-    if (props.buildCommand && skipBuildCommand) {
-      console.log(
-        reuseBuild === 'required'
-          ? `⏭️  Skipping frontend build (${SKIP_FRONTEND_BUILD_ENV} is set): using ${relative(root, expectedOutputDir) || '.'}`
-          : `⏭️  Skipping frontend build: this synth doesn't deploy the frontend, reusing ${relative(root, reuseMarker) || '.'}`,
-      );
-    }
-    if (props.buildCommand && !skipBuildCommand) {
-      console.log(`🏗️  Building frontend (${framework}): ${props.buildCommand}`);
-      const apiUrl = props.api?.apiUrl;
-      // Remove the synth's `cdk` export condition from NODE_OPTIONS: a build
-      // that inherits it resolves `@aws-cdk-blocks/*` to their CDK constructs (and
-      // breaks e.g. Next.js webpack module resolution). The framework adapter's
-      // own build of the app gets the same environment (see `appBuildEnv`).
-      const buildEnv = appBuildEnv(apiUrl ? { BLOCKS_API_URL: apiUrl } : {});
-      try {
-        execSync(props.buildCommand, {
-          cwd: root,
-          stdio: 'inherit',
-          env: buildEnv,
-        });
-      } catch (error) {
-        throw new Error(
-          `Frontend build failed: ${props.buildCommand}\n` +
-            `Ensure the build command is correct and all dependencies are installed.`,
+
+    try {
+      // Refuse an unsupported framework version (e.g. SvelteKit 3) before the
+      // build below, so the user doesn't wait for a build the adapter rejects.
+      // A custom adapter owns its own checks.
+      if (!props.customAdapter) assertFrameworkSupported(framework, root);
+
+      // ── 2. Optionally run the build ──────────────────────────────
+      // A destroy reuses a build only when the adapter will too, so it checks the
+      // adapter's own marker (OpenNext's output for Next.js), not just the dir.
+      const reuseMarker = frontendReuseMarker(framework, root, expectedOutputDir, Boolean(props.customAdapter));
+      const skipBuildCommand =
+        reuseBuild === 'required' || (reuseBuild === 'if-present' && existsSync(reuseMarker));
+      if (props.buildCommand && skipBuildCommand) {
+        console.log(
+          reuseBuild === 'required'
+            ? `⏭️  Skipping frontend build (${SKIP_FRONTEND_BUILD_ENV} is set): using ${relative(root, expectedOutputDir) || '.'}`
+            : `⏭️  Skipping frontend build: this synth doesn't deploy the frontend, reusing ${relative(root, reuseMarker) || '.'}`,
         );
       }
-      ({ framework, expectedOutputDir } = resolveFramework(props, root));
+      if (props.buildCommand && !skipBuildCommand) {
+        console.log(`🏗️  Building frontend (${framework}): ${props.buildCommand}`);
+        const apiUrl = props.api?.apiUrl;
+        // Remove the synth's `cdk` export condition from NODE_OPTIONS: a build
+        // that inherits it resolves `@aws-cdk-blocks/*` to their CDK constructs (and
+        // breaks e.g. Next.js webpack module resolution). The framework adapter's
+        // own build of the app gets the same environment (see `appBuildEnv`).
+        const buildEnv = appBuildEnv(apiUrl ? { BLOCKS_API_URL: apiUrl } : {});
+        try {
+          execSync(props.buildCommand, {
+            cwd: root,
+            stdio: 'inherit',
+            env: buildEnv,
+          });
+        } catch (error) {
+          throw new Error(
+            `Frontend build failed: ${props.buildCommand}\n` +
+              `Ensure the build command is correct and all dependencies are installed.`,
+          );
+        }
+        ({ framework, expectedOutputDir } = resolveFramework(props, root));
+      }
+    } finally {
+      // Framework resolves here in the synth subprocess; hand it to the parent
+      // orchestrator (which emits telemetry) through the sink file it named. The
+      // sink keeps the first write, so it waits for the build, which can change
+      // the framework, and `finally` still reports it when the build fails.
+      writeFrameworkSink(framework);
     }
 
     // ── 3. Validate the build output dir ─────────────────────────
@@ -1504,6 +1518,15 @@ export class Hosting extends Construct {
       framework === 'spa' &&
       detectFramework(root) === 'nitro'
     ) {
+      // With no `buildCommand` to say which output is current, either can be a
+      // leftover. A destroy deploys neither.
+      if (
+        !props.buildCommand &&
+        reuseBuild !== 'if-present' &&
+        existsSync(join(root, DEFAULT_BUILD_DIRS.nitro, 'server'))
+      ) {
+        throw ambiguousBuildOutputError();
+      }
       cdk.Annotations.of(this).addWarningV2(
         '@aws-cdk-blocks/core:NitroAppDeployedAsStaticSite',
         `This app depends on \`nitro\`, but Hosting deploys ${relative(root, expectedOutputDir)}/ as a static site, because it has an ` +
@@ -1567,13 +1590,27 @@ export class Hosting extends Construct {
       ),
     );
 
-    // The adapter's own build can write the static site that makes the next
-    // synth of this directory deploy `spa`. A destroy deploys neither.
+    // The adapter's own build can write a static site next to the server. A
+    // destroy deploys neither.
     if (!reuseBuild && framework === 'nitro' && resolveFramework(props, root).framework === 'spa') {
-      throw new HostingError('AmbiguousBuildOutputError', {
-        message: `The build of this app writes both a Nitro server (.output/) and a static site (${DEFAULT_BUILD_DIRS.spa}/index.html), and Hosting can't tell which one to deploy.`,
-        resolution: "Set `framework: 'nitro'` to deploy the server, or `framework: 'spa'` and `buildCommand` to deploy the static site. Without `framework`, the next synth finds dist/ and deploys the static site.",
-      });
+      throw ambiguousBuildOutputError();
+    }
+
+    if (
+      framework === 'nitro' &&
+      !props.customAdapter &&
+      props.basePath === undefined &&
+      !manifest.basePath &&
+      manifest.routes.some((route) => route.target === 'static')
+    ) {
+      const baseURL = nitroBaseURL(manifest.compute.default.bundle);
+      if (baseURL) {
+        cdk.Annotations.of(this).addWarningV2(
+          '@aws-cdk-blocks/core:NitroBaseUrlWithoutBasePath',
+          `This app sets Nitro's \`baseURL\` to '${baseURL}', but Hosting has no \`basePath\`, so requests for its static files ` +
+            `under that prefix go to the server, which doesn't have them. Set \`basePath: '${normalizeBasePath(baseURL)}'\` on Hosting.`,
+        );
+      }
     }
 
     // ── 4b. Ensure buildId is set on the manifest ────────────────

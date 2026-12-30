@@ -35,9 +35,9 @@ export const readProjectDeps = (projectDir: string): Record<string, string> => {
 
 /**
  * How to deploy the server of an app that declares `nitro` or TanStack Start,
- * or `undefined` for any other app. For the errors about a missing static
- * build: such an app can also build a static site, so it is treated as `spa`
- * when it sets `buildOutputDir`, or has TanStack Start without `nitro`.
+ * or `undefined` for any other app. For the errors about missing build output:
+ * such an app can also build a static site, so it is treated as `spa` when it
+ * sets `buildOutputDir`, or has TanStack Start without `nitro`.
  * @param projectDir - absolute path to the project root
  */
 export const nitroServerHint = (projectDir: string): string | undefined => {
@@ -55,6 +55,8 @@ export const nitroServerHint = (projectDir: string): string | undefined => {
 	return (
 		`This app uses ${start}, whose server Hosting deploys through Nitro. Install \`nitro\`, add the Nitro plugin ` +
 		"(`nitro()` from `nitro/vite`) to the Vite config, set `framework: 'nitro'` and remove `buildCommand` and " +
-		'`buildOutputDir`. For a TanStack Start SPA-mode build, set `buildOutputDir` to the directory that has its index.html.'
+		"`buildOutputDir`. For a TanStack Start SPA-mode build, set `spa.prerender.outputPath: '/index'` in `tanstackStart()` " +
+		"(the default writes `_shell.html`, which Hosting doesn't deploy as the start page) and set `buildOutputDir` to the " +
+		'directory that has its index.html.'
 	);
 };

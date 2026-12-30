@@ -1580,15 +1580,21 @@ in a Nitro version that has it, with a storage they can all reach. The warning
 can still appear then: a minified build hides the driver.
 
 An app without Nuxt that declares both `nitropack` and `nitro` counts as a
-Nitro 3 app. If it builds with `nitropack`, it gets no S3 cache either, and no
-warning says so. Remove `nitro` from its `package.json` to keep the S3 cache.
+Nitro 3 app. If it builds with `nitropack`, it gets no S3 cache either, and the
+build prints a warning naming the routes that would use it. Remove `nitro` from
+its `package.json` to keep the S3 cache.
 
-For an app that builds with Nitro 3 and without Nuxt, `Hosting` does not read
-the `baseURL` or the route rules, except `swr` and `cache` for the cache
-warning. So the front door does not apply its `headers`, `cors`, `redirect`
-and `proxy` rules, which leaves them to the Nitro server, and has no routes
-for the `baseURL` prefix. A route whose only caching rule is `isr` gets no
-warning.
+For an app that builds with Nitro 3 and without Nuxt, the front door does not
+apply the `headers`, `cors`, `redirect` and `proxy` route rules. The Nitro
+server applies them to the requests it answers; files served from S3 don't get
+those headers.
+
+If such an app sets a `baseURL`, set `basePath` on `Hosting` to the same value
+(`basePath: '/app'` for `baseURL: '/app/'`). Without it the browser gets a 404
+for the app's scripts and styles. Synth warns with
+`@aws-cdk-blocks/core:NitroBaseUrlWithoutBasePath` when it finds a `baseURL`
+and no `basePath`; it can't find the `baseURL` of an app that replaces Nitro's
+default error handler.
 
 Synth checks only `ssrDefaultTtl`. It does not see routes the origin makes
 cacheable (`s-maxage`, Next.js `revalidate`, Nuxt `routeRules`, Astro SSR).

@@ -30,7 +30,7 @@ import * as path from 'path';
 import fg from 'fast-glob';
 import semver from 'semver';
 import { getProjectPackageInfo, projectHasPackage } from './shared/package_info.js';
-import { readProjectDeps } from './shared/project_deps.js';
+import { nitroServerHint, readProjectDeps } from './shared/project_deps.js';
 import { HostingError } from '../hosting_error.js';
 import { FRAMEWORK_COMPUTE_RUNTIME } from '../framework_runtime.js';
 import type {
@@ -91,6 +91,7 @@ export type NitroAdapterOptions = {
 type NitroBuildInfo = {
   preset?: string;
   framework?: { name?: string; version?: string };
+  versions?: { nitro?: string };
   serverEntry?: string;
   publicDir?: string;
   /**
@@ -320,9 +321,8 @@ const warnIgnoredIsrRules = (routeRules: Record<string, NitroRouteRule>): void =
  *
  * What the app declares decides, because either package can also be installed
  * as another package's dependency. An app that declares both counts as Nitro 3:
- * a missing plugin costs the shared cache, a wrong one breaks the server. If
- * such an app builds with `nitropack`, it loses the S3 cache without a warning:
- * {@link warnNitro3CacheNotShared} knows only the rules of a Nitro 3 build.
+ * a missing plugin costs the shared cache, a wrong one breaks the server.
+ * {@link warnNitropackCacheNotShared} says so when it builds with `nitropack`.
  * Installed packages decide only when the app declares none of them (a
  * monorepo that declares them at its root).
  */
@@ -339,35 +339,87 @@ const usesNitro3WithoutNuxt = (projectDir: string): boolean => {
 };
 
 /**
- * Matches a `swr` or `cache` route rule in Nitro 3's server code, compiled to
- * `{ name: "cache", route: "/blog/**", handler: cache, options: {…} }`. A
- * minified build writes the strings with backticks. Some versions compile
- * `cache: false` to a rule with `options: false`.
+ * Matches a `swr`, `cache`, `isr` or `prerender` route rule in Nitro 3's
+ * server code, compiled to
+ * `{ name: "cache", route: "/blog/**", handler: cache, options: {…} }` (`swr`
+ * compiles to `cache`; the last two have no handler). A minified build writes
+ * the strings with backticks. Some versions compile `cache: false` to a rule
+ * with `options: false`.
  */
 const NITRO3_CACHE_RULE_RE =
-  /\bname:\s*["'`]cache["'`],\s*route:\s*["'`]([^"'`]+)["'`],(?![^{}]*\boptions:\s*(?:false|!1))/g;
+  /\bname:\s*["'`](cache|isr|prerender)["'`],\s*route:\s*["'`]([^"'`]+)["'`],(?![^{}]*\boptions:\s*(?:false|!1))/g;
+
+/**
+ * The rules of a Nitro 3 build that say how a route is cached, and whether its
+ * code shows Nitro's `kv` cache driver. `.output/nitro.json` doesn't list the
+ * rules, so they are read from the server code.
+ */
+const readNitro3CacheRules = (
+  serverDir: string,
+): { rules: Record<string, NitroRouteRule>; kvDriver: boolean } => {
+  const rules: Record<string, NitroRouteRule> = {};
+  let kvDriver = false;
+  for (const file of fg.sync('**/*.mjs', { cwd: serverDir, absolute: true, ignore: ['**/node_modules/**'] })) {
+    const source = fs.readFileSync(file, 'utf-8');
+    kvDriver ||= source.includes('createKVCacheStorage');
+    for (const [, name, route] of source.matchAll(NITRO3_CACHE_RULE_RE)) {
+      rules[route] = { ...rules[route], ...(name === 'cache' ? { cache: {} } : { [name]: true }) };
+    }
+  }
+  return { rules, kvDriver };
+};
 
 /**
  * Warn when a Nitro 3 build has `swr` or `cache` route rules, which it caches
  * in the memory of each server instance by default: the S3 cache plugin isn't
- * installed (see {@link usesNitro3WithoutNuxt}). `.output/nitro.json` doesn't
- * list the rules, so they are read from the server code. Silent when that code
- * shows Nitro's `kv` cache driver. Minifying hides the driver, so the text has
- * to hold for an app that uses it too.
+ * installed (see {@link usesNitro3WithoutNuxt}). Minifying hides the `kv`
+ * driver, so the text has to hold for an app that uses it too.
  */
-const warnNitro3CacheNotShared = (serverDir: string): void => {
-  const routes = new Set<string>();
-  for (const file of fg.sync('**/*.mjs', { cwd: serverDir, absolute: true, ignore: ['**/node_modules/**'] })) {
-    const source = fs.readFileSync(file, 'utf-8');
-    if (source.includes('createKVCacheStorage')) return;
-    for (const match of source.matchAll(NITRO3_CACHE_RULE_RE)) routes.add(match[1]);
-  }
-  if (routes.size === 0) return;
+const warnNitro3CacheNotShared = (rules: Record<string, NitroRouteRule>): void => {
+  const routes = Object.keys(rules).filter((route) => rules[route].cache);
+  if (routes.length === 0) return;
   process.stderr.write(
-    `⚠️  These routes have an \`swr\` or \`cache\` rule, but Hosting has no shared server cache for Nitro 3: ${[...routes].join(', ')}. ` +
+    `⚠️  These routes have an \`swr\` or \`cache\` rule, but Hosting has no shared server cache for Nitro 3: ${routes.join(', ')}. ` +
       "Unless the app sets Nitro's `cache.driver: 'kv'` with a storage that all instances can reach, " +
       'each server instance caches them in its own memory, and a new instance renders them again.\n',
   );
+};
+
+/** Warn when an app counted as Nitro 3 built with Nitro 2, which would have used the S3 cache. */
+const warnNitropackCacheNotShared = (routeRules: Record<string, NitroRouteRule>): void => {
+  const routes = Object.keys(routeRules).filter((route) => ruleUsesCache(routeRules[route]));
+  if (routes.length === 0) return;
+  process.stderr.write(
+    `⚠️  This app was built with Nitro 2 (\`nitropack\`), but it also declares \`nitro\` (Nitro 3), so Hosting adds no shared S3 cache for these routes: ${routes.join(', ')}. ` +
+      'Remove `nitro` from package.json to get that cache.\n',
+  );
+};
+
+/**
+ * The `baseURL` of a Nitro 3 server, or `undefined` for the default `/`. Read
+ * from the 404 branch of Nitro's default error handler, so an app that
+ * replaces that handler can hide it.
+ * @param serverDir - the server bundle directory
+ */
+export const nitroBaseURL = (serverDir: string): string | undefined => {
+  for (const file of fg.sync('**/*.mjs', { cwd: serverDir, absolute: true, ignore: ['**/node_modules/**'] })) {
+    const match = fs
+      .readFileSync(file, 'utf-8')
+      .match(/=\s*["'`](\/[^"'`]*)["'`][;,]\s*if\s*\(\/\^\\\/\[\^\/\]\/\.test\(/);
+    if (match) return match[1] === '/' ? undefined : match[1];
+  }
+  return undefined;
+};
+
+/**
+ * Vite adds an 8-character hash to the names it writes in `assets/`, where it
+ * also copies the app's `public/assets/` with the names unchanged. A browser
+ * keeps an immutable file for a year, so when a copied name looks hashed too
+ * (`photo-20240101.png`), nothing is immutable.
+ */
+const nitro3ImmutablePaths = (projectDir: string): string[] => {
+  const copied = fg.sync('assets/**/*-????????.*', { cwd: path.join(projectDir, 'public'), dot: true });
+  return copied.length === 0 ? ['assets/*-????????.*'] : [];
 };
 
 type NitroRouteRule = {
@@ -447,10 +499,12 @@ export const nitroAdapter = (options: NitroAdapterOptions): DeployManifest => {
   }
 
   if (!fs.existsSync(outputDir)) {
+    // Without the Nitro plugin, a TanStack Start build writes no `.output/`.
+    const pluginHint = 'nitro' in readProjectDeps(projectDir) ? undefined : nitroServerHint(projectDir);
     throw new HostingError('NitroOutputNotFoundError', {
       message: `Nitro .output/ not found at ${outputDir}.`,
       resolution:
-        `Ensure the framework build succeeded. Re-run it manually with NITRO_PRESET=aws-lambda to diagnose. ${STATIC_SITE_HINT}`,
+        `${pluginHint ?? 'Ensure the framework build succeeded. Re-run it manually with NITRO_PRESET=aws-lambda to diagnose.'} ${STATIC_SITE_HINT}`,
     });
   }
 
@@ -571,8 +625,16 @@ export const nitroAdapter = (options: NitroAdapterOptions): DeployManifest => {
     nitroInfo.config?.awsLambda?.streaming === true || resolvedPreset === 'aws-lambda-streaming';
   validateNitroPreset(resolvedPreset);
   warnNitroUnsupportedFeatures(nitroInfo);
-  warnIgnoredIsrRules(mergedRouteRules);
-  if (nitro3) warnNitro3CacheNotShared(serverDir);
+  const nitro3Build =
+    nitro3 && !semver.satisfies(nitroInfo.versions?.nitro ?? '', '2', { includePrerelease: true });
+  if (nitro3Build) {
+    const { rules, kvDriver } = readNitro3CacheRules(serverDir);
+    warnIgnoredIsrRules(rules);
+    if (!kvDriver) warnNitro3CacheNotShared(rules);
+  } else {
+    warnIgnoredIsrRules(mergedRouteRules);
+    if (nitro3) warnNitropackCacheNotShared(mergedRouteRules);
+  }
   // Nuxt/Nitro projects can also carry a vercel.json with crons (e.g. set up
   // for a Vercel preview) — warn for parity with the Next/Astro path.
   warnIfVercelCron(projectDir);
@@ -610,6 +672,7 @@ export const nitroAdapter = (options: NitroAdapterOptions): DeployManifest => {
     publicDir,
     routeRules: mergedRouteRules,
     hasCachePlugin: !nitro3,
+    immutablePaths: nitro3Build ? nitro3ImmutablePaths(projectDir) : ['_nuxt/*'],
     awsLambdaStreaming,
     imageOptBundle,
     imageEndpointWithoutFunction,
@@ -1408,6 +1471,8 @@ const buildManifest = (input: {
   routeRules: Record<string, NitroRouteRule>;
   /** Whether the build has the S3 cache plugin (see {@link usesNitro3WithoutNuxt}). */
   hasCachePlugin: boolean;
+  /** Content-hashed files, as globs relative to `publicDir`. */
+  immutablePaths: string[];
   awsLambdaStreaming: boolean;
   imageOptBundle?: string;
   /**
@@ -1433,6 +1498,7 @@ const buildManifest = (input: {
     publicDir,
     routeRules,
     hasCachePlugin,
+    immutablePaths,
     awsLambdaStreaming,
     imageOptBundle,
     imageEndpointWithoutFunction,
@@ -1455,10 +1521,7 @@ const buildManifest = (input: {
     compute,
     staticAssets: {
       directory: publicDir,
-      // Nuxt content-hashes everything under `_nuxt/`; HTML, public/,
-      // and prerendered routes (e.g. `/about/index.html`) live elsewhere
-      // and must NOT be marked immutable.
-      immutablePaths: ['_nuxt/*'],
+      immutablePaths,
     },
     routes: buildRoutes(
       publicDir,
