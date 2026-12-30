@@ -178,7 +178,7 @@ ${merge ? REDIRECT_QUERY_JS : kept.length > 0 ? CF_QUERY_STRING_JS : ''}
 var RULES = ${JSON.stringify(rows)};
 function redirectFor(request) {
   var uri = request.uri;
-${redirectRowsJs('RULES', '  ', kept.length > 0 ? withQuery : undefined, marked)}
+${redirectRowsJs('RULES', '  ', kept.length > 0 ? withQuery : undefined, marked ? 'status' : 'drop')}
   return null;
 }`;
 };

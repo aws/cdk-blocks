@@ -23,6 +23,7 @@ import {
   generateEdgeBasePathStripCode,
   IMAGE_ACCEPT_CACHE_KEY_HEADER,
   ORIGIN_ID,
+  redirectRowsJs,
 } from './kvs_router.js';
 import type { DeployManifest } from '../manifest/types.js';
 
@@ -1283,6 +1284,54 @@ void describe('request fn — the query of a redirect', () => {
     assert.equal(await locationOf('/new', query), `/new?${query}`);
     assert.equal(await locationOf('/new?lang=en', query), `/new?lang=en&${query}`);
   });
+});
+
+void describe('request fn — the query of a redirect while the function, `meta` and the rows change over', () => {
+  const side = (buildId: string) =>
+    buildKvsEntries({
+      manifest: baseManifest({
+        redirects: [
+          { source: '/callback', destination: 'https://partner.example/cb', statusCode: 307 },
+          { source: '/old', destination: '/new', statusCode: 308 },
+        ],
+      }),
+      buildId,
+      hasServer: false,
+      hasImage: false,
+    });
+  // Rows and redirect loop deployed before redirects kept the query.
+  const previous: Record<string, string> = {
+    ...side('b1'),
+    d0: JSON.stringify([['/callback', 'https://partner.example/cb', 307], ['/old', '/new', 308]]),
+  };
+  const loop = redirectRowsJs('drows', '    ', 'withQuery(dest, request.rawQueryString())', 'keep');
+  const previousLoop = `
+    for (var j = 0; j < drows.length; j++) {
+      if (matchPattern(uri, drows[j][0])) {
+        return { statusCode: drows[j][2], statusDescription: 'Redirect', headers: { location: { value: drows[j][1] } } };
+      }
+    }`;
+  assert.ok(reqCode.includes(loop));
+  const code = { previous: reqCode.replace(loop, () => previousLoop), next: reqCode };
+  const table = { previous, next: side('b2') };
+
+  // CloudFront updates the function, `meta` and each chunk of rows separately, in a deploy and in a rollback.
+  for (const fn of ['previous', 'next'] as const) {
+    for (const meta of ['previous', 'next'] as const) {
+      for (const rows of ['previous', 'next'] as const) {
+        void it(`${fn} function, ${meta} meta, ${rows} rows: never sent to another site`, async () => {
+          const entries = { ...table[rows], meta: table[meta].meta };
+          const go = async (uri: string) => {
+            const { output } = await runRequestFn(code[fn], entries, req(uri, { rawQueryString: () => 'code=SECRET' }));
+            return [output.statusCode, output.headers.location.value];
+          };
+          assert.deepEqual(await go('/callback'), [307, 'https://partner.example/cb']);
+          const kept = fn === 'next' && rows === 'next';
+          assert.deepEqual(await go('/old'), [308, kept ? '/new?code=SECRET' : '/new']);
+        });
+      }
+    }
+  }
 });
 
 void describe('request fn — G4 www↔apex canonical 301', () => {

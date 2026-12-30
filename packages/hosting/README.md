@@ -443,6 +443,36 @@ Per framework:
 Behind the ALB, multi-value headers are on, so several `Set-Cookie` headers
 survive.
 
+### Query strings on redirects
+
+These rules hold for every redirect that a built-in door answers.
+
+- **Within the app, the query is kept.** `/old?code=1` goes to `/new?code=1`,
+  before any `#`. A redirect from the `redirects` table of `astro.config`
+  drops it, as Astro does.
+- **To another site, the query is dropped**, because it can hold a sign-in
+  code or a token. Another site is a destination that a browser may resolve to
+  another origin. That includes every destination with a scheme (`https://…`,
+  in any case), so an absolute URL on your own domain drops the query too:
+  write the path instead. (Don't write `//example.org/…`: it drops the query,
+  but becomes the path `/example.org/…` on your site.) This differs from Nitro
+  and Next.js, whose own servers send the query to other sites, and they still
+  do for a redirect the front door leaves to them (every Next.js redirect to an
+  absolute URL).
+- **A destination with a query of its own is merged with the request's.** For a
+  key in both the request's value wins, as in Nitro. When the request's query
+  is too long to compare (its length in characters times the number of
+  parameters in the destination is over 2,000), both values are kept. A Next.js
+  redirect whose destination has a query is left to the Next.js server, where
+  the destination's value wins, unless the front door answers another redirect
+  that also matches: with `/shop/sale` → `/store?view=sale` and then
+  `/shop/:path*` → `/store/:path*`, `/shop/sale` goes to `/store/sale`.
+- **`dropQuery` changes this for one redirect** in a custom manifest: `false`
+  keeps the query, also to another site, and `true` drops it.
+- **Doors differ in two details.** Behind an ALB (the stacked door's router
+  too), a repeated query key keeps only its last value. An ALB and a REST API
+  send a key without a value (`?flag`) as `?flag=`.
+
 ### The ALB and API Gateway doors: rules and limits
 
 **Static files.** As on the CloudFront door, a missing file 404s (the SPA
@@ -498,37 +528,15 @@ semantics, using the same matching code:
 - redirects: first match wins, a wildcard destination gets the matched tail
   (`/old/*` → `/new/*`), and the status is kept exactly (301, 302, 307, 308).
   A spliced target's leading slashes or backslashes collapse to one slash,
-  so `/old//evil.example` never becomes `Location: //evil.example`. Within
-  the app, the query string of the request is kept: `/old?code=1` goes to
-  `/new?code=1`, before any `#`. When the destination has a query of its own
-  the two are merged, and for a key in both the request's value wins, as in
-  Nitro. When the request's query is too long to compare (its length in
-  characters times the number of parameters in the destination is over 2,000),
-  both values are kept. (A Next.js redirect whose destination has a query is
-  left to the Next.js server, where the destination's value wins, unless the
-  front door answers another redirect that also matches: with `/shop/sale` →
-  `/store?view=sale` and then `/shop/:path*` → `/store/:path*`, `/shop/sale`
-  goes to `/store/sale`.) A redirect to another site drops the query, because
-  it can hold a sign-in code or a token. Another site is a destination that a
-  browser may resolve to another origin. That includes every destination with a
-  scheme (`https://…`, in any case), so an absolute URL on your own domain
-  drops it too: write the path instead. (Don't write `//example.org/…`: it
-  drops the query, but becomes the path `/example.org/…` on your site.) In a
-  custom manifest, `dropQuery: false` keeps the query for one redirect and
-  `dropQuery: true` drops it. This differs from Nitro and Next.js, whose own
-  servers send the query to other sites, and they still do for a redirect the
-  front door leaves to them (every Next.js redirect to an absolute URL). A
-  redirect in `astro.config` drops the query, as Astro does. Behind an ALB
-  (the stacked door's router too), a repeated query key keeps only its last
-  value. An ALB and a REST API send a key without a value (`?flag`) as
-  `?flag=`. Each
-  redirect source routes to the asset proxy through an ALB listener rule,
+  so `/old//evil.example` never becomes `Location: //evil.example`. For the
+  query string, see [Query strings on redirects](#query-strings-on-redirects).
+  Each redirect source routes to the asset proxy through an ALB listener rule,
   an HTTP API route or a REST resource. A Nuxt / Nitro `redirect` route
   rule sends what Nitro sends: `'/blog/**': { redirect: '/posts/**' }`
   redirects `/blog/a/b` to `/posts/a/b`, a destination without `/**` is
-  sent as written (plus the query, within the app), and the status defaults to 307. A rule the door can't
-  reproduce (a destination ending in a single `*`) is left to the Nitro
-  server;
+  sent as written (plus the query, within the app), and the status defaults to
+  307. A rule the door can't reproduce (a destination ending in a single `*`)
+  is left to the Nitro server;
 - header rules: every matching rule is added to a successful response, a
   `304 Not Modified` included (not to a redirect or an error, as at the
   CloudFront edge);

@@ -191,7 +191,7 @@ const chunkRows = (rows: unknown[]): string[] => {
  *               origin ids, chunk counts).
  *   - `r{n}`  : route-table chunks — JSON `[[pattern, kind], ...]`.
  *   - `d{n}`  : redirect chunks    — JSON `[[source, dest, status], ...]`, with a
- *               fourth element `1` on a `dropQuery` redirect.
+ *               fourth element `1` on a redirect that keeps the query string.
  *   - `h{n}`  : header chunks      — JSON `[[pattern, {name:value}], ...]`.
  *
  * @param opts.maxChunksPerTable Override the per-table chunk budget (a
@@ -216,7 +216,15 @@ export const renderKvsEntries = (
   // basePath-resolved.
   const coalesced: [string, RouteKind][] = toTerseRows(routes.entries);
 
-  const redirectRows = routes.redirects.map(redirectRow);
+  // The mark is on the rows that keep the query, not on those that drop it:
+  // CloudFront updates the function, `meta` and each chunk separately, so the
+  // router can read rows of a deploy from before the mark, which must drop it.
+  const redirectRows = routes.redirects.map((r) => [
+    r.source,
+    r.destination,
+    r.statusCode,
+    ...(dropsQuery(r) ? [] : [1]),
+  ]);
 
   const headerRows: [string, Record<string, string>][] = routes.headers.map(
     (h): [string, Record<string, string>] => [h.pattern, h.headers],
@@ -555,8 +563,9 @@ function withQuery(dest, q) {
 }`;
 
 /**
- * A redirect as the row {@link redirectRowsJs} reads: `[source, destination,
- * status]`, plus `1` when the query string of the request is dropped.
+ * A redirect as the row of a door that carries its rules inline: `[source,
+ * destination, status]`, plus `1` when the query string of the request is
+ * dropped.
  *
  * @internal Framework-only.
  */
@@ -593,13 +602,13 @@ export const redirectRow = (r: RedirectRule): (string | number)[] => [
  * The query string of the request is added to the destination, unless the row
  * drops it.
  *
- * @param rows the JS expression holding the rows ({@link redirectRow}).
+ * @param rows the JS expression holding the rows.
  * @param indent the indentation of the emitted lines.
  * @param withQuery the JS expression for `dest` with the query string of the request, evaluated only on a match (see {@link REDIRECT_QUERY_JS}). Omit it when every row drops the query.
- * @param marked a row that drops the query has 100 added to its status, instead of a fourth item.
+ * @param mark how a row says so: `'drop'`, a fourth item drops the query ({@link redirectRow}); `'keep'`, a fourth item keeps it (the KVS rows); `'status'`, 100 added to its status drops it.
  * @internal Framework-only.
  */
-export const redirectRowsJs = (rows: string, indent: string, withQuery?: string, marked = false): string =>
+export const redirectRowsJs = (rows: string, indent: string, withQuery?: string, mark: 'drop' | 'keep' | 'status' = 'drop'): string =>
   [
     `for (var j = 0, r; (r = ${rows}[j]); j++) {`,
     '  var m = matchPattern(uri, r[0]);',
@@ -610,8 +619,8 @@ export const redirectRowsJs = (rows: string, indent: string, withQuery?: string,
     "      dest = dest.substring(0, dest.length - 1) + (m.tail || '');",
     "      if (!abs) { var t = dest.replace(/^[\\/\\\\\\s]+/, ''); if (t !== dest || /^[a-z][a-z0-9+.-]*:/i.test(t)) dest = '/' + t; }",
     '    }',
-    ...(withQuery ? [`    if (${marked ? 'r[2] < 400' : '!r[3]'}) dest = ${withQuery};`] : []),
-    `    return { statusCode: r[2]${marked ? ' % 100 + 300' : ''}, statusDescription: 'Redirect', headers: { location: { value: dest } } };`,
+    ...(withQuery ? [`    if (${{ drop: '!r[3]', keep: 'r[3]', status: 'r[2] < 400' }[mark]}) dest = ${withQuery};`] : []),
+    `    return { statusCode: r[2]${mark === 'status' ? ' % 100 + 300' : ''}, statusDescription: 'Redirect', headers: { location: { value: dest } } };`,
     '  }',
     '}',
   ]
@@ -788,7 +797,7 @@ ${opts.imageAcceptKey ? `  delete request.headers['${IMAGE_ACCEPT_CACHE_KEY_HEAD
   // 1. redirects (chunked, first match wins)
   for (var di = 0; di < meta.dc; di++) {
     var drows = await getJson('d' + di, []);
-${redirectRowsJs('drows', '    ', 'withQuery(dest, request.rawQueryString())')}
+${redirectRowsJs('drows', '    ', 'withQuery(dest, request.rawQueryString())', 'keep')}
   }
 
   var bp = meta.bp;

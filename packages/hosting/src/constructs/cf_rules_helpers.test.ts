@@ -133,7 +133,7 @@ describe('cf.redirects', () => {
     // The same loop (with the same-site guard on a spliced target) on every door.
     assert.ok(code.includes(compactJs(redirectRowsJs('RULES', '  ', 'dest + buildQueryString(request)'))));
     assert.ok(generateKvsRouterRequestCode().includes(CF_MATCH_PATTERN_JS));
-    assert.ok(generateKvsRouterRequestCode().includes(redirectRowsJs('drows', '    ', 'withQuery(dest, request.rawQueryString())')));
+    assert.ok(generateKvsRouterRequestCode().includes(redirectRowsJs('drows', '    ', 'withQuery(dest, request.rawQueryString())', 'keep')));
   });
 
   it('the query handling takes no room from the rules: no larger than the plain redirect function without it', () => {
