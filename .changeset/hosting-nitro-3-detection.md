@@ -1,8 +1,8 @@
 ---
-'@aws-cdk-blocks/hosting': patch
-'@aws-cdk-blocks/core': patch
-'@aws-cdk-blocks/create-blocks-app': patch
-'aws-cdk-blocks': patch
+'@aws-cdk-blocks/hosting': minor
+'@aws-cdk-blocks/core': minor
+'@aws-cdk-blocks/create-blocks-app': minor
+'aws-cdk-blocks': minor
 ---
 
 `Hosting` and `create-blocks-app` now detect an app that depends on `nitro` (Nitro 3, which current TanStack Start apps use) as `framework: 'nitro'`. Before, it was taken for a single-page app, and synth failed because `dist/` or `index.html` was missing. An app that also declares `next`, `astro` or `@sveltejs/kit` keeps that framework. An app that deploys a static site stays `spa`: one that sets `buildOutputDir` or `customAdapter`, or that has a `dist/index.html` after `buildCommand` has run. In that last case a new synth warning, `@aws-cdk-blocks/core:NitroAppDeployedAsStaticSite`, says that `dist/` is deployed as a static site and that `framework: 'nitro'` deploys the server; `cdk synth --strict` fails on it until the app sets `framework`. When an app without `framework` and `buildCommand` has both `.output/server` and `dist/index.html`, synth fails with `AmbiguousBuildOutputError` and asks for `framework`. When a Nitro or TanStack Start app has no static build where `Hosting` looks for one, the error now says how to deploy its server: add the Nitro plugin if it is missing, set `framework: 'nitro'`, and remove `buildCommand` and `buildOutputDir`. When a Nitro build has no server, the error says how to deploy a static site. An app that declares only `nitro`, has a `dist/` without an `index.html` and has its site in `build/`, `out/` or `public/` now needs `buildOutputDir`.
