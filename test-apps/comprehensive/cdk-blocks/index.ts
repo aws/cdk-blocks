@@ -329,6 +329,10 @@ const authCMfa = new Auth(scope, 'authCMfa', {
   },
   mfa: { mode: 'optional', types: ['TOTP'], totpIssuer: 'AWS CDK Blocks e2e' },
   totpVerification: 'rfc6238',
+  // `admin.deleteUserSoftwareToken` for the TOTP enrolment e2e (the secret-gated
+  // `testSupport.authCMfaAdminDeleteSoftwareToken` is its only caller), so a normal
+  // build grants no Admin* action on this pool.
+  admin: { actions: e2eBuild ? ['lifecycle'] : [] },
   codeDelivery: async (username, code, purpose) => {
     await recordDeliveredCode('authCMfa', { username, code, purpose });
     logCodeLocally(`[Auth authCMfa] ${purpose} code for "${username}": ${code}`);
@@ -3799,6 +3803,12 @@ export const testSupport = testSupportSecret
         async authCAdminRevokeSessions(secret: string, username: string) {
           await requireSecret(secret);
           await authC.admin.revokeUserSessions(username);
+          return { success: true };
+        },
+        // Removes a user's authenticator app on the MFA pool — exercised by auth-totp-enrolment.
+        async authCMfaAdminDeleteSoftwareToken(secret: string, username: string) {
+          await requireSecret(secret);
+          await authCMfa.admin.deleteUserSoftwareToken(username);
           return { success: true };
         },
 

@@ -280,3 +280,79 @@ describe('AWS admin — revokeUserSessions', () => {
 		assert.ok(await h.lookupSession(sid));
 	});
 });
+
+describe('AWS admin — deleteUserSoftwareToken', () => {
+	test('sends AdminDeleteSoftwareToken with the pool and the user', async () => {
+		const h = makeAwsAuth({ admin: { actions: ['lifecycle'] } });
+		h.on('AdminDeleteSoftwareTokenCommand', () => ({}));
+		assert.strictEqual(await h.auth.admin.deleteUserSoftwareToken('bob@example.com'), undefined);
+		assert.deepStrictEqual(h.sent, [
+			{
+				name: 'AdminDeleteSoftwareTokenCommand',
+				input: { UserPoolId: TEST_POOL_ID, Username: 'bob@example.com' },
+			},
+		]);
+	});
+
+	test('a user with no software token succeeds (Cognito’s ResourceNotFoundException is absorbed)', async () => {
+		const h = makeAwsAuth({ admin: {} });
+		h.on('AdminDeleteSoftwareTokenCommand', () => {
+			throw cognitoError(
+				'ResourceNotFoundException',
+				'Software token MFA has not been configured for this user.',
+			);
+		});
+		await h.auth.admin.deleteUserSoftwareToken('bob');
+		await h.auth.admin.deleteUserSoftwareToken('bob');
+		assert.strictEqual(h.sent.length, 2);
+	});
+
+	test('a user pool that does not exist → 404 ResourceNotFound, not absorbed', async () => {
+		const h = makeAwsAuth({ admin: {} });
+		h.on('AdminDeleteSoftwareTokenCommand', () => {
+			throw cognitoError('ResourceNotFoundException', 'User pool us-east-1_AAAAAAAAA does not exist.');
+		});
+		const e = await rejection(h.auth.admin.deleteUserSoftwareToken('bob'));
+		assert.deepStrictEqual([wireView(e).name, wireView(e).code], [AuthErrors.GroupNotFound, 404]);
+	});
+
+	test('an unknown user → 404 UserNotFound, unmasked', async () => {
+		const h = makeAwsAuth({ admin: {} });
+		h.on('AdminDeleteSoftwareTokenCommand', () => {
+			throw cognitoError('UserNotFoundException', 'User does not exist.');
+		});
+		const e = await rejection(h.auth.admin.deleteUserSoftwareToken('nobody'));
+		assert.deepStrictEqual([wireView(e).name, wireView(e).code], [AuthErrors.UserNotFound, 404]);
+	});
+
+	test('any other failure is mapped, not swallowed (no $metadata, cause not enumerable)', async () => {
+		const h = makeAwsAuth({ admin: {} });
+		h.on('AdminDeleteSoftwareTokenCommand', () => {
+			throw cognitoError('TooManyRequestsException', 'Rate exceeded');
+		});
+		const e = await rejection(h.auth.admin.deleteUserSoftwareToken('bob'));
+		assert.ok(e instanceof ApiError);
+		assert.strictEqual(wireView(e).name, AuthErrors.TooManyRequests);
+		assert.ok(!Object.keys(e).includes('cause'));
+		assert.ok(!JSON.stringify(e).includes('$metadata'));
+	});
+
+	test('a username Cognito refuses is rejected with InvalidParameter before any call', async () => {
+		const h = makeAwsAuth({ admin: {} });
+		for (const username of ['', 'bob smith', 'x'.repeat(129)]) {
+			const e = await rejection(h.auth.admin.deleteUserSoftwareToken(username));
+			assert.deepStrictEqual([wireView(e).name, wireView(e).code], [AuthErrors.InvalidParameter, 400], username);
+		}
+		assert.deepStrictEqual(h.sent, []);
+	});
+
+	test('withheld by admin.actions: 403 at runtime, before any call', async () => {
+		const h = makeAwsAuth({ admin: { actions: ['groups'] } });
+		// An untyped caller reaching past the compile-time gate.
+		const method: unknown = Reflect.get(h.auth.admin, 'deleteUserSoftwareToken');
+		assert.ok(typeof method === 'function');
+		const e = await rejection(Promise.resolve(Reflect.apply(method, h.auth.admin, ['bob'])));
+		assert.deepStrictEqual([wireView(e).name, wireView(e).code], [AuthErrors.NotAuthorized, 403]);
+		assert.deepStrictEqual(h.sent, []);
+	});
+});

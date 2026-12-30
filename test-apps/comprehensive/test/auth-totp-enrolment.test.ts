@@ -3,10 +3,11 @@
 
 import { describe, test } from 'node:test';
 import assert from 'node:assert';
-import { AuthErrors } from '@aws-cdk-blocks/bb-auth';
+import { AuthErrors, isAuthError } from '@aws-cdk-blocks/bb-auth';
 import { totpCodeFor } from 'aws-cdk-blocks/utils';
 import type { api as apiType, authApi as authApiType, authCMfaApi as authCMfaApiType } from 'cdk-blocks';
 import { codePoller } from './poll-for-code.js';
+import { getTestSupport } from './test-support.js';
 
 /** The generated clients the TOTP enrolment suite drives, as a frontend imports them. */
 export interface AuthTotpApis {
@@ -94,6 +95,51 @@ export function authTotpEnrolmentTests(getApis: () => AuthTotpApis) {
       const unchallenged = await authCMfaApi.setAuthState({ action: 'signIn', username, password });
       assert.strictEqual(unchallenged.state, 'signedIn');
       await authCMfaApi.setAuthState({ action: 'signOut' });
+    });
+
+    test('admin.deleteUserSoftwareToken: a user who lost their authenticator signs in unchallenged and enrols a new one', async () => {
+      const { api, authCMfaApi } = getApis();
+      const { testSupport, secret } = await getTestSupport();
+      const username = `totp-lost-${Date.now().toString(36)}`;
+      const password = 'Password1!';
+
+      await authCMfaApi.setAuthState({ action: 'signUp', username, password, email: `${username}@example.com` });
+      const delivered = await codePoller('authCMfaGetLastCode', (u) => api.authCMfaGetLastCode(u))(username);
+      await authCMfaApi.setAuthState({ action: 'confirmSignUp', username, code: delivered.code });
+      await authCMfaApi.setAuthState({ action: 'signIn', username, password });
+      const setup = await authCMfaApi.setAuthState({ action: 'setUpTotp' });
+      const sharedSecret =
+        setup.actions.find((a) => a.name === 'verifyTotpSetup')?.fields.find((f) => f.name === 'sharedSecret')
+          ?.defaultValue ?? '';
+      const enrolled = await authCMfaApi.setAuthState({ action: 'verifyTotpSetup', code: totpCodeFor(sharedSecret) });
+      assert.strictEqual(enrolled.state, 'signedIn', JSON.stringify(enrolled));
+      await authCMfaApi.setAuthState({ action: 'signOut' });
+      const challenged = await authCMfaApi.setAuthState({ action: 'signIn', username, password });
+      assert.strictEqual(challenged.state, 'confirmingSignIn', JSON.stringify(challenged));
+
+      // The device is lost: an administrator removes the authenticator app.
+      assert.deepStrictEqual(await testSupport.authCMfaAdminDeleteSoftwareToken(secret, username), { success: true });
+      // Idempotent: nothing left to remove is not an error.
+      assert.deepStrictEqual(await testSupport.authCMfaAdminDeleteSoftwareToken(secret, username), { success: true });
+
+      const unchallenged = await authCMfaApi.setAuthState({ action: 'signIn', username, password });
+      assert.strictEqual(unchallenged.state, 'signedIn', JSON.stringify(unchallenged));
+      const again = await authCMfaApi.setAuthState({ action: 'setUpTotp' });
+      const newSecret =
+        again.actions.find((a) => a.name === 'verifyTotpSetup')?.fields.find((f) => f.name === 'sharedSecret')
+          ?.defaultValue ?? '';
+      assert.notStrictEqual(newSecret, sharedSecret);
+      const reenrolled = await authCMfaApi.setAuthState({ action: 'verifyTotpSetup', code: totpCodeFor(newSecret) });
+      assert.strictEqual(reenrolled.state, 'signedIn', JSON.stringify(reenrolled));
+      await authCMfaApi.setAuthState({ action: 'signOut' });
+    });
+
+    test('admin.deleteUserSoftwareToken for an unknown user is UserNotFoundException', async () => {
+      const { testSupport, secret } = await getTestSupport();
+      await assert.rejects(
+        testSupport.authCMfaAdminDeleteSoftwareToken(secret, `totp-nobody-${Date.now().toString(36)}`),
+        (err: unknown) => isAuthError(err, AuthErrors.UserNotFound),
+      );
     });
 
     test('signed out: setUpTotp answers the not-authenticated error state', async () => {
