@@ -353,7 +353,7 @@ export const stripBasePathPrefix = (
  * WHY: Next.js bakes its configured `basePath` into the OpenNext behavior
  * patterns (`app/_next/*`) AND into `routes-manifest.json` redirect/header
  * sources + destinations (`/app/legacy-home` → `/app`). The L3
- * (`buildKvsEntries`) then prepends `manifest.basePath` to every emitted
+ * (`buildHostingPlan`) then prepends `manifest.basePath` to every emitted
  * pattern — producing the DOUBLE prefix `/app/app/_next/*`, `/app/app/legacy`,
  * which matches nothing in the route table at request time, so every asset
  * falls through to the SSR Lambda and 404s (the reported bug). Stripping here
@@ -533,7 +533,7 @@ const applyNextImageConfig = (
  * KVS entries the viewer-request function reads at runtime), not literals
  * inlined into the function source — so the old 10 KB-CloudFront-Function
  * code limit no longer applies. The real bound is the KVS store/chunk budget
- * enforced centrally in `buildKvsEntries` (kvs_router.ts), which throws a
+ * enforced centrally in `renderKvsEntries` (kvs_router.ts), which throws a
  * friendly `TooManyRoutesError` / `RouteTableTooLargeError` if a deploy's
  * tables genuinely exceed the safe per-request read budget.
  *
@@ -647,7 +647,7 @@ const applyTrailingSlashRedirects = (
   if (ts.length === 0) return;
   const existing = manifest.redirects ?? [];
   // Append ALL trailing-slash redirects — no count cap. The KVS store/chunk
-  // budget in buildKvsEntries is the authoritative limit (see comment above).
+  // budget in renderKvsEntries is the authoritative limit (see comment above).
   manifest.redirects = [...existing, ...ts];
 };
 

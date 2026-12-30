@@ -440,10 +440,10 @@ export type HostingConstructProps = {
     webAclArn?: string;
     /**
      * Overrides for the adjustable AWS Service Quotas this distribution draws
-     * on — `cacheBehaviors` (CloudFront behaviors per distribution),
-     * `edgeFunctions` (Lambda@Edge associations), and `headerPolicies`
-     * (response-headers policies per account). Omitted fields use AWS
-     * defaults.
+     * on — `cacheBehaviors` (CloudFront behaviors per distribution) and
+     * `edgeFunctions` (Lambda@Edge associations). Omitted fields use AWS
+     * defaults. `headerPolicies` is accepted but has no effect: header rules
+     * are stored in the KeyValueStore and create no response headers policies.
      *
      * Set a field ONLY to match a quota increase AWS has actually granted:
      * synth cannot verify your real quota, so an over-set value does not raise

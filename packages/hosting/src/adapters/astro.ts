@@ -305,7 +305,7 @@ export const astroAdapter = (options: AstroAdapterOptions): DeployManifest => {
   // inlined into the function source — so the old 10 KB-CloudFront-Function
   // code limit that motivated the cap no longer applies. The authoritative
   // bound is the KVS store/chunk budget enforced centrally in
-  // `buildKvsEntries` (kvs_router.ts), which throws a friendly
+  // `renderKvsEntries` (kvs_router.ts), which throws a friendly
   // `TooManyRoutesError` / `RouteTableTooLargeError` if the tables genuinely
   // exceed the safe per-request read budget.
   if (liftedRedirects.length > 0) {
@@ -1544,7 +1544,7 @@ const buildSsrManifest = (input: {
   // it uses `buildStaticManifest`.)
   //
   // Emit a `<urlPath>/*` static (S3) route per prerendered page, matching
-  // the Nitro adapter. No count cap here: `buildKvsEntries` (kvs_router.ts)
+  // the Nitro adapter. No count cap here: `renderKvsEntries` (kvs_router.ts)
   // enforces the route-table budget.
   if (output !== 'static') {
     const prerendered = fg.sync('**/*.html', {

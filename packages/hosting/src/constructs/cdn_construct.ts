@@ -137,10 +137,8 @@ export type CdnConstructProps = {
   /** CloudFront ResponseHeadersPolicy for security headers. */
   securityHeadersPolicy: IResponseHeadersPolicy;
   /**
-   * Optional Content-Security-Policy value used when building per-pattern
-   * ResponseHeadersPolicies for `manifest.headers[]`. Should match the
-   * value used to build `securityHeadersPolicy`. If omitted, the
-   * built-in default CSP is used.
+   * Not read. The CSP comes from `securityHeadersPolicy`.
+   * @deprecated Has no effect. Set the CSP on `securityHeadersPolicy`.
    */
   contentSecurityPolicy?: string;
   /** Map of compute name → Function URL for per-origin routing. */
@@ -433,7 +431,7 @@ export class CdnConstruct extends Construct {
     const skewMaxAge = props.skewProtection?.maxAge ?? 86400;
     const skewHostPrefix = skewEnabled && props.skewProtection?.hostPrefix === true;
     // Redirects (basePath-prefixed) are written into the KVS route table by
-    // buildKvsEntries(); the edge router evaluates them per request. No CF
+    // renderKvsEntries(); the edge router evaluates them per request. No CF
     // Function redirect table or 100-entry cap anymore.
 
     // ---- Default 404 page ----

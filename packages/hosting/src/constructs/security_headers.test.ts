@@ -242,7 +242,7 @@ void describe('createSecurityHeadersPolicy', () => {
           ResponseHeadersPolicyConfig: Match.objectLike({
             SecurityHeadersConfig: Match.objectLike({
               StrictTransportSecurity: Match.objectLike({
-                AccessControlMaxAgeSec: Match.anyValue(),
+                AccessControlMaxAgeSec: 63072000,
                 IncludeSubdomains: true,
                 Preload: true,
                 Override: true,

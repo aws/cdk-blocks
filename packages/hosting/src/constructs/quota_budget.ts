@@ -57,12 +57,8 @@ export type QuotaOverrides = {
    */
   edgeFunctions?: number;
   /**
-   * Max CloudFront response headers policies per account. AWS Service Quota
-   * "Response headers policies per AWS account", default 20 (raisable to 200).
-   * Note this is an ACCOUNT-wide quota shared by
-   * every distribution in the account — the budget here only bounds the
-   * policies THIS distribution creates, so leave headroom for others.
-   * @default 20
+   * Accepted, but has no effect: header rules are stored in the
+   * KeyValueStore and create no response headers policies.
    */
   headerPolicies?: number;
   /**

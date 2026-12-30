@@ -1696,7 +1696,6 @@ void describe('patchImageOptimizerSvgStatus — disallowed type fails closed (is
         return { svg, other };
       })();
     `;
-    // eslint-disable-next-line @typescript-eslint/no-implied-eval
     const fn = new Function(harness);
     return (fn() as Promise<{ svg: { status: number; msg: string }; other: { status: number } }>).then(
       ({ svg, other }) => {
@@ -1757,7 +1756,6 @@ void describe('patchImageOptimizerMissingSource — a missing source image is a 
         return out;
       });
     `;
-    // eslint-disable-next-line @typescript-eslint/no-implied-eval
     const fn = new Function(harness)() as (errors: unknown[]) => Promise<Result[]>;
     return fn(loadErrors);
   };
