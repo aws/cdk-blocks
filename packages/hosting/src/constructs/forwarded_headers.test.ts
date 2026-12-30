@@ -48,6 +48,7 @@ type Peer = { sourceIp?: string; socket?: string };
 type ForwardedModule = {
   forwardedValues: (get: Lookup, peer?: Peer) => Values | null;
   normalizeForwardedEvent: (event: LambdaEvent) => LambdaEvent;
+  normalizeForwardedNodeRequest: (req: object) => object;
 };
 type HandlerModule = { handler: (event: LambdaEvent) => Promise<unknown> };
 
@@ -422,6 +423,32 @@ void describe('Node HTTP server', () => {
       assert.equal(seen.headers.referer, 'https://app.example.com/list');
       assert.deepEqual(seen.distinct?.referer, ['https://app.example.com/list']);
     }
+  });
+
+  void it('leaves no original Referer in headersDistinct when Node.js throws while computing it', async () => {
+    const { normalizeForwardedNodeRequest } = await load<ForwardedModule>(CLOUDFRONT_FORWARDED_TRUST);
+    // As in Node.js 22.11 to 24.14: the lazy copy stays partly filled after the throw.
+    let copy: Record<string, string[]> | null = null;
+    const req = {
+      headers: { host: 'origin.example', referer: 'origin-value' } as http.IncomingHttpHeaders,
+      rawHeaders: ['host', 'origin.example', 'Referer', 'origin-value', 'constructor', 'x'],
+      get headersDistinct() {
+        if (copy) return copy;
+        copy = {};
+        for (let i = 0; i < this.rawHeaders.length; i += 2) {
+          const name = this.rawHeaders[i].toLowerCase();
+          if (name === 'constructor') throw new TypeError('dest[field].push is not a function');
+          copy[name] = [this.rawHeaders[i + 1]];
+        }
+        return copy;
+      },
+      set headersDistinct(value) {
+        copy = value;
+      },
+    };
+    normalizeForwardedNodeRequest(req);
+    assert.throws(() => req.headersDistinct, TypeError);
+    assert.ok(!JSON.stringify([req.headers, req.rawHeaders, req.headersDistinct]).includes('origin-value'));
   });
 
   void it('keeps a header whose name is an Object.prototype key in headers and rawHeaders', async () => {

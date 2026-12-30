@@ -319,7 +319,9 @@ export function normalizeForwardedNodeRequest(req) {
   try {
     distinct = 'headersDistinct' in req ? req.headersDistinct : null;
   } catch {
-    // Some Node.js versions throw here on a 'constructor' header; the rest still applies.
+    // Some Node.js versions throw here on a 'constructor' header, and keep the
+    // partly filled copy, with the original values, for the next read.
+    req.headersDistinct = null;
   }
   const raw = Array.isArray(req.rawHeaders) ? req.rawHeaders : null;
   const rawOut = [];
