@@ -3,12 +3,15 @@
 
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert';
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { createServer, type Server } from 'node:http';
+import { createRequire } from 'node:module';
 import type { AddressInfo } from 'node:net';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { type AssemblyStackNode, buildSandboxDeployArgs, cdkAppCommand } from './sandbox.js';
 import { selectProductionStacks, stackExists } from './destroy.js';
@@ -30,6 +33,7 @@ let root: string;
 let argvLog: string;
 let cdkLog: string;
 let synthLog: string;
+let deletedLog: string;
 
 before(() => {
   if (skip) return;
@@ -39,25 +43,27 @@ before(() => {
   argvLog = join(root, 'argv.log');
   cdkLog = join(root, 'cdk.log');
   synthLog = join(root, 'synth.log');
+  deletedLog = join(root, 'deleted.log');
   for (const name of ['npm', 'npx']) {
     const file = join(bin, name);
-    // Records its argv and, like CDK, writes a manifest into the `--output`
-    // directory. cdk.log gets the working directory, the stage environment,
-    // whether a stale file was still in that directory when it ran, and
-    // whether the `--app` directory held an assembly.
+    // Records its argv in argv.log. cdk.log gets the working directory, the stage
+    // environment, and whether the `--app` directory held an assembly; deleted.log
+    // gets the manifest of every assembly a destroy was given.
     writeFileSync(
       file,
-      // `cdk synth` (the production destroy's) writes the manifest in ZZ_MANIFEST
-      // and records its argv and stage environment in synth.log, not in argv.log.
-      `#!/bin/sh\nif [ "$2" = synth ]; then printf '%s\\n' "$@" "stage=$BLOCKS_STAGE mark=$ZZ_MARK" > "${synthLog}"\n` +
+      // `cdk synth` and `cdk list` write the manifest in ZZ_MANIFEST into the `--output` directory and
+      // record their argv, environment and working directory in synth.log, not in argv.log.
+      `#!/bin/sh\ncase " $* " in *" synth "*|*" list "*) printf '%s\\n' "$@" "stage=$BLOCKS_STAGE mark=$ZZ_MARK" "app=$BLOCKS_CDK_APP_ENTRY" "cwd=$PWD" > "${synthLog}"\n` +
         `prev=\nfor a in "$@"; do if [ "$prev" = --output ]; then ` +
-        `/bin/mkdir -p "$a" && printf '%s' "$ZZ_MANIFEST" > "$a/manifest.json"; fi; prev=$a; done\nexit 0\nfi\n` +
-        `printf '%s\\n' "$@" > "${argvLog}"\necho "cwd=$PWD" > "${cdkLog}"\n` +
-        `echo "stage=$BLOCKS_STAGE mark=$ZZ_MARK" >> "${cdkLog}"\necho "app=$BLOCKS_CDK_APP_ENTRY" >> "${cdkLog}"\n` +
-        `prev=\nfor a in "$@"; do if [ "$prev" = --output ]; then ` +
-        `if [ -e "$a/stale.json" ]; then echo stale-seen >> "${cdkLog}"; fi; ` +
-        `/bin/mkdir -p "$a" && echo '{}' > "$a/manifest.json"; fi; ` +
+        `/bin/mkdir -p "$a" && printf '%s' "$ZZ_MANIFEST" > "$a/manifest.json"; fi; prev=$a; done\nexit 0;;\nesac\n` +
+        `prev=\nfor a in "$@"; do if [ "$prev" = --app ]; then ` +
+        `{ /bin/cat "$a/manifest.json" 2>/dev/null || printf missing; echo; } >> "${deletedLog}"; fi; prev=$a; done\n` +
+        `echo "cwd=$PWD" > "${cdkLog}"\n` +
+        `echo "stage=$BLOCKS_STAGE mark=$ZZ_MARK" >> "${cdkLog}"\n` +
+        `prev=\nfor a in "$@"; do ` +
         `if [ "$prev" = --app ] && [ -e "$a/manifest.json" ]; then echo assembly-seen >> "${cdkLog}"; fi; prev=$a; done\n` +
+        `printf '%s\\n' "$@" > "${argvLog}"\n` +
+        `if [ -n "$ZZ_HANG_DESTROY" ]; then exec /bin/sleep 60; fi\n` +
         // A destroy that can never succeed: the retry loop stops at once on this line.
         `if [ -n "$ZZ_FAIL_DESTROY" ]; then echo 'Error: Region is missing' >&2; exit 1; fi\n`,
     );
@@ -89,9 +95,10 @@ function recordDestroyArgv(modulePath: string, call: string): string[] {
  * `destroySandbox`'s body with the real cdk destroy (the fake npm binary) and retry, but no AWS:
  * no Region or credentials check, and no SSM delete (this app has no `.cdk-blocks/config.json`).
  */
-const SANDBOX_DESTROY =
+const sandboxDestroy = (destroy: string) =>
   "mod.runSandboxDestroy('cdk-blocks/index.ts', { checkCredentials: async () => {}, " +
-  'retryClients: mod.destroyRetryClients, destroy: mod.runDestroyWithRetries, deleteSecrets: async () => [] })';
+  `retryClients: mod.destroyRetryClients, destroy: ${destroy}, deleteSecrets: async () => [] })`;
+const SANDBOX_DESTROY = sandboxDestroy('mod.runDestroyWithRetries');
 
 describe('destroy selects the stacks its deploy creates', { skip }, () => {
   it('destroySandbox runs `cdk destroy --all`, like the sandbox deploy', () => {
@@ -101,33 +108,188 @@ describe('destroy selects the stacks its deploy creates', { skip }, () => {
     assert.ok(argv.includes('destroy'), `expected a cdk destroy, got: ${argv.join(' ')}`);
     assert.ok(argv.includes('--all'), `expected --all in: ${argv.join(' ')}`);
     assert.ok(argv.includes('--force'), `expected --force in: ${argv.join(' ')}`);
+    // It deletes from the assembly the synth wrote, without a second synth or cdk.json `build`.
+    const assembly = argv[argv.indexOf('--app') + 1];
+    assert.ok(assembly.startsWith(join(realpathSync(root), '.cdk-blocks-sandbox', 'sandbox-destroy-')), assembly);
+    assert.ok(argv.includes('--build='), argv.join(' '));
+    assert.match(readFileSync(cdkLog, 'utf-8'), /^assembly-seen$/m);
+
+    const synth = readFileSync(synthLog, 'utf-8').split('\n');
+    assert.strictEqual(synth[synth.indexOf('--output') + 1], assembly, `expected --output in: ${synth.join(' ')}`);
+    assert.ok(synth.includes(`cwd=${realpathSync(root)}`), synth.join(' '));
     // sandboxMode=true keeps `--all --force` on this sandbox's stacks; without it the app names its stack `<app>-prod`.
-    assert.strictEqual(argv[argv.indexOf('sandboxMode=true') - 1], '--context', `expected --context sandboxMode=true in: ${argv.join(' ')}`);
+    assert.strictEqual(synth[synth.indexOf('sandboxMode=true') - 1], '--context', `expected --context sandboxMode=true in: ${synth.join(' ')}`);
     // The same projectRoot as the sandbox deploy (the working directory), so both resolve the same stack names.
     const projectRoot = `projectRoot=${realpathSync(root)}`;
-    assert.strictEqual(argv[argv.indexOf(projectRoot) - 1], '--context', `expected --context ${projectRoot} in: ${argv.join(' ')}`);
-    // The retry reads the stacks this attempt selected from the assembly it synthesized.
-    assert.strictEqual(argv[argv.indexOf('--output') + 1], '.cdk-blocks-sandbox/sandbox-destroy.out', `expected --output in: ${argv.join(' ')}`);
+    assert.strictEqual(synth[synth.indexOf(projectRoot) - 1], '--context', `expected --context ${projectRoot} in: ${synth.join(' ')}`);
     // A destroy doesn't deploy the frontend, so Hosting reuses an existing build.
-    assert.strictEqual(argv[argv.indexOf('reuseFrontendBuild=true') - 1], '--context', `expected --context reuseFrontendBuild=true in: ${argv.join(' ')}`);
+    assert.strictEqual(synth[synth.indexOf('reuseFrontendBuild=true') - 1], '--context', `expected --context reuseFrontendBuild=true in: ${synth.join(' ')}`);
     // The --app command names no path: the backend entry reaches CDK in its environment.
-    assert.strictEqual(argv[argv.indexOf('--app') + 1], cdkAppCommand());
-    assert.match(readFileSync(cdkLog, 'utf-8'), /^app=cdk-blocks\/index\.ts$/m);
+    assert.strictEqual(synth[synth.indexOf('--app') + 1], cdkAppCommand());
+    assert.ok(synth.includes('app=cdk-blocks/index.ts'), synth.join(' '));
   });
 
-  it('destroySandbox clears a stale assembly first and removes the one CDK wrote after a successful destroy', () => {
-    const assemblyDir = join(root, '.cdk-blocks-sandbox', 'sandbox-destroy.out');
-    mkdirSync(assemblyDir, { recursive: true });
-    writeFileSync(join(assemblyDir, 'stale.json'), '{}');
-    const argv = recordDestroyArgv('./sandbox.js', SANDBOX_DESTROY);
-    // CDK ran in the project root, where the relative `--output` and the cleanup point at the same directory ...
-    assert.ok(argv.includes('.cdk-blocks-sandbox/sandbox-destroy.out'), argv.join(' '));
-    const cdk = readFileSync(cdkLog, 'utf-8');
-    assert.match(cdk, new RegExp(`^cwd=${realpathSync(root)}$`, 'm'));
-    // ... the stale file was gone before CDK wrote there ...
-    assert.doesNotMatch(cdk, /stale-seen/);
-    // ... and the successful destroy removed what CDK wrote.
-    assert.ok(!existsSync(assemblyDir), `expected ${assemblyDir} to be removed`);
+  /** The assembly directories of sandbox destroys in the project. */
+  const sandboxAssemblies = () =>
+    readdirSync(join(root, '.cdk-blocks-sandbox')).filter((name) => name.startsWith('sandbox-destroy-'));
+
+  /** Run the sandbox destroy in a child; `signals` are sent once its `cdk destroy` runs. */
+  async function runSandbox(env: NodeJS.ProcessEnv, signals: NodeJS.Signals[] = []) {
+    rmSync(argvLog, { force: true });
+    const moduleUrl = new URL('./sandbox.js', import.meta.url).href;
+    const script = `const mod = await import(${JSON.stringify(moduleUrl)}); await ${SANDBOX_DESTROY};`;
+    const child = spawn(process.execPath, ['--input-type=module', '-e', script], {
+      cwd: root,
+      env: { PATH: join(root, 'bin'), HOME: root, CDK_DISABLE_CLI_TELEMETRY: '1', ...env },
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 60_000,
+    });
+    let output = '';
+    child.stdout.on('data', (chunk) => (output += chunk));
+    child.stderr.on('data', (chunk) => (output += chunk));
+    const closed = once(child, 'close');
+    let during: string[] = [];
+    if (signals.length > 0) {
+      while (!existsSync(argvLog) && child.exitCode === null) await sleep(25);
+      during = sandboxAssemblies();
+      for (const [index, signal] of signals.entries()) {
+        // Real signals to a real process: a repeat within 2s counts as the same delivery (see decideSignalResponse).
+        if (index > 0) await sleep(2300);
+        child.kill(signal);
+      }
+    }
+    const [code] = await closed;
+    return { code, output, during };
+  }
+
+  it('destroySandbox removes its assembly after a success, a final failure and an abort', async () => {
+    const success = await runSandbox({});
+    assert.strictEqual(success.code, 0, success.output);
+    assert.deepStrictEqual(sandboxAssemblies(), [], 'after a success');
+    const failure = await runSandbox({ ZZ_FAIL_DESTROY: '1', BLOCKS_LOG_LEVEL: 'quiet' });
+    assert.notStrictEqual(failure.code, 0, failure.output);
+    assert.match(failure.output, /Destroy failed: no AWS Region is set/);
+    assert.deepStrictEqual(sandboxAssemblies(), [], 'after a final failure');
+    for (const signals of [['SIGINT'], ['SIGTERM', 'SIGTERM']] as NodeJS.Signals[][]) {
+      const abort = await runSandbox({ ZZ_HANG_DESTROY: '1' }, signals);
+      assert.strictEqual(abort.during.length, 1, abort.output);
+      assert.match(abort.output, new RegExp(`aborted by an operator signal \\(${signals[0]}\\)`));
+      assert.deepStrictEqual(sandboxAssemblies(), [], `after ${signals.join(', ')}`);
+    }
+  });
+
+  it('destroySandbox never uses an assembly that a crashed run left behind', () => {
+    const left = join(root, '.cdk-blocks-sandbox', 'sandbox-destroy-crash1');
+    mkdirSync(left, { recursive: true });
+    writeFileSync(join(left, 'manifest.json'), '{"mark":"crashed"}');
+    rmSync(deletedLog, { force: true });
+    try {
+      const argv = recordDestroyArgv('./sandbox.js', SANDBOX_DESTROY);
+      assert.notStrictEqual(argv[argv.indexOf('--app') + 1], realpathSync(left));
+      assert.doesNotMatch(readFileSync(deletedLog, 'utf-8'), /crashed/);
+    } finally {
+      rmSync(left, { recursive: true, force: true });
+    }
+  });
+
+  it('two interleaved sandbox destroys of one project each delete only their own assembly', () => {
+    rmSync(deletedLog, { force: true });
+    // A synthesizes; B synthesizes; A deletes; B deletes and finishes; A retries.
+    const b = sandboxDestroy('async (b) => { await b.beforeAttempt(); await a.runDestroy(); await b.runDestroy(); }');
+    const a = sandboxDestroy(
+      `async (a) => { await a.beforeAttempt(); process.env.ZZ_MANIFEST = '{"mark":"B"}'; await ${b}; await a.beforeAttempt(); await a.runDestroy(); }`,
+    );
+    recordDestroyArgv('./sandbox.js', `(process.env.ZZ_MANIFEST = '{"mark":"A"}', ${a})`);
+    assert.deepStrictEqual(readFileSync(deletedLog, 'utf-8').trim().split('\n'), ['{"mark":"A"}', '{"mark":"B"}', '{"mark":"A"}']);
+    assert.deepStrictEqual(sandboxAssemblies(), []);
+  });
+
+  it('destroySandbox does not synthesize while another command of the checkout does, and holds no lock afterwards', () => {
+    const lockFile = join(root, '.cdk-blocks-sandbox', 'synth.pid');
+    const attempt = sandboxDestroy('(deps) => deps.beforeAttempt()');
+    mkdirSync(join(root, '.cdk-blocks-sandbox'), { recursive: true });
+    writeFileSync(lockFile, JSON.stringify({ pid: process.pid, ppid: 1, port: 0, token: 'theirs', invocation: 'npm run deploy' }));
+    rmSync(synthLog, { force: true });
+    try {
+      assert.throws(() => recordDestroyArgv('./sandbox.js', attempt), /`npm run deploy` \(pid \d+\) is generating the client and synthesizing this app/);
+      assert.ok(!existsSync(synthLog), 'no synth ran');
+    } finally {
+      rmSync(lockFile, { force: true });
+    }
+    recordDestroyArgv('./sandbox.js', SANDBOX_DESTROY);
+    assert.ok(existsSync(synthLog));
+    assert.ok(!existsSync(lockFile));
+  });
+});
+
+describe('the sandbox destroy with the real CDK CLI', { skip }, () => {
+  it('deletes a sandbox whose handler does not compile and whose app has an error annotation', async () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'bb-destroy-broken-')));
+    // CloudFormation on loopback: the stack exists until it is deleted, and stays readable by its id.
+    const id = 'arn:aws:cloudformation:us-east-1:111111111111:stack/broken/1';
+    const deleted: string[] = [];
+    const server = createServer((req, res) => {
+      let body = '';
+      req.on('data', (chunk) => (body += chunk));
+      req.on('end', () => {
+        const params = new URLSearchParams(body);
+        const stack = params.get('StackName') ?? '';
+        const status = deleted.length > 0 ? 'DELETE_COMPLETE' : 'CREATE_COMPLETE';
+        res.setHeader('content-type', 'text/xml');
+        const action = params.get('Action');
+        if (action === 'DeleteStack') {
+          deleted.push(stack);
+          res.end('<DeleteStackResponse><DeleteStackResult/></DeleteStackResponse>');
+        } else if (action === 'DescribeStacks' && (deleted.length === 0 || stack === id)) {
+          res.end(`<DescribeStacksResponse><DescribeStacksResult><Stacks><member><StackName>broken</StackName><StackId>${id}</StackId><StackStatus>${status}</StackStatus><CreationTime>2026-01-01T00:00:00Z</CreationTime></member></Stacks></DescribeStacksResult></DescribeStacksResponse>`);
+        } else if (action === 'DescribeStackEvents') {
+          res.end('<DescribeStackEventsResponse><DescribeStackEventsResult><StackEvents/></DescribeStackEventsResult></DescribeStackEventsResponse>');
+        } else if (action === 'GetCallerIdentity') {
+          res.end('<GetCallerIdentityResponse><GetCallerIdentityResult><Arn>arn:aws:iam::111111111111:user/u</Arn><Account>111111111111</Account></GetCallerIdentityResult></GetCallerIdentityResponse>');
+        } else {
+          res.statusCode = 400;
+          res.end('<ErrorResponse><Error><Type>Sender</Type><Code>ValidationError</Code><Message>not in this fake</Message></Error></ErrorResponse>');
+        }
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      symlinkSync(dirname(dirname(createRequire(import.meta.url).resolve('aws-cdk/package.json'))), join(dir, 'node_modules'));
+      writeFileSync(join(dir, 'package.json'), '{"type":"module"}');
+      writeFileSync(join(dir, 'package-lock.json'), '{"lockfileVersion":3,"packages":{}}');
+      writeFileSync(join(dir, 'handler.ts'), 'export const handler = async () => { return {;');
+      writeFileSync(
+        join(dir, 'index.cdk.ts'),
+        "import { Annotations, App, Stack } from 'aws-cdk-lib';\n" +
+          "import { NodejsFunction } from 'aws-cdk-lib/aws-lambda-nodejs';\n" +
+          "const stack = new Stack(new App(), 'broken');\n" +
+          "new NodejsFunction(stack, 'Fn', { entry: 'handler.ts' });\n" +
+          "Annotations.of(stack).addError('wrong');\n",
+      );
+      const moduleUrl = new URL('./sandbox.js', import.meta.url).href;
+      // One attempt: a failed one would wait a minute before the next.
+      const script =
+        `const mod = await import(${JSON.stringify(moduleUrl)}); await mod.runSandboxDestroy('index.cdk.ts', { checkCredentials: async () => ({ account: '111111111111' }), ` +
+        'retryClients: mod.destroyRetryClients, destroy: (deps) => mod.runDestroyWithRetries({ ...deps, retryDelays: [] }), deleteSecrets: async () => [] });';
+      await promisify(execFile)(process.execPath, ['--input-type=module', '-e', script], {
+        cwd: dir,
+        env: {
+          PATH: process.env.PATH,
+          HOME: dir,
+          TMPDIR: tmpdir(),
+          CDK_DISABLE_CLI_TELEMETRY: '1',
+          AWS_REGION: 'us-east-1',
+          AWS_ACCESS_KEY_ID: 'AKIDTEST',
+          AWS_SECRET_ACCESS_KEY: 'secret',
+          AWS_ENDPOINT_URL: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+        },
+        timeout: 120_000,
+      });
+      assert.deepStrictEqual(deleted, [id]);
+    } finally {
+      server.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

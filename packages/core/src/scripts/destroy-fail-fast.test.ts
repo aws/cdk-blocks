@@ -148,7 +148,7 @@ describe('destroy fails fast on a deterministic error', () => {
 			},
 			s3: {} as never,
 		};
-		const sandbox = sandboxDestroyDeps('/app/cdk-blocks/index.cdk.ts', {}, clients);
+		const sandbox = sandboxDestroyDeps('/app/cdk-blocks/index.cdk.ts', {}, clients, '/app/assembly');
 		const production = productionDestroyDeps(
 			{ cdkAppPath: 'cdk.ts', projectRoot: '/app' },
 			{},

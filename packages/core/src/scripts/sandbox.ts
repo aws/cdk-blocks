@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { REUSE_FRONTEND_BUILD_CONTEXT } from '../common/frontend-build.js';
-import { readFileSync, existsSync, rmSync } from "node:fs";
+import { readFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { migrateLegacyDeployedConfig, writeDeployedConfig } from './deployed-config.js';
 import { migrateLegacySandboxDir } from './migrate-sandbox-dir.js';
 import { BLOCKS_SANDBOX_DIR } from '../common/constants.js';
@@ -980,23 +980,6 @@ export function toDeleteObjects(listed: {
 		.map((v) => ({ Key: v.Key, VersionId: v.VersionId }));
 }
 
-/** Collect a stack's S3 bucket physical names (paginated — a large stack has
- * >100 resources, so a single page can miss the hosting bucket that blocks the
- * delete). Returns [] if the stack is already gone / not accessible. */
-export async function listStackBucketNames(cfn: CloudFormationClient, stackName: string): Promise<string[]> {
-	const { ListStackResourcesCommand } = await import('@aws-sdk/client-cloudformation');
-	const buckets: string[] = [];
-	let token: string | undefined;
-	do {
-		const res = await cfn.send(new ListStackResourcesCommand({ StackName: stackName, NextToken: token }));
-		for (const r of res.StackResourceSummaries ?? []) {
-			if (r.ResourceType === 'AWS::S3::Bucket' && r.PhysicalResourceId) buckets.push(r.PhysicalResourceId);
-		}
-		token = res.NextToken;
-	} while (token);
-	return buckets;
-}
-
 /**
  * Resource types CloudFormation Express Mode can't UPDATE. Re-pointing a
  * Lambda Web Function endpoint's `RevisionWeights` at a new revision fails
@@ -1178,7 +1161,7 @@ export async function emptyBucket(s3: S3Client, bucket: string, expectedBucketOw
 	}
 }
 
-/** Clients {@link emptySandboxBuckets} uses; injectable for tests. */
+/** Clients {@link emptyUndeletedBuckets} uses; injectable for tests. */
 export interface EmptyBucketsClients {
 	/** CloudFormation client for a Region (`undefined`: the default Region). */
 	cfnFor?: (region: string | undefined) => CloudFormationClient;
@@ -1248,70 +1231,8 @@ export function outOfAccountWarning(stacks: AssemblyStackNode[], account: string
 }
 
 /**
- * Empty every versioned S3 bucket owned by the given stacks: what a sandbox
- * destroy does before a retry. `cdk destroy` relies on each bucket's
- * `autoDeleteObjects` custom-resource Lambda to empty it on teardown — but
- * that Lambda never provisions if the CREATE failed (e.g. a partial/aborted
- * deploy), so the versioned bucket blocks the delete and the stack (and its
- * IAM roles) leak. Emptying out-of-band before the retry lets the delete
- * complete. Best-effort: any per-stack/per-bucket error is logged and skipped
- * so teardown still proceeds.
- *
- * A sandbox is disposable, so every bucket of its stacks is emptied, also one
- * the stack would retain. The production destroy must not do that: it uses
- * {@link emptyUndeletedBuckets}.
- *
- * Each stack's resources are listed in that stack's own Region (see
- * {@link topLevelStackNodes}), so a stack outside the default Region, such as a
- * us-east-1 Lambda@Edge `edge-lambda-stack-*`, is not skipped as "not found".
- * `expectedBucketOwner` is passed to {@link emptyBucket}.
- */
-export async function emptySandboxBuckets(
-	stacks: AssemblyStack[],
-	clients: EmptyBucketsClients = {},
-	expectedBucketOwner?: string,
-): Promise<void> {
-	try {
-		const { CloudFormationClient } = await import('@aws-sdk/client-cloudformation');
-		const { S3Client } = await import('@aws-sdk/client-s3');
-		const cfnFor = clients.cfnFor ?? ((region: string | undefined) => new CloudFormationClient(region ? { region } : {}));
-		const cfnByRegion = new Map<string | undefined, CloudFormationClient>();
-		// `followRegionRedirects` makes the client transparently retry against a
-		// bucket's real region on a PermanentRedirect, so a bucket that lives
-		// outside AWS_REGION (e.g. a us-east-1 Lambda@Edge stack's bucket) is still
-		// emptied instead of failing silently — closing the exact no-op this fix
-		// targets. It needs no GetBucketLocation permission.
-		const s3 = clients.s3 ?? new S3Client({ followRegionRedirects: true });
-		for (const { stackName, region } of stacks) {
-			let cfn = cfnByRegion.get(region);
-			if (!cfn) {
-				cfn = cfnFor(region);
-				cfnByRegion.set(region, cfn);
-			}
-			let buckets: string[] = [];
-			try {
-				buckets = await listStackBucketNames(cfn, stackName);
-			} catch {
-				continue; // stack already gone / not accessible
-			}
-			for (const b of buckets) {
-				try {
-					await emptyBucket(s3, b, expectedBucketOwner);
-				} catch (e) {
-					log.warn(`  ⚠️  could not empty ${b}: ${(e as Error).message}`);
-					log.debugError(e);
-				}
-			}
-		}
-	} catch (e) {
-		log.warn(`  ⚠️  bucket-emptying step skipped: ${(e as Error).message}`);
-		log.debugError(e);
-	}
-}
-
-/**
- * The stacks of the assembly a `cdk destroy --output <assemblyDir>` attempt
- * synthesized (see {@link topLevelStackNodes}): the set that `--all` deletes,
+ * The stacks of the assembly `sandbox:destroy` synthesized into `assemblyDir`
+ * (see {@link topLevelStackNodes}): the set that `cdk destroy --all` deletes,
  * by stack name, Region and account. Warns when the assembly can't be read (the
  * synth failed), since an empty list skips the bucket-emptying before the retry.
  */
@@ -1477,7 +1398,7 @@ const stackEventsKey = ({ stackName, region }: AssemblyStack): string => `${regi
 
 /**
  * The id of the newest CloudFormation event of each of `stacks`, read before a
- * production destroy attempt, so that the events of that attempt can be told
+ * destroy attempt, so that the events of that attempt can be told
  * from every earlier one without comparing clocks (see
  * {@link bucketsNotEmptyInDelete}). A stack that does not exist, or whose
  * events can't be read, has no entry: none of its buckets is emptied after the
@@ -1561,13 +1482,14 @@ export async function bucketsNotEmptyInDelete(
 }
 
 /**
- * Empty, before a production destroy retries, only the buckets that the failed
- * attempt could not delete because they hold objects (see
- * {@link bucketsNotEmptyInDelete}), so that the retry can delete them.
+ * Empty, before a destroy retries, only the buckets that the failed attempt
+ * could not delete because they hold objects (see
+ * {@link bucketsNotEmptyInDelete}), so that the retry can delete them: the
+ * `autoDeleteObjects` Lambda that empties a bucket on teardown does not exist
+ * when the stack's create failed before it.
  * `eventsBefore` is the {@link snapshotStackEvents} taken before that attempt.
- * Unlike {@link emptySandboxBuckets}, it never touches a bucket that the stack
- * deletion keeps: a production stack retains its data buckets, and a failure
- * elsewhere (a throttle in another stack) must not cost their contents.
+ * It never touches a bucket that the stack deletion keeps, and a failure
+ * elsewhere (a throttle in another stack) must not cost a bucket's contents.
  *
  * Nothing is emptied without `expectedBucketOwner`, the account STS verified,
  * which {@link emptyBucket} passes to S3, nor for a stack without a snapshot.
@@ -1708,8 +1630,9 @@ export async function edgeStacksBlockedByReplicas(
  * sev2 fix) is exercised without spawning cdk. */
 export interface DestroyRetryDeps {
 	/**
-	 * Called before each attempt. A production destroy records each stack's
-	 * newest event here ({@link snapshotStackEvents}). Default: nothing.
+	 * Called before each attempt; a rejection fails the attempt. Both destroys
+	 * record each stack's newest event here ({@link snapshotStackEvents}), the
+	 * sandbox one after it has synthesized the app. Default: nothing.
 	 */
 	beforeAttempt?: () => Promise<void>;
 	/** Run one `cdk destroy` attempt; throws (or rejects) on failure. */
@@ -1724,9 +1647,8 @@ export interface DestroyRetryDeps {
 	listStacks: () => AssemblyStack[];
 	/**
 	 * Before a retry, empty the S3 buckets of `stacks` that would block it again:
-	 * every bucket of a sandbox's stacks ({@link emptySandboxBuckets}), and for a
-	 * production destroy only those that the failed attempt could not delete
-	 * because they hold objects ({@link emptyUndeletedBuckets}).
+	 * those that the failed attempt could not delete because they hold objects
+	 * ({@link emptyUndeletedBuckets}).
 	 */
 	emptyBuckets: (stacks: AssemblyStack[]) => Promise<void>;
 	/** Backoff between retries (VPC-ENI detach, bucket-block clearing, DeleteRestApi 429 throttle). */
@@ -1946,11 +1868,13 @@ async function edgeStacksBlocked(deps: DestroyRetryDeps, stacks: AssemblyStack[]
 }
 
 /**
- * Where `sandbox:destroy` has CDK write the assembly it synthesizes (`--output`),
- * relative to the project root. The retry reads the stack list from it. Its own
- * directory, so a production `destroy` running at the same time can't clear it.
+ * The prefix of the directory, inside the project's {@link BLOCKS_SANDBOX_DIR},
+ * where one `sandbox:destroy` synthesizes the app. Each run makes its own
+ * (`mkdtemp`), like the production destroy: `cdk destroy --all` deletes every
+ * stack of the assembly it is given, so another destroy of the same checkout
+ * (another profile, Region or backend) must not be able to replace it.
  */
-const SANDBOX_DESTROY_ASSEMBLY_DIR = '.cdk-blocks-sandbox/sandbox-destroy.out';
+const SANDBOX_DESTROY_ASSEMBLY_PREFIX = 'sandbox-destroy-';
 
 export async function destroySandbox(backendPath: string, options: { invocation?: string } = {}) {
   ignoreClosedOutput();
@@ -1984,7 +1908,7 @@ export async function runSandboxDestroy(
   invocation = 'npm run sandbox:destroy',
 ) {
   log.progress("🗑️  Destroying sandbox...");
-  // Its `cdk watch` would redeploy what this deletes, and shares the cloud assembly directory.
+  // Its `cdk watch` would redeploy what this deletes.
   assertNoRunningSandbox(process.cwd(), invocation);
   migrateLegacySandboxDir(process.cwd());
   migrateLegacyDeployedConfig(join(process.cwd(), BLOCKS_SANDBOX_DIR));
@@ -2008,16 +1932,18 @@ export async function runSandboxDestroy(
     requireRegion: true,
   });
 
-  // The destroy synthesizes into this directory; the retry reads the stacks
-  // it selected from there. Cleared first so a failed synth can't leave an
-  // earlier run's stack list behind, and removed after a successful destroy.
-  rmSync(SANDBOX_DESTROY_ASSEMBLY_DIR, { recursive: true, force: true });
   const cdkEnv = { ...process.env, NODE_OPTIONS: "--conditions=cdk", ...getCdkTelemetryEnv('sandbox') };
   const clients = await steps.retryClients(process.cwd());
   // A fake check in a test resolves to nothing: then no account is verified.
   const account = typeof verified === 'object' ? verified.account : undefined;
-  await steps.destroy(sandboxDestroyDeps(backendPath, cdkEnv, clients, invocation, account));
-  rmSync(SANDBOX_DESTROY_ASSEMBLY_DIR, { recursive: true, force: true });
+  const sandboxDir = resolve(process.cwd(), BLOCKS_SANDBOX_DIR);
+  mkdirSync(sandboxDir, { recursive: true });
+  const assemblyDir = mkdtempSync(join(sandboxDir, SANDBOX_DESTROY_ASSEMBLY_PREFIX));
+  try {
+    await steps.destroy(sandboxDestroyDeps(backendPath, cdkEnv, clients, assemblyDir, invocation, account));
+  } finally {
+    rmSync(assemblyDir, { recursive: true, force: true });
+  }
 
   // The database connection string of a sandbox is in SSM, outside
   // CloudFormation, so deleting the stack leaves it behind, with the password
@@ -2031,7 +1957,9 @@ export async function runSandboxDestroy(
  * The {@link runDestroyWithRetries} dependencies `destroySandbox` runs with.
  * A separate function so a test can pin the wiring (throttle detection, bucket
  * emptying, the Lambda@Edge stop) without spawning cdk. `clients` are the AWS
- * clients the retry uses (see {@link destroyRetryClients}), and `account` is
+ * clients the retry uses (see {@link destroyRetryClients}), `assemblyDir` is
+ * this run's own directory, which it synthesizes into, lists the stacks from
+ * and deletes from (see {@link SANDBOX_DESTROY_ASSEMBLY_PREFIX}), and `account` is
  * the account the credential check verified: the retry's AWS calls are made
  * only for the stacks in it (see {@link inVerifiedAccount}).
  */
@@ -2039,20 +1967,17 @@ export function sandboxDestroyDeps(
   backendPath: string,
   cdkEnv: NodeJS.ProcessEnv,
   clients: Required<EmptyBucketsClients>,
-  rerunCommand?: string,
+  assemblyDir: string,
+  rerunCommand = 'npm run sandbox:destroy',
   account?: string,
 ): DestroyRetryDeps {
-  // The retry lists the stacks after every failed attempt that found none: warn about the skipped ones once.
+  // The stacks are listed before each attempt and after a failed one: warn about the skipped ones once.
   let warnedOutOfAccount = false;
-  const cdkArgs = [
-    "exec", "cdk", "--", "destroy",
-    // `--all`, like the deploy (see buildSandboxDeployArgs): without it CDK
-    // refuses an app with more than one stack (a Lambda@Edge
-    // `edge-lambda-stack-*` outside us-east-1, a VPC lookup stack), so the
-    // destroy can never succeed. CDK deletes dependent stacks first.
-    "--all",
-    "--force",
-    "--output", SANDBOX_DESTROY_ASSEMBLY_DIR,
+  const synthArgs = [
+    // `cdk list` writes the same assembly as `cdk synth`, but like `cdk destroy` it bundles no asset and
+    // stops on no annotation. A sandbox whose handler does not compile must stay deletable.
+    "exec", "cdk", "--", "list",
+    "--output", assemblyDir,
     // sandboxMode=true is what makes the app name this sandbox's stacks;
     // without it the app names its production stacks, and `--all --force`
     // would delete those. projectRoot matches the sandbox deploy, so both
@@ -2064,23 +1989,59 @@ export function sandboxDestroyDeps(
     "--context", `${REUSE_FRONTEND_BUILD_CONTEXT}=true`,
     "--app", cdkAppCommand(),
   ];
+  const destroyArgs = [
+    "exec", "cdk", "--", "destroy",
+    // `--all`, like the deploy (see buildSandboxDeployArgs): without it CDK
+    // refuses an app with more than one stack (a Lambda@Edge
+    // `edge-lambda-stack-*` outside us-east-1, a VPC lookup stack), so the
+    // destroy can never succeed. CDK deletes dependent stacks first.
+    "--all",
+    "--force",
+    // `--build=` as in buildCdkDeployArgs: the synth already ran cdk.json's `build` command.
+    "--app", assemblyDir, "--build=",
+  ];
+  const runOptions = { env: { ...cdkEnv, ...cdkAppEnv(backendPath) }, deferSignals: true };
   // At BLOCKS_LOG_LEVEL=quiet|normal the CDK stream is condensed and retained;
   // the retry loop prints it once the destroy finally fails.
   const cdkOutput = createCdkOutput({ label: 'cdk destroy', verb: 'destroy' });
+  const listStacks = (): AssemblyStackNode[] => {
+    const stacks = listDestroyedStacks(assemblyDir);
+    const skipped = stacks.filter((stack) => !inVerifiedAccount(stack, account));
+    if (skipped.length > 0 && !warnedOutOfAccount) {
+      warnedOutOfAccount = true;
+      log.warn(outOfAccountWarning(skipped, account));
+    }
+    return stacks.filter((stack) => inVerifiedAccount(stack, account));
+  };
+  let synthesized = false;
+  let eventsBefore: ReadonlyMap<string, string> = new Map();
   return {
-    runDestroy: () => cdkOutput.run('npm', cdkArgs, { env: { ...cdkEnv, ...cdkAppEnv(backendPath) }, deferSignals: true }),
+    beforeAttempt: async () => {
+      // Inside the attempt, so that a synth that fails is retried like a delete that fails.
+      if (!synthesized) {
+        // The synth stages the frontend in directories every command of the checkout shares (see synth-lock.ts).
+        let synthLock: SynthLock;
+        try {
+          synthLock = acquireSynthLock(process.cwd(), rerunCommand);
+        } catch (e) {
+          // The retry loop reports only the last failure, and this one has no CDK output.
+          log.warn(`  ⚠️  ${(e as Error).message}`);
+          throw e;
+        }
+        try {
+          await cdkOutput.run('npm', synthArgs, runOptions);
+        } finally {
+          synthLock.release();
+        }
+        synthesized = true;
+      }
+      eventsBefore = await snapshotStackEvents(listStacks(), clients.cfnFor);
+    },
+    runDestroy: () => cdkOutput.run('npm', destroyArgs, runOptions),
     printRetainedOutput: () => cdkOutput.printRetained(),
     attemptOutput: () => cdkOutput.lastRunOutput(),
-    listStacks: () => {
-      const stacks = listDestroyedStacks(SANDBOX_DESTROY_ASSEMBLY_DIR);
-      const skipped = stacks.filter((stack) => !inVerifiedAccount(stack, account));
-      if (skipped.length > 0 && !warnedOutOfAccount) {
-        warnedOutOfAccount = true;
-        log.warn(outOfAccountWarning(skipped, account));
-      }
-      return stacks.filter((stack) => inVerifiedAccount(stack, account));
-    },
-    emptyBuckets: (stacks) => emptySandboxBuckets(stacks, clients, account),
+    listStacks,
+    emptyBuckets: (stacks) => emptyUndeletedBuckets(stacks, eventsBefore, clients, account),
     isThrottled: (stacks, since, previous) => destroyWasThrottled(stacks, since, previous, clients.cfnFor),
     edgeReplicaBlocked: (stacks, since) => edgeStacksBlockedByReplicas(stacks, since, clients.cfnFor),
     rerunCommand,

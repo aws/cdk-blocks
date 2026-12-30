@@ -13,8 +13,6 @@ import {
 	destroyRetryClients,
 	edgeStacksBlockedByReplicas,
 	emptyBucket,
-	emptySandboxBuckets,
-	listStackBucketNames,
 	runDestroyWithRetries,
 	toDeleteObjects,
 	topLevelStackNodes,
@@ -60,29 +58,6 @@ describe('toDeleteObjects', () => {
 // A fake AWS client: routes on the command class name and returns queued/canned
 // responses. Cast to the real client type — this is test plumbing, not customer code.
 type Send = (cmd: { constructor: { name: string }; input: any }) => Promise<any>;
-
-describe('listStackBucketNames', () => {
-	it('follows NextToken across pages and returns only S3 buckets', async () => {
-		const seen: Array<string | undefined> = [];
-		const send: Send = async (cmd) => {
-			seen.push(cmd.input.NextToken);
-			if (cmd.input.NextToken === undefined) {
-				return {
-					StackResourceSummaries: [
-						{ ResourceType: 'AWS::S3::Bucket', PhysicalResourceId: 'b1' },
-						{ ResourceType: 'AWS::Lambda::Function', PhysicalResourceId: 'fn' },
-					],
-					NextToken: 't2',
-				};
-			}
-			return { StackResourceSummaries: [{ ResourceType: 'AWS::S3::Bucket', PhysicalResourceId: 'b2' }] };
-		};
-		const cfn = { send } as unknown as CloudFormationClient;
-		const buckets = await listStackBucketNames(cfn, 'stack');
-		assert.deepStrictEqual(buckets, ['b1', 'b2']);
-		assert.deepStrictEqual(seen, [undefined, 't2']); // paged exactly twice
-	});
-});
 
 describe('emptyBucket', () => {
 	it('deletes versions + markers, re-lists, and stops when empty', async () => {
@@ -384,41 +359,6 @@ describe('topLevelStackNodes', () => {
 
 	it('returns [] when there is no assembly', () => {
 		assert.deepStrictEqual(topLevelStackNodes(join(tmpdir(), 'bb-no-such-assembly')), []);
-	});
-});
-
-describe('emptySandboxBuckets', () => {
-	it("lists each stack's buckets in that stack's own Region", async () => {
-		const lookups: string[] = [];
-		const emptied: string[] = [];
-		const cfnFor = (region: string | undefined) => {
-			const send: Send = async (cmd) => {
-				lookups.push(`${cmd.input.StackName}@${region ?? 'default'}`);
-				// Only the Region a stack lives in knows it.
-				const home: Record<string, string> = { 'my-app': 'eu-west-1', 'edge-lambda-stack-x': 'us-east-1' };
-				if (home[cmd.input.StackName] !== region) throw new Error(`Stack with id ${cmd.input.StackName} does not exist`);
-				return {
-					StackResourceSummaries: [{ ResourceType: 'AWS::S3::Bucket', PhysicalResourceId: `${cmd.input.StackName}-bucket` }],
-				};
-			};
-			return { send } as unknown as CloudFormationClient;
-		};
-		const s3Send: Send = async (cmd) => {
-			if (cmd.constructor.name === 'ListObjectVersionsCommand') {
-				emptied.push(cmd.input.Bucket);
-				return {};
-			}
-			throw new Error(`unexpected ${cmd.constructor.name}`);
-		};
-		await emptySandboxBuckets(
-			[
-				{ stackName: 'my-app', region: 'eu-west-1' },
-				{ stackName: 'edge-lambda-stack-x', region: 'us-east-1' },
-			],
-			{ cfnFor, s3: { send: s3Send } as unknown as S3Client },
-		);
-		assert.deepStrictEqual(lookups, ['my-app@eu-west-1', 'edge-lambda-stack-x@us-east-1']);
-		assert.deepStrictEqual(emptied, ['my-app-bucket', 'edge-lambda-stack-x-bucket']);
 	});
 });
 

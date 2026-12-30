@@ -12,6 +12,7 @@ import type { S3Client } from '@aws-sdk/client-s3';
 import { productionDestroyDeps } from './destroy.js';
 import {
 	type AssemblyStack,
+	type DestroyRetryDeps,
 	destroyWasThrottled,
 	isThrottleReason,
 	runDestroyWithRetries,
@@ -559,7 +560,7 @@ describe('runDestroyWithRetries (throttled destroy)', () => {
 describe('destroy call sites', () => {
 	// Deleting either `isThrottled` line would silently turn throttle backoff off
 	// on that path while every runDestroyWithRetries test stays green.
-	it('sandbox:destroy detects throttles, empties buckets and checks Lambda@Edge before a retry, with its own clients', async () => {
+	it('sandbox:destroy detects throttles and checks Lambda@Edge before a retry, with its own clients', async () => {
 		const regions: Array<string | undefined> = [];
 		const { cfn, calls } = fakeCfn({ s: attempt('s', 1, THROTTLE) });
 		const listed: string[] = [];
@@ -576,7 +577,7 @@ describe('destroy call sites', () => {
 			} as unknown as CloudFormationClient;
 		};
 		const s3 = { send: async () => ({}) } as unknown as S3Client;
-		const deps = sandboxDestroyDeps('/app/cdk-blocks/index.ts', {}, { cfnFor, s3 });
+		const deps = sandboxDestroyDeps('/app/cdk-blocks/index.ts', {}, { cfnFor, s3 }, '/app/assembly');
 		const stacks = [{ stackName: 's', region: 'eu-west-1' }];
 		assert.ok(deps.isThrottled, 'isThrottled is wired');
 		assert.deepStrictEqual(deps.attemptOutput?.(), [], 'attemptOutput is wired (nothing retained while uncurated)');
@@ -584,20 +585,18 @@ describe('destroy call sites', () => {
 		assert.deepStrictEqual(calls, ['s:0']);
 		// The previous attempt's failure time reaches the check, so its throttle is not counted again.
 		const stale = fakeCfn({ s: shortPreviousAttempt() });
-		const staleDeps = sandboxDestroyDeps('/app/cdk-blocks/index.ts', {}, { cfnFor: () => stale.cfn, s3 });
+		const staleDeps = sandboxDestroyDeps('/app/cdk-blocks/index.ts', {}, { cfnFor: () => stale.cfn, s3 }, '/app/assembly');
 		assert.ok(staleDeps.isThrottled);
 		assert.strictEqual(await staleDeps.isThrottled(stacks, SINCE), true, 'without previousFailureAt the skew window lets it in');
 		assert.strictEqual(await staleDeps.isThrottled(stacks, SINCE, SINCE - 20_000), false);
-		await deps.emptyBuckets(stacks);
-		assert.deepStrictEqual(listed, ['s']);
 		assert.ok(deps.edgeReplicaBlocked, 'edgeReplicaBlocked is wired');
 		await deps.edgeReplicaBlocked([{ stackName: 'edge-lambda-stack-x', region: 'us-east-1' }], SINCE);
-		assert.deepStrictEqual(listed, ['s', 'edge-lambda-stack-x']);
-		assert.deepStrictEqual(regions, ['eu-west-1', 'eu-west-1', 'us-east-1']);
+		assert.deepStrictEqual(listed, ['edge-lambda-stack-x']);
+		assert.deepStrictEqual(regions, ['eu-west-1', 'us-east-1']);
 	});
 
 	it('sandbox:destroy lists, for its own AWS calls, only the stacks in the account STS verified', (t) => {
-		// The retry reads the stacks from the assembly `cdk destroy` synthesized, relative to the project root.
+		// The retry reads the stacks from the assembly this run synthesized.
 		const dir = mkdtempSync(join(tmpdir(), 'bb-sandbox-account-'));
 		const cwd = process.cwd();
 		process.chdir(dir);
@@ -607,7 +606,7 @@ describe('destroy call sites', () => {
 			warn.mock.restore();
 			rmSync(dir, { recursive: true, force: true });
 		});
-		const assembly = join(dir, '.cdk-blocks-sandbox', 'sandbox-destroy.out');
+		const assembly = join(dir, 'assembly');
 		mkdirSync(assembly, { recursive: true });
 		const stack = (account: string) => ({
 			type: 'aws:cloudformation:stack',
@@ -628,7 +627,7 @@ describe('destroy call sites', () => {
 			s3: {} as never,
 		};
 		const listed = (account: string | undefined) =>
-			sandboxDestroyDeps('/app/cdk-blocks/index.ts', {}, clients, undefined, account)
+			sandboxDestroyDeps('/app/cdk-blocks/index.ts', {}, clients, assembly, undefined, account)
 				.listStacks()
 				.map((listedStack) => listedStack.stackName);
 		// A stack pinned to another account is never looked up or emptied with these credentials;
@@ -639,7 +638,7 @@ describe('destroy call sites', () => {
 		assert.deepStrictEqual(listed(undefined), []);
 		assert.match(String(warn.mock.calls.at(-1)?.arguments[0]), /Not looking up mine \(account 111111111111\), agnostic, foreign \(account 999999999999\), .*could not be verified/);
 		// One destroy says so once, however often its retry lists the stacks.
-		const deps = sandboxDestroyDeps('/app/cdk-blocks/index.ts', {}, clients, undefined, '111111111111');
+		const deps = sandboxDestroyDeps('/app/cdk-blocks/index.ts', {}, clients, assembly, undefined, '111111111111');
 		const before = warn.mock.callCount();
 		deps.listStacks();
 		deps.listStacks();
@@ -763,11 +762,12 @@ describe('destroy call sites', () => {
 		});
 	}
 
-	// A production stack retains its data buckets (RemovalPolicy.RETAIN): deleting the stack keeps
-	// them, so the retry of a failed delete must not empty them either. It empties a bucket only
-	// on the deployed stack's own evidence that, in this attempt, CloudFormation tried to delete
-	// it and S3 refused because it holds objects. Anything less empties nothing.
-	describe('what the production retry empties', () => {
+	// Deleting a stack keeps its retained buckets (RemovalPolicy.RETAIN), so the retry of a failed
+	// delete must not empty them either. It empties a bucket only on the deployed stack's own
+	// evidence that, in this attempt, CloudFormation tried to delete it and S3 refused because it
+	// holds objects. Anything less empties nothing.
+	for (const command of ['destroy', 'sandbox:destroy'] as const)
+	describe(`what the retry of ${command} empties`, { skip: command === 'sandbox:destroy' && process.platform === 'win32' ? 'POSIX shell fake' : false }, () => {
 		const ACCOUNT = '111111111111';
 		const NOT_EMPTY = 'The bucket you tried to delete is not empty (Service: S3, Status Code: 409, Request ID: x)';
 		const event = (minute: number, type: string, id: string, status: string, physicalId?: string, reason?: string): FakeEvent => ({
@@ -803,7 +803,19 @@ describe('destroy call sites', () => {
 			{ account = ACCOUNT, after }: { account?: string | null; after?: Record<string, FakeEvent[]> } = {},
 		): Promise<S3Request[]> {
 			const events: Record<string, FakeEvent[] | Error> = { ...before };
-			const { cfn } = fakeCfn(events);
+			const { cfn: eventsCfn } = fakeCfn(events);
+			const cfn = {
+				send: async (cmd: { constructor: { name: string }; input: { StackName: string } }) => {
+					if (cmd.constructor.name !== 'ListStackResourcesCommand') return eventsCfn.send(cmd as never);
+					// Each resource's latest status, whichever delete it is from: a retry that trusts it empties too much.
+					const latest = new Map<string | undefined, FakeEvent>();
+					const known = events[cmd.input.StackName];
+					for (const ev of Array.isArray(known) ? known : []) {
+						if (!latest.has(ev.LogicalResourceId)) latest.set(ev.LogicalResourceId, ev);
+					}
+					return { StackResourceSummaries: [...latest.values()] };
+				},
+			} as unknown as CloudFormationClient;
 			const requests: S3Request[] = [];
 			const listedOnce = new Set<string>();
 			const s3 = {
@@ -814,22 +826,47 @@ describe('destroy call sites', () => {
 					return { Versions: [{ Key: 'object', VersionId: 'v1' }] };
 				},
 			} as unknown as S3Client;
-			const deps = productionDestroyDeps(
-				{ cdkAppPath: 'cdk.ts', projectRoot: '/app' },
-				{},
-				{ assemblyDir: '/app/.cdk-blocks-sandbox/destroy-x', stacks: STACKS, account: account ?? undefined },
-				{ cfnFor: () => cfn, s3 },
-			);
+			const clients = { cfnFor: () => cfn, s3 };
+			const verified = account ?? undefined;
+			const cwd = process.cwd();
+			const dir = mkdtempSync(join(tmpdir(), 'bb-destroy-empties-'));
+			let deps: DestroyRetryDeps;
+			if (command === 'destroy') {
+				deps = productionDestroyDeps(
+					{ cdkAppPath: 'cdk.ts', projectRoot: '/app' },
+					{},
+					{ assemblyDir: '/app/.cdk-blocks-sandbox/destroy-x', stacks: STACKS, account: verified },
+					clients,
+				);
+			} else {
+				// Its synth runs the `npm` on this PATH; the assembly is already there.
+				writeFileSync(join(dir, 'npm'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+				const assembly = join(dir, 'assembly');
+				mkdirSync(assembly, { recursive: true });
+				const artifacts = Object.fromEntries(
+					STACKS.map(({ id, region }) => [
+						id,
+						{ type: 'aws:cloudformation:stack', environment: `aws://${ACCOUNT}/${region}`, properties: { templateFile: 't.json' } },
+					]),
+				);
+				writeFileSync(join(assembly, 'manifest.json'), JSON.stringify({ version: '36.0.0', artifacts }));
+				process.chdir(dir);
+				deps = sandboxDestroyDeps('/app/cdk-blocks/index.ts', { PATH: dir }, clients, assembly, undefined, verified);
+			}
 			const log = mock.method(console, 'log', () => {});
+			const warn = mock.method(console, 'warn', () => {});
 			try {
 				await deps.beforeAttempt?.();
 				for (const { stackName } of STACKS) {
 					const earlier = before[stackName];
 					events[stackName] = after?.[stackName] ?? [...(during[stackName] ?? []), ...(Array.isArray(earlier) ? earlier : [])];
 				}
-				await deps.emptyBuckets(STACKS);
+				await deps.emptyBuckets(deps.listStacks());
 			} finally {
 				log.mock.restore();
+				warn.mock.restore();
+				process.chdir(cwd);
+				rmSync(dir, { recursive: true, force: true });
 			}
 			return requests;
 		}
@@ -864,6 +901,11 @@ describe('destroy call sites', () => {
 			);
 			// Both requests name the verified account: S3 refuses them for a bucket of anyone else.
 			for (const request of requests) assert.strictEqual(request.input.ExpectedBucketOwner, ACCOUNT, request.command);
+		});
+
+		it('empties a bucket that an earlier run could not delete, once this attempt could not delete it either', async () => {
+			const before = { 'app-prod': [...failedOnBucket(-60), ...deployed('app-prod')] };
+			assert.deepStrictEqual(emptied(await s3Requests(before, { 'app-prod': failedOnBucket() })), ['sitebucket-physical']);
 		});
 
 		it('empties nothing when the bucket could not be deleted for another reason', async () => {
@@ -935,32 +977,6 @@ describe('destroy call sites', () => {
 
 		it('empties nothing without a verified account, whatever the events say', async () => {
 			assert.deepStrictEqual(await s3Requests(BEFORE(), { 'app-prod': failedOnBucket() }, { account: null }), []);
-		});
-
-		it('the sandbox destroy still empties every bucket of its stacks, naming the verified account', async () => {
-			const requests: Array<{ command: string; input: { Bucket: string; ExpectedBucketOwner?: string } }> = [];
-			const cfn = {
-				send: async (cmd: { constructor: { name: string } }) => {
-					assert.strictEqual(cmd.constructor.name, 'ListStackResourcesCommand');
-					return {
-						StackResourceSummaries: [
-							{ ResourceType: 'AWS::S3::Bucket', PhysicalResourceId: 'site-bucket' },
-							// Retained by the stack: a sandbox is disposable, so it is emptied all the same.
-							{ ResourceType: 'AWS::S3::Bucket', PhysicalResourceId: 'retained-bucket' },
-						],
-					};
-				},
-			} as unknown as CloudFormationClient;
-			const s3 = {
-				send: async (cmd: { constructor: { name: string }; input: { Bucket: string; ExpectedBucketOwner?: string } }) => {
-					requests.push({ command: cmd.constructor.name, input: cmd.input });
-					return {};
-				},
-			} as unknown as S3Client;
-			const deps = sandboxDestroyDeps('/app/cdk-blocks/index.ts', {}, { cfnFor: () => cfn, s3 }, undefined, ACCOUNT);
-			await deps.emptyBuckets([{ stackName: 'app-jdoe', region: 'eu-west-1' }]);
-			assert.deepStrictEqual(emptied(requests), ['site-bucket', 'retained-bucket']);
-			for (const request of requests) assert.strictEqual(request.input.ExpectedBucketOwner, ACCOUNT);
 		});
 	});
 
