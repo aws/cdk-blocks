@@ -49,7 +49,6 @@ function synthWith(
 		network: vpc,
 		subnets: opts?.subnets,
 		provisionEndpoints: opts?.provisionEndpoints,
-		stableEndpointIds: opts?.stableEndpointIds,
 	};
 	if (opts?.withContext !== false) initializeVpc(stack, options);
 	bbs(stack);
@@ -633,33 +632,30 @@ describe('finalizeVpc — endpoint logical ids', () => {
 	}
 
 	/**
-	 * Synth a stack with one BB that requests endpoints. `before` runs first, so
-	 * it can create unrelated tokens, and the service objects are built inside
-	 * the synth, so their token numbers come from the token counter at that
-	 * point (the way an upgrade that changes earlier code shifts them).
+	 * Logical ids of every resource after `tokens` unrelated tokens are created.
+	 * The service objects are built inside the synth, so their token numbers come
+	 * from the token counter at that point, the way another process (the counter
+	 * starts at a random number) or a change in earlier code shifts them.
 	 */
-	function synthAfter(before: (stack: cdk.Stack) => void, stableEndpointIds?: boolean): Template {
+	function idsAfterTokens(tokens: number): string[] {
 		const app = new cdk.App();
 		const stack = new cdk.Stack(app, 'TestStack', { env: { account: '123456789012', region: 'us-east-1' } });
-		before(stack);
+		for (let i = 0; i < tokens; i++) cdk.Lazy.string({ produce: () => 'unrelated' });
 		const vpc = new ec2.Vpc(stack, 'Vpc', { maxAzs: 2, natGateways: 1 });
-		const options: BlocksVpcOptions = { network: vpc, stableEndpointIds };
+		const options: BlocksVpcOptions = { network: vpc };
 		initializeVpc(stack, options);
+		// Closed outbound, so its egress rule is a resource of its own.
+		const client = new ec2.SecurityGroup(stack, 'Client', { vpc, allowAllOutbound: false });
 		new FakeBB(stack, 'Db', {
 			gatewayEndpoints: [new ec2.GatewayVpcEndpointAwsService('dynamodb')],
 			interfaceEndpoints: [
 				new ec2.InterfaceVpcEndpointAwsService('secretsmanager'),
 				new ec2.InterfaceVpcEndpointAwsService('ssm'),
 			],
+			endpointClientSecurityGroups: [client],
 		});
 		finalizeVpc(stack, options);
-		return Template.fromStack(stack);
-	}
-
-	/** Unrelated construct that creates tokens before the VPC is built. */
-	function addTokens(stack: cdk.Stack): void {
-		const topic = new cdk.CfnResource(stack, 'Unrelated', { type: 'AWS::SNS::Topic' });
-		for (let i = 0; i < 25; i++) cdk.Lazy.string({ produce: () => topic.ref });
+		return Object.keys(Template.fromStack(stack).toJSON().Resources);
 	}
 
 	const allServices = (scope: Construct): void => {
@@ -674,52 +670,31 @@ describe('finalizeVpc — endpoint logical ids', () => {
 		});
 	};
 
-	it('by default keeps the ids derived from the full service name, as before', () => {
-		const template = synthWith(allServices);
-		// The id is `VpcGw`/`VpcIf` + the alphanumerics of `service.name`, so an
-		// existing stack keeps the logical ids it was deployed with.
-		const legacy = (prefix: string, service: { name: string }): string =>
-			`${prefix}${service.name.replace(/[^a-zA-Z0-9]/g, '')}`;
-		const expected = [
-			legacy('VpcGw', ec2.GatewayVpcEndpointAwsService.S3),
-			legacy('VpcGw', ec2.GatewayVpcEndpointAwsService.DYNAMODB),
-			legacy('VpcIf', ec2.InterfaceVpcEndpointAwsService.CLOUDWATCH_LOGS),
-			legacy('VpcIf', ec2.InterfaceVpcEndpointAwsService.SQS),
-			legacy('VpcIf', ec2.InterfaceVpcEndpointAwsService.SECRETS_MANAGER),
-			legacy('VpcIf', ec2.InterfaceVpcEndpointAwsService.RDS_DATA),
-			legacy('VpcIf', ec2.InterfaceVpcEndpointAwsService.SSM),
-		].sort();
-		const ids = endpointIds(template);
-		assert.deepEqual(ids.map((id) => id.replace(/[0-9A-F]{8}$/, '')).sort(), expected);
+	it('gives the endpoints, their security group and its rules the same ids whatever tokens exist', () => {
+		const baseline = idsAfterTokens(0);
 		assert.ok(
-			ids.some((id) => id.startsWith('VpcGwcomamazonawsTokenAWSRegion')),
-			`old-shaped ids: ${ids}`,
+			baseline.some((id) => id.startsWith('BlocksVpcEndpointSgfrom')),
+			`a separate ingress rule: ${baseline}`,
 		);
+		for (const tokens of [0, 1, 7, 100])
+			assert.deepEqual(idsAfterTokens(tokens), baseline, `after ${tokens} tokens`);
 	});
 
-	it('with stableEndpointIds, keeps the ids when an unrelated construct adds tokens before the VPC', () => {
-		const baseline = endpointIds(synthAfter(() => {}, true));
-		const shifted = endpointIds(synthAfter(addTokens, true));
-		assert.deepEqual(shifted, baseline);
-	});
-
-	it('with stableEndpointIds, derives every id from the service short name, with no token text', () => {
-		const ids = endpointIds(synthWith(allServices, { stableEndpointIds: true }));
-		for (const id of ids) assert.doesNotMatch(id, /Token/i, `no token text in ${id}`);
-		// Snapshot of the full id set. Changing any of these replaces the endpoint
-		// on existing stacks, so treat a diff here as a deliberate migration.
-		assert.deepEqual(ids.map((id) => id.replace(/[0-9A-F]{8}$/, '')).sort(), [
-			'VpcGwdynamodb',
-			'VpcGws3',
-			'VpcIflogs',
-			'VpcIfrdsdata',
-			'VpcIfsecretsmanager',
-			'VpcIfsqs',
-			'VpcIfssm',
+	it('derives every id from the service short name', () => {
+		// Changing any of these replaces the endpoint on deployed stacks, and that
+		// update fails, so never update this list to make the test pass.
+		assert.deepEqual(endpointIds(synthWith(allServices)), [
+			'VpcGwdynamodbE6A3F513',
+			'VpcGws34BFD4ACE',
+			'VpcIflogsC41AB1CD',
+			'VpcIfrdsdata8909D09A',
+			'VpcIfsecretsmanager7C70A821',
+			'VpcIfsqs6D17A805',
+			'VpcIfssm3A0A9E4D',
 		]);
 	});
 
-	it('with stableEndpointIds, derives a gateway id from a name with token-like text in its prefix', () => {
+	it('derives a gateway id from a name with token-like text in its prefix', () => {
 		const ids = endpointIds(
 			synthWith(
 				(scope) =>
@@ -728,7 +703,6 @@ describe('finalizeVpc — endpoint logical ids', () => {
 							new ec2.GatewayVpcEndpointAwsService('dynamodb', `${'${Token['.repeat(3)}]x`),
 						],
 					}),
-				{ stableEndpointIds: true },
 			),
 		);
 		assert.ok(
@@ -737,20 +711,17 @@ describe('finalizeVpc — endpoint logical ids', () => {
 		);
 	});
 
-	it('with stableEndpointIds, provisions one endpoint for two instances of the same service', () => {
+	it('provisions one endpoint for two instances of the same service', () => {
 		const ids = endpointIds(
-			synthWith(
-				(scope) => {
-					new FakeBB(scope, 'A', { interfaceEndpoints: [new ec2.InterfaceVpcEndpointAwsService('ssm')] });
-					new FakeBB(scope, 'B', { interfaceEndpoints: [new ec2.InterfaceVpcEndpointAwsService('ssm')] });
-				},
-				{ stableEndpointIds: true },
-			),
+			synthWith((scope) => {
+				new FakeBB(scope, 'A', { interfaceEndpoints: [new ec2.InterfaceVpcEndpointAwsService('ssm')] });
+				new FakeBB(scope, 'B', { interfaceEndpoints: [new ec2.InterfaceVpcEndpointAwsService('ssm')] });
+			}),
 		);
 		assert.equal(ids.filter((id) => id.startsWith('VpcIfssm')).length, 1, `ids: ${ids}`);
 	});
 
-	it('with stableEndpointIds, fails loudly when two services that differ only in prefix map to one id', () => {
+	it('fails loudly when two services that differ only in prefix map to one id', () => {
 		assert.throws(
 			() =>
 				synthWith(
@@ -761,13 +732,12 @@ describe('finalizeVpc — endpoint logical ids', () => {
 								new ec2.InterfaceVpcEndpointAwsService('foo', 'aws.sagemaker'),
 							],
 						}),
-					{ stableEndpointIds: true },
 				),
 			/VpcIffoo/,
 		);
 	});
 
-	it('with stableEndpointIds, fails loudly when two services that differ only in punctuation map to one id', () => {
+	it('fails loudly when two services that differ only in punctuation map to one id', () => {
 		assert.throws(
 			() =>
 				synthWith(
@@ -778,7 +748,6 @@ describe('finalizeVpc — endpoint logical ids', () => {
 								new ec2.InterfaceVpcEndpointAwsService('rdsdata'),
 							],
 						}),
-					{ stableEndpointIds: true },
 				),
 			/VpcIfrdsdata/,
 		);
