@@ -6,7 +6,7 @@ import assert from 'node:assert';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import { App, AssetStaging, CfnResource, Duration, Stack } from 'aws-cdk-lib';
+import { Annotations as CdkAnnotations, App, AssetStaging, CfnResource, Duration, Stack } from 'aws-cdk-lib';
 import { Annotations, Match, Template } from 'aws-cdk-lib/assertions';
 import { Certificate } from 'aws-cdk-lib/aws-certificatemanager';
 import type { CfnFunction } from 'aws-cdk-lib/aws-lambda';
@@ -133,6 +133,17 @@ void describe('HostingConstruct — SPA mode', () => {
     });
 
     Annotations.fromStack(stack).hasWarning('/TestStack/Hosting', Match.stringLikeRegexp('next@15\\.5\\.7 is outside the range'));
+  });
+
+  void it('lets the app acknowledge a manifest warning on the stack', () => {
+    const stack = createStack();
+    const id = '@aws-cdk-blocks/hosting:OpenNextSecurityAdvisory';
+    new HostingConstruct(stack, 'Hosting', {
+      manifest: { ...spaManifest(createStaticDir()), warnings: [{ id, message: 'in the affected range' }] },
+    });
+    CdkAnnotations.of(stack).acknowledgeWarning(id, 'reviewed');
+
+    Annotations.fromStack(stack).hasNoWarning('*', Match.stringLikeRegexp('in the affected range'));
   });
 });
 

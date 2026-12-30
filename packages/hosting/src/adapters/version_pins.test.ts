@@ -34,7 +34,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
 import {
-  OPENNEXT_FALLBACK_VERSION,
+  OPENNEXT_FALLBACKS,
   VERIFIED_OPENNEXT_RANGE,
 } from './nextjs.js';
 import { VERIFIED_NITRO_RANGE } from './nitro.js';
@@ -82,10 +82,12 @@ void describe('adapter version pins (X.1)', () => {
     // The adapter's fallback and the template's declared OpenNext must move
     // together: a new app should build with the same verified version the
     // adapter falls back to.
-    assert.ok(
-      semver.satisfies(OPENNEXT_FALLBACK_VERSION, VERIFIED_OPENNEXT_RANGE),
-      `fallback ${OPENNEXT_FALLBACK_VERSION} must be inside ${VERIFIED_OPENNEXT_RANGE}`,
-    );
+    for (const { version } of OPENNEXT_FALLBACKS) {
+      assert.ok(
+        semver.satisfies(version, VERIFIED_OPENNEXT_RANGE),
+        `fallback ${version} must be inside ${VERIFIED_OPENNEXT_RANGE}`,
+      );
+    }
     const templatePkg = path.resolve(
       path.dirname(fileURLToPath(import.meta.url)),
       '../../../create-blocks-app/templates/nextjs/package.json',
@@ -95,7 +97,7 @@ void describe('adapter version pins (X.1)', () => {
     };
     assert.strictEqual(
       pkg.devDependencies?.['@opennextjs/aws'],
-      `~${OPENNEXT_FALLBACK_VERSION}`,
+      `~${OPENNEXT_FALLBACKS[0].version}`,
     );
   });
 
