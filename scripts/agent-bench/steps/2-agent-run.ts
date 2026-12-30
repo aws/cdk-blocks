@@ -5,7 +5,7 @@
  * Builder step: ask the agent to implement the task in $WORKSPACE.
  *
  * Inputs (env): WORKSPACE (scaffolded bench-app), TASK_PROMPT (PROMPT.md path), OUTPUT (envelope
- * JSON path), BENCH_MODEL (default us.anthropic.claude-opus-5-6), TRACE/METRICS (optional output
+ * JSON path), BENCH_MODEL (default us.anthropic.claude-opus-5-5), TRACE/METRICS (optional output
  * paths; trace written only on normal completion, none on a wall-clock timeout).
  *
  * Tools: the framework's vended `bash` + `fileEditor`, routed through a WorkspaceSandbox rooted at
@@ -53,7 +53,7 @@ if (CMD_LOG_PATH) {
 		console.warn(`[bench] could not truncate BENCH_CMD_LOG (${CMD_LOG_PATH}): ${err}`);
 	}
 }
-const MODEL_ID = process.env.BENCH_MODEL ?? 'us.anthropic.claude-opus-5-6';
+const MODEL_ID = process.env.BENCH_MODEL ?? 'us.anthropic.claude-opus-5-5';
 // Opus 4.7 and later, and the Sonnet and Haiku models from 5 on, reject a `temperature` other than
 // the default, so only pin temperature=0 for the Claude 4 Sonnet and Haiku models that accept it;
 // keyed off the model id so BENCH_MODEL stays self-configuring.
@@ -71,7 +71,7 @@ const MAX_TURNS = 120;
 // above the largest output any cleanly-passing cell has ever produced (max observed: kb-chat-agent
 // 39_097 tokens ACROSS 90 turns; highest single-turn average ~950), so it CANNOT truncate a
 // currently-passing turn — a per-response ceiling only ever lets a formerly cap-hitting turn finish,
-// never changes a turn that already completed below it. Well under opus-5-6's 128K max output.
+// never changes a turn that already completed below it. Well under opus-5-5's 128K max output.
 const MAX_OUTPUT_TOKENS = 48_000;
 // Floor for the vended bash timeout (s): the tool defaults to 120s (kills npm install/build) and has
 // no timeout knob, so WorkspaceSandbox raises any provided timeout to at least this. 10 min is ample.

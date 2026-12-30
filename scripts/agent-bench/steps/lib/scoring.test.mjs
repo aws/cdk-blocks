@@ -822,7 +822,7 @@ describe('scored-cell integrity across the judge/build-test failure modes', () =
 });
 
 describe('cellCost(r) — builder token spend priced at BUILDER_PRICING', () => {
-	it('BUILDER_PRICING is Opus 5.6 ($4/$20 per 1M) — the one place to edit for pricing', () => {
+	it('BUILDER_PRICING is Opus 5.5 ($4/$20 per 1M) — the one place to edit for pricing', () => {
 		assert.deepEqual(PRICING['claude-sonnet'], { input: 2.0, output: 10.0 });
 		assert.deepEqual(PRICING['claude-opus'], { input: 4.0, output: 20.0 });
 		assert.equal(BUILDER_PRICING, PRICING['claude-opus']);
@@ -839,7 +839,7 @@ describe('cellCost(r) — builder token spend priced at BUILDER_PRICING', () => 
 		assert.equal(cellCost({ tokens_in: undefined, tokens_out: null }), null);
 	});
 	it('accepts a custom pricing table', () => {
-		// A custom table overrides the Opus 5.6 default — Sonnet: (1e6*2 + 1e6*10)/1e6 = 12
+		// A custom table overrides the Opus 5.5 default — Sonnet: (1e6*2 + 1e6*10)/1e6 = 12
 		assert.equal(cellCost({ tokens_in: 1_000_000, tokens_out: 1_000_000 }, PRICING['claude-sonnet']), 12);
 	});
 });
