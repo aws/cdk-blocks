@@ -101,6 +101,7 @@ const sideEffectBackendPath = join(__dirname, '__fixtures__', 'side-effect-backe
 const factoryBackendPath = join(__dirname, '__fixtures__', 'factory-backend.js');
 const gatewayReadingBackendPath = join(__dirname, '__fixtures__', 'gateway-reading-backend.js');
 const fullIdConstructBackendPath = join(__dirname, '__fixtures__', 'fullid-construct-backend.js');
+const binaryRouteBackendPath = join(__dirname, '__fixtures__', 'binary-route-backend.js');
 const EXECUTION_ROLE_MARKER_ACTION = 'blocks-test:MarkerAction';
 const importMetaHandlerPath = join(__dirname, '__fixtures__', 'import-meta-handler.js');
 
@@ -175,6 +176,23 @@ describe('synth shape (drop into existing stack)', () => {
 				(backend.gateway.node.defaultChild as cdk.aws_apigateway.CfnRestApi).binaryMediaTypes;
 			assert.deepStrictEqual(binaryTypes(a), ['*/*']);
 			assert.strictEqual(binaryTypes(b), undefined);
+		} finally {
+			clearRouteRegistry();
+		}
+	});
+
+	test('a binary RawRoute in a cached sub-module reaches every backend built from the same module', async () => {
+		const parent = new cdk.Stack(new cdk.App(), 'SharedBinaryRouteStack');
+		try {
+			await makeBackend(parent, 'BackendA', binaryRouteBackendPath);
+			await makeBackend(parent, 'BackendB', binaryRouteBackendPath);
+			await makeBackend(parent, 'Unrelated', sideEffectBackendPath);
+			const apis = Object.entries(Template.fromStack(parent).findResources('AWS::ApiGateway::RestApi'));
+			const binaryTypes = (id: string) =>
+				apis.filter(([logicalId]) => logicalId.startsWith(id)).map(([, api]) => api.Properties.BinaryMediaTypes);
+			assert.deepStrictEqual(binaryTypes('BackendA'), [['*/*']]);
+			assert.deepStrictEqual(binaryTypes('BackendB'), [['*/*']]);
+			assert.deepStrictEqual(binaryTypes('Unrelated'), [undefined]);
 		} finally {
 			clearRouteRegistry();
 		}

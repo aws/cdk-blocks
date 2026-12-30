@@ -377,6 +377,7 @@ export function setupBlocksInfra(scope: Construct, props: BlocksBackendProps, id
 export interface SharedGatewayOwner extends Construct, ApiFrontDoorOwner {
 	readonly _defaultCompute?: ComputeBase;
 	readonly defaults: BlocksDefaults;
+	readonly backendModulePath: string;
 	_sharedGateway?: SharedGateway;
 }
 
@@ -420,7 +421,7 @@ export function buildSharedGateway(owner: SharedGatewayOwner, backendModule: obj
 		defaultCompute,
 		defaults: owner.defaults,
 		regionalEndpoint: cloudfront,
-		binaryPayloads: hasBinaryRoute(owner.node.path),
+		binaryPayloads: hasBinaryRoute({ rootId: owner.node.path, modulePath: owner.backendModulePath }),
 	});
 	owner._sharedGateway = sharedGateway;
 	// Recorded for `Hosting`, which warns when its CloudFront error pages would

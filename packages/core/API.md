@@ -329,6 +329,7 @@ export interface RegisteredRoute {
     handler: (context: BlocksContext) => Promise<void>;
     // (undocumented)
     method: string;
+    ownerModulePath?: string;
     ownerRootId?: string;
     paramNames: string[];
     path: string;
@@ -339,6 +340,7 @@ export interface RegisteredRoute {
 export function registerRoute(options: RawRouteOptions & {
     path: string;
     ownerRootId?: string;
+    ownerModulePath?: string;
 }): void;
 
 // @public

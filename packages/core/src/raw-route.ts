@@ -132,6 +132,12 @@ export interface RegisteredRoute {
    * scoped per-owner, so two backends may register the same method+path.
    */
   ownerRootId?: string;
+  /**
+   * Backend module path (`backendCDKPath`) of the owning backend root, stamped
+   * at synth time. A second backend built from the same module serves this route
+   * too, but a cached sub-module registers it only under the first one.
+   */
+  ownerModulePath?: string;
 }
 
 /**
@@ -267,7 +273,9 @@ export function unlockRouteRegistry(): void {
  * @throws If the path is under the reserved namespace (`/cdk-blocks` or `/cdk-blocks/api/*`, or their legacy `/aws-blocks` twins).
  * @throws {RawRouteErrors.DuplicateRoute} If the same method+path is registered twice under the same owner.
  */
-export function registerRoute(options: RawRouteOptions & { path: string; ownerRootId?: string }): void {
+export function registerRoute(
+  options: RawRouteOptions & { path: string; ownerRootId?: string; ownerModulePath?: string },
+): void {
   const state = getState();
   if (state.locked) {
     throw new Error('Routes must be registered during initialization. Cannot register routes after handler creation.');
@@ -312,6 +320,7 @@ export function registerRoute(options: RawRouteOptions & { path: string; ownerRo
     handler: options.handler,
     binary: options.binary,
     ownerRootId: options.ownerRootId,
+    ownerModulePath: options.ownerModulePath,
   });
 }
 
@@ -322,14 +331,24 @@ export function getRegisteredRoutes(): readonly RegisteredRoute[] {
 
 /**
  * Whether any registered route is `binary`, which makes the backend's REST API
- * pass every payload as binary. With `ownerRootId`, only the routes of that
- * backend count, and those with no owner.
+ * pass every payload as binary. With `owner`, only the routes of that backend
+ * count, those of any backend built from the same module, and those with no
+ * owner.
+ *
+ * The module counts because `create()` re-runs only the top-level backend module
+ * per backend: a route in a cached sub-module stays owned by the first backend,
+ * while every backend's Lambda serves it.
  *
  * **Internal.** Not re-exported from the package entry point.
  */
-export function hasBinaryRoute(ownerRootId?: string): boolean {
+export function hasBinaryRoute(owner?: { rootId: string; modulePath: string }): boolean {
   return getState().routes.some(
-    (r) => r.binary && (ownerRootId === undefined || r.ownerRootId === undefined || r.ownerRootId === ownerRootId),
+    (r) =>
+      r.binary &&
+      (owner === undefined ||
+        r.ownerRootId === undefined ||
+        r.ownerRootId === owner.rootId ||
+        r.ownerModulePath === owner.modulePath),
   );
 }
 
