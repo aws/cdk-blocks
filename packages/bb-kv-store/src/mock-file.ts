@@ -137,8 +137,23 @@ export function loadMockFile(
 	};
 }
 
+/** The environment variable that keeps the stores of the mock in memory only. */
+const IN_MEMORY_ENV = 'BLOCKS_KV_MOCK_IN_MEMORY';
+
+/**
+ * Whether the mock leaves the data file as it is. A write puts the whole store
+ * in the file, so its cost grows with the size of the store. A run that never
+ * reads the file again (a test suite, a seed script) can turn the writes off.
+ * Read on every write, so a process can change it while it runs.
+ */
+function inMemoryOnly(): boolean {
+	const value = process.env[IN_MEMORY_ENV];
+	return value === '1' || value === 'true';
+}
+
 /** Write the items of a store to its mock data directory, in the current format. */
 export function saveMockFile(dir: string, items: Iterable<Item>): void {
+	if (inMemoryOnly()) return;
 	replaceFile(join(dir, FILE_NAME), JSON.stringify({ version: FILE_VERSION, items: [...items] }, null, 2));
 }
 
@@ -313,6 +328,7 @@ function releaseItem(key: string, value: string, ttl: number | undefined): Item 
 
 /** Write the items of a release to the data file of the store, as a version 1 file: the format of that release. */
 export function saveReleaseFile(dir: string, items: Iterable<Item>): void {
+	if (inMemoryOnly()) return;
 	const entries: Record<string, unknown> = {};
 	for (const item of items) {
 		const value = item[RELEASE_VALUE];
