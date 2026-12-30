@@ -119,7 +119,7 @@ All `Realtime` instances in a stack share infrastructure. The first constructor 
 
 All three WebSocket routes ($connect, $disconnect, $default) point at the existing AWS CDK Blocks handler Lambda — wired via `WebSocketLambdaIntegration` at CDK synth time, with the runtime handler registered through `registerLambdaEventHandler('blocks.websocket', ...)`. Its CDK constructor claims the same key (`this.registerLambdaEventHandler(…)`), so two blocks on one key fail `cdk synth`; `registerConfig()` holds one value per key (`registerSharedConfig()` from `@aws-cdk-blocks/core/cdk/internal` is only for keys shared by design). No separate Lambdas are created.
 
-#### Stage defaults (throttling + access logging)
+#### Stage defaults (throttling + logging)
 
 The WebSocket stage adopts the stack-wide `BlocksDefaults`:
 
@@ -143,6 +143,18 @@ The WebSocket stage adopts the stack-wide `BlocksDefaults`:
   unnamed (CDK-generated physical name) so a teardown-then-redeploy mints a fresh
   name and can't collide — do not pin a stable `logGroupName` here, or a
   RETAINed group from a prior delete would fail the next create.
+- **Execution logging** — with `defaults.accessLogging` on, the stage also has
+  execution logging at `INFO` (`DefaultRouteSettings.LoggingLevel`), with data
+  trace off so message bodies are not logged. It uses the same account-level
+  CloudWatch Logs role as the access logs, so no second
+  `AWS::ApiGateway::Account` is created. API Gateway writes these logs to a
+  group it names `API-Gateway-Execution-Logs_{apiId}/rt` and would otherwise
+  create on first write, with no expiry and outside the stack. The block creates
+  that group itself (retention = `defaults.logRetention`, removal policy =
+  `defaults.removalPolicy`) and the stage depends on it. Its name includes the
+  API id, which is new on every create, so a RETAINed group from a deleted
+  stack can't collide with the next deploy. With `accessLogging` off, the stage
+  has neither.
 
 ### Per Instance
 

@@ -130,6 +130,53 @@ test('CDK: opt-in enables WebSocket access logging + the account CloudWatch role
 	});
 });
 
+test('CDK: access logging also turns on INFO execution logging on the WebSocket stage, without data trace', async () => {
+	const stack = await setup({ ...BlocksPresets.production, accessLogging: true }, 'RtExecLogProdStack');
+	const template = Template.fromStack(stack);
+	template.hasResourceProperties('AWS::ApiGatewayV2::Stage', {
+		DefaultRouteSettings: Match.objectLike({
+			LoggingLevel: 'INFO',
+			DataTraceEnabled: false,
+			// The override keeps the throttling the L2 stage sets.
+			ThrottlingRateLimit: 1000,
+			ThrottlingBurstLimit: 2000,
+		}),
+	});
+	// Still one account-level CloudWatch Logs role, shared with the access logs.
+	template.resourceCountIs('AWS::ApiGateway::Account', 1);
+});
+
+test('CDK: the execution log group is managed: retention and removal policy from the defaults', async () => {
+	const stack = await setup({ ...BlocksPresets.production, accessLogging: true }, 'RtExecLogGroupStack');
+	const template = Template.fromStack(stack);
+	const [apiId] = Object.keys(template.findResources('AWS::ApiGatewayV2::Api'));
+	const groups = template.findResources('AWS::Logs::LogGroup', {
+		Properties: {
+			LogGroupName: { 'Fn::Join': ['', ['API-Gateway-Execution-Logs_', { Ref: apiId }, '/rt']] },
+		},
+	});
+	const entries = Object.entries(groups);
+	assert.strictEqual(entries.length, 1, 'one execution log group named for the API and stage');
+	const [groupId, group] = entries[0];
+	assert.strictEqual(group.DeletionPolicy, 'Retain');
+	assert.strictEqual(
+		group.Properties.RetentionInDays,
+		BlocksPresets.production.logRetention,
+		'the group expires its logs',
+	);
+	// The stage waits for the group, so API Gateway never creates it first (with no expiry).
+	const [stage] = Object.values(template.findResources('AWS::ApiGatewayV2::Stage'));
+	assert.ok((stage.DependsOn as string[] | undefined)?.includes(groupId), 'stage DependsOn the execution log group');
+});
+
+test('CDK: without access logging the WebSocket stage has no execution logging', async () => {
+	const stack = await setup(BlocksPresets.production, 'RtExecLogDefaultOffStack');
+	const template = Template.fromStack(stack);
+	template.hasResourceProperties('AWS::ApiGatewayV2::Stage', {
+		DefaultRouteSettings: Match.objectLike({ LoggingLevel: Match.absent() }),
+	});
+});
+
 test('CDK: access logging is off by default (production preset) — no account role', async () => {
 	const stack = await setup(BlocksPresets.production, 'RtAccessLogDefaultOffStack');
 	const template = Template.fromStack(stack);

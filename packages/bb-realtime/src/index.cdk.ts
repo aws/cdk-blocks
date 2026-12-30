@@ -15,7 +15,7 @@
 
 import * as cdk from 'aws-cdk-lib';
 import * as ec2 from 'aws-cdk-lib/aws-ec2';
-import { WebSocketApi, WebSocketStage, LogGroupLogDestination } from 'aws-cdk-lib/aws-apigatewayv2';
+import { type CfnStage, WebSocketApi, WebSocketStage, LogGroupLogDestination } from 'aws-cdk-lib/aws-apigatewayv2';
 import { WebSocketLambdaIntegration } from 'aws-cdk-lib/aws-apigatewayv2-integrations';
 import { AccessLogFormat } from 'aws-cdk-lib/aws-apigateway';
 import { LogGroup } from 'aws-cdk-lib/aws-logs';
@@ -84,9 +84,10 @@ function getOrCreateSharedInfra(handler: cdk.aws_lambda.IFunction, parent: Build
 			},
 		});
 
-		// Structured JSON access logging on the WebSocket stage, when the stack-wide
-		// default enables it. Needs the account-level CloudWatch Logs role — shared
-		// with (and typically already provisioned by) the core REST API stage.
+		// Structured JSON access logging (and INFO execution logging, below) on the
+		// WebSocket stage, when the stack-wide default enables it. Needs the
+		// account-level CloudWatch Logs role — shared with (and typically already
+		// provisioned by) the core REST API stage.
 		let accessLogGroup: LogGroup | undefined;
 		let apiGatewayAccount: cdk.aws_apigateway.CfnAccount | undefined;
 		if (parent.defaults.accessLogging) {
@@ -123,6 +124,25 @@ function getOrCreateSharedInfra(handler: cdk.aws_lambda.IFunction, parent: Build
 		// The stage must be created after the account setting is in place.
 		if (apiGatewayAccount) {
 			stage.node.addDependency(apiGatewayAccount);
+
+			// Execution logging at INFO next to the access logs: they share the
+			// account-level CloudWatch Logs role, so both follow `accessLogging`.
+			// Data trace (full message bodies) stays off: messages carry app data.
+			// The L2 stage has no logging-level prop, so set it on the L1.
+			const cfnStage = stage.node.defaultChild as CfnStage;
+			cfnStage.addPropertyOverride('DefaultRouteSettings.LoggingLevel', 'INFO');
+			cfnStage.addPropertyOverride('DefaultRouteSettings.DataTraceEnabled', false);
+			// API Gateway writes execution logs to a group it names after the API
+			// and stage, and creates it on first write with no expiry and outside
+			// the stack. Create it here first, so it gets the stack's retention and
+			// removal policy. The API id is new on every create, so a RETAINed group
+			// from a deleted stack can't collide with the next one.
+			const executionLogGroup = new LogGroup(root, 'BlocksRtExecutionLogs', {
+				logGroupName: `API-Gateway-Execution-Logs_${wsApi.apiId}/${stage.stageName}`,
+				retention: parent.defaults.logRetention,
+				removalPolicy: parent.defaults.removalPolicy,
+			});
+			stage.node.addDependency(executionLogGroup);
 		}
 
 		// API Gateway Management API: postToConnection for fan-out + subscribe responses.
