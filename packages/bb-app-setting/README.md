@@ -39,6 +39,8 @@ const setting = new AppSetting(scope, id, options)
 | `put(value)` | `Promise<void>` | Update the value at runtime. |
 | `AppSetting.fromExisting(scope, id, { name, secret?, kmsKeyArn? })` | `AppSetting<T>` | Read a parameter that is created outside the stack. See [Existing parameter](#existing-parameter-fromexisting). |
 
+On AWS, a `get()` right after a `put()` may return the previous value: the SSM API reference [states no read-after-write guarantee](https://docs.aws.amazon.com/systems-manager/latest/APIReference/API_GetParameter.html). If your code needs the new value at once, use the one it passed to `put()`. Locally, `get()` always returns the latest write.
+
 **CDK layer (synth time) only** — read-only properties on the construct, for CDK code and for other Building Blocks' CDK layers. They are not on the local or Lambda runtime class.
 
 | Property | Type | Description |
