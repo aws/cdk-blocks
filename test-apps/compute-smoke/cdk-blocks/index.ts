@@ -36,7 +36,15 @@
  * container compute lives here rather than in the VPC-free `comprehensive`
  * suite (where forcing a VPC would double the per-run VPC count). With the VPC
  * set, the Lambda computes run in it too.
+ *
+ * `api`, `reports` and `containerApi` each report what the SQS and CloudWatch
+ * Logs hostnames resolve to on their compute (the default Lambda, the `reports`
+ * Lambda and the `worker` container), so the test can check those names point
+ * at the VPC's private-DNS interface endpoints and not, through the NAT
+ * gateway, at the public service.
  */
+
+import { lookup } from 'node:dns/promises';
 
 import { ApiNamespace, type BlocksContext, Scope } from '@aws-cdk-blocks/core';
 import { Compute, CronJob } from 'aws-cdk-blocks';
@@ -46,6 +54,25 @@ import { FileBucket } from '@aws-cdk-blocks/bb-file-bucket';
 
 // A short scope id: every resource name derives from it (see the stack name in index.cdk.ts).
 const scope = new Scope('compute');
+
+// With the VPC's interface endpoints (private DNS on), these hostnames resolve
+// to the endpoints' private IPs inside the VPC; without them, to public ones. A
+// failed lookup is reported as `error: <message>` instead of thrown, so it shows
+// up in the test's assertion.
+async function interfaceEndpointAddresses(): Promise<Record<string, string[]>> {
+  const region = process.env.AWS_REGION || process.env.AWS_DEFAULT_REGION;
+  const entries = await Promise.all(
+    ['sqs', 'logs'].map(async (service) => {
+      try {
+        const addresses = await lookup(`${service}.${region}.amazonaws.com`, { all: true });
+        return [service, addresses.map((a) => a.address)] as const;
+      } catch (err) {
+        return [service, [`error: ${err instanceof Error ? err.message : String(err)}`]] as const;
+      }
+    }),
+  );
+  return Object.fromEntries(entries);
+}
 
 // Shared resources the container handlers write to — the "did the handler run"
 // signals the smoke test reads back.
@@ -188,6 +215,9 @@ export const reports = new ApiNamespace(
     async whereAmI() {
       return whereAmI(context);
     },
+    async endpointAddresses() {
+      return await interfaceEndpointAddresses();
+    },
   }),
   { compute: reportsCompute },
 );
@@ -214,6 +244,9 @@ export const containerApi = new ApiNamespace(
     },
     async echoCookie() {
       return { cookie: context.request.headers.get('cookie') };
+    },
+    async endpointAddresses() {
+      return await interfaceEndpointAddresses();
     },
     /** Hold the request open — past the gateway's 29 s cap, within CloudFront's 60 s. */
     async sleep(ms: number) {
@@ -286,6 +319,10 @@ new CronJob(scope, 'tick-own', {
 export const api = new ApiNamespace(scope, 'api', (context) => ({
   async whereAmI() {
     return whereAmI(context);
+  },
+
+  async endpointAddresses() {
+    return await interfaceEndpointAddresses();
   },
 
   async containerJobSubmit(key: string, value: string) {

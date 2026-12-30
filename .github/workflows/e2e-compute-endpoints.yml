@@ -1,0 +1,151 @@
+name: E2E Compute Endpoints
+
+# Deploys test-apps/compute-smoke with provisionEndpoints: true, so the app
+# stack creates its own S3, DynamoDB, SQS and Logs endpoints, and runs its tests
+# (the Lambdas and the container reaching those services through them). E2E
+# Compute Smoke (pr-e2e-compute.yml) no longer does this on every PR: it runs in
+# BlocksComputeTestVpc, whose endpoints are permanent and admit the whole VPC,
+# so it can't catch a stack-created endpoint that AWS rejects, or a runtime in a
+# security group the framework's endpoint security group doesn't admit.
+#
+# This runs in BlocksTestVpc, which has no endpoints, one run per account at a
+# time (a VPC takes only one private-DNS endpoint per service, so two stacks
+# creating them can't overlap), under the group every job that deploys
+# BlocksTestVpc shares (e2e-selection.test.mjs checks it once E2E VPC Smoke's
+# tests are on again). It runs nightly, and on PRs that change the VPC or
+# compute code. Not a required check.
+
+on:
+  schedule:
+    - cron: '40 5 * * *'
+  pull_request:
+    branches: ['*']
+    paths:
+      # The core VPC wiring, and every Building Block compute-smoke uses (each
+      # declares the endpoints it needs in its CDK entry). compute-smoke's
+      # endpoints-template.test.ts checks this list against the app's imports.
+      - 'packages/core/src/cdk/**'
+      - 'packages/bb-async-job/src/**'
+      - 'packages/bb-compute/src/**'
+      - 'packages/bb-container-compute/src/**'
+      - 'packages/bb-lambda-compute/src/**'
+      - 'packages/bb-cron-job/src/**'
+      - 'packages/blocks/src/index.cdk.ts'
+      - 'packages/bb-kv-store/src/index.cdk.ts'
+      - 'packages/bb-file-bucket/src/index.cdk.ts'
+      - 'test-apps/compute-smoke/**'
+      - 'test-infra/vpc-test-*.ts'
+      - 'test-infra/cdk.json'
+      - '.github/workflows/e2e-compute-endpoints.yml'
+  workflow_dispatch:
+
+# A new push queues behind the running deploy instead of cancelling it: a
+# cancelled deploy can leave a stack whose endpoints block the next run.
+concurrency:
+  group: e2e-compute-endpoints-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: false
+
+# Jobs that assume an AWS role grant themselves id-token: write.
+permissions:
+  contents: read
+
+env:
+  NODE_OPTIONS: '--test-reporter=spec'
+
+jobs:
+  e2e-slot:
+    name: E2E account
+    runs-on: ubuntu-latest
+    outputs:
+      # E2E account for this run (see .github/actions/e2e-slot): the PR's, or
+      # account 1 for scheduled and manual runs.
+      e2e-index: ${{ steps.e2e-slot.outputs.index }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/actions
+      - id: e2e-slot
+        uses: ./.github/actions/e2e-slot
+
+  compute-endpoints:
+    name: E2E Compute Endpoints
+    permissions:
+      contents: read
+      id-token: write  # assumes the AWS role below
+    needs: [e2e-slot]
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    # Setup a few minutes, the suite with its deploy and destroy ~45 (65 at most).
+    timeout-minutes: 80
+    environment: e2e
+    # One stack creating endpoints in BlocksTestVpc per account: the group of
+    # every job that deploys it (E2E VPC Smoke in pr-e2e.yml). Queue rather than
+    # cancel so an in-flight deploy/destroy isn't interrupted; GitHub keeps one
+    # pending job per group, so a third run in the same account cancels the
+    # waiting one.
+    concurrency:
+      group: blocks-test-vpc-${{ needs.e2e-slot.outputs.e2e-index }}
+      cancel-in-progress: false
+    env:
+      COMPUTE_SMOKE_PROVISION_ENDPOINTS: 'true'
+      # One leg: the endpoints don't depend on the front door, and apigateway
+      # deploys no Hosting distribution.
+      COMPUTE_API_FRONT_DOOR: apigateway
+      # Short: the app's bucket name, `<stack>-compute-artifacts`, is capped at
+      # 63 characters (see test-apps/compute-smoke/cdk-blocks/index.cdk.ts).
+      BLOCKS_STACK_SUFFIX: ep-${{ github.event.pull_request.number || (github.event_name == 'schedule' && 'nightly') || 'manual' }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Pin a fixed CDK Blocks CLI telemetry installation ID for CI e2e runs so this
+      # traffic is consistent and identifiable (and can be excluded from product
+      # usage metrics).
+      - uses: ./.github/actions/seed-telemetry-id
+
+      # node_modules from main's cache for this lockfile and these manifests, or
+      # npm ci on a miss (.github/actions/npm-install).
+      - uses: ./.github/actions/npm-install
+      - run: npm run build:e2e
+
+      - name: Configure AWS credentials
+        uses: ./.github/actions/e2e-aws-credentials
+        with:
+          role-arns: ${{ secrets.AWS_ROLE_ARNS }}
+          index: ${{ needs.e2e-slot.outputs.e2e-index }}
+
+      - name: Ensure persistent test VPC
+        run: cd test-infra && npx cdk deploy BlocksTestVpc --require-approval never --outputs-file outputs.json
+
+      - name: Export VPC ID
+        run: |
+          VPC_ID=$(cat test-infra/outputs.json | python3 -c "import sys,json; print(json.loads(sys.stdin.read())['BlocksTestVpc']['VpcId'])")
+          echo "VPC_TEST_VPC_ID=$VPC_ID" >> "$GITHUB_ENV"
+
+      # The suite destroys its stacks in test.after and waits, so the group is
+      # held until the endpoints are gone.
+      - name: E2E Compute Smoke with stack-created endpoints
+        timeout-minutes: 65
+        run: npm run test:e2e:sandbox:compute
+
+      # test.after never runs when the job is cancelled, times out or crashes; a
+      # leaked stack keeps its endpoints in BlocksTestVpc and fails the next run
+      # in this account. Delete what this checkout deployed (see the same steps
+      # in pr-e2e-compute.yml). Fresh credentials, since the first session can
+      # expire before a long or timed-out job gets here.
+      - name: Configure AWS credentials for teardown
+        if: always() && hashFiles('test-apps/compute-smoke/.cdk-blocks-sandbox/sandbox-id.txt') != ''
+        timeout-minutes: 1
+        uses: ./.github/actions/e2e-aws-credentials
+        with:
+          role-arns: ${{ secrets.AWS_ROLE_ARNS }}
+          index: ${{ needs.e2e-slot.outputs.e2e-index }}
+
+      - name: Tear down leftover stacks
+        if: always() && hashFiles('test-apps/compute-smoke/.cdk-blocks-sandbox/sandbox-id.txt') != ''
+        timeout-minutes: 2
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: node scripts/ci/e2e-teardown.mjs test-apps/compute-smoke

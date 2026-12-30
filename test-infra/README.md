@@ -11,27 +11,65 @@ The VPCs are persistent because a VPC takes 2–3 minutes to create, its deletio
 
 ### Stacks
 
-There are two persistent VPC stacks, one per smoke suite, so the two suites
-never contend for a single VPC's per-service private-DNS interface endpoints
-(AWS permits only one such endpoint per service per VPC).
+The app is `vpc-test-app.ts`; `vpc-test-stack.ts` builds the stacks and
+`vpc-test-stack.test.ts` checks them (`npm test`).
+
+There are two persistent VPCs, one per smoke suite, so the two suites never
+contend for a single VPC's per-service private-DNS interface endpoints (AWS
+permits only one such endpoint per service per VPC).
 
 | Stack | Consumed by | CI lane |
 |-------|-------------|---------|
-| `BlocksTestVpc` | `test-apps/vpc-smoke/` | E2E VPC Smoke (`blocks-test-vpc`); the suite's tests are switched off |
-| `BlocksComputeTestVpc` | `test-apps/compute-smoke/` | E2E Compute Smoke (`blocks-test-compute`) |
+| `BlocksTestVpc` | `test-apps/vpc-smoke/`, and `test-apps/compute-smoke/` in `e2e-compute-endpoints.yml` | E2E VPC Smoke (the suite's tests are switched off) and E2E Compute Endpoints, both in `blocks-test-vpc-<n>` |
+| `BlocksComputeTestVpc` | `test-apps/compute-smoke/` | E2E Compute Smoke (no lock) |
+| `BlocksComputeTestVpcEndpoints` | permanent endpoints in `BlocksComputeTestVpc` | E2E Compute Smoke |
+
+- `BlocksTestVpc` has **no** endpoints. The apps that use it deploy with
+  `provisionEndpoints: true`, so `finalizeVpc` creates the endpoints in the
+  app's own stack, exercising the real auto-detection path end-to-end. Only one
+  such app may run per account at a time, hence the shared group.
+- `BlocksComputeTestVpc` has **permanent** S3 and DynamoDB gateway endpoints and
+  SQS and CloudWatch Logs interface endpoints (private DNS on), in the
+  `BlocksComputeTestVpcEndpoints` stack. compute-smoke deploys with
+  `provisionEndpoints: false`, so any number of Compute Smoke runs and legs
+  share the VPC at once.
+
+The permanent endpoints are configured like the framework's: gateway endpoints
+on every subnet's route table, interface endpoints in the private subnets. One
+difference: the framework's endpoint security group admits 443 only from the
+app's compute security group; the permanent one admits 443 from the VPC CIDR,
+since it can't name a group each test stack creates and deletes. The
+framework's own endpoints and that narrower rule are checked by compute-smoke's
+template test (Unit Tests, every PR) and deployed for real by
+`.github/workflows/e2e-compute-endpoints.yml` (nightly, and on PRs that change
+VPC or compute code). If compute-smoke gains a Building Block that needs another
+endpoint, its template test fails until `COMPUTE_TEST_VPC_ENDPOINTS` in
+`vpc-test-stack.ts` lists it.
+
+The endpoints are in their own stack because CI deploys `BlocksComputeTestVpc`
+from each run's checkout. `BlocksComputeTestVpc` exports the subnet and route
+table IDs the endpoints stack imports, so a checkout from before the endpoints
+can't delete them: CloudFormation refuses to remove an export in use, and that
+run fails at "Ensure persistent compute test VPC". A merge queue run contains
+main, so this only affects runs that started before the endpoints were merged.
 
 ### Deploy
 
-The E2E VPC Smoke and E2E Compute Smoke jobs deploy their stack on every run. Deploy by hand in a new account:
+The E2E VPC Smoke, E2E Compute Smoke and E2E Compute Endpoints jobs deploy their stacks on every run (a no-op when nothing changed). Deploy by hand in a new account, in `us-east-1`:
 
 ```bash
 cd test-infra
 npm install
 npx cdk deploy BlocksTestVpc
-npx cdk deploy BlocksComputeTestVpc
-# or both at once:
+npx cdk deploy BlocksComputeTestVpc BlocksComputeTestVpcEndpoints
+# or all three at once:
 npx cdk deploy --all
 ```
+
+Deploy `BlocksComputeTestVpcEndpoints` only when no stack in the account has its
+own endpoints in `BlocksComputeTestVpc` (a compute-smoke stack from before the
+permanent endpoints); otherwise its endpoints fail to create with "already has
+a route with destination-prefix-list-id" or "private-dns-enabled cannot be set".
 
 Each stack outputs its VPC ID. Set the `VPC_TEST_VPC_ID` environment variable
 for the downstream test stack you're running:
@@ -55,11 +93,9 @@ VPC_TEST_VPC_ID=vpc-abc123 NODE_OPTIONS="--conditions=cdk" npx cdk deploy
 
 ### Resources created
 
-Each stack is intentionally bare — a VPC and one NAT gateway, nothing else. It
-provisions no VPC endpoints and no Aurora cluster: each smoke-test app
-deploys with `provisionEndpoints: true` so `finalizeVpc` provisions the
-endpoints into the app's own (per-PR) stack, exercising the real auto-detection
-path end-to-end.
+Each VPC stack is intentionally bare — a VPC and one NAT gateway, nothing else,
+and no Aurora cluster. Only `BlocksComputeTestVpcEndpoints` adds endpoints (see
+[Stacks](#stacks)).
 
 | Resource (per stack) | Purpose | Cost |
 |----------------------|---------|------|
@@ -68,14 +104,62 @@ path end-to-end.
 | Public / private-with-egress / isolated subnets | Cover every placement the app may select | — |
 | `VpcId` CfnOutput | Consumed by the app stack via `VPC_TEST_VPC_ID` | — |
 
+`BlocksComputeTestVpcEndpoints` adds 2 interface endpoints in 2 AZs, about
+$29.20 a month per account plus $0.01/GB processed: about $263 a month over the
+9 E2E accounts. The gateway endpoints are free.
+
 The two stacks use 2 VPCs of the Region's quota: 5 by default, 20 in an E2E
 pool account once its increase is granted. Account for that before adding more
 persistent VPCs here.
 
 ### Do NOT Delete
 
-Both stacks are tagged with `blocks:do-not-delete=true`. Deleting either will
+All three stacks are tagged with `blocks:do-not-delete=true`. Deleting one will
 break the corresponding smoke tests in CI until redeployed.
+
+### Changing the endpoints
+
+Compute Smoke runs share `BlocksComputeTestVpc` and its endpoints without a
+lock, and each run deploys both stacks from its own checkout. The merge queue run
+of a PR that changes them therefore changes them for every run in its E2E
+account, and runs without the PR put them back until it is merged. Keep such
+changes additive (add an endpoint first; remove an old one in a later PR). When
+two runs deploy a change at once, one waits and tries again.
+Both stacks leave CDK's version metadata out of their templates, so a branch on
+another aws-cdk-lib version deploys the same templates (a no-op) unless that
+version changes what the VPC or endpoint constructs synthesize. A PR that
+changes only `test-infra/` selects no E2E job, so put an `E2E: compute-smoke`
+trailer on its head commit to deploy the change once, in its own account,
+before it merges; after the merge, runs from main deploy it to the other
+accounts. The export lock that stops old checkouts also stops the endpoints
+stack from dropping one of the VPC stack's exports in a single deploy: first
+keep the export with `Stack.exportValue` in `BlocksComputeTestVpc`, deploy,
+then remove it.
+
+### Leaked app stacks
+
+A compute-smoke stack left behind by a run that could not tear down keeps its
+endpoints: one from E2E Compute Endpoints in `BlocksTestVpc`
+(`bb-test-compute-<id>-gw-ep-<n>-<attempt>`), or one from before the permanent
+endpoints in `BlocksComputeTestVpc`. In `BlocksTestVpc` every later run that
+creates endpoints fails; in `BlocksComputeTestVpc` the endpoints stack fails to
+deploy. The errors read "already has a route with destination-prefix-list-id"
+or "private-dns-enabled cannot be set". cleanup-stacks.yml sweeps these stacks
+on its schedule; to unblock sooner, delete the stack and its `-vpc-ref` sibling
+in that account.
+
+### Rolling back
+
+Merge the revert on main, then right away delete `BlocksComputeTestVpcEndpoints`
+in all nine E2E accounts. Not the other way round: until the revert is on main,
+the next run's "Ensure persistent compute test VPC" recreates the stack.
+Between the two steps every main-based Compute Smoke run fails at that Ensure
+step with "Cannot delete export BlocksComputeTestVpc:... as it is in use by
+BlocksComputeTestVpcEndpoints" (CloudFormation rolls back, nothing leaks). To
+avoid that red window, disable the Compute Smoke job in the same revert and
+enable it again once the stack is gone everywhere. The next main-based run's
+Ensure step then drops the exports (or deploy `BlocksComputeTestVpc` from main
+by hand).
 
 ## GitHub OIDC role for E2E (`github-oidc-stack.ts`)
 

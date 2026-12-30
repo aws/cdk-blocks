@@ -21,6 +21,8 @@
  *   computes both running
  * - container-cron.test.ts — a CronJob whose ticks run on a container
  * - scale-from-zero.test.ts — a container compute with `minInstances: 0` wakes for a job
+ * - endpoint-dns.test.ts — a Lambda and a container reach SQS and Logs through the
+ *   VPC's interface endpoints
  *
  * A new scenario is a new module registered below; a module that only applies
  * to some front doors skips the others.
@@ -40,6 +42,7 @@ import { containerApiNamespaceTests } from './container-api-namespace.test.js';
 import { containerCronTests } from './container-cron.test.js';
 import { containerJobTests } from './container-jobs.test.js';
 import { cronJobComputeTests } from './cron-job-compute.test.js';
+import { endpointDnsTests } from './endpoint-dns.test.js';
 import { hostingContainerApiTests } from './hosting-container-api.test.js';
 import { scaleFromZeroTests } from './scale-from-zero.test.js';
 import { scopeComputeTests } from './scope-compute.test.js';
@@ -158,7 +161,8 @@ describe(`Compute (${frontDoor} front door${strictNamespacePlacement ? ', strict
         console.log('✅ Stack destroyed');
       } catch (error) {
         // In CI a failed teardown fails the run (the job's last step starts the
-        // destroy); a stack left behind would keep its endpoints in the shared VPC.
+        // destroy). Under E2E Compute Endpoints a stack left behind keeps its
+        // endpoints in BlocksTestVpc, so the next run there can't create its own.
         if (process.env.CI) throw error;
         console.log('⚠️  Stack destroy failed — run test/sandbox-destroy.ts again, or the scheduled cleanup removes it');
       }
@@ -173,4 +177,5 @@ describe(`Compute (${frontDoor} front door${strictNamespacePlacement ? ', strict
   containerCronTests(ctx);
   scaleFromZeroTests(ctx);
   hostingContainerApiTests(ctx);
+  endpointDnsTests(ctx);
 });

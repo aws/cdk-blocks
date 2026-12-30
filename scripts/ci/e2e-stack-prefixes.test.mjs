@@ -15,7 +15,9 @@
 
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -193,8 +195,8 @@ describe('deployed test apps', () => {
 
 // A cancelled, timed-out or crashed job never runs the suite's own destroy, so
 // the job's last steps delete what the checkout deployed. Compute Smoke needs
-// it most: a leaked stack keeps its VPC endpoints in the shared compute test
-// VPC and every later run in that account fails to deploy.
+// it most: a leaked stack keeps its distribution and container services until
+// the scheduled cleanup.
 describe('pr-e2e-compute.yml e2e-compute-smoke', () => {
 	const yml = read('.github/workflows/pr-e2e-compute.yml');
 	const job = yml.split(/^(?=  [a-z][\w-]*:$)/m).find((block) => block.startsWith('  e2e-compute-smoke:'));
@@ -272,39 +274,37 @@ describe('pr-e2e-compute.yml e2e-compute-smoke', () => {
 		}
 	});
 
-	// The teardown returns once each delete is accepted, and the job's end
-	// releases the per-account lock. The next run must not deploy its private-DNS
-	// endpoints while the last run's are still being deleted, or still being
-	// created after a cancel.
-	it("waits for an earlier run's stacks to finish deleting before it deploys", () => {
-		const at = (name) => steps.findIndex((s) => s.includes(`- name: ${name}\n`));
-		const deploy = at('E2E Compute Smoke');
-		const wait = steps.findIndex((s) => /DELETE_IN_PROGRESS/.test(s));
-		assert.ok(wait > 0 && wait < deploy, 'no DELETE_IN_PROGRESS wait before E2E Compute Smoke');
-		for (const state of ['CREATE_IN_PROGRESS', 'ROLLBACK_IN_PROGRESS', 'DELETE_IN_PROGRESS']) {
-			assert.match(steps[wait], new RegExp(`stacks [A-Z_ \\\\\n]*\\b${state}\\b`), `the wait misses ${state}`);
-		}
-		const credentials = steps.findIndex((s) => s.includes('uses: ./.github/actions/e2e-aws-credentials'));
-		assert.ok(credentials < wait, 'the wait must come after the credentials step');
+	// The compute test VPC's endpoints are permanent (test-infra), so runs and
+	// legs share it with no lock and nothing to wait for.
+	it('shares the compute test VPC and its permanent endpoints without a lock', () => {
+		const head = job.slice(0, job.indexOf('    steps:\n'));
+		assert.doesNotMatch(head, /^ {4}concurrency:/m, 'e2e-compute-smoke needs no concurrency group');
+		assert.doesNotMatch(head, /max-parallel/, 'the legs can run at the same time');
+		assert.ok(!steps.some((s) => /DELETE_IN_PROGRESS/.test(s)), "no wait for an earlier run's stacks");
+		const ensure = steps.find((s) => s.includes('- name: Ensure persistent compute test VPC\n'));
+		assert.ok(ensure, 'no Ensure persistent compute test VPC step');
+		assert.match(ensure, /npx cdk deploy BlocksComputeTestVpc BlocksComputeTestVpcEndpoints /);
+		// The app reads the switch, and adds no endpoints without it.
 		const src = read('test-apps/compute-smoke/cdk-blocks/index.cdk.ts');
-		const prefix = steps[wait].match(/starts_with\(StackName, '([^']+)'\)/)?.[1];
-		assert.ok(prefix, 'the wait must filter stacks with starts_with(StackName, ...)');
-		// Exactly the app's own prefix: a wider one would wait on other suites' stacks.
-		const names = literalPrefixes(src.match(/const stackName =([\s\S]*?);\n/)[1]);
-		const common = names.reduce((a, b) => {
-			let n = 0;
-			while (n < a.length && a[n] === b[n]) n++;
-			return a.slice(0, n);
-		});
-		assert.equal(prefix, common, `the wait's prefix '${prefix}' is not the stack names' '${common}'`);
-		assert.ok(minutes(steps[wait]) >= 1 && minutes(steps[wait]) <= 12, 'the wait needs a timeout-minutes of at most 12');
-		assert.equal(ifOf(steps[wait]), undefined, 'the wait runs only when the job reaches it');
-		// With permanent endpoints (no lock, no per-stack endpoints) it must not
-		// wait on other runs' stacks.
-		assert.match(steps[wait], /if grep -q BlocksComputeTestVpcEndpoints test-infra\/vpc-test-stack\.ts; then\n.*\n\s*exit 0\n/);
-		assert.ok(steps[wait].indexOf('exit 0') < steps[wait].indexOf('while :'), 'the guard must come before the wait loop');
-		// The step shell is `bash -e`: without pipefail, jq's exit status hides a failed list-stacks.
-		assert.match(steps[wait], /^ {10}set -o pipefail\n/m);
-		assert.ok(steps[wait].indexOf('set -o pipefail') < steps[wait].indexOf('stacks()'), 'set pipefail before the stacks helper');
+		assert.match(src, /provisionEndpoints: process\.env\.COMPUTE_SMOKE_PROVISION_ENDPOINTS === 'true',/);
+		assert.doesNotMatch(job, /COMPUTE_SMOKE_PROVISION_ENDPOINTS: /, 'E2E Compute Smoke must not create endpoints');
+	});
+
+	// Both legs, and other runs in the account, deploy the shared stacks at once.
+	// The first deploy of a change makes the others fail while it is in progress.
+	it('retries the shared stacks deploy, and fails when every attempt fails', () => {
+		const ensure = steps.find((s) => s.includes('- name: Ensure persistent compute test VPC\n'));
+		const script = ensure.split(/^ {8}run: \|\n/m)[1].replace(/^ {10}/gm, '');
+		const run = (failures) => {
+			const dir = mkdtempSync(join(tmpdir(), 'ensure-vpc-'));
+			mkdirSync(join(dir, 'test-infra'));
+			const stubs = `n=0\nnpx() { n=$((n + 1)); [ "$n" -gt ${failures} ]; }\nsleep() { :; }\ntrap 'echo "deploys=$n"' EXIT\n`;
+			const r = spawnSync('bash', ['-e', '-c', stubs + script], { cwd: dir, encoding: 'utf8' });
+			rmSync(dir, { recursive: true, force: true });
+			return { status: r.status, deploys: Number(r.stdout.match(/deploys=(\d+)/)?.[1]) };
+		};
+		assert.deepEqual(run(0), { status: 0, deploys: 1 });
+		assert.deepEqual(run(2), { status: 0, deploys: 3 });
+		assert.deepEqual(run(99), { status: 1, deploys: 4 });
 	});
 });

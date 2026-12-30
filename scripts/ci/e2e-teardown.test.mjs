@@ -611,9 +611,6 @@ describe('PR workflows', () => {
 	}
 
 	it('e2e-compute-smoke waits for its own delete: no KEEP anywhere in the job', () => {
-		// KEEP would end the job, and free its concurrency group, while the
-		// stack's endpoints are still in the shared compute test VPC.
-		assert.match(jobs['e2e-compute-smoke'], /^ {6}group: blocks-test-compute-/m);
 		assert.doesNotMatch(jobs['e2e-compute-smoke'], /^[^#\n]*BLOCKS_SANDBOX_KEEP/m);
 	});
 
