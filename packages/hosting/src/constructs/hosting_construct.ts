@@ -60,7 +60,7 @@ import type { HostingResources } from '../types.js';
 import type { CdnConstruct, CdnConstructProps } from './cdn_construct.js';
 import { ssrServingAlias } from './cdn_construct.js';
 import { buildHostingPlan } from '../plan/hosting-plan.js';
-import { routeSpecificity } from '../plan/route-table.js';
+import { routeSpecificity, serverComputeName } from '../plan/route-table.js';
 import { removeUnusedAwsCliLayers } from './aws_cli_layers.js';
 import { NITRO_CACHE_BUILD_ID_FILE } from '../adapters/nitro_cache_plugin_template.js';
 import { prependBasePath } from '../adapters/shared/basepath.js';
@@ -898,6 +898,16 @@ export class HostingConstruct extends Construct {
     for (const { id: warningId, message } of manifest.warnings ?? []) {
       Annotations.of(this).addWarningV2(warningId, message);
     }
+    const serverName = serverComputeName(manifest);
+    for (const { pattern, target, fallback } of manifest.routes) {
+      if ((target !== 'static' && target !== 's3') || !fallback || fallback === 'static' || fallback === 's3') continue;
+      if (fallback === serverName || (!serverName && !(fallback in manifest.compute))) continue;
+      Annotations.of(this).addWarningV2(
+        '@aws-cdk-blocks/hosting:RouteFallbackNotServer',
+        `The static route '${pattern}' names '${fallback}' as its fallback, which is not the server compute of the app ` +
+          `(${serverName ? `'${serverName}'` : "a compute named 'default' or 'server'"}). The fallback is ignored: a URL there without a file answers 404.`,
+      );
+    }
     // Rewrites (upstream proxy): adapters lift `routeRules.proxy` (Nitro) and
     // similar upstream-proxy rules into `manifest.rewrites[]`. The L3 doesn't
     // yet provision the edge-optimized path (per-pattern `HttpOrigin` +
@@ -1064,8 +1074,8 @@ export class HostingConstruct extends Construct {
     };
     // The computes the manifest routes requests to, other than the image
     // function: they render server responses (e.g. a Next.js split function
-    // built regional), so they get the SSR cache guard too. A route's fallback
-    // compute serves the same requests, so it counts as well.
+    // built regional), so they get the SSR cache guard too, and so
+    // does a compute that a route names as its fallback.
     const serverRouteComputes = new Set(
       manifest.routes
         .flatMap((r) => (r.fallback ? [r.target, r.fallback] : [r.target]))

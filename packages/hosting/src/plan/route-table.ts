@@ -90,6 +90,8 @@ const normalizePattern = (pattern: string, basePath?: string): string => {
  * next to prerendered ones. An adapter marks its static routes with a server
  * `fallback` for that (terse kind `f`), and the coalesced row keeps it, so each
  * front door sends a URL without a file to the server.
+ * Siblings of kind `s` without that fallback (a folder of hashed assets) keep
+ * their own rows next to it: they have more literal segments, so they match first.
  *
  * Coalescing is NOT gated on `!hasServer`: the confirmed live
  * instruction-limit 503 was a Nuxt deploy, which IS `hasServer` — gating it off
@@ -140,11 +142,14 @@ export const coalesceRoutes = (
   const out: [string, TerseRouteKind][] = [];
   for (const parent of order) {
     const members = groups.get(parent)!;
-    const uniformKind = members.every((m) => m[1] === members[0][1]);
+    const mixedStatic = members.some((m) => m[1] === 's') && members.some((m) => m[1] === 'f') && members.every((m) => 'sf'.includes(m[1]));
+    const merged = mixedStatic ? members.filter((m) => m[1] === 'f') : members;
+    const memberKind = merged[0][1];
+    const uniformKind = merged.every((m) => m[1] === memberKind);
     // Under ISR, a coalesced STATIC group becomes a COMPUTE wildcard (see
     // note above) so non-prebuilt children render on-demand instead of
     // 404ing from S3. Compute/image groups keep their kind.
-    const kind: TerseRouteKind = isrActive && 'sf'.includes(members[0][1]) ? 'c' : members[0][1];
+    const kind: TerseRouteKind = isrActive && 'sf'.includes(memberKind) ? 'c' : memberKind;
     // The table may already route `parent/*` itself, to another kind (Next.js
     // `/_next/*` → static, with `/_next/data/*` and `/_next/image*` → server
     // when no image origin exists). Its children are narrower exceptions to
@@ -154,13 +159,14 @@ export const coalesceRoutes = (
     // pages under a static `parent/*` row (Nitro's `/blog/*`) are no exception
     // to it, and still coalesce.
     const wildcardKind = explicitKind.get(`${parent}/*`);
-    const collides = wildcardKind !== undefined && wildcardKind !== members[0][1];
+    const collides = wildcardKind !== undefined && wildcardKind !== memberKind;
     // Coalesce only a real fan-out (≥2) under a non-root parent of one kind.
     // A non-empty parent guarantees the wildcard is scoped to a subtree and
     // never becomes a bare `/*` that would swallow the whole site.
-    const coalesceThis = members.length >= 2 && uniformKind && parent.length > 0 && !collides;
+    const coalesceThis = merged.length >= 2 && uniformKind && parent.length > 0 && !collides;
     if (coalesceThis) {
       out.push([`${parent}/*`, kind]);
+      if (mixedStatic) out.push(...members.filter((m) => m[1] === 's'));
     } else {
       out.push(...members);
     }
@@ -191,6 +197,10 @@ export const routeSpecificity = (pattern: string): number => {
     .filter((s) => s !== '' && s !== '*').length;
   return literalSegments * 1000 + pattern.length;
 };
+
+/** The compute that every front door sends server requests to: `default`, else `server`. */
+export const serverComputeName = (manifest: Pick<DeployManifest, 'compute'>): string | undefined =>
+  ['default', 'server'].find((name) => name in manifest.compute);
 
 /** Inputs to {@link buildRouteTable}. All service-agnostic. */
 export type BuildRouteTableInput = {
@@ -238,6 +248,7 @@ export const buildRouteTable = (input: BuildRouteTableInput): RouteEntry[] => {
   const { manifest, hasServer, hasImage, imagePrefix, basePath } = input;
   const edgeTargets = input.edgeTargets ?? new Set<string>();
   const isrActive = input.isrActive === true;
+  const serverName = hasServer ? serverComputeName(manifest) : undefined;
 
   // IMPORTANT — patterns are kept basePath-RELATIVE through coalescing, then
   // basePath is prepended ONCE afterwards. Coalescing groups routes by parent
@@ -273,7 +284,7 @@ export const buildRouteTable = (input: BuildRouteTableInput): RouteEntry[] => {
       (route.target === 'image-optimization' ||
         (imagePrefix !== undefined &&
           rel === normalizePattern(`${imagePrefix}/*`)));
-    const kind: TerseRouteKind = isImage ? 'i' : isStatic ? (hasServer && route.fallback ? 'f' : 's') : 'c';
+    const kind: TerseRouteKind = isImage ? 'i' : isStatic ? (serverName && route.fallback === serverName ? 'f' : 's') : 'c';
     (route.exact === true ? exactRows : rows).push([rel, kind]);
   }
 

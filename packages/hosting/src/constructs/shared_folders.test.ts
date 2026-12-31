@@ -25,7 +25,7 @@ import { generateApiGwAssetProxyCode } from './apigw_asset_proxy.js';
 import { cloudFrontEdgeDoor } from './cloudfront_edge_door.js';
 import { buildFrontDoor } from './custom_door.js';
 import { buildDoorInput } from './door_input.js';
-import { HostingConstruct } from './hosting_construct.js';
+import { HostingConstruct, type HostingConstructProps } from './hosting_construct.js';
 import { handler as kvKeysHandler } from './kv_keys_handler.js';
 import { buildKvsEntries, generateKvsRouterRequestCode, renderKvsEntries } from './kvs_router.js';
 
@@ -392,7 +392,7 @@ describe('regional asset proxies: a static folder with a server fallback', () =>
     class S3 {
       async send(cmd: Command) {
         if (!files.includes(cmd.input.Key.replace(/^builds\/b1/, ''))) throw Object.assign(new Error('x'), { name: 'NoSuchKey' });
-        return { Body: [Buffer.from('file')], ContentType: 'text/plain' };
+        return { Body: [Buffer.from('file')], ContentLength: 4, ContentType: 'text/plain' };
       }
     }
     class Lambda {
@@ -421,7 +421,7 @@ describe('regional asset proxies: a static folder with a server fallback', () =>
 
   for (const [label, code, event] of [
     ['ALB', generateAlbAssetProxyCode(opts), alb],
-    ['REST API', generateApiGwAssetProxyCode(opts), rest],
+    ['REST API', generateApiGwAssetProxyCode({ ...opts, bodylessHead: true }), rest],
     ['HTTP API', generateApiGwAssetProxyCode(opts), http],
   ] as const) {
     it(`${label}: hands the server its own event for a URL without a file, and other methods`, async () => {
@@ -447,6 +447,19 @@ describe('regional asset proxies: a static folder with a server fallback', () =>
       assert.deepEqual(invoked, []);
     });
   }
+
+  it('REST API: a HEAD without gzip gets the length of a file, and the answer of the server without one', async () => {
+    const reply = { statusCode: 200, body: '' };
+    const { handler, invoked } = load(generateApiGwAssetProxyCode({ ...opts, bodylessHead: true }), () => Buffer.from(JSON.stringify(reply)));
+    // The first and the second key the proxy looks up.
+    for (const uri of ['/blog/cover.png', '/blog/NOTICE']) {
+      const file = await handler(rest(uri, 'HEAD'));
+      assert.deepEqual([file.body, (file.headers as Record<string, string>)['content-length']], ['', '4'], uri);
+    }
+    assert.deepEqual(invoked, []);
+    assert.deepEqual(await handler(rest('/blog/on-demand', 'HEAD')), reply);
+    assert.deepEqual(invoked, [rest('/blog/on-demand', 'HEAD')]);
+  });
 
   it('REST API: answers the prerendered home page under a base path, and hands the server its other methods', async () => {
     const routes = [
@@ -508,6 +521,86 @@ describe('uploads of an app with a server', () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('HostingConstruct: a static folder with a server fallback', () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shared-wiring-'));
+    for (const file of [...FILES.map((f) => `assets${f}`), 'bundle/index.mjs']) {
+      fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+      fs.writeFileSync(path.join(dir, file), 'export const handler = async () => ({});');
+    }
+  });
+  afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const synth = (frontDoor?: HostingConstructProps['frontDoor'], routes = manifest().routes) => {
+    const stack = new Stack(new App(), 'Wiring', { env: { account: '111111111111', region: 'us-east-1' } });
+    const compute: DeployManifest['compute'] = {
+      default: { type: 'handler', bundle: path.join(dir, 'bundle'), handler: 'index.handler', placement: 'regional', streaming: false },
+    };
+    new HostingConstruct(stack, 'H', {
+      manifest: manifest({ buildId: 'b1', compute, routes, staticAssets: { directory: path.join(dir, 'assets') } }),
+      frontDoor,
+      // The REST door requires a custom domain.
+      ...(typeof frontDoor === 'object' && frontDoor.kind === 'apiGateway' && frontDoor.api === 'rest'
+        ? { domain: { domainName: 'app.example.com', hostedZoneId: 'Z1234567890ABC', hostedZone: 'example.com' } }
+        : {}),
+    });
+    return { stack, template: Template.fromStack(stack) };
+  };
+
+  it('CloudFront: the deployed router tells the files of the build from server routes', async () => {
+    const { template } = synth();
+    const [router] = Object.values(
+      template.findResources('AWS::CloudFront::Function', { Properties: { FunctionConfig: { Comment: Match.stringLikeRegexp('origin selection') } } }),
+    );
+    const [keys] = Object.values(template.findResources('AWS::CloudFormation::CustomResource', { Properties: { Entries: Match.anyValue() } }));
+    const code: string = router.Properties.FunctionCode;
+    const get = reading(JSON.parse(keys.Properties.Entries));
+    assert.equal(await ask(code, get, '/blog/first'), 's3 /builds/b1/blog/first/index.html');
+    assert.equal(await ask(code, get, '/blog/on-demand'), 'server /blog/on-demand');
+  });
+
+  for (const [label, frontDoor] of [
+    ['ALB', { kind: 'alb' }],
+    ['HTTP API', { kind: 'apiGateway' }],
+    ['REST API', { kind: 'apiGateway', api: 'rest' }],
+  ] as const) {
+    it(`${label}: the asset proxy knows the shared folder and may invoke the server`, () => {
+      const { template } = synth(frontDoor);
+      const functions = template.findResources('AWS::Lambda::Function');
+      const [proxyId, proxy] = Object.entries(functions).find(([, f]) => f.Properties.Environment?.Variables?.ASSET_BUCKET && f.Properties.Code.ZipFile) ?? [];
+      assert.ok(proxyId && proxy);
+      const routes: [string, number][] = JSON.parse(/^const STATIC_ROUTES = (.*);$/m.exec(proxy.Properties.Code.ZipFile)?.[1] ?? '[]');
+      assert.deepEqual(Object.fromEntries(routes), { '/_nuxt/*': 0, '/blog/*': 1, '/blog': 1 });
+
+      const serverId: string | undefined = proxy.Properties.Environment.Variables.SERVER_FUNCTION?.Ref;
+      assert.ok(serverId && functions[serverId].Properties.Code.S3Key, 'names the function of the server bundle');
+      const grants = Object.values(template.findResources('AWS::IAM::Policy'))
+        .filter((p) => JSON.stringify(p.Properties.Roles) === JSON.stringify([{ Ref: proxy.Properties.Role['Fn::GetAtt'][0] }]))
+        .flatMap((p): { Action: string | string[]; Resource: unknown }[] => p.Properties.PolicyDocument.Statement)
+        .filter((s) => [s.Action].flat().includes('lambda:InvokeFunction'));
+      assert.ok(grants.some((s) => JSON.stringify(s.Resource).includes(`"${serverId}"`)), 'may invoke the server');
+
+      if (label === 'ALB') {
+        const group = Object.values(template.findResources('AWS::ElasticLoadBalancingV2::TargetGroup')).find((g) =>
+          JSON.stringify(g.Properties.Targets).includes(`"${proxyId}"`),
+        );
+        assert.deepEqual(
+          group?.Properties.TargetGroupAttributes.filter((a: { Key: string }) => a.Key === 'lambda.multi_value_headers.enabled'),
+          [{ Key: 'lambda.multi_value_headers.enabled', Value: 'true' }],
+        );
+      }
+    });
+  }
+
+  it('warns about a fallback that names no server compute, and about no other', () => {
+    const id = Match.stringLikeRegexp('names .* as its fallback');
+    const routes = (fallback: string) => [{ pattern: '/docs/*', target: 'static', fallback }, ...manifest().routes];
+    Annotations.fromStack(synth(undefined, routes('typo')).stack).hasWarning('*', Match.stringLikeRegexp("'/docs/\\*' names 'typo'"));
+    Annotations.fromStack(synth(undefined, routes('s3')).stack).hasNoWarning('*', id);
   });
 });
 

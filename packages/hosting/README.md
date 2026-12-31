@@ -243,7 +243,7 @@ assets (`_astro`, `_app`, `_nuxt`, `_next`) never reach the server.
 | Door | How it tells a file from a server route |
 |---|---|
 | CloudFront | The deploy writes a list of these folders' files to the CloudFront KeyValueStore. Each request to such a folder adds one KeyValueStore read (two for a visitor pinned to the previous build), which AWS bills per read. |
-| Stacked | The edge has a list and a KeyValueStore of its own, with one read per request to such a folder. |
+| Stacked | The edge has a list and a KeyValueStore of its own, with one read per request to such a folder. Without a file, the edge forwards the request to the ALB, whose asset proxy handles it as in the row below: a server response takes up to two S3 reads and two function calls on top of the edge's read, is buffered, and fails above about 750 KB. |
 | ALB, API Gateway | The asset proxy looks in S3 and, when there is no file, invokes the server function. A server response takes two function calls and is buffered. That holds with `api: 'rest'` too, whose other server routes stream: inside such a folder an answer over about 4.5 MB (6 MB base64-encoded) fails with a 502, and about 750 KB is the limit behind the ALB. The proxy calls the server once and does not retry. |
 
 - **At most 12,500 files are listed**, over all these folders together. Above that, the folders
@@ -265,9 +265,14 @@ assets (`_astro`, `_app`, `_nuxt`, `_next`) never reach the server.
 - **`apple-app-site-association`** is uploaded as `application/json` in an app
   with a server. Any other file without an extension gets S3's default type,
   `binary/octet-stream`.
+- **Nitro's `node-server` preset with a precompressed file only.** When such a
+  folder has `data.csv.gz` but no `data.csv`, a request for `data.csv` can break
+  the connection instead of answering 404.
 - **A custom adapter** marks a static route of its manifest with
-  `fallback: '<server compute>'` to get this. Without it, a missing file is a
-  404.
+  `fallback: 'default'` to get this (`'server'` when the manifest's server
+  compute has that name and there is no `default`). Without it, a missing file
+  is a 404. Another compute can't be the fallback: its name is ignored, with the
+  synth warning `@aws-cdk-blocks/hosting:RouteFallbackNotServer`.
 
 ### Streaming and buffered servers
 
