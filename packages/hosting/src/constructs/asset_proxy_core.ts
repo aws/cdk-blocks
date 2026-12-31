@@ -6,11 +6,12 @@
  * (`alb_asset_proxy.ts`) and the API Gateway doors (`apigw_asset_proxy.ts`);
  * each wraps it in its own event / response envelope.
  *
- * `blocksServe(uri, headers)` answers one request path the way the CloudFront
+ * `blocksServe(uri, headers, qs)` answers one request path the way the CloudFront
  * door does, with the app's rules matched by the edge router's own code (see
  * `proxy_rules.ts`):
  *
- *   1. the first matching redirect → its status and `Location` (no origin read);
+ *   1. the first matching redirect → its status and `Location`, with the query
+ *      string of the request (no origin read);
  *   2. percent-decode the path (as S3 does behind the CloudFront door; a dot
  *      segment, an encoded slash or backslash, a control character or a
  *      malformed escape is a 400), strip the basePath / assetPrefix, resolve
@@ -96,10 +97,10 @@ export const assetProxyEnvironment = (assets: { readonly bucket: IBucket; readon
  * synth size check measures compressed): text, JSON, JavaScript, XML, SVG,
  * web manifests.
  */
-export const COMPRESSIBLE_TYPE_RE = /^(text\/|image\/svg\+xml|application\/(json|javascript|xml|manifest\+json|[\w.+-]*\+(json|xml))\b)/i;
+const COMPRESSIBLE_TYPE_RE = /^(text\/|image\/svg\+xml|application\/(json|javascript|xml|manifest\+json|[\w.+-]*\+(json|xml))\b)/i;
 
 /** Files smaller than this are served uncompressed (gzip would not pay for its header). */
-export const MIN_COMPRESS_BYTES = 1024;
+const MIN_COMPRESS_BYTES = 1024;
 
 /** Options of the asset-proxy generators. */
 export type AssetProxyOptions = ProxyRules & {
@@ -138,14 +139,6 @@ export type AssetProxyOptions = ProxyRules & {
 };
 
 /**
- * The shared serving source (see the module doc): defines
- * `blocksServe(uri, headers)` (the request path and headers, any name case),
- * which resolves to `{ statusCode, headers, body, isBase64Encoded }`.
- *
- * @param opts the prefix to strip, the SPA fallback, and the app's rules and error pages.
- * @returns the source, to inline ahead of an envelope handler.
- */
-/**
  * The path-form image endpoint prefixes: `/_ipx` plus any configured ones,
  * normalized (one leading slash, no trailing slash) and deduplicated.
  *
@@ -156,6 +149,17 @@ export const imagePathPrefixes = (prefixes: readonly string[] = []): string[] =>
   ...new Set(['/_ipx', ...prefixes].map((p) => `/${trimTrailingSlashes(p.replace(/^\/+/, ''))}`).filter((p) => p !== '/')),
 ];
 
+/**
+ * The shared serving source (see the module doc): defines
+ * `blocksServe(uri, headers, qs)` (the request path, the headers, any name
+ * case, and the percent-encoded query string with its `?`), which resolves to
+ * `{ statusCode, headers, body, isBase64Encoded }`; and
+ * `blocksQuery(params, encode)`, which builds that query string from an event's
+ * parameters (one value or a list of values per key).
+ *
+ * @param opts the prefix to strip, the SPA fallback, the app's rules and error pages, and `maxRangeBytes`, which must be a positive integer.
+ * @returns the source, to inline ahead of an envelope handler.
+ */
 export const assetProxyCoreJs = (opts: AssetProxyOptions & { maxRangeBytes: number }): string => {
   const pageKey = (page: string | undefined): string => JSON.stringify((page ?? '').replace(/^\/+/, ''));
   if (!Number.isSafeInteger(opts.maxRangeBytes) || opts.maxRangeBytes < 1) {
@@ -234,6 +238,15 @@ function decodePath(uri) {
   return decoded;
 }
 
+function objectMetadata(key, res) {
+  return {
+    contentType: res.ContentType || contentTypeFor(key),
+    cacheControl: res.CacheControl,
+    etag: res.ETag,
+    lastModified: res.LastModified ? new Date(res.LastModified).toUTCString() : undefined,
+  };
+}
+
 async function fetchKey(key, conditions) {
   const input = { Bucket: BUCKET, Key: key };
   if (conditions && conditions.ifNoneMatch) input.IfNoneMatch = conditions.ifNoneMatch;
@@ -243,11 +256,15 @@ async function fetchKey(key, conditions) {
   return {
     buf: await readStream(res.Body),
     contentRange: input.Range ? res.ContentRange : undefined,
-    contentType: res.ContentType || contentTypeFor(key),
-    cacheControl: res.CacheControl,
-    etag: res.ETag,
-    lastModified: res.LastModified ? new Date(res.LastModified).toUTCString() : undefined,
+    ...objectMetadata(key, res),
   };
+}
+
+function headObject(key, conditions) {
+  const input = { Bucket: BUCKET, Key: key };
+  if (conditions.ifNoneMatch) input.IfNoneMatch = conditions.ifNoneMatch;
+  if (conditions.ifModifiedSince) input.IfModifiedSince = conditions.ifModifiedSince;
+  return s3.send(new HeadObjectCommand(input));
 }
 
 // A missing key: NoSuchKey with list access, AccessDenied without (S3 hides
@@ -288,10 +305,7 @@ function singleRange(value) {
 // request's conditions (a matching If-None-Match is still a 304) and throws on
 // a missing file like the read.
 async function unsatisfiableRange(key, conditions, ifRange) {
-  const input = { Bucket: BUCKET, Key: key };
-  if (conditions.ifNoneMatch) input.IfNoneMatch = conditions.ifNoneMatch;
-  if (conditions.ifModifiedSince) input.IfModifiedSince = conditions.ifModifiedSince;
-  const head = await s3.send(new HeadObjectCommand(input));
+  const head = await headObject(key, conditions);
   const stored = { etag: head.ETag, lastModified: head.LastModified ? new Date(head.LastModified).toUTCString() : undefined };
   if (ifRange && !ifRangeMatches(ifRange, stored)) return null;
   const size = Number(head.ContentLength);
@@ -442,12 +456,20 @@ function blocksImageSource(requestUri, query) {
   return { uri: src.charAt(0) === '/' ? src : '/' + src };
 }
 
-async function blocksServe(requestUri, requestHeaders) {
-  return secure(await serveUri(requestUri, requestHeaders));
+function blocksQuery(params, encode) {
+  const pairs = [];
+  for (const k in params || {}) {
+    for (const v of [].concat(params[k])) pairs.push(encode(k) + '=' + encode(v));
+  }
+  return pairs.length ? '?' + pairs.join('&') : '';
 }
 
-async function serveUri(requestUri, requestHeaders) {
-  const redirect = blocksRedirect(requestUri);
+async function blocksServe(requestUri, requestHeaders, qs, isRestHead) {
+  return secure(await serveUri(requestUri, requestHeaders, qs, isRestHead));
+}
+
+async function serveUri(requestUri, requestHeaders, qs, isRestHead) {
+  const redirect = blocksRedirect(requestUri, qs);
   if (redirect) {
     return { statusCode: redirect.statusCode, headers: { location: redirect.location }, body: '', isBase64Encoded: false };
   }
@@ -463,11 +485,19 @@ async function serveUri(requestUri, requestHeaders) {
     ifNoneMatch,
     ifModifiedSince: ifModifiedSince && !isNaN(ifModifiedSince.getTime()) ? ifModifiedSince : undefined,
   };
-  const range = singleRange(req.range);
+  // Only REST preserves the supplied length with an empty Lambda body.
+  // Leave gzip negotiation on the GET path so the gateway gets the encoded size.
+  const metadataOnly = isRestHead && !gzip;
+  const range = metadataOnly ? undefined : singleRange(req.range);
   const ifRange = req['if-range'];
   let found;
   try {
-    if (range === 'unsatisfiable') {
+    if (metadataOnly) {
+      const head = await headObject(key, conditions);
+      if (Number.isSafeInteger(head.ContentLength) && head.ContentLength >= 0) {
+        found = { ...objectMetadata(key, head), contentLength: head.ContentLength };
+      }
+    } else if (range === 'unsatisfiable') {
       const answer = await unsatisfiableRange(key, conditions, ifRange);
       if (answer) return answer;
     } else {
@@ -523,6 +553,10 @@ async function serveUri(requestUri, requestHeaders) {
   }
   const rule = blocksHeaders(requestUri);
   for (const name in rule) headers[name] = rule[name];
+  if (found.contentLength !== undefined) {
+    headers['content-length'] = String(found.contentLength);
+    return { statusCode: 200, headers, body: '', isBase64Encoded: false };
+  }
   return { statusCode: partial ? 206 : 200, headers, body: body.toString('base64'), isBase64Encoded: true };
 }
 `;

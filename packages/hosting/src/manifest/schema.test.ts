@@ -4,7 +4,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import { deployManifestSchema } from './schema.js';
-import { DeployManifest } from './types.js';
+import type { DeployManifest } from './types.js';
 
 void describe('Deploy Manifest Schema', () => {
   void it('validates a valid SPA manifest', () => {
@@ -318,23 +318,6 @@ void describe('Deploy Manifest Schema', () => {
     assert.ok(!result.success, 'Should reject invalid placement');
   });
 
-  void it('accepts manifest with all optional fields omitted', () => {
-    const result = deployManifestSchema.safeParse({
-      version: 1,
-      compute: {},
-      staticAssets: { directory: '/tmp/assets' },
-      routes: [{ pattern: '/*', target: 'static' }],
-    });
-    assert.ok(
-      result.success,
-      'Should accept manifest with only required fields',
-    );
-    assert.strictEqual(result.data?.cache, undefined);
-    assert.strictEqual(result.data?.imageOptimization, undefined);
-    assert.strictEqual(result.data?.middleware, undefined);
-    assert.strictEqual(result.data?.buildId, undefined);
-  });
-
   void it('validates http-server compute type', () => {
     const result = deployManifestSchema.safeParse({
       version: 1,
@@ -505,27 +488,6 @@ void describe('Deploy Manifest Schema', () => {
     assert.ok(result.success, 'Edge type should not require handler field');
   });
 
-  void it('accepts compute resource with type "http-server" without handler field', () => {
-    const result = deployManifestSchema.safeParse({
-      version: 1,
-      compute: {
-        default: {
-          type: 'http-server',
-          bundle: '/tmp/bundle',
-          entrypoint: 'server.js',
-          port: 3000,
-          placement: 'regional',
-        },
-      },
-      staticAssets: { directory: '/tmp/assets' },
-      routes: [{ pattern: '/*', target: 'default' }],
-    });
-    assert.ok(
-      result.success,
-      'http-server type should not require handler field',
-    );
-  });
-
   // ---- http-server entrypoint validation ----
 
   void it('rejects http-server type without handler or entrypoint', () => {
@@ -603,6 +565,31 @@ void describe('Deploy Manifest Schema', () => {
       issue,
       `Expected edge placement validation issue, got: ${JSON.stringify(result.error?.issues)}`,
     );
+  });
+
+  void it('rejects non-edge types with global placement', () => {
+    for (const type of ['handler', 'http-server'] as const) {
+      const result = deployManifestSchema.safeParse({
+        version: 1,
+        compute: {
+          default: {
+            type,
+            bundle: '/tmp/bundle',
+            handler: 'index.handler',
+            placement: 'global',
+          },
+        },
+        staticAssets: { directory: '/tmp/assets' },
+        routes: [{ pattern: '/*', target: 'default' }],
+      });
+      assert.ok(!result.success, `${type} type should reject global placement`);
+      assert.ok(
+        result.error?.issues.some((issue) =>
+          issue.message.includes('require placement to be "regional"'),
+        ),
+        `Expected non-edge placement validation issue, got: ${JSON.stringify(result.error?.issues)}`,
+      );
+    }
   });
 
   // ---- Duplicate route pattern validation ----

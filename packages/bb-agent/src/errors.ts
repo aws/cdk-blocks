@@ -1,7 +1,7 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { blocksError as coreBlocksError, brandBlocksError, isBlocksError, isWireSafeError } from '@aws-cdk-blocks/core';
+import { brandBlocksError, blocksError as coreBlocksError, isBlocksError, isWireSafeError } from '@aws-cdk-blocks/core';
 
 /**
  * Typed error constants for Agent BB. Use with `isBlocksError()` in catch blocks.
@@ -73,13 +73,15 @@ export function persistedTurnError(
 ): { error: string; errorName?: string } | undefined {
 	if (!row || row.role !== 'assistant') return undefined;
 	const meta = row.metadata;
-	if (typeof meta !== 'object' || meta === null || !('error' in meta) || typeof meta.error !== 'string') return undefined;
+	if (typeof meta !== 'object' || meta === null || !('error' in meta) || typeof meta.error !== 'string')
+		return undefined;
 	const errorName = 'errorName' in meta && typeof meta.errorName === 'string' ? meta.errorName : undefined;
 	return { error: meta.error, ...(errorName && { errorName }) };
 }
 
 /**
- * Whether the completed last row of a reconnect read can be the in-flight turn's answer.
+ * Whether the completed last row of a reconnect read can be the in-flight turn's answer. Part of
+ * the fallback for a row whose turn is not known (see `guessOutcome` in turn-identity.ts).
  *
  * With text streamed, the row must continue it. With nothing streamed, the read may predate the
  * in-flight turn's user row (written after `stream()` returns) and end at an earlier turn's
@@ -159,7 +161,8 @@ function collectErrorText(err: unknown): { names: string[]; messages: string[]; 
 		if ('message' in level && typeof level.message === 'string') messages.push(level.message);
 		if ('$metadata' in level && level.$metadata !== null && typeof level.$metadata === 'object') {
 			const metadata = level.$metadata;
-			if ('httpStatusCode' in metadata && typeof metadata.httpStatusCode === 'number') httpStatusCodes.push(metadata.httpStatusCode);
+			if ('httpStatusCode' in metadata && typeof metadata.httpStatusCode === 'number')
+				httpStatusCodes.push(metadata.httpStatusCode);
 		}
 	}
 	return { names, messages, httpStatusCodes };
@@ -207,7 +210,8 @@ export function classifyModelAccessError(err: unknown, modelId?: string): string
 	// refusals arrive as AccessDeniedException (HTTP 403). A 404 is only trusted with that wording, so a
 	// generic not-found error stays unclassified.
 	const accessRefusal = names.includes('AccessDeniedException') || httpStatusCodes.includes(403);
-	const useCaseNotFound = useCaseRefusal && (names.includes('ResourceNotFoundException') || httpStatusCodes.includes(404));
+	const useCaseNotFound =
+		useCaseRefusal && (names.includes('ResourceNotFoundException') || httpStatusCodes.includes(404));
 	if (!accessRefusal && !useCaseNotFound) return undefined;
 	const named = modelId ? `Bedrock model '${displayModelId(modelId)}'` : undefined;
 	const subject = named ?? 'The selected Bedrock model';
@@ -229,6 +233,19 @@ export function classifyModelAccessError(err: unknown, modelId?: string): string
 		return `Access to ${named ?? 'the selected Bedrock model'} was denied for this AWS account. For an Anthropic model, submit the one-time Anthropic first-time-use form from the model catalog in the Amazon Bedrock console (or call the PutUseCaseForModelAccess API); otherwise confirm the model is available to the account in this Region (GetFoundationModelAvailability reports its status), or choose a different model.`;
 	}
 	return undefined;
+}
+
+/**
+ * Whether Bedrock refused an invocation because the model no longer exists.
+ *
+ * The error name is not enough: Bedrock also answers `ResourceNotFoundException` when the Anthropic
+ * use case form is missing and when an account lost access to a legacy model. A `ValidationException`
+ * ("The provided model identifier is invalid") is not matched, because an account that may not use
+ * the model gets it too.
+ */
+export function isModelGoneError(err: unknown): boolean {
+	const { names, messages } = collectErrorText(err);
+	return names.includes('ResourceNotFoundException') && /reached the end of its life|could not resolve the foundation model/i.test(messages.join('\n'));
 }
 
 /**

@@ -52,6 +52,7 @@ export const isDeployedE2e = ENV === 'sandbox' || ENV === 'production';
  * e2e synth registers exactly these and a normal synth none of them.
  */
 export const TEST_SUPPORT_METHODS = [
+  'verifiedSignIn',
   'provisionUser',
   'authPurgeDeliveredCodes',
   'authCAdminCreateUser',
@@ -80,6 +81,8 @@ export const TEST_SUPPORT_METHODS = [
   'secretGetApiKeyVersion',
   'secretGetUnset',
   'secretGetGenerated',
+  'secretGetValidatedString',
+  'secretPutValidatedString',
   'secretWriteProbeOmitted',
   'secretWriteProbeFalse',
   'secretWriteProbeTrue',
@@ -149,7 +152,7 @@ export async function callRpc(method: string, params: unknown[]): Promise<{
 }
 
 /** An email + password `Auth` instance a suite can provision a user on. */
-export type ProvisionInstance = 'auth' | 'auth-same-origin' | 'auth-cross-domain';
+export type ProvisionInstance = 'auth' | 'auth-same-origin' | 'auth-cross-domain' | 'auth-host-prefix';
 
 /** Sign up and confirm with the code the mock hands to `codeDelivery` (local only). */
 async function signUpAndConfirm(api: typeof apiType, instance: ProvisionInstance, username: string, password: string) {

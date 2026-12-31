@@ -2,6 +2,8 @@
 
 Core primitives for building full-stack applications with AWS CDK Blocks.
 
+**AWS services:** Varies with the application. Hosting and the API use Amazon S3, Amazon CloudFront, Amazon API Gateway and AWS Lambda by default; each block you add provisions its own services.
+
 | Entry point | Documented here |
 |---|---|
 | `@aws-cdk-blocks/core` | `Scope`, `ApiNamespace`, `RawRoute`, `ApiError`, `isBlocksError`, `hasAuthError` |
@@ -259,8 +261,9 @@ Each target records its API URL in a file of its own, which only code that means
 When the URL is wrong or missing:
 
 - Over HTTP the config is at the dotted path `/.blocks-sandbox/config.json`. `/config.json` is not a route, locally or deployed, so a `404` there says nothing about your config.
-- `{"_placeholder":true}` is the expected body in the frontend build output (`dist/.blocks-sandbox/config.json`) and on the origin between synth and deploy: the deploy uploads the resolved config over it. A deployed origin that keeps serving it after a successful deploy is a bug: the config upload or the CloudFront invalidation did not land.
+- `{"_placeholder":true}` is the expected body in the frontend build output (`dist/.blocks-sandbox/config.json`) and on the origin between synth and deploy: the deploy uploads the resolved config over it. A deployed origin that keeps serving it after a successful deploy is a bug: the config upload did not land.
 - A missing config makes the client throw `Blocks API URL not configured` (or `... is not configured (source: ...)`).
+- When `/.blocks-sandbox/config.json` does not answer, a call asks for it a second time after 5 seconds and keeps the first request open. After 65 seconds without an answer it throws `Blocks API URL not loaded`; the next call asks again.
 - Under `apiFrontDoor: 'cloudfront'`, `config.production.json` holds the CloudFront domain + `/cdk-blocks/api`, not the `execute-api` URL.
 - `npm run docs troubleshooting` has the commands that print each target's config.
 
@@ -341,8 +344,13 @@ A deployed `BlocksStack` / `BlocksBackend` puts one shared API Gateway REST API 
 - **Every path reaches your backend.** Catch-all proxy resources forward every method and path to the backend Lambda, so adding a `RawRoute` creates no AWS resources. Each namespace also has its own path (`/cdk-blocks/api/{namespace}`), so a namespace given its own compute (`new ApiNamespace(scope, name, handler, { compute })`, see `@aws-cdk-blocks/bb-compute`) is routed there without changing the app's endpoint.
 - **Container computes.** The gateway reaches a namespace on a `container` compute through a VPC link and an internal Application Load Balancer that the compute provisions in the app's VPC. Namespaces without a compute, `RawRoute`s and the auth routes stay on the default compute. On the `cloudfront` tier, CloudFront reaches a container namespace straight from the distribution instead (see [API front door](#api-front-door)), so the gateway's throttling, access logs and limits don't apply to it.
 - **Throttling** is on by default from `defaults.throttling` (sandbox 200 requests/s with a 400 burst, production 1000/2000).
+- **TLS:** the gateway's `execute-api` endpoint accepts TLS 1.2 or later. It uses the enhanced security policy `SecurityPolicy_TLS12_2018_EDGE` on the default edge-optimized endpoint and `SecurityPolicy_TLS13_1_2_PQ_2025_09` (which prefers hybrid post-quantum key exchange) on the `REGIONAL` endpoint of the `cloudfront` tier, both with the `BASIC` endpoint access mode. On an existing stack the policy changes in place on the next deploy; API Gateway takes about 15 minutes to apply it and keeps serving requests meanwhile.
+- **Tracing:** when the app contains an enabled `Tracer` (`@aws-cdk-blocks/bb-tracer`), the stage has X-Ray tracing on, next to the computes' own tracing. Without one, the stage is not traced.
 - **Access logs** are opt-in via `defaults.accessLogging`. Each entry's `resourcePath` is the route template, so requests served by the catch-all resources (every namespace on the default compute, every `RawRoute`) log as their `{proxy+}` resource, not the path called.
-- **Limits:** the gateway times out a request after 29 seconds and caps payloads at 10 MB. Run longer work in an `AsyncJob`.
+- **Limits:** the gateway times out a request after 29 seconds and caps payloads at 10 MB. Run longer work in an `AsyncJob`. A namespace on a Lambda compute (the default) is capped lower, by Lambda's 6 MB invoke payload limit: the request body travels inside an event with the headers, so the largest body is somewhat under 6 MB (about 4.5 MB with a `binary` route, below). On AWS a larger body gets the gateway's own error, not a JSON-RPC response. The dev server holds such a namespace to the same limit and answers a larger call with a 413 `PayloadTooLarge`; a namespace on a container compute keeps a 10 MiB limit. Send large files to a `FileBucket` instead.
+- **Binary payloads** are opt-in: the REST API sets `binaryMediaTypes: ['*/*']` when the backend has at least one `RawRoute` with `binary: true`. The setting is API-wide:
+  - Every request body, JSON-RPC included, reaches the Lambda base64-encoded, which adds a third to its size, so the largest body drops from about 6 MB to about 4.5 MB.
+  - An integration you add to `gateway` yourself receives every request body as binary too. A Lambda proxy integration gets it base64-encoded with `isBase64Encoded: true` (decode `event.body` when that flag is set); a non-proxy integration whose mapping template expects text needs `contentHandling: ContentHandling.CONVERT_TO_TEXT` (from `aws-cdk-lib/aws-apigateway`).
 
 ### API WAF (`apiWaf`)
 
@@ -416,7 +424,7 @@ new ApiError(
 | Argument | Required | What it does |
 |---|---|---|
 | `message` | yes | Human-facing text. Crosses the wire, so don't put internals in it. |
-| `status` | yes | HTTP status code. Any number; nothing validates it against a known status. |
+| `status` | yes | HTTP status code, an integer from 200 to 599. A reserved JSON-RPC code (-32768 to -32000, such as `-32601`) is also kept. Any other value (`100`, `600`, `404.5`) is stored and sent as `500`. |
 | `options.name` | no | The structured error name `isBlocksError` / `hasAuthError` match on (e.g. `'ItemNotFoundException'`). Defaults to `'ApiError'`, which carries no meaning, so treat it as "unnamed". |
 | `options.cause` | no | Underlying error. **Stays server-side**, never serialized. |
 | `options.retriable` | no | `true` when the caller can retry the same action without restarting the flow (wrong MFA code, wrong password on re-prompt). Defaults to `false`. |
@@ -437,8 +445,8 @@ How `status` reaches the client over JSON-RPC: an uncaught error inside an RPC m
 
 The client rejects with an `ApiError`:
 
-- A JSON-RPC error with a positive code decodes to the same `status`, `name` and `retriable`.
-- Reserved JSON-RPC codes (`-32600`, `-32700`, …) decode to `status: 500`.
+- A JSON-RPC error with a code from 200 to 599 decodes to the same `status`, `name` and `retriable`.
+- Reserved JSON-RPC codes (`-32600`, `-32700`, …), and any other code, decode to `status: 500`.
 - A response that is not a JSON-RPC envelope, such as a gateway's own `429 {"message":"Too Many Requests"}` or an HTML error page: `status` is the HTTP status (`502` if that status was 2xx) and `message` is the body's `message` when present, else `HTTP <status>`.
 
 ### `isBlocksError(e, name)`
@@ -530,7 +538,7 @@ The handler returns nothing; you write the response through `ctx.response`:
 | On `ctx.response` | Notes |
 |---|---|
 | `status: number` | Assignable. Defaults to `200`. |
-| `headers: Headers` | Standard `Headers`. Set `Content-Type` yourself; a string body is sent as-is, an object is serialized as JSON. |
+| `headers: Headers` | Standard `Headers`. Set `Content-Type` yourself; the default is `application/json`. A string body is sent as-is, anything else as JSON. For raw bytes, see `binary` below. |
 | `send(body)` | Call once with the body. `send('')` for an empty body (redirects, `204`). |
 
 And what you read from `ctx.request`:
@@ -540,7 +548,7 @@ And what you read from `ctx.request`:
 | `params` | Path parameters, e.g. route `/users/{id}` + request `/users/42` → `{ id: '42' }`. Always `{}` for RPC methods. |
 | `url` | Absolute `URL` of the request. Use `url.searchParams` for the query string. `url.pathname` is the route path, the same under `npm run dev` and deployed: it never includes the API Gateway stage (`/prod`). Behind a front door such as `Hosting`, `url.origin` is the API Gateway host the backend received, not the browser's, so don't build public links from it. |
 | `headers` | Request `Headers`, including `cookie`. |
-| `json()` / `text()` / `body` | Body as parsed JSON, raw text, or a `ReadableStream`. |
+| `json()` / `text()` / `body` | Body as parsed JSON, UTF-8 text, or a `ReadableStream<Uint8Array>`. |
 | `signal` | `AbortSignal` that fires just before the platform's timeout response. Pass it to `fetch`/SDK calls. `undefined` in local dev. |
 
 Reading a path parameter and a query parameter:
@@ -556,6 +564,28 @@ new RawRoute(scope, 'user', {
 });
 // GET /users/42?q=hello → {"id":"42","q":"hello"}
 ```
+
+To receive or send bytes that aren't UTF-8 text (uploads, images, protobuf), set `binary: true`. `ctx.request.body` then yields the exact bytes the client sent, locally and on AWS, and a `Buffer`, `Uint8Array` or `ArrayBuffer` given to `send()` reaches the client as-is, as `application/octet-stream` unless you set a `Content-Type`:
+
+```typescript
+import { createHash } from 'node:crypto';
+
+new RawRoute(scope, 'upload', {
+  method: 'PUT',
+  path: '/upload',
+  binary: true,
+  handler: async (ctx) => {
+    const bytes = new Uint8Array(await new Response(ctx.request.body).arrayBuffer());
+    ctx.response.headers.set('Content-Type', 'application/octet-stream');
+    // Send back the SHA-256 digest of the upload as 32 raw bytes.
+    ctx.response.send(createHash('sha256').update(bytes).digest());
+  },
+});
+```
+
+Without `binary: true`, API Gateway converts such a request body to text before your handler runs, and a byte body is sent as JSON. The dev server doesn't convert request bodies, so a missing `binary: true` on an upload route shows only on AWS.
+
+One binary route changes the whole API: see "Binary payloads" under [Shared API gateway](#shared-api-gateway). A request body or a byte response is then limited to about 4.5 MB. Move larger files directly to and from S3 with `FileBucket`'s presigned `putUrl()`/`getUrl()`.
 
 Path syntax: exact (`/health`), named parameter capturing one segment (`/users/{id}`), or a trailing wildcard capturing the rest (`/files/*`, available as `params['*']`). One wildcard per route, last segment only. A route can't be registered at the root, and the root path (`/`) matches no route, not even `/*`: it answers `404`. Named parameters are URL-decoded; wildcard captures are not, so validate them before touching a filesystem or an S3 key.
 
@@ -609,7 +639,7 @@ new Hosting(stack, 'Web', {
 });
 ```
 
-The `framework` option selects the frontend type: `'nextjs' | 'nitro' | 'nuxt' | 'astro' | 'sveltekit' | 'spa' | 'static'` (`nuxt` is an alias of `nitro`). When omitted, it is detected from your app's own `package.json` (its `dependencies`, `devDependencies` and `peerDependencies`, not `node_modules`), and the first match wins: a `next` dependency → `nextjs`; then `nuxt`, `nitropack`, `@solidjs/start`, `@analogjs/platform-server` or `@tanstack/start` → `nitro`; then `astro` → `astro`; then `@sveltejs/kit` → `sveltekit`; otherwise (including when there is no `package.json`) `spa`. `static` is never detected, so set it explicitly. Set `framework: 'spa'` to override the detection, for example when a stray `next` dependency would trigger a Next.js/OpenNext build.
+The `framework` option selects the frontend type: `'nextjs' | 'nitro' | 'nuxt' | 'astro' | 'sveltekit' | 'spa' | 'static'` (`nuxt` is an alias of `nitro`). When omitted, it is detected from your app's own `package.json` (its `dependencies`, `devDependencies` and `peerDependencies`, not `node_modules`), and the first match wins: a `next` dependency → `nextjs`; then `nuxt`, `nitropack`, `@solidjs/start`, `@analogjs/platform-server` or `@tanstack/start` → `nitro`; then `astro` → `astro`; then `@sveltejs/kit` → `sveltekit`; then `nitro` (Nitro 3) → `nitro`; otherwise (including when there is no `package.json`) `spa`. An app whose only sign of Nitro is the `nitro` package is `spa`, a static site, when it sets `buildOutputDir` or `customAdapter`, or when there is a `dist/index.html` after `buildCommand` has run, even if there is an `.output` too, as long as `buildCommand` is set. That last case gets a synth warning, `@aws-cdk-blocks/core:NitroAppDeployedAsStaticSite`, because `dist/` can be left over from an older build: set `framework: 'nitro'` to deploy the server, or `framework: 'spa'` to keep the static site. With no `buildCommand`, synth fails with `AmbiguousBuildOutputError` when both `.output/server` and `dist/index.html` are there, and asks for one of the two. A TanStack Start app is detected by its `nitro` dependency: without the Nitro plugin (`nitro()` from `nitro/vite`) it has no server that `Hosting` can deploy, and is `spa`, which fits only its SPA mode: set `spa.prerender.outputPath: '/index'` in `tanstackStart()` and `buildOutputDir` to the directory with its `index.html` (`dist/client` without the Nitro plugin). To deploy the server of a Nitro or TanStack Start app, leave out `buildCommand` and `buildOutputDir`. `static` is never detected, so set it explicitly. Set `framework: 'spa'` to override the detection, for example when a stray `next` dependency would trigger a Next.js/OpenNext build.
 
 `buildCommand` runs during synth, with `BLOCKS_API_URL` set to the backend the frontend talks to, and then the framework adapter runs its own build (OpenNext, Nitro, Astro, SvelteKit). Before `buildCommand` runs, `Hosting` refuses a framework version its adapter doesn't support, so a deploy doesn't wait for a build that is then rejected: SvelteKit 3 fails with `UnsupportedSvelteKitVersionError` (Hosting supports SvelteKit 2; see the `@aws-cdk-blocks/hosting` README).
 
@@ -650,6 +680,21 @@ List only files whose name changes when their content does: a browser keeps an `
 - `npm run sandbox:destroy` empties every bucket of the sandbox's stacks, as before: a sandbox is disposable.
 
 **Stacks in a second Region and CDK bootstrap.** `npm run deploy` synthesizes the app, then checks that CDK is bootstrapped in every Region its stacks deploy to, before it deploys anything. An app outside `us-east-1` with `Hosting` on CloudFront and a resolved `env` deploys the monitoring stack to `us-east-1`, so that Region needs a bootstrap too; the deploy stops with the `npx cdk bootstrap aws://<account>/us-east-1` command when it has none.
+
+**A first deploy that fails.** With production defaults, the resources that hold data have the removal policy `RETAIN` and deletion protection, so that a destroy keeps the data. CloudFormation applies the policy to a rollback as well. When the first `npm run deploy` of an app fails after it started to create such a resource, the rollback does not delete the resource (`DELETE_SKIPPED`), and the resource stays in the account. The next deploy creates the stack again, and fails on each of those resources whose name the app fixes, such as the Aurora cluster of a `Database`, a DynamoDB table or a `FileBucket` bucket:
+
+```text
+Resource of type 'AWS::RDS::DBCluster' with identifier '<stack>-<scope>-<id>' already exists.
+```
+
+After a first deploy that fails and rolls back, `npm run deploy` therefore names the resources that stop the next deploy:
+
+- The resources that this deploy started to create and the rollback did not delete.
+- The resources that the deploy could not create because the name is taken. CloudFormation reports the name, not what the resource belongs to: it can be left from an earlier deploy that failed, kept with its data when a production stack was destroyed, or part of something else.
+
+For each one it prints an AWS CLI command that shows the resource (for example when it was created, or the stack that its `aws:cloudformation:*` tags name), so that you can tell which case it is. It prints no command that changes or deletes a resource, and it deletes nothing. Before you delete one yourself, make sure that nothing needs what it holds: a `Database` runs its migrations during the deploy, and a resource of a destroyed stack holds that stack's data. Back it up first if in doubt, and turn off its deletion protection.
+
+The list comes from the stack's CloudFormation events, which the deploy reads with its own credentials, in the account they were verified for. When it can't read them (for example, credentials that may only assume the CDK roles), the deploy fails as before, without the list. A failed update of a deployed stack prints no list.
 
 **Where the deploy synthesizes.** Each `npm run deploy` synthesizes into a directory of its own, `.cdk-blocks-sandbox/deploy-<random>/`, checks that assembly and deploys it, so a second deploy of the same checkout can't put another assembly in its place. When the deploy ends, successfully or not, it copies the assembly into the CDK output directory (`cdk.out`, or `output` in `cdk.json`) and removes its own directory. The copy replaces the files of the same name and leaves every other file there, as a `cdk synth` into that directory does. It holds the CDK CLI's lock on that directory (`synth.lock`) while it copies, and is skipped with a warning while another process writes there or a CDK command reads the assembly there. So `cdk.out/<stack>.blocks-iam.json` is the report of the last deploy that copied, although the `IAM report` line printed during the synth names the temporary directory.
 
@@ -846,7 +891,7 @@ With the sandbox preset, the localhost pattern from `defaults.allowedOrigins` is
 
 ### Local development (`npm run dev`)
 
-The dev server automatically allows `localhost` / `127.0.0.1` origins. No configuration needed.
+The dev server automatically allows `localhost` / `127.0.0.1` origins. No configuration needed. Like the deployed API, it sends no `Access-Control-Allow-*` headers on a request without an `Origin` header (a same-origin `GET`, `curl`, a server-side call), only `Vary: Origin`; a preflight always lists the allowed methods and headers.
 
 ### Sandbox deployments
 

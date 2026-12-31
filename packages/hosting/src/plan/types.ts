@@ -32,6 +32,8 @@ export type RedirectRule = {
   source: string;
   destination: string;
   statusCode: 301 | 302 | 307 | 308;
+  /** Send the destination without the query string of the request. Set by the plan for a destination on another site. */
+  dropQuery?: boolean;
 };
 
 /** A per-pattern response-header rule (basePath-resolved). */
@@ -76,6 +78,8 @@ export type PlanPolicies = {
   wwwRedirect?: 'toApex' | 'toWww' | 'none';
   /** Whether cookie-based skew protection is enabled. */
   skewEnabled: boolean;
+  /** Whether the skew build pin is named `__Host-dpl` (`skewProtection.hostPrefix`). */
+  skewHostPrefix?: boolean;
 };
 
 /** Release/atomicity info for the deploy. */

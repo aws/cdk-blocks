@@ -2,7 +2,7 @@
 
 ## Quick Reference
 
-- **Backend:** `cdk-blocks/index.ts` — APIs, auth, data models
+- **Backend:** `cdk-blocks/`, entry `index.ts` — APIs, auth, data models
 - **Frontend:** `src/` — imports backend APIs via `import { api } from 'cdk-blocks'`
 - **Imports:** backend code imports `Scope`, `ApiNamespace`, `ApiError`, `isBlocksError` and every Building Block class from `aws-cdk-blocks`, along with the block's errors constant where it has one there (e.g. `KVStore`, `KVStoreErrors`; `Realtime`, `Compute` and `Tracer` come without one); browser code and tests import client helpers from `aws-cdk-blocks/client`.
 - **Tests:** Run `test/e2e.test.ts` with `npm run test:e2e`. When the API changes, update the tests to exercise the new behavior; keep the `test/` directory and the `test:e2e` script.
@@ -26,11 +26,60 @@ These are the load-bearing facts about how a CDK Blocks app fits together. Knowi
   At runtime that import resolves to an auto-generated **client proxy** (`cdk-blocks/client.js`), not the server module — the types come from your backend, the transport is injected. **The JSON-RPC transport is invisible: never build request payloads by hand or `fetch()` the API directly** (only for one-off connectivity troubleshooting — see **Calling the API directly** below). Just import the namespace and call the method.
 - **Pitfall:** do not `import ... from '../cdk-blocks/index.ts'` in a script/test to call the API — that gives you the *server* definition object, which behaves differently from the client. Import from `'cdk-blocks'` (the package name) so you get the client, exactly as `src/` does.
 
+### What runs when
+
+`cdk-blocks/index.ts` is imported in three places, and its top-level statements run in each of them:
+
+- **CDK synth** (`npm run deploy`, `npm run sandbox`): `BlocksStack.create()` in `cdk-blocks/index.cdk.ts` imports it through `backendCDKPath`. Blocks are CDK constructs here; they declare infrastructure, and their data methods throw.
+- **Lambda, once per cold start**: `createLambdaHandler(() => import('./index.js'))` in `cdk-blocks/index.handler.ts` imports it after loading the app's config. Blocks are AWS SDK clients here.
+- **The local dev server** (`npm run dev`): imports it each time it starts or reloads. Blocks are local mocks here.
+
+So module scope is for declarations only: the `Scope`, the blocks and the API namespaces. Put data calls and I/O inside API methods, where they run per request, or start them lazily on first use. A `process.env` value read at module scope comes from the deploying shell at synth and from the function's configuration on Lambda, so the two can differ.
+
+```ts
+// ❌ Module scope: runs at synth, on every cold start and in the dev server.
+const settings = new KVStore(scope, 'settings');
+const theme = await settings.get('theme');   // synth fails: "KVStore.get() cannot be called during CDK synth"
+const banner = await fetch('https://example.com/banner.txt').then((res) => res.text()); // I/O before any request
+```
+
+```ts
+// ✅ Declare at module scope; do the work per request, or lazily on first use.
+const settings = new KVStore(scope, 'settings');
+let banner: Promise<string> | undefined;
+function getBanner(): Promise<string> {
+  banner ??= fetch('https://example.com/banner.txt')
+    .then((res) => res.text())
+    .catch((error: unknown) => {
+      banner = undefined;                       // let the next request retry
+      throw error;
+    });
+  return banner;                                // reused while the Lambda stays warm
+}
+export const api = new ApiNamespace(scope, 'api', (context) => ({
+  async getHome() {
+    return { theme: await settings.get('theme'), banner: await getBanner() };
+  },
+}));
+```
+
 ### Methods are namespaced
 
 A call is always `namespace.method(...)` — e.g. `api.createTodo(title)`, `api.listTodos()`. The namespace is the **exported variable name** in `cdk-blocks/index.ts` (`export const api = …` → `api`; `export const authApi = auth.createApi()` → `authApi`), not the 2nd `ApiNamespace` argument. A bare method name with no namespace will not resolve. (Auth is the same shape but pre-built: `authApi` exposes `getAuthState`/`setAuthState` — sign-up is `authApi.setAuthState({ action: 'signUp', … })`, not a bare `signUp`. In browser code, send it as `submitAuthAction(authApi, { action: 'signUp', … })` instead, so the rest of the page sees the result; see **Auth on the frontend**.)
 
 When a request names a call such as `orders.create(...)`, export `const orders = new ApiNamespace(scope, 'orders', …)` and define `create` there. Adding `create` to `api`, or exporting `ordersApi`, does not provide `orders.create`. Update frontend callers and tests to the requested name; keep existing methods unless the request replaces them.
+
+### The backend is a set of modules; `index.ts` is its entry
+
+`cdk-blocks/index.ts` is the file the dev server, the deployed backend and `cdk synth` load. Other files under `cdk-blocks/` are ordinary TypeScript it imports, in any layout, with no config change.
+
+- **Its exports are the API.** A namespace defined in another file is served once the entry exports it (`export { orders } from './orders.js'`). An exported plain object or function is served too, so keep helpers out of the entry's exports and avoid `export *` there.
+- **Other modules cannot take the `Scope` or a shared block (`auth`) from `index.ts`**: that is an import cycle. Pass them in (`export const orders = createOrdersApi(scope)`), or define them in a module that both import.
+- **Its imports decide which blocks exist.** A block is created when its `new KVStore(scope, …)` line runs; a file nothing imports creates no blocks, locally or on AWS.
+- **Its exported types are what the frontend sees.** `import type { Order } from 'cdk-blocks'` resolves against `index.ts`, so re-export shared types there (`export type { Order } from './orders.js'`). Only the API namespaces exist at runtime in the browser.
+- **Moving a block to another file changes nothing deployed.** Its resources are named from the scope ids and its own id, not the file. Changing its id, or putting it under a new nested `Scope`, creates new, empty resources.
+
+One file suits a small backend. When it holds unrelated things, the seams are: a namespace with the stores only it uses; shared blocks; code that touches no block (third-party clients, prompts, parsing); CDK-only code imported by `index.cdk.ts`.
 
 ### Errors that reach the client
 
@@ -128,6 +177,8 @@ const res = await api.ping('world');   // { message: 'hi world' }
 
 For data that changes while the page is open (dashboards, counters, feeds), prefer **push over poll**: the `Realtime` block delivers updates to the browser as they happen. A backend method returns a channel handle (`await rt.getChannel(namespace, channel)`), the frontend calls `subscribe(handler)` on it, and the backend calls `rt.publish(...)` when the data changes. See `npm run docs Realtime` for the full API.
 
+Realtime delivery is best-effort: a message can be missed (a dropped connection, a failed delivery to one subscriber), and a failed delivery to one connection does not throw. So **save the data first, publish second, and treat the message as a hint to refresh**, not as the record. Put an id and a version in each message so a repeat or an older one is harmless, and re-read the saved data in `subscribe({ onReconnect })`. If a failed publish must be retried, submit the publish from an `AsyncJob` after the write commits. `npm run docs Realtime` has the recipe.
+
 If you poll instead, every open tab calls the backend on a timer: each call is a Lambda invocation and an API Gateway request, so a careless poller wastes money and can hit the stage's rate limit. A safe poller:
 
 1. **Never overlaps calls.** Schedule the next call after the previous one settles: chain `setTimeout`, never a fixed `setInterval`.
@@ -200,7 +251,7 @@ Call `const stop = pollDashboard(render)` when the view mounts, and `stop()` whe
 
 ## Workflow
 
-1. Make changes to backend (`cdk-blocks/index.ts`) or frontend (`src/`)
+1. Make changes to backend (`cdk-blocks/`) or frontend (`src/`)
 2. Test with `npm run test:e2e`. Add tests to `test/e2e.test.ts` that call the API the way its existing tests do, and keep its `test.before`/`test.after`: they start a dev server only when nothing answers on the dev port (`package.json` `"blocks.dev.port"`, see step 3), wait until it is ready, and stop only a server they started. For API-only work this replaces a manual dev server plus curl probes. When a test run started its own server, it has stopped it by the time it exits, so there is nothing to stop or check afterwards. Run the local tests before `npm run deploy`; the scaffolded suite uses mocks without AWS credentials when `TEST_URL` is unset. If you added tests that require external access and cannot run them, tell the user what was not verified before deploying. After a frontend change, also check the page in a browser.
 3. For faster iteration, keep one dev server running and rerun tests against it:
    - Start `npm run dev` as a background process — use your harness's background-process feature if it has one, otherwise `npm run dev > dev.log 2>&1 &`. Keep the redirect: without it the background dev server still writes to your shell's output, and it stops at its next log line once that shell or pipe closes. Read `dev.log` for its output.
@@ -244,6 +295,10 @@ curl -X POST http://localhost:3000/cdk-blocks/api \
 
 If `npm run sandbox` or `npm run deploy` stops with `AWS credentials could not be verified`, the message names the profile, the deployment Region and the command that fixes it, such as `aws login --profile <name>` or `aws sso login --profile <name>`. Signing in opens a browser and needs the user: ask the user before you run the command, then re-run the npm script. If the message first lists `aws configure set region <region> --profile <name>`, that command changes the user's AWS config: include it when you ask, and run it before the sign-in.
 
+When no credentials are configured, the message can also list `aws signup --profile <name>` after `New to AWS?`; with no Region set either, the same line is in the `Skipping the AWS credential pre-check` warning, and the command then continues and fails later. `aws signup` creates a new AWS account for the user in the browser, saves credentials to the profile, and sets the profile Region to the Region of the new project. Never choose it for the user: ask whether they have an AWS account. If they have one, do not sign up: sign in with the command the message prints, or, when it prints none, with `aws login --profile <name>` for the same profile. If they want a new one and agree, run `aws signup --profile <name>` with a timeout of at least 15 minutes or in the background, because it waits while the user signs up.
+
+After `aws signup` ends, check before you deploy. Run `aws sts get-caller-identity --profile <name>`. If it fails, the sign-up finished without giving the AWS CLI credentials: ask the user, then run `aws login --profile <name>` with the same profile, and have them choose the new project in the browser. Then run `aws configure get region --profile <name>` and ask the user to confirm that it is the Region of their project, listed at `https://settings.aws.com/projects`; after `aws login` it can be empty or another Region. If it is not the project's Region, set it with `aws configure set region <region> --profile <name>`, which changes the user's AWS config, and run `aws login --profile <name>` again. Then re-run the npm script and check that `Deployment target:` names that profile and Region.
+
 If either command stops with `CDK is not bootstrapped in Region <region> of account <account-id>`, copy the bootstrap command it prints, including `--profile` if present. This specific preflight error always includes the command. For other CDK errors, inspect the output rather than guessing a bootstrap command. Bootstrapping creates IAM roles and other resources in the user's account: ask the user before running it. Run it once per account and Region from the project directory, then re-run the npm script.
 
 Before deploying, both commands print `Deployment target: <credentials>, Region <region>`, where the credentials are for example `AWS profile <name>` or `access keys in AWS_ACCESS_KEY_ID`, then the account name and plan. When the credentials are the AWS-managed role of the new AWS sign-up experience, a link to `https://settings.aws.com/billing` follows; other accounts get no link. The deploy does not pause: if the credentials or Region are not the ones the user expects, stop the command (Ctrl-C) and ask. `Account name: not available` or `Account plan: not available` is not an error: the deploy continues. Never change a spend limit yourself. When the output has the billing link, give it to the user, and ask them to verify in AWS Settings that the project they manage matches the CLI deployment target. If the user signs in with `aws login`, the profile Region must be set to the project's Region before sign-in (`aws configure set region <region> --profile <name>`); after changing it, they run `aws login` again.
@@ -255,6 +310,8 @@ In text mode, look for `BLOCKS_DEPLOYED url=<frontend> api=<backend>` in `deploy
 If you will immediately self-test the frontend, add `npm run deploy -- --wait-live`: it holds the `BLOCKS_DEPLOYED` line until the new build is actually being served through CloudFront, so a request issued right after the signal returns the new asset rather than a stale cached bundle. Without it, the signal fires as soon as the deploy process exits, which can be a few seconds before the edge finishes serving the new build. Tune the budget with `--wait-live-timeout=<seconds>` (default 180); if it can't confirm within the budget it says so and exits non-zero instead of printing the signal.
 
 **Stack naming.** The deploy scripts name stacks from `stackId` in `.cdk-blocks/config.json` (generated at scaffold time, e.g. `my-app-a3x9kf`): production is `<stackId>-prod`, sandbox is `<stackId>-<username>-<random>`. Use these names when inspecting stacks (e.g. `aws cloudformation describe-stacks --stack-name <stackId>-prod`). To rename, edit `stackId`; for computed names, edit `cdk-blocks/index.cdk.ts`. A stack name must not start with `aws` in any letter case: the deploy stops at synth with an error that names the fix.
+
+**Compliance checks.** To run cdk-nag or another CDK check on every synth, register it on the app at the end of `cdk-blocks/index.cdk.ts`, after `BlocksStack.create` and `Hosting`. It covers the resources CDK Blocks adds during synthesis too. Before acknowledging a finding about missing authorization, check every API method: those of a plain `ApiNamespace` are public by default. See [Running cdk-nag and other compliance checks](https://github.com/aws/cdk-blocks/blob/main/docs/guides/compliance-checks.md).
 
 ## CDK Blocks CLI
 

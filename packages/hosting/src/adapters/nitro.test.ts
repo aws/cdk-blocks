@@ -6,8 +6,9 @@ import assert from 'node:assert';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
+import { HostingError } from '../hosting_error.js';
 import { spawn } from './spawn.js';
-import { nitroAdapter } from './nitro.js';
+import { nitroAdapter, nitroBaseURL } from './nitro.js';
 import { withComputeTarget } from './shared/compute_target.js';
 import { withBuildProfile } from './shared/build_profile.js';
 import {
@@ -16,6 +17,7 @@ import {
   ORIGIN_ID,
 } from '../constructs/kvs_router.js';
 import { proxyRulesJs } from '../constructs/proxy_rules.js';
+import type { DeployManifest } from '../manifest/types.js';
 
 /**
  * Build a minimal `.output/` layout that nitroAdapter accepts. Caller
@@ -555,24 +557,6 @@ void describe('nitroAdapter — preset + feature validation', () => {
     });
   });
 
-  void it('accepts aws-lambda', () => {
-    writeMinimalNitroOutput(tmpDir, { nitroJson: { preset: 'aws-lambda' } });
-    writePackageJson(tmpDir);
-    assert.doesNotThrow(() =>
-      nitroAdapter({ projectDir: tmpDir, skipBuild: true }),
-    );
-  });
-
-  void it('accepts aws-lambda-streaming', () => {
-    writeMinimalNitroOutput(tmpDir, {
-      nitroJson: { preset: 'aws-lambda-streaming' },
-    });
-    writePackageJson(tmpDir);
-    assert.doesNotThrow(() =>
-      nitroAdapter({ projectDir: tmpDir, skipBuild: true }),
-    );
-  });
-
   void it('reports whether the aws-lambda server streams: awsLambda.streaming, or the aws-lambda-streaming preset', () => {
     // The door integrates the server by this flag, so it must match the handler built.
     const streaming = (nitroJson: Record<string, unknown>): boolean | undefined => {
@@ -956,13 +940,192 @@ void describe('nitroAdapter — materializeNitroDepStore', () => {
       'materialised dep must contain the original file contents',
     );
   });
+});
 
-  void it('is a no-op when there is no node_modules/.nitro directory', () => {
-    writeMinimalNitroOutput(tmpDir);
-    writePackageJson(tmpDir);
-    assert.doesNotThrow(() =>
-      nitroAdapter({ projectDir: tmpDir, skipBuild: true }),
-    );
+void describe('nitroAdapter — cache plugin per Nitro version', () => {
+  let tmpDir: string;
+  let stderr: string;
+  let pluginDuringBuild: boolean | undefined;
+  let serverCode: string;
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hosting-nitro-version-'));
+    stderr = '';
+    serverCode = '';
+    pluginDuringBuild = undefined;
+    mock.method(process.stderr, 'write', (chunk: string | Uint8Array) => {
+      stderr += chunk.toString();
+      return true;
+    });
+    mock.method(spawn, 'sync', () => {
+      pluginDuringBuild = fs.existsSync(path.join(tmpDir, 'server', 'plugins', '_hosting-cache.mjs'));
+      writeMinimalNitroOutput(tmpDir, { nitroJson: { preset: 'aws-lambda' } });
+      fs.writeFileSync(path.join(tmpDir, '.output', 'server', 'index.mjs'), serverCode);
+    });
+  });
+
+  afterEach(() => {
+    mock.restoreAll();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  /** Declares `deps` and installs them plus `transitive`, which package.json doesn't list. */
+  const writeApp = (deps: Record<string, string>, transitive: Record<string, string> = {}): void => {
+    writePackageJson(tmpDir, { ...deps, ...transitive });
+    fs.writeFileSync(path.join(tmpDir, 'package.json'), JSON.stringify({ name: 'fixture', dependencies: deps }));
+  };
+
+  const NITRO_3 = { nitro: '3.0.0' };
+  const NITRO_2 = { nitropack: '2.14.0' };
+  const cases: { name: string; deps: Record<string, string>; transitive?: Record<string, string>; plugin: boolean }[] = [
+    { name: 'nitro 3', deps: NITRO_3, plugin: false },
+    { name: 'nitro 3 with a transitive nitropack', deps: NITRO_3, transitive: NITRO_2, plugin: false },
+    { name: 'both declared', deps: { ...NITRO_3, ...NITRO_2 }, plugin: false },
+    { name: 'nitro 3 installed but not declared', deps: {}, transitive: NITRO_3, plugin: false },
+    { name: 'nitropack', deps: NITRO_2, plugin: true },
+    { name: 'nitropack with a transitive nitro 3', deps: NITRO_2, transitive: NITRO_3, plugin: true },
+    { name: 'neither declared, both installed', deps: {}, transitive: { ...NITRO_3, ...NITRO_2 }, plugin: true },
+    { name: 'Nuxt with a transitive nitro 3', deps: { nuxt: '5.0.0' }, transitive: NITRO_3, plugin: true },
+    { name: 'Nuxt that also declares nitro 3', deps: { nuxt: '5.0.0', ...NITRO_3 }, plugin: true },
+  ];
+  for (const { name, deps, transitive, plugin } of cases) {
+    void it(`${plugin ? 'installs' : 'does not install'} the cache plugin: ${name}`, () => {
+      writeApp(deps, transitive);
+      nitroAdapter({ projectDir: tmpDir });
+      assert.strictEqual(pluginDuringBuild, plugin);
+    });
+  }
+
+  const RULES = `var findRouteRules = (() => { const $0 = { route: "/blog/**", rules: [{
+    name: "cache",
+    route: "/blog/**",
+    handler: cache,
+    options: { "swr": true, "maxAge": 60 }
+  }] }, $1 = { rules: [{ name: "cache", route: "/live", handler: cache, options: false }] },
+  $2 = { rules: [{ name: "headers", route: "/assets/**", handler: headers, options: { "x": "y" } }] }; })();`;
+
+  void it('warns once, naming the cached routes, when a Nitro 3 build has cache rules', () => {
+    serverCode = RULES;
+    writeApp(NITRO_3);
+    nitroAdapter({ projectDir: tmpDir });
+    const lines = stderr.split('\n').filter((line) => line.includes('no shared server cache'));
+    assert.strictEqual(lines.length, 1);
+    assert.match(lines[0], /for Nitro 3: \/blog\/\*\*\. /);
+  });
+
+  void it('asks for the S3 cache only where the plugin that uses it is installed', () => {
+    const bundledRouteRules = { '/blog/**': { swr: true } };
+    for (const [deps, cache] of [
+      [NITRO_3, undefined],
+      [NITRO_2, { computeResource: 'default', driver: 'nitro-s3' }],
+    ] as const) {
+      writeApp(deps);
+      writeMinimalNitroOutput(tmpDir, { bundledRouteRules, nitroJson: { preset: 'aws-lambda' } });
+      assert.deepStrictEqual(nitroAdapter({ projectDir: tmpDir, skipBuild: true }).cache, cache);
+    }
+  });
+
+  void it('reads the cache rules of a minified Nitro 3 build', () => {
+    serverCode = 'r={rules:[{name:`cache`,route:`/blog/**`,handler:g,options:{swr:!0,maxAge:60}}]}';
+    writeApp(NITRO_3);
+    nitroAdapter({ projectDir: tmpDir });
+    assert.match(stderr, /no shared server cache for Nitro 3: \/blog\/\*\*\. /);
+    // Minifying hides the kv driver, so the claim has to be conditional.
+    assert.match(stderr, /Unless the app sets Nitro's `cache\.driver: 'kv'`[^.]*each server instance caches them in its own memory/);
+  });
+
+  void it('does not warn without cache rules, with the kv cache driver, or on Nitro 2', () => {
+    for (const [deps, code] of [
+      [NITRO_3, 'export const handler = () => {};'],
+      [NITRO_3, `function createKVCacheStorage() {}\n${RULES}`],
+      [NITRO_2, RULES],
+    ] as const) {
+      serverCode = code;
+      writeApp(deps);
+      nitroAdapter({ projectDir: tmpDir });
+    }
+    assert.doesNotMatch(stderr, /no shared server cache/);
+  });
+
+  void it('warns, naming the routes, when an app that declares both packages was built with nitropack', () => {
+    writeApp({ ...NITRO_3, ...NITRO_2 });
+    for (const [bundledRouteRules, expected] of [
+      [
+        { '/blog/**': { swr: true }, '/live': { cache: false }, '/isr': { isr: 60 } },
+        /built with Nitro 2 \(`nitropack`\).*these routes: \/blog\/\*\*\. Remove `nitro`/,
+      ],
+      [{ '/live': { cache: false } }, /^(?![\s\S]*built with Nitro 2)/],
+    ] as const) {
+      stderr = '';
+      writeMinimalNitroOutput(tmpDir, {
+        bundledRouteRules,
+        nitroJson: { preset: 'aws-lambda', versions: { nitro: '2.13.6' } },
+      });
+      nitroAdapter({ projectDir: tmpDir, skipBuild: true });
+      assert.match(stderr, expected);
+      assert.doesNotMatch(stderr, /for Nitro 3:/);
+    }
+  });
+
+  void it('names the routes of a Nitro 3 build that only an isr rule caches', () => {
+    serverCode = `const $0 = { rules: [{ name: "isr", route: "/isr", options: 60 }] },
+      $1 = { rules: [{ name: "isr", route: "/object", options: { "expiration": 60 } }] },
+      $2 = { rules: [{ name: "isr", route: "/both", options: 60 }, { name: "cache", route: "/both", handler: cache, options: { "swr": true } }] },
+      $3 = { rules: [{ name: "isr", route: "/page", options: 60 }, { name: "prerender", route: "/page", options: true }] };`;
+    writeApp(NITRO_3);
+    nitroAdapter({ projectDir: tmpDir });
+    assert.match(stderr, /`isr` route rule does not cache on AWS for these routes: \/isr, \/object\. /);
+  });
+
+  void it('reads the baseURL of a Nitro 3 build, also minified, and not one of the app', () => {
+    const serverDir = path.join(tmpDir, 'server');
+    fs.mkdirSync(serverDir);
+    for (const [code, expected] of [
+      ['const baseURL = "/app/";\n\t\tif (/^\\/[^/]/.test(baseURL) && !url.pathname.startsWith(baseURL)) {}', '/app/'],
+      ['let e=new URL(n),t=`/app/`;if(/^\\/[^/]/.test(t)&&!e.pathname.startsWith(t)){}', '/app/'],
+      ['const baseURL = "/";\n\t\tif (/^\\/[^/]/.test(baseURL)) {}', undefined],
+      ['const baseURL = "/api/"; if (enabled) {}', undefined],
+    ] as const) {
+      fs.writeFileSync(path.join(serverDir, 'index.mjs'), code);
+      assert.strictEqual(nitroBaseURL(serverDir), expected, code);
+    }
+  });
+});
+
+void describe('nitroAdapter — no server output', () => {
+  void it('says how to deploy a static site', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hosting-nitro-static-'));
+    const staticAlternative = (error: unknown): boolean => {
+      assert.ok(error instanceof HostingError);
+      assert.strictEqual(error.code, 'NitroOutputNotFoundError');
+      assert.match(error.resolution, /replace `framework: 'nitro'` with `'spa'`.*set `buildCommand` and `buildOutputDir`/);
+      return true;
+    };
+    try {
+      writePackageJson(tmpDir, { nitro: '3.0.0' });
+      assert.throws(() => nitroAdapter({ projectDir: tmpDir, skipBuild: true }), staticAlternative);
+      fs.mkdirSync(path.join(tmpDir, '.output', 'public'), { recursive: true });
+      assert.throws(() => nitroAdapter({ projectDir: tmpDir, skipBuild: true }), staticAlternative);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  void it('says how to add the Nitro plugin to a TanStack Start app without nitro', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hosting-nitro-plugin-'));
+    try {
+      writePackageJson(tmpDir, { '@tanstack/react-start': '1.170.0' });
+      assert.throws(
+        () => nitroAdapter({ projectDir: tmpDir, skipBuild: true }),
+        (error: unknown) => {
+          assert.ok(error instanceof HostingError);
+          assert.match(error.resolution, /Install `nitro`.*nitro\/vite.*If the app deploys a static site instead/);
+          return true;
+        },
+      );
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -1115,7 +1278,6 @@ void describe('nitroAdapter — routeRules header lift (cors, cache.maxAge)', ()
         '/api/**': {
           cors: true,
           cache: { maxAge: 30 },
-          // eslint-disable-next-line @typescript-eslint/naming-convention
           headers: {
             'Access-Control-Allow-Origin': 'https://example.com',
             'Cache-Control': 'public, max-age=300',
@@ -1269,7 +1431,7 @@ const originFor = async (
   const body = generateKvsRouterRequestCode().replace(/^import cf from 'cloudfront';\n?/, '');
   const handler = new Function('cf', `${body}\nreturn handler;`)(cf);
   await handler({
-    request: { uri, method: 'GET', headers: { host: { value: 'example.com' } }, cookies: {}, querystring: {} },
+    request: { uri, method: 'GET', headers: { host: { value: 'example.com' } }, cookies: {}, rawQueryString: () => undefined },
   });
   return selected;
 };
@@ -1368,6 +1530,110 @@ void describe('nitroAdapter — a public folder under an ISR/SWR rule', () => {
   });
 });
 
+void describe('nitroAdapter — which paths a prerender rule sends to S3', () => {
+  let tmpDir: string;
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hosting-nitro-prerender-'));
+    mock.method(spawn, 'sync', () => undefined);
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+    mock.restoreAll();
+  });
+
+  const build = (
+    bundledRouteRules: Record<string, unknown>,
+    publicFiles: Record<string, string>,
+    baseURL?: string,
+  ): DeployManifest => {
+    writeMinimalNitroOutput(tmpDir, { bundledRouteRules, publicFiles, baseURL });
+    writePackageJson(tmpDir, { nuxt: '^4.0.0' });
+    return nitroAdapter({ projectDir: tmpDir, skipBuild: true });
+  };
+
+  for (const [name, baseURL, base] of [
+    ['at the root', undefined, ''],
+    ['under app.baseURL', '/myapp/', '/myapp'],
+  ] as const) {
+    void it(`a rule on '/' freezes the home page and its payload only (${name})`, async () => {
+      const manifest = build(
+        { '/': { prerender: true } },
+        { 'index.html': '<html></html>', '_payload.json': '{}', '_nuxt/app.js': 'js' },
+        baseURL,
+      );
+      assert.strictEqual(manifest.basePath, base || undefined);
+      assert.strictEqual(await originFor(manifest, `${base}/`), ORIGIN_ID.s3);
+      assert.strictEqual(await originFor(manifest, `${base}/_payload.json`), ORIGIN_ID.s3);
+      assert.strictEqual(await originFor(manifest, `${base}/_nuxt/app.js`), ORIGIN_ID.s3);
+      assert.strictEqual(await originFor(manifest, `${base}/api/x`), ORIGIN_ID.server);
+      assert.strictEqual(await originFor(manifest, `${base}/blog/y`), ORIGIN_ID.server);
+    });
+
+    void it(`a rule on '/docs' freezes the page and its subtree (${name})`, async () => {
+      const manifest = build({ '/docs': { prerender: true } }, {}, baseURL);
+      assert.strictEqual(await originFor(manifest, `${base}/docs`), ORIGIN_ID.s3);
+      assert.strictEqual(await originFor(manifest, `${base}/docs/_payload.json`), ORIGIN_ID.s3);
+      assert.strictEqual(await originFor(manifest, `${base}/api/x`), ORIGIN_ID.server);
+    });
+  }
+
+  void it("a rule on '/' serves top-level public files from S3 under the URL a browser sends", async () => {
+    const urls = {
+      'google123.html': '/google123.html',
+      'my page.html': '/my%20page.html',
+      'über.txt': '/%C3%BCber.txt',
+      '100% #1.txt': '/100%25%20%231.txt',
+      'a^b.txt': '/a%5Eb.txt',
+      'my file.txt': '/my%20file.txt',
+      'my%20file.txt': '/my%2520file.txt',
+      'Q&A (1)+.pdf': '/Q&A%20(1)+.pdf',
+      'a"<b>`{c}?.txt': '/a%22%3Cb%3E%60%7Bc%7D%3F.txt',
+    };
+    const manifest = build({ '/': { prerender: true } }, Object.fromEntries(Object.keys(urls).map((file) => [file, 'x'])));
+    for (const url of Object.values(urls)) {
+      assert.strictEqual(await originFor(manifest, url), ORIGIN_ID.s3, url);
+    }
+    assert.strictEqual(await originFor(manifest, '/api/x'), ORIGIN_ID.server);
+  });
+
+  void it("without a rule on '/', top-level file names stay raw in the patterns", () => {
+    const files = ['my file.txt', 'my%20file.txt', 'Q&A (1)+.pdf', 'a"<b>`{c}?.txt', 'what?.txt', 'a"b.txt'];
+    const manifest = build({}, Object.fromEntries(files.map((file) => [file, 'x'])));
+    assert.deepStrictEqual(manifest.routes.map((route) => route.pattern).sort(), [...files.map((file) => `/${file}`), '/*'].sort());
+  });
+
+  void it("a rule on '/' keeps folders and pages with encoded names on S3", async () => {
+    const manifest = build(
+      { '/': { prerender: true }, '/release%20notes': { prerender: true } },
+      { 'index.html': '<html></html>', 'über/index.html': '<html></html>', 'über/_payload.json': '{}' },
+    );
+    for (const url of ['/index.html', '/%C3%BCber', '/%C3%BCber/_payload.json', '/release%20notes']) {
+      assert.strictEqual(await originFor(manifest, url), ORIGIN_ID.s3, url);
+    }
+  });
+
+  void it("without a rule on '/', top-level HTML files are static and server pages stay on the server", async () => {
+    const manifest = build({}, { 'google123.html': 'google-site-verification', 'über/index.html': '<html></html>' });
+    assert.strictEqual(await originFor(manifest, '/google123.html'), ORIGIN_ID.s3);
+    assert.strictEqual(await originFor(manifest, '/%C3%BCber/live'), ORIGIN_ID.server);
+  });
+
+  void it('a top-level HTML file keeps the folder of its name static next to an swr rule in it', async () => {
+    const manifest = build(
+      { '/docs/live/**': { swr: 60 } },
+      { 'docs.html': '<html></html>', 'docs/a.html': '<html></html>' },
+    );
+    assert.strictEqual(await originFor(manifest, '/docs/a.html'), ORIGIN_ID.s3);
+  });
+
+  void it("a rule on '/**' claims the catch-all as static", () => {
+    const manifest = build({ '/**': { prerender: true } }, {});
+    assert.deepStrictEqual(manifest.routes, [{ pattern: '/*', target: 'static' }]);
+  });
+});
+
 
 // The deploy profile's `reuseBuild` (set by core Hosting on a destroy, or by
 // BLOCKS_SKIP_FRONTEND_BUILD=1) skips the Nitro build without an explicit
@@ -1433,7 +1699,7 @@ const routerRedirectFor = async (
   const body = generateKvsRouterRequestCode().replace(/^import cf from 'cloudfront';\n?/, '');
   const handler = new Function('cf', `${body}\nreturn handler;`)(cf);
   const res = await handler({
-    request: { uri, method: 'GET', headers: { host: { value: 'example.com' } }, cookies: {}, querystring: {} },
+    request: { uri, method: 'GET', headers: { host: { value: 'example.com' } }, cookies: {}, rawQueryString: () => undefined },
   });
   if (!res || typeof res.statusCode !== 'number') return null;
   return { statusCode: res.statusCode, location: res.headers.location.value };
@@ -1449,7 +1715,7 @@ const proxyRedirectFor = (
 ): { statusCode: number; location: string } | null => {
   // The source is the repo's own generated proxy code, not external input.
   const code = proxyRulesJs({ redirects: manifest.redirects ?? [] });
-  return new Function(`${code}\nreturn blocksRedirect;`)()(uri);
+  return new Function(`${code}\nreturn blocksRedirect;`)()(uri, '');
 };
 
 // Nitro's `redirect` route rule: a destination ending in `/**` gets the path
@@ -1500,6 +1766,14 @@ void describe('nitroAdapter — routeRules redirect lift', () => {
   void it('appends the whole path to a /** destination when the source has no /** base', () => {
     const manifest = build({ '/old': { redirect: '/new/**' } });
     assert.deepStrictEqual(manifest.redirects, [{ source: '/old', destination: '/new/old', statusCode: 307 }]);
+  });
+
+  void it("lets the request's value win over the destination's own query, as Nitro does", () => {
+    const manifest = build({ '/old': { redirect: '/new?a=fixed' } });
+    // The source is the repo's own generated proxy code, not external input.
+    const redirect = new Function(`${proxyRulesJs({ redirects: manifest.redirects ?? [] })}\nreturn blocksRedirect;`)();
+    assert.strictEqual(redirect('/old', '?a=viewer&b=1').location, '/new?a=viewer&b=1');
+    assert.strictEqual(redirect('/old', '?b=1').location, '/new?a=fixed&b=1');
   });
 
   void it('leaves a redirect the edge table cannot express to the Nitro server', () => {

@@ -14,7 +14,7 @@ Design document for Tracer. For usage, see [README.md](./README.md).
 
 ### Why No Error Constants
 
-Tracer should never throw or affect application behavior. If X-Ray is unavailable or tracing is disabled, all operations are silent no-ops. Errors within `startSegment` are recorded on the segment and re-thrown to the caller — the tracing layer does not swallow application errors. The only constructor validation (`RangeError` for `samplingRate` out of bounds) is a programming error, not a runtime condition worth an error constant.
+Tracer should never throw or affect application behavior. If X-Ray is unavailable or tracing is disabled, all operations are silent no-ops. Errors within `startSegment` are recorded on the segment and re-thrown to the caller — the tracing layer does not swallow application errors. The only constructor validation (`RangeError` for `samplingRate` out of bounds, raised by the mock only) is a programming error, not a runtime condition worth an error constant.
 
 ### Why Segment Is an Interface (Not a Class)
 
@@ -39,7 +39,8 @@ Tracer is a **composite Building Block** — it creates no new AWS resources.
 Tracing is **presence-gated**: constructing a Tracer records intent by calling
 `registerTracer(this)` (core's tracer registry), and at finalize the framework
 enables tracing on **every** compute in the stack (`finalizeTracing()` →
-`compute.enableTracing()` for each). A Tracer never pokes an individual compute
+`compute.enableTracing()` for each) and on the stage of the shared API Gateway
+REST API, when the backend has one. A Tracer never pokes an individual compute
 directly, so any number of Tracers coexist (the registry just records a
 boolean), and one Tracer anywhere in the app turns on tracing fleet-wide. This
 is deliberate: X-Ray provisions real, costed infrastructure, so it stays off
@@ -51,19 +52,24 @@ For a Lambda compute, `enableTracing()` turns on:
 - **IAM permissions:** `xray:PutTraceSegments` and `xray:PutTelemetryRecords` on resource `'*'`, added to the shared execution role.
 - **No sampling rules:** X-Ray sampling rules are not managed by this BB. The default sampling rule (1 req/sec + 5% of additional requests) applies unless configured externally.
 
+For the shared REST API, `finalizeTracing()` sets `TracingEnabled` on the `AWS::ApiGateway::Stage` (L1 construct), so a trace starts at API Gateway rather than at the function. API Gateway sends those segments itself, so the execution role needs no extra permission.
+
 When `enabled: false` is passed, `registerTracer` is not called — that Tracer records no intent. (If another Tracer in the app is enabled, tracing is still turned on fleet-wide.)
 
 ## Mock Implementation
 
 - `startSegment` captures timing (start/end timestamps via `Date.now()`) and tracks the running trace and parent segment in an `AsyncLocalStorage` context, one per `Tracer` instance.
 - Each top-level `startSegment` call starts its own trace, so overlapping calls (concurrent dev-server requests) keep separate trace IDs, annotations, metadata and segment trees. A nested `startSegment` call joins the trace of its own async chain, and its record is added to that chain's parent `children` array, including segments run in parallel with `Promise.all`.
+- Deferred work can retain its async context after a segment ends. It joins the nearest open ancestor, or starts a new trace if the root has already ended.
 - `getTraceId()`, `addAnnotation()` and `addMetadata()` called inside a segment apply to that segment's trace. Called outside any segment, they apply to the next top-level segment.
 - When `fn` throws, `startSegment` rethrows the original value unchanged, whatever it is (`undefined`, `null`, a string, a non-`Error` object). The recorded `error` follows X-Ray's `addError`: an `Error` or other object records its string `name` and `message`, a string records `{ name: '', message }`, and any other value records no error.
 - Annotations and metadata are stored on each `MockSegment` instance and copied to the `TraceRecord` on segment close.
 - On top-level segment close, the complete segment tree is persisted to `.cdk-blocks/local/data/{fullId}/traces.json`.
 - Traces are also logged to console as structured JSON (`_type: 'trace'`).
 - File persists a rolling window of the last 100 traces (older traces are dropped).
-- `getTraceId()` returns a lazily-generated `randomUUID()` trace ID, reused across the same request.
+- `getTraceId()` returns a lazily-generated trace ID in X-Ray format (`1-<8 hex epoch seconds>-<24 hex random>`), reused across the same request.
+- `addAnnotation` (on a segment or on the Tracer) applies the same check as the X-Ray SDK (`aws-xray-sdk-core`, `Subsegment.addAnnotation`) and logs a `console.warn` for what it rejects. The key must be a string. The value must be a boolean, a string, or accepted by the global `isFinite`, which coerces to a number: `NaN`, `±Infinity`, `undefined`, functions, plain objects and arrays such as `[1, 2]` are rejected, while `null`, `[]`, `[7]` and `new Date()` are kept. A BigInt or Symbol value makes `isFinite` throw a `TypeError` in the SDK; the mock rejects it with the warning instead.
+- The Tracer registers a trace ID provider so the Logger adds `traceId` to local log entries written during a trace (see the Logger's `DESIGN.md`).
 - When `enabled` is `false`, all operations are no-ops (the `NO_OP_SEGMENT` singleton is used).
 - `shouldSample()` uses `Math.random() < samplingRate` for probabilistic local sampling.
 
@@ -71,13 +77,14 @@ When `enabled: false` is passed, `registerTracer` is not called — that Tracer 
 
 | Behavior Difference | Impact | Mitigation |
 |------------|--------|------------|
+| The mock's annotation warning differs from the X-Ray SDK's log | The SDK logs a rejected annotation at `error` level with its own wording; the mock uses `console.warn` with different text. A BigInt or Symbol value throws a `TypeError` in the SDK and is warned about and dropped in the mock | The wording and level may differ from the SDK's and can change. Validate values before annotating if a dropped annotation would matter in production |
 | `samplingRate` is mock-only (ignored in AWS) | Code relying on `samplingRate` to control production trace volume will not behave as expected | Documented in README and JSDoc. Production sampling is controlled by X-Ray sampling rules — this is the correct architecture (X-Ray rules are dynamic, per-service, and centrally managed) |
 | No X-Ray service map | Cannot visualize service dependencies locally | No mitigation — service map is an X-Ray console feature. Use sandbox testing for dependency visualization |
 | No cross-service trace propagation | Traces do not span across multiple Lambda invocations locally | No mitigation — trace propagation requires X-Ray daemon infrastructure |
 | No trace visualization | Cannot view waterfall/timeline views locally | Mock logs structured JSON with timing; `.cdk-blocks/local/data/` files provide raw trace data |
-| Trace ID format differs from X-Ray | Mock uses UUID; X-Ray uses `1-{hex timestamp}-{hex random}` format | No impact on correctness — format difference is cosmetic. Sandbox testing covers real X-Ray format |
+| Trace ID is not a real X-Ray trace | Mock ids use X-Ray's format but are not registered with X-Ray, so console links built from them resolve to nothing | Sandbox testing covers real traces |
 | No IAM enforcement | Permission errors only surface in AWS | No mitigation at mock level — IAM is handled by CDK configuration automatically |
-| `getTraceId()` null behavior differs | Mock always returns a value when enabled (lazily generated UUID); AWS returns `null` when there is no active trace context (X-Ray enabled but `_X_AMZN_TRACE_ID` unset). Code that only tests against mock may never exercise the `null` branch | Documented in JSDoc. Callers must handle a `null` return; sandbox testing covers the AWS no-active-trace path |
+| `getTraceId()` null behavior differs | Mock always returns a value when enabled (lazily generated id); AWS returns `null` when there is no active trace context (X-Ray enabled but `_X_AMZN_TRACE_ID` unset). Code that only tests against mock may never exercise the `null` branch | Documented in JSDoc. Callers must handle a `null` return; sandbox testing covers the AWS no-active-trace path |
 
 ## Design Decisions
 

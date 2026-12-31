@@ -18,6 +18,7 @@ import { Annotations, Match, Template } from 'aws-cdk-lib/assertions';
 import type { IWidget } from 'aws-cdk-lib/aws-cloudwatch';
 import * as ec2 from 'aws-cdk-lib/aws-ec2';
 import * as elbv2 from 'aws-cdk-lib/aws-elasticloadbalancingv2';
+import { Role, ServicePrincipal } from 'aws-cdk-lib/aws-iam';
 import { Code, type IFunction, Function as LambdaFunction, Runtime } from 'aws-cdk-lib/aws-lambda';
 import type { Construct } from 'constructs';
 import { API_NAMESPACE_COMPUTE, ApiNamespace } from '../api.js';
@@ -26,6 +27,7 @@ import { type ComputeApiIngress, ComputeBase } from './compute/compute.js';
 import { getComputes } from './compute/compute-registry.js';
 import { Scope } from './index.js';
 import { createSharedGateway, resolveNamespaceRoutes } from './shared-gateway.js';
+import { finalizeTracing, registerTracer } from './tracer-registry.js';
 
 before(() => {
 	process.env.NODE_OPTIONS = `${process.env.NODE_OPTIONS ?? ''} --conditions=cdk`;
@@ -151,6 +153,21 @@ describe('createSharedGateway — single shared REST API', () => {
 			HttpMethod: 'ANY',
 			Integration: Match.objectLike({ Type: 'AWS_PROXY' }),
 		});
+	});
+
+	test('passes payloads as binary only when asked, and redeploys the stage when that changes', () => {
+		const synth = (binaryPayloads: boolean) => {
+			const { stack, compute } = setup('SharedGwBinary');
+			createSharedGateway(stack, { defaultCompute: compute, defaults: BlocksPresets.production, binaryPayloads });
+			return Template.fromStack(stack);
+		};
+		const text = synth(false);
+		const binary = synth(true);
+		text.hasResourceProperties('AWS::ApiGateway::RestApi', { BinaryMediaTypes: Match.absent() });
+		binary.hasResourceProperties('AWS::ApiGateway::RestApi', { BinaryMediaTypes: ['*/*'] });
+		// The stage serves a deployment snapshot: a new setting needs a new deployment.
+		const deploymentId = (t: Template) => Object.keys(t.findResources('AWS::ApiGateway::Deployment'));
+		assert.notDeepStrictEqual(deploymentId(binary), deploymentId(text));
 	});
 
 	test('caps every Lambda integration at API Gateway’s 29s request ceiling', () => {
@@ -338,14 +355,14 @@ describe('createSharedGateway — multi-compute fan-out', () => {
 	});
 
 	test('gives each routed function one API-scoped invoke permission, however many namespaces it hosts', () => {
-		const { stack, defaultCompute, ordersCompute, ordersFnId } = fanOut('FanOutPermission');
+		const { stack, defaultCompute, ordersCompute, defaultFnId, ordersFnId } = fanOut('FanOutPermission');
 		const backendModule = {
 			orders: namespaceOn(stack, ordersCompute, 'orders'),
 			invoices: namespaceOn(stack, ordersCompute, 'invoices'),
 			refunds: namespaceOn(stack, ordersCompute, 'refunds'),
 		};
 
-		createSharedGateway(stack, {
+		const { restApi } = createSharedGateway(stack, {
 			namespaceRoutes: resolveNamespaceRoutes(backendModule, defaultCompute, getComputes(stack)),
 			defaultCompute,
 			defaults: BlocksPresets.production,
@@ -353,16 +370,42 @@ describe('createSharedGateway — multi-compute fan-out', () => {
 
 		// CDK's default is two statements (stage + test-invoke) per method, which would
 		// grow the function's 20 KB resource policy with every namespace.
-		const ordersPermissions = Object.values(Template.fromStack(stack).findResources('AWS::Lambda::Permission')).filter(
-			(p) => JSON.stringify(p.Properties.FunctionName).includes(ordersFnId),
-		);
-		assert.strictEqual(ordersPermissions.length, 1, 'one API-scoped permission, not one per method');
+		const permissions = Object.values(Template.fromStack(stack).findResources('AWS::Lambda::Permission'));
+		const apiId = stack.getLogicalId(restApi.node.defaultChild as cdk.CfnElement);
+		for (const fnId of [defaultFnId, ordersFnId]) {
+			assert.deepStrictEqual(
+				permissions.map((p) => p.Properties).filter((p) => JSON.stringify(p.FunctionName).includes(fnId)),
+				[
+					{
+						Action: 'lambda:InvokeFunction',
+						FunctionName: { 'Fn::GetAtt': [fnId, 'Arn'] },
+						Principal: 'apigateway.amazonaws.com',
+						SourceArn: {
+							'Fn::Join': [
+								'',
+								[
+									'arn:',
+									{ Ref: 'AWS::Partition' },
+									':execute-api:',
+									{ Ref: 'AWS::Region' },
+									':',
+									{ Ref: 'AWS::AccountId' },
+									':',
+									{ Ref: apiId },
+									'/*/*/*',
+								],
+							],
+						},
+					},
+				],
+				'one permission, for this API only, not one per method',
+			);
+		}
 		// …and all three namespaces are still routed to that function.
-		const fnIds = [stack.getLogicalId(defaultCompute.fn.node.defaultChild as cdk.CfnElement), ordersFnId];
+		const fnIds = [defaultFnId, ordersFnId];
 		for (const name of ['orders', 'invoices', 'refunds']) {
 			assert.strictEqual(methodTargetFnId(stack, `/cdk-blocks/api/${name}`, 'ANY', fnIds), ordersFnId, name);
 		}
-		assert.match(JSON.stringify(ordersPermissions[0].Properties.SourceArn), /\/\*\/\*\/\*/);
 	});
 
 	test('a compute hosting no namespace contributes no resources', () => {
@@ -752,5 +795,65 @@ describe('createSharedGateway — load-balanced computes', () => {
 		const types = methods.map((m) => m.Properties.Integration.Type);
 		assert.ok(types.includes('AWS_PROXY'), 'Lambda proxy for the function compute');
 		assert.strictEqual(types.filter((t) => t === 'HTTP_PROXY').length, 2, 'one HTTP proxy for the container namespace per prefix');
+	});
+});
+
+// ── Transport security and tracing ──────────────────────────────────────────
+
+describe('createSharedGateway — TLS security policy', () => {
+	test('the default edge-optimized endpoint refuses TLS 1.0 and 1.1', () => {
+		const { stack, compute } = setup('SharedGwTlsEdge');
+		createSharedGateway(stack, { defaultCompute: compute, defaults: BlocksPresets.production });
+		Template.fromStack(stack).hasResourceProperties('AWS::ApiGateway::RestApi', {
+			EndpointConfiguration: Match.absent(),
+			SecurityPolicy: 'SecurityPolicy_TLS12_2018_EDGE',
+			EndpointAccessMode: 'BASIC',
+		});
+	});
+
+	test('a REGIONAL endpoint (CloudFront front door) takes TLS 1.2+ with post-quantum key exchange', () => {
+		const { stack, compute } = setup('SharedGwTlsRegional');
+		createSharedGateway(stack, {
+			defaultCompute: compute,
+			defaults: BlocksPresets.production,
+			regionalEndpoint: true,
+		});
+		Template.fromStack(stack).hasResourceProperties('AWS::ApiGateway::RestApi', {
+			EndpointConfiguration: { Types: ['REGIONAL'] },
+			SecurityPolicy: 'SecurityPolicy_TLS13_1_2_PQ_2025_09',
+			EndpointAccessMode: 'BASIC',
+		});
+	});
+
+	test('the sandbox preset gets the same policy', () => {
+		const { stack, compute } = setup('SharedGwTlsSandbox');
+		createSharedGateway(stack, { defaultCompute: compute, defaults: BlocksPresets.sandbox });
+		Template.fromStack(stack).hasResourceProperties('AWS::ApiGateway::RestApi', {
+			SecurityPolicy: 'SecurityPolicy_TLS12_2018_EDGE',
+		});
+	});
+});
+
+describe('createSharedGateway — stage tracing (presence-gated on a Tracer)', () => {
+	function withGateway(id: string) {
+		const { stack, compute } = setup(id);
+		const gateway = createSharedGateway(stack, { defaultCompute: compute, defaults: BlocksPresets.production });
+		// What buildSharedGateway records on the backend root.
+		Reflect.set(stack, '_sharedGateway', gateway);
+		const role = new Role(stack, 'ExecRole', { assumedBy: new ServicePrincipal('lambda.amazonaws.com') });
+		return { stack, role };
+	}
+
+	test('a Tracer in the app turns on X-Ray tracing on the REST stage', () => {
+		const { stack, role } = withGateway('SharedGwTracingOn');
+		registerTracer(stack); // stands in for `new Tracer(scope, id)`
+		finalizeTracing(stack, role);
+		Template.fromStack(stack).hasResourceProperties('AWS::ApiGateway::Stage', { TracingEnabled: true });
+	});
+
+	test('without a Tracer the stage is not traced', () => {
+		const { stack, role } = withGateway('SharedGwTracingOff');
+		finalizeTracing(stack, role);
+		Template.fromStack(stack).hasResourceProperties('AWS::ApiGateway::Stage', { TracingEnabled: Match.absent() });
 	});
 });

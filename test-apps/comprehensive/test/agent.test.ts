@@ -29,9 +29,9 @@ function cannedTransport(api: typeof apiType) {
         ? channel.subscribe(handlerOrOptions)
         : channel.subscribe(handlerOrOptions);
     },
-    sendMessage: async (channelId, message, conversationId) => {
-      await api.cannedStream(message, conversationId ?? undefined, channelId);
-    },
+    // Return the backend's result: createChat reads the turn's dispatchId from it.
+    sendMessage: (channelId, message, conversationId) =>
+      api.cannedStream(message, conversationId ?? undefined, channelId),
     resume: async (channelId, responses, conversationId) => {
       await api.cannedResume(
         channelId,
@@ -129,6 +129,22 @@ export function agentTests(getApi: () => typeof apiType) {
         assert.ok(chunks.some((c: any) => c.type === 'done'), 'should receive done chunk');
       });
 
+      test('every chunk and saved message of a turn carries its dispatchId', { timeout: 60_000 }, async () => {
+        const api = getApi();
+        const { conversationId } = await api.cannedCreateConversationId();
+        const { channel } = await api.cannedGetChannel(conversationId);
+        const chunks: AgentStreamChunk[] = [];
+        const sub = channel.subscribe((chunk) => { chunks.push(chunk); });
+        await sub.established;
+        const { dispatchId } = await api.cannedStream('Say hello', conversationId, conversationId);
+        assert.ok(dispatchId, 'the backend returns the id of the turn');
+        await waitUntil(() => chunks.some(c => c.type === 'done'), 55_000, 'No done chunk within 55s');
+        sub.unsubscribe();
+        assert.deepStrictEqual(chunks.filter(c => c.dispatchId !== dispatchId), []);
+        const { messages } = await api.cannedGetConversation(conversationId);
+        assert.deepStrictEqual(messages.map(m => [m.role, m.dispatchId]), [['user', dispatchId], ['assistant', dispatchId]]);
+      });
+
       test('agentGetRawDescriptor returns a fresh, well-formed chunks-channel descriptor', async () => {
         const api = getApi();
         const { conversationId } = await api.agentCreateConversationId();
@@ -213,12 +229,6 @@ export function agentTests(getApi: () => typeof apiType) {
     });
 
     describe('Conversation Persistence', () => {
-      test('create conversation', async () => {
-        const api = getApi();
-        const result = await api.agentCreateConversationId();
-        assert.ok(result.conversationId);
-      });
-
       test('messages persist after stream', async () => {
         const api = getApi();
         const { conversationId } = await api.agentCreateConversationId();
@@ -699,6 +709,17 @@ export function agentTests(getApi: () => typeof apiType) {
       }
     });
 
+    describe('complete()', () => {
+      // Regression: complete() subscribed only when called, so it missed a final chunk the turn had
+      // already published and waited forever (a 504 inside an API method).
+      test('settles when the turn had already ended before complete() was called', { timeout: 30_000 }, async () => {
+        const api = getApi();
+        const { text, observedEnd } = await api.cannedCompleteAfterTurnEnded('hi');
+        assert.ok(text.length > 0, 'complete() should resolve with the final text');
+        console.log(`  [complete] the observer saw the turn end before complete(): ${observedEnd}`);
+      });
+    });
+
     describe('HITL — Tool Approval (deterministic)', () => {
       /**
        * The paused turn's pending interrupts, read from history once its `interrupt` chunk has
@@ -1052,9 +1073,8 @@ export function agentTests(getApi: () => typeof apiType) {
                 : channel.subscribe(handlerOrOptions);
               return sub;
             },
-            sendMessage: async (channelId, message, convId) => {
-              await api.agentStream(message, convId ?? undefined, channelId);
-            },
+            sendMessage: (channelId, message, convId) =>
+              api.agentStream(message, convId ?? undefined, channelId),
             resume: async (channelId, responses, convId) => {
               await api.agentResume(
                 channelId,

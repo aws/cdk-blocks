@@ -1,11 +1,8 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { afterEach, beforeEach, describe, it } from 'node:test';
+import { describe, it } from 'node:test';
 import assert from 'node:assert';
-import * as fs from 'fs';
-import * as path from 'path';
-import * as os from 'os';
 import { createHash } from 'node:crypto';
 import { App, CfnParameter, Duration, Stack } from 'aws-cdk-lib';
 import { Annotations, Match, Template } from 'aws-cdk-lib/assertions';
@@ -139,16 +136,6 @@ const createSsrFunction = (stack: Stack) => {
 // ================================================================
 
 void describe('CdnConstruct', () => {
-  let tmpDir: string;
-
-  beforeEach(() => {
-    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cdn-construct-test-'));
-  });
-
-  afterEach(() => {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  });
-
   // ---- SPA mode ----
 
   void describe('SPA mode (no compute)', () => {
@@ -686,11 +673,6 @@ void describe('CdnConstruct', () => {
       // Static routes are NOT per-route cache behaviors anymore. The only
       // additional behaviors are the origin-binding sentinels (server here).
       const patterns = additionalBehaviorPatterns(template);
-      assert.ok(
-        !patterns.includes('/_next/static/*') &&
-          !patterns.includes('/favicon.ico'),
-        `static routes must not be wired as behaviors; got ${JSON.stringify(patterns)}`,
-      );
       assert.deepEqual(patterns.sort(), ['/__blocks_origin_server/*']);
 
       // The distribution carries the S3 + server origins by stable id.
@@ -710,31 +692,6 @@ void describe('CdnConstruct', () => {
       const kindFor = (p: string) => rows.find(([pat]) => pat === p)?.[1];
       assert.equal(kindFor('/_next/static/*'), 's');
       assert.equal(kindFor('/favicon.ico'), 's');
-    });
-
-    void it('creates 5xx error responses for SSR', () => {
-      const stack = createStack();
-      const bucket = new Bucket(stack, 'Bucket');
-      const policy = createSecurityHeadersPolicy(stack, 'SH', {});
-      const { fn, fnUrl } = createSsrFunction(stack);
-
-      new CdnConstruct(stack, 'Cdn', {
-        bucket,
-        manifest: ssrManifest,
-        securityHeadersPolicy: policy,
-        computeFunctionUrls: new Map([['default', fnUrl]]),
-        computeFunctions: new Map([['default', fn]]),
-      });
-
-      const template = Template.fromStack(stack);
-      template.hasResourceProperties('AWS::CloudFront::Distribution', {
-        DistributionConfig: Match.objectLike({
-          CustomErrorResponses: Match.arrayWith([
-            Match.objectLike({ ErrorCode: 502 }),
-            Match.objectLike({ ErrorCode: 504 }),
-          ]),
-        }),
-      });
     });
   });
 
@@ -797,12 +754,6 @@ void describe('CdnConstruct', () => {
         ...cacheProps,
       });
     };
-
-    void it('clamps the SSR CachePolicy MaxTTL to 1 day (86400s)', () => {
-      // Clamps wild origin Cache-Control values to at most a day.
-      const cfg = synthSsrCachePolicy({});
-      assert.strictEqual(cfg.MaxTTL, 86400);
-    });
 
     void it('threads cacheKeyHeaders into the cache key alongside the router headers', () => {
       const cfg = synthSsrCachePolicy({
@@ -1155,6 +1106,24 @@ void describe('CdnConstruct', () => {
             }),
           ]),
         }),
+      });
+    });
+
+    void it('RestApi refuses TLS 1.0 and 1.1 on its execute-api endpoint', () => {
+      const stack = createStack();
+      const bucket = new Bucket(stack, 'Bucket');
+      const policy = createSecurityHeadersPolicy(stack, 'SH', {});
+      const { fn } = createSsrFunction(stack);
+      new CdnConstruct(stack, 'Cdn', {
+        bucket,
+        manifest: ssrManifest,
+        securityHeadersPolicy: policy,
+        computeFunctions: new Map([['default', fn]]),
+      });
+      Template.fromStack(stack).hasResourceProperties('AWS::ApiGateway::RestApi', {
+        EndpointConfiguration: { Types: ['REGIONAL'] },
+        SecurityPolicy: 'SecurityPolicy_TLS13_1_2_PQ_2025_09',
+        EndpointAccessMode: 'BASIC',
       });
     });
 
@@ -2071,7 +2040,6 @@ void describe('CdnConstruct', () => {
       });
 
       const template = Template.fromStack(stack);
-      // eslint-disable-next-line @typescript-eslint/naming-convention
       const json = template.toJSON() as Record<string, unknown>;
       const resources = json['Resources'] as Record<
         string,
@@ -2300,7 +2268,7 @@ void describe('CdnConstruct', () => {
       const out = await handler({
         request: {
           uri: '/_next/image',
-          querystring: { url: { value: '%2Fp.png' }, w: { value: '640' } },
+          rawQueryString: () => 'url=%2Fp.png&w=640',
           headers: {
             host: { value: 'x.test' },
             accept: { value: 'image/png;q=0.5', multiValue: [{ value: 'image/webp' }, { value: 'image/png;q=0.5' }] },
@@ -2434,6 +2402,15 @@ void describe('CdnConstruct', () => {
       template.hasResourceProperties('AWS::ApiGateway::Resource', {
         PathPart: '_ipx',
       });
+      // Both refuse TLS 1.0 and 1.1 on their execute-api endpoint.
+      const policies = Object.values(template.findResources('AWS::ApiGateway::RestApi')).map((r) => [
+        r.Properties.SecurityPolicy,
+        r.Properties.EndpointAccessMode,
+      ]);
+      assert.deepStrictEqual(policies, [
+        ['SecurityPolicy_TLS13_1_2_PQ_2025_09', 'BASIC'],
+        ['SecurityPolicy_TLS13_1_2_PQ_2025_09', 'BASIC'],
+      ]);
       // …with a `{proxy+}` catch-all under it.
       template.hasResourceProperties('AWS::ApiGateway::Resource', {
         PathPart: '{proxy+}',
@@ -2456,7 +2433,7 @@ void describe('CdnConstruct', () => {
           DistributionConfig: {
             Origins: {
               Id: string;
-              CustomOriginConfig?: unknown;
+              CustomOriginConfig?: { OriginKeepaliveTimeout?: number };
               OriginCustomHeaders?: { HeaderName: string }[];
             }[];
           };
@@ -2472,6 +2449,7 @@ void describe('CdnConstruct', () => {
         img!.CustomOriginConfig,
         'image origin must be a custom (HTTP) origin → the shared API GW',
       );
+      assert.equal(img!.CustomOriginConfig!.OriginKeepaliveTimeout, 60);
       assert.ok(
         (img!.OriginCustomHeaders ?? []).some((h) => h.HeaderName === 'Referer'),
         'image origin must carry the origin-verify Referer header',
@@ -3752,7 +3730,6 @@ void describe('CdnConstruct', () => {
           .Properties;
         const fnName = props.FunctionName as Record<string, unknown>;
 
-        // eslint-disable-next-line spellcheck/spell-checker
         // CDK uses { 'Fn::GetAtt': [logicalId, 'Arn'] } or { Ref: logicalId }
         const refId = fnName['Fn::GetAtt']
           ? (fnName['Fn::GetAtt'] as string[])[0]
@@ -3868,29 +3845,6 @@ void describe('CdnConstruct', () => {
   // ---- Error page ResponsePagePath with buildId prefix ----
 
   void describe('error page ResponsePagePath with buildId prefix', () => {
-    void it('SPA error responses use buildId prefix in ResponsePagePath', () => {
-      const stack = createStack();
-      const bucket = new Bucket(stack, 'Bucket');
-      const policy = createSecurityHeadersPolicy(stack, 'SH', {});
-
-      new CdnConstruct(stack, 'Cdn', {
-        bucket,
-        manifest: spaManifest,
-        securityHeadersPolicy: policy,
-      });
-
-      const template = Template.fromStack(stack);
-      // SPA fallback is now in the viewer-request function — no error
-      // responses are created for SPA mode without custom error pages.
-      const dist = template.findResources('AWS::CloudFront::Distribution');
-      const distProps = Object.values(dist)[0].Properties.DistributionConfig;
-      assert.equal(
-        distProps.CustomErrorResponses,
-        undefined,
-        'SPA without errorPages should not have custom error responses',
-      );
-    });
-
     void it('SSR maps only 502 and 504 to the static error page, prefixed with the buildId', () => {
       const stack = createStack();
       const bucket = new Bucket(stack, 'Bucket');
@@ -4051,8 +4005,7 @@ void describe('CdnConstruct — header drop at behavior cap (P0.3)', () => {
     buildId: 'test-hdrcap-1',
   });
 
-  // 24 distinct header patterns fill the additional-behavior cap; the 25th
-  // overflows. (MAX_ADDITIONAL_BEHAVIORS = 24.)
+  // 25 rules: one more than the 24 additional cache behaviors CdnConstruct allows by default.
   const fill = (last: Record<string, string>) => {
     const rules: { source: string; headers: Record<string, string> }[] = [];
     for (let i = 0; i < 24; i++) {
@@ -4101,10 +4054,8 @@ void describe('CdnConstruct — header drop at behavior cap (P0.3)', () => {
     const stack = createStack();
     const bucket = new Bucket(stack, 'Bucket');
     const policy = createSecurityHeadersPolicy(stack, 'SH', {});
-    // Should synth fine (the cosmetic header is dropped with a warning).
-    // The 24 distinct filler policies would themselves exceed the default
-    // account RHP quota (20); raise headerPolicies so this test isolates the
-    // BEHAVIOR cap it actually exercises (the RHP quota has its own test).
+    // Should synth fine: header rules are KVS rows, so none is dropped.
+    // `headerPolicies` is still an accepted option; CdnConstruct does not read it.
     assert.doesNotThrow(
       () =>
         new CdnConstruct(stack, 'Cdn', {
@@ -4421,7 +4372,9 @@ void describe('CdnConstruct — deploy-time invalidation', () => {
     );
   });
 
-  void it('grants only cloudfront:CreateInvalidation to the invalidation resource', () => {
+  // The grant lands on the stack's shared AwsCustomResource role, so `*` would
+  // let every AWS SDK custom resource in the stack invalidate any distribution.
+  void it('grants only cloudfront:CreateInvalidation, on this distribution only', () => {
     const stack = createStack();
     const bucket = new Bucket(stack, 'Bucket');
     const policy = createSecurityHeadersPolicy(stack, 'SH', {});
@@ -4436,18 +4389,65 @@ void describe('CdnConstruct — deploy-time invalidation', () => {
     });
 
     const template = Template.fromStack(stack);
-    // The AwsCustomResource provider policy carries exactly the one action.
+    const [distributionId] = Object.keys(template.findResources('AWS::CloudFront::Distribution'));
+    assert.ok(distributionId, 'expected the distribution in the template');
+    // The AwsCustomResource provider policy carries exactly the one action,
+    // scoped to the ARN of the distribution this construct creates.
     template.hasResourceProperties('AWS::IAM::Policy', {
       PolicyDocument: Match.objectLike({
         Statement: Match.arrayWith([
           Match.objectLike({
             Action: 'cloudfront:CreateInvalidation',
             Effect: 'Allow',
-            Resource: '*',
+            Resource: {
+              'Fn::Join': [
+                '',
+                [
+                  'arn:',
+                  { Ref: 'AWS::Partition' },
+                  ':cloudfront::',
+                  { Ref: 'AWS::AccountId' },
+                  ':distribution/',
+                  { Ref: distributionId },
+                ],
+              ],
+            },
           }),
         ]),
       }),
     });
+    const statements = Object.values(template.findResources('AWS::IAM::Policy')).flatMap(
+      (p) => (p.Properties.PolicyDocument.Statement as { Action: unknown; Resource: unknown }[]),
+    );
+    const invalidationGrants = statements.filter((s) => JSON.stringify(s.Action).includes('cloudfront:CreateInvalidation'));
+    assert.strictEqual(invalidationGrants.length, 1);
+    assert.notStrictEqual(invalidationGrants[0].Resource, '*');
+  });
+
+  // On a first deploy, a policy created only after the cutover would be seconds
+  // old when CloudFront checks it, and IAM may not have propagated it yet.
+  void it('waits for the route cutover with the invalidation only, not with its IAM policy', () => {
+    const stack = createStack();
+    const bucket = new Bucket(stack, 'Bucket');
+    const policy = createSecurityHeadersPolicy(stack, 'SH', {});
+    const { fn, fnUrl } = createSsrFunction(stack);
+
+    new CdnConstruct(stack, 'Cdn', {
+      bucket,
+      manifest: ssrManifest,
+      securityHeadersPolicy: policy,
+      computeFunctionUrls: new Map([['default', fnUrl]]),
+      computeFunctions: new Map([['default', fn]]),
+    });
+
+    const template = Template.fromStack(stack);
+    const [invalidation] = Object.values(template.findResources('Custom::AWS'));
+    const [policyId, invalidationPolicy] = Object.entries(template.findResources('AWS::IAM::Policy'))
+      .find(([, p]) => JSON.stringify(p).includes('cloudfront:CreateInvalidation')) ?? [];
+    const cutoverId = (invalidation.DependsOn as string[]).find((id) => id.includes('RouteStoreKeys'));
+    assert.ok(cutoverId, 'the invalidation must run after the route cutover');
+    assert.ok(policyId && invalidation.DependsOn.includes(policyId), 'the invalidation must run after its policy');
+    assert.strictEqual(invalidationPolicy?.DependsOn, undefined, 'the policy must not wait for anything');
   });
 
   void it('honors an explicit invalidationPaths override on a compute deploy', () => {

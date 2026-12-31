@@ -9,7 +9,7 @@ This is the design rationale for how AWS CDK Blocks serves typed native clients 
 CDK Blocks' client-facing surface is `ApiNamespace` — a method-dispatch protocol over JSON-RPC 2.0. Every call goes to a single endpoint:
 
 ```
-POST /api HTTP/1.1
+POST /cdk-blocks/api HTTP/1.1
 Content-Type: application/json
 
 { "jsonrpc": "2.0", "method": "api.kvGet", "params": ["myKey"], "id": 1 }
@@ -41,7 +41,7 @@ The generated facade is thin: typed method wrappers that call into the platform 
 
 ## The two-layer model
 
-**Platform SDK** (`blocks-swift`, `blocks-kotlin`, `blocks-dart`) — built once, like MCP's SDKs:
+**Platform SDK** (one per platform, in `native/swift`, `native/kotlin` and `native/dart`) — built once, like MCP's SDKs:
 
 - JSON-RPC transport (HTTP)
 - Authentication (cookie management, token injection)
@@ -55,7 +55,7 @@ The generated facade is thin: typed method wrappers that call into the platform 
 - No transport logic — the SDK owns that
 
 ```swift
-// Platform SDK — hand-written (blocks-swift)
+// Platform SDK — hand-written (simplified)
 class BlocksClient {
 	func call<P: Encodable, R: Decodable>(_ method: String, params: P) async throws -> R
 }
@@ -73,6 +73,8 @@ class ApiClient {
 	}
 }
 ```
+
+The sample shows the split between the two layers, not the shipped signatures: the Swift runtime's transport primitive is `BlocksClient.execute(_:)`, and a generated method sends its arguments as positional params.
 
 The question this document answers: **what format does the codegen layer read?**
 
@@ -290,7 +292,7 @@ The trade-off is one parallel definition layer per method (the schema). Schemas 
 
 ## Build pipeline
 
-The OpenRPC document is emitted at build time, alongside the existing `client.js` codegen. The mechanism is shared: dynamically import the backend, discover `ApiNamespace` exports via `API_NAMESPACE_MARKER`, introspect methods, and emit the document. See `packages/core/src/scripts/generate-spec.ts` for the implementation.
+The OpenRPC document is emitted by `npm run spec`, using the same discovery as the existing `client.js` codegen: dynamically import the backend, discover `ApiNamespace` exports via `API_NAMESPACE_MARKER`, introspect methods, and emit the document. See `packages/core/src/scripts/generate-spec.ts` for the implementation.
 
 ```
 cdk-blocks/
@@ -302,7 +304,7 @@ cdk-blocks/
 ```json
 {
 	"openrpc": "1.3.2",
-	"servers": [{ "name": "default", "url": "https://abc123.execute-api.us-east-1.amazonaws.com/api" }],
+	"servers": [{ "name": "default", "url": "https://abc123.execute-api.us-east-1.amazonaws.com/prod/cdk-blocks/api" }],
 	"methods": [ ... ]
 }
 ```
@@ -317,7 +319,7 @@ The spec describes the API shape. The `servers` entry is a convenience for codeg
 
 Two pieces native SDK authors need that the spec deliberately does not carry:
 
-1. **Wire-level protocol details** for non-RPC transports — WebSocket subprotocol names, message frames, auth flow for Realtime. These live in per-BB protocol docs (`packages/bb-realtime/PROTOCOL.md` and similar). Embedding them in the spec as static JSON would be docs-with-extra-steps: same content, harder to read, no machine consumer to justify the format.
+1. **Wire-level protocol details** for non-RPC transports — WebSocket message frames and auth flow for Realtime. These live in per-BB design docs (`packages/bb-realtime/DESIGN.md` and similar). Embedding them in the spec as static JSON would be docs-with-extra-steps: same content, harder to read, no machine consumer to justify the format.
 
 2. **Per-environment endpoint URLs.** The `servers` array is populated from the local sandbox config when available, but it's a single snapshot — not a multi-environment registry. Production, staging, and local URLs are managed by the platform SDK's runtime config, not baked into the spec.
 

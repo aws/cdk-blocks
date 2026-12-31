@@ -79,7 +79,6 @@ export interface AgentConfig<TContext = DefaultToolContext> {
     removalPolicy?: 'destroy' | 'retain';
     sessionScope?: 'shared' | 'user';
     streamingMode?: 'token' | 'block';
-    // (undocumented)
     systemPrompt: string;
     toolContextSchema?: z.ZodType<TContext>;
     tools?: ToolsConfig<TContext>;
@@ -109,6 +108,7 @@ export interface AgentResult {
 
 // @public (undocumented)
 export interface AgentStreamChunk {
+    dispatchId?: string;
     error?: string;
     errorName?: string;
     // (undocumented)
@@ -119,6 +119,7 @@ export interface AgentStreamChunk {
         name: string;
         reason?: any;
     }>;
+    resumedInterruptIds?: string[];
     // (undocumented)
     text?: string;
     // (undocumented)
@@ -134,9 +135,11 @@ export interface AgentStreamResult {
     channel: Promise<RealtimeChannel<AgentStreamChunk>>;
     channelId: string;
     complete: () => Promise<AgentStreamChunk>;
+    dispatchId?: string;
     toJSON(): {
         channelId: string;
         channel: null;
+        dispatchId?: string;
     };
 }
 
@@ -152,6 +155,7 @@ export interface AgentTurnPayload<TContext = DefaultToolContext> {
     channelId: string;
     context?: TContext;
     conversationId?: string;
+    dispatchId?: string;
     interruptResponses?: Array<{
         interruptId: string;
         response: string;
@@ -162,7 +166,9 @@ export interface AgentTurnPayload<TContext = DefaultToolContext> {
 
 // @public
 export interface BedrockGuardrail {
+    guardLatestUserMessage?: boolean;
     identifier: string;
+    streamProcessingMode?: 'sync' | 'async';
     trace?: 'enabled' | 'disabled' | 'enabled_full';
     version: string;
 }
@@ -209,7 +215,7 @@ export interface Conversation {
 
 // @public
 export type ConversationManagerConfig = {
-    strategy?: 'sliding-window'; /** Number of messages to keep */
+    strategy?: 'sliding-window';
     windowSize?: number;
 } | {
     strategy: 'summarizing'; /** Fraction of messages to summarize */
@@ -280,10 +286,12 @@ export interface Message {
     contentType: 'text' | 'image' | 'audio' | 'video' | 'document';
     // (undocumented)
     createdAt: number;
+    dispatchId?: string;
     // (undocumented)
     messageId: string;
     // (undocumented)
     metadata: MessageMetadata;
+    resumedInterruptIds?: string[];
     // (undocumented)
     role: 'user' | 'assistant' | 'tool-call' | 'tool-result' | 'approval' | 'interrupt';
 }
@@ -300,13 +308,15 @@ export interface MessageMetadata {
     toolName?: string;
     // (undocumented)
     toolOutput?: JSONValue;
-    // (undocumented)
     usage?: TokenUsage;
 }
 
 // @public (undocumented)
 export interface ModelConfig {
     apiKey?: string | (() => Promise<string>);
+    cacheConfig?: false | {
+        strategy: 'auto' | 'anthropic';
+    };
     cannedResponses?: Record<string, string> | string;
     endpoint?: string;
     guardrail?: BedrockGuardrail;

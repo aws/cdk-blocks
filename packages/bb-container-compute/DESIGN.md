@@ -23,7 +23,8 @@ self-starts the SQS pollers for the event handlers assigned to it.
   role's Lambda trust is unchanged. The task role is also
   granted read on the code asset (below) so the boot script can fetch it.
 - **Image & code delivery (no local Docker).** The task runs a **stock public
-  Node image** — `public.ecr.aws/docker/library/node:24-slim` by default, or the
+  Node image** — `public.ecr.aws/docker/library/node:24-trixie-slim` (Debian 13)
+  by default, or the
   customer's `image` — **verbatim via `fromRegistry`**. The default is pinned by
   its multi-arch index digest (`DEFAULT_CONTAINER_IMAGE` in
   `src/default-image.ts`), so every task start pulls the same image; a unit test
@@ -192,7 +193,10 @@ with readiness on port **8081** (503 while draining).
     The prefix list weighs ~55 of the group's 60 rules, which is why the whole
     range is a single rule.
   - The origin's read timeout is 60 s, matching the load balancer's idle timeout:
-    raising one alone doesn't lengthen a call.
+    raising one alone doesn't lengthen a call. CloudFront keeps an idle
+    connection to the load balancer for 50 s, so the load balancer's default
+    idle timeout doesn't close it first. Keep that timeout above 50 s: CloudFront
+    doesn't retry every method on a connection the load balancer closed.
   - A direct call skips the gateway, so its stage throttling and access logs
     don't apply; the distribution's web ACL does (`apiWaf` on the managed
     distribution, `Hosting`'s WAF when Hosting fronts the API). Synth warns when

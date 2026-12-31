@@ -59,6 +59,7 @@ All BB mock data lives under `.bb-data/` at the project root. Each BB gets its o
 **Date**: 2026-03-31
 **Authors:** wirej
 **Status**: Amended by [D-008](#d-008-bb-documentation-follows-a-progressive-disclosure-model-readme-entry-point--task-scoped-references) (2026-06-09, pranavosu) — the fixed two-file rule was generalized to a progressive-disclosure model that allows additional task-scoped reference docs. The decision below is preserved as originally written.
+**Status**: The `docs/tech-design/` directory was removed, so no preliminary design doc redirects to a package's README. Nothing replaced it.
 
 ### Context
 The tech design described three documentation artifacts (preliminary design docs, agent-facing `docs/` folder with progressive disclosure, and JSDoc) with unclear relationships. The umbrella package was copying BB READMEs into `dist/docs/` as a workaround for monorepo symlink issues.
@@ -78,7 +79,7 @@ The preliminary design doc (`docs/tech-design/BB-*.md`) becomes a redirect to th
 ### Alternatives Considered
 - `docs/` subfolder with progressive files (API.md, BEST_PRACTICES.md, SCALING.md) — fragments information across many files, increases hops
 - Moving design doc into the package as the README — conflates two audiences (app developers vs BB authors)
-- Keeping design docs only in `docs/tech-design/` — not available in `node_modules` for extenders
+- Keeping design docs only in `docs/tech-design/` (since removed) — not available in `node_modules` for extenders
 
 ## D-003: BB error `name` propagates over the wire
 
@@ -136,7 +137,7 @@ Use **auth-first** naming: the word `Auth` comes first in all auth-related ident
 
 ### References
 - Common interface: `packages/auth-common/src/index.ts`
-- Design docs: [`packages/auth-common/DESIGN.md`](../packages/auth-common/DESIGN.md), [`packages/bb-auth/DESIGN.md`](../packages/bb-auth/DESIGN.md). (This record originally cited `docs/tech-design/BB-auth-common.md` and `docs/tech-design/BB-auth-basic.md`; neither file was ever committed.)
+- Design docs: [`packages/auth-common/DESIGN.md`](../packages/auth-common/DESIGN.md), [`packages/bb-auth/DESIGN.md`](../packages/bb-auth/DESIGN.md). (This record originally cited `docs/tech-design/BB-auth-common.md` and `docs/tech-design/BB-auth-basic.md`; neither file was ever committed, and the directory was removed.)
 
 ## D-005: Auth state machine uses a unified form model (no redirect action type)
 
@@ -173,6 +174,7 @@ The server bakes all OAuth parameters (client_id, scope, state nonce, etc.) into
 
 **Date**: 2026-06-09
 **Authors:** wirej
+**Status**: Superseded — `getMockDataDir` has no `resourceGroup` option. Its one option is `root?: boolean` (`packages/core/src/common/mock-data.ts`), which returns the shared `.cdk-blocks/local/data/` directory of [D-032](#d-032-one-hidden-project-folder-cdk-blocks-holds-the-local-building-block-data); `AppSetting` uses it to keep every setting in one `settings.json`. The decision below is preserved as originally written.
 
 ### Context
 D-001 established `.bb-data/{fullId}/` as the standard mock data path via `getMockDataDir(scope)`. With the addition of AWS Resource Groups (settings vs resources), we want settings-type BBs (AppSetting) to be grouped under a common folder (`.bb-data/settings/`) so customers and agents can easily find all settings in one place.
@@ -244,9 +246,10 @@ This supersedes the `bb-auth-basic` and `bb-auth-cognito` `None` defaults. It de
 **Date**: 2026-06-09
 **Authors:** pranavosu
 **Amends**: [D-002](#d-002-bb-documentation-ships-as-readmemd--designmd)
+**Status**: Still in force. Two paths it cites no longer exist: the `docs/tech-design/` directory was removed, so no preliminary design doc redirects to a README, and the `.skills/` directory was removed from this repository.
 
 ### Context
-D-002 established a fixed two-file rule: each BB ships `README.md` + `DESIGN.md`. The custom auth UI guide needed a third doc, `packages/auth-common/CUSTOMIZING-AUTH-UI.md`, for a reader goal that fits neither file — it's not quick-start usage (README) and not internal design (DESIGN), but a substantial customization contract. The two-file rule had no clean home for it: the content either bloats the README or is mis-filed in DESIGN.
+D-002 established a fixed two-file rule: each BB ships `README.md` + `DESIGN.md`. The custom auth UI guide needed a third doc, `packages/auth-common/CUSTOMIZING-AUTH-UI.md` (since renamed to `packages/bb-auth/CUSTOMIZING-AUTH-UI.md`), for a reader goal that fits neither file — it's not quick-start usage (README) and not internal design (DESIGN), but a substantial customization contract. The two-file rule had no clean home for it: the content either bloats the README or is mis-filed in DESIGN.
 
 ### Decision
 Generalize D-002 from a fixed two-file rule to a **progressive-disclosure model**: one always-read entry point plus as many task-scoped reference docs as the package's surface area warrants.
@@ -278,6 +281,8 @@ Every reference doc MUST ship via `"files"` in package.json (so it reaches `node
 
 ## D-009: External databases — Blocks-applied, version-controlled schema migrations
 
+**Status**: Superseded — `packages/bb-data` was replaced by `packages/bb-database`. Its `Database` block applies migrations from a deploy-time custom resource, takes no lock and has no baseline command (`packages/bb-database/DESIGN.md`, sections 5.4 and 7). Migrations are still forward-only. The decision below is preserved as originally written.
+
 ### Context
 Before this change, `migrationsPath` + `fromExisting()` was a hard error ("external databases must manage their own schema") — there was no supported path to evolve an external Supabase/Neon schema through Blocks. Customers changed schema by hand in the provider dashboard and re-pulled, and the obvious `bb-data migrate` silently wrote to a throwaway local PGlite the app never reads. This reverses that stance.
 
@@ -306,8 +311,8 @@ Blocks applies version-controlled `./migrations` to the external connection-stri
 - **Aurora DSQL support.** Out of scope — needs a separate runner (no advisory locks, one-DDL-per-transaction with no DDL/DML mixing, IAM-token auth).
 
 ### References
-- Connection/port resolution: `findConnectionString` (`packages/core/src/scripts/ensure-secrets.ts`), `toSessionPortUrl` (`packages/bb-data/src/migrations/external-migrations.ts`)
-- Code: `packages/bb-data/src/migrations/external-migrations.ts`, `packages/bb-data/src/migrations/baseline.ts`, `packages/core/src/scripts/external-migrations-step.ts`
+- Connection/port resolution: `findConnectionString` (`packages/core/src/scripts/ensure-secrets.ts`), `toSessionPortUrl` (`packages/bb-data/src/migrations/external-migrations.ts`, since removed)
+- Code (since removed): `packages/bb-data/src/migrations/external-migrations.ts`, `packages/bb-data/src/migrations/baseline.ts`, `packages/core/src/scripts/external-migrations-step.ts`
 - Supersedes the prior "external databases must manage their own schema" error in `bb-data/src/index.{cdk,mock}.ts`
 
 ### TLS verification on the external-DB paths — see D-013
@@ -380,6 +385,7 @@ To capture events without sending to the server: combine `--telemetry-file` with
 
 **Date**: 2026-06-11
 **Authors:** mehrishi
+**Status**: Superseded — `db pull` no longer exists. The database command line is `connect`, `migrate`, `types` and `status` (`packages/bb-database/src/cli.ts`), and `connect` can read the connection string without a prompt (`--value-stdin`). The decision below is preserved as originally written.
 
 The interactive `db pull` experience was reworked for clarity and safety, which reversed two
 earlier planning decisions and removed a released behavior:
@@ -423,8 +429,8 @@ earlier planning decisions and removed a released behavior:
   (`--prod` / `--provider`) — non-interactive mode is removed, so those flags are unnecessary.
 
 ### References
-- Follows [D-009](#d-009-external-databases--blocks-applied-version-controlled-schema-migrations) (external-DB migrations); the db-pull modules live in `packages/bb-data/src/db-pull/`.
-- Code: `packages/bb-data/src/db-pull/pull.ts` (`dbPullInteractive`, `dbPullDevInteractive`,
+- Follows [D-009](#d-009-external-databases--blocks-applied-version-controlled-schema-migrations) (external-DB migrations); the db-pull modules lived in `packages/bb-data/src/db-pull/` (since removed).
+- Code (since removed): `packages/bb-data/src/db-pull/pull.ts` (`dbPullInteractive`, `dbPullDevInteractive`,
   `dbPullProdInteractive`, `hasDevConnection`, `writeProductionEnv`, `ensureGitignored`,
   `runDbPullCli`).
 
@@ -466,6 +472,7 @@ This scheme applies to **newly scaffolded apps only**. Existing apps that adopt 
 
 **Date:** 2026-06-29
 **Authors:** mehrishi
+**Status**: Superseded in part — the `ssl` option, the interactive unverified fallback, the `sslmode` stripping and the `db pull` CA prompt are gone. A connection string that carries a TLS parameter is refused and the server certificate is always verified (`packages/bb-database/src/external/connection.ts`); `db connect --ca` writes the committed CA module (`packages/bb-database/src/cli/commands.ts`). Verification by default and the committed CA still hold. The decision below is preserved as originally written.
 
 ### Context
 
@@ -532,7 +539,7 @@ is a candidate follow-up.
 ### References
 
 - PR #107 (this change). Supersedes the SSL posture of D-009's TLS note.
-- Code: `packages/bb-data/src/{types.ts, external-ssl.ts, index.aws.ts, index.mock.ts}`,
+- Code (since removed): `packages/bb-data/src/{types.ts, external-ssl.ts, index.aws.ts, index.mock.ts}`,
   `engines/pg-client-engine.ts`, `db-pull/{templates.ts, introspect.ts, pull.ts}`,
   `migrations/baseline.ts`.
 
@@ -541,6 +548,7 @@ is a candidate follow-up.
 
 **Date**: 2026-06-26
 **Authors:** mehrishi
+**Status**: Amended — `ensureSecrets` no longer writes the parameter and there is no `db pull` wiring. `npm run db -- connect --stage` stores the connection string and the `Database` block reads it (`packages/core/src/scripts/ensure-secrets.ts`). The naming rule is unchanged (`packages/core/src/db-naming.ts`). The decision below is preserved as originally written.
 
 ### Context
 
@@ -630,7 +638,7 @@ write-back/staging machinery.
 - Builds on D-012 (PR #51, committed `stackId`).
 - Code: `packages/core/src/scripts/stack-id.ts` (`getStackName`),
   `packages/core/src/db-naming.ts`, `packages/core/src/scripts/ensure-secrets.ts`,
-  `packages/bb-data/src/db-pull/generate.ts`.
+  `packages/bb-data/src/db-pull/generate.ts` (since removed).
 
 ## D-015: `KVStore` reads default to `readValidation: 'coerce'` (not `'off'`)
 
@@ -750,7 +758,7 @@ Ownership is per process, so two runs sharing one `--telemetry-file` path keep o
 
 `create-blocks-app` carries a near-copy of the sink, not an identical one: its event parameter is `Record<string, unknown>` rather than `BlocksTelemetryEvent`, and it imports `dirname` directly instead of `path.dirname`. The duplication is deliberate — that package avoids depending on `@aws-cdk-blocks/core`, whose postinstall needs devDependencies absent from a registry install (see that file's header). The header justifies a separate implementation; it does not commit the two to parity.
 
-Two asymmetries are left standing on purpose. As of this decision `create-blocks-app` emits one event per process — `trackCommand` has a single call site (`index.ts:781`) and the package declares no `exports` — so its append branch is not reachable in production, and the containment test core carries (`still sends the HTTP event when the append throws`) is not ported to it. Its dispatch also has no enclosing `try/catch`, unlike core's, so a throw escaping the sink would reject `trackCommand`. Both sinks swallow their own errors, so nothing throws today. That gap predates this decision and is unchanged by it.
+Two asymmetries are left standing on purpose. As of this decision `create-blocks-app` emits one event per process — `trackCommand` has a single call site (in `index.ts`) and the package declares no `exports` — so its append branch is not reachable in production, and the containment test core carries (`still sends the HTTP event when the append throws`) is not ported to it. Its dispatch also has no enclosing `try/catch`, unlike core's, so a throw escaping the sink would reject `trackCommand`. Both sinks swallow their own errors, so nothing throws today. That gap predates this decision and is unchanged by it.
 
 ### Supersedes
 - D-010 clause 4 ("One event per file — each CLI invocation writes exactly one event; if the file already exists, it is skipped") — a run now writes every event it emits to the file it created. The "already exists, it is skipped" half still holds for a path the run did not create.
@@ -758,7 +766,7 @@ Two asymmetries are left standing on purpose. As of this decision `create-blocks
 
 ### References
 - D-010 (clauses 1–2 unchanged; clause 3 narrowed to paths this run did not create)
-- `aws/aws-cdk-cli`, `packages/aws-cdk/lib/cli/telemetry/sink/file-sink.ts` — create-then-append file sink
+- `aws/aws-cdk-cli:packages/aws-cdk/lib/cli/telemetry/sink/file-sink.ts` — create-then-append file sink
 
 ## D-018: `--telemetry-file` is gated by consent
 
@@ -1164,9 +1172,7 @@ the wrong place.
   markers
 - `DataProvider.writeRecord` on why a gate belongs in the route
 - D-016 for the off-region CloudFront alarm referenced above
-- The per-stage outputs documents this reads are introduced by their own change,
-  which is not merged yet, so that decision is named by mechanism rather than
-  cited by number
+- [D-022](#d-022-each-deploy-stage-writes-its-own-cdk-outputs-document) for the per-stage outputs documents this reads
 
 ## D-026: An empty screen states the next action first, and may never be a dead end
 
@@ -1297,12 +1303,13 @@ would hide the one thing the reader needs.
   rather than asserted
 - The `D74`-style markers in these source comments are the in-source decision
   numbering used throughout `src/env` and `src/nav`. They are not entries in this
-  file, which runs D-001 to D-027, so they are named here by mechanism instead.
+  file, so they are named here by mechanism instead.
 
 ## D-027: Settings are editable per stage, and a list may never decrypt
 
 **Date**: 2026-10-14
 **Authors:** phandpau
+**Status**: Amended by [D-032](#d-032-one-hidden-project-folder-cdk-blocks-holds-the-local-building-block-data) (2026-11-18, varshpam) — in local mode the values now sit in `.cdk-blocks/local/data/settings.json`, not `.bb-data/settings.json`. The decision below is preserved as originally written.
 
 ### Context
 The dashboard could read six pillars and write data records, and could not touch
@@ -1552,7 +1559,7 @@ The directory on disk is `.cdk-blocks-sandbox/`. The path it is published at sta
 
 It is a **sibling** of `.cdk-blocks/`, not folded into it. Folding was the original proposal, and it is rejected here for a reason that only surfaced on inspection: both directories contain a file named `config.json`, and they are opposites. `.cdk-blocks/config.json` is committed and carries the app's stable `stackId` (D-012); the sandbox `config.json` is gitignored, account-specific, and rewritten by every dev server run. One directory cannot hold both under one name. Beyond the collision, D-022 had already rejected putting per-deploy state in the committed directory: it "would need an explicit per-file ignore in every template, every example and the scaffolder, and any consumer that forgot one would commit another developer's deployment record." With `sandbox-id.txt` among those files, a single missed ignore makes two developers share one sandbox stack — the orphaned-stack failure the copy-forward below exists to prevent. A sibling directory keeps one gitignore entry and no collision.
 
-Every site that publishes a path reads the served constant, and every site that touches the developer's disk reads the disk constant: the CloudFront static behaviour, the S3 key the resolved config is uploaded to, the invalidation paths, the no-cache path registered for that key, and the liveness probe are published; the pidfile, the dev server's own config write, the sandbox id and the copy-forward are disk. One site is both — the hosting construct writes a placeholder into the static-asset directory on disk and that path becomes the S3 key — and it follows the served name. The committed Next.js route directory keeps the published name too, because the directory name under `src/app` IS the URL, while the literal inside the file reads the renamed disk directory; the two strings in that one file are the split in miniature.
+Every site that publishes a path reads the served constant, and every site that touches the developer's disk reads the disk constant: the CloudFront static behaviour, the S3 key the resolved config is uploaded to, the no-cache path registered for that key, and the liveness probe are published; the pidfile, the dev server's own config write, the sandbox id and the copy-forward are disk. One site is both — the hosting construct writes a placeholder into the static-asset directory on disk and that path becomes the S3 key — and it follows the served name. The committed Next.js route directory keeps the published name too, because the directory name under `src/app` IS the URL, while the literal inside the file reads the renamed disk directory; the two strings in that one file are the split in miniature.
 
 State is copied forward, not abandoned. On the first `dev`, `deploy`, `sandbox` or `destroy` after upgrading — and inside `getSandboxId`, before its get-or-create path can run — each state file is copied from the old directory into the new one: `sandbox-id.txt`, `config.json`, `config.sandbox.json`, `config.production.json`, `outputs.json`, `outputs.production.json`, `last-deploy.json`, and the per-port `dev-server.<port>.pid` files. Copy, never move, so an older toolchain in the same checkout keeps working. The new location wins: a file already there is never overwritten. Per file, never per directory, because the directory also holds the CDK cloud assembly (`cdk.out/`, `sandbox-destroy.out/`), which is large and regenerable. And it fails loudly, naming the file and the orphaned stack, when the project directory is not writable — a copy that fails silently is exactly what mints a new sandbox id.
 
@@ -1576,7 +1583,7 @@ Source-scanning guards carry the invariant instead, because nothing at the type 
 - `packages/core/src/common/constants.ts` (`BLOCKS_SANDBOX_DIR`, `BLOCKS_SANDBOX_SERVED_DIR`, `LEGACY_SANDBOX_DIR`), `packages/core/src/constants.ts` (`BLOCKS_SANDBOX_PREFIX`)
 - `packages/core/src/scripts/migrate-sandbox-dir.ts`, `packages/core/src/scripts/migrate-sandbox-dir.test.ts`
 - `packages/blocks/src/sandbox-url-decoupling.test.ts` (published path vs disk path), `packages/blocks/src/sandbox-dir-coverage.test.ts` (the rename's own sites)
-- `packages/core/src/hosting.ts` (static behaviour, S3 key prefix, invalidation paths, placeholder write)
+- `packages/core/src/hosting.ts` (static behaviour, S3 key prefix, placeholder write)
 - D-012 (sandbox id and stack naming), D-022 (per-stage outputs, and the clause this change closes)
 
 ## D-032: One hidden project folder, `.cdk-blocks/`, holds the local Building Block data
@@ -1615,7 +1622,7 @@ The loud failures exist because the quiet ones are worse. An unwritable project 
 
 **Amend D-001 and write no record of its own.** Rejected: the amendment would be the only trace of a decision that also renames a folder five packages reach by separate `join(...)` calls, and D-001 is about mock data alone.
 
-**Consolidate the per-deploy state directory in the same change.** Rejected: the browser client fetches its `config.json` from a served URL path, so the on-disk name is coupled to that path and moving it is its own breaking change. D-030 does it separately.
+**Consolidate the per-deploy state directory in the same change.** Rejected: the browser client fetches its `config.json` from a served URL path, so the on-disk name is coupled to that path and moving it is its own breaking change. D-031 does it separately.
 
 ### References
 - `packages/core/src/common/mock-data.ts` — `MOCK_DATA_DIR`, `LEGACY_MOCK_DATA_DIR`, `MockDataDirError`, and the per-unit carry-over

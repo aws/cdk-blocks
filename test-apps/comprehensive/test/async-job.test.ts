@@ -167,6 +167,30 @@ export function asyncJobTests(getApi: () => typeof apiType) {
       );
     });
 
+    test('AsyncJob - unsupported SQS message characters are rejected before any jobs are queued', async () => {
+      const api = getApi();
+      const testId = Date.now().toString(36);
+      const key = `invalid-character-${testId}`;
+      const items = [
+        { key: `valid-batch-character-${testId}`, value: 'valid' },
+        { key: `invalid-batch-character-${testId}`, value: 'a\uFFFEb' },
+      ];
+
+      await assert.rejects(
+        () => api.asyncJobSubmit(key, 'a\uFFFFb'),
+        (e: unknown) => isBlocksError(e, AsyncJobErrors.ValidationFailed),
+      );
+      await assert.rejects(
+        () => api.asyncJobSubmitBatch(items),
+        (e: unknown) => isBlocksError(e, AsyncJobErrors.ValidationFailed),
+      );
+
+      await setTimeout(500);
+      for (const resultKey of [key, ...items.map((item) => item.key)]) {
+        assert.strictEqual(await api.asyncJobGetResult(resultKey), null);
+      }
+    });
+
     // delaySeconds Tests
     test('AsyncJob - out-of-range or fractional delaySeconds throws ValidationFailed over RPC', async () => {
       const api = getApi();

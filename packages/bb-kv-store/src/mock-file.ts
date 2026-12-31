@@ -34,7 +34,20 @@
  * level. The store then starts empty. The mock does not write over a file that
  * it cannot read.
  */
-import { copyFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import {
+	closeSync,
+	copyFileSync,
+	existsSync,
+	fchmodSync,
+	openSync,
+	readFileSync,
+	realpathSync,
+	renameSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import type { ChildLogger } from '@aws-cdk-blocks/bb-logger';
 import { isPlainObject } from './errors.js';
@@ -102,8 +115,7 @@ export function loadMockFile(
 		return { items: [], rewrite: false };
 	}
 	if (content.dropped > 0) {
-		const backup = backupPath(source);
-		copyFileSync(source, backup);
+		const backup = keepCopy(source);
 		log.warn(
 			`KVStore mock: ${content.dropped} of the entries in the data file ${source} are not items of this store. ` +
 				`The store left them out. ${backup} is a copy of the file as it was.`,
@@ -113,7 +125,7 @@ export function loadMockFile(
 	if (hasStoreFile && content.converted) {
 		// The caller writes `store.json` again, in the current format. Keep the
 		// file of the release first (see `loadReleaseFile`).
-		copyFileSync(source, backupPath(source));
+		keepCopy(source);
 	}
 	// Drop an item whose expiry has passed, as DynamoDB does in the background.
 	// Without this the file only grows, and every write rewrites the dead rows.
@@ -124,9 +136,54 @@ export function loadMockFile(
 	};
 }
 
+/** The environment variable that keeps the stores of the mock in memory only. */
+const IN_MEMORY_ENV = 'BLOCKS_KV_MOCK_IN_MEMORY';
+
+/**
+ * Whether the mock leaves the data file as it is. A write puts the whole store
+ * in the file, so its cost grows with the size of the store. A run that never
+ * reads the file again (a test suite, a seed script) can turn the writes off.
+ * Read on every write, so a process can change it while it runs.
+ */
+function inMemoryOnly(): boolean {
+	const value = process.env[IN_MEMORY_ENV];
+	return value === '1' || value === 'true';
+}
+
 /** Write the items of a store to its mock data directory, in the current format. */
 export function saveMockFile(dir: string, items: Iterable<Item>): void {
-	writeFileSync(join(dir, FILE_NAME), JSON.stringify({ version: FILE_VERSION, items: [...items] }, null, 2));
+	if (inMemoryOnly()) return;
+	replaceFile(join(dir, FILE_NAME), JSON.stringify({ version: FILE_VERSION, items: [...items] }, null, 2));
+}
+
+/**
+ * Replace the text of a file by a rename, so a process killed at any point
+ * leaves the old file or the new one. The file keeps its permissions, and a
+ * symbolic link stays a link: the file that it points to is replaced.
+ */
+function replaceFile(path: string, text: string): void {
+	const mode = statSync(path, { throwIfNoEntry: false })?.mode;
+	const target = mode === undefined ? path : realpathSync(path);
+	// The dashboard lists the `*.json` files of the directory, so the name must not end in `.json`.
+	const temp = `${target}.${randomBytes(6).toString('hex')}.tmp`;
+	// Created with the mode, so the text is never readable by more users than before. The umask can cut it.
+	const fd = openSync(temp, 'wx', mode ?? 0o666);
+	try {
+		try {
+			writeFileSync(fd, text);
+			if (mode !== undefined) fchmodSync(fd, mode);
+		} finally {
+			closeSync(fd);
+		}
+		renameSync(temp, target);
+	} catch (error) {
+		try {
+			rmSync(temp);
+		} catch {
+			// The caller needs the error of the write or the rename, not this one.
+		}
+		throw error;
+	}
 }
 
 /** Read and interpret a file. `undefined` when the file is not JSON or is not in a format that `read` knows. */
@@ -185,6 +242,24 @@ function readTableFile(parsed: unknown, model: KeyModel): FileContent | undefine
 		return layoutItem(model, keyOfItem(model, row), row, undefined);
 	});
 	return { items, dropped: 0, converted: true };
+}
+
+/**
+ * Keep a copy of a file beside it, and return the path of the copy. A copy
+ * with the same content that an earlier load kept is that copy. A store that
+ * does not write the file again (`BLOCKS_KV_MOCK_IN_MEMORY`) loads the same
+ * file each time it is constructed, and must not add a copy each time.
+ */
+function keepCopy(source: string): string {
+	const content = readFileSync(source);
+	for (let n = 1; ; n++) {
+		const kept = n === 1 ? `${source}.bak` : `${source}.bak.${n}`;
+		if (!existsSync(kept)) break;
+		if (readFileSync(kept).equals(content)) return kept;
+	}
+	const backup = backupPath(source);
+	copyFileSync(source, backup);
+	return backup;
 }
 
 /** A name for a file to set aside: `<path>.bak`, or `<path>.bak.2`, `.bak.3`, … when that name is taken. */
@@ -270,10 +345,11 @@ function releaseItem(key: string, value: string, ttl: number | undefined): Item 
 
 /** Write the items of a release to the data file of the store, as a version 1 file: the format of that release. */
 export function saveReleaseFile(dir: string, items: Iterable<Item>): void {
+	if (inMemoryOnly()) return;
 	const entries: Record<string, unknown> = {};
 	for (const item of items) {
 		const value = item[RELEASE_VALUE];
 		entries[item[RELEASE_PK] as string] = RELEASE_TTL in item ? { value, ttl: item[RELEASE_TTL] } : value;
 	}
-	writeFileSync(join(dir, FILE_NAME), JSON.stringify(entries, null, 2));
+	replaceFile(join(dir, FILE_NAME), JSON.stringify(entries, null, 2));
 }

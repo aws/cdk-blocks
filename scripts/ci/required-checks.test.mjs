@@ -18,8 +18,10 @@
 
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
-import { describe, it } from 'node:test';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 
@@ -36,22 +38,29 @@ const E2E = [
 	'templates-windows',
 ];
 
+// The outputs of the PR workflows' Detect Changes job when it selects no job
+// and every job.
+const PR_DETECTION = {
+	nothing: { 'detect-changes': { 'e2e-index': '0', e2e: '[]', 'e2e-blocked': '[]', 'e2e-run': '[]' } },
+	everything: {
+		'detect-changes': {
+			'e2e-index': '0',
+			e2e: JSON.stringify(E2E),
+			'e2e-blocked': '[]',
+			'e2e-run': JSON.stringify(E2E),
+		},
+	},
+};
+
 // The required checks of the main branch ruleset, by workflow. `nothing` and
 // `everything` are the outputs of a successful detection job that selects no
 // job and every job.
 const REQUIRED = {
 	'pr-checks.yml': {
-		checks: ['Build, Unit Tests, E2E Local', 'E2E Production', 'E2E Sandbox'],
-		nothing: { 'detect-changes': { 'e2e-index': '0', e2e: '[]', 'e2e-blocked': '[]', 'e2e-run': '[]' } },
-		everything: {
-			'detect-changes': {
-				'e2e-index': '0',
-				e2e: JSON.stringify(E2E),
-				'e2e-blocked': '[]',
-				'e2e-run': JSON.stringify(E2E),
-			},
-		},
+		checks: ['Build, Unit Tests, E2E Local', 'E2E Templates', 'E2E Templates (Windows)'],
+		...PR_DETECTION,
 	},
+	'pr-e2e.yml': { checks: ['E2E Production', 'E2E Sandbox'], ...PR_DETECTION },
 	'e2e-amplify-interop.yml': {
 		checks: ['E2E Amplify Interop (Required)'],
 		nothing: { 'detect-changes': { 'e2e-index': '0', 'source-changed': 'false' } },
@@ -228,14 +237,17 @@ function runSteps(job, ctx) {
 	return failed ? 'failure' : 'success';
 }
 
-/** The context a job's `if:` sees. */
-function jobContext(needs, cancelled, fork = false) {
+/**
+ * The context a job's `if:` sees, in a PR run or a merge queue run (`event`
+ * `merge_group`, which has no PR and never comes from a fork).
+ */
+function jobContext(needs, cancelled, fork = false, event = 'pull_request') {
+	const payload =
+		event === 'merge_group'
+			? { merge_group: { base_sha: 'base', head_ref: 'refs/heads/gh-readonly-queue/main/pr-1-abc' } }
+			: { pull_request: { number: 1, head: { repo: { full_name: fork ? 'fork/repo' : 'owner/repo' } } } };
 	return {
-		github: {
-			event_name: 'pull_request',
-			repository: 'owner/repo',
-			event: { pull_request: { number: 1, head: { repo: { full_name: fork ? 'fork/repo' : 'owner/repo' } } } },
-		},
+		github: { event_name: event, repository: 'owner/repo', event: payload },
 		needs,
 		secrets: {},
 		status: {
@@ -254,16 +266,16 @@ function jobContext(needs, cancelled, fork = false) {
  * is true for the jobs after it. The jobs beside it keep their results, the
  * worst case for a required check downstream. Only the `required` jobs run
  * their steps; the others succeed when they start. `fork` makes the PR come
- * from a fork.
+ * from a fork, and `event` sets the event (see jobContext).
  */
-function simulate(jobs, { outputs, required, force = {}, cancel, fork }) {
+function simulate(jobs, { outputs, required, force = {}, cancel, fork, event }) {
 	const results = {};
 	const visit = (id) => {
 		if (results[id]) return results[id];
 		const job = jobs[id];
 		const needs = Object.fromEntries(needsOf(job).map((n) => [n, visit(n)]));
 		const cancelled = cancel !== undefined && upstreamOf(jobs, id).has(cancel);
-		const ctx = jobContext(needs, cancelled, fork);
+		const ctx = jobContext(needs, cancelled, fork, event);
 		let result;
 		try {
 			if (!condition(job.if, ctx)) result = 'skipped';
@@ -385,3 +397,127 @@ for (const [file, spec] of Object.entries(REQUIRED)) {
 		}
 	});
 }
+
+// The workflows the merge queue runs (`on: merge_group`) must report every
+// required check they hold on the merge group too: a check that never reports
+// holds the PR in the queue until it times out, and one that skips passes
+// without running. The same failure paths hold there as on the PR.
+for (const [file, spec] of Object.entries(REQUIRED)) {
+	const workflow = parse(readFileSync(`${WORKFLOWS}${file}`, 'utf8'));
+	if (!workflow.on?.merge_group) continue;
+	describe(`${file} in the merge queue`, () => {
+		const { jobs } = workflow;
+		const byName = Object.fromEntries(Object.entries(jobs).map(([id, job]) => [job.name ?? id, id]));
+		const requiredIds = new Set(spec.checks.map((name) => byName[name]));
+		const event = 'merge_group';
+
+		for (const name of spec.checks) {
+			const id = byName[name];
+
+			it(`${name}: runs when detection selects everything`, () => {
+				const results = simulate(jobs, { outputs: spec.everything, required: requiredIds, event });
+				assert.equal(results[id].result, 'success');
+			});
+
+			it(`${name}: passes when detection selects nothing`, () => {
+				const { result } = simulate(jobs, { outputs: spec.nothing, required: requiredIds, event })[id];
+				assert.ok(['success', 'skipped'].includes(result), result);
+			});
+
+			const required = [...upstreamOf(jobs, id)].filter((u) => requiredIds.has(u));
+			for (const u of [...upstreamOf(jobs, id)].filter((u) => !requiredIds.has(u))) {
+				for (const result of ['failure', 'cancelled']) {
+					it(`${name}: fails when ${u} ends ${result}`, (t) => {
+						const cancel = result === 'cancelled' ? u : undefined;
+						const scenario = {
+							outputs: spec.everything,
+							required: requiredIds,
+							force: { [u]: result },
+							cancel,
+							event,
+						};
+						const results = simulate(jobs, scenario);
+						if (results[u].result !== result) return t.skip(`${u} doesn't start here`);
+						if (required.some((r) => ['failure', 'cancelled'].includes(results[r].result)))
+							return assert.ok(['failure', 'skipped'].includes(results[id].result));
+						assert.equal(results[id].result, 'failure', `${name} ends ${results[id].result}`);
+					});
+				}
+			}
+		}
+	});
+}
+
+// The simulation above is given Detect Changes' outputs. This runs the interop
+// workflow's own script on a real repository: the suites must run on exactly
+// one of the two events, and a diff that fails must fail the job, not read as
+// "no source change", which the required check passes.
+describe('e2e-amplify-interop.yml Detect Changes', () => {
+	const { jobs } = parse(readFileSync(`${WORKFLOWS}e2e-amplify-interop.yml`, 'utf8'));
+	const step = jobs['detect-changes'].steps.find((s) => s.id === 'check');
+	const dir = mkdtempSync(join(tmpdir(), 'interop-detect-'));
+	after(() => rmSync(dir, { recursive: true, force: true }));
+
+	const git = (...args) => {
+		const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args], {
+			cwd: dir,
+			encoding: 'utf8',
+		});
+		assert.equal(r.status, 0, r.stderr);
+		return r.stdout.trim();
+	};
+	git('init', '-q');
+	git('commit', '-q', '--allow-empty', '-m', 'base');
+	const base = git('rev-parse', 'HEAD');
+	const commits = {};
+	for (const [change, path] of [
+		['source', 'packages'],
+		['docs', 'docs'],
+	]) {
+		git('checkout', '-q', '--detach', base);
+		mkdirSync(join(dir, path));
+		writeFileSync(join(dir, path, 'file'), '');
+		git('add', '-A');
+		git('commit', '-q', '-m', change);
+		commits[change] = git('rev-parse', 'HEAD');
+	}
+
+	/** Runs the step on `change`; `mergeBase` is the commit the event (or origin/main) names, if it exists. */
+	function detect(event, inQueue, change, mergeBase = base) {
+		git('checkout', '-q', '--detach', commits[change]);
+		if (event === 'pull_request' && mergeBase !== base) git('update-ref', '-d', 'refs/remotes/origin/main');
+		else git('update-ref', 'refs/remotes/origin/main', base);
+		const ctx = {
+			github: { event_name: event, event: event === 'merge_group' ? { merge_group: { base_sha: mergeBase } } : {} },
+			vars: { AMPLIFY_INTEROP_IN_MERGE_QUEUE: inQueue },
+		};
+		const output = join(dir, '.git', 'step-output');
+		writeFileSync(output, '');
+		const env = Object.fromEntries(Object.entries(step.env).map(([k, v]) => [k, interpolate(v, ctx)]));
+		const r = spawnSync('bash', ['-e', '-c', step.run], {
+			cwd: dir,
+			env: { PATH: process.env.PATH, GITHUB_OUTPUT: output, ...env },
+			encoding: 'utf8',
+		});
+		return { failed: r.status !== 0, output: readFileSync(output, 'utf8').trim() };
+	}
+
+	for (const inQueue of [undefined, 'false', 'true']) {
+		for (const event of ['pull_request', 'merge_group']) {
+			const runs = event === (inQueue === 'true' ? 'merge_group' : 'pull_request');
+			it(`${runs ? 'selects' : 'skips'} the suites on ${event} with the variable ${inQueue ?? 'unset'}`, () => {
+				assert.deepEqual(detect(event, inQueue, 'source'), { failed: false, output: `source-changed=${runs}` });
+				assert.deepEqual(detect(event, inQueue, 'docs'), { failed: false, output: 'source-changed=false' });
+			});
+		}
+	}
+
+	for (const [event, inQueue] of [
+		['pull_request', undefined],
+		['merge_group', 'true'],
+	]) {
+		it(`fails on ${event} when the base commit is unknown`, () => {
+			assert.deepEqual(detect(event, inQueue, 'source', 'd'.repeat(40)), { failed: true, output: '' });
+		});
+	}
+});

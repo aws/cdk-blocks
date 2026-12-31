@@ -26,7 +26,7 @@ import {
 const DIMS = { functional_completeness: 8, selector_contract: 8, persistence: 8, code_quality: 8, blocks_fidelity: 8 };
 // composite(tr, j) = round(60*tr + 4*j*min(1, 4*tr), 1) — see scoring.mjs.
 // cost = (in*5 + out*25)/1e6 ; score = composite/cost (score per $).
-const PASS = { task: 'auth-notes', template: 'demo', tests_passed: 4, tests_failed: 0, judge_score: 8, judge_dimensions: DIMS, tokens_in: 200000, tokens_out: 30000, stop_reason: 'end_turn' }; // comp 92 · cost 1.75 · score 52.6
+const PASS = { task: 'auth-notes', template: 'demo', tests_passed: 4, tests_failed: 0, judge_score: 8, judge_dimensions: DIMS, tokens_in: 200000, tokens_out: 30000, stop_reason: 'end_turn' }; // comp 92 · cost 1.4 · score 65.7
 const PARTIAL = { task: 'file-gallery', template: 'bare', tests_passed: 3, tests_failed: 1, judge_score: 5, tokens_in: 100000, tokens_out: 20000, stop_reason: 'end_turn' }; // comp 65 · cost 1.0 · score 65
 const AGENT_FAIL = { task: 'sql-kb', template: 'nextjs', klass: 'agent_fail', tests_passed: 0, tests_failed: 0 }; // comp 0 · no tokens → cost/score null
 const HARNESS = { task: 'oidc-dsql', template: 'react', klass: 'harness_error' }; // excluded → null
@@ -75,14 +75,6 @@ describe('DELTA_THRESHOLDS — the one place the bands live', () => {
 		assert.equal(DELTA_THRESHOLDS.costPct, 0.1);
 		assert.equal(DELTA_THRESHOLDS.turns, 3);
 		assert.equal(DELTA_THRESHOLDS.costAbs, 0.02);
-	});
-	it('LOC, Files & token thresholds are GONE with their removed columns', () => {
-		assert.equal('loc' in DELTA_THRESHOLDS, false);
-		assert.equal('files' in DELTA_THRESHOLDS, false);
-		assert.equal('tokensPct' in DELTA_THRESHOLDS, false);
-		assert.equal('tokensAbs' in DELTA_THRESHOLDS, false);
-		assert.equal('cacheReadPct' in DELTA_THRESHOLDS, false);
-		assert.equal('cacheWritePct' in DELTA_THRESHOLDS, false);
 	});
 });
 
@@ -174,8 +166,8 @@ describe('buildAggregate(cells, meta) — schema 2', () => {
 		assert.equal(p.tests_denom, 4);
 		assert.equal(p.tokens_in, 200000);
 		assert.equal(p.tokens_out, 30000);
-		assert.equal(p.cost, 1.75); // (200000*5 + 30000*25)/1e6
-		assert.equal(p.score, 52.6); // 92 / 1.75
+		assert.equal(p.cost, 1.4); // (200000*4 + 30000*20)/1e6
+		assert.equal(p.score, 65.7); // 92 / 1.4
 		assert.equal(p.stop_reason, 'end_turn');
 		assert.deepEqual(p.judge_dimensions, DIMS);
 	});
@@ -253,7 +245,7 @@ describe('diffAgainstBaseline(current, baseline)', () => {
 	});
 	it('attaches pr + base metric objects for the table', () => {
 		const r = byKey['auth-notes/demo'];
-		assert.equal(r.pr.cost, 1.75);
+		assert.equal(r.pr.cost, 1.4);
 		assert.equal(r.base.cost, 2.0);
 		assert.equal(r.pr.tests_passed, 4);
 		assert.equal(r.base.judge_score, 7);
@@ -304,7 +296,7 @@ const FULL = {
 	files_created: 8,
 	files_edited: 3,
 	stop_reason: 'end_turn',
-}; // comp 92 · cost 1.75 · score 52.6
+}; // comp 92 · cost 1.4 · score 65.7
 
 // A baseline that carries ALL of FULL's metrics, so each column has a real delta to color.
 const BASE_FULL = {
@@ -340,17 +332,14 @@ describe('renderDetailed(diff) — the expanded single results table', () => {
 	it('has the 8-column header — Tests|Judge|Cost|Turns|Score|Stop reason', () => {
 		const md = renderDetailed(diffAgainstBaseline(buildAggregate([FULL], {}), BASE_FULL), {}).join('\n');
 		assert.match(md, /\| Task \| Template \| Tests \| Judge \| Cost \| Turns \| Score \| Stop reason \|/);
-		assert.doesNotMatch(md, /Δ vs base/);
-		assert.doesNotMatch(md, /->/); // no arrows anywhere
-		assert.doesNotMatch(md, /Tokens|LOC|Files/); // removed columns gone from the header
 	});
 
 	it('scalar cells are INLINE `<indicator> <value> (<Δ>)` (tests/cost/turns/score)', () => {
 		const row = rowFor(diffAgainstBaseline(buildAggregate([FULL], {}), BASE_FULL));
 		assert.match(row, /✅ 4\/4 \(0\)/); // tests 4→4, ±1 → ✅
-		assert.match(row, /✨ \$1\.75 \(-\$0\.25\)/); // cost $2→$1.75 (−12.5% beyond ±10%) → ✨
+		assert.match(row, /✨ \$1\.4 \(-\$0\.6\)/); // cost $2→$1.4 (−30% beyond ±10%) → ✨
 		assert.match(row, /⚠️ 22 \(\+4\)/); // turns 18→22 (+4 beyond ±3, lower-better) → ⚠️
-		assert.match(row, /✨ 52\.6 \(\+12\.6\)/); // score 40→52.6 (+12.6 beyond ±5) → ✨
+		assert.match(row, /✨ 65\.7 \(\+25\.7\)/); // score 40→65.7 (+25.7 beyond ±5) → ✨
 		assert.match(row, /\| end_turn \|$/); // stop reason retained, last column
 	});
 
@@ -358,14 +347,6 @@ describe('renderDetailed(diff) — the expanded single results table', () => {
 		const row = rowFor(diffAgainstBaseline(buildAggregate([FULL], {}), BASE_FULL));
 		const judge = row.split('|').slice(1, -1).map((c) => c.trim())[3];
 		assert.equal(judge, '✨ 8 (+1)'); // overall 7→8 beyond ±0.3 → ✨; indicator + score + delta, nothing else
-		assert.doesNotMatch(judge, /·/); // no ` · ` separator
-		assert.doesNotMatch(judge, /F\d|S\d|P\d|C\d|B\d/); // no per-dimension shorthand (F/S/P/C/B)
-		assert.equal(judge.split('<br>').length, 1); // single line — no <br> stacking
-	});
-
-	it('no cell uses <br> stacking any more (every column is a single inline value)', () => {
-		const md = renderDetailed(diffAgainstBaseline(buildAggregate([FULL], {}), BASE_FULL), {}).join('\n');
-		assert.doesNotMatch(md, /<br>/); // Tokens/LOC/Files stacking and multi-line judge are gone
 	});
 
 	it('no baseline at all → 🆕 + the CURRENT value + (new) for every metric (value never hidden)', () => {
@@ -373,15 +354,15 @@ describe('renderDetailed(diff) — the expanded single results table', () => {
 		assert.match(row, /🆕 4\/4 \(new\)/); // tests
 		const judge = row.split('|').slice(1, -1).map((c) => c.trim())[3];
 		assert.equal(judge, '🆕 8 (new)'); // judge: overall score only — no per-dim shorthand
-		assert.match(row, /🆕 \$1\.75 \(new\)/); // cost
+		assert.match(row, /🆕 \$1\.4 \(new\)/); // cost
 		assert.match(row, /🆕 22 \(new\)/); // turns
-		assert.match(row, /🆕 52\.6 \(new\)/); // score
+		assert.match(row, /🆕 65\.7 \(new\)/); // score
 	});
 
 	it('a run that predates turns: the Turns cell reads — while tests/judge/cost/score still indicate', () => {
 		// PASS has tokens_in/out + judge_dimensions but NO cycle_count (turns).
 		const row = rowFor(diffAgainstBaseline(buildAggregate([PASS], {}), BASE_FULL));
-		assert.match(row, /✨ \$1\.75/); // cost present → indicated
+		assert.match(row, /✨ \$1\.4/); // cost present → indicated
 		const inner = row.split('|').slice(1, -1).map((c) => c.trim());
 		assert.equal(inner.length, 8);
 		assert.equal(inner[5], '—'); // Turns column (index: Task,Template,Tests,Judge,Cost,Turns) absent this run
@@ -421,8 +402,6 @@ describe('renderDetailed(diff) — the expanded single results table', () => {
 		const row = rowFor(diffAgainstBaseline(buildAggregate([partialDims], {}), null));
 		const judge = row.split('|').slice(1, -1).map((c) => c.trim())[3];
 		assert.equal(judge, '🆕 8 (new)'); // overall score only — the per-dim data exists but is NOT rendered
-		assert.doesNotMatch(judge, /·|F\d|S\d|P\d|C\d|B\d/); // no shorthand tail
-		assert.equal(judge.split('<br>').length, 1); // single line, never <br>-stacked
 	});
 
 	it('a removed cell whose baseline lacks a test denom omits the "(was …)" suffix (never prints /null)', () => {

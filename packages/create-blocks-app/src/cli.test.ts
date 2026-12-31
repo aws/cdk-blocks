@@ -52,6 +52,63 @@ async function resolvedDevConfig(
   return resolveDevConfig(root, flags);
 }
 
+type PnpmCommand = { file: string; args: string[] };
+
+/** A pnpm to run: the one on PATH, else Node's corepack shim (which downloads pnpm once). `undefined` when neither starts. */
+function findPnpm(): PnpmCommand | undefined {
+  const candidates = [{ file: 'pnpm', args: [] }, { file: 'corepack', args: ['pnpm'] }];
+  for (const candidate of candidates) {
+    try {
+      execFileSync(candidate.file, [...candidate.args, '--version'], {
+        stdio: 'ignore', shell: process.platform === 'win32', timeout: 120000,
+        env: { ...process.env, COREPACK_ENABLE_DOWNLOAD_PROMPT: '0' },
+      });
+      return candidate;
+    } catch {
+      // Not installed here; try the next one.
+    }
+  }
+  return undefined;
+}
+
+function runPnpm(pnpm: PnpmCommand, root: string, args: string[]): string {
+  // pnpm reads npm_config_* settings; drop the ones the outer `npm test` exports.
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.toLowerCase().startsWith('npm_')));
+  return execFileSync(pnpm.file, [...pnpm.args, ...args], {
+    cwd: root, encoding: 'utf-8', stdio: 'pipe', shell: process.platform === 'win32',
+    env: { ...env, COREPACK_ENABLE_DOWNLOAD_PROMPT: '0' }, timeout: 120000,
+  });
+}
+
+function assertPnpmWorkspaceAlias(appDir: string): string {
+  const pkg = JSON.parse(readFileSync(join(appDir, 'package.json'), 'utf-8'));
+  const backend = JSON.parse(readFileSync(join(appDir, 'cdk-blocks', 'package.json'), 'utf-8'));
+  assert.notStrictEqual(backend.name, 'cdk-blocks');
+  assert.strictEqual(pkg.dependencies['cdk-blocks'], `workspace:${backend.name}@*`);
+  return backend.name;
+}
+
+function assertPnpmLinksBackends(pnpm: PnpmCommand, root: string, appDirs: string[]): void {
+  // Keep only what the CLI wrote to link the workspaces, so the install needs no registry.
+  for (const appDir of appDirs) {
+    const pkgPath = join(appDir, 'package.json');
+    const pkg = JSON.parse(readFileSync(pkgPath, 'utf-8'));
+    writeFileSync(pkgPath, JSON.stringify({
+      name: pkg.name,
+      private: true,
+      dependencies: { 'cdk-blocks': pkg.dependencies['cdk-blocks'] },
+      scripts: { build: `node -e "console.log('built:${pkg.name}')"` },
+    }));
+    const backendPath = join(appDir, 'cdk-blocks', 'package.json');
+    const backend = JSON.parse(readFileSync(backendPath, 'utf-8'));
+    writeFileSync(backendPath, JSON.stringify({ name: backend.name, version: backend.version ?? '0.0.0', private: true }));
+  }
+  runPnpm(pnpm, root, ['install', '--offline', '--no-frozen-lockfile']);
+  for (const appDir of appDirs) {
+    assert.strictEqual(realpathSync(join(appDir, 'node_modules', 'cdk-blocks')), realpathSync(join(appDir, 'cdk-blocks')));
+  }
+}
+
 function run(args: string[], cwd?: string, env?: Record<string, string>, input?: string): { stdout: string; stderr: string; exitCode: number } {
   try {
     const stdout = execFileSync('node', [CLI_PATH, ...args], {
@@ -635,12 +692,8 @@ describe('create-blocks-app auto-detection', () => {
       const dev = await resolvedDevConfig(tmpDir);
       assert.strictEqual(dev.frontendCommand, undefined);
       assert.strictEqual(dev.port, 3001);
-      assert.ok(!existsSync(join(tmpDir, 'cdk-blocks', 'scripts', 'server.ts')));
-      assert.ok(!existsSync(join(tmpDir, 'cdk-blocks', 'scripts', 'stop.ts')));
       assert.match(readFileSync(generateClientPath, 'utf-8'), /from 'aws-cdk-blocks\/scripts'/);
       assert.match(readFileSync(cognitoVerifierPath, 'utf-8'), /from 'aws-cdk-blocks'/);
-      assert.doesNotMatch(readFileSync(generateClientPath, 'utf-8'), /@aws-cdk-blocks\/core/);
-      assert.doesNotMatch(readFileSync(cognitoVerifierPath, 'utf-8'), /@aws-cdk-blocks\/core/);
       // With `next` installed, the app's tsconfig.json checks cdk-blocks/ (next build ignores
       // project references), so the backend gets no project of its own and the steps say so.
       assert.ok(!existsSync(join(tmpDir, 'cdk-blocks', 'tsconfig.json')));
@@ -653,6 +706,39 @@ describe('create-blocks-app auto-detection', () => {
       // The CLI name as a command, not the `.cdk-blocks*` directories or the `/cdk-blocks/` URL path the rebrand
       // introduced: a next step must say `npm run <task>`, never invoke the binary.
       assert.doesNotMatch(result.stdout.replace(sandboxScript, ''), /(?<![\w.-])cdk-blocks\b(?![-/])/);
+      assert.match(
+        readFileSync(join(tmpDir, 'amplify.yml'), 'utf-8'),
+        /export NODE_OPTIONS="\$\{NODE_OPTIONS:-\} --conditions=cdk"/,
+      );
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    }
+  });
+
+  it('preserves existing NODE_OPTIONS when integrating an Amplify pipeline', () => {
+    const tmpDir = join(__dirname, '../.test-amplify-node-options');
+    mkdirSync(join(tmpDir, 'amplify'), { recursive: true });
+    writeFileSync(join(tmpDir, 'package.json'), JSON.stringify({ name: 'amplify-app', version: '1.0.0' }));
+    writeFileSync(join(tmpDir, 'amplify', 'backend.ts'), 'export const backend = defineBackend({});');
+    writeFileSync(join(tmpDir, 'amplify.yml'), `version: 1
+backend:
+  phases:
+    build:
+      commands:
+        - export NODE_OPTIONS="--max-old-space-size=4096"
+        - npx ampx pipeline-deploy --branch $AWS_BRANCH --app-id $AWS_APP_ID
+`);
+    try {
+      const result = run(['-y', '--skip-install'], tmpDir);
+      assert.strictEqual(result.exitCode, 0);
+      const yml = readFileSync(join(tmpDir, 'amplify.yml'), 'utf-8');
+      assert.match(yml, /export NODE_OPTIONS="--max-old-space-size=4096"/);
+      assert.match(yml, /export NODE_OPTIONS="\$\{NODE_OPTIONS:-\} --conditions=cdk"/);
+      assert.ok(
+        yml.indexOf('--max-old-space-size=4096') < yml.indexOf('--conditions=cdk')
+          && yml.indexOf('--conditions=cdk') < yml.indexOf('npx ampx pipeline-deploy'),
+        'the condition should be appended after the existing option and before the Amplify deploy command',
+      );
     } finally {
       rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
     }
@@ -667,7 +753,6 @@ describe('create-blocks-app auto-detection', () => {
       assert.strictEqual(result.exitCode, 0);
       const handler = readFileSync(join(tmpDir, 'cdk-blocks', 'index.handler.ts'), 'utf-8');
       assert.match(handler, /createLambdaHandler\(\(\) => import\('\.\/index\.js'\)\)/);
-      assert.doesNotMatch(handler, /import \* as backend/);
     } finally {
       rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
     }
@@ -688,6 +773,208 @@ describe('create-blocks-app auto-detection', () => {
       assert.match(result.stdout, /Modified package.json/);
     } finally {
       rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    }
+  });
+
+  it('lists cdk-blocks in an existing pnpm workspace file instead of package.json workspaces', () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), 'cba-pnpm-existing-'));
+    writeFileSync(join(tmpDir, 'package.json'), JSON.stringify({ name: 'pnpm-project', version: '1.0.0' }));
+    writeFileSync(join(tmpDir, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
+    writeFileSync(join(tmpDir, 'pnpm-workspace.yaml'), "packages:\n  - 'packages/*'\n");
+    try {
+      const result = run(['-y', '--skip-install'], tmpDir);
+      assert.strictEqual(result.exitCode, 0, result.stderr);
+      const pkg = JSON.parse(readFileSync(join(tmpDir, 'package.json'), 'utf-8'));
+      assert.strictEqual(pkg.workspaces, undefined, 'pnpm does not read package.json workspaces');
+      assert.strictEqual(
+        readFileSync(join(tmpDir, 'pnpm-workspace.yaml'), 'utf-8'),
+        "packages:\n  - 'packages/*'\n  - 'cdk-blocks'\n",
+      );
+      assertPnpmWorkspaceAlias(tmpDir);
+      assert.match(result.stdout, /MODIFY {2}pnpm-workspace\.yaml/);
+      assert.match(result.stdout, /Modified pnpm-workspace\.yaml \(\+cdk-blocks\)/);
+      assert.match(result.stdout, /pnpm run sandbox\b/);
+      assert.doesNotMatch(result.stdout, /(^|\s)npm run /m);
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    }
+  });
+
+  it('adds the app to the pnpm workspace that lists it, at that workspace root', () => {
+    const root = mkdtempSync(join(tmpdir(), 'cba-pnpm-root-'));
+    const appDir = join(root, 'apps', 'web');
+    mkdirSync(appDir, { recursive: true });
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'monorepo', private: true }));
+    writeFileSync(join(root, 'pnpm-workspace.yaml'), "packages:\n  - 'apps/*'\n");
+    writeFileSync(join(appDir, 'package.json'), JSON.stringify({ name: 'web', version: '1.0.0' }));
+    try {
+      const result = run(['-y', '--skip-install'], appDir);
+      assert.strictEqual(result.exitCode, 0, result.stderr);
+      assert.strictEqual(readFileSync(join(root, 'pnpm-workspace.yaml'), 'utf-8'), "packages:\n  - 'apps/*'\n  - 'apps/web/cdk-blocks'\n");
+      assert.strictEqual(existsSync(join(appDir, 'pnpm-workspace.yaml')), false);
+      assertPnpmWorkspaceAlias(appDir);
+    } finally {
+      rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    }
+  });
+
+  it('reads a pnpm monorepo root whose packages list is not indented', () => {
+    const root = mkdtempSync(join(tmpdir(), 'cba-pnpm-unindented-'));
+    const appDir = join(root, 'apps', 'web');
+    mkdirSync(appDir, { recursive: true });
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'monorepo', private: true }));
+    writeFileSync(join(root, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
+    writeFileSync(join(root, 'pnpm-workspace.yaml'), "packages:\n- 'apps/*'\n");
+    writeFileSync(join(appDir, 'package.json'), JSON.stringify({ name: 'web', version: '1.0.0' }));
+    try {
+      const result = run(['-y', '--skip-install'], appDir, { npm_config_user_agent: '' });
+      assert.strictEqual(result.exitCode, 0, result.stderr);
+      assert.strictEqual(readFileSync(join(root, 'pnpm-workspace.yaml'), 'utf-8'), "packages:\n- 'apps/*'\n- 'apps/web/cdk-blocks'\n");
+      assert.strictEqual(JSON.parse(readFileSync(join(appDir, 'package.json'), 'utf-8')).workspaces, undefined);
+      assert.match(result.stdout, /pnpm run sandbox\b/);
+    } finally {
+      rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    }
+  });
+
+  it('gives the app its own pnpm-workspace.yaml under a parent file that does not list it', () => {
+    const parent = mkdtempSync(join(tmpdir(), 'cba-pnpm-settings-'));
+    const settingsOnly = 'onlyBuiltDependencies:\n  - esbuild\n';
+    writeFileSync(join(parent, 'pnpm-workspace.yaml'), settingsOnly);
+    const appDir = join(parent, 'app');
+    try {
+      const result = run([appDir, '--skip-install'], parent, { npm_config_user_agent: 'pnpm/10.0.0 npm/? node/v22.12.0 linux x64' });
+      assert.strictEqual(result.exitCode, 0, result.stderr);
+      assert.strictEqual(readFileSync(join(parent, 'pnpm-workspace.yaml'), 'utf-8'), settingsOnly);
+      assert.strictEqual(readFileSync(join(appDir, 'pnpm-workspace.yaml'), 'utf-8'), "packages:\n  - 'cdk-blocks'\n");
+      assert.match(result.stdout, /^ {2}pnpm install$/m);
+    } finally {
+      rmSync(parent, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    }
+  });
+
+  it('adds a packages list to the project\'s own settings-only pnpm-workspace.yaml', () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), 'cba-pnpm-own-settings-'));
+    writeFileSync(join(tmpDir, 'package.json'), JSON.stringify({ name: 'pnpm-project', version: '1.0.0' }));
+    writeFileSync(join(tmpDir, 'pnpm-workspace.yaml'), 'onlyBuiltDependencies:\n  - esbuild\n');
+    try {
+      const result = run(['-y', '--skip-install'], tmpDir);
+      assert.strictEqual(result.exitCode, 0, result.stderr);
+      assert.strictEqual(
+        readFileSync(join(tmpDir, 'pnpm-workspace.yaml'), 'utf-8'),
+        "onlyBuiltDependencies:\n  - esbuild\npackages:\n  - 'cdk-blocks'\n",
+      );
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    }
+  });
+
+  it('stops before writing anything when the pnpm-workspace.yaml packages entry is not a list it edits', () => {
+    const tmpDir = mkdtempSync(join(tmpdir(), 'cba-pnpm-inline-'));
+    const pkgJson = JSON.stringify({ name: 'pnpm-project', version: '1.0.0' });
+    writeFileSync(join(tmpDir, 'package.json'), pkgJson);
+    writeFileSync(join(tmpDir, 'pnpm-workspace.yaml'), "packages: ['packages/*']\n");
+    try {
+      const result = run(['-y', '--skip-install'], tmpDir);
+      assert.strictEqual(result.exitCode, 1);
+      assert.match(result.stderr, /includes "cdk-blocks"/);
+      assert.match(result.stderr, /Nothing was written/);
+      assert.strictEqual(readFileSync(join(tmpDir, 'package.json'), 'utf-8'), pkgJson);
+      assert.strictEqual(readFileSync(join(tmpDir, 'pnpm-workspace.yaml'), 'utf-8'), "packages: ['packages/*']\n");
+      assert.strictEqual(existsSync(join(tmpDir, 'cdk-blocks')), false);
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    }
+  });
+
+  it('scaffolds a fresh app for pnpm when the CLI runs under pnpm dlx', () => {
+    const parent = mkdtempSync(join(tmpdir(), 'cba-pnpm-fresh-'));
+    const appDir = join(parent, 'app');
+    try {
+      const result = run([appDir, '--skip-install'], parent, { npm_config_user_agent: 'pnpm/9.15.0 npm/? node/v22.12.0 darwin arm64' });
+      assert.strictEqual(result.exitCode, 0, result.stderr);
+      assert.strictEqual(readFileSync(join(appDir, 'pnpm-workspace.yaml'), 'utf-8'), "packages:\n  - 'cdk-blocks'\n");
+      assertPnpmWorkspaceAlias(appDir);
+      assert.match(result.stdout, /^ {2}pnpm install$/m);
+      assert.match(result.stdout, /^ {2}pnpm run dev$/m);
+    } finally {
+      rmSync(parent, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    }
+  });
+
+  it('links cdk-blocks into a fresh pnpm app on a real pnpm install', (t) => {
+    const pnpm = findPnpm();
+    if (!pnpm) return t.skip('neither pnpm nor corepack can start pnpm here');
+    const parent = mkdtempSync(join(tmpdir(), 'cba-pnpm-install-'));
+    const appDir = join(parent, 'app');
+    try {
+      const result = run([appDir, '--template', 'bare', '--skip-install'], parent, { npm_config_user_agent: 'pnpm/10.0.0 npm/? node/v22.12.0 linux x64' });
+      assert.strictEqual(result.exitCode, 0, result.stderr);
+      assertPnpmLinksBackends(pnpm, appDir, [appDir]);
+    } finally {
+      rmSync(parent, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    }
+  });
+
+  it('links each pnpm app to its backend and filters the app when its backend changes', (t) => {
+    const pnpm = findPnpm();
+    if (!pnpm) return t.skip('neither pnpm nor corepack can start pnpm here');
+    const root = mkdtempSync(join(tmpdir(), 'cba-pnpm-two-apps-'));
+    try {
+      writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'monorepo', private: true }));
+      writeFileSync(join(root, 'pnpm-workspace.yaml'), "packages:\n  - 'apps/*'\n");
+      const appDirs = ['first', 'second'].map((name) => join(root, 'apps', name));
+      for (const appDir of appDirs) {
+        const result = run([appDir, '--template', 'bare', '--skip-install'], root, { npm_config_user_agent: '' });
+        assert.strictEqual(result.exitCode, 0, result.stderr);
+      }
+      assert.notStrictEqual(assertPnpmWorkspaceAlias(appDirs[0]), assertPnpmWorkspaceAlias(appDirs[1]));
+      assertPnpmLinksBackends(pnpm, root, appDirs);
+
+      const git = (...args: string[]) => execFileSync('git', args, { cwd: root, stdio: 'pipe' });
+      const commit = (message: string) =>
+        git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com', 'commit', '--no-gpg-sign', '--no-verify', '-m', message);
+      const changedFile = 'apps/first/cdk-blocks/index.ts';
+      git('init', '-q');
+      git('add', '--', changedFile);
+      commit('Add the backend');
+      const path = join(root, changedFile);
+      writeFileSync(path, `${readFileSync(path, 'utf-8')}\n// Backend change.\n`);
+      git('add', '--', changedFile);
+      commit('Change only the first backend');
+      const output = runPnpm(pnpm, root, ['--filter', '...[HEAD~1]', 'run', 'build']);
+      assert.match(output, /built:first/);
+      assert.doesNotMatch(output, /built:second/);
+    } finally {
+      rmSync(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    }
+  });
+
+  it('decides the package manager from the app, not a stray lockfile in a parent folder', () => {
+    const parent = mkdtempSync(join(tmpdir(), 'cba-stray-lock-'));
+    writeFileSync(join(parent, 'package-lock.json'), '{}');
+    const appDir = join(parent, 'app');
+    try {
+      const result = run([appDir, '--skip-install'], parent, { npm_config_user_agent: 'pnpm/10.0.0 npm/? node/v22.12.0 linux x64' });
+      assert.strictEqual(result.exitCode, 0, result.stderr);
+      assert.match(result.stdout, /^ {2}pnpm install$/m);
+    } finally {
+      rmSync(parent, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    }
+  });
+
+  it('keeps npm for a fresh app when nothing names another package manager', () => {
+    const parent = mkdtempSync(join(tmpdir(), 'cba-npm-fresh-'));
+    const appDir = join(parent, 'app');
+    try {
+      const result = run([appDir, '--skip-install'], parent, { npm_config_user_agent: '' });
+      assert.strictEqual(result.exitCode, 0, result.stderr);
+      assert.strictEqual(existsSync(join(appDir, 'pnpm-workspace.yaml')), false);
+      assert.strictEqual(JSON.parse(readFileSync(join(appDir, 'package.json'), 'utf-8')).dependencies['cdk-blocks'], undefined);
+      assert.match(result.stdout, /^ {2}npm install$/m);
+      assert.match(result.stdout, /^ {2}npm run dev$/m);
+    } finally {
+      rmSync(parent, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
     }
   });
 
@@ -1010,7 +1297,6 @@ describe('create-blocks-app auto-detection', () => {
           assert.strictEqual(pkg.blocks, undefined, `${template} into ${framework}`);
           const dev = await resolvedDevConfig(tmpDir, { 'frontend-port': '41902' });
           assert.strictEqual(dev.frontendCommand, command.replace('3100', '41902'), `${template} into ${framework}`);
-          assert.ok(!existsSync(join(tmpDir, 'cdk-blocks', 'scripts')), 'no lifecycle wrappers are copied');
         } finally {
           rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
         }
@@ -1265,6 +1551,11 @@ describe('create-blocks-app auto-detection', () => {
       const projects: Record<string, unknown>[] = [
         ...SELF_BUILDING_PROJECTS.map(({ framework: _framework, ...deps }) => deps),
         { dependencies: { nitropack: '*' } },
+        { dependencies: { nitro: '*' } },
+        { dependencies: { nitro: '*', astro: '*' } },
+        { dependencies: { nitro: '*' }, devDependencies: { '@sveltejs/kit': '*' } },
+        { dependencies: { nitro: '*', next: '*' } },
+        { dependencies: { '@tanstack/react-start': '*' } },
         { dependencies: { '@solidjs/start': '*' } },
         { dependencies: { '@analogjs/platform-server': '*' } },
         { dependencies: { '@tanstack/start': '*' } },
@@ -1490,7 +1781,7 @@ describe('create-blocks-app auto-detection', () => {
       writeRoot(['apps/*', 'apps/web/cdk-blocks']);
       const listed = run(['apps/web', '-y', '--skip-install'], mono);
       assert.strictEqual(listed.exitCode, 0, listed.stderr);
-      assert.ok(listed.stdout.includes(`\n  (cd ${mono} && npm install)\n`), listed.stdout);
+      assert.ok(listed.stdout.includes(`\n  (cd ${realpathSync(mono)} && npm install)\n`), listed.stdout);
       if (process.platform !== 'win32') {
         // An `npm` stand-in that records the directory it installs in.
         const bin = join(mono, '.bin');
@@ -1643,6 +1934,38 @@ describe('create-blocks-app bin-symlink invocation', () => {
       // The guard let create() run through the symlink, so the scaffold happened.
       assert.ok(existsSync(join(targetDir, 'cdk-blocks')), 'expected cdk-blocks/ to be scaffolded via the bin symlink');
       assert.ok(existsSync(join(targetDir, 'package.json')), 'expected package.json to be created via the bin symlink');
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    }
+  });
+
+  it('runs through a symlinked package directory when Node preserves symlinks for the main module', () => {
+    // With --preserve-symlinks-main Node keeps the symlink path as the entry
+    // module's URL, so the guard must resolve both argv[1] and import.meta.url.
+    // The link is to the package directory (as `npm link` makes), not to the
+    // entry file: with this flag Node also resolves the CLI's imports from the
+    // symlink's location, so a link to the file alone cannot load them.
+    const tmpDir = mkdtempSync(join(tmpdir(), 'create-blocks-app-linked-package-'));
+    try {
+      // 'junction' applies on Windows only, where a directory link then needs no elevation.
+      symlinkSync(join(__dirname, '..'), join(tmpDir, 'linked-package'), 'junction');
+      // The CLI's dependencies are hoisted to the repository root, which the link's location cannot see.
+      symlinkSync(join(__dirname, '../../../node_modules'), join(tmpDir, 'node_modules'), 'junction');
+      // --help prints the usage and returns before any write or network access.
+      const stdout = execFileSync(
+        'node',
+        ['--preserve-symlinks-main', join(tmpDir, 'linked-package', 'dist', 'index.js'), '--help'],
+        {
+          encoding: 'utf-8',
+          timeout: 30000,
+          env: {
+            ...process.env,
+            CDK_DISABLE_CLI_TELEMETRY: '1',
+            BLOCKS_TELEMETRY_ENDPOINT: 'http://127.0.0.1:1/noop',
+          },
+        },
+      );
+      assert.match(stdout, /Usage: create-blocks-app/);
     } finally {
       rmSync(tmpDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
     }

@@ -119,7 +119,7 @@ All `Realtime` instances in a stack share infrastructure. The first constructor 
 
 All three WebSocket routes ($connect, $disconnect, $default) point at the existing AWS CDK Blocks handler Lambda — wired via `WebSocketLambdaIntegration` at CDK synth time, with the runtime handler registered through `registerLambdaEventHandler('blocks.websocket', ...)`. Its CDK constructor claims the same key (`this.registerLambdaEventHandler(…)`), so two blocks on one key fail `cdk synth`; `registerConfig()` holds one value per key (`registerSharedConfig()` from `@aws-cdk-blocks/core/cdk/internal` is only for keys shared by design). No separate Lambdas are created.
 
-#### Stage defaults (throttling + access logging)
+#### Stage defaults (throttling + logging)
 
 The WebSocket stage adopts the stack-wide `BlocksDefaults`:
 
@@ -143,6 +143,21 @@ The WebSocket stage adopts the stack-wide `BlocksDefaults`:
   unnamed (CDK-generated physical name) so a teardown-then-redeploy mints a fresh
   name and can't collide — do not pin a stable `logGroupName` here, or a
   RETAINed group from a prior delete would fail the next create.
+- **Execution logging** — with `defaults.accessLogging` on, the stage also has
+  execution logging at `INFO` (`DefaultRouteSettings.LoggingLevel`), with data
+  trace off so message bodies are not logged. It uses the same account-level
+  CloudWatch Logs role as the access logs, so no second
+  `AWS::ApiGateway::Account` is created. API Gateway writes these logs to
+  `/aws/apigateway/{apiId}/rt`, a group it would otherwise create on first
+  write, with no expiry and outside the stack. The block manages that group with
+  CDK's `LogRetention` (retention = `defaults.logRetention`, removal policy =
+  `defaults.removalPolicy`), and the stage depends on it. `LogRetention` creates
+  the group if it is missing and reuses it if it exists. Do not replace it with
+  a `LogGroup`: the name stays the same for the life of the API, so a RETAINed
+  group would fail the deploy with "already exists" when `accessLogging` is
+  turned off and on again, or when a rolled-back deploy is retried. The cost is
+  one small custom-resource Lambda per stack, only while `accessLogging` is on.
+  With `accessLogging` off, the stage has neither kind of logging.
 
 ### Per Instance
 
@@ -160,7 +175,7 @@ TTL: expiresAt     (Number)
 ```
 
 - **Sentinel record** (`SK: "__connection__"`): Created at $connect, carries `lastTtlSweep` timestamp and the connect token's `principal`.
-- **Channel records**: Created on subscribe, one per (connectionId, channel) pair, with the token's `tokenExp`, `tokenIat`, `tokenId` and `principal`.
+- **Channel records**: Created on subscribe, one per (connectionId, channel) pair, with the token's `tokenExp`, `tokenIat`, `tokenId` and `principal`, and a `subscribeId`, a random UUID unique to the subscribe that wrote it (see "Subscribe confirmation waits for the index" below).
 - **Revocation records** (`PK: "revoked#<principal>"`, `SK: "__revoked__"`): Written by `revokeAccess()`, carry `revokedAt`.
 - **TTL**: Sentinel = 2.5 hours, channel records = 1 hour after their channel token expires, revocation records = 2 hours 5 minutes.
 
@@ -176,6 +191,8 @@ Re-validation reads the connection's records on every ping (one query, plus one 
 ### Publish Fan-Out
 
 `publish()` queries the GSI by channel, skips subscriptions whose token expired or was revoked (see "Revocation"; they are left for the next ping to delete and announce), then calls `postToConnection` for each remaining connectionId in parallel. 410 GoneException triggers cleanup of all records for that connectionId.
+
+**Subscribe confirmation waits for the index, for at most 3 s:** DynamoDB updates `channel-index` after the table write, and reads of a GSI are eventually consistent. For a moment after a subscribe, a publish would not find the new subscriber, and the message would be dropped rather than delayed. The deployed `$default` handler therefore sends `subscribe_success` once a `channel-index` query returns the new record (it queries at once, then again after pauses of 20 ms doubling up to 320 ms), so a publish sent as soon as `established` resolves reaches the subscriber. The query matches the record's `subscribeId`, not only its keys: when a connection unsubscribes from a channel and subscribes again at once (as `createChat` does before it resumes a turn), the unsubscribe's delete and the new put reach the index separately, and until then the index can still show the previous subscription's record, which is about to disappear. The index projects all attributes (the KVStore GSI manager creates every GSI with `ProjectionType: ALL`), so `subscribeId` is readable there without changing the index. The wait is best effort and bounded: the 3 s budget covers every query as well as the pauses, a query still running at the deadline is abandoned (KVStore queries can't be cancelled, so it finishes on its own and its result is ignored), and a query that fails, for example read throttling that outlasted the SDK's retries, ends the wait. In each of those cases the handler confirms anyway and logs a warning, so `established` never hangs on the index, but a publish sent right away may still miss the subscriber. A subscribe therefore costs at least one extra GSI query, and up to 3 s of confirmation latency while the index lags. The local WebSocket server keeps its subscriptions in memory, so it confirms at once.
 
 **Concurrency model:** All `postToConnection` calls are issued via `Promise.all` — no application-level batching or semaphore. Concurrency is governed by the AWS SDK's HTTP agent, which defaults to `maxSockets: 50` per origin. This means at most 50 requests are in-flight simultaneously; the rest queue at the HTTP layer.
 
@@ -263,11 +280,17 @@ API Gateway WebSocket has a hard 2-hour max connection duration plus a 10-minute
 
 The client transport (aws-middleware.ts, mirrored by mock-middleware.ts) reconnects on its own; the application does NOT re-subscribe manually. On an unexpected close it:
 
-1. **Reconnects with exponential backoff** (`min(1000·2^(n-1), MAX_DELAY_MS)`), capped at `MAX_RECONNECT` attempts. The attempt counter is reset per-outage (only once a resubscribe settles), not per socket-open, so a flapping socket still exhausts the cap.
+1. **Reconnects with a quick attempt, then exponential backoff** (`reconnect.ts`), capped at `MAX_RECONNECT` attempts. The first attempt comes at a random moment in the first 500 ms: most drops hit one socket while the server is up, and every message published during the wait is lost. The next five wait `1000·2^n` ms (n = 0 to 4) plus up to 50% of jitter, so clients that a throttled API Gateway turned away together (500 new connections per second by default) do not come back together. Jitter only adds to the wait: a shorter one would give up sooner on a server that is down. A connection gets one quick attempt per 30 seconds, because a server that confirms the resubscribe and then drops the socket resets the attempt counter each time. The attempt counter is reset per-outage (only once a resubscribe settles), not per socket-open, so a flapping socket still exhausts the cap.
 2. **Resubscribes every stored channel** by replaying its stored channel token, and re-arms the ~9-minute keep-alive ping on the fresh socket.
 3. **Fires `onReconnect`** per-channel: each channel's `onReconnect` fires once THAT channel's resubscribe is re-confirmed by the server. A channel whose resubscribe is rejected gets `onDisconnect('error')` and NOT `onReconnect` (see below).
 
 **Intent-based terminal classification.** Whether a close is terminal is decided by *intent*, not the close code: the transport reconnects on ANY unexpected close (a legitimate mid-connection drop can arrive as a clean `1000`/`1005` just as easily as `1001`/`1006`), and treats a close as terminal only when the client initiated it (`intentionalClose`: unsubscribe of the last channel, `__resetConnectionsForTest`, or the give-up path) or nothing remains to reconnect for (`subscriptions.size === 0`). On give-up (retries exhausted) it tears the pool entry down — rejecting pending establishments and firing a terminal `onDisconnect('error')` — so a later `subscribe()` rebuilds a fresh connection rather than reusing a zombie.
+
+The times here count only the waits between attempts. Each attempt adds the time it takes to fail, including up to 15 s for `refresh`. Nothing limits the WebSocket handshake or the server's answer to a subscribe, so a connection that stalls without failing holds up the next attempt, and `established` stays pending.
+
+Subscriptions of one channel can share a callback. It is called once per message or event, and counted (`counted-set.ts`, both clients), so that removing one subscription leaves it in place for the others.
+
+They also share one stored channel token, and all subscriptions of a connection share its connect token. A subscribe of the deployed client stores its tokens only if they were not issued before the stored ones: a handle that the app kept can carry older ones, and for the same channel and principal the newer one is valid for longer.
 
 ```typescript
 channel.subscribe({
@@ -296,17 +319,6 @@ channel.subscribe({
 **Reconnect only spans the connect token's ~2h life.** The reconnect rebuilds the socket URL from the *stored* connect token (≈2h TTL, matching API Gateway's 2h max connection duration). Once that token expires, the server rejects the `$connect` handshake (403) — the socket closes without ever firing `onopen`, so each reconnect attempt fails, the connection exhausts `MAX_RECONNECT`, and it tears down with a terminal `onDisconnect('error')`. **Transparent auto-reconnect therefore recovers drops only within the connect token's ~2h window.** Past that, this is a known limitation: a subscription that must outlive 2h (e.g. a multi-hour agent turn) should treat the terminal `onDisconnect('error')` as the cue to re-fetch a fresh channel handle (new connect + channel tokens) and re-subscribe; the ~2h connect-token boundary is otherwise a hard ceiling on transparent recovery.
 
 **Backfill responsibility:** The Realtime BB does not provide message history. Backfill is the application's responsibility — typically by re-querying the data source from `onReconnect`. This is intentional: message history requires persistence and ordering guarantees that belong in the application layer, not the pub/sub transport.
-
-### Transparent auto-reconnect
-
-The client transport does not require the application to reconnect manually. On an unexpected
-drop it reconnects with exponential backoff (capped at `MAX_RECONNECT` attempts, `MAX_DELAY_MS`
-ceiling), resubscribes every active channel replaying its stored token, and re-arms the
-~9-minute keep-alive ping. `onReconnect` fires once the resubscribe is confirmed. Terminal vs
-reconnecting is decided by intent (`intentionalClose` / `subscriptions.size === 0`), not the
-close code — a legitimate drop can arrive as a clean `1000`/`1005`. Only when retries are
-exhausted, or a resubscribe is rejected (stale token past its TTL, revoked channel), does the
-transport surface `onDisconnect('error')` as the manual-recovery fallback.
 
 ### `refresh` — outliving token TTLs
 

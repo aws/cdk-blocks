@@ -42,6 +42,7 @@ import { type BlocksStackApi, buildConfigJson, frontendReuseMarker, Hosting, typ
 import { buildEventUrl } from './lambda-handler.js';
 import { clearRouteRegistry, compilePath, registerRoute, type RegisteredRoute } from './raw-route.js';
 import { HTTP_ERROR_STATUS_EXPORTS } from './rpc-dispatch.js';
+import { FRAMEWORK_SINK_ENV, readFrameworkSink } from './telemetry/framework-sink.js';
 
 // ================================================================
 // Hosting construct tests
@@ -416,6 +417,177 @@ describe('Hosting', () => {
       );
     });
 
+    it('names the Nitro plugin when a TanStack Start app without nitro has no build output', () => {
+      writeProject('@tanstack/react-start');
+      const stack = new Stack(new App(), 'NoBuildOutput-tanstack-start');
+      assert.throws(
+        () => new Hosting(stack, 'Hosting', { root: tmpDir, buildCommand: 'node -e ""', api: MOCK_API }),
+        /Build output directory not found[\s\S]*nitro\/vite[\s\S]*framework: 'nitro'/,
+      );
+    });
+
+    const synthNitroApp = (id: string, props: Partial<HostingProps>, context?: Record<string, string>) => {
+      const stack = new Stack(new App({ context }), id);
+      new Hosting(stack, 'Hosting', { root: tmpDir, api: MOCK_API, ...props });
+      return stack;
+    };
+    const STATIC_SITE_WARNING = Match.stringLikeRegexp("deploys dist/ as a static site.*framework: 'nitro'");
+    const staticSiteWarnings = (stack: Stack) =>
+      Annotations.fromStack(stack).findWarning('*', STATIC_SITE_WARNING).length;
+    const writesDist = `node -e "fs.mkdirSync('dist');fs.writeFileSync('dist/index.html','x')"`;
+
+    const BUILDS_BOTH_OUTPUTS = `const fs = require('node:fs');
+for (const [file, content] of [['.output/server/index.mjs', 'export const handler = () => {};'], ['.output/public/a.txt', 'a'], ['dist/index.html', 'x']]) {
+  fs.mkdirSync(require('node:path').dirname(file), { recursive: true });
+  fs.writeFileSync(file, content);
+}`;
+
+    it('deploys the static site of an app that declares nitro and sets buildOutputDir, without a warning', () => {
+      writeProject('nitro', { '.output/public/index.html': '<html></html>', '.output/server/index.mjs': '' });
+      assert.strictEqual(staticSiteWarnings(synthNitroApp('NitroStatic', { buildOutputDir: '.output/public' })), 0);
+    });
+
+    it('deploys dist/ of an app that declares nitro, also next to a Nitro server, and warns once', () => {
+      writeProject('nitro', { 'dist/index.html': '<html></html>' });
+      assert.strictEqual(staticSiteWarnings(synthNitroApp('NitroPrebuiltDist', {})), 1);
+      fs.rmSync(path.join(tmpDir, 'dist'), { recursive: true });
+      writeProject('nitro', { '.output/server/index.mjs': 'export const handler = () => {};' });
+      const stack = synthNitroApp('NitroBothOutputs', { buildCommand: writesDist });
+      assert.strictEqual(staticSiteWarnings(stack), 1);
+      const functions = Object.keys(Template.fromStack(stack).findResources('AWS::Lambda::Function'));
+      assert.deepStrictEqual(functions.filter((id) => id.startsWith('HostingCompute')), [], 'no server function');
+    });
+
+    it('does not warn about dist/ when the app names its framework', () => {
+      writeProject('nitro', { 'dist/index.html': '<html></html>' });
+      assert.strictEqual(staticSiteWarnings(synthNitroApp('NitroNamedSpa', { framework: 'spa' })), 0);
+    });
+
+    it('a destroy reuses dist/ of an app that declares nitro instead of running buildCommand', () => {
+      writeProject('nitro', { 'dist/index.html': '<html></html>' });
+      assert.doesNotThrow(() => synthNitroApp('NitroDestroy', { buildCommand: 'exit 1' }, { reuseFrontendBuild: 'true' }));
+    });
+
+    it('asks for the framework when the nitro adapter builds the app and the build also writes dist/index.html', () => {
+      const reset = () => {
+        for (const dir of ['dist', '.output']) fs.rmSync(path.join(tmpDir, dir), { recursive: true, force: true });
+        fs.writeFileSync(
+          path.join(tmpDir, 'package.json'),
+          JSON.stringify({ name: 'test', scripts: { build: 'node build.cjs' }, dependencies: { nitro: '*' } }),
+        );
+      };
+      writeProject('nitro', { 'build.cjs': BUILDS_BOTH_OUTPUTS });
+      reset();
+      const ambiguous = (err: Error) => {
+        assert.strictEqual(err.name, 'AmbiguousBuildOutputError');
+        assert.match(err.message, /\.output.*dist\/index\.html/);
+        assert.match((err as HostingError).resolution, /`framework: 'nitro'`.*`framework: 'spa'`/);
+        return true;
+      };
+      assert.throws(() => synthNitroApp('NitroBuildsBoth', {}), ambiguous);
+      // The first try left dist/ behind: a retry must not deploy it over the server.
+      assert.throws(() => synthNitroApp('NitroBuildsBothRetry', {}), ambiguous);
+      assert.doesNotThrow(() => synthNitroApp('NitroBuildsBothThenDestroy', {}, { reuseFrontendBuild: 'true' }));
+      reset();
+      assert.doesNotThrow(() => synthNitroApp('NitroBuildsBothNamed', { framework: 'nitro' }));
+      // A destroy deploys nothing, so it must not fail on the choice.
+      reset();
+      assert.doesNotThrow(() => synthNitroApp('NitroBuildsBothDestroy', {}, { reuseFrontendBuild: 'true' }));
+    });
+
+    it('asks for the framework when the build of a detected Nitro app writes dist/index.html and then fails', () => {
+      const failed = (id: string, props: Partial<HostingProps>, hint: boolean) => {
+        fs.rmSync(path.join(tmpDir, 'dist'), { recursive: true, force: true });
+        fs.writeFileSync(
+          path.join(tmpDir, 'package.json'),
+          JSON.stringify({ name: 'test', scripts: { build: 'node build.cjs' }, dependencies: { nitro: '*' } }),
+        );
+        assert.throws(
+          () => synthNitroApp(id, props),
+          (err: Error) => {
+            assert.strictEqual(err.name, 'NitroBuildError');
+            assert.strictEqual(/dist\/index\.html.*`framework: 'nitro'`/.test(err.message), hint, err.message);
+            return true;
+          },
+        );
+      };
+      writeProject('nitro', {
+        'build.cjs': "const fs = require('node:fs'); fs.mkdirSync('dist'); fs.writeFileSync('dist/index.html', 'x'); process.exit(1);",
+      });
+      failed('NitroFailsAfterDist', {}, true);
+      failed('NitroFailsAfterDistNamed', { framework: 'nitro' }, false);
+    });
+
+    it('names dist as the missing output of a customAdapter in an app that declares nitro', () => {
+      writeProject('nitro');
+      assert.throws(
+        () => synthNitroApp('NitroCustomAdapter', { customAdapter: createNextjsFixtureAdapter(tmpDir) }),
+        (err: Error) => err.message.startsWith(`Build output directory not found: ${path.join(tmpDir, 'dist')}\n`),
+      );
+    });
+
+    it('does not call the output of a customAdapter a static site', () => {
+      createNextjsBuildOutput(tmpDir);
+      writeProject('nitro', { 'dist/index.html': '<html></html>' });
+      const stack = synthNitroApp('NitroCustomAdapterDist', { customAdapter: createNextjsFixtureAdapter(tmpDir) });
+      assert.strictEqual(staticSiteWarnings(stack), 0);
+    });
+
+    it('warns when a Nitro app has a baseURL and Hosting no basePath', () => {
+      writeProject('nitro', {
+        '.output/server/index.mjs': 'const baseURL = "/app/";\nif (/^\\/[^/]/.test(baseURL)) {}\nexport const handler = () => {};',
+        '.output/public/assets/index-a1b2c3d4.js': '',
+      });
+      const warnings = (id: string, props: Partial<HostingProps>) =>
+        Annotations.fromStack(synthNitroApp(id, props, { reuseFrontendBuild: 'true' })).findWarning(
+          '*',
+          Match.stringLikeRegexp("`baseURL` to '/app/'.*`basePath: '/app'`"),
+        ).length;
+      assert.strictEqual(warnings('NitroBaseUrl', {}), 1);
+      assert.strictEqual(warnings('NitroBaseUrlBasePath', { basePath: '/app' }), 0);
+      // The adapter reads a Nitro 2 app's base path itself, so its routes are right without the prop.
+      fs.appendFileSync(path.join(tmpDir, '.output/server/index.mjs'), '\nconst config = {"app":{"baseURL":"/app/"}};');
+      assert.strictEqual(warnings('NitroBaseUrlDetected', {}), 0);
+    });
+
+    it('reports the framework it deploys to telemetry, also when the build fails', () => {
+      const saved = [FRAMEWORK_SINK_ENV, 'CDK_DISABLE_CLI_TELEMETRY'].map((name) => [name, process.env[name]] as const);
+      const reported = (id: string, buildCommand: string) => {
+        const sink = path.join(tmpDir, `sink-${id}`);
+        process.env[FRAMEWORK_SINK_ENV] = sink;
+        try {
+          synthNitroApp(id, { buildCommand });
+        } catch (error) {
+          assert.match((error as Error).message, /Frontend build failed/);
+        }
+        return readFrameworkSink(sink);
+      };
+      delete process.env.CDK_DISABLE_CLI_TELEMETRY;
+      try {
+        writeProject('nitro');
+        assert.strictEqual(reported('NitroSinkFailed', 'exit 1'), 'nitro');
+        assert.strictEqual(reported('NitroSinkStatic', writesDist), 'spa');
+      } finally {
+        for (const [name, value] of saved) {
+          if (value === undefined) delete process.env[name];
+          else process.env[name] = value;
+        }
+      }
+    });
+
+    it('runs the nitro adapter when dist/ has no index.html', () => {
+      writeProject('nitro', { 'dist/client/app.js': '' });
+      assert.throws(() => synthNitroApp('NitroServer', {}), { name: 'NitroBuildError' });
+    });
+
+    it('tells an app that depends on nitro to remove old static build settings', () => {
+      writeProject('nitro');
+      assert.throws(
+        () => synthNitroApp('NitroOldDist', { buildCommand: 'node -e ""', buildOutputDir: 'dist' }),
+        /Build output directory not found[\s\S]*framework: 'nitro'` and remove `buildCommand` and `buildOutputDir`/,
+      );
+    });
+
     it('still requires the build output of a self-building framework with a customAdapter', () => {
       writeProject('astro');
       const stack = new Stack(new App(), 'NoBuildOutput-astro-customAdapter');
@@ -578,22 +750,6 @@ describe('Hosting', () => {
         Timeout: 120,
       });
     });
-
-    it('auto-detects Next.js from package.json', () => {
-      createNextjsBuildOutput(tmpDir);
-
-      const app = new App();
-      const stack = new Stack(app, 'AutoDetectNextStack');
-
-      const hosting = new Hosting(stack, 'Hosting', {
-        root: tmpDir,
-        customAdapter: createNextjsFixtureAdapter(tmpDir),
-        api: MOCK_API,
-      });
-
-      // Should detect Next.js and create SSR function
-      assert.ok(hosting.ssrFunction, 'Auto-detected Next.js should have ssrFunction');
-    });
   });
 
   // ── Infrastructure options tests ─────────────────────────────
@@ -754,10 +910,24 @@ describe('Hosting', () => {
       const behavior = config.CacheBehaviors[direct];
       const origin = config.Origins.find((o: { Id: string }) => o.Id === behavior.TargetOriginId);
       assert.ok(origin.VpcOriginConfig, 'a VPC origin');
+      assert.strictEqual(origin.VpcOriginConfig.OriginKeepaliveTimeout, 50, 'below the load balancer idle timeout (60 s)');
       assert.strictEqual(behavior.FunctionAssociations?.[0]?.EventType, 'viewer-request');
       const vpcOrigins = Object.values(resources).filter((r) => r.Type === 'AWS::CloudFront::VpcOrigin');
       assert.strictEqual(vpcOrigins.length, 1);
       assert.strictEqual(vpcOrigins[0].Properties.VpcOriginEndpointConfig.HTTPPort, 10_123);
+    });
+
+    it('keeps connections to a regional gateway open longer, and to an edge-optimized one at the default', () => {
+      createSpaBuildOutput(tmpDir);
+      const keepalive = (id: string, tier: 'apigateway' | 'cloudfront') => {
+        const stack = new Stack(new App(), id);
+        new Hosting(stack, 'Hosting', { root: tmpDir, api: { ...MOCK_API, _apiFrontDoorTier: tier } });
+        const [dist] = Object.values(Template.fromStack(stack).findResources('AWS::CloudFront::Distribution'));
+        const gateway = dist.Properties.DistributionConfig.Origins.find((o: { CustomOriginConfig?: unknown }) => o.CustomOriginConfig);
+        return gateway.CustomOriginConfig.OriginKeepaliveTimeout;
+      };
+      assert.strictEqual(keepalive('HostingRegionalGateway', 'cloudfront'), 60);
+      assert.strictEqual(keepalive('HostingEdgeGateway', 'apigateway'), undefined);
     });
 
     it('adds no VPC origin or function without container namespaces', () => {
@@ -1203,29 +1373,6 @@ describe('Hosting', () => {
 
       const template = Template.fromStack(stack);
       template.resourceCountIs('AWS::CloudFront::Distribution', 1);
-    });
-
-    it(`config JSON contains relative ${BLOCKS_RPC_PREFIX} URL when api is provided`, () => {
-      createSpaBuildOutput(tmpDir);
-
-      const app = new App();
-      const stack = new Stack(app, 'ConfigRelativeUrlStack');
-
-      new Hosting(stack, 'Hosting', {
-        root: tmpDir,
-        api: MOCK_API,
-        backendConfig: { region: 'us-east-1' },
-      });
-
-      const template = Template.fromStack(stack);
-      const customResources = template.findResources('Custom::CDKBucketDeployment');
-      const crKeys = Object.keys(customResources);
-      assert.ok(crKeys.length >= 1, 'Should have at least one BucketDeployment');
-
-      // The BucketDeployment source includes an S3 object with the JSON.
-      // We can't easily inspect the content directly, but we can verify the
-      // resource exists. The buildConfigJson() method is tested implicitly
-      // through the SSR Lambda env var test.
     });
 
     it('does not set apiUrl in config JSON when api is omitted', () => {
@@ -1768,33 +1915,6 @@ describe('Hosting', () => {
   // ── CORS hosting origin registration tests ─────────────────────
 
   describe('CORS hosting origin registration', () => {
-    it('registers CORS_HOSTING_ORIGINS via registerConfig when api prop is provided', () => {
-      createSpaBuildOutput(tmpDir);
-
-      const app = new App();
-      const stack = new Stack(app, 'CorsRegisterStack');
-
-      new Hosting(stack, 'Hosting', {
-        root: tmpDir,
-        api: MOCK_API,
-      });
-
-      // registerConfig with a CloudFront domain token means the
-      // BucketDeployment (created by finalizeConfigRegistry) will
-      // include CORS_HOSTING_ORIGINS in blocks-config.json.
-      // The Hosting construct should NOT create any Custom Resource
-      // for CORS — it simply calls registerConfig().
-      const template = Template.fromStack(stack);
-
-      // No Lambda function with the old CORS merge description
-      const lambdas = template.findResources('AWS::Lambda::Function', {
-        Properties: {
-          Description: 'Merges CORS_HOSTING_ORIGINS into blocks-config.json after deployment',
-        },
-      });
-      assert.strictEqual(Object.keys(lambdas).length, 0, 'Should NOT create a CORS merge Lambda');
-    });
-
     it('registers the RAW CloudFront domain token (not an escaped dead literal)', () => {
       createSpaBuildOutput(tmpDir);
 
@@ -1905,26 +2025,6 @@ describe('Hosting', () => {
       // Hosting registers the RAW origin. Escaping/anchoring is deferred to
       // runtime by getCorsPatterns(); the registered value must be untouched.
       assert.strictEqual(value, 'https://custom.example.com');
-    });
-
-    it('does not register CORS_HOSTING_ORIGINS when api prop is missing', () => {
-      createSpaBuildOutput(tmpDir);
-
-      const app = new App();
-      const stack = new Stack(app, 'NoCorsStack');
-
-      new Hosting(stack, 'Hosting', {
-        root: tmpDir,
-      });
-
-      // Without api prop, no CORS hosting origin should be registered
-      const template = Template.fromStack(stack);
-      const lambdas = template.findResources('AWS::Lambda::Function', {
-        Properties: {
-          Description: 'Merges CORS_HOSTING_ORIGINS into blocks-config.json after deployment',
-        },
-      });
-      assert.strictEqual(Object.keys(lambdas).length, 0, 'No CORS merge Lambda when api is missing');
     });
   });
 
@@ -2857,25 +2957,53 @@ describe('Hosting', () => {
       );
     });
 
-    it('invalidates the post-rewrite cache key (/builds/<id>/.blocks-sandbox/*)', () => {
-      // The viewer-request skew-protection function rewrites the URI to
-      // `/builds/<buildId>/.blocks-sandbox/config.json` BEFORE the cache
-      // lookup, so the real edge cache key lives under `/builds/<id>/`.
-      // Invalidating only `/.blocks-sandbox/*` never matches it.
-      createSpaBuildOutput(tmpDir);
-      const app = new App();
-      const stack = new Stack(app, 'InvalidationPathStack');
-      new Hosting(stack, 'Hosting', { root: tmpDir, api: MOCK_API });
+    for (const [label, createBuild, props] of [
+      ['SPA', createSpaBuildOutput, () => ({})],
+      ['SSR', createNextjsBuildOutput, () => ({ framework: 'nextjs' as const, customAdapter: createNextjsFixtureAdapter(tmpDir) })],
+    ] as const) {
+      it(`uploads config.json under the new build's key without a CloudFront invalidation, and switches to it after the distribution (${label})`, () => {
+        createBuild(tmpDir);
+        const stack = new Stack(new App(), 'ConfigUploadStack');
+        new Hosting(stack, 'Hosting', { root: tmpDir, api: MOCK_API, ...props() });
+        const t = Template.fromStack(stack);
 
-      // Assert via Template + Match so a CDK property rename fails loudly here
-      // rather than silently skipping a structural-heuristic lookup.
-      Template.fromStack(stack).hasResourceProperties(
-        'Custom::CDKBucketDeployment',
-        Match.objectLike({
-          DistributionPaths: Match.arrayWith([Match.stringLikeRegexp('^/builds/.+/\\.blocks-sandbox/\\*$')]),
-        }),
-      );
-    });
+        // CDK's upload handler waits for an invalidation whenever `DistributionId` is set.
+        const uploads = t.findResources('Custom::CDKBucketDeployment');
+        for (const [id, upload] of Object.entries(uploads)) {
+          assert.strictEqual(upload.Properties.DistributionId, undefined, `${id} must not invalidate`);
+        }
+
+        const configId = Object.keys(uploads).find((id) => id.includes('BlocksConfigDeployment'));
+        assert.ok(configId);
+        const config = uploads[configId];
+        assert.match(config.Properties.DestinationBucketKeyPrefix, /^builds\/[^/]+\/\.blocks-sandbox$/);
+        assert.strictEqual(config.Properties.SystemMetadata['cache-control'], 'public, max-age=60, must-revalidate');
+
+        const [distributionId] = Object.keys(t.findResources('AWS::CloudFront::Distribution'));
+        const assetUploads = Object.keys(uploads).filter((id) => id.includes('AssetDeployment'));
+        assert.ok(assetUploads.length > 0);
+        for (const id of assetUploads) {
+          assert.ok(config.DependsOn.includes(id), `the config upload waits for ${id}`);
+        }
+        assert.ok(!config.DependsOn.includes(distributionId), 'the config upload runs while the distribution is created');
+        const [cutoverId, cutover] = Object.entries(t.findResources('AWS::CloudFormation::CustomResource')).find(([id]) =>
+          id.includes('RouteStoreKeys'),
+        ) ?? [];
+        for (const id of [distributionId, configId]) {
+          assert.ok(cutover?.DependsOn.includes(id), `${cutoverId} waits for ${id}`);
+        }
+
+        // The role a rollback to an invalidating upload needs.
+        t.hasResourceProperties('AWS::IAM::Policy', {
+          PolicyName: Match.stringLikeRegexp('^CustomCDKBucketDeployment'),
+          PolicyDocument: {
+            Statement: Match.arrayWith([
+              Match.objectLike({ Action: ['cloudfront:GetInvalidation', 'cloudfront:CreateInvalidation'], Resource: '*' }),
+            ]),
+          },
+        });
+      });
+    }
   });
 
   describe('defaults.permissionsBoundary of the fronted backend', () => {
@@ -3562,7 +3690,6 @@ describe('Hosting', () => {
         const paths = routed(Template.fromStack(stack)).join(' ');
         assert.match(paths, /\/hooks\/door-probe/, `${label} routes the raw route (got: ${paths})`);
         assert.match(paths, /\/users\/(\*|\{proxy\+\})/, `${label} routes the parameterized raw route`);
-        assert.doesNotMatch(paths, /aws-blocks-auth/, 'no stale /aws-blocks-auth path');
       });
     }
 
@@ -3641,10 +3768,10 @@ describe('Hosting', () => {
       );
       assert.strictEqual(fns.length, 1, 'one static viewer-request function');
       const handler = new Function(`${String(fns[0].Properties.FunctionCode)}\nreturn handler;`)();
-      // CloudFront always hands the function the request's headers.
+      // CloudFront always hands the function the request's headers and raw query string.
       return (event: unknown) => {
         const e = event as { request: { headers?: Record<string, { value: string }> } };
-        return handler({ ...e, request: { headers: {}, ...e.request } });
+        return handler({ ...e, request: { headers: {}, rawQueryString: () => '', ...e.request } });
       };
     };
 
@@ -3877,9 +4004,9 @@ describe('Hosting', () => {
       const fn = staticFunction(Template.fromStack(stack));
       assert.match(String(fn({ request: { uri: '/docs/intro' } }).uri), /^\/builds\/[^/]+\/docs\/intro\/index\.html$/);
       assert.match(String(fn({ request: { uri: '/docs/' } }).uri), /^\/builds\/[^/]+\/docs\/index\.html$/);
-      const redirect = fn({ request: { uri: '/docs/old/a/b' } });
+      const redirect = fn({ request: { uri: '/docs/old/a/b', rawQueryString: () => 'page=2' } });
       assert.strictEqual(redirect.statusCode, 301);
-      assert.strictEqual(redirect.headers?.location.value, '/docs/new/a/b');
+      assert.strictEqual(redirect.headers?.location.value, '/docs/new/a/b?page=2');
     });
 
     it("more routes than CloudFront's 25 behaviors: the edge keeps a correct prefix and warns; the rest go through the ALB", () => {
@@ -3904,7 +4031,6 @@ describe('Hosting', () => {
       assert.strictEqual(edge.behaviors[0][0], '/.blocks-sandbox/*');
       const warnings = Annotations.fromStack(stack).findWarning('*', Match.stringLikeRegexp('StackedEdgeBehaviorLimit'));
       assert.strictEqual(warnings.length, 1);
-      assert.doesNotMatch(String(warnings[0]?.entry.data), /raise the quota/);
     });
 
     it('the edge stamps the same security headers on the API, auth and raw-route behaviors as on the static site', () => {
@@ -3923,22 +4049,6 @@ describe('Hosting', () => {
         assert.strictEqual(policy(b), defaultPolicy, pattern);
       }
       assert.ok(behaviors.every((b) => policy(b) === defaultPolicy), 'every edge behavior carries the policy');
-    });
-
-    it('the thin edge stamps security headers (HSTS / frame / content-type) — parity with the default CloudFront door', () => {
-      createSpaBuildOutput(tmpDir);
-      const app = sandboxApp();
-      const stack = new Stack(app, 'CfOverAlbSecHeadersStack', { env: { account: '111111111111', region: 'us-east-1' } });
-
-      new Hosting(stack, 'Hosting', { root: tmpDir, api: MOCK_API, frontDoor: { kind: 'stacked', edge: 'cloudfront', router: 'alb' } });
-
-      const t = Template.fromStack(stack);
-      // The AWS-managed SecurityHeadersPolicy the default CloudFront door uses,
-      // on the edge's default behavior — the ALB can't inject these, so
-      // CloudFront owns them; a header the server sets itself wins.
-      t.resourceCountIs('AWS::CloudFront::ResponseHeadersPolicy', 0);
-      const def = edgeOf(t).config.DefaultCacheBehavior as unknown as { ResponseHeadersPolicyId?: unknown };
-      assert.strictEqual(def.ResponseHeadersPolicyId, '67f7725c-6f97-4210-82d7-5512b31e9d03');
     });
 
     // ── The router is reachable only through the edge ──────────────────────

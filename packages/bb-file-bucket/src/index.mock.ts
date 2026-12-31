@@ -1,18 +1,19 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+import { randomUUID } from 'node:crypto';
 import { Scope, blocksError, registerSdkIdentifiers } from '@aws-cdk-blocks/core';
 import { getMockDataDir, assertNotMockInDeployedEnv } from '@aws-cdk-blocks/core/bb-utils';
 import type { ScopeParent } from '@aws-cdk-blocks/core';
 import {
-	existsSync, mkdirSync, readFileSync, writeFileSync, unlinkSync, readdirSync, statSync, copyFileSync, utimesSync, rmSync,
+	existsSync, mkdirSync, readFileSync, writeFileSync, unlinkSync, readdirSync, statSync, copyFileSync, utimesSync, rmSync, renameSync,
 } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { assertContainedPath } from './mock-utils.js';
 import {
 	contentRoot, contentPath, metaPath,
 	versionsDirFor, versionContentPath, versionMetaPath,
-	deleteMarkerPath, isVersionEntry,
+	deleteMarkerPath, historicalMarkerPath, historicalMarkerVersionId, isVersionEntry,
 } from './paths.js';
 import { mintFileToken, LOCAL_FILE_SECRET } from './tokens.js';
 import { validatePresignedUrlExpiry } from './presigned-url.js';
@@ -25,11 +26,17 @@ import {
 } from './upload-constraints.js';
 import type { UploadConstraints } from './upload-constraints.js';
 import { resolveContentDisposition } from './content-disposition.js';
+import {
+	OBJECT_CREATED_JOB_ID, matchesObjectCreatedFilter, objectCreatedJobHandler, toS3NotificationMessage,
+	validateObjectCreatedOptions,
+} from './object-created.js';
+import type { S3NotificationMessage } from './object-created.js';
+import { AsyncJob } from '@aws-cdk-blocks/bb-async-job';
 import type {
 	FileBucketOptions, PutOptions, PutUrlOptions, ScanOptions,
 	FileContent, FileInfo, ExternalBucketRef, ExternalKmsKeyRef,
 	FileDownloadClient, FileUploadClient, FileVersionInfo,
-	GetOptionsFor, DeleteOptionsFor, GetUrlOptionsFor,
+	GetOptionsFor, DeleteOptionsFor, GetUrlOptionsFor, ObjectCreatedOptions,
 } from './types.js';
 
 // Fail closed if this mock entry loads in a deployed env — see assertNotMockInDeployedEnv.
@@ -42,6 +49,7 @@ export type {
 	FileDownloadDescriptor, FileUploadDescriptor,
 	VersionedGetOptions, VersionedDeleteOptions, VersionedGetUrlOptions,
 	GetOptionsFor, DeleteOptionsFor, GetUrlOptionsFor,
+	ObjectCreatedOptions, ObjectCreatedEvent, ObjectCreatedContext,
 } from './types.js';
 
 import { Logger } from '@aws-cdk-blocks/bb-logger';
@@ -95,6 +103,8 @@ export class FileBucket<O extends FileBucketOptions = FileBucketOptions> extends
 	private readonly objectLocked: boolean;
 	/** `allowedContentTypes` / `maxUploadBytes`, enforced identically by the AWS runtime (see upload-constraints.ts). */
 	private readonly uploadConstraints: UploadConstraints;
+	/** `onObjectCreated` delivery: the user's filter, and the internal job that runs the handler with retries. */
+	private readonly objectCreated?: { options: ObjectCreatedOptions; job: AsyncJob<S3NotificationMessage> };
 
 	/** @internal Logger for internal operations. Defaults to error-level when not provided. */
 	protected log: ChildLogger;
@@ -120,7 +130,20 @@ export class FileBucket<O extends FileBucketOptions = FileBucketOptions> extends
 		// a provisioned one).
 		if (options?.bucket) validateUploadConstraintOptions(this.fullId, options);
 		this.uploadConstraints = uploadConstraintsFrom(options);
+		validateObjectCreatedOptions(this.fullId, options);
 		this.log = options?.logger ?? new Logger(this, 'logger', { level: 'error' });
+		// Same child the CDK layer provisions. Submitting an S3-shaped message runs
+		// the handler through the same parser, retries, and dead-letter accounting
+		// as a deployed bucket's notifications.
+		if (options?.onObjectCreated) {
+			this.objectCreated = {
+				options: options.onObjectCreated,
+				job: new AsyncJob<S3NotificationMessage>(this, OBJECT_CREATED_JOB_ID, {
+					handler: objectCreatedJobHandler(options.onObjectCreated, this.log),
+					logger: options.logger,
+				}),
+			};
+		}
 		this.dataDir = getMockDataDir(this);
 		this.versioned = options?.versioned ?? true;
 		this.registerClientMiddleware('@aws-cdk-blocks/bb-file-bucket/middleware');
@@ -136,7 +159,8 @@ export class FileBucket<O extends FileBucketOptions = FileBucketOptions> extends
 	/**
 	 * Upload a file.
 	 *
-	 * Overwrites any existing file at the given path.
+	 * Overwrites any existing file at the given path. Triggers `onObjectCreated`
+	 * when the path matches its filter.
 	 *
 	 * The object's metadata is replaced too: it becomes exactly `options.metadata`
 	 * (none when omitted). Metadata can't be edited in place, so to change it,
@@ -165,27 +189,51 @@ export class FileBucket<O extends FileBucketOptions = FileBucketOptions> extends
 		// Same resolution and checks as the AWS runtime (upload-constraints.ts),
 		// before anything touches disk.
 		const contentType = resolvePutUpload(this.uploadConstraints, options?.contentType, buf.length);
-		const filePath = contentPath(this.dataDir, path);
-		mkdirSync(dirname(filePath), { recursive: true });
-
-		const meta: SidecarMeta = {
+		await this.writeObject(path, buf, {
 			contentType,
 			metadata: options?.metadata ?? {},
 			cacheControl: options?.cacheControl,
-		};
+		});
+	}
 
+	/**
+	 * Write an object and its metadata, creating a new version on a versioned
+	 * bucket. Callers validate first: `put()` applies the upload constraints,
+	 * while `restoreVersion()` copies an already stored version (as the AWS
+	 * runtime's CopyObject does), so the current constraints do not apply.
+	 */
+	private async writeObject(path: string, buf: Buffer, meta: SidecarMeta): Promise<void> {
+		const filePath = contentPath(this.dataDir, path);
+		mkdirSync(dirname(filePath), { recursive: true });
+
+		let versionId: string | undefined;
 		if (this.versioned) {
-			const versionId = this.nextVersionId(path);
 			const versionsDir = versionsDirFor(this.dataDir, path);
 			mkdirSync(versionsDir, { recursive: true });
+			// An active delete marker stays in the history, ordered before the new version.
+			if (existsSync(deleteMarkerPath(this.dataDir, path))) {
+				renameSync(
+					deleteMarkerPath(this.dataDir, path),
+					historicalMarkerPath(this.dataDir, path, this.nextVersionId(path)),
+				);
+			}
+			versionId = this.nextVersionId(path);
 			writeFileSync(versionContentPath(this.dataDir, path, versionId), buf);
 			writeFileSync(versionMetaPath(this.dataDir, path, versionId), JSON.stringify(meta));
-			// Remove any delete marker
-			try { unlinkSync(deleteMarkerPath(this.dataDir, path)); } catch {}
 		}
 
 		this.writeMeta(path, meta);
 		writeFileSync(filePath, buf);
+
+		// Like an S3 notification, the handler runs after the write, not inside it:
+		// submit() only enqueues. Dev file-server uploads (putUrl / createUploadHandle)
+		// and restoreVersion() also come through here.
+		const objectCreated = this.objectCreated;
+		if (objectCreated && matchesObjectCreatedFilter(path, objectCreated.options)) {
+			await objectCreated.job.submit(toS3NotificationMessage({
+				path, size: buf.length, ...(versionId !== undefined ? { versionId } : {}),
+			}));
+		}
 	}
 
 	/**
@@ -262,7 +310,13 @@ export class FileBucket<O extends FileBucketOptions = FileBucketOptions> extends
 				// Promote without put(), which would create a version and clear the marker.
 				// Keep the target version until reconciliation succeeds so failures are retryable.
 				const next = versions[1];
-				if (next) {
+				const marker = this.previousMarker(path, versionId, next?.versionId);
+				if (marker && !existsSync(deleteMarkerPath(this.dataDir, path))) {
+					// An earlier delete marker becomes current again, as in S3.
+					renameSync(historicalMarkerPath(this.dataDir, path, marker), deleteMarkerPath(this.dataDir, path));
+					rmSync(contentPath(this.dataDir, path), { force: true });
+					rmSync(metaPath(this.dataDir, path), { force: true });
+				} else if (next) {
 					const filePath = contentPath(this.dataDir, path);
 					const source = versionContentPath(this.dataDir, path, next.versionId);
 					const stat = statSync(source);
@@ -517,6 +571,9 @@ export class FileBucket<O extends FileBucketOptions = FileBucketOptions> extends
 	 *
 	 * Creates a new version that is a copy of the specified old version.
 	 * On S3, this is implemented as a CopyObject from the old version to the same key.
+	 * The bucket's current `allowedContentTypes` / `maxUploadBytes` upload
+	 * constraints do not apply: they restrict new uploads, not restoring a
+	 * version that is already stored.
 	 *
 	 * @param path - The object key.
 	 * @param versionId - The version to restore.
@@ -535,7 +592,7 @@ export class FileBucket<O extends FileBucketOptions = FileBucketOptions> extends
 		}
 		const body = readFileSync(vPath);
 		const meta = this.readVersionMeta(path, versionId);
-		await this.put(path, body, { contentType: meta.contentType, metadata: meta.metadata });
+		await this.writeObject(path, body, meta);
 	}
 
 	/**
@@ -657,13 +714,27 @@ export class FileBucket<O extends FileBucketOptions = FileBucketOptions> extends
 		return results;
 	}
 
+	/** Newest retained delete marker that is older than `versionId` and newer than `floorVersionId`. */
+	private previousMarker(path: string, versionId: string, floorVersionId?: string): string | undefined {
+		const dir = versionsDirFor(this.dataDir, path);
+		const number = (id: string) => parseInt(id.slice(1), 10);
+		const floor = floorVersionId ? number(floorVersionId) : 0;
+		return readdirSync(dir, { withFileTypes: true })
+			.filter(entry => entry.isFile())
+			.map(entry => historicalMarkerVersionId(entry.name))
+			.filter((id): id is string => id !== undefined && number(id) < number(versionId) && number(id) > floor)
+			.sort((a, b) => number(b) - number(a))[0];
+	}
+
 	private nextVersionId(path: string): string {
 		const dir = versionsDirFor(this.dataDir, path);
-		if (!existsSync(dir)) return 'v1';
-		const existing = readdirSync(dir)
+		const existing = (existsSync(dir) ? readdirSync(dir) : [])
+			.map(f => historicalMarkerVersionId(f) ?? f)
 			.filter(f => f.startsWith('v') && !f.includes('.'))
 			.map(f => parseInt(f.slice(1), 10))
 			.filter(n => !isNaN(n));
-		return `v${(existing.length > 0 ? Math.max(...existing) : 0) + 1}`;
+		// The number orders equal-timestamp versions; the UUID prevents ID reuse
+		// after deletion or restart, including collisions with legacy v<n> IDs.
+		return `v${(existing.length > 0 ? Math.max(...existing) : 0) + 1}-${randomUUID()}`;
 	}
 }

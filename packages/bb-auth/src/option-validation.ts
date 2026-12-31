@@ -85,6 +85,7 @@ import type {
 	StubUser,
 	UserAttribute,
 	UserPoolOptions,
+	VerifiedProvider,
 } from './types.js';
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -175,14 +176,15 @@ interface GroupOrBooleanSpec {
 /**
  * An options group must be walked (not `'value'`), so its own keys are checked
  * too; a group that also accepts a boolean must type-check it (`orBoolean`).
- * A `boolean` option must be `'boolean'`, so its value is type-checked.
+ * A `boolean` option must be `'boolean'`, so its value is type-checked, also
+ * when the other store types it as an option error (`activityLog`).
  */
 type SpecFor<V> =
 	true extends IsGroup<NonNullable<V>>
 		? [Extract<NonNullable<V>, boolean>] extends [never]
 			? Exclude<Spec, 'value' | 'boolean'>
 			: GroupOrBooleanSpec
-		: [NonNullable<V>] extends [boolean]
+		: [Exclude<NonNullable<V>, { readonly __blocksOptionError: string }>] extends [boolean]
 			? 'boolean'
 			: Exclude<Spec, 'boolean'>;
 
@@ -278,6 +280,7 @@ const DIRECT_OIDC = {
 	type: 'value',
 	clientSecret: 'value',
 	groupsClaim: 'value',
+	exposeProviderTokens: 'boolean',
 } as const satisfies ShapeOf<DirectOidcProvider>;
 
 const OAUTH2_PROVIDER = {
@@ -285,6 +288,7 @@ const OAUTH2_PROVIDER = {
 	type: 'value',
 	clientSecret: 'value',
 	groupsClaim: 'value',
+	exposeProviderTokens: 'boolean',
 	oauth2: { object: OAUTH2 },
 } as const satisfies ShapeOf<OAuth2Provider>;
 
@@ -293,8 +297,14 @@ const STUB_PROVIDER = {
 	type: 'value',
 	clientSecret: 'value',
 	groupsClaim: 'value',
+	exposeProviderTokens: 'boolean',
 	stubIdp: { object: STUB_IDP },
 } as const satisfies ShapeOf<StubProvider>;
+
+const VERIFIED_PROVIDER = {
+	type: 'value',
+	sessionsValidFrom: 'value',
+} as const satisfies ShapeOf<VerifiedProvider>;
 
 const SAML_PROVIDER = {
 	...PROVIDER_COMMON,
@@ -322,6 +332,7 @@ const PROVIDER_VARIANTS = {
 		oidc: DIRECT_OIDC,
 		oauth2: OAUTH2_PROVIDER,
 		stub: STUB_PROVIDER,
+		verified: VERIFIED_PROVIDER,
 	} satisfies { readonly [T in BuiltinProvider['type']]: Shape },
 } satisfies { readonly [S in AuthStore]: ShapesByType };
 
@@ -387,6 +398,7 @@ const USERS = {
 const SESSION = {
 	ttlSeconds: 'value',
 	crossDomain: 'boolean',
+	hostPrefix: 'boolean',
 	freshAgeSeconds: 'value',
 	accessTokenValiditySeconds: 'value',
 	idTokenValiditySeconds: 'value',
@@ -450,6 +462,7 @@ export const AUTH_OPTIONS_SHAPE = {
 	removalPolicy: 'value',
 	deletionProtection: 'boolean',
 	featurePlan: 'value',
+	activityLog: 'boolean',
 	email: { object: EMAIL_SENDER },
 	logger: 'value',
 	audit: 'value',
@@ -765,6 +778,7 @@ export const COGNITO_ONLY_KEYS = [
 	'admin',
 	'userPool',
 	'featurePlan',
+	'activityLog',
 	'email',
 	'codeDelivery',
 	'totpVerification',

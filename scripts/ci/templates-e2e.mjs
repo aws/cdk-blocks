@@ -7,26 +7,30 @@
 // scaffoldable template: creates an app from the published CLI (exactly as a
 // customer would), runs its `test:e2e` suite, checks that it synthesizes
 // without unexpected warnings (template-synth-warnings.mjs; not on Windows),
-// and runs `vendorize`. The suite is LOCAL ONLY — each template's `test:e2e`
-// boots a mock dev server and `cdk synth` needs no account, so there is no AWS
-// deploy and no credentials are needed. The real deploy/sandbox smoke stays in
-// windows-e2e.yml (scheduled).
+// and runs `vendorize`. The `default` app also installs the dashboard package
+// and starts it (dashboard-packed-smoke.mjs). The suite is LOCAL ONLY — each
+// template's `test:e2e` boots a mock dev server and `cdk synth` needs no
+// account, so there is no AWS deploy and no credentials are needed. The real
+// deploy/sandbox smoke stays in windows-e2e.yml (scheduled).
 //
 // This is the single harness for the per-PR template suite (it replaced a
 // bash-only script that could not run on Windows), so the same check runs
 // identically on every OS — the OS fork is confined to spawn/kill/path
 // mechanics here, instead of two separate harnesses that drift apart.
 //
-// Usage:  node scripts/ci/templates-e2e.mjs [--skip-publish]
+// Usage:  node scripts/ci/templates-e2e.mjs [--skip-publish] [--shard <i>/<n>]
 //   --skip-publish   reuse an existing dist-registry (CI packs it in an
 //                    earlier job and downloads it as an artifact).
+//   --shard <i>/<n>  run only the templates of shard i (1-based) of n.
 
 import { mkdtempSync, mkdirSync, writeFileSync, existsSync, rmSync, readdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { killTree, runBool, startRegistry, isWin } from './_proc.mjs';
+import { checkPackedDashboard } from './dashboard-packed-smoke.mjs';
 import { checkTemplateSynthWarnings } from './template-synth-warnings.mjs';
+import { partition } from './unit-test-shard.mjs';
 import { checkDevLifecycle } from './windows-dev-lifecycle.mjs';
 
 const ROOT = join(fileURLToPath(import.meta.url), '..', '..', '..');
@@ -34,6 +38,34 @@ const REGISTRY_PORT = 4873;
 const REGISTRY_URL = `http://localhost:${REGISTRY_PORT}/registry/`;
 const TEMPLATES_DIR = join(ROOT, 'packages', 'create-blocks-app', 'templates');
 const skipPublish = process.argv.includes('--skip-publish');
+
+// Seconds each template took on the CI runners, the mean of Linux and Windows.
+// Only used to balance the shards: a template missing here weighs 1 and still runs.
+const WEIGHTS = {
+	cron: 119,
+	nextjs: 109,
+	default: 100,
+	react: 80,
+	demo: 76,
+	agent: 75,
+	auth: 75,
+	bare: 74,
+	'auth-oidc': 69,
+	'api-only': 64,
+	sql: 64,
+	observability: 60,
+	backend: 57,
+};
+
+/** The templates of the `--shard <i>/<n>` this run was given, or all of them. */
+function inShard(templates) {
+	const at = process.argv.findIndex((arg) => arg.startsWith('--shard'));
+	if (at === -1) return templates;
+	const [, shard, count] = /^(\d+)\/(\d+)$/.exec(process.argv[at + 1] ?? '') ?? [];
+	const selected = count && partition(templates, Number(count), WEIGHTS)[shard - 1];
+	if (!selected) throw new Error('use --shard <i>/<n>, with 1 <= i <= n');
+	return selected;
+}
 
 const children = [];
 // The scratch work dir, created in main(). Module-scoped so shutdown() can
@@ -150,7 +182,7 @@ async function main() {
 		}
 	}
 
-	// ── Step 2: start the local registry (node + tsx loader, no shim needed) ──
+	// ── Step 2: start the local registry (node --experimental-strip-types) ──
 	console.log('\n=== Step 2: Start local registry ===');
 	await startRegistry({ root: ROOT, registryUrl: REGISTRY_URL, children });
 	console.log('  Registry ready.');
@@ -188,8 +220,9 @@ async function main() {
 	const createBin = join(work, 'node_modules', '.bin', isWin ? 'create-blocks-app.cmd' : 'create-blocks-app');
 
 	// ── Step 4: per-template loop (scaffold → test:e2e → synth warnings → vendorize) ──
-	const templates = discoverTemplates();
-	if (templates.length === 0) throw new Error(`no scaffoldable templates found under ${TEMPLATES_DIR}`);
+	const discovered = discoverTemplates();
+	if (discovered.length === 0) throw new Error(`no scaffoldable templates found under ${TEMPLATES_DIR}`);
+	const templates = inShard(discovered);
 	console.log(`\nTemplates under e2e: ${templates.join(' ')}`);
 
 	const failed = [];
@@ -257,6 +290,25 @@ async function main() {
 			console.log(`  ✓ Template ${template} synthesizes without unexpected warnings`);
 		}
 
+		// Before vendorize, so the dashboard reads the blocks of an untouched scaffold.
+		if (template === 'default') {
+			console.log('\n--- Testing the installed dashboard ---');
+			if (
+				!run('npm', ['install', '--save-dev', '@aws-cdk-blocks/admin-ui'], inApp) ||
+				!assertLocalRegistry(app, '@aws-cdk-blocks/admin-ui')
+			) {
+				failed.push(`${template} (dashboard install)`);
+				continue;
+			}
+			try {
+				await checkPackedDashboard({ app, env, children });
+			} catch (error) {
+				console.error(`  FAIL: ${error?.message ?? error}`);
+				failed.push(`${template} (dashboard)`);
+				continue;
+			}
+		}
+
 		console.log('\n--- Testing vendorize task ---');
 		if (!run('npm', ['run', 'vendorize', '--', '@aws-cdk-blocks/bb-kv-store'], inApp)) {
 			console.error(`  FAIL: vendorize failed for template ${template}`);
@@ -274,6 +326,9 @@ async function main() {
 		// Windows only: the user's `npm run dev` → edit → `npm run dev:stop` session, which `test:e2e`'s
 		// `taskkill /T` teardown does not exercise (see windows-dev-lifecycle.mjs).
 		if (isWin && template === 'default') {
+			// That teardown leaves the pidfile, and on Windows a reused pid makes it look like a running server:
+			// https://github.com/aws/cdk-blocks/issues/2117
+			rmSync(join(app, '.cdk-blocks-sandbox', 'dev-server.3000.pid'), { force: true });
 			try {
 				await checkDevLifecycle(app, env, work);
 			} catch (error) {

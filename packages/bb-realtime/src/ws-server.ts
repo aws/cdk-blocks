@@ -186,7 +186,11 @@ export function attach(httpServer: Server) {
 					// publish: publishing is server-side only (`Realtime.publish`). This arm
 					// used to broadcast with no authorization, letting any connected client
 					// inject payloads into any channel.
-					ws.send(JSON.stringify({ type: 'error', channel: msg.channel, message: 'Client publish is not supported; publish from the server with Realtime.publish()' }));
+					ws.send(JSON.stringify({
+						type: 'error',
+						...(typeof msg.channel === 'string' ? { channel: msg.channel } : {}),
+						message: 'Client publish is not supported; publish from the server with Realtime.publish()',
+					}));
 				}
 			} catch (e) {
 				console.error('[Realtime WS] Invalid message:', e);

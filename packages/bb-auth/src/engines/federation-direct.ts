@@ -43,6 +43,7 @@ import type { OAuth2ProviderOptions, OidcProviderOptions, StubOidcProviderOption
 import type { DirectSessionRecord } from '../sessions.js';
 import type { MappedClaims, SignInUrlOptions } from '../types.js';
 import { maskIdpCallbackError } from './idp-callback-error.js';
+import { type CookieMode, cookieModeOf } from '../cookies.js';
 import { clearPendingAuth, pendingStateMatches, readPendingAuth, writePendingAuth } from './pending-auth.js';
 import type {
 	BearerTokens,
@@ -252,15 +253,20 @@ export class DirectFederationEngine implements FederationEngine {
 				...(options.state !== undefined ? { appState: options.state } : {}),
 			},
 			await this.host.sessionSecret(),
-			this.crossDomain,
+			this.cookieMode,
 		);
 		return url.toString();
 	}
 
 	async completeSignIn(context: BlocksContext): Promise<FederatedIdentity> {
-		const pending = readPendingAuth(context, this.host.scope.fullId, await this.host.sessionSecret());
+		const pending = readPendingAuth(
+			context,
+			this.host.scope.fullId,
+			await this.host.sessionSecret(),
+			this.cookieMode,
+		);
 		// Single use, whatever happens next.
-		clearPendingAuth(context, this.host.scope.fullId, this.crossDomain);
+		clearPendingAuth(context, this.host.scope.fullId, this.cookieMode);
 		if (!pending) {
 			throw invalidCallback(
 				'the pending sign-in cookie is missing or expired. Start the sign-in again; if this repeats, the ' +
@@ -480,8 +486,9 @@ export class DirectFederationEngine implements FederationEngine {
 		return this.host.options.redirects?.callbackPath ?? DEFAULT_CALLBACK_PATH;
 	}
 
-	private get crossDomain(): boolean {
-		return this.host.options.session?.crossDomain ?? false;
+	/** `session.crossDomain` and `session.hostPrefix`, for the pending sign-in cookie. */
+	private get cookieMode(): CookieMode {
+		return cookieModeOf(this.host.options.session);
 	}
 
 	/**
@@ -719,6 +726,13 @@ export class DirectFederationEngine implements FederationEngine {
 		if (!tokens) throw idpError('The identity provider rejected the authorization code.');
 		const expiresAt = (seconds: number | undefined) =>
 			Date.now() + (seconds ?? DEFAULT_TOKEN_LIFETIME_SECONDS) * 1000;
+		// The token lifetimes the provider stated, for `onSignIn`'s `providerTokens` (`exposeProviderTokens`).
+		const lifetimes = {
+			...(tokens.expiresIn !== undefined ? { accessTokenExpiresAt: Date.now() + tokens.expiresIn * 1000 } : {}),
+			...(tokens.refreshExpiresIn !== undefined
+				? { refreshTokenExpiresAt: Date.now() + tokens.refreshExpiresIn * 1000 }
+				: {}),
+		};
 
 		if (this.oauth2) {
 			const raw = await this.fetchUserInfo(this.oauth2.endpoints.userInfo, tokens.accessToken);
@@ -751,6 +765,7 @@ export class DirectFederationEngine implements FederationEngine {
 				expiresAt: expiresAt(tokens.expiresIn),
 				accessToken: tokens.accessToken,
 				...(tokens.refreshToken ? { refreshToken: tokens.refreshToken } : {}),
+				...lifetimes,
 			};
 		}
 
@@ -778,6 +793,7 @@ export class DirectFederationEngine implements FederationEngine {
 			idToken: tokens.idToken,
 			...(tokens.accessToken ? { accessToken: tokens.accessToken } : {}),
 			...(tokens.refreshToken ? { refreshToken: tokens.refreshToken } : {}),
+			...lifetimes,
 		};
 	}
 
@@ -796,7 +812,13 @@ export class DirectFederationEngine implements FederationEngine {
 		meta: ProviderMetadata,
 		params: Record<string, string>,
 		purpose: 'code' | 'refresh',
-	): Promise<{ accessToken: string; idToken?: string; refreshToken?: string; expiresIn?: number } | null> {
+	): Promise<{
+		accessToken: string;
+		idToken?: string;
+		refreshToken?: string;
+		expiresIn?: number;
+		refreshExpiresIn?: number;
+	} | null> {
 		const secret = await this.clientSecret();
 		const body = new URLSearchParams({ ...params, client_id: this.config.clientId });
 		const headers: Record<string, string> = {
@@ -865,11 +887,13 @@ export class DirectFederationEngine implements FederationEngine {
 		const idToken = stringField(obj, 'id_token');
 		const refreshToken = stringField(obj, 'refresh_token');
 		const expiresIn = numberField(obj, 'expires_in');
+		const refreshExpiresIn = refreshToken ? numberField(obj, 'refresh_token_expires_in') : undefined;
 		return {
 			accessToken,
 			...(idToken ? { idToken } : {}),
 			...(refreshToken ? { refreshToken } : {}),
 			...(expiresIn !== undefined ? { expiresIn } : {}),
+			...(refreshExpiresIn !== undefined ? { refreshExpiresIn } : {}),
 		};
 	}
 

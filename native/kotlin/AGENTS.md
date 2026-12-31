@@ -10,7 +10,7 @@ A Gradle plugin + runtime that generates type-safe Kotlin client code from OpenR
 - **plugin** — Gradle plugin wiring codegen into Android/KMP build variants
 - **runtime** — Kotlin Multiplatform library (Android, iOS, JVM, Desktop): HTTP client, WebSocket, file handles, OIDC auth
 
-Plus **fixture-goldens**, a check-only module (not published) that compiles every codegen fixture's Kotlin golden against the runtime, and runs round-trip tests that decode and encode real wire JSON through the goldens of the fixtures that have them (`fixture-goldens/round-trips/<fixture>/`, each compiled against that fixture's golden only).
+Plus **fixture-goldens**, a check-only module (not published) that compiles every codegen fixture's Kotlin golden against the runtime, dexes each compiled golden with d8 at the runtime's `minSdk` 23 (kotlinc accepts names such as `C#` that d8 rejects), and runs round-trip tests that decode and encode real wire JSON through the goldens of the fixtures that have them (`fixture-goldens/round-trips/<fixture>/`, each compiled against that fixture's golden only).
 
 ## Key File Paths
 
@@ -79,7 +79,8 @@ Plus **fixture-goldens**, a check-only module (not published) that compiles ever
 # Run plugin tests only
 ./gradlew :plugin:test
 
-# Compile every codegen fixture's Kotlin golden (../codegen-fixtures/*/kotlin/), one compilation per fixture
+# Compile every codegen fixture's Kotlin golden (../codegen-fixtures/*/kotlin/), one compilation per fixture,
+# then dex each with d8 at minSdk 23 (./gradlew :fixture-goldens:dexFixtureGoldens alone runs the dex step)
 bash scripts/compile-fixture-goldens.sh
 
 # Round-trip wire JSON through the goldens of fixtures with tests in fixture-goldens/round-trips/<fixture>/ (JVM)
@@ -165,7 +166,7 @@ If you find yourself needing to break one of these rules, something is wrong wit
 ### After changing the generator (`KotlinCodeGenerator`)
 
 1. Run `./gradlew :codegen:test`
-2. If the output changed: regenerate the goldens (`../codegen-fixtures/regenerate-all.sh`), then run `bash scripts/compile-fixture-goldens.sh` — the golden tests only compare text, this compiles them — and `./gradlew :fixture-goldens:roundTripFixtureGoldens`, which checks the compiled goldens read and write the wire format (CI runs both in the `fixture-goldens` job of `.github/workflows/native-kotlin-analysis.yml`)
+2. If the output changed: regenerate the goldens (`../codegen-fixtures/regenerate-all.sh`), then run `bash scripts/compile-fixture-goldens.sh` — the golden tests only compare text, this compiles them and dexes them with d8 at `minSdk` 23 — and `./gradlew :fixture-goldens:roundTripFixtureGoldens`, which checks the compiled goldens read and write the wire format (CI runs both in the `fixture-goldens` job of `.github/workflows/native-kotlin-analysis.yml`)
 3. Run `cd example/android && ./gradlew clean :app:assembleDebug` — clean build ensures no stale output
 4. Inspect generated files: `find example/android/app/build/generated/source/cdk/blocks/debug -name "*.kt"`
 5. Verify the example app still compiles and the generated API surface matches expectations
@@ -177,20 +178,17 @@ If you find yourself needing to break one of these rules, something is wrong wit
 3. If you changed `BlocksClient` or transferable hydration, verify the example app runs on an emulator
 4. If you changed an Android-only source (storage, cookies, context wiring), run `./run-e2e.sh --target android` against a booted emulator — the host JVM has no equivalent of those paths
 5. If you changed the Android credential store (`KeyValueStore.android.kt`,
-   `EncryptedPreferencesLegacySource.android.kt`), the step above covers its normal reads and
-   writes: the e2e sign-in tests reach the real Keystore through the cookie jar. What they do not
-   reach is the one-time read of an `EncryptedSharedPreferences` file left by an earlier version,
-   since a fresh install has none, and the API 33+ `KeyStoreException` fault classification.
-   Exercise those on an emulator before release, covering the migration, a downgraded file, `clear`
-   against a file not yet migrated, a lost key, a corrupted value, and a legacy file holding one
-   entry that will not decrypt. Two cases a modern image cannot reach at all: on an API 23–32 image,
-   an `EncryptedSharedPreferences.create` fault below 33 cannot be told apart from a lost
-   `MasterKey`, so the store drops the earlier session rather than retry; and on API 24+, `clear`
-   against a legacy file written by an earlier process and never opened in this one, which is where
-   `deleteSharedPreferences` is reported to return false on some builds. Do not drop
-   `androidx.security:security-crypto` until that run has covered this list: once
-   `EncryptedPreferencesLegacySource` is deleted, a fault in the legacy read cannot be caught at
-   all.
+   `LegacyPrefsFile.android.kt`), the step above covers its normal reads and writes: the e2e
+   sign-in tests reach the real Keystore through the cookie jar. What they do not reach is the
+   deletion of an `EncryptedSharedPreferences` file left by 0.2.0 or earlier, since a fresh install
+   has none, and the API 33+ `KeyStoreException` fault classification. Exercise those on an emulator
+   before release: install a 0.2.0 build and sign in, upgrade, and check that
+   `shared_prefs/cookies.xml` is gone while the `_androidx_security_master_key_` alias is kept; check
+   that a plain `cookies.xml` the application wrote itself is left alone; and, on API 24+, check the
+   deletion of a file written by an earlier process and never opened in this one, which is where
+   `deleteSharedPreferences` is reported to return false on some builds. The runtime no longer
+   depends on `androidx.security:security-crypto`, so it reads nothing from that file: never add the
+   library back to read it.
 
 ### After changing the plugin DSL
 
@@ -224,3 +222,33 @@ Before 1.0.0 every breaking change was filed as `minor`, because a `minor` bump 
 release off 1.x reads as safe to tools that resolve ranges, such as Dependabot,
 Renovate, or a `1.+` Gradle constraint, and they will pull it in without review. A
 source-breaking change filed as `minor` now ships to those callers as a silent break.
+
+The changeset text becomes the public changelog entry, so keep it terse and about
+consumers only: write the minimum a reader needs to judge how the change affects their
+app. Leave out implementation details such as class names, file names, internal
+mechanisms, and how the change was tested; those belong in the PR description. For
+example, write "Drop the `androidx.security:security-crypto` dependency from the
+Android runtime." rather than explaining how the old credential file is now cleaned up.
+Don't start the entry with a commit prefix such as `fix:` or `feat(kotlin):`. The PR
+title keeps its prefix; the changeset does not. `changeset-guard.ts block-commit-prefix`
+fails a PR whose native changeset starts with one.
+
+### When the changeset gate fires on a change users can't see
+
+`changeset-check-native.yml` requires a changeset when a PR touches what ships in the
+published `runtime`, `codegen` or `plugin` artifacts: their `src/main` (or
+`src/*Main`) sources, their `build.gradle.kts`, the root `build.gradle.kts` and
+`settings.gradle.kts`, `gradle/libs.versions.toml`, and any line of `gradle.properties`
+other than `VERSION_NAME`. Tests, docs, `e2e/` and `example/` are not gated.
+
+A gated file can still change in a way no consumer sees, for example a comment in
+`runtime/build.gradle.kts` or a dependency bump that only affects tests. For that, add
+an empty changeset:
+
+```bash
+cd native/kotlin && npx changeset add --empty
+```
+
+It satisfies the gate and releases nothing. Use it only when the published artifacts
+are really unchanged. A changed `api` dependency, `minSdk`, target list, `GROUP` or
+module list reaches consumers and needs a real changeset.

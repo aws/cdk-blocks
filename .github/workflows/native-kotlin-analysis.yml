@@ -29,7 +29,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: '.nvmrc'
 
@@ -67,7 +67,7 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
 
       - name: Test the fixture-goldens script
         run: bash native/kotlin/scripts/compile-fixture-goldens.test.sh
@@ -76,7 +76,9 @@ jobs:
       - name: Test that the fixture regenerate always runs
         run: bash native/kotlin/scripts/regenerate-fixtures.test.sh
 
-      - name: Compile every fixture's Kotlin golden (fails on errors)
+      # Also dexes each compiled golden with d8 at the runtime's minSdk (23): kotlinc accepts
+      # names such as `C#` that d8 rejects, so a JVM compile alone can't catch them.
+      - name: Compile and dex every fixture's Kotlin golden (fails on errors)
         run: bash native/kotlin/scripts/compile-fixture-goldens.sh
 
       # Text comparison can't show that a serializer reads the wire format: these decode and
@@ -102,7 +104,7 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
 
       - name: Run runtime unit tests (JVM)
         run: ./gradlew :runtime:jvmTest
@@ -143,7 +145,7 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
 
       # The only runner where the Windows key custody executes. Elsewhere it compiles but
       # its tests return early, and tier selection resolves away from it, so without this
@@ -172,7 +174,7 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
 
       # libsecret is not preinstalled on the runners, and the key custody needs a keyring daemon
       # serving org.freedesktop.secrets to talk to.
@@ -233,7 +235,7 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
 
       # Runs VersionTest on the iOS simulator, proving the generated commonMain
       # constant is wired into the Kotlin/Native iOS target.

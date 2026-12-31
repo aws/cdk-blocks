@@ -77,6 +77,7 @@ describe('stubIdp() at synth on a sandbox deployment', () => {
 		const { config, report } = synth(
 			`new Auth(stack, 'auth', { store: 'builtin', providers: { corp: { type: 'oidc', issuer: 'https://idp.example.com', clientId: 'c' } } })`,
 			null,
+			{},
 		);
 		assert.ok(!(stubIdpConfigKeys(String(report.fullId)).API_URL in config));
 	});
@@ -180,14 +181,5 @@ describe('stubIdp() at synth outside a sandbox', () => {
 				),
 			/Auth: providers\.a, providers\.b are stubIdp\(\) providers, which are only available/,
 		);
-	});
-
-	test('a deployed stack without a stub synthesizes as before', () => {
-		const { config, report } = synth(
-			`new Auth(stack, 'auth', { store: 'builtin', providers: { corp: { type: 'oidc', issuer: 'https://idp.example.com', clientId: 'c' } } })`,
-			null,
-			{},
-		);
-		assert.ok(!(stubIdpConfigKeys(String(report.fullId)).API_URL in config));
 	});
 });

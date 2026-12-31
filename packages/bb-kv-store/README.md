@@ -2,6 +2,8 @@
 
 Key-value and document storage backed by DynamoDB, with optional secondary indexes.
 
+**AWS services:** Amazon DynamoDB.
+
 **When to use:** Any data that you read by key. [Pick a form](#pick-a-form) lists the three forms.
 
 **Declare a key for anything you list.** A store fixes its key when you create it. A store with a string key reads one item for each key, and it cannot list its keys in order or by prefix.
@@ -64,7 +66,7 @@ const store = new KVStore(scope, id, options?)
 | `put(key, value, options?)` | `Promise<void>` | Store a value. Replaces the old value unless you set a condition. Takes an optional expiry. |
 | `delete(key, options?)` | `Promise<void>` | Remove a value. Takes an optional condition. |
 | `increment(key, field, options?)` | `Promise<number>` | Add to a number field atomically, and return the new value. See [Counters](#counters). |
-| `appendToList(key, field, items)` | `Promise<T[F]>` | Append items to a list field of a stored object value, in one atomic step. Returns the new list. |
+| `appendToList(key, field, items)` | `Promise<I[]>` | Append items to a list field of a stored object value, in one atomic step. Returns the new list as stored, with items typed as the input type `I` of the schema. |
 | `query(options)` | `Results` | Read the items of one partition, or of one index partition, in sort order. |
 | `scan(options?)` | `Results` | Read every item. The cost grows with the size of the table. |
 | `getBatch(keys)` | `Promise<(T \| null)[]>` | Read many values by key. |
@@ -106,7 +108,7 @@ Match an error by name with `isBlocksError`. See the catch in [Rewrite a store o
 | `KVStoreErrors.ValidationFailed` | `ValidationFailedException` | A value or an expiry is not valid. The causes are listed below. |
 | `KVStoreErrors.InvalidQuery` | `InvalidQueryException` | The call has the wrong shape. The causes are listed below. |
 | `KVStoreErrors.ItemTooLarge` | `ItemTooLargeException` | An item is larger than 400 KB. |
-| `KVStoreErrors.BatchIncomplete` | `BatchIncompleteException` | A batch call left entries unprocessed. AWS runtime only. |
+| `KVStoreErrors.BatchIncomplete` | `BatchIncompleteException` | A batch call did not complete. The message counts the entries that DynamoDB has not confirmed. Some of them can be written already, so send the whole batch again. AWS runtime only. |
 
 `ValidationFailedException` is thrown for a value that:
 
@@ -131,6 +133,7 @@ It is also thrown for a bad expiry, for a number key field outside `Number.MIN_S
 - a bad `limit`
 - a bad cursor
 - an `indexes` option that is not an object
+- an index name that DynamoDB rejects (see [Indexes](#indexes))
 - `ifValueEquals` with an object
 - an empty `ifFieldEquals`
 - a batch that repeats a key within one DynamoDB request (25 writes or 100 reads)
@@ -277,7 +280,7 @@ The error has a `retriable` flag. It is true when a value check took part in a f
 
 A conditional write is atomic for its item, on AWS and in the local mock. No other write to that item lands between the call's check and its write.
 
-There is no transaction across items. A batch call is not atomic on AWS. After a `BatchIncompleteException`, the entries that DynamoDB processed stay written. For a transaction, use `transaction()` on [`Database`](../bb-database/README.md#transactions).
+There is no transaction across items. A batch call is not atomic on AWS. After a `BatchIncompleteException`, the entries that DynamoDB processed stay written. These can include entries that the message counts as not confirmed. For a transaction, use `transaction()` on [`Database`](../bb-database/README.md#transactions).
 
 ## Counters
 
@@ -305,7 +308,7 @@ On AWS, each call is one DynamoDB `UpdateItem` with `ADD` and a condition expres
 
 ## Append to a list
 
-`appendToList` adds items to the end of a list field of a stored object value, in one atomic step. It returns the new list. Use it in place of a `get` and a `put` of the whole value, where two callers that append at the same time would lose one of the appends.
+`appendToList` adds items to the end of a list field of a stored object value, in one atomic step. It returns the new list as stored, so a schema transform or brand is not applied to its items and their type is the input type of the schema. Use it in place of a `get` and a `put` of the whole value, where two callers that append at the same time would lose one of the appends.
 
 ```typescript
 const posts = new KVStore(scope, 'posts', {
@@ -420,6 +423,7 @@ A cursor holds key values in a readable encoding. It is not a secret and not a p
 - To keep an item out of an index, leave the field out. Don't set it to `null`. On AWS, DynamoDB rejects a `put` whose indexed field holds `null` or a value of the other type with a `ValidationException`. The local mock accepts that write, so the error shows only on AWS.
 - An index query returns whole items, because every index that the block creates holds all fields of the value. A table from `fromExisting` keeps the indexes you gave it.
 - A store can have up to 20 indexes.
+- An index name has 3 to 255 characters, each a letter, a digit, `_`, `-` or `.`, as DynamoDB requires. The constructor rejects another name locally and at synth.
 - To add or remove an index, change `indexes` and deploy. DynamoDB fills a new index from the items that exist. On a large table that takes minutes to hours.
 
 A store with a string key can list items through an index. Add a field that names the group, and put an index on that field.
@@ -441,6 +445,10 @@ await todos.deleteBatch([{ userId: 'alice', todoId: '003' }]);
 
 `getBatch` returns the values in the order of the keys, with `null` for a key that is absent or expired. `putBatch` validates every value, takes an expiry for each entry, and takes no conditions. On AWS, a batch call throws `BatchIncompleteException` if DynamoDB leaves entries unprocessed after the retries.
 
+On AWS, a batch call sends one DynamoDB request for each 25 writes or 100 reads, with at most 16 requests in flight. Parallel batch calls on one store share this limit: each call has one request of its own, and all calls together have 15 more. A batch call slows down when DynamoDB throttles, or when a response reaches the 16 MB limit of DynamoDB, and speeds up again when its requests complete. The requests run in no fixed order, except that the later write wins when a `putBatch` repeats a key. A request that is throttled, loses its connection, or gets a temporary server error while others are in flight is sent again on its own, and the call throws if it fails again. Another error, such as a missing permission, ends the call without a retry. Any of the entries can be written when a call throws, and after a lost connection DynamoDB can still write some of them later.
+
+The message of a `BatchIncompleteException` has the number of entries that DynamoDB has not confirmed. That is not the number of missing entries: a write can be complete although its connection was lost before the answer. To recover, send the whole batch again.
+
 ## Reads and schema changes
 
 A `put` always validates against `schema`. A stored item can still differ from the schema, because an older version of the app wrote it. `readValidation` sets what a read does with such an item.
@@ -451,7 +459,7 @@ A `put` always validates against `schema`. A stored item can still differ from t
 | `'strict'` | the output of the schema | the read throws `ValidationFailedException` |
 | `'off'` | the stored value, with no validation | the stored value |
 
-`'coerce'` keeps stored fields that the schema does not declare, so a read followed by a `put` does not delete them. A default reaches the table only when you `put` the value back.
+`'coerce'` keeps undeclared stored fields when merging objects outside arrays. When the schema returns a replacement for an array, the stored array is not merged element by element. A read followed by a `put` can therefore delete undeclared fields inside replaced arrays. A default reaches the table only when you `put` the value back.
 
 ## Use a table that exists
 
@@ -639,10 +647,14 @@ const audit = new KVStore(scope, 'audit', {
 
 ## Local development
 
-The mock keeps data on disk in `.cdk-blocks/local/data/{fullId}/store.json`, so data stays across restarts of the dev server. To delete it, run `rm -rf .cdk-blocks/local/data .bb-data`.
+If the mock cannot save a `put`, the call rejects and the key keeps its previous value. A new key stays absent. A later write cannot save the rejected value.
+
+The mock keeps data on disk in `.cdk-blocks/local/data/{fullId}/store.json`, so data stays across restarts of the dev server. To delete it, run `rm -rf .cdk-blocks/local/data .bb-data`. If the dev server is killed during a write, the file keeps the data from before that write. A `store.json.<random>.tmp` file can stay behind, and you can delete it.
 
 The mock applies the schema, the conditions, expiry, the 400 KB limit (measured the way DynamoDB measures it), DynamoDB's key and nesting limits, and the cursor checks as AWS does. It runs an index query in memory, so the result is correct and the speed differs from DynamoDB. The mock has no throughput limits and no IAM.
 
 The mock converts a data file of an earlier release when it first loads the file, and keeps a copy of the `store.json` from before the conversion as `store.json.bak`. It renames a file that it cannot read to a `.bak` file and logs a warning. It does not write over that file.
 
 The mock keeps the store in the memory of the dev server, and reads `store.json` only when it constructs the store. Two processes on the same `.cdk-blocks/local/data` folder (two dev servers, or a script beside the dev server) do not see the writes of the other process, and can write over them.
+
+A write puts the whole store in `store.json`, so a write takes longer as the store grows: about 8 ms for each write at 8,000 items. A run that never reads the file again, such as a test suite or a seed script, can set the environment variable `BLOCKS_KV_MOCK_IN_MEMORY=1` (or `true`). The mock then loads `store.json` when it constructs the store and never writes it, so the data of that run is gone when the process ends. Do not set it for a seed script whose data another process, such as the dev server, must read. `LegacyKVStore` reads the same variable.

@@ -21,6 +21,8 @@ export const messageSchema = z.object({
 	contentType: z.enum(['text', 'image', 'audio', 'video', 'document']),
 	userId: z.string(),
 	createdAt: z.number(),
+	dispatchId: z.string().optional(), // the stream()/resume() dispatch that wrote the row; absent on approval rows and on rows saved before it existed
+	resumedInterruptIds: z.array(z.string()).optional(), // the interrupts that dispatch answers; empty when it is not a resume()
 	metadata: z.string(), // JSON: { toolName?, toolInput?, toolOutput?, usage?, latencyMs?, error?, confirmationStatus? }
 });
 
@@ -33,11 +35,15 @@ export const agentStreamChunkSchema = z.object({
 	error: z.string().optional(),
 	errorName: z.string().optional(),
 	interrupts: z.array(z.object({ id: z.string(), name: z.string(), reason: z.any().optional() })).optional(),
-	usage: z.object({
-		inputTokens: z.number(),
-		outputTokens: z.number(),
-		totalTokens: z.number(),
-	}).optional(),
+	dispatchId: z.string().optional(),
+	resumedInterruptIds: z.array(z.string()).optional(),
+	usage: z
+		.object({
+			inputTokens: z.number(),
+			outputTokens: z.number(),
+			totalTokens: z.number(),
+		})
+		.optional(),
 });
 
 /** Options of the conversation metadata store, shared by the runtime and the CDK entry points. */

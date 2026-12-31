@@ -245,11 +245,15 @@ export async function createStrandsModel(config?: ModelConfig, log?: ChildLogger
 		const { BedrockModel } = await import('@strands-agents/sdk');
 		return new BedrockModel({
 			modelId: config.modelId,
+			// `auto` leaves the decision to Strands, which knows how Bedrock caches each model.
+			...(config.cacheConfig !== false && { cacheConfig: { strategy: config.cacheConfig?.strategy ?? 'auto' } }),
 			...(config.guardrail && {
 				guardrailConfig: {
 					guardrailIdentifier: config.guardrail.identifier,
 					guardrailVersion: config.guardrail.version,
 					...(config.guardrail.trace && { trace: config.guardrail.trace }),
+					...(config.guardrail.guardLatestUserMessage !== undefined && { guardLatestUserMessage: config.guardrail.guardLatestUserMessage }),
+					...(config.guardrail.streamProcessingMode && { streamProcessingMode: config.guardrail.streamProcessingMode }),
 				},
 			}),
 			...(customUserAgent && {

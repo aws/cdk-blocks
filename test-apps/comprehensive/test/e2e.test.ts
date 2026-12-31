@@ -38,6 +38,7 @@ import { withAuthAnonymousTests } from './with-auth-anonymous.test.js';
 import { authTotpEnrolmentTests, type AuthTotpApis } from './auth-totp-enrolment.test.js';
 import { browserClientTests } from './browser-client.test.js';
 import { authValidateUserTests } from './auth-validate-user.test.js';
+import { authVerifiedTests } from './auth-verified.test.js';
 import { databaseBlockTests } from './database-block.test.js';
 import { cronJobTests } from './cron-job.test.js';
 import { fileBucketTests } from './file-bucket.test.js';
@@ -300,15 +301,11 @@ test('Auth - full purge clears every code record and leaves other keys alone', {
   await api.kvDelete(bystander);
 });
 
-// Auth OIDC tests, formerly AuthOIDC (separate file). They run before the background suites start:
-// the stub IdP keeps each refresh token in the memory of the Lambda instance
-// that served its /token call, which is never the instance serving
-// the token exchange route (that one is busy waiting on the call). A later refresh only
-// succeeds if its own /token call lands on the issuing instance again. Serial
-// traffic happens to route it back there; the background suites' load breaks
-// that routing and the bearer refresh test fails. The stub IdP itself needs
-// self-contained refresh tokens to fix this: see
-// https://github.com/aws-devtools-labs/aws-blocks/issues/988.
+// Auth OIDC tests, formerly AuthOIDC (separate file). The stub IdP's refresh
+// tokens no longer require them to run before the background suites: its
+// codes, keys and refresh tokens are self-contained and derive from the Auth
+// block's session secret, so a refresh token one Lambda instance issues
+// refreshes at any other (see index.aws.stub-idp.test.ts in packages/bb-auth).
 oidcAuthTests(() => api);
 
 // The browser redirect client: a frontend on another origin signs in.
@@ -391,6 +388,8 @@ authAdminScanFilterTests();
 
 // Auth validateUser: one policy for every sign-up and sign-in
 authValidateUserTests(() => api);
+
+authVerifiedTests(() => api);
 
 // CronJob tests (separate file)
 cronJobTests(() => api);

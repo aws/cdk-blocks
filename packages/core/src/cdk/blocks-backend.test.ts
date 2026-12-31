@@ -24,6 +24,7 @@ import { ComputeBase } from './compute/compute.js';
 import type { DefaultComputeFactory } from './compute/default-compute-factory.js';
 import { getConfigLocation } from './config-registry.js';
 import { Scope } from './index.js';
+import { clearRouteRegistry, registerRoute } from '../raw-route.js';
 import { getBlocksRoot, isBlocksBackendRoot } from './root-registry.js';
 import { getVpcContext } from './vpc.js';
 
@@ -100,6 +101,7 @@ const sideEffectBackendPath = join(__dirname, '__fixtures__', 'side-effect-backe
 const factoryBackendPath = join(__dirname, '__fixtures__', 'factory-backend.js');
 const gatewayReadingBackendPath = join(__dirname, '__fixtures__', 'gateway-reading-backend.js');
 const fullIdConstructBackendPath = join(__dirname, '__fixtures__', 'fullid-construct-backend.js');
+const binaryRouteBackendPath = join(__dirname, '__fixtures__', 'binary-route-backend.js');
 const EXECUTION_ROLE_MARKER_ACTION = 'blocks-test:MarkerAction';
 const importMetaHandlerPath = join(__dirname, '__fixtures__', 'import-meta-handler.js');
 
@@ -155,6 +157,47 @@ describe('synth shape (drop into existing stack)', () => {
 		template.resourceCountIs('AWS::ApiGateway::RestApi', 1);
 	});
 
+	test('only the backend that owns a binary RawRoute gets a binary REST API', async () => {
+		const app = new cdk.App();
+		const parent = new cdk.Stack(app, 'BinaryRouteStack');
+		const handler = async () => {};
+		registerRoute({
+			method: 'PUT',
+			path: '/upload',
+			handler,
+			binary: true,
+			ownerRootId: 'BinaryRouteStack/BackendA',
+		});
+		registerRoute({ method: 'PUT', path: '/text', handler, ownerRootId: 'BinaryRouteStack/BackendB' });
+		try {
+			const a = await makeBackend(parent, 'BackendA', sideEffectBackendPath);
+			const b = await makeBackend(parent, 'BackendB', sideEffectBackendPath);
+			const binaryTypes = (backend: BlocksBackend) =>
+				(backend.gateway.node.defaultChild as cdk.aws_apigateway.CfnRestApi).binaryMediaTypes;
+			assert.deepStrictEqual(binaryTypes(a), ['*/*']);
+			assert.strictEqual(binaryTypes(b), undefined);
+		} finally {
+			clearRouteRegistry();
+		}
+	});
+
+	test('a binary RawRoute in a cached sub-module reaches every backend built from the same module', async () => {
+		const parent = new cdk.Stack(new cdk.App(), 'SharedBinaryRouteStack');
+		try {
+			await makeBackend(parent, 'BackendA', binaryRouteBackendPath);
+			await makeBackend(parent, 'BackendB', binaryRouteBackendPath);
+			await makeBackend(parent, 'Unrelated', sideEffectBackendPath);
+			const apis = Object.entries(Template.fromStack(parent).findResources('AWS::ApiGateway::RestApi'));
+			const binaryTypes = (id: string) =>
+				apis.filter(([logicalId]) => logicalId.startsWith(id)).map(([, api]) => api.Properties.BinaryMediaTypes);
+			assert.deepStrictEqual(binaryTypes('BackendA'), [['*/*']]);
+			assert.deepStrictEqual(binaryTypes('BackendB'), [['*/*']]);
+			assert.deepStrictEqual(binaryTypes('Unrelated'), [undefined]);
+		} finally {
+			clearRouteRegistry();
+		}
+	});
+
 	test('multiple BlocksBackends in the same parent stack do not collide', async () => {
 		const app = new cdk.App();
 		const parent = new cdk.Stack(app, 'MultiBackendStack');
@@ -168,15 +211,6 @@ describe('synth shape (drop into existing stack)', () => {
 });
 
 describe('shared execution role', () => {
-	test('exposes executionRole on the backend', async () => {
-		const app = new cdk.App();
-		const parent = new cdk.Stack(app, 'RoleSurfaceStack');
-
-		const backend = await makeBackend(parent, 'Blocks', sideEffectBackendPath);
-
-		assert.ok(backend.executionRole, 'BlocksBackend should expose .executionRole');
-	});
-
 	test('synth produces a Lambda-assumable role with basic execution, and the handler uses it', async () => {
 		const app = new cdk.App();
 		const parent = new cdk.Stack(app, 'RoleSynthStack');

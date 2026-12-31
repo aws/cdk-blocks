@@ -18,16 +18,18 @@ import { join, relative, resolve, dirname } from 'node:path';
 import { loadProductionEnv } from './ensure-secrets.js';
 import { assertAwsCredentials } from './preflight-credentials.js';
 import { assemblyBootstrapFailure } from './preflight-bootstrap.js';
-import { resolveDeploymentTarget } from './deployment-target.js';
+import { deploymentClientCredentials, resolveDeploymentTarget } from './deployment-target.js';
 import { trackCommand } from '../telemetry/trackCommand.js';
 import { getCdkTelemetryEnv, getFrameworkSinkEnv } from './cdk-telemetry-env.js';
 import { runStreaming, buildCdkDeployArgs, buildCdkSynthArgs, formatDeploySignal } from './deploy-stream.js';
-import { topLevelStackNodes } from './sandbox.js';
+import { inVerifiedAccount, topLevelStackNodes } from './sandbox.js';
+import { failedCreateClients, reportFailedCreateLeftovers } from './failed-create.js';
 import { generateDeployClient } from './deploy-client-codegen.js';
 import { createDeployRecorder } from './deploy-history.js';
 import { type InvalidationProbe, waitForLiveBuild, type WaitForLiveResult } from './wait-live.js';
 import { createFrameworkSink, registerFrameworkFromSink } from '../telemetry/framework-sink.js';
 import { createCdkOutput } from './cdk-output.js';
+import { denialNotice } from './denial-guidance.js';
 import { BACKEND_OUTPUT_KEY, OUTPUTS_FILE } from './deploy-outputs.js';
 import { ignoreClosedOutput, log } from './log.js';
 import { migrateLegacyDeployedConfig, writeDeployedConfig } from './deployed-config.js';
@@ -455,6 +457,7 @@ async function runDeploy(options: DeployOptions) {
       invocation: options.invocation,
       projectRoot: options.projectRoot,
       checkBootstrap: true,
+      offerSignUp: true,
     });
 
     // Where the CDK CLI writes the cloud assembly: `output` in cdk.json, or the CLI's default.
@@ -573,6 +576,8 @@ async function runDeploy(options: DeployOptions) {
       );
       runOutputs = readFileSync(runOutputsFile, 'utf-8');
     } catch (error) {
+      // Read before printRetained, which clears the retained lines.
+      const denial = phase === 'deploy' ? denialNotice(cdkOutput.lastRunOutput(), options.invocation ?? 'npm run deploy') : undefined;
       // Terminal verdict on stdout: a caller that only captures stdout (the case
       // that produced phantom failures) must still be able to tell a failed
       // deploy from a killed process. This banner deliberately moved off stderr,
@@ -581,7 +586,18 @@ async function runDeploy(options: DeployOptions) {
       // even under `--ci`, and the entrypoint prints the error itself with
       // `console.error(error)`.
       if (phase !== 'bootstrap') cdkOutput.printRetained();
+      if (denial) console.error(`\n${denial}`);
       console.log('\n❌ Deployment failed.');
+      // A first deploy that failed and rolled back keeps the resources with a RETAIN removal
+      // policy, in no stack, and the next deploy fails on their names: say which ones, and how
+      // to delete them. Its own AWS calls go only to the account the credential check verified.
+      if (phase === 'deploy') {
+        await reportFailedCreateLeftovers({
+          stacks: topLevelStackNodes(assemblyDir).filter((stack) => inVerifiedAccount(stack, verified?.account)),
+          clients: () => failedCreateClients(options.projectRoot),
+          invocation: options.invocation,
+        });
+      }
       registerFrameworkFromSink(frameworkSink);
       throw error;
     } finally {
@@ -647,8 +663,9 @@ async function runDeploy(options: DeployOptions) {
       // For a compute deploy, also wait on the fire-and-forget `/*`
       // invalidation. The output carries `<distributionId>/<invalidationId>`;
       // parseInvalidationId degrades a malformed/empty pair to the config-only
-      // wait. Resolve the Region/profile the deploy itself used (SDK v3 clients
-      // don't read cdk.json or AWS_DEFAULT_PROFILE — see resolveDeploymentTarget),
+      // wait. Resolve the Region/credentials the deploy itself used (SDK v3 clients
+      // don't read cdk.json or AWS_DEFAULT_PROFILE, and prefer AWS_PROFILE over
+      // environment keys — see deploymentClientCredentials),
       // and load the CloudFront SDK lazily so a deploy without `--wait-live`, or
       // a pure-static one, never pays for it.
       let invalidationComplete: InvalidationProbe | undefined;
@@ -658,7 +675,7 @@ async function runDeploy(options: DeployOptions) {
         const { distributionId, invId } = parsedInvalidation;
         const target = await resolveDeploymentTarget({ projectRoot: options.projectRoot });
         const { CloudFrontClient, GetInvalidationCommand } = await import('@aws-sdk/client-cloudfront');
-        const cloudfront = new CloudFrontClient({ region: target.region ?? undefined, profile: target.profile });
+        const cloudfront = new CloudFrontClient({ region: target.region ?? undefined, ...deploymentClientCredentials(target) });
         destroyClient = () => cloudfront.destroy();
         invalidationComplete = makeInvalidationProbe(
           cloudfront,

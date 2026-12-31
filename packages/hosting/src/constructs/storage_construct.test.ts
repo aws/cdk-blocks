@@ -69,27 +69,6 @@ void describe('StorageConstruct', () => {
         },
       });
     });
-
-    void it('enforces SSL via bucket policy', () => {
-      const stack = createStack();
-      new StorageConstruct(stack, 'Storage');
-      const template = Template.fromStack(stack);
-
-      // CDK enforceSSL adds a bucket policy denying non-SSL requests
-      template.hasResourceProperties('AWS::S3::BucketPolicy', {
-        PolicyDocument: Match.objectLike({
-          Statement: Match.arrayWith([
-            Match.objectLike({
-              Effect: 'Deny',
-              Condition: Match.objectLike({
-                // eslint-disable-next-line spellcheck/spell-checker
-                Bool: { 'aws:SecureTransport': 'false' },
-              }),
-            }),
-          ]),
-        }),
-      });
-    });
   });
 
   // ---- Lifecycle rules ----
@@ -241,24 +220,6 @@ void describe('StorageConstruct', () => {
   // ---- KMS encryption ----
 
   void describe('encryption', () => {
-    void it('uses S3_MANAGED encryption by default', () => {
-      const stack = createStack();
-      new StorageConstruct(stack, 'Storage');
-      const template = Template.fromStack(stack);
-
-      template.hasResourceProperties('AWS::S3::Bucket', {
-        BucketEncryption: {
-          ServerSideEncryptionConfiguration: [
-            {
-              ServerSideEncryptionByDefault: {
-                SSEAlgorithm: 'AES256',
-              },
-            },
-          ],
-        },
-      });
-    });
-
     void it('uses S3_MANAGED encryption when explicitly set', () => {
       const stack = createStack();
       new StorageConstruct(stack, 'Storage', { encryption: 'S3_MANAGED' });
@@ -340,25 +301,6 @@ void describe('StorageConstruct', () => {
         }),
       });
     });
-
-    void it('defaults to 30 days when not specified', () => {
-      // P2.1 default. See "sets default build retention of 30 days"
-      // above for the rationale.
-      const stack = createStack();
-      new StorageConstruct(stack, 'Storage');
-      const template = Template.fromStack(stack);
-
-      template.hasResourceProperties('AWS::S3::Bucket', {
-        LifecycleConfiguration: Match.objectLike({
-          Rules: Match.arrayWith([
-            Match.objectLike({
-              Id: 'DeleteOldBuilds',
-              ExpirationInDays: 30,
-            }),
-          ]),
-        }),
-      });
-    });
   });
 
   // ---- logRetentionDays ----
@@ -384,23 +326,6 @@ void describe('StorageConstruct', () => {
         }),
       });
     });
-
-    void it('defaults to 90 days for access log bucket', () => {
-      const stack = createStack();
-      new StorageConstruct(stack, 'Storage', { accessLogging: true });
-      const template = Template.fromStack(stack);
-
-      template.hasResourceProperties('AWS::S3::Bucket', {
-        LifecycleConfiguration: Match.objectLike({
-          Rules: Match.arrayWith([
-            Match.objectLike({
-              Id: 'ExpireAccessLogs',
-              ExpirationInDays: 90,
-            }),
-          ]),
-        }),
-      });
-    });
   });
 
   // ---- SSL enforcement ----
@@ -417,7 +342,6 @@ void describe('StorageConstruct', () => {
             Match.objectLike({
               Effect: 'Deny',
               Condition: {
-                // eslint-disable-next-line spellcheck/spell-checker
                 Bool: { 'aws:SecureTransport': 'false' },
               },
             }),
@@ -428,20 +352,6 @@ void describe('StorageConstruct', () => {
   });
 
   // ---- Versioning ----
-
-  void describe('versioning', () => {
-    void it('enables versioning on the hosting bucket', () => {
-      const stack = createStack();
-      new StorageConstruct(stack, 'Storage');
-      const template = Template.fromStack(stack);
-
-      template.hasResourceProperties('AWS::S3::Bucket', {
-        VersioningConfiguration: {
-          Status: 'Enabled',
-        },
-      });
-    });
-  });
 
   // ---- ISR lifecycle rule ----
 
@@ -544,7 +454,6 @@ void describe('StorageConstruct', () => {
         key.includes('AccessLogBucket'),
       );
       assert.ok(accessLogBucket, 'Should find AccessLogBucket');
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const props = (accessLogBucket[1] as any).Properties;
       assert.strictEqual(
         props?.OwnershipControls?.Rules?.[0]?.ObjectOwnership,

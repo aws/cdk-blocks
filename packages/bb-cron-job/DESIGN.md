@@ -11,7 +11,7 @@ Design document for CronJob. For usage, see [README.md](./README.md).
 
 CronJob provides scheduled task execution on a cron or rate schedule. It targets periodic jobs like cleanup, report generation, data sync, and cache warming.
 
-**Key distinction from AsyncJob:** CronJob has no runtime methods — the constructor defines the schedule and handler. AsyncJob has `.submit()` and `.submitBatch()`. CronJob is a pure infrastructure declaration; AsyncJob is a programmable runtime primitive.
+**Key distinction from AsyncJob:** CronJob has no runtime methods — the constructor defines the schedule and handler. AsyncJob has `.submit()`, `.submitBatch()`, `.getStatus()` and `.waitUntilComplete()`. CronJob is a pure infrastructure declaration; AsyncJob is a programmable runtime primitive.
 
 ## Architecture
 
@@ -149,7 +149,7 @@ Per backend root (shared):
 
 - **IAM Role** — `BlocksSchedulerRole` with `lambda:InvokeFunction` on each Lambda target and `sqs:SendMessage` on each container runner's queue. Repeated use of one function is deduplicated.
 
-**Removal policy:** DESTROY (sandbox). Schedules are deleted when the stack is destroyed.
+Schedules are deleted when the stack is destroyed.
 
 No `fromExisting()` — wrapping an existing EventBridge schedule is not supported. CronJob owns the schedule lifecycle.
 
@@ -169,6 +169,7 @@ No `fromExisting()` — wrapping an existing EventBridge schedule is not support
 - **Cron schedules** — `setTimeout` to the next fire time, computed via `nextCronTime()`. After each fire, the next timeout is scheduled recursively.
 - **Timezone support** — `Intl.DateTimeFormat` with the specified timezone extracts local time components for cron matching.
 - **`scheduledTime`** — the schedule slot the timer was set for, not the moment it ran, formatted to whole seconds (`2026-03-01T00:10:00Z`) like EventBridge Scheduler's `<aws.scheduler.scheduled-time>`. Rate slots count from the start time rounded down to the second. Rate slots are counted from the wall clock, so after a suspend or clock jump the next run of either rate path reports the latest slot that was due.
+- If the last timer for a long rate wakes before the wall-clock deadline, the mock waits again for the same slot rather than invoking the handler early.
 - **Console logging** — logs `[CronJob:{id}] triggered at {timestamp}` on each fire, and `[CronJob:{id}] registered (disabled)` when `enabled: false`.
 - **Error handling** — handler errors are caught and logged with a warning that AWS would retry.
 - **Validation** — `parseSchedule()` validates cron/rate expressions; `validateTimezone()` validates IANA timezone strings.
@@ -177,7 +178,7 @@ No `fromExisting()` — wrapping an existing EventBridge schedule is not support
 ### Cron Next-Fire-Time Algorithm
 
 The mock computes the next cron fire time by:
-1. Starting 1 minute after `now`, with seconds zeroed.
+1. Starting 1 minute after the later of `now` and the slot that just ran (a timer can fire slightly early). Seconds are zeroed in UTC so a repeated hour in the host's timezone cannot move the candidate into the past.
 2. Iterating minute-by-minute (up to 525,600 iterations = 1 year).
 3. Checking if the candidate time matches all cron fields (minute, hour, day-of-month, month, day-of-week).
 4. For timezone-aware schedules, components are extracted via `Intl.DateTimeFormat`.
@@ -217,7 +218,7 @@ CronJob and AsyncJob are complementary primitives:
 | Aspect | CronJob | AsyncJob |
 |--------|---------|----------|
 | **Trigger** | Time-based (EventBridge schedule) | Event-based (code calls `.submit()`) |
-| **Runtime methods** | None (infrastructure-only) | `.submit()`, `.submitBatch()` |
+| **Runtime methods** | None (infrastructure-only) | `.submit()`, `.submitBatch()`, `.getStatus()`, `.waitUntilComplete()` |
 | **AWS service** | EventBridge Scheduler | SQS |
 | **Delivery guarantee** | At-least-once (EventBridge) | At-least-once (SQS) |
 | **Retry mechanism** | Serverless: Lambda async invoke retry (2 retries for handler errors by default). Container: SQS redelivery (3 attempts) + DLQ | SQS visibility timeout + DLQ |

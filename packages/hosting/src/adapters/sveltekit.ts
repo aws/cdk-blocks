@@ -244,7 +244,7 @@ export const sveltekitAdapter = (
 
   if (basePath) {
     manifest.basePath = basePath;
-    process.stdout.write(
+    process.stderr.write(
       `🔗 Detected SvelteKit paths.base=${basePath}; CloudFront behaviors will be prefixed.\n`,
     );
   }
@@ -281,7 +281,7 @@ export const preflightSvelteKitVersion = (projectDir: string): void => {
  * before its own build.
  * @param projectDir - absolute path to the SvelteKit project root
  */
-export const assertSvelteKitVersion = (projectDir: string): void => {
+const assertSvelteKitVersion = (projectDir: string): void => {
   const info = getProjectPackageInfo('@sveltejs/kit', projectDir);
   const version = info?.version;
   // Enforce the FULL verified range — both the floor (< 2.0 rejected) and the
@@ -881,7 +881,6 @@ const buildManifest = (input: {
       port: SVELTEKIT_SERVER_PORT,
       placement: 'regional',
       runtime: FRAMEWORK_COMPUTE_RUNTIME,
-      /* eslint-disable @typescript-eslint/naming-convention */
       environment: {
         // Behind CloudFront the SSR server must reconstruct the public origin
         // from proxy headers so redirects / form-action URLs / cookies point
@@ -901,7 +900,6 @@ const buildManifest = (input: {
         // adapter-node's default is 512 KB, which silently 413s file uploads.
         BODY_SIZE_LIMIT: String(bodySizeLimit),
       },
-      /* eslint-enable @typescript-eslint/naming-convention */
     },
   };
 

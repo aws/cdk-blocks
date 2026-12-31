@@ -250,6 +250,17 @@ export type DeployManifest = {
    * routes too.
    */
   basePath?: string;
+
+  /**
+   * Problems the adapter found that don't stop the build. `HostingConstruct`
+   * adds each one as a synth warning, which `npm run deploy` shows. Text an
+   * adapter prints itself is build output, which it hides by default.
+   */
+  warnings?: Array<{
+    /** Stable id to acknowledge the warning by, e.g. `@aws-cdk-blocks/hosting:NextVersionUnsupported`. */
+    id: string;
+    message: string;
+  }>;
 };
 
 export type ComputeResource = {
@@ -277,7 +288,12 @@ export type ComputeResource = {
   /** Port for http-server type */
   port?: number;
 
-  /** Where to deploy */
+  /**
+   * Where to deploy this compute resource.
+   *
+   * `global` deploys a Lambda@Edge function and is valid only with
+   * `type: 'edge'`. `handler` and `http-server` compute must use `regional`.
+   */
   placement: 'regional' | 'global';
 
   /** Whether to enable response streaming */
@@ -481,6 +497,15 @@ export type Redirect = {
   source: string;
   destination: string;
   statusCode: 301 | 302 | 307 | 308;
+  /**
+   * Whether to send `destination` as written, without the query string of the
+   * request. When kept, the query is added to the destination, and the
+   * request's value wins for a key both have.
+   * @default true when a browser may resolve the destination to another origin
+   * (any URL with a scheme, also on the app's own domain, or one that starts
+   * with `//`), else false
+   */
+  dropQuery?: boolean;
 };
 
 export type Rewrite = {

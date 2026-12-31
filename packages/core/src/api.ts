@@ -4,8 +4,16 @@
 export type BlocksContext = {
   request: {
     headers: Headers;
+    /**
+     * The request body as a stream of bytes, or `null` when there is none. In a
+     * RawRoute with `binary: true`, they are the exact bytes the client sent
+     * (uploads, signed webhooks, protobuf), in local dev and on AWS. Without it,
+     * API Gateway converts a body that isn't UTF-8 text before the Lambda sees it.
+     */
     body: ReadableStream<Uint8Array> | null;
+    /** The request body parsed as JSON. Works after `body` has been read. */
     json: () => Promise<any>;
+    /** The request body decoded as UTF-8. Works after `body` has been read. */
     text: () => Promise<string>;
     /**
      * Absolute URL of the incoming request. Built from the request's `host`
@@ -66,6 +74,13 @@ export type BlocksContext = {
   response: {
     headers: Headers;
     status: number;
+    /**
+     * Set the response body. In a RawRoute, a string is sent as-is and anything
+     * else as JSON, with `application/json` unless you set `Content-Type`. In a
+     * RawRoute with `binary: true`, a `Buffer`/`Uint8Array`/`ArrayBuffer` (any
+     * `ArrayBufferView`) is sent as raw bytes, with `application/octet-stream`
+     * unless you set `Content-Type`.
+     */
     send: (body: any) => void;
   };
 };
@@ -95,9 +110,11 @@ import type { ScopeParent } from './common/index.js';
 
 /**
  * Symbol under which an `ApiNamespace` exposes a resolver for the compute that
- * hosts it. Outside CDK synth it returns `undefined` for a namespace without its
- * own `compute` (the mock/runtime `Scope` has no `compute`), else that compute's
- * inert backing; nothing reads it there.
+ * hosts it. Outside CDK synth it returns that compute's inert backing (the
+ * namespace's own `compute`, else the nearest one assigned up the runtime
+ * `Scope` chain), or `undefined` for a namespace on the default compute. The
+ * local dev server reads its `type` there to apply the deployed compute's
+ * request-body limit (see `rpcPathComputeType` in `rpc-dispatch.ts`).
  *
  * The shared API gateway routes each exported namespace to its compute. It calls
  * the resolver at synth, after the backend module has been imported — not at
@@ -155,7 +172,11 @@ export const API_NAMESPACE_DISCOVER = Symbol.for('blocks:ApiNamespaceDiscover');
  */
 export const API_NAMESPACE_HTTP_ERROR_STATUS = Symbol.for('blocks:ApiNamespaceHttpErrorStatus');
 
-/** Structural view of a scope that may resolve a compute (only the CDK `Scope` does). */
+/**
+ * Structural view of a scope that may resolve a compute: the CDK `Scope` (the
+ * nearest assigned, else the default) and the runtime `Scope` (the nearest
+ * assigned, else `undefined`).
+ */
 type ComputeResolvingScope = { compute?: unknown };
 
 /**
@@ -185,6 +206,16 @@ export interface ApiNamespaceOptions {
    * namespace that CloudFront reaches directly, below); run longer work in an
    * `AsyncJob`. One compute can host several namespaces (and `AsyncJob`s). In
    * local dev every namespace still runs in the one dev server process.
+   *
+   * The compute also sets the largest request a call can send. A serverless
+   * compute (the default) is held to Lambda's 6 MB invoke payload limit, which
+   * counts the body as API Gateway wraps it, with the headers, in the event, so
+   * the largest body is somewhat under 6 MB (about 4.5 MB when the backend has a
+   * RawRoute with `binary: true`). A container compute accepts a
+   * 10 MiB body. The dev server applies the limit of the compute each
+   * per-namespace path routes to, and the Lambda limit to the bare
+   * `/cdk-blocks/api` endpoint, answering a larger call with a 413
+   * `PayloadTooLarge`.
    *
    * A `container` compute serves its namespaces from its long-running tasks — no
    * cold starts, and CPU and memory sized for the workload:

@@ -23,6 +23,7 @@ import {
   generateEdgeBasePathStripCode,
   IMAGE_ACCEPT_CACHE_KEY_HEADER,
   ORIGIN_ID,
+  redirectRowsJs,
 } from './kvs_router.js';
 import type { DeployManifest } from '../manifest/types.js';
 
@@ -68,7 +69,6 @@ async function runRequestFn(
   const body = code
     .replace(/^import cf from 'cloudfront';\n?/, '')
     .replace(/^import crypto from 'crypto';\n?/m, '');
-  // eslint-disable-next-line @typescript-eslint/no-implied-eval
   const factory = new Function(
     'cf',
     'crypto',
@@ -95,7 +95,6 @@ async function runResponseFn(
     }),
   };
   const body = code.replace(/^import cf from 'cloudfront';\n?/, '');
-  // eslint-disable-next-line @typescript-eslint/no-implied-eval
   const factory = new Function('cf', `${body}\nreturn handler;`);
   const handler = factory(cf);
   return handler({ request, response });
@@ -107,7 +106,7 @@ const req = (uri: string, extra: Record<string, unknown> = {}) => ({
   method: 'GET',
   headers: { host: { value: 'example.com' } },
   cookies: {},
-  querystring: {},
+  rawQueryString: () => undefined,
   ...extra,
 });
 
@@ -377,7 +376,7 @@ void describe('generated request fn — image Accept in the cache key', () => {
   const imageRequest = (headers: Record<string, Header>, fnCode = code, fnEntries = entries) =>
     runRequestFn(fnCode, fnEntries, {
       uri: '/_next/image',
-      querystring: { url: { value: '%2Fphoto.png' }, w: { value: '640' }, q: { value: '75' } },
+      rawQueryString: () => 'url=%2Fphoto.png&w=640&q=75',
       headers: { host: { value: 'x.test' }, ...headers },
       cookies: {},
     });
@@ -790,13 +789,15 @@ void describe('generated functions — CloudFront function-size limit', () => {
   // https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/cloudfront-functions-restrictions.html
   const LIMIT = 10_000;
 
-  void it('viewer-request function stays under the CloudFront code-size limit', () => {
-    const bytes = Buffer.byteLength(generateKvsRouterRequestCode(), 'utf8');
-    assert.ok(
-      bytes < LIMIT,
-      `viewer-request function is ${bytes} B; must stay under the CloudFront code-size limit (${LIMIT} B)`,
-    );
-  });
+  for (const imageAcceptKey of [false, true]) {
+    void it(`viewer-request function (imageAcceptKey: ${imageAcceptKey}) stays under the CloudFront code-size limit`, () => {
+      const bytes = Buffer.byteLength(generateKvsRouterRequestCode({ imageAcceptKey }), 'utf8');
+      assert.ok(
+        bytes < LIMIT,
+        `viewer-request function is ${bytes} B; must stay under the CloudFront code-size limit (${LIMIT} B)`,
+      );
+    });
+  }
 
   void it('viewer-response function stays under the CloudFront code-size limit', () => {
     const bytes = Buffer.byteLength(generateKvsRouterResponseCode(86400), 'utf8');
@@ -940,7 +941,6 @@ void describe('request fn — G1 assetPrefix strip before classification', () =>
     assert.equal(selectedOrigin, ORIGIN_ID.s3);
     // prefix stripped, then build-id prefixed — NO /cdn-static in the key
     assert.equal(output.uri, '/builds/b1/_next/static/chunks/main.js');
-    assert.ok(!output.uri.includes('/cdn-static'), 'assetPrefix must be stripped');
   });
 
   void it('a bare /_next/static request (no prefix) still resolves to S3', async () => {
@@ -995,7 +995,7 @@ void describe('request fn — G2 basePath canonical 308', () => {
       reqCode,
       entries,
       req('/_next/image', {
-        querystring: { url: { value: '%2Fphoto.png' }, w: { value: '64' } },
+        rawQueryString: () => 'url=%2Fphoto.png&w=64',
       }),
     );
     assert.equal(output.statusCode, 308);
@@ -1041,8 +1041,6 @@ void describe('request fn — G2b basePath + non-nested assetPrefix (PR review #
     );
     assert.equal(selectedOrigin, ORIGIN_ID.s3);
     assert.equal(output.uri, '/builds/b1/_next/static/chunks/main.js');
-    assert.ok(!output.uri.includes('/cdn-static'));
-    assert.ok(!output.uri.includes('/myapp'));
   });
 
   void it('still 308-redirects a normal off-base page to the basePath', async () => {
@@ -1242,6 +1240,98 @@ void describe('request fn — G3 redirects (exact + wildcard tail splice)', () =
   });
 });
 
+void describe('request fn — the query of a redirect', () => {
+  const locationOf = async (destination: string, query: string): Promise<string> => {
+    const entries = buildKvsEntries({
+      manifest: baseManifest({ redirects: [{ source: '/old', destination, statusCode: 307 }] }),
+      buildId: 'b1',
+      hasServer: false,
+      hasImage: false,
+    });
+    const { output } = await runRequestFn(reqCode, entries, req('/old', { rawQueryString: () => query }));
+    return output.headers.location.value;
+  };
+
+  void it('is sent as the visitor sent it, before a hash', async () => {
+    assert.equal(await locationOf('/new#part?', 't=a&x=1&t=b&flag'), '/new?t=a&x=1&t=b&flag#part?');
+  });
+
+  for (const [name, destination, query, expected] of [
+    ['only a whole key counts', 'lang=en', 'slang=1&language=2&x=lang', 'lang=en&slang=1&language=2&x=lang'],
+    ['a key without a value counts', 'lang=en', 'a=1&lang', 'a=1&lang'],
+    ['an encoded key counts', 'my%20lang=en&b=1', 'm%79+lang=fr', 'b=1&m%79+lang=fr'],
+    ['an encoded separator inside a value or key is not one', 'lang=en', 'a=%26lang%3Dfr&lang%3Dx=1&lang%3dy=1', 'lang=en&a=%26lang%3Dfr&lang%3Dx=1&lang%3dy=1'],
+    ['a key with encoded separators counts', 'a%26b%3Dc%25=1', 'a%26b%3dc%25=2', 'a%26b%3dc%25=2'],
+    ['a malformed escape in the query keeps the merge', 'lang=en&b=1', 'q=100%&lang=fr', 'b=1&q=100%&lang=fr'],
+  ] as const) {
+    void it(`merge: ${name}`, async () => {
+      assert.equal(await locationOf(`/new?${destination}`, query), `/new?${expected}`);
+    });
+  }
+
+  void it('merge: with a query too long to compare, both values are kept', async () => {
+    const query = (length: number) => `lang=fr&x=${'y'.repeat(length - 'lang=fr&x='.length)}`;
+    assert.equal(await locationOf('/new?lang=en', query(2000)), `/new?${query(2000)}`);
+    assert.equal(await locationOf('/new?lang=en', query(2001)), `/new?lang=en&${query(2001)}`);
+    assert.equal(await locationOf('/new?lang=en&b=1', query(1000)), `/new?b=1&${query(1000)}`);
+    assert.equal(await locationOf('/new?lang=en&b=1', query(1001)), `/new?lang=en&b=1&${query(1001)}`);
+  });
+
+  void it('keeps every parameter of a query as long as a URL can be', async () => {
+    const query = Array.from({ length: 4000 }, () => 'a').join('&');
+    assert.equal(await locationOf('/new', query), `/new?${query}`);
+    assert.equal(await locationOf('/new?lang=en', query), `/new?lang=en&${query}`);
+  });
+});
+
+void describe('request fn — the query of a redirect while the function, `meta` and the rows change over', () => {
+  const side = (buildId: string) =>
+    buildKvsEntries({
+      manifest: baseManifest({
+        redirects: [
+          { source: '/callback', destination: 'https://partner.example/cb', statusCode: 307 },
+          { source: '/old', destination: '/new', statusCode: 308 },
+        ],
+      }),
+      buildId,
+      hasServer: false,
+      hasImage: false,
+    });
+  // Rows and redirect loop deployed before redirects kept the query.
+  const previous: Record<string, string> = {
+    ...side('b1'),
+    d0: JSON.stringify([['/callback', 'https://partner.example/cb', 307], ['/old', '/new', 308]]),
+  };
+  const loop = redirectRowsJs('drows', '    ', 'withQuery(dest, request.rawQueryString())', 'keep');
+  const previousLoop = `
+    for (var j = 0; j < drows.length; j++) {
+      if (matchPattern(uri, drows[j][0])) {
+        return { statusCode: drows[j][2], statusDescription: 'Redirect', headers: { location: { value: drows[j][1] } } };
+      }
+    }`;
+  assert.ok(reqCode.includes(loop));
+  const code = { previous: reqCode.replace(loop, () => previousLoop), next: reqCode };
+  const table = { previous, next: side('b2') };
+
+  // CloudFront updates the function, `meta` and each chunk of rows separately, in a deploy and in a rollback.
+  for (const fn of ['previous', 'next'] as const) {
+    for (const meta of ['previous', 'next'] as const) {
+      for (const rows of ['previous', 'next'] as const) {
+        void it(`${fn} function, ${meta} meta, ${rows} rows: never sent to another site`, async () => {
+          const entries = { ...table[rows], meta: table[meta].meta };
+          const go = async (uri: string) => {
+            const { output } = await runRequestFn(code[fn], entries, req(uri, { rawQueryString: () => 'code=SECRET' }));
+            return [output.statusCode, output.headers.location.value];
+          };
+          assert.deepEqual(await go('/callback'), [307, 'https://partner.example/cb']);
+          const kept = fn === 'next' && rows === 'next';
+          assert.deepEqual(await go('/old'), [308, kept ? '/new?code=SECRET' : '/new']);
+        });
+      }
+    }
+  }
+});
+
 void describe('request fn — G4 www↔apex canonical 301', () => {
   const toApex = buildKvsEntries({
     manifest: baseManifest({ routes: [{ pattern: '/*', target: 'static' }] }),
@@ -1262,19 +1352,20 @@ void describe('request fn — G4 www↔apex canonical 301', () => {
     const { output } = await runRequestFn(reqCode, toApex, {
       ...req('/p'),
       headers: { host: { value: 'www.example.com' } },
-      querystring: { a: { value: '1' } },
+      rawQueryString: () => 'a=1',
     });
     assert.equal(output.statusCode, 301);
     assert.equal(output.headers.location.value, 'https://example.com/p?a=1');
   });
 
-  void it('toWww: example.com → www.example.com (301)', async () => {
+  void it('toWww: example.com → www.example.com (301), preserves path + query', async () => {
     const { output } = await runRequestFn(reqCode, toWww, {
       ...req('/p'),
       headers: { host: { value: 'example.com' } },
+      rawQueryString: () => 'code=abc&state=xyz',
     });
     assert.equal(output.statusCode, 301);
-    assert.equal(output.headers.location.value, 'https://www.example.com/p');
+    assert.equal(output.headers.location.value, 'https://www.example.com/p?code=abc&state=xyz');
   });
 
   void it('toApex: an apex request is NOT redirected', async () => {
@@ -1421,12 +1512,29 @@ void describe('request fn — bare prerendered route under basePath → S3 (Issu
   });
 });
 
-void describe('request fn — G10 fail-open when meta is missing', () => {
-  void it('returns the request unchanged (no origin selected) if KVS has no meta', async () => {
-    const { output, selectedOrigin } = await runRequestFn(reqCode, {}, req('/x'));
-    assert.equal(selectedOrigin, null);
-    assert.equal(output.uri, '/x'); // untouched — fail open, don't 5xx
-  });
+void describe('request fn — G10 fail closed when meta is missing', () => {
+  // On a first deploy the distribution serves for tens of seconds before the
+  // KvKeys write (it runs last), and the write then takes seconds to reach
+  // every edge. Forwarding the request unchanged in that window sent `/` to
+  // the bucket root, which answered `200 application/xml` instead of the page
+  // (cacheable for the default behavior's TTL), and every other path to a
+  // missing key.
+  const variants = [
+    { name: 'router', code: reqCode },
+    { name: 'router with the image cache key', code: generateKvsRouterRequestCode({ imageAcceptKey: true }) },
+  ];
+  for (const { name, code } of variants) {
+    for (const uri of ['/', '/about', '/index.html', '/builds/b1/index.html', '/_next/image']) {
+      void it(`${name}: answers ${uri} with an uncached 503 and selects no origin if KVS has no meta`, async () => {
+        const { output, selectedOrigin } = await runRequestFn(code, {}, req(uri));
+        assert.equal(selectedOrigin, null);
+        assert.equal(output.statusCode, 503);
+        assert.equal(output.uri, undefined, 'a generated response, not a forwarded request');
+        assert.equal(output.headers['cache-control'].value, 'no-store');
+        assert.equal(output.headers['retry-after'].value, '5');
+      });
+    }
+  }
 });
 
 void describe('request fn — G11 default kind when no route matches', () => {
@@ -1754,10 +1862,9 @@ void describe('coalesceRoutes — bound SSG fan-out for the edge scan', () => {
     assert.deepEqual(out, [['/stress/*', 's']]);
   });
 
-  // ── ISR/SWR active: static groups must NOT coalesce (issue #7) ──────────
+  // ── ISR/SWR active: static groups coalesce to COMPUTE (issue #7) ──────────
   // With Nitro ISR/SWR (manifest.cache), a non-prebuilt child of a prerendered
-  // group must render on-demand at compute, not 404 from the coalesced S3
-  // wildcard. So static groups stay as individual rows when isrActive.
+  // group must render on-demand at compute, not 404 from a coalesced S3 wildcard.
 
   void it('coalesces a STATIC group into a COMPUTE wildcard when ISR is active (bounded + on-demand)', () => {
     const rows: [string, 's'][] = [

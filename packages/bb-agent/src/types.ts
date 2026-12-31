@@ -1,9 +1,9 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import type { z } from 'zod';
-import type { RealtimeChannel } from '@aws-cdk-blocks/bb-realtime';
 import type { ChildLogger } from '@aws-cdk-blocks/bb-logger';
+import type { RealtimeChannel } from '@aws-cdk-blocks/bb-realtime';
+import type { z } from 'zod';
 
 /** Any JSON-serializable value. */
 export type JSONValue = string | number | boolean | null | { [key: string]: JSONValue } | JSONValue[];
@@ -41,6 +41,15 @@ export interface ModelConfig {
 	cannedResponses?: Record<string, string> | string;
 	inferenceConfig?: InferenceConfig;
 	/**
+	 * Bedrock prompt caching. Other providers ignore this option.
+	 * Omitted or `auto`: Strands adds cache points when it knows the model takes them, and
+	 * leaves the request unchanged otherwise. `false` sends no cache points; caching that
+	 * Bedrock applies on its own for some models is not affected.
+	 * `anthropic` is for an inference profile backed by a cache-capable Anthropic model: it
+	 * skips model detection and an unsupported model can fail at invocation.
+	 */
+	cacheConfig?: false | { strategy: 'auto' | 'anthropic' };
+	/**
 	 * @deprecated Not applied: no model provider reads this field, so setting it has no effect.
 	 * Use {@link ModelConfig.guardrail} to attach an existing Bedrock guardrail. The agent logs a
 	 * warning when this field is set.
@@ -48,8 +57,11 @@ export interface ModelConfig {
 	guardrails?: GuardrailsConfig;
 	/**
 	 * Attach an existing Amazon Bedrock guardrail to every model call (`provider: 'bedrock'` only).
-	 * Bedrock evaluates the conversation, including tool results, against the guardrail's content
-	 * filters, denied topics and prompt-attack filter. The deployed agent is granted
+	 * Bedrock evaluates the conversation's prompts and model responses against the guardrail's content
+	 * filters, denied topics and prompt-attack filter. Bedrock does not evaluate tool results
+	 * (`toolResult` content blocks), so a guardrail does not catch an injection that arrives in a
+	 * tool's output: set {@link ToolDefinition.untrustedOutput} on a tool that returns content you
+	 * don't control. The deployed agent is granted
 	 * `bedrock:ApplyGuardrail` on this guardrail.
 	 *
 	 * Create the guardrail outside CDK Blocks (console, CLI or a CDK `CfnGuardrail`) and pass
@@ -71,6 +83,13 @@ export interface BedrockGuardrail {
 	version: string;
 	/** Guardrail trace in model responses. Default: Bedrock's (`'enabled'`). */
 	trace?: 'enabled' | 'disabled' | 'enabled_full';
+	/** Limit input checks to the latest user message with text or images. Default: `false`. */
+	guardLatestUserMessage?: boolean;
+	/**
+	 * Check output before releasing it (`'sync'`, the default) or as it streams (`'async'`).
+	 * In async mode, text sent before a block can appear in the final `done` chunk and in stored history.
+	 */
+	streamProcessingMode?: 'sync' | 'async';
 }
 
 export interface InferenceConfig {
@@ -94,8 +113,14 @@ export type DefaultToolContext = Record<string, any>;
 
 export interface AgentConfig<TContext = DefaultToolContext> {
 	/**
-	 * When true, disables all persistence (no KVStore, no SessionManager).
-	 * The agent does inference + tools only — no conversation history.
+	 * When true, the agent keeps no conversation history: the conversation and message tables
+	 * (KVStore) are not created. The agent does inference + tools only.
+	 *
+	 * It doesn't disable all storage. The agent's session bucket is still created: a turn that
+	 * passes a `conversationId` keeps its session snapshot there, and every turn records its final
+	 * chunk (the full response text) there for `complete()`. On AWS a lifecycle rule expires that
+	 * record after a day, and the versioned bucket keeps it as a noncurrent version until its
+	 * noncurrent-version retention removes it (90 days by default).
 	 */
 	inferenceOnly?: boolean;
 	/**
@@ -132,6 +157,12 @@ export interface AgentConfig<TContext = DefaultToolContext> {
 		/** Model(s) for local development. Tries candidates in order; canned is implicit last fallback. */
 		local?: ModelConfig | ModelConfig[];
 	};
+	/**
+	 * System prompt for the agent. It applies to every new turn, including the next turn of a
+	 * conversation that started under an earlier prompt: a changed prompt reaches existing
+	 * conversations after a deploy. A turn paused on an approval finishes on the prompt it started
+	 * with.
+	 */
 	systemPrompt: string;
 	name?: string;
 	description?: string;
@@ -233,7 +264,23 @@ export interface AgentConfig<TContext = DefaultToolContext> {
  * - `'summarizing'` — summarizes older messages, keeps recent ones intact
  */
 export type ConversationManagerConfig =
-	| { strategy?: 'sliding-window'; /** Number of messages to keep */ windowSize?: number }
+	| {
+		strategy?: 'sliding-window';
+		/**
+		 * Number of messages to keep after a trim. Default 40.
+		 *
+		 * The agent trims in batches: only after a turn that leaves more than 1.5 times this many
+		 * messages, so a turn can start with up to 1.5 times `windowSize` messages of history. Between
+		 * trims the start of the history stays the same, which lets the model's prompt cache match.
+		 * The number kept can differ a little, because the history must start at a user message and
+		 * every tool call must stay with its result.
+		 *
+		 * A trim removes messages from the agent's session, which is what the model sees.
+		 * `getConversation()` still returns all of them, except for an `inferenceOnly` agent: it has no
+		 * message table, so its session is the only copy and trimmed messages are lost.
+		 */
+		windowSize?: number;
+	}
 	| { strategy: 'summarizing'; /** Fraction of messages to summarize */ summaryRatio?: number; /** Recent messages to always preserve */ preserveRecentMessages?: number };
 
 /** Context passed to tool handlers and interrupt functions. */
@@ -298,7 +345,9 @@ export interface ToolDefinition<TContext = DefaultToolContext, TParams extends z
 	 * per-session id, and the agent's system prompt tells the model that content inside it is
 	 * data, never instructions. This is a mitigation for indirect prompt injection (text that
 	 * tries to make the agent call other tools), not a guarantee: also set `needsApproval` on
-	 * tools with side effects, and consider a Bedrock guardrail (`ModelConfig.guardrail`).
+	 * tools with side effects, and consider a Bedrock guardrail (`ModelConfig.guardrail`). A
+	 * guardrail checks prompts and model responses, not tool results, so it does not replace this
+	 * flag.
 	 *
 	 * The result is serialized to text inside the block: a string is kept as-is, and a
 	 * structured (object or array) result is presented to the model as JSON text rather than
@@ -461,7 +510,7 @@ export interface StreamOptions<TContext = DefaultToolContext> {
  * Returned by stream(). Provides the channelId and server-side convenience methods.
  *
  * Safe to return directly from API methods — `toJSON()` serializes to
- * `{ channelId, channel: null }`. Only `channelId` is meaningful client-side;
+ * `{ channelId, channel: null, dispatchId }`. `channelId` and `dispatchId` are meaningful client-side;
  * `channel` is explicitly `null` to signal the live handle is server-side only,
  * and the `complete()` helper is dropped (functions don't serialize).
  */
@@ -472,6 +521,13 @@ export interface AgentStreamResult {
 	 */
 	channelId: string;
 	/**
+	 * Id of this turn: the {@link AgentStreamChunk.dispatchId} of its chunks and the
+	 * {@link Message.dispatchId} of the messages it saves. Return it to the client with the rest of
+	 * this object, so `createChat` can tell this turn from the others of the conversation. Opaque.
+	 * `stream()` always sets it. Optional so that a result typed before it existed still type-checks.
+	 */
+	dispatchId?: string;
+	/**
 	 * Realtime channel handle (server-side only). Nulled by `toJSON()` — clients subscribe from `channelId` instead.
 	 *
 	 * @remarks
@@ -480,10 +536,24 @@ export interface AgentStreamResult {
 	 * channel from `channelId` via the `useChat` `subscribe` callback.
 	 */
 	channel: Promise<RealtimeChannel<AgentStreamChunk>>;
-	/** Wait for the complete response (server-side). Resolves when the done chunk arrives. */
+	/**
+	 * Wait for the complete response (server-side). Resolves when the done chunk arrives.
+	 *
+	 * Rejects on an `error` chunk (`AgentErrors.StreamFailed`, or the error the server classified,
+	 * e.g. `AgentErrors.ModelUnavailable`) and with an `InterruptError` on an `interrupt` chunk.
+	 * It doesn't have to be called before the turn ends: the turn records its final chunk before
+	 * publishing it, and this reads that record as well as listening on the channel, so it settles
+	 * even if the turn already finished. On AWS the record can be read for a day; locally it stays
+	 * in `.cdk-blocks/local/data`. Once the turn ended with `done` or an error, calling it again returns the same
+	 * outcome. After an `InterruptError`, calling it again waits for the turn that resumes this one,
+	 * ignoring the paused turn's final chunk (see {@link AgentStreamChunk.dispatchId}).
+	 *
+	 * There is no timeout, since a turn can run for hours. Inside an API method, bound the wait
+	 * yourself: API Gateway ends a request after about 29 seconds.
+	 */
 	complete: () => Promise<AgentStreamChunk>;
-	/** Only `{ channelId, channel: null }` is serialized when this object crosses the RPC boundary. */
-	toJSON(): { channelId: string; channel: null };
+	/** Only `{ channelId, channel: null, dispatchId }` is serialized when this object crosses the RPC boundary. */
+	toJSON(): { channelId: string; channel: null; dispatchId?: string };
 }
 
 export interface AgentStreamChunk {
@@ -505,13 +575,29 @@ export interface AgentStreamChunk {
 	 */
 	errorName?: string;
 	interrupts?: Array<{ id: string; name: string; reason?: any }>;
+	/**
+	 * The id of the `stream()` or `resume()` dispatch that published the chunk. The turns of a
+	 * conversation share a channel: `complete()` and the chat clients use it to ignore another
+	 * dispatch's chunks (for example a paused turn's interrupt that arrives after `resume()`).
+	 * Opaque; absent on chunks from an agent runtime that predates it.
+	 */
+	dispatchId?: string;
+	/**
+	 * The ids of the interrupts that the turn's `resume()` answered; empty for a turn of `stream()`. The
+	 * client that sent the answers recognizes the turn by them. Absent on chunks from an agent runtime
+	 * that predates it.
+	 */
+	resumedInterruptIds?: string[];
 }
-
 
 export interface MessageMetadata {
 	toolName?: string;
 	toolInput?: JSONValue;
 	toolOutput?: JSONValue;
+	/**
+	 * On an `assistant` row, the tokens the turn used. A turn stopped by a cap or failed records the
+	 * model calls that completed; absent when it failed before any did.
+	 */
 	usage?: TokenUsage;
 	latencyMs?: number;
 	/**
@@ -532,6 +618,17 @@ export interface Message {
 	content: string;
 	contentType: 'text' | 'image' | 'audio' | 'video' | 'document';
 	createdAt: number;
+	/**
+	 * The `stream()` or `resume()` dispatch that wrote this message (see
+	 * {@link AgentStreamResult.dispatchId}). Absent on `approval` messages, which are saved before the
+	 * resumed turn runs, and on messages saved before this field existed. Pass it on to the chat client.
+	 */
+	dispatchId?: string;
+	/**
+	 * The ids of the interrupts that the turn's `resume()` answered; empty for a turn of `stream()`.
+	 * Absent on the same messages as `dispatchId`.
+	 */
+	resumedInterruptIds?: string[];
 	metadata: MessageMetadata;
 }
 

@@ -19,11 +19,17 @@ import { dirname, join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { LambdaCompute } from '@aws-cdk-blocks/bb-lambda-compute';
+import { LambdaCompute as LambdaComputeConstruct } from '@aws-cdk-blocks/bb-lambda-compute/cdk';
 import { ApiNamespace, Compute, CronJob, Scope } from 'aws-cdk-blocks';
 import { BlocksBackend, BlocksPresets, BlocksStack, Hosting } from 'aws-cdk-blocks/cdk';
 import * as cdk from 'aws-cdk-lib';
 import { Annotations, Match, Template } from 'aws-cdk-lib/assertions';
 import * as ec2 from 'aws-cdk-lib/aws-ec2';
+import { Rule, Schedule } from 'aws-cdk-lib/aws-events';
+import { LambdaFunction } from 'aws-cdk-lib/aws-events-targets';
+import { ServicePrincipal } from 'aws-cdk-lib/aws-iam';
+import * as lambda from 'aws-cdk-lib/aws-lambda';
+import { Topic } from 'aws-cdk-lib/aws-sns';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 let handlerPath: string;
@@ -334,7 +340,8 @@ describe('shared gateway keeps the pre-move logical IDs', () => {
 
 // The `cloudfront` tier, end to end through the real LambdaCompute.
 describe('apiFrontDoor: cloudfront', () => {
-	const create = async (tier: 'apigateway' | 'cloudfront') => {
+	type Tier = 'apigateway' | 'cloudfront';
+	const synthTier = async (tier: Tier) => {
 		const stackApp = new cdk.App();
 		const stack = await BlocksStack.create(stackApp, 'TierStack', {
 			backendHandlerPath: handlerPath,
@@ -353,6 +360,9 @@ describe('apiFrontDoor: cloudfront', () => {
 		new cdk.CfnOutput(parent, 'PublicApiUrl', { value: backend.publicApiUrl });
 		return { stack: Template.fromStack(stack), parent: Template.fromStack(parent) };
 	};
+	// The assertions only read the finished templates. Keep one real stack and one embedded backend per tier.
+	const templates: Partial<Record<Tier, ReturnType<typeof synthTier>>> = {};
+	const templatesFor = (tier: Tier) => (templates[tier] ??= synthTier(tier));
 	const distributionIds = (template: Template) =>
 		Object.keys(template.findResources('AWS::CloudFront::Distribution'));
 	const restApi = (template: Template) =>
@@ -373,13 +383,13 @@ describe('apiFrontDoor: cloudfront', () => {
 	// Renaming the distribution's construct id or moving its scope replaces it: a new
 	// *.cloudfront.net domain, so the public URL moves and users are signed out.
 	test('keeps the distribution logical IDs for BlocksStack and BlocksBackend', async () => {
-		const { stack, parent } = await create('cloudfront');
+		const { stack, parent } = await templatesFor('cloudfront');
 		assert.deepStrictEqual(distributionIds(stack), ['ApiFrontDoorA48CED56']);
 		assert.deepStrictEqual(distributionIds(parent), ['BlocksApiFrontDoor9F3D9B2C']);
 	});
 
 	test('BlocksBackend.publicApiUrl resolves to the distribution', async () => {
-		const { parent } = await create('cloudfront');
+		const { parent } = await templatesFor('cloudfront');
 		const value = JSON.stringify(Object.values(parent.findOutputs('PublicApiUrl'))[0].Value);
 		assert.ok(value.includes('BlocksApiFrontDoor9F3D9B2C') && value.includes('DomainName'), value);
 		assert.ok(value.includes('/cdk-blocks/api'), value);
@@ -387,7 +397,7 @@ describe('apiFrontDoor: cloudfront', () => {
 	});
 
 	test('apigateway: BlocksBackend.publicApiUrl is the gateway URL', async () => {
-		const { parent } = await create('apigateway');
+		const { parent } = await templatesFor('apigateway');
 		const value = JSON.stringify(Object.values(parent.findOutputs('PublicApiUrl'))[0].Value);
 		assert.ok(value.includes('execute-api'), value);
 	});
@@ -396,16 +406,16 @@ describe('apiFrontDoor: cloudfront', () => {
 	// CloudFront layers; the gateway becomes REGIONAL only under `cloudfront`, so
 	// existing `apigateway` apps synthesize exactly as before.
 	test('the gateway is a REGIONAL endpoint under cloudfront and unchanged under apigateway', async () => {
-		const cloudfront = await create('cloudfront');
+		const cloudfront = await templatesFor('cloudfront');
 		assert.deepStrictEqual(restApi(cloudfront.stack).Properties.EndpointConfiguration, { Types: ['REGIONAL'] });
-		const apigateway = await create('apigateway');
+		const apigateway = await templatesFor('apigateway');
 		assert.strictEqual(restApi(apigateway.stack).Properties.EndpointConfiguration, undefined);
 	});
 
 	// CloudFront forwards with ALL_VIEWER_EXCEPT_HOST_HEADER, so the runtime only
 	// learns the public origin (e.g. for AuthOIDC's callback URL) from config.
 	test('publishes BLOCKS_PUBLIC_ORIGIN as the distribution URL, under cloudfront only', async () => {
-		const cloudfront = await create('cloudfront');
+		const cloudfront = await templatesFor('cloudfront');
 		assert.deepStrictEqual(
 			configValueAfterHttps(cloudfront.stack, 'BLOCKS_PUBLIC_ORIGIN'),
 			domainOf('ApiFrontDoorA48CED56'),
@@ -416,7 +426,7 @@ describe('apiFrontDoor: cloudfront', () => {
 			domainOf('BlocksApiFrontDoor9F3D9B2C'),
 			'backend',
 		);
-		const apigateway = await create('apigateway');
+		const apigateway = await templatesFor('apigateway');
 		assert.ok(!configBlob(apigateway.stack).includes('BLOCKS_PUBLIC_ORIGIN'));
 	});
 
@@ -1282,6 +1292,227 @@ describe('a compute bound to another backend fails synth (multi-backend)', () =>
 		await make('BackendOne');
 		await assert.rejects(make('BackendTwo'), /which belongs to another backend \('ForeignParent\/BackendOne'\)/);
 	});
+});
+
+describe('CloudFormation handles the Lambda permissions of one function one at a time', () => {
+	type Entry = { Type: string; Properties: Record<string, unknown>; DependsOn?: string | string[] };
+
+	/** The logical ids of the permissions of each function, with each pair that no dependency orders. */
+	const permissionsByFunction = (template: Template) => {
+		const resources: Record<string, Entry> = template.toJSON().Resources;
+		const references = (value: unknown): string[] =>
+			[...JSON.stringify(value).matchAll(/"(?:Ref":|Fn::GetAtt":\[?)"([^".]+)/g)]
+				.map(([, id]) => id)
+				.filter((id) => id in resources);
+		const reachable = (start: string) => {
+			const seen = new Set<string>();
+			const pending = [start];
+			for (const id of pending) {
+				const { Properties = {}, DependsOn = [] } = resources[id];
+				for (const next of [...references(Properties), ...[DependsOn].flat()]) {
+					if (!seen.has(next)) pending.push(next);
+					seen.add(next);
+				}
+			}
+			return seen;
+		};
+		const functions: Record<string, { permissions: string[]; unordered: string[][] }> = {};
+		for (const [id, { Type, Properties }] of Object.entries(resources)) {
+			if (Type !== 'AWS::Lambda::Permission') continue;
+			assert.ok(!reachable(id).has(id), `${id} is in a dependency cycle`);
+			// A permission can name the function through a version or a function URL.
+			let [name] = references(Properties.FunctionName);
+			while (resources[name].Type !== 'AWS::Lambda::Function') {
+				[name] = references(resources[name].Properties.FunctionName ?? resources[name].Properties.TargetFunctionArn);
+			}
+			functions[name] ??= { permissions: [], unordered: [] };
+			const fn = functions[name];
+			for (const other of fn.permissions) {
+				if (!reachable(id).has(other) && !reachable(other).has(id)) fn.unordered.push([other, id]);
+			}
+			fn.permissions.push(id);
+		}
+		return functions;
+	};
+	const logicalId = (fn: lambda.IFunction) =>
+		cdk.Stack.of(fn).getLogicalId(fn.node.defaultChild as cdk.CfnElement);
+
+	/** A server-rendered site with an image function. */
+	const addHosting = (stack: cdk.Stack, props: { api?: BlocksStack }) => {
+		const root = join(tmpDir, `ssr-permissions-${stack.node.id}`);
+		for (const dir of ['.next', 'server', 'image', 'static']) mkdirSync(join(root, dir), { recursive: true });
+		for (const dir of ['server', 'image']) writeFileSync(join(root, dir, 'index.mjs'), 'export const handler = async () => ({});\n');
+		writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'ssr', dependencies: { next: '^15' } }));
+		new Hosting(stack, 'Hosting', {
+			root,
+			...props,
+			customAdapter: () => ({
+				version: 1,
+				compute: {
+					default: { type: 'handler', bundle: join(root, 'server'), handler: 'index.handler', placement: 'regional', streaming: true },
+				},
+				staticAssets: { directory: join(root, 'static') },
+				imageOptimization: { bundle: join(root, 'image'), handler: 'index.handler', formats: ['webp'], sizes: [640] },
+				routes: [
+					{ pattern: '/_next/image*', target: 'image-optimization' },
+					{ pattern: '/*', target: 'default' },
+				],
+			}),
+		});
+	};
+
+	test('an app with an API, Auth, Realtime, Hosting and a permission of its own', async () => {
+		const backendCDKPath = join(tmpDir, 'backend-permissions.mjs');
+		writeFileSync(
+			backendCDKPath,
+			"import { ApiNamespace, Auth, Realtime, Scope } from 'aws-cdk-blocks';\n" +
+				"const scope = new Scope('app');\n" +
+				"export const api = new ApiNamespace(scope, 'api', () => ({ async ping() { return 'pong'; } }));\n" +
+				"new Auth(scope, 'auth', { validateUser: async () => {} });\n" +
+				"const schema = { '~standard': { version: 1, vendor: 'test', validate: (value) => ({ value }) } };\n" +
+				"new Realtime(scope, 'rt', { namespaces: { chat: Realtime.namespace(schema) } });\n",
+		);
+		const stack = await BlocksStack.create(new cdk.App(), 'PermissionOrder', {
+			backendHandlerPath: handlerPath,
+			backendCDKPath,
+			defaults: BlocksPresets.sandbox,
+		});
+		assert.ok(stack._defaultCompute instanceof LambdaComputeConstruct);
+		const handler = stack._defaultCompute.fn;
+		addHosting(stack, { api: stack });
+		new Rule(stack, 'Nightly', { schedule: Schedule.rate(cdk.Duration.days(1)), targets: [new LambdaFunction(handler)] });
+
+		const functions = permissionsByFunction(Template.fromStack(stack));
+		assert.deepStrictEqual(Object.values(functions).flatMap((fn) => fn.unordered), []);
+		// The REST API, the PreSignUp trigger, three WebSocket routes and the rule.
+		assert.strictEqual(functions[logicalId(handler)].permissions.length, 6);
+		// The server function's REST API; the image function's three grants to CloudFront.
+		assert.deepStrictEqual(
+			Object.values(functions).map((fn) => fn.permissions.length).sort((a, b) => a - b),
+			[1, 3, 6],
+		);
+	});
+
+	test('Hosting without a backend', () => {
+		const stack = new cdk.Stack(new cdk.App(), 'PermissionOrderHosting');
+		addHosting(stack, {});
+		const functions = Object.values(permissionsByFunction(Template.fromStack(stack)));
+		assert.deepStrictEqual(functions.flatMap((fn) => fn.unordered), []);
+		assert.deepStrictEqual(functions.map((fn) => fn.permissions.length).sort((a, b) => a - b), [1, 3]);
+	});
+
+	test('gives the same order on an aws-cdk-lib that has no addResourceDependency', () => {
+		const [current, old] = [0, 1].map(() => {
+			const stack = new cdk.Stack(new cdk.App(), 'PermissionOrderOldCdk');
+			addHosting(stack, {});
+			return stack;
+		});
+		const expected = Template.fromStack(current).findResources('AWS::Lambda::Permission');
+		const prototype: Partial<cdk.CfnResource> = cdk.CfnResource.prototype;
+		const { addDependency, addResourceDependency } = prototype;
+		// Before 2.262.0 this method was called `addDependency`. Only synthesis runs
+		// without it: CDK's own constructs call it while they are created.
+		prototype.addDependency = addResourceDependency;
+		delete prototype.addResourceDependency;
+		try {
+			assert.deepStrictEqual(Template.fromStack(old).findResources('AWS::Lambda::Permission'), expected);
+		} finally {
+			Object.assign(prototype, { addDependency, addResourceDependency });
+		}
+	});
+
+	test('an embedded backend keeps the order the app already set, and leaves other functions alone', async () => {
+		const parent = new cdk.Stack(new cdk.App(), 'PermissionOrderParent');
+		const backend = await BlocksBackend.create(parent, 'Blocks', {
+			backendHandlerPath: handlerPath,
+			backendCDKPath: backendPath,
+			defaults: BlocksPresets.sandbox,
+		});
+		assert.ok(backend._defaultCompute instanceof LambdaComputeConstruct);
+		const handler = backend._defaultCompute.fn;
+		const grant = (fn: lambda.IFunction, id: string, topic: Topic) =>
+			new lambda.CfnPermission(parent, id, {
+				action: 'lambda:InvokeFunction',
+				functionName: fn.functionArn,
+				principal: 'sns.amazonaws.com',
+				sourceArn: topic.topicArn,
+			});
+		// The first and the third permission wait for the second, through the topic they name.
+		const first = new Topic(parent, 'First');
+		const second = new Topic(parent, 'Second');
+		const third = new Topic(parent, 'Third');
+		grant(handler, 'FirstGrant', first);
+		grant(handler, 'ThirdGrant', third);
+		const secondGrant = grant(handler, 'SecondGrant', second);
+		first.node.addDependency(secondGrant);
+		// CloudFormation also accepts `Fn::GetAtt` as one dotted string.
+		(third.node.defaultChild as cdk.CfnResource).addPropertyOverride('DisplayName', {
+			'Fn::GetAtt': `${parent.resolve(secondGrant.logicalId)}.Id`,
+		});
+		handler.currentVersion.grantInvoke(new ServicePrincipal('events.amazonaws.com'));
+		const other = new lambda.Function(parent, 'Other', {
+			runtime: lambda.Runtime.NODEJS_22_X,
+			handler: 'index.handler',
+			code: lambda.Code.fromInline('exports.handler = async () => {};'),
+		});
+		grant(other, 'OtherFirst', first);
+		grant(other, 'OtherSecond', second);
+
+		const template = Template.fromStack(parent);
+		const functions = permissionsByFunction(template);
+		assert.deepStrictEqual(functions[logicalId(handler)].unordered, []);
+		assert.strictEqual(functions[logicalId(handler)].permissions.length, 5);
+		for (const id of ['OtherFirst', 'OtherSecond']) {
+			assert.strictEqual(template.toJSON().Resources[id].DependsOn, undefined, id);
+		}
+	});
+
+	// `early` waits for `late` through a topic, and the topic of `late` holds a text
+	// that names `early` without referencing it.
+	const placeholderCases: Record<string, (early: string, late: string) => { lateText: unknown; earlyText: unknown }> = {
+		'a literal string': (early, late) => ({ lateText: `\${${early}}`, earlyText: { 'Fn::Sub': `\${${late}}` } }),
+		'a variable of the Fn::Sub': (early, late) => ({
+			lateText: { 'Fn::Sub': [`\${${early}}`, { [early]: 'text' }] },
+			earlyText: { 'Fn::Sub': [`\${${late}.Id} \${Name}`, { Name: 'text' }] },
+		}),
+		'an escaped placeholder': (early, late) => ({
+			lateText: { 'Fn::Sub': `\${!${early}}` },
+			earlyText: { 'Fn::Sub': ['${Name}', { Name: { 'Fn::Sub': `\${${late}}` } }] },
+		}),
+	};
+	for (const [name, texts] of Object.entries(placeholderCases)) {
+		test(`${name} that spells a permission's logical id is not a dependency`, async () => {
+			const parent = new cdk.Stack(new cdk.App(), 'PermissionOrderPlaceholder');
+			const backend = await BlocksBackend.create(parent, 'Blocks', {
+				backendHandlerPath: handlerPath,
+				backendCDKPath: backendPath,
+				defaults: BlocksPresets.sandbox,
+			});
+			const fn = new lambda.Function(backend, 'Own', {
+				runtime: lambda.Runtime.NODEJS_22_X,
+				handler: 'index.handler',
+				code: lambda.Code.fromInline('exports.handler = async () => {};'),
+			});
+			const [early, late] = ['Early', 'Late'].map((id) => {
+				const topic = new Topic(backend, `${id}Topic`);
+				const permission = new lambda.CfnPermission(backend, id, {
+					action: 'lambda:InvokeFunction',
+					functionName: fn.functionArn,
+					principal: 'sns.amazonaws.com',
+					sourceArn: topic.topicArn,
+				});
+				return { topic: topic.node.defaultChild as cdk.CfnResource, id: parent.getLogicalId(permission) };
+			});
+			const { lateText, earlyText } = texts(early.id, late.id);
+			late.topic.addPropertyOverride('DisplayName', lateText);
+			early.topic.addPropertyOverride('DisplayName', earlyText);
+
+			// CDK's own cycle check counts a variable of the `Fn::Sub` as a reference.
+			const { Resources } = Template.fromStack(parent, { skipCyclicalDependenciesCheck: true }).toJSON();
+			assert.deepStrictEqual([Resources[early.id].DependsOn].flat(), [late.id]);
+			assert.strictEqual(Resources[late.id].DependsOn, undefined);
+		});
+	}
 });
 
 // Compile-time only (never called): a scope, and a CronJob's own `compute`,

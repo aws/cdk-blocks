@@ -131,7 +131,7 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
 
       # Gradle plugins, build scripts, and code generators execute here, so this job
       # gets no credentials. Signing is off (the vanniktech plugin reads
@@ -195,7 +195,7 @@ jobs:
           find . -type f | sort
 
       - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: us-east-1
@@ -303,7 +303,7 @@ jobs:
         run: |
           set -euo pipefail
           MAVEN_SECRET=$(aws secretsmanager get-secret-value \
-            --secret-id awsmobilesdk/android/sonatype_central_portal \
+            --secret-id cdkblocks/kotlin/upload-token \
             --query SecretString --output text)
           mask() {
             while IFS= read -r line; do

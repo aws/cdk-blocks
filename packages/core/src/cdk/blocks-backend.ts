@@ -36,12 +36,14 @@ import {
 	recordFrameworkChildren,
 	snapshotChildren,
 } from './blocks-roles.js';
+import { orderLambdaPermissions } from './lambda-permission-order.js';
 import { applyBlocksPermissionsBoundary, warnOnMixedBoundaries } from './permissions-boundary.js';
 import { enableRolePolicyPacking } from './role-policy-packing.js';
 import { addServicePrincipalTrustCheck } from './service-principal-trust.js';
 import { applyAppIdentity } from './app-identity.js';
 import { BLOCKS_BACKEND_ROOT, getBlocksRoot } from './root-registry.js';
 import { HTTP_ERROR_STATUS_EXPORTS, httpErrorStatusExports } from '../rpc-dispatch.js';
+import { hasBinaryRoute } from '../raw-route.js';
 import { createSharedGateway, resolveNamespaceRoutes, type SharedGateway } from './shared-gateway.js';
 import { addBlocksStackMetadata, isSandboxContext } from './stack-metadata.js';
 import { finalizeTracing } from './tracer-registry.js';
@@ -186,7 +188,7 @@ function infoIfDurableWithoutAccessLogging(scope: Construct, defaults: BlocksDef
  * routes.
  */
 /** Guide for apps scaffolded from older templates; linked from the missing-`defaults` error. */
-export const UPGRADE_GUIDE_URL =
+const UPGRADE_GUIDE_URL =
 	'https://github.com/aws-devtools-labs/aws-blocks/blob/main/docs/guides/upgrading-older-apps.md';
 
 /**
@@ -240,6 +242,11 @@ function checkStackNameAllowsResourceGroups(scope: Construct, stackName: string,
 	);
 }
 
+/**
+ * Shared infra setup — provisions the stack-level resources that are NOT owned
+ * by a compute: the shared execution role, resource groups, and console-redirect
+ * routes.
+ */
 export function setupBlocksInfra(scope: Construct, props: BlocksBackendProps, id?: string) {
 	// Belt and braces for callers that reach here without create().
 	assertBlocksDefaults(props, 'BlocksBackend');
@@ -291,6 +298,7 @@ export function setupBlocksInfra(scope: Construct, props: BlocksBackendProps, id
 	// The same set is checked for service-principal trusts that carry no
 	// aws:SourceAccount / aws:SourceArn condition (Lambda execution roles excepted).
 	coverBlocksRoot(scope);
+	orderLambdaPermissions(scope);
 	applyBlocksPermissionsBoundary(scope);
 	addServicePrincipalTrustCheck(scope);
 	// Opt-in app identity on a shared app platform (`defaults.appIdentity`): the `app`
@@ -371,6 +379,7 @@ export function setupBlocksInfra(scope: Construct, props: BlocksBackendProps, id
 export interface SharedGatewayOwner extends Construct, ApiFrontDoorOwner {
 	readonly _defaultCompute?: ComputeBase;
 	readonly defaults: BlocksDefaults;
+	readonly backendModulePath: string;
 	_sharedGateway?: SharedGateway;
 }
 
@@ -414,6 +423,7 @@ export function buildSharedGateway(owner: SharedGatewayOwner, backendModule: obj
 		defaultCompute,
 		defaults: owner.defaults,
 		regionalEndpoint: cloudfront,
+		binaryPayloads: hasBinaryRoute({ rootId: owner.node.path, modulePath: owner.backendModulePath }),
 	});
 	owner._sharedGateway = sharedGateway;
 	// Recorded for `Hosting`, which warns when its CloudFront error pages would

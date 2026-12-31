@@ -21,6 +21,10 @@
   "author": "Amazon Web Services",
   "license": "Apache-2.0",
   "type": "module",
+  "sideEffects": [
+    "./dist/agentcore-entry.js",
+    "./dist/index.mock.js"
+  ],
   "files": [
     "dist",
     "MODELS.md",
@@ -52,7 +56,7 @@
   "scripts": {
     "prebuild": "node ../../scripts/generate-version.mjs Agent",
     "build": "tsc --build",
-    "test": "node --test dist/index.test.js && node --conditions=cdk --test dist/index.cdk.test.js && node --test dist/agentcore-bundle.test.js && node --test dist/user-agent.test.js && node --test dist/untrusted.test.js && node --test dist/mantle.test.js && node --conditions=aws-runtime --test dist/session-bucket.aws.test.js"
+    "test": "node --test dist/index.test.js dist/transport.test.js dist/chat-session.test.js dist/turn-identity.test.js && node --conditions=cdk --test dist/index.cdk.test.js && node --test dist/agentcore-bundle.test.js && node --test dist/user-agent.test.js && node --test dist/untrusted.test.js && node --test dist/mantle.test.js && node --test dist/parity.test.js && node --conditions=aws-runtime --test dist/session-bucket.aws.test.js"
   },
   "dependencies": {
     "@aws-cdk-blocks/bb-kv-store": "^1.0.0",
@@ -60,10 +64,11 @@
     "@aws-cdk-blocks/bb-logger": "^1.0.0",
     "@aws-cdk-blocks/bb-realtime": "^1.0.0",
     "@aws-cdk-blocks/core": "^1.0.0",
-    "@aws-sdk/client-bedrock": "^3.1156.0",
-    "@aws-sdk/client-bedrock-agentcore": "^3.1156.0",
+    "@aws-sdk/client-bedrock": "^3.1185.0",
+    "@aws-sdk/client-bedrock-agentcore": "^3.1185.0",
+    "@modelcontextprotocol/client": "^2.3.1",
     "@opentelemetry/api": "^1.9.1",
-    "@strands-agents/sdk": "^1.22.0",
+    "@strands-agents/sdk": "^1.28.0",
     "bedrock-agentcore": "^0.4.6",
     "esbuild": "^0.28.2",
     "openai": "^6.49.0",
@@ -72,8 +77,6 @@
   },
   "devDependencies": {
     "@aws-cdk-blocks/bb-lambda-compute": "^1.0.0",
-    "@aws-sdk/client-bedrock-runtime": "^3.1153.0",
-    "@modelcontextprotocol/sdk": "^1.32.1",
     "@types/node": "^20.19.43",
     "typescript": "^5.9.3"
   },

@@ -46,14 +46,11 @@ import type { ValueKind } from './secret.js';
  */
 export const DEFAULT_TYPEGEN_MODULES = ['@aws-cdk-blocks/hosting'];
 
-/** The primary module specifier the generated `.d.ts` augments. */
-export const DEFAULT_TYPEGEN_MODULE = DEFAULT_TYPEGEN_MODULES[0];
-
 /** Default globs scanned for `secret()` / `config()` calls, relative to `cwd`. */
-export const DEFAULT_TYPEGEN_INCLUDE = ['cdk-blocks/**/*.{ts,tsx,mts,cts}', 'src/**/*.{ts,tsx,mts,cts}'];
+const DEFAULT_TYPEGEN_INCLUDE = ['cdk-blocks/**/*.{ts,tsx,mts,cts}', 'src/**/*.{ts,tsx,mts,cts}'];
 
 /** Default output path (relative to `cwd`) for the generated augmentation. */
-export const DEFAULT_TYPEGEN_OUT = '.cdk-blocks/hosting-values.d.ts';
+const DEFAULT_TYPEGEN_OUT = '.cdk-blocks/hosting-values.d.ts';
 
 /** A `secret()` / `config()` call whose key is not a string literal — skipped, reported. */
 export interface DynamicCallSite {
@@ -125,7 +122,7 @@ const VALUE_FNS: Record<string, ValueKind> = { secret: 'secret', config: 'config
  * `@aws-cdk-blocks/core/cdk`, which re-export the markers — or detection silently misses
  * the primary path.
  */
-export const DEFAULT_MARKER_MODULES = [
+const DEFAULT_MARKER_MODULES = [
 	'@aws-cdk-blocks/hosting',
 	'aws-cdk-blocks/cdk',
 	'aws-cdk-blocks',
@@ -167,16 +164,30 @@ function buildMarkerBindings(
 	return { named, namespaces };
 }
 
+/** The app has no `typescript` package with the compiler API that typegen calls. */
+class TypeScriptUnavailableError extends Error {}
+
 /** Dynamically import the app's TypeScript compiler (present in every TS app). */
-async function loadTypeScript(): Promise<typeof import('typescript')> {
+async function loadTypeScript(): Promise<typeof TS> {
+	let ts: typeof TS;
 	try {
-		return await import('typescript');
+		ts = await import('typescript');
 	} catch {
-		throw new Error(
+		throw new TypeScriptUnavailableError(
 			'[hosting] typegen requires the "typescript" package to parse your source. ' +
-				'Install it as a dev dependency (`npm i -D typescript`) and re-run.',
+				'Install it as a dev dependency (`npm i -D typescript@6`) and re-run.',
 		);
 	}
+	// TypeScript 7 exports only its version here; its API is a different one, under `typescript/sync`.
+	if (!ts.createSourceFile) {
+		throw new TypeScriptUnavailableError(
+			`[hosting] typegen can't use typescript ${ts.version}: it needs the compiler API of TypeScript 5 or 6. ` +
+				'To add that API and keep TypeScript 7 for `tsc`, run ' +
+				'`npm i -D @typescript/native@npm:typescript@^7 typescript@npm:@typescript/typescript6@^6`. ' +
+				'Typegen is optional: without it, `getSecret` and `getConfig` accept any key.',
+		);
+	}
+	return ts;
 }
 
 /** Resolve a call's callee to a marker kind via its import binding (not its text). */
@@ -216,7 +227,6 @@ function collectFromSourceFile(
 	allowed: Set<string>,
 	secretKeys: Set<string>,
 	configKeys: Set<string>,
-	schemaKeys: { secret: Set<string>; config: Set<string> },
 	dynamicCallSites: DynamicCallSite[],
 ): boolean {
 	const bindings = buildMarkerBindings(ts, sourceFile, allowed);
@@ -233,7 +243,6 @@ function collectFromSourceFile(
 				if (arg && ts.isStringLiteralLike(arg)) {
 					(fn === 'secret' ? secretKeys : configKeys).add(arg.text);
 					if (schemaArgOf(ts, node)) {
-						schemaKeys[fn].add(arg.text);
 						hasSchema = true;
 					}
 				} else if (arg) {
@@ -386,8 +395,24 @@ function resolveSchemaTypesIn(
 	}
 }
 
+function escapeRegExp(text: string): string {
+	return text.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&');
+}
+
+/**
+ * Matches the raw text of an import from one of `markerModules`. A parsed specifier ends at its
+ * closing quote, or at the end of the line when the quote is missing, so a slash after it means a
+ * different module (`aws-cdk-blocks/ui`).
+ */
+function markerModulePattern(markerModules: string[]): RegExp {
+	return new RegExp(`['"](?:${markerModules.map(escapeRegExp).join('|')})(?!/)`);
+}
+
 /**
  * Statically scan the app for `secret()` / `config()` string-literal keys.
+ *
+ * TypeScript is loaded only when the text of some file could hold such a call, because
+ * loading it dominates the scan.
  *
  * @param options - See {@link TypegenOptions}.
  * @returns The de-duplicated, sorted keys per kind, plus any non-literal call sites.
@@ -396,7 +421,8 @@ function resolveSchemaTypesIn(
 export async function scanValueKeys(options: TypegenOptions = {}): Promise<ScanResult> {
 	const cwd = options.cwd ?? process.cwd();
 	const include = options.include ?? DEFAULT_TYPEGEN_INCLUDE;
-	const allowed = new Set(options.markerModules ?? DEFAULT_MARKER_MODULES);
+	const markerModules = options.markerModules ?? DEFAULT_MARKER_MODULES;
+	const allowed = new Set(markerModules);
 
 	const files = await fg(include, {
 		cwd,
@@ -404,19 +430,35 @@ export async function scanValueKeys(options: TypegenOptions = {}): Promise<ScanR
 		ignore: ['**/node_modules/**', '**/dist/**', '**/.cdk-blocks/**', '**/*.d.ts'],
 	});
 
+	const markerModule = markerModulePattern(markerModules);
+	const candidates: { file: string; text: string }[] = [];
+	for (const file of files) {
+		const text = await readFile(file, 'utf-8');
+		// An escape (`s\u0065cret`, `'\x40aws-cdk-blocks'`) spells a name that is not in the raw
+		// text, so a file with a backslash is always parsed.
+		if (text.includes('\\') || (/\b(?:secret|config)\b/.test(text) && markerModule.test(text))) {
+			candidates.push({ file, text });
+		}
+	}
+	if (candidates.length === 0) {
+		return {
+			secretKeys: [],
+			configKeys: [],
+			valueTypes: { secret: {}, config: {} },
+			dynamicCallSites: [],
+			scannedFiles: files.sort(),
+		};
+	}
+
 	const ts = await loadTypeScript();
 	const secretKeys = new Set<string>();
 	const configKeys = new Set<string>();
-	const schemaKeys = { secret: new Set<string>(), config: new Set<string>() };
 	const dynamicCallSites: DynamicCallSite[] = [];
 
 	const schemaFiles: string[] = [];
-	for (const file of files) {
-		const text = await readFile(file, 'utf-8');
+	for (const { file, text } of candidates) {
 		const sourceFile = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, /* setParentNodes */ true);
-		if (
-			collectFromSourceFile(ts, sourceFile, file, allowed, secretKeys, configKeys, schemaKeys, dynamicCallSites)
-		) {
+		if (collectFromSourceFile(ts, sourceFile, file, allowed, secretKeys, configKeys, dynamicCallSites)) {
 			schemaFiles.push(file);
 		}
 	}
@@ -612,7 +654,6 @@ export async function watchHostingValues(options: WatchOptions = {}): Promise<()
 	// Aborted during the first scan (Ctrl+C before it finished): an `abort` listener added
 	// now would never fire, so don't open any watchers at all.
 	if (options.signal?.aborted) {
-		if (timer) clearTimeout(timer);
 		return () => {};
 	}
 
@@ -655,7 +696,10 @@ export interface TypegenCliDeps {
  * if stale — for CI), `--out <path>`, `--include <glob>` (repeatable), `--module <spec>`,
  * `--cwd <dir>`.
  *
- * @returns The process exit code (0 = success / up-to-date; 1 = stale under `--check`).
+ * Without a usable `typescript`, a plain run warns, writes nothing and returns 0, so that a
+ * `predev` hook does not block the dev server. `--check` returns 1: it verified nothing.
+ *
+ * @returns The process exit code (0 = success / up-to-date / skipped; 1 = stale or not verified under `--check`).
  * @internal
  */
 export async function runTypegenCli(argv: string[], deps: TypegenCliDeps = {}): Promise<number> {
@@ -713,7 +757,14 @@ export async function runTypegenCli(argv: string[], deps: TypegenCliDeps = {}): 
 		});
 	}
 
-	const result = await generateHostingValuesDts({ ...genOptions, write: !check });
+	let result: TypegenResult;
+	try {
+		result = await generateHostingValuesDts({ ...genOptions, write: !check });
+	} catch (e) {
+		if (check || !(e instanceof TypeScriptUnavailableError)) throw e;
+		err(`${e.message} Skipped: nothing was written.`);
+		return 0;
+	}
 
 	const rel = (p: string) => relative(cwd ?? process.cwd(), p) || p;
 	for (const site of result.dynamicCallSites) {

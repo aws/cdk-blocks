@@ -78,7 +78,7 @@ The scope closes with the transaction. A statement from a promise that the callb
 
 **Conflicts are retried in one place.** `DatabaseCore.transaction()` retries a conflict in local mode and on AWS. With `retryOnConflict` it runs the callback again up to `maxRetries` times (`DEFAULT_MAX_RETRIES`, 8) and waits before each run. The wait is `conflictRetryDelayMs()`, a whole number of milliseconds drawn uniformly from 0 to `min(2000, 50 × 2^retry)`, where `retry` is 0 for the first retry. The ceiling grows so that a busy row gets fewer attempts per second. The wait is random so that transactions that conflicted together do not run again together.
 
-The failed attempt has rolled back and freed its connection before the wait (section 4.3), so a waiting retry holds no connection and no mutex. With the default, the waits add up to 7,150 ms at most. A single auto-commit statement that conflicts takes a separate path with three fixed waits (`AUTOCOMMIT_CONFLICT_BACKOFF_MS`).
+The failed attempt has rolled back and freed its connection before the wait (section 4.3), so a waiting retry holds no connection and no mutex. With the default, the waits add up to 7,150 ms at most. A single auto-commit statement that conflicts runs again up to three times (`AUTOCOMMIT_MAX_RETRIES`). Its waits come from the same `conflictRetryDelayMs()`, so they add up to 350 ms at most.
 
 ### 4.1 Local execution
 
@@ -213,7 +213,7 @@ It does not run on AWS. The lint is a separate call, `lintMigrationFiles`. The l
 
 **The binary.** `@aws/dsql-lint` installs a native binary per platform as an optional dependency: macOS, Linux and Windows on x64, and macOS and Linux on arm64. The migration function does not ship it.
 
-**Fixable findings.** dsql-lint marks some findings as fixable: `serial_type`, `index_async`, `foreign_key_not_valid`, `check_not_valid`, `sequence_cache_missing` and `alter_add_unique_collapse`. The block treats them like every other finding. The file stops with the linter's message and suggestion, and the author makes the change (section 5.2). For the identity and sequence rules, the block adds the cache trade-off to the suggestion, which recommends `CACHE 1`.
+**Fixable findings.** dsql-lint marks some findings as fixable: `serial_type`, `index_async`, `foreign_key_not_valid`, `check_not_valid` and `sequence_cache_missing`. The block treats them like every other finding. The file stops with the linter's message and suggestion, and the author makes the change (section 5.2). For the identity and sequence rules, the block adds the cache trade-off to the suggestion, which recommends `CACHE 1`.
 
 **The block's own rule.** The block rejects `GRANT … ON SCHEMA public`. dsql-lint 0.2.20 and PGlite both accept it, and DSQL rejects it at run time, because `public` is a system schema that custom roles use without a grant.
 
@@ -287,6 +287,8 @@ The bound is fixed. It is not the invocation's remaining time, so a second long 
 The role exists before the first file runs because a file may grant to it: `GRANT authenticated TO ${app_role}` makes `asRole('authenticated')` work (section 7). In `1.0.0-rc.0` the handler created the role after the plan, so on the first deploy of a cluster such a file failed with `role … does not exist`. The schema grants still come last, because they cover the tables that the files create. Both halves are idempotent. The first runs on every invocation: the `isComplete` polls of a DSQL job, a deploy after a failed file, and the deploy of every other block on the cluster. It finds the role in place and repeats the IAM mapping, as every deploy already did. The privileges are the same as before; only their order changed.
 
 **The admin connection.** The functions connect as the cluster admin. On DSQL that is `admin` with an admin token. On Aurora it is the master user `postgres`, which the express configuration creates with IAM authentication and no password. The template does not name `EnableIAMDatabaseAuthentication` or `MasterUserAuthenticationType`. Express sets both, and naming them makes CloudFormation modify the cluster after the create.
+
+**The cluster's tags.** Both cluster resources are typed L1 constructs, so the template gives them the tags of their scopes: tags added with `Tags.of()`, the `blocks:deployment-type` tag of every stack, and the `app` tag of `defaults.appIdentity`. An `aurora` cluster needs one to be created. The service fails the create of an express-configuration cluster with `(Service: Rds, Status Code: 500)` when the cluster has no tag besides CloudFormation's own `aws:cloudformation:*` tags. Stack tags count too, but only a deploy that sets them, as `cdk deploy` does, supplies any.
 
 **Migrations run before handler code.** A CDK aspect runs at synth, after all constructs exist. It makes every Lambda function that assumes the stack's execution role depend on each block's custom resource. A deploy therefore applies a block's migrations before any new handler code runs.
 
@@ -362,7 +364,7 @@ PostgreSQL allows the switch only when the connection role is a member of the ro
 - The Data API takes one statement in a call. The engine says so (`oneStatementPerCall`), and the migration runner then sends its settings one by one.
 - An error of the service gets the SQLSTATE that the block's translation reads. The server's own code is at the end of the message. A cluster that resumes, or a service that cannot answer, is `57P03`, which a migration run tries again. A credential that the server refused is `28P01`.
 - A statement outside a transaction is sent again after an answer that says it did not run and that passes: a paused cluster that resumes (up to 24 seconds of waits, inside the deadline of a request), and a credential that the server refused, which a rotation of the secret causes. A statement in a transaction is not sent again.
-- A placeholder `$n` in a string, a quoted identifier, a comment or a dollar-quoted body is not a parameter, as on a PostgreSQL connection. The Data API itself does not bind a name inside a string.
+- The engine leaves `$n` unchanged inside identifiers (quoted or unquoted), strings, comments and dollar-quoted bodies, as on a PostgreSQL connection. The Data API itself does not bind a name inside a string.
 - The service reports no changed rows for a statement with `RETURNING`. The engine counts the rows that such a statement returned.
 - A commit that fails is followed by a rollback. A commit that did not reach the server would otherwise leave the transaction open, with its locks, until the service ends it.
 - The service ends a statement after 45 seconds. The migration runner has no way around that limit, so a statement that needs longer is not for a migration file here.

@@ -53,4 +53,28 @@ void describe('getProjectPackageInfo', () => {
     assert.strictEqual(projectHasPackage('@nuxt/image', app), true);
     assert.strictEqual(projectHasPackage('@nuxt/not-installed', app), false);
   });
+
+  void it('looks up a package nobody installed without writing to stderr', () => {
+    // console.error also ends in process.stderr.write, so this catches a
+    // resolver that prints directly as well as one that logs.
+    const written: string[] = [];
+    const originalWrite = process.stderr.write;
+    process.stderr.write = ((chunk: string | Uint8Array): boolean => {
+      written.push(String(chunk));
+      return true;
+    }) as typeof process.stderr.write;
+    try {
+      assert.strictEqual(
+        getProjectPackageInfo('@opennextjs/not-installed', app),
+        undefined,
+      );
+      assert.strictEqual(
+        projectHasPackage('@opennextjs/not-installed', app),
+        false,
+      );
+    } finally {
+      process.stderr.write = originalWrite;
+    }
+    assert.deepStrictEqual(written, []);
+  });
 });

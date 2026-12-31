@@ -169,9 +169,7 @@ describe('AsyncJob.submitBatch() validates delaySeconds the same way on mock and
 
 describe('AsyncJob.submitBatch() checks delaySeconds before the payloads on mock and AWS', () => {
 	// Both entries check the batch delay before validating any payload, so a batch
-	// with an invalid delay *and* an invalid payload reports the delay on both. The
-	// mock's per-payload submit() would reject the delay anyway; this case is what
-	// guards the batch-level check that sets the order.
+	// with an invalid delay *and* an invalid payload reports the delay on both.
 	test('an invalid delay plus an oversized payload throws ValidationFailed, not PayloadTooLarge', async (t) => {
 		t.mock.timers.enable({ apis: ['setTimeout'] });
 		const payloads: Payload[] = [{ n: 1 }, { n: 2, pad: 'x'.repeat(300 * 1024) }];
@@ -220,6 +218,30 @@ const payloadCases: PayloadCase[] = [
 	{ label: 'a plain object', payload: () => ({ n: 1 }), error: null, body: '{"n":1}' },
 	{ label: 'null', payload: () => null, error: null, body: 'null' },
 	{ label: 'a string', payload: () => 'hi', error: null, body: '"hi"' },
+	{
+		label: 'valid Unicode boundary code points',
+		payload: () => '\uD7FF\uE000\uFFFD\u{10000}\u{10FFFF}',
+		error: null,
+		body: '"\uD7FF\uE000\uFFFD\u{10000}\u{10FFFF}"',
+	},
+	{
+		label: 'control characters and lone surrogates escaped by JSON.stringify',
+		payload: () => '\u0000\n\r\t\uD800x\uDC00',
+		error: null,
+		body: '"\\u0000\\n\\r\\t\\ud800x\\udc00"',
+	},
+	{ label: 'U+FFFE in a string', payload: () => '\uFFFE', error: AsyncJobErrors.ValidationFailed },
+	{ label: 'U+FFFF in a nested value', payload: () => ({ text: 'a\uFFFFb' }), error: AsyncJobErrors.ValidationFailed },
+	{ label: 'U+FFFF in an object key', payload: () => ({ ['\uFFFF']: true }), error: AsyncJobErrors.ValidationFailed },
+	{ label: 'U+FFFE returned by toJSON', payload: () => ({ toJSON: () => '\uFFFE' }), error: AsyncJobErrors.ValidationFailed },
+	{
+		label: 'a raw JSON string containing a literal lone surrogate',
+		payload: () => {
+			assert.ok('rawJSON' in JSON && typeof JSON.rawJSON === 'function');
+			return JSON.rawJSON('"\uD800"');
+		},
+		error: AsyncJobErrors.ValidationFailed,
+	},
 	{ label: 'a nested undefined (dropped)', payload: () => ({ a: 1, b: undefined }), error: null, body: '{"a":1}' },
 	{ label: 'a nested function (dropped)', payload: () => ({ a: 1, f: () => 1 }), error: null, body: '{"a":1}' },
 	{ label: 'undefined', payload: () => undefined, error: AsyncJobErrors.ValidationFailed },
@@ -262,7 +284,7 @@ function assertSamePayloadOutcome(mockOut: Outcome, awsOut: Outcome, expected: s
 	}
 }
 
-describe('AsyncJob.submit() rejects a payload JSON cannot encode the same way on mock and AWS', () => {
+describe('AsyncJob.submit() validates JSON message bodies the same way on mock and AWS', () => {
 	for (const c of payloadCases) {
 		test(c.label, async () => {
 			const mockJob = makeMockJob<unknown>();
@@ -284,7 +306,7 @@ describe('AsyncJob.submit() rejects a payload JSON cannot encode the same way on
 	}
 });
 
-describe('AsyncJob.submitBatch() rejects a payload JSON cannot encode the same way on mock and AWS', () => {
+describe('AsyncJob.submitBatch() validates JSON message bodies the same way on mock and AWS', () => {
 	for (const c of payloadCases) {
 		// One bad payload after a good one fails the whole call before anything is sent.
 		test(`a good payload then ${c.label}`, async () => {
@@ -341,4 +363,23 @@ describe('the mock handler gets the JSON round-trip of the payload, as the AWS h
 		payload.n = 2;
 		assert.deepStrictEqual(await seen, { n: 1 });
 	});
+});
+
+test('submitBatch enqueues each validated JSON payload without serializing it again', async (t) => {
+	t.mock.timers.enable({ apis: ['setTimeout'] });
+	const makeBatch = () => {
+		let calls = 0;
+		return [{ n: 1 }, { toJSON: () => (++calls === 1 ? { n: 2 } : undefined) }];
+	};
+	const mockJob = makeMockJob<unknown>();
+	const { job: awsJob, inputs } = makeAwsJob<unknown>();
+	const options = { delaySeconds: 1 };
+
+	const awsResult = await awsJob.submitBatch(makeBatch(), options);
+	assert.deepStrictEqual(awsResult, { jobIds: ['msg-0', 'msg-1'], failed: [] });
+	assert.deepStrictEqual(inputs.map((input) => input.Entries?.map((entry) => entry.MessageBody)), [['{"n":1}', '{"n":2}']]);
+
+	const mockResult = await mockJob.submitBatch(makeBatch(), options);
+	assert.deepStrictEqual(mockResult, { jobIds: mockJob._queue.delayed.map((entry) => entry.jobId), failed: [] });
+	assert.deepStrictEqual(mockJob._queue.delayed.map((entry) => entry.payload), [{ n: 1 }, { n: 2 }]);
 });

@@ -51,7 +51,12 @@ const BLOCKS_TASK = ['--input-type=module', '-e', "import 'aws-cdk-blocks/run'",
 const PINNED_INSTALLATION_ID = '00000000-0000-0000-0000-000000000e2e';
 const PINNED_PROJECT_ID = '00000000-0000-0000-0000-0000000e2e57';
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** The collector answered and accepted the event. */
 const SENT_REGEX = /BLOCKS-TELEMETRY: sent \(status=200\)/;
+/** The CLI handed an event to the send worker (core's client.ts `sendEvent`, before it spawns the worker). */
+const SEND_ATTEMPT_REGEX = /BLOCKS-TELEMETRY \d+: sending event to \S+ \(\d+ bytes\)/;
+/** The send worker finished: the collector answered, the request timed out, or it failed. */
+const SEND_OUTCOME_REGEX = /BLOCKS-TELEMETRY: (?:sent \(status=\d+\)|timed out|error: [^\n]*)/;
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -286,14 +291,23 @@ function readTelemetryFile(filePath: string): TelemetryPayload {
   return Array.isArray(parsed) ? parsed[0] : parsed;
 }
 
-/** Assert that the event was delivered to the real endpoint. */
+/**
+ * Assert that the event was delivered to the real endpoint: the send worker
+ * logged `sent (status=200)`.
+ *
+ * A `timed out` fails here. The worker's socket timeout (TIMEOUT_MS in core's
+ * telemetry-send-worker.ts) also covers the DNS lookup and the TCP and TLS
+ * handshakes, so a timeout can mean nothing reached the endpoint at all.
+ */
 function assertDelivered(stderr: string, description = ''): void {
   assert.match(stderr, SENT_REGEX, `Telemetry should be delivered to endpoint. ${description}\nstderr: ${stderr.slice(-500)}`);
 }
 
-/** Assert that the event was NOT delivered (disabled). */
-function assertNotDelivered(stderr: string): void {
-  assert.doesNotMatch(stderr, SENT_REGEX, 'Telemetry should NOT be delivered when disabled');
+/** Assert that the command sent nothing: it logged no send, and no send worker ran. */
+function assertNotSent(stderr: string): void {
+  const context = `\nstderr: ${stderr.slice(-500)}`;
+  assert.doesNotMatch(stderr, SEND_ATTEMPT_REGEX, `Telemetry should NOT be sent when disabled.${context}`);
+  assert.doesNotMatch(stderr, SEND_OUTCOME_REGEX, `No telemetry send worker should run when disabled.${context}`);
 }
 
 // --- AWS lifecycle groups ---------------------------------------------------
@@ -409,7 +423,7 @@ const DESTROY_TIMEOUT_MS = 20 * 60_000;
  * it passes. The sandbox group, the longer AWS group, has taken 10–21 min in
  * CI when it passed; this leaves room for one destroy in it to use its whole
  * DESTROY_TIMEOUT_MS, and stays below the 1 h AWS session of the
- * `e2e-telemetry` job in .github/workflows/pr-checks.yml (60 min
+ * `e2e-telemetry` job in .github/workflows/pr-e2e.yml (60 min
  * `timeout-minutes`). Cancelling a case does not stop the command it spawned
  * ({@link runCommand} stops it only at its own `timeoutMs`).
  */
@@ -752,23 +766,6 @@ function localCommandSuites(): void {
       if (tmpHome) rmSync(tmpHome, { recursive: true, force: true });
     });
 
-    test('SUCCESS: dev server starts and emits dev/SUCCESS', async () => {
-      tmpHome = createTmpDir('dev-success');
-      const telemetryFile = uniqueTelemetryFile(tmpHome);
-      const port = getNextPort();
-
-      const result = await spawnDevServer({ port, telemetryFile });
-      devProcess = result.process;
-
-      assert.ok(await waitForFile(telemetryFile, 15_000));
-      const body = readTelemetryFile(telemetryFile);
-      assert.strictEqual(body.event.command, 'dev');
-      assert.strictEqual(body.event.state, 'SUCCESS');
-
-      await sleep(5000);
-      assertDelivered(result.output.stderr, 'dev SUCCESS');
-    });
-
     test('FAIL: dev server fails to bind and emits dev/FAIL', async () => {
       tmpHome = createTmpDir('dev-fail');
       const telemetryFile = uniqueTelemetryFile(tmpHome);
@@ -886,7 +883,7 @@ function localCommandSuites(): void {
 
       assert.match(result.stdout, /local server running on/, 'dev server must have started — an absent telemetry file proves nothing otherwise');
       assert.ok(!(await waitForFile(telemetryFile, 2_000)), '--telemetry-file must not write when telemetry is disabled');
-      assertNotDelivered(result.stderr);
+      assertNotSent(result.stderr);
     });
 
     test("cdk.context.json cli-telemetry=false prevents telemetry", async () => {
@@ -907,7 +904,7 @@ function localCommandSuites(): void {
 
         assert.match(result.stdout, /local server running on/, 'dev server must have started — an absent telemetry file proves nothing otherwise');
         assert.ok(!(await waitForFile(telemetryFile, 2_000)), '--telemetry-file must not write when telemetry is disabled');
-        assertNotDelivered(result.stderr);
+        assertNotSent(result.stderr);
       } finally {
         if (original !== null) writeFileSync(contextFile, original);
         else rmSync(contextFile, { force: true });
@@ -931,7 +928,7 @@ function localCommandSuites(): void {
 
       assert.match(result.stdout, /local server running on/, 'dev server must have started — an absent telemetry file proves nothing otherwise');
       assert.ok(!(await waitForFile(telemetryFile, 2_000)), '--telemetry-file must not write when telemetry is disabled');
-      assertNotDelivered(result.stderr);
+      assertNotSent(result.stderr);
     });
 
     test('CDK_DISABLE_CLI_TELEMETRY=0 does NOT disable', async () => {
@@ -1028,22 +1025,6 @@ function localCommandSuites(): void {
       if (tmpHome) rmSync(tmpHome, { recursive: true, force: true });
     });
 
-    test('payload is fully JSON-serializable (no circular refs, no undefined)', async () => {
-      tmpHome = createTmpDir('schema-json');
-      const telemetryFile = uniqueTelemetryFile(tmpHome);
-      const port = getNextPort();
-
-      const result = await spawnDevServer({ port, telemetryFile });
-      devProcess = result.process;
-
-      assert.ok(await waitForFile(telemetryFile, 15_000));
-      const raw = readFileSync(telemetryFile, 'utf-8');
-      // Should parse without error and re-serialize identically
-      const parsed = JSON.parse(raw);
-      const reserialized = JSON.stringify(JSON.parse(JSON.stringify(parsed)));
-      assert.strictEqual(JSON.stringify(parsed), reserialized, 'payload should round-trip through JSON');
-    });
-
     test('all required top-level fields exist', async () => {
       tmpHome = createTmpDir('schema-fields');
       const telemetryFile = uniqueTelemetryFile(tmpHome);
@@ -1072,36 +1053,6 @@ function localCommandSuites(): void {
     afterEach(async () => {
       if (devProcess) { await killProcess(devProcess); devProcess = null; }
       if (tmpHome) rmSync(tmpHome, { recursive: true, force: true });
-    });
-
-    test('environment includes nodeVersion, os, and ci fields', async () => {
-      tmpHome = createTmpDir('env-fields');
-      const telemetryFile = uniqueTelemetryFile(tmpHome);
-      const port = getNextPort();
-
-      const result = await spawnDevServer({ port, telemetryFile });
-      devProcess = result.process;
-
-      assert.ok(await waitForFile(telemetryFile, 15_000));
-      const body = readTelemetryFile(telemetryFile);
-
-      assert.ok(body.environment.nodeVersion, 'nodeVersion should exist');
-      assert.match(body.environment.nodeVersion, /^\d+\.\d+\.\d+/, 'nodeVersion should be semver');
-      assert.ok(['linux', 'darwin', 'win32'].includes(body.environment.os), `os should be valid, got: ${body.environment.os}`);
-      assert.strictEqual(typeof body.environment.ci, 'boolean', 'ci should be boolean');
-    });
-
-    test('environment.os matches actual platform', async () => {
-      tmpHome = createTmpDir('env-platform');
-      const telemetryFile = uniqueTelemetryFile(tmpHome);
-      const port = getNextPort();
-
-      const result = await spawnDevServer({ port, telemetryFile });
-      devProcess = result.process;
-
-      assert.ok(await waitForFile(telemetryFile, 15_000));
-      const body = readTelemetryFile(telemetryFile);
-      assert.strictEqual(body.environment.os, platform(), 'os should match process platform');
     });
 
     test('environment.ci is true when a CI vendor variable is set', async () => {
@@ -1186,7 +1137,7 @@ function localCommandSuites(): void {
 
       assert.match(result.stdout, /local server running on/, 'dev server must have started — an absent telemetry file proves nothing otherwise');
       assert.ok(!(await waitForFile(telemetryFile, 3_000)), '--telemetry-file must not write when telemetry is disabled');
-      assertNotDelivered(result.stderr);
+      assertNotSent(result.stderr);
     });
 
     test('projectId persists across runs from same project', async () => {

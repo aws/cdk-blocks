@@ -39,7 +39,7 @@ const E2E_SECRET = `synth-probe-secret-${'0'.repeat(48)}`;
 const E2E_SENDER = 'e2e-sender@example.com';
 
 /** Every `Auth` block of the app that creates a user pool (the OIDC-only ones create none). */
-const POOL_BLOCKS = ['auth', 'auth-same-origin', 'auth-cross-domain', 'authC', 'authCMfa', 'auth-gated', 'auth-delivery-fails'];
+const POOL_BLOCKS = ['auth', 'auth-same-origin', 'auth-cross-domain', 'auth-host-prefix', 'authC', 'authCMfa', 'auth-gated', 'auth-delivery-fails'];
 
 /**
  * `cognito-idp` actions only the `admin` surface grants (bb-auth's
@@ -94,7 +94,9 @@ function synth(testEnv: string | undefined): ProbeResult {
 			env.BLOCKS_TEST_SUPPORT_SECRET = E2E_SECRET;
 			env.E2E_FROM_EMAIL = E2E_SENDER;
 		}
-		execFileSync('npx', ['tsx', '-C', 'cdk', 'test/test-support-synth.probe.ts', out], { cwd: APP_ROOT, env, stdio: 'pipe' });
+		execFileSync(process.execPath, ['--conditions=cdk', '--import', 'tsx', 'test/test-support-synth.probe.ts', out], {
+			cwd: APP_ROOT, env, stdio: 'pipe',
+		});
 		return JSON.parse(readFileSync(out, 'utf-8'));
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
@@ -216,6 +218,7 @@ describe('comprehensive test support: normal synth vs e2e synth', () => {
 				[poolId(t, 'auth')]: withoutReset(ADMIN_LIFECYCLE).sort(),
 				[poolId(t, 'auth-same-origin')]: withoutReset(ADMIN_LIFECYCLE).sort(),
 				[poolId(t, 'auth-cross-domain')]: withoutReset(ADMIN_LIFECYCLE).sort(),
+				[poolId(t, 'auth-host-prefix')]: withoutReset(ADMIN_LIFECYCLE).sort(),
 				[poolId(t, 'authC')]: withoutReset([...ADMIN_LIFECYCLE, ...ADMIN_GROUPS]).sort(),
 			});
 		});

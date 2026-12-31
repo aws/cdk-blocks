@@ -8,9 +8,21 @@
  * cases, with separate tests.
  */
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import fs, {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
-import { beforeEach, describe, test } from 'node:test';
+import { afterEach, beforeEach, describe, test } from 'node:test';
 import type { ChildLogger } from '@aws-cdk-blocks/bb-logger';
 import { z } from 'zod';
 import { KVStore } from './index.mock.js';
@@ -59,9 +71,57 @@ const orderOptions = {
 	key: { partitionKey: 'userId', sortKey: 'orderId' },
 } as const;
 
+/**
+ * Puts `a`, `b` and `lost` in the store `kv` under the scope of the first
+ * argument, and prints each key once its `put` has returned. The process kills
+ * itself when half of the file with `lost` is on disk.
+ */
+const KILLED_WRITER = `
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+const write = fs.writeFileSync;
+fs.writeFileSync = (path, data, options) => {
+	if (!String(data).includes('lost')) return write(path, data, options);
+	write(path, data.slice(0, data.length / 2), options);
+	process.kill(process.pid, 'SIGKILL');
+	Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+};
+syncBuiltinESMExports();
+const { KVStore } = await import(${JSON.stringify(new URL('./index.mock.js', import.meta.url).href)});
+const store = new KVStore({ id: process.argv[1] }, 'kv');
+for (const key of ['a', 'b', 'lost']) {
+	await store.put(key, 'value of ' + key);
+	fs.writeSync(1, key + ' ');
+}
+`;
+
 // ── The current format ──────────────────────────────────────────────────────
 
 describe('the current format', () => {
+	test('a failed overwrite leaves the previous value readable', async () => {
+		const scope = testScope();
+		const store = new KVStore(scope, 'kv');
+		await store.put('a', 'original');
+		const dir = dataDir(scope, 'kv');
+		renameSync(dir, `${dir}.away`);
+		await assert.rejects(store.put('a', 'replacement'), { code: 'ENOENT' });
+		renameSync(`${dir}.away`, dir);
+		assert.equal(await store.get('a'), 'original');
+	});
+
+	test('the next successful put does not persist a failed insert', async () => {
+		const scope = testScope();
+		const store = new KVStore(scope, 'kv');
+		const dir = dataDir(scope, 'kv');
+		renameSync(dir, `${dir}.away`);
+		await assert.rejects(store.put('a', 'rejected'), { code: 'ENOENT' });
+		renameSync(`${dir}.away`, dir);
+		await store.put('b', 'saved');
+		const reopened = new KVStore(scope, 'kv');
+		assert.equal(await reopened.get('b'), 'saved');
+		assert.equal(await reopened.get('a'), null);
+	});
+
 	test('a write gives { version: 2, items } with the exact DynamoDB items', async () => {
 		const scope = testScope();
 		const store = new KVStore(scope, 'kv');
@@ -89,6 +149,160 @@ describe('the current format', () => {
 		assert.deepEqual(warnings, []);
 		assert.equal(join('.cdk-blocks/local/data', reloaded.fullId), dataDir(scope, 'orders'));
 		assert.deepEqual(readdirSync(dataDir(scope, 'orders')), ['store.json']);
+	});
+});
+
+// ── In memory only ──────────────────────────────────────────────────────────
+
+describe('BLOCKS_KV_MOCK_IN_MEMORY turns the writes of the file off', () => {
+	afterEach(() => {
+		delete process.env.BLOCKS_KV_MOCK_IN_MEMORY;
+	});
+
+	for (const value of ['1', 'true']) {
+		test(`with "${value}", a store works and writes no file`, async () => {
+			process.env.BLOCKS_KV_MOCK_IN_MEMORY = value;
+			const scope = testScope();
+			const store = new KVStore(scope, 'orders', orderOptions);
+			await store.put({ userId: 'alice', orderId: '001' }, { total: 12 });
+			await store.putBatch([{ key: { userId: 'alice', orderId: '002' }, value: { total: 7 } }]);
+			await store.delete({ userId: 'alice', orderId: '001' });
+			assert.equal(await store.get({ userId: 'alice', orderId: '001' }), null);
+			assert.deepEqual(await store.get({ userId: 'alice', orderId: '002' }), {
+				userId: 'alice',
+				orderId: '002',
+				total: 7,
+			});
+			assert.deepEqual(readdirSync(dataDir(scope, 'orders')), []);
+		});
+	}
+
+	test('a store loads the file that is there, and leaves it as it is', async () => {
+		const scope = testScope();
+		await new KVStore(scope, 'kv').put('a', 'hello');
+		const before = readFileSync(join(dataDir(scope, 'kv'), 'store.json'), 'utf8');
+
+		process.env.BLOCKS_KV_MOCK_IN_MEMORY = '1';
+		const store = new KVStore(scope, 'kv');
+		assert.equal(await store.get('a'), 'hello');
+		await store.put('b', 'world');
+		assert.equal(await store.get('b'), 'world');
+		assert.equal(readFileSync(join(dataDir(scope, 'kv'), 'store.json'), 'utf8'), before);
+	});
+
+	test('a file that needs conversion gets one copy, however often a store loads it', async () => {
+		const scope = testScope();
+		const dir = dataDir(scope, 'kv');
+		mkdirSync(dir, { recursive: true });
+		const versionOne = JSON.stringify({ greeting: JSON.stringify('hello') });
+		writeFileSync(join(dir, 'store.json'), versionOne);
+
+		process.env.BLOCKS_KV_MOCK_IN_MEMORY = '1';
+		for (let i = 0; i < 5; i++) assert.equal(await new KVStore(scope, 'kv').get('greeting'), 'hello');
+		assert.deepEqual(readdirSync(dir).sort(), ['store.json', 'store.json.bak']);
+		assert.equal(readFileSync(join(dir, 'store.json'), 'utf8'), versionOne);
+		assert.equal(readFileSync(join(dir, 'store.json.bak'), 'utf8'), versionOne);
+
+		// A file with other content is not the file of the copy, so it gets its own.
+		const changed = JSON.stringify({ greeting: JSON.stringify('hi') });
+		writeFileSync(join(dir, 'store.json'), changed);
+		for (let i = 0; i < 2; i++) assert.equal(await new KVStore(scope, 'kv').get('greeting'), 'hi');
+		assert.deepEqual(readdirSync(dir).sort(), ['store.json', 'store.json.bak', 'store.json.bak.2']);
+		assert.equal(readFileSync(join(dir, 'store.json.bak.2'), 'utf8'), changed);
+	});
+
+	test('a file with a corrupt entry gets one copy, and each load reports that copy', async () => {
+		const scope = testScope();
+		await new KVStore(scope, 'kv').put('a', 'x');
+		const dir = dataDir(scope, 'kv');
+		const file = readJson(dir);
+		file.items.push('not an item');
+		const damaged = JSON.stringify(file);
+		writeFileSync(join(dir, 'store.json'), damaged);
+
+		process.env.BLOCKS_KV_MOCK_IN_MEMORY = '1';
+		for (let i = 0; i < 5; i++) {
+			const { warnings, logger } = recorder();
+			const store = new KVStore(scope, 'kv', { logger });
+			assert.deepEqual(await Array.fromAsync(store.scan()), [{ key: 'a', value: 'x' }]);
+			assert.equal(warnings.length, 1);
+			assert.ok(warnings[0].includes(join(dir, 'store.json.bak')));
+			assert.ok(!warnings[0].includes('store.json.bak.'));
+		}
+		assert.deepEqual(readdirSync(dir).sort(), ['store.json', 'store.json.bak']);
+		assert.equal(readFileSync(join(dir, 'store.json'), 'utf8'), damaged);
+	});
+
+	test('the next write after it is turned off puts the whole store in the file', async () => {
+		const scope = testScope();
+		const store = new KVStore(scope, 'kv');
+		process.env.BLOCKS_KV_MOCK_IN_MEMORY = '1';
+		await store.put('a', 'hello');
+		delete process.env.BLOCKS_KV_MOCK_IN_MEMORY;
+		await store.put('b', 'world');
+		assert.deepEqual(readJson(dataDir(scope, 'kv')).items, [
+			{ _bkv_pk: 'a', _bkv_value: 'hello' },
+			{ _bkv_pk: 'b', _bkv_value: 'world' },
+		]);
+	});
+
+	test('any other value keeps the writes on', async () => {
+		process.env.BLOCKS_KV_MOCK_IN_MEMORY = '0';
+		const scope = testScope();
+		await new KVStore(scope, 'kv').put('a', 'hello');
+		assert.deepEqual(readJson(dataDir(scope, 'kv')).items, [{ _bkv_pk: 'a', _bkv_value: 'hello' }]);
+	});
+});
+
+// ── A killed write, and the permissions ─────────────────────────────────────
+
+describe('a write replaces the file as a whole', () => {
+	test('a process killed in the middle of a write loses no item whose put had returned', async () => {
+		const scope = testScope();
+		const child = spawnSync(process.execPath, ['--input-type=module', '--eval', KILLED_WRITER, scope.id], {
+			encoding: 'utf8',
+		});
+		assert.equal(child.stdout, 'a b ', child.stderr);
+		if (process.platform !== 'win32') assert.equal(child.signal, 'SIGKILL');
+
+		assert.deepEqual(readJson(dataDir(scope, 'kv')).items, [
+			{ _bkv_pk: 'a', _bkv_value: 'value of a' },
+			{ _bkv_pk: 'b', _bkv_value: 'value of b' },
+		]);
+		const { warnings, logger } = recorder();
+		const restarted = new KVStore(scope, 'kv', { logger });
+		await restarted.put('c', 'value of c');
+		assert.equal(await restarted.get('a'), 'value of a');
+		assert.deepEqual(warnings, []);
+	});
+
+	test('the file keeps its permissions', { skip: process.platform === 'win32' }, async () => {
+		const scope = testScope();
+		const store = new KVStore(scope, 'kv');
+		await store.put('a', 'hello');
+		const path = join(dataDir(scope, 'kv'), 'store.json');
+		// One mode that a new file does not get, and one that the umask cuts.
+		for (const mode of [0o600, 0o666]) {
+			chmodSync(path, mode);
+			await store.put('a', 'world');
+			assert.equal(statSync(path).mode & 0o777, mode);
+		}
+	});
+
+	test('a put reports why the write failed, also when the temporary file cannot be removed', async (t) => {
+		const store = new KVStore(testScope(), 'kv');
+		const fail = (message: string) => () => {
+			throw new Error(message);
+		};
+		t.after(() => {
+			t.mock.restoreAll();
+			syncBuiltinESMExports();
+		});
+		t.mock.method(fs, 'renameSync', fail('rename failed'));
+		const remove = t.mock.method(fs, 'rmSync', fail('remove failed'));
+		syncBuiltinESMExports();
+		await assert.rejects(store.put('a', 'hello'), /rename failed/);
+		assert.equal(remove.mock.callCount(), 1);
 	});
 });
 

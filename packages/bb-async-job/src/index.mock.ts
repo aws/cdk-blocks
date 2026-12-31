@@ -10,7 +10,6 @@ import type {
 	AsyncJobOptions,
 	SubmitOptions,
 	BatchSubmitResult,
-	AsyncJobState,
 	AsyncJobStatus,
 	WaitUntilCompleteOptions,
 } from './types.js';
@@ -198,14 +197,18 @@ export class AsyncJob<T = unknown> extends Scope {
 	 * @throws {AsyncJobErrors.PayloadTooLarge} If serialized payload exceeds 256 KB.
 	 * @throws {AsyncJobErrors.ValidationFailed} If schema validation fails, `delaySeconds` is not an integer from 0 to 900,
 	 *   or the payload cannot be encoded as JSON (`undefined`, a function, a symbol, a bigint anywhere in it, or a
-	 *   circular reference).
+	 *   circular reference), or its serialized body contains a character SQS rejects.
 	 */
 	async submit(payload: T, options?: SubmitOptions): Promise<{ jobId: string }> {
-		validateDelaySeconds(options?.delaySeconds);
+		const delaySeconds = options?.delaySeconds;
+		validateDelaySeconds(delaySeconds);
 		const body = await this.validatePayload(payload);
+		return this.enqueueValidated(body, delaySeconds ?? 0);
+	}
+
+	private async enqueueValidated(body: string, delaySeconds: number): Promise<{ jobId: string }> {
 		const jobId = randomUUID().slice(0, 13);
 		const sentAt = new Date().toISOString();
-		const delaySeconds = options?.delaySeconds ?? 0;
 
 		this._queue.totalSubmitted++;
 
@@ -242,7 +245,7 @@ export class AsyncJob<T = unknown> extends Scope {
 	/**
 	 * Enqueue multiple jobs in a single call.
 	 *
-	 * The mock runtime enqueues each payload via `submit()` in turn; the AWS
+	 * The mock runtime enqueues each validated payload in turn; the AWS
 	 * runtime instead packs them into SQS `SendMessageBatch` requests. Either way a
 	 * batch of any size up to {@link MAX_BATCH_PAYLOADS} is accepted — larger
 	 * batches are rejected up front.
@@ -253,7 +256,7 @@ export class AsyncJob<T = unknown> extends Scope {
 	 * @throws {AsyncJobErrors.BatchEmpty} If payloads array is empty.
 	 * @throws {AsyncJobErrors.BatchTooLarge} If more than {@link MAX_BATCH_PAYLOADS} payloads.
 	 * @throws {AsyncJobErrors.PayloadTooLarge} If any payload exceeds 256 KB.
-	 * @throws {AsyncJobErrors.ValidationFailed} If any payload fails schema validation or cannot be encoded as JSON, or `delaySeconds` is not an integer from 0 to 900. Nothing is enqueued.
+	 * @throws {AsyncJobErrors.ValidationFailed} If any payload fails schema validation, cannot be encoded as JSON, or contains a character SQS rejects in its serialized body, or `delaySeconds` is not an integer from 0 to 900. Nothing is enqueued.
 	 * @throws {AsyncJobErrors.BatchSubmitFailed} If one or more messages fail to send (AWS only). A multi-chunk submit is not atomic; the error's `failed` and `jobIds` properties carry the partial results across all chunks.
 	 */
 	async submitBatch(payloads: T[], options?: SubmitOptions): Promise<BatchSubmitResult> {
@@ -265,17 +268,19 @@ export class AsyncJob<T = unknown> extends Scope {
 			throw blocksError(AsyncJobErrors.BatchTooLarge, `Batch contains ${payloads.length} payloads, exceeds the ${MAX_BATCH_PAYLOADS} per-call limit`);
 		}
 
-		validateDelaySeconds(options?.delaySeconds);
+		const delaySeconds = options?.delaySeconds;
+		validateDelaySeconds(delaySeconds);
 
 		// Validate every payload before enqueuing any, so one bad payload fails the
 		// whole call rather than half-submitting the batch — matching the AWS runtime.
+		const bodies: string[] = [];
 		for (const payload of payloads) {
-			await this.validatePayload(payload);
+			bodies.push(await this.validatePayload(payload));
 		}
 
 		const jobIds: Array<string | null> = [];
-		for (const payload of payloads) {
-			const { jobId } = await this.submit(payload, options);
+		for (const body of bodies) {
+			const { jobId } = await this.enqueueValidated(body, delaySeconds ?? 0);
 			jobIds.push(jobId);
 		}
 		return { jobIds, failed: [] };
@@ -294,7 +299,7 @@ export class AsyncJob<T = unknown> extends Scope {
 		}
 
 		// Payload size validation
-		// serializePayload throws ValidationFailed for a value JSON cannot encode
+		// serializePayload throws ValidationFailed for a value JSON cannot encode or a body SQS rejects
 		// (shared with the AWS runtime).
 		const serialized = serializePayload(payload);
 		const bytes = Buffer.byteLength(serialized, 'utf8');

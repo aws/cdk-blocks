@@ -2,6 +2,8 @@
 
 Real-time pub/sub messaging backed by API Gateway WebSocket + DynamoDB.
 
+**AWS services:** Amazon API Gateway WebSocket and Amazon DynamoDB, plus a token secret in AWS Secrets Manager or Parameter Store.
+
 **When to use:** Push data from the server to connected clients in real time — chat messages, live notifications, dashboard updates, collaborative state sync.
 
 **When NOT to use:** If you need request-response APIs, use `ApiNamespace`. If you need durable message queuing with guaranteed delivery, use `AsyncJob`.
@@ -65,11 +67,13 @@ Returned by `subscribe()` on a channel handle:
 
 | Property | Type | Description |
 |----------|------|-------------|
-| `unsubscribe()` | `() => void` | Stop receiving messages. |
+| `unsubscribe()` | `() => void` | Stop receiving messages. If other subscriptions on the channel use the same callback, it is still called once per message until all of them have unsubscribed. |
 | `established` | `Promise<void>` | Resolves when the server confirms the subscription. Rejects on auth failure (e.g., invalid token). |
 | `connection` | `WebSocket \| undefined` | The underlying WebSocket. Present on client-side subscriptions. Multiple channels on the same endpoint share a single connection. |
 
 Always `await sub.established` before relying on the subscription — this ensures the WebSocket handshake and server-side authorization have completed.
+
+Deployed, the server confirms a subscription once `publish()` can find it, which can take a moment after the subscribe. If it can't tell within about 3 seconds (the subscription index lags, or the lookup fails), it confirms anyway and logs a warning; a message published right away may then not arrive.
 
 ## Channel names
 
@@ -170,13 +174,41 @@ A namespace name that is not in `namespaces` throws an error named `InvalidNames
 - **Subscribe before you publish.** Realtime has no message buffering (local dev and AWS alike): a subscriber only receives messages published *after* its subscription registers (await `sub.established`).
 - If a server-side publisher (e.g. an AsyncJob or Agent stream) may fire before the client subscribes, the client must subscribe first, then trigger the publisher, and backfill any earlier messages from a durable source (DB/history).
 - **Delivery is best-effort.** `publish()` sends to all connected subscribers in parallel. If delivery to an individual connection fails, the failure is logged and the rest continue. Stale connections are cleaned up automatically.
+- **Ordering is guaranteed only between publishes you await one after another.** On AWS each delivery is its own API Gateway `@connections` request, so publishes started together (for example with `Promise.all`) can reach a subscriber in a different order. Local development delivers them in call order, so the difference only shows after deploy. If a UI appends messages as they arrive, await each `publish()` before the next, or put a sequence number in the message and sort by it on the client.
+- **Clients cannot publish.** A client that sends a `publish` message gets an `error` frame back, locally and on AWS. Publish from the server with `Realtime.publish()`.
 - **`publish()` awaits delivery to all subscribers before returning.** For channels with tens of subscribers, this adds negligible latency. For larger audiences, publish from an `AsyncJob` so the API response isn't blocked.
 - **Above 10K subscribers** a single Lambda invocation hits API Gateway TPS limits (~10K default): shard the fan-out across several `AsyncJob` invocations. [USE-CASES.md](./USE-CASES.md) shows both patterns.
 - **Message size:** at most 128 KiB (131,072 bytes) per published message, including the wire envelope.
 
+## Persist, then publish as a hint
+
+Treat the database as the source of truth and a published message as a hint to refresh. `publish()` is not part of your write: it can't be rolled back with it, and a failed delivery to one connection is logged, not thrown, so your code never sees that failure.
+
+- **Write first, publish second.** Never announce a change that did not commit.
+- **Make messages idempotent.** Carry an id and a version (or timestamp) so a client can drop a duplicate or an older message.
+- **Re-sync on reconnect.** Re-read the authoritative state in `onReconnect` (see [Disconnects and reconnects](#disconnects-and-reconnects)), and on tab focus if the view must be current.
+- **Publish from an `AsyncJob` when a failed publish must be retried.** `publish()` throws only when the WebSocket callback URL or the connections table is unavailable (`RealtimeErrors.PublishFailed`). Submitting the publish as a job retries that case, and a job that keeps failing lands in the dead-letter queue. Delivery to a single dropped connection is still not retried, so clients still need the re-sync above.
+
+```typescript
+import { AsyncJob } from '@aws-cdk-blocks/bb-async-job';
+
+type CardAdded = { id: string; version: number };
+
+const announce = new AsyncJob<CardAdded>(scope, 'announce-card', {
+  // Delivery is at-least-once, so subscribers must tolerate a repeated message.
+  handler: async (card) => {
+    await rt.publish('board', 'main', card);
+  },
+});
+
+// In your API method, after the write has committed:
+await saveCard(card); // your own write to the database
+await announce.submit({ id: card.id, version: card.version });
+```
+
 ## Disconnects and reconnects
 
-API Gateway closes a WebSocket after 2 hours, or after 10 minutes idle, so a long-lived subscription is dropped and re-established over its lifetime. On an unexpected drop the client reconnects with exponential backoff and resubscribes every active channel with its stored token. A keep-alive ping about every 9 minutes avoids the idle timeout.
+API Gateway closes a WebSocket after 2 hours, or after 10 minutes idle, so a long-lived subscription is dropped and re-established over its lifetime. On an unexpected drop the client tries to reconnect within half a second, retries with exponential backoff if that fails, and resubscribes every active channel with its stored token. The waits are random, so clients that are cut off together do not reconnect together. A keep-alive ping about every 9 minutes avoids the idle timeout.
 
 Use the options form of `subscribe()` to observe the lifecycle:
 
@@ -197,7 +229,10 @@ const sub = channel.subscribe({
 });
 ```
 
-If the stored channel token has expired or the user's access was revoked, the server can reject the resubscribe and the client reports `onDisconnect('error')`. A reconnect can also fail before resubscription: without `refresh`, the client reuses its stored connect token, which expires after 2 hours. After five failed reconnect attempts, the client gives up and reports a final `onDisconnect('error')`.
+If the stored channel token has expired or the user's access was revoked, the server can reject the resubscribe and the client reports `onDisconnect('error')`. A reconnect can also fail before resubscription: without `refresh`, the client reuses its stored connect token, which expires after 2 hours. When six reconnect attempts, with waits of 31 to 48 seconds in total, have failed, the client gives up and reports a final `onDisconnect('error')`.
+
+This time counts only the waits between attempts. Each attempt adds the time it takes to fail, including up to 15 seconds for `refresh`. The client sets no time limit for a connection that stalls without failing, or for a server that never answers a subscribe: `established` then stays pending.
+
 Without a `refresh` callback, re-fetch the channel from your API and subscribe again if the user still has access.
 
 ### Outliving the token TTLs with `refresh`
@@ -217,7 +252,7 @@ const sub = channel.subscribe({
 ```
 
 - `refresh: () => Promise<RealtimeChannelDescriptor>` runs before the socket is reopened on each reconnect, once for each channel on the connection.
-- A `refresh` that rejects or takes longer than 15 seconds falls back to the stored token if another channel refreshed successfully. If none did, the client retries with backoff and fires `onDisconnect('error')` for each failed attempt (up to five). Only the deployed client fires a final `'error'` when it gives up.
+- A `refresh` that rejects or takes longer than 15 seconds falls back to the stored token if another channel refreshed successfully. If none did, the client retries with backoff and fires `onDisconnect('error')` for each failed attempt (up to six). Only the deployed client fires a final `'error'` when it gives up.
 - The server method behind `refresh` re-issues a channel token, so it must apply the same authorization as the method that issued the original channel.
 - `refresh` also renews a live subscription in place. The server re-checks open subscriptions on every keep-alive ping and ends one whose channel token has expired; a channel with `refresh` then calls it and subscribes again on the same socket, with no `onDisconnect` and no `onReconnect`.
 - A channel without `refresh`, or whose `refresh` fails, gets `onDisconnect('error')`.

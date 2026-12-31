@@ -36,7 +36,12 @@
 import { dirname, isAbsolute, resolve } from 'node:path';
 import type { BuildingBlockScope } from '@aws-cdk-blocks/core/cdk';
 import { DEFAULT_NODE_RUNTIME } from '@aws-cdk-blocks/core/cdk';
-import { claimBaseline, deployTimeLambdaCode, hasOrphanedBaselines } from '@aws-cdk-blocks/core/cdk/internal';
+import {
+	claimBaseline,
+	deployTimeLambdaCode,
+	hasOrphanedBaselines,
+	keepProviderLogGroupsOwned,
+} from '@aws-cdk-blocks/core/cdk/internal';
 import * as cdk from 'aws-cdk-lib';
 import * as cognito from 'aws-cdk-lib/aws-cognito';
 import * as iam from 'aws-cdk-lib/aws-iam';
@@ -45,10 +50,9 @@ import * as logs from 'aws-cdk-lib/aws-logs';
 import * as cr from 'aws-cdk-lib/custom-resources';
 import { type PoolImmutables, snapshotFromTemplate } from './immutability.js';
 import { baselinePath, checkBaseline, REBASELINE_ENV, rebaselineRequested } from './immutability-baseline.js';
-import { keepProviderLogGroupsOwned } from './owned-log-group.js';
 
 /** Stack-root construct ids of the shared layer-2 resources. */
-export const GUARD_IDS = {
+const GUARD_IDS = {
 	resource: 'BlocksAuthPoolGuard',
 	function: 'BlocksAuthPoolGuardFn',
 	functionLogs: 'BlocksAuthPoolGuardLogs',
@@ -69,7 +73,7 @@ const LAMBDA = {
 } as const;
 
 /** The four service-immutable properties as `cfnPool` will synthesize them. */
-export function snapshotOfPool(cfnPool: cognito.CfnUserPool): PoolImmutables {
+function snapshotOfPool(cfnPool: cognito.CfnUserPool): PoolImmutables {
 	const stack = cdk.Stack.of(cfnPool);
 	return snapshotFromTemplate({
 		usernameAttributes: stack.resolve(cfnPool.usernameAttributes),
@@ -80,10 +84,10 @@ export function snapshotOfPool(cfnPool: cognito.CfnUserPool): PoolImmutables {
 }
 
 /** Warning id: a block's first-ever baseline records that it owns no pool. */
-export const FIRST_BASELINE_WITHOUT_POOL = '@aws-cdk-blocks/bb-auth:FirstBaselineWithoutPool';
+const FIRST_BASELINE_WITHOUT_POOL = '@aws-cdk-blocks/bb-auth:FirstBaselineWithoutPool';
 
 /** The warning text for {@link FIRST_BASELINE_WITHOUT_POOL}. */
-export function firstBaselineWithoutPool(fullId: string): string {
+function firstBaselineWithoutPool(fullId: string): string {
 	return (
 		`Auth '${fullId}': this is the block's first baseline, and it records no user pool owned by the block ` +
 		'(no pool-backed sign-in method, or `userPool` wraps one). If this stack previously had a user pool for this ' +
@@ -255,7 +259,7 @@ function createGuardResource(
 		}),
 	});
 	// Its roles may not recreate the owned log groups after `destroy()`.
-	keepProviderLogGroupsOwned(fn, provider);
+	keepProviderLogGroupsOwned(provider, fn);
 	return new cdk.CustomResource(stack, GUARD_IDS.resource, {
 		serviceToken: provider.serviceToken,
 		resourceType: 'Custom::BlocksAuthPoolGuard',
