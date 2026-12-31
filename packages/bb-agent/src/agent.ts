@@ -112,6 +112,70 @@ function reportedUsage(agent: StrandsAgent): TokenUsage | undefined {
 	return { inputTokens: u.inputTokens, outputTokens: u.outputTokens, totalTokens: u.totalTokens };
 }
 
+/**
+ * `events`, cancelling `agent` first when the consumer stops early: a `for await` body that throws
+ * (a failed save or publish) or breaks.
+ *
+ * Leaving a `for await` calls the generator's `return()`, and Strands answers that by draining the
+ * turn so its cleanup hooks still run. Without a cancel, that drain goes on calling the model and
+ * running tools, none of which anybody records: a tool with side effects ran again after its turn
+ * had already failed. `cancel()` only acts while the agent is still invoking, so it must come before
+ * `return()`, which `yield*` would forward first. With it, the drain stops at Strands' next
+ * cancellation point; a tool call already running still finishes.
+ */
+async function* cancelOnEarlyExit<T, R>(agent: StrandsAgent, events: AsyncGenerator<T, R>): AsyncGenerator<T, R | undefined> {
+	let finished = false;
+	try {
+		while (true) {
+			const next = await events.next();
+			if (next.done) {
+				finished = true;
+				return next.value;
+			}
+			yield next.value;
+		}
+	} finally {
+		if (!finished) {
+			agent.cancel();
+			// The error that stopped the consumer is the one to report, not one from the drain.
+			await events.return(undefined as R).catch(() => {});
+		}
+	}
+}
+
+/**
+ * Largest `metadata` a `tool-result` row stores, in UTF-8 bytes. A row is one KVStore item, which
+ * DynamoDB (and the KVStore mock) caps at 400 KB, so a tool returning more used to fail the turn on
+ * the save, after the tool had run. This leaves room for the row's other attributes.
+ */
+const MAX_TOOL_RESULT_METADATA_BYTES = 256 * 1024;
+
+/**
+ * The `metadata` of a `tool-result` row. An output too large to store (see
+ * {@link MAX_TOOL_RESULT_METADATA_BYTES}) is kept as one text content block holding the start of
+ * its JSON and how large it was, so the row keeps the shape of a tool result. The model still gets
+ * the whole output; only the history row is cut.
+ */
+function toolResultMetadata(toolName: string, toolOutput: unknown): string {
+	const metadata = JSON.stringify({ toolName, toolOutput });
+	if (Buffer.byteLength(metadata, 'utf8') <= MAX_TOOL_RESULT_METADATA_BYTES) return metadata;
+	const serialized = JSON.stringify(toolOutput);
+	const totalBytes = Buffer.byteLength(serialized, 'utf8');
+	const cut = (kept: number): string => JSON.stringify({ toolName, toolOutput: [{ text: `${serialized.slice(0, kept)}… [truncated: the tool output was ${totalBytes} bytes]` }] });
+	// The largest prefix that fits: the size grows with the prefix, so search it.
+	let low = 0;
+	let high = serialized.length;
+	while (low < high) {
+		const mid = Math.ceil((low + high) / 2);
+		if (Buffer.byteLength(cut(mid), 'utf8') <= MAX_TOOL_RESULT_METADATA_BYTES) low = mid;
+		else high = mid - 1;
+	}
+	// Never end on the first half of a surrogate pair.
+	const code = serialized.charCodeAt(low - 1);
+	if (low > 0 && code >= 0xd800 && code <= 0xdbff) low--;
+	return cut(low);
+}
+
 /** `appState` keys holding the per-turn cap counters, so they survive `resume()`. */
 const MODEL_CALL_COUNT_KEY = '__bbAgentModelCallCount';
 const TOOL_CALL_COUNT_KEY = '__bbAgentToolCallCount';
@@ -681,7 +745,7 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 		// tool callbacks and the interrupt hook (see createStrandsAgent).
 		const invocationState = { [TOOL_CONTEXT_KEY]: context ?? {} };
 		try {
-			for await (const event of strandsAgent.stream(input, { invocationState })) {
+			for await (const event of cancelOnEarlyExit(strandsAgent, strandsAgent.stream(input, { invocationState }))) {
 				if (event instanceof ModelStreamUpdateEvent) {
 					if (event.event.type === 'modelContentBlockDeltaEvent' && event.event.delta.type === 'textDelta') {
 						fullText += event.event.delta.text;
@@ -716,7 +780,7 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 						await this.publishChunk(channelId, tag, { type: 'tool-result', toolName: event.toolUse.name });
 					}
 					if (conversationId && this.messages) {
-						await this.saveMessage({ conversationId, messageId: nextMessageId(), role: 'tool-result' as const, content: '', contentType: 'text' as const, userId, createdAt: Date.now(), ...tag, metadata: JSON.stringify({ toolName: event.toolUse.name, toolOutput: event.result?.content }) });
+						await this.saveMessage({ conversationId, messageId: nextMessageId(), role: 'tool-result' as const, content: '', contentType: 'text' as const, userId, createdAt: Date.now(), ...tag, metadata: toolResultMetadata(event.toolUse.name, event.result?.content) });
 					}
 				} else if (event instanceof AgentResultEvent) {
 					const u = event.result.metrics?.toJSON()?.accumulatedUsage;
