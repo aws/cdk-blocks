@@ -105,7 +105,8 @@ Per request:
    other door (the ALB door's API rules have priorities 1–99 and its redirect
    rules start at 100; API Gateway and CloudFront give the API its own routes
    and behaviors), so a catch-all redirect never takes the API.
-3. **Redirects**, first match.
+3. **Redirects**, first match, with the query string of the request unless the
+   rule drops it (`dropQuery`, or a destination on another site).
 4. **assetPrefix** mapped into the basePath form, then a path outside the
    basePath → 308 into it (query kept), as the CloudFront router does.
 5. **The route table**, first match (`/about/` also matches `/about`);

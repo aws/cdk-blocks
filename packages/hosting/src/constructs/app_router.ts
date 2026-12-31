@@ -13,7 +13,8 @@
  *    routes) → forwarded to the backend by the ALB door's API forwarder
  *    (`alb_api_proxy.ts`, run unchanged inside its own scope), before the
  *    redirects, as on every other door (a catch-all redirect never takes the API);
- * 2. the app's redirects (first match, wildcard tail spliced — `proxy_rules.ts`);
+ * 2. the app's redirects (first match, wildcard tail spliced, query kept unless the
+ *    rule drops it — `proxy_rules.ts`);
  * 3. the basePath (308 to it, as the CloudFront router does) and the Next.js
  *    `assetPrefix` (mapped into the basePath form);
  * 4. the route table (`plan/route-table.ts`, most-specific first, `/about/`
@@ -578,12 +579,13 @@ function routerRedirect(statusCode, location) {
 
 async function routerRoute(req, context) {
   let uri = req.path;
+  const qs = req.rawQuery ? '?' + req.rawQuery : '';
   // 1. The same-origin API, before the redirects, as on every other door (the
   // ALB's API rules come before its redirect rules; API Gateway and CloudFront
   // give the API its own routes), so a catch-all redirect never takes it.
   if (ROUTER_API_PATHS.length > 0 && routerMatches(uri, ROUTER_API_PATHS)) return routerSecure(await routerForwardApi(req));
-  // 2. The app's redirects.
-  const redirect = blocksRedirect(uri);
+  // 2. The app's redirects, with the query string of the request.
+  const redirect = blocksRedirect(uri, qs);
   if (redirect) return routerRedirect(redirect.statusCode, redirect.location);
   // 3. The assetPrefix (into the basePath form), then the basePath.
   if (ROUTER_ASSET_PREFIX && (uri === ROUTER_ASSET_PREFIX || uri.indexOf(ROUTER_ASSET_PREFIX + '/') === 0)) {
@@ -591,7 +593,7 @@ async function routerRoute(req, context) {
     if (ROUTER_BASE_PATH && uri !== ROUTER_BASE_PATH && uri.indexOf(ROUTER_BASE_PATH + '/') !== 0) uri = uri === '/' ? ROUTER_BASE_PATH + '/' : ROUTER_BASE_PATH + uri;
   }
   if (ROUTER_BASE_PATH && uri !== ROUTER_BASE_PATH && uri.indexOf(ROUTER_BASE_PATH + '/') !== 0) {
-    return routerRedirect(308, (uri === '/' ? ROUTER_BASE_PATH + '/' : ROUTER_BASE_PATH + uri) + (req.rawQuery ? '?' + req.rawQuery : ''));
+    return routerRedirect(308, (uri === '/' ? ROUTER_BASE_PATH + '/' : ROUTER_BASE_PATH + uri) + qs);
   }
   // 4. The route table.
   const kind = routerKind(uri);
@@ -601,10 +603,11 @@ async function routerRoute(req, context) {
     const image = blocksImageSource(uri, routerParseQuery(req.rawQuery));
     if (image && image.redirect) return routerRedirect(302, image.redirect);
     if (image && image.status) return routerFromServe(secure(await errorResponse(image.status)));
-    if (image) return routerFromServe(await blocksServe(image.uri, routerFlatHeaders(req)));
+    // An image endpoint's query names the source; it is not the source's own query.
+    if (image) return routerFromServe(await blocksServe(image.uri, routerFlatHeaders(req), ''));
   }
   if (kind === 'server' && ROUTER_SERVER) return routerFinish(await routerServer(req, context), uri);
-  return routerFromServe(await blocksServe(uri, routerFlatHeaders(req)));
+  return routerFromServe(await blocksServe(uri, routerFlatHeaders(req), qs));
 }
 
 exports.handler = async (event, context) => {

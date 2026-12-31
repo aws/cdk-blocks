@@ -329,6 +329,36 @@ describe('app router — dispatch', () => {
 		assert.equal(calls.s3.length, 0);
 	});
 
+	it("keeps the request's query on a redirect, for every event shape, unless the rule drops it", async () => {
+		const { handler } = load({
+			...spa,
+			redirects: [
+				{ source: '/old/*', destination: '/new/*', statusCode: 308 },
+				{ source: '/own', destination: '/new?lang=en#part', statusCode: 308 },
+				{ source: '/callback', destination: 'https://example.org/in', statusCode: 302, dropQuery: true },
+			],
+		});
+		const query = 'next=%2Fa%3Fb%3D1&tag=a&tag=b';
+		assert.deepEqual((await handler(albEvent('/old/a', { query }))).multiValueHeaders?.location, [`/new/a?${query}`]);
+		// Payload 1.0 has the query percent-decoded, so it is encoded again.
+		assert.equal((await handler(v1Event('/old/a', { query: 'q=%2Fa%3Fb' }))).headers?.location, '/new/a?q=%2Fa%3Fb');
+		assert.equal((await handler(v2Event('/old/a', { query }))).headers?.location, `/new/a?${query}`);
+		assert.equal((await handler(furlEvent('/old/a', { query }))).headers?.location, `/new/a?${query}`);
+		// The request's value wins over the destination's, and the query goes before a hash.
+		assert.equal((await handler(v2Event('/own', { query: 'lang=fr&a=1' }))).headers?.location, '/new?lang=fr&a=1#part');
+		assert.equal((await handler(v2Event('/callback', { query: 'code=abc' }))).headers?.location, 'https://example.org/in');
+	});
+
+	it("an app redirect of a local image source doesn't get the image endpoint's own query", async () => {
+		const { handler } = load({
+			...spa,
+			redirects: [{ source: '/img/old.png', destination: '/img/cat.png', statusCode: 301 }],
+		});
+		const res = await handler(v2Event('/_next/image', { query: 'url=%2Fimg%2Fold.png&w=64' }));
+		assert.equal(res.statusCode, 301);
+		assert.equal(res.headers?.location, '/img/cat.png');
+	});
+
 	it('forwards API paths before the redirects, as every other door does (a catch-all redirect leaves the API alone)', async () => {
 		const { handler, calls } = load({
 			...spa,
