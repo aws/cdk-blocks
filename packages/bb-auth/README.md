@@ -357,9 +357,11 @@ The two limits work together: the session ends at the earlier of `ttlSeconds` wi
 
 #### Providers that issue no refresh token
 
-A `store: 'builtin'` block refreshes a directly federated session with the provider's refresh token. Some providers issue none to a web client, Google among them unless the authorize request asks for `access_type=offline` (this block does not). By default such a session ends when the provider's access token (else its ID token) expires, typically an hour after sign-in, although its cookie lasts `ttlSeconds`.
+A `store: 'builtin'` block refreshes a directly federated session with the provider's refresh token. Some providers issue none to a web client, Google among them unless the authorize request asks for `access_type=offline` (this block does not). By default such a session ends when the provider's token expires, typically an hour after sign-in, although its cookie lasts `ttlSeconds`. If the access token is a JWT, its expiry counts. If it is opaque, the session ends at the earlier of its `expires_in` and the ID token's expiry: with a 10-hour ID token and a 24-hour opaque access token, after 10 hours.
 
-Set `keepSessionWithoutRefreshToken: true` on the provider to keep it for `ttlSeconds` from sign-in instead:
+If the provider issues a refresh token for the `offline_access` scope, request it with `scopes: ['openid', 'email', 'profile', 'offline_access']`: the session then refreshes as usual, and the provider is asked about the user on each refresh.
+
+Otherwise, set `keepSessionWithoutRefreshToken: true` on the provider to keep the session for `ttlSeconds` from sign-in instead:
 
 ```ts
 // cdk-blocks/index.ts

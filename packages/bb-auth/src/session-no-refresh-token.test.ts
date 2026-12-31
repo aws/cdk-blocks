@@ -142,6 +142,18 @@ describe('a direct OIDC session without a refresh token', () => {
 		assert.strictEqual(refreshGrants(), 0, 'nothing to refresh with');
 	});
 
+	test('by default, with an opaque access token that outlives the ID token, it ends when the ID token expires', async (t) => {
+		// The fake IdP's access token is opaque and lasts an hour.
+		idp.overrides = { omitRefreshToken: true, idTokenExpiresIn: 30 * 60 };
+		const auth = makeAuth();
+		const { b } = await signIn(auth);
+		const advance = clock(t);
+		advance(20 * 60_000);
+		assert.ok(await auth.getCurrentUser(b.context(server.origin)), 'within the ID token lifetime');
+		advance(25 * 60_000);
+		assert.strictEqual(await auth.getCurrentUser(b.context(server.origin)), null, 'not after it');
+	});
+
 	test('with keepSessionWithoutRefreshToken it lasts session.ttlSeconds from sign-in, never refreshed', async (t) => {
 		idp.overrides = { omitRefreshToken: true };
 		const auth = makeAuth({ keep: true });

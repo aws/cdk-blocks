@@ -1241,8 +1241,9 @@ export interface DirectOidcProvider extends OidcProviderBase {
 	/**
 	 * Keep a session from this provider for `session.ttlSeconds` when the
 	 * sign-in got no refresh token. Off by default: such a session ends when
-	 * the provider's access token (else its ID token) expires, typically an
-	 * hour after sign-in, because there is nothing to refresh it with.
+	 * the provider's token expires, typically an hour after sign-in, because
+	 * there is nothing to refresh it with. With an opaque access token (not a
+	 * JWT), that is the earlier of its `expires_in` and the ID token's `exp`.
 	 *
 	 * On, a sign-in that got no refresh token gets a session that lasts
 	 * `session.ttlSeconds` from sign-in, like its cookie and its row in the
