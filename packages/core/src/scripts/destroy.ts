@@ -6,13 +6,12 @@ import { trackCommand } from '../telemetry/trackCommand.js';
 import { getCdkTelemetryEnv } from './cdk-telemetry-env.js';
 import { type DeploymentTargetOptions, deploymentClientCredentials, resolveDeploymentTarget } from './deployment-target.js';
 import { assertAwsCredentials } from './preflight-credentials.js';
-import { createCdkOutput } from './cdk-output.js';
+import { createCdkOutput, synthWarnings } from './cdk-output.js';
 import { migrateLegacyDeployedConfig } from './deployed-config.js';
 import { migrateLegacySandboxDir } from './migrate-sandbox-dir.js';
 import { BLOCKS_SANDBOX_DIR } from '../common/constants.js';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { stripVTControlCharacters } from 'node:util';
 import { ignoreClosedOutput, log } from './log.js';
 import { runCapture } from './run-command.js';
 import { REUSE_FRONTEND_BUILD_CONTEXT } from '../common/frontend-build.js';
@@ -250,12 +249,6 @@ export function selectProductionStacks(
   return { stacks, upstream: nodes.filter((node) => upstreamIds.has(node.id)) };
 }
 
-/** Print what the CDK CLI wrote to stderr when it holds a warning annotation. */
-function printWarnings(stderr: string): void {
-  // `WARNING <message>` in current CLI versions, `[Warning at /Stack/Path] <message>` in older ones.
-  if (/^(?:WARNING\s|\[Warning at \/)/m.test(stripVTControlCharacters(stderr))) log.warn(stderr.trimEnd());
-}
-
 /**
  * How to delete the production stack when CDK Blocks refused its name in the
  * synth (see `checkStackNameAllowsResourceGroups`), or '' when it did not. It
@@ -267,7 +260,7 @@ function reservedNameHint(stderr: string, options: DestroyOptions): string {
   const stackName = options.stackName ?? refused[0];
   if (!stackName || !refused.includes(stackName)) return '';
   return (
-    `\nIf ${stackName} is already deployed, renaming it in the app does not help: the destroy then looks for the new name. ` +
+    `If ${stackName} is already deployed, renaming it in the app does not help: the destroy then looks for the new name. ` +
     `Delete it in the CloudFormation console, in the account and Region of your production deploy.`
   );
 }
@@ -296,14 +289,14 @@ function synthesizeProductionStacks(options: DestroyOptions, cdkEnv: NodeJS.Proc
       ],
       { cwd: options.projectRoot, env: cdkEnv },
     );
-    printWarnings(stderr);
+    const warnings = synthWarnings(stderr);
+    if (warnings) log.warn(warnings);
   } catch (e) {
     const stderr = e instanceof Error && 'stderr' in e ? String(e.stderr ?? '') : '';
     const detail = stderr || (e instanceof Error ? e.message : String(e));
     throw new Error(
       `Could not synthesize the CDK app with 'cdk synth' to find its stacks, so nothing was deleted: ${detail.trimEnd()}\n` +
-        `Fix the error, then run \`${options.invocation ?? 'npm run destroy'}\` again.` +
-        reservedNameHint(stderr, options),
+        (reservedNameHint(stderr, options) || `Fix the error, then run \`${options.invocation ?? 'npm run destroy'}\` again.`),
     );
   } finally {
     synthLock.release();

@@ -533,9 +533,15 @@ describe('the production destroy', { skip }, () => {
     assert.ok(colored.output.includes(warning), colored.output);
     const quiet = await runDestroy('live-prod', undefined, { ZZ_SYNTH_STDERR: warning, BLOCKS_LOG_LEVEL: 'quiet' });
     assert.doesNotMatch(quiet.output, /WARNING/);
-    // Other output of the synth is not the destroy's.
+    // Other output of the synth is not the destroy's, with or without a warning.
     const bundled = await runDestroy('live-prod', undefined, { ZZ_SYNTH_STDERR: 'Bundling asset live-prod/Fn...' });
     assert.doesNotMatch(bundled.output, /Bundling/);
+    const older = '[Warning at /live-prod/Other] the app is old';
+    const mixed = await runDestroy('live-prod', undefined, {
+      ZZ_SYNTH_STDERR: `Bundling asset live-prod/Fn...\ncdk-blocks/index.cdk.ts:3:1\n${warning}\nfrom the app\n${older}\nNOTICES`,
+    });
+    assert.ok(mixed.output.includes(`cdk-blocks/index.cdk.ts:3:1\n${warning}\n${older}\n`), mixed.output);
+    assert.doesNotMatch(mixed.output, /Bundling|from the app|NOTICES/);
   });
 
   it('stops, deletes nothing and says what to do when the synth fails', async () => {
@@ -549,7 +555,7 @@ describe('the production destroy', { skip }, () => {
     assert.doesNotMatch(run.output, /CloudFormation console/);
     assert.deepStrictEqual(assemblyDirs(), []);
 
-    // A refused stack name: the message says where to delete the stack.
+    // A refused stack name: the message says where to delete the stack, not to fix the name and retry.
     const refused = "ERROR Stack name 'aws-shop-prod' starts with 'aws'. (Construct Annotations)\n   Shop\nSynthesis finished with errors";
     const env = { ZZ_SYNTH_STDERR: refused, ZZ_SYNTH_EXIT: '1' };
     const app = { Shop: stackArtifact('us-east-1', [], 'aws-shop-prod'), 'live-prod': stackArtifact('us-east-1') };
@@ -557,12 +563,14 @@ describe('the production destroy', { skip }, () => {
     assert.strictEqual(reserved.failed, true, reserved.output);
     assert.strictEqual(reserved.cdkRan, false);
     assert.match(reserved.output, /If aws-shop-prod is already deployed.*CloudFormation console, in the account and Region of your production deploy\./);
+    assert.doesNotMatch(reserved.output, /Fix the error/);
     // That command would run without .env.production and BLOCKS_STAGE.
     assert.doesNotMatch(reserved.output, /cdk destroy/);
     // Refused on another stack than the one to delete: never suggest deleting that one.
     const other = await runDestroy('live-prod', app, env);
     assert.strictEqual(other.failed, true, other.output);
     assert.doesNotMatch(other.output, /CloudFormation console/);
+    assert.match(other.output, /Fix the error, then run `npm run destroy` again\./);
     assert.deepStrictEqual(assemblyDirs(), []);
   });
 

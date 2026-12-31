@@ -229,6 +229,15 @@ function createSynthWarningCollector(
   };
 }
 
+/** The synth warnings in the captured `output` of a CDK command, without color codes; '' when there are none. */
+export function synthWarnings(output: string): string {
+  const blocks: string[] = [];
+  const collector = createSynthWarningCollector((text) => blocks.push(text), new Set());
+  for (const line of withoutAnsi(output).split('\n')) collector.line(line, 'stderr');
+  collector.flush();
+  return blocks.join('\n');
+}
+
 /** A pre-CloudFormation synth/bundling marker. */
 const SYNTH_LINE = /✨\s+Synthesis time:|\b(synthesi|bundling|building assets?)/i;
 
