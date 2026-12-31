@@ -67,6 +67,7 @@ export const TEST_SUPPORT_METHODS = [
   'authCAdminEnableUser',
   'authCAdminDeleteUser',
   'authCAdminRevokeSessions',
+  'authCMfaAdminDeleteSoftwareToken',
   'settingGetSecret',
   'settingPutSecret',
   'secretGetApiKey',
