@@ -131,6 +131,13 @@ const UNTRUSTED_NONCE_KEY = '__bbAgentUntrustedNonce';
 const MAX_TRACKED_RESUMES = 1000;
 
 /**
+ * Longest channel path Realtime accepts, in UTF-8 bytes: the DynamoDB sort key limit. Same value
+ * as `MAX_CHANNEL_BYTES` in bb-realtime's `src/utils.ts` (`validateChannelPath`), which isn't
+ * exported; keep the two in step.
+ */
+const MAX_REALTIME_CHANNEL_BYTES = 1024;
+
+/**
  * How often complete() reads a dispatch's recorded outcome: after 250 ms, then doubling up to
  * every 5 s. A live terminal chunk normally settles the wait first; the reads cover a chunk the
  * subscription missed.
@@ -1034,6 +1041,8 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 	 * @throws PersistenceRequired when persistence is enabled and `options.userId` is missing.
 	 * @throws InvalidUsage when `options.userId` can't be encoded into a channel key (an unpaired surrogate),
 	 *   or when the channelId and userId don't form a valid Realtime channel name (e.g. `a//b`, or a userId of `..`).
+	 * @throws InvalidUsage when the channel's Realtime path (the Realtime id, `/chunks/`, `u/<userId>/` when scoped, and the
+	 *   channelId) is over Realtime's 1,024 UTF-8 bytes, before anything is saved or the turn is dispatched.
 	 * @throws InvalidUsage when the agent is `inferenceOnly` with `sessionScope: 'user'` (the default) and
 	 *   `options.userId` is missing.
 	 * @throws InvalidModelConfig when the agent declares a `toolContextSchema` and `options.context` doesn't match it.
@@ -1196,6 +1205,8 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 	 * @throws PersistenceRequired when persistence is enabled and `options.userId` is missing.
 	 * @throws InvalidUsage when `options.userId` can't be encoded into a channel key (an unpaired surrogate),
 	 *   or when the channelId and userId don't form a valid Realtime channel name (e.g. `a//b`, or a userId of `..`).
+	 * @throws InvalidUsage when the channel's Realtime path (the Realtime id, `/chunks/`, `u/<userId>/` when scoped, and the
+	 *   channelId) is over Realtime's 1,024 UTF-8 bytes, before anything is saved or the turn is dispatched.
 	 * @throws InvalidUsage when the agent is `inferenceOnly` with `sessionScope: 'user'` (the default) and
 	 *   `options.userId` is missing.
 	 * @throws InvalidUsage when the agent is `inferenceOnly` with `sessionScope: 'shared'`: its sessions have no
@@ -1281,6 +1292,10 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 	 * no leading or trailing `/`). Realtime rejects any other name on publish and getChannel(),
 	 * so a channelId like `a//b` or a userId of `..` throws InvalidUsage here, before dispatch,
 	 * instead of a turn whose every chunk publish fails.
+	 *
+	 * For the same reason the channel's full Realtime path (`<realtime id>/chunks/` followed by the
+	 * result) must fit Realtime's {@link MAX_REALTIME_CHANNEL_BYTES}: a longer channelId throws
+	 * InvalidUsage here instead of running the model and then failing its first publish.
 	 */
 	private chunksChannel(channelId: string, userId: string): string {
 		let channel = channelId;
@@ -1295,6 +1310,13 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 		}
 		if (channel.split('/').some(segment => segment === '' || segment === '.' || segment === '..')) {
 			throw blocksAgentError(AgentErrors.InvalidUsage, 'channelId and userId must form a valid Realtime channel name: no empty, "." or ".." segment, and no leading or trailing "/".');
+		}
+		// Realtime publishes on `${namespace prefix}/${channel}`, where the prefix is
+		// `${realtime.fullId}/${namespace}` (`ns.prefix` in bb-realtime's index.ts and index.aws.ts).
+		const pathBytes = Buffer.byteLength(`${this.rt.fullId}/chunks/${channel}`, 'utf8');
+		if (pathBytes > MAX_REALTIME_CHANNEL_BYTES) {
+			const overBy = pathBytes - MAX_REALTIME_CHANNEL_BYTES;
+			throw blocksAgentError(AgentErrors.InvalidUsage, `channelId and userId form a Realtime channel path of ${pathBytes} bytes, over Realtime's limit of ${MAX_REALTIME_CHANNEL_BYTES}: shorten the channelId (or userId) by at least ${overBy} bytes.`);
 		}
 		return channel;
 	}
