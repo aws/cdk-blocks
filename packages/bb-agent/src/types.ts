@@ -558,6 +558,14 @@ export interface AgentStreamResult {
 
 export interface AgentStreamChunk {
 	type: 'text-delta' | 'tool-call' | 'tool-result' | 'done' | 'error' | 'interrupt';
+	/**
+	 * On a `text-delta` chunk, the next piece of the response: append the deltas in order. Text that
+	 * would make one chunk larger than Realtime's 128 KiB message limit arrives as several deltas.
+	 *
+	 * On a `done` chunk, the full response, unless it would make the chunk larger than that limit:
+	 * a live `done` then leaves `text` out, since the deltas before it carried the response.
+	 * `complete()` resolves with `text` either way (it reads the turn's recorded outcome).
+	 */
 	text?: string;
 	toolName?: string;
 	input?: JSONValue;

@@ -19,6 +19,7 @@ import type { AgentStreamChunk, DefaultToolContext, ModelConfig } from './types.
 import { agentErrorFromChunk, classifyModelAccessError, persistedTurnError, rowContinuesTurn, walkCauseChain } from './errors.js';
 import { SIMULATE_MODEL_ACCESS_DENIED } from './providers/throwing.js';
 import { CannedProvider } from './providers/canned.js';
+import { splitTextForPublish } from './publish-size.js';
 import { AgentBase, type AgentTurnPayload } from './agent.js';
 import { checkModelHealth } from './model-factory.js';
 import { _setMantleResolverForTest } from './mantle.js';
@@ -172,6 +173,41 @@ describe('classifyModelAccessError', () => {
 		a.cause = b;
 		assert.strictEqual(classifyModelAccessError(a), undefined);
 		assert.deepStrictEqual(walkCauseChain(a), [a, b]);
+	});
+});
+
+describe('splitTextForPublish', () => {
+	const jsonBytes = (text: string) => Buffer.byteLength(JSON.stringify(text), 'utf8') - 2;
+	const cases: Array<[string, string, number]> = [
+		['ASCII', 'abcdefghij'.repeat(1000), 1000],
+		['escapes', '"\\\n\t\u0001'.repeat(500), 100],
+		['multi-byte', '\u00e9\u4e2d'.repeat(800), 50],
+		['surrogate pairs', '\u{1F600}a'.repeat(900), 13],
+		['lone surrogates', '\ud800x\udc00'.repeat(300), 12],
+		['empty', '', 12],
+		['fits whole', 'short', 1000],
+	];
+	for (const [label, text, budget] of cases) {
+		test(`${label}: pieces fit the budget and join back to the text`, () => {
+			const pieces = splitTextForPublish(text, budget);
+			assert.strictEqual(pieces.join(''), text);
+			for (const piece of pieces) {
+				assert.ok(piece.length > 0, 'no empty piece');
+				assert.ok(jsonBytes(piece) <= budget, `${jsonBytes(piece)} > ${budget}`);
+			}
+		});
+	}
+
+	test('never splits a surrogate pair', () => {
+		const text = 'a\u{1F600}'.repeat(1000);
+		for (const piece of splitTextForPublish(text, 13)) {
+			assert.ok(!/[\ud800-\udbff]$/.test(piece), 'a piece ends with a high surrogate');
+			assert.ok(!/^[\udc00-\udfff]/.test(piece), 'a piece starts with a low surrogate');
+		}
+	});
+
+	test('rejects a budget too small to make progress', () => {
+		assert.throws(() => splitTextForPublish('abc', 11), RangeError);
 	});
 });
 
@@ -2319,6 +2355,67 @@ describe('CannedProvider', () => {
 		const textChunks = chunks.filter(c => c.type === 'text-delta');
 		assert.ok(textChunks.length === 1, 'block mode should produce a single text-delta chunk with full content');
 		assert.ok(textChunks[0].text.length > 0, 'block chunk should have content');
+	});
+
+	// Realtime refuses a message over 128 KiB. An answer longer than that used to fail the turn after
+	// the model finished: in 'block' mode the one text-delta failed, and in 'token' mode the deltas went
+	// out, the answer was saved, and then the done chunk (which repeats the text) failed, leaving an
+	// error row after the saved answer.
+	for (const streamingMode of ['block', 'token'] as const) {
+		test(`${streamingMode} mode: an answer over 128 KiB reaches complete(), the subscriber and the history`, { timeout: 20_000 }, async () => {
+			// Quotes, backslashes, newlines and multi-byte characters take more bytes in the JSON message
+			// than they have code units; the emoji is a surrogate pair.
+			const big = 'y\u00e9"\u{1F600}\n\\'.repeat(30_000);
+			const model = { provider: 'canned' as const, cannedResponses: { 'large report': big } };
+			const agent = new Agent(new Scope(`test-large-answer-${streamingMode}`), 'la', { systemPrompt: 'test', model: { deployed: model, local: model }, streamingMode });
+			const userId = 'test-user';
+			const conversationId = await agent.createConversationId(userId);
+			const live: AgentStreamChunk[] = [];
+			const sub = (await agent.getChannel(conversationId, { userId })).subscribe((chunk) => { live.push(chunk); });
+			await sub.established;
+			const result = await agent.stream('write the large report', { conversationId, userId });
+			const done = await result.complete();
+			// The live done goes out after its recorded outcome, which complete() may read first.
+			for (let i = 0; i < 50 && !live.some((c) => c.type === 'done'); i++) await new Promise((r) => setTimeout(r, 20));
+			sub.unsubscribe();
+			assert.strictEqual(done.type, 'done');
+			assert.strictEqual(done.text, big, 'complete() resolves with the whole answer');
+			const deltas = live.filter((c) => c.type === 'text-delta');
+			assert.ok(deltas.length > 1, 'the answer is cut into several deltas');
+			assert.strictEqual(deltas.map((c) => c.text).join(''), big, 'the deltas, appended in order, are the answer');
+			const liveDone = live.find((c) => c.type === 'done');
+			assert.ok(liveDone, 'the subscriber gets the done chunk');
+			assert.strictEqual(liveDone.text, undefined, 'a done chunk too large with its text goes without it');
+			assert.ok(!live.some((c) => c.type === 'error'), 'no error chunk');
+			const history = await agent.getConversation(conversationId, { userId });
+			assert.deepStrictEqual(history.map((m) => m.role), ['user', 'assistant']);
+			assert.strictEqual(history[1].content, big);
+			assert.strictEqual(history[1].metadata.error, undefined);
+		});
+	}
+
+	test('complete() resolves with the recorded text when the live done chunk left it out', { timeout: 10_000 }, async () => {
+		// A short answer: only the live done chunk is rewritten, as if its text had been too large.
+		const agent = new Agent(new Scope('test-large-answer-textless-done'), 'ltd', { systemPrompt: 'test', inferenceOnly: true, model: { deployed: { provider: 'canned' }, local: { provider: 'canned' } } });
+		// Test plumbing: drop `text` from the live done chunk only (the outcome is recorded first, with
+		// it), and hide the record until that chunk went out, so the live chunk is what settles complete().
+		const internals = agent as unknown as {
+			rt: { publish(ns: string, channel: string, data: AgentStreamChunk): Promise<void> };
+			turnOutcomes: { read(dispatchId: string): Promise<AgentStreamChunk | null> };
+		};
+		let livePublished = false;
+		const { rt, turnOutcomes } = internals;
+		const publish = rt.publish.bind(rt);
+		rt.publish = async (ns, channel, data) => {
+			if (data.type !== 'done') return publish(ns, channel, data);
+			livePublished = true;
+			await publish(ns, channel, { ...data, text: undefined });
+		};
+		const read = turnOutcomes.read.bind(turnOutcomes);
+		turnOutcomes.read = async (dispatchId) => (livePublished ? read(dispatchId) : null);
+		const result = await agent.stream('hello', { userId: 'test-user' });
+		const done = await result.complete();
+		assert.match(done.text ?? '', /canned/, 'complete() reads the text from the recorded outcome');
 	});
 
 	test("block mode flushes partial buffer on stream error", { timeout: 5_000 }, async (t) => {

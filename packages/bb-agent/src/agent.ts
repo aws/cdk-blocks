@@ -19,6 +19,7 @@ import { AgentErrors, agentErrorFromChunk, blocksAgentError, brandedModelUnavail
 import { createUntrustedNonce, untrustedDataInstructions, wrapUntrustedToolError, wrapUntrustedToolOutput } from './untrusted.js';
 import type { TurnTag } from './turn-identity.js';
 import { TurnOutcomes } from './turn-outcomes.js';
+import { mayExceedPublishBudget, PUBLISH_BUDGET_BYTES, publishedMessageBytes, splitTextForPublish } from './publish-size.js';
 import { validateSharedSessionId } from './validation.js';
 import { BB_NAME, BB_VERSION } from './version.js';
 import { monotonicFactory, ulid } from 'ulid';
@@ -532,9 +533,37 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 	 * Publish one chunk of a turn. Every chunk goes through here, so each one carries the turn's tag:
 	 * turns of a conversation share a channel, and a late chunk of an earlier turn must not pass for
 	 * the current one's.
+	 *
+	 * A chunk whose text would make it larger than Realtime publishes (128 KiB) is cut down: a
+	 * `text-delta` goes out as several consecutive deltas, and a `done` goes out without `text`
+	 * (its recorded outcome keeps it, and the deltas before it carried it).
 	 */
 	private async publishChunk(channel: string, tag: TurnTag, chunk: AgentStreamChunk): Promise<void> {
-		await this.rt.publish('chunks', channel, { ...chunk, ...tag });
+		const data = { ...chunk, ...tag };
+		if (!mayExceedPublishBudget(chunk.text)) {
+			await this.rt.publish('chunks', channel, data);
+			return;
+		}
+		// Realtime refuses a message over 128 KiB, and a text chunk carries whatever the model wrote:
+		// a whole content block in 'block' mode, the whole answer on `done`. The path is Realtime's
+		// `${realtime.fullId}/${namespace}/${channel}` (`ns.prefix` in bb-realtime's index.ts and index.aws.ts).
+		const fullChannel = `${this.rt.fullId}/chunks/${channel}`;
+		if (publishedMessageBytes(fullChannel, data) <= PUBLISH_BUDGET_BYTES) {
+			await this.rt.publish('chunks', channel, data);
+		} else if (chunk.type === 'text-delta') {
+			// Clients append the deltas in order, so consecutive smaller deltas show the same text.
+			const budget = PUBLISH_BUDGET_BYTES - publishedMessageBytes(fullChannel, { ...data, text: '' });
+			for (const text of splitTextForPublish(chunk.text ?? '', budget)) {
+				await this.rt.publish('chunks', channel, { ...data, text });
+			}
+		} else if (chunk.type === 'done') {
+			// The text was streamed as deltas, and complete() reads it from the recorded outcome
+			// (see publishTerminal and waitForOutcome), so the live chunk goes without it.
+			const { text: _text, ...withoutText } = data;
+			await this.rt.publish('chunks', channel, withoutText);
+		} else {
+			await this.rt.publish('chunks', channel, data);
+		}
 	}
 
 	/**
@@ -1135,7 +1164,15 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 				settled = true;
 				unsubscribe();
 				clearTimeout(timer);
-				if (chunk.type === 'done') resolve(chunk);
+				// A live `done` without `text` left it out to fit Realtime (see publishChunk): the
+				// recorded outcome has it. Without a record, resolve with what arrived.
+				const textlessDone = chunk.type === 'done' && chunk.text === undefined ? chunk.dispatchId : undefined;
+				if (textlessDone) {
+					this.turnOutcomes.read(textlessDone).then(
+						(recorded) => resolve(recorded?.type === 'done' ? recorded : chunk),
+						() => resolve(chunk),
+					);
+				} else if (chunk.type === 'done') resolve(chunk);
 				// StreamFailed unless the server classified the failure (e.g. ModelUnavailable).
 				else if (chunk.type === 'error') reject(agentErrorFromChunk(chunk));
 				else reject(new InterruptError('Agent requires approval to continue', chunk.interrupts ?? []));

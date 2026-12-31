@@ -120,7 +120,6 @@ export interface AgentStreamChunk {
         reason?: any;
     }>;
     resumedInterruptIds?: string[];
-    // (undocumented)
     text?: string;
     // (undocumented)
     toolName?: string;
