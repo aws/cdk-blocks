@@ -123,7 +123,7 @@ import { AgentErrors, isBlocksError } from 'aws-cdk-blocks';
 | `AgentErrors.InvalidModelConfig` | `InvalidModelConfigException` | The model, agent or tool configuration is invalid. See the cases under this table. |
 | `AgentErrors.ModelUnavailable` | `ModelUnavailableException` | All model candidates failed health checks, or Bedrock refused to invoke the model for an account-level reason (see [Bedrock model access](./MODELS.md#bedrock-model-access)). The message says what to do; check logs for details. |
 | `AgentErrors.StreamFailed` | `StreamFailedException` | Agent encountered an error during execution. The `error` chunk, the persisted `metadata.error`, and this error's message carry a branded Building Block error's message, or `Internal error` for any other failure (e.g. a Bedrock or AWS SDK error); the original error is logged server-side. Also thrown by `stream()` and `resume()` on AWS when the runtime doesn't acknowledge the turn. See [Turns without an acknowledgement](#turns-without-an-acknowledgement). |
-| `AgentErrors.InterruptRequired` | `InterruptRequiredException` | Agent paused for approval: `complete()` rejects with an `InterruptError`, whose `interrupts` property lists the pending interrupts. Also thrown by `resume()` with an empty `responses` array or without `options.conversationId`. |
+| `AgentErrors.InterruptRequired` | `InterruptRequiredException` | Agent paused for approval: `complete()` rejects with an `InterruptError`, whose `interrupts` property lists the pending interrupts. Also thrown by `resume()` with an empty `responses` array or without `options.conversationId`. A turn that doesn't fit the paused session is refused with this name in its message (`complete()` rejects with `StreamFailed`): a `resume()` that answers an interrupt the conversation isn't waiting for, a `resume()` while another one of the conversation is still running, and a new message while the conversation waits for an answer. See [Tool Approval](#tool-approval-human-in-the-loop). |
 | `AgentErrors.BrowserNotSupported` | `BrowserNotSupportedException` | Agent instantiated in the browser (server-side only). |
 | `AgentErrors.ConversationNotFound` | `ConversationNotFoundException` | `stream()`/`resume()` with a `conversationId` the `userId` doesn't own (or that was never created). See [Authorization](#authorization). |
 | `AgentErrors.InvalidUsage` | `InvalidUsageException` | A call lacks the caller's `userId`, or its ids can't form a channel name. See the cases under this table. |
@@ -531,6 +531,10 @@ await agent.resume(channelId, [{ interruptId: interrupt.id, approved: true }], {
 | `response` | `JSONValue` | Answer to a [custom interrupt](#custom-interrupts). When set, it replaces `approved` and `trust`, and is passed on as a string (`String(response)`). |
 | `toolName`, `input` | `string`, `any` | Saved to the conversation history for audit. No effect on the turn. |
 
+Each interrupt is answered once. The resumed turn checks the answers against the interrupts its restored session is paused on, and refuses the turn when they don't match: an unknown or stale `interruptId`, an interrupt that an earlier `resume()` already answered, or a second `resume()` while the first one's turn is still running (two tabs approving at once, or a double click). A refused turn runs nothing and leaves the interrupt pending, so `getPendingInterrupts()` still returns it. The client gets an `error` chunk, and `complete()` rejects with `AgentErrors.StreamFailed`, whose message starts with `InterruptRequiredException` and names the interrupts the conversation waits for. A new message sent while the conversation waits for an answer is refused the same way.
+
+When `resume()` itself throws because the turn could not be sent, its approvals are not kept, so the interrupt stays pending and can be answered again. On AWS, a `StreamFailed` for a turn that wasn't acknowledged keeps them: that turn may be running (see [Turns without an acknowledgement](#turns-without-an-acknowledgement)).
+
 **Interrupt chunk format:** `name` is `approve:${toolName}:${toolUseId}` and `reason` contains `{ tool: string, input: any, trustable: boolean }`. Use `reason.tool` for display and `reason.trustable` to decide whether to show a Trust button.
 
 ### Custom Interrupts
@@ -868,7 +872,7 @@ The turns of a conversation share a channel and a history, so the client has to 
 
 An app that does neither keeps working. The client then goes by the text of the messages, and can take a late chunk or an outdated read of an earlier turn for the current turn's.
 
-**Make tools with side effects idempotent.** If a `resume()` call fails but its turn did start (a gateway timeout, for example) and the user approves again, the approved tool can run twice.
+**Make tools with side effects idempotent.** If a `resume()` call fails but its turn did start (a gateway timeout, for example) and the user approves again, the approved tool can run twice. A second `resume()` of the same interrupt is refused while the first one's turn runs and after it has finished (see [Tool Approval](#tool-approval-human-in-the-loop)), but that check runs on the agent's runtime: a turn that never reached it can't be told from one that did.
 
 See [DESIGN.md](./DESIGN.md#reconnect-recovery-createchat--usechat) for the internals.
 

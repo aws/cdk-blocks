@@ -8708,7 +8708,8 @@ describe('AgentCore: a turn is sent again only after a throttle', () => {
 	test('a turn the runtime never acknowledges fails at the limit with an unknown outcome', { timeout: 10_000 }, async (t) => {
 		const { turn, received } = await turnAtTheLimit(t);
 		t.mock.timers.tick(1);
-		await assert.rejects(turn, (err: unknown) => isBlocksError(err, AgentErrors.StreamFailed) && /outcome is unknown/.test(err.message));
+		// Marked, so resume() keeps the approvals of a turn that may be running.
+		await assert.rejects(turn, (err: unknown) => isBlocksError(err, AgentErrors.StreamFailed) && /outcome is unknown/.test(err.message) && isDispatchOutcomeUnknown(err));
 		assert.strictEqual(received.length, 1);
 	});
 
@@ -8719,10 +8720,18 @@ describe('AgentCore: a turn is sent again only after a throttle', () => {
 		test(`a turn the runtime read before ${failure} fails with an unknown outcome`, { timeout: 10_000 }, async (t) => {
 			const { turn, received } = await receivedTurn(t);
 			fail(received[0]);
-			await assert.rejects(turn, (err: unknown) => isBlocksError(err, AgentErrors.StreamFailed) && /outcome is unknown/.test(err.message));
+			await assert.rejects(turn, (err: unknown) => isBlocksError(err, AgentErrors.StreamFailed) && /outcome is unknown/.test(err.message) && isDispatchOutcomeUnknown(err));
 			assert.strictEqual(received.length, 1);
 		});
 	}
+
+	test('a turn the runtime refuses with HTTP 400 was not sent, so its outcome is known', { timeout: 10_000 }, async (t) => {
+		const { turn, received } = await receivedTurn(t);
+		received[0].writeHead(400, { 'content-type': 'application/json', 'x-amzn-errortype': 'ValidationException' }).end('{"message":"bad request"}');
+		// Not marked, so resume() takes back the approvals it saved for the turn.
+		await assert.rejects(turn, (err: unknown) => err instanceof Error && err.name === 'ValidationException' && !isDispatchOutcomeUnknown(err));
+		assert.strictEqual(received.length, 1);
+	});
 
 	test('a throttled turn is sent again and starts', { timeout: 10_000 }, async (t) => {
 		const { turn, received, server } = await receivedTurn(t);
@@ -8739,5 +8748,140 @@ describe('AgentCore: a turn is sent again only after a throttle', () => {
 		received[0].end('{}');
 		assert.ok((await turn).channelId);
 		assert.strictEqual(received.length, 1);
+	});
+});
+
+// ── resume(): the interrupt a turn is paused on ─────────────────────────────
+
+import { isDispatchOutcomeUnknown, markDispatchOutcomeUnknown } from './agent.js';
+
+describe('resume() answers only the interrupts the session is paused on', () => {
+	const canned = { deployed: { provider: 'canned' as const }, local: { provider: 'canned' as const } };
+	const userId = 'resume-claim-user';
+	const TIMEOUT = { timeout: 10_000 };
+
+	/** An agent whose weather tool needs approval and counts its runs. `failResume` makes the next resume() dispatch throw `failResume()`. */
+	class WeatherAgent extends Agent {
+		runs = 0;
+		failResume?: () => Error;
+		constructor(id: string) {
+			super(new Scope(id), 'w', {
+				systemPrompt: 'test',
+				model: canned,
+				tools: (tool) => ({
+					getWeather: tool({
+						description: 'weather',
+						parameters: z.object({ city: z.string() }),
+						needsApproval: true,
+						handler: async () => {
+							this.runs++;
+							await new Promise((resolve) => setTimeout(resolve, 50));
+							return { temp: 22 };
+						},
+					}),
+				}),
+			});
+		}
+		protected override async dispatchTurn(payload: AgentTurnPayload<DefaultToolContext>): Promise<void> {
+			const fail = payload.interruptResponses ? this.failResume : undefined;
+			this.failResume = undefined;
+			if (fail) throw fail();
+			return super.dispatchTurn(payload);
+		}
+	}
+
+	async function pause(agent: WeatherAgent) {
+		const conversationId = await agent.createConversationId(userId);
+		const result = await agent.stream('what is the weather?', { conversationId, userId });
+		const paused = await result.complete().then(() => undefined, (e: unknown) => e);
+		assert.ok(paused instanceof InterruptError, 'the turn paused for approval');
+		const approve = paused.interrupts.map((i) => ({ interruptId: i.id, approved: true }));
+		return { conversationId, result, interrupts: paused.interrupts, approve };
+	}
+
+	/** The next `count` terminal chunks published on the conversation's channel. */
+	async function terminalChunks(agent: WeatherAgent, conversationId: string, count: number): Promise<() => Promise<AgentStreamChunk[]>> {
+		const chunks: AgentStreamChunk[] = [];
+		let done!: () => void;
+		const all = new Promise<void>((resolve) => { done = resolve; });
+		const sub = (await agent.getChannel(conversationId, { userId })).subscribe((chunk) => {
+			if (chunk.type !== 'done' && chunk.type !== 'error' && chunk.type !== 'interrupt') return;
+			chunks.push(chunk);
+			if (chunks.length === count) { sub.unsubscribe(); done(); }
+		});
+		await sub.established;
+		return async () => { await all; return chunks; };
+	}
+
+	test('two resume() calls racing for one interrupt run the approved tool once', TIMEOUT, async () => {
+		const agent = new WeatherAgent('test-resume-race');
+		const { conversationId, result, approve } = await pause(agent);
+		const outcomes = await terminalChunks(agent, conversationId, 2);
+		const options = { conversationId, userId };
+		await Promise.all([agent.resume(result.channelId, approve, options), agent.resume(result.channelId, approve, options)]);
+		const chunks = await outcomes();
+		assert.strictEqual(agent.runs, 1, 'the approved tool ran once');
+		assert.deepStrictEqual(chunks.map((c) => c.type).sort(), ['done', 'error']);
+		assert.match(chunks.find((c) => c.type === 'error')?.error ?? '', /Another resume\(\) of this conversation is still running/);
+		const history = await agent.getConversation(conversationId, { userId });
+		assert.strictEqual(history.filter((m) => m.role === 'assistant').length, 1, 'one answer, and no error row for the refused resume()');
+	});
+
+	test('a resume() after the interrupt was answered does not run the tool again', TIMEOUT, async () => {
+		const agent = new WeatherAgent('test-resume-again');
+		const { conversationId, result, approve } = await pause(agent);
+		await agent.resume(result.channelId, approve, { conversationId, userId });
+		assert.strictEqual((await result.complete()).type, 'done');
+		const outcome = await terminalChunks(agent, conversationId, 1);
+		await agent.resume(result.channelId, approve, { conversationId, userId });
+		const [chunk] = await outcome();
+		assert.strictEqual(chunk?.type, 'error');
+		assert.match(chunk?.error ?? '', /^InterruptRequiredException: resume\(\) answered .*not waiting for any/);
+		assert.strictEqual(agent.runs, 1);
+	});
+
+	test('a resume() with an unknown interrupt id is refused, and the real interrupt stays pending', TIMEOUT, async () => {
+		const agent = new WeatherAgent('test-resume-unknown-id');
+		const { conversationId, result, interrupts, approve } = await pause(agent);
+		await agent.resume(result.channelId, [{ interruptId: 'not-an-interrupt', approved: true }], { conversationId, userId });
+		await assert.rejects(result.complete(), (err: unknown) => isBlocksError(err, AgentErrors.StreamFailed) && /"not-an-interrupt", which this conversation is not waiting for/.test((err as Error).message) && (err as Error).message.includes(JSON.stringify(interrupts[0]?.id)));
+		assert.deepStrictEqual((await agent.getPendingInterrupts(conversationId, { userId })).map((i) => i.id), interrupts.map((i) => i.id));
+		const roles = (await agent.getConversation(conversationId, { userId })).map((m) => m.role);
+		assert.ok(!roles.includes('assistant'), `no error row ends the pending interrupt: ${roles.join(',')}`);
+		// The refusal was the outcome of `result`'s wait for its resume, so follow the retry on the channel.
+		const outcome = await terminalChunks(agent, conversationId, 1);
+		await agent.resume(result.channelId, approve, { conversationId, userId });
+		assert.strictEqual((await outcome())[0]?.type, 'done');
+		assert.strictEqual(agent.runs, 1);
+	});
+
+	test('a resume() that was not sent leaves the interrupt pending, and a retry runs it', TIMEOUT, async () => {
+		const agent = new WeatherAgent('test-resume-not-sent');
+		const { conversationId, result, interrupts, approve } = await pause(agent);
+		agent.failResume = () => new Error('simulated: the runtime refused the request');
+		await assert.rejects(agent.resume(result.channelId, approve, { conversationId, userId }), /simulated/);
+		assert.deepStrictEqual((await agent.getPendingInterrupts(conversationId, { userId })).map((i) => i.id), interrupts.map((i) => i.id));
+		assert.ok(!(await agent.getConversation(conversationId, { userId })).some((m) => m.role === 'approval'), 'the approval of the unsent resume() is gone');
+		await agent.resume(result.channelId, approve, { conversationId, userId });
+		assert.strictEqual((await result.complete()).type, 'done');
+		assert.strictEqual(agent.runs, 1);
+	});
+
+	test('a resume() whose turn may be running keeps its approval', TIMEOUT, async () => {
+		const agent = new WeatherAgent('test-resume-unknown-outcome');
+		const { conversationId, result, approve } = await pause(agent);
+		agent.failResume = () => markDispatchOutcomeUnknown(new Error('simulated: no acknowledgement'));
+		await assert.rejects(agent.resume(result.channelId, approve, { conversationId, userId }), /simulated/);
+		assert.strictEqual((await agent.getConversation(conversationId, { userId })).filter((m) => m.role === 'approval').length, 1);
+	});
+
+	test('a new message while the session waits for an approval is refused, and the interrupt stays pending', TIMEOUT, async () => {
+		const agent = new WeatherAgent('test-message-while-paused');
+		const { conversationId, interrupts } = await pause(agent);
+		const next = await agent.stream('hello again', { conversationId, userId });
+		await assert.rejects(next.complete(), (err: unknown) => isBlocksError(err, AgentErrors.StreamFailed) && /waiting for answers to interrupts/.test((err as Error).message) && (err as Error).message.includes(JSON.stringify(interrupts[0]?.id)));
+		assert.deepStrictEqual((await agent.getPendingInterrupts(conversationId, { userId })).map((i) => i.id), interrupts.map((i) => i.id));
+		const roles = (await agent.getConversation(conversationId, { userId })).map((m) => m.role);
+		assert.deepStrictEqual(roles, ['user', 'interrupt'], 'neither the refused message nor an error row is saved');
 	});
 });

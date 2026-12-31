@@ -131,6 +131,57 @@ const UNTRUSTED_NONCE_KEY = '__bbAgentUntrustedNonce';
 const MAX_TRACKED_RESUMES = 1000;
 
 /**
+ * The sessions a resumed turn is running in, in this process: one entry per agent and session id,
+ * set when the turn starts and removed when it ends (after its session is saved). A second
+ * `resume()` of a session that is still being resumed is refused (see {@link refusedTurn}), so
+ * two calls that answer the same interrupt can't both run the approved tool. Module-level, not
+ * per instance: every instance of an agent in a process shares it. It covers both runtimes
+ * because every turn of a session runs in one process: locally in-process, and on AWS in the
+ * microVM AgentCore routes the session's invocations to (the runtime session id is derived from
+ * the session id, see agent.aws.ts).
+ */
+const sessionsBeingResumed = new Set<string>();
+
+/**
+ * Errors that refused a turn before it changed the conversation: an `invokeTurn` that fails with
+ * one publishes its `error` chunk, but saves no `assistant` error row. That row would end the
+ * conversation's pending interrupts for `getPendingInterrupts()`, while the session still waits
+ * for their answers.
+ */
+const refusedTurns = new WeakSet<Error>();
+
+/** A branded `InterruptRequired` error that refuses a turn (see {@link refusedTurns}). */
+function refusedTurn(message: string): Error {
+	const err = blocksAgentError(AgentErrors.InterruptRequired, message);
+	refusedTurns.add(err);
+	return err;
+}
+
+/**
+ * Errors `dispatchTurn` throws when the turn may have been delivered all the same (on AWS, a
+ * request AgentCore didn't acknowledge). Any other error `dispatchTurn` throws means the turn
+ * was not sent, so `resume()` takes back the approvals it saved for it.
+ */
+const dispatchOutcomesUnknown = new WeakSet<Error>();
+
+/**
+ * Mark an error `dispatchTurn` throws as one whose turn may still run (see {@link dispatchOutcomesUnknown}).
+ * @internal Used by the AWS compute layer.
+ */
+export function markDispatchOutcomeUnknown<E extends Error>(err: E): E {
+	dispatchOutcomesUnknown.add(err);
+	return err;
+}
+
+/**
+ * Whether `dispatchTurn` threw `err` for a turn that may run all the same (see {@link markDispatchOutcomeUnknown}).
+ * @internal
+ */
+export function isDispatchOutcomeUnknown(err: unknown): boolean {
+	return err instanceof Error && dispatchOutcomesUnknown.has(err);
+}
+
+/**
  * How often complete() reads a dispatch's recorded outcome: after 250 ms, then doubling up to
  * every 5 s. A live terminal chunk normally settles the wait first; the reads cover a chunk the
  * subscription missed.
@@ -455,11 +506,29 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 		// (as stream()/resume() refuse it), since 'anonymous' would put every such turn in one scope.
 		const userId = payload.userId ?? 'anonymous';
 		const unsavedUsage: UnsavedUsage = {};
+		let resumedSession: string | undefined;
+		// Called once the turn's session is saved, before its outcome is published: a caller that
+		// resumes as soon as it sees the turn pause again must not find the session still claimed.
+		const releaseSession = (): void => {
+			if (resumedSession !== undefined) sessionsBeingResumed.delete(resumedSession);
+			resumedSession = undefined;
+		};
 		try {
 			this.assertUserIdForUserScope(payload.userId, 'invokeTurn');
 			channel = this.chunksChannel(payload.channelId, userId);
-			await this.runAgent(payload.message, payload.conversationId, channel, userId, tag, payload.interruptResponses, payload.context, unsavedUsage);
+			// Claim the session for a resumed turn before anything is awaited, so of two resume()
+			// calls racing for the same paused turn only the first runs it.
+			if (payload.interruptResponses && payload.conversationId) {
+				const session = JSON.stringify([this.fullId, this.sessionIdFor(payload.conversationId, userId)]);
+				if (sessionsBeingResumed.has(session)) {
+					throw refusedTurn('Another resume() of this conversation is still running, so this one was not applied. Wait for that turn to finish, then read getPendingInterrupts() for what is still waiting for an answer.');
+				}
+				sessionsBeingResumed.add(session);
+				resumedSession = session;
+			}
+			await this.runAgent(payload.message, payload.conversationId, channel, userId, tag, payload.interruptResponses, payload.context, unsavedUsage, releaseSession);
 		} catch (err) {
+			releaseSession();
 			const errorMessage = err instanceof Error ? err.message : String(err);
 			// Same rule as core's RPC serializer: only a branded error's message is client-safe.
 			// Strands can wrap a provider error and keep the original as `cause`, which drops the
@@ -486,7 +555,9 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 			if (modelAccessMessage) clientMessage = modelAccessMessage;
 			// Best-effort: persist error to conversation history (don't let DB failure block error chunk)
 			try {
-				if (payload.conversationId && this.messages) {
+				// A refused turn left the conversation as it was: an error row would end its pending
+				// interrupts for getPendingInterrupts() while the session still waits for their answers.
+				if (payload.conversationId && this.messages && !(err instanceof Error && refusedTurns.has(err))) {
 					const { finalRow } = unsavedUsage;
 					// Keep the answer's text, unless it is what made the final row too large to save.
 					const content = finalRow && !isBlocksError(err, KVStoreErrors.ItemTooLarge) ? finalRow.content : '';
@@ -507,6 +578,8 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 			} catch (publishErr) {
 				this.log.error('Failed to publish error chunk', { error: publishErr instanceof Error ? publishErr.message : String(publishErr) });
 			}
+		} finally {
+			releaseSession();
 		}
 	}
 
@@ -585,12 +658,25 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 	 * @param interruptResponses - approval responses when resuming a turn paused on a HITL interrupt
 	 * @param context - per-call tool context, threaded to tool handlers via Strands invocationState
 	 * @param unsavedUsage - lets the caller read the tokens spent so far when this throws (see {@link UnsavedUsage})
+	 * @param onSessionSaved - called once the session is saved, right before the turn's outcome is published
 	 */
-	private async runAgent(message: string, conversationId: string | undefined, channelId: string, userId: string, tag: TurnTag, interruptResponses?: Array<{ interruptId: string; response: string }>, context?: TContext, unsavedUsage: UnsavedUsage = {}): Promise<void> {
+	private async runAgent(message: string, conversationId: string | undefined, channelId: string, userId: string, tag: TurnTag, interruptResponses?: Array<{ interruptId: string; response: string }>, context?: TContext, unsavedUsage: UnsavedUsage = {}, onSessionSaved: () => void = () => {}): Promise<void> {
 		const { InterruptResponseContent, ModelStreamUpdateEvent, BeforeModelCallEvent, BeforeToolCallEvent, AfterToolCallEvent, AgentResultEvent } = await loadStrands();
 		const skipModelCheck = this.modelCheckPassed;
 		const strandsAgent = await this.createStrandsAgent(conversationId ? this.sessionIdFor(conversationId, userId) : undefined, context, skipModelCheck, interruptResponses !== undefined);
 		unsavedUsage.read = () => reportedUsage(strandsAgent);
+		// Restore the session now (stream() would do it first thing) to check the turn against the
+		// interrupts it is paused on, before anything is saved or run. A failed restore still fails
+		// the turn after its user message is saved, as it did when stream() restored the session.
+		let restoreError: unknown;
+		if (conversationId) {
+			try {
+				await strandsAgent.initialize();
+			} catch (err) {
+				restoreError = err ?? new Error('Session restore failed');
+			}
+			if (restoreError === undefined) this.assertTurnFitsInterrupts(strandsAgent, interruptResponses);
+		}
 		const startTime = Date.now();
 
 		// Runaway-protection caps (see AgentConfig.maxLlmCalls / maxToolIterations).
@@ -662,6 +748,7 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 		if (!interruptResponses && conversationId && this.messages) {
 			await this.saveMessage({ conversationId, messageId: nextMessageId(), role: 'user' as const, content: message, contentType: 'text' as const, userId, createdAt: Date.now(), ...tag, metadata: '{}' });
 		}
+		if (restoreError !== undefined) throw restoreError;
 
 		let fullText = '';
 		let usage: TokenUsage | undefined;
@@ -737,6 +824,7 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 							await this.saveMessage({ conversationId, messageId: nextMessageId(), role: 'interrupt' as const, content: '', contentType: 'text' as const, userId, createdAt: Date.now(), ...tag, metadata: JSON.stringify({ interrupts: pendingInterrupts }) });
 						}
 						// Publish interrupt chunk with pending approvals
+						onSessionSaved();
 						await this.publishTerminal(channelId, tag, {
 							type: 'interrupt',
 							interrupts: pendingInterrupts,
@@ -796,6 +884,7 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 				// 'tool-result', so no dangling tool_use is left behind for the next turn.
 				await saveFinalRow(conversationId, { error: stoppedError, usage, latencyMs });
 			}
+			onSessionSaved();
 			await this.publishTerminal(channelId, tag, { type: 'error', error: stoppedError });
 			return;
 		}
@@ -815,7 +904,34 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 			}
 		}
 
+		onSessionSaved();
 		await this.publishTerminal(channelId, tag, { type: 'done', text: fullText, usage });
+	}
+
+	/**
+	 * Refuse a turn that doesn't fit the interrupts its restored session is paused on: a resume
+	 * that answers an interrupt the session isn't waiting for (an unknown or stale id, or one an
+	 * earlier resume() already answered), and a new message while the session waits for answers.
+	 * Strands would fail such a turn with a raw error, reported as `Internal error`, and the error
+	 * row would hide the pending interrupts from getPendingInterrupts(). A refused turn saves no
+	 * row (see {@link refusedTurns}).
+	 *
+	 * Reads Strands' `_interruptState` (public, but underscore-named): the restored record of the
+	 * interrupts the session is paused on and of the ones already answered.
+	 */
+	private assertTurnFitsInterrupts(strandsAgent: StrandsAgent, interruptResponses: Array<{ interruptId: string }> | undefined): void {
+		const state = strandsAgent._interruptState;
+		const pending = state.activated ? state.getUnansweredInterrupts().map(i => i.id) : [];
+		if (!interruptResponses) {
+			if (pending.length > 0) {
+				throw refusedTurn(`This conversation is waiting for answers to interrupts ${pending.map(id => JSON.stringify(id)).join(', ')}, so it takes no new message. Answer them with resume(), or read them with getPendingInterrupts().`);
+			}
+			return;
+		}
+		const unknown = interruptResponses.map(r => r.interruptId).filter(id => !pending.includes(id));
+		if (unknown.length === 0) return;
+		const waiting = pending.length > 0 ? `It is waiting for ${pending.map(id => JSON.stringify(id)).join(', ')}.` : 'It is not waiting for any: they were answered by an earlier resume(), or the turn never paused.';
+		throw refusedTurn(`resume() answered ${unknown.map(id => JSON.stringify(id)).join(', ')}, which this conversation is not waiting for, so nothing was applied. ${waiting}`);
 	}
 
 	/** No configured model can be used. `cause` is the provider error, when the model call reported it. */
@@ -1028,6 +1144,10 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 	 * inside an API method (API Gateway ends a request after about 29 seconds). After an
 	 * `InterruptError`, calling `complete()` again waits for the turn that resumes this one.
 	 *
+	 * A message sent while the conversation waits for an answer to an interrupt is refused: the turn
+	 * saves nothing, and `complete()` rejects with `StreamFailed`, whose message starts with
+	 * `InterruptRequiredException` and names the pending interrupts. Answer them with `resume()` first.
+	 *
 	 * @throws ConversationNotFound when `options.conversationId` was not created by
 	 *   createConversationId(options.userId) (a missing and a foreign conversation look the same).
 	 *   Checked before anything is persisted or dispatched. Not checked for `inferenceOnly` agents.
@@ -1190,6 +1310,15 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 	 * Runtime can't be invoked) rejects this `resume()` call itself. Always `await` it. As for `stream()`,
 	 * a `StreamFailed` rejection for a missing acknowledgement leaves the outcome unknown.
 	 *
+	 * The resumed turn answers only the interrupts its restored session is paused on. It is refused,
+	 * running nothing and saving no row, when a response names an interrupt the session isn't waiting
+	 * for (an unknown or stale id, or one an earlier `resume()` answered), or when another `resume()` of
+	 * the same session is still running; the interrupts stay pending. The refusal arrives as an `error`
+	 * chunk: `complete()` rejects with `StreamFailed`, whose message starts with `InterruptRequiredException`.
+	 * When this call rejects because the turn was not sent, the approvals it saved are deleted again, so
+	 * `getPendingInterrupts()` still returns the interrupts; after a `StreamFailed` for a missing
+	 * acknowledgement they stay, since the turn may be running.
+	 *
 	 * @throws ConversationNotFound when `options.conversationId` does not belong to `options.userId`,
 	 *   before any approval is persisted or the turn is dispatched. Not checked for `inferenceOnly` agents.
 	 * @throws InterruptRequired when `responses` is empty or `options.conversationId` is missing.
@@ -1232,7 +1361,8 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 		const userId = options?.userId ?? 'anonymous';
 		// Every validation and ownership check runs before any approval is persisted, so a
 		// resume rejected by one of them leaves no approval behind. (A failure to dispatch,
-		// after the approvals are written, still rejects this call with them in place.) Scope
+		// after the approvals are written, takes them back unless the turn may still run; see
+		// below.) Scope
 		// the channel (it throws, rather than failing in the background turn, for a userId that
 		// can't be scoped; see chunksChannel) and validate the tool context first: both are
 		// local checks.
@@ -1241,10 +1371,13 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 		// A non-owner must not be able to approve (or `trust`) someone else's pending tool call.
 		await this.assertOwnsConversation(conversationId, userId);
 		// Persist each decision to conversation history
+		const savedApprovals: string[] = [];
 		if (conversationId && this.messages) {
 			for (const r of responses) {
 				const content = r.response != null ? String(r.response) : r.approved ? (r.trust ? 'trust' : 'yes') : 'no';
-				await this.saveMessage({ conversationId, messageId: nextMessageId(), role: 'approval' as const, content, contentType: 'text' as const, userId, createdAt: Date.now(), metadata: JSON.stringify({ interruptId: r.interruptId, approved: r.approved, trust: r.trust ?? false, response: r.response, toolName: r.toolName, input: r.input }) });
+				const messageId = nextMessageId();
+				await this.saveMessage({ conversationId, messageId, role: 'approval' as const, content, contentType: 'text' as const, userId, createdAt: Date.now(), metadata: JSON.stringify({ interruptId: r.interruptId, approved: r.approved, trust: r.trust ?? false, response: r.response, toolName: r.toolName, input: r.input }) });
+				savedApprovals.push(messageId);
 			}
 		}
 		// Translate to format for Strands — use response directly if provided, otherwise translate from approved/trust
@@ -1253,7 +1386,15 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 			response: r.response != null ? String(r.response) : r.approved ? (r.trust ? 'trust' : 'yes') : 'no',
 		}));
 		const dispatchId = crypto.randomUUID();
-		await this.dispatchTurn({ message: '', conversationId, channelId, userId, interruptResponses: translated, context, dispatchId });
+		try {
+			await this.dispatchTurn({ message: '', conversationId, channelId, userId, interruptResponses: translated, context, dispatchId });
+		} catch (err) {
+			// The turn was not sent, so nothing answered the interrupts: take the approvals back, or
+			// getPendingInterrupts() would count them as answers while the session still waits.
+			// When the turn may be running all the same (no acknowledgement), they stay.
+			if (!isDispatchOutcomeUnknown(err)) await this.deleteApprovals(conversationId, savedApprovals);
+			throw err;
+		}
 		const sessionId = this.sessionIdFor(conversationId, userId);
 		for (const response of responses) {
 			this.resumedInterrupts.set(this.interruptKey(sessionId, response.interruptId), dispatchId);
@@ -1546,6 +1687,16 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 	}
 
 	/** Persist one message under its `{ conversationId, messageId }` key. A no-op without persistence. */
+	/** Best-effort delete of the approval rows a resume() saved for a turn it could not send. */
+	private async deleteApprovals(conversationId: string, messageIds: string[]): Promise<void> {
+		if (!this.messages || messageIds.length === 0) return;
+		try {
+			await this.messages.deleteBatch(messageIds.map(messageId => ({ conversationId, messageId })));
+		} catch (err) {
+			this.log.error('Failed to delete the approvals of a resume() that was not sent', { conversationId, ...errorCauseShape(err) });
+		}
+	}
+
 	private async saveMessage(record: z.infer<typeof messageSchema>): Promise<void> {
 		if (!this.messages) return;
 		await this.messages.put({ conversationId: record.conversationId, messageId: record.messageId }, record);

@@ -160,6 +160,44 @@ The conversation record in the `convos` table is keyed by `{ userId, conversatio
 
 ## Session Persistence
 
+### A resume answers only what the session waits for
+
+The paused state of a turn is in its session snapshot (Strands' interrupt state), not in the history:
+`approval` rows are written by `resume()` before its turn runs, and the history is read with eventually
+consistent queries. So the turn itself checks a `resume()`, on the runtime that runs it, against the
+restored session:
+
+- **One resumed turn per session at a time.** `invokeTurn` claims the session (`sessionsBeingResumed`,
+  keyed by agent and session id) before it awaits anything, and gives it back once the session is saved,
+  just before the turn's outcome is published, so a caller that resumes as soon as the turn pauses again
+  is not refused. A second `resume()` that arrives while the first one's turn runs is refused. The claim
+  is per process, which covers both runtimes: locally every turn runs in-process, and on AWS every
+  invocation of a session goes to the microVM AgentCore keeps for its `runtimeSessionId`, which is derived
+  from the session id. Two calls on different sessions are never refused.
+- **Only pending interrupts.** `runAgent` restores the session up front (`initialize()`, which `stream()`
+  would otherwise run first) and reads `_interruptState`: the ids the session is paused on and still
+  unanswered. A `resume()` that answers any other id (unknown, stale, or already answered by an earlier
+  `resume()` whose turn finished) is refused, and so is a new message while the session is paused.
+  Strands would fail both with a raw error (`no interrupt found`, `Agent is in an interrupted state`),
+  reported as `Internal error`, and a second `resume()` of a finished turn would run the model again.
+
+A refused turn publishes an `error` chunk with a branded `InterruptRequired` message, which `complete()`
+rejects as `StreamFailed`, and saves no row: an `assistant` error row would end the pending interrupts
+for `getPendingInterrupts()` while the session still waits for their answers. The `approval` row of the
+refused `resume()` stays in the history.
+
+**A `resume()` that was not sent takes its approvals back.** When `dispatchTurn` throws, `resume()`
+deletes the `approval` rows it saved, so `getPendingInterrupts()` still shows the interrupt and the caller
+can answer it again. An error marked with `markDispatchOutcomeUnknown` (on AWS, a request AgentCore did
+not acknowledge: a timeout, a lost connection, HTTP 408 or 5xx) keeps them, because the turn may run all
+the same.
+
+Not covered: a `resume()` whose dispatch has an unknown outcome and whose turn never ran. Its approvals
+stay, so `getPendingInterrupts()` doesn't show the interrupt, and the conversation waits for an answer
+that no client offers until the interrupt is resumed by id.
+
+### Storage
+
 Two storage backends, same FileBucket BB:
 - **AWS:** Strands' native `S3Storage` → FileBucket-provisioned S3 bucket
 - **Local:** Custom `FileBucketSnapshotStorage` → FileBucket mock (mirrors S3Storage key layout exactly)
@@ -399,7 +437,9 @@ client knew before it sent the resume is ruled out first, and rows count only wh
 sent. An id first seen later may be this turn's.
 
 An `approval` row is no evidence. `resume()` saves the approvals before it dispatches the turn, so a
-dispatch that failed leaves one that belongs to no turn. That is also why it carries no `dispatchId`.
+dispatch whose outcome is unknown, or a `resume()` its turn refused (see
+[A resume answers only what the session waits for](#a-resume-answers-only-what-the-session-waits-for)),
+leaves one that belongs to no turn. That is also why it carries no `dispatchId`.
 
 **The rules** (`attribute`), for a chunk and for a row:
 
