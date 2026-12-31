@@ -764,6 +764,19 @@ describe('API Gateway asset proxy — image endpoints without an image function'
     }
   });
 
+  it("an app redirect of a local source doesn't get the image endpoint's own query", async () => {
+    const proxy = loadHandler(
+      generateApiGwAssetProxyCode({
+        spaFallback: false,
+        imageFallback: { hosts: [] },
+        redirects: [{ source: '/img/old.png', destination: '/img/cat.png', statusCode: 301 }],
+      }),
+      IMAGE_OBJECTS,
+    );
+    const res = await proxy({ ...get('/_next/image', { url: '/img/old.png', w: '640' }), rawQueryString: 'url=%2Fimg%2Fold.png&w=640' });
+    assert.equal(res.headers.location, '/img/cat.png');
+  });
+
   it('redirects an allowlisted remote source to itself (302), exact or wildcard host', async () => {
     const exact = await handler()(get('/_next/image', { url: 'https://images.example.com/a.jpg', w: '640' }));
     assert.equal(exact.statusCode, 302);
@@ -862,14 +875,14 @@ describe('API Gateway asset proxy — image endpoints without an image function'
 
 describe('trailing-slash trimming is linear', () => {
   // A slash run inside the value (after a leading character, so a leading
-  // strip doesn't remove it): a backtracking `/\/+$/` takes ~0.7 s on this.
-  const longRun = `a${'/'.repeat(40_000)}x`;
+  // strip doesn't remove it): a backtracking `/\/+$/` takes over 4 s on this.
+  const longRun = `a${'/'.repeat(100_000)}x`;
 
   it('imagePathPrefixes normalizes prefixes and handles a long slash run quickly', () => {
     assert.deepEqual(imagePathPrefixes(['img/', '//img//', '/_ipx']), ['/_ipx', '/img']);
     const started = performance.now();
     assert.deepEqual(imagePathPrefixes([longRun]), ['/_ipx', `/${longRun}`]);
-    assert.ok(performance.now() - started < 200, 'trimming must not backtrack');
+    assert.ok(performance.now() - started < 2_000, 'trimming must not backtrack');
   });
 
   it('trimTrailingSlashes keeps the value up to its last non-slash character', () => {
@@ -877,6 +890,6 @@ describe('trailing-slash trimming is linear', () => {
     assert.equal(trimTrailingSlashes('///'), '');
     const started = performance.now();
     assert.equal(trimTrailingSlashes(longRun), longRun);
-    assert.ok(performance.now() - started < 200, 'trimming must not backtrack');
+    assert.ok(performance.now() - started < 2_000, 'trimming must not backtrack');
   });
 });

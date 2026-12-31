@@ -128,6 +128,7 @@ const redirectSchema = z.object({
     z.literal(307),
     z.literal(308),
   ]),
+  dropQuery: z.boolean().optional(),
 });
 
 /**
@@ -184,12 +185,9 @@ export const deployManifestSchema = z
         'assetPrefix must start with / and contain only letters, digits, dashes, underscores, and slashes',
       )
       .optional(),
-    // eslint-disable-next-line @typescript-eslint/naming-convention
     errorPages: z
       .object({
-        // eslint-disable-next-line @typescript-eslint/naming-convention
         404: z.string().optional(),
-        // eslint-disable-next-line @typescript-eslint/naming-convention
         500: z.string().optional(),
       })
       .partial()
@@ -217,6 +215,9 @@ export const deployManifestSchema = z
         'basePath must start with /, must not end with /, and must contain only letters, digits, dashes, underscores, and slashes',
       )
       .refine((v) => !v.endsWith('/'), 'basePath must not end with /')
+      .optional(),
+    warnings: z
+      .array(z.object({ id: z.string().min(1), message: z.string().min(1) }))
       .optional(),
   })
   .superRefine((data, ctx) => {

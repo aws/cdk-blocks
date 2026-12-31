@@ -5,7 +5,7 @@
  * Builder step: ask the agent to implement the task in $WORKSPACE.
  *
  * Inputs (env): WORKSPACE (scaffolded bench-app), TASK_PROMPT (PROMPT.md path), OUTPUT (envelope
- * JSON path), BENCH_MODEL (default us.anthropic.claude-opus-4-8), TRACE/METRICS (optional output
+ * JSON path), BENCH_MODEL (default us.anthropic.claude-opus-5-5), TRACE/METRICS (optional output
  * paths; trace written only on normal completion, none on a wall-clock timeout).
  *
  * Tools: the framework's vended `bash` + `fileEditor`, routed through a WorkspaceSandbox rooted at
@@ -26,6 +26,7 @@ import {
 } from './lib/bedrock-retry.ts';
 import { buildCheckpointEnvelope, writeEnvelopeAtomic } from './lib/partial-envelope.mjs';
 import { beginWorkspaceDiff, finishWorkspaceDiff } from './lib/workspace-diff.mjs';
+import { promptTokens } from './lib/scoring.mjs';
 import { BENCH_AGENT_USER, enterAgentPhase, reapAgentProcesses } from './lib/isolation.mjs';
 import { WorkspaceSandbox, describeError, required } from './lib/run-shell.ts';
 import { stringifyRedacted } from './lib/secrets.mjs';
@@ -52,10 +53,11 @@ if (CMD_LOG_PATH) {
 		console.warn(`[bench] could not truncate BENCH_CMD_LOG (${CMD_LOG_PATH}): ${err}`);
 	}
 }
-const MODEL_ID = process.env.BENCH_MODEL ?? 'us.anthropic.claude-opus-4-8';
-// Opus rejects the `temperature` parameter (like the judge), so only pin temperature=0 for models
-// that accept it (e.g. Sonnet); keyed off the model id so BENCH_MODEL stays self-configuring.
-const MODEL_ACCEPTS_TEMPERATURE = !/opus/i.test(MODEL_ID);
+const MODEL_ID = process.env.BENCH_MODEL ?? 'us.anthropic.claude-opus-5-5';
+// Opus 4.7 and later, and the Sonnet and Haiku models from 5 on, reject a `temperature` other than
+// the default, so only pin temperature=0 for the Claude 4 Sonnet and Haiku models that accept it;
+// keyed off the model id so BENCH_MODEL stays self-configuring.
+const MODEL_ACCEPTS_TEMPERATURE = /claude-(sonnet|haiku)-4-/i.test(MODEL_ID);
 // Runaway-loop backstop (one turn = one model call + its tool calls); the real bound is the 35-min
 // wall-clock timeout, which prior runs used only ~20% of, so 120 leaves ample headroom.
 const MAX_TURNS = 120;
@@ -69,7 +71,7 @@ const MAX_TURNS = 120;
 // above the largest output any cleanly-passing cell has ever produced (max observed: kb-chat-agent
 // 39_097 tokens ACROSS 90 turns; highest single-turn average ~950), so it CANNOT truncate a
 // currently-passing turn — a per-response ceiling only ever lets a formerly cap-hitting turn finish,
-// never changes a turn that already completed below it. Well under opus-4-8's 128K max output.
+// never changes a turn that already completed below it. Well under opus-5-5's 128K max output.
 const MAX_OUTPUT_TOKENS = 48_000;
 // Floor for the vended bash timeout (s): the tool defaults to 120s (kills npm install/build) and has
 // no timeout knob, so WorkspaceSandbox raises any provided timeout to at least this. 10 min is ample.
@@ -146,6 +148,7 @@ function makeBuilderAgent(): Agent {
 			// Pin the per-response output cap (see MAX_OUTPUT_TOKENS) so it does not depend on Bedrock's
 			// omitted-field server default, which a large-output turn can exceed → non-retryable MaxTokensError.
 			maxTokens: MAX_OUTPUT_TOKENS,
+			cacheConfig: { strategy: 'auto' },
 			...(MODEL_ACCEPTS_TEMPERATURE ? { temperature: 0 } : {}),
 			// AWS-SDK-layer adaptive retry — the lower half of the two-layer throttle defense (the
 			// app-level loop around invoke() is the upper half); often absorbs a TPM throttle inside invoke.
@@ -158,9 +161,9 @@ function makeBuilderAgent(): Agent {
 	agent.addHook(ModelStreamUpdateEvent, (event) => {
 		const inner = event.event;
 		if (inner.type === 'modelMetadataEvent' && inner.usage) {
-			partialTokensIn += inner.usage.inputTokens ?? 0;
+			partialTokensIn += promptTokens(inner.usage);
 			partialTokensOut += inner.usage.outputTokens ?? 0;
-			// Cache-read/write tokens are DISPLAYED only (never fed into cost/SCORE); accumulated with
+			// Cache-read/write tokens are DISPLAYED only (partialTokensIn already counts them); accumulated with
 			// the same per-cycle += as tokens_in/out so a mid-run kill still leaves the spend on disk.
 			partialCacheRead += inner.usage.cacheReadInputTokens ?? 0;
 			partialCacheWrite += inner.usage.cacheWriteInputTokens ?? 0;
@@ -348,10 +351,11 @@ const duration_sec = Math.round((Date.now() - started) / 1000);
 // / overstate scorePerDollar. Take the max so we never report below the winner's own accounting (guards
 // a hook under-capture) while still folding in the retried-attempt spend.
 const winnerUsage = result.metrics?.accumulatedUsage;
-const tokensIn = Math.max(partialTokensIn, winnerUsage?.inputTokens ?? 0);
+const tokensIn = Math.max(partialTokensIn, promptTokens(winnerUsage));
 const tokensOut = Math.max(partialTokensOut, winnerUsage?.outputTokens ?? 0);
-// Cache tokens follow the SAME max(hook, winner) rule as tokens_in/out. Displayed only — NOT part of
-// cost/SCORE (see scoring.mjs cellCost); a future net-of-cache cost model could subtract these.
+// Cache tokens follow the SAME max(hook, winner) rule as tokens_in/out. Displayed only: tokensIn already
+// counts them, at the full input rate (see scoring.mjs cellCost); a future net-of-cache cost model could
+// subtract these.
 const cacheRead = Math.max(partialCacheRead, winnerUsage?.cacheReadInputTokens ?? 0);
 const cacheWrite = Math.max(partialCacheWrite, winnerUsage?.cacheWriteInputTokens ?? 0);
 

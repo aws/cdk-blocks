@@ -10,7 +10,7 @@ and answers *what is deployed and how is it behaving*.
 a lock, and a JSON-RPC playground. These read the project first and AWS second, and answer *what did
 I declare, what is in it, and does it work*.
 
-The developer axis is modelled on [`aws-blocks-community-devtools`][devtools] (`packages/console`,
+The developer axis is modelled on [`aws-blocks-community-devtools`][devtools] (its `console` package,
 MIT), a local-first console by Salih Güler. This is a re-implementation against our provider
 abstraction, not a port: the reasoning below records what we adopt, what we keep, and what we
 deliberately do not inherit.
@@ -117,7 +117,7 @@ code union and reuse it (`AwsErrorCode`).
    unreachable, so an unrecognised block is silently dropped. See D2.
 10. **Zero tests** on project resolution, detection, discovery, both data readers, the write gate,
     the write paths, validation and the RPC proxy — and `vitest.config.ts`'s
-    `packages/*/src/**/*.test.ts` glob structurally cannot reach `packages/console/server/`.
+    `packages/*/src/**/*.test.ts` glob structurally cannot reach the console's `server/` directory.
 
 ## Decisions
 
@@ -291,7 +291,11 @@ walk is unbounded, so 100 KB of nested arrays passes its byte cap and then exhau
 turning a validation problem into a 500. Ours bounds depth and reports exceeding it as an ordinary
 validation error. `Set`, `Map`, `Buffer`/`Uint8Array` and `Date` are refused by name: they correspond
 to DynamoDB attribute types JSON cannot round-trip, and mangling them silently would corrupt an item
-the user only meant to look at.
+the user only meant to look at. That check sees only what the browser submits, where a stored set has
+already become `{}`. So the cloud reader also sets `DataRecord.notEditableReason` from the raw item,
+which disables Edit, and an edit reads the stored item again (`dynamodb:GetItem`) and is refused when it
+holds a set or binary value at any depth. The remaining gap is a set added by another writer between
+that read and the put.
 
 **D22 — The wire codec is reimplemented, not imported, and the drift is guarded.** `packages/core/src/rpc.ts`
 is the source of truth for the JSON-RPC format, but `admin-ui` does not depend on `@aws-cdk-blocks/core`

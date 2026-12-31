@@ -3,6 +3,7 @@
 ## Guides
 
 - [guides/extending-with-existing-aws-resources.md](./guides/extending-with-existing-aws-resources.md) — Brownfield interop: `BlocksStack`, `BlocksBackend`, `fromExisting`, custom BBs, vendorize
+- [guides/compliance-checks.md](./guides/compliance-checks.md) — Run cdk-nag or another CDK check on a CDK Blocks app: where to register it, what it sees, and how to acknowledge a finding
 - [guides/upgrading-older-apps.md](./guides/upgrading-older-apps.md) — Upgrade an app scaffolded from an older `create-blocks-app` template: synth fixes, the `KVStore` `custom-named resource requires replacing` error (release 0.4.0 or earlier), a separate TypeScript project for the backend
 
 ## Design
@@ -22,6 +23,5 @@
 
 ## Reference
 
-- [reference/ARCHITECTURE-LAYERS.md](./reference/ARCHITECTURE-LAYERS.md) — Building Block four-export layer architecture
-- [reference/building-block-structure.md](./reference/building-block-structure.md) — Building Block file structure and patterns
+- [reference/building-block-structure.md](./reference/building-block-structure.md) — How the mock and AWS entries of a Building Block share input validation
 - [reference/error-model.md](./reference/error-model.md) — How errors are named, thrown, sent to the client and caught

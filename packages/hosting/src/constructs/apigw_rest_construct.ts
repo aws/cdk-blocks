@@ -73,12 +73,14 @@ import {
 	backendBaseUrl,
 	BLOCKS_PATH_PREFIXES,
 	DEFAULT_API_PATHS,
+	expandImageEntry,
 	globToProxyPath,
 	hasInnerWildcard,
 } from './apigw_routes.js';
 import { warnInexpressibleRoutes, warnUnroutedRedirects } from './apigw_construct.js';
 import { assetProxyEnvironment } from './asset_proxy_core.js';
 import { DEFAULT_NODE_RUNTIME } from './node_runtime.js';
+import { requireTls12OnRegionalRestApi } from './rest_api_tls.js';
 
 export type ApiGatewayRestConstructProps = {
 	plan: HostingPlan;
@@ -176,6 +178,8 @@ export class ApiGatewayRestConstruct extends Construct {
 			cloudWatchRole: false,
 			binaryMediaTypes: ['*/*'],
 		});
+		// TLS 1.2+ on the `execute-api` endpoint too, which stays reachable next to a custom domain.
+		requireTls12OnRegionalRestApi(this.api);
 
 		// One API-scoped invoke permission per function (`scopePermissionToMethod:
 		// false`), not two per method: per-method permissions would grow each
@@ -283,7 +287,7 @@ export class ApiGatewayRestConstruct extends Construct {
 			this.api.root.resourceForPath(path).addMethod('ANY', assetIntegration);
 		}
 		const inexpressible: string[] = [];
-		for (const entry of plan.routes.entries) {
+		for (const entry of plan.routes.entries.flatMap(expandImageEntry)) {
 			// A wildcard inside a segment (`/*.js`) has no resource form: the default serves it.
 			if (hasInnerWildcard(entry.pattern)) {
 				inexpressible.push(entry.pattern);

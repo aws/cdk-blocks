@@ -51,6 +51,65 @@ const value = await api.getValue('greeting'); // typed: string | null
 
 Calls travel as JSON-RPC `POST`s under `/cdk-blocks/api`. Use the typed import: there are no REST paths such as `GET /api/getValue`.
 
+## What runs when
+
+`cdk-blocks/index.ts` is imported in three places, and its top-level statements run in each of them:
+
+| Where | What imports `index.ts` | What a Building Block is there |
+|---|---|---|
+| CDK synth (`npm run deploy`, `npm run sandbox`) | `BlocksStack.create()` in `index.cdk.ts`, through `backendCDKPath` | the CDK construct: it declares infrastructure, and its data methods throw |
+| Lambda, once per cold start | `createLambdaHandler(() => import('./index.js'))` in `index.handler.ts`, after it loads the app's config | the AWS SDK client |
+| Local dev server (`npm run dev`) | the dev server, each time it starts or reloads | the local mock |
+
+So module scope is for declarations: the `Scope`, the blocks and the API namespaces. Data calls and I/O go inside API methods, where they run per request, or are started lazily on first use. A `process.env` value read at module scope also differs by place: at synth it comes from the shell that deploys, on Lambda from the function's configuration.
+
+```typescript
+// cdk-blocks/index.ts
+import { Scope, ApiNamespace, KVStore } from 'aws-cdk-blocks';
+
+const scope = new Scope('my-app');
+const settings = new KVStore(scope, 'settings');
+
+// ❌ Module scope: runs at synth, on every cold start and in the dev server.
+// Synth fails with "KVStore.get() cannot be called during CDK synth".
+const theme = await settings.get('theme');
+// A network call before any request, at synth too.
+const banner = await fetch('https://example.com/banner.txt').then((res) => res.text());
+
+export const api = new ApiNamespace(scope, 'api', (context) => ({
+  async getHome() {
+    return { theme, banner };
+  },
+}));
+```
+
+```typescript
+// cdk-blocks/index.ts
+import { Scope, ApiNamespace, KVStore } from 'aws-cdk-blocks';
+
+const scope = new Scope('my-app');
+const settings = new KVStore(scope, 'settings'); // ✅ declaring a block belongs at module scope
+
+// ✅ Fetched on first use, then reused while the Lambda stays warm.
+let banner: Promise<string> | undefined;
+function getBanner(): Promise<string> {
+  banner ??= fetch('https://example.com/banner.txt')
+    .then((res) => res.text())
+    .catch((error: unknown) => {
+      banner = undefined; // let the next request retry
+      throw error;
+    });
+  return banner;
+}
+
+export const api = new ApiNamespace(scope, 'api', (context) => ({
+  async getHome() {
+    // ✅ Data calls run per request, inside the method.
+    return { theme: await settings.get('theme'), banner: await getBanner() };
+  },
+}));
+```
+
 ## Adding auth and data
 
 The same API with sign-in and a queryable store:
@@ -120,6 +179,7 @@ A frontend served from another origin than the API signs in with a federated pro
 - **Run work outside the request/response**
   - Fire-and-forget background jobs → `AsyncJob` (bb-async-job)
   - Scheduled / recurring tasks → `CronJob` (bb-cron-job)
+  - React to files uploaded to a bucket (imports, media processing) → `onObjectCreated` on `FileBucket` (bb-file-bucket)
 - **Push live updates to browsers** (chat, presence, dashboards) → `Realtime` (bb-realtime)
 - **Build AI features**
   - Agent with tool use + conversation → `Agent` (bb-agent)
@@ -180,7 +240,7 @@ Run `npm run docs` in the app to list the Building Blocks shipped with its insta
 | bb-metrics | Custom application metrics backed by Amazon CloudWatch (via Embedded Metric Format). | Amazon CloudWatch Metrics, through Embedded Metric Format. Metrics provisions no resources of its own. | metrics, cloudwatch, observability, emf |
 | bb-realtime | Real-time pub/sub messaging backed by API Gateway WebSocket + DynamoDB. | Amazon API Gateway WebSocket and Amazon DynamoDB, plus a token secret in AWS Secrets Manager or Parameter Store. | realtime, websocket, pubsub, api-gateway |
 | bb-secret | A single application secret backed by AWS Secrets Manager. | AWS Secrets Manager. | secret, secrets-manager, credentials |
-| bb-tracer | Distributed tracing backed by AWS X-Ray. | AWS X-Ray. Tracer provisions no resources of its own; it turns on active tracing for the app's Lambda computes. | tracing, distributed-tracing, xray, observability |
+| bb-tracer | Distributed tracing backed by AWS X-Ray. | AWS X-Ray. Tracer provisions no resources of its own; it turns on active tracing for the app's Lambda computes and X-Ray tracing on the shared API Gateway REST API stage. | tracing, distributed-tracing, xray, observability |
 | core | Core primitives for building full-stack applications with CDK Blocks. | Varies with the application. Hosting and the API use Amazon S3, Amazon CloudFront, Amazon API Gateway and AWS Lambda by default; each block you add provisions its own services. | framework, typescript, backend, primitives |
 | hosting | Low-level CDK L3 constructs for deploying web applications on AWS | Amazon CloudFront, Amazon S3, AWS Lambda and Amazon CloudWatch by default; AWS WAF when `waf` is enabled and Amazon Route 53 when `domain` is set. The front door can instead be an Application Load Balancer, Amazon API Gateway or an S3 website. | hosting, cloudfront, s3, static-site, ssr |
 | pipeline | CDK Pipelines-based CI/CD construct for CDK Blocks applications. | AWS CodePipeline and AWS CodeBuild, through CDK Pipelines. | ci-cd, pipelines, deployment, codepipeline |
@@ -306,7 +366,10 @@ Before they deploy, `npm run sandbox` and `npm run deploy` print the deployment 
 
 - `npm run deploy` streams CloudFormation events as they happen: `npm run -s deploy -- --output text 2>&1 | tee deploy.log` shows live progress.
 - In text mode, the events and other progress go to stderr. stdout keeps the results: the deployment target line, the `BLOCKS_DEPLOYED` line and the final URLs.
+- For a hosted frontend, `npm run deploy -- --wait-live --wait-live-timeout=30` waits for the new build after deployment. The config request and, when applicable, the CloudFront invalidation check share the same 30-second budget.
 - A deploy failure prints its reason on stderr: grep there for why a deploy failed.
+- When the CDK output of a failed `npm run deploy` or `npm run sandbox` shows that AWS denied a request, the command also says whether an AWS Organizations policy explicitly denied it, and what to check. It reads the output that it keeps at the `normal` and `quiet` levels: with `--verbose` or `--debug` there is no such guidance, and a deploy that `npm run sandbox` starts after a file change has none either.
+- After a failed sandbox deploy, `npm run sandbox` suggests `npm run sandbox:destroy` only when no stack of the sandbox existed before that deploy: destroying an existing sandbox deletes its data. Any `sandbox:destroy` also deletes a database connection string saved with `npm run db -- connect --stage sandbox`, so save it again before you redeploy.
 - To stop a deploy, press Ctrl-C or send `SIGTERM` twice.
 - On POSIX, a single `SIGTERM` or any `SIGHUP` (a closed terminal, a backgrounded `npm run deploy &`) logs a line and the deploy keeps streaming, so a stack update that CloudFormation is still applying is not abandoned. On Windows, a kill on the process tree ends the deploy.
 

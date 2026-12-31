@@ -39,7 +39,8 @@ Tracer is a **composite Building Block** — it creates no new AWS resources.
 Tracing is **presence-gated**: constructing a Tracer records intent by calling
 `registerTracer(this)` (core's tracer registry), and at finalize the framework
 enables tracing on **every** compute in the stack (`finalizeTracing()` →
-`compute.enableTracing()` for each). A Tracer never pokes an individual compute
+`compute.enableTracing()` for each) and on the stage of the shared API Gateway
+REST API, when the backend has one. A Tracer never pokes an individual compute
 directly, so any number of Tracers coexist (the registry just records a
 boolean), and one Tracer anywhere in the app turns on tracing fleet-wide. This
 is deliberate: X-Ray provisions real, costed infrastructure, so it stays off
@@ -51,12 +52,15 @@ For a Lambda compute, `enableTracing()` turns on:
 - **IAM permissions:** `xray:PutTraceSegments` and `xray:PutTelemetryRecords` on resource `'*'`, added to the shared execution role.
 - **No sampling rules:** X-Ray sampling rules are not managed by this BB. The default sampling rule (1 req/sec + 5% of additional requests) applies unless configured externally.
 
+For the shared REST API, `finalizeTracing()` sets `TracingEnabled` on the `AWS::ApiGateway::Stage` (L1 construct), so a trace starts at API Gateway rather than at the function. API Gateway sends those segments itself, so the execution role needs no extra permission.
+
 When `enabled: false` is passed, `registerTracer` is not called — that Tracer records no intent. (If another Tracer in the app is enabled, tracing is still turned on fleet-wide.)
 
 ## Mock Implementation
 
 - `startSegment` captures timing (start/end timestamps via `Date.now()`) and tracks the running trace and parent segment in an `AsyncLocalStorage` context, one per `Tracer` instance.
 - Each top-level `startSegment` call starts its own trace, so overlapping calls (concurrent dev-server requests) keep separate trace IDs, annotations, metadata and segment trees. A nested `startSegment` call joins the trace of its own async chain, and its record is added to that chain's parent `children` array, including segments run in parallel with `Promise.all`.
+- Deferred work can retain its async context after a segment ends. It joins the nearest open ancestor, or starts a new trace if the root has already ended.
 - `getTraceId()`, `addAnnotation()` and `addMetadata()` called inside a segment apply to that segment's trace. Called outside any segment, they apply to the next top-level segment.
 - When `fn` throws, `startSegment` rethrows the original value unchanged, whatever it is (`undefined`, `null`, a string, a non-`Error` object). The recorded `error` follows X-Ray's `addError`: an `Error` or other object records its string `name` and `message`, a string records `{ name: '', message }`, and any other value records no error.
 - Annotations and metadata are stored on each `MockSegment` instance and copied to the `TraceRecord` on segment close.

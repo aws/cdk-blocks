@@ -159,6 +159,7 @@ get(..._a: unknown[]): never { return synthGuard('Thing', 'get'); }      // stub
 
 **Checklist for a new BB:**
 - conditional exports across all entry points + `prebuild` version script
+- `sideEffects` in `package.json`, listing every built file that does something when it is only imported: the mock entry (its `assertNotMockInDeployedEnv()` call) and any client middleware. Without the field, every app's Lambda carries the block; a file missing from the list disappears from bundles without an error. A file that is not listed re-exports values by name, not with `export *`: esbuild can skip initializing the module behind it. The umbrella `packages/blocks` must not declare it. Enforced by `bundle-side-effects.test.ts` in `packages/blocks`; add a new client middleware to its `cases`
 - `types.ts` types-only
 - every named runtime export in `index.mock.ts` exists in the `cdk` and `aws-runtime` entries, and so does every public method of each exported class; under `cdk` each runtime-only method must throw via `synthGuard` (all enforced by `conditional-exports.test.ts` in `packages/blocks`; a method that must work at synth goes in its `SYNTH_SAFE_METHODS`); `browser` entries are intentionally narrower and are outside this full-export parity check, but every BB with `*Errors` constants needs one that re-exports them from `errors.js` (same values; also enforced by `conditional-exports.test.ts`)
 - mock↔AWS validation parity: caller-input validation lives in `src/validation.ts` and is called by **both** `index.mock.ts` and `index.aws.ts` at the same point in each method, throwing the same branded error; a `src/parity.test.ts` runs one table of cases against the mock and the AWS entry (SDK stubbed) and asserts the same named error or success, plus the captured SDK input on success. Enforced by `mock-aws-parity.test.ts` in `packages/blocks` (see [validation parity](docs/reference/building-block-structure.md#mock-and-aws-validation-parity)); never validate on only one side
@@ -177,7 +178,7 @@ get(..._a: unknown[]): never { return synthGuard('Thing', 'get'); }      // stub
 **→ Start here:** Read `CONTRIBUTING.md` for the full checklist, then:
 1. Read `docs/design/API-DESIGN.md` for API guidelines (G1–G18)
 2. Study an existing BB (e.g., `packages/bb-kv-store/`) for the file pattern
-3. Read `docs/reference/building-block-structure.md` for conventions
+3. Read `docs/reference/building-block-structure.md` for mock and AWS validation parity
 4. Read `docs/reference/error-model.md` for how to name, brand and throw errors
 5. Follow the **"Authoring a NEW Building Block"** section above
 
@@ -195,8 +196,8 @@ get(..._a: unknown[]): never { return synthGuard('Thing', 'get'); }      // stub
 7. Verify no regressions in related packages
 
 ### Understanding Architecture
-1. `docs/reference/ARCHITECTURE-LAYERS.md` — the four-export layer model
-2. `docs/reference/building-block-structure.md` — file conventions
+1. **"Architecture in 60 seconds"** above — the entry points and export conditions
+2. **"Authoring a NEW Building Block"** above — file conventions
 3. Root `README.md` — how conditional exports work
 
 ### Discovering Building Block Documentation

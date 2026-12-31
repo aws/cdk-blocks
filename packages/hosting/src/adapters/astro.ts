@@ -25,7 +25,17 @@
  * imports the user's config and force-merges `output: 'server'` +
  * `adapter: node({ mode: 'standalone' })`. The bridge is removed after
  * build (success or failure). When the user already configured
- * `@astrojs/node`, the bridge is skipped.
+ * `@astrojs/node`, their adapter and config are kept, and the bridge
+ * only makes the build bundle the app's dependencies into the server
+ * output, because the Lambda zip ships `dist/` without `node_modules`.
+ * Any other user-configured adapter is built from the user's config
+ * as-is.
+ *
+ * Both bridges add a build-only Vite plugin that writes a sentinel file
+ * next to the bridge. A build that exits 0 without it ran without the
+ * bridge config (a build command that drops `--config`), and fails synth.
+ * A user `@astrojs/node` in `middleware` mode fails synth too: its server
+ * entry starts no server.
  */
 import { spawn } from './spawn.js';
 import { appBuildEnv } from './shared/app_build_env.js';
@@ -58,6 +68,12 @@ export type AstroAdapterOptions = {
    * Override the build command. Defaults to `npm run build` when the
    * user's `package.json` defines a `build` script, falling back to
    * `npx astro build`.
+   *
+   * When the build runs through a config bridge, `-- --config <bridge>` is
+   * appended to this command and to `npm run build`, so a command given here
+   * must pass arguments after `--` on to `astro build`. The `npx astro build`
+   * fallback gets `--config <bridge>` without `--`, because Astro ignores
+   * options after `--`.
    */
   buildCommand?: string[];
   /**
@@ -66,6 +82,10 @@ export type AstroAdapterOptions = {
    * payload ceiling. Set to `Infinity` or `0` to opt out (not
    * recommended; oversized requests then fail mid-stream at the
    * platform boundary instead of with a clean 413).
+   *
+   * Applies when the adapter wires `@astrojs/node` for the app. An app
+   * that configures `@astrojs/node` itself keeps its own adapter
+   * options, and this value is not applied to it.
    */
   bodySizeLimit?: number;
 };
@@ -79,9 +99,48 @@ const ASTRO_SERVER_PORT = 3000;
 /** Bridge files live here, hidden from the user. */
 const BRIDGE_DIR_REL = path.posix.join('.hosting', 'astro');
 const BRIDGE_CONFIG_FILE = 'config-bridge.mjs';
+/**
+ * Written next to the bridge by its Vite plugin when a build loads the
+ * bridge config. A build command that drops `--config` leaves it missing.
+ */
+const BRIDGE_SENTINEL_FILE = 'bundled';
+/**
+ * Written by the bundling bridge's plugin with the `mode` the user's
+ * `@astrojs/node` (10 or later) is built with. Those versions pass their
+ * options through the virtual module {@link ASTRO_NODE_CONFIG_MODULE_ID}
+ * rather than writing them into `dist/server/entry.mjs`.
+ */
+const BRIDGE_NODE_MODE_FILE = 'node-mode';
+/** Resolved id of `@astrojs/node`'s options module (10 or later). */
+const ASTRO_NODE_CONFIG_MODULE_ID = '\0virtual:astro-node:config';
 
-/** Pinned to match astro@^5/^6 peer-dep. Bump in lockstep on Astro majors. */
-const ASTROJS_NODE_PIN = '@astrojs/node@^9';
+/**
+ * `@astrojs/node` major made for each Astro major. An Astro major that isn't
+ * listed gets `latest` (see {@link astroNodeSpec}).
+ */
+const ASTROJS_NODE_MAJOR: Record<number, number | undefined> = { 4: 8, 5: 9, 6: 10, 7: 11 };
+
+/**
+ * Astro versions (`below`, per major) on which every `@astrojs/node` release
+ * that runs lacks security fixes, although an Astro update within the major
+ * brings a release that has them. `update` raises both minimums, because pnpm
+ * keeps an installed version that a wider range accepts.
+ *
+ * The peer ranges don't show it for Astro 6 and 7: from 10.0.3 on
+ * `@astrojs/node` can't build below Astro 6.0.7, and from 11.1.3 on its server
+ * crashes at start below Astro 7.2.3, which added `app.getLogger`.
+ */
+const ASTRO_WITHOUT_FIXES: Record<number, { below: string; update: string } | undefined> = {
+  5: { below: '5.17.3', update: 'astro@^5.17.3 @astrojs/node@^9.5.4' },
+  6: { below: '6.0.7', update: 'astro@^6.4.0 @astrojs/node@^10.1.4' },
+  7: { below: '7.2.3', update: 'astro@^7.5.0 @astrojs/node@^11.2.0' },
+};
+
+/** Their peer range accepts Astro 6.3, but they can't build below Astro 6.4.0. */
+const ASTROJS_NODE_NEEDS_ASTRO_6_4 = '>=10.1.2 <11';
+
+/** Releases covered by GHSA-r3h5-4585-7x3w; GHSA-qh8j-hqjv-7m4x covers 11.1.2 and older. */
+const ASTROJS_NODE_WITH_ADVISORY = '<=11.1.11';
 
 /**
  * `sharp` version installed into the SSR bundle for Astro's default image
@@ -138,7 +197,7 @@ export const astroAdapter = (options: AstroAdapterOptions): DeployManifest => {
   const skipBuild = shouldSkipBuild(options.skipBuild, () => fs.existsSync(path.join(projectDir, 'dist')));
   const bodySizeLimit = options.bodySizeLimit ?? DEFAULT_BODY_SIZE_LIMIT_BYTES;
 
-  assertAstroVersion(projectDir);
+  const astroVersion = assertAstroVersion(projectDir);
 
   // Load the user's config BEFORE the build — we need the output mode
   // to decide whether the bridge should run, and so the post-build
@@ -153,6 +212,18 @@ export const astroAdapter = (options: AstroAdapterOptions): DeployManifest => {
     typeof config.base === 'string' ? config.base : undefined,
   );
 
+  // The user's own `@astrojs/node` stays, in any output mode (a `static`
+  // config with an adapter still emits a server for its on-demand
+  // pages). Its build must bundle the app's dependencies like the
+  // transparent build does: only `dist/` is uploaded, so an import the
+  // build leaves pointing at `node_modules` crashes the server at start.
+  // `@astrojs/node` is the name that adapter registers its integration under.
+  const userNodeAdapter = config.adapter?.name === '@astrojs/node';
+  // The `mode` the user's `@astrojs/node` (10 or later) was built with, as
+  // the bundling bridge recorded it. Older versions write it into
+  // `dist/server/entry.mjs`, which is read after the build instead.
+  let builtNodeMode: string | undefined;
+
   if (!skipBuild) {
     // Bridge-decision: only honor a user adapter when it's wired in
     // astro.config (`adapter:` field). Checking `node_modules` alone is
@@ -162,18 +233,31 @@ export const astroAdapter = (options: AstroAdapterOptions): DeployManifest => {
     // canonical `[NoAdapterInstalled]` build crash.
     const userConfiguredAdapter = config.adapter !== undefined;
     const useBridge = userOutput !== 'static' && !userConfiguredAdapter;
-    let cleanupBridge: (() => void) | undefined;
+    let bridge: AstroBridge | undefined;
     if (useBridge) {
-      cleanupBridge = installAstroBridge(projectDir, bodySizeLimit);
+      bridge = installAstroBridge(projectDir, astroVersion, { adapter: 'node', bodySizeLimit });
+    } else if (userNodeAdapter) {
+      bridge = installAstroBridge(projectDir, astroVersion, { adapter: 'user' });
     } else if (userOutput !== 'static') {
       process.stderr.write(
         '✨ Detected user-configured adapter in astro.config; using user config as-is.\n',
       );
     }
     try {
-      runAstroBuild(projectDir, buildCommand, useBridge);
+      const cmd = runAstroBuild(projectDir, astroVersion, buildCommand, bridge?.mode);
+      if (bridge) {
+        // A build command that drops `--config` builds the app's own config
+        // and exits 0, and its server would fail at start once deployed,
+        // unless that config already bundles the dependencies itself.
+        const outcome = bridge.outcome();
+        const appBundlesItself = bridge.mode === 'user' && config.vite?.ssr?.noExternal === true;
+        if (!outcome.applied && !appBundlesItself) {
+          throw bridgeNotAppliedError(cmd, buildCommand !== undefined && buildCommand.length > 0);
+        }
+        builtNodeMode = outcome.nodeMode;
+      }
     } finally {
-      cleanupBridge?.();
+      bridge?.cleanup();
     }
   }
 
@@ -199,6 +283,13 @@ export const astroAdapter = (options: AstroAdapterOptions): DeployManifest => {
     }
   } else {
     ensureSsrBuildOutput(clientDir, serverDir, serverEntry, output);
+    if (!skipBuild && (userNodeAdapter || config.adapter === undefined)) {
+      // Read again: installing @astrojs/node can also update Astro.
+      assertAstroNodeStarts(projectDir, assertAstroVersion(projectDir));
+    }
+    if (userNodeAdapter && (builtNodeMode ?? readAstroNodeEntryMode(serverEntry)) === 'middleware') {
+      throw nodeMiddlewareModeError();
+    }
   }
 
   const manifest: DeployManifest =
@@ -243,7 +334,7 @@ export const astroAdapter = (options: AstroAdapterOptions): DeployManifest => {
   // inlined into the function source — so the old 10 KB-CloudFront-Function
   // code limit that motivated the cap no longer applies. The authoritative
   // bound is the KVS store/chunk budget enforced centrally in
-  // `buildKvsEntries` (kvs_router.ts), which throws a friendly
+  // `renderKvsEntries` (kvs_router.ts), which throws a friendly
   // `TooManyRoutesError` / `RouteTableTooLargeError` if the tables genuinely
   // exceed the safe per-request read budget.
   if (liftedRedirects.length > 0) {
@@ -307,8 +398,6 @@ export const astroAdapter = (options: AstroAdapterOptions): DeployManifest => {
     }
   }
 
-  warnIfImageOptUnreachable(manifest, staticDir);
-
   // No image function (`skipImageOptimization`): the door answers `/_image`
   // itself, so record the allowlist it redirects remote sources to.
   if (buildProfile().skipImageOptimization) {
@@ -334,9 +423,10 @@ type AstroConfigShape = {
    * adapter when this field is set — checking node_modules alone is
    * unreliable because `@astrojs/node` can land in node_modules from a
    * prior install or as a transitive dep without ever being wired in
-   * astro.config.
+   * astro.config. Its `name` tells `@astrojs/node` from any other
+   * adapter.
    */
-  adapter?: unknown;
+  adapter?: { name?: string };
   image?: {
     domains?: string[];
     remotePatterns?: unknown;
@@ -356,6 +446,8 @@ type AstroConfigShape = {
    * {@link publicFileRoutes}).
    */
   srcDir?: string | URL;
+  /** Read for `ssr.noExternal`: `true` means the app's own build bundles its dependencies. */
+  vite?: { ssr?: { noExternal?: unknown } };
 };
 
 /**
@@ -390,7 +482,8 @@ const astroImageRemoteSources = (config: AstroConfigShape): DeployManifest['imag
 
 // ---- pipeline steps ----
 
-const assertAstroVersion = (projectDir: string): void => {
+/** @returns the installed Astro version */
+const assertAstroVersion = (projectDir: string): string => {
   // Read the version from `node_modules/astro/package.json` rather than
   // the project's own `package.json` spec range. This matters when:
   //   - the user declared `^4.0.0` but never ran `npm install` (no
@@ -412,15 +505,43 @@ const assertAstroVersion = (projectDir: string): void => {
         'If you are on Astro 3.x, follow the upgrade guide at https://docs.astro.build/en/upgrade-astro/.',
     });
   }
+  return version;
 };
 
 const userHasAstroJsNode = (projectDir: string): boolean =>
   projectHasPackage('@astrojs/node', projectDir);
 
+/**
+ * What the config bridge changes for the build:
+ *   - `node`: the app wired no adapter, so the bridge sets `output: 'server'`
+ *     and `@astrojs/node` standalone, and bundles the app's dependencies.
+ *   - `user`: the app wired `@astrojs/node` itself, so the bridge keeps the
+ *     app's config and only bundles the app's dependencies.
+ */
+type AstroBridgeMode =
+  | { adapter: 'node'; bodySizeLimit: number }
+  | { adapter: 'user' };
+
+/** What the bridge's Vite plugin recorded during the build. */
+type AstroBridgeOutcome = {
+  /** A Vite build loaded the bridge config: its plugin wrote the sentinel. */
+  applied: boolean;
+  /** `mode` of the user's `@astrojs/node` 10 or later (`user` bridge only). */
+  nodeMode: string | undefined;
+};
+
+type AstroBridge = {
+  mode: AstroBridgeMode['adapter'];
+  /** Read before `cleanup`, which removes what the plugin wrote. */
+  outcome: () => AstroBridgeOutcome;
+  cleanup: () => void;
+};
+
 const installAstroBridge = (
   projectDir: string,
-  bodySizeLimit: number,
-): (() => void) => {
+  astroVersion: string,
+  mode: AstroBridgeMode,
+): AstroBridge => {
   const userConfigPath = findAstroConfigPath(projectDir);
   if (!userConfigPath) {
     throw new HostingError('AstroConfigNotFoundError', {
@@ -437,6 +558,12 @@ const installAstroBridge = (
   const createdBridgeDir = !fs.existsSync(bridgeDir);
 
   fs.mkdirSync(bridgeDir, { recursive: true });
+  const sentinelPath = path.join(bridgeDir, BRIDGE_SENTINEL_FILE);
+  const nodeModePath = path.join(bridgeDir, BRIDGE_NODE_MODE_FILE);
+  // Left behind by an earlier build whose cleanup failed, they would make
+  // this build look applied.
+  fs.rmSync(sentinelPath, { force: true });
+  fs.rmSync(nodeModePath, { force: true });
 
   // Forward-slash relative path from `<projectDir>/.hosting/astro/`
   // back to the user's config; works on both POSIX and Windows because
@@ -448,30 +575,46 @@ const installAstroBridge = (
   );
   fs.writeFileSync(
     path.join(bridgeDir, BRIDGE_CONFIG_FILE),
-    buildBridgeConfigSource(userConfigRelative, bodySizeLimit),
+    mode.adapter === 'node'
+      ? buildBridgeConfigSource(userConfigRelative, mode.bodySizeLimit, sentinelPath)
+      : buildBundlingBridgeConfigSource(userConfigRelative, sentinelPath, nodeModePath),
     'utf-8',
   );
 
-  installAstroJsNode(projectDir);
-  process.stderr.write(
-    '✨ Installed Astro bridge (transparent build)\n',
-  );
+  if (mode.adapter === 'node') {
+    installAstroJsNode(projectDir, astroVersion);
+    process.stderr.write(
+      '✨ Installed Astro bridge (transparent build)\n',
+    );
+  } else {
+    process.stderr.write(
+      '✨ Detected @astrojs/node in astro.config; keeping it and bundling the ' +
+        "app's dependencies into the server output for this build.\n",
+    );
+  }
 
-  return (): void => {
+  const outcome = (): AstroBridgeOutcome => ({
+    applied: fs.existsSync(sentinelPath),
+    nodeMode: fs.existsSync(nodeModePath) ? fs.readFileSync(nodeModePath, 'utf-8') : undefined,
+  });
+
+  const cleanup = (): void => {
     try {
-      const cfg = path.join(bridgeDir, BRIDGE_CONFIG_FILE);
-      if (fs.existsSync(cfg)) fs.rmSync(cfg);
+      for (const file of [BRIDGE_CONFIG_FILE, BRIDGE_SENTINEL_FILE, BRIDGE_NODE_MODE_FILE]) {
+        fs.rmSync(path.join(bridgeDir, file), { force: true });
+      }
       if (createdBridgeDir && fs.existsSync(bridgeDir)) {
         if (fs.readdirSync(bridgeDir).length === 0) fs.rmdirSync(bridgeDir);
       }
       if (createdParentDir && fs.existsSync(parentDir)) {
         if (fs.readdirSync(parentDir).length === 0) fs.rmdirSync(parentDir);
       }
-      
     } catch {
       // Best-effort cleanup; a leftover bridge directory shouldn't fail the deploy.
     }
   };
+
+  return { mode: mode.adapter, outcome, cleanup };
 };
 
 /**
@@ -487,8 +630,8 @@ const installAstroBridge = (
  * `bun.lockb`); we treat that as bun.
  *
  * Return shape: { command, args } so the caller can spawn directly.
- * We pin the package version via `ASTROJS_NODE_PIN` (e.g.
- * `@astrojs/node@^9`); each manager's CLI accepts that same form.
+ * The package spec carries a version or range (e.g. `@astrojs/node@^9`);
+ * each manager's CLI accepts that same form.
  */
 type PackageManagerInstall = {
   command: 'pnpm' | 'yarn' | 'bun' | 'npm';
@@ -501,10 +644,14 @@ const detectPackageManagerInstallCommand = (
 ): PackageManagerInstall => {
   const has = (file: string): boolean =>
     fs.existsSync(path.join(projectDir, file));
+  // For an exact version, npm saves `^version` otherwise, and so does pnpm
+  // over a caret range that is already in package.json. A later install
+  // without a lockfile could then pick a release that rejects the app's Astro.
+  const saveExact = /@\d/.test(packageSpec) ? ['--save-exact'] : [];
   if (has('pnpm-lock.yaml')) {
     return {
       command: 'pnpm',
-      args: ['add', '--silent', packageSpec],
+      args: ['add', '--silent', ...saveExact, packageSpec],
     };
   }
   if (has('yarn.lock')) {
@@ -529,12 +676,172 @@ const detectPackageManagerInstallCommand = (
       '--no-audit',
       '--no-fund',
       '--silent',
+      ...saveExact,
       packageSpec,
     ],
   };
 };
 
-const installAstroJsNode = (projectDir: string): void => {
+/** The install command as the user should type it: with its output visible. */
+const installCommandText = ({ command, args }: PackageManagerInstall): string =>
+  [command, ...args.filter((arg) => arg !== '--silent')].join(' ');
+
+const acceptsAstro = (peerRange: string, astroVersion: string): boolean =>
+  semver.satisfies(astroVersion, peerRange, { includePrerelease: true });
+
+const lacksFixes = (astroVersion: string): boolean => {
+  const entry = ASTRO_WITHOUT_FIXES[semver.major(astroVersion)];
+  return entry !== undefined && semver.lt(astroVersion, entry.below);
+};
+
+/** The command that updates Astro and `@astrojs/node` within the installed Astro major, if one is known. */
+const astroUpdateCommand = (projectDir: string, astroVersion: string): string =>
+  installCommandText(
+    detectPackageManagerInstallCommand(
+      projectDir,
+      ASTRO_WITHOUT_FIXES[semver.major(astroVersion)]?.update ?? 'astro@latest @astrojs/node@latest',
+    ),
+  );
+
+/** Why Hosting installs no `@astrojs/node` for the installed Astro. */
+const noAstroNodeReason = (astroVersion: string): string =>
+  lacksFixes(astroVersion)
+    ? `The @astrojs/node releases that support the installed Astro ${astroVersion} lack security fixes ` +
+      `that a newer Astro ${semver.major(astroVersion)} brings`
+    : `No @astrojs/node release accepts the installed Astro ${astroVersion}`;
+
+/**
+ * Package spec of the newest `@astrojs/node` that runs on the installed Astro,
+ * or `undefined` when there is none or it {@link lacksFixes}.
+ *
+ * The Astro major alone doesn't decide it: a minor or patch release of
+ * `@astrojs/node` can raise its minimum Astro version. `npm view` reads the
+ * ranges with the app's own `.npmrc` (registry, credentials, proxy).
+ */
+const astroNodeSpec = (projectDir: string, astroVersion: string): string | undefined => {
+  const major = ASTROJS_NODE_MAJOR[semver.major(astroVersion)];
+  const majorSpec = `@astrojs/node@${major ? `^${major}` : 'latest'}`;
+  // The newest 9.x runs on Astro 5.7 and later, also outside its peer range.
+  // npm updates Astro when package.json allows it, and refuses otherwise.
+  if (major === 9) return majorSpec;
+
+  if (lacksFixes(astroVersion)) return undefined;
+
+  let releases: { version: string; astroRange: string }[];
+  try {
+    const stdout = spawn.output(
+      'npm',
+      // npm's default retries take over a minute when the registry is unreachable.
+      ['view', '@astrojs/node@>=7', 'version', 'peerDependencies.astro', '--json', '--fetch-retries=1'],
+      { cwd: projectDir, stdio: ['ignore', 'pipe', 'ignore'], timeout: 30_000 },
+    );
+    // A single match is printed as an object rather than an array.
+    const found = [JSON.parse(stdout)].flat() as { version: string; 'peerDependencies.astro'?: string }[];
+    releases = found.flatMap(({ version, 'peerDependencies.astro': astroRange }) =>
+      astroRange ? [{ version, astroRange }] : [],
+    );
+    if (releases.length === 0) throw new Error('the registry returned no peer dependency ranges');
+  } catch (error) {
+    // Where the newest release of the major doesn't run on every Astro of its major.
+    const fallback =
+      major === 11 ? '@astrojs/node@11.1.15'
+      : major === 10 && semver.lt(astroVersion, '6.3.0') ? '@astrojs/node@10.0.6'
+      : major === 10 && semver.lt(astroVersion, '6.4.0') ? '@astrojs/node@10.1.1'
+      : majorSpec;
+    process.stderr.write(
+      `⚠️  Could not look up which @astrojs/node releases accept Astro ${astroVersion} ` +
+        `(${(error as Error).message}); using ${fallback}.\n`,
+    );
+    return fallback;
+  }
+  const versions = releases.map(({ version }) => version);
+  const newest = semver.maxSatisfying(
+    releases
+      .filter(
+        ({ version, astroRange }) =>
+          acceptsAstro(astroRange, astroVersion) &&
+          !(semver.lt(astroVersion, '6.4.0') && semver.satisfies(version, ASTROJS_NODE_NEEDS_ASTRO_6_4)),
+      )
+      .map(({ version }) => version),
+    '*',
+  );
+  if (!newest) return undefined;
+  const majorRange = `^${semver.major(newest)}`;
+  // A caret range would resolve to a newer release that can't be used with this Astro.
+  const pinned = semver.maxSatisfying(versions, majorRange) !== newest;
+  return `@astrojs/node@${pinned ? newest : majorRange}`;
+};
+
+/**
+ * What to tell a user whose installed `@astrojs/node` is made for another
+ * Astro major and doesn't accept the installed Astro. A release of the right
+ * major is left alone: it often runs on an Astro older than its peer range.
+ * Not an error by itself: some pairs of different majors build and run too.
+ */
+const astroNodeMismatch = (projectDir: string, astroVersion: string): string | undefined => {
+  const node = getProjectPackageInfo('@astrojs/node', projectDir);
+  const astroRange = node?.packageJson.peerDependencies?.astro;
+  if (!node?.version || !astroRange || acceptsAstro(astroRange, astroVersion)) return undefined;
+  if (semver.major(node.version) === ASTROJS_NODE_MAJOR[semver.major(astroVersion)]) return undefined;
+  const spec = lacksFixes(astroVersion) ? undefined : astroNodeSpec(projectDir, astroVersion);
+  const fix = spec
+    ? `Run \`${installCommandText(detectPackageManagerInstallCommand(projectDir, spec))}\`.`
+    : `${noAstroNodeReason(astroVersion)}. Run \`${astroUpdateCommand(projectDir, astroVersion)}\`.`;
+  return (
+    `The installed @astrojs/node ${node.version} accepts Astro ${astroRange}, but Astro ${astroVersion} is ` +
+    `installed. The build can fail, or the server can fail at start. ${fix}`
+  );
+};
+
+/**
+ * Fails on the pairs whose build passes and whose server crashes before it
+ * listens, although the peer ranges accept most of them: `@astrojs/node` calls
+ * `app.getLogger` from 11.1.3 on, which Astro 7 has from 7.2.3, and
+ * `app.getAdapterLogger` in 10.0.x, which Astro 6 has only before 6.3.0.
+ */
+const assertAstroNodeStarts = (projectDir: string, astroVersion: string): void => {
+  const node = getProjectPackageInfo('@astrojs/node', projectDir)?.version;
+  if (!node) return;
+  let needs: string;
+  let command: string;
+  if (semver.major(astroVersion) === 7 && lacksFixes(astroVersion) && semver.gte(node, '11.1.3')) {
+    needs = 'Astro 7.2.3 or later';
+    command = astroUpdateCommand(projectDir, astroVersion);
+  } else if (semver.satisfies(astroVersion, '>=6.3.0 <7') && semver.satisfies(node, '~10.0.0')) {
+    needs = 'an Astro 6 before 6.3.0';
+    // A minimum, because a package manager can keep an installed 10.0.x for `^10`.
+    const spec = `@astrojs/node@${semver.lt(astroVersion, '6.4.0') ? '10.1.1' : '^10.1.4'}`;
+    command = installCommandText(detectPackageManagerInstallCommand(projectDir, spec));
+  } else {
+    return;
+  }
+  throw new HostingError('AstroNodeVersionError', {
+    message: `The server can't start: @astrojs/node ${node} needs ${needs}, but Astro ${astroVersion} is installed.`,
+    resolution: `Run \`${command}\` and re-run.`,
+  });
+};
+
+/** Warns when the release that was just installed is not the newest one, or an advisory covers it. */
+const warnAboutInstalledAstroNode = (projectDir: string, astroVersion: string, spec: string): void => {
+  const node = getProjectPackageInfo('@astrojs/node', projectDir)?.version;
+  if (!node) return;
+  if (semver.satisfies(node, ASTROJS_NODE_WITH_ADVISORY)) {
+    const command = installCommandText(
+      detectPackageManagerInstallCommand(projectDir, 'astro@latest @astrojs/node@latest'),
+    );
+    process.stderr.write(
+      `⚠️  Published security advisories cover @astrojs/node ${node}, and no release for Astro ` +
+        `${semver.major(astroVersion)} fixes them all. To get one that does, follow Astro's upgrade guide and run \`${command}\`.\n`,
+    );
+  } else if (/@\d/.test(spec)) {
+    process.stderr.write(
+      `⚠️  @astrojs/node ${node} is not the newest release, which needs a newer Astro than ${astroVersion}. ` +
+        `To get it, run \`${astroUpdateCommand(projectDir, astroVersion)}\`.\n`,
+    );
+  }
+};
+
+const installAstroJsNode = (projectDir: string, astroVersion: string): void => {
   // Re-check presence right before install: when a user runs the same
   // adapter twice in a single Node process (rare but observed in test
   // harnesses), the first call already installed the dep — skip the
@@ -554,12 +861,16 @@ const installAstroJsNode = (projectDir: string): void => {
   // The user will see a NEW entry in their package.json + their
   // lockfile after this install — they should commit both for
   // reproducibility.
-  const install = detectPackageManagerInstallCommand(
-    projectDir,
-    ASTROJS_NODE_PIN,
-  );
+  const spec = astroNodeSpec(projectDir, astroVersion);
+  if (!spec) {
+    throw new HostingError('AstroBridgeInstallError', {
+      message: `${noAstroNodeReason(astroVersion)}, so Hosting did not install one for the Astro SSR bridge.`,
+      resolution: `Run \`${astroUpdateCommand(projectDir, astroVersion)}\` and re-run.`,
+    });
+  }
+  const install = detectPackageManagerInstallCommand(projectDir, spec);
   process.stderr.write(
-    `\u{1F4E6} Installing ${ASTROJS_NODE_PIN} via ${install.command} ` +
+    `\u{1F4E6} Installing ${spec} via ${install.command} ` +
       `(saved to package.json — commit the change so CI rebuilds reproduce)\n`,
   );
   try {
@@ -574,18 +885,34 @@ const installAstroJsNode = (projectDir: string): void => {
         message:
           'Failed to install @astrojs/node — required for the Astro SSR bridge.',
         resolution:
-          `Try \`${install.command} ${install.args.join(' ')}\` in your project to diagnose, ` +
-          'or pin @astrojs/node yourself in package.json and re-run.',
+          `Run \`${installCommandText(install)}\` in your project to see why, then re-run. ` +
+          'If it reports a peer dependency conflict, ' +
+          (lacksFixes(astroVersion)
+            ? `update Astro with \`${astroUpdateCommand(projectDir, astroVersion)}\`. ` +
+              `${noAstroNodeReason(astroVersion)}, so Hosting does not install one of those.`
+            : `install a release that accepts Astro ${astroVersion}: ` +
+              '`npm view "@astrojs/node@>=7" version peerDependencies.astro` lists them.'),
       },
       error as Error,
     );
   }
+  warnAboutInstalledAstroNode(projectDir, astroVersion, spec);
 };
+
+/**
+ * Source of the statement that writes the bridge sentinel. Both bridges
+ * run it from the `config` hook of a Vite plugin with `apply: 'build'`, so
+ * the file exists only when a Vite build loaded the bridge config.
+ */
+const writeSentinelSource = (sentinelPath: string): string =>
+  `writeFileSync(${JSON.stringify(sentinelPath)}, '')`;
 
 const buildBridgeConfigSource = (
   userConfigRelativePath: string,
   bodySizeLimit: number,
-): string => `import userConfig from '${userConfigRelativePath}';
+  sentinelPath: string,
+): string => `import { writeFileSync } from 'node:fs';
+import userConfig from '${userConfigRelativePath}';
 import node from '@astrojs/node';
 
 if (userConfig.adapter) {
@@ -611,29 +938,102 @@ export default {
       // \`vite.ssr.noExternal: ['my-pkg']\` in your astro.config.
       noExternal: true,
     },
+    plugins: [
+      ...((userConfig.vite ?? {}).plugins ?? []),
+      {
+        name: 'aws-blocks-hosting:config-bridge-applied',
+        apply: 'build',
+        config: () => {
+          ${writeSentinelSource(sentinelPath)};
+        },
+      },
+    ],
   },
 };
 `;
 
+/**
+ * Bridge for an app that wired `@astrojs/node` itself: the app's config is
+ * passed through unchanged, plus one Vite plugin that sets
+ * `ssr.noExternal: true`, so the server output imports nothing from the
+ * app's `node_modules` (which the Lambda zip does not contain).
+ *
+ * The setting comes from a plugin with `apply: 'build'` rather than from
+ * `vite.ssr` so that it reaches the Vite build only. `astro build` also
+ * starts a Vite dev server to sync content collections, and there
+ * `noExternal: true` runs CJS-only packages through the module runner,
+ * which fails with "module is not defined".
+ *
+ * A package the app lists in `vite.ssr.external` stays external: Vite gives
+ * an explicit `external` list priority over `noExternal: true`.
+ *
+ * The plugin also writes the bridge sentinel, and records the `mode` that
+ * `@astrojs/node` 10 or later serializes into its options module
+ * (`export const mode = "standalone";`), so the adapter can reject
+ * `middleware` mode after the build.
+ */
+const buildBundlingBridgeConfigSource = (
+  userConfigRelativePath: string,
+  sentinelPath: string,
+  nodeModePath: string,
+): string => `import { writeFileSync } from 'node:fs';
+import userConfig from '${userConfigRelativePath}';
+
+export default {
+  ...userConfig,
+  vite: {
+    ...(userConfig.vite ?? {}),
+    plugins: [
+      ...((userConfig.vite ?? {}).plugins ?? []),
+      {
+        name: 'aws-blocks-hosting:bundle-server-dependencies',
+        apply: 'build',
+        config: () => {
+          ${writeSentinelSource(sentinelPath)};
+          return { ssr: { noExternal: true } };
+        },
+        transform: {
+          filter: { id: /^\\0virtual:astro-node:config$/ },
+          handler: (code, id) => {
+            if (id !== ${JSON.stringify(ASTRO_NODE_CONFIG_MODULE_ID)}) return;
+            const mode = /^export\\s+const\\s+mode\\s*=\\s*"([^"]*)"/m.exec(code);
+            if (mode) writeFileSync(${JSON.stringify(nodeModePath)}, mode[1]);
+          },
+        },
+      },
+    ],
+  },
+};
+`;
+
+/**
+ * Run the Astro build, through the bridge config when `bridge` is set.
+ * @returns the command that ran
+ */
 const runAstroBuild = (
   projectDir: string,
+  astroVersion: string,
   buildCommand: string[] | undefined,
-  useBridgeConfig: boolean,
-): void => {
-  const baseCmd =
-    buildCommand && buildCommand.length > 0
-      ? buildCommand
-      : projectHasBuildScript(projectDir)
-        ? ['npm', 'run', 'build']
-        : ['npx', 'astro', 'build'];
-  const cmd = useBridgeConfig
+  bridge: AstroBridgeMode['adapter'] | undefined,
+): string[] => {
+  const userCommand = buildCommand && buildCommand.length > 0 ? buildCommand : undefined;
+  const viaBuildScript = !userCommand && projectHasBuildScript(projectDir);
+  const baseCmd = userCommand ?? (viaBuildScript ? ['npm', 'run', 'build'] : ['npx', 'astro', 'build']);
+  // `npm run build -- <args>` hands the args to the script, and so does a
+  // user command that wraps one. The fallback runs `astro build` directly,
+  // and Astro ignores options after `--`, so it takes `--config` as is.
+  const separator = userCommand || viaBuildScript ? ['--'] : [];
+  const cmd = bridge
     ? [
         ...baseCmd,
-        '--',
+        ...separator,
         '--config',
         path.posix.join(BRIDGE_DIR_REL, BRIDGE_CONFIG_FILE),
       ]
     : baseCmd;
+
+  const nodeMismatch = bridge && astroNodeMismatch(projectDir, astroVersion);
+  if (nodeMismatch) process.stderr.write(`⚠️  ${nodeMismatch}\n`);
 
   process.stderr.write(`\u{1F528} Running Astro build: ${cmd.join(' ')}\n`);
   try {
@@ -644,12 +1044,27 @@ const runAstroBuild = (
       env: appBuildEnv(),
     });
   } catch (error) {
+    // The app's own `@astrojs/node` is built with its dependencies bundled,
+    // which the app's own `astro build` doesn't do: a package that can't be
+    // bundled fails only this build, often while prerendering.
+    const bundlingCause =
+      bridge === 'user'
+        ? 'This build bundles the server dependencies into dist/server, because the server ' +
+          'function is deployed without node_modules. A package that can\'t be bundled (for ' +
+          'example, one that reads files next to its own code through __dirname) fails this ' +
+          'build. If only prerendered pages use that package, list it in `vite.ssr.external` ' +
+          'in your astro.config: prerendering runs where node_modules is installed. Don\'t list ' +
+          'a package that on-demand pages use: it isn\'t deployed, and the server fails at start.\n'
+        : '';
     throw new HostingError(
       'AstroBuildError',
       {
         message: 'Astro build failed.',
         resolution:
-          'Check the build output above. Common causes:\n' +
+          'Check the build output above. ' +
+          (nodeMismatch ? `${nodeMismatch}\n` : '') +
+          bundlingCause +
+          'Common causes:\n' +
           '  - Missing dependencies (run: npm install)\n' +
           '  - Invalid astro.config.{ts,mjs}\n' +
           '  - TypeScript errors in your pages or components',
@@ -657,7 +1072,52 @@ const runAstroBuild = (
       error as Error,
     );
   }
+  return cmd;
 };
+
+/**
+ * The build exited 0 without loading the bridge config passed with `--config`.
+ * `fromOption` is whether the command came from the adapter's `buildCommand`
+ * option rather than from the app's `build` script.
+ */
+const bridgeNotAppliedError = (cmd: string[], fromOption: boolean): HostingError =>
+  new HostingError('AstroBuildConfigNotAppliedError', {
+    message:
+      `The Astro build (\`${cmd.join(' ')}\`) did not use the config passed with \`--config\`, ` +
+      'so its server output would import packages from node_modules, which is not deployed.',
+    resolution: fromOption
+      ? 'The `buildCommand` option did not pass `--config` through to `astro build`. Hosting ' +
+        'appends `-- --config <file>` to it, so the command must hand the arguments after `--` ' +
+        'on to `astro build` (as `npm run build` does when the script ends with `astro build`; ' +
+        '`npx astro build` does not). Change `buildCommand`, or remove it to let Hosting run ' +
+        'the `build` script, or `npx astro build --config <file>` when there is none.'
+      : 'The build command did not pass `--config` through to `astro build`. ' +
+        '`npm run build -- --config <file>` passes it only when the `build` script in package.json ' +
+        'ends with `astro build`. Make your `build` script end with `astro build`, or remove it ' +
+        'to let Hosting run `npx astro build --config <file>`.',
+  });
+
+/**
+ * `mode` that `@astrojs/node` 9 or earlier wrote into the server entry:
+ * Astro inlines the adapter's options there as `const _args = {...}`
+ * (`JSON.stringify(args, null, 4)` on Astro 5). Later versions pass them
+ * through a virtual module instead, which the bundling bridge records.
+ */
+const readAstroNodeEntryMode = (serverEntry: string): string | undefined => {
+  const source = fs.readFileSync(serverEntry, 'utf-8');
+  return /\b_args\s*=\s*\{[^}]*"mode"\s*:\s*"([^"]*)"/.exec(source)?.[1];
+};
+
+const nodeMiddlewareModeError = (): HostingError =>
+  new HostingError('AstroNodeMiddlewareModeError', {
+    message:
+      "astro.config sets `adapter: node({ mode: 'middleware' })`. In that mode, " +
+      'dist/server/entry.mjs exports a request handler and starts no server, ' +
+      'so the server function would answer no request.',
+    resolution:
+      "Set `adapter: node({ mode: 'standalone' })` in your astro.config, or remove the " +
+      '`adapter` field to let Hosting set up @astrojs/node.',
+  });
 
 const projectHasBuildScript = (projectDir: string): boolean => {
   const pkgPath = path.join(projectDir, 'package.json');
@@ -732,6 +1192,9 @@ const loadAstroConfig = (projectDir: string): AstroConfigShape => {
  * redirect pages in static output). Every door then sees only patterns it
  * can express: exact paths and a trailing `/*`.
  *
+ * Every lifted redirect drops the query: Astro sends a configured destination
+ * without the request's query string.
+ *
  * Order: Astro matches a static route before a dynamic one, and the doors
  * match first-to-last, so exact sources come first, then wildcard sources by
  * longest prefix, each group in declared order.
@@ -783,7 +1246,7 @@ export const liftAstroRedirects = (
       continue;
     }
     for (const r of translated) {
-      (r.source.endsWith('/*') ? wildcard : exact).push({ ...r, statusCode });
+      (r.source.endsWith('/*') ? wildcard : exact).push({ ...r, statusCode, dropQuery: true });
     }
   }
   if (keptInAstro.length > 0) {
@@ -1259,7 +1722,6 @@ const buildSsrManifest = (input: {
   // which would (a) double-invoke (one Lambda@Edge + one regional
   // Lambda) and (b) collide with the CloudFront Function the L3 already
   // attaches to viewer-request for asset-prefix / build-id rewrites.
-  // The middleware bundle is still inspected later for diagnostics.
 
   // NOTE: Astro's image endpoint (`/_image`) is served by the standalone
   // server inside the SSR Lambda (it lives in `entry.mjs` alongside every
@@ -1296,13 +1758,8 @@ const buildSsrManifest = (input: {
   // it uses `buildStaticManifest`.)
   //
   // Emit a `<urlPath>/*` static (S3) route per prerendered page, matching
-  // the Nitro adapter. We do NOT cap the count here: the CloudFront
-  // 24-additional-behavior budget is enforced centrally by the L3
-  // (`CdnConstruct`) so both adapters share one consistent limit check,
-  // rather than each adapter applying its own divergent cap. The L3 also
-  // derives the bare `<urlPath>` behavior from each `<urlPath>/*` route, so
-  // both the bare and trailing-slash forms hit S3 (the bare path is needed
-  // because CloudFront `/about/*` does NOT match `/about`).
+  // the Nitro adapter. No count cap here: `renderKvsEntries` (kvs_router.ts)
+  // enforces the route-table budget.
   if (output !== 'static') {
     const prerendered = fg.sync('**/*.html', {
       cwd: clientDir,
@@ -1465,26 +1922,4 @@ const dedupeRoutes = (routes: RouteBehavior[]): RouteBehavior[] => {
 const writeRunShWrapper = (serverDir: string): void => {
   const dest = path.join(serverDir, RUN_SH_FILENAME);
   fs.writeFileSync(dest, RUN_SH_SOURCE, { encoding: 'utf-8', mode: 0o755 });
-};
-
-const warnIfImageOptUnreachable = (
-  manifest: DeployManifest,
-  staticDir: string,
-): void => {
-  if (!manifest.imageOptimization) return;
-  const domains = manifest.imageOptimization.domains ?? [];
-  if (domains.length > 0) return;
-  const localImages = fs.existsSync(staticDir)
-    ? fg.sync('**/*.{png,jpg,jpeg,gif,webp,avif,svg}', {
-        cwd: staticDir,
-        caseSensitiveMatch: false,
-      })
-    : [];
-  if (localImages.length === 0) {
-    process.stderr.write(
-      '⚠️  Image optimization is enabled but no allowed remote domains are configured\n' +
-        '   and no local images were found in the static assets. If you intend to\n' +
-        '   optimize remote images, set image.domains[] in astro.config.\n',
-    );
-  }
 };

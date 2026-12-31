@@ -1,20 +1,21 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { afterEach, beforeEach, describe, it } from 'node:test';
+import { after, afterEach, before, beforeEach, describe, it, mock } from 'node:test';
 import assert from 'node:assert';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import { fileURLToPath } from 'url';
+import { fileURLToPath, pathToFileURL } from 'url';
 import semver from 'semver';
 import {
-  VERIFIED_NITRO_RANGE,
-  extractJsonObjectAfter,
-  parseNuxtImageDomains,
-  patchNitroHandlerForApiGateway,
-  resolveNitroBundlePath,
-  warnIfNitroOutOfRange,
+	extractJsonObjectAfter,
+	nitroAdapter,
+	nitroBaseURL,
+	parseNuxtImageDomains,
+	patchNitroHandlerForApiGateway,
+	resolveNitroBundlePath,
+	warnIfNitroOutOfRange,
 } from './nitro.js';
 import { IPX_LAMBDA_HANDLER_SOURCE, IPX_LAMBDA_PACKAGE_JSON } from './ipx_lambda_template.js';
 import { looksLikeSvg } from './ipx_allowlist.js';
@@ -25,8 +26,7 @@ import { getProjectPackageInfo } from './shared/package_info.js';
  * cross-OS production bugs. Targets:
  *   - `resolveNitroBundlePath` (chunks/nitro/ vs chunks/_/ vs other)
  *   - `patchNitroHandlerForApiGateway` (handler may live in any .mjs)
- *   - `extractJsonObjectAfter` (brace counter must survive strings,
- *     regex literals, escapes, template literals)
+ *   - `extractJsonObjectAfter` (brace counter must survive strings and escapes)
  */
 
 const writeFile = (file: string, contents: string): void => {
@@ -363,6 +363,80 @@ void describe('patchNitroHandlerForApiGateway — the installed nitropack handle
   }
 });
 
+/**
+ * What the adapter reads from a Nitro 3 server and patches in it depends on
+ * how Nitro bundles its own code, so this builds an app with the installed
+ * `nitro` and calls the handler the adapter deploys.
+ */
+void describe('nitroAdapter — an app built with the installed nitro (Nitro 3)', () => {
+  let projectDir: string;
+  let stderr = '';
+
+  before(() => {
+    const nitro = getProjectPackageInfo('nitro', path.dirname(fileURLToPath(import.meta.url)));
+    assert.ok(nitro, 'nitro is not installed; run npm ci at the repo root');
+    projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nitro3-build-'));
+    fs.mkdirSync(path.join(projectDir, 'node_modules'));
+    fs.symlinkSync(nitro.rootPath, path.join(projectDir, 'node_modules', 'nitro'), 'junction');
+    writeFile(path.join(projectDir, 'package.json'), JSON.stringify({ type: 'module', dependencies: { nitro: '*' } }));
+    writeFile(
+      path.join(projectDir, 'nitro.config.ts'),
+      `import { defineConfig } from 'nitro';
+export default defineConfig({
+  serverDir: './server',
+  baseURL: '/app/',
+  routeRules: { '/swr': { swr: 60 }, '/uncached': { cache: false }, '/isr': { isr: 60 } },
+});`,
+    );
+    writeFile(
+      path.join(projectDir, 'server', 'routes', 'echo.ts'),
+      `import { defineHandler } from 'nitro/h3';
+export default defineHandler(async ({ req, url }) => ({
+  method: req.method,
+  path: url.pathname,
+  body: [...new Uint8Array(await req.arrayBuffer())],
+}));`,
+    );
+    const write = mock.method(process.stderr, 'write', (chunk: string | Uint8Array) => {
+      stderr += chunk.toString();
+      return true;
+    });
+    try {
+      nitroAdapter({
+        projectDir,
+        buildCommand: [process.execPath, path.join(nitro.rootPath, 'dist', 'cli', 'index.mjs'), 'build'],
+      });
+    } finally {
+      write.mock.restore();
+    }
+  });
+  after(() => fs.rmSync(projectDir, { recursive: true, force: true }));
+
+  void it('finds the cached and isr routes and the baseURL', () => {
+    assert.match(stderr, /no shared server cache for Nitro 3: \/swr\. /);
+    assert.match(stderr, /`isr` route rule does not cache on AWS for these routes: \/isr\. /);
+    assert.strictEqual(nitroBaseURL(path.join(projectDir, '.output', 'server')), '/app/');
+  });
+
+  void it('gives the app the path, method and body bytes of a REST API, ALB and payload 2.0 event', async () => {
+    const { handler } = (await import(
+      pathToFileURL(path.join(projectDir, '.output', 'server', 'index.mjs')).href
+    )) as { handler: (event: unknown, context: unknown) => Promise<{ body: string }> };
+    const body = [0xff, 0xfe, 0x00, 0x80, 0x41];
+    for (const [method, event] of [
+      ['POST', { path: '/app/echo', httpMethod: 'POST', requestContext: { httpMethod: 'POST' } }],
+      ['PUT', { path: '/app/echo', httpMethod: 'PUT', requestContext: { elb: {} } }],
+      ['PATCH', { rawPath: '/app/echo', requestContext: { http: { method: 'PATCH' } } }],
+    ] as const) {
+      const response = await handler(
+        { ...event, headers: { host: 'example.com' }, body: Buffer.from(body).toString('base64'), isBase64Encoded: true },
+        {},
+      );
+      assert.deepStrictEqual(JSON.parse(response.body), { method, path: '/app/echo', body });
+    }
+  });
+});
+
 void describe('warnIfNitroOutOfRange', () => {
   let tmp: string;
   let stderrChunks: string[];
@@ -433,10 +507,6 @@ void describe('warnIfNitroOutOfRange', () => {
       !stderrChunks.join('').includes('outside the version range'),
       'should be silent when nitropack is absent',
     );
-  });
-
-  void it('VERIFIED_NITRO_RANGE is a parseable range with an explicit upper bound', () => {
-    assert.ok(VERIFIED_NITRO_RANGE.includes('<'), 'must have an upper bound');
   });
 });
 

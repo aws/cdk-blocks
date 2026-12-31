@@ -30,6 +30,7 @@ import * as path from 'path';
 import fg from 'fast-glob';
 import semver from 'semver';
 import { getProjectPackageInfo, projectHasPackage } from './shared/package_info.js';
+import { nitroServerHint, readProjectDeps } from './shared/project_deps.js';
 import { HostingError } from '../hosting_error.js';
 import { FRAMEWORK_COMPUTE_RUNTIME } from '../framework_runtime.js';
 import type {
@@ -90,6 +91,7 @@ export type NitroAdapterOptions = {
 type NitroBuildInfo = {
   preset?: string;
   framework?: { name?: string; version?: string };
+  versions?: { nitro?: string };
   serverEntry?: string;
   publicDir?: string;
   /**
@@ -110,8 +112,8 @@ type NitroBuildInfo = {
      * Nitro WebSocket runtime. Lambda Function URLs and API Gateway
      * HTTP/REST cannot complete the WS upgrade (no persistent socket;
      * Nitro itself only lists Node/Bun/Deno/Cloudflare as WS-capable
-     * targets, not AWS Lambda) — we throw at adapter time rather than ship
-     * a runtime that silently 200s instead of 101s.
+     * targets, not AWS Lambda) — we warn at adapter time, since the
+     * runtime silently 200s instead of 101s.
      *
      * The flag was renamed across Nitro majors: Nitro 2.x used
      * `experimental.websocket`; Nitro 3 / the `nitro` package uses
@@ -122,7 +124,7 @@ type NitroBuildInfo = {
     /**
      * Cron-like tasks. Vercel/Cloudflare wire these to platform schedulers;
      * the managed hosting service has no EventBridge wiring today, so they would
-     * silently never fire. Throw at adapter time.
+     * silently never fire. We warn at adapter time.
      */
     scheduledTasks?: Record<string, string[]> | string[];
   };
@@ -272,6 +274,10 @@ const rulePatternCovers = (broader: string, route: string): boolean => {
   return matchFrom(0, 0);
 };
 
+/** Whether a route rule caches on the presets that Hosting builds, which leave `isr` out. */
+const cachesOnAws = (rule: NitroRouteRule): boolean =>
+  Boolean(rule.cache) || Boolean((rule as Record<string, unknown>).swr);
+
 /**
  * Warn about each route rule that sets `isr` and nothing that caches. Nitro
  * implements `isr` only in its Vercel, Netlify and Zeabur presets; the
@@ -290,16 +296,14 @@ const rulePatternCovers = (broader: string, route: string): boolean => {
  */
 const warnIgnoredIsrRules = (routeRules: Record<string, NitroRouteRule>): void => {
   const entries = Object.entries(routeRules);
-  const caches = (rule: NitroRouteRule): boolean =>
-    Boolean(rule.cache) || Boolean((rule as Record<string, unknown>).swr);
   const ignored = entries
     .filter(([route, rule]) => {
-      if (!(rule as Record<string, unknown>).isr || caches(rule) || rule.prerender) return false;
+      if (!(rule as Record<string, unknown>).isr || cachesOnAws(rule) || rule.prerender) return false;
       if (route.endsWith('/_payload.json')) {
         const parent = route.slice(0, -'/_payload.json'.length) || '/';
         if (parent in routeRules) return false;
       }
-      return !entries.some(([other, otherRule]) => other !== route && caches(otherRule) && rulePatternCovers(other, route));
+      return !entries.some(([other, otherRule]) => other !== route && cachesOnAws(otherRule) && rulePatternCovers(other, route));
     })
     .map(([route]) => route);
   if (ignored.length === 0) return;
@@ -308,6 +312,105 @@ const warnIgnoredIsrRules = (routeRules: Record<string, NitroRouteRule>): void =
       'Nitro implements `isr` only in its Vercel, Netlify and Zeabur presets. Use `swr: <seconds>` instead ' +
       '(for example `routeRules: { \'/isr\': { swr: 60 } }`): it caches the page at the edge and revalidates it in the background.\n',
   );
+};
+
+/**
+ * Whether the app builds with Nitro 3 (the `nitro` package) directly, not
+ * through Nuxt. Such a build has no `#imports` module, from which the cache
+ * plugin imports `defineNitroPlugin` and `useStorage`. Nitro 2 (`nitropack`)
+ * and Nuxt 4 provide both, Nuxt 4 also on its Nitro 3 server. The `#imports`
+ * of the Nuxt 5 alpha has neither, so the plugin breaks its build.
+ *
+ * What the app declares decides, because either package can also be installed
+ * as another package's dependency. An app that declares both counts as Nitro 3:
+ * a missing plugin costs the shared cache, a wrong one breaks the server.
+ * {@link warnNitropackCacheNotShared} says so when it builds with `nitropack`.
+ * Installed packages decide only when the app declares none of them (a
+ * monorepo that declares them at its root).
+ */
+const usesNitro3WithoutNuxt = (projectDir: string): boolean => {
+  const deps = readProjectDeps(projectDir);
+  if ('nuxt' in deps) return false;
+  if ('nitro' in deps) return true;
+  if ('nitropack' in deps) return false;
+  return (
+    projectHasPackage('nitro', projectDir) &&
+    !projectHasPackage('nitropack', projectDir) &&
+    !projectHasPackage('nuxt', projectDir)
+  );
+};
+
+/**
+ * Matches a `swr`, `cache`, `isr` or `prerender` route rule in Nitro 3's
+ * server code, compiled to
+ * `{ name: "cache", route: "/blog/**", handler: cache, options: {…} }` (`swr`
+ * compiles to `cache`; the last two have no handler). A minified build writes
+ * the strings with backticks. Some versions compile `cache: false` to a rule
+ * with `options: false`.
+ */
+const NITRO3_CACHE_RULE_RE =
+  /\bname:\s*["'`](cache|isr|prerender)["'`],\s*route:\s*["'`]([^"'`]+)["'`],(?![^{}]*\boptions:\s*(?:false|!1))/g;
+
+/**
+ * The rules of a Nitro 3 build that say how a route is cached, and whether its
+ * code shows Nitro's `kv` cache driver. `.output/nitro.json` doesn't list the
+ * rules, so they are read from the server code.
+ */
+const readNitro3CacheRules = (
+  serverDir: string,
+): { rules: Record<string, NitroRouteRule>; kvDriver: boolean } => {
+  const rules: Record<string, NitroRouteRule> = {};
+  let kvDriver = false;
+  for (const file of fg.sync('**/*.mjs', { cwd: serverDir, absolute: true, ignore: ['**/node_modules/**'] })) {
+    const source = fs.readFileSync(file, 'utf-8');
+    kvDriver ||= source.includes('createKVCacheStorage');
+    for (const [, name, route] of source.matchAll(NITRO3_CACHE_RULE_RE)) {
+      rules[route] = { ...rules[route], ...(name === 'cache' ? { cache: {} } : { [name]: true }) };
+    }
+  }
+  return { rules, kvDriver };
+};
+
+/**
+ * Warn when a Nitro 3 build has `swr` or `cache` route rules, which it caches
+ * in the memory of each server instance by default: the S3 cache plugin isn't
+ * installed (see {@link usesNitro3WithoutNuxt}). Minifying hides the `kv`
+ * driver, so the text has to hold for an app that uses it too.
+ */
+const warnNitro3CacheNotShared = (rules: Record<string, NitroRouteRule>): void => {
+  const routes = Object.keys(rules).filter((route) => rules[route].cache);
+  if (routes.length === 0) return;
+  process.stderr.write(
+    `⚠️  These routes have an \`swr\` or \`cache\` rule, but Hosting has no shared server cache for Nitro 3: ${routes.join(', ')}. ` +
+      "Unless the app sets Nitro's `cache.driver: 'kv'` with a storage that all instances can reach, " +
+      'each server instance caches them in its own memory, and a new instance renders them again.\n',
+  );
+};
+
+/** Warn when an app counted as Nitro 3 built with Nitro 2, which would have used the S3 cache. */
+const warnNitropackCacheNotShared = (routeRules: Record<string, NitroRouteRule>): void => {
+  const routes = Object.keys(routeRules).filter((route) => cachesOnAws(routeRules[route]));
+  if (routes.length === 0) return;
+  process.stderr.write(
+    `⚠️  This app was built with Nitro 2 (\`nitropack\`), but it also declares \`nitro\` (Nitro 3), so Hosting adds no shared S3 cache for these routes: ${routes.join(', ')}. ` +
+      'Remove `nitro` from package.json to get that cache.\n',
+  );
+};
+
+/**
+ * The `baseURL` of a Nitro 3 server, or `undefined` for the default `/`. Read
+ * from the 404 branch of Nitro's default error handler, so an app that
+ * replaces that handler can hide it.
+ * @param serverDir - the server bundle directory
+ */
+export const nitroBaseURL = (serverDir: string): string | undefined => {
+  for (const file of fg.sync('**/*.mjs', { cwd: serverDir, absolute: true, ignore: ['**/node_modules/**'] })) {
+    const match = fs
+      .readFileSync(file, 'utf-8')
+      .match(/=\s*["'`](\/[^"'`]*)["'`][;,]\s*if\s*\(\/\^\\\/\[\^\/\]\/\.test\(/);
+    if (match) return match[1] === '/' ? undefined : match[1];
+  }
+  return undefined;
 };
 
 type NitroRouteRule = {
@@ -327,6 +430,10 @@ type NitroRouteRule = {
    */
   proxy?: string | { to: string };
 };
+
+/** For an app whose settings name `nitro` but whose build has no server. */
+const STATIC_SITE_HINT =
+  "If the app deploys a static site instead, replace `framework: 'nitro'` with `'spa'` (or `'static'` for a multi-page site), and set `buildCommand` and `buildOutputDir`, the directory that has its index.html.";
 
 /**
  * Run the framework's build (unless skipped) and translate `.output/`
@@ -358,6 +465,7 @@ export const nitroAdapter = (options: NitroAdapterOptions): DeployManifest => {
   let serverDir = path.join(outputDir, 'server');
   let publicDir = path.join(outputDir, 'public');
 
+  const nitro3 = usesNitro3WithoutNuxt(projectDir);
   if (!skipBuild) {
     // Wipe Nuxt/Nitro build caches before each build so the file-system
     // auto-scan re-discovers nested `server/api/<subdir>/*` handlers.
@@ -373,19 +481,21 @@ export const nitroAdapter = (options: NitroAdapterOptions): DeployManifest => {
     // Nitro picks it up at build time. Always remove it after the
     // build completes (even on failure) so we never leave artefacts
     // in the user's repo.
-    const cachePluginCleanup = installNitroCachePlugin(projectDir);
+    const cachePluginCleanup = nitro3 ? undefined : installNitroCachePlugin(projectDir);
     try {
       runNitroBuild(projectDir, effectivePreset, buildCommand);
     } finally {
-      cachePluginCleanup();
+      cachePluginCleanup?.();
     }
   }
 
   if (!fs.existsSync(outputDir)) {
+    // Without the Nitro plugin, a TanStack Start build writes no `.output/`.
+    const pluginHint = 'nitro' in readProjectDeps(projectDir) ? undefined : nitroServerHint(projectDir);
     throw new HostingError('NitroOutputNotFoundError', {
       message: `Nitro .output/ not found at ${outputDir}.`,
       resolution:
-        'Ensure the framework build succeeded. Re-run it manually with NITRO_PRESET=aws-lambda to diagnose.',
+        `${pluginHint ?? 'Ensure the framework build succeeded. Re-run it manually with NITRO_PRESET=aws-lambda to diagnose.'} ${STATIC_SITE_HINT}`,
     });
   }
 
@@ -441,7 +551,7 @@ export const nitroAdapter = (options: NitroAdapterOptions): DeployManifest => {
     throw new HostingError('NitroOutputNotFoundError', {
       message: `Nitro server bundle not found at ${serverDir}.`,
       resolution:
-        'The build did not produce a server output. Check your framework config and the Nitro preset.',
+        `The build did not produce a server output. Check your framework config and the Nitro preset. ${STATIC_SITE_HINT}`,
     });
   }
 
@@ -506,7 +616,16 @@ export const nitroAdapter = (options: NitroAdapterOptions): DeployManifest => {
     nitroInfo.config?.awsLambda?.streaming === true || resolvedPreset === 'aws-lambda-streaming';
   validateNitroPreset(resolvedPreset);
   warnNitroUnsupportedFeatures(nitroInfo);
-  warnIgnoredIsrRules(mergedRouteRules);
+  const nitro3Build =
+    nitro3 && !semver.satisfies(nitroInfo.versions?.nitro ?? '', '2', { includePrerelease: true });
+  if (nitro3Build) {
+    const { rules, kvDriver } = readNitro3CacheRules(serverDir);
+    warnIgnoredIsrRules(rules);
+    if (!kvDriver) warnNitro3CacheNotShared(rules);
+  } else {
+    warnIgnoredIsrRules(mergedRouteRules);
+    if (nitro3) warnNitropackCacheNotShared(mergedRouteRules);
+  }
   // Nuxt/Nitro projects can also carry a vercel.json with crons (e.g. set up
   // for a Vercel preview) — warn for parity with the Next/Astro path.
   warnIfVercelCron(projectDir);
@@ -543,6 +662,7 @@ export const nitroAdapter = (options: NitroAdapterOptions): DeployManifest => {
     serverDir,
     publicDir,
     routeRules: mergedRouteRules,
+    hasCachePlugin: !nitro3,
     awsLambdaStreaming,
     imageOptBundle,
     imageEndpointWithoutFunction,
@@ -1339,6 +1459,8 @@ const buildManifest = (input: {
   serverDir: string;
   publicDir: string;
   routeRules: Record<string, NitroRouteRule>;
+  /** Whether the build has the S3 cache plugin (see {@link usesNitro3WithoutNuxt}). */
+  hasCachePlugin: boolean;
   awsLambdaStreaming: boolean;
   imageOptBundle?: string;
   /**
@@ -1363,6 +1485,7 @@ const buildManifest = (input: {
     serverDir,
     publicDir,
     routeRules,
+    hasCachePlugin,
     awsLambdaStreaming,
     imageOptBundle,
     imageEndpointWithoutFunction,
@@ -1426,7 +1549,7 @@ const buildManifest = (input: {
   // If any route rule uses SWR / ISR / cache, ask the L3 to provision
   // a shared S3-backed cache. Nitro's `useStorage('cache')` reads/writes
   // through the S3 cache plugin we injected into the build.
-  if (usesIsrFeatures(routeRules)) {
+  if (hasCachePlugin && usesIsrFeatures(routeRules)) {
     manifest.cache = {
       computeResource: 'default',
       driver: 'nitro-s3',
@@ -1615,10 +1738,19 @@ const buildRoutes = (
   const routes: RouteBehavior[] = [];
   const seenPatterns = new Set<string>();
 
+  // CloudFront matches the path as sent, so a name a browser percent-encodes
+  // needs an encoded pattern. An ALB, an HTTP API and a REST API reject `%` in a
+  // pattern. Only a prerendered `/` gets encoded patterns: without that rule, a
+  // folder's row would take server pages under the folder, and an ALB site with
+  // a `?` or `"` in a file name, which the ALB accepts, would no longer deploy.
+  const encodeNames = routeRules['/']?.prerender === true;
   const addRoute = (route: RouteBehavior): void => {
-    if (seenPatterns.has(route.pattern)) return;
-    routes.push(route);
-    seenPatterns.add(route.pattern);
+    const pattern = encodeNames
+      ? route.pattern.replace(/[^\x21-\x7e]+|["#<>?^`{}]|%(?![\da-f]{2})/gi, encodeURIComponent)
+      : route.pattern;
+    if (seenPatterns.has(pattern)) return;
+    routes.push({ ...route, pattern });
+    seenPatterns.add(pattern);
   };
 
   // Image optimization route must come BEFORE the catch-all and
@@ -1672,15 +1804,14 @@ const buildRoutes = (
     // `addIsrFolderAssets`), and requests for anything else fall through to
     // the server.
     for (const entry of fs.readdirSync(publicDir, { withFileTypes: true })) {
-      // Skip prerendered HTML routes — handled below as `<route>/*`.
-      if (entry.isFile() && entry.name.endsWith('.html')) continue;
       if (entry.isDirectory() && isUnderIsrFolder(`/${entry.name}`, isrPrefixes)) {
         addIsrFolderAssets(path.join(publicDir, entry.name), `/${entry.name}`, addRoute);
         continue;
       }
+      // A `%` in a file name is literal; in a rule pattern it can start an escape.
       const pattern = entry.isDirectory()
         ? `/${entry.name}/*`
-        : `/${entry.name}`;
+        : `/${encodeNames ? entry.name.replaceAll('%', '%25') : entry.name}`;
       addRoute({ pattern, target: 'static' });
     }
 
@@ -1729,7 +1860,11 @@ const buildRoutes = (
         addRoute({ pattern: normalized, target: 'static', ...flag });
       } else {
         addRoute({ pattern: normalized, target: 'static', ...flag });
-        addRoute({ pattern: `${normalized}/*`, target: 'static', ...flag });
+        // The root's subtree is the whole site, so `/` gets no subtree row; its
+        // payload is a top-level public file with a row of its own.
+        if (normalized !== '/') {
+          addRoute({ pattern: `${normalized}/*`, target: 'static', ...flag });
+        }
       }
     }
   }
@@ -1862,6 +1997,9 @@ const buildRewrites = (
  *     it's the whole path (`'/old'` → `'/new/**'` sends `/new/old`).
  *   - Any other destination is sent as written (`'/blog/**'` → `'/posts'`
  *     redirects every post to `/posts`).
+ *   - The query of the request is added; for a key the destination also sets,
+ *     the request's value wins. Unlike Nitro, the doors leave it out when the
+ *     destination is on another site.
  *   - The status defaults to 307.
  * A rule the edge can't reproduce (a destination ending in a single `*`,
  * which Nitro sends literally; a `/**` destination under a source with a
@@ -1952,12 +2090,9 @@ const buildHeaders = (
     //    middleware applies; `cors: false` is a no-op (default behavior).
     if (rule.cors === true) {
       const corsHeaders = recordFor(source);
-      // eslint-disable-next-line @typescript-eslint/naming-convention
       corsHeaders['Access-Control-Allow-Origin'] = '*';
-      // eslint-disable-next-line @typescript-eslint/naming-convention
       corsHeaders['Access-Control-Allow-Methods'] =
         'GET, POST, PUT, DELETE, OPTIONS, PATCH, HEAD';
-      // eslint-disable-next-line @typescript-eslint/naming-convention
       corsHeaders['Access-Control-Allow-Headers'] =
         'Content-Type, Authorization';
     }
@@ -1978,7 +2113,6 @@ const buildHeaders = (
       const value = isSwr
         ? `public, s-maxage=${maxAge}, stale-while-revalidate=${SWR_STALE_WINDOW_SECONDS}`
         : `public, max-age=${maxAge}, s-maxage=${maxAge}`;
-      // eslint-disable-next-line @typescript-eslint/naming-convention
       cacheHeaders['Cache-Control'] = value;
     }
     // 3. User-declared `headers: { ... }` wins over the auto-emit

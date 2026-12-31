@@ -15,7 +15,7 @@ import { writeClientCode } from './generate-client.js';
 import { BLOCKS_RPC_PREFIX, BLOCKS_SANDBOX_PREFIX, CLIENT_USER_AGENT_HEADER, isRpcPath } from '../constants.js';
 import { BLOCKS_SANDBOX_DIR } from '../common/constants.js';
 import { migrateLegacySandboxDir } from './migrate-sandbox-dir.js';
-import { matchRoute, lockRouteRegistry } from '../raw-route.js';
+import { hasBinaryRoute, matchRoute, lockRouteRegistry } from '../raw-route.js';
 import { CORS_MAX_AGE, corsRejection } from '../cors.js';
 import { registerBuiltinRoutes } from '../builtin-routes.js';
 import { createDispatcher, rpcResponseHeaders, type Dispatcher } from '../dispatch.js';
@@ -281,24 +281,37 @@ export function resolveDevCorsOrigin(origin: string, bound?: DevServerAddress, r
 }
 
 /**
+ * The headers a preflight answer names the allowed methods and headers with,
+ * the same as the deployed handler's preflight (`dispatch.ts`) sends.
+ */
+export const DEV_PREFLIGHT_HEADERS: Readonly<Record<string, string>> = {
+  'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, PATCH, HEAD, OPTIONS',
+  'Access-Control-Allow-Headers': `Content-Type, Authorization, ${CLIENT_USER_AGENT_HEADER}`,
+  'Access-Control-Max-Age': CORS_MAX_AGE,
+};
+
+/**
  * Build the CORS response headers the dev server sets on every request.
  *
  * Mirrors the Lambda path's cache posture — same {@link CORS_MAX_AGE} and the
  * same `Vary: Origin` — so the reflected `Access-Control-Allow-Origin` can't be
  * served across origins by a shared cache, and so the two sites can't drift.
+ *
+ * A request without an `Origin` is not a CORS request, so it gets `Vary: Origin`
+ * only, as from the deployed API (`buildCorsHeaders` in `cors.ts`); a preflight
+ * adds {@link DEV_PREFLIGHT_HEADERS} whatever its origin.
  */
 export function buildDevCorsHeaders(
   requestOrigin: string,
   bound?: DevServerAddress,
   requestHost?: string,
 ): Record<string, string> {
+  if (!requestOrigin) return { 'Vary': 'Origin' };
   return {
     'Access-Control-Allow-Origin': resolveDevCorsOrigin(requestOrigin, bound, requestHost),
     'Vary': 'Origin',
-    'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, PATCH, HEAD, OPTIONS',
-    'Access-Control-Allow-Headers': `Content-Type, Authorization, ${CLIENT_USER_AGENT_HEADER}`,
+    ...DEV_PREFLIGHT_HEADERS,
     'Access-Control-Allow-Credentials': 'true',
-    'Access-Control-Max-Age': CORS_MAX_AGE,
   };
 }
 
@@ -324,15 +337,17 @@ export function buildBlocksConfig(port: number, isSandbox: boolean, host = '127.
 
 /**
  * The runtime config the dev server answers at `${BLOCKS_SANDBOX_PREFIX}/config.json`:
- * {@link buildBlocksConfig}, except that a server bound to all interfaces (`0.0.0.0`, `::`)
- * serves the same-origin `apiUrl` `/cdk-blocks/api`. A browser can load the app at any of
- * the machine's addresses, and the absolute `http://localhost:<port>` would send it to
- * another origin, or to another machine. The `.cdk-blocks-sandbox/config.json` file keeps the
- * absolute URL: Node.js reads it, and a relative URL has no origin there.
+ * {@link buildBlocksConfig}, except that it serves the same-origin `apiUrl` `/cdk-blocks/api`
+ * for every bind. Only a browser fetches this config, and it reached the dev server at the
+ * origin it loaded the page from: `http://127.0.0.1:<port>`, `http://localhost:<port>`, or,
+ * for a server bound to all interfaces (`0.0.0.0`, `::`), any of the machine's addresses.
+ * The absolute `http://localhost:<port>` would send a page on any other of those origins
+ * to another origin, or to another machine. The `.cdk-blocks-sandbox/config.json` file and
+ * `BLOCKS_API_URL` keep the absolute URL: Node.js reads them, and a relative URL has no
+ * origin there.
  */
 export function buildServedBlocksConfig(port: number, isSandbox: boolean, host = '127.0.0.1'): BlocksRuntimeConfig {
-  const config = buildBlocksConfig(port, isSandbox, host);
-  return isWildcardHost(host) ? { ...config, apiUrl: BLOCKS_RPC_PREFIX } : config;
+  return { ...buildBlocksConfig(port, isSandbox, host), apiUrl: BLOCKS_RPC_PREFIX };
 }
 
 /**
@@ -696,6 +711,8 @@ export async function reclaimPort(port: number, deps: Partial<ReclaimPortDeps> =
   const foreignOf = (pids: number[]): PortHolder[] =>
     pids.filter((pid) => !owned(pid)).map((pid) => ({ pid, command: commandOf(pid) }));
   const pids = listPids(port);
+  // Its holder can exit between the probe and the listing.
+  if (pids.length === 0 && !(await probe(port))) return { wasOpen: false, reclaimed: true, pids: [], foreign: [] };
   const foreign = foreignOf(pids);
   if (pids.length === 0 || foreign.length > 0) return { wasOpen: true, reclaimed: false, pids: [], foreign };
 
@@ -1185,7 +1202,22 @@ export async function startDevServer(options: DevServerOptions) {
   // ── Frontend proxy ─────────────────────────────────────────────────────
   let frontendProcess: ChildProcess | null = null;
   // Reuse frontend sockets so repeated page loads do not exhaust ephemeral ports.
-  const frontendAgent = frontendCommand ? new Agent({ keepAlive: true }) : undefined;
+  // Each new connection tries `127.0.0.1`, then `::1`: a custom frontend command can listen on
+  // either one alone, and this process's `localhost` can resolve to only the other.
+  const frontendAgent = frontendCommand
+    ? new Agent({
+        keepAlive: true,
+        autoSelectFamily: true,
+        // Backend code can block this process longer than Node's default 250 ms. The timer then
+        // fires before the event of a dial that connected, and Node drops that connection.
+        autoSelectFamilyAttemptTimeout: 10_000,
+        lookup: (_hostname, _options, callback) =>
+          callback(null, [
+            { address: '127.0.0.1', family: 4 },
+            { address: '::1', family: 6 },
+          ]),
+      })
+    : undefined;
   const frontendProxy = frontendCommand
     ? httpProxy.createProxyServer({ target: `http://localhost:${frontendPort}`, ws: true, agent: frontendAgent })
     : null;
@@ -1440,6 +1472,7 @@ export async function startDevServer(options: DevServerOptions) {
     }
 
     if (method === 'OPTIONS') {
+      for (const [name, value] of Object.entries(DEV_PREFLIGHT_HEADERS)) res.setHeader(name, value);
       res.writeHead(200);
       res.end();
       return;
@@ -2396,7 +2429,7 @@ function handleApiRequest(
       // never invokes the function with it (see exceedsLambdaInvokeLimit). A
       // container namespace keeps MAX_RPC_BODY_BYTES. Checked before the
       // content type, as the deployed function never sees the request at all.
-      if (isRpc && rpcComputeType(url.pathname) === 'serverless' && exceedsLambdaInvokeLimit(body, req.headers)) {
+      if (isRpc && rpcComputeType(url.pathname) === 'serverless' && exceedsLambdaInvokeLimit(body, req.headers, hasBinaryRoute())) {
         const envelope = lambdaPayloadTooLargeResponse();
         if (devRequestLogging().traffic) console.log('[rpc-out parse-error]', envelope);
         writeResponse(res, { status: 200, headers: rpcResponseHeaders(corsHeaders), cookies: [], body: envelope }, undefined, corsHeaders);

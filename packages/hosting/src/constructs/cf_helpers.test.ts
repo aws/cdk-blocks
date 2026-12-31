@@ -57,6 +57,7 @@ describe('cf.origin', () => {
     assert.ok(s3.OriginAccessControlId, 'reaches the private bucket with OAC');
     const api = config.Origins.find((o: { CustomOriginConfig?: unknown }) => o.CustomOriginConfig);
     assert.ok(api.OriginPath, 'the API origin carries the stage path');
+    assert.equal(api.CustomOriginConfig.OriginKeepaliveTimeout, undefined, 'the gateway may be edge-optimized');
   });
 });
 
@@ -163,9 +164,10 @@ describe('trimSlashes', () => {
   });
 
   it('runs in linear time on a long run of slashes', () => {
-    const input = `${'/'.repeat(200_000)}x`;
+    // Inside the value: stripping a leading run would leave a regex nothing to backtrack over.
+    const input = `a${'/'.repeat(100_000)}x`;
     const started = performance.now();
-    assert.equal(trimSlashes(input), 'x');
-    assert.ok(performance.now() - started < 100, 'trimSlashes must not backtrack');
+    assert.equal(trimSlashes(input), input);
+    assert.ok(performance.now() - started < 2_000, 'trimSlashes must not backtrack');
   });
 });

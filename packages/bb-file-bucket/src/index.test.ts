@@ -324,6 +324,37 @@ test('versioned: restoreVersion after delete removes delete marker', async () =>
 	assert.strictEqual(file.body.toString(), 'v1');
 });
 
+test('versioned: restoreVersion is not subject to current upload constraints', async () => {
+	const before = new FileBucket(scope, 'restore-constraints', { versioned: true });
+	await before.put('report.txt', 'original', {
+		contentType: 'text/plain',
+		metadata: { report: 'original' },
+	});
+	const [old] = await before.listVersions('report.txt');
+
+	// Lowering the limits afterwards must not stop an already stored version
+	// from being restored, matching the AWS runtime's CopyObject. The limits
+	// still apply to new uploads.
+	const after = new FileBucket(scope, 'restore-constraints', {
+		versioned: true,
+		allowedContentTypes: ['application/pdf'],
+		maxUploadBytes: 4,
+	});
+	await after.put('report.txt', 'new', { contentType: 'application/pdf' });
+	await assert.rejects(
+		() => after.put('another.txt', 'original', { contentType: 'application/pdf' }),
+		(err: Error) => err.name === 'ValidationFailed',
+	);
+
+	await after.restoreVersion('report.txt', old.versionId);
+	const file = await after.get('report.txt');
+	assert.ok(file);
+	assert.strictEqual(file.body.toString(), 'original');
+	assert.strictEqual(file.contentType, 'text/plain');
+	assert.deepStrictEqual(file.metadata, { report: 'original' });
+	assert.strictEqual((await after.listVersions('report.txt')).length, 3);
+});
+
 test('versioned: key that is a prefix of another key has no phantom versions', async () => {
 	const bucket = new FileBucket(scope, 'versioned', { versioned: true });
 	await bucket.put('docs/readme.txt', 'v1');
@@ -353,9 +384,10 @@ test('versioned: listVersions returns newest first', async () => {
 	await bucket.put('file.txt', 'v2');
 	await bucket.put('file.txt', 'v3');
 	const versions = await bucket.listVersions('file.txt');
-	assert.strictEqual(versions[0].versionId, 'v3');
-	assert.strictEqual(versions[1].versionId, 'v2');
-	assert.strictEqual(versions[2].versionId, 'v1');
+	const bodies = await Promise.all(versions.map(async version =>
+		(await bucket.get('file.txt', { versionId: version.versionId }))?.body.toString(),
+	));
+	assert.deepStrictEqual(bodies, ['v3', 'v2', 'v1']);
 });
 
 // ── Static type checks: conditional version types ───────────────────────────

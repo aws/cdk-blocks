@@ -104,6 +104,30 @@ describe('CronJob mock – rate schedules longer than a timer allows', () => {
 		assert.deepStrictEqual(fired, ['2026-03-31T00:00:00Z', '2026-04-30T00:00:00Z']);
 	});
 
+	test('a long-rate timer waits again if its final callback runs before the scheduled time', () => {
+		mock.timers.enable({ apis: ['setTimeout', 'Date'], now: new Date('2026-03-01T00:00:00Z') });
+		mock.method(console, 'log', () => {});
+		const timers = mock.method(globalThis, 'setTimeout');
+		const fired: string[] = [];
+		new CronJob(fakeScope, 'monthly-rate-early-wake', {
+			schedule: 'rate(30 days)',
+			handler: async (event) => {
+				fired.push(event.scheduledTime);
+			},
+		});
+
+		const firstDelay = 2_147_483_647;
+		mock.timers.tick(firstDelay);
+		const finalTimer = timers.mock.calls.at(-1);
+		assert.ok(finalTimer);
+		clearTimeout(finalTimer.result);
+		mock.timers.tick(30 * 86_400_000 - firstDelay - 1);
+		finalTimer.arguments[0]();
+		assert.deepStrictEqual(fired, []);
+		mock.timers.tick(1);
+		assert.deepStrictEqual(fired, ['2026-03-31T00:00:00Z']);
+	});
+
 	test('rate(30 days) runs once after the clock jumps past several intervals, then resumes its cadence', () => {
 		mock.timers.enable({ apis: ['setTimeout', 'Date'], now: new Date('2026-03-01T00:00:00Z') });
 		mock.method(console, 'log', () => {});
@@ -202,6 +226,35 @@ describe('CronJob mock – scheduledTime is the schedule slot', () => {
 	});
 });
 
+describe('CronJob mock – timers that fire early', () => {
+	beforeEach(() => {
+		mock.timers.enable({ apis: ['setTimeout', 'Date'], now: new Date('2026-03-01T00:00:00Z') });
+		const onTime = globalThis.setTimeout;
+		mock.method(globalThis, 'setTimeout', (callback: () => void, delayMs: number) => onTime(callback, delayMs - 1));
+		mock.method(console, 'log', () => {});
+	});
+
+	afterEach(() => {
+		mock.restoreAll();
+		mock.timers.reset();
+	});
+
+	test('a cron schedule runs each slot once when its timer fires early', () => {
+		const fired: string[] = [];
+		new CronJob(fakeScope, 'every-minute', {
+			schedule: 'cron(* * * * ? *)',
+			handler: async (event) => {
+				fired.push(event.scheduledTime);
+			},
+		});
+
+		mock.timers.tick(59_999);
+		mock.timers.tick(1_000);
+		mock.timers.tick(59_000);
+		assert.deepStrictEqual(fired, ['2026-03-01T00:01:00Z', '2026-03-01T00:02:00Z']);
+	});
+});
+
 describe('CronJob mock – schedules that cannot match', () => {
 	beforeEach(() => {
 		mock.timers.enable({ apis: ['setTimeout', 'Date'], now: new Date('2026-03-01T00:00:00Z') });
@@ -282,5 +335,30 @@ describe('CronJob mock – daylight saving time', () => {
 		// 2026-04-05 in Lord Howe: at 02:00 local clocks go back to 01:30, so 01:45 happens at 14:45Z and again at 15:15Z.
 		const fired = firesDuring('cron(45 1 * * ? *)', 'Australia/Lord_Howe', '2026-04-04T14:00:00Z', 3);
 		assert.deepStrictEqual(fired, ['2026-04-04T15:15:00Z']);
+	});
+
+	test('a UTC schedule never goes back to a past slot during the host\'s repeated hour', (t) => {
+		const originalTimezone = process.env.TZ;
+		t.after(() => {
+			if (originalTimezone === undefined) delete process.env.TZ;
+			else process.env.TZ = originalTimezone;
+		});
+		process.env.TZ = 'America/New_York';
+		// Start in the second 01:05 in New York, after the clocks went back.
+		mock.timers.enable({ apis: ['setTimeout', 'Date'], now: new Date('2026-11-01T06:05:00Z') });
+		const fired: string[] = [];
+		new CronJob(fakeScope, 'host-dst', {
+			schedule: 'cron(0/15 * * * ? *)',
+			timezone: 'UTC',
+			handler: async ({ scheduledTime }) => {
+				fired.push(scheduledTime);
+			},
+		});
+		mock.timers.tick(10 * 60_000 - 1);
+		assert.deepStrictEqual(fired, []);
+		mock.timers.tick(1);
+		assert.deepStrictEqual(fired, ['2026-11-01T06:15:00Z']);
+		mock.timers.tick(1000);
+		assert.deepStrictEqual(fired, ['2026-11-01T06:15:00Z']);
 	});
 });

@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { createServer } from 'node:http';
+import { createServer, request } from 'node:http';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -25,6 +25,21 @@ async function getAvailablePort(): Promise<number> {
   // the port; port: 0 would require the dev server to expose its assigned port.
   await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
   return port;
+}
+
+/** True when this host can bind the IPv6 loopback address `::1`. */
+async function hasIpv6Loopback(): Promise<boolean> {
+  const server = createServer();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(0, '::1', resolve);
+    });
+  } catch {
+    return false;
+  }
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+  return true;
 }
 
 describe('dev-server RPC integration', () => {
@@ -156,6 +171,72 @@ createServer((request, response) => {
         `${request} sequential asset requests opened ${socketIds.size} upstream sockets; expected at most 4 (IDs: ${[...socketIds].join(', ')})`);
     }
     t.diagnostic(`24 sequential asset requests used ${socketIds.size} upstream sockets`);
+  });
+
+  it('proxies pages and WebSocket upgrades to a frontend that listens only on ::1', async (t) => {
+    if (!(await hasIpv6Loopback())) {
+      t.skip('host has no IPv6 loopback (::1)');
+      return;
+    }
+    const [port, frontendPort] = await Promise.all([getAvailablePort(), getAvailablePort()]);
+    writeFileSync(join(tempDir, 'frontend.mjs'), `
+import { createServer } from 'node:http';
+createServer((request, response) => response.end('frontend'))
+  .on('upgrade', (request, socket) => {
+    socket.end('HTTP/1.1 101 Switching Protocols\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\n\\r\\n');
+  })
+  .listen(${frontendPort}, '::1');
+`);
+    startDevProcess(port, { frontendPort, env: { BLOCKS_API_URL: '' } });
+    await fetchWhenReady(`http://127.0.0.1:${port}/`, {}, async response =>
+      response.status === 200 && await response.text() === 'frontend');
+
+    const upgradeStatus = await new Promise<number | undefined>((resolve, reject) => {
+      request({ host: '127.0.0.1', port, path: '/hmr', headers: { Connection: 'Upgrade', Upgrade: 'websocket' } })
+        .once('upgrade', (response, socket) => {
+          socket.destroy();
+          resolve(response.statusCode);
+        })
+        .once('response', (response) => {
+          response.resume();
+          resolve(response.statusCode);
+        })
+        .once('error', reject)
+        .end();
+    });
+    assert.strictEqual(upgradeStatus, 101);
+  });
+
+  it('reaches a 127.0.0.1 frontend when backend code blocks the process during the dial', async () => {
+    const [port, frontendPort] = await Promise.all([getAvailablePort(), getAvailablePort()]);
+    // `Connection: close` makes every page request dial the frontend again.
+    writeFileSync(join(tempDir, 'frontend.mjs'), `
+import { createServer } from 'node:http';
+createServer((request, response) => response.setHeader('Connection', 'close').end('frontend'))
+  .listen(${frontendPort}, '127.0.0.1');
+`);
+    // `net.client.socket` fires in the tick that dials, and `setImmediate` runs before Node polls
+    // for the connect event, so the block always falls between the two.
+    writeFileSync(join(tempDir, 'backend.ts'), `
+import { subscribe } from 'node:diagnostics_channel';
+const block = () => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 400); };
+export const testApi = {
+  blockOnDial: async () => { subscribe('net.client.socket', () => { setImmediate(block); }); },
+};
+`);
+    startDevProcess(port, { frontendPort, env: { BLOCKS_API_URL: '' } });
+    await fetchWhenReady(`http://127.0.0.1:${port}/`, {}, async response =>
+      response.status === 200 && await response.text() === 'frontend');
+    const armed = await fetch(`http://127.0.0.1:${port}/cdk-blocks/api`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', method: 'testApi.blockOnDial', params: [], id: 1 }),
+    });
+    assert.strictEqual(armed.status, 200);
+    await armed.arrayBuffer();
+
+    const response = await fetch(`http://127.0.0.1:${port}/`);
+    assert.deepStrictEqual([response.status, await response.text()], [200, 'frontend']);
   });
 
   it('returns success for a void handler in verbose mode', async () => {
@@ -322,6 +403,74 @@ export const testApi = { pingVoid: async () => undefined };
     assert.ok(!output.stderr.includes('RawRoute Error'), `Quiet mode should suppress the RawRoute error log: ${output.stderr}`);
   });
 
+  it('decodes multi-byte UTF-8 bodies split across request chunks intact (RPC and RawRoute)', async () => {
+    const port = await getAvailablePort();
+    writeFileSync(join(tempDir, 'backend.ts'), `
+import { RawRoute } from '${join(__dirname, '..', 'index.js').replace(/\\\\/g, '/')}';
+new RawRoute({ id: 'test' }, 'echo', {
+  method: 'POST',
+  path: '/echo',
+  handler: async (ctx) => { ctx.response.send({ text: await ctx.request.text() }); },
+});
+export const testApi = { echo: async (msg: string) => msg };
+`);
+    startDevProcess(port);
+
+    const rpcUrl = `http://127.0.0.1:${port}/cdk-blocks/api`;
+    const rpcEcho = (msg: string) => ({
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', method: 'testApi.echo', params: [msg], id: 1 }),
+    });
+    await (await fetchWhenReady(rpcUrl, rpcEcho('ready'))).arrayBuffer();
+
+    // ~600 KB of 3-byte characters: far beyond one ~64 KiB socket chunk, so
+    // some characters straddle chunk boundaries.
+    const text = '日'.repeat(200_000);
+    const rpc = await fetch(rpcUrl, rpcEcho(text));
+    const rpcPayload = await rpc.json() as { result?: string };
+    assert.strictEqual(rpcPayload.result?.length, text.length);
+    assert.ok(rpcPayload.result === text, 'RPC body was corrupted');
+
+    const raw = await fetch(`http://127.0.0.1:${port}/echo`, { method: 'POST', body: text });
+    const rawPayload = await raw.json() as { text: string };
+    assert.strictEqual(rawPayload.text.length, text.length);
+    assert.ok(rawPayload.text === text, 'RawRoute body was corrupted');
+  });
+
+  it('writes a RawRoute byte response unchanged, as application/octet-stream unless the handler sets a type', async () => {
+    const port = await getAvailablePort();
+    writeFileSync(join(tempDir, 'backend.ts'), `
+import { RawRoute } from '${join(__dirname, '..', 'index.js').replace(/\\\\/g, '/')}';
+new RawRoute({ id: 'test' }, 'bytes', {
+  method: 'GET',
+  path: '/bytes',
+  binary: true,
+  handler: async (ctx) => { ctx.response.send(new Uint8Array([0x00, 0xff, 0x10, 0x80])); },
+});
+new RawRoute({ id: 'test' }, 'png', {
+  method: 'GET',
+  path: '/png',
+  binary: true,
+  handler: async (ctx) => {
+    ctx.response.headers.set('Content-Type', 'image/png');
+    ctx.response.send(Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+  },
+});
+export const testApi = { pingVoid: async () => undefined };
+`);
+    startDevProcess(port);
+
+    const bytes = await fetchWhenReady(`http://127.0.0.1:${port}/bytes`, { method: 'GET' });
+    assert.strictEqual(bytes.status, 200);
+    assert.strictEqual(bytes.headers.get('content-type'), 'application/octet-stream');
+    assert.deepStrictEqual([...new Uint8Array(await bytes.arrayBuffer())], [0x00, 0xff, 0x10, 0x80]);
+
+    const png = await fetch(`http://127.0.0.1:${port}/png`);
+    assert.strictEqual(png.headers.get('content-type'), 'image/png');
+    assert.deepStrictEqual([...new Uint8Array(await png.arrayBuffer())], [0x89, 0x50, 0x4e, 0x47]);
+  });
+
   it('delivers only cookie deletions on an RPC error response; an error without cookies is unchanged', async () => {
     const port = await getAvailablePort();
     tempDir = join(tmpdir(), `dev-rpc-err-cookie-test-${process.pid}-${Date.now()}`);
@@ -482,7 +631,7 @@ export const testApi = new ApiNamespace({ id: 'app' }, 'testApi', () => methods(
     assert.strictEqual((await call('strictApi.ok')).status, 200);
   });
 
-  it('holds a call to the request limit of the compute its path routes to', async () => {
+  for (const binaryRoute of [false, true]) it(`holds a call to the request limit of the compute its path routes to (${binaryRoute ? 'with' : 'without'} a binary RawRoute)`, async () => {
     const port = await getAvailablePort();
     tempDir = join(tmpdir(), `dev-rpc-limit-test-${process.pid}-${Date.now()}`);
     mkdirSync(tempDir, { recursive: true });
@@ -491,6 +640,7 @@ export const testApi = new ApiNamespace({ id: 'app' }, 'testApi', () => methods(
     writeFileSync(join(tempDir, 'backend.ts'), `
 import { ApiNamespace } from '${apiModule}';
 import { Scope } from '${scopeModule}';
+import { RawRoute } from '${join(__dirname, '..', 'index.js').replace(/\\/g, '/')}';
 // Shaped like the runtime Compute block: resolve() yields the concrete compute.
 const container = { resolve: () => ({ type: 'container' as const }) };
 const methods = () => ({ size: async (text: string) => text.length });
@@ -499,9 +649,12 @@ export const lambdaApi = new ApiNamespace({ id: 'app' }, 'lambdaApi', () => meth
 export const containerApi = new ApiNamespace({ id: 'app' }, 'containerApi', () => methods(), { compute: container });
 const workers = new Scope('workers', { parent: { id: 'app' }, compute: container });
 export const scopedApi = new ApiNamespace(workers, 'scopedApi', () => methods());
+new RawRoute({ id: 'app' }, 'upload', { method: 'PUT', path: '/upload', binary: ${binaryRoute}, handler: async () => {} });
 `);
     startDevProcess(port);
     const sevenMiB = 'x'.repeat(7 * 1024 * 1024);
+    // Under Lambda's 6 MiB as sent, over it once API Gateway base64-encodes the body for a binary route.
+    const fiveMiB = 'x'.repeat(5 * 1024 * 1024);
     const call = async (path: string, method: string, text: string) => {
       const response = await fetchWhenReady(`http://127.0.0.1:${port}${path}`, {
         method: 'POST',
@@ -513,7 +666,10 @@ export const scopedApi = new ApiNamespace(workers, 'scopedApi', () => methods())
 
     // A serverless namespace answers a small call and refuses what Lambda would never receive.
     assert.strictEqual((await call('/cdk-blocks/api/lambdaApi', 'lambdaApi.size', 'abc')).result, 3);
-    const refused = await call('/cdk-blocks/api/lambdaApi', 'lambdaApi.size', sevenMiB);
+    if (!binaryRoute) {
+      assert.strictEqual((await call('/cdk-blocks/api/lambdaApi', 'lambdaApi.size', fiveMiB)).result, fiveMiB.length);
+    }
+    const refused = await call('/cdk-blocks/api/lambdaApi', 'lambdaApi.size', binaryRoute ? fiveMiB : sevenMiB);
     assert.strictEqual(refused.error?.code, 413);
     assert.strictEqual(refused.error?.data?.name, 'PayloadTooLarge');
     assert.match(refused.error?.message, /Lambda invoke payload limit/);

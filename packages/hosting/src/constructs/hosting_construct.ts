@@ -61,6 +61,7 @@ import type { CdnConstruct, CdnConstructProps } from './cdn_construct.js';
 import { buildHostingPlan } from '../plan/hosting-plan.js';
 import { routeSpecificity } from '../plan/route-table.js';
 import { removeUnusedAwsCliLayers } from './aws_cli_layers.js';
+import { NITRO_CACHE_BUILD_ID_FILE } from '../adapters/nitro_cache_plugin_template.js';
 import { prependBasePath } from '../adapters/shared/basepath.js';
 import { albDoor } from './alb_door.js';
 import { AlbConstruct } from './alb_construct.js';
@@ -71,6 +72,9 @@ import {
   FORWARDED_HOST_SHIM_HANDLER,
   generateAlbEventShimCode,
   generateForwardedHostShimCode,
+  generatePayloadV2ShimCode,
+  PAYLOAD_V2_SHIM_FILE,
+  PAYLOAD_V2_SHIM_HANDLER,
 } from './alb_lambda_event.js';
 import {
   assertCacheGuardIgnoredCookies,
@@ -108,6 +112,7 @@ import { UsEast1MonitoringStack } from './us_east_1_monitoring_stack.js';
 import { DEFAULT_NODE_RUNTIME } from './node_runtime.js';
 import type { QuotaOverrides } from './quota_budget.js';
 import { defaultSecurityHeadersPolicy } from './security_headers.js';
+import { keepProviderLogGroupsOwned } from './owned_log_group.js';
 import { StorageConstruct, DEFAULT_BUILD_RETENTION_DAYS } from './storage_construct.js';
 import { DEFAULT_WAF_RATE_LIMIT, WafConstruct } from './waf_construct.js';
 import { WEB_FUNCTION_INTERNAL_HEADERS, WebFunctionConstruct, type WebFunctionOptions } from './web_function_construct.js';
@@ -435,10 +440,10 @@ export type HostingConstructProps = {
     webAclArn?: string;
     /**
      * Overrides for the adjustable AWS Service Quotas this distribution draws
-     * on — `cacheBehaviors` (CloudFront behaviors per distribution),
-     * `edgeFunctions` (Lambda@Edge associations), and `headerPolicies`
-     * (response-headers policies per account). Omitted fields use AWS
-     * defaults.
+     * on — `cacheBehaviors` (CloudFront behaviors per distribution) and
+     * `edgeFunctions` (Lambda@Edge associations). Omitted fields use AWS
+     * defaults. `headerPolicies` is accepted but has no effect: header rules
+     * are stored in the KeyValueStore and create no response headers policies.
      *
      * Set a field ONLY to match a quota increase AWS has actually granted:
      * synth cannot verify your real quota, so an over-set value does not raise
@@ -889,6 +894,9 @@ export class HostingConstruct extends Construct {
     super(scope, id);
 
     const { manifest } = props;
+    for (const { id: warningId, message } of manifest.warnings ?? []) {
+      Annotations.of(this).addWarningV2(warningId, message);
+    }
     // Rewrites (upstream proxy): adapters lift `routeRules.proxy` (Nitro) and
     // similar upstream-proxy rules into `manifest.rewrites[]`. The L3 doesn't
     // yet provision the edge-optimized path (per-pattern `HttpOrigin` +
@@ -1090,6 +1098,10 @@ export class HostingConstruct extends Construct {
       // revalidation) are deployed without it.
       const isSsrCompute = name === 'default' || name === 'server';
       const servesServerRoutes = isSsrCompute || serverRouteComputes.has(name);
+
+      if (manifest.cache?.driver === 'nitro-s3' && manifest.cache.computeResource === name) {
+        writeShim(resource.bundle, NITRO_CACHE_BUILD_ID_FILE, buildId);
+      }
 
       // Web Functions host the SSR server only; auxiliary compute (image
       // optimization, revalidation, edge) stays on Lambda.
@@ -1341,8 +1353,7 @@ export class HostingConstruct extends Construct {
           // (low memory → low network throughput) and the sync times out at
           // 900 s mid-upload, hanging the stack on the custom resource. More
           // memory yields proportionally more CPU + network bandwidth, so the
-          // upload completes well within the window. Memory + timeout track
-          // the seed size; cap timeout at the 15-min Lambda max.
+          // upload completes well within the window.
           memoryLimit: 1024,
           ephemeralStorageSize: Size.gibibytes(2),
         });
@@ -1352,12 +1363,20 @@ export class HostingConstruct extends Construct {
         // OpenNext's dynamodb-provider is a CloudFormation custom-resource
         // handler: it reads its bundled `dynamodb-cache.json` and writes the
         // build's tag→path rows into CACHE_DYNAMO_TABLE on create/update.
+        // One explicit log group for the handler and the provider framework,
+        // with the revalidation worker's retention: the Lambda default
+        // (`/aws/lambda/<fn>`, created on first invoke) never expires.
+        const initLogGroup = new LogGroup(this, 'IsrTagTableSeedLogGroup', {
+          retention: props.compute?.logRetention ?? RetentionDays.TWO_WEEKS,
+          removalPolicy: RemovalPolicy.DESTROY,
+        });
         const initFn = new LambdaFunction(this, 'IsrTagTableSeedFn', {
           runtime: DEFAULT_NODE_RUNTIME,
           handler: manifest.cache.initFunction.handler,
           code: Code.fromAsset(manifest.cache.initFunction.bundle),
           timeout: Duration.minutes(5),
           memorySize: 512,
+          logGroup: initLogGroup,
           environment: {
             CACHE_DYNAMO_TABLE: this.cacheTable.tableName,
             CACHE_BUCKET_REGION: Stack.of(this).region,
@@ -1367,7 +1386,10 @@ export class HostingConstruct extends Construct {
 
         const initProvider = new Provider(this, 'IsrTagTableSeedProvider', {
           onEventHandler: initFn,
+          logGroup: initLogGroup,
         });
+        // Its roles may not recreate the owned log group after `destroy()`.
+        keepProviderLogGroupsOwned(initProvider, initFn);
         // `buildId` in the properties makes the custom resource re-run on
         // every new build (new prerendered tag set), not just on create.
         const initSeed = new CustomResource(this, 'IsrTagTableSeed', {
@@ -1398,7 +1420,7 @@ export class HostingConstruct extends Construct {
         computeResource: {
           type: 'handler',
           bundle: manifest.imageOptimization.bundle,
-          handler: manifest.imageOptimization.handler,
+          handler: imageHandlerFor(manifest.imageOptimization, props.frontDoor),
           placement: 'regional',
           streaming: false,
           memorySize: 1024,
@@ -1436,12 +1458,10 @@ export class HostingConstruct extends Construct {
           }
         }
 
-        // Image-opt safety knobs (Piece 4). These mirror the
-        // user-facing names from Next.js / Astro. OpenNext's image-opt
-        // adapter reads its config from a bundled `nextConfig` rather
-        // than process env, so these env vars are written here for
-        // forward-compat — the framework-side runtime can pick them up
-        // when it migrates to env-based config.
+        // Image-opt safety knobs, named after the Next.js / Astro settings. The
+        // IPX runtime reads IMAGE_ALLOW_SVG, IMAGE_REMOTE_PATTERNS and
+        // IMAGE_ALLOWED_HOSTNAMES. OpenNext's image adapter reads its bundled
+        // `nextConfig` instead of env; IMAGE_MIN_CACHE_TTL is forward-compat only.
         if (manifest.imageOptimization.dangerouslyAllowSVG !== undefined) {
           imageConstruct.function.addEnvironment(
             'IMAGE_ALLOW_SVG',
@@ -1500,11 +1520,6 @@ export class HostingConstruct extends Construct {
           timeout: 5,
           memorySize: 128,
         },
-        // Lambda@Edge logs land in us-east-1 + every PoP region. The
-        // L3 still passes logRetention so all replicas honor the same
-        // window — the singleton custom-resource-driven retention
-        // would have churned per-region log groups on every redeploy.
-        logRetention: props.compute?.logRetention,
         skipRegionValidation: props.skipRegionValidation,
       });
       this.computeFunctions.set('middleware', middlewareConstruct.function);
@@ -1701,6 +1716,7 @@ export class HostingConstruct extends Construct {
         const primaryDomain = resolvedDomainNames[0];
         const primaryDns = new DnsConstruct(this, 'Dns', {
           domainName: primaryDomain,
+          certificateDomainNames: resolvedDomainNames,
           hostedZone: domain.hostedZone,
           hostedZoneId: domain.hostedZoneId,
           certificate: domain.certificate,
@@ -1784,7 +1800,6 @@ export class HostingConstruct extends Construct {
         bucket: this.bucket,
         manifest: manifestWithBuildId,
         securityHeadersPolicy,
-        contentSecurityPolicy: f.contentSecurityPolicy,
         computeFunctionUrls: this.computeFunctionUrls,
         computeFunctions: this.computeFunctions,
         computeAliases: this.computeAliases,
@@ -1837,6 +1852,7 @@ export class HostingConstruct extends Construct {
         hasServer: Boolean(cfServerName),
         hasImage: this.computeFunctions.has('image-optimization'),
         skewEnabled: (f.skewProtection ?? { enabled: true }).enabled !== false,
+        skewHostPrefix: f.skewProtection?.hostPrefix === true,
         wwwRedirect: f.domain?.wwwRedirect,
       });
       this.doorInput = this.assembleDoorInput(cfPlan, manifest, props, resolved, cfServerName);
@@ -2344,10 +2360,8 @@ export class HostingConstruct extends Construct {
 
     // ---- 11. Error page deployment (SSR only) ----
     // Every BucketDeployment that writes to the new build's
-    // `builds/${buildId}/` prefix is collected here. After they are all
-    // declared, the CloudFront build-id functions are made to depend on
-    // them (see `cdn.addBuildAssetDependency` at the end of this method) so
-    // the buildId cutover never races ahead of the asset uploads.
+    // `builds/${buildId}/` prefix is collected here: the buildId cutover waits
+    // for all of them (see `cdn.addBuildAssetDependency` below).
     const buildAssetDeployments: BucketDeployment[] = [];
     if (hasCompute && cdn) {
       buildAssetDeployments.push(
@@ -2479,11 +2493,9 @@ export class HostingConstruct extends Construct {
     // ---- 12. Atomic Deployment (static assets) ----
     // Atomicity: every object below is written under a brand-new, immutable
     // `builds/${buildId}/` prefix that was never requested before, so there
-    // is nothing stale to invalidate. The CloudFront build-id functions are
-    // gated on these uploads (`cdn.addBuildAssetDependency`, end of method)
-    // so the distribution only starts routing at the new buildId AFTER the
-    // assets land - closing the window where new/cookieless visitors would
-    // otherwise hit 403 Access Denied on the not-yet-uploaded prefix.
+    // is nothing stale to invalidate. The buildId cutover waits for these
+    // uploads (`cdn.addBuildAssetDependency` below), so new/cookieless visitors
+    // don't hit 403 Access Denied on a not-yet-uploaded prefix.
     //
     // This is also why these deployments deliberately carry NO
     // `distribution` / `distributionPaths: ['/*']` invalidation: with
@@ -2646,10 +2658,7 @@ export class HostingConstruct extends Construct {
       // browsers reject fonts under CORS. We re-deploy *only* font
       // files with `contentType` set explicitly so the right MIME wires
       // through to the viewer. One BucketDeployment per extension —
-      // each is a CDK custom resource. Failure here would leave fonts
-      // with the wrong Content-Type, but the default monitoring
-      // construct (P3.1, opt-in) alarms on Lambda errors so silent
-      // failures surface in CloudWatch.
+      // each is a CDK custom resource.
       //
       // We reuse the same `staticSource` Source.asset declared above —
       // CDK dedups the staged asset zip across all BucketDeployments
@@ -2727,13 +2736,9 @@ export class HostingConstruct extends Construct {
     }
 
     // ---- 12c. Gate the build-id cutover on the asset uploads ----
-    // Make the CloudFront build-id functions (viewer-request, and the
-    // Next.js assetPrefix strip function) depend on every BucketDeployment
-    // that writes the new build's `builds/${buildId}/` prefix. CloudFormation
-    // therefore uploads all assets FIRST and only then publishes the
-    // functions / updates the distribution to route at the new buildId.
-    // Without this, the buildId could propagate globally before the assets
-    // landed, 403-ing new/cookieless visitors for the deploy window.
+    // CloudFormation must finish every upload before the KvKeys custom resource
+    // (`UpdateKeys`) flips the route table to the new buildId. Otherwise
+    // new/cookieless visitors get 403s for assets that have not landed yet.
     if (cdn) {
       for (const dep of buildAssetDeployments) {
         cdn.addBuildAssetDependency(dep);
@@ -3247,6 +3252,12 @@ const frameworkErrorPagesOf = (
   return { ...(notFound ? { notFound } : {}), ...(serverError ? { serverError } : {}) };
 };
 
+/** Write a generated file into a function's bundle, unless it is already there with the same content. */
+const writeShim = (bundle: string, file: string, code: string): void => {
+  const shimPath = path.join(bundle, file);
+  if (!fs.existsSync(shimPath) || fs.readFileSync(shimPath, 'utf-8') !== code) fs.writeFileSync(shimPath, code);
+};
+
 /**
  * Fit the server to the door it is behind (see `alb_lambda_event.ts`):
  *
@@ -3291,9 +3302,29 @@ const withDoorEventShim = (
   const [shimFile, shimHandler, code] = isAlb
     ? [ALB_EVENT_SHIM_FILE, ALB_EVENT_SHIM_HANDLER, generateAlbEventShimCode(`./${moduleFile}`, exportName, { forwardedHostFromHost })]
     : [FORWARDED_HOST_SHIM_FILE, FORWARDED_HOST_SHIM_HANDLER, generateForwardedHostShimCode(`./${moduleFile}`, exportName)];
-  const shimPath = path.join(resource.bundle, shimFile);
-  if (!fs.existsSync(shimPath) || fs.readFileSync(shimPath, 'utf-8') !== code) fs.writeFileSync(shimPath, code);
+  writeShim(resource.bundle, shimFile, code);
   return { ...resource, handler: shimHandler };
+};
+
+/**
+ * The image function's `handler` setting. Behind the API Gateway REST door the
+ * OpenNext image function gets the payload 2.0 shim (see `alb_lambda_event.ts`).
+ * The IPX function (`baseURL`) reads payload 1.0 and 2.0 itself.
+ *
+ * @param image the manifest's image function.
+ * @param frontDoor the door.
+ * @returns the handler setting to deploy.
+ */
+const imageHandlerFor = (
+  image: NonNullable<DeployManifest['imageOptimization']>,
+  frontDoor: HostingConstructProps['frontDoor'],
+): string => {
+  const isRest = typeof frontDoor === 'object' && frontDoor?.kind === 'apiGateway' && frontDoor.api === 'rest';
+  if (!isRest || image.baseURL) return image.handler;
+  const { exportName, moduleFile } = resolveHandlerModule(image.bundle, image.handler) ?? {};
+  if (!moduleFile) return image.handler;
+  writeShim(image.bundle, PAYLOAD_V2_SHIM_FILE, generatePayloadV2ShimCode(`./${moduleFile}`, exportName));
+  return PAYLOAD_V2_SHIM_HANDLER;
 };
 
 /**

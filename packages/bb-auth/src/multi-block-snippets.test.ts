@@ -18,11 +18,7 @@ import ts from 'typescript';
 import { createSnippetChecker, PACKAGE_DIR, REPO_ROOT, removeScratch, scratchDir, writeFiles } from './test-support/typecheck.js';
 
 /** The docs that show an app with two `Auth` blocks; pending changesets are scanned too (they are consumed on release). */
-const DOCS = [
-	join(PACKAGE_DIR, 'README.md'),
-	join(PACKAGE_DIR, 'MIGRATION.md'),
-	join(REPO_ROOT, 'packages', 'foundations', 'README.md'),
-];
+const DOCS = [join(PACKAGE_DIR, 'README.md'), join(PACKAGE_DIR, 'MIGRATION.md')];
 const CHANGESETS = join(REPO_ROOT, '.changeset');
 
 /** Names a snippet may use without declaring them (changeset and overview snippets elide the setup). */
@@ -89,7 +85,7 @@ describe('two-block snippets load in the mock runtime', () => {
 
 	test('the docs show two-block apps', () => {
 		const inPackages = snippets.filter((s) => s.label.startsWith('packages/'));
-		assert.strictEqual(inPackages.length, 3, `found ${snippets.map((s) => s.label).join(', ')}`);
+		assert.strictEqual(inPackages.length, 2, `found ${snippets.map((s) => s.label).join(', ')}`);
 	});
 
 	for (const s of snippets) {

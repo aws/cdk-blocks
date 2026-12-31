@@ -61,8 +61,10 @@ import type { DeployManifest } from '../manifest/types.js';
 import { ERROR_PAGE_KEY, NOT_FOUND_PAGE_KEY } from '../defaults.js';
 import { DEFAULT_NOT_FOUND_PAGE_HTML, needsDefaultNotFoundPage } from './default_not_found.js';
 import { customErrorResponses, withServerErrorsNotCached } from './error_responses.js';
+import { REST_API_ORIGIN_KEEPALIVE } from './origin_keepalive.js';
 import { assertCacheGuardIgnoredCookies } from './ssr_cache_guard.js';
 import type { SkewProtectionConfig } from './skew_protection.js';
+import { SKEW_COOKIE_NAMES } from './skew_cookie.js';
 import { QuotaBudget, type QuotaOverrides } from './quota_budget.js';
 import {
   IMAGE_ACCEPT_CACHE_KEY_HEADER,
@@ -76,6 +78,7 @@ import {
 } from './kvs_router.js';
 import { buildHostingPlan } from '../plan/hosting-plan.js';
 import { KvKeys } from './kv_keys.js';
+import { requireTls12OnRegionalRestApi } from './rest_api_tls.js';
 import type { WebFunctionConstruct } from './web_function_construct.js';
 import { type HostingServerOriginConfig, validateVerifySecretRotation } from './front_door_options.js';
 import {
@@ -134,10 +137,8 @@ export type CdnConstructProps = {
   /** CloudFront ResponseHeadersPolicy for security headers. */
   securityHeadersPolicy: IResponseHeadersPolicy;
   /**
-   * Optional Content-Security-Policy value used when building per-pattern
-   * ResponseHeadersPolicies for `manifest.headers[]`. Should match the
-   * value used to build `securityHeadersPolicy`. If omitted, the
-   * built-in default CSP is used.
+   * Not read. The CSP comes from `securityHeadersPolicy`.
+   * @deprecated Has no effect. Set the CSP on `securityHeadersPolicy`.
    */
   contentSecurityPolicy?: string;
   /** Map of compute name → Function URL for per-origin routing. */
@@ -401,12 +402,8 @@ export class CdnConstruct extends Construct {
     assertCacheGuardIgnoredCookies(props.cacheKeyCookies, props.cacheGuardIgnoredCookies);
 
     // ---- Lambda@Edge function-count validation ----
-    // The KVS single-behavior model removed the per-route cache-behavior and
-    // response-headers-policy caps that used to need running-total accounting,
-    // so the ONLY adjustable quota this construct still enforces is the
-    // Lambda@Edge function count. We read its (possibly overridden) limit and
-    // check eagerly — the count is known up front. `QuotaBudget` is used purely
-    // for the override-aware `limit()` lookup here.
+    // The route count is known up front, so check it eagerly against the
+    // (possibly overridden) limit.
     const budget = new QuotaBudget(props.quotas);
     const edgeRouteCount = props.routeEdgeFunctions?.size ?? 0;
     const edgeLimit = budget.limit('edgeFunctions');
@@ -432,11 +429,12 @@ export class CdnConstruct extends Construct {
 
     const skewEnabled = props.skewProtection?.enabled === true;
     const skewMaxAge = props.skewProtection?.maxAge ?? 86400;
+    const skewHostPrefix = skewEnabled && props.skewProtection?.hostPrefix === true;
     // Redirects (basePath-prefixed) are written into the KVS route table by
-    // buildKvsEntries(); the edge router evaluates them per request. No CF
+    // renderKvsEntries(); the edge router evaluates them per request. No CF
     // Function redirect table or 100-entry cap anymore.
 
-    // ---- Build ID rewrite function ----
+    // ---- Default 404 page ----
     // Multi-page static site (not SPA) that emitted no 404.html of its
     // own AND whose user supplied no custom notFound page → fill the gap
     // with a built-in default 404 so missing paths render a branded page
@@ -463,9 +461,8 @@ export class CdnConstruct extends Construct {
     // ---- Origins ----
     // Every origin gets a STABLE origin id so the KVS edge router can target
     // it with cf.selectRequestOriginById(). The S3 origin backs the single
-    // default behavior; the server + image origins are attached to the
-    // distribution via an L1 override (CloudFront allows origins that no
-    // behavior references — they're reachable only via the router).
+    // default behavior; never-routed sentinel behaviors (below) bind the
+    // server + image origins to the distribution.
     const s3Origin = S3BucketOrigin.withOriginAccessControl(bucket, {
       originId: ORIGIN_ID.s3,
     });
@@ -594,6 +591,8 @@ export class CdnConstruct extends Construct {
         // Lambda is invoked.
         policy: originVerifyPolicy([verifySecret, ...legacyVerify]),
       });
+      // TLS 1.2+ on the `execute-api` endpoint, which stays reachable behind CloudFront.
+      requireTls12OnRegionalRestApi(api);
       // The API that still accepts the legacy value still gets requests from
       // edges that send no marker, so its web ACL waits for the next deploy.
       protectStage(api, legacyVerify.length > 0);
@@ -639,6 +638,9 @@ export class CdnConstruct extends Construct {
       // every path.
       const integration = new LambdaIntegration(ssrFn, {
         proxy: true,
+        // One invoke permission for this API, not two per method: the two routes
+        // below already cover every method and path.
+        scopePermissionToMethod: false,
         ...(props.serverStreaming !== false ? { responseTransferMode: ResponseTransferMode.STREAM } : {}),
       });
       // Wire root + {proxy+} manually. CDK's addProxy({ anyMethod: true })
@@ -655,6 +657,7 @@ export class CdnConstruct extends Construct {
         new HttpOrigin(apiHostname, {
           originPath: `/${restApi.deploymentStage.stageName}`,
           customHeaders: verifyHeaders(ssrVerify),
+          keepaliveTimeout: REST_API_ORIGIN_KEEPALIVE,
         }),
       );
     }
@@ -709,7 +712,7 @@ export class CdnConstruct extends Construct {
         rotation,
       ).value;
       const ipxApi = createOriginRestApi('ImageRestApi', ipxVerify);
-      const ipxIntegration = new LambdaIntegration(ipxFn, { proxy: true });
+      const ipxIntegration = new LambdaIntegration(ipxFn, { proxy: true, scopePermissionToMethod: false });
       // e.g. baseURL '/_ipx' → resource path segments ['_ipx'] + '{proxy+}'.
       const segments = ipxBaseUrl.split('/').filter(Boolean);
       const addIpxRoutes = (api: RestApi): void => {
@@ -736,6 +739,7 @@ export class CdnConstruct extends Construct {
         new HttpOrigin(Fn.select(2, Fn.split('/', ipxApi.url)), {
           originPath: `/${ipxApi.deploymentStage.stageName}`,
           customHeaders: verifyHeaders(ipxVerify),
+          keepaliveTimeout: REST_API_ORIGIN_KEEPALIVE,
         }),
       );
     }
@@ -822,7 +826,7 @@ export class CdnConstruct extends Construct {
     // are already in the SSR cache key. A caller cannot opt any of these into
     // (or, for `__dpl`, have the router strip it out from under itself) the
     // cache key.
-    const ROUTER_RESERVED_COOKIES = [...RESERVED_SSR_CACHE_COOKIES, '__dpl'];
+    const ROUTER_RESERVED_COOKIES = [...RESERVED_SSR_CACHE_COOKIES, ...SKEW_COOKIE_NAMES];
     // CloudFront caps the SSR cache key at 10 cookies and 10 headers total by
     // default (raisable via quotas.cacheKeyCookies/cacheKeyHeaders); the
     // reserved names above consume some of each, leaving the remainder for
@@ -1080,7 +1084,7 @@ export class CdnConstruct extends Construct {
     // Origins reachable from the router (by stable origin id):
     //   - ORIGIN_ID.s3      → static assets (the default behavior's origin)
     //   - ORIGIN_ID.server  → SSR Lambda via REST API GW (if compute)
-    //   - ORIGIN_ID.image   → image-opt Lambda Function URL (if present)
+    //   - ORIGIN_ID.image   → image-opt Lambda via Function URL or REST API GW (if present)
     // The server/image origins are bound to the distribution via sentinel
     // behaviors on never-routed patterns (so CDK materializes them + their OAC
     // correctly); the router, not those behaviors, is what actually directs
@@ -1123,6 +1127,7 @@ export class CdnConstruct extends Construct {
       hasImage: Boolean(taggedImageOrigin),
       wwwRedirect: props.wwwRedirect,
       skewEnabled,
+      skewHostPrefix,
       edgeTargets,
     });
     const kvsEntries = renderKvsEntries(plan, {
@@ -1622,6 +1627,12 @@ export class CdnConstruct extends Construct {
       }),
     );
 
+    // The cutover sends requests to the new build's origins, so it waits for the
+    // distribution and, here and below, for each grant that lets it reach an
+    // origin: before its grant, an origin answers CloudFront with 403.
+    kvKeys.resource.node.addDependency(this.distribution);
+    if (bucket.policy) kvKeys.resource.node.addDependency(bucket.policy);
+
     // ---- OAC: Lambda Function URL permissions ----
     if (hasCompute) {
       // Remove CDK auto-generated CfnPermission resources for Function URL origins.
@@ -1648,7 +1659,7 @@ export class CdnConstruct extends Construct {
       }
 
       for (const { name, fn } of computeFnsWithUrls) {
-        new CfnPermission(this, `LambdaUrlPermission-${name}`, {
+        const urlPermission = new CfnPermission(this, `LambdaUrlPermission-${name}`, {
           action: 'lambda:InvokeFunctionUrl',
           principal: 'cloudfront.amazonaws.com',
           functionName: fn.functionArn,
@@ -1656,11 +1667,16 @@ export class CdnConstruct extends Construct {
           sourceArn: `arn:aws:cloudfront::${account}:distribution/${this.distribution.distributionId}`,
         });
 
-        fn.addPermission(`CloudFrontOACInvoke-${name}`, {
+        const invokeGrantId = `CloudFrontOACInvoke-${name}`;
+        fn.addPermission(invokeGrantId, {
           principal: new iam.ServicePrincipal('cloudfront.amazonaws.com'),
           action: 'lambda:InvokeFunction',
           sourceArn: `arn:aws:cloudfront::${account}:distribution/${this.distribution.distributionId}`,
         });
+        kvKeys.resource.node.addDependency(urlPermission);
+        // An imported function gets no permission resource.
+        const invokeGrant = fn.permissionsNode.tryFindChild(invokeGrantId);
+        if (invokeGrant) kvKeys.resource.node.addDependency(invokeGrant);
       }
     }
 
@@ -1670,6 +1686,7 @@ export class CdnConstruct extends Construct {
     // origin requests with the function's OAC.
     if (ssrWebFunction) {
       ssrWebFunction.allowCloudFrontInvoke(this.distribution.distributionId);
+      kvKeys.resource.node.addDependency(ssrWebFunction.node.findChild('ResourcePolicy'));
     }
 
     // ---- Distribution URL ----
@@ -1744,13 +1761,22 @@ export class CdnConstruct extends Construct {
             `invalidation-${buildId}`,
           ),
         },
-        // createInvalidation is not resource-scopable in IAM; the action must
-        // be granted on `*` (the distribution ARN is not a valid resource for
-        // this action). Scope the policy to the single action.
+        // Scoped to the single action on this distribution: the grant lands on
+        // the stack's shared custom-resource role, which must not invalidate
+        // every distribution. CreateInvalidation requires the `distribution`
+        // resource type (arn:${Partition}:cloudfront::${Account}:distribution/${Id}),
+        // so the distribution ARN is a valid resource for it.
         policy: AwsCustomResourcePolicy.fromStatements([
           new iam.PolicyStatement({
             actions: ['cloudfront:CreateInvalidation'],
-            resources: ['*'],
+            resources: [
+              Stack.of(this).formatArn({
+                service: 'cloudfront',
+                region: '',
+                resource: 'distribution',
+                resourceName: this.distribution.distributionId,
+              }),
+            ],
           }),
         ]),
         // CloudFront.createInvalidation is a stable API bundled in the Lambda
@@ -1760,8 +1786,12 @@ export class CdnConstruct extends Construct {
         installLatestAwsSdk: false,
       });
       // Gate AFTER the atomic KVS cutover so we only flush the previous build's
-      // pages (see ordering note above).
-      invalidation.node.addDependency(kvKeys.resource);
+      // pages (see ordering note above). Only the custom resource waits, not the
+      // whole construct: a dependency on the construct would also hold back its
+      // IAM policy, which would then be created seconds before the call that
+      // needs it and might not have taken effect yet.
+      const invalidationResource = invalidation.node.defaultChild ?? invalidation;
+      invalidationResource.node.addDependency(kvKeys.resource);
       // Surface the invalidation id (a CDK token) so the L3 can output it and a
       // post-deploy poll can wait for it to reach `Completed` — the config
       // probe alone proves the KVS cutover, not this invalidation's propagation.

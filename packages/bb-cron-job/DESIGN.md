@@ -169,6 +169,7 @@ No `fromExisting()` — wrapping an existing EventBridge schedule is not support
 - **Cron schedules** — `setTimeout` to the next fire time, computed via `nextCronTime()`. After each fire, the next timeout is scheduled recursively.
 - **Timezone support** — `Intl.DateTimeFormat` with the specified timezone extracts local time components for cron matching.
 - **`scheduledTime`** — the schedule slot the timer was set for, not the moment it ran, formatted to whole seconds (`2026-03-01T00:10:00Z`) like EventBridge Scheduler's `<aws.scheduler.scheduled-time>`. Rate slots count from the start time rounded down to the second. Rate slots are counted from the wall clock, so after a suspend or clock jump the next run of either rate path reports the latest slot that was due.
+- If the last timer for a long rate wakes before the wall-clock deadline, the mock waits again for the same slot rather than invoking the handler early.
 - **Console logging** — logs `[CronJob:{id}] triggered at {timestamp}` on each fire, and `[CronJob:{id}] registered (disabled)` when `enabled: false`.
 - **Error handling** — handler errors are caught and logged with a warning that AWS would retry.
 - **Validation** — `parseSchedule()` validates cron/rate expressions; `validateTimezone()` validates IANA timezone strings.
@@ -177,7 +178,7 @@ No `fromExisting()` — wrapping an existing EventBridge schedule is not support
 ### Cron Next-Fire-Time Algorithm
 
 The mock computes the next cron fire time by:
-1. Starting 1 minute after `now`, with seconds zeroed.
+1. Starting 1 minute after the later of `now` and the slot that just ran (a timer can fire slightly early). Seconds are zeroed in UTC so a repeated hour in the host's timezone cannot move the candidate into the past.
 2. Iterating minute-by-minute (up to 525,600 iterations = 1 year).
 3. Checking if the candidate time matches all cron fields (minute, hour, day-of-month, month, day-of-week).
 4. For timezone-aware schedules, components are extracted via `Intl.DateTimeFormat`.

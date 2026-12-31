@@ -139,6 +139,7 @@ export const nextjsAdapter = (
   // back before any build reads it.
   restorePinnedNextConfig(projectDir);
 
+  let nextVersionWarning: string | undefined;
   if (!skipBuild) {
     // Pin Next's build id for the build, so a code-only re-deploy produces
     // byte-identical static assets and CDK skips their re-upload. Restored in
@@ -177,7 +178,7 @@ export const nextjsAdapter = (
         cleanupConfig = installGeneratedOpenNextConfig(projectDir, edgeRoutes);
       }
       try {
-        runOpenNextBuild(projectDir, configPath);
+        nextVersionWarning = runOpenNextBuild(projectDir, configPath);
       } finally {
         cleanupConfig?.();
       }
@@ -263,6 +264,9 @@ export const nextjsAdapter = (
   }
 
   const manifest = translateOpenNextOutput(output, openNextDir, profile);
+  if (nextVersionWarning) {
+    manifest.warnings = [{ id: '@aws-cdk-blocks/hosting:NextVersionUnsupported', message: nextVersionWarning }];
+  }
 
   // Lift simple Next.js redirects() / headers() rules out of the OpenNext
   // Lambda and into CloudFront. This eliminates a Lambda invocation for
@@ -349,7 +353,7 @@ export const stripBasePathPrefix = (
  * WHY: Next.js bakes its configured `basePath` into the OpenNext behavior
  * patterns (`app/_next/*`) AND into `routes-manifest.json` redirect/header
  * sources + destinations (`/app/legacy-home` → `/app`). The L3
- * (`buildKvsEntries`) then prepends `manifest.basePath` to every emitted
+ * (`buildHostingPlan`) then prepends `manifest.basePath` to every emitted
  * pattern — producing the DOUBLE prefix `/app/app/_next/*`, `/app/app/legacy`,
  * which matches nothing in the route table at request time, so every asset
  * falls through to the SSR Lambda and 404s (the reported bug). Stripping here
@@ -529,7 +533,7 @@ const applyNextImageConfig = (
  * KVS entries the viewer-request function reads at runtime), not literals
  * inlined into the function source — so the old 10 KB-CloudFront-Function
  * code limit no longer applies. The real bound is the KVS store/chunk budget
- * enforced centrally in `buildKvsEntries` (kvs_router.ts), which throws a
+ * enforced centrally in `renderKvsEntries` (kvs_router.ts), which throws a
  * friendly `TooManyRoutesError` / `RouteTableTooLargeError` if a deploy's
  * tables genuinely exceed the safe per-request read budget.
  *
@@ -643,7 +647,7 @@ const applyTrailingSlashRedirects = (
   if (ts.length === 0) return;
   const existing = manifest.redirects ?? [];
   // Append ALL trailing-slash redirects — no count cap. The KVS store/chunk
-  // budget in buildKvsEntries is the authoritative limit (see comment above).
+  // budget in renderKvsEntries is the authoritative limit (see comment above).
   manifest.redirects = [...existing, ...ts];
 };
 
@@ -1012,17 +1016,9 @@ export const detectEdgeRoutes = (projectDir: string): EdgeRoute[] => {
 };
 
 /**
- * Strip JS line + block comments + string literals from source so a
- * subsequent token scan sees only executable code. Without this, a
- * `// TODO: switch to aws-apigw-v1` comment would falsely satisfy the
- * presence check, and a string like `const NOTE = 'aws-apigw-v1'` in
- * an unrelated context would too.
- *
- * We replace strings with empty quotes (preserving outer structure) so
- * the resulting source still parses for our anchored regex matches —
- * those expect to find the override values *inside* `'...'` or `"..."`.
- * Therefore we apply a *separate* pass that preserves only the relevant
- * key:value pairs (see `findOverride`).
+ * Strip JS line and block comments, so that a `// TODO: switch to aws-apigw-v1`
+ * comment can't satisfy the presence check. String literals are kept:
+ * `findOverride` matches the quoted override values.
  */
 const stripCommentsForScan = (source: string): string => {
   // Block comments first (greedy multi-line), then line comments. Order
@@ -1564,8 +1560,7 @@ export const bundleHasCdnInvalidation = (bundleDir: string): boolean => {
  *
  * Patterns are CloudFront cache-behavior patterns and require a leading
  * slash (per the SplittedFunctionOptions.patterns JSDoc in OpenNext:
- * "Cloudfront compatible patterns. i.e. /api/*"). The detection code
- * stores them slash-less for ergonomics, so we prepend here.
+ * "Cloudfront compatible patterns. i.e. /api/*"); `detectEdgeRoutes` adds it.
  *
  * Per OpenNext docs, `placement: 'global'` deploys to Lambda@Edge in
  * us-east-1 and replicates to CloudFront PoPs. The Lambda@Edge converter
@@ -1698,26 +1693,46 @@ const findInstalledOpenNext = (
 };
 
 /**
- * Warn when the app's Next.js version is outside the `next` peer range of the
- * OpenNext that will build it. Package managers that skip peer checks (pnpm,
- * `--legacy-peer-deps`) let such a pair install, and OpenNext then builds a
- * combination it was never released against. Warn rather than fail: the pair
- * may still work, and the fix (upgrade `next` within its major, or pick a
- * different OpenNext) is the user's call.
+ * The first OpenNext release that builds Next.js 16.5
+ * (opennextjs/opennextjs-aws#1384). Earlier ones accept 16.5 in their `next`
+ * peer range, but fail on `@next/safe-image-optimization`.
  */
-const warnIfNextOutsideOpenNextPeerRange = (
+const OPENNEXT_NEXT_16_5_VERSION = '4.2.2';
+
+/**
+ * The warning for an app whose Next.js version the OpenNext that will build it
+ * doesn't support, or `undefined` when it does: the version is outside
+ * OpenNext's `next` peer range, or inside it but known to fail (Next.js 16.5
+ * before {@link OPENNEXT_NEXT_16_5_VERSION}). Package managers that skip peer
+ * checks (pnpm, `--legacy-peer-deps`) let a pair outside the range install, and
+ * OpenNext then builds a combination it was never released against. Warn rather
+ * than fail: the pair may still work, and the fix (upgrade `next` within its
+ * major, or pick a different OpenNext) is the user's call.
+ */
+const unsupportedNextVersionWarning = (
   projectDir: string,
   openNextVersion: string,
   nextPeerRange: string | undefined,
-): void => {
+): string | undefined => {
   const nextVersion = detectNextVersion(projectDir);
-  if (!nextVersion || !nextPeerRange || !semver.validRange(nextPeerRange)) return;
+  if (!nextVersion) return undefined;
+  if (
+    semver.satisfies(nextVersion, '>=16.5.0-0', { includePrerelease: true }) &&
+    semver.valid(openNextVersion) &&
+    semver.lt(openNextVersion, OPENNEXT_NEXT_16_5_VERSION)
+  ) {
+    return (
+      `next@${nextVersion} does not build with @opennextjs/aws@${openNextVersion}: Next.js 16.5 needs @opennextjs/aws ${OPENNEXT_NEXT_16_5_VERSION} or later, ` +
+      'which this adapter is not verified against yet. Stay on Next.js 16.4: npm install next@~16.4.3'
+    );
+  }
+  if (!nextPeerRange || !semver.validRange(nextPeerRange)) return undefined;
   // `includePrerelease`: a `next` canary/rc inside the range (e.g.
   // `16.3.0-canary.5`) is not a mismatch.
-  if (semver.satisfies(nextVersion, nextPeerRange, { includePrerelease: true })) return;
-  process.stderr.write(
-    `⚠️  next@${nextVersion} is outside the Next.js range @opennextjs/aws@${openNextVersion} supports (next ${nextPeerRange}). ` +
-      'Upgrade `next` within its major version to one that range accepts, or declare an @opennextjs/aws version whose `next` peer range includes your version.\n',
+  if (semver.satisfies(nextVersion, nextPeerRange, { includePrerelease: true })) return undefined;
+  return (
+    `next@${nextVersion} is outside the Next.js range @opennextjs/aws@${openNextVersion} supports (next ${nextPeerRange}). ` +
+    'Upgrade `next` within its major version to one that range accepts, or declare an @opennextjs/aws version whose `next` peer range includes your version.'
   );
 };
 
@@ -1830,7 +1845,7 @@ export const patchStreamingWrapperForApiGateway = (
     //   else { identity }
     // Neuter the br and deflate checks so a request that accepts gzip takes
     // the gzip branch and anything else takes the identity branch. The gzip
-    // check is left alone: the server must compress (see the doc comment).
+    // check is rewritten separately below.
     for (const algo of ['br', 'deflate']) {
       const re = new RegExp(`\\.includes\\("${algo}"\\)`, 'g');
       if (re.test(src)) {
@@ -2574,10 +2589,12 @@ const runNextBuild = (projectDir: string): void => {
  * letting npx fetch the newest (unverified) release. A failed build throws
  * `OpenNextNotFoundError` when OpenNext wasn't installed (resolution: declare
  * the pinned version) and `OpenNextBuildError` when it was. Before building,
- * it also warns when the app's `next` version is outside the building
- * OpenNext's `next` peer range.
+ * it also warns when the building OpenNext doesn't support the app's `next`
+ * version. Returns that warning, which the adapter puts in the manifest: the
+ * line printed here is build output, which `npm run deploy` hides by default.
+ * A failed build names it in the error's resolution instead.
  */
-const runOpenNextBuild = (projectDir: string, configPath?: string): void => {
+const runOpenNextBuild = (projectDir: string, configPath?: string): string | undefined => {
   // Hosting declares `@opennextjs/aws` as an optional peer, so nothing
   // installs it for the app. Without a local install, a bare
   // `npx @opennextjs/aws` fetches the newest release — outside the verified
@@ -2591,11 +2608,13 @@ const runOpenNextBuild = (projectDir: string, configPath?: string): void => {
         `Declare it to control the version and build without downloading it: npm install --save-dev @opennextjs/aws@~${OPENNEXT_FALLBACK_VERSION}\n`,
     );
   }
-  warnIfNextOutsideOpenNextPeerRange(
+  const nextVersionWarning = unsupportedNextVersionWarning(
     projectDir,
     openNextVersion,
     installed ? installed.nextPeerRange : OPENNEXT_FALLBACK_NEXT_PEER_RANGE,
   );
+  if (nextVersionWarning) process.stderr.write(`⚠️  ${nextVersionWarning}\n`);
+  const likelyCause = nextVersionWarning ? `Likely cause: ${nextVersionWarning}\n\n` : '';
 
   const args = installed
     ? ['@opennextjs/aws', 'build']
@@ -2669,6 +2688,7 @@ const runOpenNextBuild = (projectDir: string, configPath?: string): void => {
         {
           message: `@opennextjs/aws is not installed, and the build with @opennextjs/aws@${OPENNEXT_FALLBACK_VERSION} failed. Next.js hosting requires OpenNext to build and deploy your app.`,
           resolution:
+            likelyCause +
             "Add @opennextjs/aws to your project's devDependencies (this also avoids downloading it during the build):\n\n" +
             `  npm install --save-dev @opennextjs/aws@~${OPENNEXT_FALLBACK_VERSION}\n\n` +
             'Then re-run your deployment. If it still fails, check the build output above. Common issues:\n' +
@@ -2686,6 +2706,7 @@ const runOpenNextBuild = (projectDir: string, configPath?: string): void => {
       {
         message: 'OpenNext build failed.',
         resolution:
+          likelyCause +
           'Check the build output above for errors. Common issues:\n' +
           '  - Missing Next.js dependencies (run: npm install)\n' +
           '  - Invalid next.config.js\n' +
@@ -2695,6 +2716,7 @@ const runOpenNextBuild = (projectDir: string, configPath?: string): void => {
       error as Error,
     );
   }
+  return nextVersionWarning;
 };
 
 /**

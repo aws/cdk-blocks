@@ -6,7 +6,11 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type BuildingBlockScope, blocksNodejsBundling, DEFAULT_NODE_RUNTIME } from '@aws-cdk-blocks/core/cdk';
-import { deployTimeLambdaEntry, scopeProviderWaiterTrust } from '@aws-cdk-blocks/core/cdk/internal';
+import {
+	deployTimeLambdaEntry,
+	keepProviderLogGroupsOwned,
+	scopeProviderWaiterTrust,
+} from '@aws-cdk-blocks/core/cdk/internal';
 import * as cdk from 'aws-cdk-lib';
 import { CfnCluster } from 'aws-cdk-lib/aws-dsql';
 import * as iam from 'aws-cdk-lib/aws-iam';
@@ -64,6 +68,12 @@ interface AttachedBlock {
 	migrations?: Record<string, string>;
 }
 
+function addResourceDependency(resource: cdk.CfnResource, target: cdk.CfnResource): void {
+	// aws-cdk-lib before 2.262.0 has only `addDependency`, which later versions deprecate.
+	if (typeof resource.addResourceDependency === 'function') resource.addResourceDependency(target);
+	else resource.addDependency(target);
+}
+
 // Every function on the app's execution role waits for the cluster's migrations, so new code never runs
 // against the old schema. An aspect, because those functions (default compute, job handlers) may be
 // constructed later; the per-block resources are chained, so the last one implies all of them.
@@ -84,7 +94,7 @@ export class FunctionsWaitForMigrations implements cdk.IAspect {
 		if (!migration) return;
 		// Compare resolved values: the same role gives the same Fn::GetAtt whether the
 		// function got the role object or its ARN string.
-		if (JSON.stringify(this.stack.resolve(node.role)) === this.roleArn) node.addResourceDependency(migration);
+		if (JSON.stringify(this.stack.resolve(node.role)) === this.roleArn) addResourceDependency(node, migration);
 	}
 }
 
@@ -276,9 +286,9 @@ export class ClusterInfra {
 			appRoleArn: this.appRole.roleArn,
 			clusterEndpoint: this.cluster.endpoint,
 		});
-		cfn.addResourceDependency(this.cluster.resource);
+		addResourceDependency(cfn, this.cluster.resource);
 		// Chained so two blocks' migrations on one cluster never run concurrently.
-		if (this.lastCustomResource) cfn.addResourceDependency(this.lastCustomResource);
+		if (this.lastCustomResource) addResourceDependency(cfn, this.lastCustomResource);
 		this.lastCustomResource = cfn;
 	}
 }
@@ -317,8 +327,16 @@ export function migrationProvider(
 		isCompleteHandler: functions[1],
 		queryInterval: cdk.Duration.seconds(MIGRATION_POLL_INTERVAL_SECONDS),
 		totalTimeout: cdk.Duration.minutes(MIGRATION_TOTAL_TIMEOUT_MINUTES),
+		// The provider's own framework Lambdas (onEvent, isComplete, onTimeout): without a log group Lambda
+		// creates `/aws/lambda/<fn>` with no retention.
+		logGroup: new LogGroup(owner, 'MigrationProviderLogs', {
+			retention: owner.defaults.logRetention,
+			removalPolicy: cdk.RemovalPolicy.DESTROY,
+		}),
 	});
 	scopeProviderWaiterTrust(provider);
+	// Its roles may not recreate the owned log groups after `destroy()`.
+	keepProviderLogGroupsOwned(provider, ...functions);
 	return { functions, provider };
 }
 

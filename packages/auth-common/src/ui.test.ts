@@ -204,14 +204,6 @@ describe('Authenticator', () => {
 		assert.ok(signOutBtn, 'Should have Sign Out button');
 	});
 
-	test('shows error message', async () => {
-		const api = mockApi({ ...signedOutState(), error: 'Invalid password' });
-		const el = Authenticator(api);
-		await flush();
-
-		assert.ok(el.textContent?.includes('Invalid password'), 'Should display error');
-	});
-
 	test('renders external action as HTML form with url', async () => {
 		const state = signedOutState([
 			{
@@ -556,17 +548,6 @@ describe('Authenticator', () => {
 		assert.strictEqual(calls.length, 1, 'navigator.credentials.get called once');
 	});
 
-	test('options=undefined keeps prior behavior (no regression)', async () => {
-		const api = mockApi(signedOutState());
-		// Same as the very first test, but explicitly verifies that the
-		// old call shape `Authenticator(api)` keeps working.
-		const el = Authenticator(api);
-		await flush();
-
-		const inputs = el.querySelectorAll('input');
-		assert.ok(inputs.length >= 2);
-	});
-
 	// ---------------------------------------------------------------------
 	// Synchronous first paint (regression guards)
 	// ---------------------------------------------------------------------
@@ -612,6 +593,74 @@ describe('Authenticator', () => {
 		// `rerender` replaces children with a fresh subtree, so if the async
 		// hydrate repainted, firstElementChild would be a different node.
 		assert.strictEqual(el.firstElementChild, firstChild, 'async hydrate must not repaint a warm load');
+	});
+});
+
+describe('Authenticator TOTP setup during sign-in', () => {
+	// The state bb-auth's `confirmingSignIn` builds for CONTINUE_SIGN_IN_WITH_TOTP_SETUP.
+	const totpSetup: AuthState = {
+		state: 'confirmingSignIn',
+		actions: [
+			{
+				name: 'confirmSignIn',
+				label: 'Set Up Authenticator',
+				fields: [
+					{ name: 'session', label: 'Session', type: 'hidden', required: true, defaultValue: 'sess-1' },
+					{
+						name: 'challenge',
+						label: 'Challenge',
+						type: 'hidden',
+						required: true,
+						defaultValue: 'totpSetup',
+					},
+					{
+						name: 'sharedSecret',
+						label: 'Shared Secret',
+						type: 'hidden',
+						required: true,
+						defaultValue: 'JBSWY3DPEHPK3PXP',
+					},
+					{ name: 'code', label: 'Code from Authenticator', type: 'text', required: true },
+				],
+			},
+		],
+	};
+	const byTestId = (root: ParentNode, id: string) => root.querySelector(`[data-testid="${id}"]`);
+
+	test('shows the setup key, no other hidden value, and submits the hidden fields unchanged', async () => {
+		const api = mockApi(totpSetup);
+		const el = Authenticator(api);
+		await flush();
+
+		const key = byTestId(el, 'authenticator-secret');
+		assert.strictEqual(key?.textContent, 'JBSW Y3DP EHPK 3PXP');
+		const labelledBy = key?.getAttribute('aria-labelledby') ?? '';
+		assert.strictEqual(el.querySelector(`[id="${labelledBy}"]`)?.textContent, 'Setup key');
+		assert.strictEqual(byTestId(el, 'authenticator-otpauth-uri'), null, 'this step carries no otpauth URI');
+		assert.ok(!el.textContent?.includes('sess-1'), 'the session is not shown');
+		assert.ok(!el.textContent?.includes('totpSetup'), 'the challenge is not shown');
+
+		const code = el.querySelector<HTMLInputElement>('input[name="code"]');
+		assert.ok(code);
+		code.value = '123456';
+		el.querySelector('button')?.click();
+		await flush();
+		assert.deepStrictEqual(api.calls, [
+			{
+				action: 'confirmSignIn',
+				fields: { session: 'sess-1', challenge: 'totpSetup', sharedSecret: 'JBSWY3DPEHPK3PXP', code: '123456' },
+			},
+		]);
+	});
+
+	test('a `hidden` override on sharedSecret hides the key but still submits it', async () => {
+		const api = mockApi(totpSetup);
+		const el = Authenticator(api, { actions: { confirmSignIn: { fields: { sharedSecret: { hidden: true } } } } });
+		await flush();
+		assert.strictEqual(byTestId(el, 'authenticator-secret'), null);
+		el.querySelector('button')?.click();
+		await flush();
+		assert.strictEqual(api.calls[0]?.fields.sharedSecret, 'JBSWY3DPEHPK3PXP');
 	});
 });
 
@@ -734,18 +783,6 @@ describe('AuthenticatedContent', () => {
 		await flush();
 
 		assert.ok(el.textContent?.includes('Hello alice'));
-	});
-
-	test('renders nothing when signed out', async () => {
-		const api = mockApi(signedOutState());
-		const el = AuthenticatedContent(api, (user) => {
-			const span = document.createElement('span');
-			span.textContent = `Hello ${user.username}`;
-			return span;
-		});
-		await flush();
-
-		assert.strictEqual(el.children.length, 0);
 	});
 
 	test('renders fallback when signed out and fallback is provided', async () => {

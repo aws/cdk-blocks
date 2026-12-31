@@ -154,6 +154,11 @@ export type DoorRedirect = {
   readonly source: string;
   readonly destination: string;
   readonly statusCode: 301 | 302 | 307 | 308;
+  /**
+   * Send the destination without the query string of the request. When unset, the
+   * query is dropped for a destination on another site and added otherwise.
+   */
+  readonly dropQuery?: boolean;
 };
 
 /** A per-pattern response-header rule the app declared (basePath-resolved). */
@@ -234,8 +239,11 @@ export type DoorFeatures = {
    * the door always receives these two.
    */
   readonly geoRestriction?: { readonly type: 'allowlist' | 'denylist'; readonly countries: readonly string[] };
-  /** Skew protection: keep a visitor on one build for `maxAge` seconds. */
-  readonly skewProtection?: { readonly enabled: true; readonly maxAge: number };
+  /**
+   * Skew protection: keep a visitor on one build for `maxAge` seconds. With
+   * `hostPrefix`, name the build-pin cookie `__Host-dpl` and set it `Secure`.
+   */
+  readonly skewProtection?: { readonly enabled: true; readonly maxAge: number; readonly hostPrefix?: true };
 };
 
 /**

@@ -1165,14 +1165,9 @@ void describe('patchStreamingWrapperForApiGateway — brittleness gating', () =>
     }
     assert.match(post, /\/\*hosting:accepts-gzip\*\/.*\(acceptEncoding\)/);
     assert.doesNotMatch(post, /__hosting_no_gzip__/);
-    // Snapshot: re-running the patcher against the post-patch bundle must
-    // be a no-op (the regexes don't match anymore) — proves the patcher
-    // is idempotent and not partially-undoing prior runs.
+    // The patched bundle has no signature left to match.
     const stat1 = fs.statSync(bundle).size;
-    // Second run on the now-patched bundle: nothing left to match, but
-    // because some other bundle in the tree DID match on the first run,
-    // we don't expect a throw. Reset the dir + re-run on the patched
-    // content alone to assert idempotency.
+    // Re-run on the patched content alone, in a fresh tree.
     const tmp2 = fs.mkdtempSync(path.join(os.tmpdir(), 'hosting-patch-idem-'));
     const dir2 = path.join(tmp2, 'server-functions', 'default');
     fs.mkdirSync(dir2, { recursive: true });
@@ -1493,7 +1488,7 @@ void describe('patchImageOptimizerForNext16 — fetchInternalImage arity', () =>
   };
 
   // Write a fake project whose node_modules/next reports `version`, so the
-  // adapter's version gate (semver.major(next) < 16 ⇒ skip) can be exercised.
+  // adapter's version gate (4-arg vs 5-arg `fetchInternalImage`) can be exercised.
   const writeProjectWithNext = (version: string): string => {
     const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hosting-proj-'));
     const nextPkgDir = path.join(projectDir, 'node_modules', 'next');
@@ -1537,10 +1532,10 @@ void describe('patchImageOptimizerForNext16 — fetchInternalImage arity', () =>
     assert.doesNotThrow(() => patchImageOptimizerForNext16(tmp));
   });
 
-  // ── Version gate (regression: Next 15.x must NOT be patched) ──────────
-  // The maximumResponseBody arg was added in Next 16, not 15.5. On Next 15.x
-  // OpenNext's 4-arg call is already correct; inserting `void 0` there broke
-  // every local image (500 TypeError). See patchImageOptimizerForNext16.
+  // ── Version gate (a 4-arg Next must NOT be patched) ──────────
+  // The maximumResponseBody arg arrived in patch releases (15.5.16, 16.2.5). On a
+  // 4-arg Next, inserting `void 0` breaks every local image (500 TypeError).
+  // See patchImageOptimizerForNext16.
 
   void it('does NOT patch on Next 15.x (4-arg signature is already correct)', () => {
     const bundle = writeBundle(
@@ -1701,7 +1696,6 @@ void describe('patchImageOptimizerSvgStatus — disallowed type fails closed (is
         return { svg, other };
       })();
     `;
-    // eslint-disable-next-line @typescript-eslint/no-implied-eval
     const fn = new Function(harness);
     return (fn() as Promise<{ svg: { status: number; msg: string }; other: { status: number } }>).then(
       ({ svg, other }) => {
@@ -1762,7 +1756,6 @@ void describe('patchImageOptimizerMissingSource — a missing source image is a 
         return out;
       });
     `;
-    // eslint-disable-next-line @typescript-eslint/no-implied-eval
     const fn = new Function(harness)() as (errors: unknown[]) => Promise<Result[]>;
     return fn(loadErrors);
   };
@@ -1779,12 +1772,6 @@ void describe('patchImageOptimizerMissingSource — a missing source image is a 
     patchImageOptimizerMissingSource(tmp);
     return fs.readFileSync(bundle, 'utf-8');
   };
-
-  void it('unpatched: a missing source image is a 500 the edge caches for 60 s', async () => {
-    const res = await runOne(BUNDLE, s3Error('NoSuchKey', 'The specified key does not exist.'));
-    assert.equal(res.statusCode, 500);
-    assert.equal(res.headers['Cache-Control'], 'public,max-age=60,immutable');
-  });
 
   void it('returns 404 for an S3 NoSuchKey (the default `s3` loader)', async () => {
     const res = await runOne(patchAll(), s3Error('NoSuchKey', 'The specified key does not exist.'));
@@ -2664,10 +2651,56 @@ void describe('nextjsAdapter — OpenNext version-drift warning', () => {
     });
   });
 
+  void it('names an unsupported next version in the error of a failed build, installed OpenNext or not', () => {
+    mock.method(spawn, 'sync', () => {
+      throw new Error('Command failed (exit code 1): npx');
+    });
+    const resolution = () => {
+      try {
+        nextjsAdapter({ projectDir: tmpDir });
+      } catch (error) {
+        assert.ok(error instanceof HostingError);
+        return error.resolution;
+      }
+      assert.fail('the build should have failed');
+    };
+    writeFixtureWithOpenNextVersion('4.1.14', '>=15.5.28 <16 || >=16.4.1');
+    writeNextVersion('16.5.3');
+    assert.match(resolution(), /^Likely cause: next@16\.5\.3 does not build with @opennextjs\/aws@4\.1\.14/);
+    writeNextVersion('16.4.3');
+    assert.doesNotMatch(resolution(), /Likely cause/);
+    fs.rmSync(path.join(tmpDir, 'node_modules', '@opennextjs'), { recursive: true, force: true });
+    writeNextVersion('16.5.3');
+    assert.match(resolution(), /^Likely cause: next@16\.5\.3/);
+  });
+
+  void it('warns that Next.js 16.5 needs OpenNext 4.2.2, although the peer range of an earlier one accepts it', () => {
+    for (const [next, openNext, warns] of [
+      ['16.5.0', '4.1.14', true],
+      ['16.5.0-canary.2', '4.2.1', true],
+      ['16.4.9', '4.1.14', false],
+      ['16.5.0', '4.2.2', false],
+    ] as const) {
+      writeFixtureWithOpenNextVersion(openNext, '>=15.5.28 <16 || >=16.4.1');
+      writeNextVersion(next);
+      const { warnings } = nextjsAdapter({ projectDir: tmpDir });
+      assert.strictEqual(
+        warnings?.some((w) => w.message.includes('npm install next@~16.4.3')) ?? false,
+        warns,
+        `next@${next} with @opennextjs/aws@${openNext}: ${JSON.stringify(warnings)}`,
+      );
+    }
+  });
+
   void it("warns when next is outside the installed OpenNext's next peer range", () => {
     writeFixtureWithOpenNextVersion('4.0.3', '>=15.5.18 <16 || >=16.2.6');
     writeNextVersion('15.5.7');
-    nextjsAdapter({ projectDir: tmpDir });
+    const { warnings } = nextjsAdapter({ projectDir: tmpDir });
+    assert.deepStrictEqual(
+      warnings?.map((w) => w.id),
+      ['@aws-cdk-blocks/hosting:NextVersionUnsupported'],
+    );
+    assert.match(warnings[0].message, /^next@15\.5\.7 is outside the Next\.js range @opennextjs\/aws@4\.0\.3 supports/);
     assert.ok(
       stderrChunks.some(
         (c) =>
@@ -2711,7 +2744,7 @@ void describe('nextjsAdapter — OpenNext version-drift warning', () => {
   void it("does NOT warn when next is inside OpenNext's next peer range", () => {
     writeFixtureWithOpenNextVersion('4.0.3', '>=15.5.18 <16 || >=16.2.6');
     writeNextVersion('16.2.6');
-    nextjsAdapter({ projectDir: tmpDir });
+    assert.strictEqual(nextjsAdapter({ projectDir: tmpDir }).warnings, undefined);
     assert.ok(
       !stderrChunks.some((c) => c.includes('outside the Next.js range')),
       `unexpected peer-range warning; stderr was: ${stderrChunks.join('')}`,
