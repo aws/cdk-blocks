@@ -131,6 +131,13 @@ const UNTRUSTED_NONCE_KEY = '__bbAgentUntrustedNonce';
 const MAX_TRACKED_RESUMES = 1000;
 
 /**
+ * The error that fails a running turn, by its Strands agent: set by a tool callback that cancelled
+ * the turn (see createStrandsAgent), and thrown by runAgent once the stream has ended, so the
+ * cancelled call still gets its tool result and the session is saved whole.
+ */
+const turnFailures = new WeakMap<StrandsAgent, Error>();
+
+/**
  * How often complete() reads a dispatch's recorded outcome: after 250 ms, then doubling up to
  * every 5 s. A live terminal chunk normally settles the wait first; the reads cover a chunk the
  * subscription missed.
@@ -776,6 +783,10 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 			unsavedUsage.read = undefined;
 		};
 
+		// A tool callback cancelled the turn with an error (see turnFailures): fail it.
+		const failure = turnFailures.get(strandsAgent);
+		if (failure) throw failure;
+
 		// A runaway-protection cap (maxLlmCalls / maxToolIterations) cancelled the turn.
 		// Cancellation ends the stream normally (no throw, stopReason 'cancelled'), and
 		// `capExceeded` is only ever set by the cap hooks above — so surface it as an
@@ -859,6 +870,19 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 			return nonce;
 		};
 
+		// resume() is refused on an inferenceOnly agent with sessionScope: 'shared', so a turn that
+		// paused there could never continue. The constructor refuses `needsApproval` and `interrupt` on
+		// such an agent; a handler's own interrupt() call can only be caught when it happens. It fails
+		// the turn: it cancels the agent, so the call ends with an error result and no more calls run,
+		// and runAgent throws the error once the stream has ended.
+		const resumable = !(this.config.inferenceOnly && !this.scopesSessionsToUser);
+		const unresumableInterrupt = (toolName: string, interruptName: string): Error => {
+			const err = blocksAgentError(AgentErrors.InvalidModelConfig, `Tool '${toolName}' called interrupt() ('${interruptName}'), but an inferenceOnly agent with sessionScope: 'shared' can't resume() a paused turn, so the turn could never continue. Use sessionScope: 'user' (the default) and pass the caller's userId, or enable persistence.`);
+			if (!turnFailures.has(agent)) turnFailures.set(agent, err);
+			agent.cancel();
+			return err;
+		};
+
 		const strandsTools = toolDefs.map(t => tool({
 			// `name` is always set by resolveTools() from the Record key.
 			name: t.name!,
@@ -868,7 +892,7 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 				const handlerArgs: ToolHandlerArgs<any, TContext> = {
 					input,
 					context: readContext(context),
-					interrupt: (params) => context!.interrupt(params),
+					interrupt: resumable ? (params) => context!.interrupt(params) : (params) => { throw unresumableInterrupt(t.name!, params.name); },
 				};
 				if (!t.untrustedOutput) return t.handler(handlerArgs);
 				const untrustedNonce = untrustedNonceOf(agent.appState);
