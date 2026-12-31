@@ -791,7 +791,7 @@ void describe('generated functions — CloudFront function-size limit', () => {
 
   for (const imageAcceptKey of [false, true]) {
     void it(`viewer-request function (imageAcceptKey: ${imageAcceptKey}) stays under the CloudFront code-size limit`, () => {
-      const bytes = Buffer.byteLength(generateKvsRouterRequestCode({ imageAcceptKey }), 'utf8');
+      const bytes = Buffer.byteLength(generateKvsRouterRequestCode({ imageAcceptKey, viewerReferer: true }), 'utf8');
       assert.ok(
         bytes < LIMIT,
         `viewer-request function is ${bytes} B; must stay under the CloudFront code-size limit (${LIMIT} B)`,
@@ -1426,9 +1426,10 @@ void describe('request fn — G6 compute origin sets x-forwarded-host', () => {
     );
     assert.equal(output.headers['x-blocks-viewer-ip'].value, '203.0.113.10');
   });
+  const refererCode = generateKvsRouterRequestCode({ viewerReferer: true });
   void it('sets x-blocks-viewer-referer from the viewer Referer, over a client-sent one, and removes it without a Referer', async () => {
     const send = async (headers: Record<string, { value: string }>) =>
-      (await runRequestFn(reqCode, entries, req('/api/users', { headers }))).output.headers['x-blocks-viewer-referer'];
+      (await runRequestFn(refererCode, entries, req('/api/users', { headers }))).output.headers['x-blocks-viewer-referer'];
     const page = { value: 'https://example.com/list' };
     const clientSent = { value: 'https://other.example/' };
     assert.deepEqual(await send({ referer: page }), page);
@@ -1442,7 +1443,7 @@ void describe('request fn — G6 compute origin sets x-forwarded-host', () => {
         'x-blocks-viewer-referer': { value: 'https://other.example/' },
       };
       const cookies = { session: { value: character.repeat(cookieLength) } };
-      const { output, selectedOrigin } = await runRequestFn(reqCode, entries, req('/api/users', { headers, cookies, querystring: { q: { value: 'q'.repeat(queryLength) } } }));
+      const { output, selectedOrigin } = await runRequestFn(refererCode, entries, req('/api/users', { headers, cookies, querystring: { q: { value: 'q'.repeat(queryLength) } } }));
       assert.equal(selectedOrigin, ORIGIN_ID.server);
       return output.headers['x-blocks-viewer-referer']?.value.length;
     };

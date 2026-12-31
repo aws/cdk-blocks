@@ -123,6 +123,8 @@ void describe('HostingConstruct — compute.type web-function', () => {
     assert.ok(server.OriginAccessControlId, 'server origin is OAC-signed');
     const customOrigin = server.CustomOriginConfig as { OriginKeepaliveTimeout?: number };
     assert.equal(customOrigin.OriginKeepaliveTimeout, undefined, "the endpoint's idle timeout is not documented");
+    // CloudFront sends a Web Function the viewer's own Referer, so the router makes no copy.
+    assert.doesNotMatch(JSON.stringify(template.findResources('AWS::CloudFront::Function')), /x-blocks-viewer-referer/);
   });
 
   void it('grants only this distribution InvokeWebFunctionEndpoint via the resource policy', () => {

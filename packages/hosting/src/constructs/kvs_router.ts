@@ -743,6 +743,9 @@ export const headerRowsJs = (rows: string, indent: string): string =>
  * so an app that keys pages on a header of the same name through
  * `cacheKeyHeaders` keeps its cache key.
  *
+ * On the server origin (step 4b), with `viewerReferer` set, the router also
+ * copies the viewer's `Referer` (see {@link VIEWER_REFERER_JS}).
+ *
  * On the static origin (step 4c) the `__dpl` skew cookie is honored only when
  * skew protection is enabled: a stale `__dpl` from a previously-enabled deploy
  * must not pin a visitor to a deleted build.
@@ -755,6 +758,8 @@ export const generateKvsRouterRequestCode = (
   opts: {
     /** Write the image cache key ({@link IMAGE_ACCEPT_CACHE_KEY_HEADER}) on image routes. Default: false. */
     readonly imageAcceptKey?: boolean;
+    /** Copy the viewer's `Referer` for a REST API server origin, where CloudFront replaces it. Default: false. */
+    readonly viewerReferer?: boolean;
   } = {},
 ): string => `import cf from 'cloudfront';
 ${opts.imageAcceptKey ? "import crypto from 'crypto';\n" : ''}${SHARED_CF_HELPERS}
@@ -855,14 +860,13 @@ ${
     cf.selectRequestOriginById(meta.oImg);
     return request;
   }
-  // 4b. compute/server origin — keep URI, set x-forwarded-host + viewer IP + Referer, select server.
+  // 4b. compute/server origin — keep URI, set x-forwarded-host + viewer IP, select server.
   if (kind === 'c') {
     cf.selectRequestOriginById(meta.oSrv);
     var host = request.headers.host ? request.headers.host.value : undefined;
     if (host) { request.headers['x-forwarded-host'] = { value: host }; }
     ${VIEWER_IP_JS}
-    ${VIEWER_REFERER_JS}
-    return request;
+${opts.viewerReferer ? `    ${VIEWER_REFERER_JS}\n` : ''}    return request;
   }
   // 4c. static origin (S3): basePath strip → directory-index/SPA → build-id
   // prefix. (assetPrefix was already stripped up front in step 2b.)

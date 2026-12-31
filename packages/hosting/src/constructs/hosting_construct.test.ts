@@ -329,6 +329,21 @@ void describe('HostingConstruct — SSR mode', () => {
     });
   });
 
+  void it('warns that a server without the guard gets the origin-verify value as Referer, behind the CloudFront door only', () => {
+    const warningFor = (frontDoor: ConstructorParameters<typeof HostingConstruct>[2]['frontDoor']): string => {
+      const manifest = ssrManifest(createStaticDir(), createBundleDir());
+      manifest.compute.default = { ...manifest.compute.default, handler: 'missing.handler', streaming: false };
+      const stack = createStack();
+      new HostingConstruct(stack, 'Hosting', { manifest, frontDoor, skipRegionValidation: true });
+      const [warning] = Annotations.fromStack(stack).findWarning('*', Match.stringLikeRegexp('SSR cache guard is not installed'));
+      return String(warning?.entry.data);
+    };
+    assert.match(warningFor(undefined), /Its Referer header is CloudFront's origin-verify value/);
+    const alb = warningFor({ kind: 'alb' });
+    assert.match(alb, /forwarded headers are not rewritten/);
+    assert.doesNotMatch(alb, /Referer/);
+  });
+
   void it('derives the SSR cache guard cache key from the door: every cookie behind the CloudFront-over-ALB door', () => {
     const guardFor = (frontDoor: ConstructorParameters<typeof HostingConstruct>[2]['frontDoor']): string => {
       const staticDir = createStaticDir();

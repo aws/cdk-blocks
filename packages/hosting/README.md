@@ -407,6 +407,9 @@ the viewer's scheme. Behind the CloudFront and stacked doors, a Lambda event's
 visitor sent none. Behind the CloudFront door with Lambda compute it is also absent on a large
 request, for example one with more than about 4 KB of cookies, or less with a
 long `Referer` or query string: the server could refuse the request with it.
+`Referer` is not in the CloudFront cache key by default, so a page that depends
+on it should send `Cache-Control: private`, or `Vary: Referer`, which the SSR
+cache guard, where it is installed, turns into `private, no-store`.
 What each door is trusted for:
 
 | Door | Public host from | Client address from | Scheme from |

@@ -69,9 +69,9 @@ export const VIEWER_IP_HEADER = 'x-blocks-viewer-ip';
 export const VIEWER_IP_JS = `if (event.viewer && event.viewer.ip) { request.headers['${VIEWER_IP_HEADER}'] = { value: event.viewer.ip }; } else { delete request.headers['${VIEWER_IP_HEADER}']; }`;
 
 /**
- * The header the CloudFront door's router sets to the viewer's `Referer`, over
- * any value the client sent. CloudFront sends its own `Referer` to a REST API
- * origin (see `server_origin.ts`).
+ * The header the CloudFront door's router sets to the viewer's `Referer` when
+ * the server compute is Lambda, over any value the client sent. CloudFront
+ * sends its own `Referer` to a REST API origin (see `server_origin.ts`).
  */
 export const VIEWER_REFERER_HEADER = 'x-blocks-viewer-referer';
 
@@ -81,7 +81,9 @@ export const VIEWER_REFERER_HEADER = 'x-blocks-viewer-referer';
  * the request has no `Referer`. A large request (8 KB of URL, headers and
  * cookies as JSON) also goes without it: the server origin refuses large
  * ones (Node.js at 16 KB, with what CloudFront and API Gateway add), and
- * CloudFront's own short `Referer` takes no such room.
+ * CloudFront's own short `Referer` takes no such room. A deployed router
+ * reached the limit about 1 KB sooner than a local run of this code with the
+ * same request; the cause is not known, so tune the limit on AWS.
  */
 export const VIEWER_REFERER_JS = `if (request.headers.referer && Buffer.byteLength(JSON.stringify([request.uri, request.querystring, request.headers, request.cookies])) < 8192) { request.headers['${VIEWER_REFERER_HEADER}'] = { value: request.headers.referer.value }; } else { delete request.headers['${VIEWER_REFERER_HEADER}']; }`;
 
