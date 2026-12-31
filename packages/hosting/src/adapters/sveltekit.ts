@@ -164,10 +164,10 @@ export const sveltekitAdapter = (
   const bodySizeLimit = options.bodySizeLimit ?? DEFAULT_BODY_SIZE_LIMIT_BYTES;
 
   const major = assertSvelteKitVersion(projectDir);
-  let kit3 = major === 3 ? loadSvelteKit3Config(projectDir) : undefined;
+  let kit3: SvelteKitViteConfig | undefined;
 
-  if (!skipBuild && kit3) {
-    kit3 = buildSvelteKit3(projectDir, buildCommand, kit3);
+  if (major === 3) {
+    kit3 = skipBuild ? loadSvelteKit3Config(projectDir) : buildSvelteKit3(projectDir, buildCommand);
   } else if (!skipBuild) {
     // Refuse to run when the user has wired an adapter that ISN'T
     // adapter-node (e.g. adapter-cloudflare, adapter-static, adapter-auto).
@@ -196,12 +196,20 @@ export const sveltekitAdapter = (
     }
   }
 
+  const config: SvelteConfigShape = kit3
+    ? { kit: { appDir: kit3.appDir, paths: { base: kit3.base } } }
+    : loadSvelteConfig(projectDir);
+  const appDir = readAppDir(config);
+  const basePath = normalizeBasePath(readBasePath(config));
+
   // adapter-node nests both trees under `paths.base`, which the front doors
-  // strip before they look a file up.
-  const kit3Base = normalizeBasePath(kit3?.base) ?? '';
+  // strip before they look a file up. A build that a destroy reuses can be
+  // older than the base in the config.
+  const isDestroy = buildProfile().reuseBuild === 'if-present';
   const buildDir = path.join(projectDir, 'build');
-  const clientDir = path.join(buildDir, 'client', kit3Base);
-  const prerenderedDir = path.join(buildDir, 'prerendered', kit3Base);
+  const nestedIn = isDestroy && !fs.existsSync(path.join(buildDir, 'client', basePath ?? '')) ? '' : (basePath ?? '');
+  const clientDir = path.join(buildDir, 'client', nestedIn);
+  const prerenderedDir = path.join(buildDir, 'prerendered', nestedIn);
   const serverEntry = path.join(buildDir, 'index.js');
 
   if (!fs.existsSync(serverEntry)) {
@@ -227,17 +235,11 @@ export const sveltekitAdapter = (
   // the server on its first request, after a deploy that reports success. A
   // destroy (`reuseBuild: 'if-present'`) deploys no server, so a stale build/
   // must not stand in the way of deleting the stack.
-  if (buildProfile().reuseBuild !== 'if-present') assertServerDependenciesBundled(buildDir, major);
+  if (!isDestroy) assertServerDependenciesBundled(buildDir, major);
 
   // Warn (don't fail) when a vercel.json declares crons — parity with the
   // other adapters; the hosting architecture wires no scheduler.
   warnIfVercelCron(projectDir);
-
-  const config: SvelteConfigShape = kit3
-    ? { kit: { appDir: kit3.appDir, paths: { base: kit3.base } } }
-    : loadSvelteConfig(projectDir);
-  const appDir = readAppDir(config);
-  const basePath = normalizeBasePath(readBasePath(config));
 
   // Merge prerendered pages into the S3-served client dir so every static
   // object lives under one uploaded directory. adapter-node keeps its own copy
@@ -263,7 +265,7 @@ export const sveltekitAdapter = (
     bodySizeLimit,
   });
   // The server renders this module from its environment; the build has no file for it.
-  if (kit3) manifest.routes.unshift({ pattern: `/${appDir}/env.js`, target: 'default' });
+  manifest.routes.unshift({ pattern: `/${appDir}/env.js`, target: 'default' });
   if (kit3) warnAboutNativePackages(manifest, buildDir);
 
   if (basePath) {
@@ -332,8 +334,9 @@ const assertSvelteKitVersion = (projectDir: string): SvelteKitMajor => {
 const ADAPTER_NODE = '@sveltejs/adapter-node';
 
 /**
- * Read the config of a SvelteKit 3 app. A destroy deploys nothing, so a config
- * that no longer loads must not stand in the way of deleting the stack.
+ * Read the config of a SvelteKit 3 app whose build is reused. A destroy deploys
+ * nothing, so a config that no longer loads must not stand in the way of
+ * deleting the stack.
  */
 const loadSvelteKit3Config = (projectDir: string): SvelteKitViteConfig => {
   try {
@@ -372,26 +375,32 @@ const assertAdapterNode = (projectDir: string, adapter: string | null): void => 
 
 /**
  * Build a SvelteKit 3 app with adapter-node, wiring it through the bridge
- * config when the app has not chosen an adapter.
+ * config when the app has not chosen an adapter. The config read before the
+ * build only decides whether to install adapter-node: the build script can
+ * write files or set variables that the config needs, so the adapter is checked
+ * on the config that the build reports.
  * @returns the SvelteKit config that the build used
  */
-const buildSvelteKit3 = (
-  projectDir: string,
-  buildCommand: string[] | undefined,
-  config: SvelteKitViteConfig,
-): SvelteKitViteConfig => {
-  const unchosen = config.adapter === null || config.adapter === '@sveltejs/adapter-auto';
+const buildSvelteKit3 = (projectDir: string, buildCommand: string[] | undefined): SvelteKitViteConfig => {
+  let config: SvelteKitViteConfig | undefined;
+  let loadError: unknown;
+  try {
+    config = readSvelteKitViteConfig(projectDir);
+  } catch (error) {
+    if (!(error instanceof HostingError) || error.name !== 'SvelteKitConfigLoadError') throw error;
+    loadError = error;
+    process.stderr.write('The Vite config does not load before the build script runs; reading it during the build instead.\n');
+  }
+  const unchosen = !config || config.adapter === null || config.adapter === '@sveltejs/adapter-auto';
   let adapterNode: string | undefined;
   if (unchosen) {
     installAdapterNode(projectDir, ADAPTER_NODE_RANGE[3]);
     adapterNode = createJiti(path.join(projectDir, path.sep)).esmResolve(ADAPTER_NODE);
-  } else {
-    assertAdapterNode(projectDir, config.adapter);
   }
-  const used = runSvelteKitBuild(projectDir, buildCommand, (env, build) =>
-    withSvelteKit3Preload(env, { adapterNode }, build),
-  );
-  if (!used && unchosen) {
+  const used =
+    runSvelteKitBuild(projectDir, buildCommand, (env, build) => withSvelteKit3Preload(env, { adapterNode }, build)) ?? config;
+  if (!used) throw loadError;
+  if (unchosen && used === config) {
     // `build/` may be there from an earlier build: deploying it would ship old code.
     throw new HostingError('SvelteKitAdapterNotWiredError', {
       message: `Hosting could not wire ${ADAPTER_NODE} into the build, and your Vite config has no adapter for a Node.js server.`,
@@ -400,8 +409,8 @@ const buildSvelteKit3 = (
         `or when the script starts Vite through its JavaScript API. Change that, or wire the adapter yourself: ${wireAdapterNodeByHand(projectDir)}`,
     });
   }
-  if (used) assertAdapterNode(projectDir, used.adapter);
-  return used ?? config;
+  assertAdapterNode(projectDir, used.adapter);
+  return used;
 };
 
 // ---- transparent bridge ----

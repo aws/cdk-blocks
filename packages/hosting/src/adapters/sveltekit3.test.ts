@@ -1,12 +1,13 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
 //
-// SvelteKit 3: the config lives in the app's Vite config. These run the
-// monorepo's real Vite on an app whose `@sveltejs/kit` and
-// `@sveltejs/adapter-node` are small stand-ins with the behavior the adapter
+// SvelteKit 3: the config lives in the app's Vite config. These run the real
+// Vite 8, the oldest major SvelteKit 3 accepts, on an app whose `@sveltejs/kit`
+// and `@sveltejs/adapter-node` are small stand-ins with the behavior the adapter
 // depends on: the setup plugin's `api.options`, adapter Vite plugins taken
-// inside the `sveltekit()` call, `@opentelemetry/api` in `ssr.external`, and
-// dependencies left external unless an array in `ssr.noExternal` matches them.
+// inside the `sveltekit()` call, a server file that only those plugins emit,
+// `@opentelemetry/api` in `ssr.external`, and dependencies left external unless
+// an array in `ssr.noExternal` matches them.
 
 import { describe, it, beforeEach, afterEach, mock } from 'node:test';
 import assert from 'node:assert';
@@ -14,6 +15,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
 import type { SpawnSyncOptions } from 'node:child_process';
 import { spawn } from './spawn.js';
 import { sveltekitAdapter } from './sveltekit.js';
@@ -21,7 +23,7 @@ import { withBuildProfile } from './shared/build_profile.js';
 
 const viteDir = ((): string | undefined => {
   try {
-    return path.dirname(createRequire(import.meta.url).resolve('vite/package.json'));
+    return path.dirname(createRequire(import.meta.url).resolve('vite-8/package.json'));
   } catch {
     return undefined;
   }
@@ -55,7 +57,7 @@ export default () => ({
     for (const file of await builder.compress(client)) fs.writeFileSync(client + '/' + file + '.gz', 'x');
     fs.writeFileSync('build/prerendered' + builder.base + '/about.html', 'about');
     fs.cpSync('.svelte-kit', 'build/server', { recursive: true });
-    fs.writeFileSync('build/index.js', "import './server/server.js';");
+    fs.writeFileSync('build/index.js', "import './server/server.js';\\nimport './server/adapter-entry.js';");
   },
   vite: { plugins: { post: [{
     name: 'bundle-runtime',
@@ -63,6 +65,9 @@ export default () => ({
       const rules = Array.isArray(config.ssr?.noExternal) ? config.ssr.noExternal : [];
       const external = ['dep-a'].filter((dep) => !rules.some((rule) => (typeof rule === 'string' ? rule === dep : rule.test(dep))));
       return { ssr: { external, noExternal: true } };
+    },
+    generateBundle() {
+      this.emitFile({ type: 'prebuilt-chunk', fileName: 'adapter-entry.js', code: 'export {};' });
     },
   }] } },
 });
@@ -95,10 +100,14 @@ void describe('sveltekitAdapter — SvelteKit 3', { skip: viteDir ? false : 'vit
         .filter((entry) => entry.isFile())
         .map((entry) => [entry.name, fs.readFileSync(path.join(tmp, entry.name), 'utf-8')]),
     );
-  /** Run the app's `vite build` with its output kept off this file's stdout, which carries the test results. */
-  const quietBuilds = (command = ['build']): void => {
+  /**
+   * Run the app's `vite build` with its output kept off this file's stdout, which carries the test results.
+   * `script` is what the build script does first; it returns the variables that it sets.
+   */
+  const quietBuilds = (command = ['build'], script: () => NodeJS.ProcessEnv = () => ({})): void => {
     mock.method(spawn, 'sync', (_bin: string, _args: readonly string[], options: SpawnSyncOptions) => {
-      realSpawn(process.execPath, [path.join(tmp, 'node_modules/vite/bin/vite.js'), ...command], { ...options, stdio: 'ignore' });
+      const env = { ...options.env, ...script() };
+      realSpawn(process.execPath, [path.join(tmp, 'node_modules/vite/bin/vite.js'), ...command], { ...options, env, stdio: 'ignore' });
     });
   };
   const realSpawn = spawn.sync;
@@ -112,7 +121,10 @@ void describe('sveltekitAdapter — SvelteKit 3', { skip: viteDir ? false : 'vit
     installPackage('@sveltejs/adapter-node', '6.0.8', FAKE_ADAPTER_NODE);
     installPackage('@sveltejs/adapter-auto', '8.0.1', "export default () => ({ name: '@sveltejs/adapter-auto', adapt() {} });\n");
     installPackage('dep-a', '1.0.0', "export const value = 'from-dep-a';\n");
-    fs.symlinkSync(viteDir ?? '', path.join(tmp, 'node_modules', 'vite'), 'dir');
+    // Not a link to `vite-8`: the preload recognizes Vite by the real path `vite/bin/vite.js`.
+    const viteUrl = pathToFileURL(viteDir ?? '').href;
+    installPackage('vite', '8.0.0', `export * from '${viteUrl}/dist/node/index.js';\n`);
+    write('node_modules/vite/bin/vite.js', `import '${viteUrl}/bin/vite.js';\n`);
   });
   afterEach(() => {
     mock.restoreAll();
@@ -158,6 +170,29 @@ void describe('sveltekitAdapter — SvelteKit 3', { skip: viteDir ? false : 'vit
     );
     quietBuilds(['build', '--mode', 'staging']);
     assert.equal(build().basePath, '/staging');
+  });
+
+  void it('builds an app whose config needs a file that the build script writes', () => {
+    viteConfig('{ paths: { base } }', "import { base } from './generated.js';\n");
+    quietBuilds(['build'], () => {
+      write('generated.js', "export const base = '/generated';\n");
+      return {};
+    });
+    assert.equal(build().basePath, '/generated');
+  });
+
+  void it('builds an app whose config picks adapter-node from a variable that the build script sets', () => {
+    viteConfig("{ adapter: process.env.TARGET === 'node' ? adapter() : { name: 'other', adapt() {} } }", NODE_ADAPTER);
+    quietBuilds(['build'], () => ({ TARGET: 'node' }));
+    assert.equal(build().routes.at(-1)?.target, 'default');
+  });
+
+  void it('throws the load error, and deploys no older build/, when the build reports no config either', () => {
+    write('vite.config.js', "throw new Error('expected by this test');\n");
+    write('build/index.js', '// older build');
+    write('build/client/robots.txt', 'x');
+    mock.method(spawn, 'sync', () => {});
+    assert.throws(build, /SvelteKitConfigLoadError/);
   });
 
   /** The server loads `@opentelemetry/api`, which SvelteKit lists in `ssr.external`. */
@@ -208,11 +243,22 @@ void describe('sveltekitAdapter — SvelteKit 3', { skip: viteDir ? false : 'vit
     assert.match(warnings?.[0]?.message ?? '', /@libsql\/\* \(in build\/server\/server\.js\)/);
   });
 
-  void it('refuses another adapter before the build', () => {
-    viteConfig("{ adapter: { name: 'svelte-adapter-bun', adapt() {} } }");
-    const run = mock.method(spawn, 'sync', () => {});
+  void it('refuses another adapter without running it', () => {
+    viteConfig("{ adapter: { name: 'svelte-adapter-bun', adapt() { throw new Error('ran'); } } }");
+    quietBuilds();
     assert.throws(build, (err: Error) => err.name === 'SvelteKitIncompatibleAdapterError' && err.message.includes('svelte-adapter-bun'));
-    assert.equal(run.mock.callCount(), 0);
+  });
+
+  void it('refuses another adapter that only the mode of the build command selects', () => {
+    write(
+      'vite.config.js',
+      `${NODE_ADAPTER}import { sveltekit } from '@sveltejs/kit/vite';\n` +
+        "export default ({ mode }) => ({ plugins: [sveltekit({ adapter: mode === 'staging' ? { name: 'svelte-adapter-bun', adapt() {} } : adapter() })] });\n",
+    );
+    write('build/index.js', '// older build');
+    write('build/client/robots.txt', 'x');
+    quietBuilds(['build', '--mode', 'staging']);
+    assert.throws(build, (err: Error) => err.name === 'SvelteKitIncompatibleAdapterError' && err.message.includes('svelte-adapter-bun'));
   });
 
   void it('does not deploy an older build/ when the build command bypasses the wiring', () => {

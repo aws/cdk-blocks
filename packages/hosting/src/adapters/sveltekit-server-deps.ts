@@ -79,6 +79,8 @@ export type SvelteKit3Bridge = {
  *   Vite plugins from it inside that call, so they are added here.
  * - adapter-node 6 records the size of every compressed file in its server,
  *   which then expects the file. CloudFront compresses, so none are written.
+ * - Another adapter doesn't run: the deploy refuses it after the build, from
+ *   the config in `reportFile`, and it could fail first or write its own files.
  * - The config that this build uses is written to `reportFile`: it can depend
  *   on the mode the build command sets.
  */
@@ -108,9 +110,10 @@ const svelteKit3Wrap = ({ adapterNode }: SvelteKit3Bridge, reportFile: string): 
   '    const { adapter } = kit;',
   '    if (adapter) {',
   '      const adapt = adapter.adapt;',
-  '      adapter.adapt = (builder) => {',
+  '      adapter.adapt = async (builder) => {',
+  "        if (adapter.name !== '@sveltejs/adapter-node') return;",
   '        builder.compress = async () => [];',
-  '        return adapt.call(adapter, builder);',
+  '        await adapt.call(adapter, builder);',
   '      };',
   '    }',
   `    writeFileSync(${JSON.stringify(reportFile)}, JSON.stringify({ adapter: adapter?.name ?? null, appDir: kit.appDir, base: kit.paths.base }));`,
@@ -487,13 +490,19 @@ export const moduleRefs = (source: string): ModuleRef[] | undefined => {
  * is completed at runtime in a load whose failure the code doesn't handle.
  * Bundlers keep such a load, through a `createRequire()` function with a name
  * of their own (`__require`, `require$2`), so {@link moduleRefs} doesn't see it.
+ * Vite 8 also emits a lazy `__require()('pkg')` and an inlined
+ * `createRequire(…)('pkg')`. A bundled CommonJS module looks almost the same
+ * (`require_debug()('name')`) and loads nothing.
  */
 const nativePackageScopes = (source: string): Set<string> => {
   const scopes = new Set<string>();
   if (!/\.node["'`]|\(\s*`@/.test(source)) return scopes;
   const visit = (node: AstNode, ancestors: AstNode[]): void => {
     const callee = node.type === 'CallExpression' ? (node.callee as AstNode) : undefined;
-    const isRequire = callee?.type === 'Identifier' && /require/i.test(callee.name as string);
+    const inner = callee?.type === 'CallExpression' ? (callee.callee as AstNode) : undefined;
+    const isRequire =
+      (callee?.type === 'Identifier' && /require/i.test(callee.name as string)) ||
+      (inner?.type === 'Identifier' && /^_*(require|createRequire)(\$\w+)?$/.test(inner.name as string));
     const loaded = isRequire ? (node.arguments as unknown[])[0] : node.type === 'ImportExpression' ? node.source : undefined;
     const literal = staticString(loaded);
     const start =

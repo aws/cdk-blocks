@@ -56,7 +56,9 @@ export const readSvelteKitViteConfig = (projectDir: string): SvelteKitViteConfig
       {
         message: `Vite could not load the config of the SvelteKit app in ${projectDir}.`,
         resolution:
-          'See the error above. Check that the dependencies are installed and that `vite build` loads your Vite config.',
+          'See the error above. Check that the dependencies are installed and that `vite build` loads your Vite config. ' +
+          'If the config needs a variable or a file from your build script, the script has to run `vite build` on Node.js ' +
+          'with the NODE_OPTIONS it is given; when a finished build is reused, set the variable for the deploy too.',
       },
       result.error,
     );

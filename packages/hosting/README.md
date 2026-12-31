@@ -1201,6 +1201,9 @@ the app's build.
   ```
 
   Keep adapter-node's default `out` (`build`).
+- A SvelteKit 3 config may need a variable or a file that only your build script
+  provides. When you reuse a finished build (`BLOCKS_SKIP_FRONTEND_BUILD=1`),
+  the script doesn't run, so provide them for the deploy too.
 - With a `src/instrumentation.server.ts` file, `@sveltejs/adapter-auto` stops
   the build, also without Hosting. Remove the adapter from your
   `sveltekit({ … })` call then, and let Hosting wire adapter-node.

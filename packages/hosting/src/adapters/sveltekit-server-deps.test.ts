@@ -837,6 +837,12 @@ void describe('unshippedNativePackages', () => {
     assert.deepEqual(found(LIBSQL + PER_PLATFORM), ['@libsql/*', '@img/*']);
   });
 
+  for (const load of ['(/* @__PURE__ */ __require())', 'createRequire(import.meta.url)']) {
+    void it(`finds a package that Vite 8 loads through ${load}`, () => {
+      assert.deepEqual(found(`const target = 'linux-arm64-gnu';\n${load}(\`@libsql/\${target}\`);\n`), ['@libsql/*']);
+    });
+  }
+
   void it('accepts them when build/node_modules has the packages that the loads name', () => {
     ship('@libsql/linux-arm64-gnu', 'index.node');
     ship('@img/sharp-linux-arm64', 'sharp.node');
@@ -850,6 +856,7 @@ void describe('unshippedNativePackages', () => {
     ['a plugin loader', 'export const load = (x) => __require(`eslint-plugin-${x}`);\n'],
     ['a relative computed path', 'export const load = (x) => __require(`./dialects/${x}`);\n'],
     ['a name in a variable', 'export const load = (x) => __require(x);\n'],
+    ['a call of what a bundled CommonJS module exports', 'export const log = (x) => require_debug()(`@scope/${x}`);\n'],
   ] as const) {
     void it(`does not report ${what}`, () => assert.deepEqual(found(source), []));
   }
