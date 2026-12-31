@@ -104,7 +104,7 @@ describe('requireAuth truth table', () => {
 		assert.ok(await store.lookup(sid));
 	});
 
-	test('user disabled upstream → 401 and the cookie is cleared (detected at refresh)', async () => {
+	test('user disabled upstream → 401, the session ended (detected at refresh)', async () => {
 		const h = makeAuth();
 		h.native.addUser('alice');
 		h.native.accessTtl = -60; // every minted access token is already expired
@@ -117,11 +117,17 @@ describe('requireAuth truth table', () => {
 			b.request((ctx) => h.auth.requireAuth(ctx)),
 			{ name: AuthErrors.NotAuthenticated, status: 401 },
 		);
-		assert.ok(isCleared(b.lastSetCookies, h.cookieName));
-		assert.ok(!b.jar.has(h.cookieName));
+		assert.ok(
+			!isCleared(b.lastSetCookies, h.cookieName),
+			'the cookie is kept until the rejected-refresh marker expires',
+		);
+		await assert.rejects(
+			b.request((ctx) => h.auth.requireAuth(ctx)),
+			{ name: AuthErrors.NotAuthenticated, status: 401 },
+		);
 	});
 
-	test('user deleted upstream → 401 + cleared, and the row is deleted', async () => {
+	test('user deleted upstream → 401, the session ended', async () => {
 		const h = makeAuth();
 		h.native.addUser('alice');
 		h.native.accessTtl = -60;
@@ -134,7 +140,10 @@ describe('requireAuth truth table', () => {
 				name: AuthErrors.NotAuthenticated,
 			},
 		);
-		assert.ok(isCleared(b.lastSetCookies, h.cookieName));
+		await assert.rejects(
+			b.request((ctx) => h.auth.requireAuth(ctx)),
+			{ name: AuthErrors.NotAuthenticated, status: 401 },
+		);
 	});
 
 	test('expired access token + live user → refreshed, cookie re-issued (sliding), user returned', async () => {

@@ -531,12 +531,15 @@ export class SessionStore {
 	/**
 	 * The session together with the row exactly as stored, for a write that is
 	 * conditional on it ({@link replaceIfUnchanged}, {@link markRefreshRejected}).
-	 * `null` where {@link lookup} returns `null`.
+	 * `'refreshRejected'` for a rejected-refresh marker, which a concurrent
+	 * refresh can still replace ({@link restoreRefreshRejected}); `null` for
+	 * anything else {@link lookup} returns `null` for.
 	 */
-	async read(sessionId: string): Promise<{ record: SessionRecord; row: unknown } | null> {
+	async read(sessionId: string): Promise<{ record: SessionRecord; row: unknown } | 'refreshRejected' | null> {
 		const row = await this.kv.get(sessionId);
 		const record = parseSessionRecord(row);
-		return record ? { record, row } : null;
+		if (record) return { record, row };
+		return rejectedRecordOf(row) ? 'refreshRejected' : null;
 	}
 
 	/**

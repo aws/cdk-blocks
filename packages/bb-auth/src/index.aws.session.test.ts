@@ -63,7 +63,7 @@ function sessionsOf(h: ReturnType<typeof makeAwsAuth>): SessionStore {
 
 async function refreshConcurrently(sessions: SessionStore, sid: string, next: SessionRecord): Promise<void> {
 	const current = await sessions.read(sid);
-	assert.ok(current, 'the session exists when the concurrent request reads it');
+	assert.ok(current && current !== 'refreshRejected', 'the session exists when the concurrent request reads it');
 	assert.strictEqual(await sessions.replaceIfUnchanged(sid, current.row, next), true);
 }
 
@@ -316,8 +316,40 @@ describe('AWS session refresh (expired access token)', () => {
 		assert.deepStrictEqual(h.sent, [], 'the next request is served from the refreshed row');
 	});
 
+	for (const last of ['successful', 'rejected'] as const) {
+		test(`the browser keeps the session when the ${last} refresh's answer arrives last`, async () => {
+			const { h, b, sid } = await signedInWithExpiredAccess();
+			const fresh = h.idp.authResult('alice');
+			const { held, release } = holdFirstRefresh(h, fresh);
+			const succeeding = b.context();
+			const refreshing = h.auth.getCurrentUser(succeeding);
+			await held;
+			const rejecting = b.context();
+			assert.strictEqual(await h.auth.getCurrentUser(rejecting), null);
+			release();
+			assert.strictEqual((await refreshing)?.username, 'alice');
+			for (const ctx of last === 'successful' ? [rejecting, succeeding] : [succeeding, rejecting]) b.absorb(ctx);
+			assert.strictEqual(sessionIdOf(b.jar.get(h.cookieName) ?? ''), sid, 'the browser still holds the cookie');
+			assert.strictEqual((await b.request((ctx) => h.auth.getCurrentUser(ctx)))?.username, 'alice');
+		});
+	}
+
+	test('signOut() while a rejected refresh can still be overwritten keeps the session ended', async () => {
+		const { h, b, sid } = await signedInWithExpiredAccess();
+		const { held, release } = holdFirstRefresh(h, h.idp.authResult('alice'));
+		const refreshing = b.request((ctx) => h.auth.getCurrentUser(ctx));
+		await held;
+		assert.strictEqual(await b.request((ctx) => h.auth.getCurrentUser(ctx)), null);
+		await b.request((ctx) => h.auth.signOut(ctx));
+		release();
+		assert.strictEqual(await refreshing, null);
+		assert.strictEqual(await h.lookupSession(sid), null, 'the session stays ended');
+		assert.strictEqual(b.jar.get(h.cookieName), undefined, 'the cookie is cleared');
+		assert.strictEqual(await b.request((ctx) => h.auth.getCurrentUser(ctx)), null);
+	});
+
 	for (const [ending, end] of [
-		['sign-out', (h: Harness, sid: string) => h.deleteSession(sid)],
+		['deleting the row', (h: Harness, sid: string) => h.deleteSession(sid)],
 		['admin.revokeUserSessions', (h: Harness) => sessionsOf(h).deleteByUsername('alice')],
 	] as const) {
 		test(`${ending} between a rejected refresh and a concurrent successful one keeps the session ended`, async () => {
@@ -360,18 +392,23 @@ describe('AWS session refresh (expired access token)', () => {
 		assert.deepStrictEqual(await h.lookupSession(sid), tokensRow(concurrent), 'the losing write changed nothing');
 	});
 
-	test('a rejected refresh → signed out, record deleted, cookie cleared', async () => {
+	test('a rejected refresh → signed out, session ended, cookie cleared once the marker expires', async (t) => {
 		const { h, b, sid } = await signedInWithExpiredAccess();
+		t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
 		h.on('GetTokensFromRefreshTokenCommand', () => {
 			throw cognitoError('NotAuthorizedException', 'Refresh Token has been revoked');
 		});
 		assert.strictEqual(await b.request((ctx) => h.auth.getCurrentUser(ctx)), null);
 		assert.strictEqual(await h.lookupSession(sid), null);
-		assert.ok(setCookieFor(b.lastSetCookies, h.cookieName)?.includes('Max-Age=0'));
-		assert.strictEqual(b.jar.get(h.cookieName), undefined);
-		// The browser no longer replays the dead session.
+		assert.ok(b.jar.get(h.cookieName), 'the cookie is kept while a concurrent refresh could restore the session');
+		// The browser's next requests are answered from the marker, without Cognito.
 		h.sent.length = 0;
 		assert.strictEqual(await b.request((ctx) => h.auth.getCurrentUser(ctx)), null);
+		assert.deepStrictEqual(h.sent, []);
+		t.mock.timers.tick(61_000);
+		assert.strictEqual(await b.request((ctx) => h.auth.getCurrentUser(ctx)), null);
+		assert.ok(setCookieFor(b.lastSetCookies, h.cookieName)?.includes('Max-Age=0'));
+		assert.strictEqual(b.jar.get(h.cookieName), undefined);
 		assert.deepStrictEqual(h.sent, []);
 	});
 
@@ -391,7 +428,7 @@ describe('AWS session refresh (expired access token)', () => {
 				err.name,
 			);
 			assert.strictEqual(await h.lookupSession(sid), null, err.name);
-			assert.strictEqual(b.jar.get(h.cookieName), undefined, err.name);
+			assert.ok(b.jar.get(h.cookieName), err.name);
 		}
 	});
 
@@ -427,7 +464,7 @@ describe('AWS session refresh (expired access token)', () => {
 		h.on('GetTokensFromRefreshTokenCommand', () => ({ AuthenticationResult: {} }));
 		assert.strictEqual(await b.request((ctx) => h.auth.getCurrentUser(ctx)), null);
 		assert.strictEqual(await h.lookupSession(sid), null);
-		assert.strictEqual(b.jar.get(h.cookieName), undefined);
+		assert.ok(b.jar.get(h.cookieName));
 	});
 
 	test('an expired session with no refresh token → signed out without calling Cognito', async () => {
@@ -435,7 +472,7 @@ describe('AWS session refresh (expired access token)', () => {
 		assert.strictEqual(await b.request((ctx) => h.auth.getCurrentUser(ctx)), null);
 		assert.deepStrictEqual(h.sent, []);
 		assert.strictEqual(await h.lookupSession(sid), null);
-		assert.strictEqual(b.jar.get(h.cookieName), undefined);
+		assert.ok(b.jar.get(h.cookieName));
 	});
 
 	test('a session whose access token does not decode is signed out', async () => {
@@ -477,7 +514,7 @@ describe('AWS session refresh (expired access token)', () => {
 		});
 	});
 
-	test('token-bearing calls after a rejected refresh → 401, record deleted, cookie cleared', async () => {
+	test('token-bearing calls after a rejected refresh → 401, session ended', async () => {
 		const { h, b, sid } = await signedInWithExpiredAccess();
 		h.on('GetTokensFromRefreshTokenCommand', () => {
 			throw cognitoError('NotAuthorizedException', 'Refresh Token has expired');
@@ -488,7 +525,7 @@ describe('AWS session refresh (expired access token)', () => {
 		);
 		assert.deepStrictEqual(h.sentNames(), ['GetTokensFromRefreshTokenCommand']);
 		assert.strictEqual(await h.lookupSession(sid), null);
-		assert.strictEqual(b.jar.get(h.cookieName), undefined);
+		assert.ok(b.jar.get(h.cookieName));
 	});
 
 	/** Refresh answers with an ID token signed by a key that is not the pool's. */
@@ -502,13 +539,12 @@ describe('AWS session refresh (expired access token)', () => {
 		return { ...ctx, forged };
 	}
 
-	test('a refreshed ID token that fails verification → signed out, session ended, cookie cleared', async () => {
+	test('a refreshed ID token that fails verification → signed out, session ended', async () => {
 		// The record's tokens are verified on sign-in AND every refresh (sessions.ts).
 		const { h, b, sid } = await refreshWithForgedIdToken();
 		assert.strictEqual(await b.request((ctx) => h.auth.getCurrentUser(ctx)), null);
 		assert.strictEqual(await h.lookupSession(sid), null);
-		assert.ok(setCookieFor(b.lastSetCookies, h.cookieName)?.includes('Max-Age=0'));
-		assert.strictEqual(b.jar.get(h.cookieName), undefined);
+		assert.ok(b.jar.get(h.cookieName));
 		assert.deepStrictEqual(
 			h.sessionWrites.map((w) => Object.keys(w.value as object).sort()),
 			[['refreshRejected', 'version']],
@@ -578,13 +614,13 @@ describe('AWS getAuthSession', () => {
 		assert.strictEqual(String(s.tokens?.accessToken), fresh.AccessToken);
 	});
 
-	test('a rejected refresh → { tokens: undefined } and the cookie is cleared', async () => {
+	test('a rejected refresh → { tokens: undefined }', async () => {
 		const { h, b } = await signedInWithExpiredAccess();
 		h.on('GetTokensFromRefreshTokenCommand', () => {
 			throw cognitoError('NotAuthorizedException', 'Refresh Token has expired');
 		});
 		assert.deepStrictEqual(await b.request((ctx) => h.auth.getAuthSession(ctx)), { tokens: undefined });
-		assert.strictEqual(b.jar.get(h.cookieName), undefined);
+		assert.ok(b.jar.get(h.cookieName));
 	});
 });
 
