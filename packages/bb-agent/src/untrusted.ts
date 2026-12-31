@@ -15,8 +15,9 @@ import type { JSONValue } from './types.js';
  * The delimiter carries a random per-session nonce that only the system prompt knows, so
  * content can't close the block early by guessing it. Any occurrence of the nonce inside the
  * content is neutralized anyway. Those checks run on an NFKC-normalized copy stripped of
- * invisible characters (zero-width, bidirectional controls, variation selectors, fillers), so a
- * fullwidth or zero-width-split lookalike of the delimiter or the nonce is caught too. Only a
+ * invisible characters (every Unicode format character and default-ignorable code point:
+ * zero-width, bidirectional controls, variation selectors, fillers...), so a fullwidth or
+ * zero-width-split lookalike of the delimiter or the nonce is caught too. Only a
  * string that contains one is rewritten (normalized, then neutralized); any other text reaches the
  * model unchanged, except that Unicode tag characters (a hidden-ASCII channel) are always removed.
  * A structured result is processed string by string (keys and values) before it is serialized, so
@@ -39,16 +40,17 @@ function safeSourceName(toolName: string): string {
 
 /**
  * Characters that render as nothing (or reorder text) but can split a delimiter so a plain match
- * misses it while the model still reads it: zero-width spaces and joiners, the combining grapheme
- * joiner, the word joiner and invisible operators, the byte-order mark, the soft hyphen,
- * bidirectional controls (including the Arabic letter mark), Mongolian free variation selectors,
- * Hangul fillers, variation selectors (U+FE00–U+FE0F, U+E0100–U+E01EF), and the Unicode tag block
- * (U+E0000–U+E007F, which some models read as hidden ASCII).
+ * misses it while the model still reads it: every format character (Unicode category Cf: zero-width
+ * spaces and joiners, the word joiner and invisible operators, the byte-order mark, the soft hyphen,
+ * bidirectional controls including the Arabic letter mark, interlinear annotation and musical
+ * formatting controls, the Unicode tag block, which some models read as hidden ASCII...) and every
+ * default-ignorable code point (the combining grapheme joiner, Mongolian free variation selectors,
+ * Hangul fillers, variation selectors U+FE00–U+FE0F and U+E0100–U+E01EF, Khmer inherent vowels, and
+ * the unassigned code points Unicode reserves as ignorable). Matched by Unicode property rather than
+ * by a list of code points, so no such character is left out. Stripped from the copy the checks run
+ * on, which replaces the string only when a check hits (see {@link sanitizeString}).
  */
-const INVISIBLE_CHARS =
-	// Combining marks (U+034F, U+1160, U+180B–U+180D, U+180F, the variation selectors) sit in their own
-	// alternatives: a character class mixing them with base characters is easy to misread.
-	/[\u00AD\u061C\u115F\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u206F\u3164\uFEFF\uFFA0\u{E0000}-\u{E007F}]|\u034F|\u1160|[\u180B-\u180D]|\u180F|[\uFE00-\uFE0F]|[\u{E0100}-\u{E01EF}]/gu;
+const INVISIBLE_CHARS = /[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu;
 
 /** The Unicode tag block: invisible, and read by some models as ASCII. Always removed. */
 const TAG_CHARS = /[\u{E0000}-\u{E007F}]/gu;
