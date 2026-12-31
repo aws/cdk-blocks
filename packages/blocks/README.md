@@ -592,7 +592,7 @@ Which scripts and wrappers migrate rewrites, keeps and deletes, how it finds wha
 
 ## Reference
 
-- **Other docs of a block:** a doc path prints them where present: `DESIGN.md` (architecture & rationale) and `PRODUCTION.md` (production settings, scaling & cost), e.g. `npm run docs bb-file-bucket/PRODUCTION.md`.
+- **Other docs of a block:** request a file by path, e.g. `npm run docs bb-file-bucket/PRODUCTION.md` for production settings, scaling and cost where available. If a block has no separate `API.md`, `DESIGN.md` or `CHANGELOG.md`, the bundled file points to its README.
 - **What to import from where:** [IMPORTS.md](./IMPORTS.md) (`npm run docs IMPORTS.md`) lists every app-facing entry, where it runs, and every name it exports. Under the `browser` condition, the root entry exports client-safe values such as `isBlocksError`, `KVStoreErrors` and pure helpers, not Building Block classes. Use `/client`, `/ui` and `/theme` for the remaining browser APIs.
 - **UI components** (`aws-cdk-blocks/ui`): `Authenticator`, `AuthenticatedContent`, `AccountMenuBar`, `onAuthChange`, `broadcastAuthChange` — framework-agnostic, return DOM nodes. For custom auth forms, `submitAuthAction` submits an action and notifies every component and tab; `subscribeAuthState` / `getAuthStateSnapshot` expose the auth state as a store (React's `useSyncExternalStore`). See the `@aws-cdk-blocks/auth-common` README.
 - **SSR** (`aws-cdk-blocks/server`): `withAuth` forwards browser cookies to API calls during server rendering. See the `@aws-cdk-blocks/core` README.
