@@ -37,9 +37,10 @@
  *   (default 30 days), recomputed per write so a refresh
  *   slides it forward — the same semantics as `AuthCognito`'s `SessionStore`.
  * - A session whose refresh was rejected is replaced by a marker,
- *   `{ refreshRejected: <the record>, version }`, that parses as no session
- *   and expires after {@link REJECTED_REFRESH_TTL_SECONDS}
- *   ({@link SessionStore.markRefreshRejected}).
+ *   `{ refreshRejected: { username?, attributes? }, version }`, that parses as
+ *   no session and expires after {@link REJECTED_REFRESH_TTL_SECONDS}
+ *   ({@link SessionStore.markRefreshRejected}). It holds no token: an expired
+ *   item stays in DynamoDB until its asynchronous TTL deletion.
  *
  * Anything else in the table — an `AuthOIDC` row (`{ userId, refreshToken,
  * expiresAt, claims, state }`), a row whose ID token does not decode, garbage —
@@ -465,10 +466,38 @@ function versionOf(row: unknown): number | undefined {
 	return typeof version === 'number' && Number.isInteger(version) ? version : undefined;
 }
 
-/** The session a rejected-refresh marker ended, or `null` for any other row. */
-function rejectedRecordOf(row: unknown): SessionRecord | null {
+/**
+ * What a rejected-refresh marker keeps of the session it ended: for a pool
+ * session, the names `deleteByUsername` matches it by; nothing for a direct one.
+ */
+interface RejectedRefresh {
+	username?: string;
+	attributes?: Record<string, unknown>;
+}
+
+/** The claims a pool session can be signed in with ({@link signsInWithAttribute}). */
+const SIGN_IN_CLAIMS = ['email', 'email_verified', 'phone_number', 'phone_number_verified'];
+
+function rejectedRefreshOf(record: SessionRecord): RejectedRefresh {
+	if ('kind' in record) return {};
+	const claims = decodeJwtPayload(record.idToken) ?? {};
+	return {
+		username: identityOf(record).username,
+		attributes: Object.fromEntries(SIGN_IN_CLAIMS.filter((k) => k in claims).map((k) => [k, claims[k]])),
+	};
+}
+
+/** The contents of a rejected-refresh marker, or `null` for any other row. */
+function rejectedRefreshIn(row: unknown): RejectedRefresh | null {
 	if (typeof row !== 'object' || row === null) return null;
-	return parseSessionRecord(Reflect.get(row, 'refreshRejected'));
+	const marker: unknown = Reflect.get(row, 'refreshRejected');
+	if (typeof marker !== 'object' || marker === null || Array.isArray(marker)) return null;
+	const username: unknown = Reflect.get(marker, 'username');
+	const attributes: unknown = Reflect.get(marker, 'attributes');
+	return {
+		...(typeof username === 'string' ? { username } : {}),
+		...(typeof attributes === 'object' && attributes !== null ? { attributes: { ...attributes } } : {}),
+	};
 }
 
 /**
@@ -539,7 +568,7 @@ export class SessionStore {
 		const row = await this.kv.get(sessionId);
 		const record = parseSessionRecord(row);
 		if (record) return { record, row };
-		return rejectedRecordOf(row) ? 'refreshRejected' : null;
+		return rejectedRefreshIn(row) ? 'refreshRejected' : null;
 	}
 
 	/**
@@ -570,7 +599,7 @@ export class SessionStore {
 		return this.putIfUnchanged(
 			sessionId,
 			row,
-			{ refreshRejected: record },
+			{ refreshRejected: rejectedRefreshOf(record) },
 			{ ttlSeconds: REJECTED_REFRESH_TTL_SECONDS },
 		);
 	}
@@ -585,7 +614,7 @@ export class SessionStore {
 	 */
 	async restoreRefreshRejected(sessionId: string, row: unknown, next: SessionRecord): Promise<boolean> {
 		const current = await this.kv.get(sessionId);
-		if (rejectedRecordOf(current) === null || versionOf(current) !== (versionOf(row) ?? 0) + 1) return false;
+		if (rejectedRefreshIn(current) === null || versionOf(current) !== (versionOf(row) ?? 0) + 1) return false;
 		return this.putIfUnchanged(sessionId, current, next, this.writeOptions());
 	}
 
@@ -596,7 +625,7 @@ export class SessionStore {
 	private async putIfUnchanged(
 		sessionId: string,
 		row: unknown,
-		value: SessionRecord | { refreshRejected: SessionRecord },
+		value: SessionRecord | { refreshRejected: RejectedRefresh },
 		ttl: { ttlSeconds: number } | undefined,
 	): Promise<boolean> {
 		try {
@@ -668,7 +697,16 @@ export class SessionStore {
 		const rows = await Array.fromAsync(this.kv.scan({ includeExpired: true }));
 		const ids = rows
 			.filter(({ value }) => {
-				const record = parseSessionRecord(value) ?? rejectedRecordOf(value);
+				const marker = rejectedRefreshIn(value);
+				if (marker) {
+					if (marker.username === undefined) return false;
+					if (sameSignInName(marker.username, username, caseSensitive)) return true;
+					return (
+						signInMode !== undefined &&
+						signsInWithAttribute(signInMode, marker.attributes ?? {}, username, caseSensitive)
+					);
+				}
+				const record = parseSessionRecord(value);
 				if (record === null || 'kind' in record) return false;
 				if (sameSignInName(identityOf(record).username, username, caseSensitive)) return true;
 				return (

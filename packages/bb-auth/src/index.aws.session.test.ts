@@ -25,6 +25,7 @@ import { isBlocksError } from '@aws-cdk-blocks/core';
 import { signSessionId } from './cookies.js';
 import { AuthErrors } from './index.aws.js';
 import type { SessionRecord, SessionStore } from './sessions.js';
+import { resolveSignInMode } from './sign-in-mode.js';
 import {
 	type AwsAuthHarness,
 	Browser,
@@ -43,10 +44,16 @@ beforeEach(() => rmSync('.cdk-blocks/local/data', { recursive: true, force: true
 afterEach(() => rmSync('.cdk-blocks/local/data', { recursive: true, force: true }));
 
 /** Signed in, but the stored access token has already expired. */
-async function signedInWithExpiredAccess(opts: { refreshToken?: string | null } = {}) {
+async function signedInWithExpiredAccess(
+	opts: { refreshToken?: string | null; claims?: Record<string, unknown> } = {},
+) {
 	const h = makeAwsAuth();
 	const b = new Browser();
-	const tokens = h.idp.authResult('alice', { accessExpIn: -60, refreshToken: opts.refreshToken });
+	const tokens = h.idp.authResult('alice', {
+		accessExpIn: -60,
+		refreshToken: opts.refreshToken,
+		claims: opts.claims,
+	});
 	const sid = await signInAs(h, b, 'alice', tokens);
 	return { h, b, sid, tokens };
 }
@@ -348,12 +355,17 @@ describe('AWS session refresh (expired access token)', () => {
 		assert.strictEqual(await b.request((ctx) => h.auth.getCurrentUser(ctx)), null);
 	});
 
+	const aliceEmail = { email: 'alice@example.com', email_verified: true };
 	for (const [ending, end] of [
 		['deleting the row', (h: Harness, sid: string) => h.deleteSession(sid)],
 		['admin.revokeUserSessions', (h: Harness) => sessionsOf(h).deleteByUsername('alice')],
+		[
+			'admin.revokeUserSessions by verified email',
+			(h: Harness) => sessionsOf(h).deleteByUsername(aliceEmail.email, resolveSignInMode(['username', 'email'])),
+		],
 	] as const) {
 		test(`${ending} between a rejected refresh and a concurrent successful one keeps the session ended`, async () => {
-			const { h, b, sid } = await signedInWithExpiredAccess();
+			const { h, b, sid } = await signedInWithExpiredAccess({ claims: aliceEmail });
 			const { held, release } = holdFirstRefresh(h, h.idp.authResult('alice'));
 			const refreshing = b.request((ctx) => h.auth.getCurrentUser(ctx));
 			await held;
@@ -541,7 +553,7 @@ describe('AWS session refresh (expired access token)', () => {
 
 	test('a refreshed ID token that fails verification → signed out, session ended', async () => {
 		// The record's tokens are verified on sign-in AND every refresh (sessions.ts).
-		const { h, b, sid } = await refreshWithForgedIdToken();
+		const { h, b, sid, tokens } = await refreshWithForgedIdToken();
 		assert.strictEqual(await b.request((ctx) => h.auth.getCurrentUser(ctx)), null);
 		assert.strictEqual(await h.lookupSession(sid), null);
 		assert.ok(b.jar.get(h.cookieName));
@@ -550,6 +562,10 @@ describe('AWS session refresh (expired access token)', () => {
 			[['refreshRejected', 'version']],
 			'the unverified token is never stored: the only write is the rejected-refresh marker',
 		);
+		const marker = JSON.stringify(h.sessionWrites[0].value);
+		for (const token of [tokens.IdToken, tokens.AccessToken, tokens.RefreshToken ?? 'refresh-alice']) {
+			assert.ok(!marker.includes(token), 'the marker holds none of the ended session’s tokens');
+		}
 	});
 
 	test('a refreshed ID token for another app client is rejected the same way', async () => {
