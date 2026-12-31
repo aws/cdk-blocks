@@ -243,7 +243,7 @@ const agent = new Agent(scope, 'agent', {
 });
 ```
 
-For fallback support, provide an array of candidates. They are tried in order — the first available model wins. Health checks verify each candidate before selecting it (see [Health Checks](./MODELS.md#health-checks)):
+For fallback support, provide an array of candidates. They are tried in order — the first available model wins. Health checks verify each candidate before selecting it (see [Health Checks](./MODELS.md#health-checks)). A model that passes the check but refuses the call itself (HTTP 401 or 403, or a Bedrock model-access refusal) hands the turn to the next candidate, as long as the refusal comes before the turn streamed any text or ran any tool; a later refusal fails the turn. A refusal never falls back to the canned provider. For example:
 
 ```typescript
 model: {

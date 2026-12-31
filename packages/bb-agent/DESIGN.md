@@ -288,6 +288,12 @@ All providers are Strands model implementations, mapped from CDK Blocks' `ModelC
 | `bedrock` | `BedrockModel` | AWS — Amazon Bedrock models |
 | `openai-api` | `OpenAIModel` | Any OpenAI-compatible endpoint (OpenAI, Ollama, vLLM, Bedrock Mantle). A Mantle endpoint without `apiKey` authenticates with short-term Bedrock API keys minted from the agent's AWS credentials |
 
+### A fallback list and a model that refuses the call
+
+A fallback list is walked once per turn by health check (`createStrandsAgent`): the first candidate that passes is the turn's model. The check only shows that the model exists, so a model the account or key may not invoke (HTTP 401/403, a Bedrock access or use-case refusal; `isModelAccessRefusal` in `errors.ts`) passes it and fails at the first model call. `fallBackOnRefusal` registers an `AfterModelCallEvent` hook that, for such an error, swaps `agent.model` for the next candidate that passes its health check and sets `event.retry`, Strands' own model-retry path (the one its throttling retry uses). So the failed call is retried on another model; the turn is not started again, and the user row, the session and the caps' counters are not touched twice.
+
+It does this only while nothing of the turn has happened: no `ModelStreamUpdateEvent`, no `BeforeToolCallEvent` and no model call that answered. A refusal after a tool ran, or on a `resume()` (which runs the approved tool before its first model call), fails the turn as before, so a retry can never run a tool or publish a chunk twice. The canned provider is never a refusal fallback, the one the local Agent appends or one the app lists: the refusal's error explains an access problem that a canned answer would hide. The retried call is a second `BeforeModelCallEvent`, so it counts against `maxLlmCalls`.
+
 ### Strands and its peer dependencies
 
 Strands is loaded with `import()` on the first agent turn, but a bundler still resolves it in every app, because the `aws-cdk-blocks` umbrella re-exports `Agent`. Its required peer dependencies (`@modelcontextprotocol/client`, `@opentelemetry/api` and `zod`) are therefore `dependencies` of this package: the app declares only the umbrella, and pnpm with `autoInstallPeers: false` or npm with `legacy-peer-deps` would otherwise not install them.

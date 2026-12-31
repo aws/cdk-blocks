@@ -97,7 +97,7 @@ Before selecting a model, the agent verifies its availability:
 
 The check runs before every turn, with one exception: when a single Bedrock model is configured, the running agent process remembers that it passed and checks again only after a turn fails. If Bedrock reports in between that the model no longer exists, the agent runs the skipped check then, and the turn fails with `AgentErrors.ModelUnavailable` if the check fails. If the check still passes, the turn fails with `AgentErrors.StreamFailed`, as it does when the check runs before the turn.
 
-A passing health check shows that the model exists, not that the account may invoke it (for example EULA not accepted, quota limits, or one of the cases in [Bedrock model access](#bedrock-model-access)). If all candidates fail, the agent throws `AgentErrors.ModelUnavailable`. Check logs for details.
+A passing health check shows that the model exists, not that the account may invoke it (for example EULA not accepted, quota limits, or one of the cases in [Bedrock model access](#bedrock-model-access)). With a fallback list, a model that refuses its first call (HTTP 401 or 403, or a Bedrock model-access refusal) is skipped for the next candidate that passes its check, before the turn streams any text or runs any tool, and the agent logs the switch at `warn`. A refusal later in the turn, or on `resume()`, fails the turn, and the canned provider is never used as a refusal fallback. If all candidates fail, the agent throws `AgentErrors.ModelUnavailable`. Check logs for details.
 
 Health-check details are logged at `info`. To see them, pass a logger at that level:
 

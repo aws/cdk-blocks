@@ -249,6 +249,28 @@ export function isModelGoneError(err: unknown): boolean {
 }
 
 /**
+ * Whether a model refused the call itself, for a reason the next model in a fallback list may not
+ * share: Bedrock's `AccessDeniedException` (HTTP 403: model access, a Marketplace subscription, an
+ * entitlement) or its use-case-details refusal (HTTP 404 with that wording), or an HTTP 401 or 403 from an
+ * OpenAI-compatible endpoint (a key it doesn't accept, a model the key may not use). These pass the
+ * health check, which only shows that the model exists.
+ *
+ * A throttle, a server error, a bad request or a model that no longer exists is not a refusal: the
+ * next model would most likely fail the same way, or the error is retried elsewhere.
+ */
+export function isModelAccessRefusal(err: unknown): boolean {
+	const { names, messages, httpStatusCodes } = collectErrorText(err);
+	// The OpenAI SDK reports the HTTP status as `status` rather than `$metadata.httpStatusCode`.
+	const statuses = [...httpStatusCodes];
+	for (const level of walkCauseChain(err)) {
+		if (typeof level === 'object' && level !== null && 'status' in level && typeof level.status === 'number') statuses.push(level.status);
+	}
+	if (names.includes('AccessDeniedException') || statuses.includes(401) || statuses.includes(403)) return true;
+	const useCaseRefusal = /use case details have not been submitted|anthropic use case details form/i.test(messages.join('\n'));
+	return useCaseRefusal && (names.includes('ResourceNotFoundException') || statuses.includes(404));
+}
+
+/**
  * The client-facing message of a `ModelUnavailable` error the Agent BB raised itself (for example,
  * when no configured model passes the health check), without its leading `ModelUnavailableException: `
  * prefix — {@link agentErrorFromChunk} adds that prefix back when the client rebuilds the error, so the
