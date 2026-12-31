@@ -1703,12 +1703,8 @@ export class Hosting extends Construct {
     writeFileSync(join(blocksSandboxDir, 'config.json'), JSON.stringify({ _placeholder: true }));
 
     // ── 5a. Mark config.json as a no-cache path ─────────────────────
-    //    config.json is a fixed-name, mutable runtime-config file: it must
-    //    NOT inherit the content-hashed mutable-asset cache-control
-    //    (`s-maxage=31536000`) applied to `/assets/<hash>.js`. Registering it
-    //    as a no-cache path uploads the build-time placeholder with
-    //    `no-cache, no-store, must-revalidate` so an edge never caches it
-    //    long-term; the real config is deployed in step 8 with `max-age=60`.
+    //    Keep the fixed config key outside the long-lived mutable tier.
+    //    Hosting filters the placeholder out when staging the shared asset.
     const configNoCachePath = `${BLOCKS_SANDBOX_SERVED_DIR}/config.json`;
     const existingNoCachePaths = manifest.staticAssets.noCachePaths ?? [];
     manifest.staticAssets.noCachePaths = existingNoCachePaths.includes(configNoCachePath)
@@ -1956,14 +1952,8 @@ export class Hosting extends Construct {
         cacheControl: [s3deploy.CacheControl.fromString('public, max-age=60, must-revalidate')],
       });
 
-      // Ensure the config deployment runs AFTER the hosting construct's
-      // asset deployments. Those deployments upload the whole static dir —
-      // which includes the *placeholder* `.blocks-sandbox/config.json`
-      // (`{_placeholder:true}`) written during synth — to the same
-      // `builds/<id>/.blocks-sandbox/config.json` key this deployment writes
-      // the resolved config to. Without an ordering dependency the
-      // placeholder can land last and clobber the real config.
-      //
+      // Keep the ordering dependency for upgrades where rollback can
+      // restore an older asset bundle containing the placeholder.
       // We depend on EVERY BucketDeployment under the hosting construct
       // rather than a single hard-coded child id: the real children are
       // `AssetDeploymentImmutable` / `AssetDeploymentHtml` / `...Mutable`
@@ -1990,7 +1980,7 @@ export class Hosting extends Construct {
         );
       }
 
-      // Delay route cutover until resolved config replaces the static placeholder.
+      // Delay route cutover until the resolved config is available.
       hosting.addBuildAssetDependency(configDeployment);
 
       // `buildId: 'fixed'` (an in-place build): drop the AWS CLI layers no
