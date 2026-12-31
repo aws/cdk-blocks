@@ -546,6 +546,23 @@ describe('the production destroy', { skip }, () => {
     assert.strictEqual(run.cdkRan, false);
     assert.deepStrictEqual(lookups, []);
     assert.ok(run.output.includes(`so nothing was deleted: ${error}\nFix the error, then run \`npm run destroy\` again.`), run.output);
+    assert.doesNotMatch(run.output, /CloudFormation console/);
+    assert.deepStrictEqual(assemblyDirs(), []);
+
+    // A refused stack name: the message says where to delete the stack.
+    const refused = "ERROR Stack name 'aws-shop-prod' starts with 'aws'. (Construct Annotations)\n   Shop\nSynthesis finished with errors";
+    const env = { ZZ_SYNTH_STDERR: refused, ZZ_SYNTH_EXIT: '1' };
+    const app = { Shop: stackArtifact('us-east-1', [], 'aws-shop-prod'), 'live-prod': stackArtifact('us-east-1') };
+    const reserved = await runDestroy('aws-shop-prod', app, env, ['aws-shop-prod']);
+    assert.strictEqual(reserved.failed, true, reserved.output);
+    assert.strictEqual(reserved.cdkRan, false);
+    assert.match(reserved.output, /If aws-shop-prod is already deployed.*CloudFormation console, in the account and Region of your production deploy\./);
+    // That command would run without .env.production and BLOCKS_STAGE.
+    assert.doesNotMatch(reserved.output, /cdk destroy/);
+    // Refused on another stack than the one to delete: never suggest deleting that one.
+    const other = await runDestroy('live-prod', app, env);
+    assert.strictEqual(other.failed, true, other.output);
+    assert.doesNotMatch(other.output, /CloudFormation console/);
     assert.deepStrictEqual(assemblyDirs(), []);
   });
 

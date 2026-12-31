@@ -257,6 +257,22 @@ function printWarnings(stderr: string): void {
 }
 
 /**
+ * How to delete the production stack when CDK Blocks refused its name in the
+ * synth (see `checkStackNameAllowsResourceGroups`), or '' when it did not. It
+ * names no `cdk destroy` command: that runs without `.env.production` and
+ * `BLOCKS_STAGE`, so it could delete a stack of another account, Region or stage.
+ */
+function reservedNameHint(stderr: string, options: DestroyOptions): string {
+  const refused = Array.from(stderr.matchAll(/Stack name '([^']+)' starts with 'aws'/g), (match) => match[1]);
+  const stackName = options.stackName ?? refused[0];
+  if (!stackName || !refused.includes(stackName)) return '';
+  return (
+    `\nIf ${stackName} is already deployed, renaming it in the app does not help: the destroy then looks for the new name. ` +
+    `Delete it in the CloudFormation console, in the account and Region of your production deploy.`
+  );
+}
+
+/**
  * Synthesize the production app once into `assemblyDir` and return its
  * top-level stacks. A warning never stops the destroy, also in strict mode. An
  * error annotation does: a failed context lookup is one, and the app then
@@ -286,7 +302,8 @@ function synthesizeProductionStacks(options: DestroyOptions, cdkEnv: NodeJS.Proc
     const detail = stderr || (e instanceof Error ? e.message : String(e));
     throw new Error(
       `Could not synthesize the CDK app with 'cdk synth' to find its stacks, so nothing was deleted: ${detail.trimEnd()}\n` +
-        `Fix the error, then run \`${options.invocation ?? 'npm run destroy'}\` again.`,
+        `Fix the error, then run \`${options.invocation ?? 'npm run destroy'}\` again.` +
+        reservedNameHint(stderr, options),
     );
   } finally {
     synthLock.release();

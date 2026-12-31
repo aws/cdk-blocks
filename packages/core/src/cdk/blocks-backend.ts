@@ -230,6 +230,7 @@ export function assertBlocksDefaults(
 // CloudFormation reports such a name only after it has created other resources, so it is refused at synth.
 // An error annotation, not a throw: `cdk synth`, `cdk diff` and `cdk deploy` stop on it, while `cdk destroy`
 // and `cdk ls` do not check annotations, so a stack that such a deploy left behind can still be destroyed.
+// `reservedNameHint` in scripts/destroy.ts matches the first sentence of the message.
 function checkStackNameAllowsResourceGroups(scope: Construct, stackName: string, groupPrefix: string): void {
 	if (!/^aws/i.test(stackName)) return;
 	cdk.Annotations.of(scope).addError(
