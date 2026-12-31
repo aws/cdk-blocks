@@ -41,8 +41,17 @@ export interface AgentTurnPayload<TContext = DefaultToolContext> {
 	channelId: string;
 	/** Conversation owner. */
 	userId: string;
-	/** HITL resume: approval responses to apply instead of a new prompt. */
-	interruptResponses?: Array<{ interruptId: string; response: string }>;
+	/**
+	 * HITL resume: approval responses to apply instead of a new prompt.
+	 *
+	 * `response` is always a string, the only form a runtime of an earlier version reads. An answer
+	 * that isn't a string (a custom interrupt's object, number, boolean or array) also travels as JSON
+	 * text in `responseJson`, from which the runtime restores the value the tool's `interrupt()`
+	 * returns; in `response` it is `String(value)`, what earlier versions passed. A runtime of an
+	 * earlier version drops `responseJson` (its schema strips unknown fields), so during a rolling
+	 * deploy it still gets the string it always got.
+	 */
+	interruptResponses?: Array<{ interruptId: string; response: string; responseJson?: string }>;
 	/** Per-call tool context, forwarded to tool invocations. JSON-serializable. */
 	context?: TContext;
 	/**
@@ -53,6 +62,31 @@ export interface AgentTurnPayload<TContext = DefaultToolContext> {
 	 * older caller, in which case no outcome is recorded and nothing is tagged.
 	 */
 	dispatchId?: string;
+}
+
+/** One interrupt answer of a resumed turn, as it crosses the wire (see {@link AgentTurnPayload.interruptResponses}). */
+type TurnInterruptResponse = NonNullable<AgentTurnPayload['interruptResponses']>[number];
+
+/** The {@link TurnInterruptResponse} for one `resume()` answer: `yes`, `no` or `trust` for an approval, or a custom interrupt's response. */
+function turnInterruptResponse(r: InterruptResponse): TurnInterruptResponse {
+	if (r.response == null) return { interruptId: r.interruptId, response: r.approved ? (r.trust ? 'trust' : 'yes') : 'no' };
+	if (typeof r.response === 'string') return { interruptId: r.interruptId, response: r.response };
+	return { interruptId: r.interruptId, response: String(r.response), responseJson: JSON.stringify(r.response) };
+}
+
+/**
+ * The value a tool's `interrupt()` returns for `r`: the JSON value when the answer carries one, else the
+ * string. JSON text that doesn't parse (it is written by `resume()`, so only a corrupted payload has it)
+ * falls back to the string.
+ */
+function interruptAnswer(r: TurnInterruptResponse): JSONValue {
+	if (r.responseJson === undefined) return r.response;
+	try {
+		const value: JSONValue = JSON.parse(r.responseJson);
+		return value;
+	} catch {
+		return r.response;
+	}
 }
 
 /**
@@ -586,7 +620,7 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 	 * @param context - per-call tool context, threaded to tool handlers via Strands invocationState
 	 * @param unsavedUsage - lets the caller read the tokens spent so far when this throws (see {@link UnsavedUsage})
 	 */
-	private async runAgent(message: string, conversationId: string | undefined, channelId: string, userId: string, tag: TurnTag, interruptResponses?: Array<{ interruptId: string; response: string }>, context?: TContext, unsavedUsage: UnsavedUsage = {}): Promise<void> {
+	private async runAgent(message: string, conversationId: string | undefined, channelId: string, userId: string, tag: TurnTag, interruptResponses?: Array<TurnInterruptResponse>, context?: TContext, unsavedUsage: UnsavedUsage = {}): Promise<void> {
 		const { InterruptResponseContent, ModelStreamUpdateEvent, BeforeModelCallEvent, BeforeToolCallEvent, AfterToolCallEvent, AgentResultEvent } = await loadStrands();
 		const skipModelCheck = this.modelCheckPassed;
 		const strandsAgent = await this.createStrandsAgent(conversationId ? this.sessionIdFor(conversationId, userId) : undefined, context, skipModelCheck, interruptResponses !== undefined);
@@ -673,7 +707,7 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 
 		// Determine input: resume with responses or initial message
 		const input = interruptResponses
-			? interruptResponses.map(r => new InterruptResponseContent({ interruptId: r.interruptId, response: r.response }))
+			? interruptResponses.map(r => new InterruptResponseContent({ interruptId: r.interruptId, response: interruptAnswer(r) }))
 			: message;
 
 		this.log.info('runAgent started', { resume: !!interruptResponses, conversationId });
@@ -1243,15 +1277,13 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 		// Persist each decision to conversation history
 		if (conversationId && this.messages) {
 			for (const r of responses) {
-				const content = r.response != null ? String(r.response) : r.approved ? (r.trust ? 'trust' : 'yes') : 'no';
+				const answer = turnInterruptResponse(r);
+				const content = answer.responseJson ?? answer.response;
 				await this.saveMessage({ conversationId, messageId: nextMessageId(), role: 'approval' as const, content, contentType: 'text' as const, userId, createdAt: Date.now(), metadata: JSON.stringify({ interruptId: r.interruptId, approved: r.approved, trust: r.trust ?? false, response: r.response, toolName: r.toolName, input: r.input }) });
 			}
 		}
 		// Translate to format for Strands — use response directly if provided, otherwise translate from approved/trust
-		const translated = responses.map(r => ({
-			interruptId: r.interruptId,
-			response: r.response != null ? String(r.response) : r.approved ? (r.trust ? 'trust' : 'yes') : 'no',
-		}));
+		const translated = responses.map(turnInterruptResponse);
 		const dispatchId = crypto.randomUUID();
 		await this.dispatchTurn({ message: '', conversationId, channelId, userId, interruptResponses: translated, context, dispatchId });
 		const sessionId = this.sessionIdFor(conversationId, userId);

@@ -19,8 +19,14 @@ export const requestSchema = z.object({
 	conversationId: z.string().optional(),
 	/** Owner of the conversation. Required when persistence is enabled (not inferenceOnly), and for an inferenceOnly agent with `sessionScope: 'user'` (the default). */
 	userId: z.string().optional(),
-	/** HITL resume: approval responses to apply instead of a new prompt. */
-	interruptResponses: z.array(z.object({ interruptId: z.string(), response: z.string() })).optional(),
+	/**
+	 * HITL resume: approval responses to apply instead of a new prompt. `responseJson` carries an answer
+	 * that isn't a string as JSON text; it is optional so a request from a caller of an earlier version
+	 * still parses (see TurnInterruptResponse in agent.ts).
+	 */
+	interruptResponses: z
+		.array(z.object({ interruptId: z.string(), response: z.string(), responseJson: z.string().optional() }))
+		.optional(),
 	/** Per-call tool context, threaded through to tool handlers. Must be JSON-serializable. */
 	context: z.unknown().optional(),
 	/** Id the turn records its terminal chunk under, for `complete()` (see turn-outcomes.ts). Absent from an older caller. */

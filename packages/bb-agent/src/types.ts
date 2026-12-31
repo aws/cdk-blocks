@@ -295,6 +295,8 @@ export interface ToolHandlerArgs<TInput = any, TContext = DefaultToolContext> {
 	 */
 	context: TContext;
 	/** Pause the agent and request user input. Returns the user's response when resumed.
+	 * The response is the `response` value passed to `resume()` (a string, number, boolean, object
+	 * or array), or `'yes'`, `'no'` or `'trust'` for an answer given with `approved`/`trust`.
 	 * @param params.name - Unique identifier for this interrupt (e.g., 'confirm-transfer'). Used to match responses on resume.
 	 * @param params.reason - JSON-serializable context sent to the client. Use this to provide display information (message, tool name, input values) for rendering the approval/question UI.
 	 */
@@ -309,7 +311,8 @@ export interface InterruptResponse {
 	approved?: boolean;
 	/** Trust the tool for the rest of the conversation. Only used with `approved: true`. */
 	trust?: boolean;
-	/** Freeform response (for custom interrupts). Overrides approved/trust if set. */
+	/** Freeform response (for custom interrupts). Overrides approved/trust if set.
+	 * The tool's `interrupt()` returns this value as given (an object arrives as the same object). */
 	response?: JSONValue;
 	/** Optional — saved to conversation history for audit purposes only. Does not affect behavior. */
 	toolName?: string;

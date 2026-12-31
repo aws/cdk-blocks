@@ -15,7 +15,7 @@ import { Agent, AgentErrors, InterruptError, BedrockModels, OllamaModels } from 
 import { createChat, realtimeTransport } from './index.chat.js';
 import type { ChatTransport, ChunkStream, RealtimeChannelDescriptor } from './transport.js';
 import type { DisconnectReason } from '@aws-cdk-blocks/bb-realtime';
-import type { AgentStreamChunk, DefaultToolContext, ModelConfig } from './types.js';
+import type { AgentStreamChunk, DefaultToolContext, InterruptResponse, JSONValue, ModelConfig } from './types.js';
 import { agentErrorFromChunk, classifyModelAccessError, persistedTurnError, rowContinuesTurn, walkCauseChain } from './errors.js';
 import { SIMULATE_MODEL_ACCESS_DENIED } from './providers/throwing.js';
 import { CannedProvider } from './providers/canned.js';
@@ -8739,5 +8739,79 @@ describe('AgentCore: a turn is sent again only after a throttle', () => {
 		received[0].end('{}');
 		assert.ok((await turn).channelId);
 		assert.strictEqual(received.length, 1);
+	});
+});
+
+// ── a custom interrupt's response reaches the handler as given ───────────────
+
+describe("a custom interrupt's response reaches interrupt() as the value resume() was given", () => {
+	const canned = { deployed: { provider: 'canned' as const }, local: { provider: 'canned' as const } };
+	const userId = 'interrupt-value-user';
+
+	/** An agent whose weather tool asks for an answer with interrupt() and records what it got. */
+	function answeringAgent(id: string, dispatch?: (payload: AgentTurnPayload<DefaultToolContext>) => AgentTurnPayload<DefaultToolContext>) {
+		const answers: unknown[] = [];
+		class TestAgent extends Agent {
+			protected override async dispatchTurn(payload: AgentTurnPayload<DefaultToolContext>): Promise<void> {
+				return super.dispatchTurn(dispatch ? dispatch(payload) : payload);
+			}
+		}
+		const agent = new TestAgent(new Scope(id), 'iv', {
+			systemPrompt: 'test',
+			model: canned,
+			tools: (tool) => ({
+				getWeather: tool({
+					description: 'weather',
+					parameters: z.object({ city: z.string() }),
+					handler: async ({ interrupt }) => {
+						const answer = interrupt<{ approved: boolean; command: string }>({ name: 'confirm-command' });
+						answers.push(answer);
+						return { temp: 22 };
+					},
+				}),
+			}),
+		});
+		return { agent, answers };
+	}
+
+	async function answer(agent: Agent, response: InterruptResponse['response']) {
+		const conversationId = await agent.createConversationId(userId);
+		const result = await agent.stream('what is the weather?', { conversationId, userId });
+		const paused = await result.complete().then(() => undefined, (e: unknown) => e);
+		assert.ok(paused instanceof InterruptError, 'the turn paused on the handler interrupt');
+		await agent.resume(result.channelId, paused.interrupts.map((i) => ({ interruptId: i.id, response })), { conversationId, userId });
+		assert.strictEqual((await result.complete()).type, 'done');
+		return conversationId;
+	}
+
+	test('an object response arrives as the same object', { timeout: 10_000 }, async () => {
+		const { agent, answers } = answeringAgent('test-interrupt-object');
+		const conversationId = await answer(agent, { approved: true, command: 'ls -la' });
+		assert.deepStrictEqual(answers, [{ approved: true, command: 'ls -la' }]);
+		const approval = (await agent.getConversation(conversationId, { userId })).find((m) => m.role === 'approval');
+		assert.strictEqual(approval?.content, '{"approved":true,"command":"ls -la"}', 'the approval row shows the answer, not "[object Object]"');
+	});
+
+	const values: Array<[string, JSONValue]> = [['a string', 'yes'], ['a number', 42], ['a boolean', false], ['an array', ['a', 1]]];
+	for (const [kind, value] of values) {
+		test(`${kind} response arrives unchanged`, { timeout: 10_000 }, async () => {
+			const { agent, answers } = answeringAgent(`test-interrupt-${typeof value}-${Array.isArray(value)}`);
+			await answer(agent, value);
+			assert.deepStrictEqual(answers, [value]);
+		});
+	}
+
+	test('a runtime of an earlier version, which drops responseJson, still gets the string it always got', { timeout: 10_000 }, async () => {
+		const earlierSchema = z.object({ interruptResponses: z.array(z.object({ interruptId: z.string(), response: z.string() })).optional() });
+		const { agent, answers } = answeringAgent('test-interrupt-older-runtime', (payload) => ({ ...payload, ...earlierSchema.parse(payload) }));
+		await answer(agent, { approved: true, command: 'ls -la' });
+		assert.deepStrictEqual(answers, ['[object Object]']);
+	});
+
+	test('the AgentCore request schema keeps responseJson and still accepts a request without it', () => {
+		const withJson = requestSchema.parse({ channelId: 'c', interruptResponses: [{ interruptId: 'i', response: '[object Object]', responseJson: '{"a":1}' }] });
+		assert.deepStrictEqual(withJson.interruptResponses, [{ interruptId: 'i', response: '[object Object]', responseJson: '{"a":1}' }]);
+		const earlier = requestSchema.parse({ channelId: 'c', interruptResponses: [{ interruptId: 'i', response: 'yes' }] });
+		assert.deepStrictEqual(earlier.interruptResponses, [{ interruptId: 'i', response: 'yes' }]);
 	});
 });
