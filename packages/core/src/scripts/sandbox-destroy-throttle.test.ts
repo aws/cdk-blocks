@@ -555,6 +555,36 @@ describe('runDestroyWithRetries (throttled destroy)', () => {
 		// ...and when the previous attempt failed, so its events are not read as this one's.
 		assert.deepStrictEqual(previous, [undefined, 5 * MIN, 11 * MIN]);
 	});
+
+	it('starts the attempt after beforeAttempt, so an event from while it waited is not counted', async () => {
+		const clock = fakeClock(5 * MIN);
+		const throttleSince: number[] = [];
+		const edgeSince: number[] = [];
+		await assert.rejects(
+			runDestroyWithRetries({
+				beforeAttempt: async () => clock.advance(3 * MIN),
+				runDestroy: () => {
+					clock.attempt();
+					throw new Error('x');
+				},
+				listStacks: () => [{ stackName: 'stackA' }],
+				emptyBuckets: async () => {},
+				isThrottled: async (_stacks, since) => {
+					throttleSince.push(since);
+					return false;
+				},
+				edgeReplicaBlocked: async (_stacks, since) => {
+					edgeSince.push(since);
+					return [];
+				},
+				sleep: async () => {},
+				retryDelays: [],
+				now: clock.now,
+			}),
+		);
+		assert.deepStrictEqual(throttleSince, [3 * MIN]);
+		assert.deepStrictEqual(edgeSince, [3 * MIN]);
+	});
 });
 
 describe('destroy call sites', () => {
@@ -795,12 +825,12 @@ describe('destroy call sites', () => {
 		 * each stack's CloudFormation events when the attempt began and `during` those the attempt
 		 * added (both newest first); `after`, when given, is what the stack's events read as once
 		 * the attempt failed, instead of `during` on top of `before`. Each bucket holds one object
-		 * version. `account`: the verified account, `null` for none.
+		 * version. `account`: the verified account, `null` for none. `warnings` gets what was warned.
 		 */
 		async function s3Requests(
 			before: Record<string, FakeEvent[] | Error>,
 			during: Record<string, FakeEvent[]>,
-			{ account = ACCOUNT, after }: { account?: string | null; after?: Record<string, FakeEvent[]> } = {},
+			{ account = ACCOUNT, after, warnings = [] }: { account?: string | null; after?: Record<string, FakeEvent[]>; warnings?: string[] } = {},
 		): Promise<S3Request[]> {
 			const events: Record<string, FakeEvent[] | Error> = { ...before };
 			const { cfn: eventsCfn } = fakeCfn(events);
@@ -863,6 +893,7 @@ describe('destroy call sites', () => {
 				}
 				await deps.emptyBuckets(deps.listStacks());
 			} finally {
+				warnings.push(...warn.mock.calls.map((call) => String(call.arguments[0])));
 				log.mock.restore();
 				warn.mock.restore();
 				process.chdir(cwd);
@@ -952,7 +983,14 @@ describe('destroy call sites', () => {
 		});
 
 		it('empties nothing when the events from before the attempt could not be read, or are not found again', async () => {
-			assert.deepStrictEqual(await s3Requests({ 'app-prod': new Error('Rate exceeded') }, { 'app-prod': failedOnBucket() }), []);
+			const warnings: string[] = [];
+			assert.deepStrictEqual(await s3Requests({ 'app-prod': new Error('Rate exceeded') }, { 'app-prod': failedOnBucket() }, { warnings }), []);
+			assert.strictEqual(warnings.length, 1);
+			assert.match(warnings[0], /could not read the events of app-prod before the attempt, .*Rate exceeded/);
+			// A stack that is already deleted is no reason to warn.
+			warnings.length = 0;
+			await s3Requests({ 'app-prod': new Error('Stack [app-prod] does not exist') }, {}, { warnings });
+			assert.deepStrictEqual(warnings, []);
 			// A stack with no event before the attempt.
 			assert.deepStrictEqual(await s3Requests({}, { 'app-prod': failedOnBucket() }), []);
 			// The newest event from before the attempt is not among the stack's events afterwards.

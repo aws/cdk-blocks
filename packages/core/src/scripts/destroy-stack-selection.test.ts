@@ -33,6 +33,7 @@ let root: string;
 let argvLog: string;
 let cdkLog: string;
 let synthLog: string;
+let synthsLog: string;
 let deletedLog: string;
 
 before(() => {
@@ -43,6 +44,7 @@ before(() => {
   argvLog = join(root, 'argv.log');
   cdkLog = join(root, 'cdk.log');
   synthLog = join(root, 'synth.log');
+  synthsLog = join(root, 'synths.log');
   deletedLog = join(root, 'deleted.log');
   for (const name of ['npm', 'npx']) {
     const file = join(bin, name);
@@ -52,8 +54,8 @@ before(() => {
     writeFileSync(
       file,
       // `cdk synth` and `cdk list` write the manifest in ZZ_MANIFEST into the `--output` directory and
-      // record their argv, environment and working directory in synth.log, not in argv.log.
-      `#!/bin/sh\ncase " $* " in *" synth "*|*" list "*) printf '%s\\n' "$@" "stage=$BLOCKS_STAGE mark=$ZZ_MARK" "app=$BLOCKS_CDK_APP_ENTRY" "cwd=$PWD" > "${synthLog}"\n` +
+      // record their argv, environment and working directory in synth.log, not in argv.log; synths.log gets a line per synth.
+      `#!/bin/sh\ncase " $* " in *" synth "*|*" list "*) printf '%s\\n' "$@" "stage=$BLOCKS_STAGE mark=$ZZ_MARK" "app=$BLOCKS_CDK_APP_ENTRY" "cwd=$PWD" > "${synthLog}"\necho synth >> "${synthsLog}"\n` +
         `prev=\nfor a in "$@"; do if [ "$prev" = --output ]; then ` +
         `/bin/mkdir -p "$a" && printf '%s' "$ZZ_MANIFEST" > "$a/manifest.json"; fi; prev=$a; done\nexit 0;;\nesac\n` +
         `prev=\nfor a in "$@"; do if [ "$prev" = --app ]; then ` +
@@ -133,8 +135,8 @@ describe('destroy selects the stacks its deploy creates', { skip }, () => {
   const sandboxAssemblies = () =>
     readdirSync(join(root, '.cdk-blocks-sandbox')).filter((name) => name.startsWith('sandbox-destroy-'));
 
-  /** Run the sandbox destroy in a child; `signals` are sent once its `cdk destroy` runs. */
-  async function runSandbox(env: NodeJS.ProcessEnv, signals: NodeJS.Signals[] = []) {
+  /** Run the sandbox destroy in a child; `signals` are sent once its `cdk destroy` runs, and `onOutput` gets all it printed so far. */
+  async function runSandbox(env: NodeJS.ProcessEnv, signals: NodeJS.Signals[] = [], onOutput: (output: string) => void = () => {}) {
     rmSync(argvLog, { force: true });
     const moduleUrl = new URL('./sandbox.js', import.meta.url).href;
     const script = `const mod = await import(${JSON.stringify(moduleUrl)}); await ${SANDBOX_DESTROY};`;
@@ -145,8 +147,12 @@ describe('destroy selects the stacks its deploy creates', { skip }, () => {
       timeout: 60_000,
     });
     let output = '';
-    child.stdout.on('data', (chunk) => (output += chunk));
-    child.stderr.on('data', (chunk) => (output += chunk));
+    for (const stream of [child.stdout, child.stderr]) {
+      stream.on('data', (chunk) => {
+        output += chunk;
+        onOutput(output);
+      });
+    }
     const closed = once(child, 'close');
     let during: string[] = [];
     if (signals.length > 0) {
@@ -194,6 +200,7 @@ describe('destroy selects the stacks its deploy creates', { skip }, () => {
 
   it('two interleaved sandbox destroys of one project each delete only their own assembly', () => {
     rmSync(deletedLog, { force: true });
+    rmSync(synthsLog, { force: true });
     // A synthesizes; B synthesizes; A deletes; B deletes and finishes; A retries.
     const b = sandboxDestroy('async (b) => { await b.beforeAttempt(); await a.runDestroy(); await b.runDestroy(); }');
     const a = sandboxDestroy(
@@ -201,22 +208,32 @@ describe('destroy selects the stacks its deploy creates', { skip }, () => {
     );
     recordDestroyArgv('./sandbox.js', `(process.env.ZZ_MANIFEST = '{"mark":"A"}', ${a})`);
     assert.deepStrictEqual(readFileSync(deletedLog, 'utf-8').trim().split('\n'), ['{"mark":"A"}', '{"mark":"B"}', '{"mark":"A"}']);
+    // One synth each: A's retry deletes from the assembly it already has.
+    assert.strictEqual(readFileSync(synthsLog, 'utf-8'), 'synth\nsynth\n');
     assert.deepStrictEqual(sandboxAssemblies(), []);
   });
 
-  it('destroySandbox does not synthesize while another command of the checkout does, and holds no lock afterwards', () => {
+  it('destroySandbox waits for another synth of the checkout without using up a retry, and holds no lock afterwards', async () => {
     const lockFile = join(root, '.cdk-blocks-sandbox', 'synth.pid');
-    const attempt = sandboxDestroy('(deps) => deps.beforeAttempt()');
     mkdirSync(join(root, '.cdk-blocks-sandbox'), { recursive: true });
     writeFileSync(lockFile, JSON.stringify({ pid: process.pid, ppid: 1, port: 0, token: 'theirs', invocation: 'npm run deploy' }));
     rmSync(synthLog, { force: true });
+    let synthsWhileHeld = false;
     try {
-      assert.throws(() => recordDestroyArgv('./sandbox.js', attempt), /`npm run deploy` \(pid \d+\) is generating the client and synthesizing this app/);
-      assert.ok(!existsSync(synthLog), 'no synth ran');
+      const manifest = JSON.stringify({ version: '36.0.0', artifacts: { app: stackArtifact('us-east-1') } });
+      const { code, output } = await runSandbox({ ZZ_MANIFEST: manifest }, [], (printed) => {
+        if (!existsSync(lockFile) || !printed.includes('Waiting for `npm run deploy` (pid ')) return;
+        synthsWhileHeld = existsSync(synthLog);
+        rmSync(lockFile);
+      });
+      assert.strictEqual(code, 0, output);
+      assert.match(output, /Waiting for `npm run deploy` \(pid \d+\) to finish its synth/);
+      assert.match(output, /Sandbox destroyed!/);
+      assert.doesNotMatch(output, /Retrying|could not read the synthesized stacks/);
     } finally {
       rmSync(lockFile, { force: true });
     }
-    recordDestroyArgv('./sandbox.js', SANDBOX_DESTROY);
+    assert.ok(!synthsWhileHeld, 'no synth ran while the lock was held');
     assert.ok(existsSync(synthLog));
     assert.ok(!existsSync(lockFile));
   });

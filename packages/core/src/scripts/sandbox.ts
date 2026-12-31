@@ -26,7 +26,7 @@ import { terminateProcessTree, type AwaitableChild } from './process-tree.js';
 import { generateDeployClient } from './deploy-client-codegen.js';
 import { attachCdkWatchOutput, createCdkOutput } from './cdk-output.js';
 import { ignoreClosedOutput, log } from './log.js';
-import { acquireSynthLock, type SynthLock } from './synth-lock.js';
+import { acquireSynthLock, type SynthLock, SynthLockHeldError, waitForSynthLock } from './synth-lock.js';
 import { createDeployRecorder } from './deploy-history.js';
 import type { CloudFormationClient, StackEvent } from '@aws-sdk/client-cloudformation';
 import type { S3Client } from '@aws-sdk/client-s3';
@@ -1400,15 +1400,15 @@ const stackEventsKey = ({ stackName, region }: AssemblyStack): string => `${regi
  * The id of the newest CloudFormation event of each of `stacks`, read before a
  * destroy attempt, so that the events of that attempt can be told
  * from every earlier one without comparing clocks (see
- * {@link bucketsNotEmptyInDelete}). A stack that does not exist, or whose
- * events can't be read, has no entry: none of its buckets is emptied after the
- * attempt. Never rejects.
+ * {@link bucketsNotEmptyInDelete}). A stack that does not exist has no entry,
+ * and one whose events can't be read has the error: none of its buckets is
+ * emptied after the attempt. Never rejects.
  */
 export async function snapshotStackEvents(
 	stacks: AssemblyStack[],
 	cfnFor: (region: string | undefined) => CloudFormationClient,
-): Promise<Map<string, string>> {
-	const newest = new Map<string, string>();
+): Promise<Map<string, string | Error>> {
+	const newest = new Map<string, string | Error>();
 	try {
 		const { DescribeStackEventsCommand } = await import('@aws-sdk/client-cloudformation');
 		for (const stack of stacks) {
@@ -1417,6 +1417,7 @@ export async function snapshotStackEvents(
 				const eventId = res.StackEvents?.[0]?.EventId;
 				if (eventId) newest.set(stackEventsKey(stack), eventId);
 			} catch (e) {
+				if (!/does not exist/i.test((e as Error).message ?? '')) newest.set(stackEventsKey(stack), e as Error);
 				log.debugError(e);
 			}
 		}
@@ -1498,7 +1499,7 @@ export async function bucketsNotEmptyInDelete(
  */
 export async function emptyUndeletedBuckets(
 	stacks: AssemblyStack[],
-	eventsBefore: ReadonlyMap<string, string>,
+	eventsBefore: ReadonlyMap<string, string | Error>,
 	clients: Required<EmptyBucketsClients>,
 	expectedBucketOwner: string | undefined,
 ): Promise<void> {
@@ -1506,6 +1507,12 @@ export async function emptyUndeletedBuckets(
 	for (const stack of stacks) {
 		const newestEventBefore = eventsBefore.get(stackEventsKey(stack));
 		if (newestEventBefore === undefined) continue;
+		if (newestEventBefore instanceof Error) {
+			log.warn(
+				`  ⚠️  could not read the events of ${stack.stackName} before the attempt, so none of its buckets is emptied: ${newestEventBefore.message}`,
+			);
+			continue;
+		}
 		let buckets: string[];
 		try {
 			buckets = await bucketsNotEmptyInDelete(clients.cfnFor(stack.region), stack.stackName, newestEventBefore);
@@ -1659,7 +1666,8 @@ export interface DestroyRetryDeps {
 	successLabel?: string;
 	/**
 	 * Whether the attempt that started at `attemptStartedAt` (epoch ms) failed
-	 * on an AWS API throttle (e.g. DeleteRestApi 429); `previousFailureAt` is
+	 * on an AWS API throttle (e.g. DeleteRestApi 429); an attempt starts once
+	 * {@link beforeAttempt} is done. `previousFailureAt` is
 	 * when the previous attempt failed (events up to then belong to it, not to
 	 * this attempt), undefined on the first attempt. A throttled failure is
 	 * retried with {@link throttleBackoff} instead of `retryDelays`; a rejection
@@ -1755,15 +1763,18 @@ export async function runDestroyWithRetries(deps: DestroyRetryDeps): Promise<voi
 	let throttleRetries = 0;
 	let ordinaryRetries = 0;
 	for (let attempt = 0; ; attempt++) {
-		const attemptStartedAt = now();
+		let attemptStartedAt = now();
 		try {
 			await deps.beforeAttempt?.();
+			// `beforeAttempt` can wait for minutes, and an event from that time is not this attempt's.
+			attemptStartedAt = now();
 			await deps.runDestroy();
 			console.log(attempt === 0 ? `\n✅ ${label} destroyed!` : `\n✅ ${label} destroyed on retry!`);
 			return;
 		} catch (error) {
-			// An operator stopped the destroy (a second SIGTERM, Ctrl-C): no retry.
-			if (error instanceof DeployProcessError && error.aborted) {
+			// No retry when an operator stopped the destroy (a second SIGTERM, Ctrl-C), or when the
+			// synth lock is still held: the attempt has already waited for it, and deleted nothing.
+			if ((error instanceof DeployProcessError && error.aborted) || error instanceof SynthLockHeldError) {
 				deps.printRetainedOutput?.();
 				throw error;
 			}
@@ -1838,7 +1849,7 @@ export async function runDestroyWithRetries(deps: DestroyRetryDeps): Promise<voi
 				throw error;
 			}
 			if (stacks.length > 0) {
-				log.progress('\n🧹 Emptying versioned S3 buckets before retry...');
+				log.progress('\n🧹 Checking for buckets that blocked the delete...');
 				await deps.emptyBuckets(stacks);
 			}
 			const delaySec = Math.round(delayMs / 1000);
@@ -2014,7 +2025,7 @@ export function sandboxDestroyDeps(
     return stacks.filter((stack) => inVerifiedAccount(stack, account));
   };
   let synthesized = false;
-  let eventsBefore: ReadonlyMap<string, string> = new Map();
+  let eventsBefore: ReadonlyMap<string, string | Error> = new Map();
   return {
     beforeAttempt: async () => {
       // Inside the attempt, so that a synth that fails is retried like a delete that fails.
@@ -2022,10 +2033,11 @@ export function sandboxDestroyDeps(
         // The synth stages the frontend in directories every command of the checkout shares (see synth-lock.ts).
         let synthLock: SynthLock;
         try {
-          synthLock = acquireSynthLock(process.cwd(), rerunCommand);
+          synthLock = await waitForSynthLock(process.cwd(), rerunCommand, (holder) =>
+            log.progress(`⏳ Waiting for ${holder} to finish its synth...`));
         } catch (e) {
           // The retry loop reports only the last failure, and this one has no CDK output.
-          log.warn(`  ⚠️  ${(e as Error).message}`);
+          if (!(e instanceof SynthLockHeldError)) log.warn(`  ⚠️  ${(e as Error).message}`);
           throw e;
         }
         try {

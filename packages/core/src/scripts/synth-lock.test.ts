@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import { acquireSynthLock, SYNTH_LOCK_FILE } from './synth-lock.js';
+import { acquireSynthLock, SYNTH_LOCK_FILE, SynthLockHeldError, waitForSynthLock } from './synth-lock.js';
 
 // Two commands of one checkout that generate the client and synthesize at the
 // same time write the same files (cdk-blocks/client.js, the frontend build,
@@ -92,6 +92,22 @@ describe('acquireSynthLock', () => {
 		const lock = acquireSynthLock(root, 'npm run deploy', running());
 		assert.equal(JSON.parse(readFileSync(lockFile, 'utf-8')).pid, process.pid);
 		lock.release();
+	});
+
+	it('waits for a holder up to three minutes, saying so once, then refuses', async () => {
+		heldBy(4242, 'node deploy');
+		const waits: string[] = [];
+		let time = 0;
+		const wait = (sleep: (ms: number) => Promise<void>) =>
+			waitForSynthLock(root, 'npm run sandbox:destroy', (holder) => waits.push(holder), { ...running(4242), now: () => time, sleep });
+		await assert.rejects(
+			wait(async (ms) => {
+				time += ms;
+			}),
+			SynthLockHeldError,
+		);
+		assert.equal(time, 180_000);
+		assert.deepEqual(waits, ['`npm run deploy` (pid 4242)']);
 	});
 
 	it('is released when the process exits without releasing it', () => {

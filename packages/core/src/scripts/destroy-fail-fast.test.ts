@@ -18,6 +18,7 @@ import {
 	runSandboxDestroy,
 	sandboxDestroyDeps,
 } from './sandbox.js';
+import { SynthLockHeldError } from './synth-lock.js';
 
 /** The variables that select an AWS target; cleared so only the test's files count. */
 const AWS_TARGET_VARIABLES = [
@@ -89,6 +90,24 @@ describe('destroy fails fast on a deterministic error', () => {
 		assert.strictEqual(listed, 0);
 		assert.deepStrictEqual(sleeps, []);
 		assert.match(errors.join('\n'), /Destroy failed: no AWS Region is set\. Retrying can't fix that/);
+	});
+
+	it('stops when the synth lock is still held after the attempt waited for it', async () => {
+		let attempts = 0;
+		await assert.rejects(
+			runDestroyWithRetries({
+				beforeAttempt: async () => {
+					attempts++;
+					throw new SynthLockHeldError('`npm run deploy` (pid 1)', 'the lock is held');
+				},
+				runDestroy: () => assert.fail('nothing may be deleted'),
+				listStacks: () => assert.fail('no stack is looked up'),
+				emptyBuckets: () => assert.fail('nothing may be emptied'),
+				sleep: () => assert.fail('no retry follows'),
+			}),
+			/the lock is held/,
+		);
+		assert.strictEqual(attempts, 1);
 	});
 
 	it('keeps retrying a failure that is not deterministic', async () => {
