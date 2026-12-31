@@ -11,8 +11,8 @@
  *   `session.ttlSeconds` from sign-in, the block never tries a refresh, and
  *   the cookie and the row's store TTL end with it;
  * - the block decides from the provider's current configuration: once the
- *   option is turned off, or the provider removed, such a session ends when
- *   its stored provider token has expired, as by default.
+ *   option is turned off, the provider removed, or its `issuer` changed, such
+ *   a session ends when its stored provider token has expired, as by default.
  *
  * A provider that does issue refresh tokens still refreshes, and a bare
  * OAuth 2.0 session still re-validates its access token against userinfo.
@@ -59,8 +59,8 @@ beforeEach(() => {
 afterEach(() => rmSync('.cdk-blocks/local/data', { recursive: true, force: true }));
 
 /** A `store: 'builtin'` block with one OIDC provider (`okta`) and one bare OAuth 2.0 provider (`gh`). */
-function makeAuth(opts: { keep?: boolean; rootId?: string; withOkta?: boolean } = {}) {
-	const okta = { type: 'oidc', issuer: idp.issuer, clientId: 'client-1' } as const;
+function makeAuth(opts: { keep?: boolean; rootId?: string; withOkta?: boolean; issuer?: string } = {}) {
+	const okta = { type: 'oidc', issuer: opts.issuer ?? idp.issuer, clientId: 'client-1' } as const;
 	return new Auth({ id: opts.rootId ?? `norefresh${process.pid}x${++counter}` }, 'auth', {
 		store: 'builtin',
 		session: { ttlSeconds: TTL_SECONDS },
@@ -88,7 +88,7 @@ function makeAuth(opts: { keep?: boolean; rootId?: string; withOkta?: boolean } 
 }
 
 /** The same block (same root id, so the same session store and secret), rebuilt with other options. */
-function rebuild(auth: ReturnType<typeof makeAuth>, opts: { keep?: boolean; withOkta?: boolean }) {
+function rebuild(auth: ReturnType<typeof makeAuth>, opts: { keep?: boolean; withOkta?: boolean; issuer?: string }) {
 	clearRouteRegistry();
 	return makeAuth({ ...opts, rootId: auth.parent.id });
 }
@@ -215,6 +215,28 @@ describe('a direct OIDC session without a refresh token', () => {
 		assert.ok(await without.getCurrentUser(b.context(server.origin)), 'within the token lifetime');
 		advance(2 * HOUR);
 		assert.strictEqual(await without.getCurrentUser(b.context(server.origin)), null, 'not after it');
+	});
+
+	test("changing the provider's issuer ends the old issuer's kept sessions once their token has expired", async (t) => {
+		idp.overrides = { omitRefreshToken: true };
+		const auth = makeAuth({ keep: true });
+		const { b } = await signIn(auth);
+		const moved = rebuild(auth, { keep: true, issuer: 'http://127.0.0.1:9/other' });
+		const advance = clock(t);
+		advance(30 * 60_000);
+		assert.ok(await moved.getCurrentUser(b.context(server.origin)), 'within the token lifetime');
+		advance(90 * 60_000);
+		assert.strictEqual(await moved.getCurrentUser(b.context(server.origin)), null, 'not after it');
+	});
+
+	test('a trailing slash added to the configured issuer is the same issuer: the session is kept', async (t) => {
+		idp.overrides = { omitRefreshToken: true };
+		const auth = makeAuth({ keep: true });
+		const { b } = await signIn(auth);
+		const same = rebuild(auth, { keep: true, issuer: `${idp.issuer}/` });
+		const advance = clock(t);
+		advance(2 * HOUR);
+		assert.ok(await same.getCurrentUser(b.context(server.origin)));
 	});
 
 	test("by default, a removed provider's session is served until its token expires, as before", async (t) => {

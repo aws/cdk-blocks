@@ -385,7 +385,7 @@ export const authApi = auth.createApi();
 
 - **Fixed, never refreshed.** The session, its cookie and its row in the session store all end `ttlSeconds` after sign-in. The block never tries a refresh for it, so neither use nor `getAuthSession({ forceRefresh: true })` extends it or ends it early. A sign-in that does get a refresh token refreshes as usual.
 - ⚠️ **Nothing checks the user with the provider again before then.** A user disabled or removed at the provider stays signed in for up to `ttlSeconds`, so choose a `ttlSeconds` you can accept for that. The tokens keep their own `exp`: those `getAuthSession()` returns stop working when it passes.
-- **Turning it off**, or removing the provider from `providers`, ends the sessions it kept once their provider token has expired, as without the option: the block reads it on every request.
+- **Turning it off**, removing the provider from `providers`, or changing its `issuer` ends the sessions it kept once their provider token has expired, as without the option: the block reads it on every request.
 - `type: 'oidc'` entries only. `github()` and `customOauth2()` sessions without a refresh token re-validate their access token against the provider's userinfo endpoint instead, and the stub IdP always issues refresh tokens.
 
 #### Cookie names on sibling subdomains

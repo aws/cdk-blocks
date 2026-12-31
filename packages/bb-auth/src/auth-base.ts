@@ -2098,10 +2098,10 @@ export class AuthBase<const O extends AuthOptions = AuthOptions> extends Scope i
 		return { ...record, expiresAt: Date.now() + this.sessionTtlSeconds * 1000 };
 	}
 
-	/** A direct row with no refresh token whose provider is configured, now, with `keepSessionWithoutRefreshToken`. */
+	/** A direct row with no refresh token whose provider has, now, `keepSessionWithoutRefreshToken` and the row's issuer. */
 	private keepsWithoutRefreshToken(record: DirectSessionRecord): boolean {
 		if (record.refreshToken) return false;
-		return this.providers.get(record.provider)?.engine.keepsSessionWithoutRefreshToken === true;
+		return this.providers.get(record.provider)?.engine.keepsSessionWithoutRefreshToken?.(record) === true;
 	}
 
 	/**
@@ -2313,7 +2313,7 @@ export class AuthBase<const O extends AuthOptions = AuthOptions> extends Scope i
 		const kept = 'kind' in record && !verifiedRow && this.keepsWithoutRefreshToken(record);
 		const fixedDeadline = verifiedRow || kept;
 		// Any other direct row without a refresh token ends with its token, even one stamped with a longer deadline
-		// while its provider had `keepSessionWithoutRefreshToken` on (turned off or removed since).
+		// while its provider had `keepSessionWithoutRefreshToken` on (turned off, removed or moved to another issuer since).
 		const expiresAt =
 			'kind' in record && !verifiedRow && !kept && !record.refreshToken
 				? Math.min(identity.expiresAt, storedTokenExpiry(record) ?? identity.expiresAt)

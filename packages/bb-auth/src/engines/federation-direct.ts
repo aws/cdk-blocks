@@ -221,13 +221,17 @@ export class DirectFederationEngine implements FederationEngine {
 
 	// ── FederationEngine ────────────────────────────────────────────────────
 
-	/** `keepSessionWithoutRefreshToken`, on a `type: 'oidc'` entry only (never `github()`, `customOauth2()` or a stub). */
-	get keepsSessionWithoutRefreshToken(): boolean {
+	/**
+	 * `keepSessionWithoutRefreshToken`, on a `type: 'oidc'` entry only (never `github()`, `customOauth2()` or a stub),
+	 * for a session from the issuer configured now: one from an issuer this entry pointed at before is not kept.
+	 */
+	keepsSessionWithoutRefreshToken(record: DirectSessionRecord): boolean {
 		return (
 			!this.oauth2 &&
 			!this.stub &&
 			'keepSessionWithoutRefreshToken' in this.config &&
-			this.config.keepSessionWithoutRefreshToken === true
+			this.config.keepSessionWithoutRefreshToken === true &&
+			stripSlash(record.issuer) === stripSlash(this.config.issuer)
 		);
 	}
 

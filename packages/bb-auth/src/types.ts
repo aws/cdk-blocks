@@ -1261,9 +1261,9 @@ export interface DirectOidcProvider extends OidcProviderBase {
 	 * accept for that. The provider's tokens keep their own `exp`: the ones
 	 * `getAuthSession()` returns stop working when it passes.
 	 *
-	 * The block reads the option on every request. Turning it off, or removing
-	 * the provider from `providers`, ends the sessions it kept once their
-	 * provider token has expired, as without the option.
+	 * The block reads the option on every request. Turning it off, removing the
+	 * provider from `providers`, or changing its `issuer` ends the sessions it
+	 * kept once their provider token has expired, as without the option.
 	 *
 	 * Not available on `github()`, `customOauth2()` or `stubIdp()` entries: a
 	 * bare OAuth 2.0 session without a refresh token re-validates its access
