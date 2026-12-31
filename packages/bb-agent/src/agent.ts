@@ -18,6 +18,7 @@ import type { AgentConfig, AgentStreamChunk, AgentStreamResult, StreamOptions, M
 import { AgentErrors, agentErrorFromChunk, blocksAgentError, brandedModelUnavailableMessage, classifyModelAccessError, InterruptError, isModelGoneError, walkCauseChain } from './errors.js';
 import { createUntrustedNonce, untrustedDataInstructions, wrapUntrustedToolError, wrapUntrustedToolOutput } from './untrusted.js';
 import type { TurnTag } from './turn-identity.js';
+import { deleteSessionVersions } from './file-bucket-snapshot-storage.js';
 import { TurnOutcomes } from './turn-outcomes.js';
 import { validateSharedSessionId } from './validation.js';
 import { BB_NAME, BB_VERSION } from './version.js';
@@ -1541,8 +1542,10 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 			toDelete.push(key);
 		}
 		if (toDelete.length > 0) await this.messages.deleteBatch(toDelete);
-		// Delete agent session data
-		await this.snapshotStorage.deleteSession({ sessionId: id });
+		// Delete agent session data: every version, not just the current one. The session bucket
+		// is versioned, and a plain delete would keep the snapshot (the whole model history) as a
+		// noncurrent version until it expires. Through the FileBucket, so mock and AWS match.
+		await deleteSessionVersions(this.sessionBucket, id);
 	}
 
 	/** Persist one message under its `{ conversationId, messageId }` key. A no-op without persistence. */

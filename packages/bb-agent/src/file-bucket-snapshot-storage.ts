@@ -65,12 +65,9 @@ export class FileBucketSnapshotStorage implements SnapshotStorage {
 		return ids;
 	}
 
+	/** Permanently delete the session, every stored version included (see {@link deleteSessionVersions}). */
 	async deleteSession(params: { sessionId: string }): Promise<void> {
-		const paths: string[] = [];
-		for await (const file of this.bucket.scan({ prefix: `${params.sessionId}/` })) {
-			paths.push(file.path);
-		}
-		if (paths.length > 0) await this.bucket.deleteBatch(paths);
+		await deleteSessionVersions(this.bucket, params.sessionId);
 	}
 
 	async loadManifest(params: { location: SnapshotLocation }): Promise<SnapshotManifest> {
@@ -82,4 +79,40 @@ export class FileBucketSnapshotStorage implements SnapshotStorage {
 	async saveManifest(params: { location: SnapshotLocation; manifest: SnapshotManifest }): Promise<void> {
 		await this.bucket.put(`${this.basePath(params.location)}/manifest.json`, JSON.stringify(params.manifest, null, 2));
 	}
+}
+
+/** How many objects {@link deleteSessionVersions} works on at once. */
+const DELETE_CONCURRENCY = 8;
+
+/**
+ * Permanently delete a session's snapshots: every version of every object under `<sessionId>/`.
+ *
+ * The session bucket is versioned (a FileBucket default), so a plain delete only adds a delete
+ * marker and keeps the snapshot, which holds the conversation's model history, as a noncurrent
+ * version until the bucket's noncurrent-version expiration removes it. Deleting each version by
+ * its id removes the data at once and leaves no delete marker behind.
+ *
+ * Goes through the FileBucket's own API (`scan`, `listVersions`, `delete({ versionId })`), so the
+ * local mock and S3 behave the same and the role needs no grant beyond the FileBucket's own
+ * read/write grant (which covers `s3:ListBucketVersions` and `s3:DeleteObjectVersion`). Oldest
+ * version first, so the current version goes last: an interrupted delete leaves the
+ * conversation's latest state readable rather than a partly rolled-back one.
+ *
+ * Only objects that still have a current version are found (`scan` lists current objects): a key
+ * that was already deleted with a delete marker keeps its older versions until they expire.
+ * Nothing in the session layout deletes single keys, so a session has no such keys.
+ */
+export async function deleteSessionVersions(bucket: FileBucket, sessionId: string): Promise<void> {
+	const paths: string[] = [];
+	for await (const file of bucket.scan({ prefix: `${sessionId}/` })) paths.push(file.path);
+	let next = 0;
+	const worker = async (): Promise<void> => {
+		while (next < paths.length) {
+			const path = paths[next++];
+			const versions = await bucket.listVersions(path);
+			// listVersions is newest first.
+			for (const { versionId } of versions.reverse()) await bucket.delete(path, { versionId });
+		}
+	};
+	await Promise.all(Array.from({ length: Math.min(DELETE_CONCURRENCY, paths.length) }, worker));
 }

@@ -25,6 +25,7 @@ import type { ChildLogger } from '@aws-cdk-blocks/bb-logger';
 import type { SnapshotManifest, SnapshotStorage } from '@strands-agents/sdk';
 import type { S3StorageConfig } from '@strands-agents/sdk/session/s3-storage';
 import { createDeployedSnapshotStorage } from './agent.aws.js';
+import { deleteSessionVersions } from './file-bucket-snapshot-storage.js';
 
 /** The SB3 production stack, whose `preset-balanced` agent failed. */
 const STACK = 'bb-test-prod-sb3prod-devuser1-b1e1a6';
@@ -93,4 +94,42 @@ test('deployed Agent: a session bucket name that fits is still the fullId, byte-
 	const { configs, Spy } = s3StorageSpy();
 	createDeployedSnapshotStorage(bucket, noopLog(), Spy);
 	assert.strictEqual(configs[0].bucket, bucket.fullId);
+});
+
+test('deployed Agent: deleting a session deletes every S3 object version by id, leaving no delete marker', async () => {
+	// The session bucket is versioned: DeleteObject without a VersionId (or DeleteObjects with keys
+	// only) only adds a delete marker and keeps the snapshot as a noncurrent version.
+	const bucket = sessionBucket(STACK, 'preset-fast');
+	const sessionId = '11111111-2222-3333-4444-555555555555';
+	const latest = `${sessionId}/scopes/agent/default/snapshots/snapshot_latest.json`;
+	const manifest = `${sessionId}/scopes/agent/default/snapshots/manifest.json`;
+	const versions: Record<string, string[]> = { [latest]: ['v3', 'v2', 'v1'], [manifest]: ['m1'] };
+	const sent: Array<{ command: string; input: Record<string, unknown> }> = [];
+	// Test plumbing: `s3` is private; answer only the commands this path sends.
+	(bucket as unknown as { s3: { send: (c: { constructor: { name: string }; input: Record<string, unknown> }) => Promise<unknown> } }).s3 = {
+		send: async (c) => {
+			sent.push({ command: c.constructor.name, input: c.input });
+			switch (c.constructor.name) {
+				case 'ListObjectsV2Command':
+					return { Contents: Object.keys(versions).map((Key) => ({ Key, Size: 1 })) };
+				case 'ListObjectVersionsCommand': {
+					const key = String(c.input.Prefix);
+					return { Versions: (versions[key] ?? []).map((VersionId, i) => ({ Key: key, VersionId, IsLatest: i === 0, LastModified: new Date(Date.UTC(2026, 0, 10 - i)) })) };
+				}
+				case 'DeleteObjectCommand':
+					return {};
+				default:
+					throw new Error(`unexpected ${c.constructor.name}`);
+			}
+		},
+	};
+
+	await deleteSessionVersions(bucket, sessionId);
+
+	assert.deepStrictEqual(sent[0], { command: 'ListObjectsV2Command', input: { Bucket: bucket.fullId, Prefix: `${sessionId}/`, ContinuationToken: undefined } });
+	const deletes = sent.filter((s) => s.command === 'DeleteObjectCommand').map((s) => `${s.input.Key}@${s.input.VersionId}`);
+	assert.deepStrictEqual(deletes.sort(), [`${latest}@v1`, `${latest}@v2`, `${latest}@v3`, `${manifest}@m1`].sort(), 'every version, each by its id');
+	assert.ok(!sent.some((s) => s.command === 'DeleteObjectCommand' && s.input.VersionId === undefined), 'no delete without a version id (that would add a delete marker)');
+	const latestOrder = deletes.filter((d) => d.startsWith(latest));
+	assert.deepStrictEqual(latestOrder, [`${latest}@v1`, `${latest}@v2`, `${latest}@v3`], 'oldest first, the current version last');
 });
