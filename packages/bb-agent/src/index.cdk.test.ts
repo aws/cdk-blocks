@@ -18,7 +18,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as cdk from 'aws-cdk-lib';
-import { Match, Template } from 'aws-cdk-lib/assertions';
+import { Annotations, Match, Template } from 'aws-cdk-lib/assertions';
 import { BlocksStack, BlocksPresets, Scope } from '@aws-cdk-blocks/core/cdk';
 import type { DefaultComputeFactory } from '@aws-cdk-blocks/core/cdk/internal';
 import { LambdaCompute } from '@aws-cdk-blocks/bb-lambda-compute/cdk';
@@ -345,4 +345,164 @@ test('CDK: the conversation and message tables keep their key schemas (string ke
 			{ AttributeName: 'messageId', AttributeType: 'S' },
 		]),
 	});
+});
+
+// ── Bedrock grant scoped to the configured models ────────────────────────────
+
+/** Synthesizes one stack with an Agent per entry (`deployed` undefined = the default model). */
+async function synthAgents(agents: Array<{ id: string; deployed?: unknown; scopeModelAccess?: boolean }>): Promise<cdk.Stack> {
+	const app = new cdk.App();
+	const stack = await BlocksStack.create(app, 'teststack', {
+		backendHandlerPath: handlerPath,
+		backendCDKPath: backendPath,
+		defaults: BlocksPresets.production,
+		defaultComputeFactory: lambdaFactory,
+	});
+	for (const a of agents) {
+		new Agent(stack, a.id, {
+			systemPrompt: 'You are a test agent.',
+			agentcoreAssetPath: ASSET_DIR,
+			...(a.deployed !== undefined ? { model: { deployed: a.deployed as never } } : {}),
+			...(a.scopeModelAccess !== undefined ? { scopeModelAccess: a.scopeModelAccess } : {}),
+		});
+	}
+	return stack;
+}
+
+/** The statements that grant `bedrock:InvokeModel`, with each resource rendered as one string. */
+function invokeStatements(stack: cdk.Stack): string[][] {
+	const template = Template.fromStack(stack);
+	const render = (r: unknown): string => {
+		if (typeof r === 'string') return r;
+		const join = (r as { 'Fn::Join'?: [string, unknown[]] })['Fn::Join'];
+		if (join) return join[1].map((p) => (typeof p === 'string' ? p : `\${${(p as { Ref?: string }).Ref ?? '?'}}`)).join(join[0]);
+		return JSON.stringify(r);
+	};
+	return [...Object.values(template.findResources('AWS::IAM::Policy')), ...Object.values(template.findResources('AWS::IAM::ManagedPolicy'))]
+		.flatMap((p) => p.Properties.PolicyDocument.Statement as Array<{ Action: string | string[]; Resource: unknown }>)
+		.filter((s) => actionsOf(s).includes('bedrock:InvokeModel'))
+		.map((s) => (Array.isArray(s.Resource) ? s.Resource : [s.Resource]).map(render));
+}
+
+const BEDROCK_FAST = { provider: 'bedrock', modelId: 'global.anthropic.claude-haiku-4-5-20251001-v1:0' } as const;
+const PROFILE = (id: string) => `arn:\${AWS::Partition}:bedrock:\${AWS::Region}:\${AWS::AccountId}:inference-profile/${id}`;
+const MODEL_ANY_REGION = (id: string) => `arn:\${AWS::Partition}:bedrock:*::foundation-model/${id}`;
+const MODEL_GLOBAL = (id: string) => `arn:\${AWS::Partition}:bedrock:::foundation-model/${id}`;
+
+test('CDK: scopeModelAccess: the default model grants Bedrock on its global inference profile and the model it routes to, not every model', async () => {
+	const stack = await synthAgents([{ id: 'agent', scopeModelAccess: true }]);
+	const statements = invokeStatements(stack);
+	assert.strictEqual(statements.length, 1, `one Bedrock statement: ${JSON.stringify(statements)}`);
+	assert.deepStrictEqual(statements[0].sort(), [
+		MODEL_GLOBAL('anthropic.claude-sonnet-4-6'),
+		MODEL_ANY_REGION('anthropic.claude-sonnet-4-6'),
+		PROFILE('global.anthropic.claude-sonnet-4-6'),
+	].sort());
+	const infos = Annotations.fromStack(stack).findInfo('*', Match.stringLikeRegexp('ModelAccessScopeFallback'));
+	assert.strictEqual(infos.length, 0, 'a scoped grant needs no info');
+	assert.strictEqual(Annotations.fromStack(stack).findInfo('*', Match.stringLikeRegexp('ModelAccessNotScoped')).length, 0, 'no default-grant info once opted in');
+});
+
+test('CDK: scopeModelAccess: every fallback candidate is granted: geographic profiles, foundation-model ids and ARNs', async () => {
+	const stack = await synthAgents([{
+		id: 'agent',
+		scopeModelAccess: true,
+		deployed: [
+			{ provider: 'bedrock', modelId: 'global.anthropic.claude-haiku-4-5-20251001-v1:0' },
+			{ provider: 'bedrock', modelId: 'eu.amazon.nova-pro-v1:0' },
+			{ provider: 'bedrock', modelId: 'amazon.nova-lite-v1:0' },
+			{ provider: 'bedrock', modelId: 'arn:aws:bedrock:us-west-2:111122223333:inference-profile/us.meta.llama3-3-70b-instruct-v1:0' },
+			{ provider: 'openai-api', modelId: 'gpt-4', endpoint: 'https://api.openai.com/v1' },
+		],
+	}]);
+	const [resources] = invokeStatements(stack);
+	for (const expected of [
+		PROFILE('global.anthropic.claude-haiku-4-5-20251001-v1:0'),
+		MODEL_ANY_REGION('anthropic.claude-haiku-4-5-20251001-v1:0'),
+		MODEL_GLOBAL('anthropic.claude-haiku-4-5-20251001-v1:0'),
+		PROFILE('eu.amazon.nova-pro-v1:0'),
+		MODEL_ANY_REGION('amazon.nova-pro-v1:0'),
+		MODEL_ANY_REGION('amazon.nova-lite-v1:0'),
+		'arn:aws:bedrock:us-west-2:111122223333:inference-profile/us.meta.llama3-3-70b-instruct-v1:0',
+		MODEL_ANY_REGION('meta.llama3-3-70b-instruct-v1:0'),
+	]) {
+		assert.ok(resources.includes(expected), `missing ${expected} in ${JSON.stringify(resources)}`);
+	}
+	assert.ok(!resources.some((r) => r.endsWith('/*')), `no wildcard: ${JSON.stringify(resources)}`);
+	assert.ok(!resources.some((r) => r.includes('gpt-4')), 'an openai-api model gets no Bedrock grant');
+});
+
+test('CDK: scopeModelAccess: several Agents add their models to one Bedrock statement', async () => {
+	const stack = await synthAgents([
+		{ id: 'fast', scopeModelAccess: true, deployed: { provider: 'bedrock', modelId: 'global.anthropic.claude-haiku-4-5-20251001-v1:0' } },
+		{ id: 'smart', scopeModelAccess: true, deployed: { provider: 'bedrock', modelId: 'global.anthropic.claude-opus-4-8' } },
+		{ id: 'fast2', scopeModelAccess: true, deployed: { provider: 'bedrock', modelId: 'global.anthropic.claude-haiku-4-5-20251001-v1:0' } },
+	]);
+	const statements = invokeStatements(stack);
+	assert.strictEqual(statements.length, 1, `one statement for every Agent: ${JSON.stringify(statements)}`);
+	assert.strictEqual(statements[0].length, 6, `two models x three resources, deduplicated: ${JSON.stringify(statements[0])}`);
+	assert.ok(statements[0].includes(PROFILE('global.anthropic.claude-opus-4-8')));
+	assert.ok(statements[0].includes(PROFILE('global.anthropic.claude-haiku-4-5-20251001-v1:0')));
+});
+
+test('CDK: scopeModelAccess: a model the grant cannot be scoped to keeps the wildcard and says so with an info', async () => {
+	for (const modelId of [
+		'arn:aws:bedrock:us-east-1:111122223333:application-inference-profile/abc123xyz',
+		cdk.Lazy.string({ produce: () => 'anthropic.claude-sonnet-4-6' }),
+	]) {
+		const stack = await synthAgents([{ id: 'agent', scopeModelAccess: true, deployed: [BEDROCK_FAST, { provider: 'bedrock', modelId }] }]);
+		const [resources] = invokeStatements(stack);
+		assert.ok(resources.includes(MODEL_ANY_REGION('*')), `wildcard model grant: ${JSON.stringify(resources)}`);
+		assert.ok(resources.includes(`arn:\${AWS::Partition}:bedrock:*:*:inference-profile/*`), `wildcard profile grant: ${JSON.stringify(resources)}`);
+		const infos = Annotations.fromStack(stack).findInfo('*', Match.stringLikeRegexp('ModelAccessScopeFallback'));
+		assert.strictEqual(infos.length, 1, `one info: ${JSON.stringify(infos)}`);
+		assert.strictEqual(Annotations.fromStack(stack).findWarning('*', Match.stringLikeRegexp('ModelAccessScopeFallback')).length, 0, 'an info, not a warning');
+	}
+});
+
+test('CDK: scopeModelAccess: an Agent whose models are all openai-api gets no Bedrock invoke grant', async () => {
+	const stack = await synthAgents([{ id: 'agent', scopeModelAccess: true, deployed: { provider: 'openai-api', modelId: 'gpt-4', endpoint: 'https://api.openai.com/v1' } }]);
+	assert.deepStrictEqual(invokeStatements(stack), []);
+});
+
+test('CDK: by default the Bedrock grant is the unscoped wildcard, the same statement as before scopeModelAccess existed', async () => {
+	// Pinned exactly: an Agent that doesn't opt in must synthesize the same policy as before.
+	for (const agents of [
+		[{ id: 'agent' }],
+		[{ id: 'agent', scopeModelAccess: false }],
+		[{ id: 'a1', deployed: BEDROCK_FAST }, { id: 'a2', deployed: { provider: 'openai-api', modelId: 'gpt-4', endpoint: 'https://api.openai.com/v1' } }],
+	]) {
+		const stack = await synthAgents(agents);
+		const template = Template.fromStack(stack);
+		const policy = Object.values(template.findResources('AWS::IAM::Policy')).find((p) =>
+			JSON.stringify(p.Properties.PolicyDocument).includes('bedrock:InvokeModel'),
+		);
+		assert.ok(policy, 'the shared role carries the Bedrock statement');
+		const statements = policy.Properties.PolicyDocument.Statement as Array<{ Action: string | string[] }>;
+		const index = statements.findIndex((s) => actionsOf(s).includes('bedrock:InvokeModel'));
+		assert.deepStrictEqual(statements[index], {
+			Action: ['bedrock:GetFoundationModel', 'bedrock:GetInferenceProfile', 'bedrock:InvokeModel', 'bedrock:InvokeModelWithResponseStream', 'bedrock:ListFoundationModels'],
+			Effect: 'Allow',
+			Resource: [
+				{ 'Fn::Join': ['', ['arn:', { Ref: 'AWS::Partition' }, ':bedrock:*:*:inference-profile/*']] },
+				{ 'Fn::Join': ['', ['arn:', { Ref: 'AWS::Partition' }, ':bedrock:*::foundation-model/*']] },
+			],
+		});
+		assert.strictEqual(invokeStatements(stack).length, 1, 'one Bedrock statement however many Agents');
+		// Same place in the policy as before: right before the InvokeAgentRuntime statement.
+		assert.ok(actionsOf(statements[index + 1] as { Action: string | string[] }).includes('bedrock-agentcore:InvokeAgentRuntime'), 'statement order unchanged');
+		const infos = Annotations.fromStack(stack).findInfo('*', Match.stringLikeRegexp('ModelAccessNotScoped'));
+		assert.strictEqual(infos.length, agents.length, `an info per Agent that doesn't opt in: ${JSON.stringify(infos)}`);
+		assert.strictEqual(Annotations.fromStack(stack).findWarning('*', Match.stringLikeRegexp('ModelAccess')).length, 0, 'an info, never a warning');
+	}
+});
+
+test('CDK: one Agent that does not opt in keeps the wildcard for the whole backend', async () => {
+	const stack = await synthAgents([
+		{ id: 'scoped', scopeModelAccess: true, deployed: BEDROCK_FAST },
+		{ id: 'open' },
+	]);
+	const [resources] = invokeStatements(stack);
+	assert.ok(resources.includes(MODEL_ANY_REGION('*')), JSON.stringify(resources));
+	assert.ok(resources.includes(PROFILE('global.anthropic.claude-haiku-4-5-20251001-v1:0')), 'the scoped Agent adds its models too');
 });

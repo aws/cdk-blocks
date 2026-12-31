@@ -18,8 +18,9 @@
  * BB with no extra grant. The container loads the full app config (via the injected config-bucket
  * location) exactly as the handler does, so it discovers the Realtime callback URL and every other
  * registerConfig() value a tool's BB may need. This class adds to that shared role only what's
- * AgentCore-specific: the `bedrock-agentcore` assume-role trust, Bedrock model access, and the
- * handler's `InvokeAgentRuntime` permission. Inbound auth is IAM (SigV4): the RPC handler
+ * AgentCore-specific: the `bedrock-agentcore` assume-role trust, Bedrock model access (every model
+ * by default, or the Agent's configured models with `scopeModelAccess`, see `bedrock-grant.ts`), and
+ * the handler's `InvokeAgentRuntime` permission. Inbound auth is IAM (SigV4): the RPC handler
  * invokes with its own credentials; the browser never talks to the runtime directly.
  */
 
@@ -32,6 +33,8 @@ import { getBlocksRoot, getConfigLocation, registerConfig, Scope } from '@aws-cd
 import { sourceScopedConditions } from '@aws-cdk-blocks/core/cdk/internal';
 import type { ScopeParent } from '@aws-cdk-blocks/core';
 import { bundleAgentCoreAsset } from './agentcore-bundle.js';
+import { bedrockModelResources } from './bedrock-grant.js';
+import type { ModelConfig } from './types.js';
 
 /** References the agent loop needs, handed in by the Agent CDK constructor. */
 export interface AgentCoreRuntimeProps {
@@ -42,7 +45,27 @@ export interface AgentCoreRuntimeProps {
 	 * that pre-bundle; when omitted, the backend module is co-bundled from the BlocksStack.
 	 */
 	agentcoreAssetPath?: string;
+	/**
+	 * The owning Agent's deployed model candidates (`model.deployed`, every fallback, defaulted to
+	 * `BedrockModels.BALANCED`). With {@link scopeModelAccess}, the shared role's Bedrock grant
+	 * covers these models only (see `bedrock-grant.ts`).
+	 */
+	models: readonly ModelConfig[];
+	/** `AgentConfig.scopeModelAccess`: scope the Bedrock grant to {@link models} instead of every model. */
+	scopeModelAccess: boolean;
 }
+
+/** The Bedrock actions the loop needs on each model it may call. */
+const BEDROCK_ACTIONS = [
+	'bedrock:InvokeModel',
+	'bedrock:InvokeModelWithResponseStream',
+	'bedrock:GetFoundationModel',
+	'bedrock:ListFoundationModels',
+	'bedrock:GetInferenceProfile',
+];
+
+/** Root-scoped key of the one Bedrock statement every Agent of a backend adds its models to. */
+const BEDROCK_STATEMENT_KEY = Symbol.for('BLOCKS_AGENT_RUNTIME_BEDROCK_STATEMENT');
 
 export class AgentCoreRuntime extends Scope {
 	/** The provisioned runtime, or undefined when no backend asset could be resolved (isolated tests). */
@@ -73,11 +96,13 @@ export class AgentCoreRuntime extends Scope {
 		const role = this.executionRole;
 
 		// Add the agent's shared-role trust + grants ONCE per backend root. Every agent instance would
-		// otherwise add the SAME trust / Bedrock / InvokeAgentRuntime statements to the ONE shared
+		// otherwise add the SAME trust / InvokeAgentRuntime statements to the ONE shared
 		// role; with several agents in an app that piles up duplicates and overflows the IAM inline-
 		// policy size limit (CDK then spills into `OverflowPolicy` managed policies and the role
-		// misbehaves). These are identical for every agent — Bedrock models and the runtime-ARN
-		// wildcard are stack-scoped — so doing it once covers every agent's container. (Realtime
+		// misbehaves). These are identical for every agent — the runtime-ARN wildcard is
+		// stack-scoped — so doing it once covers every agent's container. (Bedrock model access can
+		// differ per agent with `scopeModelAccess`; each adds to one shared statement, see
+		// addBedrockResources.) (Realtime
 		// publish, the session bucket, and the conversation/message tables are already granted to the
 		// shared role by the Realtime BB's handler wiring and the Agent's FileBucket/KVStore
 		// children, so they're not repeated here — the loop inherits them by running as the role.)
@@ -85,7 +110,13 @@ export class AgentCoreRuntime extends Scope {
 		// Keyed on the backend ROOT, not `cdk.Stack.of(this)`: the grants target THIS backend's shared
 		// execution role (`this.executionRole`), and two BlocksBackends in one cdk.Stack have distinct
 		// roles. A stack-scoped guard would let backend A's flag suppress backend B's grants entirely,
-		// leaving B's role with no Bedrock trust/access (a correctness + security regression).
+		// leaving B's role with no AgentCore trust (a correctness + security regression).
+		// The Bedrock resources this Agent's loop needs (every model unless it opts into
+		// `scopeModelAccess`). Added to one statement per backend root, at the position the shared
+		// guard below has always added the Bedrock statement, so an app that doesn't opt in
+		// synthesizes the same template as before.
+		const bedrockResources = this.bedrockResources(props);
+
 		const SHARED_GRANTS_KEY = Symbol.for('BLOCKS_AGENT_RUNTIME_SHARED_ROLE_GRANTS');
 		const rootAny = root as unknown as Record<symbol, boolean | undefined>;
 		if (!rootAny[SHARED_GRANTS_KEY]) {
@@ -114,19 +145,8 @@ export class AgentCoreRuntime extends Scope {
 				}),
 			);
 			// Bedrock model access for the loop (no Building Block grants this, and the loop no longer
-			// runs on the handler).
-			role.addToPrincipalPolicy(
-				new PolicyStatement({
-					actions: [
-						'bedrock:InvokeModel',
-						'bedrock:InvokeModelWithResponseStream',
-						'bedrock:GetFoundationModel',
-						'bedrock:ListFoundationModels',
-						'bedrock:GetInferenceProfile',
-					],
-					resources: [`arn:${stack.partition}:bedrock:*::foundation-model/*`, `arn:${stack.partition}:bedrock:*:*:inference-profile/*`],
-				}),
-			);
+			// runs on the handler). One statement per backend root that every Agent adds to.
+			this.addBedrockResources(root, bedrockResources);
 			// Let the app's RPC handler (also the shared role) invoke the runtimes — stream()/resume()
 			// call InvokeAgentRuntime. Scope to a wildcard runtime ARN rather than a specific runtime's
 			// ARN: the runtime uses this same shared role as its executionRole, so referencing its ARN
@@ -141,6 +161,9 @@ export class AgentCoreRuntime extends Scope {
 				}),
 			);
 			rootAny[SHARED_GRANTS_KEY] = true;
+		} else {
+			// A later Agent of the same backend adds its models to the same statement.
+			this.addBedrockResources(root, bedrockResources);
 		}
 
 		// Inject the config location so the container loads the FULL app config via
@@ -186,6 +209,51 @@ export class AgentCoreRuntime extends Scope {
 		// Expose THIS agent's runtime ARN to the Lambda runtime path so stream() can resolve it at
 		// call time. Per-agent (each agent has its own runtime), so it stays outside the shared guard.
 		registerConfig(this, `BB_AGENT_${props.agentFullId}_RUNTIME_ARN`, runtime.agentRuntimeArn);
+	}
+
+	/**
+	 * The Bedrock resources this Agent's loop may call, with the info annotation that explains them.
+	 * Without `scopeModelAccess`: every foundation model and inference profile (the default). With
+	 * it: the configured models and fallbacks, or the same wildcard for a model that can't be scoped.
+	 */
+	private bedrockResources(props: AgentCoreRuntimeProps): string[] {
+		const stack = cdk.Stack.of(this);
+		if (!props.scopeModelAccess) {
+			cdk.Annotations.of(this).addInfoV2(
+				'@aws-cdk-blocks/bb-agent:ModelAccessNotScoped',
+				'The Agent grants the shared execution role Bedrock invoke access to every foundation model and inference ' +
+					'profile in every Region, not only the models in `model.deployed`; every handler and tool running as that ' +
+					'role has the same access. Set `scopeModelAccess: true` on the Agent to grant only its configured models and fallbacks.',
+			);
+			return [`arn:${stack.partition}:bedrock:*::foundation-model/*`, `arn:${stack.partition}:bedrock:*:*:inference-profile/*`];
+		}
+		const { resources, unscoped } = bedrockModelResources(props.models, stack);
+		if (unscoped.length > 0) {
+			cdk.Annotations.of(this).addInfoV2(
+				'@aws-cdk-blocks/bb-agent:ModelAccessScopeFallback',
+				`scopeModelAccess can't scope the Agent's Bedrock grant to model ${unscoped.map((m) => (cdk.Token.isUnresolved(m) ? '(a token)' : `'${m}'`)).join(', ')}: ` +
+					'it is a token, an application inference profile, or a provisioned, custom or imported model, whose foundation models ' +
+					"aren't known at synth. The shared role may invoke every Bedrock foundation model and inference profile. " +
+					'Use a model id or a system-defined inference profile id (for example `us.anthropic.…`) to scope it.',
+			);
+		}
+		return resources;
+	}
+
+	/** Add `resources` to the backend's shared Bedrock statement, creating it on first use. */
+	private addBedrockResources(root: object, resources: readonly string[]): void {
+		if (resources.length === 0) return;
+		const rootAny = root as unknown as Record<symbol, PolicyStatement | undefined>;
+		const statement = rootAny[BEDROCK_STATEMENT_KEY];
+		if (!statement) {
+			const created = new PolicyStatement({ actions: BEDROCK_ACTIONS, resources: [...resources] });
+			this.executionRole.addToPrincipalPolicy(created);
+			rootAny[BEDROCK_STATEMENT_KEY] = created;
+			return;
+		}
+		const have = new Set(statement.resources);
+		const missing = resources.filter((r) => !have.has(r));
+		if (missing.length > 0) statement.addResources(...missing);
 	}
 
 	/**

@@ -83,6 +83,7 @@ const channel = await agent.getChannel(conversationId, { userId }); // too late!
 | `maxLlmCalls` | `number \| false` | `20` | Max model invocations per turn before the turn is stopped; `false` disables. See [Limiting runaway cost](#limiting-runaway-cost). |
 | `maxToolIterations` | `number \| false` | `20` | Max tool calls per turn before the turn is stopped; `false` disables. See [Limiting runaway cost](#limiting-runaway-cost). |
 | `removalPolicy` | `'destroy' \| 'retain'` | stack `defaults` | CDK removal behavior of the session bucket. `'destroy'` also enables `autoDeleteObjects`. |
+| `scopeModelAccess` | `boolean` | `false` | Grant Bedrock access only on the models in `model.deployed` and their fallbacks, instead of every model in every Region. Code of your own that calls Bedrock through the shared role then loses access to other models. See [Permissions](#permissions). |
 | `logger` | `ChildLogger` | a `Logger` at `error` level | Logger for internal operations. Health-check details are logged at `info`. |
 
 ### AgentStreamResult
@@ -975,11 +976,21 @@ The AgentCore Runtime runs as the stack's shared CDK Blocks execution role (`Blo
 The Agent adds these statements to the shared role, once per backend:
 
 - **Trust:** `sts:AssumeRole` for the `bedrock-agentcore.amazonaws.com` service principal, scoped by `aws:SourceAccount` and `aws:SourceArn` to AgentCore runtimes in this account and region.
-- **Model access:** `bedrock:InvokeModel`, `bedrock:InvokeModelWithResponseStream`, `bedrock:GetFoundationModel`, `bedrock:ListFoundationModels` and `bedrock:GetInferenceProfile` on foundation models and inference profiles.
 - **Starting the loop:** `bedrock-agentcore:InvokeAgentRuntime` on this account's and region's `runtime/*`, so the handler can call the Runtime from `stream()` and `resume()`.
 
 It also adds these for each agent whose model needs them:
 
+- **Model access:** `bedrock:InvokeModel`, `bedrock:InvokeModelWithResponseStream`, `bedrock:GetFoundationModel`, `bedrock:ListFoundationModels` and `bedrock:GetInferenceProfile`, in one statement for all agents of a backend. By default they are granted on every foundation model and inference profile in every Region, so the loop, and every handler and tool running as the shared role, can invoke any model the account has access to; synth reports this as an info (`@aws-cdk-blocks/bb-agent:ModelAccessNotScoped`).
+
+  Set `scopeModelAccess: true` to grant them only on the Bedrock models in `model.deployed` (every fallback candidate; `BedrockModels.BALANCED` when it is not set). For a system-defined inference profile (`global.…`, `us.…`, `eu.…`, …) that is the profile in the stack's account and Region and the foundation model it routes to in every Region it can route to (`arn:aws:bedrock:*::foundation-model/<model>`, plus the Region-less `arn:aws:bedrock:::foundation-model/<model>` a [global profile](https://docs.aws.amazon.com/bedrock/latest/userguide/global-cross-region-inference.html) is authorized against). For a foundation model id it is that model. A `modelId` that can't be scoped at synth (a token, an application inference profile, or a provisioned, custom or imported model ARN) keeps the grant on every model, with an info (`@aws-cdk-blocks/bb-agent:ModelAccessScopeFallback`), and so does an agent of the same backend that doesn't opt in. Trade-off: the grant is on the shared role, so your own handler or tool code that calls Bedrock directly can then only invoke the agents' configured models; grant it others yourself.
+
+  ```ts
+  new Agent(scope, 'support', {
+    systemPrompt: 'You are a support agent.',
+    model: { deployed: [BedrockModels.FAST, BedrockModels.BALANCED] },
+    scopeModelAccess: true,
+  });
+  ```
 - **Guardrail:** `bedrock:ApplyGuardrail` on the guardrail set in `ModelConfig.guardrail`.
 - **Bedrock Mantle:** `bedrock-mantle:CreateInference`, `bedrock-mantle:ListModels`, `bedrock-mantle:GetModel` and `bedrock-mantle:CallWithBearerToken`, for a [Mantle endpoint without an `apiKey`](./MODELS.md#bedrock-via-mantle).
 
