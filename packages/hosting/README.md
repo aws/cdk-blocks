@@ -676,16 +676,21 @@ file is capped by that response's limit:
 
 | Door | Limit on the base64-encoded response | Largest file, about |
 |---|---|---|
-| ALB (Lambda target) | 1 MB | 750 KB (a compressible file: 750 KB gzipped) |
+| ALB (Lambda target) | 1 MB | 780 KB (a compressible file: 780 KB gzipped) |
 | API Gateway (Lambda proxy integration) | 6 MB (Lambda's response limit, below API Gateway's 10 MB payload limit) | 4.5 MB |
 
 The limit applies to the bytes a response carries. A byte range is shortened
 to what fits (about 704 KiB on ALB, 4.4 MiB on API Gateway), so media and
-ranged downloads of a larger file work; a request for the whole file still
-fails. Synth lists every build asset over the limit
-(`@aws-cdk-blocks/hosting:AssetExceedsProxyLimit`). Serve large files from the
-CloudFront door or the stacked door (static files come straight from S3), or
-from a file bucket. The same limits bind everything else these doors carry:
+ranged downloads of a larger file work. A `GET` or `HEAD` for more than fits
+gets a `500` that says the file is too large, and the asset proxy logs the
+request path. So behind the ALB and the HTTP API, a `HEAD` can't report the size of
+such a file; a request for `Range: bytes=0-0` does, in `Content-Range`. Behind
+the REST API, a `HEAD` that doesn't accept gzip still reports it. A compressible
+file that fits only gzipped gets the same `500` when the client doesn't accept
+gzip. Synth lists every build asset over the limit, and those that fit only
+gzipped (`@aws-cdk-blocks/hosting:AssetExceedsProxyLimit`). Serve large files
+from the CloudFront door or the stacked door (static files come straight from
+S3), or from a file bucket. The same limits bind everything else these doors carry:
 
 - ALB: a Lambda target's request body and response are each capped at 1 MB,
   for server-rendered pages and API calls alike. The API forwarder returns text

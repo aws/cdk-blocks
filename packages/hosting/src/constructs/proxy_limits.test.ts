@@ -92,11 +92,22 @@ describe('a build asset too large for the Lambda asset proxy is reported at synt
     assert.match(found[0], /1 MB/);
   });
 
-  it('measures a compressible file gzipped (as the proxy serves it), a binary one as is', () => {
+  it('lists a compressible file that fits only gzipped apart from the files that never fit', () => {
     const found = warnings(spa(), { kind: 'alb' });
     assert.equal(found.length, 1);
-    assert.doesNotMatch(found[0], /bundle\.js/);
-    assert.match(found[0], /\/assets\/hero\.png/);
+    const [never, gzipOnly] = found[0].split('fit only gzipped');
+    assert.match(never, /\/assets\/hero\.png/);
+    assert.doesNotMatch(never, /bundle\.js/);
+    assert.match(gzipOnly, /\/assets\/bundle\.js/);
+    assert.doesNotMatch(gzipOnly, /hero\.png|vendor\.js/);
+  });
+
+  it('warns when the only file over the limit fits gzipped', () => {
+    for (const file of ['assets/vendor.js', 'assets/hero.png', 'downloads/manual.pdf']) fs.rmSync(path.join(tmpDir, file));
+    const found = warnings(spa(), { kind: 'alb' });
+    assert.equal(found.length, 1);
+    assert.match(found[0], /1 build asset\(s\) fit only gzipped.*\/assets\/bundle\.js/);
+    assert.doesNotMatch(found[0], /too large to be sent whole/);
   });
 
   it('API Gateway: uses its own (Lambda 6 MB) limit', () => {

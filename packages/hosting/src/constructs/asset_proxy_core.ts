@@ -36,7 +36,10 @@
  *      the whole file (`200`), as RFC 9110 allows. An `If-Range` that names
  *      another version (a different strong ETag, a weak one, or another date)
  *      gets the whole file instead of a `206` or a `416`. Every file response
- *      carries `Accept-Ranges: bytes`;
+ *      carries `Accept-Ranges: bytes`. A file the door can't carry whole, gzipped
+ *      or not, is a logged, plain `500` for GET and HEAD alike (the REST API's
+ *      metadata-only HEAD still reports the stored size), so the client doesn't
+ *      get the gateway's bare 502; its byte ranges still work;
  *   6. a missing file under a route with a server fallback, like any method but
  *      GET and HEAD there → the server function, with the door's own event;
  *      any other missing file → 404, with the app's not-found page when it has one;
@@ -65,6 +68,7 @@ import { Duration } from 'aws-cdk-lib';
 import { Function as LambdaFunction, type IFunction } from 'aws-cdk-lib/aws-lambda';
 import type { IBucket } from 'aws-cdk-lib/aws-s3';
 import type { RouteEntry } from '../plan/types.js';
+import { maxBodyBytes } from './proxy_limits.js';
 import { type ProxyRules, proxyRulesJs } from './proxy_rules.js';
 
 /** `value` without its trailing slashes (a linear scan; a `/\/+$/` regex backtracks on a long slash run). */
@@ -191,10 +195,13 @@ export const imagePathPrefixes = (prefixes: readonly string[] = []): string[] =>
  * which builds that query string from an event's parameters (one value or a
  * list of values per key).
  *
- * @param opts the prefix to strip, the SPA fallback, the app's rules and error pages, and `maxRangeBytes`, which must be a positive integer.
+ * `toDoor(res, uri, shape)` puts a response in the door's own shape, or answers
+ * the too-large 500 when that JSON reaches the door's limit.
+ *
+ * @param opts the prefix to strip, the SPA fallback, the app's rules and error pages, `maxRangeBytes`, which must be a positive integer, and `responseLimit`, the size in bytes at which the door fails a response JSON.
  * @returns the source, to inline ahead of an envelope handler.
  */
-export const assetProxyCoreJs = (opts: AssetProxyOptions & { maxRangeBytes: number }): string => {
+export const assetProxyCoreJs = (opts: AssetProxyOptions & { maxRangeBytes: number; responseLimit: number }): string => {
   const pageKey = (page: string | undefined): string => JSON.stringify((page ?? '').replace(/^\/+/, ''));
   if (!Number.isSafeInteger(opts.maxRangeBytes) || opts.maxRangeBytes < 1) {
     throw new Error(`maxRangeBytes must be a positive integer, got ${opts.maxRangeBytes}`);
@@ -212,6 +219,8 @@ const IMAGE_REMOTE_HOSTS = ${JSON.stringify(opts.imageFallback?.hosts ?? [])};
 const IMAGE_PATH_PREFIXES = ${JSON.stringify(imagePathPrefixes(opts.imageFallback?.pathPrefixes))};
 const SERVER_ERROR_PAGE = ${pageKey(opts.errorPages?.serverError)};
 const MAX_RANGE_BYTES = ${opts.maxRangeBytes};
+const RESPONSE_LIMIT = ${opts.responseLimit};
+const MAX_BODY_BYTES = ${maxBodyBytes(opts.responseLimit)};
 // [pattern, 1 when the server answers what has no file], first match wins.
 const STATIC_ROUTES = ${JSON.stringify(
     opts.staticRoutes?.some((r) => r.fallback)
@@ -287,16 +296,25 @@ function objectMetadata(key, res) {
   };
 }
 
-async function fetchKey(key, conditions) {
+// With \`gzip\`, a compressible file is read whatever its size: only its gzipped
+// size says whether it fits. Any other body too large for the door is dropped
+// unread (the function's memory may not hold it) and \`tooLarge\` is set.
+async function fetchKey(key, conditions, gzip) {
   const input = { Bucket: BUCKET, Key: key };
   if (conditions && conditions.ifNoneMatch) input.IfNoneMatch = conditions.ifNoneMatch;
   if (conditions && conditions.ifModifiedSince) input.IfModifiedSince = conditions.ifModifiedSince;
   if (conditions && conditions.range) input.Range = conditions.range;
   const res = await s3.send(new GetObjectCommand(input));
+  const meta = objectMetadata(key, res);
+  if (res.ContentLength > MAX_BODY_BYTES && !(gzip && !input.Range && COMPRESSIBLE.test(meta.contentType))) {
+    // An unread body holds its S3 connection, and the client has only 50.
+    res.Body.destroy();
+    return { tooLarge: true, ...meta };
+  }
   return {
     buf: await readStream(res.Body),
     contentRange: input.Range ? res.ContentRange : undefined,
-    ...objectMetadata(key, res),
+    ...meta,
   };
 }
 
@@ -394,13 +412,17 @@ async function errorResponse(statusCode) {
   const page = statusCode === 404 ? NOT_FOUND_PAGE : SERVER_ERROR_PAGE;
   if (page) {
     try {
-      if (!ERROR_PAGES[page]) ERROR_PAGES[page] = (await fetchKey(keyFor(page))).buf;
-      return {
-        statusCode,
-        headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache, no-store, must-revalidate' },
-        body: ERROR_PAGES[page].toString('base64'),
-        isBase64Encoded: true,
-      };
+      const body = ERROR_PAGES[page] || (await fetchKey(keyFor(page))).buf;
+      // None when the page is too large for the door: the plain answer.
+      if (body) {
+        ERROR_PAGES[page] = body;
+        return {
+          statusCode,
+          headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache, no-store, must-revalidate' },
+          body: body.toString('base64'),
+          isBase64Encoded: true,
+        };
+      }
     } catch (e) {
       // The page itself is unreadable: fall back to the plain answer.
     }
@@ -557,6 +579,28 @@ async function serveUri(requestUri, requestHeaders, qs, method, isRestHead) {
   return other ? serveFile(keyFor(other), requestUri, req, isRestHead) : null;
 }
 
+// The answer to a request for more of a file than the door can carry.
+function tooLargeResponse(uri, contentType) {
+  console.error('asset-proxy: ' + uri + ' is too large for this front door to send whole');
+  const res = plainResponse(500, 'This file is too large to send whole. Request it in byte ranges.');
+  res.headers['cache-control'] = 'no-store';
+  res.headers['accept-ranges'] = 'bytes';
+  // The same file can fit gzipped.
+  if (COMPRESSIBLE.test(contentType)) res.headers.vary = 'accept-encoding';
+  return res;
+}
+
+// \`shape(res)\`, the door's response, when its JSON fits. A body under
+// MAX_BODY_BYTES can still go over with its headers.
+function toDoor(res, uri, shape) {
+  const out = shape(res);
+  const envelope = Buffer.byteLength(JSON.stringify(Object.assign({}, out, { body: '' })));
+  if (envelope + out.body.length < RESPONSE_LIMIT) return out;
+  if (res.statusCode < 400) return shape(secure(tooLargeResponse(uri, res.headers['content-type'])));
+  // An error page: its plain text instead.
+  return shape(secure(plainResponse(res.statusCode, res.statusCode === 404 ? 'Not Found' : 'Internal Server Error')));
+}
+
 // The object as a response, or null when there is none.
 async function serveFile(key, requestUri, req, isRestHead) {
   const gzip = acceptsGzip(req['accept-encoding']);
@@ -584,7 +628,7 @@ async function serveFile(key, requestUri, req, isRestHead) {
       if (answer) return answer;
     } else {
       try {
-        found = await fetchKey(key, range ? Object.assign({ range }, conditions) : conditions);
+        found = await fetchKey(key, range ? Object.assign({ range }, conditions) : conditions, gzip);
       } catch (err) {
         // Past the end (or any range of an empty file): a 416, unless If-Range
         // names another version than the one stored, which gets the whole file.
@@ -595,7 +639,7 @@ async function serveFile(key, requestUri, req, isRestHead) {
     }
     // A range of another version than the client holds: the whole file instead.
     if (!found || (found.contentRange && ifRange && !ifRangeMatches(ifRange, found))) {
-      found = await fetchKey(key, conditions);
+      found = await fetchKey(key, conditions, gzip);
     }
   } catch (err) {
     if (isNotModified(err)) {
@@ -614,6 +658,7 @@ async function serveFile(key, requestUri, req, isRestHead) {
     // file here (/missing.js, /.env) is really missing.
     return isMiss(err) ? null : errorResponse(500);
   }
+  if (found.tooLarge) return tooLargeResponse(requestUri, found.contentType);
   const headers = {
     'content-type': found.contentType,
     'cache-control': cacheControlFor(found.cacheControl, found.contentType.indexOf('text/html') === 0),
@@ -628,6 +673,7 @@ async function serveFile(key, requestUri, req, isRestHead) {
   if (compressible) headers.vary = 'accept-encoding';
   if (compressible && gzip && !partial && body.length >= MIN_COMPRESS_BYTES) {
     body = found.etag || found.lastModified ? gzipOnce(key, found.etag || found.lastModified, body) : zlib.gzipSync(body);
+    if (body.length > MAX_BODY_BYTES) return tooLargeResponse(requestUri, found.contentType);
     headers['content-encoding'] = 'gzip';
     if (found.etag) headers.etag = 'W/' + found.etag.replace(/^W\\//, '');
   } else if (found.etag) {

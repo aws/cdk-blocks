@@ -10,7 +10,9 @@
  * The generated source is executed against an in-memory S3 stub.
  */
 import assert from 'node:assert/strict';
+import { Readable } from 'node:stream';
 import { describe, it } from 'node:test';
+import { setImmediate } from 'node:timers/promises';
 import * as zlib from 'node:zlib';
 import { generateAlbAssetProxyCode } from './alb_asset_proxy.js';
 import { generateApiGwAssetProxyCode } from './apigw_asset_proxy.js';
@@ -45,6 +47,7 @@ const loadHandler = (
   reads: GetInput[] = [],
   zlibImpl: Pick<typeof zlib, 'gzipSync'> = zlib,
   heads: GetInput[] = [],
+  dropped: string[] = [],
 ): ProxyHandler => {
   class GetObjectCommand {
     constructor(readonly input: GetInput) {}
@@ -101,8 +104,14 @@ const loadHandler = (
         body = whole.subarray(first, last + 1);
         contentRange = `bytes ${first}-${last}/${size}`;
       }
+      const stream = Readable.from([body]);
+      const { Key } = cmd.input;
+      stream.on('close', () => {
+        if (!stream.readableEnded) dropped.push(Key);
+      });
       return {
-        Body: [body],
+        Body: stream,
+        ContentLength: body.length,
         ContentRange: contentRange,
         ContentType: obj.contentType,
         CacheControl: obj.cacheControl,
@@ -269,6 +278,113 @@ for (const [label, generate, event] of variants) {
     });
   }
 }
+
+for (const [label, generate, event] of variants) {
+  describe(`${label} asset proxy — a file the door can't carry whole`, () => {
+    const limit = label === 'ALB' ? 1024 * 1024 : 6 * 1024 * 1024;
+    const cap = Number(/const MAX_BODY_BYTES = (\d+);/.exec(generate({ spaFallback: false }))?.[1]);
+    const big: Record<string, StoredObject> = {
+      [`${PREFIX}/big.bin`]: { body: 'x'.repeat(cap + 1), contentType: 'application/octet-stream', etag: '"big"' },
+      [`${PREFIX}/app.js`]: { body: 'x'.repeat(cap + 1), contentType: 'text/javascript', etag: '"app"' },
+    };
+
+    it('answers GET and HEAD with the same logged 500, without reading the file', async (t) => {
+      const log = t.mock.method(console, 'error', () => {});
+      const dropped: string[] = [];
+      const proxy = loadHandler(generate({ spaFallback: false }), big, [], zlib, [], dropped);
+      const get = await proxy(event('/big.bin'));
+      const head = await proxy(asHead(event('/big.bin')));
+      await setImmediate();
+      assert.equal(get.statusCode, 500);
+      assert.match(decode(get), /too large/);
+      assert.equal(get.headers['cache-control'], 'no-store');
+      assert.equal(get.headers['accept-ranges'], 'bytes');
+      assert.equal(get.headers['x-content-type-options'], 'nosniff');
+      assert.deepEqual(head, get);
+      assert.deepEqual(dropped, [`${PREFIX}/big.bin`, `${PREFIX}/big.bin`]);
+      assert.equal(log.mock.callCount(), 2);
+      assert.match(String(log.mock.calls[0].arguments[0]), /\/big\.bin/);
+    });
+
+    it('counts the headers around the file: the last size that fits is served, one more byte is the 500', async (t) => {
+      const log = t.mock.method(console, 'error', () => {});
+      const multi = (path: string) => ({ path, httpMethod: 'GET', headers: undefined, multiValueHeaders: { accept: ['*/*'] } });
+      for (const request of label === 'ALB' ? [event('/edge.bin'), multi('/edge.bin')] : [event('/edge.bin')]) {
+        const send = (size: number) =>
+          loadHandler(generate({ spaFallback: false }), {
+            [`${PREFIX}/edge.bin`]: { body: 'x'.repeat(size), contentType: 'application/octet-stream' },
+          })(request);
+        const jsonBytes = (res: ProxyResponse) => Buffer.byteLength(JSON.stringify(res));
+        const overhead = jsonBytes(await send(3)) - 4;
+        const last = Math.floor((limit - 1 - overhead) / 4) * 3;
+        const fits = await send(last);
+        assert.equal(fits.statusCode, 200);
+        assert.equal(decode(fits).length, last);
+        assert.ok(jsonBytes(fits) < limit && jsonBytes(fits) + 4 >= limit);
+        for (const size of [last + 1, cap]) {
+          const over = await send(size);
+          assert.equal(over.statusCode, 500, `${size} bytes`);
+          assert.match(decode(over), /too large/);
+        }
+        // A deployed ALB carried a file of 786,000 bytes.
+        if (label === 'ALB') assert.ok(last >= 786_000);
+      }
+      assert.equal(log.mock.callCount(), label === 'ALB' ? 4 : 2);
+    });
+
+    it('serves the byte ranges of a file over the cap, and a 304 for a matching validator', async () => {
+      const proxy = loadHandler(generate({ spaFallback: false }), big);
+      const range = await proxy(event('/big.bin', { range: 'bytes=0-' }));
+      assert.equal(range.statusCode, 206);
+      assert.ok(range.headers['content-range'].endsWith(`/${cap + 1}`));
+      assert.ok(Buffer.byteLength(JSON.stringify(range)) <= limit);
+      assert.equal((await proxy(event('/big.bin', { 'if-none-match': '"big"' }))).statusCode, 304);
+    });
+
+    it('serves a compressible file that fits gzipped, and refuses it without gzip', async (t) => {
+      t.mock.method(console, 'error', () => {});
+      const proxy = loadHandler(generate({ spaFallback: false }), big);
+      const gzipped = await proxy(event('/app.js', { 'accept-encoding': 'gzip' }));
+      assert.equal(gzipped.statusCode, 200);
+      assert.equal(zlib.gunzipSync(Buffer.from(gzipped.body, 'base64')).length, cap + 1);
+      const plain = await proxy(event('/app.js'));
+      assert.equal(plain.statusCode, 500);
+      assert.equal(plain.headers.vary, 'accept-encoding');
+      assert.equal(plain.headers['content-encoding'], undefined);
+    });
+
+    it('refuses a compressible file that is over the cap gzipped too', async (t) => {
+      t.mock.method(console, 'error', () => {});
+      const proxy = loadHandler(generate({ spaFallback: false }), big, [], { gzipSync: () => Buffer.alloc(cap + 1) });
+      const res = await proxy(event('/app.js', { 'accept-encoding': 'gzip' }));
+      assert.equal(res.statusCode, 500);
+      assert.equal(res.headers['content-encoding'], undefined);
+      assert.match(decode(res), /too large/);
+    });
+
+    it('answers a miss with the plain 404 when the 404 page is over the cap', async () => {
+      for (const size of [cap, cap + 1]) {
+        const objects = { [`${PREFIX}/404.html`]: { body: 'x'.repeat(size), contentType: 'text/html' } };
+        const proxy = loadHandler(generate({ spaFallback: false, errorPages: { notFound: '404.html' } }), objects);
+        const res = await proxy(event('/missing.js'));
+        assert.equal(res.statusCode, 404);
+        assert.equal(decode(res), 'Not Found');
+      }
+    });
+  });
+}
+
+it('REST metadata-only HEAD still reports the size of a file too large to send whole', async (t) => {
+  t.mock.method(console, 'error', () => {});
+  const size = 5 * 1024 * 1024;
+  const objects = { [`${PREFIX}/big.bin`]: { body: 'x'.repeat(size), contentType: 'application/octet-stream' } };
+  const proxy = loadHandler(generateApiGwAssetProxyCode({ spaFallback: false, bodylessHead: true }), objects);
+  const event = (headers: Record<string, string>) => ({ path: '/big.bin', httpMethod: 'HEAD', headers });
+  const identity = await proxy(event({}));
+  assert.equal(identity.statusCode, 200);
+  assert.equal(identity.headers['content-length'], String(size));
+  assert.equal((await proxy(event({ 'Accept-Encoding': 'gzip' }))).statusCode, 500);
+});
 
 for (const [label, generate, event] of variants) {
   describe(`${label} asset proxy — parity with the CloudFront static path`, () => {

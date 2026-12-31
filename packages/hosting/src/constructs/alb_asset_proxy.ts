@@ -55,15 +55,17 @@ import { ALB_LAMBDA_RESPONSE_LIMIT, maxRangeBytes } from './proxy_limits.js';
 export const generateAlbAssetProxyCode = (opts: AssetProxyOptions): string => `${assetProxyCoreJs({
   ...opts,
   maxRangeBytes: opts.maxRangeBytes ?? maxRangeBytes(ALB_LAMBDA_RESPONSE_LIMIT),
+  responseLimit: ALB_LAMBDA_RESPONSE_LIMIT,
 })}
 const STATUS_TEXT = { 200: 'OK', 206: 'Partial Content', 301: 'Moved Permanently', 302: 'Found', 304: 'Not Modified', 307: 'Temporary Redirect', 308: 'Permanent Redirect', 400: 'Bad Request', 404: 'Not Found', 416: 'Range Not Satisfiable', 500: 'Internal Server Error' };
 
 exports.handler = async (event) => {
   // The ALB delivers query keys and values still percent-encoded.
   const qs = blocksQuery(event.multiValueQueryStringParameters || event.queryStringParameters, String);
-  const res = await blocksServe(event.path || '/', event.multiValueHeaders || event.headers, qs, event.httpMethod);
+  const uri = event.path || '/';
+  const res = await blocksServe(uri, event.multiValueHeaders || event.headers, qs, event.httpMethod);
   if (!res) return relayToServer(event);
-  return {
+  return toDoor(res, uri, (res) => ({
     statusCode: res.statusCode,
     statusDescription: res.statusCode + ' ' + (STATUS_TEXT[res.statusCode] || ''),
     isBase64Encoded: res.isBase64Encoded,
@@ -71,6 +73,6 @@ exports.handler = async (event) => {
       ? { multiValueHeaders: Object.fromEntries(Object.entries(res.headers).map(([name, value]) => [name, [value]])) }
       : { headers: res.headers }),
     body: res.body,
-  };
+  }));
 };
 `;

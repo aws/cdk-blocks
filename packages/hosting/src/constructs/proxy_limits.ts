@@ -14,10 +14,11 @@
  * - API Gateway (Lambda proxy integration): Lambda's synchronous response
  *   limit, 6 MB — below API Gateway's own 10 MB payload limit, so it binds.
  *
- * A larger file fails at the door (the ALB answers 502). Synth lists every
- * build asset over the limit so it can be moved (to the CloudFront or stacked
- * door, which serve static files straight from S3, or to a file-storage
- * bucket).
+ * The asset proxy answers a request for more than that with a 500 that says so
+ * (byte ranges of the file still work). Synth lists every build asset over the
+ * limit so it can be moved (to the CloudFront or stacked door, which serve
+ * static files straight from S3, or to a file-storage bucket), and every one
+ * that fits only gzipped.
  *
  * @internal Framework-only.
  */
@@ -27,8 +28,8 @@ import { gzipSync } from 'node:zlib';
 import { Annotations } from 'aws-cdk-lib';
 import type { IConstruct } from 'constructs';
 
-/** An ALB Lambda target's response JSON limit (1 MB). */
-export const ALB_LAMBDA_RESPONSE_LIMIT = 1_000_000;
+/** An ALB Lambda target's response JSON limit: AWS documents 1 MB, and a deployed ALB fails the response at 1 MiB. */
+export const ALB_LAMBDA_RESPONSE_LIMIT = 1024 * 1024;
 /** Lambda's synchronous response payload limit (6 MB), which binds under API Gateway's 10 MB. */
 export const LAMBDA_SYNC_RESPONSE_LIMIT = 6 * 1024 * 1024;
 /** Room for the response envelope and headers around the body. */
@@ -52,6 +53,16 @@ export const maxRangeBytes = (limitBytes: number): number => {
   const fits = Math.floor((limitBytes - ENVELOPE_BYTES) / 4) * 3;
   return Math.max(64 * 1024, Math.floor(fits / (64 * 1024)) * 64 * 1024);
 };
+
+/**
+ * The most bytes a response body of the asset proxy can have before its base64
+ * alone is over a response limit. A larger file is refused unread; the proxy
+ * checks the rest again with the headers around it.
+ *
+ * @param limitBytes the door's response limit ({@link ALB_LAMBDA_RESPONSE_LIMIT} or {@link LAMBDA_SYNC_RESPONSE_LIMIT}).
+ * @returns the body cap in bytes.
+ */
+export const maxBodyBytes = (limitBytes: number): number => Math.floor(limitBytes / 4) * 3;
 
 /** The file extensions the asset proxy gzips for a browser (its compressible content types). */
 const COMPRESSIBLE_EXTENSIONS = new Set(['html', 'htm', 'js', 'mjs', 'cjs', 'css', 'json', 'map', 'svg', 'txt', 'xml', 'webmanifest']);
@@ -110,8 +121,9 @@ export type ProxyAssetCheck = {
 
 /**
  * Warn at synth (`@aws-cdk-blocks/hosting:AssetExceedsProxyLimit`) listing every
- * build asset whose base64-encoded response would exceed the door's limit
- * (gzipped first for a compressible type, as the proxy serves it).
+ * build asset whose base64-encoded response would exceed the door's limit: those
+ * that never fit, and those that fit only gzipped (a compressible type), which a
+ * client that doesn't accept gzip can't get whole.
  *
  * @param scope the construct to annotate.
  * @param check the door, its limit, and the build output.
@@ -120,17 +132,25 @@ export const warnOversizedProxyAssets = (scope: IConstruct, check: ProxyAssetChe
   const skip = (check.servedElsewhere ?? []).map(behaviorMatcher);
   const prefix = check.urlPrefix ?? '';
   const fits = (bytes: number): boolean => base64Size(bytes) + ENVELOPE_BYTES <= check.limitBytes;
-  const over = listFiles(check.staticDir)
-    .map(([rel, bytes, full]) => [`${prefix}${rel}`, bytes, full] as const)
-    .filter(([url]) => !skip.some((m) => m.test(url)))
-    .filter(([, bytes, full]) => !fits(bytes) && !fits(servedSize(full, bytes)))
-    .sort((a, b) => b[1] - a[1]);
-  if (over.length === 0) return;
-  Annotations.of(scope).addWarningV2(
-    '@aws-cdk-blocks/hosting:AssetExceedsProxyLimit',
-    `${over.length} build asset(s) are too large for the ${check.door} front door's asset proxy: a file is returned ` +
-      `base64-encoded (gzipped first when compressible) in the Lambda response, which is limited to ${check.limitLabel}, so these will fail to load: ` +
-      `${over.map(([url, bytes]) => `${url} (${formatBytes(bytes)})`).join(', ')}. ` +
-      'Serve them from the CloudFront door or the stacked door (static files come straight from S3), or from a file bucket.',
-  );
+  const tooLarge: string[] = [];
+  const gzipOnly: string[] = [];
+  const files = listFiles(check.staticDir).sort((a, b) => b[1] - a[1]);
+  for (const [rel, bytes, full] of files) {
+    const url = `${prefix}${rel}`;
+    if (fits(bytes) || skip.some((m) => m.test(url))) continue;
+    (fits(servedSize(full, bytes)) ? gzipOnly : tooLarge).push(`${url} (${formatBytes(bytes)})`);
+  }
+  if (tooLarge.length === 0 && gzipOnly.length === 0) return;
+  const parts = [
+    `The ${check.door} front door's asset proxy returns a file base64-encoded (gzipped first when it is compressible and ` +
+      `the client accepts gzip) in the Lambda response, which is limited to ${check.limitLabel}. A request for more gets a 500; byte ranges still work.`,
+  ];
+  if (tooLarge.length > 0) parts.push(`${tooLarge.length} build asset(s) are too large to be sent whole: ${tooLarge.join(', ')}.`);
+  if (gzipOnly.length > 0) {
+    parts.push(
+      `${gzipOnly.length} build asset(s) fit only gzipped, so they load in browsers but not in a client that doesn't accept gzip: ${gzipOnly.join(', ')}.`,
+    );
+  }
+  parts.push('Serve them from the CloudFront door or the stacked door (static files come straight from S3), or from a file bucket.');
+  Annotations.of(scope).addWarningV2('@aws-cdk-blocks/hosting:AssetExceedsProxyLimit', parts.join(' '));
 };

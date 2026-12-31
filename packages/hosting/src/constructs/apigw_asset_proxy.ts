@@ -42,6 +42,7 @@ import { LAMBDA_SYNC_RESPONSE_LIMIT, maxRangeBytes } from './proxy_limits.js';
 export const generateApiGwAssetProxyCode = (opts: AssetProxyOptions & { bodylessHead?: boolean }): string => `${assetProxyCoreJs({
   ...opts,
   maxRangeBytes: opts.maxRangeBytes ?? maxRangeBytes(LAMBDA_SYNC_RESPONSE_LIMIT),
+  responseLimit: LAMBDA_SYNC_RESPONSE_LIMIT,
 })}
 exports.handler = async (event) => {
   // Payload 2.0 (HTTP API / Function URL): rawPath. Payload 1.0 (REST API): path.
@@ -54,7 +55,8 @@ exports.handler = async (event) => {
   if (image && image.redirect) {
     return secure({ statusCode: 302, headers: { location: image.redirect, 'cache-control': 'no-cache' }, body: '', isBase64Encoded: false });
   }
-  if (image && image.status) return secure(await errorResponse(image.status));
+  const send = (res) => toDoor(res, uri, (r) => r);
+  if (image && image.status) return send(secure(await errorResponse(image.status)));
   const method = event.httpMethod || (event.requestContext && event.requestContext.http && event.requestContext.http.method);
   // Payload 2.0 has the query as sent; payload 1.0 has it percent-decoded.
   // An image endpoint's query names the source; it is not the source's own query.
@@ -62,7 +64,7 @@ exports.handler = async (event) => {
     ? '?' + event.rawQueryString
     : blocksQuery(event.multiValueQueryStringParameters, encodeURIComponent);
   const res = await blocksServe(image ? image.uri : uri, event.headers, qs, method, isRestHead);
-  if (res) return res;
-  return image ? secure(await errorResponse(404)) : relayToServer(event);
+  if (res) return send(res);
+  return image ? send(secure(await errorResponse(404))) : relayToServer(event);
 };
 `;
