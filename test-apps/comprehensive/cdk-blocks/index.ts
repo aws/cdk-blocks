@@ -329,8 +329,8 @@ const authCMfa = new Auth(scope, 'authCMfa', {
   },
   mfa: { mode: 'optional', types: ['TOTP'], totpIssuer: 'AWS CDK Blocks e2e' },
   totpVerification: 'rfc6238',
-  // `admin.deleteUserSoftwareToken` for the TOTP enrolment e2e (the secret-gated
-  // `testSupport.authCMfaAdminDeleteSoftwareToken` is its only caller), so a normal
+  // For the TOTP enrolment e2e: the secret-gated `testSupport.provisionUser` and
+  // `testSupport.authCMfaAdminDeleteSoftwareToken` are its only callers, so a normal
   // build grants no Admin* action on this pool.
   admin: { actions: e2eBuild ? ['lifecycle'] : [] },
   codeDelivery: async (username, code, purpose) => {
@@ -3682,8 +3682,8 @@ export const testSupport = testSupportSecret
         },
 
         /**
-         * Create a confirmed user with a permanent password on `auth`, or on the
-         * cookie instance named by `options.instance`. Cognito emails the sign-up
+         * Create a confirmed user with a permanent password on `auth`, on
+         * `authCMfa`, or on the cookie instance named by `options.instance`. Cognito emails the sign-up
          * code to the address, which the test cannot read, so it creates the user
          * through `admin` instead. For suites that need a signed-in user but do
          * not test sign-up itself. Never expose this in a real app: it lets the
@@ -3693,13 +3693,16 @@ export const testSupport = testSupportSecret
           secret: string,
           username: string,
           password: string,
-          options: { instance?: 'auth' | CookieAuthId } = {},
+          options: { instance?: 'auth' | 'authCMfa' | CookieAuthId } = {},
         ) {
           await requireSecret(secret);
           const target = options.instance ?? 'auth';
           if (target === 'auth') {
             await auth.admin.createUser(username, { temporaryPassword: password, suppressInvite: true });
             await auth.admin.setUserPassword(username, password, { permanent: true });
+          } else if (target === 'authCMfa') {
+            await authCMfa.admin.createUser(username, { temporaryPassword: password, suppressInvite: true });
+            await authCMfa.admin.setUserPassword(username, password, { permanent: true });
           } else {
             const instance = cookieAuthFor(target);
             await instance.admin.createUser(username, { temporaryPassword: password, suppressInvite: true });

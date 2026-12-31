@@ -7,7 +7,7 @@ import { AuthErrors, isAuthError } from '@aws-cdk-blocks/bb-auth';
 import { totpCodeFor } from 'aws-cdk-blocks/utils';
 import type { api as apiType, authApi as authApiType, authCMfaApi as authCMfaApiType } from 'cdk-blocks';
 import { codePoller } from './poll-for-code.js';
-import { getTestSupport } from './test-support.js';
+import { getTestSupport, provisionConfirmedUser } from './test-support.js';
 
 /** The generated clients the TOTP enrolment suite drives, as a frontend imports them. */
 export interface AuthTotpApis {
@@ -97,15 +97,34 @@ export function authTotpEnrolmentTests(getApis: () => AuthTotpApis) {
       await authCMfaApi.setAuthState({ action: 'signOut' });
     });
 
+    test('signed out: setUpTotp answers the not-authenticated error state', async () => {
+      const { authCMfaApi } = getApis();
+      await authCMfaApi.setAuthState({ action: 'signOut' });
+      const state = await authCMfaApi.setAuthState({ action: 'setUpTotp' });
+      assert.strictEqual(state.state, 'signedOut');
+      assert.strictEqual(state.errorName, AuthErrors.NotAuthenticated);
+    });
+
+    test('MFA off: the enrolment actions are compile errors and refused at runtime', async () => {
+      const { authApi } = getApis();
+      // @ts-expect-error — MFA is off on this block
+      const state = await authApi.setAuthState({ action: 'setUpTotp' });
+      assert.strictEqual(state.errorName, AuthErrors.MfaNotEnabled, JSON.stringify(state));
+      // @ts-expect-error — MFA is off on this block
+      const prefs = await authApi.setAuthState({ action: 'updateMfaPreference', totp: 'ENABLED' });
+      assert.strictEqual(prefs.errorName, AuthErrors.MfaNotEnabled, JSON.stringify(prefs));
+    });
+  });
+
+  // Also runs on a deployed stack: only there does the call go through the AWS SDK that the Lambda runtime ships.
+  describe('Auth admin.deleteUserSoftwareToken (authCMfa)', () => {
     test('admin.deleteUserSoftwareToken: a user who lost their authenticator signs in unchallenged and enrols a new one', async () => {
       const { api, authCMfaApi } = getApis();
       const { testSupport, secret } = await getTestSupport();
       const username = `totp-lost-${Date.now().toString(36)}`;
       const password = 'Password1!';
 
-      await authCMfaApi.setAuthState({ action: 'signUp', username, password, email: `${username}@example.com` });
-      const delivered = await codePoller('authCMfaGetLastCode', (u) => api.authCMfaGetLastCode(u))(username);
-      await authCMfaApi.setAuthState({ action: 'confirmSignUp', username, code: delivered.code });
+      await provisionConfirmedUser(api, username, password, 'authCMfa');
       await authCMfaApi.setAuthState({ action: 'signIn', username, password });
       const setup = await authCMfaApi.setAuthState({ action: 'setUpTotp' });
       const sharedSecret =
@@ -140,24 +159,6 @@ export function authTotpEnrolmentTests(getApis: () => AuthTotpApis) {
         testSupport.authCMfaAdminDeleteSoftwareToken(secret, `totp-nobody-${Date.now().toString(36)}`),
         (err: unknown) => isAuthError(err, AuthErrors.UserNotFound),
       );
-    });
-
-    test('signed out: setUpTotp answers the not-authenticated error state', async () => {
-      const { authCMfaApi } = getApis();
-      await authCMfaApi.setAuthState({ action: 'signOut' });
-      const state = await authCMfaApi.setAuthState({ action: 'setUpTotp' });
-      assert.strictEqual(state.state, 'signedOut');
-      assert.strictEqual(state.errorName, AuthErrors.NotAuthenticated);
-    });
-
-    test('MFA off: the enrolment actions are compile errors and refused at runtime', async () => {
-      const { authApi } = getApis();
-      // @ts-expect-error — MFA is off on this block
-      const state = await authApi.setAuthState({ action: 'setUpTotp' });
-      assert.strictEqual(state.errorName, AuthErrors.MfaNotEnabled, JSON.stringify(state));
-      // @ts-expect-error — MFA is off on this block
-      const prefs = await authApi.setAuthState({ action: 'updateMfaPreference', totp: 'ENABLED' });
-      assert.strictEqual(prefs.errorName, AuthErrors.MfaNotEnabled, JSON.stringify(prefs));
     });
   });
 }

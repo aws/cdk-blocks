@@ -26,7 +26,6 @@
 import {
 	AdminAddUserToGroupCommand,
 	AdminCreateUserCommand,
-	AdminDeleteSoftwareTokenCommand,
 	AdminDeleteUserCommand,
 	AdminDisableUserCommand,
 	AdminEnableUserCommand,
@@ -44,6 +43,7 @@ import {
 } from '@aws-sdk/client-cognito-identity-provider';
 import { toCognitoFilter } from '../admin-filter.js';
 import { AuthErrors } from '../errors.js';
+import { AdminDeleteSoftwareTokenCommand } from './admin-delete-software-token.js';
 import { checkAttributeValues } from './attribute-write-rules.js';
 import type { NativeAdminEngine, NativeAdminUser } from './types.js';
 
