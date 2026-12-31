@@ -617,6 +617,33 @@ const installAstroBridge = (
   return { mode: mode.adapter, outcome, cleanup };
 };
 
+/** Let pnpm resolve workspace globs and exclusions before using a parent lockfile. */
+const usesSharedPnpmLockfile = (projectDir: string): boolean => {
+  let dir = path.resolve(projectDir);
+  while (!fs.existsSync(path.join(dir, 'pnpm-workspace.yaml'))) {
+    const parent = path.dirname(dir);
+    if (parent === dir) return false;
+    dir = parent;
+  }
+  if (!fs.existsSync(path.join(dir, 'pnpm-lock.yaml'))) return false;
+
+  try {
+    const output = spawn.output('pnpm', ['--filter', '.', 'list', '--depth', '-1', '--json'], {
+      cwd: projectDir,
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 30_000,
+    });
+    const projects: { path: string }[] = JSON.parse(output);
+    const app = fs.realpathSync(projectDir);
+    return projects.some((project) => path.relative(app, project.path) === '');
+  } catch (error) {
+    throw new HostingError('AstroBridgeInstallError', {
+      message: 'Could not check whether the Astro app uses the shared pnpm lockfile.',
+      resolution: 'Run `pnpm --filter . list --depth -1 --json` in the app directory to diagnose, then retry.',
+    }, error as Error);
+  }
+};
+
 /**
  * Detect the package manager in use by checking for a lockfile.
  * pnpm and yarn (especially yarn-berry) write lockfiles in shapes
@@ -648,7 +675,8 @@ const detectPackageManagerInstallCommand = (
   // over a caret range that is already in package.json. A later install
   // without a lockfile could then pick a release that rejects the app's Astro.
   const saveExact = /@\d/.test(packageSpec) ? ['--save-exact'] : [];
-  if (has('pnpm-lock.yaml')) {
+  const otherLockfile = ['yarn.lock', 'bun.lockb', 'bun.lock', 'package-lock.json'].some(has);
+  if (has('pnpm-lock.yaml') || (!otherLockfile && usesSharedPnpmLockfile(projectDir))) {
     return {
       command: 'pnpm',
       args: ['add', '--silent', ...saveExact, packageSpec],
