@@ -18,7 +18,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as cdk from 'aws-cdk-lib';
-import { Match, Template } from 'aws-cdk-lib/assertions';
+import { Annotations, Match, Template } from 'aws-cdk-lib/assertions';
 import { BlocksStack, BlocksPresets, Scope } from '@aws-cdk-blocks/core/cdk';
 import type { DefaultComputeFactory } from '@aws-cdk-blocks/core/cdk/internal';
 import { LambdaCompute } from '@aws-cdk-blocks/bb-lambda-compute/cdk';
@@ -345,4 +345,67 @@ test('CDK: the conversation and message tables keep their key schemas (string ke
 			{ AttributeName: 'messageId', AttributeType: 'S' },
 		]),
 	});
+});
+
+// ── The AgentCore Runtime's application log group ────────────────────────────
+
+/** Synthesizes one stack with Agents `ids`, under `defaults`. */
+async function synthWithDefaults(defaults: Parameters<typeof BlocksStack.create>[2]['defaults'], ids = ['agent']): Promise<cdk.Stack> {
+	const app = new cdk.App();
+	const stack = await BlocksStack.create(app, 'teststack', {
+		backendHandlerPath: handlerPath,
+		backendCDKPath: backendPath,
+		defaults,
+		defaultComputeFactory: lambdaFactory,
+	});
+	for (const id of ids) new Agent(stack, id, { systemPrompt: 'You are a test agent.', agentcoreAssetPath: ASSET_DIR });
+	return stack;
+}
+
+/** The `Custom::LogRetention` resources that manage an AgentCore Runtime's log group, with the runtime they name. */
+function runtimeLogRetentions(template: Template): Array<{ runtime: string; retention: unknown; removal: unknown }> {
+	return Object.values(template.findResources('Custom::LogRetention')).flatMap((r) => {
+		const name = r.Properties.LogGroupName as { 'Fn::Join'?: [string, unknown[]] };
+		const parts = name['Fn::Join']?.[1] ?? [];
+		if (parts[0] !== '/aws/bedrock-agentcore/runtimes/' || parts[2] !== '-DEFAULT') return [];
+		const att = (parts[1] as { 'Fn::GetAtt'?: [string, string] })['Fn::GetAtt'];
+		assert.strictEqual(att?.[1], 'AgentRuntimeId', 'the group is named after the runtime id');
+		return [{ runtime: att[0], retention: r.Properties.RetentionInDays, removal: r.Properties.RemovalPolicy }];
+	});
+}
+
+test("CDK: each Agent's AgentCore Runtime log group gets the stack's log retention and is deleted with the stack", async () => {
+	// AgentCore creates /aws/bedrock-agentcore/runtimes/<runtime id>-DEFAULT itself, on the first
+	// invocation, outside the stack and with no expiry, so it outlived the stack.
+	const template = Template.fromStack(await synthWithDefaults(BlocksPresets.production, ['agent1', 'agent2']));
+	const runtimes = Object.keys(template.findResources('AWS::BedrockAgentCore::Runtime'));
+	const managed = runtimeLogRetentions(template);
+	assert.deepStrictEqual(managed.map((m) => m.runtime).sort(), runtimes.sort(), 'one per runtime');
+	for (const m of managed) {
+		assert.strictEqual(m.retention, BlocksPresets.production.logRetention, 'defaults.logRetention, like the handler');
+		assert.strictEqual(m.removal, 'destroy', 'deleted with the stack, like the handler');
+	}
+});
+
+test('CDK: the runtime log group follows the sandbox preset retention too', async () => {
+	const managed = runtimeLogRetentions(Template.fromStack(await synthWithDefaults(BlocksPresets.sandbox)));
+	assert.strictEqual(managed.length, 1);
+	assert.strictEqual(managed[0].retention, BlocksPresets.sandbox.logRetention);
+});
+
+test('CDK: the runtime log group is not an AWS::Logs::LogGroup, so a stack whose runtime already ran can update', async () => {
+	// The group already exists on a stack deployed before this (AgentCore made it on the first
+	// invocation): a LogGroup of the same name would fail the update with "already exists".
+	const template = Template.fromStack(await synthWithDefaults(BlocksPresets.production));
+	const agentCoreGroups = Object.values(template.findResources('AWS::Logs::LogGroup'))
+		.filter((g) => JSON.stringify(g.Properties?.LogGroupName ?? '').includes('bedrock-agentcore'));
+	assert.deepStrictEqual(agentCoreGroups, []);
+});
+
+test("CDK: under defaults.appIdentity the runtime log group is left to the platform, with an info", async () => {
+	const stack = await synthWithDefaults({ ...BlocksPresets.production, appIdentity: { id: 'teststack', reportOnly: true } });
+	assert.deepStrictEqual(runtimeLogRetentions(Template.fromStack(stack)), []);
+	const infos = Annotations.fromStack(stack).findInfo('*', Match.stringLikeRegexp('RuntimeLogGroupNotManaged'));
+	assert.strictEqual(infos.length, 1, `one info: ${JSON.stringify(infos)}`);
+	assert.strictEqual(Annotations.fromStack(stack).findWarning('*', Match.stringLikeRegexp('RuntimeLogGroupNotManaged')).length, 0);
 });

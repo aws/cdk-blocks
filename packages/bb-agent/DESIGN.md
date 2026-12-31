@@ -257,6 +257,16 @@ The CDK class provisions:
   - **Bedrock:** `InvokeModel` + `InvokeModelWithResponseStream` on all foundation models and inference profiles
 - **Handler grant:** the shared role is granted `bedrock-agentcore:InvokeAgentRuntime` (wildcard runtime
   ARN, to avoid a role↔runtime dependency cycle) so the RPC handler can start the loop.
+- **Runtime log group:** AgentCore writes the loop's stdout/stderr to
+  `/aws/bedrock-agentcore/runtimes/<runtime id>-DEFAULT`, a group it creates itself on the first
+  invocation, outside the stack and with no expiry. A `Custom::LogRetention` per runtime
+  (`ApplicationLogRetention`) gives it `defaults.logRetention` and deletes it with the stack
+  (`RemovalPolicy.DESTROY`, like the handler's log group). Not a `LogGroup`: on a stack whose runtime has
+  already run, the group exists, and a `LogGroup` of that name fails the update with "already exists";
+  `LogRetention` creates it only if missing and then sets the retention (the same choice as Realtime's
+  execution logs). Under `defaults.appIdentity` it is skipped with an info: the shared platform's
+  permissions boundary allows only writes to `/aws/bedrock-agentcore/runtimes/*`, whose names can't carry
+  the app's prefix, so setting retention or deleting the group would be denied.
 
 The README's [Permissions](./README.md#permissions) section lists these statements and the grants the loop inherits, for app authors.
 
