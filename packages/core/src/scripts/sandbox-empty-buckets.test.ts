@@ -362,6 +362,22 @@ describe('runDestroyWithRetries with full buckets', () => {
 		assert.deepStrictEqual(result, { attempts: 3, sleeps: [60_000, 120_000], failed: true });
 	});
 
+	it('empties no bucket after the last attempt', async () => {
+		let attempt = 0;
+		const emptiedAfter: number[] = [];
+		const result = await destroy(() => [], {
+			beforeAttempt: async () => {
+				attempt++;
+			},
+			emptyBuckets: async () => {
+				emptiedAfter.push(attempt);
+				return [];
+			},
+		});
+		assert.strictEqual(result.attempts, 3);
+		assert.deepStrictEqual(emptiedAfter, [1, 2]);
+	});
+
 	it('gives a bucket emptied after a throttled attempt no further extra retry', async () => {
 		const result = await destroy(() => ['refilled'], {
 			isThrottled: async (_stacks, _since, previousFailureAt) => previousFailureAt === undefined,

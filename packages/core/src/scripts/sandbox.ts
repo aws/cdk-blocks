@@ -1856,8 +1856,8 @@ export async function runDestroyWithRetries(deps: DestroyRetryDeps): Promise<voi
 					);
 				} else if (ordinaryRetries < retryDelays.length) {
 					console.error(
-						'   Earlier attempts were throttled by AWS and used up the retry time. Check the stack ' +
-							'events for this failure, then run destroy again.',
+						'   An earlier attempt was throttled by AWS, which limits the time for retries, and that time is ' +
+							'used up. Check the stack events for what still blocks the delete, then run destroy again.',
 					);
 				}
 				throw error;

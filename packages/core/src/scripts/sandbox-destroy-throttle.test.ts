@@ -185,13 +185,13 @@ describe('runDestroyWithRetries (throttled destroy)', () => {
 			const printed = errors.mock.calls.map((c) => String(c.arguments[0])).join('\n');
 			assert.match(printed, /Destroy failed after retries/);
 			assert.match(printed, /The last attempt was throttled by AWS/);
-			assert.doesNotMatch(printed, /used up the retry time/);
+			assert.doesNotMatch(printed, /limits the time for retries/);
 		} finally {
 			errors.mock.restore();
 		}
 	});
 
-	it('says throttling used up the retry time when an ordinary failure comes after the budget', async () => {
+	it('says the time for retries is used up when an ordinary failure comes after the budget', async () => {
 		const errors = mock.method(console, 'error', () => {});
 		try {
 			const clock = fakeClock(5 * MIN);
@@ -214,7 +214,7 @@ describe('runDestroyWithRetries (throttled destroy)', () => {
 			);
 			assert.strictEqual(attempts, 4);
 			const printed = errors.mock.calls.map((c) => String(c.arguments[0])).join('\n');
-			assert.match(printed, /Earlier attempts were throttled by AWS and used up the retry time/);
+			assert.match(printed, /An earlier attempt was throttled by AWS, which limits the time for retries, and that time is used up/);
 			assert.doesNotMatch(printed, /The last attempt was throttled/);
 		} finally {
 			errors.mock.restore();
