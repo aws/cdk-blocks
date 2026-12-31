@@ -2041,9 +2041,11 @@ const EDGE_WRAPPER_CALL =
  * `convertTo`, so the work is awaited right after it. The `for…of` also covers
  * work added while it runs (an `after()` callback).
  *
- * A bundle with a streaming wrapper is returned as is: it passes its own
- * `waitUntil`. The wrapper is recognized by its definition, because an app's
- * code can hold the name alone.
+ * A bundle with a streaming wrapper is returned as is: from OpenNext 4.1.6 on
+ * it passes its own `waitUntil`. Before that, a route that uses `after()` may
+ * never answer; only an app's own `open-next.config.ts` can combine the two.
+ * The wrapper is recognized by its definition, because an app's code can hold
+ * the name alone.
  *
  * @param nextVersion the app's Next.js version. Below 16.5 a missing pattern is a warning: only a route that uses
  *   `after()` can hang there.
@@ -2065,10 +2067,11 @@ const patchEdgeWaitUntil = (src: string, bundle: string, nextVersion: string | u
   if (out !== src) return out;
   const canHangAlways = nextVersion === undefined || semver.gte(nextVersion, '16.5.0-0');
   const problem =
-    `Edge-bundle waitUntil patch found nothing to change in ${bundle}. OpenNext likely changed its bundled aws-lambda wrapper. ` +
+    `Edge-bundle waitUntil patch found nothing to change in ${bundle}. ` +
+    'OpenNext changed its bundled aws-lambda wrapper, or your open-next.config.ts sets another wrapper for the edge function. ' +
     (canHangAlways
-      ? "With Next.js 16.5 or later, a route with `runtime = 'edge'` would never answer."
-      : "A route with `runtime = 'edge'` that uses `after()` may never answer.");
+      ? "With Next.js 16.5 or later, a route with `runtime = 'edge'` would never answer unless the wrapper passes its own `waitUntil`."
+      : "A route with `runtime = 'edge'` that uses `after()` may never answer unless the wrapper passes its own `waitUntil`.");
   if (!canHangAlways || process.env.HOSTING_LENIENT_PATCHES === '1') {
     process.stderr.write(`⚠️  ${problem}\n`);
     return src;
@@ -2076,7 +2079,8 @@ const patchEdgeWaitUntil = (src: string, bundle: string, nextVersion: string | u
   throw new HostingError('UpstreamPatchPatternChangedError', {
     message: problem,
     resolution:
-      `Build with an @opennextjs/aws version in ${VERIFIED_OPENNEXT_RANGE}, or use the Node.js runtime for the route (remove \`runtime = 'edge'\`). ` +
+      "If your open-next.config.ts sets the edge function's wrapper, use `wrapper: 'aws-lambda'`. " +
+      `Otherwise build with an @opennextjs/aws version in ${VERIFIED_OPENNEXT_RANGE}, or use the Node.js runtime for the route (remove \`runtime = 'edge'\`). ` +
       'To bypass while investigating, set HOSTING_LENIENT_PATCHES=1 and test the edge routes.',
   });
 };

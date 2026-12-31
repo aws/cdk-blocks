@@ -2912,6 +2912,61 @@ void describe('nextjsAdapter — OpenNext version-drift warning', () => {
       `unexpected peer-range warning; stderr was: ${stderrChunks.join('')}`,
     );
   });
+
+  void it('patches the fetchInternalImage call only for OpenNext before 4', () => {
+    const bundle = path.join(tmpDir, '.open-next', 'image-optimization-function', 'index.mjs');
+    const call = 'var x=await(0,Pc.fetchInternalImage)(n,{headers:e},{},i);';
+    for (const [openNext, expected] of [
+      ['3.10.4', call.replace('{},i', '{},void 0,i')],
+      ['4.0.0', call],
+    ] as const) {
+      writeFixtureWithOpenNextVersion(openNext);
+      writeNextVersion('16.4.6');
+      fs.rmSync(path.join(tmpDir, '.open-next'), { recursive: true, force: true });
+      const writeServerOutput = buildOutputCreator;
+      buildOutputCreator = () => {
+        // The `sharp` install runs through the same mock, after the patches.
+        if (fs.existsSync(bundle)) return;
+        writeServerOutput?.();
+        fs.mkdirSync(path.dirname(bundle), { recursive: true });
+        fs.writeFileSync(bundle, call);
+      };
+      nextjsAdapter({ projectDir: tmpDir });
+      assert.strictEqual(fs.readFileSync(bundle, 'utf-8'), expected, `@opennextjs/aws@${openNext}`);
+    }
+  });
+
+  void it('gives no advisory for a reused build when OpenNext is not installed', () => {
+    writeFixtureWithOpenNextVersion('4.3.0');
+    writeNextVersion('16.4.6');
+    buildOutputCreator?.();
+    const warningIds = () => nextjsAdapter({ projectDir: tmpDir, skipBuild: true }).warnings?.map((w) => w.id);
+    assert.deepStrictEqual(warningIds(), ['@aws-cdk-blocks/hosting:OpenNextSecurityAdvisory']);
+    fs.rmSync(path.join(tmpDir, 'node_modules', '@opennextjs'), { recursive: true, force: true });
+    assert.strictEqual(warningIds(), undefined);
+  });
+
+  void it('only warns about an unknown edge wrapper when the installed Next.js is below 16.5', () => {
+    delete process.env.HOSTING_LENIENT_PATCHES;
+    writeFixtureWithOpenNextVersion('4.3.0');
+    const writeServerOutput = buildOutputCreator;
+    buildOutputCreator = () => {
+      writeServerOutput?.();
+      const dir = path.join(tmpDir, '.open-next', 'server-functions', 'edge1');
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(
+        path.join(dir, 'index.mjs'),
+        'import * as process from "node:process";\nvar uo={wrapper:js,name:"custom",supportStreaming:!1};',
+      );
+    };
+    // Behind an HTTP API there is no streaming wrapper to patch.
+    const build = () => withBuildProfile({ serverInvoke: 'http-api' }, () => nextjsAdapter({ projectDir: tmpDir }));
+    writeNextVersion('16.4.6');
+    assert.doesNotThrow(build);
+    assert.ok(stderrChunks.some((c) => c.includes('Edge-bundle waitUntil patch found nothing to change')));
+    writeNextVersion('16.5.3');
+    assert.throws(build, { name: 'UpstreamPatchPatternChangedError' });
+  });
 });
 
 void describe('stripBasePathPrefix', () => {

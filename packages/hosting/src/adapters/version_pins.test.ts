@@ -31,11 +31,14 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import semver from 'semver';
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
+import { buildSync } from 'esbuild';
 import {
   OPENNEXT_FALLBACKS,
   VERIFIED_OPENNEXT_RANGE,
+  patchEdgeBundlesForLambdaEdge,
 } from './nextjs.js';
 import { VERIFIED_NITRO_RANGE } from './nitro.js';
 import { getProjectPackageInfo } from './shared/package_info.js';
@@ -116,5 +119,39 @@ void describe('adapter version pins (X.1)', () => {
       `test-apps/hosting-ssr-nuxt installs nitropack@${version}, outside VERIFIED_NITRO_RANGE (${VERIFIED_NITRO_RANGE}). ` +
         'Check that the Nuxt Hosting E2E passes with it, then widen the range in nitro.ts.',
     );
+  });
+
+  void it('patches the edge wrapper of the @opennextjs/aws the Next.js test app installs', () => {
+    // On Next.js 16.5 an unrecognized wrapper fails the build of every app
+    // with an edge route, so an OpenNext update that reshapes it must fail here.
+    const nextTestApp = path.resolve(
+      path.dirname(fileURLToPath(import.meta.url)),
+      '../../../../test-apps/hosting-ssr',
+    );
+    const openNext = getProjectPackageInfo('@opennextjs/aws', nextTestApp);
+    assert.ok(openNext, `@opennextjs/aws is not installed for ${nextTestApp}; run npm ci at the repo root`);
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hosting-edge-wrapper-'));
+    try {
+      for (const minify of [false, true]) {
+        const outfile = path.join(tmp, 'server-functions', 'edge1', 'index.mjs');
+        buildSync({
+          entryPoints: [path.join(openNext.rootPath, 'dist/overrides/wrappers/aws-lambda.js')],
+          outfile,
+          bundle: true,
+          minify,
+          platform: 'node',
+          format: 'esm',
+          banner: { js: 'import * as process from "node:process";' },
+        });
+        patchEdgeBundlesForLambdaEdge(tmp);
+        assert.match(
+          fs.readFileSync(outfile, 'utf8'),
+          /__hostingBackground/,
+          `@opennextjs/aws@${openNext.version}, minify: ${minify}`,
+        );
+      }
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });
