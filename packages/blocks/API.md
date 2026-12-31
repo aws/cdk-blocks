@@ -6,9 +6,15 @@
 
 import { Agent } from '@aws-cdk-blocks/bb-agent';
 import { AgentConfig } from '@aws-cdk-blocks/bb-agent';
+import { Conversation as AgentConversation } from '@aws-cdk-blocks/bb-agent';
+import { ConversationManagerConfig as AgentConversationManagerConfig } from '@aws-cdk-blocks/bb-agent';
 import { AgentErrors } from '@aws-cdk-blocks/bb-agent';
+import { InferenceConfig as AgentInferenceConfig } from '@aws-cdk-blocks/bb-agent';
+import { Message as AgentMessage } from '@aws-cdk-blocks/bb-agent';
+import { MessageMetadata as AgentMessageMetadata } from '@aws-cdk-blocks/bb-agent';
 import { AgentResult } from '@aws-cdk-blocks/bb-agent';
 import { AgentStreamChunk } from '@aws-cdk-blocks/bb-agent';
+import { AgentStreamResult } from '@aws-cdk-blocks/bb-agent';
 import { AgentTool } from '@aws-cdk-blocks/bb-agent';
 import { AnnotationValue } from '@aws-cdk-blocks/bb-tracer';
 import { AppSetting } from '@aws-cdk-blocks/bb-app-setting';
@@ -31,6 +37,7 @@ import { AuthState } from '@aws-cdk-blocks/auth-common';
 import { AuthUser } from '@aws-cdk-blocks/auth-common';
 import { AuthUserOf } from '@aws-cdk-blocks/auth-common';
 import { BatchSubmitResult } from '@aws-cdk-blocks/bb-async-job';
+import { BedrockGuardrail } from '@aws-cdk-blocks/bb-agent';
 import { BedrockModels } from '@aws-cdk-blocks/bb-agent';
 import { BlocksAuth } from '@aws-cdk-blocks/auth-common';
 import { ChildLogger } from '@aws-cdk-blocks/bb-logger';
@@ -90,7 +97,10 @@ import { GetOptions } from '@aws-cdk-blocks/bb-kv-store';
 import { GetUrlOptions } from '@aws-cdk-blocks/bb-file-bucket';
 import { github } from '@aws-cdk-blocks/bb-auth';
 import { IndexConfig } from '@aws-cdk-blocks/bb-kv-store';
+import { InterruptError } from '@aws-cdk-blocks/bb-agent';
+import { InterruptResponse } from '@aws-cdk-blocks/bb-agent';
 import { isAuthError } from '@aws-cdk-blocks/bb-auth';
+import { JSONValue } from '@aws-cdk-blocks/bb-agent';
 import { KeyConfig } from '@aws-cdk-blocks/bb-kv-store';
 import { KeyOf } from '@aws-cdk-blocks/bb-kv-store';
 import { KnowledgeBase } from '@aws-cdk-blocks/bb-knowledge-base';
@@ -184,11 +194,23 @@ export { Agent }
 
 export { AgentConfig }
 
+export { AgentConversation }
+
+export { AgentConversationManagerConfig }
+
 export { AgentErrors }
+
+export { AgentInferenceConfig }
+
+export { AgentMessage }
+
+export { AgentMessageMetadata }
 
 export { AgentResult }
 
 export { AgentStreamChunk }
+
+export { AgentStreamResult }
 
 export { AgentTool }
 
@@ -233,6 +255,8 @@ export { AuthUser }
 export { AuthUserOf }
 
 export { BatchSubmitResult }
+
+export { BedrockGuardrail }
 
 export { BedrockModels }
 
@@ -436,7 +460,13 @@ export { github }
 
 export { IndexConfig }
 
+export { InterruptError }
+
+export { InterruptResponse }
+
 export { isAuthError }
+
+export { JSONValue }
 
 export { KeyConfig }
 

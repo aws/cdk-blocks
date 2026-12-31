@@ -42,6 +42,10 @@ const APP_FACING: Record<string, { readonly runs: string; readonly purpose: stri
 		runs: 'Browser.',
 		purpose: 'The stylesheet the UI components use.',
 	},
+	'./agent-client': {
+		runs: 'Browser.',
+		purpose: 'The Agent’s chat client: `createChat`, `realtimeTransport`, the deprecated `useChat`, and their types.',
+	},
 	'./server': {
 		runs: 'Server-side rendering (Node).',
 		purpose: 'Forwarding the browser’s cookies to API calls made during SSR.',
