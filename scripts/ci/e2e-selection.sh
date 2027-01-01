@@ -40,11 +40,23 @@ set -f
 base=$1
 all='templates templates-windows sandbox sandbox-vpc compute-smoke production supabase hosting telemetry'
 
+# A package's docs (the .md files next to its package.json) and its unit tests
+# reach no deployed stack, so a change to nothing else runs only the Templates
+# jobs, which install the packed packages. Deeper .md files can be app content
+# (a template's knowledge base), and the tests in src/e2e are what E2E Supabase
+# runs, so both count as source.
+#
 # Exit code 1 means a difference and >1 an error, so an error counts as a
 # change. No pipe into `grep -q`: under pipefail, its early exit makes a large
 # `git diff` die of SIGPIPE, which would read as "no change".
-if git diff --quiet "$base...HEAD" -- packages test-apps; then
+unchanged() {
+	git diff --quiet --no-renames "$base...HEAD" -- "$@"
+}
+if unchanged packages test-apps; then
 	changed=''
+elif unchanged packages test-apps ':(exclude,glob)packages/*/*.md' ':(exclude,glob)packages/*/src/**/*.test.ts' &&
+	unchanged ':(glob)packages/*/src/e2e/**'; then
+	changed='templates templates-windows'
 else
 	changed=$all
 fi

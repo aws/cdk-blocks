@@ -186,6 +186,49 @@ describe('e2e-selection.sh', () => {
 		assert.deepEqual(select(repo(['test-apps/x/a.ts'])).e2e, ALL);
 	});
 
+	for (const [what, files] of [
+		["a package's docs", ['packages/core/README.md', 'packages/bb-auth/DESIGN.md']],
+		['package unit tests', ['packages/core/src/a.test.ts', 'packages/core/src/cdk/deep/b.test.ts']],
+		['both, with a CI file', ['packages/core/API.md', 'packages/core/src/a.test.ts', ...CI_ONLY]],
+	]) {
+		it(`runs only the Templates jobs for a change to ${what}`, () => {
+			const r = select(repo(files));
+			assert.equal(r.status, 0);
+			assert.deepEqual(r.e2e, ['templates', 'templates-windows']);
+			assert.deepEqual(r.blocked, []);
+			assert.deepEqual(r.run, ['templates', 'templates-windows']);
+		});
+	}
+
+	for (const file of [
+		'packages/bb-database/src/e2e/connect-e2e.test.ts',
+		'packages/create-blocks-app/templates/demo/knowledge/billing.md',
+		'packages/create-blocks-app/templates/demo/test/e2e.test.ts',
+		'packages/bb-knowledge-base/test-fixtures/knowledge/faq/billing.md',
+		'packages/core/src/test-support/helper.ts',
+		'packages/core/package.json',
+		'test-apps/comprehensive/test/kv-store.test.ts',
+		'test-apps/comprehensive/cdk-blocks/knowledge/faq/general.md',
+	]) {
+		it(`runs every job when ${file} changes along with docs and unit tests`, () => {
+			const r = select(repo([file, 'packages/core/README.md', 'packages/core/src/a.test.ts']));
+			assert.deepEqual(r.e2e, ALL);
+		});
+	}
+
+	it('runs every job when a source file is renamed to a unit test', () => {
+		const dir = repo(['packages/core/src/a.test.ts'], 'rename', { 'packages/core/src/a.ts': 'packages/core/src/a.test.ts\n' });
+		git(dir, 'rm', '-q', 'packages/core/src/a.ts');
+		git(dir, 'commit', '-q', '--amend', '--no-edit');
+		assert.deepEqual(select(dir).e2e, ALL);
+	});
+
+	it('lets a trailer add an AWS job to a docs change', () => {
+		const r = select(repo(['packages/core/README.md'], 'docs\n\nE2E: templates, templates-windows, sandbox\n'));
+		assert.deepEqual(r.e2e, ['sandbox', 'templates', 'templates-windows']);
+		assert.deepEqual(r.blocked, []);
+	});
+
 	it('runs nothing for a CI-only change without a trailer', () => {
 		const r = select(repo(CI_ONLY));
 		assert.equal(r.status, 0);

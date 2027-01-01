@@ -28,7 +28,8 @@ env:
 
 jobs:
   # Picks the E2E jobs to run. By default that is every E2E job when the PR
-  # changes packages/ or test-apps/, and none otherwise. An E2E trailer on the
+  # changes packages/ or test-apps/ (only the Templates jobs when that is just
+  # package docs and unit tests), and none otherwise. An E2E trailer on the
   # PR's head commit overrides it, so a PR that only changes CI (this workflow,
   # .github/actions/) or one E2E suite can run just the jobs it affects:
   #
