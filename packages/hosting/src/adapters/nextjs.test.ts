@@ -23,6 +23,7 @@ import {
   patchImageOptimizerForNext16,
   patchImageOptimizerMissingSource,
   patchImageOptimizerSvgStatus,
+  patchRevalidationDeduplication,
   patchStreamingWrapperForApiGateway,
   projectHasEdgeRuntimeRoutes,
   stripNextInternalLocale,
@@ -2032,6 +2033,100 @@ var uo = { wrapper: handler, name: "aws-lambda", supportStreaming: false };`;
   void it('leaves a bundle with the streaming wrapper alone', () => {
     const streaming = 'var uo={wrapper:js,name:"aws-lambda-streaming",supportStreaming:!0};';
     assert.strictEqual(patch(streaming).trim(), streaming);
+  });
+});
+
+void describe('patchRevalidationDeduplication — an update that keeps the build id', () => {
+  let tmp: string;
+
+  beforeEach(() => {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hosting-patch-dedup-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  type Message = { MessageBody: string; MessageDeduplicationId: string; MessageGroupId: string };
+  type Queue = { send: (message: { MessageBody: unknown } & Omit<Message, 'MessageBody'>) => Promise<void> };
+
+  // The `send` of @opennextjs/aws 4.1.14's queues, with the AWS client as a parameter.
+  const QUEUES = {
+    'sqs, minified':
+      'export default(k)=>{let{REVALIDATION_QUEUE_URL:q}=process.env;return{send:async({MessageBody:t,MessageDeduplicationId:e,MessageGroupId:r})=>{await k({QueueUrl:q,MessageBody:JSON.stringify(t),MessageDeduplicationId:e,MessageGroupId:r})}}};',
+    'sqs, not minified': `export default (k) => {
+  const { REVALIDATION_QUEUE_URL } = process.env;
+  return {
+    send: async ({ MessageBody, MessageDeduplicationId, MessageGroupId }) => {
+      await k({
+        QueueUrl: REVALIDATION_QUEUE_URL,
+        MessageBody: JSON.stringify(MessageBody),
+        MessageDeduplicationId,
+        MessageGroupId
+      });
+    }
+  };
+};`,
+    'sqs-lite, minified':
+      'export default(k)=>({send:async({MessageBody:$,MessageDeduplicationId:e$,MessageGroupId:r})=>{await k(JSON.parse(JSON.stringify({QueueUrl:process.env.REVALIDATION_QUEUE_URL??"",MessageBody:JSON.stringify($),MessageDeduplicationId:e$,MessageGroupId:r})))}});',
+  };
+
+  /** One deploy's server queue, built with the given preview mode id. */
+  const deploy = async (name: string, queue: string, previewModeId: string, send: (m: Message) => void): Promise<Queue> => {
+    const openNextDir = path.join(tmp, name);
+    // A workspace build nests the bundle under the package's path.
+    const server = path.join(openNextDir, 'server-functions', 'default', 'packages', 'web');
+    const worker = path.join(openNextDir, 'revalidation-function');
+    fs.mkdirSync(server, { recursive: true });
+    fs.mkdirSync(worker, { recursive: true });
+    fs.writeFileSync(path.join(server, 'index.mjs'), queue);
+    fs.writeFileSync(path.join(worker, 'prerender-manifest.json'), JSON.stringify({ preview: { previewModeId } }));
+    patchRevalidationDeduplication(openNextDir);
+    const mod = (await import(pathToFileURL(path.join(server, 'index.mjs')).href)) as {
+      default: (send: (m: Message) => Promise<void>) => Queue;
+    };
+    return mod.default(async (m) => send(m));
+  };
+
+  for (const [name, queue] of Object.entries(QUEUES)) {
+    void it(`refreshes the page on the new server's first request (${name})`, async () => {
+      // The deploy has updated the worker; `live` is the server behind the front door.
+      const worker = 'preview-2';
+      let live = 'preview-1';
+      const seen = new Set<string>();
+      const refreshed: string[] = [];
+      const sqs = (m: Message) => {
+        if (seen.has(m.MessageDeduplicationId)) return;
+        seen.add(m.MessageDeduplicationId);
+        if (worker === live) refreshed.push(m.MessageBody);
+      };
+      const first = await deploy('first', queue, 'preview-1', sqs);
+      const second = await deploy('second', queue, 'preview-2', sqs);
+      // Both servers read the one entry the new build seeded.
+      const stale = { MessageBody: { url: '/cached' }, MessageDeduplicationId: 'entry', MessageGroupId: 'revalidate-1' };
+
+      await first.send(stale);
+      assert.deepStrictEqual(refreshed, [], 'the previous server rejects the new worker');
+      live = 'preview-2';
+      await second.send(stale);
+      await second.send(stale);
+      assert.deepStrictEqual(refreshed, ['{"url":"/cached"}'], 'refreshed once: repeats of one build still deduplicate');
+      for (const id of seen) assert.doesNotMatch(id, /preview/);
+    });
+  }
+
+  void it('warns when the queue changed shape, and leaves the bundle alone', async () => {
+    const writes: string[] = [];
+    const write = mock.method(process.stderr, 'write', (chunk: string) => writes.push(chunk) > 0);
+    const changed = 'export default()=>process.env.REVALIDATION_QUEUE_URL;';
+    try {
+      await deploy('changed', changed, 'preview-1', () => undefined);
+    } finally {
+      write.mock.restore();
+    }
+    assert.match(writes.join(''), /Revalidation-queue patch found nothing to change/);
+    const bundle = path.join(tmp, 'changed', 'server-functions', 'default', 'packages', 'web', 'index.mjs');
+    assert.strictEqual(fs.readFileSync(bundle, 'utf-8'), changed);
   });
 });
 

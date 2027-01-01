@@ -18,6 +18,7 @@ import {
 } from './shared/trailing_slash.js';
 import * as fs from 'fs';
 import * as path from 'path';
+import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import fg from 'fast-glob';
 import semver from 'semver';
@@ -208,6 +209,10 @@ export const nextjsAdapter = (
     // why the banner patch is runtime-independent (ES Module namespace exports
     // are non-writable per spec — it is not a Node-version quirk).
     patchEdgeBundlesForLambdaEdge(openNextDir, detectNextVersion(projectDir));
+
+    // Keep a build's ISR refreshes apart from the previous build's in the
+    // queue's deduplication window. See patchRevalidationDeduplication.
+    patchRevalidationDeduplication(openNextDir);
 
     // Ship the CloudFront invalidation handler the generated config loads.
     installCdnInvalidationBundle(openNextDir);
@@ -2128,6 +2133,55 @@ export const patchEdgeBundlesForLambdaEdge = (openNextDir: string, nextVersion?:
   process.stderr.write(
     `\u{1F527} Patched ${total} edge bundle(s) for Lambda@Edge compatibility.\n`,
   );
+};
+
+/**
+ * Scope the deduplication id of OpenNext's ISR revalidation messages to the
+ * build's preview mode id.
+ *
+ * The revalidation function authenticates with its build's preview mode id, and
+ * only a server of the same build accepts it. A deploy updates the function
+ * before the server, so a refresh the previous server queues in between fails.
+ * OpenNext derives the deduplication id from the path and the cache entry
+ * (`lastModified`, `etag`). With a fixed build id both servers read the same
+ * entry, so SQS would drop the new server's message as a duplicate of the
+ * failed one for 5 minutes, and the page would keep its build-time content.
+ *
+ * The id is hashed: the preview mode id is a secret, and deduplication ids are
+ * readable by anyone who can receive from the queue. Builds that share a
+ * preview mode id (Next.js keeps it in `.next/cache`) share the suffix, which
+ * is right: each one's function can refresh the other's pages.
+ *
+ * Matches the `SendMessage` input of OpenNext's `sqs` and `sqs-lite` queues,
+ * minified or not. Other queues don't deduplicate through SQS.
+ * @internal
+ */
+export const patchRevalidationDeduplication = (openNextDir: string): void => {
+  const root = path.join(openNextDir, 'server-functions');
+  const prerenderManifest = tryReadJson(path.join(openNextDir, 'revalidation-function', 'prerender-manifest.json'));
+  const previewModeId = (prerenderManifest?.preview as { previewModeId?: string } | undefined)?.previewModeId;
+  if (!previewModeId || !fs.existsSync(root)) return;
+  const suffix = JSON.stringify(`-${createHash('sha256').update(previewModeId).digest('hex').slice(0, 16)}`);
+
+  const sendInputRe =
+    /(MessageBody:\s*JSON\.stringify\([\w$]+\),\s*MessageDeduplicationId)(?::\s*([\w$]+))?(?=\s*,)/g;
+  for (const bundle of fg.sync('**/index.mjs', { cwd: root, absolute: true, ignore: ['**/node_modules/**'] })) {
+    const src = fs.readFileSync(bundle, 'utf-8');
+    if (!src.includes('REVALIDATION_QUEUE_URL')) continue;
+    const next = src.replace(
+      sendInputRe,
+      (_m, head: string, id: string = 'MessageDeduplicationId') => `${head}:${id}+${suffix}`,
+    );
+    if (next === src) {
+      process.stderr.write(
+        `⚠️  Revalidation-queue patch found nothing to change in ${bundle}. ` +
+          `With a fixed \`generateBuildId\`, a timed page can show its build-time content for about 5 minutes ` +
+          `after an update (see patchRevalidationDeduplication).\n`,
+      );
+      continue;
+    }
+    fs.writeFileSync(bundle, next, 'utf-8');
+  }
 };
 
 /**

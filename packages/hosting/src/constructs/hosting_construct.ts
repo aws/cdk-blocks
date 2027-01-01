@@ -1338,6 +1338,17 @@ export class HostingConstruct extends Construct {
           cacheFunction.addEnvironment('REVALIDATION_QUEUE_URL', this.revalidationQueue.queueUrl);
           cacheFunction.addEnvironment('REVALIDATION_QUEUE_REGION', Stack.of(this).region);
         }
+        // The new server's refreshes only succeed through the new revalidation
+        // function, and SQS drops the repeats of a failed one for 5 minutes: the
+        // function must be updated before the server takes traffic.
+        const revalidationFn = this.computeFunctions.get('revalidation');
+        if (revalidationFn) {
+          const server =
+            cacheFunction instanceof WebFunctionConstruct
+              ? cacheFunction.cfnEndpoint
+              : (cacheFunction.node.defaultChild as CfnResource);
+          server.addDependency(revalidationFn.node.defaultChild as CfnResource);
+        }
       }
 
       // ---- 3b. Seed the ISR cache (S3 + DynamoDB tag table) ----

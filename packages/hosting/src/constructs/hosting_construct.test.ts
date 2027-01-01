@@ -851,6 +851,45 @@ void describe('HostingConstruct — Cache/ISR', () => {
     );
   });
 
+  for (const [host, type, compute, server] of [
+    ['Lambda server', 'AWS::Lambda::Function', undefined, {}],
+    [
+      'Web Function endpoint',
+      'AWS::Lambda::WebFunctionEndpoint',
+      { type: 'web-function' },
+      { type: 'http-server', handler: undefined, entrypoint: 'index.mjs' },
+    ],
+  ] satisfies [string, string, HostingConstructProps['compute'], Partial<ComputeResource>][]) {
+    void it(`updates the revalidation worker before the ${host}`, () => {
+      const { compute: computes, ...manifest } = ssrManifest(createStaticDir(), createBundleDir());
+      const stack = createStack();
+      const hosting = new HostingConstruct(stack, 'Hosting', {
+        manifest: {
+          ...manifest,
+          compute: { default: { ...computes.default, ...server } },
+          cache: {
+            computeResource: 'default',
+            tagRevalidation: true,
+            revalidationQueue: true,
+            revalidationFunction: { bundle: createBundleDir(), handler: 'index.handler' },
+          },
+        },
+        compute,
+        skipRegionValidation: true,
+      });
+      const worker = stack.getLogicalId(
+        hosting.computeFunctions.get('revalidation')!.node.defaultChild as CfnResource,
+      );
+      const servers = Object.entries(Template.fromStack(stack).findResources(type)).filter(
+        ([, resource]) =>
+          type !== 'AWS::Lambda::Function' ||
+          'REVALIDATION_QUEUE_URL' in (resource.Properties.Environment?.Variables ?? {}),
+      );
+      assert.strictEqual(servers.length, 1);
+      assert.ok(servers[0][1].DependsOn?.includes(worker), `${servers[0][0]} waits for ${worker}`);
+    });
+  }
+
   void it('revalidation worker Lambda has explicit LogGroup with retention (no deprecated logRetention prop)', () => {
     const staticDir = createStaticDir();
     const bundleDir = createBundleDir();
