@@ -1054,6 +1054,7 @@
             {
               "Action": [
                 "cloudfront-keyvaluestore:DescribeKeyValueStore",
+                "cloudfront-keyvaluestore:GetKey",
                 "cloudfront-keyvaluestore:UpdateKeys"
               ],
               "Effect": "Allow",
@@ -1133,6 +1134,7 @@
             "Ref": "HostingCdnRouteStoreKeysLogGroup5717D693"
           }
         },
+        "MemorySize": 1769,
         "Role": {
           "Fn::GetAtt": [
             "HostingCdnRouteStoreKeysFnServiceRoleC62C774E",

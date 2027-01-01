@@ -28,6 +28,8 @@
 import {
   CloudFrontKeyValueStoreClient,
   DescribeKeyValueStoreCommand,
+  GetKeyCommand,
+  ResourceNotFoundException,
   UpdateKeysCommand,
 } from '@aws-sdk/client-cloudfront-keyvaluestore';
 // The cloudfront-keyvaluestore data-plane API signs with SigV4a (region-
@@ -47,14 +49,16 @@ import { BUILD_STATE_TAG_KEY, BUILD_STATE_SUPERSEDED } from './build_tags.js';
 
 type Entries = Record<string, string>;
 
+type Context = { getRemainingTimeInMillis(): number };
+
 type Event = {
   RequestType: 'Create' | 'Update' | 'Delete';
   ResourceProperties: {
     KvsArn: string;
     /**
-     * Hosting bucket that holds `builds/<id>/...`. Enables supersede-tagging of
-     * the outgoing build at cutover (#480). Optional so older templates / unit
-     * tests that omit it simply skip tagging.
+     * Hosting bucket that holds `builds/<id>/...`. Enables the build-state
+     * tagging at cutover (#480). Optional so older templates / unit tests that
+     * omit it simply skip tagging.
      */
     BucketName?: string;
     /** JSON string of the desired key→value map. */
@@ -69,13 +73,41 @@ type Event = {
 const MAX_KEYS_PER_REQUEST = 50;
 const MAX_BYTES_PER_REQUEST = 3 * 1024 * 1024;
 
+/**
+ * Store key with the `DeployRecord` as JSON. No template names it, so a
+ * route-table diff keeps it.
+ */
+const REPLACED_BUILDS_KEY = 'replaced-builds';
+// CloudFront rejects values above 1 KB.
+const MAX_REPLACED_BUILDS_BYTES = 1000;
+/**
+ * How long after its start a run retries reading the record and may claim the store: a new `GetKey`
+ * grant takes time to apply. MUST stay well below the minute after which the rollback of a cancelled
+ * update can run: a released handler leaves no start time, so a later claim could switch after it.
+ */
+const RECORD_WAIT_MS = 30_000;
+const RECORD_RETRY_MS = 2_000;
+
 // `sigv4aSigningRegionSet: ['*']` — KVS is a global service; the multi-region
 // SigV4a signer needs a region set and '*' is the documented value for global.
 const client = new CloudFrontKeyValueStoreClient({
   sigv4aSigningRegionSet: ['*'],
 });
 
-const s3 = new S3Client({});
+const S3_CONCURRENCY = 50;
+
+// `adaptive`: under a sustained 503 SlowDown the default mode runs out of retry
+// tokens and fails calls; this one lowers its request rate instead.
+const s3 = new S3Client({
+  retryMode: 'adaptive',
+  maxAttempts: 10,
+  requestHandler: { httpsAgent: { maxSockets: S3_CONCURRENCY } },
+});
+
+/** How long a request in flight at a deadline may still take. */
+const IN_FLIGHT_MS = 5_000;
+/** Kept free for `IN_FLIGHT_MS`, the key write and the response. */
+const RESERVED_MS = 30_000;
 
 /**
  * Extract the active buildId (`meta.b`) from a stringified entries map. The
@@ -96,99 +128,205 @@ export function activeBuildId(entriesJson?: string): string | undefined {
   }
 }
 
-/**
- * Tag every object under `builds/<buildId>/` as SUPERSEDED so the
- * `DeleteOldBuilds` S3 lifecycle rule (which matches that tag) can reclaim it
- * (#480). Paginates the listing and tags each object with bounded concurrency
- * (15 in flight) to keep the cutover fast without overwhelming S3.
- *
- * Best-effort by contract: a failure here only means the old build lingers
- * UNtagged, which is safe — an untagged build is simply never matched by the
- * lifecycle rule, so it is not expired (it just isn't cleaned up yet). The NEW
- * (live) build is never passed here, so it is never a lifecycle target.
- *
- * Bounded by the custom-resource Lambda timeout: on a very large build the run
- * may not tag every object before timing out, leaving some objects untagged.
- * That is safe by the same contract — untagged objects are never expired, and
- * the live build is never tagged regardless.
- */
-export async function supersedeBuild(
-  bucket: string,
-  buildId: string,
-): Promise<void> {
-  const CONCURRENCY = 15;
-  let token: string | undefined;
-  do {
-    const page = await s3.send(
-      new ListObjectsV2Command({
-        Bucket: bucket,
-        Prefix: `builds/${buildId}/`,
-        ContinuationToken: token,
-      }),
-    );
-    const keys = (page.Contents ?? [])
-      .map((obj) => obj.Key)
-      .filter((key): key is string => typeof key === 'string');
-    for (let i = 0; i < keys.length; i += CONCURRENCY) {
-      const chunk = keys.slice(i, i + CONCURRENCY);
-      await Promise.all(
-        chunk.map((key) =>
-          s3.send(
-            new PutObjectTaggingCommand({
-              Bucket: bucket,
-              Key: key,
-              Tagging: {
-                TagSet: [{ Key: BUILD_STATE_TAG_KEY, Value: BUILD_STATE_SUPERSEDED }],
-              },
-            }),
-          ),
-        ),
-      );
-    }
-    token = page.IsTruncated ? page.NextContinuationToken : undefined;
-  } while (token);
+/** At `stop` no new call starts. At `abort` the ones in flight are cut off and not retried. */
+type Deadline = { stop: AbortSignal; abort: AbortSignal };
+
+function deadlineIn(ms: number): Deadline {
+  const stopMs = Math.max(0, ms);
+  return { stop: AbortSignal.timeout(stopMs), abort: AbortSignal.timeout(stopMs + IN_FLIGHT_MS) };
 }
 
 /**
- * Remove the build-state tag from every object under `builds/<buildId>/`, the
- * symmetric counterpart of {@link supersedeBuild}. Called on the INCOMING build
- * at cutover so a retained prefix is never left tagged `superseded`: a rollback
- * that re-points the KVS `meta.b` pointer back at it would otherwise hand the
- * now-live build to the `DeleteOldBuilds` lifecycle rule — #480 all over again.
- *
- * Same bounded concurrency (15 in flight) and best-effort contract as
- * {@link supersedeBuild}: a failure only leaves a stale tag on a build that is
- * live right now (the lifecycle rule cannot expire it while it is pointed at by
- * a deploy that keeps re-clearing on each cutover), so we never fail a deploy
- * for it.
+ * Run `work` on every item, `S3_CONCURRENCY` at a time. The first error or the
+ * deadline stops it. Settles only when no request is in flight any more: a tag
+ * request that outlived the handler could reach a build that is live again.
  */
-export async function clearBuildState(
-  bucket: string,
-  buildId: string,
+async function forEachConcurrently<T>(
+  items: T[],
+  deadline: Deadline,
+  work: (item: T) => Promise<unknown>,
 ): Promise<void> {
-  const CONCURRENCY = 15;
-  let token: string | undefined;
+  let next = 0;
+  const workers = Promise.allSettled(
+    Array.from({ length: Math.min(S3_CONCURRENCY, items.length) }, async () => {
+      while (next < items.length) {
+        try {
+          deadline.stop.throwIfAborted();
+          await work(items[next++]);
+        } catch (err) {
+          next = items.length;
+          throw err;
+        }
+      }
+    }),
+  );
+  // The SDK's own waits between retries ignore the signal and can be long.
+  const cutOff = new Promise<never>((_, reject) => {
+    deadline.abort.addEventListener('abort', () => reject(deadline.abort.reason), { once: true });
+  });
+  const failed = (await Promise.race([workers, cutOff])).find((worker) => worker.status === 'rejected');
+  if (failed) throw failed.reason;
+}
+
+/**
+ * Run `work` on the objects of a build that a handler run up to the store write
+ * at `storeWritten` can have tagged. Tagging and untagging share this rule, and
+ * the store's time only grows, so a later deploy finds every tagged object. An
+ * upload replaces an object with an untagged, newer version.
+ */
+async function forEachMaybeTagged(
+  Bucket: string,
+  buildId: string,
+  storeWritten: Date | undefined,
+  deadline: Deadline,
+  work: (key: string) => Promise<unknown>,
+): Promise<void> {
+  let ContinuationToken: string | undefined;
   do {
+    deadline.stop.throwIfAborted();
     const page = await s3.send(
-      new ListObjectsV2Command({
-        Bucket: bucket,
-        Prefix: `builds/${buildId}/`,
-        ContinuationToken: token,
-      }),
+      new ListObjectsV2Command({ Bucket, Prefix: `builds/${buildId}/`, ContinuationToken }),
+      { abortSignal: deadline.abort },
     );
-    const keys = (page.Contents ?? [])
-      .map((obj) => obj.Key)
-      .filter((key): key is string => typeof key === 'string');
-    for (let i = 0; i < keys.length; i += CONCURRENCY) {
-      const chunk = keys.slice(i, i + CONCURRENCY);
-      await Promise.all(
-        chunk.map((key) =>
-          s3.send(new DeleteObjectTaggingCommand({ Bucket: bucket, Key: key })),
-        ),
+    const keys = (page.Contents ?? []).flatMap(({ Key, LastModified }) =>
+      Key && (!LastModified || !storeWritten || LastModified <= storeWritten) ? [Key] : [],
+    );
+    await forEachConcurrently(keys, deadline, work);
+    ContinuationToken = page.NextContinuationToken;
+  } while (ContinuationToken);
+}
+
+/**
+ * Remove the build-state tag from the objects of the build that is about to go
+ * live, so the `DeleteOldBuilds` lifecycle rule can never expire a live build
+ * (#480). MUST run, and succeed, before the cutover. A newly uploaded build is
+ * newer than the last store write and needs only the listing.
+ */
+async function clearBuildState(
+  Bucket: string,
+  buildId: string,
+  storeWritten: Date | undefined,
+  deadline: Deadline,
+): Promise<void> {
+  await forEachMaybeTagged(Bucket, buildId, storeWritten, deadline, (Key) =>
+    s3.send(new DeleteObjectTaggingCommand({ Bucket, Key }), { abortSignal: deadline.abort }),
+  );
+}
+
+/**
+ * Tag the objects of a replaced build as SUPERSEDED, so the `DeleteOldBuilds`
+ * lifecycle rule reclaims them (#480).
+ */
+async function supersedeBuild(
+  Bucket: string,
+  buildId: string,
+  storeWritten: Date,
+  deadline: Deadline,
+): Promise<void> {
+  await forEachMaybeTagged(Bucket, buildId, storeWritten, deadline, (Key) =>
+    s3.send(
+      new PutObjectTaggingCommand({
+        Bucket,
+        Key,
+        Tagging: { TagSet: [{ Key: BUILD_STATE_TAG_KEY, Value: BUILD_STATE_SUPERSEDED }] },
+      }),
+      { abortSignal: deadline.abort },
+    ),
+  );
+}
+
+/** `run`: start time of the newest handler run. `builds`: replaced ids, oldest first, still to be tagged. */
+type DeployRecord = { run: number; builds: string[] };
+
+async function readRecord(KvsARN: string): Promise<DeployRecord> {
+  let value: string | undefined;
+  try {
+    value = (await client.send(new GetKeyCommand({ KvsARN, Key: REPLACED_BUILDS_KEY }))).Value;
+  } catch (err) {
+    if (err instanceof ResourceNotFoundException) return { run: 0, builds: [] };
+    throw err;
+  }
+  const { run, builds } = (JSON.parse(value ?? '') ?? {}) as Partial<DeployRecord>;
+  if (typeof run !== 'number' || !Array.isArray(builds) || !builds.every((id) => typeof id === 'string')) {
+    throw new SyntaxError('Unexpected content');
+  }
+  return { run, builds };
+}
+
+/** The record's value. Drops the oldest ids when it would not fit the store. */
+function recordValue({ run, builds }: DeployRecord): string {
+  const ids = [...builds];
+  let value = JSON.stringify({ run, builds: ids });
+  while (byteLen(value) > MAX_REPLACED_BUILDS_BYTES) {
+    console.warn(`The list of replaced builds is full; build ${ids.shift()} stays untagged.`);
+    value = JSON.stringify({ run, builds: ids });
+  }
+  return value;
+}
+
+/**
+ * Claim the store for the run that started at `run`. CloudFormation does not
+ * wait for the run of a cancelled update, so its rollback can overlap it. The
+ * claim changes the store's ETag, which makes the older run's switch fail.
+ * `storeWritten` is the time before the claim: the claim itself tags nothing.
+ */
+async function claimStore(KvsARN: string, run: number) {
+  for (let lost = 0; ; ) {
+    const { ETag: IfMatch, LastModified: storeWritten } = await describeStore(KvsARN);
+    let record: DeployRecord;
+    try {
+      record = await readRecord(KvsARN);
+    } catch (err) {
+      // Never claim without the record: it may name a newer run.
+      if (err instanceof SyntaxError || Date.now() + RECORD_RETRY_MS > run + RECORD_WAIT_MS) {
+        throw new Error(
+          `Could not read the key "${REPLACED_BUILDS_KEY}" of the route store ${KvsARN}. ` +
+            `Nothing was switched, and a retry is safe. ${String(err)}`,
+        );
+      }
+      await new Promise((resolve) => setTimeout(resolve, RECORD_RETRY_MS));
+      continue;
+    }
+    const { run: newest, builds } = record;
+    if (newest > run) throw new Error('A newer deploy or rollback has taken over the route store; this run stops.');
+    // Also after a successful read: its answer can have been slow.
+    if (Date.now() > run + RECORD_WAIT_MS) {
+      throw new Error(
+        `Could not claim the route store ${KvsARN} in time. Nothing was switched, and a retry is safe.`,
       );
     }
-    token = page.IsTruncated ? page.NextContinuationToken : undefined;
-  } while (token);
+    try {
+      const Puts = [{ Key: REPLACED_BUILDS_KEY, Value: recordValue({ run, builds }) }];
+      const { ETag } = await client.send(new UpdateKeysCommand({ KvsARN, IfMatch, Puts }));
+      return { ETag, storeWritten, builds };
+    } catch (err) {
+      // The service reports a lost ETag race under more than one error name.
+      if (++lost === 10 || (await describeStore(KvsARN)).ETag === IfMatch) throw err;
+    }
+  }
+}
+
+/**
+ * Tag the builds in `replaced` and return the ones that are not done yet, for
+ * the next deploy. Newest first, so that one build too large to finish cannot
+ * hold up the others. Best effort: an untagged build only costs storage.
+ */
+async function supersedeBuilds(
+  bucket: string,
+  replaced: string[],
+  storeWritten: Date,
+  deadline: Deadline,
+): Promise<string[]> {
+  const pending = [...replaced];
+  try {
+    while (pending.length > 0) {
+      await supersedeBuild(bucket, pending[pending.length - 1], storeWritten, deadline);
+      pending.pop();
+    }
+  } catch (err) {
+    console.warn(`Failed to tag all replaced builds as superseded; the next deploy tries again. ${String(err)}`);
+  }
+  return pending;
 }
 
 const byteLen = (s: string): number => Buffer.byteLength(s, 'utf8');
@@ -240,7 +378,10 @@ export function* batches(
   };
   for (const p of puts) {
     const sz = byteLen(p.Key) + byteLen(p.Value);
-    if (count + 1 > MAX_KEYS_PER_REQUEST || bytes + sz > MAX_BYTES_PER_REQUEST) {
+    // The record of replaced builds and `meta`, which follows it, share a
+    // request: the record must never disagree with the build that is live.
+    const slots = p.Key === REPLACED_BUILDS_KEY ? 2 : 1;
+    if (count + slots > MAX_KEYS_PER_REQUEST || bytes + sz > MAX_BYTES_PER_REQUEST) {
       yield* flush();
     }
     curPuts.push(p);
@@ -261,27 +402,22 @@ export function* batches(
   yield* flush();
 }
 
-async function currentEtag(kvsArn: string): Promise<string> {
-  const res = await client.send(
-    new DescribeKeyValueStoreCommand({ KvsARN: kvsArn }),
-  );
-  if (!res.ETag) throw new Error('DescribeKeyValueStore returned no ETag');
-  return res.ETag;
-}
+const describeStore = (kvsArn: string) =>
+  client.send(new DescribeKeyValueStoreCommand({ KvsARN: kvsArn }));
 
 async function applyUpdate(
   kvsArn: string,
   desired: Entries,
   previous: Entries,
+  ifMatch?: string,
 ): Promise<void> {
   const { puts, deletes } = computeDiff(desired, previous);
 
   if (puts.length === 0 && deletes.length === 0) return;
 
-  // ETag changes after every UpdateKeys, so refetch per batch.
+  let etag = ifMatch ?? (await describeStore(kvsArn)).ETag;
   for (const batch of batches(puts, deletes)) {
-    const etag = await currentEtag(kvsArn);
-    await client.send(
+    const res = await client.send(
       new UpdateKeysCommand({
         KvsARN: kvsArn,
         IfMatch: etag,
@@ -289,6 +425,7 @@ async function applyUpdate(
         Deletes: batch.deletes,
       }),
     );
+    etag = res.ETag;
   }
 }
 
@@ -304,7 +441,8 @@ export function deleteDrainSet(event: Event): Entries {
   return json ? (JSON.parse(json) as Entries) : {};
 }
 
-export async function handler(event: Event): Promise<{ PhysicalResourceId: string }> {
+export async function handler(event: Event, context: Context): Promise<{ PhysicalResourceId: string }> {
+  const run = Date.now();
   const { KvsArn, Entries: entriesJson } = event.ResourceProperties;
   const physicalId = `kvkeys-${KvsArn.split('/').pop() ?? 'store'}`;
 
@@ -324,45 +462,43 @@ export async function handler(event: Event): Promise<{ PhysicalResourceId: strin
       ? (JSON.parse(event.OldResourceProperties.Entries) as Entries)
       : {};
 
-  await applyUpdate(KvsArn, desired, previous);
-
-  // #480: after the KVS pointer has flipped to the new build, tag the OUTGOING
-  // build's objects as superseded so the `DeleteOldBuilds` lifecycle rule can
-  // expire them. Order matters: we tag ONLY after applyUpdate() has committed
-  // the flip, so a failure here can never affect the build that is now live
-  // (the new build is never tagged). Best-effort — a failure leaves the old
-  // build untagged (not expired), which is safe; we log and continue so a
-  // transient S3 error never fails an otherwise-successful deploy.
-  if (event.RequestType === 'Update' && event.ResourceProperties.BucketName) {
-    const oldBuildId = activeBuildId(event.OldResourceProperties?.Entries);
-    const newBuildId = activeBuildId(entriesJson);
-    if (oldBuildId && oldBuildId !== newBuildId) {
-      try {
-        await supersedeBuild(event.ResourceProperties.BucketName, oldBuildId);
-      } catch (err) {
-        console.warn(
-          `Failed to tag superseded build ${oldBuildId}; it will not be expired by ` +
-            `the DeleteOldBuilds lifecycle rule until re-tagged. ${String(err)}`,
-        );
-      }
-      // Symmetric to the supersede tagging above: clear the build-state tag on
-      // the INCOMING build so a rollback that flips the pointer back to it can
-      // never hand a live build to `DeleteOldBuilds` (#480 F1). Best-effort for
-      // the same reason — a stale tag on the live build is not expired while
-      // deploys keep clearing it, so never fail the deploy over it.
-      if (newBuildId) {
-        try {
-          await clearBuildState(event.ResourceProperties.BucketName, newBuildId);
-        } catch (err) {
-          console.warn(
-            `Failed to clear the build-state tag on incoming build ${newBuildId}; ` +
-              `a rollback to it could be expired by the DeleteOldBuilds lifecycle ` +
-              `rule until the tag is cleared. ${String(err)}`,
-          );
-        }
-      }
-    }
+  const bucket = event.RequestType === 'Update' ? event.ResourceProperties.BucketName : undefined;
+  const oldBuildId = activeBuildId(event.OldResourceProperties?.Entries);
+  const newBuildId = activeBuildId(entriesJson);
+  if (event.RequestType === 'Create') {
+    await applyUpdate(KvsArn, desired, previous);
+    return { PhysicalResourceId: physicalId };
   }
+  const { ETag, storeWritten, builds } = await claimStore(KvsArn, run);
+  if (!bucket || !newBuildId || oldBuildId === newBuildId) {
+    await applyUpdate(KvsArn, desired, previous, ETag);
+    return { PhysicalResourceId: physicalId };
+  }
+
+  const deadline = deadlineIn(context.getRemainingTimeInMillis() - RESERVED_MS);
+  try {
+    await clearBuildState(bucket, newBuildId, storeWritten, deadline);
+  } catch (err) {
+    throw new Error(
+      `Build ${newBuildId} was not made live: could not make sure that its objects are free of the ` +
+        `"${BUILD_STATE_SUPERSEDED}" tag, which would let S3 expire them. Nothing was switched, and a ` +
+        `retry is safe. ${String(err)}`,
+    );
+  }
+
+  // The outgoing build is recorded, not tagged: a rollback returns to it.
+  let replaced = builds.filter((id) => id !== newBuildId && id !== oldBuildId);
+  if (oldBuildId) {
+    if (storeWritten) replaced = await supersedeBuilds(bucket, replaced, storeWritten, deadline);
+    replaced.push(oldBuildId);
+  }
+
+  // Nothing slow may follow the cutover: the server moves to the new build only
+  // after this handler returns, and until then its HTML names the old assets.
+  const { meta, ...routes } = desired;
+  const entries = { ...routes, [REPLACED_BUILDS_KEY]: recordValue({ run, builds: replaced }), meta };
+  // The claim's ETag: fails when a newer run has claimed the store since.
+  await applyUpdate(KvsArn, entries, previous, ETag);
 
   return { PhysicalResourceId: physicalId };
 }
