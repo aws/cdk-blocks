@@ -6,6 +6,7 @@ import assert from 'node:assert';
 import { rmSync, existsSync, readdirSync } from 'node:fs';
 import { Scope } from '@aws-cdk-blocks/core';
 import { FileBucket, FileBucketErrors } from './index.mock.js';
+import { deleteMarkerPath, metaPath } from './paths.js';
 
 const scope = new Scope('idx');
 
@@ -573,4 +574,41 @@ test('mock: encryption and a valid objectLock are accepted and the bucket still 
 
 test('mock: fromKmsKey returns a branded ref', () => {
 	assert.deepStrictEqual(FileBucket.fromKmsKey('arn:k'), { __brand: 'ExternalKmsKeyRef', keyArn: 'arn:k' });
+});
+
+// ── A key that is a folder of the mock's storage ────────────────────────────
+
+for (const versioned of [true, false]) {
+	const kind = versioned ? 'versioned' : 'unversioned';
+	test(`put() on a folder of a ${kind} bucket is refused before anything is written`, async () => {
+		const bucket = new FileBucket(scope, `folder-put-${kind}`, { versioned });
+		await bucket.put('dir/x.txt', 'x');
+		await assert.rejects(bucket.put('dir', 'body'), {
+			name: 'ValidationFailed',
+			message: 'ValidationFailed: The local mock cannot store this key: it has a folder where the file would go. S3 can.',
+		});
+		assert.strictEqual(await bucket.get('dir'), null);
+		if (versioned) assert.deepStrictEqual(await bucket.listVersions('dir'), []);
+		assert.strictEqual(existsSync(metaPath(`.cdk-blocks/local/data/${bucket.fullId}`, 'dir')), false);
+	});
+}
+
+test('put() and restoreVersion() refused on a folder leave the delete marker and the history as they were', async () => {
+	const bucket = new FileBucket(scope, 'folder-marker');
+	const marker = deleteMarkerPath(`.cdk-blocks/local/data/${bucket.fullId}`, 'dir');
+	await bucket.put('dir', 'first');
+	await bucket.delete('dir');
+	await bucket.put('dir', 'second');
+	const [second, first] = await bucket.listVersions('dir');
+	// Deleting the second version brings the delete marker back, and `dir` has no file any more.
+	await bucket.delete('dir', { versionId: second.versionId });
+	await bucket.put('dir/x.txt', 'x');
+	const before = await bucket.listVersions('dir');
+
+	await assert.rejects(bucket.put('dir', 'third'), { name: 'ValidationFailed' });
+	await assert.rejects(bucket.restoreVersion('dir', first.versionId), { name: 'ValidationFailed' });
+
+	assert.ok(existsSync(marker), 'the delete marker is still the current one');
+	assert.deepStrictEqual(await bucket.listVersions('dir'), before);
+	assert.strictEqual(await bucket.get('dir'), null);
 });

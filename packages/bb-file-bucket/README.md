@@ -483,7 +483,7 @@ export const api = new ApiNamespace(scope, 'api', (context) => ({
 
 Local downloads are always served with `X-Content-Type-Options: nosniff` and a `Content-Disposition` — the one signed with `attachment`, or plain `attachment` otherwise — so files never display inline in local dev even though they can on AWS (see [Serving user uploads](#serving-user-uploads)).
 
-When a local download URL specifies a `versionId`, only that version is served. An unknown or permanently deleted version returns HTTP 404; it never falls back to the current file. URLs without `versionId` select the current file.
+On a versioned bucket, when a local download URL specifies a `versionId`, only that version is served. An unknown or permanently deleted version returns HTTP 404; it never falls back to the current file. URLs without `versionId` select the current file.
 
 Local downloads and uploads handle `ETag`, `If-Match`, `If-None-Match` and a single `Range` like S3, so conditional requests and resumed downloads can be tested without a deploy.
 

@@ -21,8 +21,8 @@
  * `data.__meta__.json` or `logs/__versions__/x` is stored verbatim and is
  * never confused with internal bookkeeping.
  *
- * Both the mock (`index.mock.ts`) and the dev file-server (`file-server.ts`)
- * import these helpers so the two stay in lockstep.
+ * The mock (`index.mock.ts`) reads and writes this layout. The dev file-server
+ * (`file-server.ts`) reaches objects through the mock.
  */
 
 import { join } from 'node:path';

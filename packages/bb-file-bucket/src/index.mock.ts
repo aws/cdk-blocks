@@ -10,6 +10,7 @@ import {
 } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { assertContainedPath } from './mock-utils.js';
+import { validationFailed } from './validation-error.js';
 import {
 	contentRoot, contentPath, metaPath,
 	versionsDirFor, versionContentPath, versionMetaPath,
@@ -205,6 +206,11 @@ export class FileBucket<O extends FileBucketOptions = FileBucketOptions> extends
 	private async writeObject(path: string, buf: Buffer, meta: SidecarMeta): Promise<void> {
 		const filePath = contentPath(this.dataDir, path);
 		mkdirSync(dirname(filePath), { recursive: true });
+		// Each object is one file here, so a key with a folder at its path cannot be stored. Refuse before the first
+		// write: a new version or a moved delete marker would outlive the failed call.
+		if (statSync(filePath, { throwIfNoEntry: false })?.isDirectory()) {
+			throw validationFailed('The local mock cannot store this key: it has a folder where the file would go. S3 can.');
+		}
 
 		let versionId: string | undefined;
 		if (this.versioned) {
