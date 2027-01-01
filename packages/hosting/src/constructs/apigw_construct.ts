@@ -275,11 +275,11 @@ export class ApiGatewayConstruct extends Construct {
     }
     // Redirect sources first: each routes to the asset proxy, which answers the
     // redirect with the CloudFront door's semantics (first match, wildcard tail
-    // spliced). A source with an inner wildcard has no route form.
+    // spliced). A source with an inner wildcard or a trailing slash has no route form.
     const unroutedRedirects: string[] = [];
     for (const r of plan.routes.redirects) {
       const path = globToProxyPath(r.source);
-      if (path !== null && path.includes('*')) {
+      if (path !== null && (path.includes('*') || (path !== '/' && path.endsWith('/')))) {
         unroutedRedirects.push(r.source);
         continue;
       }
@@ -378,9 +378,10 @@ export const warnInexpressibleRoutes = (scope: Construct, door: string, patterns
 /**
  * Warn at synth (`@aws-cdk-blocks/hosting:RedirectNotExpressible`) for redirect
  * sources API Gateway has no path form for (a wildcard inside a segment, e.g.
- * `/old/*.html`) on a door whose default integration is the server: no route
- * sends them to the asset proxy, which applies redirects, so the server
- * answers those requests instead (typically a 404).
+ * `/old/*.html`, or a trailing slash on an HTTP API) on a door whose default
+ * integration is the server: no route sends them to the asset proxy, which
+ * applies redirects, so the server answers those requests instead (typically a
+ * 404).
  *
  * @internal Framework-only.
  */
@@ -388,7 +389,7 @@ export const warnUnroutedRedirects = (scope: Construct, door: string, sources: r
   if (sources.length === 0) return;
   Annotations.of(scope).addWarningV2(
     '@aws-cdk-blocks/hosting:RedirectNotExpressible',
-    `The ${door} front door can't route these redirect sources (a wildcard inside a path segment), so the redirects ` +
+    `The ${door} front door can't route these redirect sources (a wildcard inside a path segment, or a trailing slash), so the redirects ` +
       `never apply and the server answers those requests: ${sources.join(', ')}. Use a whole trailing segment ` +
       "(`/path/*`), or the CloudFront or ALB door.",
   );

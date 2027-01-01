@@ -136,6 +136,29 @@ describe('ApiGatewayConstruct — a static home page', () => {
     new ApiGatewayConstruct(stack, 'ApiGw', { plan, bucket: new Bucket(stack, 'Assets') });
     assert.equal(Annotations.fromStack(stack).findWarning('*', Match.stringLikeRegexp('/docs/')).length, 1);
   });
+
+  it('leaves a redirect source that ends in a slash to the default, with a warning only when that is the server', () => {
+    for (const withServer of [true, false]) {
+      const stack = new Stack(new App(), 'Root', { env: { account: '111111111111', region: 'us-west-2' } });
+      const server = new LambdaFunction(stack, 'Server', {
+        runtime: Runtime.NODEJS_22_X,
+        handler: 'index.handler',
+        code: Code.fromInline('exports.handler = async () => ({})'),
+      });
+      new ApiGatewayConstruct(stack, 'ApiGw', {
+        plan: {
+          ...staticPlan,
+          routes: { entries: [], headers: [], redirects: [{ source: '/old/', destination: '/new', statusCode: 308 }] },
+          policies: { ...staticPlan.policies, hasServer: withServer },
+        },
+        bucket: new Bucket(stack, 'Assets'),
+        ...(withServer ? { computeFunctions: new Map([['server', server]]), serverComputeName: 'server' } : {}),
+      });
+      Template.fromStack(stack).resourceCountIs('AWS::ApiGatewayV2::Route', 1);
+      const warned = Annotations.fromStack(stack).findWarning('*', Match.stringLikeRegexp('RedirectNotExpressible'));
+      assert.equal(warned.length, withServer ? 1 : 0);
+    }
+  });
 });
 
 describe('ApiGatewayConstruct — Next.js routes with no image function', () => {
