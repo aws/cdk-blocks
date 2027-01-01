@@ -157,5 +157,10 @@
   },
   "optionalDependencies": {
     "@rollup/rollup-linux-x64-gnu": "^4.67.2"
+  },
+  "overrides": {
+    "@aws-amplify/graphql-docs-generator": {
+      "handlebars": "^4.7.10"
+    }
   }
 }
