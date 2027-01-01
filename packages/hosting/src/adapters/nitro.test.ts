@@ -1632,6 +1632,21 @@ void describe('nitroAdapter — which paths a prerender rule sends to S3', () =>
     const manifest = build({ '/**': { prerender: true } }, {});
     assert.deepStrictEqual(manifest.routes, [{ pattern: '/*', target: 'static' }]);
   });
+
+  void it("behind an HTTP API, a prerendered '/' stays on the server when it has an swr rule", () => {
+    const homePage = (rules: Record<string, unknown>) => {
+      writeMinimalNitroOutput(tmpDir, {
+        nitroJson: { preset: 'node-server' },
+        bundledRouteRules: rules,
+        publicFiles: { 'index.html': '<html></html>' },
+      });
+      writePackageJson(tmpDir, { nuxt: '^4.0.0' });
+      const manifest = withBuildProfile({ serverInvoke: 'http-api' }, () => nitroAdapter({ projectDir: tmpDir, skipBuild: true }));
+      return manifest.routes.find((route) => route.pattern === '/')?.target;
+    };
+    assert.strictEqual(homePage({}), 'static');
+    assert.strictEqual(homePage({ '/': { swr: 60 } }), undefined);
+  });
 });
 
 

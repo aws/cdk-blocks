@@ -682,7 +682,8 @@ still reaches the backend at its public endpoint.
 **API Gateway routes.** A raw route `/hooks/*` also serves `/hooks`. A backend
 route with a wildcard inside a segment (`/files*`) has no API Gateway form and
 fails synth (`UnsupportedRoutePatternError`); a route-table pattern of that
-shape is served by the default integration, with a synth warning
+shape, or one that ends in a slash behind the HTTP API, is served by the default
+integration, with a synth warning
 (`@aws-cdk-blocks/hosting:RouteNotExpressible`). The Next.js image endpoint
 (`/_next/image*` in the build output) is routed to the image function as
 `/_next/image` and `/_next/image/{proxy+}`; the second one takes the
@@ -706,7 +707,9 @@ Core `Hosting` uses these settings:
 - Nitro with no preset set, in a stack whose region is pinned to one with a
   Lambda Web Adapter layer (`LAMBDA_WEB_ADAPTER_SUPPORTED_REGIONS`, exported
   from `@aws-cdk-blocks/hosting/adapters`): the `node-server` preset, a Lambda Web
-  Adapter server run buffered.
+  Adapter server run buffered. A prerendered home page comes from S3, except
+  with a `swr` or `cache` route rule on `/`, or under `app.baseURL` (no HTTP API
+  route ends in a slash): there the server answers it.
 - Nitro otherwise, including a stack with no `env`: the `aws-lambda` preset,
   which the HTTP API serves while `awsLambda.streaming` is off. The CloudFront
   door serves that build too, so the same Nuxt app works behind both doors

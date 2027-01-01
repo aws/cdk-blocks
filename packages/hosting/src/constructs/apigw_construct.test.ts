@@ -94,6 +94,50 @@ describe('ApiGatewayConstruct — invoke permissions', () => {
   });
 });
 
+describe('ApiGatewayConstruct — a static home page', () => {
+  const routeKeys = (basePath: string | undefined, withServer: boolean): string[] => {
+    const stack = new Stack(new App(), 'Root', { env: { account: '111111111111', region: 'us-west-2' } });
+    const bucket = new Bucket(stack, 'Assets');
+    const server = new LambdaFunction(stack, 'Server', {
+      runtime: Runtime.NODEJS_22_X,
+      handler: 'index.handler',
+      code: Code.fromInline('exports.handler = async () => ({})'),
+    });
+    const plan: HostingPlan = {
+      ...staticPlan,
+      routes: { ...staticPlan.routes, entries: [{ pattern: `${basePath ?? ''}/`, kind: 'static' }] },
+      policies: { ...staticPlan.policies, hasServer: withServer, basePath },
+    };
+    new ApiGatewayConstruct(stack, 'ApiGw', {
+      plan,
+      bucket,
+      ...(withServer ? { computeFunctions: new Map([['server', server]]), serverComputeName: 'server' } : {}),
+    });
+    return Object.values(Template.fromStack(stack).findResources('AWS::ApiGatewayV2::Route'))
+      .map((route) => String(route.Properties.RouteKey))
+      .sort();
+  };
+
+  it('routes only GET and HEAD to S3, so a form can post to the server', () => {
+    assert.deepEqual(routeKeys(undefined, true), ['$default', 'GET /', 'HEAD /']);
+  });
+
+  it('routes every method to S3 when there is no server', () => {
+    assert.deepEqual(routeKeys(undefined, false), ['$default', 'ANY /']);
+  });
+
+  it('leaves the home page under a base path to the default: no HTTP API path ends in a slash', () => {
+    assert.deepEqual(routeKeys('/app', true), ['$default']);
+  });
+
+  it('warns about any other route that ends in a slash, which the default serves too', () => {
+    const stack = new Stack(new App(), 'Root', { env: { account: '111111111111', region: 'us-west-2' } });
+    const plan: HostingPlan = { ...staticPlan, routes: { ...staticPlan.routes, entries: [{ pattern: '/docs/', kind: 'static' }] } };
+    new ApiGatewayConstruct(stack, 'ApiGw', { plan, bucket: new Bucket(stack, 'Assets') });
+    assert.equal(Annotations.fromStack(stack).findWarning('*', Match.stringLikeRegexp('/docs/')).length, 1);
+  });
+});
+
 describe('ApiGatewayConstruct — Next.js routes with no image function', () => {
   // The Next.js route set behind the HTTP API with no image Lambda (preview).
   const stack = new Stack(new App(), 'NextNoImage', { env: { account: '111111111111', region: 'us-west-2' } });

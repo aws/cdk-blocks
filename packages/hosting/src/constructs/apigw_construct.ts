@@ -299,8 +299,15 @@ export class ApiGatewayConstruct extends Construct {
       const path = globToProxyPath(entry.pattern);
       if (path === null || seen.has(path) || backendPaths.has(path)) continue;
       if (path.startsWith('/cdk-blocks/') || path.startsWith('/aws-blocks/')) continue; // backend owns these
+      // No HTTP API path ends in a slash: the default serves the home page under a base path.
+      if (path !== '/' && path.endsWith('/')) {
+        if (path !== `${trimTrailingSlashes(plan.policies.basePath ?? '')}/`) inexpressible.push(entry.pattern);
+        continue;
+      }
       seen.add(path);
-      this.api.addRoutes({ path, methods: [HttpMethod.ANY], integration: integrationForKind(entry.kind) });
+      // A form can post to the home page, which only the server answers.
+      const methods = path === '/' && serverIntegration ? [HttpMethod.GET, HttpMethod.HEAD] : [HttpMethod.ANY];
+      this.api.addRoutes({ path, methods, integration: integrationForKind(entry.kind) });
     }
     warnInexpressibleRoutes(this, 'API Gateway', inexpressible);
     // Behind a server default, a redirect with no route reaches the server, not the proxy.
@@ -354,8 +361,8 @@ export class ApiGatewayConstruct extends Construct {
 
 /**
  * Warn at synth (`@aws-cdk-blocks/hosting:RouteNotExpressible`) for route-table
- * patterns API Gateway has no path form for (a wildcard inside a segment):
- * the door's default integration serves them instead.
+ * patterns API Gateway has no path form for (a wildcard inside a segment, or a
+ * trailing slash on an HTTP API): the door's default integration serves them instead.
  *
  * @internal Framework-only.
  */
@@ -363,7 +370,7 @@ export const warnInexpressibleRoutes = (scope: Construct, door: string, patterns
   if (patterns.length === 0) return;
   Annotations.of(scope).addWarningV2(
     '@aws-cdk-blocks/hosting:RouteNotExpressible',
-    `The ${door} front door can't express these route patterns (a wildcard inside a path segment), so its default ` +
+    `The ${door} front door can't express these route patterns (a wildcard inside a path segment, or a trailing slash), so its default ` +
       `integration serves them: ${patterns.join(', ')}.`,
   );
 };
