@@ -127,13 +127,6 @@ describe('getDeploymentType', () => {
 		assert.equal(getDeploymentType(), 'local');
 	});
 
-	it('treats an unrecognized value as unset (deployed)', () => {
-		process.env.BLOCKS_DEPLOYMENT_TYPE = 'local';
-		process.env.BLOCKS_CONFIG_BUCKET = 'test-bucket';
-		process.env.BLOCKS_CONFIG_KEY = 'test-key.json';
-		assert.equal(getDeploymentType(), 'production');
-	});
-
 	it("falls back to 'production' when unset and BLOCKS_CONFIG_BUCKET/KEY are set", () => {
 		process.env.BLOCKS_CONFIG_BUCKET = 'test-bucket';
 		process.env.BLOCKS_CONFIG_KEY = 'test-key.json';

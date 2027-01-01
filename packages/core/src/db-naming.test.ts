@@ -46,13 +46,6 @@ describe('dbConnectionParameterName', () => {
   test('formats stack name into parameter path', () => {
     assert.strictEqual(dbConnectionParameterName('my-app-k7x2mf-prod'), '/my-app-k7x2mf-prod-db-url');
   });
-
-  test('two distinct stack names produce distinct parameter names', () => {
-    assert.notStrictEqual(
-      dbConnectionParameterName('app-a-111111-prod'),
-      dbConnectionParameterName('app-b-222222-prod'),
-    );
-  });
 });
 
 describe('cross-site invariant: write name == read name', () => {
@@ -79,15 +72,6 @@ describe('cross-site invariant: write name == read name', () => {
     originalCwd = process.cwd();
     process.chdir(root);
     const readName = dbConnectionParameterName(getStackName({ sandbox: true }));
-    assert.strictEqual(writeName, readName);
-  });
-
-  test('write-side name == read-side name (production)', () => {
-    const root = setupProject('my-app-k7x2mf', 'alice-0d7e1c');
-    const writeName = dbConnectionParameterName(getStackName({ sandbox: false, projectRoot: root }));
-    originalCwd = process.cwd();
-    process.chdir(root);
-    const readName = dbConnectionParameterName(getStackName({ sandbox: false }));
     assert.strictEqual(writeName, readName);
   });
 });

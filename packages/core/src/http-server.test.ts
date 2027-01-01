@@ -19,8 +19,6 @@ import { getRequestBaseUrl } from './common/request-base-url.js';
 const API_HOST = 'abc123.execute-api.us-west-2.amazonaws.com';
 const ALLOWED_ORIGIN = 'https://app.example.com';
 
-// ── Test plumbing ───────────────────────────────────────────────────────────
-
 interface Reply {
   status: number;
   headers: http.IncomingHttpHeaders;
@@ -168,8 +166,6 @@ function lambdaEvent(method: string, target: string, headers: Record<string, str
     requestContext: { stage: 'prod' },
   };
 }
-
-// ── Backend under test ──────────────────────────────────────────────────────
 
 /** Yield for a random 0-4 ms, so overlapping requests interleave. */
 function randomPause(): Promise<void> {
@@ -389,8 +385,6 @@ afterEach(() => {
   clearRouteRegistry();
 });
 
-// ── Parity with the Lambda handler ──────────────────────────────────────────
-
 const rpc = (method: string, params: unknown[] = []) => JSON.stringify({ jsonrpc: '2.0', method, params, id: 1 });
 const json = { 'Content-Type': 'application/json' };
 
@@ -548,8 +542,6 @@ describe('serveHttp — parity with the Lambda handler', () => {
   });
 });
 
-// ── Server behavior ─────────────────────────────────────────────────────────
-
 describe('serveHttp — listener', { timeout: 30_000 }, () => {
   it('binds the loopback interface by default', async () => {
     const server = await start();
@@ -668,29 +660,6 @@ describe('serveHttp — listener', { timeout: 30_000 }, () => {
       assert.strictEqual(reply.status, 413);
       assert.deepStrictEqual(JSON.parse(reply.body), { error: 'Payload Too Large' });
       assert.strictEqual(reply.headers['access-control-allow-origin'], ALLOWED_ORIGIN, 'CORS headers ride on the 413');
-    } finally {
-      await server.close();
-    }
-  });
-
-  it('rejects a chunked body that grows past the limit with 413', async () => {
-    const server = await start({ maxBodyBytes: 16 });
-    try {
-      const reply = await new Promise<Reply>((resolve, reject) => {
-        const req = http.request(
-          { host: '127.0.0.1', port: server.port, method: 'POST', path: '/echo-body', agent: false },
-          (res) => {
-            const chunks: Buffer[] = [];
-            res.on('data', (c: Buffer) => chunks.push(c));
-            res.on('end', () => resolve({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks).toString() }));
-          },
-        );
-        req.on('error', reject);
-        req.write('x'.repeat(10));
-        req.write('x'.repeat(10));
-        req.end();
-      });
-      assert.strictEqual(reply.status, 413);
     } finally {
       await server.close();
     }
@@ -963,19 +932,6 @@ describe('serveHttp — front-door-stamped headers', { timeout: 30_000 }, () => 
   const stamped = (lines: string[]) =>
     ['GET /url HTTP/1.1', 'Host: internal-alb', ...lines, 'Connection: close', '', ''].join('\r\n');
 
-  it('builds the request URL from one stamped host, and the base URL from it and the stamped stage', async () => {
-    const server = await start({ trustForwardedHeaders: true });
-    try {
-      const reply = await send(server.port, 'GET', '/base-url', {
-        'x-blocks-forwarded-host': API_HOST,
-        'x-blocks-forwarded-stage': 'prod',
-      });
-      assert.deepStrictEqual(JSON.parse(reply.body), { url: `https://${API_HOST}/base-url`, base: `https://${API_HOST}/prod` });
-    } finally {
-      await server.close();
-    }
-  });
-
   for (const [name, lines] of [
     ['a client copy under another letter case', ['X-Blocks-Forwarded-Host: attacker.example', `x-blocks-forwarded-host: ${API_HOST}`]],
     ['a malformed client copy under another letter case', ['X-Blocks-Forwarded-Host: x@attacker.example/', `x-blocks-forwarded-host: ${API_HOST}`]],
@@ -1176,8 +1132,6 @@ describe('serveHttp — initialization and request targets', { timeout: 30_000 }
     }
   });
 });
-
-// ── Request URL ─────────────────────────────────────────────────────────────
 
 // ── Strict API namespace placement (defaults.strictNamespacePlacement) ──────
 

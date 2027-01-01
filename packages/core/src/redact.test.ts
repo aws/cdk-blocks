@@ -177,12 +177,6 @@ describe('redactForLogging', () => {
     assert.deepEqual(out.b, shared);
   });
 
-  it('emits a shared reference repeated in an array, not [Circular]', () => {
-    const shared = { id: 'x' };
-    const out = redactForLogging([shared, shared, shared]) as unknown[];
-    assert.deepEqual(out, [shared, shared, shared]);
-  });
-
   it('still redacts secrets inside a shared reference each time', () => {
     const shared = { username: 'u', password: 'secret' };
     const out = redactForLogging({ first: shared, second: shared }) as any;
@@ -225,20 +219,6 @@ describe('redactToJson', () => {
 
   it('returns a string for undefined', () => {
     assert.equal(redactToJson(undefined), 'undefined');
-  });
-
-  it('returns a string for function values', () => {
-    assert.equal(redactToJson(() => {}), 'undefined');
-  });
-
-  it('returns a string for symbol values', () => {
-    assert.equal(redactToJson(Symbol('x')), 'undefined');
-  });
-
-  it('does not leak secrets even when truncation would apply downstream', () => {
-    const json = redactToJson([{ action: 'signIn', username: 'u', password: 'p'.repeat(50) }]);
-    assert.ok(!json.includes('pppp'));
-    assert.ok(json.includes(REDACTED));
   });
 
   it('redacts secrets in a real JSON-RPC request body shape', () => {

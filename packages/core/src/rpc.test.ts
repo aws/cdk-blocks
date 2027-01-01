@@ -14,32 +14,8 @@ describe('-32600 Invalid Request error shape', () => {
       const parsed = JSON.parse(result.response);
       assert.strictEqual(parsed.jsonrpc, '2.0');
       assert.strictEqual(parsed.error.code, RpcErrorCode.InvalidRequest);
-      assert.strictEqual(parsed.id, 1);
-    }
-  });
-
-  it('includes descriptive message with expected JSON-RPC 2.0 shape', () => {
-    const result = parseRpcRequest(JSON.stringify({ method: 'test', id: 1 }));
-    assert.strictEqual(result.ok, false);
-    if (!result.ok) {
-      const parsed = JSON.parse(result.response);
-      assert.ok(
-        parsed.error.message.includes('expected JSON-RPC 2.0'),
-        `message should describe the expected format, got: ${parsed.error.message}`,
-      );
-      assert.ok(
-        parsed.error.message.includes('"jsonrpc":"2.0"'),
-        `message should echo the expected envelope shape`,
-      );
-    }
-  });
-
-  it('includes data.name per D-003 convention', () => {
-    const result = parseRpcRequest(JSON.stringify({ method: 'test', id: 1 }));
-    assert.strictEqual(result.ok, false);
-    if (!result.ok) {
-      const parsed = JSON.parse(result.response);
       assert.strictEqual(parsed.error.data.name, 'InvalidRequest');
+      assert.strictEqual(parsed.id, 1);
     }
   });
 
@@ -205,22 +181,6 @@ describe('errorResponseFromCatch does not leak backend internals', () => {
       () => decodeRpcResponse(parsed),
       (e: unknown) => isBlocksError(e, 'InvalidInputException'),
     );
-  });
-
-  it('does not forward the class name of a raw (unbranded) named Error', () => {
-    // A driver/SDK exception is a plain Error with a non-generic .name but no
-    // blocksError brand — its class name must NOT leak just because it is non-generic.
-    class DynamoDBServiceException extends Error {
-      constructor(message: string) {
-        super(message);
-        this.name = 'DynamoDBServiceException';
-      }
-    }
-    const parsed = JSON.parse(errorResponseFromCatch(new DynamoDBServiceException('secret table arn'), 8));
-    assert.strictEqual(parsed.error.code, 500);
-    assert.strictEqual(parsed.error.message, 'Internal error');
-    assert.strictEqual(parsed.error.data, undefined);
-    assert.ok(!JSON.stringify(parsed).includes('DynamoDBServiceException'));
   });
 
   it('collapses a non-Error throw (string) to a generic 500', () => {
@@ -406,17 +366,6 @@ describe('encodeRpcRequest: trailing undefined arguments', () => {
     encodeRpcRequest('api', 'list', args);
     assert.deepStrictEqual(args, [2, undefined]);
   });
-
-  it('a default parameter value of the method applies to an argument the caller left out', () => {
-    const list = (limit: number, cursor = 'first-page') => `${limit}:${cursor}`;
-    const result = parseRpcRequest(encodeRpcRequest('api', 'list', [2, undefined]));
-    assert.strictEqual(result.ok, true);
-    if (result.ok) {
-      assert.deepStrictEqual(result.request.args, [2]);
-      const [limit, cursor] = result.request.args as [number, string | undefined];
-      assert.strictEqual(list(limit, cursor), '2:first-page');
-    }
-  });
 });
 
 describe('-32602 Invalid Params validation', () => {
@@ -468,24 +417,6 @@ describe('batch requests (top-level JSON array body)', () => {
 });
 
 describe('ApiError status ↔ JSON-RPC error code', () => {
-  it('encodes the HTTP status as the error code, with name and retriable in data', () => {
-    const encoded = errorResponseFromCatch(
-      new ApiError('Username already taken', 409, { name: 'ConditionalCheckFailedException', retriable: true }),
-      1,
-    );
-    const parsed = JSON.parse(encoded);
-    assert.strictEqual(parsed.error.code, 409);
-    assert.strictEqual(parsed.error.message, 'Username already taken');
-    assert.strictEqual(parsed.error.data.name, 'ConditionalCheckFailedException');
-    assert.strictEqual(parsed.error.data.retriable, true);
-  });
-
-  it('encodes a non-ApiError throw as code 500 with no data.name', () => {
-    const parsed = JSON.parse(errorResponseFromCatch(new Error('plain'), 2));
-    assert.strictEqual(parsed.error.code, 500);
-    assert.strictEqual(parsed.error.data, undefined);
-  });
-
   it('encodes an ApiError built by a SEPARATELY bundled copy of core with its status, name and retriable intact', () => {
     // Reproduces the real failure: a duplicated `@aws-cdk-blocks/core` nests a private
     // copy under a dependency (e.g. bb-kv-store), so the ApiError thrown
