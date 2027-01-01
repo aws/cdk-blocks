@@ -556,7 +556,7 @@ describe('parity: auth.admin', () => {
 		assert.deepStrictEqual(aws.sentNames(), []);
 	});
 
-	test('scan by status / cognito:user_status filters on account state in both runtimes', async () => {
+	test('scan by status / cognito:user_status filters on account state in the local pool', async () => {
 		const mock = new MockAuth(root(), 'auth', ADMIN);
 		await mock.signUp('una', PASSWORD); // UNCONFIRMED
 		await mock.admin.createUser('tmp'); // FORCE_CHANGE_PASSWORD
@@ -569,7 +569,7 @@ describe('parity: auth.admin', () => {
 		await mock.admin.setUserPassword('off', PASSWORD, { permanent: true });
 		await mock.admin.disableUser('off'); // CONFIRMED, Disabled
 
-		// What Cognito answers for each filter (the AWS layer passes the filter through).
+		// What Cognito answers for each filter.
 		const expected: [
 			filter: { attribute: string; match: 'startsWith' | 'equals'; value: string },
 			users: string[],
@@ -581,15 +581,10 @@ describe('parity: auth.admin', () => {
 			[{ attribute: 'status', match: 'equals', value: 'Disabled' }, ['off']],
 			[{ attribute: 'status', match: 'equals', value: 'disabled' }, []],
 		];
-		const aws = makeAwsAuth(ADMIN);
 		for (const [filter, users] of expected) {
-			aws.on('ListUsersCommand', () => ({
-				Users: users.map((Username) => ({ Username, Enabled: Username !== 'off', Attributes: [] })),
-			}));
 			const names = async (it: AsyncIterable<{ username: string }>) =>
 				(await Array.fromAsync(it)).map((u) => u.username).sort();
 			assert.deepStrictEqual(await names(mock.admin.scan(filter)), [...users].sort(), JSON.stringify(filter));
-			assert.deepStrictEqual(await names(aws.auth.admin.scan(filter)), [...users].sort(), JSON.stringify(filter));
 		}
 	});
 

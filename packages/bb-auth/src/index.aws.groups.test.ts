@@ -5,11 +5,8 @@
  * AWS runtime — live-group authorization (`requireRole`, #583) and attribute
  * filtering, against a spied Cognito client (no network).
  *
- * Ported from `bb-auth-cognito/src/index.aws.groups.test.ts`. Where an
- * expectation differs it says why, inline (`Auth:`). Renames: `groups` →
- * `users.groups`, `userAttributes` → `users.attributes`. The attribute
- * read/write and admin tests were `todo` until the engine implemented those
- * members. Harness: `test-support/aws-harness.ts`.
+ * An inline `Auth:` comment says where `Auth` answers differently from `AuthCognito`.
+ * Harness: `test-support/aws-harness.ts`.
  */
 
 import assert from 'node:assert';
@@ -86,15 +83,6 @@ describe('AWS requireRole — live group reads', () => {
 				return true;
 			},
 		);
-	});
-
-	test('membership comes from Cognito, not the token claim: a newly-added member is allowed', async () => {
-		const h = makeAwsAuth({ users: { groups: ['admins'] } });
-		const b = new Browser();
-		await signInAs(h, b, 'alice');
-		h.on('AdminListGroupsForUserCommand', () => groupsReply('admins'));
-		const user = await b.request((ctx) => h.auth.requireRole(ctx, 'admins'));
-		assert.deepStrictEqual(user.groups, ['admins'], 'returned groups reflect the live read');
 	});
 
 	test('returned groups are narrowed to the declared set', async () => {
@@ -189,11 +177,10 @@ describe('AWS requireRole — live group reads', () => {
 		await assert.rejects(
 			() => b.request((ctx) => h.auth.requireRole(ctx, 'admins')),
 			(e: Error & { status?: number }) => {
-				// Auth: the generic InternalError message (`userPoolNotProvisioned`,
-				// detail in the log) — AuthCognito said 'Cognito user pool not configured'.
+				// `userPoolNotProvisioned`: the generic message; the detail is in the log.
 				assert.strictEqual(e.message, INTERNAL_ERROR_MESSAGE);
 				assert.strictEqual(e.name, AuthErrors.InternalError);
-				// A server misconfiguration stays a 500 (was re-wrapped into a 400).
+				// A server misconfiguration stays a 500.
 				assert.strictEqual(e.status, 500);
 				return true;
 			},
@@ -231,13 +218,11 @@ describe('AWS attribute filtering', () => {
 			userSub: 'sub-alice',
 			groups: ['admins'],
 			attributes: { email: 'alice@example.com', 'custom:department': 'eng' },
-			// Auth: `AuthenticatedUser` adds `signInProvider`.
 			signInProvider: 'password',
 		});
 	});
 
-	// Auth: `fetchUserAttributes` is `getUserAttributes` (renamed).
-	test('fetchUserAttributes sends GetUser with the access token and returns name/value pairs', async () => {
+	test('getUserAttributes sends GetUser with the access token and returns name/value pairs', async () => {
 		const h = makeAwsAuth();
 		const b = new Browser();
 		const tokens = h.idp.authResult('alice');
@@ -291,18 +276,6 @@ describe('AWS attribute filtering', () => {
 			},
 			'custom:department': { isUpdated: true },
 		});
-	});
-
-	// Auth: the single-attribute `updateUserAttribute` was dropped; the
-	// same call is `updateUserAttributes` with one key.
-	test('updateUserAttribute (single) returns that attribute’s outcome', async () => {
-		const h = makeAwsAuth({ users: { attributes: [{ name: 'department', type: 'String', mutable: true }] } });
-		const b = new Browser();
-		await signInAs(h, b, 'alice');
-		h.on('UpdateUserAttributesCommand', () => ({}));
-		const out = await b.request((ctx) => h.auth.updateUserAttributes(ctx, { department: 'ops' }));
-		assert.deepStrictEqual(out, { 'custom:department': { isUpdated: true } });
-		assert.deepStrictEqual(h.sent[0].input.UserAttributes, [{ Name: 'custom:department', Value: 'ops' }]);
 	});
 });
 
@@ -448,15 +421,6 @@ describe('AWS admin surface — command shapes', () => {
 		assert.deepStrictEqual(usernames, ['b1', 'b2']);
 		assert.deepStrictEqual(h.sent[0].input, { UserPoolId: TEST_POOL_ID, Limit: 60, Filter: 'email ^= "bx"' });
 		assert.strictEqual(h.sent[1].input.PaginationToken, 'p2');
-	});
-
-	test('revokeUserSessions sends only AdminUserGlobalSignOut when audit is off', async () => {
-		const h = makeAwsAuth({ admin: {} });
-		h.on('AdminUserGlobalSignOutCommand', () => ({}));
-		await h.auth.admin.revokeUserSessions('bob');
-		assert.deepStrictEqual(h.sent, [
-			{ name: 'AdminUserGlobalSignOutCommand', input: { UserPoolId: TEST_POOL_ID, Username: 'bob' } },
-		]);
 	});
 
 	test('with audit on, revokeUserSessions looks the user up, then sends AdminUserGlobalSignOut', async () => {

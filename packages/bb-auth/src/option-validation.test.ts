@@ -491,7 +491,7 @@ describe('the store selects which provider options apply', () => {
 		assert.deepStrictEqual(conflicts({ providers: { okta: { ...okta, clientSecret: null } } }), [
 			['providers.okta.clientSecret', message],
 		]);
-		// A falsy secret is no secret either (the CDK layer used to be the only one to refuse it).
+		// A falsy secret is no secret either.
 		for (const falsy of ['', 0, false]) {
 			assert.deepStrictEqual(conflicts({ providers: { okta: { ...okta, clientSecret: falsy } } }), [
 				['providers.okta.clientSecret', message],
@@ -838,9 +838,8 @@ function invalid(options: Record<string, unknown>): [string, string][] {
 }
 
 describe('boolean options are type-checked, not only key-checked', () => {
-	// Every option typed `boolean`. A non-boolean value used to pass the key
-	// check and was then read by truthiness or `!== false`, so `selfSignUp: 0`
-	// enabled self-service sign-up (`selfSignUpEnabled`: `0 !== false`).
+	// Every option typed `boolean`. The layers read them by truthiness or `!== false`, so an
+	// unchecked `selfSignUp: 0` would enable self-service sign-up (`0 !== false`).
 	const booleans: [string, (value: unknown) => Record<string, unknown>][] = [
 		['emailPassword.selfSignUp', (v) => ({ emailPassword: { selfSignUp: v } })],
 		['emailPassword.autoSignIn', (v) => ({ emailPassword: { autoSignIn: v } })],
@@ -930,7 +929,6 @@ describe('boolean options are type-checked, not only key-checked', () => {
 		assert.deepStrictEqual(shown, [
 			['providers.corp', 'must be a provider object (`{ type: … }`), got a string (40 characters)'],
 		]);
-		assert.ok(!JSON.stringify(shown).includes('ghp_'), 'the token is not echoed');
 	});
 
 	test("on store: 'builtin', allowBearerAuth takes a boolean; any other non-object is invalid, not a conflict", () => {

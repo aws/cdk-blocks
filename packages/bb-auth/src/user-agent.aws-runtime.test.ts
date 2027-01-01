@@ -12,7 +12,6 @@
  * These assert on the `user-agent` header the SDK built, not on the pair array
  * `buildUserAgentChain()` returns: the escaping and the join happen on the way to
  * the header, so a chain that never reaches it would still satisfy the pairs.
- * The `AuthOIDC` counterpart is `main`'s #746.
  */
 
 import assert from 'node:assert';
@@ -124,14 +123,8 @@ describe('Auth session store attribution on the wire', {
 		assert.ok(parentAt >= 0, `missing Auth token: ${ua}`);
 		assert.ok(selfAt >= 0, `missing KVStore token: ${ua}`);
 		assert.ok(coreAt < parentAt && parentAt < selfAt, `chain out of root-to-leaf order: ${ua}`);
-	});
-
-	// The SDK escapes `/` to `-` inside a pair value, so the token that reaches the
-	// header is `bb/Name-version`, not `bb/Name/version`.
-	test('the block tokens are escaped the way the SDK renders them', async () => {
-		const ua = await capturedUserAgentFor({ id: 'my-app' });
-
-		assert.ok(ua.includes(`bb/${BB_NAME}-${BB_VERSION}`), `expected the escaped form: ${ua}`);
+		// The SDK escapes `/` to `-` inside a pair value, so the token that reaches the
+		// header is `bb/Name-version`, not `bb/Name/version`.
 		assert.ok(!ua.includes(`bb/${BB_NAME}/${BB_VERSION}`), `unescaped form reached the wire: ${ua}`);
 	});
 

@@ -122,9 +122,7 @@ describe('AWS Auth.protect', () => {
 		const b = new Browser();
 		await signInAs(h, b, 'alice');
 		const me = await b.request((ctx) => invoke(notesApi, 'whoAmI', ctx));
-		assert.ok(typeof me === 'object' && me !== null);
-		assert.strictEqual(Reflect.get(me, 'username'), 'alice');
-		assert.match(String(Reflect.get(me, 'userSub')), /\S/);
+		assert.deepStrictEqual(me, { username: 'alice', userSub: 'sub-alice' });
 		assert.deepStrictEqual(ran, ['whoAmI']);
 		assert.strictEqual(factoryCalls.notesApi, 1, '`methods` ran once, after the guard');
 	});

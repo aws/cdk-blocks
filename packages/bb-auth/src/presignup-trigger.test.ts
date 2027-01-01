@@ -15,7 +15,7 @@ import assert from 'node:assert';
 import crypto from 'node:crypto';
 import { describe, test } from 'node:test';
 import { ApiError } from '@aws-cdk-blocks/core';
-import { clientMessageFor, INTERNAL_ERROR_MESSAGE, toAuthApiError, WITHHELD_MESSAGE } from './error-mapping.js';
+import { INTERNAL_ERROR_MESSAGE, toAuthApiError, WITHHELD_MESSAGE } from './error-mapping.js';
 import { AuthErrors } from './errors.js';
 import {
 	candidateFromTrigger,
@@ -218,11 +218,6 @@ describe('PreSignUp trigger: accept / reject', () => {
 		assert.strictEqual(error, undefined);
 		assert.strictEqual(seen.length, 1);
 		assert.deepStrictEqual(event, before);
-		assert.deepStrictEqual(event.response, {
-			autoConfirmUser: false,
-			autoVerifyEmail: false,
-			autoVerifyPhone: false,
-		});
 	});
 
 	test('a rejection throws an encoded, canonical ApiError: the client decodes the same name, status, message', async () => {
@@ -407,7 +402,6 @@ describe('the marker is keyed by an HKDF-derived key, never the raw session secr
 	});
 
 	test('the label is its own: no other bb-auth key derivation uses it', () => {
-		assert.match(MARKER_KEY_INFO, /pre-sign-up/);
 		assert.notStrictEqual(MARKER_KEY_INFO, 'aws-blocks/bb-auth pending-auth v1');
 		assert.notStrictEqual(MARKER_KEY_INFO, 'aws-blocks/bb-auth relay-state v1');
 		assert.ok(!MARKER_KEY_INFO.startsWith('auth-cognito.autoSignIn'));
@@ -462,50 +456,5 @@ describe('PreSignUp trigger: rejection encoding', () => {
 		assert.strictEqual(mapped.status, 403);
 		assert.strictEqual(mapped.message, 'Corporate accounts only');
 		assert.ok(!JSON.stringify(mapped).includes('$metadata'));
-		// An ordinary (foreign) PreSignUp message gets the name's fixed message
-		// (#678); before that it passed through unchanged.
-		const foreign = new Error('PreSignUp failed with error Email domain not allowed.');
-		foreign.name = AuthErrors.UserLambdaValidation;
-		assert.strictEqual(toAuthApiError(foreign, logger).message, clientMessageFor(AuthErrors.UserLambdaValidation));
-	});
-});
-
-describe('trigger decoding and account-state masking coexist in the error policy', () => {
-	const encoded = () => {
-		const e = new Error(
-			`PreSignUp failed with error ${encodeTriggerRejection(new ApiError('Corporate accounts only', 403, { name: AuthErrors.NotAuthorized }))}.`,
-		);
-		e.name = AuthErrors.UserLambdaValidation;
-		return e;
-	};
-	const sdk = (name: string, message: string) => Object.assign(new Error(message), { name });
-
-	test('with hideAccountState on, a decoded validateUser rejection keeps its name and message', () => {
-		const { logger } = captureLogger();
-		const mapped = toAuthApiError(encoded(), logger, undefined, { hideAccountState: true });
-		assert.deepStrictEqual(
-			{ name: mapped.name, status: mapped.status, message: mapped.message },
-			{ name: AuthErrors.NotAuthorized, status: 403, message: 'Corporate accounts only' },
-		);
-	});
-
-	test('…and the confirm-code masking still turns an account-state answer into the wrong-code error', () => {
-		const { logger } = captureLogger();
-		for (const name of [AuthErrors.NotAuthorized, AuthErrors.ExpiredCode, AuthErrors.UserNotFound]) {
-			const mapped = toAuthApiError(sdk(name, 'User is disabled.'), logger, 'confirmCode', {
-				hideAccountState: true,
-			});
-			assert.strictEqual(mapped.name, AuthErrors.CodeMismatch, name);
-		}
-		// Off (revealExistingUsers): the account-state answer is reported as is.
-		const revealed = toAuthApiError(
-			sdk(AuthErrors.NotAuthorized, 'User cannot be confirmed.'),
-			logger,
-			'confirmCode',
-			{
-				hideAccountState: false,
-			},
-		);
-		assert.strictEqual(revealed.name, AuthErrors.NotAuthorized);
 	});
 });

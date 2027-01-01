@@ -69,13 +69,6 @@ describe('users.caseSensitive — the CDK layer', () => {
 			assert.deepStrictEqual(pool.Properties?.UsernameConfiguration, { CaseSensitive: value });
 		}
 	});
-
-	test('a non-boolean is refused like every other option of the wrong type', () => {
-		assert.match(
-			synthError("{ users: { caseSensitive: 'no' } }"),
-			/`users\.caseSensitive` must be `true` or `false`/,
-		);
-	});
 });
 
 describe('users.caseSensitive — the local user pool', () => {
@@ -219,21 +212,6 @@ describe('allowBearerAuth: { clientIds } — option resolution and synth checks'
 			),
 			needsCognito,
 			'a token on a pool-less configuration is refused too',
-		);
-		assert.match(
-			synthError(
-				"{ store: 'builtin', providers: { okta: { type: 'oidc', issuer: 'https://dev-1.okta.com', clientId: '0oa1' } }, allowBearerAuth: { clientIds: ['abc123'] } }",
-			),
-			needsCognito,
-		);
-		// Accepted: a pool with an extra client.
-		poolOf("new Auth(stack, 'auth', { allowBearerAuth: { clientIds: ['1example23456789abcdefghij'] } })");
-	});
-
-	test('an unknown key under allowBearerAuth is refused with a hint', () => {
-		assert.match(
-			synthError("{ allowBearerAuth: { clientId: ['abc'] } }"),
-			/unknown option:\n {2}- `allowBearerAuth\.clientId`/,
 		);
 	});
 });

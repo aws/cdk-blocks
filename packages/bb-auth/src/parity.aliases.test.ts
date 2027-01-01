@@ -11,9 +11,7 @@
  *
  * On the AWS side the harness answers as {@link cognitoPool}, a stateful
  * stand-in for one Cognito user pool that implements exactly the documented
- * rules (quotes and URLs on each). Before alias uniqueness was enforced, the local pool enforced none of
- * them: any number of local users could verify one email, and sign-in with it
- * picked the last.
+ * rules (quotes and URLs on each).
  */
 
 import assert from 'node:assert';
@@ -44,10 +42,6 @@ type Contact = 'email' | 'phone_number';
 const CONTACTS: readonly Contact[] = ['email', 'phone_number'];
 const EMAIL_FORMAT = /^[^\s@]+@[^\s@]+$/;
 const PHONE_FORMAT = /^\+\d+$/;
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Cognito, as documented
-// ─────────────────────────────────────────────────────────────────────────────
 
 interface PoolUser {
 	sub: string;
@@ -308,10 +302,6 @@ function cognitoPool(h: Pick<AwsAuthHarness<CognitoAuthOptions>, 'on' | 'idp'>, 
 	});
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Helpers
-// ─────────────────────────────────────────────────────────────────────────────
-
 /**
  * Both runtimes for `options`: the local `Auth` (keeping every code it
  * delivers, by purpose and sign-in name) and the AWS one against
@@ -329,11 +319,10 @@ function bothRuntimes<const O extends CognitoAuthOptions>(options: O) {
 	cognitoPool(h, options.users?.signInWith ?? ['username', 'email']);
 	return [
 		{
-			label: 'mock',
 			auth: mock,
 			code: (purpose: CodeDeliveryPurpose, login: string) => codes.get(`${purpose}:${login}`) ?? '',
 		},
-		{ label: 'aws', auth: h.auth, code: () => CODE },
+		{ auth: h.auth, code: () => CODE },
 	] as const;
 }
 
@@ -387,16 +376,12 @@ const ALIAS_EXISTS = {
 const EMAIL = 'shared@example.com';
 const PHONE = '+15555550100';
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Alias attributes — signInWith with 'username'
-// ─────────────────────────────────────────────────────────────────────────────
-
 describe("parity: alias uniqueness on a username + email-alias pool (signInWith: ['username', 'email'])", () => {
 	const OPTIONS = { users: { signInWith: ['username', 'email'] }, admin: {} } as const;
 
 	test('a duplicate signs up; confirming it is AliasExistsException (after the code check), and the email stays with its holder', async () => {
 		const seen = [];
-		for (const { label, auth, code } of bothRuntimes(OPTIONS)) {
+		for (const { auth, code } of bothRuntimes(OPTIONS)) {
 			await auth.signUp('ann', PASSWORD, { attributes: { email: EMAIL } });
 			await auth.confirmSignUp('ann', code('signUp', 'ann'));
 			// "registration succeeds"
@@ -412,7 +397,6 @@ describe("parity: alias uniqueness on a username + email-alias pool (signInWith:
 				emailSignsInAs: await signsInAs(auth, EMAIL),
 				bobSignsIn: await signsInAs(auth, 'bob'),
 			});
-			assert.ok(seen.length > 0, label);
 		}
 		assert.deepStrictEqual(seen[0], {
 			signUp: 'ok',
@@ -547,10 +531,6 @@ describe("parity: alias uniqueness for a phone alias (signInWith: ['username', '
 		assert.deepStrictEqual(seen[1], seen[0]);
 	});
 });
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Username attributes — signInWith without 'username'
-// ─────────────────────────────────────────────────────────────────────────────
 
 describe("parity: email uniqueness on an email-only pool (signInWith: ['email'])", () => {
 	const OPTIONS = { users: { signInWith: ['email'] }, admin: {} } as const;

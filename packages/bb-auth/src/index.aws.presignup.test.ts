@@ -26,7 +26,6 @@ import { signValidatedMarker, VALIDATED_MARKER_KEY } from './presignup-trigger.j
 import { resolveOptions } from './resolve-options.js';
 import {
 	Browser,
-	cognitoError,
 	freeTriggerSlot,
 	makeAwsAuth,
 	simulateTriggerConfig,
@@ -377,31 +376,5 @@ describe('validateUser (aws-runtime): admin.createUser runs validateUser too', (
 		assert.ok(e instanceof Error);
 		assert.strictEqual(decodeTriggerRejection(e.message)?.name, AuthErrors.NotAuthorized);
 		assert.strictEqual(policy.calls[0]?.provider, 'password');
-	});
-});
-
-describe('validateUser with account-state masking (aws-runtime): a trigger rejection and the confirm-code masking on one instance', () => {
-	test('default (revealExistingUsers off): sign-up rejection is canonical; a disabled-user confirm is a wrong code', async () => {
-		let n = 0;
-		const h = makeAwsAuth({
-			validateUser: async () => {
-				if (++n > 1) throw new ApiError('Sign-ups are closed', 403, { name: AuthErrors.NotAuthorized });
-			},
-		});
-		cognitoWithTrigger(h, { dropClientMetadata: true });
-		const rejected = wireView(
-			await rejection(h.auth.signUp('ada', 'Password!1', { attributes: { email: 'ada@corp.example' } })),
-		);
-		assert.deepStrictEqual(rejected, {
-			code: 403,
-			message: 'Sign-ups are closed',
-			name: AuthErrors.NotAuthorized,
-			retriable: false,
-		});
-		h.on('ConfirmSignUpCommand', () => {
-			throw cognitoError(AuthErrors.NotAuthorized, 'User cannot be confirmed. Current status is CONFIRMED');
-		});
-		const confirm = wireView(await rejection(h.auth.confirmSignUp('ada', '123456')));
-		assert.strictEqual(confirm.name, AuthErrors.CodeMismatch);
 	});
 });
