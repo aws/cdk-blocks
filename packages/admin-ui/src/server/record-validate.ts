@@ -9,18 +9,8 @@ import { keySchemaFields } from './pair-key.js';
  *
  * Every rejection here is a caller error reported as an actionable message with
  * the offending path, so the editor can point at the field rather than
- * surrendering a 500. Two hazards the reference implementation gets wrong:
- *
- * - Its JSON-safety walk has no depth limit. 100 KB of `[[[[…]]]]` passes the
- *   byte cap, then recurses far enough to throw `RangeError: Maximum call stack
- *   size exceeded` — a validation problem escaping as a crash. `MAX_DEPTH` turns
- *   that back into an ordinary validation error.
- * - It accepts `Set`, `Map`, `Buffer`/`Uint8Array` and `Date` instances, which
- *   JSON cannot express. Those are real DynamoDB attribute types (`SS`/`NS`/`BS`
- *   sets, `B` binary) and a timestamp convention on top of them; a record read
- *   from a table that already holds a set cannot be round-tripped through a JSON
- *   editor. Refusing loudly, naming the type, is the documented non-goal — the
- *   alternative is silently mangling the item on write.
+ * surrendering a 500. `MAX_DEPTH` bounds the JSON walk, because 100 KB of nested
+ * arrays passes the byte cap and would overflow the call stack.
  */
 
 /** A record the caller must fix, with the path of the offending value when known. */

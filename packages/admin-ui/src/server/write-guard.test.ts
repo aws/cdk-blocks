@@ -15,10 +15,8 @@ afterEach(() => {
 
 describe('the window length itself', () => {
 	it('is fifteen minutes, pinned to the literal value', () => {
-		// Every other assertion in this file references the symbol, which left the
-		// duration defended by nothing: changing 15 minutes to 15 hours — or 15
-		// seconds — kept all 700 tests green. The length of a security window is a
-		// product decision, so it gets an assertion that names the number.
+		// Every other assertion in this file uses the symbol, so only this one defends the number. The length of a
+		// security window is a product decision.
 		assert.strictEqual(UNLOCK_TTL_MS, 900_000);
 		assert.strictEqual(UNLOCK_TTL_MS, 15 * 60 * 1000);
 	});

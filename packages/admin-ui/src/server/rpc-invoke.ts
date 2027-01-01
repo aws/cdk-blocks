@@ -5,23 +5,19 @@
  * Posts one JSON-RPC call at a resolved endpoint and turns the outcome into a
  * result the user can read.
  *
- * The point of this module is that four things which the reference console
- * collapses into a single `ok` boolean are four different diagnoses:
+ * Four outcomes are four different diagnoses:
  *
  *   1. The call never went out — a malformed method, caught here rather than
  *      posted. `transportErrorCode: 'BAD_METHOD'`, `httpStatus: 0`.
  *   2. The call could not reach anything. Split in two on purpose: `'TIMEOUT'`
  *      means "your app is slow / wedged", `'UNREACHABLE'` means "nothing is
- *      listening". They lead to different next steps, so the reference's single
- *      catch block — which reports both as unreachable under a 502 it invented —
- *      throws away the more useful half of the answer.
+ *      listening". They lead to different next steps.
  *   3. The app answered with an HTTP status. That status is reported VERBATIM: a
  *      401 from the app's own auth is a result to inspect, not a failure of the
  *      dashboard, so it is never rewritten into an error of ours.
  *   4. The app answered 200 carrying a JSON-RPC error envelope. `ok` is still
  *      true, because transport succeeded; the error surfaces in `rpcError` with
- *      its `kind`. The reference reads `ok: response.ok` here and so reports a
- *      failed call as a success.
+ *      its `kind`.
  *
  * `ok` therefore means TRANSPORT success only — a response was received — and
  * nothing about whether the method did what was asked.
@@ -107,15 +103,11 @@ export async function invokeRpc(params: InvokeParams): Promise<InvokeResult> {
 	const fetchImpl = params.fetchImpl ?? fetch;
 	const now = params.now ?? Date.now;
 
-	// Outcome 1: never dispatched. Validating before the fetch is what keeps a
-	// method like '../../admin' off the wire entirely, rather than posting it and
-	// reporting back whatever the app made of it.
 	if (!isValidRpcMethod(method)) {
 		return {
 			endpoint,
 			ok: false,
-			// 0, not a borrowed 502: no request was made, so there is no status to
-			// report. A synthesised status would read as the app having answered.
+			// No request was made, so there is no status to report.
 			httpStatus: 0,
 			durationMs: 0,
 			body: null,
@@ -135,14 +127,10 @@ export async function invokeRpc(params: InvokeParams): Promise<InvokeResult> {
 	const post = (url: string) =>
 		fetchImpl(url, {
 			method: 'POST',
-			// Content-Type and NOTHING else. The reference forwards the incoming
-			// `Cookie` header, which hands the developer's dashboard session to
-			// whatever host the endpoint names — an endpoint that is user-supplied
-			// configuration. An auth-gated method answering 401 is a legitimate,
-			// inspectable result (outcome 3), which is a better failure mode than
-			// leaking a session to get a 200. Adding a credential path later is a
-			// deliberate design with its own threat model — an allowlist of hosts,
-			// an explicit per-call token — not a convenience to bolt on here.
+			// Content-Type and NOTHING else. The endpoint comes from configuration, so a
+			// forwarded `Cookie` or credential would go to whatever host it names. A 401
+			// is a legitimate result (outcome 3). A credential path needs its own threat
+			// model (D25).
 			headers: { 'content-type': 'application/json' },
 			body,
 			signal: AbortSignal.timeout(timeoutMs),
@@ -180,11 +168,6 @@ export async function invokeRpc(params: InvokeParams): Promise<InvokeResult> {
 
 	const parsedBody = await readBody(response);
 	const durationMs = now() - startedAt;
-	// Outcomes 3 and 4. The status is passed through untouched, and the JSON-RPC
-	// error is reported beside it rather than folded into it: `ok` answers "did a
-	// response arrive", `httpStatus` answers "what did the app say", `rpcError`
-	// answers "did the method fail". Collapsing them loses two of the three.
-	//
 	// The body is NOT redacted. The data browser masks fields because it bulk-
 	// displays records the user never asked for individually; here the user named
 	// one method and asked what it returns, so masking part of the answer would

@@ -21,13 +21,7 @@ function block(id: string, secret = false): DiscoveredBlock {
 	};
 }
 
-/**
- * One row as the join produces it, so the view is tested on real input.
- *
- * The address is passed in the stack-prefixed form a deployed stack actually
- * creates, not the bare `/${fullId}` these fixtures used to assume: that
- * assumption is what hid the addressing bug a real deploy found.
- */
+/** One row as the real join produces it, with the stack-prefixed address a deployed stack creates, not `/${fullId}`. */
 function row(id: string, secret = false, live: string[] = [`/stack-shop-${id}`]) {
 	const inventory = joinSettings({
 		blocks: [block(id, secret)],

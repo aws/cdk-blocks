@@ -45,16 +45,6 @@ function methodTypes(method: ApiMethod): string {
 	return `${method.name}(${params})`;
 }
 
-/*
- * The category order and labels, the four-way `UnmatchedReason`, its badge
- * titles and `TYPES_WITHOUT_OWN_RESOURCES` all used to be declared here. They
- * now live in `src/nav/inventory-tree.ts` and are imported above, because the
- * second-level nav needs exactly the same answers: a second copy is how this
- * page and the nav would end up disagreeing about whether a block is deployed.
- * The move also puts them somewhere the test runner can reach — nothing under
- * `app/` is compiled into `dist`, so none of this was unit-testable here.
- */
-
 function BlockCard({
 	block,
 	deployedIn,
@@ -94,12 +84,6 @@ function BlockCard({
 						</Link>
 					</CardTitle>
 					<Badge variant="outline">{block.id}</Badge>
-					{/*
-					 * The model's tag, not a second copy of it. This page previously
-					 * hand-wrote all three cases and drifted from the nav on two of
-					 * them — a neutral badge where the nav showed `warn`, and the
-					 * pillar-level local sentence in place of the per-block one.
-					 */}
 					<Badge variant={TONE_VARIANT[deployTag.tone]} title={deployTag.title}>
 						{deployTag.label}
 					</Badge>

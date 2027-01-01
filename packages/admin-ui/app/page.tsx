@@ -159,11 +159,6 @@ function StageDetail({
 				{description && <CardDescription className="font-mono text-xs">{description}</CardDescription>}
 			</CardHeader>
 			<CardContent className="space-y-3 text-sm">
-				{/*
-				 * The model's sentence, not a second copy of it. The old page wrote its
-				 * own "No stack found. Deploy with npm run …" beside the model's
-				 * `notDeployedDetail`, which is the duplication D81 exists to prevent.
-				 */}
 				{detail && <p className="text-fg-soft">{detail}</p>}
 				{env?.error && <p className="text-danger-fg">{env.error}</p>}
 				{env?.state === 'deployed' && (

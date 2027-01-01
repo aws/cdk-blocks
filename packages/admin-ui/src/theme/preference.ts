@@ -5,15 +5,8 @@
  * Theme preference resolution -- every decision the theme switch makes, with no
  * React, `window` or `document` in sight.
  *
- * WHY THIS IS ITS OWN DIRECTORY
- * -----------------------------
- * The test runner only sees `dist/**`, which `tsconfig.server.json` compiles, so
- * anything under `app/` or a `.tsx` file is unreachable by a unit test. Rather
- * than leave the resolution rules in the provider where nothing could assert on
- * them, they live here and `src/theme` is added to that tsconfig's `include`.
- * The module is therefore compiled twice -- once by tsc for the tests, once by
- * Next for the browser -- which is the price of being testable and is paid by
- * one small dependency-free file.
+ * In `src/theme` because only directories in `tsconfig.server.json` reach the test
+ * runner (D39). Next compiles this file too, so keep it dependency-free.
  */
 
 /** What the user chose. `system` is a preference, never a palette. */

@@ -17,14 +17,8 @@ import { usePathname } from 'next/navigation';
 import { cn } from '@/lib/utils';
 
 /*
- * `Resources` is deliberately NOT here any more.
- *
- * Deployed resources now reach you two ways that are both closer to the thing you
- * were looking at: a block's own resources are on the block, and the framework's
- * are cards in the second-level nav under `Blocks`. A top-level entry as well
- * would be a third route to the same inventory, and the one place it led — the
- * whole-stack list — is still reachable at `/resources`, linked from Overview and
- * from the Blocks page.
+ * No `Resources` entry: a block's resources are on the block, and the framework's
+ * are cards under `Blocks`. The whole-stack list stays at `/resources` (D62).
  */
 const NAV = [
 	{ href: '/', label: 'Overview', icon: Gauge },

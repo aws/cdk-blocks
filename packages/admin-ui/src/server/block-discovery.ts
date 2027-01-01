@@ -27,27 +27,13 @@ import { BLOCK_CATALOG } from './block-catalog.generated.js';
  * discovery against live resources, and discovery filling that field in would
  * imply a deployment it has not looked at.
  *
- * ## Why binding resolution instead of matching the callee's text
+ * ## Import bindings, not the callee's text
  *
- * The obvious implementation compares `newExpr.expression.getText()` against a
- * list of known block names. That is wrong in three directions at once, and all
- * three occur in real projects:
- *
- * 1. `import * as blocks from 'aws-cdk-blocks'; new blocks.KVStore(...)` —
- *    the callee text is `blocks.KVStore`, which is in no name list, so a real
- *    block is silently missing from the dashboard.
- * 2. `import { KVStore as Store } from '@aws-cdk-blocks/bb-kv-store'; new Store(...)` —
- *    the callee text is `Store`, so an aliased block disappears the same way.
- * 3. `class KVStore {}` declared locally and instantiated — the callee text is
- *    `KVStore`, so a user's own unrelated class is reported as an AWS block,
- *    inventing a resource that does not exist.
- *
- * So we resolve the identifier back to the import it came from: collect the
- * file's import bindings, then accept a `new X(...)` only when `X`'s binding
- * resolves to an `@aws-cdk-blocks/*` module, and look the catalog up by the
- * module's EXPORTED name rather than the local alias. A `new X(...)` with no
- * such binding is skipped without comment — `new Date()` or `new MyThing()` is
- * not a gap worth reporting to the user.
+ * A `new X(...)` is a block only when `X`'s import binding resolves to a CDK
+ * Blocks module. Callee text would miss `new blocks.KVStore(...)` and an aliased
+ * import, and would count a user's own `class KVStore` (D1a). The catalog is
+ * looked up by the module's EXPORTED name, not the local alias. A `new X(...)`
+ * with no such binding is skipped without a report: `new Date()` is not a gap.
  *
  * ## Nothing block-shaped is dropped silently
  *
@@ -206,8 +192,8 @@ function collectImportBindings(sourceFile: ts.SourceFile): Map<string, ImportBin
  * it names, or `undefined` when it does not name one.
  *
  * `undefined` covers the case that matters most: an identifier with no import
- * binding at all is the user's own declaration (see the module comment's third
- * defect), so it is not a block no matter what it is called.
+ * binding at all is the user's own declaration, so it is not a block no matter
+ * what it is called.
  */
 function resolveBlockClass(
 	expression: ts.Expression,
