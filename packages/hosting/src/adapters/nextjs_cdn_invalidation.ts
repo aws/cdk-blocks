@@ -91,6 +91,8 @@ export interface CdnInvalidationHandler {
 	name: string;
 	invalidatePaths: (paths: CdnPath[]) => Promise<void>;
 	invalidateTags: (tags: string[]) => Promise<void>;
+	/** Invalidate the pages these cache keys stand for. Called by `nextjs_render_times.ts`, not by OpenNext. */
+	invalidateKeys: (keys: string[]) => Promise<void>;
 }
 
 /** Collaborators, injectable for tests. */
@@ -330,8 +332,12 @@ export function createCdnInvalidationHandler(deps: CdnInvalidationDeps = {}): Cd
 		}
 	};
 
+	const pagesOf = (keys: string[]): PagePath[] =>
+		keys.map(cacheKeyToPagePath).filter((page): page is PagePath => page !== undefined);
+
 	return {
 		name: CDN_INVALIDATION_HANDLER_NAME,
+		invalidateKeys: (keys) => invalidate(pagesOf(keys)),
 		async invalidatePaths(paths) {
 			const base = (env[CDN_INVALIDATION_BASE_PATH_ENV] ?? '').replace(/\/+$/, '');
 			await invalidate(
@@ -355,11 +361,7 @@ export function createCdnInvalidationHandler(deps: CdnInvalidationDeps = {}): Cd
 				const getByTag = cache.getByTag.bind(cache);
 				keys = (await Promise.all(tags.map((tag) => getByTag(tag)))).flat();
 			}
-			const pages: PagePath[] = [];
-			for (const key of keys) {
-				const page = cacheKeyToPagePath(key);
-				if (page) pages.push(page);
-			}
+			const pages = pagesOf(keys);
 			for (const tag of tags) {
 				const path = softTagPath(tag);
 				if (path) pages.push({ path, pagesRouter: false });
