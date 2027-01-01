@@ -276,6 +276,13 @@ backend only after a config load finds the blob; until then each invocation load
 fails, so the caller's `stream()` rejects instead of running a turn that cannot publish to Realtime. This
 is the same rule the Lambda handler follows for its cold start.
 
+**The runtime is pinned to AgentCore platform version V1.** AgentCore creates new runtimes on V2 unless told
+otherwise. On V1 the runtime is created in about 14 seconds, against about 240 on V2. V1 isn't available in
+China Regions, so the property is left out there. When the stack's Region is known, that is decided at synth;
+an environment-agnostic stack carries a CloudFormation condition on `AWS::Partition` instead.
+Removing the pin does not move existing runtimes back: they stay on V1 until the property is set to `V2`. AWS
+bills V1 and V2 at different rates, so the cost of a runtime changes when it moves.
+
 > **Note:** The runtime (`agent.ts`) and CDK (`index.cdk.ts`) layers both create the internal BBs on the Agent scope (`this`) with the **same child ids** (`sn`, `convos`, `messages`, `rt`). Same id → same `fullId` → same derived physical name, so the deployed loop resolves the exact resources CDK provisioned. A derived name is not always the `fullId` itself (FileBucket shortens a `fullId` over S3's 63 characters), so the runtime always addresses a child by the identifier it registered (`getSdkIdentifiers(child)`), never by its raw `fullId`. The two `KVStore` children also take their options from one place in both layers: `conversationsTableOptions` and `messagesTableOptions` in `schemas.ts`.
 
 ## Model Providers
