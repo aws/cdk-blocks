@@ -235,8 +235,6 @@ export class MockNativeEngine implements NativeEngine {
 		registerSdkIdentifiers(fullId, { userPoolId: `mock-pool-${fullId}`, clientId: `mock-client-${fullId}` });
 	}
 
-	// ── Sign-up ─────────────────────────────────────────────────────────────
-
 	async signUp(input: NativeSignUpInput): Promise<NativeSignUpOutcome> {
 		const { password } = input;
 		// Cognito refuses self-service sign-up on a pool with AllowAdminCreateUserOnly.
@@ -325,8 +323,6 @@ export class MockNativeEngine implements NativeEngine {
 		if (found.user.confirmed) throw serviceError(AuthErrors.InvalidParameter, 'User is already confirmed.');
 		await this.store.generateCode('signUp', found.username);
 	}
-
-	// ── Sign-in ─────────────────────────────────────────────────────────────
 
 	async signIn(input: {
 		username: string;
@@ -675,8 +671,6 @@ export class MockNativeEngine implements NativeEngine {
 				break;
 			}
 			case 'CONFIRM_SIGN_IN_WITH_TOTP_CODE':
-				// By default any 6-digit code passes (DESIGN.md); `totpVerification:
-				// 'rfc6238'` checks it against the enrolled secret.
 				if (!this.totpCodeAccepted(user.totpSharedSecret, response)) {
 					throw serviceError(AuthErrors.CodeMismatch, 'Invalid code received for user');
 				}
@@ -787,14 +781,11 @@ export class MockNativeEngine implements NativeEngine {
 		return this.signedIn(username, user);
 	}
 
-	// ── Password reset & change ─────────────────────────────────────────────
-
 	async resetPassword(login: string): Promise<ResetPasswordResult> {
 		const found = this.store.resolve(login);
 		// As Cognito with PreventUserExistenceErrors: an unknown or disabled user
 		// gets a simulated delivery, and no code is sent.
 		if (!found || found.user.disabled) {
-			// Never reveal whether the account exists: plausible delivery details.
 			return {
 				isPasswordReset: false,
 				nextStep: {
@@ -870,8 +861,6 @@ export class MockNativeEngine implements NativeEngine {
 		this.store.flush();
 	}
 
-	// ── Session lifecycle ───────────────────────────────────────────────────
-
 	async refresh(tokens: PoolTokens): Promise<PoolTokens | null> {
 		const access = decodeJwtPayload(tokens.accessToken) ?? {};
 		const id = decodeJwtPayload(tokens.idToken) ?? {};
@@ -901,8 +890,6 @@ export class MockNativeEngine implements NativeEngine {
 		user.tokenRevision = (user.tokenRevision ?? 0) + 1;
 		this.store.flush();
 	}
-
-	// ── Passkeys ────────────────────────────────────────────────────────────
 
 	private requirePasskeys(): PasskeyOptions {
 		if (!this.passkeys)
@@ -954,8 +941,6 @@ export class MockNativeEngine implements NativeEngine {
 		user.passkeys = (user.passkeys ?? []).filter((p) => p.credentialId !== credentialId);
 		this.store.flush();
 	}
-
-	// ── The signed-in user's account ────────────────────────────────────────
 
 	async getUserAttributes(accessToken: string): Promise<Record<string, string>> {
 		const { user } = this.store.userForAccessToken(accessToken);
@@ -1031,8 +1016,6 @@ export class MockNativeEngine implements NativeEngine {
 		this.store.deleteUser(username);
 	}
 
-	// ── MFA ─────────────────────────────────────────────────────────────────
-
 	/**
 	 * Whether `code` answers a TOTP check for `sharedSecret`: any six digits by
 	 * default, the RFC 6238 code (± one 30 s step) with `totpVerification: 'rfc6238'`.
@@ -1059,8 +1042,6 @@ export class MockNativeEngine implements NativeEngine {
 		if (!candidate) {
 			throw serviceError(AuthErrors.SoftwareTokenMFANotFound, 'Software token TOTP not set up for this user.');
 		}
-		// By default any 6-digit code passes (DESIGN.md); `totpVerification:
-		// 'rfc6238'` checks it against the secret `setUpTotp` issued.
 		if (!this.totpCodeAccepted(candidate, code)) {
 			throw serviceError(AuthErrors.EnableSoftwareTokenMFA, 'Code mismatch');
 		}
@@ -1119,8 +1100,6 @@ export class MockNativeEngine implements NativeEngine {
 		return { enabled: [...enabled], ...(preferred !== undefined ? { preferred } : {}) };
 	}
 
-	// ── Devices ─────────────────────────────────────────────────────────────
-
 	async listDevices(accessToken: string, _options: { nextToken?: string }): Promise<NativeDevicePage> {
 		const { user } = this.store.userForAccessToken(accessToken);
 		return { devices: Object.values(user.devices).map((d) => ({ ...d, attributes: { ...d.attributes } })) };
@@ -1145,8 +1124,6 @@ export class MockNativeEngine implements NativeEngine {
 		delete user.devices[deviceKey];
 		this.store.flush();
 	}
-
-	// ── Helpers ─────────────────────────────────────────────────────────────
 
 	/**
 	 * The contact attribute Cognito sends a new user's sign-up code to — and so

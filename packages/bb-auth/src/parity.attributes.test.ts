@@ -9,12 +9,7 @@
  *
  * On the AWS side the harness answers as {@link cognitoSchema}, a stand-in for
  * the pool's attribute schema that implements exactly the documented rules
- * (quotes and URLs on each). Before these checks the mock accepted every one of these
- * writes: it stored an attribute named `attributes` holding an object (what an older
- * Kotlin client sent) and returned it from `getUserAttributes`.
- *
- * `AdminUpdateUserAttributes` is not covered: `auth.admin` has no attribute
- * update.
+ * (quotes and URLs on each).
  */
 
 import assert from 'node:assert';
@@ -52,10 +47,6 @@ const OPTIONS = {
 	admin: {},
 } as const;
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Cognito, as documented
-// ─────────────────────────────────────────────────────────────────────────────
-
 /**
  * A stand-in for the attribute schema of the pool `Auth` provisions for
  * {@link OPTIONS}, answering `SignUp`, `UpdateUserAttributes` and
@@ -75,12 +66,9 @@ const OPTIONS = {
  *   (<https://docs.aws.amazon.com/cognito-user-identity-pools/latest/APIReference/API_AttributeType.html>)
  * - "If your app tries to set a value for an attribute that it isn't
  *   authorized to write, Amazon Cognito returns `NotAuthorizedException`."
- *   (the guide, "Attribute permissions and scopes"). The app client sets
- *   no `WriteAttributes`: "your app can write the values of the Standard
- *   attributes of your user pool", while reads by default cover "`email_verified`,
- *   `phone_number_verified`, and the standard attributes"
- *   (<https://docs.aws.amazon.com/cognito-user-identity-pools/latest/APIReference/API_CreateUserPoolClient.html>),
- *   so the verified flags are not client-writable. `AdminCreateUser` is
+ *   (the guide, "Attribute permissions and scopes"). The app client's
+ *   `WriteAttributes` leave out the verified flags and every `userWritable: false`
+ *   attribute (`endUserWriteAttributes`). `AdminCreateUser` is
  *   IAM-authorized, and an administrator may mark a contact verified
  *   (the guide, "email").
  * - "You can only write a value to an immutable attribute when you create a
@@ -201,10 +189,6 @@ function cognitoSchema(h: Pick<AwsAuthHarness<AuthOptions>, 'on' | 'idp'>, pool:
 		return { AuthenticationResult: h.idp.authResult('carol') };
 	});
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Helpers
-// ─────────────────────────────────────────────────────────────────────────────
 
 /** What a client can observe of an outcome: `ok`, or the rejection's wire fields. */
 async function outcome(

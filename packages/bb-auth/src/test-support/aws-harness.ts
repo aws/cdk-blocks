@@ -5,11 +5,8 @@
  * Offline harness for the AWS runtime entry (`index.aws.ts`) — `Auth` over the
  * real Cognito engine (`engines/native-cognito.ts`).
  *
- * Ported from `bb-auth-cognito/src/test-support/aws-harness.ts`, so the
- * same scenarios that pin `AuthCognito`'s AWS layer pin `Auth`'s: it is the
- * safety net proving `Auth` behaves like `AuthCognito` against Cognito. Drives
- * the real classes in a plain `npm test` run — no network, no AWS account, no
- * `BLOCKS_INTEGRATION`. Three fakes are wired in:
+ * Drives the real classes in a plain `npm test` run — no network, no AWS
+ * account, no `BLOCKS_INTEGRATION`. Three fakes are wired in:
  *
  *   1. **Cognito SDK** — an `initialize`-step middleware on the engine's real
  *      (lazily created) `CognitoIdentityProviderClient` records every command
@@ -53,10 +50,6 @@ export const TEST_POOL_ID = 'us-east-1_TestPool';
 export const TEST_CLIENT_ID = 'testclientid000000000000';
 const ROOT_ID = 'harness-app';
 const ROOT: ScopeParent = { id: ROOT_ID };
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Fake Cognito errors
-// ─────────────────────────────────────────────────────────────────────────────
 
 /**
  * Build an error shaped like an SDK v3 service exception: `name` mirrors the
@@ -105,10 +98,6 @@ export function captureLogger(): { logger: ChildLogger; entries: LogEntry[] } {
 	};
 	return { logger: make({}), entries };
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Fake IdP: RS256 keypair + JWT minting that the real verifier accepts
-// ─────────────────────────────────────────────────────────────────────────────
 
 const KID = 'harness-test-kid';
 
@@ -191,10 +180,6 @@ export class FakeIdp {
 	}
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Browser: per-request BlocksContext with a real cookie jar
-// ─────────────────────────────────────────────────────────────────────────────
-
 /**
  * A cookie-holding client. Each {@link Browser.request} builds a **fresh**
  * `BlocksContext` (one object per HTTP request, as the Lambda handler does —
@@ -261,10 +246,6 @@ export class Browser {
 		}
 	}
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// The AWS auth instance + spies
-// ─────────────────────────────────────────────────────────────────────────────
 
 export interface SentCommand {
 	name: string;

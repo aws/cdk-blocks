@@ -7,9 +7,7 @@
  * `confirmSignIn`, the Cognito challenge → `SignInNextStep` mapping, and the
  * `ChallengeResponses` each answer is sent as.
  *
- * Ported from `bb-auth-cognito/src/index.aws.ts` unchanged in behaviour; only
- * the types are `Auth`'s. No SDK client here — everything is synchronous and
- * unit-testable.
+ * No SDK client here — everything is synchronous and unit-testable.
  *
  * Internal — not exported from any package entry.
  *

@@ -5,9 +5,7 @@
  * The local user pool's attribute schema: which user attributes a write may
  * name, with what values, through which call — checked the way Cognito checks
  * `SignUp`, `UpdateUserAttributes`, `AdminCreateUser` and a challenge's
- * `userAttributes`. Without it the mock stored anything (an
- * attribute named `attributes` holding an object) and returned it from
- * `getUserAttributes`, so local dev hid a bug that fails on AWS.
+ * `userAttributes`.
  *
  * The pool's schema is the one the CDK layer provisions: Cognito's standard
  * attributes plus the declared `users.attributes`, `custom:`-prefixed, with
@@ -33,9 +31,7 @@
  *   write, Amazon Cognito returns `NotAuthorizedException`"). With no
  *   `WriteAttributes` the client writes the standard and custom attributes,
  *   not `email_verified` / `phone_number_verified` (those are only in the
- *   default *read* set). The CDK layer sets the client's `WriteAttributes`,
- *   which also leaves out a custom attribute marked `userWritable: false`.
- *   Applies to the self-service calls only; the admin API
+ *   default *read* set). Applies to the self-service calls only; the admin API
  *   is authorized by IAM, and an administrator may mark a contact verified.
  * - **Immutable attribute after creation** → `InvalidParameterException`: "You
  *   can only write a value to an immutable attribute when you create a user"
@@ -52,16 +48,8 @@
  * The rules that need no schema (string value, length, the verified flags,
  * `sub`) live in `attribute-write-rules.ts`, which the Cognito engine applies
  * too before its SDK call; this module adds the schema-dependent
- * ones (a known name, immutability) around them, in the order below.
- *
- * **Precedence**: when one write breaks several rules, the
- * answer is the one the Cognito engine gives for the same write. The
- * schema-independent rules run first, over the whole write
- * (`checkAttributeValues`: string, length, verified flags, `sub`), then the
- * schema rules here (unknown name, immutable after creation), all
- * `InvalidParameterException`. Before the shared precedence order, this checked each attribute in
- * turn, so `{ 'custom:undeclared': 'x', email_verified: 'true' }` on `signUp`
- * was 400 here and 401 on AWS.
+ * ones (a known name, immutability) after them. `attribute-write-rules.ts` has the
+ * precedence when one write breaks several rules.
  *
  * Mock-only, never imported by the AWS or browser entries.
  *

@@ -43,10 +43,6 @@ const root = (): ScopeParent => ({ id: `parityusr${process.pid}x${++n}` });
 const EMAIL_ONLY = { users: { signInWith: ['email'] }, admin: {} } as const;
 const USERNAME_AND_EMAIL = { users: { signInWith: ['username', 'email'] }, admin: {} } as const;
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Cognito, as documented
-// ─────────────────────────────────────────────────────────────────────────────
-
 interface DirectoryUser {
 	sub: string;
 	password: string;
@@ -189,10 +185,6 @@ function cognitoDirectory(
 	});
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Helpers
-// ─────────────────────────────────────────────────────────────────────────────
-
 /** A local `Auth` that keeps the last code of each purpose. */
 function mockAuth<const O extends AuthOptions>(options: O) {
 	const codes = new Map<CodeDeliveryPurpose, string>();
@@ -227,10 +219,6 @@ async function failure(
 	const { name, code, retriable, message } = wireView(e);
 	return { name, code, retriable, message };
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// signInWith: ['email'] — UsernameAttributes
-// ─────────────────────────────────────────────────────────────────────────────
 
 describe("parity: usernames on an email-only pool (signInWith: ['email'])", () => {
 	test('sign-up: the username / userId is generated and equal to userSub; the email fills the attribute', async () => {
@@ -349,10 +337,6 @@ describe("parity: usernames on an email-only pool (signInWith: ['email'])", () =
 		}
 	});
 });
-
-// ─────────────────────────────────────────────────────────────────────────────
-// signInWith: ['username', 'email'] — AliasAttributes
-// ─────────────────────────────────────────────────────────────────────────────
 
 describe("parity: usernames on a username + email-alias pool (signInWith: ['username', 'email'])", () => {
 	test('sign-up: the username is the chosen one; a verified email signs in as the same user', async () => {

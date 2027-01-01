@@ -11,8 +11,7 @@
  * devices) and the admin surface (`native-cognito-admin.ts`). `rememberDevice`
  * stays a 501 (as in `AuthCognito`).
  *
- * Ported from `bb-auth-cognito/src/index.aws.ts` (with its security fixes). What moved
- * out: everything engine-agnostic — cookies, the session store, guards, the
+ * Everything engine-agnostic — cookies, the session store, guards, the
  * auto-sign-in bridge, the `createApi()` state machine and the error policy —
  * lives in `AuthBase`. This engine only talks to Cognito and returns data.
  *
@@ -281,8 +280,6 @@ export class NativeCognitoEngine implements NativeEngine {
 		});
 	}
 
-	// ── Lazy infrastructure ─────────────────────────────────────────────────
-
 	/** The pool + client ids, resolved now; throws `userPoolNotProvisioned` when absent. */
 	private ids(): PoolIdentifiers {
 		const { userPoolId, clientId } = getSdkIdentifiers(this.host.scope);
@@ -344,8 +341,6 @@ export class NativeCognitoEngine implements NativeEngine {
 		this.host.log.warn(message);
 	}
 
-	// ── Sign-up ─────────────────────────────────────────────────────────────
-
 	async signUp(input: NativeSignUpInput): Promise<NativeSignUpOutcome> {
 		// A pool with `AllowAdminCreateUserOnly` refuses the operation itself, so
 		// this comes before any attribute rule, as on the local engine:
@@ -403,8 +398,6 @@ export class NativeCognitoEngine implements NativeEngine {
 			throw e;
 		}
 	}
-
-	// ── Sign-in + challenges ────────────────────────────────────────────────
 
 	async signIn(input: {
 		username: string;
@@ -670,8 +663,6 @@ export class NativeCognitoEngine implements NativeEngine {
 		return null;
 	}
 
-	// ── Password reset / change ─────────────────────────────────────────────
-
 	async resetPassword(username: string): Promise<ResetPasswordResult> {
 		const { clientId } = this.ids();
 		try {
@@ -727,8 +718,6 @@ export class NativeCognitoEngine implements NativeEngine {
 			}),
 		);
 	}
-
-	// ── Session ─────────────────────────────────────────────────────────────
 
 	async refresh(tokens: PoolTokens): Promise<PoolTokens | null> {
 		if (!tokens.refreshToken) return null;
@@ -793,8 +782,6 @@ export class NativeCognitoEngine implements NativeEngine {
 		await this.client.send(new GlobalSignOutCommand({ AccessToken: tokens.accessToken }));
 	}
 
-	// ── Passkeys ────────────────────────────────────────────────────────────
-
 	async startPasskeyRegistration(accessToken: string): Promise<{ credentialCreationOptions: string }> {
 		this.ids();
 		const resp = await this.client.send(new StartWebAuthnRegistrationCommand({ AccessToken: accessToken }));
@@ -834,7 +821,6 @@ export class NativeCognitoEngine implements NativeEngine {
 					credentialId: c.CredentialId ?? '',
 					...(c.FriendlyCredentialName ? { friendlyName: c.FriendlyCredentialName } : {}),
 					...(c.CreatedAt instanceof Date ? { createdAt: c.CreatedAt.toISOString() } : {}),
-					// Restored from `AuthCognito` (an earlier port had dropped them).
 					...(c.AuthenticatorTransports?.length ? { transports: [...c.AuthenticatorTransports] } : {}),
 					...(c.AuthenticatorAttachment ? { authenticatorAttachment: c.AuthenticatorAttachment } : {}),
 				});
@@ -908,8 +894,6 @@ export class NativeCognitoEngine implements NativeEngine {
 		await this.client.send(new DeleteUserCommand({ AccessToken: accessToken }));
 	}
 
-	// ── MFA ─────────────────────────────────────────────────────────────────
-
 	async setUpTotp(accessToken: string): Promise<{ sharedSecret: string }> {
 		this.ids();
 		const resp = await this.client.send(new AssociateSoftwareTokenCommand({ AccessToken: accessToken }));
@@ -967,8 +951,6 @@ export class NativeCognitoEngine implements NativeEngine {
 		const preferred = mfaFactorOf(resp.PreferredMfaSetting);
 		return { enabled, ...(preferred ? { preferred } : {}) };
 	}
-
-	// ── Devices ─────────────────────────────────────────────────────────────
 
 	async listDevices(accessToken: string, options: { nextToken?: string }): Promise<NativeDevicePage> {
 		this.ids();

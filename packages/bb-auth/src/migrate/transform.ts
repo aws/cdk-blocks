@@ -141,8 +141,6 @@ const TODO_IF_MENTIONED: ReadonlySet<string> = new Set(
 	Object.values(NAME_RULES).flatMap((rules) => Object.values(rules).flatMap((r) => r.todoIfMentioned ?? [])),
 );
 
-// ─── Analysis pass ────────────────────────────────────────────────────────
-
 /** Strip a module path's extension (and a trailing `/index`) for import resolution. */
 export function moduleKey(absPath: string): string {
 	return absPath.replace(/\.(d\.)?[cm]?[jt]sx?$/, '').replace(/\/index$/, '');
@@ -382,8 +380,6 @@ function classExports(
 	return out;
 }
 
-// ─── Transform pass ───────────────────────────────────────────────────────
-
 interface ImportedSpec {
 	node: TS.ImportSpecifier | TS.ExportSpecifier;
 	imported: string;
@@ -528,8 +524,6 @@ class FileMigrator {
 			cognitoAutoSignIn: this.cognitoAutoSignIn,
 		};
 	}
-
-	// ── Imports ────────────────────────────────────────────────────────────
 
 	private scanImports(): void {
 		const { ts } = this;
@@ -920,8 +914,6 @@ class FileMigrator {
 		return found;
 	}
 
-	// ── Instances ──────────────────────────────────────────────────────────
-
 	private scanInstances(): void {
 		const { ts } = this;
 		const visit = (node: TS.Node): void => {
@@ -1036,8 +1028,6 @@ class FileMigrator {
 		return undefined;
 	}
 
-	// ── The visitor ────────────────────────────────────────────────────────
-
 	private visit(node: TS.Node): void {
 		const { ts } = this;
 		if (this.isProtected(node.getStart(this.sf))) {
@@ -1095,8 +1085,6 @@ class FileMigrator {
 	private preservesSpan(e: Edit, s: number, end: number): boolean {
 		return e.text.includes(this.text.slice(s, end));
 	}
-
-	// ── Constructions ──────────────────────────────────────────────────────
 
 	private handleConstruction(node: TS.NewExpression, block: OldBlock): void {
 		const args = node.arguments ?? [];
@@ -1171,8 +1159,6 @@ class FileMigrator {
 		}
 		return undefined;
 	}
-
-	// ── Options objects ────────────────────────────────────────────────────
 
 	private renderOptions(obj: TS.ObjectLiteralExpression, block: OldBlock, statement: TS.Node): string {
 		const layout = this.layoutOf(obj);
@@ -1571,8 +1557,6 @@ class FileMigrator {
 		];
 	}
 
-	// ── AuthOIDC providers ─────────────────────────────────────────────────
-
 	/** `AuthOIDC`'s `providers` array, when the codemod can key it: an array literal with no spread. */
 	private providersArray(prop: TS.ObjectLiteralElementLike | undefined): TS.ArrayLiteralExpression | undefined {
 		const value = valueNode(this.ts, prop);
@@ -1838,8 +1822,6 @@ class FileMigrator {
 		return { text };
 	}
 
-	// ── Calls, property accesses, identifiers, strings ─────────────────────
-
 	private handleCall(node: TS.CallExpression): void {
 		const { ts } = this;
 		const callee = node.expression;
@@ -2087,8 +2069,6 @@ class FileMigrator {
 	 * The other ways code names an `<Old>Errors` key, whether the constant was
 	 * imported by name or reached through an umbrella namespace (`blocks.…`):
 	 * `typeof X.Errors.Key`, `X.Errors['Key']` and `const { Key } = X.Errors`.
-	 * Without this the constant was renamed but the key kept, naming an
-	 * `AuthErrors` member that does not exist (`AuthErrors.InvalidCode`).
 	 */
 	private handleErrorKeyForms(node: TS.Node): void {
 		const { ts } = this;
@@ -2185,8 +2165,6 @@ class FileMigrator {
 		if (this.project.blocks.has('oidc') && node.text === OIDC_ENGINE_ERROR) this.todo(node, OIDC_ENGINE_ERROR_TODO);
 	}
 
-	// ── Edits, slices, TODOs ───────────────────────────────────────────────
-
 	private edit(start: number, end: number, text: string): void {
 		if (this.isProtected(start)) return;
 		this.leaf.push({ start, end, text });
@@ -2275,8 +2253,6 @@ class FileMigrator {
 		return lines.join('\n');
 	}
 
-	// ── Object rendering ───────────────────────────────────────────────────
-
 	private layoutOf(obj: TS.ObjectLiteralExpression): Layout {
 		const text = obj.getText(this.sf);
 		const multiline = text.includes('\n');
@@ -2351,8 +2327,6 @@ class FileMigrator {
 		return e.key === null ? value : `${e.key}: ${value}`;
 	}
 
-	// ── Property helpers ───────────────────────────────────────────────────
-
 	private propOf(obj: TS.ObjectLiteralExpression, name: string): TS.ObjectLiteralElementLike | undefined {
 		return obj.properties.find((p) => propName(this.ts, p) === name);
 	}
@@ -2411,8 +2385,6 @@ class FileMigrator {
 	}
 }
 
-// ─── Option tables ─────────────────────────────────────────────────────────
-
 /** Old option → new path (last element is the new key). Combined options are handled in code. */
 const SIMPLE_OPTIONS: Readonly<Record<OldBlock, Readonly<Record<string, readonly string[]>>>> = {
 	cognito: {
@@ -2451,8 +2423,6 @@ const SIMPLE_OPTIONS: Readonly<Record<OldBlock, Readonly<Record<string, readonly
 		signOutPath: ['redirects', 'signOutPath'],
 	},
 };
-
-// ─── Small helpers ─────────────────────────────────────────────────────────
 
 function propName(ts: TypeScript, p: TS.ObjectLiteralElementLike): string | undefined {
 	if (ts.isSpreadAssignment(p)) return undefined;
@@ -2543,8 +2513,6 @@ function renderTodo(t: Todo, indent: string, nl: string): string {
 	const lines = typeof t === 'string' ? [t] : t;
 	return lines.map((l, i) => (i === 0 ? `${indent}// ${TODO_TAG}: ${l}${nl}` : `${indent}//   ${l}${nl}`)).join('');
 }
-
-// ─── The id guard ──────────────────────────────────────────────────────────
 
 /**
  * Re-parse `after` and check that every constructor call of an old auth block

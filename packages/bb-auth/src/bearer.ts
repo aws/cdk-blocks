@@ -8,29 +8,11 @@
  * on Swift / Kotlin) send `Authorization: Bearer <access token>` instead of a
  * cookie. With `allowBearerAuth: true`, `requireAuth` / `requireRole` /
  * `checkAuth` / `getCurrentUser` / `getAuthSession` accept such a token —
- * matching `AuthOIDC` on the wire, so the SDKs work unchanged:
+ * matching `AuthOIDC` on the wire, so the SDKs work unchanged.
  *
- * - **Precedence** (`AuthOIDC`'s): the session cookie first. The bearer token
- *   is consulted only when the request has no valid cookie session.
- * - **Direct-OIDC users**: the IdP's JWT access token — what `/exchange`
- *   returns as `accessToken` and `/exchange/refresh` renews — verified by the
- *   provider's engine against the IdP's JWKS (issuer, `aud` = client id,
- *   expiry, asymmetric algorithms only): {@link FederationEngine.verifyBearer}.
- *   Identity is `` `${iss}:${sub}` ``; groups come from `groupsClaim`.
- * - **Pool users** (email + password, or federated through Cognito): the
- *   Cognito access token, verified by the entry's {@link PoolBearerVerifier}
- *   (AWS: `aws-jwt-verify`, `token_use: access`, the native or the hosted-UI
- *   client). `requireRole` still reads live groups.
- * - **Errors** (`AuthOIDC`'s): any token that does not verify — malformed,
- *   unsigned, wrong issuer or audience, expired — is simply "no user": the
- *   guards answer 401 `NotAuthenticatedException`. `TokenExpiredException` is
- *   only ever sent by the `/refresh` routes, as `AuthOIDC` sends it.
- * - **Not checked against the session store**: a bearer token outlives
- *   `signOut()` until it expires. `AuthOIDC` documents the same.
- *
- * Only the guards accept a bearer token. The signed-in user's account surface
- * (attributes, password, MFA, devices, passkeys) still needs the session
- * cookie.
+ * Only the guards accept a bearer token. It is not checked against the session
+ * store, so it outlives `signOut()` until it expires. DESIGN.md, "Bearer tokens",
+ * has the precedence, verification and error rules.
  *
  * This module holds the engine-agnostic, pure part; the verifiers live with
  * their layer (`bearer-cognito.ts` for AWS, `bearer-mock.ts` locally) and the

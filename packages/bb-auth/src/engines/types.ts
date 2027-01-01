@@ -96,10 +96,6 @@ import type {
 	UpdateAttributeOutcome,
 } from '../types.js';
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Shared
-// ─────────────────────────────────────────────────────────────────────────────
-
 /**
  * Cognito-issued tokens: what a native sign-in, a native refresh, or a
  * hosted-UI federated sign-in yields. Stored verbatim as a pool session row
@@ -137,10 +133,6 @@ export interface EngineHost {
 	/** The session-signing secret (cached). Also the HMAC key for `fabricateCodeDelivery`. */
 	sessionSecret(): Promise<string>;
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Native (user pool)
-// ─────────────────────────────────────────────────────────────────────────────
 
 /** Input to {@link NativeEngine.signUp}. */
 export interface NativeSignUpInput {
@@ -283,9 +275,7 @@ export interface NativeEngine extends NativeAccountEngine {
  */
 export type NativeCoreEngine = Omit<NativeEngine, keyof NativeAccountEngine | 'admin'>;
 
-// ─────────────────────────────────────────────────────────────────────────────
 // Native — the signed-in user's own account
-// ─────────────────────────────────────────────────────────────────────────────
 //
 // Every method takes the signed-in user's **access token** (from the session
 // row; `AuthBase` refreshes it first when it has expired) and maps 1:1 onto a
@@ -426,10 +416,6 @@ export interface NativeAccountEngine {
 	forgetDevice(accessToken: string, deviceKey: string): Promise<void>;
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Native — admin
-// ─────────────────────────────────────────────────────────────────────────────
-
 /**
  * A pool user as the admin engine reports it. `attributes` are as stored
  * (`custom:`-prefixed); `groups` is unfiltered — `AuthBase` narrows it to the
@@ -546,10 +532,6 @@ export interface NativeAdminEngine {
 	deleteSoftwareToken(username: string): Promise<void>;
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Federation (per provider)
-// ─────────────────────────────────────────────────────────────────────────────
-
 /**
  * A configured provider, resolved from the options: which record it came from
  * and which transport serves it. Engine selection is **per provider**.
@@ -661,8 +643,6 @@ export interface FederationEngine {
 		context: BlocksContext,
 	): Promise<{ logoutUrl?: string }>;
 
-	// ── Client-driven transports (optional) ────────────────────────────
-	//
 	// The browser-PKCE and native-relay transports let the *client* run PKCE
 	// and talk to the IdP; the server only hands out public parameters and
 	// exchanges the code. An engine that omits these answers the matching
@@ -778,10 +758,6 @@ export interface BearerTokens {
 	/** Access-token lifetime in seconds. */
 	expiresIn: number;
 }
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Layer wiring
-// ─────────────────────────────────────────────────────────────────────────────
 
 /**
  * What a runtime entry (`index.mock.ts`, `index.aws.ts`) supplies to `AuthBase`.

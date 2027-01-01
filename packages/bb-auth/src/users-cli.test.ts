@@ -45,10 +45,6 @@ async function cli(argv: string[], deps: UsersCliDeps = {}) {
 	return { code, out: out.join('\n'), err: err.join('\n') };
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Local pool
-// ─────────────────────────────────────────────────────────────────────────────
-
 describe('users CLI: local pool', () => {
 	let n = 0;
 	let root: { id: string };
@@ -248,10 +244,6 @@ describe('users CLI: local pool', () => {
 		assert.strictEqual((await cli(['--help'])).code, 0);
 	});
 });
-
-// ─────────────────────────────────────────────────────────────────────────────
-// Deployed pool (SDK faked)
-// ─────────────────────────────────────────────────────────────────────────────
 
 const POOL_ID = 'us-east-1_ExamplePool';
 /** The AWS documentation's example account id. */
