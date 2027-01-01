@@ -54,11 +54,10 @@ on:
   workflow_dispatch:
 
 concurrency:
-  # A new commit cancels the prior in-flight run for the same PR (keyed by PR
-  # number) or branch (keyed by github.ref, e.g. push to main). github.ref —
-  # NOT run_id — is what makes cancel-in-progress actually cancel: run_id is
-  # unique per run, so the old group never collided and nothing was cancelled.
-  group: agent-bench-${{ github.event.pull_request.number || github.ref }}
+  # A new commit cancels the PR's run in flight, and a new dispatch the branch's.
+  # A push to main cancels nothing: each run gets a group of its own here, and
+  # waits its turn in the bench job's group below.
+  group: agent-bench-${{ github.event.pull_request.number || (github.event_name == 'push' && github.run_id) || github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -77,6 +76,13 @@ jobs:
       github.event_name == 'push' ||
       (github.event_name == 'pull_request' &&
        github.event.pull_request.head.repo.full_name == github.repository)
+    # Main's benches run one at a time, so each merge gets a result, is compared
+    # with the merge before it, and leaves latest-main at the newest one. On the
+    # job, because `queue: max` is not allowed with `cancel-in-progress: true`.
+    # Any other run gets a group of its own.
+    concurrency:
+      group: agent-bench-queue-${{ github.event_name == 'push' && github.ref || github.run_id }}
+      queue: max
     # Union token so the reusable workflow's per-job permissions resolve: a reusable workflow's job
     # permissions are CAPPED DOWN to this caller token, never widened — so every permission any job
     # in agent-bench.yml needs must be granted HERE. bench narrows to id-token:write (OIDC -> Bedrock

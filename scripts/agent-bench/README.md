@@ -465,8 +465,9 @@ Cell scores are advisory unless a summary threshold applies. Workflow failures a
   rather than scoring a partial app.
 - A graded cell's outcome lives in `result.json` and the run summary. Mandatory
   preflight checks, such as verifying the isolation user has no sudo rights, can fail the job.
-- A new commit cancels the prior in-flight run via the workflow `concurrency`
-  group.
+- A new commit cancels the PR's run in flight, via the workflow `concurrency`
+  group. Runs on `main` are not cancelled: they wait and run one at a time (up
+  to 100 waiting), so on a busy day `latest-main` can be hours behind `main`.
 
 ### The report
 
