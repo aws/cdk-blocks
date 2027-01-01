@@ -605,24 +605,28 @@ describe('lazy VPC derivation', () => {
 		assert.equal(derivedCtx.source, 'derived', 'container-derived VPC is tagged source=derived');
 	});
 
-	it('a derived VPC + finalizeVpc provisions endpoints for a requiresVpc app', () => {
+	it('a derived VPC gets the free gateway endpoints only, and registered clients use its NAT gateway', () => {
 		const app = new cdk.App();
 		const stack = new cdk.Stack(app, 'DerivedStack', { env: { account: '123456789012', region: 'us-east-1' } });
+		const vpc = getOrCreateVpc(stack);
+		const clientSg = new ec2.SecurityGroup(stack, 'ClientSg', { vpc, allowAllOutbound: false });
 		new FakeBB(stack, 'Container', {
 			requiresVpc: true,
 			interfaceEndpoints: [ec2.InterfaceVpcEndpointAwsService.SQS],
+			endpointClientSecurityGroups: [clientSg],
 		});
 		assert.equal(anyRequirementNeedsVpc(stack), true);
-		const vpc = getOrCreateVpc(stack);
 		const options = { network: vpc };
-		initializeVpc(stack, options);
+		initializeVpc(stack, options, 'derived');
 		finalizeVpc(stack, options);
 		const template = Template.fromStack(stack);
-		// SQS (from the BB) + always-on CloudWatch Logs interface endpoints, plus
-		// the always-on S3 gateway endpoint.
-		const { iface, gateway } = endpointCounts(template);
-		assert.equal(iface, 2, 'SQS + Logs');
-		assert.equal(gateway, 1, 'S3 gateway');
+		assert.deepEqual(endpointCounts(template), { iface: 0, gateway: 1 }, 'S3 gateway only');
+		template.hasResourceProperties('AWS::EC2::SecurityGroup', {
+			GroupDescription: 'DerivedStack/ClientSg',
+			SecurityGroupEgress: [
+				Match.objectLike({ CidrIp: '0.0.0.0/0', FromPort: 443, ToPort: 443, IpProtocol: 'tcp' }),
+			],
+		});
 	});
 });
 

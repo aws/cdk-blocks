@@ -331,7 +331,7 @@ export class BlocksStack extends cdk.Stack implements BaseBlocksStack, ApiFrontD
 		} else if (anyRequirementNeedsVpc(stack)) {
 			const derived = getOrCreateVpc(stack);
 			const options = { network: derived };
-			initializeVpc(stack, options);
+			initializeVpc(stack, options, 'derived');
 			finalizeVpc(stack, options);
 			cdk.Annotations.of(stack).addInfoV2(
 				'blocks:vpc:derived',

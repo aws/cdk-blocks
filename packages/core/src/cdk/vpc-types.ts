@@ -102,7 +102,11 @@ export interface BlocksVpcOptions {
 export interface VpcRequirements {
 	/** Gateway VPC endpoints this BB needs (e.g., S3, DynamoDB). */
 	gatewayEndpoints?: ec2.GatewayVpcEndpointAwsService[];
-	/** Interface VPC endpoints this BB needs (e.g., SQS, SSM, Secrets Manager). */
+	/**
+	 * Interface VPC endpoints this BB needs (e.g., SQS, SSM, Secrets Manager).
+	 * Created only in a VPC the customer provides. A VPC that CDK Blocks derives has
+	 * a NAT gateway, and the BB reaches these services through it.
+	 */
 	interfaceEndpoints?: ec2.InterfaceVpcEndpointAwsService[];
 	/**
 	 * Whether this BB **cannot function without a VPC** — i.e. it must run in (or
@@ -153,6 +157,8 @@ export interface VpcRequirements {
 	 * ingress rule on the endpoint security group; when `provisionEndpoints` is
 	 * `false` the framework instead warns, naming the security group the customer
 	 * must admit on their own endpoints.
+	 * In a VPC that CDK Blocks derives there are no interface endpoints: each group
+	 * gets outbound 443 to any address, to use the NAT gateway.
 	 *
 	 * A group the BB **creates itself** cannot be declared in the
 	 * `BuildingBlockScope` constructor call: that registration runs before the
@@ -173,7 +179,8 @@ export interface VpcRequirements {
 	 * schedule that invokes that compute as soon as it exists, which has
 	 * no route until the endpoint and the ingress rule admitting the compute
 	 * are in place. `finalizeVpc` orders each one after the endpoints and
-	 * that rule.
+	 * that rule. In a VPC that CDK Blocks derives there is no interface endpoint
+	 * to wait for, so this has no effect.
 	 *
 	 * Register the construct itself only if nothing the endpoint security group
 	 * references depends on it; a whole BB would cycle, because the endpoint
@@ -218,6 +225,7 @@ export interface VpcContext {
 	 *   VPC: doing so would move an existing cluster into a new VPC on a routine
 	 *   change (e.g. adding a container), replacing it and destroying its data.
 	 *   Such a block keeps provisioning its own VPC instead.
+	 *   A derived VPC always has a NAT gateway, so it gets no interface endpoints.
 	 *
 	 * The distinction exists only because a derived shared VPC is new: before it,
 	 * the only shared VPC was a customer-provided one, which a stateful block

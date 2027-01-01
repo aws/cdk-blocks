@@ -131,8 +131,8 @@ export function getOrCreateVpc(scope: Construct): ec2.IVpc {
  * @param source - Where the VPC came from: `'provided'` (customer passed
  *   `defaults.vpc`) or `'derived'` (CDK Blocks created it because a block required
  *   one). Stamped on the context so a stateful block can refuse to auto-join a
- *   derived VPC — see {@link VpcContext.source}. Defaults to `'provided'`, since
- *   the backend's own call sites only run on the customer-provided path.
+ *   derived VPC, and so {@link finalizeVpc} creates no interface endpoints in one
+ *   — see {@link VpcContext.source}. Defaults to `'provided'`.
  * @internal
  */
 export function initializeVpc(
@@ -196,6 +196,9 @@ export function initializeVpc(
  * Finalize VPC: query all BuildingBlockScope children for their VPC requirements,
  * deduplicate, and provision endpoints.
  * Called after all BBs are constructed (alongside finalizeConfigRegistry).
+ *
+ * A derived VPC gets the free gateway endpoints only: it always has a NAT gateway
+ * (see {@link getOrCreateVpc}), which already reaches every AWS service.
  * @internal
  */
 export function finalizeVpc(scope: Construct, options: BlocksVpcOptions): void {
@@ -329,6 +332,15 @@ export function finalizeVpc(scope: Construct, options: BlocksVpcOptions): void {
 
 		const constructId = endpointId('VpcGw', service);
 		new ec2.GatewayVpcEndpoint(scope, constructId, { vpc, service });
+	}
+
+	// A client closed outbound has no endpoint security group to be paired with
+	// here, so open its route to the NAT gateway instead.
+	if (getVpcContext(scope)?.source === 'derived') {
+		for (const { sg } of endpointClientSecurityGroups) {
+			sg.connections.allowTo(ec2.Peer.anyIpv4(), ec2.Port.tcp(443), 'HTTPS through the NAT gateway');
+		}
+		return;
 	}
 
 	// Always add CloudWatch Logs — every in-VPC Lambda needs it for log delivery,
