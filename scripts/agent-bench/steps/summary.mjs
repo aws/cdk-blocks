@@ -4,13 +4,13 @@
 // "Render summary": read every bench-result-*/result.json artifact and render a markdown report to
 // $GITHUB_STEP_SUMMARY (ONE results table with a value + colored delta per metric, glossary on top;
 // exec summary/analysis appended later by analyze.mjs). N=1 per cell. Formulas live in ./lib/scoring.mjs.
-// Baseline = most recent main bench (bench/runs/latest-main.json). Headline = mean composite over
+// Baseline = most recent qualifying main bench (bench/runs/latest-main.json). Headline = mean composite over
 // scored cells; observational unless BENCH_MIN_SCORE gates.
 import { appendFileSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { cellCost, compositeBand, isCountedFailKlass, isScoredCell, scorePerDollar, testRate, testStats, verdictOf } from './lib/scoring.mjs';
 import { buildAggregate, cellComposite, diffAgainstBaseline, renderDetailed, renderPreword } from './lib/overview.mjs';
-import { evaluateGates } from './lib/gates.mjs';
+import { evaluateGates, shouldPersistBaseline } from './lib/gates.mjs';
 import { redactDeep, redactSecrets } from './lib/secrets.mjs';
 
 const RESULTS_DIR = process.env.RESULTS_DIR ?? 'results';
@@ -23,7 +23,7 @@ try {
 	if (err?.code !== 'ENOENT') throw err;
 }
 
-// Write a minimal fallback comment NOW, before the risky rendering below, so the always() comment
+// Write a minimal fallback comment NOW, before the risky rendering below, so the !cancelled() comment
 // step has something to post if summary.mjs throws mid-render: a "failed to render" stub instead of
 // silently leaving a red check with no explanation on the PR. The full report overwrites this on the
 // normal path. Skip it entirely when the matrix produced ZERO result artifacts AND no gate could
@@ -157,6 +157,14 @@ const gateFailed = gateResult.failed;
 const floorEnabled = floorGate.enabled;
 const min = floorGate.value;
 
+// Whether this run may replace the `latest-main` baseline. The report states the outcome and the
+// candidate write below acts on it, so the two cannot disagree.
+const baselineVerdict = shouldPersistBaseline({
+	cancelled: ['BENCH_JOB_RESULT', 'BENCH_BUILD_RESULT'].some((k) => (process.env[k] ?? '').trim() === 'cancelled'),
+	testedCells: dataCells.filter((c) => testStats(c).denom > 0).length,
+	gates: gateResult.gates,
+});
+
 // Builder + judge model ids for the preword's config line (same env the run steps read).
 const builderModel = (process.env.BENCH_MODEL ?? '').trim() || null;
 const judgeModel = (process.env.BENCH_JUDGE_MODEL ?? '').trim() || null;
@@ -226,7 +234,7 @@ md.push(
 	'- **SCORE = composite ÷ cost** — composite points per dollar (higher = better). Cost, not raw token volume, is the denominator, so tokens can\'t dominate; a broken (composite 0) cell scores 0 no matter how cheap. Flip `SCORE_PER_DOLLAR` in `scoring.mjs` for cost-per-point (lower = better).',
 );
 md.push(
-	'- **Baseline** = the most recent `main`-branch bench (`bench/runs/latest-main.json`), NOT the PR base commit — the PR always diffs against the current state of `main`.',
+	'- **Baseline** = the most recent `main`-branch bench that qualified as a baseline (`bench/runs/latest-main.json`), NOT the PR base commit.',
 );
 md.push(
 	'- **Excluded from the mean:** `harness_error` cells (infra failures) and gradeable cells that ran no tests. `agent_fail` (agent produced no app in budget) and `dead_server` (built app never served / crashed) are BOTH included, as composite 0.',
@@ -243,9 +251,12 @@ if (cells.length > 0) {
 	const legend = '✨ improved · ✅ within noise · ⚠️ slight regression · ❌ serious regression · 🆕 no baseline yet (value shown, tagged `(new)`).';
 	const baseLabel = baseline?.sha ? `\`${String(baseline.sha).slice(0, 7)}\`` : 'the recorded baseline';
 	if (benchEvent === 'push') {
-		// A push-to-main run IS the new baseline; diffs against the previous main bench, else absolute.
+		// A qualifying push-to-main run becomes the new baseline; diffs against the previous main bench, else absolute.
 		heading = '## Results — baseline run';
-		const rec = `Baseline run (push to \`main\`): recorded as the new \`main\` baseline for \`${benchSha.slice(0, 7) || '(unknown)'}\`.`;
+		const shortSha = `\`${benchSha.slice(0, 7) || '(unknown)'}\``;
+		const rec = baselineVerdict.persist
+			? `Baseline run (push to \`main\`): recorded as the new \`main\` baseline for ${shortSha}.`
+			: `Push to \`main\` for ${shortSha}: NOT recorded as the \`main\` baseline (${baselineVerdict.reason}); the previous baseline is kept.`;
 		note = baseline
 			? `${rec} Each metric colored vs the PREVIOUS \`main\` baseline ${baseLabel}. ${legend}`
 			: `${rec} No earlier baseline to diff — current values only (every metric 🆕).`;
@@ -332,6 +343,21 @@ if (process.env.AGGREGATE_PATH && cells.length > 0) {
 		writeFileSync(process.env.AGGREGATE_PATH, `${JSON.stringify(aggregate, null, 2)}\n`);
 	} catch (err) {
 		process.stderr.write(`[summary] failed to write aggregate to ${process.env.AGGREGATE_PATH}: ${err?.message ?? err}\n`);
+	}
+}
+
+// The same aggregate again, at BASELINE_CANDIDATE_PATH, ONLY when this run may become the
+// `latest-main` baseline (see shouldPersistBaseline). The workflow promotes this file, never the plain
+// aggregate, so a cancelled, untested or floor-failing main run keeps the previous pointer.
+if (process.env.BASELINE_CANDIDATE_PATH && cells.length > 0) {
+	if (baselineVerdict.persist) {
+		try {
+			writeFileSync(process.env.BASELINE_CANDIDATE_PATH, `${JSON.stringify(aggregate, null, 2)}\n`);
+		} catch (err) {
+			process.stderr.write(`[summary] failed to write baseline candidate to ${process.env.BASELINE_CANDIDATE_PATH}: ${err?.message ?? err}\n`);
+		}
+	} else {
+		process.stderr.write(`[summary] not a baseline candidate: ${baselineVerdict.reason}\n`);
 	}
 }
 

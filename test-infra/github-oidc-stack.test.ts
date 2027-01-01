@@ -6,6 +6,7 @@
 // here, not slip through as a one-liner.
 
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { describe, test } from 'node:test';
 import * as cdk from 'aws-cdk-lib';
 import { Template } from 'aws-cdk-lib/assertions';
@@ -77,6 +78,30 @@ describe('BlocksGithubE2eOidc', () => {
     for (const r of [role, benchRole]) {
       const trust = JSON.stringify(r.Properties.AssumeRolePolicyDocument);
       assert.doesNotMatch(trust, /StringLike|ForAnyValue|ForAllValues|\*/);
+    }
+  });
+
+  // The analysis is best-effort, so a model the grants miss would fail without a red check.
+  test('bench role and session policy allow InvokeModel only on the judge model', () => {
+    const workflow = readFileSync(new URL('../.github/workflows/agent-bench.yml', import.meta.url), 'utf8');
+    const models = [...workflow.matchAll(/^ +BENCH_JUDGE_MODEL: (\S+)$/gm)].map((m) => m[1]);
+    assert.ok(models.length > 0);
+    const [model] = models;
+    assert.deepEqual(models, models.map(() => model), 'every job uses the same judge model');
+    const session = /inline-session-policy: >-\n([\s\S]*?\n {12}\})\n/.exec(workflow);
+    assert.ok(session);
+
+    const { template } = synth({ agentBench: true });
+    const roleStatements = Object.values(template.findResources('AWS::IAM::Policy')).flatMap(
+      (p) => p.Properties.PolicyDocument.Statement,
+    );
+    for (const [statements, account] of [[roleStatements, ACCOUNT], [JSON.parse(session[1]).Statement, '*']]) {
+      const invoke = statements.filter((s: { Action: string | string[] }) => [s.Action].flat().includes('bedrock:InvokeModel'));
+      assert.equal(invoke.length, 1);
+      assert.deepEqual([invoke[0].Resource].flat(), [
+        `arn:aws:bedrock:*:${account}:inference-profile/${model}`,
+        `arn:aws:bedrock:*::foundation-model/${model.replace(/^us\./, '')}`,
+      ]);
     }
   });
 

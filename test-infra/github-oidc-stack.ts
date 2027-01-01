@@ -346,16 +346,28 @@ export function buildGithubE2eOidcStack(scope: cdk.App, props: GithubE2eOidcStac
       assumedBy: githubPrincipal(BENCH_GITHUB_ENVIRONMENT),
     });
     // The actions the bench calls (see the inline session policy in
-    // agent-bench.yml). Inference profiles route across regions, so the ARNs
-    // keep a region wildcard.
+    // agent-bench.yml): the builder/judge stream, and the CLI `converse`
+    // failure analysis, which Bedrock authorizes as `bedrock:InvokeModel` and
+    // which only calls BENCH_JUDGE_MODEL. Inference profiles route across
+    // regions, so the ARNs keep a region wildcard.
     benchRole.addToPolicy(
       new iam.PolicyStatement({
-        sid: 'BedrockInvoke',
-        actions: ['bedrock:InvokeModelWithResponseStream', 'bedrock:Converse'],
+        sid: 'BedrockStream',
+        actions: ['bedrock:InvokeModelWithResponseStream'],
         resources: [
           `arn:aws:bedrock:*:${account}:inference-profile/*`,
           `arn:aws:bedrock:*:${account}:application-inference-profile/*`,
           'arn:aws:bedrock:*::foundation-model/*',
+        ],
+      }),
+    );
+    benchRole.addToPolicy(
+      new iam.PolicyStatement({
+        sid: 'BedrockAnalysis',
+        actions: ['bedrock:InvokeModel'],
+        resources: [
+          `arn:aws:bedrock:*:${account}:inference-profile/us.openai.gpt-6.2-sol`,
+          'arn:aws:bedrock:*::foundation-model/openai.gpt-6.2-sol',
         ],
       }),
     );
