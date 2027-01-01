@@ -4,9 +4,6 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert';
 import { spawn } from 'node:child_process';
 import { createConnection, createServer } from 'node:net';
-import { readFileSync, unlinkSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import {
   evaluateFrontendRespawn,
   DEFAULT_FRONTEND_RESPAWN_POLICY,
@@ -76,7 +73,6 @@ async function staysOpen(port: number, windowMs: number): Promise<boolean> {
   return true;
 }
 
-// ── evaluateFrontendRespawn ────────────────────────────────────────────────
 describe('evaluateFrontendRespawn — bounded auto-respawn policy', () => {
   it('allows the first restart with the base backoff', () => {
     const now = 1_000_000;
@@ -136,7 +132,6 @@ describe('evaluateFrontendRespawn — bounded auto-respawn policy', () => {
   });
 });
 
-// ── killFrontendTree (unit, injected spies) ─────────────────────────────────
 describe('killFrontendTree — signal routing', () => {
   function makeChild(pid: number | undefined) {
     const calls: Array<NodeJS.Signals | number | undefined> = [];
@@ -200,7 +195,6 @@ describe('killFrontendTree — signal routing', () => {
   });
 });
 
-// ── windowsTreeKill (unit, injected runner) ─────────────────────────────────
 describe('windowsTreeKill — taskkill tree-kill command', () => {
   it('invokes `taskkill /T /F /PID <pid>` and reports success', () => {
     const runs: Array<[string, readonly string[]]> = [];
@@ -235,7 +229,6 @@ describe('windowsTreeKill — taskkill tree-kill command', () => {
   });
 });
 
-// ── isProcessGroupAlive (unit, injected kill + platform) ────────────────────
 // Scopes the post-exit group SIGKILL: a `-pid` signal is only PID-reuse-safe
 // while a group member is still alive, so terminateProcessTree probes here and
 // skips the reap once the group has drained.
@@ -266,7 +259,6 @@ describe('isProcessGroupAlive — group-liveness probe (signal 0)', () => {
   });
 });
 
-// ── waitForProcessGroupExit (unit, injected probe + sleep) ──────────────────
 // The frontend's shell or `npx` can exit before the dev server under it, so the
 // dev server waits for the whole group before it exits itself.
 describe('waitForProcessGroupExit — bounded wait for a group to drain', () => {
@@ -290,7 +282,6 @@ describe('waitForProcessGroupExit — bounded wait for a group to drain', () => 
   });
 });
 
-// ── killFrontendTree (integration, real shell + grandchild) ─────────────────
 // Opt-in: spawns real OS processes and relies on wall-clock timing, so it is
 // gated behind RUN_SLOW_TESTS to keep the default `npm test` deterministic.
 // POSIX-only because it asserts process-group reaping.
@@ -300,83 +291,15 @@ const integrationSkip = !runSlowTests
     ? 'POSIX-only (relies on process groups)'
     : false;
 
-describe('killFrontendTree — reaps a real detached shell tree', { skip: integrationSkip }, () => {
-  it('frees a port held by a grandchild that survives a direct child kill',
-    { timeout: 30000 },
-    async () => {
-      const port = await getFreePort();
-      // getFreePort() closes its probe listener before this grandchild binds,
-      // so on a busy host another process can grab the port in that gap. Retry
-      // briefly on EADDRINUSE (creating a fresh server each attempt) instead of
-      // exiting on the first error, so the shell→node→port topology under test
-      // is reliably established; bail only on a non-transient error or once the
-      // retry budget (~5s) is exhausted.
-      const inner =
-        `const net=require('net');` +
-        `const port=${port};` +
-        `let tries=0;` +
-        `(function bind(){` +
-          `const s=net.createServer(c=>c.destroy());` +
-          `s.on('error',e=>{` +
-            `if(e.code==='EADDRINUSE'&&tries++<50){setTimeout(bind,100);return;}` +
-            `process.exit(1);` +
-          `});` +
-          `s.listen(port,'127.0.0.1');` +
-        `})();` +
-        `setInterval(()=>{},1e9);`;
-      // Run node as a backgrounded child of the shell (then `wait`): this gives
-      // the shell→node parent/grandchild topology of `shell: true` without any
-      // exec-optimization. SIGTERM to the shell does NOT propagate to the
-      // backgrounded node, so the node is orphaned and keeps the port — exactly
-      // the leak the fix must reap via a process-group kill.
-      const cmd = `${JSON.stringify(process.execPath)} -e ${JSON.stringify(inner)} & wait`;
-      const child = spawn(cmd, { shell: true, detached: true, stdio: 'ignore' });
-
-      try {
-        assert.ok(await waitFor(() => isPortOpen(port), 10000),
-          'frontend grandchild should bind the port');
-
-        // Direct kill of only the shell parent (what the old cleanup did): the
-        // backgrounded node grandchild is orphaned, survives, and keeps the
-        // port bound — this is exactly the :3100 502 leak.
-        child.kill('SIGTERM');
-        // Poll across a bounded window instead of a single post-`delay`
-        // snapshot so a slow/busy host can't race the assertion.
-        assert.ok(await staysOpen(port, 600),
-          'direct child kill must NOT free the port (demonstrates the orphan bug)');
-
-        // The shell parent is now gone, so the group kill below is exercised as
-        // a POST-EXIT reap — the exact case the reconciled kill policy relies on:
-        // the orphaned grandchild keeps the process group alive (pgid === the
-        // exited shell's pid), so `process.kill(-pid)` still targets our group.
-        assert.ok(
-          await waitFor(async () => child.exitCode !== null || child.signalCode !== null, 5000),
-          'shell parent should have exited after SIGTERM (sets up the post-exit reap)');
-
-        // Group kill reaps the entire tree and frees the port — the fix. It
-        // works even though the shell parent has already exited (asserted above).
-        killFrontendTree(child, 'SIGKILL');
-        assert.ok(await waitFor(async () => !(await isPortOpen(port)), 10000),
-          'group kill must free the port (the fix)');
-      } finally {
-        // Belt-and-suspenders: never leak the node grandchild if an assert throws.
-        if (child.pid) { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* gone */ } }
-      }
-    });
-});
-
-// ── terminateProcessTree (integration, detached NON-shell tree) ─────────────
-// Mirrors the sandbox `cdk watch` topology (npx → cdk → node, no shell) that
-// finding #1 switched from a bare `cdkWatch.kill()` to `terminateProcessTree`.
-// Opt-in + POSIX-only for the same reasons as the shell-tree test above.
+// The sandbox `cdk watch` topology: npx → cdk → node, without a shell.
 describe('terminateProcessTree — reaps a detached non-shell tree (cdk-watch shape)', { skip: integrationSkip }, () => {
   it('group-reaps an npx-style parent whose grandchild holds a port, even post-exit',
     { timeout: 30000 },
     async () => {
       const port = await getFreePort();
       // Grandchild (stands in for cdk-watch's node): binds the port and idles.
-      // Retry on EADDRINUSE like the shell-tree test, since getFreePort()
-      // releases its probe listener before this grandchild can rebind.
+      // Retry on EADDRINUSE, since getFreePort() releases its probe listener
+      // before this grandchild can rebind.
       const inner =
         `const net=require('net');` +
         `const port=${port};` +
@@ -430,69 +353,6 @@ describe('terminateProcessTree — reaps a detached non-shell tree (cdk-watch sh
     });
 });
 
-// ── group SIGTERM → nested node handler (sandbox dev-server teardown) ────────
-// Verifies the load-bearing claim in sandbox.ts: a *group* SIGTERM (what
-// killFrontendTree issues on POSIX, via terminateProcessTree) actually reaches
-// the nested node dev server so its OWN SIGTERM handler (the :3100 drain) runs —
-// not merely that the tree gets reaped. Opt-in + POSIX-only like the reaping
-// tests above.
-describe('group SIGTERM reaches a nested node child and runs its SIGTERM handler', { skip: integrationSkip }, () => {
-  it('delivers a group SIGTERM to a detached shell→node child whose node handler observes it',
-    { timeout: 30000 },
-    async () => {
-      const port = await getFreePort();
-      const marker = join(tmpdir(), `blocks-sigterm-${process.pid}-${Date.now()}.flag`);
-      // node grandchild: install a SIGTERM handler that RECORDS it observed the
-      // signal (writes the marker) before exiting, THEN bind the port to
-      // announce readiness. Installing the handler before binding guarantees the
-      // test never sends SIGTERM before the handler exists (which would
-      // default-terminate node and flake the assertion). Retry on EADDRINUSE
-      // like the reaping tests, since getFreePort() releases its probe listener.
-      const inner =
-        `const net=require('net'),fs=require('fs');` +
-        `process.on('SIGTERM',()=>{try{fs.writeFileSync(${JSON.stringify(marker)},'sigterm');}catch{}process.exit(0);});` +
-        `let tries=0;` +
-        `(function bind(){` +
-          `const s=net.createServer(c=>c.destroy());` +
-          `s.on('error',e=>{` +
-            `if(e.code==='EADDRINUSE'&&tries++<50){setTimeout(bind,100);return;}` +
-            `process.exit(1);` +
-          `});` +
-          `s.listen(${port},'127.0.0.1');` +
-        `})();` +
-        `setInterval(()=>{},1e9);`;
-      // shell → node grandchild, backgrounded with `& wait` so the shell stays
-      // the live group leader — the exact `shell: true` + detached topology the
-      // dev server uses, where a group signal must fan out to the nested node.
-      const cmd = `${JSON.stringify(process.execPath)} -e ${JSON.stringify(inner)} & wait`;
-      const child = spawn(cmd, { shell: true, detached: true, stdio: 'ignore' });
-
-      try {
-        assert.ok(await waitFor(() => isPortOpen(port), 10000),
-          'nested node should install its SIGTERM handler then bind the port (ready)');
-        assert.ok(child.pid && child.pid > 1, 'child must have a real pid to group-signal');
-
-        // The group SIGTERM under test: exactly what killFrontendTree does on
-        // POSIX (`process.kill(-pid, 'SIGTERM')`) and what the sandbox dev-server
-        // teardown relies on to trigger the node's own terminateFrontend handler.
-        // The `if (child.pid)` guard (asserted above) narrows the type without a
-        // non-null assertion — matching the finally-block pattern used in this file.
-        if (child.pid) process.kill(-child.pid, 'SIGTERM');
-
-        // Assert the node handler OBSERVED the signal (wrote the marker) — i.e.
-        // the group SIGTERM reached the *nested* node, not just the shell.
-        const observed = await waitFor(async () => {
-          try { return readFileSync(marker, 'utf8') === 'sigterm'; } catch { return false; }
-        }, 10000);
-        assert.ok(observed, 'the nested node SIGTERM handler must run on a group SIGTERM');
-      } finally {
-        if (child.pid) { try { process.kill(-child.pid, 'SIGKILL'); } catch { /* gone */ } }
-        try { unlinkSync(marker); } catch { /* never created */ }
-      }
-    });
-});
-
-// ── shouldCreditFrontendReady (unit) ────────────────────────────────────────
 // Guards the restart-budget reset: a liveness-only port probe must not credit a
 // foreign listener, or the maxRestarts cap is neutralized and Vite hot-loops.
 describe('shouldCreditFrontendReady — credit only our own live child', () => {
@@ -521,7 +381,6 @@ describe('shouldCreditFrontendReady — credit only our own live child', () => {
   });
 });
 
-// ── terminateProcessTree (unit, injected killTree + sleep) ──────────────────
 // The shared SIGTERM->SIGKILL escalation used by both the dev server and the
 // sandbox entrypoint. Dependencies are injected so the policy is exercised
 // without spawning real processes or real timers.
@@ -606,7 +465,6 @@ describe('terminateProcessTree — escalation + post-exit reap', () => {
   });
 });
 
-// ── waitForPortFree (real sockets, fast + deterministic) ────────────────────
 // Asserts the "wait for the port to free before exiting" invariant that the
 // post-exit terminate path used to drop.
 describe('waitForPortFree — waits for the listener to release the port', () => {

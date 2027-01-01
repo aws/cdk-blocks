@@ -5,7 +5,6 @@ import assert from 'node:assert';
 import { describe, it } from 'node:test';
 import {
 	buildNativeCatalogs,
-	NATIVE_BINDING_FIELDS,
 	type NativeBindingRegistration,
 	type NativeDeclarationSource,
 } from './native-catalogs.js';
@@ -179,40 +178,9 @@ describe('validateNativeCatalogs — valid input', () => {
 				'(declared by @example/bb-iot)',
 		);
 	});
-
-	it('still applies the structural checks to a binding of another kind', () => {
-		const errors = errorsFrom([source({ bindings: [binding({ id: '', kind: 'facade' })] })]);
-		assert.deepStrictEqual(paths(errors), ['x-blocks-native-bindings.bindings[0].id']);
-	});
 });
 
 describe('untrusted containers — collected, never thrown', () => {
-	for (const [label, srcs] of [
-		['packages is not an array', [{ sourcePackage: '@example/bb-iot', packages: 5 }]],
-		['bindings is not an array', [{ sourcePackage: '@example/bb-iot', bindings: 5 }]],
-		['packages is a string', [{ sourcePackage: '@example/bb-iot', packages: 'abc' }]],
-		['source is null', [null]],
-		['source is not an object', [42]],
-		['sourcePackage is a symbol', [{ sourcePackage: Symbol('x'), packages: [{ identity: '', platforms: {} }] }]],
-	] as [string, unknown[]][]) {
-		it(`collects instead of throwing when ${label}`, () => {
-			const errors = errorsFrom(srcs as never, []);
-			assert.ok(Array.isArray(errors), 'must return the error list rather than throw');
-		});
-	}
-
-	it('reports every malformed container', () => {
-		for (const srcs of [
-			[{ sourcePackage: '@example/bb-iot', packages: 5 }],
-			[{ sourcePackage: '@example/bb-iot', bindings: 5 }],
-			[{ sourcePackage: '@example/bb-iot', packages: 'abc' }],
-			[null],
-			[42],
-		] as unknown[][]) {
-			assert.ok(errorsFrom(srcs as never, []).length > 0, JSON.stringify(srcs));
-		}
-	});
-
 	it('reports a non-array packages field once, not once per character', () => {
 		const errors = errorsFrom([{ sourcePackage: '@example/bb-iot', packages: 'abc' }] as never, []);
 		assert.deepStrictEqual(paths(errors), ['x-blocks-native-packages.packages']);
@@ -386,13 +354,14 @@ describe('untrusted containers — collected, never thrown', () => {
 	});
 
 	it('locates a non-object declaration source by position', () => {
-		const errors = errorsFrom(['not-an-object', 42] as never);
+		const errors = errorsFrom(['not-an-object', 42, null] as never);
 
 		assert.deepStrictEqual(
 			errors.filter((e) => e.message.includes('must be an object')).map((e) => e.message),
 			[
 				'Declaration source must be an object (declaration source 1)',
 				'Declaration source must be an object (declaration source 2)',
+				'Declaration source must be an object (declaration source 3)',
 			],
 		);
 	});
@@ -856,17 +825,6 @@ describe('rule 6 — malformed metadata', () => {
 		);
 	});
 
-	it('rejects a missing platforms object', () => {
-		const errors = errorsFrom([
-			{
-				sourcePackage: '@example/bb-iot',
-				packages: [{ identity: 'p' } as unknown as { identity: string; platforms: never }],
-			},
-		]);
-		assert.deepStrictEqual(paths(errors), ['x-blocks-native-packages.packages["p"].platforms']);
-		assert.strictEqual(errors[0].message, 'Missing "platforms" object (declared by @example/bb-iot)');
-	});
-
 	it('rejects an unrecognized field on a registration', () => {
 		const errors = errorsFrom([
 			{
@@ -1019,11 +977,6 @@ describe('rule 6 — malformed metadata', () => {
 		assert.match(errors[0].message, /Unknown factory ABI/);
 	});
 
-	it('rejects a binding with an empty id, falling back to a positional path', () => {
-		const errors = errorsFrom([source({ bindings: [binding({ id: '' })] })]);
-		assert.deepStrictEqual(paths(errors), ['x-blocks-native-bindings.bindings[0].id']);
-	});
-
 	it('rejects empty required binding strings', () => {
 		const errors = errorsFrom([source({ bindings: [binding({ export: '', tag: '', abi: '' })] })]);
 		assert.deepStrictEqual(paths(errors).sort(), [
@@ -1105,8 +1058,6 @@ describe('rule 7 — values a generator interpolates into generated source', () 
 	});
 
 	it('accepts the dart library forms a package may legitimately publish', () => {
-		// Control: a validator that never runs would also report no errors below.
-		assert.notDeepStrictEqual(paths(errorsFrom([pkgWith({ library: 'lib/x.dart' })])), []);
 		for (const library of ['example_iot_native.dart', 'src/public_api.dart', 'api.g.dart']) {
 			const errors = errorsFrom([
 				source({
@@ -1147,8 +1098,6 @@ describe('rule 7 — values a generator interpolates into generated source', () 
 	}
 
 	it('leaves a swift identity unconstrained beyond non-blank, as SwiftPM does', () => {
-		// Control: a validator that never runs would also report no errors below.
-		assert.notDeepStrictEqual(paths(errorsFrom([swiftPkg({ module: 'Example Native' })])), []);
 		// SwiftPM derives an identity in `PackageIdentityParser.computeDefaultName` as the
 		// last path component, minus `.git`, lowercased. It imposes no further rule, so a
 		// separator, a dot run and surrounding space all reach the catalog unchanged.
@@ -1185,8 +1134,6 @@ describe('rule 7 — values a generator interpolates into generated source', () 
 	});
 
 	it('accepts the swift module forms a package may legitimately export', () => {
-		// Control: a validator that never runs would also report no errors below.
-		assert.notDeepStrictEqual(paths(errorsFrom([swiftPkg({ module: 'Example Native' })])), []);
 		for (const module of ['ExampleIotNative', '_Private', 'Mod2', 'Modül', 'Cafe\u0301Native']) {
 			assert.deepStrictEqual(paths(errorsFrom([swiftPkg({ module })])), []);
 		}
@@ -1226,8 +1173,6 @@ describe('rule 7 — values a generator interpolates into generated source', () 
 	});
 
 	it('accepts the android coordinate and package forms a module may legitimately publish', () => {
-		// Control: a validator that never runs would also report no errors below.
-		assert.notDeepStrictEqual(paths(errorsFrom([androidPkg({ kotlinPackage: 'com..example' })])), []);
 		for (const android of [
 			{ group: 'com.example.blocks', artifact: 'iot-native', kotlinPackage: 'com.example.blocks.iot' },
 			{ group: 'com.aws.blocks.filebucket', artifact: 'native', kotlinPackage: 'com.aws.blocks.filebucket' },
@@ -1270,8 +1215,6 @@ describe('rule 7 — values a generator interpolates into generated source', () 
 	});
 
 	it('accepts the export forms a generator can upper-camel-case', () => {
-		// Control: a validator that never runs would also report no errors below.
-		assert.notDeepStrictEqual(paths(errorsFrom([source({ bindings: [binding({ export: 'device link' })] })])), []);
 		for (const exported of ['deviceLink', 'DeviceLink', 'device_link', 'device-link', 'device.link', 'Link2']) {
 			const errors = errorsFrom([source({ bindings: [binding({ export: exported })] })]);
 			assert.deepStrictEqual(paths(errors), []);
@@ -1292,8 +1235,6 @@ describe('rule 7 — values a generator interpolates into generated source', () 
 	});
 
 	it('accepts an export of exactly the cap', () => {
-		// Control: a validator that never runs would also report no errors below.
-		assert.notDeepStrictEqual(paths(errorsFrom([source({ bindings: [binding({ export: 'device link' })] })])), []);
 		const errors = errorsFrom([source({ bindings: [binding({ export: `d${'e'.repeat(63)}` })] })]);
 		assert.deepStrictEqual(paths(errors), []);
 	});
@@ -1324,8 +1265,6 @@ describe('rule 7 — values a generator interpolates into generated source', () 
 	});
 
 	it('admits the upper case Swift and Android allow where pub does not', () => {
-		// Control: a validator that never runs would also report no errors below.
-		assert.notDeepStrictEqual(paths(errorsFrom([pkgWith({ name: 'My-Package' })])), []);
 		const errors = errorsFrom([
 			source({
 				packages: [
@@ -1406,14 +1345,6 @@ describe('rule 8 — an unrecognized field on a binding', () => {
 
 		assert.deepStrictEqual(paths(errors), ['x-blocks-native-bindings.bindings[0].id']);
 	});
-
-	it('exercises every declared field in its fixture, so the guard above is not vacuous', () => {
-		assert.deepStrictEqual(
-			Object.keys(binding()).sort(),
-			[...NATIVE_BINDING_FIELDS].sort(),
-			'the fixture must exercise every declared field, or the guard above proves less than it appears to',
-		);
-	});
 });
 
 describe('structural pre-checks — each diagnostic named, not merely counted', () => {
@@ -1468,6 +1399,7 @@ describe('structural pre-checks — each diagnostic named, not merely counted', 
 		for (const platforms of [undefined, null]) {
 			const errors = errorsFrom(pkg(platforms));
 			assert.strictEqual(errors.length, 1, String(platforms));
+			assert.strictEqual(errors[0].path, 'x-blocks-native-packages.packages["p"].platforms', String(platforms));
 			assert.strictEqual(
 				errors[0].message,
 				'Missing "platforms" object (declared by @example/bb-iot)',

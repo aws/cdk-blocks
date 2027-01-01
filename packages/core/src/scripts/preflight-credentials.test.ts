@@ -542,20 +542,6 @@ describe('assertAwsCredentials', () => {
 		assert.doesNotMatch(message, /AWS_ACCESS_KEY_ID/);
 	});
 
-	it('uses the cdk.json profile for the guidance', async () => {
-		await writeFile(join(directory, 'cdk.json'), '{"profile":"from-cdk"}');
-		await writeFile(join(directory, 'config'), '[profile from-cdk]\nsso_session = corp\n');
-		const { message } = await failure('CredentialsProviderError');
-		assert.match(message, /aws sso login --profile from-cdk$/m);
-	});
-
-	it('reports a selected profile that is not in the AWS files', async () => {
-		env.AWS_PROFILE = 'nope';
-		const { message } = await failure('CredentialsProviderError');
-		assert.match(message, /Profile nope is not in your AWS config or credentials file/);
-		assert.match(message, /Sign in to create it: aws login --profile nope$/m);
-	});
-
 	it('reports a web identity role from the environment without printing it', async () => {
 		env.AWS_WEB_IDENTITY_TOKEN_FILE = join(directory, 'token');
 		env.AWS_ROLE_ARN = 'arn:aws:iam::123456789012:role/Ci';

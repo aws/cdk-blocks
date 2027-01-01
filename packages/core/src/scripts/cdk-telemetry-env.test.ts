@@ -43,7 +43,6 @@ describe('getCdkTelemetryEnv', () => {
     const env = getCdkTelemetryEnv('production');
 
     assert.deepStrictEqual(env, { CDK_DISABLE_CLI_TELEMETRY: '1' });
-    assert.ok(!('CDK_CLI_USERAGENT' in env), 'should NOT have CDK_CLI_USERAGENT');
   });
 
   it('includes the command name in the user-agent string', () => {
@@ -70,7 +69,6 @@ describe('getCdkTelemetryEnv', () => {
     const env = getCdkTelemetryEnv('production');
 
     assert.deepStrictEqual(env, { CDK_DISABLE_CLI_TELEMETRY: '1' });
-    assert.ok(!('CDK_CLI_USERAGENT' in env), 'should NOT have CDK_CLI_USERAGENT');
 
     rmSync(tmp, { recursive: true, force: true });
   });

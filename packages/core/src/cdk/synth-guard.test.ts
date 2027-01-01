@@ -31,10 +31,6 @@ test('synthGuard throws an error mentioning the class and method name', () => {
 	);
 });
 
-test('synthGuard always throws (return type is never)', () => {
-	assert.throws(() => synthGuard('X', 'y'));
-});
-
 // These docs quote the synth error so a user can recognise it and search for it.
 // Compare each quote with what synthGuard actually throws, so rewording the
 // message fails here instead of leaving the docs quoting an error that no

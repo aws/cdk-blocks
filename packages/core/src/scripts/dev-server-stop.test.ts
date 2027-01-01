@@ -18,8 +18,8 @@ import type { WindowsProcess } from './process-tree.js';
 
 // Fully injected: no real processes, ports, or filesystem. We assert ownership
 // (only the pids the pidfile recorded are ever signalled) and that the tsx-watch
-// supervisor — not just the listener child — is the primary target. A real
-// nested-process test lives in dev-server-stop-supervisor.test.ts.
+// supervisor — not just the listener child — is the primary target. The tests
+// with real processes are in dev-server-lifecycle.test.ts.
 
 /** A sequencer that returns the i-th scripted boolean, holding the last value. */
 function seq(states: boolean[]): () => Promise<boolean> {

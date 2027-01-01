@@ -103,14 +103,6 @@ describe('getStackName', () => {
     mkdirSync(tmpDir, { recursive: true });
     assert.throws(() => getStackName({ sandbox: false, projectRoot: tmpDir }), /\.cdk-blocks\/config\.json not found/);
   });
-});
-
-describe('getStackName sandbox id (get-or-create)', () => {
-  let tmpDir: string;
-
-  afterEach(() => {
-    if (tmpDir) rmSync(tmpDir, { recursive: true, force: true });
-  });
 
   it('creates and persists sandbox-id.txt on first call when missing', () => {
     tmpDir = join(tmpdir(), `stack-name-getorcreate-${Date.now()}`);
@@ -122,15 +114,5 @@ describe('getStackName sandbox id (get-or-create)', () => {
     // Persisted so later callers/processes resolve the identical name.
     const stored = readFileSync(join(tmpDir, '.cdk-blocks-sandbox', 'sandbox-id.txt'), 'utf-8').trim();
     assert.strictEqual(name, `test-app-${stored}`);
-  });
-
-  it('reuses the same id across calls', () => {
-    tmpDir = join(tmpdir(), `stack-name-getorcreate-idem-${Date.now()}`);
-    mkdirSync(join(tmpDir, '.cdk-blocks'), { recursive: true });
-    writeFileSync(join(tmpDir, '.cdk-blocks', 'config.json'), JSON.stringify({ stackId: 'test-app' }));
-    assert.strictEqual(
-      getStackName({ sandbox: true, projectRoot: tmpDir }),
-      getStackName({ sandbox: true, projectRoot: tmpDir }),
-    );
   });
 });

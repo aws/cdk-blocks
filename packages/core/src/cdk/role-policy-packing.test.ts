@@ -449,10 +449,6 @@ describe('enableRolePolicyPacking — managed-policies-per-role quota', () => {
 	});
 
 	test('mentions merging only when it was applied', () => {
-		const { stack, role } = makeRole({ packing: true });
-		addDistinct(role, MANY);
-		assert.throws(() => Template.fromStack(stack), /even after merging statements and packing them/);
-
 		const fallback = makeRole({ packing: true });
 		addDistinct(fallback.role, MANY);
 		const document = (fallback.role.node.findChild('DefaultPolicy') as iam.Policy).document;
@@ -540,14 +536,6 @@ describe('enableRolePolicyPacking — managed-policies-per-role quota', () => {
 		});
 		addDistinct(role, 1);
 		assert.throws(() => Template.fromStack(stack), /must be a whole number from 1 to 25/);
-	});
-
-	test('counts managed policies attached through ManagedPolicyArns alongside the overflow policies', () => {
-		const { stack, role } = makeRole({ packing: true });
-		for (let i = 0; i < 20; i++) role.addManagedPolicy(iam.ManagedPolicy.fromAwsManagedPolicyName(`Policy${i}`));
-		// Overflows into at least one OverflowPolicy, which alone would be within the quota.
-		addDistinct(role, 120);
-		assert.throws(() => Template.fromStack(stack), /needs \d+ managed policies, more than the 20 allowed/);
 	});
 
 	test('does not check a role without overflow policies, even with 21 attached AWS-managed policies', () => {

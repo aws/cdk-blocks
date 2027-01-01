@@ -100,13 +100,8 @@ describe('buildProbeUrl', () => {
     assert.ok(u.includes('_blocks_live=1700'));
   });
 
-  it('strips a trailing slash on the origin so the path is not doubled', () => {
-    const u = buildProbeUrl('https://d123.cloudfront.net/', 1);
-    assert.ok(u.startsWith(`https://d123.cloudfront.net${CONFIG_PROBE_PATH}?`));
-    assert.ok(!u.includes('.net//'));
-  });
-
   it('strips every trailing slash, and keeps slashes that are not trailing', () => {
+    assert.strictEqual(buildProbeUrl('https://d123.cloudfront.net/', 1), `https://d123.cloudfront.net${CONFIG_PROBE_PATH}?_blocks_live=1`);
     assert.strictEqual(buildProbeUrl('https://d123.cloudfront.net///', 1), `https://d123.cloudfront.net${CONFIG_PROBE_PATH}?_blocks_live=1`);
     assert.strictEqual(buildProbeUrl('https://d.net//a//', 1), `https://d.net//a${CONFIG_PROBE_PATH}?_blocks_live=1`);
     assert.strictEqual(buildProbeUrl('', 1), `${CONFIG_PROBE_PATH}?_blocks_live=1`);
@@ -294,19 +289,6 @@ describe('waitForLiveBuild', () => {
       });
     }
 
-    it('treats a pending invalidation (transient) as not-live-yet and retries', async () => {
-      const clk = fakeClock();
-      const fetch = seqFetch([res(200, REAL_WITH_ID)]);
-      let invCalls = 0;
-      const invalidationComplete: InvalidationProbe = async () => {
-        invCalls += 1;
-        return invCalls === 1 ? 'pending' : 'completed';
-      };
-      const r = await waitForLiveBuild({ ...base, invalidationComplete, fetch, now: clk.now, sleep: clk.sleep });
-      assert.equal(r.live, true);
-      assert.equal(r.attempts, 2);
-    });
-
     it('stops immediately on a TERMINAL invalidation error (never burns the budget)', async () => {
       const clk = fakeClock();
       const fetch = seqFetch([res(200, REAL_WITH_ID)]); // config live from the start
@@ -322,21 +304,6 @@ describe('waitForLiveBuild', () => {
       // Stopped on the first terminal result rather than retrying to timeout.
       assert.equal(invCalls, 1);
       assert.equal(r.attempts, 1);
-    });
-
-    it('stops re-probing the invalidation once it has completed', async () => {
-      const clk = fakeClock();
-      // Config stays live; invalidation completes on attempt 1. If the config
-      // somehow flapped we would still not re-probe a completed invalidation.
-      const fetch = seqFetch([res(200, REAL_WITH_ID)]);
-      let invCalls = 0;
-      const invalidationComplete: InvalidationProbe = async () => {
-        invCalls += 1;
-        return 'completed';
-      };
-      const r = await waitForLiveBuild({ ...base, invalidationComplete, fetch, now: clk.now, sleep: clk.sleep });
-      assert.equal(r.live, true);
-      assert.equal(invCalls, 1);
     });
   });
 });

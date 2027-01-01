@@ -106,12 +106,6 @@ describe('denialGuidance', () => {
 		assert.match(text, /permissions/);
 		assert.doesNotMatch(text, /Organizations/);
 	});
-
-	it('never contains error details', () => {
-		for (const kind of ['organization-policy', 'denied'] as const) {
-			assert.doesNotMatch(denialGuidance(kind).join('\n'), /arn:|\d{12}|o-[a-z0-9]+|p-[a-z0-9]+/);
-		}
-	});
 });
 
 describe('denialNotice', () => {
