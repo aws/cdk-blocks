@@ -35,7 +35,7 @@ export function resolveRange(
 	header: string | undefined,
 	size: number,
 ): { start: number; end: number } | 'unsatisfiable' | undefined {
-	const match = /^bytes=(\d*)-(\d*)$/.exec(header?.trim() ?? '');
+	const match = /^bytes=(\d*)-(\d*)$/i.exec(header?.trim() ?? '');
 	if (!match) return undefined;
 	const [, first, last] = match;
 	if (first === '') {
