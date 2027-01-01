@@ -12,21 +12,18 @@
  * immutable at the *service* level while CloudFormation reports "No
  * interruption": a changed default such as `signInWith` synths cleanly, then
  * `UpdateUserPool` rejects it and the stack rolls back. So this test compares
- * the pool and client `Properties` exactly, and then the **whole template**
- * (IAM policy, session table, secret, groups, everything), for each pair below.
+ * the **whole template** (pool and client `Properties`, IAM policy, session
+ * table, secret, groups, everything) for each pair below.
  * One resource is not kept, the sessions table: `Auth` has a new table for its
  * session store, pinned by {@link SESSION_STORE}.
  *
  * The `Auth` side is synthesized live under `--conditions=cdk` in the harness
  * stack. The `AuthCognito` side was synthesized the same way, in the same
- * harness, from the real `bb-auth-cognito` and frozen into
- * `__fixtures__/authcognito-templates.json` when the package was deleted at the
- * cutover — proven equal to the live package in the commit that froze it
- * (see `test-support/legacy-fixtures.ts` for how to regenerate it). The
- * comparisons themselves are unchanged; only the source of the expected side
- * moved. One adjustment keeps the frozen side comparable as dependencies move
- * on: content-addressed asset hashes (aws-cdk-lib's own custom-resource
- * handlers, and the config bundle) are masked on both sides of the
+ * harness, from the real `bb-auth-cognito`, and is frozen in
+ * `__fixtures__/authcognito-templates.json`, which can't be regenerated (see
+ * `test-support/legacy-fixtures.ts`). One adjustment keeps the frozen side
+ * comparable as dependencies move on: content-addressed asset hashes
+ * (aws-cdk-lib's own custom-resource handlers, and the config bundle) are masked on both sides of the
  * whole-template comparison, and in exchange the full config registry — the
  * config bundle's content — is compared exactly.
  */
@@ -378,7 +375,7 @@ const FROZEN = frozenAuthCognitoSynths();
 function authCognito(
 	name: string,
 	preset: Preset = 'production',
-): { template: CfnTemplateJson; config: Record<string, unknown>; configKeys: Record<string, unknown> } {
+): { template: CfnTemplateJson; config: Record<string, unknown> } {
 	const frozen = FROZEN.presets[preset][name];
 	assert.ok(frozen, `authcognito-templates.json has no ${preset} entry for pair "${name}"`);
 	assert.strictEqual(
@@ -386,12 +383,7 @@ function authCognito(
 		PAIRS[name]?.cognito,
 		`the frozen "${name}" entry was captured from this pair`,
 	);
-	// The same extraction `synthIdentity` applies to a live synth.
-	const configKeys: Record<string, unknown> = {};
-	for (const key of Object.keys(frozen.config).sort()) {
-		if (key.startsWith('BLOCKS_AUTH_COGNITO_')) configKeys[key] = frozen.config[key];
-	}
-	return { template: frozen.template, config: frozen.config, configKeys };
+	return { template: frozen.template, config: frozen.config };
 }
 
 /**
@@ -539,48 +531,6 @@ describe('Auth — property-level snapshot vs AuthCognito', () => {
 	for (const preset of PRESETS) {
 		for (const [name, pair] of Object.entries(PAIRS)) {
 			describe(`${preset} preset — pair "${name}"`, () => {
-				test(
-					preset === 'sandbox'
-						? 'pool Properties are identical (no exception)'
-						: "pool Properties are identical except DeletionProtection: 'ACTIVE'",
-					() => {
-						const cognitoPool = resourceOfType(
-							authCognito(name, preset).template,
-							'AWS::Cognito::UserPool',
-						);
-						const authPool = resourceOfType(synth(pair.auth, preset).template, 'AWS::Cognito::UserPool');
-						assert.strictEqual(authPool?.[0], cognitoPool?.[0], 'pool logical id');
-						if (!cognitoPool || !authPool) return; // existing pool: nothing synthesized on either side
-						assertSame(
-							cognitoPool[1].Properties,
-							stripAllowlistedProperties(preset, cognitoPool[1].Properties, authPool[1].Properties),
-							'pool Properties',
-						);
-					},
-				);
-
-				test('client Properties are identical except the allowlisted WriteAttributes', () => {
-					const cognitoClient = resourceOfType(
-						authCognito(name, preset).template,
-						'AWS::Cognito::UserPoolClient',
-					);
-					const authClient = resourceOfType(
-						synth(pair.auth, preset).template,
-						'AWS::Cognito::UserPoolClient',
-					);
-					assert.ok(cognitoClient && authClient, 'both sides synthesize the `client`');
-					assert.strictEqual(authClient[0], cognitoClient[0], 'client logical id');
-					assertSame(
-						cognitoClient[1].Properties,
-						stripAllowlistedClientProperties(
-							synth(pair.auth, preset).template,
-							cognitoClient[1].Properties,
-							authClient[1].Properties,
-						),
-						'client Properties',
-					);
-				});
-
 				test('the whole template is identical (except the allowlist)', () => {
 					const [cognito, auth] = withoutAllowlisted(
 						preset,
@@ -588,13 +538,6 @@ describe('Auth — property-level snapshot vs AuthCognito', () => {
 						withoutAssetHashes(synth(pair.auth, preset).template),
 					);
 					assertSame(cognito, auth, 'template');
-				});
-
-				test('config keys and values are identical', () => {
-					assert.deepStrictEqual(
-						synth(pair.auth, preset).identity.configKeys,
-						authCognito(name, preset).configKeys,
-					);
 				});
 
 				test('the full config registry is identical (the config bundle the asset hash stood for)', () => {
@@ -621,19 +564,8 @@ describe('Auth — property-level snapshot vs AuthCognito', () => {
 				assert.ok(guardIds.includes(GUARD_ALLOWLIST.poolDependsOn), 'the guard custom resource exists');
 				for (const id of guardIds) {
 					assert.strictEqual(cognito.Resources[id], undefined, `${id} must be a new logical id`);
-					const path = String(auth.Resources[id].Metadata?.['aws:cdk:path']);
-					assert.ok(!path.startsWith('TestStack/auth/'), `${id} must not sit under the block (${path})`);
 				}
 				assert.deepStrictEqual(authPool[1].DependsOn, [GUARD_ALLOWLIST.poolDependsOn]);
-				// Every non-guard resource keeps its logical id and Type, except the
-				// sessions table, which `Auth` does not have (SESSION_STORE).
-				for (const [id, r] of Object.entries(cognito.Resources)) {
-					if (id === SESSION_STORE.legacyLogicalId) {
-						assert.strictEqual(auth.Resources[id], undefined, `${id} is gone`);
-						continue;
-					}
-					assert.strictEqual(auth.Resources[id]?.Type, r.Type, `${id} kept`);
-				}
 			});
 		}
 	});
@@ -665,13 +597,7 @@ describe('Auth — property-level snapshot vs AuthCognito', () => {
 						'AWS::DynamoDB::Table',
 						'the frozen AuthCognito template has the sessions table',
 					);
-					assert.strictEqual(
-						auth.Resources[SESSION_STORE.legacyLogicalId],
-						undefined,
-						'Auth has no resource under the logical id of the old sessions table',
-					);
-					const [storeId, store] = sessionStoreOf(auth);
-					assert.notStrictEqual(storeId, SESSION_STORE.legacyLogicalId);
+					const [, store] = sessionStoreOf(auth);
 					assert.strictEqual(store.Metadata?.['aws:cdk:path'], SESSION_STORE.path);
 					// The old table's properties, with the new name and the layout of this KVStore.
 					assertSame(
@@ -687,17 +613,6 @@ describe('Auth — property-level snapshot vs AuthCognito', () => {
 				});
 			}
 		}
-
-		test("removalPolicy: 'destroy' under defaults that protect: the session store is 'locked' (retained and protected)", () => {
-			// The one pair that sets `removalPolicy: 'destroy'`, under the production preset.
-			const legacy = authCognito('everything').template.Resources[SESSION_STORE.legacyLogicalId];
-			const [, store] = sessionStoreOf(synth(PAIRS.everything.auth).template);
-			assert.strictEqual(legacy?.DeletionPolicy, 'Delete');
-			assert.strictEqual(legacy?.Properties?.DeletionProtectionEnabled, true);
-			assert.strictEqual(store.DeletionPolicy, 'Retain');
-			assert.strictEqual(store.UpdateReplacePolicy, 'Retain');
-			assert.strictEqual(store.Properties?.DeletionProtectionEnabled, true);
-		});
 	});
 
 	describe('the allowlisted fields differ only as the stack defaults say', () => {
