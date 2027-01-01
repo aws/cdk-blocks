@@ -578,6 +578,7 @@ describe('HostingConstruct: a static folder with a server fallback', () => {
 
       const serverId: string | undefined = proxy.Properties.Environment.Variables.SERVER_FUNCTION?.Ref;
       assert.ok(serverId && functions[serverId].Properties.Code.S3Key, 'names the function of the server bundle');
+      assert.equal(proxy.Properties.Timeout, 15 + functions[serverId].Properties.Timeout, 'waits for the server');
       const grants = Object.values(template.findResources('AWS::IAM::Policy'))
         .filter((p) => JSON.stringify(p.Properties.Roles) === JSON.stringify([{ Ref: proxy.Properties.Role['Fn::GetAtt'][0] }]))
         .flatMap((p): { Action: string | string[]; Resource: unknown }[] => p.Properties.PolicyDocument.Statement)
