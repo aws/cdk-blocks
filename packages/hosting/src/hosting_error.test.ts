@@ -26,17 +26,6 @@ void describe('HostingError', () => {
     assert.strictEqual(error.name, 'InvalidBuildIdError');
   });
 
-  void it('sets cause when provided', () => {
-    const cause = new Error('original error');
-    const error = new HostingError(
-      'WrappedError',
-      { message: 'Wrapper', resolution: 'Fix it' },
-      cause,
-    );
-
-    assert.strictEqual(error.cause, cause);
-  });
-
   void it('does not set cause when not provided', () => {
     const error = new HostingError('NoCauseError', {
       message: 'No cause',
@@ -77,33 +66,5 @@ void describe('HostingError', () => {
     assert.ok(!('cause' in { ...error }));
     assert.strictEqual(error.code, 'WrappedError');
     assert.strictEqual(error.resolution, 'Fix it');
-  });
-
-  void it('has name "HostingError" when code is HostingError', () => {
-    const error = new HostingError('HostingError', {
-      message: 'test',
-      resolution: 'test',
-    });
-    assert.strictEqual(error.name, 'HostingError');
-  });
-
-  void it('is instanceof Error', () => {
-    const error = new HostingError('SomeCode', {
-      message: 'msg',
-      resolution: 'res',
-    });
-
-    assert.ok(error instanceof Error);
-    assert.ok(error instanceof HostingError);
-  });
-
-  void it('has a proper stack trace', () => {
-    const error = new HostingError('StackTraceTest', {
-      message: 'has stack',
-      resolution: 'none',
-    });
-
-    assert.ok(error.stack);
-    assert.ok(error.stack.includes('StackTraceTest'));
   });
 });

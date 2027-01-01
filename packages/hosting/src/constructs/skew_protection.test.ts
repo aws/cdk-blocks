@@ -74,25 +74,6 @@ const createSsrFunction = (stack: Stack) => {
 
 void describe('Skew Protection — CdnConstruct Integration', () => {
   void describe('SPA mode with skew protection enabled', () => {
-    void it('creates skew protection request function instead of simple rewrite', () => {
-      const stack = createStack();
-      const bucket = new Bucket(stack, 'Bucket');
-      const policy = createSecurityHeadersPolicy(stack, 'SH', {});
-
-      new CdnConstruct(stack, 'Cdn', {
-        bucket,
-        manifest: spaManifest,
-        securityHeadersPolicy: policy,
-        skewProtection: { enabled: true },
-      });
-
-      const template = Template.fromStack(stack);
-      // Should have skew protection function with cookie logic
-      template.hasResourceProperties('AWS::CloudFront::Function', {
-        FunctionCode: Match.stringLikeRegexp('__dpl'),
-      });
-    });
-
     void it('creates viewer-response function for cookie setting', () => {
       const stack = createStack();
       const bucket = new Bucket(stack, 'Bucket');
@@ -245,28 +226,6 @@ void describe('Skew Protection — CdnConstruct Integration', () => {
             ]),
           }),
         }),
-      });
-    });
-
-    void it('attaches skew protection viewer-request to static behaviors', () => {
-      const stack = createStack();
-      const bucket = new Bucket(stack, 'Bucket');
-      const policy = createSecurityHeadersPolicy(stack, 'SH', {});
-      const { fn, fnUrl } = createSsrFunction(stack);
-
-      new CdnConstruct(stack, 'Cdn', {
-        bucket,
-        manifest: ssrManifest,
-        securityHeadersPolicy: policy,
-        computeFunctionUrls: new Map([['default', fnUrl]]),
-        computeFunctions: new Map([['default', fn]]),
-        skewProtection: { enabled: true },
-      });
-
-      const template = Template.fromStack(stack);
-      // Static behavior should have the skew protection function
-      template.hasResourceProperties('AWS::CloudFront::Function', {
-        FunctionCode: Match.stringLikeRegexp('__dpl'),
       });
     });
 

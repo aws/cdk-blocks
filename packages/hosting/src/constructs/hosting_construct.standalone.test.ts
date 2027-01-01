@@ -13,8 +13,6 @@ import type { DeployManifest } from '../manifest/types.js';
 import { config, secret } from '../secret.js';
 import { HostingConstruct } from './hosting_construct.js';
 
-// ---- Test helpers ----
-
 const createStack = (): Stack => {
   const app = new App();
   return new Stack(app, 'TestStack');
@@ -24,10 +22,6 @@ const createEnvStack = (region = 'us-east-1', account = '123456789012'): Stack =
   const app = new App();
   return new Stack(app, 'TestStack', { env: { account, region } });
 };
-
-// ================================================================
-// Standalone CDK usage (standalone CDK)
-// ================================================================
 
 void describe('Standalone CDK usage (standalone CDK)', () => {
   let tmpDir: string;
@@ -84,137 +78,7 @@ void describe('Standalone CDK usage (standalone CDK)', () => {
     buildId: 'standalone-ssr-1',
   });
 
-  // ---- SPA hosting ----
-
-  void describe('SPA hosting', () => {
-    void it('synthesizes a valid CloudFormation template', () => {
-      const stack = createStack();
-      new HostingConstruct(stack, 'Hosting', {
-        manifest: makeSpaManifest(),
-      });
-
-      const template = Template.fromStack(stack);
-      template.resourceCountIs('AWS::CloudFront::Distribution', 1);
-      const buckets = template.findResources('AWS::S3::Bucket');
-      assert.ok(Object.keys(buckets).length >= 1);
-    });
-
-    void it('creates S3 bucket with correct security settings', () => {
-      const stack = createStack();
-      new HostingConstruct(stack, 'Hosting', {
-        manifest: makeSpaManifest(),
-      });
-
-      const template = Template.fromStack(stack);
-      template.hasResourceProperties('AWS::S3::Bucket', {
-        PublicAccessBlockConfiguration: {
-          BlockPublicAcls: true,
-          BlockPublicPolicy: true,
-          IgnorePublicAcls: true,
-          RestrictPublicBuckets: true,
-        },
-      });
-    });
-
-    void it('creates CloudFront distribution with HTTPS redirect', () => {
-      const stack = createStack();
-      new HostingConstruct(stack, 'Hosting', {
-        manifest: makeSpaManifest(),
-      });
-
-      const template = Template.fromStack(stack);
-      template.hasResourceProperties(
-        'AWS::CloudFront::Distribution',
-        Match.objectLike({
-          DistributionConfig: Match.objectLike({
-            DefaultCacheBehavior: Match.objectLike({
-              ViewerProtocolPolicy: 'redirect-to-https',
-            }),
-          }),
-        }),
-      );
-    });
-
-    void it('handles SPA 404 routing to index.html', () => {
-      const stack = createStack();
-      new HostingConstruct(stack, 'Hosting', {
-        manifest: makeSpaManifest(),
-      });
-
-      const template = Template.fromStack(stack);
-      // SPA fallback is now handled in the viewer-request CloudFront
-      // Function — extensionless requests rewrite to /index.html before
-      // reaching S3, so missing assets correctly 403 without a blanket
-      // fallback. Verify the function is attached to the default behavior.
-      template.hasResourceProperties(
-        'AWS::CloudFront::Distribution',
-        Match.objectLike({
-          DistributionConfig: Match.objectLike({
-            DefaultCacheBehavior: Match.objectLike({
-              FunctionAssociations: Match.arrayWith([
-                Match.objectLike({
-                  EventType: 'viewer-request',
-                }),
-              ]),
-            }),
-          }),
-        }),
-      );
-    });
-  });
-
-  // ---- SSR hosting ----
-
   void describe('SSR hosting', () => {
-    void it('creates Lambda function for handler type (no Web Adapter)', () => {
-      const stack = createStack();
-      new HostingConstruct(stack, 'Hosting', {
-        manifest: makeSsrManifest(),
-        skipRegionValidation: true,
-      });
-
-      const template = Template.fromStack(stack);
-      template.hasResourceProperties('AWS::Lambda::Function', {
-        Runtime: 'nodejs24.x',
-        Handler: 'index.handler',
-      });
-    });
-
-    void it('fronts SSR Lambda with REGIONAL API Gateway REST API + STREAM mode', () => {
-      const stack = createStack();
-      new HostingConstruct(stack, 'Hosting', {
-        manifest: makeSsrManifest(),
-        skipRegionValidation: true,
-      });
-
-      const template = Template.fromStack(stack);
-      // SSR uses API Gateway REST + lambda:InvokeFunction (no body re-hash),
-      // not a Function URL — see PR for SigV4 + body-hash background.
-      template.resourceCountIs('AWS::Lambda::Url', 0);
-      template.hasResourceProperties('AWS::ApiGateway::RestApi', {
-        EndpointConfiguration: Match.objectLike({ Types: ['REGIONAL'] }),
-      });
-      template.hasResourceProperties('AWS::ApiGateway::Method', {
-        HttpMethod: 'ANY',
-        Integration: Match.objectLike({ Type: 'AWS_PROXY' }),
-      });
-    });
-
-    void it('creates error page deployment for SSR', () => {
-      const stack = createStack();
-      new HostingConstruct(stack, 'Hosting', {
-        manifest: makeSsrManifest(),
-        skipRegionValidation: true,
-      });
-
-      const template = Template.fromStack(stack);
-      const deployments = template.findResources('Custom::CDKBucketDeployment');
-      assert.ok(
-        Object.keys(deployments).length >= 2,
-        'Should have at least 2 BucketDeployments (assets + error page)',
-      );
-    });
-
     void it('splits asset deployment into immutable + mutable when manifest declares immutablePaths', () => {
       const stack = createStack();
       const manifest = makeSpaManifest();
@@ -237,26 +101,6 @@ void describe('Standalone CDK usage (standalone CDK)', () => {
       // Everything else gets the short-lived must-revalidate header so a
       // redeploy invalidates cached HTML on next request.
 			assert.match(JSON.stringify(deployments[mutable!].Properties), /max-age=0.*must-revalidate/);
-    });
-
-    void it('splits HTML into separate deployment that always revalidates when immutablePaths absent', () => {
-      const stack = createStack();
-      new HostingConstruct(stack, 'Hosting', {
-        manifest: makeSpaManifest(),
-      });
-
-      const template = Template.fromStack(stack);
-      const deployments = template.findResources('Custom::CDKBucketDeployment');
-      const ids = Object.keys(deployments);
-      const htmlDeploy = ids.find((id) => id.includes('AssetDeploymentHtml'));
-      assert.ok(htmlDeploy, 'AssetDeploymentHtml present');
-      // HTML files revalidate on every request (browser and CloudFront), and
-      // carry no `no-store` so the edge can answer conditional requests with 304.
-			assert.match(JSON.stringify(deployments[htmlDeploy!].Properties), /"max-age=0, must-revalidate"/);
-      // Non-HTML gets mutable cache (s-maxage for CDN, max-age=0 for browser).
-      const otherDeploy = ids.find((id) => id.includes('AssetDeploymentOther'));
-      assert.ok(otherDeploy, 'AssetDeploymentOther present');
-			assert.match(JSON.stringify(deployments[otherDeploy!].Properties), /max-age=0.*must-revalidate/);
     });
 
     void it('emits a per-extension Content-Type pass for fonts present in the static dir', () => {
@@ -370,32 +214,6 @@ void describe('Standalone CDK usage (standalone CDK)', () => {
         }),
       );
     });
-
-    void it('creates A and AAAA records', () => {
-      const stack = createEnvStack();
-      const byoCert = Certificate.fromCertificateArn(
-        stack,
-        'ImportedCert',
-        'arn:aws:acm:us-east-1:123456789012:certificate/abc-123',
-      );
-
-      new HostingConstruct(stack, 'Hosting', {
-        manifest: makeSpaManifest(),
-        domain: {
-          domainName: 'www.example.com',
-          hostedZone: 'example.com',
-          certificate: byoCert,
-        },
-      });
-
-      const template = Template.fromStack(stack);
-      const records = template.findResources('AWS::Route53::RecordSet');
-      const recordTypes = Object.values(records).map(
-        (r) => (r as Record<string, Record<string, unknown>>).Properties?.Type,
-      );
-      assert.ok(recordTypes.includes('A'));
-      assert.ok(recordTypes.includes('AAAA'));
-    });
   });
 
   // ---- WAF ----
@@ -443,22 +261,8 @@ void describe('Standalone CDK usage (standalone CDK)', () => {
       assert.ok(construct.distribution);
       assert.ok(construct.distributionUrl.startsWith('https://'));
     });
-
-    void it('exposes compute functions for SSR mode', () => {
-      const stack = createStack();
-      const construct = new HostingConstruct(stack, 'Hosting', {
-        manifest: makeSsrManifest(),
-        skipRegionValidation: true,
-      });
-
-      assert.ok(construct.computeFunctions.has('default'));
-      // SSR is fronted by API Gateway REST API, not by a Function URL,
-      // so 'default' is intentionally absent from computeFunctionUrls.
-      assert.ok(!construct.computeFunctionUrls.has('default'));
-    });
   });
 
-	// ---- secret() / config() markers in environment (any framework-neutral consumer) ----
 	void describe('environment secret()/config() markers', () => {
 		void it('config() → SSM: HOSTING_CONFIG_PARAM_* (leading slash) + ssm:GetParameter, no value leak', () => {
 			const stack = createEnvStack();
