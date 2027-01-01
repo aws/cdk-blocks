@@ -76,13 +76,13 @@ export type SveltekitAdapterOptions = {
   buildCommand?: string[];
   /**
    * Largest request body, in bytes, that the SvelteKit server accepts; a
-   * larger one gets a 413. Default: 20 MB. Forwarded to adapter-node's
+   * larger one is refused. Default: 20 MB. Forwarded to adapter-node's
    * `BODY_SIZE_LIMIT` env var, whose own default is only 512 KB. `Infinity`
    * means no limit in SvelteKit.
    *
    * The compute has a limit of its own that this option can't raise. On
    * Lambda (`compute.type: 'lambda'`, the default) a body above about 4.4 MiB
-   * gets a 413 before SvelteKit sees it (above 1 MB behind an ALB), and synth
+   * is refused before SvelteKit sees it (above 1 MB behind an ALB), and synth
    * warns when this option is set higher. Send larger files straight to S3
    * with a presigned URL, or use `compute.type: 'web-function'`. See "Request
    * body size" in the package README.

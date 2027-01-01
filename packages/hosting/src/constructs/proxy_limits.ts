@@ -58,8 +58,8 @@ export const maxRangeBytes = (limitBytes: number): number => {
 /**
  * Warn at synth (`@aws-cdk-blocks/hosting:BodySizeLimitAboveLambda`) when the
  * app configured its server to accept a larger request body than a Lambda
- * function can receive through the door. AWS refuses such a body with a 413
- * before the server runs.
+ * function can receive through the door. AWS refuses such a body before
+ * the server runs.
  *
  * @param scope the construct to annotate.
  * @param bodySizeLimit the limit the app set, in bytes.
@@ -77,7 +77,7 @@ export const warnBodySizeLimitAboveLambda = (scope: IConstruct, bodySizeLimit: n
   Annotations.of(scope).addWarningV2(
     '@aws-cdk-blocks/hosting:BodySizeLimitAboveLambda',
     `bodySizeLimit is ${bodySizeLimit === Infinity ? 'unlimited' : `${bodySizeLimit} bytes`}, but ${reason}. ` +
-      'AWS answers a larger one with a 413 before the app sees it, and no setting raises that limit. ' +
+      'AWS refuses a larger one before the app sees it, and no setting raises that limit. ' +
       'Send larger files from the browser straight to S3 with a presigned URL (in a CDK Blocks app: ' +
       '`FileBucket.createUploadHandle()`), or run the server on Lambda Web Functions ' +
       "(`compute.type: 'web-function'`, CloudFront door only), which don't have this limit. " +

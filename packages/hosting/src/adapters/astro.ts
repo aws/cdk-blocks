@@ -83,7 +83,7 @@ export type AstroAdapterOptions = {
    *
    * The compute has a limit of its own that this option can't raise. On
    * Lambda (`compute.type: 'lambda'`, the default) a body above about 4.4 MiB
-   * gets a 413 before Astro sees it (above 1 MB behind an ALB), and synth
+   * is refused before Astro sees it (above 1 MB behind an ALB), and synth
    * warns when this option is set higher. Send larger files straight to S3
    * with a presigned URL, or use `compute.type: 'web-function'`. See "Request
    * body size" in the package README.
@@ -300,8 +300,10 @@ export const astroAdapter = (options: AstroAdapterOptions): DeployManifest => {
     output === 'static'
       ? buildStaticManifest(distDir)
       : buildSsrManifest({
-          // `@astrojs/node` reads 0 as no limit.
-          bodySizeLimit: options.bodySizeLimit === 0 ? Infinity : options.bodySizeLimit,
+          // The option only reaches the adapter that the bridge wires, which
+          // reads 0 as no limit.
+          bodySizeLimit:
+            config.adapter !== undefined ? undefined : options.bodySizeLimit === 0 ? Infinity : options.bodySizeLimit,
           distDir,
           clientDir,
           serverDir,

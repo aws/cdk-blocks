@@ -1327,10 +1327,10 @@ applied by the app's own server: it can lower the first one but not raise it.
 | `'lambda'` | ALB, and the stacked door | 1 MB, the load balancer's limit for a Lambda target. |
 | `'web-function'` | CloudFront | `bodySizeLimit`, where the framework applies it. With the default of 20 MB a 19.9 MiB body to a SvelteKit app passed; larger limits were not tested. |
 
-AWS answers a larger body with a 413 before the app sees it. Synth warns when an
-app on Lambda sets `bodySizeLimit` above what its door can pass on
-(`@aws-cdk-blocks/hosting:BodySizeLimitAboveLambda`). The default gives no
-warning.
+AWS refuses a larger body before the app sees it; behind CloudFront the client
+gets a 413. Synth warns when an app on Lambda sets `bodySizeLimit` above what
+its door can pass on (`@aws-cdk-blocks/hosting:BodySizeLimitAboveLambda`). The
+default gives no warning.
 
 For larger uploads, let the browser send the file straight to S3 with a
 presigned URL. In a CDK Blocks app, return `createUploadHandle()` of a

@@ -400,6 +400,15 @@ void describe('astroAdapter — remote image allowlist with no image function', 
     assert.equal(limitOf(0), Infinity);
   });
 
+  it('records no bodySizeLimit for an app that configures its own adapter, which never gets the option', () => {
+    fs.writeFileSync(
+      path.join(tmp, 'astro.config.mjs'),
+      "export default { output: 'server', adapter: { name: '@astrojs/node', hooks: {} } };\n",
+    );
+    const manifest = astroAdapter({ projectDir: tmp, skipBuild: true, bodySizeLimit: 50_000_000 });
+    assert.equal(manifest.compute.default.bodySizeLimit, undefined);
+  });
+
   it('records nothing for a build that keeps its image service', () => {
     const manifest = astroAdapter({ projectDir: tmp, skipBuild: true });
     assert.strictEqual(manifest.imageRemoteSources, undefined);
