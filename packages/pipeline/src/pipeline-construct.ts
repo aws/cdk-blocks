@@ -94,6 +94,7 @@ const DEFAULT_SYNTH_PARTIAL_BUILD_SPEC = codebuild.BuildSpec.fromObject({
  * - Pulls source from GitHub via CodeConnections (OAuth, no tokens)
  * - Runs synth (install + cdk synth)
  * - Self-mutates if the pipeline definition changes
+ * - Publishes assets one after another in a single CodeBuild job (Docker images in a second one)
  * - Deploys to ordered stages with optional manual approval and baking time
  *
  * Multiple branches each get their own independent pipeline, named
@@ -535,6 +536,7 @@ function buildCodePipeline<TConfig>(
     selfMutation: props.selfMutation ?? true,
     crossAccountKeys: props.crossAccountKeys ?? false,
     pipelineType: codepipeline.PipelineType.V2,
+    publishAssetsInParallel: false,
     dockerEnabledForSynth: props.synth?.dockerEnabled ?? false,
     synthCodeBuildDefaults: {
       // Only set partialBuildSpec when defined so the null opt-out leaves the

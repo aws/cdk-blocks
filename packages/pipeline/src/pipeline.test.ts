@@ -8,7 +8,9 @@ import * as cdk from 'aws-cdk-lib';
 import { App, Duration, Stack } from 'aws-cdk-lib';
 import { Annotations, Match, Template } from 'aws-cdk-lib/assertions';
 import * as codebuild from 'aws-cdk-lib/aws-codebuild';
+import { DockerImageAsset } from 'aws-cdk-lib/aws-ecr-assets';
 import { Bucket } from 'aws-cdk-lib/aws-s3';
+import { Asset } from 'aws-cdk-lib/aws-s3-assets';
 import { CodeBuildStep, CodePipelineSource } from 'aws-cdk-lib/pipelines';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -925,6 +927,49 @@ describe('Pipeline', () => {
         !stageNames.includes('UpdatePipeline'),
         `Should NOT have UpdatePipeline stage when selfMutation is false, got: ${stageNames.join(', ')}`,
       );
+    });
+
+    it('publishes all assets of a type in one action, and new asset content leaves the pipeline stack unchanged', (t) => {
+      const assetDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pipeline-assets-'));
+      t.after(() => fs.rmSync(assetDir, { recursive: true, force: true }));
+
+      const synthPipeline = (content: string, selfMutation: boolean) => {
+        fs.writeFileSync(path.join(assetDir, 'a.txt'), `a ${content}`);
+        fs.writeFileSync(path.join(assetDir, 'b.txt'), `b ${content}`);
+        fs.writeFileSync(path.join(assetDir, 'Dockerfile'), `FROM scratch\nLABEL content=${content}\n`);
+        const stack = new Stack(new App(), 'AssetsStack');
+        new Pipeline(
+          stack,
+          'TestPipeline',
+          defaultPipelineProps({
+            selfMutation,
+            stageFactory: (scope, stageConfig) => {
+              const appStack = new Stack(scope, 'AppStack', { env: stageConfig.env });
+              new Asset(appStack, 'A', { path: path.join(assetDir, 'a.txt') });
+              new Asset(appStack, 'B', { path: path.join(assetDir, 'b.txt') });
+              new DockerImageAsset(appStack, 'Image', { directory: assetDir });
+            },
+          }),
+        );
+        return Template.fromStack(stack).toJSON();
+      };
+
+      type PipelineResource = {
+        Type: string;
+        Properties: { Stages: Array<{ Name: string; Actions: Array<{ Name: string }> }> };
+      };
+      for (const selfMutation of [true, false]) {
+        const template = synthPipeline('one', selfMutation);
+        const pipeline = Object.values<PipelineResource>(template.Resources).find(
+          (resource) => resource.Type === 'AWS::CodePipeline::Pipeline',
+        );
+        const assetsStage = pipeline?.Properties.Stages.find((stage) => stage.Name === 'Assets');
+        assert.deepStrictEqual(assetsStage?.Actions.map((action) => action.Name).sort(), [
+          'DockerAssets',
+          'FileAssets',
+        ]);
+        assert.deepStrictEqual(synthPipeline('two', selfMutation), template);
+      }
     });
   });
 

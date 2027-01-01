@@ -9,6 +9,7 @@ Creates one self-mutating CodePipeline V2 per branch. Each pipeline:
 - Pulls source from GitHub via AWS CodeConnections (OAuth, no tokens)
 - Runs a synth step (install + `cdk synth`)
 - Self-mutates if the pipeline definition changes
+- Publishes assets one after another in a single CodeBuild job (Docker images in a second one); a retry reruns the job and skips assets that are already published
 - Deploys to ordered stages with optional manual approval and bake time
 
 ## Usage
