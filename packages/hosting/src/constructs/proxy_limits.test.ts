@@ -16,7 +16,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { App, Stack } from 'aws-cdk-lib';
-import { Annotations, Match } from 'aws-cdk-lib/assertions';
+import { Annotations, Match, Template } from 'aws-cdk-lib/assertions';
 import type { DeployManifest } from '../manifest/types.js';
 import { HostingConstruct, type HostingConstructProps } from './hosting_construct.js';
 
@@ -114,5 +114,75 @@ describe('a build asset too large for the Lambda asset proxy is reported at synt
 
   it('CloudFront: no warning (S3 serves the files directly)', () => {
     assert.deepEqual(warnings(spa(), undefined), []);
+  });
+});
+
+describe("an explicit bodySizeLimit above the compute's own limit is reported at synth", () => {
+  const MIB = 1024 * 1024;
+  const WEB_FUNCTION = { compute: { type: 'web-function' } } as const;
+  let tmpDir: string;
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hosting-body-limit-'));
+    fs.mkdirSync(path.join(tmpDir, 'client'));
+    fs.writeFileSync(path.join(tmpDir, 'client', 'index.html'), '<html></html>');
+    fs.mkdirSync(path.join(tmpDir, 'server'));
+    fs.writeFileSync(path.join(tmpDir, 'server', 'index.mjs'), '');
+  });
+  afterEach(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
+
+  const synth = (bodySizeLimit: number | undefined, props: Partial<HostingConstructProps> = {}) => {
+    const stack = new Stack(new App({ context: { sandboxMode: 'true' } }), 'S', { env: { account: '111111111111', region: 'us-west-2' } });
+    new HostingConstruct(stack, 'Hosting', {
+      manifest: {
+        version: 1,
+        buildId: 'body1',
+        compute: {
+          default: {
+            type: 'http-server',
+            bundle: path.join(tmpDir, 'server'),
+            entrypoint: 'index.mjs',
+            port: 3000,
+            placement: 'regional',
+            ...(bodySizeLimit !== undefined ? { bodySizeLimit } : {}),
+          },
+        },
+        staticAssets: { directory: path.join(tmpDir, 'client') },
+        routes: [{ pattern: '/*', target: 'default' }],
+      },
+      ...props,
+    });
+    return stack;
+  };
+  const warnings = (stack: Stack): string[] =>
+    Annotations.fromStack(stack)
+      .findWarning('*', Match.stringLikeRegexp('@aws-cdk-blocks/hosting:BodySizeLimitAboveLambda'))
+      .map((w) => String(w.entry.data));
+
+  const cases: Array<[string, number | undefined, Partial<HostingConstructProps>, RegExp | undefined]> = [
+    ['Lambda, no explicit limit', undefined, {}, undefined],
+    ['Lambda, 4.4 MiB', 4.4 * MIB, {}, undefined],
+    ['Lambda, 4.6 MiB', 4.6 * MIB, {}, /about 4\.4 MiB/],
+    ['Lambda, no limit in the app', Infinity, {}, /is unlimited, but .*about 4\.4 MiB/],
+    ['Lambda behind an HTTP API, 4.6 MiB', 4.6 * MIB, { frontDoor: { kind: 'apiGateway' } }, /about 4\.4 MiB/],
+    ['Lambda behind an ALB, 1 MiB', MIB, { frontDoor: { kind: 'alb' } }, undefined],
+    ['Lambda behind an ALB, 2 MiB', 2 * MIB, { frontDoor: { kind: 'alb' } }, /at most 1 MB/],
+    ['Lambda behind the stacked router, 2 MiB', 2 * MIB, { frontDoor: { kind: 'stackedRouter' } }, /at most 1 MB/],
+    ['Web Function, 50 MiB', 50 * MIB, WEB_FUNCTION, undefined],
+  ];
+  for (const [label, bodySizeLimit, props, expected] of cases) {
+    it(`${label}: ${expected ? 'warns' : 'no warning'}`, () => {
+      const found = warnings(synth(bodySizeLimit, props));
+      assert.equal(found.length, expected ? 1 : 0);
+      if (expected) assert.match(found[0], expected);
+    });
+  }
+
+  it('leaves the template unchanged', () => {
+    for (const props of [{}, WEB_FUNCTION]) {
+      assert.deepEqual(
+        Template.fromStack(synth(50 * MIB, props)).toJSON(),
+        Template.fromStack(synth(undefined, props)).toJSON(),
+      );
+    }
   });
 });

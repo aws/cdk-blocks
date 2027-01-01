@@ -22,6 +22,7 @@ const computeResourceSchema = z
     timeout: z.number().positive().optional(),
     environment: z.record(z.string(), z.string()).optional(),
     provisionedConcurrency: z.number().min(1).optional(),
+    bodySizeLimit: z.union([z.number().nonnegative(), z.literal(Infinity)]).optional(),
   })
   .superRefine((data, ctx) => {
     if (data.type === 'handler' && !data.handler) {

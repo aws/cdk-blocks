@@ -132,6 +132,16 @@ void describe('sveltekitAdapter — manifest from build/ (skipBuild)', () => {
     assert.equal(c.environment?.XFF_DEPTH, '1');
   });
 
+  void it('records bodySizeLimit in the manifest only when the app sets it', () => {
+    scaffoldBuild(tmp);
+    const unset = sveltekitAdapter({ projectDir: tmp, skipBuild: true }).compute.default;
+    assert.equal(unset.bodySizeLimit, undefined);
+    assert.equal(unset.environment?.BODY_SIZE_LIMIT, String(20 * 1024 * 1024));
+    const set = sveltekitAdapter({ projectDir: tmp, skipBuild: true, bodySizeLimit: 1000 }).compute.default;
+    assert.equal(set.bodySizeLimit, 1000);
+    assert.equal(set.environment?.BODY_SIZE_LIMIT, '1000');
+  });
+
   void it('writes a run.sh wrapper into build/ that execs node index.js', () => {
     scaffoldBuild(tmp);
     sveltekitAdapter({ projectDir: tmp, skipBuild: true });

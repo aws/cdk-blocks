@@ -75,11 +75,17 @@ export type SveltekitAdapterOptions = {
    */
   buildCommand?: string[];
   /**
-   * Maximum request body size (bytes) the SvelteKit server will accept before
-   * rejecting with 413. Default: 20 MB — matches the Astro adapter and the
-   * Lambda Function URL response-stream ceiling. Forwarded to adapter-node's
-   * `BODY_SIZE_LIMIT` env var (adapter-node's own default is only 512 KB, which
-   * silently 413s file uploads).
+   * Largest request body, in bytes, that the SvelteKit server accepts; a
+   * larger one gets a 413. Default: 20 MB. Forwarded to adapter-node's
+   * `BODY_SIZE_LIMIT` env var, whose own default is only 512 KB. `Infinity`
+   * means no limit in SvelteKit.
+   *
+   * The compute has a limit of its own that this option can't raise. On
+   * Lambda (`compute.type: 'lambda'`, the default) a body above about 4.4 MiB
+   * gets a 413 before SvelteKit sees it (above 1 MB behind an ALB), and synth
+   * warns when this option is set higher. Send larger files straight to S3
+   * with a presigned URL, or use `compute.type: 'web-function'`. See "Request
+   * body size" in the package README.
    */
   bodySizeLimit?: number;
 };
@@ -150,7 +156,6 @@ export const sveltekitAdapter = (
   const { projectDir, buildCommand } = options;
   // Reuse a finished build when the deploy profile asks for it (see `shouldSkipBuild`).
   const skipBuild = shouldSkipBuild(options.skipBuild, () => fs.existsSync(path.join(projectDir, 'build')));
-  const bodySizeLimit = options.bodySizeLimit ?? DEFAULT_BODY_SIZE_LIMIT_BYTES;
 
   assertSvelteKitVersion(projectDir);
 
@@ -239,7 +244,7 @@ export const sveltekitAdapter = (
     clientDir,
     prerenderedDir,
     appDir,
-    bodySizeLimit,
+    bodySizeLimit: options.bodySizeLimit,
   });
 
   if (basePath) {
@@ -866,7 +871,8 @@ const buildManifest = (input: {
   clientDir: string;
   prerenderedDir: string;
   appDir: string;
-  bodySizeLimit: number;
+  /** The app's own `bodySizeLimit`; `undefined` when it set none. */
+  bodySizeLimit: number | undefined;
 }): DeployManifest => {
   const { buildDir, clientDir, prerenderedDir, appDir, bodySizeLimit } = input;
 
@@ -881,6 +887,7 @@ const buildManifest = (input: {
       port: SVELTEKIT_SERVER_PORT,
       placement: 'regional',
       runtime: FRAMEWORK_COMPUTE_RUNTIME,
+      ...(bodySizeLimit !== undefined ? { bodySizeLimit } : {}),
       environment: {
         // Behind CloudFront the SSR server must reconstruct the public origin
         // from proxy headers so redirects / form-action URLs / cookies point
@@ -898,7 +905,7 @@ const buildManifest = (input: {
         ADDRESS_HEADER: 'x-forwarded-for',
         XFF_DEPTH: '1',
         // adapter-node's default is 512 KB, which silently 413s file uploads.
-        BODY_SIZE_LIMIT: String(bodySizeLimit),
+        BODY_SIZE_LIMIT: String(bodySizeLimit ?? DEFAULT_BODY_SIZE_LIMIT_BYTES),
       },
     },
   };

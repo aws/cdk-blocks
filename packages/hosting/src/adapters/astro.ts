@@ -77,11 +77,16 @@ export type AstroAdapterOptions = {
    */
   buildCommand?: string[];
   /**
-   * Maximum request body size (bytes) Astro will accept before throwing.
-   * Default: 20 MB — matches Lambda Function URL's response-stream
-   * payload ceiling. Set to `Infinity` or `0` to opt out (not
-   * recommended; oversized requests then fail mid-stream at the
-   * platform boundary instead of with a clean 413).
+   * Largest request body, in bytes, that Astro accepts. Default: 20 MB. Set
+   * to `Infinity` or `0` for no limit in Astro. No effect on Astro 5, whose
+   * `@astrojs/node` has no such limit.
+   *
+   * The compute has a limit of its own that this option can't raise. On
+   * Lambda (`compute.type: 'lambda'`, the default) a body above about 4.4 MiB
+   * gets a 413 before Astro sees it (above 1 MB behind an ALB), and synth
+   * warns when this option is set higher. Send larger files straight to S3
+   * with a presigned URL, or use `compute.type: 'web-function'`. See "Request
+   * body size" in the package README.
    *
    * Applies when the adapter wires `@astrojs/node` for the app. An app
    * that configures `@astrojs/node` itself keeps its own adapter
@@ -90,7 +95,6 @@ export type AstroAdapterOptions = {
   bodySizeLimit?: number;
 };
 
-/** 20 MB — Lambda Function URL response-stream payload ceiling. */
 const DEFAULT_BODY_SIZE_LIMIT_BYTES = 20 * 1024 * 1024;
 
 /** SSR Lambda port (the standalone server reads `PORT` env). */
@@ -296,6 +300,8 @@ export const astroAdapter = (options: AstroAdapterOptions): DeployManifest => {
     output === 'static'
       ? buildStaticManifest(distDir)
       : buildSsrManifest({
+          // `@astrojs/node` reads 0 as no limit.
+          bodySizeLimit: options.bodySizeLimit === 0 ? Infinity : options.bodySizeLimit,
           distDir,
           clientDir,
           serverDir,
@@ -1681,13 +1687,15 @@ const buildSsrManifest = (input: {
   output: AstroOutput;
   /** The project's `src/pages` folder, for {@link publicFileRoutes}. */
   pagesDir: string;
+  /** The app's own `bodySizeLimit`; `undefined` when it set none. */
+  bodySizeLimit: number | undefined;
 }): DeployManifest => {
   // P1.6: bare and subtree forms are emitted unconditionally for
   // prerendered routes; the `emitTrailingSlashRedirects` post-pass
   // produces the canonical 308 if the user wants one. The
   // `trailingSlash` mode is read at the top-level adapter and used
   // there, not here.
-  const { distDir, clientDir, serverDir, output, pagesDir } = input;
+  const { distDir, clientDir, serverDir, output, pagesDir, bodySizeLimit } = input;
 
   // bundle: dist/  — so the Lambda zip has `server/` and `client/` as
   // siblings; @astrojs/node's standalone runtime walks `import.meta.url`
@@ -1706,6 +1714,7 @@ const buildSsrManifest = (input: {
         port: ASTRO_SERVER_PORT,
         placement: 'regional',
         runtime: FRAMEWORK_COMPUTE_RUNTIME,
+        ...(bodySizeLimit !== undefined ? { bodySizeLimit } : {}),
       },
     },
     staticAssets: {
