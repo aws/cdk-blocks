@@ -21,6 +21,12 @@ describe('keySchemaFields', () => {
 	it('returns nothing without a schema, so callers must handle "no key model"', () => {
 		assert.deepStrictEqual(keySchemaFields(undefined), []);
 	});
+
+	it('returns a fresh array each call', () => {
+		const first = keySchemaFields(COMPOSITE);
+		first.push('mutated');
+		assert.deepStrictEqual(keySchemaFields(COMPOSITE), ['userId', 'todoId']);
+	});
 });
 
 describe('serializePairKey', () => {

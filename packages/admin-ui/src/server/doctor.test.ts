@@ -213,6 +213,7 @@ describe('buildDoctorChecks — "nothing deployed" is NOT "could not look"', () 
 		assert.match(check.detail, /nothing is deployed/);
 		assert.match(check.detail, /AWS answered/);
 		assert.match(check.detail, /my-app-prod/, 'the candidate stack names searched must be named');
+		assert.doesNotMatch(check.remediation ?? '', /credential/i);
 		assertRemediationInvariant(checks);
 	});
 
@@ -224,36 +225,10 @@ describe('buildDoctorChecks — "nothing deployed" is NOT "could not look"', () 
 		const check = byId(checks, 'deployed-stack:production');
 		assert.strictEqual(check.status, 'fail');
 		assert.match(check.detail, /could not determine/);
+		assert.doesNotMatch(check.detail, /nothing is deployed/);
+		assert.match(check.detail, /not the same as nothing being deployed/);
 		assert.match(check.remediation ?? '', /aws-credentials/);
 		assertRemediationInvariant(checks);
-	});
-
-	// THE regression this whole report exists to prevent.
-	it('renders the two outcomes differently — status, detail and remediation all differ', () => {
-		const absent = byId(
-			buildDoctorChecks(
-				input({ stacks: [{ stage: 'production', stackName: 'my-app-prod', probe: nothingDeployed }] }),
-			),
-			'deployed-stack:production',
-		);
-		const blind = byId(
-			buildDoctorChecks(
-				input({ stacks: [{ stage: 'production', stackName: 'my-app-prod', probe: couldNotLook }] }),
-			),
-			'deployed-stack:production',
-		);
-
-		assert.notStrictEqual(absent.status, blind.status);
-		assert.strictEqual(absent.status, 'warn');
-		assert.strictEqual(blind.status, 'fail');
-		assert.notStrictEqual(absent.detail, blind.detail);
-		assert.notStrictEqual(absent.remediation, blind.remediation);
-
-		// The blind case must never claim the account is empty...
-		assert.doesNotMatch(blind.detail, /nothing is deployed/);
-		assert.match(blind.detail, /not the same as nothing being deployed/);
-		// ...and the deployed-nothing case must not blame credentials.
-		assert.doesNotMatch(absent.remediation ?? '', /credential/i);
 	});
 
 	it('reports the stack as ok when it exists', () => {

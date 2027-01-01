@@ -98,14 +98,9 @@ describe('LocalDataProvider.getUsage', () => {
 		const result = await provider.getUsage({ stage: 'production', rangeMinutes: 60, confirmed: false });
 		assert.ok(result.estimate.metricsRequested > 0);
 		assert.ok(result.estimate.usd > 0);
+		assert.notEqual(result.estimate.usdFormatted, '$0.00');
 		assert.equal(result.estimate.alwaysCharged, true);
 		assert.ok(result.targets.length > 0);
-	});
-
-	it('never reports the charge as $0.00 when it is not zero', async () => {
-		const { provider } = countingProvider();
-		const { estimate } = await provider.getUsage({ stage: 'production', rangeMinutes: 60, confirmed: false });
-		assert.notEqual(estimate.usdFormatted, '$0.00');
 	});
 
 	it('fetches exactly once with consent', async () => {
@@ -188,11 +183,6 @@ describe('LocalDataProvider.getUsage', () => {
 		const result = await provider.getUsage({ stage: 'production', rangeMinutes: 60, confirmed: false });
 		assert.equal(result.awsContext?.region, 'eu-west-1');
 		assert.equal(result.awsContext?.regionSource, 'outputs');
-	});
-
-	it('attributes every target to the stage stack', async () => {
-		const { provider } = countingProvider();
-		const result = await provider.getUsage({ stage: 'production', rangeMinutes: 60, confirmed: false });
 		assert.equal(result.stackName, 'my-app-prod');
 	});
 

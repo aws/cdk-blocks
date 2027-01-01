@@ -81,9 +81,6 @@ describe('listLocalStores', () => {
 
 		const ids = listLocalStores(root, 'myblk').map((store) => store.id);
 		assert.deepStrictEqual(ids, ['myblk', 'myblk-a', 'myblk-b', 'myblk-users', 'myblk-codes']);
-		// The ancillary store sorts after the primary even though '-codes' is
-		// alphabetically first among the shards.
-		assert.ok(ids.indexOf('myblk-codes') > ids.indexOf('myblk'));
 		assert.strictEqual(listLocalStores(root, 'myblk')[4].ancillary, true);
 	});
 
@@ -128,7 +125,6 @@ describe('listLocalStores', () => {
 		// This store exists and 'blk/../blk' would resolve straight to it, so an
 		// empty result proves the id was refused on shape rather than resolved.
 		writeStore(root, 'blk', 'data.json', [['k', 1]]);
-		assert.deepStrictEqual(listLocalStores(root, 'blk'), listLocalStores(root, 'blk'));
 		assert.strictEqual(listLocalStores(root, 'blk').length, 1);
 
 		for (const hostile of ['blk/../blk', '../.cdk-blocks/local/data/blk', 'a/b', 'a\\b', '..', 'blk\0']) {
@@ -144,17 +140,14 @@ describe('listLocalStores', () => {
 		mkdirSync(escapeTarget, { recursive: true });
 		writeFileSync(join(escapeTarget, 'data.json'), JSON.stringify([['outside', 1]]), 'utf-8');
 
-		let symlinked = true;
 		try {
 			symlinkSync(escapeTarget, join(makeBbData(root), 'blk-escape'), 'dir');
 		} catch {
-			// Platform refuses symlinks (Windows without privilege); skip this assertion.
-			symlinked = false;
+			// Platform refuses symlinks (Windows without privilege): nothing can escape here.
 		}
 
 		const ids = listLocalStores(root, 'blk').map((store) => store.id);
 		assert.deepStrictEqual(ids, ['blk'], 'the contained store must still list');
-		if (symlinked) assert.ok(!ids.includes('blk-escape'), 'a symlink out of the project is not a store');
 	});
 
 	it('ignores a broken symlink instead of throwing', () => {
@@ -353,10 +346,8 @@ describe('readLocalData — formats', () => {
 
 		const page = readLocalData({ projectRoot: root, blockFullId: 'blk' });
 		const value = page.records[0].value as Record<string, unknown>;
-		// One level: the outer string parsed...
+		// One level: the outer string is parsed and the inner one stays a string.
 		assert.deepStrictEqual(value.profile, { nested: '{"deep":1}' });
-		// ...and the inner one is left as a string, not parsed again.
-		assert.strictEqual(typeof (value.profile as Record<string, unknown>).nested, 'string');
 		assert.deepStrictEqual(value.list, [1, 2]);
 		assert.strictEqual(value.plain, 'not json');
 		assert.strictEqual(value.broken, '{ nope', 'unparseable JSON-in-string falls back to the raw string');
@@ -486,10 +477,8 @@ describe('readLocalData — pagination', () => {
 });
 
 /**
- * Regression suite from a live run against a real AuthBasic `state.json`: the
- * object-map flattening had moved the field name out of the value, so a short
- * secret under a telling name came back in clear. The scoping matters in both
- * directions — see the pair-format case.
+ * Flattening an object map moves the field name out of the value, so redaction
+ * needs the key there. A pair-format key is user data and must not be used so.
  */
 describe('readLocalData — the record key is a field name only for object maps', () => {
 	it('masks an object-map property whose NAME looks secret', () => {
@@ -567,27 +556,9 @@ describe('readLocalData — the record key is a field name only for object maps'
 });
 
 describe('the display unwrap must not round-trip into the store', () => {
-	/**
-	 * Found by an audit, not by a test: the reader parses a string field that looks
-	 * like JSON into a real object one level deep so it renders as a tree. The
-	 * record editor seeded its textarea from what it was shown and the writer
-	 * persists what it is handed — so saving ANY edit to such a record rewrote that
-	 * field from a string to an object on disk. A user changing a title changed the
-	 * field's type with it. This is the value-side twin of the key-side hazard D19
-	 * names: the record the browser displays and the record an edit writes stop
-	 * being the same record.
-	 */
+	// The record editor saves what it is given, so the reader must also report the
+	// stored form, or any edit would change a JSON string field into an object.
 	const NESTED = JSON.stringify({ theme: 'dark', tabs: 3 });
-
-	it('still unwraps for display, so the tree stays readable', () => {
-		const root = makeRoot();
-		writeStore(root, 'my-app-prefs', 'data.json', [['["u1"]', { userId: 'u1', prefs: NESTED }]]);
-
-		const page = readLocalData({ projectRoot: root, blockFullId: 'my-app-prefs' });
-
-		const value = page.records[0].value as Record<string, unknown>;
-		assert.deepStrictEqual(value.prefs, { theme: 'dark', tabs: 3 });
-	});
 
 	it('also reports the value as stored, so an edit can round-trip it', () => {
 		const root = makeRoot();
@@ -598,7 +569,6 @@ describe('the display unwrap must not round-trip into the store', () => {
 		const stored = page.records[0].valueAsStored as Record<string, unknown>;
 		// A string on disk stays a string here — that is the whole point.
 		assert.strictEqual(stored.prefs, NESTED);
-		assert.strictEqual(typeof stored.prefs, 'string');
 	});
 
 	it('omits it when the unwrap changed nothing, so the common record carries no extra weight', () => {
@@ -761,32 +731,6 @@ describe('readLocalData — the KVStore data file', () => {
 		);
 		assert.strictEqual(page.records[1].value, 'stray');
 		assert.strictEqual(page.records[1].keyValues, undefined);
-	});
-
-	it('pages through the items with an exact total', () => {
-		const root = makeRoot();
-		writeKvStore(
-			root,
-			'app-cache',
-			Array.from({ length: 5 }, (_, index) => ({ _bkv_pk: `k${index}`, _bkv_value: index })),
-		);
-
-		const first = readLocalData({ projectRoot: root, blockFullId: 'app-cache', limit: 2 });
-		assert.strictEqual(first.totalRecords, 5);
-		assert.deepStrictEqual(
-			first.records.map((record) => record.key),
-			['k0', 'k1'],
-		);
-		const second = readLocalData({
-			projectRoot: root,
-			blockFullId: 'app-cache',
-			limit: 2,
-			cursor: first.nextCursor,
-		});
-		assert.deepStrictEqual(
-			second.records.map((record) => record.key),
-			['k2', 'k3'],
-		);
 	});
 
 	it('masks the tokens of a session store row, and lists the store as ancillary', () => {

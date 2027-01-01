@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from 'node:assert';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, it } from 'node:test';
@@ -405,13 +405,7 @@ describe('on-disk shape', () => {
 
 		await putLocalRecord(contextFor(root, SINGLE), { id: 'a' }, 'create');
 
-		// A leftover temp file would show up as a second store candidate.
-		const page = readLocalData({ projectRoot: root, blockFullId: 'app-todos' });
-		assert.deepStrictEqual(
-			page.stores.map((store) => store.id),
-			['app-todos'],
-		);
-		assert.match(page.stores[0].label, /data\.json/);
+		assert.deepStrictEqual(readdirSync(join(root, '.cdk-blocks/local/data/app-todos')), ['data.json']);
 	});
 });
 

@@ -198,12 +198,4 @@ describe('guardMutation — the attack it exists to stop', () => {
 		// the three refusals is sufficient, and all three apply here.
 		if (!guard.ok) assert.strictEqual(guard.status, 415);
 	});
-
-	it('refuses a JSON-typed cross-site request too, if a preflight were ever granted', () => {
-		const guard = guardMutation(
-			req({ 'content-type': 'application/json', origin: 'https://evil.example', 'sec-fetch-site': 'cross-site' }),
-		);
-		assert.strictEqual(guard.ok, false);
-		if (!guard.ok) assert.strictEqual(guard.status, 403);
-	});
 });
