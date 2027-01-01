@@ -222,12 +222,12 @@ void describe('sveltekitAdapter — manifest from build/ (skipBuild)', () => {
     assert.equal(m.staticAssets.directory, path.join(tmp, 'build', 'client'));
   });
 
-  void it('routes env.js, which the server renders, to compute before the static app directory', () => {
+  void it('routes env.js and env.script.js, which the server renders, to compute before the static app directory', () => {
     scaffoldBuild(tmp);
     const m = sveltekitAdapter({ projectDir: tmp, skipBuild: true });
     assert.deepEqual(
       m.routes.filter((r) => r.pattern.startsWith('/_app/')).map((r) => [r.pattern, r.target]),
-      [['/_app/env.js', 'default'], ['/_app/*', 'static']],
+      [['/_app/env.script.js', 'default'], ['/_app/env.js', 'default'], ['/_app/*', 'static']],
     );
   });
 

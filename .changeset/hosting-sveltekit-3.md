@@ -9,4 +9,4 @@
 
 Native packages such as `sharp` and `@libsql/client` can't be bundled into the server: add them to `build/node_modules/` in your build script (see the Hosting README). Synth warns about some of them in a SvelteKit 3 app (`@aws-cdk-blocks/hosting:SvelteKitNativePackage`); others, such as older `sharp` versions, `better-sqlite3` and Prisma's engines, are not noticed.
 
-SvelteKit 2 apps: `/_app/env.js`, which a prerendered page loads when it reads `$env/dynamic/public`, now goes to the server instead of the static files. With `paths.base`, the static files are published where the front door looks them up.
+SvelteKit 2 apps: `/_app/env.js`, which a prerendered page loads when it reads `$env/dynamic/public`, and `/_app/env.script.js`, which a service worker loads when it reads a runtime variable from `$app/env/public`, now go to the server instead of the static files. With `paths.base`, the static files are published where the front door looks them up.

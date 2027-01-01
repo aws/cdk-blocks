@@ -264,8 +264,11 @@ export const sveltekitAdapter = (
     appDir,
     bodySizeLimit,
   });
-  // The server renders this module from its environment; the build has no file for it.
-  manifest.routes.unshift({ pattern: `/${appDir}/env.js`, target: 'default' });
+  // The server renders these from its environment; the build has no files for them.
+  // A SvelteKit 2 service worker loads `env.script.js`, a SvelteKit 3 one `env.js`.
+  for (const file of major === 2 ? ['env.js', 'env.script.js'] : ['env.js']) {
+    manifest.routes.unshift({ pattern: `/${appDir}/${file}`, target: 'default' });
+  }
   if (kit3) warnAboutNativePackages(manifest, buildDir);
 
   if (basePath) {
