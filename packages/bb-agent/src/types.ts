@@ -593,6 +593,11 @@ export interface AgentStreamChunk {
 export interface MessageMetadata {
 	toolName?: string;
 	toolInput?: JSONValue;
+	/**
+	 * On a `tool-result` row, the Strands tool-result content: an array of content blocks wrapping
+	 * the handler's return. An output that would make the row's metadata larger than 256 KiB is
+	 * stored cut, as `[{ text }]` holding the start of its JSON and its size in bytes.
+	 */
 	toolOutput?: JSONValue;
 	/**
 	 * On an `assistant` row, the tokens the turn used. A turn stopped by a cap or failed records the

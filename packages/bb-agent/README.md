@@ -295,7 +295,7 @@ Each `Message` returned by `getConversation()` carries a `metadata` object. The 
 |------|------|--------|
 | `toolName` | `string` | `tool-call`, `tool-result` — the tool invoked. |
 | `toolInput` | `JSONValue` | `tool-call` — the tool's parsed arguments (same shape as the tool's `parameters` schema). |
-| `toolOutput` | `JSONValue` | `tool-result` — the Strands tool-result **content** (an array of content blocks that wraps the handler's return), parsed from JSON — not the handler's raw return value directly. |
+| `toolOutput` | `JSONValue` | `tool-result` — the Strands tool-result **content** (an array of content blocks that wraps the handler's return), parsed from JSON — not the handler's raw return value directly. An output that would make the row's `metadata` larger than 256 KiB is stored cut: one text block (`[{ text }]`) holding the start of the output's JSON, followed by `… [truncated: the tool output was <n> bytes]`. The model still gets the whole output. |
 | `usage` | `{ inputTokens, outputTokens, totalTokens }` | `assistant` — token usage for the turn. A turn stopped by a cap or failed records the model calls that completed; a turn that failed before any did has no `usage`. |
 | `latencyMs` | `number` | `assistant` — turn latency. |
 | `error` | `string` | any row where the turn errored. |

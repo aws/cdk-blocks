@@ -15,7 +15,7 @@ import { Agent, AgentErrors, InterruptError, BedrockModels, OllamaModels } from 
 import { createChat, realtimeTransport } from './index.chat.js';
 import type { ChatTransport, ChunkStream, RealtimeChannelDescriptor } from './transport.js';
 import type { DisconnectReason } from '@aws-cdk-blocks/bb-realtime';
-import type { AgentStreamChunk, DefaultToolContext, ModelConfig } from './types.js';
+import type { AgentStreamChunk, DefaultToolContext, JSONValue, ModelConfig } from './types.js';
 import { agentErrorFromChunk, classifyModelAccessError, persistedTurnError, rowContinuesTurn, walkCauseChain } from './errors.js';
 import { SIMULATE_MODEL_ACCESS_DENIED } from './providers/throwing.js';
 import { CannedProvider } from './providers/canned.js';
@@ -2723,6 +2723,146 @@ describe('runaway protection caps', () => {
 });
 
 // ── token usage of a turn that doesn't finish ────────────────────────────────
+
+// A failed save or publish ends the turn, and leaving the event loop used to let Strands drain the
+// turn: it went on calling the model and running tools that nobody recorded, so a tool with side
+// effects ran again after the turn had already failed.
+describe('a turn that fails mid-loop stops the agent', () => {
+	const TIMEOUT = { timeout: 10_000 };
+	const canned = { deployed: { provider: 'canned' as const }, local: { provider: 'canned' as const } };
+	type SavedRow = { role: string; metadata: string };
+	interface LoopInternals {
+		saveMessage(row: SavedRow): Promise<void>;
+		rt: { publish(ns: string, channel: string, data: AgentStreamChunk): Promise<void> };
+	}
+
+	function orderAgent(scopeName: string, output: () => JSONValue = () => ({ status: 'shipped' })) {
+		let runs = 0;
+		const agent = new Agent(new Scope(scopeName), 'loop', {
+			systemPrompt: 'test',
+			model: canned,
+			tools: (tool) => ({
+				getOrderStatus: tool({ description: 'order status', parameters: z.object({ orderId: z.string() }), handler: async () => { runs++; return output(); } }),
+			}),
+		});
+		return { agent, runs: () => runs, internals: agent as unknown as LoopInternals };
+	}
+
+	/** Lets whatever the turn would still do in the background happen before counting. */
+	const settle = () => new Promise((r) => setTimeout(r, 500));
+
+	test('a failed tool-call publish: the tool never runs', TIMEOUT, async () => {
+		const { agent, runs, internals } = orderAgent('test-loop-cancel-publish');
+		// Test plumbing: the tool-call chunk fails to publish, as Realtime does for an oversized message.
+		const publish = internals.rt.publish.bind(internals.rt);
+		internals.rt.publish = async (ns, channel, data) => {
+			if (data.type === 'tool-call') throw new Error('publish failed');
+			return publish(ns, channel, data);
+		};
+		const userId = 'test-user';
+		const conversationId = await agent.createConversationId(userId);
+		const result = await agent.stream('get order status', { conversationId, userId });
+		await assert.rejects(result.complete(), (err: any) => isBlocksError(err, AgentErrors.StreamFailed));
+		await settle();
+		assert.strictEqual(runs(), 0, 'the tool ran after its turn had failed');
+	});
+
+	test('a failed tool-result save: the tool runs once and the model is not called again', TIMEOUT, async () => {
+		const { agent, runs, internals } = orderAgent('test-loop-cancel-save');
+		// Test plumbing: count the model calls, and fail the tool-result row as an oversized item does.
+		let modelCalls = 0;
+		const { BeforeModelCallEvent } = await import('@strands-agents/sdk');
+		const create = (agent as unknown as { createStrandsAgent(...args: unknown[]): Promise<{ addHook(event: unknown, cb: () => void): void }> }).createStrandsAgent.bind(agent);
+		(agent as unknown as { createStrandsAgent(...args: unknown[]): Promise<unknown> }).createStrandsAgent = async (...args: unknown[]) => {
+			const strands = await create(...args);
+			strands.addHook(BeforeModelCallEvent, () => { modelCalls++; });
+			return strands;
+		};
+		const save = internals.saveMessage.bind(agent);
+		internals.saveMessage = async (row) => {
+			if (row.role === 'tool-result') throw new Error('item too large');
+			return save(row);
+		};
+		const userId = 'test-user';
+		const conversationId = await agent.createConversationId(userId);
+		const result = await agent.stream('get order status', { conversationId, userId });
+		await assert.rejects(result.complete(), (err: any) => isBlocksError(err, AgentErrors.StreamFailed));
+		await settle();
+		assert.strictEqual(runs(), 1, 'the tool ran again after its turn had failed');
+		assert.strictEqual(modelCalls, 1, 'the model was called again after the turn had failed');
+	});
+
+	// A KVStore item is at most 400 KB, so a 500 KB tool result failed the row's save (ItemTooLarge)
+	// and with it the turn, after the tool had run.
+	/**
+	 * Test plumbing: an OpenAI-compatible endpoint on 127.0.0.1 that asks for `getOrderStatus` and then
+	 * answers briefly. The canned provider would repeat the whole tool output in its answer.
+	 */
+	async function toolCallingEndpoint(t: TestContext): Promise<ModelConfig> {
+		const server = createServer(async (req, res: ServerResponse) => {
+			if (req.method === 'GET') {
+				// The model check lists the models.
+				res.writeHead(200, { 'content-type': 'application/json' });
+				res.end(JSON.stringify({ object: 'list', data: [{ id: 'stub', object: 'model' }] }));
+				return;
+			}
+			let raw = '';
+			for await (const part of req) raw += part;
+			const { messages } = JSON.parse(raw || '{}') as { messages?: Array<{ role: string }> };
+			const send = (delta: object, finish: string | null) => res.write(`data: ${JSON.stringify({ id: 'c1', object: 'chat.completion.chunk', created: 0, model: 'stub', choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`);
+			res.writeHead(200, { 'content-type': 'text/event-stream' });
+			if (messages?.at(-1)?.role === 'tool') {
+				send({ role: 'assistant', content: 'The order has shipped.' }, null);
+				send({}, 'stop');
+			} else {
+				send({ role: 'assistant', tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: { name: 'getOrderStatus', arguments: '{"orderId":"o-1"}' } }] }, null);
+				send({}, 'tool_calls');
+			}
+			res.end('data: [DONE]\n\n');
+		});
+		server.listen(0, '127.0.0.1');
+		await once(server, 'listening');
+		t.after(() => { server.closeAllConnections(); server.close(); });
+		return { provider: 'openai-api', modelId: 'stub', endpoint: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`, apiKey: 'test' };
+	}
+
+	test('a tool result too large to store: the turn completes and the row keeps a truncated output', TIMEOUT, async (t) => {
+		const body = 'r\u00e9'.repeat(250_000);
+		let runs = 0;
+		const model = await toolCallingEndpoint(t);
+		const agent = new Agent(new Scope('test-loop-large-tool-result'), 'loop', {
+			systemPrompt: 'test',
+			model: { deployed: model, local: model },
+			tools: (tool) => ({
+				getOrderStatus: tool({ description: 'order status', parameters: z.object({ orderId: z.string() }), handler: async () => { runs++; return { body }; } }),
+			}),
+		});
+		const userId = 'test-user';
+		const conversationId = await agent.createConversationId(userId);
+		const done = await (await agent.stream('get order status', { conversationId, userId })).complete();
+		assert.strictEqual(done.type, 'done');
+		await settle();
+		assert.strictEqual(runs, 1);
+		const history = await agent.getConversation(conversationId, { userId });
+		assert.deepStrictEqual(history.map((m) => m.role), ['user', 'tool-call', 'tool-result', 'assistant']);
+		const output = history[2].metadata.toolOutput;
+		assert.ok(Array.isArray(output) && output.length === 1, 'still an array of content blocks');
+		const [block] = output;
+		assert.ok(block && typeof block === 'object' && !Array.isArray(block) && typeof block.text === 'string');
+		assert.match(block.text, /^\[\{"json":\{"body":"r\u00e9r\u00e9/, 'starts with the output it cut');
+		assert.match(block.text, /… \[truncated: the tool output was \d+ bytes\]$/);
+		assert.ok(Buffer.byteLength(JSON.stringify(history[2].metadata), 'utf8') <= 256 * 1024);
+	});
+
+	test('a tool result that fits is stored whole', TIMEOUT, async () => {
+		const { agent } = orderAgent('test-loop-small-tool-result', () => ({ body: 'r'.repeat(1000) }));
+		const userId = 'test-user';
+		const conversationId = await agent.createConversationId(userId);
+		await (await agent.stream('get order status', { conversationId, userId })).complete();
+		const row = (await agent.getConversation(conversationId, { userId })).find((m) => m.role === 'tool-result');
+		assert.deepStrictEqual(row?.metadata.toolOutput, [{ json: { body: 'r'.repeat(1000) } }]);
+	});
+});
 
 describe('token usage of a turn that does not finish', () => {
 	/**
