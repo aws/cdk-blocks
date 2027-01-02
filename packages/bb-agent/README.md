@@ -100,10 +100,10 @@ Each chunk published to the Realtime channel has a `type` and type-specific fiel
 
 | Type | Fields | Description |
 |------|--------|-------------|
-| `text-delta` | `text: string` | Incremental text token (in `'token'` streaming mode) or full block (in `'block'` mode). |
+| `text-delta` | `text: string` | Incremental text token (in `'token'` streaming mode) or full block (in `'block'` mode). Text that would make a chunk larger than Realtime's 128 KiB message limit is sent as several consecutive `text-delta` chunks; append them in order. |
 | `tool-call` | `toolName: string`, `input: JSONValue` | Agent is calling a tool. Published only for a call that runs: not for a tool the user denied, nor for one stopped by `maxToolIterations`. A tool that needs approval publishes it after the approval, once the turn resumes. |
 | `tool-result` | `toolName: string` | The tool finished. Read its output from `metadata.toolOutput` in the persisted conversation history, not from the chunk. |
-| `done` | `text: string`, `usage: TokenUsage` | Agent finished. `text` contains the full response. `usage` has `{ inputTokens, outputTokens, totalTokens }`. |
+| `done` | `text?: string`, `usage: TokenUsage` | Agent finished. `text` contains the full response, unless it would make the chunk larger than Realtime's 128 KiB message limit: then `text` is left out, and the `text-delta` chunks before it carry the response. `complete()` resolves with `text` either way, and `useChat` and `createChat` keep the text the deltas built. `usage` has `{ inputTokens, outputTokens, totalTokens }`. |
 | `error` | `error: string`, `errorName?: string` | Agent encountered an error. `errorName` is set when the failure was classified — e.g. `ModelUnavailableException` when Bedrock refuses to invoke the model for this account. |
 | `interrupt` | `interrupts: Array<{ id, name, reason }>` | Agent paused for approval. See [Tool Approval](#tool-approval-human-in-the-loop). |
 
