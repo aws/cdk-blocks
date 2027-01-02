@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * Where the AWS layer reads `Auth`'s `session-secret`, and that a failed read
- * is not cached.
+ * Where the AWS layer reads `Auth`'s `session-secret`, that parallel requests
+ * share one read, and that a failed read is not cached.
  *
  * Runs in the package's second test pass, under `--conditions=aws-runtime`, so
  * `frameworkKey()` resolves its AWS entry: Secrets Manager when the loaded
@@ -147,6 +147,28 @@ describe('Auth session secret store (aws-runtime)', {
 		await auth.signOut(contextWithSessionCookie());
 		await auth.signOut(contextWithSessionCookie());
 		assert.strictEqual(calls, 2, 'one failed read, one successful read, then the cached value');
+	});
+
+	test('parallel first requests share one read; a failed read is retried by the next request', async () => {
+		let failing = true;
+		const sent = stubStores({
+			ssm: () => {
+				if (failing) throw Object.assign(new Error('Rate exceeded'), { name: 'ThrottlingException' });
+				return { Parameter: { Value: 'k'.repeat(64) } };
+			},
+		});
+		const auth = new Auth(new Scope('app'), 'auth');
+		const signOutInParallel = () =>
+			Promise.allSettled(Array.from({ length: 50 }, () => auth.signOut(contextWithSessionCookie())));
+
+		const failed = await signOutInParallel();
+		assert.ok(failed.every((r) => r.status === 'rejected' && r.reason.name === 'SignOutIncompleteException'));
+		assert.strictEqual(sent.ssm.length, 1, '50 parallel requests, one failed read');
+
+		failing = false;
+		const succeeded = await signOutInParallel();
+		assert.ok(succeeded.every((r) => r.status === 'fulfilled'));
+		assert.strictEqual(sent.ssm.length, 2, 'one new read after the failure');
 	});
 
 	test('upgrade window: the previous config (no ARN), a failed SSM read, one reload, then Secrets Manager', async () => {
