@@ -3,12 +3,16 @@
 
 import { test, describe } from 'node:test';
 import assert from 'node:assert';
+import { isDeepStrictEqual } from 'node:util';
 import { isBlocksError } from '@aws-cdk-blocks/core';
 import { AppSettingErrors } from '@aws-cdk-blocks/bb-app-setting';
 import type { api as apiType } from 'cdk-blocks';
 import { getTestSupport } from './test-support.js';
+import { pollUntil } from './poll-until.js';
 
 export function appSettingTests(getApi: () => typeof apiType) {
+  // On AWS, a GetParameter right after a PutParameter can return the previous
+  // value, so a read that follows a write polls for the expected value.
   describe('AppSetting BB', () => {
 
     test('AppSetting - string setting returns initial value', async () => {
@@ -20,7 +24,7 @@ export function appSettingTests(getApi: () => typeof apiType) {
     test('AppSetting - string setting put then get returns updated value', async () => {
       const api = getApi();
       await api.settingPutString('https://new-api.example.com');
-      const { value } = await api.settingGetString();
+      const { value } = await pollUntil(() => api.settingGetString(), (r) => r.value === 'https://new-api.example.com');
       assert.strictEqual(value, 'https://new-api.example.com');
       // Restore original
       await api.settingPutString('https://api.example.com');
@@ -35,8 +39,9 @@ export function appSettingTests(getApi: () => typeof apiType) {
     test('AppSetting - typed setting put then get returns updated object', async () => {
       const api = getApi();
       await api.settingPutTyped({ maxRetries: 10, timeout: 30000 });
-      const config = await api.settingGetTyped();
-      assert.deepStrictEqual(config, { maxRetries: 10, timeout: 30000 });
+      const expected = { maxRetries: 10, timeout: 30000 };
+      const config = await pollUntil(() => api.settingGetTyped(), (c) => isDeepStrictEqual(c, expected));
+      assert.deepStrictEqual(config, expected);
       // Restore original
       await api.settingPutTyped({ maxRetries: 3, timeout: 5000 });
     });
@@ -73,10 +78,12 @@ export function appSettingTests(getApi: () => typeof apiType) {
       const { testSupport, secret } = await getTestSupport();
       const original = (await testSupport.settingGetSecret(secret)).value;
       await testSupport.settingPutSecret(secret, 'my-real-api-key');
-      const { value } = await testSupport.settingGetSecret(secret);
+      const { value } = await pollUntil(() => testSupport.settingGetSecret(secret), (r) => r.value === 'my-real-api-key');
       assert.strictEqual(value, 'my-real-api-key');
-      // Restore original
+      // Restore original, and wait for it: the next test starts from a read of this setting.
       await testSupport.settingPutSecret(secret, original);
+      const restored = await pollUntil(() => testSupport.settingGetSecret(secret), (r) => r.value === original);
+      assert.strictEqual(restored.value, original);
     });
 
     test('AppSetting - secret setting rejects an empty value and keeps the stored one', async () => {
