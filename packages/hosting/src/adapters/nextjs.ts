@@ -26,7 +26,12 @@ import { HostingError } from '../hosting_error.js';
 import { type BuildProfile, buildProfile, shouldSkipBuild } from './shared/build_profile.js';
 import { targetCompute } from './shared/compute_target.js';
 import { SHARP_VERSION_RANGE, hasPatchedLinuxSharp } from './shared/sharp.js';
-import { CDN_INVALIDATION_BUNDLE_FILE, CDN_INVALIDATION_HANDLER_NAME } from './shared/cdn_invalidation_env.js';
+import {
+  CDN_INVALIDATION_BUNDLE_FILE,
+  CDN_INVALIDATION_HANDLER_NAME,
+  CDN_INVALIDATION_PARAM_ENV,
+  RENDER_TIMES_FILE,
+} from './shared/cdn_invalidation_env.js';
 import {
   FRAMEWORK_COMPUTE_RUNTIME,
   FRAMEWORK_EDGE_COMPUTE_RUNTIME,
@@ -1413,6 +1418,11 @@ const installGeneratedOpenNextConfig = (
   // handler no-ops unless the construct injects its distribution parameter
   // (CloudFront door only).
   //
+  // The override also installs `trackRenderTimes`, on every front door: it wraps
+  // the S3 and DynamoDB caches, which OpenNext sets on `globalThis` just before
+  // it resolves this override. Overriding those caches themselves would mean
+  // shipping copies of OpenNext's implementations.
+  //
   // Left out when there is no tag cache (`skipIsr`: nothing to revalidate),
   // when the build has edge routes (OpenNext then also compiles this config
   // for the edge runtime, where the Node.js handler doesn't belong), and for
@@ -1420,9 +1430,11 @@ const installGeneratedOpenNextConfig = (
   const cdnInvalidationOverride =
     !profile.skipIsr && edgeRoutes.length === 0 && openNextSupportsCdnInvalidation(openNextVersion)
       ? `\n      cdnInvalidation: async () => {
-        type Handler = { invalidatePaths(paths: unknown[]): Promise<void>; invalidateTags(tags: string[]): Promise<void> };
+        type Handler = { invalidatePaths(paths: unknown[]): Promise<void>; invalidateTags(tags: string[]): Promise<void>; invalidateKeys(keys: string[]): Promise<void> };
         const load = (): Promise<Handler> =>
           import(new URL('./${CDN_INVALIDATION_BUNDLE_FILE}', import.meta.url).href).then((m: { default: Handler }) => m.default);
+        const { trackRenderTimes } = await import(new URL('./${RENDER_TIMES_FILE}', import.meta.url).href);
+        trackRenderTimes(globalThis, process.env.${CDN_INVALIDATION_PARAM_ENV} ? async (keys: string[]) => (await load()).invalidateKeys(keys) : undefined);
         return {
           name: '${CDN_INVALIDATION_HANDLER_NAME}',
           invalidatePaths: async (paths: unknown[]) => (await load()).invalidatePaths(paths),
@@ -1514,10 +1526,10 @@ const dirsLoadingCdnInvalidation = (bundleDir: string): string[] => {
 };
 
 /**
- * Copy the `cdnInvalidation` handler bundle into every OpenNext server function
- * whose compiled config loads it (see `installGeneratedOpenNextConfig`), next
+ * Copy the `cdnInvalidation` handler bundle and `nextjs_render_times.js` into
+ * every OpenNext server function whose compiled config loads them (see `installGeneratedOpenNextConfig`), next
  * to that config (nested under the workspace path in a monorepo build). Image, revalidation and warmer functions never call the
- * override, so they don't get it.
+ * override, so they don't get them.
  *
  * @param openNextDir the `.open-next` build output directory
  * @throws HostingError('CdnInvalidationBundleMissingError') when this package was built without its handler bundles
@@ -1536,6 +1548,10 @@ export const installCdnInvalidationBundle = (openNextDir: string): void => {
         });
       }
       fs.copyFileSync(bundle, path.join(dir, CDN_INVALIDATION_BUNDLE_FILE));
+      fs.copyFileSync(
+        fileURLToPath(new URL('./nextjs_render_times.js', import.meta.url)),
+        path.join(dir, RENDER_TIMES_FILE),
+      );
     }
   }
 };

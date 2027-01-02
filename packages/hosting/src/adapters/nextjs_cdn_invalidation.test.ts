@@ -13,13 +13,14 @@ import {
 	CDN_INVALIDATION_BASE_PATH_ENV,
 	CDN_INVALIDATION_HANDLER_NAME,
 	CDN_INVALIDATION_PARAM_ENV,
-	MAX_WILDCARD_PATHS,
 	cacheKeyToPagePath,
 	createCdnInvalidationHandler,
+	MAX_WILDCARD_PATHS,
 	toInvalidationPaths,
 } from './nextjs_cdn_invalidation.js';
+import type { OpenNextGlobals } from './nextjs_render_times.js';
 import { withBuildProfile } from './shared/build_profile.js';
-import { CDN_INVALIDATION_BUNDLE_FILE } from './shared/cdn_invalidation_env.js';
+import { CDN_INVALIDATION_BUNDLE_FILE, RENDER_TIMES_FILE } from './shared/cdn_invalidation_env.js';
 import { spawn } from './spawn.js';
 
 const HASH = 'a'.repeat(64);
@@ -140,6 +141,14 @@ void describe('toInvalidationPaths', () => {
 });
 
 void describe('createCdnInvalidationHandler', () => {
+	void it('invalidates the pages of cache keys, without a request for data keys alone', async () => {
+		const { handler, calls } = fakeHandler();
+		await handler.invalidateKeys([HASH]);
+		assert.deepStrictEqual(calls, []);
+		await handler.invalidateKeys([PAGE_KEY, HASH]);
+		assert.deepStrictEqual(calls, [{ distributionId: 'E2EXAMPLE123', paths: ['/isr-tag*'] }]);
+	});
+
 	void it('invalidates the pages carrying a revalidated fetch / unstable_cache tag', async () => {
 		// The tag rows OpenNext writes for a page whose data is cached under `kb`:
 		// two data-cache entries and the page itself.
@@ -418,7 +427,7 @@ void describe('nextjsAdapter — CloudFront invalidation on on-demand revalidati
 		// Load it from a copy outside the project, as on Lambda (/var/task).
 		const lambdaDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hosting-task-'));
 		try {
-			for (const file of ['open-next.config.mjs', CDN_INVALIDATION_BUNDLE_FILE]) {
+			for (const file of ['open-next.config.mjs', CDN_INVALIDATION_BUNDLE_FILE, RENDER_TIMES_FILE]) {
 				fs.copyFileSync(path.join(serverDir(), file), path.join(lambdaDir, file));
 			}
 			const config = (await import(pathToFileURL(path.join(lambdaDir, 'open-next.config.mjs')).href)) as {
@@ -437,11 +446,46 @@ void describe('nextjsAdapter — CloudFront invalidation on on-demand revalidati
 		}
 	});
 
+	void it('compares tags with the render start once OpenNext has resolved the override', async () => {
+		nextjsAdapter({ projectDir: tmpDir });
+		const config = (await import(pathToFileURL(path.join(serverDir(), 'open-next.config.mjs')).href)) as {
+			default: { default: { override: { cdnInvalidation: () => Promise<unknown> } } };
+		};
+		// What OpenNext's `createMainHandler` sets before it resolves the override.
+		const store = {};
+		const compared: Array<number | undefined> = [];
+		const openNext = globalThis as unknown as Partial<OpenNextGlobals>;
+		openNext.__openNextAls = { getStore: () => store };
+		openNext.incrementalCache = {
+			get: async () => ({ value: { renderStartedAt: 1000 }, lastModified: 3000 }),
+			set: async () => {},
+		};
+		openNext.tagCache = {
+			getLastModified: async (_key, lastModified) => {
+				compared.push(lastModified);
+				return lastModified ?? 0;
+			},
+			isStale: async () => false,
+			writeTags: async () => {},
+		};
+		try {
+			await config.default.default.override.cdnInvalidation();
+			await openNext.incrementalCache.get(PAGE_KEY);
+			await openNext.tagCache.getLastModified(PAGE_KEY, 3000);
+			assert.deepStrictEqual(compared, [1000]);
+		} finally {
+			delete openNext.__openNextAls;
+			delete openNext.incrementalCache;
+			delete openNext.tagCache;
+		}
+	});
+
 	void it('ships the handler next to the nested config of a workspace (monorepo) build', () => {
 		nestedUnder = path.join('apps', 'web');
 		const manifest = nextjsAdapter({ projectDir: tmpDir });
 		const nested = path.join(serverDir(), 'apps', 'web');
 		assert.ok(fs.existsSync(path.join(nested, CDN_INVALIDATION_BUNDLE_FILE)), 'the bundle sits next to the config');
+		assert.ok(fs.existsSync(path.join(nested, RENDER_TIMES_FILE)), 'so does the module the override imports');
 		assert.strictEqual(manifest.cache?.cdnInvalidation, true);
 	});
 
@@ -452,12 +496,17 @@ void describe('nextjsAdapter — CloudFront invalidation on on-demand revalidati
 		// revalidation fails, and OpenNext logs it.
 		const lambdaDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hosting-task-'));
 		try {
-			fs.copyFileSync(path.join(serverDir(), 'open-next.config.mjs'), path.join(lambdaDir, 'open-next.config.mjs'));
+			for (const file of ['open-next.config.mjs', RENDER_TIMES_FILE]) {
+				fs.copyFileSync(path.join(serverDir(), file), path.join(lambdaDir, file));
+			}
 			const config = (await import(pathToFileURL(path.join(lambdaDir, 'open-next.config.mjs')).href)) as {
 				default: {
 					default: {
 						override: {
-							cdnInvalidation: () => Promise<{ name: string; invalidateTags: (t: string[]) => Promise<void> }>;
+							cdnInvalidation: () => Promise<{
+								name: string;
+								invalidateTags: (t: string[]) => Promise<void>;
+							}>;
 						};
 					};
 				};
@@ -473,7 +522,10 @@ void describe('nextjsAdapter — CloudFront invalidation on on-demand revalidati
 	void it('leaves it out for @opennextjs/aws before 4.1.14, which never calls invalidateTags', () => {
 		const pkgDir = path.join(tmpDir, 'node_modules', '@opennextjs', 'aws');
 		fs.mkdirSync(pkgDir, { recursive: true });
-		fs.writeFileSync(path.join(pkgDir, 'package.json'), JSON.stringify({ name: '@opennextjs/aws', version: '3.10.4' }));
+		fs.writeFileSync(
+			path.join(pkgDir, 'package.json'),
+			JSON.stringify({ name: '@opennextjs/aws', version: '3.10.4' }),
+		);
 		const manifest = nextjsAdapter({ projectDir: tmpDir });
 		assert.doesNotMatch(configDuringBuild ?? '', /cdnInvalidation/);
 		assert.strictEqual(manifest.cache?.cdnInvalidation, undefined);

@@ -1927,7 +1927,15 @@ the distribution after each on-demand revalidation:
   invalidations are still in progress, the server retries once with that
   single `/*`.
 
-Each revalidation issues one CloudFront invalidation request. CloudFront allows
+An App Router page that was being rendered when its tag or path was revalidated
+counts as older than the call, so the next request renders it again. When
+`res.revalidate()` calls for one Pages Router page overlap, the render that
+finishes last stays, as in `next start`. `revalidatePath()` doesn't refresh data
+that a page reads with `'use cache'` on every request: give that data a
+`cacheTag()` and call `revalidateTag()`.
+
+Each revalidation issues one CloudFront invalidation request, and one more for
+each page that a visitor's request was rendering at that moment. CloudFront allows
 1,000 invalidation paths a month at no charge and bills each path after that
 (a `/*` counts as one). The construct gives the server
 `cloudfront:CreateInvalidation` on its own distribution only, and the

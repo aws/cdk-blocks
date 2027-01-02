@@ -25,3 +25,9 @@ export const CDN_INVALIDATION_HANDLER_NAME = 'cdk-blocks-hosting-cloudfront';
  * server function bundle, next to its `open-next.config.mjs`.
  */
 export const CDN_INVALIDATION_BUNDLE_FILE = 'cdk-blocks-cdn-invalidation.mjs';
+
+/**
+ * File name of `dist/adapters/nextjs_render_times.js` inside each OpenNext
+ * server function bundle, next to the handler bundle.
+ */
+export const RENDER_TIMES_FILE = 'cdk-blocks-render-times.mjs';
