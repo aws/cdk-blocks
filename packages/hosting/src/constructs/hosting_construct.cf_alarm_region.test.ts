@@ -158,6 +158,20 @@ void describe('HostingConstruct — CloudFront alarm region (#481)', () => {
     regional.resourceCountIs('Custom::CrossRegionExportWriter', 1);
   });
 
+  void it('shows no reference strength warning on the support stack when aws-cdk-lib raises it despite the pinned strength', () => {
+    const app = new App();
+    const stack = new Stack(app, 'TestStack', {
+      env: { account: '123456789012', region: 'ap-northeast-1' },
+    });
+    new HostingConstruct(stack, 'Hosting', { manifest: spaManifest(createStaticDir()) });
+    const support = app.node.children.find((c) => c.node.id.startsWith('TestStack-CfMonitoring')) as Stack;
+
+    // What aws-cdk-lib 2.280.0 and later do when the app root sets no strength.
+    CdkAnnotations.of(support).addWarningV2('@aws-cdk/core:crossStackReferencesDefaultStrong', 'No strength configured.');
+
+    Annotations.fromStack(support).hasNoWarning('*', Match.anyValue());
+  });
+
   // ---- (v) Off-region: endpoint subscriptions reach BOTH topics ----
   // A single email/URL subscription entry applied to both the regional
   // and us-east-1 topics must land on each, with no synth collision.

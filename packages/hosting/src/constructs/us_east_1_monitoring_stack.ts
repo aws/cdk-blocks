@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { Construct } from 'constructs';
-import { CfnOutput, Duration, Stack, type StackProps } from 'aws-cdk-lib';
+import { Annotations, CfnOutput, Duration, Stack, type StackProps } from 'aws-cdk-lib';
 import {
   Alarm,
   ComparisonOperator,
@@ -81,6 +81,12 @@ export class UsEast1MonitoringStack extends Stack {
     if (this.node.tryGetContext(CROSS_STACK_REFERENCES_CONTEXT) === undefined) {
       this.node.setContext(CROSS_STACK_REFERENCES_CONTEXT, 'strong');
     }
+    // aws-cdk-lib 2.280.0 and later take the strength from this stack, but decide
+    // whether to warn from the app root, where a construct can't set context.
+    Annotations.of(this).acknowledgeWarning(
+      '@aws-cdk/core:crossStackReferencesDefaultStrong',
+      'Hosting sets the reference strength of this stack.',
+    );
 
     this.encryptionKey = createAlarmTopicKey(this);
     this.topic = new Topic(this, 'AlarmTopicUsEast1', {
