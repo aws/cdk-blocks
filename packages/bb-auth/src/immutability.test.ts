@@ -113,7 +113,7 @@ describe('diffImmutables', () => {
 		assert.deepStrictEqual(diffImmutables(base(), added), []);
 		const removed = diffImmutables(added, base());
 		assert.strictEqual(removed.length, 1);
-		assert.match(removed[0].change, /custom:plan' removed/);
+		assert.match(removed[0].change, /custom:plan' removed \(was: String, mutable\)/);
 		const changed = diffImmutables(
 			base(),
 			snapshotFromTemplate({
@@ -140,12 +140,11 @@ describe('diffImmutables', () => {
 		const explicitTrue = snapshotFromTemplate({ ...BASE_L1, usernameConfiguration: { caseSensitive: true } });
 		assert.deepStrictEqual(diffImmutables(base(), explicitTrue), []);
 		assert.deepStrictEqual(diffImmutables(explicitTrue, base()), []);
-		const v = diffImmutables(
-			base(),
-			snapshotFromTemplate({ ...BASE_L1, usernameConfiguration: { caseSensitive: false } }),
-		);
+		const insensitive = snapshotFromTemplate({ ...BASE_L1, usernameConfiguration: { caseSensitive: false } });
+		const v = diffImmutables(base(), insensitive);
 		assert.strictEqual(v[0].property, 'caseSensitive');
 		assert.match(v[0].change, /true → false/);
+		assert.match(diffImmutables(insensitive, base())[0].change, /CaseSensitive: false → true/);
 	});
 
 	test('required attributes: adding or removing one is a violation', () => {
@@ -308,7 +307,19 @@ describe('checkBaseline (the file layer)', () => {
 		);
 		assert.match(lines[0], /aws cloudformation describe-stack-resources/);
 		assert.match(lines[1], /^If it was never deployed, re-baseline: BLOCKS_AUTH_REBASELINE=MyApp-prod-auth /);
-		assert.match(lines[2], /^If the pool was deployed — Remedy: keep a pool-backed sign-in method/);
+		assert.match(
+			out.message,
+			/\nIf it was never deployed.*\n {2}• the user pool would be removed[\s\S]*\nIf the pool was/,
+		);
+		assert.match(
+			lines[2],
+			/^If the pool was deployed — Remedy: keep a pool-backed sign-in method \(email \+ password, or a social, SAML or `type: 'oidc'` provider on the default `store: 'cognito'`\)/,
+		);
+		assert.match(
+			lines[2],
+			/A `store: 'builtin'` block has no user pool: keep this block on the Cognito store and put the `store: 'builtin'` providers in a second `Auth` block\./,
+		);
+		assert.doesNotMatch(out.message, /federateVia/);
 		assert.match(lines.at(-1) ?? '', /^If removing the pool is deliberate, re-baseline: BLOCKS_AUTH_REBASELINE=/);
 	});
 
@@ -414,7 +425,10 @@ describe('checkBaseline (the file layer)', () => {
 			const out = checkBaseline(input(f, owned(base())));
 			assert.ok(out.status === 'rejected' && out.violations.length === 0, `version ${version}`);
 			assert.ok(
-				out.status === 'rejected' && out.message.includes(`uses format version ${version}, written by a newer`),
+				out.status === 'rejected' &&
+					out.message.includes(
+						`uses format version ${version}, written by a newer\nversion of @aws-cdk-blocks/bb-auth or @aws-cdk-blocks/core`,
+					),
 			);
 			assert.ok(out.status === 'rejected' && /reads versions 1 to 1/.test(out.message));
 			assert.ok(

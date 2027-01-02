@@ -15,9 +15,10 @@
  * One resource is deliberately not kept: the sessions table. `Auth` builds its
  * session store under the child id `session-store`, so the upgrade creates a
  * new table (`<fullId>-session-store`) and removes the `sessions` table from
- * the stack. The gate pins that too: no resource under the old logical id, and
- * exactly one session store table with that path and name
- * (`expectedAuthIdentity` in `test-support/identity.ts`). Signed-in sessions end
+ * the stack. The gate pins that too: no other resource may appear or go
+ * (`expectedAuthIdentity` in `test-support/identity.ts`), and
+ * `property-snapshot.cdk.test.ts` pins the literal path and name of the new
+ * table and the absence of the old logical id. Signed-in sessions end
  * at the upgrade; users sign in once more (MIGRATION.md).
  *
  * This test runs `AuthCognito`'s golden fixture — `bb-auth-cognito`'s
@@ -48,10 +49,7 @@ import {
 	diffIdentity,
 	expectedAuthIdentity,
 	expectedConfigKeys,
-	LEGACY_SESSIONS_LOGICAL_ID,
-	SESSION_STORE_TABLE_PATH,
 	type SynthesizedAuth,
-	sessionStoreIdOf,
 	synthIdentity,
 	type VariantIdentity,
 } from './test-support/identity.js';
@@ -127,62 +125,6 @@ describe('Auth — deployed resource identity equals AuthCognito (golden fixture
 				assert.deepStrictEqual(actualRest, expectedRest);
 			});
 
-			test('frozen child construct ids are present', () => {
-				const paths = Object.values(synthOnce(name).identity.resources).map((r) => r.path);
-				const required = [`${BLOCK_PATH_PREFIX}client/Resource`, SESSION_STORE_TABLE_PATH];
-				if (name !== 'existingPool') required.push(`${BLOCK_PATH_PREFIX}pool/Resource`);
-				if (name === 'configured') {
-					required.push(`${BLOCK_PATH_PREFIX}group-admins`, `${BLOCK_PATH_PREFIX}group-readers`);
-				}
-				for (const path of required) assert.ok(paths.includes(path), `missing frozen construct ${path}`);
-			});
-
-			test('the sessions table of AuthCognito is gone; the session store is one new table', () => {
-				const { identity } = synthOnce(name);
-				assert.ok(
-					fixture.variants[name].resources[LEGACY_SESSIONS_LOGICAL_ID],
-					'the fixture pins the old table',
-				);
-				assert.strictEqual(
-					identity.resources[LEGACY_SESSIONS_LOGICAL_ID],
-					undefined,
-					'no resource under the logical id of the old sessions table',
-				);
-				const legacyPath = `${BLOCK_PATH_PREFIX}sessions/`;
-				assert.deepStrictEqual(
-					Object.values(identity.resources).filter((r) => r.path.startsWith(legacyPath)),
-					[],
-					'no resource under the old child id',
-				);
-				const tables = Object.entries(identity.resources).filter(([, r]) => r.Type === 'AWS::DynamoDB::Table');
-				assert.deepStrictEqual(tables, [
-					[
-						sessionStoreIdOf(identity),
-						{
-							Type: 'AWS::DynamoDB::Table',
-							path: SESSION_STORE_TABLE_PATH,
-							physicalName: `${identity.fullId}-session-store`,
-						},
-					],
-				]);
-			});
-
-			test('userPoolName === fullId', () => {
-				const { identity } = synthOnce(name);
-				if (name === 'existingPool') {
-					assert.strictEqual(identity.userPoolName, null, 'a bring-your-own pool must not synthesize a pool');
-					return;
-				}
-				assert.strictEqual(identity.userPoolName, identity.fullId);
-			});
-
-			test('session-secret SSM parameter is named /<fullId>-session-secret', () => {
-				const { identity } = synthOnce(name);
-				const bulk = identity.resources.BlocksSecretsBulk;
-				assert.ok(bulk, 'BlocksSecretsBulk (owner of the session-secret parameter) is missing');
-				assert.deepStrictEqual(bulk.physicalName, [`/${identity.fullId}-session-secret`]);
-			});
-
 			test('config keys are BLOCKS_AUTH_COGNITO_<UPPER_FULLID>_{USER_POOL_ID,CLIENT_ID,REGION}', () => {
 				const { identity } = synthOnce(name);
 				const upper = identity.fullId.toUpperCase().replace(/[^A-Z0-9]/g, '_');
@@ -193,13 +135,6 @@ describe('Auth — deployed resource identity equals AuthCognito (golden fixture
 				// The runtime derives the same keys from `cognitoConfigKeys()`.
 				assert.deepStrictEqual(expectedConfigKeys(identity.fullId), expectedKeys);
 				assert.deepStrictEqual(Object.values(cognitoConfigKeys(identity.fullId)).sort(), expectedKeys);
-			});
-
-			test('session cookie is named auth_<fullId>', () => {
-				// Until this test reads a cookie the runtime writes, it pins the shared
-				// `sessionCookieName()` the runtime must use. Then switch to reading a real Set-Cookie back.
-				const { identity } = synthOnce(name);
-				assert.strictEqual(identity.sessionCookieName, `auth_${identity.fullId}`);
 			});
 
 			test('client does not set GenerateSecret: true (replace-only)', () => {

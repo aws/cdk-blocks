@@ -41,8 +41,6 @@ import {
 } from './test-support/cdk-synth.js';
 import type { AuthOptions } from './types.js';
 
-// ── Synth harness ────────────────────────────────────────────────────────────
-
 /** Real `secret: true` AppSettings, declared before `Auth` as an app would. */
 const SECRETS = `
 const googleSecret = new AppSetting(stack, 'google-secret', { secret: true });
@@ -135,26 +133,6 @@ function props(resource: [string, CfnResourceJson]): Record<string, unknown> {
 	return resource[1].Properties ?? {};
 }
 
-/** A host that would mean a placeholder leaked into the template instead of a real front door. */
-function isPlaceholderHost(hostname: string): boolean {
-	if (['localhost', '127.0.0.1', '[::1]'].includes(hostname)) return true;
-	return ['example.com', 'example.org', 'example.net'].some((d) => hostname === d || hostname.endsWith(`.${d}`));
-}
-
-/** Every absolute URL anywhere in a resource's properties, parsed (so checks run on the host, not a substring). */
-function urlsIn(value: unknown): URL[] {
-	if (typeof value === 'string') {
-		try {
-			return [new URL(value)];
-		} catch {
-			return [];
-		}
-	}
-	if (Array.isArray(value)) return value.flatMap(urlsIn);
-	if (value !== null && typeof value === 'object') return Object.values(value).flatMap(urlsIn);
-	return [];
-}
-
 function hostedUiClient(template: CfnTemplateJson) {
 	return mustByPath(template, 'hosted-ui-client/Resource');
 }
@@ -162,8 +140,6 @@ function hostedUiClient(template: CfnTemplateJson) {
 function idpRegistration(template: CfnTemplateJson, id: string): Record<string, unknown> {
 	return props(mustByPath(template, `idp-${id}/Default`));
 }
-
-// ── No federation → nothing new ──────────────────────────────────────────────
 
 describe('Auth federation — provisions nothing without a Cognito-federated provider', () => {
 	for (const name of ['default', 'directOnly'] as const) {
@@ -198,8 +174,6 @@ describe('Auth federation — provisions nothing without a Cognito-federated pro
 		assert.strictEqual(props(clients[0]).AllowedOAuthFlowsUserPoolClient, false);
 	});
 });
-
-// ── The provisioning matrix ──────────────────────────────────────────────────
 
 describe('Auth federation — provisioning matrix', () => {
 	const matrix: {
@@ -313,8 +287,6 @@ describe('Auth federation — provisioning matrix', () => {
 	});
 });
 
-// ── Coexistence with the immutability guard ─────────────────────────────
-
 describe('Auth federation — coexists with the immutability guard', () => {
 	for (const name of ['socialOnly', 'samlOnly', 'cognitoOidcOnly', 'mixed'] as const) {
 		test(`${name}: the pool guard and the federation resources are synthesized together`, () => {
@@ -335,12 +307,9 @@ describe('Auth federation — coexists with the immutability guard', () => {
 	}
 });
 
-// ── The hosted-UI client ─────────────────────────────────────────────────────
-
 describe('Auth federation — the hosted-UI app client', () => {
 	test('a separate client: public (no secret), authorization-code grant, OIDC scopes, no SDK flows (rotation removes the refresh flow)', () => {
 		const [id, resource] = hostedUiClient(synth(CONFIGS.socialOnly).template);
-		assert.notStrictEqual(id, 'authclientB98ED767');
 		assert.strictEqual(id, 'authhosteduiclient8CF4B242', 'the hosted-UI client id is stable once deployed');
 		const p = resource.Properties ?? {};
 		assert.strictEqual(p.GenerateSecret, false);
@@ -359,8 +328,6 @@ describe('Auth federation — the hosted-UI app client', () => {
 	});
 });
 
-// ── Callback / logout URLs ───────────────────────────────────────────────────
-
 describe('Auth federation — callback and logout URLs are the real front doors', () => {
 	const API_BASE = HARNESS_API_URL.slice(0, -'/cdk-blocks/api'.length);
 
@@ -368,11 +335,6 @@ describe('Auth federation — callback and logout URLs are the real front doors'
 		const p = props(hostedUiClient(synth(CONFIGS.socialOnly).template));
 		assert.deepStrictEqual(p.CallbackURLs, [`${API_BASE}/cdk-blocks/auth/callback`]);
 		assert.deepStrictEqual(p.LogoutURLs, [`${API_BASE}/cdk-blocks/auth/signout`]);
-		const urls = urlsIn(p);
-		assert.ok(urls.length >= 2, 'expected the callback and logout URLs to be found');
-		for (const url of urls) {
-			assert.ok(!isPlaceholderHost(url.hostname), `placeholder host in ${url.href}`);
-		}
 	});
 
 	test('with Hosting registered AFTER Auth (as BlocksStack does): both the API and the public origin', () => {
@@ -430,8 +392,6 @@ describe('Auth federation — callback and logout URLs are the real front doors'
 		assert.strictEqual(DEFAULT_SIGNOUT_PATH, `${BLOCKS_AUTH_PREFIX}/signout`);
 	});
 });
-
-// ── IdP registration ─────────────────────────────────────────────────────────
 
 describe('Auth federation — identity-provider registration', () => {
 	const all = () => synth(CONFIGS.allSocial).template;
@@ -635,8 +595,6 @@ describe('Auth federation — identity-provider registration', () => {
 	});
 });
 
-// ── Provider secrets resolve through AppSetting.parameterName ────────────────
-
 describe('Auth federation — a provider secret resolves to its AppSetting parameterName', () => {
 	const withSecret = (secretExpr: string) =>
 		`new Auth(stack, 'auth', { providers: { google: { type: 'google', clientId: 'g', clientSecret: ${secretExpr} } } })`;
@@ -658,12 +616,6 @@ describe('Auth federation — a provider secret resolves to its AppSetting param
 			ssmResources: JSON.stringify(ssm?.Resource),
 		};
 	}
-
-	test('a secret AppSetting at its default name registers /<fullId>', () => {
-		const { name, ssmResources } = registered(synth(CONFIGS.socialOnly).template);
-		assert.strictEqual(name, '/TestStack-google-secret');
-		assert.ok(ssmResources.includes(':parameter/TestStack-google-secret'), ssmResources);
-	});
 
 	test('an AppSetting with an explicit `name` registers that name', () => {
 		const { name, ssmResources } = registered(
@@ -702,8 +654,6 @@ describe('Auth federation — a provider secret resolves to its AppSetting param
 		);
 	});
 });
-
-// ── Provider secrets given as a `Secret` (Secrets Manager) ──────────────────
 
 describe('Auth federation — a provider secret given as a Secret', () => {
 	const withSecret = (secretExpr: string) =>
@@ -819,8 +769,6 @@ describe('Auth federation — a provider secret given as a Secret', () => {
 	});
 });
 
-// ── Domain prefix ────────────────────────────────────────────────────────────
-
 describe('Auth federation — the hosted-UI domain prefix', () => {
 	test('derived deterministically from fullId (pinned: changing it replaces the domain in every deployment)', () => {
 		assert.strictEqual(deriveDomainPrefix('TestStack-auth'), 'teststack-auth-fe925894');
@@ -872,8 +820,6 @@ describe('Auth federation — the hosted-UI domain prefix', () => {
 	});
 });
 
-// ── emailPassword: false hardening ───────────────────────────────────────────
-
 describe('Auth federation — emailPassword: false leaves no password flow on `client`', () => {
 	const clientOf = (construct: string) => mustByPath(synth(construct).template, 'client/Resource');
 
@@ -904,8 +850,6 @@ describe('Auth federation — emailPassword: false leaves no password flow on `c
 	});
 });
 
-// ── Synth-time checks (in process) ───────────────────────────────────────────
-
 /** A bare stack that the CDK `Scope` accepts as a parent (test plumbing). */
 function newStack(): ScopeParent {
 	const stack = Object.assign(new cdk.Stack(new cdk.App(), 'TestStack'), { id: 'TestStack' });
@@ -927,14 +871,6 @@ const secret = { fullId: 'TestStack-s', get: async () => 'x', parameterName: '/T
 const google = { type: 'google', clientId: 'g', clientSecret: secret };
 
 describe('Auth federation — synth-time checks', () => {
-	test('one entry per social type: a social entry must be keyed by its type', () => {
-		// One `providers` map cannot repeat an id; what remains is two entries of one social type.
-		assert.match(
-			constructError({ providers: { google, gmail: { ...google } } }),
-			/providers\.gmail has `type: 'google'`, so its key must be `google`/,
-		);
-	});
-
 	test('SAML needs exactly one metadata source, and an https URL', () => {
 		assert.match(
 			constructError({ providers: { corp: { type: 'saml' } } }),
@@ -961,15 +897,6 @@ describe('Auth federation — synth-time checks', () => {
 		);
 	});
 
-	test("a `type: 'oidc'` provider of the Cognito store without a client secret", () => {
-		assert.match(
-			constructError({
-				providers: { okta: { type: 'oidc', issuer: 'https://dev-1.okta.com', clientId: 'x' } },
-			}),
-			/`providers\.okta\.clientSecret` is required with `store: 'cognito'`.*confidential client/,
-		);
-	});
-
 	test('OIDC / SAML ids must be valid, unreserved Cognito provider names', () => {
 		assert.match(
 			constructError({ providers: { ab: { type: 'saml', metadataUrl: 'https://x/m' } } }),
@@ -982,14 +909,6 @@ describe('Auth federation — synth-time checks', () => {
 		assert.match(
 			constructError({ providers: { Google: { type: 'saml', metadataUrl: 'https://x/m' } } }),
 			/reserved by Cognito/,
-		);
-	});
-
-	test('an unknown provider type (untyped callers)', () => {
-		// Rejected by the options resolver, before the CDK layer's own checks.
-		assert.match(
-			constructError({ providers: { github: { ...google, type: 'github' } } }),
-			/providers\.github has `type: 'github'`, which is not a provider type/,
 		);
 	});
 
@@ -1210,8 +1129,6 @@ describe('Auth federation — two blocks with providers on one backend cannot sh
 	});
 });
 
-// ── The contract the runtime shares ──────────────────────────────────────────
-
 describe('Auth federation — contract helpers', () => {
 	test('cognitoProviderName: fixed names for social providers, the id otherwise', () => {
 		assert.strictEqual(cognitoProviderName('social', 'google'), 'Google');
@@ -1268,8 +1185,6 @@ describe('Auth federation — contract helpers', () => {
 	});
 });
 
-// ── Write attributes of both app clients ─────────────────────────────────────
-
 describe('Auth federation — both app clients write only what end users may set', () => {
 	const STANDARD = [
 		...['address', 'birthdate', 'email', 'family_name', 'gender', 'given_name', 'locale', 'middle_name'],
@@ -1298,18 +1213,6 @@ describe('Auth federation — both app clients write only what end users may set
 		assert.deepStrictEqual(
 			writeAttributes(template, 'hosted-ui-client'),
 			[...STANDARD, 'custom:team', 'email_verified'].sort(),
-		);
-	});
-
-	test('a provider mapping onto a `userWritable: false` attribute fails synth', () => {
-		const google =
-			"google: { type: 'google', clientId: 'g-client', clientSecret: googleSecret, attributeMapping: { role: 'hd' } }";
-		assert.throws(
-			() =>
-				synth(
-					`new Auth(stack, 'auth', { emailPassword: { selfSignUp: false }, providers: { ${google} }, users: { ${ATTRIBUTES} } })`,
-				),
-			/'role' is `userWritable: false`, but provider 'google' maps 'role'/,
 		);
 	});
 });

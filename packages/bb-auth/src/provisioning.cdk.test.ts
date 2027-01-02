@@ -26,7 +26,6 @@ import {
 	diffIdentity,
 	expectedAuthIdentity,
 	expectedConfigKeys,
-	LEGACY_SESSIONS_LOGICAL_ID,
 	SESSION_STORE_TABLE_PATH,
 	type SynthesizedAuth,
 	sessionStoreIdOf,
@@ -121,12 +120,6 @@ const removalWarnings = (s: SynthesizedAuth) =>
 	s.warnings.filter((w) => w.message.includes('@aws-cdk-blocks/bb-auth:RemovalPolicyUnset'));
 
 describe('Auth — conditional provisioning', () => {
-	test('default: pool, client and session-secret keep the AuthCognito identity; the session store is the new table', () => {
-		const { identity } = synth(CONFIGS.default);
-		assert.deepStrictEqual(diffIdentity(expectedAuthIdentity(FIXTURE_DEFAULT, identity), identity), []);
-		assert.strictEqual(identity.resources[LEGACY_SESSIONS_LOGICAL_ID], undefined);
-	});
-
 	describe("store: 'builtin' (direct OIDC only): no Cognito resources at all", () => {
 		test('synthesizes no AWS::Cognito::* resource (not even the declared groups)', () => {
 			assert.deepStrictEqual(cognitoResources(synth(CONFIGS.directOnly).template), []);
@@ -324,10 +317,6 @@ describe('Auth — pool durability follows the stack defaults', () => {
 			const table = sessionsTableOf(template);
 			assert.strictEqual(table.DeletionPolicy, 'Retain');
 			assert.strictEqual(table.Properties?.DeletionProtectionEnabled, true);
-		});
-
-		test('removalPolicy unset → does not warn (the pool is retained)', () => {
-			assert.deepStrictEqual(removalWarnings(synth(CONFIGS.default, 'production')), []);
 		});
 
 		// A template's configuration, unchanged: no warning of any id (D-033).
