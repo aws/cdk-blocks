@@ -53,6 +53,21 @@ export function isSandboxContext(scope: IConstruct): boolean {
 }
 
 /**
+ * A safe subset of the characters AWS allows in a tag value: ASCII letters, numbers, spaces and _ . : / = + - @.
+ * Tags land on every taggable resource, and some services accept only ASCII tag values.
+ */
+const TAG_VALUE = /^[A-Za-z0-9 _.:/=+\-@]{1,256}$/;
+
+/**
+ * The CI workflow that deploys the stack, from CDK_BLOCKS_CI_WORKFLOW, so test cost can be split by workflow.
+ * Unset outside CI. A value a tag cannot hold is left out rather than failing the deploy.
+ */
+function ciWorkflowTag(): string | undefined {
+	const value = process.env.CDK_BLOCKS_CI_WORKFLOW?.trim();
+	return value && TAG_VALUE.test(value) ? value : undefined;
+}
+
+/**
  * Adds CDK Blocks identification metadata and a deployment-type tag to a CloudFormation stack.
  *
  * Writes `Metadata.AWSToolsMetrics.AWSBlocks` into the template of the top-level
@@ -67,6 +82,7 @@ export function isSandboxContext(scope: IConstruct): boolean {
  *
  * Also applies a `blocks:deployment-type` tag (`sandbox` or `production`) to `stack`.
  * The mode is derived from the CDK context key `sandboxMode`.
+ * Also applies a `blocks:workflow` tag when the env var `CDK_BLOCKS_CI_WORKFLOW` holds a valid tag value.
  *
  * The `AWSBlocks` entry is enabled by default. It is omitted entirely, leaving any existing
  * `AWSToolsMetrics` value untouched, in any of these cases:
@@ -78,7 +94,7 @@ export function isSandboxContext(scope: IConstruct): boolean {
  *   `aws:cdk:version-reporting` set to `false`).
  *   Via the CDK CLI, use `--no-version-reporting` or `cdk.json`; `-c aws:cdk:version-reporting=false` is overridden.
  * The CLI telemetry opt-out, which is CDK's own (see `telemetry/cdk-consent.ts`), does not
- * affect it. The `blocks:deployment-type` tag is applied either way.
+ * affect it. The `blocks:deployment-type` and `blocks:workflow` tags are applied either way.
  *
  * @param stack - The CDK stack to annotate. May be a nested stack; the metadata is
  *   then written to its root stack.
@@ -86,6 +102,8 @@ export function isSandboxContext(scope: IConstruct): boolean {
 export function addBlocksStackMetadata(stack: cdk.Stack): void {
 	const mode = isSandboxContext(stack) ? 'sandbox' : 'production';
 	cdk.Tags.of(stack).add('blocks:deployment-type', mode);
+	const workflow = ciWorkflowTag();
+	if (workflow) cdk.Tags.of(stack).add('blocks:workflow', workflow);
 
 	const rootStack = getRootStack(stack);
 	if (!isTemplateMetadataEnabled(rootStack)) return;
