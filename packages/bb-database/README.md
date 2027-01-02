@@ -538,6 +538,12 @@ Every command:
 
 `--name` defaults to `db-url`.
 
+The commands with `--stage` use the AWS account that CDK deploys to:
+
+- As in CDK, environment access keys are used before `AWS_PROFILE` unless `cdk.json` sets a profile.
+- They do not read `.env.production` or `.env.local`: export AWS settings that are only in those files first.
+- `@aws-cdk-blocks/bb-database` 1.0.0 and earlier used `AWS_PROFILE` when both were set. If the two name different accounts, run `connect --stage <stage>` again, and delete the parameter it stored in the account of the profile.
+
 ## Transactions
 
 DSQL uses [optimistic concurrency](https://docs.aws.amazon.com/aurora-dsql/latest/userguide/working-with-concurrency-control.html): a transaction never waits on a lock. Two transactions that change the same row both run to the end. Then one commit fails with `SerializationFailure` (SQLSTATE `40001`, HTTP 409, flagged retriable). `SELECT … FOR UPDATE` is supported and makes a read conflict with concurrent writes, which is how a read-modify-write stays correct.

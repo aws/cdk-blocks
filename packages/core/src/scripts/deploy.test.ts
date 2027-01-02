@@ -254,6 +254,8 @@ const manifest = {
   },
 };
 const events = [];
+// What the invalidation probe answered; only an app with an invalidation output has a probe.
+let invalidation;
 // The cdk commands deploy() ran, the directories it synthesized into, and the Regions whose bootstrap version it read.
 const cdkSteps = [];
 const assemblies = [];
@@ -359,8 +361,9 @@ await replace(moduleUrl('deploy-stream'), {
   },
 });
 await replace(moduleUrl('wait-live'), {
-  waitForLiveBuild: async () => {
+  waitForLiveBuild: async ({ invalidationComplete }) => {
     events.push('wait');
+    invalidation = await invalidationComplete?.(5000);
     // By now this deploy has replaced the shared document with its own outputs.
     assert.deepEqual(sharedOutputs(), ours);
     // A second production deploy rewrites the file with only its own stack.
@@ -583,6 +586,37 @@ assert.deepEqual(printed.filter((text) => text.includes('AWS denied')), process.
         'my-app-prod |  0/72 | 7:46:36 PM | CREATE_FAILED           | AWS::S3::Bucket                      | Assets (Assets1A2B3C4D) Resource handler returned message: "my-app-assets already exists (Service: S3, Status Code: 409)"\n' +
         '   re-run `cdk diagnose` in a few minutes to check for additional control-plane errors (e.g. AccessDenied).\n',
     });
+  });
+
+  it('reads the CloudFront invalidation with environment access keys before AWS_PROFILE, as the CDK deploy does', () => {
+    run(
+      `${prelude}
+const { createServer } = await import('node:http');
+prod.HostingHostingInvalidationIdF60AF4B3 = 'DIST123/INV456';
+writeFileSync('credentials', '[other-account]\\naws_access_key_id = AKIAPROFILE\\naws_secret_access_key = profile-secret\\n');
+const signedBy = [];
+const cloudfront = createServer((req, res) => {
+  signedBy.push((req.headers.authorization ?? '').split('Credential=')[1]?.split('/')[0] ?? 'unsigned');
+  res.writeHead(200, { 'content-type': 'text/xml' });
+  res.end('<Invalidation><Id>INV456</Id><Status>Completed</Status></Invalidation>');
+});
+await new Promise((resolve) => cloudfront.listen(0, '127.0.0.1', resolve));
+process.env.AWS_ENDPOINT_URL_CLOUDFRONT = 'http://127.0.0.1:' + cloudfront.address().port;
+await deploy({ cdkAppPath: 'unused', projectRoot: process.cwd(), waitLive: true, waitLiveTimeoutSec: 5 });
+assert.deepEqual(signedBy, ['AKIAENVIRONMENT']);
+assert.equal(invalidation, 'completed');
+cloudfront.closeAllConnections();
+cloudfront.close();
+`,
+      {
+        AWS_REGION: 'eu-west-1',
+        AWS_ACCESS_KEY_ID: 'AKIAENVIRONMENT',
+        AWS_SECRET_ACCESS_KEY: 'environment-secret',
+        AWS_PROFILE: 'other-account',
+        AWS_SHARED_CREDENTIALS_FILE: 'credentials',
+        AWS_CONFIG_FILE: 'no-config',
+      },
+    );
   });
 
   it('stops before it generates or builds anything while another command of the checkout synthesizes', () => {

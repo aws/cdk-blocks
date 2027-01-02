@@ -1411,14 +1411,16 @@ describe('CloudFormation handles the Lambda permissions of one function one at a
 		const expected = Template.fromStack(current).findResources('AWS::Lambda::Permission');
 		const prototype: Partial<cdk.CfnResource> = cdk.CfnResource.prototype;
 		const { addDependency, addResourceDependency } = prototype;
-		// Before 2.262.0 this method was called `addDependency`. Only synthesis runs
-		// without it: CDK's own constructs call it while they are created.
-		prototype.addDependency = addResourceDependency;
-		delete prototype.addResourceDependency;
+		// Before 2.262.0 this method was called `addDependency`, and there is nothing to swap.
+		// Only synthesis runs without it: CDK's own constructs call it while they are created.
+		if (addResourceDependency) {
+			prototype.addDependency = addResourceDependency;
+			delete prototype.addResourceDependency;
+		}
 		try {
 			assert.deepStrictEqual(Template.fromStack(old).findResources('AWS::Lambda::Permission'), expected);
 		} finally {
-			Object.assign(prototype, { addDependency, addResourceDependency });
+			if (addResourceDependency) Object.assign(prototype, { addDependency, addResourceDependency });
 		}
 	});
 
