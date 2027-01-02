@@ -927,20 +927,41 @@ The Next.js adapter builds with [OpenNext](https://opennext.js.org/aws)
 build doesn't download it:
 
 ```bash
-npm install --save-dev @opennextjs/aws@~4.1.14
+npm install --save-dev @opennextjs/aws@~4.3.1
 ```
 
-- The adapter is verified against `@opennextjs/aws` `>=3.10.0 <3.11.0 || >=4.0.0 <4.2.0`.
+- The adapter is verified against `@opennextjs/aws` `>=3.10.0 <3.11.0 || >=4.0.0 <4.4.0`.
   Outside that range the build warns and continues.
-- If the app doesn't declare OpenNext, the adapter builds with
-  `@opennextjs/aws@4.1.14` and prints a warning.
+- If the app doesn't declare OpenNext, the adapter prints a warning and builds
+  with `@opennextjs/aws@4.3.1` on Next.js 16.5.2 or later and 15.5.31 or later,
+  and with `4.3.0` on older versions.
 - OpenNext declares the Next.js versions it supports as a `next` peer range
-  (4.1.14: `>=15.5.28 <16 || >=16.4.1`). When your `next` version is outside
+  (4.3.1: `>=15.5.31 <16 || >=16.5.2`). When your `next` version is outside
   it, synth prints the warning `@aws-cdk-blocks/hosting:NextVersionUnsupported`.
-  Upgrade `next` within its major version to one that range accepts.
-- Next.js 16.5 is inside that range but doesn't build before OpenNext 4.2.2,
-  which the adapter isn't verified against yet. Stay on Next.js 16.4
-  (`npm install next@~16.4.3`).
+- Next.js 16.5 doesn't build with OpenNext before 4.2.2. Use Next.js 16.5.2 or
+  later with OpenNext 4.3.1.
+- OpenNext has published
+  [security advisories](https://github.com/opennextjs/opennextjs-aws/security/advisories)
+  that cover the releases before 4.3.1. When your app builds with one of them,
+  synth prints the warning `@aws-cdk-blocks/hosting:OpenNextSecurityAdvisory`.
+  Move Next.js and OpenNext together:
+
+  ```bash
+  npm install next@^16.5.2 # or next@~15.5.31 to stay on Next.js 15
+  npm install --save-dev @opennextjs/aws@~4.3.1
+  ```
+
+  `cdk synth --strict` fails on the warning until you move or acknowledge it.
+  If you can't move yet, review the advisories and acknowledge it on the stack:
+
+  ```ts
+  import { Annotations } from 'aws-cdk-lib';
+
+  Annotations.of(stack).acknowledgeWarning(
+  	'@aws-cdk-blocks/hosting:OpenNextSecurityAdvisory',
+  	'Reviewed on 2027-01-04; moving to Next.js 16.5 this month',
+  );
+  ```
 - If the OpenNext build fails with an unsupported `next` version, the error
   names it as the likely cause.
 
@@ -1046,6 +1067,11 @@ const blocksStack = await BlocksStack.create(app, stackName, {
   until then Lambda rejects the delete, so wait a few hours after the deploy
   that replaced it and try again. That rejection also protects a version that
   another distribution still uses.
+
+Lambda@Edge sends the response when the function ends, so an `after()` callback in
+an edge route delays the response until it finishes. The function stops after
+5 seconds, and the visitor then gets a 503, so put longer background work in a
+Node.js route.
 
 ## Astro: the server adapter
 
@@ -1912,7 +1938,7 @@ error is logged in the server function's log group, and the edge keeps the old
 page until its `s-maxage` runs out.
 
 This is set up when the adapter generates `open-next.config.ts` (the default)
-and the build uses `@opennextjs/aws` 4.1.14 or later (the adapter's default;
+and the build uses `@opennextjs/aws` 4.1.14 or later (as the adapter's defaults are;
 earlier releases don't pass `revalidateTag` to the handler). It is not set up
 for an older `@opennextjs/aws`, a project with its own `open-next.config.ts`, a
 build with `runtime: 'edge'` routes (OpenNext also compiles the config for the edge

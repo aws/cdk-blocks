@@ -33,8 +33,7 @@ import {
   nextStaticImmutablePaths,
   pinNextBuildId,
   restorePinnedNextConfig,
-  OPENNEXT_FALLBACK_NEXT_PEER_RANGE,
-  OPENNEXT_FALLBACK_VERSION,
+  OPENNEXT_FALLBACKS,
   VERIFIED_OPENNEXT_RANGE,
 } from './nextjs.js';
 import { HostingError } from '../hosting_error.js';
@@ -1657,6 +1656,12 @@ void describe('patchImageOptimizerSvgStatus — disallowed type fails closed (is
     assert.match(out, /t\?\.streamCreator,__blocksStatus/);
   });
 
+  void it('matches minified names that contain `$`', () => {
+    const bundle = writeBundle(CATCH.replaceAll('Pl(', '$l(').replaceAll('VX(', 'V$('));
+    patchImageOptimizerSvgStatus(tmp);
+    assert.match(fs.readFileSync(bundle, 'utf-8'), /return \$l\("Failed to optimize image",s\),V\$\(__blocksNotFound/);
+  });
+
   void it('is idempotent — a second run does not double-patch', () => {
     const bundle = writeBundle(CATCH);
     patchImageOptimizerSvgStatus(tmp);
@@ -1765,8 +1770,8 @@ void describe('patchImageOptimizerMissingSource — a missing source image is a 
     return res;
   };
   const s3Error = (name: string, message: string): Error => Object.assign(new Error(message), { name });
-  const patchAll = (): string => {
-    const bundle = writeBundle(BUNDLE);
+  const patchAll = (source = BUNDLE): string => {
+    const bundle = writeBundle(source);
     // The order the adapter applies them in.
     patchImageOptimizerSvgStatus(tmp);
     patchImageOptimizerMissingSource(tmp);
@@ -1789,6 +1794,13 @@ void describe('patchImageOptimizerMissingSource — a missing source image is a 
     assert.equal(res.statusCode, 500);
     assert.equal(res.body, 'Internal server error');
     assert.equal(res.headers['Cache-Control'], 'no-store');
+  });
+
+  void it('matches minified names that contain `$`', async () => {
+    const renamed = BUNDLE.replaceAll('xl(', '$l(').replaceAll('JK(', 'J$(').replaceAll('cX(', 'c$(');
+    const src = `const $l = xl, c$ = cX; ${patchAll(renamed)}`;
+    assert.equal((await runOne(src, s3Error('NoSuchKey', 'The specified key does not exist.'))).statusCode, 404);
+    assert.equal((await runOne(src, s3Error('AccessDenied', 'Access Denied'))).headers['Cache-Control'], 'no-store');
   });
 
   void it('does not carry a missing image over to the next request', async () => {
@@ -1889,7 +1901,7 @@ void describe('patchEdgeBundlesForLambdaEdge — brittleness gating', () => {
     const bundle = path.join(dir, 'index.mjs');
     fs.writeFileSync(
       bundle,
-      'import * as process from "node:process";\nexport const handler = async () => ({});',
+      'import * as process from "node:process";\nvar w={wrapper:h,name:"aws-lambda-streaming",supportStreaming:!0};',
     );
     assert.doesNotThrow(() => patchEdgeBundlesForLambdaEdge(tmp));
     const patched = fs.readFileSync(bundle, 'utf-8');
@@ -1897,6 +1909,129 @@ void describe('patchEdgeBundlesForLambdaEdge — brittleness gating', () => {
       patched,
       /const process = \(await import\("node:process"\)\)\.default;/,
     );
+  });
+});
+
+void describe('patchEdgeBundlesForLambdaEdge — background work', () => {
+  let tmp: string;
+
+  beforeEach(() => {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'hosting-patch-edge-wait-'));
+  });
+  afterEach(() => {
+    fs.rmSync(tmp, { recursive: true, force: true });
+    delete process.env.HOSTING_LENIENT_PATCHES;
+  });
+
+  // The `aws-lambda` wrapper as @opennextjs/aws 3.10.x to 4.3.x emits it.
+  const MINIFIED =
+    'var js=async(t,d)=>async p=>{if("type"in p)return co(p);let S=await d.convertFrom(p),F=await t(S,{streamCreator:{writeHeaders:()=>new Ul({write:(J,Y,y)=>{y()}})}});return d.convertTo(F,p)},uo={wrapper:js,name:"aws-lambda",supportStreaming:!1};';
+  const PLAIN = `
+var handler = async (handler2, converter) => async (event) => {
+  const internalEvent = await converter.convertFrom(event);
+  const fakeStream = { writeHeaders: () => {} };
+  const response = await handler2(internalEvent, {
+    streamCreator: fakeStream
+  });
+  return converter.convertTo(response, event);
+};
+var uo = { wrapper: handler, name: "aws-lambda", supportStreaming: false };`;
+
+  const patch = (wrapper: string, nextVersion?: string): string => {
+    const dir = path.join(tmp, 'server-functions', 'edge1');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'index.mjs'), `import * as process from "node:process";\n${wrapper}`);
+    patchEdgeBundlesForLambdaEdge(tmp, nextVersion);
+    return fs.readFileSync(path.join(dir, 'index.mjs'), 'utf-8').replace(/^const process = .*$/m, '');
+  };
+
+  type Work = (p: Promise<unknown>) => void;
+  type Wrapper = (
+    handler: (event: unknown, options: { waitUntil: Work }) => Promise<{ read: () => void }>,
+    converter: { convertFrom: (e: unknown) => Promise<unknown>; convertTo: (r: { read: () => void }) => Promise<string> },
+  ) => Promise<(event: unknown) => Promise<string>>;
+
+  for (const [shape, source] of [['minified', MINIFIED], ['not minified', PLAIN]] as const) {
+    void it(`answers when work settles only once the body is read, and waits for work it starts (${shape})`, async () => {
+      const wrapper = new Function(`const Ul = class {}; const co = () => {}; ${patch(source)} return uo.wrapper;`)() as Wrapper;
+      const done: string[] = [];
+      const invoke = await wrapper(
+        async (_event, { waitUntil }) => {
+          let read = () => {};
+          waitUntil(
+            new Promise<void>((resolve) => {
+              read = resolve;
+            }).then(() => {
+              waitUntil(new Promise<void>((resolve) => setTimeout(resolve, 20)).then(() => done.push('after')));
+              waitUntil(Promise.reject(new Error('background failure')));
+            }),
+          );
+          return { read: () => read() };
+        },
+        {
+          convertFrom: async (e) => e,
+          convertTo: async (response) => {
+            response.read();
+            return 'body';
+          },
+        },
+      );
+      const logged = mock.method(console, 'error', () => {});
+      try {
+        assert.strictEqual(await invoke({}), 'body');
+      } finally {
+        logged.mock.restore();
+      }
+      assert.deepStrictEqual(done, ['after']);
+      assert.strictEqual(logged.mock.callCount(), 1);
+    });
+  }
+
+  void it('fails the build on Next.js 16.5 when the aws-lambda wrapper has another shape, and warns before 16.5', () => {
+    const changed = 'var uo={wrapper:js,name:"aws-lambda",supportStreaming:!1};';
+    const hang = /runtime = 'edge'` would never answer/;
+    for (const next of ['16.5.0-canary.2', '16.5.3', undefined]) {
+      assert.throws(
+        () => patch(changed, next),
+        (error: Error) => error.name === 'UpstreamPatchPatternChangedError' && hang.test(error.message),
+      );
+    }
+    const write = mock.method(process.stderr, 'write', () => true);
+    try {
+      for (const next of ['16.4.6', '15.5.31']) assert.strictEqual(patch(changed, next).trim(), changed);
+      assert.strictEqual(
+        write.mock.calls.filter((c) => /uses `after\(\)` may never answer/.test(String(c.arguments[0]))).length,
+        2,
+      );
+      process.env.HOSTING_LENIENT_PATCHES = '1';
+      assert.strictEqual(patch(changed, '16.5.3').trim(), changed);
+    } finally {
+      write.mock.restore();
+    }
+  });
+
+  // An app can list wrapper names itself, e.g. an edge route that describes deploy targets.
+  const APP_MINIFIED = 'var targets=[{name:"aws-lambda",label:"Lambda"},{name:"aws-lambda-streaming",label:"Streaming"}];';
+  const APP_PLAIN = 'var targets = [\n  { name: "aws-lambda", label: "Lambda" },\n  { name: "aws-lambda-streaming", label: "Streaming" }\n];\n';
+  const STREAMING_MINIFIED = 'var uo={wrapper:js,name:"aws-lambda-streaming",supportStreaming:!0};';
+  const STREAMING_PLAIN = 'var uo = {\n  wrapper: handler,\n  name: "aws-lambda-streaming",\n  supportStreaming: true\n};';
+  for (const [shape, app, streaming, buffered] of [
+    ['minified', APP_MINIFIED, STREAMING_MINIFIED, MINIFIED],
+    ['not minified', APP_PLAIN, STREAMING_PLAIN, PLAIN],
+  ] as const) {
+    void it(`is not misled by wrapper names in the app's own code (${shape})`, () => {
+      assert.strictEqual(patch(app + streaming, '16.5.3').trim(), app + streaming);
+      assert.match(patch(app + buffered, '16.5.3'), /__hostingBackground/);
+    });
+  }
+
+  void it('patches a bundle with a long inlined string in linear time', { timeout: 10_000 }, () => {
+    assert.match(patch(`const wasm="${'A'.repeat(2_000_000)}";${MINIFIED}`), /__hostingBackground/);
+  });
+
+  void it('leaves a bundle with the streaming wrapper alone', () => {
+    const streaming = 'var uo={wrapper:js,name:"aws-lambda-streaming",supportStreaming:!0};';
+    assert.strictEqual(patch(streaming).trim(), streaming);
   });
 });
 
@@ -2576,36 +2711,82 @@ void describe('nextjsAdapter — OpenNext version-drift warning', () => {
           a.some((t) => typeof t === 'string' && t.startsWith('@opennextjs/aws')),
       );
 
-  void it('builds with the verified fallback version when @opennextjs/aws is not installed', () => {
+  void it('without a declared @opennextjs/aws, builds with the newest verified version that accepts the installed Next.js', () => {
     // Without a local install, a bare `npx @opennextjs/aws` fetches the newest
     // release, which is usually outside VERIFIED_OPENNEXT_RANGE.
-    const syncMock = mock.method(spawn, 'sync', () => {
-      buildOutputCreator?.();
-    });
+    for (const [next, version, supported] of [
+      ['14.2.35', '4.3.0', false],
+      ['15.5.28', '4.3.0', false],
+      ['15.5.29', '4.3.0', true],
+      ['15.5.31', '4.3.1', true],
+      ['16.4.1', '4.3.0', false],
+      ['16.4.4', '4.3.0', false],
+      ['16.4.5', '4.3.0', true],
+      ['16.5.0', '4.3.0', true],
+      ['16.5.2', '4.3.1', true],
+      ['16.6.0-canary.4', '4.3.1', true],
+    ] as const) {
+      const syncMock = mock.method(spawn, 'sync', () => {
+        buildOutputCreator?.();
+      });
+      stderrChunks.length = 0;
+      writeFixtureWithOpenNextVersion('3.10.0');
+      fs.rmSync(path.join(tmpDir, 'node_modules', '@opennextjs'), {
+        recursive: true,
+        force: true,
+      });
+      writeNextVersion(next);
+      const { warnings } = nextjsAdapter({ projectDir: tmpDir });
+      const unsupported = warnings?.find((w) => w.id === '@aws-cdk-blocks/hosting:NextVersionUnsupported');
+      assert.strictEqual(unsupported === undefined, supported, `next@${next}: ${JSON.stringify(warnings)}`);
+      if (unsupported) assert.match(unsupported.message, /next@\^16\.5\.2 && .*@opennextjs\/aws@~4\.3\.1 .*next@~15\.5\.31/);
+      const buildArgs = openNextBuildArgs(syncMock);
+      assert.ok(
+        buildArgs?.includes(`@opennextjs/aws@${version}`),
+        `next@${next}: expected ${version}; got: ${JSON.stringify(buildArgs)}`,
+      );
+      assert.ok(
+        stderrChunks.some(
+          (c) =>
+            c.includes('@opennextjs/aws is not installed') &&
+            c.includes(`npm install --save-dev @opennextjs/aws@~${version}`),
+        ),
+        `expected a not-installed warning naming the pin; stderr was: ${stderrChunks.join('')}`,
+      );
+      syncMock.mock.restore();
+    }
+  });
+
+  void it('warns when the @opennextjs/aws that builds the app is in the range of a published advisory', () => {
+    const advisories = (version: string) => {
+      writeFixtureWithOpenNextVersion(version);
+      return nextjsAdapter({ projectDir: tmpDir }).warnings?.filter(
+        (w) => w.id === '@aws-cdk-blocks/hosting:OpenNextSecurityAdvisory',
+      );
+    };
+    assert.match(advisories('4.1.14')?.[0].message ?? '', /^@opennextjs\/aws@4\.1\.14 .*4\.3\.1.*16\.5\.2.*15\.5\.31/);
+    assert.strictEqual(advisories('4.3.0')?.length, 1);
+    assert.strictEqual(advisories('4.3.1'), undefined);
+    // The fallback for an older Next.js is in the range too.
+    fs.rmSync(path.join(tmpDir, 'node_modules', '@opennextjs'), { recursive: true, force: true });
+    writeNextVersion('16.4.6');
+    assert.deepStrictEqual(
+      nextjsAdapter({ projectDir: tmpDir }).warnings?.map((w) => w.id),
+      ['@aws-cdk-blocks/hosting:OpenNextSecurityAdvisory'],
+    );
+  });
+
+  void it('gives one advice when it builds with an older fallback: move Next.js and OpenNext together, pin only to stay', () => {
     writeFixtureWithOpenNextVersion('3.10.0');
-    fs.rmSync(path.join(tmpDir, 'node_modules', '@opennextjs'), {
-      recursive: true,
-      force: true,
-    });
-    nextjsAdapter({ projectDir: tmpDir });
-    const buildArgs = openNextBuildArgs(syncMock);
-    assert.ok(buildArgs, 'expected an OpenNext build spawn');
-    assert.ok(
-      buildArgs.includes(`@opennextjs/aws@${OPENNEXT_FALLBACK_VERSION}`),
-      `expected the pinned fallback package; got: ${JSON.stringify(buildArgs)}`,
-    );
-    assert.ok(
-      semver.satisfies(OPENNEXT_FALLBACK_VERSION, VERIFIED_OPENNEXT_RANGE),
-      'the fallback version must be inside the verified range',
-    );
-    assert.ok(
-      stderrChunks.some(
-        (c) =>
-          c.includes('@opennextjs/aws is not installed') &&
-          c.includes(`npm install --save-dev @opennextjs/aws@~${OPENNEXT_FALLBACK_VERSION}`),
-      ),
-      `expected a not-installed warning naming the pin; stderr was: ${stderrChunks.join('')}`,
-    );
+    fs.rmSync(path.join(tmpDir, 'node_modules', '@opennextjs'), { recursive: true, force: true });
+    writeNextVersion('16.4.6');
+    const { warnings } = nextjsAdapter({ projectDir: tmpDir });
+    const move = 'Move Next.js and OpenNext together: npm install next@^16.5.2 && npm install --save-dev @opennextjs/aws@~4.3.1';
+    const notInstalled = stderrChunks.find((c) => c.includes('is not installed')) ?? '';
+    assert.ok(notInstalled.includes(move), notInstalled);
+    assert.match(notInstalled, /Only if you stay on your Next\.js version, declare the version used now: npm install --save-dev @opennextjs\/aws@~4\.3\.0/);
+    assert.ok(warnings?.[0].message.includes(move), JSON.stringify(warnings));
+    assert.ok(!warnings?.[0].message.includes('~4.3.0'));
   });
 
   void it('runs the installed @opennextjs/aws unpinned when the project declares it', () => {
@@ -2630,7 +2811,7 @@ void describe('nextjsAdapter — OpenNext version-drift warning', () => {
       assert.ok(err instanceof HostingError);
       assert.strictEqual(err.name, 'OpenNextNotFoundError');
       assert.ok(
-        err.resolution.includes(`@opennextjs/aws@~${OPENNEXT_FALLBACK_VERSION}`),
+        err.resolution.includes(`@opennextjs/aws@~${OPENNEXT_FALLBACKS[0].version}`),
         `resolution should name the pin; got: ${err.resolution}`,
       );
       assert.ok(
@@ -2670,8 +2851,8 @@ void describe('nextjsAdapter — OpenNext version-drift warning', () => {
     writeNextVersion('16.4.3');
     assert.doesNotMatch(resolution(), /Likely cause/);
     fs.rmSync(path.join(tmpDir, 'node_modules', '@opennextjs'), { recursive: true, force: true });
-    writeNextVersion('16.5.3');
-    assert.match(resolution(), /^Likely cause: next@16\.5\.3/);
+    writeNextVersion('15.5.7');
+    assert.match(resolution(), /^Likely cause: next@15\.5\.7/);
   });
 
   void it('warns that Next.js 16.5 needs OpenNext 4.2.2, although the peer range of an earlier one accepts it', () => {
@@ -2685,7 +2866,7 @@ void describe('nextjsAdapter — OpenNext version-drift warning', () => {
       writeNextVersion(next);
       const { warnings } = nextjsAdapter({ projectDir: tmpDir });
       assert.strictEqual(
-        warnings?.some((w) => w.message.includes('npm install next@~16.4.3')) ?? false,
+        warnings?.some((w) => w.message.includes('does not build with')) ?? false,
         warns,
         `next@${next} with @opennextjs/aws@${openNext}: ${JSON.stringify(warnings)}`,
       );
@@ -2698,7 +2879,7 @@ void describe('nextjsAdapter — OpenNext version-drift warning', () => {
     const { warnings } = nextjsAdapter({ projectDir: tmpDir });
     assert.deepStrictEqual(
       warnings?.map((w) => w.id),
-      ['@aws-cdk-blocks/hosting:NextVersionUnsupported'],
+      ['@aws-cdk-blocks/hosting:NextVersionUnsupported', '@aws-cdk-blocks/hosting:OpenNextSecurityAdvisory'],
     );
     assert.match(warnings[0].message, /^next@15\.5\.7 is outside the Next\.js range @opennextjs\/aws@4\.0\.3 supports/);
     assert.ok(
@@ -2709,25 +2890,6 @@ void describe('nextjsAdapter — OpenNext version-drift warning', () => {
           c.includes('>=15.5.18 <16 || >=16.2.6'),
       ),
       `expected a peer-range warning; stderr was: ${stderrChunks.join('')}`,
-    );
-  });
-
-  void it('checks next against the fallback peer range when @opennextjs/aws is not installed', () => {
-    writeFixtureWithOpenNextVersion('3.10.0');
-    fs.rmSync(path.join(tmpDir, 'node_modules', '@opennextjs'), {
-      recursive: true,
-      force: true,
-    });
-    writeNextVersion('15.5.7');
-    nextjsAdapter({ projectDir: tmpDir });
-    assert.ok(
-      stderrChunks.some(
-        (c) =>
-          c.includes('next@15.5.7') &&
-          c.includes(`@opennextjs/aws@${OPENNEXT_FALLBACK_VERSION}`) &&
-          c.includes(OPENNEXT_FALLBACK_NEXT_PEER_RANGE),
-      ),
-      `expected a peer-range warning naming the fallback range; stderr was: ${stderrChunks.join('')}`,
     );
   });
 
@@ -2742,13 +2904,68 @@ void describe('nextjsAdapter — OpenNext version-drift warning', () => {
   });
 
   void it("does NOT warn when next is inside OpenNext's next peer range", () => {
-    writeFixtureWithOpenNextVersion('4.0.3', '>=15.5.18 <16 || >=16.2.6');
-    writeNextVersion('16.2.6');
+    writeFixtureWithOpenNextVersion('4.3.1', '>=15.5.31 <16 || >=16.5.2');
+    writeNextVersion('16.5.3');
     assert.strictEqual(nextjsAdapter({ projectDir: tmpDir }).warnings, undefined);
     assert.ok(
       !stderrChunks.some((c) => c.includes('outside the Next.js range')),
       `unexpected peer-range warning; stderr was: ${stderrChunks.join('')}`,
     );
+  });
+
+  void it('patches the fetchInternalImage call only for OpenNext before 4', () => {
+    const bundle = path.join(tmpDir, '.open-next', 'image-optimization-function', 'index.mjs');
+    const call = 'var x=await(0,Pc.fetchInternalImage)(n,{headers:e},{},i);';
+    for (const [openNext, expected] of [
+      ['3.10.4', call.replace('{},i', '{},void 0,i')],
+      ['4.0.0', call],
+    ] as const) {
+      writeFixtureWithOpenNextVersion(openNext);
+      writeNextVersion('16.4.6');
+      fs.rmSync(path.join(tmpDir, '.open-next'), { recursive: true, force: true });
+      const writeServerOutput = buildOutputCreator;
+      buildOutputCreator = () => {
+        // The `sharp` install runs through the same mock, after the patches.
+        if (fs.existsSync(bundle)) return;
+        writeServerOutput?.();
+        fs.mkdirSync(path.dirname(bundle), { recursive: true });
+        fs.writeFileSync(bundle, call);
+      };
+      nextjsAdapter({ projectDir: tmpDir });
+      assert.strictEqual(fs.readFileSync(bundle, 'utf-8'), expected, `@opennextjs/aws@${openNext}`);
+    }
+  });
+
+  void it('gives no advisory for a reused build when OpenNext is not installed', () => {
+    writeFixtureWithOpenNextVersion('4.3.0');
+    writeNextVersion('16.4.6');
+    buildOutputCreator?.();
+    const warningIds = () => nextjsAdapter({ projectDir: tmpDir, skipBuild: true }).warnings?.map((w) => w.id);
+    assert.deepStrictEqual(warningIds(), ['@aws-cdk-blocks/hosting:OpenNextSecurityAdvisory']);
+    fs.rmSync(path.join(tmpDir, 'node_modules', '@opennextjs'), { recursive: true, force: true });
+    assert.strictEqual(warningIds(), undefined);
+  });
+
+  void it('only warns about an unknown edge wrapper when the installed Next.js is below 16.5', () => {
+    delete process.env.HOSTING_LENIENT_PATCHES;
+    writeFixtureWithOpenNextVersion('4.3.0');
+    const writeServerOutput = buildOutputCreator;
+    buildOutputCreator = () => {
+      writeServerOutput?.();
+      const dir = path.join(tmpDir, '.open-next', 'server-functions', 'edge1');
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(
+        path.join(dir, 'index.mjs'),
+        'import * as process from "node:process";\nvar uo={wrapper:js,name:"custom",supportStreaming:!1};',
+      );
+    };
+    // Behind an HTTP API there is no streaming wrapper to patch.
+    const build = () => withBuildProfile({ serverInvoke: 'http-api' }, () => nextjsAdapter({ projectDir: tmpDir }));
+    writeNextVersion('16.4.6');
+    assert.doesNotThrow(build);
+    assert.ok(stderrChunks.some((c) => c.includes('Edge-bundle waitUntil patch found nothing to change')));
+    writeNextVersion('16.5.3');
+    assert.throws(build, { name: 'UpstreamPatchPatternChangedError' });
   });
 });
 
