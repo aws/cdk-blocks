@@ -528,7 +528,7 @@ await agent.resume(channelId, [{ interruptId: interrupt.id, approved: true }], {
 | `interruptId` | `string` | The `id` of the interrupt to answer. |
 | `approved` | `boolean` | `true` runs the tool. `false` or omitted denies it. |
 | `trust` | `boolean` | With `approved: true`: also trusts the tool for the rest of the conversation ("Trust" on a `trustable` tool). |
-| `response` | `JSONValue` | Answer to a [custom interrupt](#custom-interrupts). When set, it replaces `approved` and `trust`, and is passed on as a string (`String(response)`). |
+| `response` | `JSONValue` | Answer to a [custom interrupt](#custom-interrupts). When set, it replaces `approved` and `trust`, and the tool's `interrupt()` returns it as given: a string stays a string, and an object, array, number or boolean arrives as the same JSON value. While a deploy rolls out, an AgentCore Runtime of an earlier version still receives `String(response)`. |
 | `toolName`, `input` | `string`, `any` | Saved to the conversation history for audit. No effect on the turn. |
 
 **Interrupt chunk format:** `name` is `approve:${toolName}:${toolUseId}` and `reason` contains `{ tool: string, input: any, trustable: boolean }`. Use `reason.tool` for display and `reason.trustable` to decide whether to show a Trust button.
@@ -550,6 +550,24 @@ tools: (tool) => ({
     handler: async ({ input }) => ({ status: 'completed', amount: input.amount }),
   }),
 })
+```
+
+`interrupt()` returns the `response` passed to `resume()`, so a handler can ask for structured input, for example a command the reviewer may edit before it runs:
+
+```typescript
+tools: (tool) => ({
+  runCommand: tool({
+    description: 'Run a shell command',
+    parameters: z.object({ command: z.string() }),
+    handler: async ({ input, interrupt }) => {
+      const answer = interrupt<{ approved: boolean; command: string }>({ name: 'confirm-command', reason: { command: input.command } });
+      return answer.approved ? shell.run(answer.command) : { skipped: true };
+    },
+  }),
+})
+
+// Later, with the interrupt from the `interrupt` chunk:
+await agent.resume(channelId, [{ interruptId: interrupt.id, response: { approved: true, command: 'ls -la' } }], { conversationId, userId });
 ```
 
 ## Headless Usage (No UI)

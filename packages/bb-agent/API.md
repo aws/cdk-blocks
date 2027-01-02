@@ -159,6 +159,7 @@ export interface AgentTurnPayload<TContext = DefaultToolContext> {
     interruptResponses?: Array<{
         interruptId: string;
         response: string;
+        responseJson?: string;
     }>;
     message: string;
     userId: string;
