@@ -79,7 +79,7 @@ const channel = await agent.getChannel(conversationId, { userId }); // too late!
 | `inferenceOnly` | `boolean` | `false` | Keep no conversation history: the conversation and message tables are not created. See [Inference-Only](#inference-only-no-conversation-history). |
 | `sessionScope` | `'shared' \| 'user'` | `'user'` | How an `inferenceOnly` agent keys the session a `conversationId` selects: by the `userId` plus the id, with user-scoped channels (`'user'`), or by the id alone (`'shared'`, only safe when callers can't choose the `conversationId` or `channelId`; `resume()` is refused). Ignored with persistence. See [Authorization](#authorization). |
 | `conversation` | `ConversationManagerConfig` | sliding window | How the agent trims message history. See [Conversation Management](#conversation-management). |
-| `streamingMode` | `'token' \| 'block'` | `'block'` | How text is published to the client. `'block'` buffers text and publishes when a full content block completes. `'token'` publishes every text delta as it arrives; use it for typewriter-style UIs. |
+| `streamingMode` | `'token' \| 'block'` | `'block'` | How text is published to the client. `'block'` buffers text and publishes when a full content block completes. `'token'` publishes text as the model produces it; use it for typewriter-style UIs. A delta goes out at once, and the deltas that arrive while a publish is still under way go out together in the next `text-delta` chunk. |
 | `maxLlmCalls` | `number \| false` | `20` | Max model invocations per turn before the turn is stopped; `false` disables. See [Limiting runaway cost](#limiting-runaway-cost). |
 | `maxToolIterations` | `number \| false` | `20` | Max tool calls per turn before the turn is stopped; `false` disables. See [Limiting runaway cost](#limiting-runaway-cost). |
 | `removalPolicy` | `'destroy' \| 'retain'` | stack `defaults` | CDK removal behavior of the session bucket. `'destroy'` also enables `autoDeleteObjects`. |
@@ -100,7 +100,7 @@ Each chunk published to the Realtime channel has a `type` and type-specific fiel
 
 | Type | Fields | Description |
 |------|--------|-------------|
-| `text-delta` | `text: string` | Incremental text token (in `'token'` streaming mode) or full block (in `'block'` mode). |
+| `text-delta` | `text: string` | The next piece of the answer: append it to the text so far. In `'token'` streaming mode it holds one or more of the model's text deltas, in `'block'` mode a full block. |
 | `tool-call` | `toolName: string`, `input: JSONValue` | Agent is calling a tool. Published only for a call that runs: not for a tool the user denied, nor for one stopped by `maxToolIterations`. A tool that needs approval publishes it after the approval, once the turn resumes. |
 | `tool-result` | `toolName: string` | The tool finished. Read its output from `metadata.toolOutput` in the persisted conversation history, not from the chunk. |
 | `done` | `text: string`, `usage: TokenUsage` | Agent finished. `text` contains the full response. `usage` has `{ inputTokens, outputTokens, totalTokens }`. |

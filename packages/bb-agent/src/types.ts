@@ -228,7 +228,7 @@ export interface AgentConfig<TContext = DefaultToolContext> {
 	 */
 	maxToolIterations?: number | false;
 	/** Controls how text chunks are published to the client via Realtime.
-	 * - `'token'`: publish every text delta immediately
+	 * - `'token'`: publish every text delta immediately, or together with the others that arrived while the previous publish was under way
 	 * - `'block'` (default): buffer text and publish when a full content block completes
 	 */
 	// TODO: add 'sentence' mode — regex-based sentence boundary detection ([.!?]\s)
