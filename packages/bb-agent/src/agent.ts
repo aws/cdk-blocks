@@ -484,13 +484,18 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 			const modelAccessMessage = brandedModelUnavailableMessage(err) ?? classifyModelAccessError(err, this.singleModelId());
 			const errorName = modelAccessMessage ? AgentErrors.ModelUnavailable : undefined;
 			if (modelAccessMessage) clientMessage = modelAccessMessage;
+			// Strands throws on maxTokens before yielding an AgentResultEvent. Only expose
+			// the fixed reason, never the SDK's error text or partial message.
+			const strands = await strandsModulePromise;
+			const hitTokenLimit = strands && causeChain.some(cause => cause instanceof strands.MaxTokensError);
+			const failure = { error: clientMessage, ...(errorName && { errorName }), ...(hitTokenLimit && { stopReason: 'maxTokens' }) };
 			// Best-effort: persist error to conversation history (don't let DB failure block error chunk)
 			try {
 				if (payload.conversationId && this.messages) {
 					const { finalRow } = unsavedUsage;
 					// Keep the answer's text, unless it is what made the final row too large to save.
 					const content = finalRow && !isBlocksError(err, KVStoreErrors.ItemTooLarge) ? finalRow.content : '';
-					await this.saveMessage({ conversationId: payload.conversationId, messageId: finalRow?.messageId ?? nextMessageId(), role: 'assistant' as const, content, contentType: 'text' as const, userId, createdAt: finalRow?.createdAt ?? Date.now(), ...tag, metadata: JSON.stringify({ error: clientMessage, ...(errorName && { errorName }), usage: unsavedUsage.read?.(), latencyMs: finalRow?.latencyMs }) });
+					await this.saveMessage({ conversationId: payload.conversationId, messageId: finalRow?.messageId ?? nextMessageId(), role: 'assistant' as const, content, contentType: 'text' as const, userId, createdAt: finalRow?.createdAt ?? Date.now(), ...tag, metadata: JSON.stringify({ ...failure, usage: unsavedUsage.read?.(), latencyMs: finalRow?.latencyMs }) });
 				}
 			} catch (persistErr) {
 				this.log.error('Failed to persist error to history', { error: persistErr });
@@ -501,9 +506,8 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 			// can fail (e.g. a channel path over Realtime's size limit); the turn runs fire-and-forget, so
 			// log it rather than let it become an unhandled rejection.
 			if (channel === undefined) return;
-			const errorChunk: AgentStreamChunk = { type: 'error', error: clientMessage, ...(errorName && { errorName }) };
 			try {
-				await this.publishTerminal(channel, tag, errorChunk);
+				await this.publishTerminal(channel, tag, { type: 'error', ...failure });
 			} catch (publishErr) {
 				this.log.error('Failed to publish error chunk', { error: publishErr instanceof Error ? publishErr.message : String(publishErr) });
 			}
@@ -665,6 +669,7 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 
 		let fullText = '';
 		let usage: TokenUsage | undefined;
+		let stopReason: string | undefined;
 		let blockBuffer = '';
 		let interrupted = false;
 		// toolUseIds of calls a hook cancelled before they ran (see the BeforeToolCallEvent branch).
@@ -719,10 +724,11 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 						await this.saveMessage({ conversationId, messageId: nextMessageId(), role: 'tool-result' as const, content: '', contentType: 'text' as const, userId, createdAt: Date.now(), ...tag, metadata: JSON.stringify({ toolName: event.toolUse.name, toolOutput: event.result?.content }) });
 					}
 				} else if (event instanceof AgentResultEvent) {
+					stopReason = event.result.stopReason;
 					const u = event.result.metrics?.toJSON()?.accumulatedUsage;
 					if (u) usage = { inputTokens: u.inputTokens, outputTokens: u.outputTokens, totalTokens: u.totalTokens };
 					// Check if agent was interrupted
-					if (event.result.stopReason === 'interrupt' && event.result.interrupts?.length) {
+					if (stopReason === 'interrupt' && event.result.interrupts?.length) {
 						interrupted = true;
 						// Flush partial block buffer before publishing interrupt
 						if (blockBuffer) {
@@ -804,7 +810,7 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 		if (interrupted) return;
 
 		if (conversationId && this.messages) {
-			await saveFinalRow(conversationId, { usage, latencyMs });
+			await saveFinalRow(conversationId, { usage, latencyMs, stopReason });
 		}
 
 		// TODO: use partial update when KVStore supports it (DynamoDB UpdateItem)
@@ -815,7 +821,7 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 			}
 		}
 
-		await this.publishTerminal(channelId, tag, { type: 'done', text: fullText, usage });
+		await this.publishTerminal(channelId, tag, { type: 'done', text: fullText, usage, stopReason });
 	}
 
 	/** No configured model can be used. `cause` is the provider error, when the model call reported it. */

@@ -392,7 +392,38 @@ describe('complete() after the turn already ended', () => {
 		const done = await result.complete();
 		assert.strictEqual(done.type, 'done');
 		assert.ok(done.text, 'carries the final text');
+		assert.strictEqual(done.stopReason, 'endTurn');
 	});
+
+	for (const reason of ['endTurn', 'stopSequence', 'guardrailIntervened', 'maxTokens'] as const) {
+		test(`reports ${reason} on the terminal chunk and the saved assistant message`, TIMEOUT, async (t) => {
+			// Change only the model's final signal. Strands handles the turn and any error it raises.
+			const stream = CannedProvider.prototype.stream;
+			t.mock.method(CannedProvider.prototype, 'stream', async function* (this: CannedProvider, ...args: Parameters<CannedProvider['stream']>) {
+				for await (const event of stream.apply(this, args)) {
+					yield event.type === 'modelMessageStopEvent' ? { ...event, stopReason: reason } : event;
+				}
+			});
+			const agent = new FinishBeforeReturnAgent(new Scope(`test-stop-${reason.toLowerCase()}`), 'stop', { systemPrompt: 'test', model: canned });
+			const conversationId = await agent.createConversationId(userId);
+			const ended = turnEnded(await agent.getChannel(conversationId, { userId }));
+			const result = await agent.stream('hello', { conversationId, userId });
+			const chunk = await ended;
+			const [, assistant] = await agent.getConversation(conversationId, { userId });
+			assert.strictEqual(assistant.role, 'assistant');
+			assert.strictEqual(chunk.stopReason, reason);
+			assert.strictEqual(assistant.metadata.stopReason, reason);
+			if (reason === 'maxTokens') {
+				assert.strictEqual(chunk.type, 'error');
+				assert.strictEqual(chunk.error, 'Internal error');
+				assert.strictEqual(assistant.metadata.error, chunk.error);
+				await assert.rejects(result.complete(), (err: unknown) => isBlocksError(err, AgentErrors.StreamFailed));
+			} else {
+				assert.strictEqual(chunk.type, 'done');
+				assert.strictEqual((await result.complete()).stopReason, reason);
+			}
+		});
+	}
 
 	test('resolves when the turn published done before complete() was called (inferenceOnly, no conversation)', TIMEOUT, async () => {
 		const agent = new Agent(new Scope('test-late-complete-io'), 'lcio', { systemPrompt: 'test', inferenceOnly: true, model: canned });
@@ -415,7 +446,12 @@ describe('complete() after the turn already ended', () => {
 			model: canned,
 			tools: (tool) => ({ badTool: tool({ description: 'has both', parameters: z.object({}), needsApproval: true, interrupt: () => {}, handler: async () => ({}) }) }),
 		});
-		const result = await agent.stream('hello', { userId });
+		const conversationId = await agent.createConversationId(userId);
+		const ended = turnEnded(await agent.getChannel(conversationId, { userId }));
+		const result = await agent.stream('hello', { conversationId, userId });
+		assert.strictEqual((await ended).stopReason, undefined);
+		const history = await agent.getConversation(conversationId, { userId });
+		assert.strictEqual(history.at(-1)?.metadata.stopReason, undefined);
 		await assert.rejects(() => result.complete(), (err: unknown) => isBlocksError(err, AgentErrors.StreamFailed) && /badTool/.test((err as Error).message));
 	});
 
@@ -436,6 +472,7 @@ describe('complete() after the turn already ended', () => {
 		await agent.resume(result.channelId, err.interrupts.map(i => ({ interruptId: i.id, approved: true })), { conversationId, userId });
 		const done = await result.complete();
 		assert.strictEqual(done.type, 'done', "complete() after resume() settles on the resumed turn's outcome");
+		assert.strictEqual(done.stopReason, 'endTurn');
 		assert.strictEqual(handlerCalls, 1);
 	});
 

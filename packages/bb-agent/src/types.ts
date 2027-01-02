@@ -562,6 +562,8 @@ export interface AgentStreamChunk {
 	toolName?: string;
 	input?: JSONValue;
 	usage?: TokenUsage;
+	/** Why the final model call stopped. A token limit can end the turn with an `error` chunk. */
+	stopReason?: string;
 	/**
 	 * Set on an `error` chunk. The message of a branded Building Block error, or `'Internal error'`
 	 * for any other failure (raw model/SDK/storage text never reaches the client; it is logged
@@ -600,6 +602,8 @@ export interface MessageMetadata {
 	 */
 	usage?: TokenUsage;
 	latencyMs?: number;
+	/** The final model call's stop reason, when available, on the saved assistant message. */
+	stopReason?: string;
 	/**
 	 * Why a turn ended early: a cap's stop reason, or a failed turn's client-safe message (a branded
 	 * Building Block error's message, or `'Internal error'`).

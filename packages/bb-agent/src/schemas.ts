@@ -23,7 +23,7 @@ export const messageSchema = z.object({
 	createdAt: z.number(),
 	dispatchId: z.string().optional(), // the stream()/resume() dispatch that wrote the row; absent on approval rows and on rows saved before it existed
 	resumedInterruptIds: z.array(z.string()).optional(), // the interrupts that dispatch answers; empty when it is not a resume()
-	metadata: z.string(), // JSON: { toolName?, toolInput?, toolOutput?, usage?, latencyMs?, error?, confirmationStatus? }
+	metadata: z.string(), // JSON: { toolName?, toolInput?, toolOutput?, usage?, latencyMs?, stopReason?, error?, confirmationStatus? }
 });
 
 /** Schema for AgentStreamChunk — used by Realtime namespace validation. */
@@ -37,6 +37,7 @@ export const agentStreamChunkSchema = z.object({
 	interrupts: z.array(z.object({ id: z.string(), name: z.string(), reason: z.any().optional() })).optional(),
 	dispatchId: z.string().optional(),
 	resumedInterruptIds: z.array(z.string()).optional(),
+	stopReason: z.string().optional(),
 	usage: z
 		.object({
 			inputTokens: z.number(),

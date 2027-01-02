@@ -319,6 +319,8 @@ export function agentTests(getApi: () => typeof apiType) {
         assert.ok(roles.includes('tool-result'), 'should have tool-result message');
         assert.ok(roles.includes('assistant'), 'should have assistant message');
 
+        // The final model call ended the turn after the earlier tool request.
+        assert.strictEqual(messages.find(m => m.role === 'assistant')?.metadata.stopReason, 'endTurn');
         const toolResult = messages.find((m: any) => m.role === 'tool-result');
         assert.ok(toolResult, 'should have tool-result message');
         const meta = toolResult!.metadata;
@@ -784,7 +786,7 @@ export function agentTests(getApi: () => typeof apiType) {
 
         await done;
         assert.ok(chunks.some(c => c.type === 'interrupt'), 'should have received interrupt');
-        assert.ok(chunks.some(c => c.type === 'done'), 'should have received done after resume');
+        assert.strictEqual(chunks.find(c => c.type === 'done')?.stopReason, 'endTurn');
       });
 
       test('approval is persisted to conversation history', { timeout: 20_000 }, async () => {
