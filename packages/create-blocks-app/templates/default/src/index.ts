@@ -7,6 +7,7 @@
 import { api, authApi } from 'cdk-blocks';
 import { AccountMenuBar, AuthenticatedContent, injectTheme, StatusMessage } from 'aws-cdk-blocks/ui';
 import { html, render } from 'lit-html';
+import { live } from 'lit-html/directives/live.js';
 
 injectTheme();
 
@@ -49,6 +50,7 @@ document.getElementById('app')!.appendChild(
       }, 'Could not load todos');
     }
 
+    // `live` compares with what the control shows, so redrawing resets a change that was not saved.
     function redraw() {
       render(html`
         <h2>Todos</h2>
@@ -72,9 +74,9 @@ document.getElementById('app')!.appendChild(
         <ul>
           ${todos.map(t => html`
             <li style="margin:10px 0;display:flex;align-items:center;gap:8px;${t.completed ? 'text-decoration:line-through;opacity:0.5' : ''}">
-              <input type="checkbox" .checked=${t.completed} @change=${() => toggle(t.todoId)} />
+              <input type="checkbox" .checked=${live(t.completed)} @change=${() => toggle(t.todoId)} />
               <span style="flex:1">${t.title}</span>
-              <select .value=${String(t.priority)} @change=${(e: Event) => setPriority(t.todoId, parseInt((e.target as HTMLSelectElement).value))}>
+              <select .value=${live(String(t.priority))} @change=${(e: Event) => setPriority(t.todoId, parseInt((e.target as HTMLSelectElement).value))}>
                 <option value="1">🔴 High</option>
                 <option value="2">🟡 Medium</option>
                 <option value="3">🟢 Low</option>
@@ -103,12 +105,13 @@ document.getElementById('app')!.appendChild(
     }
 
     async function toggle(todoId: string) {
-      try { await api.toggleTodo(todoId); } catch { /* conflict — just reload */ }
+      // Not saved (a conflict, or offline): show the saved value now, because the reload can fail too.
+      try { await api.toggleTodo(todoId); } catch { redraw(); }
       await load();
     }
 
     async function setPriority(todoId: string, priority: number) {
-      try { await api.updatePriority(todoId, priority); } catch { /* conflict */ }
+      try { await api.updatePriority(todoId, priority); } catch { redraw(); }
       await load();
     }
 
@@ -117,15 +120,46 @@ document.getElementById('app')!.appendChild(
       await load();
     }
 
-    // Realtime: listen for changes from other tabs/users
-    (async () => {
+    // Realtime: listen for changes from other tabs/users. Access to the channel ends after about
+    // an hour, and a connection can fail. Then ask for the channel again, and wait longer each time
+    // unless the last subscription held for a minute.
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    let retryDelay = 1000;
+
+    function retry() {
+      // A refused subscribe reports its failure twice: through `established` and through `onDisconnect`.
+      if (retryTimer) return;
+      // The random part keeps pages that lost their connection together from coming back together.
+      retryTimer = setTimeout(() => {
+        retryTimer = undefined;
+        if (container.isConnected) listen(true);
+      }, Math.random() * retryDelay);
+      retryDelay = Math.min(retryDelay * 2, 60_000);
+    }
+
+    async function listen(reload = false) {
       try {
         const channel = await api.subscribeTodos();
-        const sub = channel.subscribe(() => load());
+        const startedAt = Date.now();
+        const sub = channel.subscribe({
+          onMessage: load,
+          // Messages sent while the connection is down are lost, so load again once it is back.
+          onReconnect: load,
+          onDisconnect: (reason) => {
+            if (reason !== 'error') return;
+            sub.unsubscribe();
+            if (Date.now() - startedAt > 60_000) retryDelay = 1000;
+            retry();
+          },
+        });
         await sub.established;
-      } catch { /* realtime not available in local dev */ }
-    })();
+        if (reload) await load();
+      } catch {
+        retry();
+      }
+    }
 
+    listen();
     load();
     return container;
   }, signInMessage)

@@ -179,6 +179,37 @@ for (const [label, hydrateFn, resetFn] of [
 	});
 });
 
+for (const [label, hydrateFn, resetFn] of [
+	['AWS middleware', hydrate, __resetConnectionsForTest],
+	['mock middleware', mockHydrate, mockReset],
+] as const) describe(`${label}: subscribing again after onDisconnect("error")`, () => {
+	beforeEach(() => {
+		FakeWebSocket.instances = [];
+		Object.defineProperty(globalThis, 'WebSocket', { value: FakeWebSocket, configurable: true, writable: true });
+	});
+	afterEach(() => { resetFn(); });
+
+	it('opens a new socket when the only subscriber left during the drop', () => {
+		const subscribe = () => {
+			const client = hydrateFn(descriptor('token-1'));
+			assert.ok(isChannelClient(client));
+			const sub = client.subscribe({ onMessage: () => {}, onDisconnect: (reason) => { if (reason === 'error') sub.unsubscribe(); } });
+		};
+		subscribe();
+		const socket = FakeWebSocket.instances[0];
+		socket.emitOpen();
+		socket.emitMessage({ type: 'subscribe_success', channel: CHANNEL });
+		// An abnormal closure: the runtime fires `error`, then `close`.
+		socket.readyState = FakeWebSocket.CLOSED;
+		socket.onerror?.({});
+		socket.onclose?.({ code: 1006 });
+		subscribe();
+		assert.strictEqual(FakeWebSocket.instances.length, 2);
+		FakeWebSocket.instances[1].emitOpen();
+		assert.deepStrictEqual(FakeWebSocket.instances[1].subscribes().map(f => f.channel), [CHANNEL]);
+	});
+});
+
 describe('client pool: one socket per endpoint and principal', () => {
 	/** A connect token whose payload names `sub`, as the server mints it (the signature is irrelevant to pooling). */
 	const connectTokenFor = (sub?: string) =>

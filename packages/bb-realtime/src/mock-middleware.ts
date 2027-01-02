@@ -347,7 +347,13 @@ function scheduleReconnect(wsUrl: string) {
 	// arm a fresh setTimeout — and recreate a pooled entry — that keeps the event
 	// loop alive and hangs `node --test`. Only an UNEXPECTED drop (connection
 	// still present, not torn down, subscriptions still live) reconnects.
-	if (!conn || conn.tornDown || conn.subscriptions.size === 0) return;
+	if (!conn || conn.tornDown) return;
+	if (conn.subscriptions.size === 0) {
+		// Leave the pool, as in aws-middleware: this connection never opens again, so the next subscribe needs a new one.
+		conn.tornDown = true;
+		connections.delete(wsUrl);
+		return;
+	}
 	if (conn.reconnectAttempts >= MAX_RECONNECT) return;
 	const delay = nextReconnectDelay(conn);
 	// Clear any timer still armed from a previous schedule before arming a new one,
