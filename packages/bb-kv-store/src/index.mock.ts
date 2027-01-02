@@ -273,14 +273,7 @@ export class KVStore<
 			if (!absentOk && !valueOk) throw conditionalCheckFailed(condition.retriable);
 		}
 
-		this.data.set(keyStr, item);
-		try {
-			this.flushToDisk();
-		} catch (error) {
-			if (existing === undefined) this.data.delete(keyStr);
-			else this.data.set(keyStr, existing);
-			throw error;
-		}
+		this.saveChanges([{ keyStr, item }]);
 	}
 
 	/**
@@ -317,8 +310,7 @@ export class KVStore<
 		if (condition.check && !valueCheckHolds(condition.check, existing)) {
 			throw conditionalCheckFailed(condition.retriable);
 		}
-		this.data.delete(keyStr);
-		this.flushToDisk();
+		this.saveChanges([{ keyStr }]);
 	}
 
 	/**
@@ -386,8 +378,7 @@ export class KVStore<
 		if (bytes > MAX_ITEM_BYTES) {
 			throw blocksError(KVStoreErrors.ItemTooLarge, KVStoreMessages.itemTooLarge(bytes));
 		}
-		this.data.set(keyStr, item);
-		this.flushToDisk();
+		this.saveChanges([{ keyStr, item }]);
 		return value;
 	}
 
@@ -451,8 +442,7 @@ export class KVStore<
 		if (bytes > MAX_ITEM_BYTES) {
 			throw blocksError(KVStoreErrors.ItemTooLarge, KVStoreMessages.itemTooLarge(bytes));
 		}
-		this.data.set(keyStr, stored);
-		this.flushToDisk();
+		this.saveChanges([{ keyStr, item: stored }]);
 		return structuredClone(stored[plan.field]) as ListItemOf<In, F>[];
 	}
 
@@ -623,8 +613,7 @@ export class KVStore<
 			prepared.map((p) => p.keyAttrs),
 			BATCH_WRITE_MAX_REQUESTS,
 		);
-		for (const { keyStr, item } of prepared) this.data.set(keyStr, item);
-		this.flushToDisk();
+		this.saveChanges(prepared);
 	}
 
 	/**
@@ -647,8 +636,7 @@ export class KVStore<
 		// Check every key first, so that one bad key does not leave the batch half applied.
 		const keyAttrs = keys.map((key) => normalizeKey(this.model, key));
 		assertNoDuplicateKeys(this.model, 'deleteBatch', keyAttrs, BATCH_WRITE_MAX_REQUESTS);
-		for (const attrs of keyAttrs) this.data.delete(serializeKey(this.model, attrs));
-		this.flushToDisk();
+		this.saveChanges(keyAttrs.map((attrs) => ({ keyStr: serializeKey(this.model, attrs) })));
 	}
 
 	/**
@@ -736,6 +724,25 @@ export class KVStore<
 	private inBaseKeyOrder(compare: (a: Item, b: Item) => number): Item[] {
 		if (!this.sorted) this.sorted = [...this.data.values()].sort(compare);
 		return this.sorted;
+	}
+
+	private saveChanges(changes: { keyStr: string; item?: Item }[]): void {
+		const previous = new Map<string, Item | undefined>();
+		for (const { keyStr, item } of changes) {
+			// The same key can appear in separate batches. Keep its value before the first change.
+			if (!previous.has(keyStr)) previous.set(keyStr, this.data.get(keyStr));
+			if (item === undefined) this.data.delete(keyStr);
+			else this.data.set(keyStr, item);
+		}
+		try {
+			this.flushToDisk();
+		} catch (error) {
+			for (const [keyStr, item] of previous) {
+				if (item === undefined) this.data.delete(keyStr);
+				else this.data.set(keyStr, item);
+			}
+			throw error;
+		}
 	}
 
 	private flushToDisk(): void {

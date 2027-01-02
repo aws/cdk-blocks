@@ -98,6 +98,48 @@ for (const key of ['a', 'b', 'lost']) {
 // ── The current format ──────────────────────────────────────────────────────
 
 describe('the current format', () => {
+	type RecordValue = { n: number; items: string[] };
+	const value = (n: number) => ({ n, items: ['start'] });
+	// Keys may repeat across chunks of 25. Only 'a' exists before the batch.
+	const repeatedKeys = ['a', 'b', ...Array.from({ length: 23 }, (_, i) => String(i)), 'a', 'b'];
+	const changes: Record<string, (store: KVStore<RecordValue>) => Promise<unknown>> = {
+		delete: (store) => store.delete('a'),
+		increment: (store) => store.increment('a', 'n'),
+		appendToList: (store) => store.appendToList('a', 'items', ['added']),
+		putBatch: (store) =>
+			store.putBatch([
+				{ key: 'a', value: value(2) },
+				{ key: 'b', value: value(3) },
+			]),
+		deleteBatch: (store) => store.deleteBatch(['a', 'c']),
+		'putBatch with repeated keys': (store) =>
+			store.putBatch(repeatedKeys.map((key, i) => ({ key, value: value(i + 2) }))),
+		'deleteBatch with repeated keys': (store) => store.deleteBatch(repeatedKeys),
+	};
+	for (const [name, change] of Object.entries(changes)) {
+		test(`a failed ${name} is rolled back before the next save`, async () => {
+			const scope = testScope();
+			const store = new KVStore<RecordValue>(scope, 'kv');
+			await store.put('a', value(1));
+			await store.put('c', value(4));
+			const dir = dataDir(scope, 'kv');
+			renameSync(dir, `${dir}.away`);
+			try {
+				await assert.rejects(change(store), { code: 'ENOENT' });
+			} finally {
+				renameSync(`${dir}.away`, dir);
+			}
+			assert.deepEqual(await store.get('a'), value(1));
+			assert.equal(await store.get('b'), null);
+			await store.put('other', value(5));
+			const reopened = new KVStore<RecordValue>(scope, 'kv');
+			assert.deepEqual(await reopened.get('a'), value(1));
+			assert.deepEqual(await reopened.get('c'), value(4));
+			assert.equal(await reopened.get('b'), null);
+			assert.equal(await reopened.get('1'), null);
+		});
+	}
+
 	test('a failed overwrite leaves the previous value readable', async () => {
 		const scope = testScope();
 		const store = new KVStore(scope, 'kv');
