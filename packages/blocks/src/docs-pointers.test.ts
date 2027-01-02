@@ -10,7 +10,9 @@
  * Run: node --test dist/docs-pointers.test.js
  */
 import assert from 'node:assert';
-import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -39,5 +41,37 @@ test('each Package: entry in src/index.ts points at its own bundled docs', async
 			`Full docs: for @aws-cdk-blocks/${name} must name its bundled docs`,
 		);
 		assert.ok(bundled.has(name), `@aws-cdk-blocks/${name} is not bundled by gen-block-docs (see getBlockPackages)`);
+	}
+});
+
+test('generated docs fill missing references without changing source files or package discovery', (t) => {
+	const root = mkdtempSync(join(tmpdir(), 'block-docs-'));
+	t.after(() => rmSync(root, { recursive: true, force: true }));
+	const scripts = join(root, 'scripts');
+	mkdirSync(scripts);
+	for (const script of ['block-packages.mjs', 'gen-block-docs.mjs']) {
+		copyFileSync(join(repoRoot, 'scripts', script), join(scripts, script));
+	}
+	const packages = join(root, 'packages');
+	const block = join(packages, 'bb-example');
+	const docs = join(packages, 'blocks', 'docs');
+	mkdirSync(block, { recursive: true });
+	mkdirSync(join(packages, 'blocks'));
+	mkdirSync(join(packages, 'no-readme'));
+	writeFileSync(join(block, 'README.md'), '# Example');
+	const generate = () => execFileSync(process.execPath, [join(scripts, 'gen-block-docs.mjs')]);
+
+	generate();
+	assert.ok(!existsSync(join(docs, 'no-readme')));
+	const references = ['API.md', 'DESIGN.md', 'CHANGELOG.md'];
+	for (const file of references) {
+		assert.ok(!existsSync(join(block, file)));
+		assert.match(readFileSync(join(docs, 'bb-example', file), 'utf8'), /\[README\.md\]\(\.\/README\.md\)/);
+		writeFileSync(join(block, file), `Original ${file}\n`);
+	}
+
+	generate();
+	for (const file of references) {
+		assert.strictEqual(readFileSync(join(docs, 'bb-example', file), 'utf8'), `Original ${file}\n`);
 	}
 });

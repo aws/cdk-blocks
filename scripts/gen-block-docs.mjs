@@ -63,6 +63,13 @@ function generatePerBlockDocs() {
     mkdirSync(blockOutDir, { recursive: true });
 
     copyMarkdown(pkgDir, blockOutDir);
+    // Only fill gaps in the shipped artifact. New blocks can start with just a README.
+    for (const file of ['API.md', 'DESIGN.md', 'CHANGELOG.md']) {
+      const target = join(blockOutDir, file);
+      if (!existsSync(target)) {
+        writeFileSync(target, `# ${pkg} — ${file}\n\nThis package has no separate ${file}. See its [README.md](./README.md).\n`);
+      }
+    }
 
     const pkgDocsDir = join(pkgDir, 'docs');
     if (existsSync(pkgDocsDir) && statSync(pkgDocsDir).isDirectory()) {
