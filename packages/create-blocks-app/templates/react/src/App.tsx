@@ -47,7 +47,8 @@ function TodoApp() {
     (async () => {
       try {
         const channel = await api.subscribeTodos();
-        const sub = channel.subscribe(() => load());
+        // Messages sent while the connection is down are lost, so load again once it is back.
+        const sub = channel.subscribe({ onMessage: load, onReconnect: load });
         unsubscribe = () => sub.unsubscribe();
         await sub.established;
       } catch { /* realtime not available in local dev */ }
