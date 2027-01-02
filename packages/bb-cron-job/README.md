@@ -159,6 +159,8 @@ new CronJob<{ keys: string[] }>(scope, 'cache-warmer', {
 
 To run one handler on several schedules, create one `CronJob` per schedule and vary `input`.
 
+`input` is JSON-serialized, locally and on AWS: the handler receives `JSON.parse(JSON.stringify(input))`, taken when the `CronJob` is constructed, as a fresh copy on every run. A `Date` arrives as an ISO string, a `Map` or `Set` as `{}`, a class instance as a plain object without its methods, and a key whose value is `undefined` is dropped. Changes to the object after construction, or by a handler during a run, are not seen by later runs.
+
 ## What it provisions (AWS)
 
 - **EventBridge Schedule:** One `AWS::Scheduler::Schedule` per CronJob instance, named after the CronJob's `fullId` (truncated to 64 chars).

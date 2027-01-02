@@ -403,3 +403,74 @@ describe('CronJob mock – daylight saving time', () => {
 		assert.deepStrictEqual(fired, ['2026-11-01T06:15:00Z']);
 	});
 });
+
+describe('CronJob mock – input is JSON-serialized, as on AWS', () => {
+	beforeEach(() => {
+		mock.timers.enable({ apis: ['setTimeout', 'setInterval', 'Date'], now: new Date('2026-03-01T00:00:00Z') });
+		mock.method(console, 'log', () => {});
+	});
+
+	afterEach(() => {
+		mock.timers.reset();
+		mock.restoreAll();
+	});
+
+	test('a Date in input reaches the handler as an ISO string and a Map as {}', () => {
+		const inputs: unknown[] = [];
+		new CronJob<{ at: Date; ids: Map<string, number> }>(fakeScope, 'json-input', {
+			schedule: 'rate(1 minute)',
+			input: { at: new Date('2026-01-02T03:04:05.000Z'), ids: new Map([['a', 1]]) },
+			handler: async (event) => {
+				inputs.push(event.input);
+			},
+		});
+
+		mock.timers.tick(60_000);
+		assert.deepStrictEqual(inputs, [{ at: '2026-01-02T03:04:05.000Z', ids: {} }]);
+	});
+
+	test('a change the caller makes to input after construction is not seen', () => {
+		const marks: string[] = [];
+		const input = { mark: 'at-construction' };
+		new CronJob<{ mark: string }>(fakeScope, 'snapshot-input', {
+			schedule: 'rate(1 minute)',
+			input,
+			handler: async (event) => {
+				marks.push(event.input.mark);
+			},
+		});
+		input.mark = 'changed-after-construction';
+
+		mock.timers.tick(60_000);
+		assert.deepStrictEqual(marks, ['at-construction']);
+	});
+
+	test('a change the handler makes to input does not carry over to the next run', () => {
+		const counts: number[] = [];
+		new CronJob<{ count: number }>(fakeScope, 'fresh-input', {
+			schedule: 'rate(1 minute)',
+			input: { count: 0 },
+			handler: async (event) => {
+				counts.push(event.input.count);
+				event.input.count += 1;
+			},
+		});
+
+		mock.timers.tick(60_000);
+		mock.timers.tick(60_000);
+		assert.deepStrictEqual(counts, [0, 0]);
+	});
+
+	test('no input reaches the handler as undefined', () => {
+		const inputs: unknown[] = [];
+		new CronJob(fakeScope, 'no-input', {
+			schedule: 'rate(1 minute)',
+			handler: async (event) => {
+				inputs.push(event.input);
+			},
+		});
+
+		mock.timers.tick(60_000);
+		assert.deepStrictEqual(inputs, [undefined]);
+	});
+});

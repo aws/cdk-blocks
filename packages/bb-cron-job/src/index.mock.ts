@@ -84,7 +84,6 @@ export class CronJob<T = void> extends Scope {
 		super(id, { parent: scope, bbName: BB_NAME, bbVersion: BB_VERSION });
 		this.log = options?.logger ?? new Logger(this, 'logger', { level: 'error' });
 		this._handler = options.handler;
-		this._input = options.input;
 		this._timezone = options.timezone;
 		this._enabled = options.enabled !== false;
 		registerSdkIdentifiers(this.fullId, { scheduleName: `mock-${this.fullId}` });
@@ -99,6 +98,11 @@ export class CronJob<T = void> extends Scope {
 
 		// Then the mock's own parser, which also flags valid cron it can't simulate.
 		this._schedule = parseScheduleForMock(options.schedule);
+
+		// On AWS the input is written into the schedule as JSON at synth, so the handler gets a
+		// parsed copy. Snapshot it the same way here: a Date becomes a string, a Map `{}`, and
+		// later changes to the caller's object are not seen.
+		this._input = jsonCopy(options.input);
 
 		if (this._enabled) {
 			this._start();
@@ -200,7 +204,8 @@ export class CronJob<T = void> extends Scope {
 		const event: CronJobEvent<T> = {
 			scheduledTime: new Date(slotMs).toISOString().replace(/\.\d{3}Z$/, 'Z'),
 			jobName: this.fullId,
-			input: this._input as T,
+			// A fresh copy per run, so a handler that mutates its input doesn't change the next run's.
+			input: jsonCopy(this._input) as T,
 		};
 		console.log(`[CronJob:${this.id}] triggered at ${event.scheduledTime}`);
 		this._handler(event).catch((err: any) => {
@@ -297,6 +302,13 @@ function getComponents(date: Date, formatter?: Intl.DateTimeFormat): { minute: n
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+/** A JSON round trip of `value`, as the deployed handler receives it; `undefined` stays `undefined`. */
+function jsonCopy<V>(value: V): V | undefined {
+	if (value === undefined) return undefined;
+	const json = JSON.stringify(value);
+	return json === undefined ? undefined : JSON.parse(json);
+}
 
 function formatMs(ms: number): string {
 	if (ms >= 86_400_000) return `${ms / 86_400_000} day(s)`;
