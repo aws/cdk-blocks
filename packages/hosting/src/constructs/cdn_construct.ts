@@ -1201,7 +1201,9 @@ export class CdnConstruct extends Construct {
 
     // ---- Router functions (build-independent; routing data lives in KVS) ----
     const routerRequestFn = new CloudFrontFunction(this, 'KvsRouterRequest', {
-      code: FunctionCode.fromInline(generateKvsRouterRequestCode({ imageAcceptKey: keyImageAccept })),
+      code: FunctionCode.fromInline(
+        generateKvsRouterRequestCode({ imageAcceptKey: keyImageAccept, viewerReferer: ssrRestApi !== undefined }),
+      ),
       runtime: CLOUDFRONT_FUNCTION_RUNTIME,
       keyValueStore: routeStore,
       comment: 'KVS edge router: origin selection + build-id rewrite',

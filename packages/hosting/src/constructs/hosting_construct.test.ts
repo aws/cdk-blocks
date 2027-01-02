@@ -329,6 +329,21 @@ void describe('HostingConstruct — SSR mode', () => {
     });
   });
 
+  void it('warns that a server without the guard gets the origin-verify value as Referer, behind the CloudFront door only', () => {
+    const warningFor = (frontDoor: ConstructorParameters<typeof HostingConstruct>[2]['frontDoor']): string => {
+      const manifest = ssrManifest(createStaticDir(), createBundleDir());
+      manifest.compute.default = { ...manifest.compute.default, handler: 'missing.handler', streaming: false };
+      const stack = createStack();
+      new HostingConstruct(stack, 'Hosting', { manifest, frontDoor, skipRegionValidation: true });
+      const [warning] = Annotations.fromStack(stack).findWarning('*', Match.stringLikeRegexp('SSR cache guard is not installed'));
+      return String(warning?.entry.data);
+    };
+    assert.match(warningFor(undefined), /Its Referer header is CloudFront's origin-verify value/);
+    const alb = warningFor({ kind: 'alb' });
+    assert.match(alb, /forwarded headers are not rewritten/);
+    assert.doesNotMatch(alb, /Referer/);
+  });
+
   void it('derives the SSR cache guard cache key from the door: every cookie behind the CloudFront-over-ALB door', () => {
     const guardFor = (frontDoor: ConstructorParameters<typeof HostingConstruct>[2]['frontDoor']): string => {
       const staticDir = createStaticDir();
@@ -390,21 +405,29 @@ void describe('HostingConstruct — SSR mode', () => {
   });
 
   void it('bakes the forwarded headers each door sets into the server bundle', () => {
-    const forwardedFor = (frontDoor: ConstructorParameters<typeof HostingConstruct>[2]['frontDoor']): unknown => {
+    const forwardedFor = (
+      frontDoor: ConstructorParameters<typeof HostingConstruct>[2]['frontDoor'],
+      compute?: ConstructorParameters<typeof HostingConstruct>[2]['compute'],
+    ): unknown => {
       const staticDir = createStaticDir();
       const bundleDir = createBundleDir();
       const manifest = ssrManifest(staticDir, bundleDir);
-      manifest.compute.default = { ...manifest.compute.default, streaming: false };
-      new HostingConstruct(createStack(), 'Hosting', { manifest, frontDoor, skipRegionValidation: true });
+      manifest.compute.default = compute
+        ? { type: 'http-server', bundle: bundleDir, entrypoint: 'index.mjs', port: 3000, placement: 'regional' }
+        : { ...manifest.compute.default, streaming: false };
+      new HostingConstruct(createStack(), 'Hosting', { manifest, frontDoor, compute, skipRegionValidation: true });
       const guard = fs.readFileSync(path.join(bundleDir, SSR_CACHE_GUARD_FILE), 'utf-8');
       const line = /^const FORWARDED = (.*);$/m.exec(guard);
       assert.ok(line?.[1], 'the guard module carries the forwarded-headers trust');
       return JSON.parse(line[1]);
     };
-    const cloudFront = { clientHeader: 'x-blocks-viewer-ip', hostHeader: 'x-forwarded-host', proto: 'https' };
+    const edge = { clientHeader: 'x-blocks-viewer-ip', hostHeader: 'x-forwarded-host', proto: 'https' };
+    const cloudFront = { ...edge, refererHeader: 'x-blocks-viewer-referer' };
     assert.deepStrictEqual(forwardedFor(undefined), cloudFront);
     assert.deepStrictEqual(forwardedFor('cloudfront'), cloudFront);
-    assert.deepStrictEqual(forwardedFor({ kind: 'stackedRouter' }), cloudFront);
+    // CloudFront sends a Web Function the viewer's own Referer.
+    assert.deepStrictEqual(forwardedFor(undefined, { type: 'web-function' }), edge);
+    assert.deepStrictEqual(forwardedFor({ kind: 'stackedRouter' }), edge);
     assert.deepStrictEqual(forwardedFor({ kind: 'alb' }), { clientHop: 1, hostHeader: 'host' });
     assert.deepStrictEqual(forwardedFor({ kind: 'apiGateway' }), { clientHop: 1, hostHeader: 'host' });
   });

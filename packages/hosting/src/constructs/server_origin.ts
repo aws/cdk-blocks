@@ -19,6 +19,7 @@ import { LogGroup, RetentionDays } from 'aws-cdk-lib/aws-logs';
 import { Secret } from 'aws-cdk-lib/aws-secretsmanager';
 import { CfnLoggingConfiguration, CfnWebACLAssociation } from 'aws-cdk-lib/aws-wafv2';
 import { Construct } from 'constructs';
+import { VIEWER_REFERER_HEADER } from './forwarded_headers.js';
 import { WafConstruct } from './waf_construct.js';
 
 /** Default retention of the server origin's access logs and web ACL logs. */
@@ -148,10 +149,11 @@ export const ensureApiGatewayAccount = (stack: Stack): CfnAccount => {
 
 /**
  * Headers the server-origin web ACL's logs redact: the origin-verify secret
- * (`referer`) and the viewer's credentials (`cookie`, `authorization`), which
- * CloudFront forwards to the server origin.
+ * (`referer`), the viewer's own `Referer` ({@link VIEWER_REFERER_HEADER}) and
+ * the viewer's credentials (`cookie`, `authorization`), which CloudFront
+ * forwards to the server origin.
  */
-export const SERVER_ORIGIN_WAF_REDACTED_HEADERS = ['referer', 'cookie', 'authorization'] as const;
+export const SERVER_ORIGIN_WAF_REDACTED_HEADERS = ['referer', VIEWER_REFERER_HEADER, 'cookie', 'authorization'] as const;
 
 /**
  * The server-origin web ACL's logging filter: keep the requests a rule
@@ -214,7 +216,7 @@ export class ServerOriginWaf extends Construct {
         }),
       ],
       // The origin-verify secret travels in `Referer`, and the server origin
-      // gets the viewer's cookies and `Authorization`; keep them out of the logs.
+      // gets the viewer's own `Referer`, cookies and `Authorization`; keep them out of the logs.
       redactedFields: SERVER_ORIGIN_WAF_REDACTED_HEADERS.map((Name) => ({ singleHeader: { Name } })),
       // Keep only the requests a rule blocked or counted: those are what this
       // ACL's logs are for, and allowed requests (every uncached SSR request)
