@@ -230,8 +230,8 @@ export function isManagedValue(v: unknown): v is ManagedValue {
 // What IS transported is the schema's *operational* consequence — a `json` bit — so
 // a schema-bearing marker round-trips without silently changing runtime behavior:
 // the far side still emits the synth-time JSON-parse flag and parses the stored
-// value. Deep re-validation still needs the schema re-declared on the far side (the
-// runtime getter is parse-only regardless — see `secret-runtime`).
+// value. A revived marker parses but does not validate: validation needs the schema
+// re-declared on the far side, and the marker that declares it passed to the getter.
 
 /** Stable tag identifying the JSON-transport form of a {@link ManagedValue}. Fixed on the wire:
  * renaming it stops an older producer's value reviving at the same {@link MANAGED_VALUE_JSON_VERSION}. */
@@ -346,8 +346,8 @@ export function encodeManagedValue(v: ManagedValue): ManagedValueJSON {
  * on an unsupported version, unknown kind, invalid key, or any other malformed shape.
  * When the wire value's `json` bit is set, the returned marker carries a passthrough
  * schema so the far side re-emits the runtime JSON-parse flag — preserving the
- * origin's runtime behavior (deep re-validation still needs the real schema
- * re-declared; the runtime getter is parse-only either way).
+ * origin's read by key. `getSecret` / `getConfig` parse the value of a revived
+ * marker but do not validate it: that needs a marker with the real schema.
  */
 export function decodeManagedValue(v: unknown): ManagedValue {
 	const result = readWirePayload(v);
@@ -364,8 +364,8 @@ export function decodeManagedValue(v: unknown): ManagedValue {
 /**
  * Sentinel Standard Schema attached to a marker revived from a wire value whose
  * `json` bit was set. The origin's real schema is not serializable and does not
- * cross the boundary, and the runtime getter never deep-validates (it is parse-only
- * — see `secret-runtime`'s `finalizeValue`). This passthrough therefore reproduces
+ * cross the boundary, so a read of the revived marker parses and does not validate,
+ * as a read by key does. This passthrough therefore reproduces
  * exactly the operational effect of "a schema was declared": synth emits the
  * per-key JSON-parse flag, so the stored value is `JSON.parse`d on read as at the
  * origin. It is a valid, callable Standard Schema (returns its input unchanged).
