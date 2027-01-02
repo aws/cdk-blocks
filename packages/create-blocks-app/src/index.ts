@@ -1164,11 +1164,11 @@ async function integrateWithAmplify(targetDir: string, skipConfirm = false, skip
   console.log('\n✓ CDK Blocks integrated with your Amplify Gen 2 app!\n');
   console.log('Next steps:');
   console.log(`  ${runScript(scripts.sandbox)}  # Deploy Amplify + CDK Blocks to sandbox`);
-  console.log(`  ${runScript(scripts['blocks:dev'])}  # Run CDK Blocks local dev server`);
+  console.log(`  ${runScript(scripts['blocks:dev'])}  # Run the CDK Blocks backend locally on :3001 (the Amplify client still calls the sandbox or deployed API)`);
   console.log(`  ${runScript(scripts['generate-client'])}  # Regenerate the Amplify-aware client`);
   console.log(`  ${runScript(scripts.help)}  # List CDK Blocks tasks`);
   printTaskNames(scripts);
-  console.log('Your CDK Blocks API is available at the /api endpoint alongside your Amplify backend.');
+  console.log(`After \`${runScript(scripts.sandbox)}\`, the CDK Blocks API URL is in amplify_outputs.json (custom.blocks_api_url), and cdk-blocks/client.js calls it.`);
   console.log('');
   printTypeScriptSteps(amplifyPkg);
   printMigrationInstructions(scripts.sandbox, standalone.scripts.sandbox);

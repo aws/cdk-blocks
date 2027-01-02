@@ -41,7 +41,7 @@ import outputs from '../amplify_outputs.json';
 
 const BLOCKS_API_URL = outputs.custom?.blocks_api_url;
 if (!BLOCKS_API_URL) {
-  throw new Error('AWS CDK Blocks API URL not found in amplify_outputs.json. Did you deploy the backend?');
+  throw new Error('AWS CDK Blocks API URL (custom.blocks_api_url) not found in amplify_outputs.json. Run the Amplify sandbox or deploy the backend first.');
 }
 
 // Attach Cognito bearer token to every CDK Blocks API call

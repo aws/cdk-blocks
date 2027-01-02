@@ -700,6 +700,10 @@ describe('create-blocks-app auto-detection', () => {
       assert.match(result.stdout, /leave your Next\.js tsconfig\.json as it is/);
       assert.match(result.stdout, /npm run sandbox\b/);
       assert.match(result.stdout, /npm run blocks:dev\b/);
+      // Amplify next steps name amplify_outputs.json as the API location: the browser client reads
+      // custom.blocks_api_url from it, and no `/api` endpoint sits alongside the Amplify backend.
+      assert.doesNotMatch(result.stdout, /available at the \/api endpoint/);
+      assert.match(result.stdout, /amplify_outputs\.json/);
       // The one script value the steps print: what to put in the sandbox script to run it through AWS CDK Blocks.
       const sandboxScript = `script with:\n   ${task('sandbox')}\n   Then use \`npm run sandbox\`.`;
       assert.ok(result.stdout.includes(sandboxScript), result.stdout);
