@@ -940,6 +940,7 @@ void describe('astroAdapter — the @astrojs/node release for an app without an 
     '11.2.3': '^7.5.0',
   };
 
+  let root: string;
   let tmp: string;
   let commands: string[][];
   let stderr: string;
@@ -982,7 +983,9 @@ void describe('astroAdapter — the @astrojs/node release for an app without an 
     ['npm', 'install', '--save', '--no-audit', '--no-fund', '--silent', ...spec];
 
   beforeEach(() => {
-    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'astro-adapter-node-version-'));
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'astro-adapter-node-version-'));
+    tmp = path.join(root, 'apps', 'web');
+    fs.mkdirSync(tmp, { recursive: true });
     fs.writeFileSync(path.join(tmp, 'package.json'), JSON.stringify({ name: 'app', scripts: { build: 'astro build' } }));
     fs.writeFileSync(
       path.join(tmp, 'astro.config.mjs'),
@@ -1020,7 +1023,7 @@ void describe('astroAdapter — the @astrojs/node release for an app without an 
 
   afterEach(() => {
     mock.restoreAll();
-    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true });
   });
 
   for (const [astro, range] of [
@@ -1095,6 +1098,48 @@ void describe('astroAdapter — the @astrojs/node release for an app without an 
       assert.deepStrictEqual(installsFor('7.4.14'), [[...command, ...exact, '@astrojs/node@11.1.15']]);
     });
   }
+
+  const pnpmWorkspace = (): void => {
+    fs.writeFileSync(path.join(root, 'pnpm-workspace.yaml'), 'packages:\n  - apps/*\n');
+    fs.writeFileSync(path.join(root, 'pnpm-lock.yaml'), '');
+  };
+
+  it('installs with pnpm when the app belongs to a workspace with a shared lockfile', () => {
+    pnpmWorkspace();
+    registryAnswer = JSON.stringify([{ path: fs.realpathSync(tmp) }]);
+    assert.deepStrictEqual(installsFor('5.18.2'), [['pnpm', 'add', '--silent', '@astrojs/node@^9']]);
+    assert.deepStrictEqual(lookups[0].command, ['pnpm', '--filter', '.', 'list', '--depth', '-1', '--json']);
+    assert.strictEqual(lookups[0].options.cwd, tmp);
+  });
+
+  it('ignores a parent workspace that does not include the app', () => {
+    pnpmWorkspace();
+    registryAnswer = '[]';
+    assert.deepStrictEqual(installsFor('5.18.2'), [npmInstall('@astrojs/node@^9')]);
+  });
+
+  it('does not use a more distant lockfile past the nearest workspace', () => {
+    pnpmWorkspace();
+    fs.writeFileSync(path.join(root, 'apps', 'pnpm-workspace.yaml'), 'packages: []\n');
+    assert.deepStrictEqual(installsFor('5.18.2'), [npmInstall('@astrojs/node@^9')]);
+    assert.deepStrictEqual(lookups, []);
+  });
+
+  it('stops before installing with npm if pnpm cannot check membership', () => {
+    pnpmWorkspace();
+    registryAnswer = new Error('pnpm unavailable');
+    const error = errorFor('5.18.2');
+    assert.strictEqual(error.code, 'AstroBridgeInstallError');
+    assert.match(error.resolution, /pnpm --filter/);
+    assert.deepStrictEqual(commands, []);
+  });
+
+  it('keeps the app lockfile ahead of a parent workspace', () => {
+    pnpmWorkspace();
+    fs.writeFileSync(path.join(tmp, 'yarn.lock'), '');
+    assert.deepStrictEqual(installsFor('5.18.2'), [['yarn', 'add', '--silent', '@astrojs/node@^9']]);
+    assert.deepStrictEqual(lookups, []);
+  });
 
   it('reads the single object npm prints when one release matches', () => {
     registryAnswer = JSON.stringify({ version: '11.1.15', 'peerDependencies.astro': '^7.2.1' });

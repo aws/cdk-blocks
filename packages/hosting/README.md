@@ -1060,10 +1060,10 @@ the app's dependencies into the server output. What it does depends on the
 - **No `adapter`**, with `output: 'server'`: the build installs an
   `@astrojs/node` release that fits your installed Astro version, saves it to
   your `package.json`, and builds with it in `standalone` mode. Commit that
-  change and the lockfile. In a pnpm workspace whose lockfile is not in the
-  app's directory, the build installs with npm, and the next
-  `pnpm install --frozen-lockfile` fails. There, add an `@astrojs/node` release
-  that fits your Astro to the app with `pnpm add` before the first deploy.
+  change and the lockfile. If the app has no lockfile of its own, Hosting
+  checks whether it belongs to the nearest pnpm workspace with a shared
+  lockfile. For a member app, Hosting runs `pnpm add` in the app directory
+  so the workspace lockfile stays in sync.
 
   Use the newest release of your Astro major, and update `@astrojs/node`
   together with Astro: some older versions fail to build. Synth stops with
