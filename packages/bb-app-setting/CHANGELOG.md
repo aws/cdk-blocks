@@ -1,5 +1,122 @@
 # @aws-cdk-blocks/bb-app-setting
 
+## 1.0.1
+
+### Patch Changes
+
+- 74a0338: `AppSetting.put()` now throws `AppSettingErrors.ValidationFailed` for a value with no JSON representation (`undefined`, a function, a symbol, a bigint or a circular object) instead of a raw `TypeError` or SSM `ValidationException`, or, locally on a secret setting, silently storing nothing.
+- b502826: Save the validated JSON form of AppSetting values in local development so the saved value matches what the AWS runtime sends to Parameter Store.
+- bdac75d: An app's Lambda now bundles and loads only the Building Blocks it uses: each block declares `sideEffects` in its `package.json`, so an app without a `Tracer` no longer loads the X-Ray SDK or pays for its async hook on every request.
+
+  If your code uses the X-Ray SDK's context without importing `aws-xray-sdk-core`, for example through `process.namespaces.AWSXRay`, import the package or add a `Tracer`. Otherwise that code stops recording segments, possibly without an error. Code that imports `aws-xray-sdk-core` itself needs no change.
+
+  The X-Ray change comes from `@aws-cdk-blocks/bb-tracer`. `aws-cdk-blocks` 1.x accepts newer versions of it, so an app that stays on an earlier `aws-cdk-blocks` also gets the change when its lockfile is refreshed.
+
+- d3d658b: The Building Block catalog in the `aws-cdk-blocks` README has a new AWS services column. It shows the services each block uses, and says so when a block provisions nothing itself or when its services depend on the configuration.
+
+  Each block README now carries a single `**AWS services:**` line, which the catalog reads. `npm run sync-docs:check` fails when a block has none, and `@aws-cdk-blocks/create-block` scaffolds the line.
+
+- 8fc2801: The npm discovery keyword is now `cdk-blocks`. Every published package carries it in place of `aws-blocks`, so find them with `npm search keywords:cdk-blocks`. If you publish your own Building Block, tag it `cdk-blocks` to be listed with them. `@aws-cdk-blocks/create-block` scaffolds the new keyword, and in every mode, not only outside the monorepo.
+
+  The Building Block catalog in the `aws-cdk-blocks` README lists keywords for every block. They come from the `keywords` of each package's `package.json`, without the `cdk-blocks` tag that every package carries. Before, the catalog read a `**Keywords:**` line in each README, which only `bb-async-job` and `bb-cron-job` had, so the other 19 rows were blank.
+
+  The `bb-async-job` and `bb-cron-job` READMEs no longer have that line. Its terms moved to the `keywords` of each package, so `npm search` finds them too: for example `worker`, `retry` and `batch` for `bb-async-job`, and `schedule`, `periodic` and `recurring` for `bb-cron-job`.
+
+  The README template of `@aws-cdk-blocks/create-block` no longer has a `**Keywords:**` line, and the next steps printed for a block scaffolded in this repository say to add keywords to its `package.json`.
+
+- e51858a: The design notes that ship with these packages (`DESIGN.md`, and `VPC-DESIGN.md` in `aws-cdk-blocks`) were corrected where they no longer matched the code. Four API doc comments that an earlier change had separated from their declarations are back: `mintChannelToken` and `LOCAL_TOKEN_SECRET` in `@aws-cdk-blocks/bb-realtime`, `assetProxyCoreJs` in `@aws-cdk-blocks/hosting`, and `setupBlocksInfra` in `@aws-cdk-blocks/core`. No behaviour changes.
+- 2fa0863: Locally, an `AppSetting` or `Secret` now throws a `MockDataFileError` naming `.cdk-blocks/local/data/settings.json` or `secret-versions.json` when that file is not a valid JSON object, and a dashboard settings edit is refused, leaving the file unchanged where it used to be read as empty and rewritten with only the key being written, and `@aws-cdk-blocks/core/bb-utils` exports the shared `readMockJsonObject()` and `writeMockFileAtomic()` helpers.
+- 8cf1255: The logs of the Lambdas that run custom resources during a deploy now expire. These Lambdas are the provider framework functions for `AppSetting` secrets, `Database` migrations and `KVStore` indexes, plus Hosting's ISR tag-table seed and route-store writer. They used to log to `/aws/lambda/<function>`, which Lambda creates with no retention, so those logs were kept forever. Each one now logs to a log group the stack creates and deletes.
+
+  - `AppSetting`, `Database` and `KVStore`: the retention is `defaults.logRetention`.
+  - Hosting's ISR tag-table seed: the retention is `compute.logRetention`, or two weeks by default, the same as the revalidation worker. Its handler moves to the same log group.
+  - Hosting's route-store writer: the retention is one month. Its handler moves to the same log group.
+
+  The roles of these Lambdas, and of the handlers they call, now deny `logs:CreateLogGroup`, as `Auth`'s deploy-time Lambdas already did. A log line flushed after the stack has deleted a group can no longer recreate that group, with no retention, outside the stack.
+
+  Upgrading doesn't adopt or delete the `/aws/lambda/<function>` log groups that these Lambdas already created on a deployed stack. Those groups still keep their logs forever and stay behind when the stack is deleted. After upgrading, set a retention on them or delete them. Their names are `/aws/lambda/` followed by the function name, which CloudFormation usually starts with the stack name.
+
+- 30298fe: Removed unused internal code and redundant tests. Behaviour and public API are unchanged.
+- f9a6e94: Remove test assertions that duplicate what each test already checks about the current behavior. Tests only; no behavior change.
+- 1cd3cc2: `Secret.put()` now rejects an empty, non-string or over-65,536-byte value with `SecretErrors.ValidationFailed` and `Secret.get()` returns `null` for a version id Secrets Manager cannot accept, both locally and on AWS, and `AppSetting.put('')` on a `secret: true` setting, which used to succeed and leave every later `get()` failing, now throws `AppSettingErrors.ValidationFailed` on write.
+- Updated dependencies [62eb34e]
+- Updated dependencies [ba17e13]
+- Updated dependencies [1e88d52]
+- Updated dependencies [42eaaa7]
+- Updated dependencies [8f4d84d]
+- Updated dependencies [bdac75d]
+- Updated dependencies [848b6f4]
+- Updated dependencies [d3d658b]
+- Updated dependencies [8fc2801]
+- Updated dependencies [cd1234e]
+- Updated dependencies [e114168]
+- Updated dependencies [0efb3e2]
+- Updated dependencies [6c51a13]
+- Updated dependencies [d54eef0]
+- Updated dependencies [bc97b17]
+- Updated dependencies [6f3355b]
+- Updated dependencies [3b66b2a]
+- Updated dependencies [00d30e5]
+- Updated dependencies [00d30e5]
+- Updated dependencies [4a657ed]
+- Updated dependencies [2bba814]
+- Updated dependencies [c9f3dda]
+- Updated dependencies [ef305b8]
+- Updated dependencies [2891978]
+- Updated dependencies [e474b0d]
+- Updated dependencies [3569ea8]
+- Updated dependencies [67a2b28]
+- Updated dependencies [dba8f95]
+- Updated dependencies [e51858a]
+- Updated dependencies [598864b]
+- Updated dependencies [6e0827f]
+- Updated dependencies [87dec66]
+- Updated dependencies [e013282]
+- Updated dependencies [bfadca1]
+- Updated dependencies [ed9bda5]
+- Updated dependencies [901710f]
+- Updated dependencies [e9aaf13]
+- Updated dependencies [98a8ec7]
+- Updated dependencies [753ea44]
+- Updated dependencies [67336fc]
+- Updated dependencies [d0c8db5]
+- Updated dependencies [dc0957f]
+- Updated dependencies [af8ba8e]
+- Updated dependencies [8cf0ec8]
+- Updated dependencies [8d817ff]
+- Updated dependencies [e18fc25]
+- Updated dependencies [2fa0863]
+- Updated dependencies [51cdc0f]
+- Updated dependencies [89d006b]
+- Updated dependencies [c6cd41c]
+- Updated dependencies [8e2da51]
+- Updated dependencies [ad0d6e9]
+- Updated dependencies [8cf1255]
+- Updated dependencies [30298fe]
+- Updated dependencies [598864b]
+- Updated dependencies [f9a6e94]
+- Updated dependencies [98c16a1]
+- Updated dependencies [6512cdf]
+- Updated dependencies [fe709b2]
+- Updated dependencies [b1f57bc]
+- Updated dependencies [c9e97b8]
+- Updated dependencies [9fcc002]
+- Updated dependencies [ae00f24]
+- Updated dependencies [590ae95]
+- Updated dependencies [bff967a]
+- Updated dependencies [9316f20]
+- Updated dependencies [280d9c6]
+- Updated dependencies [d56734c]
+- Updated dependencies [dcbc505]
+- Updated dependencies [4fa8ff6]
+- Updated dependencies [604ba1b]
+- Updated dependencies [4a999ab]
+- Updated dependencies [bd16eaa]
+- Updated dependencies [01259a7]
+- Updated dependencies [1f7712c]
+  - @aws-cdk-blocks/core@1.1.0
+  - @aws-cdk-blocks/bb-logger@1.0.1
+
 ## 1.0.0
 
 The first stable release. The changes since 1.0.0-rc.2 are listed below. The notes for every other change since 0.x are under 1.0.0-rc.0, 1.0.0-rc.1 and 1.0.0-rc.2.

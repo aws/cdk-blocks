@@ -2,6 +2,241 @@
 
 <!-- doc-snippet: skip-file — release notes show the API of past releases, including the removed AuthOIDC block -->
 
+## 1.1.0
+
+### Minor Changes
+
+- 6f3355b: Add `immutablePaths` to `Hosting`: build-output globs whose files carry a content hash, cached for a year with `immutable` on top of the ones the framework adapter names. A Bun or Parcel build writes its hashed bundles at the build root, where they were revalidated on every load because only `assets/*` counted as hashed for an SPA.
+- 4a657ed: Add `binary: true` to `RawRoute`, for routes that receive or send bytes that aren't UTF-8 text (uploads, images, protobuf). In such a route, `ctx.request.body` yields the exact bytes the client sent, on Lambda too, and `ctx.response.send()` with a `Buffer`, `Uint8Array` or `ArrayBuffer` sends the raw bytes instead of their JSON serialization, as `application/octet-stream` unless the handler sets a `Content-Type`. Routes without the option, and apps with no binary route, are unchanged.
+
+  The first binary route in a backend sets `binaryMediaTypes: ['*/*']` on its REST API, which applies to the whole API:
+
+  - Every request body, JSON-RPC included, reaches the Lambda base64-encoded, which adds a third to its size against Lambda's 6 MB invocation limit: the largest request body drops from about 6 MB to about 4.5 MB. The dev server answers a larger JSON-RPC call to a serverless compute with a 413 `PayloadTooLarge`, as it already does at 6 MB; a container namespace keeps its 10 MiB limit. Move large files with `FileBucket`'s presigned URLs.
+  - An integration you add to the stack's `gateway` yourself also receives binary bodies: a Lambda proxy integration gets them base64-encoded with `isBase64Encoded: true`, and a non-proxy integration whose mapping template expects text needs `contentHandling: ContentHandling.CONVERT_TO_TEXT`.
+
+- dba8f95: `npm run db -- connect --stage` (and the other `db` commands with `--stage`), the `sandbox:destroy` cleanup of the database connection string, and the CloudFront check of `deploy --wait-live` now choose between environment access keys and `AWS_PROFILE` as CDK does. With both set, CDK uses the keys, but these used the profile. When the two named different accounts, `connect` stored the connection string in an account the app isn't deployed to, and `sandbox:destroy` left the password in SSM without a warning. If you ran `connect --stage` that way, run it again, and delete the parameter from the other account.
+
+  `db --stage` does not read `.env.production` or `.env.local`: export AWS settings that are only in those files before you run it.
+
+  `@aws-cdk-blocks/core/scripts` exports `deploymentClientCredentials()`, which returns the credentials configuration for an SDK client that must act as CDK does for a deployment target.
+
+- d0c8db5: `Hosting` and `create-blocks-app` now detect an app that depends on `nitro` (Nitro 3, which current TanStack Start apps use) as `framework: 'nitro'`. Before, it was taken for a single-page app, and synth failed because `dist/` or `index.html` was missing. An app that also declares `next`, `astro` or `@sveltejs/kit` keeps that framework. An app that deploys a static site stays `spa`: one that sets `buildOutputDir` or `customAdapter`, or that has a `dist/index.html` after `buildCommand` has run. In that last case a new synth warning, `@aws-cdk-blocks/core:NitroAppDeployedAsStaticSite`, says that `dist/` is deployed as a static site and that `framework: 'nitro'` deploys the server; `cdk synth --strict` fails on it until the app sets `framework`. When an app without `framework` and `buildCommand` has both `.output/server` and `dist/index.html`, synth fails with `AmbiguousBuildOutputError` and asks for `framework`. When a Nitro or TanStack Start app has no static build where `Hosting` looks for one, the error now says how to deploy its server: add the Nitro plugin if it is missing, set `framework: 'nitro'`, and remove `buildCommand` and `buildOutputDir`. When a Nitro build has no server, the error says how to deploy a static site. An app that declares only `nitro`, has a `dist/` without an `index.html` and has its site in `build/`, `out/` or `public/` now needs `buildOutputDir`.
+
+  The Nitro adapter no longer adds its S3 cache plugin to an app that uses Nitro 3 without Nuxt. The plugin imports `#imports`, which Nitro 3 doesn't have, so an app with `serverDir: './server'` failed to build or its server failed to start. In such an app each server instance keeps what `swr` and `cache` route rules cache in its own memory, unless the app sets Nitro's `cache.driver: 'kv'` with a shared storage, and the build prints a warning naming those routes. Nuxt apps, and Nitro 2 (`nitropack`) apps that don't also declare `nitro`, keep the S3 cache. An app without Nuxt that declares both counts as Nitro 3: if it builds with `nitropack`, it loses the S3 cache until you remove `nitro` from its `package.json`, and the build prints a warning.
+
+  For an app that builds with Nitro 3 and without Nuxt, the front door doesn't apply its `headers`, `cors`, `redirect` and `proxy` rules. An app with a `baseURL` has to set `basePath` on `Hosting`, and synth warns with `@aws-cdk-blocks/core:NitroBaseUrlWithoutBasePath` when it doesn't.
+
+- 2fa0863: Locally, an `AppSetting` or `Secret` now throws a `MockDataFileError` naming `.cdk-blocks/local/data/settings.json` or `secret-versions.json` when that file is not a valid JSON object, and a dashboard settings edit is refused, leaving the file unchanged where it used to be read as empty and rewritten with only the key being written, and `@aws-cdk-blocks/core/bb-utils` exports the shared `readMockJsonObject()` and `writeMockFileAtomic()` helpers.
+- bd16eaa: Add `stableEndpointIds` to the VPC options (`defaults.vpc`). When it is `true`, the logical ids of the Blocks-provisioned VPC endpoints come from each service's short name (`VpcGws3`, `VpcIflogs`, ...). They then change only when the set of endpoints changes. By default the ids come from the service's full name, which embeds CDK token sequence numbers, so an unrelated change or an upgrade can shift them, and CloudFormation then replaces the endpoints.
+
+  The option defaults to `false`, and existing apps synthesize the same endpoint logical ids as before. It is recommended for new apps. Leave it off for a stack that already has Blocks-provisioned endpoints: turning it on replaces those endpoints once, and that update fails and rolls back, because the new S3 gateway endpoint conflicts with the old one's route and the new CloudWatch Logs interface endpoint conflicts with the old one's private DNS. To adopt it on an existing stack, first deploy with `provisionEndpoints: false`, then deploy with the option on. Compute in the VPC can't reach those services between the two deploys. See `VPC.md`.
+
+### Patch Changes
+
+- 62eb34e: `blocks:apigateway:access-logging-disabled` is now an info, not a warning. It reports that a deployment with a durable removal policy has API Gateway access logging off, which is the default of `BlocksPresets.production`, so every app that kept the preset got a warning and failed `cdk synth --strict`. `cdk synth` and `cdk deploy` still print it. To hide it, call `Annotations.of(stack).acknowledgeInfo('blocks:apigateway:access-logging-disabled')` on the stack or backend that `create()` returns; an `acknowledgeWarning` call for this id no longer hides it. The default and the synthesized template are unchanged.
+- ba17e13: `ApiError` now stores and sends a status that is neither an integer from 200 to 599 nor a reserved JSON-RPC code (such as `100`, `600` or `404.5`) as `500`, in local dev and on AWS, and a RawRoute answers a reserved code with HTTP `500`, so the client's `e.status` and a RawRoute's response status are always final HTTP status codes.
+- 1e88d52: `ApiNamespace` now type-checks a handler that returns a class instance, such as `new ApiNamespace(scope, 'calc', () => new Calculator())`, which the runtime already dispatched.
+- 42eaaa7: The API Gateway CloudWatch Logs role that `defaults.accessLogging` and Hosting's `serverOrigin.accessLogging` create (`BlocksApiGatewayCloudWatchRole`) is now retained when the stack is deleted or access logging is turned off, and so is its `AWS::ApiGateway::Account`. The region's API Gateway account setting is not reset when that resource is deleted, so it used to name a deleted role, and every other API in the region stopped logging until someone fixed the setting by hand. The setting now keeps naming a role that exists. Each destroyed stack leaves one IAM role behind; delete it once no region's `aws apigateway get-account` names it. On an existing stack the update changes only the deletion policy: no resource is replaced and no logical id changes. CloudFormation applies the deployed template's deletion policy, so deploy an existing stack once with access logging still on before you destroy it or turn logging off. `RemovalPolicies.of(stack).destroy()` sets the role back to delete. The retained role keeps `defaults.permissionsBoundary`, and IAM doesn't delete a policy that is still a role's boundary: with access logging on, use a boundary policy owned outside the app, or retain the one the app creates. The report after a failed first deploy no longer lists the role and the `AWS::ApiGateway::Account` among the resources to consider deleting.
+- 8f4d84d: `npm run sandbox` and `npm run deploy` now print `aws signup --profile <name>` for a user with no AWS credentials, when the installed AWS CLI has that command (version 2.41.0 or later). `aws signup` opens the AWS sign-up page, saves credentials for the new project to the profile, and sets the profile Region to the Region of that project. With an earlier AWS CLI, or none, the commands print the sign-up page as before. The line also appears in the warning that the commands print when no Region is set and no credentials are configured, which is the state of a new machine; before, that warning had no sign-up guidance. The commands only print the command and never run it. Profiles that already have credentials (`aws login`, IAM Identity Center, access keys, `credential_process`) get the same guidance as before, and the destroy commands are unchanged. The `AGENTS.md` of new apps tells agents to ask the user before they run `aws signup`.
+- 848b6f4: Carry legacy local data over even when `.cdk-blocks/local/` is not writable, by staging copies beside the data instead of failing.
+- d3d658b: The Building Block catalog in the `aws-cdk-blocks` README has a new AWS services column. It shows the services each block uses, and says so when a block provisions nothing itself or when its services depend on the configuration.
+
+  Each block README now carries a single `**AWS services:**` line, which the catalog reads. `npm run sync-docs:check` fails when a block has none, and `@aws-cdk-blocks/create-block` scaffolds the line.
+
+- 8fc2801: The npm discovery keyword is now `cdk-blocks`. Every published package carries it in place of `aws-blocks`, so find them with `npm search keywords:cdk-blocks`. If you publish your own Building Block, tag it `cdk-blocks` to be listed with them. `@aws-cdk-blocks/create-block` scaffolds the new keyword, and in every mode, not only outside the monorepo.
+
+  The Building Block catalog in the `aws-cdk-blocks` README lists keywords for every block. They come from the `keywords` of each package's `package.json`, without the `cdk-blocks` tag that every package carries. Before, the catalog read a `**Keywords:**` line in each README, which only `bb-async-job` and `bb-cron-job` had, so the other 19 rows were blank.
+
+  The `bb-async-job` and `bb-cron-job` READMEs no longer have that line. Its terms moved to the `keywords` of each package, so `npm search` finds them too: for example `worker`, `retry` and `batch` for `bb-async-job`, and `schedule`, `periodic` and `recurring` for `bb-cron-job`.
+
+  The README template of `@aws-cdk-blocks/create-block` no longer has a `**Keywords:**` line, and the next steps printed for a block scaffolded in this repository say to add keywords to its `package.json`.
+
+- cd1234e: One request for `/.blocks-sandbox/config.json` that never answered no longer blocks every later API call of the page until it is reloaded. The browser client now asks a second time after 5 seconds, next to the first request, and uses the answer that comes first. When nothing answers for 65 seconds, the waiting calls reject with `AWS CDK Blocks API URL not loaded` instead of waiting forever, and the next call asks again. A page whose config answers within 5 seconds sends one request, as before.
+- e114168: Record completed local data migrations for long block IDs and shared filenames so deleted data is not restored on the next run.
+- 0efb3e2: The read of the app configuration at cold start, and `getSecret()` and `getConfig()` in Hosting's server functions, now give up when AWS does not answer: each attempt ends after 5 seconds, with three attempts in total. Before, the 5-second limit only logged a warning and the request kept waiting, usually until the function timed out. An answer that stops half way also ends after 5 seconds of silence; the configuration read does not retry that one. The error names the read that failed and, for a function in a VPC, points to the route to the service. An answer that takes longer than 5 seconds to start, which was accepted before, now counts as a failed attempt.
+- 6c51a13: The default container image moves from Debian 12 to Debian 13: `node:24-slim` becomes `node:24-trixie-slim` (Node 24.23.0), still ECR Public's mirror of the Docker official image and still pinned by its multi-arch index digest. Debian 13 is the current stable release, and this image carries `pam` and `zlib` security fixes that the Debian 12 image was still missing. A container compute on the default image picks it up on the next deploy, with no code change: it still runs as the `node` user (uid/gid 1000), boots from `/home/node/app` and starts in `/home/node`. What changes is the system underneath: glibc goes from 2.36 to 2.41 and the Debian system libraries move to their Debian 13 versions, so re-test a native addon or binary that was built against Debian 12 libraries, and `/home/node` is now readable only by the `node` user (mode 700, was 755). A custom `image` is unaffected. To stay on Debian 12, set `image` to a `node:24-bookworm-slim` reference pinned by digest; like any custom image, it runs as its own default user (root) and boots from `/app`.
+- d54eef0: The backend REST API's root path (`/` on the stage URL) now reaches the backend function, which answers `404 {"error":"Not Found"}` like any other unknown path. It used to answer `500 {"message": "Internal server error"}`: the root method had a mock integration without a request template.
+
+  The root path no longer matches a `/*` RawRoute. A `/*` wildcard used to match `/` with an empty capture, so with the root forwarded to the function (and under `npm run dev`), `GET /` would have run the catch-all handler. The root now answers `404 {"error":"Not Found"}` whichever routes are registered, and `/*` still matches every other path.
+
+- bc97b17: `cdk synth` now fails, naming both construct paths, when two resources in a backend get the same table, queue, schedule, bucket, secret, parameter, log group or Lambda function name, such as two blocks under scope paths `'a-b' > 'x'` and `'a' > 'b' > 'x'`, instead of synthesizing a stack that CloudFormation rejects at deploy.
+- 3b66b2a: `Hosting` warns at synth (`@aws-cdk-blocks/core:UnknownHostingProp`) for each top-level prop it doesn't read, such as a misspelled setting or a `HostingConstruct` prop like `cdn`, instead of dropping it silently. TypeScript already rejects such a key in an object literal; the warning covers config written in JavaScript, read from JSON or spread from another object. It is a warning, so an app that passes such a key still synthesizes.
+- 00d30e5: At the `normal` log level, a Next.js deploy behind the CloudFront door no longer prints OpenNext's `ERROR Wrapper aws-lambda-streaming and converter aws-apigw-v1 are not compatible` line. The Next.js adapter configures that pair on purpose and patches the bundle after the build, so the line is expected on every healthy build. It still prints with `--verbose`, next to the adapter's line that explains it, and every other OpenNext error still prints at `normal`.
+- 00d30e5: At the `normal` log level, which `npm run deploy`, `npm run sandbox` and the other generated tasks use by default, a deploy, sandbox or destroy now prints every synth warning (a CDK warning annotation, such as `@aws-cdk-blocks/hosting:PlainHttpFrontDoor` for a front door without a certificate) with its source locations, construct path and acknowledgement line, once each. That includes a warning that a `npm run sandbox` watch deploy raises after the initial deploy. Before, those warnings showed only with `--verbose` or when the deploy failed. The README's `BLOCKS_LOG_LEVEL` section now says that the generated tasks run at `normal` unless you choose another level.
+- 2bba814: fix(core): name the actual problem when a `RawRoute` path has a wildcard before its end
+
+  A path with a single `*` that isn't the last segment, such as `/a/*/b` or `/fi*les`, was rejected with an error saying it "contains multiple wildcards". It now says the wildcard must be the last segment, as in `/files/*`. Paths with two or more wildcards still report multiple wildcards. Which paths are accepted is unchanged.
+
+- c9f3dda: Reading a scope's `fullId` now evaluates each ancestor's `fullId` once instead of twice, so its cost grows linearly with nesting depth rather than exponentially. The resulting IDs are unchanged.
+- ef305b8: A test now checks that the docs quoting the synth-time error (the `aws-cdk-blocks` README, the scaffolded `AGENTS.md` and the API design guide) quote it as `synthGuard()` throws it, so rewording the message can't leave the docs quoting an error that no longer exists.
+- 2891978: Exercise tuple schema extraction against one test API containing all five method shapes. Each shape retains its own schema assertions; the extractor and generated specs are unchanged.
+- e474b0d: `npm run deploy`, `sandbox` and the other app tasks work in a project that has no `typescript` package, such as a Nuxt or Astro app that AWS CDK Blocks was added to. `@aws-cdk-blocks/core` declares `typescript` (`>=5.0.0 <7`) as a peer dependency, so npm installs it with the app, and loads the TypeScript compiler only to read the API's types when it writes the OpenRPC spec. Without it the spec describes every method as `unknown` and says to install `typescript`; methods tagged `@blocksSkipCodegen` stay in it until then. An app pinned to TypeScript 4.x needs TypeScript 5 or later. Adding AWS CDK Blocks to an existing project also adds `typescript` to its devDependencies when it has none, for package managers that skip peers. A package that core imports and can't find is no longer reported as a version mismatch between `aws-cdk-blocks` and `@aws-cdk-blocks/core`.
+- 3569ea8: When `npm run deploy` or `npm run sandbox` fails because AWS denied a request, the command now says so, whether an AWS Organizations policy explicitly denied it, and what to check. It reads the CDK output that it keeps at the `normal` and `quiet` log levels, so there is no such guidance with `--verbose` or `--debug`, or for a deploy that the sandbox starts after a file change.
+
+  After a failed deploy, `npm run sandbox` no longer suggests `npm run sandbox:destroy` for a sandbox that existed before that deploy, or that it could not check: it warns that a destroy deletes the sandbox's data.
+
+- 67a2b28: After the first `npm run deploy` of an app fails and rolls back, the deploy now names the resources that stop the next deploy. With production defaults, CloudFormation does not delete a resource whose removal policy is `RETAIN` when it rolls a create back. Each such resource whose name the app fixes (the Aurora cluster of a `Database`, a DynamoDB table, a `FileBucket` bucket) then made every later deploy fail with `Resource of type '…' with identifier '…' already exists`, and nothing said where the resource came from. The deploy lists the resources that the rollback did not delete, and the resources whose name was already taken, each with an AWS CLI command that shows it. It prints no command that deletes a resource and deletes nothing itself: a resource whose name is taken can hold the data of a destroyed production stack.
+- e51858a: The design notes that ship with these packages (`DESIGN.md`, and `VPC-DESIGN.md` in `aws-cdk-blocks`) were corrected where they no longer matched the code. Four API doc comments that an earlier change had separated from their declarations are back: `mintChannelToken` and `LOCAL_TOKEN_SECRET` in `@aws-cdk-blocks/bb-realtime`, `assetProxyCoreJs` in `@aws-cdk-blocks/hosting`, and `setupBlocksInfra` in `@aws-cdk-blocks/core`. No behaviour changes.
+- 598864b: `npm run dev` no longer stops with "port is in use (its owner could not be found)" when the process that held the port exits while the dev server starts.
+- 6e0827f: fix: the dev server reaches a custom frontend command that listens only on `::1`
+
+  The frontend commands that `cdk-blocks dev` detects bind `127.0.0.1`. A custom frontend command can instead listen
+  only on `::1`, as `vite --port 3100` does on some hosts. When `localhost` resolved to `127.0.0.1` in the dev server,
+  every page returned `502 Frontend server unavailable` although the dev server reported ready. The frontend proxy now
+  tries `127.0.0.1` and then `::1` on each new connection, for pages and for WebSocket upgrades.
+
+- 87dec66: The local dev server now matches the deployed API's status codes in two cases. A RawRoute or JSON-RPC request whose path holds a `%` not followed by two hex digits (such as `/users/%E0%A4%A` or `/users/100%`) gets a 400, as API Gateway answers it, instead of reaching the handler with the undecoded text as its parameter. The body is `{"error":"Bad Request"}`, following the dispatcher's error shape, where API Gateway sends an empty body. A request that matches no route, when no frontend dev server is running, gets the deployed dispatcher's 404 `{"error":"Not Found"}` with `Content-Type: application/json` instead of an empty body.
+- e013282: The local dev server no longer sends `Access-Control-Allow-Origin`, `Access-Control-Allow-Credentials` or the other `Access-Control-Allow-*` headers on a request without an `Origin` header, such as `curl`, a same-origin `GET` or a server-side call. That request gets `Vary: Origin` only, as from the deployed API. A preflight (`OPTIONS`) still lists the allowed methods and headers with or without an `Origin`, and a request with an `Origin` gets the same headers as before.
+- bfadca1: The dev server now answers a JSON-RPC call with a 413 `PayloadTooLarge` when its request would exceed Lambda's 6 MB invoke payload limit on a serverless compute, the default (a container namespace keeps the 10 MiB limit), where it used to accept bodies up to 10 MiB that the deployed API Gateway never delivers to the function.
+- ed9bda5: The local dev server now tells the browser to call the API at the same-origin `/cdk-blocks/api` for every bind address, not only for `0.0.0.0` or `::`. It used to serve `http://localhost:<port>/cdk-blocks/api` from `/.blocks-sandbox/config.json`, so a page opened at `http://127.0.0.1:<port>` made its API calls to another origin. `.cdk-blocks-sandbox/config.json` on disk and the `BLOCKS_API_URL` the dev server gives the frontend command keep the absolute URL, because Node.js clients and codegen read them and have no page origin.
+- 901710f: No change in behaviour: tests only. Tests that start a child process with a hand-built environment now turn CLI telemetry off in it, so a first run on a machine that has never run the CLI no longer fails on the first-run notice.
+- e9aaf13: `Hosting` behind the CloudFront door no longer waits for a CloudFront invalidation when it uploads the runtime `config.json`, and it switches to a new build only after CloudFront may read the assets bucket and call the app's Web Function, image function and extra compute. If your `customAdapter` returns the same `buildId` on every deploy, an edge can serve the previous `config.json` for up to 60 seconds after a deploy.
+- 98a8ec7: Removed internal hosting code that never ran or that nothing read, and corrected comments and docs that did not match the code: `quotas.headerPolicies` has no effect. Behaviour, the public API and the synthesized CloudFormation templates are unchanged.
+- 753ea44: Docs and two error messages now match what `Hosting` does:
+
+  - On the CloudFront door, `waf: { enabled: true }` deploys only to us-east-1, because AWS WAF creates CLOUDFRONT-scoped web ACLs only there. Synth fails with `WafRegionError` when the stack has a known region outside us-east-1 and region validation isn't skipped; a stack without an `env` region fails at deploy instead. From another region, create the web ACL in a us-east-1 stack and pass its ARN as `waf: { enabled: true, webAclArn }`. The README's settings table and front-door section say so, and `WafRegionError`'s resolution names that option.
+  - The `'none'` door needs S3 Block Public Access to allow public bucket policies, at the account level and on the bucket. Without that, the deploy fails at the bucket policy.
+  - Next.js middleware runs inside the server function unless a hand-written `open-next.config.ts` sets `middleware: { external: true }`. Only in that case does a door other than CloudFront fail synth with `MiddlewareNeedsCloudFrontDoorError`, whose message, resolution and errors-table row now say so. Behind the API Gateway HTTP API door, middleware runs for the requests the server function handles; `runtime = 'edge'` routes are separate functions it doesn't cover.
+  - The core README and the `framework` JSDoc list every framework type and the auto-detection order. `nitro`, `astro` and `sveltekit` were missing, and so was `'spa'` as the type used when there is no `package.json`.
+
+- 67336fc: Docs: the hosting and core READMEs now describe three behaviours that were undocumented:
+
+  - The `us-east-1` stack that holds Lambda@Edge functions outside `us-east-1` keeps CDK's name, `edge-lambda-stack-<hash>`, unless `defaults.appIdentity` names it `<id>-edge` (or `HostingConstruct`'s `edgeStackId` is set). The READMEs say how to find it and how to delete it after the app stack.
+  - On the CloudFront door, a missing static file with no 404 page to map it to answers with S3's `NoSuchKey` XML (`404`, `application/xml`), while the ALB and API Gateway doors' asset proxy answers with the app's 404 page or a plain `Not Found`. The README no longer says the asset proxy answers "like the CloudFront door".
+  - A new "Header hygiene" section lists the internal headers Hosting removes and the request-id headers it keeps (`x-amzn-requestid`, `x-amz-apigw-id`, `apigw-requestid`, `lambda-web-request-id`), and shows how to remove the ones CloudFront allows with your own `frontDoor.features.responseHeadersPolicy`.
+
+- dc0957f: Behind the ALB and API Gateway front doors, which have no edge cache, synth now warns once per app (`@aws-cdk-blocks/hosting:NoEdgeCache`) when the app's header rules set a `Cache-Control` that asks a shared cache to store the response (`s-maxage` above zero, or `stale-while-revalidate` / `stale-if-error` on a `public` or `s-maxage` response, and neither `private` nor `no-store`; the Nitro adapter emits these for `swr` and `cache.maxAge` route rules). The warning names the routes (the first five, then a count) and points to the CloudFront and stacked doors, which cache at the edge. On these doors no shared cache stores such routes, so each visitor's requests reach the server (the browser's own cache still applies to `max-age`) and the header goes to the browser unchanged. The READMEs now say what caching still happens there per framework (Nitro's server-side cache, Next.js ISR through OpenNext's incremental cache unless `incrementalRegeneration: false`, none for Astro and SvelteKit), and that moving an app from the CloudFront door to one of these doors loses the edge cache.
+- af8ba8e: Add `compute.revalidation.reservedConcurrency` to cap the ISR revalidation worker Lambda. It's opt-in, and the default is still no reservation. A reservation of 2 or more also caps the worker's SQS event source at the same concurrency, so messages beyond it wait in the queue instead of being throttled into the dead-letter queue. The hosting README now has a "Reserved concurrency" section. It lists which hosting Lambdas each option covers, explains the throttling and account-pool trade-off, and names the functions it doesn't apply to (Lambda@Edge, Web Functions, door helpers).
+- 8cf0ec8: `waf: { webAclArn }` compiles without `enabled`. A web ACL of your own needed a meaningless `enabled` (ignored when `webAclArn` is set), and without it `frontDoor: { features: { waf: { webAclArn } } }` failed with an error naming the stacked door's settings. The `waf` setting now takes the new `HostingWafSettings`: either `enabled` or `webAclArn`. `HostingWafConfig` is unchanged (`enabled` stays required), and a door built with `defineFrontDoor` still receives `features.waf.enabled` as a boolean (`false` when only `webAclArn` was given). An empty `webAclArn` without `enabled` now fails synth with `InvalidFrontDoorSettingError` instead of attaching no web ACL.
+- 8d817ff: Stage local data migration copies outside the block data by default so interrupted copies do not appear as extra FileBucket objects.
+- e18fc25: Fix stack deletes that failed with `The function could not be updated due to a concurrent update operation` (Lambda, status code 409) and had to be run again. CloudFormation deleted the `AWS::Lambda::Permission` resources of one function in parallel. They now depend on each other, so CloudFormation creates and deletes them one at a time. This includes permissions the app grants on a CDK Blocks function in the same stack.
+
+  The backend's REST API and the server and image REST APIs of `Hosting` now use one invoke permission per function instead of two per method. It lets API Gateway invoke the function from any stage, method and path of that one API; before, each permission named one method and path of the deployed stage or of the console's test stage. On the next deploy, CloudFormation creates the new permission before it removes the old ones. It still removes the old ones in parallel, so that first deploy can show `DELETE_FAILED` events with the same 409. CloudFormation tries each delete up to three times. If one still fails, the deploy succeeds and the old statement stays in the function's policy; it allows nothing the new permission doesn't, and `aws lambda remove-permission` removes it.
+
+- 8e2da51: `npm run deploy` and `npm run destroy` now handle an app whose `Hosting` adds a second stack in us-east-1 for the CloudFront 5xx alarm (an app outside us-east-1 whose stack has a resolved `env`).
+
+  - **Destroy.** `npm run destroy` deletes the production stack and the CloudFront monitoring stack Hosting added for it, from the assembly it checked, and nothing else. Before, it passed no stack to `cdk destroy`, which refuses an app with two stacks. It stops before deleting when another stack depends on the production stack, and lists the stacks the production stack depended on, which it never deletes. A destroy that stopped halfway can be run again.
+  - **Destroy retry.** When a production destroy fails and retries, it no longer empties every S3 bucket of the app's stacks. It empties only a bucket that CloudFormation could not delete in that attempt because it still holds objects, so a bucket the stack retains keeps its data. Both destroy commands make their own AWS calls with the credentials CDK uses (access keys before `AWS_PROFILE`), only in the account those credentials were verified for, and name that account as the expected bucket owner.
+  - **Deploy.** `npm run deploy` synthesizes first, checks that CDK is bootstrapped in every Region the app's stacks deploy to, then deploys that assembly. A missing bootstrap in us-east-1 now stops the deploy before anything is created, with the `cdk bootstrap` command to run.
+  - **Two commands in one checkout.** Each deploy and destroy synthesizes into its own directory under `.cdk-blocks-sandbox/` and reads its own outputs file, then copies the assembly to `cdk.out` (or `output` in `cdk.json`) and replaces `outputs.production.json` after a successful deploy. `deploy`, `destroy`, `sandbox`, `sandbox:deploy` and `sandbox:preview` hold a lock (`.cdk-blocks-sandbox/synth.pid`) while they generate the client and synthesize; a second command started meanwhile stops at once and names the first.
+  - **Hosting.** The us-east-1 monitoring stack no longer raises aws-cdk-lib's `@aws-cdk/core:crossStackReferencesDefaultStrong` warning: it sets the cross-stack reference strength to `strong`, the default, unless the app chose one.
+  - **Pipeline.** Inside a pipeline, an app file that passes `CDK_DEFAULT_ACCOUNT` and `CDK_DEFAULT_REGION` to its stack gets the stage's account and Region, not those of the pipeline's own synth.
+
+  With `BLOCKS_LOG_LEVEL` unset, `verbose` or `debug`, a deploy prints the CDK CLI's synth lines and each construct warning twice (once for the synth, once for the deploy). A `build` command in `cdk.json` still runs once.
+
+- ad0d6e9: CloudFront keeps an idle connection to a regional API Gateway API open for up to 60 seconds, and to an Application Load Balancer for up to 50 seconds, instead of 5. A request that arrives within that time can reuse the connection instead of waiting for a new one to the stack's Region. This covers server-rendered pages (Next.js, Nuxt, SvelteKit, Astro on `compute.type: 'lambda'`), Nuxt images, the API of a backend with `apiFrontDoor: 'cloudfront'`, and the stacked CloudFront and ALB front door. API calls of a backend on the default `apiFrontDoor`, and API calls through a custom front door (`frontDoor: { kind: 'custom' }`), are unchanged. If you lowered the idle timeout of a CDK Blocks load balancer that CloudFront reaches, keep it above 50 seconds. The next deploy updates the distribution in place.
+- 8cf1255: The logs of the Lambdas that run custom resources during a deploy now expire. These Lambdas are the provider framework functions for `AppSetting` secrets, `Database` migrations and `KVStore` indexes, plus Hosting's ISR tag-table seed and route-store writer. They used to log to `/aws/lambda/<function>`, which Lambda creates with no retention, so those logs were kept forever. Each one now logs to a log group the stack creates and deletes.
+
+  - `AppSetting`, `Database` and `KVStore`: the retention is `defaults.logRetention`.
+  - Hosting's ISR tag-table seed: the retention is `compute.logRetention`, or two weeks by default, the same as the revalidation worker. Its handler moves to the same log group.
+  - Hosting's route-store writer: the retention is one month. Its handler moves to the same log group.
+
+  The roles of these Lambdas, and of the handlers they call, now deny `logs:CreateLogGroup`, as `Auth`'s deploy-time Lambdas already did. A log line flushed after the stack has deleted a group can no longer recreate that group, with no retention, outside the stack.
+
+  Upgrading doesn't adopt or delete the `/aws/lambda/<function>` log groups that these Lambdas already created on a deployed stack. Those groups still keep their logs forever and stay behind when the stack is deleted. After upgrading, set a retention on them or delete them. Their names are `/aws/lambda/` followed by the function name, which CloudFormation usually starts with the stack name.
+
+- 30298fe: Removed unused internal code and redundant tests. Behaviour and public API are unchanged.
+- 598864b: Removed redundant tests. The starter templates' own tests now wait up to 60 seconds for the dev server to start, so a cold start on a slow machine no longer fails them. Behavior and public API are unchanged.
+- f9a6e94: Remove test assertions that duplicate what each test already checks about the current behavior. Tests only; no behavior change.
+- 98c16a1: Removed source files that nothing imported and that no package export points to. Behaviour and the public API are unchanged.
+- 6512cdf: An RPC method that calls `context.response.send(null)` now answers `null` instead of its return value.
+- fe709b2: When `npm run sandbox:destroy` retries, it now empties only the buckets that CloudFormation could not delete because they still hold objects. It no longer empties a bucket that the sandbox keeps (`removalPolicy: 'retain'`). It synthesizes the app once, into its own directory under `.cdk-blocks-sandbox/`, and while another command of the same checkout is synthesizing it waits for up to three minutes.
+- b1f57bc: Adding AWS Blocks to an existing Next.js, Nuxt (or another Nitro framework), Astro or SvelteKit project now writes a `Hosting` that names the framework and leaves the build to its adapter, instead of Vite's `buildCommand: 'npm run build'` and `buildOutputDir: 'dist'`. Before, the first deploy of such a project failed: an Astro app with server-rendered pages and no server adapter failed in its own `npm run build` (`NoAdapterInstalled`) before the adapter could add `@astrojs/node`, and a Nuxt, SvelteKit or Next.js build never writes `dist/`. Other projects keep the Vite settings.
+
+  `Hosting` with `framework` `nextjs`, `nitro` (or its alias `nuxt`), `astro` or `sveltekit`, no `buildCommand` and no `customAdapter` now runs the framework adapter, which builds the app, when no build output exists yet. Before, the synth failed with `Build output directory not found` before the adapter ran. With `BLOCKS_SKIP_FRONTEND_BUILD=1` the output still has to exist. The default build output dir of a Nitro (or `nuxt`) app is now `.output`, where Nitro writes it, instead of `dist`. If the template's `Hosting` doesn't have the build settings `create-blocks-app` expects, it now prints the edit to make by hand instead of silently keeping the Vite settings.
+
+- c9e97b8: A local `Secret.put()` or dashboard settings save now writes only the edited entry of `settings.json`, so other entries such as `-0`, `1e400` or integers above 2^53 keep their text, using the new `setJsonObjectEntry` helper in `@aws-cdk-blocks/core/bb-utils`.
+- 9fcc002: The shared API Gateway REST API now accepts only TLS 1.2 or later on its `execute-api` endpoint, and its stage is traced in X-Ray when the app contains a `Tracer`.
+
+  - **TLS.** Without a security policy, a REST API gets API Gateway's `TLS_1_0` default, which also accepts TLS 1.0 and 1.1. The gateway now sets an enhanced security policy for its endpoint type with the `BASIC` endpoint access mode: `SecurityPolicy_TLS12_2018_EDGE` on the default edge-optimized endpoint, and `SecurityPolicy_TLS13_1_2_PQ_2025_09` (TLS 1.2 and 1.3, preferring hybrid post-quantum key exchange) on the `REGIONAL` endpoint of the `cloudfront` API front door. Clients that only speak TLS 1.0 or 1.1 can no longer connect. On an existing stack the REST API is updated in place and keeps its URL; API Gateway takes about 15 minutes to apply the new policy and keeps serving requests while it does.
+  - **Tracing.** An enabled `Tracer` already turns on X-Ray Active tracing on every compute. It now also turns on X-Ray tracing on the gateway's stage, so a trace starts at API Gateway. Without a `Tracer` the stage is not traced, as before.
+
+- ae00f24: The test helper that checks every IAM role carries `defaults.permissionsBoundary` and is listed in the IAM report now has one definition in `@aws-cdk-blocks/core` instead of a copy in five packages' tests. Behaviour is unchanged.
+- 590ae95: The S3 server access log bucket used by `FileBucket` and by the core config bucket is now defined in one shared helper, so the two cannot drift apart. The synthesized templates are unchanged.
+- bff967a: Fix migration of existing local Building Block data with long filenames. The migration uses a short temporary name and still leaves files already present at the destination untouched.
+- 9316f20: Generating the OpenRPC spec of an app that uses the Auth Block is faster: the type extractor parses each source file once instead of twice. The generated spec does not change.
+- 280d9c6: `npm run spec` (`cdk-blocks generate spec`) now describes the parameters and results of an API namespace that `cdk-blocks/index.ts` re-exports from another file (`export { orders } from './orders.js'`, `export * from './orders.js'`, or an import followed by `export { orders }`) or exports under another name (`export { orders as shop }`). Before, the OpenRPC spec, and the native clients generated from it, described every method of such a namespace as `unknown`. The same now holds for a namespace that exists only in some configurations (`export const socialApi = social?.createApi()`), and for a method written as a function-valued property (`ping: async (count: number) => …`) of a namespace constructed in the entry file. A method tagged `@blocksSkipCodegen` is now left out of the spec when its namespace is defined in another file, as it already was for one defined in the entry file. When the spec still has no TypeScript types for a method, `generate spec` now prints a warning that names it.
+- d56734c: The stacked door's hosting tests now expect the edge to use AWS's managed `SecurityHeadersPolicy` by default, matching the `@aws-cdk-blocks/hosting` change. No runtime behavior changes in this package.
+- dcbc505: A SvelteKit 3 project (what `npx sv create` scaffolds) is now refused before any build runs. `Hosting` checks the installed `@sveltejs/kit` before it runs `buildCommand`, and `UnsupportedSvelteKitVersionError` names the SvelteKit 2 versions to pin (`@sveltejs/kit@^2`, `@sveltejs/adapter-node@^5`, `@sveltejs/vite-plugin-svelte@^5`, `vite@^6`). `create-blocks-app .` stops before it writes anything in a SvelteKit 3 project and prints the same versions. The Hosting README now states the supported range: SvelteKit 2 (`>=2.0.0 <3.0.0`). The new `assertFrameworkSupported(framework, projectDir)` from `@aws-cdk-blocks/hosting/adapters` runs these build-free checks.
+- 4fa8ff6: Telemetry no longer removes `stackId` from `.cdk-blocks/config.json`, or from the same file in a folder that still has its old name. When that file was not valid JSON, for example because of a trailing comma, a merge conflict or a byte order mark, the first command that sent a usage event replaced it with a file that held only a telemetry project ID. Commands that started at the same time could also lose `stackId` from a valid file. A file that is not valid JSON now stays unchanged, and a valid one is replaced in one step.
+- 604ba1b: Telemetry sends now wait up to 3 seconds for an answer from the telemetry endpoint, up from 500 ms, so fewer usage events are lost on a slow network. The wait covers the DNS lookup and the connection as well as the answer. The send still runs in a separate background process, so a CLI command never waits for it and its exit code does not change.
+- 4a999ab: Internal helpers that were only used inside their own file are no longer exported from that file. Nothing reachable through a package entry point changed.
+- 01259a7: Use the remaining deploy `--wait-live` time for the CloudFront invalidation check after fetching the runtime config.
+- 1f7712c: On Windows, `npm run dev` now starts when the pidfile a hard-killed dev server left behind names a pid that Windows has since given to another process. A live pid counts as the recorded dev server only if its process started before the pidfile was written. When Windows can't say when the process started (for example `powershell.exe` can't run), the pid still counts as the dev server, so the start is refused as before.
+- Updated dependencies [df8b3c0]
+- Updated dependencies [42eaaa7]
+- Updated dependencies [cdac5f3]
+- Updated dependencies [ecc30c6]
+- Updated dependencies [0f0c781]
+- Updated dependencies [d3d658b]
+- Updated dependencies [8fc2801]
+- Updated dependencies [0efb3e2]
+- Updated dependencies [e51858a]
+- Updated dependencies [bfadca1]
+- Updated dependencies [e810a67]
+- Updated dependencies [1701d64]
+- Updated dependencies [338b6e6]
+- Updated dependencies [896cdab]
+- Updated dependencies [420fadd]
+- Updated dependencies [532439a]
+- Updated dependencies [5b79256]
+- Updated dependencies [2cd21a5]
+- Updated dependencies [f94ed7f]
+- Updated dependencies [03fb5c4]
+- Updated dependencies [e9aaf13]
+- Updated dependencies [98a8ec7]
+- Updated dependencies [62eb34e]
+- Updated dependencies [753ea44]
+- Updated dependencies [67336fc]
+- Updated dependencies [17a2765]
+- Updated dependencies [25b234a]
+- Updated dependencies [0553cf2]
+- Updated dependencies [18304d2]
+- Updated dependencies [cf5a25d]
+- Updated dependencies [bc155b0]
+- Updated dependencies [6e37214]
+- Updated dependencies [47f10fb]
+- Updated dependencies [d0c8db5]
+- Updated dependencies [ae0f715]
+- Updated dependencies [7ba29e0]
+- Updated dependencies [8fb715a]
+- Updated dependencies [782e346]
+- Updated dependencies [dc0957f]
+- Updated dependencies [937473c]
+- Updated dependencies [dc0b734]
+- Updated dependencies [285d5bd]
+- Updated dependencies [faac6ba]
+- Updated dependencies [da5f1e2]
+- Updated dependencies [2e5d5e1]
+- Updated dependencies [af8ba8e]
+- Updated dependencies [b9e25f0]
+- Updated dependencies [70c6255]
+- Updated dependencies [844b04b]
+- Updated dependencies [bf4b9f3]
+- Updated dependencies [42c3725]
+- Updated dependencies [4bb556b]
+- Updated dependencies [fb9bc31]
+- Updated dependencies [3d41fcd]
+- Updated dependencies [d9deb3e]
+- Updated dependencies [8cf0ec8]
+- Updated dependencies [e18fc25]
+- Updated dependencies [8e2da51]
+- Updated dependencies [3fce2ab]
+- Updated dependencies [181fdbb]
+- Updated dependencies [ad0d6e9]
+- Updated dependencies [8cf1255]
+- Updated dependencies [30298fe]
+- Updated dependencies [598864b]
+- Updated dependencies [162c766]
+- Updated dependencies [f9a6e94]
+- Updated dependencies [98c16a1]
+- Updated dependencies [d56734c]
+- Updated dependencies [dcbc505]
+- Updated dependencies [fe668e7]
+- Updated dependencies [4a999ab]
+  - @aws-cdk-blocks/hosting@1.1.0
+  - @aws-cdk-blocks/pipeline@1.0.1
+
 ## 1.0.1
 
 ### Patch Changes

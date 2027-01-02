@@ -1,5 +1,136 @@
 # @aws-cdk-blocks/bb-async-job
 
+## 1.0.1
+
+### Patch Changes
+
+- 2fdfac1: `AsyncJob.submit()` and `submitBatch()` now check `delaySeconds` before queueing anything. A value that is not an integer from 0 to 900 throws `AsyncJobErrors.ValidationFailed`, which keeps its name across the RPC boundary. Before, the local mock ran a negative delay immediately and accepted delays above 900 seconds, while on AWS the SQS rejection reached the client as an unnamed 500 error, or from `submitBatch()` as `BatchSubmitFailed`.
+- 8dbfa78: Remove an unused `AsyncJobState` type import from the `AsyncJob` mock entry source (`src/index.mock.ts`). The compiled output and the exported types are unchanged; `AsyncJobState` is still re-exported.
+- 4d0a639: `AsyncJob.submit()` and `submitBatch()` now throw `AsyncJobErrors.ValidationFailed`, in local dev and on AWS, for a payload that cannot be encoded as JSON (`undefined`, a function, a symbol, a bigint anywhere in the value, or a circular reference) instead of a raw `TypeError` that reached the client as an unnamed 500 error, and the local mock now passes the handler the payload's JSON form, as AWS does, rather than the submitted object.
+- 6ddecd9: Reuse validated JSON payloads when enqueuing local AsyncJob batches so a second serialization cannot fail after some jobs have already been queued.
+- 722180b: `AsyncJob.submit()` and `submitBatch()` now validate serialized payloads against the Unicode characters SQS accepts and throw `AsyncJobErrors.ValidationFailed` for unsupported characters in local development and on AWS.
+- 10e476a: An `AsyncJob` whose scope id contains a character SQS doesn't allow in queue names, such as `.`, now deploys. Its queue and dead-letter queue names replace those characters with `-` and add a short hash of the full id, so ids that differ only there stay distinct. Such a job previously passed synth and then failed the deploy. Any queue name that could already deploy is unchanged, including when the disallowed characters fall past the 80-character cut-off.
+- 296e9ee: Make the local AsyncJob tests wait for completed or dead-lettered jobs rather than sleeping for a fixed duration. Delayed-delivery tests check the deadline with a scoped clock for both single and batch submissions. Runtime behavior is unchanged.
+- bdac75d: An app's Lambda now bundles and loads only the Building Blocks it uses: each block declares `sideEffects` in its `package.json`, so an app without a `Tracer` no longer loads the X-Ray SDK or pays for its async hook on every request.
+
+  If your code uses the X-Ray SDK's context without importing `aws-xray-sdk-core`, for example through `process.namespaces.AWSXRay`, import the package or add a `Tracer`. Otherwise that code stops recording segments, possibly without an error. Code that imports `aws-xray-sdk-core` itself needs no change.
+
+  The X-Ray change comes from `@aws-cdk-blocks/bb-tracer`. `aws-cdk-blocks` 1.x accepts newer versions of it, so an app that stays on an earlier `aws-cdk-blocks` also gets the change when its lockfile is refreshed.
+
+- 0f0c781: Preserve unit-test reports by letting AsyncJob and CronJob tests exit naturally and capturing secret and config CLI messages in tests. Runtime behavior is unchanged.
+- d3d658b: The Building Block catalog in the `aws-cdk-blocks` README has a new AWS services column. It shows the services each block uses, and says so when a block provisions nothing itself or when its services depend on the configuration.
+
+  Each block README now carries a single `**AWS services:**` line, which the catalog reads. `npm run sync-docs:check` fails when a block has none, and `@aws-cdk-blocks/create-block` scaffolds the line.
+
+- 8fc2801: The npm discovery keyword is now `cdk-blocks`. Every published package carries it in place of `aws-blocks`, so find them with `npm search keywords:cdk-blocks`. If you publish your own Building Block, tag it `cdk-blocks` to be listed with them. `@aws-cdk-blocks/create-block` scaffolds the new keyword, and in every mode, not only outside the monorepo.
+
+  The Building Block catalog in the `aws-cdk-blocks` README lists keywords for every block. They come from the `keywords` of each package's `package.json`, without the `cdk-blocks` tag that every package carries. Before, the catalog read a `**Keywords:**` line in each README, which only `bb-async-job` and `bb-cron-job` had, so the other 19 rows were blank.
+
+  The `bb-async-job` and `bb-cron-job` READMEs no longer have that line. Its terms moved to the `keywords` of each package, so `npm search` finds them too: for example `worker`, `retry` and `batch` for `bb-async-job`, and `schedule`, `periodic` and `recurring` for `bb-cron-job`.
+
+  The README template of `@aws-cdk-blocks/create-block` no longer has a `**Keywords:**` line, and the next steps printed for a block scaffolded in this repository say to add keywords to its `package.json`.
+
+- 30298fe: Removed unused internal code and redundant tests. Behaviour and public API are unchanged.
+- 598864b: Removed redundant tests. The starter templates' own tests now wait up to 60 seconds for the dev server to start, so a cold start on a slow machine no longer fails them. Behavior and public API are unchanged.
+- Updated dependencies [62eb34e]
+- Updated dependencies [ba17e13]
+- Updated dependencies [1e88d52]
+- Updated dependencies [42eaaa7]
+- Updated dependencies [8f4d84d]
+- Updated dependencies [bdac75d]
+- Updated dependencies [848b6f4]
+- Updated dependencies [d3d658b]
+- Updated dependencies [8fc2801]
+- Updated dependencies [cd1234e]
+- Updated dependencies [e114168]
+- Updated dependencies [0efb3e2]
+- Updated dependencies [6c51a13]
+- Updated dependencies [4e82bd5]
+- Updated dependencies [ab6120b]
+- Updated dependencies [d54eef0]
+- Updated dependencies [bc97b17]
+- Updated dependencies [6f3355b]
+- Updated dependencies [3b66b2a]
+- Updated dependencies [00d30e5]
+- Updated dependencies [00d30e5]
+- Updated dependencies [4a657ed]
+- Updated dependencies [2bba814]
+- Updated dependencies [c9f3dda]
+- Updated dependencies [ef305b8]
+- Updated dependencies [2891978]
+- Updated dependencies [e474b0d]
+- Updated dependencies [3569ea8]
+- Updated dependencies [67a2b28]
+- Updated dependencies [dba8f95]
+- Updated dependencies [e51858a]
+- Updated dependencies [598864b]
+- Updated dependencies [6e0827f]
+- Updated dependencies [87dec66]
+- Updated dependencies [e013282]
+- Updated dependencies [bfadca1]
+- Updated dependencies [ed9bda5]
+- Updated dependencies [901710f]
+- Updated dependencies [e9aaf13]
+- Updated dependencies [98a8ec7]
+- Updated dependencies [753ea44]
+- Updated dependencies [67336fc]
+- Updated dependencies [d0c8db5]
+- Updated dependencies [dc0957f]
+- Updated dependencies [af8ba8e]
+- Updated dependencies [8cf0ec8]
+- Updated dependencies [8d817ff]
+- Updated dependencies [3859e47]
+- Updated dependencies [d26646e]
+- Updated dependencies [619f567]
+- Updated dependencies [cd5cbb5]
+- Updated dependencies [a35c102]
+- Updated dependencies [adcc277]
+- Updated dependencies [82bc015]
+- Updated dependencies [3e49417]
+- Updated dependencies [101b18c]
+- Updated dependencies [cba02e7]
+- Updated dependencies [4ebc833]
+- Updated dependencies [1ed6e32]
+- Updated dependencies [e9f4af0]
+- Updated dependencies [2de6d30]
+- Updated dependencies [572ac31]
+- Updated dependencies [e18fc25]
+- Updated dependencies [2fa0863]
+- Updated dependencies [51cdc0f]
+- Updated dependencies [89d006b]
+- Updated dependencies [c6cd41c]
+- Updated dependencies [8e2da51]
+- Updated dependencies [ad0d6e9]
+- Updated dependencies [8cf1255]
+- Updated dependencies [30298fe]
+- Updated dependencies [42e947d]
+- Updated dependencies [598864b]
+- Updated dependencies [f9a6e94]
+- Updated dependencies [98c16a1]
+- Updated dependencies [6512cdf]
+- Updated dependencies [fe709b2]
+- Updated dependencies [b1f57bc]
+- Updated dependencies [c9e97b8]
+- Updated dependencies [9fcc002]
+- Updated dependencies [ae00f24]
+- Updated dependencies [590ae95]
+- Updated dependencies [bff967a]
+- Updated dependencies [9316f20]
+- Updated dependencies [280d9c6]
+- Updated dependencies [d56734c]
+- Updated dependencies [dcbc505]
+- Updated dependencies [4fa8ff6]
+- Updated dependencies [604ba1b]
+- Updated dependencies [4a999ab]
+- Updated dependencies [bd16eaa]
+- Updated dependencies [01259a7]
+- Updated dependencies [1f7712c]
+  - @aws-cdk-blocks/core@1.1.0
+  - @aws-cdk-blocks/bb-container-compute@1.0.1
+  - @aws-cdk-blocks/bb-kv-store@1.1.0
+  - @aws-cdk-blocks/bb-lambda-compute@1.0.1
+  - @aws-cdk-blocks/bb-logger@1.0.1
+
 ## 1.0.0
 
 The first stable release. The changes since 1.0.0-rc.2 are listed below. The notes for every other change since 0.x are under 1.0.0-rc.0, 1.0.0-rc.1 and 1.0.0-rc.2.

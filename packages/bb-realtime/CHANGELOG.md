@@ -1,5 +1,148 @@
 # @aws-cdk-blocks/bb-realtime
 
+## 1.0.1
+
+### Patch Changes
+
+- d59d548: Fix server-side `subscribe()` on AWS opening a WebSocket that is never closed when the returned unsubscribe runs before the server-side WebSocket is opened (for example, when unsubscribing synchronously).
+- bdac75d: An app's Lambda now bundles and loads only the Building Blocks it uses: each block declares `sideEffects` in its `package.json`, so an app without a `Tracer` no longer loads the X-Ray SDK or pays for its async hook on every request.
+
+  If your code uses the X-Ray SDK's context without importing `aws-xray-sdk-core`, for example through `process.namespaces.AWSXRay`, import the package or add a `Tracer`. Otherwise that code stops recording segments, possibly without an error. Code that imports `aws-xray-sdk-core` itself needs no change.
+
+  The X-Ray change comes from `@aws-cdk-blocks/bb-tracer`. `aws-cdk-blocks` 1.x accepts newer versions of it, so an app that stays on an earlier `aws-cdk-blocks` also gets the change when its lockfile is refreshed.
+
+- d3d658b: The Building Block catalog in the `aws-cdk-blocks` README has a new AWS services column. It shows the services each block uses, and says so when a block provisions nothing itself or when its services depend on the configuration.
+
+  Each block README now carries a single `**AWS services:**` line, which the catalog reads. `npm run sync-docs:check` fails when a block has none, and `@aws-cdk-blocks/create-block` scaffolds the line.
+
+- 8fc2801: The npm discovery keyword is now `cdk-blocks`. Every published package carries it in place of `aws-blocks`, so find them with `npm search keywords:cdk-blocks`. If you publish your own Building Block, tag it `cdk-blocks` to be listed with them. `@aws-cdk-blocks/create-block` scaffolds the new keyword, and in every mode, not only outside the monorepo.
+
+  The Building Block catalog in the `aws-cdk-blocks` README lists keywords for every block. They come from the `keywords` of each package's `package.json`, without the `cdk-blocks` tag that every package carries. Before, the catalog read a `**Keywords:**` line in each README, which only `bb-async-job` and `bb-cron-job` had, so the other 19 rows were blank.
+
+  The `bb-async-job` and `bb-cron-job` READMEs no longer have that line. Its terms moved to the `keywords` of each package, so `npm search` finds them too: for example `worker`, `retry` and `batch` for `bb-async-job`, and `schedule`, `periodic` and `recurring` for `bb-cron-job`.
+
+  The README template of `@aws-cdk-blocks/create-block` no longer has a `**Keywords:**` line, and the next steps printed for a block scaffolded in this repository say to add keywords to its `package.json`.
+
+- 5290e0a: The client response middleware of `Realtime` and `FileBucket` now keeps every own JSON key of an API response, including `__proto__`, as an ordinary data property, and every object it returns has `Object.prototype` as its prototype. Channel and file descriptors still hydrate into live client handles. Apps need no changes.
+- e51858a: The design notes that ship with these packages (`DESIGN.md`, and `VPC-DESIGN.md` in `aws-cdk-blocks`) were corrected where they no longer matched the code. Four API doc comments that an earlier change had separated from their declarations are back: `mintChannelToken` and `LOCAL_TOKEN_SECRET` in `@aws-cdk-blocks/bb-realtime`, `assetProxyCoreJs` in `@aws-cdk-blocks/hosting`, and `setupBlocksInfra` in `@aws-cdk-blocks/core`. No behaviour changes.
+- 30298fe: Removed unused internal code and redundant tests. Behaviour and public API are unchanged.
+- 48ee236: Correct published Realtime and Agent documentation to describe API Gateway WebSocket and DynamoDB rather than the previous AppSync or IoT architecture.
+- b16f2d6: A deployed Realtime connection that sends a `publish` message now gets the same `error` frame the local server returns, instead of no reply. The README now states that ordering is guaranteed only between publishes awaited one after another.
+- 4bc9645: Fix deployed Realtime subscriptions missing the first messages published right after `established` resolved. `publish()` finds subscribers through a DynamoDB global secondary index, which is updated shortly after the subscription is written, so a publish sent at once could find no subscriber and drop the message. The server now confirms a subscription once `publish()` can find it, or after at most about 3 seconds: if the index still doesn't show it, or the lookup fails (for example, read throttling), it confirms anyway and logs a warning, so `established` never waits longer than that. This also covers a connection that unsubscribes from a channel and subscribes to it again right away: the server waits for the new subscription, not the previous one the index may still show.
+- 7b5a1d5: Documents that Realtime delivery is best-effort and how to build on it: save first, publish as a hint with an id and version, re-sync in `onReconnect`, and publish from an `AsyncJob` when a failed publish must be retried.
+- 602ca2a: A Realtime client tries to reconnect within half a second after its WebSocket drops, where it used to wait 1 second, so it misses fewer messages. If that attempt fails it retries as before, with random waits added so clients that are cut off together do not reconnect together. When the server stays unreachable, the client now gives up after 6 attempts with waits of 31 to 48 seconds in total, where it used to give up after 5 attempts with waits of 31 seconds. While a server is down, a single client therefore comes back somewhat later than before: after 1 second of downtime it is connected again after about 1.9 seconds instead of 1.4, after 10 seconds after about 19 seconds instead of 16.
+
+  The waits count only the time between attempts. Each attempt adds the time it takes to fail, and as before the client sets no time limit for a connection that stalls without failing.
+
+  When two subscriptions on a channel use the same callback function, unsubscribing one no longer silences the other. The function is still called once per message, until every subscription that uses it has unsubscribed.
+
+  The subscriptions of a channel share one stored token. A subscribe from a handle that the app kept no longer replaces it with an older one, and a reconnect of the deployed client uses the newest connect token that a subscribe brought.
+
+- 90a36ef: The Realtime WebSocket handler now ignores a `GoneException` when it replies to a subscribe from a client that has already disconnected, instead of failing the invocation and logging the SDK error.
+- cb1dc82: Server-side `Realtime` subscribers in the same process now each receive their own copy of a published message, in the JSON form a WebSocket delivers. Before, the local mock (and, on AWS, same-process delivery before a subscriber's socket was live) handed every handler the publisher's object, so a handler that mutated its message changed it for the next handler and for the publisher, and values such as a `Date` arrived unconverted.
+- 4393287: With `defaults.accessLogging` on, the Realtime WebSocket stage now also has execution logging at `INFO`, next to its JSON access logs. Data trace stays off, so message bodies are not logged. It uses the account-level API Gateway CloudWatch Logs role the access logs already need, so no second `AWS::ApiGateway::Account` is created. The execution log group (`/aws/apigateway/{apiId}/rt`) gets the stack's log retention and removal policy, instead of being left with no expiry outside the stack. A small custom-resource Lambda (CDK's `LogRetention`) applies them and reuses the group if it already exists, so turning `accessLogging` off and on again deploys cleanly. With `accessLogging` off (the default in both presets) nothing changes.
+- f9a6e94: Remove test assertions that duplicate what each test already checks about the current behavior. Tests only; no behavior change.
+- Updated dependencies [62eb34e]
+- Updated dependencies [ba17e13]
+- Updated dependencies [1e88d52]
+- Updated dependencies [42eaaa7]
+- Updated dependencies [8f4d84d]
+- Updated dependencies [bdac75d]
+- Updated dependencies [848b6f4]
+- Updated dependencies [d3d658b]
+- Updated dependencies [8fc2801]
+- Updated dependencies [cd1234e]
+- Updated dependencies [e114168]
+- Updated dependencies [0efb3e2]
+- Updated dependencies [6c51a13]
+- Updated dependencies [d54eef0]
+- Updated dependencies [bc97b17]
+- Updated dependencies [6f3355b]
+- Updated dependencies [3b66b2a]
+- Updated dependencies [00d30e5]
+- Updated dependencies [00d30e5]
+- Updated dependencies [4a657ed]
+- Updated dependencies [2bba814]
+- Updated dependencies [c9f3dda]
+- Updated dependencies [ef305b8]
+- Updated dependencies [2891978]
+- Updated dependencies [e474b0d]
+- Updated dependencies [3569ea8]
+- Updated dependencies [67a2b28]
+- Updated dependencies [dba8f95]
+- Updated dependencies [e51858a]
+- Updated dependencies [598864b]
+- Updated dependencies [6e0827f]
+- Updated dependencies [87dec66]
+- Updated dependencies [e013282]
+- Updated dependencies [bfadca1]
+- Updated dependencies [ed9bda5]
+- Updated dependencies [901710f]
+- Updated dependencies [e9aaf13]
+- Updated dependencies [98a8ec7]
+- Updated dependencies [753ea44]
+- Updated dependencies [67336fc]
+- Updated dependencies [d0c8db5]
+- Updated dependencies [dc0957f]
+- Updated dependencies [af8ba8e]
+- Updated dependencies [8cf0ec8]
+- Updated dependencies [8d817ff]
+- Updated dependencies [3859e47]
+- Updated dependencies [d26646e]
+- Updated dependencies [619f567]
+- Updated dependencies [cd5cbb5]
+- Updated dependencies [a35c102]
+- Updated dependencies [adcc277]
+- Updated dependencies [82bc015]
+- Updated dependencies [3e49417]
+- Updated dependencies [101b18c]
+- Updated dependencies [cba02e7]
+- Updated dependencies [4ebc833]
+- Updated dependencies [1ed6e32]
+- Updated dependencies [e9f4af0]
+- Updated dependencies [2de6d30]
+- Updated dependencies [572ac31]
+- Updated dependencies [e18fc25]
+- Updated dependencies [2fa0863]
+- Updated dependencies [51cdc0f]
+- Updated dependencies [89d006b]
+- Updated dependencies [c6cd41c]
+- Updated dependencies [8e2da51]
+- Updated dependencies [ad0d6e9]
+- Updated dependencies [8cf1255]
+- Updated dependencies [30298fe]
+- Updated dependencies [42e947d]
+- Updated dependencies [598864b]
+- Updated dependencies [f9a6e94]
+- Updated dependencies [98c16a1]
+- Updated dependencies [6512cdf]
+- Updated dependencies [fe709b2]
+- Updated dependencies [b1f57bc]
+- Updated dependencies [f11f0a6]
+- Updated dependencies [81190fd]
+- Updated dependencies [8ebe82f]
+- Updated dependencies [1cd3cc2]
+- Updated dependencies [c9e97b8]
+- Updated dependencies [9fcc002]
+- Updated dependencies [ae00f24]
+- Updated dependencies [590ae95]
+- Updated dependencies [bff967a]
+- Updated dependencies [9316f20]
+- Updated dependencies [280d9c6]
+- Updated dependencies [d56734c]
+- Updated dependencies [dcbc505]
+- Updated dependencies [4fa8ff6]
+- Updated dependencies [604ba1b]
+- Updated dependencies [4a999ab]
+- Updated dependencies [bd16eaa]
+- Updated dependencies [01259a7]
+- Updated dependencies [1f7712c]
+  - @aws-cdk-blocks/core@1.1.0
+  - @aws-cdk-blocks/bb-kv-store@1.1.0
+  - @aws-cdk-blocks/bb-lambda-compute@1.0.1
+  - @aws-cdk-blocks/bb-logger@1.0.1
+  - @aws-cdk-blocks/bb-secret@1.0.1
+
 ## 1.0.0
 
 The first stable release. The changes since 1.0.0-rc.2 are listed below. The notes for every other change since 0.x are under 1.0.0-rc.0, 1.0.0-rc.1 and 1.0.0-rc.2.
