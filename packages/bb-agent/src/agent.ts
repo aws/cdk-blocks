@@ -112,6 +112,16 @@ function reportedUsage(agent: StrandsAgent): TokenUsage | undefined {
 	return { inputTokens: u.inputTokens, outputTokens: u.outputTokens, totalTokens: u.totalTokens };
 }
 
+/** The largest `Limit` a DynamoDB Query takes: the field is a 32-bit integer. */
+const MAX_QUERY_LIMIT = 2 ** 31 - 1;
+
+/**
+ * How many messages each query of `getPendingInterrupts()` reads, newest first. The row that ends the
+ * search is usually among the newest, but a turn can write any number of tool rows after it. The last
+ * query has no limit, which bounds how many requests the search adds to a read of the whole conversation.
+ */
+const PENDING_INTERRUPT_PAGES = [20, 100, undefined];
+
 /** `appState` keys holding the per-turn cap counters, so they survive `resume()`. */
 const MODEL_CALL_COUNT_KEY = '__bbAgentModelCallCount';
 const TOOL_CALL_COUNT_KEY = '__bbAgentToolCallCount';
@@ -1438,8 +1448,6 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 	 *
 	 * @param options.userId - The caller's user id; the conversation must have been created by
 	 *   createConversationId(userId).
-	 *
-	 * TODO: optimize — query in reverse with limit instead of loading all messages.
 	 */
 	async getPendingInterrupts(conversationId: string, options: { userId: string }): Promise<Array<{ id: string; name: string; reason?: any }>> {
 		if (!this.messages) return [];
@@ -1447,20 +1455,23 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 		if (!(await this.ownsConversation(conversationId, userId))) return [];
 		// Single pass in reverse: collect approval IDs until we hit the interrupt
 		const approvedIds = new Set<string>();
-		let lastInterrupt: any = null;
-		for await (const { value: msg } of this.messages.query({ where: { conversationId: { equals: conversationId } }, order: 'desc' })) {
-			if (msg.role === 'approval') {
-				approvedIds.add(JSON.parse(msg.metadata).interruptId);
-			} else if (msg.role === 'interrupt') {
-				lastInterrupt = msg;
-				break;
-			} else if (msg.role === 'assistant') {
-				return [];
+		let cursor: string | undefined;
+		for (const limit of PENDING_INTERRUPT_PAGES) {
+			const page = this.messages.query({ where: { conversationId: { equals: conversationId } }, order: 'desc', limit, cursor });
+			for await (const { value: msg } of page) {
+				if (msg.role === 'approval') {
+					approvedIds.add(JSON.parse(msg.metadata).interruptId);
+				} else if (msg.role === 'interrupt') {
+					const interrupts: Array<{ id: string; name: string; reason?: any }> = JSON.parse(msg.metadata).interrupts;
+					return interrupts.filter(i => !approvedIds.has(i.id));
+				} else if (msg.role === 'assistant') {
+					return [];
+				}
 			}
+			cursor = page.cursor;
+			if (!cursor) break;
 		}
-		if (!lastInterrupt) return [];
-		const interrupts: Array<{ id: string; name: string; reason?: any }> = JSON.parse(lastInterrupt.metadata).interrupts;
-		return interrupts.filter(i => !approvedIds.has(i.id));
+		return [];
 	}
 
 	/** List all conversations for a user. */
@@ -1507,7 +1518,8 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 		// messages" so neither 0 nor a negative value is silently read as "no limit".
 		if (options?.limit !== undefined && options.limit <= 0) return [];
 		const result: Message[] = [];
-		for await (const { value: item } of this.messages.query({ where: { conversationId: { equals: id } }, order: 'desc' })) {
+		const limit = options.limit === undefined ? undefined : Math.min(options.limit, MAX_QUERY_LIMIT);
+		for await (const { value: item } of this.messages.query({ where: { conversationId: { equals: id } }, order: 'desc', limit })) {
 			result.push({
 				messageId: item.messageId,
 				role: item.role,
@@ -1518,9 +1530,6 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 				...(item.resumedInterruptIds && { resumedInterruptIds: item.resumedInterruptIds }),
 				metadata: JSON.parse(item.metadata),
 			});
-			// Explicit undefined check so a valid positive limit caps results; 0 and
-			// negatives are already handled above.
-			if (options?.limit !== undefined && result.length >= options.limit) break;
 		}
 		return result.reverse();
 	}

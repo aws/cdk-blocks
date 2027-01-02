@@ -158,6 +158,13 @@ The conversation record in the `convos` table is keyed by `{ userId, conversatio
 
 **A `'shared'` session id is checked before dispatch (`validation.ts`).** With `sessionScope: 'shared'` the caller's `conversationId` is the Strands session id, a path in the session bucket, and on AWS the AgentCore `runtimeSessionId`, each with its own rules: Strands accepts only `[a-z0-9_-]`, and AgentCore 33 to 256 characters. `stream()` therefore calls `validateSharedSessionId()` in `AgentBase`, so the local and the deployed Agent refuse the same ids with the same `InvalidUsage` before anything is dispatched; `src/parity.test.ts` runs one table against both. Before, an id over 256 characters failed in a different way in each: locally the turn failed with `StreamFailed: Internal error`, and on AWS `stream()` rejected with AgentCore's raw `ValidationException`. Every other session id is a `createConversationId()` UUID or a fixed-length hash. `toRuntimeSessionId()` (`agent.aws.ts`) still hashes any id outside 33 to 256 characters, so no path can send AgentCore an id it rejects. The local FileBucket mock stores each `/`-separated key segment as one file name, which most file systems cap at 255 bytes, so a 256-character shared id is accepted by `stream()` locally and its turn then fails to save the session; S3 has no such limit.
 
+## Reading the message history
+
+A DynamoDB Query without a `Limit` reads up to 1 MB, however few rows its caller uses, so both reads that need only the newest messages say how many:
+
+- `getConversation(id, { userId, limit })` passes `limit` to the query. Without `limit` it reads the whole conversation.
+- `getPendingInterrupts()` reads newest first until an `assistant` row (nothing is pending) or an `interrupt` row (what its `approval` rows did not answer is pending). That is usually one of the last few rows, but a turn that is still running can have any number of tool rows after it. So the search reads 20 rows, then 100, then the rest without a limit: at most two requests more than a read of the whole conversation, and never a row twice.
+
 ## Session Persistence
 
 Two storage backends, same FileBucket BB:

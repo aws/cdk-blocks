@@ -1578,6 +1578,22 @@ describe('conversation ownership on write paths', () => {
 		assert.strictEqual(done.type, 'done');
 	});
 
+	// history-reads.aws.test.ts covers the same search on DynamoDB, with its cost.
+	test('getPendingInterrupts() finds an interrupt behind hundreds of newer messages', async () => {
+		const userId = 'test-user';
+		const agent = new Agent(new Scope('test-pending-behind-many'), 'pend', { systemPrompt: 'test', model: { deployed: { provider: 'canned' }, local: { provider: 'canned' } } });
+		const conversationId = await agent.createConversationId(userId);
+		const save = (n: number, role: 'interrupt' | 'approval' | 'tool-call', metadata: object) =>
+			agent['messages']?.put(
+				{ conversationId, messageId: String(n).padStart(8, '0') },
+				{ conversationId, messageId: String(n).padStart(8, '0'), role, content: '', contentType: 'text', userId, createdAt: n, metadata: JSON.stringify(metadata) },
+			);
+		await save(0, 'interrupt', { interrupts: [{ id: 'a', name: 'approve:a' }, { id: 'b', name: 'approve:b' }] });
+		await save(1, 'approval', { interruptId: 'a', approved: true });
+		for (let n = 2; n < 150; n++) await save(n, 'tool-call', { toolName: 't' });
+		assert.deepStrictEqual(await agent.getPendingInterrupts(conversationId, { userId }), [{ id: 'b', name: 'approve:b' }]);
+	});
+
 	// Regression: a JavaScript (or any-typed) caller still on the old one-argument
 	// form got [] on the mock and an opaque marshalling error on AWS. It must fail
 	// loudly with a message that names the new signature.
