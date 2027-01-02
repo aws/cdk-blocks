@@ -50,6 +50,17 @@ export interface ModelConfig {
 	 */
 	cacheConfig?: false | { strategy: 'auto' | 'anthropic' };
 	/**
+	 * Bedrock strict tool decoding. Other providers ignore this option.
+	 * `true` maps to Strands `BedrockModel({ strictTools })`: Bedrock constrains the model's
+	 * tool-call arguments to each tool's input schema, sent with `additionalProperties: false`
+	 * on every object, so a free-form object parameter can only be filled with `{}`. Bedrock
+	 * rejects schemas outside its strict subset (for example `minimum`/`maximum`, which zod also
+	 * writes for `z.number().int()`, or `multipleOf`) with a 400 at request time, and compiles
+	 * each new schema on first use. Off by default; the block's zod validation of tool
+	 * parameters still runs before the handler either way.
+	 */
+	strictTools?: boolean;
+	/**
 	 * @deprecated Not applied: no model provider reads this field, so setting it has no effect.
 	 * Use {@link ModelConfig.guardrail} to attach an existing Bedrock guardrail. The agent logs a
 	 * warning when this field is set.

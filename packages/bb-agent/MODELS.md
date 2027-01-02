@@ -37,6 +37,19 @@ model: { deployed: { provider: 'bedrock', modelId: profileArn, cacheConfig: { st
 - A cache hit needs an identical prefix. Calls without a conversation ID that use an `untrustedOutput` tool get a different system prompt each time, so they cannot reuse the system or message checkpoints of an earlier call. Identical tool definitions can still hit.
 - Bedrock's `usage.inputTokens` excludes cache reads and writes; check invocation metrics or logs for cache hits.
 
+## Strict tool decoding
+
+`strictTools: true` on a Bedrock model config turns on Bedrock strict tool use (Strands `BedrockModel({ strictTools })`): the model's tool-call arguments are constrained to each tool's input schema. Off by default. The `openai-api` and `canned` providers ignore the option.
+
+```typescript
+model: { deployed: { ...BedrockModels.BALANCED, strictTools: true } }
+```
+
+- Each tool's schema is sent with `additionalProperties: false` on every object, so a free-form object parameter (`z.record(...)`, `z.object({}).passthrough()`) can only be filled with `{}`.
+- Bedrock accepts only a subset of JSON Schema. A tool schema with `minimum`/`maximum`, `multipleOf` or a recursive `$ref` fails the call with a 400. That includes `z.number().int()`: zod writes the safe-integer range as `minimum` and `maximum`. Use `z.number()` and check the value in the handler.
+- Bedrock compiles each new schema on first use, which can take about 90 seconds, and most models limit how many optional and nullable properties a schema has. Not every model supports strict tool use. See [Bedrock structured outputs](https://docs.aws.amazon.com/bedrock/latest/userguide/structured-output.html).
+- The block still validates tool parameters against the tool's zod schema before the handler runs.
+
 ## Ollama Presets
 
 Convenience shortcuts for local development using [Ollama](https://ollama.com/). Requires Ollama installed and running (`ollama serve`), model pulled (`ollama pull <model-id>`). Uses the default endpoint `http://localhost:11434/v1`.

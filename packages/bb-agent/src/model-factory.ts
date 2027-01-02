@@ -247,6 +247,7 @@ export async function createStrandsModel(config?: ModelConfig, log?: ChildLogger
 			modelId: config.modelId,
 			// `auto` leaves the decision to Strands, which knows how Bedrock caches each model.
 			...(config.cacheConfig !== false && { cacheConfig: { strategy: config.cacheConfig?.strategy ?? 'auto' } }),
+			...(config.strictTools !== undefined && { strictTools: config.strictTools }),
 			...(config.guardrail && {
 				guardrailConfig: {
 					guardrailIdentifier: config.guardrail.identifier,

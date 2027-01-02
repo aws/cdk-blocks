@@ -3631,6 +3631,19 @@ describe('model-factory', () => {
 		}
 	});
 
+	test('passes ModelConfig.strictTools to the Bedrock model', async () => {
+		const cases: [ModelConfig, boolean | undefined][] = [
+			[BedrockModels.BALANCED, undefined],
+			[{ ...BedrockModels.BALANCED, strictTools: true }, true],
+			[{ ...BedrockModels.BALANCED, strictTools: false }, false],
+		];
+		for (const [config, expected] of cases) {
+			const model = await createStrandsModel(config);
+			assert.ok(model instanceof BedrockModel);
+			assert.strictEqual(model.getConfig().strictTools, expected, JSON.stringify(config));
+		}
+	});
+
 	test('passes ModelConfig.guardrail to the Bedrock model', async () => {
 		const model = await createStrandsModel({
 			provider: 'bedrock',
