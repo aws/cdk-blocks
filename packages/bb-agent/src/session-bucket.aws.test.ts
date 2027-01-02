@@ -19,6 +19,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert';
+import { readFileSync } from 'node:fs';
 import { Scope, getSdkIdentifiers } from '@aws-cdk-blocks/core';
 import { FileBucket } from '@aws-cdk-blocks/bb-file-bucket';
 import type { ChildLogger } from '@aws-cdk-blocks/bb-logger';
@@ -93,4 +94,13 @@ test('deployed Agent: a session bucket name that fits is still the fullId, byte-
 	const { configs, Spy } = s3StorageSpy();
 	createDeployedSnapshotStorage(bucket, noopLog(), Spy);
 	assert.strictEqual(configs[0].bucket, bucket.fullId);
+});
+
+test('declares @aws-sdk/client-s3, which Strands S3Storage imports', () => {
+	// Strands lists the client only as an optional peer dependency, so an undeclared one would
+	// resolve through npm hoisting alone and fail under a nested npm install or pnpm.
+	const pkg: { dependencies?: Record<string, string> } = JSON.parse(
+		readFileSync(new URL('../package.json', import.meta.url), 'utf8'),
+	);
+	assert.ok(pkg.dependencies?.['@aws-sdk/client-s3']);
 });

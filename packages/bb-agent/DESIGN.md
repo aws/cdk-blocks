@@ -290,7 +290,7 @@ All providers are Strands model implementations, mapped from CDK Blocks' `ModelC
 
 ### Strands and its peer dependencies
 
-Strands is loaded with `import()` on the first agent turn, but a bundler still resolves it in every app, because the `aws-cdk-blocks` umbrella re-exports `Agent`. Its required peer dependencies (`@modelcontextprotocol/client`, `@opentelemetry/api` and `zod`) are therefore `dependencies` of this package: the app declares only the umbrella, and pnpm with `autoInstallPeers: false` or npm with `legacy-peer-deps` would otherwise not install them.
+Strands is loaded with `import()` on the first agent turn, but a bundler still resolves it in every app, because the `aws-cdk-blocks` umbrella re-exports `Agent`. Its required peer dependencies (`@modelcontextprotocol/client`, `@opentelemetry/api` and `zod`) are therefore `dependencies` of this package: the app declares only the umbrella, and pnpm with `autoInstallPeers: false` or npm with `legacy-peer-deps` would otherwise not install them. The deployed agent's session storage (`@strands-agents/sdk/session/s3-storage`) imports `@aws-sdk/client-s3`, an optional peer that no installer adds on its own, so it is a `dependency` too.
 
 ## CannedProvider
 
