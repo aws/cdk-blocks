@@ -4,7 +4,7 @@
 import { test, describe, afterEach, type TestContext } from 'node:test';
 import assert from 'node:assert';
 import { once } from 'node:events';
-import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
@@ -1434,6 +1434,38 @@ describe('deleteConversation ownership scoping', () => {
 
 		const after = await agent.getConversation(convId, { userId: ownerId });
 		assert.strictEqual(after.length, 0, 'owner delete should remove all messages');
+	});
+
+	// Regression: the session bucket is versioned, and deleteConversation() deleted the session
+	// snapshot with a plain delete, which only adds a delete marker. The snapshot, which holds the
+	// whole model history (the user's own words included), stayed as a noncurrent version until
+	// the bucket's noncurrent-version expiration (90 days by default) removed it.
+	test('removes every stored version of the session snapshot, not just the current one', async () => {
+		const scope = new Scope('test-del-versions');
+		const agent = new Agent(scope, 'dv', { systemPrompt: 'test', model: { deployed: { provider: 'canned' }, local: { provider: 'canned' } } });
+		const sessionDir = join(process.cwd(), '.cdk-blocks', 'local', 'data', `${agent.fullId}-sn`);
+		const userId = 'owner-1';
+		const secret = 'my secret address is 1 Main St';
+		const convId = await agent.createConversationId(userId);
+		// This conversation's files only (its id is in every path), so data of earlier runs doesn't count.
+		const filesMentioning = (dir: string, text: string): string[] =>
+			readdirSync(dir, { recursive: true, withFileTypes: true })
+				.filter((e) => e.isFile())
+				.map((e) => join(e.parentPath, e.name))
+				.filter((f) => f.includes(convId) && readFileSync(f, 'utf8').includes(text));
+		// Two turns, so the snapshot has an older version as well as the current one.
+		await (await agent.stream(secret, { conversationId: convId, userId })).complete();
+		await (await agent.stream('and another thing', { conversationId: convId, userId })).complete();
+		assert.ok(filesMentioning(sessionDir, secret).length > 0, 'fixture: the snapshot holds the message before the delete');
+
+		await agent.deleteConversation(convId, userId);
+
+		assert.deepStrictEqual(await agent.getConversation(convId, { userId }), []);
+		const left = filesMentioning(sessionDir, secret).map((f) => f.slice(sessionDir.length + 1));
+		assert.deepStrictEqual(left, [], 'no version of the session snapshot may keep the deleted conversation');
+		const sessionFiles = readdirSync(sessionDir, { recursive: true, withFileTypes: true })
+			.filter((e) => e.isFile() && join(e.parentPath, e.name).includes(convId));
+		assert.deepStrictEqual(sessionFiles.map((e) => e.name), [], 'nothing of the session is left, delete markers included');
 	});
 });
 
