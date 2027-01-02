@@ -81,6 +81,18 @@ const signUp = async (name: string) => {
 };
 const uniqueSuffix = () => `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
+// On AWS, a read right after a write may return the old value, so poll for the written one.
+// Returns the last value read.
+async function readUntil<T>(read: () => Promise<T>, expected: T): Promise<T> {
+  const deadline = Date.now() + 15_000;
+  let value = await read();
+  while (value !== expected && Date.now() < deadline) {
+    await sleep(200);
+    value = await read();
+  }
+  return value;
+}
+
 // Signal the dev server's process group; signal 0 only reports whether any of it is still alive.
 function signalServer(pid: number, signal: NodeJS.Signals | 0) {
   try {
@@ -291,11 +303,17 @@ test('FileBucket - an unsupported content type is declined', async () => {
 // A runtime config value backed by SSM Parameter Store (local file in dev).
 test('AppSetting - set and get a flag', async () => {
   await signUp(`flag-${uniqueSuffix()}`);
-  const setResult = await api.setFlag('on');
-  assert.strictEqual(setResult.success, true);
+  const original = await api.getFlag();
+  // Unique, so a value left by an earlier run can't pass for this write.
+  const flag = `on-${uniqueSuffix()}`;
+  try {
+    const setResult = await api.setFlag(flag);
+    assert.strictEqual(setResult.success, true);
 
-  const value = await api.getFlag();
-  assert.strictEqual(value, 'on');
+    assert.strictEqual(await readUntil(() => api.getFlag(), flag), flag);
+  } finally {
+    await api.setFlag(original);
+  }
 });
 
 // ─── Secret ─────────────────────────────────────────────────────────────────
@@ -305,12 +323,18 @@ test('AppSetting - set and get a flag', async () => {
 // We set, rotate, then assert current + previous + that two versions are labeled.
 test('Secret - rotate keeps the previous value readable', async () => {
   await signUp(`secret-${uniqueSuffix()}`);
-  await api.rotateApiKey('key-v1');
-  await api.rotateApiKey('key-v2');
+  // Unique, so values left by an earlier run can't pass for these writes.
+  const suffix = uniqueSuffix();
+  const previous = `key-v1-${suffix}`;
+  const current = `key-v2-${suffix}`;
+  await api.rotateApiKey(previous);
+  await api.rotateApiKey(current);
 
-  assert.strictEqual(await api.getApiKey(), 'key-v2');
-  assert.strictEqual(await api.getPreviousApiKey(), 'key-v1');
-  assert.strictEqual(await api.apiKeyVersionCount(), 2);
+  // On AWS, `apiKey` caches each value it reads for 5 minutes per Lambda instance,
+  // so an old value read here can outlast the wait.
+  assert.strictEqual(await readUntil(() => api.getApiKey(), current), current);
+  assert.strictEqual(await readUntil(() => api.getPreviousApiKey(), previous), previous);
+  assert.strictEqual(await readUntil(() => api.apiKeyVersionCount(), 2), 2);
 });
 
 // ─── KnowledgeBase ────────────────────────────────────────────────────────
