@@ -67,8 +67,18 @@ export type {
 	AgentConfig,
 	AgentResult,
 	AgentStreamChunk,
+	AgentStreamResult,
 	AgentTool,
+	BedrockGuardrail,
+	// Renamed here: generic names on the umbrella root would claim them for every block.
+	Conversation as AgentConversation,
+	ConversationManagerConfig as AgentConversationManagerConfig,
 	DefaultToolContext,
+	InferenceConfig as AgentInferenceConfig,
+	InterruptResponse,
+	JSONValue,
+	Message as AgentMessage,
+	MessageMetadata as AgentMessageMetadata,
 	ModelConfig,
 	StreamOptions,
 	TokenUsage,
@@ -78,7 +88,7 @@ export type {
 	ToolHandlerArgs,
 	ToolsConfig,
 } from '@aws-cdk-blocks/bb-agent';
-export { Agent, AgentErrors, BedrockModels, OllamaModels } from '@aws-cdk-blocks/bb-agent';
+export { Agent, AgentErrors, BedrockModels, InterruptError, OllamaModels } from '@aws-cdk-blocks/bb-agent';
 export type { AppSettingOptions } from '@aws-cdk-blocks/bb-app-setting';
 export { AppSetting, AppSettingErrors } from '@aws-cdk-blocks/bb-app-setting';
 export type {

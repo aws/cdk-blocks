@@ -10,6 +10,8 @@ AI agent with streaming, tool calling, and conversation persistence. Powered by 
 
 > Design & mock parity details: [DESIGN.md](./DESIGN.md) · Model presets, guardrails and Bedrock access: [MODELS.md](./MODELS.md)
 
+In an app that depends only on `aws-cdk-blocks`, import what this README imports from `@aws-cdk-blocks/bb-agent` from `aws-cdk-blocks` instead (`Agent`, `AgentErrors`, `InterruptError`, `BedrockModels`, and types such as `InterruptResponse`; the generic type names carry an `Agent` prefix there: `Message` is `AgentMessage`, `MessageMetadata` is `AgentMessageMetadata`, `Conversation` is `AgentConversation`, `InferenceConfig` is `AgentInferenceConfig` and `ConversationManagerConfig` is `AgentConversationManagerConfig`), and the chat client from `aws-cdk-blocks/agent-client`.
+
 ## Quick start
 
 ```typescript
@@ -697,7 +699,7 @@ tools: (tool) => ({
 
 ## Client API — `createChat` (recommended)
 
-`createChat` is the client API for a chat UI. Import it from `@aws-cdk-blocks/bb-agent/client`. One call, `chat.sendMessage('Hello')`, subscribes to the turn's channel and then sends, so no early chunk is lost. `createChat` takes one `transport`: build it with `realtimeTransport`, which subscribes to the Realtime channel the agent publishes chunks on.
+`createChat` is the client API for a chat UI. Import it from `@aws-cdk-blocks/bb-agent/client`, or from `aws-cdk-blocks/agent-client` in an app that depends only on `aws-cdk-blocks` (the same exports). One call, `chat.sendMessage('Hello')`, subscribes to the turn's channel and then sends, so no early chunk is lost. `createChat` takes one `transport`: build it with `realtimeTransport`, which subscribes to the Realtime channel the agent publishes chunks on.
 
 **Backend** (`cdk-blocks/index.ts`): the methods the client calls. Each one takes the user from the session (see [Authorization](#authorization)).
 
