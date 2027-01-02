@@ -15,7 +15,7 @@ import type { z } from 'zod';
 import { createStrandsModel, checkModelHealth } from './model-factory.js';
 import { type messageSchema, type conversationSchema, agentStreamChunkSchema, conversationsTableOptions, messagesTableOptions } from './schemas.js';
 import type { AgentConfig, AgentStreamChunk, AgentStreamResult, StreamOptions, Message, MessageMetadata, Conversation, TokenUsage, ConversationManagerConfig, ModelConfig, JSONValue, InterruptResponse, DefaultToolContext, AgentTool, ToolDefinition, ToolHandlerArgs, CannedToolHints } from './types.js';
-import { AgentErrors, agentErrorFromChunk, blocksAgentError, brandedModelUnavailableMessage, classifyModelAccessError, InterruptError, isModelGoneError, walkCauseChain } from './errors.js';
+import { AgentErrors, agentErrorFromChunk, blocksAgentError, brandedModelUnavailableMessage, classifyModelAccessError, InterruptError, isModelAccessRefusal, isModelGoneError, walkCauseChain } from './errors.js';
 import { createUntrustedNonce, untrustedDataInstructions, wrapUntrustedToolError, wrapUntrustedToolOutput } from './untrusted.js';
 import type { TurnTag } from './turn-identity.js';
 import { TurnOutcomes } from './turn-outcomes.js';
@@ -992,7 +992,57 @@ export class AgentBase<TContext = DefaultToolContext> extends Scope {
 			}
 		});
 
+		if (resolvedConfig) await this.fallBackOnRefusal(agent, configs, resolvedConfig, cannedHints);
+
 		return agent;
+	}
+
+	/**
+	 * With a fallback list, moves a turn to the next candidate when the selected model refuses the call
+	 * itself ({@link isModelAccessRefusal}: HTTP 401/403, a Bedrock access refusal). The health check
+	 * can't see those: it only shows that the model exists, so a model the account or key may not
+	 * invoke is selected and then fails the turn.
+	 *
+	 * Only while nothing of the turn has happened: the refusal must come from a model call that
+	 * streamed nothing, before any tool call and before any model call answered (so never on a
+	 * `resume()`, which runs the approved tool first). The failed call is then retried through
+	 * Strands' own model-retry path (`AfterModelCallEvent.retry`) on the next candidate that passes its
+	 * health check: the turn isn't started again, so no row is saved twice, no chunk is published
+	 * twice, and no tool runs twice. A refusal later in the turn fails it, as before.
+	 *
+	 * The canned provider is never a refusal fallback (the one the local Agent appends, or one the app
+	 * lists): a canned answer would hide an access problem the error message explains.
+	 */
+	private async fallBackOnRefusal(agent: StrandsAgent, configs: ModelConfig[], resolved: ModelConfig, cannedHints: Map<string, CannedToolHints> | undefined): Promise<void> {
+		const remaining = configs.slice(configs.indexOf(resolved) + 1).filter((c) => c.provider !== 'canned');
+		if (remaining.length === 0) return;
+		const { AfterModelCallEvent, BeforeToolCallEvent, ModelStreamUpdateEvent } = await loadStrands();
+		const describe = (c: ModelConfig) => `${c.provider}${c.modelId ? ` (${c.modelId})` : ''}`;
+		let current = resolved;
+		// Set once anything of the turn happened that a retry on another model could repeat or contradict.
+		let started = false;
+		agent.addHook(ModelStreamUpdateEvent, () => {
+			started = true;
+		});
+		agent.addHook(BeforeToolCallEvent, () => {
+			started = true;
+		});
+		agent.addHook(AfterModelCallEvent, async (event) => {
+			if (!event.error) {
+				started = true;
+				return;
+			}
+			if (started || event.retry || !isModelAccessRefusal(event.error)) return;
+			while (remaining.length > 0) {
+				const next = remaining.shift() as ModelConfig;
+				if (!(await checkModelHealth(next, this.log, this.buildUserAgentChain()))) continue;
+				this.log.warn(`Model ${describe(current)} refused the call; running the turn on the next candidate, ${describe(next)}`, errorCauseShape(event.error));
+				agent.model = await createStrandsModel(next, this.log, cannedHints, this.buildUserAgentChain());
+				current = next;
+				event.retry = true;
+				return;
+			}
+		});
 	}
 
 	/**
