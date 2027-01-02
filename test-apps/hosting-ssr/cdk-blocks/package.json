@@ -16,6 +16,8 @@
     }
   },
   "dependencies": {
+    "@playwright/test": "^1.66.1",
+    "@types/react": "^19.3.4",
     "next": "^16.5.3"
   }
 }
