@@ -108,6 +108,9 @@ export class AppSetting<T = string> extends Scope {
 	 * Returns the stored SSM parameter value. The parameter is guaranteed
 	 * to exist because the CDK layer creates it with the initial value.
 	 *
+	 * A read right after `put()` may return the previous value: the SSM API
+	 * reference states no read-after-write guarantee for `GetParameter`.
+	 *
 	 * @returns The current value.
 	 * @throws {AppSettingErrors.ParameterNotFound} If the parameter does not exist in SSM (e.g., deleted out-of-band).
 	 *

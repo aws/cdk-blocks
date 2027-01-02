@@ -194,6 +194,10 @@ export class AppSetting<T = string> extends Scope {
 	 *
 	 * Returns the stored value from `.cdk-blocks/local/data/settings.json`.
 	 *
+	 * On AWS, a read right after `put()` may return the previous value: the SSM
+	 * API reference states no read-after-write guarantee for `GetParameter`.
+	 * Locally it always returns the latest write.
+	 *
 	 * @returns The current value.
 	 * @throws {MockDataFileError} Locally, if `.cdk-blocks/local/data/settings.json` exists but is not
 	 *   a JSON object. The error names the file, which is left unchanged.
