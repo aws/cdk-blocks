@@ -432,7 +432,7 @@ export function productionDestroyDeps(
     selected.stacks
       .filter((stack) => inVerifiedAccount(stack, selected.account))
       .map(({ stackName, region }) => ({ stackName, region }));
-  let eventsBefore: ReadonlyMap<string, string> = new Map();
+  let eventsBefore: ReadonlyMap<string, string | Error> = new Map();
   return {
     beforeAttempt: async () => {
       eventsBefore = await snapshotStackEvents(listStacks(), clients.cfnFor);

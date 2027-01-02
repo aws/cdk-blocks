@@ -4,6 +4,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { BLOCKS_SANDBOX_DIR } from '../common/constants.js';
 import {
 	createFileExclusive,
@@ -31,9 +32,9 @@ import {
  * exclusively, with the holder's pid, its command line and the command the user
  * ran. It is held from before the client is generated until the synth has
  * exited: the assembly then holds its own copy of every asset, so the deploy of
- * that assembly runs without it. A second command does not wait: it stops
- * before it generates or builds anything, as the CDK CLI refused a second synth
- * into the same directory.
+ * that assembly runs without it. A second command stops before it generates or
+ * builds anything, as the CDK CLI refused a second synth into the same
+ * directory; only `sandbox:destroy` waits for the lock ({@link waitForSynthLock}).
  *
  * The file is a pidfile of the dev server's kind (see `dev-pidfile.ts`), and is
  * created, read, taken over and removed with its helpers: a lock whose process
@@ -46,6 +47,24 @@ export const SYNTH_LOCK_FILE = `${BLOCKS_SANDBOX_DIR}/synth.pid`;
 
 /** How often a claimant looks again when the lock changed hands while it was looking. */
 const CLAIM_ATTEMPTS = 5;
+
+/** How long {@link waitForSynthLock} waits for the holder, and how often it looks. */
+const WAIT_MS = 3 * 60_000;
+const POLL_MS = 2_000;
+
+/** Another live command of the app holds the lock. */
+export class SynthLockHeldError extends Error {
+	// Private, so that Node does not print it after the message of an uncaught error.
+	readonly #holder: string;
+	constructor(holder: string, message: string) {
+		super(message);
+		this.#holder = holder;
+	}
+	/** The holder's command and pid, for a message. */
+	get holder(): string {
+		return this.#holder;
+	}
+}
 
 /** A held {@link acquireSynthLock | synth lock}. */
 export interface SynthLock {
@@ -67,8 +86,9 @@ export interface SynthLockDeps {
  * signal handler, an uncaught error). A process that a signal kills outright
  * leaves the file behind with a dead pid, which the next command takes over.
  *
- * @throws {Error} When another live command of this app holds the lock, naming
- * its pid and command; or when the lock file can't be read or replaced.
+ * @throws {SynthLockHeldError} When another live command of this app holds the
+ * lock, naming its pid and command.
+ * @throws {Error} When the lock file can't be read or replaced.
  */
 export function acquireSynthLock(projectRoot: string, invocation: string, deps: SynthLockDeps = {}): SynthLock {
 	const isAlive = deps.isAlive ?? ((pid: number) => isPidAlive(pid));
@@ -105,8 +125,10 @@ export function acquireSynthLock(projectRoot: string, invocation: string, deps: 
 		const holder = parsePidRecord(held);
 		// A pid the OS has reused for another command is not the holder (see DevServerPidRecord.command).
 		if (holder && isAlive(holder.pid) && (holder.command === undefined || commandOf(holder.pid) === holder.command)) {
-			throw new Error(
-				`${holderInvocation(held)} (pid ${holder.pid}) is generating the client and synthesizing this app, and \`${invocation}\` ` +
+			const holderName = `${holderInvocation(held)} (pid ${holder.pid})`;
+			throw new SynthLockHeldError(
+				holderName,
+				`${holderName} is generating the client and synthesizing this app, and \`${invocation}\` ` +
 					`would write the same files (cdk-blocks/client.js, the frontend build, .hosting). Nothing was generated or built. ` +
 					`Wait for it to finish its synth, then re-run \`${invocation}\`.`,
 			);
@@ -118,6 +140,36 @@ export function acquireSynthLock(projectRoot: string, invocation: string, deps: 
 		`Could not take the synth lock ${SYNTH_LOCK_FILE} for \`${invocation}\`: it changed every time it was read. ` +
 			`If no other command of this app is running, delete the file and re-run \`${invocation}\`.`,
 	);
+}
+
+/**
+ * {@link acquireSynthLock}, but while another command holds the lock, wait for
+ * it for up to three minutes. `onWait` is called once, with the holder, when
+ * the wait begins.
+ *
+ * @throws {SynthLockHeldError} When the lock is still held after that time.
+ * @throws {Error} At once, when the lock file can't be read or replaced.
+ */
+export async function waitForSynthLock(
+	projectRoot: string,
+	invocation: string,
+	onWait: (holder: string) => void,
+	deps: SynthLockDeps & { now?: () => number; sleep?: (ms: number) => Promise<unknown> } = {},
+): Promise<SynthLock> {
+	const now = deps.now ?? Date.now;
+	const sleep = deps.sleep ?? delay;
+	const deadline = now() + WAIT_MS;
+	let waiting = false;
+	while (true) {
+		try {
+			return acquireSynthLock(projectRoot, invocation, deps);
+		} catch (e) {
+			if (!(e instanceof SynthLockHeldError) || now() >= deadline) throw e;
+			if (!waiting) onWait(e.holder);
+			waiting = true;
+		}
+		await sleep(POLL_MS);
+	}
 }
 
 /** How the holder of the lock body `held` was run, for the message; a generic name for a body without it. */
